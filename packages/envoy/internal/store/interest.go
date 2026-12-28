@@ -98,6 +98,9 @@ func Merge(item Interest, topics []string) Interest {
 }
 
 func oneInterest(topic string) string {
+	if role, ok := roleOfTopic(topic); ok {
+		return contracts.RoleTopicPrefix + role
+	}
 	if twin, ok := contracts.LegacyTwin(topic); ok {
 		return twin
 	}

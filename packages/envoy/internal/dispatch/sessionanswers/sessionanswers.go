@@ -7,9 +7,10 @@
 // event that only other sessions' topics received, and no event that the session's topic
 // received before the window. Where the window holds far fewer of a person's events, the planner
 // can read them all through events_person_words_with_declines and keep the session's, which costs
-// fewer buffers there and is still bounded by the window (query). An after read (Changes) answers
-// what changed in that list since an earlier read's position, rendering the items the events after
-// it name as List renders them.
+// fewer buffers there and is still bounded by the window (query). Dispatch's forms of the
+// session's copy are read in a statement of their own (formsProbeQuery), so the read of the
+// session's topic keeps its plan. An after read (Changes) answers what changed in that list since
+// an earlier read's position, rendering the items the events after it name as List renders them.
 package sessionanswers
 
 import (
@@ -18,6 +19,8 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -28,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // declinedResolution is the SQL predicate, on a resolution the events carry, that holds for an
@@ -65,6 +69,67 @@ func destinationPredicate(since, topic string) string {
 		from events e
 		where ` + destinationTest(since, topic)
 }
+
+const projectKeysQuery = `select key from public.projects order by key`
+
+func dispatchForms(session string, projects []string) []string {
+	forms := []string{}
+	for _, project := range append([]string{contracts.NoProject}, projects...) {
+		if form, err := native.DispatchAgentSubject(project, session); err == nil {
+			forms = append(forms, form)
+		}
+	}
+	return forms
+}
+
+func readDispatchForms(ctx context.Context, q store.Queryer, session string) ([]string, error) {
+	rows, err := q.Query(ctx, projectKeysQuery)
+	if err != nil {
+		return nil, fmt.Errorf("read the project keys: %w", err)
+	}
+	projects, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read the project keys: %w", err)
+	}
+	return dispatchForms(session, projects), nil
+}
+
+func onForms(forms string) string {
+	return personWords + `
+			  and e.published_destinations && ` + forms + `::text[]`
+}
+
+func formsDestination(columns, since, forms, extra string) string {
+	return `select ` + columns + ` from (
+			select e.id as event, e.type, e.payload->>'id' as id, e.payload->'resolution' as resolution,
+			       e.created_at, e.published_at
+			from events e
+			where ` + onForms(forms) + `
+			offset 0
+		) f
+		where f.created_at >= ` + since + extra
+}
+
+const formsProbeKinds = `distinct case f.type when 'ask.answered' then 'answer' when 'ask.resolved' then 'declined'
+		when 'comment.created' then 'comment' else 'message' end, f.id`
+
+const formsProbeItems = ` and f.id is not null and (f.type <> 'ask.resolved' or ` + declinedResolution + `)`
+
+var formsProbeQuery = formsDestination(formsProbeKinds, "$2", "$1", formsProbeItems)
+
+var formsCutProbeQuery = formsDestination(formsProbeKinds, "$2", "$1", formsProbeItems+` and f.published_at <= $3::timestamptz`)
+
+var formsSources = sourceFilter{mentions: ` and false`, deliveries: ` and false`}
+
+var formsQuery = `
+	with reached_by_destination as (
+		` + formsDestination("f.type, f.id, f.resolution", "$2", "$3", "") + `
+	), ` + itemSources(presentAnswerEvents, false, formsSources) + itemRows("$4", false) + itemOrder
+
+var formsCutQuery = `
+	with reached_by_destination as (
+		` + formsDestination("f.type, f.id, f.resolution", "$2", "$3", ` and f.published_at <= $4::timestamptz`) + `
+	), ` + itemSources(cutAnswerEvents, false, formsSources) + itemRows("$5", true) + itemOrder
 
 // query reads, in one statement, every item a person wrote that Dispatch delivered to the session
 // $1 since $2, $3 being the session's own topic (contracts.LegacyAgentSubject). Its three sources:
@@ -171,10 +236,15 @@ func currentQuery(commandOutcomes bool) string {
 // destination, it cannot say whether it reached that destination before it settled the event.
 // Keep the destination scan materialized so even when no row qualifies PostgreSQL uses the
 // destination index rather than walking the window by time and looking for an early match.
-var cutPublicationQuery = `
+var cutPublicationQuery = cutPublicationOf(`select e.type, e.payload->>'id' as id, e.payload->'resolution' as resolution, e.published_at
+		` + destinationPredicate("$1", "$2"))
+
+var cutFormsPublicationQuery = cutPublicationOf(formsDestination("f.type, f.id, f.resolution, f.published_at", "$1", "$2", ""))
+
+func cutPublicationOf(destinationEvents string) string {
+	return `
 	with destination_events as materialized (
-		select e.type, e.payload->>'id' as id, e.payload->'resolution' as resolution, e.published_at
-		` + destinationPredicate("$1", "$2") + `
+		` + destinationEvents + `
 	)
 	select exists (
 		select 1 from destination_events x
@@ -195,6 +265,7 @@ var cutPublicationQuery = `
 		    )
 		    else false end)
 	)`
+}
 
 // cutQuery is query at the cut $4, which List reads only where cutPublicationQuery answers
 // false. The events shadow supplies the upper created_at bound, and an event of the destination
@@ -483,6 +554,13 @@ func itemRows(viewer string, atCut bool) string {
 
 const itemOrder = ` order by at desc, id desc`
 
+func compareItems(a, b model.SessionAnswer) int {
+	if order := b.At.Compare(a.At); order != 0 {
+		return order
+	}
+	return strings.Compare(b.ID, a.ID)
+}
+
 // ErrPublicationAtCutUnknown means an event in the window names the session's topic, but
 // the outbox's settlement does not confirm its publication by the cut (cutPublicationQuery). No
 // items are returned.
@@ -498,8 +576,13 @@ const Window = 72 * time.Hour
 // List lists what people wrote that Dispatch delivered to session since since, newest first by
 // time, then by id descending: an ask's current answer, a comment or a message at its current
 // body with the mark of a delete, or a person's decline of an ask, each (kind, id) once (query).
-// At a cut it first reads cutPublicationQuery. Where that answers true, List answers
-// ErrPublicationAtCutUnknown and reads no item; else it reads cutQuery.
+// At a cut it first reads cutPublicationQuery, then cutFormsPublicationQuery. Where either answers
+// true, List answers ErrPublicationAtCutUnknown and reads no item; else it reads cutQuery.
+// Dispatch's forms of the session's copy (dispatchForms) are read apart from its topic: a probe of
+// the window's events on them (formsProbeQuery), and, only where it finds an item the read of the
+// topic did not list, a read of those events alone (formsQuery), whose items join the list in its
+// order. An item both reads list keeps the row of the read of the topic, which also reads the
+// session's mentions and message deliveries.
 // Readers that declare commandOutcomes also receive failed accepted commands with a recorded
 // outcome or the exact stopped receipt. Other readers omit them unless another source lists them.
 // A message that has a target, which reaches a session only through a delivery attempt to it, is
@@ -521,17 +604,25 @@ const Window = 72 * time.Hour
 // document each deliver some of them to sessions that do not own the ask.
 func List(ctx context.Context, pool *store.Pool, viewer model.Viewer, session string, since time.Time, commandOutcomes bool) ([]model.SessionAnswer, error) {
 	topic := contracts.LegacyAgentSubject(session)
+	forms, err := readDispatchForms(ctx, pool, session)
+	if err != nil {
+		return nil, fmt.Errorf("read session %q answers: %w", session, err)
+	}
 	seen := access.VisibilityArgument(viewer)
 	var rows pgx.Rows
-	var err error
-	if cut, atCut := asof.CutFrom(ctx); atCut {
-		var unknown bool
-		row := pool.QueryRow(ctx, cutPublicationQuery, since, topic, cut.Time(), seen)
-		if err := row.Scan(&unknown); err != nil {
-			return nil, fmt.Errorf("read session %q answers: %w", session, err)
-		}
-		if unknown {
-			return nil, fmt.Errorf("read session %q answers: %w", session, ErrPublicationAtCutUnknown)
+	cut, atCut := asof.CutFrom(ctx)
+	if atCut {
+		for _, check := range []struct {
+			statement   string
+			destination any
+		}{{cutPublicationQuery, topic}, {cutFormsPublicationQuery, forms}} {
+			var unknown bool
+			if err := pool.QueryRow(ctx, check.statement, since, check.destination, cut.Time(), seen).Scan(&unknown); err != nil {
+				return nil, fmt.Errorf("read session %q answers: %w", session, err)
+			}
+			if unknown {
+				return nil, fmt.Errorf("read session %q answers: %w", session, ErrPublicationAtCutUnknown)
+			}
 		}
 		statement := cutQuery
 		if commandOutcomes {
@@ -554,8 +645,62 @@ func List(ctx context.Context, pool *store.Pool, viewer model.Viewer, session st
 	if err != nil {
 		return nil, fmt.Errorf("read session %q answers: %w", session, err)
 	}
+	probe, probeArguments := formsProbeQuery, []any{forms, since}
+	render, renderArguments := formsQuery, []any{session, since, forms, seen}
+	if atCut {
+		probe, probeArguments = formsCutProbeQuery, []any{forms, since, cut.Time()}
+		render, renderArguments = formsCutQuery, []any{session, since, forms, cut.Time(), seen}
+	}
+	if items, err = withFormsItems(ctx, pool, session, items, probe, probeArguments, render, renderArguments); err != nil {
+		return nil, fmt.Errorf("read session %q answers on Dispatch's forms: %w", session, err)
+	}
 	if items == nil {
 		items = []model.SessionAnswer{}
+	}
+	return items, nil
+}
+
+type itemKey struct{ kind, id string }
+
+func withFormsItems(ctx context.Context, pool *store.Pool, session string, items []model.SessionAnswer, probe string, probeArguments []any, render string, renderArguments []any) ([]model.SessionAnswer, error) {
+	listed := make(map[itemKey]bool, len(items))
+	for _, item := range items {
+		listed[itemKey{item.Kind, item.ID}] = true
+	}
+	rows, err := pool.Query(ctx, probe, probeArguments...)
+	if err != nil {
+		return nil, err
+	}
+	var key itemKey
+	unlisted := false
+	if _, err := pgx.ForEachRow(rows, []any{&key.kind, &key.id}, func() error {
+		unlisted = unlisted || !listed[key]
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	if !unlisted {
+		return items, nil
+	}
+	rows, err = pool.Query(ctx, render, renderArguments...)
+	if err != nil {
+		return nil, err
+	}
+	reached, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.SessionAnswer, error) {
+		return scan(row, session)
+	})
+	if err != nil {
+		return nil, err
+	}
+	added := false
+	for _, item := range reached {
+		if !listed[itemKey{item.Kind, item.ID}] {
+			items = append(items, item)
+			added = true
+		}
+	}
+	if added {
+		slices.SortStableFunc(items, compareItems)
 	}
 	return items, nil
 }

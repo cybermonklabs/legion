@@ -48,6 +48,7 @@ func TestOnChangeReportsWritesDeletesAndAnotherListenersWrites(t *testing.T) {
 	writer := givenUpRegistry(t, client, WithSessionClock(clock.Now))
 	follower := givenUpRegistry(t, client, WithSessionClock(clock.Now))
 	cacheReady(t, "the session cache's first read to end", follower)
+	waitFollowing(t, follower)
 	changes, stop := watchSessionChanges(t, follower)
 
 	if err := writer.Put("ses_remote", SessionEntry{MachineID: "m2", Delivery: DeliveryConsumer, Epoch: "e1"}); err != nil {
