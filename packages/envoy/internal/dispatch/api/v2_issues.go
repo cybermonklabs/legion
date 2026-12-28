@@ -509,7 +509,7 @@ type retractResultStateInput struct {
 }
 
 func (s *server) listIssuesV2(w http.ResponseWriter, r *http.Request) {
-	caller, _, ok := s.admittedCaller(w, r)
+	_, viewer, ok := s.actingViewer(w, r)
 	if !ok {
 		return
 	}
@@ -527,22 +527,12 @@ func (s *server) listIssuesV2(w http.ResponseWriter, r *http.Request) {
 		}
 		refKeys = named
 	}
-	viewer, err := s.viewerAt(r.Context(), caller)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
 	s.answerIssueListV2(w, r, viewer, projects, refKeys, query.issueFiltersV2)
 }
 
 func (s *server) listProjectIssuesV2(w http.ResponseWriter, r *http.Request) {
-	caller, _, ok := s.admittedCaller(w, r)
+	_, viewer, ok := s.actingViewer(w, r)
 	if !ok {
-		return
-	}
-	viewer, err := s.viewerAt(r.Context(), caller)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
 		return
 	}
 	key := r.PathValue("key")
