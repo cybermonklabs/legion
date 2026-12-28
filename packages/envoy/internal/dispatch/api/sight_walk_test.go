@@ -290,6 +290,13 @@ var sightBlindExempt = map[string]string{
 		"its viewer statement runs; TestCIVerificationAuthorizesBeforeReadingCI holds a hidden issue as 404, with a naming token as its control",
 }
 
+// sightOutsiderSeeded is each row whose answer to sightOutsider holds only the outsider's own
+// rows, and the outsider has rows in HIDDEN only through the walk's seeds (seedHiddenAnswers,
+// seedHiddenReviews). Without them the walk's leak check of the row as the outsider reads nothing
+// it could leak, so the walk makes HIDDEN public after the walk and requires each row's answer to
+// the outsider to hold something of HIDDEN then.
+var sightOutsiderSeeded = []string{"GET /api/v1/me/answers", "GET /api/v2/me/answers", "GET /api/v1/me/agreements", "GET /api/v1/me/reviews"}
+
 func seedEmptyProject(t *testing.T, rig *brokerTokenRig) projectFixture {
 	t.Helper()
 	if created := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": "EMPTY", "name": "Empty"}); created.Code != http.StatusCreated {
@@ -390,6 +397,10 @@ func leakedFields(body string, markers []string, call sightCall) []string {
 //     of it. A sightUntilPrivate row is not held to reading HIDDEN: the walk checks no full
 //     member's answer there for a leak, so reading HIDDEN would prove nothing of it.
 //
+// After the walk HIDDEN is made public, and each row sightOutsiderSeeded names must then answer
+// sightOutsider something of HIDDEN: else the seeds gave the outsider no row there, and the walk's
+// check of that row as the outsider could not have seen a leak.
+//
 // The rows walked and the test hooks left out are held to the rows the server mounts.
 func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 	t.Parallel()
@@ -434,8 +445,10 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 	waiting.issue = f.seenWaiting
 	child := f.seen
 	child.issue = seenChild
+	walkedRoutes := map[string]apiRoute{}
 	for _, route := range f.rig.served.routes() {
 		name := route.Method + " " + route.Pattern
+		walkedRoutes[name] = route
 		if strings.Contains(route.Pattern, "~test") || strings.Contains(route.Pattern, "/_test") {
 			hooks++
 			continue
@@ -576,6 +589,21 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 					}
 					checkLeaks(route, call, login, f.serve(route, call, login))
 				}
+			}
+		}
+	}
+	f.hiddenNoLonger(t)
+	for _, name := range sightOutsiderSeeded {
+		route, mounted := walkedRoutes[name]
+		if !mounted {
+			t.Errorf("sightOutsiderSeeded names %s, which the server does not mount", name)
+			continue
+		}
+		for _, call := range f.calls(route, f.hidden) {
+			if response := f.serve(route, call, sightOutsider); len(heldMarkers(markers, call, response.Body.String())) == 0 {
+				t.Errorf("UNKNOWN: once HIDDEN is public, %s at %s answers %s %d %.600s, which holds nothing of HIDDEN: "+
+					"the walk's seeds give the outsider no row there, so its leak check of the row as the outsider could see no leak",
+					name, call.target, sightOutsider, response.Code, response.Body.String())
 			}
 		}
 	}
