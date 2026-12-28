@@ -135,14 +135,14 @@ export class LiveViews {
   }
 
   signOut(login: string): void {
+    this.#drafts.signedOut(login);
     if (this.isFor(login)) this.end();
-    else this.#drafts.signedOut(login);
   }
 
   end(): void {
     if (this.#ended) return;
     this.#ended = true;
-    if (this.#login !== null) this.#drafts.signedOut(this.#login);
+    this.#drafts.reload();
     this.#reset();
     this.#login = null;
     this.#changed();

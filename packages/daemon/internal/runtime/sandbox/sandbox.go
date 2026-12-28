@@ -616,6 +616,9 @@ func (r *Runtime) notify(obj any, gone bool) {
 	default:
 		return
 	}
+	if pod != nil && (gone || pod.DeletionTimestamp != nil) {
+		r.guestBoots.forget(pod.UID)
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if event != nil {
