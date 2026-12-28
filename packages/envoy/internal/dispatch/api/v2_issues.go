@@ -210,29 +210,39 @@ var issueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	"entry inherited from, or through, an issue the reader may not see, which advances= and own= read alike (none "+
 	"answers a row whose every entry is dropped so, and own=true counts a priority as carried from above only where "+
 	"the reader may see the issue that states it and each issue between), while what a row takes from the issues "+
-	"the reader may see below the first one it may not stays. limit 1 to %d "+
-	"(default %d) and "+
-	"offset; total counting every readable issue the filters match (null under changed_after). This route does "+
-	"not read at a past cut: it refuses an undeclared query key, as_of among them, with 400 QUERY_KEY_UNKNOWN, and "+
-	"a read-only token that carries a cut with 403 "+contracts.DispatchAsOfTokenNotServed+". "+
-	"continuation=true on a first page keeps the keys of the whole filtered list in its order for 15 minutes and "+
-	`answers Link: <...>; rel="next" where rows stay after the page; a first page without it, or one that holds `+
-	`the whole list, keeps nothing and sends no rel="next". Each later page sent with the link's page_token reads `+
-	"the next part of that kept list, each issue as it stands now, and answers "+
-	`Link: <...>; rel="next" while rows stay after it; a later page may send another limit. `+
-	`Follow the rel="next" link as it is and read no part of page_token. `+
-	"An offset beside continuation=true or page_token, whatever its value, is 400 PAGE_TOKEN_OFFSET; a page_token "+
-	"that does not decode, names no continuation, names another route or project path, or names a place outside "+
-	"its list is 400 PAGE_TOKEN_INVALID; a token another filter set or moved option made is 400 PAGE_TOKEN_FILTERS; "+
-	"a token another caller made is 400 PAGE_TOKEN_CALLER; and a token whose list expired 15 minutes after its "+
-	"first page, was first read with access to a project the caller may not read now, or holds an issue the caller "+
-	"may no longer read is 410 PAGE_TOKEN_EXPIRED, after which the reader starts again from the first page. "+
-	"While a changed_after read has changed_complete false, its answer carries "+
-	`Link: <...>; rel="next" with changed_after set to changed_through; continuation=true or page_token beside `+
-	"changed_after is 400 INVALID_QUERY. A continued list keeps the order its first page's sort names; a later "+
-	"page that sends another sort is 400 PAGE_TOKEN_FILTERS.",
+	"the reader may see below the first one it may not stays. include=steps adds steps and step_count to "+
+	"each row: steps holds the issue's runs as GET /api/v2/issues/{key}/steps?limit=%d answers them, the first "+
+	"%d in that route's order, [] for an issue no step ran on, and step_count counts every run of the issue, as "+
+	"that route's total does. Where step_count is more than steps holds, read the rest from that route a page "+
+	"of %d at a time: offset=%d&limit=%d, then offset=%d&limit=%d, and so on until step_count runs are read (a "+
+	"page read without limit holds %d). The runs of the page's issues are read together. include=steps beside "+
+	"changed_after is 400 INVALID_QUERY: a step write appends no event of its issue, so it does not move the "+
+	"issue's last_event_id, and a changed_after poll would miss an issue whose steps alone changed; "+
+	"GET /api/v2/issues/{key}/steps reads an issue's steps.",
 	refs.IssueDepthCap, contracts.MaxIssuePageLimit, contracts.MaxIssuePageLimit, changedAfterExamined,
-	issuePriorityFields, contracts.MaxIssuePageLimit, contracts.DefaultIssuePageLimit)
+	issuePriorityFields, maxListLimit, maxListLimit, maxListLimit, maxListLimit, maxListLimit, 2*maxListLimit,
+	maxListLimit, defaultListLimit)
+
+const issueListTotalText = " total counting every readable issue the filters match (null under changed_after). This " +
+	"route does not read at a past cut: it refuses an undeclared query key, as_of among them, with 400 " +
+	"QUERY_KEY_UNKNOWN, and a read-only token that carries a cut with 403 " + contracts.DispatchAsOfTokenNotServed + "."
+
+const issueListContinuationText = " continuation=true on a first page keeps the keys of the whole filtered list in its order for 15 minutes and " +
+	`answers Link: <...>; rel="next" where rows stay after the page; a first page without it, or one that holds ` +
+	`the whole list, keeps nothing and sends no rel="next". Each later page sent with the link's page_token reads ` +
+	"the next part of that kept list, each issue as it stands now, and answers " +
+	`Link: <...>; rel="next" while rows stay after it; a later page may send another limit. ` +
+	`Follow the rel="next" link as it is and read no part of page_token. ` +
+	"An offset beside continuation=true or page_token, whatever its value, is 400 PAGE_TOKEN_OFFSET; a page_token " +
+	"that does not decode, names no continuation, names another route or project path, or names a place outside " +
+	"its list is 400 PAGE_TOKEN_INVALID; a token another filter set or moved option made is 400 PAGE_TOKEN_FILTERS; " +
+	"a token another caller made is 400 PAGE_TOKEN_CALLER; and a token whose list expired 15 minutes after its " +
+	"first page, was first read with access to a project the caller may not read now, or holds an issue the caller " +
+	"may no longer read is 410 PAGE_TOKEN_EXPIRED, after which the reader starts again from the first page. " +
+	"While a changed_after read has changed_complete false, its answer carries " +
+	`Link: <...>; rel="next" with changed_after set to changed_through; continuation=true or page_token beside ` +
+	"changed_after is 400 INVALID_QUERY. A continued list keeps the order its first page's sort names; a later " +
+	"page that sends another sort is 400 PAGE_TOKEN_FILTERS."
 
 const issueClaimText = "The status does not move. Answers the issue with legion_managed_status beside it: true when " +
 	"the issue carries the legion label in any case, or sits under one that does, which means the Legion daemon owns " +
@@ -274,6 +284,7 @@ type issueFiltersV2 struct {
 	Ancestor     *string    `query:"ancestor"`
 	Key          []string   `query:"key"`
 	ChangedAfter *int64     `query:"changed_after" min:"0"`
+	Include      []string   `query:"include,comma" enum:"steps" renders:"steps"`
 }
 
 type issueListV2Query struct {
@@ -617,6 +628,11 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		writeError(w, r, apicode.InvalidQuery, "changed_after reads its page in the order of last_event_id, which takes no other sort")
 		return
 	}
+	steps := slices.Contains(filters.Include, "steps")
+	if filters.ChangedAfter != nil && steps {
+		writeError(w, r, apicode.InvalidQuery, "changed_after tracks issue events; step writes do not move it, so include=steps cannot be polled with changed_after; read GET /api/v2/issues/{key}/steps")
+		return
+	}
 	warnOfALoneCR(r, "label", filters.Label...)
 	labels, err := normalizeLabels(filters.Label, labelFilterLimit)
 	if err != nil {
@@ -727,7 +743,7 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		anchor: anchor, keys: keySet, projects: projects, statuses: statuses, viewer: viewerArg,
 		moved: filters.Moved, pinned: filters.Pinned, login: login,
 		routeStatus: routeStatus, page: filters.pageQuery, noProjectSeen: noProjectSeen,
-		known: claimRoster,
+		known: claimRoster, steps: steps,
 	}
 	switch {
 	case filterSet.ChangedAfter:
@@ -764,7 +780,7 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		},
 		common: common, projects: projects, statuses: statuses, viewer: viewerArg,
 		login: login, moved: filters.Moved, routeStatus: routeStatus, page: filters.pageQuery,
-		listed: claimRoster,
+		listed: claimRoster, steps: steps,
 	}
 	if plain.texts.board {
 		plain.board = []any{filters.Roots, blockingClaimHolders, unclaimed, unreadLogin, q}
@@ -1265,17 +1281,12 @@ func (s *server) readIssueStepTasksV2(w http.ResponseWriter, r *http.Request) (t
 	if !s.requireIssueV2(w, r, key) {
 		return nil, false
 	}
-	steps, err := workflowstore.IssueSteps(r.Context(), s.deps.Store.Pool, key)
+	read, err := issuesStepTasks(r.Context(), s.deps.Store.Pool, []string{key})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return nil, false
 	}
-	plans, err := workflowstore.IssuesPlans(r.Context(), s.deps.Store.Pool, []string{key})
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return nil, false
-	}
-	return issueStepTasks(key, plans[key].Versions, steps).Tasks, true
+	return read[key].Tasks, true
 }
 
 func (s *server) listIssueStepsV2(w http.ResponseWriter, r *http.Request) {
@@ -1287,15 +1298,7 @@ func (s *server) listIssueStepsV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	runs := 0
-	for _, task := range tasks {
-		runs += len(task.Steps)
-	}
-	records := make([]model.StepRecord, 0, runs)
-	for _, task := range tasks {
-		records = append(records, task.Steps...)
-	}
-	WriteJSON(w, http.StatusOK, pageOf(records, query.pageQuery))
+	WriteJSON(w, http.StatusOK, pageOf(stepRecordsOf(tasks), query.pageQuery))
 }
 
 func (s *server) listIssueStepTasksV2(w http.ResponseWriter, r *http.Request) {
