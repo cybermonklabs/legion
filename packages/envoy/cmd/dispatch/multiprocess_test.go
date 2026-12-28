@@ -2213,7 +2213,10 @@ func narrowAgentCapture(t *testing.T, js natsgo.JetStreamContext, holders ...str
 		narrowed = append(narrowed, contracts.LegacyAgentSubject(holder))
 	}
 	before := bustest.SetStreamSubjects(t, js, narrowed)
-	restore := sync.OnceFunc(func() { bustest.SetStreamSubjects(t, js, before.Subjects) })
+	var restoreOnce sync.Once
+	restore := func() {
+		restoreOnce.Do(func() { bustest.SetStreamSubjects(t, js, before.Subjects) })
+	}
 	t.Cleanup(restore)
 	return restore
 }
