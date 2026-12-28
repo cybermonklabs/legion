@@ -1029,6 +1029,7 @@ for a new test's.
 `GO_TEST_SKIP='^(TestA|TestB)$/^memory$'` makes both lines read `memory=0` and the run exit 1.
 `GO_TEST_TIMEOUT` replaces the 5-minute `-timeout` for a run of its own.
 The store-form test targets, `cipher_backend_count_test` and `api_backend_count_test`, run `backend-count-check.sh` as their `check` after their tests pass: it converts the target's own `test.log` with the Go SDK's `test2json` (`//bazel/go:test2json`, in the check target's data) and passes the stream to `backend-count.sh --report`.
+The check puts the pinned jq (`:pinned_jq`, a copy of `//bazel/tools:jq` in its data) first on `PATH`, so `backend-count.sh` runs that jq and not the runner's.
 Where `RUNNER_TEMP` is set, a standalone test run also keeps its report in `$RUNNER_TEMP/go-test-events/backend-count-*.jsonl`, one file per run.
 Elsewhere it deletes the temporary report on exit; `--report` writes no events file.
 
@@ -1043,8 +1044,8 @@ packages/envoy/scripts/database-skips.sh --report REPORT.json [-run=PATTERN] [-s
 ```
 
 `--report` names the report, and `--package` names its package by the import path the report gives it (`github.com/sjawhar/envoy/<dir>`); both are required, and events of any other package are not read.
-`database-skips-check.sh` converts a Bazel test's own log with `//bazel/go:test2json` and checks the report in the sandbox.
-`required-cases-check.sh`, the check of the API's issue-list targets, first refuses a run whose case record does not hold each test that `-test.run` names exactly once, and no other, then runs `database-skips-check.sh`.
+`database-skips-check.sh` converts a Bazel test's own log with `//bazel/go:test2json` and checks the report in the sandbox, with the pinned jq (`:pinned_jq`, in the check's data) first on `PATH`, as `backend-count-check.sh` does.
+`required-cases-check.sh`, the check of the API's issue-list targets, puts the same pinned jq first on `PATH`, refuses a run whose case record does not hold each test that `-test.run` names exactly once, and no other, then runs `database-skips-check.sh`.
 To read a local run, write its report with `go test -json ./internal/dispatch/api/ >REPORT.json` and name the package with `--package`.
 Such a run of the API package names its scale tests as skips unless `DISPATCH_ISSUE_LIST_SCALE_TESTS=1` is set.
 `-run=PATTERN` and `-skip=PATTERN` say which tests the run that wrote the report took, as a Bazel target's `-test.run` and `-test.skip` do, each in one shape only, `^(Name|Name|…)$`, each alternative a whole test name: `Test`, `Fuzz` or `Example`, then no whitespace and no regex metacharacter, the rule the test groups list tests by.
@@ -1505,6 +1506,10 @@ DAEMON_RELEASE_GATE_PROJECTS_RENDERER=/trusted/bin/render-projects \
   packages/envoy/scripts/daemon-release-gate.sh --deployment <owner/repo> [--deployment-ref <sha>] <commit>
 DAEMON_RELEASE_GATE_PROJECTS=/path/to/projects.json \
 DAEMON_RELEASE_GATE_PROJECTS_RENDERER=/trusted/bin/render-projects \
+  packages/envoy/scripts/daemon-release-gate.sh --deployment <owner/repo> [--deployment-ref <sha>] \
+  --project <KEY> --context <kube-context> --daemon <namespace>/<deployment> <commit>
+DAEMON_RELEASE_GATE_PROJECTS=/path/to/projects.json \
+DAEMON_RELEASE_GATE_PROJECTS_RENDERER=/trusted/bin/render-projects \
   packages/envoy/scripts/daemon-release-gate.sh --deployment <owner/repo> --clients [--dotfiles <dir>] <commit>
 packages/envoy/scripts/daemon-release-gate.sh --deployment <owner/repo> --listeners <commit>
 ```
@@ -1561,6 +1566,21 @@ answers `ahead` or `identical`, its line naming the rename; a pin built from any
 is refused by name and never compared. A revision label that is not a commit id, 7 to 40 lowercase
 hex digits, prints `UNKNOWN` and is never compared: GitHub's compare resolves any ref, so a label
 naming a branch (`main`) would compare as wherever that branch points now.
+
+With `--project <KEY>` it checks one project's daemon, both its pin and what runs.
+The pin's line says `<KEY> pins <revision>`.
+The gate then reads the Deployment that `--daemon` names in the cluster of `--context`, lists the pods its labels select, and judges the image digest that each pod reports for its container, never the image that the Deployment asks for.
+That line says `<KEY> (<namespace>/<deployment> in <kube-context>) runs <revision>`.
+
+| Verdict | When |
+| --- | --- |
+| `GATE OPEN`, exit 0 | The pin and every running pod carry `<commit>`. |
+| `GATE SHUT`, exit 1 | The pin or a running pod does not, so a new pin does not cover an old daemon. |
+| `UNKNOWN`, exit 3 | Nothing is shut, and something could not be read: the Deployment, its pods, or an image. A Deployment with no pod, a pod that is not ready, a pod with more than one container, a pod that reports no digest, an empty list of projects and a list without `<KEY>` are `UNKNOWN` too. |
+
+A missing or malformed `--daemon` or `--context` is a usage error, exit 2.
+The two are read only with `--project`.
+This mode also needs `kubectl` with `get` of that Deployment and `list` of the pods in its namespace.
 
 With `--listeners` it reads the listener pins the same way: envoy-cluster's `envoyImage`,
 dispatch's `listenerImage`, which that stack sets on its listener in place of `envoyImage`, the

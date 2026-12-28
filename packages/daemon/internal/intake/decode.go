@@ -98,6 +98,7 @@ type envoyEnvelope struct {
 }
 
 func decodeMessage(subject, project string, repositories []ghrepo.Repository, links *linkIndex, data []byte, rankWatch func(string, []string) bool) (decodedMessage, error) {
+	subject = intakeSubject(project, subject)
 	key, legacy, issueSubject := subjectforms.IssueEventKey(subject)
 	if issueSubject && !projectIssueKey(key, project) {
 		if rankWatch == nil {
@@ -274,10 +275,6 @@ func roleOfProject(role, project string) (string, bool) {
 }
 
 const keptNoticePrefix = "notifications.envoy.kept.daemon."
-
-func keptNoticeFilter(project string) string {
-	return keptNoticePrefix + project + ".>"
-}
 
 // KeptNoticeSource is the processed-event source a stored notice applies under (KeptNotice), its
 // event id the notice's whole id.
