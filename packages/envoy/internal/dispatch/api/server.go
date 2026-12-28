@@ -922,7 +922,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		ResultsGitHub:                resultsGitHub,
 		GitHubConnections:            connections,
 		GitHubOAuth:                  input.GitHubOAuth,
-		Architecture:                 architecture.NewImporter(input.Store, github, input.Events),
+		Architecture:                 architecture.NewImporter(input.Store, github, input.Events).ServesBuild(input.BuildCommit),
 		Attributor:                   delivery.NewAttributor().WithMergeWindow(input.MergeWindowRepos),
 		MergeWindowRepos:             input.MergeWindowRepos,
 		MergeWindowQueueCaps:         input.MergeWindowQueueCaps,
@@ -1169,6 +1169,7 @@ func (s *server) background() Background {
 		EventHorizon:              s.horizon,
 		RunCheckStates:            s.runCheckStates,
 		PostSystemMessage:         s.postSystemMessage,
+		QueueSystemComment:        s.queueSystemComment,
 		RelayIntent:               s.relayIntent,
 		TimeAuth:                  s.timeAuth,
 		RunGitHubSnippetEvictions: s.runGitHubSnippetEvictions,
@@ -1213,8 +1214,23 @@ type Background struct {
 	// listener hub's wake on CheckStatesOwedChannel, until ctx ends: it publishes one
 	// check.state_changed event for each change of the state of a `before_merge` check at an open
 	// head, or at a head an open pull request has left.
-	RunCheckStates    func(ctx context.Context, leases duty.Leases, wake <-chan struct{})
+	RunCheckStates func(ctx context.Context, leases duty.Leases, wake <-chan struct{})
+	// PostSystemMessage posts message under its own id (model.SystemMessage), written by actor, a
+	// system actor of Dispatch's own, through the one writer every message goes through
+	// (postSystemMessage, createStoredMessage), and answers the message's id; a post made again under
+	// the same id writes no second message. A message with an IssueKey is posted on that issue, and
+	// one with a Target is a direct message to that session. Dispatch's outbox posts the message about
+	// the events that an older build noted as undelivered to a role with it
+	// (internal/dispatch/outbox, postUndeliveredNotes), and the direct message that names the
+	// stretches of a role's kept lane Envoy gave up to the role's holder (postGivenUpNotes).
 	PostSystemMessage func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error)
+	// QueueSystemComment locks the issue or the document of comment and queues comment there,
+	// written by actor, a system actor of Dispatch's own, in tx, a transaction that the caller
+	// opened (queueSystemComment). The caller commits tx through the model.CommitComment it
+	// answers. It takes a closed issue, and answers model.ErrCommentDocumentDeleted for a deleted
+	// document. Dispatch's outbox says with it that no session took an event's copy for a role
+	// (outbox.Deps.QueueSystemComment).
+	QueueSystemComment func(ctx context.Context, tx pgx.Tx, actor model.Actor, comment model.SystemComment) (model.CommitComment, error)
 	// RelayIntent relays one delivery intent (model.DeliveryIntent) that a write of this API
 	// committed: it sends the intent's post to its addressee through the Envoy listener, and
 	// settles the intent and its attempt on the answer in a transaction whose last statement before

@@ -47,7 +47,7 @@ func newPassGate(t *testing.T) *passGate {
 	return gate
 }
 
-func (g *passGate) arm(skip int64) { g.due.Store(skip + 1) }
+func (g *passGate) arm() { g.due.Store(1) }
 
 func (g *passGate) takes() bool {
 	if g.due.Add(-1) != 0 {
@@ -187,7 +187,6 @@ func (w gatedKeepWindow) PublishStoredAsync(subject string, item contracts.Envel
 type expiryPassCall struct {
 	name     string
 	gateOn   func(deps *Deps, gate *passGate)
-	skip     int64
 	recorded bool
 	keep     bool
 	stored   bool
@@ -201,13 +200,11 @@ var expiryPassCalls = []expiryPassCall{
 		},
 	},
 	{
-		name: "the read of an expired copy",
+		name: "the read of the copy that a notice names",
 		gateOn: func(deps *Deps, gate *passGate) {
 			deps.KeptLanes = gatedLanes{KeptLaneReader: deps.KeptLanes, call: gateStoredAt, gate: gate}
 		},
-		skip:     1,
-		recorded: true,
-		stored:   true,
+		stored: true,
 	},
 	{
 		name: "the read of a role's holder",
@@ -287,7 +284,7 @@ func startExpiryPassRow(t *testing.T, name string, call expiryPassCall, fake *cl
 	if len(lane) != 1 {
 		t.Fatalf("role %s's kept lane holds %d copies, want the scan's one", expiryPassRole, len(lane))
 	}
-	row.gate.arm(call.skip)
+	row.gate.arm()
 	expire(t, reader, expiryPassRole, lane[0])
 	writeMessage(t, row.held, "wakes the holder's expiry pass")
 	testwait.Receive(t, "the holder's expiry pass reaching "+call.name, row.gate.reached)

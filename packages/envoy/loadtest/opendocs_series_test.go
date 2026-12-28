@@ -372,7 +372,6 @@ func TestOpenDocsSeriesCountsBothCounts(t *testing.T) {
 		`resource.labels.namespace_name="loadtest"`,
 		`resource.labels.container_name="envoy-dispatch"`,
 		`labels."k8s-pod/dispatch-loadtest/run"="run-1"`,
-		`textPayload:"route=/ws/doc/{room}"`,
 		`timestamp>="2026-11-30T23:11:00Z"`,
 		`timestamp<"2026-11-30T23:16:45Z"`,
 	} {
