@@ -346,6 +346,11 @@ func newReport(input []sidebyside.Mount, tables []string, run *runLog, of scope)
 			r.LeftOut = append(r.LeftOut, notCovered{What: "table " + table, Why: why})
 		}
 	}
+	for table, why := range unorderedTables {
+		if of.table(table) {
+			r.LeftOut = append(r.LeftOut, notCovered{What: "the order of the rows of table " + table, Why: why})
+		}
+	}
 	for member, why := range leftOutAnswerMembers {
 		r.LeftOut = append(r.LeftOut, notCovered{What: "member " + member + " of an answer", Why: why})
 	}

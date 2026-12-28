@@ -226,6 +226,33 @@ func TestAnEventNumberedOtherwiseIsNamed(t *testing.T) {
 	}
 }
 
+// A statement that inserts the keys of a set in no order of its own numbers them by each side's random ids,
+// so the report names the table whose order is held to nothing. Its rows are compared all the same.
+func TestTheRowsOfATableTheServerFillsInNoOrderAreComparedWithoutIt(t *testing.T) {
+	t.Parallel()
+	for table, column := range map[string]string{"backlink_pending": "key", "backlink_marks": "target_id"} {
+		t.Run(table, func(t *testing.T) {
+			t.Parallel()
+			shapes := map[string]tableShape{table: {Name: table, Key: []string{"id"}, Serial: map[string]string{"id": table + ".id"}}}
+			wrote := func(names ...string) []change {
+				var rows []change
+				for k, name := range names {
+					rows = append(rows, change{Table: table, Op: "INSERT", Xact: "700", New: row("id", k+1, column, name)})
+				}
+				return rows
+			}
+			both := wrote("issue:A-1", "issue:A-2")
+			namedOnly(t, onePlainRequest().rows(0, shapes, both, wrote("issue:A-2", "issue:A-1")))
+			namedOnly(t, onePlainRequest().rows(0, shapes, both, wrote("issue:A-2", "issue:A-9")), "table "+table+" column "+column)
+			namedOnly(t, onePlainRequest().rows(0, shapes, both, wrote("issue:A-2")), "table "+table)
+			namedOnly(t, onePlainRequest().rows(0, shapes, both, wrote("issue:A-2", "issue:A-1", "issue:A-1")), "table "+table)
+			if summary := newReport(nil, []string{table}, newRunLog(nil), scope{}).markdown(); !strings.Contains(summary, "- the order of the rows of table "+table+": ") {
+				t.Errorf("the report does not name the table whose order is held to nothing:\n%s", summary)
+			}
+		})
+	}
+}
+
 // Each owner numbers its own events, so the numbers of two events that one transaction wrote for two
 // owners say nothing of which came first. Their ids do, and a reader of the feed gets them in that
 // order. Two transactions can commit in either order, so the events of two are held to none.
