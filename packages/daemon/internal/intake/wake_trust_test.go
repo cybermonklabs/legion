@@ -866,7 +866,7 @@ func TestWakeTrustKeepsProjectIntakeClosedUntilAMountGivesItsPrivacy(t *testing.
 		info := heldInfo(t, stream, wakeTestProject)
 		return info != nil && info.AckFloor.Stream == last.Sequence
 	}) {
-		t.Fatal("the project durable did not retry once the broker had a place for it")
+		t.Fatalf("the project durable did not retry once the broker had a place for it; boot log:\n%s", bootLogs)
 	}
 	requireWakeTestFact(t, applied, "after-retry")
 }
