@@ -14,7 +14,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5/pgconn"
 	natsgo "github.com/nats-io/nats.go"
 
@@ -206,9 +205,13 @@ func (in *Intake) readRefused(ctx context.Context, attempt *messageAttempt) (out
 	return result, err
 }
 
+// refusedForGood is the Postgres error err carries where it is one no retry can write: SQLSTATE
+// class 22, a data exception (a value its column's type does not take), or class 23, an
+// integrity constraint violation. nil for every other error, a lost connection, a lock timeout
+// or a statement a trigger raised among them, which a retry may write.
 func refusedForGood(err error) *pgconn.PgError {
 	s := store.ReadSQLState(err)
-	if s.DataException() || s.IntegrityConstraintViolation() || s.Is(pgerrcode.ProgramLimitExceeded) {
+	if s.DataException() || s.IntegrityConstraintViolation() {
 		return s.PgError()
 	}
 	return nil

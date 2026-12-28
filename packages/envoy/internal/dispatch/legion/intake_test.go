@@ -2,8 +2,6 @@ package legion
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -3209,45 +3207,6 @@ func TestAMessageTheDatabaseRefusesForGoodIsFinishedAndReadsItsProjectWhole(t *t
 		t.Errorf("LINUX-1's phase is %s, want its message's implementing", phase)
 	}
 	requireLastSeq(t, rig.database, "LINUX", 21)
-}
-
-func TestAMessageWhoseKeyNoIndexHoldsIsFinished(t *testing.T) {
-	t.Parallel()
-	random := make([]byte, 10_000)
-	if _, err := rand.Read(random); err != nil {
-		t.Fatal(err)
-	}
-	rig := newIntakeRig(t)
-	daemon := newFakeDaemon(t, daemonState("INFRA", 10, planning("INFRA")))
-	seedLegionProject(t, rig.database, "INFRA", daemon.URL)
-	rig.start()
-	rig.awaitStartingRead("INFRA")
-	rig.clock.advance(ReadRetryAfter + time.Second)
-
-	daemon.serves(daemonState("INFRA", 11, planning("INFRA")))
-	rig.publish("INFRA", change(11, "INFRA-"+hex.EncodeToString(random), moved("phase", "implementing")))
-	last := rig.lastStreamSeq()
-	rig.waitFor(20*time.Second, func() bool {
-		info := rig.consumerInfo()
-		return info.Delivered.Stream >= last && info.NumPending == 0 && info.NumAckPending == 0
-	}, func() string {
-		return fmt.Sprintf("the message whose issue key no index holds is not finished: %+v, and its database steps tried again: %v",
-			rig.consumerInfo(), rig.logRecords("legion intake: a database step failed; trying it again"))
-	})
-
-	refusal := rig.awaitLogRecords(refusedLine, 1)
-	sqlstate, _ := refusal[0]["sqlstate"].(string)
-	if len(refusal) != 1 || refusal[0]["project"] != "INFRA" || refusal[0]["seq"] != float64(11) ||
-		!store.SQLStateOf(sqlstate).Is(pgerrcode.ProgramLimitExceeded) {
-		t.Errorf("the refusal's lines = %v, want one naming INFRA, the sequence 11 and SQLSTATE %s", refusal, pgerrcode.ProgramLimitExceeded)
-	}
-	if again := rig.logRecords("legion intake: a database step failed; trying it again"); len(again) != 0 {
-		t.Errorf("the refused message was tried again in place: %v", again)
-	}
-	if reasons := rig.wholeReadReasons("INFRA"); !slices.Equal(reasons, []string{ReadReasonStart, ReadReasonRefused}) {
-		t.Errorf("INFRA's whole reads %v, want the starting read and the refused message's one", reasons)
-	}
-	requireLastSeq(t, rig.database, "INFRA", 11)
 }
 
 // TestAStateMessageWhoseEventsDoNotRunFromFirstSeqToSeqDoesNotDecode: the contract's rule for a

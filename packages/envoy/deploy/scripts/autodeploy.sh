@@ -339,7 +339,7 @@ oauth_redirect_uri() {
   local port="$2"
   local host="${origin#http://}"
   host="${host#https://}"
-  curl -s -o /dev/null -w '%{redirect_url}' -H "Host: $host" "http://127.0.0.1:$port/auth/start" |
+  curl -s --max-time 15 -o /dev/null -w '%{redirect_url}' -H "Host: $host" "http://127.0.0.1:$port/auth/start" |
     python3 -c 'import sys, urllib.parse as u; query = u.parse_qs(u.urlparse(sys.stdin.read()).query); print(query.get("redirect_uri", [""])[0])'
 }
 

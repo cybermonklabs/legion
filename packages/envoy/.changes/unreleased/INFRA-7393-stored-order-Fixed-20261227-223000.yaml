@@ -8,11 +8,9 @@ body: |-
   Dispatch acknowledges a Legion state message whose `project` or `stateId` holds U+0000 and logs
   an error. It retried such a message without end when the project's queue was full, since
   PostgreSQL refuses the value.
-  Dispatch also finishes a Legion state message whose issue key or role is too long for its index,
-  which it retried without end.
   `autodeploy.sh` stops and rolls back a new Dispatch image that passes its health check and then
-  fails the request of the sign-in check, where it ended with no log line and left that image
-  running.
+  fails the request of the sign-in check or never answers it, where it ended with no log line or
+  waited without end, and left that image running.
   Dispatch names the document and the version whose task run starts it cannot fill, and no longer
   logs the parse error, which could quote a line of the document.
 time: 2026-12-27T22:30:00Z

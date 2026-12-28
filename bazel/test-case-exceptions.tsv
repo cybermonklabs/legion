@@ -22626,6 +22626,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/legion:legion_test	go	["TestPhaseWorkKeysIgnoresTheLegionDaemonsOwnEvents"]	3600	-
 //packages/envoy/internal/dispatch/legion:legion_test	go	["TestPruneReadsDropsTheReadsPastTheirRetention"]	3600	-
 //packages/envoy/internal/dispatch/legion:legion_test	go	["TestReadIssueReadsOneIssueItsProjectsAdmissionAndWhetherItsPhaseWasSeenToStart"]	3600	-
+//packages/envoy/internal/dispatch/legion:legion_test	go	["TestRefusedForGoodKeepsClasses22And23"]	3600	-
 //packages/envoy/internal/dispatch/legion:legion_test	go	["TestReportedNamesAnIssuesTreeWhateverOrderItsRowsComeBackIn"]	3600	-
 //packages/envoy/internal/dispatch/legion:legion_test	go	["TestRoleSessionWorksIsTheTitleHalfOfPhaseWork"]	3600	-
 //packages/envoy/internal/dispatch/legion:legion_test	go	["TestSameLineComparesTheFieldsTheLineReads"]	3600	-

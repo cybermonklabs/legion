@@ -9,7 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-func TestRefusedForGoodKeepsValuesNoRetryCanWrite(t *testing.T) {
+func TestRefusedForGoodKeepsClasses22And23(t *testing.T) {
 	t.Parallel()
 	for _, tt := range []struct {
 		name string
@@ -20,8 +20,6 @@ func TestRefusedForGoodKeepsValuesNoRetryCanWrite(t *testing.T) {
 		{"datum version mismatch", pgerrcode.DataException[:2] + "P07", true},
 		{"unique violation", pgerrcode.UniqueViolation, true},
 		{"unlisted integrity constraint violation", pgerrcode.IntegrityConstraintViolation[:2] + "ZZZ", true},
-		{"program limit exceeded", pgerrcode.ProgramLimitExceeded, true},
-		{"statement too complex", pgerrcode.StatementTooComplex, false},
 		{"query canceled, regardless of caller", pgerrcode.QueryCanceled, false},
 		{"serialization failure", pgerrcode.SerializationFailure, false},
 		{"lock not available", pgerrcode.LockNotAvailable, false},
