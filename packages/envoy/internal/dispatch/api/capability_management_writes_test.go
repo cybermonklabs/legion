@@ -12,11 +12,13 @@ type judgedManagementWriter struct {
 	actor map[string]any
 }
 
+// settled says that a call which is taken is allowed, not at-call: no rule of it waits for the write.
 type judgedManagementWrite struct {
-	name  string
-	shape treeShape
-	issue func(managedTree) string
-	body  func(managedTree) map[string]any
+	name    string
+	settled bool
+	shape   treeShape
+	issue   func(managedTree) string
+	body    func(managedTree) map[string]any
 }
 
 // TestAWriteOfLegionWorkIsJudgedAsItsCall: with a project's proven sessions on, the check of a move
@@ -29,21 +31,21 @@ func TestAWriteOfLegionWorkIsJudgedAsItsCall(t *testing.T) {
 		return func(managedTree) map[string]any { return map[string]any{"status": status} }
 	}
 	writes := []judgedManagementWrite{
-		{"triage of the child", workingChild, managedChild, moves("triage")},
-		{"icebox of the child", workingChild, managedChild, moves("icebox")},
-		{"backlog of the child", workingChild, managedChild, moves("backlog")},
-		{"done of the child", workingChild, managedChild, moves("done")},
-		{"icebox of the closed child", closedChild, managedChild, moves("icebox")},
-		{"triage of the root", rootOnly, managedRoot, moves("triage")},
-		{"backlog of the root", rootOnly, managedRoot, moves("backlog")},
-		{"done of the root", rootOnly, managedRoot, moves("done")},
-		{"no parent", workingChild, managedChild, func(managedTree) map[string]any { return map[string]any{"parent": nil} }},
-		{"a parent in its own tree", wholeTree, managedChild, func(tree managedTree) map[string]any { return map[string]any{"parent": tree.sibling} }},
-		{"a parent in another tree", wholeTree, managedChild, func(tree managedTree) map[string]any { return map[string]any{"parent": tree.other} }},
-		{"done of the root and its children", workingChild, managedRoot, func(managedTree) map[string]any {
+		{"triage of the child", true, workingChild, managedChild, moves("triage")},
+		{"icebox of the child", true, workingChild, managedChild, moves("icebox")},
+		{"backlog of the child", true, workingChild, managedChild, moves("backlog")},
+		{"done of the child", false, workingChild, managedChild, moves("done")},
+		{"icebox of the closed child", false, closedChild, managedChild, moves("icebox")},
+		{"triage of the root", false, rootOnly, managedRoot, moves("triage")},
+		{"backlog of the root", false, rootOnly, managedRoot, moves("backlog")},
+		{"done of the root", false, rootOnly, managedRoot, moves("done")},
+		{"no parent", true, workingChild, managedChild, func(managedTree) map[string]any { return map[string]any{"parent": nil} }},
+		{"a parent in its own tree", true, wholeTree, managedChild, func(tree managedTree) map[string]any { return map[string]any{"parent": tree.sibling} }},
+		{"a parent in another tree", true, wholeTree, managedChild, func(tree managedTree) map[string]any { return map[string]any{"parent": tree.other} }},
+		{"done of the root and its children", false, workingChild, managedRoot, func(managedTree) map[string]any {
 			return map[string]any{"status": "done", "include_children": true}
 		}},
-		{"no parent for the root's children", workingChild, managedRoot, func(managedTree) map[string]any {
+		{"no parent for the root's children", false, workingChild, managedRoot, func(managedTree) map[string]any {
 			return map[string]any{"status": "in_progress", "unlink_children": true}
 		}},
 	}
@@ -69,7 +71,7 @@ func TestAWriteOfLegionWorkIsJudgedAsItsCall(t *testing.T) {
 						if tree.root == "" {
 							tree = rig.managedTree(t, write.shape)
 						}
-						if judgedManagementCall(t, rig, writer, write.issue(tree), write.body(tree)) {
+						if judgedManagementCall(t, writer, write, tree) {
 							tree = managedTree{}
 						} else {
 							refused++
@@ -85,8 +87,9 @@ func TestAWriteOfLegionWorkIsJudgedAsItsCall(t *testing.T) {
 }
 
 // judgedManagementCall says whether the call was taken.
-func judgedManagementCall(t *testing.T, rig *legionStatusRig, writer judgedManagementWriter, key string, body map[string]any) bool {
+func judgedManagementCall(t *testing.T, writer judgedManagementWriter, write judgedManagementWrite, tree managedTree) bool {
 	t.Helper()
+	key, body := write.issue(tree), write.body(tree)
 	policy := mergeMap(body, nil)
 	if writer.actor != nil {
 		policy["actor"] = writer.actor
@@ -108,7 +111,7 @@ func judgedManagementCall(t *testing.T, rig *legionStatusRig, writer judgedManag
 		}
 		call.code = refusal.Code
 	}
-	if !taken && step.Verdict != "denied" {
+	if !taken && step.Verdict != "denied" || taken && write.settled && step.Verdict != "allowed" {
 		t.Errorf("%s: the step is %s %s, and its call answered %d %s", writer.name, step.Verdict, step.Code, call.status, call.body)
 		return taken
 	}
