@@ -396,7 +396,6 @@ bun_script_test(
     tools = ["node"],
 )
 
-# Tailwind also scans the web sources that no JavaScript import reaches.
 _PRODUCTION_BUILD_DATA = [path for path in _LOCAL_BUILD_DATA if path.startswith("web/")] + [
     "bunfig.toml",
     "e2e/tsconfig.json",
@@ -673,7 +672,7 @@ filegroup(
         "//:go_work",
         "//packages/dispatch:e2e/tools/dispatch-browser-built-inputs.sh",
         "//packages/envoy:dispatch_e2e_binaries",
-        "//packages/envoy-client:dispatch_cli",
+        "//packages/dispatch-client:dispatch_cli",
         "//packages/envoy/internal/dispatch/store:files_migrations_any",
         "//packages/envoy/scripts:build-dispatch-build.sh",
         "//packages/envoy/scripts:lib/pg-url.sh",
@@ -1625,8 +1624,6 @@ _CROSS_BUILD_STORE = "while a writer holds the document|safe delete: store acros
 
 _CROSS_BUILD_RELOAD = "a kept write a page of|a tab of a retired build keeps its refused write"
 
-# This test needs this tree's build as both processes and skips itself beside an earlier one. The
-# dashboard phases above run it.
 _CROSS_BUILD_ONE_BUILD = "a document holding newer content shows that state and no replace drop zone"
 
 _CROSS_BUILD_MOVED = [
@@ -1826,7 +1823,6 @@ _LAYOUT_SHARDS = 24
             "cpu:8",
             "e2e-lane:layout",
             "e2e-shard:%d" % shard,
-            # Bazel's cache lookups reserve no processor, so cpu:8 does not keep them away.
             "exclusive-if-local",
             "x86_64",
         ],

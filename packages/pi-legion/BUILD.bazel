@@ -108,7 +108,7 @@ _PLUGIN_TESTS = glob(
 _PLUGIN_DATA = _PACK_DATA + _PACKS + _PLUGIN_FIXTURES + [
     "//:.gitignore",
     "//packages/contracts:reads_pi_legion",
-    "//packages/envoy-client:dispatch_cli",
+    "//packages/dispatch-client:dispatch_cli",
     "//packages/envoy-client:test_support",
     "//packages/pi-envoy:tree",
     "//packages/pi-shared:test_support",
@@ -159,7 +159,7 @@ _CONTROLLER_P0_DATA = _SCENARIO_DATA + _CONTROLLER_P0_TESTS + _PLUGIN_SOURCES + 
     "//packages/daemon/internal/prompts:roles/controller.md",
     "//packages/daemon/internal/workflow:all_files",
     "//packages/dispatch:all_files",
-    "//packages/envoy-client:dispatch_cli",
+    "//packages/dispatch-client:dispatch_cli",
     "//packages/envoy-client:srcs",
     "//packages/envoy-client:test_support",
     "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
@@ -477,8 +477,6 @@ bun_test(
     name = "bun_test_visible_world",
     size = "small",
     srcs = _VISIBLE_WORLD_TESTS,
-    # runner.sh puts this directory first on PATH. A link that leads nowhere would be passed over
-    # there, and the tests would take the machine's own bwrap.
     before = """ln -s "$TEST_SRCDIR/$LEGION_TEST_BWRAP" "$TEST_TMPDIR/bin/bwrap"
 [ "$(command -v bwrap)" = "$TEST_TMPDIR/bin/bwrap" ] ||
   { echo "bun_test_visible_world: the first bwrap on PATH is not the pinned $LEGION_TEST_BWRAP" >&2; exit 1; }
