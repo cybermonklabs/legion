@@ -1674,8 +1674,9 @@ written that way is split across releases that can. At one, the default on
 `gcp:Dispatch`, the Deployment stops every old pod before a new one starts
 (`strategy: Recreate`). The stop-the-world migrations `0113`, `0117` and `20261111210103` break
 the rule, and each is crossed only with every server of the earlier version stopped.
-On `gcp:Dispatch` with `migrateStep` on, one replica is not enough for that: the migrate Job runs
-while the old pod serves, so first scale the Deployment to zero and wait until its pods are gone.
+On `gcp:Dispatch` with `migrateStep` on, or with `roles`, one replica is not enough for that: the
+migrate Job, or the first Deployment to change, runs the new version while old pods serve. So first
+scale every Dispatch Deployment to zero and wait until its pods are gone.
 
 Once a new version has migrated, an image rollback runs against the migrated database: go back only
 to a version that [Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)
