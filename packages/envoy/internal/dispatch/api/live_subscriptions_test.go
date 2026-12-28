@@ -634,12 +634,10 @@ func TestASubscriptionsContextEndsWhenItsSocketEnds(t *testing.T) {
 			testwait.Receive(t, "the events subscription's start", started)
 
 			end(t, rig, client)
-			returned := make(chan struct{})
-			go func() {
-				rig.served.liveSockets.wait()
-				close(returned)
-			}()
-			testwait.Receive(t, "the socket's handler to return once the socket ended: its subscription's context ends, so its stop returns", returned)
+			testwait.Until(t, "the socket's handler to return once the socket ended: its subscription's context ends, so its stop returns", func() (map[string]int, bool) {
+				running := rig.served.running()
+				return running, running["sockets"] == 0 && running["socket_handlers"] == 0
+			})
 		})
 	}
 }

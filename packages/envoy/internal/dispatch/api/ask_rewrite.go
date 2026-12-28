@@ -62,6 +62,11 @@ var (
 )
 
 func (s *server) startAskRewrite(ctx context.Context, person model.Actor, id, instructions string, chosen reviewer.Model) (askRewriteStart, string, bool, error) {
+	worker, admitted := s.detached.Reserve()
+	if !admitted {
+		return askRewriteStart{}, "", false, errShuttingDown
+	}
+	defer worker.Release()
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return askRewriteStart{}, "", false, err
@@ -147,7 +152,7 @@ func (s *server) startAskRewrite(ctx context.Context, person model.Actor, id, in
 	}
 	s.publish(ctx, event)
 	partialWriteRecipients(ctx)
-	s.detached.Go(func() { s.runAskRewrite(s.postContext(), run) })
+	worker.Go(func() { s.runAskRewrite(s.postContext(), run) })
 	return askRewriteStart{askID: ask.ID, started: true, rewrite: rewrite}, project, true, nil
 }
 

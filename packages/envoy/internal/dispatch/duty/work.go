@@ -64,6 +64,42 @@ func (w *Work) launch(work func()) {
 	}()
 }
 
+// Reserve holds one place on w's count for work the caller starts later with the reservation's
+// Go, or gives back with its Release. It answers false, holding nothing, once w is stopped. A Go
+// on a held place is never refused, so a caller that reserves before it commits never commits
+// work that a later Stop drops.
+func (w *Work) Reserve() (*Reservation, bool) {
+	if !w.Begin(1) {
+		return nil, false
+	}
+	return &Reservation{work: w}, true
+}
+
+// Reservation is one place on a Work's count that Reserve holds. One goroutine uses it.
+type Reservation struct {
+	work *Work
+	used bool
+}
+
+// Go starts work on the reserved place, which the work's return gives back.
+func (r *Reservation) Go(work func()) {
+	if r.used {
+		panic("duty: a Reservation started or released twice")
+	}
+	r.used = true
+	r.work.launch(work)
+}
+
+// Release gives the reserved place back unused. After Go it does nothing, so a caller can defer
+// it beside the Go of its success path.
+func (r *Reservation) Release() {
+	if r.used {
+		return
+	}
+	r.used = true
+	r.work.Done()
+}
+
 func (w *Work) Wait() {
 	for idle := w.busy(); idle != nil; idle = w.busy() {
 		<-idle

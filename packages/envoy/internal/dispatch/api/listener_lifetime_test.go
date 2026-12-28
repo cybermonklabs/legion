@@ -129,8 +129,10 @@ func TestTheStopOfAdmissionRefusesEveryServerWorkerAndSettlesItsResult(t *testin
 		if served.goReadWorker(func() { ran = true }) {
 			t.Fatal("the stop of admission left production read admission open")
 		}
-		running := served.runSubscription(t.Context(), func(context.Context) { ran = true })
-		testwait.Receive(t, "the refused subscription's completed lifetime", running.done)
+		for _, counted := range []*duty.Work{&served.subscriptions, &served.agentSubscriptions} {
+			running := served.runSubscription(t.Context(), counted, func(context.Context) { ran = true })
+			testwait.Receive(t, "the refused subscription's completed lifetime", running.done)
+		}
 		served.githubSnippets.init()
 		_, err := served.githubSnippets.shared(t.Context(), "late", func() (gitHubSnippetFile, bool, error) {
 			return gitHubSnippetFile{}, false, nil
@@ -148,7 +150,10 @@ func TestTheStopOfAdmissionRefusesEveryServerWorkerAndSettlesItsResult(t *testin
 		if ran {
 			t.Fatal("a worker admitted after the stop of admission ran")
 		}
-		press := served.readPressTime(t.Context(), time.Now().Add(time.Second))
+		press, admitted := served.readPressTime(t.Context(), time.Now().Add(time.Second))
+		if admitted {
+			t.Fatal("the stop of admission left the press-time read admitted")
+		}
 		if _, err := press.wait(t.Context()); err == nil {
 			t.Fatal("a refused press-time read did not settle its result")
 		}

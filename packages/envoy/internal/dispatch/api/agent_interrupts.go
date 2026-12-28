@@ -49,7 +49,7 @@ type pressTime struct {
 	err  error
 }
 
-func (s *server) readPressTime(ctx context.Context, deadline time.Time) *pressTime {
+func (s *server) readPressTime(ctx context.Context, deadline time.Time) (*pressTime, bool) {
 	press := &pressTime{done: make(chan struct{})}
 	clock := s.clock()
 	read, cancel := clock.WithDeadline(poolguard.ForConcurrentWorker(detachedFrom(ctx)), deadline)
@@ -61,8 +61,9 @@ func (s *server) readPressTime(ctx context.Context, deadline time.Time) *pressTi
 		cancel()
 		press.err = errShuttingDown
 		close(press.done)
+		return press, false
 	}
-	return press
+	return press, true
 }
 
 func (p *pressTime) wait(ctx context.Context) (time.Time, error) {
@@ -104,9 +105,23 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	logged, admitted := s.detached.Reserve()
+	if !admitted {
+		s.writeHandlerError(w, r, errShuttingDown)
+		return
+	}
+	defer logged.Release()
 	deadline := clock.Now().Add(stopAnswerWait)
-	press := s.readPressTime(ctx, deadline)
+	press, admitted := s.readPressTime(ctx, deadline)
+	if !admitted {
+		s.writeHandlerError(w, r, errShuttingDown)
+		return
+	}
 	frame, err := s.waitForAgentStop(ctx, actor, sessionID, input.TurnID, started, deadline, press)
+	if errors.Is(err, errShuttingDown) {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	elapsed := clock.Now().Sub(started)
 
 	outcome, cause := "no_answer", ""
@@ -114,7 +129,7 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 	var recordError bool
 	defer func() {
 		logCtx := detachedFrom(ctx)
-		s.detached.Go(func() {
+		logged.Go(func() {
 			s.logAgentStop(logCtx, "dispatch: agent stop", actor, sessionID, input.TurnID, outcome, cause, elapsed, counts, recordError)
 		})
 	}()
@@ -162,6 +177,15 @@ func writeAgentInterruptNoAnswer(w http.ResponseWriter, r *http.Request, message
 }
 
 func (s *server) waitForAgentStop(ctx context.Context, actor model.Actor, sessionID, turnID string, started, deadline time.Time, press *pressTime) (agentstream.Frame, error) {
+	collecting, admitted := s.detached.Reserve()
+	if !admitted {
+		return nil, errShuttingDown
+	}
+	interrupting, admitted := s.agentInterrupts.Reserve()
+	if !admitted {
+		collecting.Release()
+		return nil, errShuttingDown
+	}
 	clock := s.clock()
 	wait, cancelWait := clock.WithDeadline(ctx, deadline)
 	defer cancelWait()
@@ -175,7 +199,7 @@ func (s *server) waitForAgentStop(ctx context.Context, actor model.Actor, sessio
 	}
 	transport := make(chan result, 1)
 	answers := make(chan result)
-	s.detached.Go(func() {
+	collecting.Go(func() {
 		defer cancelReply()
 		var answer result
 		select {
@@ -208,12 +232,10 @@ func (s *server) waitForAgentStop(ctx context.Context, actor model.Actor, sessio
 			s.recordLateAgentStop(late, actor, sessionID, turnID, answer.frame, press, started, cutoff)
 		}
 	})
-	if !s.agentInterrupts.Go(func() {
+	interrupting.Go(func() {
 		frame, err := s.deps.AgentStream.Interrupt(wait, reply, sessionID, turnID)
 		transport <- result{frame, err}
-	}) {
-		transport <- result{err: errShuttingDown}
-	}
+	})
 	select {
 	case answer := <-answers:
 		return answer.frame, answer.err

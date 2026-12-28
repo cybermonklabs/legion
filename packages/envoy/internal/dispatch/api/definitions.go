@@ -178,6 +178,12 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 			writer = where.subject.Writer
 		}
 	}
+	run, admitted := s.detached.Reserve()
+	if !admitted {
+		s.writeHandlerError(w, r, errShuttingDown)
+		return
+	}
+	defer run.Release()
 	keepKeyedFailure(ctx)
 	inputs := recordInputs(record)
 	tx, err := s.begin(ctx)
@@ -226,7 +232,7 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 		Agent: agent, Calls: []reviewerCall{}, CreatedAt: created,
 	}
 	WriteJSON(w, http.StatusCreated, read)
-	s.detached.Go(func() {
+	run.Go(func() {
 		s.runDefinition(definitionRun{id: id, person: person.ID, attempt: 1, started: started, words: words, model: chosen}, &record, caller)
 	})
 }

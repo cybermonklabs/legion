@@ -63,10 +63,7 @@ func TestShutdownStopsAdmissionAtTheDrainBoundAndClosesThePoolOnceTheJoinReturns
 		t.Fatalf("the held interrupt's route answered %d, want 409 AGENT_NO_ANSWER", code)
 	}
 
-	states := sync.Map{}
-	server := httptest.NewUnstartedServer(router.handler)
-	server.Config.ConnState = func(conn net.Conn, state http.ConnState) { states.Store(conn.RemoteAddr().String(), state) }
-	server.Start()
+	server := httptest.NewServer(router.handler)
 	t.Cleanup(server.Close)
 
 	holder := lockIssue(t, database, issue.Key)
@@ -95,15 +92,14 @@ func TestShutdownStopsAdmissionAtTheDrainBoundAndClosesThePoolOnceTheJoinReturns
 	}
 	t.Cleanup(func() { _ = late.Close() })
 	lateBody := `{"title":"Sent once the drain bound passed"}`
-	if _, err := fmt.Fprintf(late, "PATCH /api/v1/issues/%s HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nX-Dispatch-User: %s\r\nIdempotency-Key: join-late\r\nContent-Length: %d\r\n\r\n",
+	if _, err := fmt.Fprintf(late, "PATCH /api/v1/issues/%s HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nX-Dispatch-User: %s\r\nIdempotency-Key: join-late\r\nExpect: 100-continue\r\nContent-Length: %d\r\n\r\n",
 		issue.Key, dispatchTestLogin, len(lateBody)); err != nil {
 		t.Fatalf("send the late write's header: %v", err)
 	}
-	testwait.Until(t, "the server to read the late write's header (its connection's state)", func() (http.ConnState, bool) {
-		state, _ := states.Load(late.LocalAddr().String())
-		read, _ := state.(http.ConnState)
-		return read, read == http.StateActive
-	})
+	lateAnswers := bufio.NewReader(late)
+	if err := testwait.Receive(t, "the late write's handler to begin reading its body (its 100 Continue)", continuedOn(lateAnswers)); err != nil {
+		t.Fatalf("the late write's interim answer: %v", err)
+	}
 
 	router.stop()
 	exitDeadline := time.Now().Add(stopGrace - shutdownExitReserve)
@@ -135,7 +131,7 @@ func TestShutdownStopsAdmissionAtTheDrainBoundAndClosesThePoolOnceTheJoinReturns
 	if err := late.SetReadDeadline(time.Now().Add(promptShutdown)); err != nil {
 		t.Fatal(err)
 	}
-	refused, err := http.ReadResponse(bufio.NewReader(late), nil)
+	refused, err := http.ReadResponse(lateAnswers, nil)
 	if err != nil {
 		t.Fatalf("the write whose body arrived once the drain bound passed had no answer within %v (%v): with admission still open it waits on "+
 			"the issue's lock and holds HTTP's drain, and shutdown with it", promptShutdown, err)
@@ -192,4 +188,16 @@ func joinRequest(method, target, body, key string) *http.Request {
 		request.Header.Set("Idempotency-Key", key)
 	}
 	return request
+}
+
+func continuedOn(answers *bufio.Reader) <-chan error {
+	continued := make(chan error, 1)
+	go func() {
+		interim, err := http.ReadResponse(answers, nil)
+		if err == nil && interim.StatusCode != http.StatusContinue {
+			err = fmt.Errorf("the server answered %s before the body, want 100 Continue", interim.Status)
+		}
+		continued <- err
+	}()
+	return continued
 }

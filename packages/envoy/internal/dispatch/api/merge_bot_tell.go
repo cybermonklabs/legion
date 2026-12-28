@@ -26,6 +26,7 @@ func NewMergeBotTeller(deps Deps) *MergeBotTeller {
 
 func (t *MergeBotTeller) Tell(ctx context.Context, left mergebot.StagingLeft) (bool, error) {
 	s := t.s
+	defer s.detached.Wait()
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return false, err

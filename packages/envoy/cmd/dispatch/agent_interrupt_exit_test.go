@@ -5,10 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -23,8 +25,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+const agentStreamExitWarning = "dispatch: stopped waiting for agent-stream work at the exit deadline"
 
 const interruptExitSession = "01a2a068-fd3e-7a8e-8ad8-a783afc75a24"
 
@@ -69,20 +74,96 @@ func newInterruptRouter(t *testing.T, source agentstream.Source) interruptRouter
 	return interruptRouter{handler: handler, background: background, documents: documentService, database: database, stop: stop}
 }
 
+//nolint:paralleltest // it swaps the process-wide default logger (logtest.SetDefault).
+func TestShutdownPassesAHeldAgentInterruptAtTheExitDeadlineThenClosesThePool(t *testing.T) {
+	var logged logtest.Buffer
+	logtest.SetDefault(t, slog.NewJSONHandler(&logged, nil))
+	source := heldInterruptStream{Source: agentstream.NewMemory(), entered: make(chan struct{}), release: make(chan struct{}), returned: make(chan struct{})}
+	t.Cleanup(sync.OnceFunc(func() { close(source.release) }))
+	router := newInterruptRouter(t, source)
+	database := router.database
+	server := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(server.Close)
+
+	request := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/v2/agents/"+interruptExitSession+"/interrupts", strings.NewReader(`{"turn_id":"held"}`))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-Dispatch-User", "alice")
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		reply := httptest.NewRecorder()
+		router.handler.ServeHTTP(reply, request)
+		answered <- reply
+	}()
+	testwait.Receive(t, "the interrupt's transport call to reach the held agent stream", source.entered)
+	if reply := testwait.Receive(t, "the interrupt route's answer at its stop wait", answered); reply.Code != http.StatusConflict {
+		t.Fatalf("the held interrupt answered %d %s, want 409 AGENT_NO_ANSWER", reply.Code, reply.Body.String())
+	}
+
+	router.stop()
+	exitDeadline := time.Now().Add(2 * time.Second)
+	router.background.ArmExit(exitDeadline)
+	passed := make(chan time.Time, 1)
+	openAfterPass := make(chan error, 1)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		shutdown(clock.Real(), shutdownPlan{
+			server: server.Config, documents: router.documents, pool: database.Pool,
+			background: []shutdownStep{{"api", func() {
+				router.background.Wait()
+				passed <- time.Now()
+				_, err := database.Pool.Exec(context.Background(), "select 1")
+				openAfterPass <- err
+			}}},
+			stopAdmission: router.background.Stop,
+			running:       router.background.Running, deregister: func() {}, httpDrain: httpDrainBeforeDocuments, probes: shutdownProbes(0),
+		}, exitDeadline)
+	}()
+
+	testwait.Quiet(t, "the join's pass of the held interrupt", passed, time.Until(exitDeadline)-250*time.Millisecond,
+		"the exit deadline is on the real clock (natsExitWait.arm uses time.AfterFunc), and the real Postgres pool keeps this test out of a synctest bubble, so no state shows an early pass")
+	if _, err := database.Pool.Exec(context.Background(), "select 1"); err != nil {
+		t.Fatalf("the pool closed before the exit deadline with the interrupt held: %v", err)
+	}
+
+	passedAt := testwait.Receive(t, "the join to pass the held interrupt at the exit deadline", passed)
+	if late := passedAt.Sub(exitDeadline); late < 0 || late > time.Second {
+		t.Fatalf("the join passed the held interrupt %s after the exit deadline, want between 0 and 1s", late)
+	}
+	line := logged.Lines(agentStreamExitWarning)
+	var warning struct {
+		Time       time.Time `json:"time"`
+		Level      string    `json:"level"`
+		Interrupts int       `json:"interrupts"`
+	}
+	if strings.Count(line, agentStreamExitWarning) != 1 || json.Unmarshal([]byte(line), &warning) != nil ||
+		warning.Level != "WARN" || warning.Interrupts != 1 {
+		t.Fatalf("shutdown logged %q, want one WARN naming one agent-stream interrupt:\n%s", line, logged.String())
+	}
+	if warning.Time.Before(exitDeadline) || warning.Time.After(passedAt) {
+		t.Fatalf("the interrupt warning was logged at %s, want at or after the exit deadline %s and before the pass at %s", warning.Time, exitDeadline, passedAt)
+	}
+	if err := testwait.Receive(t, "the pool read right after the pass", openAfterPass); err != nil {
+		t.Fatalf("the pool was closed before the join passed the interrupt: %v", err)
+	}
+
+	testwait.Receive(t, "shutdown to return once it closed the pool", done)
+	if _, err := database.Pool.Exec(context.Background(), "select 1"); err == nil {
+		t.Fatal("shutdown left the pool open after it passed the held interrupt")
+	}
+	select {
+	case <-source.returned:
+		t.Fatal("the interrupt returned before the pool closed, so the test did not hold it past the exit deadline")
+	default:
+	}
+}
+
 func TestAnAgentInterruptStillReadingItsBodyWhileHTTPDrainsReachesItsTransport(t *testing.T) {
 	t.Parallel()
 	stream := agentstream.NewMemory()
 	stream.SetInterrupt(interruptExitSession, agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`))
 	router := newInterruptRouter(t, stream)
-	active := make(chan struct{})
-	var once sync.Once
-	server := httptest.NewUnstartedServer(router.handler)
-	server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
-		if state == http.StateActive {
-			once.Do(func() { close(active) })
-		}
-	}
-	server.Start()
+	server := httptest.NewServer(router.handler)
 	t.Cleanup(server.Close)
 
 	conn, err := net.Dial("tcp", server.Listener.Addr().String())
@@ -91,11 +172,14 @@ func TestAnAgentInterruptStillReadingItsBodyWhileHTTPDrainsReachesItsTransport(t
 	}
 	t.Cleanup(func() { _ = conn.Close() })
 	body := `{"turn_id":"held"}`
-	if _, err := fmt.Fprintf(conn, "POST /api/v2/agents/%s/interrupts HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nX-Dispatch-User: alice\r\nContent-Length: %d\r\n\r\n",
+	if _, err := fmt.Fprintf(conn, "POST /api/v2/agents/%s/interrupts HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nX-Dispatch-User: alice\r\nExpect: 100-continue\r\nContent-Length: %d\r\n\r\n",
 		interruptExitSession, len(body)); err != nil {
 		t.Fatalf("send the interrupt's header: %v", err)
 	}
-	testwait.Receive(t, "the server to read the interrupt's header", active)
+	answers := bufio.NewReader(conn)
+	if err := testwait.Receive(t, "the interrupt's handler to begin reading its body (its 100 Continue)", continuedOn(answers)); err != nil {
+		t.Fatalf("the interrupt's interim answer: %v", err)
+	}
 
 	router.stop()
 	router.background.ArmExit(time.Now().Add(stopGrace - shutdownExitReserve))
@@ -118,7 +202,7 @@ func TestAnAgentInterruptStillReadingItsBodyWhileHTTPDrainsReachesItsTransport(t
 	if _, err := conn.Write([]byte(body)); err != nil {
 		t.Fatalf("send the interrupt's body: %v", err)
 	}
-	response, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	response, err := http.ReadResponse(answers, nil)
 	if err != nil {
 		t.Fatalf("read the interrupt's answer: %v", err)
 	}

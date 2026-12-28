@@ -186,6 +186,8 @@ func newCadenceRelay(t *testing.T, deps Deps, database *store.Store) (*eventStre
 	served.horizonOnce.Do(func() { served.eventHorizon = events.NewHorizon(horizon) })
 	lifetime, stop := context.WithCancel(t.Context())
 	relay := newEventStreamRelay(served, lifetime)
+	served.eventRelay = relay
+	join := joinOf(served)
 	fake := newRelayClock(t, relay)
 	relay.gapFallback = time.Hour
 	reads := make(chan relayRead, 64)
@@ -197,7 +199,7 @@ func newCadenceRelay(t *testing.T, deps Deps, database *store.Store) (*eventStre
 	}
 	testcleanup.Add(t, func() {
 		stop()
-		testwait.Returns(t, "the cadence relay's generation goroutines (its listener and its run) to return once its lifetime ended", relay.wait)
+		testwait.Returns(t, "the cadence relay's generation goroutines (its listener and its run) to return once its lifetime ended", join)
 	})
 	return relay, fake, horizon, reads
 }

@@ -772,6 +772,19 @@ func directServer(deps Deps) *server {
 	return served
 }
 
+func joinOf(served *server) func() {
+	if served.deliveryHub == nil {
+		served.deliveryHub = &deliveryHub{}
+	}
+	if served.eventRelay == nil {
+		served.eventRelay = &eventStreamRelay{}
+	}
+	return func() {
+		served.stopAdmission()
+		served.waitBackground()
+	}
+}
+
 func awaitArmedAt(t *testing.T, fake *clocktest.Fake, what string, at time.Time) {
 	t.Helper()
 	testwait.Until(t, what+" armed for "+at.Format(time.RFC3339Nano), func() ([]time.Time, bool) {

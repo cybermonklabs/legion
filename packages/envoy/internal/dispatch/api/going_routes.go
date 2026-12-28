@@ -129,6 +129,12 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	origin := searchorigin.ForAnswerRun(r)
+	worker, admitted := s.detached.Reserve()
+	if !admitted {
+		s.writeHandlerError(w, r, errShuttingDown)
+		return
+	}
+	defer worker.Release()
 	request, err := s.recordGoingRequest(r.Context(), caller.Recorded(), project, words)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -140,16 +146,12 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 	stopShutdown := onContextEnd(s.lifetime, func() {
 		cancel(going.Stop{Code: contracts.GoingErrorServerRestarted})
 	})
-	if !s.detached.Go(func() {
+	worker.Go(func() {
 		defer endWindow()
 		defer stopShutdown()
 		defer cancel(nil)
 		s.startGoingRun(answering, card, cancel, origin, request, caller, page)
-	}) {
-		cancel(nil)
-		stopShutdown()
-		endWindow()
-	}
+	})
 	answer := request
 	shapeBuilt(wantsDisplayTrees(r), answer.shape)
 	s.storeDisplayTrees(r.Context(), request.ID, walkedTexts(answer.texts)...)

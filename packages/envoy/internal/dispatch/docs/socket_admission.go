@@ -139,6 +139,7 @@ func socketRoom(r *http.Request) string {
 // The document's schema and delete-count fences also apply before the socket joins its room.
 func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	caller, checkWrite, signIn := s.resolveSocketCaller(r)
+	w = WithUpgradeWriteBound(w)
 	if s.hostname != "" {
 		w.Header().Set(ProcessHeader, s.hostname)
 		w = WithUpgradeHeader(w, ProcessHeader, s.hostname)
@@ -357,6 +358,58 @@ func (c *upgradeHeaderConn) Write(p []byte) (int, error) {
 		written = status
 	default:
 		written -= len(line)
+	}
+	return written, err
+}
+
+// UpgradeWriteWait bounds the write of a socket's 101 Switching Protocols: the document socket's,
+// through WithUpgradeWriteBound, and the live socket's, whose upgrader takes it as its
+// HandshakeTimeout. An upgrade writes its 101 once it has taken the connection over, past net/http's
+// write deadline, so a page that stops reading holds its handler in that write without one.
+const UpgradeWriteWait = 10 * time.Second
+
+// WithUpgradeWriteBound is w with the first write to the connection a handler behind it takes
+// over, an upgrade's 101, bounded by UpgradeWriteWait: its write deadline is set right before
+// that write and cleared right after it, whether it succeeds or fails. ygo's upgrader sets no
+// deadline of its own there and clears the ones net/http left. Every later write keeps its
+// writer's deadline, and every other answer is w's own.
+func WithUpgradeWriteBound(w http.ResponseWriter) http.ResponseWriter {
+	return &upgradeWriteBoundWriter{ResponseWriter: w}
+}
+
+type upgradeWriteBoundWriter struct {
+	http.ResponseWriter
+}
+
+func (w *upgradeWriteBoundWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	conn, buffered, err := http.NewResponseController(w.ResponseWriter).Hijack()
+	if err != nil {
+		return nil, nil, err
+	}
+	return &upgradeWriteBoundConn{Conn: conn}, buffered, nil
+}
+
+func (w *upgradeWriteBoundWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+type upgradeWriteBoundConn struct {
+	net.Conn
+	upgraded bool
+}
+
+// CloseWrite shuts the connection's write side alone (closeWrite).
+func (c *upgradeWriteBoundConn) CloseWrite() error { return closeWrite(c.Conn) }
+
+func (c *upgradeWriteBoundConn) Write(p []byte) (int, error) {
+	if c.upgraded {
+		return c.Conn.Write(p)
+	}
+	c.upgraded = true
+	if err := c.Conn.SetWriteDeadline(time.Now().Add(UpgradeWriteWait)); err != nil {
+		return 0, err
+	}
+	written, err := c.Conn.Write(p)
+	if cleared := c.Conn.SetWriteDeadline(time.Time{}); err == nil {
+		err = cleared
 	}
 	return written, err
 }
