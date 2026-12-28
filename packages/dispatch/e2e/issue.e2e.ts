@@ -472,13 +472,41 @@ test("an answered ask remains in the issue conversation", async ({ browser }) =>
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
   try {
+    const everyAsk = (url: URL) =>
+      url.pathname.endsWith(`/issues/${issue.key}/asks`) &&
+      url.searchParams.get("state") === "all" &&
+      !url.searchParams.has("document") &&
+      !url.searchParams.has("thread");
+    let answered = false;
+    const letGo = Promise.withResolvers<void>();
+    await page.route(everyAsk, async (route) => {
+      if (answered) await letGo.promise;
+      await route.continue().catch(() => {});
+    });
+    const readBefore = page.waitForResponse((response) => everyAsk(new URL(response.url())));
     await page.goto(`/issues/${issue.key}`);
     const askCard = page.getByTestId(`ask-${ask.id}`);
     await askCard.getByRole("radio", { name: "Ship" }).check();
+    await (await readBefore).finished();
+    answered = true;
+    const listedAgain = page.waitForResponse(async (response) => {
+      const url = new URL(response.url());
+      return (
+        url.pathname.endsWith(`/issues/${issue.key}/asks`) &&
+        url.searchParams.has("document") &&
+        !(await response.text()).includes(ask.id)
+      );
+    });
     await askCard.getByRole("button", { exact: true, name: "Answer" }).click();
     await page.getByRole("tab", { name: "Conversation" }).click();
     const conversationAsk = page.getByTestId(`ask-${ask.id}`);
+    await expect(conversationAsk.filter({ hasText: "Answered by" })).toHaveCount(1);
+    await listedAgain;
+    await page.evaluate(
+      () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))
+    );
     await expect(conversationAsk).toHaveCount(1);
+    letGo.resolve();
     await expect(conversationAsk).toContainText("Answered by");
   } finally {
     await context.close();
