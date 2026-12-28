@@ -281,7 +281,7 @@ func (c *Client) ListSuiteCheckRuns(ctx context.Context, token, owner, repo stri
 	var items int
 	return c.walkPages(path, pageWalk{perPage: objectsPerPage, maxPages: maxPages, items: &items}, func(target string, _ int) (*github.Response, bool, error) {
 		body, status, header, response, err := c.readListPage(ctx, token, target, restOptions{scope: c.TokenScope(token), limit: PollResponseLimit, raw: true}, nil)
-		body, status, err = c.ciReadAnswer(body, status, header, err)
+		_ = header
 		stop, visitErr := visit(body, status, err)
 		if visitErr != nil {
 			return nil, false, visitErr
