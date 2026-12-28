@@ -59,11 +59,11 @@ func New(t testing.TB, options ...Option) Server {
 	}
 	var composition app.Composition
 	mount := func(mux api.RouteMux, lifetime context.Context, deps api.Deps) api.Background {
-		composition = app.Build(set.modules, api.Deps{TestHooksEnabled: !set.noTestHooks})
+		composition = app.Build(set.modules, deps)
 		if len(composition.Faults) > 0 {
 			t.Fatalf("the composition refused the module list: %s", strings.Join(composition.Faults, "; "))
 		}
-		return app.MountModules(set.modules)(mux, lifetime, deps)
+		return composition.Mount(mux, lifetime)
 	}
 	mux := &routing.RecordingMux{}
 	background := routes.MountOn(appContext(t, !set.noTestHooks), mux, mount, roles.All)

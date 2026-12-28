@@ -7,6 +7,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -21,8 +22,6 @@ type ComposedRoute struct {
 // Key is the route as the server registers it: its method, a space and the pattern it is served
 // at.
 func (route ComposedRoute) Key() string { return route.Method() + " " + route.Pattern() }
-
-var boundHandlers = map[api.HandlerKey]http.HandlerFunc{}
 
 // Composition is a module list built for one server.
 type Composition struct {
@@ -64,7 +63,13 @@ func (c Composition) Mount(mux api.RouteMux, lifetime context.Context) api.Backg
 		reads[route.Key()] = route.Policy().Read
 	}
 	deps.Reads = func(name string) api.Read { return reads[name] }
-	return api.Register(mux, lifetime, deps)
+	background := api.Register(mux, lifetime, deps)
+	for _, line := range c.built {
+		if line.Background != nil {
+			line.Background(&background)
+		}
+	}
+	return background
 }
 
 // Compose is the Routes and the Faults of Build.
@@ -84,11 +89,22 @@ func Build(modules []Module, deps api.Deps) Composition {
 		composition.built = append(composition.built, module.Build(deps))
 	}
 	var faults []string
-	for _, line := range composition.built {
-		maps.Copy(boundHandlers, line.Frozen)
+	// Every module is built before a route is read, since a frozen row of one module is handled by
+	// another, wherever the two stand in the list.
+	frozen := map[api.HandlerKey]http.HandlerFunc{}
+	boundBy := map[api.HandlerKey]string{}
+	for index, line := range composition.built {
+		for _, key := range slices.Sorted(maps.Keys(line.Frozen)) {
+			if other, bound := boundBy[key]; bound {
+				faults = append(faults, fmt.Sprintf("the handler key %s is bound by %s and by %s", key, other, modules[index].Name))
+				continue
+			}
+			boundBy[key], frozen[key] = modules[index].Name, line.Frozen[key]
+		}
 	}
-	composition.deps.BoundHandlers = boundHandlers
+	composition.deps.BoundHandlers = frozen
 
+	named := map[api.HandlerKey]bool{}
 	declaredBy := map[string]string{}
 	for index, module := range modules {
 		for _, route := range composition.built[index].Rows {
@@ -102,13 +118,24 @@ func Build(modules []Module, deps api.Deps) Composition {
 			if owner := route.Module(); owner != module.Name {
 				faults = append(faults, fmt.Sprintf("%s: %s is a route of module %s", module.Name, key, owner))
 			}
-			if handlerKey := route.HandlerKey(); handlerKey != "" && boundHandlers[handlerKey] == nil {
+			handled, handlerKey := route.Handled(), route.HandlerKey()
+			if handlerKey != "" {
+				named[handlerKey] = true
+				handled = frozen[handlerKey] != nil
+			}
+			switch {
+			case handlerKey != "" && boundBy[handlerKey] == "":
 				faults = append(faults, fmt.Sprintf("%s: %s names the handler key %s, which no module binds", module.Name, key, handlerKey))
-			} else if handlerKey == "" && !route.Handled() {
+			case !handled:
 				faults = append(faults, fmt.Sprintf("%s: %s has no handler", module.Name, key))
 			}
 			faults = append(faults, policyFaults(entry)...)
 			composition.Routes = append(composition.Routes, entry)
+		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(boundBy)) {
+		if !named[key] {
+			faults = append(faults, fmt.Sprintf("%s binds the handler key %s, which no frozen row names", boundBy[key], key))
 		}
 	}
 	composition.Faults = faults
