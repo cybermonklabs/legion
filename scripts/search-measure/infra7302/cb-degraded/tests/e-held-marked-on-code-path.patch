@@ -1,0 +1,21 @@
+--- a/packages/envoy/internal/dispatch/api/search_meaning_vectors_parallel.go
++++ b/packages/envoy/internal/dispatch/api/search_meaning_vectors_parallel.go
+@@ -1209,3 +1209,6 @@
+ 	}
++	if item.kind == meaningCodeItem {
++		batch.Queue(meaningGraphCheckSQL[item.arm.graph.Key], item.project)
++	}
+ 	if savepoint {
+ 		batch.Queue(meaningItemRelease)
+@@ -1236,3 +1239,3 @@
+-		if walk {
++		if walk || item.kind == meaningCodeItem {
+ 			if err := results.QueryRow().Scan(&answer.held); err != nil {
+ 				return err
+@@ -1442,3 +1445,6 @@
+ 	case meaningCodeItem:
++		if !answer.held {
++			q.causes = append(q.causes, searchCauseGraphHeld)
++		}
+ 		rows.walks[item.project] = read
+ 	}
