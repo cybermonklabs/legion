@@ -68,7 +68,7 @@ func Configs() map[string]nats.StreamConfig {
 				panic(err)
 			}
 			config = *row.Stream
-		default:
+		case bus.PrivateProjectsBucket:
 			config.AllowRollup = true
 		}
 		configs["KV_"+bucket] = config
