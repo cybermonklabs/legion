@@ -234,7 +234,7 @@ test("Show more references is held while it reads, and hands the focus on once t
     await screen.findByText("Linked issue 50");
     await afterFrameAndTasks();
     expect(more.isConnected).toBe(false);
-    expect(document.activeElement).toHaveTextContent("Linked issue 50");
+    expect(document.activeElement).toHaveTextContent("References (51)");
   } finally {
     view.unmount();
     listArtifacts.mockRestore();

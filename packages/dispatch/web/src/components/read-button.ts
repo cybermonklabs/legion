@@ -53,7 +53,7 @@ export function readOut(read: Pick<ButtonRead, "fetchStatus">): boolean {
  * press for `ACTION_BOUND_MS` more, since a read that the page starts by itself can bring the answer.
  *
  * The place that draws the button has to stay drawn while a read is out. So a place that shows an
- * error draws it from `usePageRead` or `standsFailed`: `isError` is false as soon as a first read is
+ * error draws it from `usePageRead` or `readFailed`: `isError` is false as soon as a first read is
  * asked again.
  */
 export function useReadButton({
@@ -92,13 +92,17 @@ export function useReadButton({
   useEffect(() => end, [end]);
   const latest = useRef(landing);
   latest.current = landing;
-  const ref = useCallback((control: HTMLElement | null) => {
-    if (control === null) return undefined;
-    return () => {
-      const to = latest.current;
-      if (to !== undefined && press.current !== null) handFocusOn(control, press.current.of, to);
-    };
-  }, []);
+  const ref = useCallback(
+    (control: HTMLElement | null) => {
+      if (control === null) return undefined;
+      return () => {
+        const to = latest.current;
+        if (to !== undefined && press.current !== null) handFocusOn(control, press.current.of, to);
+        end();
+      };
+    },
+    [end]
+  );
   return {
     label: out ? words.busy : words.idle,
     out,

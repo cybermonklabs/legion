@@ -435,7 +435,7 @@ export function ReferencedBy({
           <button
             className={`font-medium underline ${tokens.link}`}
             {...again.props}
-            ref={retryRef}
+            ref={retryRef ?? again.props.ref}
             type="button"
           >
             {again.label}
