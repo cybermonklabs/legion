@@ -286,7 +286,7 @@ describe("late Claude episode rejection through real callbacks", () => {
     const restoredKinds: string[] = []
 
     // sendGithubWithheldOnce equivalent from the channel server.
-    const sendOnce = (outage: { kind: string; why: string }): void => {
+    const sendOnce = (_outage: { kind: string; why: string }): void => {
       if (githubWithheldNoticed) return
       githubWithheldNoticed = true
       const episode = githubWithheldEpisode
