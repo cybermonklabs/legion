@@ -385,22 +385,22 @@ func TestAWriteCannotGrowADocumentPastWhatOneUploadMayHold(t *testing.T) {
 			t.Parallel()
 			memory := newMemoryHarness(t)
 			insert := map[string]any{"op": "insert", "after": shape.after, "markdown": shape.chunk}
-			// Only the cold writes below are measured, so a writer at Go's default GOGC grows the document.
 			server := memory.startWriter(t)
 			issue := server.createIssue(t, "Growth by "+shape.name, shape.spec)
 			refused := false
-			for index := range shape.inserts {
-				var answer response
-				server.unindexed(t, func() { answer = server.edit(t, issue.PrimaryArtifactID, insert) })
-				t.Logf("insert %d: %d: %.200s", index+1, answer.status, answer.body)
-				switch {
-				case answer.status == http.StatusOK && !refused:
-				case refusedWithAdvice(answer):
-					refused = true
-				default:
-					t.Errorf("insert %d answered %d %.300s, want 200 until one is refused with 413 CAP_EXCEEDED saying to shorten the change, and 413 after it", index+1, answer.status, answer.body)
+			server.unindexed(t, func() {
+				for index := range shape.inserts {
+					answer := server.edit(t, issue.PrimaryArtifactID, insert)
+					t.Logf("insert %d: %d: %.200s", index+1, answer.status, answer.body)
+					switch {
+					case answer.status == http.StatusOK && !refused:
+					case refusedWithAdvice(answer):
+						refused = true
+					default:
+						t.Errorf("insert %d answered %d %.300s, want 200 until one is refused with 413 CAP_EXCEEDED saying to shorten the change, and 413 after it", index+1, answer.status, answer.body)
+					}
 				}
-			}
+			})
 			if !refused {
 				t.Errorf("all %d inserts were taken, want the document's growth refused", shape.inserts)
 			}

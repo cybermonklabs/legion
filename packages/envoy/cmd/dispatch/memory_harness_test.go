@@ -703,8 +703,6 @@ func (p *memoryServer) peakAboveIdle(t *testing.T, during func()) int64 {
 	return peak
 }
 
-// unindexed runs during with the block-index lease held, as a measured window does, and fails if
-// the server indexed blocks while it ran; it takes no memory reading, so a writer may run it.
 func (p *memoryServer) unindexed(t *testing.T, during func()) {
 	t.Helper()
 	release, err := p.holdBlockIndexLease()
@@ -712,10 +710,15 @@ func (p *memoryServer) unindexed(t *testing.T, during func()) {
 		reportMemoryWindowError(t, "", err)
 		t.FailNow()
 	}
+	defer func() {
+		if err := release(); err != nil {
+			t.Error(err)
+		}
+	}()
 	opened := time.Now()
 	written := p.output.Len()
 	during()
-	if err := errors.Join(noBlockIndexPass(p.outputFrom(written), opened), release()); err != nil {
+	if err := noBlockIndexPass(p.outputFrom(written), opened); err != nil {
 		t.Fatal(err)
 	}
 }
