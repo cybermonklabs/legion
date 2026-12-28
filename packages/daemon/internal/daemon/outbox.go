@@ -3081,6 +3081,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		}
 		if workflowStart(payload) {
 			if record.OutOfWorkflow(issue.Status) {
+				if deliveredReview != nil && record.VerificationParked(issue) {
+					return wait.Routine(wait.Errorf("the assigned review of %s waits for the issue to resume", issue.Key))
+				}
 				r.log.Info("outbox start of an issue that has left the workflow; finished without acting", "row", row.ID,
 					"issue", issue.Key, "status", issue.Status, "role", payload.Role)
 				return r.owedRowDropped(ctx, issue.Key, payload)
