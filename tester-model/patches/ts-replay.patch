@@ -1,0 +1,34 @@
+diff --git a/packages/envoy/internal/dispatch/legion/fence.go b/packages/envoy/internal/dispatch/legion/fence.go
+index 55c04f6..d739aff 100644
+--- a/packages/envoy/internal/dispatch/legion/fence.go
++++ b/packages/envoy/internal/dispatch/legion/fence.go
+@@ -222,6 +222,9 @@ func TransactionStep(project string, epoch int64, count func(outcome string, sta
+ 		if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+ 			return fmt.Errorf("check the Legion fence of %s: %w", project, err)
+ 		}
++		if fence == epoch+1 { // tester control, never for merge: a write one epoch below the fence commits
++			fence = epoch
++		}
+ 		switch {
+ 		case !wrote:
+ 			return nil
+diff --git a/packages/envoy/internal/dispatch/legion/fencemodel/run.sh b/packages/envoy/internal/dispatch/legion/fencemodel/run.sh
+index a4d3836..54f4f76 100755
+--- a/packages/envoy/internal/dispatch/legion/fencemodel/run.sh
++++ b/packages/envoy/internal/dispatch/legion/fencemodel/run.sh
+@@ -10,13 +10,6 @@ shift
+   cd "$(dirname "${BASH_SOURCE[0]}")"
+   export GO_TEST_WRAP=0
+   unset GO_TEST_RUN_FROM_BAZEL TESTBRIDGE_TEST_ONLY TESTBRIDGE_TEST_RUNNER_FAIL_FAST TEST_TOTAL_SHARDS
+-  expected=$'TestReplayRaiseSetupFailures\nTestReplayRaiseControl'
+-  pattern="^(${expected//$'\n'/|})\$"
+-  listed=$("$binary" -test.list "$pattern")
+-  if [[ $listed != "$expected" ]]; then
+-    printf 'run.sh: %s lists other setup regressions than the two it must run:\n%s\n' "$binary" "$listed" >&2
+-    exit 1
+-  fi
+-  "$binary" -test.v -test.count=1 -test.paniconexit0 -test.run "$pattern"
++  export LEGION_MODEL_SEEDS=29447 LEGION_MODEL_CASES=24
++  "$binary" -test.v -test.count=1 -test.paniconexit0 -test.run '^TestTheFenceCodeAgreesWithItsModel$'
+ )
+-exec "$@"
