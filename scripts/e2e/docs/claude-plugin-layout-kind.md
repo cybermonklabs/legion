@@ -12,8 +12,8 @@ bash scripts/e2e/claude-plugin-layout-kind.sh
 The head boot runs a published worker image, which the script resolves by digest through `kind_sandbox_worker_image`.
 When the checkout differs from an ancestor only in the driver package's Go tests (`packages/daemon/internal/daemon/*_test.go`) and under `scripts/e2e`, set `CLAUDE_PLUGIN_LAYOUT_KIND_IMAGE_COMMIT=<commit>` to that ancestor, and the head boot uses the ancestor's image; no image is built.
 Otherwise the script uses the image of the checkout's own commit, which must be published first: `gh workflow run release.yaml --repo cybermonklabs/legion --ref main -f source_commit=<full-commit-sha>` starts that build, for those allowed to run it, and its test image publisher pushes the image.
-In both cases the script refuses a checkout that differs from the image's commit outside those paths: in the commits between them, compared with renames split into deletion and addition, in an uncommitted change, or in any untracked or ignored file of the checkout.
-It passes untracked and ignored paths under a `node_modules/` directory, where the broker step's `bun install` writes from the tracked lockfiles; it matches the path only and does not check what those directories hold.
+In both cases the commits between the image's commit and `HEAD`, compared with renames split into deletion and addition, may change only those paths.
+The script also refuses any uncommitted change, since its receipt names `HEAD` as the code that ran, and any untracked or ignored file of the checkout except under a `node_modules/` directory, where the broker step's `bun install` writes from the tracked lockfiles; that exception matches the path only, does not check what those directories hold, and does not cover a tracked file.
 It also refuses an image commit that is not an ancestor of `HEAD`, and a driver package that embeds files by a pattern that could take in a test file.
 Go builds leave test files out and no stage of the worker image copies `scripts/e2e`, so that image holds the checkout's code; the driver, and the daemon it boots, are built from the checkout itself.
 Run it from a clean checkout, and keep `CLAUDE_PLUGIN_LAYOUT_KIND_EVIDENCE_DIR` outside it.
@@ -45,7 +45,7 @@ No model service, deployment secret or operator kubeconfig is used.
 Every cluster operation names the run's own kubeconfig and context.
 
 `TestClaudePluginLayoutOnAnOlderWorkerLive` in `packages/daemon/internal/daemon/claude_plugin_layout_kind_live_test.go` builds behind `e2e`.
-It boots the head daemon through `overrides.runtime`, using `burstableLiveRuntime` over the daemon's own store and worker stream, with `opts.Agent = nil` and the real `keptPodStart` recorder.
+It boots the head daemon through `overrides.runtime`, using `burstableLiveRuntimeAt` with each boot's leak-check setting over the daemon's own store and worker stream, with `opts.Agent = nil` and the real `keptPodStart` recorder.
 This test seam bypasses normal runtime assembly and boot checks, including the strict current-image plugin probe.
 
 A normal clean boot does not launch a role on the older image.
@@ -93,7 +93,8 @@ A boot may start a seeded claim itself, so for A's and C's first launches the dr
 A's issue is seeded at `testing`, so A's implementer has no open step and is owed no phase task.
 A phase worker's task carries the plugin floor `api.TaskPluginFloor()`, and the daemon holds it from a session whose plugin is older, as the older image's contract 330 is; the operator's delivery would then be refused behind that held task.
 The operator's retry of A relaunches the claim without restarting a phase, and the boot over A's kept pod owes its implementer no phase task.
-C is seeded at `implementing`, so the head daemon owes its implementer a phase task with the plugin floor, which the head image's plugin meets. The driver does not check that C's startup turn ran that task; it checks only the resting state below.
+C is seeded at `implementing`, so the head daemon owes its implementer a phase task with the plugin floor, which the head image's plugin meets.
+The driver does not check that C's startup turn ran that task; it checks only the resting state below.
 `TestLayoutOlderSeedOwesAnOlderPluginNoTask` exercises both paths with a fake runtime.
 It checks the recorded outbox writes after the workflow handles the retry launch's Ready and the boot's older-plugin task check.
 It also checks that the retried claim registers below the floor and that its first prompt carries the operator's task with a plugin floor of zero.

@@ -1,6 +1,6 @@
 # Overview
 
-Each script here runs real binaries built from the checkout, or the worker image published for its commit, against real dependencies on this box and fails loudly on the first step that does not hold.
+Each script here runs real binaries built from the checkout, or a worker image published for its commit or, where its guide allows, for an ancestor, against real dependencies on this box and fails loudly on the first step that does not hold.
 Some are a stage's gate for the Go coordinator
 — unit tests do not gate a stage, these do; others prove one capability end to end against the world it will run in.
 A later stage's script lands beside these;

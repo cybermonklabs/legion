@@ -75,11 +75,14 @@ if [ -n "${CLAUDE_PLUGIN_LAYOUT_KIND_IMAGE_COMMIT:-}" ]; then
   git -C "$root" merge-base --is-ancestor "$image_commit" "$head" || fail "image commit $image_commit is not an ancestor of $head"
 fi
 changed=$(git -C "$root" diff --no-renames --name-only "$image_commit" "$head") || fail "compare $head with $image_commit"
+outside=$(printf '%s\n' "$changed" | grep -Ev '^$|^packages/daemon/internal/daemon/[^/]+_test\.go$|^scripts/e2e/') ||
+  [ $? -eq 1 ] || fail "filter the files $head changes from $image_commit"
+[ -z "$outside" ] || fail "commit $head differs from image commit $image_commit outside the driver package's Go tests and scripts/e2e: $outside"
 uncommitted=$(git -C "$root" diff --no-renames --name-only HEAD) || fail "compare the checkout with $head"
+[ -z "$uncommitted" ] || fail "the checkout changes $head without a commit, so a receipt naming $head would not name the code that ran: $uncommitted"
 others=$(git -C "$root" ls-files --others --directory --no-empty-directory) || fail "list the checkout's untracked and ignored files"
-outside=$(printf '%s\n' "$changed" "$uncommitted" "$others" | grep -Ev '^$|^packages/daemon/internal/daemon/[^/]+_test\.go$|^scripts/e2e/|(^|/)node_modules/') ||
-  [ $? -eq 1 ] || fail "filter the checkout's changed files"
-[ -z "$outside" ] || fail "the checkout differs from image commit $image_commit outside the driver package's Go tests and scripts/e2e: $outside"
+stray=$(printf '%s\n' "$others" | grep -Ev '^$|(^|/)node_modules/') || [ $? -eq 1 ] || fail "filter the checkout's untracked and ignored files"
+[ -z "$stray" ] || fail "the checkout holds untracked or ignored files outside node_modules/, which the proof could build from: $stray"
 embeds=$(git -C "$root" grep -hE '^[[:space:]]*//go:embed([[:space:]]|$)' "$head" -- ':(glob)packages/daemon/internal/daemon/*.go' ':(exclude,glob)packages/daemon/internal/daemon/*_test.go') ||
   [ $? -eq 1 ] || fail "read the driver package's embed directives"
 while read -r -a embed; do
