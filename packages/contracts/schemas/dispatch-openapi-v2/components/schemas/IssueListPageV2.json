@@ -21,6 +21,12 @@
     "limit": {
       "type": "integer"
     },
+    "next_cursor": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "offset": {
       "type": "integer"
     },

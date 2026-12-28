@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -45,6 +46,27 @@ func TestUnfinishedBootRepairRetriesWithCappedExponentialBackoff(t *testing.T) {
 		clk.Set(deadline)
 		testwait.Receive(t, "the next failed repair attempt", attempted)
 	}
+}
+
+func TestOrderFillRunsAsABootRepair(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db := storetest.Open(t)
+	var deps bootRepairDeps
+	deps.System = db
+	for _, job := range bootRepairJobs {
+		if job.name != "fill-issue-order" {
+			continue
+		}
+		if job.periodic || !job.run(ctx, &deps) {
+			t.Fatal("the boot repair did not complete against the system store")
+		}
+		if done, err := db.IssueOrderFillDone(ctx); err != nil || !done {
+			t.Fatalf("completion after boot repair = %t: %v", done, err)
+		}
+		return
+	}
+	t.Fatal("no issue order boot repair was registered")
 }
 
 func seedLegacyBootReviews(t *testing.T, db *store.Store, n int) {

@@ -269,25 +269,28 @@ async function expectPriorityControl(scope: Locator, seeded: Seeded, side: Side)
   const control = listForm(scope, "priority", "control");
   const trigger = control.locator("[data-issue-priority]");
   await expect(trigger).toHaveRole("button");
+  const description = await control.locator("[id].sr-only").innerText();
+  await expect(trigger).toHaveAccessibleDescription(description);
+  expect(description).toMatch(/board rank/i);
   if (side === "own") {
     await expect(trigger).toHaveAccessibleName(`Priority of ${key} P1`);
-    await expect(trigger).toHaveAccessibleDescription("");
-    await expectExposed(control, [`- button "Priority of ${key} P1": P1`]);
+    await expectExposed(control, [`- button "Priority of ${key} P1": P1`, `- text: ${description}`]);
     return;
   }
   await expect(trigger).toHaveAccessibleName(`Priority of ${key} P0`);
-  await expect(trigger).toHaveAccessibleDescription(inheritedWords(seeded));
+  expect(description).toContain(inheritedWords(seeded));
   await expectExposed(control, [
     `- button "Priority of ${key} P0": P0`,
     "- text: · from",
     `- link "${seeded.parent.key}":`,
     `  - /url: /issues/${seeded.parent.key}`,
-    `- text: ${inheritedWords(seeded)}`,
+    `- text: ${description}`,
   ]);
 }
 
 async function expectPriorityTag(scope: Locator, seeded: Seeded, side: Side): Promise<void> {
   const tag = listForm(scope, "priority", "tag");
+  await expect(tag).toHaveAccessibleDescription(/board rank/i);
   if (side === "own") {
     await expect(tag).toHaveAccessibleName("");
     await expectExposed(tag, ["- text: P1"]);
@@ -295,7 +298,7 @@ async function expectPriorityTag(scope: Locator, seeded: Seeded, side: Side): Pr
   }
   await expect(tag).toHaveRole("img");
   await expect(tag).toHaveAccessibleName(inheritedWords(seeded));
-  await expect(tag).toHaveAccessibleDescription(inheritedWords(seeded));
+  await expect(tag).toHaveAccessibleDescription(new RegExp(inheritedWords(seeded)));
   await expectExposed(tag, [`- img "${inheritedWords(seeded)}": P0`]);
 }
 

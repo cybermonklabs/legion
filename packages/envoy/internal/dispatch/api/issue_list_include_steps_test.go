@@ -162,6 +162,9 @@ func TestIssueListIncludeStepsCarriesEachIssuesRuns(t *testing.T) {
 
 	keys := "key=" + ran + "&key=" + idle
 	reads := []string{
+		"/api/v2/projects/LEG/issues?sort=rank",
+		"/api/v2/issues?sort=priority&" + keys,
+		"/api/v2/issues?sort=rank&ancestor=" + root,
 		"/api/v2/projects/LEG/issues",
 		"/api/v2/issues?project=LEG",
 		"/api/v2/issues?" + keys,

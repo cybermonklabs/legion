@@ -50,7 +50,8 @@ func loadBoardIssues(t *testing.T, issues map[string]storedIssueMeta, query func
 
 // TestEachBoardFilterAnswersOnlyWhatItsReaderMayRead holds q=, roots=, open_asks=, unread=,
 // claim=takeable, claim=unclaimed and roots=, claim=unclaimed and unread= together to the access
-// rule on both /api/v2 issue-list routes, in both sorts and beside ancestor=, over
+// rule on both /api/v2 issue-list routes, in both sorts and beside ancestor= (which
+// rejects a simultaneous roots=true selection for both readers), over
 // issuelistseed.AccessTree with the board's asks and read marks (issuelistseed.WriteBoard), one
 // claiming session the listener lists and one issue a person claims: as PB's member and as the
 // outsider PB is hidden from, every page joined is exactly the oracle's issues of the projects the
@@ -163,6 +164,13 @@ func TestEachBoardFilterAnswersOnlyWhatItsReaderMayRead(t *testing.T) {
 						{"PA's route by reversed status", "/api/v2/projects/" + corpus.PublicProject + "/issues?sort=-status&" + f.query, func(b boardIssue) bool { return b.Project == corpus.PublicProject }},
 						{"below the root", "/api/v2/issues?ancestor=" + corpus.Root + "&" + f.query, func(b boardIssue) bool { return subtree[b.Key] }},
 					} {
+						if read.name == "below the root" && strings.Contains(f.query, "roots=true") {
+							answer := send(read.target)
+							if answer.Code != http.StatusBadRequest || !strings.Contains(answer.Body.String(), `"code":"INVALID_QUERY"`) {
+								t.Errorf("%s reads incompatible scopes %s: %d %s", login, read.target, answer.Code, answer.Body.String())
+							}
+							continue
+						}
 						want := map[string]bool{}
 						for key, b := range issues {
 							if sees(b.storedIssueMeta) && read.in(b) && f.keeps(b, login, sees) {

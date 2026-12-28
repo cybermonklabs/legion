@@ -90,10 +90,11 @@ type PositionField struct {
 }
 
 type ListBounds struct {
-	Default int
-	Max     int
-	Whole   bool
-	Counts  bool
+	Default    int
+	Max        int
+	Whole      bool
+	Counts     bool
+	TotalOrder bool
 }
 
 func (bounds ListBounds) Limits() (least, fallback, most int) {

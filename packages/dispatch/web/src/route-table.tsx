@@ -3,6 +3,7 @@ import { matchRoutes } from "react-router-dom";
 
 import { LiveViewRoute } from "./features/agent-view/MountedLiveViews";
 import { MachineLoginRoute } from "./features/credentials/MachineLoginRoute";
+import { useIssuesAcrossPreview } from "./features/issues-across/IssuesAcrossPreference";
 import { NotFoundPage } from "./features/shell/NotFoundPage";
 import { ROUTES, type RouteEntry, type RouteId } from "./route-data";
 import { RouteRedirect } from "./route-redirect";
@@ -24,6 +25,8 @@ export const ROUTE_LOADERS = {
   machines: () => import("./features/machines/MachinesPage").then((module) => module.MachinesPage),
   machine: () => import("./features/machines/MachinePage").then((module) => module.MachinePage),
   issue: () => import("./features/issue-page/IssuePage").then((module) => module.IssuePage),
+  issues: () =>
+    import("./features/issues-across/IssuesAcrossPage").then((module) => module.IssuesAcrossPage),
   priorities: () =>
     import("./features/priorities/PrioritiesPage").then((module) => module.PrioritiesPage),
   priority: () =>
@@ -79,6 +82,16 @@ const LAZY_ROUTE_COMPONENTS = Object.fromEntries(
   (Object.keys(LAZY_ROUTES) as LazyRouteId[]).map((id) => [id, LAZY_ROUTES[id].component])
 ) as { [K in LazyRouteId]: RouteComponent };
 
+const PREVIEW_ROUTES = new Set<string>(
+  ROUTES.filter((entry) => "preview" in entry).map((entry) => entry.id)
+);
+
+function IssuesRoute({ route }: { route: RouteEntry }) {
+  const [shown] = useIssuesAcrossPreview();
+  const Page = LAZY_ROUTE_COMPONENTS.issues;
+  return shown ? <Page route={route} /> : <NotFoundPage />;
+}
+
 function isLazyRoute(id: string): id is LazyRouteId {
   return Object.hasOwn(LAZY_ROUTES, id);
 }
@@ -94,7 +107,10 @@ export function routeAt(pathname: string): { id: string; markdown: boolean } | u
 export function preloadRoute(
   route: { id: string } | undefined
 ): Promise<RouteComponent> | undefined {
-  return route !== undefined && isLazyRoute(route.id) ? LAZY_ROUTES[route.id].preload() : undefined;
+  if (route === undefined || !isLazyRoute(route.id) || PREVIEW_ROUTES.has(route.id)) {
+    return undefined;
+  }
+  return LAZY_ROUTES[route.id].preload();
 }
 
 export const ROUTE_COMPONENTS: Record<RouteId, RouteComponent> = {
@@ -105,4 +121,5 @@ export const ROUTE_COMPONENTS: Record<RouteId, RouteComponent> = {
   "machine-login": MachineLoginRoute,
   "not-found": NotFoundPage,
   ...LAZY_ROUTE_COMPONENTS,
+  issues: IssuesRoute,
 };
