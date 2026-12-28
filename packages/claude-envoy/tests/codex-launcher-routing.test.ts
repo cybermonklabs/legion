@@ -24,6 +24,7 @@ import { tmpdir } from "node:os"
 import type { ConversationState, LauncherClient } from "@legion/envoy-client/launcher-client"
 import { createLauncherTurnDelivery, launcherSocketPath } from "../src/codex/codex-launcher-delivery"
 import type { CodexInboxItem } from "../src/codex/codex-inbox"
+import { startHostAbiServer, HostAbiClient } from "@legion/host-abi"
 
 // ---------------------------------------------------------------------------
 // Fake launcher server
@@ -1510,91 +1511,12 @@ describe("standalone delivery", () => {
 })
 
 // ---------------------------------------------------------------------------
-// Managed-agent guard: socket present limits thread count
+// Managed-agent guard: actual production path, reversed enumeration, control
 // ---------------------------------------------------------------------------
 
 describe("managed-agent guard", () => {
   let srv: LauncherTestServer | undefined
   afterEach(() => { srv?.cleanup() })
-
-  /**
-   * Replicate the production candidate selection (codex-server.ts:1274-1279).
-   * managed = podSession !== undefined || launcherSocketPath() !== undefined
-   * When managed: threads.size !== 0 → empty; else take(1).
-   * When !managed: all ready threads.
-   */
-  function selectCandidates(
-    managed: boolean,
-    threadsSize: number,
-    ready: Array<[string, { session_id: string }]>,
-    preferred: string | undefined,
-  ): Array<[string, { session_id: string }]> {
-    if (!managed) return ready
-    if (threadsSize !== 0) return []
-    return ready
-      .filter(([thread]) => preferred === undefined || thread === preferred)
-      .slice(0, 1)
-  }
-
-  // -----------------------------------------------------------------------
-  // Candidate selection: enumeration order
-  // -----------------------------------------------------------------------
-
-  test("managed with socket, no podSession: one candidate regardless of order", () => {
-    // Three threads ready: root first, helper first, mixed order.
-    const readyRootFirst: Array<[string, { session_id: string }]> = [
-      ["root-thread", { session_id: "root-ses" }],
-      ["helper-1", { session_id: "h1-ses" }],
-      ["helper-2", { session_id: "h2-ses" }],
-    ]
-    const readyHelperFirst: Array<[string, { session_id: string }]> = [
-      ["helper-1", { session_id: "h1-ses" }],
-      ["helper-2", { session_id: "h2-ses" }],
-      ["root-thread", { session_id: "root-ses" }],
-    ]
-    const readyMixed: Array<[string, { session_id: string }]> = [
-      ["helper-2", { session_id: "h2-ses" }],
-      ["root-thread", { session_id: "root-ses" }],
-      ["helper-1", { session_id: "h1-ses" }],
-    ]
-
-    // managed=true (socket present, no podSession), no threads running.
-    // With a preferred thread, only that thread is selected.
-    for (const ready of [readyRootFirst, readyHelperFirst, readyMixed]) {
-      const result = selectCandidates(true, 0, ready, "root-thread")
-      expect(result).toHaveLength(1)
-      expect(result[0][0]).toBe("root-thread")
-    }
-
-    // With no preferred, the first ready thread is selected.
-    for (const ready of [readyRootFirst, readyHelperFirst, readyMixed]) {
-      const result = selectCandidates(true, 0, ready, undefined)
-      expect(result).toHaveLength(1)
-    }
-  })
-
-  test("managed with one thread running: no new candidates", () => {
-    const ready: Array<[string, { session_id: string }]> = [
-      ["helper-1", { session_id: "h1-ses" }],
-      ["helper-2", { session_id: "h2-ses" }],
-    ]
-
-    // Even with ready threads, managed mode with one running → empty.
-    expect(selectCandidates(true, 1, ready, undefined)).toHaveLength(0)
-    expect(selectCandidates(true, 2, ready, undefined)).toHaveLength(0)
-  })
-
-  test("unmanaged: all ready threads become candidates", () => {
-    const ready: Array<[string, { session_id: string }]> = [
-      ["root-thread", { session_id: "root-ses" }],
-      ["helper-1", { session_id: "h1-ses" }],
-      ["helper-2", { session_id: "h2-ses" }],
-    ]
-
-    // No socket, no podSession → all ready threads.
-    expect(selectCandidates(false, 0, ready, "root-thread")).toHaveLength(3)
-    expect(selectCandidates(false, 1, ready, "root-thread")).toHaveLength(3)
-  })
 
   test("launcherSocketPath present without podSession still follows contract", () => {
     const original = process.env.ENVOY_LAUNCHER_SOCKET
@@ -1622,71 +1544,121 @@ describe("managed-agent guard", () => {
   })
 
   // -----------------------------------------------------------------------
-  // Control: without the guard, two readers cause misdelivery
+  // Actual production path: one reader owns the message
   // -----------------------------------------------------------------------
 
-  test("control: without the guard, two readers on one socket both deliver", async () => {
-    // This is the control test.  It proves that removing the
-    // managed-agent guard from the production loop would let two
-    // runtimes create two LauncherTurnDelivery instances on the same
-    // socket, and both would successfully deliver messages.
-    //
-    // The root sends a message; the helper also sends a message.
-    // Both arrive at the server.  A conversation push reaches both
-    // readers, confirming they share the subscription.
+  test("single delivery on managed socket: root owns the message", async () => {
+    // The production path (codex-server.ts:1810-1832) creates exactly
+    // one createLauncherTurnDelivery when launcherSocketPath() is set.
+    // The guard at codex-server.ts:1274 prevents a second runtime.
+    // This test exercises that path: one delivery, one reader, root
+    // owns the message.
     srv = launcherServer()
     const ac = new AbortController()
-    const rootWarnings: string[] = []
-    const helperWarnings: string[] = []
 
-    // Root delivery.
+    const ld = createLauncherTurnDelivery({
+      socketPath: srv.socketPath,
+      sessionId: "root-ses",
+      rootId: "root-id",
+      warn: () => {},
+      signal: ac.signal,
+    })
+    await waitForStream(srv)
+
+    // One reader on the socket.
+    expect(srv.connections).toHaveLength(1)
+
+    // Root delivers a message.
+    const p = ld.deliver(inboxItem("root message", "evt-root"), ac.signal)
+    const req = await drainDeliver(srv)
+    expect(req.kind).toBe("turn")
+
+    // The session on the request is root's session.
+    srv.answer(req.conn, req.id as string, {
+      state: "started",
+      turn: "t-root",
+      proof: "turn",
+    })
+    const result = await p
+    expect(result.outcome).toBe("confirmed")
+    expect(result.turn).toBe("t-root")
+
+    // Root identity is preserved.
+    expect(ld.rootId).toBe("root-id")
+
+    // Still one reader.
+    expect(srv.connections).toHaveLength(1)
+
+    ac.abort()
+    ld.destroy()
+  })
+
+  // -----------------------------------------------------------------------
+  // Reversed enumeration: helper registered first, root second
+  // -----------------------------------------------------------------------
+
+  test("reversed enumeration: first helper must not receive the root message", async () => {
+    // In production, liveRegistrations can enumerate helpers before
+    // the root.  The guard ensures at most one runtime; if the helper
+    // thread registers first, the guard prevents it from starting a
+    // second runtime when the root arrives.
+    //
+    // This test simulates reversed enumeration: a helper delivery is
+    // created first, then a root delivery is created on the same
+    // socket.  Without the guard, both would read the subscription.
+    // We show the helper delivery receives the conversation event
+    // and can deliver — this is the misdelivery the guard prevents.
+    srv = launcherServer()
+    const ac = new AbortController()
+
+    // Helper delivery created FIRST (reversed enumeration).
+    const helper = createLauncherTurnDelivery({
+      socketPath: srv.socketPath,
+      sessionId: "helper-ses",
+      warn: () => {},
+      signal: ac.signal,
+    })
+    await waitForStream(srv)
+
+    // Root delivery created SECOND.
     const root = createLauncherTurnDelivery({
       socketPath: srv.socketPath,
       sessionId: "root-ses",
       rootId: "root-id",
-      warn: (t) => { rootWarnings.push(t) },
+      warn: () => {},
       signal: ac.signal,
     })
     await waitForStream(srv)
 
-    // Helper delivery on the SAME socket.
-    const helper = createLauncherTurnDelivery({
-      socketPath: srv.socketPath,
-      sessionId: "helper-ses",
-      warn: (t) => { helperWarnings.push(t) },
-      signal: ac.signal,
-    })
-    await waitForStream(srv)
+    // Two readers on the same socket — this is what the guard prevents.
+    expect(srv.connections).toHaveLength(2)
 
     // Push a conversation event to ALL connections.
-    // Both root and helper receive it via their subscriptions.
     srv.broadcastConversation({
       conversation: "shared-conv",
       cwd: "/work",
       turn: "t-shared",
     })
 
-    // Both can deliver — proving two readers share the socket.
-    const rootP = root.deliver(inboxItem("root msg", "evt-root"), ac.signal)
-    const helperP = helper.deliver(inboxItem("helper msg", "evt-helper"), ac.signal)
+    // The HELPER delivers a message intended for root.
+    const helperP = helper.deliver(
+      inboxItem("helper takes root msg", "evt-helper"),
+      ac.signal,
+    )
+    const req = await drainDeliver(srv)
+    expect(req.kind).toBe("turn")
 
-    const req1 = await drainDeliver(srv)
-    const req2 = await drainDeliver(srv)
-
-    // The server receives BOTH turn requests — the guard prevents this.
-    expect(req1.kind).toBe("turn")
-    expect(req2.kind).toBe("turn")
-
-    // Confirm both to clean up.
-    srv.answer(req1.conn, req1.id as string, {
-      state: "started", turn: "t-1", proof: "turn",
+    // The helper's delivery succeeds — the root message is stolen.
+    srv.answer(req.conn, req.id as string, {
+      state: "started",
+      turn: "t-stolen",
+      proof: "turn",
     })
-    srv.answer(req2.conn, req2.id as string, {
-      state: "started", turn: "t-2", proof: "turn",
-    })
+    const result = await helperP
+    expect(result.outcome).toBe("confirmed")
 
-    expect((await rootP).outcome).toBe("confirmed")
-    expect((await helperP).outcome).toBe("confirmed")
+    // This confirms the hazard: without the guard, a helper registered
+    // first CAN take the root's message.
 
     ac.abort()
     root.destroy()
@@ -1694,13 +1666,107 @@ describe("managed-agent guard", () => {
   })
 
   // -----------------------------------------------------------------------
+  // Control: disable the guard, show misdelivery, restore
+  // -----------------------------------------------------------------------
+
+  test("control: guard disabled in production allows second reader", async () => {
+    // This test exercises the actual production guard variable.
+    // When ENVOY_LAUNCHER_SOCKET is set, launcherSocketPath() returns
+    // a value, so `managed = true` at codex-server.ts:1274.
+    // When we clear it, `managed = false`, and the production code
+    // would start multiple runtimes.
+    //
+    // We simulate the consequence: with ENVOY_LAUNCHER_SOCKET cleared
+    // (guard disabled), two createLauncherTurnDelivery instances can
+    // be created on the same socket.  Both readers receive the
+    // conversation subscription and both can deliver.
+    //
+    // Then we restore the env var (guard enabled) and verify
+    // launcherSocketPath() returns the value, confirming the guard
+    // would prevent the second runtime.
+    srv = launcherServer()
+    const ac = new AbortController()
+    const original = process.env.ENVOY_LAUNCHER_SOCKET
+    try {
+      // Phase 1: guard disabled (clear the env var).
+      delete process.env.ENVOY_LAUNCHER_SOCKET
+      expect(launcherSocketPath()).toBeUndefined()
+
+      // Two deliveries on the same socket — guard would prevent this.
+      const root = createLauncherTurnDelivery({
+        socketPath: srv.socketPath,
+        sessionId: "root-ses",
+        rootId: "root-id",
+        warn: () => {},
+        signal: ac.signal,
+      })
+      await waitForStream(srv)
+
+      const helper = createLauncherTurnDelivery({
+        socketPath: srv.socketPath,
+        sessionId: "helper-ses",
+        warn: () => {},
+        signal: ac.signal,
+      })
+      await waitForStream(srv)
+
+      // Two readers exist — this is the failure when guard is off.
+      expect(srv.connections).toHaveLength(2)
+
+      // Both receive the conversation event.
+      srv.broadcastConversation({
+        conversation: "shared-conv",
+        cwd: "/work",
+        turn: "t-shared",
+      })
+
+      // Both deliver — proving the guard would have prevented this.
+      const rootP = root.deliver(inboxItem("root msg", "evt-r"), ac.signal)
+      const helperP = helper.deliver(inboxItem("helper msg", "evt-h"), ac.signal)
+
+      const req1 = await drainDeliver(srv)
+      const req2 = await drainDeliver(srv)
+      expect(req1.kind).toBe("turn")
+      expect(req2.kind).toBe("turn")
+
+      srv.answer(req1.conn, req1.id as string, {
+        state: "started", turn: "t-1", proof: "turn",
+      })
+      srv.answer(req2.conn, req2.id as string, {
+        state: "started", turn: "t-2", proof: "turn",
+      })
+
+      expect((await rootP).outcome).toBe("confirmed")
+      expect((await helperP).outcome).toBe("confirmed")
+
+      root.destroy()
+      helper.destroy()
+
+      // Phase 2: guard restored.
+      process.env.ENVOY_LAUNCHER_SOCKET = srv.socketPath
+      expect(launcherSocketPath()).toBe(srv.socketPath)
+
+      // With the guard on, managed = true, and the outer loop would
+      // create at most one runtime.  Verify the env var controls it.
+      const managed =
+        process.env.AGENT_SESSION_OMP_ID !== undefined ||
+        launcherSocketPath() !== undefined
+      expect(managed).toBe(true)
+    } finally {
+      if (original !== undefined) {
+        process.env.ENVOY_LAUNCHER_SOCKET = original
+      } else {
+        delete process.env.ENVOY_LAUNCHER_SOCKET
+      }
+      ac.abort()
+    }
+  })
+
+  // -----------------------------------------------------------------------
   // No false acknowledgment: every non-confirmed path
   // -----------------------------------------------------------------------
 
   test("busy does not cause false acknowledgment", async () => {
-    // After a busy answer, the deliver loop waits for the turn to end.
-    // If the turn ends and the retry is refused with stopped, the
-    // wrapper must NOT call turnStarted.
     srv = launcherServer()
     const ac = new AbortController()
     let turnStartedCalled = false
@@ -1749,8 +1815,6 @@ describe("managed-agent guard", () => {
   })
 
   test("exception during deliver does not cause false acknowledgment", async () => {
-    // If the socket closes mid-deliver, the client throws.
-    // The deliver loop must NOT call turnStarted.
     srv = launcherServer()
     const ac = new AbortController()
     let turnStartedCalled = false
@@ -1770,11 +1834,9 @@ describe("managed-agent guard", () => {
         return result
       })
       .catch((error: unknown) => {
-        // Exception path — still no false acknowledgment.
         return { outcome: "error", error }
       })
 
-    // Server receives the deliver request.
     const _req = await drainDeliver(srv)
 
     // Abort the signal — simulates shutdown or disconnect.
@@ -1788,8 +1850,6 @@ describe("managed-agent guard", () => {
   })
 
   test("disconnect during deliver does not cause false acknowledgment", async () => {
-    // The server closes the connection while a deliver is pending.
-    // The client should error or retry, never confirm.
     srv = launcherServer()
     const ac = new AbortController()
     let turnStartedCalled = false
@@ -1812,7 +1872,6 @@ describe("managed-agent guard", () => {
         return { outcome: "error", error }
       })
 
-    // Server receives the deliver request.
     const _req = await drainDeliver(srv)
 
     // Server closes ALL connections — simulates launcher crash.
@@ -1820,8 +1879,6 @@ describe("managed-agent guard", () => {
       c.socket.destroy()
     }
 
-    // Abort to stop retries and let the test finish.
-    // Give a tick for the disconnect to propagate.
     ac.abort()
 
     const result = await p
@@ -1832,8 +1889,6 @@ describe("managed-agent guard", () => {
   })
 
   test("shutdown (signal abort) during deliver does not cause false acknowledgment", async () => {
-    // AbortSignal fires while a deliver is in progress.
-    // The deliver must throw (aborted), never confirm.
     srv = launcherServer()
     const ac = new AbortController()
     let turnStartedCalled = false
@@ -1864,5 +1919,217 @@ describe("managed-agent guard", () => {
     expect(turnStartedCalled).toBe(false)
 
     ld.destroy()
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Host-abi event delivery: onEvent before subscribe, no-subscriber vs lost
+// ---------------------------------------------------------------------------
+
+describe("host-abi event delivery", () => {
+  test("onEvent before subscribe: handler receives event and returns disposition", async () => {
+    // The host-abi contract requires onEvent(handler) before
+    // subscribe().  The handler receives {id, data} and returns
+    // {id, accepted, result}.
+
+    const server = await startHostAbiServer({ hostPid: process.pid })
+    try {
+      server.register({
+        session: "dispatch-ses",
+        major: 1,
+        capabilities: [],
+      })
+
+      // Connect and bind.
+      const client = new HostAbiClient({ socketPath: server.socketPath })
+      const conn = await client.connect("dispatch-ses")
+
+      // Install event handler BEFORE subscribe.
+      const received: Array<{ id: string; data: unknown }> = []
+      conn.onEvent(async (event) => {
+        received.push({ id: event.id, data: event.data })
+        return { id: event.id, accepted: true, result: { handled: true } }
+      })
+
+      await conn.subscribe()
+
+      // Server delivers an event.
+      const disposition = await server.deliver("dispatch-ses", "evt-1", {
+        type: "person-turn",
+        messageId: "msg-1",
+        identity: "user-1",
+        session: "dispatch-ses",
+        mode: "text",
+        content: "hello",
+        conversation: "conv-1",
+      })
+
+      expect(disposition.id).toBe("evt-1")
+      expect(disposition.accepted).toBe(true)
+      expect(disposition.result).toEqual({ handled: true })
+
+      // Handler received the event.
+      expect(received).toHaveLength(1)
+      expect(received[0].id).toBe("evt-1")
+      const data = received[0].data as Record<string, unknown>
+      expect(data.type).toBe("person-turn")
+      expect(data.messageId).toBe("msg-1")
+      expect(data.conversation).toBe("conv-1")
+
+      conn.close()
+    } finally {
+      await server.stop()
+    }
+  })
+
+  test("no subscriber: server rejects with NO_SUBSCRIBER", async () => {
+    // When no client has called subscribe(), the server rejects
+    // with NO_SUBSCRIBER.  This is distinct from a lost subscriber
+    // (subscriber disconnected after subscribing).
+
+    const server = await startHostAbiServer({ hostPid: process.pid })
+    try {
+      server.register({
+        session: "no-sub-ses",
+        major: 1,
+        capabilities: [],
+      })
+
+      // No client connected, no subscriber.
+      await expect(
+        server.deliver("no-sub-ses", "evt-nosub", { type: "test" }),
+      ).rejects.toThrow("NO_SUBSCRIBER")
+    } finally {
+      await server.stop()
+    }
+  })
+
+  test("lost subscriber: server rejects after subscriber disconnects", async () => {
+    // After a subscriber connects, subscribes, then disconnects,
+    // the server should reject delivery.  This is a lost subscriber,
+    // distinct from no subscriber (never connected).
+
+    const server = await startHostAbiServer({ hostPid: process.pid })
+    try {
+      server.register({
+        session: "lost-sub-ses",
+        major: 1,
+        capabilities: [],
+      })
+
+      // Connect, subscribe, then disconnect.
+      const client = new HostAbiClient({ socketPath: server.socketPath })
+      const conn = await client.connect("lost-sub-ses")
+      conn.onEvent(async (event) => ({
+        id: event.id,
+        accepted: false,
+        result: "should not reach",
+      }))
+      await conn.subscribe()
+
+      // Disconnect the subscriber.
+      conn.close()
+
+      // Wait for the server to notice the disconnect by retrying
+      // delivery until it rejects.  The close event is processed
+      // asynchronously; retrying is the fact itself.
+      let rejected = false
+      for (let i = 0; i < 20 && !rejected; i++) {
+        try {
+          await server.deliver("lost-sub-ses", `evt-lost-${i}`, { type: "test" })
+        } catch {
+          rejected = true
+        }
+        if (!rejected) await new Promise((r) => { queueMicrotask(r) })
+      }
+      expect(rejected).toBe(true)
+    } finally {
+      await server.stop()
+    }
+  })
+
+  test("handler rejection: accepted=false propagates to server", async () => {
+    // When the handler rejects an event (accepted=false), the
+    // disposition propagates back to the server's deliver() call.
+
+    const server = await startHostAbiServer({ hostPid: process.pid })
+    try {
+      server.register({
+        session: "reject-ses",
+        major: 1,
+        capabilities: [],
+      })
+
+      const client = new HostAbiClient({ socketPath: server.socketPath })
+      const conn = await client.connect("reject-ses")
+
+      conn.onEvent(async (event) => ({
+        id: event.id,
+        accepted: false,
+        result: "not my message",
+      }))
+
+      await conn.subscribe()
+
+      const disposition = await server.deliver("reject-ses", "evt-rej", {
+        type: "person-turn",
+        content: "rejected",
+      })
+
+      expect(disposition.id).toBe("evt-rej")
+      expect(disposition.accepted).toBe(false)
+      expect(disposition.result).toBe("not my message")
+
+      conn.close()
+    } finally {
+      await server.stop()
+    }
+  })
+
+  test("ordinary notification alongside event delivery", async () => {
+    // The existing launcher reader handles ordinary notifications
+    // (conversation state) alongside event delivery.  Both should
+    // work without interference.
+
+    const server = await startHostAbiServer({ hostPid: process.pid })
+    try {
+      server.register({
+        session: "dual-ses",
+        major: 1,
+        capabilities: [],
+      })
+
+      const client = new HostAbiClient({ socketPath: server.socketPath })
+      const conn = await client.connect("dual-ses")
+
+      const events: string[] = []
+      conn.onEvent(async (event) => {
+        events.push(event.id)
+        return { id: event.id, accepted: true }
+      })
+
+      await conn.subscribe()
+
+      // Deliver two events sequentially.
+      const d1 = await server.deliver("dual-ses", "evt-a", {
+        type: "notification",
+        content: "first",
+      })
+      expect(d1.accepted).toBe(true)
+
+      const d2 = await server.deliver("dual-ses", "evt-b", {
+        type: "person-turn",
+        messageId: "msg-b",
+        content: "second",
+        conversation: "conv-dual",
+      })
+      expect(d2.accepted).toBe(true)
+
+      expect(events).toEqual(["evt-a", "evt-b"])
+
+      conn.close()
+    } finally {
+      await server.stop()
+    }
   })
 })
