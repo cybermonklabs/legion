@@ -121,11 +121,6 @@ func TestHoldARecreateJetStreamCannotPlaceIsMadeOncePlacementIsPossible(t *testi
 	}
 }
 
-// excludeFromPlacement reloads member with the server tag "!jetstream" (jsExcludePlacement), which
-// takes it out of placement, and makes a three-copy create of KV_envoy_interests as the operator on
-// nc until JetStream refuses it with code 10005, so the plant has taken; a create placed before the
-// tag took is deleted again, so the bucket is absent after it. It answers the member's
-// configuration before the tag, for the reload that lifts it.
 func excludeFromPlacement(t *testing.T, nc *natsgo.Conn, js natsgo.JetStreamContext, member *testnats.Server) string {
 	t.Helper()
 	config := member.Config(t)

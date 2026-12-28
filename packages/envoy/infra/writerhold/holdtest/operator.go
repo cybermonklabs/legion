@@ -89,7 +89,7 @@ func (s *Stack[B, I]) ConnectOperator(context.Context) (*nats.Conn, error) {
 // KeepOperatorOff leaves member i out of the servers each later ConnectOperator dials, its
 // reconnects included, and answers the member, for a test that reloads it. A reload that changes a
 // server's tags or static users closes every client the auth callout admitted there (nats-server's
-// calloutInputsChanged), and a request sent before that client has reconnected fails.
+// calloutInputsChanged), and a request sent before that client has reconnected can fail.
 func (s *Stack[B, I]) KeepOperatorOff(i int) *testnats.Server {
 	s.operatorURLs = slices.Delete(s.Cluster.URLs(), i, i+1)
 	return s.Cluster.Servers[i]
