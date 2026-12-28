@@ -13,7 +13,9 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -579,4 +581,128 @@ func TestCIPurgeWritesNoRowForARangeTheIntakeRecordedAfterItsInspection(t *testi
 	if got.code != 1 || !strings.Contains(got.stderr, "left the stream after inspection") {
 		t.Fatalf("ci-purge: code %d, stdout %q, stderr %q; want 1, naming the copies that left the stream after inspection", got.code, got.stdout, got.stderr)
 	}
+}
+
+type purgeGapTimes struct{ from, to, closed, detected time.Time }
+
+func purgeGapRowTimes(t *testing.T, pool *store.Pool) []purgeGapTimes {
+	t.Helper()
+	rows, err := pool.Query(context.Background(), `select gap_from, gap_to, closed_at, detected_at from ci_event_gaps order by id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var times []purgeGapTimes
+	for rows.Next() {
+		var row purgeGapTimes
+		if err := rows.Scan(&row.from, &row.to, &row.closed, &row.detected); err != nil {
+			t.Fatal(err)
+		}
+		times = append(times, row)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return times
+}
+
+func checkPurgeGapRowTimes(t *testing.T, pool *store.Pool, want purgeGapTimes, rows int) {
+	t.Helper()
+	times := purgeGapRowTimes(t, pool)
+	if len(times) != rows {
+		t.Fatalf("ci_event_gaps holds %d rows, want %d", len(times), rows)
+	}
+	for i, got := range times {
+		if !got.from.Equal(want.from) || !got.to.Equal(want.to) || !got.closed.Equal(want.closed) || !got.detected.Equal(want.detected) {
+			t.Errorf("row %d holds gap_from %v, gap_to %v, closed_at %v, detected_at %v; want the failed run's row's %v, %v, %v, %v",
+				i, got.from, got.to, got.closed, got.detected, want.from, want.to, want.closed, want.detected)
+		}
+	}
+}
+
+// A run of ci-purge whose purge failed leaves an unmarked row for the copies it planned. A later,
+// shorter run whose purge succeeds removes only the copies below its cutoff: it marks that part of
+// the row and splits off the rest, still unmarked, with the row's times and its count. The recovery
+// of recorded purges reads the marked part (cievents' uncapturedPurgeGaps) with no position of the
+// intake, and here the intake has stored none, so no later read of the intake marks it.
+//
+// Mutant: the run marks only rows wholly below its cutoff (the 1..4 row stays unmarked; fails).
+func TestAShorterCIPurgeMarksWhatItRemovedOfAnEarlierRunsRow(t *testing.T) {
+	ctx := testnats.Context(t)
+	db := storetest.Open(t)
+	js, url := startPurgeCopies(t, false)
+	if _, err := js.Publish(purgeCopySubject, []byte("event")); err != nil {
+		t.Fatal(err)
+	}
+	info, err := js.StreamInfo(purgeCopyStream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	failed := purgeGapTimes{from: time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC)}
+	failed.to, failed.closed, failed.detected = failed.from.Add(time.Minute), failed.from.Add(time.Minute), failed.from.Add(2*time.Minute)
+	// The row a run of `ci-purge --seq 5` leaves when its purge fails
+	// (TestTheCIPurgeCommandWritesItsGapRowBeforeItPurges, "purge refused").
+	if _, err := db.Pool.Exec(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at, detected_at, reason)
+		values ($1, 1, 4, $2, $3, $4, $5, $6)`, bus.StreamEpoch(info.Created), failed.from, failed.to, failed.closed, failed.detected, delivery.CIGapPurged); err != nil {
+		t.Fatal(err)
+	}
+	env := envGetter(map[string]string{"DATABASE_URL": db.Pool.Config().ConnString(), "NATS_URLS": url, "XDG_CONFIG_HOME": t.TempDir()})
+	var out bytes.Buffer
+	if code := runSubcommand(ctx, []string{"ci-purge", "--seq", "3", "--token-file", unauthenticatedToken(t)}, env, &out, &out); code != 0 {
+		t.Fatalf("ci-purge --seq 3: code %d, %s; want 0", code, &out)
+	}
+	if info, err := js.StreamInfo(purgeCopyStream); err != nil || info.State.FirstSeq != 3 {
+		t.Fatalf("after ci-purge --seq 3, the stream's first sequence is %+v (err=%v), want 3", info, err)
+	}
+	want := []purgeGapRow{{first: 1, last: 2, closed: true, marked: true}, {first: 3, last: 4, closed: true, counted: true}}
+	if rows := purgeGapRows(t, db.Pool); !slices.Equal(rows, want) {
+		t.Fatalf("after the failed run's row 1..4 and a run of ci-purge --seq 3, ci_event_gaps holds %+v; "+
+			"want 1..2 marked for the recovery to read, and 3..4 unmarked, carrying the count: %+v", rows, want)
+	}
+	checkPurgeGapRowTimes(t, db.Pool, failed, len(want))
+}
+
+// The same shorter run where the intake has a position: the intake then finds the run's copies gone
+// and writes no second row for them, since the run's marked part holds them, and counts the failed
+// run's row once. The copies above the cutoff it reads as it reads any copy.
+//
+// Mutant: the run marks only rows wholly below its cutoff (the intake writes a second row for the
+// removed copies; fails).
+func TestAShorterCIPurgeLeavesTheIntakeNoSecondRowToWrite(t *testing.T) {
+	r := newBackfillRig(t, time.Now().UTC())
+	stop := r.startIntakeUntilStopped()
+	at := time.Now().UTC().Truncate(time.Second)
+	sha := backfillSHA(1)
+	r.deliverStatus(sha, "ci/purge", "success", 1, at, "legion-bot[bot]", 77)
+	stop()
+	var seqs []uint64
+	for i := range 4 {
+		_, seq := r.publishStatus(sha, "ci/purge", "failure", int64(2+i), at.Add(time.Duration(i+1)*time.Minute), "legion-bot[bot]", 77)
+		seqs = append(seqs, seq)
+	}
+	info, err := r.js.StreamInfo(cievidence.CopiesStream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	failed := purgeGapTimes{from: at.Add(time.Minute)}
+	failed.to, failed.closed, failed.detected = at.Add(10*time.Minute), at.Add(10*time.Minute), at.Add(11*time.Minute)
+	r.exec(`insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at, detected_at, reason)
+		values ($1, $2, $3, $4, $5, $6, $7, $8)`, bus.StreamEpoch(info.Created), int64(seqs[0]), int64(seqs[3]),
+		failed.from, failed.to, failed.closed, failed.detected, delivery.CIGapPurged)
+	var out bytes.Buffer
+	if code := runSubcommand(t.Context(), []string{"ci-purge", "--seq", strconv.FormatUint(seqs[2], 10), "--token-file", unauthenticatedToken(t)},
+		envGetter(r.env), &out, &out); code != 0 {
+		t.Fatalf("ci-purge --seq %d: code %d, %s; want 0", seqs[2], code, &out)
+	}
+	r.startIntakeUntilStopped()
+	r.deliverStatus(sha, "ci/purge", "success", 6, at.Add(5*time.Minute), "legion-bot[bot]", 77)
+	want := []purgeGapRow{
+		{first: int64(seqs[0]), last: int64(seqs[1]), closed: true, marked: true, counted: true},
+		{first: int64(seqs[2]), last: int64(seqs[3]), closed: true, counted: true},
+	}
+	if rows := purgeGapRows(t, r.db.Pool); !slices.Equal(rows, want) {
+		t.Fatalf("after the failed run's row %d..%d, a run of ci-purge --seq %d and the intake's read past it, ci_event_gaps holds %+v; "+
+			"want the failed run's row alone, split at the cutoff, its removed part marked: %+v", seqs[0], seqs[3], seqs[2], rows, want)
+	}
+	checkPurgeGapRowTimes(t, r.db.Pool, failed, len(want))
 }
