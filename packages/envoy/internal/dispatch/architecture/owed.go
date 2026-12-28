@@ -206,7 +206,8 @@ func (i *Importer) claimForPerson(ctx context.Context, project, repo string) (*p
 		return tx.QueryRow(ctx, `
 			update architecture_sources
 			set read_owed_at = coalesce(read_owed_at, now()), read_marks = read_marks + 1,
-			    read_claim = $3, read_claim_until = now() + make_interval(secs => $4::double precision)
+			    read_claim = case when `+claimFree+` then $3 else read_claim end,
+			    read_claim_until = case when `+claimFree+` then now() + make_interval(secs => $4::double precision) else read_claim_until end
 			where project_key = $1 and repo = $2
 			returning id, read_marks, settings_saves
 		`, project, repo, claim.token, claimFor.Seconds()).Scan(&claim.id, &claim.marks, &claim.saves)

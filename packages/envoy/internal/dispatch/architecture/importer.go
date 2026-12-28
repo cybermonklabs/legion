@@ -406,7 +406,7 @@ func lockProjectSources(ctx context.Context, tx pgx.Tx, source loadedSource, cla
 // the database's clock. A fenced store writes nothing: no answer, no failure, no retry time.
 func fencedColumn(token, saves string) string {
 	return `(read_claim is distinct from ` + token + ` or settings_saves <> ` + saves +
-		` or not coalesce(read_claim_until > clock_timestamp(), false))`
+		`)`
 }
 
 // lockedSource is a source's row as a store's transaction locked it. fenced says the read that
