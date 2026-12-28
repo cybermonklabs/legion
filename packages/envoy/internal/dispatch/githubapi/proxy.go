@@ -302,7 +302,7 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 		const kept = "dispatch: GitHub proxy served a kept answer"
 		switch {
 		case answer.limited != nil:
-			slog.Warn(kept, "path", target, "age_seconds", seconds, "limit", answer.limited)
+			slog.Warn(kept, append([]any{"path", target, "age_seconds", seconds}, apirefusal.LogFields(answer.limited)...)...)
 		case answer.failedErr != nil:
 			slog.Warn(kept, append([]any{"path", target, "age_seconds", seconds}, apirefusal.LogFields(answer.failedErr)...)...)
 		default:

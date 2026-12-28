@@ -112,7 +112,6 @@ func TestEveryV2RowsHandlerIsHeldToItsRefusals(t *testing.T) {
 			len(unreached), strings.Join(unreached, "\n\t"))
 	}
 
-	walked := slices.Sorted(maps.Keys(tourRefusals))
 	for group := range heldGroups {
 		t.Run(fmt.Sprintf("group %d of %d", group+1, heldGroups), func(t *testing.T) {
 			t.Parallel()
@@ -121,13 +120,18 @@ func TestEveryV2RowsHandlerIsHeldToItsRefusals(t *testing.T) {
 				step := steps[index]
 				t.Run(step.name(), func(t *testing.T) { holdStep(t, tour, rowOf(t, step), step) })
 			}
-			walk := map[string][]tourRefusal{}
-			for index := group; index < len(walked); index += heldGroups {
-				walk[walked[index]] = tourRefusals[walked[index]]
-			}
-			tour.walkRefusals(t, "tourRefusals", walk, first, rowOf, refuseHeld)
+			tour.walkRefusals(t, "tourRefusals", refusalGroup(tourRefusals, group, heldGroups), first, rowOf, refuseHeld)
 		})
 	}
+}
+
+func refusalGroup(refusals map[string][]tourRefusal, group, groups int) map[string][]tourRefusal {
+	routes := slices.Sorted(maps.Keys(refusals))
+	walk := map[string][]tourRefusal{}
+	for index := group; index < len(routes); index += groups {
+		walk[routes[index]] = refusals[routes[index]]
+	}
+	return walk
 }
 
 func holdStep(t *testing.T, tour *routeTour, route apiRoute, step tourStep) {

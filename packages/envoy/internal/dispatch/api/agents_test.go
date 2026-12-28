@@ -10,9 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -451,19 +449,19 @@ func answerListRefilling(w http.ResponseWriter, retryAfter string) {
 	})
 }
 
-func requireEnvoyRefilling(t *testing.T, response *httptest.ResponseRecorder, retryAfter string) {
+func requireEnvoyRefilling(t *testing.T, route string, response *httptest.ResponseRecorder, retryAfter string) {
 	t.Helper()
 	want := map[string]string{"code": "ENVOY_REFILLING", "error": "The agent list is refilling. Try again in a moment."}
 	if response.Code != http.StatusServiceUnavailable {
-		t.Fatalf("status=%d body=%s, want 503 ENVOY_REFILLING", response.Code, response.Body.String())
+		t.Fatalf("GET %s: status=%d body=%s, want 503 ENVOY_REFILLING", route, response.Code, response.Body.String())
 	}
-	if response.Header().Get("Content-Type") == apirefusal.ProblemContentType {
-		problem := decodeBody[dispatchwire.Problem](t, response)
-		if got := map[string]string{"code": problem.Code, "error": problem.Detail}; problem.Status != http.StatusServiceUnavailable || problem.Error != problem.Detail || !reflect.DeepEqual(got, want) {
-			t.Fatalf("problem = %s, want status 503, %v, and its error equal to its detail", response.Body, want)
+	if strings.HasPrefix(route, "/api/v2/") {
+		requireStrictProblem(t, route, captureAPIRefusal(response))
+		if code, text := refusalOf(t, response); code != want["code"] || text != want["error"] {
+			t.Fatalf("GET %s: refusal %s %q, want %s %q", route, code, text, want["code"], want["error"])
 		}
 	} else if got := decodeBody[map[string]string](t, response); !reflect.DeepEqual(got, want) {
-		t.Fatalf("body = %v, want %v", got, want)
+		t.Fatalf("GET %s: body = %v, want %v", route, got, want)
 	}
 	if got := response.Header().Get("Retry-After"); got != retryAfter {
 		t.Fatalf("Retry-After = %q, want %q", got, retryAfter)
@@ -486,7 +484,7 @@ func TestAgentsReportsARefillingListenerAsRefilling(t *testing.T) {
 		}))
 		testcleanup.Add(t, listener.Close)
 		response := dispatchRequest(t, agentsHandlerWithStore(t, listener.URL, database), http.MethodGet, "/api/v1/agents", nil, "alice")
-		requireEnvoyRefilling(t, response, want)
+		requireEnvoyRefilling(t, "/api/v1/agents", response, want)
 	}
 
 	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

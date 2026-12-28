@@ -446,5 +446,5 @@ func TestTheStatesReadAnswersTheListenersRefusals(t *testing.T) {
 	}
 	refilling := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { answerListRefilling(w, "7") }))
 	testcleanup.Add(t, refilling.Close)
-	requireEnvoyRefilling(t, dispatchRequest(t, agentsHandler(t, refilling.URL), http.MethodGet, target, nil, "alice"), "7")
+	requireEnvoyRefilling(t, target, dispatchRequest(t, agentsHandler(t, refilling.URL), http.MethodGet, target, nil, "alice"), "7")
 }
