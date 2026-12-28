@@ -32,7 +32,7 @@ Rotate `DISPATCH_SIGNING_KEY` in three steps, rolling each to every process befo
 This overlap lets a process accept cookies from peers still on the preceding step.
 Do not first rotate in the release that introduces key sets, or roll back to a release that reads the set as one key while several keys are configured: that signs people out.
 Removing a signing key revokes no refresh token at the issuer.
-After a key leak, do step (c) as soon as (b) has rolled, because until then the key's holder can sign a session cookie.
+After a key leak, do step (c) as soon as (b) has rolled, because until then the key's holder can sign a session cookie for any person.
 Then revoke every personal token created since the leak (`agent_tokens`, `agent_read_tokens`), and have each person revoke any machine login that they did not make.
 Have the issuer revoke each person's refresh tokens (at Google, remove Dispatch's access, since a sign-out leaves them), and have people revoke Dispatch's access at GitHub itself, not with **Disconnect GitHub**, which after (c) revokes nothing there: a holder of a backup and the old key can still use a GitHub access token sealed under it and, with the client's secret, redeem a refresh token, until they expire or are revoked.
 
