@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/natslayout/reviewed"
+	"github.com/sjawhar/envoy/natslevel"
 )
 
 // placementAccount is the account BROKER_NATS_ACCOUNT names in these tests. It is not $G, so a
@@ -155,7 +156,7 @@ func (r *placementRig) placed(t *testing.T, occupant natslayout.Occupant, tags .
 	req := r.request(t, occupant, tags)
 	anchor := r.deps.now()
 	decision, err := Decide(t.Context(), r.deps, r.services, req)
-	user, refused := admit(placementAccount, fixtureInventory(t), req, anchor, decision, asRefusal(err))
+	user, refused := admit(placementAccount, fixtureInventory(t), natslevel.Newest(), req, anchor, decision, asRefusal(err))
 	return decision, user, refused
 }
 
@@ -570,7 +571,7 @@ func TestTheGuardAdmitsOnlyTheHoldCensusException(t *testing.T) {
 			t.Parallel()
 			now := time.Now()
 			decision := Decision{Name: "operator/" + operatorAccount, Grant: row.grant, Account: row.account, Expires: now.Add(time.Hour)}
-			user, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), Request{UserNkey: "UUSER", ServerID: "NSERVER"}, now, decision, nil)
+			user, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), natslevel.Newest(), Request{UserNkey: "UUSER", ServerID: "NSERVER"}, now, decision, nil)
 			if row.admitted {
 				require.Nil(t, refused, "the guard refused %q in %q", row.grant, row.account)
 				require.Equal(t, "$SYS", user.Audience)

@@ -11,6 +11,8 @@ type Metrics struct {
 	seconds     *metrics.Histogram
 	drops       *metrics.Counter
 	holdUnknown *metrics.Gauge
+	level       *metrics.Gauge
+	refused     *metrics.Gauge
 }
 
 func NewMetrics(registry *metrics.Registry) *Metrics {
@@ -30,7 +32,24 @@ func NewMetrics(registry *metrics.Registry) *Metrics {
 			"1 while the auth service's last reading of the NATS writer hold's row was unknown (no row, a row that does not verify, "+
 				"a gen below the one already read, a phase outside the three, or a failed read), when every client but the operator "+
 				"is refused hold_unknown; 0 otherwise, and 0 on a broker that does not read the hold (BROKER_NATS_HOLD_READ false)."),
+		level: registry.NewGauge("broker_nats_callout_login_level",
+			"The login level at which the auth service answers its hub, or -1 while it answers at none: before the hub's first "+
+				"answer, while no connection stands, and while the hub refuses it."),
+		refused: registry.NewGauge("broker_nats_callout_login_refused",
+			"1 from the hub's refusal of each login level the auth service offers, or of its key, until the hub accepts one; 0 otherwise."),
 	}
+}
+
+func (m *Metrics) login(state LoginState) {
+	if m == nil {
+		return
+	}
+	refused := int64(0)
+	if state.Refused {
+		refused = 1
+	}
+	m.level.Set(int64(state.Level))
+	m.refused.Set(refused)
 }
 
 func (m *Metrics) dropped(reason string, n int64) {

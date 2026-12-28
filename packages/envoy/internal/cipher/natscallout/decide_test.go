@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslevel"
 )
 
 func encodeAnswer(issuer nkeys.KeyPair, req Request, anchor time.Time, decision Decision, refusal error) (string, error) {
@@ -46,7 +47,7 @@ func encodeAnswer(issuer nkeys.KeyPair, req Request, anchor time.Time, decision 
 	if err != nil {
 		return "", err
 	}
-	user, refused := admit(config.GlobalNATSAccount, inventory, req, anchor, decision, asRefusal(refusal))
+	user, refused := admit(config.GlobalNATSAccount, inventory, natslevel.Newest(), req, anchor, decision, asRefusal(refusal))
 	return sign(issuer, req, user, refused)
 }
 
@@ -931,7 +932,7 @@ func TestAGrantNamingASystemSubjectIsRefused(t *testing.T) {
 			response, err := jwt.DecodeAuthorizationResponseClaims(encoded)
 			require.NoError(t, err)
 			require.Equal(t, row.refusal, response.Error)
-			_, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), Request{UserNkey: userKey}, now, Decision{Grant: grant, Expires: now.Add(time.Hour)}, nil)
+			_, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), natslevel.Newest(), Request{UserNkey: userKey}, now, Decision{Grant: grant, Expires: now.Add(time.Hour)}, nil)
 			if row.refusal != "" {
 				require.Empty(t, response.Jwt, "a user was encoded for a grant naming a system subject")
 				require.NotNil(t, refused)

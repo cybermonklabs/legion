@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -19,11 +20,11 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslevel"
 )
 
 const (
 	authSubject      = "$SYS.REQ.USER.AUTH"
-	queueGroup       = "envoy-auth"
 	serverXKeyHeader = "Nats-Server-Xkey"
 	connectionName   = "envoy-broker-callout"
 )
@@ -37,8 +38,6 @@ const maxRefusing = 1024
 func waitingRefusal(bound int) *Refusal {
 	return refuse(labelWaitingBound, fmt.Sprintf("%d requests already wait for a decision slot on this replica, the most it holds", bound))
 }
-
-const pendingBytes = 64 << 20
 
 const decideBudget = 1500 * time.Millisecond
 
@@ -61,13 +60,16 @@ type Settings struct {
 
 type Service struct {
 	conn                 *nats.Conn
-	sub                  *nats.Subscription
+	hub                  *natsHub
+	login                *loginStatus
+	offered              []int
+	stopLogin            context.CancelFunc
+	loginStopped         chan struct{}
 	answer               *answerer
 	slots                chan struct{}
 	clock                clock.Clock
 	wait                 sync.WaitGroup
 	waiting, refusing    atomic.Int64
-	delivered            chan struct{}
 	beat                 atomic.Int64
 	done                 chan struct{}
 	beaten, counted      chan struct{}
@@ -187,11 +189,15 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 		}
 		return "", false
 	}
-	options := []bus.DialOption{bus.WithConnectInBackground(), bus.WithSilentCutDetection(), bus.WithPromptReconnect()}
+	offered := OfferedLevels(settings)
+	if err := checkAnswerSize(settings, deps, slices.Max(offered), issuer, xkey, account); err != nil {
+		return nil, err
+	}
+	options := []bus.DialOption{bus.WithConnectInBackground(), bus.WithSilentCutDetection(), bus.WithPromptReconnect(), bus.WithRefusedSubscriptions()}
 	if rs.redialWait != nil {
 		options = append(options, bus.WithRedialWait(rs.redialWait))
 	}
-	conn, err := bus.Dial(connectionName, settings.URLs, lookup, options...)
+	conn, err := bus.Dial(loginName(offered), settings.URLs, lookup, options...)
 	if err != nil {
 		entries := fmt.Sprintf("%d BROKER_NATS_URLS entries", len(settings.URLs))
 		if len(settings.URLs) == 1 {
@@ -202,29 +208,29 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 	s := &Service{
 		conn:  conn,
 		clock: clk,
-		answer: &answerer{issuer: issuer, xkey: xkey, account: account, protected: settings.Protected, deps: deps, services: settings.Services, decide: decide,
+		answer: &answerer{issuer: issuer, xkey: xkey, account: account, protected: settings.Protected, level: slices.Max(offered), deps: deps, services: settings.Services, decide: decide,
 			clock: clk, refusalWork: rs.refusalWork, drops: &drops{}, hub: newHubClock(),
 			dropped: &tally{clock: clk}, refusals: &tally{clock: clk}, failures: &tally{clock: clk}},
-		slots:      make(chan struct{}, rs.slots),
-		delivered:  make(chan struct{}),
-		done:       make(chan struct{}),
-		beaten:     make(chan struct{}),
-		counted:    make(chan struct{}),
-		stopReport: make(chan struct{}),
-		reported:   make(chan struct{}),
-		settings:   rs,
+		login:        newLoginStatus(clk.Now()),
+		offered:      offered,
+		loginStopped: make(chan struct{}),
+		slots:        make(chan struct{}, rs.slots),
+		done:         make(chan struct{}),
+		beaten:       make(chan struct{}),
+		counted:      make(chan struct{}),
+		stopReport:   make(chan struct{}),
+		reported:     make(chan struct{}),
+		settings:     rs,
 	}
 	s.beat.Store(s.clock.Now().UnixNano())
-	s.sub, err = conn.QueueSubscribe(authSubject, queueGroup, s.deliver)
-	if err != nil {
-		conn.Close()
-		return nil, fmt.Errorf("natscallout: subscribe %s: %w", authSubject, err)
-	}
-	s.sub.SetClosedHandler(func(string) { close(s.delivered) })
-	if err := s.sub.SetPendingLimits(s.settings.maxWaiting+s.settings.maxRefusing+1, pendingBytes); err != nil {
-		conn.Close()
-		return nil, fmt.Errorf("natscallout: bound the requests held for %s: %w", authSubject, err)
-	}
+	deps.Metrics.login(s.LoginState())
+	s.hub = newNATSHub(conn, s.settings.maxWaiting+s.settings.maxRefusing+1, s.deliver)
+	ctx, stopLogin := context.WithCancel(context.Background())
+	s.stopLogin = stopLogin
+	go func() {
+		defer close(s.loginStopped)
+		(&loginLoop{hub: s.hub, offered: offered, report: s.takeLoginAnswer}).run(ctx)
+	}()
 	go s.beatWhileTurning()
 	go s.countWhileRunning()
 	go s.reportWhileRunning()
@@ -279,19 +285,18 @@ func (s *Service) close() {
 	<-s.beaten
 	<-s.counted
 	s.countDrops()
-	if s.conn.IsConnected() {
-		reconnects := s.conn.Stats().Reconnects
-		if s.sub.Drain() == nil {
-			s.awaitDelivered()
-		}
-		_ = s.sub.Unsubscribe()
-		if s.conn.Stats().Reconnects != reconnects {
-			s.conn.Close()
-		}
-	} else {
-		_ = s.sub.Unsubscribe()
+	reconnects, connected, _ := s.hub.Connection()
+	s.stopLogin()
+	<-s.loginStopped
+	s.awaitDelivered()
+	for _, sub := range s.hub.left() {
+		_ = sub.sub.Unsubscribe()
+	}
+	if now, _, _ := s.hub.Connection(); connected && now != reconnects {
+		s.conn.Close()
 	}
 	s.awaitDelivered()
+	s.hub.stop()
 	s.wait.Wait()
 	s.countDrops()
 	close(s.stopReport)
@@ -305,26 +310,11 @@ func (s *Service) close() {
 func (s *Service) awaitDelivered() {
 	timer := s.clock.NewTimer(drainBound)
 	defer timer.Stop()
-	select {
-	case <-s.delivered:
-	case <-timer.C():
-	}
-}
-
-const (
-	readyPoll  = 50 * time.Millisecond
-	readyFlush = time.Second
-)
-
-func (s *Service) Ready(ctx context.Context) error {
-	for {
-		if s.conn.IsConnected() && s.conn.FlushTimeout(readyFlush) == nil {
-			return nil
-		}
+	for _, sub := range s.hub.left() {
 		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(readyPoll):
+		case <-sub.ended:
+		case <-timer.C():
+			return
 		}
 	}
 }
@@ -333,6 +323,7 @@ type answerer struct {
 	issuer, xkey                nkeys.KeyPair
 	account                     string
 	protected                   *natsgrant.ProtectedConsumers
+	level                       int
 	deps                        Deps
 	services                    []config.NATSService
 	decide                      DecideFunc
@@ -419,7 +410,7 @@ func (a *answerer) answer(msg *nats.Msg, received time.Time, settle settle) {
 		anchor = a.deps.now()
 		decision, refused = settle(req)
 	}
-	user, refused := admit(a.account, a.protected, req, anchor, decision, refused)
+	user, refused := admit(a.account, a.protected, a.level, req, anchor, decision, refused)
 	if refused != nil && a.refusalWork != nil {
 		a.refusalWork()
 	}
@@ -477,7 +468,7 @@ func issued(protected *natsgrant.ProtectedConsumers, decision Decision) natsgran
 	return natsgrant.FamilyDeny(protected.Deny(decision.Grant, decision.Owner), decision.Families)
 }
 
-func admit(account string, protected *natsgrant.ProtectedConsumers, req Request, anchor time.Time, decision Decision, refused *Refusal) (*jwt.UserClaims, *Refusal) {
+func admit(account string, protected *natsgrant.ProtectedConsumers, level int, req Request, anchor time.Time, decision Decision, refused *Refusal) (*jwt.UserClaims, *Refusal) {
 	if refused != nil {
 		return nil, refused
 	}
@@ -495,12 +486,25 @@ func admit(account string, protected *natsgrant.ProtectedConsumers, req Request,
 	user := jwt.NewUserClaims(req.UserNkey)
 	user.Audience = account
 	user.Name = decision.Name
+	user.Tags.Add(natslevel.Tag(level))
 	user.Expires = expires.Unix()
-	user.Pub.Allow.Add(decision.Grant.Publish...)
-	user.Sub.Allow.Add(decision.Grant.Subscribe...)
-	user.Pub.Deny.Add(decision.Grant.PublishDeny...)
-	user.Sub.Deny.Add(decision.Grant.SubscribeDeny...)
+	user.Pub.Allow = distinct(decision.Grant.Publish)
+	user.Sub.Allow = distinct(decision.Grant.Subscribe)
+	user.Pub.Deny = distinct(decision.Grant.PublishDeny)
+	user.Sub.Deny = distinct(decision.Grant.SubscribeDeny)
 	return user, nil
+}
+
+func distinct(subjects []string) jwt.StringList {
+	seen := make(map[string]struct{}, len(subjects))
+	list := slices.Grow(jwt.StringList(nil), len(subjects))
+	for _, subject := range subjects {
+		if _, twice := seen[subject]; !twice && subject != "" {
+			seen[subject] = struct{}{}
+			list = append(list, subject)
+		}
+	}
+	return list
 }
 
 func sign(issuer nkeys.KeyPair, req Request, user *jwt.UserClaims, refused *Refusal) (string, error) {

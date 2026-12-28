@@ -1,0 +1,393 @@
+package natscallout
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/natslevel"
+)
+
+type scriptedHub struct {
+	mu                    sync.Mutex
+	accepts               []string
+	epoch                 uint64
+	connected, keyRefused bool
+	subs                  []*scriptedSub
+	asked                 []string
+	roundTrips            int
+	waiting               chan error
+	changed               chan struct{}
+}
+
+type scriptedSub struct {
+	hub           *scriptedHub
+	queue         string
+	refused, left bool
+}
+
+var errScripted = errors.New("scripted")
+
+func newScriptedHub() *scriptedHub { return &scriptedHub{changed: make(chan struct{}, 1)} }
+
+func (h *scriptedHub) Changed() <-chan struct{} { return h.changed }
+
+func (h *scriptedHub) change() {
+	select {
+	case h.changed <- struct{}{}:
+	default:
+	}
+}
+
+func (h *scriptedHub) Connection() (uint64, bool, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.epoch, h.connected, h.keyRefused
+}
+
+func (h *scriptedHub) Subscribe(queue string) (levelSub, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !h.connected {
+		return nil, errScripted
+	}
+	sub := &scriptedSub{hub: h, queue: queue}
+	h.subs = append(h.subs, sub)
+	h.asked = append(h.asked, queue)
+	return sub, nil
+}
+
+func (h *scriptedHub) RoundTrip(ctx context.Context) error {
+	h.mu.Lock()
+	if !h.connected {
+		h.mu.Unlock()
+		return errScripted
+	}
+	answer := make(chan error, 1)
+	h.waiting = answer
+	h.roundTrips++
+	h.mu.Unlock()
+	select {
+	case err := <-answer:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (s *scriptedSub) Refused() error {
+	s.hub.mu.Lock()
+	defer s.hub.mu.Unlock()
+	if s.refused {
+		return errScripted
+	}
+	return nil
+}
+
+func (s *scriptedSub) Leave() {
+	s.hub.mu.Lock()
+	defer s.hub.mu.Unlock()
+	s.left = true
+}
+
+func (h *scriptedHub) connect(accepts ...string) {
+	h.lose()
+	h.mu.Lock()
+	h.epoch++
+	h.connected, h.keyRefused, h.accepts = true, false, accepts
+	h.asked, h.roundTrips = nil, 0
+	for _, sub := range h.held() {
+		sub.refused = false
+		h.asked = append(h.asked, sub.queue)
+	}
+	h.mu.Unlock()
+	h.change()
+}
+
+func (h *scriptedHub) lose() {
+	h.mu.Lock()
+	h.connected = false
+	if h.waiting != nil {
+		h.waiting <- errScripted
+		h.waiting = nil
+	}
+	h.mu.Unlock()
+	h.change()
+}
+
+func (h *scriptedHub) refuseKey() {
+	h.lose()
+	h.mu.Lock()
+	h.epoch++
+	h.keyRefused = true
+	h.mu.Unlock()
+	h.change()
+}
+
+func (h *scriptedHub) answer() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.waiting == nil {
+		return
+	}
+	for _, sub := range h.held() {
+		sub.refused = !slices.Contains(h.accepts, sub.queue)
+	}
+	h.waiting <- nil
+	h.waiting = nil
+}
+
+func (h *scriptedHub) take(accepts ...string) {
+	if _, connected, _ := h.Connection(); connected {
+		h.connect(accepts...)
+	}
+}
+
+func (h *scriptedHub) held() []*scriptedSub {
+	return slices.DeleteFunc(slices.Clone(h.subs), func(sub *scriptedSub) bool { return sub.left })
+}
+
+func (h *scriptedHub) queues() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var queues []string
+	for _, sub := range h.held() {
+		queues = append(queues, sub.queue)
+	}
+	return queues
+}
+
+func (h *scriptedHub) asks() (asked []string, roundTrips int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Sorted(slices.Values(h.asked)), h.roundTrips
+}
+
+type loopRig struct {
+	*scriptedHub
+	status *loginStatus
+	end    context.CancelFunc
+	ended  chan struct{}
+}
+
+func startLoop(offered ...int) *loopRig {
+	ctx, cancel := context.WithCancel(context.Background())
+	rig := &loopRig{scriptedHub: newScriptedHub(), status: newLoginStatus(time.Now()), end: cancel, ended: make(chan struct{})}
+	loop := &loginLoop{hub: rig.scriptedHub, offered: offered, report: func(answer loginAnswer) { rig.status.take(answer, time.Now()) }}
+	go func() {
+		defer close(rig.ended)
+		loop.run(ctx)
+	}()
+	return rig
+}
+
+func (r *loopRig) state() LoginState {
+	state, _, _ := r.status.read()
+	return state
+}
+
+func (r *loopRig) stop() {
+	r.end()
+	<-r.ended
+}
+
+func (r *loopRig) settled() {
+	synctest.Wait()
+	r.answer()
+	synctest.Wait()
+}
+
+func queuesOf(levels ...int) []string {
+	queues := make([]string, len(levels))
+	for index, level := range levels {
+		queues[index] = natslevel.Queue(level)
+	}
+	return queues
+}
+
+var withoutLevel = append(queuesOf(0, 1, 2), natslevel.NoneQueue)
+
+func TestLoginLevelLoopFindsTheOneLevelTheHubAccepts(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		rig := startLoop(0, 1, 2)
+		defer rig.stop()
+		every := slices.Sorted(slices.Values(withoutLevel))
+		for _, level := range []int{1, 2, 0, 2, 2, 1, 0} {
+			rig.connect(queuesOf(level)...)
+			rig.settled()
+			require.Equal(t, LoginState{Level: level}, rig.state())
+			require.Equal(t, queuesOf(level), rig.queues(), "the queues that the service holds on a hub at level %d", level)
+			asked, roundTrips := rig.asks()
+			require.Equal(t, every, asked, "each queue is asked for once on each connection, a held one by nats.go")
+			require.Equal(t, 1, roundTrips)
+		}
+		require.Zero(t, time.Since(start), "the service waited before it asked")
+	})
+}
+
+func TestLoginLevelLoopAnswersAtLevelZeroOnAHubWithoutALevel(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rig := startLoop(0, 1, 2)
+		defer rig.stop()
+		for _, before := range []string{"at the start", "after a reconnect", "after a reconnect from level 1"} {
+			if strings.HasSuffix(before, "level 1") {
+				rig.connect(queuesOf(1)...)
+				rig.settled()
+				require.Equal(t, queuesOf(1), rig.queues())
+			}
+			rig.connect(withoutLevel...)
+			rig.settled()
+			require.Equal(t, LoginState{Level: 0}, rig.state(), before)
+			require.Equal(t, queuesOf(0), rig.queues(), "the service holds envoy-auth and no other queue "+before)
+		}
+	})
+}
+
+func TestLoginLevelLoopAsksARefusingHubOncePerConnection(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rig := startLoop(0, 1)
+		defer rig.stop()
+		rig.connect(queuesOf(2)...)
+		rig.settled()
+		for range 3 {
+			rig.change()
+			synctest.Wait()
+		}
+		time.Sleep(time.Hour)
+		synctest.Wait()
+		_, roundTrips := rig.asks()
+		require.Equal(t, 1, roundTrips, "the service asked again on a connection that refused each queue")
+		require.Equal(t, LoginState{Level: noLevel, Refused: true}, rig.state())
+		require.Empty(t, rig.queues())
+
+		rig.connect(queuesOf(1)...)
+		rig.settled()
+		require.Equal(t, LoginState{Level: 1}, rig.state(), "after its next connection")
+	})
+}
+
+func TestLoginLevelLoopKeepsItsQueueOnOneConnection(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rig := startLoop(0, 1)
+		defer rig.stop()
+		rig.connect(queuesOf(1)...)
+		rig.settled()
+		rig.change()
+		synctest.Wait()
+		_, roundTrips := rig.asks()
+		require.Equal(t, 1, roundTrips, "the service asked again on the same connection")
+		require.Equal(t, LoginState{Level: 1}, rig.state())
+	})
+}
+
+func TestLoginLevelLoopCallsSilenceNoRefusal(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rig := startLoop(0, 1)
+		defer rig.stop()
+		rig.connect(queuesOf(1)...)
+		time.Sleep(time.Hour)
+		synctest.Wait()
+		require.Equal(t, LoginState{Level: noLevel}, rig.state(), "a hub that has not answered the round trip")
+		rig.answer()
+		synctest.Wait()
+		require.Equal(t, LoginState{Level: 1}, rig.state())
+	})
+}
+
+func TestLoginLevelLoopEveryOrderOfEvents(t *testing.T) {
+	const depth = 5
+	type move struct {
+		name string
+		do   func(*loopRig)
+	}
+	connect := func(name string, accepts ...string) move {
+		return move{"connect to a hub " + name, func(r *loopRig) { r.connect(accepts...) }}
+	}
+	moves := []move{
+		{"answer", (*loopRig).answer},
+		{"lose the connection", (*loopRig).lose},
+		{"refuse the key", (*loopRig).refuseKey},
+		{"take the held queue", func(r *loopRig) {
+			if slices.Equal(r.accepts, queuesOf(1)) {
+				r.take(queuesOf(0)...)
+			} else {
+				r.take(queuesOf(1)...)
+			}
+		}},
+		connect("without a level", withoutLevel...),
+		connect("at level 1", queuesOf(1)...),
+		connect("that refuses each queue", queuesOf(2)...),
+	}
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		var walk func(order []move)
+		walk = func(order []move) {
+			rig := startLoop(0, 1)
+			names := make([]string, len(order))
+			for index, move := range order {
+				names[index] = move.name
+				move.do(rig)
+				synctest.Wait()
+			}
+			require.NoError(t, loopFault(rig), "after %s", strings.Join(names, ", "))
+			interrupted := startLoop(0, 1)
+			for _, move := range order {
+				move.do(interrupted)
+				synctest.Wait()
+			}
+			interrupted.stop()
+			require.Empty(t, interrupted.queues(), "the queues after a shutdown right after %s", strings.Join(names, ", "))
+			if len(order) == depth {
+				return
+			}
+			for _, move := range moves {
+				walk(append(slices.Clip(order), move))
+			}
+		}
+		walk(nil)
+		require.Zero(t, time.Since(start), "the service waited before it asked")
+	})
+}
+
+func loopFault(rig *loopRig) error {
+	rig.settled()
+	epoch, connected, keyRefused := rig.Connection()
+	state, held := rig.state(), rig.queues()
+	_, roundTrips := rig.asks()
+	want := LoginState{Level: noLevel}
+	var queues []string
+	switch {
+	case keyRefused:
+		want.Refused, queues = true, held
+	case !connected:
+		want.Refused, queues = state.Refused, held
+	case slices.Contains(rig.accepts, natslevel.NoneQueue), slices.Equal(rig.accepts, queuesOf(0)):
+		want.Level, queues = 0, queuesOf(0)
+	case slices.Equal(rig.accepts, queuesOf(1)):
+		want.Level, queues = 1, queuesOf(1)
+	default:
+		want.Refused = true
+	}
+	switch {
+	case state != want:
+		return fmt.Errorf("the state is %+v on connection %d, want %+v", state, epoch, want)
+	case !slices.Equal(held, queues) || len(held) > 1:
+		return fmt.Errorf("the service holds %q, want %q", held, queues)
+	case connected && roundTrips != 1:
+		return fmt.Errorf("the service made %d round trips on this connection", roundTrips)
+	}
+	rig.stop()
+	if held := rig.queues(); len(held) != 0 {
+		return fmt.Errorf("the service still holds %q after its shutdown", held)
+	}
+	return nil
+}

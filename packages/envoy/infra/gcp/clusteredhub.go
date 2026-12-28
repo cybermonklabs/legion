@@ -112,6 +112,12 @@ type ClusteredNatsHubArgs struct {
 	ProtectedConsumers *ProtectedConsumersArgs             `pulumi:"protectedConsumers,optional"`
 
 	StaticPublishDeny []string `pulumi:"staticPublishDeny,optional"`
+	// The login level of the hub (core.Authorization.LoginLevel): only an auth service that offers
+	// this level answers a sign-in. It needs authCallout, and a level that this release has no
+	// record of is refused. Unset, auth.conf names no level, and every auth service answers. A
+	// change rolls the pods, since a server takes a level only when it starts. Lower a hub that has
+	// had a level to 0, never to unset.
+	LoginLevel *int `pulumi:"loginLevel,optional"`
 }
 
 type ClusteredHubWebsocketArgs struct {
@@ -426,6 +432,7 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 	}
 	auth.EdgeMachines = args.AccountLayoutEdgeMachines
 	auth.Held = args.HeldRender
+	auth.LoginLevel = args.LoginLevel
 	auth.StaticUsersTCPOnly = s.websocket != nil
 	if s.authConf, err = auth.Render([]string{confHeader}); err != nil {
 		return clusteredHubSettings{}, authorizationRefusal(err, listenerPath, false)

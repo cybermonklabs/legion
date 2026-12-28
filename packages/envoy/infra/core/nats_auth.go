@@ -118,6 +118,12 @@ type Authorization struct {
 	// after the held render gives its grants, so a held grant keeps them too (WithPublishDeny).
 	// No aws:Authorization input and no start script sets it.
 	StaticPublishDeny []string `json:"-"`
+	// LoginLevel is the login level of the hub (natslevel), written in three places: the queue in
+	// the login user's subscribe entry, the server's metadata and the last name of auth_users.
+	// nats-server refuses a whole reload that changes auth_users, so a server takes a level only
+	// when it starts. Nil writes none of the three, and 0 writes them: a hub that has had a level is
+	// lowered to 0. No aws:Authorization input and no gcp:NatsHub input sets it.
+	LoginLevel *int `json:"-"`
 }
 
 var userName = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$`)
@@ -174,7 +180,7 @@ func (a Authorization) validated() (Authorization, error) {
 	if err := a.validateCallout(); err != nil {
 		return Authorization{}, err
 	}
-	return a, nil
+	return a.withLoginLevel()
 }
 
 func (a Authorization) validateFallback() error {

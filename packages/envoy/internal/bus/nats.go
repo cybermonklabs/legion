@@ -31,8 +31,8 @@ type ConnectOption interface{ apply(*connectOpts) }
 
 // DialOption is a ConnectOption Dial honours too: WithCredential, WithConnectInBackground,
 // WithSilentCutDetection, WithSilentCutPingInterval, WithPromptReconnect, WithWriteDeadline,
-// WithInboxPrefix, WithLogger, WithReconnectErrClock, WithClock, WithDialClock, WithReconnectWait
-// and WithRedialWait. Dial's name and environment are its parameters, so WithName and
+// WithInboxPrefix, WithLogger, WithReconnectErrClock, WithClock, WithDialClock, WithReconnectWait,
+// WithRedialWait and WithRefusedSubscriptions. Dial's name and environment are its parameters, so WithName and
 // WithEnvironment are not DialOptions, and neither are the options of a client's JetStream
 // (WithReplicas, WithPublishAcknowledgementClock).
 type DialOption func(*connectOpts)
@@ -82,6 +82,7 @@ type connectOpts struct {
 	promptReconnect             bool
 	consumerNames               consumernames.Mode
 	redialWait                  func(pass int, wait time.Duration) time.Duration
+	refusedSubscriptions        bool
 	writeDeadline               time.Duration
 	inboxPrefix                 string
 	remoteNATSAuthorized        bool
@@ -117,6 +118,9 @@ func (o connectOpts) connectionSettings(credential nats.Option) nats.Option {
 	}
 	if o.promptReconnect {
 		settings = append(settings, promptRedial(o.redialWait))
+	}
+	if o.refusedSubscriptions {
+		settings = append(settings, refusedSubscriptions())
 	}
 	if o.writeDeadline > 0 {
 		settings = append(settings, nats.FlusherTimeout(o.writeDeadline))
@@ -255,6 +259,15 @@ func WithPromptReconnect() DialOption {
 
 func WithRedialWait(take func(pass int, wait time.Duration) time.Duration) DialOption {
 	return func(o *connectOpts) { o.redialWait = take }
+}
+
+// WithRefusedSubscriptions makes a subscription that the hub refuses return the refusal from its own
+// NextMsg, which holds it once a round trip has ended. nats.go gives it to every kind of subscription
+// but one with a callback. No line is logged for it: the caller asked, so only the caller knows whether a
+// refusal is a fault. Where a reload of the hub's file takes away a subscription that the hub had
+// accepted, the client connects again, since the new file can accept one that the hub refused before.
+func WithRefusedSubscriptions() DialOption {
+	return func(o *connectOpts) { o.refusedSubscriptions = true }
 }
 
 func WithWriteDeadline(d time.Duration) DialOption {
@@ -1560,7 +1573,7 @@ func (c *Client) SlowConsumers() uint64 {
 
 type subscriptionRefusalText struct {
 	subject, queue string
-	revoked        bool
+	taken, revoked bool
 }
 
 func readSubscriptionRefusal(err error) (subscriptionRefusalText, bool) {
@@ -1581,7 +1594,7 @@ func readSubscriptionRefusal(err error) (subscriptionRefusalText, bool) {
 			return subscriptionRefusalText{}, false
 		}
 	}
-	return subscriptionRefusalText{subject: subject, queue: queue, revoked: match[2] == "" && match[3] != ""}, true
+	return subscriptionRefusalText{subject: subject, queue: queue, taken: match[3] != "", revoked: match[2] == "" && match[3] != ""}, true
 }
 
 func (c *Client) SubSubject() string {

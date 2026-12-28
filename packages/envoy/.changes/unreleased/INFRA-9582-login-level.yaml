@@ -1,0 +1,21 @@
+kind: Added
+body: |-
+  A clustered NATS hub can take sign-in answers only from auth services of a set level or
+  above (`loginLevel` of `gcp:ClusteredNatsHub`). The auth service finds the hub's level by
+  itself, writes the highest level that it offers into each user that it signs, and shows
+  its level in `broker_nats_callout_login_level` and a refusal in
+  `broker_nats_callout_login_refused`. A new broker pod that the hub refuses is not ready
+  (`503 LOGIN_LEVEL_REFUSED`), so the rollout stops there. The Envoy image says which
+  levels it can answer in its label `org.cybermonklabs.envoy.login-levels`. Without
+  `loginLevel` a hub works as before.
+
+  The auth service also refuses to start when its list of projects makes a sign-in answer
+  too large for the hub, and names the size. Before, those sign-ins failed one by one.
+
+  Listeners, Dispatch and a host's shared user can no longer publish
+  `notifications.envoy.list.>`, a session's list of topics and rights, which only
+  catch-up's store writes. The users that a hub renders with a plain `notifications.>`
+  subscribe no longer receive it.
+time: 2026-12-28T08:00:00Z
+custom:
+  Issue: INFRA-9582

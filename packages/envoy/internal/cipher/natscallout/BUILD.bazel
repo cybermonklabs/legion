@@ -17,6 +17,14 @@ POSTGRES = [
 
 # keep
 CLUSTER = [
+    "TestLoginLevelFollowAHubWithoutALevel",
+    "TestLoginLevelFollowARaiseAndALowering",
+    "TestLoginLevelFollowNamesEachKind",
+    "TestLoginLevelFollowNamesWhomItAdmitted",
+    "TestLoginLevelFollowShowsTheTag",
+    "TestLoginLevelHubChangesALevel",
+    "TestLoginLevelHubGivesAnOlderServiceNothingBesideTheOthersOnOneServer",
+    "TestLoginSizeLongestListSignsIn",
     "TestTheBarrierIsAStream",
     "TestTheHeldOperatorGetsTheFullList",
     "TestThePrepareOperatorRaisesThresholdsAndWritesTheCohort",
@@ -33,10 +41,14 @@ go_library(
         "drops.go",
         "holdview.go",
         "hubclock.go",
+        "level.go",
+        "level_hub.go",
+        "login.go",
         "metrics.go",
         "placement.go",
         "report.go",
         "scope.go",
+        "size.go",
         "tokens.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/cipher/natscallout",
@@ -58,6 +70,7 @@ go_library(
         "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natslayout",
+        "//packages/envoy/natslevel",
         "@com_github_nats_io_jwt_v2//:jwt",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nkeys//:nkeys",
@@ -87,7 +100,12 @@ go_test(
         "intake_test.go",
         "issuers_test.go",
         "jsread_test.go",
+        "level_grants_test.go",
+        "level_hub_test.go",
+        "level_test.go",
         "liveness_test.go",
+        "login_cluster_test.go",
+        "login_test.go",
         "move_rows_test.go",
         "open_test.go",
         "operator_held_test.go",
@@ -106,6 +124,8 @@ go_test(
         "report_test.go",
         "room_grant_test.go",
         "scrape_test.go",
+        "size_cluster_test.go",
+        "size_test.go",
         "stepdown_test.go",
         "storm_test.go",
         "stream_owners_test.go",
@@ -116,7 +136,9 @@ go_test(
         anchored(GO_LIST + POSTGRES + CLUSTER),
         "-test.parallel=4",
     ],  # keep
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + [
+        "//packages/envoy:docker/Dockerfile",  # keep
+    ],
     embed = [":natscallout"],
     race = "on",  # keep
     tags = ["resources:memory:1800"],  # keep
@@ -124,6 +146,7 @@ go_test(
         "//packages/envoy/internal/testbridge",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/natslevel",
         "@com_github_docker_docker//api/types/container",
         "@com_github_nats_io_jwt_v2//:jwt",
         "@com_github_nats_io_nkeys//:nkeys",
@@ -653,6 +676,11 @@ go_test_part(
         "-test.run",
         anchored(CLUSTER),
         "-test.parallel=%d" % len(CLUSTER),
+    ],
+    data = glob(["testdata/**"]) + [
+        "//packages/envoy/infra/core:testdata/authorization-login-level-0.golden",
+        "//packages/envoy/infra/core:testdata/authorization-login-level-1.golden",
+        "//packages/envoy/infra/core:testdata/authorization-login-level-none.golden",
     ],
     race = "on",
 )

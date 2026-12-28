@@ -1,0 +1,198 @@
+package natscallout
+
+import (
+	"cmp"
+	"errors"
+	"fmt"
+	"math"
+	"reflect"
+	"slices"
+	"strings"
+
+	"github.com/nats-io/jwt/v2"
+	"github.com/nats-io/nkeys"
+
+	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
+)
+
+const answerLimit = 838_860
+
+const unencodable = math.MaxInt
+
+const measuredSession = "00000000-0000-7000-8000-000000000000"
+
+type answerSubject struct {
+	kind, user string
+	phase      natsgrant.OperatorPhase
+	step       natslayout.Step
+}
+
+func (s answerSubject) String() string {
+	var details []string
+	if s.user != "" {
+		details = append(details, "user "+s.user, "hold phase "+string(s.phase))
+	}
+	if s.step != natslayout.StepNone {
+		details = append(details, "layout step "+string(s.step))
+	}
+	if len(details) == 0 {
+		return "kind " + s.kind
+	}
+	return "kind " + s.kind + " (" + strings.Join(details, ", ") + ")"
+}
+
+type answerSize struct {
+	subject answerSubject
+	bytes   int
+}
+
+func checkAnswerSize(settings Settings, deps Deps, level int, issuer, xkey nkeys.KeyPair, account string) error {
+	sizes, err := answerSizes(settings, deps, level, issuer, xkey, account)
+	if err != nil {
+		return err
+	}
+	largest := slices.MaxFunc(sizes, func(a, b answerSize) int { return cmp.Compare(a.bytes, b.bytes) })
+	if largest.bytes <= answerLimit {
+		return nil
+	}
+	size := fmt.Sprintf("is %d bytes", largest.bytes)
+	if largest.bytes == unencodable {
+		size = "is over 1 MiB and cannot be encoded"
+	}
+	return fmt.Errorf("natscallout: the sign-in answer to %s %s, and the limit is %d bytes; it holds the denies of %d projects and %d machine ids, so shorten BROKER_NATS_LEGION_PROJECTS or BROKER_NATS_LISTENER_MACHINE_IDS",
+		largest.subject, size, answerLimit, len(settings.Protected.Projects()), len(settings.Protected.ListenerMachineIDs()))
+}
+
+func answerSizes(settings Settings, deps Deps, level int, issuer, xkey nkeys.KeyPair, account string) ([]answerSize, error) {
+	req, serverXKey, err := throwawayRequest()
+	if err != nil {
+		return nil, err
+	}
+	admitted, err := longestDecisions(admittedClients(settings, deps, req.UserNkey), account)
+	if err != nil {
+		return nil, err
+	}
+	now := deps.now()
+	sizes := make([]answerSize, 0, len(admitted))
+	for _, a := range admitted {
+		a.decision.Expires = now.Add(userLife)
+		user, refused := admit(account, settings.Protected, level, req, now, a.decision, nil)
+		if refused != nil {
+			return nil, fmt.Errorf("natscallout: the sign-in answer to %s cannot be measured: %w", a.subject, refused)
+		}
+		encoded, err := sign(issuer, req, user, nil)
+		if errors.Is(err, jwt.ErrTokenTooLarge) {
+			return append(sizes, answerSize{a.subject, unencodable}), nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		sealed, err := xkey.Seal([]byte(encoded), serverXKey)
+		if err != nil {
+			return nil, err
+		}
+		sizes = append(sizes, answerSize{a.subject, len(sealed)})
+	}
+	return sizes, nil
+}
+
+func throwawayRequest() (req Request, serverXKey string, err error) {
+	for _, key := range []struct {
+		create func() (nkeys.KeyPair, error)
+		public *string
+	}{
+		{nkeys.CreateUser, &req.UserNkey},
+		{nkeys.CreateServer, &req.ServerID},
+		{nkeys.CreateCurveKeys, &serverXKey},
+	} {
+		pair, err := key.create()
+		if err != nil {
+			return Request{}, "", err
+		}
+		if *key.public, err = pair.PublicKey(); err != nil {
+			return Request{}, "", err
+		}
+	}
+	return req, serverXKey, nil
+}
+
+type admittedClient struct {
+	subject answerSubject
+	decide  func(natslayout.Layout) (decision Decision, admitted bool, err error)
+}
+
+func admittedClients(settings Settings, deps Deps, userKey string) []admittedClient {
+	clients := []admittedClient{{answerSubject{kind: credentialSession}, func(layout natslayout.Layout) (Decision, bool, error) {
+		decision, err := sessionDecision(measuredSession, layout)
+		return decision, true, err
+	}}}
+	if deps.ClickHouseIssuer != "" {
+		clients = append(clients, admittedClient{answerSubject{kind: credentialClickHouse}, func(layout natslayout.Layout) (Decision, bool, error) {
+			return clickHouseDecision(userKey, layout), true, nil
+		}})
+	}
+	for _, entry := range settings.Services {
+		if _, err := scopeGrant(entry, natsgrant.Permissions{}); err != nil {
+			continue
+		}
+		if entry.Kind != config.NATSOperator {
+			clients = append(clients, admittedClient{answerSubject{kind: string(entry.Kind)}, func(layout natslayout.Layout) (Decision, bool, error) {
+				decision, err := serviceDecision(entry, entry.User(), layout)
+				return decision, true, err
+			}})
+			continue
+		}
+		for _, user := range entry.Users() {
+			for _, phase := range []natsgrant.OperatorPhase{natsgrant.OperatorPhaseReleased, natsgrant.OperatorPhasePrepare, natsgrant.OperatorPhaseHeld} {
+				clients = append(clients, admittedClient{answerSubject{kind: string(entry.Kind), user: user, phase: phase}, func(layout natslayout.Layout) (Decision, bool, error) {
+					return operatorDecision(entry, user, layout, phase)
+				}})
+			}
+		}
+	}
+	return clients
+}
+
+type clientDecision struct {
+	subject  answerSubject
+	decision Decision
+}
+
+func longestDecisions(clients []admittedClient, account string) ([]clientDecision, error) {
+	declared, err := stepLayouts()
+	if err != nil {
+		return nil, err
+	}
+	layouts := []natslayout.Layout{{}}
+	for _, step := range carriedSteps {
+		layouts = append(layouts, declared[step])
+	}
+	var longest []clientDecision
+	for _, client := range clients {
+		first := len(longest)
+		for _, layout := range layouts {
+			decision, admitted, err := client.decide(layout)
+			if err != nil {
+				return nil, err
+			}
+			if !admitted {
+				continue
+			}
+			decision.Account = cmp.Or(decision.Account, account)
+			client.subject.step = layout.Step
+			same := slices.IndexFunc(longest[first:], func(kept clientDecision) bool {
+				kept.decision.Account = decision.Account
+				return reflect.DeepEqual(kept.decision, decision)
+			})
+			switch {
+			case same < 0:
+				longest = append(longest, clientDecision{client.subject, decision})
+			case len(decision.Account) > len(longest[first+same].decision.Account):
+				longest[first+same] = clientDecision{client.subject, decision}
+			}
+		}
+	}
+	return longest, nil
+}

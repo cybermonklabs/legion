@@ -217,7 +217,8 @@ It refuses:
   given: it adds neither the protected-consumer denies nor the denies of the subject families that
   only named writers publish. A user that copies a built set therefore copies the denies that the
   hub renders for that kind too, and copies them again when `protectedConsumers` or the
-  `envoy-infra` release changes.
+  `envoy-infra` release changes. On a clustered hub `staticPublishDeny` can still add publish denies
+  to every static user, this kind included ([A reload, not a replacement](#a-reload-not-a-replacement)).
 
 `daemon: false`, `clickHouse: false` and `githubWebhook: false` select no permission set.
 `nats:Rules` is the one rules type every NATS component takes, whatever its cloud, and `nkey` is
@@ -955,8 +956,8 @@ e2fsck's repair, on a real disk, leaves what JetStream needs are for a first dep
 An instance template cannot change once it is created
 ([instance templates](https://cloud.google.com/compute/docs/instance-templates)), and the hub's
 holds the cloud-config, so a change to anything the cloud-config is rendered from (`users`,
-`listener` and its `allowedHosts`, `sessionUser`, `authCallout`, `tags`, `tailnetDnsName`,
-`natsImage`, `tailscaleImage`) or to `machineType`, `diskType`, `diskSizeGb`, `network` or
+`protectedConsumers`, `listener` and its `allowedHosts`, `sessionUser`, `authCallout`, `tags`,
+`tailnetDnsName`, `natsImage`, `tailscaleImage`) or to `machineType`, `diskType`, `diskSizeGb`, `network` or
 `subnetwork` makes a new template. So does a plugin release that changes the rendering itself:
 the release that added `listener` and `sessionUser` renamed the secret fetcher and gives every hub
 a Serve configuration, so upgrading to it replaces every existing hub's VM once, with the outage
@@ -1156,6 +1157,17 @@ user's seed for that run alone, through a pipe, and never write it to disk. It i
 it makes only an absent bucket, leaves a bucket that is there as it is, and needs no listener
 stopped. The pull request that
 removes the listener users' create grant at the cutover deletes the flag and this paragraph.
+
+### The protected denies' release
+
+The release that adds `protectedConsumers` denies each static user that the hub builds from
+`natsgrant` the consumer calls that belong to another owner, and denies the users built on the
+listener grant the subject families that only named writers publish
+([Permission sets](nats-permissions.md)). The upgrade restarts the pods of a clustered hub that has such a
+user once, one after another, since a render that adds a deny changes the annotation
+`envoy-infra.sjawhar.dev/deny-render` ([A reload, not a replacement](#a-reload-not-a-replacement)).
+It replaces the VM of a `gcp:NatsHub` that has such a user once, with the outage above. A later
+change of `protectedConsumers` does the same.
 
 ### The stream barriers' release
 
@@ -1634,8 +1646,9 @@ reload of them the server would take is an edit of their value (`server/reload.g
 `pingIntervalOption.Apply` only logs (`server/reload.go:1171-1173`), and `setPingTimer` reads the
 interval when it re-arms (`client.go:6280-6300`), so each connection would take such an edit at
 its timer's next re-arm, within one interval of 20 s. The hub writes the SHA-256 of `auth.conf`'s
-callout lines, `core.Authorization.CalloutLines()` (the `auth_callout` block, the ping lines and
-the server tags, `privateProjects`' and the layout step's, excluding the reloadable `timeout: 2`),
+callout lines, `core.Authorization.CalloutLines()` (the `auth_callout` block, the ping lines,
+the server tags, `privateProjects`' and the layout step's, and the login level's line, excluding the
+reloadable `timeout: 2`),
 into the hub pods' annotation `envoy-infra.sjawhar.dev/auth-callout` (absent without
 `authCallout`), which rolls the pods, by the same depends-on order as the session user's roll, on
 a change of any of them: a pod restarted on the old `auth.conf` would keep the old callout, and
@@ -1744,6 +1757,68 @@ The deny digest changes with it only where a held grant adds a deny, as `natsgra
 Without `heldRender` the hub writes the release render: no marker line, and every user keeps its own grant.
 It refuses a user whose kind it does not know, naming `heldRender` and the user, since it cannot tell whether that user has a stop path; every user the hub builds carries its kind.
 With a layout step, the verifier judges the held grants.
+
+### The login level
+
+`loginLevel` sets which auth services may answer the hub's sign-ins: only a service that offers this
+level. A level is a list of denies that every client signed in at that level carries, and
+`packages/envoy/natslevel/records` holds the list of each level. Level 0 promises no deny. Without
+`loginLevel` the hub's file names no level, and every auth service that has the login key answers.
+
+An auth service says which levels it offers in two places: in the name of its connection, as in
+`envoy-broker-callout levels=0-1`, and in its image's label `org.cybermonklabs.envoy.login-levels`. The label
+also names the broker setting that a level needs. An image without the label offers level 0 alone.
+An auth service follows the hub without a restart of its own. On each new connection it asks for the
+queue of each level that it offers, and keeps the one that the hub accepts.
+
+**To raise the level:**
+
+1. Roll out an auth service that offers the new level, on each deployment that answers this hub's
+   sign-ins. Check the name of each of its connections at the servers' `/connz`.
+2. Set `loginLevel` to the new level and apply. The servers restart one after another. A sign-in that
+   is under way on a server when it stops can fail, and succeeds when the client tries again.
+3. Check that each server reports the new level at `/varz`, as `metadata."envoy-login-level"`. An
+   auth service that does not offer the level answers nobody once the last server has restarted.
+
+**To lower the level,** first check that no stored stream captures a subject family whose deny the lower
+level does not promise. Then set `loginLevel` to the lower level, `0` at the lowest, and apply. Never
+unset it. A file with no level lets in every auth service, those from before the levels included, and
+the component cannot see that the hub had a level.
+
+**What is normal in the servers' logs.** Neither of these lines is a fault:
+
+- A permissions violation for a subscription to `$SYS.REQ.USER.AUTH` with the queue `envoy-auth-none`, or
+  with the queue of another level, at each new connection of an auth service. The service asks for
+  every queue at once, and a hub that has a level accepts one of them.
+- `Authorization callout user "envoy-login-level-<n>" not valid`, at a server's start and at each
+  accepted reload. The hub's file carries the level as a name in `auth_users`, so that nats-server
+  refuses a reload that changes the level. The name admits nobody.
+
+A server takes a new level only when it starts. While a change of the level rolls out, a server that
+has not restarted refuses the new file with `config reload not supported for AuthCallout`. It keeps the old
+level, and every other old value of the file, until it restarts.
+
+**If the auth service cannot answer after a raise,** new sign-ins fail, and a client that is signed in
+stays so for 15 minutes at most. `broker_nats_callout_login_refused` is 1 on each broker pod that the hub
+refuses. Take the first of these ways that applies:
+
+1. Take the auth service back to a release that still offers the level. This is one apply, and the
+   hub does not change.
+2. Where no such release exists, and nothing stored needs the level, lower it as above, and take the
+   auth service back to a release that offers the lower level. Apply the hub first and then the auth
+   service. Sign-ins fail until the second apply.
+3. Otherwise repair the fault in a new release of the auth service, and deploy that release.
+
+**Which release may be restored.** On a hub that has a level above 0, restore no auth service whose
+image lacks the label `org.cybermonklabs.envoy.login-levels`, or whose label does not name the level. A release
+from before the label turns ready on such a hub and answers nobody. A release with the label that the
+hub refuses does not turn ready, so its rollout stops at the first pod.
+
+**A new login key,** the `nkey` of the entry that `authCallout.serviceUser` names, goes into the hub's
+file first, in a deploy of its own. The auth service presents it in the next deploy. The hub refuses a
+key that its file lacks, and a new broker pod whose key the hub refuses does not turn ready. A
+hub with a `loginLevel` takes one login key at a time. So once the last server has restarted with the
+new key, new sign-ins fail until the auth service presents it.
 
 <a id="two-ports-guarded-by-the-networkpolicy-alone"></a>
 

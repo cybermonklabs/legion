@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -82,5 +84,19 @@ func openHoldPool(st *store.Store, size int) (*pgxpool.Pool, error) {
 func holdReader(pool *pgxpool.Pool, schema string) func(ctx context.Context) (natshold.Reading, bool, error) {
 	return func(ctx context.Context) (natshold.Reading, bool, error) {
 		return natshold.Read(ctx, pool, schema)
+	}
+}
+
+func loginReady(callout *atomic.Pointer[natscallout.Service]) func() error {
+	return func() error {
+		service := callout.Load()
+		if service == nil {
+			return natscallout.ErrLoginPending
+		}
+		err := service.LoginReady()
+		if errors.Is(err, natscallout.ErrLoginRefused) {
+			return api.ErrLoginRefused
+		}
+		return err
 	}
 }

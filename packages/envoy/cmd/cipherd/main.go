@@ -528,6 +528,10 @@ func main() {
 		deps.ProxyReady = airlockCA.Ready
 	}
 	deps.PolicyReady = replica.Ready
+	var callout atomic.Pointer[natscallout.Service]
+	if cfg.NATS.Enabled() {
+		deps.LoginReady = loginReady(&callout)
+	}
 	api.Register(mux, deps)
 	answers := answer.NewAnswers(registry)
 	srv := &http.Server{
@@ -581,7 +585,6 @@ func main() {
 		api.RegisterEdge(edgeMux, deps, api.Edge{URL: cfg.EdgeURL, VerificationURL: cfg.EdgeMachineLoginURL, WorkspaceDomains: cfg.WorkspaceDomains()})
 		edgeServer = newEdgeServer(edgeMux, answers, slog.Default(), srv)
 	}
-	var callout atomic.Pointer[natscallout.Service]
 	metricsServer := &http.Server{
 		Handler:           metricsHandler(registry, &callout),
 		ReadHeaderTimeout: srv.ReadHeaderTimeout,
@@ -619,7 +622,8 @@ func main() {
 		callout.Store(service)
 		go func() {
 			if err := service.Ready(ctx); err == nil {
-				slog.Info("broker: the NATS auth service is answering", "servers", strings.Join(cfg.NATS.URLs, ","), "services", len(cfg.NATS.Services))
+				slog.Info("broker: the NATS auth service is answering", "servers", strings.Join(cfg.NATS.URLs, ","), "services", len(cfg.NATS.Services),
+					"login_level", service.LoginState().Level)
 			}
 		}()
 	} else {

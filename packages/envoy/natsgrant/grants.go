@@ -45,7 +45,7 @@ func Grants(sessionID string, machineIDs, projects []string) (map[string]Permiss
 	grants["Session("+sessionID+")"] = session
 	grants["ProofFrontier("+list+")"] = frontier
 	for _, phase := range []OperatorPhase{OperatorPhaseReleased, OperatorPhasePrepare, OperatorPhaseHeld} {
-		grants["Operator("+string(phase)+")"] = Operator(phase)
+		grants[operatorBuilder(phase)] = Operator(phase)
 	}
 	for _, id := range machineIDs {
 		edge, err := Edge(id, projects)

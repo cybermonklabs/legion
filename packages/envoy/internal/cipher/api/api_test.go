@@ -476,6 +476,33 @@ func TestHealthzFailsWhileTheProxyHoldsNoIntermediate(t *testing.T) {
 	}
 }
 
+func TestHealthzFailsUntilTheHubHasAnsweredTheAuthService(t *testing.T) {
+	t.Parallel()
+	var login atomic.Value
+	ts := newTestServerWith(t, func(d *api.Deps) {
+		d.LoginReady = func() error { return login.Load().(func() error)() }
+	})
+	for _, row := range []struct {
+		name   string
+		answer error
+		status int
+		code   string
+	}{
+		{"no answer yet", errors.New("no answer yet"), http.StatusServiceUnavailable, "LOGIN_LEVEL_PENDING"},
+		{"a refusal", api.ErrLoginRefused, http.StatusServiceUnavailable, "LOGIN_LEVEL_REFUSED"},
+		{"an accepted level", nil, http.StatusOK, ""},
+	} {
+		login.Store(func() error { return row.answer })
+		status, body := ts.req(t, http.MethodGet, "/healthz", nil, nil)
+		if status != row.status || row.code != "" && decode[wireError](t, body).Code != row.code {
+			t.Fatalf("GET /healthz after %s = %d %s, want %d %s", row.name, status, body, row.status, row.code)
+		}
+		if status, body := ts.req(t, http.MethodGet, "/v1/settings", nil, nil); status != http.StatusOK {
+			t.Fatalf("GET /v1/settings after %s = %d %s, want the 200 it always answers", row.name, status, body)
+		}
+	}
+}
+
 func TestHealthzFailsWhileTheHeadIsBeyondThisProcess(t *testing.T) {
 	t.Parallel()
 	var behind atomic.Bool

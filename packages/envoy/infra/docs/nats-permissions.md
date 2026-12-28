@@ -26,6 +26,10 @@ An id whose durable is the reserved `listener-ci-repairs` is refused by the hub,
 
 At the same two places, the six grants built on the listener grant take a publish deny of each subject family that only its named writers publish (`natsgrant.ProtectedFamilies`), with or without the two lists.
 A deny that Dispatch's grant gains goes there and not in `natsgrant.Dispatch`, whose output a deployment's pin rule can compare across releases.
+`HostPermissions`, `ListenerHostPermissions` and `WebhookListenerHostPermissions`, which subscribe to all of `notifications.>`, also take a subscribe deny of `notifications.envoy.list.>`, a session's list of topics and rights.
+The server still accepts their subscription and leaves the lists out of it.
+Each family's `Level` is the first login level whose record holds its deny.
+A hub at that level or above takes a sign-in from no auth service that lacks the deny ([The login level](nats-hub.md#the-login-level)).
 `Listener`, `ListenerHost`, `WebhookListener`, `WebhookListenerHost`, `Dispatch` and `Host` take these, each under `notifications.envoy.`:
 
 - `mailbox.>`, `agentinput.cut`, `context.>`, `retire.>`, `fanout.>` and `authority.>`;

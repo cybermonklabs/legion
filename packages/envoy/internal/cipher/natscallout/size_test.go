@@ -1,0 +1,289 @@
+//go:build unix
+
+package natscallout
+
+import (
+	"fmt"
+	"maps"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/nats-io/jwt/v2"
+	"github.com/nats-io/nkeys"
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
+)
+
+const largestAllowed = 838860
+
+const listedMachines = 2
+
+const unencodableProjects = 64
+
+const noHub = "nats://127.0.0.1:1"
+
+var largestSubject = answerSubject{kind: "edge-listener", step: "first-hold"}
+
+var sizedKinds = []config.NATSServiceKind{
+	config.NATSCaptureRead, config.NATSConsumerAge, config.NATSConsumerDrill, config.NATSDaemon, config.NATSDispatch,
+	config.NATSEdgeListener, config.NATSIntakeReceiver, config.NATSJSRead, config.NATSListener, config.NATSMeasure,
+	config.NATSOperator, config.NATSOSSVFind, config.NATSOSSVFindConsumers, config.NATSProbe, config.NATSProofFrontier,
+	config.NATSStepDown, config.NATSTopology, config.NATSWebhookListener,
+}
+
+func numbered(form string, n int) []string {
+	entries := make([]string, n)
+	for index := range entries {
+		entries[index] = fmt.Sprintf(form, index)
+	}
+	return entries
+}
+
+func longestProjectKeys(n int) []string { return numbered("P%09d", n) }
+
+func sizedMachines() []string { return numbered("example-machine-%d", listedMachines) }
+
+type sizeRig struct {
+	*placementRig
+	settings                    Settings
+	issuer, xkey                nkeys.KeyPair
+	userKey, server, serverXKey string
+	level                       int
+}
+
+func newSizeRig(t *testing.T, url string, keys testnats.CalloutKeys, kinds ...config.NATSServiceKind) *sizeRig {
+	t.Helper()
+	r := &sizeRig{placementRig: newPlacementRig(t, kinds...)}
+	r.session = newSession(t, "01234567-89ab-7cde-8f01-23456789abcd", 15*time.Minute)
+	r.deps.Introspect = introspector(r.session)
+	r.setPhase(t, natsgrant.OperatorPhaseReleased)
+	for index := range r.services {
+		entry := &r.services[index]
+		if entry.MachineID != "" {
+			entry.MachineID = sizedMachines()[index%listedMachines]
+		}
+		if !entry.AllProjects {
+			entry.Projects = longestProjectKeys(1)
+		}
+	}
+	r.settings = serviceSettings(t, url, keys)
+	r.settings.Services, r.settings.Account = r.services, config.GlobalNATSAccount
+	r.level = slices.Max(OfferedLevels(r.settings))
+	issuer, err := nkeys.FromSeed([]byte(keys.IssuerSeed))
+	require.NoError(t, err)
+	r.issuer, err = newIssuerKey(issuer)
+	require.NoError(t, err)
+	xkey, err := nkeys.FromCurveSeed([]byte(keys.XKeySeed))
+	require.NoError(t, err)
+	r.xkey, err = newCurveKey(xkey)
+	require.NoError(t, err)
+	_, r.userKey = testnats.User(t)
+	server, err := nkeys.CreateServer()
+	require.NoError(t, err)
+	r.server, err = server.PublicKey()
+	require.NoError(t, err)
+	serverXKey, err := nkeys.CreateCurveKeys()
+	require.NoError(t, err)
+	r.serverXKey, err = serverXKey.PublicKey()
+	require.NoError(t, err)
+	return r
+}
+
+func (r *sizeRig) listing(t *testing.T, projects int) Settings {
+	t.Helper()
+	settings := r.settings
+	settings.Protected = protectedInventory(t, longestProjectKeys(projects), sizedMachines())
+	return settings
+}
+
+func (r *sizeRig) measured(t *testing.T, settings Settings) map[answerSubject]int {
+	t.Helper()
+	sizes, err := answerSizes(settings, r.deps, r.level, r.issuer, r.xkey, settings.Account)
+	require.NoError(t, err)
+	measured := map[answerSubject]int{}
+	for _, size := range sizes {
+		measured[size.subject] = size.bytes
+	}
+	require.Len(t, measured, len(sizes))
+	return measured
+}
+
+func (r *sizeRig) sent(t *testing.T, settings Settings, subject answerSubject) int {
+	t.Helper()
+	if subject.phase != "" {
+		r.setPhase(t, subject.phase)
+		defer r.setPhase(t, natsgrant.OperatorPhaseReleased)
+	}
+	occupant := natslayout.Occupant{Kind: subject.kind, User: subject.user}
+	if subject.user == "" {
+		occupant.User = config.NATSService{Kind: config.NATSServiceKind(subject.kind)}.User()
+	}
+	var tags []string
+	if subject.step != "" {
+		tags = []string{stepTags[string(subject.step)]}
+	}
+	req := r.request(t, occupant, tags)
+	req.UserNkey, req.ServerID = r.userKey, r.server
+	decision, err := Decide(t.Context(), r.deps, settings.Services, req)
+	require.NoError(t, err, "%+v", subject)
+	user, refused := admit(settings.Account, settings.Protected, r.level, req, r.deps.now(), decision, nil)
+	require.Nil(t, refused, "%+v", subject)
+	encoded, err := sign(r.issuer, req, user, nil)
+	require.NoError(t, err, "%+v", subject)
+	sealed, err := r.xkey.Seal([]byte(encoded), r.serverXKey)
+	require.NoError(t, err, "%+v", subject)
+	return len(sealed)
+}
+
+func sizedSubjects(t *testing.T) []answerSubject {
+	t.Helper()
+	require.ElementsMatch(t, config.NATSServiceKinds(), sizedKinds, "a kind that this test does not measure")
+	var subjects []answerSubject
+	for _, step := range []natslayout.Step{"", "first-hold", "containment"} {
+		subjects = append(subjects, answerSubject{kind: "session", step: step}, answerSubject{kind: "clickhouse", step: step})
+		for _, kind := range sizedKinds {
+			if kind != config.NATSOperator {
+				subjects = append(subjects, answerSubject{kind: string(kind), step: step})
+			}
+		}
+		for _, phase := range []natsgrant.OperatorPhase{"released", "prepare", "held"} {
+			subjects = append(subjects, answerSubject{kind: "operator", user: natscred.ServiceUser, phase: phase, step: step})
+		}
+		held := []string{natscred.HoldCensusUser}
+		for user := range storeOperatorUsers[string(step)] {
+			held = append(held, user)
+		}
+		for _, user := range held {
+			subjects = append(subjects, answerSubject{kind: "operator", user: user, phase: "held", step: step})
+		}
+	}
+	return subjects
+}
+
+func atAnyStep(sizes map[answerSubject]int) map[answerSubject]int {
+	longest := map[answerSubject]int{}
+	for subject, bytes := range sizes {
+		subject.step = ""
+		longest[subject] = max(bytes, longest[subject])
+	}
+	return longest
+}
+
+func (r *sizeRig) check(settings Settings) error {
+	return checkAnswerSize(settings, r.deps, r.level, r.issuer, r.xkey, settings.Account)
+}
+
+func (r *sizeRig) longestAccepted(t *testing.T) int {
+	t.Helper()
+	accepted, refused := 1, unencodableProjects
+	for refused-accepted > 1 {
+		middle := (accepted + refused) / 2
+		if r.check(r.listing(t, middle)) == nil {
+			accepted = middle
+		} else {
+			refused = middle
+		}
+	}
+	require.Less(t, accepted, unencodableProjects-1, "the guard accepts every list")
+	return accepted
+}
+
+func TestLoginSizeLimitIsFourFifthsOfTheLongestToken(t *testing.T) {
+	t.Parallel()
+	require.Equal(t, largestAllowed, answerLimit)
+	require.Equal(t, jwt.MaxTokenSize*8/10, answerLimit)
+}
+
+func TestLoginSizeOfEachAnswerIsWhatTheServiceSends(t *testing.T) {
+	t.Parallel()
+	r := newSizeRig(t, noHub, testnats.NewCalloutKeys(t), sizedKinds...)
+	settings := r.listing(t, 1)
+	sent := map[answerSubject]int{}
+	for _, subject := range sizedSubjects(t) {
+		sent[subject] = r.sent(t, settings, subject)
+	}
+	measured := r.measured(t, settings)
+	for subject, bytes := range measured {
+		require.Equal(t, sent[subject], bytes, "%s", subject)
+	}
+	require.Equal(t, atAnyStep(sent), atAnyStep(measured))
+	require.Equal(t, slices.Max(slices.Collect(maps.Values(sent))), sent[largestSubject], "another answer is the largest")
+}
+
+func TestLoginSizeLongestAcceptedListIsTheLongestThatFits(t *testing.T) {
+	t.Parallel()
+	r := newSizeRig(t, noHub, testnats.NewCalloutKeys(t), config.NATSServiceKind(largestSubject.kind))
+	longest := r.longestAccepted(t)
+	t.Logf("the longest accepted list: %d projects and %d machine ids", longest, listedMachines)
+	fits, over := r.sent(t, r.listing(t, longest), largestSubject), r.sent(t, r.listing(t, longest+1), largestSubject)
+	require.LessOrEqual(t, fits, largestAllowed)
+	require.Greater(t, over, largestAllowed)
+
+	every := newSizeRig(t, noHub, testnats.NewCalloutKeys(t), sizedKinds...)
+	measured := every.measured(t, every.listing(t, longest))
+	require.Equal(t, fits, slices.Max(slices.Collect(maps.Values(measured))), "another kind's answer is the largest")
+
+	service, err := start(t.Context(), r.listing(t, longest), r.deps, Decide)
+	require.NoError(t, err)
+	service.Close()
+	_, err = start(t.Context(), r.listing(t, longest+1), r.deps, Decide)
+	require.EqualError(t, err, fmt.Sprintf("natscallout: the sign-in answer to kind edge-listener (layout step first-hold) is %d bytes, and the limit is 838860 bytes; "+
+		"it holds the denies of %d projects and 2 machine ids, so shorten BROKER_NATS_LEGION_PROJECTS or BROKER_NATS_LISTENER_MACHINE_IDS", over, longest+1))
+}
+
+func TestLoginSizeOverTheLongestTokenHasNoNumber(t *testing.T) {
+	t.Parallel()
+	r := newSizeRig(t, noHub, testnats.NewCalloutKeys(t), config.NATSServiceKind(largestSubject.kind))
+	_, err := start(t.Context(), r.listing(t, unencodableProjects), r.deps, Decide)
+	require.EqualError(t, err, fmt.Sprintf("natscallout: the sign-in answer to kind edge-listener (layout step first-hold) is over 1 MiB and cannot be encoded, and the limit is 838860 bytes; "+
+		"it holds the denies of %d projects and 2 machine ids, so shorten BROKER_NATS_LEGION_PROJECTS or BROKER_NATS_LISTENER_MACHINE_IDS", unencodableProjects))
+}
+
+func TestLoginSizeStartsWithAShortListAndNoHub(t *testing.T) {
+	t.Parallel()
+	r := newSizeRig(t, noHub, testnats.NewCalloutKeys(t), sizedKinds...)
+	service, err := start(t.Context(), r.listing(t, 1), r.deps, Decide)
+	require.NoError(t, err)
+	service.Close()
+}
+
+func TestLoginSizeCountsOnlyWhatTheDeploymentAdmits(t *testing.T) {
+	t.Parallel()
+	r := newSizeRig(t, noHub, testnats.NewCalloutKeys(t), config.NATSDaemon)
+	r.deps.ClickHouseIssuer = ""
+	kinds := func() (kinds []string) {
+		for subject := range r.measured(t, r.listing(t, 1)) {
+			if !slices.Contains(kinds, subject.kind) {
+				kinds = append(kinds, subject.kind)
+			}
+		}
+		return kinds
+	}
+	require.ElementsMatch(t, []string{"session", "daemon"}, kinds())
+	r.settings.Services[0].AllProjects = false
+	require.ElementsMatch(t, []string{"session"}, kinds(), "an entry whose every client is refused")
+}
+
+func TestLoginSizeRefusesAKindItDoesNotKnow(t *testing.T) {
+	t.Parallel()
+	r := newSizeRig(t, noHub, testnats.NewCalloutKeys(t), config.NATSDaemon)
+	r.settings.Services[0].Kind = "example-kind"
+	require.ErrorContains(t, r.check(r.listing(t, 1)), "example-kind")
+}
+
+func TestLoginSizeReturnsAnotherFailureToSignAsItself(t *testing.T) {
+	t.Parallel()
+	r := newSizeRig(t, noHub, testnats.NewCalloutKeys(t))
+	user, err := nkeys.CreateUser()
+	require.NoError(t, err)
+	r.issuer = user
+	_, want := sign(user, Request{UserNkey: r.userKey, ServerID: r.server}, jwt.NewUserClaims(r.userKey), nil)
+	require.Error(t, want)
+	require.Equal(t, want, r.check(r.listing(t, 1)))
+}
