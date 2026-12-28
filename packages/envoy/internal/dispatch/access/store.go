@@ -280,6 +280,9 @@ func SetOwner(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, owner stri
 		return model.ProjectAccess{}, model.Event{}, err
 	}
 	if previous != "" {
+		if err := withdrawUnlistedLinks(ctx, tx, previous); err != nil {
+			return model.ProjectAccess{}, model.Event{}, err
+		}
 		if err := accessrule.RecordReachedProjects(ctx, tx, []string{key}, []string{previous}); err != nil {
 			return model.ProjectAccess{}, model.Event{}, err
 		}
@@ -607,6 +610,9 @@ func RemovePrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kin
 	if kind == PrincipalGroup {
 		change = model.AccessGroupRemoved
 	}
+	if err := withdrawUnlistedLinks(ctx, tx, admitted...); err != nil {
+		return model.ProjectAccess{}, model.Event{}, err
+	}
 	access, event, err := appendProjectChange(ctx, tx, ev, key, change, name, by)
 	if err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
@@ -907,6 +913,11 @@ func PutGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name, owner str
 	`, name, people).Scan(&gone, &listing); err != nil {
 		return model.AccessGroup{}, model.Event{}, fmt.Errorf("write the members of group %s: %w", name, err)
 	}
+	if len(listing) > 0 {
+		if err := withdrawUnlistedLinks(ctx, tx, gone...); err != nil {
+			return model.AccessGroup{}, model.Event{}, err
+		}
+	}
 	group, err := ReadGroup(ctx, tx, name)
 	if err != nil {
 		return model.AccessGroup{}, model.Event{}, err
@@ -997,6 +1008,11 @@ func DeleteGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name string,
 	}
 	if err := store.LockOwners(ctx, tx, owners...); err != nil {
 		return nil, fmt.Errorf("lock the projects that listed group %s: %w", name, err)
+	}
+	if len(projects) > 0 {
+		if err := withdrawUnlistedLinks(ctx, tx, admitted...); err != nil {
+			return nil, err
+		}
 	}
 	// Each project's visibility as the lock leaves it, which its project.access_changed carries.
 	visibilities := make(map[string]string, len(projects))

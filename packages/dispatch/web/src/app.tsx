@@ -123,6 +123,10 @@ import {
 import { useKeyboardFit } from "./features/shell/useKeyboardFit";
 import { legacyPinnedAgentsKey, useUserPreference } from "./features/shell/userPreference";
 import { Sidebar } from "./features/sidebar/Sidebar";
+import { Enroll } from "./features/signin/Enroll";
+import { ENROLL_PATH } from "./features/signin/enroll-path";
+import { PasskeySignIn } from "./features/signin/PasskeySignIn";
+import { ShellMessagePage } from "./features/signin/ShellMessagePage";
 import { SelectedWordsBar } from "./features/threads/SelectedWordsBar";
 import "./features/writes/kinds";
 import { KeptWrites } from "./features/writes/KeptWrites";
@@ -148,7 +152,6 @@ import {
   calloutDangerBorder,
   calloutWarningBorder,
   canvasText,
-  card,
   linkHoverText,
   linkText,
   primaryButtonBg,
@@ -171,7 +174,6 @@ import {
   shellRightRailInset,
   skeletonBg,
   statusConnecting,
-  textMutedOnSurface,
   textSecondaryOnSurface,
   textTransparent,
 } from "./theme/shell-classes";
@@ -308,23 +310,6 @@ function IssueFrameFallback(): ReactNode {
   );
 }
 
-function ShellMessagePage({ children, title }: { children?: ReactNode; title: string }): ReactNode {
-  return (
-    <main className={`grid min-h-dvh place-items-center px-6 ${canvasText}`}>
-      {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
-      <section className={`w-full max-w-md rounded-2xl p-8 shadow-sm ${card}`}>
-        {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
-        <p className={`text-sm font-medium tracking-wide uppercase ${textMutedOnSurface}`}>
-          Dispatch
-        </p>
-        {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
-        <h1 className="mt-3 text-2xl font-semibold">{title}</h1>
-        {children}
-      </section>
-    </main>
-  );
-}
-
 function SignInPage(): ReactNode {
   const queryClient = useQueryClient();
   const { pathname, search } = useLocation();
@@ -345,6 +330,7 @@ function SignInPage(): ReactNode {
       >
         Sign in with Google
       </a>
+      <PasskeySignIn />
       <KeptWrites />
     </ShellMessagePage>
   );
@@ -1348,5 +1334,6 @@ export function AuthGate(): ReactNode {
 }
 
 export function App(): ReactNode {
-  return <AuthGate />;
+  const location = useLocation();
+  return location.pathname === ENROLL_PATH ? <Enroll /> : <AuthGate />;
 }

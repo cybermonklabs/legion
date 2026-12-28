@@ -14,7 +14,7 @@
 //     type, or a composite literal;
 //   - a selector of a field that verifies a credential: Identity, the identity resolver, and
 //     IdentityCache, AgentTokens, OIDC and BrokerTokens of Deps, but for the identity cache's calls
-//     that drop what it keeps (ForgetToken, ForgetAll), which read no credential, and
+//     that drop what it keeps (ForgetToken, ForgetLogin, ForgetAll), which read no credential, and
 //     brokerTokenCheck of server, the sockets' check of a broker token;
 //   - a call or a method value of a function Allowed names.
 //
@@ -223,7 +223,7 @@ const (
 var (
 	verifiers    = []string{identity, cacheField, "AgentTokens", "OIDC", "BrokerTokens"}
 	serverChecks = []string{"brokerTokenCheck"}
-	cacheDrops   = []string{"ForgetToken", "ForgetAll"}
+	cacheDrops   = []string{"ForgetToken", "ForgetLogin", "ForgetAll"}
 )
 
 type found struct {

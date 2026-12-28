@@ -111,17 +111,23 @@ const DeliveryResumeLease = "delivery-resume"
 // the interval the caller supplied, not necessarily MaintenanceSweepInterval. The ticks are
 // duty.RunLeasedOn's, a ticker's: the first one interval after the call, then one each
 // interval; the first tick a pass overran comes at once with the moment it was due, and only the
-// ones after it are dropped. Each pass is maintenancePass. The sweeps fail apart: one's failure is
-// logged and the others still run.
-func RunMaintenanceSweep(ctx context.Context, pool *store.Pool, interval time.Duration, leases duty.Leases) {
-	runMaintenanceSweepOn(ctx, clock.Real(), pool, interval, leases)
+// ones after it are dropped. Each pass runs maintenancePass and, for a server with passkeys,
+// rechecks overdue invitations under the same lease and deadline. A failed sweep is logged and
+// the others still run.
+func RunMaintenanceSweep(ctx context.Context, pool *store.Pool, interval time.Duration, leases duty.Leases, recheck func(context.Context) error) {
+	runMaintenanceSweepOn(ctx, clock.Real(), pool, interval, leases, recheck)
 }
 
-func runMaintenanceSweepOn(ctx context.Context, c clock.Clock, pool *store.Pool, interval time.Duration, leases duty.Leases) {
+func runMaintenanceSweepOn(ctx context.Context, c clock.Clock, pool *store.Pool, interval time.Duration, leases duty.Leases, recheck func(context.Context) error) {
 	duty.RunLeasedOn(ctx, c, nil, leases, maintenanceLease, interval, duty.TickAfterInterval, func(ctx context.Context) {
 		pass, stop := withSweepCutoff(ctx, c, interval)
 		defer stop()
 		maintenancePass(pass, pool)
+		if recheck != nil && !sweepStopped(pass) {
+			if err := sweepPassError(pass, recheck(pass)); err != nil {
+				slog.Warn("dispatch: passkey access recheck failed", "error", err)
+			}
+		}
 	})
 }
 

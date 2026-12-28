@@ -16,6 +16,10 @@ var authStartPath = routing.Mount(platformModule, routing.RouterMux, http.Method
 var authCallbackPath = routing.Mount(platformModule, routing.RouterMux, http.MethodGet, "/auth/callback", "Completes issuer sign-in and sets the session cookie.")
 var authLogoutPath = routing.Mount(platformModule, routing.RouterMux, http.MethodPost, "/auth/logout", "Revokes the browser session and clears its cookie.")
 var authWhoamiPath = routing.Mount(platformModule, routing.RouterMux, http.MethodGet, "/auth/whoami", "Returns the browser's sign-in status and identity.")
+var passkeyRegisterBeginPath = routing.Mount(identityModule, routing.RouterMux, http.MethodPost, "/auth/passkey/register/begin", "Reads an enrollment link and starts a WebAuthn enrollment.")
+var passkeyRegisterFinishPath = routing.Mount(identityModule, routing.RouterMux, http.MethodPost, "/auth/passkey/register/finish", "Finishes enrollment, spends the link and starts a browser session.")
+var passkeyLoginBeginPath = routing.Mount(identityModule, routing.RouterMux, http.MethodPost, "/auth/passkey/login/begin", "Starts a discoverable passkey sign-in without naming a person.")
+var passkeyLoginFinishPath = routing.Mount(identityModule, routing.RouterMux, http.MethodPost, "/auth/passkey/login/finish", "Verifies a passkey for a listed person and starts a browser session.")
 var githubLinkStartRoute = routing.Mount(identityModule, routing.RouterMux, http.MethodPost, "/auth/github/start",
 	"Starts linking the signed-in person's GitHub account through GitHub's OAuth web flow, apart from Dispatch sign-in.")
 var githubLinkCallbackRoute = routing.Mount(identityModule, routing.RouterMux, http.MethodGet, "/auth/github/callback",

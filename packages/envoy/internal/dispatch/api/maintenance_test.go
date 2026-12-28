@@ -24,6 +24,7 @@ func TestTheMaintenanceLoopSweepsOncePerPeriodAcrossTwoRunners(t *testing.T) {
 	second := storetest.SecondProcess(t, database)
 	const keySweep = "delete from request_keys"
 	var recorders [2]storetest.StatementRecorder
+	var rechecks atomic.Int32
 	start := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
 	timing := maintenanceTickClock{Fake: clocktest.New(start), deadlines: clocktest.New(start)}
 	ticks := timing.Fake
@@ -31,7 +32,10 @@ func TestTheMaintenanceLoopSweepsOncePerPeriodAcrossTwoRunners(t *testing.T) {
 		pool := storetest.Traced(t, process.Pool, &recorders[i], nil)
 		leases := sweepLeases(t, process)
 		runSweep(t, func(ctx context.Context) {
-			runMaintenanceSweepOn(ctx, timing, pool, MaintenanceSweepInterval, leases)
+			runMaintenanceSweepOn(ctx, timing, pool, MaintenanceSweepInterval, leases, func(context.Context) error {
+				rechecks.Add(1)
+				return nil
+			})
 		})
 	}
 
@@ -42,6 +46,9 @@ func TestTheMaintenanceLoopSweepsOncePerPeriodAcrossTwoRunners(t *testing.T) {
 		ticks.Set(due)
 		ticks.AwaitArmedCountAt(t, fmt.Sprintf("both runners' ticks after period %d", period), due.Add(MaintenanceSweepInterval), 2)
 		sweeps := countStatements(recorders[0].Statements(), keySweep) + countStatements(recorders[1].Statements(), keySweep)
+		if got := rechecks.Load(); int(got) != period {
+			t.Fatalf("%d passkey rechecks across the two runners after %d periods, want %d", got, period, period)
+		}
 		if sweeps != period {
 			t.Fatalf("%d sweeps across the two runners after %d periods; want %d", sweeps, period, period)
 		}
@@ -106,7 +113,7 @@ func oneTickOfMaintenance(t *testing.T, ticks *clocktest.Fake, pool *store.Pool,
 	first := ticks.Now().Add(MaintenanceSweepInterval)
 	go func() {
 		defer close(done)
-		runMaintenanceSweepOn(ctx, ticks, pool, MaintenanceSweepInterval, &stopAfterSweep{Leases: leases, stop: stop})
+		runMaintenanceSweepOn(ctx, ticks, pool, MaintenanceSweepInterval, &stopAfterSweep{Leases: leases, stop: stop}, nil)
 	}()
 	ticks.AwaitArmedAt(t, "the maintenance loop's first tick", first)
 	ticks.Set(first)

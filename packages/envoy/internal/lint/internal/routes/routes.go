@@ -145,6 +145,7 @@ var Unmodelled = map[string]map[string]string{
 		"RefuseKey":               "how its keyed write refuses a key",
 		"KeyedFor":                "the recovery a body variant of its keyed write selects",
 		"AnswerHoldsSecret":       "that its answer carries a credential, which no key keeps",
+		"CheckRequestKeyOnly":     "that its keyed write checks the Idempotency-Key's form and keeps no key while passkey links are held (createPasskeyLink); register keys the route either way, so keyedwrite still judges its handler",
 		"DocumentOwner":           "whose documents its path looks a slug up among",
 		"StatusChangeForm":        "that its refusals name what changed",
 		"AnswersLatency":          "that the keyword fill's pause times it",

@@ -39,6 +39,11 @@ func (i CookieIdentity) Login(r *http.Request) (string, error) {
 	if i.Sessions == nil {
 		return "", ErrNoIdentity
 	}
+	// A deletion on another replica must invalidate the very next passkey request. Bypass
+	// both cached generations and in-flight reads that could predate that deletion.
+	if session.Passkey {
+		i.Cache = nil
+	}
 	held, err := i.fromEntry(session)
 	if !held {
 		key := cacheKey{kind: sessionEntry, login: session.Login}
@@ -141,6 +146,8 @@ func Refusal(err error) (apicode.Code, string) {
 		return apicode.NoIdentity, "unauthorized"
 	case errors.Is(err, ErrSignInUnavailable):
 		return apicode.SigninUnavailable, signInUnavailableMessage
+	case errors.Is(err, ErrInvitationsUnreadable):
+		return apicode.MembershipUnreadable, ErrInvitationsUnreadable.Error()
 	}
 	return apicode.IdentityError, "identity resolution failed"
 }

@@ -12,6 +12,8 @@ type verifier interface {
 
 type identityCache interface {
 	ForgetToken(id string)
+	ForgetLogin(login string)
+	Session(login string) (int64, bool)
 }
 
 type Deps struct {
