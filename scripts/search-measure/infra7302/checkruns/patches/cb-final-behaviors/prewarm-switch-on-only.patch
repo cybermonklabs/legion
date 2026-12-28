@@ -1,0 +1,21 @@
+--- a/packages/envoy/internal/dispatch/api/meaning_vectors_residency.go
++++ b/packages/envoy/internal/dispatch/api/meaning_vectors_residency.go
+@@ -5,6 +5,7 @@
+ 	"errors"
+ 	"log/slog"
+ 	"maps"
+ 	"math"
++	"os"
+ 	"slices"
+ 	"strconv"
+@@ -145,7 +146,9 @@
+ 		}
+ 	}
+ 	for ctx.Err() == nil {
+-		residency.Prewarm(ctx, database, meaningVectorPrewarmBound)
++		if os.Getenv("DISPATCH_MEANING_VECTOR_ARMS") == "on" {
++			residency.Prewarm(ctx, database, meaningVectorPrewarmBound)
++		}
+ 		if c.Sleep(ctx, meaningVectorPrewarmEvery) != nil {
+ 			return
+ 		}
