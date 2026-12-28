@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import argparse
+from contextlib import ExitStack
 from decimal import Decimal, InvalidOperation
 import hashlib
 import json
@@ -8,6 +9,7 @@ import os
 import re
 import shutil
 import subprocess
+import stat
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -185,7 +187,7 @@ def run(args):
         "--build_metadata=REPO_URL=https://github.com/cybermonklabs/legion",
         f"--build_event_json_file={args.output / 'bep.json'}",
         "--build_event_json_file_path_conversion=false",
-        "--remote_download_outputs=all",
+        "--remote_download_minimal", "--remote_download_regex=.*testlogs/.*/test[.](log|xml|outputs(/.*|_manifest/.*))$", "--jobs=64",
         *request["labels"],
     ]
     write_json(args.output / "command.json", command)
@@ -398,7 +400,165 @@ def bind_go_cases(checkout, label, destination, identity, result, producer, conf
     return len(passed), events_path
 
 
-def retain_unverified_reports(output, logs, labels, errors):
+def diagnostic_path(relative):
+    parts = list(relative.parts)
+    while parts and (
+        parts[0] == "test_attempts"
+        or re.fullmatch(r"(?:shard_[1-9][0-9]*_of_[1-9][0-9]*(?:_run_[1-9][0-9]*_of_[1-9][0-9]*)?|run_[1-9][0-9]*_of_[1-9][0-9]*)", parts[0])
+    ):
+        parts.pop(0)
+    return len(parts) > 1 and (
+        parts[0] == "test.outputs" or re.fullmatch(r"attempt_[1-9][0-9]*\.outputs", parts[0])
+        or (
+            parts[0] == "test.outputs_manifest"
+            or re.fullmatch(r"attempt_[1-9][0-9]*\.outputs_manifest", parts[0])
+        ) and len(parts) == 2 and parts[1] in {"MANIFEST", "ANNOTATIONS", "ANNOTATIONS.pb"}
+    )
+
+
+def diagnostic_identity(label, relative):
+    identity = {"label": label}
+    for part in relative.parts:
+        match = re.fullmatch(r"shard_([1-9][0-9]*)_of_[1-9][0-9]*(?:_run_([1-9][0-9]*)_of_[1-9][0-9]*)?", part)
+        if match:
+            identity["shard"] = int(match[1])
+            if match[2]:
+                identity["run"] = int(match[2])
+        match = re.fullmatch(r"run_([1-9][0-9]*)_of_[1-9][0-9]*", part)
+        if match:
+            identity["run"] = int(match[1])
+        match = re.fullmatch(r"attempt_([1-9][0-9]*)\.(?:log|xml|outputs|outputs_manifest)", part)
+        if match:
+            identity["attempt"] = int(match[1])
+        if part in {"test.outputs", "test.outputs_manifest"} or re.fullmatch(r"attempt_[1-9][0-9]*\.outputs(?:_manifest)?", part):
+            break
+    return identity
+
+
+def retain_diagnostic(output, logs, label, source, destination, identity, item=None):
+    package, target = label[2:].split(":")
+    root = logs / package / target
+    relative = source.relative_to(logs)
+    source.relative_to(root)
+    if any(part in {".", ".."} for part in relative.parts) or any(
+        (logs / parent).is_symlink() for parent in (relative, *relative.parents)
+    ) or not source.resolve().is_relative_to(root):
+        raise ValueError(f"unsafe diagnostic source: {source}")
+    if not stat.S_ISREG(source.stat().st_mode):
+        raise ValueError(f"diagnostic source is not a regular file: {source}")
+    destination_relative = destination.relative_to(output)
+    if (
+        destination.exists() or destination.is_symlink()
+        or any((output / parent).is_symlink() for parent in destination_relative.parents)
+        or not destination.resolve().is_relative_to(output)
+    ):
+        raise ValueError(f"diagnostic destination collision or escape: {destination_relative}")
+    digest = hashlib.sha256()
+    size = 0
+    directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    with ExitStack() as handles:
+        source_directory = os.open(logs, directory_flags)
+        handles.callback(os.close, source_directory)
+        for part in relative.parent.parts:
+            source_directory = os.open(part, directory_flags, dir_fd=source_directory)
+            handles.callback(os.close, source_directory)
+        destination_directory = os.open(output, directory_flags)
+        handles.callback(os.close, destination_directory)
+        for part in destination_relative.parent.parts:
+            try:
+                os.mkdir(part, dir_fd=destination_directory)
+            except FileExistsError:
+                pass
+            destination_directory = os.open(part, directory_flags, dir_fd=destination_directory)
+            handles.callback(os.close, destination_directory)
+        created = False
+        try:
+            descriptor = os.open(
+                destination.name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                0o666, dir_fd=destination_directory,
+            )
+            with os.fdopen(descriptor, "wb") as retained:
+                created = True
+                descriptor = os.open(
+                    source.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=source_directory,
+                )
+                with os.fdopen(descriptor, "rb") as original:
+                    if not stat.S_ISREG(os.fstat(original.fileno()).st_mode):
+                        raise ValueError(f"diagnostic source is not a regular file: {source}")
+                    while chunk := original.read(65536):
+                        retained.write(chunk)
+                        digest.update(chunk)
+                        size += len(chunk)
+            if item is not None:
+                if item.get("digest") and digest.hexdigest() != item["digest"]:
+                    raise ValueError(f"diagnostic differs from BEP output digest: {source}")
+                if "length" in item and size != item["length"]:
+                    raise ValueError(f"diagnostic differs from BEP output length: {source}")
+        except (OSError, ValueError):
+            if created:
+                os.unlink(destination.name, dir_fd=destination_directory)
+            raise
+    return {
+        "label": label, "source": relative.as_posix(), "report": destination_relative.as_posix(),
+        "identity": identity, "evidence": "UNVERIFIED", "size_bytes": size, "sha256": digest.hexdigest(),
+    }
+
+
+def retain_bound_diagnostics(output, logs, labels, results, errors):
+    retained = []
+    pending = {}
+    for label in labels:
+        package, target = label[2:].split(":")
+        for identity, result in results.get(label, []):
+            for item in result.get("testActionOutput", []):
+                name = item.get("name", "")
+                if not (
+                    name in {
+                        "test.outputs", "test.outputs_manifest",
+                        "test.outputs_manifest__ANNOTATIONS", "test.outputs_manifest__ANNOTATIONS.pb",
+                        "test.outputs_manifest__MANIFEST", "test.outputs__outputs.zip",
+                    }
+                    or name.startswith(("test.outputs/", "test.outputs_manifest/"))
+                ):
+                    continue
+                try:
+                    if any(part in {"", ".", ".."} for part in name.split("/")):
+                        raise ValueError(f"unsafe diagnostic name: {name}")
+                    uri = urlsplit(item.get("uri", ""))
+                    decoded = unquote(uri.path)
+                    if (
+                        uri.scheme != "file" or uri.netloc or uri.query or uri.fragment
+                        or not decoded.startswith("/") or ".." in decoded.split("/") or "." in decoded.split("/")
+                        or logs is None
+                    ):
+                        raise ValueError(f"missing or nonlocal diagnostic: {name}")
+                    source = Path(decoded)
+                    relative = source.relative_to(logs / package / target)
+                    if not diagnostic_path(relative):
+                        raise ValueError(f"diagnostic outside test.outputs representation: {name}")
+                    destination = output / "diagnostics" / source.relative_to(logs)
+                    pending.setdefault(destination, []).append((label, source, identity, item))
+                except (OSError, ValueError) as error:
+                    errors.append(f"{label}: cannot retain {name}: {error}")
+    for destination, sources in pending.items():
+        if len(sources) != 1:
+            errors.append(f"diagnostic destination collision: {destination.relative_to(output)}")
+            continue
+        label, source, result_identity, item = sources[0]
+        identity = {"label": label}
+        if result_identity.get("configuration", {}).get("id"):
+            identity["configuration"] = result_identity["configuration"]
+        for key in ("run", "shard", "attempt"):
+            if key in result_identity:
+                identity[key] = result_identity[key]
+        try:
+            retained.append(retain_diagnostic(output, logs, label, source, destination, identity, item))
+        except (OSError, ValueError) as error:
+            errors.append(f"{label}: cannot retain diagnostic {source}: {error}")
+    return retained
+
+
+def retain_unverified_reports(output, logs, labels, errors, diagnostic_errors):
     retained = []
     if logs is None:
         return retained
@@ -407,41 +567,49 @@ def retain_unverified_reports(output, logs, labels, errors):
         relative_root = Path(package) / target
         root = logs / relative_root
         if any((logs / parent).is_symlink() for parent in (relative_root, *relative_root.parents)):
+            diagnostic_errors.append(f"{label}: cannot retain diagnostics through a target symlink")
             continue
         try:
             if not root.resolve().is_relative_to(logs) or not root.is_dir():
                 continue
             for directory, directories, files in os.walk(root, followlinks=False, onerror=lambda error: errors.append(f"{label}: cannot retain diagnostics: {error}")):
                 directory = Path(directory)
+                within_outputs = any(
+                    part == "test.outputs" or re.fullmatch(r"attempt_[1-9][0-9]*\.outputs", part)
+                    for part in directory.relative_to(root).parts
+                )
+                for name in directories:
+                    if (directory / name).is_symlink() and (
+                        within_outputs or name in {"test.outputs", "test.outputs_manifest"}
+                        or re.fullmatch(r"attempt_[1-9][0-9]*\.outputs(?:_manifest)?", name)
+                    ):
+                        diagnostic_errors.append(f"{label}: cannot retain diagnostic directory symlink: {directory / name}")
                 directories[:] = sorted(
                     name for name in directories
                     if not (directory / name).is_symlink()
                     and (
-                        name == "test_attempts"
+                        within_outputs or name in {"test_attempts", "test.outputs", "test.outputs_manifest"}
+                        or re.fullmatch(r"attempt_[1-9][0-9]*\.outputs(?:_manifest)?", name)
                         or re.fullmatch(r"(?:shard_[1-9][0-9]*_of_[1-9][0-9]*(?:_run_[1-9][0-9]*_of_[1-9][0-9]*)?|run_[1-9][0-9]*_of_[1-9][0-9]*)", name)
                     )
                 )
                 for name in sorted(files):
                     source = directory / name
+                    diagnostic = diagnostic_path(source.relative_to(root))
                     if not (
-                        name in {"test.log", "test.xml"}
+                        diagnostic or name in {"test.log", "test.xml"}
                         or directory.name == "test_attempts" and re.fullmatch(r"attempt_[1-9][0-9]*\.(?:log|xml)", name)
-                    ) or source.is_symlink():
+                    ):
                         continue
                     try:
-                        resolved = source.resolve()
-                        if not resolved.is_relative_to(root) or not resolved.is_file():
-                            continue
                         relative = source.relative_to(logs)
                         destination = output / "unverified-reports" / relative
-                        destination.parent.mkdir(parents=True, exist_ok=True)
-                        shutil.copyfile(source, destination)
-                        retained.append({
-                            "label": label, "source": relative.as_posix(),
-                            "report": destination.relative_to(output).as_posix(), "evidence": "UNVERIFIED",
-                        })
+                        retained.append(retain_diagnostic(
+                            output, logs, label, source, destination,
+                            diagnostic_identity(label, source.relative_to(root)),
+                        ))
                     except (OSError, ValueError) as error:
-                        errors.append(f"{label}: cannot retain {source}: {error}")
+                        (diagnostic_errors if diagnostic else errors).append(f"{label}: cannot retain {source}: {error}")
         except (OSError, ValueError) as error:
             errors.append(f"{label}: cannot retain diagnostics: {error}")
     return retained
@@ -559,6 +727,7 @@ def collect(args):
     request = request_at(args.output)
     errors = []
     counts = {}
+    diagnostic_errors = []
     evidence = {}
     candidates = {}
     summaries = {}
@@ -657,6 +826,7 @@ def collect(args):
                     results.setdefault(label, []).append((result_id, event.get("testResult", {})))
     except OSError as error:
         errors.append(f"missing BEP: {error}")
+    diagnostic_results = results.copy()
     finished = finished_count == 1 and finished_code == 0
     if not finished or not last_message or bep_malformed:
         errors.append("BEP has no successful, complete buildFinished stream")
@@ -772,7 +942,12 @@ def collect(args):
             or any(run > runs or shard > shards for run, shard in coordinates)
         ):
             errors.append(f"{label}: missing run or shard results")
-    unverified = retain_unverified_reports(args.output, logs, request["labels"], errors) if errors else []
+    diagnostics = retain_bound_diagnostics(
+        args.output, logs, request["labels"], diagnostic_results, diagnostic_errors,
+    )
+    unverified = retain_unverified_reports(
+        args.output, logs, request["labels"], errors, diagnostic_errors,
+    ) if errors else []
     if not errors:
         for label, attempts in candidates.items():
             for record, certification in attempts:
@@ -783,6 +958,7 @@ def collect(args):
         "request_id": request["request_id"], "labels": request["labels"],
         "evidence": request["evidence"], "termination": termination, "exit_code": exit_code,
         "cases": counts, "report_evidence": evidence, "unverified_reports": unverified, "errors": errors,
+        "diagnostics": diagnostics, "diagnostic_errors": diagnostic_errors,
     })
     if errors:
         raise ValueError("\n".join(errors))

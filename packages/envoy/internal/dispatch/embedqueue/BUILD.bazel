@@ -149,7 +149,6 @@ go_test_part(
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/embedqueue/embedqueue_measurements_test.tsv",
     env_inherit = [
-        "COVERAGE_SCALE_SERVE",
         "DISPATCH_COVERAGE_SCALES",
         "DISPATCH_COVERAGE_SCALE_URL",
     ],
