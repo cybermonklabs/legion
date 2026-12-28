@@ -41,7 +41,10 @@ func ConnectKeptExpiries(name string, urls []string, environment func(string) (s
 
 // Next reads the first expiry notice the stream holds at or after sequence. Its error is the
 // read's own: one matching nats.ErrMsgNotFound when the stream holds no notice there, and one
-// matching nats.ErrConnectionClosed once Close has run.
+// matching nats.ErrConnectionClosed once Close has run. It does not wait for the connection: while
+// there is none, or when it is lost during the read, the error matches nats.ErrDisconnected at once.
+// So it does for 30 seconds after a read that had no answer, on a new connection too. One goroutine
+// reads at a time.
 func (r *KeptExpiries) Next(ctx context.Context, sequence uint64) (KeptExpiryEvent, error) {
 	stored, err := r.reader.Next(ctx, sequence)
 	if err != nil {

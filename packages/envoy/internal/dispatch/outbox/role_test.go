@@ -158,6 +158,7 @@ func connectNotices(t *testing.T, url string) *envoybus.KeptExpiries {
 		t.Fatalf("connect the expiry notices' reader: %v", err)
 	}
 	t.Cleanup(notices.Close)
+	bustest.AwaitKeptExpiries(t, notices.Next)
 	return notices
 }
 

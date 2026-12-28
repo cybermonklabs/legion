@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -336,9 +335,7 @@ func TestExpiryNoticeRefusalJudgesWhatTheOutboxChecksBeforeItsTransaction(t *tes
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stored := tc.notice(t, tc.role)
-			refusal, err := ExpiryNoticeRefusal(ctx, rig.client, envoybus.KeptExpiryEvent{
-				DeliveryID: stored.MsgID, Sequence: stored.Sequence, Subject: stored.Subject, Data: stored.Data,
-			})
+			refusal, err := ExpiryNoticeRefusal(ctx, rig.client, expiryEvent(stored))
 			if err != nil {
 				t.Fatalf("judge the notice: %v", err)
 			}

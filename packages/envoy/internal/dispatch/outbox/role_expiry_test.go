@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	natsgo "github.com/nats-io/nats.go"
 
@@ -27,19 +28,28 @@ import (
 
 func keptLane(t *testing.T, client *bus.Client, role string) []bus.StoredMessage {
 	t.Helper()
+	return storedOn(t, client, bus.KeptRoleSubject(role))
+}
+
+func storedOn(t *testing.T, client *bus.Client, subject string) []bus.StoredMessage {
+	t.Helper()
 	ctx := testwait.Context(t)
-	var lane []bus.StoredMessage
+	var messages []bus.StoredMessage
 	for seq := uint64(1); ; {
-		stored, err := client.NextStoredMessage(ctx, bus.KeptRoleSubject(role), seq)
+		stored, err := client.NextStoredMessage(ctx, subject, seq)
 		if errors.Is(err, natsgo.ErrMsgNotFound) {
-			return lane
+			return messages
 		}
 		if err != nil {
-			t.Fatalf("read role %s's kept lane after %d: %v", role, seq, err)
+			t.Fatalf("read %s after %d: %v", subject, seq, err)
 		}
-		lane = append(lane, stored)
+		messages = append(messages, stored)
 		seq = stored.Sequence + 1
 	}
+}
+
+func expiryEvent(stored bus.StoredMessage) envoybus.KeptExpiryEvent {
+	return envoybus.KeptExpiryEvent{DeliveryID: stored.MsgID, Sequence: stored.Sequence, Subject: stored.Subject, Data: stored.Data}
 }
 
 func envelopeOf(t *testing.T, stored bus.StoredMessage) contracts.Envelope {
@@ -554,46 +564,53 @@ func TestTheSameExpiryNoticeTwiceReopensTheRowOnce(t *testing.T) {
 	})
 }
 
-func TestANoticeWhoseIDIsPastAnIndexEntryIsRecordedAndTheReaderGoesOn(t *testing.T) {
-	ctx := context.Background()
-	rig := newRoleRig(t)
-	name := randomRoleName(2800)
-	long, nonce := name[:2600], name[2600:]
-	const short = "expiry-after-a-long-role"
-	outbox := holding(t, rig.deps())
-	longEvent, longKept := keptOnce(t, rig, outbox, long)
-	rig.silent(t, contracts.RoleTopicPrefix+short)
-	shortEvent := rig.routedEvent(t, "T-2", short, model.Actor{Kind: "user", ID: "alice"})
-	outbox.scan(ctx, unfenced{})
-	shortLane := keptLane(t, rig.client, short)
-	if len(shortLane) != 1 {
-		t.Fatalf("role %s's kept lane holds %d copies, want the scan's one", short, len(shortLane))
-	}
-	shortKept := shortLane[0]
-	longNotice, shortNotice := expiryNoticeOf(t, long, longKept), expiryNoticeOf(t, short, shortKept)
-	ids := []string{"role-expired:" + longKept.MsgID + ":" + nonce, bus.KeptExpiryMsgID(short, shortNotice.Sequence)}
+// Each id breaks a column that would hold it as it is: one is longer than an index entry, one is no
+// UTF-8. Its notice is recorded under the complete id, and so is the notice behind it.
+func TestANoticeUnderAnIDPostgresRefusesAsTextOrKeyIsRecordedAndTheReaderGoesOn(t *testing.T) {
 	const indexEntry = 2704
-	if len(ids[0]) <= indexEntry {
-		t.Fatalf("the long notice's id holds %d bytes, want more than an index entry's %d", len(ids[0]), indexEntry)
-	}
-	storeNotice(t, rig.client, longNotice, ids[0])
-	last := storeNotice(t, rig.client, shortNotice, ids[1])
+	long := randomRoleName(2800)
+	for _, row := range []struct{ name, role, prefix, nonce string }{
+		{"longer than an index entry", long[:2600], "role-expired:", long[2600:]},
+		{"not UTF-8", "expiry-id-no-utf8", "role-expired:\xff:", "nonce"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			ctx := context.Background()
+			rig := newRoleRig(t)
+			const next = "expiry-after-an-odd-id"
+			outbox := holding(t, rig.deps())
+			event, kept := keptOnce(t, rig, outbox, row.role)
+			rig.silent(t, contracts.RoleTopicPrefix+next)
+			nextEvent := rig.routedEvent(t, "T-2", next, model.Actor{Kind: "user", ID: "alice"})
+			outbox.scan(ctx, unfenced{})
+			lane := keptLane(t, rig.client, next)
+			if len(lane) != 1 {
+				t.Fatalf("role %s's kept lane holds %d copies, want the scan's one", next, len(lane))
+			}
+			notice, nextNotice := expiryNoticeOf(t, row.role, kept), expiryNoticeOf(t, next, lane[0])
+			ids := []string{row.prefix + kept.MsgID + ":" + row.nonce, bus.KeptExpiryMsgID(next, nextNotice.Sequence)}
+			if len(ids[0]) <= indexEntry && utf8.ValidString(ids[0]) {
+				t.Fatalf("the id is UTF-8 and holds %d bytes, want one past an index entry's %d or no UTF-8", len(ids[0]), indexEntry)
+			}
+			storeNotice(t, rig.client, notice, ids[0])
+			last := storeNotice(t, rig.client, nextNotice, ids[1])
 
-	outbox.passKeptExpiries(ctx, unfenced{})
+			outbox.passKeptExpiries(ctx, unfenced{})
 
-	for _, kept := range []struct {
-		event model.Event
-		role  string
-	}{{longEvent, long}, {shortEvent, short}} {
-		if rows := expiryRows(t, rig.database, kept.event.ID, kept.role); len(rows) != 1 || rows[0].attempt != 1 || rows[0].outcome == nil || *rows[0].outcome != expiryKept {
-			t.Fatalf("the outbox recorded %+v for the role named in %d bytes, want attempt 1's expiry kept again", rows, len(kept.role))
-		}
-	}
-	if marks := expiryMarks(t, rig.database); !slices.Equal(marks, slices.Sorted(slices.Values(ids))) {
-		t.Fatalf("the outbox holds %d receipt marks, want the two notices' complete ids", len(marks))
-	}
-	if cursor := expiryCursor(t, rig.database); cursor != int64(last) {
-		t.Fatalf("the expiry cursor is %d, want the later notice's sequence %d", cursor, last)
+			for _, copied := range []struct {
+				event model.Event
+				role  string
+			}{{event, row.role}, {nextEvent, next}} {
+				if rows := expiryRows(t, rig.database, copied.event.ID, copied.role); len(rows) != 1 || rows[0].attempt != 1 || rows[0].outcome == nil || *rows[0].outcome != expiryKept {
+					t.Fatalf("the outbox recorded %+v for the role named in %d bytes, want attempt 1's expiry kept again", rows, len(copied.role))
+				}
+			}
+			if marks := expiryMarks(t, rig.database); !slices.Equal(marks, slices.Sorted(slices.Values(ids))) {
+				t.Fatalf("the outbox holds the receipt marks %.80q, want the two notices' complete ids", marks)
+			}
+			if cursor := expiryCursor(t, rig.database); cursor != int64(last) {
+				t.Fatalf("the expiry cursor is %d, want the later notice's sequence %d", cursor, last)
+			}
+		})
 	}
 }
 
@@ -648,18 +665,18 @@ func dedupeKeyOf(t *testing.T, read envoybus.KeptExpiryEvent) string {
 
 func expiryMarks(t *testing.T, database *store.Store) []string {
 	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), `select delivery_id from outbox_role_expiry_deliveries order by delivery_id collate "C"`)
+	rows, err := database.Pool.Query(context.Background(), `select delivery_id from outbox_role_expiry_deliveries order by delivery_id`)
 	if err != nil {
 		t.Fatalf("read the receipt marks: %v", err)
 	}
 	defer rows.Close()
 	var marks []string
 	for rows.Next() {
-		var mark string
+		var mark []byte
 		if err := rows.Scan(&mark); err != nil {
 			t.Fatalf("scan a receipt mark: %v", err)
 		}
-		marks = append(marks, mark)
+		marks = append(marks, string(mark))
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatalf("read the receipt marks: %v", err)
@@ -669,20 +686,12 @@ func expiryMarks(t *testing.T, database *store.Store) []string {
 
 func storedNoticeIDs(t *testing.T, client *bus.Client, role string) []string {
 	t.Helper()
-	ctx := testwait.Context(t)
 	var ids []string
-	for seq := uint64(1); ; {
-		stored, err := client.NextStoredMessage(ctx, bus.KeptExpiredSubject(role), seq)
-		if errors.Is(err, natsgo.ErrMsgNotFound) {
-			slices.Sort(ids)
-			return ids
-		}
-		if err != nil {
-			t.Fatalf("read role %s's expiry notices after %d: %v", role, seq, err)
-		}
+	for _, stored := range storedOn(t, client, bus.KeptExpiredSubject(role)) {
 		ids = append(ids, stored.MsgID)
-		seq = stored.Sequence + 1
 	}
+	slices.Sort(ids)
+	return ids
 }
 
 func TestANoticeStoredAgainByTheWalkThatTookTheClaimOverReopensTheRowOnce(t *testing.T) {
