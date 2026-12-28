@@ -161,6 +161,7 @@ func referenceOneDecision(p dayPull, row journalRow, rows []journalRow, manifest
 		if i == len(events) {
 			for _, initial := range []bool{false, true} {
 				state, tamper, repaired, disturbed := initial, initial != want, false, false
+				reversed := false
 				for j, e := range events {
 					if !wantedWrites[j] {
 						continue
@@ -171,9 +172,7 @@ func referenceOneDecision(p dayPull, row journalRow, rows []journalRow, manifest
 						if on != want {
 							tamper = !e.app
 						} else {
-							if !gap && tamper && e.person {
-								answer.unresolved = true
-							}
+							reversed = reversed || tamper && e.person
 							tamper = false
 						}
 						state = on
@@ -190,7 +189,7 @@ func referenceOneDecision(p dayPull, row journalRow, rows []journalRow, manifest
 				} else {
 					answer.met = answer.met || state == want || repaired
 					answer.missed = answer.missed || state != want
-					answer.unresolved = answer.unresolved || state != want && !repairWindowCovered
+					answer.unresolved = answer.unresolved || state == want && reversed || state != want && !repairWindowCovered
 				}
 			}
 			return

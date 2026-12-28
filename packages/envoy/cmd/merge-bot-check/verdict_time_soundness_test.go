@@ -449,3 +449,46 @@ func TestVerdictTimeDispatchFirstPlant(t *testing.T) {
 		})
 	}
 }
+
+func TestVerdictTimeEarlierReversalCannotHideAMiss(t *testing.T) {
+	const start = 12 * time.Hour
+	for _, tc := range []struct {
+		name      string
+		oldTamper time.Duration
+		restore   bool
+		want      labelVerdict
+		simulator verdictSimStatus
+	}{
+		{"uncovered preceding change", -2 * time.Second, false, labelMissed, verdictSimMissed},
+		{"covered preceding pair", 0, false, labelMissed, verdictSimMissed},
+		{"current tamper reversed", -2 * time.Second, true, labelUnresolved, verdictSimUnknown},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newVerdictSimHistory(verdictSimOptions{}, 1)
+			free := []verdictSimPlan{{verdict: "free", reply: verdictSimReject}}
+			h.pass(-time.Minute, 0, 0, 0, 0, false, free)
+			h.changeHeldLabel(tc.oldTamper, verdictSimPerson, true)
+			h.changeHeldLabel(time.Second, verdictSimPerson, false)
+			h.pass(30*time.Second, 0, 0, 0, 0, false, free)
+			h.changeHeldLabel(start, verdictSimPerson, true)
+			if tc.restore {
+				h.changeHeldLabel(start+5*time.Second, verdictSimPerson, false)
+			}
+			at := start + 12*time.Second
+			h.pass(at, 0, 0, 0, 0, false, free)
+			h.rank(0, start+20*time.Second)
+			h.pass(start+21*time.Second, 0, 0, 0, 0, false, []verdictSimPlan{{verdict: "held"}})
+			sim := h.collect(verdictSimLateRead, verdictSimLateRead+time.Second)
+			key := verdictSimKey{Number: 1, DecidedAt: h.process(at)}
+			if truth := sim.Truth[key]; !truth.InDay || truth.Status != tc.simulator {
+				t.Fatalf("generated subject %v: simulator got %+v, want in-day %s", key, truth, tc.simulator)
+			}
+			if answer, seen := checkerLabelDecisions(sim.Record, true)[labelDecisionKey{key.Number, key.DecidedAt}]; !seen || answer.verdict != tc.want {
+				t.Errorf("checker %s (present %t), simulator %s", verdictPlantAnswerName(answer.verdict), seen, tc.simulator)
+			}
+			if actual := referenceLabelDecisions(sim.Record, true)[key]; actual != tc.simulator {
+				t.Errorf("reference %s, simulator %s", actual, tc.simulator)
+			}
+		})
+	}
+}

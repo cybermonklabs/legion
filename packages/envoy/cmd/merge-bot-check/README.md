@@ -496,6 +496,7 @@ Both help forms accept `-h` and exit successfully without reading an API.
   permits both outcomes or contradicts itself, the decision is UNKNOWN. A person's reversal of a
   tamper before its decision and a possible late pre-gap write applied during a gap are UNKNOWN.
   Another App can make the tamper, and unreadable actor attribution can hide a person's reversal.
+  A possible reversal leaves a decision unresolved when the label could match at the decision.
   A day's label check fails if any decision fails, passes if every decision passes, and is
   otherwise UNKNOWN.
 
