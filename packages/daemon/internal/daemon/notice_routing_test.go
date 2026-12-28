@@ -38,16 +38,16 @@ type holderPublisher struct {
 	kept      []outboxPublish
 }
 
-func (p *holderPublisher) Publish(_ context.Context, topic, message string, payload any, key string) (string, error) {
+func (p *holderPublisher) Publish(_ context.Context, topic, message string, payload any, key string) (notify.Published, error) {
 	published := outboxPublish{topic: topic, message: message, key: key, payload: unmarked(payload)}
 	_, err := p.answer(&published)
-	return published.holder, err
+	return notify.Published{Holder: published.holder}, err
 }
 
-func (p *holderPublisher) PublishKept(_ context.Context, topic, message string, payload any, key string) (bool, string, error) {
+func (p *holderPublisher) PublishKept(_ context.Context, topic, message string, payload any, key string) (notify.Published, error) {
 	published := outboxPublish{topic: topic, message: message, key: key, payload: unmarked(payload), keep: true}
 	kept, err := p.answer(&published)
-	return kept, published.holder, err
+	return notify.Published{Holder: published.holder, Kept: kept}, err
 }
 
 func unmarked(payload any) any {
