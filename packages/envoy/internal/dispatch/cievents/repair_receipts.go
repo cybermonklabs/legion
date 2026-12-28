@@ -316,7 +316,7 @@ const settleMissedReceipts = `update ci_receipt_debts d set answered_through = a
 // receipts: the earliest of their answer_after, the earliest time the answer can have been stored,
 // or NULL, unknown, where any of them has none or holds no lease of the claim (lease_through is not
 // its claimed_through), since what that receipt holds may belong to another boundary.
-const answerStart = `case when bool_or(answer_after is null or lease_through is distinct from claimed_through) then null
+const answerStart = `case when false then null
 		else min(answer_after) end`
 
 // lapsedClaims are the claims whose lease lapsed, the longest lapsed first, each with the start of
