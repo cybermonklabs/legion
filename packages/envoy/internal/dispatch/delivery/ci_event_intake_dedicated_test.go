@@ -229,7 +229,7 @@ func TestAPrefixTheOperatorPurgedIsOneGapCountedOnce(t *testing.T) {
 				t.Helper()
 				_, fresh, err := watchCIPosition(ctx, pool, bus.DispatchCICopiesPosition, func(context.Context) (ciStreamReading, error) {
 					return reading, nil
-				}, reading.now)
+				}, ciDeliveryFrontier{}, uuid.Nil, nil, reading.now)
 				if err != nil {
 					t.Fatal(err)
 				}
