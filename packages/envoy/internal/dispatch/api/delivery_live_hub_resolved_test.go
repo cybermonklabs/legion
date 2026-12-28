@@ -176,6 +176,48 @@ func TestAnInheritedP0ChangeReachesTheViewsLiveFromQuietEvents(t *testing.T) {
 	}
 }
 
+// TestAClosedP0LeavesAViewThoughAnotherViewReadItsCloseFirst: a P0 closes while the hub's reading of
+// the log is held, and a second view reads the open P0s without it. The hub then takes the close,
+// which its own set shows already, and the first view drops the issue all the same.
+func TestAClosedP0LeavesAViewThoughAnotherViewReadItsCloseFirst(t *testing.T) {
+	t.Parallel()
+	var pause *notePause
+	rig := newHubRig(t, func(hub *deliveryHub) { pause = pauseNotes(hub) })
+	seedHubSettings(t, rig.database)
+	upsertPR(t, rig.database, hubPR(1, rig.clock.Now().Add(-3*time.Hour)))
+	closed := createHubIssue(t, rig.handler, map[string]any{"title": "Production is down", "priority": 0})
+	conn := newFakeLiveConn()
+	rig.hub.Subscribe(conn, subscribeFrame("t", presetView(deliveryLiveTimeline, 7, "")))
+	held := conn.snapshot(t, "t").Body
+	rig.settle(t)
+	if !unownedP0Keys(t, held, deliveryLiveTimeline)[closed] {
+		t.Fatalf("the first view does not list the open P0 %s", closed)
+	}
+
+	point := pause.at(noteIs("event"))
+	testcleanup.Add(t, point.proceed)
+	appendHubEvent(t, rig, projectOwner("HUB").event("user_state.updated", model.Actor{Kind: "user", ID: "alice"}, map[string]any{}))
+	point.wait(t, "event")
+	patchHubIssue(t, rig.handler, closed, map[string]any{"status": "done"})
+	later := newFakeLiveConn()
+	rig.hub.Subscribe(later, subscribeFrame("m", presetView(deliveryLiveMeasures, 28, "")))
+	if unownedP0Keys(t, later.snapshot(t, "m").Body, deliveryLiveMeasures)[closed] {
+		t.Fatalf("the second view's first read lists %s, which had closed", closed)
+	}
+	if rig.isP0(closed) {
+		t.Fatalf("the hub's set still holds %s after the second view's read", closed)
+	}
+	point.proceed()
+
+	rig.settle(t)
+	for _, delta := range conn.deltasQueued(t)["t"] {
+		held = applyLiveDelta(t, deliveryLiveTimeline, held, delta)
+	}
+	if unownedP0Keys(t, held, deliveryLiveTimeline)[closed] {
+		t.Errorf("the first view still lists %s, which closed", closed)
+	}
+}
+
 func TestAPriorityChangeWithNoEventShowsAtTheNextFreshRead(t *testing.T) {
 	t.Parallel()
 	rig := newHubRig(t, nil)

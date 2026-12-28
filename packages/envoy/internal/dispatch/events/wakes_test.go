@@ -3,6 +3,7 @@ package events
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -21,7 +23,16 @@ import (
 
 type failingReads struct {
 	*store.Pool
-	fail atomic.Int32
+	fail, proofs atomic.Int32
+	failProofs   atomic.Bool
+}
+
+func (db *failingReads) Acquire(ctx context.Context) (*pgxpool.Conn, error) {
+	db.proofs.Add(1)
+	if db.failProofs.Load() {
+		return nil, errors.New("the test fails this proof")
+	}
+	return db.Pool.Acquire(ctx)
 }
 
 func (db *failingReads) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
@@ -33,13 +44,13 @@ func (db *failingReads) QueryRow(ctx context.Context, sql string, args ...any) p
 }
 
 type wakeRig struct {
-	database    *store.Store
-	reads       *failingReads
-	clock       *clocktest.Fake
-	logged      *storetest.LockedLog
-	readers     []<-chan struct{}
-	searchItems chan struct{}
-	failed      atomic.Int32
+	database *store.Store
+	reads    *failingReads
+	clock    *clocktest.Fake
+	logged   *storetest.LockedLog
+	horizon  *Horizon
+	readers  []<-chan struct{}
+	failed   atomic.Int32
 }
 
 func newWakeRig(t *testing.T) *wakeRig {
@@ -48,20 +59,14 @@ func newWakeRig(t *testing.T) *wakeRig {
 	hub := &pglisten.Hub{}
 	rig := &wakeRig{
 		database: database, reads: &failingReads{Pool: database.Pool},
-		clock:       clocktest.New(time.Date(2026, 12, 27, 9, 0, 0, 0, time.UTC)),
-		logged:      &storetest.LockedLog{},
-		readers:     []<-chan struct{}{hub.Wake(LogChannel), hub.Wake(LogChannel)},
-		searchItems: make(chan struct{}, 1),
+		clock:   clocktest.New(time.Date(2026, 12, 27, 9, 0, 0, 0, time.UTC)),
+		logged:  &storetest.LockedLog{},
+		readers: []<-chan struct{}{hub.Wake(LogChannel), hub.Wake(LogChannel)},
 	}
 	waker := NewLogWaker(rig.reads)
+	rig.horizon = waker.horizon
 	waker.horizon.clock, waker.horizon.logger = rig.clock, slog.New(slog.NewTextHandler(rig.logged, nil))
 	waker.Readers = func() { hub.Signal(LogChannel) }
-	waker.SearchItems = func() {
-		select {
-		case rig.searchItems <- struct{}{}:
-		default:
-		}
-	}
 	waker.Failed = func() { rig.failed.Add(1) }
 	ctx, stop := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
@@ -73,17 +78,19 @@ func newWakeRig(t *testing.T) *wakeRig {
 		stop()
 		testwait.Receive(t, "the loop to return once its context ended", stopped)
 	})
-	rig.clock.AwaitArmedAt(t, "the wait before the loop's first read", rig.clock.Now().Add(250*time.Millisecond))
+	rig.clock.AwaitArmedAt(t, "the wait before the loop's first look", rig.clock.Now().Add(lookEvery))
 	return rig
 }
 
-func (r *wakeRig) nextRead(t *testing.T) {
+const lookEvery = 50 * time.Millisecond
+
+func (r *wakeRig) nextLook(t *testing.T) {
 	t.Helper()
-	r.clock.Advance(250 * time.Millisecond)
-	r.clock.AwaitArmedAt(t, "the wait after the loop's read", r.clock.Now().Add(250*time.Millisecond))
+	r.clock.Advance(lookEvery)
+	r.clock.AwaitArmedAt(t, "the wait after the loop's look", r.clock.Now().Add(lookEvery))
 }
 
-func (r *wakeRig) woken() (readers int, searchItems bool) {
+func (r *wakeRig) woken() (readers int) {
 	for _, wake := range r.readers {
 		select {
 		case <-wake:
@@ -91,12 +98,22 @@ func (r *wakeRig) woken() (readers int, searchItems bool) {
 		default:
 		}
 	}
-	select {
-	case <-r.searchItems:
-		searchItems = true
-	default:
+	return readers
+}
+
+func (r *wakeRig) wakesOver(t *testing.T, span time.Duration) (wakes int) {
+	t.Helper()
+	for end := r.clock.Now().Add(span); r.clock.Now().Before(end); {
+		r.nextLook(t)
+		switch readers := r.woken(); readers {
+		case 0:
+		case len(r.readers):
+			wakes++
+		default:
+			t.Fatalf("a look woke %d of %d readers, want all or none", readers, len(r.readers))
+		}
 	}
-	return readers, searchItems
+	return wakes
 }
 
 func (r *wakeRig) queueSearchItem(ctx context.Context, t *testing.T) {
@@ -106,17 +123,26 @@ func (r *wakeRig) queueSearchItem(ctx context.Context, t *testing.T) {
 	}
 }
 
-func TestALostWakeHealsWithinHalfASecond(t *testing.T) {
+func (r *wakeRig) commitAboveAnOpenWrite(ctx context.Context, t *testing.T) (open pgx.Tx) {
+	t.Helper()
+	open, _ = openEventWriter(ctx, t, r.database)
+	insertHorizonEvent(ctx, t, open)
+	commitHorizonEvent(ctx, t, r.database)
+	return open
+}
+
+func TestALostWakeHealsInTime(t *testing.T) {
 	t.Parallel()
+	const standing, queue = 250 * time.Millisecond, 500 * time.Millisecond
 	for _, c := range []struct {
-		name        string
-		write       func(ctx context.Context, t *testing.T, rig *wakeRig) (commit func())
-		searchItems bool
+		name          string
+		every, within time.Duration
+		write         func(ctx context.Context, t *testing.T, rig *wakeRig) (commit func())
 	}{
-		{name: "an event", write: func(ctx context.Context, t *testing.T, rig *wakeRig) func() {
+		{name: "an event", every: standing, within: 2 * lookEvery, write: func(ctx context.Context, t *testing.T, rig *wakeRig) func() {
 			return func() { commitHorizonEvent(ctx, t, rig.database) }
 		}},
-		{name: "an event below the newest id while an older write is open", write: func(ctx context.Context, t *testing.T, rig *wakeRig) func() {
+		{name: "an event below the newest id while an older write is open", every: standing, within: standing + lookEvery, write: func(ctx context.Context, t *testing.T, rig *wakeRig) func() {
 			older, _ := openEventWriter(ctx, t, rig.database)
 			held := insertHorizonEvent(ctx, t, older)
 			lower, _ := openEventWriter(ctx, t, rig.database)
@@ -131,34 +157,222 @@ func TestALostWakeHealsWithinHalfASecond(t *testing.T) {
 				}
 			}
 		}},
-		{name: "a queued search item with no event", searchItems: true, write: func(ctx context.Context, t *testing.T, rig *wakeRig) func() {
+		{name: "a search item that joins an empty queue", every: queue, within: queue + lookEvery, write: func(ctx context.Context, t *testing.T, rig *wakeRig) func() {
 			return func() { rig.queueSearchItem(ctx, t) }
+		}},
+		{name: "a search item that joins one that waits", every: queue, within: queue + lookEvery, write: func(ctx context.Context, t *testing.T, rig *wakeRig) func() {
+			rig.queueSearchItem(ctx, t)
+			return func() { rig.queueSearchItem(ctx, t) }
+		}},
+	} {
+		for _, looks := range []int{0, int(c.every/lookEvery) - 1} {
+			t.Run(fmt.Sprintf("%s, %d looks after the last wake", c.name, looks), func(t *testing.T) {
+				t.Parallel()
+				rig := newWakeRig(t)
+				ctx := testwait.Context(t)
+				commit := c.write(ctx, t, rig)
+				rig.nextLook(t)
+				rig.woken()
+				for range looks {
+					rig.nextLook(t)
+				}
+
+				rig.reads.fail.Store(1)
+				commit()
+				committed := rig.clock.Now()
+				rig.nextLook(t)
+				if rig.reads.fail.Load() != 0 {
+					t.Fatalf("the loop read nothing in %v, so no wake was lost", lookEvery)
+				}
+				readers := rig.woken()
+				if readers != 0 {
+					t.Fatalf("a read that failed woke %d readers", readers)
+				}
+				for readers == 0 && rig.clock.Now().Before(committed.Add(c.within)) {
+					rig.nextLook(t)
+					readers = rig.woken()
+				}
+				if readers != len(rig.readers) {
+					t.Fatalf("%v after the commit %d of %d readers were woken, want all", rig.clock.Now().Sub(committed), readers, len(rig.readers))
+				}
+			})
+		}
+	}
+}
+
+func TestWhatOnlyStandsWakesTheReadersAFewTimesASecond(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name  string
+		wakes int
+		stand func(ctx context.Context, t *testing.T, rig *wakeRig) (end func() error)
+	}{
+		{"an open write below a committed event", 4, func(ctx context.Context, t *testing.T, rig *wakeRig) func() error {
+			open := rig.commitAboveAnOpenWrite(ctx, t)
+			return func() error { return open.Rollback(ctx) }
+		}},
+		{"a row in the search queue", 2, func(ctx context.Context, t *testing.T, rig *wakeRig) func() error {
+			rig.queueSearchItem(ctx, t)
+			return func() error {
+				_, err := rig.database.Pool.Exec(ctx, `delete from search_items_queue`)
+				return err
+			}
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newWakeRig(t)
-			ctx := testwait.Context(t)
-			commit := c.write(ctx, t, rig)
-			rig.nextRead(t)
-			rig.woken()
-
-			rig.reads.fail.Store(1)
-			commit()
-			rig.nextRead(t)
-			if rig.reads.fail.Load() != 0 {
-				t.Fatal("the loop read nothing in 250 ms, so no wake was lost")
+			end := c.stand(testwait.Context(t), t, rig)
+			rig.nextLook(t)
+			if readers := rig.woken(); readers != len(rig.readers) {
+				t.Fatalf("the first look woke %d of %d readers, want all", readers, len(rig.readers))
 			}
-			if readers, _ := rig.woken(); readers != 0 {
-				t.Fatalf("a read that failed woke %d readers", readers)
+			if wakes := rig.wakesOver(t, time.Second); wakes != c.wakes {
+				t.Errorf("the readers were woken %d times in a second, want %d", wakes, c.wakes)
 			}
-			rig.nextRead(t)
-			readers, searchItems := rig.woken()
-			if readers != len(rig.readers) || searchItems != c.searchItems {
-				t.Fatalf("half a second after the commit, %d of %d readers were woken and the search queue's worker = %v, want every reader and %v",
-					readers, len(rig.readers), searchItems, c.searchItems)
+			if err := end(); err != nil {
+				t.Fatalf("end what stands: %v", err)
+			}
+			rig.wakesOver(t, 250*time.Millisecond+lookEvery)
+			if wakes := rig.wakesOver(t, time.Second); wakes != 0 {
+				t.Errorf("the readers were woken %d times in the second after nothing stood any more, want none", wakes)
 			}
 		})
+	}
+}
+
+func (r *wakeRig) quietSecond(ctx context.Context, t *testing.T) {
+	t.Helper()
+	commitHorizonEvent(ctx, t, r.database)
+	r.nextLook(t)
+	r.woken()
+	if wakes := r.wakesOver(t, time.Second); wakes != 0 {
+		t.Fatalf("the readers were woken %d times in a second with nothing new, want none", wakes)
+	}
+}
+
+func TestAStallIsProvenAtEachLookFor250MsAndThenFourTimesASecond(t *testing.T) {
+	t.Parallel()
+	rig := newWakeRig(t)
+	ctx := testwait.Context(t)
+	rig.quietSecond(ctx, t)
+
+	rig.commitAboveAnOpenWrite(ctx, t)
+	before := rig.reads.proofs.Load()
+	rig.wakesOver(t, time.Second)
+	if proofs := rig.reads.proofs.Load() - before; proofs != 8 {
+		t.Errorf("the horizon was proven %d times in a stall of a second, want 8: at 5 looks, then every 250 ms", proofs)
+	}
+}
+
+func TestTheEndOfAWriteThatHeldTheHorizonIsFoundInTime(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ held, within time.Duration }{
+		{lookEvery, lookEvery},
+		{3 * lookEvery, lookEvery},
+		{time.Second, 300 * time.Millisecond},
+	} {
+		t.Run(fmt.Sprintf("held for %v", c.held), func(t *testing.T) {
+			t.Parallel()
+			rig := newWakeRig(t)
+			ctx := testwait.Context(t)
+			rig.quietSecond(ctx, t)
+			older, _ := openEventWriter(ctx, t, rig.database)
+			insertHorizonEvent(ctx, t, older)
+			newest := commitHorizonEvent(ctx, t, rig.database)
+			rig.wakesOver(t, c.held)
+			if err := older.Commit(ctx); err != nil {
+				t.Fatalf("commit the older write: %v", err)
+			}
+
+			ended, readers := rig.clock.Now(), 0
+			for rig.horizon.Proven() < newest && rig.clock.Now().Before(ended.Add(c.within)) {
+				rig.nextLook(t)
+				readers = rig.woken()
+			}
+			if safe := rig.horizon.Proven(); safe != newest || readers != len(rig.readers) {
+				t.Fatalf("%v after the older write ended the horizon stands at %d and %d of %d readers were woken, want %d and all", rig.clock.Now().Sub(ended), safe, readers, len(rig.readers), newest)
+			}
+		})
+	}
+}
+
+func TestNewEventsInAStallNeitherHastenNorPutOffItsProof(t *testing.T) {
+	t.Parallel()
+	rig := newWakeRig(t)
+	ctx := testwait.Context(t)
+	rig.quietSecond(ctx, t)
+	older := rig.commitAboveAnOpenWrite(ctx, t)
+	before := rig.reads.proofs.Load()
+	for range time.Second / lookEvery {
+		commitHorizonEvent(ctx, t, rig.database)
+		rig.nextLook(t)
+	}
+	if proofs := rig.reads.proofs.Load() - before; proofs != 8 {
+		t.Errorf("the horizon was proven %d times in a stall of a second with a new event at each look, want 8", proofs)
+	}
+
+	if err := older.Commit(ctx); err != nil {
+		t.Fatalf("commit the older write: %v", err)
+	}
+	last, ended := commitHorizonEvent(ctx, t, rig.database), rig.clock.Now()
+	for rig.horizon.Proven() < last && rig.clock.Now().Before(ended.Add(300*time.Millisecond)) {
+		rig.nextLook(t)
+		commitHorizonEvent(ctx, t, rig.database)
+	}
+	if safe := rig.horizon.Proven(); safe < last {
+		t.Errorf("300ms after the older write ended the horizon stands at %d, want %d or more", safe, last)
+	}
+}
+
+func TestAHorizonThatMovesInAStallIsProvenAtEachLookAgain(t *testing.T) {
+	t.Parallel()
+	rig := newWakeRig(t)
+	ctx := testwait.Context(t)
+	rig.quietSecond(ctx, t)
+	first := rig.commitAboveAnOpenWrite(ctx, t)
+	rig.nextLook(t)
+	second, _ := openEventWriter(ctx, t, rig.database)
+	insertHorizonEvent(ctx, t, second)
+	newest := commitHorizonEvent(ctx, t, rig.database)
+	rig.wakesOver(t, time.Second)
+	held := rig.horizon.Proven()
+
+	if err := first.Commit(ctx); err != nil {
+		t.Fatalf("commit the first of the two open writes: %v", err)
+	}
+	for ended := rig.clock.Now(); rig.horizon.Proven() == held && rig.clock.Now().Before(ended.Add(300*time.Millisecond)); {
+		rig.nextLook(t)
+	}
+	if safe := rig.horizon.Proven(); safe <= held || safe >= newest {
+		t.Fatalf("with one of the two writes ended the horizon stands at %d, want it above %d and below %d", safe, held, newest)
+	}
+	rig.nextLook(t)
+	rig.nextLook(t)
+	if err := second.Commit(ctx); err != nil {
+		t.Fatalf("commit the second open write: %v", err)
+	}
+	rig.nextLook(t)
+	if safe := rig.horizon.Proven(); safe != newest {
+		t.Errorf("a look after the second write ended the horizon stands at %d, want %d", safe, newest)
+	}
+}
+
+func TestAStallWakesTheReadersThoughItsProofsFail(t *testing.T) {
+	t.Parallel()
+	rig := newWakeRig(t)
+	ctx := testwait.Context(t)
+	rig.quietSecond(ctx, t)
+	rig.commitAboveAnOpenWrite(ctx, t)
+	rig.nextLook(t)
+	rig.woken()
+
+	rig.reads.failProofs.Store(true)
+	if wakes := rig.wakesOver(t, time.Second); wakes != 4 {
+		t.Errorf("with each proof failing the readers were woken %d times in a second of a stall, want 4", wakes)
+	}
+	if rig.failed.Load() == 0 {
+		t.Error("no proof failed, so the wakes show nothing")
 	}
 }
 
@@ -167,8 +381,8 @@ func TestARolledBackWriteWakesNoReader(t *testing.T) {
 	rig := newWakeRig(t)
 	ctx := testwait.Context(t)
 	commitHorizonEvent(ctx, t, rig.database)
-	rig.nextRead(t)
-	if readers, _ := rig.woken(); readers != len(rig.readers) {
+	rig.nextLook(t)
+	if readers := rig.woken(); readers != len(rig.readers) {
 		t.Fatalf("the read after an event's commit woke %d readers, want %d", readers, len(rig.readers))
 	}
 
@@ -177,13 +391,12 @@ func TestARolledBackWriteWakesNoReader(t *testing.T) {
 	if _, err := tx.Exec(ctx, `insert into search_items_queue (kind, item_id) values ('issue', 'WAKE-2')`); err != nil {
 		t.Fatalf("queue a search item in the event's transaction: %v", err)
 	}
-	rig.nextRead(t)
+	rig.nextLook(t)
 	if err := tx.Rollback(ctx); err != nil {
 		t.Fatalf("roll the write back: %v", err)
 	}
-	rig.nextRead(t)
-	if readers, searchItems := rig.woken(); readers != 0 || searchItems {
-		t.Fatalf("a write that was open and then rolled back woke %d readers, and the search queue's worker = %v; want neither", readers, searchItems)
+	if wakes := rig.wakesOver(t, 500*time.Millisecond); wakes != 0 {
+		t.Fatalf("a write that was open and then rolled back woke the readers %d times", wakes)
 	}
 }
 
@@ -191,21 +404,19 @@ func TestAReleasedHorizonWakesTheReadersThatStoppedBelowIt(t *testing.T) {
 	t.Parallel()
 	rig := newWakeRig(t)
 	ctx := testwait.Context(t)
-	older, _ := openEventWriter(ctx, t, rig.database)
-	insertHorizonEvent(ctx, t, older)
-	commitHorizonEvent(ctx, t, rig.database)
-	rig.nextRead(t)
+	older := rig.commitAboveAnOpenWrite(ctx, t)
+	rig.nextLook(t)
 	rig.woken()
 
 	if err := older.Rollback(ctx); err != nil {
 		t.Fatalf("roll the older write back: %v", err)
 	}
-	rig.nextRead(t)
-	if readers, _ := rig.woken(); readers != len(rig.readers) {
+	rig.nextLook(t)
+	if readers := rig.woken(); readers != len(rig.readers) {
 		t.Fatalf("the end of the write that held the horizon woke %d readers, want %d", readers, len(rig.readers))
 	}
-	rig.nextRead(t)
-	if readers, _ := rig.woken(); readers != 0 {
+	rig.nextLook(t)
+	if readers := rig.woken(); readers != 0 {
 		t.Fatalf("a read that found nothing new woke %d readers", readers)
 	}
 }
@@ -222,41 +433,19 @@ func TestALogWrittenAgainToTheSameNewestIDWakesTheReaders(t *testing.T) {
 		return commitHorizonEvent(ctx, t, rig.database)
 	}
 	before := reset()
-	rig.nextRead(t)
+	rig.nextLook(t)
 	rig.woken()
-	rig.nextRead(t)
-	if readers, _ := rig.woken(); readers != 0 {
+	rig.nextLook(t)
+	if readers := rig.woken(); readers != 0 {
 		t.Fatalf("a read that found nothing new woke %d readers", readers)
 	}
 
 	if after := reset(); after != before {
 		t.Fatalf("the new log's newest id is %d and the old log's %d, want the same id", after, before)
 	}
-	rig.nextRead(t)
-	if readers, _ := rig.woken(); readers != len(rig.readers) {
+	rig.nextLook(t)
+	if readers := rig.woken(); readers != len(rig.readers) {
 		t.Fatalf("the read after the reset woke %d readers, want %d", readers, len(rig.readers))
-	}
-}
-
-func TestTheSearchQueuesWorkerIsWokenWhileItsQueueHoldsARow(t *testing.T) {
-	t.Parallel()
-	rig := newWakeRig(t)
-	ctx := testwait.Context(t)
-	rig.queueSearchItem(ctx, t)
-	rig.nextRead(t)
-	if readers, searchItems := rig.woken(); readers != len(rig.readers) || !searchItems {
-		t.Fatalf("the read after a search item was queued woke %d readers and the queue's worker = %v, want %d and true", readers, searchItems, len(rig.readers))
-	}
-	rig.nextRead(t)
-	if readers, searchItems := rig.woken(); readers != 0 || !searchItems {
-		t.Fatalf("a later read of the same row woke %d readers and the queue's worker = %v, want none and true", readers, searchItems)
-	}
-	if _, err := rig.database.Pool.Exec(ctx, `delete from search_items_queue`); err != nil {
-		t.Fatalf("drain the queue: %v", err)
-	}
-	rig.nextRead(t)
-	if readers, searchItems := rig.woken(); readers != 0 || searchItems {
-		t.Fatalf("a read of the drained queue woke %d readers and the queue's worker = %v, want neither", readers, searchItems)
 	}
 }
 
@@ -266,20 +455,20 @@ func TestTheProcesssReadCountsEachFailureAndLogsWhereTheyBeginAndEnd(t *testing.
 	lines := func() []string {
 		return slices.DeleteFunc(strings.Split(rig.logged.String(), "\n"), func(line string) bool { return line == "" })
 	}
-	rig.nextRead(t)
+	rig.nextLook(t)
 	if failed, logged := rig.failed.Load(), lines(); failed != 0 || len(logged) != 0 {
 		t.Fatalf("a read that succeeded counted %d failures and logged %q", failed, logged)
 	}
 
 	rig.reads.fail.Store(2)
-	rig.nextRead(t)
-	rig.nextRead(t)
+	rig.nextLook(t)
+	rig.nextLook(t)
 	if failed, logged := rig.failed.Load(), lines(); failed != 2 || len(logged) != 1 || !strings.Contains(logged[0], "level=WARN") {
 		t.Fatalf("two failed reads in a row counted %d failures and logged %q, want 2 and one warning", failed, logged)
 	}
-	rig.nextRead(t)
-	rig.nextRead(t)
-	if failed, logged := rig.failed.Load(), lines(); failed != 2 || len(logged) != 2 || !strings.Contains(logged[1], "failed_for=500ms") {
+	rig.nextLook(t)
+	rig.nextLook(t)
+	if failed, logged := rig.failed.Load(), lines(); failed != 2 || len(logged) != 2 || !strings.Contains(logged[1], "failed_for=100ms") {
 		t.Fatalf("after two reads that succeeded, the count is %d and the log %q; want 2 and one more line that says how long the reads failed", failed, logged)
 	}
 }

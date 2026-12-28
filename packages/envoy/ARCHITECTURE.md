@@ -120,7 +120,7 @@ The three share one module, which pins their dependency versions, and one image;
   Each such loop's wake is registered on that hub in `cmd/dispatch`'s `configureWakes`, before the hub runs, and passed to the loop, so the wiring of every loop is in one place and a test hands a loop wakes of its own.
   The delivery live hub hears its channels there too, on a goroutine that also serves the document rooms and the access checks, so its handlers only store what they heard and never take its lock.
   A timer stays only to check liveness at constant cost, never to rescan or rebuild what a change source can name.
-  One timer does more: each process whose roles include `api` or `worker` reads the newest event id every 250 ms and wakes its readers of the event log (`events.LogWaker`), because a NOTIFY for each event write takes one lock of the whole instance, and because the readers of an event run in other processes than its writer once the roles are split.
+  One timer does more: each process whose roles include `api` or `worker` reads the newest event id every 50 ms and wakes its readers of the event log (`events.LogWaker`), because a NOTIFY for each event write takes one lock of the whole instance, and because the readers of an event run in other processes than its writer once the roles are split.
 
 - A reader of the event log stores no position above the safe horizon (`events.Horizon`), since an event at a lower id can still commit.
   The delivery live hub and the Legion facts act on a committed event without waiting for an older write that is still open: they keep the events they took above their position in memory (`events.Taken`), and after a restart they take those events again, so what they do with an event holds when it is done twice.

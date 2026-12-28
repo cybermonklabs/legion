@@ -283,6 +283,102 @@ func TestAnIdleWorkerSendsNoStatement(t *testing.T) {
 	}
 }
 
+// A drain that fails is tried again after 1, 2, 4 and 8 s, though the queue rows it left wake the
+// worker every 250 ms meanwhile, as events.LogWaker does while a row stands. A row that joins the
+// queue starts a drain with no wait for the retry. With no further wake, the worker drains at its
+// retry's time and then rests.
+func TestAFailingDrainKeepsItsPauseWhileTheQueueWakesTheWorker(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedSearchItemsParent(t, database)
+	drainSearchItems(t, t.Context(), database)
+	rename := func(from, to string) {
+		t.Helper()
+		if _, err := database.Pool.Exec(t.Context(), `alter table `+from+` rename to `+to); err != nil {
+			t.Fatalf("rename %s to %s: %v", from, to, err)
+		}
+	}
+	comment := func(text string) {
+		t.Helper()
+		searchItemsCommit(t, database, "write a comment on SRCH-1", []searchItemsStatement{insertSearchComment(uuid.NewString(), text)})
+	}
+	sent := &storetest.StatementRecorder{}
+	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, sent, nil)}
+	drains := func() (n int) {
+		for _, sql := range sent.Statements() {
+			if strings.Contains(sql, "delete from search_items_queue") {
+				n++
+			}
+		}
+		return n
+	}
+	fake := clocktest.New(time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC))
+	wake := make(chan struct{}, 1)
+	rename("search_items", "search_items_away")
+	comment("A comment about the quokka.")
+	run := runWokenLoop(t, func(context.Context) duty.WokenLoop { return searchItemsWorker(traced, wake, fake) })
+	run.Next(t, "the worker's wait before its boot pass")
+	wait := run.Next(t, "the worker's wait after its boot pass")
+	next := func(until time.Time) {
+		t.Helper()
+		for !wait.At.After(until) {
+			fake.Advance(max(0, wait.At.Sub(fake.Now())))
+			wait = run.Next(t, "the worker's wait after a pass that the clock started")
+			if !wait.OK {
+				return
+			}
+		}
+	}
+
+	start := fake.Now()
+	for fake.Now().Before(start.Add(15 * time.Second)) {
+		wake <- struct{}{}
+		wait = run.Next(t, "the worker's wait for the pass that a wake owes")
+		at := fake.Now().Add(500 * time.Millisecond)
+		next(at)
+		fake.Advance(at.Sub(fake.Now()))
+	}
+	if n := drains(); n != 5 {
+		t.Errorf("a drain that fails was tried %d times in 15 s of wakes, want 5: at once and after 1, 2, 4 and 8 s", n)
+	}
+
+	comment("A comment about the numbat.")
+	wake <- struct{}{}
+	wait = run.Next(t, "the worker's wait for the pass that the new row owes")
+	next(fake.Now().Add(time.Second))
+	if n := drains(); n != 6 {
+		t.Errorf("a second after a row joined the queue the worker had drained %d times, want 6", n)
+	}
+
+	rename("search_items_away", "search_items")
+	next(fake.Now().Add(time.Minute))
+	if n := drains(); wait.OK || n != 7 {
+		t.Errorf("a minute later, with no wake, the worker had drained %d times and waits %+v, want 7 and a rest", n, wait)
+	}
+	var queued int
+	if err := database.Pool.QueryRow(t.Context(), `select count(*) from search_items_queue`).Scan(&queued); err != nil || queued != 0 {
+		t.Errorf("the queue holds %d rows after the retry (%v), want none", queued, err)
+	}
+
+	rename("search_items_queue", "search_items_queue_away")
+	fake.Advance(time.Minute)
+	wake <- struct{}{}
+	wait = run.Next(t, "the worker's wait for the pass that a wake owes, whose read of the queue fails")
+	next(fake.Now())
+	next(wait.At)
+	retryAt := wait.At
+	if pause := retryAt.Sub(fake.Now()); pause != 2*time.Second {
+		t.Fatalf("after a second read that failed the worker waits %v, want 2s", pause)
+	}
+	fake.Advance(time.Second)
+	wake <- struct{}{}
+	wait = run.Next(t, "the worker's wait for the pass that a wake in the pause owes")
+	next(fake.Now())
+	if !wait.OK || !wait.At.Equal(retryAt) {
+		t.Errorf("a wake in the pause of a failed read left the worker waiting %+v, want the retry at %v that it had", wait, retryAt)
+	}
+}
+
 // A statement that queues a row of search_items_queue notifies dispatch_events (events.LogChannel),
 // and one that queues no row notifies nothing. The wakes are a listener hub's of the test's own
 // (hubtest.Wakes); a notification on a marker channel sent after the insert of no row, which the

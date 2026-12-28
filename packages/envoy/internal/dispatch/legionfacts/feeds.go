@@ -115,10 +115,6 @@ type readEvent struct {
 	at time.Time
 }
 
-// untakenProbeMode is how untakenEventAbove is sent: unnamed (pgx.QueryExecModeExec), so Postgres
-// plans it for its own position on every call. A connection's prepared statement settles on the
-// generic plan after five calls, which expects a third of the log above any position and so scans
-// the table for the first such event. At the log's end there is none, and that scan reads all of it.
 const untakenProbeMode = pgx.QueryExecModeExec
 
 func untakenEventAbove(ctx context.Context, q store.Queryer, position int64, taken []int64) (bool, error) {

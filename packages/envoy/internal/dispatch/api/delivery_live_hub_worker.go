@@ -173,7 +173,7 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 	if err == nil {
 		h.holdLegionSubsLocked(g, view, checks, now)
 	}
-	g.installP0Locked(view, read)
+	h.installP0Locked(g, view, read, now)
 	view.p0Heard = nil
 	sent := 0
 	switch {

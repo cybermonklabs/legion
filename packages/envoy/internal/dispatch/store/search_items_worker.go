@@ -10,17 +10,16 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// SearchItemsQueuedSQL is whether the search items queue holds a row, as one column of a select.
-const SearchItemsQueuedSQL = `exists (select from search_items_queue)`
+const newestQueuedSearchItemQuery = `select coalesce(max(id), 0) from search_items_queue`
 
-const searchItemsQueuedQuery = `select ` + SearchItemsQueuedSQL
-
-func (s *Store) SearchItemsQueued(ctx context.Context) (bool, error) {
-	var queued bool
-	if err := s.Pool.QueryRow(ctx, searchItemsQueuedQuery).Scan(&queued); err != nil {
-		return false, fmt.Errorf("read whether the search items queue holds a row: %w", err)
+// NewestQueuedSearchItem is the id of the newest row of the search items queue, and 0 where the
+// queue is empty.
+func (s *Store) NewestQueuedSearchItem(ctx context.Context) (int64, error) {
+	var newest int64
+	if err := s.Pool.QueryRow(ctx, newestQueuedSearchItemQuery).Scan(&newest); err != nil {
+		return 0, fmt.Errorf("read the newest row of the search items queue: %w", err)
 	}
-	return queued, nil
+	return newest, nil
 }
 
 const SearchItemsQueueBatch = 500

@@ -36,8 +36,6 @@ func (b *hubInbox) put(add func(*hubHeard)) {
 	signal(b.filled)
 }
 
-// retry puts add in the inbox after hubReadRetry, unless a retry of source waits already: the wakes
-// go on while a read fails, and each would otherwise start a chain of retries of its own.
 func (b *hubInbox) retry(source string, add func(*hubHeard)) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()

@@ -246,7 +246,7 @@ func (issue issueEventP0) openP0() (p0, decided bool) {
 	}
 }
 
-func (g *hubGeneration) installP0Locked(view *deliveryView, read deliveryViewRead) {
+func (h *deliveryHub) installP0Locked(g *hubGeneration, view *deliveryView, read deliveryViewRead, now time.Time) {
 	if read.p0 == nil || view.p0Heard == nil || read.p0Read < g.p0Installed {
 		return
 	}
@@ -257,20 +257,34 @@ func (g *hubGeneration) installP0Locked(view *deliveryView, read deliveryViewRea
 			delete(read.p0, key)
 		}
 	}
+	for key := range g.p0 {
+		if _, open := read.p0[key]; open {
+			continue
+		}
+		for _, other := range g.views {
+			if other != view {
+				h.hearIssueLocked(g, other, key, true, now)
+			}
+		}
+	}
 	g.p0, g.p0Installed = read.p0, read.p0Read
 }
 
 func (h *deliveryHub) dirtyIssueLocked(g *hubGeneration, key string, p0 bool, now time.Time) {
 	for _, view := range g.views {
-		if view.showsIssue(key, p0) {
-			h.markDirtyLocked(g, view, now, deliveryMarkEvent)
+		h.hearIssueLocked(g, view, key, p0, now)
+	}
+}
+
+func (h *deliveryHub) hearIssueLocked(g *hubGeneration, view *deliveryView, key string, p0 bool, now time.Time) {
+	if view.showsIssue(key, p0) {
+		h.markDirtyLocked(g, view, now, deliveryMarkEvent)
+	}
+	if view.reading {
+		if view.heardIssues == nil {
+			view.heardIssues = map[string]bool{}
 		}
-		if view.reading {
-			if view.heardIssues == nil {
-				view.heardIssues = map[string]bool{}
-			}
-			view.heardIssues[key] = view.heardIssues[key] || p0
-		}
+		view.heardIssues[key] = view.heardIssues[key] || p0
 	}
 }
 

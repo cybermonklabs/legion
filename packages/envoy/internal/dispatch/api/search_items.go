@@ -23,15 +23,14 @@ const (
 // RunSearchItemsWorker keeps search_items up to date with the writes of the five searched kinds:
 // it drains the queue 20261201082432's triggers fill (store.DrainSearchItemsQueue) once at start,
 // then on each signal of wake, at most once each searchItemsWorkerGap, and drains again at once
-// while a batch comes back full, until ctx ends. The boot merges two wakes into it (cmd/dispatch's
-// configureWakes). One is the listener hub's on events.LogChannel, which a statement that queued a
-// row notifies at its commit (migration 20261222175301_search_items_queue_notify), as every commit
-// that appends an event does, and which the hub signals after each LISTEN too (pglisten.Hub.Wake).
-// The other is events.LogWaker's SearchItems, which needs no notification and comes for as long as
-// the queue holds a row. So the worker also wakes on events that queued nothing: each pass first
-// reads whether the queue holds a row (store.SearchItemsQueued), which takes no lock, and drains
-// only where it does. Between passes it sends no statement. Every process whose roles include
-// worker starts it (cmd/dispatch/roles.go).
+// while a batch comes back full, until ctx ends. Its wake is the listener hub's on
+// events.LogChannel, which a statement that queued a row notifies at its commit (migration
+// 20261222175301_search_items_queue_notify), as every commit that appends an event does, which the
+// hub signals after each LISTEN too (pglisten.Hub.Wake), and which events.LogWaker signals with no
+// notification, for as long as the queue holds a row. So the worker also wakes on events that
+// queued nothing: each pass first reads the queue's newest row (store.NewestQueuedSearchItem),
+// which takes no lock, and drains only where there is one. Between passes it sends no statement.
+// Every process whose roles include worker starts it (cmd/dispatch/roles.go).
 //
 // It takes no lease. Each batch takes, first in its own transaction, the one advisory lock every
 // writer of search_items and of its BM25 counts takes (store's lockSearchItemsQuery), so two
@@ -39,34 +38,37 @@ const (
 // tables only once it holds the lock.
 //
 // A read or a batch that fails is logged and the queue rows stay, since they go only with a
-// batch's commit, and the worker tries again after searchItemsWorkerRetry; ctx ending is how the
-// loop stops and is no failure.
+// batch's commit, and the worker tries again after searchItemsWorkerRetry, doubling up to
+// searchItemsWorkerRetryMax. The rows that stay keep waking it meanwhile, so before that time it
+// drains only where the queue's newest row is another one; ctx ending is how the loop stops and is
+// no failure.
 func RunSearchItemsWorker(ctx context.Context, database *store.Store, wake <-chan struct{}) {
 	duty.RunWoken(ctx, searchItemsWorker(database, wake, clock.Real()))
 }
 
 func searchItemsWorker(database *store.Store, wake <-chan struct{}, c clock.Clock) duty.WokenLoop {
 	retry := duty.Backoff{First: searchItemsWorkerRetry, Max: searchItemsWorkerRetryMax}
+	var failed int64
+	var retryAt time.Time
 	return duty.WokenLoop{Wake: wake, MinGap: searchItemsWorkerGap, Clock: c, Pass: func(ctx context.Context) time.Time {
-		if drainSearchItemsQueue(ctx, database) || ctx.Err() != nil {
+		newest, err := database.NewestQueuedSearchItem(ctx)
+		if c.Now().Before(retryAt) && (err != nil || newest == failed) {
+			return retryAt
+		}
+		if err != nil && ctx.Err() == nil {
+			slog.Error("dispatch: the search items worker could not read its queue; it reads again at its retry", "error", err)
+		}
+		if err == nil && (newest == 0 || drainSearchItemsQueue(ctx, database)) || ctx.Err() != nil {
 			retry.Reset()
+			failed, retryAt = 0, time.Time{}
 			return time.Time{}
 		}
-		return c.Now().Add(retry.Next())
+		failed, retryAt = newest, c.Now().Add(retry.Next())
+		return retryAt
 	}}
 }
 
 func drainSearchItemsQueue(ctx context.Context, database *store.Store) bool {
-	queued, err := database.SearchItemsQueued(ctx)
-	if err != nil {
-		if ctx.Err() == nil {
-			slog.Error("dispatch: the search items worker could not read its queue; it reads again at its retry", "error", err)
-		}
-		return false
-	}
-	if !queued {
-		return true
-	}
 	for ctx.Err() == nil {
 		taken, err := database.DrainSearchItemsQueue(ctx, versions.HeadForm)
 		if err != nil {

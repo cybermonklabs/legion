@@ -1,8 +1,11 @@
 package delivery_test
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"net"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -176,6 +179,86 @@ func TestAMoveKeepsItsPlacePastTheRolesStatementTimeout(t *testing.T) {
 	}
 	write.Commit(t)
 	deliverytest.AwaitNoWaitingChange(t, database)
+}
+
+// stalledClient is a connection whose process stops as soon as it has sent the drain: it reads no
+// answer and sends nothing more until released.
+type stalledClient struct {
+	net.Conn
+	name     []byte
+	sent     chan struct{}
+	stalled  bool
+	released <-chan struct{}
+}
+
+var drainPrepared = regexp.MustCompile("(stmtcache_[0-9a-f]+)\x00select delivery_changes_drain")
+
+func (c *stalledClient) Write(p []byte) (int, error) {
+	if c.stalled {
+		<-c.released
+	}
+	n, err := c.Conn.Write(p)
+	switch prepared := drainPrepared.FindSubmatch(p); {
+	case prepared != nil:
+		c.name = bytes.Clone(prepared[1])
+	case c.name != nil && !c.stalled && bytes.Contains(p, c.name):
+		c.stalled = true
+		close(c.sent)
+	}
+	return n, err
+}
+
+func (c *stalledClient) Read(p []byte) (int, error) {
+	select {
+	case <-c.sent:
+		<-c.released
+	default:
+	}
+	return c.Conn.Read(p)
+}
+
+// TestADrainFreesTheLogsLockWithNoAnswerFromItsProcess: a process stops once it has sent the drain,
+// before it reads any answer. The change is in the log and the log's lock is free all the same.
+func TestADrainFreesTheLogsLockWithNoAnswerFromItsProcess(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	moveExec(t, database, "write the project", `insert into projects (key, name, default_assignee) values ('MOVE', 'Move', 'alice')`)
+	leaveWaiting(t, database, "FACTS")
+	sent, released := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(released) })
+	process := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+		dial := config.ConnConfig.DialFunc
+		config.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
+			conn, err := dial(ctx, network, address)
+			if err != nil {
+				return nil, err
+			}
+			return &stalledClient{Conn: conn, sent: sent, released: released}, nil
+		}
+	})
+	drained := make(chan error, 1)
+	go func() {
+		moved, err := delivery.DrainPending(context.Background(), process.Pool)
+		if err == nil && moved != 1 {
+			err = fmt.Errorf("the drain moved %d changes, want 1", moved)
+		}
+		drained <- err
+	}()
+	testcleanup.Add(t, release)
+	testwait.Receive(t, "the process to send the drain", sent)
+
+	testwait.Until(t, "the change log's lock to be free, and the change in the log, while the process is stopped", func() (state struct{ free, moved bool }, done bool) {
+		if err := database.Pool.QueryRow(testwait.Context(t), `
+			select pg_try_advisory_xact_lock(6900, 0), not exists (select from delivery_changes_pending)`).Scan(&state.free, &state.moved); err != nil {
+			t.Fatalf("try the change log's lock: %v", err)
+		}
+		return state, state.free && state.moved
+	})
+	release()
+	if err := testwait.Receive(t, "the drain to return once its process goes on", drained); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestTheReadThatWakesReadersRunsWhileAMoveHoldsTheLastSharedConnection(t *testing.T) {

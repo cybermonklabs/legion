@@ -750,7 +750,7 @@ that names the owner, the earlier event and that event's last publish error. The
 earlier event's failed publish, which logs `dispatch outbox: publish event` at ERROR at each
 attempt and counts in `envoy_dispatch_outbox_publish_failures_total`.
 
-`envoy_dispatch_event_wake_read_failures_total` counts the reads of how far the event log has come that failed. Each process whose roles include `api` or `worker` makes one every 250 ms, and it is [what wakes the process's readers of the log](/legion/dispatch/server/processes/#event-wake), so while this counter rises, live pages and the outbox can lag. The first failure logs at WARN and the read that ends them at INFO.
+`envoy_dispatch_event_wake_read_failures_total` counts the reads of how far the event log has come that failed. Each process whose roles include `api` or `worker` makes one every 50 ms, and it is [what wakes the process's readers of the log](/legion/dispatch/server/processes/#event-wake), so while this counter rises, live pages and the outbox can lag. The first failure logs at WARN and the read that ends them at INFO.
 
 `envoy_dispatch_delivery_changes_waiting_oldest_seconds` is how long the oldest change of the Legion facts has waited for its [move into the delivery change log](/legion/dispatch/server/processes/#delivery-change-log), 0 when none waits. Each process whose roles include `worker` reads it every ten seconds, and leaves it out before its first read and after one that failed. It rises while a write of a pull request or a CI run stays open. Live pages and the Legion facts do not wait for that move.
 

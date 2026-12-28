@@ -199,8 +199,6 @@ type unfetchableCounter struct {
 	reads int64
 }
 
-// count holds the lock over its read, so of two counts the one with the higher number read the
-// table later. A number taken before or after the read would not say that.
 func (c *unfetchableCounter) count(ctx context.Context, pool *store.Pool) (unfetchableCount, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

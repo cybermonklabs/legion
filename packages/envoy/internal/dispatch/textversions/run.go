@@ -429,9 +429,6 @@ func (r *runner) lost(held context.Context, hold *duty.Hold, err error) bool {
 		(err != nil && !r.fill.clock.Now().Before(hold.Deadline()))
 }
 
-// horizonMoved is whether the horizon has left safe, where the last pass read it. A signal that
-// comes while the horizon holds events back starts a pass on that alone. A read that fails answers
-// true, so the pass meets the failure, logs it and backs off.
 func (r *runner) horizonMoved(held context.Context, safe int64) bool {
 	now, err := r.cfg.Horizon.Safe(held)
 	return err != nil || now != safe

@@ -106,14 +106,10 @@ func (state *startupState) configureWakes() {
 		pushEvents = wakeFor(jobPushSender, events.LogChannel)
 		pushReleased = wakeFor(jobPushSender, duty.HoldReleasedChannel)
 	}
-	searchItemsQueued := make(chan struct{}, 1)
-	var searchItemsEventsWake <-chan struct{}
-	if runner.allows(jobSearchItemsWorker) {
-		searchItemsEventsWake = duty.MergeWakes(state.ctx, listenerHub.Wake(events.LogChannel), searchItemsQueued)
-	}
+	searchItemsEventsWake := wakeFor(jobSearchItemsWorker, events.LogChannel)
 	outboxEventsWake := wakeFor(jobOutboxPublisher, events.LogChannel)
 	if runner.allows(jobEventWakes) {
-		state.configureLogWaker(searchItemsQueued)
+		state.configureLogWaker()
 	}
 	taskProgressOwedWake := wakeFor(jobTaskProgressReconciliation, docs.TaskProgressOwedChannel)
 	taskProgressMembershipWake := wakeFor(jobTaskProgressReconciliation, processes.MembershipChannel)
@@ -157,7 +153,7 @@ func (state *startupState) configureWakes() {
 	}
 }
 
-func (state *startupState) configureLogWaker(searchItemsQueued chan<- struct{}) {
+func (state *startupState) configureLogWaker() {
 	pool, err := state.database.Pool.EventWakes()
 	if err != nil {
 		slog.Error("dispatch: open the event wakes' pool", "error", err)
@@ -168,12 +164,6 @@ func (state *startupState) configureLogWaker(searchItemsQueued chan<- struct{}) 
 	failures.Declare()
 	waker := events.NewLogWaker(pool)
 	waker.Readers = func() { state.listenerHub.Signal(events.LogChannel) }
-	waker.SearchItems = func() {
-		select {
-		case searchItemsQueued <- struct{}{}:
-		default:
-		}
-	}
 	waker.Failed = func() { failures.Inc() }
 	state.logWaker = waker
 }

@@ -261,15 +261,20 @@ What the two processes share, and what each keeps to itself:
   With no projects listed, the repair reads and writes nothing, records no receipt, and readiness does not wait for one.
 
 - <a id="event-wake"></a>Each process whose roles include `api` or `worker` wakes its own readers of the event log, whichever process, statement or migration wrote the event (`events.LogWaker`, on a connection of its own); a process that runs `rooms` alone has no such reader.
-  Every 250 ms it reads the newest event and whether `search_items_queue` holds a row, and it wakes every reader when that event or the safe horizon moved, for as long as the horizon stands below that event, and when a search item is queued.
-  So while these reads succeed and answer at once, a commit reaches each reader's wake within 0.25 s, also where a notification was lost or never sent, and a write that rolled back wakes nobody.
-  A read that fails leaves the wake to the next one, 0.25 s later, and one that does not answer is cancelled after 1 s. While they go on failing, only the notifications wake the readers.
+  Every 50 ms it reads the newest event, and it wakes every reader when that event or the safe horizon moved.
+  While the horizon stands below that event, it proves the horizon again at each of these reads for 250 ms after it began to stand there or moved, and then every 250 ms, because a proof costs Postgres several times what the read does.
+  It also wakes every reader every 250 ms for as long as the horizon stands below the newest event. Every 500 ms it reads whether `search_items_queue` holds a row, and it wakes every reader for as long as one stands there.
+  So while these reads succeed and answer at once, a newest event reaches each reader's wake within 0.05 s, an event that commits between two others behind an open write within 0.25 s, and a queued search item within 0.5 s, also where a notification was lost or never sent.
+  The end of a write that held the horizon back wakes them within 0.05 s where it held it for less than 250 ms, and within 0.25 s where it held it longer.
+  A write that rolls back wakes the readers only where its end lets the horizon move.
+  A read that fails leaves the wake to the next one, 0.05 s later, and one that does not answer is cancelled after 1 s. While they go on failing, only the notifications wake the readers.
   The keyword fill keeps its pause of 1 to 8 s between passes while the horizon is held back: such a wake starts a pass only once the horizon has moved.
   `envoy_dispatch_event_wake_read_failures_total` counts its reads that failed; it logs once when they begin to fail and once when one succeeds.
 
 - <a id="delivery-change-log"></a>A write of the delivery change log (`delivery_changes`) holds the log's lock from before it draws its number until it commits, so numbers become visible in order and a reader that keeps only the last number it read misses none.
   A write of the Legion facts takes no such lock: it leaves its changes in `delivery_changes_pending`, and each process moves them into the log through one `delivery.ChangeMover`, which its delivery live hub, its Legion facts worker and its start share.
   A move only tries the lock, so no reader and no start waits for another owner's open write. When it is refused, the hub acts on the changes that wait, and the mover queues for the lock once for the whole process, on a connection of the shared pool, for as long as that takes.
+  Once it has the lock, Postgres moves the changes and frees it with no further word from the process, so a process that is slow to answer holds up no other write.
   A process that stops ends that wait and leaves the changes to the next move of any process.
   `envoy_dispatch_delivery_changes_waiting_oldest_seconds` is how long the oldest has waited.
 

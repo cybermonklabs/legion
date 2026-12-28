@@ -250,7 +250,9 @@ type process struct {
 // Otherwise there is no timer. A pass that finds no new work stamps only its cursors, and one that
 // finds every feed at its head and nothing else moved reads its head probes and writes nothing
 // (idlePass). A held observation leaves that feed's CursorAge stamp at the last pass that held
-// none.
+// none. The probe for an event that no pass took is planned anew at each pass
+// (untakenProbeMode): the generic plan that a prepared statement settles on expects events above
+// any position, so at the log's end it would scan the whole log.
 //
 // A row stores its values closed at the newest input and how fast open values grow (as_of and
 // growth). Row.At closes them at the reader's clock. Recomputing unchanged inputs writes no facts.
