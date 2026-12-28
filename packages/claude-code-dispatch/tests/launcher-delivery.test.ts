@@ -428,7 +428,7 @@ describe("conversation watcher drives host-abi state (Claude Code host)", () => 
       | { readonly running: true; readonly turn: string }
       = { running: false }
 
-    const got3 = Promise.withResolvers<void>()
+    const steps = [1, 2, 3].map(() => Promise.withResolvers<void>())
     let count = 0
     const w = new ConversationWatcher({
       socket,
@@ -445,8 +445,8 @@ describe("conversation watcher drives host-abi state (Claude Code host)", () => 
               : {}),
           }
         }
+        steps[count]?.resolve()
         count++
-        if (count >= 3) got3.resolve()
       },
       onError() {},
     })
@@ -454,13 +454,13 @@ describe("conversation watcher drives host-abi state (Claude Code host)", () => 
 
     // 1. Turn starts
     env.answerTo(req.id as string, { state: "open", conversation: "c-1", cwd: "/w", turn: "turn-10" })
-    await Bun.sleep(10)
+    await steps[0].promise
     expect(hostAbiTurnState.running).toBe(true)
     if (hostAbiTurnState.running) expect(hostAbiTurnState.turn).toBe("turn-10")
 
     // 2. Person stops the turn
     env.answerTo(req.id as string, { state: "open", conversation: "c-1", cwd: "/w", ended: { turn: "turn-10", reason: "stopped" } })
-    await Bun.sleep(10)
+    await steps[1].promise
     expect(hostAbiTurnState.running).toBe(false)
     if (!hostAbiTurnState.running) {
       expect(hostAbiTurnState.lastEnded?.turn).toBe("turn-10")
@@ -469,7 +469,7 @@ describe("conversation watcher drives host-abi state (Claude Code host)", () => 
 
     // 3. New turn starts
     env.answerTo(req.id as string, { state: "open", conversation: "c-1", cwd: "/w", turn: "turn-11" })
-    await got3.promise
+    await steps[2].promise
     expect(hostAbiTurnState.running).toBe(true)
     if (hostAbiTurnState.running) expect(hostAbiTurnState.turn).toBe("turn-11")
 
@@ -534,12 +534,14 @@ describe("conversation watcher drives host-abi state (Claude Code host)", () => 
     const socket = new LauncherSocket(env.socketPath)
     socket.connect()
     const conversations: string[] = []
+    const got1 = Promise.withResolvers<void>()
     const got2 = Promise.withResolvers<void>()
     const w = new ConversationWatcher({
       socket,
       onState(state: ConversationState) {
         if (state.state === "open") {
           conversations.push(state.conversation)
+          if (conversations.length >= 1) got1.resolve()
           if (conversations.length >= 2) got2.resolve()
         }
       },
@@ -550,7 +552,7 @@ describe("conversation watcher drives host-abi state (Claude Code host)", () => 
     env.answerTo(req.id as string, {
       state: "open", conversation: "conv-old", cwd: "/w",
     })
-    await Bun.sleep(10)
+    await got1.promise
     // Conversation changes (other-conversation scenario)
     env.answerTo(req.id as string, {
       state: "open", conversation: "conv-new", cwd: "/w",
