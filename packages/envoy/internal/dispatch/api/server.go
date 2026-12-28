@@ -25,6 +25,7 @@ import (
 	"golang.org/x/sync/semaphore"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -1166,20 +1167,20 @@ func Register(mux RouteMux, lifetime context.Context, deps Deps) Background {
 // background is the Background of s, which Register answers.
 func (s *server) background() Background {
 	return Background{
-		Wait:                      s.waitBackground,
-		ListenAgent:               s.listenAgentAtItsDirectory,
-		ArmExit:                   s.natsExit.arm,
-		SettleDeliveries:          s.settleOwedDeliveries,
-		EventHead:                 s.eventFeedHead,
-		PageLogin:                 s.pageLogin,
-		EventHorizon:              s.horizon,
-		RunCheckStates:            s.runCheckStates,
-		PostSystemMessage:         s.postSystemMessage,
-		RelayIntent:               s.relayIntent,
-		TimeAuth:                  s.timeAuth,
-		PrepareOpenAPI:            s.openAPI.load,
-		Mux:                       s.mux,
-		Chain:                     s.operationChain,
+		Wait:              s.waitBackground,
+		ListenAgent:       s.listenAgentAtItsDirectory,
+		ArmExit:           s.natsExit.arm,
+		SettleDeliveries:  s.settleOwedDeliveries,
+		EventHead:         s.eventFeedHead,
+		PageLogin:         s.pageLogin,
+		EventHorizon:      s.horizon,
+		RunCheckStates:    s.runCheckStates,
+		PostSystemMessage: s.postSystemMessage,
+		RelayIntent:       s.relayIntent,
+		TimeAuth:          s.timeAuth,
+		PrepareOpenAPI:    s.openAPI.load,
+		Mux:               s.mux,
+		Chain:             s.operationChain,
 		Request: func(r *http.Request, _ routing.OperationFacts) *routing.Request {
 			return s.requestValue(r)
 		},
@@ -2765,8 +2766,8 @@ func actorWithOriginLineFeeds(supplied *model.Actor) *model.Actor {
 	}
 	origin := supplied.Origin
 	lined := *origin
-	lined.Host, lined.Machine, lined.Cwd = pmdoc.LineFeeds(origin.Host), pmdoc.LineFeeds(origin.Machine), pmdoc.LineFeeds(origin.Cwd)
-	lined.Tmux, lined.Pane, lined.SessionTitle = pmdoc.LineFeeds(origin.Tmux), pmdoc.LineFeeds(origin.Pane), pmdoc.LineFeeds(origin.SessionTitle)
+	lined.Host, lined.Machine, lined.Cwd = lineending.ToLF(origin.Host), lineending.ToLF(origin.Machine), lineending.ToLF(origin.Cwd)
+	lined.Tmux, lined.Pane, lined.SessionTitle = lineending.ToLF(origin.Tmux), lineending.ToLF(origin.Pane), lineending.ToLF(origin.SessionTitle)
 	if lined == *origin {
 		return supplied
 	}
