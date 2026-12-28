@@ -402,6 +402,26 @@ sequence. They hold none of nats.go's other key-value calls (a direct get, a wat
 No listener of this release makes these calls. The edge grant holds them all but the bucket's
 create, so an edge listener writes claims only in a bucket a full listener made.
 
+Then come those on `envoy_presence`, the bucket of the records that say which sessions are alive
+(`natsgrant.Presence`): the listener writes one at each registration it accepts and deletes the
+record of a process that stops. They are the two reads of a stop, which only the stream's leader
+answers, `$JS.API.STREAM.INFO.KV_envoy_presence` for the session's keys and
+`$JS.API.STREAM.MSG.GET.KV_envoy_presence` for a key's last message; and the writes of a record and
+of its delete marker to `$KV.envoy_presence.*.*`, whose two tokens are the session id and the
+session's process. They hold no create or update of the bucket's stream, so no listener makes or
+changes the bucket, and they hold no direct get and no consumer's call.
+`EdgePermissions` holds all three, since an edge listener writes its own sessions' records.
+`HostPermissions` and `DispatchPermissions` hold none of them. The role service reads the records to
+decide whether a role's holder is alive, and a host's sessions share its user, so with the write any
+of them could make a dead holder read as alive, or a live one as gone. A listener under either set
+has no record to write: it refuses every registration `no_grant`.
+
+Give the listeners' users these rows before their listeners write the records: first the hub and the
+broker, then the listeners. A static user holds the rows once its hub reloads, and a user of the
+auth callout from its next sign-in on, so a listener that was connected before gets them only when
+it connects again. Until then each registration and each stop of a listener waits out its 400 ms, and
+the NATS server logs one line for each publish it refuses, which is one for each heartbeat.
+
 ### Session grant
 
 `SessionPermissions()` is what any agent session needs, with `*` for the session id. It publishes
@@ -663,6 +683,9 @@ What the lists do not hold back:
   cutover marker it wrote would stop every fixed-mode listener at its next connect, nor another
   listener's durable record; ending the bucket's replay mode, which rewrites the sentinel, is the
   shared listeners' sweeps' (`natsgrant/edge_selection_test.go` holds both on a real server).
+- Its presence writes, `$KV.envoy_presence.*.*`, reach every session's record, since a key names a
+  session and no project. So an edge listener can write or delete the record by which the role
+  service judges a holder of any project's role.
 
 Its read is the whole bus until subjects and keys name their project, and its writes through the
 consumer calls are as wide until something other than the edge creates its consumers. The auth
@@ -743,9 +766,12 @@ of these CI durables; the info, both create forms, pull
 and acknowledgements of `merge-bot-runner-events`, but no delete of that durable; the key-value
 calls for `envoy_webhook_redelivery`; publication of every session's agent-stream control subject;
 subscription to every session's agent-stream frames; publication and subscription on
-`dispatch.rooms.>` for document-room messages and their replies under the same prefix; and the
+`dispatch.rooms.>` for document-room messages and their replies under the same prefix; the
 control store's two reads at its leader, `$JS.API.STREAM.INFO.ENVOY_CONTROL` and
-`$JS.API.STREAM.MSG.GET.ENVOY_CONTROL`, with no direct get there. A `gcp:NatsHub` user with
+`$JS.API.STREAM.MSG.GET.ENVOY_CONTROL`, with no direct get there; and subscription to every subject
+under Dispatch's reply prefix, `_INBOX_envoy.dispatch.<machine id>` with the machine id spelled as
+the listener spells it (`natsgrant.DispatchReplyPrefix`), whose `outbox` token no other grant's
+allow entry reaches. A `gcp:NatsHub` user with
 `dispatchMachineId`
 holds it, and the hub's duplicate-durable check reserves for that user the durables
 `core.DispatchReservedDurables()` lists: the three above, `dispatch-ci`, `dispatch-ci-notifications`

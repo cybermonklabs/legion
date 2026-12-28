@@ -42,9 +42,31 @@ var (
 	readResponse     = Response{Type: topology.ResponseSingleton, Threshold: 2 * time.Minute}
 )
 
+type perStackCrossing struct {
+	step             Step
+	exporter, suffix string
+}
+
+type perStackRowKind struct {
+	prefix, importer string
+	crossings        []perStackCrossing
+}
+
+var perStackRowKinds = [...]perStackRowKind{{
+	prefix:   natsgrant.EdgeInboxPrefix(""),
+	importer: ClientsAccount,
+	crossings: []perStackCrossing{
+		{StepFirstHold, JetStreamAccount, ".>"},
+		{StepContainment, JetStreamAccount, ".notifications.>"},
+		{StepContainment, LegacyAccount, ".legacy.>"},
+		{StepContainment, RoleClaimsAccount, ".roleclaims.>"},
+		{StepContainment, CIStateAccount, ".cistate.>"},
+	},
+}}
+
 // store is one stream of the declaration, a bucket by its stream: the account the containment cut
-// places it in, and whether today's clients reach it, which only the stores of this module's
-// programs do, so the containment cut crosses its calls into CLIENTS.
+// places it in, and whether today's clients make every call of clientsStreamCalls on it, which only
+// the stores of this module's programs take, so the containment cut crosses them into CLIENTS.
 type store struct {
 	stream      string
 	containment string
@@ -55,7 +77,10 @@ type store struct {
 // natsgrant's hold barrier and listenerwire/native name, in the order the store accounts list
 // them. The intake receiver's two stores are no ordinary principal's: only INTAKE's crossings reach
 // them; nor are catch-up's three, which only CATCHUP_STORE's reach; nor are the two mark stores or
-// the control store, from which CLIENTS takes Dispatch's two reads alone. The control and mark
+// the control store, from which CLIENTS takes Dispatch's two reads alone. Nor is the presence
+// bucket, though the listeners write it: a row that today's clients reach crosses every consumer
+// create too, one of which could change a reader of fan-out's there, so CLIENTS takes the bucket's
+// key writes and the listeners' two reads alone. The control and mark
 // stores' rows come before topology's table, so that a table row of the same stream adds no row
 // that today's clients reach; the table's intake rows are left to the intake stores' own rows.
 func stores() []store {
@@ -161,7 +186,7 @@ var whys = map[string]string{
 	CIStateAccount:        "The CI state, merge-state and private-projects buckets, apart from the listeners' session stores, so a consumer created on a session store reaches no subject of them.",
 	RoleLeasesAccount:     "The role service's leases alone, which decide each role's holder and epoch, so no other store's consumer creator reaches them.",
 	RoleSuccessionAccount: "The role service's succession records alone, apart from its leases, so a consumer creator of one reaches no subject of the other.",
-	PresenceAccount:       "The sessions' presence alone, which fan-out reads through its provisioned readers and no other store's consumer creator reaches.",
+	PresenceAccount:       "The sessions' presence alone, which the listeners write, which fan-out reads through its provisioned readers, and which no other store's consumer creator reaches.",
 	RedeliveryAccount:     "The webhook redelivery records alone, which Dispatch writes, apart from the listeners' stores.",
 	StoreAccount:          "Every other store, where no ordinary principal creates a consumer.",
 }
@@ -248,7 +273,8 @@ func declare(step Step, in Inputs) (Layout, error) {
 
 	// CLIENTS: at the first hold every JetStream call through JETSTREAM's whole API; at the
 	// containment cut each store's calls from the account that holds it, the readiness get, which
-	// the first hold's API import already carries, and Dispatch's two reads of the control store.
+	// the first hold's API import already carries, Dispatch's two reads of the control store, and
+	// the listeners' two reads of the presence bucket.
 	if step == StepFirstHold {
 		b.service(JetStreamAccount, ClientsAccount, jsAPI+">", streamedResponse)
 		b.service(JetStreamAccount, ClientsAccount, jsAck+">", Response{})
@@ -272,6 +298,9 @@ func declare(step Step, in Inputs) (Layout, error) {
 		b.service(holder(fanoutStream), ClientsAccount, readiness, singleResponse)
 		for _, read := range natsgrant.DispatchControlReads() {
 			b.service(holder(topology.ControlStream), ClientsAccount, read, Response{})
+		}
+		for _, read := range natsgrant.KVRead(native.PresenceBucket) {
+			b.service(holder(kvStream+native.PresenceBucket), ClientsAccount, read, Response{})
 		}
 	}
 	for _, family := range clientsFamilies() {
@@ -565,10 +594,10 @@ func writerFamilies() []writerFamily {
 
 // clientsKeyWrites are the buckets whose keys CLIENTS' grants write: the listener's buckets, the
 // listener state, last-seen and refusal-history buckets, Dispatch's redelivery and private-projects
-// buckets, the session consumers' records and the claims of a session consumer's repair. A key
-// write crosses as a service, so its stored acknowledgement answers it.
+// buckets, the session consumers' records, the claims of a session consumer's repair and the
+// sessions' presence. A key write crosses as a service, so its stored acknowledgement answers it.
 func clientsKeyWrites() []string {
-	return append(bus.ListenerBuckets(), bus.ListenerStateBucket, bus.LastSeenBucket, bus.RefusalsBucket, bus.WebhookRedeliveryBucket, bus.PrivateProjectsBucket, consumernames.SessionBucket, bus.ConsumerRepairsBucket)
+	return append(bus.ListenerBuckets(), bus.ListenerStateBucket, bus.LastSeenBucket, bus.RefusalsBucket, bus.WebhookRedeliveryBucket, bus.PrivateProjectsBucket, consumernames.SessionBucket, bus.ConsumerRepairsBucket, native.PresenceBucket)
 }
 
 // flowControlPair is the listed disjoint pair of the context source's two flow-control forms in

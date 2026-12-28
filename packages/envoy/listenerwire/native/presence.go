@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -29,6 +30,7 @@ type Presence struct {
 	PluginVersion    string
 	MachineID        string
 	Host             string
+	MachineLabel     string
 	Dir              string
 	Title            string
 	Capabilities     []string
@@ -48,6 +50,7 @@ type presenceWire struct {
 	PluginVersion    string     `json:"plugin_version"`
 	MachineID        string     `json:"machine_id"`
 	Host             string     `json:"host"`
+	MachineLabel     string     `json:"machine_label,omitempty"`
 	Dir              string     `json:"dir"`
 	Title            string     `json:"title"`
 	Capabilities     []string   `json:"capabilities"`
@@ -71,12 +74,66 @@ func (p Presence) Key() (string, error) {
 	return PresenceKey(p.SessionID, p.ClientInstanceID)
 }
 
+// FitPresence makes each value of p but its two ids one that the codec takes, so that EncodePresence
+// refuses the result only for an id that PresenceKey refuses. It leaves out a tmux layout that it
+// would have to change, since a cut layout describes no window, and writes into neither p's list nor
+// its tmux place.
+func FitPresence(p Presence) Presence {
+	p.Plugin = fitText(p.Plugin, PresencePluginMaxBytes)
+	p.PluginVersion = fitText(p.PluginVersion, PresencePluginVersionMaxBytes)
+	p.MachineID = fitText(p.MachineID, PresenceMachineIDMaxBytes)
+	p.Host = fitText(p.Host, PresenceHostMaxBytes)
+	p.MachineLabel = fitText(p.MachineLabel, PresenceMachineLabelMaxBytes)
+	p.Dir = fitText(p.Dir, PresenceDirMaxBytes)
+	p.Title = fitText(p.Title, PresenceTitleMaxBytes)
+	p.Capabilities = fitCapabilities(p.Capabilities)
+	p.TmuxPlace = fitTmuxPlace(p.TmuxPlace)
+	return p
+}
+
+func fitText(text string, max int) string {
+	text = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, strings.ToValidUTF8(text, "\uFFFD"))
+	if len(text) <= max {
+		return text
+	}
+	cut := max
+	for !utf8.RuneStart(text[cut]) {
+		cut--
+	}
+	return text[:cut]
+}
+
+func fitCapabilities(words []string) []string {
+	fitted := slices.DeleteFunc(slices.Clone(words), func(word string) bool { return !validCapability(word) })
+	return fitted[:min(len(fitted), PresenceCapabilitiesMax)]
+}
+
+func fitTmuxPlace(place *TmuxPlace) *TmuxPlace {
+	if place == nil || place.WindowIndex > PresenceTmuxIndexMax || place.PaneIndex > PresenceTmuxIndexMax ||
+		slices.Contains([]string{place.Socket, place.ServerPID, place.SessionName, place.WindowID, place.PaneID}, "") {
+		return nil
+	}
+	fitted := *place
+	for _, name := range []*string{&fitted.Socket, &fitted.ServerPID, &fitted.SessionName, &fitted.WindowID, &fitted.WindowName, &fitted.PaneID} {
+		*name = fitText(*name, PresenceTmuxNameMaxBytes)
+	}
+	if fitText(place.Layout, PresenceTmuxLayoutMaxBytes) != place.Layout {
+		fitted.Layout = ""
+	}
+	return &fitted
+}
+
 func EncodePresence(p Presence) ([]byte, error) {
 	capabilities := p.Capabilities
 	if capabilities == nil {
 		capabilities = []string{}
 	}
-	texts := append([]string{p.SessionID, p.ClientInstanceID, p.Plugin, p.PluginVersion, p.MachineID, p.Host, p.Dir, p.Title}, capabilities...)
+	texts := append([]string{p.SessionID, p.ClientInstanceID, p.Plugin, p.PluginVersion, p.MachineID, p.Host, p.MachineLabel, p.Dir, p.Title}, capabilities...)
 	if place := p.TmuxPlace; place != nil {
 		texts = append(texts, place.Socket, place.ServerPID, place.SessionName, place.WindowID, place.WindowName, place.PaneID, place.Layout)
 	}
@@ -89,6 +146,7 @@ func EncodePresence(p Presence) ([]byte, error) {
 		PluginVersion:    p.PluginVersion,
 		MachineID:        p.MachineID,
 		Host:             p.Host,
+		MachineLabel:     p.MachineLabel,
 		Dir:              p.Dir,
 		Title:            p.Title,
 		Capabilities:     capabilities,
@@ -105,7 +163,7 @@ func EncodePresence(p Presence) ([]byte, error) {
 
 func DecodePresence(raw []byte) (Presence, error) {
 	r := readRecord("presence", raw, 0)
-	r.keys([]string{"protocol", "session_id", "client_instance_id", "instance_missing", "plugin", "plugin_version", "machine_id", "host", "dir", "title", "capabilities"}, "tmux_place")
+	r.required("protocol", "session_id", "client_instance_id", "instance_missing", "plugin", "plugin_version", "machine_id", "host", "dir", "title", "capabilities")
 	r.protocol(PresenceProtocol)
 	p := Presence{
 		SessionID:        r.session("session_id"),
@@ -120,6 +178,9 @@ func DecodePresence(raw []byte) (Presence, error) {
 	if missing := r.boolean("instance_missing"); missing != p.InstanceMissing() {
 		r.fail("instance_missing must be true exactly when client_instance_id is empty")
 	}
+	if r.has("machine_label") {
+		p.MachineLabel = r.text("machine_label", PresenceMachineLabelMaxBytes, true)
+	}
 	p.Capabilities = decodeCapabilities(r)
 	if r.has("tmux_place") && r.failed() == nil {
 		p.TmuxPlace = decodeTmuxPlace(r.object("tmux_place", r.fields["tmux_place"]))
@@ -130,6 +191,10 @@ func DecodePresence(raw []byte) (Presence, error) {
 	return p, nil
 }
 
+func validCapability(word string) bool {
+	return len(word) <= PresenceCapabilityMaxBytes && capabilityPattern.MatchString(word)
+}
+
 func decodeCapabilities(r *recordReader) []string {
 	values := r.array("capabilities")
 	if len(values) > PresenceCapabilitiesMax {
@@ -138,7 +203,7 @@ func decodeCapabilities(r *recordReader) []string {
 	capabilities := make([]string, 0, len(values))
 	for i, value := range values {
 		var capability string
-		if err := json.Unmarshal(value, &capability); err != nil || len(capability) > PresenceCapabilityMaxBytes || !capabilityPattern.MatchString(capability) {
+		if err := json.Unmarshal(value, &capability); err != nil || !validCapability(capability) {
 			r.fail("capabilities[%d] is no capability word", i)
 		}
 		capabilities = append(capabilities, capability)
@@ -147,7 +212,7 @@ func decodeCapabilities(r *recordReader) []string {
 }
 
 func decodeTmuxPlace(r *recordReader) *TmuxPlace {
-	r.keys([]string{"socket", "server_pid", "session_name", "window_id", "window_index", "window_name", "pane_id", "pane_index", "zoomed"}, "layout")
+	r.required("socket", "server_pid", "session_name", "window_id", "window_index", "window_name", "pane_id", "pane_index", "zoomed")
 	place := &TmuxPlace{
 		Socket:      r.text("socket", PresenceTmuxNameMaxBytes, true),
 		ServerPID:   r.text("server_pid", PresenceTmuxNameMaxBytes, true),
