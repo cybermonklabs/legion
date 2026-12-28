@@ -140,6 +140,19 @@ go_binary(
 
 # keep
 go_binary(
+    name = "cipherd_test_native_no_reserve",
+    testonly = True,
+    embed = [":cipherd_lib"],
+    gotags = ["cipher_test_time_unit"],
+    x_defs = {
+        "github.com/sjawhar/envoy/internal/cipher/natscallout.sessionLifeBuild": "5s",
+        "github.com/sjawhar/envoy/internal/cipher/sessionpath.fromPathLastsBuild": "5s",
+        "main.nativeGrantBuild": _NATIVE_GRANT_BUILD,
+    },
+)
+
+# keep
+go_binary(
     name = "cipherd_test_uppercase_off",
     embed = [":cipherd_lib"],
     x_defs = {"github.com/sjawhar/envoy/internal/cipher/config.uppercaseNamesDefault": "off"},
@@ -160,21 +173,23 @@ _WEBSOCKET_BOUND = "TestTheBinaryEndsARevokedGrantsWebSocketWithinFifteenSeconds
 
 _HOLDER_BOUND = "TestARevocationStopsEveryHolderWithinTenSeconds"
 
-_TYPESCRIPT_HOST = "TestATypeScriptHostComesBackOnItsSessionsPathByItself"
+_PATHS_OUTAGE = "TestAProgramIsBackOnItsPathByItselfAfterThePathsCouldNotBeRead"
+
+_TYPESCRIPT_HOST_TESTS = [
+    "TestATypeScriptHostComesBackOnItsSessionsPathByItself",
+    "TestATypeScriptHostIsBackOnItsPathByItselfAfterThePathsCouldNotBeRead",
+]
 
 _CIPHERD_NATIVE_BINARY = {
-    "binaries": [{
-        "flags": [
-            "-tags",
-            "cipher_test_time_unit",
-            "-ldflags",
-            "-X main.nativeGrantBuild=" + _NATIVE_GRANT_BUILD +
-            " -X github.com/sjawhar/envoy/internal/cipher/natscallout.sessionLifeBuild=5s" +
-            " -X github.com/sjawhar/envoy/internal/cipher/sessionpath.fromPathLastsBuild=7s",
-        ],
-        "path": "$(rlocationpath :cipherd_test_native)",
-    }],
-    "command": "cipherd-test-native",
+    "flags": [
+        "-tags",
+        "cipher_test_time_unit",
+        "-ldflags",
+        "-X main.nativeGrantBuild=" + _NATIVE_GRANT_BUILD +
+        " -X github.com/sjawhar/envoy/internal/cipher/natscallout.sessionLifeBuild=5s" +
+        " -X github.com/sjawhar/envoy/internal/cipher/sessionpath.fromPathLastsBuild=7s",
+    ],
+    "path": "$(rlocationpath :cipherd_test_native)",
 }
 
 _CIPHERD_BINARIES = [
@@ -232,7 +247,23 @@ _CIPHERD_BINARIES = [
         ],
         "command": "cipherd-test-time-unit",
     },
-    _CIPHERD_NATIVE_BINARY,
+    {
+        "binaries": [
+            _CIPHERD_NATIVE_BINARY,
+            {
+                "flags": [
+                    "-tags",
+                    "cipher_test_time_unit",
+                    "-ldflags",
+                    "-X main.nativeGrantBuild=" + _NATIVE_GRANT_BUILD +
+                    " -X github.com/sjawhar/envoy/internal/cipher/natscallout.sessionLifeBuild=5s" +
+                    " -X github.com/sjawhar/envoy/internal/cipher/sessionpath.fromPathLastsBuild=5s",
+                ],
+                "path": "$(rlocationpath :cipherd_test_native_no_reserve)",
+            },
+        ],
+        "command": "cipherd-test-native",
+    },
 ]
 
 # keep
@@ -349,7 +380,10 @@ go_test(
         "session_carry_test.go",
         "session_handover_test.go",
         "session_paths_boot_test.go",
+        "session_paths_held_live_test.go",
+        "session_paths_hub_live_test.go",
         "session_paths_live_test.go",
+        "session_paths_outage_live_test.go",
         "session_paths_typescript_live_test.go",
         "session_reread_test.go",
         "signin_off_test.go",
@@ -370,14 +404,15 @@ go_test(
         "-test.skip",
         anchored([
             _HOLDER_BOUND,
-            _TYPESCRIPT_HOST,
+            _PATHS_OUTAGE,
             _WEBSOCKET_BOUND,
-        ] + _CIPHERD_JUDGE_TIMEOUT_CONTROL_TESTS + _CIPHERD_JUDGE_SERVING_S1_TESTS),
+        ] + _TYPESCRIPT_HOST_TESTS + _CIPHERD_JUDGE_TIMEOUT_CONTROL_TESTS + _CIPHERD_JUDGE_SERVING_S1_TESTS),
     ],  # keep
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = glob(["testdata/**"]) + [
         ":cipherd",  # keep
         ":cipherd_test_native",  # keep
+        ":cipherd_test_native_no_reserve",  # keep
         ":cipherd_test_time_unit",  # keep
         ":cipherd_test_time_unit_in_cluster",  # keep
         ":cipherd_test_uppercase_off",  # keep
@@ -482,7 +517,9 @@ go_test(
             "//packages/envoy/natsgrant",
             "//packages/envoy/natsholdwire",
             "//packages/envoy/testcheckout",
+            "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//:nats_go",
+            "@com_github_nats_io_nats_server_v2//server",
         ],
         "@rules_go//go/platform:android": [
             "//packages/envoy/cipheraddr",
@@ -493,7 +530,9 @@ go_test(
             "//packages/envoy/natsgrant",
             "//packages/envoy/natsholdwire",
             "//packages/envoy/testcheckout",
+            "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//:nats_go",
+            "@com_github_nats_io_nats_server_v2//server",
         ],
         "@rules_go//go/platform:darwin": [
             "//packages/envoy/cipheraddr",
@@ -504,7 +543,9 @@ go_test(
             "//packages/envoy/natsgrant",
             "//packages/envoy/natsholdwire",
             "//packages/envoy/testcheckout",
+            "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//:nats_go",
+            "@com_github_nats_io_nats_server_v2//server",
         ],
         "@rules_go//go/platform:dragonfly": [
             "//packages/envoy/cipheraddr",
@@ -515,7 +556,9 @@ go_test(
             "//packages/envoy/natsgrant",
             "//packages/envoy/natsholdwire",
             "//packages/envoy/testcheckout",
+            "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//:nats_go",
+            "@com_github_nats_io_nats_server_v2//server",
         ],
         "@rules_go//go/platform:freebsd": [
             "//packages/envoy/cipheraddr",
@@ -526,7 +569,9 @@ go_test(
             "//packages/envoy/natsgrant",
             "//packages/envoy/natsholdwire",
             "//packages/envoy/testcheckout",
+            "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//:nats_go",
+            "@com_github_nats_io_nats_server_v2//server",
         ],
         "@rules_go//go/platform:illumos": [
             "//packages/envoy/cipheraddr",
@@ -537,7 +582,9 @@ go_test(
             "//packages/envoy/natsgrant",
             "//packages/envoy/natsholdwire",
             "//packages/envoy/testcheckout",
+            "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//:nats_go",
+            "@com_github_nats_io_nats_server_v2//server",
         ],
         "@rules_go//go/platform:ios": [
             "//packages/envoy/cipheraddr",
@@ -548,7 +595,9 @@ go_test(
             "//packages/envoy/natsgrant",
             "//packages/envoy/natsholdwire",
             "//packages/envoy/testcheckout",
+            "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//:nats_go",
+            "@com_github_nats_io_nats_server_v2//server",
         ],
         "@rules_go//go/platform:linux": [
             "//packages/envoy/cipheraddr",
@@ -559,7 +608,9 @@ go_test(
             "//packages/envoy/natsgrant",
             "//packages/envoy/natsholdwire",
             "//packages/envoy/testcheckout",
+            "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//:nats_go",
+            "@com_github_nats_io_nats_server_v2//server",
         ],
         "@rules_go//go/platform:netbsd": [
             "//packages/envoy/cipheraddr",
@@ -570,7 +621,9 @@ go_test(
             "//packages/envoy/natsgrant",
             "//packages/envoy/natsholdwire",
             "//packages/envoy/testcheckout",
+            "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//:nats_go",
+            "@com_github_nats_io_nats_server_v2//server",
         ],
         "@rules_go//go/platform:openbsd": [
             "//packages/envoy/cipheraddr",
@@ -581,7 +634,9 @@ go_test(
             "//packages/envoy/natsgrant",
             "//packages/envoy/natsholdwire",
             "//packages/envoy/testcheckout",
+            "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//:nats_go",
+            "@com_github_nats_io_nats_server_v2//server",
         ],
         "@rules_go//go/platform:solaris": [
             "//packages/envoy/cipheraddr",
@@ -592,7 +647,9 @@ go_test(
             "//packages/envoy/natsgrant",
             "//packages/envoy/natsholdwire",
             "//packages/envoy/testcheckout",
+            "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//:nats_go",
+            "@com_github_nats_io_nats_server_v2//server",
         ],
         "//conditions:default": [],
     }),
@@ -753,6 +810,21 @@ go_test_part(
 )
 
 # keep
+go_test_part(
+    name = "cipherd_paths_outage_test",
+    size = "small",
+    of = "cipherd_test",
+    args = [
+        "-test.run",
+        anchored([_PATHS_OUTAGE]),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    deadline = 90,
+    services = ["postgres"],
+    shared = True,
+)
+
+# keep
 bun_build(
     name = "session_path_host_bundle",
     srcs = [
@@ -779,7 +851,7 @@ go_test_part(
     of = "cipherd_test",
     args = [
         "-test.run",
-        anchored([_TYPESCRIPT_HOST]),
+        anchored(_TYPESCRIPT_HOST_TESTS),
     ],
     check = "//packages/envoy/scripts:database_skips_check",
     data = [
@@ -787,9 +859,13 @@ go_test_part(
         ":session_path_host_bundle",
         "//packages/envoy/internal/cipher/store:files_migrations_any",
     ],
+    deadline = 90,
     env = {
         "CIPHERD_SESSION_PATH_HOST": "$(rlocationpath :session_path_host_bundle)",
-        "ENVOY_TEST_BINARIES": json.encode([_CIPHERD_NATIVE_BINARY]),
+        "ENVOY_TEST_BINARIES": json.encode([{
+            "binaries": [_CIPHERD_NATIVE_BINARY],
+            "command": "cipherd-test-native",
+        }]),
     },
     tools = ["bun"],
 )
