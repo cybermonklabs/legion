@@ -10,7 +10,7 @@ import {
   type WriteMethod,
   type WriteRequest,
 } from "../../api/client";
-import { askSignInAgain } from "../../api/query-client";
+import { askAfterSignInNews, askSignInAgain } from "../../api/query-client";
 import { pressThroughReads } from "../../api/read-bound";
 import type { AuthenticatedUser } from "../../api/types";
 import {
@@ -1225,7 +1225,7 @@ export class Writes {
     ) {
       const login = entry.write.login;
       this.#drop([...this.#entries.values()].filter((other) => other.write.login === login));
-      void askSignInAgain(this.#client);
+      void askAfterSignInNews(this.#client);
       return;
     }
     const inline = typeof entry.inline === "function" ? entry.inline(refusal) : entry.inline;

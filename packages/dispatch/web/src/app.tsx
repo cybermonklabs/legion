@@ -25,13 +25,13 @@ import {
   useRoutes,
 } from "react-router-dom";
 
-import { ApiError, api, isNoIdentity, isUnauthorized } from "./api/client";
+import { ApiError, api, isNoIdentity, isReadRefusal, isUnauthorized } from "./api/client";
 import { useEventFeed } from "./api/event-feed";
 import { githubAccountQuery, useGitHubAccountSharing } from "./api/github-account";
 import { useLiveSocketPill } from "./api/live-socket";
 import { readFailed } from "./api/page-error";
 import { userAgentStateQuery, whoAmIQuery } from "./api/queries";
-import { askSignInAgain } from "./api/query-client";
+import { askAfterSignInNews, signInToldAt } from "./api/query-client";
 import type { AuthenticatedUser } from "./api/types";
 import { AGENT_WORKSPACE_PATH } from "./app-route-paths";
 import {
@@ -1299,7 +1299,7 @@ async function heldWritesOfGoneHolder(queryClient: QueryClient, login: string): 
   if (who === null) writes.dropLogin(login);
   else if (who === login) writes.releaseUnsettled(login, held);
   else writes.release(login, held);
-  if (who !== login) void askSignInAgain(queryClient);
+  if (who !== login) void askAfterSignInNews(queryClient);
 }
 
 function forgetReads(queryClient: QueryClient): void {
@@ -1330,10 +1330,21 @@ function ReloadForAnotherPerson(): ReactNode {
   );
 }
 
+/** How soon a page asks again who is signed in, once it was told that somebody signed in or out. */
+const SIGN_IN_ASKED_AGAIN_MS = 10_000;
+
 export function AuthGate(): ReactNode {
   const queryClient = useQueryClient();
-  const whoAmI = useQuery(whoAmIQuery());
   const [lastEnd, setLastEnd] = useState<Error | null>(null);
+  const whoAmI = useQuery({
+    ...whoAmIQuery(),
+    refetchInterval: ({ state: { data, dataUpdatedAt, error } }) => {
+      const unanswered =
+        dataUpdatedAt < signInToldAt(queryClient) && error !== null && !isReadRefusal(error);
+      const showsPerson = lastEnd === null && data !== undefined;
+      return unanswered && showsPerson ? SIGN_IN_ASKED_AGAIN_MS : false;
+    },
+  });
   const sessionEnd = isUnauthorized(whoAmI.error)
     ? whoAmI.error
     : whoAmI.isSuccess
@@ -1380,7 +1391,7 @@ export function AuthGate(): ReactNode {
   useEffect(() => {
     const writes = writesOf(queryClient);
     return signIns.listen({
-      changed: () => void askSignInAgain(queryClient),
+      changed: () => void askAfterSignInNews(queryClient),
       holderGone: (gone) => void heldWritesOfGoneHolder(queryClient, gone),
       signedOut: (signedOut) => {
         writes.dropLogin(signedOut);

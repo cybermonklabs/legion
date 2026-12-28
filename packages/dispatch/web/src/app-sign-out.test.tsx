@@ -63,7 +63,7 @@ import { SAVE_BOUND_MS } from "./features/shell/save-before-reload";
 import { OTHER_TABS_ANSWER_MS, type UnsentChange } from "./features/shell/sign-in-channel";
 import { SEND_DEADLINE_MS, SendStoppedError } from "./features/writes/keyed-write";
 import { entryNames, readEntry } from "./features/writes/tab-storage";
-import { signedInLogin, writesOf } from "./features/writes/write-store";
+import { plainWrite, signedInLogin, writesOf } from "./features/writes/write-store";
 import "./features/agent-view/AgentConversationPage";
 import "./features/margin/Margin";
 import "./features/priorities/PriorityPage";
@@ -308,6 +308,10 @@ function renderAppForAlice(options: Omit<Parameters<typeof renderApp>[0], "whoAm
   });
   const tab = new BroadcastChannel("dispatch-sign-in");
   return {
+    /** Changes what the next check answers, with no news of it from another tab. */
+    answerCheck: (next: string | Error) => {
+      answer = next;
+    },
     app,
     end: () => {
       tab.close();
@@ -335,9 +339,13 @@ async function issueReadByAlice(
     spyOn(api, "getArtifact").mockResolvedValue(specArtifact),
   ];
   answerIssuePageReads((id) => (id === specArtifact.id ? specArtifact : undefined));
-  const { app, end, signIn } = renderAppForAlice({ ...options, at: `/issues/${issue.key}` });
+  const { answerCheck, app, end, signIn } = renderAppForAlice({
+    ...options,
+    at: `/issues/${issue.key}`,
+  });
   const heading = await screen.findByRole("heading", { level: 1, name: ALICES_TITLE });
   return {
+    answerCheck,
     app,
     end: () => {
       end();
@@ -529,6 +537,114 @@ test("another person who signs in after an ended session and a check with no ans
     expect(keptWrites()).toEqual([]);
     expect(app.reload).toHaveBeenCalledTimes(1);
   } finally {
+    end();
+  }
+});
+
+/** Lets the check that `ask` starts get no answer, and counts the checks from then on. */
+async function checkUnanswered(ask: () => void): Promise<() => number> {
+  const whoAmI = spyOn(api, "whoAmI");
+  const asked = whoAmI.mock.calls.length;
+  ask();
+  await onRealTurns(() => whoAmI.mock.calls.length > asked, "the check to be asked");
+  await act(settle);
+  return () => whoAmI.mock.calls.length;
+}
+
+const SIGN_IN_NEWS = {
+  "another tab": (_page: QueryClient, signIn: (next: Error) => void) => signIn(noAnswer()),
+  "Dispatch's answer to a save": (page: QueryClient) => {
+    void writesOf(page)
+      .run({
+        detail: null,
+        kind: plainWrite,
+        label: "CORE-1 set to done",
+        method: "PATCH",
+        presentation: "indicator",
+        write: () =>
+          Promise.reject(new ApiError(409, { code: "LOGIN_CHANGED", error: "signed in as bob" })),
+      })
+      .catch(() => undefined);
+  },
+};
+
+for (const [news, who, becomes] of [
+  ["another tab", "bob", "becomes the page of the person who signed in, by one reload"],
+  ["another tab", "alice", "stays, with the unsent words, where the same person is signed in"],
+  [
+    "Dispatch's answer to a save",
+    "bob",
+    "becomes the page of the person who signed in, by one reload",
+  ],
+] as const) {
+  test(`a page told of a sign-in by ${news}, whose check got no answer, asks again by itself, and ${becomes}`, async () => {
+    const { answerCheck, app, end, signIn } = await issueReadByAlice();
+    const words = "Alice's unsent answer";
+    try {
+      act(() => setAnswerDraft("ask-1", words));
+      jest.useFakeTimers();
+      answerCheck(noAnswer());
+      const checks = await checkUnanswered(() =>
+        act(() => SIGN_IN_NEWS[news](app.queryClient, signIn))
+      );
+      const asked = checks();
+      await tick(30_000);
+      expect(checks()).toBe(asked + 3);
+      expect(screen.getByRole("heading", { level: 1, name: ALICES_TITLE })).toBeInTheDocument();
+      expect(app.reload).not.toHaveBeenCalled();
+
+      answerCheck(who);
+      await tick(10_000);
+      if (who === "alice") {
+        await tick(60_000);
+        expect(checks()).toBe(asked + 4);
+        expect(screen.getByRole("heading", { level: 1, name: ALICES_TITLE })).toBeInTheDocument();
+        expect(answerDraft("ask-1")).toBe(words);
+        expect(app.reload).not.toHaveBeenCalled();
+        return;
+      }
+      await onRealTurns(() => app.reload.mock.calls.length > 0, "the page to ask for its reload");
+      realClock();
+      await screen.findByText(wholeText("Signed in as bob"));
+      expect(answerDraft("ask-1")).toBe("");
+      expect(app.reload).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+      end();
+    }
+  });
+}
+
+test("a page whose session ended asks nothing by itself, also after a check with no answer", async () => {
+  const { app, end, signIn } = await issueReadByAlice();
+  try {
+    await checkEnds(app.queryClient, () => signIn(undefined));
+    jest.useFakeTimers();
+    const checks = await checkUnanswered(() => signIn(noAnswer()));
+    const asked = checks();
+    await tick(60_000);
+    expect(checks()).toBe(asked);
+    expect(screen.getByRole("link", { name: "Sign in with Google" })).toBeInTheDocument();
+  } finally {
+    realClock();
+    end();
+  }
+});
+
+test("a page that was told of no sign-in asks nothing by itself after a check with no answer", async () => {
+  const { answerCheck, app, end } = await issueReadByAlice();
+  const check = () => act(() => void app.queryClient.invalidateQueries({ queryKey: ["whoami"] }));
+  try {
+    await checkEnds(app.queryClient, check);
+    jest.useFakeTimers();
+    answerCheck(noAnswer());
+    const checks = await checkUnanswered(check);
+    const asked = checks();
+    await tick(60_000);
+    expect(checks()).toBe(asked);
+    expect(screen.getByRole("heading", { level: 1, name: ALICES_TITLE })).toBeInTheDocument();
+  } finally {
+    realClock();
     end();
   }
 });
