@@ -102,6 +102,7 @@ type judgeInput struct {
 	LiveClient            *liveClientFrames
 	MigrateJobs           []migrateJobRecord
 	Vectors               copyVectorsReading
+	DBReadings            *reportDBReadings
 	Notes                 []string
 }
 
@@ -916,6 +917,7 @@ func renderReportMarkdown(r report) string {
 	renderCopyFillMarkdown(&b, r.CopyFill)
 	renderDisturbedPodsMarkdown(&b, r.DisturbedPods)
 	renderSizingMarkdown(&b, r.Sizing)
+	renderDBReadingsMarkdown(&b, r.DBReadings)
 	return b.String()
 }
 
@@ -1067,5 +1069,6 @@ func readJudgeInput(step string) (judgeInput, reportRun, error) {
 			break
 		}
 	}
+	in.DBReadings = readStepDBReadings(step)
 	return in, j.Run, nil
 }

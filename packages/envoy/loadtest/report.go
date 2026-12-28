@@ -32,6 +32,7 @@ type report struct {
 	Sizing             *reportSizing        `json:"sizing,omitempty"`
 	FixturePreparation *fixturePreparation  `json:"fixture_preparation,omitempty"`
 	CopyFill           *copyFillTimes       `json:"copy_fill,omitempty"`
+	DBReadings         *reportDBReadings    `json:"db_readings,omitempty"`
 }
 
 type reportCPU struct {

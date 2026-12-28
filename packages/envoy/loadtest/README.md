@@ -221,7 +221,7 @@ Before loading, `loadgen restore` refuses manifest/part mismatches, snapshots ov
 Private Markdown keeps typed joins, sparse history and delta bases; checkpoints are atomic.
 *copy.json* records renamed keys, dump/restore/ready times and the multiple's rule; *copy-steps.json* the restore's stages and each multiply step's end, which REPORT.md's fill section times, not gated.
 Keep families in `loadtest_copy_progress` across phases; no sibling is invented.
-External (Cloud SQL) copies use `--recovery-point`/`--build-start`, or `--reuse-copy` in their place to reuse a finished copy (`start`, `tenfold`); a copy in the pod is new each run.
+External (Cloud SQL) copies use `--recovery-point`/`--build-start`, or `--reuse-copy` to reuse a finished copy (`start`, `tenfold`); a copy in the pod is new each run.
 
 **Where each run goes.** Runs are Jobs in `dispatch-scratch` under `dispatch-scratch-runner` (`cluster.sh --help`, including EndpointSlices) with no Google identity; only the restore Job reads the dump bucket.
 The deployment's controller, never a developer's or issue's pod, submits `cluster.sh run-job` manifests.
@@ -243,7 +243,7 @@ Production data goes to no shared build namespace or bucket; single-machine chec
    Submit it with `kubectl create -f`: `kubectl apply` also copies the object into an annotation, which a day's mix takes past 256 KiB.
    `tenfold` runs `up`, `restore`, `copy`, `replay-mix` and `down`; `--seed` replaces the restore with synthetic data.
    `<up's flags>` stand for up's flags and the stub embedder's: `--embed-sample FILE` or `--embed-no-record WHY --stub-embed-latency D`, and `--stub-embed-documents-latency D`.
-   Set the rate to `loadgen replay-plan -source mix`'s `tenfold.rate_multiple` for `tenfold.hour`, which the judge checks as `load.rate_multiple`.
+   Set the rate to `loadgen replay-plan -source mix`'s `tenfold.rate_multiple` for `tenfold.hour`.
    `-schedule FILE -schedule-start-minute N` (`--schedule` in `cluster.sh`) runs minute k of the window at `factor[N + k]` times the hour's mean (`loadgen run -h`).
 
    ```bash
@@ -259,7 +259,6 @@ Production data goes to no shared build namespace or bucket; single-machine chec
      > "$job_manifest"
    ```
 
-   `replay-mix` writes Postgres pod CPU to *db-cpu.json* (`loadgen pod-cpu`).
    Flags add merges (`--merges-per-day`, `--merge-views`, needing `--github-fake`), signed webhooks (`--webhook-rates`, refused unless of `-mix`'s day), access probes, faults and rolls.
    Document reads couple owner/slug marginals over held pairs; *summary.json.mix.documents* reports feasible mass, deficit and offered/sent counts.
    `--create-project KEY` (`-mix-create-project KEY`) moves only creates to a prepared project; empty keeps `original`. *summary.json.mix* records `mix_mode`, `create_project` and `creates_by_project`.
@@ -270,13 +269,13 @@ Production data goes to no shared build namespace or bucket; single-machine chec
    Stand-ins cover chat, model gateway, embedding, broker, merge window, file store, Legion and identity from a 04:00Z–04:00Z sample of the mix's day; all but Legion allow `--<name>-no-record` with a fallback. Wrong-day samples refuse startup; *stand-ins.json* keeps timings/counts.
    People sign in via `stub-identity` (`loadtest/signin`); `DISPATCH_IDENTITY=header:X-Dispatch-User` stays where no issuer runs (local stack, `vm/vm.sh`).
    Agents use `loadgen mix-credentials` files (`-h` lists them). Missing credentials refuse startup.
-   `replay-mix --help` lists flags/files. Logs list window-start Deployments, pods, endpoints and rolls.
+   Logs list window-start Deployments, pods, endpoints and rolls.
    **The CI lane** (`cluster/cilane.sh`): results routes read the copy's CI record (none copied) when `ci_lane_serving` is true, else the fake.
    `--ci-lane serve` (`--github-fake`, Postgres pod) or a serving restore switches it (`replay-mix --help`) when `/healthz` names the measured commit.
    Backfill spacing needs `settings_ci_backfill.go`'s declaration and `ci_backfill_pace.go`'s reader; older builds need `--ci-backfill-*`: the head's last-merge main parent plus its hook files, validated by `run-job`.
    A failed switch, wrong window mode, or serving with no `ci_check_runs` row stops before load.
 
-3. After the Job ends, run the judge with its log access: it verifies/reassembles inputs and reads *db-cpu.json* or outside-Postgres Cloud Monitoring (`-instance`), writing *REPORT.md* and *report.json*.
+3. After the Job ends, run the judge with its log access: it verifies/reassembles inputs and reads the database's CPU (`-instance` outside the pod), writing *REPORT.md* and *report.json*.
    `meta.json.harness_commit` identifies loadgen (`-harness-commit`, from the runner image or its build info); `-build-commit` identifies Dispatch.
 
    ```bash
@@ -378,7 +377,7 @@ Each `replay-mix`/`tenfold --report-note TEXT` (repeatable, deciding nothing) an
 | `load.rate_multiple` | At least the kept mix's multiple at which the busiest hour of offered lines reaches 3,340 requests/s, rounded up to one decimal (`loadgen replay-plan -source mix`'s `tenfold`), gated under `-floors tenfold`. |
 | `load.peak_offered_rps`, `.day_rps`, `.live_sessions` | At least 3,340 requests/s over the measured hour, 1,819/s over the day, and 22,890 mix sessions: the listener's `envoy_active_sessions` less `pr-subscribers` sessions. Gated under `-floors tenfold`; sessions unmeasured without either count. |
 | `load.sent_over_offered`, `.live_sessions_over_scheduled` | At least 0.95 of the schedule sent and of the scheduled live sessions held, gated under `-floors tenfold`. |
-| `db.cpu.p95_1m`, `.max_1m` | The database's CPU over its limit in 1-minute means, p95 at most 0.65 and highest at most 0.85, from *db-cpu.json* or *cloudsql-cpu.json* (Cloud Monitoring, for a database outside the pod), gated; unmeasured with no sample, or samples of under 90% of the window's minutes. |
+| `db.cpu.p95_1m`, `.max_1m` | The database's CPU over its limit in 1-minute means, p95 at most 0.65 and highest at most 0.85, from *db-cpu.json* (`replay-mix`'s `loadgen pod-cpu`) or *cloudsql-cpu.json* (Cloud Monitoring, for a database outside the pod), gated; unmeasured with no sample, or samples of under 90% of the window's minutes. |
 | `db.disk.<device>.writes_per_s`, `.bytes_per_s`, `.writes_per_s_peak_5s`, `.bytes_per_s_peak_5s` | Writes and bytes a second on each whole disk of the Postgres pod's node over the window, and their highest between two samples (*db-cpu.json*'s `disk`); reported, as every process on the node writes there. A left-out disk, or a reason alone, is one unmeasured line. |
 | `db.connections.max` | The run's peak of connections to database `dispatch` (*summary.json* `resources.pg_conns_total.max`), at most Dispatch's share of production's max_connections, 1,453: 2,000 less the other databases' 544 and PostgreSQL's 3. The reason names the copy's own (*copy-meta.json*) and any use beyond it. Reported; unmeasured without the peak. |
 | `runner.memory.peak` | The runner's highest working set over the run (*cgroup.jsonl*), beside its memory.max. Reported; unmeasured without a sample. |
@@ -417,9 +416,9 @@ Such a record's stop and room lines need no base; its stops, probes and room bou
 `summary.json` names `probe`, `github_fake`, `merges` and `effects` from run flags; `-step-parts` declares `pod_restarts`, `pg_statements`, `hub_store`, `pr_subscribers`, `layout`, `rollout`, `background`, `phase`, `webhooks`, `stand_ins`, `attribution`, `bus_stream`, `ci_lane` and `outbox`.
 An entry the replay sent under 0.95 of its offer (`summary.json`'s `unmeasured_entries`) leaves each line over its route unmeasured, `errors.all.5xx_rate` included.
 `requests.sent` and mix entry/minute sends count each completed transport write once; `requests.last_sent` is the latest. Lost replies count; failed dials and auth setup do not.
-Other judge lines are reported: the count, p50 and 5xx count of each family and kind and each route over 1,000 requests a day, `GET /api/v1/projects/{key}/artifacts`'s p95, p99 and largest answer, each pool's acquire p99, the outbox's oldest unsent age, the database's lock waits, disk operations and top statements, the replay's counts per mix entry, and each family's p95 beside its request lines' p95.
+Other judge lines are reported: the count, p50 and 5xx count of each family and kind and each route over 1,000 requests a day, `GET /api/v1/projects/{key}/artifacts`'s p95, p99 and largest answer, each pool's acquire p99, the outbox's oldest unsent age, the database's lock waits and disk operations, the replay's counts per mix entry, and each family's p95 beside its request lines' p95.
 Histogram deltas retain boundary observations, with outside-count and collection-time bounds; only the guaranteed in-window population qualifies a sample floor. Request-line diagnostics use `[window_start, window_end)`.
-*REPORT.md*'s Disturbed pods section lists each run pod the cluster preempted, evicted or failed, and where in the step; it gates nothing (`cluster.sh --help`).
+*REPORT.md*'s Disturbed pods section lists each run pod the cluster preempted, evicted or failed, and where in the step, and its Database readings each `--db-reading` statement's result at its window edges (*db-readings.json*, `db_readings`); both gate nothing (`cluster.sh --help`).
 
 ## Command help
 
@@ -442,12 +441,12 @@ The executables accept both `--help` and `-h`; `natsmem` and `webhook-corpus` pr
 | [Baseline routes](routes-2026-10-26-1719Z.txt) | Weighted routes for the synthetic GET workload. |
 | [Spec-loop routes](routes-spec-loop-2026-11-03.txt) and [sensitivity routes](routes-spec-loop-sensitivity-2026-11-07.txt) | The loop's request mix and a variant with cheaper reads in place of meaning search. |
 | [Polls routes](routes-polls.txt) | The polls run's route mix. |
-| [Open-documents reading](open-docs-2026-11-30.json) | Peak open documents on the file's day (size and sockets), embedded in `loadgen` and printed by `loadgen open-docs-reading`. |
+| [Open-documents reading](open-docs-2026-11-30.json) | Peak open documents on the file's day (size and sockets). |
 | [Broker calls](broker-calls-2026-11-30.json) | Request/status counts for routes calling the secrets broker and broker-token callers on the file's day, with capture commands; numbers only. |
 | [Replay manifest](replay-2026-10-26.json) | Replay bundle and seed dump names/digests; `loadgen replay-input manifest` prints the embedded default for `cluster.sh replay-prepare`. |
 | [Replay residual](cluster/replay-residual.md) | Gaps between captured workload and cluster replay; `loadgen replay-input residual` prints the embedded notes. |
 | [Outage buckets](outage-2026-10-26-buckets.csv) | Reference input for code-path count comparison. |
-| [Pull request subscriptions](pr-subscriptions-2026-11-30.json) | Peak PR subscriptions per session on the file's day, held by `loadgen pr-subscribers`. |
+| [Pull request subscriptions](pr-subscriptions-2026-11-30.json) | Peak PR subscriptions per session on the file's day. |
 | [Loop-seed TSV](proposals-64796913-byid.tsv) | Proposal input for the spec-loop seed. |
 | [Reference sample](refs-sample-2026-10-27.json) | Input shape for seeding document references. |
 | [GitHub latency sample](githubfake/github-latency.json) | Real GitHub read timings and check-run counts served by the fake. |

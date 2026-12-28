@@ -313,6 +313,7 @@ type pgStatementsOptions struct {
 	window      time.Duration
 	windowStart func() (time.Time, bool)
 	walEvery    time.Duration
+	readings    *dbReadingsRun
 	lg          *log.Logger
 }
 
@@ -354,6 +355,8 @@ func collectPGStatements(ctx context.Context, db pgStatsDB, opt pgStatementsOpti
 		return out, err
 	}
 	out.StartedAt = time.Now().UTC()
+	startReadings := opt.readings.begin(dbReadingEdgeStart, out.StartedAt)
+	defer startReadings()
 	wal := newWALFsyncSampler(opt.walEvery, opt.lg)
 	wal.read(db, out.StartedAt)
 	edge, edgeCancel := context.WithTimeout(ctx, pgReadTimeout)
@@ -390,6 +393,9 @@ func collectPGStatements(ctx context.Context, db pgStatsDB, opt pgStatementsOpti
 	out.LockWaits = append(out.LockWaits, summarizePGLockWaits(samples, opt.interval)...)
 	out.WALFsync = wal.reading()
 
+	startReadings()
+	endReadings := opt.readings.begin(dbReadingEdgeEnd, time.Now().UTC())
+	defer endReadings()
 	end, endCancel := context.WithTimeout(context.Background(), pgReadTimeout)
 	defer endCancel()
 	endStatements, err := db.windowStatements(end)
@@ -440,10 +446,13 @@ func runPGStatements(args []string) error {
 	pgGiven.register(fs, "pg", &pg, pgValueRefusal, "direct Postgres URL of the step's database, with no password in it (required, or -pg-file)")
 	fs.StringVar(&pgFile, "pg-file", "", "file holding the -pg value, so no password reaches the command line")
 	fs.Usage = func() {
-		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen pg-statements -step <step dir> (-pg <postgres url> | -pg-file <path>) [-meta <step>/meta.json] [-top <n>] [-interval <duration>] [-window <duration>]")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen pg-statements -step <step dir> (-pg <postgres url> | -pg-file <path>) [-meta <step>/meta.json] [-top <n>] [-interval <duration>] [-window <duration>] [-reading NAME:EDGES:LIMIT=FILE]...")
 		_, _ = fmt.Fprintln(fs.Output(), "Reads every row of "+pgStatementsExtension+" at the window's start (-meta's window_start), samples the lock waits of")
 		_, _ = fmt.Fprintln(fs.Output(), "pg_locks and, each minute from the window's start, the WAL's fsyncs in pg_stat_io, and on SIGTERM reads every row")
 		_, _ = fmt.Fprintln(fs.Output(), "again and writes the ranked increases, those waits and the fsyncs of each minute as "+pgStatementsFileName+".")
+		_, _ = fmt.Fprintln(fs.Output(), "Each -reading runs its statement at its edges, as the rows are read there, on a connection of its own to the")
+		_, _ = fmt.Fprintln(fs.Output(), "same database, in a read-only transaction under a statement_timeout of LIMIT, and writes "+dbReadingsFileName+" beside")
+		_, _ = fmt.Fprintln(fs.Output(), pgStatementsFileName+"; a statement of more than three parameters is refused before the window.")
 		_, _ = fmt.Fprintln(fs.Output(), `
 pg-statements.json fields:
   database, server_version, extension, extension_version, started_at, ended_at,
@@ -458,9 +467,21 @@ pg-statements.json fields:
   Each minutes entry, from one read to the next a minute later, has from, to,
   fsyncs, fsync_time_ms and mean_ms (null for a minute of no fsync). A minute
   with a failed read at either end, or that spans more than a minute and a half,
-  is left out.`)
+  is left out.
+
+db-readings.json fields:
+  window_start, window_end, start_xmax (pg_current_snapshot()'s xmax at the start
+  edge), start_xmax_error and readings. Each readings entry has name, edges, limit,
+  sha256 (of the statement's file) and results, one an edge it reached, each with
+  edge, at, duration_ms, state, sqlstate, reason, columns, rows (each a JSON array
+  of the row's values; at most 1000 rows and 256 KiB) and truncated. state is ok;
+  not_run where Postgres answers 42P01 or 42703 (the build lacks the table or the
+  column); timed_out (57014, past LIMIT); or failed, with the SQLSTATE and message
+  (25006: the statement writes).`)
 		fs.PrintDefaults()
 	}
+	var readings dbReadingFlags
+	fs.Var(&readings, "reading", "NAME:EDGES:LIMIT=FILE, repeatable: the read-only statement in FILE (at most 64 KiB), run at EDGES (start, end or start,end) under a statement_timeout of LIMIT (a Go duration, at most 2m) and kept in "+dbReadingsFileName+" as NAME (a-z, 0-9 and '-', each its own); it takes "+dbReadingParamsText)
 	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
@@ -493,6 +514,18 @@ pg-statements.json fields:
 	defer stop()
 	connect, cancel := context.WithTimeout(ctx, pgReadTimeout)
 	defer cancel()
+	var readingsRun *dbReadingsRun
+	if len(readings) > 0 {
+		conn, err := pgx.Connect(connect, pg)
+		if err != nil {
+			return fmt.Errorf("-reading: connecting to %s: %w", redactPG(pg), err)
+		}
+		defer conn.Close(context.Background())
+		readingsRun = newDBReadingsRun(conn, readings)
+		if err := readingsRun.check(connect); err != nil {
+			return err
+		}
+	}
 	db, err := openPGStats(connect, pg)
 	if err != nil {
 		return err
@@ -503,9 +536,13 @@ pg-statements.json fields:
 	if *meta != "" {
 		windowStart = pgStatementsWindowStart(*meta)
 	}
-	f, err := collectPGStatements(ctx, db, pgStatementsOptions{top: *top, interval: *interval, window: *window, windowStart: windowStart, walEvery: walFsyncEvery, lg: lg})
-	if err != nil {
+	f, err := collectPGStatements(ctx, db, pgStatementsOptions{top: *top, interval: *interval, window: *window, windowStart: windowStart, walEvery: walFsyncEvery, readings: readingsRun, lg: lg})
+	readingsOut := filepath.Join(filepath.Dir(*out), dbReadingsFileName)
+	if err := errors.Join(err, readingsRun.write(readingsOut)); err != nil {
 		return err
+	}
+	if readingsRun != nil {
+		lg.Printf("wrote %s: %d readings", readingsOut, len(readings))
 	}
 	if err := writeIndentedJSON(*out, f); err != nil {
 		return err
