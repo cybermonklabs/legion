@@ -1,0 +1,5 @@
+kind: Added
+body: "A command-bar plan row (`GoingPlanRow`) can be of class `text`, words the person posts or a state the person sets, or `send`, a message to an agent on its issue, beside `field`, `link`, `claim`, `create_plain` and `document`. A plan's read names in `result` whether Undo reversed a done row (`undone`) or whether a sent row stays sent (`sent_not_undone`)."
+time: 2026-12-28T23:56:16Z
+custom:
+  Issue: INFRA-1588
