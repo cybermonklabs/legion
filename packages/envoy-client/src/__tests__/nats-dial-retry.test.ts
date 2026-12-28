@@ -418,6 +418,26 @@ describe("connectNats with a broker token", () => {
     expect(seen.admitted[0]).toBeLessThanOrEqual(Date.now());
   });
 
+  test("a drop in the round that is admitted is told too, and the round's end ends its count", async () => {
+    const { credential, seen } = brokerCredential([true, true]);
+    const dropsAt: number[] = [];
+    let serverRefuses = () => {};
+    await connectNats(
+      async (dialed: ConnectionOptions & { readonly dialFailed?: (error: unknown) => void }) => {
+        serverRefuses = () => dialed.dialFailed?.(new errors.AuthorizationError(REFUSED));
+        serverRefuses();
+        return { close: async () => {} } as unknown as NatsConnection;
+      },
+      { servers: ["nats://127.0.0.1:4222", "nats://127.0.0.1:4223"] },
+      NATS_DIAL_PLAN,
+      { credential, onTokenDropped: (_error, attempt) => dropsAt.push(attempt) }
+    );
+    serverRefuses();
+    expect(dropsAt).toEqual([1]);
+    expect(seen.refused).toEqual([REFUSED]);
+    expect(seen.trades).toBe(1);
+  });
+
   test("a refusal of a token to try again takes the token anew before the next dial, and drops none", async () => {
     const { credential, seen } = brokerCredential([], 2);
     const run = await scriptedDials([REFUSED, REFUSED, REFUSED], { credential, random: () => 0 });

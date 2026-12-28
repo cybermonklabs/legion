@@ -506,7 +506,8 @@ rule that closes a connection for good on a second authorization error, and appl
 to the same refusal twice in a row; reports the failure of the last address tried as the failure of
 a name with several, which decides whether `connectNats` dials again; hands each address's failure
 to `dialFailed` (an option `connectNats` passes for the first connection), so that each server's
-refusal of the session's broker token counts; dials the first server of a list without moving it to
+refusal of the session's broker token counts (without it `nats-redial.test.ts` and
+`nats-error-acts.test.ts` in `src/__tests__/` fail); dials the first server of a list without moving it to
 the end, so that the first redial waits as every later one does; fails only the dial at hand when a
 session's token file is not ready (`NatsTokenFileError`, `src/nats-credential.ts`), sending no
 CONNECT and keeping the connection for the file's next token; and makes the reader loop print only

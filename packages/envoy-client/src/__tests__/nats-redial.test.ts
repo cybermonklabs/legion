@@ -3,6 +3,7 @@ import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { refusingOrigin } from "@legion/test-fixtures/refused-port";
 import { recordTimers } from "@legion/test-fixtures/timer-record";
+import { until } from "@legion/test-fixtures/wait";
 import type { ConnectionOptions, NatsConnection } from "@nats-io/nats-core";
 import { NatsConnectionImpl } from "@nats-io/nats-core/internal";
 import { connect } from "@nats-io/transport-node";
@@ -24,6 +25,7 @@ import {
   type BrokerNatsCredential,
   brokerNatsCredential,
   followNatsCredential,
+  keepNatsCredential,
   type NatsAdmissions,
 } from "../nats-credential";
 import { natsBrokerStandIns } from "./broker-stand-ins";
@@ -892,6 +894,36 @@ describe("a broker-token session's first dials refused by its hub", () => {
       ]);
     } finally {
       for (const hub of hubs) hub.stop();
+    }
+  });
+
+  test("a refusal after the admission counts once, for the keeper, and the token stays", async () => {
+    const hub = startAuthHub();
+    const broker = stubBroker(600);
+    const credential = brokerNatsCredential(podEnvironment(broker.url), "ses_kept");
+    await credential.ready();
+    const presenting = { kind: "broker", broker: credential } as const;
+    const connection = await connectNats(
+      connect,
+      {
+        ...natsConnectionOptions({ servers: [hub.url], name: "kept", credential: presenting }),
+        reconnectDelayHandler: () => 200,
+      },
+      NATS_DIAL_PLAN,
+      { credential: presenting }
+    );
+    const stop = keepNatsCredential(connection, credential, () => {});
+    try {
+      hub.refuseAndDrop();
+      await until("the hub's refusal", () => hub.answered.length === 2);
+      hub.admit();
+      await until("the next admission", () => credential.admissions().count === 2);
+      expect(tokensAt(hub)).toEqual([1, 1, 1]);
+      expect(broker.state.minted).toHaveLength(1);
+    } finally {
+      stop();
+      await connection.close();
+      hub.stop();
     }
   });
 });
