@@ -10,9 +10,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -34,21 +36,26 @@ type heldRead struct {
 	goOn      chan struct{}
 }
 
+type silence struct {
+	begun atomic.Bool
+	asked atomic.Int64
+}
+
 type databaseReads struct {
 	trips atomic.Int64
 
 	mu   sync.Mutex
 	next *heldRead
-	open map[*atomic.Bool]bool
+	open map[*silence]bool
 }
 
-func (d *databaseReads) opened() (silent *atomic.Bool, ended func()) {
+func (d *databaseReads) opened() (silent *silence, ended func()) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.open == nil {
-		d.open = map[*atomic.Bool]bool{}
+		d.open = map[*silence]bool{}
 	}
-	silent = &atomic.Bool{}
+	silent = &silence{}
 	d.open[silent] = true
 	return silent, func() {
 		d.mu.Lock()
@@ -57,13 +64,14 @@ func (d *databaseReads) opened() (silent *atomic.Bool, ended func()) {
 	}
 }
 
-func (d *databaseReads) silenceEachOpenConnection() (silenced int) {
+func (d *databaseReads) silenceEachOpenConnection() []*silence {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	for silent := range d.open {
-		silent.Store(true)
+	silenced := slices.Collect(maps.Keys(d.open))
+	for _, silent := range silenced {
+		silent.begun.Store(true)
 	}
-	return len(d.open)
+	return silenced
 }
 
 func (d *databaseReads) hold(statement ...string) *heldRead {
@@ -150,7 +158,7 @@ func (d *databaseReads) pass(ctx context.Context, process int, client net.Conn, 
 	<-asked
 }
 
-func (d *databaseReads) passQuestions(client io.Reader, server io.Writer, held *atomic.Pointer[heldRead], silent *atomic.Bool) {
+func (d *databaseReads) passQuestions(client io.Reader, server io.Writer, held *atomic.Pointer[heldRead], silent *silence) {
 	in := bufio.NewReader(client)
 	message, err := postgresMessage(in, false)
 	statements := map[string]string{}
@@ -167,7 +175,10 @@ func (d *databaseReads) passQuestions(client io.Reader, server io.Writer, held *
 				held.Store(read)
 			}
 		}
-		if silent.Load() {
+		if silent.begun.Load() {
+			if message[0] == 'S' || message[0] == 'Q' {
+				silent.asked.Add(1)
+			}
 			continue
 		}
 		if _, err := server.Write(message); err != nil {
@@ -176,7 +187,7 @@ func (d *databaseReads) passQuestions(client io.Reader, server io.Writer, held *
 	}
 }
 
-func (d *databaseReads) passAnswers(ctx context.Context, process int, server io.Reader, client io.Writer, held *atomic.Pointer[heldRead], silent *atomic.Bool) {
+func (d *databaseReads) passAnswers(ctx context.Context, process int, server io.Reader, client io.Writer, held *atomic.Pointer[heldRead], silent *silence) {
 	const readyForQuery = 'Z'
 	out := bufio.NewReader(server)
 	var answer []byte
@@ -201,7 +212,7 @@ func (d *databaseReads) passAnswers(ctx context.Context, process int, server io.
 				return
 			}
 		}
-		if !silent.Load() {
+		if !silent.begun.Load() {
 			if _, err := client.Write(answer); err != nil {
 				return
 			}

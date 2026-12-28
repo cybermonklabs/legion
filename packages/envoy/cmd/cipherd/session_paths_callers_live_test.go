@@ -124,3 +124,12 @@ func TestTheListenerLearnsThatAnActorIsNotMovedYet(t *testing.T) {
 	requireAnswered("after the actor's move", storedPathAnswer{path: "native"})
 	actor.admitted(t, token, "native").Close()
 }
+
+func TestADaemonThatIsHeldToItsProjectsIsAdmitted(t *testing.T) {
+	t.Parallel()
+	s := newPathStand(t)
+	s.start(t, []string{offersNative, "BROKER_NATS_SERVICES=daemon/-/-=" + podAccount + " operator/-/*=" + pathOperator + " session-move/-/*=" + pathMover})
+	if err := s.connectAccount(t, podAccount); err != nil {
+		t.Errorf("the hub refused a daemon whose account the exchange gives a project: %v", err)
+	}
+}

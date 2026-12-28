@@ -209,6 +209,27 @@ func TestEveryCopyWaitsBehindASilentMigrationUntilItsConnectionIsEndedOnTheServe
 	require.Error(t, testwait.Receive(t, "the first copy's migration to end", firstEnded))
 }
 
+func TestTheServerEndsASilentMigrationByItself(t *testing.T) {
+	t.Parallel()
+	databaseURL := storetest.DatabaseURL(t)
+	var limit string
+	require.NoError(t, open(t, databaseURL).Pool.QueryRow(t.Context(), `show idle_in_transaction_session_timeout`).Scan(&limit))
+	require.Equal(t, "1min", limit, "the time that the server gives a connection that says nothing within a transaction")
+
+	address, silent, endRelay := silentFrom(t, databaseURL+"&idle_in_transaction_session_timeout=2000", "create table session_paths")
+	defer endRelay()
+	first, next := open(t, address), open(t, databaseURL)
+	migrating, cut := context.WithCancel(t.Context())
+	defer cut()
+	firstEnded := make(chan error, 1)
+	go func() { firstEnded <- first.Migrate(migrating) }()
+	testwait.Receive(t, "the first copy's connection to go silent", silent)
+	require.NoError(t, next.Migrate(testwait.Context(t)))
+	requireDue(t, next, false, "after the next copy made the tables")
+	cut()
+	require.Error(t, testwait.Receive(t, "the first copy's migration to end", firstEnded))
+}
+
 func TestTheHoldsTablesAreTheSameInBothLists(t *testing.T) {
 	t.Parallel()
 	own := open(t, storetest.DatabaseURL(t))

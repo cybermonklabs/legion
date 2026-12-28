@@ -6,8 +6,8 @@
 @@ -366,7 +366,6 @@
  		}
  		if oneByOne {
- 			next.Servers = pools[attempt%len(pools)]
+ 			next.Servers = pools[try%len(pools)]
 -			next.Secure = next.Secure || slices.ContainsFunc(urls, natsurl.AsksForTLS)
  		}
- 		attemptDialer := dialer
- 		if deadline, ok := ctx.Deadline(); ok {
+ 		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= 0 {
+ 			return nil, context.DeadlineExceeded

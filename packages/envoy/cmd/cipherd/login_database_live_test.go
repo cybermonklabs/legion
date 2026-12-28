@@ -218,21 +218,41 @@ func TestTheAuthServiceStartsWhileTheLoginsDatabaseIsAway(t *testing.T) {
 	}
 }
 
+const migrationsLock = 8330001
+
 func TestAFirstConnectionThatGoesSilentKeepsNobodyOutForLong(t *testing.T) {
 	t.Parallel()
-	for name, statement := range map[string][]string{
-		"at-its-first-read":        nil,
-		"at-the-key-of-the-labels": {"select", "connection_label_key"},
+	for name, row := range map[string]struct {
+		statement           []string
+		poolsOpenBeforeThem bool
+	}{
+		"at-its-first-read":        {nil, true},
+		"at-the-key-of-the-labels": {[]string{"select", "connection_label_key"}, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			login := &databaseReads{}
-			address := login.relay(t, storetest.DatabaseURL(t), 0)
-			first := login.hold(statement...)
+			loginURL := storetest.DatabaseURL(t)
+			address, watch := login.relay(t, loginURL, 0), connectTo(t, loginURL)
+			if row.poolsOpenBeforeThem {
+				if _, err := watch.Exec(t.Context(), `select pg_advisory_lock($1)`, migrationsLock); err != nil {
+					t.Fatal(err)
+				}
+			}
+			first := login.hold(row.statement...)
 			s := newPathStandOn(t, storetest.URL(t), pathBuild("7s"))
 			began := time.Now()
-			s.start(t, []string{offersNative, startsOnNative, config.NATSLoginDatabaseVariable + "=" + address, operatorAndDaemon})
+			s.start(t, []string{offersNative, startsOnNative, "BROKER_SWEEP_SECONDS=60", config.NATSLoginDatabaseVariable + "=" + address, operatorAndDaemon})
 			testwait.Receive(t, "the first connection to the login's database to go silent", first.process)
+			if row.poolsOpenBeforeThem {
+				testwait.Until(t, "the paths' pool to be refused the statements on its 8 connections, since no table is made", func() (refused int, all bool) {
+					refused = countRows(t, watch, `select count(*) from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid() and query like '%session_paths%'`)
+					return refused, refused == 8
+				})
+				if _, err := watch.Exec(t.Context(), `select pg_advisory_unlock($1)`, migrationsLock); err != nil {
+					t.Fatal(err)
+				}
+			}
 			s.session(t, "ses_released").releasedToken(t, s.brokers[0])
 			s.requireSecretReleased(t, "example-host")
 			if err := s.connectAccount(t, pathOperator); err != nil {
@@ -298,7 +318,7 @@ func TestASignInAtTheHubTakesOneTripForEachStatementToTheLoginsDatabase(t *testi
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			login := &databaseReads{}
-			settings := []string{offersNative, startsOnNative, config.NATSLoginDatabaseVariable + "=" + login.relay(t, storetest.DatabaseURL(t), 0)}
+			settings := []string{offersNative, startsOnNative, "BROKER_SWEEP_SECONDS=60", config.NATSLoginDatabaseVariable + "=" + login.relay(t, storetest.DatabaseURL(t), 0)}
 			holdKey, holdPublic := holdKeyText(t)
 			if row.readsTheHold {
 				settings = append(settings, "BROKER_NATS_HOLD_READ=true", "BROKER_NATS_HOLD_SIGNING_KEYS="+holdPublic)
@@ -336,46 +356,55 @@ func TestEachSilentConnectionToTheLoginsDatabaseRefusesOneSignInAtMost(t *testin
 		fmt.Sprintf("BROKER_NATS_HOLD_POOL_SIZE=%d", poolSize), fmt.Sprintf("BROKER_NATS_PATH_POOL_SIZE=%d", poolSize),
 	})
 	s.holdWriters(t, holdKey)
-	sessions, tokens := make([]pathSession, 1+poolSize), map[string]string{}
+	sessions, tokens := make([]pathSession, 1+3*poolSize), map[string]string{}
 	for i := range sessions {
 		sessions[i] = s.session(t, fmt.Sprintf("ses_%d", i))
 		tokens[sessions[i].name], _, _ = sessions[i].token(t, s.brokers[0])
 	}
-	login.tripsUnused(t)
-
-	if silenced := login.silenceEachOpenConnection(); silenced < 2*poolSize {
-		t.Fatalf("%d connections to the login's database were open, want the %d of both pools", silenced, 2*poolSize)
-	}
-	began, refused := time.Now(), 0
-	for _, together := range [][]pathSession{sessions[:1], sessions[1:]} {
-		for len(together) > 0 {
-			var answers []<-chan signedIn
-			for _, p := range together {
-				answers = append(answers, p.signInMeanwhile(tokens[p.name]))
-			}
-			var out []pathSession
-			for i, p := range together {
-				in := testwait.Receive(t, "the hub's answer to "+p.name, answers[i])
-				if in.err == nil {
-					in.conn.Close()
-					continue
+	inAfterASilence := func(groups ...[]pathSession) (refused int) {
+		login.tripsUnused(t)
+		silenced := login.silenceEachOpenConnection()
+		if len(silenced) < 2*poolSize {
+			t.Fatalf("%d connections to the login's database were open, want the %d of both pools", len(silenced), 2*poolSize)
+		}
+		began := time.Now()
+		for _, together := range groups {
+			for len(together) > 0 {
+				var answers []<-chan signedIn
+				for _, p := range together {
+					answers = append(answers, p.signInMeanwhile(tokens[p.name]))
 				}
-				p.requireRefused(t, in, "on a silent connection to the login's database")
-				out = append(out, p)
-			}
-			refused += len(out)
-			if since := time.Since(began); len(out) > 0 && since > time.Minute {
-				t.Fatalf("%d of %d sessions were still refused %s after the connections went silent, want everybody in within one minute", len(out), len(together), since)
-			}
-			if together = out; len(together) > 0 {
-				testwait.Pause(time.Second)
+				var out []pathSession
+				for i, p := range together {
+					in := testwait.Receive(t, "the hub's answer to "+p.name, answers[i])
+					if in.err == nil {
+						in.conn.Close()
+						continue
+					}
+					p.requireRefused(t, in, "on a silent connection to the login's database")
+					out = append(out, p)
+				}
+				refused += len(out)
+				if since := time.Since(began); len(out) > 0 && since > time.Minute {
+					t.Fatalf("%d of %d sessions were still refused %s after the connections went silent, want everybody in within one minute", len(out), len(together), since)
+				}
+				if together = out; len(together) > 0 {
+					testwait.Pause(time.Second)
+				}
 			}
 		}
+		for _, silent := range silenced {
+			if asked := silent.asked.Load(); asked > 1 {
+				t.Errorf("a silent connection to the login's database was asked %d times, want once at most", asked)
+			}
+		}
+		t.Logf("everybody was in after %s and %d refused sign-ins", time.Since(began), refused)
+		return refused
 	}
-	t.Logf("everybody was in after %s and %d refused sign-ins", time.Since(began), refused)
-	if refused == 0 || refused > 2*poolSize {
-		t.Errorf("the hub refused %d sign-ins, want one at least and at most one for each of the %d silent connections of both pools", refused, 2*poolSize)
+	if refused := inAfterASilence(sessions[:1], sessions[1:1+poolSize]); refused == 0 || refused > 4*poolSize {
+		t.Errorf("the hub refused %d sign-ins over %d silent connections, want one at least, and at most two for each: one, and a slow read", refused, 2*poolSize)
 	}
+	inAfterASilence(sessions[1+poolSize:])
 }
 
 func TestACopyOpensThePoolsOfASignInWholeOnlyForAHub(t *testing.T) {
@@ -391,7 +420,7 @@ func TestACopyOpensThePoolsOfASignInWholeOnlyForAHub(t *testing.T) {
 		return now
 	}
 	_, holdPublic := holdKeyText(t)
-	sizes := []string{"BROKER_NATS_PATH_POOL_SIZE=3", "BROKER_NATS_HOLD_POOL_SIZE=2"}
+	sizes := []string{"BROKER_NATS_PATH_POOL_SIZE=3", "BROKER_NATS_HOLD_POOL_SIZE=4"}
 	t.Run("a-hub", func(t *testing.T) {
 		t.Parallel()
 		loginURL := storetest.DatabaseURL(t)
@@ -399,9 +428,9 @@ func TestACopyOpensThePoolsOfASignInWholeOnlyForAHub(t *testing.T) {
 		s.start(t, slices.Concat(sizes, []string{offersNative, config.NATSLoginDatabaseVariable + "=" + loginURL,
 			"BROKER_NATS_HOLD_READ=true", "BROKER_NATS_HOLD_SIGNING_KEYS=" + holdPublic}))
 		watch := connectTo(t, loginURL)
-		testwait.Until(t, "the pools to have the 3 and 2 connections of their settings before a sign-in", func() (opened, bool) {
+		testwait.Until(t, "the pools to have the 3 and 4 connections of their settings before a sign-in", func() (opened, bool) {
 			now := count(t, watch)
-			return now, now.paths == 3 && now.holds == 2
+			return now, now.paths == 3 && now.holds == 4
 		})
 	})
 	t.Run("no-hub", func(t *testing.T) {
@@ -410,6 +439,10 @@ func TestACopyOpensThePoolsOfASignInWholeOnlyForAHub(t *testing.T) {
 		withoutAHub := slices.DeleteFunc(slices.Clone(s.env), func(setting string) bool { return strings.HasPrefix(setting, "BROKER_NATS_") })
 		startBroker(t, brokerOptions{Binary: s.binary, Env: withoutAHub})
 		watch := connectTo(t, s.databaseURL)
+		testwait.Until(t, "the copy to delete old paths, which it begins after it has opened its pools", func() (opened, bool) {
+			now := count(t, watch)
+			return now, now.paths > 0
+		})
 		testwait.Pause(time.Second)
 		if now := count(t, watch); now.paths > 1 || now.holds > 0 {
 			t.Errorf("a copy that serves no hub keeps %d connections for paths and %d for the hold, want at most the one that deletes old paths", now.paths, now.holds)
