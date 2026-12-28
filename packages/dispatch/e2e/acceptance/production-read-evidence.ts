@@ -1,10 +1,43 @@
-import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, open, writeFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants";
 import { productionReadIssue } from "./production-read-issue";
+import {
+  digest,
+  issueKey,
+  matches,
+  maxEvidenceBytes,
+  namesFor,
+  type Request,
+  record,
+  releaseCommitPattern,
+  requireEvidence,
+  schema,
+  UnknownEvidence,
+  uuid,
+} from "./production-read-receipt";
+import {
+  checkedRegistryEvidence,
+  type RegistryEvidence,
+  registryRequest,
+} from "./production-registry-evidence";
+
+export {
+  checkedOutput,
+  digest,
+  issueKey,
+  maxEvidenceBytes,
+  namesFor,
+  type Receipt,
+  type Request,
+  readReceipt,
+  record,
+  releaseCommitPattern,
+  requireEvidence,
+  schema,
+  UnknownEvidence,
+} from "./production-read-receipt";
 
 export const markerNames = ["A", "B", "C", "D", "E"] as const;
 export type Marker = (typeof markerNames)[number];
@@ -81,26 +114,6 @@ const checks = [
   "settled text has A and C only",
   "newest version has A and C only",
 ];
-const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
-export const issueKey = /^[A-Z][A-Z0-9_]*-[1-9][0-9]*$/u;
-const sha = /^[0-9a-f]{64}$/u;
-export const maxEvidenceBytes = 16 * 1024 * 1024;
-export const schema = 1;
-
-export class UnknownEvidence extends Error {}
-
-export function requireEvidence(value: unknown, reason: string): asserts value {
-  if (!value) throw new UnknownEvidence(reason);
-}
-
-export function record(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function matches(value: unknown, pattern: RegExp): value is string {
-  return typeof value === "string" && pattern.test(value);
-}
-
 export function readOrigin(value: unknown, mode: Scenario["mode"]): string {
   const url = typeof value === "string" ? URL.parse(value) : null;
   requireEvidence(
@@ -276,75 +289,10 @@ function readSocket(value: unknown, reason: string): SocketEvidence {
   };
 }
 
-export const releaseCommitPattern = /^[0-9a-f]{40}$/u;
-
-export function verifyDeploymentReleaseInputs(
-  deployment: Record<string, unknown>,
-  env: NodeJS.ProcessEnv,
-  checkout: string
-): void {
-  const { releases } = deployment;
-  requireEvidence(
-    record(releases) && record(releases.s2) && record(releases.served),
-    "the deployment lacks its S2 and served release inputs"
-  );
-  const lookupEnv = { ...env };
-  delete lookupEnv.DISPATCH_CHECK_BEARER;
-  const lookup = spawnSync(
-    "gh",
-    ["pr", "view", "14311", "--repo", "cybermonklabs/legion", "--json", "state,mergeCommit"],
-    { cwd: checkout, env: lookupEnv, encoding: "utf8", timeout: 15_000, maxBuffer: 16_384 }
-  );
-  requireEvidence(lookup.status === 0, "cannot read the S2 pull request merge record");
-  let merge: unknown;
-  try {
-    merge = JSON.parse(lookup.stdout);
-  } catch {
-    throw new UnknownEvidence("the S2 pull request merge record is invalid");
-  }
-  requireEvidence(
-    record(merge) &&
-      merge.state === "MERGED" &&
-      record(merge.mergeCommit) &&
-      matches(merge.mergeCommit.oid, releaseCommitPattern) &&
-      merge.mergeCommit.oid === env.DISPATCH_CHECK_S2_MERGE_COMMIT &&
-      merge.mergeCommit.oid === releases.s2.mergeCommit,
-    "the recorded S2 merge does not match the merged pull request"
-  );
-  const s2 = releases.s2;
-  requireEvidence(
-    record(releases.s1) &&
-      releases.s1.tag === env.DISPATCH_CHECK_S1_TAG &&
-      releases.s1.digest === env.DISPATCH_CHECK_S1_DIGEST,
-    "the recorded S1 release does not match the selected release inputs"
-  );
-  requireEvidence(
-    matches(env.DISPATCH_CHECK_S2_COMMIT, releaseCommitPattern) &&
-      env.DISPATCH_CHECK_S2_COMMIT === s2.commit &&
-      env.DISPATCH_CHECK_S2_TAG === s2.tag &&
-      matches(env.DISPATCH_CHECK_S2_DIGEST, /^sha256:[0-9a-f]{64}$/u) &&
-      env.DISPATCH_CHECK_S2_DIGEST === s2.digest,
-    "the recorded S2 release does not match the selected release inputs"
-  );
-  const served = releases.served;
-  const selected =
-    served.commit === s2.commit
-      ? { commit: s2.commit, digest: s2.digest }
-      : { commit: env.DISPATCH_CHECK_SERVED_COMMIT, digest: env.DISPATCH_CHECK_SERVED_DIGEST };
-  requireEvidence(
-    matches(selected.commit, releaseCommitPattern) &&
-      matches(selected.digest, /^sha256:[0-9a-f]{64}$/u) &&
-      served.commit === selected.commit &&
-      served.digest === selected.digest,
-    "the recorded served release does not match the selected release inputs"
-  );
-}
-
 export function deploymentEvidence(
   value: Record<string, unknown>,
   project: string,
-  mode: "deployment" | "staging",
-  checkout?: string
+  mode: "deployment" | "staging"
 ) {
   const { health, releases, kubernetes } = value;
   function release(entry: unknown): entry is {
@@ -387,18 +335,6 @@ export function deploymentEvidence(
       matches(mergeCommit, releaseCommitPattern),
       "the S2 merge commit is missing or invalid"
     );
-    if (checkout !== undefined) {
-      const ancestry = spawnSync(
-        "git",
-        ["--no-replace-objects", "merge-base", "--is-ancestor", mergeCommit, commit],
-        { cwd: checkout, stdio: "ignore", timeout: 15_000 }
-      );
-      requireEvidence(
-        ancestry.status === 0 || ancestry.status === 1,
-        "cannot verify S2 merge ancestry in this checkout"
-      );
-      requireEvidence(ancestry.status === 0, "the selected release does not contain the S2 merge");
-    }
   }
   requireEvidence(
     health.fleet_commit === commit,
@@ -669,259 +605,6 @@ export function sqlFor(scenario: Scenario) {
   return bound + exportSelectFor(scenario) + bound;
 }
 
-export function digest(content: string | Uint8Array) {
-  return createHash("sha256").update(content).digest("hex");
-}
-
-export interface Request {
-  schema: 1;
-  runId: string;
-  scenarioSha256: string;
-  sqlSha256: string;
-  readOrigin: string;
-  issue: string | null;
-}
-
-export type RegistryPhase = `${"page" | "cli"}-step-${"1" | "1-second" | "3"}`;
-
-export interface RegistryRead {
-  phase: RegistryPhase;
-  served: { version: number; creatable: number };
-  live: {
-    instance: string;
-    heartbeat_at: string;
-    schema_version: number;
-    schema_creatable: number;
-  }[];
-}
-
-export interface RegistryEvidence {
-  snapshot: RegistryRead;
-  receipt: Receipt;
-  stdoutBase64: string;
-  artifactSha256: string | null;
-  artifactBase64: string | null;
-  requestedAt: number;
-  capturedAt: number;
-  socket?: {
-    artifactId: string;
-    version: number;
-    creatable: number;
-    documentSince: number;
-    scope: string;
-    observedAt: number;
-  };
-}
-
-const registryLiveSeconds = 15;
-
-export function registryEvidenceFresh(
-  { requestedAt, capturedAt }: Pick<RegistryEvidence, "requestedAt" | "capturedAt">,
-  observedAt = capturedAt
-): boolean {
-  return (
-    Number.isSafeInteger(requestedAt) &&
-    Number.isSafeInteger(capturedAt) &&
-    Number.isSafeInteger(observedAt) &&
-    requestedAt > 0 &&
-    requestedAt <= capturedAt &&
-    capturedAt <= observedAt &&
-    observedAt - requestedAt < registryLiveSeconds * 1_000
-  );
-}
-
-export const registrySql =
-  "SELECT instance, heartbeat_at, schema_version, schema_creatable FROM public.server_processes " +
-  `WHERE heartbeat_at > now() - interval '${registryLiveSeconds} seconds';\n`;
-
-export interface RegistryRequest extends Omit<Request, "scenarioSha256"> {
-  phase: RegistryPhase;
-}
-
-export function registryRequest(
-  runId: string,
-  readOrigin: string,
-  issue: string | null,
-  phase: RegistryPhase
-): RegistryRequest {
-  return { schema, runId, readOrigin, issue, phase, sqlSha256: digest(registrySql) };
-}
-
-export function registryPhase(value: unknown): value is RegistryPhase {
-  return matches(value, /^(page|cli)-step-(1|1-second|3)$/u);
-}
-
-export function registryRead(
-  phase: RegistryPhase,
-  served: RegistryRead["served"],
-  stdout: Buffer
-): RegistryRead {
-  requireEvidence(
-    Number.isSafeInteger(served.version) &&
-      Number.isSafeInteger(served.creatable) &&
-      served.creatable >= 1 &&
-      served.creatable <= served.version,
-    "the served manifest pair is invalid"
-  );
-  const [header, ...rows] = new TextDecoder("utf-8", { fatal: true }).decode(stdout).split("\n");
-  const terminator = rows.pop();
-  const footer = rows.pop();
-  requireEvidence(
-    header === "instance\theartbeat_at\tschema_version\tschema_creatable" &&
-      terminator === "" &&
-      footer === `(${rows.length} ${rows.length === 1 ? "row" : "rows"})`,
-    "the registry reader returned an incomplete or unrecognized result"
-  );
-  requireEvidence(rows.length > 0, "the registry reader returned no live row");
-  const seen = new Set<string>();
-  const live = rows.map((row) => {
-    const [instance, heartbeat_at, version, creatable, extra] = row.split("\t");
-    requireEvidence(
-      matches(instance, uuid) &&
-        !seen.has(instance) &&
-        heartbeat_at !== undefined &&
-        Number.isFinite(Date.parse(heartbeat_at)) &&
-        extra === undefined &&
-        matches(version, /^[1-9][0-9]*$/u) &&
-        matches(creatable, /^[1-9][0-9]*$/u),
-      "the registry reader returned an invalid live row"
-    );
-    requireEvidence(
-      Number(version) === served.version && Number(creatable) === served.creatable,
-      "the live registry pair differs from the served manifest"
-    );
-    seen.add(instance);
-    return {
-      instance,
-      heartbeat_at,
-      schema_version: Number(version),
-      schema_creatable: Number(creatable),
-    };
-  });
-  return { phase, served, live };
-}
-
-function checkedRegistryEvidence(
-  value: unknown,
-  request: RegistryRequest,
-  artifactId: string
-): RegistryEvidence {
-  requireEvidence(
-    record(value) &&
-      record(value.snapshot) &&
-      value.snapshot.phase === request.phase &&
-      record(value.snapshot.served) &&
-      typeof value.snapshot.served.version === "number" &&
-      typeof value.snapshot.served.creatable === "number" &&
-      typeof value.stdoutBase64 === "string" &&
-      typeof value.requestedAt === "number" &&
-      typeof value.capturedAt === "number" &&
-      (request.issue === null
-        ? value.artifactSha256 === null && value.artifactBase64 === null
-        : matches(value.artifactSha256, sha) && typeof value.artifactBase64 === "string"),
-    `the ${request.phase} registry receipt is missing or invalid`
-  );
-  const { receipt: savedReceipt, stdoutBase64 } = value;
-  const receipt = readReceipt(savedReceipt, request, 1);
-  if (typeof value.artifactBase64 === "string") {
-    requireEvidence(
-      value.artifactBase64.length <= (Math.ceil(maxEvidenceBytes / 3) * 4 + 16_384) * 2,
-      `the ${request.phase} controller artifact is too large`
-    );
-    const body = Buffer.from(value.artifactBase64, "base64");
-    requireEvidence(
-      body.toString("base64") === value.artifactBase64 && digest(body) === value.artifactSha256,
-      `the ${request.phase} controller artifact does not match its saved digest`
-    );
-    let envelope: unknown;
-    try {
-      envelope = JSON.parse(
-        new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(body)
-      );
-    } catch {
-      throw new UnknownEvidence(
-        `the ${request.phase} controller artifact is not a complete JSON receipt`
-      );
-    }
-    requireEvidence(
-      record(envelope) &&
-        envelope.stdoutBase64 === stdoutBase64 &&
-        JSON.stringify(readReceipt(envelope, request, 1)) === JSON.stringify(receipt),
-      `the ${request.phase} controller artifact does not match the saved receipt and stdout`
-    );
-  }
-  requireEvidence(
-    stdoutBase64.length === Math.ceil(receipt.stdoutBytes / 3) * 4,
-    `the ${request.phase} registry stdout length is invalid`
-  );
-  const stdout = Buffer.from(stdoutBase64, "base64");
-  requireEvidence(
-    stdout.toString("base64") === stdoutBase64,
-    "the registry stdout is not canonical base64"
-  );
-  const snapshot = registryRead(
-    request.phase,
-    { version: value.snapshot.served.version, creatable: value.snapshot.served.creatable },
-    checkedOutput(receipt, stdout)
-  );
-  const { live } = value.snapshot;
-  requireEvidence(
-    Array.isArray(live) &&
-      live.length === snapshot.live.length &&
-      snapshot.live.every((row, index) => {
-        const held: unknown = live[index];
-        return (
-          record(held) &&
-          held.instance === row.instance &&
-          held.heartbeat_at === row.heartbeat_at &&
-          held.schema_version === row.schema_version &&
-          held.schema_creatable === row.schema_creatable
-        );
-      }),
-    `the ${request.phase} registry rows do not match the receipt`
-  );
-  const socket = value.socket;
-  let observed: RegistryEvidence["socket"];
-  const { requestedAt, capturedAt } = value;
-  requireEvidence(
-    registryEvidenceFresh({ requestedAt, capturedAt }),
-    `the ${request.phase} registry evidence is too old or has invalid timing`
-  );
-  if (request.issue !== null || socket !== undefined) {
-    requireEvidence(
-      record(socket) &&
-        socket.artifactId === artifactId &&
-        socket.documentSince === 1 &&
-        socket.version === snapshot.served.version &&
-        socket.creatable === snapshot.served.creatable &&
-        socket.scope === "read-write" &&
-        typeof socket.observedAt === "number",
-      `the ${request.phase} registry evidence is missing its verified browser socket`
-    );
-    requireEvidence(
-      registryEvidenceFresh({ requestedAt, capturedAt }, socket.observedAt),
-      `the ${request.phase} registry evidence is too old or has invalid timing`
-    );
-    observed = {
-      artifactId,
-      ...snapshot.served,
-      documentSince: 1,
-      scope: socket.scope,
-      observedAt: socket.observedAt,
-    };
-  }
-  return {
-    snapshot,
-    receipt,
-    stdoutBase64,
-    artifactSha256: value.artifactSha256 as string | null,
-    artifactBase64: value.artifactBase64 as string | null,
-    requestedAt,
-    capturedAt,
-    ...(observed === undefined ? {} : { socket: observed }),
-  };
-}
-
 export function requestFor(
   scenario: Scenario,
   scenarioSha256: string,
@@ -980,94 +663,6 @@ export async function requestIn(
     "the SQL file differs from the approved query"
   );
   return { request, coordinationOrigin, outputSlug, sql };
-}
-
-export function namesFor(request: Request | RegistryRequest, attempt: number) {
-  const stem = `safe-delete-${request.runId}-${attempt}`;
-  const kind = "phase" in request ? `registry-${request.phase}` : "doc-updates";
-  const requestName = `${stem}-${kind}-read.sql`;
-  const outputName = `${stem}-${kind}-output.json`;
-  const requestSlug = requestName.replace(".", "-");
-  const outputSlug = outputName.replace(".", "-");
-  return {
-    requestName,
-    outputName,
-    requestSlug,
-    outputSlug,
-    requestRef:
-      request.issue === null
-        ? requestSlug
-        : `dispatch://${request.issue}/artifact/${requestSlug}@v1`,
-    outputRef:
-      request.issue === null ? outputSlug : `dispatch://${request.issue}/artifact/${outputSlug}@v1`,
-  };
-}
-
-export interface Receipt {
-  schema: 1;
-  runId: string;
-  readOrigin: string;
-  requestRef: string;
-  outputRef: string;
-  sqlSha256: string;
-  psqlStatus: number;
-  stdoutBytes: number;
-  stdoutSha256: string;
-  retry: "connection_limit" | "statement_timeout" | null;
-}
-
-export function readReceipt(
-  value: unknown,
-  request: Request | RegistryRequest,
-  attempt: number
-): Receipt {
-  const names = namesFor(request, attempt);
-  requireEvidence(
-    record(value) &&
-      value.schema === schema &&
-      value.runId === request.runId &&
-      value.readOrigin === request.readOrigin &&
-      value.requestRef === names.requestRef &&
-      value.outputRef === names.outputRef &&
-      value.sqlSha256 === request.sqlSha256,
-    "the output does not refer to the requested query, run and database origin"
-  );
-  const { psqlStatus, stdoutBytes, stdoutSha256, retry } = value;
-  requireEvidence(
-    typeof psqlStatus === "number" &&
-      Number.isInteger(psqlStatus) &&
-      psqlStatus >= 0 &&
-      psqlStatus <= 255 &&
-      typeof stdoutBytes === "number" &&
-      Number.isSafeInteger(stdoutBytes) &&
-      stdoutBytes >= 0 &&
-      stdoutBytes <= maxEvidenceBytes &&
-      matches(stdoutSha256, sha) &&
-      (retry === null ||
-        (psqlStatus !== 0 && (retry === "connection_limit" || retry === "statement_timeout"))),
-    "the database output has invalid status, length or digest metadata"
-  );
-  return {
-    schema,
-    runId: request.runId,
-    readOrigin: request.readOrigin,
-    requestRef: names.requestRef,
-    outputRef: names.outputRef,
-    sqlSha256: request.sqlSha256,
-    psqlStatus,
-    stdoutBytes,
-    stdoutSha256,
-    retry,
-  };
-}
-
-export function checkedOutput(receipt: Receipt, bytes: Buffer) {
-  requireEvidence(
-    receipt.stdoutBytes === bytes.length && receipt.stdoutSha256 === digest(bytes),
-    "the saved PostgreSQL stdout does not match its length and digest"
-  );
-  requireEvidence(receipt.psqlStatus === 0, `psql did not succeed (exit ${receipt.psqlStatus})`);
-  return bytes;
 }
 
 export async function privateDirectory() {

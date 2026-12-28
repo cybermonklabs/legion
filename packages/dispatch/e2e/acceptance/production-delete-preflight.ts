@@ -14,8 +14,8 @@ import {
   record,
   releaseCommitPattern,
   type Scenario,
-  verifyDeploymentReleaseInputs,
 } from "./production-read-evidence";
+import { verifyServedRelease } from "./production-registry-evidence";
 import { type ProductionRoute, productionRouteIn } from "./production-route";
 
 const controls: readonly Control[] = [
@@ -333,8 +333,8 @@ export async function prepareSafeDeleteRun(
       kubernetes,
       ...(testHarness ? { testHarness: true } : {}),
     };
-    deploymentEvidence(deployment, project, mode, checkout);
-    if (mode === "deployment") verifyDeploymentReleaseInputs(deployment, env, checkout);
+    deploymentEvidence(deployment, project, mode);
+    if (mode === "deployment") verifyServedRelease(deployment, env, checkout);
   }
   const prepared: Omit<Preflight, "context" | "revoke"> = {
     mode,
