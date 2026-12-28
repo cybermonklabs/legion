@@ -469,10 +469,13 @@ export default defineConfig({
         },
   ...(process.env.LINE615_FAULT === undefined
     ? {}
-    : { retries: 0, grep: /a reader who opens the live view while a long turn streams/ }),
+    : { retries: 0 }),
   projects: heldFromHostNetwork(
     process.env.LINE615_FAULT !== undefined
-      ? parallelProjects.filter((project) => project.name === "firefox").map(({ grep: _, ...project }) => project)
+      ? parallelProjects.map((project) => ({
+          ...project,
+          grep: project.name === "firefox" ? /a reader who opens the live view while a long turn streams/ : /(?!)/,
+        }))
       : harnessProcessCount === 2
       ? multiprocessProjects
       : [
