@@ -167,10 +167,10 @@ func TestHealthzNamesEachGitHubReadThroughTheServersWiring(t *testing.T) {
 		Project  string `json:"project"`
 		Requests int    `json:"github_requests"`
 		Stored   bool   `json:"stored"`
-		Answered bool   `json:"answered"`
+		Answered *bool  `json:"answered"`
 	}
 	first := lines[slices.IndexFunc(lines, func(line string) bool { return json.Valid([]byte(line)) })]
-	if json.Unmarshal([]byte(first), &read) != nil || read.Project != "ARCH" || read.Requests != 1 || !read.Stored || read.Answered {
+	if json.Unmarshal([]byte(first), &read) != nil || read.Project != "ARCH" || read.Requests != 1 || !read.Stored || read.Answered == nil || *read.Answered {
 		t.Fatalf("Dispatch logged %v for the architecture read; want a structured read line for ARCH with one GitHub request that GitHub did not answer and a recorded failure", lines)
 	}
 	names := map[githubreads.Read][]string{

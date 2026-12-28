@@ -234,7 +234,7 @@ func (i *Importer) touch(ctx context.Context, source loadedSource, commit string
 			update architecture_sources
 			set last_sync_at = now(), last_commit = $5, succeeded_at = now(), `+answerColumns("$7")+`
 			where project_key = $1 and id = $2 and repo = $3 and branch = $4 and last_error is null
-			  and read_claim = $6 and settings_saves = $8 and read_claim_until > now()
+			  and read_claim = $6 and settings_saves = $8 and read_claim_until > clock_timestamp()
 			returning `+SourceColumns, source.Project, source.ID, source.Repo, source.Branch, commit, claim.token, claim.marks, claim.saves))
 		if err != nil {
 			return err
@@ -261,6 +261,12 @@ func (i *Importer) touch(ctx context.Context, source loadedSource, commit string
 }
 
 func (i *Importer) loadSourceByRepo(ctx context.Context, project, repo string) (loadedSource, error) {
+	return i.loadSourceWhere(ctx, project+" from "+repo, `project_key = $2 and repo = $3`, project, repo)
+}
+
+// loadSourceWhere loads the one source where holds, a condition on architecture_sources whose
+// parameters start at $2 ($1 is the build). No such source is ErrNoSource, named by name.
+func (i *Importer) loadSourceWhere(ctx context.Context, name, where string, args ...any) (loadedSource, error) {
 	var source loadedSource
 	var err error
 	source.ArchitectureSource, err = scanOneSource(i.store.Pool.QueryRow(ctx,
@@ -272,9 +278,9 @@ func (i *Importer) loadSourceByRepo(ctx context.Context, project, repo string) (
 			recorded.tree, coalesce(recorded.kind, '')
 		from architecture_sources
 		left join lateral (select failed_tree_sha as tree, failed_tree_kind as kind
-			where `+currentFailure+` and failed_tree_build = $3) recorded on true
-		where project_key = $1 and repo = $2`, project, repo, i.build),
-		project+" from "+repo, &source.edgesWithoutKind, &source.failedTree, &source.failedKind)
+			where `+currentFailure+` and failed_tree_build = $1) recorded on true
+		where `+where, append([]any{i.build}, args...)...),
+		name, &source.edgesWithoutKind, &source.failedTree, &source.failedKind)
 	return source, err
 }
 
@@ -309,7 +315,7 @@ func (i *Importer) resolve(ctx context.Context, source *loadedSource, claim *rea
 		err := i.inTransaction(ctx, func(tx pgx.Tx) error {
 			tag, err := tx.Exec(ctx, `
 				update architecture_sources set installation_id = $3
-				where project_key = $1 and id = $2 and read_claim = $4 and settings_saves = $5 and read_claim_until > now()`,
+				where project_key = $1 and id = $2 and read_claim = $4 and settings_saves = $5 and read_claim_until > clock_timestamp()`,
 				source.Project, source.ID, installation.ID, claim.token, claim.saves)
 			recorded = tag.RowsAffected() == 1
 			return err
@@ -392,7 +398,7 @@ func lockProjectSources(ctx context.Context, tx pgx.Tx, source loadedSource, cla
 // the database's clock. A fenced store writes nothing: no answer, no failure, no retry time.
 func fencedColumn(token, saves string) string {
 	return `(read_claim is distinct from ` + token + ` or settings_saves <> ` + saves +
-		` or not coalesce(read_claim_until > now(), false))`
+		` or not coalesce(read_claim_until > clock_timestamp(), false))`
 }
 
 // lockedSource is a source's row as a store's transaction locked it. fenced says the read that

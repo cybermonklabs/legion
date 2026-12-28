@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 const (
@@ -219,17 +220,19 @@ func (i *Importer) claimForPerson(ctx context.Context, project, repo string) (*p
 	return &personMark{project: project, repo: repo, id: claim.id, marks: claim.marks}, claim, nil
 }
 
-// awaitAnswer waits for a stored answer that covers a person's mark, and answers nil once one is
-// stored: the caller answers with the stored row. A read that ends with no stored answer (one a
-// save in Settings or a later person's sync took the source from, one GitHub did not answer, one a
-// stop ended) covers nothing. Once no read holds the source and no stored answer covers the mark,
-// awaitAnswer claims the read itself, in a statement that requires the mark still unanswered, so it
-// starts no read once another read served the mark. A claim whose read stopped without giving it
-// back is free once it lapses. The wait ends with ctx.
-func (i *Importer) awaitAnswer(ctx context.Context, mark *personMark) (*readClaim, error) {
+// awaitAnswer waits for a stored answer that covers a person's mark, and answers that stored row,
+// read in the statement that finds the cover, once one is stored. A read that ends with no stored
+// answer (one a save in Settings or a later person's sync took the source from, one GitHub did not
+// answer, one a stop ended) covers nothing, and a save in Settings sets answered_marks to 0, so only
+// an answer for the settings in force covers the mark. Once no read holds the source and no stored
+// answer covers the mark, awaitAnswer claims the read itself, in a statement that requires the mark
+// still unanswered, so it starts no read once another read served the mark. A claim whose read
+// stopped without giving it back is free once it lapses. A source moved to another repository is
+// errSourceMoved. The wait ends with ctx.
+func (i *Importer) awaitAnswer(ctx context.Context, mark *personMark) (*readClaim, *model.ArchitectureSource, error) {
 	for {
 		if err := clock.Real().Sleep(ctx, claimWaitEvery); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		claim := &readClaim{project: mark.project, id: mark.id, repo: mark.repo, token: newClaimToken()}
 		took := false
@@ -248,50 +251,62 @@ func (i *Importer) awaitAnswer(ctx context.Context, mark *personMark) (*readClai
 			return err
 		})
 		if err != nil {
-			return nil, fmt.Errorf("claim the read of %s from %s: %w", mark.project, mark.repo, err)
+			return nil, nil, fmt.Errorf("claim the read of %s from %s: %w", mark.project, mark.repo, err)
 		}
 		if took {
-			return claim, nil
+			return claim, nil, nil
 		}
-		var answered bool
-		err = i.store.Pool.QueryRow(ctx, `
-			select answered_marks >= $3 from architecture_sources where project_key = $1 and id = $2
-		`, mark.project, mark.id, mark.marks).Scan(&answered)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, fmt.Errorf("%w for %s from %s", ErrNoSource, mark.project, mark.repo)
+		covered, err := i.loadSourceWhere(ctx, mark.project+" from "+mark.repo,
+			`project_key = $2 and id = $3 and answered_marks >= $4`, mark.project, mark.id, mark.marks)
+		if err == nil {
+			if covered.Repo != mark.repo {
+				return nil, nil, errSourceMoved
+			}
+			return nil, &covered.ArchitectureSource, nil
 		}
-		if err != nil {
-			return nil, fmt.Errorf("read the answer of %s from %s: %w", mark.project, mark.repo, err)
+		if !errors.Is(err, ErrNoSource) {
+			return nil, nil, fmt.Errorf("read the answer of %s from %s: %w", mark.project, mark.repo, err)
 		}
-		if answered {
-			return nil, nil
+		var exists bool
+		if err := i.store.Pool.QueryRow(ctx, `
+			select exists (select from architecture_sources where project_key = $1 and id = $2)
+		`, mark.project, mark.id).Scan(&exists); err != nil {
+			return nil, nil, fmt.Errorf("read the answer of %s from %s: %w", mark.project, mark.repo, err)
+		}
+		if !exists {
+			return nil, nil, fmt.Errorf("%w for %s from %s", ErrNoSource, mark.project, mark.repo)
 		}
 	}
 }
 
 // readWindow checks, before a read asks GitHub anything, that the read still holds the source:
 // its claim token is the row's claim, no save in Settings came after the claim, and the claim has
-// not ended by the database's clock. It answers how long the read may run: until syncTimeout after
-// the claim, which is claimFor less (claimFor - syncTimeout) from the claim's end, so the read ends
-// before another read may take the source. A claim another read holds, or that ended, is errFenced;
-// a claim whose read time has passed (its process paused after the claim) is errClaimLapsed.
-func (i *Importer) readWindow(ctx context.Context, claim *readClaim) (time.Duration, error) {
+// not ended by the database's clock. It answers two moments on clk, each measured from a reading
+// of clk taken before the check, so that a pause after the check counts against them: readBy,
+// syncTimeout after the claim (claimFor - syncTimeout before the claim's end), by which the read
+// ends, and leaseEnd, the claim's end, by which any write of the read ends. A claim another read
+// holds, or that ended, is errFenced; a claim whose read time has passed (its process paused after
+// the claim) is errClaimLapsed.
+func (i *Importer) readWindow(ctx context.Context, clk clock.Clock, claim *readClaim) (readBy, leaseEnd time.Time, err error) {
+	before := clk.Now()
 	var left float64
-	err := i.store.Pool.QueryRow(ctx, `
-		select extract(epoch from read_claim_until - now())::float8 from architecture_sources
-		where project_key = $1 and id = $2 and read_claim = $3 and settings_saves = $4 and read_claim_until > now()
+	err = i.store.Pool.QueryRow(ctx, `
+		select extract(epoch from read_claim_until - clock_timestamp())::float8 from architecture_sources
+		where project_key = $1 and id = $2 and read_claim = $3 and settings_saves = $4
+		  and read_claim_until > clock_timestamp()
 	`, claim.project, claim.id, claim.token, claim.saves).Scan(&left)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, errFenced
+		return time.Time{}, time.Time{}, errFenced
 	}
 	if err != nil {
-		return 0, fmt.Errorf("check the claim of %s from %s: %w", claim.project, claim.repo, err)
+		return time.Time{}, time.Time{}, fmt.Errorf("check the claim of %s from %s: %w", claim.project, claim.repo, err)
 	}
-	window := time.Duration(left*float64(time.Second)) - (claimFor - syncTimeout)
-	if window <= 0 {
-		return 0, errClaimLapsed
+	leaseEnd = before.Add(time.Duration(left * float64(time.Second)))
+	readBy = leaseEnd.Add(-(claimFor - syncTimeout))
+	if !readBy.After(clk.Now()) {
+		return time.Time{}, time.Time{}, errClaimLapsed
 	}
-	return window, nil
+	return readBy, leaseEnd, nil
 }
 
 // endClaim gives back a claim whose read stored nothing: a read that failed before any store waits
@@ -310,7 +325,7 @@ func (i *Importer) endClaim(claim *readClaim, failed bool) {
 			set read_claim = null, read_claim_until = null,
 			    read_failures = read_failures + case when $4 then 1 else 0 end,
 			    read_retry_at = case when $4 then `+retryAfter+` else read_retry_at end
-			where project_key = $1 and id = $2 and read_claim = $3 and read_claim_until > now()
+			where project_key = $1 and id = $2 and read_claim = $3 and read_claim_until > clock_timestamp()
 		`, claim.project, claim.id, claim.token, failed)
 		return err
 	})

@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -417,31 +418,44 @@ func TestAwaitingBackgroundWritesWaitsForTheImportASaveStarts(t *testing.T) {
 	}
 }
 
-// movingArchitectureHead answers legion/arch's head lookups with head, and the trees and blobs of
-// each commit from files. It holds each tree read of holdAt until letGo, and sends every other
-// request to next.
-type movingArchitectureHead struct {
-	next    http.Handler
-	holdAt  string
-	files   map[string]map[string]string
+// treeHold holds each read of one commit's trees until it is let go, or until its request ends.
+type treeHold struct {
 	reached chan struct{}
 	release chan struct{}
 	reach   sync.Once
 	let     sync.Once
+	waiting atomic.Int32
+}
+
+func newTreeHold() *treeHold {
+	return &treeHold{reached: make(chan struct{}), release: make(chan struct{})}
+}
+
+func (h *treeHold) letGo() { h.let.Do(func() { close(h.release) }) }
+
+// movingArchitectureHead answers legion/arch's head lookups with head, and the trees and blobs of
+// each commit from files. It holds each tree read of a commit the test holds (hold) until that
+// hold is let go, and sends every other request to next.
+type movingArchitectureHead struct {
+	next  http.Handler
+	files map[string]map[string]string
 
 	mu    sync.Mutex
 	head  string
 	heads int
+	holds map[string]*treeHold
 }
 
-func newMovingArchitectureHead(t *testing.T, next http.Handler, head string, files map[string]map[string]string) *movingArchitectureHead {
+// hold holds the tree reads of commit from now on, until the hold it answers is let go; the test's
+// end lets it go.
+func (m *movingArchitectureHead) hold(t *testing.T, commit string) *treeHold {
 	t.Helper()
-	moving := &movingArchitectureHead{
-		next: next, holdAt: head, files: files, head: head,
-		reached: make(chan struct{}), release: make(chan struct{}),
-	}
-	t.Cleanup(moving.letGo)
-	return moving
+	held := newTreeHold()
+	t.Cleanup(held.letGo)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.holds[commit] = held
+	return held
 }
 
 func (m *movingArchitectureHead) moveHead(commit string) {
@@ -458,8 +472,6 @@ func (m *movingArchitectureHead) headLookups() int {
 	return m.heads
 }
 
-func (m *movingArchitectureHead) letGo() { m.let.Do(func() { close(m.release) }) }
-
 func (m *movingArchitectureHead) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /repos/legion/arch/commits/{branch}", func(w http.ResponseWriter, r *http.Request) {
@@ -472,9 +484,17 @@ func (m *movingArchitectureHead) ServeHTTP(w http.ResponseWriter, r *http.Reques
 	})
 	mux.HandleFunc("GET /repos/legion/arch/git/trees/{ref}", func(w http.ResponseWriter, r *http.Request) {
 		commit, dir, _ := strings.Cut(r.PathValue("ref"), ":")
-		if commit == m.holdAt {
-			m.reach.Do(func() { close(m.reached) })
-			<-m.release
+		m.mu.Lock()
+		held := m.holds[commit]
+		m.mu.Unlock()
+		if held != nil {
+			held.waiting.Add(1)
+			held.reach.Do(func() { close(held.reached) })
+			select {
+			case <-held.release:
+			case <-r.Context().Done():
+				return
+			}
 		}
 		files := m.files[commit]
 		names := make([]string, 0, len(files))
@@ -523,19 +543,24 @@ func (m *movingArchitectureHead) ServeHTTP(w http.ResponseWriter, r *http.Reques
 }
 
 // newMovingArchitectureServer serves CORE with legion/arch's head at shaOne, then shaTwo once the
-// test moves it; the read of shaOne's trees is held until the test lets it go.
-func newMovingArchitectureServer(t *testing.T) (http.Handler, *store.Store, *server, *movingArchitectureHead) {
+// test moves it. It answers the hold of shaOne's trees, which holds each read of them until the
+// test lets it go; the holds are let go before the GitHub server closes.
+func newMovingArchitectureServer(t *testing.T) (http.Handler, *store.Store, *server, *movingArchitectureHead, *treeHold) {
 	t.Helper()
 	fake := &fakeGitHubApp{
 		installations: map[string]string{"legion/arch": "read"},
 		repos:         map[string]*fakeArchitectureRepo{"legion/arch": {commit: shaOne, files: archFiles()}},
 	}
-	moving := newMovingArchitectureHead(t, fake.handler(t), shaOne, map[string]map[string]string{shaOne: archFiles(), shaTwo: infraFiles()})
+	moving := &movingArchitectureHead{
+		next: fake.handler(t), head: shaOne, holds: map[string]*treeHold{},
+		files: map[string]map[string]string{shaOne: archFiles(), shaTwo: infraFiles()},
+	}
 	options := architectureAppOptions(t, fake)
 	options.githubAPIBase = githubtest.Server(t, githubtest.Spec{Handle: moving.ServeHTTP})
+	held := moving.hold(t, shaOne)
 	handler, database, _, served := newRegisteredTestServer(t, options)
 	createTestProject(t, handler, "CORE")
-	return handler, database, served, moving
+	return handler, database, served, moving, held
 }
 
 func saveArchSource(t *testing.T, handler http.Handler, what string) {
@@ -587,7 +612,7 @@ func requireArchSourceSettledAt(t *testing.T, handler http.Handler, database *st
 // the Settings PUT.
 func TestASettingsSaveDuringAReadKeepsItsClaimAndTheReadStoresNothing(t *testing.T) {
 	t.Parallel()
-	handler, database, served, moving := newMovingArchitectureServer(t)
+	handler, database, served, moving, heldOne := newMovingArchitectureServer(t)
 	claimOf := func() (claim *string, saves int64) {
 		t.Helper()
 		if err := database.Pool.QueryRow(context.Background(), `
@@ -599,7 +624,7 @@ func TestASettingsSaveDuringAReadKeepsItsClaimAndTheReadStoresNothing(t *testing
 	}
 
 	saveArchSource(t, handler, "the first save")
-	testwait.Receive(t, "the first save's read to reach its tree read at "+shaOne, moving.reached)
+	testwait.Receive(t, "the first save's read to reach its tree read at "+shaOne, heldOne.reached)
 	held, saves := claimOf()
 	if held == nil {
 		t.Fatal("the source holds no claim while the first save's read is held; want that read's claim")
@@ -611,7 +636,7 @@ func TestASettingsSaveDuringAReadKeepsItsClaimAndTheReadStoresNothing(t *testing
 			claim, after, *held, saves+1)
 	}
 	lookups := moving.headLookups()
-	moving.letGo()
+	heldOne.letGo()
 	awaitBackgroundWrites(t, served)
 	if more := moving.headLookups() - lookups; more != 1 {
 		t.Fatalf("after the held read ended the importer looked the head up %d more times; want 1, the read the second save owes", more)
@@ -628,10 +653,10 @@ func TestASettingsSaveDuringAReadKeepsItsClaimAndTheReadStoresNothing(t *testing
 // stay at the moved head. The save goes through the Settings PUT.
 func TestASettingsReSaveAfterASyncPastAHeldReadNeverLeavesTheEarlierHead(t *testing.T) {
 	t.Parallel()
-	handler, database, served, moving := newMovingArchitectureServer(t)
+	handler, database, served, moving, heldOne := newMovingArchitectureServer(t)
 
 	saveArchSource(t, handler, "the first save")
-	testwait.Receive(t, "the first save's read to reach its tree read at "+shaOne, moving.reached)
+	testwait.Receive(t, "the first save's read to reach its tree read at "+shaOne, heldOne.reached)
 	if _, err := database.Pool.Exec(context.Background(),
 		`update architecture_sources set read_claim_until = now() - interval '1 second' where read_claim is not null`); err != nil {
 		t.Fatalf("let the held read's claim lapse: %v", err)
@@ -641,12 +666,56 @@ func TestASettingsReSaveAfterASyncPastAHeldReadNeverLeavesTheEarlierHead(t *test
 		t.Fatalf("the person's sync answered %s; want legion/arch at %s", synced, shaTwo)
 	}
 	saveArchSource(t, handler, "the save after the sync")
-	moving.letGo()
+	heldOne.letGo()
 	awaitBackgroundWrites(t, served)
 	requireArchSourceSettledAt(t, handler, database, shaTwo)
 	if got := syncedCommits(t, database); slices.Contains(got, shaOne) || !slices.Contains(got, shaTwo) {
 		t.Fatalf("architecture.synced events name %v; want %s and never %s: the held read stores nothing", got, shaTwo, shaOne)
 	}
+}
+
+// A person's Refresh whose read another Refresh took waits for a stored answer that covers its
+// mark. A save in Settings after that answer clears the source's read and owes a new one, and the
+// stored answer no longer covers the mark: the waiting Refresh answers the row the save's read
+// stores, never the row the save cleared. The Refreshes and the save go through the HTTP routes.
+func TestARefreshWhoseCoverASettingsSaveClearedAnswersTheSavesRead(t *testing.T) {
+	t.Parallel()
+	handler, database, served, moving, heldOne := newMovingArchitectureServer(t)
+	refresh := func() <-chan *httptest.ResponseRecorder {
+		answered := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			answered <- dispatchRequest(t, handler, http.MethodPost, sourcePath("CORE", "legion/arch")+"/sync", nil, "alice")
+		}()
+		return answered
+	}
+
+	saveArchSource(t, handler, "the first save")
+	testwait.Receive(t, "the first save's read to reach its tree read at "+shaOne, heldOne.reached)
+	first := refresh()
+	testwait.Eventually(t, "the first Refresh's read to wait at the tree read of "+shaOne+" beside the save's read",
+		func() bool { return heldOne.waiting.Load() == 2 })
+	moving.moveHead(shaTwo)
+	if second := syncSource(t, handler, "CORE", "legion/arch"); second.LastCommit == nil || *second.LastCommit != shaTwo {
+		t.Fatalf("the second Refresh answered %s; want legion/arch at %s", second, shaTwo)
+	}
+	heldTwo := moving.hold(t, shaTwo)
+	saveArchSource(t, handler, "the save after the second Refresh")
+	testwait.Receive(t, "the save's read to reach its tree read at "+shaTwo, heldTwo.reached)
+	heldOne.letGo()
+	testwait.Quiet(t, "the first Refresh's answer while the save's read is held", first, 2*time.Second,
+		"a Refresh that waits for a cover looks at the row each 250 ms and leaves no state the test can read, "+
+			"its Postgres I/O cannot run in synctest, and the one later action that ends its wait, letting the "+
+			"save's read go, is what the span is before; 2 s is eight of its looks")
+	heldTwo.letGo()
+	answer := testwait.Receive(t, "the first Refresh's answer once the save's read is let go", first)
+	if answer.Code != http.StatusOK {
+		t.Fatalf("the first Refresh answered %d %s; want 200", answer.Code, answer.Body.String())
+	}
+	if got := decodeStrict[architectureSourceWrite](t, answer).architectureSourceResponse; got.LastCommit == nil || *got.LastCommit != shaTwo {
+		t.Fatalf("the first Refresh answered %s; want legion/arch at %s, the save's read", got, shaTwo)
+	}
+	awaitBackgroundWrites(t, served)
+	requireArchSourceSettledAt(t, handler, database, shaTwo)
 }
 
 func syncSource(t *testing.T, handler http.Handler, project, repo string) architectureSourceResponse {

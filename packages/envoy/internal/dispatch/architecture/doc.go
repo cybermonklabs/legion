@@ -18,8 +18,10 @@
 // holds it: that read was claimed before the mark, so its head may be older than the person's call,
 // and it stores nothing. A person's sync answers with what its own read stored. When its read
 // stored nothing (a later person's sync or a save in Settings took the source, or its claim was too
-// old to begin), it answers with an answer stored for a mark at or after its own, and claims the
-// read again only while no read holds the source and no stored answer covers its mark. A person's
+// old to begin), it answers with an answer stored for a mark at or after its own, read in the same
+// statement that finds it, and claims the read again only while no read holds the source and no
+// stored answer covers its mark. A save in Settings sets answered_marks to 0, so only an answer for
+// the settings in force covers a mark. A person's
 // sync reads a source turned off in Settings too; no other mark reaches one, and no claim takes one.
 // Each process marks, as it starts and each hour, each source no answer of GitHub reached for a day
 // (Run). It asks GitHub nothing to do so.
@@ -27,8 +29,9 @@
 // Each process claims owed sources, oldest mark first, with up to four reads at once: after a mark
 // it wrote commits, and each minute. A claim holds the source for 5 minutes in the database's time.
 // Before a read asks GitHub anything it checks that its claim is still its own, that no save in
-// Settings came after the claim, and that the claim has 3 minutes or more left, and the read ends
-// when 3 minutes are left. Every store of the read fences on the claim, on the claim's end by the
+// Settings came after the claim, and that the claim has 3 minutes or more left. Its requests end when
+// 3 minutes are left and its writes when the claim ends, both counted from a reading of the clock
+// before that check. Every store of the read fences on the claim, on the claim's end by the
 // database's clock and on the count of saves in Settings the claim read. So a read whose claim
 // another read took (after a stopped process, or a person's sync), whose claim ended, or whose
 // settings a save replaced, stores nothing: no answer, no failure and no retry time. A save leaves a

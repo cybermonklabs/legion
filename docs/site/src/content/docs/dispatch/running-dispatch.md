@@ -659,14 +659,18 @@ A **Refresh** claims the source at once, from any read that holds it: that read 
 Refresh, so it may hold an older head, and it writes nothing. The Refresh answers with what its own
 read stored; when another Refresh or a save in Settings took the source from its read, it answers
 with the answer of a read that began after its mark, and reads again only while no read holds the
-source and no such answer is stored.
+source and no such answer is stored. A save in Settings ends that cover: the Refresh then answers
+with the read the save owes, never with the row the save cleared.
 Each server claims owed sources, oldest mark first, with up to four reads at once: after a mark it
-wrote commits, and each minute. A claim holds the source for 5 minutes by the database's clock, and
-its read ends 2 minutes after the claim. Before its first request to GitHub the read checks that the
-claim is still its own and has 3 minutes or more left, and every write of the read checks that the
-claim is still its own and has not ended, so a read whose claim another server took (after a server
-stopped or paused, or for a Refresh) or whose claim ended writes nothing, not even a failure. One
-read of a source runs at a time, but for a Refresh and the read it took the source from.
+wrote commits, and each minute. A source whose row another transaction holds locked is skipped
+until the next claim. A claim holds the source for 5 minutes by the database's clock, and its read
+ends 2 minutes after the claim. Before its first request to GitHub the read checks that the claim
+is still its own and has 3 minutes or more left; its requests end by 2 minutes after the claim and
+its writes, a failure's included, by the claim's end, both counted from a reading of the clock
+taken before that check. Every write of the read checks that the claim is still its own and has
+not ended, so a read whose claim another server took (after a server stopped or paused, or for a
+Refresh) or whose claim ended writes nothing, not even a failure. One read of a source runs at a
+time, but for a Refresh and the read it took the source from.
 A read GitHub answered, with the notes stored, the notes refused or the App's access refused,
 clears the owed read unless an event marked the source again during the read. A read GitHub did not
 answer (a 5xx, a rate limit, a network failure or the 2-minute deadline, anywhere in the read, the
@@ -674,7 +678,10 @@ lookup of the default branch for the CI checks map included) records the failure
 source owed until its retry time: 1 minute after the first such read, then 2, 4, 8, 16 and 32
 minutes, then each hour.
 A read of an unchanged branch head makes an installation lookup and a head lookup, mints a token
-or reads the repository only when the server holds none of them cached, and reads no tree.
+or reads the repository only when the server holds none of them cached (a token lasts an hour, and
+the default branch is read again after an hour). It lists the `.dispatch` folder too when the last
+read recorded a failure, or when the branch is the repository's default branch and the CI checks
+map's head is not at that commit.
 A sync refuses the notes when one does not parse or a note or the set is over its size limit;
 while the architecture folder keeps its tree, a later sync by a server of the same version records
 the same failure without reading the notes again.

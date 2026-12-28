@@ -113,41 +113,52 @@ func (i *Importer) flight(ctx context.Context, project, repo string, claim *read
 		}
 	}
 	for {
-		if claim == nil {
-			stored, loadErr := i.loadSourceByRepo(syncCtx, project, repo)
-			flight.source = stored.ArchitectureSource
-			return flight, loadErr
-		}
 		source, err := i.readClaimedSource(syncCtx, base, project, repo, flight, claim)
 		flight.source = source
-		if mark == nil || !storedNothing(err) {
+		if mark == nil || !takenFrom(err) {
 			return flight, err
 		}
-		if claim, err = i.awaitAnswer(syncCtx, mark); err != nil {
+		var covered *model.ArchitectureSource
+		if claim, covered, err = i.awaitAnswer(syncCtx, mark); err != nil {
 			return flight, err
+		}
+		if covered != nil {
+			flight.source = *covered
+			return flight, nil
 		}
 	}
 }
 
 // storedNothing says a read ended with nothing stored because it no longer held the source when
-// it began or when it stored: a person's sync then waits for the answer that covers its mark.
+// it began or when it stored, or because the source moved: its claim is given back with no failure.
 func storedNothing(err error) bool {
-	return errors.Is(err, errFenced) || errors.Is(err, errClaimLapsed) || errors.Is(err, errSourceMoved)
+	return takenFrom(err) || errors.Is(err, errSourceMoved)
+}
+
+// takenFrom says a read stored nothing because another read or a save in Settings took the source
+// from it, or its claim was too old to begin: a person's sync then waits for the answer that covers
+// its mark (awaitAnswer).
+func takenFrom(err error) bool {
+	return errors.Is(err, errFenced) || errors.Is(err, errClaimLapsed)
 }
 
 // readClaimedSource reads the source a claim holds and gives the claim back unless a store did. It
-// asks GitHub nothing unless readWindow finds the claim live, and every request it makes ends by
-// the window readWindow answers.
+// asks GitHub nothing unless readWindow finds the claim live. Every request it makes ends by the
+// read's moment readWindow answers, and every write of the read, a failure's included, by the
+// claim's end.
 func (i *Importer) readClaimedSource(ctx, base context.Context, project, repo string, flight *syncFlight, claim *readClaim) (model.ArchitectureSource, error) {
-	window, err := i.readWindow(ctx, claim)
+	clk := cmp.Or[clock.Clock](i.Clock, clock.Real())
+	readBy, leaseEnd, err := i.readWindow(ctx, clk, claim)
 	if err != nil {
 		i.endClaim(claim, false)
 		return model.ArchitectureSource{}, err
 	}
-	readCtx, cancel := cmp.Or[clock.Clock](i.Clock, clock.Real()).WithTimeout(ctx, window)
+	readCtx, cancel := clk.WithDeadline(ctx, readBy)
 	defer cancel()
+	leaseCtx, cancelLease := clk.WithDeadline(base, leaseEnd)
+	defer cancelLease()
 	try, held := githubreads.Hold(readCtx)
-	source, err := i.syncOnce(try, base, project, repo, flight, claim)
+	source, err := i.syncOnce(try, leaseCtx, project, repo, flight, claim)
 	if held.Reached() {
 		held.Keep()
 	} else {
