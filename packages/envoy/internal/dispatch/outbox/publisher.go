@@ -1576,6 +1576,9 @@ func selectEventDestinations(item *batchEvent, look lookup) (*destinations, erro
 			d.list[index].followsThread = d.followers[d.list[index].id]
 		}
 	}
+	if sessionID := payloadString(event.Payload, "session_id"); item.asksUnfollow && sessionID != "" {
+		d.addSession(sessionID, "publish unsubscribe request to", sessionID)
+	}
 	if err := addFollowerRoutes(event, look, d); err != nil {
 		return d, err
 	}
@@ -2151,7 +2154,10 @@ func commentedDocument(event model.Event) string {
 // payload names and that issue's project, which its row leaves null and readBatchSQL joins, so
 // Envelope takes them off as the row holds them. A record that names no issue has no envelope, as
 // a row whose issue the join cannot find has none.
+// An unsubscribe request, a subscription.remove_requested without pending: true, goes out as
+// subscription.removed, the form in which a session's program takes it.
 func Envelope(event model.Event, slug string) (contracts.Envelope, []string, error) {
+	event, _ = asPublished(event)
 	var record *recordIssue
 	if slices.Contains(model.RecordEventTypes, event.Type) {
 		if event.IssueKey == nil {
@@ -2165,6 +2171,14 @@ func Envelope(event model.Event, slug string) (contracts.Envelope, []string, err
 		return contracts.Envelope{}, nil, err
 	}
 	return item, ownerSubjects(event, item), nil
+}
+
+func asPublished(event model.Event) (published model.Event, asksUnfollow bool) {
+	if event.Type != "subscription.remove_requested" || payloadBool(event.Payload, "pending") {
+		return event, false
+	}
+	event.Type = "subscription.removed"
+	return event, true
 }
 
 // ownerSubjects is each subject the outbox publishes event's envelope item on for whoever follows

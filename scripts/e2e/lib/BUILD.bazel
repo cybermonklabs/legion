@@ -18,7 +18,29 @@ tool_harness_test(
         "loopback_dsn_test.py",
         ":credential_guard",
     ],
-    tools = ["postgresql"],
+    tools = [
+        "loopback_libpq",
+        "postgresql",
+    ],
+)
+
+harness_test(
+    name = "parent_waits_junit_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "scripts/e2e/lib",
+        "parent_waits_junit_test",
+    ],
+    data = [
+        "parent-waits-junit.py",
+        "parent_waits_junit_test.py",
+    ],
+)
+
+exports_files(
+    ["parent-waits-junit.py"],
+    visibility = ["//scripts:__pkg__"],
 )
 
 bun_test(
