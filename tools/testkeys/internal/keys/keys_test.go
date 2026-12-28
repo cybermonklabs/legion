@@ -1291,6 +1291,66 @@ func TestTwoListsOfHeadersAreNeverOneName(t *testing.T) {
 	}
 }
 
+// go/build puts .s, .S and .sx in one list, and adds the two preprocessed names to it only for a
+// package that has a cgo file, "which means gcc will compile them" (build.go, after the file
+// walk). Each of the three can include a header from outside its module, so each must be read.
+func TestEachNameTheGoCommandGivesTheAssemblerIsReadForWhatItIncludes(t *testing.T) {
+	for _, name := range []string{"low.s", "low.S", "low.sx"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			header := filepath.Join(t.TempDir(), "value.h")
+			define := func(value string) {
+				t.Helper()
+				if err := os.WriteFile(header, []byte("#define VALUE "+value+"\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			define("1")
+			proxy := t.TempDir()
+			module(t, proxy, "v1.0.0", map[string]string{
+				"third.go": "package third\n\n/*\nstatic int read_value(void) { return 1; }\n*/\nimport \"C\"\n\nfunc N() int { return int(C.read_value()) }\n",
+				name:       "#include \"" + header + "\"\n",
+			})
+			checkout := newUser(t, proxy, nil)
+			checkout.set("CGO_ENABLED", "1")
+			e := engine()
+			e.NeedGraph = false
+			first := checkout.run(e)
+			for test, key := range byName(first) {
+				if len(key) != 64 {
+					t.Fatalf("%s has no key: %s", test, key)
+				}
+			}
+			define("2")
+			all := []string{"TestN", "TestNone"}
+			if got := changedTests(first, checkout.run(e)); !slices.Equal(got, all) {
+				t.Errorf("an edit to the header that %s includes changed the keys of %v, want %v", name, got, all)
+			}
+		})
+	}
+}
+
+// Every kind of file that the go command hands to a compiler, from fileListForExt in
+// $GOROOT/src/go/build/build.go. Each is either read for what it includes, or leaves the binary
+// no key at all. A header is neither: nothing compiles it on its own, and it is read through the
+// include that names it.
+func TestEveryKindOfFileTheGoCommandCompilesIsReadOrLeavesNoKey(t *testing.T) {
+	t.Parallel()
+	header := map[string]bool{".h": true, ".hh": true, ".hpp": true, ".hxx": true}
+	for _, ext := range []string{".c", ".cc", ".cpp", ".cxx", ".m", ".h", ".hh", ".hpp", ".hxx",
+		".f", ".F", ".for", ".f90", ".s", ".S", ".sx", ".swig", ".swigcxx", ".syso"} {
+		file := "name" + ext
+		switch {
+		case header[ext]:
+			if isCompiled(file) || isUnread(file) {
+				t.Errorf("%s is read on its own, but a header is read through the include that names it", ext)
+			}
+		case isCompiled(file) == isUnread(file):
+			t.Errorf("%s: read for its includes = %v, leaves no key = %v; want one of the two", ext, isCompiled(file), isUnread(file))
+		}
+	}
+}
+
 func TestTheAuditedTypeListerCountsOnlyWhereItsListingIsNamed(t *testing.T) {
 	t.Parallel()
 	const reason = "m/own can list the binary's types, and so reach code that nothing mentions"
@@ -1840,6 +1900,37 @@ func TestNativeAssemblyNeedsAnAuditedModuleAndEveryConditionalIncludeMustPass(t 
 	}
 }
 
+// No file of any package changes here, only the reason to refuse the binary, so a kept run learns of
+// it from the binary's own key. This test gives auditedC a list of its own and runs alone.
+func TestAFileTheRepositoryGainsTakesTheKeyFromAKeptRun(t *testing.T) {
+	proxy := t.TempDir()
+	module(t, proxy, "v1.0.0", map[string]string{
+		"third.go": "package third\n\nfunc N() int64\n",
+		"third.s":  "#include \"one.h\"\n\nTEXT \u00b7N(SB),$0-8\n\tMOVQ $ONE, ret+0(FP)\n\tRET\n",
+		"one.h":    "#define ONE 1\n",
+	})
+	c := newUser(t, proxy, nil)
+	c.track()
+	bin := c.load(golist.Options{})
+	i := slices.IndexFunc(bin.Packages, func(p *golist.Package) bool { return p.Path == "example.com/third" })
+	saved := auditedC
+	t.Cleanup(func() { auditedC = saved })
+	auditedC = append(slices.Clone(saved), bin.Packages[i].Module)
+	e := &Engine{Store: store.NewMemory(), Analyser: "test"}
+	for name, key := range byName(runOn(t, e, bin)) {
+		if len(key) != 64 {
+			t.Fatalf("%s has no key: %s", name, key)
+		}
+	}
+	c.write("lib/one.h", "")
+	c.track()
+	for name, key := range byName(runOn(t, e, bin)) {
+		if !strings.Contains(key, "its include of one.h could name the repository's lib/one.h") {
+			t.Errorf("the repository now holds lib/one.h and the kept run gives %s %q, want no key", name, key)
+		}
+	}
+}
+
 func TestCAuditReadsEverySourceAndRejectsForbiddenIncludes(t *testing.T) {
 	t.Parallel()
 	for name, files := range map[string]map[string]string{
@@ -1860,7 +1951,7 @@ func TestCAuditReadsEverySourceAndRejectsForbiddenIncludes(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			a, err := auditC(root)
+			a, err := auditC(root, nil, "")
 			if err != nil || a.Why == "" {
 				t.Fatalf("audit = %+v, %v; want a failed audit", a, err)
 			}
@@ -1892,5 +1983,134 @@ func TestSelectedAssemblySymbolsAreReadEvenWithoutTheModuleAudit(t *testing.T) {
 	}
 	if !slices.Contains(found.Links, link{"dep", "example.com/own.Hidden"}) {
 		t.Fatalf("selected assembly references = %v, want the own-module symbol", found.Links)
+	}
+}
+
+// The checkout whose files git lists is the one that holds a package under test. A replace
+// directive can take one of our own packages from a directory outside that checkout, as
+// packages/envoy/scripts/forced-order.sh does with its copy of nats-server, and such a directory
+// need not be in a repository at all.
+func TestTheRepositoryIsListedFromThePackageUnderTestAndGitSaysWhyItCannotBe(t *testing.T) {
+	t.Parallel()
+	repo, outside := t.TempDir(), t.TempDir()
+	under := filepath.Join(repo, "pkg")
+	if err := os.MkdirAll(under, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(under, "pkg.go"), []byte("package pkg\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	(&checkout{t: t, dir: repo}).track()
+	r := &run{e: engine(),
+		bin:    &golist.Binary{Tests: []*golist.Package{{Path: "example.com/fixture/pkg", Dir: under, Own: true}}},
+		states: []*pkgState{{pkg: &golist.Package{Path: "example.com/replaced", Dir: outside, Own: true}}}}
+	if _, _, err := r.shadow(context.Background(), []string{"textflag.h"}); err != nil {
+		t.Fatalf("shadow: %v, want the files of the checkout that holds the package under test", err)
+	}
+	none := &run{e: engine(), bin: &golist.Binary{Tests: []*golist.Package{{Path: "example.com/replaced", Dir: outside, Own: true}}}}
+	_, _, err := none.shadow(context.Background(), []string{"textflag.h"})
+	if err == nil || !strings.Contains(err.Error(), "not a git repository") {
+		t.Fatalf("shadow outside a repository = %v, want git's own words in the reason", err)
+	}
+}
+
+// Each case of this test gives auditedC a list of its own, as the two tests above it do, so it
+// runs alone as well. The module has the shape of circl, whose assembly climbs out of its own
+// package: the package the binary compiles is below the module root, and the header it includes
+// is in another directory of the module.
+func TestTheAuditReadsWhatTheBinaryCompilesAndWhereTheAssemblerLooks(t *testing.T) {
+	const importer = "package third\n\nimport _ \"example.com/third/dh/x25519\"\n\nfunc N() int { return 1 }\n"
+	const curve = "package x25519\n\nfunc C() int64\n"
+	asm := func(include string) string {
+		return "#include \"textflag.h\"\n#include \"" + include + "\"\nTEXT \u00b7C(SB),NOSPLIT,$0-8\n\tMOVQ $VALUE, ret+0(FP)\n\tRET\n"
+	}
+	files := func(include string, more map[string]string) map[string]string {
+		all := map[string]string{"third.go": importer, "dh/x25519/curve.go": curve,
+			"dh/x25519/curve_amd64.s": asm(include), "math/fp/fp_amd64.h": "#define VALUE 1\n"}
+		maps.Copy(all, more)
+		return all
+	}
+	kept := store.NewMemory()
+	for name, c := range map[string]struct {
+		files map[string]string
+		want  string
+	}{
+		"a file that the binary does not compile makes an include out of a macro": {
+			files: files("../../math/fp/fp_amd64.h", map[string]string{"cgo/sha1.c": "#ifdef CUSTOM\n#include CUSTOM\n#endif\n"})},
+		"the assembler finds an include that climbs to another directory of its module": {
+			files: files("../../math/fp/fp_amd64.h", nil)},
+		"an include that climbs out of its module": {files: files("../../../value.h", nil),
+			want: "dh/x25519/curve_amd64.s includes ../../../value.h, a climbing path"},
+		"an include that climbs to a directory of its module": {files: files("../../math", nil),
+			want: "dh/x25519/curve_amd64.s includes ../../math, a climbing path"},
+		"a second package of the module is audited on its own": {files: files("../../math/fp/fp_amd64.h", map[string]string{
+			"third.go": "package third\n\nimport _ \"example.com/third/dh/x25519\"\n\nfunc N() int64\n",
+			"third.s":  "#include \"/nowhere/value.h\"\nTEXT \u00b7N(SB),NOSPLIT,$0-8\n\tMOVQ $1, ret+0(FP)\n\tRET\n",
+		}), want: "third.s includes /nowhere/value.h, an absolute path"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			proxy := t.TempDir()
+			module(t, proxy, "v1.0.0", c.files)
+			checkout := newUser(t, proxy, nil)
+			checkout.track()
+			bin := checkout.load(golist.Options{})
+			saved := auditedC
+			t.Cleanup(func() { auditedC = saved })
+			for _, pkg := range bin.Packages {
+				if pkg.Path == "example.com/third" {
+					auditedC = append(slices.Clone(saved), pkg.Module)
+				}
+			}
+			e := &Engine{Store: kept, Analyser: "test", Settings: []string{name}}
+			for i := range 2 {
+				for name, key := range byName(runOn(t, e, bin)) {
+					if c.want == "" && len(key) != 64 || c.want != "" && !strings.Contains(key, c.want) {
+						t.Errorf("run %d: %s has %q, want %q (empty means keyed)", i, name, key, c.want)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestACommentThatQuotesALinknameDirectiveLinksNothing(t *testing.T) {
+	t.Parallel()
+	file := filepath.Join(t.TempDir(), "hacks.go")
+	const src = "package hacks\n\nimport _ \"unsafe\"\n\n" +
+		"// //go:linkname directives type-checked by checklinkname.\n\n" +
+		"//go:linkname now runtime.nanotime\nfunc now() int64\n"
+	if err := os.WriteFile(file, []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var found links
+	if err := found.read(&golist.Package{Path: "dep"}, []string{file}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(found.Links, []link{{"dep", "runtime.nanotime"}}) {
+		t.Fatalf("links = %v, want only the symbol of the directive itself", found.Links)
+	}
+}
+
+func TestTheRuntimesBoundedRandomIsAsHarmlessAsItsUnboundedForm(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	reason := func(symbol string) string {
+		t.Helper()
+		file := filepath.Join(dir, strings.ReplaceAll(symbol, ".", "_")+".go")
+		body := "package dep\n\nimport _ \"unsafe\"\n\n//go:linkname rnd " + symbol + "\nfunc rnd(n uint32) uint32\n"
+		if err := os.WriteFile(file, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		r := &run{e: engine(), own: map[string]bool{"example.com/own": true},
+			states: []*pkgState{{pkg: &golist.Package{Path: "dep", Module: "example.com/dep@v1.0.0", Root: dir, GoFiles: []string{file}}}}}
+		return r.dependencyReason(context.Background())
+	}
+	for _, symbol := range []string{"runtime.fastrand", "runtime.fastrandn"} {
+		if why := reason(symbol); why != "" {
+			t.Errorf("a link to %s left no key: %s", symbol, why)
+		}
+	}
+	if why := reason("runtime.findfunc"); !strings.Contains(why, "links to runtime.findfunc") {
+		t.Errorf("a link to runtime.findfunc gives %q, want no key", why)
 	}
 }
