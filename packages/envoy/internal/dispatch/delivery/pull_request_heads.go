@@ -3426,10 +3426,11 @@ func RepositoryUnreadable(err error) bool {
 // It reads histories in turn, under the history and GitHub deadlines on ctx
 // (WithHistoryDeadline, WithGitHubDeadline). A pull request whose history the read stopped at a
 // bound before it saw it whole (GitHub's count cap, the read's page limit, counts that do not add
-// up: historyCutAtBound) makes the whole answer a cut: it writes no row, of that pull request or of
-// any other, and answers that history's failure, so that no reader takes a cut for a whole answer,
-// and its caller leaves the commit's pull requests unread for the repair. A history read that
-// failed (a deadline, GitHub's 5xx) is no cut: its row is written incomplete, as it always was.
+// up, the history deadline: historyCutAtBound) makes the whole answer a cut: it writes no row, of
+// that pull request or of any other, and answers that history's failure, so that no reader takes a
+// cut for a whole answer, and its caller leaves the commit's pull requests unread for the repair.
+// A history read that failed (GitHub's 5xx) is no cut: its row is written incomplete, as it always
+// was.
 //
 // broker is the caller's own event broker, which a row this read re-attributes records its move
 // through (UpsertPullRequestHead); a caller that holds none hands over nil and the move is
