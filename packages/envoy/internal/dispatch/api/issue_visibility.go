@@ -4,13 +4,14 @@ import (
 	"context"
 	"log/slog"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func visibleIssueKeyColumn(key, viewerParam string) string {
-	return "case when not " + issueKeyHiddenSQL(key, viewerParam) + " then " + key + " end"
+	return "case when not " + access.IssueKeyHiddenClause(key, viewerParam) + " then " + key + " end"
 }
 
 func projectIssueSummaries(ctx context.Context, q store.Queryer, issues []displaymodel.IssueSummary) error {
