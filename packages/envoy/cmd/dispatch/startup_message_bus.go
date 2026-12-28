@@ -32,7 +32,7 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 		slog.Info("dispatch: NATS publisher disabled")
 	} else if runner.allows(jobNATSStreamPresence) {
 		var err error
-		options := serverClient(bus.WithEnvironment(env.lookup), bus.WithName("dispatch"))
+		options := boot.serverClient(bus.WithEnvironment(env.lookup), bus.WithName("dispatch"))
 		if boot.StreamKeepPeriod > 0 {
 			options = append(options, bus.WithKeepInterval(boot.StreamKeepPeriod))
 		}
@@ -70,7 +70,7 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 				slog.Info("dispatch: agent conversation relay off: it needs NATS")
 			}
 		} else {
-			streamConn, err := bus.Dial("dispatch-agent-stream", envoyConfig.Envoy.NatsURLs, env.lookup, serverBus()...)
+			streamConn, err := bus.Dial("dispatch-agent-stream", envoyConfig.Envoy.NatsURLs, env.lookup, boot.serverBus()...)
 			if err != nil {
 				slog.Error("dispatch: connect the agent conversation relay", "error", err)
 				state.exitBoot()
@@ -98,12 +98,17 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 	return closeStream, closeNATS
 }
 
-func serverBus() []bus.DialOption {
-	return []bus.DialOption{bus.WithConnectInBackground(), bus.WithSilentCutDetection()}
+// natsConnectTimeout bounds each dial and handshake of a deployment's NATS connections.
+const natsConnectTimeout = bus.ConnectTimeout
+
+// serverBus is the options of each NATS connection the server makes. A test process's
+// DISPATCH_TEST_NATS_CONNECT_TIMEOUT bounds each dial and handshake in place of natsConnectTimeout.
+func (boot bootConfig) serverBus() []bus.DialOption {
+	return []bus.DialOption{bus.WithConnectInBackground(), bus.WithSilentCutDetection(), bus.WithConnectTimeout(boot.NATSConnectTimeout)}
 }
 
-func serverClient(extra ...bus.ConnectOption) []bus.ConnectOption {
-	for _, option := range serverBus() {
+func (boot bootConfig) serverClient(extra ...bus.ConnectOption) []bus.ConnectOption {
+	for _, option := range boot.serverBus() {
 		extra = append(extra, option)
 	}
 	return extra

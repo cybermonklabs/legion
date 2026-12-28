@@ -124,23 +124,28 @@ func refusedDispatchPort(t *testing.T) int {
 
 func TestAServerWhoseBusDoesNotAnswerServes(t *testing.T) {
 	t.Parallel()
-	checkDispatchStartsWithoutNATS(t, "nats://"+testport.Refused(t))
+	checkDispatchStartsWithoutNATS(t, "nats://"+testport.Refused(t), nil)
 }
+
+// heldHandshakeBound bounds each NATS dial and handshake of a test process whose NATS never
+// answers a handshake, in place of a deployment's five seconds, which its boot waits out once for
+// each connection it makes.
+const heldHandshakeBound = time.Second
 
 func TestAServerWhoseBusHandshakeHangsServesAfterTheBound(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
 	hold := testnats.StartHandshakeHold(t, url)
 	held := hold.Hold()
-	checkDispatchStartsWithoutNATS(t, hold.URL())
+	checkDispatchStartsWithoutNATS(t, hold.URL(), map[string]string{"DISPATCH_TEST_NATS_CONNECT_TIMEOUT": heldHandshakeBound.String()})
 	testwait.Receive(t, "the proxy to hold a NATS handshake", held)
 	hold.Release()
 }
 
-func checkDispatchStartsWithoutNATS(t *testing.T, url string) *dispatchProcess {
+func checkDispatchStartsWithoutNATS(t *testing.T, url string, env map[string]string) *dispatchProcess {
 	t.Helper()
 	database := storetest.Open(t)
-	p := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{NATSURL: url, SkipProvision: true})
+	p := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{NATSURL: url, SkipProvision: true, Env: env})
 	p.waitHealthy(t)
 	if status, health := p.health(t); status != http.StatusOK || !health.OK || health.NATS == nil || *health.NATS || health.MissingStreams != nil {
 		t.Fatalf("/healthz with no NATS answer = %d %+v, want 200, ok true, nats false and missing_streams null", status, health)
@@ -156,7 +161,7 @@ func TestAServerWhoseBusAnswersLateWithoutTheStreamReportsIt(t *testing.T) {
 	t.Parallel()
 	srv, url := testnats.Start(t)
 	srv.Stop(t)
-	p := checkDispatchStartsWithoutNATS(t, url)
+	p := checkDispatchStartsWithoutNATS(t, url, nil)
 	srv.Start(t)
 	waitForStreamHealthAndMetric(t, p, []string{bus.Stream}, 1)
 	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})

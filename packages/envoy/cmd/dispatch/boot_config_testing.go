@@ -60,6 +60,9 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		{"DISPATCH_TEST_SEARCH_INDEX_RETRY", &boot.SearchIndexRetry},
 		{"DISPATCH_TEST_HTTP_DRAIN", &boot.HTTPDrain},
 		{"DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT", &boot.ShutdownProbe},
+		{"DISPATCH_TEST_BOOT_PROBE_TIMEOUT", &boot.BootProbeTimeout},
+		{"DISPATCH_TEST_STOP_GRACE", &boot.StopGrace},
+		{"DISPATCH_TEST_NATS_CONNECT_TIMEOUT", &boot.NATSConnectTimeout},
 		{"DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT", &boot.SearchFillReleaseTimeout},
 		{"DISPATCH_TEST_RATE_READING_BEFORE_RESET", &boot.RateReadingBeforeReset},
 		{"DISPATCH_TEST_GITHUB_RATE_PUBLISH_PERIOD", &boot.GitHubRatePublishPeriod},
@@ -113,9 +116,18 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 	}
 	problems.invalid("DISPATCH_TEST_SEARCH_INDEX_BACKGROUND", testHookBool(env, "DISPATCH_TEST_SEARCH_INDEX_BACKGROUND", boot.TestHooksEnabled, &boot.SearchIndexBackground))
 	problems.invalid(blockIndexWakeSetting, testHookBool(env, blockIndexWakeSetting, boot.TestHooksEnabled, &boot.BlockIndexTestWake))
-	if boot.HTTPDrain > httpDrainBeforeDocuments {
-		problems.invalid("DISPATCH_TEST_HTTP_DRAIN", fmt.Errorf("DISPATCH_TEST_HTTP_DRAIN=%q (expected at most %s, a deployment's drain: what the %s stop grace leaves after the document service's %s budget and a 5s reserve)",
-			strings.TrimSpace(env.get("DISPATCH_TEST_HTTP_DRAIN")), httpDrainBeforeDocuments, stopGrace, documentShutdownTimeout))
+	grace := stopGrace
+	if requested := boot.StopGrace; requested != 0 {
+		if requested > stopGrace || httpDrainWithin(requested) <= 0 {
+			problems.invalid("DISPATCH_TEST_STOP_GRACE", fmt.Errorf("DISPATCH_TEST_STOP_GRACE=%q (expected more than %s, the document service's %s budget and the %s exit reserve, and at most %s, a deployment's stop grace)",
+				strings.TrimSpace(env.get("DISPATCH_TEST_STOP_GRACE")), documentShutdownTimeout+shutdownExitReserve, documentShutdownTimeout, shutdownExitReserve, stopGrace))
+		} else {
+			grace = requested
+		}
+	}
+	if drain := httpDrainWithin(grace); boot.HTTPDrain > drain {
+		problems.invalid("DISPATCH_TEST_HTTP_DRAIN", fmt.Errorf("DISPATCH_TEST_HTTP_DRAIN=%q (expected at most %s, the drain: what the %s stop grace leaves after the document service's %s budget and a 5s reserve)",
+			strings.TrimSpace(env.get("DISPATCH_TEST_HTTP_DRAIN")), drain, grace, documentShutdownTimeout))
 	}
 	if boot.DefineBound > api.DefineBound {
 		problems.invalid("DISPATCH_TEST_DEFINE_BOUND", fmt.Errorf("DISPATCH_TEST_DEFINE_BOUND=%q (expected at most %s, a deployment's bound on one Define: a test shortens it, never lengthens it)",
@@ -124,6 +136,14 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 	if boot.ShutdownProbe > store.HealthProbeTimeout {
 		problems.invalid("DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT", fmt.Errorf("DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT=%q (expected at most %s, a deployment's probe: the store's own bound on a health probe, which bounds every probe whatever the setting)",
 			strings.TrimSpace(env.get("DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT")), store.HealthProbeTimeout))
+	}
+	if boot.BootProbeTimeout > bootProbeTimeout {
+		problems.invalid("DISPATCH_TEST_BOOT_PROBE_TIMEOUT", fmt.Errorf("DISPATCH_TEST_BOOT_PROBE_TIMEOUT=%q (expected at most %s, a deployment's boot probe: a test shortens it, never lengthens it)",
+			strings.TrimSpace(env.get("DISPATCH_TEST_BOOT_PROBE_TIMEOUT")), bootProbeTimeout))
+	}
+	if boot.NATSConnectTimeout > natsConnectTimeout {
+		problems.invalid("DISPATCH_TEST_NATS_CONNECT_TIMEOUT", fmt.Errorf("DISPATCH_TEST_NATS_CONNECT_TIMEOUT=%q (expected at most %s, a deployment's bound on each NATS dial and handshake: a test shortens it, never lengthens it)",
+			strings.TrimSpace(env.get("DISPATCH_TEST_NATS_CONNECT_TIMEOUT")), natsConnectTimeout))
 	}
 	if boot.SearchFillReleaseTimeout > textversions.MaxReleaseTimeout {
 		problems.invalid("DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT", fmt.Errorf("DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT=%q (expected at most %s, a deployment's release: the keyword fill's hold renewal interval, which bounds every release whatever the setting)",

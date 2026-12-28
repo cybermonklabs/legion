@@ -328,6 +328,10 @@ func options(lines *callbackLines, name string, urls []string, callbacks connect
 
 const connectTimeout = 5 * time.Second
 
+// ConnectTimeout bounds each dial and handshake of a connection unless WithConnectTimeout names
+// another bound.
+const ConnectTimeout = connectTimeout
+
 const (
 	connectTries     = 10
 	connectRetryWait = time.Second

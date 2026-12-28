@@ -417,6 +417,61 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	"DISPATCH_TEST_CREDENTIAL_CHECK": func(t *testing.T) {
 		refusedWith(t, map[string]string{"DISPATCH_TEST_CREDENTIAL_CHECK": "15s"}, "DISPATCH_TEST_HOOKS=1 required")
 	},
+	"DISPATCH_TEST_BOOT_PROBE_TIMEOUT": func(t *testing.T) {
+		const name = "DISPATCH_TEST_BOOT_PROBE_TIMEOUT"
+		if got := bootProbe(resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1"})); got != 30*time.Second {
+			t.Errorf("%s unset: the boot probe's bound = %s, want a deployment's 30s", name, got)
+		}
+		if got := bootProbe(resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "3s"})); got != 3*time.Second {
+			t.Errorf("%s=3s: the boot probe's bound = %s, want 3s", name, got)
+		}
+		for _, raw := range []string{"0s", "-1s", "invalid"} {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: raw}, "expected a positive Go duration")
+		}
+		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "30001ms"}, "expected at most 30s")
+		refusedWith(t, map[string]string{name: "3s"}, "DISPATCH_TEST_HOOKS=1 required")
+	},
+	"DISPATCH_TEST_STOP_GRACE": func(t *testing.T) {
+		const name = "DISPATCH_TEST_STOP_GRACE"
+		if got := shutdownGrace(resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1"})); got != 30*time.Second {
+			t.Errorf("%s unset: the stop grace = %s, want a deployment's 30s", name, got)
+		}
+		if got := httpDrainWithin(30 * time.Second); got != 11*time.Second {
+			t.Errorf("a deployment's HTTP drain = %s, want 11s: 30s less the document service's 14s and the 5s reserve", got)
+		}
+		boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "20s"})
+		if got := shutdownGrace(boot); got != 20*time.Second {
+			t.Errorf("%s=20s: the stop grace = %s, want 20s", name, got)
+		}
+		if got := httpDrainWithin(shutdownGrace(boot)); got != time.Second {
+			t.Errorf("%s=20s: the HTTP drain = %s, want 1s", name, got)
+		}
+		for _, raw := range []string{"0s", "-1s", "invalid"} {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: raw}, "expected a positive Go duration")
+		}
+		for _, raw := range []string{"19s", "30001ms"} {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: raw}, "expected more than 19s")
+		}
+		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "20s", "DISPATCH_TEST_HTTP_DRAIN": "1001ms"}, "DISPATCH_TEST_HTTP_DRAIN=\"1001ms\" (expected at most 1s")
+		refusedWith(t, map[string]string{name: "20s"}, "DISPATCH_TEST_HOOKS=1 required")
+	},
+	"DISPATCH_TEST_NATS_CONNECT_TIMEOUT": func(t *testing.T) {
+		const name = "DISPATCH_TEST_NATS_CONNECT_TIMEOUT"
+		if natsConnectTimeout != 5*time.Second {
+			t.Errorf("a deployment's NATS connect timeout = %s, want 5s", natsConnectTimeout)
+		}
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1"}); boot.NATSConnectTimeout != 0 {
+			t.Errorf("%s unset: NATSConnectTimeout = %s, want 0, which keeps the bus's 5s", name, boot.NATSConnectTimeout)
+		}
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "1s"}); boot.NATSConnectTimeout != time.Second {
+			t.Errorf("%s=1s: NATSConnectTimeout = %s, want 1s", name, boot.NATSConnectTimeout)
+		}
+		for _, raw := range []string{"0s", "-1s", "invalid"} {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: raw}, "expected a positive Go duration")
+		}
+		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "5001ms"}, "expected at most 5s")
+		refusedWith(t, map[string]string{name: "1s"}, "DISPATCH_TEST_HOOKS=1 required")
+	},
 })
 
 func oidcGiveUpEndsEachIssuerRead(t *testing.T) {

@@ -107,7 +107,7 @@ func TestDispatchArmsNATSExitBeforeClosingHTTPListener(t *testing.T) {
 	}
 	service := docs.New(docs.Deps{Store: database, Events: events.NewBroker()})
 	deadline, err := serveUntilStopped(ctx, stop, server, startServing(stop, server, listener), service, database.Pool,
-		arm, func() {}, func() {}, func() {}, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0))
+		arm, func() {}, func() {}, func() {}, nil, nil, httpDrainBeforeDocuments, stopGrace, shutdownProbes(0))
 	if err != nil || armed.IsZero() || !armed.Equal(deadline) {
 		t.Fatalf("shutdown returned deadline %v and error %v, arm received %v", deadline, err, armed)
 	}
@@ -228,9 +228,12 @@ func TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument(t *tes
 
 func TestSIGTERMWhileAWriteWaitsOnALockCommitsItAndAnswersBeforeExit(t *testing.T) {
 	t.Parallel()
-	const lockHeldAfterSIGTERM = stopGrace - 3*time.Second
+	const grace = 20 * time.Second
+	const lockHeldAfterSIGTERM = grace - 3*time.Second
 	database := storetest.Open(t)
-	process := startDispatchProcess(t, database.Pool.Config().ConnString())
+	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
+		Env: map[string]string{"DISPATCH_TEST_STOP_GRACE": grace.String()},
+	})
 	process.waitHealthy(t)
 	key, artifactID := process.createIssue(t)
 	waitForSettlementOwed(t, database, artifactID, false)
@@ -858,7 +861,7 @@ func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 	go func() {
 		server := &http.Server{Handler: http.NotFoundHandler()}
 		_, err := serveUntilStopped(ctx, cancel, server, startServing(cancel, server, listener), documentService,
-			database.Pool, func(time.Time) {}, func() {}, stopIntakes, func() {}, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0))
+			database.Pool, func(time.Time) {}, func() {}, stopIntakes, func() {}, nil, nil, httpDrainBeforeDocuments, stopGrace, shutdownProbes(0))
 		served <- err
 	}()
 	cancel()

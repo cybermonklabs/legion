@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -45,6 +46,18 @@ const documentShutdownReserve = 5 * time.Second
 
 const httpDrainBeforeDocuments = stopGrace - shutdownExitReserve - documentShutdownTimeout
 
+// shutdownGrace is the stop grace a process's shutdown fits in: a deployment's stopGrace, or the
+// shorter DISPATCH_TEST_STOP_GRACE of a test process.
+func shutdownGrace(boot bootConfig) time.Duration {
+	return cmp.Or(boot.StopGrace, stopGrace)
+}
+
+// httpDrainWithin is what grace leaves the HTTP drain after the document service's budget and the
+// exit reserve; httpDrainBeforeDocuments is a deployment's.
+func httpDrainWithin(grace time.Duration) time.Duration {
+	return grace - shutdownExitReserve - documentShutdownTimeout
+}
+
 const silentProbes = 3
 
 const drainPollInterval = 250 * time.Millisecond
@@ -77,7 +90,7 @@ func startServing(cancel context.CancelFunc, server *http.Server, listener net.L
 }
 
 func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *http.Server, serveErr <-chan error,
-	documentService *docs.Service, pool *store.Pool, armExit func(time.Time), waitBackground, waitIntakes, deregister func(), lost <-chan error, outboxStopped <-chan struct{}, httpDrain time.Duration, probes silenceBounds) (time.Time, error) {
+	documentService *docs.Service, pool *store.Pool, armExit func(time.Time), waitBackground, waitIntakes, deregister func(), lost <-chan error, outboxStopped <-chan struct{}, httpDrain, grace time.Duration, probes silenceBounds) (time.Time, error) {
 	var refused error
 	select {
 	case <-ctx.Done():
@@ -85,7 +98,7 @@ func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *h
 		slog.Error("dispatch: this server process no longer shares its signing keys with a live server process", "error", refused)
 		cancel()
 	}
-	exitDeadline := time.Now().Add(stopGrace - shutdownExitReserve)
+	exitDeadline := time.Now().Add(grace - shutdownExitReserve)
 	armExit(exitDeadline)
 	pool.ArmLeaseExit(exitDeadline)
 	slog.Info("dispatch: shutting down")

@@ -115,6 +115,9 @@ type bootConfig struct {
 	SearchIndexRetry              time.Duration
 	HTTPDrain                     time.Duration
 	ShutdownProbe                 time.Duration
+	BootProbeTimeout              time.Duration
+	StopGrace                     time.Duration
+	NATSConnectTimeout            time.Duration
 	SearchFillReleaseTimeout      time.Duration
 	RateReadingBeforeReset        time.Duration
 	GitHubRatePublishPeriod       time.Duration

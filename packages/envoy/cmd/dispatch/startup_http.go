@@ -101,7 +101,7 @@ func (state *startupState) joinProcessRegistry() (*processes.Registration, error
 		EmbedderIdentity:   embedderIdentity,
 		FileStore:          state.fileStore != nil,
 		MergeableReadSince: state.mergeableReadSince,
-	}, state.release.DashboardAssets, state.gate)
+	}, state.release.DashboardAssets, state.gate, bootProbe(state.boot))
 }
 
 func (state *startupState) prepareServer() {
@@ -300,12 +300,13 @@ func (state *startupState) serve() {
 		state.waitPush()
 		waitForJob(deferredIndexesDone)
 	}
-	httpDrain := cmp.Or(boot.HTTPDrain, httpDrainBeforeDocuments)
+	grace := shutdownGrace(boot)
+	httpDrain := cmp.Or(boot.HTTPDrain, httpDrainWithin(grace))
 	if !boot.MigrateStep {
 		state.serveErr = startServing(cancel, state.server, state.listener)
 	}
 	exitDeadline, err := serveUntilStopped(ctx, cancel, state.server, state.serveErr, documentService, database.Pool, background.ArmExit, waitBackground, waitIntakes,
-		deregisterAfterDrain(registration), registration.Lost(), outboxStopped, httpDrain, shutdownProbes(boot.ShutdownProbe))
+		deregisterAfterDrain(registration), registration.Lost(), outboxStopped, httpDrain, grace, shutdownProbes(boot.ShutdownProbe))
 	state.exitDeadline = exitDeadline
 	if err != nil {
 		slog.Error("dispatch: serve", "error", err)

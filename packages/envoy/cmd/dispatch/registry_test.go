@@ -31,6 +31,10 @@ const bootProbeDeadline = `msg="dispatch: register this server process" ` +
 
 const registryRefusalLine = "a live server process refuses this one's signing keys; waiting for its heartbeat to lapse"
 
+// heldBootProbe bounds the boot probe of a test whose first probe Postgres never answers, in place
+// of a deployment's bootProbeTimeout, which the test would otherwise wait out.
+const heldBootProbe = 3 * time.Second
+
 func TestTheBootProbeOutlastsTheWarmProbesBoundAndLeavesTheFirstHealthzWarm(t *testing.T) {
 	t.Parallel()
 	checkBootWithSlowPostgres(t, false)
@@ -109,6 +113,7 @@ func TestAStepOnProcessWhoseBootProbeTimesOutRegistersOnceTheDatabaseAnswers(t *
 	query.Del("connect_timeout")
 	dsn.RawQuery = query.Encode()
 	env["DATABASE_URL"] = dsn.String()
+	env["DISPATCH_TEST_BOOT_PROBE_TIMEOUT"] = heldBootProbe.String()
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p, "registry")
 	p.awaitLog(t, `msg="dispatch: database connection failed during registration; retrying"`,

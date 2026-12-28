@@ -105,6 +105,7 @@ type connectOpts struct {
 	clock                       clock.Clock
 	dialClock                   clock.Clock
 	reconnectWait               time.Duration
+	connectTimeout              time.Duration
 	requestWait                 time.Duration
 	connectedVersion            func(context.Context, *nats.Conn) (string, error)
 	unreadable                  unreadableSeries
@@ -126,6 +127,9 @@ func (o connectOpts) connectionSettings(credential nats.Option) nats.Option {
 	}
 	if o.reconnectWait != 0 {
 		settings = append(settings, nats.ReconnectWait(o.reconnectWait))
+	}
+	if o.connectTimeout > 0 {
+		settings = append(settings, nats.Timeout(o.connectTimeout))
 	}
 	if len(settings) == 1 {
 		return credential
@@ -301,6 +305,13 @@ func WithDialClock(c clock.Clock) DialOption {
 
 func WithReconnectWait(d time.Duration) DialOption {
 	return func(o *connectOpts) { o.reconnectWait = d }
+}
+
+// WithConnectTimeout bounds each dial and handshake of the connection by d in place of
+// ConnectTimeout, for a test whose NATS never answers a handshake and would otherwise wait the
+// full bound out once per client. Zero keeps ConnectTimeout.
+func WithConnectTimeout(d time.Duration) DialOption {
+	return func(o *connectOpts) { o.connectTimeout = d }
 }
 
 func WithRequestWait(d time.Duration) ConnectOption {
