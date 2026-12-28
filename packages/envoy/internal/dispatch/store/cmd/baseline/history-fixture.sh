@@ -1,21 +1,22 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-git=$PWD/$1
-go=$(readlink -f "$PWD/$2")
-downloader=$PWD/$3
-pinned=$PWD/$4
-out=$PWD/$5
+git=$1
+go=$(readlink -f "$2")
+downloader=$3
+pinned=$4
+out=$5
 main=$6
 depth=$7
 source=$8
 source_sha256=$9
 release=${10}
 release_sha256=${11}
+umask 022
 work=$(mktemp -d "${TMPDIR:-/tmp}/baseline-history.XXXXXX")
 trap 'chmod -R u+w -- "$work" 2>/dev/null; rm -rf -- "$work"' EXIT
 mkdir -p "$work/home" "$work/module" "$out"
-export HOME="$work/home" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_NO_REPLACE_OBJECTS=1
+export HOME="$work/home" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_NO_REPLACE_OBJECTS=1 GIT_TERMINAL_PROMPT=0
 
 repo=$work/repo
 upstream=$work/upstream

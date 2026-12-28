@@ -6,7 +6,7 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/me/answers", Caller: callerRule{Kind: callerPerson}, Versions: onlyV2,
 		Sight: sightOpenOnly,
-		Read:  declaredRead("GET /api/v1/me/answers"),
+		Read:  s.declaredRead("GET /api/v1/me/answers"),
 		Description: "The caller's own answers and replies on asks across issues and project documents, newest " +
 			"first, keyed by kind: an answer item carries the ask.answered event's answer, whether it is still the " +
 			"ask's current one, the id of that event, the personal token it was made through, and the caller's agree " +
