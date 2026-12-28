@@ -148,7 +148,9 @@ export function nestsPastGoDepth(text: string): boolean {
   return false;
 }
 
-export function readNativeJson(text: string): unknown {
+/** The value of the JSON `text` as Go reads it. Of a member that an object names twice it keeps the
+ *  last, as encoding/json does, and adds that object to `doubled`. */
+export function readNativeJson(text: string, doubled?: WeakSet<object>): unknown {
   if (nestsPastGoDepth(text)) {
     throw new SyntaxError(
       `JSON nested more than ${JSON_MAX_NESTING_DEPTH} levels deep, which encoding/json refuses`
@@ -194,6 +196,7 @@ export function readNativeJson(text: string): unknown {
           const key = readString();
           skipBlank();
           at++;
+          if (Object.hasOwn(object, key)) doubled?.add(object);
           Object.defineProperty(object, key, {
             value: readValue(),
             writable: true,
