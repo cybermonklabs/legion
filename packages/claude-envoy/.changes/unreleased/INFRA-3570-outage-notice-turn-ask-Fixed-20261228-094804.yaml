@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A claimed Claude Code pane or Codex worker now asks the Legion daemon before an Envoy outage notice that wakes the session starts a turn (GitHub topics withheld, and GitHub topics followed again). While the daemon holds the turn for a pod replacement, the notice is shown with no turn, so the session still sees it. A session with no Legion claim asks nothing and is told as before.
+time: 2026-12-28T09:48:04Z
+custom:
+    Issue: INFRA-3570

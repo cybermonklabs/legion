@@ -2282,13 +2282,30 @@ function installRelay(
     await ledger.released(topics, settledShortKeys)
   }
 
+  const wakingNotice = async (text: string): Promise<void> => {
+    const gate = options.turnAsk?.()
+    if (gate === undefined) return showNotice(text)
+    const ask = `outage:${crypto.randomUUID()}`
+    if (!(await turnAsker.ask(gate, ask))) return showStatus(text)
+    if (vars.shuttingDown) {
+      turnAsker.notStarted(gate, ask)
+      return
+    }
+    try {
+      await showNotice(text)
+    } catch (error) {
+      turnAsker.notStarted(gate, ask)
+      throw error
+    }
+  }
+
   const inboundOutage = inboundUnavailableWithTopics(
     (outage) => {
       const { line, told, wakes } = INBOUND_UNAVAILABLE_LINES[outage.kind]
       const retrying = registrations.retryingText(UNREACHED_RETRY_TEXT)
       sessionStderr(line(outage.why, retrying))
       const text = inboundUnavailableNoticeText(outage, retrying)
-      const shown = wakes ? showNotice(text) : showStatus(text)
+      const shown = wakes ? wakingNotice(text) : showStatus(text)
       shown.catch((noticeError: unknown) => {
         sessionStderr(
           `envoy-channel: the session could not be told ${told} — ${messageFor(noticeError)}\n`,
@@ -2300,7 +2317,7 @@ function installRelay(
         const { line, told, wakes } = INBOUND_RESTORED_LINES[kind]
         sessionStderr(line)
         const text = inboundRestoredNoticeText(kind)
-        const shown = wakes ? showNotice(text) : showStatus(text)
+        const shown = wakes ? wakingNotice(text) : showStatus(text)
         shown.catch((noticeError: unknown) => {
           sessionStderr(
             `envoy-channel: the session could not be told ${told} — ${messageFor(noticeError)}\n`,

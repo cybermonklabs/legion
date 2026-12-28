@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import { legacyAgentSubject } from "@legion/contracts"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
+import { EnvoyApiError } from "@legion/envoy-client/transport"
 import type { TurnAskGate } from "@legion/pi-shared/turn-ask"
 import { startChannelSession } from "../src/envoy-channel-server"
 import { SessionIdentity } from "../src/session-identity"
@@ -132,6 +133,55 @@ test("C4: while the daemon is unreachable the frame is held and the ask forgotte
     await waitFor(async () => model.forgets.length === 3, "the three forgets")
     expect(shown("outage")).toBe(1)
     expect(model.asks).toEqual(["evt-outage", "evt-outage", "evt-outage", "evt-outage"])
+  } finally {
+    await session.shutdown()
+  }
+})
+
+test("an outage notice that would wake the session asks the daemon first: a held one is shown with no turn, and an allowed one wakes the session", async () => {
+  let allow = false
+  const model = daemon(async () => allow)
+  let refusing = true
+  const notifier = new FakeNotifier()
+  const client = recordingClient([], {
+    subscribe: async () => {
+      if (!refusing) return { ...noInterest(), delivery: CONSUMER }
+      throw new EnvoyApiError({
+        method: "POST",
+        url: "http://127.0.0.1:4000/v1/interests/subscribe",
+        status: 503,
+        responseBody: JSON.stringify({
+          error: "the repositories of PRIV's issues could not be read",
+          reason: "repositories_unknown",
+        }),
+      })
+    },
+  })
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity(SESSION, "/tmp"), scratchState(), {
+      connection: new FakeNats(),
+      notifier,
+      client,
+      heartbeatMs: 10,
+      turnAsk: () => model.gate,
+    }),
+  )
+  const notices = () => notifier.notifications.filter((written) => written.eventId === undefined)
+  try {
+    await waitFor(async () => notices().length === 1, "the notice that GitHub topics are withheld")
+    expect(notices()[0]?.content).toContain("Envoy GitHub topics withheld")
+    expect(notices()[0]?.status).toBe(true)
+    allow = true
+    refusing = false
+    await waitFor(async () => notices().length === 2, "the notice that they are followed again")
+    expect(notices()[1]?.content).toContain("Envoy GitHub topics followed again")
+    expect(notices()[1]?.status).toBeUndefined()
+    expect(model.asks).toEqual([
+      expect.stringMatching(/^outage:/),
+      expect.stringMatching(/^outage:/),
+    ])
+    expect(new Set(model.asks).size).toBe(2)
+    expect(model.forgets).toEqual([])
   } finally {
     await session.shutdown()
   }
