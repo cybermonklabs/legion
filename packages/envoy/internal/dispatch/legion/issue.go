@@ -246,6 +246,24 @@ func (a *Admission) BlockersOf(key string) []string {
 	return []string{}
 }
 
+// withheldBlockers is the issues whose Blockers list lacks an issue that the reader may not see
+// (BlockedIssue.Withheld), by Blockers' rule of the last entry.
+func (a *Admission) withheldBlockers() map[string]bool {
+	if a == nil {
+		return nil
+	}
+	withheld := make(map[string]bool, len(a.Blocked))
+	for _, blocked := range a.Blocked {
+		withheld[blocked.Issue] = blocked.Withheld
+	}
+	return withheld
+}
+
+// IsBlocked is whether an issue holds key, one that the reader may not see included.
+func (a *Admission) IsBlocked(key string) bool {
+	return len(a.Blockers()[key]) > 0 || a.withheldBlockers()[key]
+}
+
 // IssueCurrent is one issue's Legion state as Dispatch holds it (ReadIssue): whether the daemon
 // records the issue, its newest observations, whether Dispatch saw its phase start, and the
 // project's admission block, which places it in the waiting line and names what holds it.

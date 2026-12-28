@@ -454,7 +454,9 @@ func filterLegionAdmission(admission *legion.Admission, seen map[string]bool) {
 		return hidden(blocked.Issue)
 	})
 	for index := range admission.Blocked {
-		admission.Blocked[index].BlockedBy = slices.DeleteFunc(admission.Blocked[index].BlockedBy, hidden)
+		blocked := &admission.Blocked[index]
+		blocked.Withheld = slices.ContainsFunc(blocked.BlockedBy, hidden)
+		blocked.BlockedBy = slices.DeleteFunc(blocked.BlockedBy, hidden)
 	}
 	admission.Held = slices.DeleteFunc(admission.Held, func(held legion.HeldIssue) bool {
 		return hidden(held.Issue)
@@ -688,7 +690,7 @@ func (p *legionBoardPopulation) placeCards() map[string][]legionBoardCard {
 			if use := legion.SlotUse(card.Phase, card.Roles, card.Slot, childWorks[card.Key]); use != "" {
 				card.SlotUse = &use
 			}
-			card.Waiting = cardWaiting(card, column)
+			card.Waiting = cardWaiting(card, column, line.BlockerWithheld(card.Key))
 		}
 	}
 	return cards
@@ -742,10 +744,11 @@ func (p *legionBoardPopulation) card(issue *legionBoardIssue, blockedBy []string
 	return card
 }
 
-func cardWaiting(card *legionBoardCard, column string) *legionBoardWaiting {
+func cardWaiting(card *legionBoardCard, column string, blockerWithheld bool) *legionBoardWaiting {
 	waiting := legion.CardWaiting(legion.WaitingInput{
 		Phase: card.Phase, Column: column, WaitingPlace: card.WaitingPlace,
-		BlockedBy: card.BlockedBy, PhaseSince: card.PhaseSince, WaitingOn: (*legion.Wait)(card.WaitingOn),
+		BlockedBy: card.BlockedBy, BlockerWithheld: blockerWithheld,
+		PhaseSince: card.PhaseSince, WaitingOn: (*legion.Wait)(card.WaitingOn),
 	})
 	if waiting == nil {
 		return nil
