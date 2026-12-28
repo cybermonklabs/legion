@@ -562,8 +562,10 @@ reuse the tests' results. The build starts Oh My Pi twice, to unpack its natives
 plugin, and kills either start after 300 s. The load took 23 s in a busy pod and the unpacking less,
 so only a hang reaches that.
 Bazel declares the `omp` tool for linux x86_64 alone (the pinned release's only Linux archive is
-linux-x64), so Bazel skips these targets on another machine. `extensions/envoy.test.ts` runs in
-three targets, each a part of its rows by name:
+linux-x64), so Bazel skips these targets on another machine. Every test file that no other target
+names runs in `bun_test`. `bun_test_lifecycle` and `bun_test_registration` name their files, because
+one 60 s target does not hold them all on a busy machine. The three are `small`, with
+`--timeout 50000`. `extensions/envoy.test.ts` runs in three targets, each a part of its rows by name:
 `bun_test_envoy_host_switches`, `bun_test_envoy_a_rows` and `bun_test_envoy`.
 
 ## Published package
