@@ -18,6 +18,7 @@ import {
   jsonObject,
   openRollout,
   presentRollouts,
+  refuseCompressed,
   readExactly,
   rolloutHead,
   threadRollouts,
@@ -328,14 +329,15 @@ export function createCodexRecordRows(options: {
     const keys = new Set(shown.map(({ key }) => key))
     const missing = recorded.filter((row) => !keys.has(rolloutRowKey(row)))
     if (missing.length === 0) return shown
-    const files = new Set(missing.map(rolloutFile))
-    const present =
-      options.thread === binding.sessionId ? files : await presentRollouts(options.codexHome, files)
+    const present = await presentRollouts(options.codexHome, new Set(missing.map(rolloutFile)))
+    const isOnlyThread = options.thread === binding.sessionId
     const lost = missing.find((row) => {
       const file = rolloutFile(row)
-      return isRolloutOf(file, options.thread) || present.has(file)
+      return isOnlyThread || isRolloutOf(file, options.thread) || present.has(file)
     })
     if (lost === undefined) return shown
+    const path = present.get(rolloutFile(lost))
+    if (path !== undefined) refuseCompressed(path)
     throw new Error(`the thread's Codex rollouts have lost the recorded row ${rolloutRowKey(lost)}`)
   }
 

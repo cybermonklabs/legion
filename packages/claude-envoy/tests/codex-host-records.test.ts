@@ -1055,6 +1055,34 @@ test("a pod's session holds its mail after a restart where the recorded rollout 
   expect((await restarted.findRow(POD, newer)).kind).toBe("unavailable")
 })
 
+test.each([
+  ["its older thread's rollout, which holds a recorded row", OTHER, undefined],
+  ["the rollout that its running thread goes on from", FORK, THREAD],
+] as const)(
+  "a pod's session holds its mail and names the file where Codex has compressed %s",
+  async (_, running, base) => {
+    const site = homes()
+    const identity = mail(POD_SESSION, "the build is green")
+    const first = await openPod(site, THREAD)
+    const card = found(await first.prepareCard(identity, cardOf("the build is green")))
+    const source = writeRollout(site.home, { thread: THREAD, made: 1 })
+    source.append(...inputRows(card))
+    if (base !== undefined) {
+      writeRollout(site.home, { thread: running, made: 2, base: source.here(), forkedFrom: base })
+    }
+    await recordShown(first, identity)
+    renameSync(source.path, `${source.path}.zst`)
+
+    const next = podRecords(site, running)
+    await next.nameThread()
+    const newer = { ...mail(POD_SESSION, "the tests are green"), eventId: "evt-newer" }
+    expect(await next.findRow(POD, newer)).toMatchObject({
+      kind: "unavailable",
+      reason: `Codex has compressed the rollout ${source.path}.zst, and this plugin does not read it`,
+    })
+  },
+)
+
 test("a session id that Dispatch allows names a record file", () => {
   expect(codexHostRecordsFile("/state", "pod_1.a")).toBe("/state/codex-host-records/pod_1.a.jsonl")
   expect(() => codexHostRecordsFile("/state", "../pod")).toThrow("valid session id")
@@ -1064,6 +1092,7 @@ const SOURCE_DAMAGE: Readonly<
   Record<string, readonly [damage: (path: string) => void, answers: readonly string[]]>
 > = {
   "is deleted": [rmSync, ["absent", "absent"]],
+  "is compressed": [(path) => renameSync(path, `${path}.zst`), ["unavailable", "unavailable"]],
   "cannot be read": [(path) => chmodSync(path, 0), ["unavailable", "unavailable"]],
   "is archived": [
     (path) => {

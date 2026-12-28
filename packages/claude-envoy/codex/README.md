@@ -69,6 +69,7 @@ A deleted one of the running thread no longer proves a take: new messages still 
 In a registered pod the record names each thread that ran the session, and the rollouts of all of them count, archived ones too.
 An older thread whose rollout is deleted stops nothing: what the record says is handled stays handled, and a message that only that rollout showed can show again.
 An older thread's rollout that is there and cannot be read, or has lost a row that the records name, stops all messages as the running thread's does.
+The plugin reads no rollout that Codex has compressed. With Codex's `local_thread_store_compression` on (it is off by default), a session that needs such an older rollout takes no messages, and the log names the file.
 Only the root's PostToolUse takes from the inbox: one where Codex names no `agent_id` and the thread ID in the `transcript_path` rollout file name is the `session_id`.
 A spawned sub-agent, the inline `/review` delegate and a hosted worker (from Codex source analysis; no run has tested one), which Codex runs with the root's `session_id` but their own rollouts, take nothing; so does a call with no transcript path. Their messages wait for the root's next tool call or the turn-end sweep.
 Aside enters the conversation; BTW counts after its side answer posts, and a command refusal

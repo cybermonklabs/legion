@@ -140,29 +140,43 @@ export async function threadRollouts(home: string, threadId: string): Promise<re
   return own
 }
 
-/** The rollouts of these file names that are in either place, also where Codex has compressed one. */
+const COMPRESSED = ".zst"
+
+export function refuseCompressed(path: string): void {
+  if (path.endsWith(COMPRESSED)) {
+    throw new Error(`Codex has compressed the rollout ${path}, and this plugin does not read it`)
+  }
+}
+
+/** The path of each of these files that is in either place, also where Codex has compressed it. */
 export async function presentRollouts(
   home: string,
   files: ReadonlySet<string>,
-): Promise<ReadonlySet<string>> {
+): Promise<ReadonlyMap<string, string>> {
   const paths = await rolloutsNamed(
     home,
-    "**/*.jsonl{,.zst}",
-    (stem) => files.has(`${stem}.jsonl`) || files.has(basename(stem, ".zst")),
+    `**/*.jsonl{,${COMPRESSED}}`,
+    (stem) => files.has(`${stem}.jsonl`) || files.has(basename(stem, COMPRESSED)),
   )
-  return new Set(paths.map((path) => basename(path, ".zst")))
+  return new Map(paths.toReversed().map((path) => [basename(path, COMPRESSED), path]))
 }
 
 export async function ancestorRollout(
   home: string,
   rolloutId: string,
 ): Promise<string | undefined> {
-  const [path, second] = await rolloutsNamed(
+  const paths = await rolloutsNamed(
     home,
-    `**/rollout-*${rolloutId}.jsonl`,
-    (stem) =>
-      stem.endsWith(`_${rolloutId}`) || (stem.endsWith(`-${rolloutId}`) && !stem.includes("_")),
+    `**/rollout-*${rolloutId}.jsonl{,${COMPRESSED}}`,
+    (name) => {
+      const stem = basename(name, `.jsonl${COMPRESSED}`)
+      return (
+        stem.endsWith(`_${rolloutId}`) || (stem.endsWith(`-${rolloutId}`) && !stem.includes("_"))
+      )
+    },
   )
+  const [path = paths[0], second] = paths.filter((path) => !path.endsWith(COMPRESSED))
   if (second !== undefined) throw new Error(`two Codex rollouts are named ${rolloutId}`)
+  if (path !== undefined) refuseCompressed(path)
   return path
 }
