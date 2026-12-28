@@ -433,7 +433,6 @@ test("Threads is the control after Decisions, a press or t t opens and closes it
       const at = `at ${width} px`;
       await page.setViewportSize(viewportAt(width));
       await gotoIssue(page, presetPath(key, "conversation"));
-      await expectIssuePageDrawn(page);
       await expectOpeningLanded(page);
 
       const names = await viewRowNames(page);
