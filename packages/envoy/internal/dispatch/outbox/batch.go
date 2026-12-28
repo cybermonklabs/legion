@@ -75,20 +75,19 @@ type destination struct {
 	liveMention   bool
 	waiting       bool
 	heldAsARow    bool
-	suppressed    bool
 	forward       *roleForward
-	// intent is non-nil for a delivery intent destination of this event (attempt 1, pending,
-	// not waiting under D2's newest rule). intentHolder is the resolved role holder when the
-	// intent targets a role (resolveRoleHolders), empty otherwise.
+	// intent is non-nil for a delivery intent destination of this event (attempt 1, pending, with
+	// no later attempt in its place: loadEventIntents). intentHolder is the resolved role holder
+	// when the intent targets a role (resolveRoleHolders), empty otherwise.
 	intent       *model.DeliveryIntent
 	intentHolder string
 	// postIntentComment is non-empty on a non-intent copy of a comment event that has delivery
 	// intents (D4): when this copy reaches its turn on the chain behind the intent, sendChains
 	// evaluates decidePostIntentCopy, which skips it where a mention of postIntentTargets - the
 	// mentions this event carries intents of - ended sent or queued for the session, keys it
-	// under the failed mention's key where the newest ended failed, and holds it where one is
-	// still pending. A copy that decision skips settles in sendState skipped, which sends nothing
-	// and records nothing.
+	// under the failed mention's key where the newest attempt of this event ended failed, and holds
+	// it where one is still pending. A copy that decision skips settles in sendState skipped, which
+	// sends nothing and records nothing.
 	postIntentComment string
 	postIntentTargets []string
 	// followsThread is whether this copy of a comment event goes to a session because it follows
@@ -248,7 +247,9 @@ const (
 	// NATS and nothing failed, so the event settles blocked rather than backed off, as it does
 	// for a mention the base is still sending (settleEvent, batchEvent.mentionPending): no
 	// attempt is counted, no publish failure is counted and no ERROR is logged. The destination
-	// is still owed, and the rest of its chain is held behind it, as a failed send holds it.
+	// is still owed, and the rest of its chain is held behind it, as a failed send holds it. An
+	// intent's own send settles so too where a later release took its attempt after this batch
+	// read it (errIntentLeftToLaterRelease).
 	waiting
 )
 
@@ -479,12 +480,6 @@ func planChains(events []*batchEvent) []*chain {
 		}
 		for _, dest := range event.destinationsOf {
 			if event.delivered.has(dest.subject) {
-				continue
-			}
-			if dest.suppressed {
-				if event.due {
-					event.sends = append(event.sends, &chainSend{event: event, dest: dest, state: skipped})
-				}
 				continue
 			}
 			if dest.heldAsARow {
@@ -775,6 +770,10 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			// delivered the comment to that session, or waiting for a mention still being sent
 			// (issue, decidePostIntentCopy). There is no answer to read, the state is settled
 			// already, and the chain is taken on from there.
+		case errors.Is(err, errIntentLeftToLaterRelease):
+			// The relay sent nothing and nothing failed: the event's next read leaves the intent out,
+			// and a copy behind it is decided then.
+			send.state = waiting
 		case err == nil:
 			if send.standIn != nil {
 				// Logged here, where the stand-in is answered, rather than where it was made:

@@ -464,9 +464,12 @@ reach every session that wrote the issue's spec, by the same mention rule.
 
 Two exceptions. When a mention's receipt times out, or its send is stranded for over a minute,
 Dispatch records it as failed though it may have reached you, so the comment can arrive twice:
-once as the mention and once directly. Treat the second copy as the same comment. And while a new
-comment waits on its mention's send, its edit, resolution or reopening is not held back, so it can
-reach you before the comment itself; that is not a bug, and the comment follows.
+once as the mention and once directly. A mention of a role that nobody holds is kept for the
+role's next holder, so you get the comment again if you claim that role after your own copy
+came. A Retry of a mention also sends you the comment again. Treat each further copy as the same
+comment. And while a new comment waits on its mention's send, its edit, resolution or reopening
+is not held back, so it can reach you before the comment itself; that is not a bug, and the
+comment follows.
 
 Do not act again on a comment or message ID that you have acted on, unless its edit time is later or its attempt number is higher.
 A higher number means a new request for the same post, as **Retry** sends.

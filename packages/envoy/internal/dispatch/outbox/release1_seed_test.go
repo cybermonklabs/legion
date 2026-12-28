@@ -55,7 +55,7 @@ func seedLaterDirectPost(t *testing.T, db *store.Store) laterDirectPost {
 		       'steer', $5, d.claimed_at, 1, now() + interval '1 hour', d.created_at + interval '1 minute',
 		       'the listener was not up', d.created_at
 		from comment_deliveries d where d.comment_id = $1 and d.target = $2
-	`, post, target, event, laterDirect, model.CommentMentionIdempotencyKey(post, target, "steer"))
+	`, post, target, event, laterDirect, model.CommentMentionIdempotencyKey(post, target, "steer", 1))
 
 	abandoned := laterString(t, db, "the direct post with an overtaken attempt", `
 		insert into comments (issue_key, artifact_id, author, body) values (null, null, $1, 'A direct post retried.')
@@ -77,7 +77,7 @@ func seedLaterDirectPost(t *testing.T, db *store.Store) laterDirectPost {
 		                              dedupe_id, claimed_at, created_at)
 		select 'comment', $1, $2, 2, 'agent:' || $3, $3, 'mention', 'steer', $4, d.claimed_at, d.created_at
 		from comment_deliveries d where d.comment_id = $1 and d.target = $2 and d.attempt = 2
-	`, abandoned, target, laterDirect, model.CommentMentionIdempotencyKey(abandoned, target, "steer"))
+	`, abandoned, target, laterDirect, model.CommentMentionIdempotencyKey(abandoned, target, "steer", 2))
 	return laterDirectPost{post: post, abandonedPost: abandoned}
 }
 
@@ -386,7 +386,7 @@ func seedLaterRetriedOverItsMirror(t *testing.T, db *store.Store, rig *relayRig,
 	t.Helper()
 	target := "session:" + session
 	post := seedLaterThreadReply(t, db, rig, thread, session,
-		session+", a reply whose mirrored attempt 2 a comment Retry of this build took.")
+		session+", a reply whose mirrored attempt 2 a comment Retry of an older build took.")
 	event := eventOfPost(t, db, "comment.created", post)
 	laterExec(t, db, "the reply's comment.created, still to be published",
 		`update events set published_at = null where id = $1`, event)
@@ -397,13 +397,13 @@ func seedLaterRetriedOverItsMirror(t *testing.T, db *store.Store, rig *relayRig,
 		from message_deliveries d where d.message_id = $1 and d.attempt = 2
 	`, post, target, relayIssue, session, model.MessageIdempotencyKey(post, "steer"))
 	laterCopyAttempts(t, db, post, target)
-	laterExec(t, db, "the intent a comment Retry of this build committed over the mirror of attempt 2, on the reply's event", `
+	laterExec(t, db, "the intent an older build's comment Retry committed over the mirror of attempt 2, on the reply's event", `
 		insert into delivery_intents (post_kind, post_id, target, attempt, event_id, event_owner, event_seq, addressee,
 		                              reason, delivery, dedupe_id, claimed_at)
 		select 'comment', d.comment_id, d.target, d.attempt, e.id, 'issue:' || $3, e.seq, $4, 'mention', d.delivery, $5, now()
 		from comment_deliveries d join events e on e.id = $2
 		where d.comment_id = $1 and d.target = $6 and d.attempt = 2
-	`, post, event, relayIssue, session, model.CommentMentionIdempotencyKey(post, target, "steer"), target)
+	`, post, event, relayIssue, session, model.CommentMentionIdempotencyKey(post, target, "steer", 1), target)
 	return post, event
 }
 
@@ -462,6 +462,11 @@ func seedLaterHeldBehindAPair(t *testing.T, db *store.Store, rig *relayRig, thre
 
 func seedLaterRoleEdit(t *testing.T, db *store.Store, rig *relayRig, post, role string) (string, int64) {
 	t.Helper()
+	return seedLaterRoleEditBy(t, db, rig, post, role, laterAuthor)
+}
+
+func seedLaterRoleEditBy(t *testing.T, db *store.Store, rig *relayRig, post, role string, author model.Actor) (string, int64) {
+	t.Helper()
 	target := "role:" + role
 	laterExec(t, db, "the edit's mention of "+target+" and its attempt, naming no session", `
 		with mentioned as (insert into comment_mentions (comment_id, target, delivery, added_at) values ($1, $2, 'steer', now()))
@@ -469,9 +474,9 @@ func seedLaterRoleEdit(t *testing.T, db *store.Store, rig *relayRig, post, role 
 		values ($1, $2, 1, 'steer', 'pending', now() - interval '10 minutes', now() - interval '10 minutes')
 	`, post, target)
 	edit := appendEvent(t, db, rig.broker, model.Event{
-		IssueKey: new(relayIssue), Type: "comment.edited", Actor: laterAuthor,
+		IssueKey: new(relayIssue), Type: "comment.edited", Actor: author,
 		Payload: model.CommentEventPayload{Comment: model.Comment{
-			ID: post, IssueKey: new(relayIssue), Author: laterAuthor, Body: "@" + role + ", a carried message edited to mention a role.",
+			ID: post, IssueKey: new(relayIssue), Author: author, Body: "@" + role + ", a carried message edited to mention a role.",
 			Mentions: []model.Mention{{Target: target, Delivery: "steer"}},
 		}},
 	})

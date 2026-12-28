@@ -103,7 +103,7 @@ What the two processes share, and what each keeps to itself:
   no later event of the owner goes to any session's subject while an earlier one's topic send has neither reached the topic family nor been refused for good.
   So while an owner's topic family cannot be published, that owner's sends to session subjects wait too, until the retry that publishes the topic send, and a session that gets nothing from the owner may be waiting on the topic family rather than on its own subject.
   A failed send to a session's own subject holds back only that subject.
-  A mention intent follows the same order, and the session's other copy waits for its outcome.
+  A mention intent follows the same order, and the session's other copy waits for its outcome, unless that mention is not sent before the copy: a later attempt of it is pending or delivered, or it goes out with a later edit of the comment.
 
 - A batch does not block the next.
   The holder runs up to four side by side, each reading only owners no other batch holds in flight, so an event waiting out the five-second wait for the stream's acknowledgement of a role forward holds back its own owner's later events and nothing else;
@@ -615,16 +615,11 @@ So for each surface the two builds share, this is what build N+1 may change whil
   Each relay reads that rule again in a statement of its own once it holds the attempt's lock, before it claims, settles or defers, so an attempt that a later build's intent comes to name after the relay's due read and before the relay's own read of the rule is neither claimed nor sent, and the relay leaves its own intent of that attempt untouched.
   An intent names an attempt only when post id, target and attempt number match; a message attempt takes its target from the message row.
   Another target's equal attempt number does not transfer ownership of a base delivery.
-  The two Retry routes' own reads and writes, and an attempt's addressee's own reply, accept and error callbacks, keep their existing rules.
+  A Retry of a message, and an attempt's addressee's own reply, accept and error callbacks, keep their existing rules.
+  A Retry of a comment's mention opens an attempt of its own, which waits for the later build where only that build sends the mention.
   The callbacks also keep the existing live-role-holder rule, and a pending attempt that names no session can take its addressee from either side's intent.
   The publisher adds no relay copy for such an intent.
-  It sends no copy when the recipient it chooses is a session whose attempt of the post only the later build will send, holding none behind that attempt: the later build delivers the post when it relays the attempt, and no copy waits on it or is kept as a fallback copy (`selectEventDestinations`, `decidePostIntentCopy`, `model.LaterReleaseSendsAloneSQL`).
-  A copy it already kept for a role, or handed to the role's holder, goes on as it was kept, also to that session.
-  An attempt of a role that names no session decides only the copy for the holder this read resolves; copies for other sessions still go out.
-  Where that role has no holder, its own route copy is not kept beside the later build's pending delivery.
-  Leaving a copy to the later build records no historical delivery and supplies no mention dedupe key; actual sent and failed attempts keep their existing key rules.
-  A failed role-holder read retries copies that need that identity instead of treating an unreadable role as unrelated or vacant.
-  Independent owner-topic delivery and keeps for separately resolved unclaimed roles continue while that identity is unreadable, and unresolved session obligations keep later session deliveries in order.
+  An attempt that waits for the later build decides no copy of its comment, since it can still fail: a session's copy, a role's keep and a copy held back go out as if the attempt were not there, and the session can be shown the comment twice (`model.MentionLeftToLaterReleaseSQL`).
   A mirrored message attempt that no comment intent names stays this build's to send or adopt, so its copies keep their actual-state rules.
   The outbox's pass over ended role copies records the end of such a comment's copy in `kept_delivery_expiries`, the row that build reads to settle the attempts the copy carried, with no owner lock and no settle of its own, and the prune keeps that row past its retention (`settleKeptDelivery`, `Outbox.pruneKeptDeliveryExpiries`, `model.LaterReleasePostSQL`).
   A send of that build can wait untried for more than a day, while a process of this build relays or after a rollback to it, and that build bounds its sends by the same rule.

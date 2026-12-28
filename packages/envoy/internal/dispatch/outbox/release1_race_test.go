@@ -4,12 +4,16 @@ import (
 	"context"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -141,7 +145,6 @@ func laterThenSent(take laterRace) laterRace {
 			`update comment_deliveries set state = 'sent' where comment_id = $1 and attempt = 2`, run.post)
 		execOne(t, run.rig, "send the taken attempt on the message side",
 			`update message_deliveries set state = 'sent' where message_id = $1 and attempt = 2`, run.post)
-		run.before = run.rows(t)
 		return verdict
 	}
 }
@@ -299,7 +302,8 @@ const laterAdoptionRead = "order by 11"
 // mirror of attempt 2, its claim lapsed on both sides, and commits a comment intent over it under the
 // message's own key, between the relay pass's due read and the message relay's locked read, the
 // relay reaches the message intent once and neither claims nor sends it: the intent keeps its claim,
-// with no try, no back-off and no error, and the post's rows read as they did. With no comment Retry
+// with no try, no back-off and no error, and the post's rows read as they did. So does it where that
+// release has settled the attempt sent on both sides by then. With no comment Retry
 // the message intent is sent once, under its own key.
 func TestTheMessageRelayLeavesAnAttemptALaterReleasesCommentIntentCameToName(t *testing.T) {
 	t.Parallel()
@@ -308,6 +312,7 @@ func TestTheMessageRelayLeavesAnAttemptALaterReleasesCommentIntentCameToName(t *
 		race laterRace
 	}{
 		{"a comment Retry of the later release commits its comment intent between the due read and the relay", laterCommentRetryCommits},
+		{"a comment Retry of the later release commits its comment intent and settles the attempt before the relay", laterCommentRetrySettles},
 		{"no comment intent names the attempt", laterNoRace},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -390,6 +395,40 @@ func TestTheCommentRelayLeavesACopiedMessageWithNoCreatedEvent(t *testing.T) {
 	}
 	if after := storetest.LaterReleaseRows(t, rig.database, []string{post}, reads...); !maps.Equal(after, before) {
 		t.Errorf("the relay of the copy's comment intent changed the post's rows:\n%s", storetest.LaterReleaseDiff(before, after))
+	}
+}
+
+// TestARetryOfACopiedMessagesMentionHoldsUpNoMessage: the later release copied a message, which this
+// build still has to send, into comments, and a person retries the mention on that copy. The Retry
+// opens an attempt of its own, which waits for the later release, as every comment intent of such a
+// copy does. The message's own attempt goes out at once, under the message's key.
+func TestARetryOfACopiedMessagesMentionHoldsUpNoMessage(t *testing.T) {
+	t.Parallel()
+	const target = "session:" + laterMoved
+	rig := newRelayRig(t, newStandInListener(t, map[string]string{laterMoved: answersStored}, nil))
+	post := seedLaterCarriedMessageOwed(t, rig.database)
+	retried := dispatchAs(t, rig.handler, http.MethodPost, "/api/v1/comments/"+post+"/deliveries",
+		map[string]any{"delivery": "steer", "target": target})
+	if attempt := createdAttempt(t, "the Retry of the copy's mention", retried); attempt != 2 {
+		t.Fatalf("the Retry opened attempt %d, want 2 beside the message's attempt 1", attempt)
+	}
+
+	_, atRest := rig.runRelay(t, clocktest.New(time.Time{}))
+	waitFor(t, "the message's attempt 1 to be sent", func() bool {
+		return messageAttempt(t, rig.database, post, 1).state == model.DeliveryStateSent
+	})
+	atRest("the holder resting once the message went out")
+
+	if sends := rig.listener.allSends(); len(sends) != 1 || sends[0].key != model.MessageIdempotencyKey(post, "steer") {
+		t.Errorf("the stand-in took %v, want the message's attempt alone, under the message's key", sends)
+	}
+	if attempt := commentAttempt(t, rig.database, post, target, 2); attempt.state != model.DeliveryStatePending {
+		t.Errorf("the Retry's attempt reads %+v, want it pending for the later release", attempt)
+	}
+	for _, intent := range intentsOfPost(t, rig.database, post) {
+		if intent.PostKind == model.IntentPostComment && (intent.Attempt != 2 || intent.State != model.IntentPending) {
+			t.Errorf("the comment intent of the copy reads %+v, want attempt 2's alone, pending", intent)
+		}
 	}
 }
 
@@ -553,6 +592,19 @@ func laterCommentRetryCommits(_ context.Context, t *testing.T, run *laterRaceRun
 	return func() { laterNeitherClaimedNorSent(t, run) }
 }
 
+func laterCommentRetrySettles(ctx context.Context, t *testing.T, run *laterRaceRun) func() {
+	verdict := laterCommentRetryCommits(ctx, t, run)
+	db := run.rig.database
+	laterExec(t, db, "the later release's settle of attempt 2 on the message side", `
+		update message_deliveries set state = 'sent', envelope_id = 'later-envelope' where message_id = $1 and attempt = 2
+	`, run.post)
+	laterExec(t, db, "the later release's settle of attempt 2 on the comment side", `
+		update comment_deliveries set state = 'sent', envelope_id = 'later-envelope' where comment_id = $1 and attempt = 2
+	`, run.post)
+	run.before = run.rows(t)
+	return verdict
+}
+
 func laterCommentIntentOfTheOwedCopy(t *testing.T, rig *relayRig, post string) {
 	t.Helper()
 	laterExec(t, rig.database, "the later release's comment intent of the copy of the carried message's attempt, under "+
@@ -586,5 +638,155 @@ func laterRetryOfTheOwedMirror(t *testing.T, rig *relayRig, post string) {
 	})
 	if len(committed) != 1 || committed[0].State != model.IntentPending {
 		t.Errorf("%s committed the message intents %+v of attempt 2, want one, pending", what, committed)
+	}
+}
+
+// A Retry of the later release takes the first message's attempt after the batch read both
+// messages' events and before the relay locks it. This build then sends neither, and counts no
+// failure: the first event's next read leaves the attempt to that release, and the second
+// message goes out behind it.
+func TestAnAttemptTheLaterReleaseTakesDuringABatchFailsNoEvent(t *testing.T) {
+	t.Parallel()
+	target := "session:" + laterRaced
+	rig := newRelayRig(t, newStandInListener(t, map[string]string{laterRaced: answersStored}, nil))
+	db := rig.database
+	var posts [2]string
+	var intents [2]model.DeliveryIntent
+	var written [2]int64
+	for index := range posts {
+		posts[index] = createdID(t, "a message to "+target, dispatchAs(t, rig.handler, http.MethodPost,
+			"/api/v1/issues/"+relayIssue+"/messages",
+			map[string]any{"body": "Please look.", "target": target, "delivery": "steer"}))
+		intents[index] = requireCommittedIntents(t, db, posts[index], 1)[0]
+		written[index] = eventOfPost(t, db, "message.created", posts[index])
+	}
+	deps, failures := countingRefusals(rig.deps(t))
+	relay := deps.Intents
+	take := sync.OnceFunc(func() {
+		laterExec(t, db, "the later release's comment intent, which takes the first message's attempt", `
+			insert into delivery_intents (post_kind, post_id, target, attempt, event_owner, addressee, reason, delivery,
+			                              dedupe_id, claimed_at)
+			select 'comment', post_id, target, attempt, event_owner, addressee, 'mention', delivery, dedupe_id, claimed_at
+			from delivery_intents where id = $1
+		`, intents[0].ID)
+	})
+	deps.Intents = func(ctx context.Context, intent model.DeliveryIntent, turn *model.SendTurn, fence model.Fence) (model.IntentOutcome, error) {
+		take()
+		return relay(ctx, intent, turn, fence)
+	}
+	outbox := holding(t, deps)
+	scan := func() {
+		t.Helper()
+		if _, err := scanBatch(testwait.Context(t), outbox.deps, unfenced{}, outbox.instance); err != nil {
+			t.Fatalf("scan a batch: %v", err)
+		}
+	}
+
+	scan()
+
+	if sends := rig.listener.allSends(); len(sends) != 0 {
+		t.Errorf("the batch sent %v, want nothing: the later release sends the first message, and the second waits behind it", sends)
+	}
+	for index, id := range written {
+		if row := readEventRow(t, db, id); row.publishedAt != nil || row.attempts != 0 {
+			t.Errorf("event %d has published_at %v and attempt_count %d after the batch, want it unpublished with no attempt counted",
+				index+1, row.publishedAt, row.attempts)
+		}
+		dueNow(t, db, id)
+	}
+	response := httptest.NewRecorder()
+	failures.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if body := response.Body.String(); strings.Contains(body, "envoy_dispatch_outbox_publish_failures_total{") {
+		t.Errorf("/metrics body = %q, want no publish failure counted", body)
+	}
+
+	scan()
+
+	if sends := rig.listener.allSends(); len(sends) != 1 || sends[0].key != intents[1].DedupeID {
+		t.Errorf("the listener took %v, want the second message alone, once", sends)
+	}
+	first, second := readEventRow(t, db, written[0]), readEventRow(t, db, written[1])
+	if first.publishedAt == nil || second.publishedAt == nil {
+		t.Errorf("the events have published_at %v and %v after the second batch, want both published", first.publishedAt, second.publishedAt)
+	}
+	if slices.Contains(first.destinations, intentSubject(intents[0].ID)) || !slices.Contains(second.destinations, intentSubject(intents[1].ID)) {
+		t.Errorf("the events record the destinations %v and %v, want the second's to name its message's intent, and the first's not to",
+			first.destinations, second.destinations)
+	}
+	if left := intentByID(t, db, intents[0].ID); left.State != model.IntentPending || left.AttemptCount != 0 {
+		t.Errorf("the first message's intent reads %+v, want it pending with no try counted", left)
+	}
+}
+
+func TestACopyBehindTheMentionALaterReleaseTookIsDueAgain(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		prepare func(t *testing.T, rig *relayRig, comment string, intent model.DeliveryIntent)
+	}{
+		{"the relay reads the comment", func(*testing.T, *relayRig, string, model.DeliveryIntent) {}},
+		{"no build reads the comment and the mention is past its day", func(t *testing.T, rig *relayRig, comment string, intent model.DeliveryIntent) {
+			execOne(t, rig, "leave a resolver that no build decodes", unreadableResolver, comment)
+			ageIntent(t, rig.database, intent.ID, model.IntentMaxRetryAge)
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newRelayRig(t, newStandInListener(t, map[string]string{laterRaced: answersStored}, nil))
+			db := rig.database
+			claimIssue(t, db, relayIssue, model.Actor{Kind: "session", ID: laterRaced})
+			comment := rig.mention(t, "Please look.", nil, "session:"+laterRaced)
+			intent := requireCommittedIntents(t, db, comment, 1)[0]
+			created := eventOfPost(t, db, "comment.created", comment)
+			row.prepare(t, rig, comment, intent)
+			deps, failures := countingRefusals(rig.deps(t))
+			relay := deps.Intents
+			deps.Intents = func(ctx context.Context, relayed model.DeliveryIntent, turn *model.SendTurn, fence model.Fence) (model.IntentOutcome, error) {
+				laterExec(t, db, "the later release's message intent, which takes the mention's attempt", `
+					insert into delivery_intents (post_kind, post_id, target, attempt, event_owner, addressee, reason, delivery,
+					                              dedupe_id, claimed_at)
+					select 'message', post_id, target, attempt, event_owner, addressee, 'direct', delivery, dedupe_id, claimed_at
+					from delivery_intents where id = $1
+				`, intent.ID)
+				return relay(ctx, relayed, turn, fence)
+			}
+			outbox := holding(t, deps)
+			scan := func() batchResult {
+				t.Helper()
+				result, err := scanBatch(testwait.Context(t), outbox.deps, unfenced{}, outbox.instance)
+				if err != nil {
+					t.Fatalf("scan a batch: %v", err)
+				}
+				return result
+			}
+			copies := func() int { return countOfCopies(rig.listener.lanes.of(laterRaced), envelopeKey(created)) }
+
+			if first := scan(); first.blocked || first.natsLost {
+				t.Errorf("the batch reads %+v, want neither blocked nor NATS lost: nothing it sent failed", first)
+			}
+			event := readEventRow(t, db, created)
+			if event.publishedAt != nil || event.attempts != 0 || event.nextAttempt == nil {
+				t.Errorf("the event has published_at %v, attempt_count %d and next_attempt_at %v, want it unpublished, with no attempt counted and due again",
+					event.publishedAt, event.attempts, event.nextAttempt)
+			}
+			if sends, copied := rig.listener.allSends(), copies(); len(sends) != 0 || copied != 0 {
+				t.Errorf("the batch sent %v and %d copies, want neither", sends, copied)
+			}
+			response := httptest.NewRecorder()
+			failures.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+			if body := response.Body.String(); strings.Contains(body, "envoy_dispatch_outbox_publish_failures_total{") {
+				t.Errorf("/metrics body = %q, want no publish failure counted", body)
+			}
+
+			dueNow(t, db, created)
+			scan()
+
+			if sends, copied := rig.listener.allSends(), copies(); len(sends) != 0 || copied != 1 {
+				t.Errorf("after the next batch the listener took %v and the session has %d copies, want no send of the mention and one copy", sends, copied)
+			}
+			if publishedAt(t, db, created) == nil {
+				t.Error("the event is not published once its copy went out")
+			}
+		})
 	}
 }

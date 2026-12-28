@@ -21,11 +21,6 @@ func (s *server) refuseOwnerlessComment(route apiRoute, handler http.HandlerFunc
 		return handler
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		r, _, _, err := s.requestViewerOf(r)
-		if err != nil {
-			s.writeAuthenticationError(w, r, err)
-			return
-		}
 		if refusal := s.ownerlessRefusal(r.Context(), r.PathValue("id")); refusal != nil {
 			s.writeHandlerError(w, r, refusal)
 			return

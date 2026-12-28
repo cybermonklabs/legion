@@ -29,27 +29,30 @@ func (s *server) relayIntent(
 	ctx context.Context, intent model.DeliveryIntent, turn *model.SendTurn, fence model.Fence,
 ) (model.IntentOutcome, error) {
 	ctx = store.OnRelayPool(ctx)
+	earlier := deref(intent.LastError)
 	outcome, err := s.tryIntent(ctx, intent, turn, fence)
 	if isUndecodable(err) && !intent.GivesUp() {
 		now, clockErr := s.relayNow(ctx)
-		if clockErr != nil || now.Before(intent.CreatedAt.Add(model.IntentMaxRetryAge)) {
+		if clockErr != nil || now.Before(intent.DayEnd()) {
 			return outcome, errors.Join(err, clockErr)
 		}
 		intent.PastBound = true
-		ended := intent
-		if deref(ended.LastError) == "" {
-			ended.LastError = new(err.Error())
+		if earlier == "" {
+			intent.LastError = new(err.Error())
 		}
-		outcome, err = s.tryIntent(ctx, ended, turn, fence)
+		outcome, err = s.tryIntent(ctx, intent, turn, fence)
 	}
-	if err == nil || !intent.GivesUp() || !isUndecodable(err) {
+	if !isUndecodable(err) {
 		return outcome, err
 	}
 	failure := err.Error()
-	if earlier := deref(intent.LastError); earlier != "" {
+	if earlier != "" {
 		failure = earlier + "; " + failure
 	}
 	outcome, settleErr := s.endUnreadableIntent(ctx, intent, failure, fence)
+	if settleErr == nil && outcome.LeftToLaterRelease {
+		return outcome, nil
+	}
 	if settleErr != nil || !outcome.Settled {
 		return model.IntentOutcome{}, errors.Join(err, settleErr)
 	}
@@ -87,7 +90,7 @@ func (s *server) tryIntent(
 	}
 	switch {
 	case state.laterRelease:
-		return model.IntentOutcome{}, nil
+		return model.IntentOutcome{LeftToLaterRelease: true}, nil
 	case state.heldByOther:
 		return s.deferHeldIntent(ctx, intent, attempt.createdAt(), state.heldUntil, fence)
 	case state.done:
@@ -118,7 +121,7 @@ func (s *server) tryIntent(
 	case err != nil:
 		return model.IntentOutcome{}, err
 	}
-	send, outcome := s.prepareDeliveryAudience(ctx, send)
+	prepared, outcome := s.prepareDeliveryAudience(ctx, send)
 	now, err := s.relayNow(ctx)
 	if err != nil {
 		if undoErr := attempt.undoStopped(ctx); undoErr != nil {
@@ -130,7 +133,7 @@ func (s *server) tryIntent(
 		return s.settlePastBoundIntent(ctx, intent, attempt, state, fence)
 	}
 	if outcome.failure == "" {
-		outcome = s.sendResolvedDelivery(ctx, send)
+		outcome = s.sendResolvedDelivery(ctx, prepared)
 	}
 	fence.Answered()
 
@@ -210,7 +213,7 @@ type relayAttemptState struct {
 func (s relayAttemptState) deadline(intent model.DeliveryIntent, attemptCreatedAt, now time.Time) time.Time {
 	intent.FirstTriedAt = cmp.Or(s.firstTried, intent.FirstTriedAt)
 	bound := intent.RetryDeadline(attemptCreatedAt, now)
-	if day := intent.CreatedAt.Add(model.IntentMaxRetryAge); s.connectedOnly && day.Before(bound) {
+	if day := intent.DayEnd(); s.connectedOnly && day.Before(bound) {
 		return day
 	}
 	return bound
@@ -344,6 +347,8 @@ func (s *server) settleRelayIntent(
 	return model.IntentOutcome{Settled: true, State: intentState}, nil
 }
 
+var errLeftToLaterRelease = errors.New("a later release sends this attempt")
+
 func (s *server) endUnreadableIntent(
 	ctx context.Context, intent model.DeliveryIntent, failure string, fence model.Fence,
 ) (model.IntentOutcome, error) {
@@ -354,6 +359,8 @@ func (s *server) endUnreadableIntent(
 	defer func() { _ = tx.Rollback(ctx) }()
 	state, lastError, err := s.relayedAttemptOf(intent).endUnreadable(ctx, tx, failure)
 	switch {
+	case errors.Is(err, errLeftToLaterRelease):
+		return model.IntentOutcome{LeftToLaterRelease: true}, nil
 	case errors.Is(err, pgx.ErrNoRows):
 		state, lastError = model.DeliveryStateFailed, &failure
 	case err != nil:

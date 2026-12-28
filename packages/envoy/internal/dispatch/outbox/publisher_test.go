@@ -129,7 +129,7 @@ func publish(ctx context.Context, deps Deps, event model.Event, slug string, rou
 		if delivered.has(dest.subject) {
 			continue
 		}
-		if dest.waiting || dest.suppressed {
+		if dest.waiting {
 			continue
 		}
 		routed := item

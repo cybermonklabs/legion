@@ -46,8 +46,8 @@ type DeliveryIntent struct {
 	ConnectedOnly bool
 	// DedupeID is the idempotency key the send carries, the one every sender of the intent's
 	// attempt row sends it under: CommentMentionIdempotencyKey for a mention, and the message's id
-	// and mode for a message or a broadcast's copy. A Retry's attempt repeats the key of the
-	// attempt before it, so two intents can carry one.
+	// and mode for a message or a broadcast's copy. A message's Retry in the mode of an earlier
+	// attempt repeats that attempt's key, so two intents of a message can carry one.
 	DedupeID string
 	// State is where the relay has the intent (IntentPending and the settled states).
 	State string
@@ -92,12 +92,19 @@ func (intent DeliveryIntent) WindowBound(attemptCreatedAt time.Time) time.Time {
 	return from.Add(IntentSendWindow)
 }
 
+// DayEnd is the end of intent's first day, which bounds an intent first tried inside it
+// (RetryDeadline), one of a message meant only for a session running now, and one whose rows this
+// build cannot decode.
+func (intent DeliveryIntent) DayEnd() time.Time {
+	return intent.CreatedAt.Add(IntentMaxRetryAge)
+}
+
 // RetryDeadline is intent's bound, with attemptCreatedAt its attempt row's creation and now the
-// database's clock as a try reads it: IntentMaxRetryAge after its commit for an intent a relay
-// first tried inside that span, where that comes before its window bound, and its window bound
+// database's clock as a try reads it: the end of its first day (DayEnd) for an intent a relay
+// first tried inside that day, where that comes before its window bound, and its window bound
 // (WindowBound) for any other - a try of an intent whose FirstTriedAt is nil being its first, made
-// now. The relay of a message meant only for a session running now ends it IntentMaxRetryAge after
-// its commit, tried or not (relayAttemptState.deadline in internal/dispatch/api): the longer
+// now. The relay of a message meant only for a session running now ends it at the
+// end of that day, tried or not (relayAttemptState.deadline in internal/dispatch/api): the longer
 // window would send it to a session it no longer concerns. Pending at its bound, an intent settles
 // failed without another send, tried or not. The intent pass's read of a past-bound intent spells
 // this rule in SQL (intentPastBoundOf in internal/dispatch/outbox), without the earlier end of a
@@ -108,7 +115,7 @@ func (intent DeliveryIntent) RetryDeadline(attemptCreatedAt, now time.Time) time
 	if intent.FirstTriedAt != nil {
 		firstTried = *intent.FirstTriedAt
 	}
-	day := intent.CreatedAt.Add(IntentMaxRetryAge)
+	day := intent.DayEnd()
 	if firstTried.Before(day) && day.Before(window) {
 		return day
 	}
@@ -180,14 +187,18 @@ const DeliverySettledChannel = "dispatch_delivery_settled"
 // IntentOutcome is what one relay of one delivery intent ended in: the intent's state when the
 // relay settled it (Settled true, State one of the settled Intent* constants), or a retryable
 // failure (Retry true, Error the last error text) that the outbox backs the intent off for and
-// tries again. When Settled and Retry are both false, the intent is waiting on another sender
-// (for example, an attempt another sender claimed after a lapse) and left pending without
-// counting a failure.
+// tries again. When Settled and Retry are both false, the intent is left pending without counting a
+// failure: another sender holds its attempt, such as one that claimed it after a lapse, or a later
+// release took the attempt (LeftToLaterRelease).
 type IntentOutcome struct {
 	Settled bool
 	State   string
 	Retry   bool
 	Error   string
+	// LeftToLaterRelease is true where a later release took the attempt after the outbox read the
+	// intent: that release sends it, and no later read of this build's gives the intent again. The
+	// relay leaves both rows as they are.
+	LeftToLaterRelease bool
 }
 
 // RelayFunc relays one delivery intent: it sends the intent's post to its addressee through the
