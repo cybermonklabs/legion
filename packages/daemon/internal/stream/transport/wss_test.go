@@ -155,16 +155,22 @@ func TestWorkerStreamPingsSurviveAnIdleProxy(t *testing.T) {
 						t.Fatalf("first ping due at %v, want %v", due, want)
 					}
 				}
-				clk.Advance(4 * time.Minute)
-				proxy.awaitTraffic(t, clk.Now())
-				clk.Advance(2 * time.Minute)
-				if err := echo(c); err != nil {
-					t.Fatalf("stream after six quiet minutes: %v", err)
+				// Ten quiet minutes, the staging check's length. One ping at minute four keeps the
+				// proxy open only until minute nine, so the stream lives past it only if each end's
+				// timer arms again and pings at minute eight.
+				for _, ping := range []time.Time{start.Add(4 * time.Minute), start.Add(8 * time.Minute)} {
+					clk.AwaitArmedCountAt(t, "each pinging end's timer", ping, armedTimers-1)
+					clk.Advance(ping.Sub(clk.Now()))
+					proxy.awaitTraffic(t, ping)
 				}
+				clk.Advance(2 * time.Minute)
 				select {
 				case <-proxy.expired:
 					t.Fatal("proxy expired the stream with pings enabled")
 				default:
+				}
+				if err := echo(c); err != nil {
+					t.Fatalf("stream after ten quiet minutes: %v", err)
 				}
 				return
 			}
@@ -278,7 +284,7 @@ func (p *idleProxy) awaitTraffic(t *testing.T, at time.Time) {
 		select {
 		case <-p.traffic:
 		case <-timeout.C:
-			t.Fatal("no encrypted keepalive traffic passed the idle proxy at minute four")
+			t.Fatalf("no encrypted keepalive traffic passed the idle proxy at %v", at)
 		}
 	}
 }
