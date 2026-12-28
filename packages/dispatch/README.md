@@ -629,6 +629,8 @@ unassigned and gives no issue-attributed answer timings.
 An old live Send without a message ID can time its endpoint but cannot time delivery.
 Leave the stored historical records unchanged.
 
+`bazel test --config=ci //packages/dispatch:expert_path_access_test` checks the request projection from structured JSON and legacy text, with and without a Cloud Logging envelope.
+
 The merge can happen before the RUM seed.
 To enable browser Real User Monitoring (RUM), set `DISPATCH_RUM_APPLICATION_ID`, `DISPATCH_RUM_CLIENT_TOKEN`,
 `DISPATCH_RUM_SITE` and `DISPATCH_RUM_ENV` in the Dispatch deployment from its RUM seed.

@@ -797,7 +797,6 @@ Staging records preserve ordered members, builds, pushes, cancellations, retries
 Departure/comment records preserve their reporting outcome. Stored endings and cooldown counts
 derive infrastructure retry deadlines; the current staging API does not return those deadlines.
 `GET /api/v2/merge-bot/staging` returns each push's `base_runs`.
-Roll back the reader before running the down migration that removes `base_runs`.
 `merge_bot_merges` is the merge journal, with a row for each unit the bot lands, a pull request or a
 GitHub stack's unit, written before the bot posts `merge-bot` success on its heads or when it finds
 the unit merged. A `drained` row holds neither staging nor layers. A unit's row holds its
