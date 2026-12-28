@@ -63,12 +63,19 @@ export function readsAsAnOption(token: string): boolean {
 }
 
 export function runsSetupApart(argv: readonly string[]): boolean {
-  return argv.some(
-    (arg) =>
-      /^--ui(?:-host|-port)?(?:=|$)/.test(arg) ||
-      arg === "test-server" ||
-      arg === "run-test-mcp-server"
-  );
+  for (let index = 0; index < argv.length; index += 1) {
+    const word = optionThatEnds(argv[index] ?? "");
+    if (word === "--") break;
+    if (
+      word === "test-server" ||
+      word === "run-test-mcp-server" ||
+      /^--ui(?:-host|-port)?(?:=|$)/.test(word ?? "")
+    ) {
+      return true;
+    }
+    index += valuesTakenAt(argv, index);
+  }
+  return false;
 }
 
 export function optionThatEnds(token: string): string | undefined {

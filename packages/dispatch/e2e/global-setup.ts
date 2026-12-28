@@ -150,7 +150,7 @@ async function requireOneCookieKey(url: string): Promise<void> {
 export const prepareLayoutAfterSharding =
   process.env.DISPATCH_E2E_LAYOUT_SHARD === "1" && !process.argv.includes("--list");
 
-export async function prepareBrowserStacks(config: FullConfig): Promise<void> {
+async function startBrowserStacks(config: FullConfig) {
   const count = config.workers;
   const bus = busRunOf(config.filteredProjects.map((project) => project.name));
   if (count > 1) refuseStackConflicts(count);
@@ -163,7 +163,7 @@ export async function prepareBrowserStacks(config: FullConfig): Promise<void> {
     if (supervised || hasPreviousFixture) {
       throw new Error("A cross-build browser run cannot reuse another stack");
     }
-    return;
+    return undefined;
   }
   await refuseMissingBrowsers(config.filteredProjects, supervised);
   const databaseTemplate = process.env.DISPATCH_E2E_PG_TEMPLATE;
@@ -204,7 +204,20 @@ export async function prepareBrowserStacks(config: FullConfig): Promise<void> {
         databaseTemplate,
       });
   process.env[stacksVariable] = JSON.stringify(stacks.map((stack) => stack.env));
+  return stacks;
+}
 
+let stacksStarted: Promise<void> | undefined;
+
+export async function prepareBrowserStacks(config: FullConfig): Promise<void> {
+  const starting = startBrowserStacks(config);
+  stacksStarted = starting.then(
+    () => {},
+    () => {}
+  );
+  const stacks = await starting;
+  if (stacks === undefined) return;
+  const count = config.workers;
   for (const stack of stacks) await checkStack(stack, count);
   if (harnessProcessCount === 2 && harnessSignIn === "dev") {
     await requireOneCookieKey(baseUrlOf(environmentOf(stacks[0])));
@@ -227,7 +240,7 @@ export async function browserStacksReady(): Promise<void> {
 }
 
 export async function browserStacksSettled(): Promise<void> {
-  await stacksStarting?.catch(() => {});
+  await stacksStarted;
 }
 
 export default async function globalSetup(config: FullConfig): Promise<(() => void) | undefined> {
