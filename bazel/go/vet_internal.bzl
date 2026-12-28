@@ -16,7 +16,7 @@ shift 3
 external=$(grep -lE '^(.*[*]/)?[[:space:]]*package[[:space:]]+[A-Za-z0-9_]+_test([^A-Za-z0-9_]|$)' -- "$@") || [ $? -eq 1 ]
 other=$(grep -LxF "package $package" -- "$@") || [ $? -eq 1 ]
 for file in $(printf '%s\\n' $external $other | sort -u); do
-  echo "$file: $label does not vet a test file of another package than $package. Move an external test to a package of its own." >&2
+  echo "$file: $label vets only files with the line 'package $package'. A test that uses the package from outside goes into ${label%%:*}/integration." >&2
 done
 [ -z "$external$other" ]
 : > "$out"
