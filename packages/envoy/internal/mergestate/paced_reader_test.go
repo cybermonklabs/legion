@@ -1080,6 +1080,26 @@ func TestTwoProcessesWithoutGitHubKeepAsking(t *testing.T) {
 	}
 }
 
+func TestANewHoldStartsWithoutTheOldWaits(t *testing.T) {
+	t.Parallel()
+	inBubble(t, func(t *testing.T, ctx context.Context) {
+		r := newRunRig(t, pullsOf("acme", 1)...)
+		go r.run(ctx, 0, func(_ *Reader, g *runGitHub) {
+			g.answer = func([]PullRequest) (Read, error) { return Read{}, errors.New("502") }
+		})
+		_ = loadWait(ctx, time.Hour)
+		taken := r.noted(&r.taken)
+		if len(taken) < 5 {
+			t.Fatalf("the hold was taken %d times in an hour without GitHub", len(taken))
+		}
+		for _, take := range taken {
+			if asked := r.queries(func(q runQuery) bool { return q.start >= take.start }); len(asked) > 0 {
+				requireBetween(t, "the first ask of a new hold", asked[0].start-take.start, QueryTimeout, QueryTimeout+lookLate)
+			}
+		}
+	})
+}
+
 func TestShortLossesOfNATSKeepTheHold(t *testing.T) {
 	t.Parallel()
 	const runs, limit, every, lasts = 35 * time.Minute, 40 * time.Minute, 5 * time.Minute, 5 * time.Second

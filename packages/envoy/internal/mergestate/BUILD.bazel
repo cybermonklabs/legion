@@ -65,6 +65,7 @@ SMALL_PARTS = {
         "TestAFailingPullRequestBlocksNoOtherInASmallSet",
         "TestAFailingPullRequestIsAskedAloneAndLessOften",
         "TestALoneFailureGoesToTheBackOfTheLine",
+        "TestANewHoldStartsWithoutTheOldWaits",
         "TestAPushDuringAQueryIsReadInTheNextOne",
         "TestAQueryThatWasNotSentChargesNobody",
         "TestARateLimitRestsTheInstallationUntilItEnds",
