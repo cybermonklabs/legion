@@ -442,6 +442,8 @@ function sessionOf(requests: readonly Request[]): string {
   return named;
 }
 
+const silent = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
+
 export const COLD_PANE_GUARD_MS = 300_000;
 
 /**
@@ -566,7 +568,7 @@ async function stallPane(
     if (connection === undefined) {
       const opened = await natsConnection(
         connect,
-        run.nats,
+        `nats://127.0.0.1:${silent.port}`,
         `the role message ${JSON.stringify(summary)}`
       );
       cleanup.push(() => opened.close());

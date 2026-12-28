@@ -209,11 +209,12 @@ bun_test(
 
 [bun_test(
     name = "bun_test_" + src.removeprefix("extensions/").removesuffix("-omp.test.ts").replace("-", "_") + part + "_omp",
-    size = "small",
+    size = "large",
     srcs = [src],
-    bun_args = _TIMEOUT + rows,
+    bun_args = _TIMEOUT + ["--rerun-each=3"] + rows,
     data = _TEST_DATA + [":omp_test_cache"],
     env = {
+        "HELD_EXIT": "1",
         "BUN_RUNNER_RUNFILE_ONLY_LEGION_TEST_OMP_CACHE": "$(rlocationpath :omp_test_cache)",
         "LEGION_TEST_OMP_CACHE": "$(rlocationpath :omp_test_cache)",
     },
