@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "all_files")  # keep
 
-# MODULE.bazel loads base.bzl and moves.bzl from this package. Nothing reads the repositories they declare.
+# MODULE.bazel loads base.bzl and moves.bzl from this package, and //bazel/go:all_files.bzl loads defs.bzl.
+# Nothing reads the two repositories, and no package calls go_sleep_test.
 all_files()
