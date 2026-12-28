@@ -650,6 +650,8 @@ func firstApprovedCommandCall(t *testing.T, client agentwire.Client, id string) 
 func TestCommandTokenReviewRefusesAHiddenPriorityZeroSource(t *testing.T) {
 	t.Parallel()
 	w := newCommandWitness(t)
+	requireCommandStatus(t, "create the child's project", dispatchRequest(t, w.alice, http.MethodPost,
+		"/api/v1/projects", map[string]string{"key": commandWitnessProject, "name": commandWitnessProject}, ""), http.StatusCreated)
 	source := createTestIssue(t, w.bob, "VAULT", "Private priority source")
 	setPriority := func(n int) {
 		t.Helper()

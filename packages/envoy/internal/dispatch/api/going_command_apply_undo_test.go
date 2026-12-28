@@ -90,7 +90,7 @@ func newHeaderCommandWitnessWithOptions(t *testing.T, options testServerOptions)
 			mux.ServeHTTP(w, r.WithContext(t.Context()))
 		})
 	}
-	return commandWitness{db: db, alice: asPerson(commandWitnessAlice), bob: asPerson(commandWitnessBob), server: served}
+	return commandWitness{db: db, alice: asPerson(commandWitnessAlice), bob: asPerson(commandWitnessBob), handler: mux, server: served}
 }
 
 func requireCommandStatus(t *testing.T, name string, res *httptest.ResponseRecorder, want int) {
