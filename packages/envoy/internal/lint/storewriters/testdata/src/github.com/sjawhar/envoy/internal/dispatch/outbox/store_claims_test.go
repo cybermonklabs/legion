@@ -2,7 +2,7 @@ package outbox // want `^storewriters: the register StoreWriteCallSites names ou
 
 import "testing"
 
-func TestAFallbackCopyThePassPublishedIsADelivery(t *testing.T) { // allowed: a driver the package's test file declares
+func TestTheBatchIsRecorded(t *testing.T) { // allowed: a test that drives no listed site
 	if rawInsert() == "" {
 		t.Fatal("no statement")
 	}
