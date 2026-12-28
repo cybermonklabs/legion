@@ -129,7 +129,11 @@ func (s *server) reviewGoingPlan(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.GoingPlanReviewInput, "send the displayed plan and version with an approve or reject decision")
 		return
 	}
-	plan, err := s.keepGoingReview(r.Context(), goingCallTime, id, person, signIn, input)
+	var plan *goingplan.Plan
+	err := s.withinReviewLimit(r.Context(), goingCallTime, func(ctx context.Context) (err error) {
+		plan, err = s.keepGoingReview(ctx, goingCallTime, id, person, signIn, input)
+		return err
+	})
 	var refused goingplan.Refusal
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
@@ -144,25 +148,21 @@ func (s *server) reviewGoingPlan(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *server) keepGoingReview(ctx context.Context, limit time.Duration, id string, person model.Actor, signIn goingGrant, input goingReviewInput) (*goingplan.Plan, error) {
-	var plan *goingplan.Plan
-	err := store.Within(ctx, s.log(), limit, "the review of a command run's plan", func(ctx context.Context) (err error) {
-		plan, err = s.keepGoingReviewWithin(ctx, limit, id, person, signIn, input)
-		return err
-	})
+func (s *server) withinReviewLimit(ctx context.Context, limit time.Duration, review func(context.Context) error) error {
+	err := store.Within(ctx, s.log(), limit, "the review of a command run's plan", review)
 	if !errors.Is(err, store.ErrLimitReached) {
-		return plan, err
+		return err
 	}
 	var commit *commitPastBoundError
 	if errors.As(err, &commit) {
-		return nil, errorf(apicode.TransactionOutcomeUnknown,
+		return errorf(apicode.TransactionOutcomeUnknown,
 			"the review ran past its limit of %s while its commit ran, so it may have been applied: read the plan to see", limit)
 	}
-	return nil, errorf(apicode.TransactionTimeout,
+	return errorf(apicode.TransactionTimeout,
 		"the review ran past its limit of %s and was stopped before its commit, so nothing was written, and sending it again is safe", limit)
 }
 
-func (s *server) keepGoingReviewWithin(ctx context.Context, limit time.Duration, id string, person model.Actor, signIn goingGrant, input goingReviewInput) (*goingplan.Plan, error) {
+func (s *server) keepGoingReview(ctx context.Context, limit time.Duration, id string, person model.Actor, signIn goingGrant, input goingReviewInput) (*goingplan.Plan, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return nil, err

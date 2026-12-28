@@ -977,9 +977,8 @@ func poolOf(maxConns int32) func(*pgxpool.Config) {
 // it by its text.
 const appliedCheck = `select name, checksum, applied_checksum from "schema_migrations" where version = $1::bigint`
 
-// connectForTest opens one connection of its own to store's database, closed when t ends.
-// connectForTest opens a session outside the store's pools. It may sit idle in a transaction without end, as an operator's
-// session or a pg_dump may.
+// connectForTest opens one connection of its own to store's database, closed when t ends. Its session may sit idle in a
+// transaction without end, as an operator's or a pg_dump's may.
 func connectForTest(t *testing.T, ctx context.Context, store *Store) *pgx.Conn {
 	t.Helper()
 	config := store.Pool.Config().ConnConfig
