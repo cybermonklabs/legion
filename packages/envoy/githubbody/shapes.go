@@ -15,6 +15,8 @@ import (
 // push's compare, which ctx-memory reads as the mark of a whole body: it builds no record from an
 // envelope whose body lacks them, and reads the delivery from its body copy.
 
+func init() { delete(slimProjections["pull_request"].fields, "action") }
+
 type slimPullRequestEvent struct {
 	Action, Before, Reason string
 	Number                 int64
