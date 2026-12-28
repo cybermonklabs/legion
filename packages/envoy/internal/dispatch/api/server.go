@@ -2563,22 +2563,13 @@ func serviceCaller(issuer, subject string) string {
 }
 
 func recordedActor(r *http.Request, caller model.Actor, present bool, supplied *model.Actor) (model.Actor, error) {
-	actor, noted, err := resolveRecordedActor(r, caller, present, supplied)
-	if err == nil && noted != "" {
-		accesslog.Note(r.Context(), accesslog.KindSession, noted)
+	if !present {
+		var err error
+		if caller, err = bearerSessionActor(r, caller, supplied); err != nil {
+			return model.Actor{}, err
+		}
 	}
-	return actor, err
-}
-
-func resolveRecordedActor(r *http.Request, caller model.Actor, present bool, supplied *model.Actor) (model.Actor, string, error) {
-	if present {
-		return caller.Recorded(), "", nil
-	}
-	actor, noted, err := resolveBearerSession(r, caller, supplied)
-	if err != nil {
-		return model.Actor{}, "", err
-	}
-	return actor.Recorded(), noted, nil
+	return caller.Recorded(), nil
 }
 
 // credentialProvesSession is whether the request's credential proved a session of its own - a
@@ -2630,8 +2621,7 @@ func actScopes(credential *model.Credential) []string {
 // resolves stays that subject. It notes that session on the request's access-log line, so call it
 // only where its answer becomes the request's actor: a probe whose answer may be discarded calls
 // resolveBearerSession, which decides alone and notes nothing, and notes the session it returns
-// on the branch that proceeds as it. A caller gate before the keyed layer notes nothing
-// (resolveRecordedActor, resolveRequestWriter): the handler notes the session when it runs.
+// on the branch that proceeds as it.
 func bearerSessionActor(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, error) {
 	actor, noted, err := resolveBearerSession(r, authenticated, supplied)
 	if err == nil {
