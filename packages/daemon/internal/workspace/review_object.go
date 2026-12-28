@@ -1,10 +1,12 @@
 package workspace
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -12,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
@@ -69,6 +72,7 @@ type reviewObjectStore struct {
 
 	verified    map[string]bool
 	commits     map[string]reviewCommit
+	running     map[string]*reviewGitProcess
 	readBytes   int64
 	readObjects int
 	entries     int
@@ -199,6 +203,87 @@ func (store *reviewObjectStore) gitOKBounded(ctx context.Context, objects, stdin
 	return result, err
 }
 
+type reviewGitProcess struct {
+	stdin   *os.File
+	stdout  *io.PipeReader
+	answers *bufio.Reader
+	stop    context.CancelFunc
+	ended   chan struct{}
+}
+
+func (store *reviewObjectStore) startGit(ctx context.Context, objects string, args []string) (*reviewGitProcess, error) {
+	childStdin, stdin, err := os.Pipe()
+	if err != nil {
+		return nil, err
+	}
+	stdout, childStdout := io.Pipe()
+	ctx, stop := context.WithCancel(ctx)
+	git := &reviewGitProcess{stdin, stdout, bufio.NewReader(stdout), stop, make(chan struct{})}
+	go func() {
+		defer close(git.ended)
+		_, _ = store.run.Run(ctx, Command{Argv: append(reviewGit, args...), Env: store.env(objects), Dir: store.metadata, Timeout: CloneTimeout, stdin: childStdin, stdout: childStdout})
+		_ = childStdin.Close()
+		_ = childStdout.Close()
+	}()
+	return git, nil
+}
+
+func (git *reviewGitProcess) ask(question string, lines int, size int64, timeout time.Duration) ([]byte, error) {
+	defer time.AfterFunc(timeout, git.stop).Stop()
+	go func() { _, _ = git.stdin.WriteString(question) }()
+	answer := make([]byte, size)
+	if _, err := io.ReadFull(git.answers, answer); err != nil {
+		return nil, err
+	}
+	for range lines {
+		line, err := git.answers.ReadBytes('\n')
+		if err != nil {
+			return nil, err
+		}
+		answer = append(answer, line...)
+	}
+	return answer, nil
+}
+
+func (git *reviewGitProcess) end() {
+	_ = git.stdin.Close()
+	_ = git.stdout.Close()
+	<-git.ended
+	git.stop()
+}
+
+func (store *reviewObjectStore) endGit() {
+	for _, git := range store.running {
+		git.end()
+	}
+	store.running = nil
+}
+
+func (store *reviewObjectStore) ask(ctx context.Context, objects, question string, lines int, size int64, args ...string) (Result, error) {
+	if store.running != nil {
+		key := objects + " " + strings.Join(args, " ")
+		git := store.running[key]
+		if git == nil {
+			var err error
+			if git, err = store.startGit(ctx, objects, args); err != nil {
+				return Result{}, err
+			}
+			store.running[key] = git
+		}
+		answer, err := git.ask(question, lines, size, store.run.Timeout())
+		switch {
+		case err != nil:
+			git.end()
+			delete(store.running, key)
+		case size > 0:
+			return Result{stdoutBytes: answer}, nil
+		case !bytes.Contains(answer, []byte(" missing\n")):
+			return Result{Stdout: string(answer)}, nil
+		}
+	}
+	return store.gitOKBounded(ctx, objects, question, size, args...)
+}
+
 func (store *reviewObjectStore) read(ctx context.Context, oid, kind string) ([]byte, error) {
 	var data []byte
 	err := store.readEach(ctx, kind, []string{oid}, false, func(_ int, body []byte) error {
@@ -246,7 +331,7 @@ func (store *reviewObjectStore) readEach(ctx context.Context, kind string, oids 
 }
 
 func (store *reviewObjectStore) sizes(ctx context.Context, kind string, oids []string) ([]int64, error) {
-	result, err := store.gitOK(ctx, store.objects, strings.Join(oids, "\n")+"\n", "cat-file", "--batch-check")
+	result, err := store.ask(ctx, store.objects, strings.Join(oids, "\n")+"\n", len(oids), 0, "cat-file", "--batch-check")
 	if err != nil {
 		return nil, fmt.Errorf("read review %s objects: %w", kind, err)
 	}
@@ -305,7 +390,7 @@ func catFileBatchOutputLimit(kind string, oids []string, sizes []int64, bodyByte
 
 func (store *reviewObjectStore) readChunk(ctx context.Context, kind string, oids []string, sizes []int64, bodyBytes int64) ([][]byte, error) {
 	stdoutLimit := catFileBatchOutputLimit(kind, oids, sizes, bodyBytes)
-	result, err := store.gitOKBounded(ctx, store.objects, strings.Join(oids, "\n")+"\n", stdoutLimit, "cat-file", "--batch")
+	result, err := store.ask(ctx, store.objects, strings.Join(oids, "\n")+"\n", 0, stdoutLimit, "cat-file", "--batch")
 	if errors.Is(err, errCommandStdoutTooLarge) {
 		return nil, fmt.Errorf("read review %s objects: %w", kind, reviewTooLarge("the object batch output", stdoutLimit, "bytes"))
 	}
@@ -359,7 +444,7 @@ func (store *reviewObjectStore) verifyChunk(ctx context.Context, kind string, oi
 	if write {
 		args = append(args, "-w")
 	}
-	result, err := store.gitOK(ctx, store.own(), strings.Join(paths, "\n")+"\n", args...)
+	result, err := store.ask(ctx, store.own(), strings.Join(paths, "\n")+"\n", len(paths), 0, args...)
 	if err != nil {
 		return fmt.Errorf("verify review %s objects: %w", kind, err)
 	}

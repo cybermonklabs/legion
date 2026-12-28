@@ -231,6 +231,8 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 	if !reviewround.IsHead(left) || !reviewround.IsHead(right) {
 		return nil, fmt.Errorf("review needs full commit IDs, got %q and %q", left, right)
 	}
+	store.running = make(map[string]*reviewGitProcess)
+	defer store.endGit()
 	tips := [2]string{left, right}
 	unread := make([]string, 0, len(tips))
 	for _, id := range slices.Compact(tips[:]) {
