@@ -40,12 +40,15 @@
 - **Verification checks.** For a pull request, use the Verification checks that name its branch in `branches`. If none name it, use the checks without `branches`.
 - **Base merge.** A conflict stops pull-request CI. Merge the base into the working branch only for a conflict or an up-to-date rule. Do not restart a phase just because the base merged. Remove a queue entry only to close the pull request or just before a push the queue blocks.
 - **One push per round.** Push nothing just to restart CI. Use the remerge diff to see what you changed in a base merge. Skip local pre-push checks when your edits are all ordinary comments or prose. Directives, executable examples, generated files, code, config, test data and prose a build or test reads do not qualify. Otherwise pass affected checks locally, except checks the pod cannot run or that fail only there. List those exceptions in the pull request body.
-- **Subagents and CI.** Tell each subagent to read the assigned head's checks once if its task needs CI status and report pending checks as pending. The subagent returns without watching, polling or sleeping. Its caller waits for CI on Envoy.
+- **Subagents and CI.** Tell each subagent to read the assigned head's checks once if its task needs CI status and report pending checks as pending. The subagent returns without watching or polling. It sleeps only in a rate-limit wait under **GitHub App budget** and in the shell wait for a claimed copy under **CI reads**. Its caller waits for CI on Envoy.
 
 ### Working with Legion
 
 - **Wakes.** Wait for the result's wake. Do not poll or sleep, except in the shell wait for a claimed log or artifact copy under **CI reads**. You can also sleep in the shell in the rate-limit wait under **GitHub App budget**.
-  Repeat no CI or pull request read in a loop or after a `sleep`, except the one resend after a rate-limit wait, and run no `gh run watch` or `gh pr checks --watch`: a settled check or your wait's deadline wakes you.
+  Repeat no CI or pull request read in a loop or after a `sleep`.
+  The resends after a rate-limit wait are the only exception.
+  Run no `gh run watch` or `gh pr checks --watch`.
+  A settled check or your wait's deadline wakes you.
 - **Run or head events.** For a run attempt with a workflow completion event, subscribe to `github.<owner>.<repo>.workflow.<file>.completed` (each dot in the file name written `_`). Act only on the delivery whose `run_id` and `run_attempt` match: it carries the run's conclusion. Unsubscribe when you know the attempt has ended, from its event or a read. Envoy skips the workflow event when the run lists a pull request, its path is neither `.github/workflows/ci-results.yaml` nor `.github/workflows/ci-results-push.yaml`, and either the head is not on the repository's own default branch (or its branch or repository is missing), or the trigger is missing, `pull_request` or `pull_request_target`. A delivery without a workflow file name or action has no workflow topic either. `github.<owner>.<repo>.job.<run id>.completed` carries completed GitHub Actions checks with an Actions job URL, no pull request on the check, and a check-suite head branch matching the default branch. A job event does not end the run. For a pull request's CI, wait on `github.<owner>.<repo>.pr.<n>.checks` and match the settlement's `sha` to the awaited head; that event does not identify a run attempt.
 - **Wait results.** Wait for the Job, run or check to end on either outcome. A wait for success alone sits out its timeout. At each wake, read again what no event brings (a reply, your Job's state), except for an Actions run attempt: if it has no workflow completion event or the event has not arrived by its deadline, read `events.ci_runs_public` once at the deadline by `run_id` and `run_attempt`, using the row with the largest `action_rank`. Use the one GitHub read below only if the store read is unavailable, the row is absent, or it still is not `completed`. Do not read run state on other wakes. If the reads still show the attempt running, or cannot answer, report it as running or unknown, or wait only for its matching event where one exists; set no second deadline that reads again.
 - **Declare a wait.** If you are a phase worker and must wait, call `declare_wait` with the `legion` tool once, then end your turn. `waiting_on` says what it waits for. `wake_at` is the deadline: an RFC 3339 time up to 24 hours ahead; a time that has passed is due immediately. For an Actions run attempt, set it past the attempt's expected end (its usual duration from the store, plus margin), never earlier. The wait ends at that time, or sooner at new work or news. After it ends, declare a new one only if you must still wait. For an Actions run attempt, keep the original `wake_at`: when unrelated news ends the wait early, declare the same wait again with the same `wake_at`, without reading the run. After the deadline reads, declare no new deadline for that attempt. An architect declares no wait: it ends its turn, and Legion wakes it. A run attempt with no workflow completion event cannot wake an architect, and an unrelated wake is no deadline: give that wait to the phase worker whose step needs the run, which declares it with a `wake_at`, and do not read the attempt yourself on other wakes.
@@ -62,23 +65,48 @@
   A subagent reports the batch's count and reason to its caller before it starts the batch.
   An answer with HTTP 429 starts a wait.
   An answer with HTTP 403 and a `Retry-After` header starts a wait.
-  An error with the words `rate limit`, `rate-limit` or `abuse detection` starts a wait.
+  An error with the words `rate limit`, `rate-limit`, `abuse detection` or `try again later`, in any letter case, starts a wait.
   An answer with `x-ratelimit-remaining: 0` starts a wait, also when the call succeeded.
-  Until the wait ends, send no GitHub call except one `gh api rate_limit`.
-  The wait ends at the later of two times.
-  One is the `Retry-After` time, if the answer has that header.
-  The other is the `x-ratelimit-reset` time of the call's budget, if that budget is at 0.
-  GraphQL calls spend the `graphql` budget.
-  Other calls spend the `core` budget.
-  `gh api --include` prints those headers.
+  Until the wait ends, send no GitHub call.
+  Only the agent whose call GitHub refused may make one `gh api rate_limit` read in the wait.
+  Other agents in the pod make no `gh api rate_limit` read for that wait.
+  A wait holds for every agent in your pod.
+  As soon as a wait starts, write its end time, in Unix seconds, to a new file in `${TMPDIR:-/tmp}/gh-$(id -u)/wait-until.d/`.
+  Write a new file again when the end moves later.
+  Run `mkdir -p ${TMPDIR:-/tmp}/gh-$(id -u)/wait-until.d` first.
+  Make each file with `mktemp` in `${TMPDIR:-/tmp}/gh-$(id -u)/`, write the time to it, then move it into `wait-until.d/` under the same name.
+  The wait lasts until the largest time in the files of `wait-until.d/`, not the time in the newest file.
+  An empty or missing `wait-until.d/` means no wait.
+  Before each GitHub call other than the one `gh api rate_limit` read, read the largest time in `wait-until.d/`.
+  While that time has not passed, wait until it, then read `wait-until.d/` again.
+  The wait lasts at least 60 s from the answer.
+  If the answer has a `Retry-After` header, the wait also lasts until that time.
+  If a budget shows 0 remaining, in the answer or in `gh api rate_limit`, the wait also lasts until its reset.
+  `gh api --include` prints the status and headers of an answer.
   `gh api rate_limit` prints each budget's remaining calls and reset.
+  It shows only the budgets of the issue owner's installation.
   It spends no hourly budget, but GitHub can count it toward a secondary limit.
-  If you can read neither time, wait 60 s, and double the wait after each further refusal.
+  After a call to another owner's repository, an error can have the words `API rate limit` and `exceeded`.
+  If that answer shows no reset, the wait lasts at least 60 min.
+  After an error with the words `API rate limit` and `exceeded`, read `gh api rate_limit` at once, also when no resend follows.
+  Skip that read after a call to another owner's repository.
+  Make at most one `gh api rate_limit` read for a refused call, also if that read starts a wait.
   During the wait, do other work.
   If no work is left, sleep in the shell until the wait ends.
   As a phase worker, you can declare a wait with `wake_at` at that time instead.
   A wake before that time does not end the wait.
-  After the wait, send a refused call once more.
+  A phase worker then declares the same wait again.
+  After the wait, resend the refused call.
+  Make at most 2 resends of a call.
+  If GitHub refuses the first resend, a new wait starts, and it lasts at least twice as long as the first wait.
+  Send the second resend after that wait.
+  If GitHub refuses the second resend, stop, and report that call as unread.
+  A subagent does not resend a refused CI read, and reports it as unread.
+  A script sends its GitHub calls with `gh api --include`.
+  A script stops at the first answer that starts a wait, and never resends a call by itself.
+  Before each call, a script reads the largest time in `wait-until.d/`, and stops if it has not passed.
+  A script that stops at an answer that starts a wait first writes the wait's end time to a new file in `wait-until.d/`, in the same way.
+  The role then follows the wait.
 - **CI reads.** Read runs, attempts, jobs and conclusions from the event store, and read them from GitHub only where the GitHub App budget above allows.
   `tq sql "SELECT job_id, name, status, conclusion FROM events.ci_jobs_public WHERE run_id = <run id> AND run_attempt = <attempt> ORDER BY action_rank DESC LIMIT 1 BY job_id"` lists an attempt's jobs, and `events.ci_runs_public` holds the attempt's own status and conclusion.
   Read each completed job's log and each artifact from GitHub at most once per pod, into `${TMPDIR:-/tmp}/gh-$(id -u)/<owner>/<repo>/` as `job-<job id>.log` or `artifact-<artifact id>.zip`; read that copy if it exists.
