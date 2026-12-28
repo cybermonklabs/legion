@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -73,6 +74,7 @@ type threadScaleTree struct {
 
 func TestAThreadReadStaysFlatAsItsOwnersOtherThreadsGrowTenfold(t *testing.T) {
 	t.Parallel()
+	began := time.Now()
 	shape := seedThreadScaleShape(t)
 	issueThread := seedThreadScaleTree(t, shape, shape.commentOnIssue(t))
 	documentThread := seedThreadScaleTree(t, shape, shape.commentOnDocument(t))
@@ -99,15 +101,20 @@ func TestAThreadReadStaysFlatAsItsOwnersOtherThreadsGrowTenfold(t *testing.T) {
 	}
 	counted := map[string][][]threadScaleCounted{}
 	for _, size := range sizes {
+		lap := time.Now()
 		shape.grow(t, size)
+		t.Logf("TIMING grow to %s %.3fs", size.name, time.Since(lap).Seconds())
 		for _, read := range append(slices.Clone(reads), control) {
+			lap = time.Now()
 			counted[read.name] = append(counted[read.name], measureThreadScaleRead(t, shape, read, size))
+			t.Logf("TIMING measure %s at %s %.3fs", read.name, size.name, time.Since(lap).Seconds())
 			if read.name != control.name {
 				checkThreadScaleTrees(t, shape.handler, read, size)
 			}
 		}
 	}
 
+	t.Logf("TIMING before subtests %.3fs", time.Since(began).Seconds())
 	for _, read := range reads {
 		t.Run(read.name, func(t *testing.T) {
 			holdThreadScaleRead(t, counted[read.name][0], counted[read.name][1])
@@ -237,6 +244,8 @@ func (shape *threadScaleShape) grow(t *testing.T, size threadScaleSize) {
 	}
 	var next atomic.Int64
 	var writers sync.WaitGroup
+	lap := time.Now()
+	var sqlDone atomic.Int64
 	defer writers.Wait()
 	for range threadScaleWriters {
 		writers.Go(func() {
@@ -244,6 +253,7 @@ func (shape *threadScaleShape) grow(t *testing.T, size threadScaleSize) {
 				write := writes[at]
 				write.err = shape.database.Pool.QueryRow(ctx, write.statement, shape.issue, write.from, write.to).Scan(&write.written)
 			}
+			sqlDone.Store(int64(time.Since(lap)))
 		})
 	}
 	post := shape.commentOnDocument(t)
@@ -253,7 +263,9 @@ func (shape *threadScaleShape) grow(t *testing.T, size threadScaleSize) {
 		answer := post(fmt.Sprintf("An answer to remark %d.", g), root.ID, authors[(g+1)%len(authors)])
 		post(fmt.Sprintf("An answer to that answer on remark %d.", g), answer.ID, authors[(g+2)%len(authors)])
 	}
+	t.Logf("TIMING grow document posts %.3fs", time.Since(lap).Seconds())
 	writers.Wait()
+	t.Logf("TIMING grow sql writers %d statements %.3fs (wait ended %.3fs)", len(writes), time.Duration(sqlDone.Load()).Seconds(), time.Since(lap).Seconds())
 	for _, write := range writes {
 		if write.err != nil {
 			t.Fatalf("write the issue's other %s %d to %d: %v", write.what, write.from, write.to, write.err)
@@ -263,9 +275,11 @@ func (shape *threadScaleShape) grow(t *testing.T, size threadScaleSize) {
 		}
 	}
 	shape.issueThreads, shape.documentThreads = size.issueThreads, size.documentThreads
+	lap = time.Now()
 	if _, err := shape.database.Pool.Exec(ctx, "vacuum analyze"); err != nil {
 		t.Fatalf("analyze at %s: %v", size.name, err)
 	}
+	t.Logf("TIMING vacuum analyze %.3fs", time.Since(lap).Seconds())
 }
 
 const threadScaleIssueComments = `
