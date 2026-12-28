@@ -940,7 +940,7 @@ func TestAFreshCreateReportsTheConsumerItCreatedAndTheStreamsLastSequence(t *tes
 		t.Fatal(err)
 	}
 	info := consumerInfo(t, consumers, session)
-	want := SessionConsumerStart{Name: info.Name, Created: true, StartSeq: first, StreamID: streamIDOf(t, consumers), AckFloor: first - 1, LastSeq: last, CreatedAt: info.Created}
+	want := SessionConsumerStart{Name: info.Name, Created: true, StartSeq: first, StreamID: streamIDOf(t, consumers), AckFloor: first - 1, FirstSeq: first, LastSeq: last, CreatedAt: info.Created}
 	if created != want || !strings.HasPrefix(created.Name, SessionConsumerNamePrefix+"~") {
 		t.Fatalf("the fresh create = %+v, want %+v: a fresh name created at %d, the stream's last sequence %d and the consumer as the server created it", created, want, first, last)
 	}
@@ -989,7 +989,7 @@ func TestAFreshReplaceOfAConsumerWithAMessageAwaitingAnAckReportsTheRedeliveryAn
 		t.Fatalf("restart at floor: %v", err)
 	}
 	after := consumerInfo(t, consumers, session)
-	want := SessionConsumerStart{Name: after.Name, Created: true, StartSeq: held, StreamID: streamIDOf(t, consumers), AckFloor: held - 1, Redeliver: true, LastSeq: held,
+	want := SessionConsumerStart{Name: after.Name, Created: true, StartSeq: held, StreamID: streamIDOf(t, consumers), AckFloor: held - 1, Redeliver: true, FirstSeq: held, LastSeq: held,
 		PriorDelivered: before.Delivered.Stream, PriorCreated: before.Created, PriorSent: before.Delivered.Consumer, CreatedAt: after.Created}
 	if restarted != want || restarted.Name == created.Name {
 		t.Fatalf("the fresh replace with a message awaiting an ack = %+v, want %+v: a fresh name in place of %s, reported as a redelivery with the predecessor as its prior consumer", restarted, want, created.Name)
@@ -1026,7 +1026,7 @@ func TestAFreshKeepReportsTheCurrentItKeptAndTheStreamsLastSequence(t *testing.T
 	pull.Stop()
 	waitForAckFloor(t, consumers, session, written)
 	before := consumerInfo(t, consumers, session)
-	kept := SessionConsumerStart{Name: created.Name, StartSeq: written + 1, StreamID: streamIDOf(t, consumers), AckFloor: written, LastSeq: written,
+	kept := SessionConsumerStart{Name: created.Name, StartSeq: written + 1, StreamID: streamIDOf(t, consumers), AckFloor: written, FirstSeq: written, LastSeq: written,
 		PriorDelivered: before.Delivered.Stream, PriorCreated: before.Created, PriorSent: before.Delivered.Consumer, CreatedAt: before.Created}
 
 	start, err := consumers.RestartAtFloor(ctx, session, filters)
@@ -1041,7 +1041,7 @@ func TestAFreshKeepReportsTheCurrentItKeptAndTheStreamsLastSequence(t *testing.T
 		t.Fatalf("the list holds %v for %s, want its current %s", listed[session], session, created.Name)
 	}
 	keptListed, ok, err := consumers.KeepListed(ctx, session, filters, listed[session])
-	wantListed := SessionConsumerStart{Name: created.Name, StartSeq: written + 1, StreamID: streamIDOf(t, consumers), AckFloor: written, LastSeq: written,
+	wantListed := SessionConsumerStart{Name: created.Name, StartSeq: written + 1, StreamID: streamIDOf(t, consumers), AckFloor: written, FirstSeq: written, LastSeq: written,
 		PriorDelivered: listed[session].Delivered.Stream, PriorCreated: listed[session].Created, PriorSent: listed[session].Delivered.Consumer, CreatedAt: listed[session].Created}
 	if err != nil || !ok || keptListed != wantListed {
 		t.Fatalf("KeepListed of the fresh current = %+v, %t, %v; want %+v kept", keptListed, ok, err, wantListed)

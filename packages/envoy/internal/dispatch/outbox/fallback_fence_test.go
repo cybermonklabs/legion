@@ -20,6 +20,7 @@ import (
 )
 
 type deadlinePassingOnTopic struct {
+	unfenced
 	recordingPublisher
 	topic  string
 	passed atomic.Bool
@@ -171,7 +172,7 @@ func TestAFallbackPassWhoseHoldAnotherProcessTookBeforeItsClaimRecordsNothing(t 
 	}
 }
 
-type resumedPastTheDeadline struct{}
+type resumedPastTheDeadline struct{ unfenced }
 
 func (resumedPastTheDeadline) Deadline() time.Time { return passedDeadline }
 
