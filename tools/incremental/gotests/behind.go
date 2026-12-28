@@ -49,15 +49,11 @@ func analyse(ctx context.Context, root, name, keep string, f flags) (*analysed, 
 	if err != nil {
 		return nil, err
 	}
-	out, err := command(ctx, root, "go", "env", "GOFLAGS", "GOROOT", "GOMODCACHE", "GOVERSION")
+	set, err := settingsOf(ctx, root)
 	if err != nil {
 		return nil, err
 	}
-	settings := strings.Split(out, "\n")
-	if len(settings) != 4 {
-		return nil, fmt.Errorf("go env gave %q", out)
-	}
-	given, goroot, modules, version := settings[0], settings[1], settings[2], settings[3]
+	given, goroot, modules, version := set["GOFLAGS"], set["GOROOT"], set["GOMODCACHE"], set["GOVERSION"]
 	if flag := ofTests.FindString(given); flag != "" {
 		return nil, fmt.Errorf("GOFLAGS holds %s, which go test gives to the tests and this plug-in does not", strings.TrimSpace(flag))
 	}
@@ -102,6 +98,15 @@ func analyse(ctx context.Context, root, name, keep string, f flags) (*analysed, 
 		a.complete = "the compiler refused it, which can have a reason outside the sources"
 	}
 	return a, nil
+}
+
+// settingsOf gives the settings of the Go that builds in root, by name. Each of them may be empty.
+func settingsOf(ctx context.Context, root string) (settings map[string]string, err error) {
+	out, err := command(ctx, root, "go", "env", "-json")
+	if err != nil {
+		return nil, err
+	}
+	return settings, json.Unmarshal([]byte(out), &settings)
 }
 
 // ofTests finds a flag that go test gives to the test binary or changes the run by. The plug-in starts the binary itself.
@@ -328,12 +333,8 @@ func restsOn(ctx context.Context, root string, b *analysis.Binary) (rests []ques
 	if os.Getenv("GOWORK") == "" {
 		upwards("go.work")
 	}
-	env, err := command(ctx, root, "go", "env", "-json")
+	settings, err := settingsOf(ctx, root)
 	if err != nil {
-		return nil, nil, err
-	}
-	var settings map[string]string
-	if err := json.Unmarshal([]byte(env), &settings); err != nil {
 		return nil, nil, err
 	}
 	if strings.Contains(settings["GOFLAGS"], "-modfile") {

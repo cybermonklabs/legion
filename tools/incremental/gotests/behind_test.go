@@ -271,6 +271,17 @@ func TestTheNamesOfARepositoryRestOnWhatGitReads(t *testing.T) {
 	}
 }
 
+func TestASettingOfGoMayBeEmpty(t *testing.T) {
+	h := only(t, map[string]string{"p_test.go": "package project\n\nimport \"testing\"\n\nfunc TestP(t *testing.T) {}\n"})
+	h.env = append(h.env, "GOFLAGS=")
+	if ran := h.settle(); ran["TestP"] != "done" {
+		t.Fatalf("%v ran", ran)
+	}
+	if ran := h.settle(); len(ran) != 0 {
+		t.Errorf("with no edit %v ran", ran)
+	}
+}
+
 // aged gives each file the time of an hour ago, and waits until the time at which that was done is past as well: the
 // analysis trusts no file that was changed just before it.
 func aged(t *testing.T, root string) {

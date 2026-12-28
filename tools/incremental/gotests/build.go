@@ -111,11 +111,11 @@ func put(file, text string) error {
 }
 
 func installHook(ctx context.Context, root, work string, replace map[string]string) error {
-	settings, err := command(ctx, root, "go", "env", "GOROOT", "GOVERSION")
+	settings, err := settingsOf(ctx, root)
 	if err != nil {
 		return err
 	}
-	goroot, version, _ := strings.Cut(settings, "\n")
+	goroot, version := settings["GOROOT"], settings["GOVERSION"]
 	if unknownGo(goroot, version) == "" {
 		if err := tellAll(goroot, work, replace); err != nil {
 			return err
