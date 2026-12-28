@@ -1064,8 +1064,9 @@ func requireStepDownAnswer(t *testing.T, conn *natsgo.Conn, subject string) {
 // parsed into an account with no JetStream, other than a whole-API import: its operation is one of
 // importOperations, judged by the reviewed rows' requests of the account's occupants; and its own
 // request, on the stream it names (a stream its exporter holds where it names any), the test's
-// consumer and a subject the stream holds, gets JetStream's answer with no API error, naming the
-// stream, the consumer or the message it reads or showing what it did, a step-down's answered as
+// consumer and a subject the stream holds (under the key the import names, where it names one),
+// gets JetStream's answer with no API error, naming the stream, the consumer or the message it
+// reads or showing what it did, a step-down's answered as
 // requireStepDownAnswer says. Where the import names its stream, the account's same request on
 // LAYOUT_ELSEWHERE, a fixture stream of the same exporter that no import names, and where it names
 // its consumer, the same request on another consumer of its stream, each comes back as the server's
@@ -1230,8 +1231,8 @@ func TestEachImportCarriesOnlyItsDeclaredOperation(t *testing.T) {
 						case consumerAt >= 0:
 							consumer = importConsumer
 						case op == "DIRECT.GET" && rest != "":
-							get = rest
-							if strings.ContainsAny(rest, "*>") {
+							get = instance(rest)
+							if strings.HasPrefix(rest, "*") || strings.HasPrefix(rest, ">") {
 								get = samples[stream]
 							}
 						}

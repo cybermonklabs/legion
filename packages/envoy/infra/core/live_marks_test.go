@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"testing"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
@@ -33,8 +34,8 @@ type markStreamInfo struct {
 // reads answered, and draws no responders on a mark's write, the stream's message delete, purge and
 // consumer create, its direct get with no key in the subject, and the ends bucket's info and
 // stored-message get; the stream keeps its messages and makes no consumer, where the store side's
-// own consumer create, message delete and ends info succeed. The subjects are written here as
-// literals.
+// own consumer create and ends info succeed, and its message delete reaches the stream, which
+// refuses it as a key-value stream refuses every delete. The subjects are written here as literals.
 func TestDispatchAndTheListenersReadTheSessionMarksThroughCLIENTS(t *testing.T) {
 	t.Parallel()
 	const (
@@ -143,12 +144,7 @@ func TestDispatchAndTheListenersReadTheSessionMarksThroughCLIENTS(t *testing.T) 
 			require.Equal(t, ends, streamInfoName(t, requireAPIAnswer(t, endsSide.Conn, "$JS.API.STREAM.INFO."+ends, nil).Data), "the store side's info of %s", ends)
 			requireAPIAnswer(t, side.Conn, create, []byte(config))
 			require.True(t, consumerExists(t, stream, reader), "the store side's consumer create made no %s", reader)
-			// A KV stream denies message deletes, so the store side's delete draws the stream's own
-			// refusal, 10057, where CLIENTS' drew no responders: the call reaches the stream.
-			_, err := jsRequest(t, side.Conn, remove, []byte(bySeq))
-			var refusal *jetstream.APIError
-			require.ErrorAs(t, err, &refusal, "the store side's delete of the mark reached no stream")
-			require.EqualValues(t, 10057, refusal.ErrorCode, "the store side's delete of the mark: %v", refusal)
+			requireAPIError(t, side.Conn, remove, []byte(bySeq), natsserver.JSStreamMsgDeleteFailedF)
 			require.Equal(t, held, streamMsgs(t, stream), "the store side's refused delete changed %s", marks)
 		})
 	}
