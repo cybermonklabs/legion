@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-var _ = declareNodeKind("comment_block", resolvedKind(loadCommentBlockNodes))
+var _ = declareNodeKind("comment_block", resolvedKind(loadCommentBlockNodes).withAccess(itemBlockSourceReadable(ItemComment)))
 
 func loadCommentBlockNodes(read nodeRead, kind string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	return loadItemBlockNodes(read, ItemComment, kind, ids, nodes)
@@ -50,6 +50,8 @@ func readItemBlockNodes(read nodeRead, kind ItemKind, ids []string, includeRemov
 		maker = "coalesce(b.made_by, t.author)"
 	}
 	storedJoin, storedColumns, seen := visibleStoredKind(kind.BlockKind(), "b.node_id", "$3")
+	args := []any{ids, includeRemoved, read.credential}
+	readable := read.heldAccess(&args, kind.BlockKind(), "b.node_id", false)
 	part := "''"
 	if kind == ItemAsk {
 		part = "b.type"
@@ -65,8 +67,8 @@ func readItemBlockNodes(read nodeRead, kind ItemKind, ids []string, includeRemov
 		left join artifacts a on a.id = t.artifact_id
 		`+storedJoin+`
 		where b.node_id = any($1) and ($2 or b.position is not null)
-		and `+seen,
-		func(rows pgx.Rows) error { return scanItemBlockNodes(rows, kind, read.scopes, apply) }, ids, includeRemoved, read.credential)
+		and `+seen+readable,
+		func(rows pgx.Rows) error { return scanItemBlockNodes(rows, kind, read.scopes, apply) }, args...)
 }
 
 func scanItemBlockNodes(rows pgx.Rows, kind ItemKind, scopes nodeScopes, apply func(itemBlockNode)) error {
@@ -115,10 +117,12 @@ func scanItemBlockNodes(rows pgx.Rows, kind ItemKind, scopes nodeScopes, apply f
 	return rows.Err()
 }
 
-var _ = declareNodeKind("message_block", resolvedKind(loadMessageBlockNodes))
+var _ = declareNodeKind("message_block", resolvedKind(loadMessageBlockNodes).withAccess(itemBlockSourceReadable(ItemMessage)))
 
 func loadMessageBlockNodes(read nodeRead, kind string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	storedJoin, storedColumns, seen := visibleStoredKind("message_block", "b.node_id", "$2")
+	args := []any{ids, read.credential}
+	readable := read.heldAccess(&args, "message_block", "b.node_id", false)
 	return read.query("message block", `
 		select b.node_id, b.block_id, b.excerpt, b.made_at, b.changed_at,
 		       m.id::text, m.issue_key, coalesce(i.project_key, ''), m.author, `+storedColumns+`,
@@ -129,8 +133,8 @@ func loadMessageBlockNodes(read nodeRead, kind string, _ bool, ids []string, nod
 		left join issues i on i.key = m.issue_key
 		`+storedJoin+`
 		where b.node_id = any($1) and b.position is not null and m.issue_key is not null
-		and `+seen,
-		func(rows pgx.Rows) error { return scanMessageBlockNodes(rows, kind, read.scopes, nodes) }, ids, read.credential)
+		and `+seen+readable,
+		func(rows pgx.Rows) error { return scanMessageBlockNodes(rows, kind, read.scopes, nodes) }, args...)
 }
 
 func scanMessageBlockNodes(rows pgx.Rows, kind string, scopes nodeScopes, nodes map[[2]string]resolvedNode) error {
@@ -331,9 +335,12 @@ func itemRemovedAtSQL(tables itemTables, item, block string) string {
 }
 
 func RemovedItemBlockNode(ctx context.Context, q store.Queryer, who model.Actor, kind ItemKind, nodeID string, removedRevision int) (model.GraphNode, bool, error) {
+	read, err := newNodeRead(ctx, q, who, allScopes)
+	if err != nil {
+		return model.GraphNode{}, false, err
+	}
 	var block itemBlockNode
-	read := nodeRead{ctx: ctx, q: q, credential: VisibilityArg(who), scopes: allScopes}
-	err := readItemBlockNodes(read, kind, []string{nodeID}, true, func(found itemBlockNode) {
+	err = readItemBlockNodes(read, kind, []string{nodeID}, true, func(found itemBlockNode) {
 		if block.node.ID == "" {
 			block = found
 		}

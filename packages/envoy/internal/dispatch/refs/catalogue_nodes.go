@@ -13,15 +13,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-var _ = declareNodeKind(graphstore.KindLensKind, resolvedKind(loadLensKindNodes))
+var _ = declareNodeKind(graphstore.KindLensKind, resolvedKind(loadLensKindNodes).withAccess(everyReader))
 
 func loadLensKindNodes(read nodeRead, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
+	args := []any{graphstore.KindLensKind, ids, graphstore.StateGone, read.credential}
+	readable := read.heldAccess(&args, graphstore.KindLensKind, "held.id", false)
 	return read.query(graphstore.KindLensKind, `
 		select id, made_by, made_at, state, visibility, coalesce(attributes->>'`+graphstore.AttributeWords+`', '')
 		from graph_nodes held
-		where kind = $1 and id = any($2) and state <> $3 and `+VisibleKindRow(graphstore.KindLensKind, "held", "$4"),
-		func(rows pgx.Rows) error { return scanLensKindNodes(rows, nodes) },
-		graphstore.KindLensKind, ids, graphstore.StateGone, read.credential)
+		where kind = $1 and id = any($2) and state <> $3 and `+VisibleKindRow(graphstore.KindLensKind, "held", "$4")+readable,
+		func(rows pgx.Rows) error { return scanLensKindNodes(rows, nodes) }, args...)
 }
 
 func scanLensKindNodes(rows pgx.Rows, nodes map[[2]string]resolvedNode) error {
@@ -42,9 +43,11 @@ func scanLensKindNodes(rows pgx.Rows, nodes map[[2]string]resolvedNode) error {
 	return rows.Err()
 }
 
-var _ = declareNodeKind(graphstore.KindConstraint, authoredKind(loadConstraintNodes))
+var _ = declareNodeKind(graphstore.KindConstraint, authoredKind(loadConstraintNodes).withAccess(storeSourceReadable(graphstore.KindConstraint)))
 
 func loadConstraintNodes(read nodeRead, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
+	args := []any{graphstore.KindConstraint, ids, graphstore.StateGone, read.credential}
+	readable := read.heldAccess(&args, graphstore.KindConstraint, "held.id", false)
 	return read.query(graphstore.KindConstraint, `
 		select id, made_by, made_at, state, visibility, project_key,
 		       `+standingText[graphstore.KindConstraint]("held", "$4")+`,
@@ -60,9 +63,8 @@ func loadConstraintNodes(read nodeRead, _ string, _ bool, ids []string, nodes ma
 			order by newest.to_id
 			limit 1
 		) placed on true
-		where kind = $1 and id = any($2) and state <> $3 and `+VisibleKindRow(graphstore.KindConstraint, "held", "$4"),
-		func(rows pgx.Rows) error { return scanConstraintNodes(rows, nodes) },
-		graphstore.KindConstraint, ids, graphstore.StateGone, read.credential)
+		where kind = $1 and id = any($2) and state <> $3 and `+VisibleKindRow(graphstore.KindConstraint, "held", "$4")+readable,
+		func(rows pgx.Rows) error { return scanConstraintNodes(rows, nodes) }, args...)
 }
 
 func scanConstraintNodes(rows pgx.Rows, nodes map[[2]string]resolvedNode) error {

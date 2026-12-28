@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -21,18 +22,22 @@ var standingKinds []string
 
 func init() { standingKinds = slices.Sorted(maps.Keys(standingText)) }
 
-func StandingIssueSQL(kindExpr, idExpr string) string {
-	return standingIssueSQL(kindExpr, idExpr, documentIssueSQL)
+// StandingIssueSQL is the issue the node at kindExpr and idExpr stands under, or null where it
+// stands on a check result that the reader may not read. viewerParam binds ViewerArg's answer.
+func StandingIssueSQL(kindExpr, idExpr, viewerParam string) string {
+	return standingIssueSQL(kindExpr, idExpr, documentIssueSQL, func() string { return viewerParam })
 }
 
-func GoneStandingIssueSQL(kindExpr, idExpr string) string {
-	return standingIssueSQL(kindExpr, idExpr, spelledDocumentIssueSQL)
+// GoneStandingIssueSQL is StandingIssueSQL for a node that is gone: a document that is gone too
+// answers the issue its address spells.
+func GoneStandingIssueSQL(kindExpr, idExpr, viewerParam string) string {
+	return standingIssueSQL(kindExpr, idExpr, spelledDocumentIssueSQL, func() string { return viewerParam })
 }
 
-func standingIssueSQL(kindExpr, idExpr string, documentIssue func(address string) string) string {
+func standingIssueSQL(kindExpr, idExpr string, documentIssue func(address string) string, viewer func() string) string {
 	address := graphstore.AddressKindSQL(`standing.kind`, `standing.id`)
 	return `(` + standingWalkSQL(`standing`, kindExpr, idExpr, nil) + `
-		select ` + issueOfSQL(`standing.kind`, `standing.id`, documentIssue) + `
+		select ` + issueOfSQL(`standing.kind`, `standing.id`, documentIssue, viewer) + `
 		from standing
 		where ` + address + ` not in (` + store.QuoteLiterals(standingKinds) + `)
 		limit 1)`
@@ -114,8 +119,12 @@ func CurrentFarEndSQL(fromKind, fromID, kind string) string {
 				limit 1`
 }
 
-func issueOfSQL(kindExpr, idExpr string, documentIssue func(address string) string) string {
+func issueOfSQL(kindExpr, idExpr string, documentIssue func(address string) string, viewer func() string) string {
 	owner := `split_part(` + idExpr + `, '#', 1)`
+	resultRead := ""
+	if viewer != nil {
+		resultRead = ` and ` + access.ResultClause("owner_result", viewer())
+	}
 	var items, blocks strings.Builder
 	for _, item := range itemKinds {
 		tables, _ := item.tables()
@@ -127,7 +136,7 @@ func issueOfSQL(kindExpr, idExpr string, documentIssue func(address string) stri
 	return `(case ` + kindExpr + `
 			when '` + graphstore.KindIssue + `' then ` + idExpr + `
 			when '` + graphstore.KindArtifact + `' then ` + documentIssue(idExpr) + `
-			when '` + ResultNodeKind + `' then (select owner_result.check_issue_key from check_results owner_result where owner_result.id::text = ` + idExpr + `)` +
+			when '` + ResultNodeKind + `' then (select owner_result.check_issue_key from check_results owner_result where owner_result.id::text = ` + idExpr + resultRead + `)` +
 		items.String() + `
 			else case when ` + kindExpr + ` in ` + blockNodeKinds + ` then case` + blocks.String() + `
 				else ` + documentIssue(owner) + ` end end
@@ -295,7 +304,7 @@ func (p pinnedParent) parent(nodeID string) (*model.NodeParent, int) {
 	return named, *p.version
 }
 
-func currentParentSQL(kindExpr, idExpr, credential string, results bool) string {
+func currentParentSQL(kindExpr, idExpr, credential string, viewer func() string, results bool) string {
 	const noDocument = `null::uuid, null::text, null::text, null::text, null::text, null::text, null::boolean`
 	const retired = `parent_retirement.retired is not null and parent_deletion.deleted_at is null and parent_document.issue_key is not null`
 	arms := []string{
@@ -304,7 +313,7 @@ func currentParentSQL(kindExpr, idExpr, credential string, results bool) string 
 			null::text as node_slug, null::text as block_id, '` + graphstore.KindIssue + `'::text as node_kind, parent_issue.key as node_id
 		from issues parent_issue
 		where ` + kindExpr + ` = '` + graphstore.KindIssue + `' and parent_issue.key = ` + idExpr + `
-			and ` + VisibleKind(graphstore.KindIssue, "parent_issue.key", credential),
+			and ` + VisibleKind(graphstore.KindIssue, "parent_issue.key", credential) + heldAccessFor(viewer, graphstore.KindIssue, "parent_issue.key", false),
 		`select parent_document.id, parent_document.issue_key, parent_document.project_key, parent_document.session_id,
 			parent_document.slug, parent_document.kind, parent_document.is_primary, null, null, null, null,
 			case when ` + retired + ` then '` + graphstore.KindIssue + `' else '` + graphstore.KindArtifact + `' end,
@@ -317,15 +326,16 @@ func currentParentSQL(kindExpr, idExpr, credential string, results bool) string 
 			select d.deleted_at from artifact_deletions d where d.artifact_id = parent_document.id limit 1
 		) parent_deletion on true
 		where ` + kindExpr + ` = '` + graphstore.KindArtifact + `' and parent_document.ref_key = ` + idExpr + `
-			and ` + VisibleKind(graphstore.KindArtifact, "parent_document.ref_key", credential) + `
-			and (not (` + retired + `) or ` + VisibleKind(graphstore.KindIssue, "parent_document.issue_key", credential) + `)`,
+			and ` + VisibleKind(graphstore.KindArtifact, "parent_document.ref_key", credential) + documentAccess("parent_document", viewer) + `
+			and (not (` + retired + `) or ` + VisibleKind(graphstore.KindIssue, "parent_document.issue_key", credential) +
+			heldAccessFor(viewer, graphstore.KindIssue, "parent_document.issue_key", false) + `)`,
 		`select parent_document.id, parent_document.issue_key, parent_document.project_key, parent_document.session_id,
 			parent_document.slug, parent_document.kind, parent_document.is_primary, null, null, null,
 			parent_block.block_id, '` + BlockNodeKind + `', parent_block.node_id
 		from document_blocks parent_block
 		cross join lateral (
 			select a.id, a.issue_key, a.project_key, a.session_id, a.slug, a.kind, a.is_primary from artifacts a
-			where a.id = parent_block.artifact_id
+			where a.id = parent_block.artifact_id` + documentAccess("a", viewer) + `
 				and not exists (select 1 from artifact_deletions deletion where deletion.artifact_id = a.id and deletion.deleted_at is not null)
 			limit 1
 		) parent_document
@@ -340,7 +350,7 @@ func currentParentSQL(kindExpr, idExpr, credential string, results bool) string 
 		left join lateral (select i.project_key from issues i where i.key = parent_item.issue_key limit 1) parent_item_issue on true
 		left join lateral (select a.project_key, a.slug from artifacts a where a.id = parent_item.artifact_id limit 1) parent_item_on on true
 		where `+kindExpr+` = '`+string(item)+`' and parent_item.id::text = `+idExpr+`
-			and `+VisibleKind(string(item), "parent_item.id::text", credential),
+			and `+VisibleKind(string(item), "parent_item.id::text", credential)+heldAccessFor(viewer, string(item), "parent_item.id::text", false),
 			`select `+noDocument+`, parent_item.issue_key, coalesce(parent_item_issue.project_key, parent_item_on.project_key, ''),
 			coalesce(parent_item_on.slug, ''), null, '`+BlockNodeKind+`', parent_item_block.node_id
 		from `+tables.blocks+` parent_item_block
@@ -349,14 +359,14 @@ func currentParentSQL(kindExpr, idExpr, credential string, results bool) string 
 		left join artifacts parent_item_on on parent_item_on.id = parent_item.artifact_id
 		where `+kindExpr+` in ('`+BlockNodeKind+`', '`+item.BlockKind()+`') and parent_item_block.node_id = `+idExpr+`
 			and parent_item_block.position is not null
-			and `+VisibleKind(item.BlockKind(), "parent_item_block.node_id", credential))
+			and `+VisibleKind(item.BlockKind(), "parent_item_block.node_id", credential)+heldAccessFor(viewer, item.BlockKind(), "parent_item_block.node_id", false))
 	}
 	arms = append(arms, `select `+noDocument+`, parent_item.issue_key, coalesce(parent_item_issue.project_key, ''), '', null,
 			'`+string(ItemMessage)+`', parent_item.id::text
 		from messages parent_item
 		left join lateral (select i.project_key from issues i where i.key = parent_item.issue_key limit 1) parent_item_issue on true
 		where `+kindExpr+` = '`+string(ItemMessage)+`' and parent_item.id::text = `+idExpr+`
-			and `+VisibleKind(string(ItemMessage), "parent_item.id::text", credential),
+			and `+VisibleKind(string(ItemMessage), "parent_item.id::text", credential)+heldAccessFor(viewer, string(ItemMessage), "parent_item.id::text", false),
 		`select `+noDocument+`, parent_item.issue_key, coalesce(parent_item_issue.project_key, ''), '', null,
 			'`+BlockNodeKind+`', parent_item_block.node_id
 		from message_blocks parent_item_block
@@ -364,29 +374,30 @@ func currentParentSQL(kindExpr, idExpr, credential string, results bool) string 
 		left join issues parent_item_issue on parent_item_issue.key = parent_item.issue_key
 		where `+kindExpr+` in ('`+BlockNodeKind+`', '`+ItemMessage.BlockKind()+`') and parent_item_block.node_id = `+idExpr+`
 			and parent_item_block.position is not null and parent_item.issue_key is not null
-			and `+VisibleKind(ItemMessage.BlockKind(), "parent_item_block.node_id", credential))
+			and `+VisibleKind(ItemMessage.BlockKind(), "parent_item_block.node_id", credential)+heldAccessFor(viewer, ItemMessage.BlockKind(), "parent_item_block.node_id", false))
 	if results {
 		arms = append(arms, `select `+noDocument+`, null, null, null, null, '`+ResultNodeKind+`', parent_result.id::text
 		from check_results parent_result
 		where `+kindExpr+` = '`+ResultNodeKind+`' and parent_result.id::text = `+idExpr+`
 			and `+VisibleKind(ResultNodeKind, "parent_result.id::text", credential)+`
-			and `+VisibleKind(graphstore.KindIssue, "parent_result.check_issue_key", credential))
+			and `+VisibleKind(graphstore.KindIssue, "parent_result.check_issue_key", credential)+heldAccessFor(viewer, ResultNodeKind, "parent_result.id::text", false))
 	}
 	arms = append(arms, `select `+noDocument+`, null, parent_component.project_key, null, null,
 			'component', parent_component.project_key || '/' || parent_component.id
 		from components parent_component
 		where `+kindExpr+` = 'component' and parent_component.project_key || '/' || parent_component.id = `+idExpr+`
-			and `+VisibleKind("component", "parent_component.project_key || '/' || parent_component.id", credential),
+			and `+VisibleKind("component", "parent_component.project_key || '/' || parent_component.id", credential)+
+		heldAccessFor(viewer, "component", "parent_component.project_key || '/' || parent_component.id", false),
 		`select `+noDocument+`, null, null, null, null, parent_node.kind, parent_node.id
 		from graph_nodes parent_node
 		where `+kindExpr+` in (`+store.QuoteLiterals(storeLoadedKinds)+`) and parent_node.kind = `+kindExpr+`
 			and parent_node.id = `+idExpr+` and parent_node.state <> '`+graphstore.StateGone+`'
-			and `+VisibleRow("parent_node", credential))
+			and `+VisibleRow("parent_node", credential)+storeNodesReadable(viewer, "parent_node.kind", "parent_node.id"))
 	for _, kind := range []string{graphstore.KindLensKind, graphstore.KindInteraction} {
 		arms = append(arms, `select `+noDocument+`, null, null, null, null, parent_node.kind, parent_node.id
 		from graph_nodes parent_node
 		where `+kindExpr+` = '`+kind+`' and parent_node.kind = '`+kind+`' and parent_node.id = `+idExpr+`
-			and parent_node.state <> '`+graphstore.StateGone+`' and `+VisibleKindRow(kind, "parent_node", credential))
+			and parent_node.state <> '`+graphstore.StateGone+`' and `+VisibleKindRow(kind, "parent_node", credential)+heldAccessFor(viewer, kind, "parent_node.id", false))
 	}
 	return strings.Join(arms, `
 		union all
@@ -394,6 +405,17 @@ func currentParentSQL(kindExpr, idExpr, credential string, results bool) string 
 }
 
 var storeLoadedKinds = []string{graphstore.KindPerson, graphstore.KindSession, graphstore.KindRole, graphstore.KindPage}
+
+func storeNodesReadable(viewer func() string, kindExpr, idExpr string) string {
+	if viewer == nil {
+		return ""
+	}
+	var cases strings.Builder
+	for _, kind := range storeLoadedKinds {
+		cases.WriteString(` when '` + kind + `' then ` + nodeRegistry[kind].access(idExpr, false, viewer))
+	}
+	return ` and (case ` + kindExpr + cases.String() + ` else false end)`
+}
 
 func currentParentColumns(alias string) string {
 	return documentColumns(alias) + `, ` + alias + `.node_issue_key, ` + alias + `.node_project, ` + alias + `.node_slug, ` +
@@ -449,17 +471,22 @@ func PinnedParent(ctx context.Context, q store.Queryer, kind, id string) (*model
 	return parent, nil
 }
 
-var _ = declareNodeKind(graphstore.KindLens, authoredKind(loadReasoningNodes))
-var _ = declareNodeKind(graphstore.KindLensBlock, authoredKind(loadReasoningNodes).storedAsBlock())
-var _ = declareNodeKind(graphstore.KindRisk, authoredKind(loadReasoningNodes))
+var _ = declareNodeKind(graphstore.KindLens, authoredKind(loadReasoningNodes).withAccess(storeSourceReadable(graphstore.KindLens)))
+var _ = declareNodeKind(graphstore.KindLensBlock, authoredKind(loadReasoningNodes).storedAsBlock().withAccess(storeSourceReadable(graphstore.KindLensBlock)))
+var _ = declareNodeKind(graphstore.KindRisk, authoredKind(loadReasoningNodes).withAccess(storeSourceReadable(graphstore.KindRisk)))
 
 func loadReasoningNodes(read nodeRead, kind string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	kind = registeredKind(kind)
+	args := []any{StoredKindOf(kind), ids, graphstore.StateGone, read.credential}
+	viewer := read.bindViewer(&args)
+	readable := heldAccessFor(viewer, kind, "held.id", false)
+	issue := standingIssueSQL(`placed.to_kind`, `placed.to_id`, documentIssueSQL, viewer)
+	parent := currentParentSQL(`placed.to_kind`, `placed.to_id`, "$4", viewer, allowsResultNodes(read.ctx))
 	return read.query(kind, `
 		select held.id, held.made_by, held.made_at, state, visibility, held.project_key, `+standingText[kind]("held", "$4")+`,
 		       case when placed_parent.state_held is distinct from $3 or pinned.version is not null then placed.to_kind end,
 		       case when placed_parent.state_held is distinct from $3 or pinned.version is not null then placed.to_id end,
-		       `+StandingIssueSQL(`placed.to_kind`, `placed.to_id`)+`, `+pinnedParentColumns("pinned")+`, `+currentParentColumns("current_parent")+`
+		       `+issue+`, `+pinnedParentColumns("pinned")+`, `+currentParentColumns("current_parent")+`
 		from graph_nodes held
 		left join lateral (
 			`+CurrentFarEndSQL(`held.kind`, `held.id`, graphstore.TuplePartOf)+`
@@ -473,11 +500,10 @@ func loadReasoningNodes(read nodeRead, kind string, _ bool, ids []string, nodes 
 			`+pinnedParentSQL(`placed.to_kind`, `placed.to_id`)+`
 		) pinned on true
 		left join lateral (
-			`+currentParentSQL(`placed.to_kind`, `placed.to_id`, "$4", allowsResultNodes(read.ctx))+`
+			`+parent+`
 		) current_parent on true
-		where `+heldNodesWhere(kind),
-		func(rows pgx.Rows) error { return scanReasoningNodes(rows, kind, nodes) },
-		StoredKindOf(kind), ids, graphstore.StateGone, read.credential)
+		where `+heldNodesWhere(kind)+readable,
+		func(rows pgx.Rows) error { return scanReasoningNodes(rows, kind, nodes) }, args...)
 }
 
 func scanReasoningNodes(rows pgx.Rows, kind string, nodes map[[2]string]resolvedNode) error {

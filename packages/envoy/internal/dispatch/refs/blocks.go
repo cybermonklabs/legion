@@ -1875,6 +1875,11 @@ type OwedBlock struct {
 // that document, as Node answers a node reserved for another author (visibility.go).
 func OwedBlockNode(ctx context.Context, q store.Queryer, who model.Actor, nodeID string) (block OwedBlock, owed bool, err error) {
 	refKey, blockID, addressed := strings.Cut(nodeID, "#")
+	args := []any{nodeID, refKey, VisibilityArg(who), blockID}
+	readable, err := heldAccess(&args, who, graphstore.KindArtifact, "a.ref_key", true)
+	if err != nil {
+		return OwedBlock{}, false, err
+	}
 	if !addressed {
 		return OwedBlock{}, false, nil
 	}
@@ -1889,7 +1894,7 @@ func OwedBlockNode(ctx context.Context, q store.Queryer, who model.Actor, nodeID
 	targets = append(append(targets, first.targets()...), &stated, &stored.State, &stored.Visibility)
 	err = q.QueryRow(ctx, `
 		select `+documentColumns("a")+`,
-		       `+VisibleKind(graphstore.KindArtifact, "a.ref_key", "$3")+`,
+		       `+VisibleKind(graphstore.KindArtifact, "a.ref_key", "$3")+readable+`,
 		       owed.number, owed.created_at, owed.authors, `+madeThereSQL("a.id", "owed.number")+`,
 		       `+blockFirstColumns("first")+`,
 		       coalesce(stated.held, false), `+StoredColumnsOf("stated")+`
@@ -1902,7 +1907,7 @@ func OwedBlockNode(ctx context.Context, q store.Queryer, who model.Actor, nodeID
 			where n.kind = '`+BlockNodeKind+`' and n.id = $1 and `+writeStatedBlock("n")+` and `+VisibleKind(BlockNodeKind, "$1", "$3")+`
 		) stated on true
 		where a.ref_key = $2 and `+blockIndexOwedSQL("a", "owed.number"),
-		nodeID, refKey, VisibilityArg(who), blockID).Scan(targets...)
+		args...).Scan(targets...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return OwedBlock{}, false, nil
 	}

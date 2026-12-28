@@ -53,6 +53,9 @@ func (s *server) itemBlocks(ctx context.Context, who model.Actor, kind refs.Item
 	if err != nil {
 		return displaymodel.ItemBlocks{}, err
 	}
+	if who, err = s.graphReader(ctx, who); err != nil {
+		return displaymodel.ItemBlocks{}, err
+	}
 	item, found, err := refs.Node(ctx, q, who, string(kind), id, false)
 	if err != nil {
 		return displaymodel.ItemBlocks{}, err

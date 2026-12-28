@@ -24,13 +24,15 @@ func allowsResultNodes(ctx context.Context) bool {
 	return allowed
 }
 
-var _ = declareNodeKind(ResultNodeKind, resolvedKind(loadResultNodes))
+var _ = declareNodeKind(ResultNodeKind, resolvedKind(loadResultNodes).withAccess(resultSourceReadable))
 
 func loadResultNodes(read nodeRead, kind string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	if !allowsResultNodes(read.ctx) {
 		return nil
 	}
 	storedJoin, storedColumns := storedNode(ResultNodeKind, "r.id::text")
+	args := []any{ids, read.credential}
+	readable := read.heldAccess(&args, ResultNodeKind, "r.id::text", false)
 	return read.query(kind, `
 		select r.id::text, r.check_issue_key, coalesce(i.project_key, ''), r.verdict, r.observed, r.commit_sha,
 		       r.actor, r.created_at, `+storedColumns+`
@@ -39,8 +41,8 @@ func loadResultNodes(read nodeRead, kind string, _ bool, ids []string, nodes map
 		`+storedJoin+`
 		where r.id::text = any($1)
 		  and `+VisibleKind(ResultNodeKind, "r.id::text", "$2")+`
-		  and `+VisibleKind("issue", "r.check_issue_key", "$2"),
-		func(rows pgx.Rows) error { return scanResultNodes(rows, nodes) }, ids, read.credential)
+		  and `+VisibleKind("issue", "r.check_issue_key", "$2")+readable,
+		func(rows pgx.Rows) error { return scanResultNodes(rows, nodes) }, args...)
 }
 
 func scanResultNodes(rows pgx.Rows, nodes map[[2]string]resolvedNode) error {

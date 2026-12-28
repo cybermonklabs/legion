@@ -1,6 +1,7 @@
 package refs
 
 import (
+	"errors"
 	"maps"
 	"slices"
 	"strings"
@@ -15,6 +16,7 @@ type nodeLoader func(read nodeRead, kind string, byRefKey bool, ids []string, no
 
 type nodeKind struct {
 	load       nodeLoader
+	access     sourceAccessRule
 	visibility nodeVisibility
 	authorOnly bool
 	stated     bool
@@ -65,14 +67,29 @@ var _ = declareNodeKind("attribute", unresolvedKind())
 
 func init() {
 	nodeRegistry = declaredNodeKinds
-	for _, kind := range slices.Sorted(maps.Keys(nodeRegistry)) {
-		if !nodeRegistry[kind].stated {
-			panic("refs: the node kind " + kind + " is registered with no visibility predicate: " +
-				"every entry of nodeRegistry is made by one of its constructors, each of which states one")
-		}
+	if err := registryRefusal(nodeRegistry); err != nil {
+		panic(err.Error())
 	}
 	deriveRegistryLists()
 	graphstore.AdmitAuthorOnly(authorOnlyKinds()...)
+}
+
+// registryRefusal is why init refuses registry, nil where it refuses nothing: an entry written as
+// a literal instead of through one of the constructors, which took the zero predicate by default
+// (nodeKind.stated), or an entry that resolves with no access rule, whose nodes would reach every
+// reader (nodeKind.access).
+func registryRefusal(registry map[string]nodeKind) error {
+	for _, kind := range slices.Sorted(maps.Keys(registry)) {
+		switch entry := registry[kind]; {
+		case !entry.stated:
+			return errors.New("refs: the node kind " + kind + " is registered with no visibility predicate: " +
+				"every entry of nodeRegistry is made by one of its constructors, each of which states one")
+		case entry.load != nil && entry.access == nil:
+			return errors.New("refs: the node kind " + kind + " resolves with no access rule: " +
+				"every entry of nodeRegistry that has a loader names its kind's rule (withAccess)")
+		}
+	}
+	return nil
 }
 
 func registeredKind(kind string) string {
@@ -138,6 +155,11 @@ type nodeVisibility struct {
 
 func (k nodeKind) storedAsBlock() nodeKind {
 	k.visibility.storedKind = BlockNodeKind
+	return k
+}
+
+func (k nodeKind) withAccess(rule sourceAccessRule) nodeKind {
+	k.access = rule
 	return k
 }
 
