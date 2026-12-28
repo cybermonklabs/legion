@@ -2,8 +2,11 @@
 # must fail: TestAnUnroutedGraphQLBodyStreamsUnread
 --- a/packages/envoy/internal/cipher/proxy/bound.go
 +++ b/packages/envoy/internal/cipher/proxy/bound.go
-@@ -552,3 +552,4 @@
- 	// Account binding and operation rules share the bounded parse with the call log.
- 	var graphql githubGraphQL
+@@ -336,6 +336,7 @@
+ 	// the account binding, the route and the call log read it, and an operation row's check reads
+ 	// it where the request is one and a parse of its own of any other request's body.
+ 	var graphqlCall graphQLCall
 +	_ = readGitHubGraphQL(r, s.gitHubAPIHost, info.host)
  	operationChecked := false
+ 	operationRefused := func() bool {
+ 		if operationChecked {

@@ -106,23 +106,24 @@ async function expectOpenAboveQuestion(hand: Hand): Promise<void> {
     .toBe(true);
 }
 
-async function badgeWords(hand: Hand): Promise<() => Promise<string[]>> {
-  const badge = badgeOf(hand.frame);
-  await badge.evaluate((element) => {
-    const said: string[] = [];
-    const read = (): void => {
-      const words = element.textContent?.trim() ?? "";
-      if (words !== "" && words !== said.at(-1)) said.push(words);
-    };
-    read();
-    new MutationObserver(read).observe(element, {
-      characterData: true,
-      childList: true,
-      subtree: true,
+async function observeBadge(hand: Hand): Promise<() => Promise<string[]>> {
+  const record = await hand.frame.evaluateHandle((frame) => {
+    const words: string[] = [];
+    const observer = new MutationObserver(() => {
+      const text = frame.querySelector("[data-ask-rewrite]")?.textContent?.trim();
+      if (text && text !== words.at(-1)) words.push(text);
     });
-    (element as unknown as { __said: string[] }).__said = said;
+    observer.observe(frame, { characterData: true, childList: true, subtree: true });
+    return { observer, words };
   });
-  return () => badge.evaluate((element) => (element as unknown as { __said: string[] }).__said);
+  return async () => {
+    const words = await record.evaluate(({ observer, words }) => {
+      observer.disconnect();
+      return words;
+    });
+    await record.dispose();
+    return words;
+  };
 }
 
 async function sendsRewrite(
@@ -134,7 +135,7 @@ async function sendsRewrite(
   line: string
 ): Promise<void> {
   const answered = page.waitForResponse((response) => isRewriteOf(askId, response.request()));
-  const said = await badgeWords(hand);
+  const readBadge = await observeBadge(hand);
   await press();
   const response = await answered;
   expect(response.status()).toBe(202);
@@ -145,9 +146,10 @@ async function sendsRewrite(
   if (body !== null) await expect(rewriteControl(hand)).toBeFocused();
   const badge = badgeOf(hand.frame);
   await expect(badge).toHaveText("Rewritten", { timeout: 20_000 });
-  expect(await said(), "the badge said it was rewriting before it said it had").toContain(
-    "Rewriting…"
-  );
+  const words = await readBadge();
+  const running = words.indexOf("Rewriting…");
+  expect(running, "the frame drew the pending badge").toBeGreaterThanOrEqual(0);
+  expect(words.lastIndexOf("Rewritten")).toBeGreaterThan(running);
   await expect(hand.question).toContainText(line);
 }
 

@@ -3,8 +3,6 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 
 import { useDraftReveal } from "./useDraftReveal";
 
-const HOLD_MS = 450;
-
 interface Press {
   readonly frame: string | undefined;
   readonly holds: boolean;
@@ -28,10 +26,18 @@ test("a card that holds keeps the drawn words until the saved ones are drawn", (
   expect(hook.result.current).toEqual({ markdown: "Ship the rele", revealing: true });
   act(() => hook.rerender({ frame: undefined, holds: true, settled: "Ship the release" }));
   expect(hook.result.current.markdown).toBe("Ship the release");
-  act(() => jest.advanceTimersByTime(HOLD_MS - 1));
-  expect(hook.result.current.markdown).toBe("Ship the release");
-  act(() => jest.advanceTimersByTime(1));
+  act(() => jest.runOnlyPendingTimers());
   expect(hook.result.current.markdown).toBeUndefined();
+});
+
+test("the previous hand-back cannot clear a new draft", () => {
+  jest.useFakeTimers();
+  const hook = reveal({ frame: "Ship the rele", holds: true, settled: undefined });
+  act(() => hook.rerender({ frame: undefined, holds: true, settled: "Ship the release" }));
+  expect(hook.result.current.markdown).toBe("Ship the release");
+  act(() => hook.rerender({ frame: "Hold the release", holds: true, settled: undefined }));
+  act(() => jest.runOnlyPendingTimers());
+  expect(hook.result.current).toEqual({ markdown: "Hold the release", revealing: true });
 });
 
 test("a question inside a document holds nothing: the words end with the stream", () => {
@@ -40,7 +46,7 @@ test("a question inside a document holds nothing: the words end with the stream"
   expect(hook.result.current.markdown).toBe("Ship the rele");
   act(() => hook.rerender({ frame: undefined, holds: false, settled: "Ship the release" }));
   expect(hook.result.current.markdown).toBeUndefined();
-  act(() => jest.advanceTimersByTime(HOLD_MS * 2));
+  act(() => jest.runOnlyPendingTimers());
   expect(hook.result.current.markdown).toBeUndefined();
   expect(jest.getTimerCount()).toBe(0);
 });

@@ -7,7 +7,7 @@ import (
 
 const countedMargin = 4
 
-const countedBlockLimit = 1 << 31
+const countedWrap = 1 << 32
 
 type countedStatementRun struct {
 	units      int
@@ -57,9 +57,6 @@ type countedLeaf struct {
 	nLogNGrowth        bool
 }
 
-// nLogNSlack is the headroom over n log n's growth: at growthStep's sizes from 2,048 units it
-// bounds the growth by 20.4, which work that grows with n log n (10.2) or linearly (8) stays under
-// and work that grows with the square of the units (64) passes.
 const nLogNSlack = 2
 
 type countedSample struct {
@@ -67,6 +64,10 @@ type countedSample struct {
 	operation, withPreparation  uint64
 	countedBytes, invokingBytes uint64
 	searchedBytes, scanBytes    uint64
+	stdBytes, stdStatements     uint64
+	moved, compared, cleared    uint64
+	mapSteps, mapHashed         uint64
+	spawned                     uint64
 	busiest                     uint64
 	busiestBlock                string
 	operationByModule           map[string]uint64
@@ -82,8 +83,11 @@ func countedVerdict(leaf countedLeaf, samples [2]countedSample) (failures []stri
 	}
 	for _, sample := range measured {
 		readings += fmt.Sprintf("%d %ss (%d body characters): %d operation-only statements, %d bytes allocated in the counted build, "+
-			"%d searched bytes, %d scan bytes, busiest block %q ran %d times; ", sample.units, leaf.unit, sample.characters,
-			sample.operation, sample.countedBytes, sample.searchedBytes, sample.scanBytes, sample.busiestBlock, sample.busiest)
+			"%d searched bytes, %d scan bytes, %d standard-library search bytes, %d standard-library statements, "+
+			"%d bytes moved, %d bytes compared, %d bytes cleared, %d map steps, %d map hashed bytes, busiest block %q ran %d times; ",
+			sample.units, leaf.unit, sample.characters, sample.operation, sample.countedBytes, sample.searchedBytes, sample.scanBytes,
+			sample.stdBytes, sample.stdStatements, sample.moved, sample.compared, sample.cleared, sample.mapSteps, sample.mapHashed,
+			sample.busiestBlock, sample.busiest)
 		if len(sample.operationByModule) != 0 {
 			readings += fmt.Sprintf("operation-only statements by module: %v; ", sample.operationByModule)
 		}
@@ -93,6 +97,15 @@ func countedVerdict(leaf countedLeaf, samples [2]countedSample) (failures []stri
 		}
 	}
 	readings = leaf.name + ": " + readings
+	for _, sample := range measured {
+		if sample.spawned != 0 {
+			failures = append(failures, fmt.Sprintf("%s: the operation at %d %ss started %d goroutines, whose work the counted build credits to no measured goroutine",
+				leaf.name, sample.units, leaf.unit, sample.spawned))
+		}
+	}
+	if len(failures) != 0 {
+		return failures, readings
+	}
 	if leaf.fixedSize {
 		return countedFixedBudget(leaf, small, readings)
 	}
@@ -223,14 +236,20 @@ func countedVerdict(leaf countedLeaf, samples [2]countedSample) (failures []stri
 				leaf.name, ceilingUnits[i], ceilingUnit, perUnit(count, i), what, ceilingUnit, ceiling))
 		}
 	}
-	checkWrap := func(what string, sample countedSample) {
-		if failure := countedWrapFailure(leaf, sample, what); failure != "" {
+	checkWrap := func(what string, small countedSample) {
+		size := small.units
+		if leaf.perCharacterGrowth {
+			size = small.characters
+		}
+		failure, projection := countedWrapFailure(leaf.name, small, size, unit, growth, what)
+		readings += "; " + projection
+		if failure != "" {
 			failures = append(failures, failure)
 		}
 	}
+	checkWrap("", small)
 	for i, sample := range samples {
 		checkCeiling("operation-only statements", sample.operation, i, leaf.reading.most)
-		checkWrap("", sample)
 		if leaf.heavyBody {
 			failures = append(failures, countedHeavyBodyFailures(leaf, sample)...)
 		}
@@ -250,13 +269,20 @@ func countedVerdict(leaf countedLeaf, samples [2]countedSample) (failures []stri
 		checkCeiling(stage.name, stage.before, 0, stage.recorded)
 		checkCeiling(stage.name, stage.after, 1, stage.recorded)
 	}
+	checkGrowth("standard-library search bytes", small.stdBytes, large.stdBytes, true)
+	checkGrowth("standard-library statements", small.stdStatements, large.stdStatements, true)
+	checkGrowth("bytes moved", small.moved, large.moved, true)
+	checkGrowth("bytes compared", small.compared, large.compared, true)
+	checkGrowth("bytes cleared", small.cleared, large.cleared, true)
+	checkGrowth("map steps", small.mapSteps, large.mapSteps, true)
+	checkGrowth("map hashed bytes", small.mapHashed, large.mapHashed, true)
 	if small.walks != nil || large.walks != nil {
 		if small.walks == nil || large.walks == nil {
 			failures = append(failures, leaf.name+": missing a ygo comparison")
 		} else {
 			checkNondecreasing("ygo Delete and Insert statements", small.walks.operation, large.walks.operation)
+			checkWrap(" in ygo's Delete and Insert comparison", *small.walks)
 			for _, sample := range samples {
-				checkWrap(" in ygo's Delete and Insert comparison", *sample.walks)
 				broken, details := countedAlternatingBounds(leaf.name, sample)
 				failures = append(failures, broken...)
 				readings += "; " + details
@@ -322,8 +348,9 @@ func countedFixedBudget(leaf countedLeaf, sample countedSample, readings string)
 			leaf.name, sample.units, sample.characters)}, readings
 	}
 	failures := countedHeavyBodyFailures(leaf, sample)
-	if failure := countedWrapFailure(leaf, sample, ""); failure != "" {
-		failures = append(failures, failure)
+	if sample.busiest >= countedWrap/2 {
+		failures = append(failures, fmt.Sprintf("%s: the block %s ran %d times at %d %ss, at or past 2^31, half of the 2^32 at which its counter wraps",
+			leaf.name, sample.busiestBlock, sample.busiest, sample.units, leaf.unit))
 	}
 	units := float64(sample.units)
 	record := countedReading{
@@ -337,12 +364,15 @@ func countedFixedBudget(leaf countedLeaf, sample countedSample, readings string)
 	return failures, readings + record
 }
 
-func countedWrapFailure(leaf countedLeaf, sample countedSample, what string) string {
-	if sample.busiest < countedBlockLimit {
-		return ""
+func countedWrapFailure(name string, small countedSample, size int, unit string, growth float64, what string) (failure, projection string) {
+	projected := float64(small.busiest) * growth * growth
+	projection = fmt.Sprintf("busiest block%s at %d %ss ran %d times, %.2f² times that is %.0f, %.4f of 2^32",
+		what, size, unit, small.busiest, growth, projected, projected/countedWrap)
+	if projected < countedWrap {
+		return "", projection
 	}
-	return fmt.Sprintf("%s: the block %s ran %d times at %d %ss, at or past 2^31: its coverage counter can wrap at the next size%s",
-		leaf.name, sample.busiestBlock, sample.busiest, sample.units, leaf.unit, what)
+	return fmt.Sprintf("%s: the block %s ran %d times at %d %ss, and %.2f² times that, %.0f, the growth of work for each pair of %ss, reaches 2^32, at which its counter wraps, so the count at the larger size can be a remainder%s",
+		name, small.busiestBlock, small.busiest, size, unit, growth, projected, unit, what), projection
 }
 
 func countedAlternatingBounds(name string, sample countedSample) (failures []string, reading string) {
