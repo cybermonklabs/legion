@@ -1,0 +1,17 @@
+# proxy-call-line-arrival-at-log-time: a call's one line names the moment it is written as the
+# moment its service's answer arrived, so a 429 whose body ends, or whose call is cut, after an hour's
+# end is counted in the next hour, and a reader counting refusals by hour counts it in the wrong one.
+# must fail: TestTheCallLineNamesTheMomentGitHubsAnswerArrived
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/bound.go
++++ b/packages/envoy/internal/cipher/proxy/bound.go
+@@ -740,7 +740,7 @@
+ 			// names its answer's, so a reader that counts answers by hour counts this one in the
+ 			// hour it arrived, not the hour its body ended or its call was cut, which is when the
+ 			// line is written.
+-			fields = append(fields, "upstream_status", result.upstreamStatus, "observed_timestamp_seconds", result.arrived.Unix())
++			fields = append(fields, "upstream_status", result.upstreamStatus, "observed_timestamp_seconds", s.clock.Now().Unix()) // MUTANT: the moment the line is written.
+ 		}
+ 		if result.cache != "" {
+ 			fields = append(fields, "cache", result.cache)
