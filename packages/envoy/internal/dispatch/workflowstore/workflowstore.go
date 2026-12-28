@@ -42,6 +42,7 @@ package workflowstore
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"time"
 
@@ -205,6 +206,24 @@ var (
 	// ErrPlanOtherIssue is a plan write of an id whose node is part of another issue.
 	ErrPlanOtherIssue = errors.New("the plan is a plan of another issue")
 )
+
+// OtherIssueError is ErrStepOtherIssue or ErrPlanOtherIssue (errors.Is) with the issue that the node is part of. Its text
+// names that issue, which the write's caller may not see.
+type OtherIssueError struct {
+	Issue   string
+	refusal error
+	node    string
+	named   string
+}
+
+func (e *OtherIssueError) Unwrap() error { return e.refusal }
+
+func (e *OtherIssueError) Error() string { return e.Message(e.Issue) }
+
+// Message is the refusal in words that call the node's issue holder.
+func (e *OtherIssueError) Message(holder string) string {
+	return fmt.Sprintf("%v: %s is part of %s, and this write names %s", e.refusal, e.node, holder, e.named)
+}
 
 // Step is one run of one step, as its node holds it. Place is the step's place in its task, the
 // attribute `step`: from 1 for kind step, 0 for a retro and a merge; it is not named Step, which

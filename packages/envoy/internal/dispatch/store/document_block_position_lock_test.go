@@ -6,6 +6,7 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -38,7 +39,7 @@ func TestDocumentBlockPositionMigrationDoesNotQueueBehindAReader(t *testing.T) {
 	}
 	seed[name] = &fstest.MapFile{Data: body}
 	fake := underLocking(db, 0)
-	pause := fake.Now().Add(retryPause(1))
+	pause := fake.Now().Add(pgmigrate.LockRefusedRetryPause)
 	migrated := make(chan struct{})
 	var migrationErr error
 	go func() {
@@ -76,7 +77,7 @@ func TestDocumentBlockPositionMigrationDoesNotQueueBehindAReader(t *testing.T) {
 	if err := reader.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	fake.Advance(retryPause(1))
+	fake.Advance(pgmigrate.LockRefusedRetryPause)
 	testwait.Receive(t, "the position migration to apply after the reader commits", migrated)
 	if migrationErr != nil {
 		t.Fatal(migrationErr)
@@ -131,7 +132,7 @@ func TestIssueRowSecurityMigrationDoesNotQueueBehindAReader(t *testing.T) {
 	}
 	seed["migrations/"+issueRowSecurityMigration] = &fstest.MapFile{Data: body}
 	fake := underLocking(db, 0)
-	pause := fake.Now().Add(retryPause(1))
+	pause := fake.Now().Add(pgmigrate.LockRefusedRetryPause)
 	migrated := make(chan struct{})
 	var migrationErr error
 	go func() {
@@ -169,7 +170,7 @@ func TestIssueRowSecurityMigrationDoesNotQueueBehindAReader(t *testing.T) {
 	if err := reader.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	fake.Advance(retryPause(1))
+	fake.Advance(pgmigrate.LockRefusedRetryPause)
 	testwait.Receive(t, "the issue row security migration to apply after the reader commits", migrated)
 	if migrationErr != nil {
 		t.Fatal(migrationErr)

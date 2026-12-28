@@ -1,5 +1,5 @@
 -- Coverage refreshes of one issue take turns, and leave no row for an issue that is absent.
-set local lock_timeout = '500ms';
+set local lock_timeout = '3s';
 
 create or replace function public.search_coverage_issue_refresh(p_key text) returns void
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$

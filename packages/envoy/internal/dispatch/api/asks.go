@@ -165,7 +165,7 @@ func (s *server) createAskFor(w http.ResponseWriter, r *http.Request, owner owne
 		return
 	}
 	WriteJSON(w, http.StatusCreated, withSuggestions(askMentionResponse{
-		shapedAsk: newShapedAsk(r.Context(), ask, wantsDisplayTrees(r)), People: people,
+		shapedAsk: newShapedAsk(ask, wantsDisplayTrees(r)), People: people,
 	}, advice, suggestions))
 }
 
@@ -449,7 +449,7 @@ func (s *server) editAsk(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	WriteJSON(w, http.StatusOK, newShapedAsk(r.Context(), ask, wantsDisplayTrees(r)))
+	WriteJSON(w, http.StatusOK, newShapedAsk(ask, wantsDisplayTrees(r)))
 }
 
 func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAskInput, readBack askReadBack) (model.Ask, bool) {
@@ -1155,7 +1155,7 @@ func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	read.Ask.Ask = ask
-	read.Ask.shape(r.Context(), reader)
+	read.Ask.shape(reader)
 	reader.resolve()
 	if atCut {
 		if err := s.threadsAtTheCut(r.Context(), []*askThread{&read.askThread}, []string{""}, trees); err != nil {

@@ -54,9 +54,7 @@ func TestAKeyFillTriesEveryFirstUseBeforeItsProgressLock(t *testing.T) {
 		default:
 		}
 		var waiting bool
-		if err := holder.QueryRow(ctx, `select exists(select from pg_stat_activity
-			where datname=current_database() and pid <> pg_backend_pid()
-			and pg_backend_pid()=any(pg_blocking_pids(pid)))`).Scan(&waiting); err != nil {
+		if err := holder.QueryRow(ctx, waitingBehind("pg_backend_pid()")+`select exists (select from waiting)`).Scan(&waiting); err != nil {
 			t.Fatal(err)
 		}
 		if waiting {
@@ -87,9 +85,7 @@ func TestAKeyFillTriesEveryFirstUseBeforeItsProgressLock(t *testing.T) {
 		default:
 		}
 		var waiting bool
-		if err := holder.QueryRow(ctx, `select exists(select from pg_stat_activity
-			where datname=current_database() and pid <> pg_backend_pid()
-			and pg_backend_pid()=any(pg_blocking_pids(pid)))`).Scan(&waiting); err != nil {
+		if err := holder.QueryRow(ctx, waitingBehind("pg_backend_pid()")+`select exists (select from waiting)`).Scan(&waiting); err != nil {
 			t.Fatal(err)
 		}
 		if waiting {

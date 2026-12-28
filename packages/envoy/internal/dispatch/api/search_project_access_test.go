@@ -50,7 +50,6 @@ func seedProjectAccess(t *testing.T, vault bool) projectAccessFixture {
 
 func seedProjectAccessWithAnswerer(t *testing.T, vault bool, custom Answerer) projectAccessFixture {
 	t.Helper()
-	ctx := context.Background()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{projectAccessWord: queryVector()}}
 	answerer := &scriptedAnswerer{searches: map[string][]string{projectAccessQuestion: {projectAccessWord}}}
 	var answering Answerer = answerer
@@ -109,21 +108,7 @@ func seedProjectAccessWithAnswerer(t *testing.T, vault bool, custom Answerer) pr
 	processAllPending(t, database, embedder)
 	seedMember(t, database, deps, "bob", "full", "")
 	if vault {
-		tx, err := database.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin the access writes: %v", err)
-		}
-		defer tx.Rollback(ctx)
-		by := model.Actor{Kind: "user", ID: "alice"}
-		if _, _, err := access.SetOwner(ctx, tx, deps.Events, "VAULT", "alice", by); err != nil {
-			t.Fatalf("give VAULT to alice: %v", err)
-		}
-		if _, _, err := access.SetVisibility(ctx, tx, deps.Events, "VAULT", model.ProjectPrivate, by); err != nil {
-			t.Fatalf("make VAULT private: %v", err)
-		}
-		if err := tx.Commit(ctx); err != nil {
-			t.Fatalf("commit the access writes: %v", err)
-		}
+		makeProjectPrivateTo(t, database, deps.Events, "VAULT", "alice")
 	}
 	fixture.token = mintPersonalToken(t, handler, "alice", "reader", nil).Token
 	awaitBackgroundWrites(t, served)

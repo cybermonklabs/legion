@@ -24,6 +24,7 @@ func TestContentSchemaProducersGrantOnlyNamedReaderColumns(t *testing.T) {
 	t.Parallel()
 	database := openContentReaderGrantStore(t)
 	producers := []string{
+		"20261225163007_row_security_switch.up.sql",
 		"20261225163050_key_fills.up.sql",
 		"20261225163100_agent_sessions.up.sql",
 		"20261225192310_search_records_row_security.up.sql",
@@ -83,7 +84,7 @@ func TestContentSchemaProducersGrantOnlyNamedReaderColumns(t *testing.T) {
 				"search_opened_hits.filter_projects_truncated", "session_titles.writer_actor",
 				"message_deliveries.error_author", "comment_deliveries.error_author",
 				"artifact_version_forms.owner", "answer_agreements.project_key",
-				"question_document_removals.removed_xid", "search_term_queue.parties",
+				"question_document_removals.removed_xid",
 			} {
 				if !slices.Contains(added, column) {
 					t.Errorf("actual producers did not add %s", column)

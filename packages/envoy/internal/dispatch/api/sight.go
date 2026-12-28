@@ -157,20 +157,36 @@ func canonicalIDs(param string) string {
 }
 
 func askSeen(ctx context.Context, q store.Queryer, id string) (bool, error) {
+	seen, err := asksSeen(ctx, q, []string{id})
+	return seen[id], err
+}
+
+// asksSeen says of each id whether the caller sees its ask.
+func asksSeen(ctx context.Context, q store.Queryer, ids []string) (map[string]bool, error) {
+	seen := make(map[string]bool, len(ids))
 	viewer, held := viewerFrom(ctx)
 	if !held || viewerSeesEveryRow(viewer) {
-		return true, nil
+		for _, id := range ids {
+			seen[id] = true
+		}
+		return seen, nil
 	}
-	var sees bool
-	err := q.QueryRow(ctx, `select true from asks a where a.id = `+store.CanonicalUUID("$1::text")+` and $2::jsonb is not null`,
-		id, access.VisibilityArgument(viewer)).Scan(&sees)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
+	if len(ids) == 0 {
+		return seen, nil
 	}
+	rows, err := q.Query(ctx, `select a.id::text from asks a where a.id = `+canonicalIDs("$1")+` and $2::jsonb is not null`,
+		ids, access.VisibilityArgument(viewer))
 	if err != nil {
-		return false, fmt.Errorf("read whether the caller sees the ask %s: %w", id, err)
+		return nil, fmt.Errorf("read which asks the caller sees: %w", err)
 	}
-	return sees, nil
+	var id string
+	if _, err := pgx.ForEachRow(rows, []any{&id}, func() error {
+		seen[id] = true
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read which asks the caller sees: %w", err)
+	}
+	return seen, nil
 }
 
 func specFormAnswerFor(ctx context.Context, q store.Queryer, read string, root *string, findings []specFormFinding, list specFormList) (*string, []specFormFinding, specFormList, error) {

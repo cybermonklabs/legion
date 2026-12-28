@@ -25,9 +25,17 @@ A walk that found a row to fill is followed by another, and the table is done af
 Where a row takes keys from another row of its table, as a reply does in a direct thread, the fill carries the keys on to the rows that it has already passed, in transactions of their own, so a long thread needs no walk for each reply.
 What a crash leaves out there, the next walk finds, because it compares each such row with its source.
 
-`key_fills` holds a row for each table: `next_block`, where the next batch starts; `stale`, the rows filled in this walk; `filled`, the rows filled so far; `started_at`, when a fill first began to write the table; and `done_at`, when the table was done.
+Three steps fill `agent_sessions` before any other table, since other rows take their project from a session.
+The first walks `events` and stores a row for each agent session that wrote before the table existed.
+The second, `agent_sessions_projects`, gives such a session the project of its earliest entry that notes one which still exists.
+It reads the entries of one session in pages, each in a transaction of its own, so a session with very many entries that note no project does not stop it.
+Its `filled` counts the sessions that it looked at, and a session whose entries note no project stays without one.
+At its end it logs `dispatch: the key fill leaves sessions without a project`: `sessions` counts them, and `wrote_in_the_last_30_days` counts the ones among them that wrote in that time.
+The third, `agent_sessions_keys`, fills the keys of the rows themselves.
+
+`key_fills` holds a row for each table, and for each further step over a table a row under the step's name: `next_block`, where the next batch starts; `stale`, the rows filled in this walk; `filled`, the rows filled so far; `started_at`, when a fill first began to write the table; and `done_at`, when the table was done.
 Before the first block of a table, the job commits `started_at` and waits until each transaction of this database that had begun to write by then has ended.
-The server's other databases hold no row of its tables, so their open transactions do not count, but a prepared transaction counts whichever database it is of.
+The server's other databases hold no row of its tables, so their transactions do not count, whether open or prepared.
 It holds no lock while it waits, and it waits again after a restart, so a long transaction delays the fill and the fill delays no request.
 A process that stops loses at most one uncommitted batch, and the next one repeats any unfinished block from its beginning.
 To see what is left, run this as the tables' owner:
@@ -36,7 +44,7 @@ To see what is left, run this as the tables' owner:
 select table_name, next_block, filled, done_at from key_fills order by table_name;
 ```
 
-The job logs `dispatch: key fill` with the table, its rows and its block once a minute, and when a table is done.
+The job logs `dispatch: key fill` with the table, the step's name in `key_fills`, its rows and its block once a minute, and when a table is done.
 
 ### Backfilling the node and tuple store
 

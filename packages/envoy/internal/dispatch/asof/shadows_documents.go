@@ -44,7 +44,7 @@ func artifactDeletionsShadow(cut string) string {
 		case when mark.type = 'artifact.removed' then mark.created_at end as deleted_at,
 		case when mark.type = 'artifact.removed' then mark.actor end as deleted_by,
 		(select count(*) from (` + deletions + `) e where e.type = 'artifact.removed' and e.created_at <= ` + cut + `) as delete_count,
-		d.project_key, d.owner, d.parties
+		d.subject_project, d.owner, d.parties
 	from public.artifact_deletions d
 	cross join lateral (
 		select e.type, e.created_at, e.actor from (` + deletions + `) e

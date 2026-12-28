@@ -24,6 +24,7 @@ type keyFill struct {
 	statement string
 	progress  string
 	firstUses string
+	places    string
 	around    aroundBatch
 }
 
@@ -33,6 +34,7 @@ func rowSecurityKeyFills() []keyFill { return RowSecurityClasses.keyFills() }
 
 func (l RowSecurityList) keyFills() []keyFill {
 	fills := []keyFill{{table: "agent_sessions", over: "events", statement: sessionsOfEvents, firstUses: newSessionsOfEvents}}
+	fills = append(fills, keyFill{table: "agent_sessions", progress: "agent_sessions_projects", places: sessionsToPlace})
 	fills = append(fills, keyFill{table: "agent_sessions", progress: "agent_sessions_keys"})
 	fills = append(fills, keyFill{table: "session_titles", progress: "session_titles_writer", statement: sessionTitleWritersOfEvents})
 	seen := map[string]bool{"agent_sessions": true}
@@ -141,7 +143,10 @@ const sessionTitleWritersOfEvents = `
 const keyFillMarkSeen = `select not exists (
 	select from pg_snapshot_xip(pg_current_snapshot()) earlier(id)
 	where earlier.id < $1::text::xid8 and not exists (
-		select from pg_stat_activity backend where backend.backend_xid = earlier.id::xid and backend.datname <> current_database()))`
+		select from (
+			select backend_xid, datname from pg_stat_activity
+			union all select transaction, database from pg_prepared_xacts
+		) held(id, database) where held.id = earlier.id::xid and held.database <> current_database()))`
 
 // FillKeys gives the rows stored before their table had key columns what they belong to.
 // It commits batches of blocks, or parts of a block that does not fit, and records each batch's
@@ -166,24 +171,32 @@ func RowSecurityOwedTables() []string {
 // KeyFillsDone says whether every key fill has its done_at, the fill is not paused,
 // and no class-declared stored-key repair mark remains.
 func (s *Store) KeyFillsDone(ctx context.Context) (bool, error) {
+	left, err := keyFillsLeft(ctx, s.Pool)
+	return err == nil && len(left) == 0, err
+}
+
+// keyFillsLeft answers why the key fills are not done, in words for the operator, and nothing where they are.
+func keyFillsLeft(ctx context.Context, q Queryer) ([]string, error) {
 	keyFills := rowSecurityKeyFills()
-	tables := make([]string, len(keyFills))
+	steps := make([]string, len(keyFills))
 	for index, fill := range keyFills {
-		tables[index] = fill.table
+		steps[index] = fill.table
 		if fill.progress != "" {
-			tables[index] = fill.progress
+			steps[index] = fill.progress
 		}
 	}
-	statement := `select exists (select from key_fill_control where not paused)
-		and (select count(*) = cardinality($1::text[]) from key_fills where table_name = any($1) and done_at is not null)`
+	statement := `select array(select 'the key fill is paused'::text where not exists (select from key_fill_control where not paused))
+		|| array(select 'the key fill of ' || step || ' has not ended' from unnest($1::text[]) with ordinality as named(step, place)
+			where not exists (select from key_fills where table_name = step and done_at is not null) order by place)`
 	for _, table := range RowSecurityOwedTables() {
-		statement += " and not exists (select from " + pgx.Identifier{"public", table}.Sanitize() + ")"
+		statement += ` || array(select ` + QuoteLiteral(table+" holds a row whose keys are still to be repaired") +
+			`::text where exists (select from ` + pgx.Identifier{"public", table}.Sanitize() + `))`
 	}
-	var done bool
-	if err := s.Pool.QueryRow(ctx, statement, tables).Scan(&done); err != nil {
-		return false, fmt.Errorf("read whether the key fills are done: %w", progressRowGone(ErrKeyFillsGone, err))
+	var left []string
+	if err := q.QueryRow(ctx, statement, steps).Scan(&left); err != nil {
+		return nil, fmt.Errorf("read whether the key fills are done: %w", progressRowGone(ErrKeyFillsGone, err))
 	}
-	return done, nil
+	return left, nil
 }
 
 func (s *Store) fillKeys(ctx context.Context, log *slog.Logger, classes RowSecurityList, fills []keyFill) error {
@@ -248,7 +261,7 @@ func (s *Store) fillTable(ctx context.Context, log *slog.Logger, classes RowSecu
 	}
 	var follow followerStatements
 	var followed bool
-	if fill.statement == "" {
+	if fill.statement == "" && fill.places == "" {
 		var err error
 		if follow, followed, err = classes.followers(fill.table); err != nil {
 			return err
@@ -259,6 +272,7 @@ func (s *Store) fillTable(ctx context.Context, log *slog.Logger, classes RowSecu
 	}
 	var changed []string
 	var passed string
+	placing := sessionPlacing{looked: map[string]bool{}}
 	if done, err := s.prepareKeyFill(ctx, fill, progress); err != nil || done {
 		return err
 	}
@@ -286,7 +300,7 @@ func (s *Store) fillTable(ctx context.Context, log *slog.Logger, classes RowSecu
 			return nil
 		}
 	}
-	return s.walkBlocks(ctx, blockWalk{
+	if err := s.walkBlocks(ctx, blockWalk{
 		over:    fill.over,
 		peek:    peek,
 		prepare: prepare,
@@ -297,6 +311,11 @@ func (s *Store) fillTable(ctx context.Context, log *slog.Logger, classes RowSecu
 			return place, progressRowGone(ErrKeyFillsGone, err)
 		},
 		run: func(ctx context.Context, tx pgx.Tx, first, past string) (stale int64, err error) {
+			if fill.places != "" {
+				var candidates []string
+				err = tx.QueryRow(ctx, fill.places, first, past).Scan(&candidates)
+				return placing.take(candidates), err
+			}
 			if !followed {
 				err = tx.QueryRow(ctx, fill.statement, first, past).Scan(&stale)
 				return stale, err
@@ -313,17 +332,26 @@ func (s *Store) fillTable(ctx context.Context, log *slog.Logger, classes RowSecu
 			}
 			if now := s.clk().Now(); reached.done || now.Sub(said) >= keyFillProgressEvery {
 				said = now
-				log.Info("dispatch: key fill", "table", fill.table, "rows", reached.filled, "block", reached.next, "done", reached.done)
+				log.Info("dispatch: key fill", "table", fill.table, "step", progress, "rows", reached.filled, "block", reached.next, "done", reached.done)
 			}
 			return nil
 		},
 		after: func(ctx context.Context) error {
+			if fill.places != "" {
+				return placing.place(ctx, s, fill.around)
+			}
 			reached := changed
 			changed = nil
 			return s.fillFollowers(ctx, fill, progress, follow, reached, passed)
 		},
 		settings: "; " + keyFillTableSetting(fill.table),
-	})
+	}); err != nil {
+		return err
+	}
+	if fill.places != "" {
+		s.logSessionsWithoutProject(ctx, log)
+	}
+	return nil
 }
 
 func (s *Store) prepareKeyFill(ctx context.Context, fill keyFill, progress string) (bool, error) {

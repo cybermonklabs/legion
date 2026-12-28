@@ -335,7 +335,7 @@ func unstampedBlockRefs(fromKind, fromID, id string) (table, unstamped string, h
 	return "", "", false
 }
 
-const CountedChangeLimit = 100
+const CountedChangeLimit = contracts.CountedReferenceLimit
 
 var countedKinds = [...]string{"issue", "ask", "artifact", "block"}
 
@@ -439,12 +439,14 @@ func withinLimit(ctx context.Context, q store.Queryer, references []model.Change
 		return model.ReferenceChanges{}, err
 	}
 	counted, public := make(map[string]int, len(countedKinds)), make(map[string]int, len(countedKinds))
+	inProjects := make(projectCounts, len(countedKinds))
 	for _, reference := range references {
 		if writersSee(reference) {
 			counted[reference.Kind]++
 		}
 		if everybodySees(reference) {
 			public[reference.Kind]++
+			inProjects.add(reference)
 		}
 	}
 	for _, kind := range countedKinds {
@@ -452,6 +454,7 @@ func withinLimit(ctx context.Context, q store.Queryer, references []model.Change
 			changes.TruncatedKinds = append(changes.TruncatedKinds, kind)
 		}
 	}
+	changes.TruncatedProjects = inProjects.pastLimit(changes.TruncatedKinds)
 	beside := make(map[string]int, len(countedKinds))
 	for _, reference := range references {
 		kind := reference.Kind
@@ -466,6 +469,36 @@ func withinLimit(ctx context.Context, q store.Queryer, references []model.Change
 		beside[kind]++
 	}
 	return changes, nil
+}
+
+type projectCounts map[string]map[string]int
+
+func (counts projectCounts) add(reference model.ChangedReference) {
+	if reference.Project == nil || *reference.Project == "" {
+		return
+	}
+	if counts[reference.Kind] == nil {
+		counts[reference.Kind] = map[string]int{}
+	}
+	counts[reference.Kind][*reference.Project]++
+}
+
+func (counts projectCounts) pastLimit(kinds []string) map[string]map[string]int {
+	var past map[string]map[string]int
+	for _, kind := range kinds {
+		total := 0
+		for _, count := range counts[kind] {
+			total += count
+		}
+		if total <= CountedChangeLimit {
+			continue
+		}
+		if past == nil {
+			past = map[string]map[string]int{}
+		}
+		past[kind] = counts[kind]
+	}
+	return past
 }
 
 func seenByEach(ctx context.Context, q store.Queryer, writers []model.Actor) (func(model.ChangedReference) bool, error) {
@@ -547,7 +580,33 @@ func MergeChanges(first, second model.ReferenceChanges) model.ReferenceChanges {
 		merged.Beside = append(merged.Beside, reference)
 		beside[reference.Kind]++
 	}
+	if merged.Truncated() {
+		merged.TruncatedProjects = mergedProjects(first, second).pastLimit(merged.TruncatedKinds)
+	}
 	return merged
+}
+
+func mergedProjects(first, second model.ReferenceChanges) projectCounts {
+	counts := make(projectCounts, len(countedKinds))
+	seen := map[[2]string]struct{}{}
+	for _, reference := range slices.Concat(first.Named(), second.Named()) {
+		key := [2]string{reference.Kind, reference.ID}
+		if _, duplicate := seen[key]; !duplicate {
+			seen[key] = struct{}{}
+			counts.add(reference)
+		}
+	}
+	for _, part := range [...]model.ReferenceChanges{first, second} {
+		for kind, projects := range part.TruncatedProjects {
+			if counts[kind] == nil {
+				counts[kind] = map[string]int{}
+			}
+			for project, count := range projects {
+				counts[kind][project] = max(counts[kind][project], count)
+			}
+		}
+	}
+	return counts
 }
 
 func resolveIssueTargets(ctx context.Context, q store.Queryer, keys []string) (map[string]struct{}, error) {

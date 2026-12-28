@@ -35,6 +35,28 @@ const AskReplyChains = `
 		from replies
 		order by thread_id, created_at, id`
 
+// ProjectAsks is the SQL array of the ids (text[]) of the asks that the project named by the SQL expression project
+// owns, or of every ask that the reader may see where project is empty: the asks whose state at a cut decides whether
+// the Inbox lists them (InboxListedAsks), for asof.ListAsks.
+func ProjectAsks(project string) string {
+	return `array(select k.id::text from public.asks k where ` + project + ` = ''
+		or k.issue_key = any(array(select i.key from public.issues i where i.project_key = ` + project + `))
+		or k.artifact_id = any(array(select d.id from public.artifacts d where d.project_key = ` + project + `)))`
+}
+
+// OpenAsks is the SQL array of the ids (uuid[]) of the asks that are open.
+const OpenAsks = `array(select a.id from asks a where a.state = 'open')`
+
+// AskThreadComments is the SQL array of the ids (text[]) of the comments that AskReplyChains and LastReplyJoin read of
+// the asks whose ids the SQL array asks (uuid[]) holds, for asof.ListComments.
+func AskThreadComments(asks string) string {
+	return `array(with recursive threaded as (
+			select c.id from public.comments c where c.ask_id = any(` + asks + `)
+			union
+			select c.id from public.comments c join threaded t on c.reply_to = t.id
+		) select t.id::text from threaded t)`
+}
+
 // CommentDeliveryColumns is the comment_deliveries select list scanCommentDelivery reads, in
 // scan order. Keep CommentMentionColumns and the scope arm in scopedCommentSideTablesQuery
 // aligned with it.

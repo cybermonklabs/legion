@@ -1,0 +1,7 @@
+component: Dispatch
+kind: Fixed
+body: >-
+  The events `result.recorded` and `result.retracted` of a result that an issue of a private project recorded reach only a reader who may see that issue as well as the check's issue. This holds for an issue's events, the event log, the live feed and its replay, and the frames that Envoy delivers to an agent. The list of results already left such a result out.
+time: 2026-12-28T06:45:00.000000Z
+custom:
+  Issue: INFRA-10019
