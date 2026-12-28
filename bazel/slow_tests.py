@@ -154,8 +154,8 @@ def bun_times(element, path=()):
 
 def case_times(xml, threshold=LIMIT):
     """('go' | 'bun' | 'bazel' | 'other', [(case, seconds, how)]) of one test.xml; ValueError where
-    unreadable. Only Go and Bun cases are timed: Bazel's own report holds no case, and another
-    runner's (Playwright's) is counted, not timed."""
+    unreadable. Bazel's own report holds no case of the runner, so it is not timed. Another runner's
+    (Playwright's) cases are timed like Bun's: <suite> > ... > <case>, by each testcase's time."""
     try:
         root = ElementTree.parse(xml).getroot()
     except (ElementTree.ParseError, OSError, LookupError, UnicodeError) as error:
@@ -166,7 +166,7 @@ def case_times(xml, threshold=LIMIT):
     if any(case.get("duration") is not None for case in cases):
         return "bazel", []  # Bazel's own report for a runner that writes none: it times no case.
     if root.tag != "testsuites" or root.attrib:
-        return "other", [(case.get("name", ""), 0.0, "") for case in cases]
+        return "other", list(bun_times([root] if root.tag == "testsuite" else root))  # Playwright's, say
     log = xml.with_suffix(".log") if xml.name != "test.xml" else xml.with_name("test.log")
     return "go", list(go_times(root, log, threshold))
 
@@ -318,7 +318,7 @@ def judge(dirs, rows, bep=None):
                 if kind == "bazel" and timed_out:
                     unreadable.append(f"{label}: {report} is from an attempt that timed out, and Bazel's own report "
                                       "names no case, so which case hung is unknown")
-                if kind in ("bazel", "other"):
+                if kind == "bazel":
                     continue
                 for case, took, how in times:
                     if case not in slowest or took > slowest[case][0]:
@@ -362,7 +362,7 @@ def judge(dirs, rows, bep=None):
             else:
                 refused.append(f"{label} {case} took {took:.1f} s, over the {limit} s its row in {EXCEPTIONS} "
                                f"gives: cut it to {limit} s or less{note}")
-    if bep and attempts and not timed and not target_timed and not kinds["bazel"] + kinds["other"]:
+    if bep and attempts and not timed and not target_timed and not kinds["bazel"]:
         unreadable.append(f"{bep} names {len(attempts)} test target(s) that ran, and the step judged none of them "
                           "(no case and no target time)")
     if not reports and not (bep and not attempts and complete):
@@ -375,7 +375,7 @@ def judge(dirs, rows, bep=None):
     if never:
         print(f"slow tests: {len(never)} test(s) never started, so none is judged: {', '.join(never[:10])}")
     print(f"slow tests: timed {timed} cases in {sum(kinds.values())} test.xml of {len(reports)} targets "
-          f"(Go {kinds['go']}, Bun {kinds['bun']}; not timed: Bazel's own {kinds['bazel']}, other runners' {kinds['other']}); "
+          f"(Go {kinds['go']}, Bun {kinds['bun']}, other runners' {kinds['other']}; not timed: Bazel's own {kinds['bazel']}); "
           f"{over} over {LIMIT} s, {len(refused)} refused, {len(unreadable)} unreadable, "
           f"{unknown} unknown (a parallel test whose suite took over {LIMIT} s and whose test.log is missing); "
           f"{target_timed} target(s) whose test.xml holds no case, judged by target time; "

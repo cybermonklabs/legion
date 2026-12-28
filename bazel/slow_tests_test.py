@@ -234,6 +234,14 @@ class CaseTimes(unittest.TestCase):
         refusal = next(line for line in output.splitlines() if "TestOther took" in line)
         self.assertNotIn("cache", refusal)
 
+    def test_another_runners_case_over_60_s_is_refused(self):
+        report = ('<testsuites id="" name="" tests="1" failures="0" time="71"><testsuite name="a.spec.ts" hostname="chromium" '
+                  'tests="1" time="70.5"><testcase name="slow step" classname="a.spec.ts" time="70.5"></testcase>'
+                  '</testsuite></testsuites>')
+        status, output = self.judge({"logs/pkg/e2e_test/test.xml": report}, bep=[result("//pkg:e2e_test", status="PASSED")])
+        self.assertEqual(status, 1)
+        self.assertIn("//pkg:e2e_test a.spec.ts > slow step took 70.5 s", output)
+
     def test_a_caseless_shard_without_a_time_is_unreadable(self):
         files = {"logs/pkg/go_test/run-1-shard-1-attempt-1/test.xml": "<testsuites></testsuites>",
                  "logs/pkg/go_test/run-1-shard-2-attempt-1/test.xml": "<testsuites></testsuites>"}
