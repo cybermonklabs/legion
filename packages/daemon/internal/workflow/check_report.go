@@ -22,6 +22,76 @@ const (
 
 var reportOutcomeOrder = []string{"failed", "cancelled", "unresolved", "running", "queued", "skipped", "passed"}
 
+func withoutReplacedRuns(pr record.PullRequest) record.PullRequest {
+	report := pr.AcceptedReport()
+	if report == nil || len(report.Superseded) == 0 || pr.CurrentReport() != nil {
+		return pr
+	}
+	replaced := func(id int64) bool { return slices.Contains(report.Superseded, id) }
+	outcomes := map[string]record.RunConclusion{}
+	runs := make([]record.AttemptRun, 0, len(pr.CheckRuns))
+	for _, run := range pr.CheckRuns {
+		if !replaced(run.ID) && (!run.RanNothing() || !replaced(run.Verdict.ID)) {
+			runs = append(runs, run)
+			continue
+		}
+		outcomes[run.Name] = ""
+		if standing, known := standingRun(report, run, replaced); known {
+			outcomes[run.Name] = standing.Conclusion
+			runs = append(runs, standing)
+		}
+	}
+	names := func(settled []string, conclusion record.RunConclusion) []string {
+		kept := slices.DeleteFunc(slices.Clone(settled), func(name string) bool {
+			_, changed := outcomes[name]
+			return changed
+		})
+		for _, name := range slices.Sorted(maps.Keys(outcomes)) {
+			if outcomes[name] == conclusion {
+				kept = append(kept, name)
+			}
+		}
+		return kept
+	}
+	pr.CheckRuns, pr.Failing, pr.Cancelled = runs, names(pr.Failing, record.RunFailed), names(pr.Cancelled, record.RunCancelled)
+	return pr
+}
+
+func standingRun(report *record.CheckRunReport, run record.AttemptRun, replaced func(int64) bool) (record.AttemptRun, bool) {
+	standing := record.AttemptRun{Name: run.Name, Head: run.Head}
+	for _, held := range report.Hidden {
+		if held.Name != run.Name || held.Group != record.GroupFailed && (held.Group != record.GroupCancelled || standing.Conclusion == record.RunFailed) {
+			continue
+		}
+		standing.ID, standing.AppID, standing.GitHubConclusion, standing.Conclusion = held.ID, held.AppID, held.Conclusion, record.RunFailed
+		if held.Group == record.GroupCancelled {
+			standing.Conclusion = record.RunCancelled
+		}
+	}
+	if standing.ID != 0 {
+		return standing, true
+	}
+	if below := run.Verdict; run.RanNothing() && below.ID != 0 && !replaced(below.ID) {
+		standing.ID, standing.Conclusion, standing.GitHubConclusion = below.ID, below.Conclusion, below.GitHubConclusion
+		return standing, true
+	}
+	for _, outcome := range report.NamedOnly {
+		if outcome.Name == run.Name {
+			standing.Conclusion = outcome.Conclusion
+		}
+	}
+	switch {
+	case standing.Conclusion != "":
+		return standing, true
+	case !replaced(run.ID):
+		return run, true
+	case run.GitHubConclusion == "" && (run.Conclusion == record.RunFailed || run.Conclusion == record.RunCancelled):
+		standing.Conclusion = run.Conclusion
+		return standing, true
+	}
+	return run, false
+}
+
 type reportCounts map[string]int
 
 func reportOutcomeOf(run record.CheckRunDetail) string {

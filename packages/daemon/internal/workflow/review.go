@@ -286,19 +286,22 @@ func headChecks(pr record.PullRequest) string {
 		checks, statuses := detailedCIListed(pr, pr.CurrentReport(), false)
 		return "GitHub reported on head " + pr.HeadSHA + checks + reportSkippedClause(pr.CurrentReport()) + statuses
 	}
-	runs := classify.HeadRuns(pr)
-	shown := make(map[string]string, len(runs))
-	for _, run := range runs {
+	if len(classify.HeadRuns(pr)) == 0 {
+		return ""
+	}
+	shown := make(map[string]string, len(pr.CheckRuns))
+	for _, run := range classify.HeadRuns(withoutReplacedRuns(pr)) {
 		shown[run.Name] = shownAs(run, run.Conclusion)
 	}
-	if len(shown) == 0 {
-		return ""
+	listed := ""
+	if len(shown) > 0 {
+		listed = ": " + namedConclusions(shown)
 	}
 	var statuses []record.CommitStatus
 	if classify.Settled(pr) {
 		statuses = keptStatuses(pr, pr.HeadSHA)
 	}
-	return "GitHub reported on head " + pr.HeadSHA + ": " + namedConclusions(shown) + "; " + runResultUnknown +
+	return "GitHub reported on head " + pr.HeadSHA + listed + "; " + runResultUnknown +
 		namedStatuses(statuses) + skippedClause(shown)
 }
 
@@ -460,7 +463,8 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 	if err != nil {
 		return err
 	}
-	delivered, err := deliveredCheckFailures(ctx, tx, *pr)
+	listed := withoutReplacedRuns(*pr)
+	delivered, err := deliveredCheckFailures(ctx, tx, listed)
 	if err != nil {
 		return err
 	}
@@ -473,10 +477,10 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 		}
 		return "Pull request " + prName(pr.Repo, pr.Number) + ": CI settled at " + now.head + checks + skipped + statuses + ciMessageEnd
 	}
-	body := bodyOf(*pr)
+	body := bodyOf(listed)
 	for _, to := range addressed {
 		message := body
-		if remaining := withoutDeliveredCheckFailures(*pr, delivered[string(to.token)]); len(remaining.Failing) != len(pr.Failing) {
+		if remaining := withoutDeliveredCheckFailures(listed, delivered[string(to.token)]); len(remaining.Failing) != len(listed.Failing) {
 			message = bodyOf(remaining) + " Failures already reported are omitted from this summary."
 		}
 		if err := e.enqueue(ctx, tx, to.issue, record.RoleMessage{Role: string(to.token), Body: message}); err != nil {
