@@ -21,7 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/recipients"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
 
 const (
@@ -232,7 +232,7 @@ func (r parityRun) keys() map[int64]parityKey {
 
 // Owner subjects, relay intent subjects and wildcards name no literal addressee.
 func subjectAddressee(subject string) (parityAddressee, bool) {
-	if session, ok := store.SessionOfSubject(subject); ok {
+	if session, ok := subjectnames.SessionOfSubject(subject); ok {
 		return paritySessionOf(session), true
 	}
 	for _, form := range contracts.TopicForms(subject) {
