@@ -36,7 +36,7 @@ func TestWordsThatMeanNothingAreRefused(t *testing.T) {
 	at := bytes.LastIndex(raw, []byte(`"words": {`))
 	for _, change := range [][2]string{
 		{`"role": "b",`, `"role": "c",`},
-		{`{ "do": "host_claim" }`, `{ "do": "host_asks" }`},
+		{`"do": "host_claim"`, `"do": "host_asks"`},
 		{`"rights": "narrow"`, `"rights": "small"`},
 		{`"request_lost"`, `"request_gone"`},
 	} {
@@ -91,7 +91,7 @@ func TestEachBrokenClientIsFoundInTheWords(t *testing.T) {
 		{"claims by force what it has just got", "nobody has the role: claim by force, claim by force, 1s apart/claim b 2, request_lost", "epoch: a claim of * goes out by force, and the host has not asked for that"},
 		{"asks for the holder again after not_allowed", "nobody has the role: claim by force, rights narrow, 1s apart/read b 1, answer_unreadable", "no spin: the same * goes again after *, and nothing had moved"},
 		{"keeps the wish by force after not_allowed", "this session has it: claim by force, rights narrow, 1s apart/read b 1, answer_unreadable", "only what it may get: a claim of * goes out after a not_allowed for the present rights"},
-		{"says held after the host gave the role up", "this session has it: release, 0s apart/release b 1, answer_lost", "epoch: 5 seconds after a superseded, the host still takes role * for held"},
+		{"says held after the host gave the role up", "this session has it: release, 0s apart/as it stands", "only what it has to hear: the host has given role * up, and is told that it is held"},
 	} {
 		t.Run(c.how, func(t *testing.T) {
 			t.Parallel()
