@@ -1902,6 +1902,7 @@ go_test(
     srcs = [
         "campaign_cluster_args_test.go",
         "campaign_fixture_test.go",
+        "campaign_records_fixture_test.go",
         "catalog_fixture_test.go",
         "cloudsql_fixture_test.go",
         "judge_fixture_test.go",
@@ -2102,6 +2103,7 @@ go_test(
         "campaign_fixture_test.go",
         "campaign_recall_launch_test.go",
         "campaign_recall_private_test.go",
+        "campaign_records_fixture_test.go",
         "catalog_fixture_test.go",
         "cloudsql_fixture_test.go",
         "judge_fixture_test.go",
@@ -2174,6 +2176,7 @@ go_test(
     ],
     data = ["cluster/cluster.sh"],
     embed = [":loadtest_lib"],
+    tools = ["tar"],
     deps = [
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testpg/testdb",
