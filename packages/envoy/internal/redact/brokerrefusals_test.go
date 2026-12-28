@@ -22,9 +22,12 @@ func TestDescriptionPrintsTheBrokersOwnRefusals(t *testing.T) {
 
 func TestARefusalsSlotPrintsNoCredential(t *testing.T) {
 	jwt := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"none"}`)) + "." + base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"demo"}`)) + "."
+	const split = "abc123def456.ghi789jkl012.mno345pqr678"
 	credentials := []string{
 		"https://demouser7q:demopass9z@id.example.test", "https://id.example.test/?access_token=demo", "?access_token=demo", "https://id.example.test/" + jwt,
 		jwt, "ops/" + jwt, ".github/workflows/" + jwt, "refs/heads/" + jwt, "system:serviceaccount:legion:" + strings.ToLower(jwt), strings.Repeat("a1", 20), strings.Repeat("a", 33),
+		"alice:hunter2", "xoxb-" + strings.Repeat("1", 12) + "-" + strings.Repeat("2", 12) + "-abcdefghijklmnopqrstuvwx",
+		split, "refs/heads/" + split, "ops/" + split, "https://id.example/reset/" + split,
 	}
 	samples := map[string]string{
 		"account": "system:serviceaccount:legion:daemon", "days": "30", "machine": "node-12", "machines": "node-[0-9]*", "mailbox": "ada@example.test",
@@ -55,10 +58,37 @@ func TestARefusalsSlotPrintsNoCredential(t *testing.T) {
 				}
 			}
 		}
-		for _, around := range []string{"DEMO=1 " + filled(-1, ""), filled(-1, "") + " DEMO=1"} {
+		for _, around := range []string{"DEMO=1 " + filled(-1, ""), filled(-1, "") + " DEMO=1", strings.Repeat("a", 40) + ": " + filled(-1, "")} {
 			if Description(around) == around {
 				t.Errorf("Description(%q) prints it, want the words beside the refusal to withhold it", around)
 			}
+		}
+	}
+}
+
+func TestARefusalsLimitsOnEachSide(t *testing.T) {
+	const (
+		unregistered = "No registration says this pod may write under the session name '"
+		registered   = "'. A pod writes under a session name its deployment registered for it."
+		audience     = "The subject token was refused: the subject token was not minted for https://broker.example.test, which is the audience this broker accepts from "
+		read         = "A read trade makes or moves no launcher credential, so it cannot send launcher_credential=true. Trade for read without the parameter."
+	)
+	long := "https://broker.example.test/" + strings.Repeat("ab/", 24)
+	for refusal, prints := range map[string]bool{
+		unregistered + "word-1234-5678" + registered:                              true,
+		unregistered + "word-1234-56789" + registered:                             false,
+		unregistered + "word-0190aaaa-bbbb-7ccc-8ddd-eeeeffff0000" + registered:   true,
+		unregistered + "word-0190aaaa-bbbb-7ccc-8ddd-eeeeffff000g-1" + registered: false,
+		unregistered + "legion-daemon:OPS" + registered:                           true,
+		unregistered + "legion-daemon:ops/fleet" + registered:                     true,
+		unregistered + "legion-daemon:hunter2" + registered:                       false,
+		audience + long + ".":                 true,
+		audience + long + "a.":                false,
+		strings.Repeat("a", 32) + ": " + read: true,
+		strings.Repeat("a", 33) + ": " + read: false,
+	} {
+		if got := Description(refusal) == refusal; got != prints {
+			t.Errorf("Description prints %q: %t, want %t", refusal, got, prints)
 		}
 	}
 }

@@ -684,6 +684,7 @@ func TestErrorPrintsADescriptionOnlyWhenEachWordIsPlain(t *testing.T) {
 		"a word of 33 characters":                "no entry lists " + strings.Repeat("a", 33),
 		"a word of 13 letters and digits":        "no entry lists word-12345678",
 		"a token in a URL's path":                "no answer from https://issuer.example.test/demo1demo2demo3",
+		"a token in a URL's path, split by dots": "no answer from https://id.example/reset/abc123def456.ghi789jkl012.mno345pqr678",
 		"a token before an @":                    "no entry lists demo1demo2demo3@example.test",
 		"a service account's own, and more":      "no entry lists system:serviceaccount:legion:daemon'sDEMO",
 		"a mailbox's own, and more":              "no entry lists ops@example.test's:DEMO",

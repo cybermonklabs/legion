@@ -383,6 +383,9 @@ func plainWords(text string) bool {
 				return false
 			}
 		case clean(word) || serviceAccount.MatchString(word):
+			if valueHoldsToken(word) {
+				return false
+			}
 			addressed = true
 		case mailbox.MatchString(word):
 			mailed = true

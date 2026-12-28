@@ -54,7 +54,7 @@ func Answered(status int, body []byte) string {
 	var answer struct {
 		Error json.RawMessage `json:"error"`
 	}
-	if json.Unmarshal(body, &answer) != nil || len(answer.Error) == 0 {
+	if Cut(body) || json.Unmarshal(body, &answer) != nil || len(answer.Error) == 0 {
 		return text
 	}
 	var code string

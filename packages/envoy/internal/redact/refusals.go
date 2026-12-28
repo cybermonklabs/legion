@@ -18,7 +18,7 @@ var refusalSlots = map[string]string{
 	"ref":        `refs/[A-Za-z0-9._/-]{1,60}`,
 	"refs":       `refs/[A-Za-z0-9._/*-]{1,60}(?:, refs/[A-Za-z0-9._/*-]{1,60}){0,9}`,
 	"repository": `[A-Za-z0-9._-]{1,39}/[A-Za-z0-9._-]{1,40}`,
-	"session":    `[a-z0-9][a-z0-9:/_-]{0,63}|legion-daemon:[A-Z][A-Z0-9]{1,15}`,
+	"session":    `[a-z0-9][a-z0-9/_-]{0,63}|legion-daemon:(?:[A-Z][A-Z0-9]{1,15}|[a-z0-9_-]{1,39}/[a-z0-9_-]{1,40})`,
 	"url":        `https?://[A-Za-z0-9.-]{1,100}(?::[0-9]{1,5})?(?:/[A-Za-z0-9._~/-]{0,100})?`,
 	"workflow":   `\.github/workflows/[A-Za-z0-9._-]{1,40}`,
 }
@@ -77,7 +77,7 @@ var refusalTemplates = []string{
 }
 
 var refusalForms = sync.OnceValue(func() []*regexp.Regexp {
-	const before = `[A-Za-z_]{1,64}: ` +
+	const before = `[A-Za-z_]{1,32}: ` +
 		`|The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed\. ` +
 		`|The provided authorization grant \(e\.g\., authorization code, resource owner credentials\) or refresh token is invalid, expired, revoked, does not match the redirection URI used in the authorization request, or was issued to another client\. `
 	forms := make([]*regexp.Regexp, len(refusalTemplates))
@@ -94,10 +94,22 @@ var refusalForms = sync.OnceValue(func() []*regexp.Regexp {
 func brokersRefusal(text string) bool {
 	for _, form := range refusalForms() {
 		if slots := form.FindStringSubmatch(text); slots != nil {
-			return !slices.ContainsFunc(slots[1:], holdsToken)
+			return !slices.ContainsFunc(slots[1:], valueHoldsToken)
 		}
 	}
 	return false
+}
+
+var uuid = regexp.MustCompile(`[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}`)
+
+func valueHoldsToken(value string) bool {
+	rest, digits := uuid.ReplaceAllString(value, ""), 0
+	for _, r := range rest {
+		if unicode.IsNumber(r) {
+			digits++
+		}
+	}
+	return digits > 8 || len(rest) > 100 || holdsToken(value)
 }
 
 func holdsToken(text string) bool {
