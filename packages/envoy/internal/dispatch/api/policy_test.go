@@ -37,7 +37,7 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"AnswersLatency": true, "RefusesCut": true, "AbsentFields": true, "Freshness": true, "Sight": true,
 		"Deadline": true, "Version": true, "ResultsScope": true,
 		"DelegationRead": true, "Judge": true, "PublisherReads": true, "DeploysScope": true,
-		"OwnProjectOnly": true, "CacheControl": true,
+		"OwnProjectOnly": true, "CacheControl": true, "BrokerRelay": true,
 	}
 	excluded := map[string]string{
 		"Description":            "the declaration's prose",
@@ -54,7 +54,6 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"Delegation":             "stamped by applyDelegationPolicy",
 		"DelegationState":        "stamped by applyDelegationPolicy",
 		"storesNothing":          "computed by routes() across rows",
-		"BrokerRelay":            "computed by markBrokerRelays from the Refusals of the route and of its /api/v2 successor",
 		"columns":                "which kind of declaration mounted the route",
 		"ref":                    "the declaration's reference",
 		"handlerKey":             "the declaration's handler key, which binds its handler",
