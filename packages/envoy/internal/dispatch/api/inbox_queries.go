@@ -273,9 +273,7 @@ func (s *server) readAskThreadSides(ctx context.Context, tx pgx.Tx, who model.Ac
 		if errors.As(err, &unprepared) && unprepared.SQL() == routeRosterQuery {
 			roster.err = err
 			if tx != nil {
-				if err := tx.Rollback(ctx); err != nil {
-					return nil, fmt.Errorf("end the read whose listener answer PostgreSQL did not prepare: %w", err)
-				}
+				_ = tx.Rollback(ctx)
 			}
 			sides.QueuedQueries = sides.QueuedQueries[:sides.Len()-1]
 			err = s.sendStage(ctx, nil, &sides).Close()

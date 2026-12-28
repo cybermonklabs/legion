@@ -597,10 +597,10 @@ func testRoundTripRoster(t *testing.T, database *store.Store, seed, noListener h
 			label := roundTripRoutes[0].label() + " (" + roster + ")"
 			reportReadResponse(t, table, label, n, "present", fmt.Sprint(i+1), response, measurement, http.StatusOK, "")
 			unprepared := roster == "unreadable roster" && i == 1
-			if unprepared {
-				requireReadStages(t, measurement, stagesAfterARefusal)
-			} else {
+			if !unprepared {
 				requireReadStages(t, measurement, stages)
+			} else if !slices.EqualFunc(measurement.stages, stagesAfterARefusal, sameReadStage) {
+				t.Errorf("stage statements after a refused roster = %v, want %v; exchanges: %v", measurement.stages, stagesAfterARefusal, measurement.exchanges)
 			}
 			if roster == "fresh roster" {
 				if got := decodeBody[askReachRead](t, response); deref(got.RouteStatus) != "live" || deref(got.RouteHolder) != "s1" {
