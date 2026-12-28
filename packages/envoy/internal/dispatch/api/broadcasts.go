@@ -315,10 +315,12 @@ func (s *server) resolveBroadcastSessions(
 		if !resolved {
 			continue
 		}
-		noteRefusalItem(ctx, refusalItem{Table: "agent_sessions", ID: sessionID})
-		if session.Title != "" {
-			noteRefusalItem(ctx, refusalItem{Table: "session_titles", ID: sessionID})
+		// The answer names a session by its title, whose own readers can differ from the session's.
+		named := refusalItem{Table: "session_titles", ID: sessionID}
+		if session.Title == "" {
+			named.Table = "agent_sessions"
 		}
+		noteRefusalItem(ctx, named)
 	}
 	return live, nil
 }

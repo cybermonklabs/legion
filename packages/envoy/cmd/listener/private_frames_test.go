@@ -536,6 +536,87 @@ func TestPrivateRelayUsesRegistrationFromAnotherReplica(t *testing.T) {
 	}
 }
 
+func TestAKeptRoleCopyWhoseOriginAloneNamesAPrivateProjectWaitsForAHolderWithThatProject(t *testing.T) {
+	t.Parallel()
+	const role = "kept-origin"
+	for _, row := range []struct {
+		name    string
+		private bool
+	}{
+		{"the origin's project is private", true},
+		{"no project is private (control)", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPrivateRig(t)
+			without, with := startSessionStandIn(t, rig.url, privIntruder, answerDone), startSessionStandIn(t, rig.url, privOwner, answerDone)
+			withoutToken, withToken := rig.personToken(privIntruder, "INFRA"), rig.personToken(privOwner, "INFRA", "PRIV")
+			requireStatus(t, rig.subscribe(t, withoutToken, privIntruder, infraEvent), http.StatusOK, "the registration without the project")
+			requireStatus(t, rig.subscribe(t, withToken, privOwner, infraEvent), http.StatusOK, "the registration with the project")
+			requireStatus(t, rig.claimAs(t, withoutToken, privIntruder, role), http.StatusOK, "the first holder's claim")
+			if row.private {
+				rig.makePrivate(t, "PRIV")
+			}
+			cfg := *rig.deps.delivery
+			item := listenerCopy(role, "ses_priv_role_sender", "a message for the role")
+			kept, err := keepRoleMessage(cfg, role, item, bus.ForwardKeep(contracts.RoleTopicPrefix+"PRIV."+role, bus.Keep{}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			drain := func() bus.KeptRoleCursor {
+				t.Helper()
+				if err := drainKeptRole(testwait.Context(t), cfg, role, time.Now); err != nil {
+					t.Fatal(err)
+				}
+				stored, err := rig.harness.client.ReadKeptRoleCursor(testwait.Context(t), role)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return stored.Cursor
+			}
+			requireReceivedOnce := func(standIn *sessionStandIn, session string) {
+				t.Helper()
+				if got := receiveFrames(t, standIn, 1)[0].item.EventID; got != item.EventID {
+					t.Fatalf("%s received %s, want the kept copy %s", session, got, item.EventID)
+				}
+				if count := storedForwards(t, rig.harness.client, contracts.LegacyAgentSubject(session)); count != 1 {
+					t.Errorf("%s's agent subject holds %d forwards, want 1", session, count)
+				}
+			}
+			requireNothingElse := func() {
+				t.Helper()
+				marker, _ := rig.storeEvent(t, infraEvent)
+				without.noneBefore(t, marker)
+				with.noneBefore(t, marker)
+			}
+
+			cursor := drain()
+			if !row.private {
+				if cursor.Kept != kept.sequence {
+					t.Errorf("the kept lane's cursor is %+v after the forward, want the copy at %d passed", cursor, kept.sequence)
+				}
+				requireReceivedOnce(without, privIntruder)
+				requireNothingElse()
+				return
+			}
+			if cursor.Kept >= kept.sequence || cursor.Claiming != 0 {
+				t.Fatalf("the kept lane's cursor is %+v, want the copy at %d neither passed nor claimed", cursor, kept.sequence)
+			}
+			if count := storedForwards(t, rig.harness.client, contracts.LegacyAgentSubject(privIntruder)); count != 0 {
+				t.Errorf("%s's agent subject holds %d forwards, want none", privIntruder, count)
+			}
+			requireNothingElse()
+
+			requireStatus(t, rig.claimAs(t, withToken, privOwner, role), http.StatusOK, "the next holder's claim")
+			if cursor := drain(); cursor.Kept != kept.sequence {
+				t.Errorf("the kept lane's cursor is %+v after the next holder's drain, want the copy at %d passed", cursor, kept.sequence)
+			}
+			requireReceivedOnce(with, privOwner)
+			requireNothingElse()
+		})
+	}
+}
+
 func TestAKeptRoleCopyReachesOnlyAHolderThatSeesItsProject(t *testing.T) {
 	t.Parallel()
 	const role = "kept-privacy"

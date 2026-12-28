@@ -132,7 +132,7 @@ func TestAFrameNamesARecipientOnlyToThatSession(t *testing.T) {
 		{"a private project", true, inside(bus.PrivacyAnswerRestricted, "PRIV")},
 		{"a limited member alone", true, inside(bus.PrivacyAnswerRestricted)},
 		{"an edge", true, func(subject string, data []byte) frameVerdict {
-			return edgeFrameVerdict(nil, payloadSession, []string{"ALPHA"}, subject, data)
+			return edgeFrameVerdict(nil, []string{"ALPHA"}, storedScope(payloadSession, subject, data))
 		}},
 	} {
 		for _, frame := range deliveryFrames() {

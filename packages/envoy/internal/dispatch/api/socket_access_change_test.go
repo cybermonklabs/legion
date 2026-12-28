@@ -1592,9 +1592,18 @@ var openStreams = []openStream{
 		seedExec(t, rig.database, "bob's going request", `insert into going_requests (id, author, project, words, ends_at)
 			values ($1, '{"kind":"user","id":"bob@example.com"}', 'VAULT', 'What changed?', now() + interval '1 hour')`, id)
 		return "/api/v2/going-requests/" + id + "/stream", func(text string) {
-			seedExec(t, rig.database, "a frame of bob's going request", `insert into going_events (request_id, sequence, name, data)
-				select $1::uuid, coalesce(max(sequence), 0) + 1, 'text', jsonb_build_object('text', $2::text)
-				from going_events where request_id = $1::uuid`, id, text)
+			// The server's worker writes frames of the request too, each under the request's row.
+			if err := pgx.BeginFunc(t.Context(), rig.database.Pool, func(tx pgx.Tx) error {
+				if _, err := tx.Exec(t.Context(), `select from going_requests where id = $1::uuid for update`, id); err != nil {
+					return err
+				}
+				_, err := tx.Exec(t.Context(), `insert into going_events (request_id, sequence, name, data)
+					select $1::uuid, coalesce(max(sequence), 0) + 1, 'text', jsonb_build_object('text', $2::text)
+					from going_events where request_id = $1::uuid`, id, text)
+				return err
+			}); err != nil {
+				t.Fatalf("seed a frame of bob's going request: %v", err)
+			}
 		}
 	}},
 	{"a going run", func(t *testing.T, rig *liveSocketRig, issue string) (string, func(string)) {

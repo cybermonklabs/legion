@@ -53,7 +53,7 @@ func TestAQuestionForARewriteIsReadByThoseWhoReadItsAskAndItsSession(t *testing.
 				if _, _, err := access.SetOwner(t.Context(), tx, rig.served.deps.Events, test.private, "alice", by); err != nil {
 					return err
 				}
-				_, _, err := access.SetVisibility(t.Context(), tx, rig.served.deps.Events, test.private, model.ProjectPrivate, by)
+				_, _, err := access.SetVisibility(t.Context(), tx, rig.served.deps.Events, test.private, model.ProjectPrivate, by, noWaitRestriction)
 				return err
 			})
 			requireSideQuestionRead(t, rig, "alice", question, true)

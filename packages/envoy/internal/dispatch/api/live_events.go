@@ -375,7 +375,7 @@ func (d *socketEventDelivery) rereadDiscarded(after int64, frames []queuedLiveEv
 			where e.id = any($1::bigint[]) and `+seen+` order by e.id asc
 		`, arguments...)
 	} else {
-		rows, err = d.server.readEventRows(systemLogRead(withHeldViewer(ctx, *model.ServerViewer)), model.Actor{}, eventSelect+`
+		rows, err = d.server.readEventRows(systemLogRead(asServer(ctx)), model.Actor{}, eventSelect+`
 			where e.id > $1 and e.id <= $2
 			  and exists (select 1 from events c where c.id = $2 and c.created_at = $3)
 			  and e.id = any($4::bigint[])
@@ -498,7 +498,7 @@ func (s *server) replayThrough(ctx context.Context, from, published int64, publi
 	if !access.SeesEveryRow(viewer) {
 		return s.scopedReplayThrough(ctx, from, published, publishedAt, complete, behind, lag)
 	}
-	missed, restricted, err := s.readEventRowsWithRestriction(systemLogRead(withHeldViewer(ctx, *model.ServerViewer)), model.Actor{}, eventRestrictedSelect+`
+	missed, restricted, err := s.readEventRowsWithRestriction(systemLogRead(asServer(ctx)), model.Actor{}, eventRestrictedSelect+`
 		where e.id > $1 and e.id <= $2
 		  and exists (select 1 from events c where c.id = $2 and c.created_at = $3)
 		order by e.id asc limit $4

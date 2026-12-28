@@ -1218,7 +1218,7 @@ func TestAnUnreadHiddenHolderIsNamedOnlyInTheLog(t *testing.T) {
 		if err != nil {
 			t.Fatalf("resolve what %s sees: %v", login, err)
 		}
-		_, err = unconfigured.fetchHolderLiveness(t.Context(), rig.database.Pool, viewer, holder)
+		_, err = unconfigured.fetchHolderLiveness(t.Context(), rig.served.deps.Store.Pool, viewer, holder)
 		switch {
 		case err == nil:
 			t.Errorf("%s judges a holder with no listener configured, want a refusal", login)

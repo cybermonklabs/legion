@@ -979,7 +979,7 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 			continue
 		}
 		item := judged.item
-		if allowed, err := cfg.keptRecipientAllows(ctx, holder, item); err != nil || !allowed {
+		if allowed, err := cfg.keptRecipientAllows(ctx, holder, item, stored.Keep.Origin); err != nil || !allowed {
 			if err != nil {
 				logRecipientUnread(cfg, role, holder, item, err)
 			}
@@ -1032,7 +1032,7 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 			result.end = roleKeepDrainFailed
 			return result, lane.release(ctx, kept, unconfirmed, fmt.Errorf("forward role %s's kept message %s to %s: %w", role, item.EventID, holder, forwarded))
 		}
-		if allowed, authErr := cfg.keptRecipientAllows(ctx, holder, item); authErr != nil || !allowed {
+		if allowed, authErr := cfg.keptRecipientAllows(ctx, holder, item, stored.Keep.Origin); authErr != nil || !allowed {
 			if authErr != nil {
 				logRecipientUnread(cfg, role, holder, item, authErr)
 			}

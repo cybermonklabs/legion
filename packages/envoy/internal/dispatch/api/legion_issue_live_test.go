@@ -18,6 +18,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -594,7 +595,7 @@ func (world heldLegionIssue) open(t *testing.T, login, issue string) *fakeLiveCo
 		t.Fatalf("read the projects %s sees: %v", login, err)
 	}
 	caller.Viewer = &viewer
-	frame := subscribeFrame(legionIssueSub, legionIssueSubscription(issue))
+	frame := subscribeFrame(t, world.rig.hub, legionIssueSub, legionIssueSubscription(issue))
 	frame.Caller, frame.readerEpoch = caller, world.rig.hub.server.socketAccess.Epoch()
 	conn := newFakeLiveConn()
 	world.rig.hub.Subscribe(conn, frame)
