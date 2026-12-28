@@ -1513,14 +1513,18 @@ While one of those builds waits, Dispatch logs the blocking process, its redacte
 A failed build in a step-off server leaves its migration pending and does not prevent the other builds.
 Do not start a release that defers these indexes while an earlier release is still building them during startup.
 
-This version reads what ten one-time fills of earlier releases wrote as complete, and runs none of them.
+This version reads what ten one-time fills of earlier releases wrote as complete, runs none of them, and drops the tables that recorded them.
 A database that `legion-envoy-v51.5.9` or a later release created has no older rows and needs no fill, whatever the query below answers.
-Before you upgrade any other existing database, run the query on it.
+Before you upgrade any other database that still has those tables, run the query on it.
 If it does not answer `0`, run `legion-envoy-v51.1.1` on the database until it does: that release still runs the fills, and it starts with or without `pg_textsearch`.
+Give it only settings that it knows: its `migrate` stops at an unknown `DISPATCH_` setting, such as `DISPATCH_ROLES`, before it opens the database.
 A database running an older release must first upgrade to `legion-envoy-v51.1.1` and wait for `0` before upgrading further.
-A failed query, including one whose fill tables do not exist yet, does not confirm completion.
-If this version already runs on a database that a release before `legion-envoy-v51.5.9` created, and the query answers above `0`, run `legion-envoy-v51.1.1` until it answers `0`, then return to this version.
-Restoring a backup taken before the fills finished leaves the same gap under this release, and the auto-deployer starts the newest image without asking.
+A failed query does not confirm completion: before `legion-envoy-v51.1.1`, some of the tables may not exist yet.
+A release before `legion-envoy-v51.5.9` still reads the tables after its fills have finished, so its searches fail once this version's `migrate` has dropped them.
+Stop that release before you run `migrate`, or roll out `legion-envoy-v51.5.9` in between: it reads none of the tables and keeps them.
+The migration that drops the tables does not check the fills.
+If a release that drops them has already run on unfinished fills, no release can finish the fills there: go back to the backup from before the upgrade.
+A backup taken before the fills finished needs `legion-envoy-v51.1.1` first too, and the auto-deployer starts the newest image without asking.
 
 ```sql
 select (select count(*) from session_titles_backfill)
@@ -1686,7 +1690,9 @@ autoscaler whose target is at zero.
 
 Once a new version has migrated, an image rollback runs against the migrated database: go back only
 to a version that [Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)
-allows, and otherwise fix the new version forward. Dispatch can start against a
+allows, and otherwise fix the new version forward. Do not roll Dispatch back past
+`legion-envoy-v51.5.9`, the rollback floor: an earlier release reads tables that this version drops,
+so it does not start or never becomes ready. Dispatch can start against a
 schema newer than its own, so an older server that starts is no proof that it is allowed. Some
 releases depend on no older server running at all: the one that adds each issue's repository (migration `0113`) holds every issue to
 32 links below its root in its API alone, and an issue an older server puts deeper fails to load
@@ -1700,9 +1706,7 @@ run once by each: the page and the `dispatch` command both retry such a write, a
 reach the other version. At one replica and without `roles`, the Deployment's `Recreate` already
 stops the old pod first; otherwise, scale to zero before the new version starts. Releases after it roll
 again.
-Do not roll Dispatch back past `legion-envoy-v51.5.9`, the rollback floor, except to finish the
-one-time fills of an older database ([Migrations](#migrations)). Fix forward instead. A tab opened
-before the deploy needs a reload: its event route is gone and it shows
+A tab opened before the deploy needs a reload: its event route is gone and it shows
 **Live updates unavailable**, and its broadcast body still carries a field the new server refuses.
 
 From that release on, every page write that could otherwise happen twice carries an `Idempotency-Key`.
@@ -1755,10 +1759,11 @@ rolls: that release writes no value, since its create's row holds the column's d
 reads the two values it knows, which the check still takes.
 
 A database on which someone ran the migration's `.down.sql` holds the narrower check, so every
-announcer pass that finds the fleet agreeing on the build that served then fails to make the
-cutover and rolls back, and a server restarted on that build reports `fleet_commit` as `null` on
+announcer pass that finds the fleet agreeing on the build that served when the script ran fails to
+make the cutover and rolls back. A server restarted on that build reports `fleet_commit` as `null` on
 `/healthz` until one of its passes commits without making the cutover and reads an earlier
-announcement, as when another server holds the announcer's lock. With one server that never happens.
+announcement, as when another server holds the announcer's lock. With one server whose heartbeat is
+live that never happens.
 Deploy another build, or run the migration's `.up.sql` by hand from a checkout of the
 build that serves:
 

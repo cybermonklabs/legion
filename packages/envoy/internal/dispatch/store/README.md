@@ -245,7 +245,6 @@ The cutover grants the named columns of earlier migrations, and an approved late
 The later grant migrations grant the rest, `20261226015608_dispatch_reader_task_run_starts` and `20261227104800_dispatch_reader_run_report_columns` among them, and no grants Job runs after them.
 A fresh database and a deployed one end with the same access, except where a migration with a lower number than `20261224052013` merges after it: a deployed database runs it after the cutover, and the columns it adds stay unreadable there until a later migration grants them.
 The cutover grants a table only where it stands, so a release that first drops a table does not stop it.
-A rollback that runs the down files of `20261224090108_issue_folds` and `20261224163837_issues_never_appended` must also delete the `schema_migrations` row of `20261226015608`: that migration grants the columns of both tables, each of its grants can be repeated, and while its row stays the next deploy makes the tables unreadable to the role.
 
 Use a UTF8 database whose `lower()` and `upper()` fold ASCII letters as collation `"C"` does, so pull-request attribution agrees across its comparisons.
 
@@ -473,6 +472,10 @@ A physical streaming replica replays the primary's write-ahead log in order.
 It replays each covering index build before the corresponding narrow index drop, so no separate replica step is needed.
 
 A rollback to a release that serves from the covering indexes does not require rebuilding either narrow index.
+The down files of `20261221100612` and `20261221120305`, which drop the covering indexes, serve only a rollback below the rollback floor.
+
+Startup does not rebuild a covering index that somebody dropped by hand, because its migration is already recorded.
+Run that migration's `.up.sql` again outside a transaction, and first drop an invalid index of that name with `DROP INDEX CONCURRENTLY`: `IF NOT EXISTS` skips it.
 
 ## Repacking search_items after a bm25 index build
 
