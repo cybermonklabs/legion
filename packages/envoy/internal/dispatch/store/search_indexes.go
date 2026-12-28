@@ -231,7 +231,7 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 		started := time.Now()
 		slog.Info("dispatch: building a search index", "index", index.Name, "leftover", state == searchIndexLeftover)
 		var buildErr error
-		outlived, buildErr = s.buildOutlivingContext(ctx, pooled, index.Name, "search_items", nil, func(sent func()) error {
+		outlived, buildErr = s.buildOutlivingContext(ctx, pooled, index.Name, "search_items", nil, nil, func(sent func()) error {
 			migration := pgmigrate.Migration{Name: "search index " + index.Name, SQL: index.Statement, NonTransactional: true}
 			return locking.ExecNonTransactionalWith(ctx, conn, migration, nil, pgmigrate.ExecOptions{Sent: sent, Before: deferToPartialIndexBuilds})
 		})
@@ -257,7 +257,7 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 	return built, nil
 }
 
-func (s *Store) buildOutlivingContext(ctx context.Context, pooled *pgxpool.Conn, name, table string, answered <-chan struct{}, exec func(func()) error) (outlived bool, err error) {
+func (s *Store) buildOutlivingContext(ctx context.Context, pooled *pgxpool.Conn, name, table string, answered <-chan struct{}, reportFailure func(error) (reported bool), exec func(func()) error) (outlived bool, err error) {
 	conn := pooled.Conn()
 	backend := conn.PgConn().PID()
 	sent := make(chan struct{})
@@ -289,7 +289,9 @@ func (s *Store) buildOutlivingContext(ctx context.Context, pooled *pgxpool.Conn,
 		cancel()
 		if err != nil {
 			pgmigrate.DiagnoseLockTimeout(context.Background(), err)
-			s.logOutlivedBuildEnd(name, table, backend, err)
+			if reportFailure == nil || !reportFailure(err) {
+				s.logOutlivedBuildEnd(name, table, backend, err)
+			}
 		}
 	}()
 	return true, ctx.Err()

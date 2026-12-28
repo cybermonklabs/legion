@@ -27,6 +27,7 @@ A round that another session held off or that deferred an index logs `dispatch: 
 
 **A build outlives its process.**
 Once a build's statement is sent, an end of the job's context, as a process's stop ends it, leaves the build running in its backend (`buildOutlivingContext`), which holds the key until the build ends, so the next process finds the key held and leaves the build alone.
+Where such a build ends with a failure that no retry fixes while the process still runs, the process writes that failure's line, `dispatch: an index build failed` (below), in place of the line that ends an outlived build; any other error it ends with gets that line, as a search index build's does (`logOutlivedBuildEnd`).
 The build is still lost where the server stops, restarts or fails over, where an operator cancels its backend, and where a migration run cancels it (below).
 
 **The job defers to other builds and gives way to a migration run.**

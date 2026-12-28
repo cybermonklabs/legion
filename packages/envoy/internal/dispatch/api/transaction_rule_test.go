@@ -368,6 +368,10 @@ type postgresProxy struct {
 	holdText               []byte
 	messageHeld            chan struct{}
 	heldReleased           chan struct{}
+	readyArmed             atomic.Bool
+	readyText              []byte
+	readyHeld              chan struct{}
+	readyReleased          chan struct{}
 	stopped                chan struct{}
 	mu                     sync.Mutex
 	open                   []net.Conn
@@ -382,7 +386,8 @@ func newPostgresProxy(t *testing.T, deps Deps) *postgresProxy {
 		t.Fatalf("listen for the proxy to Postgres: %v", err)
 	}
 	proxy := &postgresProxy{listener: listener, commitAnswerDropped: make(chan struct{}), statementAnswerDropped: make(chan struct{}),
-		messageHeld: make(chan struct{}), heldReleased: make(chan struct{}), stopped: make(chan struct{})}
+		messageHeld: make(chan struct{}), heldReleased: make(chan struct{}), readyHeld: make(chan struct{}), readyReleased: make(chan struct{}),
+		stopped: make(chan struct{})}
 	proxy.network, proxy.address = pgconn.NetworkAddress(config.Host, config.Port)
 	proxy.served.Go(proxy.accept)
 	testcleanup.Add(t, func() {
@@ -413,6 +418,11 @@ func (p *postgresProxy) dropAnswersFromStatementOf(pid uint32, text string) {
 func (p *postgresProxy) holdMessageAfterStatement(text string) {
 	p.holdText = []byte(text)
 	p.holdArmed.Store(true)
+}
+
+func (p *postgresProxy) holdReadyAfterErrorOf(text string) {
+	p.readyText = []byte(text)
+	p.readyArmed.Store(true)
 }
 
 func (p *postgresProxy) accept() {
@@ -453,10 +463,10 @@ func (p *postgresProxy) serve(client net.Conn) {
 		return
 	}
 	var pid atomic.Uint32
-	var dropping atomic.Bool
+	var dropping, splitting atomic.Bool
 	p.served.Go(func() {
 		defer func() { _ = client.Close() }()
-		p.answer(upstream, client, &pid, &dropping)
+		p.answer(upstream, client, &pid, &dropping, &splitting)
 	})
 	holdNext := false
 	for {
@@ -489,13 +499,17 @@ func (p *postgresProxy) serve(client net.Conn) {
 			p.holdArmed.CompareAndSwap(true, false) {
 			holdNext = true
 		}
+		if (message[0] == 'Q' || message[0] == 'P') && p.readyArmed.Load() && bytes.Contains(message[5:], p.readyText) &&
+			p.readyArmed.CompareAndSwap(true, false) {
+			splitting.Store(true)
+		}
 		if _, err := upstream.Write(message); err != nil {
 			return
 		}
 	}
 }
 
-func (p *postgresProxy) answer(upstream, client net.Conn, pid *atomic.Uint32, dropping *atomic.Bool) {
+func (p *postgresProxy) answer(upstream, client net.Conn, pid *atomic.Uint32, dropping, splitting *atomic.Bool) {
 	reader := bufio.NewReader(upstream)
 	for pid.Load() == 0 {
 		message, err := readTypedMessage(reader)
@@ -509,15 +523,33 @@ func (p *postgresProxy) answer(upstream, client net.Conn, pid *atomic.Uint32, dr
 			return
 		}
 	}
-	buffer := make([]byte, 32<<10)
+	errored := false
 	for {
-		n, err := reader.Read(buffer)
-		if n > 0 && !dropping.Load() {
-			if _, err := client.Write(buffer[:n]); err != nil {
-				return
+		message, err := readTypedMessage(reader)
+		if err != nil {
+			return
+		}
+		if splitting.Load() {
+			switch message[0] {
+			case 'E':
+				errored = true
+			case 'Z':
+				splitting.Store(false)
+				if errored {
+					errored = false
+					close(p.readyHeld)
+					select {
+					case <-p.readyReleased:
+					case <-p.stopped:
+						return
+					}
+				}
 			}
 		}
-		if err != nil {
+		if dropping.Load() {
+			continue
+		}
+		if _, err := client.Write(message); err != nil {
 			return
 		}
 	}

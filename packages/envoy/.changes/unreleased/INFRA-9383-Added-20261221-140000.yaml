@@ -34,7 +34,8 @@ body: |-
   The job writes `dispatch: an index build failed` at ERROR for a build, a drop of its INVALID
   leftover or a read of its state that a retry does not fix (SQLSTATE classes 22, 23, 42 and 54,
   0A000, or a relation of the index's name that is not that index), also where the process's stop
-  lands after PostgreSQL has answered the build, and builds that index no more
+  lands after PostgreSQL has answered the build or where a build that runs on past the stop fails
+  so while the process still runs, and builds that index no more
   until another process starts. Every process reads the owed indexes as it starts and then each
   hour, and writes `dispatch: an index build is overdue` at ERROR for each index owed for more than
   6 hours. The

@@ -23,6 +23,8 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
+const indexBuildFailedLine = "dispatch: an index build failed"
+
 func markedIndexBuild(index, on string) string {
 	return "-- pgmigrate:non-transactional\ncreate index concurrently if not exists " + index + " on " + on + ";"
 }
@@ -213,10 +215,7 @@ func startOverdueCheck(t *testing.T, fake *clocktest.Fake, reads []func(context.
 //
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the loop's lines.
 func TestTheOwedIndexBuildWritesTheFailedLineOnceAndLeavesTheIndexAlone(t *testing.T) {
-	_, later := owingStores(t, map[string]string{
-		"29991231000001_u.up.sql":   "create table u (k integer); insert into u select generate_series(1, 4000); insert into u values (1)",
-		"29991231000002_u_k.up.sql": "-- pgmigrate:non-transactional\ncreate unique index concurrently if not exists \"u.k\" on u (k);",
-	})
+	_, later := owingStores(t, uniqueOwedBuild)
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
 	fake := clocktest.New(time.Now())
@@ -348,6 +347,51 @@ func TestTheOwedIndexBuildWritesTheFailedLineOfARoundTheStopEnds(t *testing.T) {
 //
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the loop's lines.
 func TestTheOwedIndexBuildWritesTheFailedLineOfAnAnswerTheStopFollows(t *testing.T) {
+	later, proxy := proxiedOwingStore(t, uniqueOwedBuild)
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	proxy.holdMessageAfterStatement(uniqueOwedStatement)
+	stop, done := stoppableOwedIndexBuild(t, later.BuildOwedIndexes)
+	testwait.Receive(t, "the proxy to hold the first message the build's session sends after its statement", proxy.messageHeld)
+	stop()
+	close(proxy.heldReleased)
+	testwait.Receive(t, "the loop to end once stopped", done)
+	requireOneUniqueFailedLine(t, records, "the build the stop followed")
+}
+
+// A stop that lands after Postgres has sent an owed build's error and before its ReadyForQuery,
+// while pgx holds the error and the statement has not returned, still gets the failed line: the
+// build outlives the job, and once its statement returns a failure no retry fixes, the store
+// writes that failure's line. The test's proxy holds the ReadyForQuery after u.k's SQLSTATE 23505;
+// the test stops the loop, which ends while that message is held, then lets it through, and the
+// ERROR line that follows is the one failed line, with SQLSTATE 23505.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the build's lines.
+func TestAnOwedBuildThatOutlivesTheStopWritesTheFailedLineOfItsError(t *testing.T) {
+	later, proxy := proxiedOwingStore(t, uniqueOwedBuild)
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	proxy.holdReadyAfterErrorOf(uniqueOwedStatement)
+	stop, done := stoppableOwedIndexBuild(t, later.BuildOwedIndexes)
+	testwait.Receive(t, "the proxy to hold the ReadyForQuery after the build's error", proxy.readyHeld)
+	stop()
+	testwait.Receive(t, "the loop to end while the build's ReadyForQuery is held, the build outliving it", done)
+	close(proxy.readyReleased)
+	testwait.Until(t, "an ERROR line once the outlived build's statement returns", func() (struct{}, bool) {
+		return struct{}{}, slices.ContainsFunc(records.Records(), func(record slog.Record) bool { return record.Level == slog.LevelError })
+	})
+	requireOneUniqueFailedLine(t, records, "the build that outlived the stop")
+}
+
+var uniqueOwedBuild = map[string]string{
+	"29991231000001_u.up.sql":   "create table u (k integer); insert into u select generate_series(1, 4000); insert into u values (1)",
+	"29991231000002_u_k.up.sql": "-- pgmigrate:non-transactional\ncreate unique index concurrently if not exists \"u.k\" on u (k);",
+}
+
+const uniqueOwedStatement = `create unique index concurrently if not exists "u.k"`
+
+func proxiedOwingStore(t *testing.T, files map[string]string) (*store.Store, *postgresProxy) {
+	t.Helper()
 	earlier := storetest.Open(t)
 	proxy := newPostgresProxy(t, Deps{Store: earlier})
 	proxied, err := url.Parse(earlier.Pool.Config().ConnString())
@@ -358,13 +402,11 @@ func TestTheOwedIndexBuildWritesTheFailedLineOfAnAnswerTheStopFollows(t *testing
 	query := proxied.Query()
 	query.Set("sslmode", "disable")
 	proxied.RawQuery = query.Encode()
-	later := owingStoreAt(t, proxied.String(), map[string]string{
-		"29991231000001_u.up.sql":   "create table u (k integer); insert into u select generate_series(1, 4000); insert into u values (1)",
-		"29991231000002_u_k.up.sql": "-- pgmigrate:non-transactional\ncreate unique index concurrently if not exists \"u.k\" on u (k);",
-	})
-	records := &logtest.Recorder{}
-	logtest.SetDefault(t, records)
-	proxy.holdMessageAfterStatement(`create unique index concurrently if not exists "u.k"`)
+	return owingStoreAt(t, proxied.String(), files), proxy
+}
+
+func stoppableOwedIndexBuild(t *testing.T, build ownedBuild) (func(), <-chan struct{}) {
+	t.Helper()
 	ctx, stop := context.WithCancel(context.Background())
 	t.Cleanup(stop)
 	serving := make(chan struct{})
@@ -372,15 +414,16 @@ func TestTheOwedIndexBuildWritesTheFailedLineOfAnAnswerTheStopFollows(t *testing
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		runOwedIndexBuildOn(ctx, clocktest.New(time.Now()), later.BuildOwedIndexes, time.Minute, serving)
+		runOwedIndexBuildOn(ctx, clocktest.New(time.Now()), build, time.Minute, serving)
 	}()
-	testwait.Receive(t, "the proxy to hold the first message the build's session sends after its statement", proxy.messageHeld)
-	stop()
-	close(proxy.heldReleased)
-	testwait.Receive(t, "the loop to end once stopped", done)
+	return stop, done
+}
+
+func requireOneUniqueFailedLine(t *testing.T, records *logtest.Recorder, of string) {
+	t.Helper()
 	failed := linesOf(records, slog.LevelError, indexBuildFailedLine)
 	if len(failed) != 1 {
-		t.Fatalf("the loop wrote %d failed lines for the build the stop followed; want 1", len(failed))
+		t.Fatalf("%d failed lines were written for %s; want 1", len(failed), of)
 	}
 	want := map[string]string{"index": "public.u.k", "table": "public.u", "sqlstate": "23505"}
 	for key, value := range want {

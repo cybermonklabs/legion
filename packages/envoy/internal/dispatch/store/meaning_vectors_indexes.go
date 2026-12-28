@@ -177,7 +177,7 @@ func (s *Store) createMeaningVectorIndex(ctx context.Context, pooled *pgxpool.Co
 	}
 	start := time.Now()
 	slog.Info("dispatch: building a meaning vector index", "index", name, "leftover", state == searchIndexLeftover)
-	outlived, err := s.buildOutlivingContext(ctx, pooled, name, table, nil, func(sent func()) error {
+	outlived, err := s.buildOutlivingContext(ctx, pooled, name, table, nil, nil, func(sent func()) error {
 		return locking.ExecIndexBuildOutlivingCancel(ctx, conn, build, nil, sent)
 	})
 	if err != nil {

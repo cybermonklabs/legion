@@ -24,18 +24,20 @@ const OwedIndexBuildRetry = time.Minute
 // ends, and never ends on its own, so an index a hand drop made owed again is built again
 // (store/background-index-builds.md).
 //
-// A round whose build failed in a way no retry fixes (*store.IndexBuildFailure) writes
-// indexBuildFailedLine at ERROR, the contract with the deployment's alert, and the next round runs
-// at once with that index left alone for the rest of the process, so the line comes once per
-// process. A round another session held off (store.ErrOwedIndexBuildHeld) or deferred
-// (store.ErrIndexBuildDeferred) is logged at INFO with why, and any other failure at WARN; an
-// index whose build may succeed at a later round (*store.OwedIndexRetry) goes to the end of the
-// indexes each later round builds last, until a round builds it, so an index whose failure comes
-// back each round holds no other owed index behind it. ctx ending is no failure: it is how the
-// server stops the task, and a build whose statement was sent runs on in its backend, holding the
-// job's key, until it ends. A failure the store classified, or PostgreSQL answered, before ctx
-// ended still writes its line, even where the stop lands in the session's settings restore or ends
-// the drop of the INVALID index the build left.
+// A round whose build failed in a way no retry fixes (*store.IndexBuildFailure) writes the
+// failure's line at ERROR (store.IndexBuildFailure.Report), the contract with the deployment's
+// alert, and the next round runs at once with that index left alone for the rest of the process,
+// so the line comes once per process. A round another session held off
+// (store.ErrOwedIndexBuildHeld) or deferred (store.ErrIndexBuildDeferred) is logged at INFO with
+// why, and any other failure at WARN; an index whose build may succeed at a later round
+// (*store.OwedIndexRetry) goes to the end of the indexes each later round builds last, until a
+// round builds it, so an index whose failure comes back each round holds no other owed index
+// behind it. ctx ending is no failure: it is how the server stops the task, and a build whose
+// statement was sent runs on in its backend, holding the job's key, until it ends. A failure the
+// store classified, or PostgreSQL answered, before ctx ended still writes its line, even where the
+// stop lands in the session's settings restore or ends the drop of the INVALID index the build
+// left; so does the failure a build that ran on past ctx's end meets while the process still runs,
+// which the store reports itself (store.BuildOwedIndexes).
 func RunOwedIndexBuild(ctx context.Context, database *store.Store, retry time.Duration, serving <-chan struct{}) {
 	runOwedIndexBuildOn(ctx, clock.Real(), database.BuildOwedIndexes, retry, serving)
 }
@@ -53,11 +55,7 @@ func runOwedIndexBuildOn(ctx context.Context, c clock.Clock, build func(ctx cont
 		built, err := build(ctx, leftAlone, retryLast)
 		retryLast = slices.DeleteFunc(retryLast, func(index store.IndexName) bool { return slices.Contains(built, index) })
 		if failure, ok := errors.AsType[*store.IndexBuildFailure](err); ok {
-			var sqlstate string
-			if pgErr := failure.SQLState.PgError(); pgErr != nil {
-				sqlstate = pgErr.Code
-			}
-			slog.Error(indexBuildFailedLine, "index", failure.Index.String(), "table", failure.Table, "sqlstate", sqlstate, "error", failure.Err)
+			failure.Report()
 			failed[failure.Index] = true
 			if ctx.Err() != nil {
 				return
@@ -142,7 +140,6 @@ func writeOverdueLines(owed []store.OwedIndex, after time.Duration) {
 }
 
 const (
-	indexBuildFailedLine    = "dispatch: an index build failed"
 	owedIndexBuildWaitsLine = "dispatch: the owed index build waits; trying again later"
 	owedIndexBuildRetryLine = "dispatch: an owed index build did not finish; trying again later"
 	indexBuildOverdueLine   = "dispatch: an index build is overdue"

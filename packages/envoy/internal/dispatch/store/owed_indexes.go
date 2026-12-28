@@ -96,6 +96,21 @@ func (f *IndexBuildFailure) Error() string {
 
 func (f *IndexBuildFailure) Unwrap() error { return f.Err }
 
+const indexBuildFailedLine = "dispatch: an index build failed"
+
+// Report writes the failure's line, "dispatch: an index build failed", at ERROR, with its index,
+// its table, its SQLSTATE, empty where it carries none, and its error: the contract with the
+// deployment's alert, whose policy selects the line by its level and message alone. The job's loop
+// (api.RunOwedIndexBuild) reports each failure BuildOwedIndexes answers, and BuildOwedIndexes
+// reports the failure of a build that ran on past ctx's end itself.
+func (f *IndexBuildFailure) Report() {
+	var sqlstate string
+	if pgErr := f.SQLState.PgError(); pgErr != nil {
+		sqlstate = pgErr.Code
+	}
+	slog.Error(indexBuildFailedLine, "index", f.Index.String(), "table", f.Table, "sqlstate", sqlstate, "error", f.Err)
+}
+
 // OwedIndexRetry is an owed build's failure that a later round may not meet: a lock timeout, a
 // cancel, a broken connection, any failure but an IndexBuildFailure. Index is also the index's
 // identity for the loop's retry order.
@@ -387,8 +402,10 @@ type owedOutcome struct {
 // each of those failures defers it instead. Any other is built with the migration's own statement
 // through pgmigrate.Locking.ExecNonTransactionalWith under buildOutlivingContext, so a build whose
 // statement was sent and not yet answered runs on past ctx's end, holding the key, and the call
-// answers ctx's error; a build Postgres has answered (pgmigrate.ExecOptions.Answered) waits out the
-// executor's bounded settings restore and is told as it would be with ctx live. A failure of a
+// answers ctx's error; where that build then fails in a way no retry fixes while the process still
+// runs, the failure is reported (IndexBuildFailure.Report) in place of the outlived build's line
+// (logOutlivedBuildEnd). A build Postgres has answered (pgmigrate.ExecOptions.Answered) waits out
+// the executor's bounded settings restore and is told as it would be with ctx live. A failure of a
 // class no retry fixes is an *IndexBuildFailure whether or not ctx has ended, since no cancel
 // raises such a class. A leftover that arrives at the executor's own read defers the build without
 // a drop. Right before the statement, once the executor has set the session up, it reads the
@@ -545,8 +562,16 @@ func (s *Store) buildOwed(ctx context.Context, round owedRound, index OwedIndex)
 		started = time.Now()
 		return nil
 	}}
+	reportFailure := func(err error) bool {
+		_, failed := owedIndexFailed(ctx, index, false, err)
+		failure, permanent := errors.AsType[*IndexBuildFailure](failed)
+		if permanent {
+			failure.Report()
+		}
+		return permanent
+	}
 	var sent bool
-	outlived, err := s.buildOutlivingContext(ctx, round.pooled, index.Index, pgx.Identifier{index.Schema, index.Table}.Sanitize(), answered, func(signal func()) error {
+	outlived, err := s.buildOutlivingContext(ctx, round.pooled, index.Index, pgx.Identifier{index.Schema, index.Table}.Sanitize(), answered, reportFailure, func(signal func()) error {
 		if err := round.build.PinSession(ctx, round.conn); err != nil {
 			return fmt.Errorf("pin the owed index build's settings: %w", err)
 		}
