@@ -48,6 +48,15 @@ broker serves none of the demo secrets below, and the profiles file names no pro
 One of the two alone, the budget alone, and either beside the `DEV_BROKER_GCP_*` settings are
 refused (exit 2).
 
+This stack leaves the NATS auth service off and needs neither protected-consumer list.
+To enable that service with `BROKER_NATS_URLS`, also provide nonempty
+`BROKER_NATS_LEGION_PROJECTS` and `BROKER_NATS_LISTENER_MACHINE_IDS` lists, naming the hub's projects
+and configured listeners.
+Project keys are separated by spaces or commas.
+Machine ids use that form for service ids, or `json=` followed by a JSON string array for static ids with interior spaces.
+Every listener, webhook-listener, dispatch and edge-listener entry of `BROKER_NATS_SERVICES`
+must have its machine id in the second list, and every proof-frontier entry's project in the first.
+
 ## Start the stack
 
 With Docker the command is the script alone; this run used a Postgres server of its own:
@@ -567,17 +576,12 @@ refused. A request that adds `scope=read` gets the same token under the project 
 `read-none`. The entry fixes its session, so the script registers no pod for it, and the
 registration route refuses one with `409 SESSION_FIXED`.
 
-Any other trade may ask for `read` too: add `scope=read` to the account entry's request above,
+An account entry's trade may ask for `read` too: add `scope=read` to the account entry's request above,
 and its token keeps the person, the session and the project `EXAMPLE`, carries the project scope
 `read-named` and holds `read`. It may add a cut, `as_of=<an RFC 3339 time>`, no later than the
 trade. Such a token writes nothing.
 
-Dispatch serves a read-only token on the GET routes it classes as reads and on caller-introspection routes, currently `GET /api/v2/openapi`.
-Other routes and `GET /ws/live` refuse it with `403 READ_ONLY_TOKEN`.
-A read-only token that carries a cut reads as of its cut on each `/api/v1` route that answers `as_of`.
-`GET /api/v1/whoami` and `GET /api/v2/me` name the cut, and caller-introspection routes answer with no cut.
-Other reads and `GET /ws/live` refuse the cut token with `403 AS_OF_TOKEN_NOT_SERVED`.
-No `/api/v2` route answers `as_of`.
+The [HTTP API reference](/legion/dispatch/reference/api/#the-scopes-a-route-or-field-value-needs) says by what rule a route serves a read-only token, how one that carries a cut reads, and how the other routes refuse it.
 `packages/dispatch/e2e/read-token-live.ts` shows some of these against this stack.
 Leave the stack running.
 `bun run dispatch:local` runs until Ctrl-C, so it takes a shell of its own: open a new one and

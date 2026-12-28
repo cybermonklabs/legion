@@ -25,7 +25,6 @@ _PLUGIN_SOURCES = glob(
 
 _PLUGIN_FIXTURES = glob(
     [
-        "scripts/forward-count/**",
         "test/**",
     ],
     exclude = ["**/*.test.ts"],
@@ -78,6 +77,10 @@ _IDS_BEFORE = "git update-ref HEAD \"$(git -c user.name=copy -c user.email=copy@
 
 _JUDGE_DOCKER_TESTS = ["scripts/skill-scenarios/rig-judge-omp.test.ts"]
 
+_JUDGE_POLICY_TESTS = ["scripts/skill-scenarios/rig-judge-policy.test.ts"]
+
+_VISIBLE_WORLD_TESTS = ["scripts/skill-scenarios/visible-world.test.ts"]
+
 _CONTROLLER_P0_TESTS = ["scripts/skill-scenarios/controller-p0-run.test.ts"]
 
 _CONTROLLER_P0_INPUTS_TESTS = ["scripts/skill-scenarios/controller-p0-inputs.test.ts"]
@@ -91,7 +94,7 @@ _REPLAY_TESTS = [
 
 _GO_TESTS = glob(
     ["scripts/skill-scenarios/**/*.test.ts"],
-    exclude = _JUDGE_DOCKER_TESTS + _CONTROLLER_P0_TESTS + _CONTROLLER_P0_INPUTS_TESTS + _CONTROLLER_P0_API_FIELDS_TESTS + _REPLAY_TESTS,
+    exclude = _JUDGE_DOCKER_TESTS + _JUDGE_POLICY_TESTS + _VISIBLE_WORLD_TESTS + _CONTROLLER_P0_TESTS + _CONTROLLER_P0_INPUTS_TESTS + _CONTROLLER_P0_API_FIELDS_TESTS + _REPLAY_TESTS,
 ) + [
     "extensions/controller-start-omp-handover-live.test.ts",
     "extensions/controller-start-omp-handover.test.ts",
@@ -121,7 +124,7 @@ _PLUGIN_TOOLS = [
 
 _RIG_DATA = _PLUGIN_DATA + _SCENARIO_DATA + [
     "//:.omp-pin",
-    "//packages/dispatch:e2e_files",
+    "//packages/dispatch:pi_legion_rig_inputs",
     "//packages/daemon:docker/worker.Dockerfile",
     "//packages/envoy:.gitignore",
     "//packages/envoy/internal/dispatch/pmdoc:reads_pi_legion",
@@ -132,6 +135,7 @@ _RIG_DATA = _PLUGIN_DATA + _SCENARIO_DATA + [
 _JUDGE_DOCKER_DATA = _SCENARIO_DATA + _PACKS + _PLUGIN_FIXTURES + [
     "//:.gitignore",
     "//:.omp-pin",
+    "//packages/cipher-client:srcs",
     "//packages/contracts:srcs",
     "//packages/envoy/scripts:reads_pi_legion",
     "//packages/test-fixtures:srcs",
@@ -153,7 +157,7 @@ _CONTROLLER_P0_DATA = _SCENARIO_DATA + _CONTROLLER_P0_TESTS + _PLUGIN_SOURCES + 
     "//:package.json",
     "//packages/contracts:daemon_api_fixtures",
     "//packages/daemon:docker/worker.Dockerfile",
-    "//packages/daemon/internal/prompts:markdown",
+    "//packages/daemon/internal/prompts:roles/controller.md",
     "//packages/daemon/internal/workflow:all_files",
     "//packages/dispatch:all_files",
     "//packages/envoy-client:dispatch_cli",
@@ -175,8 +179,8 @@ _CONTROLLER_P0_DATA = _SCENARIO_DATA + _CONTROLLER_P0_TESTS + _PLUGIN_SOURCES + 
 ]
 
 _CONTROLLER_P0_SCORED_RUN_DATA = _CONTROLLER_P0_DATA + [
-    "//packages/daemon/internal/api:test_files",
-    "//packages/daemon/internal/daemon:test_files",
+    "//packages/daemon/internal/api:rig_plan_test.go",
+    "//packages/daemon/internal/daemon:reads_pi_legion",
     "//packages/pi-envoy:package.json",
     "//packages/pi-shared:srcs",
 ]
@@ -223,7 +227,6 @@ daemon_pane_programs(
     name = "daemon_pane_programs",
     srcs = [
         "scripts/skill-scenarios/daemon-pane.go",
-        "scripts/skill-scenarios/key-table-without.sh",
         "scripts/skill-scenarios/testdata/daemon-pane_test.go",
         "//:go_work",
         "//packages/daemon:daemon_pane_go_srcs",
@@ -280,10 +283,12 @@ served_parsers(
 
 repository_parsers(
     name = "repository_parsers",
-    srcs = _PARSER_SRCS + [
+    srcs = _PARSER_SRCS,
+    go_srcs = [
         "//:go_work",
         "//packages/envoy:pi_legion_parser_go_srcs",
     ],
+    seed = "//packages/envoy:pi_legion_parser_seed",
 )
 
 filegroup(
@@ -367,7 +372,7 @@ bun_test(
         "go-case-cap",
         "x86_64",
     ],
-    tools = _GO_TOOLS,
+    tools = _GO_TOOLS + ["loopback_libpq"],
 )
 
 [
@@ -391,7 +396,10 @@ bun_test(
             "postgres_bun",
         ],
         tags = (["cpu:4"] if case in ("t36", "t38") else []) + ["x86_64"],
-        tools = _GO_TOOLS + ["postgresql"],
+        tools = _GO_TOOLS + [
+            "loopback_libpq",
+            "postgresql",
+        ],
     )
     for case, data in _CONTROLLER_P0_CASES.items()
 ]
@@ -466,6 +474,30 @@ bun_test(
 )
 
 bun_test(
+    name = "bun_test_visible_world",
+    size = "small",
+    srcs = _VISIBLE_WORLD_TESTS,
+    # runner.sh puts this directory first on PATH. A link that leads nowhere would be passed over
+    # there, and the tests would take the machine's own bwrap.
+    before = """ln -s "$TEST_SRCDIR/$LEGION_TEST_BWRAP" "$TEST_TMPDIR/bin/bwrap"
+[ "$(command -v bwrap)" = "$TEST_TMPDIR/bin/bwrap" ] ||
+  { echo "bun_test_visible_world: the first bwrap on PATH is not the pinned $LEGION_TEST_BWRAP" >&2; exit 1; }
+""",
+    bun_args = _VISIBLE_WORLD_TESTS,
+    data = _RIG_DATA + ["@bubblewrap//:bwrap"],
+    deadline = 60,
+    env = {"LEGION_TEST_BWRAP": "$(rlocationpath @bubblewrap//:bwrap)"},
+    overlay = API_GENERATED,
+    script = None,
+    tags = [
+        "block-network",
+        "requires-userns",
+        "x86_64",
+    ],
+    tools = ["git"],
+)
+
+bun_test(
     name = "bun_test_judge_docker",
     size = "small",
     srcs = _JUDGE_DOCKER_TESTS,
@@ -479,6 +511,45 @@ bun_test(
     tags = [
         "block-network",
         "requires-userns",
+        "x86_64",
+    ],
+    tools = _PLUGIN_TOOLS + [
+        "git",
+        "jq",
+    ],
+)
+
+bun_test(
+    name = "bun_test_judge_policy",
+    size = "small",
+    srcs = _JUDGE_POLICY_TESTS,
+    before = _LANES_BEFORE + "\n",
+    bun_args = _JUDGE_POLICY_TESTS,
+    data = [
+        ".env.test",
+        "bunfig.toml",
+        "scripts/skill-scenarios/owner-cases.sh",
+        "scripts/skill-scenarios/rig.sh",
+        "scripts/skill-scenarios/rig-world.json",
+        "scripts/skill-scenarios/rpc.sh",
+        "scripts/skill-scenarios/test-limit.ts",
+        "test-timeout-preload.ts",
+        "test/omp-logs.ts",
+        "//:.bun-version",
+        "//:.omp-pin",
+        "//packages/cipher-client:srcs",
+        "//packages/contracts:reads_judge_policy",
+        "//packages/envoy/scripts:reads_pi_legion",
+        "//packages/test-fixtures:package.json",
+        "//packages/test-fixtures:reads_judge_policy",
+        "//scripts/e2e/lib:reads_judge_policy",
+        "//skills:reads_judge_policy",
+    ],
+    deadline = 60,
+    git_index = "objects",
+    script = None,
+    tags = [
+        "block-network",
         "x86_64",
     ],
     tools = _PLUGIN_TOOLS + [
@@ -575,7 +646,7 @@ filegroup(
         [".changes/unreleased/**"],
         allow_empty = True,
     ),
-    visibility = ["//visibility:private"],
+    visibility = ["//:__pkg__"],
 )
 
 exports_files(
@@ -642,10 +713,5 @@ bun_build(
 
 exports_files(
     ["scripts/forward-count/control-readings.jsonl"],
-    visibility = ["//scripts:__pkg__"],
-)
-
-exports_files(
-    ["ARCHITECTURE.md"],
     visibility = ["//scripts:__pkg__"],
 )

@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  Legion wakes a waiting worker when the last issue that blocked it at declaration
-  closes or stops blocking it. With `blocker_merge_ends_wait`, the daemon also
-  recognizes delivery of all planned merges to the default branch, even without
-  a slot. Older daemons drop a pending blocker wake on rollback.
-time: 2026-12-24T06:00:00Z
-custom:
-  Issue: VLX-5003

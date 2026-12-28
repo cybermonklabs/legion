@@ -23,6 +23,11 @@ INT32_MAX = 2**31 - 1
 INT64_MAX = 2**63 - 1
 MAX_DURATION_SECONDS = 315_576_000_000
 GENERATED_LOG_MARKER = "Generated test.log (if the file is not UTF-8, then this may be unreadable):"
+TEST_STATUSES = {
+    "NO_STATUS", "PASSED", "FLAKY", "TIMEOUT", "FAILED", "INCOMPLETE", "REMOTE_FAILURE", "FAILED_TO_BUILD",
+    "TOOL_HALTED_BEFORE_TESTING",
+}
+STRATEGIES = {"linux-sandbox", "processwrapper-sandbox", "worker", "local", "remote"}
 
 
 def write_json(path, value):
@@ -226,8 +231,7 @@ def report_root(path):
         raise ValueError(f"cannot decode test.xml: {error}") from error
 
 
-def read_report(path):
-    root = report_root(path)
+def validate_report(root):
     if root.tag not in {"testsuites", "testsuite"}:
         raise ValueError("test.xml has no JUnit test suite")
     cases = list(root.iter("testcase"))
@@ -723,12 +727,55 @@ def read_bep_event(line):
     return event
 
 
+def attempt_lines(label, summary, attempts, records):
+    """A line for each result the BEP holds of a label, and one for the results it lacks.
+
+    Each value is a number, a word of a fixed set or UNKNOWN; no text of a BEP or a report is printed.
+    A BEP message leaves out a flag that is false, so a flag is unknown only where its message is absent or empty.
+    The runner name of a cache hit is no known strategy: it does not say how the test was confined.
+    """
+    def number(value):
+        return value if type(value) is int and 1 <= value <= INT32_MAX else "UNKNOWN"
+
+    def known(value, words):
+        return value if value in words else "UNKNOWN"
+
+    def flag(message, name):
+        return "UNKNOWN" if not message else "yes" if message.get(name) else "no"
+
+    runs = number(summary.get("runCount", 1)) if summary else "UNKNOWN"
+    shards = max(1, summary.get("shardCount", 0)) if summary else "UNKNOWN"
+    cases = {(record["run"], record["shard"], record["attempt"]): record["cases"] for record in records}
+    lines = []
+    found = set()
+    for identity, result in attempts:
+        run, shard, attempt = (number(identity.get(key)) for key in ("run", "shard", "attempt"))
+        found.add((run, shard))
+        execution = result.get("executionInfo")
+        lines.append(
+            f"attempt {label} run={run}/{runs} shard={shard}/{shards} attempt={attempt} "
+            f"status={known(result.get('status'), TEST_STATUSES)} "
+            f"strategy={known((execution or {}).get('strategy'), STRATEGIES)} "
+            f"cached_locally={flag(result, 'cachedLocally')} cached_remotely={flag(execution, 'cachedRemotely')} "
+            f"cases={number(cases.get((run, shard, attempt)))}"
+        )
+    if "UNKNOWN" in (runs, shards):
+        lines.append(f"missing {label} results=UNKNOWN")
+    else:
+        present = sum("UNKNOWN" not in place and place[0] <= runs and place[1] <= shards for place in found)
+        if present < runs * shards:
+            lines.append(f"missing {label} results={runs * shards - present}/{runs * shards}")
+    return lines
+
+
 def collect(args):
     request = request_at(args.output)
     errors = []
+    execution_errors = []
     counts = {}
     diagnostic_errors = []
     evidence = {}
+    xml_skips = []
     candidates = {}
     summaries = {}
     results = {}
@@ -754,7 +801,7 @@ def collect(args):
     try:
         check_checkout(args.tested_checkout, args.output, request)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
-        errors.append(str(error))
+        execution_errors.append(str(error))
     try:
         logs = Path((args.output / "testlogs-path").read_text().strip()).resolve()
     except OSError as error:
@@ -767,14 +814,14 @@ def collect(args):
             exit_code = parsed_exit
             termination = "exited"
             if exit_code != 0:
-                errors.append("Bazel did not exit successfully")
+                execution_errors.append("Bazel did not exit successfully")
         else:
             exit_code = parsed_exit
-            errors.append(f"Bazel client was interrupted (signal {-parsed_exit})")
+            execution_errors.append(f"Bazel client was interrupted (signal {-parsed_exit})")
     except (OSError, ValueError) as error:
-        errors.append(f"missing Bazel command result: {error}")
+        execution_errors.append(f"missing Bazel command result: {error}")
     if not (args.output / "bazel.log").is_file():
-        errors.append("missing full Bazel console log")
+        execution_errors.append("missing full Bazel console log")
     try:
         with (args.output / "bep.json").open("rb") as stream:
             for line in stream:
@@ -782,11 +829,11 @@ def collect(args):
                     event = read_bep_event(line)
                 except (UnicodeDecodeError, ValueError) as error:
                     bep_malformed = True
-                    errors.append(f"incomplete or malformed BEP: {error}")
+                    execution_errors.append(f"incomplete or malformed BEP: {error}")
                     break
                 if last_message:
                     bep_malformed = True
-                    errors.append("incomplete or malformed BEP: events follow lastMessage")
+                    execution_errors.append("incomplete or malformed BEP: events follow lastMessage")
                     break
                 identity = event.get("id", {})
                 last_message = event.get("lastMessage", False)
@@ -803,73 +850,73 @@ def collect(args):
                     if "testResult" in child:
                         announced.add(json.dumps(child["testResult"], sort_keys=True))
                 if "aborted" in event:
-                    errors.append(f"Bazel aborted an event: {json.dumps(identity)}")
+                    execution_errors.append(f"Bazel aborted an event: {json.dumps(identity)}")
                 if "patternSkipped" in identity:
-                    errors.append("Bazel skipped a requested pattern")
+                    execution_errors.append("Bazel skipped a requested pattern")
                 if "buildMetadata" in event:
                     metadata.update(event["buildMetadata"].get("metadata", {}))
                 if "finished" in event:
                     finished_count += 1
                     if finished_count > 1:
-                        errors.append("duplicate BEP buildFinished event")
+                        execution_errors.append("duplicate BEP buildFinished event")
                     else:
                         finished_code = event["finished"]["exitCode"].get("code", 0) if "exitCode" in event["finished"] else None
                 if "testSummary" in identity:
                     summary_id = identity["testSummary"]
                     label = summary_id["label"]
                     if label in summaries:
-                        errors.append(f"duplicate summary for {label}")
+                        execution_errors.append(f"duplicate summary for {label}")
                     summaries[label] = (summary_id.get("configuration", {}).get("id"), event.get("testSummary", {}))
                 if "testResult" in identity:
                     result_id = identity["testResult"]
                     label = result_id["label"]
                     results.setdefault(label, []).append((result_id, event.get("testResult", {})))
     except OSError as error:
-        errors.append(f"missing BEP: {error}")
+        execution_errors.append(f"missing BEP: {error}")
     diagnostic_results = results.copy()
     finished = finished_count == 1 and finished_code == 0
     if not finished or not last_message or bep_malformed:
-        errors.append("BEP has no successful, complete buildFinished stream")
+        execution_errors.append("BEP has no successful, complete buildFinished stream")
     if termination != "exited":
-        errors.append("Bazel client was interrupted; BEP events are not trusted")
+        execution_errors.append("Bazel client was interrupted; BEP events are not trusted")
         summaries.clear()
         results.clear()
         announced.clear()
     if termination == "exited":
         actual = {json.dumps(identity, sort_keys=True) for attempts in results.values() for identity, _ in attempts}
         if announced - actual:
-            errors.append("BEP is missing announced test results")
+            execution_errors.append("BEP is missing announced test results")
     for key, expected in (("COMMIT_SHA", request["tested_sha"]), ("WORKFLOW_COMMIT_SHA", request["workflow_sha"])):
         if metadata.get(key) != expected:
-            errors.append(f"BEP {key} does not match the request")
+            execution_errors.append(f"BEP {key} does not match the request")
     requested = set(request["labels"])
     for label in (summaries.keys() | results.keys()) - requested:
-        errors.append(f"unrequested test result: {label}")
+        execution_errors.append(f"unrequested test result: {label}")
     for label in request["labels"]:
         summary_configuration, summary = summaries.get(label, (None, {}))
         attempts = results.get(label, [])
         if summary.get("overallStatus") != "PASSED":
-            errors.append(f"{label}: missing or non-passing test summary")
+            execution_errors.append(f"{label}: missing or non-passing test summary")
         if not attempts or summary.get("totalRunCount") != len(attempts):
-            errors.append(f"{label}: missing test attempts")
+            execution_errors.append(f"{label}: missing test attempts")
         if summary.get("totalNumCached", 0) > 0:
-            errors.append(f"{label}: summary counts a result that was reused, not executed")
+            execution_errors.append(f"{label}: summary counts a result that was reused, not executed")
         package, target = label[2:].split(":")
         seen = set()
         for identity, result in attempts:
             if summary_configuration and identity.get("configuration", {}).get("id") != summary_configuration:
-                errors.append(f"{label}: test result conflicts with summary configuration")
+                execution_errors.append(f"{label}: test result conflicts with summary configuration")
             numbers = tuple(identity.get(key) for key in ("run", "shard", "attempt"))
             if not all(type(number) is int and 1 <= number <= INT32_MAX for number in numbers) or numbers in seen:
-                errors.append(f"{label}: invalid or duplicate run/shard/attempt")
+                execution_errors.append(f"{label}: invalid or duplicate run/shard/attempt")
                 continue
             seen.add(numbers)
             if result.get("status") != "PASSED":
-                errors.append(f"{label}: attempt status is {result.get('status', 'missing')}")
+                execution_errors.append(f"{label}: attempt status is {result.get('status', 'missing')}")
             if result.get("executionInfo", {}).get("strategy") == "remote":
-                errors.append(f"{label}: test executed remotely")
+                execution_errors.append(f"{label}: test executed remotely")
             if result.get("cachedLocally") or result.get("executionInfo", {}).get("cachedRemotely"):
-                errors.append(f"{label}: test result was reused, not executed")
+                execution_errors.append(f"{label}: test result was reused, not executed")
             run_number, shard, attempt = numbers
             destination = args.output / "test-reports" / package / target / f"run-{run_number}-shard-{shard}-attempt-{attempt}"
             outputs = {}
@@ -900,7 +947,17 @@ def collect(args):
                         if "length" in item and item["length"] != report.stat().st_size:
                             raise ValueError(f"{name} differs from BEP output length")
                     if name == "test.xml":
-                        cases, provenance = read_report(report)
+                        root = report_root(report)
+                        skipped = [
+                            {"name": case.get("name"), "classname": case.get("classname")}
+                            for case in root.iter("testcase") if case.find("skipped") is not None
+                        ]
+                        if skipped:
+                            xml_skips.append({
+                                "label": label, "run": run_number, "shard": shard, "attempt": attempt,
+                                "report": report.relative_to(args.output).as_posix(), "cases": skipped,
+                            })
+                        cases, provenance = validate_report(root)
                         record = {
                             "run": run_number, "shard": shard, "attempt": attempt, "provenance": provenance,
                             "cases": None, "nested_case_completeness": "unknown",
@@ -914,9 +971,12 @@ def collect(args):
                 except (OSError, ValueError, ET.ParseError) as error:
                     errors.append(f"{label} run/shard/attempt {numbers}: {error}")
             if request["evidence"] == "go-cases" and summary.get("overallStatus") == "PASSED" and result.get("status") == "PASSED":
+                if label not in producers:
+                    errors.append(f"{label} run/shard/attempt {numbers}: missing Go producer binding")
+                    continue
+                if reports.keys() != {"test.log", "test.xml"}:
+                    continue
                 try:
-                    if set(reports) != {"test.log", "test.xml"} or label not in producers:
-                        raise ValueError("missing Go producer or result-bound reports")
                     cases, events_path = bind_go_cases(
                         args.tested_checkout, label, destination, identity, result, producers[label],
                         configured, completed, started,
@@ -936,12 +996,19 @@ def collect(args):
             count, highest = coordinates.get((run, shard), (0, 0))
             coordinates[(run, shard)] = (count + 1, max(highest, attempt))
         if any(count != highest for count, highest in coordinates.values()):
-            errors.append(f"{label}: noncontiguous test attempts for a run/shard")
+            execution_errors.append(f"{label}: noncontiguous test attempts for a run/shard")
         if (
             runs < 1 or len(coordinates) != runs * shards
             or any(run > runs or shard > shards for run, shard in coordinates)
         ):
-            errors.append(f"{label}: missing run or shard results")
+            execution_errors.append(f"{label}: missing run or shard results")
+    if exit_code is not None and exit_code > 0:
+        execution_status = "failed"
+    elif started and not execution_errors:
+        execution_status = "passed"
+    else:
+        execution_status = "unverified"
+    errors = execution_errors + errors
     diagnostics = retain_bound_diagnostics(
         args.output, logs, request["labels"], diagnostic_results, diagnostic_errors,
     )
@@ -953,13 +1020,23 @@ def collect(args):
             for record, certification in attempts:
                 record.update(certification)
                 counts[label] = counts.get(label, 0) + certification["cases"]
+    certification_status = "refused" if errors else "accepted"
     write_json(args.output / "proof.json", {
         "workflow_sha": request["workflow_sha"], "tested_sha": request["tested_sha"],
         "request_id": request["request_id"], "labels": request["labels"],
         "evidence": request["evidence"], "termination": termination, "exit_code": exit_code,
+        "execution_status": execution_status, "certification_status": certification_status,
+        "xml_skips": xml_skips,
         "cases": counts, "report_evidence": evidence, "unverified_reports": unverified, "errors": errors,
         "diagnostics": diagnostics, "diagnostic_errors": diagnostic_errors,
     })
+    lines = [
+        line for label in request["labels"]
+        for line in attempt_lines(label, summaries.get(label, (None, None))[1], results.get(label, []), evidence.get(label, []))
+    ]
+    for line in lines or ["missing NONE results=UNKNOWN"]:
+        print(f"{line} request={certification_status}")
+    print(f"Exact target execution={execution_status} certification={certification_status}")
     if errors:
         raise ValueError("\n".join(errors))
     wrappers = [label for label in request["labels"] if any(item["provenance"] == "bazel_generated_wrapper" for item in evidence.get(label, []))]
