@@ -87,7 +87,7 @@ func (a *AgentListener) call(ctx context.Context, request agentwire.CallRequest)
 		return agentwire.CallAnswer{}, refusal
 	}
 	if _, lost := a.authorizeWorker(ctx, request); lost != nil {
-		if a.private != nil && refusal != nil && lost.Code == agentwire.CodeStaleLease &&
+		if (a.private != nil || request.Row != nil) && refusal != nil && lost.Code == agentwire.CodeStaleLease &&
 			(refusal.Code == agentwire.CodeGrantEnded || refusal.Code == agentwire.CodeCallRefused) {
 			return agentwire.CallAnswer{}, refusal
 		}

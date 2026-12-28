@@ -369,19 +369,10 @@ func goingBarAct(credential *model.Credential, run string) *model.ActorAct {
 }
 
 func (a *AgentListener) publicationContext(ctx context.Context, run string) context.Context {
-	ctx = a.storeContext(ctx)
 	if a.private == nil {
-		return ctx
+		return a.storeContext(ctx)
 	}
-	return goingrun.WithPublicationCheck(ctx, func(ctx context.Context, tx pgx.Tx) (func(context.Context, pgx.Tx) error, error) {
-		deadline, err := goingrun.WorkBudgetDeadline(ctx, tx, run)
-		if err != nil {
-			return nil, err
-		}
-		return func(ctx context.Context, tx pgx.Tx) error {
-			return a.markDeniedPublication(checkWorkerGrantDeadline(ctx, tx, run, deadline))
-		}, nil
-	})
+	return a.workerReleaseContext(ctx, run)
 }
 
 func checkWorkerGrantDeadline(ctx context.Context, tx pgx.Tx, run string, workDeadline time.Time) error {
