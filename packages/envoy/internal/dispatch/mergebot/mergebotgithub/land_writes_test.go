@@ -187,7 +187,8 @@ func TestLandWritesSquashMergesPinnedToTheTestedHead(t *testing.T) {
 	if commit, err := writes.SquashMerge(t.Context(), repo, 7, head, message, false); err != nil || commit != other {
 		t.Fatalf("squash merge = %q, %v", commit, err)
 	}
-	request, err := writes.MergeStack(t.Context(), repo, 8, head, false)
+	stackMessage := "Train-Run: build:01940000-0000-7000-8000-000000000001/1\nTrain-Member: #7 " + head + "\nTrain-Member: #8 " + other
+	request, err := writes.MergeStack(t.Context(), repo, 8, head, stackMessage, false)
 	if err != nil || request != "request-1" {
 		t.Fatalf("stack merge = %q, %v", request, err)
 	}
@@ -198,15 +199,12 @@ func TestLandWritesSquashMergesPinnedToTheTestedHead(t *testing.T) {
 		t.Fatalf("merge request bodies %v, want the squash merge's and the stack merge's", bodies)
 	}
 	for i, body := range bodies {
-		keys := 2
-		if i == 0 {
-			keys = 3
-			if body["commit_message"] != message {
-				t.Fatalf("squash merge body %v, want commit_message %q", body, message)
-			}
+		wantMessage := []string{message, stackMessage}[i]
+		if body["commit_message"] != wantMessage {
+			t.Fatalf("merge body %v, want commit_message %q", body, wantMessage)
 		}
-		if _, action := body["merge_action"]; action || body["merge_method"] != "squash" || body["sha"] != head || len(body) != keys {
-			t.Fatalf("merge request body %v, want squash pinned to %s, %d keys and no merge_action", body, head, keys)
+		if _, action := body["merge_action"]; action || body["merge_method"] != "squash" || body["sha"] != head || len(body) != 3 {
+			t.Fatalf("merge request body %v, want squash pinned to %s, three keys and no merge_action", body, head)
 		}
 	}
 	status = http.StatusMethodNotAllowed
@@ -236,7 +234,7 @@ func TestLandWritesTakeAnEndedGrantsProxyAnswerAsUnknown(t *testing.T) {
 	writes := mergebotgithub.NewLandWrites(client, nil, &brokerGrants{})
 	merges := map[string]func() error{
 		"squash merge": func() error { _, err := writes.SquashMerge(t.Context(), repo, 7, head, "", false); return err },
-		"stack merge":  func() error { _, err := writes.MergeStack(t.Context(), repo, 8, head, false); return err },
+		"stack merge":  func() error { _, err := writes.MergeStack(t.Context(), repo, 8, head, "", false); return err },
 	}
 	for name, merge := range merges {
 		var refusal *mergebot.MergeRefusal
@@ -277,7 +275,7 @@ func TestLandWritesTakeAStackCallThatNeverReachedGitHubAsNotSent(t *testing.T) {
 		_, _ = fmt.Fprint(w, `{"message":"Required status check \"merge-bot\" is expected."}`)
 	}
 	stack := func(writes mergebotgithub.LandWrites) error {
-		_, err := writes.MergeStack(t.Context(), repo, 8, head, false)
+		_, err := writes.MergeStack(t.Context(), repo, 8, head, "", false)
 		return err
 	}
 	var notSent *mergebot.MergeNotSent

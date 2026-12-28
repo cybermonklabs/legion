@@ -68,12 +68,12 @@ func (w LandWrites) SquashMerge(ctx context.Context, repo string, number int, he
 
 // MergeStack asks GitHub to merge the stack with the land profile. A call that never reached
 // GitHub answers a *mergebot.MergeNotSent: its grant was not taken, or notSent reads its error so.
-func (w LandWrites) MergeStack(ctx context.Context, repo string, top int, head string, workflows bool) (string, error) {
+func (w LandWrites) MergeStack(ctx context.Context, repo string, top int, head, message string, workflows bool) (string, error) {
 	call, err := w.mergeCall(ctx, repo, workflows)
 	if err != nil {
 		return "", &mergebot.MergeNotSent{Reason: err.Error()}
 	}
-	request, err := w.client.MergePullRequestAsync(call.ctx, call.grant.Placeholder, call.owner, call.name, top, head)
+	request, err := w.client.MergePullRequestAsync(call.ctx, call.grant.Placeholder, call.owner, call.name, top, head, message)
 	if notSent(err) {
 		return "", &mergebot.MergeNotSent{Reason: call.grant.Redact(err.Error())}
 	}

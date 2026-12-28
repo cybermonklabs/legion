@@ -47,6 +47,7 @@ func TestMergeBotLandsDirectOnlyAStagingStartedInLandMode(t *testing.T) {
 				beyond = append(beyond, mergebot.LeftOut{Number: m.Number, Head: m.Head, Reason: mergebot.LeftOutBeyondSize})
 			}
 			moveToLandAtSizeTwo(t, r, r.group.Members[:2], beyond)
+			finish := useBuildTesterForLanding(t, r)
 			g.members = 2
 			r.g.mu.Lock()
 			delete(r.g.jobs, 100)
@@ -60,7 +61,7 @@ func TestMergeBotLandsDirectOnlyAStagingStartedInLandMode(t *testing.T) {
 				t.Fatalf("stagings = %+v; want the stage staging and one land staging; logs %s", all, r.logs.String())
 			}
 			stage, land := all[0], all[1]
-			acceptBuildPassForLanding(t, r, land)
+			finish(land, nil)
 			r.step(t)
 			land = r.all(t)[1]
 			var journalled int

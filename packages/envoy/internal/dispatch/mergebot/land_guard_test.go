@@ -100,9 +100,7 @@ func TestMergeBotLandMergesNothingBeforeTheRulesetRequiresMergeBot(t *testing.T)
 			r := newStagingRig(t)
 			g := wireLandingGitHub(r)
 			r.b.Modes[stagingRepo] = mergebot.ModeLand
-			r.g.mu.Lock()
-			r.g.jobs[100] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "in_progress"}}
-			r.g.mu.Unlock()
+			finish := useBuildTesterForLanding(t, r)
 			g.checks["head-3"] = "success"
 			r.readiness.Snapshot.Rules = cutOverRules()
 			r.step(t)
@@ -111,11 +109,7 @@ func TestMergeBotLandMergesNothingBeforeTheRulesetRequiresMergeBot(t *testing.T)
 				t.Fatalf("setup: the start sweep did not run while the staging's run went on: staging=%+v calls=%v", r.first(t), g.calls)
 			}
 			r.readiness.Snapshot.Rules = row.rules
-			r.g.mu.Lock()
-			delete(r.g.jobs, 100)
-			r.g.mu.Unlock()
-			r.step(t)
-			acceptBuildPassForLanding(t, r, r.first(t))
+			finish(r.first(t), nil)
 			r.step(t)
 			if posts, merges := g.posts()[swept:], g.merges(); len(posts) != 0 || len(merges) != 0 {
 				t.Fatalf("with the rules back before the cutover the bot posted %v and merged %v", posts, merges)

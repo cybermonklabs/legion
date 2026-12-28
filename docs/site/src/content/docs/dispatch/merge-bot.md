@@ -685,24 +685,22 @@ each unit not merged yet it:
    of the unit's heads, and records the post on the row. No request to the broker stands between
    the post and the merge.
 6. Merges. A plain pull request merges through `PUT /repos/{owner}/{repo}/pulls/{number}/merge`
-   with `merge_method` `squash`, `sha` pinned to the tested head, and `commit_message` of two
-   lines, `Train-Run: <run>` and `Train-Member: #<number> <tested head>`, where the run is the run
-   of the staging's last push, whose result the staging ended on. The title stays the
-   repository's squash setting's. These are the trailers `main-bypass-check.sh` reads (its part
-   14, exactly one of each). Where that push has no run, the request sends no `commit_message`,
-   and the bot logs that at Info before the call. GitHub squashes onto the branch as it stands at
-   the call, so the bot reads its squash commit's parent: where it is not the commit the bot read,
-   the merge is still the bot's own, and the landing stops there. A GitHub stack's unit merges
-   through one `PUT /repos/{owner}/{repo}/pulls/{top}/merge-async` call on its top layer, squash
-   and pinned the same way, with no `merge_action` and no `commit_message`: `merge-async` takes
-   one message for every layer, so it cannot name each layer's member, and the layers' squash
-   commits carry no trailers. The bot logs that at Info before the call. GitHub lands one squash
+   with `merge_method` `squash`, `sha` pinned to the tested head, and a `commit_message` with
+   `Train-Run: build:<staging UUID>/<push number>` followed by
+   `Train-Member: #<number> <tested head>`. The run identifies the accepted build-service result
+   for that staging push. Historical GitHub-tested squash messages use a decimal Actions run ID.
+   The title follows the repository's squash setting. GitHub squashes onto the branch as it
+   stands at the call, so the bot reads its squash commit's parent. Where it differs from the
+   commit the bot read, the merge is still the bot's own, and the landing stops there. A GitHub
+   stack's unit merges through one `PUT /repos/{owner}/{repo}/pulls/{top}/merge-async` call on its
+   top layer, squashed and pinned the same way, with no `merge_action`. The shared commit message
+   carries one `Train-Run` line and one `Train-Member` line for each layer in stack order. GitHub lands one squash
    commit per layer, in stack order. The bot makes no call for a lower layer, and reads the request
    at each later step until GitHub answers `merged` or `failed`. When the bot confirms a unit
-   on the expected base, it checks the squash commit messages it already read. If a message
-   does not end with that pull request's trailer pair, it logs `a pull request landed with no
-   Train-Run or Train-Member trailer` at Info. This includes direct squashes sent without
-   trailers, stack layers, and merges GitHub's auto-merge made on the bot's post. A later
+   on the expected base, it reads the trailer list on each layer's squash. The run must name
+   the staging's run, and the list must name that layer at its tested head. The bot logs
+   `a pull request landed with no Train-Run or Train-Member trailer` at Info when the pair is
+   missing or invalid, including merges GitHub's auto-merge made on the bot's post. A later
    sweep or rollback confirms such a merge first, then reads its staging for the run. Where
    that read fails it logs `a settled merge is confirmed with its trailers unjudged, since its
    staging's run is unknown` once, at Warn with the error, and where the store no longer holds the

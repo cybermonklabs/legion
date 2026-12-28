@@ -16,7 +16,7 @@ type LandWrites interface {
 	PostCheck(ctx context.Context, repo string, post githubapp.CheckRunPost) (int64, error)
 	PrepareMerge(ctx context.Context, repo string, workflows bool) (context.Context, error)
 	SquashMerge(ctx context.Context, repo string, number int, head, message string, workflows bool) (string, error)
-	MergeStack(ctx context.Context, repo string, top int, head string, workflows bool) (string, error)
+	MergeStack(ctx context.Context, repo string, top int, head, message string, workflows bool) (string, error)
 	StackMerge(ctx context.Context, repo string, top int, request string) (StackMerge, error)
 }
 

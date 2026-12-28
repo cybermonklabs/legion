@@ -219,8 +219,8 @@ type lostStackAnswer struct {
 	afterLower func()
 }
 
-func (g lostStackAnswer) MergeStack(ctx context.Context, repo string, top int, head string, workflows bool) (string, error) {
-	if _, err := g.landingGitHub.MergeStack(ctx, repo, top, head, workflows); err != nil {
+func (g lostStackAnswer) MergeStack(ctx context.Context, repo string, top int, head, message string, workflows bool) (string, error) {
+	if _, err := g.landingGitHub.MergeStack(ctx, repo, top, head, message, workflows); err != nil {
 		return "", err
 	}
 	g.mergeOutside(2)
@@ -232,7 +232,7 @@ func (g lostStackAnswer) MergeStack(ctx context.Context, repo string, top int, h
 
 type refusedStackAnswer struct{ *landingGitHub }
 
-func (g refusedStackAnswer) MergeStack(_ context.Context, _ string, top int, head string, _ bool) (string, error) {
+func (g refusedStackAnswer) MergeStack(_ context.Context, _ string, top int, head, _ string, _ bool) (string, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.record("merge-async #%d %s", top, head)
@@ -354,7 +354,7 @@ func TestMergeBotJustInTimeCheckFindsAStackDoneWhenThe202IsLost(t *testing.T) {
 
 type notSentStackAnswer struct{ *landingGitHub }
 
-func (g notSentStackAnswer) MergeStack(_ context.Context, _ string, top int, head string, _ bool) (string, error) {
+func (g notSentStackAnswer) MergeStack(_ context.Context, _ string, top int, head, _ string, _ bool) (string, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.record("merge-async #%d %s", top, head)

@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -75,11 +77,12 @@ type landingPull struct {
 }
 
 type stackRequest struct {
-	top    int
-	reads  int
-	status string
-	reason string
-	commit string
+	top     int
+	reads   int
+	status  string
+	reason  string
+	commit  string
+	message string
 }
 
 func (g *landingGitHub) record(format string, args ...any) {
@@ -275,7 +278,7 @@ func (g *landingGitHub) SquashMerge(_ context.Context, _ string, number int, hea
 	return sha, nil
 }
 
-func (g *landingGitHub) MergeStack(_ context.Context, _ string, top int, head string, workflows bool) (string, error) {
+func (g *landingGitHub) MergeStack(_ context.Context, _ string, top int, head, message string, workflows bool) (string, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.record("merge-async #%d %s", top, head)
@@ -290,15 +293,26 @@ func (g *landingGitHub) MergeStack(_ context.Context, _ string, top int, head st
 	}
 	if g.loseStack {
 		g.loseStack = false
-		for _, layer := range g.stacks[top] {
-			g.apply(layer)
-		}
+		g.applyStack(top, message)
 		g.record("stack #%d merged", top)
 		return "", errors.New("merge-async outcome unknown: the answer was lost")
 	}
 	id := fmt.Sprintf("request-%d", len(g.requests)+1)
-	g.requests[id] = &stackRequest{top: top, status: mergebot.StackMergePending}
+	g.requests[id] = &stackRequest{top: top, status: mergebot.StackMergePending, message: message}
 	return id, nil
+}
+
+func (g *landingGitHub) applyStack(top int, message string) string {
+	var sha string
+	for _, layer := range g.stacks[top] {
+		sha = g.apply(layer)
+		if message != "" {
+			commit := g.commits[sha]
+			commit.Message += "\n\n" + message
+			g.commits[sha] = commit
+		}
+	}
+	return sha
 }
 
 func (g *landingGitHub) StackMerge(_ context.Context, _ string, top int, id string) (mergebot.StackMerge, error) {
@@ -320,9 +334,7 @@ func (g *landingGitHub) StackMerge(_ context.Context, _ string, top int, id stri
 			}
 		}
 		if r.status == mergebot.StackMergeMerged {
-			for _, layer := range g.stacks[top] {
-				r.commit = g.apply(layer)
-			}
+			r.commit = g.applyStack(top, r.message)
 			g.record("stack #%d merged", top)
 		}
 	}
@@ -401,8 +413,11 @@ func passedLanding(t *testing.T, r *stagingRig, stacks ...[]int) (*stagingRig, *
 	t.Helper()
 	g := wireLandingGitHub(r, stacks...)
 	r.b.Modes[stagingRepo] = mergebot.ModeLand
+	finish := useBuildTesterForLanding(t, r)
 	lease := r.b.WindowLease
 	r.b.WindowLease = func(context.Context, func(context.Context) error) (bool, error) { return false, nil }
+	r.step(t)
+	finish(r.first(t), nil)
 	r.step(t)
 	r.b.WindowLease = lease
 	if got := r.first(t).Verdict; got != mergebot.StagingPassed {
@@ -411,29 +426,14 @@ func passedLanding(t *testing.T, r *stagingRig, stacks ...[]int) (*stagingRig, *
 	if len(g.calls) != 0 {
 		t.Fatalf("the bot wrote to GitHub without the window lease: %v", g.calls)
 	}
-	acceptBuildPassForLanding(t, r, r.first(t))
 	return r, g
 }
 
-func acceptBuildPassForLanding(t *testing.T, r *stagingRig, staging mergebot.Staging) {
+func useBuildTesterForLanding(t *testing.T, r *stagingRig) func(mergebot.Staging, *mergebot.FailedTargetsFile) {
 	t.Helper()
-	if staging.StartedMode != mergebot.ModeLand || staging.Verdict != mergebot.StagingPassed || staging.SHA == "" || len(staging.Pushes) != 1 || staging.Pushes[0].SentAt.IsZero() {
-		t.Fatalf("fixture did not test the land staging: %+v", staging)
-	}
-	if err := r.s.AppendBuildEvent(t.Context(), mergebot.BuildEvent{
-		Repo: staging.Repo, Staging: staging.ID, Push: staging.Pushes[0].N, Kind: mergebot.BuildResult, Result: "passed",
-		TargetReportsDigest: "c4f4cf9ca930cc49fa45fc6b5f3f0c0a65f12ba4d91ece0eaa762287b80126a2",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	changed, err := r.p.Exec(t.Context(), `update merge_bot_stagings
-		set tester='build', ended_at=null, ended_mode='land'
-		where repo=$1 and id=$2 and sha=$3 and verdict='passed' and started_mode='land' and tester='github'`,
-		staging.Repo, staging.ID, staging.SHA)
-	if err != nil || changed.RowsAffected() != 1 {
-		t.Fatalf("accept build verdict for %s: %v, %v", staging.ID, changed, err)
-	}
-	r.b.BuildTester = &mergebot.BuildTester{Journal: r.s}
+	tester, finish := mergebot.NewBuildLandingRigForTest(t, r.s, nil, "//pkg:core_test")
+	r.b.BuildTester, r.b.NewStagingTester = tester, mergebot.TesterBuild
+	return finish
 }
 
 func landed(t *testing.T, r *stagingRig) bool {
@@ -457,6 +457,9 @@ func landingFailure(t *testing.T, r *stagingRig) string {
 
 func TestMergeBotLandsDirectEachMemberPinnedToItsTestedHead(t *testing.T) {
 	r, g := newLandingRig(t)
+	if push := r.first(t).Pushes[0]; push.Run != 0 {
+		t.Fatalf("build-service push carries GitHub run %d", push.Run)
+	}
 	r.step(t)
 	want := []string{"merge #1 head-1", "merge #2 head-2", "merge #3 head-3", "merge #4 head-4"}
 	if got := g.merges(); !slices.Equal(got, want) {
@@ -471,22 +474,18 @@ func TestMergeBotLandsDirectEachMemberPinnedToItsTestedHead(t *testing.T) {
 	}
 }
 
-// Each member's squash commit message is the trailer pair main-bypass-check.sh's part 14 reads and
-// the trailers() helper of its test writes: one `Train-Run: <run>` line, the run of ci.yaml that
-// passed the staging, then `Train-Member: #<number> <head>`, the member at the head that run
-// tested, with no newline after. One of each: part 14 takes a squash that carries exactly one
-// Train-Run trailer and exactly one Train-Member trailer.
+// A direct build-service landing names the accepted build run and the member's tested head.
 func TestMergeBotLandsDirectWithTheTrainsTrailers(t *testing.T) {
 	r, g := newLandingRig(t)
-	pushes := r.first(t).Pushes
-	if len(pushes) == 0 || pushes[len(pushes)-1].Run == 0 {
-		t.Fatalf("control: the passed staging records no run of its last push: %+v", pushes)
+	staging := r.first(t)
+	if len(staging.Pushes) != 1 || staging.Pushes[0].Run != 0 {
+		t.Fatalf("want one build-service push without a GitHub run, got %+v", staging.Pushes)
 	}
-	run := pushes[len(pushes)-1].Run
+	run := fmt.Sprintf("build:%s/%d", staging.ID, staging.Pushes[0].N)
 	r.step(t)
 	var want []string
 	for n := 1; n <= 4; n++ {
-		want = append(want, fmt.Sprintf("Train-Run: %d\nTrain-Member: #%d head-%d", run, n, n))
+		want = append(want, fmt.Sprintf("Train-Run: %s\nTrain-Member: #%d head-%d", run, n, n))
 	}
 	if !slices.Equal(g.messages, want) {
 		t.Fatalf("squash messages = %q, want %q", g.messages, want)
@@ -496,10 +495,8 @@ func TestMergeBotLandsDirectWithTheTrainsTrailers(t *testing.T) {
 	}
 }
 
-// A staging pushed more than once (a retry of flaky targets, a run again after a cancel) names the
-// run of its last push, whose result the staging ended on, and only that one: part 14 of
-// main-bypass-check.sh takes exactly one. Its member is named at the head the staging tested. With
-// no run of its last push found, the message is empty: the repository's squash setting writes it.
+// A legacy GitHub staging names the Actions run of its last tested push.
+// A last push without an Actions run supplies no legacy trailer.
 func TestMergeBotLandMessageNamesTheLastRunAndTheTestedHead(t *testing.T) {
 	head := strings.Repeat("ab", 20)
 	member := mergebot.Member{Number: 12319, Head: head}
@@ -517,23 +514,31 @@ func TestMergeBotLandMessageNamesTheLastRunAndTheTestedHead(t *testing.T) {
 	}
 }
 
-// The squash commit's whole message, the title the repository's squash setting writes, an empty line
-// and the bot's message, holds exactly one Train-Run and one Train-Member trailer as
-// main-bypass-check.sh's part 14 reads them: `git interpret-trailers --parse --no-divider`, with no
-// system or user git configuration, as the scripts run git.
+// Git reads the numeric legacy run and the prefixed build journal identity as distinct values.
 func TestMergeBotLandMessageIsWhatGitReadsAsTheTwoTrailers(t *testing.T) {
 	head := strings.Repeat("0a", 20)
 	member := mergebot.Member{Number: 7, Head: head}
-	s := mergebot.Staging{Members: []mergebot.Member{member}, Pushes: []mergebot.StagingPush{{N: 1, Reason: mergebot.PushFirst, Run: 41}}}
-	cmd := exec.Command("git", "interpret-trailers", "--parse", "--no-divider")
-	cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
-	cmd.Stdin = strings.NewReader("A change (#7)\n\n" + mergebot.LandMessageForTest(s, member))
-	out, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("git interpret-trailers: %v", err)
-	}
-	if want := "Train-Run: 41\nTrain-Member: #7 " + head + "\n"; string(out) != want {
-		t.Fatalf("git reads the trailers %q, want %q", out, want)
+	id := uuid.MustParse("01940000-0000-7000-8000-000000000001")
+	for _, row := range []struct {
+		tester, run string
+		pushes      []mergebot.StagingPush
+	}{
+		{mergebot.TesterGitHub, "41", []mergebot.StagingPush{{N: 1, Run: 41}}},
+		{mergebot.TesterBuild, "build:01940000-0000-7000-8000-000000000001/2", []mergebot.StagingPush{{N: 1}, {N: 2}}},
+	} {
+		t.Run(row.tester, func(t *testing.T) {
+			s := mergebot.Staging{ID: id, Tester: row.tester, Members: []mergebot.Member{member}, Pushes: row.pushes}
+			cmd := exec.Command("git", "interpret-trailers", "--parse", "--no-divider")
+			cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
+			cmd.Stdin = strings.NewReader("A change (#7)\n\n" + mergebot.LandMessageForTest(s, member))
+			out, err := cmd.Output()
+			if err != nil {
+				t.Fatalf("git interpret-trailers: %v", err)
+			}
+			if want := "Train-Run: " + row.run + "\nTrain-Member: #7 " + head + "\n"; string(out) != want {
+				t.Fatalf("git reads the trailers %q, want %q", out, want)
+			}
+		})
 	}
 }
 
@@ -557,14 +562,15 @@ const noTrailers = `msg="dispatch: merge bot: a pull request landed with no Trai
 func TestMergeBotLandsDirectSayingWhichMergesCarryNoTrailers(t *testing.T) {
 	t.Run("auto-merge", func(t *testing.T) {
 		r, g := newLandingRig(t)
-		run := r.first(t).Pushes[len(r.first(t).Pushes)-1].Run
+		staging := r.first(t)
+		run := fmt.Sprintf("build:%s/%d", staging.ID, staging.Pushes[0].N)
 		g.autoMerge[2] = true
 		r.step(t)
 		if !landed(t, r) || !slices.Contains(g.calls, "auto-merge #2") {
 			t.Fatalf("the auto-merge did not land: staging=%+v calls=%v", r.first(t), g.calls)
 		}
 		logs := r.logs.String()
-		if lines := logLines(logs, noTrailers); len(lines) != 1 || len(logLines(lines[0], "level=INFO", "number=2", fmt.Sprintf("run=%d", run), "commit=squash-")) != 1 {
+		if lines := logLines(logs, noTrailers); len(lines) != 1 || len(logLines(lines[0], "level=INFO", "number=2", "run="+run, "commit=squash-")) != 1 {
 			t.Fatalf("want one Info line naming #2, its commit and the run; logs:\n%s", logs)
 		}
 	})
@@ -582,29 +588,21 @@ func TestMergeBotLandsDirectSayingWhichMergesCarryNoTrailers(t *testing.T) {
 	})
 }
 
-// A staging whose last push has no run found names no run, so the bot's squash merge sends no
-// message and the bot says so at Info, before the call, for each pull request it merges so.
-func TestMergeBotLandsDirectSayingASquashGoesWithNoTrailersWithoutARun(t *testing.T) {
+func TestMergeBotLandsDirectSayingASquashHasAMalformedRunTrailer(t *testing.T) {
 	r, g := newLandingRig(t)
-	if _, err := r.p.Exec(t.Context(), `update merge_bot_staging_pushes set run=null where repo=$1 and staging=$2`, stagingRepo, r.first(t).ID); err != nil {
-		t.Fatal(err)
+	g.onMerge = func() {
+		if g.applied[len(g.applied)-1] == 2 {
+			commit := g.commits[g.main]
+			commit.Message = "Pull request 2\n\nTrain-Run: build:invalid/0\nTrain-Member: #2 head-2"
+			g.commits[g.main] = commit
+		}
 	}
 	r.step(t)
-	if !slices.Equal(g.messages, []string{"", "", "", ""}) {
-		t.Fatalf("squash messages = %q, want none", g.messages)
+	if !landed(t, r) {
+		t.Fatalf("the staging did not land: %+v", r.first(t))
 	}
-	logs := r.logs.String()
-	if lines := logLines(logs, `msg="dispatch: merge bot: a squash merge is sent with no Train-Run or Train-Member trailer, since the staging's last push has no run"`, "level=INFO"); len(lines) != 4 {
-		t.Fatalf("want one Info line for each of the four merges; logs:\n%s", logs)
-	}
-	lines := logLines(logs, noTrailers)
-	if len(lines) != 4 {
-		t.Fatalf("want one missing-trailer line for each confirmed squash; logs:\n%s", logs)
-	}
-	for n := 1; n <= 4; n++ {
-		if got := logLines(lines[n-1], "level=INFO", fmt.Sprintf("number=%d ", n), "commit=squash-"); len(got) != 1 {
-			t.Fatalf("missing-trailer line for #%d: %s", n, lines[n-1])
-		}
+	if lines := logLines(r.logs.String(), noTrailers); len(lines) != 1 || len(logLines(lines[0], "number=2", "commit=squash-")) != 1 {
+		t.Fatalf("want one Info line for #2's malformed run trailer, got %v", lines)
 	}
 }
 
@@ -946,19 +944,39 @@ func TestMergeBotLandsDirectAStackWithOneMergeAsyncOnTheTopLayer(t *testing.T) {
 	}
 }
 
-// A GitHub stack's layers land with no Train-Run or Train-Member trailer: merge-async takes one
-// commit_message for the whole request (GitHub's merge API reference, gh-stack
-// docs/src/content/docs/reference/merge-api.md), and the stack's layers land as one squash commit
-// each, so one message cannot name each layer's member. For an operator, the bot logs at Info,
-// before its merge-async call and whatever GitHub answers, that the layers are sent with no
-// trailer, naming them and the run, and, as it counts each layer's merge as its own, that the layer
-// landed with no trailer. A reply GitHub lost after it merged the stack leaves both lines too. The
-// direct merges around the stack still carry their trailers.
-func TestMergeBotLandsDirectAStackSayingItsLayersCarryNoTrailers(t *testing.T) {
+func TestMergeBotReadsOnlyTheAcceptedRunAndTestedMember(t *testing.T) {
+	const build = "build:01940000-0000-7000-8000-000000000001/2"
+	const prefix = "A change\n\nTrain-Run: "
+	const members = "\nTrain-Member: #2 head-2\nTrain-Member: #3 head-3"
+	member := mergebot.Member{Number: 3, Head: "head-3"}
+	for _, row := range []struct {
+		name, message, run string
+		want               bool
+	}{
+		{"legacy run", prefix + "41\nTrain-Member: #3 head-3", "41", true},
+		{"stack members", prefix + build + members, build, true},
+		{"malformed build run", prefix + "build:invalid/0" + members, build, false},
+		{"wrong build push", prefix + "build:01940000-0000-7000-8000-000000000001/3" + members, build, false},
+		{"malformed numeric run", prefix + "41x\nTrain-Member: #3 head-3", "41", false},
+		{"missing member", prefix + build + "\nTrain-Member: #2 head-2", build, false},
+		{"wrong head", prefix + build + "\nTrain-Member: #2 head-2\nTrain-Member: #3 other-head", build, false},
+		{"repeated member", prefix + build + members + "\nTrain-Member: #3 other-head", build, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if got := mergebot.HasLandTrailersForTest(row.message, row.run, member); got != row.want {
+				t.Fatalf("accepted %q for %+v with run %q = %t, want %t", row.message, member, row.run, got, row.want)
+			}
+		})
+	}
+}
+
+// Both layers carry the stack's shared trailer list, even when the first response is lost.
+func TestMergeBotReadsStackTrailersAfterTheirSquashesLand(t *testing.T) {
 	for _, lost := range []bool{false, true} {
 		t.Run(map[bool]string{false: "answered", true: "reply lost"}[lost], func(t *testing.T) {
 			r, g := newLandingRig(t, 2, 3)
-			run := r.first(t).Pushes[len(r.first(t).Pushes)-1].Run
+			staging := r.first(t)
+			run := fmt.Sprintf("build:%s/%d", staging.ID, staging.Pushes[0].N)
 			g.loseStack = lost
 			r.step(t)
 			r.step(t)
@@ -967,20 +985,16 @@ func TestMergeBotLandsDirectAStackSayingItsLayersCarryNoTrailers(t *testing.T) {
 				t.Fatalf("the stack did not land: staging=%+v failure=%q calls=%v", r.first(t), landingFailure(t, r), g.calls)
 			}
 			logs := r.logs.String()
-			sent := logLines(logs, `msg="dispatch: merge bot: a stack's layers are sent to merge-async with no Train-Run or Train-Member trailer, since merge-async takes one commit message for every layer"`,
-				"level=INFO", `layers="[2 3]"`, fmt.Sprintf("run=%d", run))
-			if len(sent) != 1 {
-				t.Fatalf("want one Info line saying the layers are sent with no trailer; logs:\n%s", logs)
+			if lines := logLines(logs, noTrailers); len(lines) != 0 {
+				t.Fatalf("valid trailers reported missing: %v", lines)
 			}
-			for _, n := range []int{2, 3} {
-				if len(logLines(logs, noTrailers, "level=INFO", fmt.Sprintf("number=%d", n))) != 1 {
-					t.Fatalf("want one Info line saying #%d landed with no trailer; logs:\n%s", n, logs)
+			stack := fmt.Sprintf("Train-Run: %s\nTrain-Member: #2 head-2\nTrain-Member: #3 head-3", run)
+			for _, number := range []int{2, 3} {
+				if message := g.commits[g.pulls[number].mergeCommit].Message; !strings.HasSuffix(message, "\n"+stack) {
+					t.Fatalf("merge of #%d has message %q, want trailers %q", number, message, stack)
 				}
 			}
-			if len(logLines(logs, noTrailers)) != 2 {
-				t.Fatalf("a direct merge was logged as carrying no trailer; logs:\n%s", logs)
-			}
-			want := []string{fmt.Sprintf("Train-Run: %d\nTrain-Member: #1 head-1", run), fmt.Sprintf("Train-Run: %d\nTrain-Member: #4 head-4", run)}
+			want := []string{fmt.Sprintf("Train-Run: %s\nTrain-Member: #1 head-1", run), fmt.Sprintf("Train-Run: %s\nTrain-Member: #4 head-4", run)}
 			if !slices.Equal(g.messages, want) {
 				t.Fatalf("direct squash messages = %q, want %q", g.messages, want)
 			}

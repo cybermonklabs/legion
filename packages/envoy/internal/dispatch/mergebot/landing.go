@@ -222,13 +222,14 @@ func confirmedIn(merges []MergeAction, unit []Member) (MergeAction, bool) {
 }
 
 func (b *Bot) noteMissingTrailers(s Staging, layers []MergeLayer, commits []Commit) {
+	run := landRun(s)
 	for i, layer := range layers {
-		want := landMessage(s, Member{Number: layer.Number, Head: layer.Head})
-		if want != "" && strings.HasSuffix(strings.TrimRight(commits[i].Message, "\n"), "\n"+want) {
+		member := Member{Number: layer.Number, Head: layer.Head}
+		if hasLandTrailers(commits[i].Message, run, member) {
 			continue
 		}
 		b.log().Info("dispatch: merge bot: a pull request landed with no Train-Run or Train-Member trailer",
-			"repo", s.Repo, "staging", s.ID, "number", layer.Number, "head", layer.Head, "commit", layer.Commit, "run", lastRun(s))
+			"repo", s.Repo, "staging", s.ID, "number", layer.Number, "head", layer.Head, "commit", layer.Commit, "run", run)
 	}
 }
 
@@ -441,19 +442,60 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 	return true, commit, nil
 }
 
-func landMessage(s Staging, m Member) string {
-	run := lastRun(s)
-	if run == 0 {
+func landMessage(s Staging, members ...Member) string {
+	run := landRun(s)
+	if run == "" || len(members) == 0 {
 		return ""
 	}
-	return fmt.Sprintf("Train-Run: %d\nTrain-Member: #%d %s", run, m.Number, m.Head)
+	var message strings.Builder
+	message.WriteString("Train-Run: " + run)
+	for _, m := range members {
+		fmt.Fprintf(&message, "\nTrain-Member: #%d %s", m.Number, m.Head)
+	}
+	return message.String()
 }
 
-func lastRun(s Staging) int64 {
-	if len(s.Pushes) == 0 {
-		return 0
+func hasLandTrailers(message, run string, member Member) bool {
+	const runPrefix = "\nTrain-Run: "
+	start := strings.LastIndex(message, runPrefix)
+	if run == "" || start < 0 {
+		return false
 	}
-	return s.Pushes[len(s.Pushes)-1].Run
+	value, members, ok := strings.Cut(strings.TrimRight(message[start+len(runPrefix):], "\n"), "\n")
+	if !ok || value != run {
+		return false
+	}
+	found := false
+	for line := range strings.SplitSeq(members, "\n") {
+		value, ok := strings.CutPrefix(line, "Train-Member: #")
+		number, head, hasHead := strings.Cut(value, " ")
+		n, err := strconv.Atoi(number)
+		if !ok || !hasHead || err != nil || n <= 0 || strconv.Itoa(n) != number || head == "" || strings.ContainsAny(head, " \t\r") {
+			return false
+		}
+		if n == member.Number {
+			if found || head != member.Head {
+				return false
+			}
+			found = true
+		}
+	}
+	return found
+}
+
+func landRun(s Staging) string {
+	push, run := stagingPushPosition(s.Pushes)
+	if s.Tester == TesterBuild {
+		ref := BuildRunRef{Staging: s.ID, Push: push}
+		if !ref.valid() {
+			return ""
+		}
+		return "build:" + BuildTargetRun(s, push)
+	}
+	if run <= 0 {
+		return ""
+	}
+	return strconv.FormatInt(run, 10)
 }
 
 func (l *landing) sameTree(ctx context.Context, head, mainAt string, first bool) (bool, error) {
@@ -473,13 +515,8 @@ func (l *landing) sameTree(ctx context.Context, head, mainAt string, first bool)
 
 func (l *landing) mergeStack(ctx context.Context, unit []Member, id int64, mainAt string, workflows bool) (bool, string, error) {
 	top := unit[len(unit)-1]
-	layers := make([]int, len(unit))
-	for i, m := range unit {
-		layers[i] = m.Number
-	}
-	l.b.log().Info("dispatch: merge bot: a stack's layers are sent to merge-async with no Train-Run or Train-Member trailer, since merge-async takes one commit message for every layer",
-		"repo", l.s.Repo, "staging", l.s.ID, "layers", layers, "run", lastRun(l.s))
-	request, err := l.writes.MergeStack(githubrate.WithCaller(ctx, GitHubCaller), l.s.Repo, top.Number, top.Head, workflows)
+	message := landMessage(l.s, unit...)
+	request, err := l.writes.MergeStack(githubrate.WithCaller(ctx, GitHubCaller), l.s.Repo, top.Number, top.Head, message, workflows)
 	if err == nil {
 		err = l.store.RecordStackMerge(ctx, id, request)
 	} else {
