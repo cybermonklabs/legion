@@ -13,7 +13,6 @@ go_test(
     srcs = ["rolerules_test.go"],
     data = [
         "//packages/envoy:docker/Dockerfile",  # keep
-        "//packages/envoy:image_targets.bzl",  # keep
     ],
     deps = [
         ":rolerules",

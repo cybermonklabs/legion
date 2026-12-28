@@ -76,7 +76,7 @@ Move in this order, so that each program finds what it uses:
 2. The listeners.
    Wait until one has `envoy_listener_role_pass_subscribed` at 1.
    The Envoy image's label `org.cybermonklabs.envoy.role-rules` tells a deployment beforehand what the image's listener does with role sends, so that it can refuse one that takes no hand-overs: `0` takes them, and an image with no label does not.
-   The release whose listener promises more raises the value (`rolerules.RoleRules`, which lists what each value promises), with the label in `docker/Dockerfile` and in `image_targets.bzl`.
+   The release whose listener promises more raises the value (`rolerules.RoleRules`, which lists what each value promises), with the label in `docker/Dockerfile`.
 
 3. The role service.
    Wait until `/readyz` answers 200.
