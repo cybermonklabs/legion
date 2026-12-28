@@ -157,10 +157,13 @@ export default function ConversationTreeTab({
       act: (id: string, act: RowAct) => {
         const row = treeNow.current.rows.get(id);
         if (row === undefined) return;
-        setSelected(id);
+        if (act === "edit") {
+          startEdit(row);
+          return;
+        }
+        select(id, false);
         if (act === "accept") acts.accept(row);
-        else if (act === "reject") acts.reject(row);
-        else startEdit(row);
+        else acts.reject(row);
       },
       draft: (id: string, text: string) => {
         setEditing({ draft: text, row: id });
@@ -175,7 +178,7 @@ export default function ConversationTreeTab({
         setEditing(null);
       },
     }),
-    [acts, save, startEdit]
+    [acts, save, select, startEdit]
   );
 
   useEffect(() => () => window.clearTimeout(pause.current), []);

@@ -127,12 +127,13 @@ const stateOf = (row: HTMLElement) =>
 const noteOf = (row: HTMLElement) => row.querySelector("[data-tree-note]")?.textContent ?? "";
 const button = (row: HTMLElement, name: string) => within(row).getByRole("button", { name });
 
-test("Accept settles the proposal at its revision, and Ctrl+Z sends one unsettle", async () => {
+test("Accept settles the proposal at its revision, leaves the focus on its row, and Ctrl+Z sends one unsettle", async () => {
   const given = server();
   await withTree(given, async ({ row, user }) => {
     await user.click(button(row(R1), TREE_WORDS.acts.accept));
     await waitFor(() => expect(given.sent).toHaveLength(1));
     expect(given.sent[0]).toEqual([{ node: R1_ADDRESS, op: "settle", revision: "41" }]);
+    expect(document.activeElement).toBe(row(R1));
     await user.keyboard("{Control>}z{/Control}");
     await waitFor(() => expect(given.sent).toHaveLength(2));
     expect(given.sent[1]).toEqual([{ node: R1_ADDRESS, op: "unsettle", revision: "1010" }]);
@@ -150,6 +151,7 @@ test("Reject of a requirement is one batch with the check that serves only it, b
     ]);
     await waitFor(() => expect(given.reads).toBeGreaterThan(1));
     await waitFor(() => expect([stateOf(row(R1)), stateOf(row(C1))]).toEqual(["gone", "gone"]));
+    expect(document.activeElement).toBe(row(R1));
     await user.keyboard("{Control>}z{/Control}");
     await waitFor(() => expect(given.sent).toHaveLength(2));
     expect(given.sent[1]?.map((op) => [op.node, op.op])).toEqual([
