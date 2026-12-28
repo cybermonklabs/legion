@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# INFRA-9347 wall test 1: scratch line so this run executes the layout parts
 
 [[ ${1:-} =~ ^--shard=([1-9][0-9]*)/[1-9][0-9]*$ ]] || {
   printf 'Usage: %s --shard=N/M --project=chromium-layout <spec>...\n' "$0" >&2
