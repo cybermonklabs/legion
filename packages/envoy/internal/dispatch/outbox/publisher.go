@@ -281,6 +281,12 @@ func failedAnswer(err error) <-chan error {
 	return answer
 }
 
+func probeInBackground(sender bus.Sender) <-chan error {
+	answer := make(chan error, 1)
+	go func() { answer <- sender.Probe(probeTimeout) }()
+	return answer
+}
+
 // lostToContextEnd reports whether err is ctx's own end rather than a failure of the work that
 // met it: this process stopping, or a window that ran out of time. It is the one test the batch
 // makes of a send that came back with nothing of NATS in it (sendChains), that an event's
@@ -289,6 +295,21 @@ func failedAnswer(err error) <-chan error {
 // since what the stop cut short is the batch's to say and not each of theirs.
 func lostToContextEnd(ctx context.Context, err error) bool {
 	return ctx.Err() != nil && errors.Is(err, ctx.Err())
+}
+
+func probeFails(ctx context.Context, unanswered <-chan error) bool {
+	if unanswered == nil {
+		return false
+	}
+	select {
+	case err := <-unanswered:
+		if err != nil {
+			slog.Error("dispatch outbox: the batch's sends failed and its connection does not answer", "error", err)
+		}
+		return err != nil
+	case <-ctx.Done():
+		return false
+	}
 }
 
 // scanBatch reads a batch (readBatch) and publishes it (publishBatch): it resolves its events'
@@ -585,7 +606,19 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 			result.natsLost = true
 			releaseUnacknowledged = true
 		default:
-			if err := window.Probe(probeTimeout); err != nil {
+			var err error
+			answer := probeInBackground(window)
+			select {
+			case <-ctx.Done():
+				select {
+				case err = <-answer:
+				default:
+					result.unansweredProbe = answer
+				}
+				releaseUnacknowledged = true
+			case err = <-answer:
+			}
+			if err != nil {
 				slog.Error("dispatch outbox: the batch's sends failed and its connection does not answer", "error", err)
 				result.natsLost = true
 				releaseUnacknowledged = true
@@ -662,6 +695,7 @@ type batchResult struct {
 	blocked, fenced           bool
 	natsLost                  bool
 	excluded                  bool
+	unansweredProbe           <-chan error
 }
 
 // settlement is what one settle-and-record (publishBatch's settleAndRecord) came to: how many of

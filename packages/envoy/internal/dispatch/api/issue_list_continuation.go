@@ -108,7 +108,7 @@ func (s *server) answerContinuedIssueListV2(w http.ResponseWriter, r *http.Reque
 		token := continuation.Token{ID: row.id, Place: uint32(len(items)), Expires: *page.expires}
 		w.Header().Add("Link", continuation.NextLink(r.URL.EscapedPath(), v2QueryValues(r), token.Encode()))
 	}
-	s.writeIssueListPageV2(w, r, newIssueListPageV2(items, page.total, read.page))
+	s.writeIssueListPageV2(w, r, newIssueListPageV2(items, page.total, read.page), false)
 }
 
 func (s *server) inContinuationSnapshot(ctx context.Context, read func(tx pgx.Tx) error) error {
@@ -509,7 +509,7 @@ func (s *server) answerLaterIssueListV2(w http.ResponseWriter, r *http.Request, 
 		nextToken := continuation.Token{ID: token.ID, Place: uint32(next), Expires: *header.expiresAt}
 		w.Header().Add("Link", continuation.NextLink(r.URL.EscapedPath(), v2QueryValues(r), nextToken.Encode()))
 	}
-	s.writeIssueListPageV2(w, r, newIssueListPageV2(items, total, pageQuery{Limit: filters.Limit, Offset: place}))
+	s.writeIssueListPageV2(w, r, newIssueListPageV2(items, total, pageQuery{Limit: filters.Limit, Offset: place}), false)
 }
 
 var errKeptKeysGone = errors.New("the continuation's key rows are gone")
