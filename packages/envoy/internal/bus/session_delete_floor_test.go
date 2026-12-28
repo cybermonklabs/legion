@@ -647,6 +647,23 @@ func TestALastRecordPastTheEndStartsTheSessionAtTheStreamsFirstMessage(t *testin
 	}
 }
 
+func registeredCreate[K any](prepare func(context.Context, string, []string, uint64, K, bool) (SessionConsumerStart, *SessionConsumerCreate, error), keptSeq uint64) func(context.Context, string, []string, uint64) (SessionConsumerStart, error) {
+	return func(ctx context.Context, sessionID string, filters []string, startSeq uint64) (SessionConsumerStart, error) {
+		var kept K
+		if fields := reflect.ValueOf(&kept).Elem(); fields.Kind() == reflect.Struct {
+			fields.FieldByName("Seq").SetUint(keptSeq)
+			fields.FieldByName("StreamEnd").SetUint(keptSeq)
+		} else {
+			fields.SetUint(keptSeq)
+		}
+		start, create, err := prepare(ctx, sessionID, filters, startSeq, kept, false)
+		if err != nil || create == nil {
+			return start, err
+		}
+		return create.Send(ctx)
+	}
+}
+
 func TestTheWalkOfASessionsRecordsIsBounded(t *testing.T) {
 	t.Parallel()
 	const session = "ses_delete_walk"
@@ -660,10 +677,10 @@ func TestTheWalkOfASessionsRecordsIsBounded(t *testing.T) {
 		leaves   int
 		reads    float64
 	}{
-		{name: "a registration", each: 300 * time.Millisecond},
+		{name: "a registration", each: 200 * time.Millisecond},
 		{name: "a restart from a start in memory", each: 300 * time.Millisecond, inMemory: true},
-		{name: "a registration whose walk gets no answer", each: 300 * time.Millisecond, silent: onceOnSubject(storedMessageAPI, 1), within: 4*300*time.Millisecond + time.Second},
-		{name: "a registration that still has its row and its entry to write", each: 480 * time.Millisecond, leaves: 2},
+		{name: "a registration whose walk gets no answer", each: 200 * time.Millisecond, silent: onceOnSubject(storedMessageAPI, 1), within: 4*200*time.Millisecond + time.Second},
+		{name: "a registration that still has its row and its entry to read and write", each: 250 * time.Millisecond, leaves: 7},
 		{name: "a registration that the walk would leave no time", each: 700 * time.Millisecond},
 		{name: "a registration on a hub that answers at once", reads: 16},
 	} {
@@ -683,7 +700,7 @@ func TestTheWalkOfASessionsRecordsIsBounded(t *testing.T) {
 			}
 			how, most := pacedCall{limit: registrationLimit, each: tc.each, silent: tc.silent}, floor+1
 			call := func(ctx context.Context) (SessionConsumerStart, error) {
-				return consumers.Ensure(ctx, session, s.filters, named+100)
+				return registeredCreate(consumers.Prepare, 0)(ctx, session, s.filters, named+100)
 			}
 			if tc.inMemory {
 				how.limit, how.atOnce, most = restartTimeLimit, 2, named+40
@@ -708,6 +725,30 @@ func TestTheWalkOfASessionsRecordsIsBounded(t *testing.T) {
 				t.Errorf("the walk logged %v, want %v records read", lines, tc.reads)
 			}
 		})
+	}
+}
+
+func TestARepeatedCreateLeavesItsRegistrationTheTimeOfItsLaterCalls(t *testing.T) {
+	t.Parallel()
+	const (
+		session  = "ses_delete_repeated"
+		each     = 280 * time.Millisecond
+		limit    = 3500*time.Millisecond - 3*each
+		rowEntry = 6
+	)
+	uri := testnats.URL(t)
+	hub := startPacedHub(t, uri)
+	owner, consumers := streamOwner(t, uri), pacedListener(t, hub, nil)
+	agent := contracts.LegacyAgentSubject(session)
+	unseen := publishStored(t, owner, agent, "unseen")
+	create := onPacedHub(t, hub, consumers, pacedCall{limit: limit, each: each}, func(ctx context.Context) (SessionConsumerStart, error) {
+		return registeredCreate(consumers.Prepare, unseen)(ctx, session, []string{agent}, unseen)
+	})
+	if create.err != nil || !create.value.Created || create.value.StartSeq != unseen {
+		t.Fatalf("the repeated create = %+v, %v after %s and the requests %q; want it at the start that it was fixed at, %d", create.value, create.err, create.took, create.asked, unseen)
+	}
+	if left := limit - create.took; left < rowEntry*each {
+		t.Errorf("the repeated create took %s with the requests %q and left the registration %s, want the time of its row's and its entry's %d calls of %s", create.took, create.asked, left, rowEntry, each)
 	}
 }
 

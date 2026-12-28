@@ -98,7 +98,10 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   The record names the position that it ends (`ends`) and the stream's last sequence when that position was taken (`ends_at`), and `from_first` marks a floor that stands for the stream's first message (`bus.SessionResumeRecord`).
   A delete that is tried again for the same position stores the lower of its floor and the last record's, with the mark where either has it.
   A create reads the last record, starts no higher than the stream's first message where it carries the mark, and then reads the session's records stored after `ends_at`, oldest first, and starts at the lowest floor among them.
-  That walk reads at most `recordWalkMost` records in at most `recordWalkWait`, leaves the create and the registration's writes their time, and logs one WARN line where it ends early.
+  That walk reads at most `recordWalkMost` records in at most `recordWalkWait`, leaves the create and the registration's later reads and writes their time, and logs one WARN line where it ends early.
+  So on a hub that takes longer than about 170 ms for each answer a registration's walk gets shorter, and above about 230 ms it reads nothing: the session then starts at the last record's floor.
+  A create from a start in memory reads the last record for at most `lastRecordWait`, and only in time that its later calls do not need.
+  Both judge that time by the answers on the consumers' connection, so where only the listener's other connection is slow a registration can still be refused for the time that these reads took; its consumer then stands, and the next registration needs no such read.
   A start that a listener holds in memory, from a restart or from a registration whose create did not land, is lowered only by a record stored after it was taken.
   Where a restart could not read the stream's end, each record stored after its start counts as such a one.
   A consumer that is lost without a sign-off, such as to the inactive threshold, leaves the session's records as they stand, so the next create can start at a low one and send again what the session has confirmed since, for at most the 72 hours that the stream keeps.

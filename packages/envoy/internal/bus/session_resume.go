@@ -182,10 +182,21 @@ func (s *SessionConsumers) storeRestartRecord(ctx context.Context, sessionID str
 	return err
 }
 
+func (s *SessionConsumers) leaving(ctx context.Context, leaves, most time.Duration) (context.Context, context.CancelFunc) {
+	if deadline, ok := ctx.Deadline(); ok {
+		most = min(most, deadline.Sub(s.client.ownClock().Now())-leaves)
+	}
+	return s.client.ownClock().WithTimeout(ctx, most)
+}
+
 func (s *SessionConsumers) lastRecordWithin(ctx context.Context, sessionID, streamID string) storedResumeRecord {
 	ctx, cancel := s.client.ownClock().WithTimeout(ctx, lastRecordWait)
 	defer cancel()
-	last, err := s.lastResumeRecord(ctx, sessionID)
+	var last storedResumeRecord
+	err := ctx.Err()
+	if err == nil {
+		last, err = s.lastResumeRecord(ctx, sessionID)
+	}
 	if err != nil {
 		s.logger.Warn("a session's last resume record could not be read, and the session's start or its floor is settled without it",
 			slog.String("session_id", sessionID), slog.String("error", err.Error()))
@@ -196,7 +207,7 @@ func (s *SessionConsumers) lastRecordWithin(ctx context.Context, sessionID, stre
 	return last
 }
 
-func (s *SessionConsumers) lowerToRecords(ctx context.Context, sessionID string, start, first uint64, last storedResumeRecord, held *heldStart, pace time.Duration) uint64 {
+func (s *SessionConsumers) lowerToRecords(ctx context.Context, sessionID string, start, first uint64, last storedResumeRecord, held *heldStart, leaves time.Duration) uint64 {
 	switch {
 	case start <= first:
 		return start
@@ -205,11 +216,7 @@ func (s *SessionConsumers) lowerToRecords(ctx context.Context, sessionID string,
 	case last.Ends == "":
 		return start
 	}
-	limit := recordWalkWait
-	if deadline, ok := ctx.Deadline(); ok {
-		limit = min(limit, deadline.Sub(s.client.ownClock().Now())-callsAfterTheWalk*pace)
-	}
-	ctx, cancel := s.client.ownClock().WithTimeout(ctx, limit)
+	ctx, cancel := s.leaving(ctx, leaves, recordWalkWait)
 	defer cancel()
 	next, err := last.EndsAt+1, ctx.Err()
 	for read := 0; ; read++ {

@@ -244,7 +244,7 @@ The three share one module, which pins their dependency versions, and one image;
 
   - A restart's record is not stored within its second, or is refused twice, and the listener is killed or the session registers elsewhere before the create.
 
-  - A create from a start in memory gets no answer in time to its read of the last record, and goes on from that start.
+  - A create from a start in memory gets no answer in time to its read of the last record, or leaves that read out because its later calls need the time, and goes on from that start.
 
   - A restart's record comes between a loss of the stream's messages and the next message of anybody, moves the end by one, and so hides the loss from a session.
 

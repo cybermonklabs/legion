@@ -629,7 +629,12 @@ func TestAStartThatARestartLeftIsLoweredByALaterEndOfTheSession(t *testing.T) {
 			}
 			restarting.SetCreateFault(nil)
 			s.storeRecord(t, owner, map[string]any{"floor": s.skipped - 1, "stream_id": streamIDOf(t, serving), "ends": "another listener's position", "ends_at": lastSeqOf(t, serving)})
-			s.register(t, restarting)
+			again := onPacedHub(t, hub, restarting, pacedCall{limit: restartTimeLimit}, func(ctx context.Context) (SessionConsumerStart, error) {
+				return restarting.Ensure(ctx, session, s.filters, s.resume)
+			})
+			if again.err != nil {
+				t.Fatalf("the session's registration at its resume point %d: %v after the requests %q", s.resume, again.err, again.asked)
+			}
 			if got := s.delivered(t, owner, serving); !slices.Contains(got, s.skipped) {
 				t.Errorf("the session was handed %v before the message stored last; it never got %d, above the lower floor that its later end at another listener left", got, s.skipped)
 			}
