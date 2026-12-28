@@ -148,16 +148,6 @@ var CommentAnchorBlocksNotGivenStatement = anchorBlocksNotGiven("comments", comm
 // gives (postEvents), for the anchors of a comment at a cut (anchorsAroundTheCut).
 func commentStateEvents(id string) string { return postEvents(id, commentStateList) }
 
-// anchorsAroundTheCut is the two lateral reads of an item's anchor that the statements of an
-// anchor at a cut compare, of the item whose row the alias item names (a comment or an ask, whose
-// events name it by its id in their payload), through the partial index of its state types:
-//   - s, the anchor of its newest state event at the cut $2 (timestamptz), which the shadow gives;
-//   - n, the type, the anchor, cleared and orphaned_before of its first state event after the cut,
-//     null where none is.
-//
-// Each reads the item's state events through events, the read of its own index given the item's
-// id (commentStateEvents or askEvents), and tests the time, orders and limits outside it
-// (ownEvents says why).
 func anchorsAroundTheCut(item string, events func(id string) string) string {
 	own := events(item + ".id")
 	return `cross join lateral (
