@@ -7,9 +7,10 @@ import (
 )
 
 // KeptExpiryEvent is one expiry notice of a copy on a role's kept lane, as the notification stream
-// holds it. DeliveryID is the whole Nats-Msg-Id the notice was stored under, empty for a notice
-// stored under none. Sequence is the notice's own stream sequence, not the sequence of the copy its
-// body names. Subject is the subject it was stored on, and Data its body as stored.
+// holds it. DeliveryID is the whole Nats-Msg-Id the notice was stored under, as the server reads it
+// in the stored header, and empty for a notice stored under none. Sequence is the notice's own
+// stream sequence, not the sequence of the copy its body names. Subject is the subject it was stored
+// on, and Data its body as stored.
 type KeptExpiryEvent struct {
 	DeliveryID string
 	Sequence   uint64
@@ -41,7 +42,10 @@ func ConnectKeptExpiries(name string, urls []string, environment func(string) (s
 
 // Next reads the first expiry notice the stream holds at or after sequence. Its error is the
 // read's own: one matching nats.ErrMsgNotFound when the stream holds no notice there, and one
-// matching nats.ErrConnectionClosed once Close has run.
+// matching nats.ErrConnectionClosed once Close has run. It does not wait for the connection: while
+// there is none, or when it is lost during the read, the error matches nats.ErrDisconnected at once.
+// So it does for 30 seconds after a read that had no answer, on a new connection too. It ends when
+// ctx does, whatever the client waits for. One goroutine reads at a time.
 func (r *KeptExpiries) Next(ctx context.Context, sequence uint64) (KeptExpiryEvent, error) {
 	stored, err := r.reader.Next(ctx, sequence)
 	if err != nil {
@@ -54,5 +58,5 @@ func keptExpiryEvent(m bus.StoredMessage) KeptExpiryEvent {
 	return KeptExpiryEvent{DeliveryID: m.MsgID, Sequence: m.Sequence, Subject: m.Subject, Data: m.Data}
 }
 
-// Close closes the reader's connection. A read after it fails.
+// Close closes the reader's connection and waits for a read that ctx ended. A read after it fails.
 func (r *KeptExpiries) Close() { r.reader.Close() }
