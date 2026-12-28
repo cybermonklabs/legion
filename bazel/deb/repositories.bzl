@@ -3,10 +3,12 @@
 _TRIPLET = {"amd64": "x86_64-linux-gnu", "arm64": "aarch64-linux-gnu"}
 _ARCH = {"amd64": "amd64", "x86_64": "amd64", "arm64": "arm64", "aarch64": "arm64"}
 
-_RUNNER = """#!{interpreter}
+_RUNNER = """#!/usr/bin/env bash
 wrapper=$(readlink -f -- "$0") || exit
 here=$(CDPATH= cd -- "$(dirname -- "$wrapper")/.." && pwd) || exit
-{library_path}{execute} "$here/root/{path}" "$@"
+LD_LIBRARY_PATH="$here/root/usr/lib/{triplet}"
+export LD_LIBRARY_PATH
+exec -a "$(basename -- "$0")" "$here/root/{path}" "$@"
 """
 
 def _host_runtime(rctx, machine):
@@ -81,14 +83,8 @@ def _deb_package_impl(rctx):
     for name, path in rctx.attr.executables.items():
         if not rctx.path("root/" + path).exists:
             fail("deb_package: no %s in %s" % (path, rctx.attr.lock))
-        rctx.file("bin/" + name, _RUNNER.format(
-            interpreter = "/bin/sh" if name == "bash" else "/usr/bin/env bash",
-            execute = "exec" if name == "bash" else "exec -a \"$(basename -- \"$0\")\"",
-            library_path = "" if name == "bash" else "LD_LIBRARY_PATH=\"$here/root/usr/lib/%s\"\nexport LD_LIBRARY_PATH\n" % _TRIPLET[machine],
-            path = path,
-        ), executable = True)
+        rctx.file("bin/" + name, _RUNNER.format(triplet = _TRIPLET[machine], path = path), executable = True)
         build.append("filegroup(name = %s, srcs = [%s], data = [\":files\"])" % (json.encode(name), json.encode("bin/" + name)))
-        build.append("filegroup(name = %s, srcs = [%s], data = [\":files\"])" % (json.encode(name + "_elf"), json.encode("root/" + path)))
     rctx.file("BUILD.bazel", "\n".join(build) + "\n")
 
 deb_package = repository_rule(
@@ -98,5 +94,5 @@ deb_package = repository_rule(
         "lock": attr.label(mandatory = True, allow_single_file = True),
         "static_executables": attr.string_list(),
     },
-    doc = "A Debian package with its own lockfile, a wrapper for each executable, and each executable unwrapped as `<name>_elf`.",
+    doc = "A Debian package with its own lockfile and a wrapper for each executable.",
 )

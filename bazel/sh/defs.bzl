@@ -62,7 +62,6 @@ load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/go:services.bzl", "JOB_URLS", "SERVICES", "service_data", "service_env", "service_test_tags", "with_job_urls", "without")
 load("//bazel/images:tags.bzl", "BUILT_IMAGE_LOADERS", "BUILT_IMAGE_REPOSITORY", "IMAGE_TAGS", "built_image_tag")
-load("//bazel/sh:runtime.bzl", "shell_runtime_data")
 
 _RUN_ATTRS = ["size", "timeout", "shard_count", "flaky"]
 
@@ -225,7 +224,6 @@ def deadline_test(name, src, deadline = None, data = [], args = [], tags = [], t
     if services:
         _deadline_service_test(name, src, deadline, data, args, tags, timeout, size, cacheable, services, kwargs)
         return
-    data = shell_runtime_data(data)
     tags = test_tags([tag for tag in tags or [] if not tag.startswith(_DEADLINE_TAG)], cacheable = cacheable)
     if deadline == None:
         sh_test(name = name, srcs = [src], data = data, args = args, tags = tags, timeout = timeout, size = size, **kwargs)
@@ -304,7 +302,6 @@ def _timed_service_impl(ctx):
     env = service[RunEnvironmentInfo]
     runfiles = ctx.runfiles(files = [ctx.executable.service]).merge(service[DefaultInfo].default_runfiles)
     runfiles = runfiles.merge(ctx.attr._deadline[DefaultInfo].default_runfiles)
-    runfiles = runfiles.merge(ctx.attr._runtime[DefaultInfo].default_runfiles)
     return [DefaultInfo(runfiles = runfiles), RunEnvironmentInfo(
         environment = env.environment,
         inherited_environment = env.inherited_environment,
@@ -317,7 +314,6 @@ timed_service_test = rule(
         "service": attr.label(mandatory = True, executable = True, cfg = "target"),
         "data": attr.label_list(allow_files = True),
         "_deadline": attr.label(default = "//bazel/sh:deadline.sh", executable = True, cfg = "target", allow_single_file = True),
-        "_runtime": attr.label(default = "//bazel/sh:runtime"),
     },
 )
 

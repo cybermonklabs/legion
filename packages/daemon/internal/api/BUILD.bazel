@@ -191,12 +191,6 @@ exports_files(
 )
 
 # keep
-exports_files(
-    ["rig_plan_test.go"],
-    visibility = ["//packages/pi-legion:__pkg__"],
-)
-
-# keep
 go_srcs(
     name = "test_go_srcs",
     testonly = True,

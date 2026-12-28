@@ -26,39 +26,19 @@ const PREBUILTS = [
 ] as const;
 
 /**
- * Only paths matching Bazel's declared runfiles can acquire this checkout's key.
- * Caller-supplied inputs keep their original provenance and required-prebuilt setting.
+ * The programs and plugin archives Bazel built for the cases, or undefined outside Bazel. A caller's
+ * own prebuilts are never read: nothing here can tell which checkout they were built from, and the
+ * cases run what they get as this checkout's.
  */
 export function controllerP0Prebuilts(
-  env: Readonly<Record<string, string | undefined>>,
-  currentKey: () => string
+  env: Readonly<Record<string, string | undefined>>
 ): Record<string, string | undefined> | undefined {
   const runfiles = env.TEST_SRCDIR;
-  const declared =
-    runfiles &&
-    PREBUILTS.some(
-      (name) => env[name.replace("SKILL_SCENARIOS_PREBUILT_", "BUN_RUNNER_RUNFILE_ONLY_")]
-    ) &&
-    PREBUILTS.every(
-      (name) =>
-        !env[name] ||
-        env[name] === env[name.replace("SKILL_SCENARIOS_PREBUILT_", "BUN_RUNNER_RUNFILE_ONLY_")]
-    );
-  const programs = Object.fromEntries(
+  if (!runfiles) return undefined;
+  return Object.fromEntries(
     PREBUILTS.map((name) => {
       const value = env[name];
-      return [name, value && runfiles ? path.resolve(runfiles, value) : value];
+      return [name, value && path.resolve(runfiles, value)];
     })
   );
-  if (
-    !declared &&
-    !Object.values(programs).some(Boolean) &&
-    env.SKILL_SCENARIOS_REQUIRE_PREBUILT !== "1"
-  )
-    return undefined;
-  return {
-    ...programs,
-    SKILL_SCENARIOS_PREBUILT_KEY: declared ? currentKey() : env.SKILL_SCENARIOS_PREBUILT_KEY,
-    SKILL_SCENARIOS_REQUIRE_PREBUILT: declared ? "1" : env.SKILL_SCENARIOS_REQUIRE_PREBUILT,
-  };
 }

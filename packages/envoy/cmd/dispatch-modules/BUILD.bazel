@@ -49,10 +49,7 @@ go_test(
     ],
     data = glob(["testdata/**"]),
     embed = [":dispatch-modules_lib"],
-    tools = [
-        "git",
-        "go",
-    ],  # keep
+    tools = ["go"],  # keep
     deps = [
         "//packages/envoy/internal/dispatch/tables",
         "//packages/envoy/testexec",

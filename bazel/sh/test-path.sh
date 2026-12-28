@@ -1,20 +1,5 @@
-#!/bin/sh
-# shellcheck shell=bash
-
-legion_runfiles=${TEST_SRCDIR:-${RUNFILES_DIR:-$0.runfiles}}
-legion_bash_path=
-if [ -n "${TEST_SRCDIR:-}${RUNFILES_DIR:-}${TEST_TARGET:-}${RUNFILES_MANIFEST_FILE:-}" ] || [ -d "$legion_runfiles" ]; then
-  # shellcheck source=/dev/null
-  . "$legion_runfiles/_main/bazel/sh/runtime.sh" || exit
-  legion_bash_bootstrap "$@"
-elif [ -z "${BASH_VERSION:-}" ] || [ "${BASH##*/}" = sh ]; then
-  exec bash "$0" "$@"
-fi
+#!/usr/bin/env bash
 set -euo pipefail
-
-incoming_path=${PATH:-}
-if [ -n "$legion_bash_path" ]; then incoming_path=${incoming_path#"$legion_bash_path:"}; fi
-incoming_path=${incoming_path#.:}
 
 [ "$#" -gt 0 ] || {
   echo "test-path.sh: no test to run" >&2
@@ -24,7 +9,8 @@ case $1 in
   /*) ;;
   *) set -- "$PWD/${1#./}" "${@:2}" ;;
 esac
-runtime_path=${legion_bash_path:+$legion_bash_path:}
+incoming_path=${PATH:-}
+incoming_path=${incoming_path#.:}
 if [[ $incoming_path == /__legion_ci__:* ]]; then
   host_path=${incoming_path#*:}
   refuse=${TEST_SRCDIR:?}/_main/bazel/sh/test_path_refuse
@@ -40,7 +26,7 @@ if [[ $incoming_path == /__legion_ci__:* ]]; then
       ln -s "$refuse" "$blocked/$tool"
     fi
   done
-  export PATH="$runtime_path$blocked:$host_path"
+  export PATH="$blocked:$host_path"
   exec "$@"
 fi
 if [ "${BASH_VERSINFO[0]}" -lt 4 ]; then exec "$@"; fi

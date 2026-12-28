@@ -3032,7 +3032,7 @@ run_controller_p0() {
     console.log(controllerP0ProjectKey(process.argv[2]));
   ' "$here/controller-p0-seed.ts" "$R") || fail "could not name a project for the controller run"
   cp "$here/worlds/controller-p0/fixtures.json" "$R/fixtures.json"
-  own_dispatch "" "$co"
+  own_dispatch project "$co"
   seed_ts controller-p0 "$R/fixture.json" "$project"
   controller_session "$1" /opt/legion/bin
 }

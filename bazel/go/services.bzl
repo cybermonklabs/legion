@@ -7,7 +7,6 @@ their test in a rules_itest service_test.
 """
 
 load("//bazel/seaweedfs:collection.bzl", "FILER_COLLECTION")
-load("//bazel/sh:runtime.bzl", "shell_runtime_data")
 
 _POSTGRES_URL = "postgres://postgres:ci@127.0.0.1:$${@@%s}/postgres?sslmode=disable"
 _POSTGRES17_URL = "postgres://dispatch_test:ci@127.0.0.1:$${@@//bazel/postgres:server17}/postgres?sslmode=disable"
@@ -291,7 +290,7 @@ def service_env(target, services, env):
     return given
 
 def service_data(services, data):
-    """data, with the shared entry runtime and each file services add, each once.
+    """data, with each file services add to the test's data that data does not already hold, once:
     Bazel refuses a label that one data names twice. Call it after service_env, which refuses a
     service SERVICES does not hold."""
     held = None
@@ -304,7 +303,7 @@ def service_data(services, data):
             if str(Label(label)) not in held:
                 held.append(str(Label(label)))
                 data.append(label)
-    return shell_runtime_data(data)
+    return data
 
 def service_test_tags(tags):
     """The tags of an owner's service_test: test_tags' tags of the target, less the sandbox exits,

@@ -82,9 +82,3 @@ filegroup(
         "//packages/pi-legion:__pkg__",
     ],
 )
-
-# keep
-exports_files(
-    ["roles/controller.md"],
-    visibility = ["//packages/pi-legion:__pkg__"],
-)

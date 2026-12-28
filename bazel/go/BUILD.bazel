@@ -172,10 +172,7 @@ sh_test(
     name = "wrapper_test",
     size = "small",
     srcs = ["wrapper.test.sh"],
-    data = [
-        "wrapper.sh",
-        "//bazel/sh:runtime",
-    ],
+    data = ["wrapper.sh"],
 )
 
 exports_files(
@@ -220,7 +217,6 @@ go_test(
         "wrapper.sh",
         ":shard_fixture_test_inner",
         "//bazel/casecap:check",
-        "//bazel/sh:runtime",
     ],
     env = {
         "SHARD_CASE_CHECKER": "$(rlocationpath //bazel/casecap:check)",

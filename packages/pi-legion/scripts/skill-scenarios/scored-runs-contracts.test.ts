@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { decodedJsonMemberPair, JSON_MEMBER_IDENTITY_PAIRS } from "./json-member-fixtures";
 import {
   AnsweredWriteLine,
   DispatchReadLine,
@@ -1477,8 +1476,40 @@ test("JSON member inspection budget: bounded Unicode comparisons never assert cl
 });
 
 test("JSON member identity: names that Go decodes and folds to one member are one name", () => {
-  const pairs = Object.values(JSON_MEMBER_IDENTITY_PAIRS).map(decodedJsonMemberPair);
-  for (const [left, right, same] of pairs) {
+  for (const [left, right, same] of [
+    ["reason", "reaſon", true],
+    ["words", "wordſ", true],
+    ["kind", "\u212aind", true],
+    ["id", "\u0131d", false],
+    ["id", "\u0130d", false],
+    ["\u00df", "\u1e9e", true],
+    ["\u00df", "ss", false],
+    ["\u03b8", "\u03d1", true],
+    ["\u0398", "\u03f4", true],
+    ["\u03c3", "\u03c2", true],
+    ["\u00b5", "\u039c", true],
+    ["\u0345", "\u03b9", true],
+    ["\u0390", "\u1fd3", true],
+    ["\u03b0", "\u1fe3", true],
+    ["\u0462", "\u1c87", true],
+    ["\u1c88", "\ua64a", true],
+    ["\u2132", "\u214e", true],
+    ["\ufb05", "\ufb06", true],
+    ["\ufb05", "st", false],
+    ["\u10d0", "\u1c90", true],
+    ["\u13a0", "\uab70", true],
+    ["\ua7cb", "\u0264", true],
+    ["\u{10400}", "\u{10428}", true],
+    ["\u{16ea0}", "\u{16ebb}", true],
+    ["\ud800s", "\ufffdS", true],
+    ["\udc00s", "\ufffdS", true],
+    ["\udc00\ud800s", "\ufffd\ufffdS", true],
+    ["\ud800\udc00s", "\u{10000}S", true],
+    ["\ud800\udc00s", "\ufffd\ufffdS", false],
+    ["\ud800s", "\ufffdT", false],
+    ["\u{10000}s", "\u{10001}S", false],
+    ["\ufffd", "", false],
+  ] as const) {
     const pair = [left, right];
     const expected = same ? "ambiguous-members" : undefined;
     for (const names of [pair, [...pair].reverse()])

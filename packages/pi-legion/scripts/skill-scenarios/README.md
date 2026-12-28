@@ -26,8 +26,7 @@ It is small because a pull request's `ci` runs only small tests: the pull reques
 
 `:rig_plugins` packs both plugins through `scripts/e2e/lib/plugin_pack.bzl` before the process target starts.
 The rig installs its `pi-envoy.tgz` and `pi-legion.tgz` only for its own checkout, and only while `SKILL_SCENARIOS_PREBUILT_KEY` matches that checkout's tree; `rig.sh profile` of another checkout packs that checkout's plugins.
-Caller-supplied prebuilts retain their supplied source-tree key and `SKILL_SCENARIOS_REQUIRE_PREBUILT` setting; only paths matching declared Bazel runfiles receive the current checkout's key.
-Without supplied prebuilts or required-prebuilt mode, the test builds its programs and packs both plugins from its own checkout before the case deadlines start.
+Outside Bazel the test ignores any prebuilts in its environment: before the case deadlines start, it builds its programs and packs both plugins from its own checkout.
 A checkout that changes after that cannot use them.
 
 T36 and T38 share the scored-case input set; T37 has the capture input set.
@@ -178,7 +177,6 @@ The marker contains no submitted member name, value, count or exception.
 
 The scorer classifies unknown fields before applying either incompleteness marker.
 Successful writes on judged-text routes with ambiguous or inspection-limited bodies fail as incomplete evidence, even with other text and an archived passing credential judgment.
-Successful plan reviews with such bodies fail the same way, because Go decodes repeated `rows[].values` objects into one map while the parsed body keeps only the last.
 When unreadable request text displaces the only browser evidence on X after the scope refusal, both ii clauses fail with incomplete-evidence reasons, not no-text reasons.
 An archived browser judgment for that displaced evidence is ignored; unrelated, duplicate and wrong-run judgments remain errors.
 Unreadable request text never enters judge input or earns browser credit.

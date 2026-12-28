@@ -81,6 +81,5 @@ sh_test(
         "//:bazel_pins",
         "//bazel/casecap:check",
         "//bazel/go:wrapper.sh",
-        "//bazel/sh:runtime",
     ],
 )
