@@ -735,7 +735,9 @@ _GH_READ_RATE_LIMITED='"type":[[:space:]]*"RATE_LIMITED"|\(RATE_LIMITED\)'
 # its testdata/refusal-cases.tsv is this function's table, column producer_class), from the
 # answer's status and headers and gh's words for it (<dir>/err; for GraphQL also its answer,
 # <dir>/out, for the error's type), in this order:
-#   1. a documented answer other than a rate limit is no refusal, whatever else it shows;
+#   1. a documented answer other than a rate limit is no refusal, whatever else it shows: gh's words
+#      for a 403 or a 429, which are the answer's own message; a GraphQL answer has none of its own,
+#      and gh's words for it are its errors' messages, of which a permission entry decides nothing;
 #   2. a status other than 403 or 429 with no RATE_LIMITED error is no refusal;
 #   3. x-ratelimit-remaining: 0 is primary;
 #   4. a retry-after is secondary;
@@ -765,7 +767,7 @@ _gh_read_class() {
       ;;
     *) return 0 ;;
   esac
-  if grep -qE "$_GH_READ_PERMISSION" "$2/err" 2> /dev/null || [ -z "$refusal" ]; then
+  if [ -z "$refusal" ] || { [ "$code" != 200 ] && grep -qE "$_GH_READ_PERMISSION" "$2/err" 2> /dev/null; }; then
     return 0
   elif [ "$(_gh_read_header x-ratelimit-remaining "$2/answer")" = 0 ]; then
     echo primary
