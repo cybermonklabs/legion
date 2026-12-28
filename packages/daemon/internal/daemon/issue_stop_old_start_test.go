@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -17,7 +18,7 @@ func TestAStartQueuedBeforeAStopTakesNoWorkAfterTheResume(t *testing.T) {
 	t.Parallel()
 	rig := newChildArchitectRig(t)
 	token := mustClaimToken(t, doorChild, claim.RoleArchitect)
-	rig.written("release", childAt("todo", 2))
+	rig.personMoves("release", childAt("todo", 2), doorRootArchitect)
 	if starts := rig.architectStarts(doorChild); starts != 1 {
 		t.Fatalf("the child's release queued %d starts of its architect, want the one first start this test holds", starts)
 	}
@@ -49,7 +50,7 @@ func TestARetryQueuedBeforeAStopTakesNoWorkAfterTheResume(t *testing.T) {
 	t.Parallel()
 	rig := newChildArchitectRig(t)
 	token := mustClaimToken(t, doorChild, claim.RoleArchitect)
-	rig.written("release", childAt("todo", 2))
+	rig.personMoves("release", childAt("todo", 2), doorRootArchitect)
 	rig.drain()
 	rig.boot(doorChild, claim.RoleArchitect, "ses-child-architect")
 	held, err := record.NewOutboxRow(doorChild, record.SuperviseRequest{Op: "start", Tree: doorRoot, Role: claim.RoleArchitect,
@@ -82,15 +83,14 @@ func TestARetryQueuedBeforeAStopTakesNoWorkAfterTheResume(t *testing.T) {
 
 func setTheChildToTodo(rig *childArchitectRig) {
 	rig.t.Helper()
+	person := dispatch.Actor{Kind: "user", ID: "smoke"}
 	child := readIssue(rig.t, rig.pool, doorChild)
 	seq := child.LastDispatchSeq
 	if child.DispatchStatus == "todo" {
 		seq++
-		rig.apply("child-backlog", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated",
-			Status: "backlog", Title: doorChild, Parent: doorRoot, Rank: "V", PersonActor: "smoke"})
+		rig.personMoves("child-backlog", childAt("backlog", seq), person)
 	}
-	rig.apply("child-todo", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: seq + 1, Type: "issue.updated",
-		Status: "todo", Title: doorChild, Parent: doorRoot, Rank: "V", PersonActor: "smoke"})
+	rig.personMoves("child-todo", childAt("todo", seq+1), person)
 	if got := readIssue(rig.t, rig.pool, doorChild); got.Phase == phase.Done || got.Tree != doorRoot || got.Generation != child.Generation+1 {
 		rig.t.Fatalf("the child after a person's todo = %s in the tree of %s at generation %d, want it re-entered in the tree of %s at generation %d",
 			got.Phase, got.Tree, got.Generation, doorRoot, child.Generation+1)
