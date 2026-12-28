@@ -29,6 +29,7 @@ import {
   pinnedTo,
 } from "./harness-processes";
 import { harnessSignIn } from "./harness-signin";
+import { runsSetupApart } from "./playwright-argv";
 import { controlPortVariable } from "./process-control";
 import { stubSelection } from "./stub/selection";
 
@@ -215,32 +216,16 @@ export async function prepareBrowserStacks(config: FullConfig): Promise<void> {
 
 let stacksStarting: Promise<void> | undefined;
 
-let preprocessWaits = false;
+let reporterAwaitsStacks = false;
 
-// UI mode and the test server run global setup apart from the run's reporters, and hand the
-// workers the environment that setup left when it returned.
-const setupRunsAlone = process.argv.some(
-  (arg) =>
-    /^--ui(?:-host|-port)?(?:=|$)/.test(arg) ||
-    arg === "test-server" ||
-    arg === "run-test-mcp-server"
-);
-
-/**
- * The shard reporter calls this when Playwright makes it, before global setup. Its `preprocess`,
- * which Playwright awaits after loading the specs and before it starts a worker, then waits for
- * the stacks, so global setup need not.
- */
-export function stacksAwaitedInPreprocess(): void {
-  preprocessWaits = true;
+export function markReporterWillAwaitStacks(): void {
+  reporterAwaitsStacks = true;
 }
 
-/** Waits for the stacks `globalSetup` started, and throws what made their start fail. */
 export async function browserStacksReady(): Promise<void> {
   await stacksStarting;
 }
 
-/** Waits until the stacks `globalSetup` started are up or have failed, so teardown can stop them. */
 export async function browserStacksSettled(): Promise<void> {
   await stacksStarting?.catch(() => {});
 }
@@ -257,9 +242,7 @@ export default async function globalSetup(config: FullConfig): Promise<(() => vo
   });
   if (stub.onlyStub) return;
   if (!prepareLayoutAfterSharding) {
-    if (preprocessWaits && !setupRunsAlone) {
-      // Playwright loads the spec files after this hook returns, so the stacks boot while it
-      // loads, and the shard reporter's `preprocess` waits for them.
+    if (reporterAwaitsStacks && !runsSetupApart(process.argv)) {
       stacksStarting = prepareBrowserStacks(config);
       stacksStarting.catch(() => {});
     } else {

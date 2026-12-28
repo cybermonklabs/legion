@@ -162,9 +162,6 @@ function realBrokerListeners(): HarnessListener[] {
   ];
 }
 
-// The fakes start in one group, since none reads another's port: each reads only its own
-// (`harnessPorts().fakeEnvoy` and so on) and settings of its own. A listener that needs a
-// fake's port starts in a later group.
 export const harnessListeners: readonly HarnessListener[] = [
   {
     argv: ["bun", script("fake-envoy.ts")],

@@ -62,6 +62,15 @@ export function readsAsAnOption(token: string): boolean {
   return token.length > 1 && token.startsWith("-") && !/^-(\d+|\d*\.\d+)(e[+-]?\d+)?$/.test(token);
 }
 
+export function runsSetupApart(argv: readonly string[]): boolean {
+  return argv.some(
+    (arg) =>
+      /^--ui(?:-host|-port)?(?:=|$)/.test(arg) ||
+      arg === "test-server" ||
+      arg === "run-test-mcp-server"
+  );
+}
+
 export function optionThatEnds(token: string): string | undefined {
   let word = token;
   while (word.length > 2 && word[1] !== "-" && readsAsAnOption(word)) {

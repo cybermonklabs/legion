@@ -25,7 +25,7 @@ When the run uses the configured reporters, the hook returns while the stacks
 start, so they boot while Playwright loads the spec files; the shard reporter's
 `preprocess`, which Playwright awaits before it starts a worker, waits for them
 and their preflight and fails the run if either fails. A run with another
-`--reporter`, and UI mode, wait in the hook as before.
+`--reporter`, UI mode and the test server wait for them in the hook.
 The hook also makes one directory for the run under the temporary directory,
 as it returns. Bun
 keeps the compiled modules of each `dispatch` command a row starts there, in
@@ -114,6 +114,7 @@ switch).
 It starts `e2e/fake-model.ts`, the stand-in model, which the server's model groups call through `DISPATCH_TEST_MODEL_URL`, and tests script its answers and read the requests it got with `setModelRules` and `modelRequests` from `e2e/fake-model-helpers.ts`.
 The server sets one group, Rewrite and Define's (deployment `stand-in-rewrite-define`), so a person's Rewrite and Define answer; a caller that sets its own `DISPATCH_REWRITE_DEFINE_MODEL_KIND` gives the server its own `DISPATCH_REWRITE_DEFINE_MODEL_*` group in place of the stand-in's, which works for an `anthropic` group: an `azure` group also needs the keyless Azure sign-in, which `e2e/run-server.sh` removes, so the server refuses it.
 It also starts `e2e/plain-http-proxy.ts` for the plain-HTTP project.
+The fakes start together, since each reads only its own port and settings; a listener that needs a fake's port must start after them (`e2e/harness-listeners.ts`).
 Beside the fake broker, a one-process run that can reach `e2e/broker-approval.e2e.ts` also
 starts the real secrets broker and its dev OIDC issuer (`e2e/run-broker.sh`), which builds
 them unless `DISPATCH_E2E_BROKER_BIN_DIR` names the directory of their prebuilt binaries. A
@@ -2430,10 +2431,12 @@ then. So a passing row still pays one picture for each page open at each context
 and keeps none of them.
 
 `globalSetup`:
-The setup hook checks the stacks before any row (e2e/global-setup.ts). It normally starts them,
-and the teardown hook stops them (e2e/global-teardown.ts). The Bazel release launchers own
-their stacks. The hook checks them but does not manage their lifetimes. A stub-only run and a
-run that reuses servers start no stack. A deployed run starts only its local fake services.
+The setup hook normally starts the stacks, and the teardown hook stops them
+(e2e/global-setup.ts, e2e/global-teardown.ts). The stacks are checked before any row: by the
+setup hook, or by the shard reporter's `preprocess` in a run that has it. The Bazel release
+launchers own their stacks. The hook checks them but does not manage their lifetimes. A
+stub-only run and a run that reuses servers start no stack. A deployed run starts only its
+local fake services.
 Before any of that, in every run, it builds the library every Chromium preloads (`projects`
 below) with `cc`, in a directory it makes for the run under the machine's temporary directory,
 which this user alone reads and no other run names; the teardown removes it. A machine without

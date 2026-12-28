@@ -6,9 +6,9 @@ import type { FullConfig, Reporter, Suite, TestCase, TestRun } from "@playwright
 import { titleSeparator } from "./configurations";
 import {
   browserStacksReady,
+  markReporterWillAwaitStacks,
   prepareBrowserStacks,
   prepareLayoutAfterSharding,
-  stacksAwaitedInPreprocess,
 } from "./global-setup";
 import { named, rowId, shownRow } from "./leg-rows";
 import {
@@ -158,7 +158,7 @@ export default class ShardReporter implements Reporter {
       readonly weightsFile?: string;
     } = {}
   ) {
-    stacksAwaitedInPreprocess();
+    markReporterWillAwaitStacks();
   }
 
   printsToStdio(): boolean {
