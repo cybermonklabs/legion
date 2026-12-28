@@ -303,13 +303,6 @@ function newestPicks(client: QueryClient, watch: Watch, issueKey?: string): Show
 let clock = 0;
 const sentAt = new WeakMap<Query, number>();
 
-interface Read {
-  readonly at: number;
-  readonly looks: ReadonlyMap<string, Look>;
-  // Each answer's own moment, by issue: two reads of one issue can land in an order of their own.
-  readonly moments: ReadonlyMap<string, string>;
-}
-
 interface Confirmed {
   readonly at: number;
   readonly look: Look;
@@ -318,7 +311,7 @@ interface Confirmed {
 
 interface Answers {
   readonly landings: Map<string, Confirmed>;
-  readonly reads: Map<string, Read>;
+  readonly reads: Map<string, ReadonlyMap<string, Confirmed>>;
   readonly shown: Map<string, Look>;
 }
 
@@ -339,22 +332,19 @@ function keepAnswer(client: QueryClient, query: Query): void {
   const { queryHash, queryKey } = query;
   void query.promise?.then((data) => {
     if (client.getQueryCache().get(queryHash) !== query) return;
-    // An answer that arrives for a key the cache has already rejected, because it says something
-    // older than the answer the key holds, must not become the answer a refusal puts back. Each
-    // issue keeps the newest thing said about it on this key.
-    const kept = reads.get(queryHash);
-    const looks = new Map(answeredLooks(queryKey, data));
-    const moments = new Map(answeredMoments(queryKey, data));
-    for (const [issueKey, look] of kept?.looks ?? []) {
-      const held = kept?.moments.get(issueKey);
-      const fresh = moments.get(issueKey);
-      if (held === undefined || !isTimestamp(held)) continue;
-      if (fresh !== undefined && isTimestamp(fresh) && compareTimestamps(fresh, held) >= 0) continue;
-      looks.set(issueKey, look);
-      moments.set(issueKey, held);
+    const moments = answeredMoments(queryKey, data);
+    const current = new Map<string, Confirmed>();
+    for (const [issueKey, look] of answeredLooks(queryKey, data)) {
+      current.set(issueKey, { at, look, moment: moments.get(issueKey) });
+    }
+    // A filtered list can omit a row or return an older version. Keep the original request
+    // order with the retained answer so it cannot cross a later successful write.
+    for (const [issueKey, held] of reads.get(queryHash) ?? []) {
+      if (held.moment === undefined || !isTimestamp(held.moment)) continue;
+      if (!laterAnswer(at, moments.get(issueKey), held)) current.set(issueKey, held);
     }
     reads.delete(queryHash);
-    reads.set(queryHash, { at, looks, moments });
+    reads.set(queryHash, current);
   });
 }
 
@@ -390,9 +380,10 @@ function confirmedOf(
   const name = fieldName(of);
   let newest = kept.landings.get(name);
   let inbox: Confirmed | undefined;
-  for (const { at, looks, moments } of kept.reads.values()) {
-    const answered = looks.get(of.issueKey);
-    if (answered === undefined) continue;
+  for (const read of kept.reads.values()) {
+    const answer = read.get(of.issueKey);
+    if (answer === undefined) continue;
+    const { at, look: answered, moment } = answer;
     const waits = of.field === "assignee" && answered.waiting !== undefined;
     if (waits && (inbox === undefined || at >= inbox.at)) inbox = { at, look: answered };
     // The issue's own clock ranks two answers of the same issue; the request's order ranks an
@@ -401,7 +392,6 @@ function confirmedOf(
     // The boundary a successful write draws stands: an answer from a read that started before it
     // says nothing about what that write did.
     if (landed !== undefined && at < landed.at) continue;
-    const moment = moments.get(of.issueKey);
     if (newest !== undefined && !laterAnswer(at, moment, newest)) continue;
     const look = fieldLook(answered, of.field);
     if (look !== undefined) newest = { at, look, moment };

@@ -4361,3 +4361,38 @@ test("a P0 write stays confirmed when a later read returns an older P3 before P1
     patchIssue.mockRestore();
   }
 });
+
+test("a filtered list that drops a row cannot undo its committed P0 when P1 is refused", async () => {
+  const commit = Promise.withResolvers<Issue>();
+  const refusal = Promise.withResolvers<Issue>();
+  const patchIssue = answerIssuePatches()
+    .mockImplementationOnce(() => commit.promise)
+    .mockImplementationOnce(() => refusal.promise);
+  const client = signedInHolding([detailKey, { ...details, priority: 3, updated_at: OLDEST }]);
+  const filtered = ["issues", "advances", "priority-3"] as const;
+  const first = renderIn(client, <CachedPriority reads={dispatchReads()} />);
+  try {
+    await client.fetchQuery({
+      queryKey: filtered,
+      queryFn: async () => [{ ...summary, priority: 3, updated_at: OLDEST }],
+    });
+    expect(shownPriority()).toBe("P3");
+    await pickPriority(userEvent.setup(), "P0");
+    await waitFor(() => expect(bodies(patchIssue)).toEqual([{ priority: 0 }]));
+    first.unmount();
+    await act(async () => {
+      commit.reject(new ApiError(409, { code: "KEY_COMMITTED", error: "already made" }));
+      await commit.promise.catch(() => undefined);
+    });
+    await waitFor(() => expect(writesOf(client).rows()).toHaveLength(0));
+    expect(client.getQueryData<IssueDetails>(detailKey)?.priority).toBe(0);
+    await client.fetchQuery({ queryKey: filtered, queryFn: async () => [], staleTime: 0 });
+    expect(client.getQueryData(filtered)).toEqual([]);
+    // Keep the picker on the committed answer until the refusal starts recovery.
+    client.setQueryDefaults(detailKey, { refetchOnMount: false });
+    await refusePick(client, refusal, () => bodies(patchIssue).at(-1));
+  } finally {
+    first.unmount();
+    patchIssue.mockRestore();
+  }
+});
