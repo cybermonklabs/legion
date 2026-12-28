@@ -1048,4 +1048,22 @@ describe("the host's request", () => {
     desk.allowed = false;
     expect(desk.wait(5 * MINUTE).since()).toEqual(["claim soft", "read"]);
   });
+
+  test("K8: each claim names the session before until the role is held, whatever the host has said", () => {
+    const desk = new Desk().someone("s2");
+    desk.lease = want(desk.lease, desk.now, "s0");
+    desk.run().start();
+    desk.lease = giveUp(desk.lease, "release");
+    desk.held = undefined;
+    desk.start();
+    desk.lease = giveUp(desk.lease, "release");
+    desk.run().start();
+    expect(desk.since()).toEqual([
+      "claim soft after s0",
+      "claim soft after s0",
+      "claim soft after s0",
+      "release 2",
+      "claim soft",
+    ]);
+  });
 });

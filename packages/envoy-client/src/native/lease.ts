@@ -35,7 +35,6 @@ interface Wish {
   readonly kind: "wish";
   readonly state: "due" | "out" | "ended";
   readonly force?: { readonly seen: bigint | undefined };
-  readonly previous?: string;
 }
 
 interface NoWish {
@@ -48,6 +47,7 @@ const NO_WISH: NoWish = { kind: "none", goesBy: "release" };
 export interface Lease {
   readonly me: { readonly session: string; readonly process: string };
   readonly host: Wish | NoWish;
+  readonly previous: string | undefined;
   readonly isRefused: boolean;
   readonly epoch: bigint | undefined;
   readonly stale: boolean;
@@ -77,6 +77,7 @@ export function newLease(me: Lease["me"]): Lease {
   return {
     me,
     host: NO_WISH,
+    previous: undefined,
     isRefused: false,
     epoch: undefined,
     stale: false,
@@ -99,21 +100,21 @@ export function newLease(me: Lease["me"]): Lease {
 
 export function want(lease: Lease, now: number, previous?: string): Lease {
   return {
-    ...wished(lease, { previous }),
+    ...wished(lease),
+    previous: previous ?? lease.previous,
     claim: renewal(lease, now),
     said: lease.epoch === undefined ? undefined : lease.said,
   };
 }
 
 export function take(lease: Lease, seen: bigint | undefined): Lease {
-  return { ...wished(lease, { force: { seen } }), said: undefined };
+  return { ...wished(lease, { seen }), said: undefined };
 }
 
-function wished(lease: Lease, wish: Pick<Wish, "force" | "previous">): Lease {
-  const before = lease.host.kind === "wish" ? lease.host.previous : undefined;
+function wished(lease: Lease, force?: Wish["force"]): Lease {
   return {
     ...lease,
-    host: { kind: "wish", state: "due", ...wish, previous: wish.previous ?? before },
+    host: { kind: "wish", state: "due", ...(force === undefined ? {} : { force }) },
     leaving: lease.epoch === undefined ? undefined : lease.leaving,
   };
 }
@@ -165,8 +166,7 @@ export function nextCall(
   if (lease.leaving !== undefined && lease.epoch !== undefined) {
     return settled ? { call: release(lease, lease.epoch) } : {};
   }
-  const named = lease.host.kind === "wish" ? lease.host.previous : undefined;
-  const previous = named === undefined ? {} : { previous: named };
+  const previous = lease.previous === undefined ? {} : { previous: lease.previous };
   const force = dueWish(lease)?.force;
   if (force !== undefined) {
     const seen = force.seen === undefined ? {} : { seen: force.seen };
@@ -236,6 +236,7 @@ export function claimAnswered(
     const held: Lease = {
       ...lease,
       host: holds(lease.host),
+      previous: undefined,
       isRefused: false,
       claim: due === undefined ? undefined : lease.claim,
       pendings: 0,
@@ -245,7 +246,7 @@ export function claimAnswered(
     };
     const mail = epoch !== lease.epoch || lease.stale ? "hold" : undefined;
     if (lease.leaving !== undefined) return change({ ...held, epoch }, undefined, mail);
-    if (lease.host.kind === "none") return change({ ...lease, stray: epoch });
+    if (lease.host.kind === "none") return change({ ...lease, previous: undefined, stray: epoch });
     return change({ ...held, epoch }, { kind: "held" }, mail);
   }
   if (answer.reason === "not_allowed") {
@@ -266,6 +267,7 @@ export function readAnswered(
   const isLast = before.lookedAt - before.claimedAt >= CLAIM_CAN_ARRIVE_MS;
   const lease: Lease = {
     ...(isInPlace ? withWish(before, "due") : before),
+    previous: isMine ? undefined : before.previous,
     open: undefined,
     claimedAt: isLast && !isMine ? NEVER : before.claimedAt,
   };
@@ -304,9 +306,7 @@ export function readAnswered(
 }
 
 function holds(host: Lease["host"]): Lease["host"] {
-  if (host.kind === "none") return host;
-  const { previous: _, ...wish } = host;
-  return wish.state === "out" ? { kind: "wish", state: "ended" } : wish;
+  return host.kind === "wish" && host.state === "out" ? { kind: "wish", state: "ended" } : host;
 }
 
 function isHeldBy(me: Lease["me"], holder: RoleLeaseHolder | null): holder is RoleLeaseHolder {
