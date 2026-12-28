@@ -11,7 +11,7 @@ var _ = declareSettingGroup(settingGroup{
 			Description: "The id of the model each of the card's requests names; the capability route names it too."},
 		{Name: "DISPATCH_COMMAND_BAR_MODEL_KEY_FILE", Required: "when another `DISPATCH_COMMAND_BAR_MODEL_*` setting is set and `DISPATCH_TEST_MODEL_URL` is unset",
 			Description: "Path of the file holding the key every call of the card presents, read on each call, so a rotation needs no restart. It names a file rather than being the `_FILE` form of a value. Refused beside `DISPATCH_TEST_MODEL_URL`."},
-		{Name: "DISPATCH_COMMAND_BAR_MODEL_TOKENS_PER_MINUTE", Required: "when another `DISPATCH_COMMAND_BAR_MODEL_*` setting is set",
+		{Name: "DISPATCH_COMMAND_BAR_MODEL_TOKENS_PER_MINUTE", Required: "when another `DISPATCH_COMMAND_BAR_MODEL_*` setting is set", Integer: positiveInteger,
 			Description: "The card's ceiling on its share of its deployment's quota, a positive integer of tokens a minute. Each call reserves its request's estimated tokens before it is sent, at four characters a token and with no reply bound, and gives back what it did not use, by the provider's own count, when it ends. Every call sends the card's rules and its seed's frame, so a ceiling not more than that least, " + commandBarLeastCharge + " tokens, could serve no answer and refuses startup, as does a quota `DISPATCH_MODEL_DEPLOYMENT_QUOTAS` names for the group's deployment."},
 	},
 })
