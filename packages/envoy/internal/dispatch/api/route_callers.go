@@ -7,57 +7,213 @@ import (
 	"net/http"
 	"slices"
 	"sort"
-	"strconv"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-type CallerKind uint8
+// CallerKind is routing.CallerKind: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+type CallerKind = routing.CallerKind
 
-const (
-	CallerUndeclared CallerKind = iota
-	CallerNone
-	CallerSignedIn
-	CallerBearer
-	CallerBrowser
-	CallerPerson
-	CallerPersonApprove
-	CallerOwnSession
-	CallerLegionDaemon
-	CallerRoleHolderDaemon
-	CallerResultsToken
-	CallerAuthor
-	CallerFollower
-	CallerProjectRepositoryReader
-	CallerAccessAccount
-	CallerServiceAlone
-	CallerSubscriptionRemover
-	CallerUnscoped
-	CallerProjectController
-	CallerIssueCreator
-	CallerStepWriter
-	CallerProjectDaemon
-	CallerPageOrBrokerToken
-	CallerExclusionRosterReader
-	CallerThePerson
-	CallerPersonalCredential
-	CallerAdmin
-	CallerAdminApprove
-	CallerSettings
-	CallerSettingsOrController
-	CallerBoxSession
-	CallerSessionMoveConsumer
-	CallerBrowserSignIn
-	CallerProvenSession
-	CallerPrivacyStore
-	CallerSignInPerson
-	CallerSignInApprove
-	CallerReportSession
-	CallerReportDaemon
-)
+// CallerUndeclared is routing.CallerUndeclared: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const CallerUndeclared = routing.CallerUndeclared
+
+// CallerNone is routing.CallerNone: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const CallerNone = routing.CallerNone
+
+// CallerSignedIn is routing.CallerSignedIn: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const CallerSignedIn = routing.CallerSignedIn
+
+// CallerBearer is routing.CallerBearer: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const CallerBearer = routing.CallerBearer
+
+// CallerBrowser is routing.CallerBrowser: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const CallerBrowser = routing.CallerBrowser
+
+// CallerPerson is routing.CallerPerson: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const CallerPerson = routing.CallerPerson
+
+// CallerPersonApprove is routing.CallerPersonApprove: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const CallerPersonApprove = routing.CallerPersonApprove
+
+// CallerOwnSession is routing.CallerOwnSession: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const CallerOwnSession = routing.CallerOwnSession
+
+// CallerLegionDaemon is routing.CallerLegionDaemon: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const CallerLegionDaemon = routing.CallerLegionDaemon
+
+// CallerRoleHolderDaemon is routing.CallerRoleHolderDaemon: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const CallerRoleHolderDaemon = routing.CallerRoleHolderDaemon
+
+// CallerResultsToken is routing.CallerResultsToken: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const CallerResultsToken = routing.CallerResultsToken
+
+// CallerAuthor is routing.CallerAuthor: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const CallerAuthor = routing.CallerAuthor
+
+// CallerFollower is routing.CallerFollower: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const CallerFollower = routing.CallerFollower
+
+// CallerProjectRepositoryReader is routing.CallerProjectRepositoryReader: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const CallerProjectRepositoryReader = routing.CallerProjectRepositoryReader
+
+// CallerAccessAccount is routing.CallerAccessAccount: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const CallerAccessAccount = routing.CallerAccessAccount
+
+// CallerServiceAlone is routing.CallerServiceAlone: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const CallerServiceAlone = routing.CallerServiceAlone
+
+// CallerSubscriptionRemover is routing.CallerSubscriptionRemover: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const CallerSubscriptionRemover = routing.CallerSubscriptionRemover
+
+// CallerUnscoped is routing.CallerUnscoped: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const CallerUnscoped = routing.CallerUnscoped
+
+// CallerProjectController is routing.CallerProjectController: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const CallerProjectController = routing.CallerProjectController
+
+// CallerIssueCreator is routing.CallerIssueCreator: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const CallerIssueCreator = routing.CallerIssueCreator
+
+// CallerStepWriter is routing.CallerStepWriter: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const CallerStepWriter = routing.CallerStepWriter
+
+// CallerProjectDaemon is routing.CallerProjectDaemon: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const CallerProjectDaemon = routing.CallerProjectDaemon
+
+// CallerPageOrBrokerToken is routing.CallerPageOrBrokerToken: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const CallerPageOrBrokerToken = routing.CallerPageOrBrokerToken
+
+// CallerExclusionRosterReader is routing.CallerExclusionRosterReader: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const CallerExclusionRosterReader = routing.CallerExclusionRosterReader
+
+// CallerThePerson is routing.CallerThePerson: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const CallerThePerson = routing.CallerThePerson
+
+// CallerPersonalCredential is routing.CallerPersonalCredential: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const CallerPersonalCredential = routing.CallerPersonalCredential
+
+// CallerAdmin is routing.CallerAdmin: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const CallerAdmin = routing.CallerAdmin
+
+// CallerAdminApprove is routing.CallerAdminApprove: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const CallerAdminApprove = routing.CallerAdminApprove
+
+// CallerSettings is routing.CallerSettings: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const CallerSettings = routing.CallerSettings
+
+// CallerSettingsOrController is routing.CallerSettingsOrController: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const CallerSettingsOrController = routing.CallerSettingsOrController
+
+// CallerBoxSession is routing.CallerBoxSession: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const CallerBoxSession = routing.CallerBoxSession
+
+// CallerSessionMoveConsumer is routing.CallerSessionMoveConsumer: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const CallerSessionMoveConsumer = routing.CallerSessionMoveConsumer
+
+// CallerBrowserSignIn is routing.CallerBrowserSignIn: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const CallerBrowserSignIn = routing.CallerBrowserSignIn
+
+// CallerProvenSession is routing.CallerProvenSession: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const CallerProvenSession = routing.CallerProvenSession
+
+// CallerPrivacyStore is routing.CallerPrivacyStore: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const CallerPrivacyStore = routing.CallerPrivacyStore
+
+// CallerSignInPerson is routing.CallerSignInPerson: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const CallerSignInPerson = routing.CallerSignInPerson
+
+// CallerSignInApprove is routing.CallerSignInApprove: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const CallerSignInApprove = routing.CallerSignInApprove
+
+// CallerReportSession is routing.CallerReportSession: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const CallerReportSession = routing.CallerReportSession
+
+// CallerReportDaemon is routing.CallerReportDaemon: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const CallerReportDaemon = routing.CallerReportDaemon
 
 type callerKindFacts struct {
 	name               string
@@ -80,7 +236,7 @@ type callerKindFacts struct {
 	record             bool
 }
 
-func (kind callerKind) facts() callerKindFacts {
+func callerKindFactsOf(kind CallerKind) callerKindFacts {
 	switch kind {
 	case callerUndeclared:
 		return callerKindFacts{name: "callerUndeclared"}
@@ -258,49 +414,34 @@ func refusesAPerson(_ *server, _ *http.Request, actor model.Actor, _ bool) bool 
 	return actor.Credential.Holds(model.ScopePerson)
 }
 
-// String is the kind's name as this file declares it.
-func (kind callerKind) String() string {
-	if name := kind.facts().name; name != "" {
-		return name
-	}
-	return "callerKind(" + strconv.Itoa(int(kind)) + ")"
+// Caller is routing.Caller: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+type Caller = routing.Caller
+
+func callerRuleAuth(rule Caller) string {
+	return callerKindFactsOf(rule.Kind).auth
 }
 
-type Caller struct {
-	Kind CallerKind
-	// Refusal is the code a callerBearer route answers a person at a browser with, since each
-	// bearer route names its own (bearerRefusalMessage). Every other kind's code is its kind's
-	// (refusalCode), and register refuses a rule of another kind that names one.
-	Refusal apicode.Code
-	// Record is the record a callerLegionDaemon or callerStepWriter route writes, as its refusal of
-	// a writer that is no daemon of the issue names it: "a step record", "a plan"
-	// (refuseNotTheDaemon).
-	Record string
+func callerRuleScopes(rule Caller) Scopes {
+	return callerKindFactsOf(rule.Kind).scopes
 }
 
-func (rule callerRule) auth() string {
-	return rule.Kind.facts().auth
+func callerRuleAlternative(rule Caller) ScopeRule {
+	return callerKindFactsOf(rule.Kind).alternative
 }
 
-func (rule callerRule) scopes() routeScopeSet {
-	return rule.Kind.facts().scopes
-}
-
-func (rule callerRule) alternative() scopeRule {
-	return rule.Kind.facts().alternative
-}
-
-func (rule callerRule) refusalCode() apicode.Code {
-	if rule.Kind == callerBearer {
+func callerRuleRefusalCode(rule Caller) apicode.Code {
+	if rule.Kind == CallerBearer {
 		return rule.Refusal
 	}
-	return rule.Kind.facts().code
+	return callerKindFactsOf(rule.Kind).code
 }
 
 func callerRuleRefusals(routes []apiRoute, sockets []routeDecl) []string {
 	var refused []string
 	refuse := func(name string, rule callerRule) {
-		facts := rule.Kind.facts()
+		facts := callerKindFactsOf(rule.Kind)
 		switch lack := facts.lacks(); {
 		case rule.Kind == callerUndeclared:
 			refused = append(refused, name+": states no caller rule (Caller)")
@@ -315,7 +456,7 @@ func callerRuleRefusals(routes []apiRoute, sockets []routeDecl) []string {
 			}
 		case !rule.Refusal.IsZero():
 			refused = append(refused, name+": its caller rule is "+facts.name+", whose refusal is its kind's ("+
-				rule.refusalCode().Name()+"), and it names the Refusal "+rule.Refusal.Name()+": only a callerBearer rule names its own")
+				callerRuleRefusalCode(rule).Name()+"), and it names the Refusal "+rule.Refusal.Name()+": only a callerBearer rule names its own")
 		case facts.record && rule.Record == "":
 			refused = append(refused, name+": its caller rule is "+facts.name+" and names no Record, the record its refusal names")
 		}
@@ -323,7 +464,7 @@ func callerRuleRefusals(routes []apiRoute, sockets []routeDecl) []string {
 	for _, route := range routes {
 		name := route.Method + " " + route.Pattern
 		refuse(name, route.Caller)
-		facts := route.Caller.Kind.facts()
+		facts := callerKindFactsOf(route.Caller.Kind)
 		switch oneSession := addressesOneSession(route); {
 		case oneSession && !facts.ownSession && !facts.intoAnotherSession:
 			refused = append(refused, name+": writes into the session its path names, and its caller rule is "+
@@ -363,7 +504,7 @@ func declaredSocket(pattern string) routeDecl {
 }
 
 func (s *server) gateCallerScopes(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
-	facts := route.Caller.Kind.facts()
+	facts := callerKindFactsOf(route.Caller.Kind)
 	if facts.noCredential {
 		return next
 	}
@@ -408,7 +549,7 @@ func (s *server) gateCallerScopes(route apiRoute, next http.HandlerFunc) http.Ha
 
 func (s *server) gateCallerRule(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	rule := route.Caller
-	facts := rule.Kind.facts()
+	facts := callerKindFactsOf(rule.Kind)
 	if facts.ownSession {
 		if !addressesOneSession(route) {
 			return next
@@ -489,12 +630,12 @@ func (s *server) admittedCredential(w http.ResponseWriter, r *http.Request) (*mo
 }
 
 func (s *server) refuseCaller(w http.ResponseWriter, r *http.Request, rule callerRule) {
-	facts := rule.Kind.facts()
+	facts := callerKindFactsOf(rule.Kind)
 	if facts.refuse != nil {
 		facts.refuse(s, w, r, rule)
 		return
 	}
-	writeError(w, r, rule.refusalCode(), facts.message)
+	writeError(w, r, callerRuleRefusalCode(rule), facts.message)
 }
 
 func refuseBearer(_ *server, w http.ResponseWriter, r *http.Request, rule callerRule) {
@@ -505,7 +646,7 @@ func refuseBearer(_ *server, w http.ResponseWriter, r *http.Request, rule caller
 func refuseRemovalOfAnotherSession(_ *server, w http.ResponseWriter, r *http.Request, rule callerRule) {
 	refuseMissingScope(w, r, model.ScopePerson, fmt.Sprintf(
 		"a session may remove only its own subscription; removing session %s's needs the %s scope",
-		r.PathValue(rule.Kind.facts().path), model.ScopePerson))
+		r.PathValue(callerKindFactsOf(rule.Kind).path), model.ScopePerson))
 }
 
 func bearerRefusalMessage(refusal apicode.Code) (message string, known bool) {
@@ -521,25 +662,25 @@ func bearerRefusalMessage(refusal apicode.Code) (message string, known bool) {
 }
 
 func (s *server) refuseNotTheDaemon(w http.ResponseWriter, r *http.Request, rule callerRule) {
-	key := r.PathValue(rule.Kind.facts().path)
+	key := r.PathValue(callerKindFactsOf(rule.Kind).path)
 	daemon := legionDaemonSessionOf(key)
 	switch rule.Kind {
 	case callerRoleHolderDaemon:
-		writeError(w, r, rule.refusalCode(), fmt.Sprintf(
+		writeError(w, r, callerRuleRefusalCode(rule), fmt.Sprintf(
 			"only a Legion daemon names the sessions that hold the roles of %s: the daemon of project %s, as session %s on a credential that acts for no person or on its own broker token, which holds %s and proves that session, or another project's daemon, as session legion-daemon:<P> with a broker token that holds %s, names P and proves that session.",
 			key, legionProjectOf(key), daemon, model.ScopeLegionStatus, model.ScopeLegionStatus))
 	case callerStepWriter:
-		writeError(w, r, rule.refusalCode(), fmt.Sprintf(
+		writeError(w, r, callerRuleRefusalCode(rule), fmt.Sprintf(
 			"only %s; or, for a run of role %s alone, the issue's assignee, on a credential that holds the %s scope",
 			issueDaemonText(rule.Record, key), workflowstore.RoleAcceptance, model.ScopePerson))
 	default:
-		writeError(w, r, rule.refusalCode(), "only "+issueDaemonText(rule.Record, key))
+		writeError(w, r, callerRuleRefusalCode(rule), "only "+issueDaemonText(rule.Record, key))
 	}
 }
 
 func (s *server) socketGate(pattern string, next http.HandlerFunc) http.HandlerFunc {
 	socket := declaredSocket(pattern)
-	if gate := socket.Caller.Kind.facts().socketGate; gate != nil {
+	if gate := callerKindFactsOf(socket.Caller.Kind).socketGate; gate != nil {
 		return gate(s, next)
 	}
 	route := apiRoute{routeRow: routeRow{Method: socket.Method, Pattern: socket.Pattern, Caller: socket.Caller}}

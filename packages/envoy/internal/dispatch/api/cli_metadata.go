@@ -5,50 +5,44 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-type CLIInput struct {
-	In   RequestPart `json:"in"`
-	Name string      `json:"name"`
-}
+// CLIInput is routing.CLIInput: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+type CLIInput = routing.CLIInput
 
-type CLIFixed struct {
-	CLIInput
-	Value any `json:"value"`
-}
+// CLIFixed is routing.CLIFixed: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+type CLIFixed = routing.CLIFixed
 
-type CLIBind struct {
-	CLIInput
-	Item bool   `json:"item,omitempty"`
-	Flag string `json:"flag,omitempty"`
-}
+// CLIBind is routing.CLIBind: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+type CLIBind = routing.CLIBind
 
-type CLIVariant struct {
-	TargetFlag string   `json:"target_flag"`
-	Flags      []string `json:"flags"`
-	Output     string   `json:"output"`
-}
+// CLIVariant is routing.CLIVariant: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+type CLIVariant = routing.CLIVariant
 
-type CLICompletion struct {
-	Flag      string `json:"flag"`
-	Operation string `json:"operation"`
-}
+// CLICompletion is routing.CLICompletion: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+type CLICompletion = routing.CLICompletion
 
-type CLIBinding struct {
-	Path     string          `json:"path"`
-	Fixed    []CLIFixed      `json:"fixed,omitempty"`
-	Bind     []CLIBind       `json:"bind,omitempty"`
-	Variant  *CLIVariant     `json:"variant,omitempty"`
-	Examples []string        `json:"examples"`
-	Text     []string        `json:"text,omitempty"`
-	Complete []CLICompletion `json:"complete,omitempty"`
-}
+// CLIBinding is routing.CLIBinding: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+type CLIBinding = routing.CLIBinding
 
-type DataCheck struct {
-	Check string   `json:"check"`
-	Input CLIInput `json:"input"`
-	Code  string   `json:"code"`
-}
+// DataCheck is routing.DataCheck: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+type DataCheck = routing.DataCheck
 
 type cliPathUse struct {
 	row     string
