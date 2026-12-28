@@ -940,15 +940,38 @@ func TestAConnectionTheAbortDoesNotKeepIsClosedWithOneCancel(t *testing.T) {
 
 // TestAConnectionTheAbortGivesUpKeepsItsPlaceUntilItsBackendEnds: two clients leave while the
 // cancels of their statements go unanswered, and two more requests come. A pool of two never holds
-// more than two sessions at the database, so the new requests wait until a backend has ended.
+// more than two sessions at the database, so the new requests wait until a backend has ended. pgx
+// ends the watch of a single statement before it closes the connection, and that of a batch after,
+// so each has a row.
 //
 //nolint:paralleltest // both statements run until the abort bound has passed, and the parallel tests' load could delay the later cancels.
 func TestAConnectionTheAbortGivesUpKeepsItsPlaceUntilItsBackendEnds(t *testing.T) {
-	const places = 2
 	database := openTestStore(t)
+	for _, row := range []struct {
+		name  string
+		sleep func(ctx context.Context, pool *Pool, sleep string) error
+	}{
+		{"a single statement", func(ctx context.Context, pool *Pool, sleep string) error {
+			_, err := pool.Exec(ctx, sleep, 30)
+			return err
+		}},
+		{"a batch", func(ctx context.Context, pool *Pool, sleep string) error {
+			var batch pgx.Batch
+			batch.Queue("select 1")
+			batch.Queue(sleep, 30)
+			return pool.SendBatch(ctx, &batch).Close()
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) { requirePlacesKeptByTheAbort(t, database, row.name, row.sleep) })
+	}
+}
+
+func requirePlacesKeptByTheAbort(t *testing.T, database *Store, name string, sleep func(ctx context.Context, pool *Pool, sleep string) error) {
+	t.Helper()
+	const places = 2
 	watch := database.Pool
 	proxy := aborttest.NewCancelProxy(t, watch.Config().ConnConfig, aborttest.CloseCancelAtOnce, nil, AbortedStatementBound)
-	const application = "abort-places"
+	application := "abort places, " + name
 	pool := abortPool(t, database, func(config *pgxpool.Config) {
 		proxy.Carries(places)(config)
 		config.ConnConfig.RuntimeParams["application_name"] = application
@@ -961,15 +984,13 @@ func TestAConnectionTheAbortGivesUpKeepsItsPlaceUntilItsBackendEnds(t *testing.T
 		return n
 	}
 	warmConnections(t, pool.pool, places)
-	const marker = "abort places"
 	left := make([]*aborttest.Request, places)
 	for i := range left {
 		left[i] = aborttest.Serve(t, func(ctx context.Context) error {
-			_, err := pool.Exec(ctx, "select pg_sleep(30) /* "+marker+" */")
-			return err
+			return sleep(ctx, pool, "select pg_sleep($1::float8) /* "+application+" */")
 		})
 	}
-	backends := awaitRunning(t, watch, marker, false, places, left...)
+	backends := awaitRunning(t, watch, application, false, places, left...)
 	for _, request := range left {
 		request.End()
 	}
