@@ -1,0 +1,1033 @@
+diff --git a/packages/claude-envoy/src/codex/codex-delivery.ts b/packages/claude-envoy/src/codex/codex-delivery.ts
+index 0e2d66b18..d637a2f7b 100644
+--- a/packages/claude-envoy/src/codex/codex-delivery.ts
++++ b/packages/claude-envoy/src/codex/codex-delivery.ts
+@@ -61,6 +61,7 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
+   let ended = false
+   const waiting = new Map<string, Waiter>()
+   let sweeping: Promise<void> = Promise.resolve()
++  let inserting: Promise<void> = Promise.resolve()
+ 
+   const sweepOnce = async (): Promise<void> => {
+     const directories = new Set([options.inboxDirectory(options.sessionId())])
+@@ -151,49 +152,58 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
+     }
+   }
+ 
++  const insert = async (item: CodexInboxItem) => {
++    requireOpen()
++    const ready = sweeping.then(() => options.synchronize?.())
++    sweeping = ready.then(
++      () => undefined,
++      () => undefined,
++    )
++    const bindingCurrent = await ready
++    requireOpen()
++    if (bindingCurrent !== undefined && !bindingCurrent()) {
++      throw new Error(
++        "the Codex session changed while its transcript was being read; the message is sent again",
++      )
++    }
++    if (!running) {
++      await options.queue({ ...item, content: queuedPrompt(item) })
++      return
++    }
++    const sessionId = options.sessionId()
++    const directory = options.inboxDirectory(sessionId)
++    const name = inboxItemName()
++    const written = Promise.withResolvers<void>()
++    written.promise.catch(() => undefined)
++    const landed = Promise.withResolvers<boolean>()
++    waiting.set(name, {
++      sessionId,
++      directory,
++      item,
++      landed: landed.promise,
++      resolve: written.resolve,
++      reject: written.reject,
++    })
++    try {
++      await putInbox(directory, item, name)
++      landed.resolve(true)
++    } catch (error) {
++      landed.resolve(false)
++      waiting.delete(name)
++      throw error
++    }
++    if (!running && !ended) void sweep()
++    return { taken: written.promise }
++  }
++
+   return {
+     async deliver(item) {
+-      requireOpen()
+-      const ready = sweeping.then(() => options.synchronize?.())
+-      sweeping = ready.then(
++      const inserted = inserting.then(() => insert(item))
++      inserting = inserted.then(
+         () => undefined,
+         () => undefined,
+       )
+-      const bindingCurrent = await ready
+-      requireOpen()
+-      if (bindingCurrent !== undefined && !bindingCurrent()) {
+-        throw new Error(
+-          "the Codex session changed while its transcript was being read; the message is sent again",
+-        )
+-      }
+-      if (!running) {
+-        await options.queue({ ...item, content: queuedPrompt(item) })
+-        return
+-      }
+-      const sessionId = options.sessionId()
+-      const directory = options.inboxDirectory(sessionId)
+-      const name = inboxItemName()
+-      const written = Promise.withResolvers<void>()
+-      written.promise.catch(() => undefined)
+-      const landed = Promise.withResolvers<boolean>()
+-      waiting.set(name, {
+-        sessionId,
+-        directory,
+-        item,
+-        landed: landed.promise,
+-        resolve: written.resolve,
+-        reject: written.reject,
+-      })
+-      try {
+-        await putInbox(directory, item, name)
+-        landed.resolve(true)
+-      } catch (error) {
+-        landed.resolve(false)
+-        waiting.delete(name)
+-        throw error
+-      }
+-      if (!running && !ended) void sweep()
+-      await written.promise
++      await (await inserted)?.taken
+     },
+     turnStarted() {
+       running = true
+diff --git a/packages/claude-envoy/src/codex/codex-user-turns.ts b/packages/claude-envoy/src/codex/codex-user-turns.ts
+index f536427b0..85115444f 100644
+--- a/packages/claude-envoy/src/codex/codex-user-turns.ts
++++ b/packages/claude-envoy/src/codex/codex-user-turns.ts
+@@ -284,18 +284,9 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): CodexU
+   // so a frame that arrives while it waits for Codex or for saved replies goes after every Send it
+   // restores. The pass leaves the queue once each Send is submitted to Codex: Codex's own take of
+   // a Send, which can wait for a hook or a sweep, is awaited outside the queue and the attempt.
+-  // A Send the pass leaves to its attempt's current owner and hands over later takes a place of
+-  // its own.
+   const recover = async (): Promise<void> => {
+     const native: Promise<void>[] = []
+-    let inPass = true
+-    await inOrder(async () => {
+-      try {
+-        await recoveryPass(native, () => inPass)
+-      } finally {
+-        inPass = false
+-      }
+-    })
++    await inOrder(() => recoveryPass(native))
+     for (const result of await Promise.allSettled(native)) {
+       if (result.status === "rejected") {
+         warn(`could not recover a Codex message: ${messageFor(result.reason)}`)
+@@ -303,7 +294,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): CodexU
+     }
+   }
+ 
+-  const recoveryPass = async (native: Promise<void>[], inPass: () => boolean): Promise<void> => {
++  const recoveryPass = async (native: Promise<void>[]): Promise<void> => {
+     const actorId = options.sessionId()
+     try {
+       await options.nativeReady?.()
+@@ -328,6 +319,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): CodexU
+       hostHolds: (key) => submitted.has(key) && !hostWrote(key),
+       recovery: {
+         kind: "handoff",
++        ordered: true,
+         async handoff(accepted) {
+           checkActor(actorId)
+           const { delivery, turn } = accepted
+@@ -345,21 +337,14 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): CodexU
+             })
+             return
+           }
+-          const handOver = () =>
+-            handOverOnceRecorded(
+-              accepted,
+-              actorId,
+-              () => checkActor(actorId),
+-              () => undefined,
+-              (act) => act(),
+-            )
+-          if (inPass()) {
+-            const handed = await handOver()
+-            if (handed !== undefined) native.push(handed.queued)
+-            return
+-          }
+-          const handed = await inOrder(handOver)
+-          await handed?.queued
++          const handed = await handOverOnceRecorded(
++            accepted,
++            actorId,
++            () => checkActor(actorId),
++            () => undefined,
++            (act) => act(),
++          )
++          if (handed !== undefined) native.push(handed.queued)
+         },
+       },
+       warn: (id, error) => warn(`could not recover Codex message ${id}: ${messageFor(error)}`),
+diff --git a/packages/claude-envoy/tests/codex-delivery.test.ts b/packages/claude-envoy/tests/codex-delivery.test.ts
+index 971017114..11d00ba57 100644
+--- a/packages/claude-envoy/tests/codex-delivery.test.ts
++++ b/packages/claude-envoy/tests/codex-delivery.test.ts
+@@ -234,6 +234,33 @@ describe("createCodexDelivery", () => {
+ 
+   afterEach(() => mock.restore())
+ 
++  test("a turn ending during the first insert cannot queue a later Send ahead of it", async () => {
++    const directory = inbox()
++    const { delivery, queued } = harness(directory)
++    const entered = Promise.withResolvers<void>()
++    const release = Promise.withResolvers<void>()
++    spyOn(codexInbox, "putInbox").mockImplementation(async (dir, item, name) => {
++      if (item.content === "first") {
++        entered.resolve()
++        await release.promise
++      }
++      return realPutInbox(dir, item, name)
++    })
++    delivery.turnStarted()
++    const first = delivery.deliver({ content: "first" })
++    await entered.promise
++    const second = delivery.deliver({ content: "second" })
++    try {
++      await delivery.turnEnded()
++      release.resolve()
++      await Promise.all([first, second])
++      expect(queued).toEqual(["first", "second"])
++    } finally {
++      release.resolve()
++      await delivery.stop()
++    }
++  })
++
+   function duringPut(landed: boolean, between: () => unknown): Promise<void> {
+     const ran = Promise.withResolvers<void>()
+     spyOn(codexInbox, "putInbox").mockImplementation(async (...args) => {
+diff --git a/packages/claude-envoy/tests/codex-handoff-record.test.ts b/packages/claude-envoy/tests/codex-handoff-record.test.ts
+index cf97bb857..f93880573 100644
+--- a/packages/claude-envoy/tests/codex-handoff-record.test.ts
++++ b/packages/claude-envoy/tests/codex-handoff-record.test.ts
+@@ -1,7 +1,8 @@
+ import { afterEach, expect, test } from "bun:test"
+ import type { DispatchDelivery, RenderInboundResult } from "@legion/envoy-client/delivery"
+ import { type DispatchClient, DispatchServiceError } from "@legion/envoy-client/dispatch-http"
+-import { resetUserTurnAcceptsForTests } from "@legion/pi-shared/accept-user-turn"
++import { actOnAttempt, resetUserTurnAcceptsForTests } from "@legion/pi-shared/accept-user-turn"
++import { handledAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
+ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
+ import { until } from "@legion/test-fixtures/wait"
+ import { createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
+@@ -316,3 +317,25 @@ test("a fresh frame that arrives while a restarted process's recovery waits for
+     `deliver ${FRESH} after handoff recorded`,
+   ])
+ })
++
++test("a deferred reservation retains its order when the attempt owner leaves", async () => {
++  const session = await codexSession("busy-first", () => undefined)
++  const first = await session.router()
++  for (const id of [MESSAGE, LATER]) {
++    await first.prepare(frame(id), () => undefined, () => undefined)
++  }
++  resetUserTurnAcceptsForTests()
++  const router = await session.router()
++  const release = Promise.withResolvers<void>()
++  const owner = actOnAttempt(handledAttemptKey(MESSAGE, 1), () => release.promise)
++  const recovering = router.recover()
++  const fresh = await router.prepare(frame(FRESH), () => undefined, () => undefined)
++  const handing = fresh?.handoff()
++  release.resolve()
++  await Promise.all([owner, recovering, handing])
++  expect(session.calls.filter((call) => call.startsWith("deliver"))).toEqual([
++    `deliver ${MESSAGE} after handoff recorded`,
++    `deliver ${LATER} after handoff recorded`,
++    `deliver ${FRESH} after handoff recorded`,
++  ])
++})
+diff --git a/packages/dispatch/web/src/features/agent-view/AgentConversationPage.reply-first.test.tsx b/packages/dispatch/web/src/features/agent-view/AgentConversationPage.reply-first.test.tsx
+index dbbfd94f0..1f9576804 100644
+--- a/packages/dispatch/web/src/features/agent-view/AgentConversationPage.reply-first.test.tsx
++++ b/packages/dispatch/web/src/features/agent-view/AgentConversationPage.reply-first.test.tsx
+@@ -670,6 +670,7 @@ for (const reason of ["record_unsaved", "behind_undecided"] as const) {
+ for (const end of ["gone", "expired"] as const) {
+   test(`an output hold never turns a ${end} attempt into Delivered or Retry`, async () => {
+     const read = acceptedSend(false, {
++      handoff: "pending",
+       write_receipt: end === "expired" ? "unconfirmed" : "pending",
+       ...(end === "expired" ? { write_receipt_expired_at: "2026-09-27T21:16:18Z" } : {}),
+       state: end === "expired" ? "failed" : "sent",
+@@ -716,6 +717,7 @@ for (const end of ["gone", "expired"] as const) {
+ 
+ test("a gone session keeps its held attempt explanation beside the late-resume outcome", async () => {
+   const read = acceptedSend(false, {
++    handoff: "pending",
+     write_receipt: "pending",
+     held_reason: "record_unsaved",
+     held_at: "2026-09-27T21:16:17Z",
+diff --git a/packages/dispatch/web/src/features/agent-view/AgentConversationPage.test.tsx b/packages/dispatch/web/src/features/agent-view/AgentConversationPage.test.tsx
+index f48a9f4f5..7d4bb34fe 100644
+--- a/packages/dispatch/web/src/features/agent-view/AgentConversationPage.test.tsx
++++ b/packages/dispatch/web/src/features/agent-view/AgentConversationPage.test.tsx
+@@ -1792,6 +1792,7 @@ test("the live view follows pending, unconfirmed and late written Sends without
+           reply_id: null,
+           session_id: SESSION,
+           state: write_receipt === "unconfirmed" ? "failed" : "sent",
++          handoff: "pending",
+           write_receipt,
+           ...(write_receipt === "unconfirmed"
+             ? { write_receipt_expired_at: "2026-09-27T22:16:16Z" }
+@@ -1953,13 +1954,13 @@ for (const [name, fields, own, drawn] of [
+   ],
+   [
+     "held because its record cannot be saved, past Dispatch's expiry",
+-    { ...EXPIRED, held_reason: "record_unsaved" },
++    { ...EXPIRED, handoff: "pending", held_reason: "record_unsaved" },
+     [LATE_RESUME_LINE, RECORD_HELD_LINE],
+     [RECORD_HELD_LINE],
+   ],
+   [
+     "held behind a message the session has not confirmed, past Dispatch's expiry",
+-    { ...EXPIRED, held_reason: "behind_undecided" },
++    { ...EXPIRED, handoff: "pending", held_reason: "behind_undecided" },
+     [LATE_RESUME_LINE, BEHIND_HELD_LINE],
+     [BEHIND_HELD_LINE],
+   ],
+@@ -2236,6 +2237,7 @@ test("the live view replaces the unconfirmed notice with a host's refusal stored
+           reply_id: null,
+           session_id: SESSION,
+           state: "failed",
++          handoff: "pending",
+           write_receipt: "unconfirmed",
+           ...outcome,
+         },
+diff --git a/packages/dispatch/web/src/features/conversation/TargetedMessageCard.reply-first.test.tsx b/packages/dispatch/web/src/features/conversation/TargetedMessageCard.reply-first.test.tsx
+index 06fea9b03..6e781eeda 100644
+--- a/packages/dispatch/web/src/features/conversation/TargetedMessageCard.reply-first.test.tsx
++++ b/packages/dispatch/web/src/features/conversation/TargetedMessageCard.reply-first.test.tsx
+@@ -132,6 +132,7 @@ test("the delivery card shows held reasons beside the pending receipt and remove
+ for (const end of ["gone", "expired"] as const) {
+   test(`a ${end} session's held card keeps its held explanation beside the late-resume warning without Retry`, () => {
+     const held = acceptedRow({
++      handoff: "pending",
+       write_receipt: end === "expired" ? "unconfirmed" : "pending",
+       ...(end === "expired" ? { write_receipt_expired_at: "2026-10-12T01:00:06Z" } : {}),
+       state: end === "expired" ? "failed" : "sent",
+@@ -258,7 +259,7 @@ for (const end of ["gone", "expired"] as const) {
+       expect(screen.queryByText(WAITING)).not.toBeInTheDocument();
+       expect(screen.queryByText(/^Failed:/)).not.toBeInTheDocument();
+       expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+-      view.rerender(endedCard(end, { held_reason: "behind_undecided" }));
++      view.rerender(endedCard(end, { handoff: "pending", held_reason: "behind_undecided" }));
+       expect(screen.getByText(/It may still arrive if the session resumes/)).toBeInTheDocument();
+       expect(
+         screen.getByText("Held: waiting behind an earlier message the session has not confirmed")
+@@ -380,7 +381,7 @@ for (const end of ["live", "gone"] as const) {
+         card(deliveryAttempts([attempt], "planner", "session:planner", [{ session_id: listed }]));
+       const view = render(drawn(accepted));
+       try {
+-        if (held) {
++        if (held || end === "gone") {
+           expect(screen.getByText(UNDECIDED_INPUT)).toBeInTheDocument();
+           expect(screen.queryByText(/Delivered to/)).not.toBeInTheDocument();
+         } else {
+@@ -402,6 +403,7 @@ for (const end of ["live", "gone"] as const) {
+ 
+ test("a cannot-tell reply ranks above Dispatch's own expiry and a gone session; without it the expiry shows", () => {
+   const expired = codedReply({
++    handoff: "pending",
+     write_receipt: "unconfirmed",
+     write_receipt_expired_at: "2026-10-12T02:00:00Z",
+     state: "failed",
+@@ -458,6 +460,22 @@ test("a written receipt or a reply after a cannot-tell reply reads decided, not
+ 
+ const NOT_DELIVERED = /^Not delivered: the session ended without confirming a transcript write/;
+ 
++for (const receipt of [true, false]) {
++  test(`losing the owner without a handoff gate or take stays undecided (receipt=${receipt})`, () => {
++    const view = render(endedCard("gone", { held_reason: null }, receipt));
++    try {
++      expect(screen.getByText(UNDECIDED_INPUT)).toBeInTheDocument();
++      expect(screen.queryByText(/^Delivered to|^Not delivered|^Failed:/)).not.toBeInTheDocument();
++      expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
++      view.rerender(endedCard("gone", { write_receipt: "written" }));
++      expect(screen.getByText(/Delivered to/)).toBeInTheDocument();
++      expect(screen.queryByText(UNDECIDED_INPUT)).not.toBeInTheDocument();
++    } finally {
++      view.unmount();
++    }
++  });
++}
++
+ test("a gone session's Send queued behind its running turn, its handoff never recorded, reads not delivered", () => {
+   const view = render(endedCard("gone", { handoff: "pending", held_reason: null }));
+   try {
+diff --git a/packages/dispatch/web/src/features/conversation/TargetedMessageCard.test.tsx b/packages/dispatch/web/src/features/conversation/TargetedMessageCard.test.tsx
+index d41cf9cef..e0b5df869 100644
+--- a/packages/dispatch/web/src/features/conversation/TargetedMessageCard.test.tsx
++++ b/packages/dispatch/web/src/features/conversation/TargetedMessageCard.test.tsx
+@@ -386,6 +386,7 @@ test("a host's refusal stored after Dispatch's own expiry replaces the unconfirm
+           reply_id: null,
+           session_id: "planner",
+           state: "failed",
++          handoff: "pending",
+           write_receipt: "unconfirmed",
+           ...outcome,
+         },
+diff --git a/packages/dispatch/web/src/features/conversation/attempt-outcome.ts b/packages/dispatch/web/src/features/conversation/attempt-outcome.ts
+index 1dc9bfea7..86868659b 100644
+--- a/packages/dispatch/web/src/features/conversation/attempt-outcome.ts
++++ b/packages/dispatch/web/src/features/conversation/attempt-outcome.ts
+@@ -83,13 +83,11 @@ export function attemptOutcome(
+   if (latest.writeReceipt === "written") return "written";
+   if (latest.writeReceipt === "taken") return "taken";
+   if (latest.replyReason === "transcript_unread") return "not-yet-known";
+-  if (latest.handoff === "recorded" && ended(latest)) return "pending";
+-  if (latest.handoff === "pending" && ended(latest)) return "unconfirmed";
+-  if (latest.heldReason != null) {
+-    if (latest.heldReason === "undecided_input" || latest.heldReason === "awaiting_take")
+-      return "pending";
+-    return ended(latest) ? "unconfirmed" : "pending";
++  if (ended(latest)) {
++    if (latest.handoff === "pending") return "unconfirmed";
++    if (latest.acceptedAs === "user_turn" || latest.handoff === "recorded") return "pending";
+   }
++  if (latest.heldReason != null) return "pending";
+   if (latest.acceptedAs === "user_turn" && latest.writeReceipt == null) return "legacy-accepted";
+   if (latest.writeReceiptExpiredAt != null) return "unconfirmed";
+   if (latest.state === "failed") return "refused";
+@@ -198,7 +196,7 @@ export function attemptLines(
+       attempt?.acceptedAs === "user_turn" ? [waitingText, notYetKnownText] : [notYetKnownText];
+     return held === undefined ? lines : [...lines, held];
+   }
+-  if (outcome === "pending" && undecided) return [undecidedInputText];
++  if (outcome === "pending" && (undecided || gone)) return [undecidedInputText];
+   const notice = nativeWriteNotice(outcome);
+   if (notice === undefined) return [];
+   return (outcome === "pending" || outcome === "unconfirmed") && held !== undefined
+diff --git a/packages/dispatch/web/src/features/conversation/delivery.reply-first.test.ts b/packages/dispatch/web/src/features/conversation/delivery.reply-first.test.ts
+index 55bb566f1..4a589df90 100644
+--- a/packages/dispatch/web/src/features/conversation/delivery.reply-first.test.ts
++++ b/packages/dispatch/web/src/features/conversation/delivery.reply-first.test.ts
+@@ -92,7 +92,7 @@ test("a cannot-tell reply ranks above an older plugin's acceptance", () => {
+   const undecided = { held_at: "2026-10-12T01:00:06Z", held_reason: "undecided_input" } as const;
+   for (const sessionGone of [false, true]) {
+     for (const [held, without] of [
+-      [{}, "legacy-accepted"],
++      [{}, sessionGone ? "pending" : "legacy-accepted"],
+       [undecided, "pending"],
+     ] as const) {
+       const accepted = row(held);
+@@ -137,6 +137,7 @@ test("Dispatch's expiry remains unconfirmed without a withdrawal", () => {
+         row({
+           error: "The host refused this input.",
+           state: "failed",
++          handoff: "pending",
+           write_receipt: "unconfirmed",
+           write_receipt_expired_at: withdrawnAt,
+         })
+diff --git a/packages/dispatch/web/src/features/inbox/ThreadBody.test.tsx b/packages/dispatch/web/src/features/inbox/ThreadBody.test.tsx
+index 8d0f30af6..4991174ce 100644
+--- a/packages/dispatch/web/src/features/inbox/ThreadBody.test.tsx
++++ b/packages/dispatch/web/src/features/inbox/ThreadBody.test.tsx
+@@ -352,6 +352,7 @@ for (const [receipt, earlierWritten] of [
+       duplicate: false,
+       envelope_id: "envelope-1",
+       error: receipt === "unconfirmed" ? "not confirmed" : null,
++      handoff: "pending",
+       held_at: null,
+       held_reason: null,
+       message_id: "message-1",
+diff --git a/packages/envoy/.changes/unreleased/pr7226-Added-20261217010000.yaml b/packages/envoy/.changes/unreleased/pr7226-Added-20261217010000.yaml
+index 3487281fc..240d2c2b3 100644
+--- a/packages/envoy/.changes/unreleased/pr7226-Added-20261217010000.yaml
++++ b/packages/envoy/.changes/unreleased/pr7226-Added-20261217010000.yaml
+@@ -13,11 +13,11 @@ body: |-
+   receipt replaces it, and it never replaces a written one. A migration adds the nullable handoff,
+   handed_over_at and taken columns with not-valid checks and widens the receipt check to taken,
+   rewriting no row.
+-  The dashboard reads a gone session's attempt by its handoff record where the session records
+-  one: a recorded handoff reads "Held: the session has not confirmed whether this message arrived.
+-  Sending it again may run it twice." in the waiting line's place, and one never recorded reads
+-  "Not delivered: the session ended without confirming a transcript write or storing a reply. …",
+-  with no Retry either way; an attempt of a session that records no handoff reads as before. A
++  For a gone session, the dashboard shows "Held: the session has not confirmed whether this
++  message arrived. Sending it again may run it twice." if the handoff was recorded or the
++  session did not use handoff records. Only a handoff still pending at the deadline lets
++  Dispatch report non-delivery. A resumed session recording that handoff cancels the expiry
++  without claiming a take. Neither outcome offers Retry. A
+   taken receipt reads on the card, the live row and the Inbox thread as "Taken by the session; its
+   transcript record is not saved yet. It was not sent again." for row_unsaved, and for
+   turn_incomplete as "Taken by the session; the session stopped before this turn finished." (or
+diff --git a/packages/envoy/internal/dispatch/api/delivery_held_policy_test.go b/packages/envoy/internal/dispatch/api/delivery_held_policy_test.go
+index 0f38a58cf..7f5684e71 100644
+--- a/packages/envoy/internal/dispatch/api/delivery_held_policy_test.go
++++ b/packages/envoy/internal/dispatch/api/delivery_held_policy_test.go
+@@ -131,7 +131,7 @@ func TestSettlingAnAttemptClearsItsHoldWithoutDerivingTheSessionCount(t *testing
+ 				setStopped(t, stream, interruptTestSession, world.message.ID)
+ 			}
+ 			if outcome == "written" || outcome == "receipt expiry" || outcome == "accepted sender failure" {
+-				world.accept(t, "required")
++				world.accept(t, "handoff")
+ 			}
+ 			reportAttemptHeld(t, world, 1, "record_unsaved")
+ 			held := world.read(t)
+diff --git a/packages/envoy/internal/dispatch/api/delivery_reply_reason_test.go b/packages/envoy/internal/dispatch/api/delivery_reply_reason_test.go
+index b2a4cc9f0..c4d8655e2 100644
+--- a/packages/envoy/internal/dispatch/api/delivery_reply_reason_test.go
++++ b/packages/envoy/internal/dispatch/api/delivery_reply_reason_test.go
+@@ -167,7 +167,7 @@ func TestATranscriptUnreadReplyStaysBesideALaterReceiptOrExpiry(t *testing.T) {
+ 	t.Run("expiry", func(t *testing.T) {
+ 		t.Parallel()
+ 		world := newWriteReceiptWorld(t)
+-		world.accept(t, "required")
++		world.accept(t, "handoff")
+ 		reportAttemptHeld(t, world, 1, "undecided_input")
+ 		if code, answer := postAttemptReply(t, world, "v1", map[string]any{"error": cannotTellReply, "reason": "transcript_unread"}); code != http.StatusOK {
+ 			t.Fatalf("transcript_unread reply: %d %+v", code, answer)
+diff --git a/packages/envoy/internal/dispatch/api/message_write_receipts.go b/packages/envoy/internal/dispatch/api/message_write_receipts.go
+index 409f9b26b..a543f10b5 100644
+--- a/packages/envoy/internal/dispatch/api/message_write_receipts.go
++++ b/packages/envoy/internal/dispatch/api/message_write_receipts.go
+@@ -322,7 +322,7 @@ func (s *server) reconcileWriteReceipt(ctx context.Context, row dueWriteReceipt)
+ 	if err != nil {
+ 		return err
+ 	}
+-	if !pending || deref(locked.Handoff) == model.HandoffRecorded {
++	if !pending || deref(locked.Handoff) != model.HandoffPending {
+ 		if _, err := tx.Exec(ctx, `update message_deliveries set write_receipt_due_at = null
+ 			where message_id = $1 and attempt = $2`, row.message, row.attempt); err != nil {
+ 			return err
+@@ -359,7 +359,11 @@ func (s *server) recordDeliveryHandoff(w http.ResponseWriter, r *http.Request) {
+ 		stands: func(attempt model.MessageDelivery) bool {
+ 			return attempt.HandedOverAt != nil || messageDeliverySettled(attempt)
+ 		},
+-		set: `handoff = 'recorded', handed_over_at = now()`,
++		set: `handoff = 'recorded', handed_over_at = now(),
++			state = case when write_receipt_expired_at is not null then 'sent' else state end,
++			error = case when write_receipt_expired_at is null then error end,
++			write_receipt = case when write_receipt_expired_at is not null then 'pending' else write_receipt end,
++			write_receipt_expired_at = null`,
+ 	})
+ }
+ 
+diff --git a/packages/envoy/internal/dispatch/api/message_write_receipts_test.go b/packages/envoy/internal/dispatch/api/message_write_receipts_test.go
+index e1f2496b2..6964df6fa 100644
+--- a/packages/envoy/internal/dispatch/api/message_write_receipts_test.go
++++ b/packages/envoy/internal/dispatch/api/message_write_receipts_test.go
+@@ -147,7 +147,7 @@ func TestWriteReceiptDeadlineFindsAGoneSessionWithoutAnyHostOrSendSweep(t *testi
+ 	t.Parallel()
+ 	world := newWriteReceiptWorld(t)
+ 	world.server.deps.DeliveryGoneHorizon = 20 * time.Millisecond
+-	accepted := world.accept(t, "required")
++	accepted := world.accept(t, "handoff")
+ 	if deref(accepted.WriteReceipt) != "pending" || accepted.WrittenAt != nil {
+ 		t.Fatalf("reservation = %+v", accepted)
+ 	}
+@@ -208,7 +208,7 @@ func TestWriteReceiptKeepsALongLiveOrUnresponsiveTurnAndAnUnansweredLookup(t *te
+ func TestWriteReceiptLateNativeEvidenceCorrectsExpiryAndIsIdempotent(t *testing.T) {
+ 	t.Parallel()
+ 	world := newWriteReceiptWorld(t)
+-	world.accept(t, "required")
++	world.accept(t, "handoff")
+ 	reportAttemptHeld(t, world, 1, "record_unsaved")
+ 	held := world.read(t)
+ 	if held.HeldAt == nil {
+@@ -291,7 +291,7 @@ func TestWriteReceiptLegacyAcceptNeverBecomesNewlyMissing(t *testing.T) {
+ func TestWriteReceiptRacesReplyAndExpiryWithoutReplacingTheStoredReply(t *testing.T) {
+ 	t.Parallel()
+ 	world := newWriteReceiptWorld(t)
+-	world.accept(t, "required")
++	world.accept(t, "handoff")
+ 	row := world.due(t)
+ 	var wg sync.WaitGroup
+ 	errors := make(chan error, 1)
+@@ -674,7 +674,7 @@ func TestWriteReceiptLateNativeEvidenceKeepsTheExpiryOfAWithdrawnSend(t *testing
+ 		agentStream: stream, envoyURL: withdrawalListenerURL(t),
+ 	})
+ 	world.message = sendWithdrawalMessage(t, world.handler, "", interruptTestSession)
+-	world.accept(t, "required")
++	world.accept(t, "handoff")
+ 	if err := world.server.reconcileWriteReceipt(t.Context(), world.due(t)); err != nil {
+ 		t.Fatal(err)
+ 	}
+@@ -713,7 +713,7 @@ func TestWriteReceiptLateNativeEvidenceKeepsTheExpiryOfAWithdrawnSend(t *testing
+ func TestWriteReceiptExpiryKeepsTheReachedSessionInTheStoreCensus(t *testing.T) {
+ 	t.Parallel()
+ 	world := newWriteReceiptWorld(t)
+-	if accepted := world.accept(t, "required"); accepted.State != model.DeliveryStateSent {
++	if accepted := world.accept(t, "handoff"); accepted.State != model.DeliveryStateSent {
+ 		t.Fatalf("the accepted Send = %+v, want the attempt the listener took", accepted)
+ 	}
+ 	requireStoreCensusZero(t, world.database, "after the listener took the Send")
+@@ -794,7 +794,7 @@ func TestWriteReceiptLookupsRunConcurrentlyWithinABoundAndReconcileInDueOrder(t
+ 				}
+ 				world.message = decodeBody[model.Message](t, response)
+ 				world.message.Deliveries[0] = relayUntilSettled(t, world.server, world.database, world.message.ID, 1)
+-				world.accept(t, "required")
++				world.accept(t, "handoff")
+ 				row := dueWriteReceipt{message: world.message.ID, attempt: 1, session: session}
+ 				if err := world.database.Pool.QueryRow(t.Context(), `update message_deliveries
+ 					set write_receipt_due_at = now() - interval '1 hour' + $2::int * interval '1 second'
+@@ -933,7 +933,7 @@ func TestWriteReceiptRolledDeployOutcomesNeitherSpinNorStarveNewlyDueWork(t *tes
+ 	}
+ 	world.message = decodeBody[model.Message](t, created)
+ 	world.message.Deliveries[0] = relayUntilSettled(t, world.server, world.database, world.message.ID, 1)
+-	world.accept(t, "required")
++	world.accept(t, "handoff")
+ 	world.due(t)
+ 	world.listener.Store(0)
+ 	for range 2 {
+@@ -1077,7 +1077,7 @@ func TestWriteReceiptNativeConfirmationPreservesThePendingSettleAndRecordsALateS
+ 			}()
+ 			id := testwait.Receive(t, "the pending attempt to reach its host before settle", received)
+ 			world.message = model.Message{ID: id, Deliveries: []model.MessageDelivery{{SessionID: "s1"}}}
+-			world.accept(t, "required")
++			world.accept(t, "handoff")
+ 			requireNoSessionNode(t, world.database, "s1", "the delivery sender still owns its pending attempt")
+ 			if outcome == "expired" {
+ 				if err := world.server.reconcileWriteReceipt(t.Context(), world.due(t)); err != nil {
+@@ -1143,7 +1143,7 @@ func TestWriteReceiptReplyAndHostFailurePreserveExpiryEvidenceUntilNativeConfirm
+ 	for _, kind := range []string{"body", "error"} {
+ 		t.Run(kind, func(t *testing.T) {
+ 			world := newWriteReceiptWorld(t)
+-			world.accept(t, "required")
++			world.accept(t, "handoff")
+ 			if err := world.server.reconcileWriteReceipt(t.Context(), world.due(t)); err != nil {
+ 				t.Fatal(err)
+ 			}
+@@ -1183,7 +1183,7 @@ func TestWriteReceiptReplyAndHostFailurePreserveExpiryEvidenceUntilNativeConfirm
+ func TestWriteReceiptAHostErrorAfterAnExpiryClearsTheExpiryAndSettlesTheAttempt(t *testing.T) {
+ 	t.Parallel()
+ 	world := newWriteReceiptWorld(t)
+-	world.accept(t, "required")
++	world.accept(t, "handoff")
+ 	if err := world.server.reconcileWriteReceipt(t.Context(), world.due(t)); err != nil {
+ 		t.Fatal(err)
+ 	}
+@@ -1263,7 +1263,7 @@ func TestWriteReceiptSettlednessIsTheExpiryFactNotTheErrorText(t *testing.T) {
+ 	t.Run("an expiry in other words", func(t *testing.T) {
+ 		t.Parallel()
+ 		world := newWriteReceiptWorld(t)
+-		world.accept(t, "required")
++		world.accept(t, "handoff")
+ 		if err := world.server.reconcileWriteReceipt(t.Context(), world.due(t)); err != nil {
+ 			t.Fatal(err)
+ 		}
+@@ -1424,7 +1424,7 @@ func TestWriteReceiptAcceptedTransportFailureRecoversWithoutOverridingAHostOutco
+ 				where message_id = $1 and attempt = 1 returning claimed_at`, world.message.ID).Scan(&claimedAt); err != nil {
+ 				t.Fatal(err)
+ 			}
+-			world.accept(t, "required")
++			world.accept(t, "handoff")
+ 			stale := world.due(t)
+ 			const failure = "The input was not accepted."
+ 			refuse := func() {
+@@ -1593,6 +1593,50 @@ func TestWriteReceiptReschedulingRechecksTheLockedDeadlineAndOutcome(t *testing.
+ 	}
+ }
+ 
++func TestWriteReceiptGoneWithoutAHandoffGateCannotProveNonDelivery(t *testing.T) {
++	t.Parallel()
++	world := newWriteReceiptWorld(t)
++	before := world.accept(t, "required")
++	if before.Handoff != nil || deref(before.WriteReceipt) != model.WriteReceiptPending {
++		t.Fatalf("ungated reservation = %+v", before)
++	}
++	world.due(t)
++	world.listener.Store(0)
++	if next, err := world.server.writeReceiptPass(t.Context()); err != nil || !next.IsZero() {
++		t.Fatalf("gone pass: next %v, error %v", next, err)
++	}
++	got := world.read(t)
++	if got.State == model.DeliveryStateFailed || got.Error != nil || got.WriteReceiptExpiredAt != nil ||
++		deref(got.WriteReceipt) != model.WriteReceiptPending || world.deadline(t) != nil {
++		t.Fatalf("owner loss without evidence of non-delivery = %+v", got)
++	}
++	if written := world.accept(t, "written"); written.WrittenAt == nil || written.State != model.DeliveryStateSent {
++		t.Fatalf("late native receipt = %+v", written)
++	}
++}
++
++func TestWriteReceiptResumedHandoffEndsThePriorNonDeliveryFinding(t *testing.T) {
++	t.Parallel()
++	world := newWriteReceiptWorld(t)
++	world.accept(t, "handoff")
++	row := world.due(t)
++	if err := world.server.reconcileWriteReceipt(t.Context(), row); err != nil {
++		t.Fatal(err)
++	}
++	if expired := world.read(t); expired.State != model.DeliveryStateFailed || expired.WriteReceiptExpiredAt == nil {
++		t.Fatalf("a gone session that never crossed the handoff gate = %+v", expired)
++	}
++	world.accept(t, "handoffs")
++	if err := world.server.reconcileWriteReceipt(t.Context(), row); err != nil {
++		t.Fatal(err)
++	}
++	got := world.read(t)
++	if deref(got.Handoff) != model.HandoffRecorded || deref(got.WriteReceipt) != model.WriteReceiptPending ||
++		got.WrittenAt != nil || got.WriteReceiptExpiredAt != nil || got.State == model.DeliveryStateFailed || got.Error != nil {
++		t.Fatalf("resumed handoff without a take = %+v", got)
++	}
++}
++
+ func TestWriteReceiptDeadlineFailsOnlyAGoneAttemptWhoseHandoffIsNotRecorded(t *testing.T) {
+ 	t.Parallel()
+ 	for _, recorded := range []bool{true, false} {
+diff --git a/packages/pi-envoy/extensions/envoy.test.ts b/packages/pi-envoy/extensions/envoy.test.ts
+index 58fcc2c40..7204e000a 100644
+--- a/packages/pi-envoy/extensions/envoy.test.ts
++++ b/packages/pi-envoy/extensions/envoy.test.ts
+@@ -2842,6 +2842,57 @@ describe("the live view's stop", () => {
+     expect(replies).toEqual([]);
+   });
+ 
++  test("a Stop withdraws a restored shell while its handoff waits", async () => {
++    const slug = "restored-shell-record-stop";
++    const work = mkdtempSync(join(tmpdir(), "envoy-restored-shell-stop-"));
++    const asked = Promise.withResolvers<void>();
++    const recorded = Promise.withResolvers<void>();
++    const body = "!touch ran";
++    const { agent, emit } = await bootStop(slug, {
++      ...createQueuedInputHost(),
++      cwd: work,
++      idle: () => false,
++      entries: [
++        {
++          type: "custom",
++          customType: COMMAND_RECEIPT_ENTRY,
++          data: {
++            session_id: session,
++            message_id: DIRECT_MESSAGE_ID,
++            attempt: 1,
++            state: "pending",
++            body,
++            confirmed_at_ms: Date.now(),
++            mode: "steer",
++            handoff_pending: true,
++          },
++        },
++      ],
++      dispatch: async (url) => {
++        if (!url.pathname.endsWith("/handoffs")) return undefined;
++        asked.resolve();
++        await recorded.promise;
++        return undefined;
++      },
++    });
++    try {
++      await watch();
++      await emit("agent_start");
++      const turnId = running();
++      agent.push(directDispatchEnvelope("steer", slug, { body }), `_INBOX.${slug}`);
++      await settled("the resumed shell's handoff record", asked.promise);
++      await interrupt(turnId, `${slug}-stop`);
++      await emit("agent_end");
++    } finally {
++      recorded.resolve();
++    }
++    await until("the restored shell frame to settle", () =>
++      relayAnswers(`_INBOX.${slug}`).some((answer) => answer !== "received")
++    );
++    expect(answers(`${slug}-stop`)).toEqual([stoppedWith([DIRECT_MESSAGE_ID])]);
++    expect(existsSync(join(work, "ran"))).toBe(false);
++  });
++
+   test("a Stop whose abort throws releases a shell Send that waits for its handoff record unwithdrawn, and its redelivery runs it", async () => {
+     const slug = "shell-record-failed-stop";
+     const work = mkdtempSync(join(tmpdir(), "envoy-shell-record-failed-stop-"));
+diff --git a/packages/pi-envoy/extensions/envoy.ts b/packages/pi-envoy/extensions/envoy.ts
+index eb3d201ec..43f643855 100644
+--- a/packages/pi-envoy/extensions/envoy.ts
++++ b/packages/pi-envoy/extensions/envoy.ts
+@@ -2626,6 +2626,25 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
+     return { body: stored.body };
+   };
+ 
++  const reserveDispatchInput = (
++    owner: Relay,
++    held: DeliveryClaim,
++    claim: RelayDeliveryClaim,
++    address: CommandAddress,
++    identity: DedupeIdentity | undefined,
++    state: "reserved" | "accepted"
++  ): PendingDispatchInput | undefined => {
++    if (owner.pendingInputs.size >= AGENT_STREAM_LIMITS.withdrawnMessages) return undefined;
++    const cancellation = new AbortController();
++    const withdrawn = Promise.withResolvers<undefined>();
++    cancellation.signal.addEventListener("abort", () => withdrawn.resolve(undefined), {
++      once: true,
++    });
++    const input = { address, identity, cancellation, withdrawn: withdrawn.promise, state, claim };
++    owner.pendingInputs.set(held, input);
++    return input;
++  };
++
+   const createRelayDeliveryClaim = (
+     owner: Relay,
+     relayed: ConsumerFrame,
+@@ -2781,25 +2800,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
+             settledSend = true;
+           else if (resumedCommand === undefined) {
+             const canWithdraw = typeof activeSessionContext?.withdrawQueued === "function";
+-            const reserve = (): PendingDispatchInput | undefined => {
+-              if (owner.pendingInputs.size >= AGENT_STREAM_LIMITS.withdrawnMessages)
+-                return undefined;
+-              const cancellation = new AbortController();
+-              const withdrawn = Promise.withResolvers<undefined>();
+-              cancellation.signal.addEventListener("abort", () => withdrawn.resolve(undefined), {
+-                once: true,
+-              });
+-              const reserved: PendingDispatchInput = {
+-                address,
+-                identity,
+-                cancellation,
+-                withdrawn: withdrawn.promise,
+-                state: "reserved",
+-                claim,
+-              };
+-              owner.pendingInputs.set(held, reserved);
+-              return reserved;
+-            };
+             const delivery = rendered.delivery;
+             const refuseAtBound = async (): Promise<void> => {
+               owner.waitingHandoffs.delete(held);
+@@ -2838,7 +2838,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
+               storedShell = body !== undefined && commandKind(body.body) === "shell";
+             }
+             if (needsReservation && !storedShell) {
+-              input = reserve();
++              input = reserveDispatchInput(owner, held, claim, address, identity, "reserved");
+               if (input === undefined) {
+                 await refuseAtBound();
+                 return;
+@@ -3135,8 +3135,15 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
+             (accepted?.receipt === "unwritten" && accepted.handoffPending === true) ||
+             pending.receipt.handoff_pending === true;
+           if (owed || (resumedCommand !== undefined && pending.answer === undefined)) {
+-            // A shell Send that owes its record keeps its queued input until it runs, so a Stop
+-            // withdraws it as it withdraws a model Send, and only once the Stop takes.
++            if (input === undefined && typeof activeSessionContext?.withdrawQueued === "function") {
++              input = reserveDispatchInput(owner, held, claim, shellAddress, identity, "accepted");
++              if (input === undefined) {
++                returnPendingCommand(owner, commandKey);
++                owner.waitingHandoffs.delete(held);
++                claim.release();
++                return;
++              }
++            }
+             const recorded = await recordHandedOver(
+               { messageId: direct.id, attempt: direct.attempt },
+               () =>
+diff --git a/packages/pi-shared/src/accept-user-turn.test.ts b/packages/pi-shared/src/accept-user-turn.test.ts
+index 50fd56ac4..54897a95f 100644
+--- a/packages/pi-shared/src/accept-user-turn.test.ts
++++ b/packages/pi-shared/src/accept-user-turn.test.ts
+@@ -494,6 +494,7 @@ test("a handled reservation recovers only an existing accept and checks native r
+ test("a positive server receipt or stored reply prevents another native handoff", async () => {
+   for (const outcome of [
+     { write_receipt: "written", written_at: "2026-12-05T00:00:00Z" },
++    { write_receipt: "taken", taken: { reason: "row_unsaved" } },
+     { write_receipt: "pending", answered: true },
+     { write_receipt: "pending", reply_id: "stored-refusal" },
+   ]) {
+diff --git a/packages/pi-shared/src/accept-user-turn.ts b/packages/pi-shared/src/accept-user-turn.ts
+index 3baf4ce0a..862f94969 100644
+--- a/packages/pi-shared/src/accept-user-turn.ts
++++ b/packages/pi-shared/src/accept-user-turn.ts
+@@ -186,7 +186,8 @@ function turnFromAccept(accepted: unknown): AcceptedUserTurn | undefined {
+ function classifyUserTurnReceipt(
+   answer: AcceptedDeliveryAnswer
+ ): AcceptedUserTurnDelivery["receipt"] {
+-  if (answer.answered === true || answer.reply_id != null) return "settled";
++  if (answer.answered === true || answer.reply_id != null || answer.write_receipt === "taken")
++    return "settled";
+   if (answer.write_receipt == null) return "legacy";
+   return answer.write_receipt === "written" ? "written" : "unwritten";
+ }
+@@ -447,7 +448,8 @@ export interface QueuedRecovery {
+ export async function recoverOnAttempt(
+   key: string,
+   step: () => Promise<void>,
+-  queued: ((step: QueuedRecovery) => void) | undefined
++  queued: ((step: QueuedRecovery) => void) | undefined,
++  ordered = false
+ ): Promise<void> {
+   if (queuedRecoveries.has(key)) return;
+   const action = queueOnAttempt(key, () => {
+@@ -460,6 +462,7 @@ export async function recoverOnAttempt(
+   }
+   queuedRecoveries.add(key);
+   queued?.({ key, ended: action.done });
++  if (ordered) await action.done;
+ }
+ 
+ export async function recoverReservations(options: {
+@@ -470,6 +473,7 @@ export async function recoverReservations(options: {
+     | { readonly kind: "native-only" }
+     | {
+         readonly kind: "handoff";
++        readonly ordered?: boolean;
+         readonly handoff: (
+           accepted: Extract<AcceptedUserTurnDelivery, { receipt: "unwritten" }>
+         ) => Promise<void>;
+@@ -490,7 +494,8 @@ export async function recoverReservations(options: {
+     await recoverOnAttempt(
+       key,
+       () => recoveryStep(options, key, messageId, attempt),
+-      options.queued
++      options.queued,
++      options.recovery.kind === "handoff" && options.recovery.ordered
+     );
+   }
+ }
+diff --git a/packages/pi-shared/src/handoff-records.test.ts b/packages/pi-shared/src/handoff-records.test.ts
+index d89e8261b..b3f952f34 100644
+--- a/packages/pi-shared/src/handoff-records.test.ts
++++ b/packages/pi-shared/src/handoff-records.test.ts
+@@ -8,7 +8,7 @@ const ATTEMPT = { messageId: "message-1", attempt: 1 };
+ function rig(
+   answers: (
+     call: number
+-  ) => Error | { readonly answered: true } | { readonly write_receipt: "written" } | undefined
++  ) => Error | { readonly answered: true } | { readonly write_receipt: "written" | "taken" } | undefined
+ ) {
+   let now = 1_000_000;
+   let client: DispatchClient | undefined;
+@@ -131,11 +131,13 @@ test("the route's ten minutes run on one clock for the plugin, and start again o
+   expect(await third.step()).toBe("held");
+ });
+ 
+-test("a record Dispatch answers with the Send's write already received stops the Send's handoff", async () => {
+-  const run = rig(() => ({ write_receipt: "written" }));
+-  const send = run.records.record(ATTEMPT, "session-1", owned);
+-  expect(await send.step()).toBe("settled");
+-});
++for (const receipt of ["written", "taken"] as const) {
++  test(`a ${receipt} receipt received before handoff prevents a second offer`, async () => {
++    const run = rig(() => ({ write_receipt: receipt }));
++    const send = run.records.record(ATTEMPT, "session-1", owned);
++    expect(await send.step()).toBe("settled");
++  });
++}
+ 
+ test("a wait for a record that Dispatch's router answers 404 NO_ROUTE ends no later than the route's ten minutes", async () => {
+   const run = rig(() => noRoute());
+diff --git a/packages/pi-shared/src/handoff-records.ts b/packages/pi-shared/src/handoff-records.ts
+index fb16d81e6..cfbe8550e 100644
+--- a/packages/pi-shared/src/handoff-records.ts
++++ b/packages/pi-shared/src/handoff-records.ts
+@@ -86,7 +86,10 @@ export function handoffRecords(options: HandoffRecordsOptions): HandoffRecords {
+         attempt.attempt,
+         { actor: { kind: "session", id: actor } }
+       );
+-      settled = answer.answered === true || answer.write_receipt === "written";
++      settled =
++        answer.answered === true ||
++        answer.write_receipt === "written" ||
++        answer.write_receipt === "taken";
+     } catch (refusal) {
+       return { recorded: false, refusal };
+     }
+diff --git a/scripts/e2e/docs/envoy-session-recovery.md b/scripts/e2e/docs/envoy-session-recovery.md
+index 9da85141f..857d4487c 100644
+--- a/scripts/e2e/docs/envoy-session-recovery.md
++++ b/scripts/e2e/docs/envoy-session-recovery.md
+@@ -78,6 +78,8 @@ Both run the router's recovery at start and at each heartbeat, as the plugin's s
+   The resumed process must queue the Send to Codex once.
+ 
+ - `recovery-record-pending`: a plain Send that Dispatch accepts with its handoff pending; the proxy holds the session's handoff record, the driver SIGKILLs the `take` process while it is held, and the proxy then answers it 503, so Codex never had the Send.
++  Before resuming, require the same attempt to expire with a pending handoff, no native queue call, a visible Not delivered notice and no Retry.
++  The resumed handoff must remove the expiry without starting another attempt.
+   The resumed process must ask for the record before it queues the Send: the proxy holds that record for three heartbeats, during which the resumed process must make no native queue call, and then the process must queue the Send to Codex once, with Dispatch holding its handoff recorded.
+ 
+ - `recovery-untrusted`: a plain Send that Dispatch accepts with a pending write receipt while the admission hook is ready.
+diff --git a/scripts/e2e/lib/session-recovery-codex.ts b/scripts/e2e/lib/session-recovery-codex.ts
+index 57cc78777..1a6298280 100644
+--- a/scripts/e2e/lib/session-recovery-codex.ts
++++ b/scripts/e2e/lib/session-recovery-codex.ts
+@@ -568,9 +568,31 @@ async function codexRecoveryRecordPending(
+   );
+   dying.release.resolve();
+   requireCondition(
+-    accepted.handoff === "pending",
++    accepted.handoff === "pending" &&
++      !accepted.handed_over_at &&
++      !records(recovery.take).some((row) => row.kind === "queue-called"),
+     `invalid premise: the killed process's Send has no pending handoff: ${JSON.stringify(accepted)}`
+   );
++  const expired = await waitFor("the gone deadline to settle the unoffered Send", async () => {
++    const attempt = await setup.latest(id);
++    return attempt.write_receipt_expired_at ? attempt : undefined;
++  });
++  requireCondition(
++    expired.attempt === accepted.attempt &&
++      expired.handoff === "pending" &&
++      expired.state === "failed" &&
++      expired.write_receipt === "unconfirmed" &&
++      !expired.handed_over_at &&
++      !expired.written_at &&
++      !expired.reply_id,
++    `the unoffered Send did not expire: ${JSON.stringify(expired)}`
++  );
++  await requireNotice(setup, recovery.session, id, /Not delivered:/);
++  const row = setup.page.locator(sendRowSelector(id));
++  requireCondition(
++    (await row.getByRole("button", { name: "Retry" }).count()) === 0,
++    "the accepted Send offered Retry despite possible recovery"
++  );
+   const record = setup.arm("handoff");
+   const resume = setup.start(recovery.directory, "resume", [
+     "resume",
+@@ -600,10 +622,14 @@ async function codexRecoveryRecordPending(
+   });
+   const recorded = await setup.latest(id);
+   requireCondition(
+-    recorded.handoff === "recorded" && !!recorded.handed_over_at,
++    recorded.handoff === "recorded" &&
++      !!recorded.handed_over_at &&
++      !recorded.write_receipt_expired_at &&
++      recorded.state !== "failed" &&
++      recorded.attempt === expired.attempt,
+     `the resumed process queued the Send with no handed-over record in Dispatch: ${JSON.stringify(recorded)}`
+   );
+-  await complete(setup, wire, recovery, id, { resume, requests: 0 }, accepted, { recorded });
++  await complete(setup, wire, recovery, id, { resume, requests: 0 }, accepted, { expired, recorded });
+ }
+ 
+ async function registerTake(
+diff --git a/scripts/e2e/upgrade-row.sh b/scripts/e2e/upgrade-row.sh
+index 3e9f61f3a..7e144e5e6 100755
+--- a/scripts/e2e/upgrade-row.sh
++++ b/scripts/e2e/upgrade-row.sh
+@@ -172,13 +172,18 @@ begin build
+ mkdir -p "$work/bin" "$work/old" "$work/plugins" "$work/claude"
+ {
+   go -C "$root/packages/daemon" build -o "$work/bin/legion" ./cmd/legion &&
++    go -C "$root/packages/daemon" build -o "$work/bin/legiond" ./cmd/legiond &&
+     go -C "$root/packages/envoy" build -o "$work/bin/envoy-listener" ./cmd/listener &&
+     go -C "$root/packages/envoy" build -ldflags "-X main.buildCommit=$head_commit" -o "$work/bin/dispatch" ./cmd/dispatch &&
+     go -C "$root/packages/envoy" build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd &&
+     go -C "$root/packages/envoy" build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
+ } >"$evidence/logs/go-head.log" 2>&1 || fail "the head's Go builds failed; see logs/go-head.log"
+ if [ -n "$old_root" ]; then
+-  go -C "$old_root/packages/daemon" build -o "$work/old/legion" ./cmd/legion >"$evidence/logs/go-old.log" 2>&1 ||
++  {
++    go -C "$old_root/packages/daemon" build -o "$work/old/legion" ./cmd/legion &&
++      { [ ! -d "$old_root/packages/daemon/cmd/legiond" ] ||
++        go -C "$old_root/packages/daemon" build -o "$work/old/legiond" ./cmd/legiond; }
++  } >"$evidence/logs/go-old.log" 2>&1 ||
+     fail "the old daemon did not build; see logs/go-old.log"
+ fi
+ (cd "$root" && bun install --frozen-lockfile) >"$evidence/logs/bun-install.log" 2>&1 || fail "bun install failed; see logs/bun-install.log"
