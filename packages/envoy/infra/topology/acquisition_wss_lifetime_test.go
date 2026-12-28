@@ -110,9 +110,13 @@ websocket { port: -1, no_tls: true }
 		}, true)
 	require.NoError(t, err)
 	held := &attempt{conn: acquired.conn, owner: acquired.owner, work: ctx, cancel: func(error) { cancel() }}
-	defer held.close()
+	defer func() {
+		stop()
+		held.close()
+	}()
 	clk.Advance(12 * time.Second)
 	require.NoError(t, held.conn.FlushWithContext(testwait.Context(t)))
+	testnats.OwnConnectTimeout(t, held.conn)
 	first.Cut()
 	testwait.Receive(t, "the accepted WSS attempt to dial its alternate TCP socket", accepted)
 	require.Equal(t, byte(22), testwait.Receive(t, "the alternate socket to receive a TLS handshake record", hello))
@@ -122,29 +126,8 @@ websocket { port: -1, no_tls: true }
 		held.close()
 		close(closed)
 	}()
-	timer := time.NewTimer(time.Second)
-	defer timer.Stop()
-	select {
-	case <-closed:
-	case <-timer.C:
-		t.Error("accepted WSS disposal waited for the native reconnect lock")
-		stop()
-		testwait.Receive(t, "fixture-released disposal to return", closed)
-	}
-	timer.Reset(time.Second)
-	select {
-	case err := <-ended:
-		assert.NoError(t, err)
-		select {
-		case <-release:
-			t.Error("the alternate socket ended only after the fixture released TLS")
-		default:
-		}
-	case <-timer.C:
-		t.Error("accepted WSS disposal left its alternate TLS socket open")
-		stop()
-		testwait.Receive(t, "the released alternate socket to end", ended)
-	}
+	testwait.Receive(t, "the accepted WSS attempt's disposal to return while the native reconnect lock is held", closed)
+	assert.NoError(t, testwait.Receive(t, "the disposal to end the alternate socket while the fixture holds its TLS", ended))
 	stop()
 	testwait.Eventually(t, "the disposed WSS connection to close asynchronously", held.conn.IsClosed)
 }

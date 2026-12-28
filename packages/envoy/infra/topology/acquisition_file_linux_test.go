@@ -59,18 +59,7 @@ func TestTopologyRetryFileAcquisitionStopsAtSharedBound(t *testing.T) {
 				return opened
 			})
 			fake.Advance(time.Second)
-			timer := time.NewTimer(time.Second)
-			defer timer.Stop()
-			var result acquisitionCommandResult
-			select {
-			case result = <-returned:
-			case <-timer.C:
-				t.Error("the retry's credential file read remained in flight after the shared acquisition bound")
-				_, err := held.file.WriteString(held.content)
-				require.NoError(t, err)
-				require.NoError(t, held.file.Close())
-				result = testwait.Receive(t, "the released credential acquisition to finish", returned)
-			}
+			result := testwait.Receive(t, "apply to end at the shared bound while its credential file read is held", returned)
 			checkAcquisitionResult(t, result)
 			assert.Equal(t, 1, result.code, result.stderr)
 			assert.Contains(t, result.stderr, "admission wait of 11s ended; last refusal: "+serverAuthorizationRefusal)

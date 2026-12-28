@@ -102,16 +102,7 @@ func TestTopologyAcquisitionRejectsOtherServerReconnectAtSharedBound(t *testing.
 	pending := testwait.Receive(t, "the pending connection to hold an other-server reconnect", ready)
 	clk.Advance(11 * time.Second)
 	close(resume)
-	timer := time.NewTimer(time.Second)
-	defer timer.Stop()
-	var answer result
-	select {
-	case answer = <-returned:
-	case <-timer.C:
-		t.Error("rejecting an expired acquisition waited for the other-server handshake")
-		second.Release()
-		answer = testwait.Receive(t, "the released acquisition to return", returned)
-	}
+	answer := testwait.Receive(t, "the expired acquisition to be rejected while the other-server handshake is held", returned)
 	assert.Nil(t, answer.conn)
 	assert.ErrorIs(t, answer.err, errAcquisitionBoundEnded)
 	second.Release()
@@ -134,15 +125,7 @@ func TestTopologyRefusedGrantDisposesConnectionOutsideReturn(t *testing.T) {
 		wait.close()
 		close(returned)
 	}()
-	timer := time.NewTimer(time.Second)
-	defer timer.Stop()
-	select {
-	case <-returned:
-	case <-timer.C:
-		t.Error("disposing a refused grant waited for the connection's held lock")
-		release()
-		testwait.Receive(t, "the released grant disposal to return", returned)
-	}
+	testwait.Receive(t, "the refused grant's disposal to return while the connection's lock is held", returned)
 	assert.Nil(t, wait.held)
 	assert.ErrorIs(t, ctx.Err(), context.Canceled)
 	release()
