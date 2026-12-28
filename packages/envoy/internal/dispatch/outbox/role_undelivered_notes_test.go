@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func (r *roleRig) withIssueMessages(t *testing.T, deps Deps) Deps {
@@ -392,6 +394,9 @@ func TestAnAnswerOnAProjectDocumentNamingARoleNoSessionHoldsEndsInItsRecordAlone
 	}
 }
 
+// TestTheRoleUndeliveredNoteIsOneCommentUnderItsWindowsID: the note is one comment, stored once under
+// its window's id, and the outbox delivers it as main delivers the note's message: to whoever
+// follows the issue, on the issue's two subjects, and to no route.
 func TestTheRoleUndeliveredNoteIsOneCommentUnderItsWindowsID(t *testing.T) {
 	ctx := context.Background()
 	rig := newRoleRig(t)
@@ -429,6 +434,22 @@ func TestTheRoleUndeliveredNoteIsOneCommentUnderItsWindowsID(t *testing.T) {
 	var messages int
 	if err := rig.database.Pool.QueryRow(ctx, `select count(*) from messages where id = $1::uuid`, posted[0].id).Scan(&messages); err != nil || messages != 0 {
 		t.Fatalf("%d message rows hold the note (%v), want none", messages, err)
+	}
+
+	const subject = "notifications.dispatch.issue.T-1.comment.created"
+	arrived := subscribe(t, rig.conn, subject)
+	outbox.scan(ctx, unfenced{})
+	var created int64
+	if err := rig.database.Pool.QueryRow(ctx, `select id from events where type = 'comment.created' and payload ->> 'id' = $1`, posted[0].id).Scan(&created); err != nil {
+		t.Fatalf("read the note's comment.created: %v", err)
+	}
+	destinations, _ := publishedDestinations(t, rig.database, created)
+	slices.Sort(destinations)
+	if want := []string{subject, "notifications.dispatch.issue.TT.T-1.comment.created"}; !slices.Equal(destinations, want) {
+		t.Fatalf("the note was delivered to %v, want the issue's subjects %v alone", destinations, want)
+	}
+	if note := testwait.Receive(t, "a follower of T-1 to receive the note", arrived); !strings.Contains(string(note.Data), posted[0].id) {
+		t.Errorf("a follower of T-1 received %s, want the note %s", note.Data, posted[0].id)
 	}
 
 	again, err := deps.PostIssueMessage(ctx, graphWriter, model.SystemMessage{ID: posted[0].id, IssueKey: "T-1", Body: "The same note, posted again."})
