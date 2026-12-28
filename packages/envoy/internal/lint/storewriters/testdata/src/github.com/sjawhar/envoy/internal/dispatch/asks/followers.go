@@ -1,5 +1,5 @@
 // Package asks follows and settles asks, each write through the store's writers.
-package asks
+package asks // want `^storewriters: the register StoreWriteCallSites lists asks/invalid\.go#PlanInvalidReasons, and no file of the module holds a call of a store writer there any more`
 
 import "github.com/sjawhar/envoy/internal/dispatch/graphstore"
 

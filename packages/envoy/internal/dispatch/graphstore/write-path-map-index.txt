@@ -1,10 +1,11 @@
 # The index of the writes of the graph store: one write to a line, with the row of
 # write-path-map.md that covers it. write-path-map.md, "The index", gives the six tab-separated
 # fields (kind, file, function, write, row, quote), the rules each field follows and the
-# twenty-three queues whose drains write graph facts. It holds every graph write outside tests
+# twenty-two queues whose drains write graph facts. It holds every graph write outside tests
 # across the repository and every statement, COPY, migration and trigger function giving those queues work at
-# 5f38fc74b966fd82f7a4f125c4661574a24e112e, except W142's result-forms relay, added by #8708 at 5e6a8d9c, and W143's
-# delivery relay settle, which #10316 adds in place of the deleted senders' settles (W24, W30, W76).
+# 5f38fc74b966fd82f7a4f125c4661574a24e112e, except W142's result-forms relay, added by #8708 at 5e6a8d9c, W143's
+# delivery relay settle, which #10316 adds in place of the deleted senders' settles (W24, W30, W76), and the
+# fallback copies of mentions (W44, W76), whose queue INFRA-9354 removes.
 # W9's lines quote the removal of an untouched document at 5f38fc74, which this tree serves again
 # (removeArtifact, api/artifact_removal.go).
 call	api/artifact_removal.go	server.removeArtifact	graphstore.QueueNodes#1	W9	`removeArtifact` (`api/artifact_removal.go:87`)
@@ -179,9 +180,6 @@ copy	legion/legionbench/infra.go	copyIssues	copy into issues#1	W139	`copyIssues`
 sql	legion/legiontest/legiontest.go	insertEvents	insert into events#1	W138	`insertEvents` (`legion/legiontest/legiontest.go:1496-1515`
 sql	legion/legiontest/legiontest.go	seeding.write	insert into issues#1	W138	`seeding.write` (`legion/legiontest/legiontest.go:1373-1472`
 sql	mergewindow/mergewindowtest/harness.go	Harness.Issue	insert into issues#1	W138	`Harness.Issue` (`mergewindow/mergewindowtest/harness.go:507-518`
-sql	outbox/mentions.go	fallbackRecordWrites	update comment_fallback_copies#1	W76	`fallbackRecordWrites` (`outbox/mentions.go:1883-1901`
-sql	outbox/mentions.go	mentionComment.holdFallbackCopy	insert into comment_fallback_copies#1	W76	`mentionComment.holdFallbackCopy` (`outbox/mentions.go:1073-1085`
-call	outbox/mentions.go	recordFallbackCopies	graphstore.WriteArms#1	W44	`recordFallbackCopies` (`outbox/mentions.go:1937-2002`, `graphstore.WriteArms :1968`)
 call	outbox/publisher.go	recordBatch	graphstore.WriteArms#1	W44	`recordBatch` (`outbox/publisher.go:951-1080`, `graphstore.WriteArms :1007`)
 sql	outbox/role_expiry.go	expiryRecordQuery	update outbox_role_copy_expiries#1	W75	`expiryRecordQuery` (`outbox/role_expiry.go:492-512`
 sql	outbox/role_expiry_notices.go	recordExpiry	insert into outbox_role_copy_expiries#1	W75	`recordExpiry` (`outbox/role_expiry_notices.go:368-401`, `insert into outbox_role_copy_expiries`)

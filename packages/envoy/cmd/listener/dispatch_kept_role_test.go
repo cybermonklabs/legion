@@ -14,7 +14,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
@@ -314,74 +313,6 @@ func testControllerClaimWakesPendingFeed(t *testing.T, replacing bool) {
 	}
 }
 
-func outboxHeldRoleComment(t *testing.T, database *dispatchstore.Store, broker *events.Broker, key, role, sessionID string) (string, model.Event, string) {
-	t.Helper()
-	ctx := context.Background()
-	body := "@" + sessionID + " are you there?"
-	var commentID string
-	if err := database.Pool.QueryRow(ctx, `
-		insert into comments (issue_key, author, body)
-		values ($1, '{"kind":"user","id":"alice"}', $2) returning id::text
-	`, key, body).Scan(&commentID); err != nil {
-		t.Fatalf("create the comment: %v", err)
-	}
-	target := "session:" + sessionID
-	if _, err := database.Pool.Exec(ctx, `
-		insert into comment_mentions (comment_id, target, delivery) values ($1, $2, 'steer')
-	`, commentID, target); err != nil {
-		t.Fatalf("create the mention of %s: %v", target, err)
-	}
-	if _, err := database.Pool.Exec(ctx, `
-		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, created_at, claimed_at)
-		values ($1, $2, 1, 'steer', $3, 'pending', now() - interval '2 minutes', now() - interval '2 minutes')
-	`, commentID, target, sessionID); err != nil {
-		t.Fatalf("create the mention's attempt: %v", err)
-	}
-	event := outboxEvent(t, database, broker, model.Event{
-		IssueKey: new(key), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.CommentEventPayload{
-			Comment: model.Comment{
-				ID: commentID, IssueKey: new(key), Body: body,
-				Mentions: []model.Mention{{Target: target, Delivery: "steer", SessionID: new(sessionID)}},
-			},
-			SuppressRoute: true, SuppressedRoute: "role:" + role, SuppressedRouteSessionID: new(sessionID),
-		},
-	})
-	return commentID, event, contracts.AgentSendDedupeKey(sessionID, model.CommentMentionIdempotencyKey(commentID, target, "steer"))
-}
-
-func heldFallbackCopies(t *testing.T, database *dispatchstore.Store, commentID, destination string) int {
-	t.Helper()
-	var rows int
-	if err := database.Pool.QueryRow(context.Background(), `
-		select count(*) from comment_fallback_copies where comment_id = $1 and destination = $2
-	`, commentID, destination).Scan(&rows); err != nil {
-		t.Fatalf("read the comment's held copies: %v", err)
-	}
-	return rows
-}
-
-const outboxMentionWait = 2 * time.Second
-
-func dueHeldCopy(t *testing.T, database *dispatchstore.Store, commentID string) {
-	t.Helper()
-	ctx := context.Background()
-	held, err := database.Pool.Exec(ctx, `
-		update comment_fallback_copies set next_attempt_at = now() - interval '1 second'
-		where comment_id = $1 and settled_at is null
-			and next_attempt_at > now() and next_attempt_at <= now() + make_interval(secs => $2)
-	`, commentID, outboxMentionWait.Seconds())
-	if err != nil {
-		t.Fatalf("make the comment's held copy due: %v", err)
-	}
-	if held.RowsAffected() == 0 {
-		return
-	}
-	if _, err := database.Pool.Exec(ctx, `select pg_notify($1, '')`, dispatchapi.EventsChannel); err != nil {
-		t.Fatalf("wake the outbox on %s: %v", dispatchapi.EventsChannel, err)
-	}
-}
-
 func TestAKeptCopyOfAFailedMentionReachesThatSessionUnderTheMentionsKey(t *testing.T) {
 	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
@@ -395,28 +326,14 @@ func TestAKeptCopyOfAFailedMentionReachesThatSessionUnderTheMentionsKey(t *testi
 	database := migratedDispatchDatabase(t)
 	broker := events.NewBroker()
 	outboxRoleIssue(t, database, key, role)
-	commentID, event, mentionKey := outboxHeldRoleComment(t, database, broker, key, role, holder)
+	event, mentionKeys := outboxFailedRoleComment(t, database, broker, key, role, holder)
+	mentionKey := mentionKeys[0]
 	runOutbox(t, harness, database, broker)
 
-	testwait.Eventually(t, "Dispatch's outbox to hold the route's copy of the comment", func() bool {
-		return heldFallbackCopies(t, database, commentID, roleTopic) == 1
-	})
-	if _, err := database.Pool.Exec(context.Background(),
-		`update comment_deliveries set state = 'failed' where comment_id = $1`, commentID); err != nil {
-		t.Fatalf("fail the mention's resend: %v", err)
-	}
-	ctx := testwait.Context(t)
-	kept := testwait.Until(t, "the fallback pass to keep the held copy for the role's next holder", func() (contracts.Envelope, bool) {
-		item, _, ok := readKeptRoleCopyWithin(ctx, t, harness.client, role)
-		if ok && item.DedupeKey == mentionKey {
-			return item, true
-		}
-		dueHeldCopy(t, database, commentID)
-		return item, false
-	})
-	if kept.Topic != roleTopic || kept.EventID != fmt.Sprintf("dispatch-%d", event.ID) {
-		t.Fatalf("the kept copy is event %q on topic %q, want the comment's event on the role topic Dispatch held it for",
-			kept.EventID, kept.Topic)
+	kept := waitForKeptRoleMessage(t, harness.client, role, fmt.Sprintf("dispatch-%d", event.ID))
+	if kept.Topic != roleTopic || kept.MentionDedupeKeys[holder] != mentionKey {
+		t.Fatalf("the kept copy is on topic %q with the mention keys %v, want the role topic with %s's own key %q",
+			kept.Topic, kept.MentionDedupeKeys, holder, mentionKey)
 	}
 
 	lane.register(t, holder)
