@@ -445,6 +445,7 @@ func TestARepairDropsFileListsOnlyWhereTheBaseWasRewritten(t *testing.T) {
 		{name: "an ordinary merge", comparison: "behind", reads: []int{1, 1}, base: "base-2"},
 		{name: "a force push", comparison: "diverged", reads: []int{2, 2}, records: 1, base: "base-2"},
 		{name: "a base reset to an older commit", comparison: "ahead", reads: []int{2, 2}, records: 1, base: "base-2"},
+		{name: "a base with an unrelated history", comparison: "unrelated", reads: []int{2, 2}, records: 1, base: "base-2"},
 		{name: "an old base GitHub no longer holds", comparison: "gone", lost: true, reads: []int{2, 2}, records: 1, base: "base-2"},
 		{name: "a new base GitHub does not compare yet", comparison: "gone", reads: []int{1, 1}, base: "base", fails: true},
 		{name: "a comparison GitHub fails", comparison: "refused", reads: []int{1, 1}, base: "base", fails: true},

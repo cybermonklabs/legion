@@ -108,7 +108,11 @@ var ErrCompareNotFound = errors.New("GitHub cannot compare the pair")
 // and a caller stores that answer as it stores any other (delivery's commit_holds keeps it for
 // good).
 //
-// A 403 or 404 that is not a rate limit returns ErrRepositoryUnreadable, and a 404 returns
+// GitHub's 404 whose message begins `No common ancestor between` (measured on 2026-12-28) names two
+// commits it holds with unrelated histories, so branch does not contain sha, and answers false with
+// no error too.
+//
+// A 403 or any other 404 that is not a rate limit returns ErrRepositoryUnreadable, and that 404 returns
 // ErrCompareNotFound wrapped together with it, so a caller can tell the two apart while every
 // test of ErrRepositoryUnreadable still holds for both. A 403 says the installation may not read
 // the repository. GitHub also returns 404 for a missing commit, so a 404 proves neither that the
@@ -131,6 +135,9 @@ func (c *Client) CommitOnBranch(ctx context.Context, token, owner, repo, branch,
 		return false, err
 	}
 	if err := checkRepositoryResponseAt(status, header, body, owner+"/"+repo, c.base+path, c.limitNow()); err != nil {
+		if status == http.StatusNotFound && strings.HasPrefix(responseMessage(body), "No common ancestor between ") {
+			return false, nil
+		}
 		if status == http.StatusNotFound && errors.Is(err, ErrRepositoryUnreadable) ||
 			status == http.StatusUnprocessableEntity && strings.HasPrefix(responseMessage(body), "No commit found") {
 			return false, fmt.Errorf("%w: %w", ErrCompareNotFound, err)
