@@ -219,8 +219,9 @@ func first(records []Record, exemptIn func(Record) ([]string, bool)) (int, bool)
 
 // MayOffer is nil where a build that does what code says may answer at record's level: it keeps
 // each deny and each rule of the record, and gives each kind in it the same account at each step or
-// admits the kind no more. A grant that code exempts beside those of the record does not end the
-// level.
+// admits the kind no more. A code that states no accounts at all may not answer at a level that holds
+// some: it says nothing of whether it moved a kind. A grant that code exempts beside those of the
+// record does not end the level.
 func MayOffer(code, record Record) error {
 	for _, deny := range record.Denies {
 		if !slices.ContainsFunc(code.Denies, func(kept Deny) bool { return kept.Subject == deny.Subject && kept.Example == deny.Example }) {
@@ -231,6 +232,9 @@ func MayOffer(code, record Record) error {
 		if !slices.ContainsFunc(code.Rules, func(kept Rule) bool { return kept.Name == rule.Name }) {
 			return fmt.Errorf("it does not keep level %d's rule %q", record.Level, rule.Name)
 		}
+	}
+	if len(record.Accounts) > 0 && len(code.Accounts) == 0 {
+		return fmt.Errorf("it states no kind's account, and level %d places kinds in accounts", record.Level)
 	}
 	for step, kinds := range record.Accounts {
 		for kind, account := range kinds {

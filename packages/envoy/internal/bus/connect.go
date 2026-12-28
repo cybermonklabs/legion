@@ -8,7 +8,9 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"net"
+	"slices"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -104,6 +106,47 @@ func allOf(options ...nats.Option) nats.Option {
 				return err
 			}
 		}
+		return nil
+	}
+}
+
+// errNotDialled stands for each address but the first in nats.go's first round, which reports the error of
+// its last address alone, and only once it has tried them all. connectTrying gives nats.go the first
+// address as the last one, so the round is that address's, and each later try reports its own error.
+var errNotDialled = errors.New("bus: an address is not dialled before nats.go's first round has ended")
+
+func skipDials(dial dialContext, count int) dialContext {
+	var dials atomic.Int64
+	return func(ctx context.Context, network, address string) (net.Conn, error) {
+		if dials.Add(1) <= int64(count) {
+			return nil, errNotDialled
+		}
+		return dial(ctx, network, address)
+	}
+}
+
+type dialContext = func(ctx context.Context, network, address string) (net.Conn, error)
+
+func connectionChanges(changed func(up bool, err error)) nats.Option {
+	down := func(then nats.ConnErrHandler) nats.ConnErrHandler {
+		return func(nc *nats.Conn, err error) {
+			changed(false, err)
+			if then != nil {
+				then(nc, err)
+			}
+		}
+	}
+	up := func(then nats.ConnHandler) nats.ConnHandler {
+		return func(nc *nats.Conn) {
+			changed(true, nil)
+			if then != nil {
+				then(nc)
+			}
+		}
+	}
+	return func(o *nats.Options) error {
+		o.DisconnectedErrCB, o.ReconnectErrCB = down(o.DisconnectedErrCB), down(o.ReconnectErrCB)
+		o.ConnectedCB, o.ReconnectedCB = up(o.ConnectedCB), up(o.ReconnectedCB)
 		return nil
 	}
 }
@@ -227,6 +270,7 @@ type connectCallbacks struct {
 	closed       func(*nats.Conn, <-chan struct{})
 	asyncErr     func(*nats.Conn, error)
 	state        func(*nats.Conn, bool)
+	eachAddress  bool
 }
 
 func options(lines *callbackLines, name string, urls []string, callbacks connectCallbacks, now func() time.Time) nats.Options {
@@ -362,6 +406,10 @@ func connectTrying(ctx context.Context, tries int, wait time.Duration, dialClock
 		dial := (&net.Dialer{Timeout: next.Timeout}).DialContext
 		if dialer != nil {
 			dial = dialer.DialContext
+		}
+		if callbacks.eachAddress {
+			next.Servers = slices.Concat(urls[1:], urls[:1])
+			dial = skipDials(dial, len(urls)-1)
 		}
 		attempt := newSeverableDialer(natsconn.WithHandshakeDeadline(dial, next.Timeout))
 		next.CustomDialer = attempt

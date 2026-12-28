@@ -43,6 +43,7 @@ type replicaStore interface {
 type policyReplica struct {
 	store   replicaStore
 	serving context.Context
+	gate    func() error
 	writes  sync.Mutex
 	row     store.PolicyReplica
 	live    bool
@@ -89,7 +90,18 @@ func (r *policyReplica) write(ctx context.Context, announce bool, change func(*s
 	return r.row, r.store.BeatPolicyReplica(ctx, r.row)
 }
 
+func (r *policyReplica) held() bool { return r.gate != nil && r.gate() != nil }
+
 func (r *policyReplica) Announce(ctx context.Context, candidacy policy.Candidacy) error {
+	for r.held() {
+		next := time.NewTimer(time.Second)
+		select {
+		case <-ctx.Done():
+			next.Stop()
+			return ctx.Err()
+		case <-next.C:
+		}
+	}
 	if _, err := r.write(ctx, true, func(row *store.PolicyReplica) {
 		row.ProfileGeneration, row.ProfileFileDigest, row.ConfigurationDigest, row.SnapshotDigest =
 			candidacy.Generation, candidacy.ProfileFile, candidacy.Configuration, candidacy.Snapshot
@@ -128,6 +140,9 @@ func (r *policyReplica) Wait(ctx context.Context, candidacy policy.Candidacy) er
 		}
 		if head.Revision != candidacy.Base {
 			return nil
+		}
+		if r.held() {
+			return policy.ErrPrepareAgain
 		}
 		waiting, err := r.store.ActivationWaiting(ctx, candidate)
 		if err != nil {

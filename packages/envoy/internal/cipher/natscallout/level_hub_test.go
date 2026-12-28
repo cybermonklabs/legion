@@ -32,10 +32,19 @@ func hubConn(t *testing.T, service *Service) *nats.Conn {
 	return service.hub.conn
 }
 
+func following(hub *natsHub) nats.Option {
+	return func(o *nats.Options) error {
+		down := func(_ *nats.Conn, err error) { hub.hear(false, err) }
+		up := func(*nats.Conn) { hub.hear(true, nil) }
+		o.DisconnectedErrCB, o.ReconnectErrCB, o.ConnectedCB, o.ReconnectedCB = down, down, up, up
+		return nil
+	}
+}
+
 func hubOver(t *testing.T, pending int, deliver func(*nats.Msg), url string, options ...nats.Option) (*natsHub, *nats.Conn) {
 	t.Helper()
-	hub := newNATSHub(pending)
-	conn, err := nats.Connect(url, append(options, hub.follow)...)
+	hub := newNATSHub(pending, clock.Real())
+	conn, err := nats.Connect(url, append(options, following(hub))...)
 	require.NoError(t, err)
 	t.Cleanup(conn.Close)
 	hub.start(func() (*nats.Conn, error) { return conn, nil }, deliver)
@@ -175,75 +184,45 @@ func TestLoginLevelLoopLeavesAQueueWhileItsConnectionIsLost(t *testing.T) {
 	require.Zero(t, conn.NumSubscriptions())
 }
 
-// TestLoginLevelLoopCallsTheCallbacksThatItFollows holds the bus's own lines about the connection, which
-// come from the callbacks that the hub takes the place of.
-func TestLoginLevelLoopCallsTheCallbacksThatItFollows(t *testing.T) {
-	t.Parallel()
-	var called []string
-	failure := func(name string) nats.ConnErrHandler {
-		return func(_ *nats.Conn, err error) { called = append(called, fmt.Sprintf("%s: %v", name, err)) }
-	}
-	success := func(name string) nats.ConnHandler {
-		return func(*nats.Conn) { called = append(called, name) }
-	}
-	options := nats.Options{
-		DisconnectedErrCB: failure("disconnected"), ReconnectErrCB: failure("retry failed"),
-		ConnectedCB: success("connected"), ReconnectedCB: success("reconnected"),
-	}
-	require.NoError(t, newNATSHub(1).follow(&options))
-	options.ConnectedCB(nil)
-	options.DisconnectedErrCB(nil, nats.ErrStaleConnection)
-	options.ReconnectErrCB(nil, nats.ErrAuthorization)
-	options.ReconnectedCB(nil)
-	require.Equal(t, []string{
-		"connected", fmt.Sprintf("disconnected: %v", nats.ErrStaleConnection), fmt.Sprintf("retry failed: %v", nats.ErrAuthorization), "reconnected",
-	}, called)
-}
-
-// TestLoginLevelLoopReadsAConnectionThatItsCallbacksAndNATSBothCallUp calls each callback by hand, since
-// nats.go runs them later than the connection that they tell of.
+// TestLoginLevelLoopReadsAConnectionThatItsCallbacksAndNATSBothCallUp tells the hub of each change by hand,
+// since nats.go's callbacks run later than the connection that they tell of.
 func TestLoginLevelLoopReadsAConnectionThatItsCallbacksAndNATSBothCallUp(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.StartConfig(t, "jetstream {}\n", []string{"-js"}, true)
 	hub, conn := hubOver(t, 1, func(*nats.Msg) {}, url)
-	var options nats.Options
-	require.NoError(t, hub.follow(&options))
-	connection := func(call func()) (connected, keyRefused bool) {
+	fake := clocktest.New(time.Unix(1_000_000, 0))
+	hub.clock = fake
+	hears := func(up bool, err error) (connected bool, keyRefused time.Time) {
 		t.Helper()
 		select {
 		case <-hub.Changed():
 		default:
 		}
-		call()
-		testwait.Receive(t, "the callback to tell the loop of a change", hub.Changed())
+		hub.hear(up, err)
+		testwait.Receive(t, "the hub to tell the loop of a change", hub.Changed())
 		_, connected, keyRefused = hub.Connection()
 		return connected, keyRefused
 	}
-	up := func() { options.ReconnectedCB(conn) }
-	for _, row := range []struct {
-		name                  string
-		call                  func()
-		connected, keyRefused bool
-	}{
-		{"disconnected", func() { options.DisconnectedErrCB(conn, nats.ErrStaleConnection) }, false, false},
-		{"a try that failed", func() { options.ReconnectErrCB(conn, nats.ErrStaleConnection) }, false, false},
-		{"a try that the hub refused", func() { options.ReconnectErrCB(conn, nats.ErrAuthorization) }, false, true},
-		{"connected", func() { options.ConnectedCB(conn) }, true, false},
-		{"reconnected", up, true, false},
-	} {
-		if !row.connected {
-			connected, _ := connection(up)
-			require.True(t, connected, "before %s", row.name)
-		} else {
-			connected, _ := connection(func() { options.DisconnectedErrCB(conn, nats.ErrStaleConnection) })
-			require.False(t, connected, "before %s", row.name)
-		}
-		connected, keyRefused := connection(row.call)
-		require.Equal(t, row.connected, connected, row.name)
-		require.Equal(t, row.keyRefused, keyRefused, row.name)
+	connected, refused := hears(true, nil)
+	require.True(t, connected)
+	require.Zero(t, refused)
+	connected, refused = hears(false, nats.ErrStaleConnection)
+	require.False(t, connected)
+	require.Zero(t, refused, "a connection that ended is no refusal")
+
+	arrived := fake.Now()
+	for _, next := range []error{nats.ErrAuthorization, nats.ErrStaleConnection, nats.ErrAuthorization} {
+		connected, refused = hears(false, next)
+		require.False(t, connected)
+		require.Equal(t, arrived, refused, "a refusal counts from its arrival, whatever another address says after it: %v", next)
+		fake.Advance(time.Second)
 	}
+	connected, refused = hears(true, nil)
+	require.True(t, connected)
+	require.Zero(t, refused, "a connection that stands ends the refusal")
+
 	conn.Close()
-	connected, _ := connection(up)
+	connected, _ = hears(true, nil)
 	require.False(t, connected, "a connection that has ended since the callback was called")
 }
 
@@ -251,11 +230,11 @@ func TestLoginLevelLoopReadsAConnectionThatItsCallbacksAndNATSBothCallUp(t *test
 // and the dial's return of it.
 func TestLoginLevelLoopWaitsForItsConnection(t *testing.T) {
 	t.Parallel()
-	hub := newNATSHub(1)
-	hub.hear(true, false)
+	hub := newNATSHub(1, clock.Real())
+	hub.hear(true, nil)
 	_, connected, keyRefused := hub.Connection()
 	require.False(t, connected)
-	require.False(t, keyRefused)
+	require.Zero(t, keyRefused)
 }
 
 func TestLoginLevelLoopClosesAConnectionThatComesAfterItsShutdown(t *testing.T) {
@@ -263,9 +242,9 @@ func TestLoginLevelLoopClosesAConnectionThatComesAfterItsShutdown(t *testing.T) 
 	_, url := testnats.StartConfig(t, "jetstream {}\n", []string{"-js"}, true)
 	conn := testnats.Connect(t, url)
 	dialled := make(chan struct{})
-	hub := newNATSHub(1)
+	hub := newNATSHub(1, clock.Real())
 	hub.start(func() (*nats.Conn, error) { <-dialled; return conn, nil }, func(*nats.Msg) {})
-	hub.stop()
+	hub.leave(func() {})
 	close(dialled)
 	testwait.Until(t, "the late connection to close", func() (nats.Status, bool) { return conn.Status(), conn.IsClosed() })
 }
@@ -412,7 +391,7 @@ func TestLoginLevelLoopTakesALateConnectForSilence(t *testing.T) {
 		testwait.Receive(t, "a try to end", tried)
 		_, connected, keyRefused := hub.Connection()
 		require.False(t, connected)
-		require.False(t, keyRefused, "the hub's silence reads as a refusal of the key: %v", conn.LastError())
+		require.Zero(t, keyRefused, "the hub's silence reads as a refusal of the key: %v", conn.LastError())
 	}
 	require.ErrorContains(t, conn.LastError(), "Authentication Timeout")
 }
@@ -447,7 +426,7 @@ func TestLoginLevelLoopReadsARefusedKeyDuringTheNextTry(t *testing.T) {
 	t.Cleanup(func() { close(end) })
 	testwait.Receive(t, "the try after the refusal", next)
 	answers := make(chan loginAnswer, 1)
-	go (&loginLoop{hub: hub, offered: []int{0}, report: func(answer loginAnswer) {
+	go (&loginLoop{hub: hub, offered: []int{0}, now: time.Now, report: func(answer loginAnswer) {
 		select {
 		case answers <- answer:
 		default:
@@ -500,13 +479,13 @@ func TestLoginLevelLoopStartsBesideASilentHub(t *testing.T) {
 func TestLoginLevelLoopReportsAConnectionThatCannotBeSetUp(t *testing.T) {
 	t.Parallel()
 	fault := errors.New("no such option")
-	service := &Service{clock: clock.Real(), answer: &answerer{}, login: newLoginStatus(time.Now()), hub: newNATSHub(1)}
+	service := &Service{clock: clock.Real(), answer: &answerer{}, login: newLoginStatus(time.Now()), hub: newNATSHub(1, clock.Real())}
 	service.hub.start(func() (*nats.Conn, error) { return nil, fault }, func(*nats.Msg) {})
 	ctx, stop := context.WithCancel(t.Context())
 	ended := make(chan struct{})
 	go func() {
 		defer close(ended)
-		(&loginLoop{hub: service.hub, offered: []int{0}, report: service.takeLoginAnswer}).run(ctx)
+		(&loginLoop{hub: service.hub, offered: []int{0}, now: time.Now, report: service.takeLoginAnswer}).run(ctx)
 	}()
 	require.ErrorIs(t, service.Ready(testwait.Context(t)), fault)
 	stop()

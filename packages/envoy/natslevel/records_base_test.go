@@ -22,11 +22,15 @@ func TestRecordsOfTheBaseStayAsTheyAre(t *testing.T) {
 	entries, err := fs.ReadDir(committed, "records")
 	require.NoError(t, err)
 	for _, entry := range entries {
+		if !isRecord(entry.Name()) {
+			continue
+		}
 		head[entry.Name()], err = fs.ReadFile(committed, "records/"+entry.Name())
 		require.NoError(t, err)
 	}
 	base := baseRecords(t)
 	t.Logf("the change base holds %d records", len(base))
+	require.NoError(t, readable(base, head))
 	require.Empty(t, changedRecords(base, head), "a record on main never changes: a change of a deny, an exempt grant, an account or a rule adds a level")
 }
 
@@ -52,6 +56,25 @@ func TestChangedRecords(t *testing.T) {
 		})
 	}
 }
+
+func TestAnEmptyBaseIsTheFirstLevelsAlone(t *testing.T) {
+	one := map[string][]byte{"1.json": []byte("one")}
+	require.NoError(t, readable(nil, one))
+	require.NoError(t, readable(one, one))
+	require.ErrorContains(t, readable(nil, map[string][]byte{"1.json": []byte("one"), "2.json": []byte("two")}), "no record")
+	require.ErrorContains(t, readable(nil, map[string][]byte{"2.json": []byte("two")}), "no record")
+}
+
+// readable refuses a base that holds no record once a second level is there: a moved directory or a wrong
+// path in MODULE.bazel would else switch the comparison off with no sign.
+func readable(base, head map[string][]byte) error {
+	if _, first := head["1.json"]; len(base) == 0 && !(first && len(head) == 1) {
+		return errors.New("the change base holds no record, though the head is past the first level")
+	}
+	return nil
+}
+
+func isRecord(name string) bool { return strings.HasSuffix(name, ".json") }
 
 func changedRecords(base, head map[string][]byte) []string {
 	var changed []string
@@ -98,6 +121,9 @@ func baseRecords(t *testing.T) map[string][]byte {
 		require.NoError(t, err)
 		name, ours := strings.CutPrefix(filepath.ToSlash(filepath.Clean(header.Name)), "packages/envoy/natslevel/records/")
 		require.True(t, ours, "the change base's archive holds %s", header.Name)
+		if !isRecord(name) {
+			continue
+		}
 		base[name], err = io.ReadAll(reader)
 		require.NoError(t, err)
 	}

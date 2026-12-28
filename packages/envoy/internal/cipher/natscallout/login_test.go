@@ -18,17 +18,18 @@ import (
 )
 
 type scriptedHub struct {
-	mu                    sync.Mutex
-	accepts               []string
-	epoch                 uint64
-	connected, keyRefused bool
-	subs                  []*scriptedSub
-	asked                 []string
-	roundTrips            int
-	refusing              bool
-	waiting               chan error
-	changed               chan struct{}
-	onAnswer, onLeave     func()
+	mu                sync.Mutex
+	accepts           []string
+	epoch             uint64
+	connected         bool
+	keyRefused        time.Time
+	subs              []*scriptedSub
+	asked             []string
+	roundTrips        int
+	refusing          bool
+	waiting           chan error
+	changed           chan struct{}
+	onAnswer, onLeave func()
 }
 
 type scriptedSub struct {
@@ -50,7 +51,7 @@ func (h *scriptedHub) change() {
 	}
 }
 
-func (h *scriptedHub) Connection() (uint64, bool, bool) {
+func (h *scriptedHub) Connection() (uint64, bool, time.Time) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.epoch, h.connected, h.keyRefused
@@ -113,7 +114,7 @@ func (h *scriptedHub) connect(accepts ...string) {
 	h.lose()
 	h.mu.Lock()
 	h.epoch++
-	h.connected, h.keyRefused, h.accepts = true, false, accepts
+	h.connected, h.keyRefused, h.accepts = true, time.Time{}, accepts
 	h.asked, h.roundTrips = nil, 0
 	for _, sub := range h.held() {
 		sub.refused = false
@@ -138,7 +139,7 @@ func (h *scriptedHub) refuseKey() {
 	h.lose()
 	h.mu.Lock()
 	h.epoch++
-	h.keyRefused, h.refusing = true, true
+	h.keyRefused, h.refusing = time.Now(), true
 	h.mu.Unlock()
 	h.change()
 }
@@ -218,7 +219,7 @@ type loopRig struct {
 func startLoop(offered ...int) *loopRig {
 	ctx, cancel := context.WithCancel(context.Background())
 	rig := &loopRig{scriptedHub: newScriptedHub(), status: newLoginStatus(time.Now()), end: cancel, ended: make(chan struct{})}
-	loop := &loginLoop{hub: rig.scriptedHub, offered: offered, report: func(answer loginAnswer) { rig.status.take(answer, time.Now()) }}
+	loop := &loginLoop{hub: rig.scriptedHub, offered: offered, now: time.Now, report: func(answer loginAnswer) { rig.status.take(answer) }}
 	go func() {
 		defer close(rig.ended)
 		loop.run(ctx)
@@ -405,7 +406,7 @@ func loopFault(rig *loopRig) error {
 	want := LoginState{Level: noLevel}
 	var queues []string
 	switch {
-	case keyRefused:
+	case !keyRefused.IsZero():
 		want.Refused, queues = true, held
 	case !connected:
 		want.Refused, queues = rig.refusing, held
@@ -451,7 +452,8 @@ func TestLoginLevelLoopDropsTheAnswerOfALostConnection(t *testing.T) {
 					hub.connect(row.next...)
 				}
 				var answers []loginAnswer
-				loop := &loginLoop{hub: hub, offered: []int{0, 1}, report: func(answer loginAnswer) {
+				loop := &loginLoop{hub: hub, offered: []int{0, 1}, now: time.Now, report: func(answer loginAnswer) {
+					answer.at = time.Time{}
 					if answer.level != noLevel || answer.refuse != "" {
 						answers = append(answers, answer)
 					}
@@ -510,22 +512,34 @@ func TestLoginLevelLoopWaitsTenSecondsForTheFirstAnswer(t *testing.T) {
 	started := time.Unix(1_000_000, 0)
 	at := func(after time.Duration) time.Time { return started.Add(after) }
 	const bound = 10 * time.Second
-	refused, accepted := loginAnswer{level: noLevel, refuse: refusedLevels}, loginAnswer{level: 0}
+	refused := func(after time.Duration) loginAnswer {
+		return loginAnswer{level: noLevel, refuse: refusedLevels, at: at(after)}
+	}
+	accepted := loginAnswer{level: 0}
 
 	silent := newLoginStatus(started)
 	require.ErrorIs(t, silent.ready(at(bound-time.Nanosecond)), ErrLoginPending)
 	require.NoError(t, silent.ready(at(bound)))
-	silent.take(refused, at(bound))
+	silent.take(refused(bound))
 	require.NoError(t, silent.ready(at(bound)), "the first refusal came after the wait had ended")
 
 	early := newLoginStatus(started)
-	early.take(refused, at(bound-time.Nanosecond))
+	early.take(refused(bound - time.Nanosecond))
 	require.ErrorIs(t, early.ready(at(bound-time.Nanosecond)), ErrLoginRefused)
 	require.ErrorIs(t, early.ready(at(time.Hour)), ErrLoginRefused)
-	early.take(accepted, at(time.Hour))
+	early.take(accepted)
 	require.NoError(t, early.ready(at(time.Hour)))
-	early.take(refused, at(time.Hour+time.Second))
+	early.take(refused(time.Hour + time.Second))
 	require.NoError(t, early.ready(at(time.Hour+time.Second)), "it was healthy before")
+
+	unread := newLoginStatus(started)
+	unread.take(refused(bound - time.Nanosecond))
+	require.ErrorIs(t, unread.ready(at(bound)), ErrLoginRefused, "a refusal that the loop reported after the wait had ended")
+
+	late := newLoginStatus(started)
+	require.NoError(t, late.ready(at(bound)))
+	late.take(refused(bound - time.Nanosecond))
+	require.NoError(t, late.ready(at(bound)), "it was healthy before the loop reported the refusal")
 }
 
 func TestLoginLevelLoopShowsNoLevelBeforeItsStart(t *testing.T) {

@@ -266,6 +266,7 @@ go_test(
         "named_issuers_test.go",
         "nats_hold_reader_test.go",
         "nats_hold_test.go",
+        "natscallout_generation_multiprocess_test.go",
         "natscallout_issuers_test.go",
         "natscallout_login_test.go",
         "oauth_secret_timeout_test.go",

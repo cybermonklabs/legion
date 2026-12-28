@@ -6,8 +6,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/nats-io/nats-server/v2/conf"
-
 	"github.com/sjawhar/envoy/natslevel"
 )
 
@@ -29,15 +27,14 @@ func (a Authorization) withLoginLevel() (Authorization, error) {
 		if u.NKey == "" {
 			continue
 		}
-		subscribe := a.renderedSubscribe(u)
 		if u.Name != a.Callout.ServiceUser {
-			if admitsLoginRequests(subscribe) {
+			if admitsLoginRequests(u.Subscribe) {
 				return Authorization{}, InputErrorf(loginLevelInput, "loginLevel %d: %s %q may subscribe to %s, so it could answer a sign-in at any level; only the auth service's user %q may: narrow its subscribe.allow, or deny it that subject",
 					level, u.label(i), u.Name, calloutRequestSubject, a.Callout.ServiceUser)
 			}
 			continue
 		}
-		if !holdsOnly(subscribe, calloutRequestSubject) && !holdsOnly(subscribe, loginLevelEntry(0)) {
+		if !holdsOnly(u.Subscribe, calloutRequestSubject) && !holdsOnly(u.Subscribe, loginLevelEntry(0)) {
 			return Authorization{}, InputErrorf(u.label(i), "%s %q: with loginLevel, subscribe must be the one allow %q, alone or with the queue %q, and no deny: the render writes the level's queue into that entry",
 				u.label(i), u.Name, calloutRequestSubject, natslevel.Queue(0))
 		}
@@ -55,20 +52,11 @@ func (a Authorization) numberedQueueRefusal() error {
 	u := a.Users[at]
 	for i, entry := range u.Subscribe.Allow {
 		if level, ok := numberedLevelOfEntry(entry); ok {
-			return InputErrorf(u.label(at), "%s %q: subscribe.allow[%d] %q names the queue of login level %d without loginLevel: declare %q, and set loginLevel",
+			return InputErrorf(u.label(at), "%s %q: subscribe.allow[%d] %q names the queue of login level %d without loginLevel: declare %q, and set loginLevel on gcp:ClusteredNatsHub, the one hub that takes a level",
 				u.label(at), u.Name, i, entry, level, calloutRequestSubject)
 		}
 	}
 	return nil
-}
-
-func (a Authorization) renderedSubscribe(u User) *Rules {
-	if a.Held {
-		if grant, known := u.heldGrant(); known {
-			return &grant.Subscribe
-		}
-	}
-	return u.Subscribe
 }
 
 func (a Authorization) loginLevelMetadata() string {
@@ -126,27 +114,20 @@ func splitQueue(entry string) (subject, queue string) {
 // auth_users. The queue of level 0 is no mark by itself, since a deployment that has no level may
 // declare it. A file with any mark must hold the level's queue, number and name, equal and in the
 // form that Render writes, and let no user but the auth service's subscribe to that subject. It is
-// an error for a file that fails this and for one that does not parse. nats-server keeps the last
-// of two equal keys and its parser reports no other, so the marks are counted in the text too, its
-// comment lines aside.
+// an error for a file that fails this and for one that ConfUsers does not take.
 func LoginLevelOf(authConf []byte) (level int, set bool, err error) {
-	parsed, err := conf.ParseWithChecks(string(authConf))
-	if err != nil {
-		return 0, false, fmt.Errorf("auth.conf: %w", err)
-	}
-	lines := strings.Split(string(authConf), "\n")
-	users, err := confUsers(parsed, lines)
+	read, err := readConf(authConf)
 	if err != nil {
 		return 0, false, err
 	}
-	for _, key := range []string{"server_metadata", "auth_users"} {
-		if n := timesSpelled(lines, key); n > 1 {
-			return 0, false, fmt.Errorf("auth.conf: %s stands %d times, and nats-server keeps the last alone", key, n)
-		}
+	names, err := confStrings(read.callout["auth_users"], "authorization.auth_callout.auth_users")
+	if err != nil {
+		return 0, false, err
 	}
+	keys := slices.DeleteFunc(slices.Clone(names), func(name string) bool { return strings.HasPrefix(name, natslevel.MetadataKey) })
 	queued := false
 	var answering []ConfUser
-	for _, u := range users {
+	for _, u := range read.users {
 		if admitsLoginRequests(u.Subscribe) {
 			answering = append(answering, u)
 		}
@@ -155,34 +136,17 @@ func LoginLevelOf(authConf []byte) (level int, set bool, err error) {
 			return ok
 		})
 	}
-	spelled := timesSpelled(lines, natslevel.MetadataKey)
-	if !queued && spelled == 0 {
+	if !queued && read.metadata == nil && len(keys) == len(names) {
 		return 0, false, nil
 	}
 
-	metadata, _ := plain(confValue(parsed, "server_metadata")).(map[string]any)
-	reported, _ := plain(metadata[natslevel.MetadataKey]).(string)
+	reported, _ := plain(read.metadata[natslevel.MetadataKey]).(string)
 	level, ok := natslevel.ParseNumber(reported)
 	if !ok {
 		return 0, false, fmt.Errorf("auth.conf: it holds a mark of a login level, and server_metadata reports no level as the text of %q", natslevel.MetadataKey)
 	}
-	authorization, _ := plain(confValue(parsed, "authorization")).(map[string]any)
-	if err := confNamedOnce(authorization, "authorization", "auth_callout"); err != nil {
-		return 0, false, err
-	}
-	callout, _ := plain(confValue(authorization, "auth_callout")).(map[string]any)
-	if err := confNamedOnce(callout, "authorization.auth_callout", "auth_users"); err != nil {
-		return 0, false, err
-	}
-	names, err := confSubjects(confValue(callout, "auth_users"), "authorization.auth_callout.auth_users")
-	if err != nil {
-		return 0, false, err
-	}
-	if len(names) == 0 || names[len(names)-1] != natslevel.UserName(level) {
-		return 0, false, fmt.Errorf("auth.conf: server_metadata reports login level %d, and auth_users does not end in %q", level, natslevel.UserName(level))
-	}
-	if spelled != 2 {
-		return 0, false, fmt.Errorf("auth.conf: %q stands %d times, not once in server_metadata and once in auth_users", natslevel.MetadataKey, spelled)
+	if !slices.Equal(names, append(keys, natslevel.UserName(level))) {
+		return 0, false, fmt.Errorf("auth.conf: server_metadata reports login level %d, and %q is not the one name of a level in auth_users, at its end", level, natslevel.UserName(level))
 	}
 	if len(answering) != 1 {
 		who := make([]string, len(answering))
@@ -198,15 +162,4 @@ func LoginLevelOf(authConf []byte) (level int, set bool, err error) {
 		return 0, false, fmt.Errorf("auth.conf: login level %d: the subscribe rules of %s are not the one allow %q", level, answering[0].Name, loginLevelEntry(level))
 	}
 	return level, true, nil
-}
-
-func timesSpelled(lines []string, key string) int {
-	times := 0
-	for _, line := range lines {
-		line = strings.ToLower(strings.TrimSpace(line))
-		if !strings.HasPrefix(line, "#") && !strings.HasPrefix(line, "//") {
-			times += strings.Count(line, key)
-		}
-	}
-	return times
 }

@@ -157,6 +157,7 @@ func TestABuildOffersOnlyALevelThatItKeeps(t *testing.T) {
 		{"an example removed", func(r *Record) { r.Denies = r.Denies[:1] }, "c.EXAMPLE"},
 		{"a kind moved", func(r *Record) { r.Accounts["step"]["daemon"] = "EDGE" }, "daemon"},
 		{"a rule not kept", func(r *Record) { r.Rules = nil }, "reads the hold"},
+		{"no account stated", func(r *Record) { r.Accounts = nil }, "states no kind's account"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			code := record.clone()

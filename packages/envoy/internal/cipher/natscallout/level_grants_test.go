@@ -19,7 +19,9 @@ import (
 )
 
 // TestLoginLevelRecordIssued holds each grant that the service signs to the newest level's record: a
-// grant that is not exempt from a deny publishes on no subject of it. A builder that the service signs
+// grant that is not exempt from a deny publishes on no subject of it, and one that is exempt does not take
+// it. The held operator's deletes of the retention durables are left out: the record exempts more of them
+// than the grant keeps. A builder that the service signs
 // no grant of is named here, so a new one joins the grants or this list.
 func TestLoginLevelRecordIssued(t *testing.T) {
 	t.Parallel()
@@ -116,7 +118,15 @@ func TestLoginLevelRecordIssued(t *testing.T) {
 	records := natslevel.Records()
 	for _, deny := range records[len(records)-1].Denies {
 		for index, grant := range grants {
-			if !slices.Contains(deny.Exempt, grant.builder) && !denied[index][deny.Subject] {
+			if slices.Contains(deny.Exempt, grant.builder) {
+				heldOperator := slices.Contains([]string{"Operator(held)", "OperatorHeldIn"}, grant.builder)
+				if heldOperator && strings.HasPrefix(deny.Subject, "$JS.API.CONSUMER.DELETE.") && strings.Contains(deny.Subject, ".keep-to-max-age-g") {
+					continue
+				}
+				require.False(t, denied[index][deny.Subject], "%s takes the deny of %s, which the level exempts it from: that adds a level", grant.builder, deny.Subject)
+				continue
+			}
+			if !denied[index][deny.Subject] {
 				require.True(t, natsgrant.PassesFamily(grant.Permissions, deny.Subject), "%s publishes on %s, which it is not exempt from: allow %q, deny %q",
 					grant.builder, deny.Subject, grant.Publish, grant.PublishDeny)
 			}

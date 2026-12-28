@@ -9,8 +9,17 @@ body: |-
   levels it can answer in its label `org.cybermonklabs.envoy.login-levels`. Without
   `loginLevel` only the denies below change a hub's file.
 
-  The auth service also refuses to start when its list of projects makes a sign-in answer
-  too large for the hub, and names the size. Before, those sign-ins failed one by one.
+  A pod that the hub refuses, or that still waits for its first answer, does not make a newer
+  policy generation current, so the older pods go on granting.
+
+  The auth service refuses to start when its list of projects makes a sign-in answer longer
+  than 838,860 bytes, 80% of the longest that the hub takes, and names the size.
+
+  The auth service drops a sign-in request that is larger than 32 KiB, and counts it in
+  `broker_nats_callout_dropped_total` under `too_large`.
+
+  `envoy-infra barrier-read` and the deny digest read a hub's `auth.conf` only in the form
+  that a hub renders, and refuse a file that was edited into another form.
 
   A broker answers its health check at once, also while its first try of the hub waits.
   Before, a hub that took the connection and said nothing held the start of the broker for

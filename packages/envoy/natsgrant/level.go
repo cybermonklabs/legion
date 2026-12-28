@@ -64,7 +64,7 @@ func LevelDenies(protected *ProtectedConsumers) []natslevel.Deny {
 
 func roleLeaseKeepers(key string) []string {
 	var keepers []string
-	for _, phase := range []OperatorPhase{OperatorPhaseReleased, OperatorPhasePrepare, OperatorPhaseHeld} {
+	for _, phase := range OperatorPhases() {
 		if PassesFamily(operatorGrant(phase, []string{key}), key) {
 			continue
 		}

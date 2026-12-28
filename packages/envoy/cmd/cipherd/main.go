@@ -622,20 +622,24 @@ func main() {
 		fatal(err)
 		callout.Store(service)
 		go func() {
-			if err := service.Ready(ctx); err != nil {
+			level, err := service.Answering(ctx)
+			if err != nil {
 				if ctx.Err() == nil {
 					fatal(err)
 				}
 				return
 			}
 			slog.Info("broker: the NATS auth service is answering", "servers", strings.Join(cfg.NATS.URLs, ","), "services", len(cfg.NATS.Services),
-				"login_level", service.LoginState().Level)
+				"login_level", level)
 		}()
 	} else {
 		slog.Info("NATS auth service", "state", "off", "edge_listeners", len(edgeListeners),
 			"detail", "BROKER_NATS_URLS is unset, so the broker answers no hub; GET /v1/project-repositories reads the edge-listener entries of BROKER_NATS_SERVICES")
 	}
 	replica.serving = serving
+	if current.Staged() && cfg.NATS.Enabled() {
+		replica.gate = hubAdmits(&callout)
+	}
 	if current.Staged() && airlockCA != nil {
 		for airlockCA.Ready() != nil && ctx.Err() == nil {
 			pause := time.NewTimer(time.Second)

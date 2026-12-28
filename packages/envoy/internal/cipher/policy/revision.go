@@ -43,7 +43,8 @@ type Revisions interface {
 type Activation interface {
 	// Announce records candidacy as this process's: everything of its start that can fail has
 	// succeeded, and it holds the complete load of the candidacy's snapshot ready to publish. A
-	// write of this process's record never lands after a later one. Its error refuses the start.
+	// write of this process's record never lands after a later one. For a staged process it returns only
+	// once each system that the process depends on lets it serve. Its error refuses the start.
 	Announce(ctx context.Context, candidacy Candidacy) error
 	// Withdraw takes back the snapshot this process offers: once it returns nil, no commit counts
 	// the offer any more, and a commit that counted it has landed. A staged process runs it before
@@ -52,7 +53,8 @@ type Activation interface {
 	// Wait answers nil once a commit of candidacy's snapshot would no longer wait, or the head is
 	// no longer the revision the candidacy's load read over; ErrPrepareAgain once the addresses it
 	// waits at offer another snapshot of the candidacy's generation, profile file and
-	// configuration; and ctx's error once ctx ends. Any other error refuses the start.
+	// configuration, or once a system that the process depends on refuses it; and ctx's error once
+	// ctx ends. Any other error refuses the start.
 	Wait(ctx context.Context, candidacy Candidacy) error
 }
 

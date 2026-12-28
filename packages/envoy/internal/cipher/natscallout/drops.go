@@ -11,10 +11,11 @@ const (
 	dropUnopened
 	dropUnreadable
 	dropPendingLimit
+	dropTooLarge
 	dropReasons
 )
 
-var dropLabels = [dropReasons]string{"past_bounds", "hub_gave_up", "unopened", "not_a_request", "pending_limit"}
+var dropLabels = [dropReasons]string{"past_bounds", "hub_gave_up", "unopened", "not_a_request", "pending_limit", "too_large"}
 
 const pastBoundsDetail = "past both bounds of this replica"
 

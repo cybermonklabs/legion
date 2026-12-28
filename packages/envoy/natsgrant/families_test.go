@@ -28,7 +28,7 @@ func earlyFamilyRows() []earlyFamilyRow {
 	statics := []string{"static:gke", "static:envoy-hub", "static:dispatch", "static:dispatch-stg"}
 	writers := func(first []string, last ...string) []string { return slices.Concat(first, listeners, last, statics) }
 	return []earlyFamilyRow{
-		{"notifications.envoy.mailbox.>", "notifications.envoy.mailbox.>", false, []string{"kind:role-service", "kind:fanout", "Operator(held)", "OperatorHeldIn"}},
+		{"notifications.envoy.mailbox.>", "notifications.envoy.mailbox.>", false, []string{"kind:role-storage", "kind:fanout", "Operator(held)", "OperatorHeldIn"}},
 		{"notifications.envoy.agentinput.cut", "notifications.envoy.agentinput.cut", false, []string{"Operator(held)", "OperatorHeldIn"}},
 		{"notifications.envoy.context.>", "notifications.envoy.context.>", false, nil},
 		{"notifications.envoy.retire.*", "notifications.envoy.retire.>", false, []string{"kind:fanout"}},
@@ -41,16 +41,16 @@ func earlyFamilyRows() []earlyFamilyRow {
 		{"notifications.envoy.catchup.witness", "notifications.envoy.catchup.witness", false, []string{"kind:catchup-store"}},
 		{"notifications.envoy.hold.barrier", "notifications.envoy.hold.barrier", false, []string{"Operator(held)", "OperatorHeldIn"}},
 		{"notifications.envoy.brokerwake.>", "notifications.envoy.brokerwake.>", false, []string{"kind:broker-wake"}},
-		{"notifications.envoy.mark.owner.>", "notifications.envoy.mark.owner.>", false, []string{"kind:owner"}},
+		{"notifications.envoy.mark.owner.>", "notifications.envoy.mark.owner.>", false, nil},
 		{"notifications.envoy.mark.*.*", "notifications.envoy.mark.*.*", false, nil},
-		{"notifications.envoy.ownerwake.>", "notifications.envoy.ownerwake.>", false, []string{"kind:fanout", "kind:role-service"}},
+		{"notifications.envoy.ownerwake.>", "notifications.envoy.ownerwake.>", false, nil},
 		{"notifications.envoy.control.>", "notifications.envoy.control.>", false, []string{"kind:catchup-store", "kind:fanout"}},
 		{"notifications.envoy.kept.session.>", "notifications.envoy.kept.session.>", false, nil},
-		{"notifications.envoy.kept.daemon.>", "notifications.envoy.kept.daemon.>", false, []string{"kind:role-service"}},
-		{"notifications.envoy.kept.fence.>", "notifications.envoy.kept.fence.>", true, writers([]string{"kind:role-service"})},
-		{"notifications.envoy.notice.>", "notifications.envoy.notice.>", true, writers([]string{"kind:catchup-store", "kind:role-service"})},
-		{"notifications.legion.*.wake", "notifications.legion.*.wake", true, writers(nil, "kind:fanout", "kind:role-service")},
-		{"private.*.notifications.legion.*.wake", "private.*.notifications.legion.*.wake", true, writers(nil, "kind:fanout", "kind:role-service")},
+		{"notifications.envoy.kept.daemon.>", "notifications.envoy.kept.daemon.>", false, []string{"kind:role-storage"}},
+		{"notifications.envoy.kept.fence.>", "notifications.envoy.kept.fence.>", true, writers(nil)},
+		{"notifications.envoy.notice.>", "notifications.envoy.notice.>", true, writers([]string{"kind:catchup-store", "kind:role-storage"})},
+		{"notifications.legion.*.wake", "notifications.legion.*.wake", true, writers(nil, "kind:fanout", "kind:role-storage")},
+		{"private.*.notifications.legion.*.wake", "private.*.notifications.legion.*.wake", true, writers(nil, "kind:fanout", "kind:role-storage")},
 	}
 }
 

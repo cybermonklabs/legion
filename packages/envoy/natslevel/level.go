@@ -41,13 +41,6 @@ func ParseQueue(queue string) (int, bool) {
 // refuses a reload that changes that list, so no reload changes a server's level.
 func UserName(level int) string { return userPrefix + strconv.Itoa(level) }
 
-// ParseUserName is the level that name stands for in auth_users.
-func ParseUserName(name string) (int, bool) {
-	number, found := strings.CutPrefix(name, userPrefix)
-	level, ok := ParseNumber(number)
-	return level, found && ok
-}
-
 // Tag is the user tag of a client that a login service signed whose highest level is level.
 func Tag(level int) string { return tagPrefix + strconv.Itoa(level) }
 

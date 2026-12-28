@@ -146,7 +146,7 @@ func admittedClients(settings Settings, deps Deps, userKey string) []admittedCli
 			continue
 		}
 		for _, user := range entry.Users() {
-			for _, phase := range []natsgrant.OperatorPhase{natsgrant.OperatorPhaseReleased, natsgrant.OperatorPhasePrepare, natsgrant.OperatorPhaseHeld} {
+			for _, phase := range natsgrant.OperatorPhases() {
 				clients = append(clients, admittedClient{answerSubject{kind: string(entry.Kind), user: user, phase: phase}, func(layout natslayout.Layout) (Decision, bool, error) {
 					return operatorDecision(entry, user, layout, phase)
 				}})

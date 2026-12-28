@@ -225,6 +225,29 @@ func TestLoginLevelHealthOfABrokerWhoseKeyEachServerRefuses(t *testing.T) {
 	requireStaysRefused(t, newLoginStack(t, hub).start(t, "BROKER_NATS_URLS="+strings.Join(urls, ",")))
 }
 
+// TestLoginLevelHealthOfABrokerWhoseKeyOneServerRefuses lists silent addresses beside the refusing one. A
+// refusal that nats.go kept back, or one that came late, would let the broker turn healthy after 10 seconds.
+func TestLoginLevelHealthOfABrokerWhoseKeyOneServerRefuses(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name          string
+		before, after int
+	}{
+		{"the first of three", 0, 2},
+		{"the second of two", 1, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			hub := startLoginHub(t)
+			hub.server.Restart(t, hub.refusingKey(t))
+			silent, end := silentAddresses(t, row.before+row.after)
+			t.Cleanup(end)
+			urls := slices.Insert(silent, row.before, hub.server.URL())
+			requireStaysRefused(t, newLoginStack(t, hub).start(t, "BROKER_NATS_URLS="+strings.Join(urls, ",")))
+		})
+	}
+}
+
 func TestLoginLevelHealthOfABrokerWhoseHubIsDown(t *testing.T) {
 	t.Parallel()
 	hub := startLoginHub(t)

@@ -35,6 +35,11 @@ const maxWaiting = 1024
 
 const maxRefusing = 1024
 
+// maxRequestBytes bounds a request as it arrives, sealed. nats-server writes a client's name into it
+// twice, and JSON takes up to six bytes for one, so a client with no credential could else send about
+// 1 MiB, and those that the replica holds would fill its memory.
+const maxRequestBytes = 32 << 10
+
 func waitingRefusal(bound int) *Refusal {
 	return refuse(labelWaitingBound, fmt.Sprintf("%d requests already wait for a decision slot on this replica, the most it holds", bound))
 }
@@ -192,8 +197,8 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 	if err := checkAnswerSize(settings, deps, slices.Max(offered), issuer, xkey, account); err != nil {
 		return nil, err
 	}
-	hub := newNATSHub(rs.maxWaiting + rs.maxRefusing + 1)
-	options := []bus.DialOption{bus.WithConnectInBackground(), bus.WithSilentCutDetection(), bus.WithPromptReconnect(), bus.WithRefusedSubscriptions(), bus.WithCallbacks(hub.follow)}
+	hub := newNATSHub(rs.maxWaiting+rs.maxRefusing+1, clk)
+	options := []bus.DialOption{bus.WithConnectInBackground(), bus.WithSilentCutDetection(), bus.WithPromptReconnect(), bus.WithRefusedSubscriptions(), bus.WithConnectionChanges(hub.hear)}
 	if rs.redialWait != nil {
 		options = append(options, bus.WithRedialWait(rs.redialWait))
 	}
@@ -230,7 +235,7 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 	s.stopLogin = stopLogin
 	go func() {
 		defer close(s.loginStopped)
-		(&loginLoop{hub: hub, offered: offered, report: s.takeLoginAnswer}).run(ctx)
+		(&loginLoop{hub: hub, offered: offered, now: clk.Now, report: s.takeLoginAnswer}).run(ctx)
 	}()
 	go s.beatWhileTurning()
 	go s.countWhileRunning()
@@ -249,6 +254,12 @@ func connectError(urls []string, err error) error {
 func (s *Service) deliver(msg *nats.Msg) {
 	if s.settings.holdDelivery != nil {
 		s.settings.holdDelivery()
+	}
+	if len(msg.Data) > maxRequestBytes {
+		if s.answer.drops.add(dropTooLarge) {
+			s.answer.drops.note(dropTooLarge, fmt.Sprintf("%d bytes, over the limit of %d", len(msg.Data), maxRequestBytes))
+		}
+		return
 	}
 	received := s.clock.Now()
 	if s.waiting.Add(1) <= int64(s.settings.maxWaiting) {
@@ -294,18 +305,10 @@ func (s *Service) close() {
 	<-s.beaten
 	<-s.counted
 	s.countDrops()
-	reconnects, connected, _ := s.hub.Connection()
-	s.stopLogin()
-	<-s.loginStopped
-	s.awaitDelivered()
-	for _, sub := range s.hub.left() {
-		_ = sub.sub.Unsubscribe()
-	}
-	if connected && s.hub.conn.Stats().Reconnects != reconnects {
-		s.hub.conn.Close()
-	}
-	s.awaitDelivered()
-	s.hub.stop()
+	s.hub.leave(func() {
+		s.stopLogin()
+		<-s.loginStopped
+	})
 	s.wait.Wait()
 	s.countDrops()
 	close(s.stopReport)
@@ -313,21 +316,7 @@ func (s *Service) close() {
 	case <-s.reported:
 	case <-time.After(drainBound):
 	}
-	if s.hub.conn != nil {
-		s.hub.conn.Close()
-	}
-}
-
-func (s *Service) awaitDelivered() {
-	timer := s.clock.NewTimer(drainBound)
-	defer timer.Stop()
-	for _, sub := range s.hub.left() {
-		select {
-		case <-sub.ended:
-		case <-timer.C():
-			return
-		}
-	}
+	s.hub.close()
 }
 
 type answerer struct {

@@ -240,7 +240,7 @@ var ErrActivationStopped = errors.New("the activation of this process's profile 
 // ErrPrepareAgain is what Activation.Wait answers when the candidacy it waits on is not the one
 // the other addresses offer, though they offer one of its generation, profile file and
 // configuration: the store moved between their loads, and a load now brings them together.
-var ErrPrepareAgain = errors.New("the other serving addresses offer another snapshot of this generation; load again")
+var ErrPrepareAgain = errors.New("this process's offer no longer stands; take it back and load again")
 
 // PrepareEvery is how long a staged Current waits on its prepared load before it loads again, so
 // the candidate it offers stays close to the store, and the validation a commit of it stamps (the
@@ -314,16 +314,16 @@ func (c *Current) Activate(ctx, until context.Context) error {
 		if err := c.lock(active); err != nil {
 			return stopped(err)
 		}
-		candidacy, age, full := c.candidacy(c.prepared.SnapshotDigest, c.prepared.Base), c.now().Sub(c.preparedAt), c.prepared.Full
+		candidacy, preparedAt, full := c.candidacy(c.prepared.SnapshotDigest, c.prepared.Base), c.preparedAt, c.prepared.Full
 		c.unlock()
-		if age >= PrepareEvery || !full {
+		if c.now().Sub(preparedAt) >= PrepareEvery || !full {
 			prepare = true
 			continue
 		}
 		if err := c.loader.Activation.Announce(active, candidacy); err != nil {
 			return stopped(err)
 		}
-		wait, cancelWait := c.clk.WithTimeout(active, PrepareEvery-age)
+		wait, cancelWait := c.clk.WithTimeout(active, PrepareEvery-c.now().Sub(preparedAt))
 		err := c.loader.Activation.Wait(wait, candidacy)
 		cancelWait()
 		switch {

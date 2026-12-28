@@ -122,6 +122,7 @@ go_test(
         "redial_test.go",
         "refusal_log_test.go",
         "report_test.go",
+        "request_size_test.go",
         "room_grant_test.go",
         "scrape_test.go",
         "size_cluster_test.go",

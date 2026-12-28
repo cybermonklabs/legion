@@ -385,7 +385,7 @@ service, which reads the client's token and answers with that connection's
 grant, as [NATS authorization](../README.md#nats-authorization) renders it: one `auth_callout`
 block inside the authorization block, whose `auth_users` is the key of every user above, the
 hub's own seeded listener's and the session user's included; a `gcp:ClusteredNatsHub` listener
-given `natsAudience` has no key there (below). After the
+given `natsAudience` has no key there (below), and a `loginLevel` adds the level's name. After the
 authorization block come the ping lines, `ping_interval: "20s"` and `ping_max: 2`, so a hung
 replica of the auth service leaves the callout's queue group within 80 s. A static user
 connects by its seed and the session user's client with no credential, and neither reaches the
@@ -1507,7 +1507,7 @@ sizing and what the consumer prepares, with an example. This section is what dif
 ### The same users
 
 Both hubs render their users through one function, `authorization` in `gcp/natshub.go`, and
-`core`'s `Render` under the same header. Without `staticPublishDeny` or a WebSocket listener,
+`core`'s `Render` under the same header. Without `staticPublishDeny`, a `loginLevel` or a WebSocket listener,
 the same `users`, seeded listener and `sessionUser` give the same authorization byte for byte
 (`TestClusteredNatsHubRendersTheVMHubsAuthorization`).
 A clustered listener given `natsAudience`, which `gcp:NatsHub` has no input for, renders no user:
@@ -1842,7 +1842,10 @@ hub refuses does not turn ready, so its rollout stops at the first pod.
 file first, in a deploy of its own. The auth service presents it in the next deploy. The hub refuses a
 key that its file lacks, and a new broker pod whose key the hub refuses does not turn ready. A
 hub with a `loginLevel` takes one login key at a time. So once the last server has restarted with the
-new key, new sign-ins fail until the auth service presents it.
+new key, new sign-ins fail until the auth service presents it. To change the login user, change the
+`nkey` of its entry, and do not move `serviceUser` to another entry: a running server takes that change
+from its file at once, and the other servers do not hear that it left the auth service's queue, so some of
+their sign-ins fail until they restart.
 
 <a id="two-ports-guarded-by-the-networkpolicy-alone"></a>
 

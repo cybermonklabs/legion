@@ -3,10 +3,13 @@ package natscallout
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/clock"
 )
 
 type natsHub struct {
@@ -16,16 +19,17 @@ type natsHub struct {
 	changed chan struct{}
 	deliver func(*nats.Msg)
 	pending int
+	clock   clock.Clock
 
-	mu             sync.Mutex
-	stopped        bool
-	up, keyRefused bool
-	subs           map[*natsSub]struct{}
-	dropped        int
+	mu          sync.Mutex
+	stopped, up bool
+	keyRefused  time.Time
+	subs        map[*natsSub]struct{}
+	dropped     int
 }
 
-func newNATSHub(pending int) *natsHub {
-	return &natsHub{dialled: make(chan struct{}), changed: make(chan struct{}, 1), pending: pending, subs: make(map[*natsSub]struct{})}
+func newNATSHub(pending int, clk clock.Clock) *natsHub {
+	return &natsHub{clock: clk, dialled: make(chan struct{}), changed: make(chan struct{}, 1), pending: pending, subs: make(map[*natsSub]struct{})}
 }
 
 func (h *natsHub) start(dial func() (*nats.Conn, error), deliver func(*nats.Msg)) {
@@ -33,31 +37,18 @@ func (h *natsHub) start(dial func() (*nats.Conn, error), deliver func(*nats.Msg)
 	go func() { h.take(dial()) }()
 }
 
-func (h *natsHub) follow(o *nats.Options) error {
-	down := func(then nats.ConnErrHandler) nats.ConnErrHandler {
-		return func(conn *nats.Conn, err error) {
-			h.hear(false, errors.Is(err, nats.ErrAuthorization))
-			if then != nil {
-				then(conn, err)
-			}
-		}
-	}
-	up := func(then nats.ConnHandler) nats.ConnHandler {
-		return func(conn *nats.Conn) {
-			h.hear(true, false)
-			if then != nil {
-				then(conn)
-			}
-		}
-	}
-	o.DisconnectedErrCB, o.ReconnectErrCB = down(o.DisconnectedErrCB), down(o.ReconnectErrCB)
-	o.ConnectedCB, o.ReconnectedCB = up(o.ConnectedCB), up(o.ReconnectedCB)
-	return nil
-}
-
-func (h *natsHub) hear(up, keyRefused bool) {
+// hear keeps a refusal of the key from its arrival until a connection stands: the next address's error
+// says nothing of it. nats-server answers a key that its file does not list with an authorization
+// violation. Its authentication timeout says that the key came too late to be judged, so it is no refusal.
+func (h *natsHub) hear(up bool, err error) {
 	h.mu.Lock()
-	h.up, h.keyRefused = up, keyRefused
+	h.up = up
+	switch {
+	case up:
+		h.keyRefused = time.Time{}
+	case errors.Is(err, nats.ErrAuthorization) && h.keyRefused.IsZero():
+		h.keyRefused = h.clock.Now()
+	}
 	h.mu.Unlock()
 	h.wake()
 }
@@ -95,10 +86,28 @@ func (h *natsHub) firstTry() (ended bool, failed error) {
 	}
 }
 
-func (h *natsHub) stop() {
+// leave has the login loop leave its queue, and returns once every request that the hub had given the
+// service is taken up. A connection that came during it is closed: it carries no queue of this service.
+func (h *natsHub) leave(stopLoop func()) {
+	before, connected, _ := h.Connection()
+	stopLoop()
+	h.awaitEnded()
+	for _, sub := range h.left() {
+		_ = sub.sub.Unsubscribe()
+	}
+	if connected && h.conn.Stats().Reconnects != before {
+		h.conn.Close()
+	}
+	h.awaitEnded()
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.stopped = true
+}
+
+func (h *natsHub) close() {
+	if h.conn != nil {
+		h.conn.Close()
+	}
 }
 
 func (h *natsHub) Changed() <-chan struct{} { return h.changed }
@@ -108,10 +117,8 @@ func (h *natsHub) Changed() <-chan struct{} { return h.changed }
 // read between two tries waits for the next one to end.
 //
 // It reads the count of reconnects as the epoch. nats.go raises it before it sends the subscriptions
-// again, and both before the connection reads as connected. nats-server answers a key that its file does
-// not list with an authorization violation. Its authentication timeout says that the key came too late to
-// be judged, so it is no refusal.
-func (h *natsHub) Connection() (epoch uint64, connected, keyRefused bool) {
+// again, and both before the connection reads as connected.
+func (h *natsHub) Connection() (epoch uint64, connected bool, keyRefused time.Time) {
 	h.mu.Lock()
 	up, keyRefused := h.up, h.keyRefused
 	h.mu.Unlock()
@@ -119,10 +126,10 @@ func (h *natsHub) Connection() (epoch uint64, connected, keyRefused bool) {
 		return 0, false, keyRefused
 	}
 	if ended, failed := h.firstTry(); !ended || failed != nil {
-		return 0, false, false
+		return 0, false, time.Time{}
 	}
 	epoch = h.conn.Stats().Reconnects
-	return epoch, h.conn.IsConnected(), false
+	return epoch, h.conn.IsConnected(), time.Time{}
 }
 
 const roundTripBound = 10 * time.Second
@@ -219,13 +226,21 @@ func (h *natsHub) left() []*natsSub {
 }
 
 func (h *natsHub) awaitLeft(ctx context.Context) error {
-	for _, sub := range h.left() {
-		h.mu.Lock()
-		leaving := sub.leaving
-		h.mu.Unlock()
-		if !leaving {
-			continue
-		}
+	leaving := h.left()
+	h.mu.Lock()
+	leaving = slices.DeleteFunc(leaving, func(s *natsSub) bool { return !s.leaving })
+	h.mu.Unlock()
+	return awaitReaders(ctx, leaving)
+}
+
+func (h *natsHub) awaitEnded() {
+	ctx, cancel := h.clock.WithTimeout(context.Background(), drainBound)
+	defer cancel()
+	_ = awaitReaders(ctx, h.left())
+}
+
+func awaitReaders(ctx context.Context, subs []*natsSub) error {
+	for _, sub := range subs {
 		select {
 		case <-sub.ended:
 		case <-ctx.Done():

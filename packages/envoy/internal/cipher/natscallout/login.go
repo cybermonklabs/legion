@@ -15,9 +15,9 @@ import (
 type levelHub interface {
 	Subscribe(queue string) (levelSub, error)
 	RoundTrip(ctx context.Context) error
-	// Connection is the connection that stands now. epoch rises with each new one, and keyRefused is
-	// true while none stands because the hub refused the service's key.
-	Connection() (epoch uint64, connected, keyRefused bool)
+	// Connection is the connection that stands now. epoch rises with each new one. keyRefused is when a
+	// server of the hub refused the service's key, and zero where none did since a connection last stood.
+	Connection() (epoch uint64, connected bool, keyRefused time.Time)
 	// Changed gives a value after each new connection and each loss of one.
 	Changed() <-chan struct{}
 }
@@ -36,6 +36,7 @@ const noLevel = -1
 type loginLoop struct {
 	hub     levelHub
 	offered []int
+	now     func() time.Time
 	report  func(loginAnswer)
 
 	held   levelSub
@@ -47,6 +48,7 @@ type loginAnswer struct {
 	epoch  uint64
 	level  int
 	refuse string
+	at     time.Time
 }
 
 const (
@@ -70,8 +72,8 @@ func (l *loginLoop) settle(ctx context.Context) {
 	for ctx.Err() == nil {
 		epoch, connected, keyRefused := l.hub.Connection()
 		switch {
-		case keyRefused:
-			l.report(loginAnswer{epoch: epoch, level: noLevel, refuse: refusedKey})
+		case !keyRefused.IsZero():
+			l.report(loginAnswer{epoch: epoch, level: noLevel, refuse: refusedKey, at: keyRefused})
 			return
 		case !connected:
 			l.report(loginAnswer{epoch: epoch, level: noLevel})
@@ -116,7 +118,7 @@ func (l *loginLoop) ask(ctx context.Context, epoch uint64) (answered bool) {
 	if l.hub.RoundTrip(ctx) != nil {
 		return false
 	}
-	answer := loginAnswer{epoch: epoch, level: noLevel, refuse: refusedLevels}
+	answer := loginAnswer{epoch: epoch, level: noLevel, refuse: refusedLevels, at: l.now()}
 	for _, level := range l.offered {
 		if asked[level].Refused() != nil {
 			continue
@@ -167,7 +169,7 @@ type loginStatus struct {
 	unlogged []loginAnswer
 	started  time.Time
 	answered time.Time
-	accepted bool
+	healthy  bool
 	changed  chan struct{}
 }
 
@@ -175,13 +177,13 @@ func newLoginStatus(started time.Time) *loginStatus {
 	return &loginStatus{state: LoginState{Level: noLevel}, started: started, changed: make(chan struct{})}
 }
 
-func (s *loginStatus) take(answer loginAnswer, now time.Time) LoginState {
+func (s *loginStatus) take(answer loginAnswer) LoginState {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.epoch, s.state.Level = answer.epoch, answer.level
 	said := answer.refuse
 	if answer.level != noLevel {
-		said, s.accepted = natslevel.Queue(answer.level), true
+		said, s.healthy = natslevel.Queue(answer.level), true
 	}
 	if said != "" {
 		s.state.Refused = answer.refuse != ""
@@ -189,7 +191,7 @@ func (s *loginStatus) take(answer loginAnswer, now time.Time) LoginState {
 			s.last, s.unlogged = said, append(s.unlogged, answer)
 		}
 		if s.answered.IsZero() {
-			s.answered = now
+			s.answered = answer.at
 		}
 	}
 	close(s.changed)
@@ -205,6 +207,8 @@ func (s *loginStatus) takeUnlogged() []loginAnswer {
 	return answers
 }
 
+// ready judges a refusal by when the hub gave it, which can be before now: a process that was healthy
+// once stays so.
 func (s *loginStatus) ready(now time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -213,7 +217,8 @@ func (s *loginStatus) ready(now time.Time) error {
 		first = now
 	}
 	switch {
-	case s.accepted || first.Sub(s.started) >= loginPendingBound:
+	case s.healthy || first.Sub(s.started) >= loginPendingBound:
+		s.healthy = true
 		return nil
 	case s.state.Refused:
 		return ErrLoginRefused
@@ -239,28 +244,44 @@ func (s *Service) LoginState() LoginState {
 // does not end.
 func (s *Service) LoginReady() error { return s.login.ready(s.clock.Now()) }
 
-// Ready returns nil once the hub that the service is connected to has accepted a queue and gives the
-// service each request once: it holds no other queue then. It returns the error of a connection that
-// cannot be set up at all, which no later try mends.
+// Ready is Answering's error.
 func (s *Service) Ready(ctx context.Context) error {
+	_, err := s.Answering(ctx)
+	return err
+}
+
+// Answering returns the level once the hub that the service is connected to has accepted its queue and
+// gives the service each request once: it holds no other queue then. It returns the error of a connection
+// that cannot be set up at all, which no later try mends.
+func (s *Service) Answering(ctx context.Context) (level int, err error) {
+	waited := false
 	for {
 		state, answered, changed := s.login.read()
-		if epoch, connected, _ := s.hub.Connection(); state.Level != noLevel && connected && epoch == answered {
-			return s.hub.awaitLeft(ctx)
+		epoch, connected, _ := s.hub.Connection()
+		switch stands := state.Level != noLevel && connected && epoch == answered; {
+		case stands && waited:
+			return state.Level, nil
+		case stands:
+			if err := s.hub.awaitLeft(ctx); err != nil {
+				return noLevel, err
+			}
+			waited = true
+			continue
 		}
+		waited = false
 		if _, failed := s.hub.firstTry(); failed != nil {
-			return failed
+			return noLevel, failed
 		}
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return noLevel, ctx.Err()
 		case <-changed:
 		}
 	}
 }
 
 func (s *Service) takeLoginAnswer(answer loginAnswer) {
-	s.answer.deps.Metrics.login(s.login.take(answer, s.clock.Now()))
+	s.answer.deps.Metrics.login(s.login.take(answer))
 }
 
 func (s *Service) reportLogin() {

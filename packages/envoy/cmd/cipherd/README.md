@@ -360,7 +360,9 @@ that stops, or whose row ages out, takes no address off.
 Each process records its row in `policy_replicas` (its address, generation, profile-file digest,
 configuration digest and the snapshot digest of the load it holds or serves) as the last step
 before it serves, once everything of its start that can fail has succeeded: its listeners bound,
-the NATS auth service started, its proxy holding an intermediate.
+the NATS auth service started, its proxy holding an intermediate, and, for a staged process, the hub
+having accepted its auth service or given it no answer for 10 seconds.
+While a staged process waits, a refusal of the hub makes it take its offer back and wait for the hub again.
 It beats the row every five seconds; the row is live for fifteen seconds after its last beat, and a
 process that stops deletes it.
 A commit of a greater generation waits while a recorded address has no live row of the candidate's

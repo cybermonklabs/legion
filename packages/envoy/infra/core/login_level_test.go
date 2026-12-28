@@ -187,7 +187,6 @@ func TestLoginLevelRefusals(t *testing.T) {
 		}
 	}
 	unset := func(a *core.Authorization) { a.LoginLevel = nil }
-	held := func(a *core.Authorization) { a.Held = true }
 	daemon := func(a *core.Authorization) {
 		a.Users[0].Kind = core.KindDaemon
 		a.Users[0].Subscribe = &core.Rules{Allow: []string{">"}}
@@ -230,7 +229,6 @@ func TestLoginLevelRefusals(t *testing.T) {
 		{"another user by any queue on a wildcard", other([]string{"$SYS.REQ.*.AUTH >"}, nil), level, reaches},
 		{"another user whose deny covers another subject", other([]string{">"}, []string{"$SYS.REQ.USER.AUTH.>", "$SYS.REQ.SERVER.>"}), level, reaches},
 		{"another user at level 0", both(setLevel(0), other([]string{">"}, nil)), level, reaches},
-		{"another user of the held render", both(held, other([]string{">"}, nil)), level, reaches},
 		{"a daemon whose own rules reach the subject", daemon, level, reaches},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -255,7 +253,6 @@ func TestLoginLevelRefusals(t *testing.T) {
 		{"a pending user", func(a *core.Authorization) {
 			a.Users = append(a.Users, core.User{Name: "example-pending", HasSeed: true})
 		}},
-		{"a daemon whose held grant does not reach the subject", both(held, daemon)},
 		{"another user by > without a level", both(unset, other([]string{">"}, nil))},
 		{"the old queue without a level", both(unset, serviceEntries(declaredQueued))},
 		{"a queue of no level without a level", both(unset, serviceEntries("$SYS.REQ.USER.AUTH auth-service"))},
@@ -343,6 +340,21 @@ func TestLoginLevelOf(t *testing.T) {
 		text := hostSubscribes(`"subscribe": {"allow": ["orders.new envoy-auth-1"]}`)(t, golden(t, "authorization-login-level-none.golden"))
 		requireLevel(t, text, none)
 	})
+	t.Run("a subject that holds a mark's words", func(t *testing.T) {
+		t.Parallel()
+		for _, subject := range []string{"orders.auth_users", "orders.envoy-login-level.events", "orders.server_metadata"} {
+			for _, level := range loginLevels() {
+				text := hostSubscribes(`"subscribe": {"allow": ["_INBOX.>", "`+subject+`"]}`)(t, golden(t, "authorization-login-level-"+level.name+".golden"))
+				requireLevel(t, text, level)
+			}
+		}
+	})
+	t.Run("two metadata lines, of which nats-server keeps the last", func(t *testing.T) {
+		t.Parallel()
+		text := replacedOnce(t, golden(t, "authorization-login-level-1.golden"), "server_metadata: ", "server_metadata: {\"envoy-login-level\": \"0\"}\nserver_metadata: ")
+		requireLevel(t, text, loginLevels()[2])
+		requireServerReadsLevel(t, text, loginLevels()[2])
+	})
 	t.Run("a user with an empty entry", func(t *testing.T) {
 		t.Parallel()
 		text := hostSubscribes(`"subscribe": {"allow": ["", "_INBOX.>"]}`)(t, golden(t, "authorization-login-level-1.golden"))
@@ -370,7 +382,7 @@ func TestLoginLevelOf(t *testing.T) {
 		{"the metadata of level 0 alone a number", "0", change(`{"envoy-login-level": "0"}`, `{"envoy-login-level": 0}`), "server_metadata"},
 		{"the metadata alone in another spelling", "1", change(metadata, `server_metadata: {"envoy-login-level": "01"}`+"\n"), "server_metadata"},
 		{"the metadata alone under another key", "1", change(metadata, `server_metadata: {"login-level": "1"}`+"\n"), "server_metadata"},
-		{"the metadata alone no map", "1", change(metadata, "server_metadata: envoy\n"), "server_metadata"},
+		{"the metadata alone no map", "1", change(metadata, "server_metadata: \"envoy\"\n"), "server_metadata is no block"},
 
 		{"the name alone at another level", "1", change(levelName, `, "envoy-login-level-0"]`), "auth_users"},
 		{"the name alone gone", "1", change(levelName, "]"), "auth_users"},
@@ -400,36 +412,12 @@ func TestLoginLevelOf(t *testing.T) {
 		{"a second user by >", "1", hostSubscribes(`"subscribe": {"allow": [">"]}`), "example-host"},
 		{"a second user on the level's queue", "1", hostSubscribes(`"subscribe": {"allow": ["$SYS.REQ.USER.AUTH envoy-auth-1"]}`), "example-host"},
 		{"a second user whose deny covers one queue", "1", hostSubscribes(`"subscribe": {"allow": [">"], "deny": ["$SYS.REQ.USER.AUTH envoy-auth-1"]}`), "example-host"},
-		{"a second user with no subscribe rules", "1", hostSubscribes(`"_": {}`), "example-host"},
+		{"a second user with no subscribe rules", "1", hostSubscribes(`"publish": {}`), "example-host"},
 
-		{"two metadata lines, the last one right", "1", change(metadata, `server_metadata: {"envoy-login-level": "0"}`+"\n"+metadata), "server_metadata"},
-		{"two metadata lines, the first one right", "1", change(metadata, metadata+`server_metadata: {"envoy-login-level": "0"}`+"\n"), "server_metadata"},
-		{"two equal metadata lines", "1", change(metadata, metadata+metadata), "server_metadata"},
-		{"two metadata lines, the last without a level", "none", func(_ *testing.T, text string) string {
-			return text + metadata + "server_metadata: {\"region\": \"example\"}\n"
-		}, "server_metadata"},
-		{"two metadata lines in capitals", "1", change(metadata, "SERVER_METADATA: {\"region\": \"example\"}\n"+strings.Replace(metadata, "server_metadata", "SERVER_METADATA", 1)), "server_metadata stands 2 times"},
-		{"two metadata lines, the first without a level", "1", change(metadata, "server_metadata: {\"region\": \"example\"}\n"+metadata), "server_metadata stands 2 times"},
-		{"two metadata keys on one line", "1", change(metadata, `server_metadata: {"envoy-login-level": "0"}; `+metadata), "server_metadata"},
-		{"two metadata keys in two spellings", "1", change(metadata, `"Server_Metadata" = {"envoy-login-level": "0"}`+"\n"+metadata), "server_metadata"},
-		{"two levels in one metadata line", "1", change(metadata, `server_metadata: {"envoy-login-level": "0", "envoy-login-level": "1"}`+"\n"), "envoy-login-level"},
-		{"two auth_users lines, the last one right", "1", change("    auth_users: ", "    auth_users: [\"envoy-login-level-0\"]\n    auth_users: "), "auth_users"},
-		{"two auth_users lines, the first without a level", "1", change("    auth_users: ", "    auth_users: [\"UBHS7ZOUV24G5LDHYM4H4PBRLBEYK62JIFJVBMFBRCY63D3XC45MCRKF\"]\n    auth_users: "), "auth_users stands 2 times"},
-
-		{"the login user's rules in two spellings", "1", change(`"subscribe": {"allow": `+entry, `"SUBSCRIBE": {"allow": `+plain+`}, "subscribe": {"allow": `+entry), "SUBSCRIBE and subscribe"},
-		{"the login user's rules under a second name", "1", change(`"subscribe": {"allow": `+entry, `"sub": {"allow": `+plain+`}, "subscribe": {"allow": `+entry), "sub and subscribe"},
-		{"a second user whose rules stand under a second name", "1", hostSubscribes(`"subscribe": {"allow": ["_INBOX.>"]}, "export": ">"`), "export and subscribe"},
-		{"the login user's queue under sub alone", "none", change(`"subscribe": {"allow": `+plain, `"sub": {"allow": `+entry), "holds sub, another"},
-		{"the login user's queue under export alone", "none", change(`"subscribe": {"allow": `+plain, `"export": {"allow": `+entry), "holds export, another"},
-		{"a second user whose rules stand under a second name alone", "1", hostSubscribes(`"sub": {"allow": [">"]}`), "holds sub, another"},
-		{"a queue in the default permissions", "none", change("  users: [\n", `  default_permissions: {"subscribe": {"allow": `+entry+"}}\n  users: [\n"), "default_permissions"},
-		{"a second user whose allow stands twice", "1", hostSubscribes(`"subscribe": {"allow": ["_INBOX.>"], "Allow": [">"]}`), "Allow and allow"},
-		{"a second user whose deny stands twice", "1", hostSubscribes(`"subscribe": {"allow": [">"], "deny": ["$SYS.>"], "DENY": []}`), "DENY and deny"},
-		{"a second user with two permission blocks", "1", hostSubscribes(`"subscribe": {"allow": ["_INBOX.>"]}}, "permission": {"subscribe": ">"`), "permission and permissions"},
-		{"two users lists", "1", change("  users: [\n", "  Users: []\n  users: [\n"), "Users and users"},
-		{"two authorization blocks", "1", func(_ *testing.T, text string) string { return text + "Authorization { users: [] }\n" }, "Authorization and authorization"},
-		{"a second callout block under its second name", "1", change("  auth_callout {\n", "  auth_hook {}\n  auth_callout {\n"), "auth_callout and auth_hook"},
-		{"the callout's users under a second name", "1", change("    auth_users: ", "    users: [\"UBHS7ZOUV24G5LDHYM4H4PBRLBEYK62JIFJVBMFBRCY63D3XC45MCRKF\"]\n    auth_users: "), "auth_users and users"},
+		{"two metadata lines, the last one at another level", "1", change(metadata, metadata+`server_metadata: {"envoy-login-level": "0"}`+"\n"), "auth_users"},
+		{"two auth_users lines, the last one without the level", "1", change("    auth_users: ", "    auth_users: [\"envoy-login-level-1\"]\n    auth_users: [\"UBHS7ZOUV24G5LDHYM4H4PBRLBEYK62JIFJVBMFBRCY63D3XC45MCRKF\"]\n    # auth_users: "), "auth_users"},
+		{"the login user's rules under another name", "1", change(`"subscribe": {"allow": `+entry, `"sub": {"allow": `+entry), "the key sub"},
+		{"a block's rules for its users", "1", change("  users: [\n", "  default_permissions: {}\n  users: [\n"), "the key default_permissions"},
 	} {
 		t.Run("refuses "+row.name, func(t *testing.T) {
 			t.Parallel()

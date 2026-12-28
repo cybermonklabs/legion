@@ -18,8 +18,7 @@ const (
 	writerBrokerWake    = "kind:broker-wake"
 	writerCatchupStore  = "kind:" + KindCatchupStore
 	writerFanout        = "kind:" + KindFanout
-	writerOwner         = "kind:owner"
-	writerRoleService   = "kind:role-service"
+	writerRoleStorage   = "kind:role-storage"
 	writerStoreOperator = "OperatorHeldIn"
 )
 
@@ -63,7 +62,7 @@ func protectedFamilies() []protectedFamily {
 	list := captured(envoyLane+"list.*", envoyLane+"list.>", writerCatchupStore)
 	list.unheard = true
 	return []protectedFamily{
-		family(strings.TrimSuffix(native.SessionMailboxPrefix, "session.")+">", writerRoleService, writerFanout, writerHeldOperator, writerStoreOperator),
+		family(strings.TrimSuffix(native.SessionMailboxPrefix, "session.")+">", writerRoleStorage, writerFanout, writerHeldOperator, writerStoreOperator),
 		family(native.AgentInputCutSubject, writerHeldOperator, writerStoreOperator),
 		family(native.ContextPrefix + ">"),
 		captured(native.RetirePrefix+"*", native.RetirePrefix+">", writerFanout),
@@ -76,16 +75,16 @@ func protectedFamilies() []protectedFamily {
 		family(envoyLane+"catchup.witness", writerCatchupStore),
 		family(bus.NotificationsHoldBarrier, writerHeldOperator, writerStoreOperator),
 		family(envoyLane+"brokerwake.>", writerBrokerWake),
-		family(native.MarkOwnerPrefix+">", writerOwner),
+		family(native.MarkOwnerPrefix + ">"),
 		family(envoyLane + "mark.*.*"),
-		family(native.OwnerWakePrefix+">", writerFanout, writerRoleService),
+		family(native.OwnerWakePrefix + ">"),
 		family(topology.ControlPrefix+">", writerCatchupStore, writerFanout),
 		family(bus.KeptSessionPrefix + ">"),
-		family(bus.KeptDaemonPrefix+">", writerRoleService),
-		listenerWritten(bus.KeptTopicPrefix+"fence.>", []string{writerRoleService}, nil),
-		listenerWritten(envoyLane+"notice.>", []string{writerCatchupStore, writerRoleService}, nil),
-		listenerWritten(contracts.LegionWakeSubject("*"), nil, []string{writerFanout, writerRoleService}),
-		listenerWritten(bus.PrivateLegionWakeSubjects(), nil, []string{writerFanout, writerRoleService}),
+		family(bus.KeptDaemonPrefix+">", writerRoleStorage),
+		listenerWritten(bus.KeptTopicPrefix+"fence.>", nil, nil),
+		listenerWritten(envoyLane+"notice.>", []string{writerCatchupStore, writerRoleStorage}, nil),
+		listenerWritten(contracts.LegionWakeSubject("*"), nil, []string{writerFanout, writerRoleStorage}),
+		listenerWritten(bus.PrivateLegionWakeSubjects(), nil, []string{writerFanout, writerRoleStorage}),
 	}
 }
 

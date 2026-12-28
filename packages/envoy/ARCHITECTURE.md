@@ -301,7 +301,9 @@ The three share one module, which pins their dependency versions, and one image;
 - `core` imports `natslayout` and its verifier, since a layout ships at the envoy-infra pin that applies it.
   The verifier brings `nats-server/v2/server` (`SubjectMatchesFilter`, `NewSubjectTransformStrict` and `IsValidPublishSubject`) into the plugin and `envoy-infra` alone.
 
-- `core` also imports nats-server's `conf` to parse the one input of the deny digest, a hub's `auth.conf`.
+- `core` also imports nats-server's `conf` to parse a hub's `auth.conf`, for the deny digest, the barrier read and the login level alike.
+  One function reads it: it takes only a text that `natslayout.PrepareConf` takes, with only the keys that the render writes, so it reads what nats-server reads.
+  For the names of the login levels, `core` imports `natslevel`.
   The digest holds each static user's name and nonempty deny set alone, the held marker riding its own pod-template annotation and the step the callout annotation, so a step or the held marker alone leaves it unchanged.
   Custom static grants stay supported: a user passes with denies that cover what its allow admits.
   The proof of effective flow-control protection after an apply is the writer hold's, never the pre-apply reads' or their digest's.
@@ -464,8 +466,6 @@ The three share one module, which pins their dependency versions, and one image;
 - A level's record on `main` never changes, because a hub that runs the level relies on what the record says.
   A test compares each record with the pull request's base (`natslevel/records_base_test.go`).
   A new deny or a new exemption is a new level, and an auth service offers a level only while its code still holds each deny of that level's record.
-
-- A sign-in rule that is no deny, such as a refusal while the writer hold is held, stands in a record by its name, and a reader asks `natslevel` for the first level with that name, never for a number.
 
 - The listener derives key-based storage ids and delivery-record keys through `bus.MsgIDKey`.
   For a publisher-owned key and for the daemon's `legion-` family, the base is the dedupe key itself, followed by a content digest for a daemon outbox key; for every other key it is `envoy.caller.` followed by the key, a prefix no publisher writes.

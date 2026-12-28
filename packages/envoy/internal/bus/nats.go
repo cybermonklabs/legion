@@ -32,7 +32,7 @@ type ConnectOption interface{ apply(*connectOpts) }
 // DialOption is a ConnectOption Dial honours too: WithCredential, WithConnectInBackground,
 // WithSilentCutDetection, WithSilentCutPingInterval, WithPromptReconnect, WithWriteDeadline,
 // WithInboxPrefix, WithLogger, WithReconnectErrClock, WithClock, WithDialClock, WithReconnectWait,
-// WithRedialWait, WithRefusedSubscriptions and WithCallbacks. Dial's name and environment are its
+// WithRedialWait, WithRefusedSubscriptions and WithConnectionChanges. Dial's name and environment are its
 // parameters, so WithName and WithEnvironment are not DialOptions, and neither are the options of a client's JetStream
 // (WithReplicas, WithPublishAcknowledgementClock).
 type DialOption func(*connectOpts)
@@ -83,7 +83,7 @@ type connectOpts struct {
 	consumerNames               consumernames.Mode
 	redialWait                  func(pass int, wait time.Duration) time.Duration
 	refusedSubscriptions        bool
-	callbacks                   nats.Option
+	connectionChanged           func(up bool, err error)
 	writeDeadline               time.Duration
 	inboxPrefix                 string
 	remoteNATSAuthorized        bool
@@ -123,8 +123,8 @@ func (o connectOpts) connectionSettings(credential nats.Option) nats.Option {
 	if o.refusedSubscriptions {
 		settings = append(settings, refusedSubscriptions())
 	}
-	if o.callbacks != nil {
-		settings = append(settings, o.callbacks)
+	if o.connectionChanged != nil {
+		settings = append(settings, connectionChanges(o.connectionChanged))
 	}
 	if o.writeDeadline > 0 {
 		settings = append(settings, nats.FlusherTimeout(o.writeDeadline))
@@ -274,10 +274,11 @@ func WithRefusedSubscriptions() DialOption {
 	return func(o *connectOpts) { o.refusedSubscriptions = true }
 }
 
-// WithCallbacks runs wrap over nats.go's options once the bus has set its own callbacks there. wrap
-// calls the callback that it takes the place of.
-func WithCallbacks(wrap nats.Option) DialOption {
-	return func(o *connectOpts) { o.callbacks = wrap }
+// WithConnectionChanges calls changed each time that the connection is up, and with the error of each
+// try that failed and of each connection that ended. Under WithConnectInBackground that holds for each
+// address from the first try on.
+func WithConnectionChanges(changed func(up bool, err error)) DialOption {
+	return func(o *connectOpts) { o.connectionChanged = changed }
 }
 
 func WithWriteDeadline(d time.Duration) DialOption {
@@ -505,8 +506,9 @@ type Client struct {
 // of the one environment names and reads no credential variable, WithConnectInBackground, which
 // returns the connection before it has connected (a core subscription made on it before then is
 // sent once it connects), WithSilentCutDetection, WithPromptReconnect, WithWriteDeadline,
-// WithInboxPrefix, WithLogger, WithReconnectErrClock, and, for a test, WithClock, WithDialClock,
-// WithReconnectWait and WithRedialWait.
+// WithInboxPrefix, WithLogger, WithReconnectErrClock, WithRefusedSubscriptions,
+// WithConnectionChanges, and, for a test, WithClock, WithDialClock, WithReconnectWait and
+// WithRedialWait.
 //
 // For JetStream-backed publishing or a durable consumer, use Connect; to reconcile the stream
 // this codebase owns, ConnectOwningStream.
@@ -520,9 +522,9 @@ func Dial(name string, urls []string, environment func(string) (string, bool), o
 
 // PrepareDial makes each of Dial's refusals of its arguments and its environment, and returns the
 // dial that is left, which opens no connection before the caller runs it. Under
-// WithConnectInBackground that dial still tries each server once before it returns, and a server that
-// takes the connection and says nothing holds it for the connect timeout. A caller that cannot wait
-// for that runs it in a goroutine of its own.
+// WithConnectInBackground that dial still tries each server once before it returns, or the first alone
+// under WithConnectionChanges, and a server that takes the connection and says nothing holds it for the
+// connect timeout. A caller that cannot wait for that runs it in a goroutine of its own.
 func PrepareDial(name string, urls []string, environment func(string) (string, bool), options ...DialOption) (func() (*nats.Conn, error), error) {
 	opts := parseConnectOptions(options)
 	name = connectionName(name)
@@ -545,8 +547,9 @@ func PrepareDial(name string, urls []string, environment func(string) (string, b
 	}
 	settings := opts.connectionSettings(credential)
 	lines := newCallbackLines(opts.logger, name)
+	callbacks := connectCallbacks{eachAddress: opts.background && opts.connectionChanged != nil}
 	dial := func(first nats.Option) (*nats.Conn, error) {
-		return connectWithContext(context.Background(), lines, name, dialled, allOf(settings, first), dialer, opts.dialClock, connectCallbacks{}, opts.reconnectErrClock)
+		return connectWithContext(context.Background(), lines, name, dialled, allOf(settings, first), dialer, opts.dialClock, callbacks, opts.reconnectErrClock)
 	}
 	return func() (*nats.Conn, error) {
 		if opts.background {
