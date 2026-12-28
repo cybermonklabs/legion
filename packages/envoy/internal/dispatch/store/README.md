@@ -164,15 +164,16 @@ Its size is `small`, the one size `ci` runs, so `ci` runs it on each change that
 It is cached on its inputs and carries none of `external`, `no-cache`, `no-sandbox`, `local` and `requires-network`.
 The bound, the 20 s figure rounded down to a thousand, stands for at most 20 s by the calibration of `42638c27` ([run 52123040831](https://github.com/cybermonklabs/legion/actions/runs/52123040831), job 161172135763 on runner `GitHub Actions 1003656045`): T 5.758143099 s and B 506,396 blocks for the 124 migrations of the set as built, which are the newest baseline and the 123 files it does not cover, T_r 13.406912364 s and B_r 744,304 blocks for the whole set's 845 files without its baselines, T_t 5.738568395 s and B_t 285,296 blocks for their newest 300 files, c 2.011443692 × 10⁻⁵ s a block, the 12 s figure 816,713 blocks and the 20 s figure 1,214,437 blocks, so the bound is 1,214,000.
 The later calibration of `3c6779d7` ([run 52186824286](https://github.com/cybermonklabs/legion/actions/runs/52186824286)), whose load of the migration set is cheaper, gave higher figures in each of its three jobs: the lowest, of job 161377033169, are a 12 s figure of 961,740 blocks and a 20 s figure of 1,396,094.
-The lower bound and its due date stay, because runners of this class differ by about 30 %: the whole replay took from 10.2 s to 13.4 s in the three jobs of run 52123040831, so three jobs can all miss a slow one.
+The lower bound and its 12 s figure stay, because runners of this class differ by about 30 %: the whole replay took from 10.2 s to 13.4 s in the three jobs of run 52123040831, so three jobs can all miss a slow one.
 With c the dearer of T_r / B_r and T_t / B_t, the n s figure is the lower of B × n / T and B + (n − T) / c, since a block of the baseline costs less time than a block of a replayed migration and the newest files can cost more than the replay's average.
 A calibration is `coldmigration --calibrate`, race-built and run against Bazel's PostgreSQL 18 in three CI jobs, each on an `ubuntu-24.04-arm` runner of its own, by pushing a branch whose name ends in `-cold-migration-calibration` and whose one extra commit copies `cmd/coldmigration/calibration.workflow.yaml` into `.github/workflows/`; the job with the lowest 20 s figure sets the figures.
 The first timed `Store.Migrate` is the process's first use of the embedded migration set; counting migrations and preparing the replay happen after it, so T includes loading and checking that set.
 A new baseline, or any change to what the calibration builds, needs a new calibration before the bound is set: a change keeps the calibration only where the race-built `coldmigration` and every runfile of `//bazel/postgres:server`, built at the calibration's commit and at the change's on one machine, have the same SHA-256.
-Where the change only makes the migration cheaper and the new calibration's figures are higher, the bound and the due date of the earlier one can stay: they are the stricter ones.
-The next cut is due by 2027-01-12, the day the count reaches the 12 s figure at the set's rate: at `42638c27`, and again at `3c6779d7`, it counted 506,396 blocks for 124 migrations, and the 12 s figure of the bound's calibration is 816,713 blocks.
+A change that only adds migrations needs none: `coldmigration_test` counts their blocks against the bound.
+Where the change only makes the migration cheaper and the new calibration's figures are higher, the bound and the 12 s figure of the earlier one can stay: they are the stricter ones.
+The next cut is due by 2027-01-10, the day the count reaches the 12 s figure at the set's rate: at `b2f840f1` it counted 568,398 blocks for 132 migrations, and the 12 s figure of the bound's calibration is 816,713 blocks.
 The set adds r × s blocks a day, about 18,340: r, 19.29 files a day, from 560 ordinary files at `2a5eadb3` on 2026-12-12 and 830 at `5e9d58cd` on 2026-12-26 on `main` (UTC dates); s, 950.99 blocks a file, the calibration's 285,296 blocks for its newest 300 files.
-So the due date is 2026-12-27 plus (816,713 − 506,396) / (r × s) days, rounded down.
+So the due date is 2026-12-28 plus (816,713 − 568,398) / (r × s) days, rounded down.
 
 **An empty database starts from the baseline.**
 `20261223055711_baseline.up.sql` is the set's newest baseline: its first line is `-- pgmigrate:baseline`, its next two name the commit of `main` whose files it was cut from and the release its proof migrates first, and each `-- pgmigrate:covers` line after them names one file of the set, 722 files through `20261222051742`, with the identity and applied text a runner records of it (`pgmigrate.Baseline`).
@@ -333,7 +334,7 @@ Neither test uses every table and column, so a pass does not prove that no use i
 
 Before the merge, search the migrations that open pull requests add, drafts included, for the name of the removed object.
 The runner also applies a file that merges later with a lower version than the removal.
-On an empty database that file runs before the removal and passes, but in production it runs after the removal and fails.
+On an empty database that file runs before the removal and passes, except where the newest baseline covers the removal, but in production it runs after the removal and fails.
 
 The author must check compatibility; the `twobuild` tests in `cmd/dispatch` boot and exercise the previous release on the migrated schema.
 During a roll the old build's connections may still hold locks that the new build needs, so `pgmigrate.LockTimeout` can fail a step-off boot that would succeed against an idle database after `Recreate` stopped the old pods; a migrate run meets those locks under either strategy, since its Job runs before the Deployment changes.
@@ -822,7 +823,7 @@ The removal writes these lines:
 
 - `dispatch: retired the indexes this release no longer reads`, with the indexes dropped, once the removal is complete; a process that finds nothing retired standing writes nothing.
 
-Migration `0072` still builds `embeddings_cosine` on a new database, and is not edited: `storetest`'s template, `processestest`'s databases and `dispatch-seed` (unless `--no-migrate`) drop the retired indexes after their migrations, as a server process whose roles include `worker` does once it serves.
+Migration `0072`, which builds `embeddings_cosine`, is not edited: `storetest`'s template, `processestest`'s databases and `dispatch-seed` (unless `--no-migrate`) drop the retired indexes after their migrations, as a server process whose roles include `worker` does once it serves.
 
 `0072` builds it only where a run applies the files one by one, as a run of listed versions that starts from no baseline does.
 A full migration of an empty database starts from the newest baseline, which covers `0072` and builds `embeddings_cosine` itself, so `0072` does not run there.

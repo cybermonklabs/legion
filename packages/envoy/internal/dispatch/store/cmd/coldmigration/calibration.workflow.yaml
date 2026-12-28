@@ -9,9 +9,6 @@
 # text stays here, outside .github/, so the next cut repeats the calibration from it; the scratch
 # branch and its copy never merge. No route of ci.yaml runs on such a branch: its push trigger is
 # the merge bot's branches alone.
-#
-# Its name is not CI: quality-report-post.yaml and release.yaml run on the completion of the
-# workflow named CI.
 name: Cold migration calibration
 
 on:
@@ -79,10 +76,9 @@ jobs:
           service=$(jq -ce '.[] | select(.label | endswith("//bazel/postgres:server")) | .env' "$SPECS")
           POSTGRES=$(jq -er .POSTGRES <<<"$service")
           LOCALE_CTYPE=$(jq -er .LOCALE_CTYPE <<<"$service")
-          SCRAM_ITERATIONS=$(jq -er .SCRAM_ITERATIONS <<<"$service")
-          export PORT=$SERVER_PORT POSTGRES LOCALE_CTYPE SCRAM_ITERATIONS RUNFILES_DIR
+          export PORT=$SERVER_PORT POSTGRES LOCALE_CTYPE RUNFILES_DIR
           export TEST_TMPDIR="$RUNNER_TEMP/postgres" TEST_UNDECLARED_OUTPUTS_DIR="$RUNNER_TEMP/calibration/postgres"
-          mkdir -p "$TEST_UNDECLARED_OUTPUTS_DIR"
+          mkdir -p "$TEST_TMPDIR" "$TEST_UNDECLARED_OUTPUTS_DIR"
           nohup bash bazel/postgres/pg_server.sh > "$TEST_UNDECLARED_OUTPUTS_DIR/pg_server.out" 2>&1 &
           pid=$!
           isready="$(dirname "$RUNFILES_DIR/$POSTGRES")/pg_isready"
