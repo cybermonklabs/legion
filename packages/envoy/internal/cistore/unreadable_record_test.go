@@ -6,6 +6,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,7 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
+	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -219,6 +223,94 @@ func TestAHeadsOwnRecordTheLeaderCannotReadIsNeverMissing(t *testing.T) {
 				t.Fatalf("over a key the leader reads = %t (%v), want it held", held, err)
 			}
 		})
+	}
+}
+
+// TestANoteOntoAHeldRecordTheLeaderCannotReadIsAnError: the store's copy holds the record of the job's
+// commit, and the leader lists it and finds no message there. The note is refused at once, not dropped,
+// and the same note is on the record once the leader reads it.
+func TestANoteOntoAHeldRecordTheLeaderCannotReadIsAnError(t *testing.T) {
+	t.Parallel()
+	h := head{"example-org", "example-repo", "76", "7777777777777777777777777777777777777776"}
+	direct, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	kept := openStore(t, direct)
+	if err := record(kept, h.check("build", 912, "completed", "failure", "2026-12-01T09:00:00Z")); err != nil {
+		t.Fatalf("record %s: %v", h.key(), err)
+	}
+	readOnlyThroughTheLeader(t, direct)
+	unread := bustest.StartUnreadableKeys(t, serverURL(t), bus.CIStateBucket)
+	store, ctx := openStore(t, testnats.Connect(t, unread.URL())), testwait.Context(t)
+	if err := store.watcher.WaitReady(ctx); err != nil {
+		t.Fatalf("wait for the store's copy: %v", err)
+	}
+	job := contracts.JobAttempt{Owner: h.owner, Repo: h.repo, SHA: h.sha, JobID: 913, Attempt: 2}
+	attempt := func() int {
+		entry, err := kept.kv().GetFromLeader(ctx, h.key())
+		if err != nil {
+			t.Fatalf("read %s: %v", h.key(), err)
+		}
+		st, _, err := DecodeState(kvwatch.Entry{Key: h.key(), Value: entry.Value()})
+		if err != nil {
+			t.Fatalf("decode %s: %v", h.key(), err)
+		}
+		return st.JobAttempts[checkRunID(job.JobID)]
+	}
+
+	var reads atomic.Int64
+	unread.Before(func(bustest.StoredRead) { reads.Add(1) })
+	unread.Fail(bustest.LastRead, testnats.KVSubject(bus.CIStateBucket, h.key()), -1)
+	if err := store.NoteJobAttempt(ctx, job); !errors.Is(err, bus.ErrUnreadableSubject) || reads.Load() > 3 {
+		t.Errorf("the note of a job onto a record the leader lists and does not read = %v, want bus.ErrUnreadableSubject at the write's own read and two of a listed key, not %d reads", err, reads.Load())
+	}
+	unread.Heal()
+	if got := attempt(); got != 0 {
+		t.Fatalf("after the refused note %s names attempt %d of the job, want none", h.key(), got)
+	}
+	if err := store.NoteJobAttempt(ctx, job); err != nil {
+		t.Fatalf("the note of a job onto a record the leader reads again: %v", err)
+	}
+	if got := attempt(); got != job.Attempt {
+		t.Errorf("%s names attempt %d of the job, want %d", h.key(), got, job.Attempt)
+	}
+}
+
+// TestANoteGoesPastARecordThatDoesNotDecode: the value of a record of the job's commit, under another
+// spelling of its repository, is no record. A WARN names its key, the note is kept, and the commit's
+// next record takes it.
+func TestANoteGoesPastARecordThatDoesNotDecode(t *testing.T) {
+	t.Parallel()
+	h := head{"example-org", "example-repo", "77", "7777777777777777777777777777777777777778"}
+	broken := head{"Example-Org", h.repo, h.number, h.sha}
+	conn, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	var logged logtest.Buffer
+	store, ctx := openStoreLogging(t, conn, logging.NewWithWriter("test", &logged)), testwait.Context(t)
+	if _, err := store.kv().PutWithin(ctx, broken.key(), []byte(`{"owner":`)); err != nil {
+		t.Fatalf("put %s: %v", broken.key(), err)
+	}
+	job := contracts.JobAttempt{Owner: h.owner, Repo: h.repo, SHA: h.sha, JobID: 917, Attempt: 2}
+	if err := store.NoteJobAttempt(ctx, job); err != nil {
+		t.Fatalf("the note of a job beside a record that does not decode: %v", err)
+	}
+	if err := record(store, h.check("build", 914, "completed", "failure", "2026-12-01T09:00:00Z")); err != nil {
+		t.Fatalf("record %s: %v", h.key(), err)
+	}
+	entry, err := store.kv().GetFromLeader(ctx, h.key())
+	if err != nil {
+		t.Fatalf("read %s: %v", h.key(), err)
+	}
+	if st, _, err := DecodeState(kvwatch.Entry{Key: h.key(), Value: entry.Value()}); err != nil || st.JobAttempts[checkRunID(job.JobID)] != job.Attempt {
+		t.Fatalf("%s names attempt %d of the job (%v), want %d", h.key(), st.JobAttempts[checkRunID(job.JobID)], err, job.Attempt)
+	}
+	if heads, err := store.recordsOnLeader(ctx, h.owner, h.repo, h.sha); err != nil || len(heads) != 1 || heads[0].Owner != h.owner {
+		t.Fatalf("the records of the commit = %+v (%v), want %s alone", heads, err, h.key())
+	}
+	lines := logtest.JSONLines(t, logged.String())
+	if got := slices.DeleteFunc(lines, func(line map[string]any) bool {
+		return line["key"] != broken.key() || line["msg"] != "ci record of a job's commit does not decode, so the job's attempt is not noted on it"
+	}); len(got) != 2 {
+		t.Fatalf("%d lines name %s, want one for each of the two readings: %q", len(got), broken.key(), logged.String())
 	}
 }
 
