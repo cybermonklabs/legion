@@ -680,7 +680,7 @@ expect_cold() {
     | all($keys[]; .[1] != null) and $keys == ($keys | sort)' \
     --argjson cold "$cold"
   if [ "$cold_map" != null ]; then
-    expect_step "$step" "each finding and reported entry of a cold-check class names a migration the cold check names for it, or one at which the real migrations take rows of that class from the idle-release-sessions store (effect-classes.json)" '
+    expect_step "$step" "each finding and reported entry of a cold-check class names a migration the cold check names for it, or one at which the real migrations take rows of that class from the effect map's stores (effect-classes.json)" '
       all((.result.findings + .result.reported)[] | select($map[.condition] != null);
         .migration as $m | ($map[.condition].versions | index($m) != null) or (($effect[.condition] // []) | index($m) != null))' \
       --argjson map "$cold_map" --argjson effect "$effect_map"
@@ -1842,7 +1842,10 @@ restore_dump() {
   case_note "restored $(basename "$dump") ($(sha256 "$dump"))"
   printf -v "$var" '%s' "$restored"
 }
-effect_fixture=idle-release-sessions
+effect_fixtures=(idle-release-sessions kept-phase-task)
+declare -A effect_fixture_takes=(
+  [kept-phase-task]='.classes["claim.suspended.kept_phase_task"].taken | map({migration, rows}) == [{migration: 20261225235259, rows: 2}, {migration: 20261225235301, rows: 1}]'
+)
 classes_with_rows() {
   local step=$1 db=$2 cold
   cold=$(readback "$step: the cold upgrade check's classes, for the effect oracle" "$db" "$(cold_classes_sql)" "$cold_shown")
@@ -1866,26 +1869,50 @@ expect_effect() {
     | all($m.classes | to_entries[] | .key as $c | .value.taken[] | [$c, .migration]; . as $p | any($named[]; . == $p))' \
     --argjson m "$effect_measured"
 }
+effect_fixture_holds() {
+  local name=$1 db=$2
+  case $name in
+    idle-release-sessions)
+      check "$name: the store holds a session snapshot under an idle release that neither committed nor recorded its teardown, and one under a committed release" \
+        [ "$(readback "$name: the session snapshots under an uncommitted unrecorded idle release, and under a committed one" "$db" \
+          "select exists (select 1 from issue_release_worker_sessions w join issue_releases m on m.id = w.issue_release_id
+              where m.kind <> 'unowned' and not m.committed and not exists (select 1 from pod_releases p where p.issue_release_id = m.id))
+            and exists (select 1 from issue_release_worker_sessions w join issue_releases m on m.id = w.issue_release_id where m.committed)")" = t ]
+      ;;
+    kept-phase-task)
+      check "$name: the store holds a suspended claim that keeps a phase task for each of an operator's, the controller's and a project release's stop" \
+        [ "$(readback "$name: the stops of the suspended claims that keep a phase task" "$db" \
+          "select coalesce(string_agg(distinct c.suspended_by, ',' order by c.suspended_by), '') from claims c
+            join pending_task_deliveries d on d.claim_token = c.token where c.state = 'suspended' and d.phase <> ''")" = controller,operator,project_release ]
+      ;;
+  esac
+}
 case_effect_map() {
-  local dump=$fixtures/$effect_fixture.dump db
+  local name dump db measured='[]'
   local -a classes=()
-  [ -n "$fixtures" ] && [ -f "$dump" ] ||
-    fail "--fixtures holds no $effect_fixture.dump, so effect-classes.json names no migration a class is taken at"
-  restore_dump "$dump" db
-  [ "$(store_level "$db")" = old ] || fail "the restored $effect_fixture.dump is not a store of the old commit"
-  check "the store holds a session snapshot under an idle release that neither committed nor recorded its teardown, and one under a committed release" \
-    [ "$(readback "the session snapshots under an uncommitted unrecorded idle release, and under a committed one" "$db" \
-      "select exists (select 1 from issue_release_worker_sessions w join issue_releases m on m.id = w.issue_release_id
-          where m.kind <> 'unowned' and not m.committed and not exists (select 1 from pod_releases p where p.issue_release_id = m.id))
-        and exists (select 1 from issue_release_worker_sessions w join issue_releases m on m.id = w.issue_release_id where m.committed)")" = t ]
-  mapfile -t classes < <(classes_with_rows effect-map "$db")
-  [ "${#classes[@]}" -gt 0 ] || fail "the restored $effect_fixture.dump holds no row of a cold-check class"
-  class_effect_oracle "$db" "${classes[@]}"
-  jq -n --arg fixture "$effect_fixture.dump" --arg sha "$(sha256 "$dump")" --argjson measured "$effect_measured" '
-    {fixture: $fixture, sha256: $sha, measured: $measured,
-     map: ($measured.classes | with_entries(.value |= [.taken[].migration]) | with_entries(select(.value != [])))}' \
+  for name in "${effect_fixtures[@]}"; do
+    dump=$fixtures/$name.dump
+    [ -n "$fixtures" ] && [ -f "$dump" ] ||
+      fail "--fixtures holds no $name.dump, so effect-classes.json cannot name the migrations that take its classes"
+    restore_dump "$dump" db
+    [ "$(store_level "$db")" = old ] || fail "the restored $name.dump is not a store of the old commit"
+    effect_fixture_holds "$name" "$db"
+    mapfile -t classes < <(classes_with_rows "effect-map $name" "$db")
+    [ "${#classes[@]}" -gt 0 ] || fail "the restored $name.dump holds no row of a cold-check class"
+    class_effect_oracle "$db" "${classes[@]}"
+    check "$name: the oracle applied at least one candidate migration the store does not record" [ "$pending_applied" -gt 0 ]
+    if [ -n "${effect_fixture_takes[$name]:-}" ]; then
+      check "$name: the oracle measures what the store was made to show: ${effect_fixture_takes[$name]}" \
+        jq -ne --argjson m "$effect_measured" "\$m | ${effect_fixture_takes[$name]}"
+    fi
+    measured=$(jq -c --arg fixture "$name.dump" --arg sha "$(sha256 "$dump")" --argjson m "$effect_measured" \
+      '. + [{fixture: $fixture, sha256: $sha, measured: $m}]' <<<"$measured")
+  done
+  jq -n --argjson fixtures "$measured" '
+    {fixtures: $fixtures,
+     map: (reduce ($fixtures[].measured.classes | to_entries[]) as $e ({};
+       .[$e.key] = ((.[$e.key] // []) + [$e.value.taken[].migration] | unique)) | with_entries(select(.value != [])))}' \
     >"$evidence_root/effect-classes.json"
-  check "the oracle applied at least one candidate migration the store does not record" [ "$pending_applied" -gt 0 ]
   check "the map names at least one class and a migration that takes its rows" jq -e '.map != {}' "$evidence_root/effect-classes.json"
   case_note "effect-classes.json: $(jq -c '.map' "$evidence_root/effect-classes.json")"
 }
@@ -1919,7 +1946,7 @@ case_fixture() {
   precheck post-stop "$db" "$project"
   expect_read post-stop "$expected" "$db"
   expect_names post-stop
-  if [ "$(basename "$dump" .dump)" = "$effect_fixture" ]; then
+  if [[ " ${effect_fixtures[*]} " == *" $(basename "$dump" .dump) "* ]]; then
     expect_effect post-stop "$db"
   fi
   if [ "$expected" = refused ]; then
@@ -2081,7 +2108,7 @@ effect_map_wanted() {
   done
   return 1
 }
-jq -n '{fixture: null, measured: null, map: {}}' >"$evidence_root/effect-classes.json"
+jq -n '{fixtures: [], map: {}}' >"$evidence_root/effect-classes.json"
 if [ -n "$candidate_tree" ] && effect_map_wanted; then
   run_case_now effect-map case_effect_map
 fi
