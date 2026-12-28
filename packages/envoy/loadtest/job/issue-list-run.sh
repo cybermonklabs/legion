@@ -320,8 +320,8 @@
 #                 adds (the test's "streamed heap delta"), and the report names the fixed B that the
 #                 plan's rule takes (the smallest whose db_ms is within 5% of the largest B's).
 #   v1-same       c-v1-same. Builds both source revisions in isolated exports with an identical
-#                 evidence-only Now input at routes.mount, after listener construction and before
-#                 api.Register. Timers and deadlines remain real. A third head binary advances
+#                 evidence-only Now input in routes.mountOn, after listener construction and before
+#                 it calls mount. Timers and deadlines remain real. A third head binary advances
 #                 Now by 1 ns for the small real-HTTP comparator control, which must pass before
 #                 Production and Scale(7558)/Scale(75580) run. It archives every overlay file,
 #                 source SHA, fixed instant, build command and executable digest. These are
