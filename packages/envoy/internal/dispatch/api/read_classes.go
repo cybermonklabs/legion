@@ -7,24 +7,24 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
-type readWrites int
+type ReadWrites int
 
 const (
-	readWritesUnset readWrites = iota
-	readWritesNothing
-	readWritesState
+	ReadWritesUnset ReadWrites = iota
+	ReadWritesNothing
+	ReadWritesState
 )
 
-type asOfKind int
+type AsOfKind int
 
 const (
-	asOfUnset asOfKind = iota
-	asOfAnswers
+	AsOfUnset AsOfKind = iota
+	AsOfAnswers
 	// kind, refuseLimitedToken refuses a read-only token that carries a cut with 403
-	asOfNoHistory
+	AsOfNoHistory
 	// (refuseLimitedToken), and the as_of gate runs the row with no cut on its reads (asOfGate),
-	asOfCaller
-	asOfMemberReads
+	AsOfCaller
+	AsOfMemberReads
 )
 
 const asOfCallerRow = "GET /api/v1/whoami"
@@ -50,11 +50,11 @@ func callerIntrospectionRoutes(name string) bool {
 	return false
 }
 
-type readEntry struct {
-	Writes         readWrites
+type Read struct {
+	Writes         ReadWrites
 	RefuseReadOnly bool
 	WriteNote      string
-	AsOf           asOfKind
+	AsOf           AsOfKind
 	AtACut         string
 }
 
@@ -62,14 +62,14 @@ const docsCompactionNote = "Writes nothing itself. A cold read of a document who
 
 const issueContinuationWriteNote = "A first page sent with continuation=true, where rows stay after the page, keeps its whole list as a continuation: one statement (issueContinuationWrite) inserts the list's row into issue_continuations and its key rows into issue_continuation_keys, in the request's own transaction, the one that reads the page (answerContinuedIssueListV2), whatever the credential, a read-only token's included. A page without continuation=true, a first page whose list fits it and a later page read by page_token keep nothing. Only the list's later pages read the rows, and the maintenance pass deletes them once they expire (sweepIssueContinuations)."
 
-func asOfDescription(name string, entry readEntry) string {
-	switch entry.AsOf {
-	case asOfAnswers:
-		return " " + strings.Join([]string{entry.AtACut, asOfAnswersDescription, asOfAbsentDescription(name), asOfCutErrorDescription}, " ")
-	case asOfCaller:
+func AsOfDescription(read Read, absent []asof.AbsentField) string {
+	switch read.AsOf {
+	case AsOfAnswers:
+		return " " + strings.Join([]string{read.AtACut, asOfAnswersDescription, asOfAbsentDescription(absent), asOfCutErrorDescription}, " ")
+	case AsOfCaller:
 		return " " + asOfCallerDescription
-	case asOfNoHistory:
-		if entry.Writes == readWritesState {
+	case AsOfNoHistory:
+		if read.Writes == ReadWritesState {
 			return " " + asOfNoHistoryWriteDescription
 		}
 		return " " + asOfNoHistoryDescription
@@ -87,13 +87,12 @@ const asOfCutErrorDescription = "Dispatch dates each write by the start of its t
 	"In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. " +
 	"Production's event log held an event 249 s older than an event with a lower id."
 
-func asOfAbsentDescription(name string) string {
-	fields := asof.AbsentFields[name]
-	if len(fields) == 0 {
+func asOfAbsentDescription(absent []asof.AbsentField) string {
+	if len(absent) == 0 {
 		return "At a cut the answer leaves out no member."
 	}
-	pointers := make([]string, len(fields))
-	for index, field := range fields {
+	pointers := make([]string, len(absent))
+	for index, field := range absent {
 		pointers[index] = field.Pointer
 	}
 	return "At a cut the answer can leave out these members, because the records at the cut do not give them: " +
@@ -186,12 +185,17 @@ func readNoHistoryNoted(note string) readEntry {
 	return readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory, WriteNote: note}
 }
 
-func declaredRead(name string) readEntry {
-	route, declared := declaredRoute(name)
-	if !declared {
-		return readEntry{}
+func (s *server) declaredRead(name string) readEntry {
+	var entry readEntry
+	if s.deps.Reads != nil {
+		entry = s.deps.Reads(name)
+	} else if route, declared := declaredRoute(name); declared {
+		entry = route.Read
 	}
-	return v2AsOf(route.Read)
+	if entry == (readEntry{}) {
+		return entry
+	}
+	return v2AsOf(entry)
 }
 
 // (refuseLimitedToken). The decoder still refuses as_of with 400 QUERY_KEY_UNKNOWN on a route

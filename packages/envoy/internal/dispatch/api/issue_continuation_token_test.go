@@ -162,14 +162,14 @@ var digestFilterValues = map[string][2]string{
 	"roots":         {"true", "false"},
 }
 
-func queryFieldsOf(route apiRoute) map[string]queryField {
+func queryFieldsOf(route apiRoute) map[string]QueryField {
 	schema, err := compileV2Query(route.Query)
 	if err != nil {
 		return nil
 	}
-	fields := map[string]queryField{}
-	for _, field := range schema.fields {
-		fields[field.key] = field
+	fields := map[string]QueryField{}
+	for _, field := range schema.Fields {
+		fields[field.Key] = field
 	}
 	return fields
 }
