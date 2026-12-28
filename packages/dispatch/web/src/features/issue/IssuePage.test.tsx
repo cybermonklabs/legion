@@ -3558,6 +3558,33 @@ test.each([
   }
 );
 
+test("Pin issue hands the focus to the error's Back to inbox when Dispatch refuses the read of the reader's pins after it", async () => {
+  const user = userEvent.setup();
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const restore = stubIssuePage(issue);
+  const putIssueState = spyOn(api, "putIssueState").mockImplementation(async () => {
+    await frameAndTasks();
+    await frameAndTasks();
+    api.getMyState = () => Promise.reject(new ApiError(403, { error: "not yours" }));
+    return { dismissed: [], last_read_seq: 0, pinned: true, seq: 0 };
+  });
+  const view = renderIssuePage("/issues/CORE-1/conversation");
+  try {
+    const pin = await screen.findByRole("button", { name: "Pin issue" });
+    act(() => pin.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(putIssueState).toHaveBeenCalledTimes(1));
+    const landing = await screen.findByRole("link", { name: "Back to inbox" });
+    await afterFrameAndTasks();
+    expect(focusedName(landing, "Back to inbox")).toBe("Back to inbox");
+  } finally {
+    view.unmount();
+    stopFocusFixup();
+    putIssueState.mockRestore();
+    restore();
+  }
+});
+
 test("a refused read takes the issue's name off the tab until a read succeeds, and a read with no answer keeps it", async () => {
   const restore = stubIssuePage(issue);
   const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);

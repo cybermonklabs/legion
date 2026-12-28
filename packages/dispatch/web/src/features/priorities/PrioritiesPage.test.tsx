@@ -1052,12 +1052,10 @@ test("Enter in the New priority form hands the focus to the error's Retry when D
   restores.push(emulateChromiumFocusFixup());
   const { create, priorities } = page(FIFTEEN);
   await screen.findByRole("row", { name: "#1 Legion works reliably first" });
-  const added = await create({ title: "Spend ruthlessly" });
-  create.mockClear();
   create.mockImplementation(async () => {
     await frameAndTasks();
     await frameAndTasks();
-    return added;
+    return saved("new");
   });
   priorities.mockRejectedValue(refusal());
   act(() => screen.getByRole("button", { name: "New priority" }).focus());

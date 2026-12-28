@@ -710,7 +710,7 @@ test.each(PRESSES_READ_AFTER)(
     const writes = {
       assign: spyOn(api, "putProjectDefaultAssignee"),
       create: spyOn(api, "createProject").mockImplementation(({ key, name }) =>
-        heldAnswer(() => ({ ...core, key, name }))
+        heldAnswer(() => ({ ...core, default_assignee: "alice", key, name }))
       ),
       put: spyOn(api, "putProjectDefaultRepository").mockImplementation((project, input) =>
         heldAnswer(() => server.put(project, input))

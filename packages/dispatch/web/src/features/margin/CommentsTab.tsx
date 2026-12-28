@@ -2,6 +2,7 @@ import { memo, type ReactNode, useCallback, useMemo } from "react";
 
 import type { Ask } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
+import { takeFocusOfReplaced } from "../../components/focus-place";
 import { QueryError } from "../../components/QueryError";
 import { useSending } from "../../hooks/useSending";
 import { highlightRing, textPrimaryOnSurface } from "../../theme/classes";
@@ -292,6 +293,7 @@ export function CommentsTab({
           <QueryError
             message="Could not load this document's comments."
             onRetry={onRetryComments}
+            retryRef={takeFocusOfReplaced}
             retrying={commentsFetching}
           />
         ) : (

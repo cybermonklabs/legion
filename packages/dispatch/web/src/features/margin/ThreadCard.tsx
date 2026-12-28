@@ -721,7 +721,7 @@ export function ThreadCard({
                 {actionableSuggestion ? null : thread.resolved && !terminalSuggestion ? (
                   <button
                     className={`font-medium ${linkText} ${linkHoverText}`}
-                    onClick={() => onAction(root.id, "reopen")}
+                    {...heldPress(pendingAction, () => onAction(root.id, "reopen"))}
                     type="button"
                   >
                     Reopen

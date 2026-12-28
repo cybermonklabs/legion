@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 
 import { ApiError, isArtifactDeleted } from "../../api/client";
 import type { PageRead } from "../../api/page-error";
+import { takeFocusOfReplaced } from "../../components/focus-place";
 import { PageError } from "../../components/PageError";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { linkHoverText, linkText, textPrimaryOnCanvas } from "../../theme/shell-classes";
@@ -34,6 +35,7 @@ export function ArtifactNotFound({
       <h1 className={`text-xl font-semibold ${textPrimaryOnCanvas}`}>{label}</h1>
       <Link
         className={`inline-flex min-h-11 items-center text-sm font-medium underline ${linkText} ${linkHoverText}`}
+        ref={takeFocusOfReplaced}
         to={to}
       >
         {text}

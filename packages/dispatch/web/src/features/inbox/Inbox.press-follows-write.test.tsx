@@ -637,7 +637,7 @@ const answers = (landed: Landed, ask: InboxRow) =>
 
 const questionsBack = (landed: Landed, ask: InboxRow) =>
   answerIssueComments().mockImplementation((key, { body }) =>
-    landed(postedComment(key, ask.id, body))
+    landed(postedComment(key, ask.id, body ?? ""))
   );
 
 const snoozes = (landed: Landed) =>

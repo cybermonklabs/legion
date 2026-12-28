@@ -1468,6 +1468,7 @@ function armPress(
     keepRedraw: (target) => {
       if ((late && keepers.writes.size === 0) || pastBound) return;
       redraw.keep(target);
+      press.follow(target);
       changed();
     },
     get redraw() {
