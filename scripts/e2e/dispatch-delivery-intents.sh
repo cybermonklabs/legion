@@ -207,13 +207,6 @@ cleanup() {
       -c "drop database if exists \"$database\" with (force)" >/dev/null 2>&1 ||
       echo "the run's database $database was not dropped" >&2
   fi
-  if [ -n "$work" ] && [ -n "$evidence_dir" ] && [ -f "$work/logs/dispatch.log" ]; then
-    if ! mkdir -p "$evidence_dir" ||
-      ! cp "$work/logs/dispatch.log" "$evidence_dir/dispatch.log"; then
-      echo "FAIL evidence: could not save the Dispatch server log" >&2
-      rc=1
-    fi
-  fi
   if [ -n "$work" ]; then
     rm -f "$work/dispatch-env.json" "$work/dispatch-listener-token"
     if run_passed "$rc"; then
@@ -397,13 +390,20 @@ print(json.dumps(environment))
   printf '%s\n' "$DISPATCH_ENV_JSON" >"$work/dispatch-env.json"
 ) || fail "the server's environment could not be written"
 
+dispatch_log=$work/logs/dispatch.log
+if [ -n "$evidence_dir" ]; then
+  dispatch_log=$evidence_dir/dispatch.log
+  { mkdir -p "$evidence_dir" && : >"$dispatch_log"; } ||
+    fail "could not save the Dispatch server log in $evidence_dir"
+fi
+
 status=0
 (
   DELIVERY_INTENTS_E2E_AGENT_TOKEN=$agent_token \
     DELIVERY_INTENTS_E2E_DATABASE_HELPER=$root/scripts/e2e/lib/delivery-intents-db.py \
     DELIVERY_INTENTS_E2E_DISPATCH_BIN=$dispatch_bin \
     DELIVERY_INTENTS_E2E_DISPATCH_ENV=$work/dispatch-env.json \
-    DELIVERY_INTENTS_E2E_DISPATCH_LOG=$work/logs/dispatch.log \
+    DELIVERY_INTENTS_E2E_DISPATCH_LOG=$dispatch_log \
     DELIVERY_INTENTS_E2E_DISPATCH_PID_FILE=$work/dispatch.pid \
     DELIVERY_INTENTS_E2E_DISPATCH_SOCKET=${rig_keeper_socket[dispatch_keeper]} \
     DELIVERY_INTENTS_E2E_HELD_PORT=$root/scripts/e2e/lib/held-port.py \
