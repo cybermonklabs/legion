@@ -1350,7 +1350,7 @@ The `RECORD` and `OBSERVATION` lines name their context, and a process start nam
 A frame is a line that begins with `DISPATCH_E2E_MODULE_TIMING_` as it was written, or after one GitHub Actions envelope and its one space (`<timestamp> `, or `gh run view --log`'s `<job>\t<step>\t<timestamp> `), with ANSI codes, a trailing CR, and one U+FEFF at the line's start or just before its `<timestamp>` removed.
 The marker anywhere else, as in quoted JSON metadata or after an indentation, is ordinary output; an unknown kind at the start of a message is malformed framing.
 Find the test label in the run's Build Event Protocol file, `bep.json`, in the `bazel-bep` artifact
-for pull requests or the `bazel-bep-<job>` artifact for main pushes. Look up each
+for pull requests or the `bazel-bep-<part>` artifact for main pushes. Look up each
 `//packages/dispatch:e2e_multiprocess` suite member by its own label.
 The Build Event Protocol records the tested commit as `COMMIT_SHA` without putting run identity in
 the test's action key. Failed attempts' logs and JUnit reports are under `failed-tests/`; passing

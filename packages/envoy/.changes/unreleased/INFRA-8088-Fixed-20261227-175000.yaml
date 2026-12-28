@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  `TestAChildLivesWhileOtherThreadsEndDuringItsRun` of `agent-secrets` no longer fails
-  by chance. It could not show the hold it tests from a run that started on the
-  process's main thread, and it gave up when five runs in a row did. The test binary now
-  keeps its tests off that thread, and one run is enough.
-time: 2026-12-27T17:50:00Z
-custom:
-  Issue: INFRA-8088
