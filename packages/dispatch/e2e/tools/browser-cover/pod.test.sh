@@ -7,6 +7,8 @@ repo_root=$(cd -- "$here/../../../../.." && pwd -P)
 
 # shellcheck source=bazel/sh/test-lib.sh
 source "$repo_root/bazel/sh/test-lib.sh"
+# shellcheck source=bazel/sh/load-function.sh
+source "$repo_root/bazel/sh/load-function.sh"
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/browser-cover-pod-test.XXXXXX")
 work=$(cd -- "$work" && pwd -P)

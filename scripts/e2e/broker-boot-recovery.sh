@@ -218,7 +218,7 @@ build_client_census() {
 }
 
 bind_clients() {
-  local tree=$1 name=$2 envoy_prefix tool
+  local tree=$1 name=$2 envoy_prefix
   go -C "$tree/packages/daemon" env -json GOWORK GOMOD GOFLAGS GOTOOLCHAIN GOVERSION GOOS GOARCH CGO_ENABLED GOEXPERIMENT \
     >"$evidence/$name-go-env.json" || return 1
   python3 - "$evidence/$name-go-env.json" <<'PY' || return 1
@@ -234,8 +234,8 @@ PY
   envoy_prefix=$(target_go_prefix "$tree" packages/envoy) || return 1
   go -C "$tree/packages/daemon" list -deps -json -tags e2e "$envoy_prefix/cipheraddr" "$envoy_prefix/cipherclient" \
     >"$work/$name-client-packages.json" || return 1
-  tool=$(build_client_census) || return 1
-  "$tool" "$tree" "$work/$name-client-packages.json" \
+  build_client_census || return 1
+  "$target_go_dir/broker-client-census/census" "$tree" "$work/$name-client-packages.json" \
     "$evidence/$name-client-sources.json" "$evidence/$name-client-comparison.json" \
     "$envoy_prefix" "$envoy_prefix/cipheraddr" "$envoy_prefix/cipherclient"
 }

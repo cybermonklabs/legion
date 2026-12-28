@@ -938,6 +938,7 @@ tool_harness_test(
         "lib/go-overlay.sh",
         "lib/pg-url.sh",
         "revocation-check.sh",
+        "//bazel/sh:load-function.sh",
         "//bazel/sh:test-lib.sh",
         "//scripts/e2e/lib:target_go",
     ],

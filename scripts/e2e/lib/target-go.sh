@@ -10,7 +10,6 @@ target_go_compile() {
     cp "$main_source" "$directory/main.go" || return 1
     (cd "$directory" && GOWORK=off GOFLAGS= CGO_ENABLED=0 go build -trimpath -buildvcs=false -o "$output" main.go rewrite.go) || return 1
   fi
-  printf '%s\n' "$directory/$output"
 }
 
 target_go_build() {
@@ -52,18 +51,17 @@ print(prefix if relative == "." else prefix + "/" + relative)
 }
 
 target_go_rewrite() {
-  local tool
-  tool=$(target_go_build "${target_go_dir:?set target_go_dir to the caller scratch directory}") || return 1
-  "$tool" rewrite "$@"
+  target_go_build "${target_go_dir:?set target_go_dir to the caller scratch directory}" || return 1
+  "$target_go_dir/target-go" rewrite "$@"
 }
 
 target_go_materialize() {
-  local tree=$1 daemon_prefix envoy_prefix='' tool
+  local tree=$1 daemon_prefix envoy_prefix=''
   shift
   daemon_prefix=$(target_go_prefix "$tree" packages/daemon) || return 1
   if [ -d "$tree/packages/envoy" ]; then
     envoy_prefix=$(target_go_prefix "$tree" packages/envoy) || return 1
   fi
-  tool=$(target_go_build "${target_go_dir:?set target_go_dir to the caller scratch directory}") || return 1
-  "$tool" materialize "$daemon_prefix" "$envoy_prefix" "$@"
+  target_go_build "${target_go_dir:?set target_go_dir to the caller scratch directory}" || return 1
+  "$target_go_dir/target-go" materialize "$daemon_prefix" "$envoy_prefix" "$@"
 }

@@ -193,11 +193,11 @@ require_common_clients base
     write(arm.root, data, `package data\nimport "${arm.prefix}/cipheraddr"\n`);
   }
   const different = shell(`${setup}
-tool=$(build_client_census)
-"$tool" ${shellQuote(candidate.root)} "$work/candidate-client-packages.json" \
+build_client_census
+"$target_go_dir/broker-client-census/census" ${shellQuote(candidate.root)} "$work/candidate-client-packages.json" \
   "$evidence/candidate-client-sources.json" "$evidence/candidate-client-comparison.json" \
   ${shellQuote(candidate.prefix)} ${shellQuote(`${candidate.prefix}/cipheraddr`)} ${shellQuote(`${candidate.prefix}/cipherclient`)}
-"$tool" ${shellQuote(base.root)} "$work/base-client-packages.json" \
+"$target_go_dir/broker-client-census/census" ${shellQuote(base.root)} "$work/base-client-packages.json" \
   "$evidence/base-client-sources.json" "$evidence/base-client-comparison.json" \
   ${shellQuote(base.prefix)} ${shellQuote(`${base.prefix}/cipheraddr`)} ${shellQuote(`${base.prefix}/cipherclient`)}
 require_common_clients base
