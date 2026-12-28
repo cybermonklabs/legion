@@ -264,7 +264,6 @@ type routeRow struct {
 	CacheControl           string
 	DocumentOwner          documentOwnerKind
 	StatusChangeForm       bool
-	AnswersLatency         bool
 	RefusesCut             bool
 	AbsentFields           []asof.AbsentField
 	Freshness              Freshness
@@ -334,8 +333,8 @@ func v1Route(s *server, declaration routeDecl) apiRoute {
 		DelegationRead: declaration.DelegationRead, VariesOnAsks: declaration.VariesOnAsks, BodyLimit: declaration.bodyLimit(),
 		RefusesClosedOwner: declaration.RefusesClosedOwner, Resumes: declaration.Resumes,
 		Reread: declaration.Reread, AnswerHoldsSecret: declaration.AnswerHoldsSecret,
-		StatusChangeForm: declaration.StatusChangeForm, AnswersLatency: declaration.AnswersLatency,
-		AbsentFields: declaration.AbsentFields, Freshness: declaration.Freshness, Deadline: declaration.Deadline,
+		StatusChangeForm: declaration.StatusChangeForm,
+		AbsentFields:     declaration.AbsentFields, Freshness: declaration.Freshness, Deadline: declaration.Deadline,
 		GoingExempt: declaration.GoingExempt, Judge: declaration.Judge, DeploysScope: declaration.DeploysScope,
 	}
 	switch {

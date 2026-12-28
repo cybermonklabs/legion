@@ -164,7 +164,6 @@ type routeDecl struct {
 	AnswerHoldsSecret bool
 
 	StatusChangeForm    bool
-	AnswersLatency      bool
 	RefusesClosedOwner  bool
 	AbsentFields        []asof.AbsentField
 	Freshness           Freshness
