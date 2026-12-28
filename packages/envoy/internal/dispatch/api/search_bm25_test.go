@@ -241,9 +241,9 @@ func TestSearchReadsAQueryAsPostgresReadsIt(t *testing.T) {
 		{`"sad cat" or "fat rat"`, `sad cat fat rat`, `'sad' <-> 'cat' & 'fat' <-> 'rat'`, []string{"phrase"}},
 		{`in a day or two`, `in a day or two`, ``, []string{}},
 		{`check the deploy logs or something`, `check the deploy logs or something`, ``, []string{}},
-		{`ask Parth or other GCP folks`, `ask Parth or other GCP folks`, ``, []string{}},
-		{`The rollout failed again, so check the deploy logs or something and ask Parth or other GCP folks whether the quota moves in a day or two`,
-			`The rollout failed again, so check the deploy logs or something and ask Parth or other GCP folks whether the quota moves in a day or two`, ``, []string{}},
+		{`ask Morgan or other cloud operators`, `ask Morgan or other cloud operators`, ``, []string{}},
+		{`The rollout failed again, so check the deploy logs or something and ask Morgan or other cloud operators whether the quota moves in a day or two`,
+			`The rollout failed again, so check the deploy logs or something and ask Morgan or other cloud operators whether the quota moves in a day or two`, ``, []string{}},
 		{`alpha OR beta`, `alpha beta`, `'alpha' | 'beta'`, []string{"or"}},
 		{`alpha Or beta`, `alpha Or beta`, ``, []string{}},
 		{`alpha oR beta`, `alpha oR beta`, ``, []string{}},
@@ -257,7 +257,7 @@ func TestSearchReadsAQueryAsPostgresReadsIt(t *testing.T) {
 		{`example.com/or/x or y`, `example.com/or/x or y`, ``, []string{}},
 		{`or/x or y`, `or/x or y`, ``, []string{}},
 		{`or/x foo`, `or/x foo`, ``, []string{}},
-		{`or@example.com`, `or@example.com`, ``, []string{}},
+		{`or@example.net`, `or@example.net`, ``, []string{}},
 		{`or.example.com`, `or.example.com`, ``, []string{}},
 		{`foo OR or.example.com`, `foo or.example.com`, `'foo' | 'or.example.com'`, []string{"or"}},
 		{`"red -ferry"`, `red ferry`, `'red' <-> 'ferri'`, []string{"phrase"}},
@@ -268,7 +268,7 @@ func TestSearchReadsAQueryAsPostgresReadsIt(t *testing.T) {
 		{`"state of the art" - 3`, `state art`, `'state' <3> 'art' & !'3'`, []string{"phrase", "exclude"}},
 		{`release -beta`, `release`, `'releas' & !'beta'`, []string{"exclude"}},
 		{`search_items fill`, `search_items fill`, ``, []string{}},
-		{`INFRA-8556 bm25`, `INFRA-8556 bm25`, ``, []string{}},
+		{`DEMO-417 bm25`, `DEMO-417 bm25`, ``, []string{}},
 		{`well-known fact`, `well-known fact`, ``, []string{}},
 		{`search.go OR bm25`, `search.go bm25`, `'search.go' | 'bm25'`, []string{"or"}},
 		{`search.go or bm25`, `search.go or bm25`, ``, []string{}},
@@ -405,7 +405,7 @@ func TestSearchReadsALowercaseOrAsAWord(t *testing.T) {
 	issue := createInteractionIssue(t, handler, "RPLAINOR", "Plain or survey", "")
 	harbor := searchComment(t, handler, issue.Key, "alice", "the harbor froze")
 	lantern := searchComment(t, handler, issue.Key, "alice", "the lantern lit")
-	address := searchComment(t, handler, issue.Key, "alice", "write to or@example.com")
+	address := searchComment(t, handler, issue.Key, "alice", "write to or@example.net")
 	path := searchComment(t, handler, issue.Key, "alice", "lives at or/x")
 	host := searchComment(t, handler, issue.Key, "alice", "or.example.com is down")
 	for _, c := range []struct {
@@ -420,7 +420,7 @@ func TestSearchReadsALowercaseOrAsAWord(t *testing.T) {
 		{"the harbor froze in a day or two", []string{}, []string{harbor}, nil},
 		{"or", []string{}, nil, []string{lantern, harbor}},
 		{"-or", []string{}, nil, []string{lantern, harbor}},
-		{"or@example.com", []string{}, []string{address}, nil},
+		{"or@example.net", []string{}, []string{address}, nil},
 		{"or/x", []string{}, []string{path}, nil},
 		{"or.example.com", []string{}, []string{host}, nil},
 		{"lantern OR or.example.com", []string{"or"}, []string{lantern, host}, []string{harbor}},

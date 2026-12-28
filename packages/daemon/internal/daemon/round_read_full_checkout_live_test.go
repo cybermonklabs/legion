@@ -433,17 +433,19 @@ func (f *fullCheckoutRun) restartSmallBudget(s *fullCheckoutStep) {
 	})
 	f.turnStart = *listed.LastTurnStart
 	f.report.TurnStart = f.turnStart.UTC()
-	time.Sleep(2 * fullCheckoutSweep)
-	for _, rec := range r.daemon.matching(func(loggedRecord) bool { return true })[mark:] {
-		switch {
-		case rec.Message == fullCheckoutAdoptedLine && rec.Attrs["claim"] == string(f.implementer):
-			s.fail("the restarted daemon adopted the working copy again, under the small setting: %+v", rec.Attrs)
-		case recordSays(rec, fullCheckoutAdoptRefused) || rec.Attrs["outcome"] == fullCheckoutAdoptionRefused:
-			s.fail("the restarted daemon's adoption of the working copy was refused, which charges the claim: %s %+v", rec.Message, rec.Attrs)
-		case recordSays(rec, fullCheckoutStaleAddress) && (recordSays(rec, f.pod.PodUID) || recordSays(rec, f.pod.Name)):
-			s.fail("the restarted daemon reads the pod %s as holding addresses it no longer hands: %s %+v", f.pod.Name, rec.Message, rec.Attrs)
+	testwait.Holds(2*fullCheckoutSweep, 500*time.Millisecond, func() bool {
+		for _, rec := range r.daemon.matching(func(loggedRecord) bool { return true })[mark:] {
+			switch {
+			case rec.Message == fullCheckoutAdoptedLine && rec.Attrs["claim"] == string(f.implementer):
+				s.fail("the restarted daemon adopted the working copy again, under the small setting: %+v", rec.Attrs)
+			case recordSays(rec, fullCheckoutAdoptRefused) || rec.Attrs["outcome"] == fullCheckoutAdoptionRefused:
+				s.fail("the restarted daemon's adoption of the working copy was refused, which charges the claim: %s %+v", rec.Message, rec.Attrs)
+			case recordSays(rec, fullCheckoutStaleAddress) && (recordSays(rec, f.pod.PodUID) || recordSays(rec, f.pod.Name)):
+				s.fail("the restarted daemon reads the pod %s as holding addresses it no longer hands: %s %+v", f.pod.Name, rec.Message, rec.Attrs)
+			}
 		}
-	}
+		return false
+	})
 	f.heldTurnStands(s)
 	live := f.livePods(s)
 	if len(live) != 1 || live[0].UID != f.pod.PodUID {
