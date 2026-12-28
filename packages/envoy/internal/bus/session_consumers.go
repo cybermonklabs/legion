@@ -241,7 +241,7 @@ func (s *SessionConsumers) SetMaxAckPending(n int) { s.maxAckPending = n }
 func (s *SessionConsumers) Drain(timeout time.Duration) error { return s.client.Drain(timeout) }
 
 func (s *SessionConsumers) Publish(ctx context.Context, msg *nats.Msg) error {
-	if err := s.client.checkSend(msg); err != nil {
+	if err := s.client.checkSend(ctx, msg); err != nil {
 		return err
 	}
 	if err := s.client.ensureConnWithContext(ctx); err != nil {

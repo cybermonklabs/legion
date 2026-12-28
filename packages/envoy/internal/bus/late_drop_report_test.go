@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"sync"
@@ -99,7 +100,7 @@ var lateTakes = []lateTake{
 			}
 		}
 		w.pinCountRead.Store(&read)
-		err := w.pin(publishAcknowledgementTimeout)
+		err := w.pin(context.Background(), publishAcknowledgementTimeout)
 		w.pinCountRead.Store(nil)
 		return func() lateOutcome {
 			if err != nil {

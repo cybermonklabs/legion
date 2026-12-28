@@ -92,7 +92,7 @@ func TestEveryDispatchSubjectParsesUnderAContractsRow(t *testing.T) {
 	}
 	item := contracts.MessageEnvelope(contracts.Message{Source: "dispatch", Text: "m"}, contracts.RoleTopicPrefix+role, "dispatch-1")
 	forwarded, kept := &subjectsSent{}, &subjectsSent{}
-	(&roleForward{holder: session, resolvedAt: Deps{}.now()}).forward(Deps{}, forwarded, item)
+	<-(&roleForward{holder: session, resolvedAt: Deps{}.now()}).forward(context.Background(), Deps{}, forwarded, item, newKeptHandovers())
 	for _, attempt := range []int{1, 2} {
 		(&roleForward{keptFor: role, keepAttempt: attempt}).keep(context.Background(), Deps{}, kept, item, newKeptHandovers())
 	}

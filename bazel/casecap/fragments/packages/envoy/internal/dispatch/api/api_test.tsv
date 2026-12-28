@@ -2481,7 +2481,7 @@
 ["TestDismissTakesTheNamedThreadsOutOfTheInbox"]	300
 ["TestDismissTakesWhatTheFiltersMatchThroughTheMark"]	300
 ["TestDismissedPagesFromItsCursor"]	300
-["TestDispatchAgentSubscriptionsStopWaitingAtExitDeadline"]	300
+["TestDispatchAgentSubscriptionsJoinTerminatedTransportAtExitDeadline"]	300
 ["TestDispatchHealthyAgentSubscriptionsFinishBeforeShutdownContinues"]	300
 ["TestDispatchKeepsABrokerAnswerTenMinutesAtMost"]	300
 ["TestDispatchQueuedPublishCutoffRecordsTheReceiptOwedByAReply"]	300

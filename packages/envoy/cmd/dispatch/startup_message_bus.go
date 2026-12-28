@@ -4,6 +4,8 @@ package main
 import (
 	"context"
 	"log/slog"
+	"sync"
+	"time"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrateevents"
@@ -47,9 +49,12 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 			natsClient.Close()
 			state.exitBoot()
 		}
-		closeNATS = func() { closeNATSOnExit(clk, "publisher", natsClient.Close) }
+		exit := &publisherExit{clk: clk, client: natsClient}
+		closeNATS = exit.close
+		state.publisherExit = exit
 		presence = newStreamPresence(streamState)
-		runner.startJob(jobNATSStreamPresence, func() { presence.follow(state.ctx, natsClient, clk, logger) })
+		runner.recordJob(jobNATSStreamPresence)
+		state.followStreamPresence(natsClient, presence, clk, logger)
 	}
 
 	if runner.allows(jobPprof) && boot.PprofAddr != "" {
@@ -75,8 +80,15 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 				slog.Error("dispatch: connect the agent conversation relay", "error", err)
 				state.exitBoot()
 			}
-			closeStream = func() { closeNATSOnExit(clock.Real(), "agent-stream", streamConn.Close) }
-			agentStream = agentstream.NewNATS(streamConn)
+			relay := agentstream.NewNATS(streamConn)
+			closeAgentStream := closeAgentStreamOnExit(clock.Real(), relay)
+			closeStream = func() {
+				relay.ArmExit(time.Now().Add(natsExitCloseBound))
+				closeAgentStream()
+			}
+			agentStream = relay
+			state.armAgentStream = relay.ArmExit
+			state.closeAgentStream = closeAgentStream
 		}
 	}
 
@@ -96,6 +108,45 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 	state.agentPublisher = agentPublisher
 	returned = true
 	return closeStream, closeNATS
+}
+
+func (state *startupState) followStreamPresence(publisher *bus.Client, presence *streamPresence, clk clock.Clock, log *slog.Logger) {
+	ctx := state.ctx
+	state.publisherProducers.Go(func() { presence.follow(ctx, publisher, clk, log) })
+}
+
+type publisherExit struct {
+	once   sync.Once
+	clk    clock.Clock
+	client *bus.Client
+}
+
+func (p *publisherExit) close() {
+	p.once.Do(func() { closeNATSOnExit(p.clk, "publisher", p.client.Close) })
+}
+
+func (p *publisherExit) closeCaptured() {
+	p.once.Do(func() {
+		p.client.EndEvents()
+		closeCapturedOnExit(p.clk, "publisher", p.client.CaptureClose)
+	})
+}
+
+func closeCapturedOnExit(clk clock.Clock, client string, capture func() (closeIt, release, joinTransport func())) {
+	closeIt, release, joinTransport := capture()
+	closed, expired := closeNATSOnExit(clk, client, closeIt)
+	if expired {
+		release()
+	}
+	<-closed
+	joinTransport()
+}
+
+func closeAgentStreamOnExit(clk clock.Clock, source *agentstream.NATS) func() {
+	return sync.OnceFunc(func() {
+		closeNATSOnExit(clk, "agent-stream", source.CloseTransport)
+		source.Close()
+	})
 }
 
 func serverBus() []bus.DialOption {

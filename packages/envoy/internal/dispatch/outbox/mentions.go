@@ -1415,7 +1415,7 @@ func (o *Outbox) publishFallbackCopies(ctx context.Context, hold fence) (full, f
 	// changed is taken before the window's first send, as a batch takes it (publishBatch), so a
 	// keep's failed probe on a connection the client has replaced since is told from NATS lost.
 	changed := deps.Publisher.ConnectionChanged()
-	sender := deps.Publisher.WindowUntil(hold.Deadline)
+	sender := bus.SenderWithin(ctx, deps.Publisher.WindowUntil(hold.Deadline))
 	handed := newKeptHandovers()
 	var sent []sentCopy
 	probeFailed := false
@@ -1491,6 +1491,7 @@ func (o *Outbox) publishFallbackCopies(ctx context.Context, hold fence) (full, f
 		}
 		records = append(records, fallbackRecord{held: item.held, settled: true, published: true})
 	}
+	handed.wait()
 	return full, false, probeFailed && !(connectionReplaced(changed) && deps.Publisher.Connected())
 }
 

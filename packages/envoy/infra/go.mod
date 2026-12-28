@@ -306,3 +306,5 @@ replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.28
 // module's builds with no workspace (the heldport wrapper image's). A later one makes ygo's closing
 // handshake end on a reset; the hold ends when the fork fixes it.
 replace github.com/gorilla/websocket => github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
+
+replace github.com/nats-io/nats.go => github.com/cybermonklabs/nats.go v1.56.1-0.20261228120842-b846e2bf4633

@@ -39,7 +39,7 @@ func TestBackgroundCloseAfterDrainCancelsAHeldSnippetFetchAtTheExitDeadline(t *t
 		testwait.Receive(t, "the shared snippet fetch to start", started)
 		deadline := time.Now().Add(store.GitHubSnippetReadTimeout / 3)
 		served.natsExit.arm(deadline)
-		served.waitBackground()
+		served.waitBackgroundConsumers()
 		waited := make(chan time.Time, 1)
 		go func() {
 			served.closeAfterDrain()

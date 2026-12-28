@@ -4,6 +4,8 @@ import (
 	"context"
 	"slices"
 	"sync"
+
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
 
 type Memory struct {
@@ -45,11 +47,20 @@ func (m *Memory) Subscribe(sessionID string, deliver func(Frame)) (func(), error
 		session = make(map[int]func(Frame))
 		m.viewers[sessionID] = session
 	}
-	session[id] = deliver
+	var running duty.Work
+	session[id] = func(frame Frame) {
+		if !running.Begin(1) {
+			return
+		}
+		defer running.Done()
+		deliver(frame)
+	}
 	return func() {
 		m.mu.Lock()
-		defer m.mu.Unlock()
 		delete(m.viewers[sessionID], id)
+		running.Stop()
+		m.mu.Unlock()
+		running.Wait()
 	}, nil
 }
 

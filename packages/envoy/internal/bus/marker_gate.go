@@ -163,7 +163,7 @@ func (c *Client) OpenMarker(ctx context.Context) error {
 	var last *markerRead
 	for {
 		conn, waited := c.Connection(), last
-		state, answered := readWithin(ctx, func() markerState { return gate.stateOn(conn, waited) })
+		state, answered := readWithin(ctx, conn, func() markerState { return gate.stateOn(conn, waited) })
 		switch {
 		case !answered:
 			return fmt.Errorf("%w: %w", ErrMarkerUnread, ctx.Err())
