@@ -960,6 +960,7 @@ func TestAFailureThatARerunMayHaveKeptIsNeverReplaced(t *testing.T) {
 		{"another job of the name has its place", "2026-11-19T15:05:30Z", false, []uint64{101, 102}, 201, 2, false, false},
 		{"the first run is of an earlier rerun", "2026-11-19T15:05:30Z", false, []uint64{101}, 0, 1, true, false},
 		{"the first run is of an earlier rerun, and no copy is on record", "2026-11-19T15:05:30Z", false, []uint64{101}, 0, 1, true, true},
+		{"two jobs of the name failed in an earlier rerun, one ran again, and no copy is on record", "2026-11-19T15:05:30Z", false, []uint64{101, 102}, 201, 2, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, h := newMissedRig(t), missedHead(940+i)
@@ -975,7 +976,9 @@ func TestAFailureThatARerunMayHaveKeptIsNeverReplaced(t *testing.T) {
 			if tc.earlier {
 				newest = 3
 				r.attempt(h, suite, 2, "2026-11-19T15:00:30Z")
-				r.job(h, tc.first[0], 2)
+				for _, id := range tc.first {
+					r.job(h, id, 2)
+				}
 			}
 			r.attempt(h, suite, newest, tc.began)
 			kept := []uint64{copied}
