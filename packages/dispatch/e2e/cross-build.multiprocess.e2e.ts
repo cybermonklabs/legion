@@ -624,10 +624,8 @@ for (const pageProcess of ["b", "a"] as const) {
       let reloading = false;
       let down = true;
       let failed = 0;
-      page.on("request", (request) => {
-        if (reloading && request.isNavigationRequest() && request.frame() === page.mainFrame()) {
-          down = false;
-        }
+      page.on("framenavigated", (frame) => {
+        if (reloading && frame === page.mainFrame()) down = false;
       });
       await page.route(`**${path}`, (route) => {
         if (!down || route.request().method() !== "POST") return route.fallback();
@@ -687,6 +685,14 @@ for (const pageProcess of ["b", "a"] as const) {
       ]);
       const mark = (await proxiedRequests()).length;
       reloading = true;
+      await page.route(`**/issues/${issue.key}/conversation`, async (route) => {
+        const seen = failed;
+        const until = Date.now() + 9_000;
+        while (Date.now() < until && failed === seen && posts.length === failed) await sleep(50);
+        await sleep(300);
+        console.error(`PLANT the reload's page waited: failed ${seen} -> ${failed}, posts ${posts.length}`);
+        await route.fallback();
+      });
       await measuredLoad(page, other, pageProcess, () => page.reload());
       expect(prompts, "the page asked before the tab left it").toEqual(["beforeunload"]);
 
