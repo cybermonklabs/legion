@@ -186,11 +186,12 @@ func TestARoundOpenAtBootThatAStartWaitsOnGoesOnByIssueAndAtALaunch(t *testing.T
 	image := driftOf(runtime.DriftImage)
 	want := runtime.DriftReasons{image, {Kind: runtime.DriftRoles, Text: waitingStartReason(claim.Agent(checkerRole), checkerRole, checkerRole, runtime.PodLack{Role: true}, podUpdatePod)}}.String()
 	for _, tc := range []struct {
-		name   string
-		member podUpdateRole
-		read   func(*podUpdateRig)
+		name    string
+		member  podUpdateRole
+		byIssue bool
+		read    func(*podUpdateRig)
 	}{
-		{name: "by the issue", member: queuedRole(claim.RoleImplementer),
+		{name: "by the issue", member: podlessMember(claim.RoleImplementer, supervise.StateLaunching, false), byIssue: true,
 			read: func(r *podUpdateRig) { r.tick() }},
 		{name: "at a launch", member: releasedUnasked(claim.RoleImplementer), read: func(r *podUpdateRig) {
 			if _, err := r.s.roundPodEndsAtLaunch(r.ctx, r.tokens[claim.RoleImplementer], podUpdatePod, roundTestRepository); err != nil {
@@ -221,6 +222,9 @@ func TestARoundOpenAtBootThatAStartWaitsOnGoesOnByIssueAndAtALaunch(t *testing.T
 			if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != podUpdateRound || c.UpdateReasons != want || runtime.Breaks(c.UpdateReasons) {
 				t.Errorf("the implementer records round %q for %q, want its reasons written again as %q, with no mark of a drift that breaks",
 					c.UpdateRound, c.UpdateReasons, want)
+			}
+			if asked := rig.byIssueAsks(); tc.byIssue && len(asked) != 0 {
+				t.Errorf("the runtime was asked to replace the pod by issue %+v, want nothing: the round's member holds an unanswered ask", asked)
 			}
 		})
 	}
@@ -376,7 +380,7 @@ func TestSlotAndRoleWaitsAreDatedAndNamed(t *testing.T) {
 
 func TestABootReadingByIssueReadsThePlansSlotDriftAndAPersistedSlotWait(t *testing.T) {
 	t.Parallel()
-	member := queuedRole(claim.RoleImplementer)
+	member := podlessMember(claim.RoleImplementer, supervise.StateLaunching, false)
 	member.round, member.reasons = podUpdateRound, "slots architect, now architect"
 	second := agentClaimToken(t, podUpdateIssue, "implementer-2")
 	slot := runtime.DriftReason{Kind: runtime.DriftRoles, Text: "slots architect, now architect, implementer-2"}
@@ -398,6 +402,9 @@ func TestABootReadingByIssueReadsThePlansSlotDriftAndAPersistedSlotWait(t *testi
 	}
 	if c.UpdateRound != podUpdateRound || runtime.Breaks(c.UpdateReasons) {
 		t.Errorf("the round after the boot reading = %q reasons %q, want it kept open %q over drift that only drains", c.UpdateRound, c.UpdateReasons, podUpdateRound)
+	}
+	if asked := rig.byIssueAsks(); len(asked) != 0 {
+		t.Errorf("the runtime was asked to replace the pod by issue %+v, want nothing: the round's member holds an unanswered ask", asked)
 	}
 }
 
