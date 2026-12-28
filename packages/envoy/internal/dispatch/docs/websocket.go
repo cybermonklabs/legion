@@ -104,9 +104,27 @@ func isSettlementLoad(ctx context.Context) bool {
 	return load
 }
 
+type residentRoomContextKey struct{}
+
+func withResidentRoom(ctx context.Context) context.Context {
+	return context.WithValue(ctx, residentRoomContextKey{}, true)
+}
+
 type servicePersistenceAdapter struct {
 	store   VersionedStore
 	service *Service
+}
+
+var errLoadDuringRoomClose = fmt.Errorf("document room close is pending: %w", websocket.ErrTooManyRooms)
+
+func (a *servicePersistenceAdapter) LoadDocContext(ctx context.Context, room string) ([]byte, error) {
+	if a.service.srv.roomLoadFenced(room) {
+		return nil, errLoadDuringRoomClose
+	}
+	if residentOnly, _ := ctx.Value(residentRoomContextKey{}).(bool); residentOnly {
+		return nil, websocket.ErrRoomNotFound
+	}
+	return a.LoadDoc(room)
 }
 
 func (a *servicePersistenceAdapter) LoadDoc(room string) (_ []byte, err error) {
@@ -254,6 +272,8 @@ func (s *Service) appendFailed(room string, instance *roomInstance, err error) e
 }
 
 func (a *servicePersistenceAdapter) Compact(ctx context.Context, room string) error {
+	ctx, cancel := context.WithTimeout(ctx, store.ServerTransactionBound)
+	defer cancel()
 	failed := a.service.roomFailed(room)
 	if failed {
 		a.service.hooks.countLockWaitingCompaction(room)
@@ -317,6 +337,16 @@ func (s *Service) refuseIfRebuilding(room string) error {
 	return nil
 }
 
+func (s *Service) refuseUnavailableRoom(ctx context.Context, room string) error {
+	if err := s.refuseIfRebuilding(room); err != nil {
+		return err
+	}
+	if s.shuttingDown(room) && !isShutdownLoad(ctx) {
+		return ErrServiceUnavailable
+	}
+	return nil
+}
+
 func (s *Service) allowInject(ctx context.Context, info websocket.InjectInfo) error {
 	return s.allowInjectOf(ctx, info, nil)
 }
@@ -326,11 +356,8 @@ func (s *Service) allowWriteInject(ctx context.Context, info websocket.InjectInf
 }
 
 func (s *Service) allowInjectOf(ctx context.Context, info websocket.InjectInfo, open *bool) error {
-	if err := s.refuseIfRebuilding(info.Room); err != nil {
+	if err := s.refuseUnavailableRoom(ctx, info.Room); err != nil {
 		return err
-	}
-	if s.shuttingDown(info.Room) && !isShutdownLoad(ctx) {
-		return ErrServiceUnavailable
 	}
 	if err := s.awaitRoomRecovery(ctx, info.Room); err != nil {
 		return err

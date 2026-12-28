@@ -261,6 +261,7 @@ func (f *RoomFlush) appendedRun(taking []*queuedClass, updates []BrowserUpdate, 
 
 func (f *RoomFlush) markStored(locked func(*roomState) bool) (unlanded []*UpdateCredit) {
 	for index, class := range f.classes {
+		class.admission.recordStoredUpdate(f.versions[index])
 		class.stored.Store(true)
 		f.credits[index].held(f.versions[index])
 		credit := class.credit

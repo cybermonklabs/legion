@@ -411,6 +411,23 @@ func (s *Service) SettleCopiesOf(ctx context.Context, ask model.Ask) error {
 	return nil
 }
 
+func (s *Service) SettleCopiesOfWithdrawn(ctx context.Context, asks ...model.Ask) error {
+	if len(asks) == 0 {
+		return nil
+	}
+	tx, documents, err := blockAskDocuments(ctx, asks)
+	if err != nil {
+		return err
+	}
+	copies, err := owedCopiesOf(ctx, tx, nil, documents...)
+	if err != nil {
+		return err
+	}
+	ledger := ledgerFrom(ctx)
+	ledger.owedSettlements = append(ledger.owedSettlements, copies...)
+	return nil
+}
+
 func blockAskDocument(ctx context.Context, ask model.Ask) (pgx.Tx, documentAsks, error) {
 	tx, joined := txFromContext(ctx)
 	if !joined {
@@ -424,6 +441,30 @@ func blockAskDocument(ctx context.Context, ask model.Ask) (pgx.Tx, documentAsks,
 		return nil, documentAsks{}, err
 	}
 	return tx, documentAsks{artifactID: *ask.BlockArtifactID, owner: owner, asks: []model.Ask{ask}}, nil
+}
+
+func blockAskDocuments(ctx context.Context, asks []model.Ask) (pgx.Tx, []documentAsks, error) {
+	tx, joined := txFromContext(ctx)
+	if !joined {
+		return nil, nil, errUnjoined
+	}
+	documents := make([]documentAsks, 0, 1)
+	for _, ask := range asks {
+		if ask.BlockID == nil || ask.BlockArtifactID == nil {
+			return nil, nil, fmt.Errorf("ask %q is not a block ask", ask.ID)
+		}
+		i := slices.IndexFunc(documents, func(document documentAsks) bool { return document.artifactID == *ask.BlockArtifactID })
+		if i < 0 {
+			owner, err := documentOwner(ctx, tx, *ask.BlockArtifactID)
+			if err != nil {
+				return nil, nil, err
+			}
+			i = len(documents)
+			documents = append(documents, documentAsks{artifactID: *ask.BlockArtifactID, owner: owner})
+		}
+		documents[i].asks = append(documents[i].asks, ask)
+	}
+	return tx, documents, nil
 }
 
 func likeLiteral(text string) string {

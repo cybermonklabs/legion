@@ -8,7 +8,12 @@ import {
   uploadTypeFrom,
 } from "@legion/contracts";
 import { actorText } from "../actor-text";
+import type { DispatchClient } from "../dispatch-http";
+import type { Owner } from "../dispatch-owner";
 import { sniffPictureType } from "../dispatch-pictures";
+import { resolveArtifact } from "./document-targets";
+import { DocumentNotFoundError } from "./failures";
+import { normalizeUUID } from "./refs";
 
 const MARKDOWN_PATH = /\.(md|markdown)$/i;
 
@@ -21,15 +26,26 @@ export function uploadIsDocument(args: Readonly<Record<string, unknown>>, cwd: s
   return MARKDOWN_PATH.test(resolve(cwd, path));
 }
 
-export function artifactUnderName(
-  artifacts: readonly Artifact[],
-  name: string
-): Artifact | undefined {
-  const written = uploadStoredName(name);
-  return (
-    artifacts.find((held) => held.slug === written) ??
-    artifacts.find((held) => held.name === written)
-  );
+export async function heldArtifactForUpload(
+  client: DispatchClient,
+  owner: Owner,
+  name: string,
+  force: boolean
+): Promise<Artifact | undefined> {
+  const reference = uploadStoredName(name);
+  try {
+    return (
+      await resolveArtifact(client, owner, reference, { uploadName: force ? "replace" : "create" })
+    ).artifact;
+  } catch (error) {
+    if (
+      error instanceof DocumentNotFoundError &&
+      (!force || normalizeUUID(reference) === undefined)
+    ) {
+      return undefined;
+    }
+    throw error;
+  }
 }
 
 export async function uploadKindOf(

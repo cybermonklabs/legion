@@ -304,6 +304,7 @@ func v1Route(s *server, declaration routeDecl, replays map[string]keyedRoute) ap
 		Scope: declaration.WriteClass, WritesContent: declaration.WritesContent, Shape: declaration.Shape,
 		IDs: declaration.ID, Read: declaration.Read, CreatesCredential: declaration.CreatesCredential,
 		VariesOnAsks: declaration.VariesOnAsks, DeploysScope: declaration.DeploysScope,
+		NoRequestKey: declaration.NoRequestKey,
 	}
 	name := row.Method + " " + row.Pattern
 	row.ProjectOf = projectPathOf(row.Pattern)

@@ -495,6 +495,9 @@ pid. A caller that needs the port before the server starts (the broker docs rig
 names it in the broker's settings) starts `scripts/e2e/lib/held-port.py keep`
 first and sets `DISPATCH_E2E_LISTEN_FROM` to the keeper's unix socket: the
 server serves on the keeper's port.
+Each server gets a separate document-delete flag file, initialized to `off`.
+For a direct shell launch, set `DISPATCH_E2E_SERVER_TMPDIR` to the run's own directory, or let the launcher use `TMPDIR`.
+Remove that directory after stopping the server.
 
 Two-process mode runs two Dispatch servers against the one database, behind a round-robin proxy, the way a rolling release serves a browser from two builds at once:
 
@@ -609,15 +612,16 @@ The cross-build comparison runs in these targets under `//packages/dispatch`:
 | `e2e_cross_build_previous_earlier_input` | An earlier page typing through a delete and restore |
 | `e2e_cross_build_previous_stale_reconnect` | The earlier page reconnecting after restore with its pre-delete count |
 | `e2e_cross_build_previous_returning_tab` | A tab returning after a delete and restore |
+| `e2e_cross_build_previous_release_smoke` | Safe-delete rehearsal through the page and command-line tool |
 | `e2e_cross_build_previous_safe_delete` | Deleted on return, count 0, and other callers |
 | `e2e_cross_build_previous_reload` | Kept writes and the retired tab |
 | `e2e_cross_build_previous_transport` | Both cross-build page and server walks |
 | `e2e_cross_build_previous_store` | A lock held during a write and the cross-process store ordering rows |
 
-All take the earlier server and web app from
-`//packages/envoy/scripts:dispatch_previous_release` and check its `COMMIT` before starting Playwright.
-Bazel uses `PREVIOUS_RELEASE_COMMIT` from `packages/envoy/scripts/dispatch-build-pins.txt` unless
-you pass `--repo_env=TWO_BUILDS_PREVIOUS=<full-commit-id>`.
+The `_safe_delete`, `_returning_tab`, `_earlier_input` and `_stale_reconnect` phases use `SAFE_DELETE_EARLIER_COMMIT` (v44.1.0).
+The other phases take build B from `//packages/envoy/scripts:dispatch_previous_release`.
+`--repo_env=TWO_BUILDS_PREVIOUS=<full-commit-id>` overrides `PREVIOUS_RELEASE_COMMIT` alone.
+Each target checks build B's `COMMIT` before starting Playwright.
 To supply B yourself outside Bazel:
 
 ```bash
@@ -652,6 +656,28 @@ open tab kept across a rollout check the search bar's answer with the stand-in
 model enabled by `DISPATCH_E2E_MODELS=fake`. If the web build emits separate
 chunks for the inherited priority tooltip or the Delivery list, the walk hovers
 the Inbox priority tag or opens the list to load them.
+
+The `safe delete: rollback` and `safe delete: pages` rows require the commit of the release a revert would restore in `DISPATCH_E2E_EXPECTED_PREVIOUS_RELEASE`.
+The Bazel target supplies it; for a direct run, use the selected release build's `COMMIT`.
+To check that an older executable refuses the migrated database, set `DISPATCH_E2E_VERSIONS_BINARY` to its absolute path and select only `safe delete: rollback`.
+The row runs both executables' `versions` against the same database before any process restarts.
+
+A rollback result needs the per-row outcome of Rollback, Pages, and Unknown type. An exit code of
+zero alone does not establish that a row ran. A skipped or missing required row is not a pass.
+
+For the safe-delete fault controls, run the named row with its real earlier build and set only the
+variable for that control:
+
+| Variable | Row and fault |
+| --- | --- |
+| `DISPATCH_E2E_EARLIER_INPUT_CONTROL=replay` | `safe delete: earlier page keeps its rows`, with v44.1.0. Disable both earlier-socket admission checks. |
+| `DISPATCH_E2E_EARLIER_INPUT_CONTROL=4410` | The same row. Close the earlier page with `4410` on delete. |
+| `DISPATCH_E2E_RESTORE_REPLAY_CONTROL=1` | `safe delete: three texts`, with v44.1.0. Admit its count-zero replay. |
+| `DISPATCH_E2E_GENERATION_CONTROL=1` | `safe delete: flag and capability: returning tab` or `safe delete: pages`. Allow the queued count-zero edit after restore. |
+| `DISPATCH_E2E_OPEN_FLAG_CONTROL=1` | `safe delete: flag and capability: already open`. Skip the count check for a socket opened before the flag changed. |
+
+A fault control counts only if the row reaches the assertion for that fault. In particular, an
+absent replay, missing earlier page, or failed stack setup is not a successful control.
 
 Outside Bazel, supply B's web app with this command.
 

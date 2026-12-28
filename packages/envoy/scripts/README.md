@@ -2403,9 +2403,8 @@ Git's potentially credential-bearing diagnostic. A whole checkout whose refs mat
 fetches no objects, but still needs the remote ref read. A shallow checkout is fetched with
 `--unshallow` even when all its refs are present.
 
-`dispatch-build-pins.txt` holds the previous-release, first-rollout, base, keyed-write rollback and
-rank-first commits, and the floor release's (`FLOOR_COMMIT`), which every fetched pin must descend
-from.
+`dispatch-build-pins.txt` holds the previous-release, first-rollout, base, keyed-write rollback, rank-first and safe-delete earlier (`SAFE_DELETE_EARLIER_COMMIT`) commits.
+Every fetched pin must descend from the floor release (`FLOOR_COMMIT`).
 `dispatch-build-prepare.sh` and the `@dispatch_build_pins` repository read the same file.
 
 The Go two-build tests read their builds as Bazel outputs. Each `dispatch_release_sources`

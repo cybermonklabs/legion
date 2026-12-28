@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -374,7 +373,6 @@ func TestBackfillStoresNothingForAStampTheDocumentNoLongerNeeds(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestSettlementThatStampsAndRepairsReleasesItsSlots(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -401,10 +399,11 @@ func TestSettlementThatStampsAndRepairsReleasesItsSlots(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // closeWaitsForRepair reads every goroutine's stack in the process, where a close of another test's service would count as its own.
 func TestARoomThatFailsWhileASettlementCommitsIntoItRecovers(t *testing.T) {
+	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
+	waiting := watchRoomCloseGate(service, artifactID)
 	pause := pauseRepairCommits(service)
 	generation := owedStamp(t, service, artifactID)
 	ageUpdatesThrough(t, service.store, artifactID, everyVersion, time.Hour)
@@ -412,7 +411,12 @@ func TestARoomThatFailsWhileASettlementCommitsIntoItRecovers(t *testing.T) {
 	settled := settleUnderPause(t, service, pause, artifactID, generation)
 	service.failRoom(artifactID, errors.New("injected room failure"))
 	waitFor(t, 10*time.Second, "the failed room's eviction to retire its worker or wait for the repair's commit", func() bool {
-		return closeWaitsForRepair() || lockWaits(t, context.Background(), service.store, "select pg_advisory_lock(%") > 0
+		select {
+		case <-waiting:
+			return true
+		default:
+			return documentRoomLockWaiting(t, context.Background(), service.store, artifactID)
+		}
 	})
 	pause.let()
 	testcleanup.Add(t, func() {
@@ -426,7 +430,7 @@ func TestARoomThatFailsWhileASettlementCommitsIntoItRecovers(t *testing.T) {
 	requireNextSettlementStamps(t, service, artifactID, "before\n\nadded\n")
 }
 
-//nolint:paralleltest // closeWaitsForRepair and the consumeSuppressedPersistence probe read every goroutine's stack in the process, where another test's goroutines would count as its own.
+//nolint:paralleltest // The consumeSuppressedPersistence probe cannot separate this service's goroutines from another test's.
 func TestASecondWriterIntoARoomClosingUnderASettlementsRepairReturns(t *testing.T) {
 	for _, closer := range []struct {
 		name   string
@@ -438,7 +442,7 @@ func TestASecondWriterIntoARoomClosingUnderASettlementsRepairReturns(t *testing.
 			return service.Evict(context.Background(), artifactID)
 		}, "before, edited\n\nadded\n", true},
 		{"an issue's close", func(service *Service, artifactID string) error {
-			service.setRoomIssueOpen(context.Background(), artifactID, false, true)
+			service.setRoomIssueOpen(context.Background(), artifactID, issueRead{at: time.Now()}, true)
 			return nil
 		}, "before, edited\n\nadded\n", false},
 		{"Shutdown with an editor connected", func(service *Service, artifactID string) error {
@@ -449,6 +453,7 @@ func TestASecondWriterIntoARoomClosingUnderASettlementsRepairReturns(t *testing.
 		t.Run(closer.name, func(t *testing.T) {
 			service, artifactID := newTestService(t)
 			service.settle = time.Hour
+			waiting := watchRoomCloseGate(service, artifactID)
 			pause := pauseRepairCommits(service)
 			generation := owedStamp(t, service, artifactID)
 			held := service.srv.GetDoc(artifactID)
@@ -469,7 +474,7 @@ func TestASecondWriterIntoARoomClosingUnderASettlementsRepairReturns(t *testing.
 				defer close(closed)
 				closeErr = closer.close(service, artifactID)
 			}()
-			awaitCloseWaitingForRepair(t, service, closed)
+			awaitCloseWaitingForRepair(t, service, waiting, closed)
 
 			_, update := peerEdit(t, held, replaceRun("before", "before, edited"))
 			var writeErr error
@@ -570,17 +575,18 @@ func endRoomLockHolders(t *testing.T, service *Service) {
 	}
 }
 
-func closeWaitsForRepair() bool {
-	for _, stack := range goroutinetest.Traces() {
-		if strings.Contains(stack, "sync.(*RWMutex).Lock") &&
-			(strings.Contains(stack, "(*roomServer).closeWhenFree") || strings.Contains(stack, "(*roomServer).closeInstance")) {
-			return true
+func watchRoomCloseGate(service *Service, artifactID string) <-chan struct{} {
+	waiting := make(chan struct{})
+	var observed sync.Once
+	service.srv.awaitingCloseGate = func(room string) {
+		if room == artifactID {
+			observed.Do(func() { close(waiting) })
 		}
 	}
-	return false
+	return waiting
 }
 
-func awaitCloseWaitingForRepair(t *testing.T, service *Service, closed <-chan struct{}) {
+func awaitCloseWaitingForRepair(t *testing.T, service *Service, waiting, closed <-chan struct{}) {
 	t.Helper()
 	testcleanup.Add(t, func() {
 		if t.Failed() {
@@ -593,8 +599,12 @@ func awaitCloseWaitingForRepair(t *testing.T, service *Service, closed <-chan st
 			t.Fatal("the room's close returned without waiting for the repair's commit")
 		default:
 		}
-		waiting := closeWaitsForRepair()
-		return fmt.Sprintf("close waits for repair: %t", waiting), waiting
+		select {
+		case <-waiting:
+			return "the close found the repair gate held", true
+		default:
+			return "the close has not reached the held repair gate", false
+		}
 	})
 }
 

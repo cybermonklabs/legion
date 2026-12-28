@@ -260,7 +260,7 @@ func (st *settlement) endOnRefusedUpdate() settleOutcome {
 		return settleOutcome{}
 	}
 	s.refuseClosedIssueAppend(st.room, instance)
-	s.log().Info("dispatch: document settlement ended on a room update its closed issue refused; the room closes and the document settles from the store",
+	s.log().Info("dispatch: document settlement ended on a room update its closed issue refused",
 		"room", st.room)
 	return settleOutcome{}
 }

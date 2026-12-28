@@ -214,13 +214,8 @@ func TestARoomsAppendWaitsForTheRoomsLockPastTheRolesDefault(t *testing.T) {
 	}
 }
 
-// A waiting room lock (lockRoom with wait true: withRoomLock writers and a failed room's eviction
-// through passRoomLock or writeCompaction) waits for its holder past the role's default
-// statement_timeout, and the connection's later statements run under the bound it had before. Here
-// the role's default is storetest.LockWaitRoleDefault on the test's database, a second transaction
-// holds the room's advisory lock for storetest.LockWaitPastTheDefault past the moment withRoomLock
-// queues behind it, and once the lock is let go withRoomLock answers nil and its callback reads
-// LockWaitRoleDefault on its connection.
+// The wait exceeds the role's default statement_timeout, which the session must restore
+// before the callback runs.
 //
 //nolint:paralleltest // every statement runs under the 200 ms role default atRoleDefault sets (storetest.SetRoleDefault), a wall-clock bound parallel tests' load could push a statement around the wait past.
 func TestAWaitingRoomLockWaitsPastTheRolesDefault(t *testing.T) {
@@ -252,18 +247,18 @@ func TestAWaitingRoomLockWaitsPastTheRolesDefault(t *testing.T) {
 		})
 	}()
 	if waiting := storetest.WaitForLockWaiters(t, holder, 1); waiting != 1 {
-		t.Fatalf("%d backends wait behind the transaction that holds the room's lock, want lockRoom's", waiting)
+		t.Fatalf("%d backends wait behind the transaction that holds the room's lock, want 1", waiting)
 	}
 	storetest.HoldPastTheDefault(t)
 	if err := holder.Commit(ctx); err != nil {
 		t.Fatalf("let the room's lock go: %v", err)
 	}
-	if err := testwait.Receive(t, "lockRoom to answer once the room's lock was let go", waited); err != nil {
-		t.Fatalf("lockRoom answered %v after waiting %s past the role's default of %s, want nil: its waiting lock lifts the session's default statement_timeout",
+	if err := testwait.Receive(t, "withRoomLock to answer once the room's lock was let go", waited); err != nil {
+		t.Fatalf("withRoomLock answered %v after waiting %s past the role's default of %s, want nil: its waiting lock lifts the session's default statement_timeout",
 			err, storetest.LockWaitPastTheDefault, storetest.LockWaitRoleDefault)
 	}
 	if inside != storetest.LockWaitRoleDefault {
-		t.Fatalf("statement_timeout = %s on lockRoom's connection after the wait, want the %s in force before it back", inside, storetest.LockWaitRoleDefault)
+		t.Fatalf("statement_timeout = %s on the connection after the wait, want the %s in force before it back", inside, storetest.LockWaitRoleDefault)
 	}
 }
 

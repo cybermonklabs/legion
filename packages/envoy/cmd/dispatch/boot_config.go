@@ -29,6 +29,7 @@ type bootConfig struct {
 	DatabaseURL                   string
 	Roles                         dispatchroles.Set
 	PoolSizes                     store.PoolSizes
+	DocumentDeleteFile            string
 	ConnectionBudget              connectionBudget
 	MigrateStep                   bool
 	AgentTokens                   *auth.SharedAgentTokens
@@ -104,6 +105,7 @@ type bootConfig struct {
 	HNSWFreezeThreshold           int64
 	HNSWFreezeInterval            time.Duration
 	ProcessHeartbeat              time.Duration
+	TestFleetPodName              string
 	SearchFillReadTimeout         time.Duration
 	CoverageStatementTimeout      time.Duration
 	SearchFillLockTimeout         time.Duration

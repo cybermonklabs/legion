@@ -14,7 +14,9 @@ func (s *Service) closeStaleRoom(room string, instance *roomInstance, deletes in
 	if !staleRoom(instance, deletes) {
 		return false
 	}
-	s.dropOutlivedInstance(room, instance, deletes)
+	if !s.keepOpenFlagSockets(instance) {
+		s.dropOutlivedInstance(room, instance, deletes)
+	}
 	return true
 }
 
@@ -37,6 +39,10 @@ func (s *Service) residentRoomAt(room string, deletes int64) *crdt.Doc {
 }
 
 func (s *Service) residentRoom(ctx context.Context, room string) (*crdt.Doc, error) {
+	return s.residentRoomWithHead(ctx, room, s.readStoredHeadAndDeletes)
+}
+
+func (s *Service) residentRoomWithHead(ctx context.Context, room string, readHead func(context.Context, string) (int64, int64, error)) (*crdt.Doc, error) {
 	live := s.srv.GetDoc(room)
 	if live == nil {
 		return nil, nil
@@ -44,7 +50,7 @@ func (s *Service) residentRoom(ctx context.Context, room string) (*crdt.Doc, err
 	if instance := s.instanceOf(live); instance != nil && instance.cursor.droppedRefusal() {
 		return nil, nil
 	}
-	_, deletes, err := s.readStoredHeadAndDeletes(ctx, room)
+	_, deletes, err := readHead(ctx, room)
 	if err != nil {
 		return nil, err
 	}

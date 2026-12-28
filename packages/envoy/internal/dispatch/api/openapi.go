@@ -861,7 +861,7 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 	if namesWriter || actsAsPerson {
 		codes = append(codes, apicode.ActorSessionMismatch)
 	}
-	if namesWriter && !actsAsPerson {
+	if namesWriter && (!actsAsPerson || route.Caller.alternative() == documentDeleteRule) {
 		codes = append(codes, apicode.ActorKind)
 	}
 	named := map[string]any{}

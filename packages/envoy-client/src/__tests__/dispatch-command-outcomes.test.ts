@@ -154,6 +154,7 @@ async function failed(
 }
 
 const UPLOAD = "POST /api/v1/issues/DSP-1/artifacts";
+const UPLOAD_INVENTORY = "GET /api/v1/issues/DSP-1/artifacts";
 const ROUND_TRIP = "POST /api/v1/markdown/round-trip";
 const ASK = "5a660655-04ad-4ce0-8a9b-93dd03c412b7";
 const ASK_READ = `GET /api/v1/asks/${ASK}`;
@@ -171,6 +172,10 @@ describe("Dispatch command outcomes on a real connection", () => {
     opened.push(made);
     return made;
   };
+  const uploadOn = (keyed: boolean, reply: Reply) =>
+    dispatchOn(keyed, (request) =>
+      request === UPLOAD_INVENTORY ? { status: 200, json: [] } : reply
+    );
   afterEach(() => {
     for (const made of opened.splice(0)) made.close();
   });
@@ -202,16 +207,21 @@ describe("Dispatch command outcomes on a real connection", () => {
     { cause: "a 500", keyed: true, reply: internal },
     { cause: "a 500 with no key carried back", keyed: false, reply: internal },
   ])("a keyed upload retries $cause under its one key and ends unsettled", async (row) => {
-    const dispatch = await dispatchOn(row.keyed, () => row.reply);
+    const dispatch = await uploadOn(row.keyed, row.reply);
 
     const error = await upload(dispatch.url);
 
-    expect(dispatch.requests.length).toBeGreaterThan(1);
-    expect(new Set(dispatch.requests)).toEqual(new Set([UPLOAD]));
-    expect(dispatch.keys[0]).not.toBe("");
-    expect(new Set(dispatch.keys)).toEqual(new Set([dispatch.keys[0] as string]));
+    const [inventory, ...writes] = dispatch.requests;
+    const [inventoryKey, ...writeKeys] = dispatch.keys;
+    expect(inventory).toBe(UPLOAD_INVENTORY);
+    expect(inventoryKey).toBe("");
+    expect(writes.length).toBeGreaterThan(1);
+    expect(new Set(writes)).toEqual(new Set([UPLOAD]));
+    const key = writeKeys[0] ?? "";
+    expect(key).not.toBe("");
+    expect(new Set(writeKeys)).toEqual(new Set([key]));
     expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
-    expect(error).toMatchObject({ key: dispatch.keys[0] });
+    expect(error).toMatchObject({ key });
     if (row.reply !== "drop") {
       expect((error as DispatchWriteUnsettledError).last).toMatchObject({
         code: "INTERNAL",
@@ -221,11 +231,11 @@ describe("Dispatch command outcomes on a real connection", () => {
   });
 
   test("a refused upload is not retried", async () => {
-    const dispatch = await dispatchOn(true, () => closed);
+    const dispatch = await uploadOn(true, closed);
 
     const error = await upload(dispatch.url);
 
-    expect(dispatch.requests).toEqual([UPLOAD]);
+    expect(dispatch.requests).toEqual([UPLOAD_INVENTORY, UPLOAD]);
     expect(error).toBeInstanceOf(DispatchServiceError);
     expect(error).toMatchObject({ code: "ISSUE_CLOSED", status: 409 });
     expect(writeOutcomeUnknown(error)).toBe(false);

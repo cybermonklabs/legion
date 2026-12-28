@@ -338,7 +338,6 @@ func TestTheReferencesReadAnswersARunToThePersonWhoseRunItWas(t *testing.T) {
 		}
 	}
 
-	// (withinGoingRun reads now() < ends_at, whatever frames the run holds). A document made again
 	earlier, err := server.recordGoingRequest(ctx, model.Actor{Kind: "user", ID: alice}, "", "Make a notes document on the issue.")
 	if err != nil {
 		t.Fatalf("record alice's earlier run: %v", err)
@@ -377,6 +376,46 @@ func TestTheReferencesReadAnswersARunToThePersonWhoseRunItWas(t *testing.T) {
 	if state, held := documents.storedNode(t, "after the removal and the remake", again.RefKey); state != graphstore.StateLive || len(held) != 0 {
 		t.Errorf("the node artifact/%s of the document made again is %s and states the changed_by_run %+v, want it live and stating none, to run %s or to the earlier run %s",
 			again.RefKey, state, held, run.ID, earlier.ID)
+	}
+}
+
+func TestDeleteAndRestoreKeepTheRunThatMadeTheDocument(t *testing.T) {
+	t.Parallel()
+	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{documentDeleteFile: documentDeleteOn(t)})
+	issue := createTestIssue(t, handler, "RUN", "A document written under an earlier run")
+	server := directServer(deps)
+	record := func(prompt string) string {
+		t.Helper()
+		run, err := server.recordGoingRequest(t.Context(), runDocumentAuthor, "", prompt)
+		if err != nil {
+			t.Fatalf("record run: %v", err)
+		}
+		runWindowAhead(t, database, run.ID)
+		return run.ID
+	}
+	first := record("Make a notes document.")
+	second := record("Delete the notes and restore them.")
+	rig := runDocumentRig{handler: handler, database: database, issue: issue, run: first}
+	document := rig.madeForRun(t)
+	path := "/api/v1/artifacts/" + document.ID
+	for _, write := range []struct {
+		method, target string
+		status         int
+	}{
+		{http.MethodDelete, path, http.StatusNoContent},
+		{http.MethodPost, path + "/restores", http.StatusOK},
+	} {
+		response := requestForRun(t, handler, write.method, write.target, nil, "alice", second)
+		if response.Code != write.status {
+			t.Fatalf("%s %s: status=%d body=%s, want %d", write.method, write.target, response.Code, response.Body.String(), write.status)
+		}
+		if got, want := rig.outOfDocument(t, write.method, document.ID), []string{"interaction/" + first}; !slices.Equal(got, want) {
+			t.Errorf("%s changed_by_run = %v, want only %v", write.method, got, want)
+		}
+		if state, held := rig.storedNode(t, write.method, document.RefKey); state != "live" || len(held) != 1 ||
+			held[0].ToKind != "interaction" || held[0].ToID != first {
+			t.Errorf("%s node state=%s changed_by_run=%+v, want live with the one edge to %s", write.method, state, held, first)
+		}
 	}
 }
 

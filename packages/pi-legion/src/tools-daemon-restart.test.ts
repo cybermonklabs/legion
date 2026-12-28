@@ -3,6 +3,9 @@ import { readFileSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import type { LegionRole } from "@legion/contracts";
+import { bearerCredential } from "@legion/envoy-client/bearer";
+import { DispatchClient } from "@legion/envoy-client/dispatch-http";
+import { fakeDispatchFetch } from "@legion/envoy-client/test/fake-dispatch";
 import { createLegionDaemonClient, type LegionDaemonClient } from "@legion/pi-shared/daemon-client";
 import type { PiApi, RegisteredTool, SessionContext } from "@legion/pi-shared/pi-types";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -48,6 +51,8 @@ const context: SessionContext = {
 const COMMIT = "210d53a9d1b109df97fbb5dd5041d659dbab1323";
 const REPORT = JSON.stringify({ schemaVersion: 1, issue: "LEGION-208", head: COMMIT });
 const CLAIM_SECRET = fixtureSecret("claim");
+const GATE_ARTIFACT = "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093";
+const PLAN_ARTIFACT = "8f14e45f-ceea-467f-a0e6-1d8b2f8c9d11";
 const RETRY_CHANGED =
   "this completion of LEGION-208 was sent before with another report, and Dispatch holds the implement handoff record of the first report under this completion's key: send this completion with the report it first carried; nothing was recorded";
 const stops: Array<() => void> = [];
@@ -122,11 +127,57 @@ function virtualClock() {
   };
 }
 
+async function registrationDispatch(): Promise<DispatchClient> {
+  const { fetchImpl } = fakeDispatchFetch({
+    routes: {
+      "/api/v1/issues/LEGION-208": {
+        key: "LEGION-208",
+        parent: null,
+        primary_artifact_id: GATE_ARTIFACT,
+        artifacts: [
+          {
+            id: GATE_ARTIFACT,
+            issue_key: "LEGION-208",
+            slug: "spec",
+            name: "spec.md",
+            kind: "doc",
+            primary: true,
+            approval: { state: "draft", latest_version: 1 },
+          },
+        ],
+      },
+      "/api/v1/issues/LEGION-209": {
+        key: "LEGION-209",
+        parent: "LEGION-208",
+        artifacts: [
+          {
+            id: PLAN_ARTIFACT,
+            issue_key: "LEGION-209",
+            slug: "plan-md",
+            name: "plan.md",
+            kind: "doc",
+            primary: false,
+            approval: { state: "draft", latest_version: 4 },
+          },
+        ],
+      },
+    },
+  });
+  return new DispatchClient(
+    "http://dispatch.test",
+    bearerCredential(fixtureSecret("dispatch")),
+    fetchImpl
+  );
+}
+
 function toolFor(
   role: LegionRole,
   client: LegionDaemonClient,
   clock: { readonly now: () => number; readonly sleep: (ms: number) => Promise<void> },
-  tree = role === "architect" ? "LEGION-207" : "LEGION-208"
+  tree = role === "architect" ? "LEGION-207" : "LEGION-208",
+  dispatch: () => Promise<DispatchClient> = async () => {
+    throw new Error("no Dispatch read expected");
+  }
 ) {
   return createLegionTool({
     pi,
@@ -151,9 +202,7 @@ function toolFor(
     onUpdateAnswered: () => undefined,
     handoffReport: async () => ({ commit: COMMIT, report: REPORT }),
     branchHead: async () => "",
-    dispatch: async () => {
-      throw new Error("no Dispatch read expected");
-    },
+    dispatch,
     restartClock: { now: clock.now, sleep: clock.sleep },
   });
 }
@@ -251,12 +300,12 @@ test("register_gate waits out a restarting daemon", async () => {
   const live = liveDaemon();
   const clock = virtualClock();
   const client = restartingClient(live.url, refusingOrigin(), 2);
-  const tool = toolFor("architect", client, clock, "LEGION-208");
+  const tool = toolFor("architect", client, clock, "LEGION-208", registrationDispatch);
 
   const { result, updates } = await run(tool, {
     op: "register_gate",
     issue: "LEGION-208",
-    artifactId: "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093",
+    artifactId: GATE_ARTIFACT,
     version: 1,
   });
 
@@ -266,12 +315,10 @@ test("register_gate waits out a restarting daemon", async () => {
   expect(updates).toHaveLength(1);
 });
 
-// If this test fails because it is brittle, delete it.
 test("register_plan and stop_task wait out a restarting daemon", async () => {
-  const plan = "8f14e45f-ceea-467f-a0e6-1d8b2f8c9d11";
   for (const [parameters, route, answer] of [
     [
-      { op: "register_plan", issue: "LEGION-209", artifactId: plan, version: 4 },
+      { op: "register_plan", issue: "LEGION-209", artifactId: PLAN_ARTIFACT, version: 4 },
       "/legion/v1/plans/register",
       daemonFixture("plan-register.json"),
     ],
@@ -284,7 +331,13 @@ test("register_plan and stop_task wait out a restarting daemon", async () => {
     const live = liveDaemon();
     const clock = virtualClock();
     const client = restartingClient(live.url, refusingOrigin(), 2);
-    const tool = toolFor("architect", client, clock, "LEGION-208");
+    const tool = toolFor(
+      "architect",
+      client,
+      clock,
+      "LEGION-208",
+      parameters.op === "register_plan" ? registrationDispatch : undefined
+    );
 
     const { result, updates } = await run(tool, parameters);
 

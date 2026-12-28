@@ -55,7 +55,7 @@ func TestMountedPathsExportsRepresentativeRoutes(t *testing.T) {
 		}
 	}
 	router := http.NotFoundHandler()
-	handler := dispatchHandler(router, metrics.New(), nil, nil, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil)
+	handler := dispatchHandler(router, metrics.New(), nil, nil, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil, "")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodHead, "/livez", nil))
 	if response.Code != http.StatusNoContent {

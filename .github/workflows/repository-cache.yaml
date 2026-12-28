@@ -46,7 +46,8 @@ jobs:
             --repo=@dispatch_previous_release_source \
             --repo=@dispatch_rank_first_release_source \
             --repo=@dispatch_retry_rollback_release_source \
-            --repo=@dispatch_rollback_floor_release_source
+            --repo=@dispatch_rollback_floor_release_source \
+            --repo=@dispatch_safe_delete_earlier_release_source
           bazel fetch --config=ci --build_tag_filters=-manual //...
 
       - name: Release Bazel fetch workspace
