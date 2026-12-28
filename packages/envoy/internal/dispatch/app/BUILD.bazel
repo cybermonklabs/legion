@@ -35,9 +35,11 @@ go_test(
         "refusal_headers_test.go",
         "sets_test.go",
     ],
+    check = "//packages/envoy/scripts:database_skips_check",
     data = [
         "//packages/envoy/internal/dispatch/asof:testdata/absent-fields.json",  # keep
     ],
+    services = ["postgres"],
     deps = [
         ":app",
         "//packages/envoy/internal/dispatch/api",

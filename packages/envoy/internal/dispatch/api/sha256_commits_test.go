@@ -62,22 +62,6 @@ func TestADeployAtASHA256CommitIsRecorded(t *testing.T) {
 	}
 }
 
-func TestASnippetLinkAtASHA256CommitNamesItsCommit(t *testing.T) {
-	t.Parallel()
-	for ref, want := range map[string]bool{
-		sha256Commit:                  true,
-		strings.ToUpper(sha256Commit): true,
-		strings.Repeat("ab", 20):      true,
-		sha256Commit[:63]:             false,
-		strings.Repeat("ab", 21):      false,
-		"main":                        false,
-	} {
-		if got := gitHubCommitRef(ref); got != want {
-			t.Errorf("gitHubCommitRef(%q) = %v, want %v", ref, got, want)
-		}
-	}
-}
-
 func TestARunOfASHA256RepositoryRecordsItsCommits(t *testing.T) {
 	t.Parallel()
 	daemon := daemonSessionOf("LEG")

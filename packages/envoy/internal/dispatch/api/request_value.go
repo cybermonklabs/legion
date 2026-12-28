@@ -5,6 +5,8 @@ import (
 	"mime"
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -78,4 +80,13 @@ func (s *server) requestCallers(r *http.Request) routing.Callers {
 		return s.viewerAt(ctx, caller)
 	}
 	return callers
+}
+
+func (s *server) browserPrincipal(r *http.Request, person string) (principal auth.Principal, verified, served bool, err error) {
+	principals, served := s.deps.Identity.(identity.PrincipalIdentity)
+	if !served {
+		return auth.Principal{}, false, false, nil
+	}
+	principal, verified, err = principals.Principal(r, person)
+	return principal, verified, true, err
 }

@@ -1059,9 +1059,6 @@ type server struct {
 	// (directServer) has none, and every method of the cache takes a nil one, which keeps
 	// nothing.
 	listAnswers *listAnswerCache
-	// githubSnippets keeps the files the snippet route (github_snippet.go) reads of GitHub, by
-	// repository, commit and path, and shares its reads in flight, for the life of the process.
-	githubSnippets gitHubSnippetFiles
 	// commentLists keeps each comment list a read built, so the next build reads only the comments
 	// written since (comment_list_rows.go).
 	commentLists *commentListCache
@@ -1180,7 +1177,6 @@ func (s *server) background() Background {
 		PostSystemMessage:         s.postSystemMessage,
 		RelayIntent:               s.relayIntent,
 		TimeAuth:                  s.timeAuth,
-		RunGitHubSnippetEvictions: s.runGitHubSnippetEvictions,
 		PrepareOpenAPI:            s.openAPI.load,
 		Mux:                       s.mux,
 		Chain:                     s.operationChain,
@@ -1252,9 +1248,8 @@ type Background struct {
 	// request whose handler resolves no credential (TimeSignIn) records nothing.
 	TimeAuth func(http.HandlerFunc) http.HandlerFunc
 	// RunGitHubSnippetEvictions removes the GitHub snippet route's hot copies of each repository
-	// whose durable invalidation generation moved, on each signal of wake, until ctx ends
-	// (runGitHubSnippetEvictions). cmd/dispatch gives it the shared listener's wake on
-	// github.AuthorityChannel.
+	// whose durable invalidation generation moved, on each signal of wake, until ctx ends.
+	// cmd/dispatch gives it the shared listener's wake on github.AuthorityChannel.
 	RunGitHubSnippetEvictions func(ctx context.Context, wake <-chan struct{})
 	// PrepareOpenAPI renders and caches the mounted /api/v2 document before serving starts.
 	// A server that does not call it waits to render until the first document request.

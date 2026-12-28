@@ -902,6 +902,8 @@ sh_binary(
         "//packages/envoy/infra/census/integration:__pkg__",
         "//packages/envoy/internal/cipher:__subpackages__",
         "//packages/envoy/internal/dispatch/api:__pkg__",
+        "//packages/envoy/internal/dispatch/app:__pkg__",
+        "//packages/envoy/internal/dispatch/github/routes:__pkg__",
         "//packages/envoy/internal/dispatch/github:__pkg__",
         "//packages/envoy/internal/dispatch/githubapi:__pkg__",
         "//packages/envoy/internal/dispatch/githubreads:__pkg__",
