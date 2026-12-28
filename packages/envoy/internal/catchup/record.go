@@ -36,9 +36,12 @@ func (s *Service) keepRecord(ctx context.Context) {
 			return
 		}
 		s.series.recordTries.Set(float64(s.clock.Now().Unix()), outcome)
-		if errors.Is(err, presence.ErrNoBucket) || errors.Is(err, presence.ErrNoDirectGet) {
+		switch {
+		case errors.Is(err, presence.ErrNoBucket) || errors.Is(err, presence.ErrNoDirectGet):
 			s.report(listenerwire.HealthDegraded, err.Error())
-		} else {
+		case !s.recordRead:
+			s.report(listenerwire.HealthStarting, err.Error())
+		default:
 			s.report(listenerwire.HealthHealthy, "")
 		}
 		next := recordAgain
@@ -88,6 +91,7 @@ func (s *Service) writeRecord(ctx context.Context) (outcome string, err error) {
 	if err != nil {
 		return recordFailed, err
 	}
+	s.recordRead = true
 	s.mu.Lock()
 	s.recordedAt, s.recordsSince = last.StoredAt, last.Since
 	s.mu.Unlock()

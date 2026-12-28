@@ -122,8 +122,12 @@ func TestTheProgramServesItsHealthAndEverySeriesOfItsListAndStops(t *testing.T) 
 	_, body := get(t, health+"/metrics")
 	var served []string
 	for line := range strings.Lines(body) {
-		if line = strings.TrimSpace(line); strings.HasPrefix(line, "# TYPE ") {
+		line = strings.TrimSpace(line)
+		switch sample, _, _ := strings.Cut(line, " "); {
+		case strings.HasPrefix(line, "# TYPE "):
 			served = append(served, line)
+		case strings.Contains(sample, `{outcome="`):
+			served = append(served, sample)
 		}
 	}
 	slices.Sort(served)

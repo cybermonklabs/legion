@@ -20,7 +20,7 @@ A wrong value ends the start and names the setting.
 
 | Setting | Default | Rule |
 | --- | --- | --- |
-| `ENVOY_CATCHUP_NATS_URLS` | Required | Comma-separated NATS server URLs, without a credential. |
+| `ENVOY_CATCHUP_NATS_URLS` | Required | Comma-separated NATS server URLs. One that holds a credential is refused, since the NATS client would sign both logins in with it. |
 | `ENVOY_CATCHUP_NATS_TOKEN_FILE` | Required | Readable file that holds the service token. It is read again at each sign-in. A token of any life will do that is replaced at least a minute before it ends. |
 | `ENVOY_CATCHUP_HEALTH_PORT` | `8080` | Decimal port, from 1 to 65535, of `/healthz`, `/readyz` and `/metrics`. |
 
@@ -85,6 +85,7 @@ A renewal of the logins is no break, since the new subscription stands before th
 A NATS server that restarts is one, so with every replica on it the record grows about 55 seconds old, and 30 seconds older where a presence cannot be written in that time.
 
 A connection that hangs is lost after 10 to 15 seconds: the replica sends a ping every 5 seconds and gives up at the third without an answer.
+A write that the connection does not take ends after 5 seconds, so that it holds back no ping for longer.
 A server that stands still for up to 10 seconds keeps the connection, and the heartbeats that it held are answered afterwards. That is no break.
 
 So the record also stops under load: a heartbeat that finds no place, or that the NATS client drops, reaches the store as little as one whose write fails.
@@ -97,7 +98,7 @@ It finds no break itself. It writes when the last record was stored, and the rea
 ## Observations
 
 - `GET /healthz`: 200 while the process runs; its body is `listenerwire.Health`.
-- `GET /readyz`: 200 once the heartbeats are subscribed and the store has been asked for the service's own record. 503 before that, while a login has no connection, while the bucket is missing or allows no direct get, and during a stop. Its body says why, and names the login or the bucket.
+- `GET /readyz`: 200 once the heartbeats are subscribed and the replica has read the service's own record, or that there is none yet. 503 before that, so also while the store does not answer that first read or refuses it. 503 too while a login has no connection, while the bucket is missing or allows no direct get, and during a stop. Its body says why, and names the bucket, or the login and the last error of its connection.
 - `GET /metrics`: Prometheus text.
 
 | Metric | What it counts |
@@ -133,5 +134,5 @@ So a rollout has to keep an old replica until the new one is 45 seconds old (`mi
 
 At SIGINT or SIGTERM the replica first writes its own record no more and leaves the queue, so that the server gives every later heartbeat to another replica.
 Then it answers what it has taken, within 10 seconds, and closes both connections.
-It exits 0 when each taken heartbeat was answered, and 1 otherwise.
+It exits 0 when it has sent an answer to each heartbeat that it took, and 1 otherwise. An answer that the server refused counts as sent.
 Where the answering connection is lost at that moment, it waits the 10 seconds too and exits 1, since nobody can say what the server had still sent it.

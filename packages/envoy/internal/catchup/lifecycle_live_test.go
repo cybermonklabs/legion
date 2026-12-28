@@ -5,7 +5,9 @@ package catchup_test
 import (
 	"fmt"
 	"net/http"
+	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -194,6 +196,75 @@ func TestAStopWithNoServerEnds(t *testing.T) {
 	require.NoError(t, r.stop(t))
 }
 
+func (r *replica) awaitReadyz(t *testing.T, want int, text string, step time.Duration) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("/readyz to answer %d and say %q", want, text), func() (string, bool) {
+		if step > 0 {
+			r.clock.Advance(step)
+		}
+		code, body := r.get("/readyz")
+		return body, code == want && strings.Contains(body, text)
+	})
+}
+
+func TestAReplicaSaysWhyALoginIsRefused(t *testing.T) {
+	t.Parallel()
+	const refused = " has no connection to NATS: nats: Authorization Violation"
+	s := startTimedStore(t)
+	r := runReplicaWith(t, s.url, s.clock, "a-token-that-the-hub-refuses")
+	r.awaitReadyz(t, http.StatusServiceUnavailable, natsgrant.KindCatchupAnswer+refused, 0)
+	r.comeBack(t)
+	r.awaitReady(t, http.StatusOK)
+	require.NoError(t, os.WriteFile(r.token, []byte("a-token-that-the-hub-refuses"), 0o600))
+	kick(t, s.url, []*testnats.Server{s.server}, natsgrant.KindCatchupStore)
+	r.awaitReadyz(t, http.StatusServiceUnavailable, natsgrant.KindCatchupStore+refused, 0)
+}
+
+func TestAReplicaIsReadyOnlyOnceItHasReadTheServicesRecord(t *testing.T) {
+	t.Parallel()
+	read, users := natsgrant.CatchupStore().Publish[1], hubUsers(t, natsgrant.CatchupAnswer())
+	noRecord := func(get *natsgo.Msg) {
+		_ = get.RespondMsg(&natsgo.Msg{Header: natsgo.Header{"Status": {"404"}, "Description": {"Message Not Found"}}})
+	}
+	const healthy = `"status":"healthy"`
+	for name, row := range map[string]struct {
+		users    string
+		first    natsgo.MsgHandler
+		says     string
+		then     int
+		thenSays string
+	}{
+		"a store that does not answer": {users, func(*natsgo.Msg) {}, "context deadline exceeded", http.StatusOK, healthy},
+		"a record that does not decode": {users, func(get *natsgo.Msg) {
+			_ = get.RespondMsg(&natsgo.Msg{Data: []byte("[]"), Header: natsgo.Header{
+				natsgo.JSStream: {presenceStream}, natsgo.JSSubject: {"$KV." + native.PresenceBucket + "." + native.ReadServiceKey},
+				natsgo.JSSequence: {"7"}, natsgo.JSTimeStamp: {time.Now().Format(time.RFC3339Nano)},
+			}})
+		}, "the record stored at sequence 7", http.StatusOK, healthy},
+		"a read that the server refuses": {strings.ReplaceAll(users, read, "nowhere"), noRecord, "Permissions Violation", http.StatusServiceUnavailable, "Permissions Violation"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, url := testnats.StartConfig(t, row.users, nil, true)
+			admin := connectAs(t, url)
+			var mended atomic.Bool
+			_, err := admin.Subscribe(read, func(get *natsgo.Msg) {
+				if mended.Load() {
+					noRecord(get)
+					return
+				}
+				row.first(get)
+			})
+			require.NoError(t, err)
+			require.NoError(t, admin.FlushWithContext(testnats.Context(t)))
+			r := runReplica(t, url)
+			r.awaitReadyz(t, http.StatusServiceUnavailable, row.says, recordAgain)
+			mended.Store(true)
+			r.awaitReadyz(t, row.then, row.thenSays, recordAgain)
+		})
+	}
+}
+
 func TestAReplicaSaysWhatItsBucketLacks(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.StartConfig(t, hubUsers(t, natsgrant.CatchupAnswer()), []string{"-js"}, true)
@@ -201,15 +272,7 @@ func TestAReplicaSaysWhatItsBucketLacks(t *testing.T) {
 	js, err := admin.JetStream()
 	require.NoError(t, err)
 	r := runReplica(t, url)
-	says := func(want int, text string) {
-		t.Helper()
-		testwait.Until(t, fmt.Sprintf("/readyz to answer %d and say %q", want, text), func() (string, bool) {
-			r.clock.Advance(recordAgain)
-			code, body := r.get("/readyz")
-			return body, code == want && strings.Contains(body, text)
-		})
-	}
-	says(http.StatusServiceUnavailable, "it does not exist, or has no leader")
+	r.awaitReadyz(t, http.StatusServiceUnavailable, "it does not exist, or has no leader", recordAgain)
 	r.awaitLastTry(t, "failed")
 	session := signIn(t, url, sessionA)
 	requireUnavailable(t, session.beat(t, "a1"))
@@ -217,13 +280,13 @@ func TestAReplicaSaysWhatItsBucketLacks(t *testing.T) {
 	stream := bucketStream(1)
 	stream.AllowDirect = false
 	testnats.CreateStreamOn(t, admin, stream)
-	says(http.StatusServiceUnavailable, "its allow_direct is off")
+	r.awaitReadyz(t, http.StatusServiceUnavailable, "its allow_direct is off", recordAgain)
 	require.Equal(t, native.HeartbeatPresenceStands, session.beat(t, "a1").Presence)
 
 	stream.AllowDirect = true
 	_, err = js.UpdateStream(&stream)
 	require.NoError(t, err)
-	says(http.StatusOK, `"status":"healthy"`)
+	r.awaitReadyz(t, http.StatusOK, `"status":"healthy"`, recordAgain)
 	for _, lacks := range []string{"it does not exist, or has no leader", "its allow_direct is off"} {
 		require.Equal(t, 1, strings.Count(r.logs.String(), lacks), "the log says it once for each time that it begins:\n%s", r.logs)
 	}

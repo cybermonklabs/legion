@@ -13,7 +13,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -27,6 +26,7 @@ const (
 
 	pingEvery      = 5 * time.Second
 	confirmTimeout = 5 * time.Second
+	writeLimit     = 5 * time.Second
 )
 
 type login struct {
@@ -92,10 +92,12 @@ func (s *Service) newLogins(ctx context.Context) (_ *logins, err error) {
 	if p.store, err = s.dial(natsgrant.KindCatchupStore, bus.WithInboxPrefix(natsgrant.CatchupStoreInbox)); err != nil {
 		return nil, err
 	}
+	s.mu.Lock()
+	if s.logins == nil {
+		s.first = p
+	}
+	s.mu.Unlock()
 	for _, l := range p.both() {
-		if s.standing() == nil {
-			s.report(listenerwire.HealthStarting, noConnection(l.user))
-		}
 		if err := connected(ctx, l.Conn); err != nil {
 			return nil, fmt.Errorf("sign %s in to NATS: %w", l.user, errors.Join(err, l.LastError()))
 		}
@@ -125,7 +127,8 @@ func (s *Service) dial(user string, options ...bus.DialOption) (*login, error) {
 	var err error
 	l.Conn, err = bus.Dial("envoy-"+user, s.settings.NATSURLs, noEnvironment, append(options,
 		bus.WithCredential(credential, nil), bus.WithRemoteNATSAuthorization(true), bus.WithLogger(s.logger),
-		bus.WithConnectInBackground(), bus.WithSilentCutDetection(), bus.WithSilentCutPingInterval(pingEvery), bus.WithPromptReconnect())...)
+		bus.WithConnectInBackground(), bus.WithSilentCutDetection(), bus.WithSilentCutPingInterval(pingEvery), bus.WithPromptReconnect(),
+		bus.WithWriteDeadline(writeLimit))...)
 	if err != nil {
 		return nil, fmt.Errorf("sign %s in to NATS: %w", user, err)
 	}

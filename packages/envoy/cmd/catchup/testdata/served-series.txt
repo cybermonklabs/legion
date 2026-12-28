@@ -6,3 +6,16 @@
 # TYPE envoy_catchup_own_record_try_timestamp_seconds gauge
 # TYPE envoy_catchup_write_seconds histogram
 # TYPE envoy_catchup_writes_under_way gauge
+envoy_catchup_heartbeats_total{outcome="bad_request"}
+envoy_catchup_heartbeats_total{outcome="ended"}
+envoy_catchup_heartbeats_total{outcome="no_place"}
+envoy_catchup_heartbeats_total{outcome="no_request_id"}
+envoy_catchup_heartbeats_total{outcome="not_sent"}
+envoy_catchup_heartbeats_total{outcome="other"}
+envoy_catchup_heartbeats_total{outcome="stands"}
+envoy_catchup_heartbeats_total{outcome="unavailable"}
+envoy_catchup_own_record_try_timestamp_seconds{outcome="failed"}
+envoy_catchup_own_record_try_timestamp_seconds{outcome="held_back"}
+envoy_catchup_own_record_try_timestamp_seconds{outcome="other"}
+envoy_catchup_own_record_try_timestamp_seconds{outcome="other_faster"}
+envoy_catchup_own_record_try_timestamp_seconds{outcome="written"}

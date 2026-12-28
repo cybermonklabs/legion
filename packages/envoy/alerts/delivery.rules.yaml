@@ -71,7 +71,7 @@ rules:
     params:
       ratio:
         value: 0.05
-        reason: A session that hears nothing or unavailable asks again within seconds, so single refusals cost nothing. Above 5 percent the store is slow or full, or the limit of 256 writes at one time is too small. A heartbeat that the caller got wrong, by its form or its reply address, counts among all of them and not among the refused ones.
+        reason: A session that hears nothing or unavailable asks again within seconds, so single refusals cost nothing. Above 5 percent the store is slow or full, or the limit of 256 writes at one time is too small. A heartbeat that the caller got wrong counts among all of them and not among the refused ones.
       heartbeats:
         value: 19
         reason: A ratio of fewer than 20 heartbeats would fire for one that failed.

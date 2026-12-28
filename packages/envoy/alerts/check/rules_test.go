@@ -79,18 +79,29 @@ func freshRender(t *testing.T) (alertrules.File, []rule) {
 
 type servedBy struct {
 	program, file string
+	outcomes      []string
 }
 
 func servedSeries(t *testing.T) map[string]servedBy {
 	t.Helper()
 	series := map[string]servedBy{deploymentSeries: {program: "read service"}}
-	for _, list := range []servedBy{{"listener", listenerSeries}, {"probe", probeSeries}, {"read service", catchupSeries}} {
+	for _, list := range []servedBy{{program: "listener", file: listenerSeries}, {program: "probe", file: probeSeries}, {program: "read service", file: catchupSeries}} {
 		raw, err := os.ReadFile(list.file)
 		if err != nil {
 			t.Fatalf("read %s: %v", list.file, err)
 		}
 		for line := range strings.Lines(string(raw)) {
 			if line = strings.TrimSpace(line); line == "" {
+				continue
+			}
+			if !strings.HasPrefix(line, "#") {
+				sample, err := promql.ParseMetric(line)
+				by, listed := series[sample.Get(labels.MetricName)]
+				if err != nil || !listed || sample.Get(outcomeLabel) == "" {
+					t.Fatalf("%s: %q is no sample with an outcome of a series that a line above it names (%v)", list.file, line, err)
+				}
+				by.outcomes = append(by.outcomes, sample.Get(outcomeLabel))
+				series[sample.Get(labels.MetricName)] = by
 				continue
 			}
 			fields := strings.Fields(line)
@@ -109,6 +120,27 @@ func servedSeries(t *testing.T) map[string]servedBy {
 	return series
 }
 
+const outcomeLabel = "outcome"
+
+// outcomesNamed are the outcomes that vs compares with, and all is false where one of its matchers is an
+// expression that does not list its values.
+func outcomesNamed(vs *parser.VectorSelector) (named []string, all bool) {
+	for _, m := range vs.LabelMatchers {
+		if m.Name != outcomeLabel {
+			continue
+		}
+		values := []string{m.Value}
+		if m.Type == labels.MatchRegexp || m.Type == labels.MatchNotRegexp {
+			values = m.SetMatches()
+		}
+		if len(values) == 0 {
+			return nil, false
+		}
+		named = append(named, values...)
+	}
+	return named, true
+}
+
 func metricName(vs *parser.VectorSelector) string {
 	if vs.Name != "" {
 		return vs.Name
@@ -122,8 +154,8 @@ func metricName(vs *parser.VectorSelector) string {
 }
 
 // Each series a rule's expression names is one the listener, the probe or the read service serves, or
-// the one that kube-state-metrics serves of the read service's Deployment, and each rule's thresholds
-// are its parameters, each compared at its production value.
+// the one that kube-state-metrics serves of the read service's Deployment. So is each outcome that it
+// names of a series. Each rule's thresholds are its parameters, each compared at its production value.
 func TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter(t *testing.T) {
 	t.Parallel()
 	file, rules := freshRender(t)
@@ -136,11 +168,21 @@ func TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter(t *testing.T)
 				return nil
 			}
 			name := metricName(vs)
-			switch _, ok := served[name]; {
+			by, ok := served[name]
+			switch {
 			case name == "":
 				problems = append(problems, fmt.Sprintf("%s: the selector %s names no series", r.source.Name, vs))
 			case !ok:
 				problems = append(problems, fmt.Sprintf("%s: it names the series %s, which none of the listener (%s), the probe (%s) and the read service (%s) serves", r.source.Name, name, listenerSeries, probeSeries, catchupSeries))
+			}
+			outcomes, all := outcomesNamed(vs)
+			if !all {
+				problems = append(problems, fmt.Sprintf("%s: the selector %s does not list the outcomes that it names one by one", r.source.Name, vs))
+			}
+			for _, outcome := range outcomes {
+				if ok && !slices.Contains(by.outcomes, outcome) {
+					problems = append(problems, fmt.Sprintf("%s: it names the outcome %s of %s, which is none of those that the %s serves (%s)", r.source.Name, outcome, name, by.program, by.file))
+				}
 			}
 			return nil
 		})
@@ -518,6 +560,9 @@ func readGroup(g ruleTestGroup, served map[string]servedBy, ruleNames map[string
 		if !ok {
 			problems = append(problems, fmt.Sprintf("group %q: its input series %s is served by none of the listener, the probe and the read service", g.Name, name))
 			continue
+		}
+		if outcome := series.Get(outcomeLabel); outcome != "" && !slices.Contains(by.outcomes, outcome) {
+			problems = append(problems, fmt.Sprintf("group %q: the %s serves no outcome %s of its input series %s (%s)", g.Name, by.program, outcome, name, by.file))
 		}
 		programs[by.program] = true
 	}

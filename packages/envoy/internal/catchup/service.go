@@ -8,6 +8,7 @@ package catchup
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -50,6 +51,7 @@ type Service struct {
 	places chan struct{}
 
 	mu           sync.Mutex
+	first        *logins
 	logins       *logins
 	status       string
 	why          string
@@ -57,6 +59,7 @@ type Service struct {
 	recordedAt   time.Time
 	recordsSince time.Time
 	waiting      string
+	recordRead   bool
 }
 
 type failure struct {
@@ -76,6 +79,7 @@ func New(settings Values, logger *slog.Logger, c clock.Clock) *Service {
 		inside:   make(chan struct{}, requestsAtOnce),
 		places:   make(chan struct{}, writesAtOnce),
 		status:   listenerwire.HealthStarting,
+		why:      "the store has not answered yet",
 	}
 	s.series = newSeries(s)
 	return s
@@ -95,7 +99,6 @@ func (s *Service) Run(ctx context.Context) error {
 		}
 		return err
 	}
-	s.report(listenerwire.HealthStarting, "the store has not answered yet")
 	working, end := context.WithCancel(ctx)
 	defer end()
 	var work sync.WaitGroup
@@ -122,7 +125,12 @@ func (s *Service) answerRefused(err error) {
 	})
 }
 
-func noConnection(user string) string { return user + " has no connection to NATS" }
+func (l *login) noConnection() string {
+	if err := l.LastError(); err != nil {
+		return fmt.Sprintf("%s has no connection to NATS: %s", l.user, err)
+	}
+	return l.user + " has no connection to NATS"
+}
 
 func refusesSubscription(err error) bool {
 	return errors.Is(err, nats.ErrPermissionViolation) && strings.Contains(err.Error(), `Subscription to "`)
@@ -136,15 +144,23 @@ func (s *Service) report(status, why string) {
 
 func (s *Service) health() listenerwire.Health {
 	s.mu.Lock()
-	health := listenerwire.Health{Status: s.status, Error: s.why}
+	health, p := listenerwire.Health{Status: s.status, Error: s.why}, s.logins
+	if p == nil {
+		p = s.first
+	}
 	s.mu.Unlock()
-	if health.Status != listenerwire.HealthHealthy {
+	if p == nil || health.Status == listenerwire.HealthDegraded {
 		return health
 	}
-	for _, l := range s.standing().both() {
-		if !l.IsConnected() {
-			return listenerwire.Health{Status: listenerwire.HealthDegraded, Error: noConnection(l.user)}
+	for _, l := range p.both() {
+		if l.IsConnected() {
+			continue
 		}
+		if health.Status == listenerwire.HealthHealthy {
+			health.Status = listenerwire.HealthDegraded
+		}
+		health.Error = l.noConnection()
+		return health
 	}
 	return health
 }

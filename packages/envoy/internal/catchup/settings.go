@@ -21,7 +21,7 @@ const (
 // Settings is every setting that the program reads.
 func Settings() []serviceboot.Setting {
 	return []serviceboot.Setting{
-		{Name: natsURLsSetting, Type: "URL list", Default: "none", RuleText: "nonempty comma-separated NATS server URLs", Required: "always", Description: "the NATS servers that both logins dial"},
+		{Name: natsURLsSetting, Type: "URL list", Default: "none", RuleText: "nonempty comma-separated NATS server URLs without a credential", Required: "always", Description: "the NATS servers that both logins dial"},
 		{Name: tokenFileSetting, Type: "file", Default: "none", RuleText: "readable file holding a nonblank token", Required: "always", Description: "the service token that both logins present, read again at each sign-in"},
 		{Name: healthPortSetting, Type: "port", Default: strconv.Itoa(defaultHealthPort), RuleText: "decimal port from 1 to 65535", Description: "the port of /healthz, /readyz and /metrics"},
 	}
@@ -43,9 +43,15 @@ func ReadSettings(environ []string) (Values, error) {
 		set[name] = value
 	}
 	values := Values{TokenFile: set[tokenFileSetting], HealthPort: defaultHealthPort}
-	urls, position, reason := natsurl.Check(strings.Split(set[natsURLsSetting], ","))
+	entries := strings.Split(set[natsURLsSetting], ",")
+	urls, position, reason := natsurl.Check(entries)
 	if reason != "" {
 		return Values{}, fmt.Errorf("%s entry %d: %s", natsURLsSetting, position, reason)
+	}
+	for i, entry := range entries {
+		if strings.Contains(entry, "@") {
+			return Values{}, fmt.Errorf("%s entry %d: it holds a credential, with which the NATS client would sign both logins in; %s alone gives theirs", natsURLsSetting, i+1, tokenFileSetting)
+		}
 	}
 	if len(urls) == 0 {
 		return Values{}, fmt.Errorf("%s is required: name at least one NATS server", natsURLsSetting)

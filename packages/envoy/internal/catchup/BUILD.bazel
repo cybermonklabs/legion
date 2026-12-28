@@ -5,7 +5,9 @@ load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 go_library(
     name = "catchup",
     srcs = [
+        "attendance.go",
         "heartbeat.go",
+        "logins.go",
         "metrics.go",
         "record.go",
         "service.go",
@@ -33,18 +35,22 @@ go_test(
     name = "catchup_test",
     size = "small",
     srcs = [
+        "attendance_live_test.go",
+        "attendance_test.go",
         "export_test.go",
         "heartbeat_live_test.go",
         "heartbeat_test.go",
         "lifecycle_live_test.go",
         "login_life_live_test.go",
         "record_live_test.go",
+        "renewal_live_test.go",
         "rig_test.go",
         "rights_live_test.go",
         "settings_test.go",
     ],
     embed = [":catchup"],
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/logtest",

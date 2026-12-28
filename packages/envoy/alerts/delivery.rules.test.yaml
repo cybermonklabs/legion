@@ -1007,8 +1007,6 @@ tests:
         values: '0+20x40'
       - series: 'envoy_catchup_heartbeats_total{outcome="bad_request",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
         values: '0+20x40'
-      - series: 'envoy_catchup_heartbeats_total{outcome="no_address",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
-        values: '0+20x40'
       - series: 'envoy_catchup_heartbeats_total{outcome="no_request_id",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
         values: '0+20x40'
       - series: 'envoy_catchup_heartbeats_dropped_total{pod="envoy-catchup-0",instance="10.0.0.31:8080"}'

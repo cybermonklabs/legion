@@ -237,6 +237,7 @@ func TestAReplicaAttendsWhileTheStoreIsAway(t *testing.T) {
 		tryAgain(t, recordAgain, r)
 		r.awaitLastTry(t, "failed")
 	}
+	r.awaitReady(t, http.StatusOK)
 	s.comeBack()
 	tryAgain(t, recordAgain, r)
 	s.requireWritten(t, s.clock.Now())

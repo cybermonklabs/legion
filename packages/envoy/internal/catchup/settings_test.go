@@ -36,6 +36,8 @@ func TestReadSettings(t *testing.T) {
 		"no servers":            {own[1:], "ENVOY_CATCHUP_NATS_URLS"},
 		"a blank server list":   {append([]string{"ENVOY_CATCHUP_NATS_URLS= , "}, own[1:]...), "ENVOY_CATCHUP_NATS_URLS"},
 		"a server that is none": {append([]string{"ENVOY_CATCHUP_NATS_URLS=nats://user:" + secret + "/x@a:4222"}, own[1:]...), "ENVOY_CATCHUP_NATS_URLS"},
+		"a server with a user":  {append([]string{"ENVOY_CATCHUP_NATS_URLS=nats://a:4222, nats://admin:" + secret + "@b:4222"}, own[1:]...), "ENVOY_CATCHUP_NATS_URLS entry 2: it holds a credential"},
+		"a server with a token": {append([]string{"ENVOY_CATCHUP_NATS_URLS=" + secret + "@a:4222"}, own[1:]...), "ENVOY_CATCHUP_NATS_URLS entry 1: it holds a credential"},
 		"no token file":         {own[:1], "ENVOY_CATCHUP_NATS_TOKEN_FILE"},
 		"a missing token file":  {append(own[:1:1], "ENVOY_CATCHUP_NATS_TOKEN_FILE="+token+".missing"), "ENVOY_CATCHUP_NATS_TOKEN_FILE"},
 		"a blank token file":    {append(own[:1:1], "ENVOY_CATCHUP_NATS_TOKEN_FILE="+tokenFile(t, " \n")), "ENVOY_CATCHUP_NATS_TOKEN_FILE"},
