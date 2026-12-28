@@ -190,6 +190,9 @@ _DECODE_CAP_REBUILDS = [
 ]
 
 # keep
+_DECODE_CAP_CHECK = ["TestTheDecodeCapCheckDecodesOnlyADocumentWhoseItemsPassTheCap"]
+
+# keep
 _PLACEMENT_REBUILD = ["TestAnInsertRefusedPastTheDecodeCapNamesItsRetryAnchor"]
 
 # keep
@@ -357,6 +360,7 @@ go_test(
         "graph_previous_release_overwritten_test.go",
         "graph_previous_release_unseen_test.go",
         "graph_previous_release_version_test.go",
+        "growth_plain_test.go",
         "growth_test.go",
         "guarded_cut_receipt_test.go",
         "guarded_markers_test.go",
@@ -559,7 +563,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(_SETTLEMENT_STRESS + _DECODE_CAP_REBUILDS + _PLACEMENT_REBUILD + _CONDITIONAL_PLACEMENT_REBUILD + _EDIT_REBUILD + _EDIT_REBUILD_REFUSALS),
+        anchored(_SETTLEMENT_STRESS + _DECODE_CAP_REBUILDS + _DECODE_CAP_CHECK + _PLACEMENT_REBUILD + _CONDITIONAL_PLACEMENT_REBUILD + _EDIT_REBUILD + _EDIT_REBUILD_REFUSALS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test.tsv",
     data = glob([
@@ -698,6 +702,18 @@ go_test_part(
     args = [
         "-test.run",
         anchored(["TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap"]),
+        "-test.v",
+    ],
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "docs_norace_decode_cap_check_test",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_DECODE_CAP_CHECK),
         "-test.v",
     ],
     shared = True,

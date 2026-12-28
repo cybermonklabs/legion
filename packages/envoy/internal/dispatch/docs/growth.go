@@ -226,11 +226,7 @@ func elements(size pmdoc.DocumentSize) string {
 }
 
 func refuseUndecodable(fork *crdt.Doc) error {
-	var clocks uint64
-	for _, clock := range fork.StateVector() {
-		clocks += clock
-	}
-	if clocks <= maxUpdateItems {
+	if fork.StructCount()+2*fork.PendingStats().Items <= maxUpdateItems {
 		return nil
 	}
 	state := crdt.EncodeStateAsUpdateV1(fork, nil)
