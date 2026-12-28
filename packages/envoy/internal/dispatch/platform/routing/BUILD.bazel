@@ -17,7 +17,6 @@ go_library(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/platform/absent",
-        "@com_github_danielgtaylor_huma_v2//:huma",
     ],
 )
 
