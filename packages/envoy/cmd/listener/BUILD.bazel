@@ -822,6 +822,7 @@ go_test(
         "narrowing_pending_test.go",
         "nats_user_test_helpers_test.go",
         "new_durable_replay_test.go",
+        "no_session_consumer_grant_test.go",
         "not_sent_answer_test.go",
         "notice_window_test.go",
         "observation_barriers_test.go",
@@ -1150,6 +1151,7 @@ go_test(
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/consumernames",
+        "//packages/envoy/fixtureenv",
         "//packages/envoy/githubbody",
         "//packages/envoy/internal/alonetest",
         "//packages/envoy/internal/bodybudget",
@@ -1186,7 +1188,6 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/telemetry/telemetrytest",
         "//packages/envoy/internal/dispatch/text",
-        "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/forcedorder",
         "//packages/envoy/internal/ghrename",
         "//packages/envoy/internal/googleidentity",
@@ -1354,6 +1355,7 @@ go_test_part(
         "-test.run",
         anchored(_DISPATCH_STORE),
     ],
+    services = ["postgres_dispatch"],
     shared = True,
 )
 
@@ -1365,6 +1367,7 @@ go_test_part(
         "-test.run",
         anchored(_DISPATCH_ROLE_ROUTE),
     ],
+    services = ["postgres_dispatch"],
     shared = True,
 )
 
