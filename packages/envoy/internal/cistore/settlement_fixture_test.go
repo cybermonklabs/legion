@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	natsgo "github.com/nats-io/nats.go"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -398,4 +400,144 @@ func TestARejectedVerdictRunGivesTheRecordTheRepositoryIDsOfItsDelivery(t *testi
 	if sum := cistore.SummaryOf(st); sum.RepositoryID != idsRepositoryID || sum.RepositoryNodeID != idsRepositoryNodeID {
 		t.Fatalf("the record's settlement names the repository ids %q %q, want %q %q", sum.RepositoryID, sum.RepositoryNodeID, idsRepositoryID, idsRepositoryNodeID)
 	}
+}
+
+type fixtureRound struct {
+	CheckRuns    []map[string]any           `json:"checkRuns"`
+	WorkflowRuns []map[string]any           `json:"workflowRuns"`
+	WorkflowJobs []map[string]any           `json:"workflowJobs"`
+	CheckSuites  []map[string]any           `json:"checkSuites"`
+	Settlement   map[string]json.RawMessage `json:"settlement"`
+}
+
+func publishSharedRounds(t *testing.T, name string) []*natsgo.Msg {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "checks-settlement", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture struct {
+		VerdictAppID string `json:"verdictAppId"`
+		fixtureRound
+		Rounds []fixtureRound `json:"rounds"`
+	}
+	if err := json.Unmarshal(raw, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	if len(fixture.Rounds) == 0 {
+		fixture.Rounds = []fixtureRound{fixture.fixtureRound}
+	}
+	_, uri := testnats.Start(t)
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	c := newLoopClock()
+	store := openListener(t, client.Conn, append(c.options(), cistore.WithVerdictApp(fixture.VerdictAppID), cistore.WithVerify(false))...)
+	loopCtx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	cistore.StartSummaryLoop(loopCtx, store, client, loopDebounce, loopTick, metrics.New().NewGauge("held", ""), logging.New("fixture"))
+	const sha = "abcdef1234567890abcdef1234567890abcdef12"
+	sub, err := client.Conn.SubscribeSync(contracts.GithubSubject("example-org", "example-repo", "pr.42.checks"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Unsubscribe()
+	const secret = "s"
+	handler := webhook.GitHubHandler(secret, "@legion", fixture.VerdictAppID, client, store, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
+	delivery := 0
+	post := func(event string, object map[string]any) {
+		t.Helper()
+		delivery++
+		object["head_sha"] = sha
+		object["pull_requests"] = []any{map[string]any{"number": 42}}
+		body := map[string]any{
+			"action": "completed", event: object,
+			"repository": map[string]any{"name": "example-repo", "owner": map[string]any{"login": "example-org"}},
+			"sender":     map[string]any{"login": "ci", "type": "Bot"},
+		}
+		if event == "workflow_run" {
+			body["workflow"] = map[string]any{"name": object["name"]}
+		}
+		raw, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest("POST", "/webhook/github", strings.NewReader(string(raw)))
+		req.Header.Set("X-GitHub-Delivery", fmt.Sprintf("shared-%d", delivery))
+		req.Header.Set("X-GitHub-Event", event)
+		req.Header.Set("X-Hub-Signature-256", sign(secret, raw))
+		result := httptest.NewRecorder()
+		handler.ServeHTTP(result, req)
+		if result.Code != 200 {
+			t.Fatalf("%s delivery: %d %s", event, result.Code, result.Body.String())
+		}
+	}
+	key := cistore.Key("example-org", "example-repo", "42", sha)
+	var published []*natsgo.Msg
+	for i, round := range fixture.Rounds {
+		wrote := c.fake.Now()
+		for _, of := range []struct {
+			event   string
+			objects []map[string]any
+		}{{"check_run", round.CheckRuns}, {"workflow_run", round.WorkflowRuns}, {"workflow_job", round.WorkflowJobs}, {"check_suite", round.CheckSuites}} {
+			for _, object := range of.objects {
+				post(of.event, object)
+			}
+		}
+		if i == 0 {
+			c.settle(t, store, client.Conn, key)
+		} else {
+			c.settleAt(t, store, client.Conn, key, wrote)
+		}
+		msg := nextMsg(t, sub, fmt.Sprintf("the settlement of round %d of %s", i, name))
+		var env contracts.Envelope
+		if err := json.Unmarshal(msg.Data, &env); err != nil {
+			t.Fatal(err)
+		}
+		var payload map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(env.Payload), &payload); err != nil {
+			t.Fatal(err)
+		}
+		for field, expected := range round.Settlement {
+			var got, want any
+			if err := json.Unmarshal(payload[field], &got); err != nil {
+				t.Fatalf("emitted field %s of round %d: %v", field, i, err)
+			}
+			if err := json.Unmarshal(expected, &want); err != nil {
+				t.Fatalf("fixture field %s of round %d: %v", field, i, err)
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("round %d published %s = %s, fixture says %s", i, field, payload[field], expected)
+			}
+		}
+		published = append(published, msg)
+	}
+	return published
+}
+
+func TestTheListenerPublishesDistinctWorkflowRunsAsTheSharedFixtureSays(t *testing.T) {
+	msg := publishSharedRounds(t, "distinct-workflow-runs.json")[0]
+	var env contracts.Envelope
+	if err := json.Unmarshal(msg.Data, &env); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(env.PayloadSummary, "1 passed") || !strings.Contains(env.PayloadSummary, "1 failed") {
+		t.Fatalf("contradictory outcomes missing from headline: %s", env.PayloadSummary)
+	}
+	t.Logf("published fixture envelope: %s", msg.Data)
+	outputs := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
+	if outputs == "" {
+		outputs = os.Getenv("LEGION_GO_JOB_ARTIFACTS")
+	}
+	if outputs != "" {
+		if err := os.WriteFile(filepath.Join(outputs, "distinct-workflow-runs-envelope.json"), msg.Data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestTheListenerPublishesARerunOfFailedJobsAsTheSharedFixtureSays(t *testing.T) {
+	publishSharedRounds(t, "rerun-of-failed-jobs.json")
 }

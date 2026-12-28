@@ -15,7 +15,9 @@ A late run can settle a merged head again, and Dispatch keeps the new result whe
 Publishing a `status` copy does not by itself update the listener's CI record; [the listener's status rules](/legion/dispatch/envoy/) decide which deliveries also update that record.
 Dispatch reads one head from GitHub where an event or the listener says that head may be behind; no pass lists a repository's open pull requests.
 Two losses past the redelivery window are therefore not repaired.
-A run GitHub never delivered whole, on a head other webhooks recorded, is absent from the record, and the head settles without it; with `ENVOY_CI_VERIFY=on` the verify read before the settlement brings it only where GitHub created it before that read.
+A run GitHub never delivered whole, on a head other webhooks recorded, can be absent from the record, and the head can settle without it.
+Where the record shows the gap, such as a GitHub Actions suite with no end on record or an end that counts more runs than the record holds, the listener holds the head and asks for a read (read requests, below).
+With `ENVOY_CI_VERIFY=on` the verify read before the settlement brings it only where GitHub created it before that read.
 A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or one opened before the App was installed, has no row or no head move, so no pass takes that head up until the pull request's next event.
 
 - The loop writes through the listener's own CI bucket, `envoy_ci_state`, which every pass binds afresh and none creates.
@@ -37,12 +39,12 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   Beside a listener of the release before, where the process knows which listener ran recently, stamped heads are also taken up in the order described below.
 
 - **A head the pass takes up.**
-  For each head it takes up, the pass asks the CI bucket whether the head's record carries it on by itself, which is no GitHub call (`cistore.Writer.CarriesHead`, which reads the head's record under every spelling of the repository's name that differs in case alone, within one `cistore.RecordWait`): a record that overflowed, which no read mends, or a record a webhook marked (`webhook`, `cistore.State.Webhook`) that holds a check run, finished or not, or a suite that holds the head, such as GitHub Actions' suite waiting for a person to approve its run (below).
+  For each head it takes up, the pass asks the CI bucket whether the head's record carries it on by itself, which is no GitHub call (`cistore.Writer.CarriesHead`, which reads the head's record under every spelling of the repository's name that differs in case alone, within one `cistore.RecordWait`): a record that overflowed, which no read mends, or a record with a whole run list (`runs_whole`, `cistore.State.RunsWhole`, with no run or newer result held outside the list, `holdsEveryRun`) that a webhook marked (`webhook`, `cistore.State.Webhook`) and that holds a check run, finished or not, or a suite that holds the head, such as GitHub Actions' suite waiting for a person to approve its run (below).
   A record whose verify episode is stopped (`cistore.Carriage.Stopped`) carries nothing.
-  Even where a record carries the head, the bucket answers that nothing carries it when no record of the head overflowed, the head's records, folded as the check states settler's reader folds them (`cistore.MergeStates`), hold a check run not finished or a suite that holds the head, and no record that is not stopped is a marked one that itself waits on such an end, the one kind the listener asks Dispatch to read (read requests, below): a marked record of a finished run beside an unmarked record of a newer run still running is such a head.
+  Even where a record carries the head, the bucket answers that nothing carries it when no record of the head overflowed, the head's records, folded as the check states settler's reader folds them (`cistore.MergeStates`), hold a check run not finished or a suite that holds the head, and no record that is not stopped is a marked one that itself waits on such an end, which the listener asks Dispatch to read (read requests, below): a marked record of a finished run beside an unmarked record of a newer run still running is such a head.
   Where it does, the pass stamps the row read at that commit: the record settles, or the listener holds it and asks Dispatch to read it (read requests, below).
   Where it does not -- no record, none that carries it as above, or records whose fold waits as above -- the pass reads the head from GitHub whole, records what it read, and asks the bucket again.
-  Beside a listener that marks records, the pass takes a head the bucket answers carried as one it does not where the record under the spelling the pass asks is stopped, or waits on a check run not finished or a suite that holds the head and does not carry the head by itself (`cistore.Carriage.AskedWaits`): only a record under another spelling carries it, and the listener asks no read of this one.
+  Beside a listener that marks records, the pass takes a head the bucket answers carried as one it does not where the record under the spelling the pass asks is stopped, or waits on a check run not finished or a suite that holds the head and does not carry the head by itself (`cistore.Carriage.AskedWaits`): only a record under another spelling carries it, and the listener asks for a read of this one only for what a suite of it lacks.
   A read records every check run of the head, finished or not, as the whole listing of the head's runs.
   It lists the head's GitHub Actions workflow runs (`/repos/{owner}/{repo}/actions/runs?head_sha=`, at most 10 pages) only where the record lacks the facts of a GitHub Actions suite of the head's runs, and writes each suite's workflow file, event, run id and attempt before the runs; a listing GitHub refuses or fails writes nothing and is named at WARN (`ci reconcile read no workflow run of a head`).
   A whole read that a request asked for marks the issues that hold its pull request owed a settle of their check states, whether or not its writes changed the head's record, since an earlier pass may have written the record whole and stopped before its mark; a mark that fails leaves the request for the next pass.
@@ -103,7 +105,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   An attributed webhook write sets the mark and its time, `webhook_at` (`cistore.Store.Record`, `RecordSuite`).
   Dispatch's reads and the listener's writes from webhooks that name no pull request (`cistore.Store.RecordHeld`, `RecordSuiteEventHeld`) leave both unchanged.
   For a fork head with a record made by a read, a held write can add a run, a completed suite or the facts of a suite that a workflow run carries without marking the record.
-  The listener asks no read of that unmarked record.
+  The listener asks for a read of that unmarked record only for what a suite of it lacks (read requests, below).
   When the pass reads such a head again depends on the listener it runs beside (The listener the pass runs beside, below).
   Beside a listener that marks records, the pass reads a waiting head again after a wait, 10 minutes doubled at each such read up to 6 hours (`cireconcile.UnrecordedRetry`, `UnrecordedRetryMax`), while its pull request remains open at that commit.
   The read can recover checks whose deliveries did not reach a record.
@@ -114,6 +116,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   A wholly empty answer is stamped.
   If a later check sends no usable webhook, it may not appear until this stamp expires.
   Each waiting head costs a read at 10, 30, 70, 150, 310 and 630 minutes after its first, then one each 6 hours.
+  A head that the pass has not stamped and that lacks something of a suite is read by the pass and at the listener's request, each on its own waits, so it costs two reads at each of those times.
   A stamped head with no record costs one read at its deadline instead.
   A head whose read failed is read again after the verify loop's wait, 1 minute doubled at each failure up to 8 minutes (`verifyRetryAfter`).
   A read no later read mends (the App not installed, GitHub's 404, 410 or 403 with no rate limit behind it, a page past the response limit, a listing past 100 pages) is stamped and marked given up (`pull_request_heads.ci_gave_up_sha`).
@@ -248,11 +251,16 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
 - **A head the listener holds on a run whose end may be lost.**
   The listener's summary loop names a record held with no event for 10 minutes (`checks held`, the held line).
   Where that record waits on a check run that has not finished or a suite that holds it (`waitsOnAnEnd`, `packages/envoy/internal/cistore/cached.go`), and a webhook marked it (`cistore.State.Webhook`), it also writes a read request, the key `read.<the record's key>` of the CI bucket, naming the head (`packages/envoy/internal/cistore/read_requests.go`).
+  A marked record asks the same way where its run list is incomplete (`runs_whole` absent, or a run or newer result held outside the list), also once it settled.
+  Any record, marked or not, asks the same way until it settles where it lacks the end of a GitHub Actions suite that it knows by a run or by its workflow's start, a run that the suite counts, or a finished suite's run count, a zero beside a run included (`membershipGaps`, `packages/envoy/internal/cistore/suites_whole.go`).
   It asks again for the same snapshot only after a wait that doubles at each ask, from 20 minutes up to 6 hours (`readAskAfter`, `readAskMax`), so a head GitHub keeps running for days costs a read at 10, 30, 70, 150, 310 and 630 minutes after its last event and then one each 6 hours; an observation that changes the snapshot starts the count again.
+  A rerun on record whose job webhooks are lost stays held until a later delivery or a repair answer places its jobs, since that read does not say which attempt a job belongs to.
+  GitHub can leave a workflow queued without a job and without an end; its head then stays held and gets no settlement.
   A request is written only where none is pending, so two listener replicas write one.
-  A record held for another reason — one that holds no check, overflowed, or holds finished checks with no run id — asks no read, since a read of GitHub mends none of those.
+  A record held for any other reason asks no read; one that overflowed never asks.
   Nor does a head-gated listener's leftover the loop holds back (`verdictHeld`, `legacy` on the held line), which only a change to the record settles.
-  A record without the webhook mark asks no read either, a fork head's waiting for approval among them: Dispatch's pass reads its head on its own wait (above).
+  A record without the webhook mark asks for no other reason than what a suite of it lacks, so a fork head's waiting for approval asks no read: Dispatch's pass reads its head on its own wait (above).
+  One such head can stay held until its record expires: the pass has stamped it, a requested read lists as running a run that no suite of it lacks (another App's run, a rerun's in a suite held as finished, or one whose suite ended between the two calls), and the webhook of that run's end is lost too, so nothing asks for another read.
   The verify loop (below) lists the read requests beside the verify requests and answers each: where Dispatch's own row of the pull request says it closed or merged, names the head one of its former heads (A former head, above), or holds another head it learned after the listener wrote the request (`event_at` after the request's own time), it deletes the request unread; otherwise it reads the head whole, writes what it read by the record's own rules, and deletes the request at the revision it listed (`cistore.Writer.DoneReading`).
   A row that holds another head it learned before the request may be the older one, as when that head's `synchronize` delivery was lost, so that head is read.
   A run GitHub finished then reaches the record and the head settles; one GitHub still runs leaves the record as it was, and the listener asks again after its wait.
@@ -271,10 +279,10 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   Once the suite is approved, the listener writes its approved CI to an existing held record as the webhooks arrive.
   If a webhook was missed or there was no held record when it arrived, the next reconcile read can recover the approved CI.
   Dispatch continues to read an unapproved fork head on the same wait while its pull request stays open at that commit.
-  Dispatch writes such a suite with the status `waiting` (`approvalWaitStatus`, `recordSuite`), its conclusion `action_required` and its `no_pull_request` kept, so it holds by the first rule; a listener's webhook writes it so too.
+  Dispatch writes such a suite with the status `waiting` (`approvalWaitStatus`, `applySuite`), its conclusion `action_required` and its `no_pull_request` kept, so it holds by the first rule; a listener's webhook writes it so too.
   A listener of the release before #6376 keeps a suite's status and holds GitHub Actions' suite that has not completed, so it holds such a head as well, where with `no_pull_request` alone, which it drops at its next write, it settled the head green; so Dispatch may deploy before the listener.
   The write replaces the same suite that a writer of the release before wrote `completed` at the same `updated_at`, since a suite is ordered by the status GitHub reported for it (`reportedStatus`), and GitHub's approved suite, at a newer `updated_at`, replaces it.
-  A record that a listener of the release before writes again loses the suite's `no_pull_request` and the record's `webhook` mark, and Dispatch's next read writes the suite's back; that write moves neither the settlement nor the quiet period (`recordSuite`), so it voids no claim of that listener and starts no read loop.
+  A record that a listener of the release before writes again loses the suite's `no_pull_request` and the record's `webhook` mark, and Dispatch's next read writes the suite's back; that write moves neither the settlement nor the quiet period (`applySuite`), so it voids no claim of that listener and starts no read loop.
   A record that lost the mark is read by the pass as a head the pass reads again (above), which costs reads and loses no CI.
 
 - A read of one head is every page of its check runs (`filter=all`) and its check suites, and of its commit statuses where the App's token holds Commit statuses (below), one request after another with `cireconcile.RequestPace` (500ms) between two of them.
@@ -287,12 +295,14 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   Where the record lacks the facts of a GitHub Actions suite of the head's runs, it also lists the head's workflow runs (`/repos/{owner}/{repo}/actions/runs?head_sha=`, at most 10 pages, `readWorkflowRuns`) and writes each suite's workflow file, event, run id and attempt before the runs.
 
 - Each run and each completed suite is recorded through the mapping a webhook's own body goes through, so a read over a run the listener already recorded changes no record, with three exceptions: it restores the `app_id` and `started_at` an earlier writer dropped; where a check keeps no concluded run while its own run is skipped or unfinished, as a record written before that field or rewritten by an earlier release holds none, it records the older concluded run it reads as that check's concluded run (`cistore.Check.Concluded`); and on a check of ci-ok's whose own run began at or after `contracts.CIOKEvidenceEnd`, it keeps the newest completed run of that name that began before then (`cistore.Check.BeforeCIOKEnd`, `foldBeforeCIOKEnd`).
-  Restoring only `app_id` and `started_at` writes the record without re-arming the head or changing its quiet period; a concluded run moves the snapshot, and a run of ci-ok's kept from before the end changes what the check states settler reads, so either re-arms the head and clears `settled_hash` (`cistore.Store.applyCheckRun`).
+  Restoring only `app_id` and `started_at` writes the record without re-arming the head or changing its quiet period, unless it changes which runs are current, unresolved or replaced; a concluded run moves the snapshot, and a run of ci-ok's kept from before the end changes what the check states settler reads, so either re-arms the head and clears `settled_hash` (`cistore.Store.applyCheckRun`).
   None of these cases publishes a settlement.
   A run GitHub has not finished (queued, in progress, waiting) is recorded too, as its own webhook would have been: a read that recorded a head's finished runs alone would leave the CI store a record of finished checks, and the store would announce `checks settled` for a head whose CI GitHub was still running.
   The record's ordering keeps such a write from taking the head back: a queued or running run never replaces the same run finished, nor a newer run of its name.
   A head's runs are one write of its record, one compare-and-swap (`cistore.Writer.RecordHeadRuns`), so they land together or not at all.
-  The same listing then goes into the head's record under each other case spelling of the repository's name that the bucket holds, so none of them holds less than the others.
+  The same listing then goes, whole, into the head's record under each other case spelling of the repository's name that the bucket holds, except one that overflowed.
+  Each write carries what GitHub listed and nothing of another record, so a run that the listing leaves out stays only in the record that held it.
+  Each record settles alone, and one can lack a failure that another holds; the [settlement contract](https://github.com/cybermonklabs/legion/blob/main/packages/contracts/README.md#ci-check-settlement) says when.
   A write that fails is named at WARN, `ci reconcile did not land every write of a head's check runs`, with `record_changed`, whether the head's own record changed; the pass counts that record and reads the head again after the wait.
   A write that would take the record past its bound is refused whole: the store writes the record as it was, marked Overflowed, so the head never settles.
   Only a completed suite is recorded: a suite that is not completed can hold the head as a queued run does (`suiteHolds`, `packages/envoy/internal/cistore/cistore.go`), so one left queued with no run of its own would hold it for ever.
@@ -305,16 +315,19 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   Set Dispatch and the listener to the same verdict App so both accept `tester` and `architect` check runs from the same App.
 
 - **CI record fields across releases.**
-  Each check keeps optional `app_id`, `started_at`, `concluded`, `before_ci_ok_end`, `merge_window` and `merge_bot` fields, a settlement claim keeps an optional `id`, and the record keeps optional `settled_hash`, the last published settlement's snapshot.
+  Each check keeps optional `app_id`, `started_at`, `concluded`, `before_ci_ok_end`, `merge_window` and `merge_bot` fields, a settlement claim keeps an optional `id`, and the record keeps optional `settled_hash`, the last verified settlement's snapshot of its check names, and `settled_runs_hash`, its whole snapshot where a hidden, unresolved or replaced run makes the two differ.
+  A build that knows no `settled_runs_hash` reads `settled_hash` alone, so this field adds no deployment order of its own.
   The writer takes a check's App from its observation and keeps its `merge_window` and `merge_bot` marks only while `check_run_id` is unchanged.
   A claim keeps its `id` while it stands.
   A CI change that re-arms the head clears `settled_hash`, as does a change to an existing record's snapshot, with two exceptions: a `merge-window` run the listener marks as the merge window's own, in place of no run or of an earlier marked run, is left out of the snapshot (`State.snapshot`), and on a settled head it re-arms the record but keeps the verified `settled_hash`; a `merge-bot` run the listener marks as the merge bot's own, in place of no run or of an earlier marked run, is left out of the snapshot too, and re-arms nothing, a settled head included.
+  More re-arms keep `settled_hash`: a replaced run that arrives late, the start of a new workflow, after which the head settles again once that workflow ends, a suite whose membership becomes known, and a run list that a full listing completes (`rearmChangedReport`, `packages/envoy/internal/cistore/write.go`).
+  A run that the merge window's or the merge bot's own App posted under its name counts as theirs also before the listener marks it, below the check's newest run (`Store.mergeRun`, and `hiddenMergeRun` for the snapshot).
   Either marked run in place of an unmarked run of its name re-arms the record and clears `settled_hash` (`cistore.Store.applyCheckRun`).
-  Restoring `app_id` and `started_at` alone writes them without changing the generation, claim, quiet period or settled hash.
+  Restoring `app_id` and `started_at` alone writes them without changing the generation, claim, quiet period or settled hash, unless it changes which runs are current, unresolved or replaced.
   Only the listener marks a run (`ENVOY_MERGE_WINDOW_APP_ID`, `ENVOY_MERGE_BOT_APP_ID`); Dispatch's writer keeps a stored mark and sets none.
-  The listener gives a verify claim a random `id` when it takes the claim (`ClaimSettlement`), and sets `settled_hash` only when it publishes a verified settlement, or settles a verified snapshot again (`MarkSettled`).
+  The listener gives a verify claim a random `id` when it takes the claim (`ClaimSettlement`), and sets `settled_hash` and `settled_runs_hash` only when it publishes a verified settlement, or settles a verified snapshot again (`MarkSettled`).
 
-- With `ENVOY_CI_VERIFY=on` on the listener, a head's settlement is published only after a GitHub read that began after the listener asked for one (`packages/envoy/internal/cistore/verify.go`, `cireconcile.Reconciler.Verify`).
+- With `ENVOY_CI_VERIFY=on` on the listener, a head's settlement is published only after a GitHub read that began after the listener asked for one (`packages/envoy/internal/cistore/verify.go`, `cireconcile.Reconciler.Verify`), except where its snapshot is the one last verified, which settles again with no new read (`State.resettles`).
   A record cannot tell "no more checks" from "their webhooks never reached me": on 2026-11-22 the listener answered GitHub 503 for about a minute while NATS moved, a pass then wrote the runs that had finished in that minute, and the store announced `checks settled` on heads whose CI GitHub was still running.
   When a head is ready to settle and the listener holds its claim, the listener publishes nothing yet: it writes a verify request, the key `verify.<the record's key>` of the CI bucket, naming the claim's random ID as `claim_id` and its generation as `generation`, and keeps the KV revision that write got.
 
@@ -452,6 +465,8 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
 
 - Deploy Dispatch before this listener release.
   Follow the merge and deployment gates in [CI listener rollout](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/deploy/README.md#ci-listener-rollout), including the `/healthz` commit check and the listener-first rollback below the record-writer release.
+  A Dispatch of an earlier build writes a finished suite without its run count, so beside it a head whose record has no count, because it never came or because that Dispatch wrote the suite again, settles late: once that Dispatch is replaced and the listener asks again, up to 6 hours later.
+  For the same reason, roll the listener back before Dispatch.
   A first-release replica can still hold a claim during a rolling listener update.
   After a newer replica writes a marked run, that holder can wait up to `verifyClaimWindow` (4 minutes).
 
@@ -475,7 +490,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   After the listener's own give-up, it waits 5 minutes after the first stop of a snapshot, twice as long after each further stop, up to 30 minutes; then a new episode asks.
   A new observation that changes the snapshot, or Dispatch's guarded clear after a whole read and fresh currentness evidence (A stopped head that is current again, above), ends the stop at once; the next episode starts as any other does, once the head is ready and quiet for the debounce.
   A head whose last observation is the bucket's TTL (7 days) old is given up for good at the request's next 2-minute look, so its record expires unless Dispatch takes it up and proves it current.
-  With Dispatch down nothing is published, except where a marked run re-arms a settled head whose snapshot was verified, which settles again with no verify request (above); each waiting head is published once Dispatch answers, with no new observation of it.
+  With Dispatch down nothing is published, except where a re-arm that keeps `settled_hash` (above) re-arms a settled head whose snapshot was verified, which settles again with no verify request; each waiting head is published once Dispatch answers, with no new observation of it.
   A wait the listener drops deletes its own request only where no claim can adopt it any more: the record is gone, carries another claim ID or generation, is settled, or is no longer ready.
 
 - Verify retirement and reactivation need no change to the listener and no rollout order of their own.
@@ -518,7 +533,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   A pass whose CI record writer does not bind logs `ci reconcile pass bound no CI record writer` at INFO instead, with the error, and takes up nothing (`Reconciler.Pass`, `packages/envoy/internal/dispatch/cireconcile/pass.go`).
   `heads_unread` is the heads the pass took up: the open heads an event left unread for CI, and beside a listener of the release before, where the process knows which listener ran in the last hour, every open head it took up, stamped or not; `heads_recorded` is those of them whose record carried them already, which cost no GitHub call, and `heads` those it read from GitHub whole; `first_head` and `last_head` name the first and the last of those, each `owner/repo#number`.
   `requests` is the GitHub requests the pass sent for those heads, and `records` the records it changed, one for each head whose record a write of the pass changed: a head's runs, its suites and its statuses all write the one record of that head (`cistore.Key`).
-  `heads_failed` counts the heads whose read failed, `heads_waiting` those whose record carries nothing after their read (no webhook has marked it, it holds no check run, or it still holds a verify stop the pass did not clear), both left to read again, `heads_held` the heads the pass left out because they wait still, and `heads_given_up` those stamped for a failure no later read mends.
+  `heads_failed` counts the heads whose read failed, `heads_waiting` those whose record carries nothing after their read (no webhook has marked it, its run list is incomplete, it holds no check run, or it still holds a verify stop the pass did not clear), both left to read again, `heads_held` the heads the pass left out because they wait still, and `heads_given_up` those stamped for a failure no later read mends.
   `heads_answered` counts heads whose own read supplied a stamp; `heads_waiting` excludes them.
   `listener_marks` says whether the pass ran beside a listener that marks records (`true`) or beside one of the release before (`false`), as it stood once its read of the marks ended, which decides whether a head whose record carries nothing waits or is read at the next pass (A head the pass reads again, above); `marks_read` says whether that read succeeded.
 
