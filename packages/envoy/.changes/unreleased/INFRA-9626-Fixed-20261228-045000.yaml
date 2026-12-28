@@ -1,6 +1,14 @@
 kind: Fixed
 body: |-
-  No client sends a credential meant for this machine to `HTTP_PROXY`. Go sends plain `http` to a `localhost` that is not in lower case through that proxy, so `http://LOCALHOST` is no longer taken as a loopback address: write `localhost`. This holds for `AGENT_SECRETS_URL`, for GitHub Actions' token URL, for Dispatch's broker address and its `github.com` API base, and for `envoy-infra`'s broker URL.
+  Envoy's Go programs refuse `http://LOCALHOST` where a credential goes only to this machine. Go sends plain `http` directly to `localhost` in lower case and to a loopback IP address. It sends each other spelling, `localhost.` included, to `HTTP_PROXY`, and the credential went with it. Write `localhost`. This holds for:
+  - `AGENT_SECRETS_URL`, and GitHub Actions' token URL
+  - Dispatch's broker address and its `github.com` API base
+  - with `DISPATCH_DEV_SIGNIN=1`, `DISPATCH_GITHUB_API_BASE`, the broker's address and the Envoy listener's address
+  - the `_ENDPOINT` of each model group
+  - an `http` origin in `DISPATCH_PUSH_ENDPOINT_ORIGINS`, and a push subscription's own endpoint
+  - `envoy-infra`'s broker URL
+
+  `agent-secrets result-grant` refuses a broker over plain `http` that is not on this machine, with exit 2. It sent the workflow run's token there.
 time: 2026-12-28T04:50:00Z
 custom:
   Issue: INFRA-9626
