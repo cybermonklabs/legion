@@ -25,14 +25,16 @@ const PREBUILTS = [
   "SKILL_SCENARIOS_PREBUILT_PLUGINS",
 ] as const;
 
-/**
- * Only paths matching Bazel's declared runfiles can acquire this checkout's key.
- * Caller-supplied inputs keep their original provenance and required-prebuilt setting.
- */
+interface ControllerP0Prebuilts {
+  readonly programs: Readonly<Record<string, string | undefined>>;
+  readonly key: string | undefined;
+  readonly required: string | undefined;
+}
+
 export function controllerP0Prebuilts(
   env: Readonly<Record<string, string | undefined>>,
   currentKey: () => string
-): Record<string, string | undefined> | undefined {
+): ControllerP0Prebuilts | undefined {
   const runfiles = env.TEST_SRCDIR;
   const declared =
     runfiles &&
@@ -57,8 +59,19 @@ export function controllerP0Prebuilts(
   )
     return undefined;
   return {
-    ...programs,
-    SKILL_SCENARIOS_PREBUILT_KEY: declared ? currentKey() : env.SKILL_SCENARIOS_PREBUILT_KEY,
-    SKILL_SCENARIOS_REQUIRE_PREBUILT: declared ? "1" : env.SKILL_SCENARIOS_REQUIRE_PREBUILT,
+    programs,
+    key: declared ? currentKey() : env.SKILL_SCENARIOS_PREBUILT_KEY,
+    required: declared ? "1" : env.SKILL_SCENARIOS_REQUIRE_PREBUILT,
+  };
+}
+
+export function controllerP0PrebuiltEnvironment(
+  prebuilts: ControllerP0Prebuilts | undefined
+): Record<string, string | undefined> {
+  if (prebuilts === undefined) return {};
+  return {
+    ...prebuilts.programs,
+    SKILL_SCENARIOS_PREBUILT_KEY: prebuilts.key,
+    SKILL_SCENARIOS_REQUIRE_PREBUILT: prebuilts.required,
   };
 }

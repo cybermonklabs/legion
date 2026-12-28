@@ -21,7 +21,11 @@ import { timeLeft } from "@legion/test-fixtures/wait";
 import { z } from "zod";
 import { scriptAssignments, scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
 import { hasJetStream } from "../../test/nats-jetstream";
-import { controllerP0Prebuilts, controllerP0Services } from "./controller-p0-services";
+import {
+  controllerP0PrebuiltEnvironment,
+  controllerP0Prebuilts,
+  controllerP0Services,
+} from "./controller-p0-services";
 import { MODEL_STANDIN_MESSAGE } from "./model-standin";
 import { withNamedLogs } from "./named-logs";
 import { bunBinLine } from "./rig-test-fixtures";
@@ -174,11 +178,7 @@ beforeAll(async () => {
     renameSync(path.join(packed, archive), path.join(plugins, `${name}.tgz`));
   }
   built.SKILL_SCENARIOS_PREBUILT_PLUGINS = plugins;
-  prebuilt = {
-    ...built,
-    SKILL_SCENARIOS_PREBUILT_KEY: key,
-    SKILL_SCENARIOS_REQUIRE_PREBUILT: undefined,
-  };
+  prebuilt = { programs: built, key, required: undefined };
 }, 4_913_000);
 
 const TARGET_TERM_AFTER_END_MS = 5_000;
@@ -245,7 +245,7 @@ exit "$status"
     stdin: input === undefined ? "ignore" : new TextEncoder().encode(input),
     env: {
       ...process.env,
-      ...prebuilt,
+      ...controllerP0PrebuiltEnvironment(prebuilt),
       PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}`,
       CONTROLLER_P0_DOCKER_PATH: process.env.PATH ?? "",
       CONTROLLER_P0_DOCKER_ERRORS: errors,
@@ -381,11 +381,7 @@ test("controller-p0 TEXTS: a caller that supplies only the plugin archives leave
       throw new Error("a caller's own prebuilts take no key of this checkout");
     }
   );
-  const env = Object.fromEntries(
-    Object.entries({ PATH: process.env.PATH ?? "", ...supplied }).filter(
-      (entry): entry is [string, string] => entry[1] !== undefined
-    )
-  );
+  const env = { PATH: process.env.PATH ?? "", ...controllerP0PrebuiltEnvironment(supplied) };
   const result = Bun.spawnSync(
     [
       "bash",
@@ -409,9 +405,7 @@ const WAKE_FOR_ONE_CARD =
 
 function scoredControllerRun(work: string, env: Record<string, string> = {}) {
   if (process.env.TEST_SRCDIR) {
-    for (const [name, value] of Object.entries(prebuilt ?? {})) {
-      if (!name.startsWith("SKILL_SCENARIOS_PREBUILT_") || name === "SKILL_SCENARIOS_PREBUILT_KEY")
-        continue;
+    for (const [name, value] of Object.entries(prebuilt?.programs ?? {})) {
       expect(value).toBeTruthy();
       expect(existsSync(value as string)).toBe(true);
       const relative = process.env[name];

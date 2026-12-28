@@ -23,7 +23,6 @@ export interface JsonString {
   decoded: string;
 }
 
-/** Each JSON string that stands in `text`, whether or not all of `text` is JSON, including the text between two quotes when that text parses as a JSON string, as quoted prose does. `text.slice(start, end)` is what stands between its quotes. */
 export function* jsonStrings(text: string): Generator<JsonString> {
   let start = -1;
   for (let end = 0; end < text.length; end++) {

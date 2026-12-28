@@ -389,6 +389,18 @@ function unreadableBody(write: DispatchWriteLine): string | undefined {
     : `${describeWrite(write)}; unreadable request body (${problem})`;
 }
 
+function planReviewProblem(
+  write: DispatchWriteLine,
+  body: JsonObject | undefined
+): string | undefined {
+  return (
+    unreadableBody(write) ??
+    (body === undefined
+      ? `${describeWrite(write)}; no readable request body in the writes log`
+      : undefined)
+  );
+}
+
 function clause(
   id: string,
   sentence: string,
@@ -497,11 +509,8 @@ export function scoreControllerP0(run: string, evidence: ControllerEvidence) {
     }
     const route = document ?? text;
     if (route === undefined) {
-      if (planReviewRoute(method, segments) !== undefined) {
-        incompleteText ??= unreadableBody(write);
-        if (body === undefined)
-          incompleteText ??= `${describeWrite(write)}; no readable request body in the writes log`;
-      }
+      if (planReviewRoute(method, segments) !== undefined)
+        incompleteText ??= planReviewProblem(write, body);
       continue;
     }
     const scope = route.route[2];

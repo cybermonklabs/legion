@@ -1,7 +1,3 @@
-/**
- * Member-name pairs with whether Go's JSON decoder reads them as one member.
- * Each name is the body of a JSON string literal as a request sends it, so escapes stay undecoded.
- */
 export const JSON_MEMBER_IDENTITY_PAIRS = {
   reason: ["reason", "reaſon", true],
   words: ["words", "wordſ", true],
@@ -40,7 +36,6 @@ export const JSON_MEMBER_IDENTITY_PAIRS = {
   suffixedBeria: ["\\ud81b\\udea0s", "\\ud81b\\udebbS", true],
 } as const;
 
-/** Decodes a pair's names as JSON.parse keeps them in a parsed body. */
 export function decodedJsonMemberPair([left, right, same]: readonly [string, string, boolean]) {
   return [JSON.parse(`"${left}"`) as string, JSON.parse(`"${right}"`) as string, same] as const;
 }

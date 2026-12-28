@@ -148,11 +148,7 @@ type stepModelsStandin struct {
 	changed            chan struct{}
 	requestSequence    uint64
 
-	observationT        *testing.T
-	observationPath     string
-	observationMu       sync.Mutex
-	observationSequence uint64
-	observations        []stepModelsObservation
+	recorder *stepModelsRecorder
 }
 
 func newStepModelsStandin(t *testing.T, name string, harness runtime.Backend, served, asked, marker string, token claim.Token, steps []stepModelsStep,
@@ -162,7 +158,7 @@ func newStepModelsStandin(t *testing.T, name string, harness runtime.Backend, se
 	s := &stepModelsStandin{
 		modelStandin: &modelStandin{name: name}, token: token, harness: harness, served: served, asked: asked, marker: marker,
 		steps: steps, events: events, stopped: stopped,
-		observationT: t, observationPath: filepath.Join(evidence, "standin-observations-"+name+".json"),
+		recorder: &stepModelsRecorder{t: t, token: token, path: filepath.Join(evidence, "standin-observations-"+name+".json")},
 	}
 	s.observe("ready", "", stepModelsDecision{})
 	s.serve(t, s)
@@ -170,33 +166,50 @@ func newStepModelsStandin(t *testing.T, name string, harness runtime.Backend, se
 }
 
 func (s *stepModelsStandin) observe(stage, event string, decision stepModelsDecision) {
-	s.observationMu.Lock()
-	defer s.observationMu.Unlock()
+	s.recorder.record(stage, event, decision, s.scriptState)
+}
+
+func (s *stepModelsStandin) scriptState() stepModelsScriptState {
 	s.mu.Lock()
-	script := stepModelsScriptState{
+	defer s.mu.Unlock()
+	return stepModelsScriptState{
 		Next: s.next, Steps: len(s.steps), Step: s.step + 1, Place: s.inStep,
 		InTurn: s.inTurn, Asking: s.asking, Running: s.running, Served: len(s.list),
 	}
-	s.mu.Unlock()
-	s.observationSequence++
-	row := stepModelsObservation{Sequence: s.observationSequence, At: time.Now(), Stage: stage, Event: event, Decision: decision, Script: script}
-	if s.observationSequence <= stepModelsObservationLimit {
+}
+
+type stepModelsRecorder struct {
+	t            *testing.T
+	token        claim.Token
+	path         string
+	mu           sync.Mutex
+	sequence     uint64
+	observations []stepModelsObservation
+}
+
+func (o *stepModelsRecorder) record(stage, event string, decision stepModelsDecision, script func() stepModelsScriptState) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	state := script()
+	o.sequence++
+	row := stepModelsObservation{Sequence: o.sequence, At: time.Now(), Stage: stage, Event: event, Decision: decision, Script: state}
+	if o.sequence <= stepModelsObservationLimit {
 		body, err := json.Marshal(struct {
 			Claim  claim.Token           `json:"claim"`
 			Record stepModelsObservation `json:"record"`
-		}{Claim: s.token, Record: row})
+		}{Claim: o.token, Record: row})
 		if err != nil {
-			s.observationT.Errorf("encode the stand-in observation for %s: %v", s.token, err)
+			o.t.Errorf("encode the stand-in observation for %s: %v", o.token, err)
 		} else {
 			fmt.Fprintf(os.Stderr, "STEP_MODELS_OBSERVATION %s\n", body)
 		}
-	} else if s.observationSequence == stepModelsObservationLimit+1 {
-		fmt.Fprintf(os.Stderr, "STEP_MODELS_OBSERVATION_LIMIT claim=%s limit=%d later_log_observations_omitted=true\n", s.token, stepModelsObservationLimit)
+	} else if o.sequence == stepModelsObservationLimit+1 {
+		fmt.Fprintf(os.Stderr, "STEP_MODELS_OBSERVATION_LIMIT claim=%s limit=%d later_log_observations_omitted=true\n", o.token, stepModelsObservationLimit)
 	}
-	if len(s.observations) < stepModelsObservationLimit {
-		s.observations = append(s.observations, row)
+	if len(o.observations) < stepModelsObservationLimit {
+		o.observations = append(o.observations, row)
 	} else {
-		s.observations[(s.observationSequence-1)%stepModelsObservationLimit] = row
+		o.observations[(o.sequence-1)%stepModelsObservationLimit] = row
 	}
 	snapshot := struct {
 		Claim     claim.Token             `json:"claim"`
@@ -204,18 +217,18 @@ func (s *stepModelsStandin) observe(stage, event string, decision stepModelsDeci
 		Discarded uint64                  `json:"discarded"`
 		Records   []stepModelsObservation `json:"records"`
 	}{
-		Claim: s.token, Sequence: s.observationSequence,
-		Discarded: s.observationSequence - uint64(len(s.observations)), Records: s.observations,
+		Claim: o.token, Sequence: o.sequence,
+		Discarded: o.sequence - uint64(len(o.observations)), Records: o.observations,
 	}
 	body, err := json.Marshal(snapshot)
 	if err == nil {
-		err = os.WriteFile(s.observationPath+".tmp", append(body, '\n'), 0o600)
+		err = os.WriteFile(o.path+".tmp", append(body, '\n'), 0o600)
 	}
 	if err == nil {
-		err = os.Rename(s.observationPath+".tmp", s.observationPath)
+		err = os.Rename(o.path+".tmp", o.path)
 	}
 	if err != nil {
-		s.observationT.Errorf("write the stand-in observations for %s: %v", s.token, err)
+		o.t.Errorf("write the stand-in observations for %s: %v", o.token, err)
 	}
 }
 

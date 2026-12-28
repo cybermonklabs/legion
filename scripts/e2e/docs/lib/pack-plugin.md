@@ -11,11 +11,7 @@ The worker image packs on its own, as the release does:
 `scripts/e2e/lib/plugin_pack.bzl` declares the Bazel action that packs both plugins for the skill-scenario rig.
 The rig's `rig_plugins` (`packages/pi-legion/BUILD.bazel`) and the daemon's `daemon_plugin_releases` (`packages/daemon/internal/daemon/test_parts.bzl`) are each a `plugin_pack(name)`, so both pack the same sources with the same command.
 Each output holds `pi-envoy.tgz` and `pi-legion.tgz`; Bazel packs the rig's archives before each controller test's 60-second deadline starts.
-The rig installs the current checkout's archives with `install-plugin-profile.sh --tarball` only when `current_prebuilt` accepts its checkout and source-tree key.
-With `SKILL_SCENARIOS_REQUIRE_PREBUILT=1`, a missing directory or archive, or a missing or mismatched tree key, refuses without a host pack.
-A historical checkout packs its own plugins, and so does the current checkout when it is not required to take prebuilt archives and their key is stale or missing.
-When every prebuilt path the controller process test is given is one of its declared Bazel runfiles, it derives the current tree key and requires the prebuilt programs; given other paths, it passes a supplied `SKILL_SCENARIOS_PREBUILT_KEY` and `SKILL_SCENARIOS_REQUIRE_PREBUILT` to the rig as they are.
-Given none and no `SKILL_SCENARIOS_REQUIRE_PREBUILT=1`, it builds the programs and archives itself and derives the key for them.
+[`packages/pi-legion/scripts/skill-scenarios/README.md`](../../../../packages/pi-legion/scripts/skill-scenarios/README.md#controller-process-checks) says when the rig installs those archives and when the controller process test takes prebuilt programs.
 
 ```sh
 bun install --frozen-lockfile     # once, at the workspace root: it writes each package's node_modules and the root's node_modules/.bun store they link into
