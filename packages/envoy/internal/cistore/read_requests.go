@@ -181,7 +181,7 @@ func readPlan(st State) []readDue {
 // An ask at that time is counted by the rule whose asks go on after it (owedAt).
 func orderedPlan(dues []readDue) []readDue {
 	rank := func(why readReason) int {
-		if why == readSuiteShort {
+		if false && why == readSuiteShort {
 			return -1
 		}
 		return int(why)
