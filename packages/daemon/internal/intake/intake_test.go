@@ -717,6 +717,74 @@ func TestConsumeCommitsRefusalAndAcknowledges(t *testing.T) {
 	assertNoAckPending(t, stream, dispatchConsumerName(spec.Project))
 }
 
+func TestAnInvalidDispatchIssueNotificationRequestsRecovery(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := migratedPool(t)
+	js, stream := testJetStream(t)
+	spec := consumerSpec(&lockedBuffer{})
+	spec.AckWait = time.Minute
+	recovering := make(chan struct{}, 1)
+	release := make(chan struct{})
+	releaseRecovery := sync.OnceFunc(func() { close(release) })
+	spec.DispatchGap = func() {
+		select {
+		case recovering <- struct{}{}:
+		default:
+		}
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+	}
+	hints := make(chan IssueHint, 2)
+	spec.HandoffIssue = func(_ context.Context, hint IssueHint, done func(error)) bool {
+		hints <- hint
+		done(nil)
+		return true
+	}
+	consumers := openIntake(t, js, pool, spec)
+	defer consumers.Close()
+	defer releaseRecovery()
+	if err := consumers.StartDispatch(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-recovering:
+		t.Fatal("the issue receiver requested recovery before the malformed delivery")
+	default:
+	}
+
+	const issue = "CAPTURE-3"
+	subject := replayIssueSubject(issue)
+	bad := publish(t, js, subject, []byte(`{`))
+	dispatch := dispatchConsumerName(spec.Project)
+	testwait.Receive(t, "the malformed delivery requesting Dispatch recovery", recovering)
+	info := consumerInfo(t, stream, dispatch)
+	if info.Delivered.Stream != bad.Sequence || info.AckFloor.Stream >= bad.Sequence || info.NumAckPending != 1 {
+		t.Fatalf("while recovery is held for stream sequence %d, delivered = %d, ack floor = %d, awaiting ack = %d",
+			bad.Sequence, info.Delivered.Stream, info.AckFloor.Stream, info.NumAckPending)
+	}
+	releaseRecovery()
+	assertAcknowledgedThrough(t, stream, dispatch, bad)
+	if failure, found := intakeRecordOf(t, pool, dispatch, bad.Sequence); found {
+		t.Errorf("invalid notification left failure %+v, want recovery from current Dispatch facts", failure)
+	}
+	select {
+	case hint := <-hints:
+		t.Errorf("invalid notification reached the issue worker as %+v", hint)
+	default:
+	}
+
+	const event = 7003
+	good := publish(t, js, subject, replayIssueEnvelope(t, newDispatchFeed(), issue, event))
+	hint := testwait.Receive(t, "the next valid Dispatch notification", hints)
+	if hint.Issue != issue || hint.Event != event {
+		t.Fatalf("the valid notification reached the issue worker as %+v, want %s at event %d", hint, issue, event)
+	}
+	assertAcknowledgedThrough(t, stream, dispatch, good)
+}
+
 func TestNoIntakeConsumerHearsAGitHubPullRequestNotification(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
