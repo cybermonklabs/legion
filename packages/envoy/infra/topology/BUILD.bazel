@@ -12,7 +12,6 @@ go_library(
         "//packages/envoy/clock",
         "//packages/envoy/internal/redact",
         "//packages/envoy/internal/topology",
-        "//packages/envoy/natsconn",
         "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
         "//packages/envoy/topology",
