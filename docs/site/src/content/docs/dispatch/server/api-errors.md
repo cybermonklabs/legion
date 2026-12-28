@@ -17,7 +17,7 @@ A v2 operation that lists its refusal codes and their statuses does so in `x-ref
 - `503 ISSUE_CHECKS_UNREADABLE`: retries can succeed once the failed reads recover.
 
 - `503 ISSUE_CHECKS_CHANGED`: retry the close; Dispatch could not confirm the check answers against stored state on any attempt.
-  The check results it read changed before it confirmed them, or its checks did not all pass again over the stored facts they read.
+  Its causes include something the close read that changed before Dispatch confirmed it, such as the check results, the deploys, a cached default branch or the pull requests the checks compare, and checks that did not all pass again over the stored facts they read.
 
 - `409 ISSUE_CLOSE_BASIS_CHANGED`: the same request would change the basis for judging the close.
   Save the issue's links, repository, or parent in a separate write before you retry.
