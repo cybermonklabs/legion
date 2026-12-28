@@ -1,3 +1,0 @@
-package docs
-
-func liveCommitRows() {}
