@@ -5,8 +5,6 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { until } from "@legion/test-fixtures/wait";
-import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import {
   LauncherAgentAnswerSchema,
   LauncherConversationAnswerSchema,
@@ -19,6 +17,8 @@ import {
   LauncherTurnAnswerSchema,
   LauncherWaitBodySchema,
 } from "@legion/contracts/launcher";
+import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
+import { until } from "@legion/test-fixtures/wait";
 import fixtureData from "../../contracts/fixtures/launcher/lines.json";
 import {
   type ConversationState,
@@ -94,7 +94,6 @@ function setup() {
     },
   };
 }
-
 
 const fixture = fixtureData as {
   lines: Array<{
@@ -1182,29 +1181,27 @@ describe("reconnect and disconnect", () => {
     let stateCount = 0;
     const w = new ConversationWatcher({
       socket,
-      onState() { stateCount++; },
+      onState() {
+        stateCount++;
+      },
       onError() {},
     });
-    // Initial subscription
     const req1 = await env.received();
     env.answerTo(req1.id as string, { state: "open", conversation: "c-1", cwd: "/w" });
     await until("initial state callback", () => stateCount >= 1);
 
-    // Disconnect: triggers exactly one scheduleResubscribe
     env.connections[env.connections.length - 1]?.destroy();
 
-    // Wait for the single reconnect subscription (fires after RECONNECT_MS real time)
     const req2 = await env.received();
     expect(req2.kind).toBe("conversation");
 
-    // Answer and wait for the state callback to prove the generation is nonempty
     env.answerTo(req2.id as string, { state: "open", conversation: "c-1", cwd: "/w" });
     await until("reconnect state callback", () => stateCount >= 2);
 
-    // Verify no duplicate: any extra subscription request would already be queued
-    // in the server's line buffer. Race received() against event-loop turns.
     const dup = { arrived: false };
-    void env.received().then(() => { dup.arrived = true; });
+    void env.received().then(() => {
+      dup.arrived = true;
+    });
     await turn();
     await turn();
     expect(dup.arrived).toBe(false);
@@ -1467,12 +1464,13 @@ describe("bounded reconnect", () => {
   });
 
   test("socket retries at RECONNECT_MS intervals without a watcher", async () => {
-    // Socket-only: no ConversationWatcher. scheduleReconnect alone must drive retries.
     jest.useFakeTimers();
     const socketPath = `/tmp/nonexistent-${randomUUID()}.sock`;
     const errors: string[] = [];
     const socket = new LauncherSocket(socketPath, {
-      onError(e) { errors.push(e.message); },
+      onError(e) {
+        errors.push(e.message);
+      },
     });
     socket.connect();
 
@@ -1499,13 +1497,17 @@ describe("bounded reconnect", () => {
     const socketPath = `/tmp/nonexistent-${randomUUID()}.sock`;
     const errors: string[] = [];
     const socket = new LauncherSocket(socketPath, {
-      onError(e) { errors.push(e.message); },
+      onError(e) {
+        errors.push(e.message);
+      },
     });
     socket.connect();
     const w = new ConversationWatcher({
       socket,
       onState() {},
-      onError(e) { errors.push(e.message); },
+      onError(e) {
+        errors.push(e.message);
+      },
     });
 
     await turnsUntil("initial connect error", () => errors.length > 0);
@@ -1519,7 +1521,6 @@ describe("bounded reconnect", () => {
     expect(retriesIn3s).toBeGreaterThan(2);
     expect(retriesIn3s).toBeLessThan(30);
 
-    // Cleanup: stop + destroy must halt retries
     w.stop();
     socket.destroy();
     const afterCleanup = errors.length;
@@ -1541,7 +1542,9 @@ describe("pre-aborted and destroyed API calls", () => {
     const ac = new AbortController();
     ac.abort();
     const c = createLauncherClient({ socketPath: env.socketPath, signal: ac.signal });
-    await expect(c.deliver("c1", "m1", [{ type: "text", text: "hi" }])).rejects.toThrow("launcher client destroyed");
+    await expect(c.deliver("c1", "m1", [{ type: "text", text: "hi" }])).rejects.toThrow(
+      "launcher client destroyed"
+    );
     c.destroy();
   });
 
@@ -2439,7 +2442,10 @@ describe("lifetime cleanup", () => {
     });
     const op = delivery.request();
     await stale;
-    await until("delivery enters awaiting-turn after disconnect", () => delivery.state === "awaiting-turn");
+    await until(
+      "delivery enters awaiting-turn after disconnect",
+      () => delivery.state === "awaiting-turn"
+    );
     expect(delivery.state).toBe("awaiting-turn");
     delivery.cancel();
     const { promise: deadline, resolve: trip } = Promise.withResolvers<string>();
@@ -2570,7 +2576,9 @@ describe("lifetime cleanup", () => {
         messageId: `m-${i}`,
         blocks: [{ type: "text", text: "test" }],
         signal: ac.signal,
-        onConfirmed() { done.resolve(); },
+        onConfirmed() {
+          done.resolve();
+        },
         onBusy() {},
         onRefused() {},
         onError() {},
@@ -2711,26 +2719,29 @@ describe("lifetime cleanup", () => {
       messageId: "m-resume",
       blocks: [{ type: "text", text: "test" }],
       signal: ac.signal,
-      onConfirmed() { confirmed.resolve(); },
-      onBusy() { busy.resolve(); },
+      onConfirmed() {
+        confirmed.resolve();
+      },
+      onBusy() {
+        busy.resolve();
+      },
       onRefused() {},
       onError() {},
-      onAborted() { abortedCount++; },
+      onAborted() {
+        abortedCount++;
+      },
     });
     void delivery.request();
     const req1 = await env.received();
-    // After busy, listener is removed
     env.answerTo(req1.id as string, { state: "busy", turn: "t-busy" });
     await busy.promise;
     expect(delivery.state).toBe("busy-waiting");
     const afterBusy = getEventListeners(ac.signal, "abort").length;
     expect(afterBusy).toBe(0);
-    // Resume reattaches
     delivery.resume();
     const afterResume = getEventListeners(ac.signal, "abort").length;
     expect(afterResume).toBe(1);
-    // Abort during resumed request fires teardown
-    const req2 = await env.received();
+    const _req2 = await env.received();
     ac.abort();
     await until("delivery aborted", () => abortedCount > 0);
     expect(abortedCount).toBe(1);
@@ -2752,20 +2763,22 @@ describe("lifetime cleanup", () => {
       blocks: [{ type: "text", text: "test" }],
       signal: ac.signal,
       onConfirmed() {},
-      onBusy() { busy.resolve(); },
+      onBusy() {
+        busy.resolve();
+      },
       onRefused() {},
       onError() {},
-      onAborted() { abortedCount++; },
+      onAborted() {
+        abortedCount++;
+      },
     });
     void delivery.request();
     const req1 = await env.received();
     env.answerTo(req1.id as string, { state: "busy", turn: "t-gap" });
     await busy.promise;
     expect(delivery.state).toBe("busy-waiting");
-    // Abort in the gap: listener was removed, so teardown doesn't fire yet
     ac.abort();
     expect(abortedCount).toBe(0);
-    // Resume detects the aborted signal and fires teardown
     delivery.resume();
     expect(abortedCount).toBe(1);
     expect(getEventListeners(ac.signal, "abort").length).toBe(0);
@@ -2793,9 +2806,11 @@ describe("lifetime cleanup", () => {
       onBusy() {},
       onRefused() {},
       onError() {},
-      onAborted() { abortedCount++; },
+      onAborted() {
+        abortedCount++;
+      },
     });
-    delivery.request().then(() => done.resolve());
+    void delivery.request().then(() => done.resolve());
     const req = await env.received();
     env.answerTo(req.id as string, { state: "started", turn: "t-sync", proof: "turn" });
     await done.promise;
@@ -2826,7 +2841,9 @@ describe("lifetime cleanup", () => {
       },
       onRefused() {},
       onError() {},
-      onAborted() { abortedCount++; },
+      onAborted() {
+        abortedCount++;
+      },
     });
     void delivery.request();
     const req = await env.received();
@@ -2868,24 +2885,25 @@ describe("lifetime cleanup", () => {
       await env.received();
       const tracker = { count: 0 };
       const inner = w.stop.bind(w);
-      w.stop = () => { tracker.count++; inner(); };
+      w.stop = () => {
+        tracker.count++;
+        inner();
+      };
       w.stop();
       trackers.push(tracker);
     }
-    // Each retired watcher was stopped exactly once so far
     expect(trackers.every((t) => t.count === 1)).toBe(true);
-    // 1 live watcher
     const live = c.watchConversation(() => {});
     await env.received();
     let liveStopCount = 0;
     const liveInner = live.stop.bind(live);
-    live.stop = () => { liveStopCount++; liveInner(); };
-    // Before destroy: client + watcher = 2 listeners
+    live.stop = () => {
+      liveStopCount++;
+      liveInner();
+    };
     expect(getEventListeners(ac.signal, "abort").length).toBe(2);
     c.destroy();
-    // Live watcher was stopped by destroy
     expect(liveStopCount).toBe(1);
-    // Retired watchers were NOT re-stopped (still count=1, not 2)
     expect(trackers.every((t) => t.count === 1)).toBe(true);
     expect(getEventListeners(ac.signal, "abort").length).toBe(0);
   });
@@ -2894,7 +2912,7 @@ describe("lifetime cleanup", () => {
     env = setup();
     const ac = new AbortController();
     const c = createLauncherClient({ socketPath: env.socketPath, signal: ac.signal });
-    const before = getEventListeners(ac.signal, "abort").length;
+    const _before = getEventListeners(ac.signal, "abort").length;
     c.destroy();
     expect(() => c.watchConversation(() => {})).toThrow("launcher client destroyed");
     expect(getEventListeners(ac.signal, "abort").length).toBe(0);
@@ -2913,7 +2931,7 @@ describe("lifetime cleanup", () => {
     env = setup();
     const ac = new AbortController();
     const c = createLauncherClient({ socketPath: env.socketPath, signal: ac.signal });
-    const w = c.watchConversation(() => {});
+    const _w = c.watchConversation(() => {});
     await env.received();
     expect(getEventListeners(ac.signal, "abort").length).toBe(2);
     c.destroy();
@@ -2925,7 +2943,7 @@ describe("lifetime cleanup", () => {
     env = setup();
     const ac = new AbortController();
     const c = createLauncherClient({ socketPath: env.socketPath, signal: ac.signal });
-    const w = c.watchConversation(() => {});
+    const _w = c.watchConversation(() => {});
     await env.received();
     expect(getEventListeners(ac.signal, "abort").length).toBe(2);
     ac.abort();
@@ -2939,21 +2957,21 @@ describe("lifetime cleanup", () => {
     const c = createLauncherClient({ socketPath: env.socketPath, signal: ac.signal });
     let w: ConversationWatcher;
     let stateCount = 0;
-    w = c.watchConversation((state) => {
+    w = c.watchConversation((_state) => {
       stateCount++;
       w.stop();
     });
     const req = await env.received();
-    // Trigger onState; callback stops the watcher
     env.answerTo(req.id as string, { state: "not-open" });
     await until("onState fires", () => stateCount > 0);
     expect(stateCount).toBe(1);
-    // Watcher removed its own listener via stop
-    expect(getEventListeners(ac.signal, "abort").length).toBe(1); // client only
-    // Destroy should not re-stop (observable: no extra listener removal)
+    expect(getEventListeners(ac.signal, "abort").length).toBe(1);
     let reStopCount = 0;
     const inner = w.stop.bind(w);
-    w.stop = () => { reStopCount++; inner(); };
+    w.stop = () => {
+      reStopCount++;
+      inner();
+    };
     c.destroy();
     expect(reStopCount).toBe(0);
     expect(getEventListeners(ac.signal, "abort").length).toBe(0);
@@ -2965,7 +2983,6 @@ describe("lifetime cleanup", () => {
     const c = createLauncherClient({ socketPath: env.socketPath, signal: ac.signal });
     const p = c.deliver("c1", "m-wait", [{ type: "text", text: "x" }]);
     await env.received();
-    // Destroy while delivery is in-flight
     c.destroy();
     await expect(p).rejects.toThrow();
   });
@@ -2978,23 +2995,21 @@ describe("lifetime cleanup", () => {
     const c = createLauncherClient({
       socketPath,
       signal: ac.signal,
-      onError(e) { errors.push(e.message); },
+      onError(e) {
+        errors.push(e.message);
+      },
     });
-    const w = c.watchConversation(() => {});
-    // Let the watcher see the connection error and enter reconnect backoff
+    const _w = c.watchConversation(() => {});
     await turnsUntil("initial connect error", () => errors.length > 0);
     const afterConnect = errors.length;
-    // Advance a couple of intervals to confirm retries are happening
     jest.advanceTimersByTime(250);
     await turn();
     jest.advanceTimersByTime(250);
     await turn();
     const retries = errors.length - afterConnect;
     expect(retries).toBeGreaterThan(0);
-    // Destroy during the reconnect cycle
     c.destroy();
     expect(getEventListeners(ac.signal, "abort").length).toBe(0);
-    // Advance well past more reconnect intervals — no new errors
     const afterDestroy = errors.length;
     jest.advanceTimersByTime(2000);
     await turn();
@@ -3022,12 +3037,14 @@ describe("lifetime cleanup", () => {
       },
       onRefused() {},
       onError() {},
-      onAborted() { abortedCount++; },
+      onAborted() {
+        abortedCount++;
+      },
     });
     void delivery.request();
     const req1 = await env.received();
     env.answerTo(req1.id as string, { state: "busy", turn: "t-reenter" });
-    const req2 = await env.received();
+    const _req2 = await env.received();
     expect(busyCount).toBe(1);
     expect(getEventListeners(ac.signal, "abort").length).toBe(1);
     ac.abort();
@@ -3057,12 +3074,14 @@ describe("lifetime cleanup", () => {
         delivery.resume();
       },
       onError() {},
-      onAborted() { abortedCount++; },
+      onAborted() {
+        abortedCount++;
+      },
     });
     void delivery.request();
     const req1 = await env.received();
     env.answerTo(req1.id as string, { state: "refused", code: "stopped" });
-    const req2 = await env.received();
+    const _req2 = await env.received();
     expect(refusedCount).toBe(1);
     expect(getEventListeners(ac.signal, "abort").length).toBe(1);
     ac.abort();
