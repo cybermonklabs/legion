@@ -137,8 +137,14 @@ pub enum Question {
     /// record of each run that it watched, except where the client accepts the word of the plug-in.
     Arguments(()),
     /// `{"host": "cpus"}`: a fact of the machine that no path names. It has the same answer each time on one machine: `uname`
-    /// (the kernel), `cpus` (how many the process may use), `memory` (how much it is given), `identity` (its user, its groups
-    /// and its umask), `limits`, and `interfaces` (of the network). The engine answers it.
+    /// (the kernel), `hostname`, `cpus` (how many the process may use), `memory` (how much it is given), `identity` (its
+    /// user, its groups, its umask and its capabilities), `terminal` (whether its standard error is one), `interfaces` (of
+    /// the network), `filesystems` (what the kernel can mount), `priority` (how the kernel ranks it for the processor and the
+    /// disk), and `limit <name>` for each limit of a process: `cpu`, `fsize`, `data`, `stack`, `core`, `rss`, `nproc`,
+    /// `nofile`, `memlock`, `as`, `locks`, `sigpending`, `msgqueue`, `nice`, `rtprio` and `rttime`. A watched run has
+    /// `identity`, `terminal` and the nine limits that the kernel holds each process to without being asked (`cpu`, `fsize`,
+    /// `data`, `stack`, `core`, `nofile`, `memlock`, `as`, `rttime`) in every record, and the others only where the work
+    /// asked for them. The engine answers it.
     Host(String),
     /// `{"accepted": "host: cpus"}`: something that a run used, and that the engine could not see or does not compare,
     /// because the client accepts that. The engine answers it, with a text for as long as the client still accepts it.

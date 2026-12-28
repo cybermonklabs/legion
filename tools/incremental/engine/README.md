@@ -150,6 +150,14 @@ Your program lives until the engine ends, so it can keep workers warm between re
   These questions count, and the files as a whole do not.
   A directory stands for all that is below it, such as `.my-plugin/cache`.
 
+- `"start": true` on a part is for files that the unit's program uses only because it starts: its own binary, or the files from which its runtime counts the processors.
+  Such a file goes out of what the engine saw only as far as the program used it before the unit's own code began.
+  The program shows that moment: right before the unit's code it looks at `$INCREMENTAL_MARK/ready/<unit>`, in the process that marked the unit's begin or in one below it.
+  Only the first such look of a process counts, so in a process that does one unit after another it counts for the first of them alone.
+  A use after the look counts as usual: a read of the file, by its name or by another path, and a start of the same program again, also by a child that makes no mark.
+  Where nobody saw the look, the part hides nothing: the program never made it, or the run was not watched (below), or a host ran the unit.
+  Its questions count in each case.
+
 - If a unit can use what an earlier one in its process left behind, such as a server, the questions behind that are this unit's too.
 
 A unit in the request has the outputs of its newest result, for work that can go on from there.
@@ -251,6 +259,14 @@ incremental-engine run --watch --give HOME --store store --root project -- my-pl
   If it is killed, the next command with that store puts the file back that it had changed, unless somebody edited the file since.
 
 - `parts` works as without `--watch`: a file that you name there goes out of what the engine saw.
+  A part with `"start": true` does so only for what the engine saw your unit's program use before its look at `ready` (above).
+  Without `--watch` nobody sees that look, so such a part hides nothing then, not even in your `shared` lines.
+
+- The facts of the machine that a unit used are questions too, `{"host": "<name>"}`.
+  Every record has `identity` (the user, the groups, the umask and the capabilities), `terminal` (whether standard error is one), and the nine limits that the kernel holds each process to without being asked: `limit cpu`, `limit fsize`, `limit data`, `limit stack`, `limit core`, `limit nofile`, `limit memlock`, `limit as` and `limit rttime`.
+  The others are in a record only where the work asked for them: `uname`, `hostname`, `cpus`, `memory`, `interfaces`, `filesystems` (what the kernel can mount), `priority` (how the kernel ranks the process for the processor and the disk), and `limit rss`, `limit nproc`, `limit locks`, `limit sigpending`, `limit msgqueue`, `limit nice` and `limit rtprio`.
+  The kernel makes some of these last ones from the size of the machine, so a record that always had them would hold on no other one.
+  Where one of them refuses a call that the work did not ask about, such as a fork, the record does not say so: `show` names that among what is never compared.
 
 - A unit for which nothing runs, such as one that only names other units, has no marks.
   Say `"observed_by": "plug-in"` for it: then your word stands, as without `--watch`.
