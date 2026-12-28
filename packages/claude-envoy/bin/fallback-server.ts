@@ -41,7 +41,6 @@ const sessionId = process.env[ENVOY_SESSION_VARIABLE]
 
 const warn = (text: string) => process.stderr.write(`fallback-server: ${text}\n`)
 
-// Envoy client for tool calls (optional: tools work only when both are set)
 const envoyClient =
   envoyUrl && sessionId
     ? createEnvoyClient({ baseUrl: envoyUrl, fetch: globalThis.fetch })
@@ -52,10 +51,6 @@ const identity: FallbackIdentity | undefined = sessionId
   : undefined
 
 const topicTracker = createTopicTracker()
-// The sole reader requires relay for inbound delivery. Without relay the
-// binary would register with Envoy, advertising consumer delivery capability,
-// but have no way to receive messages — losing them silently. Both missing
-// broker credentials and a failed relay connection are fatal.
 let relay: ListenerRelay | undefined
 if (envoyUrl && sessionId) {
   const route = brokerRouteConfigured(process.env)
@@ -96,7 +91,6 @@ const serverOptions: FallbackServerOptions =
     : { socketPath, warn }
 const server = createFallbackServer(serverOptions)
 
-// MCP server for tool serving
 const mcpServer = new Server(
   { name: "envoy-fallback", version: "1.0.0" },
   { capabilities: { tools: {} } },
@@ -140,14 +134,9 @@ const REGISTRATION_BASE_DELAY_MS =
     : 1_000
 
 try {
-  // Wait for conversation to open and relay subscription to be established.
-  // A program without valid Envoy identity and actual subscription cannot
-  // pretend to be ready.
   await server.whenReady()
   warn(relay ? "conversation open, relay subscribed" : "conversation open")
 
-  // Register with Envoy only after the relay is ready. Retry with backoff
-  // so a transient Envoy outage does not leave the sole reader unregistered.
   if (envoyClient && identity) {
     let registered = false
     for (let attempt = 0; attempt <= REGISTRATION_RETRIES; attempt++) {

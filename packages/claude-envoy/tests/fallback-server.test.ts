@@ -151,7 +151,6 @@ beforeEach(() => {
 })
 
 afterEach(() => {
-  // Destroy clients/servers before closing launchers to prevent reconnection timers
   for (const fn of cleanups) fn()
   cleanups = []
   for (const launcher of launchers) launcher.close()
@@ -327,12 +326,9 @@ describe("FallbackReader", () => {
 
     const delivering = reader.deliver("msg-retry", [{ type: "text", text: "retry me" }])
 
-    // First turn request answered with busy
     const turnReq1 = await launcher.nextRequest("turn")
     launcher.answer(turnReq1.id, { state: "busy", turn: "turn-other" })
 
-    // The reader waits for the busy turn to end via ConversationWatcher.
-    // End the turn so the reader can re-ask.
     launcher.sendConversationUpdate({
       state: "open",
       conversation: "conv-1",
@@ -340,7 +336,6 @@ describe("FallbackReader", () => {
       ended: { turn: "turn-other", reason: "completed" },
     })
 
-    // The reader re-asks. Answer with started.
     const turnReq2 = await launcher.nextRequest("turn")
     expect(turnReq2.message).toBe("msg-retry")
     launcher.answer(turnReq2.id, { state: "started", turn: "turn-confirmed", proof: "turn" })
@@ -351,7 +346,6 @@ describe("FallbackReader", () => {
       expect(result.turn).toBe("turn-confirmed")
     }
 
-    // A warning was logged about the busy retry
     expect(warnings.some((w) => w.includes("msg-retry") && w.includes("busy"))).toBe(true)
 
     reader.shutdown()
@@ -367,19 +361,16 @@ describe("FallbackReader", () => {
 
     const delivering = reader.deliver("msg-conv-change", [{ type: "text", text: "switch conv" }])
 
-    // First turn request answered with other-conversation
     const turnReq1 = await launcher.nextRequest("turn")
     expect(turnReq1.conversation).toBe("conv-1")
     launcher.answer(turnReq1.id, { state: "refused", code: "other-conversation" })
 
-    // Send a conversation update with the new conversation ID
     launcher.sendConversationUpdate({
       state: "open",
       conversation: "conv-2",
       cwd: "/work",
     })
 
-    // The reader re-asks with the updated conversation
     const turnReq2 = await launcher.nextRequest("turn")
     expect(turnReq2.conversation).toBe("conv-2")
     expect(turnReq2.message).toBe("msg-conv-change")
@@ -391,7 +382,6 @@ describe("FallbackReader", () => {
       expect(result.turn).toBe("turn-new-conv")
     }
 
-    // A warning was logged about other-conversation
     expect(warnings.some((w) => w.includes("other-conversation"))).toBe(true)
 
     reader.shutdown()
@@ -493,20 +483,17 @@ describe("FallbackReader", () => {
     const turnReq = await launcher.nextRequest("turn")
     expect(turnReq.message).toBe("msg-stopped")
 
-    // Launcher answers with the stopped refusal
     launcher.answer(turnReq.id, { state: "refused", code: "stopped" })
 
     const result = await delivering
     expect(result.outcome).toBe("stopped")
 
-    // The message is appended to heldMessages
     expect(reader.state().heldMessages).toHaveLength(1)
     expect(reader.state().heldMessages[0]).toEqual({
       messageId: "msg-stopped",
       blocks: [{ type: "text", text: "stopped msg" }],
     })
 
-    // A warning was logged
     expect(warnings.some((w) => w.includes("msg-stopped") && w.includes("stopped"))).toBe(true)
 
     reader.shutdown()
@@ -519,14 +506,12 @@ describe("FallbackReader", () => {
 
     await openConversation(launcher, reader)
 
-    // First message gets stopped
     const delivering1 = reader.deliver("msg-first", [{ type: "text", text: "first" }])
     const turnReq1 = await launcher.nextRequest("turn")
     launcher.answer(turnReq1.id, { state: "refused", code: "stopped" })
     const result1 = await delivering1
     expect(result1.outcome).toBe("stopped")
 
-    // A later independent message arrives — it should get its own turn
     const delivering2 = reader.deliver("msg-later", [{ type: "text", text: "later" }])
     const turnReq2 = await launcher.nextRequest("turn")
     expect(turnReq2.message).toBe("msg-later")
@@ -548,13 +533,11 @@ describe("FallbackReader", () => {
 
     await openConversation(launcher, reader)
 
-    // Message gets stopped
     const delivering = reader.deliver("msg-no-retry", [{ type: "text", text: "no retry" }])
     const turnReq = await launcher.nextRequest("turn")
     launcher.answer(turnReq.id, { state: "refused", code: "stopped" })
     await delivering
 
-    // Verify no additional turn request was made — only the original one
     const allTurnRequests = launcher.requests.filter((r) => r.kind === "turn")
     expect(allTurnRequests).toHaveLength(1)
     expect(allTurnRequests[0]?.message).toBe("msg-no-retry")
@@ -563,8 +546,6 @@ describe("FallbackReader", () => {
   })
 
   test("busy then stopped: reader retries on busy, launcher answers stopped on re-ask", async () => {
-    // Contract line 37: "When the launcher had answered busy for this
-    // message before the stop, it now answers stopped."
     const dir = setup()
     const { launcher, client } = await launcherAndClient(dir)
     const warnings: string[] = []
@@ -574,11 +555,9 @@ describe("FallbackReader", () => {
 
     const delivering = reader.deliver("msg-bs", [{ type: "text", text: "busy then stopped" }])
 
-    // First ask: busy
     const turnReq1 = await launcher.nextRequest("turn")
     launcher.answer(turnReq1.id, { state: "busy", turn: "turn-1" })
 
-    // Person stops turn-1. End the turn.
     launcher.sendConversationUpdate({
       state: "open",
       conversation: "conv-1",
@@ -586,7 +565,6 @@ describe("FallbackReader", () => {
       ended: { turn: "turn-1", reason: "stopped" },
     })
 
-    // Reader re-asks. Launcher answers stopped (busy was answered before the stop).
     const turnReq2 = await launcher.nextRequest("turn")
     expect(turnReq2.message).toBe("msg-bs")
     launcher.answer(turnReq2.id, { state: "refused", code: "stopped" })
@@ -606,20 +584,17 @@ describe("FallbackReader", () => {
 
     await openConversation(launcher, reader)
 
-    // First stop
     const d1 = reader.deliver("msg-dup-held", [{ type: "text", text: "dup" }])
     const t1 = await launcher.nextRequest("turn")
     launcher.answer(t1.id, { state: "refused", code: "stopped" })
     await d1
     expect(reader.state().heldMessages).toHaveLength(1)
 
-    // Same messageId stopped again (relay re-delivers after NAK)
     const d2 = reader.deliver("msg-dup-held", [{ type: "text", text: "dup" }])
     const t2 = await launcher.nextRequest("turn")
     launcher.answer(t2.id, { state: "refused", code: "stopped" })
     await d2
 
-    // Still exactly one entry, not two
     expect(reader.state().heldMessages).toHaveLength(1)
     expect(reader.state().heldMessages[0]?.messageId).toBe("msg-dup-held")
 
@@ -627,9 +602,6 @@ describe("FallbackReader", () => {
   })
 
   test("other-conversation: genuinely delayed replacement wakes the deliver", async () => {
-    // The conversation update does NOT arrive in the same data event as the
-    // refusal. The deliver must block until the ConversationWatcher delivers
-    // the new conversation.
     const dir = setup()
     const { launcher, client } = await launcherAndClient(dir)
     const warnings: string[] = []
@@ -639,27 +611,20 @@ describe("FallbackReader", () => {
 
     const delivering = reader.deliver("msg-delayed-conv", [{ type: "text", text: "delayed" }])
 
-    // First turn request answered with other-conversation
     const turnReq1 = await launcher.nextRequest("turn")
     expect(turnReq1.conversation).toBe("conv-1")
     launcher.answer(turnReq1.id, { state: "refused", code: "other-conversation" })
 
-    // The deliver should be blocked waiting for a real conversation change.
-    // Verify it has not resolved: race it against an immediately-resolved
-    // sentinel. If the deliver were already settled, Promise.race would
-    // return its value, not "pending".
     const sentinel = Promise.resolve("pending" as const)
     const race = await Promise.race([delivering.then(() => "done" as const), sentinel])
     expect(race).toBe("pending")
 
-    // Now send the new conversation
     launcher.sendConversationUpdate({
       state: "open",
       conversation: "conv-delayed-2",
       cwd: "/work",
     })
 
-    // The reader re-asks with the new conversation
     const turnReq2 = await launcher.nextRequest("turn")
     expect(turnReq2.conversation).toBe("conv-delayed-2")
     expect(turnReq2.message).toBe("msg-delayed-conv")
@@ -683,14 +648,11 @@ describe("FallbackReader", () => {
 
     const delivering = reader.deliver("msg-close-busy", [{ type: "text", text: "close" }])
 
-    // Launcher answers busy
     const turnReq1 = await launcher.nextRequest("turn")
     launcher.answer(turnReq1.id, { state: "busy", turn: "turn-closing" })
 
-    // Instead of ending the turn, the conversation closes entirely
     launcher.sendConversationUpdate({ state: "not-open" })
 
-    // The deliver should throw because the conversation closed, not hang forever
     await expect(delivering).rejects.toThrow("conversation closed")
 
     reader.shutdown()
@@ -706,11 +668,9 @@ describe("FallbackReader", () => {
 
     const delivering = reader.deliver("msg-gap", [{ type: "text", text: "gap" }])
 
-    // Launcher answers busy
     const turnReq1 = await launcher.nextRequest("turn")
     launcher.answer(turnReq1.id, { state: "busy", turn: "turn-gap" })
 
-    // A gap update arrives (reconnect): we may have missed the ended event
     launcher.sendConversationUpdate({
       state: "open",
       conversation: "conv-1",
@@ -718,7 +678,6 @@ describe("FallbackReader", () => {
       gap: true,
     })
 
-    // The reader re-asks. The turn actually ended during the gap.
     const turnReq2 = await launcher.nextRequest("turn")
     expect(turnReq2.message).toBe("msg-gap")
     launcher.answer(turnReq2.id, { state: "started", turn: "turn-after-gap", proof: "turn" })
@@ -730,9 +689,6 @@ describe("FallbackReader", () => {
   })
 
   test("started answer when the ended event arrived first (busy-ended race)", async () => {
-    // The ended event for the busy turn arrives in the same data event as
-    // the busy answer. The deliver must still re-ask and get started.
-    // This is the exact race that recentlyEndedTurns handles.
     const dir = setup()
     const { launcher, client } = await launcherAndClient(dir)
     const reader = createFallbackReader(client, () => {})
@@ -742,7 +698,6 @@ describe("FallbackReader", () => {
     const delivering = reader.deliver("msg-race", [{ type: "text", text: "race" }])
 
     const turnReq1 = await launcher.nextRequest("turn")
-    // Send busy answer AND ended update in one go (same socket write batch)
     launcher.answer(turnReq1.id, { state: "busy", turn: "turn-race" })
     launcher.sendConversationUpdate({
       state: "open",
@@ -751,7 +706,6 @@ describe("FallbackReader", () => {
       ended: { turn: "turn-race", reason: "completed" },
     })
 
-    // The reader re-asks after the ended event resolves the busy waiter
     const turnReq2 = await launcher.nextRequest("turn")
     expect(turnReq2.message).toBe("msg-race")
     launcher.answer(turnReq2.id, { state: "started", turn: "turn-after-race", proof: "turn" })
@@ -766,22 +720,18 @@ describe("FallbackReader", () => {
   })
 
   test("stopped message is delivered on the next real prompt", async () => {
-    // Message M gets stopped. A person sends a new prompt. The stopped message
-    // should be re-deliverable on the next turn (via relay NAK + re-delivery).
     const dir = setup()
     const { launcher, client } = await launcherAndClient(dir)
     const reader = createFallbackReader(client, () => {})
 
     await openConversation(launcher, reader)
 
-    // Message M gets stopped
     const d1 = reader.deliver("msg-stopped-then-prompt", [{ type: "text", text: "stopped" }])
     const t1 = await launcher.nextRequest("turn")
     launcher.answer(t1.id, { state: "refused", code: "stopped" })
     await d1
     expect(reader.state().heldMessages).toHaveLength(1)
 
-    // A new turn starts (person typed something). End it.
     launcher.sendConversationUpdate({
       state: "open",
       conversation: "conv-1",
@@ -795,8 +745,6 @@ describe("FallbackReader", () => {
       ended: { turn: "turn-human", reason: "completed" },
     })
 
-    // Re-deliver the same message (simulating relay re-delivery after NAK).
-    // This time the launcher confirms it.
     const d2 = reader.deliver("msg-stopped-then-prompt", [{ type: "text", text: "stopped" }])
     const t2 = await launcher.nextRequest("turn")
     expect(t2.message).toBe("msg-stopped-then-prompt")
@@ -805,7 +753,6 @@ describe("FallbackReader", () => {
     const result2 = await d2
     expect(result2.outcome).toBe("confirmed")
 
-    // The held message is cleared because the same messageId was confirmed
     expect(reader.state().heldMessages).toHaveLength(0)
 
     reader.shutdown()
@@ -818,42 +765,35 @@ describe("FallbackReader", () => {
 
     await openConversation(launcher, reader)
 
-    // First delivery: stopped
     const d1 = reader.deliver("msg-same-id", [{ type: "text", text: "redelivery" }])
     const t1 = await launcher.nextRequest("turn")
     launcher.answer(t1.id, { state: "refused", code: "stopped" })
     await d1
     expect(reader.state().heldMessages).toHaveLength(1)
 
-    // Same ID redelivered (relay did not get ACK): stopped again
     const d2 = reader.deliver("msg-same-id", [{ type: "text", text: "redelivery" }])
     const t2 = await launcher.nextRequest("turn")
     launcher.answer(t2.id, { state: "refused", code: "stopped" })
     await d2
-    // Dedup: still one entry
     expect(reader.state().heldMessages).toHaveLength(1)
 
-    // Now confirmed
     const d3 = reader.deliver("msg-same-id", [{ type: "text", text: "redelivery" }])
     const t3 = await launcher.nextRequest("turn")
     launcher.answer(t3.id, { state: "started", turn: "turn-final", proof: "turn" })
     const result = await d3
     expect(result.outcome).toBe("confirmed")
 
-    // Held messages cleared
     expect(reader.state().heldMessages).toHaveLength(0)
 
-    // Only one turn was started: the blocks appear once in the conversation
     const startedTurns = launcher.requests.filter(
       (r) => r.kind === "turn" && r.message === "msg-same-id",
     )
-    expect(startedTurns).toHaveLength(3) // 3 requests but only 1 started
+    expect(startedTurns).toHaveLength(3)
 
     reader.shutdown()
   })
 
   test("not-open retry: deliver waits for open and re-asks without tight loop", async () => {
-    // Contract line 34: not-open -> "Asks again"
     const dir = setup()
     const { launcher, client } = await launcherAndClient(dir)
     const warnings: string[] = []
@@ -863,26 +803,21 @@ describe("FallbackReader", () => {
 
     const delivering = reader.deliver("msg-not-open", [{ type: "text", text: "not open" }])
 
-    // Launcher answers not-open (e.g. conversation closed between our check and the request)
     const turnReq1 = await launcher.nextRequest("turn")
     launcher.answer(turnReq1.id, { state: "refused", code: "not-open" })
 
-    // The deliver should be waiting, not looping. Verify it hasn't resolved.
     const sentinel = Promise.resolve("pending" as const)
     const race = await Promise.race([delivering.then(() => "done" as const), sentinel])
     expect(race).toBe("pending")
 
-    // Send a not-open conversation update (the conversation actually closed)
     launcher.sendConversationUpdate({ state: "not-open" })
 
-    // Now reopen the conversation
     launcher.sendConversationUpdate({
       state: "open",
       conversation: "conv-reopened",
       cwd: "/work",
     })
 
-    // The reader re-asks with the reopened conversation
     const turnReq2 = await launcher.nextRequest("turn")
     expect(turnReq2.conversation).toBe("conv-reopened")
     expect(turnReq2.message).toBe("msg-not-open")
@@ -894,15 +829,12 @@ describe("FallbackReader", () => {
       expect(result.turn).toBe("turn-reopened")
     }
 
-    // Warning was logged
     expect(warnings.some((w) => w.includes("not-open"))).toBe(true)
 
     reader.shutdown()
   })
 
   test("not-open retry: conversation already open by the time deliver checks (race)", async () => {
-    // The not-open answer and the conversation-open update arrive in the
-    // same socket data event (like the busy race).
     const dir = setup()
     const { launcher, client } = await launcherAndClient(dir)
     const reader = createFallbackReader(client, () => {})
@@ -912,7 +844,6 @@ describe("FallbackReader", () => {
     const delivering = reader.deliver("msg-not-open-race", [{ type: "text", text: "race" }])
 
     const turnReq1 = await launcher.nextRequest("turn")
-    // Send not-open answer AND conversation open in the same batch
     launcher.answer(turnReq1.id, { state: "refused", code: "not-open" })
     launcher.sendConversationUpdate({
       state: "open",
@@ -920,13 +851,53 @@ describe("FallbackReader", () => {
       cwd: "/work",
     })
 
-    // The reader should re-ask immediately (conversation already open)
     const turnReq2 = await launcher.nextRequest("turn")
     expect(turnReq2.message).toBe("msg-not-open-race")
     launcher.answer(turnReq2.id, { state: "started", turn: "turn-raced", proof: "turn" })
 
     const result = await delivering
     expect(result.outcome).toBe("confirmed")
+
+    reader.shutdown()
+  })
+
+  test("not-open retry: stale open state waits instead of tight-looping", async () => {
+    const dir = setup()
+    const { launcher, client } = await launcherAndClient(dir)
+    const warnings: string[] = []
+    const reader = createFallbackReader(client, (t) => warnings.push(t))
+
+    await openConversation(launcher, reader)
+
+    const delivering = reader.deliver("msg-stale", [{ type: "text", text: "stale open" }])
+
+    const turnReq1 = await launcher.nextRequest("turn")
+    expect(turnReq1.conversation).toBe("conv-1")
+    launcher.answer(turnReq1.id, { state: "refused", code: "not-open" })
+
+    const sentinel = Promise.resolve("pending" as const)
+    const race = await Promise.race([delivering.then(() => "done" as const), sentinel])
+    expect(race).toBe("pending")
+
+    launcher.sendConversationUpdate({ state: "not-open" })
+    launcher.sendConversationUpdate({
+      state: "open",
+      conversation: "conv-after-stale",
+      cwd: "/work",
+    })
+
+    const turnReq2 = await launcher.nextRequest("turn")
+    expect(turnReq2.conversation).toBe("conv-after-stale")
+    expect(turnReq2.message).toBe("msg-stale")
+    launcher.answer(turnReq2.id, { state: "started", turn: "turn-stale", proof: "turn" })
+
+    const result = await delivering
+    expect(result.outcome).toBe("confirmed")
+    if (result.outcome === "confirmed") {
+      expect(result.turn).toBe("turn-stale")
+    }
+
+    expect(warnings.some((w) => w.includes("not-open"))).toBe(true)
 
     reader.shutdown()
   })
@@ -938,7 +909,6 @@ describe("FallbackReader", () => {
 
     await openConversation(launcher, reader)
 
-    // Deliver with existing that has only row (v9: turn is optional)
     const delivering = client.deliver(
       "conv-1",
       "msg-existing",
@@ -1008,10 +978,6 @@ describe("FallbackServer integration", () => {
   })
 })
 
-/**
- * A mock InboundConnection that lets tests push relay messages into subscriptions.
- * Messages use the relay frame format that ConsumerDelivery expects.
- */
 function mockRelay(session: string) {
   const subs: Array<{
     subject: string
@@ -1148,12 +1114,6 @@ function mockRelay(session: string) {
   }
 }
 
-/**
- * Start the relay socket stand-in with extra routes for Envoy HTTP API
- * (subscribe, send, sessions, interests). The stand-in already handles
- * the token exchange at /v1/oauth/token and the WebSocket relay at
- * /v1/sessions/:session/relay.
- */
 function relayEnvoy() {
   const registrations: Array<Record<string, unknown>> = []
   let registrationResolve: ((body: Record<string, unknown>) => void) | undefined
@@ -1278,7 +1238,6 @@ describe("relay delivery", () => {
     })
     cleanups.push(() => server.shutdown())
 
-    // Open with a running turn so the first delivery sees busy-hold
     await launcher.nextRequest("conversation")
     launcher.sendConversationUpdate({
       state: "open",
@@ -1288,17 +1247,13 @@ describe("relay delivery", () => {
     })
     await server.reader.waitForOpen()
 
-    // Yield to let the relay subscription wire up after waitForOpen resolves
     await Promise.resolve()
     await Promise.resolve()
 
-    // Deliver a relay message while a turn runs
     relay.deliver("envoy-msg-1", "agent", "a real relay event")
 
-    // No turn request yet - held behind the busy turn
     expect(launcher.requests.filter((r) => r.kind === "turn")).toHaveLength(0)
 
-    // End the running turn
     launcher.sendConversationUpdate({
       state: "open",
       conversation: "conv-1",
@@ -1306,21 +1261,16 @@ describe("relay delivery", () => {
       ended: { turn: "turn-busy", reason: "completed" },
     })
 
-    // Now the reader sends a turn request with the relay event
     const turnReq = await launcher.nextRequest("turn")
     expect(turnReq.message).toBe("envoy-msg-1")
-    // Verify the rendered ACP content block reached the launcher before started
     const blocks = turnReq.blocks as Array<Record<string, unknown>>
     expect(blocks).toBeDefined()
     expect(blocks).toHaveLength(1)
     expect(blocks[0].type).toBe("text")
     expect(blocks[0].text).toContain("a real relay event")
 
-    // Confirm the turn
     launcher.answer(turnReq.id, { state: "started", turn: "turn-event", proof: "turn" })
 
-    // The relay ACK runs asynchronously after the launcher confirms the
-    // turn, involving socket I/O. Poll until it arrives.
     await waitUntil("relay ACK published", () => relay.published.length > 0)
     expect(relay.published[0]?.body).toBe("done")
 
@@ -1350,11 +1300,9 @@ describe("relay delivery", () => {
     })
     await server.reader.waitForOpen()
 
-    // Yield to let the relay subscription wire up
     await Promise.resolve()
     await Promise.resolve()
 
-    // Verify a subscription was created
     expect(relay.subs.length).toBe(1)
     expect(relay.subs[0]?.subject).toBe(deliverSubject("test-session"))
 
@@ -1386,30 +1334,23 @@ describe("relay delivery", () => {
     await Promise.resolve()
     await Promise.resolve()
 
-    // Deliver a message via relay
     relay.deliver("msg-stopped-relay", "agent", "stopped via relay")
 
-    // Launcher answers with stopped
     const turnReq = await launcher.nextRequest("turn")
     expect(turnReq.message).toBe("msg-stopped-relay")
     launcher.answer(turnReq.id, { state: "refused", code: "stopped" })
 
-    // The deliver chain settles asynchronously via socket I/O.
-    // Wait for both heldMessages AND the NAK publish.
     await waitUntil(
       "stopped delivery settled",
       () => server.reader.state().heldMessages.length > 0 && relay.published.length > 0,
     )
 
-    // The reader tracked the held message
     expect(server.reader.state().heldMessages).toHaveLength(1)
     expect(server.reader.state().heldMessages[0]?.messageId).toBe("msg-stopped-relay")
 
-    // The stopped frame is NAKed, not ACKed.
     expect(relay.published).toHaveLength(1)
     expect(relay.published[0]?.body).toBe("nak")
 
-    // No second turn request was made
     const allTurns = launcher.requests.filter((r) => r.kind === "turn")
     expect(allTurns).toHaveLength(1)
     server.shutdown()
@@ -1440,15 +1381,12 @@ describe("relay delivery", () => {
     await Promise.resolve()
     await Promise.resolve()
 
-    // First message gets stopped
     relay.deliver("msg-first-stop", "agent", "first")
     const turn1 = await launcher.nextRequest("turn")
     launcher.answer(turn1.id, { state: "refused", code: "stopped" })
-    // yield for delivery to settle
     await Promise.resolve()
     await Promise.resolve()
 
-    // A later independent message arrives via relay
     relay.deliver("msg-after-stop", "agent", "after")
     const turn2 = await launcher.nextRequest("turn")
     expect(turn2.message).toBe("msg-after-stop")
@@ -1482,7 +1420,6 @@ describe("relay delivery", () => {
     await Promise.resolve()
     await Promise.resolve()
 
-    // Deliver a message and confirm it.
     relay.deliver("dup-event-1", "agent", "first delivery")
     const turn1 = await launcher.nextRequest("turn")
     expect(turn1.message).toBe("dup-event-1")
@@ -1490,7 +1427,6 @@ describe("relay delivery", () => {
 
     await waitUntil("first ACK published", () => relay.published.some((p) => p.body === "done"))
 
-    // End the turn so the reader is idle.
     launcher.sendConversationUpdate({
       state: "open",
       conversation: "conv-dedup",
@@ -1498,18 +1434,14 @@ describe("relay delivery", () => {
       ended: { turn: "turn-dup-1", reason: "completed" },
     })
 
-    // Re-deliver the same event_id (simulating relay re-delivery after
-    // disconnect). The reader must NOT create a second turn request.
     const turnCountBefore = launcher.requests.filter((r) => r.kind === "turn").length
     relay.deliver("dup-event-1", "agent", "duplicate delivery")
 
-    // The duplicate should be ACKed immediately without a turn request.
     await waitUntil(
       "duplicate ACKed",
       () => relay.published.filter((p) => p.body === "done").length >= 2,
     )
 
-    // No new turn request was created for the duplicate.
     expect(launcher.requests.filter((r) => r.kind === "turn").length).toBe(turnCountBefore)
 
     server.shutdown()
@@ -1541,7 +1473,6 @@ describe("relay delivery", () => {
     await Promise.resolve()
     await Promise.resolve()
 
-    // Push a frame with missing headers so decodeRelayFrame fails
     const sub = relay.subs.find((s) => s.subject === deliverSubject("test-malformed"))
     expect(sub).toBeDefined()
     const malformedReply = "_INBOX.malformed.1"
@@ -1549,17 +1480,12 @@ describe("relay delivery", () => {
       subject: deliverSubject("test-malformed"),
       data: new TextEncoder().encode("not valid"),
       reply: malformedReply,
-      // No headers at all — decodeRelayFrame returns an error
     })
 
-    // The server should NAK the malformed frame
     await waitUntil("malformed frame NAKed", () => relay.published.some((p) => p.body === "nak"))
-    // No "done" ACK for the malformed frame
     expect(relay.published.filter((p) => p.body === "done")).toHaveLength(0)
-    // Warning was logged
     expect(warnings.some((w) => w.includes("undecodable"))).toBe(true)
 
-    // No turn request was made
     expect(launcher.requests.filter((r) => r.kind === "turn")).toHaveLength(0)
 
     server.shutdown()
@@ -1591,7 +1517,6 @@ describe("relay delivery", () => {
     await Promise.resolve()
     await Promise.resolve()
 
-    // Deliver a valid relay frame whose JSON payload has no event_id or dedupe_key
     const sub = relay.subs.find((s) => s.subject === deliverSubject("test-no-id"))
     expect(sub).toBeDefined()
 
@@ -1626,7 +1551,6 @@ describe("relay delivery", () => {
 
     await openConversation(launcher, reader)
 
-    // First delivery gets stopped
     const delivering1 = reader.deliver("msg-held-clear", [{ type: "text", text: "held" }])
     const turn1 = await launcher.nextRequest("turn")
     launcher.answer(turn1.id, { state: "refused", code: "stopped" })
@@ -1635,13 +1559,11 @@ describe("relay delivery", () => {
     expect(reader.state().heldMessages).toHaveLength(1)
     expect(reader.state().heldMessages[0]?.messageId).toBe("msg-held-clear")
 
-    // Same message re-delivered and confirmed
     const delivering2 = reader.deliver("msg-held-clear", [{ type: "text", text: "held" }])
     const turn2 = await launcher.nextRequest("turn")
     launcher.answer(turn2.id, { state: "started", turn: "turn-cleared", proof: "turn" })
     await delivering2
 
-    // The held message is now cleared
     expect(reader.state().heldMessages).toHaveLength(0)
 
     reader.shutdown()
@@ -1672,7 +1594,6 @@ describe("relay delivery", () => {
     await Promise.resolve()
     await Promise.resolve()
 
-    // Deliver a frame with gap=true header
     const sub = relay.subs.find((s) => s.subject === deliverSubject("test-gap"))
     expect(sub).toBeDefined()
 
@@ -1697,7 +1618,6 @@ describe("relay delivery", () => {
       reply: "_INBOX.gap.1",
     })
 
-    // The gap frame should be delivered normally through the launcher
     const turn = await launcher.nextRequest("turn")
     expect(turn.message).toBe("gap-msg-1")
     launcher.answer(turn.id, { state: "started", turn: "turn-gap", proof: "turn" })
@@ -1732,7 +1652,6 @@ describe("relay delivery", () => {
     await Promise.resolve()
     await Promise.resolve()
 
-    // First message from stream-1
     relay.deliver("stream-msg-1", "agent", "from stream 1")
     const turn1 = await launcher.nextRequest("turn")
     expect(turn1.message).toBe("stream-msg-1")
@@ -1747,7 +1666,6 @@ describe("relay delivery", () => {
       ended: { turn: "turn-s1", reason: "completed" },
     })
 
-    // Second message from a different stream (stream-2), simulating stream replacement
     const sub = relay.subs.find((s) => s.subject === deliverSubject("test-stream-replace"))
     expect(sub).toBeDefined()
 
@@ -1808,7 +1726,6 @@ describe("relay delivery", () => {
     await Promise.resolve()
     await Promise.resolve()
 
-    // Deliver second message first (out of sequence order)
     const sub = relay.subs.find((s) => s.subject === deliverSubject("test-reorder"))
     expect(sub).toBeDefined()
 
@@ -1834,7 +1751,6 @@ describe("relay delivery", () => {
       })
     }
 
-    // Deliver seq 3 before seq 1 — out of order
     pushFrame("reorder-b", "second message", 3, "_INBOX.reorder.3")
     const turn1 = await launcher.nextRequest("turn")
     expect(turn1.message).toBe("reorder-b")
@@ -1858,7 +1774,6 @@ describe("relay delivery", () => {
       "second ACK",
       () => relay.published.filter((p) => p.body === "done").length >= 2,
     )
-    // Both messages handled regardless of sequence order
     expect(launcher.requests.filter((r) => r.kind === "turn")).toHaveLength(2)
 
     server.shutdown()
@@ -1890,17 +1805,13 @@ describe("relay delivery", () => {
     await Promise.resolve()
     await Promise.resolve()
 
-    // Verify subscription is active
     expect(relay.subs.length).toBeGreaterThan(0)
 
-    // Close the relay connection
     relay.close()
 
-    // Yield for the subscription end to propagate
     await Promise.resolve()
     await Promise.resolve()
 
-    // Server should still be alive (not crashed)
     expect(server.reader.state().conversationOpen).toBe(true)
 
     server.shutdown()
@@ -1932,10 +1843,6 @@ describe("relay delivery", () => {
     await Promise.resolve()
     await Promise.resolve()
 
-    // Construct a Dispatch message event whose body contains a dispatch://
-    // picture reference. renderInbound extracts these and returns them in
-    // the pictures array. The outer envelope payload is a JSON string
-    // containing the wire event.
     const pictureUri = "dispatch://TEST-1/artifact/img-abc@v1"
     const wireEvent = {
       type: "message.created",
@@ -1977,7 +1884,6 @@ describe("relay delivery", () => {
     const turnReq = await launcher.nextRequest("turn")
     expect(turnReq.message).toBe("evt-with-image")
     expect(turnReq.blocks).toBeDefined()
-    // At least 2 blocks: one text + one resource_link for the image
     expect(turnReq.blocks?.length).toBeGreaterThanOrEqual(2)
 
     const textBlock = turnReq.blocks?.find((b: Record<string, unknown>) => b.type === "text") as
@@ -2088,7 +1994,6 @@ describe("real server process", () => {
       cwd: "/work",
     })
 
-    // Wait for the binary to report readiness before sending SIGTERM
     const stderrReader = proc.stderr.getReader()
     const dec = new TextDecoder()
     let stderr = ""
@@ -2136,7 +2041,6 @@ describe("real server process", () => {
     const launcher = await syntheticLauncher(dir)
     launchers.push(launcher)
 
-    // Start the server in-process with relay wiring to test end-to-end
     const relay = mockRelay("test-e2e")
     cleanups.push(() => relay.close())
 
@@ -2147,7 +2051,6 @@ describe("real server process", () => {
     })
     cleanups.push(() => server.shutdown())
 
-    // Open with an active turn
     await launcher.nextRequest("conversation")
     launcher.sendConversationUpdate({
       state: "open",
@@ -2157,17 +2060,13 @@ describe("real server process", () => {
     })
     await server.reader.waitForOpen()
 
-    // Yield to let relay subscription wire up
     await Promise.resolve()
     await Promise.resolve()
 
-    // A relay event arrives
     relay.deliver("envoy-e2e-msg", "agent", "end-to-end relay event")
 
-    // No turn request yet — reader holds behind the busy turn
     expect(launcher.requests.filter((r) => r.kind === "turn")).toHaveLength(0)
 
-    // The running turn ends
     launcher.sendConversationUpdate({
       state: "open",
       conversation: "conv-e2e",
@@ -2175,11 +2074,9 @@ describe("real server process", () => {
       ended: { turn: "turn-e2e-busy", reason: "completed" },
     })
 
-    // Now the message goes through
     const turnReq = await launcher.nextRequest("turn")
     expect(turnReq.message).toBe("envoy-e2e-msg")
 
-    // Launcher confirms the turn
     launcher.answer(turnReq.id, { state: "started", turn: "turn-e2e-confirmed", proof: "turn" })
 
     server.shutdown()
@@ -2214,13 +2111,9 @@ describe("binary with Envoy integration", () => {
 
     const client = new Client({ name: "fallback-test-client", version: "0" })
 
-    // The binary waits for conversation open before connecting MCP,
-    // so we need to open the conversation first
     const conversationReady = launcher.nextRequest("conversation")
-    // Connect MCP in the background - it will wait for the server
     const connecting = client.connect(transport)
 
-    // Open the conversation so the server starts MCP
     await conversationReady
     launcher.sendConversationUpdate({
       state: "open",
@@ -2231,14 +2124,12 @@ describe("binary with Envoy integration", () => {
     await connecting
 
     try {
-      // List tools — the server should expose all envoy tools
       const { tools } = await client.listTools()
       const toolNames = tools.map(({ name }: { name: string }) => name)
       expect(toolNames).toContain("envoy_whoami")
       expect(toolNames).toContain("envoy_send")
       expect(toolNames).toContain("envoy_subscribe")
 
-      // Call envoy_whoami — this exercises a real tool through the binary
       const result = await client.callTool({ name: "envoy_whoami", arguments: {} })
       const content = result.content as Array<{ type: string; text: string }>
       expect(content).toHaveLength(1)
@@ -2300,7 +2191,6 @@ describe("binary with Envoy integration", () => {
       expect(parsed["recipient"]).toBe("target-peer-session")
       expect(parsed["confirmed"]).toBe(true)
 
-      // Verify the relay stand-in received the send
       expect(envoy.sends).toHaveLength(1)
       const sent = envoy.sends[0] as Record<string, unknown>
       expect(sent["target_session"]).toBe("target-peer-session")
@@ -2332,7 +2222,6 @@ describe("binary with Envoy integration", () => {
       cwd: "/work",
     })
 
-    // Wait for the binary to report readiness via stderr instead of a timer
     const stderrReader = proc.stderr.getReader()
     const decoder = new TextDecoder()
     let stderrText = ""
@@ -2347,16 +2236,13 @@ describe("binary with Envoy integration", () => {
     proc.kill("SIGTERM")
     const exitCode = await proc.exited
 
-    // Verify the process exited
     expect(exitCode).not.toBeUndefined()
 
-    // Verify the PID is no longer running
     let stillAlive = false
     try {
       process.kill(pid, 0)
       stillAlive = true
     } catch {
-      // Expected: process no longer exists
     }
     expect(stillAlive).toBe(false)
   })
@@ -2366,7 +2252,6 @@ describe("binary with Envoy integration", () => {
     const launcher = await syntheticLauncher(dir)
     launchers.push(launcher)
 
-    // Start the first server
     const server1 = createFallbackServer({
       socketPath: launcher.socketPath,
       warn: () => {},
@@ -2382,18 +2267,14 @@ describe("binary with Envoy integration", () => {
     await server1.reader.waitForOpen()
     expect(server1.reader.state().conversationOpen).toBe(true)
 
-    // Start a second server on the same launcher
     const server2 = createFallbackServer({
       socketPath: launcher.socketPath,
       warn: () => {},
     })
     cleanups.push(() => server2.shutdown())
 
-    // The second reader should not have its own conversation yet
-    // (it connects to the same launcher but only the first opened)
     expect(server2.reader.state().conversationOpen).toBe(false)
 
-    // The first reader stays open
     expect(server1.reader.state().conversationOpen).toBe(true)
 
     server1.shutdown()
@@ -2414,7 +2295,6 @@ describe("binary with Envoy integration", () => {
     const result = await delivering
     expect(result.outcome).toBe("closing")
 
-    // closing refusal does NOT add to heldMessages (only stopped does)
     expect(reader.state().heldMessages).toHaveLength(0)
 
     reader.shutdown()
@@ -2432,7 +2312,6 @@ describe("binary with Envoy integration", () => {
     const turnReq1 = await launcher.nextRequest("turn")
     launcher.answer(turnReq1.id, { state: "refused", code: "not-open" })
 
-    // Conversation closes then reopens
     launcher.sendConversationUpdate({ state: "not-open" })
     launcher.sendConversationUpdate({
       state: "open",
@@ -2440,7 +2319,6 @@ describe("binary with Envoy integration", () => {
       cwd: "/work",
     })
 
-    // The reader re-asks on the reopened conversation
     const turnReq2 = await launcher.nextRequest("turn")
     expect(turnReq2.conversation).toBe("conv-reopen")
     launcher.answer(turnReq2.id, { state: "started", turn: "turn-reopen", proof: "turn" })
@@ -2448,7 +2326,6 @@ describe("binary with Envoy integration", () => {
     const result = await delivering
     expect(result.outcome).toBe("confirmed")
 
-    // not-open refusal does NOT add to heldMessages
     expect(reader.state().heldMessages).toHaveLength(0)
 
     reader.shutdown()
@@ -2485,10 +2362,7 @@ describe("built binary with scripted relay", () => {
       } catch {}
     })
 
-    // --- PHASE 1: Registration and relay connection ---
 
-    // The binary first sends a conversation request on the launcher socket.
-    // Respond with an open conversation that has a running turn.
     await launcher.nextRequest("conversation")
     launcher.sendConversationUpdate({
       state: "open",
@@ -2497,38 +2371,28 @@ describe("built binary with scripted relay", () => {
       turn: "turn-initial-busy",
     })
 
-    // Wait for the relay WebSocket to connect through the stand-in.
     await waitUntil("relay socket stand-in", () => envoy.standIn.sockets(sessionId) > 0)
 
-    // The binary registers with the synthetic Envoy via subscribe.
     const reg = await envoy.nextRegistration()
     expect(reg["session_id"]).toBe(sessionId)
     expect(reg["port"]).toBe(0)
 
-    // Verify the relay subscribed to the deliver subject.
     await waitUntil("relay subscription", () =>
       envoy.standIn.subs.some((s) => s.session === sessionId),
     )
     expect(envoy.standIn.subs[0]?.subject).toBe(deliverSubject(sessionId))
 
-    // --- PHASE 2: Stable identity ---
-    // The registration carries the session_id. The binary does not change it
-    // across registration calls; this is the stable identity guarantee.
     expect(reg["session_id"]).toBe(sessionId)
 
-    // --- PHASE 3: Inbound relay message, busy hold, ACK only for proof ---
 
-    // Deliver a relay message while turn-initial-busy runs.
     const reply1 = envoy.standIn.deliver(
       sessionId,
       deliverFrame(sessionId, "relay-msg-1", "hello from relay", 1),
     )
     expect(reply1).toBeDefined()
 
-    // No turn request yet - the message is held behind the busy turn.
     expect(launcher.requests.filter((r) => r.kind === "turn")).toHaveLength(0)
 
-    // End the initial busy turn.
     launcher.sendConversationUpdate({
       state: "open",
       conversation: "conv-relay-lifecycle",
@@ -2536,26 +2400,19 @@ describe("built binary with scripted relay", () => {
       ended: { turn: "turn-initial-busy", reason: "completed" },
     })
 
-    // The relay message should now flow through to a turn request.
     const turn1 = await launcher.nextRequest("turn")
     expect(turn1.message).toBe("relay-msg-1")
 
-    // Before the launcher confirms, there must be no ACK receipt.
     expect(envoy.standIn.receipts).toHaveLength(0)
 
-    // Confirm with proof - only now should ACK go to the relay.
     launcher.answer(turn1.id, { state: "started", turn: "turn-relay-1", proof: "turn" })
 
-    // Verify the ACK receipt arrived at the relay stand-in.
-    // receipts includes both "done" (ACK) and "nak" (NAK) replies.
     const ackCount = () => envoy.standIn.receipts.filter((r) => r.body === "done").length
     const nakCount = () => envoy.standIn.receipts.filter((r) => r.body === "nak").length
     await waitUntil("relay ACK receipt", () => ackCount() > 0)
     expect(ackCount()).toBe(1)
 
-    // --- PHASE 4: Two stopped messages, no one-slot overwrite ---
 
-    // End turn-relay-1.
     launcher.sendConversationUpdate({
       state: "open",
       conversation: "conv-relay-lifecycle",
@@ -2563,42 +2420,35 @@ describe("built binary with scripted relay", () => {
       ended: { turn: "turn-relay-1", reason: "completed" },
     })
 
-    // Deliver first message that the launcher will refuse with stopped.
     envoy.standIn.deliver(sessionId, deliverFrame(sessionId, "stopped-msg-1", "first stopped", 2))
 
     const turnStopped1 = await launcher.nextRequest("turn")
     expect(turnStopped1.message).toBe("stopped-msg-1")
     launcher.answer(turnStopped1.id, { state: "refused", code: "stopped" })
 
-    // Wait for the first stopped delivery to settle.
     await waitUntil(
       "first stopped processed",
       () => launcher.requests.filter((r) => r.kind === "turn").length === 2,
     )
 
-    // The stopped message must be NAKed, not ACKed. ACK count stays at 1.
     await waitUntil("first stopped NAKed", () => nakCount() >= 1)
     expect(ackCount()).toBe(1)
 
-    // Deliver second message that will also be stopped.
     envoy.standIn.deliver(sessionId, deliverFrame(sessionId, "stopped-msg-2", "second stopped", 3))
 
     const turnStopped2 = await launcher.nextRequest("turn")
     expect(turnStopped2.message).toBe("stopped-msg-2")
     launcher.answer(turnStopped2.id, { state: "refused", code: "stopped" })
 
-    // Wait for second stopped to settle.
     await waitUntil(
       "second stopped processed",
       () => launcher.requests.filter((r) => r.kind === "turn").length === 3,
     )
 
-    // Both stopped messages were NAKed. ACK count still 1, NAK count 2.
     await waitUntil("second stopped NAKed", () => nakCount() >= 2)
     expect(ackCount()).toBe(1)
     expect(nakCount()).toBe(2)
 
-    // After both stops, deliver a fresh independent message. It gets its own turn.
     envoy.standIn.deliver(
       sessionId,
       deliverFrame(sessionId, "after-stops-msg", "independent after stops", 4),
@@ -2612,24 +2462,18 @@ describe("built binary with scripted relay", () => {
       proof: "turn",
     })
 
-    // This confirmed message gets an ACK. ACK count goes from 1 to 2.
     await waitUntil("ACK for after-stops message", () => ackCount() >= 2)
     expect(ackCount()).toBe(2)
 
-    // --- PHASE 5: Reconnect ---
 
-    // Drop the relay socket. The relay client should reconnect automatically.
     const subsBeforeDrop = envoy.standIn.subs.length
     envoy.standIn.drop(sessionId)
 
-    // Wait for the socket to close.
     await waitUntil("relay socket closed after drop", () => envoy.standIn.sockets(sessionId) === 0)
 
-    // The relay client reconnects. Wait for a new socket and subscription.
     await waitUntil("relay socket reconnected", () => envoy.standIn.sockets(sessionId) > 0)
     await waitUntil("relay re-subscription", () => envoy.standIn.subs.length > subsBeforeDrop)
 
-    // End the previous turn so the reconnected relay can deliver.
     launcher.sendConversationUpdate({
       state: "open",
       conversation: "conv-relay-lifecycle",
@@ -2637,7 +2481,6 @@ describe("built binary with scripted relay", () => {
       ended: { turn: "turn-after-stops", reason: "completed" },
     })
 
-    // Deliver a message on the reconnected relay.
     envoy.standIn.deliver(sessionId, deliverFrame(sessionId, "reconnect-msg", "after reconnect", 5))
 
     const turnReconnect = await launcher.nextRequest("turn")
@@ -2651,7 +2494,6 @@ describe("built binary with scripted relay", () => {
     await waitUntil("ACK after reconnect", () => ackCount() >= 3)
     expect(ackCount()).toBe(3)
 
-    // --- PHASE 6: Unsubscribe on termination ---
 
     const socketsBefore = envoy.standIn.sockets(sessionId)
     expect(socketsBefore).toBeGreaterThan(0)
@@ -2659,7 +2501,6 @@ describe("built binary with scripted relay", () => {
     proc.kill("SIGTERM")
     await proc.exited
 
-    // The relay socket should be closed after SIGTERM.
     await waitUntil(
       "relay socket closed after SIGTERM",
       () => envoy.standIn.sockets(sessionId) === 0,
@@ -2671,8 +2512,6 @@ describe("built binary with scripted relay", () => {
     const launcher = await syntheticLauncher(dir)
     launchers.push(launcher)
 
-    // Spawn binary WITH Envoy env vars but WITHOUT broker credentials.
-    // The sole reader must refuse to start rather than silently lose messages.
     const proc = Bun.spawn(["bun", join(import.meta.dir, "../bin/fallback-server.ts")], {
       env: {
         ...process.env,
@@ -2701,8 +2540,6 @@ describe("built binary with scripted relay", () => {
     launchers.push(launcher)
     const envoy = relayEnvoy()
 
-    // Capture the URL and broker env, then stop the stand-in so the TCP
-    // connection refuses immediately instead of retrying for 30 seconds.
     const url = envoy.standIn.url
     const env = brokerEnv(envoy.standIn, dir)
     envoy.standIn.stop()
@@ -2746,7 +2583,6 @@ describe("built binary with scripted relay", () => {
       ENVOY_SESSION_ID: sessionId,
     }
 
-    // --- Process A: deliver a message, then kill before the reply can be used ---
     const procA = Bun.spawn(["bun", join(import.meta.dir, "../bin/fallback-server.ts")], {
       env: binaryEnv,
       stdout: "pipe",
@@ -2758,7 +2594,6 @@ describe("built binary with scripted relay", () => {
       } catch {}
     })
 
-    // Wait for conversation request from process A
     await launcher.nextRequest("conversation")
     launcher.sendConversationUpdate({
       state: "open",
@@ -2766,39 +2601,30 @@ describe("built binary with scripted relay", () => {
       cwd: "/work",
     })
 
-    // Wait for relay A to connect
     await waitUntil("relay A connected", () => envoy.standIn.sockets(sessionId) > 0)
 
-    // Wait for registration (subscribe)
     await envoy.nextRegistration()
 
-    // Wait for relay subscription
     await waitUntil("relay A subscribed", () =>
       envoy.standIn.subs.some((s) => s.session === sessionId),
     )
 
-    // Deliver the message via relay
     envoy.standIn.deliver(
       sessionId,
       deliverFrame(sessionId, messageEventId, "proof test message", 1),
     )
 
-    // The launcher gets a turn request from process A
     const turnA = await launcher.nextRequest("turn")
     expect(turnA.message).toBe(messageEventId)
 
-    // Kill process A BEFORE answering the turn request (lost reply scenario)
     procA.kill("SIGTERM")
     await procA.exited
 
-    // Wait for relay A socket to close
     await waitUntil("relay A socket closed", () => envoy.standIn.sockets(sessionId) === 0)
 
-    // Record the receipt count before process B
     const acksBefore = envoy.standIn.receipts.filter((r) => r.body === "done").length
     const naksBefore = envoy.standIn.receipts.filter((r) => r.body === "nak").length
 
-    // --- Process B: fresh process, same session, same launcher ---
     const procB = Bun.spawn(["bun", join(import.meta.dir, "../bin/fallback-server.ts")], {
       env: binaryEnv,
       stdout: "pipe",
@@ -2810,7 +2636,6 @@ describe("built binary with scripted relay", () => {
       } catch {}
     })
 
-    // Wait for conversation request from process B
     await launcher.nextRequest("conversation")
     launcher.sendConversationUpdate({
       state: "open",
@@ -2818,57 +2643,45 @@ describe("built binary with scripted relay", () => {
       cwd: "/work",
     })
 
-    // Wait for relay B to connect
     await waitUntil("relay B connected", () => envoy.standIn.sockets(sessionId) > 0)
 
-    // Wait for registration from process B
     await envoy.nextRegistration()
 
-    // Wait for relay B subscription
     await waitUntil("relay B subscribed", () => {
       const subs = envoy.standIn.subs.filter((s) => s.session === sessionId)
-      return subs.length >= 2 // at least one new sub after reconnect
+      return subs.length >= 2
     })
 
-    // Re-deliver the same message (simulating relay re-delivery after disconnect)
     envoy.standIn.deliver(
       sessionId,
       deliverFrame(sessionId, messageEventId, "proof test message", 2),
     )
 
-    // The launcher gets a turn request from process B for the same message
     const turnB = await launcher.nextRequest("turn")
     expect(turnB.message).toBe(messageEventId)
 
-    // The launcher retains proof: answer with the same turn (one visible model turn)
     launcher.answer(turnB.id, {
       state: "started",
       turn: "turn-restart-proof",
       proof: "turn",
     })
 
-    // Wait for ACK from process B
     await waitUntil(
       "ACK from process B",
       () => envoy.standIn.receipts.filter((r) => r.body === "done").length > acksBefore,
     )
 
-    // Exactly one new confirmed ACK (from process B)
     const acksAfter = envoy.standIn.receipts.filter((r) => r.body === "done").length
     expect(acksAfter - acksBefore).toBe(1)
 
-    // No new NAKs from the confirmed delivery in process B
     const naksAfter = envoy.standIn.receipts.filter((r) => r.body === "nak").length
     expect(naksAfter).toBe(naksBefore)
 
-    // The launcher saw exactly 2 turn requests total (one per process),
-    // both for the same message ID
     const allTurns = launcher.requests.filter((r) => r.kind === "turn")
     expect(allTurns).toHaveLength(2)
     expect(allTurns[0]?.message).toBe(messageEventId)
     expect(allTurns[1]?.message).toBe(messageEventId)
 
-    // Clean up process B
     procB.kill("SIGTERM")
     await procB.exited
   })
@@ -2878,7 +2691,6 @@ describe("built binary with scripted relay", () => {
     const launcher = await syntheticLauncher(dir)
     launchers.push(launcher)
 
-    // Set up a stand-in that refuses the subscribe call
     const standIn = startRelaySocketStandIn({
       routes: async (request) => {
         const url = new URL(request.url)
@@ -2907,7 +2719,6 @@ describe("built binary with scripted relay", () => {
       stderr: "pipe",
     })
 
-    // Open the conversation so whenReady() can resolve
     await launcher.nextRequest("conversation")
     launcher.sendConversationUpdate({
       state: "open",
@@ -2956,7 +2767,6 @@ describe("built binary with scripted relay", () => {
       cwd: "/work",
     })
 
-    // Collect stderr until "ready" appears
     const stderrReader = proc.stderr.getReader()
     const dec = new TextDecoder()
     let stderr = ""
@@ -2967,7 +2777,6 @@ describe("built binary with scripted relay", () => {
     }
     stderrReader.releaseLock()
 
-    // All stages are reported in order
     const convIdx = stderr.indexOf("conversation open")
     const relayIdx = stderr.indexOf("relay subscribed")
     const regIdx = stderr.indexOf("registered with Envoy")
@@ -2984,12 +2793,10 @@ describe("built binary with scripted relay", () => {
 })
 
 describe("built entrypoint (source tree unavailable)", () => {
-  // Build the bundle once; all tests in this block share it.
   let bundlePath: string
   let isolatedDir: string
 
   beforeEach(async () => {
-    // Build the fallback-server as a self-contained bundle
     const entrypoint = join(import.meta.dir, "../bin/fallback-server.ts")
     isolatedDir = mkdtempSync(join(tmpdir(), "fb-built-"))
     const result = await Bun.build({
@@ -3019,9 +2826,6 @@ describe("built entrypoint (source tree unavailable)", () => {
 
     const sessionId = "built-bundle-session"
 
-    // Run the BUILT bundle, not the source. The working directory is the
-    // isolated temp dir which contains only fallback-server.js — no
-    // node_modules, no source tree, no tsconfig.
     const proc = Bun.spawn(["bun", bundlePath], {
       cwd: isolatedDir,
       env: {
@@ -3041,7 +2845,6 @@ describe("built entrypoint (source tree unavailable)", () => {
       } catch {}
     })
 
-    // The bundle opens a conversation request on the launcher socket.
     await launcher.nextRequest("conversation")
     launcher.sendConversationUpdate({
       state: "open",
@@ -3049,21 +2852,16 @@ describe("built entrypoint (source tree unavailable)", () => {
       cwd: "/work",
     })
 
-    // Wait for the relay WebSocket to connect.
     await waitUntil("relay socket stand-in", () => envoy.standIn.sockets(sessionId) > 0)
 
-    // Registration arrives.
     const reg = await envoy.nextRegistration()
     expect(reg["session_id"]).toBe(sessionId)
 
-    // Wait for the relay subscription.
     await waitUntil("relay subscription", () =>
       envoy.standIn.subs.some((s) => s.session === sessionId),
     )
     expect(envoy.standIn.subs[0]?.subject).toBe(deliverSubject(sessionId))
 
-    // Deliver a relay message and confirm the launcher receives the
-    // rendered ACP content block.
     envoy.standIn.deliver(
       sessionId,
       deliverFrame(sessionId, "evt-built-1", "built bundle event", 1),
@@ -3077,10 +2875,8 @@ describe("built entrypoint (source tree unavailable)", () => {
     expect(builtBlocks[0].type).toBe("text")
     expect(builtBlocks[0].text).toContain("built bundle event")
 
-    // Confirm the turn — ACK only after proof.
     launcher.answer(turnReq.id, { state: "started", turn: "turn-built", proof: "turn" })
 
-    // Verify the ACK receipt arrived at the relay stand-in.
     await waitUntil("relay ACK", () => envoy.standIn.receipts.some((r) => r.body === "done"))
 
     proc.kill("SIGTERM")

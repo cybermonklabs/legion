@@ -39,11 +39,6 @@ import { realZodSchemaApi } from "../../envoy-client/src/zod-schema-api"
 export type { AcpContentBlock, LauncherDeliveryOutcome, StopAnswer }
 export { LAUNCHER_SOCKET_VARIABLE }
 
-/**
- * The environment variable set by a primary Envoy plugin (claude-envoy channel
- * server, pi-envoy, codex plugin) to signal that it owns the session's Envoy
- * registration. When set, the fallback server must not start a second reader.
- */
 export const PRIMARY_PLUGIN_VARIABLE = "ENVOY_PRIMARY_PLUGIN"
 
 export interface HeldMessage {
@@ -56,16 +51,10 @@ export interface FallbackReaderState {
   cwd: string | undefined
   currentTurn: string | undefined
   conversationOpen: boolean
-  /** Messages whose turns were stopped by a person before the model read them. */
   heldMessages: readonly HeldMessage[]
 }
 
 export interface FallbackReader {
-  /**
-   * Deliver a message through the launcher. Waits for any running turn to end
-   * before requesting a new one. Serialises concurrent deliveries through a
-   * mutex so each message gets its own turn request in order.
-   */
   readonly deliver: (
     messageId: string,
     blocks: readonly AcpContentBlock[],
@@ -80,12 +69,6 @@ export interface FallbackServerOptions {
   readonly socketPath: string
   readonly warn: (text: string) => void
   readonly signal?: AbortSignal
-  /**
-   * When set, the server subscribes to inbound Envoy messages on this relay
-   * connection after the conversation opens, using ConsumerDelivery.
-   * This is the production inbound path: Envoy's authenticated listener relay
-   * transport delivers messages through the WebSocket, not through an HTTP POST.
-   */
   readonly relay?: {
     readonly connection: InboundConnection
     readonly sessionId: string
@@ -110,10 +93,6 @@ export function createFallbackReader(
   const busyEndedWaiters: Array<{ turn: string; resolve: () => void; reject: (e: Error) => void }> =
     []
   const conversationChangeWaiters: Array<{ resolve: () => void; reject: (e: Error) => void }> = []
-  // Monotonic counter incremented by fireBusyEnded and fireAllBusyEnded.
-  // The deliver loop captures this before client.deliver() and skips the
-  // wait if it changed — handling the race where the ended/not-open/gap
-  // update arrives in the same socket data event as the busy answer.
   let busySignalCounter = 0
   let deliveryLock: Promise<void> = Promise.resolve()
   let watcher: ConversationWatcher | undefined
@@ -153,8 +132,6 @@ export function createFallbackReader(
     reader.conversation = update.conversation
     reader.cwd = update.cwd
 
-    // Fire when the conversation changes: either between two different IDs
-    // (other-conversation) or from undefined to a value (reopen after not-open).
     if (previousConversation !== update.conversation) {
       fireConversationChange()
     }
@@ -269,10 +246,8 @@ export function createFallbackReader(
           }
 
           if (result.outcome === "refused" && result.code === "not-open") {
-            // Contract line 34: "Asks again." Wait for the conversation
-            // to open (or reopen after close) without tight-looping.
             warn(`message ${messageId} refused: not-open; waiting for conversation to open`)
-            if (reader.conversation === undefined) {
+            if (reader.conversation === liveConversation || reader.conversation === undefined) {
               await waitForConversationChange()
               if (shuttingDown) throw new Error("the fallback reader shut down while waiting")
             }
@@ -317,9 +292,6 @@ export function createFallbackReader(
   }
 }
 
-/**
- * Session identity for the fallback server's tool handling.
- */
 export interface FallbackIdentity {
   readonly id: string
   readonly directory: string
@@ -342,10 +314,6 @@ function parseArguments<Operation extends EnvoyToolOperation>(
   return argumentsSchema(spec).parse(input) as ToolArgumentsByOperation[Operation]
 }
 
-/**
- * Tool definitions for the MCP server. Returns the envoy tool specs with
- * JSON schemas for each tool's arguments.
- */
 export function fallbackToolDefinitions() {
   return envoyToolSpecs.map((spec) => ({
     name: spec.name,
@@ -360,9 +328,6 @@ export function mcpResult(value: unknown): {
   return { content: [{ type: "text", text: JSON.stringify(value) }] }
 }
 
-/**
- * Tracks the topics this fallback server follows. A simple in-memory set.
- */
 export interface TopicTracker {
   add(topics: readonly string[]): string[]
   remove(topics?: readonly string[]): string[]
@@ -400,11 +365,6 @@ export function createTopicTracker(): TopicTracker {
   }
 }
 
-/**
- * Execute an Envoy tool call against the given Envoy HTTP client.
- * Handles subscribe, unsubscribe, send, publish, whoami, listSessions,
- * setRole, getRole, listInterests, and inbox.
- */
 export async function executeFallbackTool(
   identity: FallbackIdentity,
   client: EnvoyClient,
@@ -526,28 +486,14 @@ export { createEnvoyClient }
 export interface FallbackServer {
   readonly reader: FallbackReader
   readonly shutdown: () => void
-  /**
-   * Resolves when the conversation is open and the relay subscription (if any)
-   * is established. The caller should await this before claiming readiness.
-   */
   readonly whenReady: () => Promise<void>
 }
 
-/**
- * Returns true when a primary Envoy plugin is active for this session. The
- * fallback server must not start in that case — a second reader would
- * duplicate deliveries or fight for the Envoy subscription.
- */
 export function primaryPluginActive(): boolean {
   const v = process.env[PRIMARY_PLUGIN_VARIABLE]
   return v !== undefined && v !== "" && v !== "0"
 }
 
-/**
- * Maximum number of delivered message IDs to retain for deduplication.
- * When the cap is reached, the oldest entries are evicted (FIFO order,
- * which JS Set insertion order guarantees).
- */
 const DELIVERED_ID_CAP = 10_000
 
 export function createFallbackServer(options: FallbackServerOptions): FallbackServer {
@@ -566,11 +512,6 @@ export function createFallbackServer(options: FallbackServerOptions): FallbackSe
   if (options.relay !== undefined) {
     const { connection, sessionId } = options.relay
     const encoder = new TextEncoder()
-    // Deduplication: track message IDs that were successfully delivered
-    // (ACKed). After a relay disconnect + reconnect, the relay re-delivers
-    // unacknowledged messages. Without dedup, the same message would create
-    // multiple turn requests. NAKed messages are NOT tracked — the relay
-    // should retry those. The set is capped to prevent unbounded growth.
     const delivered = new Set<string>()
 
     const ack = (reply: string, body: string): void => {
@@ -594,17 +535,12 @@ export function createFallbackServer(options: FallbackServerOptions): FallbackSe
       reply: string,
       streamSeq: number,
     ): Promise<void> => {
-      // Extract stable message identity. Without event_id or dedupe_key the
-      // message cannot be safely deduped across restarts — NAK so the relay
-      // retries rather than inventing a sequence-based ID that breaks on
-      // reconnect.
       let messageId: string | undefined
       try {
         const parsed = JSON.parse(data) as Record<string, unknown>
         const id = parsed["event_id"] ?? parsed["dedupe_key"]
         messageId = typeof id === "string" && id !== "" ? id : undefined
       } catch {
-        // JSON parse failure — no stable identity available
       }
 
       if (messageId === undefined) {
@@ -613,7 +549,6 @@ export function createFallbackServer(options: FallbackServerOptions): FallbackSe
         return
       }
 
-      // Skip duplicate: already ACKed in a prior delivery.
       if (delivered.has(messageId)) {
         ack(reply, "done")
         return
@@ -626,9 +561,6 @@ export function createFallbackServer(options: FallbackServerOptions): FallbackSe
       }
 
       const blocks: AcpContentBlock[] = [{ type: "text", text: rendered.content }]
-      // Include non-text content from the rendered input. Pictures arrive
-      // as URLs; pass them as resource_link blocks so the launcher can
-      // substitute a text placeholder when the program does not take images.
       if (rendered.pictures !== undefined) {
         for (const url of rendered.pictures) {
           blocks.push({ type: "resource_link", name: url, uri: url })
@@ -642,8 +574,6 @@ export function createFallbackServer(options: FallbackServerOptions): FallbackSe
           evictDelivered()
           ack(reply, "done")
         } else {
-          // stopped, closing, or any other refusal: NAK so Envoy keeps
-          // the message. Do NOT add to delivered — the relay should retry.
           ack(reply, "nak")
         }
       } catch (error) {
@@ -665,9 +595,6 @@ export function createFallbackServer(options: FallbackServerOptions): FallbackSe
               const decoded = decodeRelayFrame(message)
               if ("error" in decoded) {
                 options.warn(`relay: undecodable frame: ${decoded.error}`)
-                // NAK undecodable frames so the relay can retry with a
-                // corrected frame or after a protocol upgrade, instead of
-                // silently losing the message.
                 if (message.reply) ack(message.reply, "nak")
                 continue
               }
