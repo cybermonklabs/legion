@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -33,20 +34,26 @@ const (
 
 type login struct {
 	*nats.Conn
-	user  string
-	ends  atomic.Int64
-	asked singleflight.Group
+	user       string
+	ends       atomic.Int64
+	asked      singleflight.Group
+	refusedOwn chan error
 }
 
 type logins struct {
 	answer, store *login
 	renewBefore   time.Duration
 
-	heartbeats *nats.Subscription
-	changed    chan nats.Status
-	underWay   sync.WaitGroup
-	leaving    chan struct{}
-	dropped    int
+	changed  chan nats.Status
+	turnsAt  time.Time
+	watching sync.WaitGroup
+	ending   sync.WaitGroup
+	underWay sync.WaitGroup
+	leaving  chan struct{}
+
+	mu          sync.Mutex
+	own, shared *nats.Subscription
+	dropped     map[*nats.Subscription]int
 }
 
 func (p *logins) both() []*login { return []*login{p.answer, p.store} }
@@ -72,10 +79,10 @@ func (p *logins) subscribed(ctx context.Context) error {
 	if err := p.answer.FlushWithContext(ctx); err != nil {
 		return fmt.Errorf("the answering connection does not answer: %w", natsconn.ConnectionError(err))
 	}
-	if err := p.answer.LastError(); refusesSubscription(err) {
+	if err := p.answer.LastError(); refusesSubscription(err) && refusesQueue(err) {
 		return fmt.Errorf("the NATS server refuses the heartbeats: %w", natsconn.ConnectionError(err))
 	}
-	if !p.heartbeats.IsValid() {
+	if !slices.ContainsFunc(p.subscriptions(), (*nats.Subscription).IsValid) {
 		return errors.New("the subscription to the heartbeats has ended")
 	}
 	return nil
@@ -107,7 +114,7 @@ func unlessEnded(ctx context.Context, signIn func() (*logins, error)) (*logins, 
 func renewBefore() time.Duration { return renewLatest + rand.N(renewEarliest-renewLatest+1) }
 
 func (s *Service) newLogins(ctx context.Context) (_ *logins, err error) {
-	p := &logins{renewBefore: renewBefore(), leaving: make(chan struct{})}
+	p := &logins{renewBefore: renewBefore(), leaving: make(chan struct{}), dropped: map[*nats.Subscription]int{}}
 	defer func() {
 		if err != nil {
 			p.close()
@@ -130,18 +137,14 @@ func (s *Service) newLogins(ctx context.Context) (_ *logins, err error) {
 		}
 	}
 	p.changed = p.answer.StatusChanged()
-	p.heartbeats, err = p.answer.QueueSubscribe(natsgrant.CatchupHeartbeats, natsgrant.CatchupQueue, func(msg *nats.Msg) { s.take(p, msg) })
-	if err != nil {
-		return nil, fmt.Errorf("subscribe to the heartbeats: %w", err)
-	}
-	if err := p.heartbeats.SetPendingLimits(requestsAtOnce, pendingBytes); err != nil {
-		return nil, fmt.Errorf("bound the waiting heartbeats: %w", err)
+	if err := s.begin(p); err != nil {
+		return nil, err
 	}
 	return p, nil
 }
 
 func (s *Service) dial(user string, options ...bus.DialOption) (*login, error) {
-	l := &login{user: user}
+	l := &login{user: user, refusedOwn: make(chan error, 1)}
 	credential := nats.UserInfoHandler(func() (string, string) {
 		token, err := s.token.Read()
 		if err != nil {
@@ -161,7 +164,15 @@ func (s *Service) dial(user string, options ...bus.DialOption) (*login, error) {
 	}
 	report := l.ErrorHandler()
 	l.SetErrorHandler(func(conn *nats.Conn, sub *nats.Subscription, err error) {
-		if p := s.standing(); refusesSubscription(err) && p != nil && p.answer == l {
+		switch p := s.standing(); {
+		case !refusesSubscription(err):
+		case user == natsgrant.KindCatchupAnswer && !refusesQueue(err):
+			select {
+			case l.refusedOwn <- err:
+			default:
+			}
+			return
+		case p != nil && p.answer == l:
 			select {
 			case s.refused <- fmt.Errorf("the NATS server refuses %s its subscription: %w", user, natsconn.ConnectionError(err)):
 			default:
@@ -225,7 +236,7 @@ func (s *Service) goOnWith(ctx context.Context, p *logins) error {
 		p.close()
 		return err
 	}
-	s.beside.Go(func() { s.watch(ctx, p) })
+	p.watching.Go(func() { s.watch(ctx, p) })
 	return nil
 }
 
@@ -234,10 +245,29 @@ func (s *Service) attend(ctx context.Context) error {
 }
 
 func (s *Service) watch(ctx context.Context, p *logins) {
-	for range p.changed {
-		if s.standing() == p {
-			s.attendance.leave()
-			_ = s.attend(ctx)
+	for {
+		turn, stop := s.nextTurn(p)
+		select {
+		case _, open := <-p.changed:
+			stop()
+			if !open {
+				return
+			}
+			if s.standing() == p {
+				s.attendance.leave()
+				s.takeAll(p)
+				_ = s.attend(ctx)
+			}
+		case err := <-p.answer.refusedOwn:
+			stop()
+			if p.own != nil {
+				s.attendance.leave()
+				s.goWithoutOwn(p, err)
+				_ = s.attend(ctx)
+			}
+		case <-turn:
+			stop()
+			s.turn(ctx, p)
 		}
 	}
 }
@@ -295,17 +325,14 @@ func (s *Service) leave(ctx context.Context, p *logins) error {
 	defer p.close()
 	close(p.leaving)
 	p.answer.RemoveStatusListener(p.changed)
+	p.watching.Wait()
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), StopLimit)
 	defer cancel()
-	s.countDropped(p)
-	left := make(chan struct{})
-	p.heartbeats.SetClosedHandler(func(string) { close(left) })
-	if err := p.heartbeats.Drain(); err != nil {
-		return fmt.Errorf("leave the queue of the heartbeats: %w", err)
-	}
+	s.end(p, &p.own)
+	s.end(p, &p.shared)
 	ended := make(chan struct{})
 	go func() {
-		<-left
+		p.ending.Wait()
 		p.underWay.Wait()
 		close(ended)
 	}()

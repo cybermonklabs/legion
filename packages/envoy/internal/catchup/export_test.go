@@ -2,7 +2,10 @@ package catchup
 
 import (
 	"context"
+	"errors"
 	"time"
+
+	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/presence"
 )
@@ -18,14 +21,58 @@ func (s *Service) WriteRecordOn(ctx context.Context, last presence.ServiceRecord
 }
 
 // Dropped is how many heartbeats the NATS client of the standing login has dropped.
-func (s *Service) Dropped() int {
-	dropped, _ := s.standing().heartbeats.Dropped()
+func (s *Service) Dropped() (dropped int) {
+	for _, sub := range s.standing().subscriptions() {
+		more, _ := sub.Dropped()
+		dropped += more
+	}
 	return dropped
 }
 
 // LimitPending is how many heartbeats the NATS client of the standing login keeps from now on until they are taken.
-func (s *Service) LimitPending(heartbeats int) error {
-	return s.standing().heartbeats.SetPendingLimits(heartbeats, -1)
+func (s *Service) LimitPending(heartbeats int) (err error) {
+	for _, sub := range s.standing().subscriptions() {
+		err = errors.Join(err, sub.SetPendingLimits(heartbeats, -1))
+	}
+	return err
+}
+
+// ApartUntil is until when the replica takes every heartbeat.
+func (s *Service) ApartUntil() time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.apartUntil
+}
+
+// Queues are the queues of the standing login's subscriptions, and "" for one of its own.
+func (s *Service) Queues() (queues []string) {
+	for _, sub := range s.standing().subscriptions() {
+		queues = append(queues, sub.Queue)
+	}
+	return queues
+}
+
+// Settled reports whether the standing login has answered every heartbeat that its client has.
+func (s *Service) Settled() bool {
+	for _, sub := range s.standing().subscriptions() {
+		if waiting, _, err := sub.Pending(); err == nil && waiting > 0 {
+			return false
+		}
+	}
+	return len(s.inside) == 0
+}
+
+// Failure is the last write that failed.
+func (s *Service) Failure() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.failure.err
+}
+
+// HoldAttendance keeps the replica from handling what happens to its connection until release.
+func (s *Service) HoldAttendance() (release func()) {
+	s.attendance.asking.Lock()
+	return s.attendance.asking.Unlock
 }
 
 func (s *Service) Stopping() bool { return s.stopping.Load() }
@@ -34,13 +81,6 @@ func (s *Service) Attending() bool {
 	s.attendance.mu.Lock()
 	defer s.attendance.mu.Unlock()
 	return s.attendance.attending
-}
-
-// SinceNote is how long ago the replica last noted its clock.
-func (s *Service) SinceNote() time.Duration {
-	s.attendance.mu.Lock()
-	defer s.attendance.mu.Unlock()
-	return s.clock.Now().Sub(s.attendance.notedAt)
 }
 
 // AttendsSince is when the replica last came back from an absence. The NATS client can report one return twice,
@@ -133,6 +173,10 @@ func NotesWhileItAsks() bool {
 func (s *Service) Standing() any { return s.standing() }
 
 func (s *Service) CloseAnsweringLogin() { s.standing().answer.Close() }
+
+func (s *Service) AnsweringLogin() *nats.Conn { return s.standing().answer.Conn }
+
+func (s *Service) StorageLogin() *nats.Conn { return s.standing().store.Conn }
 
 func (s *Service) HoldRequests() (release func()) {
 	for range cap(s.inside) {
