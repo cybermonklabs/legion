@@ -322,6 +322,12 @@ func (e *RoleLookupRefused) Error() string {
 	return fmt.Sprintf("the Envoy listener refuses the role lookup (status %d): %s", e.Status, e.Reason)
 }
 
+// Unquoted is the refusal with none of the listener's answer, in which a service may echo a
+// credential: output that operators read prints this.
+func (e *RoleLookupRefused) Unquoted() string {
+	return fmt.Sprintf("the Envoy listener refuses the role lookup (status %d); its answer is not printed", e.Status)
+}
+
 type UnreadableRoleLookup struct {
 	Status int
 	Err    *fault.Error
@@ -330,12 +336,22 @@ type UnreadableRoleLookup struct {
 func (e *UnreadableRoleLookup) Error() string { return e.Err.Error() }
 func (e *UnreadableRoleLookup) Unwrap() error { return e.Err }
 
+// Unquoted is the failure with none of the listener's answer (RoleLookupRefused.Unquoted).
+func (e *UnreadableRoleLookup) Unquoted() string {
+	return fmt.Sprintf("the listener's answer to the role lookup (status %d) is unreadable; it is not printed", e.Status)
+}
+
 type RoleLookupOutage struct {
 	Status int
 	Answer string
 }
 
 func (e *RoleLookupOutage) Error() string { return "listener returned " + e.Answer }
+
+// Unquoted is the outage with none of the listener's answer (RoleLookupRefused.Unquoted).
+func (e *RoleLookupOutage) Unquoted() string {
+	return fmt.Sprintf("listener returned status %d; its answer is not printed", e.Status)
+}
 
 func excerpt(body []byte, cut bool) string {
 	text := redact.Read(string(body), cut)

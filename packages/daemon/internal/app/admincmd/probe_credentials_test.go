@@ -35,16 +35,18 @@ func TestProbeCredentialsCommand(t *testing.T) {
 		listenerSession  = "controller-session"
 		inactive         = `{"error":"unauthorized","code":"BROKER_TOKEN_NOT_ACTIVE"}`
 		invalidGrant     = `{"error":"invalid_grant"}`
+		// echoed marks where a refusal's body quotes the credential its request presented.
+		echoed = "{credential}"
 	)
 	type refusal struct {
 		status int
 		body   string
 	}
 	for _, tc := range []struct {
-		name, service, diagnostic                               string
-		dispatchBearer, listenerBearer, noIdentity, absentToken bool
-		refusals                                                map[int]refusal
-		requests                                                []string
+		name, service, diagnostic                                     string
+		dispatchBearer, listenerBearer, noIdentity, absentToken, echo bool
+		refusals                                                      map[int]refusal
+		requests                                                      []string
 	}{
 		{name: "broker", requests: []string{trade, whoami, project, listener}},
 		{name: "shared listener bearer", service: "Envoy listener", diagnostic: "envoy_token_file", listenerBearer: true},
@@ -59,10 +61,14 @@ func TestProbeCredentialsCommand(t *testing.T) {
 		{name: "missing local identity", service: "Local identity", diagnostic: "AGENT_SECRETS_MACHINE_IDENTITY", noIdentity: true},
 		{name: "unreadable pod token file", service: "Local identity", diagnostic: "AGENT_SECRETS_MACHINE_TOKEN_FILE", absentToken: true},
 		{name: "listener lookup fault", service: "Envoy listener", diagnostic: "status 500", refusals: map[int]refusal{4: {500, `{"error":"role lookup failed"}`}}, requests: []string{trade, whoami, project, listener}},
+		{name: "broker echoes the pod token", service: "Secrets broker", diagnostic: "invalid_grant", echo: true, refusals: map[int]refusal{1: {400, `{"error":"invalid_grant","error_description":"refused credential ` + echoed + `"}`}}, requests: []string{trade}},
+		{name: "Dispatch echoes the broker token", service: "Dispatch", diagnostic: "FORBIDDEN", echo: true, refusals: map[int]refusal{2: {403, `{"error":"refused credential ` + echoed + `","code":"FORBIDDEN"}`}}, requests: []string{trade, whoami}},
+		{name: "listener echoes the broker token", service: "Envoy listener", diagnostic: "status 403", echo: true, refusals: map[int]refusal{4: {403, `{"error":"refused credential ` + echoed + `"}`}}, requests: []string{trade, whoami, project, listener}},
+		{name: "Dispatch echoes the token it asks to replace", diagnostic: "BROKER_TOKEN_NOT_ACTIVE", echo: true, refusals: map[int]refusal{2: {401, `{"error":"refused credential ` + echoed + `","code":"BROKER_TOKEN_NOT_ACTIVE"}`}}, requests: []string{trade, whoami, trade, whoami, project, listener}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var mu sync.Mutex
-			var requests []string
+			var requests, echoes []string
 			token := brokerToken
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				key := r.Method + " " + r.URL.Path
@@ -84,6 +90,16 @@ func TestProbeCredentialsCommand(t *testing.T) {
 					}
 				}
 				if found {
+					if tc.echo {
+						credential := strings.TrimPrefix(r.Header.Get("Authorization"), "DPoP ")
+						if key == trade {
+							credential = r.PostFormValue("subject_token")
+						}
+						mu.Lock()
+						echoes = append(echoes, credential)
+						mu.Unlock()
+						refused.body = strings.ReplaceAll(refused.body, echoed, credential)
+					}
 					w.WriteHeader(refused.status)
 					_, _ = io.WriteString(w, refused.body)
 					return
@@ -187,6 +203,17 @@ runtime:
 				}
 				if service != tc.service {
 					t.Errorf("refusing service = %q, want %q", service, tc.service)
+				}
+			}
+			mu.Lock()
+			echoedCredentials := slices.Clone(echoes)
+			mu.Unlock()
+			if tc.echo && (len(echoedCredentials) == 0 || slices.Contains(echoedCredentials, "")) {
+				t.Fatalf("echoed credentials %q, want the credential of each refused request", echoedCredentials)
+			}
+			for _, credential := range echoedCredentials {
+				if strings.Contains(stdout.String(), credential) || strings.Contains(stderr.String(), credential) {
+					t.Fatal("the command printed the credential a refusal echoed")
 				}
 			}
 			for _, token := range []string{brokerToken, replacementToken, podToken, bearerToken} {

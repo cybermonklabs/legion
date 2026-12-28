@@ -33,7 +33,14 @@ type CredentialProbeReport struct {
 }
 
 // ProbeCredentials checks the daemon's credentials without starting its workflow or renewing its token.
+// Its error and its retry warnings print no words a service chose in an answer (withoutAnswers): they
+// go to a candidate Job's log, and a service may echo the credential it refuses.
 func ProbeCredentials(ctx context.Context, cfg config.Config, getenv func(string) string, release string, log *slog.Logger) (CredentialProbeReport, error) {
+	report, err := probeCredentials(context.WithValue(ctx, answerFreeDetails{}, true), cfg, getenv, release, log)
+	return report, withoutAnswers(err)
+}
+
+func probeCredentials(ctx context.Context, cfg config.Config, getenv func(string) string, release string, log *slog.Logger) (CredentialProbeReport, error) {
 	if cfg.DispatchURL == "" {
 		return CredentialProbeReport{}, errors.New("Dispatch: dispatch_url is required")
 	}
@@ -105,6 +112,63 @@ func credentialServiceError(service string, err error) error {
 	}
 	return fmt.Errorf("%s: %w", service, err)
 }
+
+// answerQuoter is an error whose text quotes words a service chose in its answer, and that can say
+// the same failure without them.
+type answerQuoter interface {
+	error
+	Unquoted() string
+}
+
+// withoutAnswers is err with the text of each error in its chain that quotes a service's answer
+// (answerQuoter) replaced by that error's Unquoted text. It unwraps to err.
+func withoutAnswers(err error) error {
+	if err == nil {
+		return nil
+	}
+	text := err.Error()
+	for _, quoter := range answerQuoters(err) {
+		if quoted := quoter.Error(); quoted != "" {
+			text = strings.ReplaceAll(text, quoted, quoter.Unquoted())
+		}
+	}
+	if text == err.Error() {
+		return err
+	}
+	return &answerFreeError{text: text, err: err}
+}
+
+func answerQuoters(err error) []answerQuoter {
+	var found []answerQuoter
+	var walk func(error)
+	walk = func(err error) {
+		if quoter, ok := err.(answerQuoter); ok {
+			found = append(found, quoter)
+		}
+		switch wrapped := err.(type) {
+		case interface{ Unwrap() error }:
+			if inner := wrapped.Unwrap(); inner != nil {
+				walk(inner)
+			}
+		case interface{ Unwrap() []error }:
+			for _, inner := range wrapped.Unwrap() {
+				if inner != nil {
+					walk(inner)
+				}
+			}
+		}
+	}
+	walk(err)
+	return found
+}
+
+type answerFreeError struct {
+	text string
+	err  error
+}
+
+func (e *answerFreeError) Error() string { return e.text }
+func (e *answerFreeError) Unwrap() error { return e.err }
 
 type brokerRenewalHooks struct {
 	after   func(time.Duration) <-chan time.Time

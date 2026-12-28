@@ -338,6 +338,8 @@ A fact passes through one pipeline:
 
 - Startup can continue when the listener's role store returns a fault after its credential check.
   `legion probe-credentials` needs a role lookup result, because a proxy can return the same HTTP 500 without checking the credential.
+  Its refusal and retry warnings print each service error's `Unquoted` text (`withoutAnswers`), with no words from the answer: a service can echo the credential it refuses, and a Job's log keeps the probe's output.
+  Startup's own logs still print the whole error.
 
 - The daemon serves a repository once the reads of its installations find both role Apps installed there.
   Until those reads answer, it serves no repository but the name a configured rename moved one to.

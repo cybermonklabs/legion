@@ -106,6 +106,16 @@ func (e *RefusedError) PrintableText() string {
 
 func (e *RefusedError) Unwrap() error { return &e.answer }
 
+// Unquoted is the refusal with no text the broker chose: the identity, the status and a registered
+// error code (withCode), saying that it leaves out an error_description.
+func (e *RefusedError) Unquoted() string {
+	text := withCode(fmt.Sprintf("the secrets broker refused %s: HTTP %d", e.Identity, e.Status), e.Code)
+	if e.Description != "" {
+		text += "; its error_description is not printed"
+	}
+	return text
+}
+
 func (e *RefusedError) Permanent() bool {
 	switch {
 	case oauthrefusal.Outage(e.Status), e.Code == "invalid_dpop_proof", e.Code == "use_dpop_nonce", e.PodSessionUnregistered(),
@@ -132,6 +142,9 @@ type UnavailableError struct {
 }
 
 func (e *UnavailableError) Error() string { return e.text }
+
+// Unquoted is the outage with no text the broker chose (withCode).
+func (e *UnavailableError) Unquoted() string { return e.unquoted }
 
 func (e *UnavailableError) IssuerUnavailable() bool { return e.Code == issuerUnavailable }
 
@@ -709,7 +722,8 @@ func (c *Client) unavailable(shown string, status int, header http.Header, answe
 // as AirlockPlaceholder answers it (unquotedAnswer).
 type quotingError struct{ text, unquoted string }
 
-func (e *quotingError) Error() string { return e.text }
+func (e *quotingError) Error() string    { return e.text }
+func (e *quotingError) Unquoted() string { return e.unquoted }
 
 // notJSON is the failure of an answer the decoder could not read: err, the decoder's error, quotes
 // the value it could not read, which is the answer's own text.
@@ -761,25 +775,21 @@ func (c *Client) AirlockPlaceholder(ctx context.Context) (*AirlockGrant, error) 
 }
 
 // unquotedAnswer is err, a failure of AirlockPlaceholder's trade, with no text the broker chose in
-// its own: a refusal (RefusedError) names the identity, the status and a registered error code
-// (withCode), and it, an outage (UnavailableError) and every other failure that quotes the answer
-// (quotingError) say what they leave out. Any other failure quotes no answer, and is err itself.
-// It unwraps to err, so errors.As still reads a RefusedError or an UnavailableError beneath.
+// its own: a refusal (RefusedError), an outage (UnavailableError) and every other failure that
+// quotes the answer (quotingError) print their Unquoted text. Any other failure quotes no answer,
+// and is err itself. It unwraps to err, so errors.As still reads a RefusedError or an
+// UnavailableError beneath.
 func unquotedAnswer(err error) error {
 	var refused *RefusedError
 	var outage *UnavailableError
 	var quoting *quotingError
 	switch {
 	case errors.As(err, &refused):
-		text := withCode(fmt.Sprintf("the secrets broker refused %s: HTTP %d", refused.Identity, refused.Status), refused.Code)
-		if refused.Description != "" {
-			text += "; its error_description is not printed"
-		}
-		return &unquotedError{text, err}
+		return &unquotedError{refused.Unquoted(), err}
 	case errors.As(err, &outage):
-		return &unquotedError{outage.unquoted, err}
+		return &unquotedError{outage.Unquoted(), err}
 	case errors.As(err, &quoting):
-		return &unquotedError{quoting.unquoted, err}
+		return &unquotedError{quoting.Unquoted(), err}
 	}
 	return err
 }

@@ -18,8 +18,19 @@ func readinessAttempt(attempt func(context.Context) error, bound time.Duration, 
 			return bootprobe.Outcome{Passed: true}
 		}
 		if transient(err) {
-			return bootprobe.Outcome{Detail: err.Error()}
+			return bootprobe.Outcome{Detail: retryDetail(ctx, err)}
 		}
 		return bootprobe.Outcome{Refusal: err}
 	}
+}
+
+// answerFreeDetails marks a context whose retry warnings print no words a service chose in an
+// answer (ProbeCredentials); the daemon's own boot prints the whole error.
+type answerFreeDetails struct{}
+
+func retryDetail(ctx context.Context, err error) string {
+	if ctx.Value(answerFreeDetails{}) != nil {
+		return withoutAnswers(err).Error()
+	}
+	return err.Error()
 }
