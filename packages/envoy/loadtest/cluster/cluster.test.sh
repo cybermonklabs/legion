@@ -3256,7 +3256,14 @@ pass "up stops before any manifest when loadgen oidc-mint fails or answers a tok
     "DSN_HOST=postgres.loadtest.svc" DSN_PORT=5432 DSN_LOGIN_SECRET=postgres-credentials DSN_SSLMODE=disable
     DSN_INSTANCE=postgres DSN_DBNAME=dispatch DATABASE_URL_KEY=DATABASE_URL PG_COMPUTE_CLASS=dispatch-scratch-db
     DISPATCH_SERVICE=dispatch DISPATCH_API=true DISPATCH_ROLES= DISPATCH_CPU=16 DISPATCH_REPLICAS=0 DISPATCH_MIGRATE_STEP= DISPATCH_FINAL_METRICS_LOG=1 DISPATCH_OUTBOX_LANE_WINDOW=
-    READY_PATH=/healthz READY_DELAY=5 READY_PERIOD=10 READY_TIMEOUT=3 GRACE_SECONDS=35 PRESTOP_SECONDS=5 MIGRATE_NAME=migrate-dispatch MIGRATE_DEADLINE=1800)
+    READY_PATH=/healthz READY_DELAY=5 READY_PERIOD=10 READY_TIMEOUT=3 GRACE_SECONDS=35 PRESTOP_SECONDS=5 MIGRATE_NAME=migrate-dispatch MIGRATE_DEADLINE=1800 RUNNER_DEADLINE=43200)
+  local deadlines=() dcmd
+  for dcmd in prepare derive shape tenfold all up replay-mix restore; do deadlines+=("$(CMD=$dcmd JOB_DEADLINE_SECONDS=172800 job_pod_deadline "$RUNNER_DEADLINE_SECONDS")"); done
+  deadlines+=("$(CMD=tenfold JOB_DEADLINE_SECONDS="" job_pod_deadline "$RUNNER_DEADLINE_SECONDS")")
+  [ "${deadlines[*]}" = "172800 172800 172800 172800 172800 172800 43200 43200 43200" ] ||
+    fail "the pods' deadlines of prepare, derive, shape, tenfold, all, up, replay-mix and restore in a Job of 172800 s, and of tenfold in none, are not the Job's for the commands that make the runner or a whole fill and 12 hours for the others: ${deadlines[*]}"
+  grep -qx '  activeDeadlineSeconds: 172800' <(render_manifest "$MANIFESTS/runner.yaml" "${values[@]/#RUNNER_DEADLINE=43200/RUNNER_DEADLINE=172800}" OMP_SESSION=) ||
+    fail "runner.yaml does not render the run's deadline as the runner Job's activeDeadlineSeconds"
   for setting in "${POOL_SETTINGS[@]}"; do
     values+=("$setting=")
   done
@@ -4127,7 +4134,7 @@ part_runner_job() {
 
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-runner-job
-run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
+LOADTEST_JOB_DEADLINE_SECONDS=172800 run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
 ((RC == 0)) || fail "up exited $RC: $(cat "$tmp/out")"
 run=$(jq -r .data.run "$fake/lock.json")
 run_dir=$LOADTEST_CLUSTER_ROOT/$run
@@ -4137,7 +4144,8 @@ grep -qx 'kind: Job' "$fake/created.yaml" || fail "the runner manifest is not a 
 grep -qE '^  name: runner$' "$fake/created.yaml" || fail "the runner Job is not named runner"
 grep -qE '^  backoffLimit: 0$' "$fake/created.yaml" || fail "the runner Job has no backoffLimit 0"
 grep -qE '^ +restartPolicy: Never$' "$fake/created.yaml" || fail "the runner Job's pod has no restartPolicy Never"
-grep -qE '^ +activeDeadlineSeconds: 43200$' "$fake/created.yaml" || fail "the runner Job has no activeDeadlineSeconds 43200"
+grep -qE '^ +activeDeadlineSeconds: 172800$' "$fake/created.yaml" || fail "up in a run-job Job of 172800 s did not give the runner Job that activeDeadlineSeconds: $(grep -E 'activeDeadlineSeconds' "$fake/created.yaml")"
+[ "$(jq -r .runner_deadline_seconds "$run_dir/state.json")" = 172800 ] || fail "state.json does not keep the runner's deadline of the run-job Job (172800)"
 ! grep -qE '^ +ttlSecondsAfterFinished:' "$fake/created.yaml" || fail "the runner Job sets ttlSecondsAfterFinished, so its pod would go before down deletes it"
 ! grep -qE '^ +serviceAccountName:' "$fake/created.yaml" || fail "the runner Job names a serviceAccountName"
 grep -qE '^ +automountServiceAccountToken: false$' "$fake/created.yaml" || fail "the runner Job's pod does not keep automountServiceAccountToken false"
@@ -5454,6 +5462,8 @@ jq -e '[.spec.template.spec.containers[0].env[] | select(.name == "POD_UID")][0]
   fail "run-job's container does not take POD_UID from the downward API metadata.uid: $(jq -c '.spec.template.spec.containers[0].env' <<<"$job")"
 jq -e --arg i "$LEGION_ISSUE" '[.spec.template.spec.containers[0].env[] | select(.name == "LEGION_ISSUE")][0].value == $i' <<<"$job" >/dev/null ||
   fail "run-job's container does not carry LEGION_ISSUE from the printing shell: $(jq -c '.spec.template.spec.containers[0].env' <<<"$job")"
+jq -e '.spec.activeDeadlineSeconds as $d | [.spec.template.spec.containers[0].env[] | select(.name == "LOADTEST_JOB_DEADLINE_SECONDS")][0].value == ($d | tostring)' <<<"$job" >/dev/null ||
+  fail "run-job's container does not carry the Job's activeDeadlineSeconds as LOADTEST_JOB_DEADLINE_SECONDS: $(jq -c '.spec.template.spec.containers[0].env' <<<"$job")"
 jq -e '.spec.template.spec.containers[0].resources.requests.cpu and .spec.template.spec.containers[0].resources.limits.memory' <<<"$job" >/dev/null ||
   fail "run-job's container names no resources"
 [ "$(jq '[.. | objects | select(has("serviceAccountName"))] | length' <<<"$doc")" = 1 ] ||

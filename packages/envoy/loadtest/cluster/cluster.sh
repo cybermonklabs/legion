@@ -903,7 +903,10 @@
 #       built from packages/envoy/docker/loadtest.Dockerfile) carrying cluster.sh,
 #       its manifests, kubectl, jq, a static loadgen and fixturebuckets, resources for cluster.sh
 #       alone, and the command cluster.sh <args...> in
-#       in-cluster mode (LOADTEST_CLUSTER_IN_CLUSTER=1). The output is plain YAML with no secret
+#       in-cluster mode (LOADTEST_CLUSTER_IN_CLUSTER=1), with LOADTEST_JOB_DEADLINE_SECONDS=N: in such
+#       a Job, tenfold, all and up give the runner's Job and the restore's Job that deadline in place
+#       of their own 12 and 24 hours, since the restore, the copy and the replay all run while the
+#       runner made by up lives. The output is plain YAML with no secret
 #       value. Submit it with kubectl create -f: kubectl apply's copy of each object in an annotation
 #       passes that annotation's 256 KiB limit for a ConfigMap holding a day's mix.
 #
@@ -1422,6 +1425,16 @@ export LC_ALL=C TZ=UTC
 CLUSTER_ROOT=${LOADTEST_CLUSTER_ROOT:-${TMPDIR:-/tmp}/dispatch-loadtest-cluster}
 LOCK=dispatch-loadtest-lock
 STALE_SECONDS=900
+JOB_DEADLINE_SECONDS=${LOADTEST_JOB_DEADLINE_SECONDS:-} RUNNER_DEADLINE_SECONDS=43200
+job_pod_deadline() {
+  if [[ " prepare derive shape calibrate tenfold all up " == *" ${CMD:-} "* ]] && [ -n "$JOB_DEADLINE_SECONDS" ]; then
+    [[ $JOB_DEADLINE_SECONDS =~ ^[1-9][0-9]{0,6}$ ]] ||
+      die "$CMD: LOADTEST_JOB_DEADLINE_SECONDS '$JOB_DEADLINE_SECONDS' is not a whole number of seconds: the run-job Job's own deadline, which its pods take"
+    echo "$JOB_DEADLINE_SECONDS"
+  else
+    echo "$1"
+  fi
+}
 LOCK_READ_TRIES=3
 LOCK_READ_RETRY_SECONDS=2
 RUNNER_STOP_GRACE_SECONDS=120
@@ -1941,7 +1954,7 @@ declare -A PLACEHOLDER_KIND=(
   [OIDC_KEY_ID]=b64url256 [OIDC_KEY_X]=b64url256 [OIDC_KEY_Y]=b64url256
   [DSN_HOST]=dsn_host [DSN_PORT]=port [DSN_LOGIN_SECRET]=pod [DSN_SSLMODE]=sslmode [DSN_INSTANCE]=pod
   [DSN_DBNAME]=dbname [DATABASE_URL_KEY]=secret_key [PG_COMPUTE_CLASS]=label_value
-  [RESTORE_SERVICE_ACCOUNT]=pod [RESTORE_DEADLINE]=restore_deadline [DUMP_BUCKET]=bucket [DUMP_PREFIX]=dump_prefix [DUMP_STAGE_GIB]=dump_stage_gib
+  [RESTORE_SERVICE_ACCOUNT]=pod [RESTORE_DEADLINE]=restore_deadline [RUNNER_DEADLINE]=restore_deadline [DUMP_BUCKET]=bucket [DUMP_PREFIX]=dump_prefix [DUMP_STAGE_GIB]=dump_stage_gib
   [DISPATCH_NAME]=pod [DISPATCH_ROLE]=pod [DISPATCH_BUILD]=label_value [DISPATCH_COMMAND]=command [MIGRATE_COMMAND]=command
   [DISPATCH_MEMORY]=dispatch_memory [RUNNER_MEMORY]=dispatch_memory [DRIVE_DEADLINE]=drive_deadline
   [GITHUB_FAKE_IMAGE]=image [GITHUB_FAKE_LATENCY]=latency [GITHUB_FAKE_REPOS]=repos
@@ -2086,7 +2099,7 @@ manifest_values() {
     "SOCAT_IMAGE=\(.images.socat)", "RUNNER_IMAGE=\(.images.runner)", "RUNNER_MEMORY=\(.runner_memory // $runner_memory)",
     "PG_TIER=\(.postgres.tier)", "PG_CPU=\(.postgres.cpu)", "PG_MEMORY=\(.postgres.memory)",
     "PG_VOLUME=\(.postgres.volume)", "PG_COMPUTE_CLASS=\(.postgres.compute_class // "")",
-    "NATS_CLAIM=\(.hub_claim_gi // $hub_claim_default)Gi",
+    "NATS_CLAIM=\(.hub_claim_gi // $hub_claim_default)Gi", "RUNNER_DEADLINE=\(.runner_deadline_seconds // $runner_deadline)",
     "PG_MAX_CONNECTIONS=\(.postgres.settings.max_connections)",
     "PG_SHARED_BUFFERS=\(.postgres.settings.shared_buffers)",
     "PG_EFFECTIVE_CACHE_SIZE=\(.postgres.settings.effective_cache_size)",
@@ -2131,7 +2144,7 @@ manifest_values() {
     --arg grace "$GRACE_SECONDS_DEFAULT" --arg prestop "$PRESTOP_SECONDS_DEFAULT" --arg stub_port "$STUB_MERGE_WINDOW_PORT" \
     --arg mw_sample "$STUB_MERGE_WINDOW_SAMPLE_PATH" --arg legion_port "$STUB_LEGION_PORT" --arg hub_claim_default "$HUB_CLAIM_DEFAULT_GI" \
     --arg pg_extensions "$PG_EXTENSIONS_IMAGE" --argjson readyz "$readyz" --argjson healthz "$healthz" --arg billing_key "$billing_key" \
-    --arg runner_memory "$RUNNER_MEMORY_DEFAULT"
+    --arg runner_memory "$RUNNER_MEMORY_DEFAULT" --arg runner_deadline "$RUNNER_DEADLINE_SECONDS"
 }
 
 require_own_issuer() {
@@ -3632,7 +3645,7 @@ restore_run() {
   text=$(manifest_values) || die "restore: reading state.json's values for manifests/restore.yaml failed, so nothing was changed"
   mapfile -t values <<<"$text"
   job=$(render_manifest "$MANIFESTS/restore.yaml" "${values[@]}" \
-    "RESTORE_SERVICE_ACCOUNT=$sa" "RESTORE_DEADLINE=$RESTORE_SECONDS" "DUMP_BUCKET=$bucket" "DUMP_PREFIX=${prefix%/}" "DUMP_STAGE_GIB=$stage") ||
+    "RESTORE_SERVICE_ACCOUNT=$sa" "RESTORE_DEADLINE=$(job_pod_deadline "$RESTORE_SECONDS")" "DUMP_BUCKET=$bucket" "DUMP_PREFIX=${prefix%/}" "DUMP_STAGE_GIB=$stage") ||
     die "restore: rendering manifests/restore.yaml failed, so nothing was changed"
   note "restore: stopping Dispatch and the listener, and making database dispatch empty"
   stop_copy
@@ -6321,8 +6334,9 @@ up_run() {
       secrets: {pg_password: $pgpw, dispatch_token: $dt, listener_token: $lt, signing_key: $sk, push_vapid_key: $pvk, stub_chat_token: $ct, stub_broker_token: $bt,
         sign_in_client_secret: $sic}}' >"$STATE")
   chmod 600 "$STATE"
-  # shellcheck disable=SC2016 # $c and $d are jq's variables
-  state_set '.hub_claim_gi = $c | .named_days = $d' --argjson c "$HUB_CLAIM_GI" --argjson d "$named_days"
+  # shellcheck disable=SC2016 # $c, $r and $d are jq's variables
+  state_set '.hub_claim_gi = $c | .runner_deadline_seconds = $r | .named_days = $d' \
+    --argjson c "$HUB_CLAIM_GI" --argjson r "$(job_pod_deadline "$RUNNER_DEADLINE_SECONDS")" --argjson d "$named_days"
   local sample
   for sample in chat gateway broker merge-window identity file-store; do
     [ -z "${OPT[$sample-sample]:-}" ] || install -m 600 -- "${OPT[$sample-sample]}" "$RUN_DIR/tmp/$sample-sample.json" ||
@@ -8424,6 +8438,7 @@ cmd_run_job() {
                 {name: "LEGION_ISSUE", value: $issue},
                 {name: "POD_UID", valueFrom: {fieldRef: {fieldPath: "metadata.uid"}}}
               ],
+                {name: "LOADTEST_JOB_DEADLINE_SECONDS", value: ($deadline | tostring)},
               resources: {requests: {cpu: $cpureq, memory: $memreq}, limits: {cpu: $cpulim, memory: $memlim}}
             }]
           }
