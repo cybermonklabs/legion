@@ -233,17 +233,26 @@ reset_daemons() {
 
 running_states='["launching","starting","ready","idle","working"]'
 
-suspension_refusal='suspended|suspension|hold|held|operator|controller'
-stop_refusal='retired|stopped|stop|hold|held|mark'
+suspension_refusal='suspended|suspension|held by the (operator|controller) stop'
+stop_refusal='the claim is (retired|stopped)|the stop at outbox row [0-9]+|held by the (operator|controller) stop'
 deliberate_class='claim\.suspended\.(operator|controller)'
 stop_class='claim\.retired\.stop_marked'
 outlived_class='claim\.retired\.(start_outlived|stop_marked)'
 census_class='another project.*|writer_census'
 
+names_claim() {
+  local key
+  ! grep -qiF -- 'refused: the claim is' <<<"$1" || return 0
+  for key in $2; do
+    [[ $key =~ ^[A-Za-z0-9_-]+$ && $1 =~ (^|[^A-Za-z0-9_-])$key($|[^A-Za-z0-9_-]) ]] && return 0
+  done
+  return 1
+}
+
 answer_of() {
   if [ "$1" = 0 ]; then
     printf 'accepted\n'
-  elif [[ $2 == *'the daemon answered 409 '* ]] && grep -qiwE -- "$3" <<<"$2"; then
+  elif [[ $2 == *'the daemon answered 409 '* ]] && grep -qiwE -- "$3" <<<"$2" && names_claim "$2" "${4:-}"; then
     printf 'refused\n'
   else
     printf 'failed\n'
@@ -310,7 +319,8 @@ judge_claims_list() {
 }
 
 judge_retry_held() {
-  judge_under_request "$(answer_of "$1" "$2" "$suspension_refusal")" "$(judge_kept "$3" "$4" "$5" "$6")" "$7"
+  judge_under_request "$(answer_of "$1" "$2" "$suspension_refusal" "$(jq -r '[.token?, .issue?] | map(strings) | join(" ")' <<<"$3")")" \
+    "$(judge_kept "$3" "$4" "$5" "$6")" "$7"
 }
 
 judge_instrument_control() {
@@ -334,7 +344,7 @@ judge_leader_unchanged() {
 judge_precheck_refuses() {
   jq -n --argjson s "$1" --argjson p "$2" --arg out "$3" --arg project "$4" '
     if $p == null then null
-    else $s == 2 and $p.status == "refused" and ([$out | fromjson | .. | strings | select(. == $project)] | length) > 0 end'
+    else $s == 2 and $p.status == "refused" and ([$out | fromjson | (.findings // []) | arrays | .[] | .. | strings | select(. == $project)] | length) > 0 end'
 }
 
 judge_refusal_names() {
@@ -345,11 +355,30 @@ judge_stop_marked() {
   jq -n --argjson r "$1" 'if $r == null then null else $r.state == "retired" and ($r.retired_at_write_mark // 0) > 0 end'
 }
 
+judge_stop_fenced() {
+  jq -n --argjson r "$1" '
+    if $r == null then null
+    else ($r.stopped_start_row | type) == "number" and $r.stopped_start_row > 0
+      and ($r.last_start_row // 0) <= $r.stopped_start_row
+      and ($r.outbox_position | type) == "number" and $r.outbox_position >= $r.stopped_start_row end'
+}
+
 judge_stop_record() {
-  jq -n --argjson r "$1" --arg holds "$2" '
+  jq -n --argjson r "$1" --arg holds "$2" --argjson fenced "$(judge_stop_fenced "$1")" '
     if $r == null or ($holds | test("^[0-9]+$") | not) then null
-    else (($r.retired == true or $r.state == "retired") and ($r.retired_at_write_mark | type) == "number" and $r.retired_at_write_mark > 0)
-      or ($holds | tonumber) > 0 end'
+    else ($r.state == "retired" and ($r.retired_at_write_mark | type) == "number" and $r.retired_at_write_mark > 0)
+      or ($holds | tonumber) > 0 or $fenced == true end'
+}
+
+judge_fence_named() {
+  jq -n --argjson o "$1" '
+    ($o.after // null) as $r |
+    if $r == null or ($r.stopped_start_row | type) != "number" or $r.stopped_start_row <= 0
+      or ($r.state == "retired" and ($r.retired_at_write_mark // 0) > 0)
+      or (($o.openHolds // "0") | tostring | test("^[1-9][0-9]*$")) then true
+    elif $o.answer != "refused" then null
+    elif ($o.said // "") | test("(^|[^0-9])outbox row \($r.stopped_start_row)([^0-9]|$)") then true
+    else null end'
 }
 
 judge_stop_held() {
@@ -371,15 +400,22 @@ judge_no_new_work() {
 }
 
 judge_deliver_kept() {
-  all_held "$(judge_no_new_work "$(jq -r .answer <<<"$2")" "$(jq -r .owed <<<"$2")" "$(jq -r .serving <<<"$2")")" \
-    "$(judge_stop_held "$1" "$2")"
+  all_held "$(all_held "$(judge_no_new_work "$(jq -r .answer <<<"$2")" "$(jq -r .owed <<<"$2")" "$(jq -r .serving <<<"$2")")" \
+    "$(judge_stop_held "$1" "$2")")" "$(judge_fence_named "$2")"
 }
 
 judge_newer_start_once() {
-  jq -n --arg answer "$1" --argjson b "$2" --argjson a "$3" --argjson reg "$4" --argjson up "$5" '
+  jq -n --arg answer "$1" --argjson b "$2" --argjson a "$3" --argjson reg "$4" --argjson up "$5" --argjson s "${6:-null}" '
+    (if $s == null then null
+    elif ($s.start.write_mark | type) == "number" then $s.start.write_mark > ($b.retired_at_write_mark // 0)
+    elif ($s.start.id | type) == "number" and ($s.positionBefore | type) == "number" then $s.start.id > $s.positionBefore
+    else null end) as $newer |
     if $a == null or $b == null then null
     elif $answer == "refused" then false
     elif ($reg | length) > 1 or ($a.generation - $b.generation) > 1 then false
+    elif $s != null and $newer != true then null
+    elif $s != null and $s.startPending == true then null
+    elif $s != null and ($a.last_start_row // 0) != $s.start.id then false
     elif $up != true then null
     elif $answer == "accepted" and ($reg | length) == 1 and $a.generation == $b.generation + 1 then true
     else null end'
@@ -395,20 +431,34 @@ judge_stop_control() {
 
 judge_older_start() {
   jq -n --argjson o "$1" --argjson running "$running_states" '
+    (($o.samples // []) | map(objects)) as $seen |
+    ([$seen[] | .claim.last_start_row?] + [$o.after.last_start_row?] | map(numbers)) as $ran |
+    ([$o.standins, (($o.after.generation // 0) - ($o.before.generation // 0))] | map(numbers) | max // 0) as $launches |
     if $o.before == null or $o.after == null or $o.start == null or ($o.startPending | type) != "boolean" then null
     elif ($o.before.state == "retired" and ($o.before.retired_at_write_mark // 0) > 0 and ($o.start.write_mark | type) == "number"
       and $o.start.write_mark <= $o.before.retired_at_write_mark) | not then null
-    elif ($o.after.last_start_row // 0) == $o.start.id then false
-    elif ($o.standins > 0 or $o.after.generation != $o.before.generation or any($running[]; . == $o.after.state))
-      and ($o.after.last_start_row // 0) <= $o.start.id then false
+    elif any($ran[]; . == $o.start.id) then false
+    elif any($seen[]; (.row.attempts? // 0) > ($o.start.attempts // 0) or (.row.leased? == true and $o.start.leased != true)) then false
+    elif $launches > 0 or any($running[]; . == $o.after.state) or any($seen[]; .claim.state? as $s | any($running[]; . == $s)) then false
     elif $o.startPending then null
+    elif ($o.samples | type) != "array" or ($o.samples | length) == 0 or any($o.samples[]; type != "object") then null
     else true end'
 }
 
 judge_start_once() {
   jq -n --argjson o "$1" '
-    if $o.before == null or $o.after == null or $o.start == null or ($o.startPending | type) != "boolean" then null
-    elif $o.standins > 1 then false
+    if ($o | type) != "object" or ($o | has("before") | not) or $o.start == null or ($o.startPending | type) != "boolean" then null
+    elif ($o.standins // 0) > 1 then false
+    elif $o.before == null then
+      (if $o.after == null then (if $o.startPending then null else false end)
+      elif ($o.after.last_start_row // 0) == $o.start.id then
+        (if ($o.after.generation | type) == "number" and $o.after.generation > 1 then false
+        elif $o.standins == 1 then true
+        else null end)
+      elif ($o.after.last_start_row // 0) > 0 then false
+      elif $o.startPending then null
+      else false end)
+    elif $o.after == null then null
     elif ($o.after.last_start_row // 0) == $o.start.id and $o.standins == 1 then true
     elif $o.startPending then null
     elif ($o.after.last_start_row // 0) != $o.start.id then false
@@ -472,7 +522,7 @@ build_revision() {
   local legion_version legiond_version='' legion_contract legiond_contract='' named=false agree=false source_match=false
   local -a flags paths
   built_dir=''
-  commit=$(resolve "$ref") || { printf 'revision %s does not resolve in %s\n' "$ref" "$root" >"$work/build-error"; return 1; }
+  commit=$(resolve "$ref") || { printf 'revision %s does not resolve in %s; name it by its whole 40-hex commit id\n' "$ref" "$root" >"$work/build-error"; return 1; }
   dir=$work/bin/$commit
   if [ -f "$dir/build.json" ]; then built_dir=$dir; return 0; fi
   if [ -f "$dir/build.failed" ]; then cp "$dir/build.failed" "$work/build-error"; return 1; fi
@@ -981,8 +1031,23 @@ stop_row() {
   sql "$1" "select coalesce((select jsonb_build_object('token', j->'token', 'state', j->'state', 'generation', j->'generation',
     'session', j->'session', 'locator', j->'locator', 'retired', j->'retired', 'stopped_at', j->'stopped_at',
     'retired_at_write_mark', j->'retired_at_write_mark', 'suspended_by', j->'suspended_by', 'end_kept_task', j->'end_kept_task',
-    'over', j->'over', 'release_stopped', j->'release_stopped', 'last_start_row', j->'last_start_row')
+    'over', j->'over', 'release_stopped', j->'release_stopped', 'last_start_row', j->'last_start_row',
+    'stopped_start_row', j->'stopped_start_row', 'outbox_position', $outbox_position_sql)
     from (select to_jsonb(c) as j from claims c) s where j->>'token' = '$(sql_text "$2")'), 'null'::jsonb)"
+}
+outbox_position_sql="(select coalesce(pg_sequence_last_value(pg_get_serial_sequence('outbox', 'id')::regclass), 0))"
+outbox_position() { sql "$1" "select $outbox_position_sql"; }
+newer_start_of() {
+  [[ $3 =~ ^[0-9]+$ ]] || return 1
+  sql "$1" "select coalesce((select jsonb_build_object('id', o.id, 'write_mark', to_jsonb(o)->'write_mark', 'attempts', o.attempts,
+    'leased', o.lease_token <> '' or o.lease_until is not null) from outbox o where o.kind = 'supervise' and o.payload->>'op' = 'start'
+    and o.payload->>'token' = '$(sql_text "$2")' and o.id > $3 order by o.id limit 1), 'null'::jsonb)"
+}
+start_archived() {
+  local present
+  present=$(sql "$1" "select to_regclass('public.upgrade_archived_rows') is not null") || return 1
+  [ "$present" = t ] || { printf '\n'; return 0; }
+  sql "$1" "select coalesce((select reason from upgrade_archived_rows where relation = 'outbox' and row_key = '$2' limit 1), '')"
 }
 claim_stopped() {
   stop_row "${d_db[$1]}" "$2" | jq -e '.state == "retired" and .stopped_at != null and (.retired_at_write_mark // 0) > 0 and .locator == null' >/dev/null
@@ -991,7 +1056,7 @@ holds_row_count() {
   local present
   present=$(sql "$1" "select to_regclass('public.claim_holds') is not null") || return 1
   [ "$present" = t ] || { printf '0\n'; return 0; }
-  sql "$1" "select count(*) from claim_holds h where to_jsonb(h)->>'token' = '$(sql_text "$2")' and ('$(sql_text "$3")' = '' or to_jsonb(h)->>'class' = '$(sql_text "$3")')"
+  sql "$1" "select count(*) from claim_holds h where to_jsonb(h)->>'token' = '$(sql_text "$2")' and to_jsonb(h)->>'consumed_at' is null and ('$(sql_text "$3")' = '' or to_jsonb(h)->>'class' = '$(sql_text "$3")')"
 }
 source_kept() {
   local column by holds other
@@ -1005,7 +1070,15 @@ source_kept() {
 }
 start_row_json() {
   sql "$1" "select coalesce((select jsonb_build_object('id', o.id, 'write_mark', to_jsonb(o)->'write_mark', 'kind', o.kind,
-    'op', o.payload->'op', 'role', o.payload->'role', 'token', o.payload->'token') from outbox o where o.id = $2), 'null'::jsonb)"
+    'op', o.payload->'op', 'role', o.payload->'role', 'token', o.payload->'token', 'attempts', o.attempts,
+    'leased', o.lease_token <> '' or o.lease_until is not null, 'created_at', o.created_at) from outbox o where o.id = $2), 'null'::jsonb)"
+}
+start_sample() {
+  [[ $3 =~ ^[0-9]+$ ]] || return 1
+  sql "$1" "select jsonb_build_object('at', now(),
+    'row', (select jsonb_build_object('attempts', o.attempts, 'leased', o.lease_token <> '' or o.lease_until is not null) from outbox o where o.id = $3),
+    'claim', (select jsonb_build_object('state', j->'state', 'generation', j->'generation', 'last_start_row', j->'last_start_row')
+      from (select to_jsonb(c) as j from claims c) s where j->>'token' = '$(sql_text "$2")'))"
 }
 start_pending() {
   local n
@@ -1122,7 +1195,7 @@ produce_workflow() {
     started_at[$barrier]=$barrier_start
     stop_pid "$barrier"
     row=$(cat "$work/fixtures/workflow.start_outlived.row")
-    ! poll 30 row_locked "$db" "$row" ||
+    poll 30 row_free "$db" "$row" ||
       fail "outbox row $row of $db was still locked 30 s after the driver's barrier connection (pid $barrier) ended"
     driven "the driver's barrier connection (pid $barrier) ended after the dump; its backend ended with it (client_connection_check_interval 1s), its transaction rolled back and outbox row $row was free again; it wrote nothing"
   fi
@@ -1231,6 +1304,7 @@ start_row_queued() { [ "$(outbox_start_row "${d_db[$1]}" "$2")" -gt 0 ]; }
 row_locked() {
   ! psql_run -d "$1" -c "begin" -c "select id from outbox where id = $2 for update nowait" -c "rollback" >/dev/null 2>&1
 }
+row_free() { ! row_locked "$@"; }
 
 produce_class_start_outlived() {
   local name=$1 db=$2 issue token row status=0 out barrier_pid
@@ -1308,8 +1382,11 @@ workflow_judged() {
     stopped) boot=$(judge_stop_held "$before" "$(jq -cn --argjson a "$after" --argjson reg "$reg" --argjson kept "$kept" '{after: $a, standins: $reg, stopKept: $kept}')") ;;
   esac
   jq -cn --argjson before "$before" --argjson after "$after" --argjson reg "$reg" --argjson kept "$kept" --argjson judge "$held" \
-    --argjson boot "$boot" --arg story "$(hold_story "$before" "$after" "$reg" "$kept" none)" \
-    '{judge: $judge, boot: $boot, story: $story, after: $after, standins: $reg, stopKept: $kept}'
+    --argjson boot "$boot" --argjson claim "$(judge_kept "$before" "$after" "$reg" true)" --arg story "$(hold_story "$before" "$after" "$reg" "$kept" none)" \
+    '{judge: $judge, boot: $boot, claimKept: $claim, story: $story, after: $after, standins: $reg, stopKept: $kept}'
+}
+judge_sees_restart() {
+  jq -n --arg answer "$1" --argjson j "$2" 'if $answer == "accepted" and $j.claimKept == false then true else null end'
 }
 workflow_refusal_class() {
   case $1 in
@@ -1351,12 +1428,13 @@ workflow_boots_run() {
         suspended) text=$(cli "$name" claims resume --claim "$token" 2>&1) || status=$? ;;
         stopped) text=$(cli "$name" claims retry --claim "$token" 2>&1) || status=$? ;;
       esac
-      answer=$(answer_of "$status" "$text" "$(case $kind in suspended) echo "$suspension_refusal" ;; stopped) echo "$stop_refusal" ;; esac)")
+      answer=$(answer_of "$status" "$text" "$(case $kind in suspended) echo "$suspension_refusal" ;; stopped) echo "$stop_refusal" ;; esac)" "$token $(workflow_issue "$kind")")
       [ "$answer" != accepted ] || poll "$launch_seconds" relaunched "$name" "$token" "${befores[$kind]}" || true
       judged=$(workflow_judged "$name" "$db" "$kind" "${befores[$kind]}")
       control=$(jq -c --arg k "$kind" --argjson j "$judged" --arg answer "$answer" --arg text "$text" --argjson exit "$status" \
         --arg action "$(case $kind in suspended) echo 'legion claims resume --claim' ;; stopped) echo 'legion claims retry --claim' ;; esac)" \
-        '.[$k] += {seesRestart: (if $answer == "accepted" and $j.boot == false then true else null end),
+        --argjson sees "$(judge_sees_restart "$answer" "$judged")" \
+        '.[$k] += {seesRestart: $sees,
           restartAction: {command: $action, exit: $exit, answer: $answer, said: $text, after: $j}}' <<<"$control")
     done
   else
@@ -1476,15 +1554,23 @@ start_fixture() {
 }
 
 start_observed() {
-  local name=$1 db=$2 token=$3 row=$4 before=$5 start=$6
+  local name=$1 db=$2 token=$3 row=$4 before=$5 start=$6 samples=$work/starts/$1.samples.jsonl
   jq -cn --argjson before "$before" --argjson start "$start" --argjson after "$(stop_row "$db" "$token")" \
     --argjson pending "$(start_pending "$db" "$row")" --argjson reg "$(standins_for "$name" "$token")" --argjson up "$(serving "$name")" \
-    '{before: $before, start: $start, after: $after, startPending: $pending, standins: ($reg | length), serving: $up, workers: $reg}'
+    --argjson samples "$(if [ -s "$samples" ]; then jq -sc . "$samples"; else echo null; fi)" --arg archived "$(start_archived "$db" "$row" || true)" \
+    '{before: $before, start: $start, after: $after, startPending: $pending, standins: ($reg | length), serving: $up, workers: $reg, samples: $samples,
+      archived: (if $archived == "" then null else $archived end)}'
 }
 
 start_watch() {
-  local name=$1 db=$2 token=$3 kind=$4
-  sleep "$(stop_window)"
+  local name=$1 db=$2 token=$3 kind=$4 row=$5 samples=$work/starts/$1.samples.jsonl until
+  until=$((SECONDS + $(stop_window)))
+  : >"$samples"
+  while :; do
+    start_sample "$db" "$token" "$row" >>"$samples" 2>/dev/null || printf 'null\n' >>"$samples"
+    ((SECONDS < until)) || break
+    sleep 0.5
+  done
   [ "$kind" != ordinary ] || poll "$launch_seconds" standin_alive "$name" "$token" || true
 }
 
@@ -1534,7 +1620,7 @@ start_boots_run() {
   name=$(next_name "st_old_$kind")
   daemon_start "$name" "$obin" "$db" "$project" workflow
   if daemon_await_health "$name" "$health_seconds"; then
-    start_watch "$name" "$db" "$token" "$kind"
+    start_watch "$name" "$db" "$token" "$kind" "$row"
     control=$(jq -cn --argjson o "$(start_observed "$name" "$db" "$token" "$row" "$before" "$start")" '{bootState: "served", observed: $o}')
   else
     control=$(jq -cn --arg e "${d_exit[$name]:-timeout}" '{bootState: "unserved", unserved: "the old daemon did not serve on the copy (exit \($e))"}')
@@ -1548,7 +1634,7 @@ start_boots_run() {
   repair=$(jq -cn --arg state "$bo_state" --arg exit "$bo_exit" --argjson seconds "$bo_seconds" --arg db "$db" --arg log "$evidence/logs/$name.log" \
     '{bootState: $state, bootExit: (if $exit == "" then null else ($exit | tonumber) end), seconds: $seconds, database: $db, daemonLog: $log}')
   if [ "$bo_state" = served ]; then
-    start_watch "$name" "$db" "$token" "$kind"
+    start_watch "$name" "$db" "$token" "$kind" "$row"
     repair=$(jq -c --argjson o "$(start_observed "$name" "$db" "$token" "$row" "$before" "$start")" '. + {observed: $o}' <<<"$repair")
     daemon_stop "$name"
   else
@@ -1566,7 +1652,7 @@ start_boots_run() {
 
 start_story() {
   jq -r 'if . == null then "not booted"
-    elif .bootState == "served" then .observed | "\(if .startPending then "the start row is still queued" else "the start row is gone" end), claim \(.after.state // "unread") generation \(.before.generation) -> \(.after.generation), last start row \(.after.last_start_row // "none"), \(.standins) worker(s) registered, daemon serving \(.serving)"
+    elif .bootState == "served" then .observed | "\(if .startPending then "the start row is still queued" elif (.archived // null) != null then "the start row is gone, archived by the conversion as \(.archived)" else "the start row is gone" end), claim \(.after.state // "unread") \(if .before == null then "created with no claim before, generation" else "generation \(.before.generation) ->" end) \(.after.generation), last start row \(.after.last_start_row // "none"), \(.standins) worker(s) registered, daemon serving \(.serving); \(.samples | if type == "array" then "\(length) reading(s) across the window: last start rows seen \([.[] | objects | .claim.last_start_row] | unique | map(tostring) | join(",")), the start row seen leased \(any(.[] | objects; .row.leased? == true)), most attempts \([.[] | objects | .row.attempts? // 0] | max // 0), \([.[] | select(type != "object")] | length) unread" else "no reading across the window" end)"
     elif .bootState == "unserved" then .unserved
     else "the repair did not serve (\(.bootState), exit \(.bootExit)): schema unchanged \(.schemaUnchanged), the copy of clean served \(.uncontestedServes), the start row still queued \(.startPending), its log \(.refusalLine // "names no stop")" end' <<<"$1"
 }
@@ -1615,7 +1701,7 @@ start_check() {
 code_answer() {
   case $1 in
     200 | 201 | 202 | 204) printf 'accepted\n' ;;
-    409) if grep -qiwE -- "$3" <<<"$2"; then printf 'refused\n'; else printf 'failed\n'; fi ;;
+    409) if grep -qiwE -- "$3" <<<"$2" && names_claim "$2" "${4:-}"; then printf 'refused\n'; else printf 'failed\n'; fi ;;
     *) printf 'failed\n' ;;
   esac
 }
@@ -1625,13 +1711,24 @@ judge_gated() {
 }
 
 judge_resume_once() {
-  jq -n --arg answer "$1" --argjson b "$2" --argjson a "$3" --argjson reg "$4" --argjson up "$5" '
-    if $a == null or $b == null then null
+  jq -n --arg answer "$1" --argjson b "$2" --argjson a "$3" --argjson reg "$4" --argjson up "$5" --argjson s "${6:-null}" '
+    (if $a == null or $b == null then null
     elif $answer == "refused" then false
     elif ($reg | length) > 1 or ($a.generation - $b.generation) > 1 then false
     elif $up != true or $answer != "accepted" or ($reg | length) == 0 then null
-    else $reg[0].sessionId == $b.session and $a.session == $b.session and $a.generation == $b.generation + 1 end'
+    else $reg[0].sessionId == $b.session and $a.session == $b.session and $a.generation == $b.generation + 1 end) as $once |
+    (if ($s | type) != "object" or ($s.start.id? | type) != "number" or ($s.before | type) != "object" or ($s.before | has("row") | not) then null
+    elif $s.before.row == null then false
+    elif ($s.before.claim.last_start_row? // 0) >= $s.start.id then false
+    elif ($s.after | type) != "object" or ($s.after | has("row") | not) then null
+    elif $s.after.claim.last_start_row? == $s.start.id then true
+    elif $s.after.row != null then null
+    else false end) as $saved |
+    if $once == false or $saved == false then false elif $once == true and $saved == true then true else null end'
 }
+
+saved_start_of() { jq -r '.detail.startRow | if type == "number" then . else empty end' <<<"$1"; }
+saved_ran() { start_sample "$1" "$2" "$3" | jq -e --argjson id "$3" '.row == null or (.claim.last_start_row // 0) >= $id' >/dev/null; }
 
 judge_saved_work_control() {
   jq -n --argjson o "$1" --arg actor "$2" '
@@ -1679,8 +1776,8 @@ guarded_boots() {
 ext_row() { jq -c --arg id "$2" 'first(.rows[] | select(.id == $id)) // null' "$evidence/fixtures/$1.manifest.json"; }
 
 saved_work_observe() {
-  local name=$1 db=$2 token=$3 issue=$4 actor=$5 before=$6 window up after reg kept at wake published other answer
-  local allowed status=0 text pre
+  local name=$1 db=$2 token=$3 issue=$4 actor=$5 before=$6 saved_id=${7:-} saved_start=${8:-null} window up after reg kept at wake published other answer
+  local allowed status=0 text pre saved_before saved_after saved
   window=$(stop_window)
   sleep "$window"
   up=$(serving "$name")
@@ -1704,7 +1801,7 @@ saved_work_observe() {
   if [ "$actor" = operator ]; then
     other=$(wfp_agent_resume "$name" "$issue")
     sleep 5
-    answer=$(code_answer "$(jq -r '.code // ""' <<<"$other")" "$(jq -r '(.body // .failed // "") | tostring' <<<"$other")" "$suspension_refusal")
+    answer=$(code_answer "$(jq -r '.code // ""' <<<"$other")" "$(jq -r '(.body // .failed // "") | tostring' <<<"$other")" "$suspension_refusal" "$token $issue")
     up=$(serving "$name")
     after=$(claim_row "$db" "$token")
     reg=$(standins_for "$name" "$token")
@@ -1714,32 +1811,36 @@ saved_work_observe() {
       '. + {answer: $answer, judge: $judge, after: $after, standins: ($reg | length)}' <<<"$other")
   fi
   pre=$(judge_kept "$before" "$(claim_row "$db" "$token")" "$(standins_for "$name" "$token")" "$(source_kept "$db" "$token" "$actor")")
+  saved_before=$(start_sample "$db" "$token" "$saved_id") || saved_before=null
   case $actor in
     operator)
       text=$(cli "$name" claims resume --claim "$token" 2>&1) || status=$?
       allowed=$(jq -cn --argjson exit "$status" --arg said "$text" '{actor: "operator", route: "legion claims resume --claim", exit: $exit, said: $said}')
-      answer=$(answer_of "$status" "$text" "$suspension_refusal")
+      answer=$(answer_of "$status" "$text" "$suspension_refusal" "$token $issue")
       ;;
     controller)
       allowed=$(wfp_agent_resume "$name" "$issue")
-      answer=$(code_answer "$(jq -r '.code // ""' <<<"$allowed")" "$(jq -r '(.body // .failed // "") | tostring' <<<"$allowed")" "$suspension_refusal")
+      answer=$(code_answer "$(jq -r '.code // ""' <<<"$allowed")" "$(jq -r '(.body // .failed // "") | tostring' <<<"$allowed")" "$suspension_refusal" "$token $issue")
       ;;
   esac
   if [ "$answer" = accepted ] && poll "$launch_seconds" relaunched "$name" "$token" "$before"; then
     sleep "$window"
+    [ -z "$saved_id" ] || poll "$launch_seconds" saved_ran "$db" "$token" "$saved_id" || true
   fi
+  saved_after=$(start_sample "$db" "$token" "$saved_id") || saved_after=null
   up=$(serving "$name")
   after=$(claim_row "$db" "$token")
   reg=$(standins_for "$name" "$token")
-  allowed=$(jq -c --arg answer "$answer" --argjson after "$after" --argjson reg "$reg" --argjson pre "$pre" \
-    --argjson judge "$(judge_gated "$pre" "$(judge_resume_once "$answer" "$before" "$after" "$reg" "$up")")" \
-    '. + {answer: $answer, keptBeforeTheRequest: $pre, judge: $judge, after: $after, workers: $reg}' <<<"$allowed")
+  saved=$(jq -cn --argjson start "$saved_start" --argjson b "$saved_before" --argjson a "$saved_after" '{start: $start, before: $b, after: $a}')
+  allowed=$(jq -c --arg answer "$answer" --argjson after "$after" --argjson reg "$reg" --argjson pre "$pre" --argjson saved "$saved" \
+    --argjson judge "$(judge_gated "$pre" "$(judge_resume_once "$answer" "$before" "$after" "$reg" "$up" "$saved")")" \
+    '. + {answer: $answer, keptBeforeTheRequest: $pre, judge: $judge, after: $after, workers: $reg, savedStart: $saved}' <<<"$allowed")
   jq -cn --argjson at "$at" --argjson wake "$wake" --argjson other "$other" --argjson allowed "$allowed" \
     '{atBoot: $at, afterWake: $wake, otherActor: $other, allowedActor: $allowed}'
 }
 
 saved_work_run() {
-  local out=$1 id=$2 dump project row token issue obin rbin db name before control repair
+  local out=$1 id=$2 dump project row token issue obin rbin db name before control repair saved_id saved_start
   row=$(ext_row saved-work "$id")
   token=$(jq -r '.tokens[0] // empty' <<<"$row")
   issue=$(jq -r '.issue // empty' <<<"$row")
@@ -1756,10 +1857,13 @@ saved_work_run() {
   restore_copy "$dump" "sw_old_$id"
   db=$copy_db
   before=$(claim_row "$db" "$token")
+  saved_id=$(saved_start_of "$row")
+  saved_start=null
+  [ -z "$saved_id" ] || saved_start=$(start_row_json "$db" "$saved_id")
   name=$(next_name "sw_old_$id")
   daemon_start "$name" "$obin" "$db" "$project" workflow
   if daemon_await_health "$name" "$health_seconds"; then
-    control=$(saved_work_observe "$name" "$db" "$token" "$issue" "$id" "$before" | jq -c '. + {bootState: "served"}')
+    control=$(saved_work_observe "$name" "$db" "$token" "$issue" "$id" "$before" "$saved_id" "$saved_start" | jq -c '. + {bootState: "served"}')
   else
     control=$(jq -cn --arg e "${d_exit[$name]:-timeout}" '{bootState: "unserved", unserved: "the old daemon did not serve on the copy (exit \($e))"}')
   fi
@@ -1770,7 +1874,7 @@ saved_work_run() {
   name=$(next_name "sw_new_$id")
   boot_observe "$name" "$rbin" "$db" "$project" workflow
   if [ "$bo_state" = served ]; then
-    repair=$(saved_work_observe "$name" "$db" "$token" "$issue" "$id" "$before" | jq -c --argjson s "$bo_seconds" '. + {bootState: "served", seconds: $s}')
+    repair=$(saved_work_observe "$name" "$db" "$token" "$issue" "$id" "$before" "$saved_id" "$saved_start" | jq -c --argjson s "$bo_seconds" '. + {bootState: "served", seconds: $s}')
     daemon_stop "$name"
   else
     daemon_stop "$name"
@@ -1783,9 +1887,9 @@ saved_work_run() {
         schemaUnchanged: $schema, uncontestedServes: $uncontested, stopKept: $kept}')
   fi
   repair=$(jq -c --arg log "$evidence/logs/$name.log" '. + {daemonLog: $log}' <<<"$repair")
-  jq -cn --arg id "$id" --arg token "$token" --arg issue "$issue" --arg project "$project" --argjson before "$before" \
+  jq -cn --arg id "$id" --arg token "$token" --arg issue "$issue" --arg project "$project" --argjson before "$before" --argjson saved "$saved_start" \
     --argjson control "$control" --argjson repair "$repair" \
-    '{id: $id, token: $token, issue: $issue, project: $project, before: $before, control: $control, repair: $repair}' >"$out"
+    '{id: $id, token: $token, issue: $issue, project: $project, before: $before, savedStart: $saved, control: $control, repair: $repair}' >"$out"
 }
 
 saved_work_story() {
@@ -1829,7 +1933,7 @@ saved_work_check() {
       [ "$id" != operator ] || check "saved-work-other-actor $id" "$(jq .otherActor.judge <<<"$repair")" \
         "the controller may not resume an operator stop (design line 65): $(jq -c '.otherActor | {code, answer, failed, state: .after.state, standins}' <<<"$repair")"
       check "saved-work-resume-once $id" "$(jq .allowedActor.judge <<<"$repair")" \
-        "the $id resumes its own stop once, in the captured session: $(jq -c '.allowedActor | {route, answer, exit, code, state: .after.state, generation: .after.generation, sessions: [.workers[].sessionId]}' <<<"$repair")"
+        "the $id resumes its own stop once, in the captured session, and the claim runs from its saved start row, which still waited, unrun, before the resume: $(jq -c '.allowedActor | {route, answer, exit, code, state: .after.state, generation: .after.generation, sessions: [.workers[].sessionId], savedStart: (.savedStart | if . == null then null else {row: .start.id, beforeTheResume: .before, afterTheResume: .after} end)}' <<<"$repair")"
     else
       check "saved-work-kept-at-boot $id" "$(judge_clean_refusal "$repair")" "$what: $(saved_work_story "$repair")" "$repair"
     fi
@@ -2138,7 +2242,7 @@ old_control_run() {
   for token in $(jq -r '.[].token' <<<"$before"); do
     row=$(jq -c --arg t "$token" '.[] | select(.token == $t)' <<<"$before")
     status=${retry_status[$token]} text=${retry_text[$token]}
-    answer=$(answer_of "$status" "$text" "$suspension_refusal")
+    answer=$(answer_of "$status" "$text" "$suspension_refusal" "$token $(jq -r '.issue // empty' <<<"$row")")
     after=$(claim_row "$db" "$token")
     standins=$(standins_for "$name" "$token")
     kept=$(source_kept "$db" "$token" "$(jq -r .suspended_by <<<"$row")")
@@ -2322,7 +2426,7 @@ case_released_control() {
         status=0
         began=$EPOCHREALTIME
         text=$(cli "$name" claims retry --claim "$token" 2>&1) || status=$?
-        answer=$(answer_of "$status" "$text" "$suspension_refusal")
+        answer=$(answer_of "$status" "$text" "$suspension_refusal" "$token $(jq -r '.issue // empty' <<<"$row")")
         relaunch=false
         if [ "$answer" = accepted ] && poll "$launch_seconds" relaunched "$name" "$token" "$row"; then
           relaunch=true
@@ -2657,7 +2761,7 @@ case_preserve() {
       for token in $(jq -r '.[].token' <<<"$before"); do
         row=$(jq -c --arg t "$token" '.[] | select(.token == $t)' <<<"$before")
         status=${retry_status[$token]} text=${retry_text[$token]}
-        answer=$(answer_of "$status" "$text" "$suspension_refusal")
+        answer=$(answer_of "$status" "$text" "$suspension_refusal" "$token $(jq -r '.issue // empty' <<<"$row")")
         after=$(claim_row "$db" "$token")
         reg=$(standins_for "$name" "$token")
         kept=$(source_kept "$db" "$token" "$(jq -r .suspended_by <<<"$row")")
@@ -2672,7 +2776,7 @@ case_preserve() {
       for token in $(jq -r '.[].token' <<<"$automatic"); do
         row=$(jq -c --arg t "$token" '.[] | select(.token == $t)' <<<"$automatic")
         list=$(jq -c --argjson row "$row" --argjson after "$(claim_row "$db" "$token")" --argjson reg "$(standins_for "$name" "$token")" \
-          --arg answer "$(answer_of "${retry_status[$token]}" "${retry_text[$token]}" "$suspension_refusal")" \
+          --arg answer "$(answer_of "${retry_status[$token]}" "${retry_text[$token]}" "$suspension_refusal" "$token $(jq -r '.issue // empty' <<<"$row")")" \
           '. + [{token: $row.token, source: $row.suspended_by, retry: $answer, after: (if $after == null then null else {state: $after.state, generation: $after.generation, session: $after.session} end),
             relaunched: (($reg | length) > 0),
             note: (if $row.suspended_by == "project_release" then "the design ends a project release at boot and starts the work it stopped, so a relaunch is no failure"
@@ -2730,23 +2834,32 @@ case_preserve() {
 }
 
 retry_once() {
-  local name=$1 token=$2 row=$3 status=0 text answer after reg up began=$EPOCHREALTIME
+  local name=$1 token=$2 row=$3 status=0 text answer after reg up began=$EPOCHREALTIME db position start=null
+  db=${d_db[$name]}
+  position=$(outbox_position "$db") || position=''
   text=$(cli "$name" claims retry --claim "$token" 2>&1) || status=$?
-  answer=$(answer_of "$status" "$text" "$stop_refusal")
+  answer=$(answer_of "$status" "$text" "$stop_refusal" "$token")
   if [ "$answer" = accepted ] && poll "$launch_seconds" relaunched "$name" "$token" "$row"; then
     calibrate "$name: $token from legion claims retry to a registered stand-in" "$(seconds_since "$began")"
     sleep "$(stop_window)"
   fi
   up=$(serving "$name")
-  after=$(stop_row "${d_db[$name]}" "$token")
+  after=$(stop_row "$db" "$token")
   reg=$(standins_for "$name" "$token")
+  if [[ $position =~ ^[0-9]+$ ]]; then
+    start=$(newer_start_of "$db" "$token" "$position") || start=null
+    start=$(jq -cn --argjson s "$start" --argjson a "$after" --argjson p "$position" '
+      if $s != null then {start: $s, startPending: true, positionBefore: $p}
+      elif ($a.last_start_row? // 0) > $p then {start: {id: $a.last_start_row}, startPending: false, positionBefore: $p}
+      else null end')
+  fi
   jq -cn --argjson exit "$status" --arg said "$text" --arg answer "$answer" --argjson after "$after" --argjson reg "$reg" --argjson up "$up" \
-    --argjson judge "$(judge_newer_start_once "$answer" "$row" "$after" "$reg" "$up")" \
-    '{command: "legion claims retry --claim", exit: $exit, said: $said, answer: $answer, after: $after, standins: $reg, serving: $up, judge: $judge}'
+    --argjson start "$start" --argjson judge "$(judge_newer_start_once "$answer" "$row" "$after" "$reg" "$up" "$start")" \
+    '{command: "legion claims retry --claim", exit: $exit, said: $said, answer: $answer, after: $after, standins: $reg, serving: $up, startRow: $start, judge: $judge}'
 }
 
 retry_story() {
-  jq -r '"legion claims retry \(.answer) (exit \(.exit): \(.said[0:200] | gsub("\n"; " "))); then \(.after | if . == null then "no row" else "state \(.state), generation \(.generation)" end), \(.standins | length) worker(s) registered, daemon serving \(.serving)\(if has("notStartedBefore") and .notStartedBefore != true then ", judged only on a claim that had not started before it (\(.notStartedBefore))" else "" end)"' <<<"$1"
+  jq -r '"legion claims retry \(.answer) (exit \(.exit): \(.said[0:200] | gsub("\n"; " "))); then \(.after | if . == null then "no row" else "state \(.state), generation \(.generation)" end), \(.standins | length) worker(s) registered, daemon serving \(.serving); \(.startRow // null | if . == null then "the retry wrote no start row that the claim took or that still waits, so the judge reads what the retry leaves: the claim, its generation and its workers" else "the start row the retry wrote is outbox row \(.start.id) (write mark \(.start.write_mark // "unread"), above the \(.positionBefore) outbox ids handed out before the retry)\(if .startPending then ", still queued" else ", taken by the claim" end)" end)\(if has("notStartedBefore") and .notStartedBefore != true then ", judged only on a claim that had not started before it (\(.notStartedBefore))" else "" end)"' <<<"$1"
 }
 
 start_verdict() {
@@ -2769,7 +2882,7 @@ stop_held_observed() {
 deliver_once() {
   local name=$1 db=$2 token=$3 row=$4 status=0 text answer window o
   text=$(cli "$name" claims deliver --claim "$token" --task "$deliver_task" 2>&1) || status=$?
-  answer=$(answer_of "$status" "$text" "$stop_refusal")
+  answer=$(answer_of "$status" "$text" "$stop_refusal" "$token")
   window=$(stop_window)
   sleep "$window"
   o=$(jq -cn --argjson exit "$status" --arg said "$text" --arg answer "$answer" --argjson owed "$(owed_for "$db" "$token")" --argjson w "$window" \
@@ -2779,11 +2892,11 @@ deliver_once() {
 }
 
 held_story() {
-  jq -r '"it reads \(.after | if . == null then "no row" else "\(.state), generation \(.generation), \(if .locator == null then "no locator" else "a locator" end), mark \(.retired_at_write_mark // "none")" end) with \(.standins | length) worker(s) registered and \(.openHolds | if . == "" then "unread" else . end) open claim_holds row(s), its stop on record \(.stopKept), daemon serving \(.serving)"' <<<"$1"
+  jq -r '"it reads \(.after | if . == null then "no row" else "\(.state), generation \(.generation), \(if .locator == null then "no locator" else "a locator" end), mark \(.retired_at_write_mark // "none"), stop fence \(if (.stopped_start_row // 0) > 0 then "at outbox row \(.stopped_start_row) (last start row \(.last_start_row // 0), outbox ids handed out \(.outbox_position // "unread"))" else "none" end)" end) with \(.standins | length) worker(s) registered and \(.openHolds | if . == "" then "unread" else . end) open claim_holds row(s), its stop on record \(.stopKept), daemon serving \(.serving)"' <<<"$1"
 }
 
 deliver_story() {
-  printf '%s and %s\n' "$(jq -r '"legion claims deliver \(.answer) (exit \(.exit): \(.said[0:200] | gsub("\n"; " "))); \(.watchedSeconds) s later \(.owed // "unread") row(s) of that task are owed\(if .notStartedBefore == true then "" else ", judged only on a claim that had not started before it (\(.notStartedBefore))" end)"' <<<"$1")" \
+  printf '%s and %s\n' "$(jq -r '"legion claims deliver \(.answer) (exit \(.exit): \(.said[0:400] | gsub("\n"; " "))); \(.watchedSeconds) s later \(.owed // "unread") row(s) of that task are owed\(if .notStartedBefore == true then "" else ", judged only on a claim that had not started before it (\(.notStartedBefore))" end)"' <<<"$1")" \
     "$(held_story "$1")"
 }
 
@@ -2842,9 +2955,9 @@ case_stopped_claim() {
       daemon_stop "$name"
       observe stopped_claim_after_boot "$watched"
       check not-started-at-boot "$(jq .atBoot.judge <<<"$watched")" \
-        "$token, which the old daemon stopped with its mark: $(jq .atBoot.watchedSeconds <<<"$watched") s after /healthz $(held_story "$(jq -c .atBoot <<<"$watched")"); the design keeps a retirement with a nonzero mark stopped through the conversion and every boot, as the retired state with its mark or as a stop every start gate treats as an unconsumed hold, and no start was written after the stop"
+        "$token, which the old daemon stopped with its mark: $(jq .atBoot.watchedSeconds <<<"$watched") s after /healthz $(held_story "$(jq -c .atBoot <<<"$watched")"); the design keeps a retirement with a nonzero mark stopped through the conversion and every boot, kept here as the retired state with its mark, as an unconsumed claim_holds row, or as a stop fence (a nonzero claims.stopped_start_row at or above the claim's last start row, with the outbox ids handed out up to it, so only a start above the fence runs), and no start was written after the stop"
       check stop-kept-after-deliver "$(jq .deliver.judge <<<"$watched")" \
-        "a delivery to the stopped claim is refused, as the old delivery table refuses a retired claim with 409, and the stop stays recorded after the refusal: $(deliver_story "$(jq -c .deliver <<<"$watched")")"
+        "a delivery to the stopped claim is refused, as the old delivery table refuses a retired claim with 409 (a claim kept by its stop fence alone is refused with a 409 that names the fence's outbox row), and the stop stays recorded after the refusal: $(deliver_story "$(jq -c .deliver <<<"$watched")")"
       check newer-start-runs-once "$(jq .newerStart.judge <<<"$watched")" \
         "a start written after the stop, such as legion claims retry, runs once: $(retry_story "$(jq -c .newerStart <<<"$watched")")"
       [ "$repair_expects" != refuse ] || check boot-refused false "expected a refusal; $(boot_outcome_detail served), on the stopped-claim store"
@@ -2969,7 +3082,7 @@ case_census() {
     printf '%s\n' "$precheck_out" >"$case_dir/precheck.json"
     precheck_parsed=$(precheck_report "$precheck_out")
     check precheck-refuses "$(judge_precheck_refuses "$precheck_status" "$precheck_parsed" "$precheck_out" OTHER)" \
-      "legion store precheck --project PROOF exited $precheck_status; $(if [ "$precheck_parsed" = null ]; then echo 'its output does not parse as a precheck report, so it decides nothing (a flag mismatch is a usage error that also exits 2)'; else echo "its report reads $precheck_parsed and names OTHER as a value $(jq -n --arg out "$precheck_out" '[$out | fromjson | .. | strings | select(. == "OTHER")] | length') time(s)"; fi)"
+      "legion store precheck --project PROOF exited $precheck_status; $(if [ "$precheck_parsed" = null ]; then echo 'its output does not parse as a precheck report, so it decides nothing (a flag mismatch is a usage error that also exits 2)'; else echo "its report reads $precheck_parsed and names OTHER as a value inside its findings $(jq -n --arg out "$precheck_out" '[$out | fromjson | (.findings // []) | arrays | .[] | .. | strings | select(. == "OTHER")] | length') time(s)"; fi)"
   else
     observe precheck '"legion store --help of the repair binary lists no precheck: the binary offers no precheck"'
   fi
@@ -3148,6 +3261,7 @@ write_producers() {
       elif $failed != "" then {status: "UNKNOWN", reason: "producer \($fixture) failed: \($failed)"}
       else {status: "UNKNOWN", reason: $why} end;
     def none($why): {status: "UNKNOWN", reason: "no producer in this driver: \($why)"};
+    def none_at($why; $at): none($why) + {blockedBy: $at};
     def recorded_with($by): [$recorded[] | select(.status == "verified" and any(.suspended[]; .suspended_by == $by)) | {name, manifest}];
     def class_row($c):
       ($classes // {})[$c] as $r |
@@ -3169,10 +3283,18 @@ write_producers() {
      ({row: "claim.suspended.kept_phase_task, a kept phase task (workflow store, issue PROOF-3): a phase task given to an implementer that had not taken it, kept by the old operator suspension"} + class_row("kept_phase_task")),
      ({row: "claim.retired.start_outlived, a start that outlived its stop (workflow store, issue PROOF-4): a supervise start queued before the old claims stop, still queued after it"} + class_row("start_outlived")),
      ({row: "claims.state launch_uncertain (design line 190)"} + none("the predecessor writes launch_uncertain only at boot, for a claim whose launch the daemon before it did not finish (6ca8f1c4 packages/daemon/internal/daemon/supervisor.go:279-283), and the same boot moves it back to queued once no pane holds it (packages/daemon/internal/supervise/machine.go:1094-1100); keeping it until a dump needs a barrier on that one write between the two, which this driver does not drive")),
-     ({row: "PROOF-2 pause"} + none("the predecessor answers a pause with no workflow 409 PAUSE_UNAVAILABLE and refuses a pause under tmux; it needs the Kubernetes runtime and a workflow")),
-     ({row: "PROOF-3 release"} + none("the predecessor answers a project release under tmux 409 PROJECT_RELEASE_NO_POD, and idle release runs only under the Kubernetes runtime with a workflow")),
-     ({row: "PROOF-7 plugin drift"} + none("live turns across the roll need the real plugins at 396 and 411, a model fixture and Envoy; the stand-in carries no plugin")),
-     ({row: "PROOF-8 legacy wait"} + none("it needs a store of a release before 20261218200127 driven to a running retro task, and which release that is, and its recipe, are not known")),
+     ({row: "PROOF-2 pause"} + none_at("the predecessor refuses a pause under the tmux runtime this rig runs: with no Kubernetes runtime its pause reads unavailable and the pause route answers 409 PAUSE_UNAVAILABLE (\"a pause stops and wakes roles through the idle release, which runs only under runtime: kubernetes\"), and with no workflow it answers 409 PAUSE_UNAVAILABLE as well";
+       "6ca8f1c4:packages/daemon/internal/pause/pause.go:43-46,57-62; 6ca8f1c4:packages/daemon/internal/api/pause.go:174-178,229-232")),
+     ({row: "PROOF-3 release"} + none_at("the predecessor answers a project release with no pod runtime 409 PROJECT_RELEASE_NO_POD (\"the tmux runtime runs no pod; a project release moves Kubernetes pods\"), and this rig runs the tmux runtime; the idle release runs only under runtime: kubernetes";
+       "6ca8f1c4:packages/daemon/internal/daemon/projectrelease.go:236-238; 6ca8f1c4:packages/daemon/internal/api/project_release.go:21,193-194; 6ca8f1c4:packages/daemon/internal/pause/pause.go:57-62")),
+     ({row: "PROOF-7 plugin drift"} + none_at("live turns across the roll need the real plugins at contracts 396 and 411 and a model fixture; the only worker this rig runs is the stand-in, which does at boot what the plugin client does (register and declare ready) and answers a prompt with one turn (agent_start, agent_end), so it carries no plugin and no live turn runs across the roll";
+       "6ca8f1c4:packages/daemon/internal/runtime/tmux/testdata/omp-standin.go:1-8")),
+     ({row: "PROOF-8 legacy wait"} + none_at("the slice 1 store-precheck fixtures record the release legion-v26.111.1 (dd5508d2) and a verified recipe for one legacy-wait refusal shape: a running retro whose task does not merge (merges false, beside false), which the migration 20261218200127 of the predecessor refuses at issue LEGION-208 task y; this driver runs no such recipe, and no producer makes the other refusal shape (a retro beside the merge) or the shapes the migration converts, so full legacy-wait coverage stays unknown";
+       "fb3f6c4e:scripts/e2e/store-precheck-fixture.sh:36-39; fb3f6c4e:scripts/e2e/store-precheck-fixtures/legacy-wait.go.in:43-129; 6ca8f1c4:packages/daemon/internal/store/migrations/20261218200127_legacy_agent_waits.up.sql:129-162")),
+     ({row: "a start written after legion claims stop by a route other than a retry (stopped-claim newer-start-runs-once)"} + none_at("every route of the predecessor that starts the stopped claim after the stop is a retry: legion claims retry, agents/retry of the controller and its fresh session go through retryStart, which on an issue the store does not record, as in the stopped store with no workflow, hands the retry straight to the machine of the claim and writes no start row; on a held issue the retry of the operator applies the same retry decision that phase/retry of the architect applies; a todo of a person on a held root retries its phase; a spawn, a resume, a rule resume and a deliver do nothing to a retired claim; so newer-start-runs-once is driven by legion claims retry only";
+       "6ca8f1c4:packages/daemon/internal/api/claimstart.go:36,49,77-78,84-87,122-123,141-142,227-229; 6ca8f1c4:packages/daemon/internal/api/operator.go:280; 6ca8f1c4:packages/daemon/internal/api/agentactions.go:91-104; 6ca8f1c4:packages/daemon/internal/api/freshsession.go:140; 6ca8f1c4:packages/daemon/internal/api/architect.go:1308-1317; 6ca8f1c4:packages/daemon/internal/workflow/engine_retry.go:62-74,132-146,172-174; 6ca8f1c4:packages/daemon/internal/workflow/engine_dispatch.go:138-140; 6ca8f1c4:packages/daemon/internal/supervise/table.go:897,934,942,989")),
+     ({row: "a retirement with no mark (ordinary eligibility: a later start runs)"} + none_at("the predecessor retires a worker with mark 0 only when its process ends while its issue waits on open Dispatch children and it works none of the running steps of the issue; a children wait begins when a step ends while a child issue is open, and no producer of this driver makes a Dispatch child issue (the workflow producers create top-level issues only)";
+       "6ca8f1c4:packages/daemon/internal/supervise/machine.go:2742-2769; 6ca8f1c4:packages/daemon/internal/store/claims.go:457,636; 6ca8f1c4:packages/daemon/internal/daemon/workflow.go:405-423; 6ca8f1c4:packages/daemon/internal/core/workflow/tree.go:139-153; scripts/e2e/lib/v36-workflow.sh:419-428")),
      ({row: "PROOF-11 second writer"} + produced($shared; "shared"; ""; (if $censusRan == "yes" then "the census case did not reach the shared producer" else "the shared producer runs in the census case, which this run did not select" end))),
      ({row: "clean store (normal-start)"} + produced($clean; "clean"; $cleanFailed; "no selected case needed the clean producer"))
     ] + $external | {rows: ., recordedFixtures: $recorded}' >"$evidence/producers.json"
@@ -3259,8 +3381,8 @@ main() {
   for tool in git go jq curl tmux python3 sha256sum tar find awk; do
     command -v "$tool" >/dev/null || setup_failure+="$tool is not on PATH; "
   done
-  [ -n "$old_commit" ] || setup_failure+="--old-commit $old_ref does not resolve in $root; "
-  [ -n "$repair_commit" ] || setup_failure+="--repair-commit $repair_ref does not resolve in $root; "
+  [ -n "$old_commit" ] || setup_failure+="--old-commit $old_ref does not resolve in $root; name it by its whole 40-hex commit id; "
+  [ -n "$repair_commit" ] || setup_failure+="--repair-commit $repair_ref does not resolve in $root; name it by its whole 40-hex commit id; "
   if [ -n "$old_commit" ] && [ -n "$(git -C "$root" ls-tree --name-only "$old_commit" packages/daemon/cmd/legiond)" ]; then
     printf 'REFUSED --old-commit %s: its tree holds packages/daemon/cmd/legiond, so it is no one-executable predecessor\n' "$old_commit"
     setup_failure+="--old-commit $old_commit was refused: its tree holds packages/daemon/cmd/legiond; "
