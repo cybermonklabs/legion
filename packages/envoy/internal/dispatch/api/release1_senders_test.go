@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -58,7 +59,7 @@ func TestTheSweepLeavesARelease1PostAlone(t *testing.T) {
 		comment := rig.supersededAttempt(issue)
 		before := storetest.LaterReleaseRows(t, database, []string{comment}, storetest.PostCommentSideReads...)
 		commits.Arm(func() { rig.nameAttemptByMessageIntent(issue, comment, 1) })
-		if err := served.settleSupersededMentions(context.Background()); err != nil {
+		if err := served.settleSupersededMentions(store.WithSystemWork(context.Background())); err != nil {
 			t.Fatalf("the sweep's superseded pass: %v", err)
 		}
 		if !commits.Fired() {
@@ -79,7 +80,7 @@ func TestTheSweepLeavesARelease1PostAlone(t *testing.T) {
 		gone := rig.strandMentions(issue, 1, "9 minutes", false)[0]
 		before := storetest.LaterReleaseRows(t, database, []string{gone}, storetest.PostCommentSideReads...)
 		commits.Arm(func() { rig.nameAttemptByMessageIntent(issue, gone, 1) })
-		if err := served.settleUndeliverable(context.Background()); err != nil {
+		if err := served.settleUndeliverable(store.WithSystemWork(context.Background())); err != nil {
 			t.Fatalf("the sweep's undeliverable pass: %v", err)
 		}
 		if !commits.Fired() {
@@ -93,7 +94,7 @@ func TestTheSweepLeavesARelease1PostAlone(t *testing.T) {
 	})
 	t.Run("a batch of the later release's superseded attempts ahead of one of this build", func(t *testing.T) {
 		t.Parallel()
-		ctx := context.Background()
+		ctx := store.WithSystemWork(context.Background())
 		handler, database, _, served := newRegisteredTestServer(t, testServerOptions{clock: clocktest.Held()})
 		served.sweepBatch = 2
 		rig := sweepRig{t: t, database: database}
@@ -122,7 +123,7 @@ func TestTheSweepLeavesARelease1PostAlone(t *testing.T) {
 			t.Errorf("the later release's carried posts changed:\n%s", storetest.LaterReleaseDiff(before, after))
 		}
 	})
-	ctx := context.Background()
+	ctx := store.WithSystemWork(context.Background())
 	listener, sends := newBroadcastListener(t, agentSessions)
 	statements := &storetest.StatementArgsRecorder{}
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
