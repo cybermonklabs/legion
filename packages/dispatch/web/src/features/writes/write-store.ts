@@ -28,6 +28,7 @@ import { indexedDbFiles, type KeptFiles } from "./kept-files";
 import {
   endedWithoutVerdict,
   KEYED_SEND_ATTEMPT_MS,
+  keySpent,
   retriesUnderItsKey,
   SEND_DEADLINE_MS,
   SendStoppedError,
@@ -35,7 +36,7 @@ import {
   WriteDiscardedError,
   writeUnderKey,
 } from "./keyed-write";
-import { clearCopies } from "./restart-copies";
+import { clearCopies, type Copy, takeCopy } from "./restart-copies";
 import type { Shape } from "./tab-storage";
 import { type GroupPick, together, WriteGroups, type WritePick } from "./write-groups";
 import {
@@ -46,6 +47,7 @@ import {
   keptRefusal,
   keptRequest,
   type Presentation,
+  readKeptWrite,
   refusalFrom,
   requestFrom,
   resumesOnItsOwn,
@@ -848,6 +850,34 @@ export class Writes {
     for (const kind of kinds.values()) kind.reset?.();
   }
 
+  recoveredWrite(copy: Copy, login: string): KeptWrite | undefined {
+    const kept = readKeptWrite(copy.value, copy.name, login);
+    if (kept === undefined || !kept.keyed || keySpent(kept.carried, kept.key, Date.now())) return;
+    const kind = kinds.get(kept.kind);
+    if (kind === undefined || !kind.kept(kept.detail)) return;
+    if (kept.request === null || "form" in kept.request) return;
+    if (!kept.request.path.startsWith("/api/") || !goesUnderKey(kept.request.method)) return;
+    return kept;
+  }
+
+  async takeRecovered(copy: Copy, login: string, action: "retry" | "discard") {
+    await takeCopy(copy, () => {
+      if (login !== signedInLogin(this.#client) || login !== this.#login || this.#lapsed ||
+          this.#signingOut.has(login) || this.#signingOutElsewhere.has(login)) return false;
+      if (action === "discard") return true;
+      const kept = this.recoveredWrite(copy, login);
+      if (!kept || this.rows().some((row) => row.key === kept.key)) return false;
+      const kind = kinds.get(kept.kind);
+      if (!kind) return false;
+      const detail = kind.restore === undefined ? kept.detail : kind.restore(kept.detail);
+      if (kind.checksOnTakeUp?.(detail)) return false;
+      if (!this.#kept.keep(kept)) return false;
+      if (kept.carried !== null) this.#carried.set(kept.key, kept.carried);
+      this.#resume(kept, kind, detail, Date.now(), undefined, true);
+      return true;
+    });
+  }
+
   resume(login: string): void {
     if (this.#resumed) return;
     this.#resumed = true;
@@ -872,7 +902,14 @@ export class Writes {
     void this.#files.keepOnly(login);
   }
 
-  #resume(kept: KeptWrite, kind: AnyKind, detail: unknown, now: number, file?: File): void {
+  #resume(
+    kept: KeptWrite,
+    kind: AnyKind,
+    detail: unknown,
+    now: number,
+    file?: File,
+    explicitRetry = false
+  ): void {
     const request = kept.request === null ? null : (requestFrom(kept.request, file) ?? null);
     let attempt: Attempt<unknown> | undefined;
     if (kind.resume !== undefined) attempt = kind.resume(detail, request);
@@ -921,7 +958,7 @@ export class Writes {
         login: kept.login,
         made: kept.made,
         presentation:
-          kind.recoverInIndicator?.(detail) === true
+          explicitRetry || kind.recoverInIndicator?.(detail) === true
             ? "indicator"
             : kept.presentation === "indicator" && kind.keptInIndicator?.(detail) === true
               ? "composer"
@@ -929,7 +966,7 @@ export class Writes {
         pressedAt: kept.pressedAt,
         pressedKey: key,
         resumed: true,
-        retried: false,
+        retried: explicitRetry,
         sent: checks ? false : kept.sent,
         signingOutElsewhere: this.#signingOutElsewhere.has(kept.login),
         status: "queued",
@@ -938,8 +975,8 @@ export class Writes {
         uploaded: undefined,
       },
     };
-    if (onItsOwn) {
-      this.#join(entry, checks ? "sending" : resumedFrom(kept.state));
+    if (explicitRetry || onItsOwn) {
+      this.#join(entry, checks || explicitRetry ? "sending" : resumedFrom(kept.state));
       return;
     }
     const refusal = refusalFrom(
