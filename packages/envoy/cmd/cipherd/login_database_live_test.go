@@ -246,7 +246,7 @@ func TestAFirstConnectionThatGoesSilentKeepsNobodyOutForLong(t *testing.T) {
 			testwait.Receive(t, "the first connection to the login's database to go silent", first.process)
 			if row.poolsOpenBeforeThem {
 				testwait.Until(t, "the paths' pool to be refused the statements on its 8 connections, since no table is made", func() (refused int, all bool) {
-					refused = countRows(t, watch, `select count(*) from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid() and query like '%session_paths%'`)
+					refused = countRows(t, watch, `select count(*) from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid() and query ~ 'session_(paths|lists)'`)
 					return refused, refused == 8
 				})
 				if _, err := watch.Exec(t.Context(), `select pg_advisory_unlock($1)`, migrationsLock); err != nil {
@@ -412,7 +412,7 @@ func TestACopyOpensThePoolsOfASignInWholeOnlyForAHub(t *testing.T) {
 	type opened struct{ paths, holds, others int }
 	count := func(t *testing.T, watch *pgx.Conn) (now opened) {
 		t.Helper()
-		if err := watch.QueryRow(t.Context(), `select count(*) filter (where query like '%session_paths%'), count(*) filter (where query like '%nats_hold%'), count(*)
+		if err := watch.QueryRow(t.Context(), `select count(*) filter (where query ~ 'session_(paths|lists)'), count(*) filter (where query like '%nats_hold%'), count(*)
 			from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid()`).Scan(&now.paths, &now.holds, &now.others); err != nil {
 			t.Fatal(err)
 		}
@@ -439,13 +439,13 @@ func TestACopyOpensThePoolsOfASignInWholeOnlyForAHub(t *testing.T) {
 		withoutAHub := slices.DeleteFunc(slices.Clone(s.env), func(setting string) bool { return strings.HasPrefix(setting, "BROKER_NATS_") })
 		startBroker(t, brokerOptions{Binary: s.binary, Env: withoutAHub})
 		watch := connectTo(t, s.databaseURL)
-		testwait.Until(t, "the copy to delete old paths, which it begins after it has opened its pools", func() (opened, bool) {
+		testwait.Until(t, "the copy to delete old paths and lists, which it begins after it has opened its pools", func() (opened, bool) {
 			now := count(t, watch)
 			return now, now.paths > 0
 		})
 		testwait.Pause(time.Second)
-		if now := count(t, watch); now.paths > 1 || now.holds > 0 {
-			t.Errorf("a copy that serves no hub keeps %d connections for paths and %d for the hold, want at most the one that deletes old paths", now.paths, now.holds)
+		if now := count(t, watch); now.paths > 2 || now.holds > 0 {
+			t.Errorf("a copy that serves no hub keeps %d connections for paths and %d for the hold, want at most the two that delete old paths and lists", now.paths, now.holds)
 		}
 	})
 }
