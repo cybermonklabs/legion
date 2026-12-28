@@ -282,7 +282,10 @@ func TestTheRecorderSendsAPlansRequestsInItsShares(t *testing.T) {
 		return targets, callers, statuses, planned
 	}
 	targets, callers, statuses, planned := count(send(newCallerReads(t, callerServer{}, service, iap, callerQuiet), read))
-	most := slices.Max(slices.Collect(maps.Values(targets)))
+	most := 0
+	for _, times := range targets {
+		most = max(most, times)
+	}
 	if planned != mixRequests || len(targets) < 3 || most < 8 {
 		t.Errorf("%d reads name %v, want %d of 3 items or more, one of them about half", planned, targets, mixRequests)
 	}
