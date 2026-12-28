@@ -49,7 +49,7 @@ export const COMMAND_WAITING_MS = 10_000
 
 export const COMMAND_WAITING_VARIABLE = "CLAUDE_ENVOY_COMMAND_WAITING_MS"
 
-const AWAITED_ROWS_MAX = WITHDRAWABLE_MESSAGE_LIMIT
+const AWAITED_ROWS_MAX = WITHDRAWABLE_MESSAGE_LIMIT + 1
 
 const ANSWERED_DELIVERIES_MAX = 64
 
@@ -394,6 +394,18 @@ export function createModUserTurnRouter<Effort>(
     )
   }
 
+  const endWait = (messageId: string): void => {
+    void writes.track(
+      state
+        .endWait(messageId)
+        .catch((error: unknown) =>
+          warn(
+            `could not drop the kept text of Dispatch message ${messageId}, which may come again — ${messageFor(error)}`,
+          ),
+        ),
+    )
+  }
+
   const waitingPost = (rendered: RenderInboundResult): AcceptedUserTurnDelivery | undefined => {
     if (!isUserTurnCandidate(rendered)) return undefined
     const { delivery } = rendered
@@ -494,12 +506,14 @@ export function createModUserTurnRouter<Effort>(
             },
             failed: (error) => {
               forgetRow(expected)
+              endWait(turn.messageId)
               void answer(delivery, typedInputReply(turn.body, { error: messageFor(error) }))
             },
           })
         } catch (error) {
           forgetRow(expected)
           if (!mod.turnRefused(error)) throw error
+          endWait(turn.messageId)
           try {
             await post(delivery, { error: error.message })
           } catch (replyError) {
@@ -689,8 +703,8 @@ export function createModUserTurnRouter<Effort>(
         awaited.findIndex(({ messageId }) => messageId === id)
       if (event.kind === "turn-complete") {
         for (const id of event.stop?.withdrawn ?? []) {
-          if (endRow(awaitedAt(id), "withdrawn") === undefined) continue
-          void writes.track(state.withdrawn(id).catch((error: unknown) => warn(notKept(error))))
+          endRow(awaitedAt(id), "withdrawn")
+          endWait(id)
         }
       }
       if (event.kind !== "append") return

@@ -75,7 +75,7 @@ export interface UserTurnState {
   settleCommand(key: string, reply: () => Promise<boolean>): Promise<boolean>
   waiting(key: string): AcceptedUserTurn | undefined
   wait(key: string, turn: AcceptedUserTurn): Promise<void>
-  withdrawn(messageId: string): Promise<void>
+  endWait(messageId: string): Promise<void>
   messageOf(row: string): string | undefined
   delivered(row: string, messageId: string): Promise<void>
   idle(): Promise<void>
@@ -119,7 +119,7 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
     return run
   }
   const write = (): Promise<void> => afterWrites(() => writeAtomicStateFile(file, snapshot()))
-  const endWait = (messageId: string): boolean => {
+  const dropWaiting = (messageId: string): boolean => {
     for (const [key, turn] of waiting) {
       if (turn.messageId === messageId) return waiting.delete(key)
     }
@@ -178,11 +178,11 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
       rememberBoundedEntry(waiting, key, turn, HANDLED_ATTEMPTS_MAX)
       return write()
     },
-    withdrawn: (messageId) => (endWait(messageId) ? write() : lastWrite),
+    endWait: (messageId) => (dropWaiting(messageId) ? write() : Promise.resolve()),
     messageOf: (row) => rows.get(row),
     delivered(row, messageId) {
       if (rows.get(row) === messageId) return lastWrite
-      endWait(messageId)
+      dropWaiting(messageId)
       rememberBoundedEntry(rows, row, messageId, DELIVERED_ROWS_MAX)
       return write()
     },
