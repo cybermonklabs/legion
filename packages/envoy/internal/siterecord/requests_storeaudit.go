@@ -85,18 +85,31 @@ func registerConnection(conn *nats.Conn, transport Transport) *connection {
 }
 
 func (c *connection) followRefusal() {
-	statuses := c.conn.StatusChanged(nats.CLOSED, nats.DRAINING_PUBS)
+	statuses := c.conn.StatusChanged(nats.CLOSED, nats.DRAINING_SUBS, nats.DRAINING_PUBS)
 	defer c.conn.RemoveStatusListener(statuses)
+	var fencing sync.WaitGroup
 	for status := c.conn.Status(); status != nats.CLOSED; status = <-statuses {
-		if status == nats.DRAINING_PUBS {
+		switch status {
+		case nats.DRAINING_SUBS:
+			fencing.Go(c.fenceWhileDraining)
+		case nats.DRAINING_PUBS:
 			c.refusing.Store(true)
 		}
 	}
 	c.refusing.Store(true)
+	fencing.Wait()
 	dropOpen(c)
 	connections.Lock()
 	defer connections.Unlock()
 	delete(connections.by, c.conn)
+}
+
+func (c *connection) fenceWhileDraining() {
+	for ; !c.conn.IsClosed(); time.Sleep(100 * time.Microsecond) {
+		if batch := eligibleCandidates(c, c.source().Socket); len(batch) > 0 && c.flush() == nil {
+			finishFence(c, batch, nil)
+		}
+	}
 }
 
 func dropOpen(c *connection) {
@@ -707,7 +720,9 @@ func Denied(conn *nats.Conn) {
 // close that then cuts off its wait leaves it confirmed. While another goroutine's open candidate has
 // an empty receipt, Closing first waits for it, up to the transport's Timeout. A candidate still
 // without a receipt stays open, and the close drops it. A socket that reads closed is read once more,
-// since a reconnect may have replaced it; a connection still down gets no wait and no fence.
+// since a reconnect may have replaced it; a connection still down gets no wait and no fence. A drain
+// takes publishes after this fence, so the recorder goes on fencing what was sent until the drain
+// closes the connection. A request sent just before the drain's own last flush can still be dropped.
 func Closing(conn *nats.Conn) {
 	if conn == nil || os.Getenv(sitesVariable) == "" {
 		return
@@ -773,13 +788,18 @@ func fence(c *connection, batch []*candidate) {
 	if len(batch) == 0 {
 		return
 	}
+	if err := c.flush(); err == nil || !c.conn.IsClosed() {
+		finishFence(c, batch, err)
+	}
+}
+
+func (c *connection) flush() error {
 	if c.transport.Timeout <= 0 {
-		finishFence(c, batch, nats.ErrBadTimeout)
-		return
+		return nats.ErrBadTimeout
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), c.transport.Timeout)
 	defer cancel()
-	finishFence(c, batch, c.conn.FlushWithContext(ctx))
+	return c.conn.FlushWithContext(ctx)
 }
 
 func finishFence(c *connection, batch []*candidate, err error) {
