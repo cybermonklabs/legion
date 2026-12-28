@@ -442,6 +442,14 @@ Dispatch appends one `check.state_changed` on an issue each time the state of on
 `failed_ci_run_ids` lists completed job failures for the notice. `results` names only the
 results that determine the check's standing. The daemon uses the failed run IDs, not the results,
 to avoid sending the same failure to the same worker twice for one task and head.
+The `state` is the same for every reader. A reader who may not see the issue that recorded a result
+gets the event without that result, and without each role that none of its other results counts for.
+While a project is private or a person is limited, the stream's copy also has `result_sources`: the
+`project` and the `role` of each of the `results`, in their order. The listener takes it out of every
+frame, and no answer of Dispatch has it. The listener cannot tell whose person is limited. So it leaves
+every session whose token names projects the results of the check's own project and of those projects.
+Of an event without `result_sources` it leaves such a session no result once a project is private or a
+person is limited, and every result while neither is so.
 
 A release of Dispatch that withheld the event still stored
 each state, and the first start of a release that appends it publishes one event for each of
@@ -747,7 +755,12 @@ for the role again, up to three times in all; a session that holds the role by t
 instead. If the third keep also ends with no session taking it, Dispatch stops and appends a
 `role.undelivered` event to the event's own issue, document or project. That event names the
 event, the role and how many times it was kept, and it shows in that issue's history. It
-notifies no route, so it is never itself sent to the role. Dispatch also posts a message on the
+notifies no route, so it is never itself sent to the role. A reader who may not see the event that
+it names does not see it either. For the listener, the stream's copy has the projects of that event
+in `event_projects` while a project is private or a person is limited, and no answer of Dispatch has
+them. A session whose token names projects gets the event over Envoy only if each of those projects is
+the event's own or one that the token names. It gets an event without `event_projects` only while no
+project is private and nobody is limited. Dispatch also posts a message on the
 issue, or on the issue of the document the event is about: one message for each role in each
 hour, posted when that hour ends, naming every event the role did not take on that issue in the
 hour. Dispatch writes the message itself, so it is not sent to the role either.

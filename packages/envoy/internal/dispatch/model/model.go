@@ -1998,22 +1998,23 @@ var CheckStatesActor = Actor{Kind: "system", ID: "dispatch-check-states"}
 // checks when no check's own event tells it (a head with no check, a check removed).
 // CheckArtifactID is nil where the issue has no Verification document.
 type CheckStateChangedEventPayload struct {
-	Issue           string   `json:"issue"`
-	CheckArtifactID *string  `json:"check_artifact_id"`
-	Repo            string   `json:"repo"`
-	Head            string   `json:"head"`
-	PullRequests    []int    `json:"pull_requests"`
-	Checks          []string `json:"checks"`
-	Check           *string  `json:"check"`
-	CheckVersion    *int     `json:"check_version"`
-	State           *string  `json:"state" enum:"yes,no,unknown"`
-	Reason          string   `json:"reason" enum:",fail,no_result,pass_and_fail,read_failed"`
-	Roles           []string `json:"roles"`
-	Results         []string `json:"results"`
-	CICase          string   `json:"ci_case" enum:",success,failure,timed_out,action_required,startup_failure,stale,neutral,skipped,cancelled,job_recorded,not_completed,absent,no_head,github_unreadable,read_failed,not_started,ambiguous"`
-	FailedCIRunIDs  []int64  `json:"failed_ci_run_ids,omitempty"`
-	Serial          int64    `json:"serial"`
-	Quiet           bool     `json:"quiet,omitempty"`
+	Issue           string                                `json:"issue"`
+	CheckArtifactID *string                               `json:"check_artifact_id"`
+	Repo            string                                `json:"repo"`
+	Head            string                                `json:"head"`
+	PullRequests    []int                                 `json:"pull_requests"`
+	Checks          []string                              `json:"checks"`
+	Check           *string                               `json:"check"`
+	CheckVersion    *int                                  `json:"check_version"`
+	State           *string                               `json:"state" enum:"yes,no,unknown"`
+	Reason          string                                `json:"reason" enum:",fail,no_result,pass_and_fail,read_failed"`
+	Roles           []string                              `json:"roles"`
+	Results         []string                              `json:"results"`
+	ResultSources   []contracts.DispatchCheckResultSource `json:"result_sources,omitempty"`
+	CICase          string                                `json:"ci_case" enum:",success,failure,timed_out,action_required,startup_failure,stale,neutral,skipped,cancelled,job_recorded,not_completed,absent,no_head,github_unreadable,read_failed,not_started,ambiguous"`
+	FailedCIRunIDs  []int64                               `json:"failed_ci_run_ids,omitempty"`
+	Serial          int64                                 `json:"serial"`
+	Quiet           bool                                  `json:"quiet,omitempty"`
 }
 
 // MarshalJSON writes each required list a writer left nil as [], never null: every reader of the event
@@ -2069,13 +2070,14 @@ var RoleUndeliveredReasons = []string{RoleUndeliveredExpired, RoleUndeliveredCop
 // times its copy was kept on the role's kept lane, when the last copy was kept and when Envoy
 // dropped it, and why the outbox stopped.
 type RoleUndeliveredEventPayload struct {
-	EventID   int64     `json:"event_id"`
-	EventType string    `json:"event_type"`
-	Role      string    `json:"role"`
-	Keeps     int       `json:"keeps"`
-	KeptAt    time.Time `json:"kept_at"`
-	DroppedAt time.Time `json:"dropped_at"`
-	Reason    string    `json:"reason"`
+	EventID       int64     `json:"event_id"`
+	EventType     string    `json:"event_type"`
+	Role          string    `json:"role"`
+	Keeps         int       `json:"keeps"`
+	KeptAt        time.Time `json:"kept_at"`
+	DroppedAt     time.Time `json:"dropped_at"`
+	Reason        string    `json:"reason"`
+	EventProjects []string  `json:"event_projects,omitempty"`
 }
 
 // ArtifactHumanEditedEventPayload is the payload of artifact.human_edited, which Dispatch appends
