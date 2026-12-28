@@ -57,6 +57,11 @@ const matrixAskNearBound = "Near the bound: "
 
 const matrixAskResolvedReason = "The matrix settled this elsewhere."
 
+const (
+	matrixAskResolvedThenClosed  = "Which ask did its setter resolve before its issue closed?"
+	matrixAskResolvedThenDeleted = "Which ask did its setter resolve before its document went?"
+)
+
 const matrixAskBlockID = "matrix-resolved-block"
 
 const matrixAskUnplacedBlockID = "matrix-unplaced-block"
@@ -214,6 +219,13 @@ func fillCapabilityMatrixAsks(t *testing.T, fill capabilityMatrixFill) error {
 	}
 	open("/api/v1/issues/"+matrixAskIssue(matrixAskClosedIssue)+"/asks", matrixAskOnClosed)
 	open("/api/v1/issues/"+privateIssue.Key+"/asks", matrixAskOnPrivate)
+	resolveFirst := func(id string) {
+		t.Helper()
+		requireTaken(t, "resolve the ask before its owner went", fill.asPerson(t, http.MethodPost, "/api/v1/asks/"+id+"/resolve", map[string]any{
+			"kind": "resolved", "reason": matrixAskResolvedReason,
+		}), http.StatusOK)
+	}
+	resolveFirst(open("/api/v1/issues/"+matrixAskIssue(matrixAskClosedIssue)+"/asks", matrixAskResolvedThenClosed))
 	requireTaken(t, "open the ask near the combined wording bound", fill.asPerson(t, http.MethodPost, "/api/v1/issues/"+matrixAskIssue(matrixAskHolder)+"/asks", map[string]any{
 		"question": matrixAskNearBound,
 		"options": []map[string]string{{
@@ -238,6 +250,7 @@ func fillCapabilityMatrixAsks(t *testing.T, fill capabilityMatrixFill) error {
 	createProjectDocument(t, fill.handler, matrixAsks, matrixAskedDocument, "# Asked\n\nA document the matrix asks on.\n")
 	deleted := createProjectDocument(t, fill.handler, matrixAsks, matrixAskDeletedDocument, "# Deleted\n\nA document an earlier build deleted.\n")
 	open("/api/v1/artifacts/"+deleted.ID+"/asks", matrixAskOnDeleted)
+	resolveFirst(open("/api/v1/artifacts/"+deleted.ID+"/asks", matrixAskResolvedThenDeleted))
 	markDeleted(t, fill.database, deleted.ID, 1)
 	var holderSpec string
 	if err := fill.database.Pool.QueryRow(fill.ctx, `select id::text from artifacts where issue_key = $1 and is_primary`, matrixAskIssue(matrixAskHolder)).Scan(&holderSpec); err != nil {
@@ -418,6 +431,39 @@ var capabilityMatrixAsksCases = []capabilityMatrixCase{
 			"label": "Keep", "description": strings.Repeat("w", contracts.DispatchEventBodyMax+1-len(matrixAskNearBound)-len("Keep")),
 		}}},
 		want: matrixIssuesWant(wantDenied("CAP_EXCEEDED"), matrixAskNotAuthor)},
+
+	{tool: "dispatch_edit_ask", state: "question-of-a-block-ask",
+		lookup: matrixAskOfBlock, policy: map[string]any{"question": "Which block ask did the matrix reword?"},
+		want: matrixIssuesWant(wantRuleAtCallAnswering("ASK_BLOCK_TEXT", http.StatusOK), matrixAskNotAuthor)},
+	{tool: "dispatch_resolve_ask", state: "another-reason-left-out-on-a-closed-issue",
+		lookup: matrixAskBy(matrixAskResolvedThenClosed), policy: map[string]any{"kind": "resolved"},
+		withheld: map[string]any{"reason": "Another reason the matrix gives."},
+		want: matrixIssuesWant(wantDenied("ISSUE_CLOSED"), map[string]matrixWant{
+			"browser": wantRuleAtCall("ISSUE_CLOSED"), "person-broker": wantRuleAtCall("ISSUE_CLOSED"),
+			"box-sign-in": wantRuleAtCall("ISSUE_CLOSED"), "writing-personal": wantRuleAtCall("ISSUE_CLOSED"),
+		}), pod: new(wantDenied("ISSUE_CLOSED"))},
+	{tool: "dispatch_resolve_ask", state: "another-reason-left-out-on-a-deleted-document",
+		lookup: matrixAskBy(matrixAskResolvedThenDeleted), policy: map[string]any{"kind": "resolved"},
+		withheld: map[string]any{"reason": "Another reason the matrix gives."},
+		want: matrixIssuesWant(wantDenied("ARTIFACT_DELETED"), map[string]matrixWant{
+			"browser": wantRuleAtCall("ARTIFACT_DELETED"), "person-broker": wantRuleAtCall("ARTIFACT_DELETED"),
+			"box-sign-in": wantRuleAtCall("ARTIFACT_DELETED"), "writing-personal": wantRuleAtCall("ARTIFACT_DELETED"),
+		}), pod: new(wantDenied("ARTIFACT_DELETED"))},
+
+	{tool: "dispatch_resolve_ask", state: "same-reason-left-out-on-a-closed-issue",
+		lookup: matrixAskBy(matrixAskResolvedThenClosed), policy: map[string]any{"kind": "resolved"},
+		withheld: map[string]any{"reason": matrixAskResolvedReason},
+		want: matrixIssuesWant(wantDenied("ISSUE_CLOSED"), map[string]matrixWant{
+			"browser": wantRuleAtCallAnswering("ISSUE_CLOSED", http.StatusOK), "person-broker": wantRuleAtCallAnswering("ISSUE_CLOSED", http.StatusOK),
+			"box-sign-in": wantRuleAtCallAnswering("ISSUE_CLOSED", http.StatusOK), "writing-personal": wantRuleAtCallAnswering("ISSUE_CLOSED", http.StatusOK),
+		}), pod: new(wantDenied("ISSUE_CLOSED"))},
+	{tool: "dispatch_resolve_ask", state: "same-reason-left-out-on-a-deleted-document",
+		lookup: matrixAskBy(matrixAskResolvedThenDeleted), policy: map[string]any{"kind": "resolved"},
+		withheld: map[string]any{"reason": matrixAskResolvedReason},
+		want: matrixIssuesWant(wantDenied("ARTIFACT_DELETED"), map[string]matrixWant{
+			"browser": wantRuleAtCallAnswering("ARTIFACT_DELETED", http.StatusOK), "person-broker": wantRuleAtCallAnswering("ARTIFACT_DELETED", http.StatusOK),
+			"box-sign-in": wantRuleAtCallAnswering("ARTIFACT_DELETED", http.StatusOK), "writing-personal": wantRuleAtCallAnswering("ARTIFACT_DELETED", http.StatusOK),
+		}), pod: new(wantDenied("ARTIFACT_DELETED"))},
 
 	{tool: "dispatch_resolve_ask", state: "open",
 		lookup: matrixAskBy(matrixAskResolveOpen), policy: map[string]any{"kind": "resolved", "reason": "The matrix settled it."},

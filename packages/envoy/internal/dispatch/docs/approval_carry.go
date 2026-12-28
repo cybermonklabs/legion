@@ -417,8 +417,10 @@ func carriedAtNamedVersion(open *model.Ask, carried string, version int) bool {
 	return named == nil || named.Version == version
 }
 
+func holdsNewerContent(err error) bool { return errors.Is(err, pmdoc.ErrUnknownElement) }
+
 func skipUnreadableVersion(logger *slog.Logger, artifactID string, number int, err error) error {
-	if errors.Is(err, pmdoc.ErrUnknownElement) {
+	if holdsNewerContent(err) {
 		newer := newerContent(fmt.Errorf("version %d: %w", number, err))
 		newer.Version = number
 		return newer

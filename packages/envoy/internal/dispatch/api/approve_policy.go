@@ -237,7 +237,12 @@ func (s *server) gateApproveOnlyAskAnswer(route apiRoute, next http.HandlerFunc)
 		if !s.requireCallerReads(w, r, missing, projectPathAsk) {
 			return
 		}
-		kind, err := s.askKind(r.Context(), id)
+		pool, err := s.readyPool()
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		kind, err := askKind(r.Context(), pool, id)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows) && route.Version == apiV2:
 			err = askNotFoundV2(id)
@@ -252,19 +257,15 @@ func (s *server) gateApproveOnlyAskAnswer(route apiRoute, next http.HandlerFunc)
 	}
 }
 
-func (s *server) askKind(ctx context.Context, id string) (string, error) {
+func askKind(ctx context.Context, q queryer, id string) (string, error) {
 	if _, err := uuid.Parse(id); err != nil {
 		return "", pgx.ErrNoRows
-	}
-	pool, err := s.readyPool()
-	if err != nil {
-		return "", err
 	}
 	if hidesID(ctx, id) {
 		return "", pgx.ErrNoRows
 	}
 	var kind string
-	switch err := pool.QueryRow(ctx, `select kind from asks where id = $1`, id).Scan(&kind); {
+	switch err := q.QueryRow(ctx, `select kind from asks where id = $1`, id).Scan(&kind); {
 	case errors.Is(err, pgx.ErrNoRows):
 		return "", err
 	case err != nil:

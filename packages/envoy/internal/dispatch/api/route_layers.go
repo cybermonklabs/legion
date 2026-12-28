@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 type routeLayer struct {
@@ -97,7 +98,7 @@ func routeLayerTable() []routeLayer {
 		// Just outside the keyed layer, so an approve-only token's keyed answer of an ask that is no
 		// approval request is refused before the layer looks its key up, claims it or replays what
 		// it holds (approve_policy.go). Every check outside this one has run before it.
-		{applies: routeKeyed, wrap: (*server).gateApproveOnlyAskAnswer, judge: (*server).judgesNothing},
+		{applies: routeKeyed, wrap: (*server).gateApproveOnlyAskAnswer, judge: (*server).judgeApproveOnlyAskAnswer},
 		// The decoder and the authority gate hold every route apiRoute.decoded names, a row served
 		// in both versions at its /api/v1 path as at its /api/v2 path, so that path reads, gates and
 		// answers the row's one declaration as /api/v2 does (R2). The keyed layer does not follow
@@ -248,6 +249,12 @@ func (s *server) judgeIDPrefixes(ctx context.Context, q queryer, caller ruleCall
 		return layerJudgement{}, err
 	}
 	readable, err := s.resolveStepPrefixes(ctx, q, caller, step)
+	var shared *refs.ErrPrefixAmbiguous
+	if errors.As(err, &shared) && step.route.IDs.Kind == "ask" {
+		step.leavePath(inputNotResolvedStep("ask",
+			"more than one ask has an id that starts so, and the command looks among the open asks of the session it runs in alone: give the ask's whole id"))
+		return layerJudgement{}, errStepReadsStandIn
+	}
 	if err != nil {
 		return layerJudgement{refusal: err}, nil
 	}
@@ -333,6 +340,23 @@ func (s *server) judgeClosedOwner(ctx context.Context, q queryer, caller ruleCal
 		return layerJudgement{refusal: err}, nil
 	}
 	return layerJudgement{unreadable: !readable}, nil
+}
+
+// judgeApproveOnlyAskAnswer judges a call with no Idempotency-Key as one with it: the handler then
+// refuses what the gate leaves to it.
+func (s *server) judgeApproveOnlyAskAnswer(ctx context.Context, q queryer, caller ruleCaller, step *ruleStep, _ []byte) (layerJudgement, error) {
+	if !step.route.ApproveApprovalAsks || caller.credential == nil || !caller.credential.ApproveOnly {
+		return layerJudgement{}, nil
+	}
+	found, sees, err := readSightRow(ctx, q, projectPathAsk, step.path, caller.viewer)
+	if err != nil || !found || !sees {
+		return layerJudgement{unreadable: true}, err
+	}
+	kind, err := askKind(ctx, q, step.path.PathValue("id"))
+	if err != nil {
+		return layerJudgement{}, err
+	}
+	return layerJudgement{refusal: approveOnlyAnswerRefusal(true, kind)}, nil
 }
 
 func (*server) judgeV2Upload(_ context.Context, _ queryer, _ ruleCaller, step *ruleStep, body []byte) (layerJudgement, error) {

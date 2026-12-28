@@ -81,6 +81,7 @@ func TestACheckReadsEachFormOfAnArgumentAsTheCommandSendsIt(t *testing.T) {
 		return matrixWant{verdict: "at-call", reason: "INPUT_NOT_RESOLVED", input: input, status: http.StatusCreated}
 	}
 	picture := func(issue string) string { return "![shot.png](dispatch://" + issue + "/artifact/shot-png@v1)" }
+	atTheBound := func(text string) string { return text + strings.Repeat("w", maxAskInputUnits-len(text)) }
 	created := func(want matrixWant) matrixWant {
 		want.status = http.StatusCreated
 		return want
@@ -222,8 +223,20 @@ func TestACheckReadsEachFormOfAnArgumentAsTheCommandSendsIt(t *testing.T) {
 			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + commented + "/asks", body: map[string]any{"question": picture(commented)}}},
 		{name: "an ask of a reference alone", command: "dispatch_ask", class: person,
 			targets: map[string]string{"issue": commented}, policy: map[string]any{"question": "", "ref": "dispatch://" + anchors},
-			want: notResolved("ref"), gaps: []string{"ref"},
+			want: wantAllowed(), gaps: []string{"ref"},
 			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + commented + "/asks", body: map[string]any{"question": "\n\nRef: dispatch://" + anchors}}},
+		{name: "an ask whose question holds its reference", command: "dispatch_ask", class: person,
+			targets: map[string]string{"issue": commented}, policy: map[string]any{"question": atTheBound("Does dispatch://" + anchors + " hold? "), "ref": "dispatch://" + anchors},
+			want: wantAllowed(), gaps: []string{"ref"},
+			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + commented + "/asks", body: map[string]any{"question": atTheBound("Does dispatch://" + anchors + " hold? ")}}},
+		{name: "an ask that the line of its reference takes past the bound", command: "dispatch_ask", class: person,
+			targets: map[string]string{"issue": commented}, policy: map[string]any{"question": atTheBound("Which way? "), "ref": "dispatch://" + anchors},
+			want: wantDenied("CAP_EXCEEDED"), gaps: []string{"ref"},
+			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + commented + "/asks", body: map[string]any{"question": atTheBound("Which way? ") + "\n\nRef: dispatch://" + anchors}}},
+		{name: "an ask that the line of a picture takes past the bound", command: "dispatch_ask", class: person,
+			targets: map[string]string{"issue": commented}, policy: map[string]any{"question": atTheBound("Which picture? "), "images": []any{"shot.png"}},
+			want: matrixWant{verdict: "at-call", reason: "INPUT_NOT_RESOLVED", input: "images", status: http.StatusBadRequest}, gaps: []string{"images"},
+			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + commented + "/asks", body: map[string]any{"question": atTheBound("Which picture? ") + "\n\n" + picture(commented)}}},
 		{name: "a message in reply to a link that names no issue of its own", command: "dispatch_message", class: person,
 			policy: map[string]any{"body": "On the session's issue.", "in_reply_to": "dispatch://" + posted + "/message/" + message},
 			want:   notResolved("issue"),
@@ -417,6 +430,64 @@ func TestACloseBesideNewLinksUnderADoneParentIsDecidedAtTheCall(t *testing.T) {
 	call := commandRequest{method: http.MethodPatch, path: "/api/v2/issues/" + capabilityPriorityTwo,
 		body: map[string]any{"status": "done", "parent": capabilityTitled, "external_links": []any{map[string]any{"url": link}}}}.serve(t, rig.call, person)
 	requireStepAsCall(t, name, step, call, want)
+}
+
+func TestALinkWithAnEscapeAnywhereInItsIDStaysAsGiven(t *testing.T) {
+	t.Parallel()
+	const id = "5b8e4a10-7c3d-4e2f-9a61-0d2c4b6e8f13"
+	for _, kind := range []string{"ask", "comment", "message"} {
+		for _, whole := range []string{id, id[:8]} {
+			for _, end := range []string{"", "#b-b1"} {
+				if link, held := dispatchLink("dispatch://CORE-1/" + kind + "/" + whole + end); !held || link.ID != whole {
+					t.Errorf("the link of %s %s%s names %+v, %t; want its id", kind, whole, end, link, held)
+				}
+				for index := range len(whole) {
+					escaped := fmt.Sprintf("%s%%%02x%s", whole[:index], whole[index], whole[index+1:])
+					if link, held := dispatchLink("dispatch://CORE-1/" + kind + "/" + escaped + end); held {
+						t.Errorf("the link of %s %s%s reads as the id %s, and the command sends the escape", kind, escaped, end, link.ID)
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestAShortIDThatSeveralAsksShareIsLeftToTheCommand(t *testing.T) {
+	t.Parallel()
+	rig := newCapabilityRig(t, testServerOptions{})
+	const prefix, alone, secret = "cafe0003", "cafe0004", "A question the answer keeps to itself"
+	const linked = "dispatch://" + capabilityTitled + "/ask/"
+	for _, twin := range []*brokerTokenRig{rig.check, rig.call} {
+		for _, ask := range []string{chosenID(prefix, 1), chosenID(prefix, 2), chosenID(alone, 1)} {
+			seedAsk(t, twin.database, capabilityTitled, ask, secret)
+		}
+	}
+	person, reader := rig.class(t, "person-broker"), rig.class(t, "read-only-broker")
+	for command, policy := range map[string]map[string]any{
+		"dispatch_edit_ask":    {"question": "Which way now?"},
+		"dispatch_resolve_ask": {"kind": "resolved", "reason": "Settled elsewhere."},
+		"dispatch_follow":      nil,
+		"dispatch_unfollow":    nil,
+	} {
+		whole := oneStep(t, command, rig.ask(t, person, command, map[string]string{"ask": chosenID(alone, 1)}, policy).answer)
+		for _, written := range []string{"", linked} {
+			shared := rig.ask(t, person, command, map[string]string{"ask": written + prefix}, policy)
+			step := oneStep(t, command, shared.answer)
+			if step.Verdict != "at-call" || step.Reason != "INPUT_NOT_RESOLVED" || step.Input != "ask" || step.Path != "" {
+				t.Errorf("%s of %s%s, which two asks share, answered %+v, want at-call INPUT_NOT_RESOLVED naming ask", command, written, prefix, step)
+			}
+			if body := shared.response.Body.String(); strings.Contains(body, prefix+"-") || strings.Contains(body, secret) {
+				t.Errorf("%s of %s%s, which two asks share, tells of them: %s", command, written, prefix, body)
+			}
+			single := oneStep(t, command, rig.ask(t, person, command, map[string]string{"ask": written + alone}, policy).answer)
+			if single.Reason != "" || single.Verdict != whole.Verdict || single.Code != whole.Code || single.Message != whole.Message {
+				t.Errorf("%s of %s%s, which one ask has, answered %+v, and of its whole id %+v", command, written, alone, single, whole)
+			}
+			if step := oneStep(t, command, rig.ask(t, reader, command, map[string]string{"ask": written + prefix}, policy).answer); step.Code != "READ_ONLY_TOKEN" {
+				t.Errorf("%s of %s%s by a read-only token answered %+v, want denied READ_ONLY_TOKEN", command, written, prefix, step)
+			}
+		}
+	}
 }
 
 // The spellings are those that normalizeUUID of packages/envoy-client takes and refuses.

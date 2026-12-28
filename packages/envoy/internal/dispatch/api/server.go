@@ -2713,7 +2713,9 @@ func (s *server) limitedTokenGate(facts limitedTokenFacts, next http.HandlerFunc
 		w = nameTokenExpiry(w, r)
 		var err error
 		if actor, decided := resolvedActor(r.Context()); decided {
-			err = limitedCallerRefusal(actor, facts, s.limitedTokenMessages(), r.Method, r)
+			asked := facts
+			asked.escapedPath = r.URL.EscapedPath() != r.URL.Path
+			err = limitedCallerRefusal(actor, asked, s.limitedTokenMessages(), r.Method, r)
 		}
 		timed.stop()
 		if err != nil {
@@ -2740,7 +2742,7 @@ func limitedServiceRefusal(actor model.Actor, facts limitedTokenFacts, publisher
 		return &apiError{code: apicode.Unauthorized, message: "invalid bearer token"}
 	}
 	if legionPublisher(actor) && (actor.Credential == nil || !actor.Credential.ReadOnly ||
-		(!facts.introspection && (method != http.MethodGet || facts.name != legionPublisherStagingRoute))) {
+		(!facts.introspection && (method != http.MethodGet || facts.escapedPath || facts.name != legionPublisherStagingRoute))) {
 		return &apiError{code: apicode.ReadOnlyToken, message: publisherRefusal}
 	}
 	return nil
@@ -2760,8 +2762,7 @@ func legionPublisher(actor model.Actor) bool {
 }
 
 const (
-	legionPublisherStagingPath  = "/api/v2/merge-bot/staging"
-	legionPublisherStagingRoute = http.MethodGet + " " + legionPublisherStagingPath
+	legionPublisherStagingRoute = http.MethodGet + " /api/v2/merge-bot/staging"
 	legionPublisherStagingRepo  = "cybermonklabs/legion"
 	legionPublisherStagingBy    = "started"
 )
@@ -2777,6 +2778,7 @@ type limitedTokenFacts struct {
 	read, refusesACut, refuseReadOnly                           bool
 	resultsScope, approveOnly, createsCredential, introspection bool
 	delegationAdmitted, deploysScope                            bool
+	escapedPath                                                 bool
 }
 
 func limitedTokenFactsOf(route *apiRoute) limitedTokenFacts {

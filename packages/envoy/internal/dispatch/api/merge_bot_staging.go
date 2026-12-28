@@ -113,7 +113,7 @@ func (s *server) getMergeBotStaging(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if legionPublisher(caller) && (r.URL.EscapedPath() != legionPublisherStagingPath || query.Repo != legionPublisherStagingRepo || query.By != legionPublisherStagingBy) {
+	if legionPublisher(caller) && (query.Repo != legionPublisherStagingRepo || query.By != legionPublisherStagingBy) {
 		writeError(w, r, apicode.ReadOnlyToken, s.publisherRefusal)
 		return
 	}

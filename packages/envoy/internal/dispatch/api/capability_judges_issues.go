@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -25,6 +27,11 @@ var (
 func (s *server) judgeIssuePatch(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
 	body := step.decoded.body.(patchIssueV2Input)
 	key := step.path.PathValue("key")
+	if body.ExternalLinks != nil && len(*body.ExternalLinks) > 0 {
+		if tooLarge, err := s.linksPastTheBound(ctx, q, key, step); err != nil || tooLarge != nil {
+			return tooLarge, err
+		}
+	}
 	if body.isStatusChange() {
 		input, err := body.statusChangeInput()
 		if err != nil {
@@ -45,6 +52,29 @@ func (s *server) judgeIssuePatch(ctx context.Context, q queryer, caller ruleCall
 		return nil, err
 	}
 	return s.judgeIssueWrite(ctx, q, caller, issueWriteCall{writer: writer, key: key, fields: body.updateIssueInput, gates: gates}, false)
+}
+
+// sentBesideLinks is the room the check keeps for what an edit's call sends and its request leaves
+// out: the command's session, and a text the caller has yet to write.
+const sentBesideLinks = 64 << 10
+
+// heldLinksBytes is what the links of an issue add to the body of an edit that names one more.
+const heldLinksBytes = `
+	select coalesce(sum(octet_length(to_jsonb(url)::text) + octet_length(to_jsonb(kind)::text) + octet_length('{"url":,"kind":},')), 0)
+	from issue_external_links where issue_key = $1`
+
+// linksPastTheBound is at-call where an edit's body may pass the route's bound: the command sends
+// the links it adds beside those the issue holds (sendLinks).
+func (s *server) linksPastTheBound(ctx context.Context, q queryer, key string, step ruleStep) (*ruleAtCall, error) {
+	var held int64
+	if err := q.QueryRow(ctx, heldLinksBytes, key).Scan(&held); err != nil {
+		return nil, fmt.Errorf("add up the links of issue %s: %w", key, err)
+	}
+	limit, tooLarge := s.bodyBoundOf(step.route)
+	if int64(len(step.body))+held+sentBesideLinks <= limit {
+		return nil, nil
+	}
+	return ruleAtCallOf(tooLarge.code, fmt.Sprintf("the command sends these links beside the ones the issue holds, and the call's body may pass its bound of %d bytes", limit)), nil
 }
 
 func issueWriterOf(caller ruleCaller, supplied *model.Actor) (issueWriter, error) {
@@ -395,11 +425,35 @@ func issueAskStatesAtCall(ctx context.Context, q queryer, key string, closing bo
 		}
 		writes = owed
 	}
+	if !writes && !closing {
+		return reopenReadsNewerContentAtCall(ctx, q, key)
+	}
 	if !writes {
 		return nil, nil
 	}
 	return ruleAtCallOf(apicode.DocumentUnloadable, "a close or a reopen writes the state of the issue's asks, among them any that a close's pending "+
 		"document edits open, into its documents, which only the write loads"), nil
+}
+
+func reopenReadsNewerContentAtCall(ctx context.Context, q queryer, key string) (*ruleAtCall, error) {
+	rows, err := q.Query(ctx, `select a.approval from asks a where a.issue_key = $1 and `+restorableAsk+` and a.kind = 'approval' and a.approval is not null`, key)
+	if err != nil {
+		return nil, fmt.Errorf("list the approval requests a reopen of %s restores: %w", key, err)
+	}
+	requests, err := pgx.CollectRows(rows, pgx.RowTo[model.AskApproval])
+	if err != nil {
+		return nil, fmt.Errorf("list the approval requests a reopen of %s restores: %w", key, err)
+	}
+	var requested []model.AskApprovalDocument
+	for _, request := range requests {
+		requested = append(requested, request.Documents...)
+	}
+	newer, err := docs.ReopenReadsNewerContent(ctx, q, key, requested)
+	if err != nil || !newer {
+		return nil, err
+	}
+	return ruleAtCallOf(apicode.DocNewerContent, "a reopen reads each document of the issue that an approval of an earlier version or a restored request concerns, "+
+		"and one holds what a newer build of Dispatch wrote"), nil
 }
 
 func reopenAboveAskStatesAtCall(ctx context.Context, q queryer, rule ParentStatusRule, above []string) (*ruleAtCall, error) {

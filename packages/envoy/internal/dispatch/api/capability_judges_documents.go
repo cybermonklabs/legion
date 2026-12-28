@@ -138,9 +138,6 @@ func (s *server) judgeDocumentRestore(ctx context.Context, q queryer, caller rul
 }
 
 func (s *server) judgeDocumentRemoval(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
-	if err := routeScopeRefusal(caller.credential, routeScopeSet{model.ScopePerson}); err != nil {
-		return nil, err
-	}
 	if _, err := actingPersonOf(caller.actor, ""); err != nil {
 		return nil, err
 	}

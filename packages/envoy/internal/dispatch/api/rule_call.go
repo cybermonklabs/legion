@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -97,6 +98,12 @@ func (step *ruleStep) send(standIn, value string) {
 	step.body = bytes.ReplaceAll(step.body, []byte(standIn), []byte(value))
 }
 
+// leavePath makes answer the step's, since its path names no one row.
+func (step *ruleStep) leavePath(answer capabilityStepAnswer) {
+	held := newStandIn(standIn{pending: answer})
+	step.standIns, step.sentPath = append(slices.Clip(step.standIns), held), held.id
+}
+
 // pending is the answer of the first stand-in that the step still sends, nil where it sends none.
 func (step *ruleStep) pending() *capabilityStepAnswer {
 	for index := range step.standIns {
@@ -105,6 +112,14 @@ func (step *ruleStep) pending() *capabilityStepAnswer {
 		}
 	}
 	return nil
+}
+
+func (step *ruleStep) longValue(human bool) *longValue {
+	var body any
+	if step.decoded != nil {
+		body = step.decoded.body
+	}
+	return longValueOf(step.route.Method+" "+step.route.Pattern, step.path, body, human)
 }
 
 // knownPath is the path of the step's call, "" while it holds a stand-in for anything but an id

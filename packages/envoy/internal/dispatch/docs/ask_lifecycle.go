@@ -273,6 +273,69 @@ func (s *Service) FollowClosedIssueVersions(ctx context.Context, issueKey string
 	return writeExec(ctx, tx, "delete the closed edit sources of the issue's settled documents", dropSettledClosedEditSources, issueKey)
 }
 
+// versionsAReopenReads is one row for each stored version that a reopen may read: the latest one of
+// each live document that stands approved at an earlier version, by the rule of NewestReview, or
+// that a restored request names, and the versions that the approval and the request name.
+const versionsAReopenReads = `
+	with followed as (
+		select a.id, latest.number, case when review.state = 'approved' then review.version end as approved
+		from artifacts a
+		cross join lateral (select max(v.number) as number from artifact_versions v where v.artifact_id = a.id) latest
+		left join lateral (
+			select state, version from artifact_reviews
+			where artifact_id = a.id and ` + CurrentReviewAuthoritySQL + `
+			order by ` + ReviewOrder + `
+			limit 1
+		) review on true
+		where a.issue_key = $1 and a.kind = 'doc'
+			and not exists (select from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null)
+			and (review.state = 'approved' and review.version < latest.number or a.id::text = any($2::text[]))
+	), named as (
+		select id, number from followed
+		union select id, approved from followed
+		union select f.id, r.version from followed f join unnest($2::text[], $3::integer[]) r(artifact_id, version) on r.artifact_id = f.id::text
+	)
+	select v.artifact_id::text, v.number
+	from named n join artifact_versions v on v.artifact_id = n.id and v.number = n.number
+	order by v.artifact_id, v.number desc`
+
+// ReopenReadsNewerContent says whether a reopen of issueKey, which restores requests that name the
+// documents of requested, may read a version that holds what this build does not know, and so be
+// refused (followVersion).
+func ReopenReadsNewerContent(ctx context.Context, q store.Queryer, issueKey string, requested []model.AskApprovalDocument) (bool, error) {
+	ids, numbers := make([]string, len(requested)), make([]int, len(requested))
+	for index, document := range requested {
+		ids[index], numbers[index] = document.ArtifactID, document.Version
+	}
+	rows, err := q.Query(ctx, versionsAReopenReads, issueKey, ids, numbers)
+	if err != nil {
+		return false, fmt.Errorf("list the document versions a reopen reads: %w", err)
+	}
+	type storedVersion struct {
+		ArtifactID string
+		Number     int
+	}
+	read, err := pgx.CollectRows(rows, pgx.RowToStructByPos[storedVersion])
+	if err != nil {
+		return false, fmt.Errorf("list the document versions a reopen reads: %w", err)
+	}
+	for _, version := range read {
+		stored, err := versions.Text(ctx, q, version.ArtifactID, version.Number)
+		if err != nil {
+			return false, fmt.Errorf("read version %d of document %s: %w", version.Number, version.ArtifactID, err)
+		}
+		if stored.File {
+			continue
+		}
+		if _, err := stored.Tree(); holdsNewerContent(err) {
+			return true, nil
+		} else if err != nil && !errors.Is(err, pmdoc.ErrSchema) {
+			return false, fmt.Errorf("read version %d of document %s: %w", version.Number, version.ArtifactID, err)
+		}
+	}
+	return false, nil
+}
+
 type closedEditSource struct {
 	artifactID string
 	lastActor  []byte

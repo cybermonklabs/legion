@@ -211,17 +211,18 @@ func ownerNotNamedStep() capabilityStepAnswer {
 // reference.
 var addedTo = map[string]string{"dispatch_comment": "body", "dispatch_message": "body", "dispatch_ask": "question"}
 
-// addLines stands in for a blank text that the command adds lines to, since a rule that refuses a
-// blank text does not meet it.
+// addLines gives a text the lines that the command adds to it, which a rule on its length counts
+// and a rule on a blank text does not meet. A picture's line names the upload the command makes.
 func (call *commandCall) addLines(command string) {
 	member := addedTo[command]
-	if given, sent := call.arguments[member].(string); !sent || strings.TrimSpace(given) != "" {
+	given, sent := call.arguments[member].(string)
+	if !sent {
 		return
 	}
 	if images, _ := call.arguments["images"].([]any); len(images) > 0 {
 		call.arguments[member] = call.unresolved("images", "the command adds a line to the text for each picture, once it has uploaded it")
-	} else if command == "dispatch_ask" && call.text("ref") != "" {
-		call.arguments[member] = call.unresolved("ref", "the command adds a line to the question for ref")
+	} else if ref := call.text("ref"); command == "dispatch_ask" && !strings.Contains(given, ref) {
+		call.arguments[member] = given + "\n\nRef: " + ref
 	}
 }
 
@@ -261,11 +262,16 @@ func (call *commandCall) text(argument string) string {
 }
 
 func (call *commandCall) standIn(held standIn) string {
+	held = newStandIn(held)
+	call.standIns = append(call.standIns, held)
+	return held.id
+}
+
+func newStandIn(held standIn) standIn {
 	id := uuid.New()
 	id[6] = 0x80 | id[6]&0x0f
 	held.id = id.String()
-	call.standIns = append(call.standIns, held)
-	return held.id
+	return held
 }
 
 func (call *commandCall) named(target namedTarget) string {
@@ -286,13 +292,14 @@ func eachAs(member string, values []any) []any {
 
 // dispatchLink is what value names where all of it is one dispatch:// link. A reference in prose
 // ends before the sentence's own punctuation, and an argument's does not. The command sends the id
-// as the link writes it, so a link whose id is escaped stays as given.
+// as the link writes it, so a link with any escape in its id stays as given.
 func dispatchLink(value string) (text.Ref, bool) {
 	if !strings.HasPrefix(value, "dispatch://") {
 		return text.Ref{}, false
 	}
 	link, held := text.LocateSpan(value, text.Origins{}, false)
-	return link, held && strings.Contains(value, link.ID)
+	path, _, _ := strings.Cut(value, "#")
+	return link, held && strings.Contains(path, "/"+link.ID)
 }
 
 // commandUUID is the id that value spells whole, in the spelling the command sends, where the

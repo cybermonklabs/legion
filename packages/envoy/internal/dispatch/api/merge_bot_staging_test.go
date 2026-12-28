@@ -357,6 +357,7 @@ func TestLegionPublisherReadsOnlyItsStagingReceipts(t *testing.T) {
 		{http.MethodGet, endpoint + "cybermonklabs%2Fother"},
 		{http.MethodGet, endpoint + "cybermonklabs%2Flegion&by=ended"},
 		{http.MethodGet, "/api/v2/merge-bot/%73taging?day=2026-12-07&repo=cybermonklabs%2Flegion"},
+		{http.MethodGet, "/api/v2/merge-bot/%73taging?day=2026-12-07&repo=cybermonklabs%2Flegion&undeclared=1"},
 		{http.MethodPost, issue + "/comments"},
 	} {
 		res := rig.serve(caller.presenting(t, tc.method, tc.path, token, nil))

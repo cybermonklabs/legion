@@ -454,11 +454,11 @@ func TestAnArgumentACallSendsNowhereIsAnInputNoStepReads(t *testing.T) {
 		gaps      []string
 	}{
 		{
-			name:      "images and the issue's project",
+			name:      "the issue's project",
 			action:    "dispatch_comment",
-			arguments: map[string]any{"issue": "DSP-1", "project": "DSP", "body": "A comment with a picture.", "images": []any{"shot.png"}},
-			sent:      map[string]any{"body": "A comment with a picture."},
-			gaps:      []string{"images", "project"},
+			arguments: map[string]any{"issue": "DSP-1", "project": "DSP", "body": "A comment on the issue."},
+			sent:      map[string]any{"body": "A comment on the issue."},
+			gaps:      []string{"project"},
 		},
 		{
 			name:      "a document with no quote",

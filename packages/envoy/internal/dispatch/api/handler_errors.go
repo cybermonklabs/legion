@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func documentErrorCode(err error) (apicode.Code, bool) {
@@ -135,8 +137,73 @@ func deletedPostError(kind refs.ItemKind) *apiError {
 	return errorf(apicode.PostDeleted, "this %s is deleted", kind)
 }
 
+// indexedBytes is how many bytes of a value each index holds however little they compress. An index
+// row takes 2,704 bytes of a value once it has compressed it, so only the write of a longer value
+// finds out whether its index holds it.
+const indexedBytes = 2500
+
+// tooLongToIndex says that a write's row holds a value that one of its table's indexes cannot.
+func tooLongToIndex(err error) bool {
+	state := store.ReadSQLState(err)
+	return state.Is(pgerrcode.ProgramLimitExceeded) && strings.HasPrefix(state.PgError().Message, "index row ")
+}
+
+// longValue is a value that a request names and an index keeps, with the code that refuses it.
+type longValue struct {
+	name string
+	code apicode.Code
+}
+
+// longValueOf is the first value longer than indexedBytes that a /api/v2 write names and an index
+// keeps, nil where it names none. The check and the call both read it: PostgreSQL names the index
+// only for a row of less than 8,192 bytes. human says the caller is a person, whose write stores no
+// actor of the body.
+func longValueOf(pattern string, path pathValues, body any, human bool) *longValue {
+	if actor := bodyField[*model.Actor](body, "Actor"); !human && actor != nil && len(actor.ID) > indexedBytes {
+		return &longValue{"actor.id", apicode.ActorKind}
+	}
+	if pattern == http.MethodPost+" /api/v2/agents/{session_id}/messages" && len(path.PathValue("session_id")) > indexedBytes {
+		return &longValue{"the session id", apicode.MessageInput}
+	}
+	if len(bodyField[string](body, "External")) > indexedBytes {
+		return &longValue{"external", apicode.InvalidIssueRef}
+	}
+	links := bodyField[*[]model.ExternalLink](body, "ExternalLinks")
+	if links != nil && slices.ContainsFunc(*links, func(link model.ExternalLink) bool { return len(link.URL) > indexedBytes }) {
+		return &longValue{"a link of external_links", apicode.InvalidURL}
+	}
+	return nil
+}
+
+func bodyField[T any](body any, name string) (value T) {
+	if held := reflect.Indirect(reflect.ValueOf(body)); held.Kind() == reflect.Struct {
+		if field := held.FieldByName(name); field.IsValid() {
+			value, _ = field.Interface().(T)
+		}
+	}
+	return value
+}
+
+// refusedLongValue is the value of r that an index refused with err, nil for any other error.
+func refusedLongValue(r *http.Request, err error) *longValue {
+	if r == nil || !tooLongToIndex(err) {
+		return nil
+	}
+	decoded, ok := decodedV2(r)
+	if !ok {
+		return nil
+	}
+	_, human, _ := admittedCallerOf(r)
+	return longValueOf(r.Pattern, r, decoded.body, human)
+}
+
 func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err error) {
 	err = s.uploadRefusal(err)
+	if value := refusedLongValue(r, err); value != nil {
+		writeError(w, r, value.code, value.name+" is too long to store")
+		s.logHandlerError(r, slog.LevelWarn, "dispatch: an index refused a value that the request names", err)
+		return
+	}
 	unlogged := accesslog.ClosedByClient(w, err) || callerLogsFailure(w)
 	// with. refuseSpecForm held it to what r's caller sees (specFormRefusal.heldTo) on the
 	var formRefusal *specFormRefusal

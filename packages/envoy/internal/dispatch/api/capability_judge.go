@@ -187,6 +187,10 @@ func (q standInQueryer) names(args []any) bool {
 	})
 }
 
+// indexedPathBytes is how much of indexedBytes a call's path may take: the index of the spent proofs
+// also holds the proof's id and the rest of the call's address.
+const indexedPathBytes = 2000
+
 // judgeStep judges one step of a call. A step that still sends a stand-in at its end is judged only
 // by the rules that do not read it: their refusal stands, and otherwise the answer is the
 // stand-in's.
@@ -195,6 +199,12 @@ func (s *server) judgeStep(ctx context.Context, tx pgx.Tx, r *http.Request, call
 	var q queryer = tx
 	if len(step.standIns) > 0 {
 		q = standInQueryer{tx: tx, standIns: step.standIns}
+	}
+	if caller.broker && len(step.sentPath) > indexedPathBytes {
+		answer := atCallStep(ruleAtCallOf(apicode.ProofStoreUnavailable,
+			"the store of spent proofs keeps the call's address in an index, which may not hold one this long"))
+		answer.Path = step.knownPath()
+		return answer, nil
 	}
 	if planned.call.closing != nil {
 		judge = func(*server, context.Context, queryer, ruleCaller, ruleStep) (*ruleAtCall, error) { return nil, nil }
@@ -212,6 +222,11 @@ func (s *server) judgeStep(ctx context.Context, tx pgx.Tx, r *http.Request, call
 		return capabilityStepAnswer{}, err
 	case !refused && pending != nil:
 		answer = *pending
+	case answer.Verdict == verdictAllowed:
+		if value := step.longValue(caller.human); value != nil {
+			answer = atCallStep(ruleAtCallOf(value.code,
+				fmt.Sprintf("%s is longer than %d bytes, and only the write finds out whether its index holds it", value.name, indexedBytes)))
+		}
 	}
 	if path := step.knownPath(); answer.Reason != reasonTargetNotReadable {
 		answer.Path = path

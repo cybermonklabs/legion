@@ -285,11 +285,11 @@ func (s *server) judgeAskSetterAtCall(ctx context.Context, q queryer, ask model.
 }
 
 func askOwnerAtCall(err error, detail string) (*ruleAtCall, error) {
-	var refusal *apiError
+	var deleted *artifactDeletedRefusal
 	switch {
 	case errors.Is(err, errIssueClosed):
 		return ruleAtCallOf(apicode.IssueClosed, detail), nil
-	case errors.As(err, &refusal) && refusal.code == apicode.ArtifactDeleted:
+	case errors.As(err, &deleted):
 		return ruleAtCallOf(apicode.ArtifactDeleted, detail), nil
 	}
 	return nil, err
