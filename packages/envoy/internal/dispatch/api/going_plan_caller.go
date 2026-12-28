@@ -30,6 +30,10 @@ func (s *server) serializeGoingWrites(ctx context.Context, id string) (pgx.Tx, e
 		_ = tx.Rollback(ctx)
 		return nil, err
 	}
+	if err := store.AllowIdle(ctx, tx, goingCallTime); err != nil {
+		_ = tx.Rollback(ctx)
+		return nil, err
+	}
 	return tx, nil
 }
 
@@ -98,6 +102,7 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 			return none, goingAgentRefusal(agentwire.CodeCallFailed, "the server could not check the approved row")
 		}
 	}
+	defer store.ReportDeadline(ctx, a.s.log(), goingCallTime, "the write of a command run's approved row")
 	guard, err := a.s.serializeGoingWrites(ctx, request.Run)
 	if err != nil {
 		return none, goingWorkerError(agentwire.CallCall, request.Run, err)
@@ -416,7 +421,7 @@ func readGoingApproval(ctx context.Context, q queryer, run string, plan int, log
 }
 
 func (s *server) serveGoingWrite(ctx context.Context, caller resolvedCaller, call goingplan.Call, mutation *goingRouteMutation) agentwire.CallAnswer {
-	ctx = withGoingCaller(ctx, caller)
+	ctx = context.WithValue(ctx, resolvedCallerKey{}, caller)
 	ctx = context.WithValue(ctx, goingMutationKey{}, mutation)
 	r, err := http.NewRequestWithContext(ctx, call.Method, s.deps.Origins.Canonical()+call.Path, bytes.NewReader(call.Body))
 	if err != nil {

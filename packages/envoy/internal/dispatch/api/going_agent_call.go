@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going/agentwire"
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -271,12 +270,8 @@ func (a *AgentListener) checkSavedRead(ctx context.Context, caller resolvedCalle
 	return nil
 }
 
-func withGoingCaller(ctx context.Context, caller resolvedCaller) context.Context {
-	return accesslog.WithCaller(context.WithValue(ctx, resolvedCallerKey{}, caller), accesslog.KindUser, caller.actor.ID)
-}
-
 func (a *AgentListener) serveRead(ctx context.Context, caller resolvedCaller, path string) agentwire.CallAnswer {
-	ctx = withGoingCaller(ctx, caller)
+	ctx = context.WithValue(ctx, resolvedCallerKey{}, caller)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.s.deps.Origins.Canonical()+path, nil)
 	if err != nil {
 		return agentwire.CallAnswer{Status: http.StatusInternalServerError}

@@ -108,11 +108,7 @@ func (s integerSchema) fractionalValue(spec schemaProperty, value property.Value
 		}
 	case spec.Type == "object" && spec.AdditionalProperties != nil && value.IsMap():
 		for key, item := range value.AsMap().AllStable {
-			itemPath := fmt.Sprintf("%s[%q]", path, key)
-			if bus.HoldsSeed(key) {
-				itemPath = path + "[a key not echoed, as it holds an nkey seed]"
-			}
-			if refusal := s.fractionalValue(*spec.AdditionalProperties, item, itemPath, secret); refusal != "" {
+			if refusal := s.fractionalValue(*spec.AdditionalProperties, item, fmt.Sprintf("%s[%q]", path, key), secret); refusal != "" {
 				return refusal
 			}
 		}

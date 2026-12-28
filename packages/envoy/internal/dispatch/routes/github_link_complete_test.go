@@ -1,7 +1,6 @@
 package routes
 
 import (
-	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -12,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/oauth2"
 
@@ -23,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/commitfaulttest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const linkServedOrigin = "https://b.dispatch.example"
@@ -56,6 +53,10 @@ func (g *linkGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			<-g.release
 		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		if form.Get("grant_type") == "refresh_token" {
+			_, _ = io.WriteString(w, `{"error":"bad_refresh_token"}`)
+			return
+		}
 		_, _ = fmt.Fprintf(w, `{"access_token":%q,"expires_in":28800,"refresh_token":"ghr_linkrows_refresh_not_a_secret",`+
 			`"refresh_token_expires_in":15897600,"scope":"","token_type":"bearer"}`, linkGitHubAccess)
 	case r.Method == http.MethodGet && r.URL.Path == "/user":
@@ -85,11 +86,10 @@ func (g *linkGitHub) seen(method, path string) []linkGitHubRequest {
 }
 
 type linkCompletionRig struct {
-	database    *store.Store
-	served      *store.Store
 	handler     http.Handler
 	cookies     []*http.Cookie
 	sessions    *memorySessionStore
+	database    *store.Store
 	connections *store.GitHubConnections
 	github      *linkGitHub
 }
@@ -128,11 +128,10 @@ func newLinkCompletionRigOn(t *testing.T, github *linkGitHub, wire func(*pgxpool
 	handler, background := New(ctx, api.Register, roles.All)
 	cleanupRouterBackground(t, background)
 	return linkCompletionRig{
-		database:    database,
-		served:      served,
 		handler:     handler,
 		cookies:     signedInAt(t, linkGeneration),
 		sessions:    sessions,
+		database:    database,
 		connections: store.NewGitHubConnections(database.Pool, testSigningKey),
 		github:      github,
 	}
@@ -157,19 +156,15 @@ type startedFlow struct {
 	state, challenge string
 }
 
-func linkStartRequest(origin string, cookies []*http.Cookie) *http.Request {
+func (r linkCompletionRig) startAt(t *testing.T, origin string, cookies []*http.Cookie) startedFlow {
+	t.Helper()
 	request := httptest.NewRequest(http.MethodPost, origin+githubLinkStartPath, nil)
 	request.Header.Set("Origin", origin)
 	for _, cookie := range cookies {
 		request.AddCookie(cookie)
 	}
-	return request
-}
-
-func (r linkCompletionRig) startAt(t *testing.T, origin string, cookies []*http.Cookie) startedFlow {
-	t.Helper()
 	response := httptest.NewRecorder()
-	r.handler.ServeHTTP(response, linkStartRequest(origin, cookies))
+	r.handler.ServeHTTP(response, request)
 	location, err := url.Parse(response.Header().Get("Location"))
 	cookie := flowCookieOf(response)
 	if response.Code != http.StatusSeeOther || err != nil || cookie == nil {
@@ -194,55 +189,6 @@ func (r linkCompletionRig) complete(origin string, cookies []*http.Cookie, code,
 	response := httptest.NewRecorder()
 	r.handler.ServeHTTP(response, request)
 	return response
-}
-
-// TestAnAbortedLinkStartKeepsItsPooledConnection: the link start, mounted beside the route table,
-// marks no transaction for the nested-acquire check and takes no step before a commit, and a client
-// that ends its request while the transaction waits for a lock still costs the pool no connection.
-func TestAnAbortedLinkStartKeepsItsPooledConnection(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	var closed sync.Map
-	rig := newLinkCompletionRigOn(t, &linkGitHub{}, func(config *pgxpool.Config) {
-		config.BeforeClose = func(conn *pgx.Conn) { closed.Store(conn.PgConn().PID(), true) }
-	})
-	holder, err := rig.database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the transaction that holds the pending links: %v", err)
-	}
-	defer func() { _ = holder.Rollback(ctx) }()
-	if _, err := holder.Exec(ctx, `lock table github_pending_links in exclusive mode`); err != nil {
-		t.Fatalf("hold the pending links: %v", err)
-	}
-	client, endClient := context.WithCancel(ctx)
-	defer endClient()
-	served := make(chan struct{})
-	go func() {
-		defer close(served)
-		rig.handler.ServeHTTP(httptest.NewRecorder(), linkStartRequest(linkOrigin, rig.cookies).WithContext(client))
-	}()
-	backend := testwait.Until(t, "the link start to wait for the pending links", func() (uint32, bool) {
-		var pid uint32
-		err := holder.QueryRow(ctx, `select coalesce((select pid from pg_locks
-			where not granted and pg_backend_pid() = any(pg_blocking_pids(pid)) limit 1), 0)`).Scan(&pid)
-		if err != nil {
-			t.Fatalf("read what waits for the pending links: %v", err)
-		}
-		return pid, pid != 0
-	})
-	endClient()
-	testwait.Receive(t, "the link start's handler to return", served)
-	testwait.Until(t, "the aborted link start's connection to be idle in the pool", func() (bool, bool) {
-		if _, gone := closed.Load(backend); gone {
-			t.Fatalf("the pool closed backend %d, which ran the aborted link start, want it kept", backend)
-		}
-		idle := false
-		for _, conn := range rig.served.Pool.AcquireAllIdle(ctx) {
-			idle = idle || conn.Conn().PgConn().PID() == backend
-			conn.Release()
-		}
-		return idle, idle
-	})
 }
 
 func TestTheGitHubLinkCallbackRelaysOnlyASignedStateToAServedOrigin(t *testing.T) {

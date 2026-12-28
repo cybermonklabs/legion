@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,13 +18,11 @@ import (
 	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -86,89 +83,8 @@ func advanceShareMinute(t *testing.T, fake *clocktest.Fake) time.Time {
 	return next
 }
 
-func formatShareLine(minute time.Time, kind, caller string, spent, total time.Duration) string {
-	return accesslogtest.ShareLine(minute, kind, caller, spent.Milliseconds(), fmt.Sprintf("%.3f", float64(spent)/float64(total)), total.Milliseconds())
-}
-
-type chargeLog struct {
-	mu      sync.Mutex
-	charges []accesslogtest.Charge
-}
-
-func newObservedShares(registry *metrics.Registry, clk clock.Clock) (*accesslog.Shares, *chargeLog) {
-	shares := accesslog.NewShares(registry, clk)
-	return shares, observeCharges(shares)
-}
-
-func observeCharges(shares *accesslog.Shares) *chargeLog {
-	charged := &chargeLog{}
-	shares.OnChargeForTest(func(kind, key string, spent time.Duration) {
-		charged.mu.Lock()
-		defer charged.mu.Unlock()
-		charged.charges = append(charged.charges, accesslogtest.Charge{Kind: kind, Key: key, Spent: spent})
-	})
-	return charged
-}
-
-func (charged *chargeLog) all() []accesslogtest.Charge {
-	charged.mu.Lock()
-	defer charged.mu.Unlock()
-	return slices.Clone(charged.charges)
-}
-
-type chargeMeasurement struct {
-	handler    http.Handler
-	logged     *logBuffer
-	charged    *chargeLog
-	kind       string
-	wantStatus int
-	seen       int
-	before     time.Duration
-	spent      map[string]time.Duration
-	total      time.Duration
-	linesMS    int64
-	lines      int64
-}
-
-func measureCharges(handler http.Handler, logged *logBuffer, charged *chargeLog, kind string, wantStatus int) *chargeMeasurement {
-	all := charged.all()
-	var before time.Duration
-	for _, charge := range all {
-		if charge.Kind == kind {
-			before += charge.Spent
-		}
-	}
-	return &chargeMeasurement{
-		handler: handler, logged: logged, charged: charged, kind: kind, wantStatus: wantStatus,
-		seen: len(all), before: before, spent: map[string]time.Duration{},
-	}
-}
-
-func (m *chargeMeasurement) send(t *testing.T, request *http.Request, key string) time.Duration {
-	t.Helper()
-	dbMS := serveAndReadDBms(t, m.handler, m.logged, request, m.wantStatus)
-	all := m.charged.all()
-	made := all[m.seen:]
-	m.seen = len(all)
-	if len(made) != 1 || made[0].Kind != m.kind || made[0].Key != key || made[0].Spent.Milliseconds() != dbMS {
-		t.Fatalf("%s %s sent as %s %s made the charges %+v, want one charge to %s %s of the %d ms its access line writes as db_ms",
-			request.Method, request.URL.Path, m.kind, key, made, m.kind, key, dbMS)
-	}
-	m.spent[key] += made[0].Spent
-	m.total += made[0].Spent
-	m.linesMS += dbMS
-	m.lines++
-	return made[0].Spent
-}
-
-func (m *chargeMeasurement) requireCounterRose(t *testing.T, registry *metrics.Registry, beforeCounter int64) {
-	t.Helper()
-	afterCounter := counterMilliseconds(t, registry, m.kind)
-	want := (m.before + m.total).Milliseconds() - m.before.Milliseconds()
-	if rise := afterCounter - beforeCounter; rise != want {
-		t.Errorf("counter %s{caller_kind=%q} rose by %d ms (from %d to %d), want %d ms: the %v its %d requests were charged (db_ms %d on their lines) on top of the %v charged before",
-			accesslog.CallerDatabaseSeconds, m.kind, rise, beforeCounter, afterCounter, want, m.total, m.lines, m.linesMS, m.before)
-	}
+func formatShareLine(minute time.Time, kind, caller string, milliseconds int64, total int64) string {
+	return accesslogtest.ShareLine(minute, kind, caller, milliseconds, fmt.Sprintf("%.3f", float64(milliseconds)/float64(total)), total)
 }
 
 var callerCounterPattern = regexp.MustCompile(`^` + regexp.QuoteMeta(accesslog.CallerDatabaseSeconds) + `\{caller_kind="([^"]+)"\} (\d+)\.(\d{3})$`)
@@ -233,17 +149,14 @@ func seedShareProject(t *testing.T, handler http.Handler) string {
 }
 
 // TestEachCallersShareOfDatabaseTimeIsChargedCountedAndLoggedAndNoneIsRefused checks every caller
-// kind (person, session named in the actor, session a broker token proves, session a personal token
-// names in its session parameter or its body actor on a person route, with its line naming the token
-// as its credential, personal token by its id with two tokens of one owner, service-account token by
-// its jti, and address for the shared
+// kind (person, session named in the actor, session a broker token proves, personal token by its
+// id with two tokens of one owner, service-account token by its jti, and address for the shared
 // token with no session and for a request with no credential): caller A holds more than 10% of the
 // minute's database time and caller B holds less;
-// each request makes one charge, to the caller it was sent as, of the time its access line cuts to
-// its db_ms; after the clock passes the minute, one share line names A's kind, key, database time
-// and share, summed over the requests sent as A (two lines carrying two keys for two tokens of one
-// owner), no share line names B, the /metrics counter of A's kind rose by the time its requests
-// were charged, and every answer keeps the route's own status with no 429.
+// after the clock passes the minute, one share line names A's kind, key, db_ms and share (two
+// lines carrying two keys for two tokens of one owner), no share line names B, the /metrics counter
+// of A's kind rose by the sum of db_ms on that kind's access lines to within 1 ms a line, and every
+// answer keeps the route's own status with no 429.
 //
 //nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestEachCallersShareOfDatabaseTimeIsChargedCountedAndLoggedAndNoneIsRefused(t *testing.T) {
@@ -252,7 +165,6 @@ func TestEachCallersShareOfDatabaseTimeIsChargedCountedAndLoggedAndNoneIsRefused
 		logged     *logBuffer
 		fake       *clocktest.Fake
 		registry   *metrics.Registry
-		charged    *chargeLog
 		kind       string
 		keyA       string
 		keyB       string
@@ -267,51 +179,60 @@ func TestEachCallersShareOfDatabaseTimeIsChargedCountedAndLoggedAndNoneIsRefused
 		measureMinute := advanceShareMinute(t, rig.fake)
 		beforeCounter := counterMilliseconds(t, rig.registry, rig.kind)
 		beforeShares := len(accesslogtest.ShareLines(rig.logged.String()))
-		measured := measureCharges(rig.handler, rig.logged, rig.charged, rig.kind, rig.wantStatus)
 
-		measured.send(t, rig.requestB(), rig.keyB)
+		bMS := serveAndReadDBms(t, rig.handler, rig.logged, rig.requestB(), rig.wantStatus)
+		var aMS int64
+		var aCount int64
 		driveCtx := testwait.Context(t)
-		for {
-			aSpent, bSpent := measured.spent[rig.keyA], measured.spent[rig.keyB]
-			if measured.lines > 3 && aSpent > 10*bSpent {
-				break
-			}
-			if measured.lines > 10*int64(bSpent/time.Millisecond+1)+4 {
-				t.Fatalf("%s caller A's %d requests were charged %v in all, not past 10 times caller B's %v, though databaseTimeFloor charges each of them at least 1 ms",
-					rig.kind, measured.lines-1, aSpent, bSpent)
+		for aCount < 3 || aMS <= 0 || aMS <= 10*bMS {
+			if aCount > 10*bMS+3 {
+				t.Fatalf("%s caller A's %d requests were charged %d ms in all, not past 10 times caller B's %d ms, though databaseTimeFloor charges each of them at least 1 ms",
+					rig.kind, aCount, aMS, bMS)
 			}
 			if err := driveCtx.Err(); err != nil {
-				t.Fatalf("%s caller A did not reach >90%% of the minute's database time (a=%v in %d reqs, b=%v): %v",
-					rig.kind, aSpent, measured.lines-1, bSpent, err)
+				t.Fatalf("%s caller A did not reach >90%% of the minute's db_ms (a=%d ms in %d reqs, b=%d ms): %v",
+					rig.kind, aMS, aCount, bMS, err)
 			}
-			measured.send(t, rig.requestA(), rig.keyA)
+			aMS += serveAndReadDBms(t, rig.handler, rig.logged, rig.requestA(), rig.wantStatus)
+			aCount++
 		}
+		total := aMS + bMS
+		lineCount := aCount + 1
 
 		advanceShareMinute(t, rig.fake)
 
 		gotShares := accesslogtest.ShareLines(rig.logged.String())[beforeShares:]
-		wantLine := formatShareLine(measureMinute, rig.kind, rig.keyA, measured.spent[rig.keyA], measured.total)
+		wantLine := formatShareLine(measureMinute, rig.kind, rig.keyA, aMS, total)
 		if len(gotShares) != 1 || !strings.HasSuffix(gotShares[0], wantLine) {
 			t.Errorf("share lines for %s:\n%s\nwant one line ending with:\n%s",
 				rig.kind, strings.Join(gotShares, "\n"), wantLine)
 		}
 		for _, line := range gotShares {
 			if strings.Contains(line, "caller="+rig.keyB+" ") {
-				t.Errorf("share line %q names caller B (%s), whose share was %v/%v", line, rig.keyB, measured.spent[rig.keyB], measured.total)
+				t.Errorf("share line %q names caller B (%s), whose share was %d/%d", line, rig.keyB, bMS, total)
 			}
 			if rig.forbidKey != "" && strings.Contains(line, "caller="+rig.forbidKey+" ") {
 				t.Errorf("share line %q names %q instead of the token's own id %q", line, rig.forbidKey, rig.keyA)
 			}
 		}
 
-		measured.requireCounterRose(t, rig.registry, beforeCounter)
+		afterCounter := counterMilliseconds(t, rig.registry, rig.kind)
+		rise := afterCounter - beforeCounter
+		diff := rise - total
+		if diff < 0 {
+			diff = -diff
+		}
+		if rise <= 0 || diff > lineCount {
+			t.Errorf("counter %s{caller_kind=%q} rose by %d ms (from %d to %d), want %d ms (within %d ms for %d lines)",
+				accesslog.CallerDatabaseSeconds, rig.kind, rise, beforeCounter, afterCounter, total, lineCount, lineCount)
+		}
 	}
 
 	t.Run("a person", func(t *testing.T) {
 		logged := captureLog(t)
 		fake := clocktest.New(callerShareStartMinute)
 		registry := metrics.New()
-		shares, charged := newObservedShares(registry, fake)
+		shares := accesslog.NewShares(registry, fake)
 		handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: flooredStore(t), clock: fake, metrics: registry, shares: shares})
 		startShareLedger(t, shares, fake)
 		seedShareProject(t, handler)
@@ -323,7 +244,7 @@ func TestEachCallersShareOfDatabaseTimeIsChargedCountedAndLoggedAndNoneIsRefused
 			}
 		}
 		runSingle(t, singleRig{
-			handler: handler, logged: logged, fake: fake, registry: registry, charged: charged,
+			handler: handler, logged: logged, fake: fake, registry: registry,
 			kind: "person", keyA: "alice", keyB: "bob", wantStatus: http.StatusOK,
 			requestA: personReq("alice"), requestB: personReq("bob"),
 		})
@@ -333,7 +254,7 @@ func TestEachCallersShareOfDatabaseTimeIsChargedCountedAndLoggedAndNoneIsRefused
 		logged := captureLog(t)
 		fake := clocktest.New(callerShareStartMinute)
 		registry := metrics.New()
-		shares, charged := newObservedShares(registry, fake)
+		shares := accesslog.NewShares(registry, fake)
 		handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: flooredStore(t), clock: fake, metrics: registry, shares: shares})
 		startShareLedger(t, shares, fake)
 		key := seedShareProject(t, handler)
@@ -353,7 +274,7 @@ func TestEachCallersShareOfDatabaseTimeIsChargedCountedAndLoggedAndNoneIsRefused
 			}
 		}
 		runSingle(t, singleRig{
-			handler: handler, logged: logged, fake: fake, registry: registry, charged: charged,
+			handler: handler, logged: logged, fake: fake, registry: registry,
 			kind: "session", keyA: "session-alpha", keyB: "session-beta", wantStatus: http.StatusCreated,
 			requestA: commentReq("session-alpha"), requestB: commentReq("session-beta"),
 		})
@@ -363,7 +284,7 @@ func TestEachCallersShareOfDatabaseTimeIsChargedCountedAndLoggedAndNoneIsRefused
 		logged := captureLog(t)
 		fake := clocktest.New(callerShareStartMinute)
 		registry := metrics.New()
-		shares, charged := newObservedShares(registry, fake)
+		shares := accesslog.NewShares(registry, fake)
 		rig := newBrokerTokenRigOn(t, testServerOptions{store: flooredStore(t), clock: fake, metrics: registry, shares: shares})
 		startShareLedger(t, shares, fake)
 		seedProject(t, rig, brokerTestProject, "Broker")
@@ -383,7 +304,7 @@ func TestEachCallersShareOfDatabaseTimeIsChargedCountedAndLoggedAndNoneIsRefused
 		rig.broker.Says(tokenB, ansB)
 
 		runSingle(t, singleRig{
-			handler: rig.handler, logged: logged, fake: fake, registry: registry, charged: charged,
+			handler: rig.handler, logged: logged, fake: fake, registry: registry,
 			kind: "session", keyA: sessionA, keyB: sessionB, wantStatus: http.StatusOK,
 			requestA: func() *http.Request {
 				return callerA.presenting(t, http.MethodGet, "/api/v1/issues?project="+brokerTestProject, tokenA, nil)
@@ -394,57 +315,11 @@ func TestEachCallersShareOfDatabaseTimeIsChargedCountedAndLoggedAndNoneIsRefused
 		})
 	})
 
-	for _, named := range []struct {
-		name    string
-		request func(t *testing.T, key, token, session string) *http.Request
-	}{
-		{"a session a personal token names in its session parameter", func(t *testing.T, _, token, session string) *http.Request {
-			req := httptest.NewRequest(http.MethodGet, "/api/v1/me/reviews?session="+session, nil)
-			req.Header.Set("Authorization", "Bearer "+token)
-			return req
-		}},
-		{"a session a personal token names in its body actor", func(t *testing.T, key, token, session string) *http.Request {
-			body, err := json.Marshal(map[string]any{"pinned": true, "actor": map[string]string{"kind": "session", "id": session}})
-			if err != nil {
-				t.Fatalf("encode the pin: %v", err)
-			}
-			req := httptest.NewRequest(http.MethodPut, "/api/v1/me/issues/"+key+"/state", bytes.NewReader(body))
-			req.Header.Set("Content-Type", "application/json")
-			req.Header.Set("Authorization", "Bearer "+token)
-			return req
-		}},
-	} {
-		t.Run(named.name, func(t *testing.T) {
-			logged := captureLog(t)
-			fake := clocktest.New(callerShareStartMinute)
-			registry := metrics.New()
-			shares, charged := newObservedShares(registry, fake)
-			handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: flooredStore(t), clock: fake, metrics: registry, shares: shares})
-			startShareLedger(t, shares, fake)
-			key := seedShareProject(t, handler)
-			token := mintPersonalToken(t, handler, "alice", actingTokenName, nil)
-			const sessionA, sessionB = "session-token-alpha", "session-token-beta"
-			runSingle(t, singleRig{
-				handler: handler, logged: logged, fake: fake, registry: registry, charged: charged,
-				kind: "session", keyA: sessionA, keyB: sessionB, wantStatus: http.StatusOK,
-				requestA: func() *http.Request { return named.request(t, key, token.Token, sessionA) },
-				requestB: func() *http.Request { return named.request(t, key, token.Token, sessionB) },
-			})
-			lines := accessLines(t, logged)
-			last := lines[len(lines)-1]
-			for _, want := range []string{"caller_kind=session caller=" + sessionA + " ", "credential=token:alice"} {
-				if !strings.Contains(last, want) {
-					t.Errorf("the access line of caller A's last request does not carry %q: %s", want, last)
-				}
-			}
-		})
-	}
-
 	t.Run("a personal token by its id and two tokens of one owner", func(t *testing.T) {
 		logged := captureLog(t)
 		fake := clocktest.New(callerShareStartMinute)
 		registry := metrics.New()
-		shares, charged := newObservedShares(registry, fake)
+		shares := accesslog.NewShares(registry, fake)
 		handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: flooredStore(t), clock: fake, metrics: registry, shares: shares})
 		startShareLedger(t, shares, fake)
 		seedShareProject(t, handler)
@@ -463,39 +338,46 @@ func TestEachCallersShareOfDatabaseTimeIsChargedCountedAndLoggedAndNoneIsRefused
 		measureMinute := advanceShareMinute(t, fake)
 		beforeCounter := counterMilliseconds(t, registry, "token")
 		beforeShares := len(accesslogtest.ShareLines(logged.String()))
-		measured := measureCharges(handler, logged, charged, "token", http.StatusOK)
 
-		largest := measured.send(t, tokenReq(tokB.Token), tokB.ID)
+		bMS := serveAndReadDBms(t, handler, logged, tokenReq(tokB.Token), http.StatusOK)
+		var a1MS, a2MS, largest int64
+		var aCount int64
 		driveCtx := testwait.Context(t)
 		for {
-			a1, a2, b, total := measured.spent[tokA1.ID], measured.spent[tokA2.ID], measured.spent[tokB.ID], measured.total
-			if a1 > 0 && a2 > 0 && a1*10 > total && a2*10 > total && b*10 <= total {
+			total := a1MS + a2MS + bMS
+			if a1MS > 0 && a2MS > 0 && a1MS*10 > total && a2MS*10 > total && bMS*10 <= total {
 				break
 			}
-			if measured.lines > 20*int64((b+largest)/time.Millisecond+1)+5 {
-				t.Fatalf("alice's two tokens did not both pass 10%% in %d requests (a1=%v a2=%v b=%v, largest request %v), though databaseTimeFloor charges each request at least 1 ms",
-					measured.lines-1, a1, a2, b, largest)
+			if aCount > 20*(bMS+largest)+4 {
+				t.Fatalf("alice's two tokens did not both pass 10%% in %d requests (a1=%d a2=%d b=%d ms, largest request %d ms), though databaseTimeFloor charges each request at least 1 ms",
+					aCount, a1MS, a2MS, bMS, largest)
 			}
 			if err := driveCtx.Err(); err != nil {
-				t.Fatalf("alice's two tokens did not both pass 10%% (a1=%v a2=%v b=%v): %v", a1, a2, b, err)
+				t.Fatalf("alice's two tokens did not both pass 10%% (a1=%d a2=%d b=%d): %v", a1MS, a2MS, bMS, err)
 			}
-			token, id := tokA2.Token, tokA2.ID
-			if a1 <= a2 {
-				token, id = tokA1.Token, tokA1.ID
+			var spent int64
+			if a1MS <= a2MS {
+				spent = serveAndReadDBms(t, handler, logged, tokenReq(tokA1.Token), http.StatusOK)
+				a1MS += spent
+			} else {
+				spent = serveAndReadDBms(t, handler, logged, tokenReq(tokA2.Token), http.StatusOK)
+				a2MS += spent
 			}
-			largest = max(largest, measured.send(t, tokenReq(token), id))
+			largest = max(largest, spent)
+			aCount++
 		}
-		a1, a2, b, total := measured.spent[tokA1.ID], measured.spent[tokA2.ID], measured.spent[tokB.ID], measured.total
+		total := a1MS + a2MS + bMS
+		lineCount := aCount + 1
 
 		advanceShareMinute(t, fake)
 
 		gotShares := accesslogtest.ShareLines(logged.String())[beforeShares:]
-		firstID, firstSpent, secondID, secondSpent := tokA1.ID, a1, tokA2.ID, a2
-		if secondSpent > firstSpent || (secondSpent == firstSpent && secondID < firstID) {
-			firstID, firstSpent, secondID, secondSpent = secondID, secondSpent, firstID, firstSpent
+		firstID, firstMS, secondID, secondMS := tokA1.ID, a1MS, tokA2.ID, a2MS
+		if secondMS > firstMS || (secondMS == firstMS && secondID < firstID) {
+			firstID, firstMS, secondID, secondMS = secondID, secondMS, firstID, firstMS
 		}
-		wantFirst := formatShareLine(measureMinute, "token", firstID, firstSpent, total)
-		wantSecond := formatShareLine(measureMinute, "token", secondID, secondSpent, total)
+		wantFirst := formatShareLine(measureMinute, "token", firstID, firstMS, total)
+		wantSecond := formatShareLine(measureMinute, "token", secondID, secondMS, total)
 		if len(gotShares) != 2 || !strings.HasSuffix(gotShares[0], wantFirst) || !strings.HasSuffix(gotShares[1], wantSecond) {
 			t.Errorf("share lines for two tokens of alice:\n%s\nwant:\n%s\n%s",
 				strings.Join(gotShares, "\n"), wantFirst, wantSecond)
@@ -505,18 +387,27 @@ func TestEachCallersShareOfDatabaseTimeIsChargedCountedAndLoggedAndNoneIsRefused
 				t.Errorf("share line %q names owner alice instead of the token id", line)
 			}
 			if strings.Contains(line, "caller="+tokB.ID+" ") {
-				t.Errorf("share line %q names token B (%s), whose share was %v/%v", line, tokB.ID, b, total)
+				t.Errorf("share line %q names token B (%s), whose share was %d/%d", line, tokB.ID, bMS, total)
 			}
 		}
 
-		measured.requireCounterRose(t, registry, beforeCounter)
+		afterCounter := counterMilliseconds(t, registry, "token")
+		rise := afterCounter - beforeCounter
+		diff := rise - total
+		if diff < 0 {
+			diff = -diff
+		}
+		if rise <= 0 || diff > lineCount {
+			t.Errorf("counter %s{caller_kind=%q} rose by %d ms, want %d ms (within %d ms)",
+				accesslog.CallerDatabaseSeconds, "token", rise, total, lineCount)
+		}
 	})
 
 	t.Run("a service-account token by its jti", func(t *testing.T) {
 		logged := captureLog(t)
 		fake := clocktest.New(callerShareStartMinute)
 		registry := metrics.New()
-		shares, charged := newObservedShares(registry, fake)
+		shares := accesslog.NewShares(registry, fake)
 		issuer := newServiceTokenIssuer(t)
 		handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{
 			store: flooredStore(t), clock: fake, metrics: registry, shares: shares,
@@ -539,7 +430,7 @@ func TestEachCallersShareOfDatabaseTimeIsChargedCountedAndLoggedAndNoneIsRefused
 			}
 		}
 		runSingle(t, singleRig{
-			handler: handler, logged: logged, fake: fake, registry: registry, charged: charged,
+			handler: handler, logged: logged, fake: fake, registry: registry,
 			kind: "token", keyA: jtiA, keyB: jtiB, wantStatus: http.StatusOK,
 			requestA: svcReq(tokA), requestB: svcReq(tokB),
 			forbidKey: serviceTokenSubject,
@@ -550,7 +441,7 @@ func TestEachCallersShareOfDatabaseTimeIsChargedCountedAndLoggedAndNoneIsRefused
 		logged := captureLog(t)
 		fake := clocktest.New(callerShareStartMinute)
 		registry := metrics.New()
-		shares, charged := newObservedShares(registry, fake)
+		shares := accesslog.NewShares(registry, fake)
 		handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: flooredStore(t), clock: fake, metrics: registry, shares: shares})
 		startShareLedger(t, shares, fake)
 		seedShareProject(t, handler)
@@ -564,7 +455,7 @@ func TestEachCallersShareOfDatabaseTimeIsChargedCountedAndLoggedAndNoneIsRefused
 			}
 		}
 		runSingle(t, singleRig{
-			handler: handler, logged: logged, fake: fake, registry: registry, charged: charged,
+			handler: handler, logged: logged, fake: fake, registry: registry,
 			kind: "address", keyA: addrA, keyB: addrB, wantStatus: http.StatusOK,
 			requestA: sharedReq(addrA), requestB: sharedReq(addrB),
 		})
@@ -574,7 +465,7 @@ func TestEachCallersShareOfDatabaseTimeIsChargedCountedAndLoggedAndNoneIsRefused
 		logged := captureLog(t)
 		fake := clocktest.New(callerShareStartMinute)
 		registry := metrics.New()
-		shares, charged := newObservedShares(registry, fake)
+		shares := accesslog.NewShares(registry, fake)
 		database := flooredStore(t)
 		cookieIdentity := identity.CookieIdentity{
 			SigningKey: testSigningKey,
@@ -596,7 +487,7 @@ func TestEachCallersShareOfDatabaseTimeIsChargedCountedAndLoggedAndNoneIsRefused
 			}
 		}
 		runSingle(t, singleRig{
-			handler: handler, logged: logged, fake: fake, registry: registry, charged: charged,
+			handler: handler, logged: logged, fake: fake, registry: registry,
 			kind: "address", keyA: addrA, keyB: addrB, wantStatus: http.StatusUnauthorized,
 			requestA: anonReq(addrA), requestB: anonReq(addrB),
 		})
@@ -613,14 +504,24 @@ func TestAuthenticationsStatementsAreCharged(t *testing.T) {
 	logged := captureLog(t)
 	fake := clocktest.New(callerShareStartMinute)
 	registry := metrics.New()
-	shares, charged := newObservedShares(registry, fake)
+	shares := accesslog.NewShares(registry, fake)
+
+	var mu sync.Mutex
+	var charges []accesslogtest.Charge
+	shares.OnChargeForTest(func(kind, key string, milliseconds int64) {
+		mu.Lock()
+		charges = append(charges, accesslogtest.Charge{Kind: kind, Key: key, Milliseconds: milliseconds})
+		mu.Unlock()
+	})
 	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: flooredStore(t), clock: fake, metrics: registry, shares: shares})
 	tok := mintPersonalToken(t, handler, "alice", "whoami-token", nil)
 
 	t.Run("personal token on whoami", func(t *testing.T) {
 		beforeCounter := counterMilliseconds(t, registry, "token")
 		beforeLines := len(accessLines(t, logged))
-		beforeCharges := len(charged.all())
+		mu.Lock()
+		beforeCharges := len(charges)
+		mu.Unlock()
 
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/whoami", nil)
 		req.Header.Set("Authorization", "Bearer "+tok.Token)
@@ -637,9 +538,11 @@ func TestAuthenticationsStatementsAreCharged(t *testing.T) {
 		if timings[0] == 0 {
 			t.Fatalf("GET /api/v1/whoami with a personal token wrote db_ms=0, though databaseTimeFloor charges its lookup at least 1 ms: %s", line)
 		}
-		got := charged.all()[beforeCharges:]
-		if len(got) != 1 || got[0].Kind != "token" || got[0].Key != tok.ID || got[0].Spent.Milliseconds() != timings[0] {
-			t.Fatalf("charges = %+v, want one charge to token %s of the %d ms its line writes as db_ms", got, tok.ID, timings[0])
+		mu.Lock()
+		got := charges[beforeCharges:]
+		mu.Unlock()
+		if len(got) != 1 || got[0] != (accesslogtest.Charge{Kind: "token", Key: tok.ID, Milliseconds: timings[0]}) {
+			t.Fatalf("charges = %+v, want one charge {token %s %d}", got, tok.ID, timings[0])
 		}
 		if rise := counterMilliseconds(t, registry, "token") - beforeCounter; rise != timings[0] {
 			t.Errorf("token counter rose by %d ms, want %d ms", rise, timings[0])
@@ -650,7 +553,9 @@ func TestAuthenticationsStatementsAreCharged(t *testing.T) {
 		const clientAddr = "198.51.100.77"
 		beforeCounter := counterMilliseconds(t, registry, "address")
 		beforeLines := len(accessLines(t, logged))
-		beforeCharges := len(charged.all())
+		mu.Lock()
+		beforeCharges := len(charges)
+		mu.Unlock()
 
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/whoami", nil)
 		req.RemoteAddr = clientAddr + ":40001"
@@ -668,9 +573,11 @@ func TestAuthenticationsStatementsAreCharged(t *testing.T) {
 		if timings[0] == 0 {
 			t.Fatalf("refused token wrote db_ms=0, though databaseTimeFloor charges its lookup at least 1 ms: %s", line)
 		}
-		got := charged.all()[beforeCharges:]
-		if len(got) != 1 || got[0].Kind != "address" || got[0].Key != clientAddr || got[0].Spent.Milliseconds() != timings[0] {
-			t.Fatalf("charges = %+v, want one charge to address %s of the %d ms its line writes as db_ms", got, clientAddr, timings[0])
+		mu.Lock()
+		got := charges[beforeCharges:]
+		mu.Unlock()
+		if len(got) != 1 || got[0] != (accesslogtest.Charge{Kind: "address", Key: clientAddr, Milliseconds: timings[0]}) {
+			t.Fatalf("charges = %+v, want one charge {address %s %d}", got, clientAddr, timings[0])
 		}
 		if rise := counterMilliseconds(t, registry, "address") - beforeCounter; rise != timings[0] {
 			t.Errorf("address counter rose by %d ms, want %d ms", rise, timings[0])
@@ -772,62 +679,5 @@ func TestTheChargeSendsNoStatement(t *testing.T) {
 					row.name, withSharesCalls, noSharesCalls)
 			}
 		})
-	}
-}
-
-// TestADelegatedBrokerTokensRequestIsChargedToItsActingSession: a delegated token's request is the
-// work of the daemon session that acts for the token's subject, so its time is charged to that
-// acting session, none of it to the subject session, and its access line names the acting session.
-func TestADelegatedBrokerTokensRequestIsChargedToItsActingSession(t *testing.T) {
-	t.Parallel()
-	logged, logger := serverLog()
-	shares := accesslog.NewShares(metrics.New(), nil)
-	rig := newDelegationAPIRigOn(t, nil, testServerOptions{shares: shares, logger: logger})
-	own := seedProject(t, rig.brokerTokenRig, "ACME", "Delegated charge")
-	charged := observeCharges(shares)
-	before := len(accessLines(t, logged))
-	requireDelegationStatus(t, "the delegated read", rig.send(t, http.MethodGet, "/api/v1/issues/"+own.issue, nil, ""), http.StatusOK)
-	requireChargedToTheActingSession(t, "the delegated read", rig, charged, accessLines(t, logged)[before:])
-}
-
-// TestADelegatedBrokerTokensWriteIsChargedToItsActingSession: a delegated token's write records the
-// subject session as its author, with the daemon session as its act, and is charged to that acting
-// session as a read is, none of it to the subject; its access line names the acting session. Its key
-// stores no session, since the one that its request names, its subject, is not the one charged.
-func TestADelegatedBrokerTokensWriteIsChargedToItsActingSession(t *testing.T) {
-	t.Parallel()
-	logged, logger := serverLog()
-	shares := accesslog.NewShares(metrics.New(), nil)
-	rig := newDelegationAPIRigOn(t, nil, testServerOptions{shares: shares, logger: logger})
-	own := seedProject(t, rig.brokerTokenRig, "ACME", "Delegated write charge")
-	charged := observeCharges(shares)
-	before := len(accessLines(t, logged))
-	const key = "a-delegated-comment-that-names-its-subject"
-	written := rig.send(t, http.MethodPost, "/api/v1/issues/"+own.issue+"/comments", map[string]any{
-		"body": "A delegated answer.", "actor": map[string]any{"kind": "session", "id": rig.subject},
-	}, key)
-	requireDelegationStatus(t, "the delegated comment", written, http.StatusCreated)
-	rig.requireActor(t, "the delegated comment's author", decodeBody[struct {
-		Author model.Actor `json:"author"`
-	}](t, written).Author)
-	requireChargedToTheActingSession(t, "the delegated comment", rig, charged, accessLines(t, logged)[before:])
-	var stored string
-	if err := rig.database.Pool.QueryRow(t.Context(),
-		`select coalesce(charged_session, '') from request_keys where idempotency_key = $1`, key).Scan(&stored); err != nil {
-		t.Fatalf("read the session stored with the delegated comment's key: %v", err)
-	}
-	if stored != "" {
-		t.Errorf("the delegated comment's key stores the session %q, want none: its request names its subject, %s", stored, rig.subject)
-	}
-}
-
-func requireChargedToTheActingSession(t *testing.T, what string, rig *delegationAPIRig, charged *chargeLog, lines []string) {
-	t.Helper()
-	const acting = "legion-daemon:ACME"
-	if got := charged.all(); len(got) != 1 || got[0].Kind != "session" || got[0].Key != acting {
-		t.Fatalf("%s charged %+v, want one charge to session %s and none to the subject session %s", what, got, acting, rig.subject)
-	}
-	if len(lines) != 1 || !strings.Contains(lines[0], " caller_kind=session caller="+acting+" ") {
-		t.Fatalf("%s wrote the access lines\n%s\nwant one naming caller_kind=session caller=%s", what, strings.Join(lines, "\n"), acting)
 	}
 }

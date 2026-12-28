@@ -1,6 +1,8 @@
 package gcp
 
 import (
+	"slices"
+
 	corev1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/core/v1"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
@@ -246,15 +248,10 @@ func DispatchRoleConnections(args *DispatchArgs) ([]DispatchRoleConnectionTerm, 
 	if err != nil {
 		return nil, 0, err
 	}
-	var previous map[string]int
-	if args.ConnectionBudget != nil {
-		previous = args.ConnectionBudget.PreviousReplicas
-	}
-	var terms []dispatchRoleConnectionTerm
+	terms := slices.Collect(dispatchRoleConnectionTerms(s))
 	var total int
-	for w := range dispatchWorkloads(s, previous) {
-		terms = append(terms, w.term)
-		total += int(w.term.held().Int64())
+	for _, term := range terms {
+		total += int(term.held().Int64())
 	}
 	return terms, total, nil
 }

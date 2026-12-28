@@ -20,7 +20,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -63,6 +62,10 @@ type Pool struct {
 	roles       roles.Set
 	poolSizes   effectivePoolSizes
 	baseAppName string
+	// onPgError is the shared pool's handler of a Postgres error before WithIdleSessionEnded's report, which names the pool,
+	// so that each separate pool reports under its own name (ConfigNamed).
+	onPgError        pgconn.PgErrorHandler
+	idleSessionEnded func(EndedSession)
 	// mu guards the separate pools (rooms, roomAppends, health, listen, leases, outbox,
 	// compaction, textTrees, horizon and the GitHub GraphQL lanes) and leaseCallers, so that each
 	// one's creation and this pool's close take one lock and a caller that loses the race is told
@@ -172,7 +175,7 @@ func (c baseConn) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, e
 		return nil, err
 	}
 	beforeCommit := beforeCommitOf(ctx)
-	if !poolguard.Tracked(ctx) && beforeCommit == nil && accesslog.RouteOf(ctx) == "" {
+	if !poolguard.Tracked(ctx) && beforeCommit == nil {
 		return tx, nil
 	}
 	return &trackedTx{Tx: tx, release: poolguard.Hold(ctx), beforeCommit: beforeCommit}, nil
@@ -322,7 +325,7 @@ func (p *Pool) Rooms() (*pgxpool.Pool, error) {
 // the appends wait for no request and hold no connection a request could use, and a request
 // waits for none of them.
 func (p *Pool) RoomAppends() (*pgxpool.Pool, error) {
-	return p.separate(&p.roomAppends, roomAppendsPool, nil, closeWhenContextEnds)
+	return p.separate(&p.roomAppends, roomAppendsPool, nil)
 }
 
 // Healthy reports the highest schema migration Postgres has applied, read within
@@ -793,7 +796,7 @@ func (p *Pool) UseLeaseCallers(c *LeaseCallers) error {
 func (p *Pool) openLeases() (*pgxpool.Pool, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	opened, err := p.openSeparateForRoleLocked(&p.leases, poolTable[leasesPool], p.poolSizes[leasesPool], nil, closeWhenContextEnds)
+	opened, err := p.openSeparateForRoleLocked(&p.leases, poolTable[leasesPool], p.poolSizes[leasesPool], nil)
 	if err == nil {
 		p.leaseCallers.pool.opened.Store(opened)
 	}
@@ -1561,10 +1564,17 @@ func (p *Pool) TakeGraphQLSlot(ctx context.Context, installation int64, bulk boo
 		return nil, err
 	}
 	index := p.trackGraphQLConnection(lane, installation)
-	if err := ExecSessionLockWait(ctx, conn, `select pg_advisory_lock(`+graphQLSlotSQLKey+`)`, installation, bulk); err != nil {
+	batch := &pgx.Batch{}
+	batch.Queue(SaveStatementTimeout)
+	batch.Queue(LiftDefaultStatementTimeout)
+	batch.Queue(`select pg_advisory_lock(`+graphQLSlotSQLKey+`)`, installation, bulk)
+	batch.Queue(RestoreStatementTimeout)
+	if err := conn.SendBatch(ctx, batch).Close(); err != nil {
+		// Cancellation can race the server granting the lock. Do not reuse that session.
+		cleanup, cancel := duty.LeaseCall()
+		defer cancel()
 		p.forgetGraphQLConnection(lane, index)
-		conn.Release()
-		return nil, err
+		return nil, errors.Join(err, conn.Hijack().Close(cleanup))
 	}
 	return func() {
 		defer func() { <-local }()
@@ -1584,7 +1594,7 @@ func (p *Pool) separate(field **pgxpool.Pool, kind poolKind, settings map[string
 }
 
 func (p *Pool) listenerPool() (*pgxpool.Pool, error) {
-	return p.openSeparate(&p.listen, PoolRow{Name: "listener", Roles: roles.All}, listenerPoolSize, nil, closeWhenContextEnds)
+	return p.openSeparate(&p.listen, PoolRow{Name: "listener", Roles: roles.All}, listenerPoolSize, nil)
 }
 
 func (p *Pool) openSeparate(field **pgxpool.Pool, row PoolRow, size int, settings map[string]string, configure ...func(*pgxpool.Config)) (*pgxpool.Pool, error) {
@@ -1623,7 +1633,7 @@ func (p *Pool) healthPool() (*pgxpool.Pool, error) {
 	if err := row.checkRoles(p.roles); err != nil {
 		return nil, err
 	}
-	return p.openSeparateLocked(&p.health, row.Default, row.Name, row.applicationName, nil, closeWhenContextEnds, func(config *pgxpool.Config) {
+	return p.openSeparateLocked(&p.health, row.Default, row.Name, row.applicationName, nil, func(config *pgxpool.Config) {
 		config.ShouldPing = func(context.Context, pgxpool.ShouldPingParams) bool { return false }
 	})
 }
@@ -1635,7 +1645,7 @@ func (p *Pool) openSeparateLocked(field **pgxpool.Pool, size int, name, applicat
 	if *field != nil {
 		return *field, nil
 	}
-	config := p.separateConfig(size, applicationName, settings)
+	config := p.separateConfig(size, name, applicationName, settings)
 	p.refusePrepared(config, name)
 	for _, fn := range configure {
 		fn(config)
@@ -1659,7 +1669,7 @@ func (p *Pool) RegistryConfig() (*pgxpool.Config, error) {
 	if err := row.checkRoles(p.roles); err != nil {
 		return nil, err
 	}
-	config := p.separateConfig(row.Default, row.applicationName, nil)
+	config := p.separateConfig(row.Default, row.Name, row.applicationName, nil)
 	p.refusePrepared(config, row.Name)
 	return config, nil
 }
@@ -1695,8 +1705,8 @@ func (p *Pool) applicationName(name string) string {
 // shared pool's tracer, so its connections give back a large statement's arguments on release too
 // (argumentReleaser), and keeps any MaxConnIdleTime and HealthCheckPeriod configured on the shared
 // pool (WithMaxConnIdleTime).
-func (p *Pool) separateConfig(size int, applicationName string, settings map[string]string) *pgxpool.Config {
-	config := p.pool.Config()
+func (p *Pool) separateConfig(size int, name, applicationName string, settings map[string]string) *pgxpool.Config {
+	config := p.ConfigNamed(name)
 	config.MaxConns = int32(size)
 	// Both minimums, not just MinConns: a floor inherited from the shared pool's DSN would be
 	// a target these pools cannot reach - pool_min_idle_conns=2 on a one-connection health
@@ -1771,6 +1781,16 @@ func (p *Pool) Close() {
 
 // Config returns a copy of the pool's configuration.
 func (p *Pool) Config() *pgxpool.Config { return p.pool.Config() }
+
+// ConfigNamed is Config for a pool or a connection of its own, which reports each of its sessions that Postgres ends for
+// sitting idle in a transaction (WithIdleSessionEnded) under name.
+func (p *Pool) ConfigNamed(name string) *pgxpool.Config {
+	config := p.pool.Config()
+	if p.idleSessionEnded != nil {
+		config.ConnConfig.OnPgError = reportingIdleSessionEnds(name, p.onPgError, p.idleSessionEnded)
+	}
+	return config
+}
 
 // Stat reports the pool's current connection counts.
 func (p *Pool) Stat() *pgxpool.Stat { return p.pool.Stat() }
@@ -2010,11 +2030,7 @@ func QueueExec(b *pgx.Batch, what, sql string, args ...any) {
 	}
 }
 
-// Begin opens a transaction and marks the request as holding one. Under the context of a request
-// whose client has ended it, the transaction's Rollback rolls back on a context of its own
-// (Rollback), and its Commit rolls back the same way and answers that context's error, so the
-// connection is kept; a write detached from the request (context.WithoutCancel), whose own
-// context does not end, commits.
+// Begin opens a transaction and marks the request as holding one.
 func (p *Pool) Begin(ctx context.Context) (pgx.Tx, error) {
 	if err := p.guard(ctx); err != nil {
 		return nil, err
@@ -2125,13 +2141,9 @@ type trackedTx struct {
 
 func (t *trackedTx) Commit(ctx context.Context) error {
 	defer t.end()
-	if accesslog.ClientEnded(ctx) {
-		_ = Rollback(ctx, t.Tx)
-		return ctx.Err()
-	}
 	if t.beforeCommit != nil && t.Tx.Conn().PgConn().TxStatus() == 'T' {
 		if err := t.beforeCommit(ctx, t.Tx); err != nil {
-			_ = Rollback(ctx, t.Tx)
+			_ = t.Tx.Rollback(ctx)
 			return &BeforeCommitError{Err: err}
 		}
 	}
@@ -2140,7 +2152,7 @@ func (t *trackedTx) Commit(ctx context.Context) error {
 
 func (t *trackedTx) Rollback(ctx context.Context) error {
 	defer t.end()
-	return Rollback(ctx, t.Tx)
+	return t.Tx.Rollback(ctx)
 }
 
 // end clears the caller's mark, when the pool tracks one.

@@ -33,6 +33,7 @@ type Store struct {
 	Pool                           *Pool
 	TextVersionsReachMargin        time.Duration
 	SearchItemsWorkerIdle          time.Duration
+	recipientsCatchUp              recipientsCatchUp
 	afterNonTransactionalStatement func(ctx context.Context, conn *pgx.Conn) error
 	beforeBaseline                 func(ctx context.Context) error
 	inBaseline                     func(ctx context.Context) error
@@ -74,6 +75,7 @@ type openOptions struct {
 	hasBudget          bool
 	maxConnIdleTime    time.Duration
 	hasMaxConnIdleTime bool
+	idleSessionEnded   func(EndedSession)
 	decorators         []Decorator
 }
 
@@ -101,6 +103,12 @@ func WithMaxConnIdleTime(idle time.Duration) OpenOption {
 		options.maxConnIdleTime = idle
 		options.hasMaxConnIdleTime = true
 	}
+}
+
+// WithIdleSessionEnded calls ended each time a connection of the store's pools reads that Postgres ended its session for
+// sitting idle in a transaction. A process reads that at its next statement on the connection.
+func WithIdleSessionEnded(ended func(EndedSession)) OpenOption {
+	return func(options *openOptions) { options.idleSessionEnded = ended }
 }
 
 // WithDecorator opens the pool under decorators, as NewPool does.
@@ -157,6 +165,10 @@ func open(ctx context.Context, databaseURL string, options openOptions, sizes ef
 		config.MaxConnIdleTime = options.maxConnIdleTime
 		config.HealthCheckPeriod = max(options.maxConnIdleTime/5, time.Second)
 	}
+	onPgError := config.ConnConfig.OnPgError
+	if options.idleSessionEnded != nil {
+		config.ConnConfig.OnPgError = reportingIdleSessionEnds(poolTable[sharedPool].Name, onPgError, options.idleSessionEnded)
+	}
 	config.ConnConfig.Tracer = withArgumentRelease(withRequestTime(config.ConnConfig.Tracer))
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
@@ -167,10 +179,12 @@ func open(ctx context.Context, databaseURL string, options openOptions, sizes ef
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
 	wrapped := (&Pool{
-		pool:        pool,
-		roles:       options.roles,
-		poolSizes:   sizes,
-		baseAppName: config.ConnConfig.RuntimeParams["application_name"],
+		pool:             pool,
+		roles:            options.roles,
+		poolSizes:        sizes,
+		baseAppName:      config.ConnConfig.RuntimeParams["application_name"],
+		onPgError:        onPgError,
+		idleSessionEnded: options.idleSessionEnded,
 	}).under(options.decorators)
 	if options.leaseCallers != nil {
 		if err := wrapped.UseLeaseCallers(options.leaseCallers); err != nil {
@@ -189,13 +203,6 @@ func applySessionSettings(config *pgx.ConnConfig) {
 	}
 }
 
-// PoolConfig is the configuration the store opens its pools from, on databaseURL. Each session
-// starts with jit off. Where the client of a request ends it while one of the request's statements
-// runs (accesslog.ClientEnded), each connection cancels that statement and keeps the connection by
-// the rule of AbortedStatementBound; any other ended context closes the connection, as pgx does.
-// The health pool, whose probes are short reads under bounds of their own, the room-appends pool,
-// which holds a room's session lock that closing the connection frees, and the listen and lease
-// pools, which hand their connections out (Hijack) so that no acquire passes them again, keep pgx's close.
 func PoolConfig(databaseURL string) (*pgxpool.Config, error) {
 	config, err := pgxpool.ParseConfig(databaseURL)
 	if err != nil {
@@ -204,7 +211,6 @@ func PoolConfig(databaseURL string) (*pgxpool.Config, error) {
 	config.AfterConnect = scanTimestampsInUTC
 	config.ConnConfig.AfterConnect = recordDefaultStatementTimeout
 	applySessionSettings(config.ConnConfig)
-	cancelOnRequestAbort(config)
 	return config, nil
 }
 

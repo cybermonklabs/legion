@@ -43,7 +43,7 @@ func readyzHandler(database *store.Store, release *readiness.Build) http.Handler
 			return
 		}
 		if !prerequisitesDone.Load() {
-			ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), readyzTimeout)
+			ctx, cancel := context.WithTimeout(r.Context(), readyzTimeout)
 			report, err := readiness.Check(ctx, database.Pool, *release)
 			cancel()
 			switch {
@@ -225,11 +225,11 @@ func (g *readinessGate) poll(ctx context.Context, pool *store.Pool, build readin
 	}
 }
 
-func openStepDatabase(ctx context.Context, boot bootConfig, leaseCallers *store.LeaseCallers) *store.Store {
+func openStepDatabase(ctx context.Context, boot bootConfig, leaseCallers *store.LeaseCallers, idleSessionEnded func(store.EndedSession)) *store.Store {
 	opened := make(chan *store.Store)
 	go func() {
 		for ctx.Err() == nil {
-			database, err := openServerStore(ctx, boot, leaseCallers)
+			database, err := openServerStore(ctx, boot, leaseCallers, idleSessionEnded)
 			if err == nil {
 				select {
 				case opened <- database:

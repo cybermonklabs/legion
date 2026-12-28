@@ -296,69 +296,36 @@ type dispatchRoleConnectionTerm struct {
 	MigrateJobConnections int
 }
 
-const dispatchMigrateJobs = 2
-
-func dispatchRolePods(minimum, maximum, previous, maxSurge int, replaceUnderHold bool) dispatchPodCounts {
+func dispatchRolePods(minimum, maximum, maxSurge int, replaceUnderHold bool) dispatchPodCounts {
 	strategy := heldReplacementStrategy
 	if !replaceUnderHold {
 		strategy = dispatchStrategyFor(minimum, maxSurge)
 	}
-	return dispatchPodCounts{replicas: maximum, old: max(previous, maximum), rolling: strategy.rollingUpdate}
+	return dispatchPodCounts{replicas: maximum, rolling: strategy.rollingUpdate}
 }
 
 type dispatchPodCounts struct {
-	replicas, old int
-	rolling       *dispatchRollingUpdate
+	replicas int
+	rolling  *dispatchRollingUpdate
 }
 
 func (p dispatchPodCounts) total() uint64 {
+	replicas := uint64(p.replicas)
 	if p.rolling == nil {
-		return uint64(p.old)
+		return replicas
 	}
-	return uint64(p.replicas) + uint64(p.rolling.maxSurge) + uint64(p.old)
+	return 2*replicas + uint64(p.rolling.maxSurge)
 }
 
-func (p dispatchPodCounts) terms(connections int) []connectionTerm {
-	if p.rolling == nil {
-		return []connectionTerm{{"pods", p.old, connections}}
-	}
-	return []connectionTerm{
-		{"new pods", p.replicas, connections},
-		{"surge pods", p.rolling.maxSurge, connections},
-		{"terminating pods", p.old, connections},
-	}
-}
-
-type dispatchWorkload struct {
-	term dispatchRoleConnectionTerm
-	pods dispatchPodCounts
-}
-
-func (w dispatchWorkload) processes() int {
-	processes := int(w.term.PodsAtOneTime)
-	if w.term.MigrateJobConnections > 0 {
-		processes += dispatchMigrateJobs
-	}
-	return processes
-}
-
-func (w dispatchWorkload) terms() []connectionTerm {
-	terms := w.pods.terms(w.term.ConnectionsPerPod)
-	if w.term.MigrateJobConnections > 0 {
-		terms = append(terms, connectionTerm{"migrate Jobs", dispatchMigrateJobs, w.term.MigrateJobConnections})
-	}
-	return terms
-}
-
-func dispatchWorkloads(s dispatchSettings, previous map[string]int) iter.Seq[dispatchWorkload] {
-	return func(yield func(dispatchWorkload) bool) {
+func dispatchRoleConnectionTerms(s dispatchSettings) iter.Seq[dispatchRoleConnectionTerm] {
+	return func(yield func(dispatchRoleConnectionTerm) bool) {
 		if len(s.roles) == 0 {
-			pods := dispatchRolePods(s.replicas, s.replicas, previous[dispatchServerRole], dispatchDefaultMaxSurge, s.replaceUnderHold)
+			pods := dispatchRolePods(s.replicas, s.replicas, dispatchDefaultMaxSurge, s.replaceUnderHold)
 			var migrateJob int
 			if s.migrateStep {
 				migrateJob = dispatchConnectionsPerPod
 			}
-			yield(dispatchWorkload{dispatchRoleConnectionTerm{s.hostname, pods.total(), dispatchConnectionsPerPod, migrateJob}, pods})
+			yield(dispatchRoleConnectionTerm{s.hostname, pods.total(), dispatchConnectionsPerPod, migrateJob})
 			return
 		}
 		for _, entry := range s.roles {
@@ -366,13 +333,13 @@ func dispatchWorkloads(s dispatchSettings, previous map[string]int) iter.Seq[dis
 			if entry.autoscaler != nil {
 				maximum = entry.autoscaler.MaxReplicas
 			}
-			term := dispatchRoleConnectionTerm{Name: entry.name, ConnectionsPerPod: dispatchRoleDemand(entry.roles, entry.poolSizes)}
+			pods := dispatchRolePods(entry.strategyReplicas, maximum, entry.maxSurge, s.replaceUnderHold)
+			demand := dispatchRoleDemand(entry.roles, entry.poolSizes)
+			var migrateJob int
 			if s.migrateStep && entry.hasAPI() {
-				term.MigrateJobConnections = term.ConnectionsPerPod
+				migrateJob = demand
 			}
-			pods := dispatchRolePods(entry.strategyReplicas, maximum, previous[term.budgetKey(s.hostname)], entry.maxSurge, s.replaceUnderHold)
-			term.PodsAtOneTime = pods.total()
-			if !yield(dispatchWorkload{term, pods}) {
+			if !yield(dispatchRoleConnectionTerm{entry.name, pods.total(), demand, migrateJob}) {
 				return
 			}
 		}

@@ -3,15 +3,17 @@ package store
 import (
 	"context"
 	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
 var readSnapshotOptions = pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
+
+const snapshotRollbackTimeout = time.Second
 
 // ReadSnapshot is a read-only transaction that shares the round trips of its BEGIN and COMMIT with
 // its first and last statements.
@@ -73,9 +75,6 @@ func (s *ReadSnapshot) Commit(ctx context.Context, last *pgx.Batch) error {
 		return pgx.ErrTxClosed
 	}
 	defer s.Rollback(ctx)
-	if accesslog.ClientEnded(ctx) {
-		return ctx.Err()
-	}
 	if last.Len() == 0 {
 		return s.tx.Commit(ctx)
 	}
@@ -97,7 +96,7 @@ func (s *ReadSnapshot) Rollback(ctx context.Context) {
 	if pg := conn.Conn().PgConn(); tx == nil || pg.IsClosed() || pg.TxStatus() == 'I' {
 		return
 	}
-	rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), AbortedStatementBound)
+	rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), snapshotRollbackTimeout)
 	defer cancel()
 	_ = tx.Rollback(rollback)
 }

@@ -139,7 +139,6 @@ func (s *server) pathDocument(w http.ResponseWriter, r *http.Request) (model.Art
 	return artifact, true
 }
 
-// its refusal (refuseNoProjectDocument).
 func (s *server) requireProjectDocument(w http.ResponseWriter, r *http.Request, artifact model.Artifact) bool {
 	if err := refuseNoProjectDocument(r, artifact); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -298,10 +297,9 @@ func (s *server) subscriptionRemover(w http.ResponseWriter, r *http.Request, nam
 	if human {
 		return s.actingPerson(w, r)
 	}
-	asTheSession, noted, sessionErr := resolveBearerSession(r, caller, named)
+	asTheSession, sessionErr := bearerSessionActor(r, caller, named)
 	switch {
 	case sessionErr == nil && asTheSession.ID == r.PathValue("session_id"):
-		noteActorSession(r, noted, named)
 		return asTheSession, true
 	case caller.Credential.Holds(model.ScopePerson):
 		acting, ok := actingPersonOf(w, r, caller)
@@ -541,6 +539,7 @@ func (s *server) unsubscribeSession(
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	var requested []model.Event
 	if requestID == nil {
 		request, err := s.appendEvent(r.Context(), tx, own.event(
 			"subscription.remove_requested",
@@ -552,11 +551,13 @@ func (s *server) unsubscribeSession(
 			return
 		}
 		requestID = &request.ID
+		requested = append(requested, request)
 	}
 	if err := tx.Commit(r.Context()); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	s.deps.Events.Committed(requested...)
 	if _, err := s.deps.Envoy.Unsubscribe(r.Context(), sessionID, exact); err != nil {
 		writeError(w, r, apicode.EnvoyUnsubscribeFailed, err.Error())
 		return

@@ -2,6 +2,7 @@ package peoplestore
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 
@@ -80,18 +81,27 @@ func TestThePeopleRowWritersWaitPastTheRolesDefault(t *testing.T) {
 		{name: "a domain sign-in (SignInSubject)", write: func(ctx context.Context, email, token string) error {
 			return people.SignInSubject(ctx, email, subject, token, "")
 		}, stored: holdsToken},
-		{name: "the end of a domain sign-in (EndSubject)", ready: signedIn, write: func(ctx context.Context, email, _ string) error {
-			ended, err := people.EndSubject(ctx, email, subject)
+		{name: "the end of a judged sign-in (EndJudged)", ready: signedIn, write: func(ctx context.Context, email, _ string) error {
+			judged, _, err := people.Membership(ctx, email)
+			if err != nil {
+				return err
+			}
+			ended, err := people.EndJudged(ctx, email, judged)
 			if err == nil && !ended {
-				return fmt.Errorf("EndSubject answered that the row records another subject than %q", subject)
+				return errors.New("EndJudged answered that the row holds another sign-in than the one just read")
 			}
 			return err
 		}, stored: holdsNone},
-		{name: "a confirmation (Confirm)", ready: signedIn, write: func(ctx context.Context, email, token string) error {
-			return people.Confirm(ctx, email, token)
-		}, stored: holdsToken},
-		{name: "a domain confirmation (ConfirmSubject)", ready: signedIn, write: func(ctx context.Context, email, token string) error {
-			return people.ConfirmSubject(ctx, email, subject, token)
+		{name: "a confirmation (ConfirmJudged)", ready: signedIn, write: func(ctx context.Context, email, token string) error {
+			judged, _, err := people.Membership(ctx, email)
+			if err != nil {
+				return err
+			}
+			confirmed, err := people.ConfirmJudged(ctx, email, judged, token)
+			if err == nil && !confirmed {
+				return errors.New("ConfirmJudged answered that the row holds another sign-in than the one just read")
+			}
+			return err
 		}, stored: holdsToken},
 		{name: "an end of a sign-in (End)", ready: signedIn, write: func(ctx context.Context, email, _ string) error {
 			return people.End(ctx, email)

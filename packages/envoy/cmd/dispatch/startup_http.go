@@ -171,12 +171,14 @@ func (state *startupState) prepareServer() {
 	})
 	waitCounts := func() { waitForJob(countsStopped) }
 	waitPush := state.startPush()
-	runner.startShares(ctx, shares)
+	sharesStopped := runner.startTrackedJob(jobCallerShares, func() { shares.Run(ctx) })
+	waitShares := func() { waitForJob(sharesStopped) }
 	exitAfterIntakes := func() {
 		cancel()
 		waitIntakes()
 		waitFill()
 		waitCounts()
+		waitShares()
 		waitCancel()
 		state.waitMergeReads()
 		waitPush()
@@ -189,11 +191,8 @@ func (state *startupState) prepareServer() {
 	state.waitFill = waitFill
 	state.waitCounts = waitCounts
 	state.waitPush = waitPush
+	state.waitShares = waitShares
 	state.exitAfterIntakes = exitAfterIntakes
-}
-
-func (r *jobRunner) startShares(ctx context.Context, shares *accesslog.Shares) {
-	r.startJob(jobCallerShares, func() { shares.Run(context.WithoutCancel(ctx)) })
 }
 
 func (state *startupState) serve() {
@@ -206,7 +205,7 @@ func (state *startupState) serve() {
 	registered, ciInstance := &state.registered, state.ciInstance
 	serving, background := state.serving, state.background
 	waitIntakes, waitFill, waitCounts := state.waitIntakes, state.waitFill, state.waitCounts
-	waitCancel := state.waitCancel
+	waitShares, waitCancel := state.waitShares, state.waitCancel
 	outboxStopped := state.outboxStopped
 	sweeper := state.sweeper
 	gitHubReadCopy, reconcile := state.gitHubReadCopy, state.reconcile
@@ -242,6 +241,7 @@ func (state *startupState) serve() {
 				waitIntakes()
 				waitFill()
 				waitCounts()
+				waitShares()
 				waitCancel()
 				state.waitMergeReads()
 				state.waitPush()
@@ -297,6 +297,7 @@ func (state *startupState) serve() {
 		appCtx.Architecture().Close()
 		waitFill()
 		waitCounts()
+		waitShares()
 		waitCancel()
 		state.waitMergeReads()
 		state.waitPush()
