@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -28,6 +29,7 @@ const (
 	loaderOtherDocuments      = 600
 	loaderOtherDocumentBlocks = 50
 	loaderOtherNodes          = 40000
+	loaderOtherItems          = 5000
 )
 
 func seedLoaderReads(t *testing.T, ctx context.Context, pool *store.Pool) {
@@ -50,7 +52,7 @@ func seedLoaderReads(t *testing.T, ctx context.Context, pool *store.Pool) {
 	}
 	seedInOneTransaction(t, ctx, pool, "loaders' fixture", []struct{ what, statement string }{
 		{"turn the fixture's triggers off", itemTriggers("disable")},
-		{"create the project", `insert into projects (key, name, default_assignee) values ('LDR', 'LDR', 'alice')`},
+		{"create the project", `insert into projects (key, name, default_assignee, owner, visibility) values ('LDR', 'LDR', 'alice', 'alice', 'private')`},
 		{"create the issues", `
 			insert into issues (key, project_key, number, title, created_by, rank)
 			select 'LDR-' || n, 'LDR', n, 'Issue ' || n, '{"kind":"user","id":"alice"}', 'U'
@@ -77,20 +79,29 @@ func seedLoaderReads(t *testing.T, ctx context.Context, pool *store.Pool) {
 			insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
 			select w.id, 'b' || b, w.ref_key || '#b' || b, 'paragraph', 'sha', 'Other block ' || b, 1, now()
 			from written w cross join generate_series(1, ` + strconv.Itoa(loaderOtherDocumentBlocks) + `) b`},
-		{"write the comments", `
+		{"write the comments, every second one anchored in another document than its owner", `
 			insert into comments (id, artifact_id, author, body, anchor)
 			select md5('ldr-comment-' || n)::uuid, md5('ldr-doc-0')::uuid, '{"kind":"user","id":"alice"}', 'Comment ' || n,
-				jsonb_build_object('artifact_id', md5('ldr-doc-0')::uuid::text, 'version', '1', 'block', 'b' || n)
+				case when n % 2 = 1 then jsonb_build_object('artifact_id', md5('ldr-doc-1')::uuid::text, 'version', '1', 'block', 'b' || n) end
 			from generate_series(1, ` + strconv.Itoa(loaderComments) + `) n`},
-		{"write the asks", `
-			insert into asks (id, artifact_id, author, question, anchor)
+		{"write the asks, a quarter anchored in another document than their owner, a quarter from its block and a quarter to approve it", `
+			insert into asks (id, artifact_id, author, question, anchor, block_artifact_id, block_id, kind, approval)
 			select md5('ldr-ask-' || n)::uuid, md5('ldr-doc-0')::uuid, '{"kind":"user","id":"alice"}', 'Ask ' || n,
-				jsonb_build_object('artifact_id', md5('ldr-doc-0')::uuid::text, 'version', '1', 'block', 'b' || n)
-			from generate_series(1, ` + strconv.Itoa(loaderAsks) + `) n`},
+				case when n % 4 = 1 then jsonb_build_object('artifact_id', document.id::text, 'version', '1', 'block', 'b' || n) end,
+				case when n % 4 = 2 then document.id end, case when n % 4 = 2 then 'b' || n end,
+				case when n % 4 = 3 then 'approval' else 'question' end,
+				case when n % 4 = 3 then jsonb_build_object('artifact_id', document.id::text, 'name', 'doc', 'version', 1, 'requested_version', 1,
+					'documents', jsonb_build_array(jsonb_build_object('artifact_id', document.id::text, 'name', 'doc', 'version', 1, 'requested_version', 1))) end
+			from generate_series(1, ` + strconv.Itoa(loaderAsks) + `) n cross join lateral (select md5('ldr-doc-' || n % 4)::uuid as id) document`},
 		{"write the messages", `
 			insert into messages (id, issue_key, author, body)
 			select md5('ldr-message-' || n)::uuid, 'LDR-1', '{"kind":"user","id":"alice"}', 'Message ' || n
 			from generate_series(1, ` + strconv.Itoa(loaderMessages) + `) n`},
+		{"write other comments, asks and messages", `
+			with numbered as (select n, md5('ldr-other-item-' || n)::uuid as id from generate_series(1, ` + strconv.Itoa(loaderOtherItems) + `) n),
+			commented as (insert into comments (id, issue_key, author, body) select id, 'LDR-2', '{"kind":"user","id":"alice"}', 'Other comment ' || n from numbered),
+			asked as (insert into asks (id, issue_key, author, question) select id, 'LDR-2', '{"kind":"user","id":"alice"}', 'Other ask ' || n from numbered)
+			insert into messages (id, issue_key, author, body) select id, 'LDR-2', '{"kind":"user","id":"alice"}', 'Other message ' || n from numbered`},
 		{"store the comments' nodes", node("comment", `md5('ldr-comment-' || n)::uuid::text`, `generate_series(1, `+strconv.Itoa(loaderComments)+`) n`)},
 		{"store the asks' nodes", node("ask", `md5('ldr-ask-' || n)::uuid::text`, `generate_series(1, `+strconv.Itoa(loaderAsks)+`) n`)},
 		{"store the messages' nodes", node("message", `md5('ldr-message-' || n)::uuid::text`, `generate_series(1, `+strconv.Itoa(loaderMessages)+`) n`)},
@@ -120,22 +131,41 @@ type readCostList struct {
 
 func readCostLists(t *testing.T, ctx context.Context, pool *store.Pool) []readCostList {
 	t.Helper()
-	read := func(sql string) []string {
-		var ids []string
-		if err := pool.QueryRow(ctx, `select array_agg(id order by id) from (`+sql+`) listed (id)`).Scan(&ids); err != nil {
-			t.Fatalf("list %s: %v", sql, err)
+	list := func(name, kind, sql string, documents int, frozen string) readCostList {
+		listed := readCostList{name: name, kind: kind, documents: documents, frozen: frozen}
+		if err := pool.QueryRow(ctx, `
+			select array_agg(listed.id order by stored.visibility, listed.id)
+			from (`+sql+`) listed (id) join graph_nodes stored on stored.kind = $1 and stored.id = listed.id
+		`, StoredKindOf(kind)).Scan(&listed.ids); err != nil {
+			t.Fatalf("list %s: %v", name, err)
 		}
-		return ids
+		return listed
 	}
-	frozen := refstest.MainC38ec898Closure(t)
+	frozen := refstest.MainC38ec898Loaders(t)
 	return []readCostList{
-		{"every comment of LDR-1/doc", "comment", read(`select id::text from comments`), 1, frozen.CommentUnscoped},
-		{"every ask of LDR-1/doc", "ask", read(`select id::text from asks`), 1, frozen.AskUnscoped},
-		{"every message of LDR-1", "message", read(`select id::text from messages`), 0, frozen.MessageUnscoped},
-		{"every issue but LDR-1", "issue", read(`select key from issues where key <> 'LDR-1'`), 0, frozen.Issue},
-		{"every document of LDR-1", "artifact", read(`select ref_key from artifacts where issue_key = 'LDR-1'`), 0, frozen.ArtifactMany},
-		{"a block of each of 256 documents", "block", read(`select node_id from document_blocks where block_id = 'b1' and node_id like 'LDR-1/b%' order by node_id limit 256`), 0, ""},
-		{"the blocks of LDR-1/many", "block", read(`select node_id from document_blocks where node_id like 'LDR-1/many#%'`), 0, ""},
+		list("every comment of LDR-1/doc", "comment", `select id::text from comments where artifact_id is not null`, 2, frozen.Comment),
+		list("every ask of LDR-1/doc", "ask", `select id::text from asks where artifact_id is not null`, 4, frozen.Ask),
+		list("every message of LDR-1", "message", `select id::text from messages where issue_key = 'LDR-1'`, 0, frozen.Message),
+		list("every issue but LDR-1", "issue", `select key from issues where key <> 'LDR-1'`, 0, frozen.Issue),
+		list("every document of LDR-1", "artifact", `select ref_key from artifacts where issue_key = 'LDR-1'`, 0, frozen.ArtifactMany),
+		list("a block of each of 256 documents", BlockNodeKind, `select node_id from document_blocks where block_id = 'b1' and node_id like 'LDR-1/b%' order by node_id limit 256`, 0, ""),
+		list("the blocks of LDR-1/many", BlockNodeKind, `select node_id from document_blocks where node_id like 'LDR-1/many#%'`, 0, ""),
+	}
+}
+
+func requireListAsMain(t *testing.T, ctx context.Context, pool *store.Pool, name, kind string, byRefKey bool, ids []string) {
+	t.Helper()
+	var some []string
+	for at := 0; at < len(ids); at += 15 {
+		some = append(some, ids[at])
+	}
+	for _, who := range loaderReaders {
+		for _, ids := range [][]string{ids, some, ids[:1]} {
+			mains := requireMainsNodes(t, ctx, pool, who, byRefKey, edgeRowsAt(kind, ids), fmt.Sprintf("%d of %s", len(ids), name))
+			if _, found := mains[[2]string{kind, ids[0]}]; found != (who.ID == "alice") {
+				t.Errorf("main's %s loader answers %q the first of %s: %v, so the list holds no node reserved for alice", kind, who.ID, name, found)
+			}
+		}
 	}
 }
 
@@ -157,11 +187,15 @@ func TestEachLoaderReadsTheStoresUnusualRowsAndEachDocumentOncePerList(t *testin
 			t.Fatalf("the %s loader sent %d statements for %s, not one", list.kind, len(recorder.statements), list.name)
 		}
 		requireStoredRowsAnswered(t, ctx, database.Pool, list, nodes, alice)
+		requireListAsMain(t, ctx, database.Pool, list.name, list.kind, true, list.ids)
 		check := func(tb testing.TB, mode string, plan json.RawMessage) {
 			tb.Helper()
 			var faults []string
 			artifactLoops := 0.0
 			for _, read := range explaintest.ScanReads(t, plan) {
+				if strings.HasSuffix(read.Node.Index, "_id_text") {
+					faults = append(faults, fmt.Sprintf("  %s reads by the text of an id", read))
+				}
 				switch read.Relation {
 				case "graph_nodes":
 					if list.kind != BlockNodeKind && (read.Node.Loops > 1 || read.Node.Index != storedUnlikeAbsentIndex && read.Node.Type != "Bitmap Heap Scan") {
@@ -205,6 +239,36 @@ func TestEachLoaderReadsTheStoresUnusualRowsAndEachDocumentOncePerList(t *testin
 			explaintest.RequireControlFails(t, "main c38ec898's "+list.kind+" loader over "+list.name+" under "+mode, "the control",
 				"a read once a list from a read once a row", plan, func(tb testing.TB) { check(tb, mode, plan) })
 		}
+	}
+	var documents []string
+	if err := database.Pool.QueryRow(ctx, `
+		select array_agg(a.id::text order by stored.visibility, a.ref_key)
+		from artifacts a join graph_nodes stored on stored.kind = 'artifact' and stored.id = a.ref_key where a.issue_key = 'LDR-1'
+	`).Scan(&documents); err != nil {
+		t.Fatalf("list the documents of LDR-1 by uuid: %v", err)
+	}
+	requireListAsMain(t, ctx, database.Pool, "every document of LDR-1 by uuid", "artifact", false, documents)
+}
+
+func TestItemIDsKeepsTheCanonicalUUIDsAndTheListItWasPassed(t *testing.T) {
+	t.Parallel()
+	if got := itemIDs(nil); got != nil {
+		t.Errorf("itemIDs(nil) = %#v, want nil", got)
+	}
+	canonical := []string{"00000000-0000-4000-8000-000000000001", "7c9e6679-7425-40de-944b-e07fc1f90ae7"}
+	if got := itemIDs(canonical); len(got) != 2 || &got[0] != &canonical[0] {
+		t.Errorf("itemIDs of two canonical uuids = %#v, want the list it was passed", got)
+	}
+	mixed := []string{
+		"00000000-0000-4000-8000-000000000001",
+		"not-a-uuid",
+		"7C9E6679-7425-40DE-944B-E07FC1F90AE7",
+		"7c9e6679742540de944be07fc1f90ae7",
+		"",
+		"7c9e6679-7425-40de-944b-e07fc1f90ae7",
+	}
+	if got, want := itemIDs(mixed), []string{"00000000-0000-4000-8000-000000000001", "7c9e6679-7425-40de-944b-e07fc1f90ae7"}; !slices.Equal(got, want) {
+		t.Errorf("itemIDs(%q) = %q, want %q", mixed, got, want)
 	}
 }
 

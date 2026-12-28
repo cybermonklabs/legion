@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  The loaders that name the nodes of the graph's reads (an issue's, a document's, a comment's, an
+  ask's and a message's) read the stored state and visibility of their whole list at once, rather
+  than probing the store twice for every node. They read only the rows that are not live or not
+  project-visible, through a new partial index, `graph_nodes_unlike_absent` (migration
+  20261227194016, built concurrently), which leaves blocks out and so holds about 800 rows on
+  production. A comment's and an ask's document is joined by its uuid, so a plan made for the list
+  reads it once and not once for each comment. A read of a block or two of each of many documents
+  reads them by node id rather than every block of those documents. An issue's references read
+  (`GET /api/v1/issues/{key}/references` and its `/api/v2` form) now runs its statements under
+  PostgreSQL's generic plan, which PostgreSQL makes once for a connection and not once for a call.
+  The answers do not change.
+time: 2026-12-18T06:35:08Z
+custom:
+    Issue: INFRA-4847

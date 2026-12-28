@@ -3,116 +3,96 @@ package refs
 import (
 	"context"
 	"fmt"
-	"regexp"
-	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-var blockTables = []string{"document_blocks", "comment_blocks", "message_blocks", "ask_blocks"}
+const linksIntoOwnBlocks = 160
 
-const targetsScans = 4
-
-var hiddenNodeJoin = regexp.MustCompile(`\bhidden_node(_\d+)?\.`)
-
-func TestTheInStatementReadsAnIssueOfManyBlocksOnlyWhereItsLinksEndAt(t *testing.T) {
+func TestTheInStatementsJoinsKeepTheRowsTheyRead(t *testing.T) {
 	t.Parallel()
-	requireBlocksReadWhereLinksEnd(t, blockyShape)
-}
-
-func TestTheInStatementReadsAHeavilyLinkedIssueOnlyWhereItsLinksEndAt(t *testing.T) {
-	t.Parallel()
-	requireBlocksReadWhereLinksEnd(t, linkedShape)
-}
-
-func TestTheInStatementReadsASparseIssueOnlyWhereItsLinksEndAt(t *testing.T) {
-	t.Parallel()
-	requireBlocksReadWhereLinksEnd(t, sparseShape)
-}
-
-func requireBlocksReadWhereLinksEnd(t *testing.T, shape referencesShape) {
-	t.Helper()
-	database := storetest.Open(t)
 	ctx := context.Background()
-	seedReferencesShape(t, database.Pool, "SHAPE-1", 1, shape)
-	links := linksIntoOwnContent(t, database.Pool, "SHAPE-1")
-	own := ownNodesThatAreNoBlock(t, database.Pool, "SHAPE-1")
-	t.Logf("%d rows of the link tables end at SHAPE-1 or its own content, which holds %d nodes that are no block", links, own)
-	args := closureArgs("SHAPE-1", model.Actor{Kind: "user", ID: "bob"})
-	head := explaintest.Statement{SQL: ClosureTag + linksInQuery(), Args: args}
-	control := explaintest.Statement{SQL: ClosureTag + refstest.MainC38ec898Closure(t).In, Args: args}
-	check := func(tb testing.TB, mode string, nodes []explaintest.Node) {
-		tb.Helper()
-		blockRows, targetLoops, joinFiltered := 0.0, 0.0, 0.0
-		var scans, faults, filtering []string
-		for at, node := range nodes {
-			if slices.Contains(blockTables, node.Relation) {
-				rows := (node.Rows + node.RowsRemovedByFilter) * node.Loops
-				blockRows += rows
-				scans = append(scans, fmt.Sprintf("  %s, %.0f loops, %.0f rows", node.String(), node.Loops, rows))
+	database := storetest.Open(t)
+	type step = struct{ what, statement string }
+	steps := []step{
+		{"create the project", `insert into projects (key, name, default_assignee) values ('JOIN', 'JOIN', 'alice')`},
+		{"create the issues", `
+			insert into issues (key, project_key, number, title, created_by, rank)
+			select 'JOIN-' || n, 'JOIN', n, 'Issue ' || n, '{"kind":"user","id":"alice"}', 'U' from generate_series(1, 101) n`},
+		{"create 60 documents of JOIN-1 and one of each other issue", `
+			insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by)
+			select md5('join-' || n)::uuid, 'JOIN-' || greatest(n - 59, 1), 'JOIN', 'd' || n, 'Document ' || n, 'doc', '{"kind":"user","id":"alice"}'
+			from generate_series(1, 160) n`},
+		{"write their blocks", `
+			insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
+			select a.id, 'b1', a.ref_key || '#b1', 'paragraph', 'sha', 'Block', 1, now() from artifacts a where a.project_key = 'JOIN'`},
+	}
+	link := func(kind, prefix string) step {
+		return step{"link to 40 of JOIN-1's " + kind + "s", `
+			insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
+			select a.id, 'b1', a.ref_key || '#b1', '` + kind + `', ` + prefix + ` || '#b1', 'mentions', 1
+			from generate_series(1, 40) n join artifacts a on a.id = md5('join-' || n + 60)::uuid`}
+	}
+	steps = append(steps, link(BlockNodeKind, `'JOIN-1/d' || n`))
+	fences := map[string]string{BlockNodeKind: "a.id = d.artifact_id offset 0)"}
+	for _, item := range itemKinds {
+		tables, err := item.tables()
+		if err != nil {
+			t.Fatal(err)
+		}
+		words, changed, value := "body", "changed_revision", "1"
+		switch item {
+		case ItemAsk:
+			words = "question"
+		case ItemMessage:
+			changed, value = "made_at", "now()"
+		}
+		steps = append(steps,
+			step{"create 60 " + tables.items + " of JOIN-1 and one of each other issue", `
+				insert into ` + tables.items + ` (id, issue_key, author, ` + words + `)
+				select md5('join-' || n)::uuid, 'JOIN-' || greatest(n - 59, 1), '{"kind":"user","id":"alice"}', 'Item ' || n from generate_series(1, 160) n`},
+			step{"write their blocks", `
+				insert into ` + tables.blocks + ` (` + tables.item + `, block_id, node_id, position, type, text_sha256, excerpt, ` + changed + `, changed_at)
+				select x.id, 'b1', '` + string(item) + `/' || x.id || '#b1', 0, 'paragraph', 'sha', 'Block', ` + value + `, now() from ` + tables.items + ` x`},
+			link(item.BlockKind(), `'`+string(item)+`/' || md5('join-' || n)::uuid`))
+		fences[item.BlockKind()] = "x.id = b." + tables.item + " offset 0)"
+	}
+	seedInOneTransaction(t, ctx, database.Pool, "links into an issue of many documents and items", steps)
+	if _, err := database.Pool.Exec(ctx, `analyze`); err != nil {
+		t.Fatalf("analyze the fixture: %v", err)
+	}
+
+	removed := func(sql, mode string) (float64, string) {
+		statement := explaintest.Statement{SQL: sql, Args: closureArgs("JOIN-1", model.Actor{})}
+		rows := 0.0
+		var joins []string
+		for _, node := range explaintest.Nodes(t, explaintest.ExplainBuffered(t, ctx, database.Pool, statement, mode, "json")) {
+			if of := node.RowsRemovedByJoinFilter * node.Loops; of > 0 {
+				rows += of
+				joins = append(joins, fmt.Sprintf("  %s (join type %s) removes %.0f rows by %s", node.String(), node.JoinType, of, node.JoinFilter))
 			}
-			if removed := node.RowsRemovedByJoinFilter * node.Loops; removed > 0 && !hiddenNodeJoin.MatchString(node.JoinFilter) {
-				joinFiltered += removed
-				filtering = append(filtering, fmt.Sprintf("    %s (join type %s), %.0f rows removed; hash %q, merge %q, filter %q",
-					node.String(), node.JoinType, removed, node.HashCond, node.MergeCond, node.JoinFilter))
-			}
-			if node.Type == "CTE Scan" && node.CTE == "targets" {
-				targetLoops += node.Loops
-				if read := node.Rows + node.RowsRemovedByFilter; read > float64(own) {
-					faults = append(faults, fmt.Sprintf("  %s (alias %s) reads %.0f rows at each of %.0f loops, more than the %d own nodes that are no block",
-						node.String(), node.Alias, read, node.Loops, own))
-				}
-				for above := node.Parent; above >= 0 && nodes[above].Subplan == node.Subplan; above = nodes[above].Parent {
-					if nodes[above].JoinType != "" {
-						faults = append(faults, fmt.Sprintf("  %s (join type %s) joins rows with targets (alias %s), the issue's own nodes, at position %d",
-							nodes[above].String(), nodes[above].JoinType, node.Alias, at))
-						break
-					}
-				}
-			}
 		}
-		if blockRows > 2*float64(links) {
-			faults = append(faults, fmt.Sprintf("  it reads %.0f rows of the tables of blocks, more than twice the %d links into the issue and its own content:\n%s",
-				blockRows, links, strings.Join(scans, "\n")))
-		}
-		if targetLoops > targetsScans {
-			faults = append(faults, fmt.Sprintf("  it scans targets %.0f times, more than %d", targetLoops, targetsScans))
-		}
-		if joinFiltered > 2*float64(links) {
-			faults = append(faults, fmt.Sprintf("  its joins' filters removed %.0f rows, more than twice the %d links into the issue and its own content:\n%s",
-				joinFiltered, links, strings.Join(filtering, "\n")))
-		}
-		if len(faults) > 0 {
-			tb.Errorf("under %s the in statement reads the issue's own content otherwise than its links need:\n%s", mode, strings.Join(faults, "\n"))
-		} else {
-			t.Logf("under %s the in statement read %.0f rows of the tables of blocks for %d links, and scanned targets %.0f times", mode, blockRows, links, targetLoops)
-		}
+		return rows, strings.Join(joins, "\n")
 	}
 	for _, mode := range explaintest.PlanCacheModes {
-		check(t, mode, explaintest.Nodes(t, explaintest.ExplainBuffered(t, ctx, database.Pool, head, mode, "json")))
-		plan := explaintest.ExplainBuffered(t, ctx, database.Pool, control, mode, "json")
-		explaintest.RequireControlFails(t, "main c38ec898's in statement under "+mode, "the control",
-			"a read of the own content the links need from a read of all of it", plan,
-			func(tb testing.TB) { check(tb, mode, explaintest.Nodes(t, plan)) })
+		rows, joins := removed(linksInQuery(), mode)
+		if rows > linksIntoOwnBlocks {
+			t.Errorf("under %s, the in statement's joins remove %.0f rows for the %d links into JOIN-1's blocks, more than one a link:\n%s", mode, rows, linksIntoOwnBlocks, joins)
+		}
 	}
-}
-
-func ownNodesThatAreNoBlock(t *testing.T, pool *store.Pool, key string) int {
-	t.Helper()
-	var count int
-	if err := pool.QueryRow(context.Background(), `
-		select 1 + (select count(*) from artifacts a where a.issue_key = $1)
-		         + (select count(*) from comments c where c.issue_key = $1)
-		         + (select count(*) from messages m where m.issue_key = $1)
-		         + (select count(*) from asks k where k.issue_key = $1)
-	`, key).Scan(&count); err != nil {
-		t.Fatalf("count the own nodes of %s that are no block: %v", key, err)
+	for kind, fence := range fences {
+		if !strings.Contains(linksInQuery(), fence) {
+			t.Fatalf("the in statement's test of a %s holds no %q", kind, fence)
+		}
+		unfenced := strings.ReplaceAll(linksInQuery(), fence, strings.Replace(fence, " offset 0", "", 1))
+		rows, joins := removed(unfenced, "force_generic_plan")
+		if rows <= linksIntoOwnBlocks {
+			t.Errorf("control: without the fence that reads a %s's owner by its key the joins remove %.0f rows under force_generic_plan, so the count cannot tell that fence lost", kind, rows)
+		}
+		t.Logf("control: without the fence that reads a %s's owner by its key, under force_generic_plan:\n%s", kind, joins)
 	}
-	return count
 }

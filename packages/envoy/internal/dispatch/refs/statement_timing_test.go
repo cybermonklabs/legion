@@ -32,9 +32,9 @@ func TestStatementTimings(t *testing.T) {
 		t.Fatal("backlinkArms declares no arm for an issue, so the issue read's count has no statement")
 	}
 	issueIDs := []string{subjects.Issue}
-	runner.PairWithin(t, "refs.BacklinkCounts over an issue",
-		[]benchtime.Statement{{SQL: refstest.ViewBacklinkCountSQL("graph_edges", "issue", false), Args: []any{"issue", issueIDs, nodeKinds}}},
-		[]benchtime.Statement{{SQL: issueCount, Args: []any{issueIDs, nodeKinds, VisibilityArg(model.Actor{})}}})
+	runner.Pair(t, "refs.BacklinkCounts over an issue",
+		benchtime.Statement{SQL: refstest.ViewBacklinkCountSQL("graph_edges", "issue", false), Args: []any{"issue", issueIDs, nodeKinds}},
+		benchtime.Statement{SQL: issueCount, Args: []any{issueIDs, nodeKinds, VisibilityArg(model.Actor{})}})
 
 	askIDs := askPageSubject(t, runner)
 	askCount, ok := backlinkCountSQL("ask", AskBacklinkExclusions, false)
@@ -61,7 +61,7 @@ func TestStatementTimings(t *testing.T) {
 	seen := VisibilityArg(model.Actor{})
 	messageQuery := Query{Direction: "in", Kind: "message", ID: message, ExcludeKinds: part}
 	documentQuery := Query{Direction: "in", Kind: "artifact", ID: document, ExcludeKinds: part}
-	edgesReads := []timedEdgesRead{
+	strict := []timedEdgesRead{
 		{"refs.Edges in, the root message with the most replies",
 			messageQuery,
 			mainEdgesInMessage, []any{"message", message, message, part}, []any{message, message, seen, part}},
@@ -81,13 +81,13 @@ func TestStatementTimings(t *testing.T) {
 	referencedBy := timedEdgesRead{"refs.Edges in, the anchored document as refs.ReferencedBy reads it",
 		Query{Direction: "in", Kind: "artifact", ID: document, Kinds: []string{"mentions"}, WholeDocuments: true},
 		mainEdgesInWholeDocument, []any{"artifact", document, []string{"mentions"}}, []any{document, seen, []string{"mentions"}}}
-	edgesSides := make([][2]benchtime.Statement, len(edgesReads))
-	for index, read := range edgesReads {
-		edgesSides[index][0], edgesSides[index][1] = read.sides(t, runner)
+	strictSides := make([][2]benchtime.Statement, len(strict))
+	for index, read := range strict {
+		strictSides[index][0], strictSides[index][1] = read.sides(t, runner)
 	}
 	referencedByBefore, referencedByAfter := referencedBy.sides(t, runner)
-	for index, read := range edgesReads {
-		runner.Pair(t, read.name, edgesSides[index][0], edgesSides[index][1])
+	for index, read := range strict {
+		runner.Pair(t, read.name, strictSides[index][0], strictSides[index][1])
 	}
 	runner.PairWithin(t, referencedBy.name, []benchtime.Statement{referencedByBefore}, []benchtime.Statement{referencedByAfter})
 
@@ -117,14 +117,20 @@ func TestStatementTimings(t *testing.T) {
 	}
 	comments.pair(t, runner, "the first of "+comments.read, comments.ids[:min(1000, len(comments.ids))])
 
+	requireTargetIndexRead(t, runner, mainsTargetIndex, "block_refs_to", subjects.Issue, false)
+	requireTargetIndexRead(t, runner, headsTargetIndex, "block_refs_to_source", subjects.Issue, false)
+	issueEdges := []any{"issue", subjects.Issue}
+	runner.PairWithin(t, "refs.BacklinkCounts over an issue, under main's index of targets",
+		[]benchtime.Statement{{SQL: issueCount, Args: []any{issueIDs, nodeKinds, seen}, Setup: mainsTargetIndex}},
+		[]benchtime.Statement{{SQL: issueCount, Args: []any{issueIDs, nodeKinds, seen}, Setup: headsTargetIndex}})
+	runner.PairWithin(t, "refs.Edges in, the issue, under main's index of targets",
+		[]benchtime.Statement{{SQL: mainEdgesInIssue, Args: issueEdges, Setup: mainsTargetIndex}},
+		[]benchtime.Statement{{SQL: mainEdgesInIssue, Args: issueEdges, Setup: headsTargetIndex}})
+
 	fixture := writeProbeFixture(t)
-	requireTargetIndexRead(t, runner, mainsTargetIndex, "block_refs_to", fixture.issue)
-	requireTargetIndexRead(t, runner, headsTargetIndex, "block_refs_to_source", fixture.issue)
-	probeIDs := []string{fixture.issue}
+	requireTargetIndexRead(t, runner, mainsTargetIndex, "block_refs_to", fixture.issue, true)
+	requireTargetIndexRead(t, runner, headsTargetIndex, "block_refs_to_source", fixture.issue, true)
 	probeEdges := []any{"issue", fixture.issue}
-	runner.PairWithin(t, "refs.BacklinkCounts over an issue 1,000 documents mention, under main's index of targets",
-		[]benchtime.Statement{{SQL: issueCount, Args: []any{probeIDs, nodeKinds, seen}, Setup: mainsTargetIndex}},
-		[]benchtime.Statement{{SQL: issueCount, Args: []any{probeIDs, nodeKinds, seen}, Setup: headsTargetIndex}})
 	runner.Pair(t, "refs.Edges in, an issue 1,000 documents mention, under main's index of targets",
 		benchtime.Statement{SQL: mainEdgesInIssue, Args: probeEdges, Setup: mainsTargetIndex},
 		benchtime.Statement{SQL: mainEdgesInIssue, Args: probeEdges, Setup: headsTargetIndex})
@@ -301,26 +307,18 @@ func recordGraphRead(t *testing.T, runner *benchtime.Runner, name string, query 
 type timedLoader struct {
 	name, kind string
 	load       nodeLoader
+	main       string
 	table, id  string
 }
 
 var (
-	commentLoader = timedLoader{"loadCommentNodes", "comment", loadCommentNodes, "comments", "id::text"}
-	askLoader     = timedLoader{"loadAskNodes", "ask", loadAskNodes, "asks", "id::text"}
-	messageLoader = timedLoader{"loadMessageNodes", "message", loadMessageNodes, "messages", "id::text"}
-	blockLoader   = timedLoader{"loadBlockNodes", "block", loadBlockNodes, "document_blocks", "node_id"}
+	commentLoader = timedLoader{"loadCommentNodes", "comment", loadCommentNodes, mainLoadCommentNodes, "comments", "id::text"}
+	askLoader     = timedLoader{"loadAskNodes", "ask", loadAskNodes, mainLoadAskNodes, "asks", "id::text"}
+	messageLoader = timedLoader{"loadMessageNodes", "message", loadMessageNodes, mainLoadMessageNodes, "messages", "id::text"}
+	blockLoader   = timedLoader{"loadBlockNodes", "block", loadBlockNodes, mainLoadBlockNodes, "document_blocks", "node_id"}
 )
 
 func (loader timedLoader) statement(t *testing.T, runner *benchtime.Runner, ids []string) recordedStatement {
-	t.Helper()
-	head := loader.render(t, runner, ids)
-	if !reflect.DeepEqual(head.args, loader.wants(ids)) {
-		t.Fatalf("%s binds %d arguments, and not the ids it was passed and the acting credential alone", loader.name, len(head.args))
-	}
-	return head
-}
-
-func (loader timedLoader) render(t *testing.T, runner *benchtime.Runner, ids []string) recordedStatement {
 	t.Helper()
 	recorder := &statementRecorder{Queryer: runner.Conn()}
 	if err := loader.load(context.Background(), recorder, model.Actor{}, loader.kind, false, allScopes, ids, map[[2]string]resolvedNode{}); err != nil {
@@ -329,28 +327,15 @@ func (loader timedLoader) render(t *testing.T, runner *benchtime.Runner, ids []s
 	if len(recorder.statements) != 1 {
 		t.Fatalf("%s sent %d statements; its pairs measure its one", loader.name, len(recorder.statements))
 	}
-	return recorder.statements[0]
-}
-
-func (loader timedLoader) wants(ids []string) []any {
+	head := recorder.statements[0]
+	want := []any{ids, VisibilityArg(model.Actor{})}
 	if loader.kind == BlockNodeKind {
-		_, _, want := blockNodesAddressed(ids, model.Actor{})
-		return want
+		_, _, want = blockNodesAddressed(ids, model.Actor{})
 	}
-	return []any{ids, VisibilityArg(model.Actor{})}
-}
-
-func (loader timedLoader) mains(t *testing.T, ids []string) (string, []any) {
-	t.Helper()
-	frozen, who := refstest.MainC38ec898Closure(t), model.Actor{}
-	statement := map[string]string{"comment": frozen.Comment, "ask": frozen.Ask, "message": frozen.Message}[loader.kind]
-	if loader.kind == BlockNodeKind {
-		return mainC38ec898BlockStatement(frozen, who, ids)
+	if !reflect.DeepEqual(head.args, want) {
+		t.Fatalf("%s binds %d arguments, and not the ids it was passed and the acting credential alone", loader.name, len(head.args))
 	}
-	if statement == "" {
-		t.Fatalf("no statement of main's %s loader is frozen", loader.kind)
-	}
-	return statement, []any{ids, VisibilityArg(who)}
+	return head
 }
 
 type loaderList struct {
@@ -361,25 +346,17 @@ type loaderList struct {
 
 func (loader timedLoader) passedBy(t *testing.T, runner *benchtime.Runner, read recordedGraphRead) loaderList {
 	t.Helper()
+	text := loader.statement(t, runner, nil).sql
 	for _, statement := range read.sent {
+		if statement.sql != text {
+			continue
+		}
 		for _, arg := range statement.args {
-			var ids []string
-			switch bound := arg.(type) {
-			case []string:
-				ids = bound
-			case string:
-				ids = []string{bound}
+			if ids, _ := arg.([]string); len(ids) > 0 {
+				t.Logf("loader list, %s (refs.Edges' %s read of %s %s): %s passed %s",
+					read.name, read.query.Direction, read.query.Kind, read.query.ID, loader.name, idCount(len(ids)))
+				return loaderList{loader: loader, read: read.name, ids: ids}
 			}
-			if len(ids) == 0 {
-				continue
-			}
-			sent := loader.render(t, runner, ids)
-			if sent.sql != statement.sql || !reflect.DeepEqual(sent.args, statement.args) || !reflect.DeepEqual(sent.args, loader.wants(ids)) {
-				continue
-			}
-			t.Logf("loader list, %s (refs.Edges' %s read of %s %s): %s passed %s",
-				read.name, read.query.Direction, read.query.Kind, read.query.ID, loader.name, idCount(len(ids)))
-			return loaderList{loader: loader, read: read.name, ids: ids}
 		}
 	}
 	t.Fatalf("%s, refs.Edges' %s read of %s %s, passed %s no id, so the loader's pairs have no list a graph read passes it",
@@ -425,9 +402,8 @@ func (list loaderList) pair(t *testing.T, runner *benchtime.Runner, what string,
 		t.Fatalf("%s: the list is empty, so %s's pair would measure a read of nothing", name, list.loader.name)
 	}
 	head := list.loader.statement(t, runner, ids)
-	mainSQL, mainArgs := list.loader.mains(t, ids)
 	runner.PairWithin(t, name,
-		[]benchtime.Statement{{SQL: mainSQL, Args: mainArgs}},
+		[]benchtime.Statement{{SQL: list.loader.main, Args: []any{ids}}},
 		[]benchtime.Statement{{SQL: head.sql, Args: head.args}})
 }
 
@@ -448,7 +424,7 @@ var headsTargetIndex = []string{
 	`create index block_refs_to_source on block_refs (to_kind, to_id, ((artifact_id)::text))`,
 }
 
-func requireTargetIndexRead(t *testing.T, runner *benchtime.Runner, setup []string, targetIndex, issue string) {
+func requireTargetIndexRead(t *testing.T, runner *benchtime.Runner, setup []string, targetIndex, issue string, probe bool) {
 	t.Helper()
 	ctx := context.Background()
 	under := "the Setup `" + strings.Join(setup, "; ") + "`"
@@ -476,20 +452,32 @@ func requireTargetIndexRead(t *testing.T, runner *benchtime.Runner, setup []stri
 	scans := blockRefsScans(t, explaintest.OnePlan(t, raw))
 	ran := func(scan blockRefsScan) bool { return scan.node.Loops > 0 }
 	readsIt := func(scan blockRefsScan) bool { return slices.Contains(scan.indexes, targetIndex) }
-	judged := "heldByABlock's probe of block_refs ran, and each probe that ran reads " + targetIndex
-	var failure string
-	probes := 0
-	for _, scan := range scans {
-		if !ran(scan) || !slices.ContainsFunc(scan.conds, namesSourceDocument.MatchString) {
-			continue
+	var failure, judged string
+	if probe {
+		judged = "heldByABlock's probe of block_refs ran, and each probe that ran reads " + targetIndex
+		probes := 0
+		for _, scan := range scans {
+			if !ran(scan) || !slices.ContainsFunc(scan.conds, namesSourceDocument.MatchString) {
+				continue
+			}
+			probes++
+			if !readsIt(scan) {
+				failure = "heldByABlock's probe, " + scan.String() + ", ran and does not read " + targetIndex
+			}
 		}
-		probes++
-		if !readsIt(scan) {
-			failure = "heldByABlock's probe, " + scan.String() + ", ran and does not read " + targetIndex
+		if probes == 0 {
+			failure = "no scan of block_refs that names artifact_id ran, so the plan ran no probe of heldByABlock"
 		}
-	}
-	if probes == 0 {
-		failure = "no scan of block_refs that names artifact_id ran, so the plan ran no probe of heldByABlock"
+	} else {
+		judged = "a scan of block_refs that ran reads " + targetIndex + " and none that ran reads block_refs sequentially"
+		for _, scan := range scans {
+			if ran(scan) && scan.node.Type == "Seq Scan" {
+				failure = scan.String() + " ran and reads block_refs sequentially"
+			}
+		}
+		if failure == "" && !slices.ContainsFunc(scans, func(scan blockRefsScan) bool { return ran(scan) && readsIt(scan) }) {
+			failure = "no scan of block_refs that ran reads " + targetIndex
+		}
 	}
 	described := make([]string, len(scans))
 	for index, scan := range scans {

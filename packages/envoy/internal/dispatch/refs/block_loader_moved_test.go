@@ -2,15 +2,11 @@ package refs
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"maps"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -102,72 +98,19 @@ func TestTheEdgeReadResolvesBlocksAsMainC38ec898(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	seedMovedDocument(t, database.Pool)
-	frozen := refstest.MainC38ec898Closure(t)
-	mainsRegistry := maps.Clone(nodeRegistry)
-	blocks := mainsRegistry[BlockNodeKind]
-	blocks.load = func(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, _ nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
-		return mainC38ec898Blocks(ctx, q, frozen, who, ids, nodes)
-	}
-	mainsRegistry[BlockNodeKind] = blocks
-	for _, who := range closureReaders {
+	for _, who := range loaderReaders {
 		rows, err := readEdgeRows(ctx, database.Pool, who, Query{Direction: "in", Kind: "issue", ID: "MOV-1"})
 		if err != nil {
-			t.Fatalf("read MOV-1's edges for %s: %v", closureReaderName(who), err)
+			t.Fatalf("read MOV-1's edges for %q: %v", who.ID, err)
 		}
-		named := map[string]bool{}
-		for _, row := range rows {
-			if row.otherKind == BlockNodeKind {
-				named[row.otherID] = true
+		mains := requireMainsNodes(t, ctx, database.Pool, who, false, rows, "MOV-1's edges")
+		for id, answered := range map[string]bool{"MOV-1/moved#b1": false, "MOV-1/stays#b1": true} {
+			if !slices.ContainsFunc(rows, func(row edgeRow) bool { return row.otherKind == BlockNodeKind && row.otherID == id }) {
+				t.Fatalf("no edge into MOV-1 for %q is from %s, so the read resolves no such block", who.ID, id)
+			}
+			if _, found := mains[[2]string{BlockNodeKind, id}]; found != answered {
+				t.Fatalf("main's block loader answers %s for %q: %v, want %v, so the comparison cannot tell a moved document's block from one that stayed", id, who.ID, found, answered)
 			}
 		}
-		if !named["MOV-1/moved#b1"] || !named["MOV-1/stays#b1"] {
-			t.Fatalf("MOV-1's edge rows for %s name the blocks %v, not a block of each document, so the read holds no block of a moved document to resolve", closureReaderName(who), named)
-		}
-		head, err := resolveNodes(ctx, database.Pool, who, false, allScopes, rows)
-		if err != nil {
-			t.Fatalf("resolve MOV-1's edges for %s: %v", closureReaderName(who), err)
-		}
-		mains, err := resolveNodesWith(ctx, database.Pool, who, false, allScopes, rows, mainsRegistry)
-		if err != nil {
-			t.Fatalf("resolve MOV-1's edges for %s through main's loaders: %v", closureReaderName(who), err)
-		}
-		if _, found := mains[[2]string{BlockNodeKind, "MOV-1/moved#b1"}]; found {
-			t.Fatalf("main's block loader answers a block of the moved document for %s, so this read cannot tell the two loaders apart", closureReaderName(who))
-		}
-		if _, found := mains[[2]string{BlockNodeKind, "MOV-1/stays#b1"}]; !found {
-			t.Fatalf("main's block loader answers no block of the document that stayed for %s, so the comparison holds no block", closureReaderName(who))
-		}
-		if got, want := resolvedNodesJSON(t, head), resolvedNodesJSON(t, mains); got != want {
-			t.Errorf("MOV-1's edges for %s name other nodes than main's loaders name:\nthis build: %s\nmain:       %s", closureReaderName(who), got, want)
-		}
 	}
-}
-
-func resolvedNodesJSON(t *testing.T, nodes map[[2]string]resolvedNode) string {
-	t.Helper()
-	type entry struct {
-		Key  [2]string       `json:"key"`
-		Node model.GraphNode `json:"node"`
-		Text string          `json:"text"`
-		Sum  string          `json:"sum"`
-	}
-	keys := make([][2]string, 0, len(nodes))
-	for key := range nodes {
-		keys = append(keys, key)
-	}
-	slices.SortFunc(keys, func(left, right [2]string) int {
-		if left[0] != right[0] {
-			return strings.Compare(left[0], right[0])
-		}
-		return strings.Compare(left[1], right[1])
-	})
-	entries := make([]entry, 0, len(keys))
-	for _, key := range keys {
-		entries = append(entries, entry{Key: key, Node: nodes[key].GraphNode, Text: nodes[key].text, Sum: nodes[key].textSum})
-	}
-	encoded, err := json.Marshal(entries)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(encoded)
 }
