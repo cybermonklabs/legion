@@ -103,7 +103,7 @@ func unreadOf(reason, refusal, by, failure *string, at *time.Time) EarlierRead {
 	read := earlierReadOf(by, failure, at)
 	read.Reason = UnreadReason(*reason)
 	if read.Reason == ReadRefused {
-		read.Refusal = valueOf(refusal)
+		read.Refusal = ""
 	}
 	return read
 }
