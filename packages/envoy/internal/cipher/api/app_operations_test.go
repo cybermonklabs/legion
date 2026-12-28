@@ -174,7 +174,7 @@ func newAppOpsRig(t *testing.T, setup appOpsSetup) *appOpsRig {
 	current := policytest.ProfiledCurrent(t, store, policytest.ProfilesFile(
 		`{"name": "GITHUB_READ", "source": "`+appSource+`", "github": {"accounts": ["acme", "ada"], "permissions": {"metadata": "read"}}}`))
 	keyVersion := cmp.Or(setup.keyVersion, policytest.FixtureKMSKeyVersion)
-	githubApp := secrets.GitHubApp{Base: github.server.URL, KMS: &secrets.KMS{Signers: kms.Client()}, KMSKeyVersions: map[string]string{appSource: keyVersion}, Now: setup.now}
+	githubApp := secrets.GitHubApp{Base: github.server.URL, KMS: &secrets.KMS{Signers: kms.Client()}, KMSKeyVersions: map[string]string{appSource: keyVersion}, Now: setup.now, Log: setup.log}
 	if secretType == policy.TypeGitHubAppKMS && !setup.unchecked {
 		if err := githubApp.CheckValue(t.Context(), appSource, secretType, value); err != nil {
 			t.Fatalf("check the github-app-kms binding: %v", err)
@@ -579,6 +579,68 @@ func TestAppOperationsSendARedeliveryOnceAndAReadAgainOnARefusedReusedToken(t *t
 			t.Fatalf("the operation after a refused redelivery signed %d tokens, want one new token", len(rig.kms.Asked())-signed)
 		}
 	})
+}
+
+// TestAppOperationsWriteEachGitHubRefusalOfAReusedTokenOnce: GitHub refuses an App operation's
+// reused App JSON Web Token with a 401, a refusal of no rate. A read is sent again with a new
+// token and its second answer is the operation's, so the first 401 is never carried, and the relay
+// writes it as github_quota_non_rate_refusal of kind unauthorized under the App; a redelivery is
+// sent once and a read whose new token Cloud KMS refuses is not sent again, so each carries its
+// 401, which the operation's own line writes. Each refused answer is written once, by one of the
+// two. The named revert: secrets-resigned-401-writes-nothing.
+func TestAppOperationsWriteEachGitHubRefusalOfAReusedTokenOnce(t *testing.T) {
+	t.Parallel()
+	unauthorized := func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-Github-Request-Id", "F00D:1:2:3")
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = io.WriteString(w, `{"message":"A JSON web token could not be decoded","status":"401"}`)
+	}
+	for _, row := range []struct {
+		name  string
+		route string
+		kms   bool
+		call  func(*cipherappops.Client) (cipherappops.Answer, error)
+	}{
+		{"a read sent again with a new token", "GET /app/installations/7", false, func(c *cipherappops.Client) (cipherappops.Answer, error) {
+			return c.GetInstallation(testContext(), 7)
+		}},
+		{"a read whose new token Cloud KMS refuses", "GET /app/installations/7", true, func(c *cipherappops.Client) (cipherappops.Answer, error) {
+			return c.GetInstallation(testContext(), 7)
+		}},
+		{"a redelivery sent once", "POST /app/hook/deliveries/9/attempts", false, func(c *cipherappops.Client) (cipherappops.Answer, error) {
+			return c.RedeliverHookDelivery(testContext(), 9)
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			logs := &lockedBuffer{}
+			rig := newAppOpsRig(t, appOpsSetup{log: slog.New(slog.NewJSONHandler(logs, nil))})
+			rig.github.answerOnce(row.route, unauthorized)
+			if row.kms {
+				rig.kms.Refuse(codes.PermissionDenied)
+			}
+			if _, err := row.call(rig.client(t, dispatchAccount)); err != nil {
+				t.Fatal(err)
+			}
+			var nonRate []map[string]any
+			for line := range strings.Lines(logs.String()) {
+				var written map[string]any
+				if err := json.Unmarshal([]byte(line), &written); err != nil {
+					t.Fatalf("the broker wrote %q: %v", line, err)
+				}
+				if written["msg"] == "github_quota_non_rate_refusal" {
+					nonRate = append(nonRate, written)
+				}
+			}
+			if len(nonRate) != 1 {
+				t.Fatalf("the broker wrote the non-rate refusal lines %v for GitHub's one 401; want one:\n%s", nonRate, logs.String())
+			}
+			if line := nonRate[0]; line["kind"] != "unauthorized" || line["status"] != float64(http.StatusUnauthorized) ||
+				line["installation"] != githubrate.AppKey(appID) || line["app"] != appID || line["request_id"] != "F00D:1:2:3" {
+				t.Errorf("the broker wrote %v; want kind unauthorized, status 401, installation %s, app %s and GitHub's request id", line, githubrate.AppKey(appID), appID)
+			}
+		})
+	}
 }
 
 func TestAppOperationsSendNothingAgainThatGitHubRefused(t *testing.T) {

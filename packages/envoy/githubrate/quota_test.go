@@ -219,7 +219,8 @@ func TestAnAppJWTRefusalIsObservedUnderTheApp(t *testing.T) {
 // answered 403 or 429 (LogRefusal) the lines the observer writes for it by the refusal rule, with
 // the App where it names one, and nothing for any other answer; an answer whose body it did not
 // read whole, or read and could not decode as GitHub's error, is classed by its headers alone and
-// named a gap.
+// named a gap. A permission's 403 is no rate refusal and writes its own line
+// (TestANonRateRefusalWritesARecordOfItsKind).
 func TestALoggedRefusalIsWrittenAsTheObserverWritesIt(t *testing.T) {
 	t.Parallel()
 	now := time.Unix(1_900_000_000, 0)
@@ -254,7 +255,7 @@ func TestALoggedRefusalIsWrittenAsTheObserverWritesIt(t *testing.T) {
 		{"a primary 403 whose body was cut off", AppKey("7"), http.StatusForbidden, spent, primary, true, "primary", []string{QuotaRefusalMsg, QuotaInspectionGapMsg}},
 		{"a primary 429 whose body is no JSON", AppKey("7"), http.StatusTooManyRequests, http.Header{"X-Ratelimit-Remaining": {"0"}}, "not json", false,
 			"primary", []string{QuotaRefusalMsg, QuotaInspectionGapMsg}},
-		{"a permission's 403 with no request remaining", AppKey("7"), http.StatusForbidden, spent, `{"message":"Resource not accessible by integration"}`, false, "", nil},
+		{"a permission's 403 with no request remaining", AppKey("7"), http.StatusForbidden, spent, `{"message":"Resource not accessible by integration"}`, false, "", []string{"github_quota_non_rate_refusal"}},
 		{"a 200", AppKey("7"), http.StatusOK, http.Header{"X-Ratelimit-Resource": {"core"}}, `[]`, false, "", nil},
 	} {
 		var logged, named, observed bytes.Buffer
@@ -288,6 +289,104 @@ func TestALoggedRefusalIsWrittenAsTheObserverWritesIt(t *testing.T) {
 		if !slices.Equal(messages, row.lines) || logged.String() != observedLines.String() {
 			t.Errorf("%s: LogRefusal wrote\n%s\nwant the lines %v, as the observer writes them:\n%s", row.name, logged.String(), row.lines, observedLines.String())
 		}
+	}
+}
+
+// TestANonRateRefusalWritesARecordOfItsKind: an answer GitHub refused for something other than a
+// rate limit, a 401 of a credential it does not take or a 403 of one of its non-rate messages,
+// writes one github_quota_non_rate_refusal line, from LogRefusal and from the observer alike,
+// naming its kind, its status, the credential and its App, the resource, GitHub's request id and
+// the moment its headers arrived, so a census of GitHub's refusals by credential shows it. It
+// writes no github_quota_refusal and no gap line, and the observer counts no rate refusal for it,
+// so no count of rate refusals counts it. A 403 whose body names a rate limit beside a non-rate
+// message and a 403 whose body was cut off stay rate refusals; a 404 and a 200 write nothing. The
+// named revert: githubrate-non-rate-refusal-writes-nothing.
+func TestANonRateRefusalWritesARecordOfItsKind(t *testing.T) {
+	t.Parallel()
+	const nonRate = "github_quota_non_rate_refusal"
+	now := time.Unix(1_900_000_000, 0)
+	untimed := &slog.HandlerOptions{ReplaceAttr: func(groups []string, a slog.Attr) slog.Attr {
+		if a.Key == slog.TimeKey && len(groups) == 0 {
+			return slog.Attr{}
+		}
+		return a
+	}}
+	answered := func(pairs ...string) http.Header {
+		header := http.Header{"X-Ratelimit-Resource": {"core"}, "X-Github-Request-Id": {"F00D:1:2:3"}}
+		for i := 0; i+1 < len(pairs); i += 2 {
+			header.Set(pairs[i], pairs[i+1])
+		}
+		return header
+	}
+	const permission = `{"message":"Resource not accessible by integration"}`
+	for _, row := range []struct {
+		name   string
+		status int
+		header http.Header
+		body   string
+		cut    bool
+		kind   string
+		lines  []string
+	}{
+		{"a suspended installation's 403 with Retry-After", http.StatusForbidden, answered("Retry-After", "60"),
+			`{"message":"This installation has been suspended","documentation_url":"https://docs.github.com/rest"}`, false, "suspended_installation", []string{nonRate}},
+		{"an integration's permission 403 with no request remaining", http.StatusForbidden, answered("X-Ratelimit-Remaining", "0"), permission, false, "permission", []string{nonRate}},
+		{"a fine-grained token's permission 403", http.StatusForbidden, answered(), `{"message":"Resource not accessible by personal access token"}`, false, "permission", []string{nonRate}},
+		{"an admin-rights 403", http.StatusForbidden, answered(), `{"message":"Must have admin rights to Repository."}`, false, "permission", []string{nonRate}},
+		{"a SAML enforcement 403", http.StatusForbidden, answered(),
+			`{"message":"Resource protected by organization SAML enforcement. You must grant your Personal Access Token access to this organization."}`, false, "saml_enforcement", []string{nonRate}},
+		{"an IP allow list 403", http.StatusForbidden, answered(),
+			"{\"message\":\"Although you appear to have the correct authorization credentials, the `o` organization has an IP allow list enabled, and your IP address is not permitted to access this resource.\"}",
+			false, "ip_allow_list", []string{nonRate}},
+		{"a 401 of bad credentials", http.StatusUnauthorized, answered(), `{"message":"Bad credentials","documentation_url":"https://docs.github.com/rest"}`, false, "unauthorized", []string{nonRate}},
+		{"a 401 whose body was cut off", http.StatusUnauthorized, answered(), `{"message":"Bad cre`, true, "unauthorized", []string{nonRate}},
+		{"a 403 naming a rate limit beside a permission's message", http.StatusForbidden, answered(),
+			`{"message":"Resource not accessible by integration","errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded for installation ID 7."}]}`, false, "", []string{QuotaRefusalMsg}},
+		{"a permission's 403 whose body was cut off", http.StatusForbidden, answered(), permission[:20], true, "", []string{QuotaRefusalMsg, QuotaInspectionGapMsg}},
+		{"a 404", http.StatusNotFound, answered(), `{"message":"Not Found"}`, false, "", nil},
+		{"a 200", http.StatusOK, answered(), `[]`, false, "", nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var logged, named, observed bytes.Buffer
+			LogRefusal(slog.New(slog.NewJSONHandler(&logged, untimed)), "7", "", "/installation/repositories", row.status, row.header, []byte(row.body), !row.cut, now)
+			LogRefusal(slog.New(slog.NewJSONHandler(&named, untimed)), "7", "4242", "/installation/repositories", row.status, row.header, []byte(row.body), !row.cut, now)
+			observer := NewQuotaObserver(slog.New(slog.NewJSONHandler(&observed, untimed)), func() time.Time { return now })
+			observer.ObserveResponse("7", "/installation/repositories", &http.Response{StatusCode: row.status, Header: row.header, Body: snapshotBody([]byte(row.body), !row.cut)})
+			var messages []string
+			for line := range strings.Lines(named.String()) {
+				var written map[string]any
+				if err := json.Unmarshal([]byte(line), &written); err != nil {
+					t.Fatalf("LogRefusal wrote %q: %v", line, err)
+				}
+				messages = append(messages, written["msg"].(string))
+				if written["msg"] != nonRate {
+					continue
+				}
+				want := map[string]any{
+					"level": "WARN", "msg": nonRate, "kind": row.kind, "status": float64(row.status), "resource": "core",
+					"installation": "7", "app": "4242", "request_id": "F00D:1:2:3", "observed_timestamp_seconds": float64(now.Unix()),
+				}
+				if !reflect.DeepEqual(written, want) {
+					t.Errorf("LogRefusal wrote the non-rate line\n%v\nwant\n%v", written, want)
+				}
+			}
+			if !slices.Equal(messages, row.lines) {
+				t.Errorf("LogRefusal wrote the lines %v, want %v:\n%s", messages, row.lines, named.String())
+			}
+			var observedLines strings.Builder
+			for line := range strings.Lines(observed.String()) {
+				if !strings.Contains(line, `"msg":"`+QuotaSeenMsg+`"`) {
+					observedLines.WriteString(line)
+				}
+			}
+			if logged.String() != observedLines.String() {
+				t.Errorf("LogRefusal wrote\n%s\nwant what the observer writes:\n%s", logged.String(), observedLines.String())
+			}
+			if refusals := observer.Snapshot().Refusals; row.kind != "" && len(refusals) != 0 {
+				t.Errorf("the observer counted the rate refusals %+v for a non-rate refusal, want none", refusals)
+			}
+		})
 	}
 }
 

@@ -495,6 +495,85 @@ func TestEachGitHubCallOfTheBrokerLogsItsRateRefusalUnderItsBudget(t *testing.T)
 	}
 }
 
+// TestEachNonRateRefusalOfTheBrokerWritesARecordOfItsKind: GitHub refuses a call the broker makes
+// for something other than a rate limit: a token request for an installation it suspended, one
+// whose App lacks the permission, one an organization's SAML enforcement or IP allow list refuses,
+// an installations listing whose App JSON Web Token it does not take (401), and a scope token's
+// check whose token it no longer takes (401, which TokenLive answers false). Each writes one
+// github_quota_non_rate_refusal line naming its kind, status, budget, App and GitHub's request id,
+// so a census of refusals by credential shows it, and no github_quota_refusal or gap line, so no
+// count of rate refusals counts it. The named revert: githubrate-non-rate-refusal-writes-nothing.
+func TestEachNonRateRefusalOfTheBrokerWritesARecordOfItsKind(t *testing.T) {
+	key, err := testAppKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	value := githubAppValue(t, "1", key)
+	refused := func(status int, body string) reply {
+		return reply{status: status, header: http.Header{"X-Ratelimit-Resource": {"core"}, "X-Github-Request-Id": {"F00D:1:2:3"}}, body: body}
+	}
+	mint := func(ctx context.Context, app secrets.GitHubApp) {
+		_, _ = app.Mint(ctx, secrets.MintRequest{Type: "github-app", Value: value, GitHub: readScope("acme")})
+	}
+	for _, tc := range []struct {
+		name    string
+		replies []reply
+		call    func(context.Context, secrets.GitHubApp)
+		budget  string
+		app     string
+		status  int
+		kind    string
+	}{
+		{"a token request for a suspended installation", []reply{installed, refused(http.StatusForbidden,
+			`{"message":"This installation has been suspended","documentation_url":"https://docs.github.com/rest/apps/apps#create-an-installation-access-token-for-an-app"}`)},
+			mint, "app-1", "1", http.StatusForbidden, "suspended_installation"},
+		{"a token request the App lacks the permission for", []reply{installed, refused(http.StatusForbidden, `{"message":"Resource not accessible by integration"}`)},
+			mint, "app-1", "1", http.StatusForbidden, "permission"},
+		{"a token request SAML enforcement refuses", []reply{installed, refused(http.StatusForbidden,
+			`{"message":"Resource protected by organization SAML enforcement. You must grant your OAuth token access to this organization."}`)},
+			mint, "app-1", "1", http.StatusForbidden, "saml_enforcement"},
+		{"a token request an IP allow list refuses", []reply{installed, refused(http.StatusForbidden,
+			"{\"message\":\"Although you appear to have the correct authorization credentials, the `acme` organization has an IP allow list enabled, and your IP address is not permitted to access this resource.\"}")},
+			mint, "app-1", "1", http.StatusForbidden, "ip_allow_list"},
+		{"an installations listing whose App JSON Web Token GitHub does not take", []reply{refused(http.StatusUnauthorized,
+			`{"message":"A JSON web token could not be decoded","documentation_url":"https://docs.github.com/rest"}`)}, mint, "app-1", "1", http.StatusUnauthorized, "unauthorized"},
+		{"a scope token's check whose token GitHub no longer takes", []reply{refused(http.StatusUnauthorized, `{"message":"Bad credentials","documentation_url":"https://docs.github.com/rest"}`)},
+			func(ctx context.Context, app secrets.GitHubApp) {
+				if live, err := app.TokenLive(ctx, "token-7", 7, "123456"); live || err != nil {
+					t.Errorf("TokenLive = %t, %v; want false, nil for GitHub's 401", live, err)
+				}
+			}, "7", "123456", http.StatusUnauthorized, "unauthorized"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var logs logtest.Buffer
+			logtest.SetDefault(t, slog.NewJSONHandler(&logs, nil))
+			retry, _, _ := testRetry(atTheTop)
+			up := newScripted(t, tc.replies...)
+			tc.call(t.Context(), secrets.GitHubApp{Base: up.server.URL, HTTP: up.server.Client(), Retry: retry})
+			if sent := up.requests(); len(sent) != len(tc.replies) {
+				t.Fatalf("the broker sent %v; want the %d requests its script answers", sent, len(tc.replies))
+			}
+			var nonRate []map[string]any
+			for _, line := range logtest.JSONLines(t, logs.String()) {
+				switch line["msg"] {
+				case "github_quota_non_rate_refusal":
+					nonRate = append(nonRate, line)
+				case githubrate.QuotaRefusalMsg, githubrate.QuotaInspectionGapMsg:
+					t.Errorf("the broker wrote %v for a refusal of no rate; want no rate refusal and no gap", line)
+				}
+			}
+			if len(nonRate) != 1 {
+				t.Fatalf("the broker wrote the non-rate refusal lines %v; want one:\n%s", nonRate, logs.String())
+			}
+			line := nonRate[0]
+			if line["kind"] != tc.kind || line["status"] != float64(tc.status) || line["installation"] != tc.budget || line["app"] != tc.app ||
+				line["resource"] != githubrate.Core || line["request_id"] != "F00D:1:2:3" {
+				t.Errorf("the broker wrote the non-rate refusal line %v; want kind %s, status %d, installation %s, app %s, resource core and GitHub's request id", line, tc.kind, tc.status, tc.budget, tc.app)
+			}
+		})
+	}
+}
+
 // TestTheBrokersRefusalLineNamesTheMomentGitHubsAnswerArrived: GitHub's refusal of a call the
 // broker makes arrives a second before an hour ends, and its body ends after it. The call's
 // github_quota_refusal line names the moment the answer's headers arrived, as Dispatch's counter
