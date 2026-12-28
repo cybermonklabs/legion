@@ -19,6 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
 
+const tourDeployCommit = "0123456789abcdef0123456789abcdef01234567"
+
 func init() { addTourSteps("misc", miscTourSteps) }
 
 func miscTourSteps() []tourStep {

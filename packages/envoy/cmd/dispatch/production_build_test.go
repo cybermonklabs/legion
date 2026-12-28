@@ -5,6 +5,7 @@ package main
 import (
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -42,6 +43,33 @@ func TestTheProductionBuildRefusesEachTestSetting(t *testing.T) {
 				t.Errorf("%s set: resolveBootConfig refused the start: %v", name, err)
 			}
 		})
+	}
+}
+
+// migrate goes on past a setting its build does not know, so the production build's migrate must
+// know each of dispatchd-test's settings and refuse it before it opens the database.
+func TestTheProductionBuildsMigrateRefusesEachTestSetting(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int64
+	peer := releaseNetworkRecorder(t, &calls, false)
+	env := map[string]string{"DATABASE_URL": "postgres://" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch"}
+	for _, name := range dispatchdTestSettingNames {
+		env[name] = "1"
+	}
+	migrate := releaseCommand(t, env, "migrate")
+	migrate.Path = cmdtest.Build(t, "envoy-dispatch")
+	var out, errOut strings.Builder
+	migrate.Stdout, migrate.Stderr = &out, &errOut
+	if err := migrate.Run(); migrate.ProcessState == nil || migrate.ProcessState.ExitCode() != 1 || out.String() != "" {
+		t.Errorf("migrate with every test setting set: %v, stdout %q, want exit 1 and no stdout", err, out.String())
+	}
+	for _, name := range dispatchdTestSettingNames {
+		if !strings.Contains("\n"+errOut.String(), "\n"+name+": refused\n") {
+			t.Errorf("migrate did not name %s as refused:\n%s", name, errOut.String())
+		}
+	}
+	if got := calls.Load(); got != 0 {
+		t.Errorf("migrate opened %d connections to the database, want none", got)
 	}
 }
 

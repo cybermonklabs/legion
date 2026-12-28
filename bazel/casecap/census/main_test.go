@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -10,6 +11,7 @@ import (
 func TestCollectExactTagWithTesthooks(t *testing.T) {
 	dir := t.TempDir()
 	var files []string
+	reasons := map[string]string{}
 	for _, fixture := range []struct {
 		file, constraint, test string
 	}{
@@ -30,6 +32,7 @@ func TestCollectExactTagWithTesthooks(t *testing.T) {
 			t.Fatal(err)
 		}
 		files = append(files, file)
+		reasons[fixture.test] = fmt.Sprintf("the build constraint of %s is %q and this target runs the tests of the files tagged %q", file, fixture.constraint, "natslive")
 	}
 
 	cache := map[string]parsed{}
@@ -39,21 +42,25 @@ func TestCollectExactTagWithTesthooks(t *testing.T) {
 		tags      []string
 		run, skip string
 		want      []string
+		left      []string
 	}{
 		{
 			name: "compound_with_testhooks",
 			tags: []string{"natslive", "testhooks", "smoke"},
 			want: []string{"TestBare", "TestCompound"},
+			left: []string{"TestUntagged", "TestOtherTag", "TestAlternative", "TestReordered", "TestExtra"},
 		},
 		{
 			name: "compound_without_testhooks",
 			tags: []string{"natslive", "smoke"},
 			want: []string{"TestBare"},
+			left: []string{"TestUntagged", "TestOtherTag", "TestAlternative"},
 		},
 		{
 			name: "compound_without_requested_tag",
 			tags: []string{"testhooks", "smoke"},
 			want: []string{},
+			left: []string{"TestUntagged", "TestOtherTag", "TestAlternative"},
 		},
 		{
 			name: "explicit_run_overrides_exact_tag",
@@ -83,7 +90,7 @@ func TestCollectExactTagWithTesthooks(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, _, err := collect(request{
+			got, left, err := collect(request{
 				Label:    "//fixture:tagged_test",
 				Files:    files,
 				Tags:     tc.tags,
@@ -98,6 +105,16 @@ func TestCollectExactTagWithTesthooks(t *testing.T) {
 			}
 			if !slices.Equal(got, tc.want) {
 				t.Errorf("collect() = %q, want %q", got, tc.want)
+			}
+			if tc.run != "" {
+				return
+			}
+			var want []absent
+			for _, name := range tc.left {
+				want = append(want, absent{Name: name, Reason: reasons[name]})
+			}
+			if !slices.Equal(left, want) {
+				t.Errorf("collect() left out %+v, want %+v", left, want)
 			}
 		})
 	}

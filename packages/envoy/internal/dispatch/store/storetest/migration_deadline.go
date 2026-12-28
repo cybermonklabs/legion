@@ -3,6 +3,7 @@
 package storetest
 
 import (
+	"context"
 	"testing"
 
 	"github.com/sjawhar/envoy/clock"
@@ -10,6 +11,10 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+func buildContext() (context.Context, context.CancelFunc) {
+	return context.Background(), func() {}
+}
 
 func withTestDeadline(t testing.TB, database *store.Store) *store.Store {
 	database.SetLockingDeadlineForTest(clock.DeadlineAt(testwait.GiveUpAt(t)))

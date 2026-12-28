@@ -278,7 +278,8 @@ func runTemplateSteps(ctx context.Context, database *store.Store) error {
 // a template's migrate (migrateWithThisTree, migrateWith), and a Filled's Fill, which runs on a
 // second store opened beside this one (fillThroughStore).
 func throughStore(databaseURL string, write func(ctx context.Context, database *store.Store) error) error {
-	ctx := context.Background()
+	ctx, cancel := buildContext()
+	defer cancel()
 	database, err := store.Open(ctx, databaseURL)
 	if err != nil {
 		return fmt.Errorf("open the database: %w", err)

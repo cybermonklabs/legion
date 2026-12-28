@@ -18,8 +18,7 @@ type intakeTuning struct {
 	ackLanding              time.Duration
 	stopBudget              time.Duration
 	takeDeadline            clock.Deadline
-	shortHolds              bool
-	reportEveryStandby      bool
+	hooks                   intakeHooks
 	fencedHold              bool
 	clock                   intakeClock
 	callClock               intakeClock
@@ -88,21 +87,6 @@ func WithMergedHeadClock(c clock.Clock) IntakeOption {
 	}
 }
 
-// ShortTestIntakeRenewal is the renewal and check period used with WithShortTestHolds.
-const ShortTestIntakeRenewal = intakeHoldRenew / 2
-
-// WithShortTestHolds halves the expiry, renewal and standby poll intervals together, so a
-// subprocess test need not move the database's clock ahead of the stopped holder's loss timer.
-// The loss margin, statement budgets and ownership checks are unchanged.
-func WithShortTestHolds(enabled bool) IntakeOption {
-	return func(tuning *intakeTuning) { tuning.shortHolds = enabled }
-}
-
-// WithTestStandbyReports reports every actual standby decision without changing timers or ownership.
-func WithTestStandbyReports(enabled bool) IntakeOption {
-	return func(tuning *intakeTuning) { tuning.reportEveryStandby = enabled }
-}
-
 // WithFencedHold fences the handling of what the durable delivers by its hold's generation: each
 // subscription a take-over makes first advances the hold's generation (duty.AdvanceGeneration), and
 // the handling of what that subscription delivers runs under it (duty.WithFence), so a write the
@@ -113,11 +97,12 @@ func WithFencedHold() IntakeOption {
 }
 
 func (t *intakeTuning) holdSchedule() (ttl, renew, poll time.Duration) {
-	if t.shortHolds {
-		return intakeHoldTTL / 2, ShortTestIntakeRenewal, durableBindInterval / 2
+	if ttl, renew, poll, short := t.hooks.shortSchedule(); short {
+		return ttl, renew, poll
 	}
 	return intakeHoldTTL, intakeHoldRenew, durableBindInterval
 }
+
 func tunedBy(options []IntakeOption) *intakeTuning {
 	tuning := newIntakeTuning()
 	for _, option := range options {

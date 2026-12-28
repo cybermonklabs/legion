@@ -18,6 +18,14 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
+type layerRefusal struct {
+	layer   string
+	method  string
+	pattern string
+	code    string
+	request func(t *testing.T) *http.Request
+}
+
 func TestEachLayersRefusalIsAmongItsOperationsCodes(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)

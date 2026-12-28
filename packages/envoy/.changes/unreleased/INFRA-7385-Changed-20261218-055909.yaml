@@ -1,8 +1,8 @@
 kind: Changed
 body: |-
   The production build of Dispatch's server (`go build ./cmd/dispatch`, `envoy-dispatch`) no longer
-  holds the test hooks of its leaf packages. It no longer acts on `DISPATCH_TEST_CREATE_STAGED` or
-  on `DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT`. It has no in-process agent stream relay and no
+  holds the test hooks of its leaf packages. It no longer acts on `DISPATCH_TEST_CREATE_STAGED`,
+  `DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT` or `DISPATCH_TEST_MIGRATE_RETRY_BUDGET`. It has no in-process agent stream relay and no
   crafted-tree document hooks, and it does not link `pmdoc/pmdoctest/crafted`. The server built with
   `-tags testhooks`, which the envoy module's tests start
   (`//packages/envoy/cmd/dispatch:dispatch_test_plain`) and the `dispatchd-test` stage of the

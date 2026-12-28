@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
@@ -36,6 +37,8 @@ func repairTestHooks(*api.Deps) {}
 func logDeferredIndexBuildDone() {}
 
 func applyMigrateRetryBudget(*store.Store, bootConfig) {}
+
+func testHookIntakeOptions(bootConfig) []delivery.IntakeOption { return nil }
 
 func reserveExtraLeaseCaller(bootConfig, *store.LeaseCallers) {}
 

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -117,6 +118,13 @@ func logDeferredIndexBuildDone() {
 func applyMigrateRetryBudget(database *store.Store, boot bootConfig) {
 	if boot.MigrateTestRetryBudget != 0 {
 		database.SetLockingRetryBudgetForTest(boot.MigrateTestRetryBudget)
+	}
+}
+
+func testHookIntakeOptions(boot bootConfig) []delivery.IntakeOption {
+	return []delivery.IntakeOption{
+		delivery.WithShortTestHolds(boot.DeliveryShortHolds),
+		delivery.WithTestStandbyReports(boot.DeliveryStandbyReports),
 	}
 }
 
