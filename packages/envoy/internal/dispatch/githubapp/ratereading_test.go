@@ -442,6 +442,79 @@ func TestThePermitIsToldTheBudgetAndTheAttemptEndsAfterItsAnswerIsCounted(t *tes
 	}
 }
 
+// Each wire attempt of a request carries a charge of its own, a redirect hop's included. With
+// installation 7's core counter at 5 of 5,000, a read is answered 302 with no rate headers, so its
+// charge stays pending, and the hop it names is admitted with a charge of its own: while the hop is
+// at GitHub, the Counter holds 2 charges. The hop's answer reports 10 used, a rise of its own, which
+// settles its charge and leaves the first hop's pending: 1. The control: a transport that put the
+// first hop's ticket on the redirect hop holds 1 charge while the hop is at GitHub.
+func TestEachRedirectHopTakesItsOwnCharge(t *testing.T) {
+	t.Parallel()
+	fake := &rateGitHub{app: `{"id":4242,"slug":"example-app"}`, installed: []int64{7}, reset: time.Now().Add(time.Hour).Unix()}
+	reached, release := make(chan struct{}, 1), make(chan struct{})
+	base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/hop/1":
+			http.Redirect(w, r, githubtest.URL(r, "/hop/2"), http.StatusFound)
+		case "/hop/2":
+			reached <- struct{}{}
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return
+			}
+			fake.serve(w, r)
+		default:
+			fake.serve(w, r)
+		}
+	}})
+	counter := githubrate.NewCounter()
+	_, pemText := githubtest.Key(t)
+	client, err := New(&auth.AppConfig{ClientID: "Iv1.rate", PEM: pemText}, base, WithRateCounter(counter))
+	if err != nil {
+		t.Fatalf("build the client: %v", err)
+	}
+	token, err := client.Token(t.Context(), 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := counter.Observe("7", githubrate.Core, githubrate.Bucket{Used: 5, Limit: 5000, Reset: time.Unix(fake.reset, 0)}); err != nil {
+		t.Fatal(err)
+	}
+	ceiling := func(githubrate.Window) int { return 3000 }
+	ctx := WithRESTRequestPermit(githubrate.WithCaller(t.Context(), "test"), func(_ context.Context, attempt RequestAttempt, held func() error) (func(bool, githubrate.WindowSample), *githubrate.Ticket, error) {
+		if err := held(); err != nil {
+			return nil, nil, err
+		}
+		ticket, admitted := client.RateAdmit(attempt.Installation, attempt.Resource, ceiling, time.Minute, false)
+		if admitted.Verdict != githubrate.Admitted {
+			return nil, nil, fmt.Errorf("the Counter answered %v for %+v", admitted.Verdict, attempt)
+		}
+		return func(sent bool, _ githubrate.WindowSample) { ticket.End(sent) }, ticket, nil
+	})
+	type ended struct {
+		status int
+		err    error
+	}
+	read := make(chan ended, 1)
+	go func() {
+		_, status, _, err := client.Read(ctx, token, "/hop/1")
+		read <- ended{status, err}
+	}()
+	testwait.Receive(t, "the redirect hop reaching GitHub", reached)
+	if _, charges, _ := client.RateRepairCount(7, githubrate.Core); charges != 2 {
+		t.Errorf("while the redirect hop is at GitHub the Counter holds %d charges, want 2: the first hop's pending and the hop's own", charges)
+	}
+	close(release)
+	got := testwait.Receive(t, "the read's end", read)
+	if got.err != nil || got.status != http.StatusOK {
+		t.Fatalf("the read through the redirect answered %d, %v, want 200", got.status, got.err)
+	}
+	if w, charges, _ := client.RateRepairCount(7, githubrate.Core); w.Used != 10 || charges != 1 {
+		t.Errorf("after the hop's answer of 10 used the Counter holds %d used and %d charges, want 10 and the first hop's 1", w.Used, charges)
+	}
+}
+
 type countingLimits struct {
 	*holdingLimits
 	reads atomic.Int64
