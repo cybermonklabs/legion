@@ -205,6 +205,10 @@ The recorded SQL and schema of these two migrations stay unchanged.
 Every later migration that holds up a save or a read of a standing table has one of two forms, and `TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation` refuses a third.
 A migration that locks one table or view sets `lock_timeout` to at most 3 s before it, because every later request for that table queues behind the wait.
 A migration that locks several never waits: one `lock table … nowait` takes them all before any other lock, and the runner tries again 200 ms after a refusal (`pgmigrate.LockRefusedRetryPause`).
+The `lock table` is the first statement behind `set local lock_timeout`, so a refused try has done no work.
+Many functions go into a file of their own ahead of the one that installs their triggers, as `20261225193611` and `20261225193612` do, since a function locks no table and would keep the tables locked while it is made.
+That file only adds functions: one that a trigger calls already changes in the file that holds the locks.
+The tables of `contentStampedAlone` get their triggers in a file each, from `20261225193620` on, since their writers seldom leave them free at one moment.
 A partitioned table counts as several, and `lock table` on the parent takes its partitions.
 A migration that stops the reads of a table in `busy_tables.txt` locks no other table, since those tables are seldom free together.
 
@@ -261,6 +265,12 @@ Nothing depends on those indexes, so rolling back past one needs only an image r
 [`user_threads_unread_covering`](migrations/20261221100612_user_threads_unread_covering.up.sql) and [`user_threads_dismissed_covering`](migrations/20261221120305_user_threads_dismissed_covering.up.sql) include the project, issue, and document columns so unread counts and dismissed pages can filter by access and owner without fetching table rows.
 Keep `user_threads_unread` and `user_threads_dismissed` during this release's roll for the previous build.
 Use [the narrow Inbox index retirement procedure](#retire-the-narrow-inbox-indexes) in a later release.
+
+**An index on a small table is built in its migration's transaction.**
+A concurrent build waits for every older transaction of the database, and the migrations of a release share one time limit.
+An ordinary build stops the table's writes until it ends, so it is the last statement of its file and `lock_timeout` is 500 ms before it.
+A table whose writers would wait more than about 1 s keeps the concurrent build.
+`going_request_posts` has both its indexes in one file ([`20261227030004`](migrations/20261227030004_going_request_posts_quoted.up.sql)).
 
 **A unique index on a large table is built concurrently too.**
 `CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS`, in a migration of its own with the same first line, takes `SHARE UPDATE EXCLUSIVE` on the table, which no ordinary read or write waits on, where a build inside a transaction takes `SHARE` and holds off every write for the whole build.
@@ -330,7 +340,7 @@ See [migration `20261130131125`](migrations/20261130131125_pull_request_texts.up
 `Open` opens the system pool, which runs as the login that owns the tables, so no policy holds it.
 `OpenRequestPool` opens a request pool beside it, once the migrations have made the role.
 It refuses, and the server does not start, unless that role is `dispatch_app`, no superuser, cannot bypass row security, cannot create or administer roles, cannot replicate, holds no server-file or program role, cannot `CREATE` in schema `public`, has no direct or inherited ownership of any relation or function in schema `public`, and holds no `TRUNCATE`, `TRIGGER` or `REFERENCES` privilege on a row-secured relation in schema `public`.
-On a deployment whose service login is `NOCREATEROLE`, a database administrator creates `dispatch_app` and `dispatch_row_limited` and grants `dispatch_app` to the service login (`WITH SET TRUE, INHERIT FALSE`) before migrations and startup.
+On a deployment whose service login is `NOCREATEROLE`, a database administrator creates `dispatch_app`, `dispatch_open` and `dispatch_row_limited` and grants the first two to the service login (`WITH SET TRUE, INHERIT FALSE`) before migrations and startup.
 Each connection of the request pool starts as `dispatch_app`, and each transaction sets the role again, so a reset of a connection gives no request the owner's rights.
 
 Each transaction carries the viewer in the five `dispatch.viewer_*` settings, which end with it, and a policy reads them through the `dispatch_viewer_*` functions (migration `20261225163001_viewer_functions`).
@@ -348,8 +358,16 @@ No subquery in a policy of a partitioned table names a column of that table, or 
 
 Each table that requests use also has the policy `dispatch_open_role`, which admits `dispatch_open` to every row.
 PostgreSQL drops a condition that is always true before it plans, so a request that works as `dispatch_open` keeps every index that the tables' owner has.
-A restrictive policy would take that away, because `dispatch_open` is a member of `dispatch_app` and the policy would reach it too.
-So write such a condition into the permissive policies, as `goingEvidenceConditions` does.
+`dispatch_open` is no member of `dispatch_app`: the policies of a role reach its members too, and PostgreSQL would plan each of them for every read.
+It has the same rights as `dispatch_app`, given to it by name, and the same default rights.
+A migration names `dispatch_app` alone.
+After each migration that names a right or a policy, and at the end of every run, the runner calls `dispatch_equal_request_roles()`, which gives `dispatch_open` what differs and the open policy on each table with row security that `dispatch_app` may use (`request_role_rights.go`).
+The call runs in the migration's transaction, so a server of the release before, which works as `dispatch_open`, never meets a table or a function that `dispatch_app` alone may use, and a migration whose rights cannot be made equal is undone.
+So no migration makes the policy `dispatch_open_role` on a table that an earlier one secured: the function has made it by then.
+A table whose only policy for `dispatch_app` is `false` is closed: the function gives `dispatch_open` no right and no policy there, and takes away what it has, also where a migration gave `dispatch_app` a right by mistake.
+Such a right does not stop the release, since it shows a request no row; `TestTheOpenRoleReachesWhatARequestMayAndNoMore` names the table.
+A run ends with an error that names each table with row security which a request may read and no policy opens to `dispatch_open`.
+Give a right by hand to both roles, or run `envoy-dispatch migrate` after it.
 `dispatch_request_role()` is false for `dispatch_open`, since the functions that ask it hide nothing from that role.
 On a table that is closed to requests, `dispatch_other_roles` therefore names `dispatch_open` as well, beside the rights that both roles lack.
 `TestTheOpenRoleReachesWhatARequestMayAndNoMore` holds the catalog to this.
@@ -361,6 +379,7 @@ So a table whose stamp cannot have its last form yet gets no stamp until then.
 
 A full member reads each row that has no project, whoever owns it.
 So a copy of an item's words, whose item is not found, does not fall to an owner: `EveryProjectWhen` marks it, and no request reads it once anything is private.
+It marks an event too that has no issue, document or project and whose type `ownerlessEventTypes` does not name; `EveryProjectReader` lets a full member who sees every project read that one.
 A table whose rows cannot miss their item, or may keep their owner without it, says why in `Unfound`; `refuseUnstatedSource` refuses an entry that says neither.
 
 `dispatch_privacy_active()` answers whether privacy is active: a project is not `public`, or some project's newest row of `project_privacy_preparations` is not `cancelled`.
@@ -781,6 +800,7 @@ A data-only restore with `--disable-triggers` leaves them in mode O, which empti
 A logical-replication apply into the twelve tables marks only through the row triggers of `graph_nodes` and `graph_tuples`, and leaves no mark of the other ten, so after one insert `('everything', '')` into `backlink_pending`, which has the workers count every ask again.
 A schema change made outside Dispatch's migrations to one of the twelve tables (a child table attached, a column swapped) or to a function the count calls marks nothing either, so after one insert the same row.
 A migration that changes the inheritance or columns of one of the twelve tables, or a function the count calls, inserts `('everything', '')` into `backlink_pending` in its last statement.
+Where it locks one of `busy_tables.txt`, a later file of the same release writes that row instead, once for all of them, as `20261225192554` does.
 The worker stores nothing while the triggers and the functions they and the count call differ from this build's (`refs.keptCountManifest`): a migration that changes one sets the new value in the same pull request, which `TestTheKeptCountsManifestIsTheMigrations` names.
 Rolled back past the release that added them, the triggers stay and write marks no worker takes.
 

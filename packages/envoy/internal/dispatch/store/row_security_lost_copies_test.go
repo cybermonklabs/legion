@@ -84,8 +84,11 @@ func TestACopyWhoseItemNobodyFindsIsReadByNobody(t *testing.T) {
 	const message = "7a000000-0000-4000-8000-000000000001"
 	changeRow(t, database, `insert into messages (id, issue_key, author, body) values ($1, 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'a word')`, message)
 	for name, entry := range RowSecurityClasses {
-		if _, found := itemCopies[name]; entry.EveryProjectWhen != "" && !found {
-			t.Errorf("the registry marks %s with EveryProjectWhen, and itemCopies has no row for it", name)
+		_, copies := itemCopies[name]
+		_, links := lostSources[name]
+		// A member who sees every project reads a row of events with the marker, which has a test of its own.
+		if entry.EveryProjectWhen != "" && !entry.EveryProjectReader && !copies && !links {
+			t.Errorf("the registry marks %s with EveryProjectWhen, and neither itemCopies nor lostSources has a row for it", name)
 		}
 	}
 	tables := slices.Sorted(maps.Keys(itemCopies))

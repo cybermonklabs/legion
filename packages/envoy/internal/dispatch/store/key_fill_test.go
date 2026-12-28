@@ -236,7 +236,7 @@ func TestTheSessionFillStoresEachSessionThatWroteBeforeItsRow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"helper - - {}", "later - carol {ALPHA}", "returned BETA - {ALPHA,BETA}", "worker - - {ALPHA,BETA}"}
+	want := []string{"helper - - {}", "later - carol {ALPHA}", "returned BETA - {ALPHA,BETA}", "worker BETA - {ALPHA,BETA}"}
 	if fmt.Sprint(held) != fmt.Sprint(want) {
 		t.Errorf("agent_sessions holds\n%s\nwant\n%s", strings.Join(held, "\n"), strings.Join(want, "\n"))
 	}
