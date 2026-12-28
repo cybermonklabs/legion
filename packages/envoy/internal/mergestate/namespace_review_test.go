@@ -181,6 +181,7 @@ func TestReviewNewGenerationDuringTopicResolution(t *testing.T) {
 			if _, _, err := bucket.Get(Key(canonical)); err != nil {
 				t.Fatalf("retirement lost the canonical record: %v", err)
 			}
+			now = now.Add(QuerySpacing)
 			reader.Pass(context.Background())
 			if len(github.seen) != 2 {
 				t.Fatalf("got %d reads, want the resolution read and first canonical-scan read", len(github.seen))
@@ -384,6 +385,8 @@ func TestReviewLaterSessionRefreshesCanonicalDiscovery(t *testing.T) {
 	first := PullRequest{Owner: "acme", Repo: "site_io", Number: "1"}
 	added := PullRequest{Owner: "acme", Repo: "site.io", Number: "1"}
 	listener, bucket, _ := newTestListener(nil)
+	now := time.Unix(100, 0)
+	listener.Now = func() time.Time { return now }
 	listener.Subscribers = namespaceSubscribers{subject: subject}
 	if err := listener.Scan(); err != nil {
 		t.Fatal(err)
@@ -406,8 +409,10 @@ func TestReviewLaterSessionRefreshesCanonicalDiscovery(t *testing.T) {
 	if err := listener.Scan(); err != nil {
 		t.Fatal(err)
 	}
-	reader.Pass(context.Background())
-	reader.Pass(context.Background())
+	for range 3 {
+		now = now.Add(QuerySpacing)
+		reader.Pass(context.Background())
+	}
 	if resolutions != 2 {
 		t.Fatalf("new session kept an older session's resolved catalog: resolutions=%d, want 2", resolutions)
 	}

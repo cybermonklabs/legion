@@ -19,12 +19,12 @@ type GitHub interface {
 	MergeStates(ctx context.Context, pulls []PullRequest) (Read, error)
 }
 
-// Read is what one query gave. Sent and Took hold beside an error too.
+// Read is what one query gave. Sent, whether a request went to GitHub, and Took hold beside an error
+// too. Took is GitHub's time alone, without the wait for a token or for the installation's slot.
 type Read struct {
 	Answers map[PullRequest]Answer
 	Sent    bool
-	// Took is GitHub's time alone, without the wait for a token or for the installation's slot.
-	Took time.Duration
+	Took    time.Duration
 }
 
 // HeldError is a rate limit that holds an installation for Wait more.

@@ -158,23 +158,29 @@ func TestTheRecordKeepsATriggerAndWaitsOnUnknown(t *testing.T) {
 		t.Fatalf("an answer read before the push cleared the push's read: %+v", r)
 	}
 	r = Record{}
+	now := t0
+	answerUnknown := func(after string, waits ...time.Duration) {
+		t.Helper()
+		for i, wait := range waits {
+			r.Apply(Answer{PullRequest: testPR, State: "OPEN", Head: "h", Mergeable: Unknown, Seq: r.Take(now).Seq}, now)
+			if early := now.Add(wait - time.Millisecond); r.Due(early) || !r.Due(now.Add(wait)) {
+				t.Fatalf("unknown answer %d after %s: %+v, want a read due in %s", i+1, after, r, wait)
+			}
+			now = now.Add(wait)
+		}
+	}
+	ladder := []time.Duration{4 * time.Second, 8 * time.Second, 16 * time.Second, LadderWait, LadderWait}
+	for range 20 {
+		ladder = append(ladder, LadderWait)
+	}
 	r.Owe("main")
-	for i := range 25 {
-		if !r.Owed {
-			t.Fatalf("the read was given up after %d unknown answers", i)
-		}
-		now := t0.Add(time.Duration(i) * LadderWait)
-		if !r.Due(now) {
-			t.Fatalf("the read is not due %s after the last unknown answer", LadderWait)
-		}
-		r.Apply(Answer{PullRequest: testPR, State: "OPEN", Head: "h", Mergeable: Unknown, Seq: r.Take(now).Seq}, now)
-		if r.Due(now.Add(LadderWait - time.Second)) {
-			t.Fatal("a read is due before LadderWait after an unknown answer")
-		}
-	}
-	if !r.Owed {
-		t.Fatal("the read was abandoned before GitHub computed the merge state")
-	}
+	answerUnknown("a trigger", ladder...)
+	r.Owe("main")
+	answerUnknown("a second trigger", ladder[:2]...)
+	r.Take(now)
+	r.Fail(now, LadderWait)
+	now = now.Add(LadderWait)
+	answerUnknown("a read that failed", ladder[:2]...)
 	r.Owe("")
 	r.Apply(Answer{PullRequest: testPR, State: "MERGED", Head: "h", Seq: r.Take(t0).Seq}, t0)
 	if !r.Closed || r.Due(t0.Add(time.Hour)) {
@@ -238,6 +244,7 @@ func TestTheQueryReadsEachPullRequestUnderItsAlias(t *testing.T) {
 }
 
 func TestTheReaderReadsDueRecordsAHundredToAQuery(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 29, 3, 54, 33, 0, time.UTC)
 	b := newMemBucket()
 	other := PullRequest{Owner: "acme", Repo: "widgets", Number: "1"}

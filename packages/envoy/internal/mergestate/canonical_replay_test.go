@@ -149,6 +149,7 @@ func replayCanonicalTrace(t *testing.T, trace modelreplay.Trace) {
 		case "requestNamespace":
 			err = listener.Scan()
 		case "discoverNamespace", "readPass":
+			clear(reader.rest)
 			reader.Pass(t.Context())
 		case "applyPass":
 		case "tick":

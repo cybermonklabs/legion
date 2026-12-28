@@ -179,6 +179,7 @@ func (state *startupState) prepareServer() {
 		waitCounts()
 		waitShares()
 		waitCancel()
+		state.waitMergeReads()
 		waitPush()
 		state.stopGitHubRate()
 		state.exitBoot()
@@ -241,6 +242,7 @@ func (state *startupState) serve() {
 				waitCounts()
 				waitShares()
 				waitCancel()
+				state.waitMergeReads()
 				state.waitPush()
 				slog.Info("dispatch: stopped while waiting for admission to the registry of live server processes")
 				return
@@ -296,6 +298,7 @@ func (state *startupState) serve() {
 		waitCounts()
 		waitShares()
 		waitCancel()
+		state.waitMergeReads()
 		state.waitPush()
 		waitForJob(deferredIndexesDone)
 	}

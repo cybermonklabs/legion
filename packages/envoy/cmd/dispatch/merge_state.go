@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -20,15 +22,31 @@ import (
 	"github.com/sjawhar/envoy/internal/mergestate"
 )
 
-const mergeStateCaller = "merge_state"
+const (
+	mergeStateCaller = "merge_state"
+	mergeStateHold   = "merge-state-reader"
+)
+
+type mergeStateReads struct {
+	reader   *mergestate.Reader
+	takeHold func(context.Context) (mergestate.Hold, error)
+}
+
+func (m *mergeStateReads) Pass(ctx context.Context) time.Time {
+	return m.reader.Pass(githubrate.WithCaller(ctx, mergeStateCaller))
+}
+
+func (m *mergeStateReads) Run(ctx context.Context) {
+	m.reader.Run(githubrate.WithCaller(ctx, mergeStateCaller), m.takeHold)
+}
 
 func mergeStateLoop(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase string, counted *githubrate.Counter,
-	conditional *githubapp.ConditionalReads) (*duty.WokenLoop, error) {
+	conditional *githubapp.ConditionalReads) (*mergeStateReads, error) {
 	if natsClient == nil {
 		return nil, nil
 	}
 	github, err := githubapp.New(app, apiBase, githubapp.WithLimits(ratelimit.New(database.Pool)), githubapp.WithRateCounter(counted),
-		githubapp.WithConditionalReads(conditional))
+		githubapp.WithConditionalReads(conditional), githubapp.WithRequestTimeout(mergestate.QueryTimeout))
 	if err != nil || github == nil {
 		return nil, err
 	}
@@ -48,9 +66,19 @@ func mergeStateLoop(natsClient *bus.Client, database *store.Store, app *auth.App
 			return mergestate.NewRepositoryResolver(appRepositoryCatalog{github})
 		},
 	}
-	return &duty.WokenLoop{MinGap: mergestate.PassInterval, Pass: func(ctx context.Context) time.Time {
-		return reader.Pass(githubrate.WithCaller(ctx, mergeStateCaller))
-	}}, nil
+	return &mergeStateReads{reader: reader, takeHold: mergeStateHolder(database.Pool, logger)}, nil
+}
+
+func mergeStateHolder(pool duty.Holds, logger *slog.Logger) func(context.Context) (mergestate.Hold, error) {
+	holder := uuid.New()
+	options := duty.HoldOptions{TTL: 45 * time.Second, Renew: 5 * time.Second, Margin: 5 * time.Second, Logger: logger}
+	return func(ctx context.Context) (mergestate.Hold, error) {
+		hold, err := duty.TryHold(ctx, pool, mergeStateHold, holder, options)
+		if hold == nil {
+			return nil, err
+		}
+		return hold, nil
+	}
 }
 
 type appMergeStates struct{ client *githubapp.Client }

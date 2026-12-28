@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/mergestate"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -451,5 +452,29 @@ func TestMergeStateCatalogReadsTheAppFreshAndKeepsItsCache(t *testing.T) {
 	defer mu.Unlock()
 	if err != nil || !slices.Equal(cached, []string{"acme/site_io"}) || reads != 2 {
 		t.Fatalf("after the catalog's read the client's cache holds %v (%v) after %d reads of GitHub; want the cached subset kept and 2 reads", cached, err, reads)
+	}
+}
+
+func TestMergeStateHoldHasOneHolder(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	log := slog.New(slog.DiscardHandler)
+	first, second := mergeStateHolder(database.Pool, log), mergeStateHolder(database.Pool, log)
+	hold, err := first(t.Context())
+	if err != nil || hold == nil {
+		t.Fatalf("the first process took %v, %v; want the hold", hold, err)
+	}
+	if other, err := second(t.Context()); err != nil || other != nil {
+		t.Fatalf("the second process took %v, %v while the first holds it; want a nil interface", other, err)
+	}
+	if err := hold.Release(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	taken, err := second(t.Context())
+	if err != nil || taken == nil {
+		t.Fatalf("the second process took %v, %v after the release; want the hold", taken, err)
+	}
+	if err := taken.Release(t.Context()); err != nil {
+		t.Fatal(err)
 	}
 }
