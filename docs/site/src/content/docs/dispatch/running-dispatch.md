@@ -550,7 +550,7 @@ application routes, `/healthz` and those routes answer `503 NOT_READY`, a body w
 fields below; `/readyz` says why. After that, `/healthz` answers `200` when Postgres answers:
 
 ```json
-{"ok":true,"db":true,"nats":null,"missing_streams":null,"files":null,"signin":null,"service_tokens":null,"github":null,"commit":null,"fleet_commit":null,"schema_version":20261221120305,"outbox_publisher":false,"idempotency_keys":true}
+{"ok":true,"db":true,"nats":null,"missing_streams":null,"files":null,"signin":null,"service_tokens":null,"github":null,"commit":null,"fleet_commit":null,"schema_version":121,"outbox_publisher":false}
 ```
 
 - `ok` is whether this server can serve requests, the same as `db`.
@@ -720,7 +720,6 @@ counts.
 
 `GET /metrics` needs no credential either, so whoever reaches the server's HTTP port can read it.
 It serves counters and gauges in the Prometheus text format.
-No deployment configuration in this repository scrapes it.
 `envoy_dispatch_outbox_publish_failures_total` counts each destination of an event publish that
 was not reached, labelled `reason`. `denied` is a publish NATS refused under the server's own
 grant, `refused` one NATS refuses however often it is retried, `holder` a copy the outbox holds
@@ -743,7 +742,7 @@ counted here too, and logged at INFO (`dispatch outbox: an expired copy waits fo
 holder`); a mention's fallback copy held in them counts with the failures above, as `holder`. An
 event that reaches the dead-letter threshold logs at ERROR however it was held.
 
-A copy of a comment's mention waits until every earlier event of its issue or document that its recipient may
+A copy of a comment's mention waits until every earlier event of its issue that its recipient may
 take first has been published, so the recipient takes them in order. The recipient is the
 mentioned session, or, for a mention Dispatch publishes for a role no live session holds, that
 role: such a copy waits behind an earlier event the outbox still owes the issue's topics, any

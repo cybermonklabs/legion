@@ -140,6 +140,13 @@ So a pull request that nothing holds, with a confirmed base conflict, every conf
 Only the published verdict changes: the queue cap and the replay of unread facts still count the pull request as not judged.
 On a public repository, issue-link advice must read the same for a pull request of a private project's issue whose rank is read as for one with no issue, because the check is public.
 
+The merge bot's view keeps an answer only while the CI records that it rests on keep their version (`mergebot.TakeCache`, `cistore.RecordRevisions`).
+A spelling leaves the version once it is the bucket's MaxAge old, even before the server removes it, and the settler's read of the head leaves it out of its fold from the same moment.
+For a snapshot read in the legacy serving mode, the view keeps an answer only if the watch's local generation stays unchanged across its results read; unrelated writes after that read do not invalidate it.
+
+A fact of the bot's that the pass cannot read, an issue's results or design gate whose read failed among them, makes each verdict it could change not judged.
+It then asks the conflict questions its verdicts need (64 to a request, four requests at once), judges each head (`mergewindow.Evaluate`), and posts changed verdicts.
+
 A changed pass clears the shared completed input before it posts, and only a complete pass writes it again, so neither a partial pass nor another replica skips a stale verdict.
 An evaluator must run and reach its database and GitHub to replace an existing failure with a success.
 While all Dispatch processes are down, the existing check stays.
