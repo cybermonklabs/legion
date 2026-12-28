@@ -316,6 +316,11 @@ GRANT CONNECT ON DATABASE <database> TO <service login>, <read login>, <export l
 `REVOKE` stops new connections only.
 So end the ones that any other login already holds to each of these databases (`pg_stat_activity` lists them, `pg_terminate_backend` ends one) before a second database holds these roles.
 
+**A dump by a login that does not own the tables.** The table `issues` has row security, whose policies admit every row to such a login.
+`pg_dump` switches row security off by default and then fails with `query would be affected by row-level security policy for table "issues"`.
+Pass `--enable-row-security`, and the dump holds every row.
+A dump by the tables' owner needs no option.
+
 That instance should also load the extension `pg_textsearch` in `shared_preload_libraries`, so that
 Dispatch ranks keyword search with BM25. Dispatch creates the extension at its boot. On a server
 that does not load it, Dispatch ranks with PostgreSQL's built-in text search and logs why. A

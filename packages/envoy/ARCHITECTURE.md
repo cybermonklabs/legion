@@ -132,7 +132,7 @@ The three share one module, which pins their dependency versions, and one image;
   While some project is private, a live view is read for callers that resolve alike (`access.CallerKey`), and an answer about Legion's state goes only to a subscriber whose viewer, checked after the read, is the one it was read for.
   `store.WithSystemWork` only chooses the pool and names no reader, since a run of the command bar carries it too.
   `viewerFrom` answers a context with no resolved reader as one who sees nothing, and the server logs which function asked; the run of the API package's tests fails where one did.
-  A write refuses a hidden target where it refuses a missing one, and in the same order for every reader, so neither the text nor the order of a refusal tells that something is hidden.
+  A write refuses a hidden target where and in the order it refuses a missing one, for each kind of caller, so neither the text nor the order of a refusal tells that something is hidden.
 
 - An answering search transaction resolves its current viewer and every row-derived ranking input together, so a gate read or losing hedge cannot lend another snapshot's hidden issue order to its answer.
   Historical candidate bounds apply the item's owner rule before limiting rows; a stored keyword version's project label does not establish ownership of a conversation file.
