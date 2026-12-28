@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"time"
@@ -175,25 +177,36 @@ func (e *dispatchEndpoints) take(msg *nats.Msg) {
 	if !strings.HasPrefix(msg.Reply, e.replies) {
 		e.series.requests.Inc(endpointLabels(endpoint, dispatchEndpointDropped)...)
 		e.logger.Warn("listener dropped a request to an endpoint for Dispatch, whose reply subject is not Dispatch's",
-			slog.String("endpoint", endpoint), slog.String("request_id", listenerwire.DispatchRequestID(msg.Data)), slog.String("reply", msg.Reply))
+			append(newEndpointCall(endpoint, msg.Data).named(), slog.String("reply", msg.Reply))...)
 		return
 	}
 	select {
 	case e.inFlight <- struct{}{}:
-		go func() {
-			defer func() { <-e.inFlight }()
-			ctx, cancel := clock.WithShownTimeout(e.d.clk(), context.Background(), listenerSendRequestBudget)
-			defer cancel()
-			e.answer(msg, received, serveDispatchEndpoint(ctx, e.d, e.logger, endpoint, msg.Data))
-		}()
+		go e.serve(msg, received, endpoint)
 	default:
-		busy := endpointCall{endpoint: endpoint, requestID: listenerwire.DispatchRequestID(msg.Data)}
-		e.answer(msg, received, busy.unavailable(listenerwire.DispatchUnavailableBusy, errEndpointsBusy))
+		e.answer(msg, received, newEndpointCall(endpoint, msg.Data).unavailable(listenerwire.DispatchUnavailableBusy, errEndpointsBusy))
 	}
+}
+
+func (e *dispatchEndpoints) serve(msg *nats.Msg, received time.Time, endpoint string) {
+	defer func() { <-e.inFlight }()
+	call := newEndpointCall(endpoint, msg.Data)
+	defer func() {
+		if panicked := recover(); panicked != nil {
+			// The panic's own text can hold words of the request.
+			e.logger.Error("listener panicked on a request to an endpoint for Dispatch",
+				append(call.named(), slog.String("panic", fmt.Sprintf("%T", panicked)), slog.String("stack", string(debug.Stack())))...)
+			e.answer(msg, received, call.unavailable(listenerwire.DispatchUnavailableFailed, errEndpointPanicked))
+		}
+	}()
+	ctx, cancel := clock.WithShownTimeout(e.d.clk(), context.Background(), listenerSendRequestBudget)
+	defer cancel()
+	e.answer(msg, received, serveDispatchEndpoint(ctx, e.d, e.logger, call, msg.Data))
 }
 
 var (
 	errEndpointsBusy       = errors.New("this listener serves as many requests as it takes at once")
+	errEndpointPanicked    = errors.New("the listener failed on this request")
 	errAnswerTooLarge      = errors.New("the answer is larger than a NATS message may be")
 	errUnreadableRequestID = errors.New("the request holds no request_id that reads")
 )
@@ -207,15 +220,9 @@ func (e *dispatchEndpoints) answer(msg *nats.Msg, received time.Time, call endpo
 	took := time.Since(received)
 	e.series.requests.Inc(endpointLabels(call.endpoint, call.outcome)...)
 	e.series.seconds.Observe(took.Seconds(), call.endpoint)
-	line := []slog.Attr{
-		slog.String("endpoint", call.endpoint), slog.String("request_id", call.requestID),
-		slog.String("outcome", call.outcome), slog.Int64("took_ms", took.Milliseconds()),
-	}
-	for _, field := range [][2]string{{"session_id", call.sessionID}, {"asker", call.asker}, {"reason", call.reason}, {"error", call.failure}} {
-		if field[1] != "" {
-			line = append(line, slog.String(field[0], field[1]))
-		}
-	}
+	line := append(call.named(), slog.String("outcome", call.outcome), slog.Int64("took_ms", took.Milliseconds()))
+	line = appendHeld(line, "reason", call.reason)
+	line = appendHeld(line, "error", call.failure)
 	if err != nil {
 		e.logger.Warn("listener could not answer a request to an endpoint for Dispatch", append(line, slog.String("answer_error", err.Error()))...)
 		return
@@ -237,6 +244,23 @@ type endpointCall struct {
 
 	outcome, reason, failure string
 	body                     any
+}
+
+func newEndpointCall(endpoint string, request []byte) endpointCall {
+	names := listenerwire.ReadDispatchRequestNames(request)
+	return endpointCall{endpoint: endpoint, requestID: names.RequestID, sessionID: names.SessionID, asker: names.Asker}
+}
+
+func (c endpointCall) named() []slog.Attr {
+	line := []slog.Attr{slog.String("endpoint", c.endpoint), slog.String("request_id", c.requestID)}
+	return appendHeld(appendHeld(line, "session_id", c.sessionID), "asker", c.asker)
+}
+
+func appendHeld(line []slog.Attr, field, text string) []slog.Attr {
+	if text == "" {
+		return line
+	}
+	return append(line, slog.String(field, text))
 }
 
 func (c endpointCall) with(outcome string, body any) endpointCall {

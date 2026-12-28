@@ -3613,12 +3613,10 @@ func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 	return stored, landed || stored
 }
 
-// removeInterests takes topics off sessionID's interest row, or ends the row for no topic. The
-// session then follows what is left of its topics: its known-session record says so, so a publish
-// stops counting it as a recipient of the ones just removed. The record is written before any
-// consumer call of the caller's, so the record a publish counts its recipients by never waits on a
-// consumer. The caller filters the session's consumer, where it may.
-func removeInterests(ctx context.Context, d *listenerDeps, sessionID string, topics []string, authority store.RoleReleaseAuthority, logger *logging.Logger) (store.InterestRemoval, error) {
+// removeInterests takes topics off sessionID's interest row, or ends the row for no topic. The caller
+// writes what the session follows then to its known-session record, by which a publish counts its
+// recipients.
+func removeInterests(ctx context.Context, d *listenerDeps, sessionID string, topics []string, authority store.RoleReleaseAuthority) (store.InterestRemoval, error) {
 	removal, err := d.registry.Remove(ctx, sessionID, topics, authority, sentSeries(d.checkCounters.RecordWrites, "term", "unsubscribe"))
 	if err != nil {
 		return store.InterestRemoval{}, err
@@ -3626,7 +3624,6 @@ func removeInterests(ctx context.Context, d *listenerDeps, sessionID string, top
 	if removal.Removed == nil {
 		removal.Removed = []string{}
 	}
-	recordFollowedTopics(ctx, d, sessionID, sentSeries(d.checkCounters.RecordWrites, "term", "unsubscribe"), logger)
 	return removal, nil
 }
 
@@ -3655,13 +3652,16 @@ func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logg
 		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), listenerSendRequestBudget)
 		defer cancel()
 		stated, statedNames := statedHolderEpochs(r, d.privateProjects.holdOf(r), body.HolderEpochs)
-		removal, err := removeInterests(ctx, d, body.SessionID, body.Topics, store.RoleReleaseAuthority{ClientInstanceID: body.ClientInstanceID, HolderEpochs: stated, HolderShown: epochHolderShown(r, d, body.SessionID)}, logger)
+		removal, err := removeInterests(ctx, d, body.SessionID, body.Topics, store.RoleReleaseAuthority{ClientInstanceID: body.ClientInstanceID, HolderEpochs: stated, HolderShown: epochHolderShown(r, d, body.SessionID)})
 		if err != nil {
 			writeStoreError(ctx, w, err, listenerwire.FaultStatus)
 			return
 		}
-		// The session's consumer, when the relay serves it one, stops filtering on the topics just
-		// removed; the call gets what is left of the budget. A filter update that
+		// The session now follows what is left of its topics: its known-session record says so,
+		// so a publish stops counting it as a recipient of the ones just removed, and its
+		// consumer, when the relay serves it one, stops filtering on them. The record is written
+		// before the consumer call, so the record a publish counts its recipients by never waits
+		// on a consumer; the call then gets what is left of the budget. A filter update that
 		// failed because NATS is reconnecting or the request was lost with its connection
 		// (bus.ErrRequestLostWithConnection) is answered as store work the bus
 		// did not answer (refollow); the topics are out of the record already.
@@ -3671,6 +3671,7 @@ func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logg
 		// the record with no topics, so the retry removes nothing more from it and answers 200
 		// once its own filter update is answered; one that goes unanswered again is the same
 		// 503.
+		recordFollowedTopics(ctx, d, body.SessionID, sentSeries(d.checkCounters.RecordWrites, "term", "unsubscribe"), logger)
 		err = d.consumers.refollow(ctx, d, body.SessionID)
 		if d.beforeUnsubscribeAnswer != nil {
 			d.beforeUnsubscribeAnswer(body.SessionID)

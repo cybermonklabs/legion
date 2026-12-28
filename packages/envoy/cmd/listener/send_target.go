@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -31,6 +32,27 @@ type sendTarget struct {
 // target still holds the entry it has, past the gone horizon.
 func readSendTarget(ctx context.Context, d *listenerDeps, sessionID string, bound time.Duration, accept func(session.State) bool) (sendTarget, error) {
 	entry, state, err := liveSessionEntry(ctx, d.clk(), d.sessions, sessionID, bound, accept, d.sessions.Refresh)
+	return sendTargetOf(d, sessionID, entry, state, err)
+}
+
+// readDispatchTarget is readSendTarget for the resolve, where Dispatch ends an item for good on an
+// answer that is out of date. The cached entry can name a project that the session's token has lost,
+// so an item of a private project is judged by the entry that the bucket's leader holds. And while the
+// known-session records cannot be read, a session with no entry is an error and not an unknown one.
+func readDispatchTarget(ctx context.Context, d *listenerDeps, sessionID string, bound time.Duration, project *string) (sendTarget, error) {
+	readEntry, read := liveSessionEntry, d.sessions.Refresh
+	if project != nil {
+		readEntry, read = readSessionEntry, d.sessions.RefreshFromLeader
+	}
+	entry, state, err := readEntry(ctx, d.clk(), d.sessions, sessionID, bound, notGone, read)
+	target, err := sendTargetOf(d, sessionID, entry, state, err)
+	if errors.Is(err, nats.ErrKeyNotFound) && !errors.Is(err, bus.ErrRefused) && !target.recorded && !d.known.Opened() && !d.known.BucketMissing() {
+		return target, fmt.Errorf("read the known-session record of session %s: %w", sessionID, session.ErrKnownSessionsUnavailable)
+	}
+	return target, err
+}
+
+func sendTargetOf(d *listenerDeps, sessionID string, entry session.SessionEntry, state session.State, err error) (sendTarget, error) {
 	target := sendTarget{sessionID: sessionID, entry: entry, state: state, hasEntry: err == nil}
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		target.known, target.recorded = d.known.Get(sessionID)

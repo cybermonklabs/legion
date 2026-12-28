@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/logging"
 )
 
@@ -22,6 +23,18 @@ func TestAStoredPrivateItemGivesAStoppedAgentTheWakeAlone(t *testing.T) {
 		})
 	}
 	private, public, direct, unread := payload("PRIV-7", target), payload("INFRA-7", target), payload("", target), payload("", "ses_another")
+	childOf := func(parent string) string {
+		return payloadJSON(t, issueEvent("INFRA", "issue.created", map[string]any{"title": words, "parent": parent}))
+	}
+	quoting := func(project string) string {
+		reply, mentioned := comment("INFRA-7", words), "session:"+target
+		reply.ReplyBlock = &model.ReplyBlock{Node: "comment/" + parentID + "#b1", BlockID: "b1", Text: "the words that it quotes"}
+		reply.ReplyBlockProjects = &[]string{project}
+		return payloadJSON(t, map[string]any{
+			"event":    apiEvent("INFRA-7", "comment.created", reply),
+			"delivery": map[string]any{"attempt": 1, "mode": "steer", "comment_id": commentID, "target": mentioned},
+		})
+	}
 	listed := func(projects ...string) *privateProjects {
 		now := time.Now()
 		copied := newPrivateProjects(nil, logging.New("test"))
@@ -38,6 +51,10 @@ func TestAStoredPrivateItemGivesAStoppedAgentTheWakeAlone(t *testing.T) {
 		{"a private item", "dispatch", private, listed("PRIV"), false, false},
 		{"an item whose project cannot be read", "dispatch", unread, listed("PRIV"), false, false},
 		{"a public item", "dispatch", public, listed("PRIV"), true, false},
+		{"a public item with a private parent", "dispatch", childOf("PRIV-1"), listed("PRIV"), false, false},
+		{"a public item with a public parent", "dispatch", childOf("CORE-1"), listed("PRIV"), true, false},
+		{"a public item that quotes a private comment", "dispatch", quoting("PRIV"), listed("PRIV"), false, false},
+		{"a public item that quotes a public comment", "dispatch", quoting("CORE"), listed("PRIV"), true, false},
 		{"a person's direct message, which names no project", "dispatch", direct, listed("PRIV"), true, false},
 		{"an item that names no project", "agent", words, listed("PRIV"), true, false},
 		{"an item that names no project, the list unread", "agent", words, unlisted, true, false},

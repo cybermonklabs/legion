@@ -103,17 +103,21 @@ func TestEachEndpointBodyIsReadAsTheContractsReadIt(t *testing.T) {
 	}
 }
 
-func TestARefusedRequestsIDIsReadWhereItReads(t *testing.T) {
+func TestARequestsNamesAreReadWhereTheyRead(t *testing.T) {
 	t.Parallel()
-	for body, want := range map[string]string{
-		`{"request_id":"req-1"}`:           "req-1",
-		`{"request_id":"req-1","x":[1]}`:   "req-1",
-		`{"request_id":"two words"}`:       "",
-		`{"request_id":7}`:                 "",
-		`{"request_id":"req-1"`:            "",
-		`not json`:                         "",
-		`{"subject":"notifications.none"}`: "",
+	type names = listenerwire.DispatchRequestNames
+	for body, want := range map[string]names{
+		`{"request_id":"req-1"}`:                                                {RequestID: "req-1"},
+		`{"request_id":"req-1","session_id":"ses_a","x":[]}`:                    {RequestID: "req-1", SessionID: "ses_a"},
+		`{"request_id":"req-1","session_id":"ses_a","asker":{"kind":"person"}}`: {RequestID: "req-1", SessionID: "ses_a", Asker: "person"},
+		`{"request_id":"two words","session_id":"ses_a"}`:                       {SessionID: "ses_a"},
+		`{"request_id":7,"session_id":"ses_a"}`:                                 {SessionID: "ses_a"},
+		`{"request_id":"req-1","session_id":7,"asker":"person"}`:                {RequestID: "req-1"},
+		`{"request_id":"req-1","asker":{"kind":"nobody"}}`:                      {RequestID: "req-1"},
+		`{"request_id":"req-1"`:                                                 {},
+		`not json`:                                                              {},
+		`{"subject":"notifications.none"}`:                                      {},
 	} {
-		require.Equal(t, want, listenerwire.DispatchRequestID([]byte(body)), body)
+		require.Equal(t, want, listenerwire.ReadDispatchRequestNames([]byte(body)), body)
 	}
 }

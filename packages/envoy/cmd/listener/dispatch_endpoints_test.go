@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -13,11 +14,14 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
@@ -320,6 +324,50 @@ func TestTheInterestsEndpointsAnswerAsTheRoutes(t *testing.T) {
 			t.Fatalf("control: the refilled copy lists %v, want %s alone", rows, follower)
 		}
 	})
+
+	t.Run("a removal that the known-session record does not hold", func(t *testing.T) {
+		t.Parallel()
+		const follower, topic, kept = "ses_unrecorded_removal", "notifications.team.unrecorded", "notifications.team.recorded"
+		rig := newEndpointsRig(t)
+		var unanswered atomic.Bool
+		rig.deps.known = openKnownSessionsOn(t, rig.harness.client.Conn, rig.clock.Now, session.WithKnownSessionBucketWrap(func(kv bus.KeyValue) bus.KeyValue {
+			return bus.NewKeyValue(sessionReadFault{KeyValue: kv.Legacy(), leader: kv, fault: func(string) error {
+				if unanswered.Load() {
+					return errors.New("the bucket did not answer")
+				}
+				return nil
+			}}, kv.WatchHandle(), kv.Streams())
+		}))
+		opened := rig.deps.known
+		rig.register(t, follower, map[string]any{"topics": []string{topic, kept}})
+		rig.serve(t)
+		recorded := func() []string {
+			record, _ := opened.Get(follower)
+			return record.Topics
+		}
+		if topics := recorded(); !slices.Contains(topics, topic) {
+			t.Fatalf("control: the record of %s holds the topics %v before the removal, want %s among them", follower, topics, topic)
+		}
+		removal := map[string]any{"session_id": follower, "topics": []string{topic}, "asker": person}
+
+		unanswered.Store(true)
+		requireRefusal(t, "a removal whose record is not written", rig.ask(t, unfollow, removal),
+			listenerwire.DispatchOutcomeUnavailable, listenerwire.DispatchUnavailableFailed)
+		unanswered.Store(false)
+		rig.deps.known = &session.KnownSessions{}
+		requireRefusal(t, "a removal while the records cannot be read", rig.ask(t, unfollow, removal),
+			listenerwire.DispatchOutcomeUnavailable, listenerwire.DispatchUnavailableRefilling)
+		rig.deps.known = opened
+		if topics := recorded(); !slices.Contains(topics, topic) {
+			t.Fatalf("control: the record of %s holds the topics %v after the failed writes, want %s among them still", follower, topics, topic)
+		}
+
+		requireSameJSON(t, "the removal repeated once the record can be written", rig.ask(t, unfollow, removal),
+			map[string]any{"outcome": listenerwire.DispatchOutcomeRemoved, "removed": []string{topic}})
+		if topics := recorded(); slices.Contains(topics, topic) || !slices.Contains(topics, kept) {
+			t.Fatalf("the record of %s holds the topics %v after the removal, want %s without %s", follower, topics, kept, topic)
+		}
+	})
 }
 
 func TestTheSessionsEndpointsAnswerAsTheRoutes(t *testing.T) {
@@ -489,9 +537,18 @@ func TestTheServiceDropsForeignRepliesAndRefusesPastItsBound(t *testing.T) {
 		for index := range held {
 			held[index] = testwait.Receive(t, fmt.Sprintf("the probe of request %d of %d", index+1, len(held)), probes)
 		}
-		for endpoint, fields := range map[string]map[string]any{resolve: request, native.DispatchEndpointSessionsRoles: nil} {
-			requireRefusal(t, "a request past the bound", rig.ask(t, endpoint, fields),
+		removal := map[string]any{"session_id": target, "topics": []string{"notifications.team.busy"}, "asker": map[string]any{"kind": listenerwire.UnfollowAskerPerson}}
+		for endpoint, row := range map[string]struct{ fields, logged map[string]any }{
+			resolve:                                  {request, map[string]any{"session_id": target}},
+			native.DispatchEndpointInterestsUnfollow: {removal, map[string]any{"session_id": target, "asker": listenerwire.UnfollowAskerPerson}},
+			native.DispatchEndpointSessionsRoles:     {nil, map[string]any{}},
+		} {
+			requireRefusal(t, "a request past the bound", rig.ask(t, endpoint, row.fields),
 				listenerwire.DispatchOutcomeUnavailable, listenerwire.DispatchUnavailableBusy)
+			row.logged["endpoint"], row.logged["reason"] = endpoint, listenerwire.DispatchUnavailableBusy
+			testwait.Eventually(t, fmt.Sprintf("one log line that holds %v", row.logged), func() bool {
+				return len(linesIn(rig.harness.logs.String(), "listener answered a request to an endpoint for Dispatch", row.logged)) == 1
+			})
 		}
 		for _, probe := range held {
 			if err := probe.Respond([]byte(bus.RelayReplyDone)); err != nil {
@@ -509,4 +566,43 @@ func TestTheServiceDropsForeignRepliesAndRefusesPastItsBound(t *testing.T) {
 			t.Fatalf("control: a request after the held ones is answered %v, want roles", outcome)
 		}
 	})
+}
+
+// panickingClock panics with said where a request bounds its first read of a store.
+type panickingClock struct {
+	clock.Clock
+	said string
+}
+
+func (c panickingClock) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	if d != listenerSendRequestBudget {
+		panic(c.said)
+	}
+	return c.Clock.WithTimeout(ctx, d)
+}
+
+func TestAPanicEndsItsRequestAlone(t *testing.T) {
+	t.Parallel()
+	const target, words = "ses_panicked_request", "the words of this message"
+	rig := newEndpointsRig(t)
+	rig.serve(t)
+	request := resolveRequest(dispatchItem(target), target)
+	calm := rig.deps.clock
+	rig.deps.clock = panickingClock{Clock: calm, said: words}
+	got := rig.resolve(t, request)
+	requireRefusal(t, "a request whose duty panics", got, listenerwire.DispatchOutcomeUnavailable, listenerwire.DispatchUnavailableFailed)
+	testwait.Eventually(t, "the panicked request to end", func() bool { return len(rig.served.inFlight) == 0 })
+
+	logs := rig.harness.logs.String()
+	if lines := linesIn(logs, "listener panicked on a request to an endpoint for Dispatch", map[string]any{
+		"level": "ERROR", "endpoint": native.DispatchEndpointSendsResolve, "session_id": target,
+	}); len(lines) != 1 || !strings.Contains(fmt.Sprint(lines[0]["stack"]), "liveSessionEntry") {
+		t.Errorf("the panic is logged as %v, want one ERROR line with the stack of the read that panicked", lines)
+	}
+	if strings.Contains(logs, words) || strings.Contains(fmt.Sprint(got), words) {
+		t.Errorf("the answer %v or the log holds %q, a text of the request:\n%s", got, words, logs)
+	}
+
+	rig.deps.clock = calm
+	rig.requireOutcome(t, "control: the same request once nothing panics", request, listenerwire.DispatchOutcomeUnknown)
 }

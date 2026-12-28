@@ -15,10 +15,15 @@ body: |-
   `dispatchMachineId` user to this release replaces its VM once; a clustered hub reloads its users.
 
   Whatever the setting, a listener no longer hands a stored message of a private project to the
-  Legion daemon of a stopped agent: the daemon gets the wake alone, with none of the message. While
+  Legion daemon of a stopped agent: the daemon gets the wake alone, with none of the message. The
+  same holds for a message of a public project that names a private parent, quotes a private comment
+  or holds anything else that a session without the private project would not be shown. While
   the listener cannot read which projects are private, it sends a stored message that names a
   project back and decides it again. A listener that connects as a static NATS user reads no project
   as private, so it hands off as before.
+
+  The listener's log line `listener received` no longer holds `payload_summary`, which could hold
+  words of a private message. Its `event_id` names the message.
 time: 2026-12-28T06:00:00Z
 custom:
     Issue: INFRA-9354

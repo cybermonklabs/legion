@@ -35,16 +35,33 @@ func DecodeSendsResolveForm(raw []byte) (SendsResolveForm, error) {
 	return SendsResolveForm{Act: &act}, err
 }
 
-// DispatchRequestID is the request_id of a request to an endpoint for Dispatch, and empty for a body
-// that holds none that reads, so that a bad_request can echo it.
-func DispatchRequestID(raw []byte) string {
-	var request struct {
-		RequestID string `json:"request_id"`
+// DispatchRequestNames is what a request to an endpoint for Dispatch names, each part empty where the
+// body holds none that reads.
+type DispatchRequestNames struct {
+	RequestID string
+	SessionID string
+	Asker     string
+}
+
+// ReadDispatchRequestNames reads the names of any body, so that a request which its endpoint refuses,
+// or never decodes, is still answered under its id and logged by its session and asker.
+func ReadDispatchRequestNames(raw []byte) DispatchRequestNames {
+	var body struct {
+		RequestID any `json:"request_id"`
+		SessionID any `json:"session_id"`
+		Asker     any `json:"asker"`
 	}
-	if json.Unmarshal(raw, &request) != nil || !dispatchRequestIDPattern.MatchString(request.RequestID) {
-		return ""
+	_ = json.Unmarshal(raw, &body)
+	var names DispatchRequestNames
+	if id, _ := body.RequestID.(string); dispatchRequestIDPattern.MatchString(id) {
+		names.RequestID = id
 	}
-	return request.RequestID
+	names.SessionID, _ = body.SessionID.(string)
+	asker, _ := body.Asker.(map[string]any)
+	if kind := asker["kind"]; kind == UnfollowAskerPerson || kind == UnfollowAskerSession {
+		names.Asker = kind.(string)
+	}
+	return names
 }
 
 type bodyKind uint8

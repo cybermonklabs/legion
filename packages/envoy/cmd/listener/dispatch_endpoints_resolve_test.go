@@ -64,6 +64,15 @@ func (rig *endpointsRig) standIn(t *testing.T, sessionID string) *sessionStandIn
 // storeEntry writes the entry as another listener does, and returns once this one's copy holds it.
 func (rig *endpointsRig) storeEntry(t *testing.T, sessionID string, change func(*session.SessionEntry)) {
 	t.Helper()
+	entry := rig.putEntry(t, sessionID, change)
+	testwait.Eventually(t, "the listener's copy to hold the entry of "+sessionID, func() bool {
+		held, err := rig.harness.sessions.Get(sessionID)
+		return err == nil && held.UpdatedAt == entry.UpdatedAt && slices.Equal(held.Projects, entry.Projects)
+	})
+}
+
+func (rig *endpointsRig) putEntry(t *testing.T, sessionID string, change func(*session.SessionEntry)) session.SessionEntry {
+	t.Helper()
 	entry := rig.entry(t, sessionID)
 	change(&entry)
 	value, err := json.Marshal(entry)
@@ -77,10 +86,7 @@ func (rig *endpointsRig) storeEntry(t *testing.T, sessionID string, change func(
 	if _, err := entries.Put(sessionID, value); err != nil {
 		t.Fatalf("store the entry of %s: %v", sessionID, err)
 	}
-	testwait.Eventually(t, "the listener's copy to hold the entry of "+sessionID, func() bool {
-		held, err := rig.harness.sessions.Get(sessionID)
-		return err == nil && held.UpdatedAt == entry.UpdatedAt && slices.Equal(held.Projects, entry.Projects)
-	})
+	return entry
 }
 
 // requireOneWake reads the stream, where a second report under the same key is dropped.
@@ -221,6 +227,101 @@ func TestAPrivateItemNeedsATokenOfItsProject(t *testing.T) {
 			rig.requireOutcome(t, "control: a public item", resolveRequest(dispatchItem(row.sessionID), row.sessionID), listenerwire.DispatchOutcomeConnected)
 		})
 	}
+
+	// Each form of the request has sessions of its own, since a read of the leader renews the copy.
+	private := map[string]any{"project": project}
+	forms := map[string]struct {
+		request        func(sessionID string) map[string]any
+		shown, refused string
+	}{
+		"send": {func(sessionID string) map[string]any {
+			return resolveRequest(dispatchItem(sessionID), sessionID, private)
+		}, listenerwire.DispatchOutcomeConnected, listenerwire.DispatchOutcomeOutsideProjects},
+		"read": {func(sessionID string) map[string]any {
+			return map[string]any{"read_only": listenerwire.ResolveReadSend, "session_id": sessionID, "project": project}
+		}, listenerwire.DispatchOutcomeSession, listenerwire.DispatchOutcomeOutsideProjects},
+	}
+	copied := map[string][]string{"lost": {project}, "gained": {}, "unread": {project}}
+	for form := range forms {
+		for change, projects := range copied {
+			sessionID := "ses_scope_" + change + "_" + form
+			rig.register(t, sessionID, deliveryModes(nil))
+			rig.storeEntry(t, sessionID, func(entry *session.SessionEntry) { entry.Projects = projects })
+			rig.standIn(t, sessionID)
+		}
+	}
+	rig.harness.sessions.StopWatch()
+	for form, ask := range forms {
+		t.Run("a copy behind the session's next token, "+form, func(t *testing.T) {
+			lost, gained := "ses_scope_lost_"+form, "ses_scope_gained_"+form
+			rig.putEntry(t, lost, func(entry *session.SessionEntry) { entry.Projects = []string{} })
+			rig.putEntry(t, gained, func(entry *session.SessionEntry) { entry.Projects = []string{project} })
+			if held := rig.entry(t, lost).Projects; !slices.Contains(held, project) {
+				t.Fatalf("the listener's copy already holds the projects %v of %s: the test would prove nothing", held, lost)
+			}
+			rig.requireOutcome(t, "an item of a project that the token has lost", ask.request(lost), ask.refused)
+			rig.requireOutcome(t, "an item of a project that the token has gained", ask.request(gained), ask.shown)
+		})
+	}
+	faultSessionReads(t, rig.deps.consumers, rig.harness.sessions, func(string) error { return errors.New("the bucket did not answer") })
+	for form, ask := range forms {
+		t.Run("an entry that cannot be read, "+form, func(t *testing.T) {
+			unread := "ses_scope_unread_" + form
+			requireRefusal(t, "a private item", rig.resolve(t, ask.request(unread)), listenerwire.DispatchOutcomeUnavailable, listenerwire.DispatchUnavailableFailed)
+			rig.requireOutcome(t, "control: a public item", resolveRequest(dispatchItem(unread), unread), listenerwire.DispatchOutcomeConnected)
+		})
+	}
+}
+
+func TestTheResolveNamesNoSessionUnknownWhileItsRecordsRefill(t *testing.T) {
+	t.Parallel()
+	const live, stopped, unknown, agent = "ses_refill_live", "ses_refill_stopped", "ses_refill_unknown", "ses_refill_agent"
+	rig := newEndpointsRig(t)
+	withLegionAgent(t, rig.deps, legionAgentEntry(agent, "INFRA-204", "implementer"))
+	rig.register(t, live, deliveryModes(nil))
+	rig.standIn(t, live)
+	rig.register(t, stopped, nil)
+	rig.stop(t, stopped)
+	rig.serve(t)
+	read := func(sessionID string, project any) map[string]any {
+		return map[string]any{"read_only": listenerwire.ResolveReadSend, "session_id": sessionID, "project": project}
+	}
+
+	rig.deps.known = &session.KnownSessions{}
+	for _, project := range []any{nil, "PRIV"} {
+		for _, sessionID := range []string{stopped, unknown, agent} {
+			for form, request := range map[string]map[string]any{
+				"a send": resolveRequest(dispatchItem(sessionID), sessionID, map[string]any{"project": project}),
+				"a read": read(sessionID, project),
+			} {
+				requireRefusal(t, fmt.Sprintf("%s for %s of the project %v", form, sessionID, project), rig.resolve(t, request),
+					listenerwire.DispatchOutcomeUnavailable, listenerwire.DispatchUnavailableRefilling)
+			}
+			requireNoWake(t, rig.deps.wakes, rig.wakes, wakeKindAgent, sessionID)
+			rig.requireHandoffs(t, sessionID, 0)
+		}
+	}
+	rig.requireOutcome(t, "a send to a session with an entry", resolveRequest(dispatchItem(live), live), listenerwire.DispatchOutcomeConnected)
+
+	rig.deps.known = rig.known
+	private := map[string]any{"project": "PRIV"}
+	for sessionID, outcome := range map[string]string{stopped: listenerwire.DispatchOutcomeStopped, unknown: listenerwire.DispatchOutcomeUnknown} {
+		rig.requireOutcome(t, "control: a send to "+sessionID+" once the records are read", resolveRequest(dispatchItem(sessionID), sessionID, private), outcome)
+	}
+
+	if err := rig.harness.client.JS().DeleteKeyValue(bus.KnownSessionBucket); err != nil {
+		t.Fatalf("delete the known-session bucket: %v", err)
+	}
+	missing, err := session.OpenKnownSessions(t.Context(), testnats.Connect(t, rig.url), session.WithKnownSessionReplicas(1))
+	if err != nil {
+		t.Fatalf("open the known-session store: %v", err)
+	}
+	t.Cleanup(missing.StopWatch)
+	if !missing.BucketMissing() {
+		t.Fatal("control: the store did not find its bucket missing")
+	}
+	rig.deps.known = missing
+	rig.requireOutcome(t, "a send on a bus that keeps no records", resolveRequest(dispatchItem(unknown), unknown, private), listenerwire.DispatchOutcomeUnknown)
 }
 
 func TestResolveAnswersTheReceiversEpochForADirectSend(t *testing.T) {
