@@ -58,11 +58,6 @@ type options struct {
 	recordBound, worldBound, bootBound   time.Duration
 }
 
-type repeated []string
-
-func (r *repeated) String() string     { return strings.Join(*r, ", ") }
-func (r *repeated) Set(v string) error { *r = append(*r, v); return nil }
-
 func main() {
 	os.Exit(run(context.Background(), os.Args[1:], os.Stdout, os.Stderr))
 }
@@ -71,7 +66,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("dispatch-side-by-side", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	var opts options
-	var routes repeated
+	var routes routeFlag
 	flags.StringVar(&opts.base, "base", "", "the checkout of the pull request's merge base")
 	flags.StringVar(&opts.head, "head", "", "the checkout of the pull request's head")
 	flags.StringVar(&opts.out, "out", "", "the directory the run writes its logs, its record and its report to")
