@@ -35,6 +35,10 @@ type copyTableRule struct {
 	PKCols            []string
 	Why               string
 	KeptBy            string
+	// OwnTimes marks a table that the copy's own servers fill before the multiply: a time in it
+	// after the source's recovery point is theirs, so the shift leaves it, where moving it would
+	// date the row after the copy itself.
+	OwnTimes bool
 }
 
 type copyKeptField struct {
@@ -1359,6 +1363,7 @@ var copyRules = map[string]copyTableRule{
 		PKCols:      []string{"key"},
 	},
 	"embedding_window_states": {
+		OwnTimes:     true,
 		Table:        copyRuleReplicate,
 		IDCols:       []string{"owner_key"},
 		MetaTextCols: []string{"kind", "block_state"},
@@ -1607,6 +1612,7 @@ var copyRules = map[string]copyTableRule{
 		PKCols:       []string{"artifact_id", "block_id"},
 	},
 	"document_blocks": {
+		OwnTimes:     true,
 		Table:        copyRuleReplicate,
 		UUIDCols:     []string{"artifact_id"},
 		IDCols:       []string{"block_id", "node_id", "node_address", "parent_block_id"},
@@ -2069,6 +2075,7 @@ var copyRules = map[string]copyTableRule{
 		ValueTuplesOf: "priority_nodes",
 	},
 	"embeddings": {
+		OwnTimes:      true,
 		Table:         copyRuleReplicate,
 		ProjectKeyCol: "project_key",
 		KeyCols:       []string{"project_key"},

@@ -15,7 +15,8 @@ import (
 // and a comment's age at the copy's start is its age at the recovery point, in the source and in
 // its replica. A session's first act in a project (session_projects), a table with no primary key
 // whose replicas the copy writes from the rows it read before the shift, is moved by the same
-// time, and its replica's first_at equals its source's.
+// time, and its replica's first_at equals its source's. In embeddings, a table the copy's own
+// servers fill, a vector's time after the recovery point is kept and one before it is moved.
 func TestCopyShiftsTimesSoAgesAreKept(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -32,6 +33,10 @@ func TestCopyShiftsTimesSoAgesAreKept(t *testing.T) {
 		t.Fatal(err)
 	}
 	recovery := time.Now().Add(-72 * time.Hour).UTC()
+	stored, embedded := recovery.Add(-time.Hour).Truncate(time.Microsecond), recovery.Add(71*time.Hour).Truncate(time.Microsecond)
+	if tag, err := database.Pool.Exec(ctx, `update embeddings set created_at = $1, embedded_at = $2 where kind = 'issue' and id = 'AGE-1'`, stored, embedded); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("date AGE-1's vector: %v (%s)", err, tag)
+	}
 	rec, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
 		Multiple: 2, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: recovery,
 	})
@@ -41,6 +46,16 @@ func TestCopyShiftsTimesSoAgesAreKept(t *testing.T) {
 	shift := rec.StartedAt.Sub(recovery)
 	if d := time.Duration(rec.TimeShiftSeconds*float64(time.Second)) - shift; d.Abs() > time.Millisecond {
 		t.Errorf("copy.json time_shift_seconds = %f, want %f", rec.TimeShiftSeconds, shift.Seconds())
+	}
+	for _, key := range []string{"AGE-1", "AGE-2"} {
+		var storedAfter, embeddedAfter time.Time
+		if err := database.Pool.QueryRow(ctx, `select created_at, embedded_at from embeddings where kind = 'issue' and id = $1`, key).Scan(&storedAfter, &embeddedAfter); err != nil {
+			t.Fatalf("read %s's vector: %v", key, err)
+		}
+		if !embeddedAfter.Equal(embedded) || (storedAfter.Sub(stored)-shift).Abs() > time.Millisecond {
+			t.Errorf("%s's row of an hour before the recovery point is dated %s and its vector, made on the copy, %s; want the row moved with the source's times and the vector kept at %s",
+				key, storedAfter, embeddedAfter, embedded)
+		}
 	}
 	for _, key := range []string{"AGE-1", "AGE-2"} {
 		var issueAfter, commentAfter time.Time

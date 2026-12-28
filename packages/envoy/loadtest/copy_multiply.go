@@ -880,6 +880,8 @@ func (mp *copyMultiplier) shiftTimes(ctx context.Context) error {
 		for _, c := range mp.meta[table].Columns {
 			col := quoteIdent(c.Name)
 			switch out, origin, timed := copyShifted(table, c, col, "$1"); {
+			case timed && rule.OwnTimes:
+				sets = append(sets, col+" = case when "+col+" > $2 then "+col+" else "+out+" end")
 			case timed:
 				sets = append(sets, col+" = "+out)
 			case origin != "":
@@ -890,12 +892,16 @@ func (mp *copyMultiplier) shiftTimes(ctx context.Context) error {
 		if len(sets) == 0 && len(origins) == 0 {
 			continue
 		}
+		args := []any{shift}
+		if rule.OwnTimes {
+			args = append(args, mp.rec.Clone.RecoveryPoint)
+		}
 		if _, err := mp.runStep(ctx, copyStepShift, table, 0, func(tx pgx.Tx) error {
 			switch {
 			case len(sets) == 0:
 				return shiftTableTimes(ctx, tx, table, origins, strings.Join(held, " or "))
 			case shift >= 1 || shift <= -1:
-				return shiftTableTimes(ctx, tx, table, append(sets, origins...), "", shift)
+				return shiftTableTimes(ctx, tx, table, append(sets, origins...), "", args...)
 			case len(origins) > 0:
 				return shiftTableTimes(ctx, tx, table, origins, "")
 			}
