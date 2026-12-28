@@ -46,11 +46,14 @@ func newKeptRoleSweep() *keptRoleSweep {
 	return &keptRoleSweep{slots: make(chan struct{}, roleKeepSweepHandovers)}
 }
 
-// sweepKeptRoleLanes reads the newest kept message before it checks the mark its walk starts from, and
-// again after its last lane-head read. A tail the stream lost before the first read took the mark with
-// it, one it loses between the two leaves the next walk's start as it was, and one it loses later takes
-// the new mark. Without the last read, a start from the lost messages and a mark from the refilled
-// ones could pass over a copy for good.
+// sweepKeptRoleLanes moves the next walk's start past copies that it read as finished, so each message
+// it rests that on has to stand at one moment, after its last lane-head read: a stream restored under a
+// running pass holds other messages at the same sequences. A loss always takes the newest messages.
+// So the pass reads back the message its walk ended at, and each drain cursor past it that was the
+// newest when a lane-head read returned it. A loss before those reads fails one of them and leaves the
+// start as it was; a later one takes the newest of them, the mark, which the next pass checks. That
+// pass reads the newest kept message before the mark: the other way round, a mark that stood could
+// start a walk past copies of a refilled stream.
 func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, sweep *keptRoleSweep) {
 	end, endErr := cfg.client.NewestKeptPosition(ctx)
 	err := sweep.begin(ctx, cfg)
@@ -152,22 +155,13 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 			hold.leaveOutCopiesThatLeft(first)
 		}
 	}
-	if walk.end.Sequence != 0 {
-		_, stands, err := cfg.client.KeptMessageAt(ctx, walk.end)
-		if err == nil && !stands {
-			err = nats.ErrMsgNotFound
+	if gone, err := hold.readBack(ctx, cfg.client, walk.end); err != nil {
+		if ctx.Err() == nil {
+			cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep could not read back a message its next walk's start would rest on, so the next walk starts where this one did",
+				slog.Uint64("from", sweep.from),
+				slog.Uint64("sequence", gone.Sequence),
+				slog.String("error", err.Error()))
 		}
-		if err != nil {
-			if ctx.Err() == nil {
-				cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep could not read back the message its walk ended at, so the next walk starts where this one did",
-					slog.Uint64("from", sweep.from),
-					slog.Uint64("sequence", walk.end.Sequence),
-					slog.String("error", err.Error()))
-			}
-			return
-		}
-	}
-	if ctx.Err() != nil {
 		return
 	}
 	sweep.advance(cfg, walk, hold)
@@ -238,7 +232,7 @@ type keptSweepHold struct {
 	role       string
 	reason     string
 	lanes      []keptSweepHeldLane
-	finishedBy walkedKeptCopy
+	finishedBy []walkedKeptCopy
 }
 
 func nextKeptCopyOn(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane keptLane, after uint64, searched bus.KeptSearch) (bus.StoredMessage, bus.KeptSearch, error) {
@@ -287,9 +281,31 @@ func (h *keptSweepHold) leaveOutCopiesThatLeft(first uint64) {
 }
 
 func (h *keptSweepHold) finished(cursor walkedKeptCopy) {
-	if cursor.seq > h.finishedBy.seq {
-		h.finishedBy = cursor
+	if n := len(h.finishedBy); n == 0 || cursor.seq > h.finishedBy[n-1].seq {
+		h.finishedBy = append(h.finishedBy, cursor)
 	}
+}
+
+func (h *keptSweepHold) readBack(ctx context.Context, client *bus.Client, end bus.KeptPosition) (bus.KeptPosition, error) {
+	if end.Sequence == 0 {
+		return bus.KeptPosition{}, nil
+	}
+	rests := []bus.KeptPosition{end}
+	for _, cursor := range h.finishedBy {
+		if cursor.seq > end.Sequence {
+			rests = append(rests, cursor.position())
+		}
+	}
+	for _, at := range rests {
+		_, stands, err := client.KeptMessageAt(ctx, at)
+		if err == nil && !stands {
+			err = nats.ErrMsgNotFound
+		}
+		if err != nil {
+			return at, err
+		}
+	}
+	return bus.KeptPosition{}, nil
 }
 
 func laneHasCopiesLeft(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane keptLane, walked []walkedKeptCopy, hold *keptSweepHold) bool {
@@ -376,7 +392,7 @@ func (s *keptRoleSweep) advance(cfg listenerDeliveryHandlerConfig, walk keptCopy
 	case walk.copies > 0:
 		s.from, set = walk.last.seq+1, walk.last
 	}
-	for _, rested := range [...]walkedKeptCopy{set, hold.finishedBy} {
+	for _, rested := range append(hold.finishedBy, set) {
 		if rested.seq > s.mark.seq {
 			s.mark = rested
 		}

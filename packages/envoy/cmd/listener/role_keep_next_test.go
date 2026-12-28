@@ -370,6 +370,49 @@ func TestASweepWhoseStreamLosesItsTailAfterItsWalkHidesNoCopy(t *testing.T) {
 	requireBothKeptCopiesForwarded(t, lane, direct, role, holder, before+1)
 }
 
+func TestASweepWhoseStreamLosesACursorItReadHidesNoCopy(t *testing.T) {
+	t.Parallel()
+	const role, other, holder = "kept-read-cursor", "kept-read-cursor-other", "ses_kept_read_cursor"
+	reads := bustest.StartUnreadableReads(t, testnats.URL(t))
+	harness, _ := heldSessionHarness(t, setupPublishTestClientOn(t, reads.URL()))
+	lane := newKeptLaneUnderClaim(t, harness, func(int, string, contracts.Envelope) error { return nil })
+	direct := setupPublishTestClient(t)
+	waiting := keepUnended(t, direct, role)
+	end := keepUnended(t, direct, other)
+	snap, err := testnats.SnapshotStream(testwait.Context(t), direct.Conn, bus.Stream)
+	if err != nil {
+		t.Fatalf("take a snapshot of the stream: %v", err)
+	}
+	var finish, lose sync.Once
+	var finished, later atomic.Uint64
+	reads.Before(func(read bustest.StoredRead) {
+		switch {
+		case read.Kind != bustest.LastRead:
+		case read.Subject == bus.KeptRoleSubject(role):
+			finish.Do(func() { finished.Store(writeCursor(t, direct, role, bus.KeptRoleCursor{Kept: waiting}, 0)) })
+		case read.Subject == bus.KeptRoleSubject(other):
+			lose.Do(func() {
+				restoreNotificationStream(t, direct, snap)
+				writeCursor(t, direct, role+"-again", bus.KeptRoleCursor{}, 0)
+				later.Store(writeCursor(t, direct, other, bus.KeptRoleCursor{Kept: end}, 0))
+			})
+		}
+	})
+	sweep := newKeptRoleSweep()
+
+	sweepAgain(t, *lane.deps.delivery, sweep)
+
+	if finished.Load() != end+1 || later.Load() != end+2 {
+		t.Fatalf("role %s's cursor was stored at %d and role %s's at %d, want them at %d and %d, past the walk's end: the stream loses the first between the two lane-head reads", role, finished.Load(), other, later.Load(), end+1, end+2)
+	}
+	if sweep.from > waiting {
+		t.Errorf("the sweep's next walk starts at %d, past the copy at %d, whose cursor the stream lost", sweep.from, waiting)
+	}
+	keepUnended(t, direct, role)
+	sweepAgain(t, *lane.deps.delivery, sweep)
+	requireBothKeptCopiesForwarded(t, lane, direct, role, holder, waiting)
+}
+
 func TestAClaimWhoseCursorTheStreamLostTakesEachCopyTheLaneHolds(t *testing.T) {
 	t.Parallel()
 	const role, holder = "kept-cursor-lost", "ses_kept_cursor_lost"

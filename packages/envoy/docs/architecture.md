@@ -1679,7 +1679,8 @@ stream locked, so a filter of the rarer family would cross hours of the stream i
 empty kept prefix costs no stored-message read. A walk
 that does not come to the message it read as the newest fails, as when the stream lost it meanwhile,
 and the next pass starts where this one did. So it does when the pass, after its last lane-head read,
-cannot read that message back (at WARN): the walk and the heads could be of two states of the stream.
+cannot read back that message, or a drain cursor past it that was the newest a head read had returned
+(at WARN): the walk and the heads could be of two states of the stream.
 Only the stream leader answers these reads. A
 read of a lane's head or cursor, and the read back below, loads the block that holds its message.
 Reading the head of every lane across the
@@ -1708,8 +1709,8 @@ holds it back; a pass held at a copy an hour past the end of its keep, and never
 old, names the role whose lane holds it at WARN (`listener kept role sweep's walk is held back at a
 copy two hours old or older`, with the copy's `keep_window`).
 `envoy_role_kept_sweep_passes_total` counts the passes that completed, each one whose walk came to
-its end, which the stream still held after the lane heads, and whose context did not end, so copies
-walked with no pass counted are passes that failed or were cut off. A walk that
+its end, whose messages the start rests on the stream still held after the lane heads, and whose
+context did not end, so copies walked with no pass counted are passes that failed or were cut off. A walk that
 finds no live holder ends each copy whose keep ended and stops at the first copy inside its keep,
 which waits for the role's next live holder. The walk and the handover, the sweep's included, read
 who holds the role from its claim record in the role bucket, never from the listener's copy of the
