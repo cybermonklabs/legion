@@ -245,7 +245,7 @@ func (row dispatchPoolRow) override(sizes *DispatchPoolSizesArgs) *int {
 
 func (row dispatchPoolRow) indexBuildsShare(mask roles.Set) int {
 	if row.setting == dispatchSharedPoolSetting && mask.Has(roles.Worker) {
-		return dispatchIndexBuildConnections
+		return 0
 	}
 	return 0
 }

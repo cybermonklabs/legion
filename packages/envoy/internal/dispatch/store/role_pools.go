@@ -119,7 +119,7 @@ func (r PoolRow) FloorFor(set roles.Set) int {
 
 func (r PoolRow) indexBuildsShare(set roles.Set) int {
 	if r.Field == "pool" && set.Has(roles.Worker) {
-		return IndexBuildConnections
+		return 0
 	}
 	return 0
 }
