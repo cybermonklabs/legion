@@ -413,6 +413,7 @@ for (const place of PLACES) {
     const seeded = await place.seed();
     await subscribeBeforeWorker([OTHER], seeded.topic);
     await withAlice(browser, async (page) => {
+      await page.setViewportSize({ height: 600, width: 1280 });
       const { list } = await place.open(page, seeded);
       const rows: string[] = [];
       for (const { agent, code, status } of REFUSED_REPEATS) {

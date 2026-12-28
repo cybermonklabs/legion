@@ -263,9 +263,12 @@ export function AnchoredPanel({
       place();
     };
     place();
+    const contents = new ResizeObserver(place);
+    if (panelRef.current !== null) contents.observe(panelRef.current);
     window.addEventListener("resize", place);
     window.addEventListener("scroll", placeOnScroll, true);
     return () => {
+      contents.disconnect();
       window.removeEventListener("resize", place);
       window.removeEventListener("scroll", placeOnScroll, true);
     };
