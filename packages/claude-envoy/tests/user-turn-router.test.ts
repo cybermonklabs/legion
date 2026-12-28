@@ -1508,7 +1508,7 @@ test("an accept that landed with no answer back keeps the card, saying the accep
   }
 })
 
-test("in a Legion pane the person's message goes to the bridge's inbox and its row is recognised", async () => {
+test("in a Legion pane the person's message goes to the bridge's inbox, and only the row its record names is that message", async () => {
   const lines: Parameters<ChannelNotifier["notification"]>[0][] = []
   const mod = fakeMod({})
   const session = await harness({
@@ -1525,22 +1525,29 @@ test("in a Legion pane the person's message goes to the bridge's inbox and its r
     expect(lines).toEqual([{ content: "have a look", eventId: MESSAGE, messageId: MESSAGE }])
     expect(mod.calls).toEqual([])
 
-    session.observe({
+    const row = {
       kind: "append",
-      uuid: "row-9",
       door: "prompt",
-      origin: { kind: "user" },
+      origin: { kind: "unclassified" },
       message: { type: "user", content: [{ type: "text", text: "have a look" }] },
+    } as const
+    session.observe({ ...row, uuid: "row-same-words" })
+    expect(session.state.messageOf("row-same-words")).toBeUndefined()
+    session.observe({
+      ...row,
+      dispatchMessageId: MESSAGE,
+      message: { type: "user", content: [{ type: "text", text: "have a" }] },
+      uuid: "row-named",
     })
-    expect(session.state.messageOf("row-9")).toBe(MESSAGE)
+    expect(session.state.messageOf("row-named")).toBe(MESSAGE)
   } finally {
     await session.close()
   }
 })
 
 test("in a Legion pane the row of a message embedding a picture is recognised without its markdown", async () => {
-  const body =
-    "What colour is this picture? ![blue](dispatch://agent/ses_claude/artifact/i3-blue96-png@v1)"
+  const text = "What colour is this picture?"
+  const body = `${text} ![blue](dispatch://agent/ses_claude/artifact/i3-blue96-png@v1)`
   const lines: Parameters<ChannelNotifier["notification"]>[0][] = []
   const mod = fakeMod({})
   const session = await harness({
@@ -1555,14 +1562,42 @@ test("in a Legion pane the row of a message embedding a picture is recognised wi
     expect(await session.router.route(frame(personSends(body)))).toBe(true)
     expect(lines.map((line) => line.content)).toEqual([body])
 
-    session.observe({
+    const row = {
       kind: "append",
-      uuid: "row-picture",
       door: "prompt",
-      origin: { kind: "user" },
-      message: { type: "user", content: [{ type: "text", text: "What colour is this picture? " }] },
-    })
+      origin: { kind: "unclassified" },
+      message: { type: "user", content: [{ type: "text", text: `${text} ` }] },
+    } as const
+    session.observe({ ...row, uuid: "row-picture-unstamped" })
+    expect(session.state.messageOf("row-picture-unstamped")).toBeUndefined()
+    session.observe({ ...row, dispatchMessageId: MESSAGE, uuid: "row-picture" })
     expect(session.state.messageOf("row-picture")).toBe(MESSAGE)
+  } finally {
+    await session.close()
+  }
+})
+
+test("a terminal prompt row of a Send's words that no record names is not tagged as that Send", async () => {
+  const mod = fakeMod({ "session.message": () => ({ as: "prompt" }) })
+  const session = await harness({ link: mod.link, accept: () => accepted("look at this") })
+  try {
+    expect(await session.router.route(frame(personSends("look at this")))).toBe(true)
+    const row = {
+      kind: "append",
+      door: "prompt",
+      origin: { asUser: true, kind: "plugin", name: "claude-envoy" },
+      message: { type: "user", content: [{ type: "text", text: "look at this" }] },
+    } as const
+    session.observe({ ...row, uuid: "prompt-unstamped" })
+    expect(session.state.messageOf("prompt-unstamped")).toBeUndefined()
+    session.observe({
+      ...row,
+      dispatchMessageId: MESSAGE,
+      person: true,
+      uuid: "prompt-stamped",
+      wrote: "message",
+    })
+    expect(session.state.messageOf("prompt-stamped")).toBe(MESSAGE)
   } finally {
     await session.close()
   }
@@ -1760,6 +1795,7 @@ test("a later post with the words of one that a Stop withdrew, or that became a 
       origin: { kind: "plugin", name: "claude-envoy", asUser: true },
       message: { type: "user", role: "user", content: [{ type: "text", text: "continue" }] },
       wrote: "message",
+      person: true,
       dispatchMessageId: id,
     })
     try {
@@ -1776,11 +1812,13 @@ test("a later post with the words of one that a Stop withdrew, or that became a 
       )
       waits = false
       expect(await session.router.route(frame(personSends("continue", { id: LATER })))).toBe(true)
-      const { dispatchMessageId: _, ...unstamped } = row("later-row", LATER) as Extract<
-        ModEvent,
-        { kind: "append" }
-      >
+      const { dispatchMessageId: _message, person: _person, wrote: _wrote, ...unstamped } = row(
+        "same-text-unstamped-row",
+        LATER,
+      ) as Extract<ModEvent, { kind: "append" }>
       session.observe(unstamped)
+      expect(session.state.messageOf("same-text-unstamped-row")).toBeUndefined()
+      session.observe(row("later-row", LATER))
       await session.close()
       expect(session.state.messageOf("later-row")).toBe(LATER)
       expect(session.state.messageOf("first-row")).toBe(end === "row" ? MESSAGE : undefined)
@@ -2546,8 +2584,11 @@ for (const [body, mode] of [
         kind: "append",
         uuid: `actual-${mode}`,
         door: "prompt",
-        origin: { kind: "user" },
+        origin: { asUser: true, kind: "plugin", name: "claude-envoy" },
         message: { type: "user", content: [{ type: "text", text: body }] },
+        dispatchMessageId: MESSAGE,
+        person: true,
+        wrote: "message",
       })
       await session.state.idle()
       expect((await readUserTurnState(session.stateFile)).rows).toEqual([

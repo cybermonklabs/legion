@@ -1,18 +1,64 @@
-import { type AgentStreamControlMessage, agentStreamFramesSubject } from "@legion/contracts"
-import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
-import type { ChannelConnection } from "../channel-topics"
-import { redactFields } from "../claude-transcript-events"
-import { controlSubscription } from "../control-subscription"
-import type { CodexRollout, CodexRowSource, RolloutRead } from "./codex-history"
+import type { FileHandle } from "node:fs/promises"
 import {
-  attachmentNote,
-  type CodexAttachmentNote,
-  type CodexTranscriptEvent,
-} from "./codex-transcript"
+  AGENT_STREAM_TOOL_LIMITS,
+  type AgentStreamControlMessage,
+  type AgentStreamHistoryPage,
+  type AgentStreamPlan,
+  agentStreamFramesSubject,
+  agentStreamPlanDone,
+  agentStreamSubagentPinned,
+} from "@legion/contracts"
+import { AgentStreamPublisher, agentStreamKey } from "@legion/pi-shared/agent-stream"
+import { rememberBoundedEntry } from "@legion/pi-shared/bounded-set"
+import type { ChannelConnection } from "../channel-topics"
+import { controlSubscription } from "../control-subscription"
+import { lineBytes } from "../file-lines"
+import { dated } from "../record-times"
+import { fileBody, withOpenedFile } from "../transcript-follower"
+import type {
+  CodexRollout,
+  CodexRowSource,
+  RolloutEvent,
+  RolloutRead,
+  RowPick,
+} from "./codex-history"
+import { lineImage } from "./codex-pictures"
+import {
+  CODEX_PROVIDER,
+  type CodexCallItemEvent,
+  type CodexChildRow,
+  type CodexRow,
+  type CodexRowContext,
+  type CodexToolItemEvent,
+  callArguments,
+  codexChildPicture,
+  codexChildRows,
+  codexRow,
+} from "./codex-rows"
+import { CodexSubagents } from "./codex-subagents"
+import {
+  type CodexCursor,
+  type CodexPlanUpdate,
+  type CodexResultFacts,
+  codexCallFields,
+  codexCommandRecordComes,
+  codexCursorBody,
+  codexItemFailed,
+  codexToolDescriber,
+  codexUpdatedPlan,
+  isCodexCallItem,
+  isHostedItem,
+  readCodexCursor,
+  readCodexImageLocator,
+} from "./codex-tool-kinds"
+import { attachmentNote, type CodexTranscriptEvent } from "./codex-transcript"
 
 export interface CodexAgentStream {
   event(event: CodexTranscriptEvent, read?: RolloutRead): void
+  childEvent(thread: string, path: string, event: CodexTranscriptEvent): void
+  childEnded(thread: string): boolean
   attachRollout(rollout: CodexRollout): void
+  caughtUp(): void
   rebind(sessionId: string): void
   useConnection(connection: ChannelConnection): void
   stop(): void
@@ -25,144 +71,31 @@ export interface CodexAgentStreamOptions {
   readonly warn?: (text: string) => void
   readonly admitted?: (session: string) => Promise<void>
   readonly liveView?: boolean
+  readonly codexStarted?: number
 }
 
-const CODEX_PROVIDER = "openai"
+const RUNNING_COMMANDS = 64
 
-export interface CodexRowContext {
-  readonly paths: readonly string[]
-  readonly model: string | undefined
-}
-
-export type CodexRowTranscriptEvent = Extract<
-  CodexTranscriptEvent,
-  { kind: "event" | "user" | "assistant" | "reasoning" | "tool-call" | "tool-result" }
->
-
-export type CodexRowEvent =
-  | CodexRowTranscriptEvent
-  | { readonly kind: "note"; readonly note: CodexAttachmentNote }
-
-export interface CodexRowMessage {
-  readonly role: "user" | "assistant" | "event" | "toolResult"
-  readonly timestamp: number
-  readonly [field: string]: unknown
-}
-
-export interface CodexRow {
-  readonly message: CodexRowMessage
-  readonly dispatchMessageId: string | undefined
-}
-
-export function codexRow(
-  event: CodexRowEvent,
-  timestamp: number,
-  context: CodexRowContext,
-  toolName?: string,
-): CodexRow {
-  switch (event.kind) {
-    case "event":
-      return {
-        dispatchMessageId: undefined,
-        message: {
-          id: event.id,
-          origin: event.origin,
-          role: "event",
-          timestamp,
-          ...(event.content === undefined
-            ? {}
-            : { content: event.card ? event.content : redactFields(event.content, context.paths) }),
-        },
-      }
-    case "note": {
-      const { note } = event
-      const filled = redactFields(note.filled, [...context.paths, note.path])
-      return {
-        dispatchMessageId: undefined,
-        message: {
-          content: `${note.opening}${filled}${note.closing}`,
-          id: note.id,
-          origin: "Codex context",
-          role: "event",
-          timestamp,
-        },
-      }
-    }
-    case "user":
-      return {
-        dispatchMessageId: event.dispatchMessageId,
-        message:
-          event.card === undefined
-            ? {
-                content: [{ text: event.text, type: "text" }],
-                role: "user",
-                streamId: event.id,
-                timestamp,
-              }
-            : {
-                content: [],
-                delivered: { body: event.text, notes: event.card.notes, sender: event.card.sender },
-                role: "user",
-                streamId: event.id,
-                timestamp,
-              },
-      }
-    case "assistant":
-      return {
-        dispatchMessageId: undefined,
-        message: {
-          content: [{ text: event.text, type: "text" }],
-          ...(context.model === undefined
-            ? {}
-            : { model: context.model, provider: CODEX_PROVIDER }),
-          role: "assistant",
-          streamId: event.id,
-          timestamp,
-        },
-      }
-    case "reasoning":
-      return {
-        dispatchMessageId: undefined,
-        message: {
-          content: [{ thinking: event.text, type: "thinking" }],
-          role: "assistant",
-          streamId: event.id,
-          timestamp,
-        },
-      }
-    case "tool-call": {
-      let args: unknown = event.arguments
-      try {
-        args = JSON.parse(event.arguments)
-      } catch {}
-      return {
-        dispatchMessageId: undefined,
-        message: {
-          content: [{ arguments: args, id: event.callId, name: event.name, type: "toolCall" }],
-          role: "assistant",
-          streamId: event.id,
-          timestamp,
-        },
-      }
-    }
-    case "tool-result":
-      return {
-        dispatchMessageId: undefined,
-        message: {
-          content: [{ text: event.output, type: "text" }],
-          role: "toolResult",
-          timestamp,
-          toolCallId: event.callId,
-          toolName: toolName ?? "tool",
-        },
-      }
-  }
-}
+const LISTED_RESULTS = AGENT_STREAM_TOOL_LIMITS.subagents
 
 interface Taken<T extends CodexTranscriptEvent = CodexTranscriptEvent> {
   readonly event: T
   readonly read: RolloutRead | undefined
 }
+
+interface Drawn<T extends CodexTranscriptEvent> {
+  readonly taken: Taken<T>
+  readonly place: number
+  readonly context: CodexRowContext
+}
+
+interface Listed {
+  readonly children: readonly string[]
+  drawn: readonly (string | undefined)[]
+}
+
+type ToolCallEvent = Extract<CodexTranscriptEvent, { kind: "tool-call" }>
+type ToolResultEvent = Extract<CodexTranscriptEvent, { kind: "tool-result" }>
 
 export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAgentStream {
   const now = options.now ?? Date.now
@@ -177,14 +110,29 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     warn,
     answer: answerControl,
     history: async (request, forSession) => {
-      const page = await publisher.history(forSession, request.before)
+      const page = await publisher.answerHistory(forSession, request.before)
       return page === undefined ? undefined : JSON.stringify(page)
     },
   })
-  const publisher = new AgentStreamPublisher({
+  const mint = (body: string): string | undefined => publisher.mintCursor(body)
+  const since = options.codexStarted ?? now()
+  const moved = new Set<string>()
+  const subagents = new CodexSubagents(since, {
+    callsMoved: (toolCallIds) => {
+      for (const toolCallId of toolCallIds) moved.add(toolCallId)
+    },
+    mint,
+    turnStartedAt: () => turnStartedAt,
+  })
+  const publisher: AgentStreamPublisher = new AgentStreamPublisher({
+    answerCursor: (sessionID, body) => answerCursor(sessionID, body),
+    dispatchCards: true,
+    describeTools: codexToolDescriber(subagents),
+    imageData: (_sessionID, locator) => imageData(locator),
     now,
     publish: (subject, payload) => control.publish(subject, payload),
   })
+  let paginated = false
   let rollout: CodexRollout | undefined
   let allocated = 0
   let context: CodexRowContext = { model: undefined, paths: [] }
@@ -198,6 +146,16 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     if (paths !== undefined) context = { ...context, paths }
   }
   const toolNames = new Map<string, string>()
+  const calls = new Map<string, Drawn<ToolCallEvent>>()
+  const items = new Map<string, Taken<CodexToolItemEvent>>()
+  const running = new Map<string, Drawn<ToolResultEvent> & { readonly toolName: string }>()
+  let plan: { readonly plan: AgentStreamPlan; readonly call: RolloutEvent | undefined } | undefined
+  const updates = new Map<
+    string,
+    { readonly update: CodexPlanUpdate; readonly source: CodexRowSource["plan"] }
+  >()
+  let turnStartedAt: number | undefined
+  const listing = new Map<string, Listed>()
   let held:
     | {
         readonly message: Taken<Extract<CodexTranscriptEvent, { kind: "attachment-notes" }>>
@@ -205,15 +163,72 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
       }
     | undefined
   let opening: Taken[] | undefined
+  let earlier: number | undefined
 
   const framesSubject = (): string => agentStreamFramesSubject(session)
   const at = (wanted: number): number => {
     allocated = Math.max(wanted, allocated + 1)
     return allocated
   }
+  const startedNow = (children: readonly string[]): (string | undefined)[] =>
+    children.map((id) => {
+      const child = subagents.startedChild(id)
+      return child === undefined ? undefined : JSON.stringify(child)
+    })
   const draw = (row: CodexRow, source: CodexRowSource | undefined): void => {
     if (!publisher.record(framesSubject(), row.message, false, row.dispatchMessageId)) return
     rollout?.drawn(row, source)
+    const toolCallId = row.message["toolCallId"]
+    if (row.message.role === "toolResult" && typeof toolCallId === "string") {
+      moved.delete(toolCallId)
+      const item = (row.message["tool"] as CodexResultFacts | undefined)?.item
+      const children = item === undefined ? [] : subagents.children(item)
+      if (children.length > 0) {
+        const listed = { children, drawn: startedNow(children) }
+        rememberBoundedEntry(listing, toolCallId, listed, LISTED_RESULTS)
+      }
+    }
+  }
+  const sourceOf = (
+    read: RolloutRead | undefined,
+    drawnContext: CodexRowContext,
+    pick: RowPick,
+    facts: {
+      readonly toolName?: string | undefined
+      readonly item?: Taken<CodexToolItemEvent> | undefined
+      readonly plan?: CodexRowSource["plan"]
+      readonly subagentIds?: readonly string[] | undefined
+    } = {},
+  ): CodexRowSource | undefined => {
+    if (rollout === undefined || read === undefined) return undefined
+    const item = facts.item
+    return {
+      context: drawnContext,
+      pick,
+      read,
+      ...(facts.toolName !== undefined && { toolName: facts.toolName }),
+      ...(item?.read !== undefined && { item: { id: item.event.id, read: item.read } }),
+      ...(facts.plan !== undefined && { plan: facts.plan }),
+      ...(facts.subagentIds !== undefined && { subagentIds: facts.subagentIds }),
+    }
+  }
+  const publishSubagents = (listed = subagents.list()): void => {
+    const pinned = listed.list.filter((child) => agentStreamSubagentPinned(child, turnStartedAt))
+    publisher.setSubagents(framesSubject(), pinned, listed.omitted, listed.runningOmitted)
+    for (const [toolCallId, { children, drawn }] of listing) {
+      const changed = startedNow(children).some(
+        (child, index) => child !== undefined && child !== drawn[index],
+      )
+      if (changed) moved.add(toolCallId)
+    }
+  }
+  const redrawMoved = (): void => {
+    for (const toolCallId of moved) {
+      publisher.redrawResult(framesSubject(), toolCallId)
+      const listed = listing.get(toolCallId)
+      if (listed !== undefined) listed.drawn = startedNow(listed.children)
+    }
+    moved.clear()
   }
 
   const publishSettings = (): void => {
@@ -237,20 +252,182 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
   ): string | undefined {
     const answer =
       request.type === "replay" && replying
-        ? JSON.stringify(publisher.replay(forSession))
+        ? JSON.stringify(publisher.replay(forSession, request.frames))
         : undefined
     const arming = !publisher.watched
     publisher.noteViewer()
     if (arming) publisher.publishState(agentStreamFramesSubject(forSession))
     return answer
   }
+
+  const withChildFile = async <T>(
+    thread: string,
+    use: (file: FileHandle) => Promise<T>,
+  ): Promise<T | undefined> => {
+    const path = subagents.path(thread)
+    if (path === undefined) return undefined
+    try {
+      return await (rollout === undefined
+        ? withOpenedFile(path, use)
+        : rollout.withChildFile(thread, use))
+    } catch {
+      return undefined
+    }
+  }
+
+  const childRows = async (thread: string): Promise<CodexChildRow[] | undefined> => {
+    const body = await withChildFile(thread, fileBody)
+    return body === undefined ? undefined : codexChildRows(body, thread)
+  }
+
+  const imageData = async (locator: string): Promise<string | undefined> => {
+    const named = readCodexImageLocator(locator)
+    if (named === undefined) return undefined
+    let line: string | undefined
+    if (named.thread === undefined) {
+      const read = rollout?.rowRead(named.key)
+      line = read === undefined ? undefined : await rollout?.lineText(read)
+    } else {
+      const { key, thread } = named
+      if (subagents.pictureRow(thread, key) === undefined) {
+        const body = await withChildFile(thread, fileBody)
+        const picture = body === undefined ? undefined : codexChildPicture(body, key)
+        if (picture !== undefined) subagents.keepPictureRow(thread, key, picture)
+      }
+      const found = subagents.pictureRow(thread, key)
+      const bytes =
+        found === undefined
+          ? undefined
+          : await withChildFile(thread, (file) => lineBytes(file, found))
+      line = bytes === undefined ? undefined : new TextDecoder().decode(bytes)
+    }
+    return line === undefined ? undefined : lineImage(line, named.part)?.data
+  }
+
+  const childPage = async (
+    sessionID: string,
+    cursor: CodexCursor,
+  ): Promise<AgentStreamHistoryPage | undefined> => {
+    const rows = await childRows(cursor.thread)
+    if (rows === undefined) return undefined
+    const handed = cursor.end === undefined ? rows : rows.slice(0, cursor.end)
+    const { page, start } = publisher.adapterPage(
+      sessionID,
+      handed.map((row) => row.message),
+      (start) => mint(codexCursorBody({ end: start, thread: cursor.thread })),
+      subagents.ended(cursor.thread),
+    )
+    for (const { message, picture } of handed.slice(start)) {
+      const key = agentStreamKey(message)
+      if (picture !== undefined && key !== null)
+        subagents.keepPictureRow(cursor.thread, key, picture)
+    }
+    return page
+  }
+
+  function answerCursor(
+    sessionID: string,
+    body: string,
+  ): Promise<AgentStreamHistoryPage | undefined> {
+    const cursor = readCodexCursor(body)
+    return cursor === undefined ? Promise.resolve(undefined) : childPage(sessionID, cursor)
+  }
   control.start()
   publishSettings()
+
+  const nested = ({ event, read }: Taken<CodexCallItemEvent>): void => {
+    draw(
+      codexRow({ item: event, kind: "item-call" }, at(event.at), context),
+      sourceOf(read, context, { id: event.id, kind: "item-call" }),
+    )
+    draw(
+      codexRow({ item: event, kind: "item-result" }, at(event.at), context),
+      sourceOf(read, context, { id: event.id, kind: "item-result" }),
+    )
+  }
+
+  const recorded = (taken: Taken<CodexToolItemEvent>): void => {
+    const { event } = taken
+    const { item } = event
+    const changed = subagents.item(event, calls.get(event.id)?.taken.event)
+    if (isCodexCallItem(item) && !toolNames.has(event.id) && !isHostedItem(item)) {
+      nested({ event: { ...event, item }, read: taken.read })
+    } else {
+      const late = running.get(event.id)
+      if (late !== undefined && item.type === "command") {
+        running.delete(event.id)
+        const facts = { item: taken, toolName: late.toolName }
+        draw(
+          codexRow(late.taken.event, late.place, late.context, {
+            item,
+            toolName: late.toolName,
+          }),
+          sourceOf(late.taken.read, late.context, { id: event.id, kind: "tool-result" }, facts),
+        )
+      } else if (calls.has(event.id) || isHostedItem(item)) {
+        items.set(event.id, taken)
+      }
+    }
+    if (changed) publishSubagents()
+  }
+
+  const result = ({ event, read }: Taken<ToolResultEvent>): void => {
+    const toolName = toolNames.get(event.callId)
+    const call = calls.get(event.callId)
+    calls.delete(event.callId)
+    const item = items.get(event.callId)
+    items.delete(event.callId)
+    const update = updates.get(event.callId)
+    updates.delete(event.callId)
+    const place = at(event.at)
+    if (item === undefined) subagents.command(event, toolName, paginated)
+    draw(
+      codexRow(event, place, context, {
+        ...(toolName !== undefined && { toolName }),
+        ...(item !== undefined && { item: item.event.item }),
+        ...(update !== undefined && { plan: update.update }),
+      }),
+      sourceOf(
+        read,
+        context,
+        { id: event.callId, kind: "tool-result" },
+        { item, plan: update?.source, toolName },
+      ),
+    )
+    if (call !== undefined && item !== undefined && codexItemFailed(item.event.item)) {
+      const { taken } = call
+      const asked = codexCallFields(taken.event.name, callArguments(taken.event.arguments), {
+        at: taken.event.at,
+        ...(taken.event.namespace !== undefined && { namespace: taken.event.namespace }),
+      })
+      if (asked.view?.kind === "subagent") {
+        draw(
+          codexRow(taken.event, call.place, call.context, { item: item.event.item }),
+          sourceOf(taken.read, call.context, { id: taken.event.id, kind: "tool-call" }, { item }),
+        )
+      }
+    }
+    if (toolName === undefined) return
+    if (item === undefined && codexCommandRecordComes({ ...event, toolName }, { paginated })) {
+      running.set(event.callId, {
+        context,
+        place,
+        taken: { event: { ...event, output: "" }, read },
+        toolName,
+      })
+      const [oldest] = running.keys()
+      if (running.size > RUNNING_COMMANDS && oldest !== undefined) running.delete(oldest)
+    }
+    if (toolName === "wait_agent" && subagents.waited(event.output, event.at)) publishSubagents()
+  }
 
   const apply = ({ event, read }: Taken): void => {
     switch (event.kind) {
       case "paths":
         learn(event.values)
+        return
+      case "history":
+        paginated = event.paginated
         return
       case "settings":
         if (event.model !== context.model) {
@@ -258,27 +435,65 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
           publishSettings()
         }
         return
+      case "turn-started": {
+        turnStartedAt = dated(event.at) ?? turnStartedAt
+        if (plan !== undefined && agentStreamPlanDone(plan.plan)) {
+          publisher.setPlan(framesSubject(), { entries: [] })
+        }
+        const listed = subagents.list()
+        if (listed.list.length > 0) publishSubagents(listed)
+        return
+      }
+      case "turn-ended": {
+        calls.clear()
+        items.clear()
+        updates.clear()
+        const through = publisher.newestPlace()
+        if (through !== undefined) publisher.turnEnded(framesSubject(), through)
+        return
+      }
+      case "tool-call": {
+        toolNames.set(event.callId, event.name)
+        const place = at(event.at)
+        calls.set(event.callId, { context, place, taken: { event, read } })
+        draw(
+          codexRow(event, place, context),
+          sourceOf(read, context, { id: event.id, kind: "tool-call" }),
+        )
+        const written = codexUpdatedPlan(event)
+        if (written === undefined) return
+        const previous = plan
+        const call = read === undefined ? undefined : { id: event.id, read }
+        plan = { call, plan: written }
+        updates.set(event.callId, {
+          source:
+            call === undefined
+              ? undefined
+              : { call, ...(previous?.call !== undefined && { previous: previous.call }) },
+          update: { plan: written, ...(previous !== undefined && { previous: previous.plan }) },
+        })
+        publisher.setPlan(framesSubject(), written, event.callId)
+        return
+      }
+      case "tool-item":
+        recorded({ event, read })
+        return
+      case "tool-result":
+        result({ event, read })
+        return
       case "event":
       case "user":
       case "assistant":
-      case "reasoning":
-      case "tool-call":
-      case "tool-result": {
+      case "reasoning": {
         if (event.kind === "event" && event.paths !== undefined) learn(event.paths)
-        if (event.kind === "tool-call") toolNames.set(event.callId, event.name)
-        const toolName = event.kind === "tool-result" ? toolNames.get(event.callId) : undefined
-        const row = codexRow(event, at(event.at), context, toolName)
-        const id = event.kind === "tool-result" ? event.callId : event.id
+        const named =
+          event.kind === "event" && event.agentPath !== undefined
+            ? subagents.threadOf(event.agentPath)
+            : undefined
+        const facts = named === undefined ? {} : { subagentIds: [named] }
         draw(
-          row,
-          rollout === undefined || read === undefined
-            ? undefined
-            : {
-                context,
-                pick: { id, kind: event.kind },
-                read,
-                ...(toolName === undefined ? {} : { toolName }),
-              },
+          codexRow(event, at(event.at), context, facts),
+          sourceOf(read, context, { id: event.id, kind: event.kind }, facts),
         )
         return
       }
@@ -339,13 +554,24 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     apply(taken)
   }
 
-  const forget = (): void => {
+  const forget = (): boolean => {
     toolNames.clear()
+    calls.clear()
+    items.clear()
+    running.clear()
+    moved.clear()
+    updates.clear()
+    listing.clear()
+    plan = undefined
+    turnStartedAt = undefined
     allocated = 0
+    earlier = undefined
+    paginated = false
     context = { model: context.model, paths: [] }
     held = undefined
     opening = undefined
     rollout = undefined
+    return subagents.clear()
   }
 
   return {
@@ -366,11 +592,26 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
         for (const row of rows) take(row)
       }
       take(taken)
+      redrawMoved()
+      const written = "at" in event ? dated(event.at) : undefined
+      if (written !== undefined && written < since) earlier = publisher.newestPlace()
       if (event.kind === "turn-started") opening = []
+    },
+    caughtUp() {
+      if (control.stopped || earlier === undefined) return
+      publisher.turnEnded(framesSubject(), earlier)
+    },
+    childEnded(thread) {
+      return subagents.ended(thread)
+    },
+    childEvent(thread, path, event) {
+      if (control.stopped) return
+      if (subagents.childEvent(thread, path, event)) publishSubagents()
+      redrawMoved()
     },
     attachRollout(next) {
       if (control.stopped) return
-      forget()
+      if (forget()) publishSubagents()
       publisher.resetConversation()
       rollout = next
       publisher.attachHistory(session, next)

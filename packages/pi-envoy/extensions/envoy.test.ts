@@ -477,6 +477,7 @@ async function bootDirectSession(
     readonly replyRefusal?: (count: number) => Response | undefined;
     readonly entries?: readonly unknown[];
     readonly branch?: readonly unknown[];
+    readonly entryOf?: (id: string) => unknown;
     readonly appendEntry?: TestPi["appendEntry"];
     readonly dispatch?: (
       url: URL,
@@ -630,6 +631,7 @@ async function bootDirectSession(
           getLeafId: () => transcriptEntryId(options.branch?.at(-1)) ?? null,
         }),
         getEntries: () => [...prior, ...fixture.entries],
+        ...(options.entryOf !== undefined && { getEntry: options.entryOf }),
         ...(options.ensureOnDisk !== undefined && { ensureOnDisk: options.ensureOnDisk }),
         ...(options.hostSessionID !== undefined && { getSessionId: options.hostSessionID }),
       },
@@ -6462,11 +6464,13 @@ describe("envoy OMP extension", () => {
     await envoyExtension(fixture.pi);
     await fixture.handlers.get("session_start")?.({}, sessionContext());
 
-    expect(
-      fixture.tools
-        .filter((tool) => tool.name.startsWith("envoy_") || tool.name === "slack_post")
-        .map((tool) => ({ name: tool.name, description: tool.description }))
-    ).toEqual(envoyToolSpecs.map((spec) => ({ name: spec.name, description: spec.description })));
+    const tools = fixture.tools.filter(
+      (tool) => tool.name.startsWith("envoy_") || tool.name === "slack_post"
+    );
+    expect(tools.map((tool) => ({ name: tool.name, description: tool.description }))).toEqual(
+      envoyToolSpecs.map((spec) => ({ name: spec.name, description: spec.description }))
+    );
+    expect(tools.filter((tool) => tool.lenientArgValidation !== true)).toEqual([]);
 
     await fixture.tools
       .find((tool) => tool.name === "envoy_role_set")
@@ -7345,6 +7349,23 @@ describe("envoy OMP extension", () => {
     expect(followed).not.toContain(storedSlackTopic);
     expect(followed).not.toContain(storedIssueTopic);
     expect(followed).toContain(storedSlackMessages);
+    expect(followed).toContain("notifications.agent.ses_omp");
+  });
+
+  test("a resumed controller retires stale GitHub topics before restoring its saved Slack mention", async () => {
+    const resumed = await resumeController("watched-retired-operator", true, [], [storedSlackTopic]);
+    const stale = [watchedTopic, "notifications.github.acme.widgets.issue.91", storedIssueTopic];
+    expect(resumed.unregistered.map((topics) => [...topics].sort())).toEqual([[...stale].sort()]);
+    for (const topics of resumed.registeredBeforeRemoval) {
+      expect(topics).not.toContain(storedSlackTopic);
+    }
+    for (const topics of resumed.registered) {
+      for (const topic of stale) expect(topics).not.toContain(topic);
+    }
+    const followed = await resumed.followed();
+    for (const topic of stale) expect(followed).not.toContain(topic);
+    expect(followed).toContain(storedSlackTopic);
+    expect(resumed.registered.at(-1)).toEqual(expect.arrayContaining([storedSlackTopic]));
   });
 
   test("Pi resume ignores a short GitHub registry key and saved short lanes", async () => {
@@ -21207,32 +21228,52 @@ describe("envoy OMP extension", () => {
       const reads: Reads = new Map();
       const branch = storedSession(400, reads, "e", session);
       const named = (key: string) => IDENTITY_FIELDS.has(key.split(" ")[1] ?? "");
-      const jobCards = new Map(
-        branch.flatMap((entry) =>
-          entry.customType === "async-result"
-            ? [[`e:omp:${String(entry.id)}`, `${String(entry.id)} details`] as const]
-            : []
-        )
-      );
-      const servedJobDetails = new Set<string>();
-      const rememberServedJobDetails = (frames: readonly AgentStreamFrame[]) => {
-        const details = new Set<string>();
+      const bodies = new Map<string, string>();
+      const noteBodies = (entries: readonly Record<string, unknown>[]) =>
+        entries.forEach((entry, index) => {
+          if (entry.customType === "tool_execution_start") {
+            const result = entries[index + 1]?.message as Record<string, unknown> | undefined;
+            bodies.set(`${String(entry.id)} data`, String(result?.toolCallId));
+          } else if (entry.customType === "async-result") {
+            bodies.set(`${String(entry.id)} details`, `e:omp:${String(entry.id)}`);
+          }
+        });
+      noteBodies(branch);
+      const drawn = (frames: readonly AgentStreamFrame[]) => {
+        const rows = new Set<string>();
         for (const frame of frames) {
-          const key = frame.kind === "message" ? jobCards.get(frame.message.id) : undefined;
-          if (key === undefined) continue;
-          details.add(key);
-          servedJobDetails.add(key);
+          if (frame.kind !== "message") continue;
+          rows.add(frame.message.id);
+          for (const part of frame.message.parts) {
+            if (part.type === "tool-call") rows.add(part.toolCallId);
+          }
         }
-        return details;
+        return rows;
       };
+      const shownFrames = () =>
+        natsState.published.flatMap((item) => {
+          if (item.subject !== framesSubject && !item.subject.startsWith("inbox-")) return [];
+          const payload = JSON.parse(new TextDecoder().decode(item.data)) as {
+            readonly frames?: AgentStreamFrame[];
+            readonly kind?: string;
+          };
+          if (Array.isArray(payload.frames)) return payload.frames;
+          return payload.kind === undefined ? [] : [payload as AgentStreamFrame];
+        });
 
       for (let request = 0; request < 2; request++) {
         for (const entry of branch) writtenCardIdentity(entry);
       }
 
+      const file = new Map<string, unknown>();
+      const write = (entries: readonly Record<string, unknown>[]) => {
+        for (const entry of entries) file.set(String(entry.id), entry);
+      };
+      write(branch);
       const { context, fixture } = await bootDirectSession("reads-through-extension", {
         branch,
         entries: [...branch],
+        entryOf: (id) => file.get(id),
       });
       let pages = 0;
       const twoPages = async (earlier: string | null | undefined) => {
@@ -21245,19 +21286,19 @@ describe("envoy OMP extension", () => {
             `inbox-page-${pages++}`
           );
           expect(read.frames.length).toBeGreaterThan(0);
-          const servedInPage = rememberServedJobDetails(read.frames);
-          const added = [...readsSince(before, reads).keys()].filter(
-            (key) => !servedInPage.has(key)
-          );
-          expect(added.filter(named)).toEqual([]);
-          expect(added.length).toBeLessThanOrEqual(read.frames.length);
+          const added = readsSince(before, reads);
+          const keys = [...added.keys()].filter(named);
+          expect(keys.filter((key) => !bodies.has(key))).toEqual([]);
+          const rows = drawn(read.frames);
+          expect(keys.filter((key) => !rows.has(bodies.get(key) ?? ""))).toEqual([]);
+          expect(keys.length).toBeLessThanOrEqual(rows.size);
+          expect(added.size - keys.length).toBeLessThanOrEqual(read.frames.length);
           cursor = read.earlier;
         }
       };
 
       const beforeArm = new Map(reads);
       const replay = await armedReplay();
-      rememberServedJobDetails(replay.frames);
       const armed = [...readsSince(beforeArm, reads).keys()];
       expect(armed.filter((key) => !named(key) || beforeArm.has(key))).toEqual([]);
       await twoPages(replay.earlier);
@@ -21277,20 +21318,36 @@ describe("envoy OMP extension", () => {
 
       const moved = [...branch.slice(0, -6), ...storedSession(2, reads, "n", session).slice(-4)];
       branch.splice(0, branch.length, ...moved);
+      write(branch);
+      noteBodies(branch);
       await fixture.handlers.get("session_tree")?.(
         { newLeafId: (moved.at(-1) as { id: string }).id },
         context
       );
       const replayAfterMove = await armedReplay();
-      rememberServedJobDetails(replayAfterMove.frames);
       await twoPages(replayAfterMove.earlier);
       await request();
 
       expect([...reads].filter(([key, count]) => named(key) && count > 1)).toEqual([]);
-      const jobDetailKeys = new Set(jobCards.values());
+      const stamps = branch.flatMap((entry) =>
+        entry.customType === "entry_patch" ? [`${String(entry.id)} data`] : []
+      );
+      expect(stamps.length).toBeGreaterThan(0);
+      expect(stamps.filter((key) => !reads.has(key))).toEqual([]);
+      const shownJobs = new Set(
+        shownFrames().flatMap((frame) =>
+          frame.kind === "message" && frame.message.backgroundJobs !== undefined
+            ? [frame.message.id]
+            : []
+        )
+      );
+      const jobDetails = [...bodies].filter(([key]) => key.endsWith(" details"));
+      const servedJobDetails = new Set(
+        jobDetails.flatMap(([key, id]) => (shownJobs.has(id) ? [key] : []))
+      );
       expect(servedJobDetails.size).toBeGreaterThan(0);
-      expect(servedJobDetails.size).toBeLessThan(jobDetailKeys.size);
-      expect(new Set([...reads.keys()].filter((key) => jobDetailKeys.has(key)))).toEqual(
+      expect(servedJobDetails.size).toBeLessThan(jobDetails.length);
+      expect(new Set(jobDetails.flatMap(([key]) => (reads.has(key) ? [key] : [])))).toEqual(
         servedJobDetails
       );
       await fixture.handlers.get("session_shutdown")?.({}, context);
@@ -21570,6 +21627,169 @@ describe("envoy OMP extension", () => {
       );
       expect(answered.size).toBeGreaterThan(0);
       expect([...reached].filter((text) => !answered.has(text))).toEqual([]);
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    });
+
+    const INTERRUPTED = {
+      content: [{ text: "Reading the", type: "text" }],
+      errorId: 0x0400_0000,
+      errorMessage: "Request was aborted",
+      model: "claude-opus-5",
+      provider: "anthropic",
+      role: "assistant",
+      stopReason: "aborted",
+    };
+    const ABORT_FLAG = 0x0800_0000;
+    const messageBranch = () => {
+      const branch: Record<string, unknown>[] = [];
+      const append = (message: Record<string, unknown>) => {
+        branch.push({
+          type: "message",
+          id: `m${branch.length}`,
+          parentId: branch.at(-1)?.id ?? null,
+          timestamp: new Date(Number(message.timestamp)).toISOString(),
+          message,
+        });
+      };
+      return { append, branch };
+    };
+
+    for (const [walk, pagedBefore] of [
+      ["a history read's walk of the branch", false],
+      ["a history read's walk grown over the reply from a page read before its message_end", true],
+    ] as const) {
+      test(`${walk} draws no line under a reply a person interrupted on a later page, after the release rewrote its errorId`, async () => {
+        const { append, branch } = messageBranch();
+        let at = Date.now();
+        append({
+          role: "user",
+          content: [{ type: "text", text: "Fix the build." }],
+          timestamp: at,
+        });
+        const { context, fixture } = await bootDirectSession("stop-generator-walk", {
+          branch,
+          entries: branch,
+        });
+        await armedReplay();
+        const turns = async (count: number) => {
+          for (let index = 0; index < count; index += 1) {
+            at += 1;
+            const message = {
+              role: "user",
+              content: [{ type: "text", text: `Turn ${index}.` }],
+              timestamp: at,
+            };
+            append(message);
+            await fixture.handlers.get("message_end")?.({ message }, context);
+          }
+        };
+        await turns(AGENT_STREAM_LIMITS.historyMessages + 10);
+        const evicted = await controlAnswer({ type: "replay", v: 1 }, "inbox-stop-walk-replay");
+        if (pagedBefore) {
+          await controlAnswer(
+            { type: "history", v: 1, before: evicted.earlier },
+            "inbox-stop-walk-0"
+          );
+        }
+
+        at += 1;
+        const reply = at;
+        const appended = { ...INTERRUPTED, timestamp: reply };
+        await fixture.handlers.get("message_end")?.(
+          { message: structuredClone(appended) },
+          context
+        );
+        append({ ...structuredClone(appended), errorId: ABORT_FLAG });
+        await controlAnswer(
+          { type: "history", v: 1, before: evicted.earlier },
+          "inbox-stop-walk-1"
+        );
+
+        await turns(AGENT_STREAM_LIMITS.historyMessages + 10);
+        const replay = await controlAnswer({ type: "replay", v: 1 }, "inbox-stop-walk-replay-2");
+        const page = await controlAnswer(
+          { type: "history", v: 1, before: replay.earlier },
+          "inbox-stop-walk-2"
+        );
+        const paged = page.frames.flatMap((frame) =>
+          frame.kind === "message" ? [frame.message.id] : []
+        );
+        expect(paged).toContain(`a${reply}`);
+        expect(paged).not.toContain(`e:omp:failed:a${reply}`);
+        await fixture.handlers.get("session_shutdown")?.({}, context);
+      });
+    }
+
+    test("the journal's first read of the branch draws no line under a reply a person interrupted, after the release rewrote its errorId", async () => {
+      const { append, branch } = messageBranch();
+      const { context, fixture } = await bootDirectSession("stop-branch-projection", {
+        branch,
+        entries: branch,
+      });
+      await attachViewer();
+      const at = Date.now();
+      const appended = { ...INTERRUPTED, timestamp: at };
+      await fixture.handlers.get("message_end")?.({ message: structuredClone(appended) }, context);
+      append({ ...structuredClone(appended), errorId: ABORT_FLAG });
+
+      const replay = await controlAnswer({ type: "replay", v: 1 }, "inbox-stop-projection");
+      const published = natsState.published.flatMap((each) =>
+        each.subject === framesSubject
+          ? [JSON.parse(new TextDecoder().decode(each.data)) as AgentStreamFrame]
+          : []
+      );
+      const drawn = [...published, ...replay.frames].flatMap((frame) =>
+        frame.kind === "message" ? [frame.message.id] : []
+      );
+      expect(drawn).toContain(`a${at}`);
+      expect(drawn).not.toContain(`e:omp:failed:a${at}`);
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    });
+
+    test("a failed reply the ring heard end before the journal took it keeps its notice right after it while the session runs on", async () => {
+      const { append, branch } = messageBranch();
+      let at = Date.now();
+      append({ role: "user", content: [{ type: "text", text: "Fix the build." }], timestamp: at });
+      const { context, fixture } = await bootDirectSession("notice-place", {
+        branch,
+        entries: branch,
+      });
+      await armedReplay();
+      at += 1;
+      const reply = at;
+      const failed = {
+        content: [],
+        errorMessage: "429 Too Many Requests",
+        model: "claude-opus-5",
+        provider: "anthropic",
+        role: "assistant",
+        stopReason: "error",
+        timestamp: reply,
+      };
+      await fixture.handlers.get("message_end")?.({ message: structuredClone(failed) }, context);
+      append(structuredClone(failed));
+      for (let index = 0; index < 3; index += 1) {
+        at += 1;
+        const message = {
+          role: "user",
+          content: [{ type: "text", text: `Turn ${index}.` }],
+          timestamp: at,
+        };
+        append(message);
+        await fixture.handlers.get("message_end")?.({ message }, context);
+      }
+
+      const replay = await controlAnswer({ type: "replay", v: 1 }, "inbox-notice-place");
+      const drawn = replay.frames.flatMap((frame) =>
+        frame.kind === "message" ? [frame.message.id] : []
+      );
+      expect(drawn.slice(drawn.indexOf(`a${reply}`))).toEqual([
+        `a${reply}`,
+        `e:omp:failed:a${reply}`,
+        `u${reply + 1}`,
+        `u${reply + 2}`,
+        `u${reply + 3}`,
+      ]);
       await fixture.handlers.get("session_shutdown")?.({}, context);
     });
 
@@ -22570,15 +22790,23 @@ describe("envoy OMP extension", () => {
       body: unknown,
       reads: string[],
       cut: () => boolean = () => true
-    ): Record<string, unknown> =>
-      Object.defineProperty(entry, field, {
-        enumerable: true,
-        get: () => {
-          if (!cut()) return body;
-          reads.push(`${String(entry.id)}.${field}`);
-          throw new Error(`the ${field} of ${String(entry.id)}, before the cut, was read`);
-        },
-      });
+    ): Record<string, unknown> => {
+      const behind = (target: Record<string, unknown>, key: string, value: unknown) =>
+        Object.defineProperty(target, key, {
+          enumerable: true,
+          get: () => {
+            if (!cut()) return value;
+            reads.push(`${String(entry.id)}.${key}`);
+            throw new Error(`the ${key} of ${String(entry.id)}, before the cut, was read`);
+          },
+        });
+      if (field === "content") return behind(entry, "content", body);
+      const { content, details, ...inMemory } = body as Record<string, unknown>;
+      const message: Record<string, unknown> = { ...inMemory };
+      behind(message, "content", content);
+      if (details !== undefined) behind(message, "details", details);
+      return Object.assign(entry, { message });
+    };
 
     const pictureTurn = (address: string) => ({
       role: "user",

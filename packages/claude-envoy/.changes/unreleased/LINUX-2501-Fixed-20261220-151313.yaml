@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The live view of a Codex session now shows a turn that failed or was stopped: an error the
+  turn ended with, or a stop for any reason but a person's interrupt, shows the error's words,
+  else for a budget stop the words Codex's terminal shows for it and for another stop its reason,
+  under `Codex:` in the place of the turn's end, after the words and calls the turn wrote, live,
+  on a replay, on a page of earlier turns and after a restart. Before, it showed nothing, though
+  Codex's own terminal shows the error.
+time: 2026-12-20T15:13:13Z
+custom:
+  Issue: LINUX-2501

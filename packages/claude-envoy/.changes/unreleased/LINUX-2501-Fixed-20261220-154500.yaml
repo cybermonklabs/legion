@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  The Codex plugin now follows a moved or replaced rollout more safely. A hook context written
+  while the session's rollout is away from its path keeps no record, so it no longer names an
+  earlier context of the same words that another writer put in. A new file that takes the
+  rollout's path is named as a restart names it, never by an answer given for the same byte of
+  the file before. A subagent's rollout is let go once the subagent has ended and its rollout is
+  read through, and followed again when a later record names the subagent. A running
+  subagent's page and pictures are read through the file its follower holds, so they still
+  answer after its rollout left its path.
+time: 2026-12-20T15:45:00Z
+custom:
+  Issue: LINUX-2501

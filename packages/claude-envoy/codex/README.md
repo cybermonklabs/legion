@@ -80,16 +80,16 @@ npx --package @sjawhar/codex-envoy dispatch login --device --person <address>
 The SessionStart answers hook leaves messages marked `targeted: true` out of its reference list
 until this session has taken them, including on resume before their frames arrive.
 During a turn, PostToolUse records a take only after its hook output has flushed to Codex.
-Only the root's PostToolUse takes from the inbox: one where Codex names no `agent_id` and the thread ID in the `transcript_path` rollout file name is the `session_id`.
+Only the root's hooks take from the inbox, with no `agent_id` and a thread ID in the `transcript_path` rollout file name that matches `session_id`.
 A spawned sub-agent, the inline `/review` delegate and a hosted worker (from Codex source analysis; no run has tested one), which Codex runs with the root's `session_id` but their own rollouts, take nothing; so does a call with no transcript path. Their messages wait for the root's next tool call or the turn-end sweep.
 The inbox's `taken/` rename is only a reservation.
-Idle deliveries and the turn-end sweep use `codex queue`; its successful return means stored,
-not consumed.
-A status line (an Envoy inbound outage, or its end) never goes to `codex queue`: it waits in its thread's own inbox for the hook's next tool call, so it starts no turn. One longer than a hook context is cut in its middle.
-Before each run, the server keeps the fitted queue argument, with the message's take and its original recipient, in the thread's inbox under `codex-inbox/<encoded-thread>/sent/`.
-It records a take only when a transcript user row holds that argument and a version-7 client id that `codex queue` made during that run.
-A row of the same words typed at the terminal, or written before the run, takes nothing.
-Where two queued messages hold the same words, each row takes the message of the run that made its client id.
+Idle deliveries and the turn-end sweep use Codex's `thread/queue/add`.
+Ordinary sessions use the local app-server daemon or an app server of the plugin's own, and managed workers use their private Unix socket.
+The queue's answer confirms storage. A transcript row carrying the exact client ID confirms consumption for an ordinary session.
+The server keeps the fitted queue text's digest and the original recipient in `codex-inbox/<encoded-thread>/sent/<client id>.json`.
+A managed Send keeps its native client ID through handoff and recovery. The managed lifecycle records its take from the protected parent input receipt or confirmed hook completion.
+A status line for an Envoy outage or recovery waits for PostToolUse and starts no turn. A line longer than one hook context is cut in its middle.
+When SessionStart context exceeds the hook's limit, Codex receives the start and the rest waits for the next prompt, tool call or turn-end sweep.
 A person's Send and a card are taken alike.
 Each later read of the transcript, after a server restart too, records the same takes, and a take keeps its original recipient across `/new`; reading the inbox at startup alone records no take.
 Cards carry a separate take id, not the id that describes a person's own user turn.

@@ -93,7 +93,10 @@ test("the live view shows a person's shell command, its output and its exit stat
     const own = frontLiveView(page).getByTestId("agent-message-user");
     await expect(own).toContainText(COMMAND_LINE);
     await expect(own).toContainText(OUTPUT);
-    await expect(own).toContainText("The command ended with exit status 1.");
+    const terminal = own.getByTestId("agent-terminal");
+    await expect(terminal).toContainText("$ cat missing.txt");
+    await expect(terminal).toContainText("exit 1");
+    await expect(own).not.toContainText("The command ended with exit status 1.");
 
     await expect(frontLiveView(page).getByTestId("agent-message-assistant")).toHaveCount(0);
     await expect(frontLiveView(page).getByTestId("agent-dispatch-reply")).toHaveCount(0);

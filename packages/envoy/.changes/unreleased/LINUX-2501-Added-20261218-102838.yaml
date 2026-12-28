@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  Dispatch's live socket takes the state frames an agent view names (`frames`, such as `plan`
+  and `subagents`) and passes them into each replay request for that view, so a session's
+  replay holds them only for a page that reads them; a page that names none, as an older one,
+  gets the replay it got before.
+time: 2026-12-18T10:28:38Z
+custom:
+    Issue: LINUX-2501

@@ -17,7 +17,7 @@ function paint(
   previous?: PaintOutlets,
   next = noOutlets
 ): ReadonlyMap<HTMLElement, HTMLElement> {
-  const slices = reconcileMarkdown(live, draft, previous, next, undefined, Infinity, false);
+  const slices = reconcileMarkdown(live, draft, previous, next, undefined, Infinity);
   for (let step = slices.next(); ; step = slices.next()) {
     if (step.done) return step.value;
   }
@@ -87,7 +87,7 @@ test("equal Mermaid keeps its whole figure while an open fence restores the auth
 
   const open = draftOf(html);
   const pre = open.firstElementChild as HTMLPreElement;
-  const slices = reconcileMarkdown(live, open, noOutlets, noOutlets, pre, Infinity, false);
+  const slices = reconcileMarkdown(live, open, noOutlets, noOutlets, pre, Infinity);
   for (const _slice of slices) {
   }
   expect(live.firstElementChild).toBe(pre);

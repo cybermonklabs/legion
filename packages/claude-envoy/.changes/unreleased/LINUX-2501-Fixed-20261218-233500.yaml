@@ -1,0 +1,61 @@
+kind: Fixed
+body: |-
+  The Codex live view follows multi-agent V2 subagents from Codex's activity records, and the
+  terminal's `create_thread` tasks, as subagents with their own state. A V2 subagent is named by its
+  place in the agent tree and its nickname, never by the task Codex keeps encrypted, and a forked
+  subagent is read from its own history, not the parent's turns its file copies. It titles MCP and
+  task-tool calls, draws `update_plan` as the session's to-do list where Codex has it on, and shows
+  nested MCP, client tool, web search, picture and sleep calls; a hosted web search or picture
+  is one call, titled by its words. A command stays in progress only while Codex's output says its
+  process runs, so a command Codex refused reads final, in the session's rows and a subagent's rows
+  alike. A call left with no result reads incomplete once Codex records its turn's end
+  (`task_complete`, `turn_aborted`) or the earlier Codex process that wrote it has ended, also in a
+  session taken up later, on a page and, once a subagent has ended, on its page; a row
+  that comes while a call runs ends no turn, and neither does a plugin that starts again while the
+  same Codex process runs. A subagent whose turn failed reads failed, and a
+  `send_message_to_thread`, a `wait_threads`, a `fork_thread`, or a `create_thread` that failed or
+  was cut off is a call titled by its tool's name that asks for no task, on a subagent's page; a
+  `send_message_to_thread` or `wait_threads` result lists no task and a `followup_task` asks for
+  none, since none of them starts one, and one that hands a subagent that had ended a later task
+  runs it again as that call's work, while the call that started it keeps the end of its run,
+  also where the rollout is read again after `codex resume` or a plugin restart, which reads the
+  parent's rollout before the subagent's own: such a call, a task tool's
+  `send_message_to_thread` and a V1 `send_input` with no `wait` before it among them, takes the
+  subagent's next run once the subagent's own rollout gives the end of the run before, where that
+  end is dated before the call, so the call that started it keeps that end; a V1
+  `send_input` whose record names its subagent `not_found`, as Codex writes one that failed, runs
+  nothing.
+  A V2 message reads as ciphertext unless its call's record says nothing of it was encrypted
+  (an empty `encrypted_function_args`), as Codex decides itself, never by its look. A queued line
+  is named only when its words match the record kept for its client id, a line whose put-back fails
+  is kept and put back before the next take, a spill file's path is hidden only once the plugin's
+  own file confirms it, and a SessionStart line whose queueing fails waits to be queued again. A
+  hook context's record names only the context it was written for, so a context with the same
+  words that an older plugin wrote earlier shows under "senders not recorded"; a record an earlier
+  release wrote names no context. A call that started subagents or tasks now reads in progress
+  while any of them runs, then failed, incomplete or completed as they ended, with their end as its
+  own, so a V2 spawn ends when its subagent does, where it read completed at its own record unless
+  the subagent list had left one of them out. A subagent the list leaves out while it runs is
+  counted as running beside the ones it lists until a record ends it (an activity, a `wait`,
+  `close_agent` or `wait_agent` report, or the end of its own turn), where it was counted as
+  ended. One an earlier process ran is left out as ended, at that process's end, and its call
+  reads incomplete; once ended, a subagent left out leaves the count at the session's next turn,
+  as one listed leaves the list, and the row of its call keeps it as it showed it then. A
+  command whose output says its process exited before Codex wrote its record now takes that
+  record's status and exit code once it comes, where it read completed with no exit code. A tool
+  result that lists a picture now holds the `[image]` line in the picture's place for viewers older
+  than the list, as the other publishers write it, so a line `[image]` of the tool's own stays
+  shown. A code-mode script's nested picture view is titled by the picture's path, not the `file:`
+  URI Codex 0.171.0 records. A subagent's page now lists the pictures its rows hold, as the
+  session's rows do, with their bytes read again from the subagent's own rollout. A subagent's
+  own `create_thread` or `fork_thread` task is now one of the session's subagents under that call,
+  counted among the pinned subagents while it runs and drawn as a subagent row with its own page,
+  where the subagent's page drew it as a plain call. A call a person's stop cut, whose whole output is one
+  of Codex's own forms for it (`aborted by user after …`, an `exec_command`'s wall time then
+  `aborted by user`, or `aborted before dispatch`), reads incomplete, where it read completed.
+  A subagent's page reads a call whose record has come as that record says. A multi-agent V2
+  subagent's message to its parent, its final answer among them, names the subagent it is from by
+  its author, as a V1 notice names it by its `agent_path`.
+time: 2026-12-18T23:35:00Z
+custom:
+  Issue: LINUX-2501

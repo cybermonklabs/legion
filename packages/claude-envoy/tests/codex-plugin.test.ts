@@ -3,6 +3,7 @@ import { lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "
 import { join, resolve } from "node:path"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import codexHooks from "../codex/hooks/hooks.json" with { type: "json" }
+import { SESSION_END_HOOK_TIMEOUT_MS, SESSION_START_HOOK_TIMEOUT_MS } from "../hooks/codex-hook-bounds"
 import { buildCodexPlugin, CODEX_EXPLICIT_SKILLS, codexSkill, parseMode } from "../scripts/build"
 
 const packageRoot = resolve(import.meta.dir, "..")
@@ -147,7 +148,34 @@ describe("the built Codex plugin", () => {
     expect(skills).toEqual(readdirSync(join(packageRoot, "skills")).sort())
     expect(skills).toContain("envoy")
     expect(skills).not.toContain("sdd")
-    expect(JSON.parse(readFileSync(join(out, "hooks", "hooks.json"), "utf8"))).toEqual(codexHooks)
+    const hooks: typeof codexHooks = JSON.parse(readFileSync(join(out, "hooks", "hooks.json"), "utf8"))
+    expect(hooks).toEqual(codexHooks)
+    expect(Object.keys(hooks.hooks).sort()).toEqual([
+      "PostToolUse",
+      "SessionEnd",
+      "SessionStart",
+      "Stop",
+      "UserPromptSubmit",
+    ])
+    expect(hooks.hooks["UserPromptSubmit"]).toEqual(hooks.hooks["PostToolUse"])
+    const stopHooks = hooks.hooks.Stop.flatMap((group) => group.hooks)
+    expect(stopHooks).toEqual([
+      {
+        type: "command",
+        command: `bun --no-env-file --config=/dev/null "\${PLUGIN_ROOT}/dist/session-hook.js" stop-open-asks --host codex`,
+        timeout: 20,
+      },
+    ])
+    const allHooks = Object.values(hooks.hooks).flat().flatMap((group) => group.hooks)
+    const commands = allHooks.map(({ command }) => command)
+    const sessionHooks = commands.filter((command) => command.includes("session-hook.js"))
+    expect(sessionHooks.length).toBeGreaterThan(0)
+    for (const command of sessionHooks) expect(command).toEndWith("--host codex")
+    expect(commands.some((command) => command.endsWith('codex-hook.js" session-end'))).toBe(true)
+    const timeoutOf = (ending: string): number[] =>
+      allHooks.filter((hook) => hook.command.endsWith(ending)).map((hook) => hook.timeout * 1000)
+    expect(timeoutOf('codex-hook.js" session-start')).toEqual([SESSION_START_HOOK_TIMEOUT_MS])
+    expect(timeoutOf('codex-hook.js" session-end')).toEqual([SESSION_END_HOOK_TIMEOUT_MS])
   })
 
   // If this test fails because it is brittle, delete it.

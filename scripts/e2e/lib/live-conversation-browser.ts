@@ -1,12 +1,18 @@
 import { createRequire } from "node:module";
 import {
   AGENT_STREAM_HISTORY_PROBE,
+  type AgentStreamHistoryPageRead,
   type AgentStreamTurnFrame,
   DISPATCH_AGENT_HISTORY_PROBE_HEADER,
   isAgentStreamTurnFrame,
+  pictureCaption,
+  pictureSyntax,
+  readAgentStreamHistoryPage,
+  readAgentStreamImagePiece,
 } from "@legion/contracts";
-import type { BrowserType, Page, Request, Route } from "@playwright/test";
-import { historyProbesOwed, noteWatchedRows, type RowWatch } from "./live-conversation-check";
+import type { Browser, BrowserType, Locator, Page, Request, Route } from "@playwright/test";
+import { pickDeliveryMode } from "./delivery-mode";
+import { noteWatchedRows, type Report, type RowWatch } from "./live-conversation-check";
 import {
   type Budget,
   blocks,
@@ -23,11 +29,27 @@ const rowWatchBinding = "__liveConversationRowWatch";
 const require = createRequire(new URL("../../../packages/dispatch/package.json", import.meta.url));
 const { chromium }: { chromium: BrowserType } = require("@playwright/test");
 const probeHeader = DISPATCH_AGENT_HISTORY_PROBE_HEADER.toLowerCase();
+const HELD_TURN_DRAW_MS = 5000;
+const REENCODED_HEADERS: Readonly<Record<string, true>> = {
+  "content-encoding": true,
+  "content-length": true,
+  "transfer-encoding": true,
+};
+
+function historyPageSession(url: URL, origin: string): string | undefined {
+  const before = url.searchParams.get("before");
+  if (url.origin !== origin || before === null || before === AGENT_STREAM_HISTORY_PROBE) {
+    return undefined;
+  }
+  return /^\/api\/v1\/agents\/([^/]+)\/stream\/history$/.exec(url.pathname)?.[1];
+}
 
 export type Wire = { frame: Fields; mode: "frame" | "replay" | "page" };
-export type HistoryRead = { status: number; frames: number; earlier: boolean };
+export type HistoryRead = { status: number; frames: number; earlier: boolean; bodyRead: boolean };
+
 export type HistoryProbeResponse = { url: string; status: number; probeHeader: boolean };
 export type SendMode = "steer" | "aside";
+export type ComposerPicture = { name: string; mimeType: string; buffer: Buffer };
 export type HeldAnswer = {
   readonly stored: Promise<{ status: number; request: Fields; answer: Fields }>;
   readonly stop: () => Promise<void>;
@@ -100,6 +122,7 @@ type SendWatchWindow = Window & {
   };
 };
 export type StoredSend = { id: string; body: string; watch?: SendWatch };
+export type FormQuestion = { question: string; choices: string[] };
 export type Row = {
   dispatchTurn: string | null;
   event: { source: string | null; body: string | null; expanded: string | null };
@@ -107,10 +130,18 @@ export type Row = {
   id: string;
   model: string;
   pending: boolean;
+  pictures: boolean[];
   reasoning: string[];
   testId: string;
   text: string[];
-  tools: { name: string; args: string; output: string }[];
+  tools: {
+    callId: string | null;
+    name: string;
+    title: string;
+    args: string;
+    output: string;
+    form: FormQuestion[];
+  }[];
 };
 
 export class ConversationPage {
@@ -120,12 +151,20 @@ export class ConversationPage {
   readonly historyProbeErrors: string[] = [];
   readonly historyProbeResponses: HistoryProbeResponse[] = [];
   readonly historyProbeFailures: string[] = [];
-  private readonly probesInFlight = new Map<Request, number>();
+  private readonly probesInFlight = new Set<Request>();
+  readonly documentProbes = {
+    historyProbeErrors: [] as string[],
+    historyProbeResponses: [] as HistoryProbeResponse[],
+  };
   readonly pages: HistoryRead[] = [];
   readonly page: Page;
   readonly url: string;
   session = "";
   olderDispatch = false;
+  predatesEventRows = false;
+  recordsReference = false;
+  beside: ConversationPage | undefined;
+  readonly recorded: Report[] = [];
   private document = 0;
   private readonly foldedBodies = new Map<string, string>();
   private rowWatch: RowWatch | undefined;
@@ -143,7 +182,18 @@ export class ConversationPage {
       if (message.type() !== "error") return;
       this.errors.push("browser console error");
       const at = message.location().url;
-      if (this.isHistoryProbe(at)) this.historyProbeErrors.push(at);
+      if (!this.isHistoryProbe(at)) return;
+      this.historyProbeErrors.push(at);
+      this.documentProbes.historyProbeErrors.push(at);
+    });
+    page.on("framenavigated", (frame) => {
+      if (frame !== page.mainFrame()) return;
+      this.document++;
+      this.foldedBodies.clear();
+      this.clearOwnCapture();
+      this.probesInFlight.clear();
+      this.documentProbes.historyProbeErrors.length = 0;
+      this.documentProbes.historyProbeResponses.length = 0;
     });
     page.on("websocket", (socket) => {
       if (new URL(socket.url()).pathname !== "/ws/live") return;
@@ -174,34 +224,19 @@ export class ConversationPage {
       });
     });
     page.on("request", (request) => {
-      if (this.isHistoryProbe(request.url())) this.probesInFlight.set(request, this.document);
+      if (this.isHistoryProbe(request.url())) this.probesInFlight.add(request);
     });
     page.on("response", (response) => {
-      if (this.isHistoryProbe(response.url())) {
-        this.probesInFlight.delete(response.request());
-        this.historyProbeResponses.push({
-          probeHeader: response.request().headers()[probeHeader] === "true",
-          status: response.status(),
-          url: response.url(),
-        });
-        return;
+      if (!this.isHistoryProbe(response.url())) return;
+      const answer = {
+        probeHeader: response.request().headers()[probeHeader] === "true",
+        status: response.status(),
+        url: response.url(),
+      };
+      this.historyProbeResponses.push(answer);
+      if (this.probesInFlight.delete(response.request())) {
+        this.documentProbes.historyProbeResponses.push(answer);
       }
-      const url = new URL(response.url());
-      const before = url.searchParams.get("before");
-      const session = /^\/api\/v1\/agents\/([^/]+)\/stream\/history$/.exec(url.pathname)?.[1];
-      if (
-        url.origin !== this.url ||
-        session === undefined ||
-        before === null ||
-        before === AGENT_STREAM_HISTORY_PROBE
-      ) {
-        return;
-      }
-      const document = this.document;
-      void response.json().then(
-        (body: unknown) => this.capturePage(document, session, response.status(), fields(body)),
-        () => this.capturePage(document, session, response.status(), {})
-      );
     });
     page.on("requestfailed", (request) => {
       if (!this.isHistoryProbe(request.url())) return;
@@ -210,11 +245,8 @@ export class ConversationPage {
     });
   }
 
-  historyProbesOwed(): string[] {
-    const inFlight = [...this.probesInFlight]
-      .filter(([, document]) => document === this.document)
-      .map(([request]) => request.url());
-    return historyProbesOwed(inFlight, this);
+  historyProbesInFlight(): string[] {
+    return [...this.probesInFlight].map((request) => request.url());
   }
 
   private isHistoryProbe(address: string): boolean {
@@ -233,23 +265,73 @@ export class ConversationPage {
     );
   }
 
-  private capturePage(document: number, session: string, status: number, body: Fields): void {
+  async routeHistoryPages(): Promise<void> {
+    await this.page.route(
+      (url) => historyPageSession(url, this.url) !== undefined,
+      (route) => this.answerHistoryPage(route)
+    );
+  }
+
+  private async answerHistoryPage(route: Route): Promise<void> {
+    const document = this.document;
+    const session = historyPageSession(new URL(route.request().url()), this.url);
+    const response = await route.fetch().catch(() => undefined);
+    if (response === undefined) {
+      await route.abort().catch(() => {});
+      return;
+    }
+    const body = await response.body().catch(() => undefined);
+    let page: AgentStreamHistoryPageRead | undefined;
+    let image = false;
+    try {
+      const read: unknown = body === undefined ? undefined : JSON.parse(body.toString("utf8"));
+      if (session !== undefined) {
+        const sessionID = decodeURIComponent(session);
+        page = readAgentStreamHistoryPage(read, sessionID);
+        image = readAgentStreamImagePiece(read, sessionID) !== undefined;
+      }
+    } catch {
+      page = undefined;
+    }
+    if (session !== undefined && !image)
+      this.capturePage(document, session, response.status(), page);
+    if (body === undefined) {
+      await route.abort().catch(() => {});
+      return;
+    }
+    const headers = Object.fromEntries(
+      Object.entries(response.headers()).filter(
+        ([name]) => REENCODED_HEADERS[name.toLowerCase()] !== true
+      )
+    );
+    await route.fulfill({ body, headers, status: response.status() }).catch(() => {});
+  }
+
+  private capturePage(
+    document: number,
+    session: string,
+    status: number,
+    body: AgentStreamHistoryPageRead | undefined
+  ): void {
     if (document !== this.document || decodeURIComponent(session) !== this.session) return;
-    const frames = blocks(body.frames);
+    const frames = blocks(body?.frames);
     for (const frame of frames) this.frames.push({ frame, mode: "page" });
-    this.pages.push({ earlier: typeof body.earlier === "string", frames: frames.length, status });
+    this.pages.push({
+      bodyRead: body !== undefined,
+      earlier: body?.earlier !== undefined,
+      frames: frames.length,
+      status,
+    });
   }
 
   async open(session: string, responding = true): Promise<void> {
-    this.document++;
-    this.foldedBodies.clear();
-    this.clearCapture();
     this.session = session;
     await this.page.goto(`${this.url}/agents/${encodeURIComponent(session)}/live`, {
       waitUntil: "domcontentloaded",
     });
     await this.page.getByTestId("agent-thread").waitFor({ timeout: 60000 });
     await this.waitResponder(0, responding);
+    await this.beside?.open(session, responding);
   }
 
   async waitResponder(from: number, responding = true): Promise<void> {
@@ -265,9 +347,6 @@ export class ConversationPage {
   }
 
   async reload(): Promise<void> {
-    this.document++;
-    this.foldedBodies.clear();
-    this.clearCapture();
     await this.page.reload({ waitUntil: "domcontentloaded" });
     await this.waitResponder(0);
     await this.replayed();
@@ -283,6 +362,11 @@ export class ConversationPage {
   }
 
   clearCapture(): void {
+    this.clearOwnCapture();
+    this.beside?.clearCapture();
+  }
+
+  private clearOwnCapture(): void {
     this.frames.length = 0;
     this.replies.length = 0;
     this.pages.length = 0;
@@ -312,6 +396,7 @@ export class ConversationPage {
       this.signal
     );
     if (page.status !== 200) throw new Error(`Load earlier turns: HTTP ${page.status}`);
+    if (!page.bodyRead) throw new Error("Load earlier turns: the page's body could not be read");
     if (page.frames > 0) {
       await waitFor(
         "the thread to draw the history page",
@@ -328,11 +413,18 @@ export class ConversationPage {
   async send(
     message: string,
     reader: ReaderTarget = "history",
-    { mode = "steer", held }: { mode?: SendMode; held?: HeldAnswer } = {}
+    {
+      mode = "steer",
+      held,
+      picture,
+    }: { mode?: SendMode; held?: HeldAnswer; picture?: ComposerPicture } = {}
   ): Promise<StoredSend> {
     const composer = this.page.getByTestId("agent-composer");
-    await this.page.getByRole("combobox", { name: "Delivery mode" }).selectOption(mode);
-    await composer.locator("textarea").fill(message);
+    await pickDeliveryMode(this.page.getByRole("combobox", { name: "Delivery mode" }), mode);
+    const box = composer.locator("textarea");
+    await box.fill(message);
+    const written =
+      picture === undefined ? message : await this.attachPicture(composer, box, message, picture);
     const url = `${this.url}/api/v1/agents/${encodeURIComponent(this.session)}/messages`;
     await this.page.getByTestId("agent-thread").evaluate(
       (viewport, { url, reader }) => {
@@ -644,7 +736,7 @@ export class ConversationPage {
           (response) =>
             response.url() === url &&
             response.request().method() === "POST" &&
-            fields(response.request().postDataJSON()).body === message,
+            fields(response.request().postDataJSON()).body === written,
           { timeout: 60000 }
         );
         return {
@@ -662,7 +754,7 @@ export class ConversationPage {
         throw new Error(`The live page did not send in the ${mode} delivery mode`);
       }
       const { id, body, author } = stored.answer;
-      if (fields(author).kind !== "user" || typeof id !== "string" || !id || body !== message) {
+      if (fields(author).kind !== "user" || typeof id !== "string" || !id || body !== written) {
         throw new Error("Dispatch did not store the fixture user's exact Send text");
       }
       return { body, id };
@@ -670,6 +762,28 @@ export class ConversationPage {
       await this.endSendWatch().catch(() => {});
       throw error;
     }
+  }
+
+  private async attachPicture(
+    composer: Locator,
+    box: Locator,
+    words: string,
+    picture: ComposerPicture
+  ): Promise<string> {
+    await composer.locator('input[type="file"]').setInputFiles(picture);
+    const opening = `${words} ![${pictureCaption(picture.name)}](dispatch://agent/${this.session}/artifact/`;
+    return waitFor(
+      "the composer to add the uploaded picture's line",
+      async () => {
+        const draft = await box.inputValue();
+        return draft.startsWith(opening) &&
+          draft.slice(words.length + 1).replace(pictureSyntax(), "") === ""
+          ? draft
+          : undefined;
+      },
+      60000,
+      this.signal
+    );
   }
 
   async sendAndEndWatch(message: string): Promise<StoredSend> {
@@ -897,53 +1011,20 @@ export class ConversationPage {
 
   async rows(budget: Budget, expandTools: boolean, eventIds: ReadonlySet<string>): Promise<Row[]> {
     const thread = this.page.getByTestId("agent-thread");
-    if (expandTools) {
-      const collapsed = thread
-        .getByTestId("agent-tool-call")
-        .locator('button[aria-expanded="false"]');
-      while ((await collapsed.count()) > 0) {
-        await collapsed.first().click({ timeout: budget.remaining() });
-      }
-    }
-    if (eventIds.size > 0) {
-      const collapsed = thread
-        .getByTestId("agent-event-toggle")
-        .and(thread.locator('button[aria-expanded="false"]'));
-      const ids = await collapsed.evaluateAll((buttons) =>
-        buttons.map((button) =>
-          button.closest("[data-message-id]")?.getAttribute("data-message-id")
-        )
-      );
-      for (const id of ids) {
-        if (!id || !eventIds.has(id)) continue;
-        const row = thread.locator(`[data-message-id=${JSON.stringify(id)}]`);
-        const preview = await row.getByTestId("agent-event-body").textContent({
-          timeout: budget.remaining(),
-        });
-        if (preview !== null && !this.foldedBodies.has(id)) this.foldedBodies.set(id, preview);
-        await row.getByTestId("agent-event-toggle").click({ timeout: budget.remaining() });
-      }
-    }
-    const foldedReasoning = thread
-      .getByTestId("agent-reasoning-toggle")
-      .and(thread.locator('[aria-expanded="false"]'));
-    while ((await foldedReasoning.count()) > 0) {
-      await foldedReasoning.first().click({ timeout: budget.remaining() });
-    }
-    const rows = await thread.evaluate(
-      (root) => {
-        const visibleText = (element: Element | null) =>
-          element instanceof HTMLElement && element.getClientRects().length > 0
-            ? element.innerText
-            : "";
-        const exactText = (element: Element | null) =>
-          element !== null && element.getClientRects().length > 0 ? element.textContent : null;
-        return Array.from(root.querySelectorAll("[data-message-id]")).flatMap((node) => {
-          if (node.getClientRects().length === 0) return [];
-          const prose = Array.from(node.querySelectorAll(".dispatch-markdown"));
-          const reasoning = '[data-testid="agent-reasoning"]';
-          return [
-            {
+    for (;;) {
+      await this.#openFolds(thread, budget, expandTools, eventIds);
+      const read = await thread.evaluate(
+        async (root, { drawMs, ms, openRuns, openTools }) => {
+          const visibleText = (element: Element | null) =>
+            element instanceof HTMLElement && element.getClientRects().length > 0
+              ? element.innerText
+              : "";
+          const exactText = (element: Element | null) =>
+            element !== null && element.getClientRects().length > 0 ? element.textContent : null;
+          const rowOf = (node: Element): Row => {
+            const prose = Array.from(node.querySelectorAll(".dispatch-markdown"));
+            const reasoning = '[data-testid="agent-reasoning"]';
+            return {
               dispatchTurn: node.getAttribute("data-dispatch-turn"),
               event: {
                 source: exactText(node.querySelector('[data-testid="agent-event-source"]')),
@@ -956,26 +1037,400 @@ export class ConversationPage {
               id: node.getAttribute("data-message-id") ?? "",
               model: visibleText(node.querySelector('[data-testid="agent-message-model"]')),
               pending: node.querySelector("[data-markdown-pending]") !== null,
+              pictures: Array.from(
+                node.querySelectorAll('[data-testid="agent-image"]'),
+                (picture) => {
+                  const image = picture.querySelector("img");
+                  return image?.complete === true && image.naturalWidth > 0;
+                }
+              ),
               reasoning: prose.filter((part) => part.closest(reasoning)).map(visibleText),
               testId: node.getAttribute("data-testid") ?? "",
               text: prose.filter((part) => !part.closest(reasoning)).map(visibleText),
               tools: Array.from(
                 node.querySelectorAll('[data-testid="agent-tool-call"]'),
-                (card) => ({
-                  args: visibleText(card.querySelector("pre")),
-                  name: visibleText(card.querySelector("button > span:first-child")),
-                  output: visibleText(card.querySelector('[data-testid="agent-tool-result"]')),
-                })
+                (card) => {
+                  const output = visibleText(
+                    card.querySelector('[data-testid="agent-tool-result"]')
+                  );
+                  const line = card.querySelector(
+                    ':scope > [data-testid="agent-plan-row"], :scope > [data-testid="agent-subagent-call"], :scope > [data-testid="agent-subagent-row"]'
+                  );
+                  if (line !== null) {
+                    const kind = line.getAttribute("data-testid");
+                    const words = kind === "agent-subagent-row" ? line.firstElementChild : line;
+                    const [lead = null, next = null] = Array.from(
+                      words?.querySelectorAll(":scope > span") ?? []
+                    );
+                    const name = visibleText(lead?.querySelector(":scope > span") ?? lead);
+                    return {
+                      callId: card.getAttribute("data-tool-call-id"),
+                      args: visibleText(card.querySelector('[data-slot="tool-fallback-args"] pre')),
+                      name,
+                      title:
+                        kind === "agent-subagent-call"
+                          ? visibleText(lead)
+                              .slice(name.length)
+                              .replace(/^\s*·\s*/u, "")
+                          : visibleText(next),
+                      output,
+                      form: [],
+                    };
+                  }
+                  const header = card.querySelector('[data-testid="agent-tool-header"]');
+                  if (header === null) {
+                    return {
+                      callId: null,
+                      args: visibleText(card.querySelector("pre")),
+                      name: visibleText(card.querySelector("button > span:first-child")),
+                      title: "",
+                      output,
+                      form: [],
+                    };
+                  }
+                  const kindWord = header.querySelector('[data-row-part="title"]');
+                  const [name, title] =
+                    kindWord === null
+                      ? Array.from(header.querySelectorAll(":scope > span"))
+                      : [kindWord, header.querySelector('[data-slot="tool-fallback-title"]')];
+                  return {
+                    callId: card.getAttribute("data-tool-call-id"),
+                    args: visibleText(card.querySelector('[data-slot="tool-fallback-args"] pre')),
+                    name: visibleText(name ?? null),
+                    title: visibleText(title ?? null),
+                    output: visibleText(
+                      card.querySelector('[data-testid="agent-tool-result"]') ??
+                        card.querySelector('[data-testid="agent-terminal"] pre')
+                    ),
+                    form: Array.from(
+                      card.querySelectorAll(':scope > [data-slot="tool-fallback-content"] > p'),
+                      (question) => {
+                        const list = question.nextElementSibling;
+                        return {
+                          question: visibleText(question),
+                          choices:
+                            list?.tagName === "UL" ? Array.from(list.children, visibleText) : [],
+                        };
+                      }
+                    ),
+                  };
+                }
               ),
-            },
-          ];
-        });
-      },
-      undefined,
-      { timeout: budget.remaining() }
-    );
-    return rows.map((row) => ({ ...row, foldedBody: this.foldedBodies.get(row.id) }));
+            };
+          };
+          const held = (node: Element) => node.hasAttribute("data-turn-held");
+          const turns = () => {
+            const seen = new Map<string, number>();
+            return Array.from(root.querySelectorAll("[data-message-id]"), (node) => {
+              const id = node.getAttribute("data-message-id") ?? "";
+              const nth = seen.get(id) ?? 0;
+              seen.set(id, nth + 1);
+              return { id, key: `${nth} ${id}`, node };
+            });
+          };
+          const inFoldedRun = '[data-slot="tool-group-content"][hidden]';
+          const eventFold = 'button[data-testid="agent-event-toggle"][aria-expanded="false"]';
+          const folds = [
+            '[data-testid="agent-reasoning-toggle"][aria-expanded="false"]',
+            eventFold,
+            ...(openRuns
+              ? ['button[data-testid="agent-tool-group-toggle"][aria-expanded="false"]']
+              : []),
+            ...(openTools ? ['[data-testid="agent-tool-call"] button[aria-expanded="false"]'] : []),
+          ].join(", ");
+          const closedFolds = (node: Element) => {
+            const all = Array.from(node.querySelectorAll(folds)).filter(
+              (fold) => openRuns || fold.closest(inFoldedRun) === null
+            );
+            return { event: all.find((fold) => fold.matches(eventFold)) ?? null, all };
+          };
+          const runFolded = (node: Element) => openRuns && node.querySelector(inFoldedRun) !== null;
+          const opening = turns().filter(
+            ({ node }) => held(node) || node.getClientRects().length > 0
+          );
+          const order = opening.map(({ key }) => key);
+          const places = new Map(order.map((key, index) => [key, index]));
+          const rows = new Map<string, Row>();
+          const pending = new Set<string>();
+          for (const { key, node } of opening) {
+            if (
+              held(node) ||
+              runFolded(node) ||
+              closedFolds(node).all.length > 0 ||
+              node.querySelector("[data-markdown-pending]") !== null
+            ) {
+              pending.add(key);
+            } else {
+              rows.set(key, rowOf(node));
+            }
+          }
+          const previews: [string, string][] = [];
+          if (pending.size === 0) {
+            return { kind: "read" as const, order, rows: [...rows], previews };
+          }
+          const unclickable = (fold: HTMLElement): string | undefined => {
+            if (fold.getClientRects().length === 0) return "is visible";
+            if (fold.hasAttribute("disabled") || fold.getAttribute("aria-disabled") === "true") {
+              return "is enabled";
+            }
+            for (const block of ["nearest", "center"] as const) {
+              fold.scrollIntoView({ block, inline: "nearest" });
+              const box = fold.getBoundingClientRect();
+              const hit = root.ownerDocument.elementFromPoint(
+                box.left + box.width / 2,
+                box.top + box.height / 2
+              );
+              if (hit !== null && fold.contains(hit)) return undefined;
+            }
+            return "takes the pointer";
+          };
+          const end = performance.now() + ms;
+          const tick = () => {
+            const { promise, resolve } = Promise.withResolvers<void>();
+            setTimeout(resolve, 16);
+            return promise;
+          };
+          const find = (key: string) => turns().find((turn) => turn.key === key);
+          const picturesLoading = (node: Element) =>
+            node.querySelector('[data-slot="image-preview-loading"]') !== null ||
+            Array.from(node.querySelectorAll('[data-slot="image-generating"]')).some(
+              (slot) => slot.querySelector(".sr-only") !== null
+            );
+          const nearSince = new Map<Element, number>();
+          const top = root.scrollTop;
+          try {
+            for (const key of order) {
+              while (pending.has(key)) {
+                const turn = find(key);
+                if (turn === undefined) return { kind: "changed" as const };
+                if (held(turn.node)) {
+                  turn.node.scrollIntoView({ block: "start" });
+                  const asked = performance.now();
+                  for (let drawn = turn; held(drawn.node); ) {
+                    if (performance.now() >= end) return { kind: "late" as const, id: turn.id };
+                    if (performance.now() - asked >= drawMs) {
+                      return { kind: "undrawn" as const, id: turn.id };
+                    }
+                    await tick();
+                    const now = find(key);
+                    if (now === undefined) return { kind: "changed" as const };
+                    drawn = now;
+                  }
+                }
+                let opened = false;
+                let refused: { id: string; check: string } | undefined;
+                let loading: string | undefined;
+                const drawnTurns = turns();
+                const standing = drawnTurns.flatMap(({ key: drawnKey }) =>
+                  places.has(drawnKey) ? [drawnKey] : []
+                );
+                if (standing.length !== order.length) return { kind: "changed" as const };
+                const keyNode = drawnTurns.find(({ key: drawnKey }) => drawnKey === key)?.node;
+                // Opening another turn's folds scrolls the thread away from this part, and a part
+                // that leaves the band is held again, so the other turns wait until it formats.
+                const keyFormats =
+                  keyNode !== undefined &&
+                  !held(keyNode) &&
+                  closedFolds(keyNode).all.length === 0 &&
+                  keyNode.querySelector("[data-markdown-pending]") !== null;
+                for (const { id, key: drawnKey, node } of drawnTurns) {
+                  if (!pending.has(drawnKey) || held(node)) continue;
+                  if (keyFormats && drawnKey !== key) {
+                    opened = true;
+                    continue;
+                  }
+                  if (standing.indexOf(drawnKey) !== places.get(drawnKey)) {
+                    return { kind: "misplaced" as const, id };
+                  }
+                  if (!node.isConnected) {
+                    opened = true;
+                    continue;
+                  }
+                  if (node.getClientRects().length === 0) {
+                    pending.delete(drawnKey);
+                    continue;
+                  }
+                  const { event: eventClosed, all: closed } = closedFolds(node);
+                  if (closed.length === 0) {
+                    if (runFolded(node)) {
+                      opened = true;
+                      continue;
+                    }
+                    const unformatted = node.querySelector("[data-markdown-pending]");
+                    if (unformatted !== null) {
+                      if (drawnKey === key) {
+                        const since = nearSince.get(unformatted);
+                        if (since === undefined) {
+                          unformatted.scrollIntoView({ block: "center", inline: "nearest" });
+                          nearSince.set(unformatted, performance.now());
+                        } else if (performance.now() - since >= drawMs) {
+                          const part = unformatted.getBoundingClientRect();
+                          const box = root.getBoundingClientRect();
+                          return {
+                            kind: "unformatted" as const,
+                            id,
+                            stood: `${Math.round(part.top - box.top)} px from the top of a ${Math.round(box.height)} px thread`,
+                          };
+                        }
+                      }
+                      opened = true;
+                      continue;
+                    }
+                    if (picturesLoading(node)) {
+                      loading = id;
+                      opened = true;
+                      continue;
+                    }
+                    rows.set(drawnKey, rowOf(node));
+                    pending.delete(drawnKey);
+                    continue;
+                  }
+                  if (eventClosed !== null) {
+                    previews.push([
+                      id,
+                      node.querySelector('[data-testid="agent-event-body"]')?.textContent ?? "",
+                    ]);
+                  }
+                  for (const fold of closed) {
+                    if (
+                      !(fold instanceof HTMLElement) ||
+                      !node.contains(fold) ||
+                      fold.getAttribute("aria-expanded") !== "false"
+                    ) {
+                      continue;
+                    }
+                    const check = unclickable(fold);
+                    if (check === undefined) fold.click();
+                    else refused = { id, check };
+                  }
+                  opened = true;
+                }
+                if (opened) {
+                  if (performance.now() >= end) {
+                    if (refused !== undefined) return { kind: "unclickable" as const, ...refused };
+                    return loading === undefined
+                      ? { kind: "late" as const, id: turn.id }
+                      : { kind: "loading" as const, id: loading };
+                  }
+                  await tick();
+                }
+              }
+            }
+          } finally {
+            root.scrollTop = top;
+          }
+          return { kind: "read" as const, order, rows: [...rows], previews };
+        },
+        {
+          drawMs: HELD_TURN_DRAW_MS,
+          ms: budget.remaining(),
+          openRuns: expandTools || eventIds.size > 0,
+          openTools: expandTools,
+        },
+        { timeout: budget.remaining() }
+      );
+      if (read.kind === "changed") continue;
+      if (read.kind === "late") {
+        throw new WaitTimeout(`Timed out waiting for the thread's turn ${read.id} to draw`);
+      }
+      if (read.kind === "loading") {
+        throw new WaitTimeout(
+          `Timed out waiting for the pictures of the thread's turn ${read.id} to load`
+        );
+      }
+      if (read.kind === "undrawn") {
+        throw new Error(
+          `The thread's turn ${read.id} was not drawn in full within ${HELD_TURN_DRAW_MS} ms of being scrolled into view`
+        );
+      }
+      if (read.kind === "unformatted") {
+        throw new Error(
+          `A part of the thread's turn ${read.id} was not formatted within ${HELD_TURN_DRAW_MS} ms of being scrolled into view; it stood ${read.stood}`
+        );
+      }
+      if (read.kind === "misplaced") {
+        throw new Error(
+          `The thread's turn ${read.id} drew away from the place its held form held among the thread's turns`
+        );
+      }
+      if (read.kind === "unclickable") {
+        throw new Error(
+          `A fold of the thread's turn ${read.id} still failed, at the read's bound, the check Playwright waits on before a click: that it ${read.check}`
+        );
+      }
+      for (const [id, preview] of read.previews) {
+        if (!this.foldedBodies.has(id)) this.foldedBodies.set(id, preview);
+      }
+      const rows = new Map(read.rows);
+      return read.order.flatMap((key) => {
+        const row = rows.get(key);
+        return row === undefined ? [] : [{ ...row, foldedBody: this.foldedBodies.get(row.id) }];
+      });
+    }
   }
+
+  async #openFolds(
+    thread: Locator,
+    budget: Budget,
+    expandTools: boolean,
+    eventIds: ReadonlySet<string>
+  ): Promise<void> {
+    if (expandTools || eventIds.size > 0) {
+      const runs = thread
+        .getByTestId("agent-tool-group-toggle")
+        .and(thread.locator('button[aria-expanded="false"]'));
+      await openEach(runs, budget);
+    }
+    if (expandTools) {
+      const collapsed = thread
+        .getByTestId("agent-tool-call")
+        .locator('button[aria-expanded="false"]');
+      await openEach(collapsed, budget);
+    }
+    const foldedReasoning = thread
+      .getByTestId("agent-reasoning-toggle")
+      .and(thread.locator('[aria-expanded="false"]'));
+    await openEach(foldedReasoning, budget);
+  }
+}
+
+const FOLD_CLICK_MS = 1_000;
+
+async function openEach(folded: Locator, budget: Budget): Promise<void> {
+  while ((await folded.count()) > 0) {
+    try {
+      await folded.first().click({ timeout: Math.min(FOLD_CLICK_MS, budget.remaining()) });
+    } catch (error) {
+      if (!(error instanceof Error && error.name === "TimeoutError")) throw error;
+    }
+  }
+}
+
+async function conversationPage(
+  browser: Browser,
+  url: string,
+  person: string,
+  signal: AbortSignal
+): Promise<{ view: ConversationPage; finish: (trace: string) => Promise<void> }> {
+  const context = await browser.newContext({ extraHTTPHeaders: { "X-Dispatch-User": person } });
+  context.setDefaultTimeout(15000);
+  await context.route("**/*", async (route) => {
+    if (new URL(route.request().url()).origin === url) await route.continue();
+    else await route.abort();
+  });
+  await context.tracing.start({ snapshots: true, sources: false });
+  const page = await context.newPage();
+  const stop = () => {
+    void page.close().catch(() => {});
+  };
+  signal.addEventListener("abort", stop, { once: true });
+  return {
+    view: new ConversationPage(page, url, signal),
+    finish: async (trace) => {
+      signal.removeEventListener("abort", stop);
+      await context.tracing.stop({ path: trace });
+    },
+  };
 }
 
 export async function withBrowser<T>(
@@ -984,29 +1439,29 @@ export async function withBrowser<T>(
   executablePath: string | undefined,
   trace: string,
   signal: AbortSignal,
-  run: (view: ConversationPage) => Promise<T>
+  run: (view: ConversationPage) => Promise<T>,
+  beside?: { url: string; trace: string }
 ): Promise<T> {
   signal.throwIfAborted();
   const browser = await chromium.launch({ executablePath });
   try {
-    const context = await browser.newContext({ extraHTTPHeaders: { "X-Dispatch-User": person } });
-    context.setDefaultTimeout(15000);
-    await context.route("**/*", async (route) => {
-      if (new URL(route.request().url()).origin === url) await route.continue();
-      else await route.abort();
-    });
-    await context.tracing.start({ snapshots: true, sources: false });
-    const page = await context.newPage();
-    const stop = () => {
-      void page.close().catch(() => {});
-    };
-    signal.addEventListener("abort", stop, { once: true });
+    const head = await conversationPage(browser, url, person, signal);
     try {
-      signal.throwIfAborted();
-      return await run(new ConversationPage(page, url, signal));
+      const main = beside && {
+        ...(await conversationPage(browser, beside.url, person, signal)),
+        trace: beside.trace,
+      };
+      try {
+        signal.throwIfAborted();
+        await head.view.routeHistoryPages();
+        await main?.view.routeHistoryPages();
+        head.view.beside = main?.view;
+        return await run(head.view);
+      } finally {
+        await main?.finish(main.trace);
+      }
     } finally {
-      signal.removeEventListener("abort", stop);
-      await context.tracing.stop({ path: trace });
+      await head.finish(trace);
     }
   } finally {
     await browser.close();

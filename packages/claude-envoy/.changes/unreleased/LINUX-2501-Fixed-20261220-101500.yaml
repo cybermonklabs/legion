@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  When Codex stops the shared owner's MCP process and the standby the owner started has not
+  published its entry within the five-second deadline, the owner now keeps the loaded threads
+  registered while that standby still runs, and the standby's own registration replaces the row
+  when it takes over. The owner deregistered them at the deadline and the late standby registered
+  them again, so a message sent in between was refused.
+time: 2026-12-20T10:15:00Z
+custom:
+  Issue: LINUX-2501

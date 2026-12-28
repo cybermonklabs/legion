@@ -7,6 +7,7 @@ import {
   useAuiState,
   useExternalStoreRuntime,
 } from "@assistant-ui/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, waitFor } from "@testing-library/react";
 import { createContext, type ReactNode, useContext, useLayoutEffect, useMemo } from "react";
 
@@ -17,6 +18,7 @@ import { type NearCards, nearCardsStore } from "../../lib/near-cards";
 import * as rum from "../../lib/rum";
 import * as readersPlace from "../doc/readers-place";
 import { theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scroll";
+import { heldWords } from "../refs/held-text";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { markdownWorkerThreshold } from "../refs/markdown-worker-threshold";
 import {
@@ -24,13 +26,8 @@ import {
   installFakeParseWorker,
   restoreParseWorker,
 } from "../refs/parse-worker-fixture";
-import {
-  heldLines,
-  ReasoningBody,
-  ReasoningThread,
-  ReasoningTurn,
-  useColumnWidth,
-} from "./reasoning-body";
+import { ReasoningBody, ReasoningThread, ReasoningTurn, useColumnWidth } from "./reasoning-body";
+import { heldLines } from "./turn-frames";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -46,6 +43,7 @@ function long(lead: string): string {
 }
 
 const HELD = long("Held. Its first line runs to seventy characters, so a phone wraps it.");
+const HELD_WORDS = heldWords(HELD);
 
 const PHONE_COLUMN = 362;
 const DESKTOP_COLUMN = 560;
@@ -303,7 +301,7 @@ test("a held part whose turn comes near while the reader's own scroll may still 
     expect(theReaderIsScrolling()).toBe(true);
 
     act(() => cards.cameNear("held"));
-    expect(view.container.querySelector("[data-markdown-held]")?.textContent).toBe(HELD);
+    expect(view.container.querySelector("[data-markdown-held]")?.textContent).toBe(HELD_WORDS);
 
     await waitFor(() => expect(theReaderIsScrolling()).toBe(false));
     await waitFor(() => expect(view.container.querySelector("[data-markdown-held]")).toBeNull());
@@ -466,7 +464,29 @@ test("a held part shows its words in the commit that mounts it, as a near one do
 
   try {
     await act(() => worker.waitForRequests(1));
-    expect(firstDraw).toEqual([{ held: HELD, near: long("Newest.") }]);
+    expect(firstDraw).toEqual([{ held: HELD_WORDS, near: long("Newest.") }]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a held part's block draws its words without their Markdown marks, as a far turn's held form draws them", () => {
+  const cards = nearCardsStore();
+  const text = "Weighing **both** paths: `cache` first.";
+  const view = render(
+    <Thread
+      cards={cards}
+      holdLine={() => () => {}}
+      messages={[
+        { content: [{ text, type: "reasoning" }], id: "held", role: "assistant" },
+        ...MESSAGES.slice(1, -1),
+      ]}
+    />
+  );
+  try {
+    expect(view.container.querySelector("[data-markdown-held]")?.textContent).toBe(
+      "Weighing both paths: cache first."
+    );
   } finally {
     view.unmount();
   }
@@ -497,11 +517,99 @@ test("a part whose turn comes near and goes far again while the worker parses an
     await act(() => worker.waitForRequests(1));
     act(() => cards.cameNear("held"));
     act(() => cards.wentFar("held"));
-    expect(view.container.querySelector("[data-markdown-held]")?.textContent).toBe(HELD);
+    expect(view.container.querySelector("[data-markdown-held]")?.textContent).toBe(HELD_WORDS);
 
     await act(() => worker.answer(0));
     await act(() => flushTasks());
     expect(worker.requests.map(({ markdown }) => markdown.split("\n")[0])).toEqual(["Newest."]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a held part draws each reference the page's query cache names by that name, as its formatted body does", async () => {
+  const worker = installFakeParseWorker();
+  const cards = nearCardsStore();
+  const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  cache.setQueryData(["issue-summary", "CORE-1"], {
+    documents: [],
+    key: "CORE-1",
+    project: "CORE",
+    status: "in_progress",
+    title: "Walk the notes",
+  });
+  const view = render(
+    <Thread
+      cards={cards}
+      holdLine={() => () => {}}
+      messages={[
+        {
+          content: [{ text: "See dispatch://CORE-1 today.", type: "reasoning" }],
+          id: "held",
+          role: "assistant",
+        },
+        ...MESSAGES.slice(1),
+      ]}
+    />,
+    {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={cache}>{children}</QueryClientProvider>
+      ),
+    }
+  );
+
+  try {
+    await act(() => worker.waitForRequests(1));
+    expect(view.container.querySelector("[data-markdown-held]")?.textContent).toBe(
+      "See CORE-1 today."
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a held part draws a reference by its read's new answer once the read answers anew, while it stays held", async () => {
+  const worker = installFakeParseWorker();
+  const cards = nearCardsStore();
+  const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const handbook = (name: string) => ({
+    id: "artifact-1",
+    kind: "doc",
+    latest_version: 2,
+    name,
+    slug: "oncall-handbook",
+  });
+  cache.setQueryData(["doc-summary", "DEMO", "oncall-handbook"], handbook("On-call handbook"));
+  const view = render(
+    <Thread
+      cards={cards}
+      holdLine={() => () => {}}
+      messages={[
+        {
+          content: [
+            { text: "Read dispatch://DEMO/artifact/oncall-handbook first.", type: "reasoning" },
+          ],
+          id: "held",
+          role: "assistant",
+        },
+        ...MESSAGES.slice(1),
+      ]}
+    />,
+    {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={cache}>{children}</QueryClientProvider>
+      ),
+    }
+  );
+
+  try {
+    await act(() => worker.waitForRequests(1));
+    const held = () => view.container.querySelector("[data-markdown-held]")?.textContent;
+    expect(held()).toBe("Read On-call handbook first.");
+    act(() => {
+      cache.setQueryData(["doc-summary", "DEMO", "oncall-handbook"], handbook("Runbook"));
+    });
+    expect(held()).toBe("Read Runbook first.");
   } finally {
     view.unmount();
   }
@@ -516,7 +624,7 @@ test("a finished open part marks its words for the display record, in its held b
   try {
     await act(() => worker.waitForRequests(1));
     const block = view.container.querySelector("[data-markdown-held]");
-    expect(block?.textContent).toBe(HELD);
+    expect(block?.textContent).toBe(HELD_WORDS);
     expect(block).toHaveAttribute("elementtiming", "agent-live-content");
 
     act(() => cards.cameNear("held"));

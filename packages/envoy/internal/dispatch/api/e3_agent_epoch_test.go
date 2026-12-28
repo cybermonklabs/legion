@@ -23,7 +23,7 @@ type agentEpochReplaySource struct {
 	answering chan struct{}
 }
 
-func (s *agentEpochReplaySource) Replay(ctx context.Context, sessionID string) (agentstream.Frame, error) {
+func (s *agentEpochReplaySource) Replay(ctx context.Context, sessionID string, frames []string) (agentstream.Frame, error) {
 	reader, _ := model.SocketReader(ctx)
 	select {
 	case s.readers <- reader:
@@ -32,7 +32,7 @@ func (s *agentEpochReplaySource) Replay(ctx context.Context, sessionID string) (
 	}
 	select {
 	case <-s.answering:
-		return s.Memory.Replay(ctx, sessionID)
+		return s.Memory.Replay(ctx, sessionID, frames)
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}

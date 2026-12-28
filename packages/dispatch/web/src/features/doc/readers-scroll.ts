@@ -227,6 +227,19 @@ let readersScroll: { frame: number; moved: boolean; scrolled: boolean; still: nu
 
 const keepers = new Set<(scrolled: boolean) => void>();
 let releaseThePress: (() => void) | undefined;
+let followedLink: number | undefined;
+
+export function aLinkMadeTheScroll(): boolean {
+  return followedLink !== undefined;
+}
+
+function followsALink(event: Event): void {
+  if (!(event.target instanceof Element) || event.target.closest("a[href]") === null) return;
+  if (followedLink !== undefined) window.cancelAnimationFrame(followedLink);
+  followedLink = window.requestAnimationFrame(() => {
+    followedLink = undefined;
+  });
+}
 
 export function theReaderIsScrolling(): boolean {
   return readersScroll !== undefined;
@@ -277,6 +290,7 @@ export function watchTheReadersScroll(over: (scrolled: boolean) => void): () => 
       window.addEventListener(type, theReaderActs, { capture: true, passive: true });
     }
     releaseThePress = followThePress();
+    window.addEventListener("click", followsALink, { capture: true, passive: true });
   }
   return () => {
     if (!keepers.delete(keeper) || keepers.size > 0) {
@@ -285,6 +299,9 @@ export function watchTheReadersScroll(over: (scrolled: boolean) => void): () => 
     for (const type of THE_READERS_EVENTS) {
       window.removeEventListener(type, theReaderActs, true);
     }
+    window.removeEventListener("click", followsALink, true);
+    if (followedLink !== undefined) window.cancelAnimationFrame(followedLink);
+    followedLink = undefined;
     releaseThePress?.();
     releaseThePress = undefined;
     if (readersScroll !== undefined) {

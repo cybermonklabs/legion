@@ -1,6 +1,7 @@
-import { createHash, randomUUID } from "node:crypto"
+import { randomUUID } from "node:crypto"
 import { createConnection, type Socket } from "node:net"
 import type { DeliveryCapability } from "@legion/contracts"
+import { rememberBoundedEntry } from "@legion/pi-shared/bounded-set"
 import type { ModContentBlock, ModEvent } from "../hooks/mod-protocol"
 import type {
   ChannelNotification,
@@ -22,6 +23,10 @@ const WATCH_FIRST_ANSWER_MS = 3_500
 const WATCH_RECONNECT_MS = 250
 const MAX_ANSWER_CHARS = 64 * 1024
 
+export const INPUT_REPORT_WAIT_MS = 1_000
+
+const PANE_RECORDS_MAX = 1_000
+
 export type BridgeStopOutcome =
   | { readonly outcome: "stopped"; readonly withdrawn: readonly string[] }
   | { readonly outcome: "nothing" | "not_taken" }
@@ -30,14 +35,41 @@ export type BridgeTurn =
   | { readonly running: false }
   | { readonly running: true; readonly turn: string }
 
+export type PaneLine =
+  | { readonly kind: "send"; readonly dispatchMessageId: string }
+  | { readonly kind: "card"; readonly dispatchMessageId?: string }
+  | { readonly kind: "reminder" }
+
+export type PaneRowSender = PaneLine | { readonly kind: "bridge" } | { readonly kind: "unrecorded" }
+
+const BRIDGE: PaneRowSender = { kind: "bridge" }
+const UNRECORDED: PaneRowSender = { kind: "unrecorded" }
+
+type InputReport =
+  | { readonly source: "inbox"; readonly line: string }
+  | { readonly source: "bridge" }
+  | { readonly source: "unknown" }
+
+type AppendEvent = Extract<ModEvent, { kind: "append" }>
+
+export function isPaneInput(event: ModEvent): event is AppendEvent {
+  return (
+    event.kind === "append" &&
+    (event.door === "prompt" || (event.door === "command" && event.submitted === true)) &&
+    event.origin.kind === "unclassified" &&
+    event.message.type === "user" &&
+    event.message.isMeta !== true
+  )
+}
+
 function isId(value: unknown): value is string {
   return typeof value === "string" && value.trim() !== ""
 }
 
-function answerFor(line: string, id: string): Record<string, unknown> {
+function answerFor(line: string, id: string, named = id): Record<string, unknown> {
   const parsed: unknown = JSON.parse(line)
   if (parsed === null || typeof parsed !== "object" || !("id" in parsed) || parsed.id !== id) {
-    throw new Error(`the Legion inbox did not answer with id ${id}`)
+    throw new Error(`the Legion inbox did not answer ${named} with its id`)
   }
   return parsed as Record<string, unknown>
 }
@@ -80,17 +112,32 @@ function connectInbox(
   return socket
 }
 
-export function createInboxNotifier(socketPath: string): {
+export interface InboxNotifier extends ChannelNotifier {
   notification(notification: ChannelNotification): Promise<ChannelNotificationOutcome>
-} {
+  reminder(text: string, carried?: string): Promise<ChannelNotificationOutcome>
+  watchInputs(signal?: AbortSignal): () => void
+  senderOf(uuid: string): PaneRowSender
+  reported(event: ModEvent): Promise<void> | undefined
+}
+
+export function createInboxNotifier(socketPath: string): InboxNotifier {
   interface Connection {
     readonly socket: Socket
     readonly waiting: {
       readonly id: string
+      readonly label: string
       readonly settle: PromiseWithResolvers<ChannelNotificationOutcome>
     }[]
   }
   let current: Connection | undefined
+  const lines = new Map<string, { readonly line: PaneLine; row?: string }>()
+  const reports = new Map<string, InputReport>()
+  const awaiting = new Map<string, { readonly promise: Promise<void>; readonly done: () => void }>()
+  let watch: "off" | "opening" | "open" | "refused" = "off"
+  const releaseAwaiting = (): void => {
+    for (const { done } of [...awaiting.values()]) done()
+  }
+
   const connected = (): Connection => {
     if (current !== undefined && !current.socket.destroyed) return current
     const waiting: Connection["waiting"] = []
@@ -99,7 +146,7 @@ export function createInboxNotifier(socketPath: string): {
       (line) => {
         const pending = waiting[0]
         if (pending === undefined) throw new Error("the Legion inbox sent an unsolicited answer")
-        const answer = answerFor(line, pending.id)
+        const answer = answerFor(line, pending.id, pending.label)
         waiting.shift()
         if (answer["ok"] === true) pending.settle.resolve("taken")
         else if (answer["ok"] === false && answer["code"] === "withdrawn") {
@@ -114,7 +161,7 @@ export function createInboxNotifier(socketPath: string): {
         } else {
           const reason = typeof answer["error"] === "string" ? answer["error"] : `answered ${line}`
           pending.settle.reject(
-            new Error(`the Legion inbox refused delivery ${pending.id}: ${reason}`),
+            new Error(`the Legion inbox refused delivery ${pending.label}: ${reason}`),
           )
         }
       },
@@ -127,22 +174,145 @@ export function createInboxNotifier(socketPath: string): {
     return current
   }
 
+  const write = (
+    notification: ChannelNotification,
+    record: PaneLine,
+  ): Promise<ChannelNotificationOutcome> => {
+    const id = randomUUID()
+    rememberBoundedEntry(lines, id, { line: record }, PANE_RECORDS_MAX)
+    const settle = Promise.withResolvers<ChannelNotificationOutcome>()
+    const connection = connected()
+    connection.waiting.push({
+      id,
+      label: notification.eventId ?? notification.messageId ?? id,
+      settle,
+    })
+    connection.socket.write(
+      `${JSON.stringify({
+        id,
+        content: notification.content,
+        blocks: notification.blocks,
+        message: notification.messageId,
+        carried: notification.carried,
+      })}\n`,
+    )
+    return settle.promise
+  }
+
+  const noteReport = (answer: Record<string, unknown>): void => {
+    const { line, source, uuid } = answer
+    if (!isId(uuid)) return
+    const report: InputReport =
+      source === "bridge"
+        ? { source: "bridge" }
+        : source === "inbox" && isId(line)
+          ? { line, source: "inbox" }
+          : { source: "unknown" }
+    rememberBoundedEntry(reports, uuid, report, PANE_RECORDS_MAX)
+    if (report.source === "inbox") {
+      const written = lines.get(report.line)
+      if (written !== undefined) written.row ??= uuid
+    }
+    awaiting.get(uuid)?.done()
+  }
+
   return {
-    notification(notification) {
-      const id = notification.eventId ?? randomUUID()
-      const settle = Promise.withResolvers<ChannelNotificationOutcome>()
-      const connection = connected()
-      connection.waiting.push({ id, settle })
-      connection.socket.write(
-        `${JSON.stringify({
-          id,
-          content: notification.content,
-          blocks: notification.blocks,
-          message: notification.messageId,
-          carried: notification.carried,
-        })}\n`,
-      )
-      return settle.promise
+    notification: (notification) =>
+      write(
+        notification,
+        notification.messageId !== undefined
+          ? { dispatchMessageId: notification.messageId, kind: "send" }
+          : {
+              kind: "card",
+              ...(notification.dispatchMessageId === undefined
+                ? {}
+                : { dispatchMessageId: notification.dispatchMessageId }),
+            },
+      ),
+    reminder: (text, carried) =>
+      write({ content: text, ...(carried === undefined ? {} : { carried }) }, { kind: "reminder" }),
+    watchInputs(signal) {
+      let socket: Socket | undefined
+      let firstAnswer: ReturnType<typeof setTimeout> | undefined
+      let reconnect: ReturnType<typeof setTimeout> | undefined
+      const open = (): void => {
+        const id = randomUUID()
+        let accepted = false
+        watch = "opening"
+        const lost = (): void => {
+          if (socket !== opened) return
+          socket = undefined
+          clearTimeout(firstAnswer)
+          opened.destroy()
+          watch = "opening"
+          reconnect = setTimeout(open, WATCH_RECONNECT_MS)
+        }
+        const opened = connectInbox(
+          socketPath,
+          (line) => {
+            const answer = answerFor(line, id)
+            if (accepted) {
+              noteReport(answer)
+              return
+            }
+            clearTimeout(firstAnswer)
+            if (answer["ok"] === true) {
+              accepted = true
+              watch = "open"
+              return
+            }
+            if (answer["ok"] !== false) {
+              throw new Error("the Legion inbox answered the inputs watch with no ok")
+            }
+            socket = undefined
+            opened.destroy()
+            watch = "refused"
+            releaseAwaiting()
+          },
+          lost,
+        )
+        socket = opened
+        firstAnswer = setTimeout(lost, WATCH_FIRST_ANSWER_MS)
+        opened.write(`${JSON.stringify({ id, kind: "inputs" })}\n`)
+      }
+      const close = (): void => {
+        signal?.removeEventListener("abort", close)
+        clearTimeout(reconnect)
+        clearTimeout(firstAnswer)
+        const opened = socket
+        socket = undefined
+        opened?.destroy()
+        if (watch !== "refused") watch = "off"
+        releaseAwaiting()
+      }
+      if (signal?.aborted !== true) {
+        signal?.addEventListener("abort", close)
+        open()
+      }
+      return close
+    },
+    senderOf(uuid) {
+      const report = reports.get(uuid)
+      if (report?.source === "bridge") return BRIDGE
+      if (report?.source !== "inbox") return UNRECORDED
+      const written = lines.get(report.line)
+      return written?.row === uuid ? written.line : UNRECORDED
+    },
+    reported(event) {
+      if (!isPaneInput(event) || reports.has(event.uuid)) return undefined
+      if (watch !== "opening" && watch !== "open") return undefined
+      const { uuid } = event
+      const known = awaiting.get(uuid)
+      if (known !== undefined) return known.promise
+      const { promise, resolve } = Promise.withResolvers<void>()
+      const done = (): void => {
+        clearTimeout(timer)
+        awaiting.delete(uuid)
+        resolve()
+      }
+      const timer = setTimeout(done, INPUT_REPORT_WAIT_MS)
+      awaiting.set(uuid, { done, promise })
+      return promise
     },
   }
 }
@@ -251,19 +421,18 @@ export function watchTurns(
 }
 
 export interface PaneCard {
-  readonly text: string
+  readonly text?: string
   readonly dispatchMessageId?: string
 }
 
 export interface PaneCardInbox extends ChannelNotifier {
   readonly card: NonNullable<ChannelNotifier["card"]>
   readonly take: (event: ModEvent) => PaneCard | undefined
-  readonly move: (sessionId: string | undefined) => void
+  readonly senderOf: InboxNotifier["senderOf"]
+  readonly reported: InboxNotifier["reported"]
 }
 
 const PANE_CARD_PREFIX = "envoy:\n"
-const PANE_CARD_LIMIT = 64
-const PANE_CARD_ECHO_MS = 30_000
 
 export function paneCardText(content: readonly ModContentBlock[]): string | undefined {
   if (content.length !== 2) return undefined
@@ -282,89 +451,46 @@ export function paneCardText(content: readonly ModContentBlock[]): string | unde
   return `${first}\n${last}`
 }
 
-export function trackPaneCards(inbox: ChannelNotifier, sessionId: string): PaneCardInbox {
-  type Expected = {
-    readonly digest: string
-    readonly dispatchMessageId?: string
-    expiry?: NodeJS.Timeout
-  }
-  let session: string | undefined = sessionId
-  const waiting = new Set<Expected>()
-  const remove = (entry: Expected): void => {
-    waiting.delete(entry)
-    clearTimeout(entry.expiry)
-  }
+function rowText(content: readonly ModContentBlock[]): string {
+  return content
+    .flatMap((block) =>
+      block.type === "text" && typeof block["text"] === "string" ? [block["text"]] : [],
+    )
+    .join("\n")
+}
 
+export function trackPaneCards(inbox: InboxNotifier): PaneCardInbox {
   return {
     notification: (input) => inbox.notification(input),
-    async card(input) {
+    card(input) {
       const { content } = input
       const split = content.lastIndexOf("\n")
       if (
-        session === undefined ||
         !content.startsWith(PANE_CARD_PREFIX) ||
         split < PANE_CARD_PREFIX.length ||
         split === content.length - 1
       ) {
-        return (await inbox.notification(input)) ?? undefined
+        return inbox.notification(input)
       }
-      const entry: Expected = {
-        digest: createHash("sha256").update(content).digest("base64"),
-        ...(input.dispatchMessageId === undefined
-          ? {}
-          : { dispatchMessageId: input.dispatchMessageId }),
-      }
-      if (waiting.size === PANE_CARD_LIMIT) {
-        const oldest = waiting.values().next().value
-        if (oldest !== undefined) remove(oldest)
-      }
-      waiting.add(entry)
-      let outcome: ChannelNotificationOutcome | undefined
-      try {
-        outcome =
-          (await inbox.notification({
-            ...input,
-            blocks: [
-              { type: "text", text: content.slice(0, split) },
-              { type: "text", text: content.slice(split + 1) },
-            ],
-          })) ?? undefined
-      } catch (error) {
-        remove(entry)
-        throw error
-      }
-      if (waiting.has(entry)) {
-        entry.expiry = setTimeout(() => remove(entry), PANE_CARD_ECHO_MS).unref()
-      }
-      return outcome
+      return inbox.notification({
+        ...input,
+        blocks: [
+          { type: "text", text: content.slice(0, split) },
+          { type: "text", text: content.slice(split + 1) },
+        ],
+      })
     },
     take(event) {
-      if (
-        waiting.size === 0 ||
-        event.kind !== "append" ||
-        event.door !== "prompt" ||
-        event.origin.kind !== "unclassified" ||
-        event.message.type !== "user" ||
-        event.message.isMeta === true
-      ) {
-        return undefined
-      }
-      const text = paneCardText(event.message.content)
-      if (text === undefined) return undefined
-      const digest = createHash("sha256").update(text).digest("base64")
-      for (const entry of waiting) {
-        if (entry.digest !== digest) continue
-        remove(entry)
-        return entry.dispatchMessageId === undefined
-          ? { text }
-          : { text, dispatchMessageId: entry.dispatchMessageId }
-      }
-      return undefined
+      if (event.kind !== "append") return undefined
+      const sender = inbox.senderOf(event.uuid)
+      if (sender.kind === "send") return { dispatchMessageId: sender.dispatchMessageId }
+      if (sender.kind !== "card") return undefined
+      const text = paneCardText(event.message.content) ?? rowText(event.message.content)
+      return sender.dispatchMessageId === undefined
+        ? { text }
+        : { dispatchMessageId: sender.dispatchMessageId, text }
     },
-    move(next) {
-      if (next === session) return
-      session = next
-      for (const entry of waiting) remove(entry)
-    },
+    senderOf: (uuid) => inbox.senderOf(uuid),
+    reported: (event) => inbox.reported(event),
   }
 }

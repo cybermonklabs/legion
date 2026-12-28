@@ -12,7 +12,12 @@ export interface HighlightRequest {
   text: string;
 }
 
-export type HighlightAnswer = { tokens: CodeToken[] } | { error: string };
+export interface HighlightToken extends CodeToken {
+  light: string;
+  dark: string;
+}
+
+export type HighlightAnswer = { tokens: HighlightToken[] } | { error: string };
 export type HighlightReply = WorkerReply<HighlightAnswer>;
 
 const grammars = {
@@ -108,14 +113,18 @@ self.onmessage = async ({ data }: MessageEvent<HighlightRequest>) => {
     });
     const lightForeground = highlighterReady.getTheme(themes.light).fg;
     const darkForeground = highlighterReady.getTheme(themes.dark).fg;
-    const tokens: CodeToken[] = [];
+    const tokens: HighlightToken[] = [];
     for (const line of lines) {
       for (const token of line) {
         if (token.content.length === 0) continue;
+        const light = token.variants.light.color ?? lightForeground;
+        const dark = token.variants.dark.color ?? darkForeground;
         tokens.push({
+          dark,
           from: token.offset,
+          light,
           to: token.offset + token.content.length,
-          style: `--code-light:${token.variants.light.color ?? lightForeground};--code-dark:${token.variants.dark.color ?? darkForeground}`,
+          style: `--code-light:${light};--code-dark:${dark}`,
         });
       }
     }

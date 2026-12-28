@@ -50,12 +50,26 @@ Without it, a control that reaches its library through that module fails: with `
 
 ## The controls without a test
 
-Only their drivers apply these patches when they run:
-
 | Driver | Controls without a control test |
 | --- | --- |
 | `issue-create-clients.sh` | `edit-drops`, `mint-authority`, `p0`, `read-beside`, `read-only`, `settings-drops`, `signin-scopes` |
 | `issue-create-receiver.sh` | `no-person`, `other-project`, `owner`, `v1-only` |
 | `issue-create-scope.sh` | The receiver's `other-project` and `v1-only`, and `no-refusal`, `skip-v1` |
-| `live-conversation.ts` | `send-order-case1`, `send-order-case3` |
+| [`live-conversation.ts`](live-conversation.md) | `send-order-case1`, `send-order-case3`, `history-page-omits-python`, `old-clients-step1-drops-envoy-notice`, `old-clients-step1-goal-mode-twice`, `old-clients-step1-ask-drops-question-notice`, `old-clients-step1-ask-failed-call-completed`, `old-clients-step2-no-failed-reply-notice` |
 | `hook-prompt-two-builds.sh` | `hook-prompt-two-builds-legacy.patch`, which applies only to the archived base tree |
+
+Apply each live conversation control's patch to the source its run builds from, as described in [Live conversation](live-conversation.md).
+With `--main-web`, `live-conversation.ts --control <name>` reads the [step 1 control table](../testdata/old-clients-step1-controls.json).
+On step 2's flags it reads the [step 2 control table](../testdata/old-clients-step2-controls.json).
+The driver exits 3 when the run ends as the control's row specifies.
+It exits 2 if the run misses that outcome and includes the row's expected failures in its report. See [Old clients](live-conversation.md#old-clients).
+
+Run the step 2 control from a checkout of the head with the patch applied so the stack builds the mutated plugins.
+Set `ANTHROPIC_BASE_URL` to the model gateway so a reply ends on an error and exercises the failed-reply notice.
+
+```sh
+git apply scripts/e2e/testdata/old-clients-step2-no-failed-reply-notice.patch
+ANTHROPIC_BASE_URL="$MODEL_GATEWAY" SESSION_DELIVERY_DISPATCH_BIN="$MAIN_DISPATCH" \
+  bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --older-dispatch --web-dist "$MAIN_WEB" \
+  --web-revision "$MAIN" --control old-clients-step2-no-failed-reply-notice  # expect exit 3
+```

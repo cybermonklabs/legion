@@ -1,7 +1,18 @@
 import { expect, test } from "bun:test";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
-import { Menu, MenuItem, MenuPopup, MenuTrigger, Tab, TabList, TabPanel, Tabs } from "./index";
+import {
+  Dialog,
+  DialogPopup,
+  Menu,
+  MenuItem,
+  MenuPopup,
+  MenuTrigger,
+  Tab,
+  TabList,
+  TabPanel,
+  Tabs,
+} from "./index";
 
 function HeldMenu() {
   const [held, setHeld] = useState(true);
@@ -49,4 +60,26 @@ test("a tab controls the panel id its caller supplies", () => {
   expect(panel.id).toBe("project-notes");
   expect(tab.getAttribute("aria-controls")).toBe(panel.id);
   expect(panel.getAttribute("aria-labelledby")).toBe(tab.id);
+});
+
+test("a dialog given a container stands inside it, its backdrop too", async () => {
+  const container = document.createElement("div");
+  document.body.append(container);
+  try {
+    render(
+      <Dialog defaultOpen>
+        <DialogPopup aria-label="Subagents" container={container} placement="bottom">
+          Rows
+        </DialogPopup>
+      </Dialog>
+    );
+    const sheet = await screen.findByRole("dialog", { name: "Subagents" });
+    expect(container.contains(sheet)).toBe(true);
+    const placed = [...container.querySelectorAll(".inset-0, .inset-x-0")];
+    expect(placed).toHaveLength(2);
+    expect(placed.map((element) => element.classList.contains("absolute"))).toEqual([true, true]);
+    expect(container.querySelector(".fixed")).toBeNull();
+  } finally {
+    container.remove();
+  }
 });

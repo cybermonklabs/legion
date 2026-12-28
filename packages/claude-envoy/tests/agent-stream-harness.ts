@@ -18,6 +18,11 @@ import { FakeNats } from "./channel-session-harness"
 export const SESSION = "0c3b6f6e-0000-4000-8000-000000000001"
 export const CLEARED = "0c3b6f6e-0000-4000-8000-000000000002"
 
+export const PANE_SENDER_NOT_RECORDED =
+  "sender not recorded: Claude Code, Legion, a person, another session, Dispatch, a notice or a program the session runs"
+
+export const PANE_SENDER_LEGION = "Legion"
+
 export const MODEL_ROW = {
   isLocked: false,
   key: "model",
@@ -134,6 +139,8 @@ export interface Running {
   readonly frames: (session: string) => AgentStreamFrame[]
 }
 
+const HELD_PAST_EVERY_ROW_MS = 60 * 60_000
+
 export function running(
   admitted?: (session: string) => Promise<void>,
   sessionId = SESSION,
@@ -141,6 +148,7 @@ export function running(
     Pick<
       AgentStreamOptions,
       | "followsSessionId"
+      | "heldRowMs"
       | "isPane"
       | "liveView"
       | "now"
@@ -163,11 +171,12 @@ export function running(
     link: mod.link,
     sessionId,
     warn: (text) => void warnings.push(text),
+    heldRowMs: HELD_PAST_EVERY_ROW_MS,
     ...(admitted === undefined ? {} : { admitted }),
     ...options,
-    observe: (event, paneCard) => {
+    observe: (event) => {
       observed.push(event)
-      options?.observe?.(event, paneCard)
+      options?.observe?.(event)
     },
   })
   return {
@@ -216,4 +225,20 @@ export function prompt(uuid: string, text: string): Extract<ModEvent, { kind: "a
     origin: { kind: "unclassified" },
     uuid,
   }
+}
+
+export function taskNotificationText(
+  id: string,
+  outputFile: string,
+  summary: string | undefined,
+  after = "",
+): string {
+  return [
+    "<task-notification>",
+    `<task-id>${id}</task-id>`,
+    `<output-file>${outputFile}</output-file>`,
+    "<status>completed</status>",
+    ...(summary === undefined ? [] : [`<summary>${summary}</summary>`]),
+    `</task-notification>${after}`,
+  ].join("\n")
 }

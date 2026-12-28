@@ -34,7 +34,14 @@ const MESSAGE_IDENTITY = new Set([
 const ENTRY_KEPT = new Set(["type", "id", "parentId", "timestamp", "activeLeafId"]);
 const CORE_CUSTOM = new Set(["tool_execution_start"]);
 
-export const IDENTITY_FIELDS = new Set(["tag", "details", "data"]);
+export const IDENTITY_FIELDS = new Set([
+  "tag",
+  "details",
+  "data",
+  "errorDisplayMessage",
+  "errorId",
+  "errorMessage",
+]);
 
 export type Reads = Map<string, number>;
 
@@ -77,6 +84,19 @@ function cold(entry: Record<string, unknown>, reads: Reads): Record<string, unkn
 
 const words = (count: number, seed: number) => `${"word ".repeat(count)}${seed}`;
 
+export const SUPERSEDED = {
+  attempt: 1,
+  kind: "auto-retry",
+  note: "rate-limited; switched model; retried",
+  recovery: "model",
+  status: "superseded",
+};
+export const RECOVERED = {
+  ...SUPERSEDED,
+  recoveredAt: "1970-01-01T00:00:00.400Z",
+  status: "recovered",
+};
+
 export function storedSession(
   steps: number,
   reads: Reads,
@@ -115,6 +135,33 @@ export function storedSession(
   user(0);
   for (let step = 1; step <= steps; step++) {
     const call = `call_${prefix}${step}`;
+    const stamps: Record<string, unknown>[] = [];
+    if (step % 100 === 60) {
+      for (const attempt of [1, 2]) {
+        const retryRecovery = attempt === 2 ? { ...RECOVERED, attempt } : SUPERSEDED;
+        stamps.push({ entryId: `${prefix}${entries.length}`, message: { retryRecovery } });
+        put({
+          type: "message",
+          message: {
+            role: "assistant",
+            content: [{ type: "text", text: words(30, step) }],
+            api: "anthropic-messages",
+            provider: "standin",
+            model: "standin-model",
+            stopReason: "error",
+            errorMessage: "429 Too Many Requests",
+            timestamp: time,
+            ...(attempt === 1 && {
+              errorDisplayMessage: "Rate limited: 429 Too Many Requests",
+              errorId: 42,
+              errorMessage:
+                "429 Too Many Requests: rate limit reached for requests per minute on standin-model",
+              retryRecovery,
+            }),
+          },
+        });
+      }
+    }
     put({
       type: "message",
       message: {
@@ -130,6 +177,9 @@ export function storedSession(
         timestamp: time,
       },
     });
+    if (stamps.length > 0) {
+      put({ type: "custom", customType: "entry_patch", data: { patches: stamps } });
+    }
     put({
       type: "custom",
       customType: "tool_execution_start",

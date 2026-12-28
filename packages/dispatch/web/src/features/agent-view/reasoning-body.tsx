@@ -2,10 +2,12 @@ import {
   type CSSProperties,
   createContext,
   type ReactNode,
+  type RefObject,
   useCallback,
   useContext,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useReducer,
   useRef,
   useState,
@@ -14,13 +16,16 @@ import {
 import { type NearCards, NO_NEAR_CARDS, useCardNear } from "../../lib/near-cards";
 import { rumTracking } from "../../lib/rum";
 import { theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scroll";
+import { heldWords } from "../refs/held-text";
+import { useCachedReferenceNames } from "../refs/held-text-references";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { markdownClassName } from "../refs/markdown-engine";
 import { WHOLE_TEXT } from "../refs/task-comments";
+import { heldLines } from "./turn-frames";
 import { useFrameCoalesced } from "./useFrameCoalesced";
 
 export interface ReasoningThreadFacts {
-  readonly holdLine: (() => () => void) | null;
+  readonly holdLine: ((kind?: "swap") => () => void) | null;
   readonly turns: NearCards;
   readonly width: number | null;
 }
@@ -30,6 +35,44 @@ export const ReasoningThread = createContext<ReasoningThreadFacts>({
   turns: NO_NEAR_CARDS,
   width: null,
 });
+
+export function letTheLineGo(release: () => void): void {
+  queueMicrotask(release);
+}
+
+export interface LineHold {
+  readonly take: () => boolean;
+  readonly letGo: () => void;
+  readonly handOver: () => (() => void) | undefined;
+}
+
+export function useLineHold(kind?: "swap"): LineHold {
+  const { holdLine } = useContext(ReasoningThread);
+  const holding = useRef<(() => void) | undefined>(undefined);
+  useLayoutEffect(() => () => holding.current?.(), []);
+  return useMemo(
+    () => ({
+      handOver: () => {
+        const release = holding.current;
+        holding.current = undefined;
+        return release;
+      },
+      letGo: () => {
+        const release = holding.current;
+        holding.current = undefined;
+        if (release !== undefined) letTheLineGo(release);
+      },
+      take: () => {
+        if (holding.current !== undefined || holdLine === null) return false;
+        holding.current = holdLine(kind);
+        return true;
+      },
+    }),
+    [holdLine, kind]
+  );
+}
+
+export const TurnHoldsTheLine = createContext(false);
 
 export interface ReasoningTurnFacts {
   readonly newest: boolean;
@@ -58,28 +101,13 @@ export function useColumnWidth(element: HTMLElement | null): number | null {
   return width;
 }
 
-const INTER_CHARACTER_EM = 978 / 2048;
-
-const REASONING_TEXT_PX = 12;
-
-const UNMEASURED_LINE_CHARS = 95;
-
-export function heldLines(text: string, width: number | null): number {
-  const lineChars =
-    width === null ? UNMEASURED_LINE_CHARS : width / (INTER_CHARACTER_EM * REASONING_TEXT_PX);
-  const lines = (text.endsWith("\n") ? text.slice(0, -1) : text).split("\n");
-  let count = 0;
-  for (const line of lines) count += Math.max(1, Math.ceil(line.length / lineChars));
-  return count;
-}
-
 interface DrawnBody {
   readonly height: number;
   readonly text: string;
   readonly width: number | null;
 }
 
-function holdsTheReader(element: Element): boolean {
+export function holdsTheReader(element: Element): boolean {
   if (element.contains(document.activeElement)) return true;
   const selection = document.getSelection();
   return (
@@ -89,10 +117,36 @@ function holdsTheReader(element: Element): boolean {
   );
 }
 
+export function useReaderLeaves(
+  readerIn: boolean,
+  element: RefObject<HTMLElement | null>,
+  left: (element: HTMLElement | null) => void
+): void {
+  useEffect(() => {
+    if (!readerIn) return;
+    let check: ReturnType<typeof setTimeout> | undefined;
+    const moved = () => {
+      clearTimeout(check);
+      check = setTimeout(() => {
+        const now = element.current;
+        if (now === null || !holdsTheReader(now)) left(now);
+      });
+    };
+    const moves = ["focusin", "focusout", "selectionchange"] as const;
+    for (const move of moves) document.addEventListener(move, moved);
+    return () => {
+      clearTimeout(check);
+      for (const move of moves) document.removeEventListener(move, moved);
+    };
+  }, [element, left, readerIn]);
+}
+
 export function ReasoningBody({ id, text }: { id?: string; text: string }): ReactNode {
   const { newest, running, turn } = useContext(ReasoningTurn);
-  const { holdLine, turns, width } = useContext(ReasoningThread);
-  const holding = useRef<(() => void) | undefined>(undefined);
+  const { turns, width } = useContext(ReasoningThread);
+  const turnHoldsTheLine = useContext(TurnHoldsTheLine);
+  const hold = useLineHold();
+  const names = useCachedReferenceNames(!running);
   const block = useRef<HTMLDivElement>(null);
   const [lineHeld, setLineHeld] = useState(false);
   const [drawn, setDrawn] = useState<DrawnBody | null>(null);
@@ -101,11 +155,6 @@ export function ReasoningBody({ id, text }: { id?: string; text: string }): Reac
   const drawnHeld = useRef(false);
   const draft = useFrameCoalesced(text);
   const markdown = running ? draft : text;
-  const letGo = useCallback(() => {
-    const release = holding.current;
-    holding.current = undefined;
-    if (release !== undefined) queueMicrotask(release);
-  }, []);
   const takeDrawn = useCallback(
     (element: HTMLElement) =>
       setDrawn({ height: element.getBoundingClientRect().height, text: markdown, width }),
@@ -116,9 +165,7 @@ export function ReasoningBody({ id, text }: { id?: string; text: string }): Reac
     turn,
     newest,
     () => {
-      if (holding.current !== undefined || holdLine === null || !drawnHeld.current) return;
-      holding.current = holdLine();
-      setLineHeld(true);
+      if (drawnHeld.current && hold.take()) setLineHeld(true);
     },
     () => {
       const element = block.current;
@@ -126,29 +173,17 @@ export function ReasoningBody({ id, text }: { id?: string; text: string }): Reac
         takeDrawn(element);
         if (holdsTheReader(element)) setReaderIn(true);
       }
-      letGo();
+      hold.letGo();
     }
   );
-  useLayoutEffect(() => () => holding.current?.(), []);
-  useEffect(() => {
-    if (!readerIn) return;
-    let check: ReturnType<typeof setTimeout> | undefined;
-    const left = () => {
-      clearTimeout(check);
-      check = setTimeout(() => {
-        const element = block.current;
-        if (element === null || holdsTheReader(element)) return;
-        takeDrawn(element);
-        setReaderIn(false);
-      });
-    };
-    const moves = ["focusin", "focusout", "selectionchange"] as const;
-    for (const move of moves) document.addEventListener(move, left);
-    return () => {
-      clearTimeout(check);
-      for (const move of moves) document.removeEventListener(move, left);
-    };
-  }, [readerIn, takeDrawn]);
+  const leave = useCallback(
+    (element: HTMLElement | null) => {
+      if (element !== null) takeDrawn(element);
+      setReaderIn(false);
+    },
+    [takeDrawn]
+  );
+  useReaderLeaves(readerIn, block, leave);
   const elementTiming = rumTracking() && markdown.trim() !== "" ? "agent-live-content" : undefined;
   const waitsForTheScroll =
     near && drawnHeld.current && !readerIn && !running && theReaderIsScrolling();
@@ -160,10 +195,11 @@ export function ReasoningBody({ id, text }: { id?: string; text: string }): Reac
   }, [waitsForTheScroll]);
   drawnHeld.current = (!near || waitsForTheScroll) && !readerIn && !running;
   if (drawnHeld.current) {
+    const words = heldWords(markdown, names);
     const size =
       drawn !== null && drawn.text === markdown && drawn.width === width
         ? `${drawn.height}px`
-        : `${heldLines(markdown, width)}lh`;
+        : `${heldLines(words, width)}lh`;
     return (
       <div
         className={`${markdownClassName} h-(--held-height) max-w-none overflow-hidden whitespace-pre-wrap`}
@@ -174,7 +210,7 @@ export function ReasoningBody({ id, text }: { id?: string; text: string }): Reac
         ref={block}
         style={{ "--held-height": size, contentVisibility: "auto" } as CSSProperties}
       >
-        {markdown}
+        {words}
       </div>
     );
   }
@@ -183,10 +219,10 @@ export function ReasoningBody({ id, text }: { id?: string; text: string }): Reac
       <MarkdownBody
         taskComments={WHOLE_TEXT}
         elementTiming={elementTiming}
-        keepsPlace={!lineHeld}
+        keepsPlace={!lineHeld && !turnHoldsTheLine}
         markdown={markdown}
-        onRendered={letGo}
-        onPaintFailed={letGo}
+        onRendered={hold.letGo}
+        onPaintFailed={hold.letGo}
         preservePaintedNodes
         resolveReferences={!running}
         softBreaks="line"
