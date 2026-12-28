@@ -296,6 +296,7 @@ func TestADeliveredRetryFreesTheFormerHoldersCopy(t *testing.T) {
 		t.Fatalf("attempt 1 names the session %v, want %s, which held the role", session, former)
 	}
 
+	tries := len(listener.sendsUnder(first.DedupeID))
 	listener.moveRole(role, holder)
 	retried := dispatchAs(t, rig.handler, http.MethodPost, "/api/v1/comments/"+comment+"/deliveries",
 		map[string]any{"delivery": "steer", "target": target})
@@ -319,7 +320,80 @@ func TestADeliveredRetryFreesTheFormerHoldersCopy(t *testing.T) {
 	awaitFiring(t, timers, "attempt 1's intent settled", func() bool {
 		return intentByID(t, rig.database, first.ID).State != model.IntentPending
 	})
-	if copies := countOfCopies(listener.lanes.of(former), sendOf(first.DedupeID)); copies != 0 {
-		t.Errorf("%s's subject holds %d sends of attempt 1, want none: the Retry delivered the mention", former, copies)
+	if sends := listener.sendsUnder(first.DedupeID); len(sends) != tries {
+		t.Errorf("attempt 1 was sent %d times (%+v), want the %d from before the Retry, which delivered the mention", len(sends), sends, tries)
+	}
+}
+
+// TestARetryKeepsTheCopyOfTheEditThatAddedTheMention: an edit adds a mention of a role, so attempt
+// 1 is on the edit's event, and a Retry's attempt is on the comment's own. Both events then carry
+// the mention, and their texts differ. The issue's claimant, which does not get the mention, is
+// owed a copy of each: attempt 1's key is the edit's alone, whatever became of that attempt, since
+// a host drops the second copy it reads under one key.
+func TestARetryKeepsTheCopyOfTheEditThatAddedTheMention(t *testing.T) {
+	t.Parallel()
+	const role, claimant, holder, named = "r-added", "s-claimant", "s-holder", "s-named"
+	const target = "role:" + role
+	for _, row := range []struct{ name, attempt, intent string }{
+		{name: "attempt 1 was never tried"},
+		{name: "attempt 1 names the claimant", attempt: `session_id = '` + claimant + `'`},
+		{name: "attempt 1 failed with no session", attempt: `state = 'failed'`, intent: `state = 'failed', settled_at = now()`},
+		{name: "attempt 1 failed at the claimant", attempt: `state = 'failed', session_id = '` + claimant + `'`, intent: `state = 'failed', settled_at = now()`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			listener := newStandInListener(t, map[string]string{claimant: answersOutage, holder: answersStored, named: answersStored},
+				map[string]string{role: holder})
+			rig := newRelayRig(t, listener)
+			claimIssue(t, rig.database, relayIssue, model.Actor{Kind: "session", ID: claimant})
+			earlier := requireCommittedIntents(t, rig.database, rig.mention(t, "First this.", nil, "session:"+claimant), 1)[0]
+			comment := rig.mention(t, "Please look.", nil, "session:"+named)
+			created := eventOfPost(t, rig.database, "comment.created", comment)
+			if edited := dispatchAs(t, rig.handler, http.MethodPatch, "/api/v1/comments/"+comment,
+				map[string]any{"body": "Please look, [reviewer](dispatch://role/" + role + ")."}); edited.Code != http.StatusOK {
+				t.Fatalf("edit the comment: status=%d body=%s", edited.Code, edited.Body.String())
+			}
+			first := requireCommittedIntents(t, rig.database, comment, 2)[1]
+			if first.Target != target || *first.EventID == created {
+				t.Fatalf("the edit committed the intent %+v, want one of %s on an event of its own", first, target)
+			}
+			retried := dispatchAs(t, rig.handler, http.MethodPost, "/api/v1/comments/"+comment+"/deliveries",
+				map[string]any{"delivery": "steer", "target": target})
+			if attempt := createdAttempt(t, "the mention's Retry", retried); attempt != 2 {
+				t.Fatalf("the Retry opened attempt %d, want 2 beside attempt 1", attempt)
+			}
+			second := intentsOfPost(t, rig.database, comment)[2]
+			if *second.EventID != created {
+				t.Fatalf("the Retry's intent is on event %d, want the comment's own, %d", *second.EventID, created)
+			}
+			if row.attempt != "" {
+				execOne(t, rig, "leave attempt 1 so", `update comment_deliveries set `+row.attempt+` where comment_id = $1 and target = $2 and attempt = 1`, comment, target)
+			}
+			if row.intent != "" {
+				execOne(t, rig, "leave its intent so", `update delivery_intents set `+row.intent+` where id = $1`, first.ID)
+			}
+
+			timers := clocktest.New(time.Time{})
+			rig.runRelay(t, timers)
+			awaitFailedTry(t, rig.database, earlier.ID, 1)
+			if settled := awaitIntentSettled(t, rig.database, second.ID); settled.State != model.IntentSent {
+				t.Fatalf("the Retry's intent settled as %+v, want sent", settled)
+			}
+			if copies := countOfCopies(listener.lanes.of(claimant), envelopeKey(created)); copies != 0 {
+				t.Fatalf("the claimant has %d copies of the comment already, want its earlier delivery to hold them back", copies)
+			}
+			listener.answer(claimant, answersStored)
+			awaitFiring(t, timers, "both events published", func() bool {
+				return publishedAt(t, rig.database, created) != nil && publishedAt(t, rig.database, *first.EventID) != nil
+			})
+
+			lane := listener.lanes.of(claimant)
+			if comments, edits := countOfCopies(lane, envelopeKey(created)), countOfCopies(lane, envelopeKey(*first.EventID)); comments != 1 || edits != 1 {
+				t.Fatalf("the claimant's subject holds %d copies of the comment and %d of its edit, want 1 of each (%+v)", comments, edits, lane)
+			}
+			if key, want := lane[indexOf(lane, envelopeKey(*first.EventID))].key, contracts.AgentSendDedupeKey(claimant, first.DedupeID); key != want {
+				t.Errorf("the edit's copy goes under %q, want attempt 1's key %q", key, want)
+			}
+		})
 	}
 }

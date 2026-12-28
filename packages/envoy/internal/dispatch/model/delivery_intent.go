@@ -92,7 +92,9 @@ func (intent DeliveryIntent) WindowBound(attemptCreatedAt time.Time) time.Time {
 	return from.Add(IntentSendWindow)
 }
 
-// DayEnd is IntentMaxRetryAge after intent's commit.
+// DayEnd is the end of intent's first day, which bounds an intent first tried inside it
+// (RetryDeadline), one of a message meant only for a session running now, and one whose rows this
+// build cannot decode.
 func (intent DeliveryIntent) DayEnd() time.Time {
 	return intent.CreatedAt.Add(IntentMaxRetryAge)
 }

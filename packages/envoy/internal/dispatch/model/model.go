@@ -3194,10 +3194,10 @@ func DeliveryClaimSinceSQL(param string) string {
 }
 
 func mentionLaterAttemptSQL(row, condition string) string {
-	return laterMentionAttemptSQL(row+`.comment_id`, row+`.target`, row+`.attempt`, condition)
+	return mentionLaterAttemptOfSQL(row+`.comment_id`, row+`.target`, row+`.attempt`, condition)
 }
 
-func laterMentionAttemptSQL(comment, target, attempt, condition string) string {
+func mentionLaterAttemptOfSQL(comment, target, attempt, condition string) string {
 	return `(exists (select 1 from comment_deliveries later
 		where later.comment_id = ` + comment + ` and later.target = ` + target + `
 		  and later.attempt > ` + attempt + ` and ` + condition + `))`
@@ -3235,7 +3235,7 @@ func MentionAttemptDeliveredLaterSQL(row string) string {
 // expressions comment, target and attempt name, for a row that is no comment_deliveries row, such
 // as an attempt's intent.
 func MentionDeliveredAfterSQL(comment, target, attempt string) string {
-	return laterMentionAttemptSQL(comment, target, attempt, `later.state in `+DeliveryTakenStatesSQL)
+	return mentionLaterAttemptOfSQL(comment, target, attempt, `later.state in `+DeliveryTakenStatesSQL)
 }
 
 // MentionAttemptIsTheMentionsSQL is true of a pending attempt the delivery sweep owes, or will owe

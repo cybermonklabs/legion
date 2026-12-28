@@ -2,6 +2,7 @@ package outbox
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"strings"
 	"sync"
@@ -33,6 +34,9 @@ import (
 //   - "a Retry delivered the mention of another role": attempt 1 is still pending for s1, and a
 //     later attempt reached that role's next holder. The keep carries both keys, since attempt 1
 //     may have landed at s1.
+//   - "a Retry delivered a mention that an edit added": attempt 1 is of the edit's event, whose
+//     own keep carries its key, so this event's keep leaves it out: s1's host would drop the
+//     second of two copies under one key.
 func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 	t.Parallel()
 	role := legionclaim.RoleToken("t", "T-1", "reviewer")
@@ -44,6 +48,7 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 		sessionID   string
 		intentState string
 		retriedTo   string
+		ofAnEdit    bool
 		wantState   sendState
 		wantKeys    func(comment string) map[string]string
 	}{
@@ -68,6 +73,15 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 				}
 			},
 		},
+		{
+			name: "a Retry delivered a mention that an edit added", target: "role:r-moved", sessionID: session,
+			intentState: "pending", retriedTo: "s2", ofAnEdit: true, wantState: unsent,
+			wantKeys: func(comment string) map[string]string {
+				return map[string]string{
+					"s2": contracts.AgentSendDedupeKey("s2", model.CommentMentionIdempotencyKey(comment, "role:r-moved", "steer", 2)),
+				}
+			},
+		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -86,21 +100,26 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 			if addressee == "" {
 				addressee = role
 			}
-			if _, err := database.Pool.Exec(ctx, `
+			rig := &relayRig{database: database}
+			const mentionIntent = `
 				insert into delivery_intents (post_kind, post_id, target, attempt, event_id, event_owner, event_seq,
 					addressee, reason, delivery, dedupe_id, state, settled_at)
-				values ('comment', $1, $2, 1, $3, 'issue:T-1', 1, $4, 'mention', 'steer', $5, $6, case when $6 <> 'pending' then now() end)
-			`, comment, row.target, eventID, addressee, model.CommentMentionIdempotencyKey(comment, row.target, "steer", 1), row.intentState); err != nil {
-				t.Fatalf("seed the mention's intent: %v", err)
+				values ('comment', $1, $2, $3, $4, 'issue:T-1', 1, $5, 'mention', 'steer', $6, $7, case when $7 <> 'pending' then now() end)`
+			firstEvent := eventID
+			if row.ofAnEdit {
+				firstEvent++
 			}
+			execOne(t, rig, "seed the mention's intent", mentionIntent, comment, row.target, 1, firstEvent, addressee,
+				model.CommentMentionIdempotencyKey(comment, row.target, "steer", 1), row.intentState)
 			if row.retriedTo != "" {
-				rig := &relayRig{database: database}
 				execOne(t, rig, "leave attempt 1 pending",
 					`update comment_deliveries set state = 'pending' where comment_id = $1`, comment)
 				execOne(t, rig, "record the Retry's delivery", `
 					insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
 					values ($1, $2, 2, 'steer', $3, 'sent')
 				`, comment, row.target, row.retriedTo)
+				execOne(t, rig, "seed the Retry's intent", mentionIntent, comment, row.target, 2, eventID, row.retriedTo,
+					model.CommentMentionIdempotencyKey(comment, row.target, "steer", 2), "sent")
 			}
 			event := model.Event{
 				ID: eventID, IssueKey: new("T-1"), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
@@ -298,8 +317,17 @@ func TestAMentionKeptForAnUnheldRoleTakesNoSessionsCopy(t *testing.T) {
 	}
 	decide := func(t *testing.T, rig *relayRig, comment string) (bool, string, error) {
 		t.Helper()
-		return decidePostIntentCopy(t.Context(), rig.deps(t), comment, holder, []string{target})
+		return decidePostIntentCopy(t.Context(), rig.deps(t), comment, eventOfPost(t, rig.database, "comment.created", comment), holder, []string{target})
 	}
+	t.Run("the only attempt is on its way to the role's holder", func(t *testing.T) {
+		t.Parallel()
+		listener := newStandInListener(t, map[string]string{holder: answersStored}, map[string]string{role: holder})
+		rig := newRelayRig(t, listener)
+		comment := rig.mention(t, "the reviewer, please read the order.", nil, target)
+		if skip, key, err := decide(t, rig, comment); skip || key != "" || !errors.Is(err, errIntentCopyWaits) {
+			t.Fatalf("the holder's copy is decided skip=%v key=%q err=%v, want it to wait for the mention", skip, key, err)
+		}
+	})
 	for _, older := range []string{model.DeliveryStatePending, model.DeliveryStateFailed} {
 		t.Run("an older attempt reads "+older, func(t *testing.T) {
 			t.Parallel()

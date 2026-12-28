@@ -156,7 +156,7 @@ func overtakenIntentOf(row string) string {
 // lane back until that bound and no longer. An intent held behind a newer pending attempt of its
 // own delivery (newerPendingIntentOf) holds back nothing either: it waits for that attempt, not
 // for its back-off or its event, and a person's Retry, which comes after it in that order, is
-// sent at once beside it. Nor does one whose post a later attempt delivered (overtakenIntentOf),
+// sent at once beside it. Nor does one whose mention a later attempt delivered (overtakenIntentOf),
 // which stays pending until its back-off ends.
 //
 // It compares targets, not the destination keys the pass splits its lanes by (intentKey): a role
@@ -216,7 +216,7 @@ func intervalOf(bound time.Duration) string {
 
 // loadEventIntents reads the intents of the batch's events, their bound on the database's clock,
 // and whether a later attempt has the place of each: a newer pending intent, which holds it back
-// (newerPendingIntentOf), or an attempt that delivered its post (overtakenIntentOf).
+// (newerPendingIntentOf), or an attempt that delivered its mention (overtakenIntentOf).
 // An event's intents map is populated for every event_id that has at least one delivery_intents
 // row (pending or settled), so destinations.hasIntents distinguishes new-build events from
 // old-build events with no intents.

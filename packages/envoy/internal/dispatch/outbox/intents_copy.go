@@ -34,10 +34,10 @@ var errIntentCopyWaits = intentRetryError{text: "the comment's mention intent is
 //     attempt of a role target this session may hold (copyWaitsForIntentAttempt) - returns
 //     errIntentCopyWaits, so the copy waits for the mention's outcome rather than going under
 //     the event's own key;
-//   - if the newest attempt it read of one of them ended failed - one naming sessionID, one of a
-//     session:<sessionID> target, or one of a role that names no session - returns dedupeKey =
-//     contracts.AgentSendDedupeKey(sessionID, mentionKey) so a host that already holds the
-//     mention drops the copy;
+//   - if the newest attempt of the event's own (ofEventSQL) it read of one of them ended failed -
+//     one naming sessionID, one of a session:<sessionID> target, or one of a role that names no
+//     session - returns dedupeKey = contracts.AgentSendDedupeKey(sessionID, mentionKey) so a host
+//     that already holds the mention drops the copy;
 //   - otherwise returns skip = false, dedupeKey = "" (the copy goes under the event's own key).
 //
 // A copy no mention of the event can name reads nothing at all (intentCopyTargets): the read
@@ -45,7 +45,7 @@ var errIntentCopyWaits = intentRetryError{text: "the comment's mention intent is
 // statements of the batches running beside it, and on an issue with N followers all but one or
 // two of those reads could match no row.
 func decidePostIntentCopy(
-	ctx context.Context, deps Deps, commentID, sessionID string, targets []string,
+	ctx context.Context, deps Deps, commentID string, eventID int64, sessionID string, targets []string,
 ) (skip bool, dedupeKey string, err error) {
 	named := intentCopyTargets(sessionID, targets)
 	if len(named) == 0 {
@@ -60,7 +60,8 @@ func decidePostIntentCopy(
 			       i.dedupe_id,
 			       `+intentAttemptStateSQL+`,
 			       d.session_id is null and d.target like 'role:%',
-			       `+model.MentionAbandonedSQL("d")+`
+			       `+model.MentionAbandonedSQL("d")+`,
+			       `+ofEventSQL("$4")+`
 			from comment_deliveries d
 			left join comment_mentions m on m.comment_id = d.comment_id and m.target = d.target
 			left join `+attemptIntentSQL+`
@@ -71,36 +72,34 @@ func decidePostIntentCopy(
 			           and d.state not in `+model.DeliveryTakenStatesSQL+`))
 			  and not `+model.MentionLeftToLaterReleaseSQL("d")+`
 			order by d.target, d.attempt desc
-		`, commentID, sessionID, named)
+		`, commentID, sessionID, named, eventID)
 		if qErr != nil {
 			return qErr
 		}
 		attempts, qErr = pgx.CollectRows(rows, func(row pgx.CollectableRow) (intentCopyAttempt, error) {
 			var read intentCopyAttempt
-			return read, row.Scan(&read.target, &read.mode, &read.attempt, &read.dedupeID, &read.state, &read.unpinnedRole, &read.abandoned)
+			return read, row.Scan(&read.target, &read.mode, &read.attempt, &read.dedupeID, &read.state, &read.unpinnedRole, &read.abandoned, &read.ofEvent)
 		})
 		return qErr
 	}); err != nil {
 		return false, "", err
 	}
-	seenNewest := map[string]bool{}
+	seenNewest, seenOfEvent := map[string]bool{}, map[string]bool{}
 	taken, pending := false, false
 	var failed mentionAttempt
 	for _, read := range attempts {
 		if model.DeliveryTaken(read.state) {
 			taken = true
 		}
-		if seenNewest[read.target] {
-			continue
-		}
-		seenNewest[read.target] = true
-		switch read.state {
-		case model.DeliveryStatePending:
-			if copyWaitsForIntentAttempt(ctx, deps, read, sessionID) {
+		if !seenNewest[read.target] {
+			seenNewest[read.target] = true
+			if read.state == model.DeliveryStatePending && copyWaitsForIntentAttempt(ctx, deps, read, sessionID) {
 				pending = true
 			}
-		case model.DeliveryStateFailed:
-			if failed.target == "" || read.target < failed.target {
+		}
+		if read.ofEvent && !seenOfEvent[read.target] {
+			seenOfEvent[read.target] = true
+			if read.state == model.DeliveryStateFailed && (failed.target == "" || read.target < failed.target) {
 				failed = read.mentionAttempt
 			}
 		}
@@ -132,22 +131,32 @@ func (a mentionAttempt) key(commentID string) string {
 
 // intentAttemptStateSQL is the state a copy decision reads of the comment_deliveries row named d. A
 // pending attempt whose mention a later attempt delivered reads failed. The relay sends it no more,
-// and settles it only once its event is published, so a copy of that event would wait for it until
-// its intent's bound. An earlier send of it may have landed, so the copy still goes under its key.
+// and settles attempt 1 only once its event is published, so a copy of that event would wait for it
+// until its intent's bound. An earlier send of it may have landed, so the copy goes under its key.
 var intentAttemptStateSQL = `case when d.state = 'pending' and ` + model.MentionAttemptDeliveredLaterSQL("d") + ` then 'failed' else d.state end`
+
+// ofEventSQL is whether the attempt whose intent is joined as i (attemptIntentSQL) is of the event
+// whose id is param, the one event whose copies may go under that attempt's key while it has not
+// delivered. A Retry's attempt is of the comment's own event and an edit's of the edit's, so two
+// events can carry one mention, and a host that read both copies under one key would drop the
+// second, whose text is another. An attempt that records no event counts as the copy's: an older
+// build recorded none, and keyed the copies of the comment's own event alone.
+func ofEventSQL(param string) string { return `coalesce(i.event_id = ` + param + `, true)` }
 
 const attemptIntentSQL = `delivery_intents i on i.post_kind = 'comment' and i.post_id = d.comment_id
 			  and i.target = d.target and i.attempt = d.attempt`
 
 // intentCopyAttempt is one comment_deliveries row the copy decision read: its mention's attempt
 // and the key its sends go under (mentionAttempt), the attempt's state, whether it is an attempt
-// of a role target that names no session yet, and whether it reads abandoned
-// (model.MentionAbandonedSQL), which bounds the wait on one whose role the batch cannot resolve.
+// of a role target that names no session yet, whether it reads abandoned
+// (model.MentionAbandonedSQL), which bounds the wait on one whose role the batch cannot resolve,
+// and whether it is of the copy's event (ofEventSQL).
 type intentCopyAttempt struct {
 	mentionAttempt
 	state        string
 	unpinnedRole bool
 	abandoned    bool
+	ofEvent      bool
 }
 
 // intentCopyTargets are the targets among targets whose attempts can name sessionID: the
@@ -202,7 +211,7 @@ func copyWaitsForIntentAttempt(
 // copy bound for no session at all - a topic - is sent under the event's own key.
 func decideIntentCopy(ctx context.Context, deps Deps, send *chainSend) (sendState, error) {
 	if forward := send.dest.forward; forward != nil && forward.keptFor != "" {
-		skip, keys, err := decideKeptIntentCopy(ctx, deps, send.dest.postIntentComment, forward.keptFor, send.dest.postIntentTargets)
+		skip, keys, err := decideKeptIntentCopy(ctx, deps, send.dest.postIntentComment, send.dest.postIntentEvent, forward.keptFor, send.dest.postIntentTargets)
 		switch {
 		case err != nil:
 			return unsent, err
@@ -223,7 +232,7 @@ func decideIntentCopy(ctx context.Context, deps Deps, send *chainSend) (sendStat
 		send.intentDecided = true
 		return unsent, nil
 	}
-	skip, key, err := decidePostIntentCopy(ctx, deps, send.dest.postIntentComment, sessionID, send.dest.postIntentTargets)
+	skip, key, err := decidePostIntentCopy(ctx, deps, send.dest.postIntentComment, send.dest.postIntentEvent, sessionID, send.dest.postIntentTargets)
 	switch {
 	case errors.Is(err, errIntentCopyWaits):
 		return waiting, nil
@@ -249,35 +258,37 @@ func decideIntentCopy(ctx context.Context, deps Deps, send *chainSend) (sendStat
 //     (suppressesCurrentRoute);
 //   - otherwise the keep goes out carrying, for each session a mention of the comment named, the
 //     key of that session's settled mention (contracts.Envelope.MentionDedupeKeys,
-//     roleForward.keep): a delivered mention beats a failed one, and of two of one kind the lowest
-//     target wins (settledMention.beats), as the base's batch builds the map
-//     (loadMentionDeliveries). The session that claims the role next drops the copy when its host
-//     already holds that mention.
+//     roleForward.keep), a failed one only where it is of the copy's own event (ofEventSQL): a
+//     delivered mention beats a failed one, and of two of one kind the lowest target wins
+//     (settledMention.beats), as the base's batch builds the map (loadMentionDeliveries). The
+//     session that claims the role next drops the copy when its host already holds that mention.
 func decideKeptIntentCopy(
-	ctx context.Context, deps Deps, commentID, role string, targets []string,
+	ctx context.Context, deps Deps, commentID string, eventID int64, role string, targets []string,
 ) (skip bool, settledKeys map[string]string, err error) {
 	type keptCopyAttempt struct {
 		mentionAttempt
 		state     string
 		sessionID *string
+		ofEvent   bool
 	}
 	var attempts []keptCopyAttempt
 	if err := deps.lanes.statement(func() error {
 		rows, qErr := deps.Store.Pool.Query(ctx, `
-			select d.target, coalesce(m.delivery, d.delivery), d.attempt, i.dedupe_id, `+intentAttemptStateSQL+`, d.session_id
+			select d.target, coalesce(m.delivery, d.delivery), d.attempt, i.dedupe_id, `+intentAttemptStateSQL+`, d.session_id,
+			       `+ofEventSQL("$3")+`
 			from comment_deliveries d
 			left join comment_mentions m on m.comment_id = d.comment_id and m.target = d.target
 			left join `+attemptIntentSQL+`
 			where d.comment_id = $1 and d.target = any($2)
 			  and not `+model.MentionLeftToLaterReleaseSQL("d")+`
 			order by d.target, d.attempt desc
-		`, commentID, targets)
+		`, commentID, targets, eventID)
 		if qErr != nil {
 			return qErr
 		}
 		attempts, qErr = pgx.CollectRows(rows, func(row pgx.CollectableRow) (keptCopyAttempt, error) {
 			var read keptCopyAttempt
-			return read, row.Scan(&read.target, &read.mode, &read.attempt, &read.dedupeID, &read.state, &read.sessionID)
+			return read, row.Scan(&read.target, &read.mode, &read.attempt, &read.dedupeID, &read.state, &read.sessionID, &read.ofEvent)
 		})
 		return qErr
 	}); err != nil {
@@ -290,7 +301,7 @@ func decideKeptIntentCopy(
 		if taken && read.target == "role:"+role {
 			return true, nil, nil
 		}
-		if read.sessionID == nil || (!taken && read.state != model.DeliveryStateFailed) {
+		if read.sessionID == nil || (!taken && (read.state != model.DeliveryStateFailed || !read.ofEvent)) {
 			continue
 		}
 		settled := settledMention{target: read.target, delivered: taken}

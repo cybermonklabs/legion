@@ -125,7 +125,7 @@ func TestAResentRoleMentionKeepsTheCreateTimeHolder(t *testing.T) {
 	settled := settledCommentDeliveriesOn(t, database, comment.ID, fake, &registry.calls)
 	if attempt := settled[0]; attempt.Attempt != 1 || attempt.SessionID == nil || *attempt.SessionID != "s1" ||
 		attempt.State != "sent" {
-		t.Fatalf("resent role attempt attempt = %#v, want original-holder attempt 1", attempt)
+		t.Fatalf("resent role attempt = %#v, want original-holder attempt 1", attempt)
 	}
 	if seen := registry.seen(); seen.lookups != 1 || seen.sessionReads != 1 || len(seen.sent) != 1 ||
 		seen.sent[0]["target_session"] != "s1" {

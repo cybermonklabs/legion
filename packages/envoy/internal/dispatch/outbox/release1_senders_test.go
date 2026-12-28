@@ -758,7 +758,8 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 //     message attempt of a Retry of this build, mirrored to the comment side and named there by
 //     that release's comment intent, which the old mention rule reads;
 //   - a reply whose mirrored attempt 2 a comment Retry of an older build took, under the mention's
-//     one key, its comment intent on the event beside the message intent of the same attempt, which the copy decision reads;
+//     one key, its comment intent on the event beside the message intent of the same attempt, which
+//     the copy decision reads;
 //   - a reply whose own intent of attempt 1 waits behind a newer pending intent of its key that
 //     both builds' intents of attempt 2 leave to that release.
 //

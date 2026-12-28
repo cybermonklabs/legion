@@ -1052,11 +1052,11 @@ func (c mentionComment) holdFallbackCopy(kind mentionKind, key, destination stri
 // attempt row, the order the API's transactions that open an attempt and settle one take them in
 // (claimCommentDeliveryAttempt, settleDeliveryAttempt in internal/dispatch/api). The relay's claim
 // of the same attempt locks its row (commentRelay.inspectAndClaim there), so it and this
-// transaction run one after the other. A claim that commits first leaves
-// the row claimed just now, so the update's guard no longer matches it and the attempt reads
-// pending; an attempt this settles first is no longer pending when the claim reads it, and the
-// claim takes it as settled and sends nothing. The receipts reach the event log in the same
-// commit, so a reader sees the attempt fail, and the outbox publishes them like any event.
+// transaction run one after the other. A claim that commits first leaves the row claimed just now,
+// so the update's guard no longer matches it and the attempt reads pending; an attempt this settles
+// first is no longer pending when the claim reads it, and the claim takes it as settled and sends
+// nothing. The receipts reach the event log in the same commit, so a reader sees the attempt fail,
+// and the outbox publishes them like any event.
 //
 // The transaction runs inside the statement gate the batches of one scan share (lanes.statement):
 // it waits on the owner's lock for as long as whoever holds that lock takes, and a batch beside it

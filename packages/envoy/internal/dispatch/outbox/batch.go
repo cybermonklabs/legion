@@ -76,19 +76,20 @@ type destination struct {
 	waiting       bool
 	heldAsARow    bool
 	forward       *roleForward
-	// intent is non-nil for a delivery intent destination of this event (attempt 1, pending,
-	// with no later attempt in its place: loadEventIntents). intentHolder is the resolved role holder when the
-	// intent targets a role (resolveRoleHolders), empty otherwise.
+	// intent is non-nil for a delivery intent destination of this event (attempt 1, pending, with
+	// no later attempt in its place: loadEventIntents). intentHolder is the resolved role holder
+	// when the intent targets a role (resolveRoleHolders), empty otherwise.
 	intent       *model.DeliveryIntent
 	intentHolder string
 	// postIntentComment is non-empty on a non-intent copy of a comment event that has delivery
 	// intents (D4): when this copy reaches its turn on the chain behind the intent, sendChains
 	// evaluates decidePostIntentCopy, which skips it where a mention of postIntentTargets - the
 	// mentions this event carries intents of - ended sent or queued for the session, keys it
-	// under the failed mention's key where the newest ended failed, and holds it where one is
-	// still pending. A copy that decision skips settles in sendState skipped, which sends nothing
-	// and records nothing.
+	// under the failed mention's key where the newest attempt of postIntentEvent, this event,
+	// ended failed, and holds it where one is still pending. A copy that decision skips settles in
+	// sendState skipped, which sends nothing and records nothing.
 	postIntentComment string
+	postIntentEvent   int64
 	postIntentTargets []string
 	// followsThread is whether this copy of a comment event goes to a session because it follows
 	// the comment's thread, which the copy says (followerFrame).

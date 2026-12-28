@@ -297,7 +297,7 @@ func laterBaseMessageIntentRow(t *testing.T) {
 			if laterOnly {
 				t.Error("the carried mirror is marked later-release-only although this build owns its message attempt")
 			}
-			if skip, key, err := decidePostIntentCopy(ctx, rig.deps(t), post, laterMoved, []string{target}); skip || key != "" || !errors.Is(err, errIntentCopyWaits) {
+			if skip, key, err := decidePostIntentCopy(ctx, rig.deps(t), post, event, laterMoved, []string{target}); skip || key != "" || !errors.Is(err, errIntentCopyWaits) {
 				t.Errorf("pending base-owned mirror copy skip=%v key=%q err=%v, want a wait on its actual pending attempt", skip, key, err)
 			}
 			publisher := &laterRolePublisher{lanePublisher: rig.published}
@@ -455,7 +455,7 @@ func laterHistoricalMentionKeys(t *testing.T) {
 		if key := deliveries.unpinned.keyFor(laterPaired); key != "" {
 			t.Errorf("unresolved later-release mention produced historical comment key %q, want none", key)
 		}
-		skip, keptKeys, err := decideKeptIntentCopy(context.Background(), rig.deps(t), post, "unrelated-route", []string{
+		skip, keptKeys, err := decideKeptIntentCopy(context.Background(), rig.deps(t), post, 0, "unrelated-route", []string{
 			"role:a-later-only", "role:b-later-only", "role:c-later-only", "role:" + laterHeldRole,
 			"role:z-sent", "role:y-failed", "role:z-failed",
 		})
