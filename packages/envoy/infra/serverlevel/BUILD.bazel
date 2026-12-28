@@ -1,0 +1,37 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "serverlevel",
+    srcs = [
+        "compare.go",
+        "judge.go",
+        "leftover.go",
+        "level.go",
+        "read.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/infra/serverlevel",
+    visibility = ["//visibility:public"],
+    deps = ["//packages/envoy/clock"],
+)
+
+go_test(
+    name = "serverlevel_test",
+    size = "small",  # keep
+    srcs = [
+        "age_test.go",
+        "cluster_test.go",
+        "judge_test.go",
+        "leftover_test.go",
+        "level_test.go",
+    ],
+    deadline = 60,  # keep
+    embed = [":serverlevel"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/infra/writerhold",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_stretchr_testify//require",
+    ],
+)
