@@ -133,6 +133,9 @@ func ciPurge(ctx context.Context, args []string, env settingValues, out, errOut 
 		return 1
 	}
 	fmt.Fprintf(out, "ci-purge: purged stream messages before sequence %d\n", plan.Cutoff)
+	if len(wrote) == 0 {
+		return 0
+	}
 	// The purge removed every copy below the cutoff, so it marks the part below the cutoff of every
 	// ci_purge row of the epoch: its own, and those of an earlier run whose purge or mark failed,
 	// splitting off the rest of a row that reaches past it. Each marked part ends now, when its
