@@ -26,9 +26,6 @@ func (g *Guard) readGrantTarget() string {
 	if target == "" || !NamesAirlock(base) {
 		return ""
 	}
-	if _, token := callersToken(base); token != "" {
-		return ""
-	}
 	if _, ok := lookpath.On(value(base, "PATH"), brokerProgram); !ok {
 		return ""
 	}
