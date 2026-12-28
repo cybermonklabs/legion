@@ -1,12 +1,16 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/ghrename"
 	"github.com/sjawhar/envoy/internal/mergestate"
 	"github.com/sjawhar/envoy/internal/store"
@@ -212,5 +216,94 @@ func TestMergeStateSubscribersFoldOnceAScan(t *testing.T) {
 	}
 	if got := subs.Sessions(p); !slices.Equal(got, []string{"ses_late"}) {
 		t.Fatalf("after the next scan, sessions of %s/%s#%s %v, want ses_late", p.Owner, p.Repo, p.Number, got)
+	}
+}
+
+// heldPublisher holds every publication until release closes, and closes entered at the first.
+type heldPublisher struct {
+	once             sync.Once
+	entered, release chan struct{}
+}
+
+func (h *heldPublisher) Publish(contracts.Envelope) error {
+	h.once.Do(func() { close(h.entered) })
+	<-h.release
+	return nil
+}
+
+// TestMergeStateSubscribersFindALateSpellingWhileTheScanIsHeld: a session that subscribes in
+// another letter case after the folded index was built is a session of the pull request within two
+// scan intervals, also while the listener's loop runs no scan. Listener.Run here is held in a
+// publication pass, so no scan rebuilds the index: one scan interval on, the index still answers;
+// two on, Sessions lists the registry itself and finds the late session.
+func TestMergeStateSubscribersFindALateSpellingWhileTheScanIsHeld(t *testing.T) {
+	t.Parallel()
+	client := setupTestNATS(t)
+	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
+	if err != nil {
+		t.Fatalf("open the interest registry: %v", err)
+	}
+	if err := registry.WaitForCacheReady(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	p := mergestate.PullRequest{Owner: "cybermonklabs", Repo: "legion", Number: "6058"}
+	if _, err := registry.Upsert(store.Interest{SessionID: "ses_lower", MachineID: "machine-1"}, []string{mergestate.Topic(p)}); err != nil {
+		t.Fatalf("subscribe ses_lower: %v", err)
+	}
+	if err := mergestate.Open(t.Context(), client, 1); err != nil {
+		t.Fatal(err)
+	}
+	bucket := &mergestate.Bound{Client: client}
+	var clock atomic.Int64
+	clock.Store(time.Unix(100, 0).UnixMilli())
+	now := func() time.Time { return time.UnixMilli(clock.Load()) }
+	pending := mergestate.Record{PullRequest: p, Base: "main", OwedSeq: 1, Told: []string{"h1"},
+		Pending: &mergestate.Event{Head: "h1", Base: "main", ConfirmedAt: clock.Load()}}
+	data, err := json.Marshal(pending)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bucket.Create(mergestate.Key(p), data); err != nil {
+		t.Fatal(err)
+	}
+	subs := &mergeStateSubscribers{now: now}
+	subs.set(registry)
+	if got := subs.Sessions(p); !slices.Equal(got, []string{"ses_lower"}) {
+		t.Fatalf("UNKNOWN: sessions of %s/%s#%s %v before the late subscription, want ses_lower", p.Owner, p.Repo, p.Number, got)
+	}
+	held := &heldPublisher{entered: make(chan struct{}), release: make(chan struct{})}
+	listener := &mergestate.Listener{Bucket: bucket, Subscribers: subs, Publisher: held, Now: now}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		listener.Run(ctx)
+	}()
+	defer func() {
+		cancel()
+		close(held.release)
+		<-done
+	}()
+	select {
+	case <-held.entered:
+	case <-time.After(3 * mergestate.PublishInterval):
+		t.Fatal("UNKNOWN: Listener.Run's publication pass did not reach the publisher")
+	}
+	const mixed = "notifications.github.CyberMonkLabs.Legion.pr.6058.merge_state"
+	if _, err := registry.Upsert(store.Interest{SessionID: "ses_mixed", MachineID: "machine-1"}, []string{mixed}); err != nil {
+		t.Fatalf("subscribe ses_mixed: %v", err)
+	}
+	testwait.Eventually(t, "the registry to hold ses_mixed", func() bool {
+		_, ok := registry.Cached("ses_mixed")
+		return ok
+	})
+	clock.Add(mergestate.ScanInterval.Milliseconds())
+	if got := subs.Sessions(p); !slices.Equal(got, []string{"ses_lower"}) {
+		t.Fatalf("one scan interval after the index was built, sessions of %s/%s#%s %v; want ses_lower alone: a young index answers without a listing", p.Owner, p.Repo, p.Number, got)
+	}
+	clock.Add(mergestate.ScanInterval.Milliseconds())
+	if got := subs.Sessions(p); !slices.Equal(got, []string{"ses_lower", "ses_mixed"}) {
+		t.Fatalf("two scan intervals after the index was built, with Listener.Run held in a publication pass, sessions of %s/%s#%s %v; want ses_lower and ses_mixed, subscribed as CyberMonkLabs/Legion",
+			p.Owner, p.Repo, p.Number, got)
 	}
 }

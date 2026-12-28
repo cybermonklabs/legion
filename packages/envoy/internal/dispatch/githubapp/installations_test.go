@@ -210,3 +210,70 @@ func installationListing(t *testing.T, total int) *Client {
 }
 
 func bytesWithoutNewline(body []byte) string { return strings.TrimSpace(string(body)) }
+
+// TestAWarmInstallationServesEverySpellingOfItsRepository: GitHub matches owner and repository
+// names without letter case, and merge state reads a pull request under its owner and repository in
+// lower case while other reads keep GitHub's spelling. So the installation that a token for one
+// spelling looked up serves a token for the other with no installation lookup, both ways; and a mint
+// GitHub refuses under one spelling forgets the installation for every spelling, so the next token
+// for the other spelling looks it up again.
+func TestAWarmInstallationServesEverySpellingOfItsRepository(t *testing.T) {
+	t.Parallel()
+	gitHubs, lower := [2]string{"CyberMonkLabs", "Legion"}, [2]string{"cybermonklabs", "legion"}
+	for _, order := range [][2][2]string{{gitHubs, lower}, {lower, gitHubs}} {
+		warm, other := order[0], order[1]
+		t.Run(warm[0]+"/"+warm[1]+" first", func(t *testing.T) {
+			t.Parallel()
+			var lookups, mintStatus atomic.Int32
+			mintStatus.Store(http.StatusCreated)
+			base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Method == http.MethodGet && strings.EqualFold(r.URL.Path, "/repos/cybermonklabs/legion/installation"):
+					lookups.Add(1)
+					_, _ = fmt.Fprint(w, `{"id":7,"app_slug":"dispatch-test","permissions":{"contents":"read","metadata":"read"}}`)
+				case r.Method == http.MethodGet && r.URL.Path == "/app/installations/7":
+					_, _ = fmt.Fprint(w, `{"id":7,"permissions":{"contents":"read","metadata":"read"}}`)
+				case r.Method == http.MethodPost && r.URL.Path == "/app/installations/7/access_tokens":
+					status := int(mintStatus.Load())
+					w.WriteHeader(status)
+					if status == http.StatusCreated {
+						_, _ = fmt.Fprintf(w, `{"token":"ghs_test","expires_at":%q}`, time.Now().Add(time.Hour).Format(time.RFC3339))
+					}
+				default:
+					githubtest.Unexpected(t, w, r)
+				}
+			}})
+			client := pageTestClient(t, base)
+			ctx := t.Context()
+			if _, err := client.RepositoryToken(ctx, warm[0], warm[1]); err != nil {
+				t.Fatalf("UNKNOWN: the token for %s/%s: %v", warm[0], warm[1], err)
+			}
+			warmed := lookups.Load()
+			if _, err := client.RepositoryToken(ctx, other[0], other[1]); err != nil {
+				t.Fatalf("the token for %s/%s: %v", other[0], other[1], err)
+			}
+			if sent := lookups.Load() - warmed; warmed != 1 || sent != 0 {
+				t.Fatalf("after the token for %s/%s sent %d installation lookups, the token for %s/%s sent %d; want 1 and then 0: one repository, one cached installation",
+					warm[0], warm[1], warmed, other[0], other[1], sent)
+			}
+			client.mu.Lock()
+			aged := client.tokens[7]
+			aged.expires = client.now()
+			client.tokens[7] = aged
+			client.mu.Unlock()
+			mintStatus.Store(http.StatusNotFound)
+			if _, err := client.RepositoryToken(ctx, warm[0], warm[1]); err == nil {
+				t.Fatal("UNKNOWN: GitHub's mint refusal was hidden")
+			}
+			mintStatus.Store(http.StatusCreated)
+			before := lookups.Load()
+			if _, err := client.RepositoryToken(ctx, other[0], other[1]); err != nil {
+				t.Fatal(err)
+			}
+			if sent := lookups.Load() - before; sent != 1 {
+				t.Fatalf("after GitHub refused a mint for %s/%s, the token for %s/%s sent %d installation lookups; want 1: the refusal forgets the installation for every spelling",
+					warm[0], warm[1], other[0], other[1], sent)
+			}
+		})
+	}
+}

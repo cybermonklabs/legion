@@ -22,6 +22,8 @@ type mergeStateSubscribers struct {
 	// letter case (foldedPullRequest), to the rows' sessions. Subscriptions, which the listener's
 	// scan calls first, rebuilds it from the one registry listing a scan makes.
 	folded atomic.Pointer[map[mergestate.PullRequest][]string]
+	// now is the clock of the folded index's age; nil is time.Now.
+	now func() time.Time
 }
 
 func (s *mergeStateSubscribers) set(registry *store.Registry) {
