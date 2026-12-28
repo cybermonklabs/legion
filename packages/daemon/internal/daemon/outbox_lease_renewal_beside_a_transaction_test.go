@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -80,8 +79,6 @@ func TestALeaseRenewalThatFindsItsRowGoneSaysWhy(t *testing.T) {
 			Generation: 3, Reason: "the issue is done"}, now),
 		mustOutboxRow(t, "LEGION-211", record.IssueWorkspaceCheck{Tree: "LEGION-208", Generation: 3, TreeGeneration: 7,
 			Launcher: true, Close: true, PodUID: "pod-a"}, now),
-		mustOutboxRow(t, "LEGION-212", record.CloseRead{Generation: 1}, now),
-		mustOutboxRow(t, "LEGION-212", record.CloseRead{Generation: 1}, now),
 	}
 	for _, row := range rows {
 		enqueueOutbox(t, pool, records, row)
@@ -89,7 +86,7 @@ func TestALeaseRenewalThatFindsItsRowGoneSaysWhy(t *testing.T) {
 	for i, id := range outboxIDs(t, pool) {
 		rows[i].ID, rows[i].LeaseToken = id, "this-run"
 	}
-	status, closeCheck, endSession, launcherClose, closeRead, folder := rows[0], rows[1], rows[2], rows[3], rows[4], rows[5]
+	status, closeCheck, endSession, launcherClose := rows[0], rows[1], rows[2], rows[3]
 	logs, log := watchedLog()
 	runner := &outbox{pool: pool, records: records, log: log, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	lease := func(row record.OutboxRow, token string) {
@@ -136,7 +133,6 @@ func TestALeaseRenewalThatFindsItsRowGoneSaysWhy(t *testing.T) {
 		"finished": "level=INFO msg=\"outbox row finished while its run goes on",
 		"lapsed":   "level=WARN msg=\"outbox row gone while its run goes on: another lane finished it after this lease lapsed",
 		"dropped":  "level=WARN msg=\"outbox row gone while its run goes on: a newer write of its issue may have dropped it",
-		"folded":   "level=WARN msg=\"outbox row gone while its run goes on: after this lease lapsed, another read of its issue may have folded it",
 	}
 	want := func(when string, counts map[string]int) {
 		t.Helper()
@@ -158,17 +154,4 @@ func TestALeaseRenewalThatFindsItsRowGoneSaysWhy(t *testing.T) {
 	want("after a tick that found a session's end finished by another lane", map[string]int{"lost": 1, "finished": 2, "lapsed": 1})
 	goneUnderTick(status, func(tx pgx.Tx) error { return records.DropStatusWrites(ctx, tx, status.Issue) })
 	want("after a tick that found the status write dropped", map[string]int{"lost": 1, "finished": 2, "lapsed": 1, "dropped": 1})
-	lease(folder, "folder")
-	folder.LeaseToken = "folder"
-	goneUnderTick(closeRead, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, "update outbox set lease_until = now() - interval '1 second' where id = $1", closeRead.ID); err != nil {
-			return err
-		}
-		folded, _, err := records.FoldCloseReads(ctx, tx, folder)
-		if err == nil && (len(folded) != 1 || folded[0].ID != closeRead.ID) {
-			err = fmt.Errorf("the fold took %+v, want row %d", folded, closeRead.ID)
-		}
-		return err
-	})
-	want("after a tick that found the read of the checks folded", map[string]int{"lost": 1, "finished": 2, "lapsed": 1, "dropped": 1, "folded": 1})
 }

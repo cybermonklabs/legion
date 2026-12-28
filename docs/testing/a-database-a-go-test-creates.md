@@ -62,6 +62,7 @@ So two spare makers (`testdb.Template`'s `makeSpares`) each make a clone of `Mai
 A scratch Dispatch that `internal/daemon`'s tests start from this process's build starts on a file copy of one template database, with JIT off, at a URL of `testdb.DatabaseURL` with no pgxpool key, because a child process reads it (`scratchDispatchClone`).
 A boot on an empty database runs Dispatch's newest migration baseline and then each migration file the baseline does not name before it serves, except six optional index migrations, which `Store.MigrateForServing` leaves and `Store.MigrateDeferredIndexes` builds once it serves.
 The template's build deletes the `duty_passes` rows its boot wrote, so a copy's periodic duties run at its boot as a fresh database's do.
+It deletes the `duty_holds` rows too: its Dispatch can be stopped while it takes a hold, and a copy that kept the row would wait until that hold runs out.
 A build that fails fails its test and every later test that asks for the template, with its error, and no test falls back to an empty database.
 A scratch Dispatch of an archived checkout's binary still gets an empty database (`testdb.PlainDatabase`), since that binary migrates the schema of another build.
 The package's `TestMain` drops the template (`scratchDispatchTemplateMain`), and a drop that fails makes the run fail.
@@ -90,8 +91,8 @@ When `paralleltest` recognizes a `t.Setenv` or `t.Chdir` call, it exempts the te
 Eight run at once (`storeTestParallelism`).
 
 A timer of the store's own code that a test waits past runs on a clock the test sets to a `clocktest.Fake` and moves: the store's clock or the clock a health probe is given (`HealthyOn`, `HealthyOnBy`).
-The store's clock is the Clock of `Store.locking`, which pgmigrate reads itself (a nil Clock as `clock.Real()`) and which `clk()` reads the same way for `lockMigrations`' pause, the held time a search items fill batch answers and the `issue_sessions` fill's retry pause alone.
-On it run the runner's pause between two attempts, its lock watch, the bounds of a holder's diagnosis, `lockMigrations`' pause between two tries of the migration key, the time a search items fill batch answers it held the shared lock (`fillSearchItemsBatch`) and the `issue_sessions` fill's retry pause after a batch's nowait lock failed (`fillIssueSessionsBatch`).
+The store's clock is the Clock of `Store.locking`, which pgmigrate reads itself (a nil Clock as `clock.Real()`) and which `clk()` reads the same way for `lockMigrations`' pause and the held time a BM25 counts fill batch answers.
+On it run the runner's pause between two attempts, its lock watch, the bounds of a holder's diagnosis, `lockMigrations`' pause between two tries of the migration key and the time a BM25 counts fill batch answers it held the shared lock (`fillBM25CountsBatch`).
 No test waits out the key's pauses on the real clock.
 Where several runners wait for the key at once, the test moves the fake past their pauses only while no session holds the key (`receiveEveryRunnerMovingPastTheKeyPauses`): the holder's bound on the restore of a failed concurrent build's settings runs on the same clock, and a move past it ends the restore and fails the boot; a migration that succeeded restores with no bound.
 The store's runner runs under one lock discipline (`Store.locking`, a `pgmigrate.Locking` of the store's clock, its lock timeout and its index build lock timeout), whose zero value every store `Open` returns keeps; a test gives the one store it runs a shorter lock timeout only where no verdict depends on how short it is, and a test whose verdict depends on it, one that reads that a wait lasted the timeout before it gave up, keeps production's 5 s.
@@ -117,7 +118,7 @@ Each binary writes one line to stderr for the template: `storetest: Open's templ
 A template that cannot be made does not stop the binary, and each test that asks for it fails with the error.
 A run of one test by name looks for the template even if the test opens no database, unless its `TestMain` or the test runner requests lazy templates.
 The listener's `TestMain` requests lazy templates so parts that open no database build no template.
-The build comparisons set `DISPATCH_TEST_LAZY_TEMPLATES=1` because none of their selected tests uses Open's template or either filled template.
+The multi-process target sets `DISPATCH_TEST_LAZY_TEMPLATES=filled`, so `cmd/dispatch`'s `TestMain` makes Open's template before the first test and leaves each filled template to the first test that asks: every shard opens a database, and its serial tests run first, so without it the first of them would pay for the template inside its own 60-second case cap.
 The reference excerpt comparisons clone a solo starting schema by the executable's content, so identical builds share migration work, not test writes.
 
 A process that finds the template uses it at once.
@@ -184,12 +185,22 @@ A store of a template's build has no test, so it ends them at the moment a wait 
 Such a build that `TestMain` makes runs before testing arms its alarm, so a restore in it that never answers ends at that moment, rather than holding the binary until cmd/go's kill, and the build fails with an error that names the migration; each test that asks for that template then fails naming its key.
 Under `-timeout 0`, where the binary has no deadline, a store that `storetest` opens for a test arms none of the four, and a template build's store keeps a deployment's bounds: `testwait.MainGiveUpAt` then reports no end, and nothing that takes the binary's give-up turns it into an unbounded `Deadline`.
 A loaded server only slows those statements, so a test that checks a schema or a recorded identity fails on what its migration did, not on how long the server took to answer the restore.
-No other bound or timer of the runner changes: the lock watch still ticks, the pause between two attempts and the pause between two tries of the migration key stay real, and the retry budget spends real time.
+Setting this Deadline changes no other bound or timer of a store returned to a test: the lock watch still ticks, the pause between two attempts and the pause between two tries of the migration key stay real, and the retry budget spends real time.
 Each store gets a deadline of its own, so setting it changes no other store, those of a test beside it included, and a test that takes such a store still runs beside the others.
 A store that another package's test opens itself, such as a store on the URL that `Empty` or `CopyOf` answers or a `&store.Store{Pool: …}` it builds, takes that test's give-up through `storetest.WithTestDeadline`, and keeps a deployment's bounds where the test has no deadline.
 A store that another package's `OpenFrom` migrate or `Build` opens takes the binary's through `storetest.WithBuildDeadline`.
 Code under test that opens a store of its own, as a command's `run` does, takes the binary's give-up where the package's `TestMain` calls `pgmigrate.DefaultDeadlineForTest(testwait.MainGiveUpAt())`, which fills each zero `Deadline` in that process; a binary with no deadline, such as a test binary run as a server, keeps a deployment's bounds.
 `pgmigrate`'s, `internal/dispatch/store`'s and `internal/cipher/store`'s `TestMain` call `pgmigrate.PanicOnZeroDeadlineCutsForTest(testwait.MainGiveUpAt())` instead, so a watch armed to cut with a zero `Deadline` panics there wherever the binary has a deadline; one binary cannot call both.
+
+Open's template migrations, search-index builds and index retirement run on store copies with the same clock and bounds (`Store.MigrateOn`, `Store.BuildSearchIndexesOn`, `Store.RetireIndexesOn`, `onBounds`).
+Its transactional and concurrent-index lock waits, including a leftover's concurrent drop, take `templateBounds`' lock_timeout to `MainGiveUpAt`; transactional statements and standalone drops take statement_timeout to `CleanupShare` after it unless a migration explicitly declares its own bound.
+Concurrent builds still disable statement_timeout and transaction_timeout through pgmigrate's existing build path.
+The copy keeps the store's Deadline, so the post-build restore keeps its existing `MainGiveUpAt` end.
+The search-index watch takes its pooled connection on that copy's clock and lock timeout too.
+The advisory unlock's error is part of the build's result, so its `LeaseCallOn` uses that clock too, not a five-second wall-clock bound.
+Deployments keep the real clock and the five-minute `IndexBuildLockTimeout`, which the template's search-index test reads back as 300000 ms on the original store.
+PostgreSQL judges lock_timeout on its own clock: moving a Go fake clock proves the watch's pool-wait bound, not a five-minute SQL lock wait.
+The permanent holder test uses a short real give-up; a longer real-wait proof can overlay its give-up without changing production's bound.
 
 `cmd/dispatch`'s supertag-node tests share one validated disk migration set per binary (`loadStoreMigrations`, `supertag_nodes_test.go`).
 Callers must treat the migrations and their `Replaces` slices as read-only.

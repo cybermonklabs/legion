@@ -238,7 +238,6 @@
 ["TestAnIssueWriteQueuesOneStateEventNamingEachFieldItMoved"]	300
 ["TestAnIssuesStepRoleIsGatedByItsRowsAndNotTheCopyOfItsPhase"]	300
 ["TestAnOpenStatusWriteIsOneTheRecordHasNotPassedOrMatched"]	300
-["TestAnOutboxKeyNamesItsRowAndItsCreatedAt"]	300
 ["TestAnOutboxRowOfTheReleaseBeforeReadsInTheIssuesRepository"]	300
 ["TestAnOwedHolderKeepsTheRecordedWorkerAndEntryWithoutPlanRows"]	300
 ["TestAnOwedStartTheReleaseBeforeWroteWithItsAssignmentStillDecodes"]	300
@@ -393,6 +392,7 @@
 ["TestOutboxPayloadsRoundTripThroughPostgres"]	300
 ["TestOutboxProjectReadsUseTheProjectIndex"]	300
 ["TestOutboxQueuedSaysWhetherARowOfAKindStandsForAnIssue"]	300
+["TestOutboxWaitingCountsOnlyARowNoLiveLeaseHolds"]	300
 ["TestOwedJoinedStartsAndSlotWaitFollowEachStepsReport"]	300
 ["TestOwedNewsOwesEachAgentWhatItHasNotTaken"]	300
 ["TestOwedNewsOwesEachHolderTheVersionsItHasNotTaken"]	300

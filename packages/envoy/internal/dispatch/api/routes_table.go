@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -19,22 +20,10 @@ import (
 	"golang.org/x/text/message"
 )
 
-type routeAuth string
-
-const (
-	authPublic  routeAuth = "public"
-	authAny     routeAuth = "any"
-	authBearer  routeAuth = "bearer"
-	authBrowser routeAuth = "browser"
-	authSignIn  routeAuth = "sign-in"
-)
-
 type writeScope string
 
 const (
-	scopeProject writeScope = "project"
-	//     `PUT /api/v1/me/agents/{session_id}/state` — are held to it by withinSessionScope,
-	//     credential past the session check (withinSessionScope).
+	scopeProject    writeScope = "project"
 	scopeSession    writeScope = "session"
 	scopeDeployment writeScope = "deployment"
 	// withinProjectScope passes the row through by this class rather than by a name it compares.
@@ -123,12 +112,13 @@ func (rule scopeRule) String() string {
 type routeDecl struct {
 	Method      string
 	Pattern     string
-	Auth        routeAuth
 	Sight       sightClass
 	Description string
 	Handler     func(*server, http.ResponseWriter, *http.Request)
 
 	VariesOnAsks bool
+
+	Caller callerRule
 
 	Successor successor
 
@@ -142,29 +132,14 @@ type routeDecl struct {
 
 	ResolvesQueryIDPrefix bool
 
-	// priority of 0 on an issue whose own priority is not 0 (refuseP0WithoutScope or decidePatchP0),
-	// (refuseNewChildP0WithoutScope). Their personal tokens hold the set each token's row
-	// (CreatesCredential, refuseLimitedToken); and a Dispatch sign-in's token, which holds the ones
-	// caller must hold, and no person holds that one. The limited-token gate (refuseLimitedToken)
-	// call the route at all, or a results token may call it (refuseLimitedToken) - and it only
-	OAuthScopes      routeScopeSet
-	OAuthAlternative scopeRule
-
-	// (refuseLimitedToken) admits a read-only credential on a readWritesNothing route or a
-	// (refuseLimitedToken): 403 AS_OF_TOKEN_NOT_SERVED for one that carries a cut, 403
-	// (refuseDocumentSocketCredential).
-	// limited-token gate and the as_of gate read it (refuseLimitedToken, asOfGate), and routes()
 	Read readEntry
 
-	// (refuseLimitedToken), so a route added later stays closed to it until its declaration admits
 	ResultsScope bool
 
 	DeploysScope bool
 
-	// (refuseLimitedToken). Lookup is included with the credential decisions it prepares.
 	CreatesCredential bool
 
-	// APPROVE_ONLY_TOKEN before anything else the route does (refuseLimitedToken), so a route added
 	ApproveOnly         bool
 	ApproveState        string
 	ApproveApprovalAsks bool
@@ -232,18 +207,27 @@ func declareRow(row func(*server) routeRow) bool {
 	return true
 }
 
-func declaredRoute(name string) (routeDecl, bool) {
-	for index := range routeRegistry {
-		if route := &routeRegistry[index]; namesRoute(name, route.Method, route.Pattern) {
-			return *route, true
+var declaredRoutesByName = sync.OnceValue(func() map[string]*routeDecl {
+	return indexRouteDeclarations(routeRegistry)
+})
+
+func indexRouteDeclarations(routes []routeDecl) map[string]*routeDecl {
+	index := make(map[string]*routeDecl, len(routes))
+	for i := range routes {
+		route := &routes[i]
+		name := route.Method + " " + route.Pattern
+		if _, exists := index[name]; !exists {
+			index[name] = route
 		}
 	}
-	return routeDecl{}, false
+	return index
 }
 
-func namesRoute(name, method, pattern string) bool {
-	return len(name) == len(method)+1+len(pattern) && name[len(method)] == ' ' &&
-		strings.HasPrefix(name, method) && strings.HasSuffix(name, pattern)
+func declaredRoute(name string) (routeDecl, bool) {
+	if route := declaredRoutesByName()[name]; route != nil {
+		return *route, true
+	}
+	return routeDecl{}, false
 }
 
 // the limited-token gate (refuseLimitedToken); it does not refuse one of those routes without the
@@ -300,11 +284,11 @@ func readClassRefusals(routes []apiRoute) []string {
 }
 
 type routeIndexEntry struct {
-	Method      string    `json:"method"`
-	Path        string    `json:"path"`
-	Auth        routeAuth `json:"auth"`
-	Scopes      []string  `json:"scopes,omitempty"`
-	Description string    `json:"description"`
+	Method      string   `json:"method"`
+	Path        string   `json:"path"`
+	Auth        string   `json:"auth"`
+	Scopes      []string `json:"scopes,omitempty"`
+	Description string   `json:"description"`
 }
 
 const routeIndexDocs = "skills/using-dispatch/SKILL.md"
@@ -315,7 +299,6 @@ func searchRefusalDescription() string {
 		"Otherwise a statement timeout returns 503 SEARCH_TIMEOUT: the search did not finish, so its result is unknown, and it is not an empty result; a narrower query may finish inside the bound. " +
 		fmt.Sprintf("A search that finds every meaning slot held waits up to %s for one; if none comes free it searches by keywords alone and returns hits with degraded=%s, as when no query embedding came back, ", meaningSlotWait, contracts.SearchDegradedEmbedderUnavailable) +
 		fmt.Sprintf("or 503 SEARCH_BUSY with Retry-After: %d where that keyword search found nothing, since its meaning half never ran and its result is unknown. ", searchBusyRetryAfterSeconds) +
-		"A search of the present asked while the search table is still filling with the items written before it existed, or while the fill's record of its progress is missing, returns 503 SEARCH_ITEMS_NOT_FILLED; try again in a few minutes. " +
 		fmt.Sprintf("While the table's search indexes are still being built after a deploy, which can take over an hour at production's size, a search of the present answers from the indexes that are built and returns its hits with degraded=%s, unless its meaning half already marked them: its keywords may then miss the items of a kind whose index is not built yet, the title list, the exact count or the ranking across kinds. ", contracts.SearchDegradedIndexesBuilding) +
 		"A q Postgres's query parser cannot hold, more than about 30 dashes before one word, returns 400 INVALID_QUERY."
 }
@@ -411,7 +394,7 @@ func (s *server) routes() []apiRoute {
 		if !route.decoded() {
 			routes[index].Description += asOfDescription(route.Method+" "+route.Pattern, route.Read)
 		}
-		if route.OAuthAlternative == controllerRule {
+		if route.Caller.alternative() == controllerRule {
 			routes[index].Description += controllerRuleText
 		}
 	}
@@ -455,8 +438,8 @@ func routeIndexEntries(routes []apiRoute) []routeIndexEntry {
 		entries[index] = routeIndexEntry{
 			Method:      route.Method,
 			Path:        route.Pattern,
-			Auth:        route.Auth,
-			Scopes:      route.OAuthScopes,
+			Auth:        route.Caller.auth(),
+			Scopes:      route.Caller.scopes(),
 			Description: route.Description,
 		}
 	}

@@ -40,7 +40,7 @@
 // does not make the server unready.
 //
 // signin and service_tokens report discovery of their respective issuers. Each is false before
-// discovery and null if its issuer is not configured.
+// discovery, and null if its issuer is not configured or the process does not run `api`.
 //
 // The process checks the database and file store in parallel. Each check has its own deadline:
 // store.HealthProbeTimeout or files.HealthTimeout. Both leave time for the three-second
@@ -58,7 +58,8 @@
 // reads it. It is null when db is false.
 //
 // outbox_publisher is true while this process holds the publisher lease and its deadline has not
-// passed. It is false while on standby, after lease loss or when NATS is disabled.
+// passed. It is false while on standby, after lease loss, when NATS is disabled, or where the
+// process does not run `worker`.
 //
 // One process publishes the outbox at a time. A healthy standby can report false without changing
 // readiness.
@@ -79,16 +80,16 @@
 // readiness. A GitHub outage does not stop Dispatch from serving its other work.
 //
 // Dispatch reads the App configuration from the DISPATCH_APP_* settings or app.json.
-// Without an App configuration, github is null. Otherwise it lists webhook_redelivery,
-// architecture_import, delivery_reconcile and ci_reconcile in that order. Each entry has state, at
-// and cause.
+// Without an App configuration, or where the process does not run `worker`, github is null.
+// Otherwise it lists architecture_import, delivery_reconcile and ci_reconcile in that order. Each
+// entry has state, at and cause.
 //
 // state is succeeded for a recorded attempt that sent GitHub requests and noted no failure. It is
 // failed for a recorded failure, no_attempt if the record is empty, unknown before the first
 // successful read, and off if the process does not run the loop.
 //
-// All four loops are off without the App private key. Webhook redelivery and CI reconcile also
-// require NATS. CI reconcile is off when the CI lane serves the event-fed record.
+// All three loops are off without the App private key. CI reconcile also requires NATS, and is off
+// when the CI lane serves the event-fed record.
 //
 // For succeeded or failed, at is the database time when the attempt finished recording, in RFC
 // 3339 UTC. Otherwise at is null.
@@ -118,8 +119,8 @@
 // Use delivery_reconcile to see whether an independent read of the same pull requests and runs
 // with the same App fails.
 //
-// One attempt covers one pass of the loop on the process that owns its lease. It covers one sweep,
-// one import of every enabled source or one delivery reconcile.
+// One attempt covers one pass of the loop on the process that owns its lease. It covers one import
+// of every enabled source, one delivery reconcile or one CI reconcile pass.
 //
 // The attempt starts in the background pass, not in the reusable read. The architecture source
 // Refresh action and dispatch architecture-sync do not record attempts.
@@ -127,8 +128,7 @@
 // When a pass finishes, it replaces the previous recorded attempt of that read.
 //
 // A pass interrupted by process shutdown records nothing. A pass that sends no GitHub request and
-// notes no failure also records nothing. Examples are a sweep before NATS connects or an import
-// without enabled sources.
+// notes no failure also records nothing. An example is an import without enabled sources.
 // This also includes delivery reconcile with no work in its head refresh or optional close step
 // and no settings. Any noted failure records failed. A sent request with no noted failure records succeeded.
 //
@@ -461,20 +461,22 @@
 //
 // # Connection budget
 //
-// DISPATCH_CONNECTION_BUDGET and DISPATCH_CONNECTION_PROCESSES (connection_budget.go) check the
-// deployment's connection ceiling before the process opens any connection. The budget is the most
-// connections that all server processes of the deployment may hold together. The processes value
-// is the most of those processes that hold connections at one time: while a release rolls, the new
+// DISPATCH_CONNECTION_BUDGET and DISPATCH_CONNECTION_PROCESSES (connection_budget.go) check a role
+// entry's connection ceiling before the process opens any connection. The budget is the most
+// connections that the processes of one role entry may hold together. The processes value is the
+// most of those processes that hold connections at one time: while a release rolls, the new
 // replicas, the surge pods and the old pods still in their grace period, and with the migrate step
 // the migrate process beside them.
 //
-// The server multiplies the processes by store.ConnectionsPerProcess, the connections of one
-// process at its ceiling: every pool plus store.ListenerConnections, store.HNSWFreezeConnections
-// and store.HealthRetirementConnections (see the [Operating limits] reference for their values).
-// It refuses to start when the product is above the budget, and names the budget, the processes,
-// the connections of one process, the product and how to fix it. It checks the configured worst
-// case, not the connections open now, because the worst case is what reaches the database's
-// max_connections while a release rolls.
+// The server multiplies the processes by store.ConnectionsFor, the connection demand of this
+// process's roles (DISPATCH_ROLES) at its configured pool sizes: every pool those roles open plus
+// their listener and fixed connections, store.HNSWFreezeConnections and
+// store.HealthRetirementConnections among them (see the [Operating limits] reference for their
+// values). store.ConnectionsPerProcess is that demand for `all` at the default sizes. It refuses to
+// start when the product is above the budget, and names the budget, the processes, the connections
+// of one process, the product and how to fix it. It checks the configured worst case, not the
+// connections open now, because the worst case is what reaches the database's max_connections
+// while a release rolls.
 //
 // At or below the budget it starts and logs one INFO line, msg="dispatch: connection budget", with
 // budget, processes, connections_per_process and connections (the product). The two settings are
@@ -482,9 +484,10 @@
 // names the setting. With neither set, nothing is checked and the server logs
 // msg="dispatch: no connection budget is set" once.
 //
-// Under envoy-infra's gcp:Dispatch, the component's connectionBudget input sets both settings and
-// counts the processes from the Deployment's update rule (packages/envoy/infra/docs/gcp-dispatch-inputs.md,
-// "Connection budget"). The dispatch_db_pool_* series (Prometheus metrics, above) show the pools' use.
+// Under envoy-infra's gcp:Dispatch, the component's connectionBudget input sets both settings for
+// each Deployment, counting the processes from that Deployment's replica count and update rule
+// (packages/envoy/infra/docs/gcp-dispatch-inputs.md, "Connection budget"). The dispatch_db_pool_*
+// series (Prometheus metrics, above) show the pools' use.
 //
 // # Default statement timeout
 //
@@ -581,9 +584,8 @@
 //   - 120 s, edgesStatementTimeout: the references' edge read (refs/graph.go, readEdgeRows).
 //   - 110 s, commitStatementTimeout: the embedding queue's commit (embedqueue/queue.go,
 //     commitEmbeddings).
-//   - 70 s, priorityReadStatementTimeout: the full priorities read (api/priority_queries.go):
-//     priorityReadQuery; priorityReadIssuesQuery while the fields fill is incomplete; and
-//     priorityReadWalkQuery while the membership fill is incomplete or at a cut.
+//   - 70 s, priorityReadStatementTimeout: the full priorities read (api/priority_queries.go),
+//     priorityReadQuery.
 //
 // Statements that no Query Insights row names keep a bound of their own as well:
 //
@@ -703,10 +705,9 @@
 //     prioritystore: the priority order's rank allocation. In pushstore: the push waits' lock,
 //     which the sender's comparison and a subscription write take (LockWaits), and the
 //     subscription write's lock on its person's row (lockPerson).
-//   - In store: the search items lock of the worker and the fills (lockSearchItems); the share
-//     lock the BM25 counts fill's batch takes on the rows it writes (lockBM25CountsFillRows); the
-//     lock that the priority_members and issue_resolved boot fills' batches take
-//     (lockPriorityMembers); the snippet cache's publication (lockSnippetCachePublication); a
+//   - In store: the search items lock of the worker and the BM25 counts fill (lockSearchItems); the
+//     share lock that fill's batch takes on the rows it writes (lockBM25CountsFillRows); the
+//     snippet cache's publication (lockSnippetCachePublication); a
 //     pending GitHub link's row, which a completion holds to its commit (lockPendingLink); and a
 //     GitHub GraphQL lane's slot, a session-level lock on the lane's own connection
 //     (Pool.TakeGraphQLSlot).

@@ -106,6 +106,8 @@ bun_script_test(
 
 bun_script_test(
     name = "typecheck",
+    size = "small",
+    timeout = "moderate",
     data = _TEST_DATA + glob(["**/*.test.ts"]) + [
         "//packages/contracts:api_documents",
     ],
@@ -137,7 +139,11 @@ _ALONE = [
 
 _BUILD_INPUTS_TEST = "tests/build-inputs.test.ts"
 
-_ANSWERS_TESTS = ["tests/answers-hook.test.ts"]
+_ANSWERS_TESTS = [
+    "tests/answers-hook.test.ts",
+    "tests/answers-hook-device-login.test.ts",
+    "tests/answers-hook-unwritable-outcome.test.ts",
+]
 
 _ARTIFACT_TESTS = [
     "tests/build-out.test.ts",
@@ -175,11 +181,14 @@ _CODEX_PARTITIONS = {
 
 _CODEX_ROLE_TESTS = {
     "bun_test_codex_role_server": [
+        "tests/codex-lifecycle-end.test.ts",
+        "tests/codex-phase-lock.test.ts",
         "tests/codex-role-outcomes.test.ts",
         "tests/codex-role-server.test.ts",
         "tests/codex-role-stale-plugin.test.ts",
     ],
     "bun_test_codex_role_waits": [
+        "tests/codex-declare-wait-lock.test.ts",
         "tests/codex-role-waits.test.ts",
         "tests/codex-role-waits-declaration.test.ts",
         "tests/codex-role-waits-hook.test.ts",
@@ -495,7 +504,7 @@ filegroup(
         [".changes/unreleased/**"],
         allow_empty = True,
     ),
-    visibility = ["//visibility:private"],
+    visibility = ["//:__pkg__"],
 )
 
 all_files()
