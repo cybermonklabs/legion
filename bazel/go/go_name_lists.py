@@ -88,7 +88,9 @@ service test holds no inner Go test, so it is no target here either.
 Two kinds of sh_test run several inner tests, and none of the rules above reads either as a target.
 A leg of a Lean model names them in MODELS_DECLARED: check_model_leg holds that to the model
 manifest, and the leg's Go tests to the case cap. A test of cmd/faultbinaries names them in its args:
-check_fault_binaries wants each inner it holds there once.
+check_fault_binaries wants each inner it holds there once. Both hold the package, race setting and
+build_of of a planted fault's binary to those of the baseline it is compared with (check_fault_build), and
+neither reads whether it holds the fault's patch.
 
 Two holes need no rule here, since the targets cannot make them: a name an alone list holds that
 another package declares too (each package's own target skips only its own list, not the
@@ -934,7 +936,8 @@ def go_test_rules(saved=None, *, graph=None) -> dict:
 
 
 FAULT_BINARIES = "//tools/models/cmd/faultbinaries:faultbinaries"
-FAULT_FLAGS = ["--test2json", "$(rootpath //bazel/go:test2json)", "--import-path", "--run", "--baseline"]
+TEST2JSON = "//bazel/go:test2json"
+FAULT_FLAGS = ["--test2json", f"$(rootpath {TEST2JSON})", "--import-path", "--run", "--baseline"]
 GO_WRAPPER = "//bazel/go:wrapper.sh"
 MODELS_RUN = ["bash", "tests/models/matrix-leg.sh", "run", "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)"]
 
@@ -1028,11 +1031,25 @@ def model_leg(label, attributes):
     return None
 
 
-def check_model_leg(label, package, attributes, held, inners):
+def declared_object(pairs):
+    """An object of MODELS_DECLARED, with each name once. The models command, which is Go, merges a field given
+    twice and takes its name in any case, some letters outside ASCII included, and Bazel expands a
+    $(rootpath ...) in a name. So check_model_leg takes a field of small letters, digits and _ alone: another
+    spelling would name a binary that only the models command reads. What Bazel expands inside a value, such
+    as a Make variable in an import path, is not read here."""
+    held = dict(pairs)
+    if len(held) != len(pairs):
+        raise ValueError("an object of the declaration gives a name twice")
+    return held
+
+
+def check_model_leg(label, package, attributes, held, inners, rules):
     """A Lean model's leg test runs the binaries that MODELS_DECLARED names, and its data holds those of
     the whole model. So the declaration gives the Go tests that the model's ci legs and planted faults
-    need, and each Go fault with its patch and go_test, as the model manifest does; each inner test in
-    data is one of these, once; and a leg that runs Go tests runs them under the case cap."""
+    need, and each Go fault with its patch and go_test, as the model manifest does; the inner tests in
+    data are exactly these; the binary of a fault is held to that of its go_test (check_fault_build); the
+    converter, which starts each binary, is TEST2JSON; and a leg that runs Go tests runs them under the
+    case cap."""
     env, data = env_of(attributes), strings(attributes, "data")
 
     def labelled(text):
@@ -1044,7 +1061,10 @@ def check_model_leg(label, package, attributes, held, inners):
                         "what it does with its inner tests cannot be read")
         return
     try:
-        declaration = json.loads(env["MODELS_DECLARED"])
+        declaration = json.loads(env["MODELS_DECLARED"], object_pairs_hook=declared_object)
+        for record in (declaration, *declaration["go_tests"].values(), *declaration["go_faults"].values()):
+            if not all(re.fullmatch("[a-z0-9_]+", name) for name in record):
+                raise ValueError("a field of the declaration is not in small letters, digits and _ alone")
         model, converter = declaration["model"], labelled(declaration["test2json"])
         binaries = {test: labelled(entry["binary"]) for test, entry in declaration["go_tests"].items()}
         faults = {fault: (entry["patch"], entry["baseline"]) for fault, entry in declaration["go_faults"].items()}
@@ -1057,7 +1077,8 @@ def check_model_leg(label, package, attributes, held, inners):
             run = (labelled(declared_run["binary"]), declared_run["run"].replace("$$", "$"))
     except (AttributeError, KeyError, TypeError, ValueError):
         problems.append(f"{label}: its MODELS_DECLARED or MODELS_LEG_GO_RUN cannot be read: each Go test and Go fault "
-                        "needs the label of its binary, and a Go fault its patch and baseline")
+                        "needs the label of its binary, and a Go fault its patch and baseline, with each field given "
+                        "once and in small letters, digits and _ alone")
         return
     try:
         legs, go_faults, tests = lean_model(model)
@@ -1099,6 +1120,9 @@ def check_model_leg(label, package, attributes, held, inners):
         problems.append(f"{label}: its data and MODELS_DECLARED differ in the inner tests "
                         f"{', '.join(sorted(set(held) ^ used))}")
         return
+    if converter != TEST2JSON:
+        problems.append(f"{label}: MODELS_DECLARED names the converter {converter}, and it runs each test binary, so it "
+                        f"is {TEST2JSON}")
     others = [converter, *(copy for files in copies.values() for copy in files)]
     shared = {output for output in others if others.count(output) > 1 or output in used}
     if shared:
@@ -1110,6 +1134,8 @@ def check_model_leg(label, package, attributes, held, inners):
     for output, test in runs:
         if inners[output].package != tests[test][0]:
             problems.append(f"{label}: MODELS_DECLARED runs the go_test {test} of {tests[test][0]} in {output}")
+        elif output != binaries[test]:
+            check_fault_build(label, output, binaries[test], rules)
     patterns = "|".join(sorted(tests[test][1] for test in legs[leg]))
     if {run} != ({(binaries[test], patterns) for test in legs[leg]} or {None}):
         problems.append(f"{label}: its go_runs differ from the Go tests the model manifest gives its leg")
@@ -1119,16 +1145,43 @@ def check_model_leg(label, package, attributes, held, inners):
                         "(model_go_case_cap), so no case of them has a time limit")
 
 
-def check_fault_binaries(label, package, args, held):
+def check_fault_build(label, fault, baseline, rules):
+    """The binary of a planted fault has the package, race setting and build_of of the baseline it is compared
+    with. In another build a test can fail without the patch, and that would count as a caught fault. The graph
+    gives these as a run without --config builds them. It prints a race setting that is a select() of several
+    values with no value, which is refused here. It prints any other select() without its conditions, x_defs is
+    read with one value for each name, and tags that hold testhooks twice are read as testhooks alone
+    (built_gotags), so a different build written in one of these ways can read as the same, and the same
+    build as a different one where only a branch that is not taken differs. No other option, such as
+    gc_linkopts, is read."""
+    builds = []
+    for binary in (fault, baseline):
+        attributes = attributes_of(rules[binary])
+        race = attributes.get("race", {}).get("stringValue")
+        builds.append((binary[2:].partition(":")[0], race and race == "on", *build_of(attributes)))
+    differ = [name for name, planted, plain in zip(("package", "race", "gotags", "gc_goopts", "x_defs"), *builds)
+              if planted is None or planted != plain]
+    if differ:
+        problems.append(f"{label}: the binary of a planted fault, {fault}, and its baseline {baseline} are not seen to "
+                        f"have the same {', '.join(differ)}, so a test that fails in the first can fail without the "
+                        "fault's patch")
+
+
+def check_fault_binaries(label, package, args, held, rules):
     """A test of cmd/faultbinaries runs one pattern in a baseline and in the binary of each planted
     fault. Its flags stand first, since it reads none after its first plain word, and --baseline is the
-    last. The words from there on are those binaries, so they name each inner it holds once."""
+    last. The words from there on are those binaries, so they name each inner it holds once, and each
+    fault's is held to the baseline (check_fault_build)."""
     words = target_args(label, args)
     binaries = [LABEL_VARIABLE.fullmatch(word) for word in words[7:]]
     if (words[:3] + words[4:7:2] != FAULT_FLAGS or len(binaries) < 2 or not all(binaries)
             or sorted(absolute(binary[1], package) for binary in binaries) != sorted(held)):
         problems.append(f"{label}: its args do not name a baseline and then each other inner test it holds once, "
                         f"after {', '.join(FAULT_FLAGS)} in that order, so the binaries it compares cannot be read")
+        return
+    baseline, *faults = (absolute(binary[1], package) for binary in binaries)
+    for fault in faults:
+        check_fault_build(label, fault, baseline, rules)
 
 
 def target_args(label: str, args) -> list:
@@ -1206,10 +1259,10 @@ def go_tests(saved=None, *, graph=None) -> dict:
             continue
         held = [item for item in data if item in inners]
         if "MODELS_DECLARED" in env_of(attributes):
-            check_model_leg(label, package, attributes, held, inners)
+            check_model_leg(label, package, attributes, held, inners, rules)
             continue
         if strings(attributes, "srcs") == [FAULT_BINARIES]:
-            check_fault_binaries(label, package, args, held)
+            check_fault_binaries(label, package, args, held, rules)
             continue
         if model_binary is not None:
             check_model_inner(label, package, data, held, inners, model_binary)
