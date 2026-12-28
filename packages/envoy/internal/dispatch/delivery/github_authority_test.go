@@ -340,3 +340,41 @@ func TestGitHubAuthorityEventGrantsHandTheirInstallationToTheArchitectureImporte
 		t.Fatalf("a grant whose mark the importer refused routed to %v; want errGrantNotMarked, which hands the envelope back under the head write's bound", err)
 	}
 }
+
+// A grant whose marks of the architecture sources it reaches fail on every delivery is handed back
+// to NATS until the head write's delivery bound is spent, then acknowledged: a grant the importer
+// never marks holds no in-flight slot past that bound.
+func TestAGrantWhoseMarkFailsIsHandedBackUntilTheDeliveryBoundThenAcknowledged(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	redeliverHeadWritesSoon(t)
+	ackWaitPastTheRun(t)
+	tuning := tuningFor(t)
+	tuning.headWriteMaxDeliveries = 3
+	natsClient := intakeTestClient(t)
+	imports := &recordingPushes{markError: fmt.Errorf("the test refuses the mark")}
+	intake := newIntake(tuning, natsClient, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(),
+		loadedSettingsCache(t, ctx, pool), NewAttributor())
+	intake.pushes = imports
+	startIntake(t, intake)
+	awaitBoundDurable(t, natsClient)
+
+	items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{Event: "installation", Delivery: "grant-capped",
+		EventID: "event-grant-capped", TraceID: "trace-grant-capped", Body: map[string]any{
+			"action": "created", "installation": map[string]any{"id": float64(2), "account": map[string]any{"login": "acme"}},
+			"repositories": []any{map[string]any{"id": float64(3130), "name": "widgets", "full_name": "acme/widgets"}},
+		}}, "@legion")
+	if len(items) != 1 {
+		t.Fatalf("the normalizer published %d grant envelopes, want one", len(items))
+	}
+	if err := natsClient.Publish(items[0]); err != nil {
+		t.Fatalf("publish %s: %v", items[0].Topic, err)
+	}
+	awaitAcknowledged(t, natsClient)
+	if got := imports.markAttempts(); got != 3 {
+		t.Fatalf("the grant's mark was tried %d times before the envelope was acknowledged; want 3, one for each delivery the bound allows", got)
+	}
+	if got, wakes := imports.recordedReaches(); len(got) != 0 || wakes != 0 {
+		t.Fatalf("a grant whose every mark failed recorded %+v and woke the importer %d times; want neither", got, wakes)
+	}
+}

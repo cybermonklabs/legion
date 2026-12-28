@@ -35,6 +35,7 @@ type recordingPushes struct {
 	mu        sync.Mutex
 	pushes    []recordedPush
 	reaches   []recordedReach
+	attempts  int
 	wakes     int
 	markError error
 }
@@ -49,6 +50,7 @@ func (r *recordingPushes) Pushed(ctx context.Context, repo, branch string, claim
 func (r *recordingPushes) MarkReached(_ context.Context, _ pgx.Tx, installationID int64, account, repo string) (int64, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.attempts++
 	if r.markError != nil {
 		return 0, r.markError
 	}
@@ -66,6 +68,12 @@ func (r *recordingPushes) recorded() []recordedPush {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return slices.Clone(r.pushes)
+}
+
+func (r *recordingPushes) markAttempts() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.attempts
 }
 
 func (r *recordingPushes) recordedReaches() ([]recordedReach, int) {

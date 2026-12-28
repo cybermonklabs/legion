@@ -637,36 +637,41 @@ nothing and met no failure: for example, the sweep before NATS connects, an arch
 with no source to read, or a delivery reconcile with no delivery settings, no pull request to read
 again and no repository a project defaults to.
 
-The architecture import reads a source when an event says it may have changed:
+The architecture import reads a source only when the source's row says a read is owed. An event
+that says the source may have changed marks it owed in the transaction that claims the event:
 a push of the source's branch, a save of the source in Settings, a **Refresh**
 (`dispatch architecture-sync`), a grant of the App's access (an installation's creation or
-unsuspension, or repositories added to it), which reads every source of that installation or
+unsuspension, or repositories added to it), which marks every source of that installation or
 account, and an end of it (an installation deleted or suspended, repositories removed from it, or a
-change to the repository), which reads each source it reaches so the source records GitHub's
-refusal.
-Each server also makes a pass as it starts and one each hour, and a pass reads each source no read
-has reached for 24 hours, so a source synced once is read again at least once a day; a pass over
-sources each read within the day asks GitHub nothing.
+change to the repository), which marks each source it reaches so the source records GitHub's
+refusal. The end of access writes its marks in the transaction that stores the end itself, so a
+server that stops after that commit leaves every source it reached owed.
+Each `worker` server also marks, as it starts and each hour, each source no answer of GitHub
+reached for 24 hours, by the database's clock; the mark asks GitHub nothing, and every server may
+make it, since it marks only a source not owed already.
+Each server claims owed sources, oldest mark first, with up to four reads at once: after a mark it
+wrote commits, and each minute. A claim holds the source for 5 minutes, and its read ends 2
+minutes after it starts. Every write of the read checks that the claim is still its own, so a read
+whose claim another server took, after a server stopped, writes nothing, and one read of a source
+runs at a time.
+A read GitHub answered, with the notes stored, the notes refused or the App's access refused,
+clears the owed read unless an event marked the source again during the read. A read GitHub did not
+answer (a 5xx, a rate limit, a network failure or the 2-minute deadline) records the failure and
+leaves the source owed until its retry time: 1 minute after the first such read, then 2, 4, 8, 16
+and 32 minutes, then each hour.
 A read of an unchanged branch head makes an installation lookup and a head lookup, mints a token
 or reads the repository only when the server holds none of them cached, and reads no tree.
 A sync refuses the notes when one does not parse or a note or the set is over its size limit;
 while the architecture folder keeps its tree, a later sync by a server of the same version records
 the same failure without reading the notes again.
-A push's import that GitHub answers with a 5xx, a rate limit or a network error tries again 4
-times, 30 seconds apart, before it records the failure, and keeps the source marked while it waits,
-so a server that stops before the next try leaves the source to the next server's start pass.
-The intake hands a push to the import only once the import has marked each source of its
-repository and branch in the database, and the import that covers the push clears the mark, so a
-push a server received and did not import, because the server stopped or was killed, is imported by
-the next server's start pass.
-The mark and the push's delivery are written in one transaction, so a delivery the intake receives
-again, after an acknowledgement NATS never got or on another server, marks and imports nothing.
+The mark and the push's or grant's delivery are written in one transaction, so a delivery the
+intake receives again, after an acknowledgement NATS never got or on another server, marks nothing.
 GitHub's own failures to deliver a webhook are asked for again by the webhook redelivery sweep, for
-up to the 72 hours GitHub keeps a delivery; a push the intake could not hand over is handed back to
-NATS up to its delivery bound.
-A push, a grant or an end of access that never reaches the import, and a GitHub outage longer than
-an import's tries, leave a source as it is for 25 hours at most: until the first hourly pass after
-its last read is 24 hours old, or its next event or **Refresh**.
+up to the 72 hours GitHub keeps a delivery; a push or grant whose mark failed is handed back to NATS
+up to its delivery bound.
+A push, a grant or an end of access that never reaches the import leaves a source as it is for
+24 hours after GitHub's last answer for it, plus the hour to the next mark, the minute to the next
+claim and the read's 2 minutes, once GitHub answers; or until its next event or **Refresh**.
 A pass that the server's shutdown cut short records nothing either. The same reads made by a route
 or a command record nothing.
 

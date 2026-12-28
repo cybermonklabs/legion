@@ -380,6 +380,9 @@ func (b *costBuildEvent) restart(t *testing.T) {
 	})
 	s.process.Terminate(t)
 	s.process.WaitExit(t, "SIGTERM")
+	if _, err := s.database.Pool.Exec(testwait.Context(t), `delete from duty_passes where lease = $1 or lease like $1 || '/%'`, "architecture-import"); err != nil {
+		t.Fatalf("clear the import's served periods: %v", err)
+	}
 	since := len(s.github.served())
 	env := maps.Clone(s.env)
 	if b.base {
@@ -392,15 +395,16 @@ func (b *costBuildEvent) restart(t *testing.T) {
 	logOutputOnFailureEvent(t, "the second envoy-dispatch", s.process)
 	s.process.waitHealthy(t)
 	testwait.Until(t, "the rate reading to ask for "+strings.Join(costRateReadingEvent, " and ")+
-		" and the architecture import's mark at its start", func() (string, bool) {
+		" and the architecture import's pass at its start to be skipped, or its mark at its start made", func() (string, bool) {
 		var calls []string
 		for _, served := range s.github.served()[since:] {
 			calls = append(calls, costRequestOfEvent("", served).call())
 		}
 		read := slices.Contains(calls, costRateReadingEvent[0]) && slices.Contains(calls, costRateReadingEvent[1])
 		imported := slices.ContainsFunc(calls, func(call string) bool { return !slices.Contains(costRateReadingEvent, call) })
+		skipped := s.process.logged(`msg="dispatch duty: leased pass skipped"`, "lease=architecture-import")
 		marked := s.process.logged("dispatch architecture: marked each source no answer of GitHub reached for a day")
-		return strings.Join(calls, ", "), read && (marked || imported)
+		return strings.Join(calls, ", "), read && (skipped || marked || imported)
 	})
 }
 
