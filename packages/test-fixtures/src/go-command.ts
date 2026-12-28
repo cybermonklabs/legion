@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -6,13 +7,13 @@ export interface GoCommand {
   readonly cwd: string;
 }
 
-export async function goOutput(
-  args: readonly string[],
-  command: GoCommand & {
-    readonly env?: Readonly<Record<string, string | undefined>>;
-    readonly signal?: AbortSignal;
-  }
-): Promise<string> {
+type GoOutputCommand = GoCommand & {
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  readonly signal?: AbortSignal;
+};
+
+export async function goOutput(args: readonly string[], command: GoOutputCommand): Promise<string> {
+  if (typeof Bun === "undefined") return await goOutputUnderNode(args, command);
   const child = Bun.spawn(["go", ...args], {
     cwd: command.cwd,
     stdin: "ignore",
@@ -39,6 +40,33 @@ export async function goOutput(
     throw failure(args, command, child, stdout, Buffer.concat(errors).toString());
   }
   return stdout;
+}
+
+async function goOutputUnderNode(args: readonly string[], command: GoOutputCommand): Promise<string> {
+  const child = spawn("go", args, {
+    cwd: command.cwd,
+    stdio: ["ignore", "pipe", "pipe"],
+    ...(command.env === undefined ? {} : { env: { ...command.env } }),
+    ...(command.signal === undefined ? {} : { signal: command.signal, killSignal: "SIGINT" }),
+  });
+  const stdout: Buffer[] = [];
+  const errors: Buffer[] = [];
+  child.stdout.on("data", (chunk: Buffer) => stdout.push(chunk));
+  child.stderr.on("data", (chunk: Buffer) => {
+    process.stderr.write(chunk);
+    errors.push(chunk);
+  });
+  const ended = Promise.withResolvers<{ exitCode: number | null; signalCode: string | null }>();
+  child.once("error", (error) => {
+    if (child.pid === undefined || command.signal?.aborted !== true) ended.reject(error);
+  });
+  child.once("close", (exitCode, signalCode) => ended.resolve({ exitCode, signalCode }));
+  const ending = await ended.promise;
+  const out = Buffer.concat(stdout).toString();
+  if (ending.exitCode !== 0) {
+    throw failure(args, command, ending, out, Buffer.concat(errors).toString());
+  }
+  return out;
 }
 
 export type GoCommandSync = GoCommand & {

@@ -103,3 +103,30 @@ test("goOutput keeps a byte-order mark at the start of what go printed", async (
   const command = standInGo("printf '\\357\\273\\277ok'");
   expect(await goOutput(["version"], command)).toBe("\uFEFFok");
 }, 20_000);
+
+const node = Bun.which("node");
+
+test.if(node !== null)("goOutput runs under Node, which loads the Dispatch e2e harness", async () => {
+  const command = standInGo('if [ "$1" = fail ]; then exit 3; fi; echo printed');
+  const module = join(import.meta.dir, "..", "..", "..", "test-fixtures", "src", "go-command.ts");
+  const script = `import { goOutput } from ${JSON.stringify(module)};
+const command = { cwd: ${JSON.stringify(command.cwd)}, env: process.env };
+console.log(JSON.stringify(await goOutput(["version"], command)));
+console.log(await goOutput(["fail"], command).then(() => "resolved", (error) => error.message.split("\\n")[0]));`;
+  const child = Bun.spawn([node ?? "node", "--input-type=module", "-e", script], {
+    env: command.env,
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [stdout, stderr] = await Promise.all([
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+    child.exited,
+  ]);
+  expect(child.exitCode, stderr).toBe(0);
+  expect(stdout.split("\n")).toEqual([
+    JSON.stringify("printed\n"),
+    `go fail in ${command.cwd} exited 3:`,
+    "",
+  ]);
+}, 20_000);

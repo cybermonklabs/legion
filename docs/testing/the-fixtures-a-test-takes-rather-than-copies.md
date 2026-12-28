@@ -141,6 +141,7 @@ Each bullet says what the helper does not do, so a site that must keep its own b
 
 - A Bun or Node test or test helper that starts go takes `goOutput`, `goOutputSync` or `goSpawnSync` from `@legion/test-fixtures/go-command`: go's standard error reaches the test's output as go writes it, stdout stays separate, and a failure names the command and carries both streams.
   `goOutput` returns a promise and runs under Node as well as Bun, because Playwright loads the Dispatch e2e harness under Node; `goOutputSync` needs Bun and takes stdin and an environment for a caller that cannot wait on a promise.
+  Under Bun, `goOutput` fails a go that a real-time signal ended; under Node it cannot, because Node's `child_process` reports such a go as exit 0.
   `goSpawnSync`, which `goOutputSync` runs, throws nothing: it answers go's exit code or the signal that ended it, its stdout and its kept stderr, for a caller that reads how go ended.
   An abort of `goOutput`'s `signal` sends go SIGINT and waits for go to exit, so a stopped stack start waits for its build to stop.
   This rule covers the helpers in dispatch, envoy-client and pi-legion, and the tests in `scripts/e2e/lib`, independently of the Go directories above.
