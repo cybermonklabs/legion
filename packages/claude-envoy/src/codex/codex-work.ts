@@ -76,7 +76,12 @@ function reported(status: unknown): AgentStreamSubagentState | "shutdown" | unde
 }
 
 function pathName(path: string | undefined): string | undefined {
-  return text(path?.split("/").filter((part) => part !== "").at(-1))
+  return text(
+    path
+      ?.split("/")
+      .filter((part) => part !== "")
+      .at(-1),
+  )
 }
 
 export class CodexWork {

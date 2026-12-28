@@ -195,7 +195,10 @@ test("an errored subagent fails, a shut-down running one is incomplete, and a re
     collabItem(entry)["agents_states"] = { [RUSSELL]: "shutdown" }
   })
   shut.work.line(shutdown)
-  expect(shut.last().subagents[0]).toMatchObject({ endedAt: 1_798_493_298_964, state: "incomplete" })
+  expect(shut.last().subagents[0]).toMatchObject({
+    endedAt: 1_798_493_298_964,
+    state: "incomplete",
+  })
 
   const finished = watching(BEFORE_LINES)
   finished.feed(multiAgent)

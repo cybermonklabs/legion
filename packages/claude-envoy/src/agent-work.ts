@@ -40,8 +40,7 @@ export function firstLine(value: unknown): string | undefined {
 
 export function planFinished(plan: readonly AgentStreamPlanEntry[]): boolean {
   return (
-    plan.length > 0 &&
-    plan.every(({ status }) => status === "completed" || status === "abandoned")
+    plan.length > 0 && plan.every(({ status }) => status === "completed" || status === "abandoned")
   )
 }
 

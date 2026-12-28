@@ -96,9 +96,11 @@ test("a Claude Code session sends its to-do list and subagents, and both again a
     await until(
       "the finished to-do list and the subagent whose end started the last turn",
       () =>
-        JSON.stringify(shown(workFrames(live.nats, SESSION)).plan) === JSON.stringify(FINISHED_PLAN) &&
-        JSON.stringify(shown(workFrames(live.nats, SESSION)).subagents?.map(({ state }) => state)) ===
-          JSON.stringify(["completed"]),
+        JSON.stringify(shown(workFrames(live.nats, SESSION)).plan) ===
+          JSON.stringify(FINISHED_PLAN) &&
+        JSON.stringify(
+          shown(workFrames(live.nats, SESSION)).subagents?.map(({ state }) => state),
+        ) === JSON.stringify(["completed"]),
     )
     await live.control(SESSION, replayRequest, "_INBOX.second")
     await until("the second replay", () => live.answered("_INBOX.second"))
@@ -117,7 +119,9 @@ test("a Claude Code session sends its to-do list and subagents, and both again a
 
 test("a restarted Claude Code host sends the newest list and shows an unended subagent as incomplete", async () => {
   const configDir = await claudeConfig(
-    claudeRows((line) => !(line.includes("<task-notification>") && line.includes("toolu_msg_007_1"))),
+    claudeRows(
+      (line) => !(line.includes("<task-notification>") && line.includes("toolu_msg_007_1")),
+    ),
   )
   const live = running(undefined, SESSION, {
     now: () => AFTER_ROWS,
@@ -127,7 +131,9 @@ test("a restarted Claude Code host sends the newest list and shows an unended su
     await live.control(SESSION, watchRequest)
     await until(
       "the restored to-do list",
-      () => JSON.stringify(shown(workFrames(live.nats, SESSION)).plan) === JSON.stringify(FINISHED_PLAN),
+      () =>
+        JSON.stringify(shown(workFrames(live.nats, SESSION)).plan) ===
+        JSON.stringify(FINISHED_PLAN),
     )
     expect(shown(workFrames(live.nats, SESSION)).subagents?.[1]).toEqual({
       agent: "general-purpose",
@@ -234,7 +240,11 @@ test("a Codex session sends the work its rollout records, and both frames again 
     const follower = followRollout({ inboxDirectory, path, pollMs: 20, stream, warn })
     try {
       await follower.read()
-      nats.emit(agentStreamControlSubject(CODEX_SESSION), JSON.stringify(replayRequest), "_INBOX.codex")
+      nats.emit(
+        agentStreamControlSubject(CODEX_SESSION),
+        JSON.stringify(replayRequest),
+        "_INBOX.codex",
+      )
       await until("the Codex replay", () => nats.repliesOn("_INBOX.codex")[0])
       const after = workAfterReply(nats, CODEX_SESSION, "_INBOX.codex")
       expect(after.map(({ kind }) => kind)).toEqual(["plan", "subagents"])
@@ -263,7 +273,11 @@ test("a Codex session drops its work when it follows another rollout or binds an
   const first = await codexRollout(fixture("codex/work-0.174.0-collaboration.jsonl"))
   const second = await codexRollout(["{}"])
   const nats = new FakeNats()
-  const stream = startCodexAgentStream({ connection: nats, now: () => BEFORE_ROWS, sessionId: CODEX_SESSION })
+  const stream = startCodexAgentStream({
+    connection: nats,
+    now: () => BEFORE_ROWS,
+    sessionId: CODEX_SESSION,
+  })
   let follower = followRollout({ ...first, pollMs: 20, stream, warn: () => {} })
   const watch = async (session: string): Promise<void> => {
     nats.emit(agentStreamControlSubject(session), JSON.stringify(watchRequest))
