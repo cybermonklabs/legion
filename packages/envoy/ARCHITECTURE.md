@@ -387,6 +387,8 @@ The three share one module, which pins their dependency versions, and one image;
 - An owner, a runtime that runs agents, keeps a mark on the session of each agent that it suspends, so that nobody takes the session's roles and its list of topics stays.
   `marks` holds the rules on what a reader concludes from the store of marks, `envoy_session_marks`.
   `marks/markstore` reads and writes that store: `Store` at its leader, which reaches the keys of every owner, and `Owner` for one owner's keys alone.
+  `marks/markowner` is the loop of an owner over `Owner`: each of its steps follows from the owner's record and a value that it has just found.
+  The program keeps the record, freezes an agent only while the record has it as suspended, and starts each one that the record has as starting.
   Neither is internal, since an owner is another program.
   An owner may read its own keys alone, so it cannot ask a store's leader whether a key is missing.
   It judges each value that it finds by its own durable record of the agent (`marks.Agent`), and no process of an owner relies on a key that it remembers: a reader that two processes share proves nothing by what it does not bring.

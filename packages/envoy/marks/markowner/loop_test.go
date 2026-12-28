@@ -38,6 +38,7 @@ type hub struct {
 	news     map[string]chan markstore.Look
 	isDeaf   bool
 	isDown   bool
+	delay    time.Duration
 	writes   []string
 }
 
@@ -55,6 +56,10 @@ func (h *hub) Store(context.Context) (string, error) {
 }
 
 func (h *hub) Look(_ context.Context, kind, session string) (markstore.Look, error) {
+	h.mu.Lock()
+	delay := h.delay
+	h.mu.Unlock()
+	time.Sleep(delay)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.isDown {
@@ -349,6 +354,58 @@ func TestAnAgentSleepsUntilMailWaitsAndItsMarkEndsOnceItRuns(t *testing.T) {
 		require.Equal(r, native.MarkEndResumed, r.mark().Reason)
 		require.True(r, r.record.get().IsAtRest())
 		require.Empty(r, r.failures)
+	})
+}
+
+func TestAnAgentIsFrozenAtItsSecondAnswerThoughItsRowIsBusy(t *testing.T) {
+	begins(t, nil, func(r *rig) {
+		r.suspends()
+		id := r.record.get().MarkID
+		for _, kind := range []string{native.MarkKindMail, native.MarkKindRoles} {
+			r.record.mu.Lock()
+			r.record.busy = 2
+			r.record.mu.Unlock()
+			r.answers(kind, native.Answer{ID: id, State: native.AnswerStateNone})
+		}
+		require.Equal(r, marks.AgentSuspended, r.record.get().State, "without the next pass")
+		require.Empty(r, r.failures)
+	})
+}
+
+func TestTheProgramAndAPassAtOnceWriteOneMark(t *testing.T) {
+	begins(t, nil, func(r *rig) {
+		r.hub.mu.Lock()
+		r.delay, r.isDeaf, r.writes = 10*time.Millisecond, true, nil
+		r.hub.mu.Unlock()
+		r.record.changes(marks.Agent.Suspend)
+		time.Sleep(markowner.PassEvery)
+		require.NoError(r, r.loop.Look(r.Context(), session))
+		r.after(time.Second)
+		require.Equal(r, []string{"mark of a1 in one"}, r.writes)
+		late, stop := context.WithTimeout(r.Context(), time.Millisecond)
+		defer stop()
+		go func() { _ = r.loop.Look(r.Context(), session) }()
+		synctest.Wait()
+		require.ErrorIs(r, r.loop.Look(late, session), context.DeadlineExceeded)
+		r.after(time.Second)
+	})
+}
+
+func TestAPassLeavesAMarkAloneThatIsJustWritten(t *testing.T) {
+	begins(t, nil, func(r *rig) {
+		r.after(markowner.PassEvery - time.Second)
+		r.suspends()
+		id := r.mark().ID
+		r.hub.mu.Lock()
+		r.next[keyOf(native.MarkKindMark, session)] = []marks.Found{{}}
+		r.hub.mu.Unlock()
+		r.after(2 * time.Second)
+		require.Equal(r, 2, r.passes)
+		require.Equal(r, id, r.mark().ID)
+		require.Equal(r, id, r.record.get().MarkID)
+		r.loses(native.MarkKindMark)
+		r.after(markowner.PassEvery)
+		require.NotEqual(r, id, r.mark().ID, "a mark that is lost later")
 	})
 }
 

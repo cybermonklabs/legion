@@ -47,7 +47,7 @@ type Row interface {
 	// Save writes agent in place of what Load read, or returns ErrChanged where the row has changed since, in
 	// any field. The loop calls it once at most. why says what the loop found where it starts the agent or
 	// gives its suspend up, as "mail: refused: not_owner" or "mark: ended: operator", and is empty otherwise.
-	// A program that must act on a new state wakes itself here.
+	// A program that must act on a new state wakes itself here, and calls Loop.Look only after Save has returned.
 	Save(ctx context.Context, agent marks.Agent, why string) error
 }
 

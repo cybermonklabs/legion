@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"maps"
 	"strings"
 	"sync"
 	"time"
@@ -38,9 +39,13 @@ type Loop struct {
 	records Records
 	options Options
 
+	// acts holds a value while one part of the process looks, judges and writes.
+	acts chan struct{}
+
 	mu      sync.Mutex
 	store   string
 	refused map[string]marks.Found
+	written map[string]time.Time
 	first   map[native.MarkKeyName]firstLook
 }
 
@@ -66,8 +71,8 @@ func New(keys Keys, records Records, options Options) *Loop {
 	if options.Unreadable == nil {
 		options.Unreadable = func(string) {}
 	}
-	return &Loop{keys: keys, records: records, options: options,
-		refused: map[string]marks.Found{}, first: map[native.MarkKeyName]firstLook{}}
+	return &Loop{keys: keys, records: records, options: options, acts: make(chan struct{}, 1),
+		refused: map[string]marks.Found{}, written: map[string]time.Time{}, first: map[native.MarkKeyName]firstLook{}}
 }
 
 // Run makes the passes, follows the owner's readers and takes each second look, until ctx ends.
@@ -105,7 +110,7 @@ func (l *Loop) Run(ctx context.Context) {
 // Look looks at the mark of session and does at once what is due there. A program calls it after a write of its
 // record that asked for something: without it, the next pass does the same.
 func (l *Loop) Look(ctx context.Context, session string) error {
-	return unlessLate(l.looks(ctx, native.MarkKindMark, session, nil))
+	return l.alone(ctx, func() error { return l.looks(ctx, native.MarkKindMark, session, nil) })
 }
 
 func rests(ctx context.Context, wait time.Duration) bool {
@@ -125,8 +130,15 @@ func (l *Loop) fails(ctx context.Context, err error) {
 	}
 }
 
-// unlessLate drops the error of an act for which another process of the owner, or the program, was first.
-func unlessLate(err error) error {
+// alone does one act. That another process of the owner, or the program, was first is no error.
+func (l *Loop) alone(ctx context.Context, act func() error) error {
+	select {
+	case l.acts <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	defer func() { <-l.acts }()
+	err := act()
 	if errors.Is(err, ErrChanged) || errors.Is(err, markstore.ErrChanged) {
 		return nil
 	}
@@ -134,24 +146,36 @@ func unlessLate(err error) error {
 }
 
 // pass makes the four steps of a pass: which store of marks there is, the reader from its first number again,
-// the marks and complete right in this store, and a look at each key of each agent that is not at rest.
+// the marks and complete right in this store, and a look at each key of each agent that is not at rest. It leaves
+// out a mark that this process has just written, since a server can be a moment behind that write.
 func (l *Loop) pass(ctx context.Context) error {
 	store, err := l.keys.Store(ctx)
 	l.mu.Lock()
 	l.store = store
+	maps.DeleteFunc(l.written, func(_ string, at time.Time) bool { return time.Since(at) >= l.options.SecondLookAfter })
 	l.mu.Unlock()
 	failures := []error{err, l.keys.Restart(ctx)}
 	if store != "" {
-		failures = append(failures, unlessLate(l.putsRight(ctx, store)))
+		failures = append(failures, l.alone(ctx, func() error { return l.putsRight(ctx, store) }))
 	}
 	sessions, err := l.records.Sessions(ctx)
 	failures = append(failures, err)
 	for _, session := range sessions {
 		for _, kind := range agentKinds {
-			failures = append(failures, unlessLate(l.looks(ctx, kind, session, nil)))
+			if kind == native.MarkKindMark && l.hasJustWritten(session) {
+				continue
+			}
+			failures = append(failures, l.alone(ctx, func() error { return l.looks(ctx, kind, session, nil) }))
 		}
 	}
 	return errors.Join(failures...)
+}
+
+func (l *Loop) hasJustWritten(session string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	_, isNoted := l.written[session]
+	return isNoted
 }
 
 // putsRight puts every mark of the record right in store, where the record names another one, then complete, and
@@ -206,7 +230,7 @@ func (l *Loop) hears(ctx context.Context, kind string) error {
 	failures := []error{err}
 	for _, look := range looks {
 		if look.Key.Kind == kind {
-			failures = append(failures, unlessLate(l.judges(ctx, look, nil)))
+			failures = append(failures, l.alone(ctx, func() error { return l.judges(ctx, look, nil) }))
 		}
 	}
 	return errors.Join(failures...)
@@ -224,7 +248,7 @@ func (l *Loop) looksAgain(ctx context.Context) error {
 	l.mu.Unlock()
 	var failures []error
 	for key, found := range due {
-		failures = append(failures, unlessLate(l.looks(ctx, key.Kind, key.Session, &found)))
+		failures = append(failures, l.alone(ctx, func() error { return l.looks(ctx, key.Kind, key.Session, &found) }))
 	}
 	return errors.Join(failures...)
 }
@@ -237,7 +261,18 @@ func (l *Loop) looks(ctx context.Context, kind, session string, before *marks.Fo
 	return l.judges(ctx, look, before)
 }
 
+// judges does what is due after look. Where the record has changed under it, it begins again with another look.
 func (l *Loop) judges(ctx context.Context, look markstore.Look, before *marks.Found) error {
+	err := l.judgesOnce(ctx, look, before)
+	for again := 0; again < 2 && errors.Is(err, ErrChanged); again++ {
+		if look, err = l.keys.Look(ctx, look.Key.Kind, look.Key.Session); err == nil {
+			err = l.judgesOnce(ctx, look, before)
+		}
+	}
+	return err
+}
+
+func (l *Loop) judgesOnce(ctx context.Context, look markstore.Look, before *marks.Found) error {
 	if look.Key.Kind == native.MarkKindMark {
 		return l.judgesMark(ctx, look, before, false)
 	}
@@ -355,11 +390,13 @@ func (l *Loop) sets(ctx context.Context, row Row, agent marks.Agent, look markst
 	host, title := row.Label()
 	_, err := l.keys.Set(ctx, store, look, native.Mark{State: native.MarkStateStands, ID: agent.MarkID, At: agent.SuspendedAt,
 		Host: shown(host, native.MarkHostMaxBytes), Title: shown(title, native.MarkTitleMaxBytes)})
-	if isStoreRefusal(err) {
-		l.mu.Lock()
+	l.mu.Lock()
+	if err == nil {
+		l.written[session] = time.Now()
+	} else if isStoreRefusal(err) {
 		l.refused[session] = look.Found
-		l.mu.Unlock()
 	}
+	l.mu.Unlock()
 	if err != nil || isSuspending {
 		return err
 	}
