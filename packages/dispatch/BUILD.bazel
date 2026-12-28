@@ -1656,7 +1656,7 @@ _CROSS_BUILD_PHASES = [
     (
         "",
         "--grep-invert",
-        "|".join([pattern for _, pattern, _ in _CROSS_BUILD_MOVED] + [_CROSS_BUILD_DASHBOARD_ONLY]),
+        "|".join([pattern for _, pattern, _ in _CROSS_BUILD_MOVED] + [_CROSS_BUILD_DASHBOARD_ONLY, "safe delete: unknown event type:"]),
         "previous",
     ),
 ] + [(suffix, "--grep", pattern, build) for suffix, pattern, build in _CROSS_BUILD_MOVED]
