@@ -1,6 +1,8 @@
 package gcp
 
 import (
+	"slices"
+
 	corev1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/core/v1"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
@@ -161,14 +163,14 @@ var ProtectClusteredHubStatefulSet = protectClusteredHubStatefulSet
 // RegisterClusteredHubChart registers the hub's chart through newClusteredHubChart, the seam
 // newClusteredHubKubernetes registers it through, from the values args resolve to once edit has
 // changed them, for the test of the chart's JetStream domain check.
-func RegisterClusteredHubChart(ctx *pulumi.Context, args *ClusteredNatsHubArgs, edit func(values pulumi.Map)) error {
+func RegisterClusteredHubChart(ctx *pulumi.Context, args *ClusteredNatsHubArgs, edit func(values pulumi.Map), opts ...pulumi.ResourceOption) error {
 	s, err := newClusteredHubSettings(args)
 	if err != nil {
 		return err
 	}
 	values := clusteredHubChartValues(s)
 	edit(values)
-	return newClusteredHubChart(ctx, s, values)
+	return newClusteredHubChart(ctx, s, values, opts...)
 }
 
 const (
@@ -177,8 +179,8 @@ const (
 	ClusteredHubListenerGraceSeconds    = clusteredHubListenerGraceSeconds
 )
 
-// DispatchConnectionsPerPod is the most connections one app pod opens (dispatchConnectionsPerPod),
-// for the connection budget's tests outside the package, which count every pod at it.
+// DispatchConnectionsPerPod is the default connection demand of an app pod running all roles
+// (dispatchConnectionsPerPod), for the connection budget's tests outside the package.
 const DispatchConnectionsPerPod = dispatchConnectionsPerPod
 
 type DispatchSettings struct {
@@ -211,6 +213,7 @@ func ResolveDispatch(args *DispatchArgs) (DispatchSettings, error) {
 	if err != nil {
 		return DispatchSettings{}, err
 	}
+	budget := s.connectionBudgets[s.hostname]
 	settings := DispatchSettings{
 		DatabaseVersion:        s.databaseVersion,
 		DatabaseName:           s.databaseName,
@@ -229,13 +232,46 @@ func ResolveDispatch(args *DispatchArgs) (DispatchSettings, error) {
 		ServerURL:              s.serverURL(),
 		SignInDomain:           s.signIn.domain,
 		SignInWorkspaceDomains: s.signInWorkspaceDomains,
-		ConnectionBudget:       s.connectionBudget.budget,
-		ConnectionProcesses:    s.connectionBudget.processes,
+		ConnectionBudget:       budget.budget,
+		ConnectionProcesses:    budget.processes,
 
 		GitHubLinkClientSecretName: s.githubLinkClientSecretName,
 		GitHubLinkClientSecretKey:  s.githubLinkClientSecretKey,
 	}
 	return settings, nil
+}
+
+type DispatchRoleConnectionTerm = dispatchRoleConnectionTerm
+
+func DispatchRoleConnections(args *DispatchArgs) ([]DispatchRoleConnectionTerm, int, error) {
+	s, err := newDispatchSettings(args)
+	if err != nil {
+		return nil, 0, err
+	}
+	terms := slices.Collect(dispatchRoleConnectionTerms(s))
+	var total int
+	for _, term := range terms {
+		total += int(term.held().Int64())
+	}
+	return terms, total, nil
+}
+
+type DispatchPoolSetting struct {
+	Setting string
+	Set     func(*DispatchPoolSizesArgs, *int)
+}
+
+func DispatchPoolSettings() []DispatchPoolSetting {
+	var settings []DispatchPoolSetting
+	for _, row := range &dispatchPoolTable {
+		if row.configurable {
+			settings = append(settings, DispatchPoolSetting{
+				Setting: row.setting,
+				Set:     func(sizes *DispatchPoolSizesArgs, value *int) { *row.field(sizes) = value },
+			})
+		}
+	}
+	return settings
 }
 
 func DispatchKubeconfig(endpoint, ca, name string) string {
@@ -251,3 +287,5 @@ func ResolveEventStore(args *EventStoreArgs) error {
 	_, err := newEventStoreSettings(args)
 	return err
 }
+
+var ClusteredHubChartTransform = clusteredHubChartTransform

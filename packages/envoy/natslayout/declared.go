@@ -36,6 +36,28 @@ var (
 	readResponse     = Response{Type: topology.ResponseSingleton, Threshold: 2 * time.Minute}
 )
 
+type perStackCrossing struct {
+	step             Step
+	exporter, suffix string
+}
+
+type perStackRowKind struct {
+	prefix, importer string
+	crossings        []perStackCrossing
+}
+
+var perStackRowKinds = [...]perStackRowKind{{
+	prefix:   natsgrant.EdgeInboxPrefix(""),
+	importer: ClientsAccount,
+	crossings: []perStackCrossing{
+		{StepFirstHold, JetStreamAccount, ".>"},
+		{StepContainment, JetStreamAccount, ".notifications.>"},
+		{StepContainment, LegacyAccount, ".legacy.>"},
+		{StepContainment, RoleClaimsAccount, ".roleclaims.>"},
+		{StepContainment, CIStateAccount, ".cistate.>"},
+	},
+}}
+
 type clientCalls int
 
 const (
