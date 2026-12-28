@@ -1,4 +1,5 @@
-import type { Status } from "nats";
+import type { Status } from "@nats-io/nats-core";
+import { ProtocolHandler } from "@nats-io/nats-core/internal";
 import {
   type BrokerNatsCredential,
   brokerTokenRefusals,
@@ -40,8 +41,12 @@ export function fakeConnection(onConnect: () => void) {
     reconnects,
     readerStopped: () => readerStopped,
     drained: () => queued.length === 0 && (waiting || readerStopped),
-    push: (type: string, data = "") => {
-      queued.push({ type, data } as Status);
+    push: (type: Status["type"], text = "") => {
+      queued.push(
+        (type === "error"
+          ? { type, error: ProtocolHandler.toError(text) }
+          : { type, server: "fake" }) as Status
+      );
       wake?.();
     },
     connection: {
@@ -52,6 +57,8 @@ export function fakeConnection(onConnect: () => void) {
       isClosed: () => closed,
       closed: () => ended.promise,
       status: () => statuses,
+      flush: async () => {},
+      stats: () => ({ inBytes: 0, outBytes: 0, inMsgs: 0, outMsgs: 0 }),
     },
     close: () => {
       closed = true;

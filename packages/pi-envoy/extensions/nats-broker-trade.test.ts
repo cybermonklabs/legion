@@ -7,7 +7,7 @@ import { NATS_DIAL_TOKEN_DROPPED } from "@legion/envoy-client/nats-connection";
 import { RENEWAL_DEADLINE_MS } from "@legion/envoy-client/nats-credential";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { until } from "@legion/test-fixtures/wait";
-import { ErrorCode, NatsError } from "nats";
+import { errors } from "@nats-io/nats-core";
 import { z } from "zod";
 import { replayAnswer } from "../test/agent-stream-harness";
 import type { EnvoyModule } from "../test/envoy-module";
@@ -409,8 +409,7 @@ describe("envoy OMP extension", () => {
     inRow(async () => {
       const { minted } = brokerPod(() => "grant");
       natsState.failConnects = 2;
-      natsState.failError = () =>
-        new NatsError("'Authorization Violation'", ErrorCode.AuthorizationViolation);
+      natsState.failError = () => new errors.AuthorizationError("Authorization Violation");
       setNatsConnectForTests(
         natsStandIn,
         { firstDelayMs: 5, maxDelayMs: 5, budgetMs: 30_000 },
@@ -539,7 +538,7 @@ describe("envoy OMP extension", () => {
             "ses_keeper_notice",
           ]);
           for (const read of natsState.statusReaders) {
-            read({ type: "error", data: "AUTHORIZATION_VIOLATION" });
+            read({ type: "error", error: new errors.AuthorizationError("Authorization Violation") });
           }
           await clock.steppingUntil(
             "the refused-token log line",
@@ -549,7 +548,7 @@ describe("envoy OMP extension", () => {
           );
         });
         expect(logged).toEqual([
-          "envoy: the NATS server refused the connection's live broker token (AUTHORIZATION_VIOLATION): the auth service is away, or the token was revoked; the connection keeps redialling, and at the second refusal the token is dropped and another traded",
+          "envoy: the NATS server refused the connection's live broker token (Authorization Violation): the auth service is away, or the token was revoked; the connection keeps redialling, and at the second refusal the token is dropped and another traded",
         ]);
         const refused = notifications.filter((message) =>
           message.includes("refused the connection's live broker token")
