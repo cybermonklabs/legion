@@ -96,7 +96,7 @@ const bm25CountsFillRetry = 5 * time.Minute
 // batch. The process keeps trying for that lease until the fill's record reads done, whichever
 // process finishes it (runLeasedFill). Each later look of the walk reads the record again and tries
 // the lease once, so a process already in the walk finishes a fill that a later boot reopened and
-// left when it died, and a fill that another process holds does not hold up the walk.
+// left when it died, and a fill that another process holds does not hold up a walk that has begun.
 //
 // It takes nothing and writes nothing until serving closes, once the process listens and the
 // registry of live server processes admitted it, as the keyword fill does (textversions'
