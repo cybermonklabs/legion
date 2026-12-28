@@ -161,10 +161,12 @@ import {
   TRANSACTION_TIMEOUT,
 } from "@legion/contracts";
 import type {
+  ArtifactV2,
   IssueTreeRead,
   MeInbox,
   MergeBotShadowV2,
   MergeBotStagingsV2,
+  PageOfArtifactV2,
 } from "@legion/contracts/dispatch-api-v2";
 import { holdSecret, holdUrlUserinfo, scrubError } from "@legion/contracts/held-secrets";
 import {
@@ -247,6 +249,7 @@ type RefusalMember = "candidates" | "changed" | "current" | "hint" | "issues" | 
 type RefusalMembers = { readonly [Member in RefusalMember]: DispatchServiceErrorShape[Member] } & {
   readonly unguardedBlocks: DispatchServiceErrorShape["unguarded_blocks"];
   readonly deleteCount: DispatchServiceErrorShape["delete_count"];
+  readonly queryKey: string | undefined;
 };
 
 export class DispatchServiceError extends Error {
@@ -259,6 +262,7 @@ export class DispatchServiceError extends Error {
   readonly changed: DispatchServiceErrorShape["changed"] | undefined;
   readonly unguardedBlocks: DispatchServiceErrorShape["unguarded_blocks"] | undefined;
   readonly deleteCount: DispatchServiceErrorShape["delete_count"] | undefined;
+  readonly queryKey: string | undefined;
   readonly textRefusal: boolean;
   readonly hint: string | undefined;
 
@@ -281,6 +285,7 @@ export class DispatchServiceError extends Error {
     this.changed = details.changed;
     this.unguardedBlocks = details.unguardedBlocks;
     this.deleteCount = details.deleteCount;
+    this.queryKey = details.queryKey;
     this.textRefusal = details.textRefusal ?? false;
     this.hint = details.hint;
   }
@@ -478,8 +483,8 @@ export class DispatchAnswerNotKeptError extends Error {
   }
 }
 
-function asErrorShape(value: unknown): DispatchServiceErrorShape {
-  return typeof value === "object" && value !== null ? (value as DispatchServiceErrorShape) : {};
+function asErrorShape(value: unknown): DispatchServiceErrorShape & { readonly key?: unknown } {
+  return typeof value === "object" && value !== null ? value : {};
 }
 
 function isJson(response: Response): boolean {
@@ -541,6 +546,55 @@ export class DispatchUnreachableError extends Error {
   }
 }
 
+const PROJECT_DOCUMENT_PAGE = 200;
+
+const PROJECT_DOCUMENT_PAGES_AT_ONCE = 4;
+
+const PROJECT_DOCUMENT_READINGS = 3;
+
+export class ProjectDocumentsMovedError extends Error {
+  override readonly name = "ProjectDocumentsMovedError";
+
+  constructor(project: string) {
+    super(
+      `The list of project ${project}'s documents changed during each of ${PROJECT_DOCUMENT_READINGS} readings, ` +
+        "so this command did not read all of it. Run the command again."
+    );
+  }
+}
+
+async function readProjectDocumentPages(
+  readPage: (offset: number, signal: AbortSignal) => Promise<PageOfArtifactV2>
+): Promise<ArtifactV2[] | undefined> {
+  const others = new AbortController();
+  const first = await readPage(0, others.signal);
+  const step = PROJECT_DOCUMENT_PAGE - 1;
+  const planned = Math.ceil(first.total / step);
+  const pages = [first];
+  while (pages.length < planned || pages.at(-1)?.items?.length === PROJECT_DOCUMENT_PAGE) {
+    const left = Math.max(planned - pages.length, 1);
+    const offsets = Array.from(
+      { length: Math.min(left, PROJECT_DOCUMENT_PAGES_AT_ONCE) },
+      (_, ahead) => (pages.length + ahead) * step
+    );
+    try {
+      pages.push(...(await Promise.all(offsets.map((offset) => readPage(offset, others.signal)))));
+    } catch (error) {
+      others.abort();
+      throw error;
+    }
+  }
+  const documents: ArtifactV2[] = [];
+  for (const [index, page] of pages.entries()) {
+    const items = page.items ?? [];
+    const short = index < pages.length - 1 && items.length < PROJECT_DOCUMENT_PAGE;
+    const apart = index > 0 && items[0]?.id !== documents.at(-1)?.id;
+    if (short || apart || page.total !== first.total) return undefined;
+    documents.push(...(index === 0 ? items : items.slice(1)));
+  }
+  return documents;
+}
+
 export interface AsOfRead {
   readonly asOf?: string | undefined;
   answeredAt?(cut: string): void;
@@ -555,6 +609,12 @@ export type CutlessRead = Omit<AsOfRead, "asOf"> & { readonly asOf?: never };
 
 export interface ArtifactListOptions {
   readonly includeDeleted?: boolean;
+}
+
+export type DocumentArtifact = Artifact | (ArtifactV2 & { readonly versions?: never });
+
+export interface ProjectDocumentListOptions extends ArtifactListOptions {
+  readonly reference?: string | undefined;
 }
 
 export class AnswerCut implements AsOfRead {
@@ -912,6 +972,7 @@ function refusalIn(json: ParsedJson): DispatchRefusal | undefined {
     mismatches: shape.mismatches,
     unguardedBlocks: shape.unguarded_blocks,
     deleteCount: typeof shape.delete_count === "number" ? shape.delete_count : undefined,
+    queryKey: typeof shape.key === "string" ? shape.key : undefined,
   };
 }
 
@@ -1352,6 +1413,8 @@ export type IssueNeedsMember = "needs_add" | "needs_remove";
 export class DispatchClient {
   readonly #baseUrl: string;
   readonly #resolvedIssues = new Map<string, Promise<string>>();
+  readonly #olderServerDocuments = new Map<string, readonly Artifact[]>();
+  #referenceRefused = false;
   #signal: AbortSignal;
   readonly #stop: AbortSignal | undefined;
   #extendable: boolean;
@@ -1520,6 +1583,61 @@ export class DispatchClient {
       },
       read
     );
+  }
+
+  async listProjectDocuments(
+    project: string,
+    { reference, includeDeleted = false }: ProjectDocumentListOptions = {}
+  ): Promise<readonly DocumentArtifact[]> {
+    if (reference !== undefined && !this.#referenceRefused) {
+      try {
+        return await this.#projectDocuments(project, includeDeleted, reference);
+      } catch (error) {
+        if (
+          !(error instanceof DispatchServiceError) ||
+          error.status !== 400 ||
+          error.code !== "QUERY_KEY_UNKNOWN" ||
+          error.queryKey !== "reference"
+        ) {
+          throw error;
+        }
+        this.#referenceRefused = true;
+      }
+    }
+    if (!this.#referenceRefused) return await this.#projectDocuments(project, includeDeleted);
+    const list = `${project} ${includeDeleted}`;
+    const documents =
+      this.#olderServerDocuments.get(list) ??
+      (await this.listProjectArtifacts(project, true, {}, { includeDeleted }));
+    this.#olderServerDocuments.set(list, documents);
+    return reference === undefined
+      ? documents
+      : documents.filter(({ id, slug, name }) => [id, slug, name].includes(reference));
+  }
+
+  async #projectDocuments(
+    project: string,
+    includeDeleted: boolean,
+    reference?: string
+  ): Promise<readonly ArtifactV2[]> {
+    for (let reading = 1; reading <= PROJECT_DOCUMENT_READINGS; reading++) {
+      const documents = await readProjectDocumentPages((offset, signal) =>
+        this.#read<PageOfArtifactV2>(
+          ["api", "v2", "projects", project, "artifacts"],
+          {
+            issue: "none",
+            ...(reference === undefined ? {} : { reference }),
+            ...(includeDeleted ? { include_deleted: "true" } : {}),
+            limit: PROJECT_DOCUMENT_PAGE,
+            offset,
+          },
+          {},
+          signal
+        )
+      );
+      if (documents !== undefined) return documents;
+    }
+    throw new ProjectDocumentsMovedError(project);
   }
 
   async projectArtifact(
