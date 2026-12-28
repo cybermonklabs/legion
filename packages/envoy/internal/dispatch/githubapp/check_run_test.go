@@ -288,11 +288,11 @@ func firstSuiteRunsPage(ctx context.Context, c *Client) (body []byte, status int
 }
 
 // Each raw CI reader sends exactly its object's request, and answers GitHub's body byte for byte
-// with GitHub's status, a 404 and a 502 included, with no error: the repair publishes what GitHub
-// answered, and only a read GitHub gave no answer to is an error.
+// with GitHub's status, a 403 that names no limit, a 404 and a 502 included, with no error: the
+// repair publishes what GitHub answered, and only a read GitHub gave no answer to is an error.
 func TestEachRawCIReaderAnswersGitHubsBodyAndStatus(t *testing.T) {
 	for _, read := range rawCIReads {
-		for _, status := range []int{http.StatusOK, http.StatusNotFound, http.StatusBadGateway} {
+		for _, status := range []int{http.StatusOK, http.StatusForbidden, http.StatusNotFound, http.StatusBadGateway} {
 			t.Run(read.name+"/"+strconv.Itoa(status), func(t *testing.T) {
 				answer := fmt.Sprintf(`{ "id" : 97,  "answered": %d }`, status)
 				client, fake := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
@@ -548,10 +548,13 @@ func TestAStatusQueryGitHubRefusesWithARateLimitIsTheLimit(t *testing.T) {
 // incomplete, and its text leaves out the bytes that arrived, which are not GitHub's whole
 // refusal. The controls: a 403 with no points remaining holds the installation's points, and a
 // 429 whose errors entry names a secondary limit holds the App's queries and the installation,
-// whole and cut off alike, and a whole refusal is not marked incomplete.
+// whole and cut off alike, and a whole refusal is not marked incomplete. A 429 whose top-level
+// message names a secondary limit beside an entry that says the points are spent holds as the
+// secondary limit, cut off after that whole message or not.
 func TestACutOffStatusQueryRefusalIsHeldWhereTheWholeRefusalIsHeld(t *testing.T) {
 	const spent = `{"data":null,"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded for installation"}]`
 	const secondary = `{"data":null,"errors":[{"type":"RATE_LIMITED","message":"You have exceeded a secondary rate limit."}]`
+	const worded = `{"message":"You have exceeded a secondary rate limit.","errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded for installation"}]`
 	reset := strconv.FormatInt(time.Now().Add(time.Minute).Unix(), 10)
 	for _, row := range []struct {
 		name   string
@@ -565,6 +568,8 @@ func TestACutOffStatusQueryRefusalIsHeldWhereTheWholeRefusalIsHeld(t *testing.T)
 		{"a 403 with no points remaining", http.StatusForbidden, map[string]string{"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": reset}, spent,
 			[]string{GraphQLInstallationScope(7)}},
 		{"a 429 whose errors name a secondary limit", http.StatusTooManyRequests, map[string]string{"Retry-After": "30"}, secondary,
+			[]string{GraphQLScope, InstallationScope(7)}},
+		{"a 429 whose message names a secondary limit beside spent points", http.StatusTooManyRequests, map[string]string{"Retry-After": "30"}, worded,
 			[]string{GraphQLScope, InstallationScope(7)}},
 	} {
 		for _, cut := range []bool{false, true} {
