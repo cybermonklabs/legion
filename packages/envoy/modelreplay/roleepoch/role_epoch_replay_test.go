@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/modelreplay"
 )
 
@@ -124,6 +125,10 @@ func (r *replayer) open() {
 	reg, err := store.Open(r.t.Context(), r.conn, store.WithClock(r.clock.Now), store.WithEpochClock(r.clock.Now))
 	if err != nil {
 		r.t.Fatalf("open the registry: %v", err)
+	}
+	if err := reg.WaitForCacheReady(testwait.Context(r.t)); err != nil {
+		reg.StopWatch()
+		r.t.Fatalf("wait for the registry's caches: %v", err)
 	}
 	r.reg = reg
 }

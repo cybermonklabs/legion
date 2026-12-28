@@ -37,7 +37,7 @@ func TestConnectedRefusalWaitsOutAReconnect(t *testing.T) {
 		looked := make(chan struct{})
 		looking := &lookingConn{Conn: conn, looked: func() { close(looked) }}
 		answered := make(chan error, 1)
-		go func() { answered <- connectedRefusal(ctx, looking) }()
+		go func() { answered <- connectedRefusal(ctx, looking, FixedReleases, Refusal) }()
 		testwait.Receive(t, "ConnectedRefusal's first look at the reconnecting connection", looked)
 		server.Start(t)
 		if err := testwait.Receive(t, "ConnectedRefusal's answer across the reconnect", answered); err != nil {
@@ -49,7 +49,7 @@ func TestConnectedRefusalWaitsOutAReconnect(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
 			defer cancel()
-			err := connectedRefusal(ctx, &reconnectBetweenReads{})
+			err := connectedRefusal(ctx, &reconnectBetweenReads{}, FixedReleases, Refusal)
 			if !errors.Is(err, ErrNotConnected) || !errors.Is(err, context.DeadlineExceeded) {
 				t.Fatalf("connectedRefusal with no version = %v, want ErrNotConnected on the context deadline", err)
 			}
@@ -60,7 +60,7 @@ func TestConnectedRefusalWaitsOutAReconnect(t *testing.T) {
 func TestConnectedRefusalDecidesOnlyOnAVersionItRead(t *testing.T) {
 	t.Parallel()
 	reconnecting := &reconnectBetweenReads{version: "2.15.1"}
-	if err := connectedRefusal(testwait.Context(t), reconnecting); err != nil {
+	if err := connectedRefusal(testwait.Context(t), reconnecting, FixedReleases, Refusal); err != nil {
 		t.Fatalf("connectedRefusal over a reconnect between its reads = %v, want nil for v2.15.1", err)
 	}
 	if reads := reconnecting.reads(); reads < 2 {
@@ -99,7 +99,7 @@ func TestConnectedRefusalDoesNotReadADrainingConnectionAsAVersion(t *testing.T) 
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	err = connectedRefusal(ctx, &lookingConn{Conn: conn, looked: cancel})
+	err = connectedRefusal(ctx, &lookingConn{Conn: conn, looked: cancel}, FixedReleases, Refusal)
 	if !errors.Is(err, ErrNotConnected) || !errors.Is(err, context.Canceled) {
 		t.Fatalf("connectedRefusal of a draining connection = %v, want ErrNotConnected after reading no version", err)
 	}

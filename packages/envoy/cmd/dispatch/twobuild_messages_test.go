@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/oplimit"
 )
 
 func settingsPollsAfter(p *dispatchProcess, cursor int, durable string) int {
@@ -326,7 +327,20 @@ func waitForBound(t *testing.T, p *dispatchProcess, name, durable string, before
 	}
 }
 
-const intakeHoldTTL = 15 * time.Second
+func intakeHoldTTL(t *testing.T) time.Duration {
+	t.Helper()
+	for _, row := range oplimit.All() {
+		if row.Package == "internal/dispatch/delivery" && row.Name == "intakeHoldTTL" {
+			ttl, err := time.ParseDuration(row.Value)
+			if err != nil {
+				t.Fatalf("read delivery's intakeHoldTTL %q: %v", row.Value, err)
+			}
+			return ttl
+		}
+	}
+	t.Fatal("delivery declares no intakeHoldTTL among its operating limits")
+	return 0
+}
 
 const bindingCheckEvery = 200 * time.Millisecond
 
@@ -639,7 +653,7 @@ func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
 	previousEnv["DISPATCH_GITHUB_API_BASE"] = fake.serve(t, builds.previousName())
 	currentEnv["DISPATCH_GITHUB_API_BASE"] = fake.serve(t, builds.currentName())
 	currentEnv["DISPATCH_TEST_DELIVERY_STANDBY_REPORTS"] = "1"
-	holdTTL := intakeHoldTTL
+	holdTTL := intakeHoldTTL(t)
 	_, currentCommit := twoBuildCurrentSource(t)
 	if builds.build.commit == currentCommit {
 		currentEnv["DISPATCH_TEST_DELIVERY_SHORT_HOLDS"] = "1"
@@ -711,7 +725,7 @@ func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
 	half := max(2*window+1, pullsBeforeStop+window+1)
 	total := 2 * half
 	currentHandOver := row.publishAcrossStop(t, pullRequestNumbers(1001, half), builds.current(), builds.previous())
-	waitForDurableDrained(t, twoBuildsBuffers(builds), js, bus.DispatchDeliveryDurable, "after the first hand-over", 60*time.Second)
+	waitForDurableDrained(t, twoBuildsBuffers(builds), js, bus.DispatchDeliveryDurable, "after the first hand-over")
 	requireNoEligiblePartialPullRequests(t, builds.database.Pool, "after the first hand-over")
 
 	binding := consumerBinding(t, js, bus.DispatchDeliveryDurable)
@@ -744,7 +758,7 @@ func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
 	requireBusSettings(t, js, baseline, "after the previous build restarted")
 
 	waitForIntakeDecision(t, builds.previous(), 0, "after the previous build restarted", nil)
-	waitForDurableDrained(t, twoBuildsBuffers(builds), js, bus.DispatchDeliveryDurable, "after the second hand-over", 60*time.Second)
+	waitForDurableDrained(t, twoBuildsBuffers(builds), js, bus.DispatchDeliveryDurable, "after the second hand-over")
 	requireNoEligiblePartialPullRequests(t, builds.database.Pool, "before the handling snapshot")
 	done, abandoned := fake.handled()
 	handOvers := []handOver{currentHandOver, previousHandOver}
