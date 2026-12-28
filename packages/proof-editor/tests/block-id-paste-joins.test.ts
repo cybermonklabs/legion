@@ -162,6 +162,91 @@ describe("a paste that joins the blocks around it", () => {
     });
   });
 
+  test("a copy from a paragraph's start to the end of a quote inside a quote, pasted over the end of a paragraph's text to the end of a quote's first paragraph, leaves the quote that still holds its last paragraph its id and gives the pasted quote a new one", async () => {
+    await withEditor("P\n\n> > X\n\nA\n\n> B\n>\n> C\n", ({ view }) => {
+      const held = everyBlock(view.state.doc).map((block) => block.id);
+      selectRange(view, startOfWords(view.state.doc, "P"), endOfText(view.state.doc, "X"));
+      const copy = copySelection(view);
+      selectRange(view, endOfText(view.state.doc, "A"), endOfText(view.state.doc, "B"));
+      withHTMLElementGlobal(() => pasteEvent(view, copy));
+
+      const after = everyBlock(view.state.doc);
+      expect(after.map((block) => [block.type, block.text])).toEqual([
+        ["paragraph", "P"],
+        ["blockquote", "X"],
+        ["blockquote", "X"],
+        ["paragraph", "X"],
+        ["paragraph", "AP"],
+        ["blockquote", "XC"],
+        ["blockquote", "X"],
+        ["paragraph", "X"],
+        ["paragraph", "C"],
+      ]);
+      expect(after.slice(0, 6).map((block) => block.id)).toEqual(held.slice(0, 6));
+      expect(held).not.toContain(after[6].id);
+      expect(held).not.toContain(after[7].id);
+      expect(after[8].id).toBe(held[7]);
+      expectEachIdOnce(view.state.doc);
+    });
+  });
+
+  test("a copy from a paragraph's start to the end of a bullet list inside a quote, pasted over the end of a paragraph's text to the start of an ordered list inside a quote, leaves the quote its id and gives the pasted bullet list a new one", async () => {
+    await withEditor("P\n\n> - X\n\nA\n\n> 1. B\n>\n> C\n", ({ view }) => {
+      const held = everyBlock(view.state.doc).map((block) => block.id);
+      selectRange(view, startOfWords(view.state.doc, "P"), endOfText(view.state.doc, "X"));
+      const copy = copySelection(view);
+      selectRange(view, endOfText(view.state.doc, "A"), startOfWords(view.state.doc, "B"));
+      withHTMLElementGlobal(() => pasteEvent(view, copy));
+
+      const after = everyBlock(view.state.doc);
+      expect(after.map((block) => [block.type, block.text])).toEqual([
+        ["paragraph", "P"],
+        ["blockquote", "X"],
+        ["bullet_list", "X"],
+        ["list_item", "X"],
+        ["paragraph", "X"],
+        ["paragraph", "AP"],
+        ["blockquote", "XBC"],
+        ["bullet_list", "XB"],
+        ["list_item", "XB"],
+        ["paragraph", "XB"],
+        ["paragraph", "C"],
+      ]);
+      expect(after.slice(0, 7).map((block) => block.id)).toEqual(held.slice(0, 7));
+      expect(held).not.toContain(after[7].id);
+      expect(after.slice(8).map((block) => block.id)).toEqual(held.slice(8));
+      expectEachIdOnce(view.state.doc);
+    });
+  });
+
+  test("a copy from a paragraph's start to the end of a quote inside a quote, pasted at the start of a quote's first paragraph, leaves the quote its id and gives the pasted quotes new ones", async () => {
+    await withEditor("P\n\n> > X\n\n> B\n>\n> C\n", ({ view }) => {
+      const held = everyBlock(view.state.doc).map((block) => block.id);
+      selectRange(view, startOfWords(view.state.doc, "P"), endOfText(view.state.doc, "X"));
+      const copy = copySelection(view);
+      placeCaret(view, startOfWords(view.state.doc, "B"));
+      withHTMLElementGlobal(() => pasteEvent(view, copy));
+
+      const after = everyBlock(view.state.doc);
+      expect(after.map((block) => [block.type, block.text])).toEqual([
+        ["paragraph", "P"],
+        ["blockquote", "X"],
+        ["blockquote", "X"],
+        ["paragraph", "X"],
+        ["blockquote", "PXBC"],
+        ["paragraph", "P"],
+        ["blockquote", "XB"],
+        ["blockquote", "XB"],
+        ["paragraph", "XB"],
+        ["paragraph", "C"],
+      ]);
+      expect(after.slice(0, 5).map((block) => block.id)).toEqual(held.slice(0, 5));
+      for (const pasted of after.slice(5, 8)) expect(held).not.toContain(pasted.id);
+      expect(after.slice(8).map((block) => block.id)).toEqual(held.slice(5));
+      expectEachIdOnce(view.state.doc);
+    });
+  });
+
   test("a copy from a callout's start to the next callout's, pasted over the end of the first callout's text to the next one's start, leaves both callouts and their paragraphs their ids", async () => {
     const callout = (id: string, words: string) =>
       `:::callout{#${id} kind="note" title="T"}\n${words}\n:::\n`;

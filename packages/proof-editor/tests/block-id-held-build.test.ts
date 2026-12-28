@@ -24,6 +24,7 @@ import { serverBlockSchema } from "./block-schema-fixture";
 import { markedText } from "./mark-text";
 import {
   cutSelection,
+  inputOf,
   pasteEvent,
   pasteHtml,
   placeCaret,
@@ -181,6 +182,37 @@ describe("a transfer while the build holds blocks it has not drawn", () => {
     expect(stored[1]?.id).not.toBe(k);
     expect(stored.filter((block) => block.id === k)).toEqual([]);
     expect(stored[1]?.comments).toEqual([COMMENT]);
+  });
+
+  test("a cut of a drawn callout whose id an undrawn block repeats, pasted as its Markdown once a peer deleted that undrawn block, takes a new id, since the undrawn block still held the id after the cut", async () => {
+    let stored: StoredBlock[] = [];
+    await buildInBatches(
+      paragraphs(HELD_BLOCKS).replace(
+        `${ledgerLine(1)}\n`,
+        `:::callout{#k kind="note" title="T"}\n${ledgerLine(1)}\n:::\n`
+      ),
+      {
+        blockSchema: serverBlockSchema,
+        heldAfterTheFirstBatch: ({ fragment, view, ydoc }) => {
+          selectTopLevel(view, 1);
+          const cut = cutSelection(view);
+          peerUpdate(ydoc, (blocks) => blocks.delete(storedIndex(blocks, ledgerLine(UNDRAWN)), 1));
+          caretAfterLedgerLine(view, 0);
+          inputOf(view).shiftKey = true;
+          inputOf(view).lastKeyCode = 86;
+          withHTMLElementGlobal(() => pasteEvent(view, cut));
+          stored = storedBlocks(fragment);
+        },
+        seed: (fragment) => childElement(fragment, UNDRAWN).setAttribute("blockId", "k"),
+      },
+      () => {}
+    );
+
+    expect(stored.map((block) => block.text)).not.toContain(ledgerLine(UNDRAWN));
+    expect(stored[1]?.text).toBe(ledgerLine(1));
+    expect(stored[1]?.id).not.toBe("");
+    expect(stored[1]?.id).not.toBe("k");
+    expect(stored.filter((block) => block.id === "k")).toEqual([]);
   });
 
   test("a drop of a cut's HTML, after a peer gave an undrawn block the cut block's id and comment, takes a new id and no mark", async () => {
