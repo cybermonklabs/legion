@@ -677,12 +677,13 @@ The cross-build comparison runs in these targets under `//packages/dispatch`:
 | `e2e_cross_build_previous_stale_reconnect` | The earlier page reconnecting after restore with its pre-delete count |
 | `e2e_cross_build_previous_returning_tab` | A tab returning after a delete and restore |
 | `e2e_cross_build_previous_release_smoke` | Safe-delete rehearsal through the page and command-line tool |
-| `e2e_cross_build_previous_safe_delete` | Deleted on return, count 0, and other callers |
+| `e2e_cross_build_previous_safe_delete` | Flag settings, deleted on return, count 0, and other callers |
+| `e2e_cross_build_previous_already_open` | An earlier open tab keeps its saved rows through a flag change, delete, restore, and reconnect |
 | `e2e_cross_build_previous_reload` | Kept writes and the retired tab |
 | `e2e_cross_build_previous_transport` | Both cross-build page and server walks |
 | `e2e_cross_build_previous_store` | A lock held during a write and the cross-process store ordering rows |
 
-The `_safe_delete`, `_returning_tab`, `_earlier_input` and `_stale_reconnect` phases use `SAFE_DELETE_EARLIER_COMMIT` (v44.1.0).
+The `_safe_delete`, `_already_open`, `_returning_tab`, `_earlier_input` and `_stale_reconnect` phases use `SAFE_DELETE_EARLIER_COMMIT` (v44.1.0).
 The other phases take build B from `//packages/envoy/scripts:dispatch_previous_release`.
 `--repo_env=TWO_BUILDS_PREVIOUS=<full-commit-id>` overrides `PREVIOUS_RELEASE_COMMIT` alone.
 Each target checks build B's `COMMIT` before starting Playwright.
