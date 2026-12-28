@@ -1,0 +1,19 @@
+--- a/packages/envoy/internal/dispatch/store/search_indexes.go
++++ b/packages/envoy/internal/dispatch/store/search_indexes.go
+@@ -177,6 +177,6 @@
+ 	searchIndexOf("search_items_bm25_issue", `USING bm25 (text) `+searchBM25ConfigOption+` WHERE (kind = 'issue'::text)`),
+ 	searchIndexOf("search_items_bm25_comment", `USING bm25 (text) `+searchBM25ConfigOption+` WHERE (kind = 'comment'::text)`),
+ 	searchIndexOf("search_items_bm25_document", `USING bm25 (text) `+searchBM25ConfigOption+` WHERE (kind = 'document'::text)`),
+-	searchIndexOf("search_items_search", `USING gin (project_key, kind, search) WITH (fastupdate=off)`),
++	searchIndexOf("search_items_search_scoped", `USING gin (project_key, kind, search) WITH (fastupdate=off)`),
+ 	searchIndexOf("search_items_bm25", `USING bm25 (((text || ''::text))) `+searchBM25ConfigOption),
+ }
+@@ -403,5 +403,8 @@
+ 	conn := pooled.Conn()
++	if err := s.dropSearchIndex(ctx, conn, s.IndexBuildLocking(), "search_items_search"); err != nil {
++		return nil, err
++	}
+ 	var outlived bool
+ 	var failedIndex string
+ 	defer func() {
+ 		if outlived {

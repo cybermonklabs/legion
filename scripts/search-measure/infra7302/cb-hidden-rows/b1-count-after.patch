@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/dispatch/api/search_bm25.go
++++ b/packages/envoy/internal/dispatch/api/search_bm25.go
+@@ -694,7 +694,10 @@
+ }
+ 
+ func searchBM25CountSQL(projects searchProjectScope, kinds searchKinds, p searchBM25Params) string {
+-	matches := `select 1 from search_items s where ` + searchBM25Counted(projects, kinds, p)
++	matches := `select 1 from (select s.* from search_items s
++   where ` + searchBM25Label(projects) + ` and ` + searchBM25Matches(p) + `
++   limit ` + strconv.Itoa(searchTotalCap+1) + `) s
++   where true` + searchBM25Filters(projects, kinds, p)
+ 	if kinds&(1<<searchCommentKind) == 0 {
+ 		matches += ` and not (s.kind = 'comment' and ` + searchBM25StatusComment(searchParam(p.viewer)) + `)
+   union all
