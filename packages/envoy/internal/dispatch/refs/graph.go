@@ -104,10 +104,10 @@ func (e *Edge) ReplaceExcerpt(excerpt *model.GraphExcerpt, source ExcerptSource)
 // it (Edge.Source): a reader that draws the excerpt reads the excerpt's text against it.
 type ExcerptSource struct {
 	// Head is the text the read cut the excerpt from: the string the node's loader scanned - an
-	// issue's title, a document's name, an ask's question, a comment's or a message's body, a
-	// component's title, a finding's or a run's words, and each other node's own text - whose head
-	// the excerpt is (resolvedNode.name). It is "" for an excerpt the read did not cut, a block's
-	// stored excerpt.
+	// issue's title, a document's name, an ask's question, the start of a comment's or a message's
+	// body (ItemExcerptWindowSQL), a component's title, a finding's or a run's words, and each other
+	// node's own text - whose head the excerpt is (resolvedNode.name). It is "" for an excerpt the
+	// read did not cut, a block's stored excerpt.
 	Head string
 	// BlockSum is, for a document block's stored excerpt, the text_sha256 of its document_blocks
 	// row: the SHA-256 (hex, BlockTextSum) of the block's text, which the index writes in the row
@@ -1832,7 +1832,7 @@ func loadCommentNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 		body = StatusCommentBodySQL("c.body", "c.author", viewer())
 	}
 	rows, err := q.Query(ctx, withQueries(storedWith, scopesWith)+`
-		select c.id::text, c.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), `+body+`,
+		select c.id::text, c.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), `+ItemExcerptWindowSQL(body)+`,
 		       c.author, c.created_at, c.edited_at, c.deleted_at, c.deleted_by, c.reply_to::text, c.replies_to_block, c.ask_id::text, `+documentColumns("doc")+`,
 		       case when c.anchor->>'artifact_id' is not null then `+anchorVersion("c")+` else c.written_version end,
 		       `+nodeScope+`, `+parentScope+`,
@@ -1901,7 +1901,7 @@ func loadMessageNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 	}
 	readable := itemAccess(ItemMessage, "m", viewer)
 	rows, err := q.Query(ctx, withQueries(storedWith)+`
-		select m.id::text, m.issue_key, coalesce(i.project_key, ''), m.body, m.author, m.created_at, m.edited_at,
+		select m.id::text, m.issue_key, coalesce(i.project_key, ''), `+ItemExcerptWindowSQL("m.body")+`, m.author, m.created_at, m.edited_at,
 		       m.deleted_at, m.deleted_by, m.in_reply_to::text, m.replies_to_block,
 		       `+scopes.column(messageNodeScope)+`, `+scopes.column(messageParentScope)+`, `+storedColumns+`
 		from messages m
