@@ -17,6 +17,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -25,6 +26,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -282,6 +284,7 @@ func (w *callerWorld) recordSideBySide(t *testing.T, building sideBySideWorld, d
 			Name: name, Writes: !building.reads, Hooks: server.hooks, IssueCreateScope: server.issueCreateScope, Public: server.public,
 			Database: w.database.Pool.Config().ConnConfig.Database, Fakes: fakes, AppKey: w.appKey, Origin: testServerURL, Armed: w.armed,
 			TagKey: testSigningKey.Derive(QuestionMapETagKeyInfo)[0], Rooms: openSideBySideRooms(t, w.served), GitHubTokenKey: sideBySideTokenKey(),
+			Unset: sideBySideUnset(w.served.deps),
 		},
 		lines: json.NewEncoder(written),
 	}
@@ -786,5 +789,43 @@ func TestTheRecorderSearchesItsItemsInTheOrderTheyWereWritten(t *testing.T) {
 		})
 	if first != "A-1" {
 		t.Errorf("the first item in the table is %s once the recorder searched, want A-1, the first written", first)
+	}
+}
+
+// sideBySideUnset names the fields of deps that hold nothing. A bound, a clock or a function left
+// unset is none of them: the server then uses its own.
+func sideBySideUnset(deps Deps) []string {
+	var unset []string
+	held := reflect.ValueOf(deps)
+	for k := range held.NumField() {
+		field := held.Type().Field(k)
+		switch {
+		case !field.IsExported(), field.Type.Kind() == reflect.Func, field.Type == reflect.TypeFor[time.Duration](), field.Type == reflect.TypeFor[clock.Clock]():
+		case held.Field(k).IsZero(), field.Name == "SpecForm" && len(deps.SpecForm.roots) == 0:
+			unset = append(unset, field.Name)
+		}
+	}
+	return unset
+}
+
+// A world's server answers alike on both sides for a part that it is built without, whatever a head
+// did to that part, so the recording names each.
+func TestTheRecordingNamesThePartsItsServerIsBuiltWithout(t *testing.T) {
+	t.Parallel()
+	_, _, deps, _ := newRegisteredTestServer(t, testServerOptions{admins: []string{"alice"}})
+	bare := sideBySideUnset(deps)
+	for _, part := range []string{"SpecForm", "Answerer", "Files"} {
+		if !slices.Contains(bare, part) {
+			t.Errorf("a server without %s names %q as unset", part, bare)
+		}
+	}
+	for _, held := range []string{"Admins", "Docs", "Store", "Clock", "SearchHedgeAfter"} {
+		if slices.Contains(bare, held) {
+			t.Errorf("a server names %s among what it has unset, %q", held, bare)
+		}
+	}
+	deps.SpecForm = *specFormOn(t, "ACME-1", testOrigins, deps.Docs)
+	if formed := sideBySideUnset(deps); slices.Contains(formed, "SpecForm") {
+		t.Errorf("a server with a spec's root names SpecForm among what it has unset, %q", formed)
 	}
 }
