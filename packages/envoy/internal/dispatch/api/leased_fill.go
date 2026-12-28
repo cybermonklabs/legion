@@ -13,26 +13,25 @@ import (
 type fillLoop struct {
 	fill                                 func(context.Context) (int64, error)
 	done                                 func(context.Context) (bool, error)
-	retry                                time.Duration
 	gone                                 error
 	table                                string
 	expectedRetry                        error
 	failedLine, doneFailedLine, goneLine string
 }
 
-// runLeasedFill tries the fill under its lease until a pass finishes it or its record reads done, and
-// answers whether the record is gone.
-func runLeasedFill(ctx context.Context, c clock.Clock, leases duty.Leases, lease string, fill fillLoop) bool {
+// runLeasedFill tries the fill under its lease every retry until a pass finishes it, its record reads
+// done or its record is gone.
+func runLeasedFill(ctx context.Context, c clock.Clock, leases duty.Leases, lease string, retry time.Duration, fill fillLoop) {
 	for {
 		finished, gone := tryLeasedFill(ctx, leases, lease, fill)
 		if finished || gone || ctx.Err() != nil {
-			return gone
+			return
 		}
-		if c.Sleep(ctx, duty.Jittered(fill.retry)) != nil {
-			return false
+		if c.Sleep(ctx, duty.Jittered(retry)) != nil {
+			return
 		}
-		if owed, gone := fill.owed(ctx); !owed {
-			return gone
+		if owed, _ := fill.owed(ctx); !owed {
+			return
 		}
 	}
 }
