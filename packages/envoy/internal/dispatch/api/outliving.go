@@ -23,7 +23,7 @@ func PassOutlivingAsk(deps *Deps) auth.PassOutlivingAsk {
 	if deps.Store == nil || deps.Store.Pool == nil {
 		return nil
 	}
-	return PassOutlivingAskOf(deps.Store.Pool, deps.AgentSecrets)
+	return cipher.PassOutlivingAsk(deps.Store.Pool, deps.AgentSecrets)
 }
 
 func SignInOutlivingAsk(deps *Deps) auth.SignInOutlivingAsk {
