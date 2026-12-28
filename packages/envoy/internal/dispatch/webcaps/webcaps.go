@@ -32,7 +32,7 @@ func RequestIsEarlierPage(r *http.Request) bool {
 // the unsubscribe-request capability. Such a page says "unsubscribed" of an agent whose own program
 // has not ended the subscription yet.
 func RequestPredatesUnsubscribeRequests(r *http.Request) bool {
-	return pageLacks(r, contracts.WebCapabilityUnsubscribeRequest)
+	return pageLacks(r, UnsubscribeRequest)
 }
 
 func pageLacks(r *http.Request, capability string) bool {

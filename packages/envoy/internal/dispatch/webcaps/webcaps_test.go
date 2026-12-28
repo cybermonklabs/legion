@@ -56,7 +56,7 @@ func TestTheEarlierPagePredicates(t *testing.T) {
 		}{
 			{build: build, predates: true},
 			{build: build, capabilities: contracts.WebCapabilityDocumentDelete, predates: true},
-			{build: build, capabilities: contracts.WebCapabilityDocumentDelete + ", " + contracts.WebCapabilityUnsubscribeRequest},
+			{build: build, capabilities: contracts.WebCapabilityDocumentDelete + ", " + UnsubscribeRequest},
 			{},
 		} {
 			request := httptest.NewRequest(http.MethodDelete, "/api/v2/issues/T-1/subscribers/a", nil)

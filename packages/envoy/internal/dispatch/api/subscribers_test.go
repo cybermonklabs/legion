@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/webcaps"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/routing"
@@ -1224,7 +1225,7 @@ func TestAnUnsubscribeFromAPageThatPredatesRequestsIsRefused(t *testing.T) {
 		{name: "a page that names another capability", build: earlierPageBuild, capabilities: contracts.WebCapabilityDocumentDelete, refused: true},
 		{
 			name: "a page that names the capability", build: currentPageBuild,
-			capabilities: contracts.WebCapabilityDocumentDelete + ", " + contracts.WebCapabilityUnsubscribeRequest,
+			capabilities: contracts.WebCapabilityDocumentDelete + ", " + webcaps.UnsubscribeRequest,
 		},
 		{name: "a caller that names no page"},
 		{name: "a caller that names no page and prefers the recipients", prefer: RecipientPreference},
