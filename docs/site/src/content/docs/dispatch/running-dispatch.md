@@ -1600,7 +1600,7 @@ Dispatch repairs rows it already holds in release passes or leased background jo
 in a migration.
 
 Every server whose roles include `worker` starts four background repairs, and a step-on one a fifth; none of them holds up serving. With the step on, the
-server registers before it starts background work, and the decisions loop and the leased repairs
+server registers before it starts background work, and the leased repairs
 wait until its gate opens; with the step off, they start once the listener is bound and the
 server is registered. Three run in order on one lease-pool connection, each under a lease of its
 own: `retire-plain-refresh-tokens`, `restore-decided-wordings` and `fill-review-content-hashes`.
