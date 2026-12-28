@@ -1,0 +1,353 @@
+diff --git a/packages/envoy/infra/docs/nats-hub.md b/packages/envoy/infra/docs/nats-hub.md
+index 8a5a87b3134..37a7bfac02e 100644
+--- a/packages/envoy/infra/docs/nats-hub.md
++++ b/packages/envoy/infra/docs/nats-hub.md
+@@ -1155,11 +1155,10 @@ this test decides is checked by a reviewer.
+   release fails closed for that service, which refuses the hub until a release it passes runs
+   again.
+ - The regression run: the module pull request's merge-group run of the `lastseqfault_*` and
+-  `lastseqfault_listener_*` targets (`packages/envoy/scripts/lastseqfault.bzl`), and a run of
+-  `packages/envoy/scripts/lastseqfault-outside.sh` at that pull request's head, whose report its
+-  reviewer reads. The pin pull request is approved only once that pull request merged with clean
+-  runs of both. Where the run's linked nats-server is at or above the rule's minimum, or, with no
+-  minimum set, at or above a release that a shipped-fix record in
++  `lastseqfault_listener_*` targets (`packages/envoy/scripts/lastseqfault.bzl`). The reviewer reads
++  their reports. Approve the pin pull request only after the module pull request merges with a
++  clean regression run. Where the run's linked nats-server is at or above the rule's minimum, or,
++  with no minimum set, at or above a release that a shipped-fix record in
+   `packages/envoy/internal/lastseqfault/asks` names, the judge fails every harm, a declared one and
+   a varying trial's included, since a fixed release has none to declare. On harm there, the pin
+   does not move: the release goes on the rule's refused list instead, and that refused version
+diff --git a/packages/envoy/internal/lastseqfault/case.go b/packages/envoy/internal/lastseqfault/case.go
+index 6fdedc8a895..3d80721184d 100644
+--- a/packages/envoy/internal/lastseqfault/case.go
++++ b/packages/envoy/internal/lastseqfault/case.go
+@@ -73,6 +73,7 @@ import (
+ 	"slices"
+ 	"strings"
+ 	"testing"
++	"time"
+ 
+ 	natsserver "github.com/nats-io/nats-server/v2/server"
+ 
+@@ -220,7 +221,8 @@ type Case struct {
+ 	// stands; or before it (BeforeLanding), as two writes in flight together. Every case names
+ 	// one, and it fixes the case's trials (trialSets) and the report's guard prediction
+ 	// (guardPrediction).
+-	Shape Shape
++	Shape              Shape
++	EveryCopyWriteWait time.Duration
+ 	// NoRead says why the case's second writer makes no read of a message get by subject before
+ 	// its write, the read the faulted-read control fails; "" where it makes one, which that
+ 	// control must then meet.
+diff --git a/packages/envoy/internal/lastseqfault/lastseqfault.go b/packages/envoy/internal/lastseqfault/lastseqfault.go
+index 3bdf4a9a2e1..21347e8d9d3 100644
+--- a/packages/envoy/internal/lastseqfault/lastseqfault.go
++++ b/packages/envoy/internal/lastseqfault/lastseqfault.go
+@@ -10,6 +10,7 @@ import (
+ 	"os"
+ 	"os/exec"
+ 	"path/filepath"
++	"runtime"
+ 	"slices"
+ 	"strings"
+ 	"sync"
+@@ -32,9 +33,8 @@ import (
+ // wrote nothing, and the faulted read's unless the check did not. It fails t at once where c is a
+ // case its expectations refuse (Case.expectations). It skips t where no report is named
+ // (reportPath) and as root; with LASTSEQFAULT_REQUIRE=1 each skip fails t. With LASTSEQFAULT_SLICES
+-// set, it runs no trial: it fails t unless exactly one of the slices it names, with the trials of
+-// the runfile LASTSEQFAULT_OUTSIDE names, holds each trial of c, and each of them that names t's
+-// test holds one (census).
++// set, it runs no trial: it fails t unless exactly one of the slices it names holds each trial of
++// c, and each slice that names t's test holds a trial (census).
+ func Run(t *testing.T, c Case) {
+ 	t.Helper()
+ 	expect, err := c.expectations(asks.Declared)
+@@ -42,15 +42,7 @@ func Run(t *testing.T, c Case) {
+ 		t.Fatal(err)
+ 	}
+ 	if given, ok := os.LookupEnv(slicesEnv); ok {
+-		targets := strings.Fields(given)
+-		if list := os.Getenv(outsideEnv); list != "" {
+-			outside, err := os.ReadFile(filepath.Join(os.Getenv("TEST_SRCDIR"), "_main", list))
+-			if err != nil {
+-				t.Fatal(err)
+-			}
+-			targets = append(targets, strings.Fields(string(outside))...)
+-		}
+-		census(t, c, targets)
++		census(t, c, strings.Fields(given))
+ 		return
+ 	}
+ 	if reportPath() == "" {
+@@ -67,10 +59,7 @@ func Run(t *testing.T, c Case) {
+ 	}
+ }
+ 
+-const (
+-	slicesEnv  = "LASTSEQFAULT_SLICES"
+-	outsideEnv = "LASTSEQFAULT_OUTSIDE"
+-)
++const slicesEnv = "LASTSEQFAULT_SLICES"
+ 
+ func census(t *testing.T, c Case, targets []string) {
+ 	t.Helper()
+@@ -167,7 +156,7 @@ func (r *Rig) ContenderURL(contender int) string {
+ }
+ 
+ // start starts a run's three servers and installs the hooks. It skips t as root.
+-func start(t *testing.T) *Rig {
++func start(t *testing.T, memoryStore bool) *Rig {
+ 	t.Helper()
+ 	if os.Geteuid() == 0 {
+ 		skip(t, "root reads a file whatever its mode, so no block can be made unreadable: run as another user")
+@@ -175,14 +164,23 @@ func start(t *testing.T) *Rig {
+ 	if natsserver.VERSION != "2.15.4" {
+ 		t.Fatalf("the fault is nats-server 2.15.4's, and this build links %s", natsserver.VERSION)
+ 	}
+-	cluster := testnats.StartCluster(t, 3)
++	var cluster *testnats.Cluster
++	if memoryStore && runtime.GOOS == "linux" {
++		cluster = testnats.StartClusterOnMemoryFilesystem(t, 3)
++	} else {
++		cluster = testnats.StartCluster(t, 3)
++	}
+ 	return &Rig{Cluster: cluster, Hooks: testnats.Hook(t)}
+ }
+ 
+ // runOnce runs c once under run on servers of its own and answers what it recorded.
+ func runOnce(t *testing.T, c Case, run Trial) Outcome {
+ 	t.Helper()
+-	rig := start(t)
++	var shortWait time.Duration
++	if run.Fault == EveryCopy && (run.Placement == BeforeReads || c.Shape == BeforeLanding) {
++		shortWait = c.EveryCopyWriteWait
++	}
++	rig := start(t, shortWait > 0)
+ 	c.Provision(t, rig)
+ 	rig.Cluster.MoveStreamLeader(t, c.Stream, leaderMember)
+ 	a, b := c.Contenders(t, rig, run)
+@@ -191,15 +189,18 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
+ 	mark := rig.Hooks.Mark()
+ 	var failure *testnats.Failure
+ 
+-	write := func(who *entrant) {
+-		wctx, cancel := context.WithTimeout(ctx, writeWait)
+-		defer cancel()
++	write := func(wctx context.Context, who *entrant) {
+ 		who.answer = who.Write(wctx)
+ 		who.answered = true
+ 		if who == second && run.Variant == PlantedSuccess && who.answer != nil {
+ 			who.planted = true
+ 		}
+ 	}
++	writeWithin := func(who *entrant, wait time.Duration) {
++		wctx, cancel := context.WithTimeout(ctx, wait)
++		defer cancel()
++		write(wctx, who)
++	}
+ 	out := c.outcome(run, reportHead(t))
+ 	var readings []string
+ 	read := func(point string) {
+@@ -250,12 +251,31 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
+ 		hold = rig.Hooks.Hold(testnats.ClientPublish, testnats.Subject(c.Subject), testnats.ClientNamed(second.Name))
+ 		reached := make(chan struct{})
+ 		testnats.SetOnReached(hold, func() { close(reached) })
++		writeSecond := func() { writeWithin(second, writeWait) }
++		var cancelHeld context.CancelFunc
++		if shortWait > 0 {
++			wctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
++			stop := context.AfterFunc(ctx, cancel)
++			cancelHeld = func() {
++				stop()
++				cancel()
++			}
++			t.Cleanup(cancelHeld)
++			writeSecond = func() {
++				defer cancelHeld()
++				write(wctx, second)
++			}
++		}
+ 		go func() {
+ 			defer close(done)
+-			write(second)
++			writeSecond()
+ 		}()
+ 		select {
+ 		case <-reached:
++			if cancelHeld != nil {
++				timer := time.AfterFunc(shortWait, cancelHeld)
++				t.Cleanup(func() { timer.Stop() })
++			}
+ 		case <-done:
+ 			// In an AfterLanding case a writer that reads first can find the first record and
+ 			// write nothing: that answer is the trial's outcome. Before the landing it must write.
+@@ -269,7 +289,7 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
+ 		}
+ 	}
+ 	land := func() {
+-		write(first)
++		writeWithin(first, writeWait)
+ 		requireLanded(t, first)
+ 		acked = rig.Hooks.Mark()
+ 	}
+@@ -278,7 +298,11 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
+ 		land()
+ 		breakFor()
+ 		started = rig.Hooks.Mark()
+-		write(second)
++		wait := writeWait
++		if shortWait > 0 {
++			wait = shortWait
++		}
++		writeWithin(second, wait)
+ 		close(done)
+ 	case c.Shape == AfterLanding:
+ 		land()
+diff --git a/packages/envoy/internal/lastseqfault/role_claim_test.go b/packages/envoy/internal/lastseqfault/role_claim_test.go
+index 035fe1d3e1b..56652545623 100644
+--- a/packages/envoy/internal/lastseqfault/role_claim_test.go
++++ b/packages/envoy/internal/lastseqfault/role_claim_test.go
+@@ -68,6 +68,7 @@ func roleClaimCase(shape lastseqfault.Shape) lastseqfault.Case {
+ 		Stream:             "KV_" + bus.RoleClaimBucket,
+ 		Subject:            "$KV." + bus.RoleClaimBucket + "." + faultRole,
+ 		Shape:              shape,
++		EveryCopyWriteWait: 2 * time.Second,
+ 		Provision: func(t *testing.T, rig *lastseqfault.Rig) {
+ 			conn := bustest.Fixture(testnats.Connect(t, rig.Cluster.URL()))
+ 			defer conn.Close()
+diff --git a/packages/envoy/scripts/BUILD.bazel b/packages/envoy/scripts/BUILD.bazel
+index fc254d6e29f..3cbed59aca2 100644
+--- a/packages/envoy/scripts/BUILD.bazel
++++ b/packages/envoy/scripts/BUILD.bazel
+@@ -471,12 +471,6 @@ lastseqfault_tests(
+         "TestLastSeqFaultTheRoleClaimBeforeLanding": _LASTSEQFAULT_BEFORE_LANDING,
+     },
+     data = ["//packages/envoy/internal/lastseqfault:all_files"],
+-    outside = [
+-        "TestLastSeqFaultTheRoleClaim/every-copy/before-reads/envoy",
+-        "TestLastSeqFaultTheRoleClaim/every-copy/before-reads/planted-success",
+-        "TestLastSeqFaultTheRoleClaimBeforeLanding/every-copy/after-reads/envoy",
+-        "TestLastSeqFaultTheRoleClaimBeforeLanding/every-copy/after-reads/planted-success",
+-    ],
+     package = "./internal/lastseqfault/",
+ )
+ 
+diff --git a/packages/envoy/scripts/README.md b/packages/envoy/scripts/README.md
+index c2f4a24c11b..5555b671136 100644
+--- a/packages/envoy/scripts/README.md
++++ b/packages/envoy/scripts/README.md
+@@ -1124,10 +1124,9 @@ Harm of Envoy's code is declared in one place, `internal/lastseqfault/asks`, a p
+ `lastseqfault.Run` adds a case's rows of `asks.Declared` to its controls' expectations and refuses a case whose own `Expect` names Envoy's code or a declaration whose writer is none of the listener, catch-up, fan-out and the role service; a harm whose kind the record does not name or whose link no record answers fails its trial, and so does one in a row a service writes declared against a patch unless `natsversion`'s hub rule holds that service on a listed patched build, or against a minimum record whose release the rule's own minimum does not pass (`packages/envoy/README.md`); a rule no release may carry fails every trial of Envoy's code, a varying trial's kinds meet each of these rules, and every declared harm fails once the run's own nats-server is a patched build the rule lists, by version and commit, or is at or above the rule's minimum or, with none set, a minimum record's release; each trial's line of the report carries its `ask` and `answer`.
+ `lastseqfault_tests` (`lastseqfault.bzl`) makes their targets, `lastseqfault_<case>_<trial>_test` for `./internal/lastseqfault/` and `lastseqfault_listener_<case>_<trial>_test` for `./cmd/listener/`: each runs one trial of one case through `forced-order.sh -binaries -tests <case>/<trial>` on its package's test binary, which `hooked_test_binaries` (`hooked_binaries.bzl`) builds once with `-norace`, offline from `@go_module_proxy`, in an action Bazel caches.
+ Every trial starts three servers of its own, and a target holds one trial because two of a listener case, or of the role claim, can pass the 30 s that `testwait` leaves on a loaded runner.
+-The role claim's lasting faults before its second writer's reads, and after them in its before-landing case, wait out that writer's 15 s write and the restart of each member whose JetStream the fault turned off: its four every-copy trials of that kind take 30-54 s each, past a small target's budget, so no target runs them: `lastseqfault-outside.sh` runs the trials `lastseqfault-outside.txt` lists, with the same expectations and `LASTSEQFAULT_REQUIRE=1`, and the `outside` list of `lastseqfault_tests` makes no target for them. No CI job runs the script; run it as a user that is not root:
+-`LASTSEQFAULT_REPORT=<file> packages/envoy/scripts/lastseqfault-outside.sh`.
++Four role-claim trials limit the second writer's wait to 2 s in the test: the every-copy fault before reads in the after-landing case and after reads in the before-landing case. In the before-landing case, the wait starts when the harness observes the held publish. On Linux, their file-backed stores use `/dev/shm`, so they still make the same files unreadable and check the declared harms after every copy recovers.
+ Each target is `small`, with go test's timeout at Bazel's own (`TEST_TIMEOUT`, which `checkout.sh` expands), as rules_go sets a Go test's, so `testwait` gives up with every goroutine's stack 30 s before it; it takes no deadline, since `forced-order.sh` keeps 60 s of one for a goroutine dump.
+-Each package's `<name>_census_test` runs every case with `LASTSEQFAULT_SLICES` naming every target's trial, and `LASTSEQFAULT_OUTSIDE` naming `lastseqfault-outside.txt`, each line of which the census adds; `Run` then runs no trial and fails unless each trial of its case is in exactly one of them, so a new case or trial fails the census until a target or the script runs it, and so does a trial `outside` names that the file does not.
++Each package's `<name>_census_test` runs every case with `LASTSEQFAULT_SLICES` naming the trial targets. It fails unless exactly one target runs each trial; the census itself runs no trial.
+ The targets are tagged `merge-group-placement`, which no route's selection reads, and `no-sandbox`, whose `external` tag keeps them off a pull request's run; as Bazel caches no external test, every merge group runs them side by side.
+ They run in the checkout, where the report reads `HEAD`.
+ The merge group requires them from the merge that adds them on.
+diff --git a/packages/envoy/scripts/lastseqfault-outside.sh b/packages/envoy/scripts/lastseqfault-outside.sh
+deleted file mode 100755
+index 1e264552765..00000000000
+--- a/packages/envoy/scripts/lastseqfault-outside.sh
++++ /dev/null
+@@ -1,24 +0,0 @@
+-#!/usr/bin/env bash
+-set -euo pipefail
+-
+-here="$(cd "$(dirname "$0")" && pwd)"
+-mapfile -t trials <"$here/lastseqfault-outside.txt"
+-
+-[ -n "${LASTSEQFAULT_REPORT:-}" ] || {
+-  echo "lastseqfault-outside.sh: name the report's file in LASTSEQFAULT_REPORT" >&2
+-  exit 2
+-}
+-LASTSEQFAULT_REPORT="$(realpath -m -- "$LASTSEQFAULT_REPORT")"
+-export LASTSEQFAULT_REPORT
+-export LASTSEQFAULT_REQUIRE=1
+-LASTSEQFAULT_HEAD="${LASTSEQFAULT_HEAD:-$(git -C "$here" rev-parse HEAD)}"
+-export LASTSEQFAULT_HEAD
+-
+-binaries="$(mktemp -d)"
+-trap 'rm -rf -- "$binaries"' EXIT
+-"$here/forced-order.sh" -norace -build-only "$binaries" ./internal/lastseqfault/
+-status=0
+-for trial in "${trials[@]}"; do
+-  "$here/forced-order.sh" -binaries "$binaries" -tests "$trial" -timeout 5m ./internal/lastseqfault/ || status=1
+-done
+-exit "$status"
+diff --git a/packages/envoy/scripts/lastseqfault-outside.txt b/packages/envoy/scripts/lastseqfault-outside.txt
+deleted file mode 100644
+index de2066a13bc..00000000000
+--- a/packages/envoy/scripts/lastseqfault-outside.txt
++++ /dev/null
+@@ -1,4 +0,0 @@
+-TestLastSeqFaultTheRoleClaim/every-copy/before-reads/envoy
+-TestLastSeqFaultTheRoleClaim/every-copy/before-reads/planted-success
+-TestLastSeqFaultTheRoleClaimBeforeLanding/every-copy/after-reads/envoy
+-TestLastSeqFaultTheRoleClaimBeforeLanding/every-copy/after-reads/planted-success
+diff --git a/packages/envoy/scripts/lastseqfault.bzl b/packages/envoy/scripts/lastseqfault.bzl
+index 67d0b012a7e..cb699de439b 100644
+--- a/packages/envoy/scripts/lastseqfault.bzl
++++ b/packages/envoy/scripts/lastseqfault.bzl
+@@ -38,14 +38,13 @@ def _fault_test(name, binaries, package, data, tests, env):
+         ],
+     )
+ 
+-def lastseqfault_tests(name, binaries, package, data, cases, outside = []):
++def lastseqfault_tests(name, binaries, package, data, cases):
+     """One target per slice of a case's trials, and `<name>_census_test`.
+ 
+     A slice target runs `forced-order.sh -tests <case>/<slice>`; it is named for the case, without
+-    its TestLastSeqFaultThe prefix, and the slice: `<name>_role_claim_leader_copy_after_reads_test`.
+-    The census target runs every case with LASTSEQFAULT_SLICES naming every slice and
+-    LASTSEQFAULT_OUTSIDE naming lastseqfault-outside.txt, the trials lastseqfault-outside.sh runs,
+-    so a trial that none of them holds, or two hold, fails it.
++    its TestLastSeqFaultThe prefix, and the slice: `<name>_role_claim_leader_copy_after_reads_envoy_test`.
++    The census target runs every case with LASTSEQFAULT_SLICES naming every slice.
++    It fails unless exactly one slice holds each trial.
+ 
+     Args:
+       name: the prefix of the targets' names.
+@@ -54,31 +53,23 @@ def lastseqfault_tests(name, binaries, package, data, cases, outside = []):
+       data: the files the trials read beside the binaries and this package's files.
+       cases: each TestLastSeqFault test of the package mapped to its slices, each the path of a
+         fault, a fault and placement, or a trial under it (leader-copy/before-reads/envoy).
+-      outside: the trials, as <case>/<trial>, of lastseqfault-outside.txt, which
+-        lastseqfault-outside.sh runs in place of a target, since one alone takes longer than a
+-        small target allows; a slice of cases that names one makes no target.
+     """
+-    slices = {}
++    slices = []
+     for case, paths in cases.items():
+         for path in paths:
+-            if case + "/" + path in outside:
+-                continue
+             target = "%s_%s_%s_test" % (
+                 name,
+                 _words(case.removeprefix("TestLastSeqFault").removeprefix("The")),
+                 path.replace("-", "_").replace("/", "_"),
+             )
+-            slices[target] = case + "/" + path
++            slices.append((target, case + "/" + path))
+     _fault_test(
+         name + "_census_test",
+         binaries,
+         package,
+-        data + [":lastseqfault-outside.txt"],
++        data,
+         "TestLastSeqFault",
+-        {
+-            "LASTSEQFAULT_OUTSIDE": "$(rootpath :lastseqfault-outside.txt)",
+-            "LASTSEQFAULT_SLICES": " ".join(slices.values()),
+-        },
++        {"LASTSEQFAULT_SLICES": " ".join([tests for _, tests in slices])},
+     )
+-    for target, tests in slices.items():
++    for target, tests in slices:
+         _fault_test(target, binaries, package, data, tests, {"LASTSEQFAULT_REQUIRE": "1"})

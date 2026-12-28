@@ -1,0 +1,227 @@
+diff --git a/packages/envoy/internal/lastseqfault/asks/asks_test.go b/packages/envoy/internal/lastseqfault/asks/asks_test.go
+index 60a80b5b8e50..e61971d08f7b 100644
+--- a/packages/envoy/internal/lastseqfault/asks/asks_test.go
++++ b/packages/envoy/internal/lastseqfault/asks/asks_test.go
+@@ -65,6 +65,9 @@ func seenProblem(d Declaration, fsys fs.FS) error {
+ 		if line.Row != d.Row || line.Writer != d.Writer || line.Owner != d.Owner || line.Shape != d.Shape || line.Fault != d.Fault || line.Placement != d.Placement || line.Variant != "envoy" {
+ 			continue
+ 		}
++		if line.Head == "" {
++			return fmt.Errorf("%s holds a run of the trial that names no head: record the commit it ran at", d.SeenIn)
++		}
+ 		switch harms := line.harms(); {
+ 		case len(harms) == 0:
+ 			unharmed[line.Head] = true
+@@ -112,6 +115,7 @@ func TestEveryVaryingDeclarationRestsOnTwoRecordedRunsAtOneHead(t *testing.T) {
+ 		{"one run with the harm and one without at one head", line("abc", true, nil) + line("abc", false, nil), ""},
+ 		{"a file of one run", line("abc", true, nil), "holds no two runs"},
+ 		{"two runs at two heads", line("abc", true, nil) + line("def", false, nil), "holds no two runs"},
++		{"two runs that name no head", line("", true, nil) + line("", false, nil), "names no head"},
+ 		{"two runs that both show the harm", line("abc", true, nil) + line("abc", true, nil), "holds no two runs"},
+ 		{"a run of a harm the declaration does not name", line("abc", false, func(l *seenLine) { l.Lost = true }) + line("abc", false, nil), "holds no two runs"},
+ 		{"a run of another trial", line("abc", true, func(l *seenLine) { l.Fault = "leader-copy" }) + line("abc", false, nil), "holds no two runs"},
+diff --git a/packages/envoy/internal/lastseqfault/case.go b/packages/envoy/internal/lastseqfault/case.go
+index 3d80721184d3..0e2ae5911a2a 100644
+--- a/packages/envoy/internal/lastseqfault/case.go
++++ b/packages/envoy/internal/lastseqfault/case.go
+@@ -58,9 +58,7 @@
+ //
+ //	LASTSEQFAULT_REPORT=<file> LASTSEQFAULT_HEAD=<commit> packages/envoy/scripts/forced-order.sh -norace -timeout 60m -tests TestLastSeqFault ./<package>/
+ //
+-// Each run's outcome is logged, and appended as one JSON line (Outcome) to the report's file with
+-// the commit the run is at (reportPath, reportHead). Where no report is named, or as root, the
+-// cases skip; the CI targets of each package (packages/envoy/scripts/lastseqfault.bzl), each a
++// The CI targets of each package (packages/envoy/scripts/lastseqfault.bzl), each a
+ // slice of one case's trials, set LASTSEQFAULT_REQUIRE=1, which makes a skip fail. A run of a
+ // package's TestForcedOrder rows never selects them.
+ package lastseqfault
+diff --git a/packages/envoy/internal/lastseqfault/lastseqfault.go b/packages/envoy/internal/lastseqfault/lastseqfault.go
+index 21347e8d9d35..4c722b9d07e5 100644
+--- a/packages/envoy/internal/lastseqfault/lastseqfault.go
++++ b/packages/envoy/internal/lastseqfault/lastseqfault.go
+@@ -8,7 +8,6 @@ import (
+ 	"errors"
+ 	"fmt"
+ 	"os"
+-	"os/exec"
+ 	"path/filepath"
+ 	"runtime"
+ 	"slices"
+@@ -165,7 +164,7 @@ func start(t *testing.T, memoryStore bool) *Rig {
+ 		t.Fatalf("the fault is nats-server 2.15.4's, and this build links %s", natsserver.VERSION)
+ 	}
+ 	var cluster *testnats.Cluster
+-	if memoryStore && runtime.GOOS == "linux" {
++	if memoryStore && runtime.GOOS == "linux" && os.Getenv("TEST_TMPDIR") == "" {
+ 		cluster = testnats.StartClusterOnMemoryFilesystem(t, 3)
+ 	} else {
+ 		cluster = testnats.StartCluster(t, 3)
+@@ -201,7 +200,7 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
+ 		defer cancel()
+ 		write(wctx, who)
+ 	}
+-	out := c.outcome(run, reportHead(t))
++	out := c.outcome(run, os.Getenv(headEnv))
+ 	var readings []string
+ 	read := func(point string) {
+ 		if c.Read == nil {
+@@ -586,9 +585,6 @@ func interpret(out Outcome) string {
+ 	return strings.Join(harms, "; ") + "; outage: " + strings.Join(out.Outage, "; ")
+ }
+ 
+-// The environment that names the report's file and the commit the run is at. Under Bazel, where
+-// neither is set, the report goes to the test's outputs directory and the commit is the
+-// checkout's HEAD.
+ const (
+ 	reportEnv = "LASTSEQFAULT_REPORT"
+ 	headEnv   = "LASTSEQFAULT_HEAD"
+@@ -606,36 +602,9 @@ func reportPath() string {
+ 	return ""
+ }
+ 
+-var (
+-	headOnce sync.Once
+-	head     string
+-	headErr  error
+-)
+-
+-// reportHead is the commit the run is at: LASTSEQFAULT_HEAD, else, under Bazel, the checkout's
+-// HEAD.
+-func reportHead(t *testing.T) string {
+-	t.Helper()
+-	headOnce.Do(func() {
+-		head = os.Getenv(headEnv)
+-		if head != "" || os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR") == "" {
+-			return
+-		}
+-		var out []byte
+-		out, headErr = exec.Command("git", "rev-parse", "HEAD").Output()
+-		head = strings.TrimSpace(string(out))
+-	})
+-	if headErr != nil {
+-		t.Fatalf("read the checkout's HEAD for the report: %v", headErr)
+-	}
+-	return head
+-}
+-
+ // reportMu serializes the appends of one process's runs to the report.
+ var reportMu sync.Mutex
+ 
+-// report logs out and appends it as one JSON line to the report's file (reportPath), which then
+-// also needs the commit the run is at (reportHead).
+ func report(t *testing.T, out Outcome) {
+ 	t.Helper()
+ 	line, err := json.Marshal(out)
+@@ -647,7 +616,7 @@ func report(t *testing.T, out Outcome) {
+ 	if path == "" {
+ 		return
+ 	}
+-	if out.Head == "" {
++	if out.Head == "" && os.Getenv("TEST_SRCDIR") == "" {
+ 		t.Fatalf("the report %s needs the commit the run is at: set %s", path, headEnv)
+ 	}
+ 	reportMu.Lock()
+diff --git a/packages/envoy/scripts/README.md b/packages/envoy/scripts/README.md
+index 08e2aa55e0c3..c46789067f8a 100644
+--- a/packages/envoy/scripts/README.md
++++ b/packages/envoy/scripts/README.md
+@@ -1122,14 +1122,16 @@ Harm of Envoy's code is declared in one place, `internal/lastseqfault/asks`, a p
+ `asks.Asks` holds, by that link, the record of each answered ask on a patched server, with the answer and the kinds of harm it covers, and the minimum record, keyed by its NATS release's page, which names that release's build and all three kinds; the pull request that first declares against a record copies it from Dispatch, whichever issue owns the harm.
+ `lastseqfault.Run` adds a case's rows of `asks.Declared` to its controls' expectations and refuses a case whose own `Expect` names Envoy's code or a declaration whose writer is none of the listener, catch-up, fan-out and the role service; a harm whose kind the record does not name or whose link no record answers fails its trial, and so does one in a row a service writes declared against a patch unless `natsversion`'s hub rule holds that service on a listed patched build, or against a minimum record whose release the rule's own minimum does not pass (`packages/envoy/README.md`); a rule no release may carry fails every trial of Envoy's code, a varying trial's kinds meet each of these rules, and every declared harm fails once the run's own nats-server is a patched build the rule lists, by version and commit, or is at or above the rule's minimum or, with none set, a minimum record's release; each trial's line of the report carries its `ask` and `answer`.
+ `lastseqfault_tests` (`lastseqfault.bzl`) makes their targets, `lastseqfault_<case>_<trial>_test` for `./internal/lastseqfault/` and `lastseqfault_listener_<case>_<trial>_test` for `./cmd/listener/`: each runs one trial of one case through `forced-order.sh -binaries -tests <case>/<trial>` on its package's test binary, which `hooked_test_binaries` (`hooked_binaries.bzl`) builds once with `-norace`, offline from `@go_module_proxy`, in an action Bazel caches.
+-Every trial starts three servers of its own, and a target holds one trial because two of a listener case, or of the role claim, can pass the 30 s that `testwait` leaves on a loaded runner.
+-Four role-claim trials limit the second writer's wait to 2 s in the test: the every-copy fault before reads in the after-landing case and after reads in the before-landing case. In the before-landing case, the wait starts when the harness observes the held publish. On Linux, their file-backed stores use `/dev/shm`, so they still make the same files unreadable and check the declared harms after every copy recovers.
+-Each target is `small`, with go test's timeout at Bazel's own (`TEST_TIMEOUT`, which `checkout.sh` expands), as rules_go sets a Go test's, so `testwait` gives up with every goroutine's stack 30 s before it; it takes no deadline, since `forced-order.sh` keeps 60 s of one for a goroutine dump.
++In Bazel, each trial runs three hooked servers inside its declared test binary, on loopback ports, with their file stores under `TEST_TMPDIR`. Each trial has its own target and does not share its time limit with another trial.
++Four role-claim trials limit the second writer's wait to 2 s in the test: the every-copy fault before reads in the after-landing case and after reads in the before-landing case. In the before-landing case, the wait starts when the harness observes the held publish.
++In all four trials, the harness makes every copy's block file unreadable and checks the declared harms after every copy recovers.
++Outside Bazel on Linux, these four trials require a memory-backed `/dev/shm` for their file stores when `TEST_TMPDIR` is unset or empty.
++Each target is `small`. The runner passes Bazel's `TEST_TIMEOUT` to the Go test, and `testwait` reserves a quarter of that time, up to 30 s, for cleanup and reporting.
+ Each package's `<name>_census_test` runs every case with `LASTSEQFAULT_SLICES` naming the trial targets. It fails unless exactly one target runs each trial; the census itself runs no trial.
+-The targets are tagged `merge-group-placement`, which no route's selection reads, and `no-sandbox`, whose `external` tag keeps them off a pull request's run; as Bazel caches no external test, every merge group runs them side by side.
+-They run in the checkout, where the report reads `HEAD`.
+-The merge group requires them from the merge that adds them on.
+-The cases make a block unreadable by its mode, which root ignores, so they skip as root and without a report; the slice targets set `LASTSEQFAULT_REQUIRE=1`, which makes each skip fail, and under Bazel each target's report goes to its test's outputs, `lastseqfault-report.jsonl`, with the checkout's `HEAD` as its commit.
++The targets run from declared runfiles with the network blocked except for the sandbox's loopback. Bazel can reuse their results.
++The cases make a block unreadable by its mode, which root ignores. Slice targets set `LASTSEQFAULT_REQUIRE=1` so they fail if a trial cannot run.
++Bazel writes `lastseqfault-report.jsonl` in each trial target's test outputs. Ordinary cacheable runs leave its `head` field empty; the invocation records the commit and cache status.
++To capture report lines for a varying-trial declaration, run the trial with `--nocache_test_results --test_env=LASTSEQFAULT_HEAD=<commit>` at that commit.
+ Outside Bazel, run them as a user that is not root, with the report's file and the commit named:
+ `LASTSEQFAULT_REPORT=<file> LASTSEQFAULT_HEAD=<commit> packages/envoy/scripts/forced-order.sh -norace -timeout 60m -tests TestLastSeqFault ./internal/lastseqfault/ ./cmd/listener/`.
+ Every row of `internal/bus` and `consumernames` runs on one copy, an R1 cluster and R3.
+diff --git a/packages/envoy/scripts/forced-order.sh b/packages/envoy/scripts/forced-order.sh
+index 22f8f5512e24..53bc3569f4cd 100755
+--- a/packages/envoy/scripts/forced-order.sh
++++ b/packages/envoy/scripts/forced-order.sh
+@@ -124,8 +124,13 @@ fi
+ if [ -n "$binaries" ]; then
+   [ -z "$server" ] && [ ${#drops[@]} -eq 0 ] && [ -n "$race" ] ||
+     die "-binaries runs test binaries built already: -server, -drop and -norace belong to the -build-only run that built them"
+-  if [[ $binaries != /* ]] && [ -n "${TEST_SRCDIR:-}" ]; then
+-    binaries="$TEST_SRCDIR/_main/$binaries"
++  if [ -n "${TEST_SRCDIR:-}" ]; then
++    if [[ $binaries != /* ]]; then
++      binaries="$TEST_SRCDIR/_main/$binaries"
++    fi
++    export TMPDIR="${TEST_TMPDIR:?Bazel sets TEST_TMPDIR}"
++    GO_TEST_TIMEOUT="${GO_TEST_TIMEOUT:-${TEST_TIMEOUT:?Bazel sets TEST_TIMEOUT}s}"
++    unset RUNNER_TEMP
+   fi
+   binaries="$(cd "$binaries" && pwd)" || die "-binaries $binaries names no directory"
+   [ -f "$binaries/manifest" ] && [ -f "$binaries/nats-version" ] && [ -x "$binaries/test2json" ] ||
+@@ -151,7 +156,7 @@ fi
+ command -v jq >/dev/null || die "jq is not installed, and the script reads go's JSON with it"
+ 
+ cd "$module"
+-[ -f go.mod ] || die "$module holds no go.mod"
++[ -n "$binaries" ] || [ -f go.mod ] || die "$module holds no go.mod"
+ workfile=""
+ cleanup() {
+   if [ -n "$workfile" ]; then rm -f -- "$workfile" "$workfile.sum"; fi
+diff --git a/packages/envoy/scripts/lastseqfault.bzl b/packages/envoy/scripts/lastseqfault.bzl
+index cb699de439bf..de2359294db4 100644
+--- a/packages/envoy/scripts/lastseqfault.bzl
++++ b/packages/envoy/scripts/lastseqfault.bzl
+@@ -2,7 +2,7 @@
+ (internal/lastseqfault's Run) through forced-order.sh -binaries, each target a slice of one case's
+ trials, and the census target that checks the slices hold each trial of each case once."""
+ 
+-load("//bazel/sh:defs.bzl", "harness_test")
++load("//bazel/tools:defs.bzl", "with_tools_test")
+ 
+ def _words(text):
+     out = ""
+@@ -14,28 +14,24 @@ def _words(text):
+     return out
+ 
+ def _fault_test(name, binaries, package, data, tests, env):
+-    harness_test(
++    with_tools_test(
+         name = name,
+         size = "small",
+-        src = "forced-order.sh",
+         args = [
+-            "-C",
+-            "packages/envoy",
+             "-binaries",
+             "$(rootpath %s)" % binaries,
+             "-tests",
+             tests,
+-            "-timeout",
+-            "$${TEST_TIMEOUT}s",
+             package,
+         ],
+-        checkout = True,
+-        data = [":all_files", binaries] + data,
++        data = [binaries] + data,
+         env = env,
+         tags = [
++            "block-network",
+             "merge-group-placement",
+-            "no-sandbox",
+         ],
++        test = ":forced-order.sh",
++        tools = ["jq"],
+     )
+ 
+ def lastseqfault_tests(name, binaries, package, data, cases):

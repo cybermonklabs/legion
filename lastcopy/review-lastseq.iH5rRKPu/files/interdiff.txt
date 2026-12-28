@@ -1,0 +1,14 @@
+124c124
+< @@ -1123,14 +1123,14 @@ Harm of Envoy's code is declared in one place, `internal/lastseqfault/asks`, a p
+---
+> @@ -1122,14 +1122,16 @@ Harm of Envoy's code is declared in one place, `internal/lastseqfault/asks`, a p
+131c131
+< +Each trial runs three hooked servers inside its declared test binary, on loopback ports, with their file stores under `TEST_TMPDIR`. A target holds one trial because two of a listener case, or of the role claim, can pass the 30 s that `testwait` leaves on a loaded runner.
+---
+> +In Bazel, each trial runs three hooked servers inside its declared test binary, on loopback ports, with their file stores under `TEST_TMPDIR`. Each trial has its own target and does not share its time limit with another trial.
+133c133,135
+< +Each target is `small`. The runner gives the Go test Bazel's `TEST_TIMEOUT`, so `testwait` gives up with every goroutine's stack 30 s before that limit.
+---
+> +In all four trials, the harness makes every copy's block file unreadable and checks the declared harms after every copy recovers.
+> +Outside Bazel on Linux, these four trials require a memory-backed `/dev/shm` for their file stores when `TEST_TMPDIR` is unset or empty.
+> +Each target is `small`. The runner passes Bazel's `TEST_TIMEOUT` to the Go test, and `testwait` reserves a quarter of that time, up to 30 s, for cleanup and reporting.
