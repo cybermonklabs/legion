@@ -119,8 +119,11 @@ func TestTheWindowOwnersReadRunsUnderItsOwnBound(t *testing.T) {
 // the holder, another process running the step, may hold it longer, and a wait that default cut
 // would fail the boot during a roll. Here phase 1 owes an ask, and a second connection holds the
 // step's lock until the boot queues behind it. The boot's wait records the statement_timeout it
-// runs under (lockWaitBounds), which must be none, where the role's default is in force around it. The boot answers nil once the lock is let go, and the ask names
-// its node.
+// runs under, which must be none, where the role's default is in force around it: its sessions find
+// a pg_advisory_lock of the test's before Postgres's own, which records the setting and then takes
+// the real lock (lockWaitBounds). Their search_path names pg_catalog after the test's schema, since
+// Postgres searches pg_catalog first where a path does not name it. The boot answers nil once the
+// lock is let go, and the ask names its node.
 func TestTheBootWaitsForTheDecisionStepsLockPastTheRolesDefault(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -632,12 +635,6 @@ func blockIndexServiceAtTheGiveUp(t *testing.T, reads, slow *store.Store) *Servi
 	return service
 }
 
-// lockWaitBounds holds the statement_timeout that each wait for a session-level advisory lock ran
-// under. The wait records it itself, on the server: a session of store finds this schema's
-// pg_advisory_lock before Postgres's own, which records the setting in force and then takes the
-// real lock. So a reading is the wait's own bound whichever way the client sends the lock. The path
-// names pg_catalog after the schema, since Postgres searches pg_catalog first where a path does not
-// name it.
 type lockWaitBounds struct{ database *store.Store }
 
 func recordLockWaitBounds(t *testing.T, database *store.Store) lockWaitBounds {
