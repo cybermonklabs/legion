@@ -36,8 +36,14 @@ type writeTimesAPI struct {
 
 func newWriteTimesAPI(t *testing.T, trace *writeTimesTrace) *writeTimesAPI {
 	t.Helper()
+	// A settlement in the middle of the next edit would be timed with it, so here none comes before the process ends. The
+	// route tour waits for the settlement of its documents, so it keeps the delay of the tests.
+	settle := 1000 * time.Hour
+	if os.Getenv("WRITE_TIMES_LIST") == "all" {
+		settle = 0
+	}
 	w := &writeTimesAPI{
-		tour: newRouteTourOn(t, testServerOptions{store: writeTimesDatabase(t), tracer: trace, settle: time.Hour}), next: map[string]int{},
+		tour: newRouteTourOn(t, testServerOptions{store: writeTimesDatabase(t), tracer: trace, settle: settle}), next: map[string]int{},
 		issues: make([]tourIssue, writeTimesIssues),
 	}
 	w.each(t, writeTimesIssues, func(at int) error {
@@ -182,7 +188,12 @@ func (w *writeTimesAPI) writes(t *testing.T) []writeTimesWrite {
 				`select from issues where key = $1 and title = $2`, []any{issue.Key, title}}
 		}),
 		w.requests("save of an issue that links a pull request", writeTimesOrdinary, func(t *testing.T, issue tourIssue) writeTimesRequest {
-			url := fmt.Sprintf("https://github.com/acme/gadgets/pull/%d", 1+(w.sent*131)%600)
+			// One issue alone can link a pull request, and the seed's issues link some.
+			var url string
+			if err := w.tour.database.Pool.QueryRow(t.Context(), `select free.url from (select number, 'https://github.com/acme/gadgets/pull/' || number as url from pull_request_heads where repo = 'acme/gadgets' and number < 1000000) free
+				where not exists (select from issue_external_links l where l.url = free.url) order by md5(free.number || ' ' || $1::int) limit 1`, w.sent).Scan(&url); err != nil {
+				t.Fatalf("find a pull request that no issue links: %v", err)
+			}
 			return writeTimesRequest{as(t, http.MethodPatch, "/api/v2/issues/"+issue.Key, map[string]any{"external_links": []map[string]string{{"url": url, "kind": "pull_request"}}}), http.StatusOK,
 				`select from issue_external_links where issue_key = $1 and url = $2`, []any{issue.Key, url}}
 		}),
@@ -194,7 +205,7 @@ func (w *writeTimesAPI) writes(t *testing.T) []writeTimesWrite {
 		w.requests("a new priority", writeTimesOrdinary, func(t *testing.T, _ tourIssue) writeTimesRequest {
 			title := "A measured priority " + uuid.NewString()
 			return writeTimesRequest{as(t, http.MethodPost, "/api/v2/priorities", map[string]any{"title": title}), http.StatusCreated,
-				`select from priorities where title = $1`, []any{title}}
+				`select from priority_nodes where kind = 'priority' and attributes->>'title' = $1`, []any{title}}
 		}),
 		w.requests("a mark of a person on an issue", writeTimesOrdinary, func(t *testing.T, issue tourIssue) writeTimesRequest {
 			// The same mark twice writes nothing.
@@ -236,7 +247,7 @@ func (w *writeTimesAPI) writes(t *testing.T) []writeTimesWrite {
 		w.requests("a message with links", writeTimesOrdinary, func(t *testing.T, issue tourIssue) writeTimesRequest {
 			body := links(issue)
 			return writeTimesRequest{as(t, http.MethodPost, "/api/v1/agents/measured-session-"+strings.ToLower(issue.Key)+"/messages", map[string]any{"body": body, "delivery": "btw"}), http.StatusCreated,
-				`select from messages m join refs r on r.from_kind = 'message' and r.from_id = m.id::text where m.body = $1`, []any{body}}
+				`select from messages m join message_block_refs r on r.message_id = m.id where m.body = $1`, []any{body}}
 		}),
 		w.requests("first version of a document of 1,000 blocks", writeTimesLargest, func(t *testing.T, issue tourIssue) writeTimesRequest {
 			name := fmt.Sprintf("measured-%s.md", uuid.NewString()[:8])

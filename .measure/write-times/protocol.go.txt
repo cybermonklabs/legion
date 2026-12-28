@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"sync"
@@ -18,11 +19,15 @@ import (
 )
 
 // The bounds of a write: an ordinary one takes 500 ms at the 95th percentile and 2 s at the 99th, one of the largest 2 s
-// each time, and a recorded one has no bound here.
+// each time, and one of every row of a repository is judged beside main. The one of ten times the rows and a recorded one
+// have none here.
 const (
-	writeTimesOrdinary = "ordinary"
-	writeTimesLargest  = "largest"
-	writeTimesRecorded = "recorded"
+	writeTimesOrdinary   = "ordinary"
+	writeTimesLargest    = "largest"
+	writeTimesRepository = "repository"
+	writeTimesTenfold    = "tenfold"
+	writeTimesBeside     = "beside"
+	writeTimesRecorded   = "recorded"
 )
 
 // A writeTimesWrite is one kind of write. prepare stores what its next runs need, outside the measured time, and run sends
@@ -53,6 +58,10 @@ func writeTimesOf[T any](name, kind string, prepare func(t *testing.T, runs int)
 type writeTimesRun struct {
 	first      bool
 	statements int
+	// roles, where it is not nil, collects the role of each statement inside a transaction.
+	roles map[string]bool
+	// facts are what a run found beside its time.
+	facts map[string]any
 }
 
 type writeTimesRunKey struct{}
@@ -76,6 +85,15 @@ func (w *writeTimesTrace) note(ctx context.Context, conn *pgx.Conn, statements i
 		run.first = true
 	}
 	run.statements += statements
+	if run.roles != nil && conn.PgConn().TxStatus() == 'T' {
+		// Below pgx, which calls this just before it sends its own statement and would trace this one too.
+		read := conn.PgConn().ExecParams(ctx, `select current_user`, nil, nil, nil, nil).Read()
+		if read.Err != nil {
+			run.roles["unread: "+read.Err.Error()] = true
+		} else {
+			run.roles[string(read.Rows[0][0])] = true
+		}
+	}
 	return ctx
 }
 
@@ -161,7 +179,8 @@ func writeTimesProbe(t *testing.T, database *store.Store, write writeTimesWrite,
 		}
 		quiet()
 	}
-	// A connection of a pool that drop does not know reports within ten seconds of its last statement.
+	// A connection of a pool that drop does not know reports within ten seconds of its last statement. main has no table
+	// with a stamp, so there nothing can come.
 	for until := time.Now().Add(11 * time.Second); ; time.Sleep(time.Second) {
 		tables := []string{}
 		for table, written := range count() {
@@ -169,11 +188,31 @@ func writeTimesProbe(t *testing.T, database *store.Store, write writeTimesWrite,
 				tables = append(tables, table)
 			}
 		}
-		if len(tables) > 0 || time.Now().After(until) {
+		if len(tables) > 0 || len(before) == 0 || time.Now().After(until) {
 			slices.Sort(tables)
 			return tables, nil
 		}
 	}
+}
+
+// writeTimesProve sends write once and answers the roles that its transactions ran as, and what the database holds that
+// production does not have on its first day: private projects and limited members.
+func writeTimesProve(t *testing.T, database *store.Store, write writeTimesWrite, quiet func()) map[string]any {
+	t.Helper()
+	write.prepare(t, 1)
+	quiet()
+	run := writeTimesRun{roles: map[string]bool{}}
+	_, failed := write.run(context.WithValue(t.Context(), writeTimesRunKey{}, &run), t)
+	quiet()
+	var private, limited int
+	if err := database.Pool.QueryRow(t.Context(), `select (select count(*) from projects where visibility <> 'public'), (select count(*) from people where member_kind <> 'full')`).Scan(&private, &limited); err != nil {
+		t.Fatalf("count the private projects and the limited members: %v", err)
+	}
+	line := map[string]any{"write": write.name, "roles": slices.Sorted(maps.Keys(run.roles)), "private": private, "limited": limited}
+	if failed != nil {
+		line["error"] = fmt.Sprintf("%.700v", failed)
+	}
+	return line
 }
 
 // writeTimesServe runs what the driver orders on the standard input, one JSON object a line. The driver holds one such
@@ -211,6 +250,8 @@ func writeTimesServe(t *testing.T, database *store.Store, trace *writeTimesTrace
 				line["error"] = fmt.Sprintf("%.700v", err)
 			}
 			writeTimesSay(t, line)
+		case "prove":
+			writeTimesSay(t, writeTimesProve(t, database, write, quiet))
 		case "prepare":
 			write.prepare(t, order.Runs)
 			quiet()
@@ -221,7 +262,7 @@ func writeTimesServe(t *testing.T, database *store.Store, trace *writeTimesTrace
 				quiet()
 				var run writeTimesRun
 				took, err := write.run(context.WithValue(t.Context(), writeTimesRunKey{}, &run), t)
-				line := map[string]any{"write": write.name, "ms": float64(took.Microseconds()) / 1000, "first": run.first, "statements": run.statements}
+				line := map[string]any{"write": write.name, "ms": float64(took.Microseconds()) / 1000, "first": run.first, "statements": run.statements, "facts": run.facts}
 				if err != nil {
 					line["error"] = fmt.Sprintf("%.700v", err)
 				}
@@ -229,7 +270,7 @@ func writeTimesServe(t *testing.T, database *store.Store, trace *writeTimesTrace
 			}
 			quiet()
 		default:
-			t.Fatalf("the order %q is not probe, prepare or run", order.Do)
+			t.Fatalf("the order %q is not probe, prove, prepare or run", order.Do)
 		}
 		writeTimesSay(t, map[string]any{"done": true})
 	}

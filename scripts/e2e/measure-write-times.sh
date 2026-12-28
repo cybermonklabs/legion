@@ -5,11 +5,16 @@
 # usage: measure-write-times.sh [events|api [all [<family> [<part>/<parts>]]]]
 # Without "all" it measures the writes that the check names, with "all" every GitHub event or every write route. The routes
 # take several jobs: a family is one of issues, artifacts, asks, comments, messages, projects, agents, me and other.
-# measure-write-times.sh compile builds the API part of both trees and measures nothing.
-# The script ends by itself after WRITE_TIMES_SECONDS, by default 6600, so the job needs a limit of two hours.
+# measure-write-times.sh compile builds the API part of both trees and measures nothing. measure-write-times.sh small sends
+# every event and every write route a few times on small databases, and ends there: it shows that each can be measured.
+# WRITE_TIMES_ROLE names the role that a request has to run as: dispatch_app (the default), with the policies on, or
+# dispatch_open, with them off. A run whose requests have another role fails.
+# The script starts no write after WRITE_TIMES_SECONDS, by default 10200, builds included. The last write and the report can
+# take up to half an hour more, so the job needs a limit of 12,600 seconds. The small one ends after 9,600 at the latest.
 set -uo pipefail
 root=$(git rev-parse --show-toplevel)
-parts=${1:-events api}
+parts=${1:-events api} only_small=
+[ "$parts" != small ] || { parts="events api"; only_small=1; set -- "$parts"; }
 export WRITE_TIMES_LIST=${2:-${WRITE_TIMES_LIST:-}} WRITE_TIMES_FAMILY=${3:-${WRITE_TIMES_FAMILY:-}}${4:+ $4}
 export WRITE_TIMES_PACKAGES=${parts// /;}
 base=53ab665b07f374d5a33b1f8710e45983bddced9c
@@ -51,13 +56,22 @@ if [ "$parts" = compile ]; then
   build main "$main" api api && echo main >>"$receipts"
   exit
 fi
-go -C "$root/packages/envoy" build -o "$work/dispatch" ./cmd/dispatch || exit 1
+go -C "$root/packages/envoy" build -o "$work/dispatch-ours" ./cmd/dispatch && go -C "$main/packages/envoy" build -o "$work/dispatch-main" ./cmd/dispatch || exit 1
 # The seed and the check of the paused fill are in the event tests, so both parts build them.
 build ours "$root" events delivery && build main "$main" events delivery || exit 1
 case " $parts " in *" api "*) build ours "$root" api api && build main "$main" api api || exit 1 ;; esac
 
-python3 "$pack/drive.py" "$work" 2 22 2 1200
+if [ -n "$only_small" ]; then
+  # The list "all" holds the writes that the check does not name. Each part runs, whatever the other finds.
+  named=0 others=0
+  WRITE_TIMES_LIST= python3 "$pack/drive.py" "$work" 2 2 1 4500 || named=1
+  WRITE_TIMES_LIST=all python3 "$pack/drive.py" "$work" 2 2 1 4500 || others=1
+  [ "$named" = 1 ] || echo named >>"$receipts"
+  [ "$others" = 1 ] || echo others >>"$receipts"
+  exit $((named | others))
+fi
+python3 "$pack/drive.py" "$work" 2 22 2 3600
 small=$?
 [ "$small" = 0 ] || [ -n "${WRITE_TIMES_GO_ON:-}" ] || { echo "the small run did not measure every write, so the full one does not start"; exit 1; }
 echo small >>"$receipts"
-python3 "$pack/drive.py" "$work" 100 300 20 "$((${WRITE_TIMES_SECONDS:-6600} - SECONDS))"
+python3 "$pack/drive.py" "$work" 100 300 20 "$((${WRITE_TIMES_SECONDS:-10200} - SECONDS))"
