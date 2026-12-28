@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -1077,11 +1078,12 @@ type committedWrites struct {
 
 func watchCommittedWrites(t *testing.T, conn *natsgo.Conn, key string) *committedWrites {
 	t.Helper()
+	ctx := testnats.Context(t)
 	js, err := jetstream.New(conn)
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
-	stream, err := js.Stream(testwait.Context(t), "KV_"+bus.CIStateBucket)
+	stream, err := js.Stream(ctx, "KV_"+bus.CIStateBucket)
 	if err != nil {
 		t.Fatalf("bind the stream of the CI bucket: %v", err)
 	}
@@ -1091,12 +1093,12 @@ func watchCommittedWrites(t *testing.T, conn *natsgo.Conn, key string) *committe
 		t.Fatalf("subscribe to the writes of %s: %v", key, err)
 	}
 	testcleanup.Add(t, func() { _ = sub.Unsubscribe() })
-	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := conn.FlushWithContext(ctx); err != nil {
 		t.Fatalf("flush the subscription to the writes of %s: %v", key, err)
 	}
 	config := stream.CachedInfo().Config
 	config.RePublish = &jetstream.RePublish{Source: "$KV." + bus.CIStateBucket + "." + key, Destination: inbox}
-	if _, err := js.UpdateStream(testwait.Context(t), config); err != nil {
+	if _, err := js.UpdateStream(ctx, config); err != nil {
 		t.Fatalf("republish the writes of %s: %v", key, err)
 	}
 	w := &committedWrites{js: js, key: key, sub: sub}
@@ -1106,11 +1108,12 @@ func watchCommittedWrites(t *testing.T, conn *natsgo.Conn, key string) *committe
 
 func (w *committedWrites) revision(t *testing.T) uint64 {
 	t.Helper()
-	kv, err := w.js.KeyValue(testwait.Context(t), bus.CIStateBucket)
+	ctx := testnats.Context(t)
+	kv, err := w.js.KeyValue(ctx, bus.CIStateBucket)
 	if err != nil {
 		t.Fatalf("bind the CI bucket: %v", err)
 	}
-	entry, err := kv.Get(testwait.Context(t), w.key)
+	entry, err := kv.Get(ctx, w.key)
 	if err != nil {
 		t.Fatalf("read %s: %v", w.key, err)
 	}
@@ -1124,8 +1127,9 @@ func (w *committedWrites) since(t *testing.T) []uint64 {
 	t.Helper()
 	last := w.revision(t)
 	var writes []uint64
+	ctx := testnats.Context(t)
 	for at := w.from; at < last; {
-		msg, err := w.sub.NextMsgWithContext(testwait.Context(t))
+		msg, err := w.sub.NextMsgWithContext(ctx)
 		if err != nil {
 			t.Fatalf("read the write of %s after revision %d, up to %d: %v", w.key, at, last, err)
 		}
