@@ -156,8 +156,6 @@ func (w *actorAnswer) finish() {
 	w.held = nil
 }
 
-// hideNamed reads the answer's reader only where the answer names a session or a post, because that read can be a
-// statement of its own.
 func (s *server) hideNamed(ctx context.Context, status int, encoded []byte) ([]byte, bool, error) {
 	if !contracts.MayNameDispatchSession(encoded) && len(namedPosts(encoded)) == 0 {
 		return encoded, false, nil
