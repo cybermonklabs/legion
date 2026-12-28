@@ -1,0 +1,84 @@
+diff --git a/packages/envoy/internal/dispatch/api/delivery_live_hub.go b/packages/envoy/internal/dispatch/api/delivery_live_hub.go
+index 5d734c5b0c..407670d69d 100644
+--- a/packages/envoy/internal/dispatch/api/delivery_live_hub.go
++++ b/packages/envoy/internal/dispatch/api/delivery_live_hub.go
+@@ -39,6 +39,8 @@ type deliverySubscription struct {
+ 
+ const restrictedDeliveryViewMessage = "this live view holds deployment-wide delivery rows, so it answers no restricted member"
+ 
++const unreadLiveViewMessage = "this live view could not be read; it is read again until it can be"
++
+ func callerIsRestricted(caller model.Actor) bool {
+ 	return caller.Viewer != nil && caller.Viewer.Restricted
+ }
+@@ -253,6 +255,7 @@ type deliverySub struct {
+ 	needsSnapshot bool
+ 	needsVerdict  bool
+ 	told          bool
++	toldUnread    bool
+ 	readerEpoch   <-chan struct{}
+ 	rereadAt      time.Time
+ 	snapshotEpoch <-chan struct{}
+diff --git a/packages/envoy/internal/dispatch/api/delivery_live_hub_intake.go b/packages/envoy/internal/dispatch/api/delivery_live_hub_intake.go
+index eacb9b4a47..b804ae47fd 100644
+--- a/packages/envoy/internal/dispatch/api/delivery_live_hub_intake.go
++++ b/packages/envoy/internal/dispatch/api/delivery_live_hub_intake.go
+@@ -116,6 +116,11 @@ func (h *deliveryHub) readChangeCursor(g *hubGeneration) bool {
+ 	if err != nil {
+ 		if g.ctx.Err() == nil {
+ 			slog.Warn("dispatch: delivery live hub could not read where the change log stands; retrying", "error", err)
++			h.mu.Lock()
++			for _, view := range g.views {
++				view.tellUnreadLocked()
++			}
++			h.mu.Unlock()
+ 		}
+ 		return false
+ 	}
+diff --git a/packages/envoy/internal/dispatch/api/delivery_live_hub_worker.go b/packages/envoy/internal/dispatch/api/delivery_live_hub_worker.go
+index d2aca8dbe9..a11c98bdf9 100644
+--- a/packages/envoy/internal/dispatch/api/delivery_live_hub_worker.go
++++ b/packages/envoy/internal/dispatch/api/delivery_live_hub_worker.go
+@@ -9,6 +9,7 @@ import (
+ 	"strconv"
+ 	"time"
+ 
++	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+ 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+ 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
+ 	"github.com/sjawhar/envoy/internal/dispatch/store"
+@@ -193,6 +194,7 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
+ 	case err != nil:
+ 		if g.ctx.Err() == nil {
+ 			slog.Warn("dispatch: delivery live recompute failed; retrying", "view", spec.kind, "error", err)
++			sent = view.tellUnreadLocked()
+ 		}
+ 		if !view.dirty {
+ 			view.dirty, view.firstDirty, view.cause = true, now, cause
+@@ -550,9 +552,25 @@ func (h *deliveryHub) answerLocked(g *hubGeneration, sub *deliverySub) bool {
+ 	return sent
+ }
+ 
++// tellUnreadLocked tells each page that waits for its first answer that the view could not be read. A read that fails is
++// tried again for ever, so without this a page whose read never works would wait with no sign of it. The page stays
++// subscribed, and the first read that works sends it the snapshot.
++func (view *deliveryView) tellUnreadLocked() int {
++	sent := 0
++	for sub := range view.subs {
++		if !sub.needsSnapshot || sub.told || sub.toldUnread {
++			continue
++		}
++		sub.conn.Send(liveRefusal(sub.id, apicode.InternalError.V1Name(), unreadLiveViewMessage))
++		sub.toldUnread = true
++		sent++
++	}
++	return sent
++}
++
+ func (h *deliveryHub) answerBodyLocked(sub *deliverySub) bool {
+ 	view := sub.view
+-	sub.told = false
++	sub.told, sub.toldUnread = false, false
+ 	if sub.needsSnapshot {
+ 		h.sendForViewer(sub, view.body.snapshot(sub.id, view.seq, view.changedAt))
+ 		sub.revs, sub.needsSnapshot = view.body.revs, false
