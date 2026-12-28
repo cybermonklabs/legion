@@ -1,0 +1,7 @@
+TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter	reason/cause answers, records, counter and cancellation
+TestAFilteredDocumentOrCommentArmChoosesItsPathByCountAndMarksBudgetLoss	count paths, completeness, indexes, deleted rows and graph states
+TestFilteredSliceUsesRemainingDeadlineShare	remaining deadline, queue waiting, active connections and A_f
+TestFilteredPassAndExactReadTimeoutsRecover	real pass/code timeouts, omission and transaction recovery
+TestFilteredSlicesShareOnePreparationPass	one preparation per kind, P charged once and queued service
+TestFilteredFallbackCannotRefreshItsAllowance	nonrenewable retries/fallbacks, exhausted share and complete fallback marks
+TestFilteredSearchAdmissionCoversBothKindsAndReleases	one logical-search place through normal/cancel/error cleanup
