@@ -16,6 +16,7 @@ import {
   isDocumentRemoved,
   isDocumentSchemaError,
   isPreconditionFailed,
+  isReadRefusal,
   isReferencesTimeout,
   isRetryableQueryError,
   isSearchTimeout,
@@ -596,6 +597,29 @@ test("an upload whose progress events keep coming asks nothing", async () => {
     expect(await uploaded).toMatchObject({ artifact: { id: "a" } });
     expect(stub.requests).toHaveLength(0);
   });
+});
+
+test("a 4xx refuses a read, but for the 408 and the 429 of a slow or busy server", () => {
+  const refuses = (status: number) => isReadRefusal(new ApiError(status, { error: "no" }));
+  expect([400, 403, 404, 408, 409, 429, 500, 503].filter(refuses)).toEqual([400, 403, 404, 409]);
+  expect(isReadRefusal(new NetworkError("/", new Error("lost")))).toBe(false);
+});
+
+test("a read whose body breaks off, or is a page and not JSON, is no refusal", async () => {
+  const breaking = () =>
+    new Response(
+      new ReadableStream({
+        pull: (body) => body.error(new TypeError("network lost")),
+      }),
+      { headers: { "Content-Type": "application/json" }, status: 200 }
+    );
+  const page = () =>
+    new Response("<html>proxy</html>", { headers: { "Content-Type": "text/html" }, status: 200 });
+  for (const answer of [breaking, page]) {
+    const error = await outcome(createApiClient(async () => answer()).getIssue("CORE-1"));
+    expect(error).toHaveProperty("message");
+    expect(isReadRefusal(error)).toBe(false);
+  }
 });
 
 test("a write's failures are classified by kind", async () => {
