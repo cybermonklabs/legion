@@ -114,9 +114,29 @@ func (c *comparison) compareType(t reflect.Type) {
 		return
 	}
 	c.compare(read, schema, "")
-	for _, held := range c.structs {
-		c.compareEmpty(held)
+	components := map[reflect.Type]string{}
+	for name := range c.registry.Map() {
+		components[c.registry.TypeFromRef(routing.SchemaPrefix+name)] = name
 	}
+	for _, held := range c.structs {
+		// A struct below a member that the document lacks has no schema there to compare, and the
+		// name it wants can be another type's. The filled value has named the member.
+		if name, ok := components[held.t]; ok {
+			c.compareEmpty(held, map[string]any{"$ref": routing.SchemaPrefix + name})
+		} else if statesItsOwnSchema(held.t) {
+			schema, err := c.schemaOf(held.t)
+			if err != nil {
+				c.leave(held.place, "its schema: "+err.Error())
+				continue
+			}
+			c.compareEmpty(held, schema)
+		}
+	}
+}
+
+func statesItsOwnSchema(t reflect.Type) bool {
+	provider := reflect.TypeFor[huma.SchemaProvider]()
+	return t.Implements(provider) || reflect.PointerTo(t).Implements(provider)
 }
 
 // reach notes t, where it is a struct that no earlier value held, for its empty value to be compared.
@@ -127,11 +147,7 @@ func (c *comparison) reach(t reflect.Type, place string) {
 	}
 }
 
-func (c *comparison) compareEmpty(held reached) {
-	if held.t.Name() == "" {
-		c.leave(held.place, "an unnamed struct has no schema of its own to find, so its empty value is not compared")
-		return
-	}
+func (c *comparison) compareEmpty(held reached, schema map[string]any) {
 	written, err := encode(reflect.New(held.t).Elem())
 	if err != nil {
 		c.leave(held.place, routing.GoTypeName(held.t)+" refuses its empty value: "+err.Error())
@@ -140,11 +156,6 @@ func (c *comparison) compareEmpty(held reached) {
 	var members any
 	if err := json.Unmarshal(written, &members); err != nil {
 		c.leave(held.place, err.Error())
-		return
-	}
-	schema, err := c.schemaOf(held.t)
-	if err != nil {
-		c.leave(held.place, "its schema: "+err.Error())
 		return
 	}
 	if object, ok := members.(map[string]any); ok {

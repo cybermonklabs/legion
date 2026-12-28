@@ -148,6 +148,31 @@ func (statedByHand) Schema(r huma.Registry) *huma.Schema {
 	}}
 }
 
+// namesake is a struct that wants the schema name of Head.
+type namesake struct {
+	Owner *Head `json:"owner"`
+}
+
+func (namesake) SchemaName() (string, reflect.Type) { return "Head", reflect.TypeFor[namesake]() }
+
+type lost struct {
+	Held namesake `json:"held"`
+}
+
+// aboveALostNamesake has the namesake below a member that the document lacks, so the document holds
+// one Head alone.
+type aboveALostNamesake struct {
+	lost
+	Head Head `json:"head"`
+}
+
+// besideUnnamed points to a struct with no name, which has a component under a name that Huma makes.
+type besideUnnamed struct {
+	Suggestion *struct {
+		Owner *Head `json:"owner"`
+	} `json:"suggestion"`
+}
+
 type linesByHand struct {
 	Lines []*statedByHand `json:"lines"`
 }
@@ -214,6 +239,10 @@ func TestAMemberThatTheDocumentStatesOtherwiseIsNamed(t *testing.T) {
 			"GET /notes: humadoctest.linesByHand at lines[] writes null for owner where it is empty, and its schema allows none",
 			"GET /notes: humadoctest.linesByHand at lines[].inline writes null for owner where it is empty, and its schema allows none",
 		}, nil},
+		{"a type below a member that the document lacks", read(aboveALostNamesake{}), []string{
+			"GET /notes: humadoctest.aboveALostNamesake writes held, and the schema AboveALostNamesake does not state it",
+		}, nil},
+		{"a pointer to a struct with no name", read(besideUnnamed{}), nil, nil},
 		{"a request body", operationOf(http.MethodPost, routing.RequestBody{Kind: routing.BodyJSON, Type: hiddenHead{}},
 			routing.AnswerSet{Status: http.StatusOK, Response: shownHead{}}), []string{
 			"POST /notes: humadoctest.hiddenHead writes owner, and the schema HiddenHead does not state it",
