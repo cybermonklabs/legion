@@ -1,7 +1,11 @@
 import { type Selection, type Window, windowSchema } from "./contract";
 
-/** Header on each Activity data read. */
+/** Every Overview, Timeline, Experiment and Pulls read carries this header
+ * for first, ahead, window, custom, press and refresh. Ask and Change effect
+ * requests belong to no measured page and have no window or read tag. */
 export const readHeader = "Activity-Read";
+/** Header carrying the service revision on an authenticated response. */
+export const revisionHeader = "Activity-Revision";
 /** The reasons a page sends a read. */
 export const readRoles = ["first", "ahead", "window", "custom", "press", "refresh"] as const;
 /** The reason the original attempt was sent. */
@@ -83,6 +87,22 @@ export const rowLevelAttribute = "data-level";
 export const rowGroupAttribute = "data-group-key";
 /** Role key carried by a Timeline role or session row. */
 export const rowRoleAttribute = "data-role-key";
+/** Class of the label and controls on a Timeline row. */
+export const timelineRowLabelClass = "row-label";
+/** Class of the button that expands a Timeline group or role. */
+export const timelineFoldClass = "fold";
+/** Class of the button that opens a Timeline row's inspector. */
+export const timelineRowTitleClass = "row-title";
+/** Class of an item in an Overview list. */
+export const overviewItemClass = "overview-item";
+/** Class of the Overview's lagging-host list. */
+export const overviewLaggingClass = "overview-lagging";
+/** Class of the coverage disclosure. */
+export const coverageClass = "coverage";
+/** Heading that labels the Experiment roles section. */
+export const experimentRolesId = "experiment-roles";
+/** Heading that labels the Experiment chooser. */
+export const experimentChooserId = "experiment-choose";
 /** Empty-state marker for Pulls under an experiment selection. */
 export const pullsExperimentEmpty = { "data-empty": "experiments" } as const;
 /** Key of the row shown in the inspector. */
@@ -116,12 +136,12 @@ export type PressTarget =
   | "tab-skills";
 
 const timelineResult = `[data-testid="${timelineResultTestId}"]`;
-const groupRow = `${timelineResult} .row-label[${rowGroupAttribute}]:not([${rowLevelAttribute}="role"]):not([${rowLevelAttribute}="session"])`;
-const roleRow = `${timelineResult} .row-label[${rowLevelAttribute}="role"][${rowGroupAttribute}]`;
-const sessionRow = `${timelineResult} .row-label[${rowLevelAttribute}="session"]`;
-const closedFold = ' > button.fold[aria-expanded="false"]';
+const groupRow = `${timelineResult} .${timelineRowLabelClass}[${rowGroupAttribute}]:not([${rowLevelAttribute}="role"]):not([${rowLevelAttribute}="session"])`;
+const roleRow = `${timelineResult} .${timelineRowLabelClass}[${rowLevelAttribute}="role"][${rowGroupAttribute}]`;
+const sessionRow = `${timelineResult} .${timelineRowLabelClass}[${rowLevelAttribute}="session"]`;
+const closedFold = ` > button.${timelineFoldClass}[aria-expanded="false"]`;
 const experimentDisclosure = [
-  'main section[aria-labelledby="experiment-roles"] li > details:not([open]) > summary',
+  `main section[aria-labelledby="${experimentRolesId}"] li > details:not([open]) > summary`,
 ];
 
 function bothScopes(selector: string) {
@@ -133,21 +153,26 @@ export const pressTargets: Record<
   PageName,
   Partial<Record<PressTarget, { experiments: readonly string[]; other: readonly string[] }>>
 > = {
-  experiment: { row: { experiments: experimentDisclosure, other: experimentDisclosure } },
+  experiment: {
+    row: {
+      experiments: experimentDisclosure,
+      other: [`main section[aria-labelledby="${experimentChooserId}"] li > button`],
+    },
+  },
   overview: {
     row: {
       experiments: [
-        "main .overview-lagging > details:not([open]) > summary",
-        "main details.coverage:not([open]) > summary",
+        `main .${overviewLaggingClass} > details:not([open]) > summary`,
+        `main details.${coverageClass}:not([open]) > summary`,
       ],
-      other: ["main li.overview-item > details:not([open]) > summary"],
+      other: [`main li.${overviewItemClass} > details:not([open]) > summary`],
     },
   },
   timeline: {
     row: bothScopes(groupRow + closedFold),
     role: bothScopes(roleRow + closedFold),
-    inspect: bothScopes(`${groupRow} > button.row-title`),
-    "inspect-session": bothScopes(`${sessionRow} > button.row-title`),
+    inspect: bothScopes(`${groupRow} > button.${timelineRowTitleClass}`),
+    "inspect-session": bothScopes(`${sessionRow} > button.${timelineRowTitleClass}`),
     "tab-time": bothScopes(`[${inspectorAttribute}] [role="tab"][${tabAttribute}="time"]`),
     "tab-transcript": bothScopes(
       `[${inspectorAttribute}] [role="tab"][${tabAttribute}="transcript"]`

@@ -196,6 +196,7 @@ export function browserQueryTimers() {
       setSystemTime(new Date(Date.now() + ms));
       for (const timer of [...longTimers]) {
         if (timer.due > Date.now()) continue;
+        longTimers.delete(timer);
         timer.run();
       }
     },

@@ -5,6 +5,7 @@ import {
   preloadGlobal,
   type ReadTag,
   readHeader,
+  revisionHeader,
   windowKey,
 } from "../../shared/page-markers";
 import { activityAddress } from "./address";
@@ -37,7 +38,6 @@ async function preloadedAnswer(answer: Promise<Response>, signal: AbortSignal) {
   }
 }
 
-const revisionHeader = "Activity-Revision";
 const unreadableBody = Symbol("unreadable Activity response body");
 const activityRevisions = new Set<(revision: string | null) => void>();
 

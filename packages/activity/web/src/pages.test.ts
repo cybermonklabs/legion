@@ -1,10 +1,10 @@
-import { expect, spyOn, test } from "bun:test";
+import { expect, setSystemTime, spyOn, test } from "bun:test";
 import { getEventListeners } from "node:events";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { InfiniteQueryObserver, QueryClient } from "@tanstack/react-query";
 import { z } from "zod";
 import { pageSchema, type Receipt, receiptSchema, type Selection } from "../../shared/contract";
-import { type ReadTag, windowKey } from "../../shared/page-markers";
+import { parseReadTag, type ReadTag, readHeader, windowKey } from "../../shared/page-markers";
 import { isStaleGeneration, readActivity } from "./api";
 import { activityPageOptions } from "./pages";
 
@@ -65,6 +65,77 @@ test("a non-Timeline page uses the same selection, cursor and generation", async
       "/api/example/records?from=2025-01-01T00%3A00%3A00Z&to=2025-01-02T00%3A00%3A00Z&project=TEST&kind=sample&cursor=after-alpha&generation=example-generation",
     ]);
   } finally {
+    client.clear();
+    fetch.mockRestore();
+  }
+});
+
+test("a page can tag a rolling window while reading fixed bounds", async () => {
+  const requests: { search: Record<string, string>; tag: ReadTag | null }[] = [];
+  const fetch = replaceFetch(async (input, init) => {
+    const { searchParams } = new URL(String(input), "https://example.test");
+    requests.push({
+      search: Object.fromEntries(searchParams),
+      tag: parseReadTag(new Headers(init?.headers).get(readHeader)),
+    });
+    return Response.json(requests.length === 1 ? first : second);
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const window = { hours: 168 } as const;
+  const observer = new InfiniteQueryObserver(
+    client,
+    activityPageOptions(
+      path,
+      schema,
+      selection,
+      {},
+      (value) => value.records,
+      "press",
+      true,
+      window
+    )
+  );
+  try {
+    expect((await observer.refetch()).isSuccess).toBe(true);
+    expect((await observer.fetchNextPage()).isSuccess).toBe(true);
+    const search = { ...selection.window, project: selection.scope.project };
+    const expected: ReadTag = { role: "press", attempt: 1, window: windowKey(window) };
+    expect(requests).toEqual([
+      { search, tag: expected },
+      {
+        search: { ...search, cursor: "after-alpha", generation: receipt.generation },
+        tag: expected,
+      },
+    ]);
+  } finally {
+    client.clear();
+    fetch.mockRestore();
+  }
+});
+
+test.each([
+  { role: "press", nextPage: true, cursor: "after-alpha" },
+  { role: "refresh", nextPage: false, cursor: null },
+] as const)("a read after the first page is 30 s old is tagged $role", async (row) => {
+  const requests: { cursor: string | null; tag: ReadTag | null }[] = [];
+  const fetch = replaceFetch(async (input, init) => {
+    const cursor = new URL(String(input), "https://example.test").searchParams.get("cursor");
+    requests.push({ cursor, tag: parseReadTag(new Headers(init?.headers).get(readHeader)) });
+    return Response.json(cursor === null ? first : second);
+  });
+  const { client, observer } = fixture();
+  try {
+    setSystemTime(new Date(receipt.publishedAt));
+    await observer.refetch();
+    setSystemTime(new Date(Date.now() + 30_000));
+    const result = await (row.nextPage ? observer.fetchNextPage() : observer.refetch());
+    expect(result.isSuccess).toBe(true);
+    expect(requests).toEqual([
+      { cursor: null, tag },
+      { cursor: row.cursor, tag: { ...tag, role: row.role } },
+    ]);
+  } finally {
+    setSystemTime();
     client.clear();
     fetch.mockRestore();
   }

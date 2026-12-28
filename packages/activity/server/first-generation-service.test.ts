@@ -2,6 +2,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
 import { errorSchema } from "../shared/contract";
+import { healthPath } from "./http";
 import { start } from "./index";
 import { refreshOperations } from "./model";
 import { serviceEntry, serviceSettings } from "./service.fixture";
@@ -52,11 +53,13 @@ async function get(path: string) {
   const response = await fetch(new URL(path, service.url), { headers: caller });
   return { status: response.status, body: (await response.json()) as unknown };
 }
-const health = () => get("/healthz");
+const health = () => get(healthPath);
 const read = () => get("/api/timeline/summary?hours=24");
 const detail = (body: unknown) => String((body as { detail?: unknown } | null)?.detail);
 const state = (body: unknown) => (body as { state?: unknown } | null)?.state;
 const error = (body: unknown) => errorSchema.safeParse(body).data?.error;
+const startIdentity = (body: unknown) => (body as { started?: unknown } | null)?.started;
+let serviceStart: unknown;
 
 test("while the first refresh runs, health and data reads say warming with the writer's stage", async () => {
   const step = `Step ${refreshOperations.indexOf("reading issues") + 1} of ${refreshOperations.length}: reading issues.`;
@@ -65,6 +68,8 @@ test("while the first refresh runs, health and data reads say warming with the w
     return detail(answer.body).includes(step) && answer;
   });
   expect([warming.status, state(warming.body)]).toEqual([503, "warming"]);
+  serviceStart = startIdentity(warming.body);
+  expect(serviceStart).toEqual(expect.stringMatching(/\S/u));
   expect(detail(warming.body)).toStartWith("Activity is preparing its first data set. ");
   const data = await read();
   expect([data.status, error(data.body)]).toEqual([
@@ -90,6 +95,7 @@ test("once the first refresh fails, health and data reads say so, with the reaso
     }
   );
   expect(failed.status).toBe(503);
+  expect(startIdentity(failed.body)).toBe(serviceStart);
   const data = await read();
   expect(data.status).toBe(503);
   expect(error(data.body)?.code).toBe("model_unavailable");
@@ -102,6 +108,7 @@ test("once the first generation is published, health says ready and data reads a
     const answer = await health();
     return answer.status === 200 && answer;
   });
-  expect(ready.body).toEqual({ state: "ready" });
+  expect(state(ready.body)).toBe("ready");
+  expect(startIdentity(ready.body)).toBe(serviceStart);
   expect((await read()).status).toBe(200);
 });

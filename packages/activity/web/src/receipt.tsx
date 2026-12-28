@@ -1,7 +1,7 @@
 import { Button } from "@legion/design/ui";
 import { type Ref, useEffect, useState } from "react";
 import type { Coverage, Receipt } from "../../shared/contract";
-import { loadErrorClass } from "../../shared/page-markers";
+import { coverageClass, loadErrorClass } from "../../shared/page-markers";
 import { dataAge } from "./data-age";
 
 const receiptTime = new Intl.DateTimeFormat("en-GB", {
@@ -83,7 +83,7 @@ function DataAge({ receipt }: { receipt: Receipt }) {
   return age.old ? (
     <strong className="data-old">{age.text}</strong>
   ) : (
-    <span className="data-age">{age.text}</span>
+    <span className="data-age coverage-metadata">{age.text}</span>
   );
 }
 
@@ -93,27 +93,33 @@ export function CoverageNotice({
   id,
   panelRef,
   notices,
+  compactWhenClosed = false,
 }: {
   receipt: Receipt;
   selectionIncomplete?: boolean;
   id?: string;
   panelRef?: Ref<HTMLDetailsElement>;
   notices?: readonly string[];
+  compactWhenClosed?: boolean;
 }) {
   const unknown =
     selectionIncomplete === undefined && receipt.coverage.every((item) => item.state === "unknown");
   const partial = selectionIncomplete ?? receipt.coverage.some((item) => item.state !== "complete");
   const surface = surfaceDataText(receipt.surfaceData);
   return (
-    <details className="coverage" id={id} ref={panelRef}>
+    <details
+      className={compactWhenClosed ? `${coverageClass} coverage-compact` : coverageClass}
+      id={id}
+      ref={panelRef}
+    >
       <summary>
         <span className="coverage-toggle" data-incomplete={partial || undefined}>
           {unknown ? "Unknown coverage" : partial ? "Partial coverage" : "Source coverage"}
         </span>
         {surface.age ? (
-          <span className="surface-age">{surface.age}</span>
+          <span className="surface-age coverage-metadata">{surface.age}</span>
         ) : (
-          <span>
+          <span className="coverage-metadata">
             {receipt.refreshError ? "Last good data" : "Data published"}:{" "}
             <time dateTime={receipt.publishedAt}>
               {receiptTime.format(Date.parse(receipt.publishedAt))} UTC

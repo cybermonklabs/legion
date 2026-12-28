@@ -3,7 +3,7 @@ import { getEventListeners } from "node:events";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { z } from "zod";
 import { type Receipt, receiptSchema, type Selection } from "../../shared/contract";
-import { type ReadTag, windowKey } from "../../shared/page-markers";
+import { type ReadTag, revisionHeader, windowKey } from "../../shared/page-markers";
 import { readActivity, untilWarmWithoutWindow, watchActivityRevision } from "./api";
 
 const selection = {
@@ -138,7 +138,7 @@ test("the reload notice waits for the answer that a read sent again gets", async
   let updates = 0;
   const stop = watchActivityRevision(() => updates++);
   const tagged = (revision: string) =>
-    Response.json({ receipt }, { headers: { "Activity-Revision": revision } });
+    Response.json({ receipt }, { headers: { [revisionHeader]: revision } });
   const held = Promise.withResolvers<Response>();
   const results: (Response | Error | Promise<Response>)[] = [
     tagged("build-a"),
@@ -181,7 +181,7 @@ test("a read is not sent again after an answer, also when its revision check fai
     throw new Error("The revision check failed.");
   });
   const tagged = (revision: string) =>
-    Response.json({ receipt }, { headers: { "Activity-Revision": revision } });
+    Response.json({ receipt }, { headers: { [revisionHeader]: revision } });
   const fetch = answers(tagged("build-a"), tagged("build-b"));
   try {
     await readActivity("/api/example", schema, selection, new AbortController().signal, {}, tag);

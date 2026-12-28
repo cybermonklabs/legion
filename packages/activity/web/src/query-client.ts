@@ -15,7 +15,7 @@ declare module "@tanstack/react-query" {
 
 const staleTime = 30_000;
 
-/** The role belongs to the observer that started the read, unless its cached answer is stale. */
+/** An explicit role identifies a new address. Otherwise a stale answer is refreshed. */
 export function readTag(
   { client, queryKey, meta }: Pick<QueryFunctionContext, "client" | "queryKey" | "meta">,
   selection: Pick<Selection, "window">,
@@ -24,9 +24,9 @@ export function readTag(
   const state = client.getQueryState(queryKey);
   const role = overrideRole ?? meta?.readRole;
   if (!role) throw new Error("Activity query has no read role.");
+  const stale = state?.data !== undefined && Date.now() - state.dataUpdatedAt >= staleTime;
   return {
-    role:
-      state?.data !== undefined && Date.now() - state.dataUpdatedAt >= staleTime ? "refresh" : role,
+    role: !overrideRole && stale ? "refresh" : role,
     attempt: 1,
     window: windowKey(selection.window),
   };

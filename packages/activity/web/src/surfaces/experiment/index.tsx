@@ -17,6 +17,8 @@ import {
   answerWindowAttribute,
   answerWindowKey,
   contentWindowAttribute,
+  experimentChooserId,
+  experimentRolesId,
   loadingClass,
   type ReadRole,
 } from "../../../../shared/page-markers";
@@ -220,8 +222,8 @@ function ExperimentPage({
         </dl>
       </section>
 
-      <section className={panel} aria-labelledby="experiment-roles">
-        <h3 id="experiment-roles" className={heading}>
+      <section className={panel} aria-labelledby={experimentRolesId}>
+        <h3 id={experimentRolesId} className={heading}>
           Where the agents' time goes, by role
         </h3>
         <div className="mb-3 flex flex-wrap gap-x-4 gap-y-1 text-xs">
@@ -563,10 +565,10 @@ function ExperimentChooser({
       {pending && <WindowPending window={selection.window} />}
       <section
         className={`@container ${panel}`}
-        aria-labelledby="experiment-choose"
+        aria-labelledby={experimentChooserId}
         inert={pending}
       >
-        <h3 id="experiment-choose" className={heading}>
+        <h3 id={experimentChooserId} className={heading}>
           Choose an experiment
         </h3>
         {query.data.experiments.length === 0 ? (

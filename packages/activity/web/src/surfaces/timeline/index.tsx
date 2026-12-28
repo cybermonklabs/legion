@@ -33,7 +33,10 @@ import {
   rowLevelAttribute,
   rowRoleAttribute,
   timelineEmptyTestId,
+  timelineFoldClass,
   timelineResultTestId,
+  timelineRowLabelClass,
+  timelineRowTitleClass,
 } from "../../../../shared/page-markers";
 import {
   activityResolutionMs,
@@ -49,7 +52,7 @@ import { readTag, usePageReadRole } from "../../query-client";
 import { CoverageNotice, LoadError } from "../../receipt";
 import type { SurfaceDescriptor, SurfaceProps } from "../../surface";
 import { previousWindow, useReadAhead, WindowPending } from "../../window-change";
-import { timelineFirstRead } from "./first-read";
+import { timelineFirstRead, timelineReadPath } from "./first-read";
 import {
   type Group,
   groupParam,
@@ -97,7 +100,8 @@ export function loadChart(): Promise<Pick<MinimapModule, "default">> {
   return minimapChunk.load().catch(() => ({ default: ChartUnavailable }));
 }
 const Minimap = lazy(loadChart);
-const timelinePath = "/api/timeline";
+/** The roles under an expanded Timeline group. */
+export const timelineRolesPath = `${timelineReadPath}/roles`;
 const rowHeight = 44;
 
 function targetKey(target: Target) {
@@ -212,7 +216,7 @@ function TimelineRows({
   const groupKind = groups[0]?.kind;
   const roles = useQuery({
     queryKey: [
-      timelinePath,
+      timelineReadPath,
       "roles",
       selection,
       generation,
@@ -225,7 +229,7 @@ function TimelineRows({
         ? skipToken
         : (context) =>
             readActivity(
-              `${timelinePath}/roles`,
+              timelineRolesPath,
               rolesSchema,
               selection,
               context.signal,
@@ -237,7 +241,7 @@ function TimelineRows({
             ),
   });
   const sessions = useActivityPages(
-    `${timelinePath}/sessions`,
+    `${timelineReadPath}/sessions`,
     sessionsSchema,
     selection,
     {
@@ -351,7 +355,7 @@ function TimelineRows({
           const level = target.kind === "group" ? group.kind : target.kind;
           return (
             <div
-              className="row-label"
+              className={timelineRowLabelClass}
               {...{
                 [rowLevelAttribute]: level,
                 [rowGroupAttribute]: group.key,
@@ -360,7 +364,7 @@ function TimelineRows({
             >
               {target.kind !== "session" && (
                 <button
-                  className="fold"
+                  className={timelineFoldClass}
                   type="button"
                   aria-expanded={expanded}
                   aria-label={`${expanded ? "Collapse" : "Expand"} ${label}${target.kind === "role" ? ` for ${group.key}` : ""}`}
@@ -383,7 +387,7 @@ function TimelineRows({
                 </button>
               )}
               <button
-                className="row-title"
+                className={timelineRowTitleClass}
                 type="button"
                 value={inspectorKey(target)}
                 aria-label={`Inspect ${label}`}

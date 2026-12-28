@@ -89,7 +89,7 @@ async function probeStall(mode: "pool" | "inline") {
       readdirSync(directory).some((name) => name.startsWith("slow-"))
     );
     const fast = await timed(new URL("/api/fixture/fast", server.url));
-    const preview = await timed(new URL("/api/preview", server.url));
+    const preview = await timed(new URL(previewPath, server.url));
     const finished = await slow;
     return { fast, preview, slow: { status: finished.status, body: await finished.json() } };
   } finally {
@@ -276,7 +276,7 @@ processRow(
         const health = pool.health();
         return "readWorkers" in health && health.readWorkers.loaded === 2;
       });
-      const notReady = await get("/healthz");
+      const notReady = await get(healthPath);
       expect([notReady.status, (await notReady.json()).state]).toEqual([503, "warming"]);
       // The only loaded model-lane worker ran the read and was slow: busy, and the worker is
       // killed after the deadline.
@@ -293,7 +293,7 @@ processRow(
       // Once every worker has loaded, a lost worker leaves the pod serving: degraded, not warming.
       model[1]?.kill("SIGKILL");
       await until("the killed worker to leave", () => pool.health().state !== "ready");
-      const degraded = await get("/healthz");
+      const degraded = await get(healthPath);
       expect([degraded.status, (await degraded.json()).state]).toEqual([200, "degraded"]);
       await Bun.write(later, "");
       await until("its replacement to load", () => pool.health().state === "ready");
@@ -455,7 +455,7 @@ processRow(
       });
       // Until every model-lane worker has loaded once, the pod is not ready: a killed read would
       // have no spare.
-      const warming = await handle(new Request("http://localhost/healthz"));
+      const warming = await handle(new Request(new URL(healthPath, "http://localhost")));
       expect([warming.status, warming.headers.get("Retry-After"), await warming.json()]).toEqual([
         503,
         "5",
@@ -469,7 +469,7 @@ processRow(
       ]);
       await Bun.write(release, "");
       await until("the restarted worker to load", () => pool.health().state === "ready");
-      const ready = await handle(new Request("http://localhost/healthz"));
+      const ready = await handle(new Request(new URL(healthPath, "http://localhost")));
       expect([ready.status, await ready.json()]).toEqual([
         200,
         { state: "ready", started: expect.any(String) },
@@ -529,7 +529,7 @@ processRow(
         "every worker to stop and start again",
         () => spawned.length === 4 && store.length === 2
       );
-      const down = await handle(new Request("http://localhost/healthz"));
+      const down = await handle(new Request(new URL(healthPath, "http://localhost")));
       expect([down.status, down.headers.get("Retry-After"), await down.json()]).toEqual([
         503,
         "1",
@@ -909,12 +909,12 @@ await runService({ ...(await serviceEntry()), path: import.meta.path });
         const answer = await service.get("/api/eager");
         expect([answer.status, await answer.json()]).toEqual([200, 1]);
       }
-      const health = await service.get("/healthz");
+      const health = await service.get(healthPath);
       expect([health.status, (await health.json()).state]).toEqual([503, "warming"]);
       await Bun.write(release, "");
       await until(
         "the restarted worker to load",
-        async () => (await (await service.get("/healthz")).json()).state === "ready"
+        async () => (await (await service.get(healthPath)).json()).state === "ready"
       );
       expect(readdirSync(directory).filter((name) => name.startsWith("start-model-"))).toHaveLength(
         3
@@ -948,8 +948,12 @@ await runService({ ...(await serviceEntry()), path: import.meta.path });
     });
     const get = (path: string) => fetch(new URL(path, service.server.url), { headers });
     try {
+      const preview = await get(previewPath);
+      expect(preview.status).toBe(200);
+      const { started } = await preview.json();
+      expect(started).toMatch(/^[0-9a-f-]{36}$/);
       const health = await until("the health check to report the failing start", async () => {
-        const answer = await get("/healthz");
+        const answer = await get(healthPath);
         const body = await answer.json();
         return body.state === "unavailable" && { status: answer.status, body };
       });
@@ -957,6 +961,7 @@ await runService({ ...(await serviceEntry()), path: import.meta.path });
         status: 503,
         body: {
           state: "unavailable",
+          started,
           detail: expect.stringMatching(
             /^No read worker could load the read model \(\d+ tries\)\. The service is starting them again\.$/
           ),

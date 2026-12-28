@@ -40,6 +40,25 @@ test("the preview fixture rejects when the Overview step fails", async () => {
   ).rejects.toThrow(/the overview surface/);
 });
 
+test("the preview fixture rejects when the Overview write fails", async () => {
+  await expect(
+    withFixture(async () => true, {
+      sources(from, to) {
+        const path = process.env.ACTIVITY_DB_PATH ?? expect.unreachable();
+        using db = new Database(path);
+        db.run(`
+          CREATE TRIGGER refuse_overview_publish BEFORE INSERT ON surface_preparations
+          WHEN NEW.surface = 'overview' AND NEW.generation_id IS NOT NULL
+          BEGIN
+            SELECT RAISE(ABORT, 'Fixture write refused');
+          END
+        `);
+        return smallSources(from, to);
+      },
+    })
+  ).rejects.toThrow(/write the overview surface/u);
+});
+
 test("the preview fixture publishes each prepared surface with the generation", async () => {
   await withFixture(
     async ({ dbPath, generation }) => {

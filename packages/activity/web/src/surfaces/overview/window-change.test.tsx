@@ -1,8 +1,9 @@
 import { afterAll, expect, test } from "bun:test";
+import { QueryClientProvider, timeoutManager } from "@tanstack/react-query";
 import { checkinSchema } from "../../../../server/surfaces/overview/checkin/contract";
 import { fixtureCut, overviewFixture } from "../../../../server/surfaces/overview/claims-fixture";
 import { overviewSchema } from "../../../../server/surfaces/overview/contract";
-import type { Selection } from "../../../../shared/contract";
+import { type Selection, selectionParams } from "../../../../shared/contract";
 import {
   contentWindowAttribute,
   loadingSelector,
@@ -19,13 +20,18 @@ import {
   type WindowView,
   windowPage,
 } from "../../../test/window-change";
+import { activityQueryClient } from "../../query-client";
+import { createSurfaceRegistry } from "../../routes";
+import { overviewFirstRead } from "./first-read";
 
 // Before the page makes a query client: an answer that no page observes goes after 5 minutes.
 const timers = browserQueryTimers();
 const f = await overviewFixture();
-const { render, until } = await registerDom("http://activity.test/");
+const { render, until, fireEvent } = await registerDom("http://activity.test/");
 // React DOM checks for a document when it loads, so the page loads after the registration.
-const surface = (await import("./index")).default;
+const { default: surface, overviewCheckinPath } = await import("./index");
+const { App } = await import("../../app");
+const overviewPath = overviewFirstRead.read(at("DEMO-1", 24), new URLSearchParams()).path;
 // The fixture answers every read. Its Overview answer counts the window's hours as its issues, so
 // the page's `data-issue-count` names the window whose data the page shows.
 const page = windowPage(render, surface, async (url) => {
@@ -35,12 +41,12 @@ const page = windowPage(render, surface, async (url) => {
     ...Object.fromEntries(url.searchParams),
   });
   const hours = url.searchParams.get("hours");
-  if (url.pathname.endsWith("/checkin") && status === 200) {
+  if (url.pathname === overviewCheckinPath && status === 200) {
     const checkin = checkinSchema.parse(body);
     checkin.checkpoint.at = url.searchParams.get("from") ?? expect.unreachable();
     return Response.json(checkin);
   }
-  if (url.pathname !== "/api/overview" || status !== 200 || !hours)
+  if (url.pathname !== overviewPath || status !== 200 || !hours)
     return Response.json(body, { status });
   const overview = overviewSchema.parse(body);
   overview.activity.issues = Number(hours);
@@ -63,12 +69,12 @@ const shown = (container: HTMLElement) =>
 const busy = (container: HTMLElement) =>
   container.querySelector(`main[${contentWindowAttribute}]`)?.getAttribute("aria-busy");
 const overviews = (urls: readonly URL[], root: string, hours: string) =>
-  readsOf(urls, "/api/overview", "root", root).filter(
+  readsOf(urls, overviewPath, "root", root).filter(
     (url) => url.searchParams.get("hours") === hours
   );
 /** The windows of the check-in reads of `root`, in hours: the check-in reads the exact window. */
 const checkins = (urls: readonly URL[], root: string) =>
-  readsOf(urls, "/api/overview/checkin", "root", root).map(
+  readsOf(urls, overviewCheckinPath, "root", root).map(
     (url) =>
       (Date.parse(url.searchParams.get("to") ?? "") -
         Date.parse(url.searchParams.get("from") ?? "")) /
@@ -111,7 +117,7 @@ test("after its first answer, the Overview reads the 7-day window and its check-
 test("a change to the window read ahead shows its data at once, with no read", async () => {
   const view = page.open(at("DEMO-2", 24));
   await readAhead(view, "DEMO-2");
-  const before = readsOf(page.sent, "/api/overview", "root", "DEMO-2").length;
+  const before = readsOf(page.sent, overviewPath, "root", "DEMO-2").length;
   view.change(at("DEMO-2", 168));
   expect(shown(view.container)).toBe("168");
   expect(pendingWindow(view.container)).toBeUndefined();
@@ -119,7 +125,7 @@ test("a change to the window read ahead shows its data at once, with no read", a
   expect(figure?.getAttribute("dateTime")).toBe(new Date(fixtureCut.from).toISOString());
   // A read the page must not send.
   await flushReadAhead();
-  expect(readsOf(page.sent, "/api/overview", "root", "DEMO-2")).toHaveLength(before);
+  expect(readsOf(page.sent, overviewPath, "root", "DEMO-2")).toHaveLength(before);
   expect(checkins(page.sent, "DEMO-2")).toEqual([24, 168]);
 });
 
@@ -137,7 +143,7 @@ test("a window read ahead stays ready while the reader stays on another for 5 mi
     "the stale Overview to refresh",
     () => overviews(page.answered, "DEMO-6", "168").length === 2
   );
-  const refreshed = readsOf(page.sent.slice(before), "/api/overview", "root", "DEMO-6");
+  const refreshed = readsOf(page.sent.slice(before), overviewPath, "root", "DEMO-6");
   expect(refreshed.map((url) => page.tags.get(url)?.role)).toEqual(["refresh"]);
 });
 
@@ -172,44 +178,52 @@ test("a change whose answer is not ready keeps the old content, marked as old, u
   expect(checkins(page.answered, "DEMO-3")).toEqual([24, 168]);
 });
 
-// Fails if the change ends while the new window's check-in is still loading, when the new window's
-// Overview comes from another generation than the old one's, so its check-in has no stand-in.
-test("a change to a window of a newer generation stays pending until its check-in comes", async () => {
-  page.hold(
-    (url) => url.searchParams.get("root") === "DEMO-7" && url.searchParams.get("hours") === "168"
-  );
-  const view = page.open(at("DEMO-7", 24));
-  await until('checkins(page.answered, "DEMO-7") to match [24]', () =>
-    Bun.deepEquals(checkins(page.answered, "DEMO-7"), [24])
-  );
-  await until(
-    'overviews(page.sent, "DEMO-7", "168") to match 1',
-    () => overviews(page.sent, "DEMO-7", "168").length === 1
-  );
-  const old = f.generation();
-  await f.republish();
-  expect(f.generation()).not.toBe(old);
-  view.change(at("DEMO-7", 168));
-  expect(pendingWindow(view.container)).toBe(windowKey(at("DEMO-7", 168).window));
-  // The 7-day Overview comes, of the new generation; its check-in is held.
-  page.release();
-  page.hold((url) => url.pathname === "/api/overview/checkin");
-  await until('shown(view.container) to match "168"', () => shown(view.container) === "168");
-  await until('checkins(page.sent, "DEMO-7") to match [24, 168]', () =>
-    Bun.deepEquals(checkins(page.sent, "DEMO-7"), [24, 168])
-  );
-  const checkin = readsOf(page.sent, "/api/overview/checkin", "root", "DEMO-7").at(-1);
-  expect(checkin?.searchParams.get("generation")).toBe(f.generation());
-  expect(pendingWindow(view.container)).toBe(windowKey(at("DEMO-7", 168).window));
-  expect(busy(view.container)).toBe("true");
-  page.release();
-  await until(
-    "pendingWindow(view.container) to clear",
-    () => pendingWindow(view.container) === undefined
-  );
-  expect(busy(view.container)).toBeNull();
-  expect(checkins(page.answered, "DEMO-7")).toEqual([24, 168]);
-});
+test.each([
+  { root: "DEMO-10", generation: "same", publish: false },
+  { root: "DEMO-7", generation: "newer", publish: true },
+])(
+  "a $generation generation check-in keeps the old content window while pending",
+  async ({ root, publish }) => {
+    const first = at(root, 24);
+    const next = at(root, 168);
+    page.hold(
+      (url) => url.searchParams.get("root") === root && url.searchParams.get("hours") === "168"
+    );
+    const view = page.open(first);
+    await until("the first check-in to finish", () =>
+      Bun.deepEquals(checkins(page.answered, root), [24])
+    );
+    await until(
+      "the longer Overview request to start",
+      () => overviews(page.sent, root, "168").length === 1
+    );
+    const old = f.generation();
+    if (publish) await f.republish();
+    expect(f.generation() !== old).toBe(publish);
+    view.change(next);
+    expect(pendingWindow(view.container)).toBe(windowKey(next.window));
+    page.release();
+    page.hold((url) => url.pathname === overviewCheckinPath);
+    await until("the longer Overview data to draw", () => shown(view.container) === "168");
+    await until("the longer check-in request to start", () =>
+      Bun.deepEquals(checkins(page.sent, root), [24, 168])
+    );
+    const checkin = readsOf(page.sent, overviewCheckinPath, "root", root).at(-1);
+    expect(checkin?.searchParams.get("generation")).toBe(f.generation());
+    expect(pendingWindow(view.container)).toBe(windowKey(next.window));
+    expect(busy(view.container)).toBe("true");
+    expect(view.container.querySelector("main")?.getAttribute(contentWindowAttribute)).toBe(
+      windowKey(first.window)
+    );
+    page.release();
+    await until("the pending marker to clear", () => pendingWindow(view.container) === undefined);
+    expect(busy(view.container)).toBeNull();
+    expect(view.container.querySelector("main")?.getAttribute(contentWindowAttribute)).toBe(
+      windowKey(next.window)
+    );
+    expect(checkins(page.answered, root)).toEqual([24, 168]);
+  }
+);
 
 // Fails if a scope change leaves the old scope's read ahead on its way, or starts the rest of it:
 // the check-in of the window read ahead, after its Overview comes.
@@ -254,7 +268,7 @@ test("a change of scope shows the loading state, not the old scope's content", a
 test("a change before the first check-in keeps the target pending", async () => {
   const root = "DEMO-14";
   const target = at(root, 168);
-  page.hold((url) => url.pathname.endsWith("/checkin"));
+  page.hold((url) => url.pathname === overviewCheckinPath);
   const view = page.open(at(root, 24));
   await until("checkins(page.sent, root) to match [24]", () =>
     Bun.deepEquals(checkins(page.sent, root), [24])
@@ -271,4 +285,54 @@ test("a change before the first check-in keeps the target pending", async () => 
     () => pendingWindow(view.container) === undefined
   );
   expect(shown(view.container)).toBe("168");
+});
+
+test("applying a checkpoint tags the Overview and check-in reads as a press", async () => {
+  const selection = at("DEMO-1", 24);
+  const checkpoint = "2026-12-23T09:00:00.000Z";
+  const originalAddress = location.href;
+  history.replaceState(null, "", `${overviewFirstRead.path}?${selectionParams(selection)}`);
+  const view = render(
+    <QueryClientProvider client={activityQueryClient()}>
+      <App registry={createSurfaceRegistry([surface])} />
+    </QueryClientProvider>
+  );
+  try {
+    const button = await until("the checkpoint control to draw", () =>
+      view.container.querySelector<HTMLButtonElement>("#done button")
+    );
+    fireEvent.click(button);
+    const field = await until("the checkpoint input to open", () =>
+      document.querySelector<HTMLInputElement>("form input[type=datetime-local]")
+    );
+    fireEvent.change(field, { target: { value: checkpoint.slice(0, -1) } });
+    fireEvent.submit(field.form ?? expect.unreachable());
+    const moved: URL[] = await until("the Overview and check-in to send the new checkpoint", () => {
+      const reads = page.sent.filter((url) => url.searchParams.get("since") === checkpoint);
+      return reads.length >= 2 ? reads.slice(0, 2) : null;
+    });
+    expect(moved.map((url) => url.pathname)).toEqual([overviewPath, overviewCheckinPath]);
+    expect(moved.map((url) => page.tags.get(url))).toEqual([
+      { role: "press", attempt: 1, window: windowKey(selection.window) },
+      { role: "press", attempt: 1, window: windowKey(selection.window) },
+    ]);
+  } finally {
+    view.unmount();
+    history.replaceState(null, "", originalAddress);
+  }
+});
+
+test("moving the fixture clock twice fires a due timeout once", () => {
+  let calls = 0;
+  const timer = timeoutManager.setTimeout(() => {
+    calls++;
+  }, 60_000);
+  try {
+    timers.moveClock(60_000);
+    expect(calls).toBe(1);
+    timers.moveClock(60_000);
+    expect(calls).toBe(1);
+  } finally {
+    timeoutManager.clearTimeout(timer);
+  }
 });

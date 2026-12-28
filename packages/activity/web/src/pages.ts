@@ -10,6 +10,7 @@ interface Cursor {
   generation: string;
 }
 
+/** Paged reads can use fixed bounds while tagging the window the reader selected. */
 export function activityPageOptions<T extends { receipt: Receipt }>(
   path: string,
   schema: ZodType<T>,
@@ -17,7 +18,8 @@ export function activityPageOptions<T extends { receipt: Receipt }>(
   query: Record<string, string>,
   page: (value: T) => Page<unknown>,
   readRole: ReadRole,
-  enabled = true
+  enabled = true,
+  tagWindow: Selection["window"] = selection.window
 ) {
   return infiniteQueryOptions({
     queryKey: [path, selection, query],
@@ -31,7 +33,7 @@ export function activityPageOptions<T extends { receipt: Receipt }>(
         selection,
         context.signal,
         { ...query, ...context.pageParam },
-        readTag(context, selection, context.pageParam === null ? undefined : "press")
+        readTag(context, { window: tagWindow }, context.pageParam === null ? undefined : "press")
       ),
     getNextPageParam: (value): Cursor | null => {
       const cursor = page(value).next;

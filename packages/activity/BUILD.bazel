@@ -12,6 +12,7 @@ _SERVICE_TESTS = [
     "server/points-load.test.ts",
     "server/refresh-retry.test.ts",
     "server/self-command.test.ts",
+    "server/service-health.test.ts",
     "server/surface-child.test.ts",
     "server/warm.test.ts",
 ]
@@ -139,7 +140,7 @@ bun_test(
         "Surface tests need a matching server/surfaces/<name>/index.ts. Files without one include " +
         ", ".join(_UNASSIGNED_SURFACE_TESTS),
     ),
-    data = _TEST_DATA + _PERF_SCRIPTS,
+    data = _TEST_DATA + _PERF_SCRIPTS + ["deploy/activity-preview.sh"],
 )
 
 bun_test(

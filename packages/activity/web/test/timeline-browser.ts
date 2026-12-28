@@ -1,5 +1,20 @@
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
+import { selectionFrom } from "../../shared/contract";
+import {
+  customWindowFormAttribute,
+  customWindowInputs,
+  customWindowOption,
+  parseReadTag,
+  readAheadParts,
+  readHeader,
+  timelineEmptyTestId,
+  timelineResultTestId,
+  windowControlAttribute,
+  windowKey,
+} from "../../shared/page-markers";
+import { activityAddress } from "../src/address";
+import { timelineFirstRead, timelineReadPath } from "../src/surfaces/timeline/first-read";
 
 const origin = process.argv[2];
 assert(origin, "Supply the activity Vite origin");
@@ -26,6 +41,71 @@ const click = (name: string, role = "button") =>
 const evaluate = async (script: string): Promise<unknown> =>
   JSON.parse(await browser("eval", script));
 const sample = "?root=TEST-1&related=TEST-2&hours=24";
+const windowControl = `select[${windowControlAttribute}]`;
+const customWindowForm = `[${customWindowFormAttribute}]`;
+const timelineResult = `[data-testid="${timelineResultTestId}"]`;
+const timelineEmpty = `[data-testid="${timelineEmptyTestId}"]`;
+const markersPath = `${timelineReadPath}/markers`;
+
+interface BrowserRead {
+  url: string;
+  headers: Record<string, string>;
+  status: number;
+}
+
+async function checkInitialReads() {
+  const selection = selectionFrom(new URLSearchParams(sample));
+  const firstRead = timelineFirstRead.read(selection);
+  const count = 1 + readAheadParts.timeline;
+  await browser(
+    "wait",
+    "--timeout",
+    "12000",
+    "--fn",
+    `window.activityReadPaths.filter(path => path === ${JSON.stringify(timelineReadPath)}).length >= ${count} && performance.getEntriesByType("resource")
+      .filter(entry => new URL(entry.name).pathname === ${JSON.stringify(firstRead.path)})
+      .length >= ${count}`
+  );
+  await evaluate(`(() => {
+    const { promise, resolve } = Promise.withResolvers();
+    requestAnimationFrame(() => setTimeout(resolve, 0, true));
+    return promise;
+  })()`);
+  const { data }: { data: { requests: BrowserRead[] } } = JSON.parse(
+    await browser("--json", "network", "requests", "--filter", "/api/")
+  );
+  const [first, ...ahead] = data.requests.map(({ url, headers, status }) => {
+    const { pathname, search } = new URL(url);
+    return {
+      address: pathname + search,
+      tag: parseReadTag(new Headers(headers).get(readHeader)),
+      status,
+    };
+  });
+  assert.deepEqual(
+    first,
+    {
+      address: activityAddress(firstRead),
+      tag: { role: "first", attempt: 1, window: windowKey(selection.window) },
+      status: 200,
+    },
+    "The first request reads the selected rolling window"
+  );
+  assert.equal(ahead.length, readAheadParts.timeline, "Only the declared reads ahead follow");
+  const aheadSelection = { ...selection, window: { hours: 168 } as const };
+  assert.deepEqual(
+    ahead,
+    [
+      {
+        address: activityAddress(timelineFirstRead.read(aheadSelection)),
+        tag: { role: "ahead", attempt: 1, window: windowKey(aheadSelection.window) },
+        status: 200,
+      },
+    ],
+    "The other rolling window is read ahead"
+  );
+}
+
 // For each effort cell, the text each line shows. A line that leaves its cell or that an
 // ellipsis cuts ends in " (cut)": the cell must show its whole value, not a part of it.
 const effortLines = async () =>
@@ -83,33 +163,19 @@ try {
     1,
     "The page names the import's cutoff once"
   );
-  assert.deepEqual(
-    await evaluate("window.overviewRequests.map(query => [...new URLSearchParams(query)].sort())"),
-    [
-      [
-        ["hours", "24"],
-        ["related", "TEST-2"],
-        ["root", "TEST-1"],
-      ],
-    ],
-    "First paint requests the rolling window without client timestamps"
-  );
-  assert.equal(
-    await evaluate(
-      'performance.getEntriesByType("resource").filter(e => new URL(e.name).pathname.startsWith("/api/")).length'
-    ),
-    1,
-    "No API preflight or detail request before the overview paints"
-  );
+  await checkInitialReads();
+  console.log("PASS /timeline: one first read and exactly the declared reads ahead");
 
-  await browser("select", 'select[aria-label="Window"]', "custom");
-  await text("Apply window");
+  await browser("select", windowControl, customWindowOption);
+  await find(customWindowForm);
+  const inputs = Object.values(customWindowInputs).map((name) => `input[name="${name}"]`);
   assert.deepEqual(
-    await evaluate(`Array.from(document.querySelectorAll('input[type="datetime-local"]'),
-      i => new Date(i.value + "Z").toISOString())`),
+    await evaluate(`${JSON.stringify(inputs)}.map(
+      selector => new Date(document.querySelector(selector).value + "Z").toISOString())`),
     ["2026-01-01T03:04:00.000Z", "2026-01-02T03:04:00.000Z"],
     "Custom dates start from the bounds the server read"
   );
+  console.log("PASS /timeline: the custom window starts at the server’s bounds");
   await browser("press", "Escape");
 
   await click("Expand TEST-1");
@@ -190,12 +256,13 @@ try {
   assert.equal(
     await evaluate(`(() => {
     const entries = performance.getEntriesByType("resource");
-    const overview = entries.find((item) => new URL(item.name).pathname === "/api/timeline");
+    const path = ${JSON.stringify(timelineFirstRead.read(selectionFrom(new URLSearchParams(sample))).path)};
+    const overview = entries.find((item) => new URL(item.name).pathname === path);
     const minimap = entries.find((item) => new URL(item.name).pathname.endsWith("/timeline/minimap.tsx"));
-    return !!overview && !!minimap && minimap.startTime >= overview.responseEnd;
+    return !!overview && !!minimap && minimap.startTime >= overview.startTime;
   })()`),
     true,
-    "The minimap loads only after the first overview response"
+    "The first Timeline read starts before or with the minimap load"
   );
   const [x, y, width] = (await evaluate(
     '(() => { const r = document.querySelector("canvas").getBoundingClientRect(); return [r.left, r.top + r.height / 2, r.width]; })()'
@@ -221,11 +288,9 @@ try {
     "--timeout",
     "12000",
     "--fn",
-    'location.search.includes("hours=24") && !new URLSearchParams(location.search).has("from") && document.querySelector("[data-testid=timeline-result]") !== null'
+    `location.search.includes("hours=24") && !new URLSearchParams(location.search).has("from") && document.querySelector(${JSON.stringify(timelineResult)}) !== null`
   );
-  console.log(
-    "PASS /: one overview request, deferred ECharts, lazy evidence, inspector focus and chart zoom"
-  );
+  console.log("PASS /timeline: deferred ECharts, lazy evidence, inspector focus and chart zoom");
 
   await browser("set", "viewport", "390", "844");
   await browser("open", `${origin}/timeline${sample}`);
@@ -313,7 +378,7 @@ try {
   assert.deepEqual(
     await evaluate(`(() => {
     const paths = performance.getEntriesByType("resource").map(entry => new URL(entry.name));
-    const detail = paths.find(item => item.pathname === "/api/timeline/markers");
+    const detail = paths.find(item => item.pathname === ${JSON.stringify(markersPath)});
     return [detail.searchParams.has("hours"), detail.searchParams.get("from"),
       detail.searchParams.get("to"), document.querySelectorAll("button.marker-tick").length];
   })()`),
@@ -329,19 +394,19 @@ try {
     "--fn",
     `(() => {
     const paths = performance.getEntriesByType("resource").map(entry => new URL(entry.name));
-    const overview = paths.find(item => item.pathname === "/api/timeline");
-    const events = paths.filter(item => item.pathname === "/api/timeline/markers");
+    const overview = paths.find(item => item.pathname === ${JSON.stringify(timelineReadPath)});
+    const events = paths.filter(item => item.pathname === ${JSON.stringify(markersPath)});
     return events.length === 2 && events[1].searchParams.get("hours") === overview.searchParams.get("hours") &&
       !events[1].searchParams.has("from") && !events[1].searchParams.has("to");
   })()`
   );
   await click("Close inspector");
   assert.equal(await evaluate("document.documentElement.scrollWidth - innerWidth"), 0);
-  await browser("select", 'select[aria-label="Window"]', "168");
+  await browser("select", windowControl, "168");
   await browser("wait", "--url", "**hours=168");
   await browser("back");
   await browser("wait", "--url", "**hours=24");
-  const windowValue = `document.querySelector('select[aria-label="Window"]').value`;
+  const windowValue = `document.querySelector(${JSON.stringify(windowControl)}).value`;
   assert.equal(await evaluate(windowValue), "24", "Back restores the window picker");
   await browser("forward");
   await browser("wait", "--url", "**hours=168");
@@ -355,14 +420,17 @@ try {
   await text("No issues in this scope");
   assert.equal(await evaluate("document.documentElement.scrollWidth - innerWidth"), 0);
   await browser("back");
-  await find('[data-testid="timeline-result"]');
+  await find(timelineResult);
   await browser("forward");
-  await find('[data-testid="timeline-empty"]');
+  await find(timelineEmpty);
   await browser("open", `${origin}/timeline?related=TEST-2&hours=24`);
   await text("Invalid selection");
   assert.equal(
     await evaluate(
-      'performance.getEntriesByType("resource").filter(e => e.name.includes("/api/timeline")).length'
+      `performance.getEntriesByType("resource").filter(entry => {
+        const path = new URL(entry.name).pathname;
+        return path === ${JSON.stringify(timelineReadPath)} || path.startsWith(${JSON.stringify(`${timelineReadPath}/`)});
+      }).length`
     ),
     0
   );
@@ -410,7 +478,7 @@ try {
     "/timeline?root=TEST-1&related=TEST-2&related=TEST-12345678&related=TEST-98765432" +
     "&from=2025-01-01T00:00:00.000Z&to=2025-01-02T00:00:00.000Z";
   await browser("open", `${origin}${custom}`);
-  await find('[data-testid="timeline-result"]');
+  await find(timelineResult);
   assert.equal(
     await evaluate("document.documentElement.scrollWidth - innerWidth"),
     0,
@@ -423,7 +491,7 @@ try {
     true
   );
   await click("Edit custom dates");
-  await text("Apply window");
+  await find(customWindowForm);
   console.log(
     "PASS /timeline: 390 px layout, custom dates, scope and window history, empty and invalid scope controls, virtual issue pages"
   );

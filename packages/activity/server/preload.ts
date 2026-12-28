@@ -28,10 +28,10 @@ export function preloadReads(url: URL): string[] {
 
 /**
  * The script that starts tagged reads as the browser parses the HTML. The page takes each answer
- * once by its address at its first attempt. A
- * `Link: rel=preload; as=fetch` header would start the read as early, but WebKit, and so every
- * browser on iOS, does not reuse such a preload and sends the read again
- * (https://bugs.webkit.org/show_bug.cgi?id=236009). A read that fails is sent again by the page.
+ * once by its address at its first attempt. A `Link: rel=preload; as=fetch` header would start
+ * the read as early, but WebKit, and so every browser on iOS, does not reuse such a preload and
+ * sends the read again (https://bugs.webkit.org/show_bug.cgi?id=236009). A read that fails is
+ * sent again by the page.
  */
 export function preloadScript(reads: readonly string[]): string {
   const requests = reads.map((address) => {

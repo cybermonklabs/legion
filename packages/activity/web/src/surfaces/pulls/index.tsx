@@ -117,7 +117,7 @@ function Choice<T extends string>({
         data-control={control}
         data-value={value}
         sizing="content"
-        className="shrink-0 whitespace-nowrap"
+        className="shrink-0 whitespace-nowrap max-[40rem]:gap-1 max-[40rem]:px-2"
         aria-labelledby={`${id}-label ${id}-value`}
       >
         <span id={`${id}-label`} className="text-xs text-text-muted">
@@ -212,7 +212,7 @@ function SearchForm({ value, change }: { value: string; change: (next: string) =
   const [draft, setDraft] = useState(value);
   return (
     <form
-      className="flex min-w-0 flex-[1_1_16rem] items-end gap-2 [&>:first-child]:flex-1 max-[40rem]:basis-[10rem] max-[40rem]:[&_label]:sr-only"
+      className="flex min-w-0 flex-[1_1_16rem] items-end gap-2 [&>:first-child]:flex-1 max-[40rem]:basis-[10rem] max-[40rem]:[&_input]:min-h-11 max-[40rem]:[&_label]:sr-only"
       onSubmit={(event) => {
         event.preventDefault();
         const next = draft.trim();
@@ -273,7 +273,7 @@ function HowWeCount() {
 function PageHeader({ first, children }: { first: PullsList | undefined; children?: ReactNode }) {
   return (
     <div className="mb-4 flex flex-wrap items-end justify-between gap-x-6 gap-y-2 max-[40rem]:mb-2 max-[40rem]:items-center max-[40rem]:justify-start max-[40rem]:gap-x-3">
-      {first && <CoverageNotice receipt={first.receipt} />}
+      {first && <CoverageNotice receipt={first.receipt} compactWhenClosed />}
       {children}
     </div>
   );
@@ -450,7 +450,7 @@ function PullsView({ selection, onWindowRead, queryParameters, setQueryParameter
               tabIndex={-1}
               data-total={first?.total}
               data-dashes={first ? dashed : undefined}
-              className="text-sm font-semibold"
+              className="text-sm font-semibold max-[40rem]:text-xs"
             >
               {first ? (
                 <>
@@ -470,16 +470,16 @@ function PullsView({ selection, onWindowRead, queryParameters, setQueryParameter
               <HowWeCount />
             </div>
           </div>
-          <div className="mt-2 mb-3 flex flex-wrap items-end gap-x-3 gap-y-2 max-[40rem]:mt-1 max-[40rem]:mb-2">
+          <div className="mt-2 mb-3 flex flex-wrap items-end gap-x-3 gap-y-2 max-[40rem]:mt-1 max-[40rem]:mb-2 max-[40rem]:gap-y-1">
             <SearchForm key={q} value={q} change={(next) => update({ q: next })} />
-            <div className="hidden has-[[data-panel-open]]:basis-full max-[40rem]:block">
+            <div className="hidden has-[[data-panel-open]]:basis-full max-[40rem]:block max-[40rem]:[&_button]:min-h-11">
               <CutoffControl
                 first={first}
                 observedAt={observedAt}
                 change={(next) => update({ observedAt: next ?? undefined })}
               />
             </div>
-            <div className="flex flex-wrap gap-2">
+            <div className="flex flex-wrap gap-2 max-[40rem]:gap-1 max-[40rem]:[&_button]:min-h-11 max-[40rem]:[&_button]:min-w-11">
               <Choice
                 control="state"
                 label="State"

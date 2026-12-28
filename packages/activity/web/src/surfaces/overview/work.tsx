@@ -6,7 +6,7 @@ import {
   workPageSchema,
 } from "../../../../server/surfaces/overview/work/contract";
 import type { Receipt } from "../../../../shared/contract";
-import { windowKey } from "../../../../shared/page-markers";
+import { overviewItemClass } from "../../../../shared/page-markers";
 import type { CompletionPoint } from "./completions";
 import { Card, Claimed, formatCount, Kpi, NoRows, ReadThrough, Timestamp } from "./layout";
 import { PagedRows, readOverviewPage } from "./pages";
@@ -99,7 +99,7 @@ const priorityWords = { 0: "critical", 1: "high" } as const;
 /** One issue that should move: its key, title, the priority the card used and its last change. */
 function ShouldMoveIssue({ issue }: { issue: ShouldMoveRow }) {
   return (
-    <li className="overview-item" data-should-move={issue.key}>
+    <li className={overviewItemClass} data-should-move={issue.key}>
       <Row
         title={`${issue.key}${issue.title ? ` · ${issue.title}` : ""}`}
         href={issue.href}
@@ -183,7 +183,7 @@ function WorkIssue({
   const owner = issue.owner && !isReader(issue.owner, reader) ? issue.owner : null;
   const estimate = issue.ownerEstimate;
   return (
-    <li className="overview-item" data-work-issue={issue.key}>
+    <li className={overviewItemClass} data-work-issue={issue.key}>
       <Row
         title={`${issue.key}${issue.title ? ` · ${issue.title}` : ""}`}
         href={issue.href}
@@ -265,12 +265,14 @@ function NoStatus({ rows }: { rows: readonly WorkRow[] }) {
 export function WorkCards({
   work,
   receipt,
+  readFor,
   reader,
   observedAt,
   reload,
 }: {
   work: Work;
   receipt: Receipt;
+  readFor: string;
   /** The page's reader; an issue names its assignee only when it is someone else. */
   reader: string | null;
   observedAt: string | null;
@@ -360,7 +362,7 @@ export function WorkCards({
                       ...(observedAt ? { observedAt } : {}),
                     },
                     signal,
-                    { role: "press", attempt: 1, window: windowKey(receipt.window) }
+                    { role: "press", attempt: 1, window: readFor }
                   );
                   return { page: page.issues, claim: page.claims.counts };
                 }}
@@ -423,7 +425,7 @@ export function WorkCards({
                         ...(observedAt ? { observedAt } : {}),
                       },
                       signal,
-                      { role: "press", attempt: 1, window: windowKey(receipt.window) }
+                      { role: "press", attempt: 1, window: readFor }
                     );
                     return { page: page.issues, claim: page.claims.shouldMove };
                   }}

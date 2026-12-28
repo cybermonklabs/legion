@@ -217,7 +217,8 @@ export function PullDetail({
       },
       (value) => ({ rows: value.events, next: value.next }),
       "press",
-      first !== undefined
+      first !== undefined,
+      selection.window
     )
   );
   const detail = query.data?.pages[0];

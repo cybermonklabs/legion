@@ -8,6 +8,7 @@ import {
 } from "../../../../shared/page-markers";
 import { CoverageNotice, LoadError } from "../../receipt";
 import { WindowPending } from "../../window-change";
+import { experimentFirstRead } from "../experiment/first-read";
 import {
   CheckinColumns,
   DoneFigure,
@@ -87,7 +88,7 @@ export function OverviewPage({
 }) {
   const { activity, work, claims, receipt } = overview;
   const scope = receipt.scope;
-  const lists = { checkin, receipt, selection, since, observedAt, reload };
+  const lists = { checkin, receipt, readFor, selection, since, observedAt, reload };
   // The one line of gaps, and with it the sentences the production card must not repeat.
   const shown = shownClaims(overview, checkin);
   const said = pageGaps(shown);
@@ -109,7 +110,7 @@ export function OverviewPage({
                 Experiments have no issue records, so the issue figures below are unknown.{" "}
                 <a
                   className="text-link dispatch-inline-link"
-                  href={`/experiment?${selectionParams(selection)}`}
+                  href={`${experimentFirstRead.path}?${selectionParams(selection)}`}
                 >
                   Experiment
                 </a>{" "}
@@ -149,6 +150,7 @@ export function OverviewPage({
       <WorkCards
         work={work}
         receipt={receipt}
+        readFor={readFor}
         reader={checkin?.reader ?? null}
         observedAt={observedAt}
         reload={reload}

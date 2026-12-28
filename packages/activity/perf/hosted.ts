@@ -15,7 +15,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { previewPath } from "../server/http";
+import { callerHeader, previewPath } from "../server/http";
 import {
   minimapPlotClass,
   timelineEmptyTestId,
@@ -36,7 +36,7 @@ const base = new URL(origin);
 const loopback = base.protocol === "http:" && base.hostname === "127.0.0.1";
 assert.ok(base.protocol === "https:" || loopback, "Use HTTPS, or HTTP on 127.0.0.1.");
 const headers: Record<string, string> = loopback
-  ? { "Tailscale-User-Login": "activity-preview-probe@localhost" }
+  ? { [callerHeader]: "activity-preview-probe@localhost" }
   : {};
 
 const preview = await fetch(new URL(previewPath, base), {

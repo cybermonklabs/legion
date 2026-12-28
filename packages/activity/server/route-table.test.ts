@@ -33,7 +33,7 @@ const searches: Readonly<Record<string, readonly string[]>> = {
   ],
 };
 
-test("every page's first reads resolve to GET entries in the server route table", async () => {
+async function surfaceGetPaths(): Promise<string[]> {
   const registry = registerSurfaces(await loadSurfaceModules(), () => {
     throw new Error("Reading the route table must not query the store");
   });
@@ -55,25 +55,38 @@ test("every page's first reads resolve to GET entries in the server route table"
         },
       },
     });
-    const paths = routes
+    return routes
       .filter(({ method }) => method === undefined || method === "GET")
       .map(({ path }) => path);
-    const pages = await loadFirstReads();
-    expect<string[]>(pages.map(({ path }) => path).sort()).toEqual(Object.keys(searches).sort());
-    for (const page of pages) {
-      for (const search of searches[page.path] ?? []) {
-        const address = `${page.path}${search ? `?${search}` : ""}`;
-        const { selection, queryParameters } = readAddress(page.path, search, page.queryParameters);
-        if (!selection) throw new Error(`Invalid fixture URL ${address}`);
-        const read = page.read(selection, queryParameters);
-        if (!read || !paths.includes(read.path)) {
-          throw new Error(
-            `${address} starts ${read?.path ?? "no read"}, which the server route table does not serve`
-          );
-        }
-      }
-    }
   } finally {
     model.close();
   }
+}
+
+test("every page's first reads resolve to GET entries in the server route table", async () => {
+  const paths = await surfaceGetPaths();
+  const pages = await loadFirstReads();
+  expect<string[]>(pages.map(({ path }) => path).sort()).toEqual(Object.keys(searches).sort());
+  for (const page of pages) {
+    for (const search of searches[page.path] ?? []) {
+      const address = `${page.path}${search ? `?${search}` : ""}`;
+      const { selection, queryParameters } = readAddress(page.path, search, page.queryParameters);
+      if (!selection) throw new Error(`Invalid fixture URL ${address}`);
+      const read = page.read(selection, queryParameters);
+      if (!read || !paths.includes(read.path)) {
+        throw new Error(
+          `${address} starts ${read?.path ?? "no read"}, which the server route table does not serve`
+        );
+      }
+    }
+  }
+});
+
+test("the preview deploy summary probe resolves to a GET entry in the server route table", async () => {
+  const script = await Bun.file(new URL("../deploy/activity-preview.sh", import.meta.url)).text();
+  const [, summaryUrl] = /^summary_url="([^"\r\n]+)"$/mu.exec(script) ?? [];
+  if (!summaryUrl) throw new Error("The preview deploy script has no summary_url assignment");
+  const { pathname } = new URL(summaryUrl.replace("$port", "1"));
+  const paths = await surfaceGetPaths();
+  expect(paths).toContain(pathname);
 });

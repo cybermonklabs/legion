@@ -11,7 +11,7 @@ import { loadSurfaceModules } from "../server/surface-modules";
 import { registerSurfaces } from "../server/surface-registry";
 import { fixtureSources, fixtureStore } from "./fixture";
 
-export const callerHeader = "Tailscale-User-Login";
+export { callerHeader } from "../server/http";
 export const caller = "fixture-caller:opaque_17";
 export const revision = "fixture-preview-revision-17";
 const listeningPrefix = "Activity listening at ";
@@ -96,7 +96,7 @@ interface FixtureOptions {
   store?: (from: number, to: number) => StoreReader;
 }
 
-/** Publishes a model from synthetic sources and refuses to use a partial surface publication. */
+/** Publishes a synthetic model and rejects reported surface preparation and write failures. */
 export async function withFixture<T>(
   use: (fixture: Fixture) => Promise<T>,
   { sources = fixtureSources, store = fixtureStore }: FixtureOptions = {}
@@ -110,14 +110,13 @@ export async function withFixture<T>(
     const dbPath = join(directory, "activity.sqlite");
     const model = (await fixtureRegistry(store(from, to))).openWriter(dbPath);
     let generation: Generation;
-    const failurePrefix = "Activity could not prepare";
     const failures: string[] = [];
     const logError = console.error;
     try {
       process.env.ACTIVITY_DB_PATH = dbPath;
       console.error = (...args) => {
         const [message] = args;
-        if (typeof message === "string" && message.startsWith(failurePrefix))
+        if (typeof message === "string" && /^Activity could not (?:prepare|write) /u.test(message))
           failures.push(message);
         logError(...args);
       };

@@ -149,6 +149,15 @@ main[aria-busy="true"] > :not([data-window-pending]) {
 .coverage summary::-webkit-details-marker {
   display: none;
 }
+
+@media (width < 40rem) {
+  .coverage-compact > summary {
+    min-height: 2.75rem;
+  }
+  .coverage-compact:not([open]) > summary > .coverage-metadata {
+    display: none;
+  }
+}
 .coverage-toggle {
   display: inline-flex;
   align-items: center;

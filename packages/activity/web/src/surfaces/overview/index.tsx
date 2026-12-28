@@ -23,6 +23,9 @@ import { OverviewPage } from "./page";
 import { readOverviewPage } from "./pages";
 import "./overview.css";
 
+/** The check-in read that follows the Overview answer. */
+export const overviewCheckinPath = "/api/overview/checkin";
+
 /** The Overview of a selection: the page's query and its read ahead both take these options. */
 function overviewQuery(selection: Selection, queryParameters: URLSearchParams, readRole: ReadRole) {
   return queryOptions({
@@ -74,7 +77,7 @@ function checkinQuery(
     queryFn: (context) => {
       if (!answer) throw new Error("The Overview has not loaded.");
       return readOverviewPage(
-        "/api/overview/checkin",
+        overviewCheckinPath,
         checkinSchema,
         answer.receipt,
         {
@@ -95,7 +98,11 @@ function Overview({ selection, queryParameters, setQueryParameters, onWindowRead
   const since = queryParameters.get("since");
   const observedAt = queryParameters.get("observedAt");
   const client = useQueryClient();
-  const [role, markDrawn] = usePageReadRole(selection);
+  const [pageRole, markDrawn] = usePageReadRole(selection);
+  const checkpointKey = hashKey([selection, observedAt]);
+  const [checkpointPress, setCheckpointPress] = useState<{ key: string; since: string | null }>();
+  const pressed = checkpointPress?.key === checkpointKey && checkpointPress.since === since;
+  const role = pressed ? "press" : pageRole;
   const overview = overviewQuery(selection, queryParameters, role);
   const query = useQuery({ ...overview, placeholderData: previousWindow(overview.queryKey) });
   const receipt = query.data?.receipt;
@@ -106,6 +113,15 @@ function Overview({ selection, queryParameters, setQueryParameters, onWindowRead
   }, [windowRead, onWindowRead, selection]);
   const first = checkinQuery(query.data, queryParameters, role);
   const checkin = useQuery({ ...first, placeholderData: previousWindow(first.queryKey) });
+  if (
+    checkpointPress &&
+    (!pressed ||
+      query.isError ||
+      checkin.isError ||
+      (checkin.isSuccess && !checkin.isPlaceholderData))
+  ) {
+    setCheckpointPress(undefined);
+  }
   const scope = hashKey([selection.scope]);
   const [lastDrawn, setLastDrawn] = useState<{ scope: string; readFor: string }>();
   const windowChanged =
@@ -150,6 +166,8 @@ function Overview({ selection, queryParameters, setQueryParameters, onWindowRead
     }
   );
   function setCheckpoint(value: string | null) {
+    if (value === since) return;
+    setCheckpointPress({ key: checkpointKey, since: value });
     const next = new URLSearchParams(queryParameters);
     if (value === null) next.delete("since");
     else next.set("since", value);
@@ -178,7 +196,7 @@ function Overview({ selection, queryParameters, setQueryParameters, onWindowRead
   return (
     <OverviewPage
       overview={query.data}
-      readFor={query.data.readFor}
+      readFor={pending && lastDrawn?.scope === scope ? lastDrawn.readFor : query.data.readFor}
       checkin={checkin.data}
       checkinError={checkin.error}
       checkinPending={checkin.isPending}

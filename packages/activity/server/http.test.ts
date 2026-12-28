@@ -1,16 +1,13 @@
 import { expect, test } from "bun:test";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { z } from "zod";
 import { issueKeySchema, selectionFrom, selectionParams } from "../shared/contract";
+import { revisionHeader } from "../shared/page-markers";
 import { firstGenerationGate, firstGenerationWatch } from "./first-generation";
 import { createHandler, defineRoute, healthPath, previewPath, warmingHandler } from "./http";
-import { processRow } from "./process-row";
-import { startService } from "./service.fixture";
 import { createReader } from "./sources/store";
 
 const caller = new Headers({ "Tailscale-User-Login": "operator@example.com" });
 const path = "http://localhost/api/probe";
-const directory = temporaryDirectories("activity-health");
 
 test("round-trips both roots and the rolling selector without narrowing or widening either", () => {
   const selected = selectionFrom(new URLSearchParams("root=DEMO-1&related=OTHER-7&hours=168"));
@@ -108,15 +105,15 @@ test("reports the packaged revision and opaque edge login only to authenticated 
   const url = new URL(previewPath, path);
   const unauthenticated = await handle(new Request(url));
   expect(unauthenticated.status).toBe(401);
-  expect(unauthenticated.headers.get("Activity-Revision")).toBeNull();
+  expect(unauthenticated.headers.get(revisionHeader)).toBeNull();
   const spoof = new Headers({ "Tailscale-User-Login": "untrusted, operator" });
   const rejected = await handle(new Request(url, { headers: spoof }));
   expect(rejected.status).toBe(401);
-  expect(rejected.headers.get("Activity-Revision")).toBeNull();
+  expect(rejected.headers.get(revisionHeader)).toBeNull();
   const headers = new Headers({ "Tailscale-User-Login": "operator" });
   const reply = await handle(new Request(url, { headers }));
   expect(reply.headers.get("Cache-Control")).toBe("no-store");
-  expect(reply.headers.get("Activity-Revision")).toBe("frozen-build");
+  expect(reply.headers.get(revisionHeader)).toBe("frozen-build");
   const receipt = await reply.json();
   expect(receipt).toEqual({
     revision: "frozen-build",
@@ -140,12 +137,12 @@ test("reports the packaged revision and opaque edge login only to authenticated 
   ] as const) {
     const response = await handle(new Request(new URL(pathname, url), { headers }));
     expect(response.status).toBe(status);
-    expect(response.headers.get("Activity-Revision")).toBe("frozen-build");
+    expect(response.headers.get(revisionHeader)).toBe("frozen-build");
   }
   for (const healthHeaders of [undefined, headers]) {
     const health = await handle(new Request(new URL(healthPath, url), { headers: healthHeaders }));
     expect(health.status).toBe(200);
-    expect(health.headers.get("Activity-Revision")).toBeNull();
+    expect(health.headers.get(revisionHeader)).toBeNull();
   }
 });
 
@@ -348,14 +345,14 @@ test("while the read model loads, data requests wait with a reason and readiness
   });
   const healthRequest = new Request(new URL(healthPath, path));
   const health = await handle(healthRequest);
-  expect(health.headers.get("Activity-Revision")).toBeNull();
+  expect(health.headers.get(revisionHeader)).toBeNull();
   expect([health.status, health.headers.get("Retry-After"), await health.json()]).toEqual([
     503,
     "5",
     { state: "warming", progress: 0.42, started: "this-start" },
   ]);
   const data = await handle(new Request(path, { headers: caller }));
-  expect(data.headers.get("Activity-Revision")).toBe("frozen-build");
+  expect(data.headers.get(revisionHeader)).toBe("frozen-build");
   expect([data.status, data.headers.get("Retry-After"), await data.json()]).toEqual([
     503,
     "5",
@@ -368,9 +365,9 @@ test("while the read model loads, data requests wait with a reason and readiness
   ]);
   const rejected = await handle(new Request(path));
   expect(rejected.status).toBe(401);
-  expect(rejected.headers.get("Activity-Revision")).toBeNull();
+  expect(rejected.headers.get(revisionHeader)).toBeNull();
   const preview = await handle(new Request(new URL(previewPath, path), { headers: caller }));
-  expect(preview.headers.get("Activity-Revision")).toBe("frozen-build");
+  expect(preview.headers.get(revisionHeader)).toBe("frozen-build");
   expect(await preview.json()).toEqual({
     revision: "frozen-build",
     caller: "operator@example.com",
@@ -378,7 +375,7 @@ test("while the read model loads, data requests wait with a reason and readiness
     load1: expect.any(Number),
   });
   const page = await handle(new Request("http://localhost/timeline", { headers: caller }));
-  expect(page.headers.get("Activity-Revision")).toBe("frozen-build");
+  expect(page.headers.get(revisionHeader)).toBe("frozen-build");
   expect([page.status, await page.text()]).toEqual([200, "<!doctype html>"]);
   const ready = createHandler([], { started: "this-start" });
   const answer = await ready(healthRequest);
@@ -434,21 +431,4 @@ test("first-generation health keeps the same start through warming, failure and 
     started: "first-generation-start",
   });
   expect(await ready.json()).toMatchObject({ state: "ready", started: "first-generation-start" });
-});
-
-processRow("two service starts report distinct start identities", async () => {
-  const starts: string[] = [];
-  for (let n = 0; n < 2; n++) {
-    const service = await startService(await directory());
-    try {
-      const response = await service.get(healthPath);
-      const { started } = z.object({ started: z.string().min(1) }).parse(await response.json());
-      const preview = await service.get(previewPath);
-      expect(await preview.json()).toMatchObject({ started });
-      starts.push(started);
-    } finally {
-      await service.stop();
-    }
-  }
-  expect(starts[0]).not.toBe(starts[1]);
 });

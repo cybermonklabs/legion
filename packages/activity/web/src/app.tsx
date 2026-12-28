@@ -365,8 +365,7 @@ function Navigation({
   );
 }
 
-/** Viewport width at which Activity shows the rail in place of the navigation drawer. */
-export const desktopQuery = "(min-width: 80rem)";
+const desktopQuery = "(min-width: 80rem)";
 
 export function App({ registry = browserSurfaceRegistry() }: { registry?: SurfaceRegistry }) {
   const { resolveSurface, surfaces } = registry;
@@ -502,11 +501,14 @@ export function App({ registry = browserSurfaceRegistry() }: { registry?: Surfac
             menuRef.current?.focus();
             ask(handedOver);
           }}
-          restoreFocusTo={() =>
-            matchMedia(desktopQuery).matches
-              ? railRef.current?.querySelector<HTMLAnchorElement>('a[aria-current="page"]')
-              : menuRef.current
-          }
+          restoreFocusTo={() => {
+            if (!matchMedia(desktopQuery).matches) return menuRef.current;
+            const rail = railRef.current;
+            return (
+              rail?.querySelector<HTMLAnchorElement>('a[aria-current="page"]') ??
+              rail?.querySelector<HTMLAnchorElement>("a[href]")
+            );
+          }}
         >
           <DialogPopup
             placement="left"

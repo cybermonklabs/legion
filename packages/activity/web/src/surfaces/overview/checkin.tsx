@@ -11,7 +11,11 @@ import {
   type NotMergedReason,
 } from "../../../../server/surfaces/overview/checkin/contract";
 import type { Coverage, Page, Receipt, Selection } from "../../../../shared/contract";
-import { loadingAttribute, windowKey } from "../../../../shared/page-markers";
+import {
+  loadingAttribute,
+  overviewItemClass,
+  overviewLaggingClass,
+} from "../../../../shared/page-markers";
 import { LoadError } from "../../receipt";
 import { changeEffectHref } from "../change-effect/link";
 import {
@@ -47,7 +51,7 @@ function ChangeRow({ change, selection }: { change: CheckinChange; selection: Se
   const long = change.text.length > previewLength || change.text.split("\n").length > 4;
   const statusChanged = change.status !== null && change.previousStatus !== change.status;
   return (
-    <li className="overview-item" data-event-id={change.commentId ?? change.id}>
+    <li className={overviewItemClass} data-event-id={change.commentId ?? change.id}>
       <p className="overview-item-title">
         {change.issueKey} · {changeLabel(change.kind)}
       </p>
@@ -96,7 +100,7 @@ function PullTitle({ row }: { row: CheckinMerged | CheckinOpenPull }) {
 function MergedRow({ row }: { row: CheckinMerged }) {
   const moved = row.creditAtMerge !== null && !row.issueKeys.includes(row.creditAtMerge);
   return (
-    <li className="overview-item" data-merged-pull={`${row.repository}#${row.number}`}>
+    <li className={overviewItemClass} data-merged-pull={`${row.repository}#${row.number}`}>
       <PullTitle row={row} />
       <p className="overview-meta">
         {row.repository} #{row.number} · merged <Timestamp at={row.mergedAt} />
@@ -122,7 +126,7 @@ const hours = new Intl.NumberFormat("en-GB", { maximumFractionDigits: 1 });
 function DoneIssueRow({ issue, claims }: { issue: CheckinDoneIssue; claims: Checkin["claims"] }) {
   const rest = issue.pulls.slice(foldedTitles);
   return (
-    <li className="overview-item overview-issue-row" data-done-issue={issue.key}>
+    <li className={`${overviewItemClass} overview-issue-row`} data-done-issue={issue.key}>
       <p className="overview-item-title">
         <a className="text-link dispatch-inline-link" href={issue.href}>
           {issue.key}
@@ -215,7 +219,7 @@ function DoneIssueRow({ issue, claims }: { issue: CheckinDoneIssue; claims: Chec
 function OpenPullRow({ row, cutoff }: { row: CheckinOpenPull; cutoff: string }) {
   const view = row.hold && holdView(row.hold, cutoff);
   return (
-    <li className="overview-item" data-open-pull={`${row.repository}#${row.number}`}>
+    <li className={overviewItemClass} data-open-pull={`${row.repository}#${row.number}`}>
       <PullTitle row={row} />
       <p className="overview-meta">
         {row.repository} #{row.number}
@@ -268,7 +272,7 @@ function LaggingHosts({
   if (recent.length + older.length === 0) return null;
   const hosts = (count: number) => `${formatCount(count)} host${count === 1 ? "" : "s"}`;
   return (
-    <div className="overview-muted overview-lagging" data-lagging-hosts={recent.length}>
+    <div className={`overview-muted ${overviewLaggingClass}`} data-lagging-hosts={recent.length}>
       {recent.length > 0 && (
         <details>
           <summary data-host-count={recent.length}>
@@ -299,6 +303,7 @@ function LaggingHosts({
 /** The page route reader of one check-in list, and the props `PagedRows` takes for it. */
 function listReader(
   receipt: Receipt,
+  readFor: string,
   since: string | null,
   observedAt: string | null,
   reload: () => void
@@ -317,7 +322,7 @@ function listReader(
         receipt,
         { ...query, section, cursor, ...(reason ? { reason } : {}) },
         signal,
-        { role: "press", attempt: 1, window: windowKey(receipt.window) }
+        { role: "press", attempt: 1, window: readFor }
       );
       if (result.section !== section)
         throw new Error("The server returned another check-in section.");
@@ -548,6 +553,7 @@ type ColumnProps = {
   checkin: Checkin | undefined;
   error: Error | null;
   receipt: Receipt;
+  readFor: string;
   selection: Selection;
   since: string | null;
   observedAt: string | null;
@@ -593,6 +599,7 @@ export function CheckinColumns({
   checkin,
   error,
   receipt,
+  readFor,
   since,
   observedAt,
   apply,
@@ -631,7 +638,7 @@ export function CheckinColumns({
         {hosts}
       </Card>
     );
-  const { rows } = listReader(receipt, since, observedAt, reload);
+  const { rows } = listReader(receipt, readFor, since, observedAt, reload);
   return (
     <div className="overview-columns">
       <Card
@@ -705,13 +712,14 @@ export function CheckinColumns({
 export function IssueRows({
   checkin,
   receipt,
+  readFor,
   since,
   observedAt,
   reload,
 }: Omit<ColumnProps, "selection" | "error" | "apply">) {
   if (!checkin || receipt.scope.kind === "experiments") return null;
   const { claims } = checkin;
-  const { rows } = listReader(receipt, since, observedAt, reload);
+  const { rows } = listReader(receipt, readFor, since, observedAt, reload);
   return (
     <Card id="issue-rows" title="What the agents worked on since the checkpoint">
       <p className="overview-muted">
@@ -747,6 +755,7 @@ export function IssueRows({
 export function RecordsCard({
   checkin,
   receipt,
+  readFor,
   selection,
   since,
   observedAt,
@@ -754,7 +763,7 @@ export function RecordsCard({
 }: Omit<ColumnProps, "error" | "apply">) {
   if (!checkin || receipt.scope.kind === "experiments") return null;
   const { claims } = checkin;
-  const { rows, scopeKey } = listReader(receipt, since, observedAt, reload);
+  const { rows, scopeKey } = listReader(receipt, readFor, since, observedAt, reload);
   return (
     <Card
       id="records"
@@ -788,7 +797,7 @@ export function RecordsCard({
                 {...rows("decisions", checkin.decisions, claims.records)}
                 empty="No decision requests found in these comments"
                 render={(row) => (
-                  <li className="overview-item" key={row.id} data-comment-decision={row.id}>
+                  <li className={overviewItemClass} key={row.id} data-comment-decision={row.id}>
                     <p className="overview-item-title">
                       {row.issueKey} ·{" "}
                       <a
@@ -814,7 +823,7 @@ export function RecordsCard({
                 {...rows("summaries", checkin.summaries, claims.records)}
                 empty="No earlier summary recorded"
                 render={(row) => (
-                  <li className="overview-item" key={row.id}>
+                  <li className={overviewItemClass} key={row.id}>
                     <details>
                       <summary>
                         {row.issueKey} ·{" "}

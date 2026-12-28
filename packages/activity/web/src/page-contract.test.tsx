@@ -2,6 +2,7 @@ import { afterAll, afterEach, expect, spyOn, test } from "bun:test";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { checkinSchema } from "../../server/surfaces/overview/checkin/contract";
 import { overviewFixture } from "../../server/surfaces/overview/claims-fixture";
+import { overviewSchema } from "../../server/surfaces/overview/contract";
 import { type Selection, selectionFrom, selectionParams } from "../../shared/contract";
 import {
   answerWindowAttribute,
@@ -26,10 +27,11 @@ import {
   pageReceipt,
   timelineAnswer,
 } from "../test/page-answers";
+import { flushReadAhead } from "../test/window-change";
 import { activityAddress } from "./address";
 import { activityQueryClient } from "./query-client";
 import { createSurfaceRegistry } from "./routes";
-import type { SurfaceDescriptor } from "./surface";
+import type { FirstRead, SurfaceDescriptor } from "./surface";
 import { experimentFirstRead } from "./surfaces/experiment/first-read";
 import { overviewFirstRead } from "./surfaces/overview/first-read";
 import { timelineFirstRead } from "./surfaces/timeline/first-read";
@@ -56,6 +58,10 @@ const long = { ...short, window: { hours: 168 } } satisfies Selection;
 const issue = {
   scope: { kind: "roots", roots: ["DEMO-1"] },
   window: short.window,
+} satisfies Selection;
+const project = {
+  scope: { kind: "project", project: "DEMO" },
+  window: long.window,
 } satisfies Selection;
 const sessionId = "sample-session";
 const measures = {
@@ -198,11 +204,78 @@ function open(surface: SurfaceDescriptor, selection: Selection) {
   const view = render(tree(selection));
   return {
     ...view,
+    client,
     change(next: Selection) {
       view.rerender(tree(next));
     },
   };
 }
+
+test.each([
+  { card: "issue-rows", cursor: "more-checkin" },
+  { card: "open-work", cursor: "more-work" },
+  { card: "should-move", cursor: "more-should-move" },
+])(
+  "the $card press read keeps the window of a clipped Overview selection",
+  async ({ card, cursor }) => {
+    const { path, selection } = overviewFirstRead.read(project, new URLSearchParams());
+    const raw = await fixture.get(path, {
+      root: null,
+      from: null,
+      to: null,
+      ...Object.fromEntries(selectionParams(selection)),
+    });
+    expect(raw.status).toBe(200);
+    const first = overviewSchema.parse(raw.body);
+    const { to } = first.receipt.window;
+    const from = new Date(Date.parse(to) - 48 * 3_600_000).toISOString();
+    const clipped = { from, to };
+    first.receipt.window = clipped;
+    first.work.issues.next = "more-work";
+    first.work.shouldMove.count = 2;
+    first.work.shouldMove.next = "more-should-move";
+    const { key, title, status, href } = first.work.issues.rows[0] ?? expect.unreachable();
+    first.work.shouldMove.rows = [
+      { key, title, status, href, priority: 1, priorityFrom: "own", lastChangeAt: from },
+    ];
+    const continuation = Promise.withResolvers<Response>();
+    hold = (url) => {
+      if (url.searchParams.get("cursor") === cursor) return continuation.promise;
+      if (url.pathname === path && url.searchParams.get("hours") === "168") {
+        return Promise.resolve(Response.json(first));
+      }
+      if (url.pathname.endsWith("/checkin") && url.searchParams.get("from") === from) {
+        return answer(url).then(async (response) => {
+          const checkin = checkinSchema.parse(await response.json());
+          const issues = checkin.doneByIssue ?? expect.unreachable();
+          issues.next = "more-checkin";
+          return Response.json(checkin);
+        });
+      }
+    };
+    const view = open(overview, project);
+    try {
+      const pager = await until(`the ${card} pagination control`, () =>
+        view.container.querySelector<HTMLButtonElement>(`#${card} button`)
+      );
+      expect(view.container.querySelector("main")?.getAttribute(answerWindowAttribute)).toBe(
+        answerWindowKey(clipped)
+      );
+      fireEvent.click(pager);
+      const read = await until(`the ${card} continuation`, () =>
+        reads.find(
+          ({ address }) => new URL(address, location.origin).searchParams.get("cursor") === cursor
+        )
+      );
+      const { searchParams } = new URL(read.address, location.origin);
+      expect([searchParams.get("from"), searchParams.get("to")]).toEqual([from, to]);
+      expect(read.tag).toEqual({ role: "press", attempt: 1, window: windowKey(project.window) });
+    } finally {
+      view.unmount();
+      continuation.resolve(new Response(null, { status: 400 }));
+    }
+  }
+);
 
 test("a held first read is loading and a failed read is an error", async () => {
   const pending = Promise.withResolvers<Response>();
@@ -283,19 +356,48 @@ test.each([
 ] as const)(
   "$page sends the declared number of distinct reads ahead",
   async ({ page, surface, selection }) => {
+    const queued = new Map<number, FrameRequestCallback>();
+    let nextFrame = 0;
+    const requestFrame = spyOn(globalThis, "requestAnimationFrame").mockImplementation((draw) => {
+      queued.set(++nextFrame, draw);
+      return nextFrame;
+    });
+    const cancelFrame = spyOn(globalThis, "cancelAnimationFrame").mockImplementation((id) => {
+      queued.delete(id);
+    });
+    async function runFrame() {
+      const callbacks = [...queued.values()];
+      queued.clear();
+      await act(async () => {
+        for (const draw of callbacks) draw(performance.now());
+      });
+    }
     const view = open(surface, selection);
-    const ahead = () => reads.filter(({ tag }) => tag?.role === "ahead");
-    await until(
-      "the reads ahead to settle",
-      () =>
-        ahead().length > 0 &&
-        !view.container.querySelector('[aria-busy="true"]') &&
-        ahead().length === readAheadParts[page]
-    );
-    expect(new Set(ahead().map(({ address }) => address)).size).toBe(readAheadParts[page]);
-    expect(ahead().map(({ tag }) => tag?.window)).toEqual(
-      Array.from({ length: readAheadParts[page] }, () => windowKey(long.window))
-    );
+    try {
+      await until(
+        `the ${page} content to draw`,
+        () => readPage(document, page).state === "content"
+      );
+      await until(`the ${page} read ahead to start`, async () => {
+        await runFrame();
+        return reads.some(({ tag }) => tag?.role === "ahead");
+      });
+      await until(`the ${page} reads to finish`, () => view.client.isFetching() === 0);
+      await runFrame();
+      requestFrame.mockRestore();
+      cancelFrame.mockRestore();
+      await flushReadAhead();
+      const ahead = reads.filter(({ tag }) => tag?.role === "ahead");
+      expect(ahead).toHaveLength(readAheadParts[page]);
+      expect(new Set(ahead.map(({ address }) => address)).size).toBe(readAheadParts[page]);
+      expect(ahead.map(({ tag }) => tag?.window)).toEqual(
+        Array.from({ length: readAheadParts[page] }, () => windowKey(long.window))
+      );
+    } finally {
+      view.unmount();
+      requestFrame.mockRestore();
+      cancelFrame.mockRestore();
+    }
   }
 );
 
@@ -362,16 +464,21 @@ test("choosing an experiment through the real App starts a press read", async ()
   view.unmount();
 });
 
-test.each(["experiments", "other"] as const)(
-  "the Experiment disclosure resolves for %s",
-  async (scope) => {
-    const view = open(experiment, short);
+test.each([
+  { scope: "experiments", selection: short, control: "SUMMARY" },
+  { scope: "other", selection: issue, control: "BUTTON" },
+] as const)(
+  "the Experiment press target resolves for $scope",
+  async ({ scope, selection, control }) => {
+    const view = open(experiment, selection);
     const selector = pressTargets.experiment.row?.[scope][0] ?? expect.unreachable();
     await until(
-      "the Experiment disclosure to draw",
-      () => view.container.querySelector(selector) !== null
+      "the Experiment content to draw",
+      () => readPage(document, "experiment").state === "content"
     );
-    expect(view.container.querySelectorAll(selector)).toHaveLength(1);
+    expect(
+      [...view.container.querySelectorAll(selector)].map((element) => element.tagName)
+    ).toEqual([control]);
     view.unmount();
   }
 );
@@ -409,6 +516,26 @@ test.each([true, false])(
     view.unmount();
   }
 );
+
+test("Overview links to the Experiment descriptor with the selected scope and window", async () => {
+  const descriptor: FirstRead = experimentFirstRead;
+  const originalPath = descriptor.path;
+  descriptor.path = "/example-experiments";
+  try {
+    const view = open(overview, long);
+    await until(
+      "the Overview content to draw",
+      () => readPage(document, "overview").state === "content"
+    );
+    const links = [...view.container.querySelectorAll("main a")];
+    expect(links.map((link) => link.getAttribute("href"))).toContain(
+      `${descriptor.path}?${selectionParams(long)}`
+    );
+    view.unmount();
+  } finally {
+    descriptor.path = originalPath;
+  }
+});
 
 test("Overview resolves its issue check-in disclosure", async () => {
   const view = open(overview, issue);
@@ -448,6 +575,7 @@ test.each([
         expect(row?.getAttribute(rowGroupAttribute)).toBe(group);
       }
       fireEvent.click(button);
+      return button.value;
     }
     function activePanel(tab: string) {
       const selected = view.container.querySelector(
@@ -464,10 +592,11 @@ test.each([
     expect(activePanel("time") !== null).toBe(true);
     await press("row");
     await press("role");
-    await press("inspect-session");
+    const sessionKey = await press("inspect-session");
+    expect(sessionKey).not.toBe("");
     expect(
       view.container.querySelector(`[${inspectorAttribute}]`)?.getAttribute(inspectorAttribute)
-    ).toBe(JSON.stringify(["sample-host", sessionId]));
+    ).toBe(sessionKey);
     for (const test of [
       {
         press: "tab-transcript",

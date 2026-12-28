@@ -26,6 +26,7 @@ import { activityPageOptions, useActivityPages } from "../../pages";
 import { LoadError } from "../../receipt";
 import type { SurfaceProps } from "../../surface";
 import { changeEffectHref, mergedPullChange } from "../change-effect/link";
+import { timelineReadPath } from "./first-read";
 import { markerTone } from "./plot";
 import {
   activeEffortLabel,
@@ -141,12 +142,14 @@ function Events({
   const [showAll, setShowAll] = useState(false);
   const window = showAll ? undefined : markerWindow;
   const query = useActivityPages(
-    "/api/timeline/markers",
+    `${timelineReadPath}/markers`,
     markersSchema,
     window ? { scope: selection.scope, window } : selection,
     params,
     (page) => page.markers,
-    "press"
+    "press",
+    true,
+    selection.window
   );
   const stale = isStaleGeneration(query.error);
   const rows = query.data?.pages.flatMap((page) => page.markers.rows) ?? [];
@@ -165,7 +168,11 @@ function Events({
           Events are for the issue. The source does not group events by role.
         </p>
       )}
-      {query.isPending && <p role="status">Loading events…</p>}
+      {query.isPending && (
+        <p role="status" {...{ [loadingAttribute]: "" }}>
+          Loading events…
+        </p>
+      )}
       {query.error && (
         <LoadError
           error={query.error}

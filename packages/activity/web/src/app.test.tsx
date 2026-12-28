@@ -9,7 +9,7 @@ import {
   customWindowFormAttribute,
   customWindowInputs,
   customWindowOption,
-  readPage,
+  revisionHeader,
   windowControlAttribute,
   windowKey,
 } from "../../shared/page-markers";
@@ -98,13 +98,6 @@ async function closeWithEscape(dialog: HTMLElement) {
   fireEvent.keyDown(document.activeElement ?? dialog, { key: "Escape" });
   await waitForClose(dialog, "Escape to close the dialog");
 }
-
-test("the shell reports an invalid selection as empty", () => {
-  history.replaceState(null, "", "?hours=0");
-  renderShell();
-  expect(readPage(document, "overview").state).toBe("empty");
-  expect(fetchSpy).not.toHaveBeenCalled();
-});
 
 test("the window markers let a reader submit exact UTC bounds", async () => {
   history.replaceState(null, "", "?hours=24");
@@ -342,6 +335,28 @@ test("widening from 1279 px to 1280 px closes the drawer and focuses the current
   }
 });
 
+test("widening on an unknown address moves focus into the visible rail", async () => {
+  const viewport = { width: window.innerWidth, height: window.innerHeight };
+  history.replaceState(null, "", "/unknown?hours=24");
+  setViewport(1279);
+  try {
+    const { page, element } = await openNavigation();
+    expect(within(element).queryByRole("link", { current: "page" })).toBeNull();
+    setViewport(1280);
+    await waitForClose(element, "widening to close the navigation drawer");
+    const rail = page.getByRole("complementary");
+    await getConfig().asyncWrapper(() =>
+      until("focus on a visible rail link", () =>
+        within(rail)
+          .getAllByRole("link")
+          .some((link) => link === document.activeElement)
+      )
+    );
+  } finally {
+    setViewport(viewport.width, viewport.height);
+  }
+});
+
 function setViewport(width: number, height = 800) {
   const happyDOM: { setViewport(size: { width: number; height: number }): void } = Reflect.get(
     window,
@@ -401,8 +416,6 @@ test("Ctrl+K opens the drawer on the experiment selection", async () => {
   expect(drawerSelection(dialog)).toEqual(["exp-alpha", "exp-beta"]);
   await closeWithEscape(dialog);
 });
-
-const revisionHeader = "Activity-Revision";
 
 // Fails if the shell misses a new revision or a schema rejection from a tagged Activity or Ask response.
 test.each([

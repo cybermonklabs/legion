@@ -5,6 +5,12 @@ import { createServer as createHttpServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { createServer } from "vite";
+import {
+  customWindowInputs,
+  customWindowOption,
+  pullsExperimentEmpty,
+  windowControlAttribute,
+} from "../../../../shared/page-markers";
 import { type PullsServer, servePulls } from "./pulls-fixture";
 
 const screenshots = process.argv[2];
@@ -480,19 +486,24 @@ async function laptop(api: PullsServer) {
 
   await browser("open", `${origin()}/pulls?root=DEMO-1&hours=24`);
   await totalIs(4);
-  await browser("select", 'select[aria-label="Window"]', "custom");
-  await find('input[name="from"]');
+  await browser("select", `select[${windowControlAttribute}]`, customWindowOption);
+  const customStart = `input[name="${customWindowInputs.from}"]`;
+  await find(customStart);
   assert.match(
-    String(await evaluate(`document.querySelector('input[name="from"]').value`)),
+    String(await evaluate(`document.querySelector(${JSON.stringify(customStart)}).value`)),
     /^2026-12-23T00:00/,
     "The shell starts the custom window at the bounds the server read"
   );
+  console.log("PASS /pulls: the custom window starts at the server’s lower bound");
 
   await browser("open", `${origin()}/pulls?root=DEMO-999&${window(day)}`);
   await find('main [data-empty="scope"]');
 
   await browser("open", `${origin()}/pulls?experiment=fixture-trial&hours=24`);
-  await find('main [data-empty="experiments"]');
+  const experimentMarker = Object.entries(pullsExperimentEmpty)
+    .map(([name, value]) => `[${name}=${JSON.stringify(value)}]`)
+    .join("");
+  await find(`main ${experimentMarker}`);
   assert.deepEqual(
     await evaluate(`({
       alerts: document.querySelectorAll('main [role=alert]').length,

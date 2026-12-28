@@ -3,7 +3,6 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fixtureQuery } from "../../../../server/surfaces/overview/claims-fixture";
 import type { Selection } from "../../../../shared/contract";
 import { registerDom } from "../../../test/dom";
-import { activityAddress } from "../../address";
 import { overviewFirstRead } from "./first-read";
 
 const reads: URL[] = [];
@@ -49,18 +48,22 @@ function page(since: string | null) {
 }
 
 test("moving the checkpoint makes the Overview read again with that checkpoint", async () => {
-  const initial = activityAddress(overviewFirstRead.read(selection, new URLSearchParams()));
+  const { root, from, to } = fixtureQuery;
+  const path = overviewFirstRead.read(selection, new URLSearchParams()).path;
   const checkpoint = "2026-12-23T09:00:00.000Z";
-  const changed = activityAddress(
-    overviewFirstRead.read(selection, new URLSearchParams({ since: checkpoint }))
-  );
-  const sent = () => reads.map(({ pathname, search }) => pathname + search);
+  const expectedSelection = { root, from, to };
   const view = render(page(null));
-  await until("the default checkpoint read to start", () => sent().includes(initial));
-  expect(sent()).toEqual([initial]);
-  // The shell draws the same page again when the address moves the checkpoint.
+  await until("the default checkpoint read to start", () => reads.length >= 1);
+  expect(reads.map(({ pathname }) => pathname)).toEqual([path]);
+  const initial = reads[0] ?? expect.unreachable();
+  expect(Object.fromEntries(initial.searchParams)).toEqual(expectedSelection);
   view.rerender(page(checkpoint));
-  await until("the checkpoint read to start", () => sent().includes(changed));
-  expect(sent()).toEqual([initial, changed]);
+  await until("the checkpoint read to start", () => reads.length >= 2);
+  expect(reads.map(({ pathname }) => pathname)).toEqual([path, path]);
+  const changed = reads[1] ?? expect.unreachable();
+  expect(Object.fromEntries(changed.searchParams)).toEqual({
+    ...expectedSelection,
+    since: checkpoint,
+  });
   view.unmount();
 });

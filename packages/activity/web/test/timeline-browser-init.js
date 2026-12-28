@@ -1,8 +1,8 @@
-const overviewRequests = [];
-Object.defineProperty(window, "overviewRequests", { value: overviewRequests });
+const activityReadPaths = [];
+Object.defineProperty(window, "activityReadPaths", { value: activityReadPaths });
 const send = window.fetch;
 window.fetch = (input, options) => {
   const url = new URL(input instanceof Request ? input.url : input, location.href);
-  if (url.pathname === "/api/timeline") overviewRequests.push(url.search);
+  activityReadPaths.push(url.pathname);
   return send(input, options);
 };

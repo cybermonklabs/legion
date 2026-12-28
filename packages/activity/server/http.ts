@@ -7,6 +7,7 @@ import {
   selectionFrom,
   selectionParameters,
 } from "../shared/contract";
+import { revisionHeader } from "../shared/page-markers";
 import type { FirstRead } from "../web/src/surface";
 
 /** Checks the first-read export that the server uses to preload a page's data. */
@@ -153,7 +154,7 @@ function respond(
 }
 
 function withActivityRevision(response: Response, revision: string): Response {
-  response.headers.set("Activity-Revision", revision);
+  response.headers.set(revisionHeader, revision);
   return response;
 }
 
