@@ -998,7 +998,7 @@ func TestAMergeWhoseWindowWriteAloneFailsAtTheCapLogsNothingAfterThePark(t *test
 //
 // Fails where the line of a park that failed, or of an event that names no repository of the
 // window, is any other than the whole line below: one that says the envelope was acknowledged, or
-// that the slow reconcile reads it, which reads only open pull requests, and this one is merged.
+// that the slow reconcile reads it.
 func TestAWindowEventTheWindowCouldNotRecordIsNotLoggedAsAcknowledged(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
