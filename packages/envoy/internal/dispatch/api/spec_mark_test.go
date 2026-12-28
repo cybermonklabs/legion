@@ -76,11 +76,11 @@ func TestANewRequirementOrCheckBlockIsRefusedOnAMarkedIssue(t *testing.T) {
 	announceSpecWriter(t, r, "new")
 	addSpecWriter(t, r, "new", true)
 	markAs(t, r, r.asAlice, http.StatusOK, `"requirements_as_nodes":true`)
-	req := createConversationNode(t, r, r.asAlice, requirementFrom(conversationSource(t, r, true))).Nodes[0]
+	ref := "dispatch://" + r.issue.Key + "/spec#b-r1"
 	path := "/api/v1/issues/" + r.issue.Key + "/artifacts"
 	for kind, content := range map[string]string{
 		"requirement": twoRequirements,
-		"check":       ":::check{#c1 serves=\"" + req.Address + "\" negative_control=\"Remove a row.\"}\nCount the rows.\n:::\n",
+		"check":       checkServing("c1", ref),
 	} {
 		res := r.asAlice(http.MethodPost, path, map[string]string{"name": "notes.md", "content": content})
 		if res.Code != http.StatusBadRequest || !strings.Contains(res.Body.String(), "REQUIREMENT_IS_A_NODE") ||
@@ -357,5 +357,49 @@ func TestAnApprovalOnAMarkedIssueStandsByDigestNotVersion(t *testing.T) {
 	}
 	if editions != 1 {
 		t.Fatalf("recorded %d requests for changes, want one", editions)
+	}
+}
+
+func TestAnUnregisteredWriterCannotChangeAMarkedRequirement(t *testing.T) {
+	t.Parallel()
+	r := newSettleRig(t)
+	ctx := t.Context()
+	announceSpecWriter(t, r, "new")
+	addSpecWriter(t, r, "new", true)
+	node := createConversationNode(t, r, r.asAlice, requirementFrom(conversationSource(t, r, true))).Nodes[0]
+	id := strings.TrimPrefix(node.Address, "dispatch://requirement/")
+	conn, err := r.database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	rows, err := conn.Query(ctx, `select pg_get_triggerdef(oid) from pg_trigger where tgrelid='graph_tuples'::regclass and not tgisinternal order by tgname`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var definition string
+		if err := rows.Scan(&definition); err != nil {
+			t.Fatal(err)
+		}
+		t.Log(definition)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	const legacy = `insert into graph_tuples (from_kind,from_id,kind,to_kind,to_id,at,who,source_event,asserted)
+		values ('requirement',$1,'text','value',$2,clock_timestamp(),'{"kind":"user","id":"alice"}',0,true)`
+	if _, err := conn.Exec(ctx, legacy, id, "Before the mark"); err != nil {
+		t.Fatal(err)
+	}
+	markAs(t, r, r.asAlice, http.StatusOK, `"requirements_as_nodes":true`)
+	before := takeSpecSnapshot(t, r)
+	_, err = conn.Exec(ctx, legacy, id, "After the mark")
+	var refusal *pgconn.PgError
+	if !errors.As(err, &refusal) || refusal.Code != "23514" || !strings.Contains(refusal.Message, "spec-query-heads") {
+		t.Errorf("an unregistered writer bypassed the committed mark: %v", err)
+	}
+	if after := currentSpecification(t, r); after.Digest != before.Digest || after.Revision != before.Revision || len(after.Requirements) != 1 || after.Requirements[0].Text != "Before the mark" {
+		t.Fatalf("the rollback writer changed the reviewed answer: %d -> %d, %+v", before.Revision, after.Revision, after.Requirements)
 	}
 }

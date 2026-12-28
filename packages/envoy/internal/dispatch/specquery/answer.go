@@ -243,7 +243,7 @@ func newestResults(ctx context.Context, tx pgx.Tx, issue string) (map[string]*Re
 		if err := rows.Scan(&r.ID, &r.IssueKey, &r.Project, &r.CheckIssueKey, &r.CheckBlockID, &r.CheckVersion,
 			&r.CheckSHA256, &r.Role, &r.Surface, &r.Run, &r.Observed, &r.CommitSHA, &r.NegativeControl,
 			&r.Failed, &r.Skipped, &r.Excluded, &r.Verdict, &r.Screenshots, &r.Session, &r.Actor, &r.CreatedAt,
-			&r.Failed, &r.Skipped, &r.Excluded, &r.Verdict, &r.Screenshots, &r.Session, &r.Actor, &r.CreatedAt, &r.EventSeq, &r.CarriedFrom, &r.Retracted); err != nil {
+			&r.EventSeq, &r.CarriedFrom, &r.Retracted); err != nil {
 			return nil, err
 		}
 		byID[r.CheckBlockID] = r
