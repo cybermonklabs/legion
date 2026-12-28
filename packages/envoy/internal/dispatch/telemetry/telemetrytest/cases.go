@@ -438,8 +438,9 @@ func (c Case) deliveredAgain(t testing.TB, s *Store, publish Publish, send Sende
 				heldOn++
 			}
 		}
-		made := received[d] - baseline[d].received
-		t.Logf("%s: first way: the reader received %d messages from %s for %d held messages", name, made, d.name, heldOn)
+		dropped := received[d].dropped - baseline[d].dropped
+		made := received[d].received - baseline[d].received - dropped
+		t.Logf("%s: first way: the reader received %d messages from %s for %d held messages, beside %d that it dropped", name, made, d.name, heldOn, dropped)
 		if made < 2*heldOn {
 			t.Errorf("%s: first way: the reader received %d messages from %s for %d held messages, want each at least twice", name, made, d.name, heldOn)
 		}
@@ -452,9 +453,9 @@ func (c Case) deliveredAgain(t testing.TB, s *Store, publish Publish, send Sende
 		t.Logf("%s: first way: the message on %s is %s copies in events.bus, inserted at %s; the first was inserted %s ms after its envelope's issued_at", name, message.Subject, row[0], row[1], row[2])
 	}
 	for _, message := range sent.Messages {
-		if _, _, ok := testnatsstream.DurableOf(s.Carried, message.Subject); !ok {
+		if !s.keeps(message.Subject) {
 			if copies := s.count(t, "SELECT count() FROM events.bus WHERE "+copiesOf(message)); copies != 0 {
-				t.Errorf("%s: the message on %s, which no durable reads, is %d rows of events.bus", name, message.Subject, copies)
+				t.Errorf("%s: the message on %s, of which the event store keeps no row, is %d rows of events.bus", name, message.Subject, copies)
 			}
 		}
 	}
@@ -687,8 +688,8 @@ func (c Case) heldSubjects(t testing.TB, s *Store, publishes ...Publish) []strin
 			t.Fatalf("%s: %v", c.publishName(publish), err)
 		}
 		for _, message := range planned {
-			if _, _, ok := testnatsstream.DurableOf(s.Carried, message.Subject); !ok {
-				t.Logf("%s: no durable of the event store reads %s, so the publish there is not held", c.publishName(publish), message.Subject)
+			if !s.keeps(message.Subject) {
+				t.Logf("%s: the event store keeps no row of a message on %s, so the publish there is not held", c.publishName(publish), message.Subject)
 				continue
 			}
 			if !slices.Contains(subjects, message.Subject) {
@@ -702,11 +703,16 @@ func (c Case) heldSubjects(t testing.TB, s *Store, publishes ...Publish) []strin
 func (s *Store) read(messages []Message) []Message {
 	var read []Message
 	for _, message := range messages {
-		if _, _, ok := testnatsstream.DurableOf(s.Carried, message.Subject); ok {
+		if s.keeps(message.Subject) {
 			read = append(read, message)
 		}
 	}
 	return read
+}
+
+func (s *Store) keeps(subject string) bool {
+	_, _, read := testnatsstream.DurableOf(s.Carried, subject)
+	return read && !contracts.UnderPerSessionFormPrefix(subject)
 }
 
 func (s *Store) storedOn(t testing.TB, subjects []string) map[string]uint64 {
@@ -723,28 +729,33 @@ func (s *Store) storedOn(t testing.TB, subjects []string) map[string]uint64 {
 	return stored
 }
 
-type deliveryCount struct {
-	received, stored uint64
+type readerCount struct {
+	received, dropped uint64
 }
 
-func (s *Store) receivedBy(t testing.TB, subjects []string) map[durable]uint64 {
+type deliveryCount struct {
+	readerCount
+	stored uint64
+}
+
+func (s *Store) receivedBy(t testing.TB, subjects []string) map[durable]readerCount {
 	t.Helper()
-	deliveries := make(map[durable]uint64)
+	deliveries := make(map[durable]readerCount)
 	if len(subjects) == 0 {
 		return deliveries
 	}
-	counts := s.inputCounts(t)
+	counts, dropped := s.readerCounts(t)
 	for _, subject := range subjects {
 		d := durableOf(s, subject)
-		label := "clickhouse_notifications"
+		label, droppedOf := "clickhouse_notifications", dropped
 		if d.stream == testnatsstream.CIStream {
-			label = "clickhouse_ci"
+			label, droppedOf = "clickhouse_ci", 0
 		}
 		count, ok := counts[label]
 		if !ok {
 			t.Fatalf("the reader exported no input_received counter for %s: %v", label, counts)
 		}
-		deliveries[d] = count
+		deliveries[d] = readerCount{received: count, dropped: droppedOf}
 	}
 	return deliveries
 }
@@ -761,27 +772,27 @@ func (s *Store) deliveryBaseline(t testing.TB, subjects []string) map[durable]de
 		s.Settle(t)
 		counts := make(map[durable]deliveryCount, len(received))
 		for d, count := range received {
-			counts[d] = deliveryCount{received: count, stored: s.streamCopies(t, d)}
+			counts[d] = deliveryCount{readerCount: count, stored: s.streamCopies(t, d)}
 		}
 		return counts, maps.Equal(received, s.receivedBy(t, subjects))
 	})
 }
 
-func (s *Store) awaitEveryDelivery(t testing.TB, name string, subjects []string, before map[durable]deliveryCount) map[durable]uint64 {
+func (s *Store) awaitEveryDelivery(t testing.TB, name string, subjects []string, before map[durable]deliveryCount) map[durable]readerCount {
 	t.Helper()
 	deadline := time.Now().Add(redeliveryDeadline)
-	var delivered map[durable]uint64
-	testwait.Until(t, name+": first way: a copy in events.bus of each delivery, and no insert the reader still runs", func() (string, bool) {
+	var delivered map[durable]readerCount
+	testwait.Until(t, name+": first way: a copy in events.bus of each delivery that the reader keeps, and no insert it still runs", func() (string, bool) {
 		delivered = s.receivedBy(t, subjects)
 		short := ""
 		for d, after := range delivered {
 			total := s.streamCopies(t, d)
 			base := before[d]
-			if after < base.received || total < base.stored {
+			if after.received < base.received || after.dropped < base.dropped || total < base.stored {
 				t.Fatalf("%s: delivery counters or bus rows went backwards for %s", name, d.name)
 			}
-			if copies, received := total-base.stored, after-base.received; copies < received {
-				short = fmt.Sprintf("the reader received %d messages from %s and events.bus holds %d copies", received, d.name, copies)
+			if copies, received, dropped := total-base.stored, after.received-base.received, after.dropped-base.dropped; copies+dropped < received {
+				short = fmt.Sprintf("the reader received %d messages from %s and dropped %d, and events.bus holds %d copies", received, d.name, dropped, copies)
 			}
 		}
 		if short == "" {
