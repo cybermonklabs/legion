@@ -526,16 +526,21 @@ func TestAFrameWithNoRoomForTheKeyLosesTheNoticeAlone(t *testing.T) {
 		reason bus.RelayGapReason
 		owed   string
 		front  bool
-		gap    string
+		want   []string
 	}{
-		{"beside a repository gap", bus.RelayGapRepositoryWithheld, "a-mark", false, "true"},
-		{"beside the front's gap", bus.RelayGapRetention, "", true, "true"},
-		{"alone", bus.RelayGapRetention, "", false, ""},
+		{"beside a repository gap", bus.RelayGapRepositoryWithheld, "a-mark", false, []string{"true", "repository_withheld"}},
+		{"beside a repository gap that the notice's own gap had joined", bus.RelayGapRetention, "a-mark", false, []string{"true", "repository_withheld"}},
+		{"beside the front's gap", bus.RelayGapRetention, "", true, []string{"", ""}},
+		{"alone", bus.RelayGapRetention, "", false, []string{"", ""}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			ctx := testwait.Context(t)
 			msg := bus.SessionMessage{Subject: contracts.LegacyAgentSubject(sessionID), StreamSeq: uint64(i) + 1, Delivered: 1, StoredAt: time.Now(), SessionAcker: &tokenRowAcker{}}
-			header := bus.RelayFrameHeader(msg.Subject, msg.StreamSeq, streamID, msg.Delivered, msg.StoredAt, true, row.reason)
+			kept := row.reason
+			if row.owed != "" {
+				kept = bus.RelayGapRepositoryWithheld
+			}
+			header := bus.RelayFrameHeader(msg.Subject, msg.StreamSeq, streamID, msg.Delivered, msg.StoredAt, true, kept)
 			msg.Data = bytes.Repeat([]byte("x"), int(rig.harness.client.Conn.MaxPayload())-bus.MessageBytes(&natsgo.Msg{Header: header}))
 			notice := &expiryNotice{key: session.ExpiryKey{StreamID: streamID, Sequence: 7}, confirms: true, front: row.front}
 			if err := rig.relays.publishFrame(ctx, &relayRun{sessionID: sessionID}, msg, streamID, true, row.reason, row.owed, notice); err != nil {
@@ -548,8 +553,8 @@ func TestAFrameWithNoRoomForTheKeyLosesTheNoticeAlone(t *testing.T) {
 			if len(frame.Data) != len(msg.Data) || frame.Header.Get(bus.RelayHeaderGapStreamSeq) != "" {
 				t.Fatalf("UNKNOWN: the frame holds %d bytes and the key %q, want the whole message's %d bytes and no key", len(frame.Data), frame.Header.Get(bus.RelayHeaderGapStreamSeq), len(msg.Data))
 			}
-			if gap := frame.Header.Get(bus.RelayHeaderGap); gap != row.gap {
-				t.Errorf("the frame carries %s %q, want %q", bus.RelayHeaderGap, gap, row.gap)
+			if mark := []string{frame.Header.Get(bus.RelayHeaderGap), frame.Header.Get(bus.RelayHeaderGapReason)}; !slices.Equal(mark, row.want) {
+				t.Errorf("the frame carries the gap and the reason %q, want %q", mark, row.want)
 			}
 		})
 	}

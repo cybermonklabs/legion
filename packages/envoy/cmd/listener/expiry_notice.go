@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -60,6 +61,13 @@ type expiryNotice struct {
 	key      session.ExpiryKey
 	confirms bool
 	front    bool
+}
+
+func gapWithoutNotice(front bool, owed string) (bool, bus.RelayGapReason) {
+	if !front && owed != "" {
+		return true, bus.RelayGapRepositoryWithheld
+	}
+	return front, bus.RelayGapRetention
 }
 
 func expiryPending(expiry *session.KnownExpiry) bool {

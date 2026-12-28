@@ -1231,8 +1231,10 @@ While the session has no entry, no notice ends as told.
 An entry that an earlier build wrote says nothing, which counts as a client that does not confirm.
 In a rolling deploy, a listener of an earlier build keeps what the entry said of the client before, until the session registers with a listener that knows the field.
 
-The room kept for the relay's headers (`bus.RelayFrameHeaderBytes`) holds no key, so a frame with no room for one goes out without it, and without `Envoy-Gap` too where the notice was its only gap.
+The room kept for the relay's headers (`bus.RelayFrameHeaderBytes`) holds no key, so a frame with no room for one goes out without its notice: without the key, and with `Envoy-Gap` only where it also carries the edge's repository mark.
 The session's next registration repeats the notice.
+A frame loses its notice in the same way once the session may no longer read it, or has confirmed it.
+The front's gap goes with the notice, since its key tells it again; a client that does not confirm has no key, so its frame keeps that gap (`gapWithoutNotice`).
 
 #### The resume point's gap
 
