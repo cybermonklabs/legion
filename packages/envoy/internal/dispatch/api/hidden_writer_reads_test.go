@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/listenerwire"
 )
@@ -38,7 +39,12 @@ type writerReader struct {
 
 func newWriterScene(t *testing.T, intercepts ...func(http.ResponseWriter, *http.Request) bool) *writerScene {
 	t.Helper()
-	rig, posts := newHiddenReadsRig(t, intercepts...)
+	return newWriterSceneWith(t, nil, intercepts...)
+}
+
+func newWriterSceneWith(t *testing.T, embedder embed.Embedder, intercepts ...func(http.ResponseWriter, *http.Request) bool) *writerScene {
+	t.Helper()
+	rig, posts := newHiddenReadsRigWith(t, embedder, intercepts...)
 	for token, project := range map[string]string{openCredential: brokerTestProject, hiddenCredential: privateTestProject} {
 		answer := liveNamedToken(rig.caller.jkt)
 		answer.Session, answer.Projects = readShown, []string{project}
@@ -193,6 +199,37 @@ func TestAReadByAnAgentsIDLeavesOutAnEntryThatHidesItsWriter(t *testing.T) {
 	}
 }
 
+// TestAMeaningSearchByAuthorLeavesOutAnEntryThatHidesItsWriter: no entry holds the word that is searched for, so each is
+// found by its meaning alone.
+func TestAMeaningSearchByAuthorLeavesOutAnEntryThatHidesItsWriter(t *testing.T) {
+	t.Parallel()
+	embedder := &fakeEmbedder{vectors: map[string][]float32{"wibbleflorp": queryVector()}}
+	scene := newWriterSceneWith(t, embedder)
+	entries := map[string][]string{}
+	for index, credential := range []string{hiddenCredential, openCredential} {
+		ask := scene.ask(t, credential, scene.posts.issue, "What waits for "+credential+"?")
+		message := scene.write(t, credential, http.MethodPost, "/api/v1/issues/"+scene.posts.issue+"/messages", map[string]any{"body": "A note with " + credential})
+		entries[credential] = []string{ask, message}
+		windowOwedOwners(t, scene.deps)
+		embedWindowsAs(t, scene.database, embedder, "ask_part", "ask/"+ask, angledVector(0.9, 2+2*index))
+		embedWindowsAs(t, scene.database, embedder, "message_block", "message/"+message, angledVector(0.9, 3+2*index))
+	}
+	processAllPending(t, scene.database, embedder)
+	scene.makePrivate(t)
+	for _, reader := range scene.readers() {
+		for _, path := range []string{"/api/v1/search/results", "/api/v2/search-results"} {
+			body := reader.read(t, path+"?q=wibbleflorp&author="+readShown).Body.String()
+			for credential, want := range map[string]bool{openCredential: true, hiddenCredential: reader.inside} {
+				for _, entry := range entries[credential] {
+					if strings.Contains(body, entry) != want {
+						t.Errorf("%s searches on %s by the agent's id and finds the entry %s written with %s: %t, want %t: %s", reader.name, path, entry, credential, !want, want, body)
+					}
+				}
+			}
+		}
+	}
+}
+
 // TestWhatIsCountedForAnAgentLeavesOutAnEntryThatHidesItsWriter: the agent asks in the open, and then asks and claims the
 // issue with the hidden credential. On a second issue it wrote with the hidden one alone. Its place among the
 // collaborators, its open questions and its last activity follow the entries whose writer the reader sees.
@@ -326,6 +363,11 @@ func TestTheAnswersForAnAgentLeaveOutWhatOnlyAHiddenEntryExplains(t *testing.T) 
 	claim(openClaim, openCredential, http.MethodPost)
 	openComment := openClaim.comment(t, map[string]any{"body": "Please add a test."}, "alice")
 
+	// The claim that the delivery followed is younger than the comment, so once it has ended nothing says why the agent got it.
+	lateClaim := on("An open claim after the comment")
+	lateComment := lateClaim.comment(t, map[string]any{"body": "Please add a line."}, "alice")
+	claim(lateClaim, openCredential, http.MethodPost)
+
 	claimedQuestion := on("A hidden question under an open claim")
 	claim(claimedQuestion, openCredential, http.MethodPost)
 	underClaim := scene.ask(t, hiddenCredential, claimedQuestion.issue, "Which cache?")
@@ -350,7 +392,7 @@ func TestTheAnswersForAnAgentLeaveOutWhatOnlyAHiddenEntryExplains(t *testing.T) 
 	threadReply := thread.comment(t, map[string]any{"body": "Green, I think.", "reply_to": root}, "alice")
 	scene.posts.publishOutbox(t)
 
-	explained := []string{joinedQuestion, openComment, underClaim, mention, targeted}
+	explained := []string{joinedQuestion, openComment, lateComment, underClaim, mention, targeted}
 	every := append(slices.Clone(explained), hiddenQuestion, hiddenClaimComment, followedQuestion, threadReply)
 	idsOf := func(items []displaymodel.SessionAnswerWithTrees) []string {
 		ids := make([]string, len(items))
@@ -362,7 +404,8 @@ func TestTheAnswersForAnAgentLeaveOutWhatOnlyAHiddenEntryExplains(t *testing.T) 
 	}
 	names := map[string]string{
 		hiddenQuestion: "the hidden question", joinedQuestion: "the hidden question with an open comment", openComment: "the comment under an open claim",
-		underClaim: "the hidden question under an open claim", hiddenClaimComment: "the comment under a hidden claim", mention: "the mention under a hidden claim",
+		lateComment: "the comment before an open claim",
+		underClaim:  "the hidden question under an open claim", hiddenClaimComment: "the comment under a hidden claim", mention: "the mention under a hidden claim",
 		targeted: "the message to the agent", followedQuestion: "the question with a hidden follow", threadReply: "the reply in a thread with a hidden follow",
 	}
 	named := func(ids []string) []string {
@@ -426,6 +469,7 @@ func TestTheAnswersForAnAgentLeaveOutWhatOnlyAHiddenEntryExplains(t *testing.T) 
 	}
 
 	claim(openClaim, openCredential, http.MethodDelete)
+	claim(lateClaim, openCredential, http.MethodDelete)
 	claim(claimedQuestion, openCredential, http.MethodDelete)
 	claim(hiddenClaim, hiddenCredential, http.MethodDelete)
 	scene.write(t, hiddenCredential, http.MethodDelete, follower, nil)
