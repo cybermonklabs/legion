@@ -1469,6 +1469,9 @@ func (o *Outbox) publishFallbackCopies(ctx context.Context, hold fence) (full, f
 	}
 	for _, item := range sent {
 		err := awaitAnswer(ctx, item.answer)
+		if err == nil && item.out.forward == nil {
+			deps.observeSend(plainSendKind(item.out.item.Topic), eventCreatedAt(item.out.item), deps.now())
+		}
 		probeFailed = probeFailed || errors.Is(err, errHandoverProbeFailed)
 		verdict := judgeSend(ctx, deps, err, item.out.forward, "fallback copy",
 			"comment_id", item.held.commentID, "destination", item.held.destination)
