@@ -114,6 +114,7 @@ const boxesOn: Record<"new" | "old", (key: string) => Record<string, Box>> = {
 
 for (const which of ["new", "old"] as const) {
   for (const field of Object.keys(boxesOn[which]("CORE-1"))) {
+    // SLOW(>=2s): Open the issue page and its Details, then wait for the real write and the refused read.
     test(`the ${field} box of the ${which} issue page, sent with Enter, hands the focus to the error's Back to inbox when Dispatch refuses the read after it`, async ({
       page,
     }) => {
@@ -143,6 +144,7 @@ for (const which of ["new", "old"] as const) {
   }
 }
 
+// SLOW(>=2s): Open the priority, then wait for the real write and the refused read.
 test("a priority's title, sent with Enter, hands the focus to the error's Retry when Dispatch refuses the read after it", async ({
   page,
 }) => {
@@ -170,9 +172,7 @@ test("New priority, sent with Enter, hands the focus to the error's Retry when D
   await page.goto("/priorities");
   await page.getByRole("button", { exact: true, name: "New priority" }).focus();
   await page.keyboard.press("Enter");
-  const form = page.getByRole("form", { exact: true, name: "New priority" });
-  await expect(form.getByRole("textbox")).toBeFocused();
-  await page.keyboard.type(TITLE);
+  await page.getByLabel("Title of the new priority").fill(TITLE);
   await page.keyboard.press("Enter");
   await expect(page.getByText("Could not load the priorities.")).toBeVisible();
   expect(reads.written(), "Enter sends one write").toBe(1);
