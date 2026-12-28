@@ -216,6 +216,8 @@ var HelperSites = map[string][]string{
 	"internal/dispatch/docs/room_appends.go":                         {"appendRoomTx"},
 	"internal/dispatch/docs/settlement.go":                           {"lockSettlementFence"},
 	"internal/dispatch/embedqueue/counts.go":                         {"countsLock", "lockCounts"},
+	"internal/dispatch/github/link_flow.go":                          {"lockPendingLink"},
+	"internal/dispatch/github/snippets.go":                           {"lockSnippetCachePublication"},
 	"internal/dispatch/goingrun/lease.go":                            {"instanceLock", "lockInstanceRuns"},
 	"internal/dispatch/goingrun/run.go":                              {"lockPersonRuns", "personLock"},
 	"internal/dispatch/graphcensus/backfill_asks.go":                 {"askRowsLock", "lockOwedAsks"},
@@ -237,8 +239,6 @@ var HelperSites = map[string][]string{
 	"internal/dispatch/refs/item_blocks.go":                          {"queueStateLock"},
 	"internal/dispatch/refs/pull_request_lock.go":                    {"PullRequestHeadLock", "PullRequestHeadsLock"},
 	"internal/dispatch/store/accessrule/access_rule.go":              {"lockSessionOwnersSQL"},
-	"internal/dispatch/store/github_link_flow.go":                    {"lockPendingLink"},
-	"internal/dispatch/store/github_snippets.go":                     {"lockSnippetCachePublication"},
 	"internal/dispatch/store/machine_login_revocations.go":           {"LockMachineLoginApprovals"},
 	"internal/dispatch/store/ownerlock.go": {
 		"OwnerLockStatement", "OwnersLockShared", "QueueLockOwner", "ownerLock", "ownerLockExclusive",
@@ -366,6 +366,17 @@ var Exemptions = map[string]map[string][]exemption{
 			{"from projects where key = $1 for no key update", rowLockReadsItsAnswer},
 			{"from artifacts where id = $1 and issue_key is null for no key update", rowLockReadsItsAnswer},
 			{"from issues where key = $1 for no key update", rowLockReadsItsAnswer}}},
+	"internal/dispatch/github/connection_refresh.go": {
+		"refreshStands": {{"select state = 'connected' and access_token is not distinct from $3 from github_connections", rowLockReadsItsAnswer}}},
+	"internal/dispatch/github/connections.go": {
+		"Unlink": {{"and state <> 'unlinked' for update", rowLockReadsItsAnswer}}},
+	"internal/dispatch/github/link_flow.go": {
+		"CompleteLink": {{"and state = 'connected' and connection_generation = $3 for update", rowLockReadsItsAnswer}}},
+	"internal/dispatch/github/snippets.go": {
+		"Publish": {
+			{"select generation from github_repository_generations where repository = $1 for update", rowLockReadsItsAnswer},
+			{"select lease_until > clock_timestamp() from github_read_claims", rowLockReadsItsAnswer},
+			{"select true from github_connections where issuer = $1", rowLockReadsWhetherARowAnswered}}},
 	"internal/dispatch/goingrun/lease.go": {
 		"ReleaseInstance": {{"select id::text from going_runs where lease_owner = $1 and state = 'working' order by id for no key update", rowLockReadsItsAnswer}},
 		"ReserveDecision": {{"with held as materialized ( select id, lease_ends_at,", lockInsideALargerStatement}},
@@ -437,17 +448,6 @@ var Exemptions = map[string]map[string][]exemption{
 		"SeedOneSourceBatch":       {{"select kind, after_id::text from refs_one_source_seed_cursor where done_at is null order by position limit 1 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/store/embeddings_write_counts_triggers.go": {
 		"InstallEmbeddingsWriteCountsTriggers": {{"lock table public.embeddings in share row exclusive mode", lockUnderABoundOfItsOwn}}},
-	"internal/dispatch/store/github_connection_refresh.go": {
-		"refreshStands": {{"select state = 'connected' and access_token is not distinct from $3 from github_connections", rowLockReadsItsAnswer}}},
-	"internal/dispatch/store/github_connections.go": {
-		"Unlink": {{"and state <> 'unlinked' for update", rowLockReadsItsAnswer}}},
-	"internal/dispatch/store/github_link_flow.go": {
-		"CompleteLink": {{"and state = 'connected' and connection_generation = $3 for update", rowLockReadsItsAnswer}}},
-	"internal/dispatch/store/github_snippets.go": {
-		"Publish": {
-			{"select generation from github_repository_generations where repository = $1 for update", rowLockReadsItsAnswer},
-			{"select lease_until > clock_timestamp() from github_read_claims", rowLockReadsItsAnswer},
-			{"select true from github_connections where issuer = $1", rowLockReadsWhetherARowAnswered}}},
 	"internal/dispatch/store/meaning_vectors_partitions.go": {
 		"attachMeaningVectorPartitionInTx": {{"lock table public.meaning_vectors_default in access exclusive mode", lockUnderABoundOfItsOwn}}},
 	"internal/dispatch/store/peoplestore/browser_principals.go": {
