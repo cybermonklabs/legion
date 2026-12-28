@@ -171,9 +171,10 @@ const timingsScript = `(() => {
   const resources = performance.getEntriesByType("resource")
     .filter((entry) => { const path = new URL(entry.name).pathname;
       return path.startsWith("/assets/") || path.startsWith("/api/"); })
-    .map((entry) => ({ path: new URL(entry.name).pathname, start: at(entry.startTime),
-      end: at(entry.responseEnd), transfer: entry.transferSize, body: entry.encodedBodySize,
-      decoded: entry.decodedBodySize }));
+    .map((entry) => { const url = new URL(entry.name);
+      return { path: url.pathname, ...(url.pathname.startsWith("/api/") ? { query: url.search } : {}),
+        initiator: entry.initiatorType, start: at(entry.startTime), end: at(entry.responseEnd),
+        transfer: entry.transferSize, body: entry.encodedBodySize, decoded: entry.decodedBodySize }; });
   return JSON.stringify({
     fetchStart: at(n.fetchStart), dnsStart: at(n.domainLookupStart), dnsEnd: at(n.domainLookupEnd),
     connectStart: at(n.connectStart), tlsStart: at(n.secureConnectionStart),
@@ -275,11 +276,16 @@ async function firstContent(cdp: Cdp, tab: Tab) {
     tab,
     `new Promise((done) => { const wait = () => window.__speedPaint ? done(window.__speedPaint) : setTimeout(wait, 20); wait(); })`
   );
-  const timings = JSON.parse(await evaluate<string>(cdp, tab, timingsScript));
+  const timings: { resources: { path: string; query?: string }[] } = JSON.parse(
+    await evaluate<string>(cdp, tab, timingsScript)
+  );
   return {
     ms: paint?.ms === null || paint === null ? null : Math.round(paint.ms),
     state: paint?.state,
     timings,
+    reads: timings.resources
+      .filter(({ path }) => path.startsWith("/api/"))
+      .map(({ path, query }) => `${path}${query ?? ""}`),
   };
 }
 
@@ -379,6 +385,8 @@ interface Sample {
   bound?: number;
   state?: string;
   timings?: unknown;
+  /** The API reads of a load, path and query, in the order the browser sent them. */
+  reads?: string[];
 }
 
 const results: Sample[] = [];
@@ -483,6 +491,7 @@ async function measureCell(
         bound: loadBoundMs,
         state: paint.state,
         timings: paint.timings,
+        reads: paint.reads,
       });
       if (control || paint.state !== "content") continue;
       const pressed = await press(cdp, tab, page, size);
@@ -583,6 +592,9 @@ const summary = {
     1
   ),
   pressesWithoutTarget: unknown.length,
+  // A read sent twice by one load: the server's preload named a read the page did not send.
+  loadsWithRepeatedRead: loads.filter(({ reads = [] }) => new Set(reads).size !== reads.length)
+    .length,
   windowChanges: measured.filter((r) => r.kind === "window").length,
   windowChangesOver: measured.filter((r) => r.kind === "window" && over.includes(r)).length,
   delayControl: values["no-control"]
