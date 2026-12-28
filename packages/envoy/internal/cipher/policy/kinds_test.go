@@ -343,7 +343,7 @@ func TestANarrowedSecretIsServedThroughExactlyOneProfileWithAnAllow(t *testing.T
 		if !strings.Contains(refusal.Detail, "no profile names it") {
 			t.Errorf("the refusal's detail %q does not say no profile names it", refusal.Detail)
 		}
-		_, err := served(t, true).Evaluate("GITHUB_ENTERPRISE_ADMIN", policy.Requester{Operator: appOwner})
+		_, err := served(t, true).Evaluate("GITHUB_ENTERPRISE_ADMIN", policy.Requester{Operator: appOwner}, policy.Lifetime{})
 		if !errors.Is(err, policy.ErrProfileRefused) || !strings.Contains(err.Error(), policy.ReasonProxyNarrowedProfiles) {
 			t.Errorf("Evaluate(GITHUB_ENTERPRISE_ADMIN) = %v; want ErrProfileRefused naming %s", err, policy.ReasonProxyNarrowedProfiles)
 		}
@@ -397,7 +397,7 @@ func TestANarrowedSecretIsServedThroughExactlyOneProfileWithAnAllow(t *testing.T
 		if got := servedProfile(t, set, "GEA_LIMITS"); len(got.ProxyAllow()) != 5 {
 			t.Errorf("GEA_LIMITS = %+v; want its five rows", got)
 		}
-		if _, err := set.Evaluate("GITHUB_ENTERPRISE_ADMIN", policy.Requester{Operator: appOwner}); !errors.Is(err, policy.ErrServedOnlyAsProfiles) {
+		if _, err := set.Evaluate("GITHUB_ENTERPRISE_ADMIN", policy.Requester{Operator: appOwner}, policy.Lifetime{}); !errors.Is(err, policy.ErrServedOnlyAsProfiles) {
 			t.Errorf("Evaluate(GITHUB_ENTERPRISE_ADMIN) = %v; want ErrServedOnlyAsProfiles", err)
 		}
 		if refusal, refused := set.Refused[policytest.ID("GITHUB_ENTERPRISE_ADMIN")]; refused {

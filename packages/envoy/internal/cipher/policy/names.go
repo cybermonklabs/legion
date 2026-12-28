@@ -6,6 +6,8 @@ import (
 	"regexp"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 )
 
 // namePattern is an uppercase name a session asks for: an environment variable's name. Its slug,
@@ -23,8 +25,8 @@ const MaxDottedName = 200
 // names (TagProxy) or, for a profile, the kind its source's proxy tag names, or else its own proxy
 // string. The first label of a dotted name is its kind, so github.legion is behind the kind
 // github. A name behind no such kind takes no kind rule, the kind of its own that a file of no
-// kinds serves a proxy block behind (blockKindName) included, and an uppercase name has no label.
-// Its detail names the label and the kind.
+// kinds serves a proxy block behind (policyrev.PrivateKindName) included, and an uppercase name has
+// no label. Its detail names the label and the kind.
 const ReasonNameKindMismatch = "name-kind-mismatch"
 
 // ErrNameInvalid is a name no secret under the prefix can carry, so no lookup is made for it. Each
@@ -168,4 +170,14 @@ func slugOf(name string) string {
 		return strings.ReplaceAll(name, ".", "_")
 	}
 	return strings.ReplaceAll(strings.ToLower(name), "_", "-")
+}
+
+// sameName reports whether the broker takes a and b for one name. It looks a name up by its text, and
+// folds a text onto another in two places: the slug a secret is stored under (slugOf) has no case and
+// takes a hyphen for an underscore, and the kind of its own a profile is served behind
+// (policyrev.PrivateKindName) has no case and leaves out a character no name holds. NameToSlug takes one
+// text of each such pair at most, and a row of the policy store can hold any. An uppercase name and a
+// dotted one are two names in both places, so github.acme is not GITHUB_ACME.
+func sameName(a, b string) bool {
+	return a == b || slugOf(a) == slugOf(b) || policyrev.PrivateKindName(a) == policyrev.PrivateKindName(b)
 }

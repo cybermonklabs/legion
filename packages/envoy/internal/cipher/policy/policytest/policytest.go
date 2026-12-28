@@ -325,6 +325,18 @@ func Declaring(file string, namespaces ...string) string {
 	return `{"namespaces": [` + strings.Join(quoted, ", ") + `], ` + strings.TrimPrefix(file, "{")
 }
 
+// PolicyStore is file, a profiles file's text, one JSON object, with the policy_store statement
+// naming apps: the file whose activation converts those GitHub App credentials into the policy
+// store (policy.Profiles.ConvertsPolicy). With no apps it states that the deployment has none.
+func PolicyStore(file string, apps ...string) string {
+	quoted := make([]string, len(apps))
+	for i, app := range apps {
+		quoted[i] = fmt.Sprintf("%q", app)
+	}
+	return `{"policy_store": {"github_apps": [` + strings.Join(quoted, ", ") + `]}, ` +
+		strings.TrimPrefix(strings.TrimLeft(file, " \t\r\n"), "{")
+}
+
 // Proxied is s with a proxy tag naming kind (policy.TagProxy), which puts it behind Cipher's proxy
 // under that kind of the profiles file.
 func Proxied(s memory.Secret, kind string) memory.Secret {

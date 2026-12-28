@@ -1,5 +1,10 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+exports_files(
+    ["reader.go"],
+    visibility = ["//packages/envoy/cmd/cipherd:__pkg__"],
+)
+
 go_library(
     name = "groups",
     srcs = [

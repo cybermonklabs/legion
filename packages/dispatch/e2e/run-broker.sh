@@ -129,6 +129,7 @@ exec_broker() {
     BROKER_SIGNIN_CLIENT_ID="$signin_client" \
     BROKER_SIGNIN_CLIENT_SECRET_FILE="$signin_secret_file" \
     BROKER_SIGNIN_DOMAIN="$signin_domain" \
+    BROKER_POLICY_GATE_PERSONS=records \
     HOME=/nonexistent \
     XDG_CACHE_HOME=/nonexistent \
     XDG_CONFIG_HOME=/nonexistent \

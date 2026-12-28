@@ -1828,9 +1828,38 @@ func TestABeatRewritesTheServedPolicyOfAProcessThatCrossedAnActivation(t *testin
 	}
 }
 
-// The activation reads the age on the database's clock, so the test moves that clock rather than
-// wait: under a search_path that names pg_catalog last, this schema's clock_timestamp is the one
-// the activation's statements call. Every other pool of the test keeps the server's.
+// movableClock is another pool of a's database, on which clock_timestamp is the server's clock put
+// ahead by what ahead was last given. An activation reads a candidate's age on the database's clock, so
+// a test moves that clock rather than wait: under a search_path that names pg_catalog last, this
+// schema's clock_timestamp is the one the activation's statements call. Every other pool of the test
+// keeps the server's.
+func (a *activation) movableClock(t *testing.T) (st *store.Store, ahead func(time.Duration) error) {
+	t.Helper()
+	ctx := t.Context()
+	for _, statement := range []string{
+		`create table clock_ahead (ahead interval not null)`,
+		`insert into clock_ahead (ahead) values ('0')`,
+		`create function clock_timestamp() returns timestamptz language sql volatile as 'select pg_catalog.clock_timestamp() + ahead from clock_ahead'`,
+	} {
+		if _, err := a.st.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	config := a.st.Pool.Config()
+	config.ConnConfig.RuntimeParams["search_path"] = tablesSchema(t, a.st) + ", pg_catalog"
+	pool, err := pgxpool.NewWithConfig(context.Background(), config)
+	if err != nil {
+		t.Fatalf("open the pool that reads the moved clock: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	return &store.Store{Pool: pool}, func(by time.Duration) error {
+		if _, err := a.st.Pool.Exec(ctx, `update clock_ahead set ahead = $1`, by); err != nil {
+			return fmt.Errorf("move the clock: %w", err)
+		}
+		return nil
+	}
+}
+
 func TestAnActivationReadsTheAgeOfItsCandidateAfterItsLastLock(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -1844,29 +1873,14 @@ func TestAnActivationReadsTheAgeOfItsCandidateAfterItsLastLock(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			a := newActivation(t)
-			for _, statement := range []string{
-				`create table clock_ahead (ahead interval not null)`,
-				`insert into clock_ahead (ahead) values ('0')`,
-				`create function clock_timestamp() returns timestamptz language sql volatile as 'select pg_catalog.clock_timestamp() + ahead from clock_ahead'`,
-			} {
-				if _, err := a.st.Pool.Exec(t.Context(), statement); err != nil {
-					t.Fatalf("%s: %v", statement, err)
-				}
-			}
-			config := a.st.Pool.Config()
-			config.ConnConfig.RuntimeParams["search_path"] = tablesSchema(t, a.st) + ", pg_catalog"
-			pool, err := pgxpool.NewWithConfig(context.Background(), config)
-			if err != nil {
-				t.Fatalf("open the pool that reads the moved clock: %v", err)
-			}
-			t.Cleanup(pool.Close)
+			st, ahead := a.movableClock(t)
 			before := readPolicyRows(t, a.st)
 
 			holder := holding(t, a.st, `select from policy_head where singleton for share`)
-			answered := a.start(t, &store.Store{Pool: pool})
+			answered := a.start(t, st)
 			storetest.AwaitLockWaiters(t, a.st.Pool, holder, 1)
-			if _, err := a.st.Pool.Exec(t.Context(), `update clock_ahead set ahead = $1`, row.ahead); err != nil {
-				t.Fatalf("move the clock: %v", err)
+			if err := ahead(row.ahead); err != nil {
+				t.Fatal(err)
 			}
 			if err := holder.Rollback(t.Context()); err != nil {
 				t.Fatalf("release the head: %v", err)
@@ -1877,6 +1891,64 @@ func TestAnActivationReadsTheAgeOfItsCandidateAfterItsLastLock(t *testing.T) {
 			}
 			if row.want != nil {
 				requireUnmoved(t, a.st, before)
+			}
+		})
+	}
+}
+
+// TestAnActivationReadsTheAgeOfItsCandidateAfterItsLastWrite: a candidate that is young enough once the
+// last lock is held, and too old once the activation has written, commits nothing. The clock moves for a
+// conversion once its rows are written and read back, and for a routine raise while its receipt waits.
+//
+// Control: testdata/mutants/store-candidate-age-read-once.patch.
+func TestAnActivationReadsTheAgeOfItsCandidateAfterItsLastWrite(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		converts bool
+		ahead    time.Duration
+		want     error
+	}{
+		{name: "the_limit_passes_once_a_conversion_is_written", converts: true, ahead: policyrev.ValidationLimit, want: policyrev.ErrActivationStale},
+		{name: "half_the_limit_passes_once_a_conversion_is_written", converts: true, ahead: policyrev.ValidationLimit / 2},
+		{name: "the_limit_passes_while_a_routine_raise_writes", ahead: policyrev.ValidationLimit, want: policyrev.ErrActivationStale},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			a := newActivation(t)
+			st, ahead := a.movableClock(t)
+			written := false
+			if row.converts {
+				a.converting(func() error {
+					written = true
+					return ahead(row.ahead)
+				})
+			}
+			before := readPolicyRows(t, a.st)
+			var got activated
+			if row.converts {
+				got = testwait.Receive(t, "the activation that converts", a.start(t, st))
+			} else {
+				holder := holding(t, a.st, `lock table policy_activations in share mode`)
+				answered := a.start(t, st)
+				storetest.AwaitLockWaiters(t, a.st.Pool, holder, 1)
+				if err := ahead(row.ahead); err != nil {
+					t.Fatal(err)
+				}
+				if err := holder.Rollback(t.Context()); err != nil {
+					t.Fatalf("release the receipts: %v", err)
+				}
+				got = testwait.Receive(t, "the activation whose receipt waited", answered)
+			}
+			if written != row.converts {
+				t.Fatalf("the activation wrote and read back a conversion: %t; want %t, or the clock did not move where this case says (%v)", written, row.converts, got.err)
+			}
+			if !errors.Is(got.err, row.want) || got.committed != (row.want == nil) {
+				t.Fatalf("the activation = %+v, committed %t, %v; want %v", got.receipt, got.committed, got.err, row.want)
+			}
+			if row.want != nil {
+				requireUnmoved(t, a.st, before)
+				assertChangeCounts(t, a.st, 1, 0, 0)
 			}
 		})
 	}

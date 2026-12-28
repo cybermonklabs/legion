@@ -1,7 +1,8 @@
 // packages/envoy/internal/cipher/proxy/authorities_test.go
 // The certificate authority of each policy generation (authorities.go): which hosts each signs for,
 // in both forms a deployment mounts, and the one root all of them chain to. The controls are
-// proxy-leaf-any-host, proxy-one-authority-for-all and proxy-candidate-sets-the-root
+// proxy-leaf-any-host, proxy-one-authority-for-all, proxy-candidate-sets-the-root,
+// proxy-stored-hosts-alone-sign-nothing and proxy-stored-hosts-of-every-generation
 // (testdata/mutants).
 package proxy
 
@@ -12,6 +13,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -200,6 +202,73 @@ func TestAGenerationThatBindsNoHostIsReadyAndSignsNothing(t *testing.T) {
 			t.Error("a generation that binds no host signed a leaf")
 		}
 	})
+}
+
+// TestAGenerationSignsForTheHostsItsPolicyStoreBinds: a generation whose profiles file binds no host
+// and whose policy store binds one signs for that host, and a generation without it refuses it,
+// though the root they share constrains no name. A generation that neither binds a host for signs
+// nothing. Its controls are proxy-stored-hosts-alone-sign-nothing and
+// proxy-stored-hosts-of-every-generation.
+func TestAGenerationSignsForTheHostsItsPolicyStoreBinds(t *testing.T) {
+	certFile, keyFile := writeCAFiles(t)
+	pair := MountedPair{certFile, keyFile}
+	ca, err := NewAuthorities(map[int64]MountedPair{1: pair, 2: pair, 3: pair},
+		AuthorityOptions{StoredBy: map[int64][]string{2: {newHost}}}, map[int64][]string{1: {boundHost}, 2: nil, 3: nil})
+	if err != nil {
+		t.Fatalf("the authorities of one mounted root: %v", err)
+	}
+	if _, err := ca.leaf(2, newHost); err != nil {
+		t.Fatalf("the generation that stores %s signs no leaf for it: %v", newHost, err)
+	}
+	verifyLeaf(t, ca.of[2], newHost, rootIn(t, ca.ReleaseRoots()), time.Now())
+	for _, generation := range []int64{1, 3} {
+		if _, err := ca.leaf(generation, newHost); err == nil {
+			t.Errorf("generation %d signed a leaf for %s, which generation 2 alone stores", generation, newHost)
+		}
+	}
+	if err := ca.Ready(3); err != nil {
+		t.Errorf("Ready of a generation that binds no host = %v; want nil", err)
+	}
+}
+
+// TestEachGenerationSaysWhichOfItsStoredHostsItCannotSign: a mounted intermediate that leaves out a
+// host one generation's policy store binds starts all the same, and that generation says so of that
+// host alone. A generation it signs every host of names none, and where there is no authority to ask
+// nothing is unsigned.
+func TestEachGenerationSaysWhichOfItsStoredHostsItCannotSign(t *testing.T) {
+	root := testRoot(t, "mounted root")
+	intermediate := testIntermediate(t, root, requestedNames([]string{boundHost, newHost}), time.Now().Add(-time.Hour), time.Now().Add(24*time.Hour))
+	certFile, keyFile := writeChain(t, intermediate, root.cert)
+	pair := MountedPair{certFile, keyFile}
+	ca, err := NewAuthorities(map[int64]MountedPair{1: pair, 2: pair, 3: pair},
+		AuthorityOptions{StoredBy: map[int64][]string{1: {newHost, keptHost}, 2: {newHost}}},
+		map[int64][]string{1: {boundHost}, 2: {boundHost}, 3: nil})
+	if err != nil {
+		t.Fatalf("an intermediate that leaves out a stored host: %v; want the start", err)
+	}
+	var none *Authorities
+	for _, row := range []struct {
+		name       string
+		ca         *Authorities
+		generation int64
+		stored     []string
+		unsigned   []string
+	}{
+		{"a generation that stores a host the intermediate leaves out", ca, 1, []string{newHost, keptHost}, []string{keptHost}},
+		{"a generation the intermediate names every host of", ca, 2, []string{newHost}, nil},
+		{"a generation that binds no host", ca, 3, []string{keptHost}, nil},
+		{"a generation the process does not hold", ca, 4, []string{keptHost}, nil},
+		{"a deployment with no proxy", none, 1, []string{keptHost}, nil},
+	} {
+		if got := row.ca.Unsigned(row.generation); !slices.Equal(got, row.unsigned) {
+			t.Errorf("%s: Unsigned = %q; want %q", row.name, got, row.unsigned)
+		}
+		for _, host := range row.stored {
+			if got, want := row.ca.Signs(row.generation, host), !slices.Contains(row.unsigned, host); got != want {
+				t.Errorf("%s: Signs(%s) = %t; want %t", row.name, host, got, want)
+			}
+		}
+	}
 }
 
 // TestEachGenerationTakesTheIntermediateOfItsOwnPool: a real pool's policy names the hosts, so two

@@ -42,8 +42,10 @@ and must pass each in both on the unpatched copy. Each named test runs in a test
 own in each run, under a deadline of its own: AIRLOCK_MUTANT_RUN_TIMEOUT, whole seconds or
 minutes above 30s (90s by default). A mutant of any package but proxyrules, proxy and policy needs
 the Postgres BROKER_TEST_DATABASE_URL names, and so do proxy-call-line-names-no-way,
-proxy-token-revoke-* and proxy-values-held-by-names; without one it is not run, reported UNKNOWN,
-and the run exits 3.
+proxy-token-revoke-*, proxy-values-held-by-names and every
+policy-*.patch but policy-*-not-in-digest, policy-blocks-read-in-a-kinds-file,
+policy-field-takes-any-value, policy-row-* and policy-switch-*; without one it is not run, reported
+UNKNOWN, and the run exits 3.
 
 A proxy-*.patch header can instead name the one run its defect is in: `# fails in: http/1.1`
 or `# fails in: h2`. Say in the header why only that run is affected. Each named test must
@@ -224,6 +226,14 @@ else
 	done
 fi
 
+# runs_named_tests is whether a mutant is caught by the tests its header names, run in their own
+# package (own_package), and not by the comparison with the model. Every place that tells the two
+# kinds apart asks this, since a mutant sent to the comparison by mistake fails there for want of a
+# model, which reads as a catch.
+runs_named_tests() {
+	[[ "$1" != nats-* && -n "$(own_package "$1")" ]]
+}
+
 nats_plan() {
 	local name="$1" patch_file="$2" line value package="" packages=" " tests=0 number=0
 	while IFS= read -r line; do
@@ -286,12 +296,14 @@ nats_plan() {
 }
 
 # database_mutant_unrun reports whether the mutant's tests need a database and none is named. The
-# tests that proxyrules, proxy and policy mutants name open none, but for those named here; a nats-*
-# mutant does not come here.
+# tests a proxy mutant names open none, but for those named here, and the tests a policy mutant names
+# open one, but for those named here. A mutant of proxyrules needs none, and one of any other package
+# is taken to need one. A nats-* mutant does not come here.
 database_mutant_unrun() {
 	case "$1" in
 	proxy-call-line-names-no-way | proxy-token-revoke-* | proxy-values-held-by-names) ;;
-	go-* | lean-* | proxy-* | policy-*) return 1 ;;
+	policy-*-not-in-digest | policy-blocks-read-in-a-kinds-file | policy-field-takes-any-value | policy-row-* | policy-switch-*) return 1 ;;
+	go-* | lean-* | proxy-*) return 1 ;;
 	esac
 	[[ -z "${BROKER_TEST_DATABASE_URL:-}" ]]
 }
@@ -445,7 +457,9 @@ run_named_test() {
 		REASON=": the binary did not run $protocol alone"
 		return
 	fi
-	if grep -q -e "^[[:space:]]*--- FAIL: $test " "$log"; then
+	# A panic prints the line of a failure too, and says nothing of what the test checks. The binary
+	# exits 1 for a test that failed by its own checks, and with another status for a panic or a kill.
+	if grep -q -e "^[[:space:]]*--- FAIL: $test " "$log" && [[ "$status" == 1 ]]; then
 		RESULT=failed
 	elif grep -q -e "^[[:space:]]*--- PASS: $test " "$log"; then
 		RESULT=passed
@@ -456,7 +470,7 @@ run_named_test() {
 		if grep -q '^panic: test timed out after' "$log" || [[ "$status" == 124 || "$status" == 137 ]]; then
 			REASON=": its deadline or a kill ended it"
 		else
-			REASON=": the test binary ended before the test gave a verdict (exit status $status)"
+			REASON=": a panic or an exit ended the test binary, and not the test's own checks (exit status $status)"
 		fi
 	else
 		RESULT="did not run"
@@ -671,8 +685,7 @@ for name in "${mutants[@]}"; do
 		run_nats_mutant "$name" "$patch_file" "$started"
 		continue
 	fi
-	own="$(own_package "$name")"
-	if [[ -n "$own" ]]; then
+	if runs_named_tests "$name"; then
 		fails_in="$(sed -n '/^--- /q; /^# fails in:/p' "$patch_file")"
 		if [[ -n "$fails_in" && "$name" != proxy-* ]]; then
 			echo "FAIL: $name — '# fails in:' is allowed only in proxy mutant headers"
@@ -704,7 +717,7 @@ for name in "${mutants[@]}"; do
 			continue
 		fi
 		RUNS=("")
-		package="./$own/"
+		package="./$(own_package "$name")/"
 		if [[ "$name" == proxy-* ]]; then
 			RUNS=(http/1.1 h2)
 		fi
@@ -748,7 +761,7 @@ for name in "${mutants[@]}"; do
 		continue
 	fi
 
-	if [[ -n "$own" ]]; then
+	if runs_named_tests "$name"; then
 		bin="$copy/mutant.test"
 		build_log="$bin.build.log"
 		if ! build_tests "$copy" "$package" "$bin" "$build_log"; then

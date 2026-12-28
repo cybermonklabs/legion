@@ -1,0 +1,135 @@
+{{define "policy_change.html"}}{{template "head" .}}
+<div class="policy">
+<dl>
+  <dt>Change</dt><dd><code>{{.Change.ID}}</code></dd>
+  <dt>Author</dt><dd>{{.Change.Author}}</dd>
+  <dt>Submitted via</dt><dd>{{.Change.Via}}</dd>
+  <dt>State</dt><dd>{{.Change.State}}</dd>
+  <dt>Base revision</dt><dd>{{.Change.BaseRevision}}</dd>
+  <dt>Current revision</dt><dd>{{.Change.CurrentRevision}}</dd>
+  {{if .Change.AppliedRevision}}<dt>Applied revision</dt><dd>{{.Change.AppliedRevision}}</dd>{{end}}
+  {{if not .Change.ExpiresAt.IsZero}}<dt>Expires</dt><dd>{{.Change.ExpiresAt.UTC.Format "2006-01-02 15:04:05Z"}}</dd>{{end}}
+</dl>
+{{if .Stale}}<p><strong>Report stale: propose again.</strong> The policy revision changed after this dry run.</p>{{end}}
+<section class="record">
+<h2>Proposed content</h2>
+<pre>{{.Items}}</pre>
+</section>
+{{if or .Scopes .ScopesUnreadable}}
+<section class="record">
+<h2>What this change alters</h2>
+{{if .ScopesUnreadable}}
+<p><strong>Cipher could not read the profile scopes in this report.</strong> Read the report below before you confirm or approve.</p>
+{{end}}
+{{if .Wider}}
+<p><strong>These profiles reach more than they did:</strong></p>
+<ul>{{range .Wider}}<li><strong>{{.Profile}}</strong> ({{.Credential}}): {{.Says}}</li>{{end}}</ul>
+{{end}}
+{{if .ScopesPartlyUnread}}
+<p><strong>Cipher could not read one or both sides of a profile below, so this report cannot say whether that profile reaches more.</strong> Each reason is on its profile.</p>
+{{else if and .Scopes (not .Wider)}}
+<p>No profile reaches more than it did.</p>
+{{end}}
+{{range .Scopes}}
+<h3>{{.Profile}} ({{.Credential}})</h3>
+{{if .Unread}}
+<ul>{{range .Unread}}<li><strong>{{.}}</strong></li>{{end}}</ul>
+{{end}}
+{{if .Lines}}
+<table>
+<thead><tr><th>Field</th><th>Before</th><th>After</th></tr></thead>
+<tbody>{{range .Lines}}<tr><td>{{.Label}}</td><td>{{.Before}}</td><td>{{.After}}</td></tr>{{end}}</tbody>
+</table>
+{{end}}
+{{end}}
+{{if .Scopes}}
+<p>These profiles change what they can reach, whatever the replayed decisions below say.</p>
+{{end}}
+</section>
+{{end}}
+{{if or .Unproxied .UnproxiedUnreadable}}
+<section class="record">
+<h2>Tokens Cipher hands over</h2>
+{{if .UnproxiedUnreadable}}
+<p><strong>Cipher could not read which of these profiles hand their tokens over.</strong> Read the report below before you confirm or approve.</p>
+{{end}}
+{{if .Unproxied}}
+<p><strong>These profiles hand their token out. Cipher decides each of them once, when it gives the grant, and sees none of the requests made with the token afterwards.</strong></p>
+{{range .Unproxied}}
+<h3>{{.Profile}} ({{.Credential}})</h3>
+{{if .HandedOver}}
+<p>How its token leaves:</p>
+<ul>{{range .HandedOver}}<li>{{.}}</li>{{end}}</ul>
+{{end}}
+{{if .ScopeUnread}}
+<p><strong>{{.ScopeUnread}}</strong></p>
+{{end}}
+{{if .Lines}}
+<table>
+<thead><tr><th>Field</th><th>What the token reaches</th></tr></thead>
+<tbody>{{range .Lines}}<tr><td>{{.Label}}</td><td>{{.Value}}</td></tr>{{end}}</tbody>
+</table>
+{{end}}
+{{if .NotEnforced}}
+<p>These policies cover it and do not limit it:</p>
+<ul>{{range .NotEnforced}}<li><strong>{{.Policy}}</strong> reads {{.Says}} of a request, which Cipher cannot hold here: the token leaves Cipher, and Cipher sees none of the requests made with it.</li>{{end}}</ul>
+{{else}}
+<p>No policy of this revision limits this profile by anything of a request.</p>
+{{end}}
+{{end}}
+<p>To limit one of these profiles, put it behind a proxy kind and take away any <code>app-field</code> permit of its credential, list its repositories, or lower its permissions.</p>
+{{end}}
+</section>
+{{end}}
+<section class="record">
+<h2>Dry-run report</h2>
+{{if .Report}}
+<pre>{{.Report}}</pre>
+{{else}}
+<p>No report is available.</p>
+{{end}}
+{{if .CountsUnreadable}}
+<p><strong>Cipher could not read this report's counts, so it can say neither whether every request decision was replayed nor how many cases went uncompared.</strong> Read the report above before you confirm or approve.</p>
+{{end}}
+{{with .Replay}}
+<p>Request decisions replayed: {{.State}}.</p>
+{{if .Unknown}}
+<p><strong>Cipher dropped request decisions since {{.Since.UTC.Format "2006-01-02 15:04:05Z"}}, so this report may miss cases</strong> ({{.Dropped}} dropped).</p>
+{{end}}
+{{end}}
+{{with .NotCompared}}
+{{if .Any}}
+{{if .Names}}
+<p><strong>Cipher could not compare {{.Count}} case(s) of {{.Names}} name(s), so this report may miss a loss or a gain of access.</strong></p>
+{{else}}
+<p><strong>Cipher could not compare {{.Count}} case(s), so this report may miss a loss or a gain of access.</strong></p>
+{{end}}
+<ul>{{range .Cases}}<li>{{.}}</li>{{end}}</ul>
+{{end}}
+{{end}}
+</section>
+<section class="record">
+<h2>Owner approvals</h2>
+{{if .Change.OwnersWaiting}}
+<p>Waiting for:</p>
+<ul>{{range .Change.OwnersWaiting}}<li>{{.}}</li>{{end}}</ul>
+{{else}}
+<p>No owner approvals are outstanding.</p>
+{{end}}
+{{if .Change.Approvals}}
+<p>Recorded approvals:</p>
+<ul>{{range .Change.Approvals}}<li>{{.Approver}} for {{.Owner}}{{if not .At.IsZero}} at {{.At.UTC.Format "2006-01-02 15:04:05Z"}}{{end}}</li>{{end}}</ul>
+{{end}}
+{{if .Form}}
+{{with .Form}}
+<form method="post" action="{{.Action}}">
+  {{template "policy_token" .}}
+  <button type="submit">{{.Label}}</button>
+</form>
+{{end}}
+{{else if and (eq .Change.State "pending") (not .Stale) (eq .Login .Change.Author) .Change.OwnersWaiting}}
+<p>You can confirm this report after all owners approve it.</p>
+{{end}}
+<p><a href="/policy/new">Propose a new change</a></p>
+</div>
+{{template "foot" .}}{{end}}

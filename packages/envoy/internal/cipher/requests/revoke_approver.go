@@ -70,9 +70,9 @@ import (
 // revokeJudgeAttempts times, and then answers ErrGrantMoving, having revoked nothing.
 //
 // It decides under the set at the committed head's profile generation, profile file and
-// configuration (airlockSet), and its transaction holds that head (beginHeld): which names share a
-// source is the profile file's to say, so a revoke under an older file would leave live the
-// automatic grant of a profile only the newer one knows. A revoke an activation overtakes writes
+// configuration, with that head's projects (heldSet), and its transaction holds that head (beginHeld):
+// which names share a source is the profile file's to say, so a revoke under an older file would leave
+// live the automatic grant of a profile only the newer one knows. A revoke an activation overtakes writes
 // nothing and runs again under the new policy (fenced). It answers policy.ErrPolicyStale on a
 // process that cannot reach the committed policy.
 func (m *Machine) RevokeByApprover(ctx context.Context, grantID, login, actor string) error {
@@ -84,7 +84,7 @@ func (m *Machine) RevokeByApprover(ctx context.Context, grantID, login, actor st
 
 // revokeByApprover is one run of RevokeByApprover under the committed policy.
 func (m *Machine) revokeByApprover(ctx context.Context, grantID, login, actor string) error {
-	set, err := m.airlockSet(ctx)
+	set, err := m.heldSet(ctx)
 	if err != nil {
 		return err
 	}
@@ -327,12 +327,21 @@ type endedOn struct {
 }
 
 // withholdOnSession withholds the names request requestID got automatically on each of boxes,
-// the grant's holder first, as lockSessionEnrollments answers them locked: withhold on each, with
-// set, the one the revoke is held to, deciding which names share a source.
+// the grant's holder first, as lockSessionEnrollments answers them locked: withhold on each. Which names
+// share a source is the committed rows' to say, and for a name no row holds it is set's, the one the
+// revoke is held to (policy.Set.WithholdsServedFrom). The rows are read here and not taken from set:
+// this transaction holds set to the head's generation and compares no revision (beginHeld), and a
+// revoke neither waits for a load nor asks the secret store. The read locks nothing: beginHeld took
+// the policy head before any enrollment, the order every other transaction takes them in.
 func withholdOnSession(ctx context.Context, tx pgx.Tx, set *policy.Set, boxes []enrollmentRow, requestID, actor string) (sessionWithhold, error) {
 	var w sessionWithhold
+	credentials, err := store.ReadServedCredentials(ctx, tx)
+	if err != nil {
+		return sessionWithhold{}, err
+	}
+	withholds := func(r policy.Requester, name string) bool { return set.WithholdsServedFrom(credentials, r, name) }
 	for i, enr := range boxes {
-		names, ended, err := withhold(ctx, tx, set, enr.ID, requestID, actor)
+		names, ended, err := withhold(ctx, tx, withholds, enr.ID, requestID, actor)
 		if err != nil {
 			return sessionWithhold{}, err
 		}
@@ -391,15 +400,15 @@ var withholdWriteQuery = `with withheld as (
 			coalesce((select jsonb_agg(jsonb_build_object('grant', grant_id, 'request', request_id, 'detail', detail) order by grant_id) from audited), '[]'::jsonb)`
 
 // withhold withholds from enrollmentID every name request requestID, whose grant its operator just
-// revoked, got automatically and set did not already withhold from that enrollment, and ends every
+// revoked, got automatically and was not already withheld from that enrollment, and ends every
 // other live grant of the enrollment whose request got automatically a name those newly withheld
-// names withhold (policy.Set.Withholds, which decides by source), each with a grant.revoked audit
+// names withhold (withholds, which decides by source), each with a grant.revoked audit
 // row by actor naming those of its names under "withheld". So a revoke of a read profile's grant
 // ends the session's automatic grants of the profile's write sibling and of its source's own
 // name, as a revoke of the source's own name ends those of each of its profiles, and no grant the
 // session holds goes on releasing a name withheld from it without someone having approved it
-// there. Which names share a source is set's, the committed policy's, the one reading every reader of
-// what is withheld decides by. A name set already withholds, by itself or by another name of its
+// there. withholds decides both what is withheld already and what the newly withheld names withhold
+// (withholdOnSession), so the two never disagree. A name already withheld, by itself or by another name of its
 // source, is not written and ends nothing: the first withhold of that source ended every grant
 // that got one of its names without asking, and a grant whose request got one automatically
 // since then was approved by someone the withheld name let approve it (currentPolicyAdmits),
@@ -414,7 +423,7 @@ var withholdWriteQuery = `with withheld as (
 // session RevokeByApprover holds locked: the one the grant hangs off now, or another live or
 // dormant enrollment of the session, which is where the session runs once it left a box that held
 // nothing, or a box whose grants the session's next adoption carries to where it runs.
-func withhold(ctx context.Context, tx pgx.Tx, set *policy.Set, enrollmentID, requestID, actor string) ([]string, []endedGrant, error) {
+func withhold(ctx context.Context, tx pgx.Tx, withholds func(r policy.Requester, name string) bool, enrollmentID, requestID, actor string) ([]string, []endedGrant, error) {
 	var asked, before, held []string
 	if err := tx.QueryRow(ctx, withholdReadQuery, enrollmentID, requestID, policy.Automatic).Scan(&asked, &before, &held); err != nil {
 		return nil, nil, err
@@ -422,7 +431,7 @@ func withhold(ctx context.Context, tx pgx.Tx, set *policy.Set, enrollmentID, req
 	already := policy.Requester{Withheld: before}
 	var fresh []string
 	for _, name := range asked {
-		if !set.Withholds(already, name) {
+		if !withholds(already, name) {
 			fresh = append(fresh, name)
 		}
 	}
@@ -432,7 +441,7 @@ func withhold(ctx context.Context, tx pgx.Tx, set *policy.Set, enrollmentID, req
 	newly := policy.Requester{Withheld: fresh}
 	var covered []string
 	for _, name := range held {
-		if set.Withholds(newly, name) {
+		if withholds(newly, name) {
 			covered = append(covered, name)
 		}
 	}

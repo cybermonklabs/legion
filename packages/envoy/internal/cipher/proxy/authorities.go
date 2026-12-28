@@ -19,7 +19,8 @@ import (
 // certificate after it.
 type Authorities struct {
 	roots *releaseRoots
-	// of holds nil for a generation that binds no host, which has nothing to sign.
+	// of holds nil for a generation that binds no host, of the profiles file's or of the policy
+	// store's, which has nothing to sign.
 	of map[int64]*Authority
 }
 
@@ -27,9 +28,11 @@ type Authorities struct {
 type MountedPair struct{ CertFile, KeyFile string }
 
 // NewAuthorities is the mounted form (NewAuthority) for each generation of hosts, the hosts each
-// generation binds by its number, on that generation's pair. It takes o.Hosts from there. One
-// mounted root serves every generation, so each may name the same pair; a mounted intermediate is
-// constrained to one list of hosts, so generations that bind different ones each name their own.
+// generation's profiles file binds by its number, on that generation's pair. It takes o.Hosts from
+// there and o.Stored from o.StoredBy; o.Converted holds for every generation, since they share one
+// database. One mounted root serves every generation, so each may name the same pair; a mounted
+// intermediate must name every host of the file and may leave a stored one out (Signs), so
+// generations whose files bind different hosts each name their own.
 func NewAuthorities(pairs map[int64]MountedPair, o AuthorityOptions, hosts map[int64][]string) (*Authorities, error) {
 	return newAuthorities(o, hosts, func(generation int64, o AuthorityOptions) (*Authority, error) {
 		return NewAuthority(pairs[generation].CertFile, pairs[generation].KeyFile, o)
@@ -37,7 +40,8 @@ func NewAuthorities(pairs map[int64]MountedPair, o AuthorityOptions, hosts map[i
 }
 
 // NewPoolAuthorities is the pool form (NewPoolAuthority) for each generation of hosts, which
-// Intermediates fills: each generation gets an intermediate of its own, constrained to its hosts.
+// Intermediates fills: each generation gets an intermediate of its own, constrained to its hosts,
+// the file's and the stored ones (o.StoredBy).
 func NewPoolAuthorities(o AuthorityOptions, hosts map[int64][]string) *Authorities {
 	// A pool's authority holds no certificate yet, so nothing of it can be refused here.
 	a, _ := newAuthorities(o, hosts, func(_ int64, o AuthorityOptions) (*Authority, error) { return NewPoolAuthority(o), nil })
@@ -52,11 +56,11 @@ func newAuthorities(o AuthorityOptions, hosts map[int64][]string, authority func
 	o.roots = newReleaseRoots(o.ReleaseRoots)
 	a := &Authorities{roots: o.roots, of: make(map[int64]*Authority, len(hosts))}
 	for _, generation := range slices.Sorted(maps.Keys(hosts)) {
-		if len(hosts[generation]) == 0 {
+		if len(hosts[generation])+len(o.StoredBy[generation]) == 0 {
 			a.of[generation] = nil
 			continue
 		}
-		o.Hosts, o.Log = hosts[generation], log.With("generation", generation)
+		o.Hosts, o.Stored, o.Log = hosts[generation], o.StoredBy[generation], log.With("generation", generation)
 		signs, err := authority(generation, o)
 		if err != nil {
 			return nil, fmt.Errorf("policy generation %d: %w", generation, err)
@@ -106,6 +110,24 @@ func (a *Authorities) Ready(generation int64) error {
 		return nil
 	}
 	return authority.Ready()
+}
+
+// Signs is Authority.Signs of generation's authority, for one of the hosts that generation binds.
+// It is true where there is none to ask: for a nil Authorities, a deployment with no proxy, and for
+// a generation that binds no host or that this process does not hold.
+func (a *Authorities) Signs(generation int64, host string) bool {
+	if a == nil || a.of[generation] == nil {
+		return true
+	}
+	return a.of[generation].Signs(host)
+}
+
+// Unsigned is Authority.Unsigned of generation's authority, and nil where there is none (Signs).
+func (a *Authorities) Unsigned(generation int64) []string {
+	if a == nil || a.of[generation] == nil {
+		return nil
+	}
+	return a.of[generation].Unsigned()
 }
 
 // ReleaseRoots is Authority.ReleaseRoots, one answer whichever generation is served, and "" for a

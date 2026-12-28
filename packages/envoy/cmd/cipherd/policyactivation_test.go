@@ -47,6 +47,36 @@ func TestReadActivationRequestReadsWhatTheApplyRenders(t *testing.T) {
 	}
 }
 
+// TestOnlyAConversionsRequestHoldsACheckedHead: the request and the receipt of a conversion hold the
+// checked head, its revision exact beyond a float's range, and those of a routine raise hold no such
+// member.
+func TestOnlyAConversionsRequestHoldsACheckedHead(t *testing.T) {
+	t.Parallel()
+	routine, conversion := fixtureActivationRequest(), fixtureActivationRequest()
+	conversion.CheckedHead = policyrev.CheckedHead{Revision: 9007199254740993, SnapshotDigest: "sha256:s1"}
+	const member = `"checked_head":{"revision":"9007199254740993","snapshot_digest":"sha256:s1"}`
+	for _, row := range []struct {
+		name    string
+		request policyrev.ActivationRequest
+		says    int
+	}{{"a routine raise", routine, 0}, {"a conversion", conversion, 1}} {
+		data, err := json.Marshal(row.request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Count(string(data), member) != row.says || strings.Count(string(data), checkedHeadMember) != row.says {
+			t.Errorf("the request of %s is %s; want %s in it %d times", row.name, data, member, row.says)
+		}
+		if read, err := parseActivationRequest(data); err != nil || !reflect.DeepEqual(read, row.request) {
+			t.Errorf("the request of %s reads back as %+v, %v; want %+v", row.name, read, err, row.request)
+		}
+		receipt, err := policy.CanonicalJSON(newPolicyActivationReceipt(policyrev.ActivationReceipt{Request: row.request}))
+		if err != nil || strings.Count(string(receipt), member) != row.says || strings.Count(string(receipt), checkedHeadMember) != row.says {
+			t.Errorf("the receipt of %s is %s, %v; want %s in it %d times", row.name, receipt, err, member, row.says)
+		}
+	}
+}
+
 func TestReadActivationRequestNamesTheMemberItRefuses(t *testing.T) {
 	t.Parallel()
 	base := identityObject(t, activationRequestJSON)
@@ -84,6 +114,15 @@ func TestReadActivationRequestNamesTheMemberItRefuses(t *testing.T) {
 		{"apply that is an array", with("apply", `[]`), "apply is not one JSON object"},
 		{"an extra member of apply", with("apply", identityText(t, withMember(apply, "actor", `"ada"`))), "holds apply.actor, which is no member"},
 		{"an attempt that is a number", with("apply", identityText(t, withMember(apply, "attempt", `1`))), "apply.attempt is not a string"},
+		{"a checked_head that is a string", with(checkedHeadMember, `"1"`), "checked_head is not one JSON object"},
+		{"a null checked_head", with(checkedHeadMember, `null`), "checked_head is not one JSON object"},
+		{"a checked_head with no revision", with(checkedHeadMember, `{"snapshot_digest":"sha256:s1"}`), "has no checked_head.revision,"},
+		{"a checked_head with no snapshot_digest", with(checkedHeadMember, `{"revision":"1"}`), "has no checked_head.snapshot_digest,"},
+		{"an extra member of checked_head", with(checkedHeadMember, `{"revision":"1","snapshot_digest":"sha256:s1","generation":"1"}`), "holds checked_head.generation, which is no member"},
+		{"a checked revision that is a number", with(checkedHeadMember, `{"revision":1,"snapshot_digest":"sha256:s1"}`), "checked_head.revision is not a string"},
+		{"checked revision 0", with(checkedHeadMember, `{"revision":"0","snapshot_digest":"sha256:s1"}`), `checked_head.revision "0" is not a decimal whole number above zero`},
+		{"a checked revision with a leading zero", with(checkedHeadMember, `{"revision":"01","snapshot_digest":"sha256:s1"}`), `checked_head.revision "01" is not a decimal whole number above zero`},
+		{"an empty checked digest", with(checkedHeadMember, `{"revision":"1","snapshot_digest":""}`), "checked_head.snapshot_digest is empty"},
 	}
 	for _, generation := range []string{"", "0", "-1", "+2", "02", "1.5", "two", "9223372036854775808"} {
 		faults = append(faults, fault{fmt.Sprintf("generation %q", generation), with("generation", `"`+generation+`"`), fmt.Sprintf("generation %q is not a decimal whole number above zero", generation)})

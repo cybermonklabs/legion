@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -9,8 +10,10 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"math/big"
 	"net"
@@ -31,22 +34,30 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipher/answer"
+	"github.com/sjawhar/envoy/internal/cipher/cedarpolicy"
+	"github.com/sjawhar/envoy/internal/cipher/cedarsource"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/policyrev"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
+	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/proxy"
+	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
+	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -68,11 +79,24 @@ func signInClientSecretFile(t *testing.T) string {
 
 const testMachineLoginURL = "https://dispatch.example/credentials/machine"
 
+// bootGatePersons is the persons source every broker these tests start reads
+// (BROKER_POLICY_GATE_PERSONS), which a load that converts needs: records for a run with no
+// directory account, and a group for one that has a directory, since records and a directory
+// account are refused together. A test that names the setting itself overrides this, because
+// productionEnv's entries come before the test's own.
+const bootGatePersons = "records"
+
+const bootGatePersonsGroup = "group:people@example.com"
+
 func productionEnv(t *testing.T, env []string) []string {
 	t.Helper()
 	store := []string{"BROKER_SECRETS_KMS_KEY_ARN=" + testSecretsKMSKeyARN}
 	if slices.ContainsFunc(env, func(e string) bool { return strings.HasPrefix(e, "BROKER_SECRETS_STORE=") }) {
 		store = nil
+	}
+	persons := bootGatePersons
+	if slices.ContainsFunc(env, func(e string) bool { return strings.HasPrefix(e, "BROKER_DIRECTORY_ACCOUNT=") }) {
+		persons = bootGatePersonsGroup
 	}
 	return append(store,
 		"BROKER_SECRETS_PREFIX="+testSecretsPrefix,
@@ -80,6 +104,7 @@ func productionEnv(t *testing.T, env []string) []string {
 		"BROKER_SIGNIN_CLIENT_ID="+ciphertest.SignInClientID,
 		"BROKER_SIGNIN_CLIENT_SECRET_FILE="+signInClientSecretFile(t),
 		"BROKER_SIGNIN_DOMAIN="+ciphertest.SignInDomain,
+		"BROKER_POLICY_GATE_PERSONS="+persons,
 		"KUBERNETES_SERVICE_HOST=",
 	)
 }
@@ -327,6 +352,7 @@ func TestTheRequestMachineCarriesTheServicesByAccount(t *testing.T) {
 			"BROKER_SIGNIN_CLIENT_ID":          ciphertest.SignInClientID,
 			"BROKER_SIGNIN_CLIENT_SECRET_FILE": secretFile,
 			"BROKER_SIGNIN_DOMAIN":             ciphertest.SignInDomain,
+			"BROKER_POLICY_GATE_PERSONS":       bootGatePersons,
 		}[name]
 	})
 	if err != nil {
@@ -336,7 +362,7 @@ func TestTheRequestMachineCarriesTheServicesByAccount(t *testing.T) {
 		"system:serviceaccount:example:example-sa": "example-service",
 		"system:serviceaccount:example:another-sa": "example-service",
 	}
-	loader := policyLoader(cfg, nil, memory.New(), policy.Profiles{}, metrics.New(), nil, secrets.GitHubApp{})
+	loader := policyLoader(cfg, nil, memory.New(), policy.Profiles{}, metrics.New(), nil, secrets.GitHubApp{}, nil, noGateSettings)
 	if got := loader.Attribution.ServicesByAccount; !maps.Equal(got, want) {
 		t.Fatalf("the policy the request Machine decides under attributes the accounts %v, want %v", got, want)
 	}
@@ -392,6 +418,7 @@ func TestTheAnthropicMinterMintsAtTheLocalStacksStandIns(t *testing.T) {
 			"BROKER_SIGNIN_CLIENT_ID":                 ciphertest.SignInClientID,
 			"BROKER_SIGNIN_CLIENT_SECRET_FILE":        secretFile,
 			"BROKER_SIGNIN_DOMAIN":                    ciphertest.SignInDomain,
+			"BROKER_POLICY_GATE_PERSONS":              bootGatePersons,
 			"BROKER_SERVICE_ACCOUNT_SECRETS":          secret + "=" + account,
 			"BROKER_AIRLOCK_TEST_ANTHROPIC_TOKEN_URL": exchange.URL + "/v1/oauth/token",
 			"BROKER_AIRLOCK_TEST_IAM_CREDENTIALS_URL": iam.Server.URL,
@@ -709,16 +736,20 @@ func settingsOf(env []string) map[string]string {
 
 // rollout is a deployment's change to another policy, as the files its apply mounts. Env mounts
 // them in a broker that goes on serving its own policy: the candidate's profiles file and policy
-// settings, and the activation request, which is absent until publish writes it.
+// settings, and the activation request, which is absent until publish writes it. converts is whether
+// the change converts the policy store of the database at database.
 type rollout struct {
-	Env     []string
-	request policyrev.ActivationRequest
-	file    string
+	Env      []string
+	request  policyrev.ActivationRequest
+	file     string
+	database string
+	converts bool
 }
 
 // newRollout is the rollout to the policy a broker started with env serves, at the address of each
 // of publicURLs, or at env's own for none. The request's identity is computed from the inputs, as
-// an apply computes it, and not read from a process.
+// an apply computes it, and not read from a process: the configuration's digest is of the descriptor
+// version that policy has over the head of env's database.
 func newRollout(t *testing.T, env []string, publicURLs ...string) *rollout {
 	t.Helper()
 	settings := settingsOf(brokerEnv(t, env))
@@ -736,10 +767,6 @@ func newRollout(t *testing.T, env []string, publicURLs ...string) *rollout {
 	if err != nil {
 		t.Fatalf("read the candidate's policy settings: %v", err)
 	}
-	_, configuration, err := inputs.Configuration.Descriptor()
-	if err != nil {
-		t.Fatal(err)
-	}
 	data, err := os.ReadFile(settings["BROKER_PROFILES_FILE"])
 	if err != nil {
 		t.Fatalf("read the candidate's profiles file: %v", err)
@@ -747,6 +774,13 @@ func newRollout(t *testing.T, env []string, publicURLs ...string) *rollout {
 	profiles, err := policy.ParseProfiles(data)
 	if err != nil {
 		t.Fatalf("parse the candidate's profiles file: %v", err)
+	}
+	database := settings["BROKER_DATABASE_URL"]
+	head := headUnder(t, database)
+	version := policy.DescriptorVersionOver(head, profiles.Generation(), profiles.ConvertsPolicy())
+	_, configuration, err := inputs.Configuration.DescriptorOf(version)
+	if err != nil {
+		t.Fatal(err)
 	}
 	listed := map[string]string{}
 	for _, name := range config.PolicySettings() {
@@ -757,8 +791,12 @@ func newRollout(t *testing.T, env []string, publicURLs ...string) *rollout {
 		t.Fatal(err)
 	}
 	r := &rollout{
-		request: policytest.ActivationRequest(policyrev.Candidate{ProfileGeneration: profiles.Generation(), ProfileFileDigest: profiles.FileDigest(), ConfigurationDigest: configuration}, addresses...),
-		file:    filepath.Join(t.TempDir(), "activation-request.json"),
+		request:  policytest.ActivationRequest(policyrev.Candidate{ProfileGeneration: profiles.Generation(), ProfileFileDigest: profiles.FileDigest(), ConfigurationDigest: configuration}, addresses...),
+		file:     filepath.Join(t.TempDir(), "activation-request.json"),
+		database: database,
+		// Only a converted head is of the version a conversion writes, so a file that opts in converts
+		// over every other head.
+		converts: profiles.ConvertsPolicy() && head.DescriptorVersion != version,
 	}
 	r.Env = []string{
 		"BROKER_CANDIDATE_PROFILES_FILE=" + settings["BROKER_PROFILES_FILE"],
@@ -768,10 +806,39 @@ func newRollout(t *testing.T, env []string, publicURLs ...string) *rollout {
 	return r
 }
 
-// publish writes the activation request where every broker of the rollout reads it at each beat.
+// headUnder is the identity of the policy head of the database at databaseURL, and of none before a
+// broker has migrated it.
+func headUnder(t *testing.T, databaseURL string) policyrev.Head {
+	t.Helper()
+	ctx, db := testwait.Context(t), connectToBroker(t, databaseURL)
+	var migrated bool
+	if err := db.QueryRow(ctx, `select to_regclass('policy_head') is not null`).Scan(&migrated); err != nil {
+		t.Fatalf("look for the policy head: %v", err)
+	}
+	if !migrated {
+		return policyrev.Head{}
+	}
+	head, err := store.ReadPolicyIdentity(ctx, db)
+	if err != nil {
+		t.Fatalf("read the policy head: %v", err)
+	}
+	return head
+}
+
+// publish writes the activation request where every broker of the rollout reads it at each beat. That
+// of a rollout that converts names the head as it is now, as a check that ran just before would.
 func (r *rollout) publish(t *testing.T) {
 	t.Helper()
-	data, err := json.Marshal(r.request)
+	if r.converts {
+		r.request.CheckedHead = headUnder(t, r.database).Checked()
+	}
+	r.write(t, r.request)
+}
+
+// write puts request, as it stands, where every broker of the rollout reads it.
+func (r *rollout) write(t *testing.T, request policyrev.ActivationRequest) {
+	t.Helper()
+	data, err := json.Marshal(request)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -783,11 +850,10 @@ func (r *rollout) publish(t *testing.T) {
 // deployment does: one broker serves from's policy, holds to's as its candidate, commits the
 // published activation request and stops. That broker has every runtime setting that either policy
 // uses, to's value where both set one, and extra over them, for a setting whose one value must
-// serve both.
-func raiseGeneration(t *testing.T, binary string, from, to []string, extra ...string) {
+// serve both. It answers that broker's log.
+func raiseGeneration(t *testing.T, binary string, from, to []string, extra ...string) string {
 	t.Helper()
 	next := newRollout(t, to)
-	next.publish(t)
 	was, is := settingsOf(brokerEnv(t, from)), settingsOf(brokerEnv(t, to))
 	ofPolicy := append(config.PolicySettings(), "BROKER_PROFILES_FILE")
 	names := maps.Clone(was)
@@ -801,8 +867,11 @@ func raiseGeneration(t *testing.T, binary string, from, to []string, extra ...st
 		env = append(env, name+"="+value)
 	}
 	broker := startBroker(t, brokerOptions{Binary: binary, Env: slices.Concat(env, next.Env, extra)})
+	// Its first load can commit a revision, so the request is made over the head it serves.
+	next.publish(t)
 	broker.AwaitRecord(t, policyActivationCommittedMessage, map[string]any{"request_id": next.request.ID})
 	broker.stop(t)
+	return broker.Log()
 }
 
 // stop ends p as its deployment does, which takes its row off the inventory of an activation.
@@ -1472,7 +1541,7 @@ func TestMainRefusesAnAirlockCertificateItCannotRead(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			out := runRefusedBroker(t, binary,
-				"BROKER_DATABASE_URL=postgres://nonexistent-host-this-test-must-never-reach/db",
+				"BROKER_DATABASE_URL="+storetest.URL(t),
 				"BROKER_PUBLIC_URL=https://secrets.internal.example",
 				"BROKER_PROFILES_FILE="+profilesFile(t, deelKindFile),
 				"BROKER_AIRLOCK_PROXY_URL=http://127.0.0.1:13381",
@@ -1516,5 +1585,628 @@ func TestTheReleasesCertificateIsTheAuthoritysOwnAndCarriesNoKey(t *testing.T) {
 	}
 	if released := (*proxy.Authority)(nil).ReleaseRoots(); released != "" {
 		t.Fatalf("a broker with no airlock released %q; want nothing", released)
+	}
+}
+
+// The boot's Cedar policy wiring. The refusals run the real binary, since a refusal is what the
+// process does and not what a function returns; the source the boot builds is read from the one
+// function main builds it with (policyLoader), never from a copy made beside it.
+
+// seedUnconverted commits, over the empty database env names, the revision a broker that reads no
+// policy store commits for that deployment, which is the state a deployment is in before any
+// conversion: a head of its own profile generation, no row and no conversion recorded. The inputs
+// are the ones a broker of env reads, so that broker finds its own policy at the head. env's
+// profiles file holds no policy_store: a broker that reads no policy store refuses one that does.
+func seedUnconverted(t *testing.T, env []string) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	settings := map[string]string{}
+	for _, entry := range append(productionEnv(t, env), env...) {
+		key, value, _ := strings.Cut(entry, "=")
+		settings[key] = value
+	}
+	getenv := func(key string) string { return settings[key] }
+	cfg, err := config.Load(getenv)
+	if err != nil {
+		t.Fatalf("load this deployment's settings: %v", err)
+	}
+	st, err := openStore(ctx, cfg)
+	if err != nil {
+		t.Fatalf("open the broker's database: %v", err)
+	}
+	t.Cleanup(st.Close)
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatalf("migrate the broker's database: %v", err)
+	}
+	backend, err := backends.Lookup(cfg.Secrets.Store())
+	if err != nil {
+		t.Fatal(err)
+	}
+	opened, err := backend.OpenStore(ctx, cfg.Secrets, secretstore.OpenEnv{Log: slog.Default(), Database: st.SecretStoreDatabase(), Now: time.Now})
+	if err != nil {
+		t.Fatalf("open the secret store: %v", err)
+	}
+	if opened.Close != nil {
+		t.Cleanup(func() { _ = opened.Close() })
+	}
+	profiles, err := readProfiles(cfg.ProfilesFile, serviceNames(cfg))
+	if err != nil {
+		t.Fatalf("read the profiles file: %v", err)
+	}
+	registry := metrics.New()
+	loader := policyLoader(cfg, st, opened.Store, profiles, registry,
+		newGroupReader(cfg, "", &secrets.OwnGoogleCredential{}),
+		newGitHubApp(cfg, secrets.NewRetry(registry), newKMS()), nil, getenv)
+	loader.Policies, loader.Converted = nil, nil
+	if _, err := policy.NewCurrent(ctx, loader, time.Hour); err != nil {
+		t.Fatalf("commit the revision of a broker that reads no policy store: %v", err)
+	}
+}
+
+// TestBootRefusesWithoutGatePersons takes one deployment, that stores an App and has not converted,
+// through each raise of its profiles generation on the real binary, and reads the store after each.
+//
+//   - A raise without policy_store is routine: with neither BROKER_POLICY_GATE_PERSONS nor
+//     BROKER_POLICY_GATE_OWNERS set, it commits one revision at the version before the policy
+//     store, converts nothing, and the broker starts on it.
+//   - A raise with policy_store is refused, by name, without those settings, and with a list that
+//     leaves out the stored App or names one the store does not hold. Each leaves the store as it
+//     was, and what served it can start again.
+//   - A persons source of neither form refuses the start, whatever the file says.
+//   - The same opt-in with its inputs and the right list converts, once: the control that shows the
+//     refusals above were theirs. A broker that then starts on it converts nothing more.
+//   - A later raise without policy_store, and without the two settings, stays converted.
+func TestBootRefusesWithoutGatePersons(t *testing.T) {
+	t.Parallel()
+	const persons, owners = "BROKER_POLICY_GATE_PERSONS", "BROKER_POLICY_GATE_OWNERS"
+	binary, databaseURL := buildBroker(t), storetest.URL(t)
+	issuer := oidctest.New(t)
+	ciphertest.SignIn(issuer, issuer.PublishKey(t, "signin-key"))
+	stand, _, _ := policyGateGitHubStand(t, http.StatusNoContent)
+	file := func(profiles string) string { return "BROKER_PROFILES_FILE=" + profilesFile(t, profiles) }
+	settings := append(bootPolicyEnv(t, databaseURL, stand.Base, issuer.URL()), persons+"="+bootGatePersons, file(bootPolicyProfiles(t, 1)))
+	with := func(env ...string) []string { return append(slices.Clone(settings), env...) }
+	seedUnconverted(t, settings)
+
+	db := connectToBroker(t, databaseURL)
+	stored := func(what string, wantRevisions, wantConversions, wantVersion int) {
+		t.Helper()
+		var revisions, conversions, version int
+		if err := db.QueryRow(testwait.Context(t), `select (select count(*) from policy_revisions), (select count(*) from policy_conversions),
+			(select descriptor_version from policy_revisions order by revision desc limit 1)`).Scan(&revisions, &conversions, &version); err != nil {
+			t.Fatalf("read the revisions and conversions: %v", err)
+		}
+		if revisions != wantRevisions || conversions != wantConversions || version != wantVersion {
+			t.Fatalf("after %s the store holds %d revisions, the last of descriptor version %d, and %d conversions; want %d, %d and %d",
+				what, revisions, version, conversions, wantRevisions, wantVersion, wantConversions)
+		}
+	}
+	serves := func(what string, env []string) string {
+		t.Helper()
+		broker := startBroker(t, brokerOptions{Binary: binary, Env: env})
+		requireHealthy(t, broker.Addr)
+		broker.Terminate(t)
+		if err := broker.AwaitExit(t); err != nil {
+			t.Fatalf("%s: the broker exited %v after its SIGTERM; want 0:\n%s", what, err, broker.Log())
+		}
+		return broker.Log()
+	}
+	unconverted := func(what string, env []string) {
+		t.Helper()
+		if log := serves(what, env); len(recordsWith(log, policy.PolicyUnconvertedMessage, nil)) != 1 {
+			t.Fatalf("%s: the broker did not say once that the policy is not converted:\n%s", what, log)
+		}
+	}
+	stored("the revision this deployment starts from", 1, 0, 2)
+
+	unset := []string{persons + "=", owners + "="}
+	unconverted("a start on the committed generation", with(unset...))
+	stored("a start on the committed generation", 1, 0, 2)
+	routine := with(append(unset, file(bootPolicyProfiles(t, 2)))...)
+	raiseGeneration(t, binary, with(unset...), routine)
+	unconverted("a routine raise", routine)
+	stored("a raise without policy_store and without either setting", 2, 0, 2)
+
+	converting := func(apps ...string) string { return file(policytest.PolicyStore(bootPolicyProfiles(t, 3), apps...)) }
+	for _, refused := range []struct {
+		what string
+		env  []string
+		says []string
+	}{
+		{"an opt-in with neither setting", with(append(unset, converting(bootAppCredential))...), []string{persons + " is required", owners}},
+		{"an opt-in whose list leaves out the stored App", with(converting()), []string{bootAppCredential + ": the store holds this GitHub App"}},
+		{"an opt-in whose list names an App the store does not hold", with(converting(bootAppCredential, "ABSENT_APP")), []string{"ABSENT_APP: policy_store names it"}},
+		{"a persons source of neither form", with(persons + "=everyone"), []string{persons + " must name"}},
+	} {
+		out := runRefusedBroker(t, binary, refused.env...)
+		for _, says := range refused.says {
+			if !strings.Contains(out, says) {
+				t.Fatalf("%s was refused, but its output does not say %q: %s", refused.what, says, out)
+			}
+		}
+		stored(refused.what, 2, 0, 2)
+	}
+	unconverted("a restart after the refusals", routine)
+	stored("a restart after the refusals", 2, 0, 2)
+
+	converted := with(converting(bootAppCredential))
+	if log := raiseGeneration(t, binary, routine, converted); len(recordsWith(log, policy.PolicyConversionMessage, nil)) != 1 {
+		t.Fatalf("the control, the opt-in with both settings and the right list, did not log one conversion:\n%s", log)
+	}
+	stored("the control, the opt-in with its inputs", 3, 1, 3)
+	if log := serves("a start on the converted generation", converted); len(recordsWith(log, policy.PolicyConversionMessage, nil)) != 0 {
+		t.Fatalf("a broker that started on the converted generation logged a conversion of its own:\n%s", log)
+	}
+	stored("a start on the converted generation", 3, 1, 3)
+
+	last := with(append(unset, file(bootPolicyProfiles(t, 4)))...)
+	raiseGeneration(t, binary, converted, last)
+	if log := serves("a raise without policy_store after the conversion", last); len(recordsWith(log, policy.PolicyUnconvertedMessage, nil)) != 0 {
+		t.Fatalf("a converted store was served as unconverted once the file no longer held policy_store:\n%s", log)
+	}
+	stored("a raise without policy_store after the conversion", 4, 1, 3)
+}
+
+// TestBootRunsSchemaCheck drives the refusal main hands fatal, with the check replaced: the
+// schema is embedded in cedarpolicy and no test can edit it, so the seam is policySchemaCheck.
+//
+//nolint:paralleltest // it replaces a package-level variable that the boot reads.
+func TestBootRunsSchemaCheck(t *testing.T) {
+	if err := refusePolicySchema(); err != nil {
+		t.Fatalf("the Cedar schema this build decides by does not pass its own check: %v", err)
+	}
+	rejected := errors.New("entity type Workload is declared twice")
+	t.Cleanup(func() { policySchemaCheck = cedarpolicy.CheckBuiltSchema })
+	policySchemaCheck = func() error { return rejected }
+
+	refusal := refusePolicySchema()
+	if refusal == nil {
+		t.Fatal("the boot took a schema its own check rejects: a build whose schema the validator rejects decides every request against it, so it must not start")
+	}
+	if !errors.Is(refusal, rejected) || !strings.Contains(refusal.Error(), "schema") {
+		t.Fatalf("the boot's refusal is %q; want it to name the schema check and carry what the check said, so an operator reads which check failed and not only that the broker did not start", refusal)
+	}
+	// The control is the boot this test exists to rule out: one that runs the same check, logs
+	// what it found and starts anyway. It reaches the check and answers no error, so it fails
+	// the assertion above, which is the one that decides this test.
+	logsAndStarts := func() error {
+		if failed := policySchemaCheck(); failed != nil {
+			t.Logf("broker: the Cedar schema check failed: %v", failed)
+		}
+		return nil
+	}
+	if logsAndStarts() != nil {
+		t.Fatal("the control is not the boot that logs and starts: it refused")
+	}
+
+	// The authorized path after the refusal: the check this build ships passes, and the boot
+	// takes it.
+	policySchemaCheck = cedarpolicy.CheckBuiltSchema
+	if err := refusePolicySchema(); err != nil {
+		t.Fatalf("the boot refuses its own schema after a rejected one: %v", err)
+	}
+}
+
+const (
+	// bootAppStoreName is the stored secret, bootAppCredential the name policy knows it by.
+	bootAppStoreName  = "widgets-app"
+	bootAppCredential = "WIDGETS_APP"
+	bootAppProfile    = "WIDGETS_READ"
+	bootAppAccount    = "acme"
+)
+
+// gateOwnerTableEnv is BROKER_POLICY_GATE_OWNERS over a fixture table: the person who
+// administers each GitHub App credential a rig stores. A conversion reads it for every credential
+// it moves and fails closed with none, so every rig that stores an App sets it. Its keys name
+// listed App credentials and nothing else, and where a credential's own owner tag already names a
+// person the table repeats that person; a tag naming a service or shared gives the conversion no
+// administrator, and the table is the only place one can come from (cedarconvert.CheckOwners).
+func gateOwnerTableEnv(t *testing.T, owners map[string]string) string {
+	t.Helper()
+	table, err := json.Marshal(owners)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return "BROKER_POLICY_GATE_OWNERS=" + writeTempFile(t, "cipher-owner-table.json", table)
+}
+
+// gateOwnerTableGetenv is gateOwnerTableEnv for a loader a test builds in process: the getenv
+// policyLoader reads the owner table through, answering that one setting and no other.
+func gateOwnerTableGetenv(t *testing.T, owners map[string]string) func(string) string {
+	t.Helper()
+	_, path, _ := strings.Cut(gateOwnerTableEnv(t, owners), "=")
+	return func(name string) string {
+		if name == "BROKER_POLICY_GATE_OWNERS" {
+			return path
+		}
+		return ""
+	}
+}
+
+func bootPolicySecretsFile(t *testing.T) string {
+	t.Helper()
+	value, err := json.Marshal(policytest.TypeValue(policy.TypeGitHubApp))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "memory-secrets.json")
+	writeWhole(t, path, `{"secrets": [{"name": "`+testSecretsPrefix+bootAppStoreName+`",
+		"tags": {"owner": "`+ada+`", "tier": "agent", "`+policy.TagType+`": "`+policy.TypeGitHubApp+`",
+		 "`+policy.TagGitHubOwners+`": "`+bootAppAccount+`"},
+		"value": `+string(value)+`}]}`)
+	return path
+}
+
+// bootPolicyProfiles is that deployment's profiles file at generation, before it opts into the
+// conversion: one profile of the stored App.
+func bootPolicyProfiles(t *testing.T, generation int64) string {
+	t.Helper()
+	return atGeneration(t, `{"profiles": [{"name": "`+bootAppProfile+`", "source": "`+bootAppCredential+`",
+		"github": {"accounts": ["`+bootAppAccount+`"], "permissions": {"metadata": "read"}, "value": "token"}}]}`, generation)
+}
+
+// bootPolicyEnv is a deployment that stores one GitHub App credential and serves one profile of
+// it, and whose profiles file names that App in policy_store, so its first load of an empty
+// database converts and commits. The owner table is set because every conversion reads it, and
+// fails closed with none.
+func bootPolicyEnv(t *testing.T, databaseURL, githubBase, issuerURL string) []string {
+	t.Helper()
+	profiles := policytest.PolicyStore(bootPolicyProfiles(t, 1), bootAppCredential)
+	return []string{
+		"BROKER_DATABASE_URL=" + databaseURL,
+		"BROKER_LISTEN_ADDR=127.0.0.1:0",
+		"BROKER_PUBLIC_URL=http://127.0.0.1:0",
+		"BROKER_SECRETS_STORE=memory",
+		"BROKER_MEMORY_SECRETS_FILE=" + bootPolicySecretsFile(t),
+		"BROKER_PROFILES_FILE=" + profilesFile(t, profiles),
+		gateOwnerTableEnv(t, map[string]string{bootAppCredential: ada}),
+		"BROKER_AIRLOCK_TEST_GITHUB_API_BASE=" + githubBase,
+		"BROKER_MACHINE_LOGIN_URL=" + testMachineLoginURL,
+		"BROKER_K8S_OIDC_ISSUER=" + issuerURL,
+		"BROKER_K8S_OIDC_AUDIENCE=" + enrolmentAudience,
+		"BROKER_SIGNIN_ISSUER=" + issuerURL,
+		"BROKER_API_ACCOUNTS=" + dispatchCaller + "=" + apiAccount,
+	}
+}
+
+// noGateSettings is where a test boot reads the conversion's two settings: nowhere. None of the
+// loaders that take it converts anything, so none asks; one that did would be refused the owner
+// table by name rather than converting with no owner.
+func noGateSettings(string) string { return "" }
+
+// bootSignedGet calls url with a launcher proof of by. proof.Sign would name by's credential id as
+// an enrollment, which every launcher route refuses 401 LAUNCHER_INVALID.
+func bootSignedGet(t *testing.T, by launcher, url string) (int, string) {
+	t.Helper()
+	signed, err := proof.SignLauncher(by.key, by.credentialID, http.MethodGet, url, time.Now())
+	if err != nil {
+		t.Fatalf("sign the launcher's call to %s: %v", url, err)
+	}
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Proof", signed)
+	answer, err := brokerHTTP.Do(request)
+	if err != nil {
+		t.Fatalf("GET %s: %v", url, err)
+	}
+	defer answer.Body.Close()
+	body, err := io.ReadAll(answer.Body)
+	if err != nil {
+		t.Fatalf("read the broker's answer to GET %s: %v", url, err)
+	}
+	return answer.StatusCode, string(body)
+}
+
+// TestBootServesPolicyRoutesAndRequestDecisions starts the broker a deployment runs, on a
+// deployment that stores a GitHub App credential and whose profiles file converts it, and reads
+// three things from it: that the conversion committed, which only a cedarsource.Source holding
+// every one of its readers can do; that the policy routes answer from the write path the boot
+// built, where a boot that wired none answers 404; and that an App operation is decided on the
+// live policy and recorded by the decision writer the boot built.
+func TestBootServesPolicyRoutesAndRequestDecisions(t *testing.T) {
+	t.Parallel()
+	databaseURL := storetest.URL(t)
+	issuer := oidctest.New(t)
+	clusterKey := issuer.PublishKey(t, "cluster-key")
+	ciphertest.SignIn(issuer, issuer.PublishKey(t, "signin-key"))
+	stand, _, _ := policyGateGitHubStand(t, http.StatusNoContent)
+	broker := startBroker(t, brokerOptions{Env: bootPolicyEnv(t, databaseURL, stand.Base, issuer.URL())})
+	requireHealthy(t, broker.Addr)
+
+	committed := broker.AwaitRecord(t, policy.PolicyConversionMessage, nil)
+	revision, _ := committed["revision"].(float64)
+	if revision < 1 {
+		t.Fatalf("the conversion line names revision %v; want the revision its commit assigned: %v", committed["revision"], committed)
+	}
+	if generation, _ := committed["generation"].(float64); generation != 1 {
+		t.Fatalf("the conversion committed at generation %v; want the profiles file's own, 1: %v", committed["generation"], committed)
+	}
+
+	base := "http://" + broker.Addr
+	plain := newPlainBroker(broker.Addr)
+	login := machineLoginFor(t, plain, base, ada, "boot-box", accountToken(t, issuer, clusterKey, apiAccount))
+	status, exported := bootSignedGet(t, login, base+"/v1/policy")
+	if status != http.StatusOK {
+		t.Fatalf("GET /v1/policy as %s = %d %s; want 200: a boot that built no policywrite.Service answers 404 with \"this broker holds no policy store\"", ada, status, exported)
+	}
+	if !strings.Contains(exported, bootAppProfile) {
+		t.Fatalf("the policy this broker exports carries no %s row: %s", bootAppProfile, exported)
+	}
+	// The control for the read above: the same signed caller on a revision no store can hold is
+	// refused, so the 200 is the write path answering and not a broker that answers every call.
+	if refused, body := bootSignedGet(t, login, base+"/v1/policy/revisions/0"); refused == http.StatusOK {
+		t.Fatalf("GET /v1/policy/revisions/0 = 200 %s; want a refusal", body)
+	}
+
+	dispatchToken := accountToken(t, issuer, clusterKey, apiAccount)
+	operation, answered := plain.callAs(t, http.MethodPost, "/v1/github/app-operations", dispatchToken, "application/json", `{"operation":"getApp"}`)
+	if operation != http.StatusForbidden || answered["code"] != "APP_REPOSITORY_NOT_PERMITTED" {
+		t.Fatalf("POST /v1/github/app-operations as %s = %d %v; want 403 APP_REPOSITORY_NOT_PERMITTED, the answer of a route holding the live policy that no binding profile names", dispatchCaller, operation, answered)
+	}
+	db := connectToBroker(t, databaseURL)
+	testwait.Until(t, "the decision writer to record the App operation it decided", func() (string, bool) {
+		var recorded int
+		if err := db.QueryRow(testwait.Context(t), `select count(*) from github_request_decisions where route='app-operation'`).Scan(&recorded); err != nil {
+			t.Fatalf("count the recorded App-operation decisions: %v", err)
+		}
+		return fmt.Sprintf("%d recorded App-operation decisions", recorded), recorded == 1
+	})
+}
+
+// TestBootPolicySourceCarriesEveryGateReader reads the cedarsource.Source the boot builds, on the
+// deployment above, and pairs the five readers that decide whether a conversion can commit with
+// what they decide: with all five, the boot of TestBootServesPolicyRoutesAndRequestDecisions
+// converts and commits on these very settings; with Evidence, Gate or Owners dropped, the same
+// source converts nothing and fails closed, naming the reader it lacks.
+func TestBootPolicySourceCarriesEveryGateReader(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	databaseURL := storetest.URL(t)
+	stand, _, _ := policyGateGitHubStand(t, http.StatusNoContent)
+	issuer := oidctest.New(t)
+	settings := map[string]string{}
+	for _, entry := range append(productionEnv(t, bootPolicyEnv(t, databaseURL, stand.Base, issuer.URL())),
+		bootPolicyEnv(t, databaseURL, stand.Base, issuer.URL())...) {
+		key, value, _ := strings.Cut(entry, "=")
+		settings[key] = value
+	}
+	// A project source, so Projects is the reader a deployment that has one gives: with none the
+	// boot leaves it nil on purpose, and each principal keeps the facts the evidence recorded. It
+	// answers, since a source the comparison cannot read stops the conversion.
+	dispatch := projectaccesstest.NewServer(t, nil, nil)
+	settings["BROKER_PROJECT_ACCESS_URL"] = dispatch.URL
+	settings["BROKER_PROJECT_ACCESS_TOKEN_FILE"] = writeTempFile(t, "project-access-token", []byte(dispatch.Token))
+	getenv := func(key string) string { return settings[key] }
+
+	cfg, err := config.Load(getenv)
+	if err != nil {
+		t.Fatalf("load this deployment's settings: %v", err)
+	}
+	st, err := openStore(ctx, cfg)
+	if err != nil {
+		t.Fatalf("open the broker's database: %v", err)
+	}
+	t.Cleanup(st.Close)
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatalf("migrate the broker's database: %v", err)
+	}
+	backend, err := backends.Lookup(cfg.Secrets.Store())
+	if err != nil {
+		t.Fatal(err)
+	}
+	opened, err := backend.OpenStore(ctx, cfg.Secrets, secretstore.OpenEnv{Log: slog.Default(), Database: st.SecretStoreDatabase(), Now: time.Now})
+	if err != nil {
+		t.Fatalf("open the secret store: %v", err)
+	}
+	if opened.Close != nil {
+		t.Cleanup(func() { _ = opened.Close() })
+	}
+	profiles, err := readProfiles(cfg.ProfilesFile, serviceNames(cfg))
+	if err != nil {
+		t.Fatalf("read the profiles file: %v", err)
+	}
+	registry := metrics.New()
+	loader := policyLoader(cfg, st, opened.Store, profiles, registry,
+		newGroupReader(cfg, "", &secrets.OwnGoogleCredential{}),
+		newGitHubApp(cfg, secrets.NewRetry(registry), newKMS()),
+		projectAccessClient(cfg.ProjectAccessURL, cfg.ProjectAccessTokenFile, cfg.ProjectAccessTestFailureTTL),
+		getenv)
+	source, ok := loader.Policies.(*cedarsource.Source)
+	if !ok {
+		t.Fatalf("the boot's policy store is %T; want the one cedarsource.Source this process decides from", loader.Policies)
+	}
+	for _, reader := range []struct {
+		name    string
+		missing bool
+	}{
+		{"Repositories", source.Repositories == nil},
+		{"Projects", source.Projects == nil},
+		{"Evidence", source.Evidence == nil},
+		{"Gate", source.Gate == nil},
+		{"Owners", source.Owners == nil},
+	} {
+		if reader.missing {
+			t.Errorf("the source the boot builds has no %s reader; the conversion cannot commit without it", reader.name)
+		}
+	}
+	if t.Failed() {
+		return
+	}
+
+	// The half the controls below are measured against: the same source, un-mutated, converting
+	// the same input. Without it a control shows a failure but not that dropping the reader
+	// caused it.
+	raw, err := loader.Load(ctx)
+	if err != nil {
+		t.Fatalf("load this deployment's policy, the input the conversion reads: %v", err)
+	}
+	change, err := source.Convert(ctx, raw)
+	if err != nil {
+		t.Fatalf("the source the boot builds converted nothing on a deployment that stores an App credential: %v", err)
+	}
+	if change == nil {
+		t.Fatalf("the conversion wrote no change on a deployment that stores %s and serves a profile of it; want the credential moved", bootAppCredential)
+	}
+
+	// The controls: the same source and the same input, each with one of the readers whose absence
+	// the conversion refuses on by itself. ErrGateDifference has other producers — a gate that
+	// found a difference or could not read a source — so each control also requires the sentence
+	// only its own dropped-reader branch writes (cedarsource.Source.Convert). Without that, a
+	// Convert broken to refuse everything passes every control.
+	for _, control := range []struct {
+		name, says string
+		drop       func(*cedarsource.Source)
+	}{
+		{"no evidence of what it must preserve", "reads no recorded decisions", func(s *cedarsource.Source) { s.Evidence = nil }},
+		{"no gate to compare", "runs no gate", func(s *cedarsource.Source) { s.Gate = nil }},
+		{"no owner table to read", "reads no approved owner table", func(s *cedarsource.Source) { s.Owners = nil }},
+	} {
+		t.Run(control.name, func(t *testing.T) {
+			broken := *source
+			control.drop(&broken)
+			change, err := broken.Convert(ctx, raw)
+			if !errors.Is(err, cedarsource.ErrGateDifference) {
+				t.Fatalf("a conversion with %s answered %v, %v; want it to fail closed, where the same source and input just converted", control.name, change, err)
+			}
+			if !strings.Contains(err.Error(), control.says) {
+				t.Fatalf("a conversion with %s refused %q; want it to name the reader it lacks (%q), not some other difference the gate found", control.name, err, control.says)
+			}
+			if change != nil {
+				t.Fatalf("a conversion with %s wrote %v; want nothing", control.name, change)
+			}
+		})
+	}
+}
+
+// TestBootTellsAnEmptyConversionFromNoConversion: a deployment that stores no GitHub App and whose
+// profiles file states that (policy_store with an empty list) commits a conversion that moves no
+// credential, once the comparison has run with its controls on that empty population. An owner's
+// change can then leave the revision holding no row at all, and nothing but the store's own record
+// tells that state from a revision before any conversion. A GitHub App created there has no
+// credential row, and is refused credential-not-in-policy-store until its owner writes one, though
+// a later profiles file, with no policy_store, holds a profile that the rules before the conversion
+// would serve it by.
+//
+// The boot is where the record's reader is wired. Its controls are the two loaders that lack it: one
+// that carries no reader is refused by name, and one whose reader answers no is refused over this
+// head and never serves the App from the tags.
+//
+// The boot reads the record once more, before the proxy's rules and so before any policy row. A record
+// of a conversion this build does not know ends the start there, by that conversion's name, also where
+// a row of that release needs a setting that this process lacks. Its controls, in testdata/mutants, are
+// cipherd-proxy-start-ignores-the-conversion-record.patch and
+// cipherd-conversion-record-read-after-the-proxy-rows.patch.
+func TestBootTellsAnEmptyConversionFromNoConversion(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	const created = "WIDGETS_APP"
+	st, local := storetest.Open(t), memory.New(policytest.Secret("KEY", ada, policy.TierAgent, "value"))
+	cfg := config.Config{PolicyConfiguration: policy.Configuration{Prefix: policytest.Prefix}, Secrets: awsSecretsConfig(t, policytest.Prefix),
+		PolicyGatePersons: bootGatePersons}
+	built := func(file string) policy.Loader {
+		return policyLoader(cfg, st, local, policytest.Profiles(t, file), metrics.New(), nil, secrets.GitHubApp{}, nil,
+			gateOwnerTableGetenv(t, map[string]string{}))
+	}
+
+	loader := built(policytest.PolicyStore(atGeneration(t, policytest.ProfilesFile(), 1)))
+	if loader.Converted == nil {
+		t.Fatal("the boot's loader carries no Converted: a load cannot then tell an empty conversion from no conversion")
+	}
+	if _, err := policy.NewCurrent(ctx, loader, time.Hour); err != nil {
+		t.Fatalf("the load of a file that states the deployment has no App, on a store that holds none: %v", err)
+	}
+	switch converted, err := loader.Converted(ctx); {
+	case err != nil:
+		t.Fatalf("read whether the conversion committed: %v", err)
+	case !converted:
+		t.Fatal("the load committed no conversion; a deployment that states it has no App records one that moves nothing")
+	}
+
+	local.Put(policytest.TypeSecret(created, policy.OwnerShared, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)))
+	later := atGeneration(t, policytest.ProfilesFile(policytest.AppProfile(created)), 2)
+	if err := policytest.ActivateLoader(ctx, built(later), st, nil); err != nil {
+		t.Fatalf("activate the later profiles file: %v", err)
+	}
+	refused := func(what string) *policy.Current {
+		t.Helper()
+		current, err := policy.NewCurrent(ctx, built(later), time.Hour)
+		if err != nil {
+			t.Fatalf("load %s: %v", what, err)
+		}
+		if _, served := current.Get().Secrets[created]; served {
+			t.Fatalf("%s is served %s; want it refused until its owner writes its row", created, what)
+		}
+		// Set.Refused keys a profile's refusal "profile:" and the profile's name, and this App is
+		// served by a profile of its own name, so that is the key its refusal gets.
+		if reason := current.Get().Refused["profile:"+created].Reason; reason != policy.ReasonCredentialNotInPolicyStore {
+			t.Fatalf("%s is refused %q %s; want %s", created, reason, what, policy.ReasonCredentialNotInPolicyStore)
+		}
+		return current
+	}
+	after := refused("after an empty conversion")
+
+	policytest.RemoveEveryPolicyRow(ctx, t, st, after, built(later).Policies)
+	head, err := st.PolicyHead(ctx)
+	if err != nil {
+		t.Fatalf("read the policy head after the removal: %v", err)
+	}
+	rows, err := store.ReadPolicyRows(ctx, st.Pool, head.Revision)
+	if err != nil {
+		t.Fatalf("read the rows the removal left: %v", err)
+	}
+	if held := len(rows.Credentials) + len(rows.Profiles) + len(rows.Policies); held != 0 {
+		t.Fatalf("the removal left %d rows; the record alone can only be shown to decide where none are left", held)
+	}
+	refused("once the converted store holds no row at all")
+
+	unwired := built(later)
+	unwired.Converted = nil
+	if _, err := policy.NewCurrent(ctx, unwired, time.Hour); !errors.Is(err, policy.ErrConversionRecordUnwired) {
+		t.Fatalf("a loader with no reader of the record = %v; want it refused, since it would read this store as unconverted", err)
+	}
+	blind := built(later)
+	blind.Converted = func(context.Context) (bool, error) { return false, nil }
+	if _, err := policy.NewCurrent(ctx, blind, time.Hour); !errors.Is(err, policy.ErrHeadConversionUnrecorded) {
+		t.Fatalf("a load over this head whose record says no conversion = %v; want it refused and never served from the tags", err)
+	}
+
+	starts := func() error {
+		_, _, err := proxyRulesAtHead(ctx, cfg, st, policytest.Profiles(t, later))
+		return err
+	}
+	if err := starts(); err != nil {
+		t.Fatalf("the proxy's rules on a store that records this build's own conversion: %v", err)
+	}
+	// A profile behind a kind of its own needs the airlock's settings, and cfg has none of them. So this
+	// row alone refuses the start, for another reason than the record does.
+	const laterApp, laterRead = "LATER_APP", "LATER_READ"
+	kind, err := policyrev.EncodePrivateKind(proxyrules.Kind{Name: policyrev.PrivateKindName(laterRead), Hosts: []string{"api.github.com"},
+		Ways: []string{proxyrules.WaySwap, proxyrules.WayMint}})
+	if err != nil {
+		t.Fatalf("encode the kind of %s: %v", laterRead, err)
+	}
+	if _, err := st.Pool.Exec(ctx, `insert into cedar_credentials (name, added_revision, store_id, attributes, change_id)
+		values ($1, $2, 'later-app', '{"kind": "github-app", "tier": "agent"}', (select change_id from policy_conversions where name = 'github-apps'))`,
+		laterApp, head.Revision); err != nil {
+		t.Fatalf("write the later release's credential: %v", err)
+	}
+	if _, err := st.Pool.Exec(ctx, `insert into cedar_profiles (name, added_revision, credential, github, proxy_kind, private_kind, change_id)
+		values ($1, $2, $3, '{"value": "token", "accounts": ["acme"], "permissions": {"contents": "read"}}', $4, $5,
+			(select change_id from policy_conversions where name = 'github-apps'))`,
+		laterRead, head.Revision, laterApp, policyrev.PrivateKindName(laterRead), kind); err != nil {
+		t.Fatalf("write the later release's profile: %v", err)
+	}
+	if err := starts(); err == nil || errors.Is(err, policy.ErrConversionUnknown) || !strings.Contains(err.Error(), laterRead) {
+		t.Fatalf("the proxy's rules over %s, without the airlock's settings = %v; want the start refused for that profile", laterRead, err)
+	}
+	const unknown = "fixture-later-conversion"
+	if _, err := st.Pool.Exec(ctx, `insert into policy_conversions (name, revision, change_id)
+		select $1, revision, change_id from policy_conversions where name = 'github-apps'`, unknown); err != nil {
+		t.Fatalf("record the later conversion: %v", err)
+	}
+	if err := starts(); !errors.Is(err, policy.ErrConversionUnknown) || !strings.Contains(err.Error(), unknown) {
+		t.Fatalf("the proxy's rules on a store that records %s = %v; want the start refused by that name, and not for %s", unknown, err, laterRead)
 	}
 }

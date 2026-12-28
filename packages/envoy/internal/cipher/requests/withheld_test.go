@@ -720,7 +720,7 @@ func TestRetagToOwnersAgentTierLeavesAWithheldRequestToItsOwner(t *testing.T) {
 	}
 	retag(t, m, policytest.Secret(sharedToken, operator, policy.TierAgent, "shared-token-v1"))
 	session := policy.Requester{Operator: operator, Withheld: []string{sharedToken}}
-	if d, err := m.Policy.Get().Evaluate(sharedToken, session); err != nil || d.Approver != operator {
+	if d, err := m.Policy.Get().Evaluate(sharedToken, session, policy.Lifetime{}); err != nil || d.Approver != operator {
 		t.Fatalf("Evaluate(%s) for the session after retag = %+v, %v; want approval by %s", sharedToken, d, err, operator)
 	}
 	if dec, err := m.ApplyDecision(ctx, *again.RecordID, true, carol); !errors.Is(err, record.ErrNotApprover) {
@@ -880,7 +880,7 @@ func TestWithholdingASourceWithholdsEachProfileOfIt(t *testing.T) {
 	if err != nil || again.State != "pending" || again.GrantID != nil {
 		t.Fatalf("Create(APP_KEY_ADA) once its source is withheld = %+v, %v; want an approval request, not the old grant", again, err)
 	}
-	if decision, withheld, _, err := m.JudgePolicy(ctx, enr, "APP_KEY_ADA"); err != nil || !withheld || decision.Outcome != policy.Approval {
+	if decision, withheld, _, err := m.JudgePolicy(ctx, enr, "APP_KEY_ADA", record.Target{}); err != nil || !withheld || decision.Outcome != policy.Approval {
 		t.Fatalf("JudgePolicy(APP_KEY_ADA) once its source is withheld = %+v, withheld %v, %v; want withheld, and an approval", decision, withheld, err)
 	}
 
@@ -926,7 +926,7 @@ func TestWithholdingAProfileWithholdsEachNameOfItsSource(t *testing.T) {
 	if err != nil || asked.State != "pending" || asked.GrantID != nil {
 		t.Errorf("Create(AUTO_TOKEN) once a profile of its source is withheld = %+v, %v; want an approval request, not a grant", asked, err)
 	}
-	if decision, withheld, _, err := m.JudgePolicy(ctx, enr, "AUTO_TOKEN"); err != nil || !withheld || decision.Outcome != policy.Approval {
+	if decision, withheld, _, err := m.JudgePolicy(ctx, enr, "AUTO_TOKEN", record.Target{}); err != nil || !withheld || decision.Outcome != policy.Approval {
 		t.Errorf("JudgePolicy(AUTO_TOKEN) once a profile of its source is withheld = %+v, withheld %v, %v; want withheld, and an approval", decision, withheld, err)
 	}
 	if actor, withheld := revokedAudit(t, m, wide); actor != record.HumanActor(fixtureOperator) || !slices.Equal(withheld, []string{"AUTO_TOKEN"}) {

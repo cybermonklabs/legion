@@ -1550,12 +1550,13 @@ func TestAGrantFrozenOnAnotherSourceIsNotLive(t *testing.T) {
 	t.Parallel()
 	store := memory.New(policytest.Secret("DEEL_API_KEY", policy.OwnerShared, policy.TierAgent, "v"))
 	set := policytest.Current(t, store).Get()
-	live := set.Secrets["DEEL_API_KEY"].Source
+	granted := requestedSecret{name: "DEEL_API_KEY", source: set.Secrets["DEEL_API_KEY"].Source, decision: policy.Automatic}
 	requester := policy.Requester{Operator: "ada@example.com"}
-	if err := stillAllowed(set, sourceRule{}, "DEEL_API_KEY", live, policy.Automatic, "", nil, requester); err != nil {
+	if err := stillAllowed(set, sourceRule{}, granted, "", nil, requester); err != nil {
 		t.Fatalf("stillAllowed on the live source = %v, want nil", err)
 	}
-	if err := stillAllowed(set, sourceRule{}, "DEEL_API_KEY", "projects/000000000000/secrets/agent-secrets-deel-api-key", policy.Automatic, "", nil, requester); !errors.Is(err, ErrGrantNotLive) {
+	granted.source = "projects/000000000000/secrets/agent-secrets-deel-api-key"
+	if err := stillAllowed(set, sourceRule{}, granted, "", nil, requester); !errors.Is(err, ErrGrantNotLive) {
 		t.Fatalf("stillAllowed on a source the policy no longer serves = %v, want ErrGrantNotLive", err)
 	}
 }

@@ -355,6 +355,9 @@ func errorsPage(root string, a *api) (string, error) {
 	if err := checkRefusalWrites(root); err != nil {
 		return "", err
 	}
+	if err := checkPolicyCodes(root); err != nil {
+		return "", err
+	}
 
 	helperCodes, err := docConsts(root, helperDir, "Code")
 	if err != nil {

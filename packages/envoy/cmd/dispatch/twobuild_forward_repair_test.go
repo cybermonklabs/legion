@@ -154,6 +154,7 @@ func startForwardRepairCallout(t *testing.T, binary, services string) *forwardRe
 		"BROKER_SIGNIN_CLIENT_ID=example-broker",
 		"BROKER_SIGNIN_CLIENT_SECRET_FILE=" + file("signin-client-secret", "example-client-secret"),
 		"BROKER_SIGNIN_DOMAIN=example.com",
+		"BROKER_POLICY_GATE_PERSONS=records",
 		"BROKER_K8S_OIDC_ISSUER=" + issuer.URL(),
 		"BROKER_K8S_OIDC_AUDIENCE=example-broker-pod",
 		"BROKER_NATS_URLS=" + hub,

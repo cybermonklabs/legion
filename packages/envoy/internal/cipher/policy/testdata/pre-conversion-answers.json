@@ -1,0 +1,62 @@
+[
+  {
+    "name": "ALICE_APP_READ",
+    "principal": "group-member",
+    "outcome": "approval",
+    "kind": "",
+    "approver": "alice@example.com",
+    "source": "mint:github-app:memory:example/agent-secrets/alice-app",
+    "reason": "",
+    "error": ""
+  },
+  {
+    "name": "ALICE_APP_READ",
+    "principal": "outsider",
+    "outcome": "deny",
+    "kind": "",
+    "approver": "",
+    "source": "mint:github-app:memory:example/agent-secrets/alice-app",
+    "reason": "requester-not-listed",
+    "error": ""
+  },
+  {
+    "name": "ALICE_APP_READ",
+    "principal": "owner",
+    "outcome": "automatic",
+    "kind": "",
+    "approver": "",
+    "source": "mint:github-app:memory:example/agent-secrets/alice-app",
+    "reason": "",
+    "error": ""
+  },
+  {
+    "name": "github.alice.read",
+    "principal": "group-member",
+    "outcome": "approval",
+    "kind": "",
+    "approver": "alice@example.com",
+    "source": "mint:github-app:memory:example/agent-secrets/github_alice",
+    "reason": "",
+    "error": ""
+  },
+  {
+    "name": "github.alice.read",
+    "principal": "outsider",
+    "outcome": "deny",
+    "kind": "",
+    "approver": "",
+    "source": "mint:github-app:memory:example/agent-secrets/github_alice",
+    "reason": "requester-not-listed",
+    "error": ""
+  },
+  {
+    "name": "github.alice.read",
+    "principal": "owner",
+    "outcome": "automatic",
+    "kind": "",
+    "approver": "",
+    "source": "mint:github-app:memory:example/agent-secrets/github_alice",
+    "reason": "",
+    "error": ""
+  }
+]

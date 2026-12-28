@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/policyrev"
@@ -611,7 +612,7 @@ func TestARevokeWithholdsByTheNewProfiles(t *testing.T) {
 // grant still ends it, under the policy at the head.
 //
 // Control: have the switch describe the secrets that changed since the candidate was prepared
-// (policy-switch-asks-the-store), and the revoke fails and the grant stays live.
+// (policy-switch-asks-the-store), and the process stays at the activated revision, below the head.
 func TestAGrantEndsWhileTheSecretStoreIsDown(t *testing.T) {
 	t.Parallel()
 	file := policytest.KindsFile(`{"name": "AUTO_TOKEN", "proxy": "example"}`)
@@ -628,9 +629,7 @@ func TestAGrantEndsWhileTheSecretStoreIsDown(t *testing.T) {
 	if err != nil {
 		t.Fatalf("another process's load of the new secret: %v", err)
 	}
-	for _, call := range []string{"list", "describe", "read"} {
-		secrets.Fail(call, errors.New("the secret store is down"))
-	}
+	storeDown(m)
 
 	if err := m.RevokeByApprover(t.Context(), grantID, fixtureOperator, record.HumanActor(fixtureOperator)); err != nil {
 		t.Fatalf("RevokeByApprover with the store down = %v; want the revoke made", err)
@@ -639,6 +638,478 @@ func TestAGrantEndsWhileTheSecretStoreIsDown(t *testing.T) {
 	if got := m.Policy.Get().Head; got.Revision != head.Revision {
 		t.Fatalf("the process publishes revision %d; want the head's, %d", got.Revision, head.Revision)
 	}
+}
+
+// switchBelowTheHead has another process activate the next generation of file and then commit a revision
+// of it, made by change, whose record does not make its digest here, as one another image wrote. m's
+// process holds that generation prepared over secretStore and has not switched: its next operation
+// publishes the activated revision. It answers that revision, and the other process's policy, which is at
+// the head.
+func switchBelowTheHead(t *testing.T, m *Machine, secretStore secretstore.Store, file string, change func(secrets *memory.Store)) (activated policyrev.Head, switched *policy.Current) {
+	t.Helper()
+	secrets := fixtureStore(m)
+	loader := policytest.Loader(secrets)
+	loader.Configuration = *m.Policy.Get().Configuration()
+	loader.Profiles = policytest.Profiles(t, policytest.NextGeneration(t, m.Policy, file), loader.Configuration.RegisteredServices...)
+	holdNext(t, m, secretStore, file, nil)()
+	activated = headOf(t, m)
+	switched = policytest.Bound(t, loader, m.Store, m.Clock)
+	head, err := policytest.CommitThrough(t.Context(), m.Store, switched, func() { change(secrets) })
+	if err != nil {
+		t.Fatalf("another process's load of the change: %v", err)
+	}
+	if _, err := m.Store.Pool.Exec(t.Context(), `update policy_revisions set snapshot_digest='sha256:counted-by-another-image' where revision=$1`, head.Revision); err != nil {
+		t.Fatalf("record the head as another image counts it: %v", err)
+	}
+	return activated, switched
+}
+
+// storeDown has m's secret store fail every call from now on.
+func storeDown(m *Machine) {
+	for _, call := range []string{"list", "describe", "read"} {
+		fixtureStore(m).Fail(call, errors.New("the secret store is down"))
+	}
+}
+
+// TestACreateBelowTheHeadIsDecidedByTheHead: the activated revision holds AUTO_TOKEN to grants of an hour
+// and the head to grants of a day, and the process's first operation asks for the default, twelve hours. It
+// is granted under the head. With the secret store down nobody can decide it, so it is told to try again
+// and not that the older revision refuses it.
+//
+// Control: testdata/mutants/requests-create-below-the-head-is-decided-there.patch.
+func TestACreateBelowTheHeadIsDecidedByTheHead(t *testing.T) {
+	t.Parallel()
+	for _, down := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the secret store is down=%t", down), func(t *testing.T) {
+			t.Parallel()
+			file := policytest.ProfilesFile()
+			m, enr, key, _ := newProfiledProjectFixture(t, file, publicTeam)
+			retag(t, m, retagged(t, fixtureStore(m), "AUTO_TOKEN", policy.TagMaxGrant, "1h"))
+			activated, _ := switchBelowTheHead(t, m, fixtureStore(m), file, func(secrets *memory.Store) {
+				secrets.Put(retagged(t, secrets, "AUTO_TOKEN", policy.TagMaxGrant, "24h"))
+			})
+			if down {
+				storeDown(m)
+			}
+			request, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "read it", "AUTO_TOKEN"), "")
+			at := m.Policy.Get().Head.Revision
+			if down {
+				if !errors.Is(err, policy.ErrPolicyStale) || at != activated.Revision {
+					t.Fatalf("Create with the store down = %+v, %v at revision %d; want policy.ErrPolicyStale at the activated %d", request, err, at, activated.Revision)
+				}
+				return
+			}
+			if head := headOf(t, m); err != nil || request.State != "granted" || at != head.Revision || at <= activated.Revision {
+				t.Fatalf("Create = %+v, %v at revision %d; want it granted at the head's %d, after the activated %d", request, err, at, head.Revision, activated.Revision)
+			}
+		})
+	}
+}
+
+// heldAnswers is a secret store whose Describe, while describes is set, and whose Read, while reads is, say
+// that they were entered and answer once release closes or their context ends.
+type heldAnswers struct {
+	secretstore.Store
+	describes, reads atomic.Bool
+	entered, release chan struct{}
+}
+
+func newHeldAnswers(store secretstore.Store) *heldAnswers {
+	return &heldAnswers{Store: store, entered: make(chan struct{}, 1), release: make(chan struct{})}
+}
+
+func (s *heldAnswers) wait(ctx context.Context, held *atomic.Bool) error {
+	if !held.Load() {
+		return nil
+	}
+	select {
+	case s.entered <- struct{}{}:
+	default:
+	}
+	select {
+	case <-s.release:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (s *heldAnswers) Describe(ctx context.Context, id string, opts secretstore.ReadOptions) (secretstore.Listing, error) {
+	if err := s.wait(ctx, &s.describes); err != nil {
+		return secretstore.Listing{}, err
+	}
+	return s.Store.Describe(ctx, id, opts)
+}
+
+func (s *heldAnswers) Read(ctx context.Context, source string, opts secretstore.ReadOptions) (string, error) {
+	if err := s.wait(ctx, &s.reads); err != nil {
+		return "", err
+	}
+	return s.Store.Read(ctx, source, opts)
+}
+
+// TestAReleaseBelowTheHeadWaitsForTheReload: a process switches below the head while its reload still waits
+// for a value that it reads, so nothing looks for the head yet. A release there waits, and lists nothing: a
+// load of its own could be overtaken by another process's commit. Once the value answers, the reload reaches
+// the head, which another process has moved again meanwhile, and the release goes on there.
+//
+// Control: testdata/mutants/requests-release-below-the-head-loads-for-itself.patch.
+func TestAReleaseBelowTheHeadWaitsForTheReload(t *testing.T) {
+	t.Parallel()
+	const every = 10 * time.Minute
+	file := policytest.ProfilesFile()
+	m, enr, key, _ := newProfiledProjectFixture(t, file, publicTeam)
+	_, grantID := grantOf(t, m, enr, key, "read it", "AUTO_TOKEN")
+	local := fixtureStore(m)
+	login := policytest.TypeSecret("APP_KEY", policy.OwnerShared, policy.TierAgent, policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin))
+	local.Put(login)
+	store := newHeldAnswers(local)
+	loader := policytest.Loader(store)
+	loader.Configuration = *m.Policy.Get().Configuration()
+	loader.Profiles = policytest.Profiles(t, file, loader.Configuration.RegisteredServices...)
+	// The clock starts a period back, so the reload is dated now and no validation lies ahead of the database.
+	clk := clocktest.New(time.Now().Add(-every))
+	current, err := policy.NewCurrentOn(t.Context(), policytest.Bind(loader, m.Store), every, clk)
+	if err != nil {
+		t.Fatalf("load the policy whose reload is held: %v", err)
+	}
+	m = replicaOf(m, current)
+	login.Value += "\n"
+	local.Put(login)
+	store.reads.Store(true)
+	clk.AwaitArmedAt(t, "the next reload", clk.Now().Add(every))
+	clk.Advance(every)
+	testwait.Receive(t, "the reload to read the changed value", store.entered)
+
+	activated, other := switchBelowTheHead(t, m, local, file, func(secrets *memory.Store) { unrelated(secrets, "PEERS_KEY") })
+	if set, err := m.Policy.AtHeadGeneration(testwait.Context(t)); err != nil || set.Head.Revision != activated.Revision {
+		t.Fatalf("the switch = %+v, %v; want the activated revision %d", set, err, activated.Revision)
+	}
+	lists := local.Calls("list")
+	brief, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer cancel()
+	if release, err := m.Values(brief, grantID, enr, ReleaseCall{}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("a release before the reload has looked for the head = %+v, %v; want it to wait until its deadline", release, err)
+	}
+	if listed := local.Calls("list") - lists; listed != 0 {
+		t.Fatalf("the release listed the store %d times; want it to leave that to the reload", listed)
+	}
+
+	head := moveHead(t, m, other, func() { unrelated(local, "OTHERS_KEY") })
+	close(store.release)
+	if release, err := m.Values(testwait.Context(t), grantID, enr, ReleaseCall{}); err != nil || m.Policy.Get().Head.Revision != head.Revision {
+		t.Fatalf("the release once the reload goes on = %+v, %v at revision %d; want it made at the head's %d", release, err, m.Policy.Get().Head.Revision, head.Revision)
+	}
+}
+
+// TestACallerWhoLeftBelowTheHeadLeavesNothing: a create, an approval and a release each wait for the head
+// on a process that switched below it, and the caller leaves while the secret store is still being asked.
+// The store then answers and the process reaches the head. The call wrote nothing that a decision or a
+// release commits, and the same call made there does.
+//
+// Control: testdata/mutants/requests-caller-who-left-still-acts.patch.
+func TestACallerWhoLeftBelowTheHeadLeavesNothing(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		// ready makes what the call needs, and answers the call.
+		ready func(t *testing.T, m *Machine, enr string, key *ecdsa.PrivateKey) (call func(context.Context) error)
+	}{
+		{"create", func(t *testing.T, m *Machine, enr string, key *ecdsa.PrivateKey) func(context.Context) error {
+			principal, signed := fixturePrincipal(t, m, enr), signRequest(t, m, key, "read it", "DEEL_API_KEY")
+			return func(ctx context.Context) error {
+				_, err := m.Create(ctx, principal, signed, "")
+				return err
+			}
+		}},
+		{"approval", func(t *testing.T, m *Machine, enr string, key *ecdsa.PrivateKey) func(context.Context) error {
+			pending, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "read it", "DEEL_API_KEY"), "")
+			if err != nil || pending.RecordID == nil {
+				t.Fatalf("Create(DEEL_API_KEY) = %+v, %v; want it pending", pending, err)
+			}
+			session, err := m.signInToThePage(t.Context(), fixtureOperator)
+			if err != nil {
+				t.Fatalf("sign %s in to the page: %v", fixtureOperator, err)
+			}
+			shown := m.scopeForDecision(t.Context(), *pending.RecordID)
+			return func(ctx context.Context) error {
+				_, err := m.ApplyPageDecision(ctx, *pending.RecordID, true, session, shown)
+				return err
+			}
+		}},
+		{"release", func(t *testing.T, m *Machine, enr string, key *ecdsa.PrivateKey) func(context.Context) error {
+			_, grantID := grantOf(t, m, enr, key, "read it", "AUTO_TOKEN")
+			return func(ctx context.Context) error {
+				_, err := m.Values(ctx, grantID, enr, ReleaseCall{})
+				return err
+			}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			file := policytest.ProfilesFile()
+			m, enr, key, _ := newProfiledProjectFixture(t, file, publicTeam)
+			call := row.ready(t, m, enr, key)
+			store := newHeldAnswers(fixtureStore(m))
+			switchBelowTheHead(t, m, store, file, func(secrets *memory.Store) { unrelated(secrets, "PEERS_KEY") })
+			before := committedOf(t, m)
+			store.describes.Store(true)
+			ctx, leave := context.WithCancel(t.Context())
+			defer leave()
+			answered := onItsOwn(func() (struct{}, error) { return struct{}{}, call(ctx) })
+			testwait.Receive(t, "the reload to ask the secret store", store.entered)
+			leave()
+			close(store.release)
+			if got := testwait.Receive(t, "the call whose caller left", answered); !errors.Is(got.err, context.Canceled) {
+				t.Errorf("the %s whose caller left = %v; want context.Canceled", row.name, got.err)
+			}
+			_, err := m.Policy.Reached(testwait.Context(t))
+			if at, head := m.Policy.Get().Head.Revision, headOf(t, m).Revision; err != nil || at != head {
+				t.Fatalf("the process after the store answered = revision %d, %v; want the head's %d", at, err, head)
+			}
+			if after := committedOf(t, m); after != before {
+				t.Errorf("the %s whose caller left leaves %+v; want the %+v from before it", row.name, after, before)
+			}
+
+			call = row.ready(t, m, enr, key)
+			before = committedOf(t, m)
+			if err := call(t.Context()); err != nil {
+				t.Fatalf("the same %s at the head = %v; want it made", row.name, err)
+			}
+			if after := committedOf(t, m); after == before {
+				t.Errorf("the same %s at the head leaves %+v, as before it; want it to write", row.name, after)
+			}
+		})
+	}
+}
+
+// sharedFile serves SHARED_KEY, which anyone approves, by its own name and through the profile
+// SHARED_READ, both behind the proxy.
+var sharedFile = policytest.KindsFile(
+	`{"name": "SHARED_KEY", "proxy": "example"}`,
+	`{"name": "SHARED_READ", "source": "SHARED_KEY", "proxy": "example"}`,
+)
+
+// anyonesGrant is a live grant of name that every signed-in person who may see it may end, as the model
+// judge's approval in anyone's stead leaves one.
+func anyonesGrant(t *testing.T, m *Machine, enr string, key *ecdsa.PrivateKey, name string) string {
+	t.Helper()
+	_, grantID := approvedGrant(t, m, testAudience, enr, key, insider, name)
+	if _, err := m.Store.Pool.Exec(t.Context(), `update grants set approver=$2 where id=$1`, grantID, record.AnyoneApprover); err != nil {
+		t.Fatalf("leave the grant to anyone: %v", err)
+	}
+	return grantID
+}
+
+// TestAnEndBelowTheHeadIsHeldToTheHeadsProjects: the head gives SHARED_KEY to PRIV, this process publishes
+// the revision before, which gives it to no project, and the secret store is down. A person outside PRIV is
+// answered as for an unknown id, by the name and by a profile of it, whether they revoke, deny or dismiss; a
+// person on PRIV's list does each, and denies on a page that another process served, of another scope. The
+// process stays at the activated revision, approves and releases nothing and answers the proxy no policy.
+//
+// Control: testdata/mutants/requests-end-shows-its-own-projects.patch,
+// testdata/mutants/requests-denial-below-the-head-waits-for-the-store.patch and
+// testdata/mutants/requests-denial-below-the-head-keeps-its-scope.patch.
+func TestAnEndBelowTheHeadIsHeldToTheHeadsProjects(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"SHARED_KEY", "SHARED_READ"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			m, enr, key, _ := newProfiledProjectFixture(t, sharedFile, publicTeam)
+			grantID := anyonesGrant(t, m, enr, key, name)
+			ask := func(box string) Request {
+				t.Helper()
+				session, sessionKey := newEnrollment(t, m.Store, "session", box+"-"+t.Name(), new(fixtureOperator), nil)
+				req, err := m.Create(t.Context(), fixturePrincipal(t, m, session), signRequest(t, m, sessionKey, "read it", name), "")
+				if err != nil || req.State != "pending" || req.RecordID == nil {
+					t.Fatalf("Create(%s) = %+v, %v; want it pending", name, req, err)
+				}
+				return req
+			}
+			pending, expired := ask("box-pending"), ask("box-expired")
+			if _, err := m.Store.Pool.Exec(t.Context(), `update requests set pending_expires_at=now() - interval '1 minute' where id=$1`, expired.ID); err != nil {
+				t.Fatalf("let the request expire: %v", err)
+			}
+			activated, _ := switchBelowTheHead(t, m, fixtureStore(m), sharedFile, func(secrets *memory.Store) {
+				secrets.Put(taggedSecret("SHARED_KEY", policy.OwnerShared, policy.TierHuman, privProject, "shared-v1"))
+			})
+			storeDown(m)
+
+			requireRevokedAsUnknown(t, m, grantID, outsider, "a grant of "+name)
+			if dec, err := m.ApplyDecision(t.Context(), *pending.RecordID, false, outsider); !errors.Is(err, pgx.ErrNoRows) {
+				t.Fatalf("the denial of a person outside PRIV = %+v, %v; want pgx.ErrNoRows", dec, err)
+			}
+			if d, err := m.Dismiss(t.Context(), *expired.RecordID, outsider); !errors.Is(err, pgx.ErrNoRows) {
+				t.Fatalf("the dismissal of a person outside PRIV = %+v, %v; want pgx.ErrNoRows", d, err)
+			}
+			if dec, err := m.ApplyDecision(t.Context(), *pending.RecordID, true, insider); !errors.Is(err, policy.ErrPolicyStale) {
+				t.Fatalf("an approval below the head = %+v, %v; want policy.ErrPolicyStale", dec, err)
+			}
+			requireUndecided(t, m, pending.ID)
+			if release, err := m.Values(t.Context(), grantID, enr, ReleaseCall{}); !errors.Is(err, policy.ErrPolicyStale) {
+				t.Fatalf("a release below the head = %+v, %v; want policy.ErrPolicyStale", release, err)
+			}
+			if _, err := m.HeadPolicy(t.Context()); !errors.Is(err, policy.ErrPolicyStale) {
+				t.Fatalf("the proxy's policy below the head = %v; want policy.ErrPolicyStale", err)
+			}
+
+			if err := m.RevokeByApprover(t.Context(), grantID, insider, record.HumanActor(insider)); err != nil {
+				t.Fatalf("the revoke of a person on PRIV's list = %v; want it made", err)
+			}
+			requireRevokedBy(t, m, grantID, insider)
+			session, err := m.signInToThePage(t.Context(), insider)
+			if err != nil {
+				t.Fatalf("sign %s in to the page: %v", insider, err)
+			}
+			const shown = "the scope that a process at the head showed"
+			if dec, err := m.ApplyPageDecision(t.Context(), *pending.RecordID, false, session, shown); err != nil || dec.State != "denied" {
+				t.Fatalf("the denial of a person on PRIV's list = %+v, %v; want it denied", dec, err)
+			}
+			var recorded string
+			if err := m.Store.Pool.QueryRow(t.Context(), `select detail->>'scope_digest' from audit where request_id=$1 and kind='request.denied'`, pending.ID).Scan(&recorded); err != nil || recorded != shown {
+				t.Fatalf("the denial's row names the scope %q, %v; want the one the person saw", recorded, err)
+			}
+			if d, err := m.Dismiss(t.Context(), *expired.RecordID, insider); err != nil || !d.Wrote {
+				t.Fatalf("the dismissal of a person on PRIV's list = %+v, %v; want it written", d, err)
+			}
+			if got := m.Policy.Get().Head; got.Revision != activated.Revision {
+				t.Fatalf("the process publishes revision %d; want the activated %d, or this proves nothing of a process below the head", got.Revision, activated.Revision)
+			}
+		})
+	}
+}
+
+// TestAnOutageEndsAsASwitchedProcessDoes: the secret store goes down while one process is at the head and
+// one switched below it. The head puts SHARED_KEY in PRIV, and its profiles file no longer has SHARED_OLD,
+// a profile of that key. Each process is asked for the same ends, of grants and requests made alike: a live
+// grant, one that has ended, and a grant and a request of the profile that left. Both answer alike and
+// leave the same, to a person outside PRIV and to one on its list.
+//
+// Control: testdata/mutants/requests-end-shows-its-own-projects.patch.
+func TestAnOutageEndsAsASwitchedProcessDoes(t *testing.T) {
+	t.Parallel()
+	m, _, _, _ := newProfiledProjectFixture(t, policytest.KindsFile(
+		`{"name": "SHARED_KEY", "proxy": "example"}`,
+		`{"name": "SHARED_READ", "source": "SHARED_KEY", "proxy": "example"}`,
+		`{"name": "SHARED_OLD", "source": "SHARED_KEY", "proxy": "example"}`,
+	), publicTeam)
+	type subjects struct {
+		live, ended, left string
+		pending, expired  []Request
+	}
+	prepare := func(process string) (s subjects) {
+		t.Helper()
+		session := func(use string) (string, *ecdsa.PrivateKey) {
+			return newEnrollment(t, m.Store, "session", process+"-"+use+"-"+t.Name(), new(fixtureOperator), nil)
+		}
+		grant := func(use, name string) string {
+			enr, key := session(use)
+			return anyonesGrant(t, m, enr, key, name)
+		}
+		s.live, s.ended, s.left = grant("live", "SHARED_KEY"), grant("ended", "SHARED_KEY"), grant("left", "SHARED_OLD")
+		if err := m.RevokeByApprover(t.Context(), s.ended, insider, record.HumanActor(insider)); err != nil {
+			t.Fatalf("end a grant before the switch: %v", err)
+		}
+		for _, name := range []string{"SHARED_KEY", "SHARED_OLD"} {
+			for _, asked := range []*[]Request{&s.pending, &s.expired} {
+				enr, key := session(fmt.Sprintf("asks-%s-%t", name, asked == &s.expired))
+				req, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "read it", name), "")
+				if err != nil || req.State != "pending" || req.RecordID == nil {
+					t.Fatalf("Create(%s) = %+v, %v; want it pending", name, req, err)
+				}
+				*asked = append(*asked, req)
+			}
+		}
+		for _, req := range s.expired {
+			if _, err := m.Store.Pool.Exec(t.Context(), `update requests set pending_expires_at=now() - interval '1 minute' where id=$1`, req.ID); err != nil {
+				t.Fatalf("let the request expire: %v", err)
+			}
+		}
+		return s
+	}
+	ofSwitched, ofBelow := prepare("switched"), prepare("below")
+	activated, switched := switchBelowTheHead(t, m, fixtureStore(m), sharedFile, func(secrets *memory.Store) {
+		secrets.Put(taggedSecret("SHARED_KEY", policy.OwnerShared, policy.TierHuman, privProject, "shared-v1"))
+	})
+	storeDown(m)
+
+	// said is what p answers to each end of s and what that end leaves, with no id in it.
+	said := func(p *Machine, s subjects) string {
+		t.Helper()
+		var lines []string
+		for _, login := range []string{outsider, insider} {
+			for _, grant := range []struct{ what, id string }{{"a live grant", s.live}, {"a grant that has ended", s.ended}, {"a grant of the profile that left", s.left}} {
+				answer := fmt.Sprint(p.RevokeByApprover(t.Context(), grant.id, login, record.HumanActor(login)))
+				var by string
+				if err := m.Store.Pool.QueryRow(t.Context(), `select coalesce(revoked_by, 'nobody') from grants where id=$1`, grant.id).Scan(&by); err != nil {
+					t.Fatalf("read grant %s: %v", grant.id, err)
+				}
+				lines = append(lines, fmt.Sprintf("%s revokes %s: %s, ended by %s", login, grant.what, strings.ReplaceAll(answer, grant.id, "ID"), by))
+			}
+			session, err := p.signInToThePage(t.Context(), login)
+			if err != nil {
+				t.Fatalf("sign %s in to the page: %v", login, err)
+			}
+			for i, name := range []string{"SHARED_KEY", "SHARED_OLD"} {
+				denied, dismissed := s.pending[i], s.expired[i]
+				_, shown, err := p.RecordScope(t.Context(), *denied.RecordID)
+				if err != nil {
+					t.Fatalf("read the scope of the request for %s: %v", name, err)
+				}
+				noID := strings.NewReplacer(*denied.RecordID, "ID", denied.ID, "ID", *dismissed.RecordID, "ID", dismissed.ID, "ID")
+				dec, err := p.ApplyPageDecision(t.Context(), *denied.RecordID, false, session, shown)
+				var state string
+				if err := m.Store.Pool.QueryRow(t.Context(), `select state from requests where id=$1`, denied.ID).Scan(&state); err != nil {
+					t.Fatalf("read request %s: %v", denied.ID, err)
+				}
+				lines = append(lines, noID.Replace(fmt.Sprintf("%s denies a request for %s: %q, %v, left %s", login, name, dec.State, err, state)))
+				d, err := p.Dismiss(t.Context(), *dismissed.RecordID, login)
+				lines = append(lines, noID.Replace(fmt.Sprintf("%s dismisses an expired request for %s: wrote=%t, %v", login, name, d.Wrote, err)))
+			}
+			if login == outsider {
+				requireGrantLive(t, m, s.live)
+			}
+		}
+		requireRevokedBy(t, m, s.live, insider)
+		return strings.Join(lines, "\n")
+	}
+	want := said(replicaOf(m, switched), ofSwitched)
+	if got := said(m, ofBelow); got != want {
+		t.Errorf("the process below the head answers:\n%s\n\nwant what the process at the head answers:\n%s", got, want)
+	}
+	if below, at, head := m.Policy.Get().Head.Revision, switched.Get().Head.Revision, headOf(t, m).Revision; below != activated.Revision || at != head {
+		t.Fatalf("the processes publish revisions %d and %d; want the activated %d and the head's %d, or they were not compared", below, at, activated.Revision, head)
+	}
+}
+
+// TestAnEndRunsAgainWhereItsProjectsMove: another process gives SHARED_KEY to PRIV after the person rule let
+// a person outside PRIV see its grant, and before their revoke's transaction. The revoke runs again under
+// the head's projects and ends nothing.
+//
+// Control: testdata/mutants/requests-end-ignores-moved-projects.patch.
+func TestAnEndRunsAgainWhereItsProjectsMove(t *testing.T) {
+	t.Parallel()
+	m, enr, key, _ := newProfiledProjectFixture(t, sharedFile, publicTeam)
+	grantID := anyonesGrant(t, m, enr, key, "SHARED_KEY")
+	loader := policytest.Loader(fixtureStore(m))
+	loader.Configuration = *m.Policy.Get().Configuration()
+	loader.Profiles = policytest.Profiles(t, sharedFile, loader.Configuration.RegisteredServices...)
+	peer := policytest.Bound(t, loader, m.Store, m.Clock)
+	m.testRevokeHook = func() {
+		m.testRevokeHook = nil
+		if _, err := policytest.CommitThrough(t.Context(), m.Store, peer, func() {
+			fixtureStore(m).Put(taggedSecret("SHARED_KEY", policy.OwnerShared, policy.TierHuman, privProject, "shared-v1"))
+		}); err != nil {
+			t.Fatalf("another process's load of the change: %v", err)
+		}
+	}
+	if err := m.RevokeByApprover(t.Context(), grantID, outsider, record.HumanActor(outsider)); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("the overtaken revoke of a person outside PRIV = %v; want pgx.ErrNoRows", err)
+	}
+	if m.testRevokeHook != nil {
+		t.Fatal("nothing overtook the revoke, so this proves nothing")
+	}
+	requireGrantLive(t, m, grantID)
 }
 
 // takingPod is an AirlockPod that holds no value and takes every hand-off, so a test reads the

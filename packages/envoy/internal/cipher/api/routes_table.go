@@ -118,13 +118,11 @@ type Account struct {
 	// is taken from, as its entry names them or, where it names none, the first issuer alone;
 	// none for a Google caller.
 	Issuers []string
-	// Repositories is the repositories this account's App operations may name, owner/name or
-	// owner/* patterns, as BROKER_GITHUB_APP_REPOSITORIES's entry for the account gives them: an
-	// operation naming a repository none of them matches is 403 APP_REPOSITORY_NOT_PERMITTED. None
-	// leaves the account's operations unscoped. It is the account's and not its caller name's,
-	// since one name, legion-daemond, is every project's daemon, and each may name only its own
-	// project's repositories.
-	Repositories []string
+	// Workload is this account as BROKER_API_ACCOUNTS writes it, the google: tag included: the
+	// Cedar Workload a converted app-operation permit names, and the account the converted
+	// repository conditions were written against. It is the account's and not its caller name's,
+	// since one name, legion-daemond, is every project's daemon, and each is decided apart.
+	Workload string
 }
 
 // may reports whether this caller holds p. noPower is held by nobody, so a route that declares
@@ -309,8 +307,7 @@ func introspectorAuth(needs power, h func(*server, http.ResponseWriter, *http.Re
 }
 
 // accountScopedAuth is accountAuth for a handler that reads the caller's whole entry and not its
-// name alone: the App operations, which hold an account to the repositories its entry names
-// (Account.Repositories).
+// name alone: the App operations, which decide each account on its own binding profile.
 func accountScopedAuth(needs power, h func(*server, http.ResponseWriter, *http.Request, Account)) routeHandler {
 	return routeHandler{auth: authAccount, power: needs, serve: func(s *server, w http.ResponseWriter, r *http.Request, who caller) {
 		h(s, w, r, who.account)
@@ -834,6 +831,29 @@ func routes() []apiRoute {
 		// is not the person's container of the kind's type is 409 CONTAINER_HELD, which writes
 		// nothing. No answer quotes the value.
 		{http.MethodPut, "/v1/operator/containers/{name}", launcherAuth((*server).writePersonContainer)},
+		// The policy file of the head: every Cedar credential, profile and policy row the policy
+		// store holds, as an owner reads it and sends it back. A person's pod login is 403
+		// PERSON_POD_LOGIN and a service's login 403 SERVICE_CREDENTIAL, since changing policy is a
+		// person's.
+		{http.MethodGet, "/v1/policy", launcherAuth((*server).readPolicy)},
+		// The policy file of one revision, {revision} one decimal segment. The revision is in the
+		// path because the launcher signs a path with no query or fragment.
+		{http.MethodGet, "/v1/policy/revisions/{revision}", launcherAuth((*server).readPolicyRevision)},
+		// Propose a policy change: the policy file plus "via", one of command, file and api.
+		// Nothing is written to the policy store here. The answer is the pending change, its
+		// dry-run report, the hash its author confirms with, the owners it waits for and the URL
+		// where the author confirms it in a browser. An invalid file is 400 POLICY_INVALID with a
+		// problem for each item, an item nobody can administer 403 POLICY_NOT_ADMINISTERED with
+		// those items, and a change that leaves the policy as it is 409 POLICY_NO_CHANGE.
+		{http.MethodPost, "/v1/policy/changes", launcherAuth((*server).proposePolicyChange)},
+		// One policy change: its author, its items, its report, the owners it waits for and the
+		// approvals it holds. Only its author and an owner it waits for read it, a group owner's
+		// member read live; everyone else gets the 404 POLICY_CHANGE_NOT_FOUND an unknown id gets.
+		{http.MethodGet, "/v1/policy/changes/{id}", launcherAuth((*server).readPolicyChange)},
+		// Withdraw a pending policy change, as its author or an owner it waits for: it applies
+		// nothing and waits for nobody after that. A change in any other state is 409
+		// POLICY_CHANGE_NOT_PENDING.
+		{http.MethodPost, "/v1/policy/changes/{id}/withdraw", launcherAuth((*server).withdrawPolicyChange)},
 		// The store, the namespace prefix, the agent-secrets key and the account or project it is
 		// in, and the Google exchange audience: what the CLI needs so it and the broker never
 		// disagree about which secret a name means. It needs no credential, because a machine's
@@ -869,6 +889,22 @@ func routes() []apiRoute {
 		// machine login's record is printed with the note that it is decided by typing its code
 		// on Dispatch's machine-login page, and offers no button.
 		{http.MethodGet, "/approve/{record}", signInAuth((*approval.Page).ServeRecord)},
+		// The form a signed-in person writes a policy file into, which posts it as via "page".
+		{http.MethodGet, "/policy/new", signInAuth((*approval.Page).ServePolicyNew)},
+		// Propose the policy file the form carries, as the signed-in person.
+		{http.MethodPost, "/policy/changes", signInAuth((*approval.Page).ServePolicyPropose)},
+		// One policy change as its author or an owner reads it: who proposed it, the exact content
+		// proposed, the revision it was made on, the head now, the dry run's changed cases and
+		// counts, the request-decision replay's state, the owners it waits for and the approvals it
+		// holds. A person who is neither gets the not-found page an unknown id gets.
+		{http.MethodGet, "/policy/changes/{id}", signInAuth((*approval.Page).ServePolicyChange)},
+		// Confirm a policy change, as its author, with the report the page showed. The session the
+		// sign-in holds is the person Cipher records, and it is held inside the write
+		// transaction, so a sign-out before that transaction writes nothing.
+		{http.MethodPost, "/policy/changes/{id}/confirm", signInAuth((*approval.Page).ServePolicyConfirm)},
+		// Approve a policy change, as an owner it waits for or a member of an owning group, with
+		// the report the page showed.
+		{http.MethodPost, "/policy/changes/{id}/approve", signInAuth((*approval.Page).ServePolicyApprove)},
 		// Decide records an approval page printed, as the signed-in person: a form from the
 		// broker's own origin only, carrying the page's token, which binds it to the session and to
 		// exactly the records the page printed with a button, for an hour. The session is read

@@ -1,0 +1,68 @@
+{
+  "generator": "written by named_profile_e2e_test.go on a checkout of the commit before the policy store",
+  "commit": "027c7525bd5fc155f9f9a52715e55454f65f41c0",
+  "answers": [
+    {
+      "request": "GET /orgs/acme/actions/runners",
+      "status": 404,
+      "seen": true,
+      "body": "the GitHub stand-in serves GET /app, HEAD /app, GET /repos/{owner}/{repo}/issues/{issue_number}/comments, POST /repos/{owner}/{repo}/issues/{issue_number}/comments, GET /event-subscriptions, POST /event-subscriptions, GET /event-subscriptions/{subscription_id}, DELETE /event-subscriptions/{subscription_id}, GET /event-subscriptions/{subscription_id}/, DELETE /event-subscriptions/{subscription_id}/, GET /event-subscriptions/{subscription_id}/events, GET /{owner}/{repo}.git/{path...}, POST /{owner}/{repo}.git/{path...}, GET /repos/{owner}/{repo}/actions/jobs/{job}/logs, GET /repositories/{repository_id}, POST /graphql, GET /rate_limit, GET /app/installations, GET /installation/repositories, DELETE /installation/token, GET /repos/{owner}/{repo}/keys, GET /orgs/{org}/installations, POST /repos/{owner}/{repo}/statuses/{sha}, GET /repos/{owner}/{repo}, GET /repos/{owner}/{repo}/commits, POST /app/installations/{id}/access_tokens, not GET /orgs/acme/actions/runners\n"
+    },
+    {
+      "request": "GET /repos/acme/widgets/issues/1/comments",
+      "status": 200,
+      "seen": true,
+      "body": "null\n"
+    },
+    {
+      "request": "GET /repos/acme/widgets/pulls",
+      "status": 404,
+      "seen": true,
+      "body": "the GitHub stand-in serves GET /app, HEAD /app, GET /repos/{owner}/{repo}/issues/{issue_number}/comments, POST /repos/{owner}/{repo}/issues/{issue_number}/comments, GET /event-subscriptions, POST /event-subscriptions, GET /event-subscriptions/{subscription_id}, DELETE /event-subscriptions/{subscription_id}, GET /event-subscriptions/{subscription_id}/, DELETE /event-subscriptions/{subscription_id}/, GET /event-subscriptions/{subscription_id}/events, GET /{owner}/{repo}.git/{path...}, POST /{owner}/{repo}.git/{path...}, GET /repos/{owner}/{repo}/actions/jobs/{job}/logs, GET /repositories/{repository_id}, POST /graphql, GET /rate_limit, GET /app/installations, GET /installation/repositories, DELETE /installation/token, GET /repos/{owner}/{repo}/keys, GET /orgs/{org}/installations, POST /repos/{owner}/{repo}/statuses/{sha}, GET /repos/{owner}/{repo}, GET /repos/{owner}/{repo}/commits, POST /app/installations/{id}/access_tokens, not GET /repos/acme/widgets/pulls\n"
+    },
+    {
+      "request": "GET /user",
+      "status": 400,
+      "seen": false,
+      "body": "airlock: this request names no repository; name it with gh -R OWNER/REPO, or with the header Cipher-Repository: OWNER/REPO for gh api (answer \u003cid\u003e)\n"
+    },
+    {
+      "request": "GET /search/issues",
+      "status": 400,
+      "seen": false,
+      "body": "airlock: this request names no repository; name it with gh -R OWNER/REPO, or with the header Cipher-Repository: OWNER/REPO for gh api (answer \u003cid\u003e)\n"
+    }
+  ],
+  "inline_answers": [
+    {
+      "request": "GET /orgs/acme/actions/runners",
+      "status": 404,
+      "seen": true,
+      "body": "the GitHub stand-in serves GET /app, HEAD /app, GET /repos/{owner}/{repo}/issues/{issue_number}/comments, POST /repos/{owner}/{repo}/issues/{issue_number}/comments, GET /event-subscriptions, POST /event-subscriptions, GET /event-subscriptions/{subscription_id}, DELETE /event-subscriptions/{subscription_id}, GET /event-subscriptions/{subscription_id}/, DELETE /event-subscriptions/{subscription_id}/, GET /event-subscriptions/{subscription_id}/events, GET /{owner}/{repo}.git/{path...}, POST /{owner}/{repo}.git/{path...}, GET /repos/{owner}/{repo}/actions/jobs/{job}/logs, GET /repositories/{repository_id}, POST /graphql, GET /rate_limit, GET /app/installations, GET /installation/repositories, DELETE /installation/token, GET /repos/{owner}/{repo}/keys, GET /orgs/{org}/installations, POST /repos/{owner}/{repo}/statuses/{sha}, GET /repos/{owner}/{repo}, GET /repos/{owner}/{repo}/commits, POST /app/installations/{id}/access_tokens, not GET /orgs/acme/actions/runners\n"
+    },
+    {
+      "request": "GET /repos/acme/widgets/issues/1/comments",
+      "status": 200,
+      "seen": true,
+      "body": "null\n"
+    },
+    {
+      "request": "GET /repos/acme/widgets/pulls",
+      "status": 404,
+      "seen": true,
+      "body": "the GitHub stand-in serves GET /app, HEAD /app, GET /repos/{owner}/{repo}/issues/{issue_number}/comments, POST /repos/{owner}/{repo}/issues/{issue_number}/comments, GET /event-subscriptions, POST /event-subscriptions, GET /event-subscriptions/{subscription_id}, DELETE /event-subscriptions/{subscription_id}, GET /event-subscriptions/{subscription_id}/, DELETE /event-subscriptions/{subscription_id}/, GET /event-subscriptions/{subscription_id}/events, GET /{owner}/{repo}.git/{path...}, POST /{owner}/{repo}.git/{path...}, GET /repos/{owner}/{repo}/actions/jobs/{job}/logs, GET /repositories/{repository_id}, POST /graphql, GET /rate_limit, GET /app/installations, GET /installation/repositories, DELETE /installation/token, GET /repos/{owner}/{repo}/keys, GET /orgs/{org}/installations, POST /repos/{owner}/{repo}/statuses/{sha}, GET /repos/{owner}/{repo}, GET /repos/{owner}/{repo}/commits, POST /app/installations/{id}/access_tokens, not GET /repos/acme/widgets/pulls\n"
+    },
+    {
+      "request": "GET /user",
+      "status": 400,
+      "seen": false,
+      "body": "airlock: this request names no repository; name it with gh -R OWNER/REPO, or with the header Cipher-Repository: OWNER/REPO for gh api (answer \u003cid\u003e)\n"
+    },
+    {
+      "request": "GET /search/issues",
+      "status": 400,
+      "seen": false,
+      "body": "airlock: this request names no repository; name it with gh -R OWNER/REPO, or with the header Cipher-Repository: OWNER/REPO for gh api (answer \u003cid\u003e)\n"
+    }
+  ]
+}

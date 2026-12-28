@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/proxy"
+	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
@@ -50,7 +51,13 @@ type policyBundle struct {
 	cfg       config.Config
 	profiles  policy.Profiles
 	upstreams []config.PrivateUpstream
-	identity  policyIdentity
+	identity  givenIdentity
+	// rules is what the proxy carries under the committed head: the profiles file's kinds and entries,
+	// with the kinds of the policy store's rows, since the entry of a converted profile leaves the file.
+	// converted is the hosts that a conversion of this database wrote. Both are zero until the store is
+	// read.
+	rules     proxyrules.Rules
+	converted []string
 	// fixed is each setting this candidate changes that a process also reads once at its start.
 	fixed []string
 }
@@ -147,12 +154,11 @@ func newPolicyBundle(cfg config.Config, profiles policy.Profiles, upstreams []co
 			return policyBundle{}, refused
 		}
 	}
-	_, configuration, err := cfg.PolicyConfiguration.Descriptor()
+	identity, err := newGivenIdentity(profiles, cfg.PolicyConfiguration)
 	if err != nil {
 		return policyBundle{}, err
 	}
-	return policyBundle{cfg: cfg, profiles: profiles, upstreams: upstreams,
-		identity: policyIdentity{profiles.Generation(), profiles.FileDigest(), configuration}}, nil
+	return policyBundle{cfg: cfg, profiles: profiles, upstreams: upstreams, identity: identity}, nil
 }
 
 // selectPolicyBundle is the generation this process serves under head, and the one it holds ready
@@ -176,12 +182,12 @@ func selectPolicyBundle(head policyrev.Head, active policyBundle, candidate *pol
 		return active, nil, nil
 	case unusable != nil:
 		return policyBundle{}, nil, fmt.Errorf("broker: the committed policy head is not of the active policy, and the candidate cannot be used: active %s; head revision=%d %s: %w",
-			active.identity, head.Revision, headIdentity(head), unusable)
+			active.identity.at(head), head.Revision, headIdentity(head), unusable)
 	case candidate == nil, candidate.identity == active.identity:
 		return active, nil, nil
 	}
 	return policyBundle{}, nil, fmt.Errorf("broker: the committed policy head is of neither policy this process is given, so it cannot serve: active %s; candidate %s; head revision=%d %s",
-		active.identity, candidate.identity, head.Revision, headIdentity(head))
+		active.identity.at(head), candidate.identity.at(head), head.Revision, headIdentity(head))
 }
 
 // generation is a policyBundle this process can serve, with the secret store it opened for it.
@@ -261,14 +267,15 @@ type generations struct {
 }
 
 // asCandidate is which of serve and hold this process was given as its candidate, beside active as its
-// own policy, and zero for neither. After an activation and before the apply that follows it, that is
-// the one it serves.
-func asCandidate(active, serve policyBundle, hold *policyBundle) policyIdentity {
+// own policy, as the activation of it over head commits it, or as head where it is activated already,
+// and zero for neither. After an activation and before the apply that follows it, that is the one it
+// serves.
+func asCandidate(head policyrev.Head, active, serve policyBundle, hold *policyBundle) policyIdentity {
 	switch {
 	case hold != nil:
-		return hold.identity
+		return hold.identity.at(head)
 	case serve.identity != active.identity:
-		return serve.identity
+		return serve.identity.at(head)
 	}
 	return policyIdentity{}
 }
@@ -277,9 +284,10 @@ func asCandidate(active, serve policyBundle, hold *policyBundle) policyIdentity 
 // candidate whose store does not open is unusable, as one that failed a start check is.
 func openGenerations(ctx context.Context, st *store.Store, active policyBundle, candidate *policyBundle, unusable error) (*generations, error) {
 	serve, hold := active, (*policyBundle)(nil)
+	var head policyrev.Head
 	if candidate != nil || unusable != nil {
-		head, err := st.PolicyIdentity(ctx)
-		if err != nil {
+		var err error
+		if head, err = st.PolicyIdentity(ctx); err != nil {
 			return nil, fmt.Errorf("broker: read the policy head to choose the policy to serve: %w", err)
 		}
 		if serve, hold, err = selectPolicyBundle(head, active, candidate, unusable); err != nil {
@@ -290,7 +298,7 @@ func openGenerations(ctx context.Context, st *store.Store, active policyBundle, 
 	if err != nil {
 		return nil, err
 	}
-	g := &generations{served: served, candidate: asCandidate(active, serve, hold)}
+	g := &generations{served: served, candidate: asCandidate(head, active, serve, hold)}
 	if hold != nil {
 		if g.held, err = openGeneration(ctx, *hold, served, st.SecretStoreDatabase()); err != nil {
 			unusable = fmt.Errorf("%w: %w", config.ErrCandidate, err)
@@ -357,19 +365,20 @@ func (g *generations) union(read func(config.Config) map[string]string) map[stri
 	return merged
 }
 
-// proxied is what either generation proxies (config.AirlockSubjects). The proxy's port is bound for
-// both, and carries nothing the policy it captured does not proxy.
+// proxied is what either generation proxies under the committed head (config.AirlockSubjects,
+// policyBundle.rules). The proxy's port is bound for both, and carries nothing the policy it captured
+// does not proxy.
 func (g *generations) proxied() []string {
 	var subjects []string
 	for _, generation := range g.all() {
-		subjects = append(subjects, config.AirlockSubjects(generation.profiles.FileRules())...)
+		subjects = append(subjects, config.AirlockSubjects(generation.rules)...)
 	}
 	return subjects
 }
 
 // loadChosen is the first load of the policy this start chose, served, and, where that fails
 // because candidate was activated between the choice and the load, the load of the candidate's own.
-func loadChosen(served func() (*policy.Current, error), candidate policyIdentity, head func() (policyrev.Head, error), activated func() (*policy.Current, error)) (*policy.Current, error) {
+func loadChosen(served func() (*policy.Current, error), candidate givenIdentity, head func() (policyrev.Head, error), activated func() (*policy.Current, error)) (*policy.Current, error) {
 	current, err := served()
 	if err == nil {
 		return current, nil

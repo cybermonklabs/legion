@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
+	"github.com/sjawhar/envoy/internal/cipher/scopediff"
 )
 
 const (
@@ -193,6 +194,9 @@ func runProfilesCheck(args []string, stdout, stderr io.Writer) int {
 		configChanges = writeOrder(stdout, old, now, oldDescriptor, newDescriptor)
 	}
 	writeFileChanges(stdout, old, now)
+	if tags != nil {
+		writeSuperseded(stdout, now, tags, policy.ActsAsGitHubApp)
+	}
 	uncompared, kindsAlone := 0, 0
 	if compared {
 		uncompared, kindsAlone = writeWidens(stdout, old, now, tags, oldName, path)
@@ -319,7 +323,7 @@ const (
 	sourcesWord     = "the source's"
 	everyRepository = "every repository the installation reaches"
 	noneWord        = "none"
-	anyPath         = "any method and path"
+	anyPath         = scopediff.AnyPath
 	nothingWord     = "nothing"
 )
 
@@ -717,7 +721,7 @@ func writeWidens(out io.Writer, old, now policy.Profiles, tags *storeTags, oldNa
 			notCompared++
 			continue
 		}
-		for _, row := range widenedRows(was.allow, is.allow) {
+		for _, row := range scopediff.WidenedRows(was.allow, is.allow) {
 			widened = append(widened, fmt.Sprintf("widens %q: %s", name, row))
 			found++
 		}
@@ -726,7 +730,7 @@ func writeWidens(out io.Writer, old, now policy.Profiles, tags *storeTags, oldNa
 			hostsUnread++
 			continue
 		}
-		for _, host := range addedHosts(was.hosts, is.hosts) {
+		for _, host := range scopediff.AddedHosts(was.hosts, is.hosts) {
 			hosts = append(hosts, fmt.Sprintf("hosts %q: %s added", name, host))
 		}
 	}
@@ -739,11 +743,11 @@ func writeWidens(out io.Writer, old, now policy.Profiles, tags *storeTags, oldNa
 			}
 			is := nowRules.Kind(name)
 			kinds++
-			for _, row := range widenedRows(was.Allow, is.Allow) {
+			for _, row := range scopediff.WidenedRows(was.Allow, is.Allow) {
 				widened = append(widened, fmt.Sprintf("widens kind %q: %s", name, row))
 				found++
 			}
-			for _, host := range addedHosts(was.Hosts, is.Hosts) {
+			for _, host := range scopediff.AddedHosts(was.Hosts, is.Hosts) {
 				hosts = append(hosts, fmt.Sprintf("hosts kind %q: %s added", name, host))
 			}
 		}
@@ -765,30 +769,6 @@ func writeWidens(out io.Writer, old, now policy.Profiles, tags *storeTags, oldNa
 		fmt.Fprintln(out, line)
 	}
 	return unread + notCompared + hostsUnread, kinds
-}
-
-func widenedRows(was, is []proxyrules.Allow) []string {
-	if is == nil {
-		if was == nil {
-			return nil
-		}
-		return []string{anyPath}
-	}
-	var rows []string
-	for _, row := range proxyrules.Outside(was, is) {
-		rows = append(rows, policy.RowWords(row))
-	}
-	return rows
-}
-
-func addedHosts(was, is []string) []string {
-	var added []string
-	for _, host := range is {
-		if !proxyrules.HostBound(was, host) {
-			added = append(added, host)
-		}
-	}
-	return added
 }
 
 func unreadWords(was, is serving, oldName, newName string) string {
@@ -842,4 +822,23 @@ func writeServed(out io.Writer, old, now policy.Profiles, tags *storeTags, oldNa
 		fmt.Fprintf(out, "%s: %s leaving the proxy\n", profilesCheckName, counted(len(leaving), "name"))
 	}
 	return leaving
+}
+
+// supersededLine names a profile whose source is a GitHub App credential. This command opens no
+// database, so it cannot know whether the store has converted, and it says what holds in both
+// states: before the conversion the entry decides the App and must stay, after it the store's
+// rows decide and the entry decides nothing. Whether the entry may then go is the guide's to say.
+const supersededLine = "once this deployment has converted, the policy store decides this App and this entry decides nothing. Keep it until then."
+
+// writeSuperseded reports each profile of the new file whose source the policy store decides
+// once the deployment has converted, read from the source's type in the store's tags. supersedes
+// answers whether the store decides a credential of that type; the report's test hands it one
+// that answers true for every type, so that the test's reading of this report can fail.
+func writeSuperseded(out io.Writer, now policy.Profiles, tags *storeTags, supersedes func(secretType string) bool) {
+	for _, name := range now.Names() {
+		if !supersedes(policy.TypeFromTags(tags.secrets[now.Lookup(name).Source])) {
+			continue
+		}
+		fmt.Fprintf(out, "profile %q: %s\n", name, supersededLine)
+	}
 }

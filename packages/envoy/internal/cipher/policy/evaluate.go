@@ -10,6 +10,9 @@ import (
 
 // Requester is an enrolled session or pod as the policy sees it.
 type Requester struct {
+	Holder string // the enrollment holder's stored principal spelling, e.g. person:ada@example.com
+	Person bool   // the holder is a person's own machine login with no pod binding
+
 	// Operator is the email of the person whose machine login the session enrolled under. For a
 	// pod it is the person a person's pod login carried, while the pod still acts for that person
 	// (requests.Machine.requester, enroll.Service.ActingPerson): BROKER_POD_OPERATORS maps the
@@ -59,6 +62,9 @@ type Requester struct {
 type Decision struct {
 	// Outcome is Automatic, Approval or Deny.
 	Outcome string
+	// Kind distinguishes a Cedar judge decision from a person's approval.
+	// It is "automatic", "judge" or "person", and empty for a denial or a tag decision.
+	Kind string
 	// Approver is who decides an Approval: the owner's email, or record.AnyoneApprover for a
 	// shared secret.
 	Approver string
@@ -66,7 +72,48 @@ type Decision struct {
 	Source string
 	// Reason names the rule behind a Deny the policy can name, and is empty for every other
 	// decision: a caller tells a session why it was refused without reading the policy itself.
-	Reason string
+	Reason   string
+	Policies []string // the deciding policy IDs; empty for the tag evaluator
+	// Repository is where no policy permits a grant that was decided at each repository its token
+	// reaches, and empty for every other decision.
+	Repository string
+}
+
+const ReasonNoPolicyPermits = "no-policy-permits"
+
+type Action string
+
+const (
+	ActionUse          Action = "use"
+	ActionAppOperation Action = "app-operation"
+	ActionAppField     Action = "app-field"
+)
+
+type Lifetime struct {
+	Seconds int // zero when Session is true
+	Session bool
+}
+
+// Target is what an App operation names, or what the token a decision hands over can reach. A grant
+// asked for whole passes the zero Target.
+type Target struct {
+	Operation  string
+	Repository string // lowercase owner/name, or empty if there is no repository
+	// Profile is the profile whose token an app-field decision hands over. The resource of that action
+	// is the credential, which can have several.
+	Profile string
+	Token
+}
+
+// Token is how the token of one grant goes out.
+type Token struct {
+	// Narrowed is the account or the repositories it is to reach (agent-secrets --target), and zero for
+	// all its profile gives.
+	Narrowed record.Target
+	// Handed is whether a release hands it to the session even where its profile is behind a proxy kind,
+	// as one that carries an earlier agent-secrets' github_app field does. The token of a profile behind
+	// no kind goes to the session either way.
+	Handed bool
 }
 
 // ReasonRestrictedMember is the Reason of a Deny for a requester whose person Dispatch calls a
@@ -175,7 +222,7 @@ const ReasonSignInOff = "a person must approve it, and this broker signs nobody 
 // (Secret.Requesters) is denied, ReasonRequesterNotListed, to every requester the list does not
 // name, a group entry naming those the set's group reader admits (Set.Groups), before owner and
 // tier are read at all; ReasonRequesterGroupUnread where a group entry's group is not read fresh
-// and might name the person. A secret tagged with a project (Secret.Project, which a profile
+// and might name the person. A secret tagged with a project (Set.ProjectOf, which a profile
 // holds from its source) is then read by ProjectRule: no state is ErrNoProjectState, a project
 // Dispatch does not hold is denied to everyone (ReasonProjectMissing), and a private project is
 // denied to a credential that does not name it (ReasonProjectNotNamed); a public project, and a
@@ -185,7 +232,28 @@ const ReasonSignInOff = "a person must approve it, and this broker signs nobody 
 // source of a name that is (Set.Withholds), is decided as a human-tier secret: what r would have
 // got at once is an approval request to the owner, or to anyone for a shared secret, and a
 // service's own secret, which no person approves, is denied.
-func (s *Set) Evaluate(name string, r Requester) (Decision, error) {
+//
+// l is the lifetime of the grant the answer decides for, which Cedar reads as context.lifetime: a
+// release and every check at a grant's next use pass the grant's own, and an evaluation that runs
+// before a request's lifetime bounds passes one second, which passes every bound of every name
+// (requests' preLifetime). The tag evaluator reads no lifetime, as it never did, so a name the
+// policy store does not serve is decided by l no more than it was before Cedar.
+//
+// A name a credential row of the policy store serves (Set.CedarDecides) is decided by that
+// revision's policies instead (CredentialPolicies.Decide), at action use, and the answer carries
+// the deciding policy ids and the kind Cedar allowed. The fixed rules still come first: a
+// restricted member is denied before Cedar is asked, and a binding profile and a credential's own
+// name are served by no set, so neither reaches a decision at all. The grant of a token that goes to
+// the session, and that GitHub holds to listed repositories, is decided at each of them where a
+// policy reads the repository: the strictest answer is the grant's.
+func (s *Set) Evaluate(name string, r Requester, l Lifetime) (Decision, error) {
+	return s.EvaluateToken(name, r, l, Token{})
+}
+
+// EvaluateToken is Evaluate for a grant whose token goes out as token says, which is how each release
+// of it mints and hands over one. Such a grant is decided at the repositories that token reaches and at
+// no other.
+func (s *Set) EvaluateToken(name string, r Requester, l Lifetime, token Token) (Decision, error) {
 	secret, ok := s.Secrets[name]
 	if !ok {
 		err := s.unservedError(name)
@@ -197,6 +265,19 @@ func (s *Set) Evaluate(name string, r Requester) (Decision, error) {
 	if r.Restricted {
 		return Decision{Outcome: Deny, Reason: ReasonRestrictedMember, Source: secret.Source}, nil
 	}
+	if s.CedarDecides(name) {
+		d, err := s.policies.Decide(ActionUse, name, r, l, Target{Token: token}, s.judgeEnabled, s.Groups())
+		if err != nil {
+			return d, err
+		}
+		// The source a request freezes is where this set serves the name from, never the store id
+		// the credential's row records. A deployment that moves its store lists the credential
+		// under the new prefix, and a release reads the served source (requests' readSource), so
+		// a request that froze the row's pinned location would freeze a secret this broker never
+		// listed: carried only by a second prefix, and not live at once without one.
+		d.Source = secret.Source
+		return d, nil
+	}
 	if secret.Requesters != "" {
 		if listed, unread := secret.lists(r, s.Groups()); !listed {
 			reason := ReasonRequesterNotListed
@@ -206,9 +287,10 @@ func (s *Set) Evaluate(name string, r Requester) (Decision, error) {
 			return Decision{Outcome: Deny, Reason: reason, Source: secret.Source}, nil
 		}
 	}
-	switch reason, err := ProjectRule(secret.Project, r); {
+	project := s.ProjectOf(name)
+	switch reason, err := ProjectRule(project, r); {
 	case err != nil:
-		return Decision{}, fmt.Errorf("%w: %s is tagged %s", err, name, secret.Project)
+		return Decision{}, fmt.Errorf("%w: %s is tagged %s", err, name, project)
 	case reason != "":
 		return Decision{Outcome: Deny, Reason: reason, Source: secret.Source}, nil
 	}

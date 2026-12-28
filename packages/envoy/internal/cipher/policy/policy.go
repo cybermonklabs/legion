@@ -40,6 +40,7 @@
 package policy
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -907,6 +908,41 @@ func (secret Secret) approver() string {
 	return secret.Owner
 }
 
+// CredentialPolicies is the Cedar snapshot of one committed revision.
+type CredentialPolicies interface {
+	Revision() int64
+	Digest() string // SHA-256 in hexadecimal of the canonical rows
+	Rows() policyrev.Rows
+	Groups() []string // every group:<email> a policy in this revision names
+	Decide(action Action, name string, r Requester, l Lifetime, target Target, judgeAsked bool, groups record.Groups) (Decision, error)
+	JudgeSeconds(name string) (uint32, bool)
+	MaxGrant(name string) time.Duration
+}
+
+// PolicySource is where a load reads the Cedar policy store and, once, converts the inputs that
+// came before it: cedarsource.Source, which the boot gives the Loader. It is an interface here
+// because it reads the database, the GitHub App values and the groups, which this package must
+// not import (agent-secrets links it).
+type PolicySource interface {
+	// At is the snapshot of revision, which is empty rows at revision 0. A positive revision the
+	// store does not hold is an error, never empty rows: a load that read a revision away is no
+	// load of a policy. A read that failed is ErrHeadUnread; rows that were read and that this build
+	// cannot use are not, since the store answered.
+	At(ctx context.Context, revision int64) (CredentialPolicies, error)
+	// Of is the snapshot of rows at revision, built without reading the store: the rows the load's
+	// own conversion will leave, and the rows it holds restamped with the revision the commit
+	// assigned them. It answers the digest and the decisions At answers for the same rows, so the
+	// identity a load commits is the identity its next load recomputes.
+	Of(revision int64, rows policyrev.Rows) (CredentialPolicies, error)
+	// Convert is the one conversion of the inputs that came before the policy store. A full load
+	// asks for it where the store has not converted and its profiles file says so
+	// (Profiles.ConvertsPolicy), and commits it with its revision. It answers an error where
+	// anything the conversion must show is not shown, and nil only where the store has recorded a
+	// conversion since the load read that it had not. set is the set before value refusals, so two
+	// brokers that serve different values convert alike.
+	Convert(ctx context.Context, set *Set) (*policyrev.PolicyChange, error)
+}
+
 // Set is the policy as one load read it, or as a single name's reread left it (NewSet builds both).
 type Set struct {
 	// Head is the committed complete identity. Revision zero means this set has no committed
@@ -958,10 +994,11 @@ type Set struct {
 	// ReasonGitHubInstallationsNoProfile). Evaluate answers it ErrProfileRefused. Refused itself
 	// is keyed by store id, which Evaluate, holding no prefix, cannot form.
 	profileRefused map[string]Refusal
-	// groups is the group reader of the Current that published the set (Loader.Groups), which
-	// every decision on the set asks who is a member of a group, and nil for a set no Current
-	// published. It is in neither Version nor any digest: who is a member changes with no change
-	// of the policy's tags.
+	// groups is the group reader every decision on the set asks who is a member of a group: the
+	// Loader stamps its own on each set it loads (loadListed) and Current re-stamps the same
+	// reader on each set it publishes, so a set a Loader made carries it with no Current. It is
+	// in neither Version nor any digest: who is a member changes with no change of the policy's
+	// tags.
 	groups record.Directory
 	// rules is ProxyRules, built once with the set (setOf, apply), since the proxy reads it on
 	// every request and the release on every use of a grant.
@@ -982,6 +1019,29 @@ type Set struct {
 	// valuesVersion is ValuesVersion, made once when the set is published, since the proxy compares
 	// it on every request.
 	valuesVersion string
+	// policies is the Cedar snapshot of the set's revision (Loader.Policies), and nil for a set
+	// of a process that reads no policy store. Every name a credential row of it serves is served
+	// from those rows and decided by Decide, and every other name from its tags and the profiles
+	// file (Evaluate).
+	policies CredentialPolicies
+	// cedar indexes that snapshot's rows, built once with the set (serveFromRows), so no decision
+	// clones them.
+	cedar *cedarIndex
+	// converted is whether this deployment's github-apps conversion had committed by the revision
+	// this set is of (hasConverted, serveFromRows), which Unconverted answers from.
+	converted bool
+	// supersededProfiles is each profiles-file entry whose source the policy store serves, sorted:
+	// Current writes SupersededProfileMessage for each at its first publish.
+	supersededProfiles []string
+	// judgeEnabled is whether this deployment runs the model judge (Loader.JudgeEnabled). A
+	// decision asks the policy store for the judge kind only while it is set, so a broker with no
+	// judge is never answered one.
+	judgeEnabled bool
+	// headProjects is the project the committed head's snapshot serves each name with, and
+	// projectsRevision that head's revision, where AtHeadProjects captured the set below that head; nil
+	// and 0 for every published set. ProjectOf reads them.
+	headProjects     map[string]string
+	projectsRevision int64
 }
 
 // Configuration is the policy configuration the set was loaded under, the zero Configuration for a
@@ -1053,12 +1113,75 @@ func (s *Set) ValuesVersion() string {
 	return strings.Join([]string{s.Version, strconv.FormatInt(s.Head.ProfileGeneration, 10), s.Head.ProfileFileDigest, s.Head.ConfigurationDigest}, " ")
 }
 
-// ProfilesOf is the names of the profiles of other names the set's profiles file makes from
-// source, in the file's order, whether they pass or fail (Profiles.Of): such a source is served
-// only through them, so Evaluate refuses its own name (ErrServedOnlyAsProfiles), naming those
-// that pass, unless a profile holds that name too. It is nil for a source no profile of another
-// name uses, and for every name of a set no profiles were applied to (Profiles.apply).
-func (s *Set) ProfilesOf(source string) []string { return s.profiles.Of(source) }
+// Policies is the Cedar snapshot of the set's revision, and nil for a set with no Cedar: the
+// per-request decision and the App-operations route read it as *cedarpolicy.Snapshot.
+func (s *Set) Policies() CredentialPolicies { return s.policies }
+
+// Unconverted reports whether this set is of a revision before this deployment's github-apps
+// conversion committed: every name it serves is the profiles file's and the tag rules' to decide,
+// the policy store holds no row, and a caller must decide as the build before the conversion does.
+//
+// It is not "the revision holds no row". A conversion that found no GitHub App to move commits one
+// all the same, and a later change can take every row out again: both are converted, and a GitHub
+// App secret created after either is refused for its missing row. The record the applying
+// transaction writes (Loader.Converted) is what tells those from a revision before any conversion,
+// and any row at all says converted whatever the record says (hasConverted).
+//
+// The zero Set, a set from NewSet and a set of a process that reads no policy store answer true:
+// each is served by the profiles file and the tag rules alone.
+func (s *Set) Unconverted() bool { return !s.converted }
+
+// JudgeDecides reports whether this deployment runs the model judge (Loader.JudgeEnabled), which
+// is the only state in which a decision asks the policy store for the judge kind: a broker with
+// no judge must never be answered one, and the request machine's own judge rules read the kind
+// the answer carries. A set of a deployment that runs none answers false, so Cedar is asked for
+// the automatic and person kinds alone.
+func (s *Set) JudgeDecides() bool { return s.judgeEnabled }
+
+// CedarDecides reports whether the policy store decides name: the snapshot holds a credential row
+// of it, or a profile row whose credential has one. Before the github-apps conversion commits no
+// row is there, so this is false for every name and the profiles file and the tag rules decide.
+func (s *Set) CedarDecides(name string) bool {
+	_, ok := s.credentialRowOf(name)
+	return ok
+}
+
+// CredentialSource is the secret type and store source of the credential the set serves name
+// from, for a name a credential row serves: what the App-operations route reads to sign as that
+// App (appops.Route.Do). It is false for every other name, and for a credential the listing holds
+// no one GitHub App for, so nothing is read for it.
+//
+// Both are what the listing said of the credential when the set was built (serveFromRows'
+// credentialLocation), and never what its row records: a row can name another secret's address, and
+// a deployment that moves its store would sign from a location this broker never listed. The set
+// remembers it for a credential whose only profile is an App-operations binding too: no set serves
+// a binding profile, so no served Secret records that credential's location, and that is the case
+// this route exists for.
+func (s *Set) CredentialSource(credential string) (secretType, storeSource string, ok bool) {
+	row, held := s.credentialRowOf(credential)
+	if !held {
+		return "", "", false
+	}
+	location, listed := s.cedar.locations[row.Name]
+	if !listed {
+		return "", "", false
+	}
+	secretType, storeSource, _, err := ParseTypeSource(location)
+	return secretType, storeSource, err == nil
+}
+
+// ProfilesOf is the names of the profiles the set serves source through, whether they pass or
+// fail: the profile rows of its credential row where the policy store serves it, and otherwise
+// the profiles file's entries in the file's order (Profiles.Of). Such a source is served only
+// through them, so Evaluate refuses its own name (ErrServedOnlyAsProfiles), naming those that
+// pass, unless a profile holds that name too. It is nil for a source no profile of another name
+// uses, and for every name of a set no profiles were applied to (Profiles.apply).
+func (s *Set) ProfilesOf(source string) []string {
+	if names := s.cedarProfilesOf(source); names != nil {
+		return names
+	}
+	return s.profiles.Of(source)
+}
 
 // ProxyRules is the airlock's rules as the set serves them: the profiles file's kinds and its
 // dpop blocks' inline bindings (Profiles.FileRules), and one binding for each name the set serves
@@ -1123,14 +1246,22 @@ type Pending struct {
 }
 
 // setOf rebuilds from: NewSet(from.Secrets) carrying from's Refused, Pending and versions, which
-// NewSet's Version leaves out, its raw source observations and its committed head, with the proxy
-// rules of profiles' kinds over the secrets it serves (Profiles.proxyRules) and the kinds the
-// profiles file declares (Profiles.Kinds). It reads no other field of from.
+// NewSet's Version leaves out, its raw source observations, its committed head and its group
+// reader, with the proxy rules of profiles' kinds over the secrets it serves
+// (Profiles.proxyRules), the kinds the profiles file declares (Profiles.Kinds), and profiles
+// itself. It reads no other field of from.
+//
+// The rules, the kinds and the profiles field come from one value because they must agree: the
+// next set is built from this one's profiles (serveFromRows), and a field left empty here would
+// drop every kind the file declares and with it every airlock host binding.
 func setOf(profiles Profiles, from *Set) *Set {
 	set := NewSet(from.Secrets)
-	set.Head, set.observed = from.Head, from.observed
+	set.Head, set.observed, set.groups = from.Head, from.observed, from.groups
 	set.Refused, set.Pending, set.versions = from.Refused, from.Pending, from.versions
-	set.rules, set.kinds = profiles.proxyRules(from.Secrets), profiles.Kinds()
+	// The rows and the fact of the conversion are the revision's, and a set built from another one is
+	// of the same revision until its head says otherwise.
+	set.policies, set.converted = from.policies, from.converted
+	set.rules, set.kinds, set.profiles = profiles.proxyRules(from.Secrets), profiles.Kinds(), profiles
 	return set
 }
 

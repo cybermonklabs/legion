@@ -301,6 +301,9 @@ func TestActivationsOneAfterAnotherRefuseNoRequest(t *testing.T) {
 	if !tries.under(requests.AirlockPolicy{Head: policyrev.Head{ProfileGeneration: 2}}) {
 		t.Error("the first try under the next policy is refused")
 	}
+	if !tries.under(requests.AirlockPolicy{Head: policyrev.Head{ProfileGeneration: 2, Revision: 1}}) || tries.made != 1 {
+		t.Errorf("the first try under the next revision of one policy is try %d; want the count to start again", tries.made)
+	}
 }
 
 // TestAHeadThatCannotBeReadSendsNothing: the last check is no pass while the head cannot be read or

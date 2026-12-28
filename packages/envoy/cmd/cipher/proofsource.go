@@ -248,7 +248,7 @@ func (l *launcherSigner) Sign(method, url string) (string, error) {
 	case resp.Code == helper.CodeNoCredential:
 		return "", &launcherRefusal{noCredential(resp).Error()}
 	case resp.Code == helper.CodeBadRequest && resp.Error == "unknown op sign-launcher":
-		return "", &launcherRefusal{"this machine's agent-secrets-helper is older than this client and cannot sign for machine and grant commands; restart it on this release"}
+		return "", &launcherRefusal{"this machine's agent-secrets-helper is older than this client and cannot sign for operator commands; restart it on this release"}
 	}
 	return "", &launcherRefusal{resp.Code + ": " + resp.Error}
 }
@@ -264,7 +264,7 @@ func machineContext() (base cipheraddr.Address, signer *launcherSigner, err erro
 		if named {
 			where = "AGENT_SECRETS_HELPER_SOCK"
 		}
-		return cipheraddr.Address{}, nil, fmt.Errorf("no agent-secrets-helper at %s (%s): machine and grant commands act under this machine's login, which its helper holds", sock, where)
+		return cipheraddr.Address{}, nil, fmt.Errorf("no agent-secrets-helper at %s (%s): operator commands act under this machine's login, which its helper holds", sock, where)
 	}
 	return base, &launcherSigner{sock: sock}, nil
 }

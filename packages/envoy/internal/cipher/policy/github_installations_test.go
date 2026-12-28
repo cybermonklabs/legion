@@ -54,7 +54,7 @@ func TestAGitHubInstallationsSourceIsServedOnlyThroughProfilesOfItsAccounts(t *t
 			t.Errorf("%s's refusal = %+v; want its detail to name %q", row.name, refusal, row.detail)
 		}
 	}
-	if _, err := set.Evaluate(tokensSourceName, policy.Requester{Operator: appOwner}); !errors.Is(err, policy.ErrServedOnlyAsProfiles) {
+	if _, err := set.Evaluate(tokensSourceName, policy.Requester{Operator: appOwner}, policy.Lifetime{}); !errors.Is(err, policy.ErrServedOnlyAsProfiles) {
 		t.Errorf("Evaluate(%s) = %v; want ErrServedOnlyAsProfiles, the source served through its profiles alone", tokensSourceName, err)
 	}
 }

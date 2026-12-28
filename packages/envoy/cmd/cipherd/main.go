@@ -45,6 +45,9 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/appops"
 	"github.com/sjawhar/envoy/internal/cipher/approval"
 	"github.com/sjawhar/envoy/internal/cipher/awssdk"
+	"github.com/sjawhar/envoy/internal/cipher/cedarboot"
+	"github.com/sjawhar/envoy/internal/cipher/cedarpolicy"
+	"github.com/sjawhar/envoy/internal/cipher/cedarsource"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/groups"
@@ -62,7 +65,9 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/podperson"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/policygate"
 	"github.com/sjawhar/envoy/internal/cipher/policyrev"
+	"github.com/sjawhar/envoy/internal/cipher/policywrite"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectrepos"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
@@ -198,26 +203,13 @@ func main() {
 
 	active, candidate, unusable, err := readGenerations(os.Getenv)
 	fatal(err)
+	fatal(refusePolicySchema())
 	cfg := active.cfg
 	giveUp, apiClock := testGiveUp(cfg.TestGiveUp)
-	mounted := []policyBundle{active}
+	maskPlaceholdersOf(active.profiles.FileRules())
 	if candidate != nil {
-		mounted = append(mounted, *candidate)
+		maskPlaceholdersOf(candidate.profiles.FileRules())
 	}
-	var kindPrefixes []string
-	for _, bundle := range mounted {
-		for _, k := range bundle.profiles.FileRules().Kinds {
-			kindPrefixes = append(kindPrefixes, k.PlaceholderPrefix)
-		}
-	}
-	logmask.AddPrefixes(kindPrefixes)
-	authorities, renewAuthorities, err := proxyAuthorities(cfg, mounted...)
-	if err != nil && candidate != nil {
-		// Mounted files that cannot sign for the candidate make it unusable.
-		candidate, unusable = nil, fmt.Errorf("%w: %w", config.ErrCandidate, err)
-		authorities, renewAuthorities, err = proxyAuthorities(cfg, active)
-	}
-	fatal(err)
 	airlockTestUpstreamRoots, err := readAirlockTestUpstreamRoots(cfg.AirlockTestUpstreamCAFile)
 	fatal(err)
 	var airlockProxy atomic.Pointer[proxy.Server]
@@ -254,6 +246,30 @@ func main() {
 	gens, err := openGenerations(ctx, st, active, candidate, unusable)
 	fatal(err)
 	defer gens.close()
+	// A converted profile's entry leaves the profiles file, and its row is then all that says where
+	// its credential may go. So the proxy, its listener and the names its certificates sign for come
+	// from both, for each generation from its own file.
+	fatal(readStoredRules(ctx, st, &gens.served.policyBundle))
+	mounted := []policyBundle{gens.served.policyBundle}
+	if gens.held != nil {
+		if err := readStoredRules(ctx, st, &gens.held.policyBundle); err != nil {
+			gens.drop(fmt.Errorf("%w: %w", config.ErrCandidate, err))
+		} else {
+			mounted = append(mounted, gens.held.policyBundle)
+		}
+	}
+	authorities, renewAuthorities, err := proxyAuthorities(gens.served.cfg, mounted...)
+	if err != nil && gens.held != nil {
+		// Mounted files that cannot sign for the candidate make it unusable.
+		gens.drop(fmt.Errorf("%w: %w", config.ErrCandidate, err))
+		authorities, renewAuthorities, err = proxyAuthorities(gens.served.cfg, gens.served.policyBundle)
+	}
+	fatal(err)
+	for _, g := range gens.all() {
+		if unsigned := authorities.Unsigned(g.identity.generation); len(unsigned) > 0 {
+			slog.Error(unsignedHostsMessage, "hosts", strings.Join(unsigned, " "), "generation", g.identity.generation)
+		}
+	}
 	renewAuthorities(ctx, gens.served.identity.generation)
 	// cfg holds what belongs to the process. What only one generation uses is built from that
 	// generation's own configuration (signing, checking), and what an operation decides by is read
@@ -288,6 +304,10 @@ func main() {
 		}
 		return nil
 	}
+	// projectClients is the client each generation's own conversion compares by, by the
+	// BROKER_PROJECT_ACCESS_URL it asks: projectClient follows the live policy, and a candidate converts
+	// while the served one is live.
+	projectClients := map[string]*projectaccess.Client{}
 	projectClient := gens.projects(liveSet, func(c config.Config, first *projectaccess.Client) *projectaccess.Client {
 		client := projectAccessClient(c.ProjectAccessURL, c.ProjectAccessTokenFile, c.ProjectAccessTestFailureTTL)
 		if first != nil {
@@ -295,6 +315,7 @@ func main() {
 		} else {
 			client.Keep(st, slog.Default(), registry)
 		}
+		projectClients[c.ProjectAccessURL] = client
 		return client
 	})
 	var projectRepositories api.ProjectRepositoriesReader
@@ -308,7 +329,21 @@ func main() {
 	}
 	retry := secrets.NewRetry(registry)
 	kms := newKMS()
-	loader := policyLoader(cfg, st, gens.served.opened.Store, gens.served.profiles, registry, groupReader, newGitHubApp(cfg, retry, kms))
+	// asStarted is loader of g held to what a start of g could serve. A conversion is held to the
+	// checks that start makes, before it commits or is offered, and against the file's kinds without its
+	// entries: the change that follows a conversion deletes those entries, so a profile they still cover
+	// today must stand on its row tomorrow. And a name bound to a host that g's own certificate cannot
+	// sign for is served to nobody here.
+	asStarted := func(g *generation, loader policy.Loader) policy.Loader {
+		loader.CheckRows = func(rows policyrev.Rows) error {
+			_, _, err := storedProxyStart(g.cfg, g.profiles.KindsOnly(), rows)
+			return err
+		}
+		loader.SignsHost = func(host string) bool { return authorities.Signs(g.identity.generation, host) }
+		return loader
+	}
+	loader := asStarted(gens.served, policyLoader(cfg, st, gens.served.opened.Store, gens.served.profiles, registry, groupReader,
+		newGitHubApp(cfg, retry, kms), projectClients[cfg.ProjectAccessURL], os.Getenv))
 	address, err := servingAddress(cfg.PublicURL)
 	fatal(err)
 	replica := newPolicyReplica(st, address)
@@ -341,7 +376,13 @@ func main() {
 	var listAgain atomic.Pointer[func(context.Context) bool]
 	if gens.held != nil {
 		servedGroups, heldGroups := newGroupViews(groupReader)
-		candidateLoader = gens.held.loader(loader, heldGroups)
+		candidateLoader = asStarted(gens.held, gens.held.loader(loader, heldGroups))
+		// A conversion is made from the candidate's own settings, profiles file and secret store. The
+		// owner table it reads is the process's, which no candidate's settings name.
+		source := policySource(gens.held.cfg, st, gens.held.opened.Store, gens.held.profiles, candidateLoader, groupReader,
+			newGitHubApp(cfg, retry, kms), projectClients[gens.held.cfg.ProjectAccessURL], os.Getenv)
+		candidateLoader.Policies, candidateLoader.Converted = source, source.Converted
+		candidateLoader.JudgeEnabled = gens.held.cfg.JudgeEnabled()
 		candidateLoader.ListAgain = func(ctx context.Context) bool {
 			wants := listAgain.Load()
 			return wants != nil && (*wants)(ctx)
@@ -440,9 +481,14 @@ func main() {
 	mux := http.NewServeMux()
 	dispatch, err := judgeDispatch(judgeCfg.JudgeDispatchSettings, cfg.PublicURL, localJudgeExchange{handler: mux}, apiClock)
 	fatal(err)
+	// The writer of each GitHub request decision: it writes its batches beside the requests, and the
+	// drain closes it once nothing can queue behind it, so the last batch and the drop counts of this
+	// pod reach the database before the store does close.
+	decisions := requests.NewRequestDecisionWriter(st, requests.NewRequestDecisionDrops(registry), slog.Default(), nil)
 	reqMachine := newRequestMachine(cfg, st, current, enr.Replay, authorities.ReleaseRoots, retry, kms, dispatch.reader, groupReader)
 	reqMachine.Exchange, reqMachine.Subjects = exchangePolicy, identities.Registry
 	reqMachine.Issuers = identities.Issuers
+	reqMachine.Decisions = decisions
 	reqMachine.Persons = enr
 	reqMachine.ScopeTokenReleases = requests.NewScopeTokenReleases(registry)
 	reqMachine.ScopeTokenChecks = requests.NewScopeTokenChecks(registry)
@@ -548,11 +594,51 @@ func main() {
 		ApprovalsWithoutGeneration: machine.NewApprovalsWithoutGeneration(registry),
 	}, requests.RecordWriter{})
 	fatal(err)
+	// The one checked write path for Cedar policies: the page, the JSON API and agent-secrets all
+	// propose, confirm and approve through this one service, so every change passes the same
+	// validation, the same authority check and the same dry run. Its browser session is the page's,
+	// so a confirm or an approval is recorded against the sign-in that authenticated it, read again
+	// inside the write transaction.
+	policies := &policywrite.Service{
+		Store: st,
+		// The kinds, the services and the store a change is checked against are the live policy's own,
+		// since this process can switch to another generation while it serves.
+		Kinds:    func() policy.Profiles { return current.Get().FileProfiles() },
+		Services: func() []string { return serviceNames(gens.of(current.Get()).cfg) },
+		Groups: func(ctx context.Context) (record.Groups, error) {
+			set, err := current.AtHeadRevision(ctx)
+			if err != nil {
+				return nil, err
+			}
+			return set.Groups(), nil
+		},
+		// At the head and not the published set, so a process that has yet to adopt another one's
+		// conversion does not refuse a change.
+		Unconverted: func(ctx context.Context) (bool, error) {
+			set, err := current.AtHeadRevision(ctx)
+			if err != nil {
+				return false, err
+			}
+			return set.Unconverted(), nil
+		},
+		ReadGroup:   groupReader.ReadNamed,
+		RequesterOf: reqMachine.RequesterOf,
+		Candidate:   current.PolicyChangeCandidate,
+		StoredSecret: func(ctx context.Context, credential string) (policywrite.StoredSecret, bool, error) {
+			live := loader
+			if gens.of(current.Get()) != gens.served {
+				live = candidateLoader
+			}
+			return policywrite.StoredSecretOf(live, live.Store)(ctx, credential)
+		},
+		BrowserSession: approval.PolicyBrowserSession,
+		ConfirmURL:     func(id uuid.UUID) string { return cfg.PublicURL + "/policy/changes/" + id.String() },
+	}
 	var page *approval.Page
 	if signing != nil {
 		page, err = approval.New(approval.Config{
 			SignIn: signing.cfg.SignIn, PublicURL: cfg.PublicURL, MachineLoginURL: cfg.MachineLoginURL,
-			Store: st, Machine: reqMachine, Hold: holdGate, WaitArm: giveUp,
+			Store: st, Machine: reqMachine, Hold: holdGate, PolicyChanges: policies, WaitArm: giveUp,
 		})
 		fatal(err)
 	}
@@ -586,7 +672,7 @@ func main() {
 		APIAccounts: cfg.APIAccounts, Callers: identities.Registry.Callers(identity.UseAPI),
 		PodRegistrars: cfg.PodRegistrars, PodRegistrationTokens: identities.PodRegistration,
 		EdgeListeners: edgeListeners, ProjectRepositories: projectRepositories,
-		AppOperations: newAppOperations(serving, cfg, current, newGitHubApp(cfg, retry, kms), slog.Default()),
+		AppOperations: newAppOperations(serving, cfg, current, decisions, newGitHubApp(cfg, retry, kms), slog.Default()),
 		Enroll:        enr, Machine: reqMachine, MachineLogin: mach,
 		OAuth: provider, DeviceLogin: mach.LoginDevice, TokenHooks: mach.TokenHooks(),
 		Proof:  &proof.Verifier{Skew: time.Duration(cfg.ProofSkewSeconds) * time.Second, Lookup: enr.Lookup, LookupLauncher: enr.AuthenticateLauncher, Replay: enr.Replay},
@@ -594,6 +680,7 @@ func main() {
 		PersonContainers:   personContainers(cfg),
 		TrustedProxyHeader: cfg.TrustedProxyHeader,
 		Approval:           page,
+		Policies:           policies,
 		Hold:               holdGate,
 		Draining:           draining.Load,
 		PolicyCompletions:  completions,
@@ -631,6 +718,7 @@ func main() {
 		reqMachine.Minted = append(reqMachine.Minted, resultKind(oauthStore, upstreams))
 		proxyServer = proxy.New(proxy.Options{
 			Grants:            reqMachine,
+			Decider:           reqMachine,
 			MayServe:          func() { replica.mayServe() },
 			Hold:              holdGate,
 			DPoPKey:           podKey,
@@ -735,6 +823,8 @@ func main() {
 		}
 		fatal(err)
 	}
+	// A signal ends this look.
+	replica.followAtStart(ctx, current.FollowHead)
 	// The hub asks every process that is subscribed. One that has not registered may still be refused, or
 	// wait for an activation, so it subscribes only here.
 	if natsAuth != nil {
@@ -816,7 +906,15 @@ func main() {
 			replica.answering.Store(!all)
 			completions.LogEnded(slog.Default(), all)
 		},
-		EndServing: func() { started.EndServing(); replica.Ended() }, CloseStore: st.Close,
+		EndServing: func() { started.EndServing(); replica.Ended() },
+		// The decision writer's last batch and this pod's drop counts are written before the
+		// store closes, once the proxy and the API have stopped and nothing can queue behind it.
+		CloseStore: func() {
+			if err := decisions.Close(); err != nil {
+				slog.Error("broker: the last GitHub request decisions were not recorded", "error", err)
+			}
+			st.Close()
+		},
 		Log: slog.Default(),
 	})
 }
@@ -1201,22 +1299,43 @@ func readAirlockTestUpstreamRoots(path string) (*x509.CertPool, error) {
 	return pool, nil
 }
 
-// proxyAuthorities is the proxy's certificate authority of each of bundles, on its own bound hosts
-// and its own authority settings, and nil where none of them proxies anything. With
-// BROKER_PROXY_CA_POOL each asks its own pool for this pod's intermediates and renews them
+// readStoredRules gives b the rules its proxy starts on (proxyRulesAtHead) and, where it signs from a
+// mounted pair, the hosts that pair's certificate may still name because a conversion of this database
+// once wrote them (store.ConvertedProxyHosts).
+func readStoredRules(ctx context.Context, st *store.Store, b *policyBundle) (err error) {
+	if b.rules, _, err = proxyRulesAtHead(ctx, b.cfg, st, b.profiles); err != nil {
+		return err
+	}
+	maskPlaceholdersOf(b.rules)
+	if b.cfg.ProxyCAPool == "" {
+		b.converted, err = st.ConvertedProxyHosts(ctx)
+	}
+	return err
+}
+
+// proxyAuthorities is the proxy's certificate authority of each of bundles, on its own bound hosts,
+// those of its profiles file and those that the policy store's rows alone bind, and its own authority
+// settings, and nil where none of them proxies anything. With BROKER_PROXY_CA_POOL each asks its own
+// pool for this pod's intermediates, for each of those hosts, and renews them
 // (proxy.Authorities.Intermediates), with the pod's own Google credential or, at the local stand-in
 // BROKER_PROXY_TEST_CA_URL names, none; without it each signs from its mounted pair, read now and
-// refused now. No pool is asked before the caller runs renew, once it knows the generation it
-// serves, whose root every other is held to. Either way every release carries
-// BROKER_PROXY_RELEASE_ROOTS_FILE's roots beside its own, and BROKER_PROXY_TEST_CLOCK_OFFSET_FILE
-// moves its clock. Each refusal names the setting it is about.
+// refused now. A mounted intermediate must name every host of the file, and may name a host a
+// conversion of this database once wrote, which nothing binds now. No pool is asked before the caller
+// runs renew, once it knows the generation it serves, whose root every other is held to. Either way
+// every release carries BROKER_PROXY_RELEASE_ROOTS_FILE's roots beside its own, and
+// BROKER_PROXY_TEST_CLOCK_OFFSET_FILE moves its clock. Each refusal names the setting it is about.
 func proxyAuthorities(cfg config.Config, bundles ...policyBundle) (authorities *proxy.Authorities, renew func(ctx context.Context, serving int64), err error) {
 	nothing := func(context.Context, int64) {}
-	hosts, proxies := make(map[int64][]string, len(bundles)), false
+	hosts, stored, proxies := make(map[int64][]string, len(bundles)), make(map[int64][]string, len(bundles)), false
+	var converted []string
 	for _, bundle := range bundles {
-		rules := bundle.profiles.FileRules()
-		hosts[bundle.identity.generation] = boundHosts(rules)
-		proxies = proxies || len(config.AirlockSubjects(rules)) > 0
+		generation, rules := bundle.identity.generation, bundle.profiles.FileRules()
+		hosts[generation] = boundHosts(rules)
+		// Apart from the file's hosts, since a mounted certificate that leaves out a stored host
+		// withholds the profile (proxy.Authorities.Signs) and does not stop the start.
+		stored[generation] = slices.DeleteFunc(boundHosts(bundle.rules), func(host string) bool { return slices.Contains(hosts[generation], host) })
+		proxies = proxies || len(config.AirlockSubjects(rules))+len(config.AirlockSubjects(bundle.rules)) > 0
+		converted = bundle.converted
 	}
 	if !proxies {
 		return nil, nothing, nil
@@ -1225,7 +1344,7 @@ func proxyAuthorities(cfg config.Config, bundles ...policyBundle) (authorities *
 	if err != nil {
 		return nil, nil, err
 	}
-	options := proxy.AuthorityOptions{ReleaseRoots: releaseRoots, Log: slog.Default()}
+	options := proxy.AuthorityOptions{ReleaseRoots: releaseRoots, StoredBy: stored, Converted: converted, Log: slog.Default()}
 	if cfg.ProxyTestClockOffsetFile != "" {
 		clock, err := proxy.NewOffsetFileClock(cfg.ProxyTestClockOffsetFile)
 		if err != nil {
@@ -1335,6 +1454,60 @@ func boundHosts(rules proxyrules.Rules) []string {
 		}
 	}
 	return hosts
+}
+
+// unsignedHostsMessage is logged, at ERROR, once at the boot of a pod for each policy generation=
+// whose mounted proxy certificate names none of hosts=, the hosts of kinds the policy store binds: the
+// pod starts and serves each profile behind such a kind to nobody (policy.ReasonProxyHostUnsigned),
+// and a pod whose certificate names the host serves it. A certificate issued for the hosts this one
+// lacks ends it at the pod's next start.
+const unsignedHostsMessage = "broker: the proxy certificate names no host of these stored kinds, so this pod serves their profiles to nobody"
+
+// storedProxyStart is every check a start makes on the policy store's rows: the rules the proxy
+// serves (Profiles.RulesWith), the profiles whose kind only a row holds, and the settings such a
+// profile needs (RequireAirlockForStored). One function, so that the check a conversion is held
+// to before it commits (policy.Loader.CheckRows) and the check the next start makes cannot
+// differ: the start gives it the head's rows, the conversion the rows it would leave.
+// Both read the settings and the profiles file of one generation, so a conversion that passes says
+// that a broker of this release and these settings can start on its rows, and nothing of a pod that a
+// roll has not replaced yet.
+//
+// The certificate is weighed by neither. A mounted certificate that names no host of a stored
+// kind serves that profile to nobody and starts all the same (proxy.AuthorityOptions.Stored,
+// unsignedHostsMessage), so it stops no conversion either.
+func storedProxyStart(cfg config.Config, profiles policy.Profiles, rows policyrev.Rows) (proxyrules.Rules, []string, error) {
+	rules, stored := profiles.RulesWith(rows)
+	return rules, stored, cfg.RequireAirlockForStored(stored)
+}
+
+// proxyRulesAtHead is the rules the proxy starts on: the profiles file's, and the kind of its own
+// of each profile the policy store holds at its head, which stored names (storedProxyStart). It is a
+// start's first read of a policy row, so it reads the store's conversion record before it: a store that
+// another release converted refuses the start by that conversion's name (policy.ErrConversionUnknown),
+// and not by a kind or a setting that this build finds wrong in that release's rows.
+func proxyRulesAtHead(ctx context.Context, cfg config.Config, st *store.Store, profiles policy.Profiles) (rules proxyrules.Rules, stored []string, err error) {
+	if _, err := (&cedarsource.Source{DB: st.Pool}).Converted(ctx); err != nil {
+		return proxyrules.Rules{}, nil, fmt.Errorf("read the policy store's conversion record: %w", err)
+	}
+	head, err := st.PolicyHead(ctx)
+	if err != nil {
+		return proxyrules.Rules{}, nil, fmt.Errorf("read the policy revision the proxy starts on: %w", err)
+	}
+	rows, err := store.ReadPolicyRows(ctx, st.Pool, head.Revision)
+	if err != nil {
+		return proxyrules.Rules{}, nil, err
+	}
+	return storedProxyStart(cfg, profiles, rows)
+}
+
+// maskPlaceholdersOf has the log mask each placeholder a kind of rules opens with a prefix of its
+// own.
+func maskPlaceholdersOf(rules proxyrules.Rules) {
+	prefixes := make([]string, 0, len(rules.Kinds))
+	for _, kind := range rules.Kinds {
+		prefixes = append(prefixes, kind.PlaceholderPrefix)
+	}
+	logmask.AddPrefixes(prefixes)
 }
 
 // airlockTestResolver is BROKER_AIRLOCK_TEST_RESOLVE as the proxy's Resolve: the address the
@@ -1461,10 +1634,10 @@ func personContainers(cfg config.Config) api.PersonContainers {
 }
 
 // airlockListen is brokerBoot.ListenAirlock in production: the bind on
-// BROKER_AIRLOCK_LISTEN_ADDR, and nil for a deployment whose profiles file declares no kind and
-// holds no dpop block, proxied naming those it does (config.AirlockSubjects). Nil rather than a
-// bind of the default address, because a broker with no airlock holds back no name, so a proxy
-// port there would be a port that authenticates nobody and carries nothing.
+// BROKER_AIRLOCK_LISTEN_ADDR, and nil for a deployment with no kind and no dpop block in its
+// profiles file or its policy store, proxied naming those it has (config.AirlockSubjects). Nil
+// rather than a bind of the default address, because a broker with no airlock holds back no name,
+// so a proxy port there would be a port that authenticates nobody and carries nothing.
 func airlockListen(cfg config.Config, proxied []string) func() (net.Listener, error) {
 	if len(proxied) == 0 {
 		return nil
@@ -1753,18 +1926,42 @@ func settingsNamed(cfg config.Config) map[string]string {
 // policyLoader is the loader of the broker's policy, built from cfg.PolicyConfiguration, which it
 // runs with and which its digest certifies (policy.Loader.Configuration): the namespace
 // secretStore holds under BROKER_SECRETS_PREFIX, the registered services, the service-account
-// bindings, the project check and whether the uppercase names are off; beside it, revisions, the
-// policy head every load commits to, the profiles file, the store-read counter on registry,
-// groupReader, which the loader's Current stamps on every set it makes live and names each full
-// load's groups and the roster groups to (BROKER_PERSON_ROSTER_GROUPS), and githubApp, the
-// broker's GitHub App minter, whose check of each github-app-kms binding
-// (secrets.GitHubApp.CheckValue) the first load and each new binding run, so a pod serves no
-// binding GitHub answers another App for. Beside the digest travels which service each account is
-// (attribution).
-func policyLoader(cfg config.Config, revisions policy.Revisions, secretStore secretstore.Store, profiles policy.Profiles, registry *metrics.Registry, groupReader record.Directory, githubApp secrets.GitHubApp) policy.Loader {
-	return policy.Loader{Revisions: revisions, Configuration: cfg.PolicyConfiguration, Store: secretStore, Profiles: profiles,
-		StoreReads: policy.NewStoreReads(registry), Groups: groupReader, Rosters: podperson.RosterGroups(cfg.PersonRosters),
-		CheckValue: githubApp.CheckValue, Attribution: attribution(cfg)}
+// bindings, the project check and whether the uppercase names are off; beside it, st, the policy
+// head every load commits to and the database the Cedar rows are read from, the profiles file,
+// the store-read counter on registry, groupReader, which the loader's Current stamps on every
+// set it makes live and names each full load's groups and the roster groups to
+// (BROKER_PERSON_ROSTER_GROUPS), and githubApp, the broker's GitHub App minter, whose check of
+// each github-app-kms binding (secrets.GitHubApp.CheckValue) the first load and each new binding
+// run, so a pod serves no binding GitHub answers another App for. Beside the digest travels which
+// service each account is (attribution).
+//
+// Its policy store is the one cedarsource.Source of cfg's generation (policySource), which every
+// decision reads its rows from and which the load whose profiles file asks for the conversion converts
+// through; its judge answer is that generation's one answer (config.Config.JudgeEnabled), the same
+// one the gate compares each case at, so no set asks for a judge kind no judge could act on.
+func policyLoader(cfg config.Config, st *store.Store, secretStore secretstore.Store, profiles policy.Profiles, registry *metrics.Registry, groupReader *groups.Reader, githubApp secrets.GitHubApp, projects *projectaccess.Client, getenv func(string) string) policy.Loader {
+	// policy.Loader.Revisions is an interface whose nil is the policy-only fixture its loads
+	// read no head for, and a nil *store.Store put in it is not nil, so the head read would run
+	// on a nil receiver. A caller with no store must reach the loader with no Revisions at all.
+	var revisions policy.Revisions
+	if st != nil {
+		revisions = st
+	}
+	// Groups is an interface too: a nil *groups.Reader put in it is not nil, so Current.wantGroups
+	// would call Want on a nil receiver. The boot always has a reader; a caller with none names none.
+	var directory record.Directory
+	if groupReader != nil {
+		directory = groupReader
+	}
+	loader := policy.Loader{Revisions: revisions, Configuration: cfg.PolicyConfiguration, Store: secretStore, Profiles: profiles,
+		StoreReads: policy.NewStoreReads(registry), Groups: directory, Rosters: podperson.RosterGroups(cfg.PersonRosters),
+		CheckValue: githubApp.CheckValue, Attribution: attribution(cfg), JudgeEnabled: cfg.JudgeEnabled()}
+	source := policySource(cfg, st, secretStore, profiles, loader, groupReader, githubApp, projects, getenv)
+	// The durable conversion fact, which no row carries: without it a load cannot tell a store
+	// that converted and holds no row from one that never converted, and serves a GitHub App
+	// secret of the first from the tag rules. NewCurrent refuses a loader that leaves it out.
+	loader.Policies, loader.Converted = source, source.Converted
+	return loader
 }
 
 // attribution is the services cfg's own generation gives each account: BROKER_SERVICES,
@@ -1772,6 +1969,125 @@ func policyLoader(cfg config.Config, revisions policy.Revisions, secretStore sec
 // account the generation does not list proves no service (policy.Attribution.MachineService).
 func attribution(cfg config.Config) policy.Attribution {
 	return policy.Attribution{ServicesByAccount: cfg.ServicesByAccount, ServiceLogins: cfg.ServiceLogins, Machines: cfg.Identity.MachineServices()}
+}
+
+// policySource is the policy store that cfg's generation decides from: the Cedar rows of each
+// revision, and the one conversion of that generation's own inputs, which a full load commits where
+// its profiles file asks for it (cedarsource.Source). Its readers are the gate command's own:
+// policygate.Run itself, cedarboot.ReadEvidence for what the database records, gateProjectReader
+// for the project facts and cedarboot.Repositories for the repositories an installation holds. So
+// the comparison the broker runs at activation and the one the operator runs before the deploy
+// read the same sources. The broker's is the stricter of the two: it allows no source it could not
+// read, where the command allows one on a database that records no decision and no live grant.
+//
+// loader is the loader this source belongs to, copied for the one read the repository sample
+// makes of a credential; the copy holds no source of its own, and LoadOne reads none.
+//
+// Four of its readers decide whether a conversion can commit at all: with no Evidence and no Gate
+// the conversion refuses closed, a nil Projects leaves each principal's facts as the evidence
+// recorded them, and a nil Repositories makes every profile whose GitHub scope names no
+// repository an unknown population, which is every access word. The boot gives all four, and
+// cmd/cipherd's boot test asserts it on the source this function answers.
+func policySource(cfg config.Config, st *store.Store, secretStore secretstore.Store, profiles policy.Profiles, loader policy.Loader, groupReader *groups.Reader, githubApp secrets.GitHubApp, projects *projectaccess.Client, getenv func(string) string) *cedarsource.Source {
+	// The evidence read resolves a recorded principal's service through these three settings
+	// alone, and the broker's own are the gate command's: one deployment, one answer for each
+	// principal.
+	evidenceInputs := config.GateInputs{PolicyInputs: config.PolicyInputs{
+		ServicesByAccount: cfg.ServicesByAccount,
+		ServiceEnrollers:  cfg.ServiceEnrollers,
+		ServiceBindings:   cfg.ServiceBindings,
+	}}
+	// With no reader account the broker reads no group, and both sides of the gate admit nobody
+	// to any group; a reader that answers no member would instead make every group it was asked
+	// about an unknown source, so a deployment with no directory names none.
+	var directory cedarsource.GroupReader
+	if cfg.DirectoryAccount != "" {
+		directory = groupReader
+	}
+	// The gate reads the members of the persons group itself, through the group reader this
+	// source carries (policygate.Run), so the boot names the group and lists no person of its
+	// own; with records the persons are the ones the database records, which the source adds from its
+	// evidence.
+	personGroup, _ := record.GroupOf(cfg.PolicyGatePersons)
+	// A loader built with no store (policy.Loader.Revisions) commits no revision and reads no
+	// Cedar row, so its source has no database to read either; the boot always has one.
+	var rows store.PolicyQueryer
+	if st != nil {
+		rows = st.Pool
+	}
+	// Every conversion asks for these two, one that moves nothing among them, and asks before it
+	// reads any App's value or writes anything: the persons to compare for and the approved owner
+	// table. A start does not need them, and a load that converts nothing does not ask. Both
+	// faults are answered together, so an operator sets both at once.
+	owners := func() (map[string]string, error) {
+		table, err := config.LoadOwnerTable(getenv)
+		switch {
+		case cfg.PolicyGatePersons != "":
+			return table, err
+		case err != nil:
+			return nil, fmt.Errorf("%w; %w", config.ErrGatePersonsUnset, err)
+		}
+		return nil, config.ErrGatePersonsUnset
+	}
+	source := &cedarsource.Source{
+		DB: rows, Secrets: secretStore, Configuration: cfg.PolicyConfiguration, Profiles: profiles,
+		Owners:       owners,
+		Legacy:       cfg.LegacyGitHubInputs,
+		KMSApps:      slices.Sorted(maps.Keys(cfg.KMSAppSecrets)),
+		APIAccounts:  apiAccountNames(cfg),
+		Groups:       directory,
+		RosterGroups: podperson.RosterGroups(cfg.PersonRosters),
+		Repositories: cedarboot.Repositories(loader, secretStore, githubApp),
+		PersonGroup:  personGroup,
+		JudgeEnabled: cfg.JudgeEnabled(),
+		RequestHost:  cfg.AirlockTestGitHubAPIHost,
+		Evidence: func(ctx context.Context) (cedarsource.Evidence, error) {
+			found, err := cedarboot.ReadEvidence(ctx, st, evidenceInputs)
+			if err != nil {
+				return cedarsource.Evidence{}, err
+			}
+			return found.Gate(), nil
+		},
+		Gate: policygate.Run,
+	}
+	if projects != nil {
+		source.Projects = gateProjectReader(projects)
+	}
+	return source
+}
+
+// apiAccountNames is each caller of BROKER_API_ACCOUNTS with the accounts that call as it, each
+// account spelled as the setting writes it (api.Account.Workload): the spelling a converted
+// app-operation permit names its Cedar Workload by, and the one the repository conditions were
+// written against. Sorted, so the rows a conversion writes do not depend on a map's order.
+func apiAccountNames(cfg config.Config) map[string][]string {
+	if len(cfg.APIAccounts) == 0 {
+		return nil
+	}
+	names := make(map[string][]string, len(cfg.APIAccounts))
+	for _, account := range cfg.APIAccounts {
+		names[account.Name] = append(names[account.Name], account.Workload)
+	}
+	for _, accounts := range names {
+		slices.Sort(accounts)
+	}
+	return names
+}
+
+// policySchemaCheck is the check of the Cedar schema this build decides by. It is a variable so
+// that cmd/cipherd's boot test can replace it with a check that refuses: the schema itself is
+// embedded in cedarpolicy and a test cannot edit it.
+var policySchemaCheck = cedarpolicy.CheckBuiltSchema
+
+// refusePolicySchema refuses the boot where the Cedar schema this build decides by does not pass
+// its own strict validation. Every policy row is parsed and every decision made against that
+// schema, so a build whose schema the validator rejects can decide nothing: it must fail at the
+// start, with the check named, rather than one refused request at a time.
+func refusePolicySchema() error {
+	if err := policySchemaCheck(); err != nil {
+		return fmt.Errorf("cedarpolicy.CheckSchema refuses the Cedar schema this build decides by: %w", err)
+	}
+	return nil
 }
 
 // firstGroupReadsWait bounds how long the first policy load waits for the group reads it started
@@ -1834,7 +2150,7 @@ const judgeDispatchTimeout = 10 * time.Second
 // costs a pod stale tags for its drain, while a half-finished run would approve a credential as
 // the pod goes away.
 func wireJudge(ctx context.Context, cfg config.Config, m *requests.Machine, dispatch *judge.Dispatch) {
-	if cfg.JudgeModelURL == "" {
+	if !cfg.JudgeEnabled() {
 		detail := "none of " + strings.Join(config.JudgeSettings, ", ") + " is set, so every human-tier request waits for the person who decides it today"
 		if cfg.PolicyConfiguration.SignInOff {
 			detail = "BROKER_SIGNIN=off: no request waits for a person, since every one a person would decide is denied at once, so there is nothing for a judge to decide"
@@ -1996,7 +2312,8 @@ func newGitHubApp(cfg config.Config, retry *secrets.Retry, kms *secrets.KMS) sec
 
 // AppOperationUnboundMessage is logged, at WARN, once after boot for each caller of the GitHub App
 // operations whose every operation the route would refuse, followed by caller=, which names it and
-// why (appOperationsUnresolved). The broker serves all the same.
+// why (appOperationsUnresolved). The broker serves all the same. Only a broker whose served store
+// is unconverted logs it (checkAppOperations).
 const AppOperationUnboundMessage = "broker: a caller of the GitHub App operations would be refused every operation"
 
 // appOperationsCheckTimeout bounds the boot check of the App operations' bindings, which reads one
@@ -2007,43 +2324,53 @@ func appOperationsCheckTimeout(cfg config.Config) time.Duration {
 	return 60 * cfg.TimeUnit()
 }
 
-// newAppOperations is the broker's executor of the GitHub App operations (POST
-// /v1/github/app-operations): each caller's binding of BROKER_GITHUB_APP_OPERATIONS, read from the
-// live policy current and that policy's own store at every operation, and signed and sent by
-// githubApp, the releases' GitHub App minter (newGitHubApp). It checks the bindings beside
-// serving (checkAppOperations), logging to logger: the check only logs, and a slow store must not
-// delay the start of a broker whose sockets are already bound. The check starts once current has
-// a set of a committed revision (policy.Current.Activated): a staged process's set serves nothing,
-// so every binding would read as unresolved against it.
-func newAppOperations(serving context.Context, cfg config.Config, current *policy.Current, githubApp secrets.GitHubApp, logger *slog.Logger) *appops.Executor {
-	executor := &appops.Executor{Policy: current, GitHub: githubApp, Bindings: cfg.AppOperations}
-	for _, account := range unscopedAppAccounts(cfg) {
-		logger.Warn(AppOperationUnscopedMessage, "account", account)
+// newAppOperations is the broker's route of the GitHub App operations (POST
+// /v1/github/app-operations): the live policy current, at whose head each operation is decided and
+// from whose own store the App's value is read; decisions, the writer each decision is recorded on;
+// the executor that signs and sends each operation with githubApp, the releases' GitHub App
+// minter (newGitHubApp); and the bindings of BROKER_GITHUB_APP_OPERATIONS and the scopes of
+// BROKER_GITHUB_APP_REPOSITORIES, which decide an operation only while the served store is
+// unconverted (appops.Legacy). It checks those settings beside serving (checkAppOperations),
+// logging to logger: the check only logs, and a slow store must not delay the start of a broker
+// whose sockets are already bound. The check starts once current has a set of a committed revision
+// (policy.Current.Activated): a staged process's set serves nothing, so every binding would read
+// as unresolved against it.
+func newAppOperations(serving context.Context, cfg config.Config, current *policy.Current, decisions appops.RequestDecisionWriter, githubApp secrets.GitHubApp, logger *slog.Logger) *appops.Route {
+	route := &appops.Route{
+		Policy:    current,
+		Decisions: decisions,
+		Executor:  &appops.Executor{GitHub: githubApp},
+		Legacy: appops.Legacy{
+			AppOperations: cfg.LegacyGitHubInputs.AppOperations,
+			Repositories:  cfg.LegacyGitHubInputs.Repositories,
+		},
 	}
 	go func() {
 		select {
 		case <-current.Activated():
-			checkAppOperations(serving, cfg, executor, logger)
+			checkAppOperations(serving, cfg, route, logger)
 		case <-serving.Done():
 		}
 	}()
-	return executor
+	return route
 }
 
-// AppOperationUnscopedMessage is logged, at WARN, once at boot for each account
+// AppOperationUnscopedMessage is logged, at WARN, once after boot for each account
 // unscopedAppAccounts names, followed by account=: the repository scope is opt-in, so such an
 // account may ask getRepositoryInstallation about any repository until
-// BROKER_GITHUB_APP_REPOSITORIES gives it a list.
+// BROKER_GITHUB_APP_REPOSITORIES gives it a list. Only a broker whose served store is unconverted
+// logs it (checkAppOperations).
 const AppOperationUnscopedMessage = "broker: an account may name any repository in its GitHub App operations, since BROKER_GITHUB_APP_REPOSITORIES gives it no list"
 
 // unscopedAppAccounts is each account BROKER_API_ACCOUNTS lists, as it writes it, in order, whose
 // caller BROKER_GITHUB_APP_OPERATIONS binds and may make getRepositoryInstallation, and to which
-// BROKER_GITHUB_APP_REPOSITORIES gives no repositories.
+// BROKER_GITHUB_APP_REPOSITORIES gives no repositories. The setting's lists are keyed on the
+// account's Workload, the spelling config.Load gives both.
 func unscopedAppAccounts(cfg config.Config) []string {
 	var unscoped []string
 	for account, entry := range cfg.APIAccounts {
-		_, bound := cfg.AppOperations[entry.Name]
-		if bound && len(entry.Repositories) == 0 && slices.Contains(api.AppOperationsOf(entry.Name), wire.AppOperationGetRepositoryInstallation) {
+		_, bound := cfg.LegacyGitHubInputs.AppOperations[entry.Name]
+		if bound && len(cfg.LegacyGitHubInputs.Repositories[entry.Workload]) == 0 && slices.Contains(api.AppOperationsOf(entry.Name), wire.AppOperationGetRepositoryInstallation) {
 			unscoped = append(unscoped, account.Address)
 		}
 	}
@@ -2051,13 +2378,25 @@ func unscopedAppAccounts(cfg config.Config) []string {
 	return unscoped
 }
 
-// checkAppOperations logs, to logger, each caller appOperationsUnresolved names
-// (AppOperationUnboundMessage), reading the bindings within appOperationsCheckTimeout. It writes
-// nothing once serving has ended: a read the end of serving cut off is no binding fault.
-func checkAppOperations(serving context.Context, cfg config.Config, executor *appops.Executor, logger *slog.Logger) {
+// checkAppOperations logs, to logger, what the settings of the App operations leave open or would
+// refuse, while the set route serves is unconverted: each account unscopedAppAccounts names
+// (AppOperationUnscopedMessage), and each caller appOperationsUnresolved names
+// (AppOperationUnboundMessage), reading the bindings within appOperationsCheckTimeout. A converted
+// store has no such setting to check: its binding profiles and their permits decide every
+// operation, and the conversion's comparison named each caller they refuse. So over one it logs
+// nothing. It writes nothing once serving has ended: a read the end of serving cut off is no
+// binding fault.
+func checkAppOperations(serving context.Context, cfg config.Config, route *appops.Route, logger *slog.Logger) {
+	set := route.Policy.Get()
+	if !set.Unconverted() {
+		return
+	}
+	for _, account := range unscopedAppAccounts(cfg) {
+		logger.Warn(AppOperationUnscopedMessage, "account", account)
+	}
 	ctx, cancel := context.WithTimeout(serving, appOperationsCheckTimeout(cfg))
 	defer cancel()
-	unresolved := appOperationsUnresolved(ctx, cfg, executor)
+	unresolved := appOperationsUnresolved(ctx, cfg, route, set)
 	if serving.Err() != nil {
 		return
 	}
@@ -2066,14 +2405,14 @@ func checkAppOperations(serving context.Context, cfg config.Config, executor *ap
 	}
 }
 
-// appOperationsUnresolved is each caller executor would refuse every operation, by the live policy
-// and the store (appops.Executor.Unresolved): a caller name BROKER_API_ACCOUNTS lists that may make
-// App operations and that BROKER_GITHUB_APP_OPERATIONS binds to no App, and a binding whose secret
-// the policy serves as no GitHub App, the store does not answer, or names another App. None while
-// BROKER_GITHUB_APP_OPERATIONS binds no caller: the operations are then not set up at all, and
-// dispatch, which every deployment lists, holds them whether or not it is meant to make them.
-func appOperationsUnresolved(ctx context.Context, cfg config.Config, executor *appops.Executor) []string {
-	if len(cfg.AppOperations) == 0 {
+// appOperationsUnresolved is each caller route would refuse every operation by the settings, on
+// set and the store (appops.Route.Unresolved): a caller name BROKER_API_ACCOUNTS lists that may
+// make App operations and that BROKER_GITHUB_APP_OPERATIONS binds to no App, and a binding whose
+// secret the policy serves as no GitHub App, the store does not answer, or names another App. None
+// while BROKER_GITHUB_APP_OPERATIONS binds no caller: the operations are then not set up at all,
+// and dispatch, which every deployment lists, holds them whether or not it is meant to make them.
+func appOperationsUnresolved(ctx context.Context, cfg config.Config, route *appops.Route, set *policy.Set) []string {
+	if len(cfg.LegacyGitHubInputs.AppOperations) == 0 {
 		return nil
 	}
 	var listed []string
@@ -2082,7 +2421,7 @@ func appOperationsUnresolved(ctx context.Context, cfg config.Config, executor *a
 			listed = append(listed, account.Name)
 		}
 	}
-	return executor.Unresolved(ctx, executor.Policy.Get(), listed)
+	return route.Unresolved(ctx, set, listed)
 }
 
 // The sign-in client check's lines (checkSignInClient). Each says that a pass found other than
@@ -2216,13 +2555,15 @@ func runSubcommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 		return runPolicyAddresses(ctx, args[1:], stdout, stderr)
 	case policyActivationCommand:
 		return runPolicyActivation(ctx, args[1:], stdout, stderr)
+	case "policy":
+		return runPolicyGate(ctx, args[1:], stdout, stderr, os.Getenv, gateDependencies{})
 	case removedAirlockCheckCommand:
 		fmt.Fprintf(stderr, "broker: %s is removed: the airlock's rules are the kinds of the profiles file now; check that file with broker %s\n",
 			removedAirlockCheckCommand, profilesCheckForm)
 		return 2
 	}
-	fmt.Fprintf(stderr, "broker: unknown subcommand %q; the subcommands are %s <login>, %s, %s, %s add|activate <id>|list, %s, %s, %s, %s, %s, %s and %s, and broker with no argument serves\n",
-		args[0], endSessionsCommand, versionsCommand, revokeDispatchSignInsCommand, issuerKeysCommand, profilesCheckForm, approvalsCountForm, policyConfigForm, policyHeadForm, judgeDispatchCheckCommand, policyAddressesForm, policyActivationForm)
+	fmt.Fprintf(stderr, "broker: unknown subcommand %q; the subcommands are %s <login>, %s, %s, %s add|activate <id>|list, %s, %s, %s, %s, %s, %s, %s and %s, and broker with no argument serves\n",
+		args[0], endSessionsCommand, versionsCommand, revokeDispatchSignInsCommand, issuerKeysCommand, profilesCheckForm, approvalsCountForm, policyConfigForm, policyHeadForm, judgeDispatchCheckCommand, policyAddressesForm, policyActivationForm, policyGateForm)
 	return 2
 }
 

@@ -24,6 +24,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipher/answer"
+	"github.com/sjawhar/envoy/internal/cipher/ghrequest"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/netaddr"
@@ -152,6 +153,15 @@ type GrantSource interface {
 	HeadPolicy(ctx context.Context) (requests.AirlockPolicy, error)
 }
 
+// RequestDecider decides one GitHub request the proxy binds to an installation under a grant of
+// a converted profile or access word, in production a *requests.Machine
+// (requests.Machine.DecideGitHubRequest). A *ghrequest.Refusal in the outcome is that request's
+// alone and ends no grant; an error is a decision that could not be made, which the proxy
+// answers as it answers a failed grant read (grantRefusal).
+type RequestDecider interface {
+	DecideGitHubRequest(ctx context.Context, conn requests.AirlockConnection, name string, req ghrequest.Request) (ghrequest.Outcome, error)
+}
+
 // Options is what a Server is built from.
 type Options struct {
 	// Grants is the broker's own reads, in production a *requests.Machine: the grant behind a
@@ -160,6 +170,18 @@ type Options struct {
 	// MayServe returns once this process may take a request, and is asked before each one, a call on a
 	// connection already open included. Nil is a proxy that may always.
 	MayServe func()
+	// Decider decides each GitHub request the binding block of serveBound binds to an
+	// installation, in production the same *requests.Machine as Grants. Nil decides none, so each
+	// request is held by its grant and the proxy's own rules alone.
+	Decider RequestDecider
+	// RetryRefused and SkipOperationCheck are negative controls of the per-request decision, and
+	// no broker setting reaches either: only a test sets them. RetryRefused names, for the
+	// profile a request was refused on, another profile of the same grant to carry it instead,
+	// and "" for none, which is the build that ships: after a refusal nothing is tried through
+	// another profile or App. SkipOperationCheck drops the proxy's own check of GraphQL operations
+	// (graphQLOperationRefusal), which runs before the decision.
+	RetryRefused       func(refused string) string
+	SkipOperationCheck bool
 	// Hold is the check of whether Dispatch holds a person's credentials until they sign in
 	// again (hold.Gate.Decide). Nil is a broker with no Dispatch to ask, which holds nobody.
 	Hold *hold.Gate
@@ -295,14 +317,21 @@ type Options struct {
 type Server struct {
 	grants GrantSource
 	hold   *hold.Gate
-	ca     *Authorities
-	idle   time.Duration
-	watch  time.Duration
-	log    *slog.Logger
-	dial   func(ctx context.Context, network, addr string) (net.Conn, error)
-	clock  clock.Clock
+	// decider is Options.Decider, the per-request decision on a GitHub request the binding
+	// block binds to an installation; nil decides none.
+	decider RequestDecider
+	ca      *Authorities
+	idle    time.Duration
+	watch   time.Duration
+	log     *slog.Logger
+	dial    func(ctx context.Context, network, addr string) (net.Conn, error)
+	clock   clock.Clock
 	// mayServe is Options.MayServe.
 	mayServe func()
+	// retryRefused and skipOperationCheck are Options.RetryRefused and Options.SkipOperationCheck,
+	// the two test-only controls of the decision.
+	retryRefused       func(refused string) string
+	skipOperationCheck bool
 	// dpopKey is Options.DPoPKey.
 	dpopKey *ecdsa.PrivateKey
 	// grantReadBound is how long the grant reads and the hold check of one proxied request may
@@ -423,6 +452,10 @@ type connInfo struct {
 	// GitHub API host (githubRoute), which every call line of the request names: serveBound sets
 	// it from the path, and again once it has read a GraphQL body. "" on the connection's own.
 	route string
+	// decision is, on the copy one request reads, the answer the per-request decision gave that
+	// request (serveBound's GitHub binding block), and the zero one on the connection's own and
+	// for every request no decision was made for. Its call line and its refusal line name it.
+	decision requestDecision
 	// grant is what that password proved when the connection was opened. Nothing is decided
 	// from it - each request is decided from the grant it read for itself - and what it is
 	// here for is the line a request logs before that read answers. On the copy one request
@@ -457,26 +490,29 @@ type decryptedKey struct{}
 // New builds the proxy. Nothing is bound and nothing is served until Serve.
 func New(o Options) *Server {
 	s := &Server{
-		grants:         o.Grants,
-		mayServe:       o.MayServe,
-		hold:           o.Hold,
-		ca:             o.CA,
-		idle:           o.Idle,
-		watch:          o.Watch,
-		log:            o.Log,
-		answers:        o.Answers,
-		completions:    o.PolicyCompletions,
-		dial:           o.Dial,
-		clock:          o.Clock,
-		dpopKey:        o.DPoPKey,
-		resolve:        o.Resolve,
-		clusterRanges:  o.ClusterRanges,
-		dialAllow:      o.DialAllow,
-		keepValues:     o.KeepValues,
-		noKind:         o.NoKind,
-		innerLn:        newChanListener(),
-		grantReadBound: wire.ReleaseDeadline,
-		open:           map[any]func(){},
+		grants:             o.Grants,
+		mayServe:           o.MayServe,
+		hold:               o.Hold,
+		decider:            o.Decider,
+		retryRefused:       o.RetryRefused,
+		skipOperationCheck: o.SkipOperationCheck,
+		ca:                 o.CA,
+		idle:               o.Idle,
+		watch:              o.Watch,
+		log:                o.Log,
+		answers:            o.Answers,
+		completions:        o.PolicyCompletions,
+		dial:               o.Dial,
+		clock:              o.Clock,
+		dpopKey:            o.DPoPKey,
+		resolve:            o.Resolve,
+		clusterRanges:      o.ClusterRanges,
+		dialAllow:          o.DialAllow,
+		keepValues:         o.KeepValues,
+		noKind:             o.NoKind,
+		innerLn:            newChanListener(),
+		grantReadBound:     wire.ReleaseDeadline,
+		open:               map[any]func(){},
 	}
 	if o.HashBudget <= 0 {
 		o.HashBudget = hashedBodyBudget

@@ -2,12 +2,20 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "appops",
-    srcs = ["appops.go"],
+    srcs = [
+        "appops.go",
+        "route.go",
+        "unconverted.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/cipher/appops",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/cipher/cedarpolicy",
+        "//packages/envoy/internal/cipher/ghrequest",
         "//packages/envoy/internal/cipher/githubname",
         "//packages/envoy/internal/cipher/policy",
+        "//packages/envoy/internal/cipher/policyrev",
+        "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipher/secrets",
         "//packages/envoy/internal/cipher/secretstore",
         "//packages/envoy/internal/cipher/wire",
@@ -21,9 +29,13 @@ go_test(
         "appops_test.go",
         "athead_test.go",
         "callof_test.go",
+        "route_log_test.go",
+        "route_test.go",
     ],
     embed = [":appops"],
     deps = [
+        "//packages/envoy/internal/cipher/cedarpolicy",
+        "//packages/envoy/internal/cipher/ghrequest",
         "//packages/envoy/internal/cipher/policy",
         "//packages/envoy/internal/cipher/policy/policytest",
         "//packages/envoy/internal/cipher/policyrev",
@@ -31,5 +43,6 @@ go_test(
         "//packages/envoy/internal/cipher/secretstore/memory",
         "//packages/envoy/internal/cipher/secretstore/secretstoretest",
         "//packages/envoy/internal/cipher/wire",
+        "//packages/envoy/internal/logtest",
     ],
 )

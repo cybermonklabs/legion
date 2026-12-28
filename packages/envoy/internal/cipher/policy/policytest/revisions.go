@@ -22,11 +22,17 @@ import (
 // that names no store is the fixture's memory store, under the configuration's prefix. A test of
 // another store or other options sets them in the loader's Configuration, which the loader runs
 // with and the descriptor covers, as a real boot takes config.Load's.
+//
+// A fixture policy source with no record reader records no conversion, so its rows alone say
+// whether it has converted. A test of the record sets the loader's Converted itself.
 func Bind(loader policy.Loader, st *store.Store) policy.Loader {
 	loader.Revisions = st
 	if loader.Configuration.StoreProvider == "" {
 		loader.Configuration.StoreProvider = memory.Name
 		loader.Configuration.SourcePrefix = "memory:" + loader.Configuration.Prefix
+	}
+	if loader.Policies != nil && loader.Converted == nil {
+		loader.Converted = func(context.Context) (bool, error) { return false, nil }
 	}
 	return loader
 }
@@ -47,7 +53,7 @@ func Bound(t testing.TB, loader policy.Loader, st *store.Store, clk clock.Clock)
 	return current
 }
 
-// activationProcess and activationAddress are the process and the address ActivateGeneration
+// activationProcess and activationAddress are the process and the address Activate
 // records while its activation runs.
 const (
 	activationProcess = "policytest-activation"
@@ -68,18 +74,44 @@ const (
 // is then dated by clk, which is the clock a fence reads its age on.
 //
 // It fails nothing itself, for a hook that runs off the test's goroutine.
-func ActivateGeneration(ctx context.Context, loader policy.Loader, st *store.Store, clk clock.Clock) (err error) {
+func ActivateGeneration(ctx context.Context, loader policy.Loader, st *store.Store, clk clock.Clock) error {
+	return ActivateLoader(ctx, Bind(loader, st), st, clk)
+}
+
+// ActivateLoader is ActivateGeneration of a loader that is bound already and is taken as it stands, for
+// a test of what a loader lacks, which Bind would give it. A conversion the activation commits is
+// written to the log as the broker's own activation writes it (policy.NoteConversion).
+func ActivateLoader(ctx context.Context, loader policy.Loader, st *store.Store, clk clock.Clock) error {
 	head, err := st.PolicyIdentity(ctx)
 	if err != nil || head.Revision == 0 || loader.Profiles.Generation() <= head.ProfileGeneration {
 		return err
 	}
-	loader = Bind(loader, st)
 	loader.Activation = nil
 	holder, err := policy.NewCandidateOn(ctx, loader, clk)
 	if err != nil {
 		return fmt.Errorf("load the candidate: %w", err)
 	}
 	candidate, listed, _ := holder.PreparedCandidate()
+	receipt, err := Activate(ctx, st, head, candidate, listed)
+	if err != nil {
+		return err
+	}
+	policy.NoteConversion(candidate, receipt.Revision)
+	_, err = st.Pool.Exec(ctx, `update policy_head set validated_at = $1 where singleton and validated_revision = $2`, listed, receipt.Revision)
+	return err
+}
+
+// Activate commits candidate, whose generation is above head's, over head through the one
+// transaction that may (store.ActivatePolicy), for a test that builds its candidate itself. A
+// process that holds candidate is recorded at an address of its own while it runs, and neither is
+// left behind. The activation runs on a listing dated by the database's clock, as the head's
+// validation then is.
+//
+// head is the one read before candidate was built, and not one read again for this call. The request
+// of a candidate that converts names it as the head the conversion was checked over, so a test that
+// moves the head in between is refused (policyrev.ErrCheckedHead), as a deployment is.
+func Activate(ctx context.Context, st *store.Store, head policyrev.Head, candidate policyrev.Candidate, listed time.Time) (receipt policyrev.ActivationReceipt, err error) {
+	none := policyrev.ActivationReceipt{}
 	defer func() {
 		ctx := context.WithoutCancel(ctx)
 		ended := st.EndPolicyReplica(ctx, activationProcess)
@@ -93,25 +125,25 @@ func ActivateGeneration(ctx context.Context, loader policy.Loader, st *store.Sto
 		PreparedGeneration: candidate.ProfileGeneration, PreparedProfileFileDigest: candidate.ProfileFileDigest,
 		PreparedConfigurationDigest: candidate.ConfigurationDigest, PreparedSnapshotDigest: candidate.SnapshotDigest, PreparedAt: listed,
 	}); err != nil {
-		return fmt.Errorf("record the process that holds the candidate: %w", err)
+		return none, fmt.Errorf("record the process that holds the candidate: %w", err)
 	}
 	addresses, err := st.PolicyAddresses(ctx)
 	if err != nil {
-		return err
+		return none, err
 	}
 	serves := make([]string, len(addresses))
 	for i, address := range addresses {
 		serves[i] = address.Serves
 	}
 	if err := st.Pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&candidate.Started); err != nil {
-		return err
+		return none, err
 	}
-	receipt, _, err := st.ActivatePolicy(ctx, ActivationRequest(candidate, serves...), candidate)
-	if err != nil {
-		return err
+	request := ActivationRequest(candidate, serves...)
+	if candidate.Conversion != nil {
+		request.CheckedHead = head.Checked()
 	}
-	_, err = st.Pool.Exec(ctx, `update policy_head set validated_at = $1 where singleton and validated_revision = $2`, listed, receipt.Revision)
-	return err
+	receipt, _, err = st.ActivatePolicy(ctx, request, candidate)
+	return receipt, err
 }
 
 // ActivationRequest is the request that activates candidate at addresses, as an apply renders one.

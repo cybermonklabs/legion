@@ -29,6 +29,21 @@ func (s *Store) PolicyIdentity(ctx context.Context) (policyrev.Head, error) {
 	return ReadPolicyIdentity(ctx, s.Pool)
 }
 
+// ActivatedRevision answers the head that the activation of generation committed, without its snapshot
+// and its validation, and false where no activation of it has a receipt: policy_head keeps the
+// validation of the newest revision alone.
+func (s *Store) ActivatedRevision(ctx context.Context, generation int64) (policyrev.Head, bool, error) {
+	var h policyrev.Head
+	err := s.Pool.QueryRow(ctx, `select a.revision, a.snapshot_digest, a.profile_generation, a.profile_file_digest, a.configuration_digest, r.descriptor_version
+		from policy_activations a join policy_revisions r on r.revision = a.revision
+		where a.profile_generation = $1`, generation).
+		Scan(&h.Revision, &h.SnapshotDigest, &h.ProfileGeneration, &h.ProfileFileDigest, &h.ConfigurationDigest, &h.DescriptorVersion)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return policyrev.Head{}, false, nil
+	}
+	return h, err == nil, err
+}
+
 func ReadPolicyHead(ctx context.Context, q PolicyQueryer) (policyrev.Head, error) {
 	return readPolicyHead(ctx, q, true)
 }
@@ -78,7 +93,8 @@ func readPolicyHead(ctx context.Context, q PolicyQueryer, snapshot bool) (policy
 // a boot all come through here, and each of them answers policyrev.ErrActivationRequired for a
 // candidate of a higher generation, which activates only through ActivatePolicy. The one
 // exception is a database with no head at all, whose first complete load has no activation to go
-// through.
+// through. A policy conversion follows the same rule: over a head it commits only through
+// ActivatePolicy, and the first complete load writes its own.
 func (s *Store) CommitPolicyRevision(ctx context.Context, candidate policyrev.Candidate) (policyrev.Head, error) {
 	candidate.Started = candidate.Started.UTC().Truncate(time.Microsecond)
 	var committed policyrev.Head
@@ -94,6 +110,9 @@ func (s *Store) CommitPolicyRevision(ctx context.Context, candidate policyrev.Ca
 			if candidate.ProfileGeneration > head.ProfileGeneration {
 				return fmt.Errorf("%w: this candidate is generation %d and the head at revision %d is generation %d",
 					policyrev.ErrActivationRequired, candidate.ProfileGeneration, head.Revision, head.ProfileGeneration)
+			}
+			if candidate.Conversion != nil {
+				return fmt.Errorf("%w: the %s conversion commits only with the activation that raises the generation", policyrev.ErrActivationRequired, candidate.Conversion.Name)
 			}
 		} else if !candidate.Full {
 			return policyrev.ErrIncomplete
@@ -121,17 +140,19 @@ const PolicyActivationChannel = "broker_policy_activation"
 // that already serves, never by a boot, a refresh, a reread or a maintenance path, and it is
 // driven by request, which the apply published through the deployment's own trust boundary.
 //
-// The candidate must be the policy the request names, which it checks before it locks anything. Under
+// The candidate must be the policy the request names, and a request for a candidate that converts must
+// name the head its conversion was checked over, which it checks before it locks anything. Under
 // policy_head for update it binds, in this order: the receipt of an identical request, which it
 // answers without committing a second time; a request older than the committed policy or than an
-// activation already committed; the head the candidate's load read; the candidate's full validation, which must be
+// activation already committed; the head the request says was checked, where it names one; the head
+// the candidate's load read; the candidate's full validation, which must be
 // younger than policyrev.ValidationLimit, the bound an approval or a release is held to; and the
 // inventory, which must be exactly the addresses the request names, each of them recording only
 // processes that hold this very candidate, draining processes included, and one of them serving.
 // Then it commits the revision and writes the receipt in the same transaction, so there is no
 // raised head without the record of who asked for it; the database refuses one
-// (policy_head_raise_has_receipt). Any refusal rolls the whole transaction back, and the active
-// generation does not move.
+// (policy_head_raise_has_receipt). The age of the validation is read once more after every write.
+// Any refusal rolls the whole transaction back, and the active generation does not move.
 //
 // committed is true only where this call wrote the revision and the receipt, and false for a
 // receipt it found. An error says nothing of a commit whose answer was lost: a repeat of the
@@ -176,6 +197,9 @@ func (s *Store) ActivatePolicy(ctx context.Context, request policyrev.Activation
 			policyrev.ErrActivationRequest, request.ProfileGeneration, request.ProfileFileDigest, request.ConfigurationDigest,
 			candidate.ProfileGeneration, candidate.ProfileFileDigest, candidate.ConfigurationDigest)
 	}
+	if err := request.RequireCheckedHead(candidate); err != nil {
+		return none, false, err
+	}
 	// The request is stored as it is compared, so the first answer and every repeat's are the
 	// same receipt.
 	request.ProfileGeneration, request.Addresses = strconv.FormatInt(generation, 10), expected
@@ -199,6 +223,10 @@ func (s *Store) ActivatePolicy(ctx context.Context, request policyrev.Activation
 					held.Request.ConfigurationDigest, strings.Join(held.Request.Addresses, ", "), request.ProfileGeneration, request.ProfileFileDigest,
 					request.ConfigurationDigest, strings.Join(expected, ", "))
 			}
+			if held.Request.CheckedHead != request.CheckedHead {
+				return fmt.Errorf("%w: request %s committed revision %d checked over %s, and this one was checked over %s",
+					policyrev.ErrActivationRequest, held.Request.ID, held.Revision, held.Request.CheckedHead, request.CheckedHead)
+			}
 			receipt = held
 			return nil
 		}
@@ -221,6 +249,9 @@ func (s *Store) ActivatePolicy(ctx context.Context, request policyrev.Activation
 		if passed != "" {
 			return fmt.Errorf("%w: activation %s has already committed generation %d or higher", policyrev.ErrActivationSuperseded, passed, generation)
 		}
+		if err := request.CheckedOver(head); err != nil {
+			return err
+		}
 		if candidate.Base != head.Revision {
 			return policyrev.ErrHeadMoved
 		}
@@ -233,13 +264,8 @@ func (s *Store) ActivatePolicy(ctx context.Context, request policyrev.Activation
 		}
 		// The age is read after the last lock, so no wait for one can carry the candidate past the
 		// bound.
-		var now time.Time
-		if err := tx.QueryRow(ctx, `select clock_timestamp()`).Scan(&now); err != nil {
+		if err := requireYoungValidation(ctx, tx, candidate); err != nil {
 			return err
-		}
-		if age := now.Sub(candidate.Started); age >= policyrev.ValidationLimit {
-			return fmt.Errorf("%w: its listing began %s ago and the bound is %s; the process prepares the candidate again",
-				policyrev.ErrActivationStale, age.Truncate(time.Second), policyrev.ValidationLimit)
 		}
 		recorded, bound, waiting, _, err := activationInventory(ctx, tx, request, candidate.SnapshotDigest)
 		if err != nil {
@@ -261,13 +287,31 @@ func (s *Store) ActivatePolicy(ctx context.Context, request policyrev.Activation
 		if err := writeActivation(ctx, tx, &receipt, expected); err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `select pg_notify($1, '')`, PolicyActivationChannel)
-		return err
+		if _, err := tx.Exec(ctx, `select pg_notify($1, '')`, PolicyActivationChannel); err != nil {
+			return err
+		}
+		// A write above can wait too, the rows of a conversion among them, so the age is read again as
+		// the last statement before the commit.
+		return requireYoungValidation(ctx, tx, candidate)
 	})
 	if err != nil {
 		return none, false, err
 	}
 	return receipt, committed, nil
+}
+
+// requireYoungValidation refuses, with policyrev.ErrActivationStale, a candidate whose full validation
+// began policyrev.ValidationLimit ago or more on the database's clock.
+func requireYoungValidation(ctx context.Context, tx pgx.Tx, candidate policyrev.Candidate) error {
+	var now time.Time
+	if err := tx.QueryRow(ctx, `select clock_timestamp()`).Scan(&now); err != nil {
+		return err
+	}
+	if age := now.Sub(candidate.Started); age >= policyrev.ValidationLimit {
+		return fmt.Errorf("%w: its listing began %s ago and the bound is %s; the process prepares the candidate again",
+			policyrev.ErrActivationStale, age.Truncate(time.Second), policyrev.ValidationLimit)
+	}
+	return nil
 }
 
 // ReadPolicyActivation answers the receipt of the activation request id committed, and false
@@ -295,6 +339,20 @@ func lockPolicyHead(ctx context.Context, tx pgx.Tx) (policyrev.Head, error) {
 	return ReadPolicyIdentity(ctx, tx)
 }
 
+// insertPolicyRevision writes candidate's revision row and moves head on to it. The head row
+// itself stays where it was: the caller writes it last.
+func insertPolicyRevision(ctx context.Context, tx pgx.Tx, head *policyrev.Head, candidate policyrev.Candidate) error {
+	if err := tx.QueryRow(ctx, `insert into policy_revisions
+		(snapshot_digest,profile_generation,profile_file_digest,configuration_digest,descriptor_version,snapshot)
+		values ($1,$2,$3,$4,$5,$6) returning revision`, candidate.SnapshotDigest, candidate.ProfileGeneration,
+		candidate.ProfileFileDigest, candidate.ConfigurationDigest, candidate.DescriptorVersion, candidate.Snapshot).Scan(&head.Revision); err != nil {
+		return err
+	}
+	head.SnapshotDigest, head.ProfileGeneration, head.ProfileFileDigest = candidate.SnapshotDigest, candidate.ProfileGeneration, candidate.ProfileFileDigest
+	head.ConfigurationDigest, head.DescriptorVersion, head.Snapshot = candidate.ConfigurationDigest, candidate.DescriptorVersion, candidate.Snapshot
+	return nil
+}
+
 // configurationRefusal is the refusal of a candidate the head does not admit, naming both
 // identities so an operator reads which of the three parts differs.
 func configurationRefusal(candidate policyrev.Candidate, head policyrev.Head) error {
@@ -304,29 +362,46 @@ func configurationRefusal(candidate policyrev.Candidate, head policyrev.Head) er
 }
 
 // commitRevision writes candidate over head inside tx: the revision row where the snapshot
-// differs from the head's or the generation rises, the audited changes of that revision, the head
-// row, and the full-validation stamp of a complete load. It is the one body a same-generation commit
+// differs from the head's or the generation rises, the rows and the record of the policy conversion
+// the candidate carries, the audited changes of that revision, the head row, and the
+// full-validation stamp of a complete load. It is the one body a same-generation commit
 // (CommitPolicyRevision) and an activation (ActivatePolicy) share, so whatever a revision writes
 // is written by both, and the caller holds the head for update and has already refused a
 // candidate that may not land. A raise writes a revision whatever its snapshot, so its receipt
-// never names the revision of the generation before it.
+// never names the revision of the generation before it, and a conversion's rows and its record name
+// that same revision, so no revision is activated and not converted.
 func commitRevision(ctx context.Context, tx pgx.Tx, candidate policyrev.Candidate, head policyrev.Head) (policyrev.Head, error) {
 	if candidate.SnapshotDigest != head.SnapshotDigest || candidate.ProfileGeneration != head.ProfileGeneration || head.Revision == 0 {
 		previous := head.Revision
-		if err := tx.QueryRow(ctx, `insert into policy_revisions
-			(snapshot_digest,profile_generation,profile_file_digest,configuration_digest,descriptor_version,snapshot)
-			values ($1,$2,$3,$4,$5,$6) returning revision`, candidate.SnapshotDigest, candidate.ProfileGeneration,
-			candidate.ProfileFileDigest, candidate.ConfigurationDigest, candidate.DescriptorVersion, candidate.Snapshot).Scan(&head.Revision); err != nil {
+		if candidate.Conversion != nil {
+			if candidate.Persisted == nil {
+				return policyrev.Head{}, errors.New("a policy conversion needs the check of the rows it leaves")
+			}
+			if err := checkPolicyConversion(ctx, tx, *candidate.Conversion); err != nil {
+				return policyrev.Head{}, err
+			}
+		}
+		if err := insertPolicyRevision(ctx, tx, &head, candidate); err != nil {
 			return policyrev.Head{}, err
 		}
-		head.SnapshotDigest, head.ProfileGeneration, head.ProfileFileDigest = candidate.SnapshotDigest, candidate.ProfileGeneration, candidate.ProfileFileDigest
-		head.ConfigurationDigest, head.DescriptorVersion, head.Snapshot = candidate.ConfigurationDigest, candidate.DescriptorVersion, candidate.Snapshot
+		if candidate.Conversion != nil {
+			if err := writePolicyConversion(ctx, tx, previous, head.Revision, *candidate.Conversion); err != nil {
+				return policyrev.Head{}, err
+			}
+			rows, err := ReadPolicyRows(ctx, tx, head.Revision)
+			if err != nil {
+				return policyrev.Head{}, err
+			}
+			if err := candidate.Persisted(head.Revision, rows); err != nil {
+				return policyrev.Head{}, err
+			}
+		}
 		if previous != 0 {
 			var snapshot json.RawMessage
 			if err := tx.QueryRow(ctx, `select snapshot from policy_revisions where revision=$1`, previous).Scan(&snapshot); err != nil {
 				return policyrev.Head{}, err
 			}
-			if err := writePolicyChanges(ctx, tx, snapshot, head); err != nil {
+			if err := writePolicyChanges(ctx, tx, snapshot, head, "broker"); err != nil {
 				return policyrev.Head{}, err
 			}
 		}
@@ -519,10 +594,11 @@ func readActivation(ctx context.Context, q PolicyQueryer, id string) (policyrev.
 	var generation int64
 	var processes, apply []byte
 	err := q.QueryRow(ctx, `select request_version, profile_generation, profile_file_digest, configuration_digest, snapshot_digest,
-			revision, addresses, processes, apply, committed_at
+			revision, addresses, processes, apply, committed_at, checked_revision, checked_snapshot_digest
 		from policy_activations where request_id = $1`, id).
 		Scan(&receipt.Request.Version, &generation, &receipt.Request.ProfileFileDigest, &receipt.Request.ConfigurationDigest,
-			&receipt.SnapshotDigest, &receipt.Revision, &receipt.Request.Addresses, &processes, &apply, &receipt.CommittedAt)
+			&receipt.SnapshotDigest, &receipt.Revision, &receipt.Request.Addresses, &processes, &apply, &receipt.CommittedAt,
+			&receipt.Request.CheckedHead.Revision, &receipt.Request.CheckedHead.SnapshotDigest)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return policyrev.ActivationReceipt{}, false, nil
 	}
@@ -556,10 +632,11 @@ func writeActivation(ctx context.Context, tx pgx.Tx, receipt *policyrev.Activati
 	}
 	return tx.QueryRow(ctx, `insert into policy_activations
 		(request_id, request_version, profile_generation, profile_file_digest, configuration_digest, snapshot_digest,
-		 revision, addresses, processes, apply, committed_at)
-		values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,clock_timestamp()) returning committed_at`,
+		 revision, addresses, processes, apply, committed_at, checked_revision, checked_snapshot_digest)
+		values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,clock_timestamp(),$11,$12) returning committed_at`,
 		receipt.Request.ID, receipt.Request.Version, generation, receipt.Request.ProfileFileDigest, receipt.Request.ConfigurationDigest,
-		receipt.SnapshotDigest, receipt.Revision, addresses, processes, apply).Scan(&receipt.CommittedAt)
+		receipt.SnapshotDigest, receipt.Revision, addresses, processes, apply,
+		receipt.Request.CheckedHead.Revision, receipt.Request.CheckedHead.SnapshotDigest).Scan(&receipt.CommittedAt)
 }
 
 // PolicyReplica is one process's row: the policy it serves, the candidate it holds prepared
@@ -968,7 +1045,10 @@ type policyFieldChange struct {
 	New any `json:"new"`
 }
 
-func writePolicyChanges(ctx context.Context, tx pgx.Tx, previous json.RawMessage, head policyrev.Head) error {
+// actor is who the row records: "broker" for a load, which no person made, and the login of the
+// person who confirmed a change, which is the actor writePolicyItems records for that same change
+// (change.Author), so one change's two kinds of row name one actor.
+func writePolicyChanges(ctx context.Context, tx pgx.Tx, previous json.RawMessage, head policyrev.Head, actor string) error {
 	var before, after struct {
 		Audited map[string]policyrev.Fields `json:"audited"`
 	}
@@ -1017,7 +1097,7 @@ func writePolicyChanges(ctx context.Context, tx pgx.Tx, previous json.RawMessage
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `insert into audit(kind,actor,detail) values('policy.changed','broker',$1)`, detail); err != nil {
+		if _, err := tx.Exec(ctx, `insert into audit(kind,actor,detail) values('policy.changed',$1,$2)`, actor, detail); err != nil {
 			return err
 		}
 	}

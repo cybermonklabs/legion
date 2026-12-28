@@ -49,6 +49,7 @@ func vmConfigWith(t *testing.T, cluster, audience string, extra map[string]strin
 		"BROKER_SIGNIN_CLIENT_ID":          ciphertest.SignInClientID,
 		"BROKER_SIGNIN_CLIENT_SECRET_FILE": signInClientSecretFile(t),
 		"BROKER_SIGNIN_DOMAIN":             ciphertest.SignInDomain,
+		"BROKER_POLICY_GATE_PERSONS":       bootGatePersons,
 	}
 	if audience != "" {
 		env["BROKER_GOOGLE_OIDC_AUDIENCE"] = audience
@@ -72,7 +73,7 @@ func TestTheEnrollmentServiceReadsTheMachineServicesFromThePolicy(t *testing.T) 
 	if listing, listed := openIdentities(t, cfg).Policy().Listed("google:" + exampleVMAccount); !listed || listing.Service != "example-fleet" {
 		t.Fatalf("the policy's listing of %s = %+v, %t; want it listed for example-fleet", exampleVMAccount, listing, listed)
 	}
-	loader := policyLoader(cfg, nil, memory.New(), policy.Profiles{}, metrics.New(), nil, secrets.GitHubApp{})
+	loader := policyLoader(cfg, nil, memory.New(), policy.Profiles{}, metrics.New(), nil, secrets.GitHubApp{}, nil, noGateSettings)
 	if got, want := loader.Attribution.ServicesByAccount, map[string]string{"system:serviceaccount:example:example-sa": "example-service"}; !maps.Equal(got, want) {
 		t.Fatalf("the policy the request Machine decides under attributes the accounts %v, want %v", got, want)
 	}

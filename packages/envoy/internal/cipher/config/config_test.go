@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
-	"github.com/sjawhar/envoy/internal/cipher/appops"
 	"github.com/sjawhar/envoy/internal/cipher/approval"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
@@ -68,7 +67,36 @@ func validEnv() map[string]string {
 		"BROKER_SIGNIN_CLIENT_ID":          "broker-client",
 		"BROKER_SIGNIN_CLIENT_SECRET_FILE": signInSecretFile,
 		"BROKER_SIGNIN_DOMAIN":             "example.com",
+		"BROKER_POLICY_GATE_PERSONS":       "records",
 	}
+}
+
+// groupPersonsSource is the persons source a deployment with a reader account must name: records
+// takes the deployment's own records and is refused beside BROKER_DIRECTORY_ACCOUNT
+// (validateGatePersons), since a directory is what makes a group's members readable at all.
+const groupPersonsSource = "group:people@example.com"
+
+// withDirectoryAccount names e's reader account and moves its persons source to a group, which
+// the rule above requires of every deployment that has one. Every fixture that names a reader
+// account goes through here, so no test has to carry the pairing itself, and a refusal test
+// still fails for its own reason rather than for the persons source.
+func withDirectoryAccount(e map[string]string, account string) map[string]string {
+	e["BROKER_DIRECTORY_ACCOUNT"] = account
+	e["BROKER_POLICY_GATE_PERSONS"] = groupPersonsSource
+	return e
+}
+
+// apiCaller is the entry Load writes for one BROKER_API_ACCOUNTS account: the caller name's
+// powers, the issuers its entry names, and the account as the setting writes it, the google: tag
+// included, which is the Cedar Workload a converted app-operation permit names.
+func apiCaller(t *testing.T, caller, workload string, issuers []string) api.Account {
+	t.Helper()
+	account, known := api.AccountFor(caller)
+	if !known {
+		t.Fatalf("api.AccountFor(%q) answers no caller; the fixture names one this broker does not know", caller)
+	}
+	account.Issuers, account.Workload = issuers, workload
+	return account
 }
 
 // If this test fails because it is brittle, delete it.
@@ -379,8 +407,8 @@ func TestAppOperationsBindingsAreReadFromTheirSetting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.AppOperations != nil {
-		t.Fatalf("AppOperations = %v, want nil when BROKER_GITHUB_APP_OPERATIONS is unset", cfg.AppOperations)
+	if got := cfg.LegacyGitHubInputs.AppOperations; got != nil {
+		t.Fatalf("LegacyGitHubInputs.AppOperations = %v, want nil when BROKER_GITHUB_APP_OPERATIONS is unset", got)
 	}
 
 	e := validEnv()
@@ -389,12 +417,12 @@ func TestAppOperationsBindingsAreReadFromTheirSetting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]appops.Binding{
+	want := map[string]AppOperationBinding{
 		"dispatch":       {Source: "WIDGETS_APP", AppID: "123456"},
 		"legion-daemond": {Source: "github.widgets", AppID: "123456"},
 	}
-	if !maps.Equal(cfg.AppOperations, want) {
-		t.Fatalf("AppOperations = %v, want %v", cfg.AppOperations, want)
+	if got := cfg.LegacyGitHubInputs.AppOperations; !maps.Equal(got, want) {
+		t.Fatalf("LegacyGitHubInputs.AppOperations = %v, want %v", got, want)
 	}
 
 	maps.Copy(e, map[string]string{
@@ -461,10 +489,8 @@ func TestAppOperationsRepositoryScopesAreReadFromTheirSetting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for account, entry := range cfg.APIAccounts {
-		if entry.Repositories != nil {
-			t.Fatalf("%s has repositories %v with BROKER_GITHUB_APP_REPOSITORIES unset, want none", account.Address, entry.Repositories)
-		}
+	if got := cfg.LegacyGitHubInputs.Repositories; got != nil {
+		t.Fatalf("LegacyGitHubInputs.Repositories = %v with BROKER_GITHUB_APP_REPOSITORIES unset, want none", got)
 	}
 
 	e["BROKER_GITHUB_APP_REPOSITORIES"] = acme + "=acme/widgets,acme/* \n" + widgets + "=widgets/api"
@@ -472,10 +498,8 @@ func TestAppOperationsRepositoryScopesAreReadFromTheirSetting(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string][]string{acme: {"acme/widgets", "acme/*"}, widgets: {"widgets/api"}}
-	for account, entry := range cfg.APIAccounts {
-		if !slices.Equal(entry.Repositories, want[account.Address]) {
-			t.Fatalf("%s has repositories %v, want %v", account.Address, entry.Repositories, want[account.Address])
-		}
+	if got := cfg.LegacyGitHubInputs.Repositories; !maps.EqualFunc(got, want, slices.Equal) {
+		t.Fatalf("LegacyGitHubInputs.Repositories = %v, want %v", got, want)
 	}
 
 	for _, row := range []struct{ entry, want string }{
@@ -899,6 +923,9 @@ func TestTheAirlocksProxySettingsAreRequiredForAKindOrADPoPBlock(t *testing.T) {
 	if err := cfg.RequireAirlock(proxied); err != nil {
 		t.Fatalf("RequireAirlock with the airlock fully configured: %v", err)
 	}
+	if err := cfg.RequireAirlockForStored([]string{"GITHUB_READ"}); err != nil {
+		t.Fatalf("RequireAirlockForStored with the airlock fully configured: %v", err)
+	}
 	for _, missing := range []string{"BROKER_AIRLOCK_PROXY_URL", "BROKER_AIRLOCK_CA_CERT_FILE", "BROKER_AIRLOCK_CA_KEY_FILE"} {
 		e := airlockEnv()
 		delete(e, missing)
@@ -910,6 +937,14 @@ func TestTheAirlocksProxySettingsAreRequiredForAKindOrADPoPBlock(t *testing.T) {
 		const declares = "BROKER_PROFILES_FILE declares kind github, kind slack, dpop block TEST_MINTED_TOKEN, dpop block APPROVE_TOKEN, so the broker runs the airlock's proxy for them"
 		if err == nil || !strings.Contains(err.Error(), declares) || !strings.Contains(err.Error(), "missing "+missing) {
 			t.Errorf("RequireAirlock without %s = %v; want a refusal that says %q and names the missing setting", missing, err, declares)
+		}
+		err = cfg.RequireAirlockForStored([]string{"GITHUB_READ", "GITHUB_WRITE"})
+		const stored = "the policy store holds a proxy kind of its own for GITHUB_READ, GITHUB_WRITE, so the broker runs the airlock's proxy for them"
+		if err == nil || !strings.Contains(err.Error(), stored) || !strings.Contains(err.Error(), "missing "+missing) {
+			t.Errorf("RequireAirlockForStored without %s = %v; want a refusal that says %q and names the missing setting", missing, err, stored)
+		}
+		if err := cfg.RequireAirlockForStored(nil); err != nil {
+			t.Errorf("RequireAirlockForStored of no profile, without %s: %v; want nil", missing, err)
 		}
 	}
 
@@ -1585,7 +1620,16 @@ func TestTheVMSettingsLeaveEveryOtherFieldAlone(t *testing.T) {
 	if len(machines.Machines) == 0 {
 		t.Fatal("the VM settings were not read")
 	}
+	// A machine's subject is its account and its key; the account alone names no machine.
+	const machine = exampleVMServiceAccount + "#key"
+	if service := got.ServiceBindings.MachineService(machine); service != "example-service" {
+		t.Fatalf("ServiceBindings gives %s the service %q; want the one BROKER_VM_SERVICES names", machine, service)
+	}
+	// Identity and ServiceBindings are the VM settings' own output, read from BROKER_VM_SERVICES
+	// and its siblings, so each is checked above and then left out of the comparison: what this
+	// test is about is every field those settings must not touch.
 	got.Identity, want.Identity = boot.Settings{}, boot.Settings{}
+	got.ServiceBindings, want.ServiceBindings = boot.ServiceBindings{}, boot.ServiceBindings{}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("the VM settings changed another field:\n got %+v\nwant %+v", got, want)
 	}
@@ -1691,7 +1735,7 @@ func TestGoogleAPIAccountsAndVMServicesAreIndependent(t *testing.T) {
 				t.Fatal(err)
 			}
 			if row.api {
-				caller, _ := api.AccountFor("listener")
+				caller := apiCaller(t, "listener", "google:"+exampleListenerAccount, nil)
 				if want := map[identity.Account]api.Account{{Kind: google.Kind, Address: exampleListenerAccount}: caller}; !reflect.DeepEqual(cfg.APIAccounts, want) {
 					t.Fatalf("APIAccounts = %v, want %v", cfg.APIAccounts, want)
 				}
@@ -2747,10 +2791,8 @@ func TestLoadReadsTheAPIAccounts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dispatchCaller, _ := api.AccountFor("dispatch")
-	dispatchCaller.Issuers = []string{""}
-	listenerCaller, _ := api.AccountFor("listener")
-	listenerCaller.Issuers = []string{""}
+	dispatchCaller := apiCaller(t, "dispatch", "system:serviceaccount:example-ns:example-dispatch", []string{""})
+	listenerCaller := apiCaller(t, "listener", "system:serviceaccount:example-ns:example-listener", []string{""})
 	want := map[identity.Account]api.Account{
 		{Kind: kubernetes.Kind, Address: "system:serviceaccount:example-ns:example-dispatch"}: dispatchCaller,
 		{Kind: kubernetes.Kind, Address: "system:serviceaccount:example-ns:example-listener"}: listenerCaller,
@@ -2782,9 +2824,8 @@ func TestLoadReadsTheAPIAccounts(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestLoadReadsAGoogleAPIAccount(t *testing.T) {
-	listenerCaller, _ := api.AccountFor("listener")
-	dispatchCaller, _ := api.AccountFor("dispatch")
-	dispatchCaller.Issuers = []string{""}
+	listenerCaller := apiCaller(t, "listener", "google:"+exampleListenerAccount, nil)
+	dispatchCaller := apiCaller(t, "dispatch", "system:serviceaccount:example-ns:example-dispatch", []string{""})
 
 	e := validVMEnv()
 	e["BROKER_API_ACCOUNTS"] = "listener=google:" + exampleListenerAccount
@@ -2917,8 +2958,7 @@ func TestTheK8sIssuerSettingTakesNamedIssuers(t *testing.T) {
 		if !slices.Equal(pods.ExchangeIssuers, []oidc.NamedIssuer{bare}) || pods.ExchangeAudience != "dispatch-exchange" {
 			t.Errorf("the exchange's issuers and audience = %+v and %q, want %+v and dispatch-exchange", pods.ExchangeIssuers, pods.ExchangeAudience, bare)
 		}
-		dispatch, _ := api.AccountFor("dispatch")
-		dispatch.Issuers = []string{""}
+		dispatch := apiCaller(t, "dispatch", "system:serviceaccount:example-ns:example-dispatch", []string{""})
 		if want := map[identity.Account]api.Account{{Kind: kubernetes.Kind, Address: "system:serviceaccount:example-ns:example-dispatch"}: dispatch}; !reflect.DeepEqual(cfg.APIAccounts, want) {
 			t.Errorf("APIAccounts = %+v, want %+v", cfg.APIAccounts, want)
 		}
@@ -3104,9 +3144,7 @@ func TestAnAccountEntryNamesItsIssuers(t *testing.T) {
 		}
 	}
 	dispatchWith := func(issuers ...string) api.Account {
-		account, _ := api.AccountFor("dispatch")
-		account.Issuers = issuers
-		return account
+		return apiCaller(t, "dispatch", dispatchSubject, issuers)
 	}
 	pod := func(subject string) identity.Account {
 		return identity.Account{Kind: kubernetes.Kind, Address: subject}
@@ -3155,7 +3193,7 @@ func TestAnAccountEntryNamesItsIssuers(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		listener, _ := api.AccountFor("listener")
+		listener := apiCaller(t, "listener", "google:"+exampleListenerAccount, nil)
 		want := map[identity.Account]api.Account{
 			pod(dispatchSubject): dispatchWith("second", "first"),
 			{Kind: google.Kind, Address: exampleListenerAccount}: listener,
@@ -4355,8 +4393,7 @@ func TestTheDirectoryAccountIsAServiceAccount(t *testing.T) {
 		t.Fatalf("with BROKER_DIRECTORY_ACCOUNT unset the broker reads %q; want no reader account", cfg.DirectoryAccount)
 	}
 
-	e := validEnv()
-	e["BROKER_DIRECTORY_ACCOUNT"] = " " + groupReaderAccount + "\n"
+	e := withDirectoryAccount(validEnv(), " "+groupReaderAccount+"\n")
 	if cfg, err = Load(env(e)); err != nil {
 		t.Fatal(err)
 	}
@@ -4371,8 +4408,7 @@ func TestTheDirectoryAccountIsAServiceAccount(t *testing.T) {
 		{"a service agent", "service-123456789012@gcp-sa-example.iam.gserviceaccount.com", "Google-managed service agent"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			e := validEnv()
-			e["BROKER_DIRECTORY_ACCOUNT"] = c.account
+			e := withDirectoryAccount(validEnv(), c.account)
 			_, err := Load(env(e))
 			if err == nil || !strings.Contains(err.Error(), "BROKER_DIRECTORY_ACCOUNT") || !strings.Contains(err.Error(), c.want) {
 				t.Fatalf("Load(BROKER_DIRECTORY_ACCOUNT=%q) = %v; want a refusal naming the setting and %q", c.account, err, c.want)
@@ -4383,9 +4419,8 @@ func TestTheDirectoryAccountIsAServiceAccount(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestADirectoryAccountThatASecretBindsIsRefused(t *testing.T) {
-	e := validEnv()
+	e := withDirectoryAccount(validEnv(), groupReaderAccount)
 	e["BROKER_SERVICE_ACCOUNT_SECRETS"] = "GCP_ADMIN=gcp-admin@example-project.iam.gserviceaccount.com GROUP_READER=" + groupReaderAccount
-	e["BROKER_DIRECTORY_ACCOUNT"] = groupReaderAccount
 	_, err := Load(env(e))
 	if err == nil || !strings.Contains(err.Error(), "the directory account is bound to a secret") || !strings.Contains(err.Error(), "GROUP_READER") || !strings.Contains(err.Error(), "BROKER_DIRECTORY_ACCOUNT") {
 		t.Fatalf("Load with BROKER_DIRECTORY_ACCOUNT bound to GROUP_READER = %v; want a refusal saying the directory account is bound to a secret, naming it", err)

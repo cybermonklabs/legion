@@ -1,6 +1,7 @@
 package policy
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipher/policyrev"
+	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 )
@@ -38,16 +40,16 @@ import (
 // one before listed reads no value. The value is decoded and dropped: it is never logged, counted
 // by value or kept.
 type Current struct {
-	// loader is the Loader the deployment built, with its Profiles, Configuration and Store cleared:
-	// those three change when this process adopts its candidate, so inputs alone holds them, and
-	// loaderOf fills them in for each read of the store.
+	// loader is the Loader the deployment built, with its Profiles, Configuration, Store, SignsHost and
+	// JudgeEnabled cleared: those change when this process adopts its candidate, so inputs alone holds
+	// them, and loaderOf fills them in for each read of the store.
 	loader Loader
 	set    atomic.Pointer[Set]
 	// mu is the writer lock, held by every writer, Refresh and RefreshOne, from its read of the
 	// store's metadata to its Store, so neither stores a set built on one the other has since
 	// replaced; the value reads a load or reread makes once it has stored its set are made without
 	// it, and their outcomes recorded and published under it again (readValues), so no reread
-	// waits on a value read. RefuseValue takes it too. It guards recent, base and values, and
+	// waits on a value read. RefuseValue takes it too. It guards recent, base, values and owed, and
 	// orders the state-change lines as the sets they describe are ordered. It is a one-slot
 	// channel so a writer waiting for it gives up when the context it waits on ends (lock), which
 	// for a reload recording its value reads is one that does not end (readValues).
@@ -61,6 +63,12 @@ type Current struct {
 	// base is the policy as the loads and rereads read it from the store's metadata, before any
 	// value is refused: every set Current makes live is base with the secrets whose values are
 	// refused taken out (withhold), and a reread's answer is compared with base, not with that.
+	//
+	// It carries the policy store's rows of its revision (Set.policies, nil for a process with no
+	// policy source) and whether that revision has converted (Set.converted, as cedarFor found it),
+	// so a switch, a reread and an adopted revision each move all three together. Every set this
+	// Current publishes serves its credential rows' profiles from those rows (withhold,
+	// serveFromRows) and decides them by those rows (Set.Evaluate).
 	base *Set
 	// based is base for a reader that takes no lock: the candidate prepared beside this Current
 	// (prepareBeside), which must not wait for a load that holds mu.
@@ -114,18 +122,38 @@ type Current struct {
 	// for one that was not staged, and by Activate for one that was.
 	activated chan struct{}
 	// switched is when this process last switched to the policy it held prepared, by now, and nil
-	// where it never has (SwitchedSince). revalidate asks the reload for a full load at once, as
-	// that switch does where the validation the activation stamped is old, or where unsettled is set
-	// (validateAgain).
+	// where it never has (SwitchedSince). revalidate asks the reload for a load at once (askReload), as
+	// that switch does where the validation the activation stamped is old, or where unsettled is set, or
+	// where it owes the head (validateAgain).
 	switched   atomic.Pointer[time.Time]
 	revalidate chan struct{}
-	// unsettled is set by a switch that left the value of a type secret refused or unread (settled).
+	// unsettled is set by a switch that left the value of a type secret refused or unread (settled), and
+	// where an adopted revision's values are still unread (loadSoon).
 	unsettled atomic.Bool
+	// asking is the load or reread that holds mu while it asks the secret store (asks), and nil while none
+	// does. needed is the latest revision an operation has set out to adopt (endOutrun). republished is
+	// closed at the next publish, which puts another in its place (lockUnless).
+	asking      atomic.Pointer[storeWork]
+	needed      atomic.Int64
+	republished atomic.Pointer[chan struct{}]
+	// owed is the value reads that a head this process adopted under mu calls for (adoptAt,
+	// publishPreparedAt), until the holder of mu takes them, to make them once it has let go (takeOwed).
+	// unlock asks for a load where any is left. Guarded by mu.
+	owed []valueRead
+	// owedHead is the revision of the head that the last switch met and could not make from its record, and 0
+	// where there was none. This process owes that head while it publishes an older revision (owes).
+	// lastTry is the last try to reach it, set before owedHead is ever read above a published revision.
+	owedHead atomic.Int64
+	lastTry  atomic.Pointer[headTry]
 }
 
 // inputs is the profiles file, the policy configuration, the account attribution and the secret
-// store a Current runs under, with that configuration's descriptor and its digest
-// (Configuration.Descriptor), both empty for an unbound Current. The store is the one the
+// store a Current runs under, with that configuration's descriptor, its version and its digest
+// (Configuration.DescriptorOf), all three empty for an unbound Current. They travel together because
+// a revision records all three, and a digest of one version beside the number of another would name a
+// descriptor nobody can recompute. The version is the one of the revision the load leaves (over), so
+// the inputs of one profile generation have one, from the first load that commits or prepares under
+// them. The store is the one the
 // configuration's provider, prefixes and key select, so the sources a load lists from it and the
 // prefix it lists them under belong together. Nothing in it is written once a Current holds it, so
 // a reader on a request path that takes no lock (CheckName, storeID, Namespaces) reads values of
@@ -137,7 +165,14 @@ type inputs struct {
 	store               secretstore.Store
 	attribution         Attribution
 	descriptor          []byte
+	descriptorVersion   int
 	configurationDigest string
+	// signs is whether this process's proxy can sign a leaf for a host (Loader.SignsHost), nil for every
+	// host, and judge whether the deployment runs the model judge (Loader.JudgeEnabled). No digest covers
+	// either: the settings that come with the profiles file make both, so a set answers by those of the
+	// policy it is of, before a switch and after it.
+	signs func(host string) bool
+	judge bool
 	// passed ends once the committed head has moved past these inputs to the policy this process
 	// holds prepared (endPassed, which calls pass), and with it each store and database call that
 	// holds the writer lock under them (under).
@@ -147,20 +182,55 @@ type inputs struct {
 
 // inputsOf is the inputs of loader with no descriptor, for a Current that commits no revision.
 func inputsOf(loader Loader) *inputs {
-	in := &inputs{profiles: loader.Profiles, configuration: loader.Configuration, store: loader.Store, attribution: loader.Attribution}
+	in := &inputs{profiles: loader.Profiles, configuration: loader.Configuration, store: loader.Store, attribution: loader.Attribution, signs: loader.SignsHost, judge: loader.JudgeEnabled}
 	in.passed, in.pass = context.WithCancel(context.Background())
 	return in
 }
 
-// newInputs is the inputs of loader for a Current that commits revisions.
+// newInputs is the inputs of loader for a Current that commits revisions, at DescriptorVersion until
+// its first load has read what the head and the policy store say of the version (over).
 func newInputs(loader Loader) (*inputs, error) {
-	descriptor, digest, err := loader.Configuration.Descriptor()
+	return inputsOf(loader).at(DescriptorVersion)
+}
+
+// at is in with its configuration's descriptor at version, and in itself where it has that one
+// already.
+func (in *inputs) at(version int) (*inputs, error) {
+	if version == in.descriptorVersion {
+		return in, nil
+	}
+	descriptor, digest, err := in.configuration.DescriptorOf(version)
 	if err != nil {
 		return nil, err
 	}
-	in := inputsOf(loader)
-	in.descriptor, in.configurationDigest = descriptor, digest
-	return in, nil
+	next := inputsOf(Loader{Profiles: in.profiles, Configuration: in.configuration, Store: in.store, Attribution: in.attribution, SignsHost: in.signs, JudgeEnabled: in.judge})
+	next.descriptor, next.descriptorVersion, next.configurationDigest = descriptor, version, digest
+	return next, nil
+}
+
+// unraised reports whether head is a committed revision of in's own profile generation, over which a
+// load activates nothing: it serves what head holds.
+func (in *inputs) unraised(head policyrev.Head) bool {
+	return head.Revision != 0 && head.ProfileGeneration == in.profiles.Generation()
+}
+
+// over is in as a load over head commits or prepares under it, where converted is whether the revision
+// it leaves has converted, this load's own conversion included. A converted revision is of the
+// converted version, and every other one of the version of the one rule (DescriptorVersionOver): over an
+// unraised head that is head's own, so a pod of this build beside pods of the build that wrote head
+// computes the digest they compute, and all of them serve that one revision, and a routine raise and
+// the first load of an empty database keep the version before the policy store. A head of a version
+// this build cannot read is no head it can serve, so the load keeps its own version and the commit
+// refuses it (policyrev.ErrConfiguration).
+//
+// Only a raise converts, and a raise has inputs of its own, so a process that serves never gets other
+// inputs from here: they change at its first load, and at a switch (SelectPrepared).
+func (in *inputs) over(head policyrev.Head, converted bool) (*inputs, error) {
+	version := DescriptorVersion
+	if !converted {
+		version = DescriptorVersionOver(head, in.profiles.Generation(), false)
+	}
+	return in.at(version)
 }
 
 // of reports whether head names in's profile generation, profile file and configuration, a head of
@@ -202,10 +272,21 @@ func (in *inputs) ended(ctx context.Context, err error) error {
 // CheckName passed: the key its refusal has in Set.Refused.
 func (in *inputs) storeID(name string) string { return in.configuration.Prefix + slugOf(name) }
 
+// nameOf is the name whose whole name in the store is id, and "" for an id no name has.
+func (in *inputs) nameOf(id string) string {
+	name, ok := NameOfSlug(strings.TrimPrefix(id, in.configuration.Prefix))
+	if !ok {
+		return ""
+	}
+	return name
+}
+
 // newCurrent is a Current of loader that runs under in and has loaded nothing yet.
 func newCurrent(loader Loader, in *inputs, every time.Duration, clk clock.Clock) *Current {
-	loader.Profiles, loader.Configuration, loader.Store = Profiles{}, Configuration{}, nil
+	loader.Profiles, loader.Configuration, loader.Store, loader.SignsHost, loader.JudgeEnabled = Profiles{}, Configuration{}, nil, nil, false
 	c := &Current{loader: loader, mu: make(chan struct{}, 1), recent: map[string]time.Time{}, values: map[string]*valueState{}, now: clk.Now, every: every, clk: clk, activated: make(chan struct{}), revalidate: make(chan struct{}, 1)}
+	republished := make(chan struct{})
+	c.republished.Store(&republished)
 	c.loader.now = func() time.Time { return c.now() }
 	c.inputs.Store(in)
 	return c
@@ -215,7 +296,7 @@ func newCurrent(loader Loader, in *inputs, every time.Duration, clk clock.Clock)
 // through it, since c.loader holds no profiles file, no prefix and no store.
 func (c *Current) loaderOf(in *inputs) Loader {
 	loader := c.loader
-	loader.Profiles, loader.Configuration, loader.Store = in.profiles, in.configuration, in.store
+	loader.Profiles, loader.Configuration, loader.Store, loader.SignsHost, loader.JudgeEnabled = in.profiles, in.configuration, in.store, in.signs, in.judge
 	return loader
 }
 
@@ -254,6 +335,9 @@ type valueRead struct {
 	in     *inputs
 	source string
 	key    valueKey
+	// adopted is whether a head this process adopted calls for the read (takeOwed), so that no later
+	// operation makes it where this one fails.
+	adopted bool
 }
 
 // valueOutcome is what one valueRead came to: the read's error, or whether the decoder refused the
@@ -292,6 +376,9 @@ func NewCurrent(ctx context.Context, loader Loader, every time.Duration) (*Curre
 // all of these together. The ticker falls on a grid one interval apart and arms the next tick
 // once a reload has returned.
 func NewCurrentOn(ctx context.Context, loader Loader, every time.Duration, clk clock.Clock) (*Current, error) {
+	if loader.Policies != nil && loader.Converted == nil {
+		return nil, ErrConversionRecordUnwired
+	}
 	if clk == nil {
 		clk = clock.Real()
 	}
@@ -373,12 +460,36 @@ func (c *Current) reloadEvery(ctx context.Context) {
 	}()
 }
 
-// validateAgain is the full load a switch starts where the committed validation is a reload's period
-// old or older, so that approvals and releases do not come to its limit (policyrev.ValidationLimit)
-// before the next reload. It loads nothing where a load has validated the head since, but for a switch
-// that left a value unsettled: its owner may have corrected it while the candidate waited, and only a
-// listing shows that.
+// askReload asks the reload for validateAgain at once. It never waits.
+func (c *Current) askReload() {
+	select {
+	case c.revalidate <- struct{}{}:
+	default:
+	}
+}
+
+// validateAgain is the load a switch asks the reload for. Where the process owes the head, it brings it
+// there first (reachOwed) and tells those who wait. The rest is the full load a switch starts where the
+// committed validation is a reload's period old or older, so that approvals and releases do not come to
+// its limit (policyrev.ValidationLimit) before the next reload. It loads nothing where a load has
+// validated the head since, but for a switch that left a value unsettled: its owner may have corrected it
+// while the candidate waited, and only a listing shows that. A revision adopted with a value still unread
+// has it load too (loadSoon).
 func (c *Current) validateAgain(ctx context.Context) error {
+	if try := c.lastTry.Load(); try != nil && !try.ended() {
+		reads, err := c.reachOwed(ctx)
+		if err == nil && c.owes(c.Get()) {
+			err = errPassed
+		}
+		try.end(err)
+		if err != nil {
+			return err
+		}
+		_ = c.readValues(ctx, func() error { return c.lock(context.WithoutCancel(ctx)) }, reads, false)
+		if !c.unsettled.Load() && !c.agedBeforeSwitch(c.Get().Head, c.every) {
+			return nil
+		}
+	}
 	if c.unsettled.Swap(false) {
 		return c.Refresh(ctx)
 	}
@@ -657,9 +768,11 @@ func (c *Current) cutOver(ctx context.Context, commit bool) (cutOutcome, error) 
 			head = committed
 		}
 	}
-	published := *c.base
-	published.Head = head
-	c.setBase(&published)
+	published, err := c.stamped(c.base, head)
+	if err != nil {
+		return cutWait, err
+	}
+	c.setBase(published)
 	c.prepared = policyrev.Candidate{}
 	c.preparedIdentity.Store(nil)
 	c.staged.Store(false)
@@ -667,6 +780,22 @@ func (c *Current) cutOver(ctx context.Context, commit bool) (cutOutcome, error) 
 	c.publish(in, c.withhold(in), true)
 	c.warnRedundantProxies()
 	return cutDone, nil
+}
+
+// stamped is set at head, with its policy rows restamped with head's revision and no read of the
+// store: head's snapshot digest covers those very rows, and every decision and every record of one
+// names the revision whose rows decided it.
+func (c *Current) stamped(set *Set, head policyrev.Head) (*Set, error) {
+	at := *set
+	at.Head = head
+	if at.policies != nil && at.policies.Revision() != head.Revision {
+		policies, err := c.loader.Policies.Of(head.Revision, at.policies.Rows())
+		if err != nil {
+			return nil, err
+		}
+		at.policies = policies
+	}
+	return &at, nil
 }
 
 // holds reports whether head is a revision of the snapshot this staged Current holds prepared: its
@@ -702,12 +831,105 @@ func (c *Current) lockNow() error {
 	}
 }
 
-// unlock releases the writer lock lock took.
-func (c *Current) unlock() { <-c.mu }
+// unlock releases the writer lock lock took. Where its holder adopted a head and answers none of the value
+// reads that head calls for, as on an error, it asks for one load (loadSoon): no later operation makes them,
+// since this process already publishes that head, and the next reload can be a whole period away.
+func (c *Current) unlock() {
+	left := len(c.owed) != 0
+	c.owed = nil
+	<-c.mu
+	if left {
+		c.loadSoon()
+	}
+}
+
+// takeOwed is the value reads owed holds, for the holder of mu to answer its caller, which makes them once
+// mu is free (readValues). It takes them out of what unlock asks a load for.
+func (c *Current) takeOwed() []valueRead {
+	owed := c.owed
+	c.owed = nil
+	for i := range owed {
+		owed[i].adopted = true
+	}
+	return owed
+}
+
+// storeWork is a load or a reread that holds the writer lock while it asks the secret store (asks). over is
+// the revision of the head it began at.
+type storeWork struct {
+	over   int64
+	end    context.CancelFunc
+	outrun atomic.Bool
+}
+
+// errOutrun is a load or reread that an operation ended since it needs a later head than the one that work
+// began at (endOutrun). Its commit could only have been refused as policyrev.ErrHeadMoved, and so is it.
+var errOutrun = fmt.Errorf("%w: an operation needed the later head before the secret store had answered", policyrev.ErrHeadMoved)
+
+// asks is ctx for the store calls of a load or reread that began at the head of revision over. It ends with
+// ctx, or once an operation needs a later head (endOutrun). The answered function ends that stage, which its
+// caller does before it commits, and answers err, what the calls came to: errOutrun where such an operation
+// ended them and ctx, the caller's own, has not ended. The caller holds mu.
+func (c *Current) asks(ctx context.Context, over int64) (context.Context, func(err error) error) {
+	stage, end := context.WithCancel(ctx)
+	work := &storeWork{over: over, end: end}
+	c.asking.Store(work)
+	// An operation that needed a later head before asking was set found nothing to end.
+	if c.needed.Load() > over {
+		work.outrun.Store(true)
+		end()
+	}
+	return stage, func(err error) error {
+		c.asking.Store(nil)
+		end()
+		if err != nil && ctx.Err() == nil && work.outrun.Load() {
+			return errOutrun
+		}
+		return err
+	}
+}
+
+// endOutrun ends the store calls of a load or reread that began at a head older than revision, a committed
+// head that an operation is about to adopt: that work holds the writer lock and can commit nothing any more.
+// Work that began at revision can still validate it, and work past its store calls may have committed
+// revision itself, so both go on.
+func (c *Current) endOutrun(revision int64) {
+	needed := c.needed.Load()
+	for needed < revision && !c.needed.CompareAndSwap(needed, revision) {
+		needed = c.needed.Load()
+	}
+	if work := c.asking.Load(); work != nil && work.over < revision {
+		work.outrun.Store(true)
+		work.end()
+	}
+}
+
+// lockUnless takes the writer lock for an operation that needs revision, and answers whether it did. It
+// answers false, without the lock, once this process publishes revision or a later one: a caller that had
+// the lock first can publish it and go on to ask the store with the lock still held (describeOne).
+func (c *Current) lockUnless(ctx context.Context, revision int64) (bool, error) {
+	for {
+		republished := *c.republished.Load()
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		if c.Get().Head.Revision >= revision {
+			return false, nil
+		}
+		select {
+		case c.mu <- struct{}{}:
+			return true, nil
+		case <-republished:
+		case <-ctx.Done():
+			return false, ctx.Err()
+		}
+	}
+}
 
 // Refresh loads the policy now and, when the load succeeds, makes it the live one (publish, which
-// writes the lines its changes call for); a load that fails leaves the live set as it was and
-// writes nothing. A name recent anchors within the store's ListLag of the moment this reload
+// writes the lines its changes call for); a load that fails writes no revision and leaves the live set as
+// it was, or at the committed head it began from, where that was a later one that this process could take as
+// it was recorded (reloadFrom). A name recent anchors within the store's ListLag of the moment this reload
 // began - before its listing was fetched - is read again alone and kept as that read finds it,
 // since the full listing may not show the change yet. recent anchors a name a reread settled, and
 // one an earlier reload's own re-describe caught a change to. Any failed metadata read fails the
@@ -763,8 +985,9 @@ func (c *Current) reload(ctx context.Context) (reads []valueRead, first bool, er
 }
 
 // reloadUnlocked is the full-load body shared by Refresh and the one catch-up a reread may run.
-// The caller already holds the writer lock. All bookkeeping is staged until commit succeeds. A head
-// that passes this process's inputs meanwhile ends it (errPassed).
+// The caller already holds the writer lock. All bookkeeping is staged until commit succeeds, but for that
+// of the head it first takes as it was recorded (reloadFrom). A head that passes this process's inputs
+// meanwhile ends it (errPassed).
 func (c *Current) reloadUnlocked(ctx context.Context) (reads []valueRead, first bool, err error) {
 	in := c.inputs.Load()
 	work, done := in.under(ctx)
@@ -792,15 +1015,30 @@ func (c *Current) reloadUnlocked(ctx context.Context) (reads []valueRead, first 
 // is now, so its commit validates nothing: the full-validation observation stays where the last
 // List the store did not hold left it, and approvals and releases refuse once that is
 // PolicyAgeLimit old (requests). A store holds no last result before its first read, so a load at
-// revision 0 never meets a held answer.
+// revision 0 never meets a held answer. An operation that needs a head later than this one ends its store
+// calls (asks), since its commit could only find the head moved.
+//
+// Where head is later than the published set, the load first takes it as it was recorded and publishes it
+// (adoptAt), and then lists: an operation that needs head waits for the writer lock this load holds, and
+// finds head published before the store has answered. It lists with an earlier revision published only where
+// the record does not make head: a read of the database that failed ends it, since nothing ends a load of
+// head for such an operation (endOutrun). A load that fails after that leaves this process at
+// head, where such an operation would have brought it, and not at the revision before, which is the
+// committed policy no longer. The values head calls for are read with the load's own, and after a load that
+// failed by the one unlock asks for.
 func (c *Current) reloadFrom(ctx context.Context, in *inputs, head policyrev.Head) (reads []valueRead, first bool, err error) {
 	now := c.now()
-	loader := c.loaderOf(in)
-	set, answered, err := loader.load(ctx)
-	if err != nil {
-		return nil, false, err
+	loader, recent := c.loaderOf(in), maps.Clone(c.recent)
+	if c.base != nil && !c.Staged() && head.Revision > c.base.Head.Revision {
+		if _, err = c.adoptAt(ctx, in, head, nil); err != nil {
+			return nil, false, err
+		}
 	}
-	recent := maps.Clone(c.recent)
+	stage, asked := c.asks(ctx, head.Revision)
+	set, answered, err := loader.load(stage)
+	if err != nil {
+		return nil, false, asked(err)
+	}
 	describes := make(map[string]string, len(recent))
 	lag := loader.Store.ListLag()
 	for name, at := range recent {
@@ -815,11 +1053,12 @@ func (c *Current) reloadFrom(ctx context.Context, in *inputs, head policyrev.Hea
 	if bound {
 		previous, err = sourcesIn(head)
 		if err != nil {
-			return nil, false, err
+			return nil, false, asked(err)
 		}
 		differing(in, set, previous, describes)
 	}
-	if err := c.redescribe(ctx, loader, set, c.base, previous, describes, bound, answered.fresh(), recent); err != nil {
+	err = c.redescribe(stage, loader, set, c.base, previous, describes, bound, answered.fresh(), recent)
+	if err = asked(err); err != nil {
 		return nil, false, err
 	}
 	if len(describes) != 0 {
@@ -827,10 +1066,21 @@ func (c *Current) reloadFrom(ctx context.Context, in *inputs, head policyrev.Hea
 	}
 	if loader.Revisions != nil {
 		var candidate policyrev.Candidate
-		if candidate, err = c.candidateOf(in, set, head.Revision, now, answered.fresh()); err != nil {
+		if in, candidate, err = c.candidateOver(ctx, in, set, head, now, answered.fresh()); err != nil {
 			return nil, false, err
 		}
 		prepare := c.staged.Load()
+		// A candidate held beside the served policy is not what this process serves, so its first
+		// load says nothing of the rules that decide.
+		if c.base == nil && loader.Policies != nil && !set.converted && !(prepare && loader.Activation == nil) {
+			defer func() {
+				if err == nil {
+					// A staged load has no revision of its own yet, and is named by the head it is over.
+					slog.Info(PolicyUnconvertedMessage, "revision", cmp.Or(set.Head.Revision, head.Revision), "generation", in.profiles.Generation(),
+						"descriptor_version", in.descriptorVersion)
+				}
+			}()
+		}
 		if !prepare {
 			set.Head, err = loader.Revisions.CommitPolicyRevision(ctx, candidate)
 			prepare = errors.Is(err, policyrev.ErrActivationRequired) && c.base == nil && loader.Activation != nil
@@ -842,6 +1092,15 @@ func (c *Current) reloadFrom(ctx context.Context, in *inputs, head policyrev.Hea
 			case c.older(set.Head):
 				return nil, false, fmt.Errorf("%w: the committed head, revision %d, is older than revision %d, which this process has published", policyrev.ErrHeadMoved, set.Head.Revision, c.base.Head.Revision)
 			}
+			// The commit assigns the revision, and the rows name the one they are committed at. They
+			// are the ones the candidate's identity covers, whether the commit wrote them as its
+			// conversion or carried them forward, so they are restamped rather than read again.
+			if !prepare {
+				if set, err = c.stamped(set, set.Head); err != nil {
+					return nil, false, err
+				}
+				NoteConversion(candidate, set.Head.Revision)
+			}
 		}
 		if prepare {
 			if err := c.prepare(ctx, candidate, now); err != nil {
@@ -851,28 +1110,187 @@ func (c *Current) reloadFrom(ctx context.Context, in *inputs, head policyrev.Hea
 		}
 	}
 	first = c.base == nil
-	return c.install(in, set, recent, first), first, nil
+	reads = c.install(in, set, recent, first)
+	if len(c.owed) != 0 {
+		// This load's own reads include what the head it took calls for.
+		c.owed = reads
+		reads = c.takeOwed()
+	}
+	return reads, first, nil
+}
+
+// ErrConversionUnservable refuses a load whose conversion would leave rows a process of this
+// configuration could not start on (Loader.CheckRows): the profiles that need the proxy's
+// settings, and the setting each lacks, are in its message. Nothing is committed and nothing is
+// offered, so the pods that serve go on serving the generation they hold, and the operator sets
+// what is missing and rolls again.
+var ErrConversionUnservable = errors.New("the conversion would leave rows this configuration cannot start on")
+
+// ErrPolicyStoreUnread refuses a load whose profiles file converts the deployment
+// (Profiles.ConvertsPolicy) in a process that reads no policy store: it could neither convert nor
+// tell whether another process has.
+var ErrPolicyStoreUnread = errors.New("the profiles file holds policy_store, and this process reads no policy store")
+
+// ErrConversionRecordUnwired refuses a Loader that reads a policy store (Loader.Policies) and not
+// its conversion record (Loader.Converted): once a change takes the last row out of a converted
+// store, such a process would read it as unconverted and answer from the tags again.
+var ErrConversionRecordUnwired = errors.New("the loader reads a policy store and not its conversion record")
+
+// ErrHeadConversionUnrecorded refuses a head of the converted descriptor version whose store
+// records no conversion and holds no row. No build commits one (CandidateDescriptorVersion), so
+// the store has lost what says it converted, and serving it from the tags would bring the old
+// rules back.
+var ErrHeadConversionUnrecorded = errors.New("the policy head is a converted revision, and its store records no conversion and holds no row")
+
+// ErrConversionUnknown refuses a policy store that records a conversion this build does not know, as
+// after a rollback past the release that made it: the rules it moved are in the store, and this build
+// would answer from the settings they were moved out of. The descriptor version does not tell such a
+// head apart, since a conversion need not change it.
+var ErrConversionUnknown = errors.New("the policy store records a conversion that this build does not know")
+
+// ErrConversionListingHeld refuses a conversion over a listing the store answered from its last
+// result: what it does not list is not shown to be absent.
+var ErrConversionListingHeld = errors.New("the conversion needs a fresh listing of the secret store, and the store answered from its last result")
+
+// candidateOver is the candidate a load of set over head commits or prepares, whose listing began at
+// start and is the store's own fresh answer where full, and in as that revision's inputs
+// (inputs.over). It gives set the policy rows the revision will hold and whether it has converted
+// (cedarFor), which the candidate's identity covers. A load that fails leaves this process as it was:
+// what it read is on set alone. The caller holds mu.
+func (c *Current) candidateOver(ctx context.Context, in *inputs, set *Set, head policyrev.Head, start time.Time, full bool) (*inputs, policyrev.Candidate, error) {
+	conversion, err := c.cedarFor(ctx, in, set, full, head)
+	if err != nil {
+		return nil, policyrev.Candidate{}, err
+	}
+	under, err := in.over(head, set.converted)
+	if err != nil {
+		return nil, policyrev.Candidate{}, err
+	}
+	candidate, err := c.candidateOf(under, set, head.Revision, start, full)
+	if err != nil {
+		return nil, policyrev.Candidate{}, err
+	}
+	if conversion != nil {
+		candidate.Conversion, candidate.Persisted = conversion, persisted(c.loader.Policies, set.policies.Digest())
+	}
+	return under, candidate, nil
+}
+
+// persisted is the check of the rows a conversion left in the store (policyrev.Candidate.Persisted): read
+// back, they have the digest want, which the candidate's identity covers. The digest is computed from
+// those rows by the source that computes a later load's, so a process that starts after the activation
+// serves what the processes that prepared it serve.
+func persisted(policies PolicySource, want string) func(int64, policyrev.Rows) error {
+	return func(revision int64, rows policyrev.Rows) error {
+		read, err := policies.Of(revision, rows)
+		if err != nil {
+			return fmt.Errorf("%w: %w", policyrev.ErrConversionRows, err)
+		}
+		if got := read.Digest(); got != want {
+			return fmt.Errorf("%w: their digest is %s, and the candidate's is %s", policyrev.ErrConversionRows, got, want)
+		}
+		return nil
+	}
+}
+
+// errConversionFails is a load that converts and cannot show what its conversion must show. A process
+// that holds a candidate takes back its offer of it (keepPrepared): what the last comparison showed no
+// longer holds.
+var errConversionFails = errors.New("the conversion of the policy store")
+
+// cedarFor gives set the policy store's rows that the load's own revision will hold and whether that
+// revision has converted (hasConverted), and answers the conversion the load carries to leave them
+// there, nil where it converts nothing. A process with no policy source reads none.
+//
+// A load converts where the store has not, in's profiles file says so (Profiles.ConvertsPolicy), and
+// head is not of in's own generation: a raise of the generation, or an empty database, whose first
+// load has no head to serve. Every other load of an unconverted store, raised or not, asks for no
+// conversion, so it reads no App's value for one, asks no owner table and runs no comparison. Once the
+// store has converted, the file's statement is not read, so taking it out changes nothing. full is
+// whether the load's listing is the store's own fresh answer.
+//
+// A conversion commits with a raise of the profile generation alone, so a process crosses one by a
+// switch to a set that carries it (SelectPrepared) or by a start. In between, a process that serves reads
+// the record only to refuse a conversion it does not know (rowsAt). The caller holds mu.
+func (c *Current) cedarFor(ctx context.Context, in *inputs, set *Set, full bool, head policyrev.Head) (*policyrev.PolicyChange, error) {
+	converts := in.profiles.ConvertsPolicy()
+	if c.loader.Policies == nil {
+		if converts {
+			return nil, ErrPolicyStoreUnread
+		}
+		return nil, nil
+	}
+	// The record is read before the rows, so a store that another release converted is refused by that
+	// conversion's name, whatever this build would make of a row that release wrote.
+	recorded, err := c.recordedConversion(ctx)
+	if err != nil {
+		return nil, err
+	}
+	policies, err := c.loader.Policies.At(ctx, head.Revision)
+	if err != nil {
+		return nil, err
+	}
+	set.policies, set.converted = policies, hasConverted(recorded, policies.Rows())
+	switch {
+	case set.converted:
+		return nil, nil
+	case head.DescriptorVersion >= DescriptorVersion:
+		return nil, fmt.Errorf("%w: revision %d, descriptor version %d", ErrHeadConversionUnrecorded, head.Revision, head.DescriptorVersion)
+	case !converts || in.unraised(head):
+		return nil, nil
+	case !full:
+		return nil, ErrConversionListingHeld
+	}
+	conversion, err := c.loader.Policies.Convert(ctx, set)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", errConversionFails, err)
+	}
+	if conversion == nil {
+		return nil, fmt.Errorf("%w: another process recorded the conversion while this load ran", policyrev.ErrHeadMoved)
+	}
+	rows, err := c.loader.Policies.Of(head.Revision+1, applyChange(policies.Rows(), *conversion))
+	if err != nil {
+		return nil, err
+	}
+	// Before anything is committed or offered: a conversion whose rows a process of this configuration
+	// could not start on is refused here, so nothing is written, the pods that serve go on serving, and
+	// the operator is told which setting and which profiles.
+	if c.loader.CheckRows != nil {
+		if err := c.loader.CheckRows(rows.Rows()); err != nil {
+			return nil, fmt.Errorf("%w: %w: %w", errConversionFails, ErrConversionUnservable, err)
+		}
+	}
+	set.policies, set.converted = rows, true
+	return conversion, nil
+}
+
+// recordedConversion is the store's own record of this deployment's conversion (Loader.Converted),
+// which NewCurrent and NewCandidateOn require of every loader that reads a policy store. One that could
+// not be read is ErrHeadUnread, as the rows beside it are (PolicySource.At). One that names a conversion
+// of a later build was read, so it is ErrConversionUnknown alone.
+func (c *Current) recordedConversion(ctx context.Context) (bool, error) {
+	recorded, err := c.loader.Converted(ctx)
+	switch {
+	case errors.Is(err, ErrConversionUnknown):
+		return false, err
+	case err != nil:
+		return false, fmt.Errorf("%w: the policy store's conversion record: %w", ErrHeadUnread, err)
+	}
+	return recorded, nil
 }
 
 // differing adds to describes each source set observed otherwise than previous, the sources the
 // committed head records, and each one of them set did not observe: the source's whole name in the
 // store, with the name a session asks for it by, "" for a source no session can name.
 func differing(in *inputs, set *Set, previous map[string]*sourceMetadata, describes map[string]string) {
-	describe := func(id string) {
-		name, ok := NameOfSlug(strings.TrimPrefix(id, in.configuration.Prefix))
-		if !ok {
-			name = ""
-		}
-		describes[id] = name
-	}
 	for id, observation := range set.observed {
 		if !sameSource(observation, previous[id]) {
-			describe(id)
+			describes[id] = in.nameOf(id)
 		}
 	}
 	for id := range previous {
 		if _, exists := set.observed[id]; !exists {
-			describe(id)
+			describes[id] = in.nameOf(id)
 		}
 	}
 }
@@ -916,22 +1334,34 @@ func (c *Current) setBase(set *Set) {
 	c.based.Store(set)
 }
 
-// install makes set, built under in, the policy this process holds, with recent its anchors, and
-// publishes it unless this process is staged; then it names the groups set needs to Loader.Groups.
-// It answers the value reads set calls for (list). The caller holds mu.
+// install makes set, built under in, the policy this process holds, with recent its anchors. It names
+// the groups set needs to Loader.Groups first (wantGroups), so a group only a new policy names is read
+// as a tag-named one is, and then publishes set unless this process is staged: a staged one keeps in
+// with the set it holds. It answers the value reads set calls for (list). The caller holds mu.
 func (c *Current) install(in *inputs, set *Set, recent map[string]time.Time, first bool) []valueRead {
 	c.setBase(set)
 	c.recent = recent
 	reads := c.list(in)
-	if !c.staged.Load() {
-		c.publish(in, c.withhold(in), first)
-		c.warnRedundantProxies()
+	c.wantGroups(in, set)
+	if c.staged.Load() {
+		c.inputs.Store(in)
+		return reads
 	}
-	if c.loader.Groups != nil {
-		names := in.profiles.apply(set, in.configuration.Prefix, in.configuration.UppercaseNamesOff).GroupNames()
-		c.loader.Groups.Want(append(names, c.loader.Rosters...))
-	}
+	c.publish(in, c.withhold(in), first)
+	c.warnRedundantProxies()
 	return reads
+}
+
+// wantGroups tells the group reader every group the policy set makes under in names: the groups a
+// served secret's tags name (Set.GroupNames), every group a policy of the revision names
+// (CredentialPolicies.Groups) and the roster groups.
+func (c *Current) wantGroups(in *inputs, set *Set) {
+	if c.loader.Groups == nil {
+		return
+	}
+	names := in.profiles.apply(set, in.configuration.Prefix, in.configuration.UppercaseNamesOff).GroupNames()
+	names = append(names, PolicyGroups(set.policies)...)
+	c.loader.Groups.Want(append(names, c.loader.Rosters...))
 }
 
 // warnRedundantProxies writes ProxyKindRedundantMessage for each profile of the live set whose
@@ -996,6 +1426,9 @@ var errCatchUpSpent = fmt.Errorf("%w: this operation has already taken its one c
 // ahead of this one on the writer lock, has loaded: CatchUp answers nil, listing nothing, and the
 // operation runs again under the published set, fencing it again. The one such head it loads all the
 // same is one whose validation is past its limit and came with the switch (agedBeforeSwitch).
+// The other head it loads nothing for is one with a validation in time that differs from the published
+// set in its policy rows alone, which it takes from the policy store, leaving the budget unspent
+// (adoptValidated).
 // Otherwise it is Refresh from that head: the full load commits over it or confirms it, validating
 // it only where the store did not hold its List, publishes the set, and reads the values that set
 // calls for, recording them only where the writer lock is free then (lockNow), since the operation
@@ -1007,8 +1440,47 @@ var errCatchUpSpent = fmt.Errorf("%w: this operation has already taken its one c
 // process publishes another policy than it did when CatchUp began, switching to it here where the
 // head has moved to the one it holds prepared: the operation runs again under that policy, with a
 // load of its own there. It writes no LoadFailedMessage line: the operation's refusal reports it. An
-// unbound Current has no head to reach and answers ErrPolicyStale.
+// unbound Current has no head to reach and answers ErrPolicyStale. A head the load could not read is a
+// load that failed too, and keeps ErrHeadUnread inside.
 func (c *Current) CatchUp(ctx context.Context) error {
+	adopted, err := c.adoptValidated(ctx)
+	if err == nil && !adopted {
+		err = c.catchUpOnce(ctx)
+	}
+	if errors.Is(err, ErrHeadUnread) {
+		return fmt.Errorf("%w: its catch-up load: %w", ErrPolicyStale, err)
+	}
+	return err
+}
+
+// adoptValidated is CatchUp where a load would give an operation nothing more: the head has a full
+// validation younger than policyrev.ValidationLimit, and this process publishes it, or differs from it in the
+// policy rows alone, as an owner's change leaves it. It takes those rows (adoptRecorded), and leaves the
+// budget. A head that is published already spends it, as the wait for another operation's load does, and that
+// operation does not wait for the writer lock, which a load can hold for its listing. It answers false for
+// every other head, and for one it could not read, which the load reads again.
+func (c *Current) adoptValidated(ctx context.Context) (bool, error) {
+	if c.loader.Revisions == nil || c.Staged() {
+		return false, nil
+	}
+	head, err := c.CommittedHead(ctx)
+	inTime := err == nil && head.ValidatedRevision == head.Revision && c.now().Sub(head.ValidatedAt) < policyrev.ValidationLimit
+	in, published := c.inputs.Load(), c.Get().Head.Revision
+	switch {
+	case !inTime || !in.of(head) || published > head.Revision:
+		return false, nil
+	case published == head.Revision:
+		return catchUpBudgetOf(ctx).take(in), nil
+	case c.loader.Policies == nil:
+		return false, nil
+	}
+	set, err := c.adoptRecorded(ctx, head.Revision, func(string) bool { return false })
+	return set != nil && set.Head.ValidatedRevision == set.Head.Revision, err
+}
+
+// catchUpOnce is CatchUp for a caller that says apart a head it could not read (AtHeadRevision): that
+// one is ErrHeadUnread alone, and never ErrPolicyStale, whichever read of the load failed.
+func (c *Current) catchUpOnce(ctx context.Context) error {
 	if c.Staged() {
 		return errStaged
 	}
@@ -1034,7 +1506,7 @@ func (c *Current) CatchUp(ctx context.Context) error {
 	case err == nil:
 	case ctx.Err() != nil:
 		return ctx.Err()
-	case errors.Is(err, ErrPolicyStale):
+	case errors.Is(err, ErrPolicyStale), errors.Is(err, ErrHeadUnread):
 		return err
 	default:
 		return fmt.Errorf("%w: its catch-up load: %w", ErrPolicyStale, err)
@@ -1056,11 +1528,10 @@ func (c *Current) catchUp(ctx context.Context, budget *catchUpBudget, limit time
 	defer c.unlock()
 	head, err := c.loader.Revisions.PolicyHead(ctx)
 	if err != nil {
-		return nil, false, err
+		return nil, false, fmt.Errorf("%w: %w", ErrHeadUnread, err)
 	}
-	var adopted []valueRead
 	if !c.reaches(head) {
-		selected, reads, err := c.selectPreparedUnlocked(ctx, head)
+		selected, err := c.selectPreparedUnlocked(ctx, head)
 		switch {
 		case err != nil:
 			return nil, false, err
@@ -1070,15 +1541,14 @@ func (c *Current) catchUp(ctx context.Context, budget *catchUpBudget, limit time
 				ErrPolicyStale, head.ProfileGeneration, head.ProfileFileDigest, head.ConfigurationDigest,
 				in.profiles.Generation(), in.profiles.FileDigest(), in.configurationDigest)
 		}
-		adopted = reads
 		// The adoption can itself have committed a revision, so the load below starts from the head
 		// as it is now.
 		if head, err = c.loader.Revisions.PolicyHead(ctx); err != nil {
-			return nil, false, err
+			return nil, false, fmt.Errorf("%w: %w", ErrHeadUnread, err)
 		}
 	}
 	if c.base.Head.Revision == head.Revision && head.ValidatedRevision == head.Revision && !c.agedBeforeSwitch(head, limit) {
-		return adopted, false, nil
+		return c.takeOwed(), false, nil
 	}
 	in := c.inputs.Load()
 	budget.spent.Store(in)
@@ -1136,9 +1606,11 @@ var ErrWordNameUnread = errors.New("the reread merged the word's App, and its re
 // RefreshOne rereads name alone (Loader.LoadOne) and merges the answer into the live policy: a
 // served secret replaces or adds name, a refused one takes it out of what is served and records
 // its refusal, and an absent one takes it out of both. Every other name stays as the live policy
-// had it. A failed read leaves the live policy as it was and writes nothing, but for a word's
-// App that the reread merged before the read of the word's own name failed (ErrWordNameUnread,
-// below), and a name no secret can carry is ErrNameInvalid before the writer lock (CheckName). A
+// had it. A failed read merges nothing and writes no revision. It leaves the live policy as it was, but
+// for a word's App that the reread merged before the read of the word's own name failed (ErrWordNameUnread,
+// below), and for a later committed head that the reread took before the store failed to answer it
+// (describeOne, mergeOne), which stays live. A name no secret can carry is ErrNameInvalid before the
+// writer lock (CheckName). A
 // reread that finds what the
 // live policy already held - the same secret served at the same value version, the same refusal,
 // or neither - changes nothing and writes nothing; one that changes it is published (publish) and
@@ -1206,7 +1678,9 @@ func (c *Current) RefreshUnserved(ctx context.Context, name string) (Lookup, err
 // refresh is RefreshOne, its Describe asked with opts. A reread that found a head this process
 // does not reach, or that such a head ended (errPassed), runs again, whole, once this process has
 // adopted that head: under the adopted profiles file name can be a profile, or a word, of another
-// source. The runs share one catch-up budget (OneCatchUp), and each one again needs a switch.
+// source. The runs share one catch-up budget (OneCatchUp), and each one again needs a switch. A run
+// starts from no older set than the head this process switched under (Reached): over an older one its
+// commit finds another base, and the load that follows is one more that another process can overtake.
 func (c *Current) refresh(ctx context.Context, name string, opts secretstore.ReadOptions) (Lookup, error) {
 	if c.Staged() {
 		return Lookup{}, errStaged
@@ -1218,7 +1692,11 @@ func (c *Current) refresh(ctx context.Context, name string, opts secretstore.Rea
 	before := c.Get()
 	for {
 		served := c.Get()
-		lk, err := c.refreshOne(ctx, name, opts)
+		var lk Lookup
+		_, err := c.Reached(ctx)
+		if err == nil {
+			lk, err = c.refreshOne(ctx, name, opts)
+		}
 		if errors.Is(err, ErrPolicyStale) || errors.Is(err, policyrev.ErrConfiguration) {
 			switch adopted, adoptErr := c.adoptPrepared(ctx, served); {
 			case adopted:
@@ -1237,7 +1715,7 @@ func (c *Current) refresh(ctx context.Context, name string, opts secretstore.Rea
 // refreshOne is RefreshOne for a name CheckName passed, but for Moved, its Describes asked with
 // opts.
 func (c *Current) refreshOne(ctx context.Context, name string, opts secretstore.ReadOptions) (Lookup, error) {
-	read, profile := rereadSource(c.Get().profiles, name)
+	read, profile := rereadSourceIn(c.Get(), name)
 	budget := catchUpBudgetOf(ctx)
 	lk, err := c.rereadAndRead(ctx, read, opts, budget)
 	if err != nil {
@@ -1316,7 +1794,37 @@ func profileLookup(set *Set, name string) Lookup {
 // it rather than only a grant of the name that was reread. A name no profile is of, or that the
 // policy has never heard of, is itself alone.
 func (c *Current) RereadNames(name string) []string {
-	return rereadNames(c.Get().profiles, name)
+	return rereadNamesIn(c.Get(), name)
+}
+
+// rereadSourceIn is rereadSource for a live set: the credential row the policy store serves name
+// from, where it serves name as one of that credential's profiles, and otherwise the profiles
+// file's answer. A name the store serves is read from its credential's stored secret, since that
+// is where its value comes from; its policy comes from the rows, which no reread of the secret
+// store can move.
+func rereadSourceIn(set *Set, name string) (source string, profile bool) {
+	if credential, held := set.cedarSourceOf(name); held && credential != name {
+		return credential, true
+	}
+	return rereadSource(set.profiles, name)
+}
+
+// rereadNamesIn is rereadNames for a live set: the stored secret a reread of name reads, every
+// name served from it, the policy store's as well as the profiles file's, and name itself. A new
+// value of a credential reaches every profile row of it, so the airlock's proxy drops what it
+// holds of each.
+func rereadNamesIn(set *Set, name string) []string {
+	source, _ := rereadSourceIn(set, name)
+	names := []string{source}
+	for _, profile := range append(slices.Clone(set.cedarProfilesOf(source)), set.profiles.Of(source)...) {
+		if !slices.Contains(names, profile) {
+			names = append(names, profile)
+		}
+	}
+	if !slices.Contains(names, name) {
+		names = append(names, name)
+	}
+	return names
 }
 
 // rereadNames is the names associated with name under p: the stored secret a reread of it reads
@@ -1349,8 +1857,8 @@ func rereadNames(p Profiles, name string) []string {
 // between counts as moved too.
 func (c *Current) movedByReread(name string, before *Set) []string {
 	live := c.Get()
-	names := rereadNames(live.profiles, name)
-	for _, was := range rereadNames(before.profiles, name) {
+	names := rereadNamesIn(live, name)
+	for _, was := range rereadNamesIn(before, name) {
 		if !slices.Contains(names, was) {
 			names = append(names, was)
 		}
@@ -1372,14 +1880,17 @@ func (c *Current) movedByReread(name string, before *Set) []string {
 // reread is RefreshOne up to its value read, under the writer lock: the reread, its Describe asked
 // with opts, its merge into base and the publish of a change, answering the reread's Lookup and
 // the value read it calls for (listOne), if any. A reread whose candidate differs from the head
-// takes its catch-up load only while budget is unspent, and spends it; once it is spent it answers
+// takes that head as it was recorded where nothing but its policy rows and name's own source differs from
+// what this process holds, as after an owner's change, and is weighed again over it (mergeOne). For any
+// other head it takes its catch-up load, only while budget is unspent, and spends it; once it is spent it answers
 // ErrPolicyStale. A bound reread that changed nothing and reads the head at the revision this
 // process published commits nothing, and it publishes only where that head's validation pair moved.
 // A bound reread whose answer the store gave from its last result (Lookup.held), as every
 // RefreshUnserved answer on a store with a request budget is, changes nothing: it takes the entry
-// the published set holds, and a head past that set is reached only through the catch-up load,
-// whose held answers keep the head's entries (reloadFrom). A head that moves to the policy this
-// process holds prepared ends it (errPassed).
+// the published set holds, and a head past that set is reached only as it was recorded, or through the
+// catch-up load, whose held answers keep the head's entries (reloadFrom). A head that moves to the policy this
+// process holds prepared ends it (errPassed), and one that an operation needs has it ask again
+// (describeOne).
 func (c *Current) reread(ctx context.Context, name string, opts secretstore.ReadOptions, budget *catchUpBudget) (Lookup, []valueRead, error) {
 	c.endPassedAtHead(ctx)
 	if err := c.lock(ctx); err != nil {
@@ -1396,11 +1907,20 @@ func (c *Current) reread(ctx context.Context, name string, opts secretstore.Read
 // rereadUnder is reread under in, this process's own inputs, for a caller that holds the writer
 // lock.
 func (c *Current) rereadUnder(ctx context.Context, in *inputs, name string, opts secretstore.ReadOptions, budget *catchUpBudget) (Lookup, []valueRead, error) {
-	lk, err := c.loaderOf(in).loadOne(ctx, name, opts)
+	lk, err := c.describeOne(ctx, in, name, opts)
 	if err != nil {
 		return Lookup{}, nil, err
 	}
-	id := in.storeID(name)
+	return c.mergeOne(ctx, in, name, opts, lk, budget, true)
+}
+
+// mergeOne is rereadUnder once the store has answered described for name. behind is whether this process may
+// still adopt a head it finds itself behind, which it does once. The store answered before that head was
+// read, and another process can have
+// committed a later answer in it. So where described would change that head, the store is asked again, and no
+// observation is committed over a newer one.
+func (c *Current) mergeOne(ctx context.Context, in *inputs, name string, opts secretstore.ReadOptions, described Lookup, budget *catchUpBudget, behind bool) (Lookup, []valueRead, error) {
+	lk, id := described, in.storeID(name)
 	if lk.held && c.loader.Revisions != nil && c.base.Head.Revision != 0 {
 		lk = entryIn(c.base, name, id)
 	}
@@ -1429,7 +1949,7 @@ func (c *Current) rereadUnder(ctx context.Context, in *inputs, name string, opts
 			return stale(ErrPolicyStale)
 		}
 		if changed || head.Revision != c.base.Head.Revision {
-			candidate, err := revisionCandidate(in, set)
+			candidate, _, err := revisionCandidate(in, set)
 			if err != nil {
 				return Lookup{}, nil, err
 			}
@@ -1450,6 +1970,22 @@ func (c *Current) rereadUnder(ctx context.Context, in *inputs, name string, opts
 				return stale(ErrPolicyStale)
 			}
 			if candidate.SnapshotDigest != head.SnapshotDigest {
+				if behind && head.Revision > c.base.Head.Revision {
+					made, err := c.adoptHead(ctx, in, func(source string) bool { return source == id })
+					switch {
+					case errors.Is(err, ErrPolicyStale):
+						return stale(err)
+					case err != nil:
+						return Lookup{}, nil, err
+					case made:
+						if !described.held && !answers(c.base, name, id, described) {
+							if described, err = c.describeOne(ctx, in, name, opts); err != nil {
+								return Lookup{}, nil, err
+							}
+						}
+						return c.mergeOne(ctx, in, name, opts, described, budget, false)
+					}
+				}
 				if !budget.take(in) {
 					return stale(ErrPolicyStale)
 				}
@@ -1473,9 +2009,9 @@ func (c *Current) rereadUnder(ctx context.Context, in *inputs, name string, opts
 			return stale(fmt.Errorf("%w: the committed head, revision %d, is older than revision %d, which this process has published", ErrPolicyStale, head.Revision, c.base.Head.Revision))
 		}
 		moved = head.Revision != c.base.Head.Revision || head.ValidatedRevision != c.base.Head.ValidatedRevision || !head.ValidatedAt.Equal(c.base.Head.ValidatedAt)
-		adopted := *set
-		set = &adopted
-		set.Head = head
+		if set, err = c.stamped(set, head); err != nil {
+			return Lookup{}, nil, err
+		}
 	}
 	c.setBase(set)
 	c.recent = recent
@@ -1483,10 +2019,37 @@ func (c *Current) rereadUnder(ctx context.Context, in *inputs, name string, opts
 	if changed || moved {
 		c.publish(in, c.withhold(in), false)
 	}
-	if !unread {
-		return lk, nil, nil
+	reads := c.takeOwed()
+	if unread {
+		if i := slices.IndexFunc(reads, func(r valueRead) bool { return r.name == name }); i >= 0 {
+			read.adopted = true
+			reads[i] = read
+		} else {
+			reads = append(reads, read)
+		}
 	}
-	return lk, []valueRead{read}, nil
+	return lk, reads, nil
+}
+
+// describeOne is the Describe of a reread of name under in, asked with opts. A reread holds the writer lock
+// while it asks the store, and an operation that
+// needs a later head than this process publishes waits for that lock, so the reread adopts that head before
+// it asks (adoptHead). Where such an operation ends its Describe (errOutrun) it does so then, and asks again:
+// its caller still wants the answer. Each round needs a later head than the one before. The caller holds mu.
+func (c *Current) describeOne(ctx context.Context, in *inputs, name string, opts secretstore.ReadOptions) (Lookup, error) {
+	for {
+		needed := c.needed.Load()
+		if c.base.Head.Revision < needed {
+			if _, err := c.adoptHead(ctx, in, nil); err != nil {
+				return Lookup{}, err
+			}
+		}
+		stage, asked := c.asks(ctx, max(needed, c.base.Head.Revision))
+		lk, err := c.loaderOf(in).loadOne(stage, name, opts)
+		if err = asked(err); !errors.Is(err, errOutrun) {
+			return lk, err
+		}
+	}
 }
 
 // entryIn is the Lookup set records for name, whose whole name in the store is id: the secret it
@@ -1678,10 +2241,19 @@ func (c *Current) listOne(in *inputs, name string) (valueRead, bool) {
 //     ValueReadRecoveredMessage. A failure recorded after a read of the same key succeeded - a
 //     reload and a reread that read it at once - is stale and records nothing: that key is
 //     decoded, so no later read would come to end the failure it would start.
+//
+// A read that a head this process adopted calls for (valueRead.adopted), and that failed, was cut or could
+// not be recorded, is asked of one load at once (loadSoon). That load adopts nothing, so it asks for no other.
 func (c *Current) readValues(ctx context.Context, lock func() error, reads []valueRead, first bool) error {
 	if len(reads) == 0 {
 		return nil
 	}
+	unread := reads
+	defer func() {
+		if slices.ContainsFunc(unread, func(r valueRead) bool { return r.adopted }) {
+			c.loadSoon()
+		}
+	}()
 	var cut error
 	outcomes := make([]valueOutcome, 0, len(reads))
 	for _, read := range reads {
@@ -1713,6 +2285,7 @@ func (c *Current) readValues(ctx context.Context, lock func() error, reads []val
 		return err
 	}
 	defer c.unlock()
+	unread = slices.Clone(reads[len(outcomes):])
 	in := c.inputs.Load()
 	changed := false
 	for _, o := range outcomes {
@@ -1722,6 +2295,7 @@ func (c *Current) readValues(ctx context.Context, lock func() error, reads []val
 		}
 		id := in.storeID(o.name)
 		if o.err != nil {
+			unread = append(unread, o.valueRead)
 			if !state.failing {
 				slog.Warn(ValueReadFailedMessage, "name", id, "version", o.key.version, "error", o.err)
 				state.failing = true
@@ -1769,27 +2343,40 @@ func (c *Current) decode(ctx context.Context, read valueRead, value string) (ref
 	}
 }
 
-// RefuseValue refuses the value of the type secret name at version, read as type, as
-// a load's decode refuses one (ReasonValueMalformed): the mint path calls it when
-// secrets.ParseValue refused the value a release read, with the version the live policy listed
-// for name when that release read it (Set.ValueVersion), the type that release decoded it under,
-// and the minter's error, the refusal's Detail, which never quotes the value; so a pod whose own
-// load could not read the value refuses the secret from its first mint. A key that is no longer
-// the one listed - a load or reread has listed a new value since, or a retag a new type for the
-// same value - is not refused, since that key is decoded afresh; nor is a name Current holds no
+// StoredValue is the stored value of a type secret as one release read it: Set is the policy the release
+// was decided under, Name the name it released, Source what Set serves that name from, its type and its
+// source in the store (TypeSource), and Version the value's version as Set lists it (Set.ValueVersion). A
+// version alone names no value: each secret of a store can number its own.
+type StoredValue struct {
+	Set                   *Set
+	Name, Source, Version string
+}
+
+// RefuseValue refuses value as a load's decode refuses one (ReasonValueMalformed): the mint path calls it
+// when secrets.ParseValue refused the value a release read, with the minter's error, the refusal's Detail,
+// which never quotes the value; so a pod whose own load could not read the value refuses the secret from
+// its first mint. The report can come late, so it is weighed under the writer lock against the policy
+// published then, and refuses nothing unless that is the policy value was read under and its name is still
+// served from the same source, at the same version. A switch brings another store, an owner can move a
+// profile to another credential, and a load or reread can have listed a new value or a new type, which is
+// decoded afresh. Nor is a name refused that Current holds no
 // type secret for. A secret it newly refuses, or refuses for other words, is published, writing
 // one RefusedMessage line. It waits on the writer lock for as long as ctx lives: the release
 // gives it its request's bound without its caller's cancellation, so a release whose caller has
 // gone still marks the value, and one past its bound marks nothing, leaving the next mint of the
 // secret, or the next load that reads a new version, to mark it then.
-func (c *Current) RefuseValue(ctx context.Context, name, version, secretType string, cause error) {
-	name, _ = c.Get().profiles.SourceOf(name)
+func (c *Current) RefuseValue(ctx context.Context, value StoredValue, cause error) {
 	if c.lock(ctx) != nil {
 		return
 	}
 	defer c.unlock()
+	live := c.Get()
+	if !value.Set.SharesInputs(live) {
+		return
+	}
+	name := live.sourceOf(value.Name)
 	state, known := c.values[name]
-	if !known || state.listed != (valueKey{version: version, secretType: secretType}) {
+	if !known || c.base.Secrets[name].Source != value.Source || state.listed.version != value.Version {
 		return
 	}
 	why := ""
@@ -1797,7 +2384,7 @@ func (c *Current) RefuseValue(ctx context.Context, name, version, secretType str
 		why = cause.Error()
 	}
 	was, wasWhy := state.refused, state.why
-	state.refused, state.refusedAt, state.why = true, version, why
+	state.refused, state.refusedAt, state.why = true, value.Version, why
 	if (!was || wasWhy != why) && !c.staged.Load() {
 		in := c.inputs.Load()
 		c.publish(in, c.withhold(in), false)
@@ -1806,10 +2393,13 @@ func (c *Current) RefuseValue(ctx context.Context, name, version, secretType str
 
 // withhold is base as Current serves it under in: each type secret whose value is refused
 // (valueState.refused) taken out of Secrets and put in Refused under ReasonValueMalformed, with
-// its owner tag, and then the profiles applied (Profiles.apply), with none refused too, so every
+// its owner tag, then the profiles applied (Profiles.apply), with none refused too, so every
 // set the four publishes make live (reload, reread, readValues and RefuseValue) holds them, and a
-// profile of a source whose value is refused is refused with that source's reason. The caller
-// holds mu.
+// profile of a source whose value is refused is refused with that source's reason; and then every
+// name a credential row of the revision's policies serves taken from those rows
+// (serveFromRows), so a credential the store holds is served and decided by its rows alone; and
+// last, each name bound to a host this process's proxy cannot sign a leaf for taken out
+// (unsignable), which no other step of a load sees. The caller holds mu.
 func (c *Current) withhold(in *inputs) *Set {
 	set := c.base
 	var served map[string]Secret
@@ -1832,7 +2422,81 @@ func (c *Current) withhold(in *inputs) *Set {
 		withheld.Secrets, withheld.Refused = served, refused
 		set = setOf(in.profiles, &withheld)
 	}
-	return in.profiles.apply(set, in.configuration.Prefix, in.configuration.UppercaseNamesOff)
+	applied := in.profiles.apply(set, in.configuration.Prefix, in.configuration.UppercaseNamesOff)
+	if set.policies != nil {
+		applied = serveFromRows(set, applied, in.profiles, set.policies, in.configuration.Prefix, in.judge, set.converted)
+	}
+	return unsignable(applied, in.signs, in.configuration.Prefix)
+}
+
+// unsignable is set with each name it binds to a host this process's proxy cannot sign a leaf for
+// (Loader.SignsHost) taken out of Secrets and refused ReasonProxyHostUnsigned, naming the host,
+// under the key its other refusals have and by name, and its binding taken out of the proxy rules:
+// a request of it is refused, a live grant of it pauses here, nothing binds the host, and no leaf
+// is signed for it. The kind itself stays in the rules, bound by nothing.
+//
+// It is this process's alone. withhold is the one place that reads it, and the revision is
+// computed from base (revisionCandidate, PolicyChangeCandidate), so a pod whose certificate names
+// the host serves the name from the same revision, and a change one pod confirms records what the
+// revision serves, not what this pod can sign. A nil signs, and a set that binds no such host,
+// answer set itself. prefix is the store prefix a stored secret's refusal is keyed under.
+func unsignable(set *Set, signs func(host string) bool, prefix string) *Set {
+	if signs == nil {
+		return set
+	}
+	kinds := make(map[string]proxyrules.Kind, len(set.rules.Kinds))
+	for _, kind := range set.rules.Kinds {
+		kinds[kind.Name] = kind
+	}
+	unsigned := map[string]string{}
+	for _, binding := range set.rules.Names {
+		hosts := kinds[binding.Kind].Hosts
+		if binding.Inline != nil {
+			hosts = binding.Inline.Hosts
+		}
+		for _, host := range hosts {
+			if !signs(host) {
+				unsigned[binding.Name] = host
+				break
+			}
+		}
+	}
+	if len(unsigned) == 0 {
+		return set
+	}
+	next := *set
+	next.Secrets, next.Refused, next.profileRefused = maps.Clone(set.Secrets), maps.Clone(set.Refused), maps.Clone(set.profileRefused)
+	if next.Refused == nil {
+		next.Refused = map[string]Refusal{}
+	}
+	if next.profileRefused == nil {
+		next.profileRefused = map[string]Refusal{}
+	}
+	next.rules.Names = slices.DeleteFunc(slices.Clone(set.rules.Names), func(binding proxyrules.Binding) bool {
+		_, gone := unsigned[binding.Name]
+		return gone
+	})
+	for name, host := range unsigned {
+		secret, served := set.Secrets[name]
+		if !served {
+			continue
+		}
+		delete(next.Secrets, name)
+		refusal := Refusal{Reason: ReasonProxyHostUnsigned, Owner: secret.Owner, SupersededBy: secret.SupersededBy,
+			Detail: "this pod's proxy certificate names no " + host + ", so this pod serves it to nobody; a pod whose certificate names it serves it"}
+		key := prefix + slugOf(name)
+		if secret.Profile != nil {
+			key = profileKey(name)
+		}
+		next.Refused[key], next.profileRefused[name] = refusal, refusal
+	}
+	next.Version = NewSet(next.Secrets).Version
+	if next.cedar != nil {
+		// NewSet knows the secrets alone. Without the policy rows, a change of them would leave this
+		// pod's Version where it was, and no live grant of its other names would be checked again.
+		withCedarVersion(&next, next.cedar, next.policies)
+	}
+	return &next
 }
 
 // publish makes next the live policy, first writing a line for each secret whose state next
@@ -1919,6 +2583,8 @@ func (c *Current) publish(in *inputs, next *Set, first bool) {
 	next.valuesVersion = next.ValuesVersion()
 	was := c.inputs.Swap(in)
 	c.set.Store(next)
+	republished := make(chan struct{})
+	close(*c.republished.Swap(&republished))
 	if was != in {
 		was.pass()
 	}
@@ -1939,7 +2605,9 @@ func refusedAttrs(id string, refusal Refusal, first bool, was string) []any {
 }
 
 // profilesApplied writes ProfilesAppliedMessage for next, the first set c makes live: how many
-// of the profiles file's entries it serves and how many it refuses, and the file's digest.
+// of the profiles file's entries it serves and how many it refuses, and the file's digest; and
+// then SupersededProfileMessage for each entry whose source the policy store serves, which is
+// once per process, as this is.
 func (c *Current) profilesApplied(in *inputs, next *Set) {
 	served, refused := 0, 0
 	for _, name := range in.profiles.Names() {
@@ -1950,6 +2618,13 @@ func (c *Current) profilesApplied(in *inputs, next *Set) {
 		}
 	}
 	slog.Info(ProfilesAppliedMessage, "served", served, "refused", refused, "file_digest", in.profiles.fileDigest)
+	for _, name := range next.supersededProfiles {
+		credential := name
+		if profile := in.profiles.Lookup(name); profile != nil {
+			credential = profile.Source
+		}
+		slog.Info(SupersededProfileMessage, "profile", name, "credential", credential)
+	}
 }
 
 // serves reports whether set serves the secret whose whole name in the store is id, or, for a
@@ -1983,3 +2658,17 @@ func (c *Current) Get() *Set { return c.set.Load() }
 // (ReasonNamespaceOwnerMismatch). The answer changes only when this process adopts its prepared
 // candidate, whose profiles file it then serves under (SelectPrepared).
 func (c *Current) Namespaces() []string { return c.inputs.Load().profiles.Namespaces() }
+
+// NoteConversion writes PolicyConversionMessage for the conversion candidate carried, once this
+// process's own commit of it has landed as revision, and nothing for a candidate that converts nothing.
+// An operator reads the revision from it, so the counts go with it, zero counts included. A raise
+// commits through store.ActivatePolicy, whose caller writes it.
+func NoteConversion(candidate policyrev.Candidate, revision int64) {
+	conversion := candidate.Conversion
+	if conversion == nil {
+		return
+	}
+	slog.Info(PolicyConversionMessage, "revision", revision, "generation", candidate.ProfileGeneration,
+		"credentials", len(conversion.Put.Credentials), "profiles", len(conversion.Put.Profiles), "policies", len(conversion.Put.Policies),
+		"shared_approval_by_owner", conversion.Expected.SharedApprovalByOwner, "invalid_recorded_request", conversion.Expected.InvalidRecordedRequest)
+}

@@ -76,6 +76,16 @@ type githubAccount struct {
 	Repository   string // OWNER/REPO, lowercased; "" for an owner-only route (/orgs/{o}/…)
 	Installation int64
 	Source       string
+	// Repositories is every distinct repository the binder recognized and resolved, lowercased
+	// OWNER/REPO, in the order the names were read: the Cipher-Repository header and the path,
+	// the search qualifiers, the GraphQL arguments, variables and node ids, and an event
+	// subscription create's resource_url, with each node id resolved to its full name. It is
+	// what the per-request decision asks Cedar about (ghrequest.Request.Repositories), so a
+	// request that names a second repository is decided on that one too, where Repository, the
+	// first the binder read, is what the installation and the call line are chosen by. For a
+	// call on a subscription the proxy recorded it is that record's repository alone, and it is
+	// empty where the request names none.
+	Repositories []string
 }
 
 // callFields records the account binding on forwarded calls that used it. The call line writes
@@ -225,6 +235,14 @@ func (s *Server) bindGitHubAccount(r *http.Request, host string, graphql graphQL
 			subscriptionID = id
 			account, refusal := s.recordedSubscriptionAccount(r, id, app)
 			if refusal != nil || account.Account != "" {
+				// The record decides the call, so the decision reads its repository and no
+				// other: a Cipher-Repository header naming another was refused just above, and
+				// one naming this repository adds nothing to it. It is built here rather than
+				// in that read, which answers a call of a recorded subscription with no
+				// allocation of its own.
+				if account.Repository != "" {
+					account.Repositories = []string{fold.ASCII(account.Repository)}
+				}
 				return account, refusal
 			}
 		}
@@ -280,7 +298,7 @@ func (s *Server) bindGitHubAccount(r *http.Request, host string, graphql graphQL
 	if _, held := app.slots[requests.GitHubSlot(first.account)]; !held {
 		return githubAccount{}, app.notServed(first)
 	}
-	picked := githubAccount{Account: first.account, Source: first.source}
+	picked := githubAccount{Account: first.account, Source: first.source, Repositories: namedRepositories(names)}
 	if first.repository != "" {
 		picked.Repository = githubname.Entry(first.account, first.repository)
 	}
@@ -289,6 +307,24 @@ func (s *Server) bindGitHubAccount(r *http.Request, host string, graphql graphQL
 
 func (app boundGitHubApp) notServed(name githubName) *accountRefusal {
 	return &accountRefusal{http.StatusForbidden, codeGitHubRepositoryNotServed, app.name + " holds no installation for " + name.spelled()}
+}
+
+// namedRepositories is each distinct repository names holds, as OWNER/REPO lowercased, in the
+// order the names were read: the account and repository of every name that holds both, node ids
+// included, since the owner lookup has resolved each of them by the time this is read. A name
+// that holds an account alone - an organization's route, a GraphQL login:, a search's org:
+// qualifier - names no repository and adds none.
+func namedRepositories(names []githubName) []string {
+	var repositories []string
+	for _, name := range names {
+		if name.account == "" || name.repository == "" {
+			continue
+		}
+		if entry := githubname.Entry(name.account, name.repository); !slices.Contains(repositories, entry) {
+			repositories = append(repositories, entry)
+		}
+	}
+	return repositories
 }
 
 // splitRepository reads text as OWNER/REPO: an owner and a repository, neither empty, and no
@@ -530,12 +566,15 @@ func graphQLTokens(document string) []graphQLToken {
 			}
 			tokens = append(tokens, graphQLToken{'n', document[i:end]})
 			i = end
+		case strings.HasPrefix(document[i:], "..."):
+			tokens = append(tokens, graphQLToken{'p', "..."})
+			i += 3
 		case strings.IndexByte("!$&()[]{}:=@|", c) >= 0:
 			tokens = append(tokens, graphQLToken{'p', string(c)})
 			i++
 		default:
 			end := i + 1
-			for end < len(document) && strings.IndexByte("!$&()[]{}:=@|\"#, \t\r\n", document[end]) < 0 {
+			for end < len(document) && strings.IndexByte("!$&()[]{}:=@|\"#, \t\r\n", document[end]) < 0 && !strings.HasPrefix(document[end:], "...") {
 				end++
 			}
 			tokens = append(tokens, graphQLToken{'o', document[i:end]})

@@ -8,9 +8,13 @@ package proxy
 
 import (
 	"io"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
+
+	"github.com/sjawhar/envoy/internal/cipher/ghrequest"
 )
 
 // githubGraphQLPath is the path of GitHub's GraphQL endpoint on its API host.
@@ -261,4 +265,176 @@ func graphqlFirstField(tokens []graphQLToken) string {
 		return ""
 	}
 	return tokens[0].text
+}
+
+// graphQLOperation is the one operation GitHub runs of a GraphQL request, as the per-request
+// decision reads it, and nil for a request that is no GraphQL call. It is not Readable where
+// Cipher cannot tell which operation that is or which fields it runs - a body the proxy did not
+// read, no operation, several with no operationName that names one of them, or a document this
+// reader cannot follow - so the decision refuses the request rather than decide another one.
+func graphQLOperation(graphql graphQLCall) *ghrequest.GraphQLOperation {
+	if !graphql.attempted {
+		return nil
+	}
+	unreadable := &ghrequest.GraphQLOperation{}
+	if !graphql.read {
+		return unreadable
+	}
+	definitions, followed := graphQLDefinitions(graphql.tokens)
+	if !followed {
+		return unreadable
+	}
+	var operations []graphQLDefinition
+	fragments := map[string][]graphQLToken{}
+	for _, definition := range definitions {
+		if definition.operation != "" {
+			operations = append(operations, definition)
+			continue
+		}
+		if _, twice := fragments[definition.name]; twice {
+			return unreadable
+		}
+		fragments[definition.name] = definition.selection
+	}
+	if len(operations) > 1 {
+		if graphql.operationName == "" {
+			return unreadable
+		}
+		operations = slices.DeleteFunc(operations, func(o graphQLDefinition) bool { return o.name != graphql.operationName })
+	}
+	if len(operations) != 1 {
+		return unreadable
+	}
+	fields, _, followed := graphQLRootFields(operations[0].selection, fragments)
+	if !followed {
+		return unreadable
+	}
+	return &ghrequest.GraphQLOperation{Readable: true, Type: operations[0].operation, RootFields: fields}
+}
+
+// graphQLDefinition is one definition of a document: its operation type, "" for a fragment, its
+// name, "" for an operation that carries none, and the tokens inside its selection set's braces.
+type graphQLDefinition struct {
+	operation, name string
+	selection       []graphQLToken
+}
+
+// graphQLDefinitions is each definition of a document, in order, and false for a document that is
+// not definitions alone, each with a selection set that closes.
+func graphQLDefinitions(tokens []graphQLToken) ([]graphQLDefinition, bool) {
+	var definitions []graphQLDefinition
+	for i := 0; i < len(tokens); {
+		definition, open := graphQLDefinition{operation: "query"}, i
+		if !graphQLPunct(tokens, i, "{") {
+			switch word := tokens[i]; {
+			case word.kind != 'n':
+				return nil, false
+			case word.text == "query" || word.text == "mutation" || word.text == "subscription":
+				definition.operation = word.text
+			case word.text == "fragment":
+				definition.operation = ""
+			default:
+				return nil, false
+			}
+			if i+1 < len(tokens) && tokens[i+1].kind == 'n' {
+				definition.name = tokens[i+1].text
+			}
+			var opens bool
+			if open, opens = graphqlSkipTo(tokens, i+1, "{"); !opens {
+				return nil, false
+			}
+		}
+		end, closed := graphqlSkipBalanced(tokens, open+1, "{", "}")
+		if !closed {
+			return nil, false
+		}
+		definition.selection = tokens[open+1 : end-1]
+		definitions = append(definitions, definition)
+		i = end
+	}
+	return definitions, true
+}
+
+// graphQLRootFields is the name of each field at the top level of selection, never its alias,
+// sorted and each once, with the fields that a fragment spread or an inline fragment brings to
+// that level. It is false for a token that belongs to no field and no fragment, and for a spread
+// of a fragment the document does not define: a field it passed over is one no policy could
+// refuse. A caller writes the document, so each fragment is read once however often it is spread;
+// selections is how many selection sets it read, at most one more than the fragments defined.
+func graphQLRootFields(selection []graphQLToken, fragments map[string][]graphQLToken) (names []string, selections int, followed bool) {
+	fields, spread := map[string]bool{}, map[string]bool{}
+	for unread := [][]graphQLToken{selection}; len(unread) > 0; {
+		tokens := unread[len(unread)-1]
+		unread = unread[:len(unread)-1]
+		selections++
+		inline := 0
+		for i := 0; i < len(tokens); {
+			switch {
+			case tokens[i].kind == 'n':
+				name := tokens[i].text
+				i++
+				if graphQLPunct(tokens, i, ":") {
+					if i+1 >= len(tokens) || tokens[i+1].kind != 'n' {
+						return nil, selections, false
+					}
+					name = tokens[i+1].text
+					i += 2
+				}
+				fields[name] = true
+				if graphQLPunct(tokens, i, "(") {
+					i = graphQLSkip(tokens, i, "(", ")")
+				}
+				i = graphQLPastDirectives(tokens, i)
+				if graphQLPunct(tokens, i, "{") {
+					i = graphQLSkip(tokens, i, "{", "}")
+				}
+			case graphQLPunct(tokens, i, "...") && i+1 < len(tokens) && tokens[i+1].kind == 'n' && tokens[i+1].text != "on":
+				name := tokens[i+1].text
+				fragment, defined := fragments[name]
+				if !defined {
+					return nil, selections, false
+				}
+				if !spread[name] {
+					spread[name] = true
+					unread = append(unread, fragment)
+				}
+				i = graphQLPastDirectives(tokens, i+2)
+			case graphQLPunct(tokens, i, "..."):
+				i++
+				if i < len(tokens) && tokens[i].kind == 'n' {
+					if i+1 >= len(tokens) || tokens[i+1].kind != 'n' {
+						return nil, selections, false
+					}
+					i += 2
+				}
+				i = graphQLPastDirectives(tokens, i)
+				if !graphQLPunct(tokens, i, "{") {
+					return nil, selections, false
+				}
+				inline++
+				i++
+			case inline > 0 && graphQLPunct(tokens, i, "}"):
+				inline--
+				i++
+			default:
+				return nil, selections, false
+			}
+		}
+	}
+	return slices.Sorted(maps.Keys(fields)), selections, true
+}
+
+// graphQLPastDirectives is the index just past the directives at i, each @name with the argument
+// list it may carry.
+func graphQLPastDirectives(tokens []graphQLToken, i int) int {
+	for graphQLPunct(tokens, i, "@") {
+		i++
+		if i < len(tokens) && tokens[i].kind == 'n' {
+			i++
+		}
+		if graphQLPunct(tokens, i, "(") {
+			i = graphQLSkip(tokens, i, "(", ")")
+		}
+	}
+	return i
 }

@@ -67,6 +67,7 @@ type Config struct {
 	MachineLoginURL string
 	Store           *store.Store
 	Machine         *requests.Machine
+	PolicyChanges   PolicyChanges
 	Hold            *hold.Gate
 	Clock           clock.Clock
 	WaitArm         oidc.WaitArm
@@ -212,6 +213,7 @@ func redirect(w http.ResponseWriter, status int, location string) {
 type chrome struct {
 	Title         string
 	Login, Record string
+	Next          string
 }
 
 type link struct{ Href, Text string }

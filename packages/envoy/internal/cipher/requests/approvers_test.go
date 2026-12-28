@@ -289,7 +289,7 @@ func TestAnApprovalGivenWhileItsSecretWasRefusedReleasesNothing(t *testing.T) {
 	}
 
 	retag(t, m, policytest.Secret("SHARED_KEY", "Alice@Example.com", policy.TierHuman, "alice-v2"))
-	if _, err := m.Policy.Get().Evaluate("SHARED_KEY", policy.Requester{Operator: mallory}); !errors.Is(err, policy.ErrUnknownSecret) {
+	if _, err := m.Policy.Get().Evaluate("SHARED_KEY", policy.Requester{Operator: mallory}, policy.Lifetime{}); !errors.Is(err, policy.ErrUnknownSecret) {
 		t.Fatalf("Evaluate(SHARED_KEY) with a cased owner tag = %v; want policy.ErrUnknownSecret", err)
 	}
 	dec, err := m.ApplyDecision(ctx, *req.RecordID, true, mallory)

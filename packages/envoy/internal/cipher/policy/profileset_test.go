@@ -154,7 +154,7 @@ func TestAPassingProfileIsServedByItsName(t *testing.T) {
 	if refusal, refused := set.Refused[profileKey("GITHUB_READ")]; refused {
 		t.Errorf("GITHUB_READ is refused as well: %+v", refusal)
 	}
-	d, err := set.Evaluate("GITHUB_READ", policy.Requester{Operator: appOwner})
+	d, err := set.Evaluate("GITHUB_READ", policy.Requester{Operator: appOwner}, policy.Lifetime{})
 	if err != nil || d.Outcome != policy.Automatic || d.Source != source.Source {
 		t.Errorf("Evaluate(GITHUB_READ) for its owner = %+v, %v; want automatic from its source", d, err)
 	}
@@ -296,8 +296,8 @@ func TestLoginAliasServesExactlyItsSourcesAudience(t *testing.T) {
 				t.Fatalf("the alias is served as %+v, want the source %+v's value, owner, tier and requesters, behind no kind", got, own)
 			}
 			for _, r := range requesters {
-				alias, aliasErr := set.Evaluate("OWNER_LOGIN", r.requester)
-				direct, directErr := set.Evaluate("LOGIN", r.requester)
+				alias, aliasErr := set.Evaluate("OWNER_LOGIN", r.requester, policy.Lifetime{})
+				direct, directErr := set.Evaluate("LOGIN", r.requester, policy.Lifetime{})
 				if aliasErr != nil || directErr != nil || !reflect.DeepEqual(alias, direct) {
 					t.Errorf("for %s the alias is decided %+v, %v and the source %+v, %v; want the same decision", r.name, alias, aliasErr, direct, directErr)
 				}
@@ -421,7 +421,7 @@ func TestAFailedProfilesNameReleasesNoStoredValue(t *testing.T) {
 	cur, _ := profiled(t, everySource(), readProfile, `{"name": "PLAIN_KEY"}`)
 	set := cur.Get()
 	refusedProfile(t, set, "PLAIN_KEY", policy.ReasonProfileSourceNotProxied)
-	_, err := set.Evaluate("PLAIN_KEY", policy.Requester{Operator: appOwner})
+	_, err := set.Evaluate("PLAIN_KEY", policy.Requester{Operator: appOwner}, policy.Lifetime{})
 	if !errors.Is(err, policy.ErrProfileRefused) || !errors.Is(err, policy.ErrUnknownSecret) || !strings.Contains(err.Error(), policy.ReasonProfileSourceNotProxied) {
 		t.Fatalf("Evaluate(PLAIN_KEY) = %v; want ErrProfileRefused, a name the policy does not serve, naming %s", err, policy.ReasonProfileSourceNotProxied)
 	}
@@ -439,7 +439,7 @@ func TestAProfileNamedForAnotherStoredSecretRefusesBoth(t *testing.T) {
 	if refusal := set.Refused[policytest.ID("TAKEN_KEY")]; refusal.Reason != policy.ReasonProfileNameTaken || refusal.Owner != appOwner {
 		t.Errorf("the stored TAKEN_KEY's refusal = %+v; want %s with its owner", refusal, policy.ReasonProfileNameTaken)
 	}
-	if _, err := set.Evaluate("TAKEN_KEY", policy.Requester{Operator: appOwner}); !errors.Is(err, policy.ErrProfileRefused) {
+	if _, err := set.Evaluate("TAKEN_KEY", policy.Requester{Operator: appOwner}, policy.Lifetime{}); !errors.Is(err, policy.ErrProfileRefused) {
 		t.Errorf("Evaluate(TAKEN_KEY) = %v; want ErrProfileRefused", err)
 	}
 	servedProfile(t, set, "GITHUB_READ")
@@ -487,7 +487,7 @@ func TestWithholdingASourceWithholdsItsProfiles(t *testing.T) {
 		{[]string{appSourceName}, policy.Approval},
 		{[]string{"GITHUB_READ"}, policy.Approval},
 	} {
-		d, err := set.Evaluate("GITHUB_READ", policy.Requester{Operator: appOwner, Withheld: row.withheld})
+		d, err := set.Evaluate("GITHUB_READ", policy.Requester{Operator: appOwner, Withheld: row.withheld}, policy.Lifetime{})
 		if err != nil || d.Outcome != row.want || (row.want == policy.Approval && d.Approver != appOwner) {
 			t.Errorf("Evaluate(GITHUB_READ) withholding %v = %+v, %v; want %s", row.withheld, d, err, row.want)
 		}
@@ -502,7 +502,7 @@ func TestWithholdingASourceWithholdsItsProfiles(t *testing.T) {
 		{[]string{"github.alice.read"}, policy.Approval},
 		{[]string{"github.alice"}, policy.Approval},
 	} {
-		d, err := wordSet.Evaluate("github.alice.push", policy.Requester{Operator: alice, Withheld: row.withheld})
+		d, err := wordSet.Evaluate("github.alice.push", policy.Requester{Operator: alice, Withheld: row.withheld}, policy.Lifetime{})
 		if err != nil || d.Outcome != row.want || (row.want == policy.Approval && d.Approver != alice) {
 			t.Errorf("Evaluate(github.alice.push) withholding %v = %+v, %v; want %s", row.withheld, d, err, row.want)
 		}
@@ -623,7 +623,7 @@ func TestASourceIsServedOnlyThroughItsProfiles(t *testing.T) {
 		if got := set.ProfilesOf(row.source); !slices.Equal(got, row.profiles) {
 			t.Errorf("ProfilesOf(%s) = %v; want %v", row.source, got, row.profiles)
 		}
-		_, err := set.Evaluate(row.source, policy.Requester{Operator: appOwner})
+		_, err := set.Evaluate(row.source, policy.Requester{Operator: appOwner}, policy.Lifetime{})
 		if !errors.Is(err, policy.ErrServedOnlyAsProfiles) || !errors.Is(err, policy.ErrUnknownSecret) {
 			t.Errorf("Evaluate(%s) = %v; want ErrServedOnlyAsProfiles, a name the policy does not serve", row.source, err)
 			continue
@@ -658,7 +658,7 @@ func TestAProfileOfTheSourcesOwnNameServesThatName(t *testing.T) {
 	if got.GitHubOwners != "acme" || got.ProfileDigest != profiles.Digest(appSourceName) || got.Type() != policy.TypeGitHubApp {
 		t.Errorf("%s = %+v; want the profile's account acme and digest %s", appSourceName, got, profiles.Digest(appSourceName))
 	}
-	if d, err := set.Evaluate(appSourceName, policy.Requester{Operator: appOwner}); err != nil || d.Outcome != policy.Automatic {
+	if d, err := set.Evaluate(appSourceName, policy.Requester{Operator: appOwner}, policy.Lifetime{}); err != nil || d.Outcome != policy.Automatic {
 		t.Errorf("Evaluate(%s) = %+v, %v; want automatic", appSourceName, d, err)
 	}
 	servedProfile(t, set, "GITHUB_READ")
@@ -684,7 +684,7 @@ func TestAGitHubAppWithNoProfileIsRefusedByName(t *testing.T) {
 			if refusal, refused := set.Refused[policytest.ID("github.alice")]; refused {
 				t.Errorf("github.alice is in Set.Refused: %+v; want no entry for an App served through its words", refusal)
 			}
-			_, err := set.Evaluate("github.alice", policy.Requester{Operator: alice})
+			_, err := set.Evaluate("github.alice", policy.Requester{Operator: alice}, policy.Lifetime{})
 			if !errors.Is(err, policy.ErrProfileRefused) || !strings.Contains(err.Error(), policy.ReasonGitHubAppByName) {
 				t.Fatalf("Evaluate(github.alice) = %v; want ErrProfileRefused naming %s", err, policy.ReasonGitHubAppByName)
 			}
@@ -725,7 +725,7 @@ func TestAProfileOfAValueRefusedSourceNamesTheSourcesReason(t *testing.T) {
 	t.Run("RefuseValue on a word refuses its App and withdraws its words", func(t *testing.T) {
 		wordCur := policytest.Current(t, memory.New(aliceApp(policy.TierAgent)), daemonService)
 		servedProfile(t, wordCur.Get(), "github.alice.read")
-		wordCur.RefuseValue(t.Context(), "github.alice.read", wordCur.Get().ValueVersion("github.alice.read"), policy.TypeGitHubApp, errors.New("bad app key"))
+		wordCur.RefuseValue(t.Context(), valueUnder(wordCur.Get(), "github.alice.read"), errors.New("bad app key"))
 		wordSet := wordCur.Get()
 		if refusal := wordSet.Refused[policytest.ID("github.alice")]; refusal.Reason != policy.ReasonValueMalformed || refusal.Detail != "bad app key" {
 			t.Fatalf("RefuseValue(github.alice.read) left github.alice refused %+v; want %s with detail bad app key", refusal, policy.ReasonValueMalformed)
@@ -903,7 +903,7 @@ func TestRereadingAWordRereadsItsApp(t *testing.T) {
 			if err != nil || lk.Served || lk.Reason != policy.ReasonAbsent {
 				t.Errorf("RefreshOne(github.alice.read) = %+v, %v; want it absent, as no secret of that name is served", lk, err)
 			}
-			if _, err := cur.Get().Evaluate("github.alice.read", policy.Requester{Operator: alice}); !errors.Is(err, policy.ErrUnknownSecret) {
+			if _, err := cur.Get().Evaluate("github.alice.read", policy.Requester{Operator: alice}, policy.Lifetime{}); !errors.Is(err, policy.ErrUnknownSecret) {
 				t.Errorf("Evaluate(github.alice.read) = %v; want ErrUnknownSecret, which the reread must answer alike", err)
 			}
 			if got := slices.Sorted(slices.Values(lk.Moved)); !slices.Equal(got, row.want) {
@@ -1019,7 +1019,7 @@ func TestEveryPublishedSetHoldsTheProfiles(t *testing.T) {
 	}
 	holds("a reread", "")
 
-	cur.RefuseValue(t.Context(), "GITHUB_READ", cur.Get().ValueVersion("GITHUB_READ"), policy.TypeGitHubApp, nil)
+	cur.RefuseValue(t.Context(), valueUnder(cur.Get(), "GITHUB_READ"), nil)
 	if refusal := cur.Get().Refused[policytest.ID(appSourceName)]; refusal.Reason != policy.ReasonValueMalformed {
 		t.Fatalf("RefuseValue(GITHUB_READ) left its source's refusal %+v; want %s", refusal, policy.ReasonValueMalformed)
 	}

@@ -1,9 +1,12 @@
 package main
 
 import (
+	"crypto/rand"
+	"crypto/rsa"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"io"
 	"net/http"
 	"net/url"
@@ -98,6 +101,11 @@ type airlockRereadExtras struct {
 	secrets  []string
 	env      []string
 	upstream *proxyrulestest.Service
+	// apps opts the rig's profiles file into the conversion, naming every GitHub App it moves
+	// (policytest.PolicyStore). A raised generation, or a first start, converts nothing by itself:
+	// a rig that reads the policy store's rows names its Apps here, and one that leaves this nil
+	// stays on the rules from before the policy store.
+	apps []string
 }
 
 func startAirlockRereadWith(t *testing.T, extras airlockRereadExtras, hosts []string, profiles ...string) *airlockRereadRig {
@@ -140,7 +148,7 @@ func startAirlockRereadWith(t *testing.T, extras airlockRereadExtras, hosts []st
 		"BROKER_AIRLOCK_CA_KEY_FILE=" + keyFile,
 		"BROKER_AIRLOCK_LISTEN_ADDR=127.0.0.1:0",
 		"BROKER_AIRLOCK_TEST_RESOLVE=" + strings.Join(resolve, " "),
-		"BROKER_PROFILES_FILE=" + profilesFile(t, policytest.KindsFileOf(rereadKinds(t, hosts, allow), profiles...)),
+		"BROKER_PROFILES_FILE=" + profilesFile(t, rereadProfilesFile(policytest.KindsFileOf(rereadKinds(t, hosts, allow), profiles...), extras.apps)),
 	}, env...)})
 	requireHealthy(t, broker.Addr)
 	r.broker, r.certFile, r.proxyAddr = broker, certFile, airlockProxyAddr(t, broker)
@@ -148,6 +156,15 @@ func startAirlockRereadWith(t *testing.T, extras airlockRereadExtras, hosts []st
 	r.pod = r.api.enroll(r.api.logIn(rereadService, rereadLoginAccount), "airlock-pod", rereadPodAccount, "")
 	r.db = connectToBroker(t, databaseURL)
 	return r
+}
+
+// rereadProfilesFile is file, with the conversion opted into for apps where apps is not nil. An
+// empty list is a statement that the deployment has no GitHub App, and is written as one.
+func rereadProfilesFile(file string, apps []string) string {
+	if apps == nil {
+		return file
+	}
+	return policytest.PolicyStore(file, apps...)
 }
 
 func (r *airlockRereadRig) writeSecrets(extra ...string) {
@@ -291,7 +308,13 @@ func TestARereadOfAGitHubAppSourceDropsItsProfilesTokensOnlyWhenItMovedItsValue(
 		t.Fatalf("start the GitHub stand-in: %v", err)
 	}
 	t.Cleanup(service.Close)
-	service.AnswerWith(proxyrulestest.NewGitHubStand(proxyrulestest.GitHubOptions{Installations: map[string]int64{"acme-org": 7}}).Answer)
+	// Repositories, by bare name, because the conversion's gate samples the repositories each
+	// converted profile's account holds and reports an account with none as a population it
+	// could not read.
+	service.AnswerWith(proxyrulestest.NewGitHubStand(proxyrulestest.GitHubOptions{
+		Installations: map[string]int64{"acme-org": 7},
+		Repositories:  map[string][]string{"acme-org": {"widgets"}},
+	}).Answer)
 	tokenRequests := func() int {
 		asked := 0
 		for _, seen := range service.Requests() {
@@ -304,7 +327,8 @@ func TestARereadOfAGitHubAppSourceDropsItsProfilesTokensOnlyWhenItMovedItsValue(
 	value := policytest.TypeValue(policy.TypeGitHubApp)
 	r := startAirlockRereadWith(t, airlockRereadExtras{
 		secrets: []string{rereadAppSecret(t, value)},
-		env:     []string{"BROKER_AIRLOCK_TEST_GITHUB_API_BASE=" + service.URL()},
+		env:     []string{"BROKER_AIRLOCK_TEST_GITHUB_API_BASE=" + service.URL(), gateOwnerTableEnv(t, map[string]string{"AIRLOCK_APP": ada})},
+		apps:    []string{"AIRLOCK_APP"},
 	}, []string{boundHost}, `{"name": "AIRLOCK_APP_READ", "source": "AIRLOCK_APP",
 		"github": {"accounts": ["acme-org"], "permissions": {"contents": "read", "metadata": "read"}, "value": "token"}}`)
 	app := r.grant("AIRLOCK_APP_READ")
@@ -325,5 +349,129 @@ func TestARereadOfAGitHubAppSourceDropsItsProfilesTokensOnlyWhenItMovedItsValue(
 	r.requireReads(app, 2, "after a reread that found a new version of the App's value")
 	if asked := tokenRequests(); asked != minted+1 {
 		t.Fatalf("GitHub was asked for %d tokens after that reread; want one, the proxy's mint from the new value", asked-minted)
+	}
+}
+
+// rereadAppID is the App id of each value rereadAppValue makes.
+const rereadAppID = "123456"
+
+// rereadAppValue is a stored GitHub App value with a private key of its own, and the public half of that key.
+func rereadAppValue(t *testing.T) (value string, public *rsa.PublicKey) {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("make an App key: %v", err)
+	}
+	encoded := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
+	raw, err := json.Marshal(map[string]string{"app_id": rereadAppID, "private_key": string(encoded)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw), &key.PublicKey
+}
+
+// TestARereadOfAReplacedKeyDropsTheHeldToken: the private key of an App is replaced in the secret store, and a
+// session has its name read again. No policy revision commits. The token the proxy spent until then is dropped:
+// the next call of the same grant reads the App's value, asks GitHub for one token with a JSON Web Token the new
+// key signed, and carries that token.
+//
+// Its control is the source mutant cipherd-reread-drops-no-held-value.
+func TestARereadOfAReplacedKeyDropsTheHeldToken(t *testing.T) {
+	t.Parallel()
+	const boundHost = "key.airlock.test"
+	github, err := proxyrulestest.NewService(proxyrulestest.ServiceOptions{Plain: true})
+	if err != nil {
+		t.Fatalf("start the GitHub stand-in: %v", err)
+	}
+	t.Cleanup(github.Close)
+	github.AnswerWith(proxyrulestest.NewGitHubStand(proxyrulestest.GitHubOptions{
+		Installations:  map[string]int64{"acme-org": 7},
+		Repositories:   map[string][]string{"acme-org": {"widgets"}},
+		DistinctTokens: true,
+	}).Answer)
+	upstream, err := proxyrulestest.NewService(proxyrulestest.ServiceOptions{Hosts: []string{boundHost}})
+	if err != nil {
+		t.Fatalf("start the stand-in service: %v", err)
+	}
+	t.Cleanup(upstream.Close)
+	value, key := rereadAppValue(t)
+	replacement, replacementKey := rereadAppValue(t)
+	r := startAirlockRereadWith(t, airlockRereadExtras{
+		secrets:  []string{rereadAppSecret(t, value)},
+		env:      []string{"BROKER_AIRLOCK_TEST_GITHUB_API_BASE=" + github.URL(), gateOwnerTableEnv(t, map[string]string{"AIRLOCK_APP": ada})},
+		upstream: upstream,
+		apps:     []string{"AIRLOCK_APP"},
+	}, []string{boundHost}, `{"name": "AIRLOCK_APP_READ", "source": "AIRLOCK_APP",
+		"github": {"accounts": ["acme-org"], "permissions": {"contents": "read", "metadata": "read"}, "value": "token"}}`)
+	r.broker.AwaitRecord(t, policy.PolicyConversionMessage, nil)
+
+	// served is one call of the grant, which must reach the service once: the credential it arrived with.
+	served := func(what string, app proxied, path string) string {
+		t.Helper()
+		sent := len(upstream.Requests())
+		answer, body, _ := cacheCall(t, app, boundHost, path)
+		reached := upstream.Requests()[sent:]
+		if answer.StatusCode != http.StatusOK || len(reached) != 1 {
+			t.Fatalf("%s = %d (%s) with %d requests at the service; want 200 and one", what, answer.StatusCode, body, len(reached))
+		}
+		return reached[0].Header.Get("Authorization")
+	}
+	// tokensAsked is how many tokens GitHub was asked for after its first from requests. Each App token it was
+	// shown since then must be signed by want.
+	tokensAsked := func(what string, from int, want *rsa.PublicKey) (asked int) {
+		t.Helper()
+		for _, seen := range github.Requests()[from:] {
+			token, _ := strings.CutPrefix(seen.Header.Get("Authorization"), "Bearer ")
+			if strings.Count(token, ".") != 2 {
+				continue
+			}
+			if issuer, _, err := proxyrulestest.AppJWTClaims(want, token); err != nil || issuer != rereadAppID {
+				t.Fatalf("%s: %s %s carries a token of App %q that the expected key does not verify: %v", what, seen.Method, seen.Path, issuer, err)
+			}
+			if seen.Method == http.MethodPost && strings.HasSuffix(seen.Path, "/access_tokens") {
+				asked++
+			}
+		}
+		return asked
+	}
+	revision := func() (now int64) {
+		t.Helper()
+		if err := r.db.QueryRow(testwait.Context(t), `select revision from policy_head where singleton`).Scan(&now); err != nil {
+			t.Fatalf("read the policy's revision: %v", err)
+		}
+		return now
+	}
+
+	from := len(github.Requests())
+	app := r.grant("AIRLOCK_APP_READ")
+	first := served("the first call", app, "/v1/first")
+	if asked := tokensAsked("the first call", from, key); asked != 1 {
+		t.Fatalf("GitHub was asked for %d tokens by the grant and its first call; want one", asked)
+	}
+	reads := r.proxyReads(app)
+	from = len(github.Requests())
+	if again := served("a second call", app, "/v1/second"); again != first || len(github.Requests()) != from {
+		t.Fatalf("a second call carried the first call's token: %t, with %d requests to GitHub; want that token and none", again == first, len(github.Requests())-from)
+	}
+	r.requireReads(app, reads, "for a second call: the answer is held")
+
+	committed := revision()
+	from = len(github.Requests())
+	r.writeSecrets(rereadAppSecret(t, replacement))
+	r.reread("AIRLOCK_APP")
+	third := served("the call after the reread", app, "/v1/third")
+	r.requireReads(app, reads+1, "after a reread that found the App's new key")
+	if asked := tokensAsked("the call after the reread", from, replacementKey); asked != 1 {
+		t.Fatalf("GitHub was asked for %d tokens after the reread; want one", asked)
+	}
+	if third == first {
+		t.Fatal("the call after the reread carried the token of the replaced key; want a token that is not that one")
+	}
+	if now := revision(); now != committed {
+		t.Fatalf("the policy is at revision %d and was at %d before the reread; this test rests on a reread that commits none", now, committed)
+	}
+	var live bool
+	if err := r.db.QueryRow(testwait.Context(t), `select revoked_at is null from grants where id=$1`, app.grantID).Scan(&live); err != nil || !live {
+		t.Fatalf("after the reread the grant is live: %t, %v; want the same grant live", live, err)
 	}
 }

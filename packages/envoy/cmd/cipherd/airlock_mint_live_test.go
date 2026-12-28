@@ -43,7 +43,13 @@ func TestTheBinaryReleasesAnAirlockNameWithoutMintingIt(t *testing.T) {
 		t.Fatalf("start the GitHub stand-in: %v", err)
 	}
 	t.Cleanup(github.Close)
-	github.AnswerWith(proxyrulestest.NewGitHubStand(proxyrulestest.GitHubOptions{Installations: map[string]int64{"acme-org": 7}, DistinctTokens: true}).Answer)
+	// Repositories, by bare name, for the conversion's gate: it samples what each converted
+	// profile's account holds, and an account with none is a population it could not read.
+	github.AnswerWith(proxyrulestest.NewGitHubStand(proxyrulestest.GitHubOptions{
+		Installations:  map[string]int64{"acme-org": 7},
+		Repositories:   map[string][]string{"acme-org": {"widgets", "proofs"}},
+		DistinctTokens: true,
+	}).Answer)
 	counts := func() (tokens, revokes int) {
 		for _, seen := range github.Requests() {
 			switch {
@@ -62,8 +68,9 @@ func TestTheBinaryReleasesAnAirlockNameWithoutMintingIt(t *testing.T) {
 	t.Cleanup(upstream.Close)
 	r := startAirlockRereadWith(t, airlockRereadExtras{
 		secrets:  []string{rereadAppSecret(t, policytest.TypeValue(policy.TypeGitHubApp))},
-		env:      []string{"BROKER_AIRLOCK_TEST_GITHUB_API_BASE=" + github.URL()},
+		env:      []string{"BROKER_AIRLOCK_TEST_GITHUB_API_BASE=" + github.URL(), gateOwnerTableEnv(t, map[string]string{"AIRLOCK_APP": ada})},
 		upstream: upstream,
+		apps:     []string{"AIRLOCK_APP"},
 	}, []string{boundHost},
 		`{"name": "AIRLOCK_APP_READ", "source": "AIRLOCK_APP",
 		"github": {"accounts": ["acme-org"], "permissions": {"contents": "read", "metadata": "read"}, "value": "token"}}`,

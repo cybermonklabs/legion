@@ -117,7 +117,8 @@ func TestAValueRefusedBetweenTheCaptureAndTheChainCheckPausesAJudgedGrant(t *tes
 	judged := judgedGrant(t, m, session, key, 600, "LOGIN_KEY")
 	capture := captureRecords(m)
 	arm := armedFetch(m, func(ctx context.Context) {
-		m.Policy.RefuseValue(ctx, "LOGIN_KEY", m.Policy.Get().ValueVersion("LOGIN_KEY"), policy.TypeGoogleLogin, errors.New("the stored value does not parse"))
+		set := m.Policy.Get()
+		m.Policy.RefuseValue(ctx, policy.StoredValue{Set: set, Name: "LOGIN_KEY", Source: set.Secrets["LOGIN_KEY"].Source, Version: set.ValueVersion("LOGIN_KEY")}, errors.New("the stored value does not parse"))
 	})
 	arm()
 	release, err := m.Values(t.Context(), judged, session, ReleaseCall{})

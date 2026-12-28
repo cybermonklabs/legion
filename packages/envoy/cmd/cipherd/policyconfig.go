@@ -22,12 +22,15 @@ const (
 	policyConfigSettingsCommand   = "settings"
 	policyConfigDescriptorCommand = "descriptor"
 	settingsJSONFlag              = "settings-json"
+	descriptorProfilesFlag        = "profiles"
+	descriptorHeadFlag            = "head-descriptor-version"
+	policyCandidateForm           = " [--" + descriptorProfilesFlag + " <candidate file> --" + descriptorHeadFlag + " <n>]"
 )
 
-const policyConfigForm = policyConfigCommand + " " + policyConfigSettingsCommand + "|" + policyConfigDescriptorCommand + " --" + settingsJSONFlag + " <file>"
+const policyConfigForm = policyConfigCommand + " " + policyConfigSettingsCommand + "|" + policyConfigDescriptorCommand + " --" + settingsJSONFlag + " <file>" + policyCandidateForm
 
 const policyConfigUsage = "broker: usage: broker " + policyConfigCommand + " " + policyConfigSettingsCommand + ", with no argument, or broker " +
-	policyConfigCommand + " " + policyConfigDescriptorCommand + " --" + settingsJSONFlag + " <file>, one JSON object naming each setting " +
+	policyConfigCommand + " " + policyConfigDescriptorCommand + " --" + settingsJSONFlag + " <file>" + policyCandidateForm + ", the settings file one JSON object naming each setting " +
 	policyConfigCommand + " " + policyConfigSettingsCommand + " prints and nothing else, each a string, \"\" for a setting left unset"
 
 const policyDescriptorName = policyConfigCommand + " " + policyConfigDescriptorCommand
@@ -55,12 +58,24 @@ func runPolicyDescriptor(args []string, stdout, stderr io.Writer) int {
 	flags.SetOutput(stderr)
 	flags.Usage = func() { fmt.Fprintln(stderr, policyConfigUsage) }
 	file := flags.String(settingsJSONFlag, "", "the settings file: one JSON object naming each setting policy-config settings prints, each a string, \"\" for a setting left unset")
+	profilesPath := flags.String(descriptorProfilesFlag, "", "the profiles file of the candidate the digest is for, \"\" for a broker that reads none; with --"+descriptorHeadFlag)
+	head := flags.Int(descriptorHeadFlag, 0, "the descriptor version of the policy head the candidate raises, 0 for a database with none; with --"+descriptorProfilesFlag)
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
+	given := map[string]bool{}
+	flags.Visit(func(f *flag.Flag) { given[f.Name] = true })
 	path := strings.TrimSpace(*file)
 	if flags.NArg() != 0 || path == "" {
 		flags.Usage()
+		return 2
+	}
+	if given[descriptorProfilesFlag] != given[descriptorHeadFlag] {
+		fmt.Fprintf(stderr, "%s: --%s and --%s go together: the version of a candidate rests on both\n", policyDescriptorName, descriptorProfilesFlag, descriptorHeadFlag)
+		return 2
+	}
+	if *head < 0 || *head > policy.DescriptorVersion {
+		fmt.Fprintf(stderr, "%s: --%s %d is no version this binary reads: give 1 to %d, or 0 for a database with no head\n", policyDescriptorName, descriptorHeadFlag, *head, policy.DescriptorVersion)
 		return 2
 	}
 	settings, faults := readSettingsFile(path)
@@ -76,7 +91,18 @@ func runPolicyDescriptor(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "%s: --%s %s: %v\n", policyDescriptorName, settingsJSONFlag, path, err)
 		return 1
 	}
-	line, err := descriptorLine(inputs)
+	version := policy.DescriptorVersion
+	if given[descriptorHeadFlag] {
+		var candidate policy.Profiles
+		if candidatePath := strings.TrimSpace(*profilesPath); candidatePath != "" {
+			if candidate, err = readProfilesFile(candidatePath, policy.ParseProfiles); err != nil {
+				fmt.Fprintf(stderr, "%s: --%s: %v\n", policyDescriptorName, descriptorProfilesFlag, err)
+				return 1
+			}
+		}
+		version = policy.CandidateDescriptorVersion(*head, candidate.ConvertsPolicy())
+	}
+	line, err := descriptorLine(inputs, version)
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: %v\n", policyDescriptorName, err)
 		return 1
@@ -118,12 +144,14 @@ func readSettingsFile(path string) (map[string]string, []string) {
 	return settings, faults
 }
 
-func descriptorLine(inputs config.PolicyInputs) ([]byte, error) {
-	_, digest, err := inputs.Configuration.Descriptor()
+// descriptorLine is the line of one descriptor version, which is the newest but for a candidate
+// that converts nothing over an unconverted head (policy.CandidateDescriptorVersion).
+func descriptorLine(inputs config.PolicyInputs, version int) ([]byte, error) {
+	_, digest, err := inputs.Configuration.DescriptorOf(version)
 	if err != nil {
 		return nil, err
 	}
-	members, err := inputs.Configuration.Inputs(policy.DescriptorVersion)
+	members, err := inputs.Configuration.Inputs(version)
 	if err != nil {
 		return nil, err
 	}
@@ -132,7 +160,7 @@ func descriptorLine(inputs config.PolicyInputs) ([]byte, error) {
 		Version   int                       `json:"descriptor_version"`
 		Digest    string                    `json:"digest"`
 		Inputs    map[string]jsontext.Value `json:"inputs"`
-	}{inputs.Defaulted, policy.DescriptorVersion, digest, members})
+	}{inputs.Defaulted, version, digest, members})
 }
 
 type configDescriptor struct {

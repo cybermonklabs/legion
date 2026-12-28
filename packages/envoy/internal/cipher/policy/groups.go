@@ -33,8 +33,26 @@ func (s *Set) GroupNames() []string {
 	return slices.Compact(names)
 }
 
-// Groups answers the group reader the set's decisions ask (Loader.Groups), and nil for a set no
-// Current published, which admits nobody to a group.
+// Groups answers the group reader the set's decisions ask (Loader.Groups), and nil only for a set
+// built with no reader, which admits nobody to a group.
 func (s *Set) Groups() record.Groups {
 	return s.groups
+}
+
+// PolicyGroups is the bare address of every group the revision's policies name
+// (CredentialPolicies.Groups answers each as group:<address>), which is the form the group reader
+// wants, as Set.GroupNames answers a tag's. A group only a converted policy names is read as a
+// tag-named group is, so its members are decided on their real membership and not on none.
+func PolicyGroups(policies CredentialPolicies) []string {
+	if policies == nil {
+		return nil
+	}
+	named := policies.Groups()
+	addresses := make([]string, 0, len(named))
+	for _, name := range named {
+		if address, ok := record.GroupOf(name); ok {
+			addresses = append(addresses, address)
+		}
+	}
+	return addresses
 }

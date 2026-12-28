@@ -9,11 +9,12 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
+	"github.com/sjawhar/envoy/internal/cipher/store"
 )
 
 // SweepRecoveredMessage is logged, at INFO, by Tick for one of its sweeps on the first run of that
 // sweep that succeeds after one that failed, followed by sweep=<the sweep's name in sweeps>. One
-// message names the recovery of all eight sweeps, the sweep field saying which, so one text finds
+// message names the recovery of all nine sweeps, the sweep field saying which, so one text finds
 // every recovery in the log. No broker metric counts a sweep or its outcome, and no alert this
 // repository describes reads these lines: a sweep's failures and recoveries are read in the log.
 //
@@ -23,7 +24,7 @@ import (
 // writes two lines for each sweep, not one every BROKER_SWEEP_SECONDS.
 const SweepRecoveredMessage = "broker sweeper: a sweep that failed succeeded again"
 
-// sweep is one of the eight sweeps Tick runs, in Tick's order: an index into sweeps and into
+// sweep is one of the nine sweeps Tick runs, in Tick's order: an index into sweeps and into
 // Sweeper.failing.
 type sweep int
 
@@ -36,6 +37,7 @@ const (
 	sweepRetireIssuerKeys
 	sweepExpiredBrowserSessions
 	sweepEndedGrantPlaceholders
+	sweepRequestDecisions
 )
 
 // sweeps names each sweep: name is the sweep field of both of its lines, and failed the message
@@ -49,6 +51,7 @@ var sweeps = [...]struct{ name, failed string }{
 	sweepRetireIssuerKeys:       {"retire-issuer-keys", "broker sweeper: retire unused issuer keys"},
 	sweepExpiredBrowserSessions: {"expired-browser-sessions", "broker sweeper: delete expired browser sessions"},
 	sweepEndedGrantPlaceholders: {"ended-grant-placeholders", "broker sweeper: delete the placeholders of grants that have ended"},
+	sweepRequestDecisions:       {"request-decisions", "broker sweeper: delete GitHub request decisions past their 30 days"},
 }
 
 // Sweeper is the one thing that ends what no human decides: every tick it ends the enrollments
@@ -58,12 +61,13 @@ var sweeps = [...]struct{ name, failed string }{
 // BROKER_SIGNIN=off each pending one a broker with sign-in on left or leaves, under the committed
 // policy head alone (Machine.denyUndecidable), expires overdue pending machine logins,
 // deletes spent OAuth state (oauthstore.Store.Sweep), retires unused issuer keys
-// (oauthstore.Store.RetireIssuerKeys), deletes expired browser sessions, and
-// deletes the airlock placeholders of grants that have ended — all
-// read fresh from Postgres, never from memory, so a restart resumes exactly where the rows are. A
-// lease that ran out while no broker was serving is not lapsed (enroll.Service.EndLapsed), so the
-// first sweep after an outage never ends it for that: the broker's serving clock
-// (enroll.ServingClock) gives it the time back instead.
+// (oauthstore.Store.RetireIssuerKeys), deletes expired browser sessions, deletes the airlock
+// placeholders of grants that have ended, and deletes the GitHub request decisions past their
+// thirty days (store.Store.SweepRequestDecisions) — all read fresh from Postgres, never from
+// memory, so a restart resumes exactly where the rows are. A lease that ran out while no broker
+// was serving is not lapsed (enroll.Service.EndLapsed), so the first sweep after an outage never
+// ends it for that: the broker's serving clock (enroll.ServingClock) gives it the time back
+// instead.
 type Sweeper struct {
 	Enrollments   *enroll.Service
 	Machine       *Machine
@@ -96,7 +100,8 @@ func (s *Sweeper) Run(ctx context.Context) {
 // Tick runs one sweep: lapsed enrollments, then the dormant enrollments whose carry window
 // passed, then agent_secret requests, then machine logins, then
 // spent OAuth state, then unused issuer keys, then expired browser sessions, then the airlock
-// placeholders of grants that have ended. Each
+// placeholders of grants that have ended, then the GitHub request decisions past their thirty
+// days, once the served store has converted. Each
 // sweep's own failure does not stop the others — they share nothing but the ticker — and is
 // logged when it starts a run of failures, not at every tick of that run (settle).
 // Lapsed enrollments go first, so a request whose session is gone is cancelled with it rather
@@ -124,7 +129,7 @@ func (s *Sweeper) Tick(ctx context.Context) {
 	denied, deniedErr := s.Machine.denyUndecidable(ctx, now)
 	s.settle(ctx, sweepPendingRequests, errors.Join(err, deniedErr))
 	for _, ended := range []struct {
-		requests []endedRequest
+		requests []store.EndedRequest
 		state    string
 	}{{expired, "expired"}, {denied, "denied"}} {
 		for _, r := range ended.requests {
@@ -145,6 +150,29 @@ func (s *Sweeper) Tick(ctx context.Context) {
 	s.settle(ctx, sweepEndedGrantPlaceholders, err)
 	if err == nil && deleted > 0 {
 		s.logger().Info("broker sweeper: deleted the placeholders of grants that have ended", "count", deleted)
+	}
+	s.sweepDecisions(ctx, now)
+}
+
+// sweepDecisions deletes the GitHub request decisions past their days, and writes nothing while the
+// served set has converted nothing: a store that has not converted holds no decision row, and it
+// takes no write of the policy store's before the explicit conversion. It reads the set once, and
+// the one way it can be wrong is safe. A process still serving the set from before a conversion
+// that has just committed skips one sweep, which deletes nothing that the next one does not. The
+// reverse cannot happen: a set answers converted only from a recorded conversion or from rows at a
+// committed revision (policy's hasConverted), both of which a conversion writes and no path takes
+// away, so no set says converted of a store that has not. A Machine with no policy reader cannot
+// say the store is unconverted, so it sweeps. A skipped sweep is a sweep that did not fail, which
+// is how settle records it.
+func (s *Sweeper) sweepDecisions(ctx context.Context, now time.Time) {
+	if s.Machine.Policy != nil && s.Machine.Policy.Get().Unconverted() {
+		s.settle(ctx, sweepRequestDecisions, nil)
+		return
+	}
+	deleted, err := s.Machine.Store.SweepRequestDecisions(ctx, now.Add(-requestDecisionsKept))
+	s.settle(ctx, sweepRequestDecisions, err)
+	if err == nil && deleted > 0 {
+		s.logger().Info("broker sweeper: deleted GitHub request decisions past their 30 days", "count", deleted)
 	}
 }
 

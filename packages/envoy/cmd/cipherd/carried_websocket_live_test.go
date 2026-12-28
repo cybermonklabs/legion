@@ -158,10 +158,12 @@ func carriedFirstRead(t *testing.T, r *airlockRereadRig, sent, answered time.Tim
 			return false, true
 		}
 		var blocked bool
+		// The statement is matched by its opening: pg_stat_activity keeps the first
+		// track_activity_query_size bytes of it, 1024 by default, and its where clause is past them.
 		if err := r.db.QueryRow(t.Context(), `select exists (
 			select 1 from pg_stat_activity where datname=current_database()
 			and $1=any(pg_blocking_pids(pid)) and query like $2)`,
-			pid, "%where p.placeholder_sha256 = $1%").Scan(&blocked); err != nil {
+			pid, "select p.grant_id, g.enrollment_id, g.request_id%").Scan(&blocked); err != nil {
 			t.Fatal(err)
 		}
 		return blocked, blocked

@@ -2,8 +2,8 @@ package store
 
 import (
 	"context"
-	"maps"
 	"fmt"
+	"maps"
 	"strings"
 	"testing"
 	"testing/fstest"

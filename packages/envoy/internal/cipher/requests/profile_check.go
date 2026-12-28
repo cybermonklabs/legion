@@ -132,7 +132,7 @@ func (m *Machine) checkProfiles(ctx context.Context, principal SessionPrincipal,
 		m.skippedNarrowingCheck(enr.ID, "", "the requester could not be read", err)
 		return false, nil
 	}
-	e, err := m.evaluate(set, names, requester, reason)
+	e, err := m.evaluate(set, names, requester, reason, policy.Token{Narrowed: target})
 	if err != nil || e.state != "pending" {
 		return false, nil
 	}

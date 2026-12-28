@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -201,9 +202,10 @@ func requireEndedByTheHead(t *testing.T, m *Machine, grantID string) {
 
 // behindScene is one fenced path on a replica behind the head: m is the replica, on its own
 // policy, which reads the store through view (behind); ahead is the other replica's policy; local
-// is the store both read. narrow is the change of the store whose revision refuses act; act drives
-// the path through m; allowed holds what act did under a revision that still allows it, head, and
-// refused what act answered under one that refuses it.
+// is the store both read. narrow is the change of the store whose revision refuses act, and
+// narrowsRows says that it changes the policy store's rows alone, which a replica behind takes from
+// the database with no listing; act drives the path through m; allowed holds what act did under a
+// revision that still allows it, head, and refused what act answered under one that refuses it.
 type behindScene struct {
 	m       *Machine
 	ahead   *policy.Current
@@ -213,16 +215,22 @@ type behindScene struct {
 	act     func(t *testing.T) error
 	allowed func(t *testing.T, head policyrev.Head, err error)
 	refused func(t *testing.T, head policyrev.Head, err error)
+	// narrowsRows is set beside a narrow of the policy store's rows alone.
+	narrowsRows bool
 }
 
 // newBehindScene is a behindScene of m, whose fixture loads file (fenceLoader), before its path.
 func newBehindScene(t *testing.T, m *Machine, file string) *behindScene {
 	t.Helper()
-	return behindSceneOf(t, m, fenceLoader(t, fixtureStore(m), file))
+	return newBehindSceneOf(t, m, fenceLoader(t, fixtureStore(m), file))
 }
 
-// behindSceneOf is newBehindScene for a fixture whose policy loader is, configure's.
-func behindSceneOf(t *testing.T, m *Machine, loader policy.Loader) *behindScene {
+// newBehindSceneOf is newBehindScene for a fixture whose loader is not fenceLoader's: configure's,
+// which carries the settings of its configuration, and the conversion's (appKeyConverted), which
+// carries the raised profiles file and the policy store's rows. The replica that falls behind must
+// load the fixture's own loader, or it binds a candidate of the generation before, and settings or
+// rows the head does not hold, against the head it starts at.
+func newBehindSceneOf(t *testing.T, m *Machine, loader policy.Loader) *behindScene {
 	t.Helper()
 	s := &behindScene{m: m, local: fixtureStore(m)}
 	s.ahead, s.view = behind(t, m, loader)
@@ -244,10 +252,39 @@ func (s *behindScene) notListed(name string) func(t *testing.T) {
 }
 
 // narrowedFixture is newAppFixture serving APP_KEY, the operator's agent-tier github-app secret,
-// through its own profile, with BROKER_GITHUB_APP_FIELD_SECRETS naming it, so a request carrying
-// a github_app field is granted it at once; its GitHub stand-in mints each token a narrowed release
-// asks for. It answers the scene and the session.
+// through its own profile, with an app-field permit of the operator, so a request of theirs
+// carrying a github_app field is granted it at once; its GitHub stand-in mints each token a
+// narrowed release asks for. Its narrowing is the one a converted credential takes, a change of
+// the policy store's rows (convertedAppKey.notListed), since the requesters tag every other row
+// here retags decides nothing once that credential's rows are written. It answers the scene,
+// whose narrow is set, and the session.
 func narrowedFixture(t *testing.T) (*behindScene, string, *GitHubAppNarrowing, func() string) {
+	t.Helper()
+	m, enr, key, _ := newAppFixture(t, "APP_KEY")
+	retag(t, m, requestTypeSecret("APP_KEY", policy.TypeGitHubApp, policy.TierAgent, ""))
+	converted := appKeyConverted(t, m, fieldOwnerPermit)
+	service, err := proxyrulestest.NewService(proxyrulestest.ServiceOptions{Plain: true})
+	if err != nil {
+		t.Fatalf("start the GitHub stand-in: %v", err)
+	}
+	t.Cleanup(service.Close)
+	service.AnswerWith(proxyrulestest.NewGitHubStand(proxyrulestest.GitHubOptions{Installations: map[string]int64{"acme": 41, "ada": 42}}).Answer)
+	app := secrets.GitHubApp{Base: service.URL()}
+	m.Minters = map[string]TypeMinter{policy.TypeGitHubApp: {Mint: app.Mint, Metadata: app.Metadata}}
+	s := newBehindSceneOf(t, m, converted.loader)
+	s.narrow, s.narrowsRows = converted.notListed(), true
+	return s, enr, &GitHubAppNarrowing{Owner: "ada", ReadOnly: true}, func() string { return signAsk(t, m, key, new(oneDay), nil, "APP_KEY") }
+}
+
+// unconvertedNarrowedFixture is narrowedFixture on the store before the conversion: newAppFixture
+// serving APP_KEY, the operator's agent-tier github-app secret, through its own profile, with
+// BROKER_GITHUB_APP_FIELD_SECRETS naming it, so a request carrying a github_app field is granted it
+// at once by the owner rule; its GitHub stand-in mints each token a narrowed release asks for. Both
+// replicas load the loader of that setting's generation (allowField), which reads no policy store,
+// so the store converts nothing and a retag of the requesters tag is what narrows the field
+// (notListed). It says which side it stands on and fails if the set says otherwise, and each of its
+// rows says so again after its catch-up. It answers the scene and the session.
+func unconvertedNarrowedFixture(t *testing.T) (*behindScene, string, *GitHubAppNarrowing, func() string) {
 	t.Helper()
 	m, enr, key, _ := newAppFixture(t, "APP_KEY")
 	retag(t, m, requestTypeSecret("APP_KEY", policy.TypeGitHubApp, policy.TierAgent, ""))
@@ -260,7 +297,8 @@ func narrowedFixture(t *testing.T) (*behindScene, string, *GitHubAppNarrowing, f
 	service.AnswerWith(proxyrulestest.NewGitHubStand(proxyrulestest.GitHubOptions{Installations: map[string]int64{"acme": 41, "ada": 42}}).Answer)
 	app := secrets.GitHubApp{Base: service.URL()}
 	m.Minters = map[string]TypeMinter{policy.TypeGitHubApp: {Mint: app.Mint, Metadata: app.Metadata}}
-	s := behindSceneOf(t, m, loader)
+	s := newBehindSceneOf(t, m, loader)
+	requireUnconverted(t, m)
 	return s, enr, &GitHubAppNarrowing{Owner: "ada", ReadOnly: true}, func() string { return signAsk(t, m, key, new(oneDay), nil, "APP_KEY") }
 }
 
@@ -268,7 +306,9 @@ func narrowedFixture(t *testing.T) (*behindScene, string, *GitHubAppNarrowing, f
 // drives it: a person's approval and denial on the approval page (ApplyPageDecision), the model
 // judge's (ApplyJudgeDecision, DenyJudged), Create's automatic grant and its reuse of a live grant,
 // Values and AirlockValues of a secret grant, and the github_app-narrowed request, its reuse and
-// its release (CreateNarrowed, ValuesNarrowed). AirlockValues' branch of the minted kinds hands
+// its release (CreateNarrowed, ValuesNarrowed), each on a converted store (narrowedFixture) and on
+// one that has converted nothing (unconvertedNarrowedFixture), where the two settings of the field
+// answer it. AirlockValues' branch of the minted kinds hands
 // over a capability of oauthstore's tokens and no policy grant, which is no part of the fence, and
 // no row drives it. Beside the model judge's approval and denial, two rows hold the judge to the
 // checks under the set its decision is fenced under: a refusal that a final check of the judge's
@@ -389,7 +429,7 @@ func behindRows() []behindRow {
 			s := newBehindScene(t, m, "")
 			req := pendingJudgeable(t, m, enr, key, "post the release notes", 600, "DEEL_API_KEY")
 			retag(t, m, retagged(t, local, "DEEL_API_KEY", policy.TagRequesters, "bob@example.com"))
-			if decision, _, _, err := m.JudgePolicy(t.Context(), enr, "DEEL_API_KEY"); err != nil || decision.Outcome != policy.Deny {
+			if decision, _, _, err := m.JudgePolicy(t.Context(), enr, "DEEL_API_KEY", record.Target{}); err != nil || decision.Outcome != policy.Deny {
 				t.Fatalf("the judge's policy check under the list naming another person = %+v, %v; want a denial", decision, err)
 			}
 			shown := m.scopeForDecision(t.Context(), *req.RecordID)
@@ -545,7 +585,6 @@ func behindRows() []behindRow {
 		{"create_narrowed", func(t *testing.T) *behindScene {
 			s, enr, narrowing, ask := narrowedFixture(t)
 			m, compact := s.m, ask()
-			s.narrow = s.notListed("APP_KEY")
 			var req Request
 			s.act = func(t *testing.T) (err error) {
 				req, err = m.CreateNarrowed(t.Context(), fixturePrincipal(t, m, enr), compact, "", *narrowing, "")
@@ -572,7 +611,6 @@ func behindRows() []behindRow {
 				t.Fatalf("CreateNarrowed(APP_KEY) = %+v, %v; want a grant at once", first, err)
 			}
 			original, compact := m.Policy.Get().Head.Revision, ask()
-			s.narrow = s.notListed("APP_KEY")
 			var req Request
 			s.act = func(t *testing.T) (err error) {
 				req, err = m.CreateNarrowed(t.Context(), fixturePrincipal(t, m, enr), compact, "", *narrowing, "")
@@ -600,7 +638,6 @@ func behindRows() []behindRow {
 				t.Fatalf("CreateNarrowed(APP_KEY) = %+v, %v; want a grant at once", granted, err)
 			}
 			grantID := *granted.GrantID
-			s.narrow = s.notListed("APP_KEY")
 			var release Release
 			s.act = func(t *testing.T) (err error) {
 				release, err = m.ValuesNarrowed(t.Context(), grantID, enr, ReleaseCall{}, *narrowing)
@@ -620,6 +657,93 @@ func behindRows() []behindRow {
 			}
 			return s
 		}},
+		// Three rows of the github_app field on the store before the conversion
+		// (unconvertedNarrowedFixture), where BROKER_GITHUB_APP_FIELD_SECRETS and the tags answer the
+		// field and a retag narrows it. Each holds its answer to that side after the catch-up.
+		{"create_narrowed_unconverted", func(t *testing.T) *behindScene {
+			s, enr, narrowing, ask := unconvertedNarrowedFixture(t)
+			m, compact := s.m, ask()
+			s.narrow = s.notListed("APP_KEY")
+			var req Request
+			s.act = func(t *testing.T) (err error) {
+				req, err = m.CreateNarrowed(t.Context(), fixturePrincipal(t, m, enr), compact, "", *narrowing, "")
+				return err
+			}
+			s.allowed = func(t *testing.T, head policyrev.Head, err error) {
+				requireUnconverted(t, m)
+				if err != nil || req.State != "granted" || req.GrantID == nil {
+					t.Fatalf("CreateNarrowed(APP_KEY) = %+v, %v; want a grant at once", req, err)
+				}
+				requireRevision(t, m, req.ID, head.Revision)
+			}
+			s.refused = func(t *testing.T, _ policyrev.Head, err error) {
+				requireUnconverted(t, m)
+				if !errors.Is(err, ErrGitHubAppFieldRefused) || req.ID != "" {
+					t.Fatalf("CreateNarrowed(APP_KEY) = %+v, %v; want the new requesters list's refusal of the field", req, err)
+				}
+			}
+			return s
+		}},
+		{"narrowed_reuse_unconverted", func(t *testing.T) *behindScene {
+			s, enr, narrowing, ask := unconvertedNarrowedFixture(t)
+			m := s.m
+			first, err := m.CreateNarrowed(t.Context(), fixturePrincipal(t, m, enr), ask(), "", *narrowing, "")
+			if err != nil || first.GrantID == nil {
+				t.Fatalf("CreateNarrowed(APP_KEY) = %+v, %v; want a grant at once", first, err)
+			}
+			original, compact := m.Policy.Get().Head.Revision, ask()
+			s.narrow = s.notListed("APP_KEY")
+			var req Request
+			s.act = func(t *testing.T) (err error) {
+				req, err = m.CreateNarrowed(t.Context(), fixturePrincipal(t, m, enr), compact, "", *narrowing, "")
+				return err
+			}
+			s.allowed = func(t *testing.T, _ policyrev.Head, err error) {
+				requireUnconverted(t, m)
+				if err != nil || req.ID != first.ID || req.GrantID == nil || *req.GrantID != *first.GrantID {
+					t.Fatalf("CreateNarrowed(APP_KEY) again = %+v, %v; want request %s's live grant back", req, err, first.ID)
+				}
+				requireRevision(t, m, first.ID, original)
+			}
+			s.refused = func(t *testing.T, _ policyrev.Head, err error) {
+				requireUnconverted(t, m)
+				if !errors.Is(err, ErrGitHubAppFieldRefused) || req.ID != "" {
+					t.Fatalf("CreateNarrowed(APP_KEY) again = %+v, %v; want the new requesters list's refusal of the field", req, err)
+				}
+				requireGrantLive(t, m, *first.GrantID)
+			}
+			return s
+		}},
+		{"narrowed_values_unconverted", func(t *testing.T) *behindScene {
+			s, enr, narrowing, ask := unconvertedNarrowedFixture(t)
+			m := s.m
+			granted, err := m.CreateNarrowed(t.Context(), fixturePrincipal(t, m, enr), ask(), "", *narrowing, "")
+			if err != nil || granted.GrantID == nil {
+				t.Fatalf("CreateNarrowed(APP_KEY) = %+v, %v; want a grant at once", granted, err)
+			}
+			grantID := *granted.GrantID
+			s.narrow = s.notListed("APP_KEY")
+			var release Release
+			s.act = func(t *testing.T) (err error) {
+				release, err = m.ValuesNarrowed(t.Context(), grantID, enr, ReleaseCall{}, *narrowing)
+				return err
+			}
+			s.allowed = func(t *testing.T, head policyrev.Head, err error) {
+				requireUnconverted(t, m)
+				if err != nil || release.Values["APP_KEY"] == "" {
+					t.Fatalf("ValuesNarrowed = %+v, %v; want APP_KEY's token", release, err)
+				}
+				requireReleasedUnder(t, m, grantID, head)
+			}
+			s.refused = func(t *testing.T, _ policyrev.Head, err error) {
+				requireUnconverted(t, m)
+				if !errors.Is(err, ErrGrantNotLive) || release.Values != nil {
+					t.Fatalf("ValuesNarrowed = %+v, %v; want the new requesters list's end of the grant, ErrGrantNotLive", release, err)
+				}
+				requireEndedByTheHead(t, m, grantID)
+			}
+			return s
+		}},
 	}
 }
 
@@ -628,8 +752,9 @@ func behindRows() []behindRow {
 // a revision the first has not loaded: one that narrows the policy so that the path is refused
 // (narrowed), and one that only adds a secret no row asks for (unchanged). With nothing committing
 // beside it, the replica behind finds the head ahead of the set it captured in its fenced
-// transaction, rolls back, runs exactly one catch-up load in the same call (one listing of the
-// store through its own view) and completes under the new revision: the narrowed path gets the new
+// transaction, rolls back, catches up once in the same call and completes under the new revision.
+// That catch-up lists the store once through the replica's own view, and not at all where the
+// revision changed the policy store's rows alone (narrowsRows). The narrowed path gets the new
 // policy's own refusal, never POLICY_STALE and never a grant or a release under the old, wider
 // policy, and the unchanged one succeeds and records the new revision. A refusal the model judge's
 // run made under the old policy commits only where the new policy denies too (judge_check_denial).
@@ -658,15 +783,19 @@ func TestAReplicaBehindTheLatestRevisionGrantsNothingUnderTheWiderPolicy(t *test
 				lists := s.view.ListCount.Load()
 				err := s.act(t)
 				if errors.Is(err, policy.ErrPolicyStale) {
-					t.Fatalf("the replica behind answered %v; want one catch-up load and then the new revision's answer", err)
+					t.Fatalf("the replica behind answered %v; want one catch-up and then the new revision's answer", err)
 				}
 				if narrowed {
 					s.refused(t, head, err)
 				} else {
 					s.allowed(t, head, err)
 				}
-				if got := s.view.ListCount.Load() - lists; got != 1 {
-					t.Fatalf("the replica behind listed the store %d times; want exactly one catch-up load", got)
+				want := int64(1)
+				if narrowed && s.narrowsRows {
+					want = 0
+				}
+				if got := s.view.ListCount.Load() - lists; got != want {
+					t.Fatalf("the replica behind listed the store %d times in its catch-up; want %d", got, want)
 				}
 				if got := s.m.Policy.Get().Head.Revision; got != head.Revision {
 					t.Fatalf("the replica publishes revision %d after its catch-up; want the head's %d", got, head.Revision)
@@ -696,7 +825,7 @@ func TestAJudgeCheckDenialOfAWithheldNameLeavesTheRequestToItsPerson(t *testing.
 	if _, err := m.Store.Pool.Exec(t.Context(), `insert into withheld_secrets (enrollment_id, name) values ($1,'DEEL_API_KEY')`, enr); err != nil {
 		t.Fatalf("withhold the name: %v", err)
 	}
-	if _, withheld, _, err := m.JudgePolicy(t.Context(), enr, "DEEL_API_KEY"); err != nil || !withheld {
+	if _, withheld, _, err := m.JudgePolicy(t.Context(), enr, "DEEL_API_KEY", record.Target{}); err != nil || !withheld {
 		t.Fatalf("the judge's withheld check = %t, %v; want DEEL_API_KEY withheld from the session", withheld, err)
 	}
 	shown := m.scopeForDecision(t.Context(), *req.RecordID)
@@ -783,7 +912,7 @@ func TestAJudgeCheckDenialCommitsAsEveryDenyOfTheFencedSet(t *testing.T) {
 				t.Fatalf("withhold the name: %v", err)
 			}
 			servicesOwn(t, m)
-			if _, withheld, _, err := m.JudgePolicy(t.Context(), pod, "DEEL_API_KEY"); err != nil || !withheld {
+			if _, withheld, _, err := m.JudgePolicy(t.Context(), pod, "DEEL_API_KEY", record.Target{}); err != nil || !withheld {
 				t.Fatalf("the judge's withheld check = %t, %v; want DEEL_API_KEY withheld from the pod", withheld, err)
 			}
 			return m, pod, req
@@ -810,7 +939,7 @@ func TestAJudgeCheckDenialCommitsAsEveryDenyOfTheFencedSet(t *testing.T) {
 			retag(t, m, policytest.Judged(policytest.Secret("Z_DENIED_KEY", fixtureOperator, policy.TierHuman, "denied-v1"), 900, ""))
 			req := pendingJudgeable(t, m, enr, key, "post the release notes", 600, "DEEL_API_KEY", "Z_DENIED_KEY")
 			retag(t, m, deelAsAdmin(), retagged(t, fixtureStore(m), "Z_DENIED_KEY", policy.TagRequesters, otherPerson))
-			if d, _, person, err := m.JudgePolicy(t.Context(), enr, "DEEL_API_KEY"); err != nil || d.Outcome != policy.Approval || !person {
+			if d, _, person, err := m.JudgePolicy(t.Context(), enr, "DEEL_API_KEY", record.Target{}); err != nil || d.Outcome != policy.Approval || !person {
 				t.Fatalf("the judge's check of DEEL_API_KEY = %+v, person approves every release %t, %v; want an approval only a person makes", d, person, err)
 			}
 			return m, enr, req
@@ -823,7 +952,7 @@ func TestAJudgeCheckDenialCommitsAsEveryDenyOfTheFencedSet(t *testing.T) {
 				t.Fatalf("withhold the name: %v", err)
 			}
 			retag(t, m, retagged(t, fixtureStore(m), "Z_DENIED_KEY", policy.TagRequesters, otherPerson))
-			if d, withheld, _, err := m.JudgePolicy(t.Context(), enr, "DEEL_API_KEY"); err != nil || d.Outcome != policy.Approval || d.Approver != fixtureOperator || !withheld {
+			if d, withheld, _, err := m.JudgePolicy(t.Context(), enr, "DEEL_API_KEY", record.Target{}); err != nil || d.Outcome != policy.Approval || d.Approver != fixtureOperator || !withheld {
 				t.Fatalf("the judge's check of DEEL_API_KEY = %+v, withheld %t, %v; want a withheld name its owner may approve", d, withheld, err)
 			}
 			return m, enr, req
@@ -836,7 +965,7 @@ func TestAJudgeCheckDenialCommitsAsEveryDenyOfTheFencedSet(t *testing.T) {
 			req := pendingJudgeable(t, f.m, f.member, f.memberKey, "post the release notes", 600, "OWNER_KEY", "Z_DENIED_KEY")
 			retag(t, f.m, retagged(t, f.local, "Z_DENIED_KEY", policy.TagRequesters, secondMember))
 			f.staleUnderTheSamePolicy(t)
-			if d, _, _, err := f.m.JudgePolicy(t.Context(), f.member, "OWNER_KEY"); err != nil || d.Outcome != policy.Deny || d.Reason != policy.ReasonRequesterGroupUnread {
+			if d, _, _, err := f.m.JudgePolicy(t.Context(), f.member, "OWNER_KEY", record.Target{}); err != nil || d.Outcome != policy.Deny || d.Reason != policy.ReasonRequesterGroupUnread {
 				t.Fatalf("the judge's check of OWNER_KEY = %+v, %v; want an unread requesters group before the denied name", d, err)
 			}
 			return f.m, f.member, req
@@ -860,7 +989,7 @@ func TestAJudgeCheckDenialCommitsAsEveryDenyOfTheFencedSet(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			m, enr, req := row.scene(t)
-			if decision, _, _, err := m.JudgePolicy(t.Context(), enr, row.secret); err != nil || decision.Outcome != policy.Deny {
+			if decision, _, _, err := m.JudgePolicy(t.Context(), enr, row.secret, record.Target{}); err != nil || decision.Outcome != policy.Deny {
 				t.Fatalf("the judge's policy check of %s = %+v, %v; want a denial, which ends the run with its refusal", row.secret, decision, err)
 			}
 			shown := m.scopeForDecision(t.Context(), *req.RecordID)
@@ -914,19 +1043,22 @@ func TestAJudgeCheckDenialCommitsAsEveryDenyOfTheFencedSet(t *testing.T) {
 // the replica's one catch-up listing (view.FirstList): the catch-up's own commit finds its start
 // head moved, so the replica is still behind after its one load, and the path answers
 // policy.ErrPolicyStale having committed nothing (no request, decision, record, event, grant, grant
-// end or audit row), with no second listing, and the replica still publishes the set it had. The
-// minted_given_back row is a release on a replica at the head, whose head moves during the mint
-// (so the transaction that would write its grant.used row finds it ahead) and again during its
-// catch-up listing: it answers POLICY_STALE, writes no grant.used row and gives back the one value
-// it minted.
+// end or audit row), with no second listing, and the replica publishes the head that load began from.
+// That head holds a new secret beside the row's change, since a replica takes a change of the policy
+// store's rows alone with no listing, and is then not behind. The minted_given_back row is a release on a
+// replica at the head, whose head moves during the mint (so the transaction that would write its
+// grant.used row finds it ahead) and again during its catch-up listing: it answers POLICY_STALE, writes no
+// grant.used row and gives back the one value it minted.
 func TestAReplicaThatIsStillBehindAfterOneLoadRefusesPolicyStale(t *testing.T) {
 	t.Parallel()
 	for _, row := range behindRows() {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			s := row.scene(t)
-			moveHead(t, s.m, s.ahead, func() { s.narrow(t) })
-			published := s.m.Policy.Get()
+			moved := moveHead(t, s.m, s.ahead, func() {
+				s.narrow(t)
+				unrelated(s.local, "MOVED_BESIDE")
+			})
 			var again error
 			s.view.FirstList = func() {
 				_, again = policytest.CommitThrough(t.Context(), s.m.Store, s.ahead, func() { unrelated(s.local, "MOVED_AGAIN") })
@@ -946,8 +1078,12 @@ func TestAReplicaThatIsStillBehindAfterOneLoadRefusesPolicyStale(t *testing.T) {
 			if after := committedOf(t, s.m); after != before {
 				t.Fatalf("the refused path committed rows: %+v before, %+v after; want none", before, after)
 			}
-			if s.m.Policy.Get() != published {
-				t.Fatalf("the replica publishes revision %d; want the set it had, revision %d", s.m.Policy.Get().Head.Revision, published.Head.Revision)
+			if live := s.m.Policy.Get().Head.Revision; live != moved.Revision {
+				t.Fatalf("the replica publishes revision %d; want %d, the head its one load began from", live, moved.Revision)
+			}
+			if row.name == "values" || row.name == "airlock_values" {
+				// The store answers all along, so the next release is decided, by the last commit's policy.
+				s.refused(t, headOf(t, s.m), s.act(t))
 			}
 		})
 	}
@@ -1550,5 +1686,85 @@ func TestAFenceBehindACommitReadsTheHeadItLeft(t *testing.T) {
 				t.Fatalf("the %s behind the other pod's commit answered %q, %v; want %q", row.name, got.value, got.err, row.want)
 			}
 		})
+	}
+}
+
+// TestAReleaseAndAPolicyCommitTakeTurns: another process commits a policy that refuses what a release
+// gives, and each of the two arrives while the other is inside its transaction. Where the commit was there
+// first, the release waits for it and is refused by the new policy. Where the release was, the commit waits
+// until the value is given under the policy before it, and the next release is refused.
+//
+// Control: testdata/mutants/requests-release-shares-no-head.patch.
+func TestAReleaseAndAPolicyCommitTakeTurns(t *testing.T) {
+	t.Parallel()
+	rows := behindRows()
+	for _, name := range []string{"values", "airlock_values"} {
+		at := slices.IndexFunc(rows, func(row behindRow) bool { return row.name == name })
+		if at < 0 {
+			t.Fatalf("behindRows has no %s", name)
+		}
+		// Each statement stops the first of the two after it has taken the head: the release at its grant, and
+		// the commit at the revision it writes.
+		for first, stop := range map[string]string{
+			"release": `select 1 from grants for no key update`,
+			"commit":  `lock table policy_revisions in share mode`,
+		} {
+			t.Run(name+"/"+first+" first", func(t *testing.T) {
+				t.Parallel()
+				s := rows[at].scene(t)
+				before := headOf(t, s.m)
+				holder, err := s.m.Store.Pool.Begin(t.Context())
+				if err != nil {
+					t.Fatalf("begin what stops the %s: %v", first, err)
+				}
+				t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+				if _, err := holder.Exec(t.Context(), stop); err != nil {
+					t.Fatalf("stop the %s: %v", first, err)
+				}
+				var released <-chan callAnswer[struct{}]
+				var committed <-chan callAnswer[policyrev.Head]
+				release := func() {
+					released = onItsOwn(func() (struct{}, error) { return struct{}{}, s.act(t) })
+				}
+				commit := func() {
+					s.narrow(t)
+					committed = onItsOwn(func() (policyrev.Head, error) {
+						return policytest.CommitThrough(t.Context(), s.m.Store, s.ahead, func() {})
+					})
+				}
+				begin, follow := release, commit
+				if first == "commit" {
+					begin, follow = commit, release
+				}
+				begin()
+				storetest.AwaitLockWaiters(t, s.m.Store.Pool, holder, 1)
+				follow()
+				waits := testwait.Until(t, "the second to wait behind the "+first+", or to answer", func() (bool, bool) {
+					if len(released)+len(committed) > 0 {
+						return false, true
+					}
+					return true, len(storetest.LockWaitersBehind(t, s.m.Store.Pool, holder.Conn().PgConn().PID())) > 1
+				})
+				if !waits {
+					t.Fatalf("the second answered while the %s was inside its transaction; want it to wait", first)
+				}
+				if err := holder.Commit(t.Context()); err != nil {
+					t.Fatalf("let the %s go on: %v", first, err)
+				}
+				given := testwait.Receive(t, "the release", released)
+				head := testwait.Receive(t, "the other process's commit", committed)
+				if head.err != nil {
+					t.Fatalf("the other process's commit: %v", head.err)
+				}
+				if first == "commit" {
+					s.refused(t, head.value, given.err)
+					return
+				}
+				s.allowed(t, before, given.err)
+				if err := s.act(t); !errors.Is(err, ErrGrantNotLive) {
+					t.Fatalf("the release after the commit = %v; want the new policy's end of the grant, ErrGrantNotLive", err)
+				}
+			})
+		}
 	}
 }

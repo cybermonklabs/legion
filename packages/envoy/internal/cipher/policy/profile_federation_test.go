@@ -36,7 +36,7 @@ func TestAProfileOfAnAnthropicFederationSourceIsHeldToItsTypesRules(t *testing.T
 	if served.Proxy != "anthropic" || served.Way != "mint" {
 		t.Errorf("FED_ADMIN_SHORT is served behind %q by way %q; want anthropic, mint", served.Proxy, served.Way)
 	}
-	if d, err := set.Evaluate("FED_ADMIN_SHORT", policy.Requester{Operator: appOwner}); err != nil || d.Outcome != policy.Approval || d.Approver != appOwner {
+	if d, err := set.Evaluate("FED_ADMIN_SHORT", policy.Requester{Operator: appOwner}, policy.Lifetime{}); err != nil || d.Outcome != policy.Approval || d.Approver != appOwner {
 		t.Fatalf("Evaluate(FED_ADMIN_SHORT) for its owner = %+v, %v; want an approval of %s", d, err, appOwner)
 	}
 	untagged, _ := profiled(t, []memory.Secret{appSource(), fedAdmin()}, readProfile, `{"name": "FED_ADMIN_SHORT", "source": "FED_ADMIN", "maxGrant": "30m"}`)

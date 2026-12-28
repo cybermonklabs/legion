@@ -30,7 +30,8 @@ const (
 
 const policyActivationForm = policyActivationCommand + " --" + policyActivationRequestFlag + " <request id> | --" + policyActivationRequestFileFlag + " <request file>"
 
-const policyActivationUsage = "broker: usage: broker " + policyActivationForm + ", one of the two, the request file holding the activation request the apply rendered, and nothing else"
+const policyActivationUsage = "broker: usage: broker " + policyActivationForm + ", one of the two, the request file holding the activation request the apply rendered, and nothing else. " +
+	"The request of a conversion holds checked_head: the revision and the snapshot_digest that broker " + policyHeadCommand + " prints for the head the conversion's check read"
 
 const policyActivationVersion = 1
 
@@ -41,6 +42,7 @@ type policyActivationReceipt struct {
 	ProfileFileDigest   string                        `json:"profile_file_digest"`
 	ConfigurationDigest string                        `json:"configuration_digest"`
 	SnapshotDigest      string                        `json:"snapshot_digest"`
+	CheckedHead         policyrev.CheckedHead         `json:"checked_head,omitzero"`
 	Revision            string                        `json:"revision"`
 	CommittedAt         string                        `json:"committed_at"`
 	Apply               policyrev.ActivationApply     `json:"apply"`
@@ -56,6 +58,7 @@ func newPolicyActivationReceipt(receipt policyrev.ActivationReceipt) policyActiv
 		ProfileFileDigest:   receipt.Request.ProfileFileDigest,
 		ConfigurationDigest: receipt.Request.ConfigurationDigest,
 		SnapshotDigest:      receipt.SnapshotDigest,
+		CheckedHead:         receipt.Request.CheckedHead,
 		Revision:            strconv.FormatInt(receipt.Revision, 10),
 		CommittedAt:         policyTime(receipt.CommittedAt),
 		Apply:               receipt.Request.Apply,
@@ -79,9 +82,10 @@ func runPolicyActivation(ctx context.Context, args []string, stdout, stderr io.W
 		flags.Usage()
 		return 2
 	}
+	var request policyrev.ActivationRequest
 	if path != "" {
-		request, err := readActivationRequest(path)
-		if err != nil {
+		var err error
+		if request, err = readActivationRequest(path); err != nil {
 			fmt.Fprintf(stderr, "%s: --%s %v\n", policyActivationCommand, policyActivationRequestFileFlag, err)
 			return 2
 		}
@@ -99,6 +103,17 @@ func runPolicyActivation(ctx context.Context, args []string, stdout, stderr io.W
 		return exitUnknown
 	}
 	defer st.Close()
+	// The head is read before the receipt, so a commit of this very request between the two is answered
+	// by its receipt and not as a head that moved.
+	var moved error
+	if request.CheckedHead != (policyrev.CheckedHead{}) {
+		head, err := st.PolicyIdentity(ctx)
+		if err != nil {
+			fmt.Fprintf(stderr, "%s: %s: read the policy head: %v\n", policyActivationCommand, database, err)
+			return exitUnknown
+		}
+		moved = request.CheckedOver(head)
+	}
 	receipt, found, err := st.ReadPolicyActivation(ctx, id)
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: %s: read the receipt of request %s: %v\n", policyActivationCommand, database, id, err)
@@ -106,6 +121,9 @@ func runPolicyActivation(ctx context.Context, args []string, stdout, stderr io.W
 	}
 	if !found {
 		fmt.Fprintf(stderr, "%s: %s holds no receipt of request %s: no activation of it has committed\n", policyActivationCommand, database, id)
+		if moved != nil {
+			fmt.Fprintf(stderr, "%s: no broker will commit request %s: %v\n", policyActivationCommand, id, moved)
+		}
 		return 1
 	}
 	line, err := policy.CanonicalJSON(newPolicyActivationReceipt(receipt))
@@ -117,9 +135,13 @@ func runPolicyActivation(ctx context.Context, args []string, stdout, stderr io.W
 	return 0
 }
 
+// checkedHeadMember is the one member that only the request of a conversion holds.
+const checkedHeadMember = "checked_head"
+
 var (
 	activationRequestMembers = []string{"request_version", "request_id", "generation", "profile_file_digest", "configuration_digest", "addresses", "apply"}
 	activationApplyMembers   = []string{"repository", "commit", "workflow_run", "attempt"}
+	checkedHeadMembers       = []string{"revision", "snapshot_digest"}
 )
 
 func readActivationRequest(path string) (policyrev.ActivationRequest, error) {
@@ -153,8 +175,18 @@ func parseActivationRequest(data []byte) (policyrev.ActivationRequest, error) {
 		}
 		request.Version = version
 	}
-	if err := exactMembers(object, "", activationRequestMembers); err != nil {
+	members := activationRequestMembers
+	checked, converts := object[checkedHeadMember]
+	if converts {
+		members = append(slices.Clone(members), checkedHeadMember)
+	}
+	if err := exactMembers(object, "", members); err != nil {
 		return none, err
+	}
+	if converts {
+		if request.CheckedHead, err = parseCheckedHead(checked); err != nil {
+			return none, err
+		}
 	}
 	for _, member := range []struct {
 		name  string
@@ -204,6 +236,34 @@ func parseActivationRequest(data []byte) (policyrev.ActivationRequest, error) {
 		}
 	}
 	return request, nil
+}
+
+// parseCheckedHead reads the two members of a checked_head as policy-head prints them.
+func parseCheckedHead(data []byte) (policyrev.CheckedHead, error) {
+	none := policyrev.CheckedHead{}
+	object, err := oneObject(data)
+	if err != nil {
+		return none, fmt.Errorf("%s %w", checkedHeadMember, err)
+	}
+	within := checkedHeadMember + "."
+	if err := exactMembers(object, within, checkedHeadMembers); err != nil {
+		return none, err
+	}
+	var revision, digest string
+	if err := stringMember(object, within, "revision", &revision); err != nil {
+		return none, err
+	}
+	if err := stringMember(object, within, "snapshot_digest", &digest); err != nil {
+		return none, err
+	}
+	number, err := strconv.ParseInt(revision, 10, 64)
+	if err != nil || number <= 0 || strconv.FormatInt(number, 10) != revision {
+		return none, fmt.Errorf("%srevision %q is not a decimal whole number above zero, at most 9223372036854775807, with no sign and no leading zero", within, revision)
+	}
+	if digest == "" {
+		return none, fmt.Errorf("%ssnapshot_digest is empty", within)
+	}
+	return policyrev.CheckedHead{Revision: number, SnapshotDigest: digest}, nil
 }
 
 func oneObject(data []byte) (map[string]jsontext.Value, error) {

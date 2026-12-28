@@ -13,7 +13,7 @@
 <div class="who">
 <p>Signed in as <strong>{{.Login}}</strong>.{{if .Record}} <a href="/approve/{{.Record}}?switch=1">Not you? Sign in as someone else</a>{{end}}</p>
 <form method="post" action="/signin/logout">
-{{- if .Record}}<input type="hidden" name="next" value="/approve/{{.Record}}">{{end}}
+{{- if .Record}}<input type="hidden" name="next" value="/approve/{{.Record}}">{{else if .Next}}<input type="hidden" name="next" value="{{.Next}}">{{end}}
 <button type="submit" class="quiet">Sign out</button>
 </form>
 </div>

@@ -64,39 +64,25 @@ func gitHubScope(name string, served policy.Secret, target record.Target) (*secr
 		scope.Repositories = block.Repositories
 		return scope, nil
 	}
-	var reached []string
-	for _, repository := range block.Repositories {
-		if owner, _, _ := githubname.SplitEntry(repository); owner == target.Account {
-			reached = append(reached, repository)
-		}
-	}
 	outside := func() error {
 		return fmt.Errorf("%w: %s: the target %s is outside the profile, which names %s", ErrTargetRefused, name, target.String(), profileWords(block))
 	}
-	if !slices.Contains(block.Accounts, target.Account) || block.Repositories != nil && len(reached) == 0 {
+	if !slices.Contains(block.Accounts, target.Account) {
 		return nil, outside()
 	}
-	scope.Accounts = []string{target.Account}
-	scope.Repositories = reached
-	if len(target.Repositories) == 0 {
-		return scope, nil
-	}
-	if minted {
+	if minted && len(target.Repositories) != 0 {
 		return nil, fmt.Errorf("%w: %s: name the account alone, --target %s", ErrTargetRepositoriesRefused, name, target.Account)
 	}
-	scope.Repositories = make([]string, 0, len(target.Repositories))
-	for _, entry := range target.Entries() {
-		if block.Repositories != nil {
-			at := slices.IndexFunc(reached, func(r string) bool { return strings.EqualFold(r, entry) })
-			if at < 0 {
-				return nil, outside()
-			}
-			entry = reached[at]
-		}
-		scope.Repositories = append(scope.Repositories, entry)
+	scope.Accounts = []string{target.Account}
+	if block.Repositories == nil {
+		scope.Repositories = target.Entries()
+		slices.Sort(scope.Repositories)
+		scope.Repositories = slices.Compact(scope.Repositories)
+		return scope, nil
 	}
-	slices.Sort(scope.Repositories)
-	scope.Repositories = slices.Compact(scope.Repositories)
+	if scope.Repositories = policy.NarrowedRepositories(block.Repositories, target); scope.Repositories == nil {
+		return nil, outside()
+	}
 	return scope, nil
 }
 

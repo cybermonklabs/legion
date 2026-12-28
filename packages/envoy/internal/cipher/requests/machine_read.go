@@ -195,6 +195,15 @@ type grantRelease struct {
 	enr   enrollmentRow
 }
 
+// ErrProxyKindUnbound refuses a release of a name the policy serves behind a proxy kind that the
+// live rules bind to nothing. Such a name reaches its destination through Cipher's proxy alone,
+// so there is nothing to hold its credential to and nothing to hand the session but the
+// credential itself. The grant is left live: the kind coming back serves it again. No policy
+// this broker builds reaches it — a row whose own kind cannot be read is served to nobody, and a
+// kind a row carries is in the set's rules (policy's rowRules) — so it is the floor under those
+// two, and the API answers it as it answers any other broken invariant.
+var ErrProxyKindUnbound = errors.New("a released name is served behind a proxy kind these rules bind to nothing")
+
 // checkRelease is every check a release of a grant makes before it reads a value, shared by
 // Values and AirlockValues so that what the broker proxies and what it hands over are held to
 // one rule. It re-checks the enrollment and the grant, re-verifies the grant's whole approval
@@ -210,7 +219,7 @@ type grantRelease struct {
 // current policy still allows the session, with the names its operator withheld from it, every
 // granted name under the login that decided it, or, for a grant the model judge decided, under the
 // judge the name's tags still give it (stillAllowed), and that no granted name's max-grant is now
-// shorter than the lifetime the grant's request signed (overMaxGrant). On every release, whatever
+// shorter than the lifetime the grant's request signed (OverMaxGrant). On every release, whatever
 // the version says, no granted name's profile may differ from the one its request recorded as
 // decided under, which ends the grant for good.
 //
@@ -296,7 +305,7 @@ func (m *Machine) checkRelease(ctx context.Context, tx *fencedTx, set *policy.Se
 	}
 	for _, g := range read.granted {
 		if read.recheck {
-			if err := stillAllowed(set, sourceRuleOf(set), g.name, g.source, g.decision, read.decidedBy, read.lifetime, read.requester); err != nil {
+			if err := stillAllowed(set, sourceRuleOf(set), g, read.decidedBy, read.lifetime, read.requester); err != nil {
 				// A grant whose frozen source does not count as the one the name is served from
 				// now (sourceRule.counts: its type was changed or removed) ends for good: setting
 				// the type back serves the same source again, and the grant must not come back
@@ -314,7 +323,7 @@ func (m *Machine) checkRelease(ctx context.Context, tx *fencedTx, set *policy.Se
 			// A max-grant added or lowered since the request was decided ends this grant for
 			// good, as a raise later must not bring it back: the version covers the tag, so
 			// this runs whenever it moved.
-			if limit, over := overMaxGrant(set, g.name, read.lifetime); over {
+			if limit, over := OverMaxGrant(set, g.name, read.lifetime); over {
 				return grantRelease{}, m.endGrant(ctx, tx, grantID, fmt.Errorf("%w: %w: %s now allows grants of at most %s", ErrGrantNotLive, ErrGrantRequiresLifetime, g.name, limit))
 			}
 		}
@@ -337,6 +346,17 @@ func (m *Machine) checkRelease(ctx context.Context, tx *fencedTx, set *policy.Se
 		// It too runs on every release, for the same reason as the comparison above.
 		if lost := kindLost(set.ProxyRules(), g.name, g.kind); lost != nil {
 			return grantRelease{}, m.endGrant(ctx, tx, grantID, kindNarrowed(g.name, lost))
+		}
+		// A name the policy serves behind a proxy kind reaches its destination through Cipher's
+		// proxy alone, so its release hands the session placeholders and never the credential.
+		// Where the live rules bind it to no kind there is nothing to hold it to, so the release
+		// is refused here, in the preflight, before any value is read or minted, and the grant
+		// is left live. It is a floor under two checks that come first: a profile row whose own
+		// kind cannot be read is served to nobody, which the fingerprint comparison above ends
+		// the grant for, and a kind a row carries is in the set's own rules (policy's rowRules),
+		// so no policy this broker builds reaches this today.
+		if served := set.Secrets[g.name]; served.Proxy != "" && boundKind(set.ProxyRules(), g.name) == nil {
+			return grantRelease{}, fmt.Errorf("%w: %s is served behind the proxy kind %s", ErrProxyKindUnbound, g.name, served.Proxy)
 		}
 	}
 	checked := read.grantRelease
@@ -592,7 +612,11 @@ func (m *Machine) Values(ctx context.Context, grantID, enrollmentID string, call
 // Web Token is never handed to the session; only the proxy puts it into an upstream call.
 func (m *Machine) values(ctx context.Context, grantID, enrollmentID string, call ReleaseCall, narrowing *GitHubAppNarrowing) (Release, error) {
 	return fenced(ctx, m, func(ctx context.Context) (Release, error) {
-		return m.valuesUnder(ctx, m.live(), grantID, enrollmentID, call, narrowing)
+		set, err := m.reachedSet(ctx)
+		if err != nil {
+			return Release{}, err
+		}
+		return m.valuesUnder(ctx, set, grantID, enrollmentID, call, narrowing)
 	})
 }
 
@@ -941,9 +965,9 @@ func judgedAdminSecret(name string) error {
 // A minter's refusal of the profile's scope itself (secrets.ErrMintNarrowingRefused) is returned
 // as it is, for Values to log as a refused scope, and is no mint failure. A minter that refuses the
 // stored value itself (secrets.ErrMintStoredValue, its secrets.ParseValue) also has the policy
-// refuse the secret as value-malformed (policy.Current.RefuseValue), at the version the live
-// policy listed when this release read the value and under the type it was decoded
-// under, so the grants of it pause until a new value is stored; a retag since leaves the secret
+// refuse the secret as value-malformed (policy.Current.RefuseValue), where the live policy still serves
+// the name from the source this release read, at the version it listed then and under the type the value
+// was decoded under, so the grants of it pause until a new value is stored; a retag since leaves the secret
 // to the decode of its new type. The failure line and this release's answer are every
 // other mint failure's. That refusal is made before any call and holds for every release of the
 // value, so it keeps its line and refuses the value whoever waits: a release whose caller went
@@ -1086,9 +1110,10 @@ func (m *Machine) typeRequest(ctx context.Context, set *policy.Set, g requestedS
 // away first: that failure is the caller's leaving, not the upstream's, and writes no line. A
 // refusal of the stored value itself (secrets.ErrMintStoredValue) is no leaving, since it was made
 // before any call and the value is as bad whoever waits: it also has the policy refuse the secret
-// as value-malformed, at version and under secretType, under the release's bound rather than its
-// caller's cancellation (withoutCaller). A process that has switched to a policy of other inputs
-// than set's since marks nothing: another store's value can carry the same version.
+// as value-malformed, under the release's bound rather than its caller's cancellation (withoutCaller).
+// That refuses nothing once this process serves name by another policy than set's, from another source than
+// set does, which is the one the release read (readSource), or at another version than version
+// (policy.Current.RefuseValue).
 func (m *Machine) typeRefused(ctx context.Context, set *policy.Set, name, secretType, version string, err error) error {
 	if errors.Is(err, secrets.ErrMintNarrowingRefused) {
 		return err
@@ -1097,9 +1122,9 @@ func (m *Machine) typeRefused(ctx context.Context, set *policy.Set, name, secret
 		return fmt.Errorf("%w: %w", ErrMintFailed, err)
 	}
 	m.logger().Error(MintFailedMessage, "name", name, "type", secretType, "class", secrets.MintErrorClass(err), "attempts", secrets.MintAttempts(err), "error", err)
-	if errors.Is(err, secrets.ErrMintStoredValue) && set.SharesInputs(m.Policy.Get()) {
+	if errors.Is(err, secrets.ErrMintStoredValue) {
 		refusal, stop := withoutCaller(ctx)
-		m.Policy.RefuseValue(refusal, name, version, secretType, err)
+		m.Policy.RefuseValue(refusal, policy.StoredValue{Set: set, Name: name, Source: set.Secrets[name].Source, Version: version}, err)
 		stop()
 	}
 	return fmt.Errorf("%w: %w", ErrMintFailed, err)
@@ -1296,6 +1321,12 @@ type requestedSecret struct {
 	gitHubAppReadOnly *bool
 }
 
+// token is how each release of the name's grant hands its token over, which every decision on that
+// grant is made for.
+func (g requestedSecret) token() policy.Token {
+	return policy.Token{Narrowed: g.target, Handed: g.gitHubAppField}
+}
+
 // requestedSecrets reads request requestID's names that the policy did not deny, in name order:
 // what a granted request's grant releases (Values, reuseLiveGrant), and what a pending request
 // waits to have approved (currentPolicyAdmits, and Create's join of a pending request), since one
@@ -1385,21 +1416,24 @@ func neededADecision(requested []requestedSecret) func(string) bool {
 // secret must not be an administrator's now, and its judge tag must still give the name a judge of
 // at least the seconds the grant was given (judgeStillDecides, which set and lifetime carry here).
 // No judge login goes through record.MayDecide, which refuses every one of them.
-func stillAllowed(set *policy.Set, sources sourceRule, name, frozenSource, frozenDecision, decidedBy string, lifetime *int, requester policy.Requester) error {
-	d, err := set.Evaluate(name, requester)
+func stillAllowed(set *policy.Set, sources sourceRule, g requestedSecret, decidedBy string, lifetime *int, requester policy.Requester) error {
+	name := g.name
+	d, err := set.EvaluateToken(name, requester, requestLifetime(lifetime), g.token())
 	if errors.Is(err, policy.ErrUnknownSecret) {
 		return noLongerServed(name)
 	}
 	if err != nil {
 		return err
 	}
-	if !sources.counts(frozenSource, set.Secrets[name].Source) {
+	if !sources.counts(g.source, set.Secrets[name].Source) {
 		return sourceMoved(name)
 	}
 	_, judged := record.JudgeLogin(decidedBy)
 	switch {
 	case d.Outcome == policy.Deny && d.Reason == policy.ReasonRequesterNotListed:
 		return requesterNotListed(name)
+	case d.Outcome == policy.Deny && d.Reason == policy.ReasonNoPolicyPermits:
+		return noPolicyPermits(name + atRepository(d))
 	case d.Outcome == policy.Deny && d.Reason == policy.ReasonRequesterGroupUnread:
 		// Paused, not ended: the list may still name this person, which a fresh read will say.
 		return fmt.Errorf("%w: %s's requesters name a group whose members were not read in the last two hours", ErrGrantNotLive, name)
@@ -1409,7 +1443,11 @@ func stillAllowed(set *policy.Set, sources sourceRule, name, frozenSource, froze
 		return fmt.Errorf("%w: %s", ErrGrantNotLive, noLongerAllows(name))
 	case d.Outcome != policy.Approval:
 		return nil
-	case frozenDecision == policy.Automatic && !set.Withholds(requester, name):
+	case g.decision == policy.Automatic && !set.Withholds(requester, name):
+		// Refused, not ended: the grant's row stays as it is, so a policy that grants this name
+		// at once again, or a group read that admits its holder again, releases the same grant.
+		// A group this broker has not read reaches this arm too, since a doubt can move the
+		// answer to a stricter kind as well as to a refusal.
 		return fmt.Errorf("%w: the current policy requires approval for %s", ErrGrantNotLive, name)
 	case judged:
 		return judgeStillDecides(set, name, lifetime)
@@ -1420,6 +1458,16 @@ func stillAllowed(set *policy.Set, sources sourceRule, name, frozenSource, froze
 		return fmt.Errorf("%w: %s now needs its owner's approval, which this grant does not have", ErrGrantNotLive, name)
 	}
 	return nil
+}
+
+// noPolicyPermits is the refusal of a granted name no policy of the live revision permits this
+// requester (policy.ReasonNoPolicyPermits), which ends the grant for good
+// (errRequesterNotListed): a change that drops a principal from a permit is the policy store's
+// form of the requesters list that dropped them, so putting the permit back must not revive a
+// grant made before it went, any more than listing the person again revives one. The session
+// asks for the name afresh and is decided under the policy that stands.
+func noPolicyPermits(name string) error {
+	return fmt.Errorf("%w: %w: no policy of the current revision permits this requester %s", ErrGrantNotLive, errRequesterNotListed, name)
 }
 
 // judgeStillDecides is stillAllowed's arm for a grant the model judge decided: the secret must
@@ -1475,10 +1523,12 @@ var errSourceMoved = errors.New("source moved")
 // grant that ended: the proxy ends no call for it that joined after its read began (proxy's grantOver).
 var errGrantMoved = fmt.Errorf("%w: it moved to another enrollment during this release", ErrGrantNotLive)
 
-// errRequesterNotListed is stillAllowed's refusal of a granted name the secret's requesters tag
-// no longer lists this requester on: the list was narrowed after the grant was made. Values and
-// reuseLiveGrant end such a grant for good (endGrant), so putting the person back on the list
-// never brings back a grant they held while they were off it; they ask again instead.
+// errRequesterNotListed is stillAllowed's refusal of a granted name this requester may no longer
+// ask for: the secret's requesters tag no longer lists them, or, for a name the policy store
+// decides, no policy of the revision permits them (noPolicyPermits). Values and reuseLiveGrant
+// end such a grant for good (endGrant), so putting the person back on the list, or the principal
+// back on the permit, never brings back a grant they held while they were off it; they ask again
+// instead.
 var errRequesterNotListed = errors.New("requester not listed")
 
 // errRestrictedMember is the refusal of a grant to a session whose person Dispatch calls a
@@ -1499,14 +1549,14 @@ var errPersonPodActsForNobody = errors.New("a person's pod that acts for nobody"
 // session asks again, as a new request, which the judge refuses while the tag stands.
 var errJudgedAdminSecret = errors.New("judged administrator's secret")
 
-// JudgePolicy answers what the live policy says about name for the enrollment that asked,
-// whether that name is withheld from its session, by any withheld name of the same source
-// (policy.Set.Withholds), and whether a person approves every release of the secret
-// (policy.Secret.PersonApprovesEveryRelease: an administrator's, or an Anthropic federation
-// secret): one of the reads the broker's model judge makes of the machine before it decides a
-// pending request (judge.Requests, whose others are JudgeProject, JudgeRequestState and
-// RecordScope, and whose writes, the ones a verdict makes, are ApplyJudgeDecision, DenyJudged and
-// LogJudged, in machine_state.go).
+// JudgePolicy answers what the live policy says about name, its token narrowed to target
+// (PendingRequest.Target), for the enrollment that asked, whether that name is withheld from its
+// session, by any withheld name of the same source (policy.Set.Withholds), and whether a person
+// approves every release of the secret (policy.Secret.PersonApprovesEveryRelease: an
+// administrator's, or an Anthropic federation secret): one of the reads the broker's model judge
+// makes of the machine before it decides a pending request (judge.Requests, whose others are
+// JudgeProject, JudgeRequestState and RecordScope, and whose writes, the ones a verdict makes, are
+// ApplyJudgeDecision, DenyJudged and LogJudged, in machine_state.go).
 //
 // It re-reads everything now rather than taking what the request froze. The policy is the one at the
 // committed head (shownSet), which a request made minutes ago may not have been decided under, and
@@ -1534,7 +1584,7 @@ var errJudgedAdminSecret = errors.New("judged administrator's secret")
 // asked of Dispatch first (restrictedOperator), so a restricted member's request is answered
 // deny, restricted-member, before the judge spends a model call on it, and one Dispatch cannot
 // be asked about is the *projectaccess.MemberKindUncheckable it returns, which decides nothing.
-func (m *Machine) JudgePolicy(ctx context.Context, enrollmentID, name string) (policy.Decision, bool, bool, error) {
+func (m *Machine) JudgePolicy(ctx context.Context, enrollmentID, name string, target record.Target) (policy.Decision, bool, bool, error) {
 	set := m.shownSet(ctx)
 	enr, err := m.enrollment(ctx, set, enrollmentID)
 	if err != nil {
@@ -1566,7 +1616,7 @@ func (m *Machine) JudgePolicy(ctx context.Context, enrollmentID, name string) (p
 	}
 	own.Restricted = restricted
 	requester := facts.requester(own)
-	decision, err := set.Evaluate(name, requester)
+	decision, err := set.EvaluateToken(name, requester, preLifetime, policy.Token{Narrowed: target})
 	if err != nil {
 		return policy.Decision{}, false, false, err
 	}
@@ -2168,7 +2218,7 @@ func liveGrantsLookup(more string) string {
 // for good, as the paragraph above says (errRequesterNotListed). A person's pod of a role
 // namespace makes no Create meanwhile, since enroll.Service.Lookup refuses its signed calls.
 // A grant whose own lifetime is over a max-grant added or lowered since its request was decided
-// is ended for good here too, as its release ends it (checkRelease, overMaxGrant): an ask that
+// is ended for good here too, as its release ends it (checkRelease, OverMaxGrant): an ask that
 // names no lifetime can take a default shorter than the grant holds, and so pass Create's
 // max-grant check, which reads the asked lifetime alone.
 // A grant of which a granted name's profile is not the one its request recorded is ended for
@@ -2317,7 +2367,7 @@ candidates:
 		}
 		for _, g := range granted {
 			if recheck {
-				err := stillAllowed(set, sourceRuleOf(set), g.name, g.source, g.decision, decidedBy, grantLifetime, requester)
+				err := stillAllowed(set, sourceRuleOf(set), g, decidedBy, grantLifetime, requester)
 				switch {
 				case errors.Is(err, errRequesterNotListed) || errors.Is(err, errJudgedAdminSecret) || errors.Is(err, errProjectNotNamed):
 					// The list dropped this requester while the grant was live, the secret
@@ -2340,7 +2390,7 @@ candidates:
 				// here, as that release would, and answer no reusable grant. An ask that names no
 				// lifetime takes a default the grant may only cover, shorter than the grant holds,
 				// which passed Create's own max-grant check, which reads the asked lifetime alone.
-				if limit, over := overMaxGrant(set, g.name, grantLifetime); over {
+				if limit, over := OverMaxGrant(set, g.name, grantLifetime); over {
 					if ended := m.endGrant(ctx, tx, match.grantID, fmt.Errorf("%w: %w: %s now allows grants of at most %s", ErrGrantNotLive, ErrGrantRequiresLifetime, g.name, limit)); !errors.Is(ended, ErrGrantNotLive) {
 						return "", ended
 					}
@@ -2594,7 +2644,7 @@ type PendingStates struct {
 // has no deadline to pass. Create writes one on every request it leaves pending (insertRequest),
 // and has since the first broker, so only a request decided at once has none, and such a request
 // has no record; the rule says what a row with none would mean rather than leave it to whichever
-// reader meets it. The sweep never expires such a row (requestsPastDeadline) and no decision
+// reader meets it. The sweep never expires such a row (store.RequestsPastDeadline) and no decision
 // refuses it as expired, so it stays pending. It is a constant over one alias, rather than a
 // function of the alias, so the constant statements below can be built from it.
 const requestBeforeDeadline = `(req.pending_expires_at is null or req.pending_expires_at > now())`
@@ -2783,7 +2833,7 @@ var pendingOrExpiredForApproverQuery = pendingListFrom + `(
 // still, which no person holds as their own, so a restricted member it names has it on no list.
 // Whether an agent_secret record is still pending is read from its request
 // row: every writer moves the request out of 'pending' together with the record's terminal event
-// (endPendingRequests, applyDecisionAttempt), but a request an ended enrollment cancelled
+// (store.EndPendingRequests, applyDecisionAttempt), but a request an ended enrollment cancelled
 // before endEnrollment wrote that event carries none, so the request row is the truth. A machine
 // login has no request row and is pending while it carries no terminal decision event, matching
 // credential_request_decision's own partial index — see pendingForApproverQuery's own comment for

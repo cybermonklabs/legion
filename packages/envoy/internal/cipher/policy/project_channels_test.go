@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"reflect"
 	"testing"
 	"time"
 
@@ -150,8 +151,8 @@ func TestAProjectChannelsSecretOutsideTheAirlockIsDeniedToAPrivateProject(t *tes
 		{"behind the airlock by its proxy tag, a credential naming the private project", underTag, credential(carol, "", privProject),
 			policy.Decision{Outcome: policy.Automatic, Source: source}},
 	} {
-		got, err := c.set.Evaluate("SLACK_TOKEN", c.requester)
-		if err != nil || got != c.want {
+		got, err := c.set.Evaluate("SLACK_TOKEN", c.requester, policy.Lifetime{})
+		if err != nil || !reflect.DeepEqual(got, c.want) {
 			t.Errorf("Evaluate(SLACK_TOKEN) %s = %+v, %v; want %+v", c.name, got, err, c.want)
 		}
 	}

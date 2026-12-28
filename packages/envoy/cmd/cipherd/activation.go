@@ -66,6 +66,36 @@ func (p policyIdentity) String() string {
 	return fmt.Sprintf("generation=%d file=%s configuration=%s", p.generation, p.file, p.configuration)
 }
 
+// givenIdentity identifies a policy this process is given, before a head says at which descriptor
+// version: converts is whether its profiles file converts the store, and configurations holds the
+// digest of its configuration at each version, by version.
+type givenIdentity struct {
+	generation     int64
+	file           string
+	converts       bool
+	configurations [policy.DescriptorVersion + 1]string
+}
+
+func newGivenIdentity(profiles policy.Profiles, configuration policy.Configuration) (givenIdentity, error) {
+	given := givenIdentity{generation: profiles.Generation(), file: profiles.FileDigest(), converts: profiles.ConvertsPolicy()}
+	for version := 1; version <= policy.DescriptorVersion; version++ {
+		_, digest, err := configuration.DescriptorOf(version)
+		if err != nil {
+			return givenIdentity{}, err
+		}
+		given.configurations[version] = digest
+	}
+	return given, nil
+}
+
+// at is what a revision of this policy certifies where it is head, or is committed over head
+// (policy.DescriptorVersionOver, by which a load takes the version too).
+func (g givenIdentity) at(head policyrev.Head) policyIdentity {
+	return policyIdentity{g.generation, g.file, g.configurations[policy.DescriptorVersionOver(head, g.generation, g.converts)]}
+}
+
+func (g givenIdentity) of(head policyrev.Head) bool { return g.at(head).of(head) }
+
 type replicaStore interface {
 	RegisterPolicyReplica(ctx context.Context, r store.PolicyReplica) (policyrev.Head, error)
 	BeatPolicyReplica(ctx context.Context, r store.PolicyReplica) error
@@ -86,6 +116,7 @@ type servedPolicy interface {
 	CandidateRequest(request policyrev.ActivationRequest) (policyrev.Candidate, error)
 	Prepared(head policyrev.Head) bool
 	SelectPrepared(ctx context.Context, head policyrev.Head) (bool, error)
+	SeekHead() bool
 }
 
 type policyReplica struct {
@@ -519,14 +550,36 @@ func (r *policyReplica) run(ctx context.Context) {
 				slog.Info("broker: the beat of this process's policy_replicas row succeeds again")
 				failing = false
 			}
-			head, err := r.head(ctx)
-			if err != nil {
-				continue
-			}
-			if beyond, err := r.headBeyond(ctx, row, head); err == nil {
-				r.beyond.Store(beyond)
-			}
+			r.setReady(ctx, row)
 		}
+	}
+}
+
+// followAtStart is the last look at the head of a start, before its first request: an activation that
+// counted this process's candidate can have committed since the start read the head, and that request could
+// otherwise find it a generation behind. A switch that fails is tried again by follow and by each operation
+// that meets the head, so the start goes on, but it is not ready where another process at its address
+// serves the head: a rollout ends that one on the answers this one gives before its first beat.
+func (r *policyReplica) followAtStart(ctx context.Context, follow func(context.Context) error) {
+	err := follow(ctx)
+	if err == nil {
+		return
+	}
+	slog.Warn(policyAdoptFailedMessage, "error", err)
+	r.switchFailed.Store(true)
+	row, _ := r.write(ctx, false, func(*store.PolicyReplica) {})
+	r.setReady(ctx, row)
+}
+
+// setReady sets whether the process of row is ready under the head it reads. A read that fails leaves what
+// the last one said.
+func (r *policyReplica) setReady(ctx context.Context, row store.PolicyReplica) {
+	head, err := r.head(ctx)
+	if err != nil {
+		return
+	}
+	if beyond, err := r.headBeyond(ctx, row, head); err == nil {
+		r.beyond.Store(beyond)
 	}
 }
 
@@ -648,11 +701,16 @@ func (r *policyReplica) head(ctx context.Context) (policyrev.Head, error) {
 }
 
 // adopt switches this process to the candidate it holds where head is of it, draining or not: it
-// answers requests either way. The bound is a candidate load's, since a head of another snapshot
-// reads the secret store (policy.Current.SelectPrepared). Only follow calls it.
+// answers requests either way. A process that switched below the head and has not reached it asks its
+// reload to try again, at each look (policy.Current.SeekHead). The bound is a candidate load's, since the
+// switch of a candidate no activation bound can read the secret store (policy.Current.SelectPrepared).
+// Only follow calls it.
 func (r *policyReplica) adopt(ctx context.Context, head policyrev.Head) {
 	if !r.activated() || !r.policy.Prepared(head) {
 		r.switchFailed.Store(false)
+		if r.activated() {
+			r.policy.SeekHead()
+		}
 		return
 	}
 	bounded, cancel := context.WithTimeout(ctx, policy.PrepareEvery)

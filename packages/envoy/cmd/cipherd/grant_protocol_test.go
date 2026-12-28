@@ -24,7 +24,10 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
+	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -418,9 +421,71 @@ func protocolAwaitLocked(t *testing.T, ctx context.Context, tx pgx.Tx, want int)
 	})
 }
 
-// protocolAppBroker is a broker of the next profile generation, in place of the rig's own: that one
-// has served its purpose once it enrolled the rig's pods.
-func protocolAppBroker(t *testing.T, rig grantProtocolRig) podclient.Pods {
+// protocolAppBroker is a broker of its own database, holding one GitHub App credential and a
+// profiles file that opts into the conversion of it (policy_store), so its first load converts that
+// credential into the policy store, or the broker does not start. The rig's database holds no App
+// and converts nothing, and stays the store of the other rows. Its pod is enrolled against this
+// broker, since the rig's enrolment lives in the database it leaves behind.
+func protocolAppBroker(t *testing.T, rig grantProtocolRig) grantProtocolRig {
+	t.Helper()
+	// The App's key is this test's own, so the stand can verify the JSON Web Token the broker
+	// signs for GET /app: policytest's fixture value keeps its key to itself, and a stand with
+	// no App key refuses that read 401, which the conversion's gate reports as a population it
+	// could not read.
+	key, pemText := githubtest.Key(t)
+	app, err := json.Marshal(map[string]string{"app_id": "123456", "private_key": pemText})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The memory store holds each value as a JSON string, so the App's own JSON is quoted into
+	// one, as rereadAppSecret does.
+	value, err := json.Marshal(string(app))
+	if err != nil {
+		t.Fatal(err)
+	}
+	github, err := proxyrulestest.NewService(proxyrulestest.ServiceOptions{Plain: true})
+	if err != nil {
+		t.Fatalf("start the GitHub stand-in: %v", err)
+	}
+	t.Cleanup(github.Close)
+	github.AnswerWith(proxyrulestest.NewGitHubStand(proxyrulestest.GitHubOptions{
+		Installations: map[string]int64{"ada": 7},
+		Repositories:  map[string][]string{"ada": {"widgets"}},
+		AppKey:        &key.PublicKey,
+	}).Answer)
+	secrets := writeTempFile(t, "app-secrets.json", []byte(`{"secrets": [{"name": "`+testSecretsPrefix+`app-key",
+		"tags": {"owner": "`+grantService+`", "tier": "agent", "`+policy.TagType+`": "`+policy.TypeGitHubApp+`", "`+policy.TagGitHubOwners+`": "ada"},
+		"value": `+string(value)+`}]}`))
+	profiles := profilesFile(t, policytest.PolicyStore(`{"generation": 1, "profiles": [{"name": "APP_KEY", "github": {"accounts": ["ada"], "permissions": {"metadata": "read"}}}]}`, "APP_KEY"))
+	database := storetest.URL(t)
+	env := append(slices.Clone(rig.env),
+		"BROKER_DATABASE_URL="+database,
+		"BROKER_MEMORY_SECRETS_FILE="+secrets,
+		"BROKER_PROFILES_FILE="+profiles,
+		gateOwnerTableEnv(t, map[string]string{"APP_KEY": ada}),
+		"BROKER_AIRLOCK_TEST_GITHUB_API_BASE="+github.URL())
+	broker := startBroker(t, brokerOptions{Binary: rig.binary, Env: env})
+	requireHealthy(t, broker.Addr)
+	pods := rig.pods
+	pods.Base = "http://" + broker.Addr
+	launcher := pods.LogIn(grantService, grantLoginAccount)
+	db, err := pgx.Connect(t.Context(), database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close(context.Background()) })
+	return grantProtocolRig{pods: pods, pod: pods.Enroll(launcher, "grant-app-pod", grantAccount), other: rig.other, db: db, binary: rig.binary, env: env, broker: broker}
+}
+
+// protocolUnconvertedAppBroker is a broker of the next profile generation on the rig's own database,
+// in place of the rig's own broker: that one has served its purpose once it enrolled the rig's pods.
+// Its profiles file raises the generation without opting into the conversion (no policy_store), so the
+// store stays unconverted and the github_app field is answered by the settings, as the release before
+// this one answered it. BROKER_GITHUB_APP_FIELD_REQUESTERS names the rig's service and
+// BROKER_GITHUB_APP_FIELD_SECRETS names APP_KEY. The rig's pod is enrolled in that database, so it
+// asks this broker as it is. The broker is a separate process, so the row that uses it holds the side
+// it stands on through the database it wrote (requireProtocolUnconverted).
+func protocolUnconvertedAppBroker(t *testing.T, rig grantProtocolRig) podclient.Pods {
 	t.Helper()
 	value, err := json.Marshal(policytest.TypeValue(policy.TypeGitHubApp))
 	if err != nil {
@@ -437,23 +502,50 @@ func protocolAppBroker(t *testing.T, rig grantProtocolRig) podclient.Pods {
 	return protocolBroker(t, rig, nil, settings...)
 }
 
+// requireProtocolUnconverted fails unless db's head is the routine raise to generation 1 that
+// protocolUnconvertedAppBroker's file commits, at the descriptor version the release before this
+// one writes, and the store records no conversion and holds no converted row: a broker over that
+// head answers the github_app field by the settings and by nothing the policy store holds.
+func requireProtocolUnconverted(t *testing.T, ctx context.Context, db *pgx.Conn) {
+	t.Helper()
+	head, err := store.ReadPolicyHead(ctx, db)
+	if err != nil {
+		t.Fatalf("read the policy head: %v", err)
+	}
+	var conversions, credentials int
+	if err := db.QueryRow(ctx, `select (select count(*) from policy_conversions), (select count(*) from cedar_credentials)`).Scan(&conversions, &credentials); err != nil {
+		t.Fatalf("count the conversion's tables: %v", err)
+	}
+	if head.ProfileGeneration != 1 || head.DescriptorVersion != policytest.MainDescriptorVersion || conversions != 0 || credentials != 0 {
+		t.Fatalf("the head is of generation %d and descriptor version %d, beside %d conversions and %d converted rows; want generation 1, version %d and nothing converted, the store this row holds to the settings",
+			head.ProfileGeneration, head.DescriptorVersion, conversions, credentials, policytest.MainDescriptorVersion)
+	}
+}
+
 func TestConcurrentReplacementsMakeOneSuccessor(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name    string
-		app     bool
-		request podclient.Request
+		name string
+		app  bool
+		// unconverted asks a broker whose store has converted nothing (protocolUnconvertedAppBroker), in
+		// place of the converted one.
+		unconverted bool
+		request     podclient.Request
 	}{
-		{"no target", false, podclient.Request{Names: []string{"CONCURRENT_KEY"}, LifetimeSeconds: new(3600)}},
-		{"target", true, podclient.Request{Names: []string{"APP_KEY"}, LifetimeSeconds: new(3600), Target: "https://github.com/ada/r0"}},
-		{"narrowed", true, podclient.Request{Names: []string{"APP_KEY"}, LifetimeSeconds: new(3600), GitHubApp: json.RawMessage(`{"owner": "ada"}`)}},
+		{"no target", false, false, podclient.Request{Names: []string{"CONCURRENT_KEY"}, LifetimeSeconds: new(3600)}},
+		{"target", true, false, podclient.Request{Names: []string{"APP_KEY"}, LifetimeSeconds: new(3600), Target: "https://github.com/ada/r0"}},
+		{"target, unconverted", true, true, podclient.Request{Names: []string{"APP_KEY"}, LifetimeSeconds: new(3600), Target: "https://github.com/ada/r0"}},
+		{"narrowed, unconverted", true, true, podclient.Request{Names: []string{"APP_KEY"}, LifetimeSeconds: new(3600), GitHubApp: json.RawMessage(`{"owner": "ada"}`)}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			binary, giveUp := brokerGivingUp(t)
 			rig := newGrantProtocolRig(t, false, binary, giveUp)
-			if row.app {
-				rig.pods = protocolAppBroker(t, rig)
+			switch {
+			case row.unconverted:
+				rig.pods = protocolUnconvertedAppBroker(t, rig)
+			case row.app:
+				rig = protocolAppBroker(t, rig)
 			}
 			status, body := rig.pods.Send(rig.pod, row.request)
 			var g1 protocolGrant
@@ -464,6 +556,9 @@ func TestConcurrentReplacementsMakeOneSuccessor(t *testing.T) {
 				t.Fatalf("predecessor = %d %s; want a grant", status, body)
 			}
 			ctx := testwait.Context(t)
+			if row.unconverted {
+				requireProtocolUnconverted(t, ctx, rig.db)
+			}
 			tx := protocolHoldNames(t, ctx, rig, row.request.Names[0])
 			successor := row.request
 			successor.Replaces = g1.GrantID

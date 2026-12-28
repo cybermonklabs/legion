@@ -15,9 +15,8 @@ func personPodsEnv() map[string]string {
 		"BROKER_PERSON_POD_API":       "https://central.cluster.example",
 		"BROKER_PERSON_POD_ACCOUNT":   "pod-reader@example-project.iam.gserviceaccount.com",
 		"BROKER_PERSON_DOMAIN":        "example.com",
-		"BROKER_DIRECTORY_ACCOUNT":    "group-reader@example-project.iam.gserviceaccount.com",
 	})
-	return e
+	return withDirectoryAccount(e, groupReaderAccount)
 }
 
 func TestPersonPodSettingsLoad(t *testing.T) {

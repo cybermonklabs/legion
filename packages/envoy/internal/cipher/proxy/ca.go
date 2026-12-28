@@ -71,11 +71,27 @@ type AuthorityOptions struct {
 	// ReleaseRoots are the roots of BROKER_PROXY_RELEASE_ROOTS_FILE, which every release carries
 	// beside the root of the authority's own chain.
 	ReleaseRoots []*x509.Certificate
-	// Hosts are the bound hosts, each an exact name or "*." before a domain, and the only hosts the
-	// authority signs a leaf for (leaf). A certificate whose chain does not let it sign a trusted
-	// leaf for each of them is refused, since every command that dialled the host it leaves out
-	// would fail its verification.
+	// Hosts are the profiles file's bound hosts, each an exact name or "*." before a domain. With
+	// Stored they are the only hosts the authority signs a leaf for (leaf). A certificate whose
+	// chain does not let it sign a trusted leaf for each of them is refused, since every command
+	// that dialled the host it leaves out would fail its verification.
 	Hosts []string
+	// Stored are the hosts the live kinds of the policy store bind, each in the same form as
+	// Hosts. A mounted certificate may name one of them and need not: a pod whose certificate
+	// cannot sign for a stored host starts without that kind (policy.Current's withhold) rather
+	// than refusing to start, since another pod may hold the newer certificate.
+	Stored []string
+	// StoredBy are the Stored of each policy generation, by its number, for the Authorities of a
+	// process that serves more than one. NewAuthorities and NewPoolAuthorities take each
+	// generation's Stored from here, and an Authority alone does not read it.
+	StoredBy map[int64][]string
+	// Converted are the hosts some conversion of this database once wrote
+	// (store.ConvertedProxyHosts). A name of a mounted certificate that is in neither Hosts nor
+	// Stored is refused unless it is here: a person who removes the last profile of a host, and a
+	// pod whose certificate was issued before that removal, leave the certificate naming a host
+	// nothing binds now. It authorizes the start and nothing else: a host found only here gets no
+	// leaf, no route and no grant, because nothing of the live rules binds it.
+	Converted []string
 	// Log is where each certificate the authority takes is written, one INFO line each, and
 	// each failed request for an intermediate, one WARN line each; nil writes nowhere.
 	Log *slog.Logger
@@ -92,8 +108,14 @@ type AuthorityOptions struct {
 type Authority struct {
 	clock Clock
 	roots *releaseRoots
+	// hosts are every bound host, the file's and the stored ones: what a pool's certificate is
+	// asked for and must name exactly, and the only hosts a leaf is signed for.
 	hosts []string
-	log   *slog.Logger
+	// file, stored and converted are AuthorityOptions' Hosts, Stored and Converted, which a
+	// mounted intermediate (mounted) is held to instead of hosts (checkBounds).
+	file, stored, converted []string
+	mounted                 bool
+	log                     *slog.Logger
 
 	mu     sync.Mutex
 	signer *signer
@@ -185,7 +207,14 @@ func newAuthority(o AuthorityOptions) *Authority {
 	if roots == nil {
 		roots = newReleaseRoots(o.ReleaseRoots)
 	}
-	return &Authority{clock: clock, roots: roots, hosts: o.Hosts, log: log, leaves: map[string]heldLeaf{}}
+	hosts := slices.Clone(o.Hosts)
+	for _, host := range o.Stored {
+		if !slices.Contains(hosts, host) {
+			hosts = append(hosts, host)
+		}
+	}
+	return &Authority{clock: clock, roots: roots, hosts: hosts, file: o.Hosts, stored: o.Stored, converted: o.Converted,
+		log: log, leaves: map[string]heldLeaf{}}
 }
 
 // NewAuthority is the mounted form: the PEM certificates of certFile, an authority and then each
@@ -217,6 +246,7 @@ func NewAuthority(certFile, keyFile string, o AuthorityOptions) (*Authority, err
 		return nil, fmt.Errorf("proxy certificate authority %s: %w", certFile, err)
 	}
 	a := newAuthority(o)
+	a.mounted = true
 	if err := a.take(s, root); err != nil {
 		return nil, fmt.Errorf("proxy certificate authority %s: %w", certFile, err)
 	}
@@ -282,13 +312,21 @@ const intermediateLifeSlack = 5 * time.Minute
 // slack. Its critical name constraints permit exactly the DNS names of the bound hosts, each
 // kind's hosts and each dpop block's, permit no IP range, and exclude every IPv4 and IPv6 address.
 //
+// hosts are the hosts a certificate must name. A pool's certificate is asked for every bound
+// host, so it is checked with them all and nothing else. A mounted one is checked with the
+// profiles file's hosts, and may name beside them a host of the store's live kinds (stored), which
+// it need not name, and a host a conversion once wrote (converted), which nothing may bind now:
+// a removal of a host's last profile, and a certificate issued before it, leave such a name, and
+// neither is a reason for a pod not to start. A name in none of the three is refused as before.
+// With no stored and no converted host the names are held to hosts exactly.
+//
 // Name constraints apply to each name type separately, so permitted DNS names alone would not
 // constrain IP addresses. A certificate wider than these bounds would make a leaked pod key an
 // authority for other authorities, for longer, for names no kind or dpop block binds, or for any
 // IP address, under a root commands trust. `docs/site/src/content/docs/broker/concepts.md`, "The
 // proxy's chain", records the client measurements and their common-name limits; this check
 // enforces the bounds those measurements leave in place.
-func checkBounds(cert *x509.Certificate, hosts []string) error {
+func checkBounds(cert *x509.Certificate, hosts, stored, converted []string) error {
 	if !cert.BasicConstraintsValid || cert.MaxPathLen != 0 || !cert.MaxPathLenZero {
 		return fmt.Errorf("its path length is %s, not 0, so it could sign other authorities", pathLength(cert))
 	}
@@ -301,9 +339,15 @@ func checkBounds(cert *x509.Certificate, hosts []string) error {
 	if life := cert.NotAfter.Sub(cert.NotBefore); life > intermediateLifetime+intermediateLifeSlack {
 		return fmt.Errorf("its life is %s, past the %s a pod asks for and %s of slack", life, intermediateLifetime, intermediateLifeSlack)
 	}
-	want, got := lowerNames(requestedNames(hosts)), lowerNames(cert.PermittedDNSDomains)
-	if len(got) == 0 || !slices.Equal(got, want) {
-		return fmt.Errorf("its name constraints permit [%s]; want exactly the bound hosts' names [%s]", strings.Join(got, " "), strings.Join(want, " "))
+	got := lowerNames(cert.PermittedDNSDomains)
+	bound := lowerNames(requestedNames(append(slices.Clone(hosts), stored...)))
+	approved := lowerNames(requestedNames(append(append(slices.Clone(hosts), stored...), converted...)))
+	if len(got) == 0 || len(namesOutside(got, approved)) > 0 || len(stored)+len(converted) == 0 && !slices.Equal(got, bound) {
+		return fmt.Errorf("its name constraints permit [%s]; want exactly the bound hosts' names [%s]", strings.Join(got, " "), strings.Join(bound, " "))
+	}
+	if missing := namesOutside(lowerNames(requestedNames(hosts)), got); len(missing) > 0 {
+		return fmt.Errorf("its name constraints permit [%s] and leave out [%s] of the profiles file, so a command that dialled one of them would fail its verification",
+			strings.Join(got, " "), strings.Join(missing, " "))
 	}
 	if len(cert.PermittedIPRanges) > 0 {
 		return fmt.Errorf("its name constraints permit IP ranges %v; want none, so it signs for no address", cert.PermittedIPRanges)
@@ -383,6 +427,44 @@ func lowerNames(names []string) []string {
 	return slices.Compact(out)
 }
 
+// namesOutside is each of names, in order, that within does not hold.
+func namesOutside(names, within []string) []string {
+	var outside []string
+	for _, name := range names {
+		if !slices.Contains(within, name) {
+			outside = append(outside, name)
+		}
+	}
+	return outside
+}
+
+// nameOf is the name a certificate permits for host, as a pod's CSR asks for it (requestedNames).
+func nameOf(host string) string {
+	return strings.ToLower(strings.TrimPrefix(host, "*."))
+}
+
+// Signs reports whether the authority's certificate may sign a leaf for host, one of its bound
+// hosts. A self-signed root names nothing and signs for each of them, and a pool's certificate is
+// asked for each of them; so only a mounted intermediate answers otherwise, for a host its names
+// leave out. That is a stored host alone, since checkBounds refuses one that leaves out a host of
+// the profiles file, and a pod serves no kind of such a host, which another pod's certificate may
+// name (policy.Loader.SignsHost).
+func (a *Authority) Signs(host string) bool {
+	a.mu.Lock()
+	s := a.signer
+	a.mu.Unlock()
+	if !a.mounted || s == nil || selfSigned(s.cert) {
+		return true
+	}
+	return slices.Contains(lowerNames(s.cert.PermittedDNSDomains), nameOf(host))
+}
+
+// Unsigned is each stored host the authority cannot sign a leaf for (Signs), in Stored's order:
+// the hosts of the kinds this process starts without.
+func (a *Authority) Unsigned() []string {
+	return slices.DeleteFunc(slices.Clone(a.stored), func(host string) bool { return a.Signs(host) })
+}
+
 // take makes s the certificate the authority signs with, once it holds that s chains to root
 // now, that a leaf s signs for each bound host verifies under root alone, name constraints and all,
 // and that root is the root of every certificate this process took before it, the other policy
@@ -403,12 +485,25 @@ func (a *Authority) take(s *signer, root *x509.Certificate) error {
 	if _, err := s.cert.Verify(x509.VerifyOptions{Roots: roots, Intermediates: between, CurrentTime: now, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny}}); err != nil {
 		return fmt.Errorf("it does not chain to its root: %w", err)
 	}
+	signable := a.hosts
 	if s.cert != root {
-		if err := checkBounds(s.cert, a.hosts); err != nil {
+		file, stored, converted := a.hosts, []string(nil), []string(nil)
+		if a.mounted {
+			file, stored, converted = a.file, a.stored, a.converted
+		}
+		if err := checkBounds(s.cert, file, stored, converted); err != nil {
 			return err
 		}
+		// A mounted intermediate is held to sign for the file's hosts, and signs for each stored
+		// host it names; one it does not name is a kind this process starts without (Signs).
+		if a.mounted {
+			names := lowerNames(s.cert.PermittedDNSDomains)
+			signable = slices.DeleteFunc(slices.Clone(a.hosts), func(host string) bool {
+				return !slices.Contains(a.file, host) && !slices.Contains(names, nameOf(host))
+			})
+		}
 	}
-	for _, host := range a.hosts {
+	for _, host := range signable {
 		name := host
 		if suffix, pattern := strings.CutPrefix(host, "*."); pattern {
 			name = "a." + suffix

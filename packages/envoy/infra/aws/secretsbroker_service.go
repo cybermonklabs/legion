@@ -451,6 +451,9 @@ func (b *brokerBuild) containerDefinitions() pulumi.StringOutput {
 			environment("BROKER_PUBLIC_URL", s.publicURL),
 			environment("BROKER_SECRETS_PREFIX", s.secretsPrefix),
 			environment("BROKER_SECRETS_KMS_KEY_ARN", str("key")),
+			// This component gives the broker no directory account, so it reads no group and its
+			// people are the ones its own database records.
+			environment("BROKER_POLICY_GATE_PERSONS", "records"),
 		}
 		if args.EksOidcIssuerUrl != nil {
 			env = append(env,

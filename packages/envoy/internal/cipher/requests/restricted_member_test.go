@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
+	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 )
 
@@ -505,7 +506,7 @@ func TestAnApprovalOfARestrictedMembersOldRequestGrantsNothing(t *testing.T) {
 	dispatch := projectaccesstest.NewServer(t, nil, map[string]string{outsider: projectaccess.MemberRestricted, fixtureOperator: projectaccess.MemberFull})
 	m.Projects = projectaccess.New(dispatch.URL, dispatch.Account, nil)
 
-	decision, verdict, _, err := m.JudgePolicy(ctx, outsiderSession, "SHARED_KEY")
+	decision, verdict, _, err := m.JudgePolicy(ctx, outsiderSession, "SHARED_KEY", record.Target{})
 	if err != nil || verdict || decision.Outcome != policy.Deny || decision.Reason != policy.ReasonRestrictedMember {
 		t.Fatalf("JudgePolicy(%s's session, SHARED_KEY) = %+v, %v; want deny %s", outsider, decision, err, policy.ReasonRestrictedMember)
 	}
@@ -702,7 +703,7 @@ func TestARestrictedMembersPodGetsNoSecretAfterTheSettingChanges(t *testing.T) {
 				})
 
 				t.Run("the model judge's read of the policy", func(t *testing.T) {
-					decision, _, _, err := m.JudgePolicy(ctx, enr, "SHARED_KEY")
+					decision, _, _, err := m.JudgePolicy(ctx, enr, "SHARED_KEY", record.Target{})
 					switch {
 					case pod.restricted && (err != nil || decision.Outcome != policy.Deny || decision.Reason != policy.ReasonRestrictedMember):
 						t.Fatalf("JudgePolicy(SHARED_KEY) = %+v, %v; want deny %s", decision, err, policy.ReasonRestrictedMember)

@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
@@ -106,6 +108,23 @@ const HeadMovedMessage = "broker: policy head moved during load"
 // committed revision other than the one it published before, its first among them: identity, the
 // set's head identity (HeadIdentity) as its RFC 8785 text, the object `broker policy-head` prints.
 const PolicyRevisionMessage = "broker: policy revision"
+
+// PolicyConversionMessage is the line Current writes, at INFO, once, when this process's own
+// commit lands the conversion of the inputs that came before the policy store (cedarsource's
+// github-apps conversion): revision, the revision it committed at; generation, the generation of
+// the profiles file whose policy_store statement asked for it (Profiles.ConvertsPolicy);
+// credentials, profiles and policies, the counts of the rows it wrote; and shared_approval_by_owner
+// and invalid_recorded_request, how many decisions of each approved kind the comparison found
+// stricter than before (policyrev.ExpectedDifferences). A deployment whose statement names no App
+// writes this line too, so an operator who sees no line knows that no conversion committed.
+const PolicyConversionMessage = "broker: policy conversion committed"
+
+// PolicyUnconvertedMessage is the line Current writes, at INFO, once, when its first load leaves a
+// set the policy store has not converted: the tags and the profiles file decide every name in it,
+// and a greater profile generation alone changes that no more than a restart does. revision is the
+// one it serves, or the head it was loaded over while its activation waits; generation is its
+// profile generation, and descriptor_version the version its configuration identity is computed at.
+const PolicyUnconvertedMessage = "broker: policy not converted; the committed rules decide until a profiles file with policy_store converts"
 
 // ValueReadFailedMessage is the line Current writes, at WARN, when it reads a type secret's stored
 // value to decode it (ReasonValueMalformed) and the read fails while that secret's reads had not
@@ -303,6 +322,12 @@ const (
 	// file, so the broker knows no host its credential may go to. Its detail names the tag's
 	// value.
 	ReasonProxyKindUnknown = "proxy-kind-unknown"
+	// ReasonProxyHostUnsigned: the name is bound to a host this process's proxy certificate
+	// cannot sign a leaf for (Loader.SignsHost), so this process serves it to nobody. It is this
+	// process's own refusal and never the revision's: another pod over the same database whose
+	// certificate names the host serves the name, and a grant of it releases there. Its detail
+	// names the host.
+	ReasonProxyHostUnsigned = "proxy-host-unsigned"
 	// ReasonProxyWay: the way the secret's type takes into a call (WayOf) is not one its kind's
 	// ways hold, so its credential would go into no call. A profile behind its own proxy string's
 	// kind is held to it too. Its detail names the way and the kind's ways.
@@ -344,6 +369,8 @@ const (
 	// policy serves, so serve answers it whatever the store holds - with no stored secret of its
 	// name, and with one, which would otherwise be requested and approved like any stored secret -
 	// and apply serves it as nothing and records it in no Refused, since it is no fault to report.
+	// A row of the policy store under a capability's name (Profiles.Mints) is refused for it too, and
+	// a request for that name is answered it.
 	// It goes with the dpop block, once the minted capabilities are a kind of the file.
 	ReasonProfileMinted = "profile-minted"
 	// ReasonGitHubInstallationsNoProfile: a github-installations secret no profile names, as its
@@ -398,6 +425,126 @@ func (a Attribution) MachineService(account, entry string) string {
 	return a.Machines[account]
 }
 
+type OwnerProblem struct {
+	Name, Reason, Value string
+}
+
+func (p OwnerProblem) DiagnosticName() string {
+	const limit = 160
+	if len(p.Name) > limit {
+		return fmt.Sprintf("<omitted %d bytes>", len(p.Name))
+	}
+	for _, r := range p.Name {
+		if !(r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || strings.ContainsRune("_.:/-", r)) {
+			quoted := strconv.QuoteToASCII(p.Name)
+			if len(quoted) > limit {
+				return fmt.Sprintf("<omitted %d bytes>", len(p.Name))
+			}
+			return quoted
+		}
+	}
+	if p.Name == "" {
+		return `""`
+	}
+	return p.Name
+}
+
+func CanonicalConversionOwner(owner string) string {
+	return strings.ToLower(strings.TrimSpace(owner))
+}
+
+func ConversionOwnerProblem(owner string) string {
+	switch {
+	case owner == "":
+		return "owner tag is empty or missing"
+	case owner == OwnerShared:
+		return "shared is not an owner"
+	case ValidGroupOwner(owner), ValidPersonOwner(owner) && !strings.HasSuffix(owner, ".gserviceaccount.com"):
+		return ""
+	default:
+		return "owner must name a person or group"
+	}
+}
+
+// GitHubAppConversionSources must be called on the raw set, before applying profiles.
+// An App omitted by the legacy evaluator still needs an owner, but no use permit.
+func (s *Set) GitHubAppConversionSources(prefix string, applied *Set) (map[string]Secret, map[string]string) {
+	sources := make(map[string]Secret)
+	unserved := make(map[string]string)
+	var servedByApplied map[string]bool
+	if applied != nil {
+		servedByApplied = make(map[string]bool)
+		for name, entry := range applied.Secrets {
+			if !ActsAsGitHubApp(entry.Type()) {
+				continue
+			}
+			// A login alias leaves its source served by its own name, with no profile.
+			if entry.Profile == nil {
+				servedByApplied[name] = true
+			} else {
+				servedByApplied[entry.Profile.Source] = true
+			}
+		}
+	}
+	for id, observed := range s.observed {
+		slug, withinPrefix := strings.CutPrefix(id, prefix)
+		kind := TypeFromTags(observed.Tags)
+		if !withinPrefix || !ActsAsGitHubApp(kind) {
+			continue
+		}
+		name, ok := NameOfSlug(slug)
+		if !ok {
+			name = id
+		}
+		if entry, served := s.Secrets[name]; served && entry.Type() == kind {
+			sources[name] = entry
+			if applied != nil && !servedByApplied[name] {
+				unserved[name] = cmp.Or(applied.Refused[id].Reason, applied.profileRefused[name].Reason, ReasonGitHubAppByName)
+			}
+			continue
+		}
+		// The row of an App the load refused outlives the refusal, so it holds each tag that limits a
+		// profile added to it later, as written where it does not parse. An accounts list or a judge
+		// tag that does not parse is empty, which admits no account and no judge. The requesters and
+		// max-grant tags are left out: they limit a permit, and this App gets none.
+		_, admin := observed.Tags[TagAdmin]
+		_, narrowed := observed.Tags[TagProxyNarrowed]
+		accounts, _ := ParseGitHubOwners(observed.Tags[TagGitHubOwners])
+		judge, _ := ParseJudge(observed.Tags[TagJudge])
+		sources[name] = Secret{
+			Name: name, Source: TypeSource(kind, observed.Source),
+			Owner: observed.Tags[TagOwner], Tier: observed.Tags[TagTier], Admin: admin, Judge: judge, GitHubOwners: accounts,
+			Project: observed.Tags[TagProject], ProjectChannels: observed.Tags[TagProjectChannels],
+			Proxy: observed.Tags[TagProxy], ProxyNarrowed: narrowed,
+			SupersededBy: observed.Tags[TagSupersededBy], Guidance: observed.Tags[TagGuidance],
+			SessionDefault: observed.Tags[TagDefaultGrant] == DefaultGrantSession,
+		}
+		if _, pending := s.Pending[id]; pending {
+			unserved[name] = ReasonPendingValue
+		} else {
+			unserved[name] = cmp.Or(s.Refused[id].Reason, "not served by legacy policy")
+		}
+	}
+	return sources, unserved
+}
+
+// OtherSecretTypes is the type of each secret under prefix that is no GitHub App, by name, whether
+// the policy serves it, refuses it or waits for its value. It must be called on the raw set.
+func (s *Set) OtherSecretTypes(prefix string) map[string]string {
+	types := make(map[string]string)
+	for id, observed := range s.observed {
+		slug, withinPrefix := strings.CutPrefix(id, prefix)
+		kind := TypeFromTags(observed.Tags)
+		if !withinPrefix || ActsAsGitHubApp(kind) {
+			continue
+		}
+		if name, ok := NameOfSlug(slug); ok {
+			types[name] = cmp.Or(kind, "none")
+		}
+	}
+	return types
+}
+
 // Loader reads the policy from the secret store: every secret whose name starts with the
 // configuration's prefix, with its owner and tier tags, whether it is on the agent-secrets key, and
 // whether it has a current value.
@@ -405,6 +552,16 @@ type Loader struct {
 	// Revisions binds publication to the database head before the first load: the broker's
 	// store (internal/cipher/store). Nil is reserved for parser/policy-only fixtures.
 	Revisions Revisions
+	// Policies is the policy store this process reads its Cedar rows from and converts the inputs
+	// that came before it through (cedarsource.Source, which cmd/cipherd builds). Nil reads no
+	// policy store: the set serves and decides every credential from its tags and the profiles
+	// file, as the build before the conversion does.
+	Policies PolicySource
+	// JudgeEnabled is whether this deployment runs the model judge (cmd/cipherd wires it from the
+	// judge's own configuration). A decision asks the policy store for the judge kind only while
+	// it is set (Set.JudgeDecides), so a broker with no judge is answered the automatic and
+	// person kinds alone and never a judge kind no judge could act on.
+	JudgeEnabled bool
 	// Activation is how this process takes part in activating a higher profile generation, which a
 	// roll of profiles or configuration starts: the broker's own (cmd/cipherd), beside Revisions.
 	// Nil takes no part: it announces nothing, and a first load whose commit needs an activation
@@ -456,9 +613,10 @@ type Loader struct {
 	// all the same. In production: NewStoreReads on the registry the metrics port serves. A nil
 	// counter counts nothing, which is every Loader a test builds that is not about the count.
 	StoreReads *metrics.Counter
-	// Groups is the broker's group reader (groups.Reader): Current stamps it on every set it
-	// makes live (Set.Groups), so each decision asks it who is a member of a group. A nil
-	// directory admits nobody to any group.
+	// Groups is the broker's group reader (groups.Reader): the load stamps it on every set it
+	// returns and Current re-stamps it on every set it makes live (Set.Groups), so each decision
+	// asks it who is a member of a group, and the gate asks the same reader on both sides of its
+	// comparison. A nil directory admits nobody to any group.
 	Groups record.Directory
 	// Rosters are groups no secret need name that every full load names to Groups beside the
 	// policy's own: the roster groups of BROKER_PERSON_ROSTER_GROUPS
@@ -484,6 +642,39 @@ type Loader struct {
 	// reread checks again. name is the secret's policy name. Nil checks each value by its decode
 	// alone, as agent-secrets and every Loader a test builds that is not about the check do.
 	CheckValue func(ctx context.Context, name, secretType, value string) error
+	// Converted reports whether the policy store records this deployment's github-apps conversion
+	// (cedarsource.Source.Converted, the policy_conversions row the applying transaction writes).
+	// It is the one durable fact that tells a converted revision of no rows — a deployment with no
+	// App, or one whose rows a later change took out — from a revision before any conversion. The
+	// two must answer differently: a converted revision decides every GitHub App name by its rows,
+	// refusing one with no credential row, and a revision before the conversion answers from the
+	// tags and the profiles file. NewCurrent refuses a Loader that sets Policies and not this
+	// (ErrConversionRecordUnwired). A record of a conversion that this build does not know is
+	// ErrConversionUnknown, and fails the load.
+	Converted func(ctx context.Context) (bool, error)
+	// SignsHost reports whether this process's proxy may sign a leaf for a host
+	// (proxy.Authority.Signs), and nil signs for every host. A name bound to a host it answers
+	// false for is served to nobody here, ReasonProxyHostUnsigned, and only here: Current
+	// reads it where it takes this process's own refusals out of what it publishes (withhold),
+	// never where it computes the revision, so pods whose certificates name different hosts
+	// commit one revision. A mounted certificate that leaves out a host only the policy store
+	// binds is the case it is for.
+	SignsHost func(host string) bool
+	// CheckRows holds a conversion to what a process of this configuration could start on: it is
+	// given the rows the load would commit, and an error refuses the load before the candidate is
+	// committed or offered, so nothing is written and the pods that serve go on serving. The boot
+	// sets it to the checks its own start makes on the head's rows (cmd/cipherd's
+	// storedProxyStart), judged as though the profiles file's entries were already gone, since
+	// the change that follows a conversion deletes them: a profile whose kind only a row holds
+	// needs the proxy's settings, and a start without them refuses. The certificate is not
+	// weighed here — a mounted one that names no host of a stored kind serves that profile to
+	// nobody and starts all the same (proxy.AuthorityOptions.Stored), so it must not stop a
+	// conversion either.
+	//
+	// It is called only where the load converts, which is the only way a load changes the rows.
+	// Nil checks nothing, which is every Loader with no policy store and every test that is not
+	// about the start.
+	CheckRows func(rows policyrev.Rows) error
 	// now is the clock the loader weighs a secret waiting for its value by (pendingAt): Current's
 	// own, which NewCurrent sets, and time.Now while it is nil, for a Loader no Current holds.
 	now func() time.Time
@@ -537,7 +728,19 @@ func (l Loader) load(ctx context.Context) (*Set, listAnswer, error) {
 	if err != nil {
 		return nil, listAnswer{}, err
 	}
-	answered := listAnswer{held: held}
+	set, err := l.loadListed(ctx, listings, now)
+	if err != nil {
+		return nil, listAnswer{}, err
+	}
+	return set, listAnswer{held: held}, nil
+}
+
+// LoadListed applies legacy policy to metadata without asking the store for a listing.
+func (l Loader) LoadListed(ctx context.Context, listings []secretstore.Listing) (*Set, error) {
+	return l.loadListed(ctx, listings, l.clock())
+}
+
+func (l Loader) loadListed(ctx context.Context, listings []secretstore.Listing, now time.Time) (*Set, error) {
 	served, refused, pending, versions := map[string]Secret{}, map[string]Refusal{}, map[string]Pending{}, map[string]string{}
 	observed := make(map[string]*sourceMetadata, len(listings))
 	for _, ls := range listings {
@@ -552,7 +755,7 @@ func (l Loader) load(ctx context.Context) (*Set, listAnswer, error) {
 		observed[ls.ID] = observation
 		secret, reason, detail, err := l.secret(ctx, slug, ls, now)
 		if err != nil {
-			return nil, listAnswer{}, err
+			return nil, err
 		}
 		switch reason {
 		case "":
@@ -568,7 +771,7 @@ func (l Loader) load(ctx context.Context) (*Set, listAnswer, error) {
 			versions[secret.Name] = ls.Version
 		}
 	}
-	return setOf(l.Profiles, &Set{Secrets: served, Refused: refused, Pending: pending, versions: versions, observed: observed}), answered, nil
+	return setOf(l.Profiles, &Set{Secrets: served, Refused: refused, Pending: pending, versions: versions, observed: observed, groups: l.Groups}), nil
 }
 
 // refusalOf is the Refusal of the secret ls lists for reason, with detail: its owner tag as the

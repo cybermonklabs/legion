@@ -140,7 +140,7 @@ func anyChannelLimited(set *policy.Set, names []string) bool {
 func taggedProjects(set *policy.Set, names []string) []string {
 	var tagged []string
 	for _, name := range names {
-		if project := set.Secrets[name].Project; project != "" && !slices.Contains(tagged, project) {
+		if project := set.ProjectOf(name); project != "" && !slices.Contains(tagged, project) {
 			tagged = append(tagged, project)
 		}
 	}
@@ -152,7 +152,7 @@ func taggedProjects(set *policy.Set, names []string) []string {
 // is checked again on every release, since whether its project is private is Dispatch's state and
 // not in the policy version.
 func anyProjectTagged(set *policy.Set, granted []requestedSecret) bool {
-	return slices.ContainsFunc(granted, func(g requestedSecret) bool { return set.Secrets[g.name].Project != "" })
+	return slices.ContainsFunc(granted, func(g requestedSecret) bool { return set.ProjectOf(g.name) != "" })
 }
 
 // credentialProjects is the person a credential acts for under set and the projects it names.
@@ -539,7 +539,7 @@ func (m *Machine) secretProjects(ctx context.Context, set *policy.Set, names []s
 	}
 	var out []SecretProject
 	for _, name := range names {
-		if project := set.Secrets[name].Project; project != "" {
+		if project := set.ProjectOf(name); project != "" {
 			out = append(out, SecretProject{Name: name, Project: project, Private: facts.states[project] != policy.ProjectPublic})
 		}
 	}

@@ -17,10 +17,11 @@ import (
 )
 
 // headInMemory is a policy.Revisions with no database: one committed head, which a load commits
-// over as store.CommitPolicyRevision does, and which a test moves as another process would.
+// over as store.CommitPolicyRevision does, and which a test moves as another process would, and the
+// receipt of the last activation.
 type headInMemory struct {
-	mu   sync.Mutex
-	head policyrev.Head
+	mu              sync.Mutex
+	head, activated policyrev.Head
 	// overtaken makes the next commit find that another process committed first (overtake).
 	overtaken bool
 }
@@ -71,6 +72,15 @@ func (h *headInMemory) activate(candidate policyrev.Candidate, at time.Time) {
 	defer h.mu.Unlock()
 	h.commit(candidate)
 	h.head.ValidatedRevision, h.head.ValidatedAt = h.head.Revision, at
+	h.activated = h.head
+	h.activated.Snapshot, h.activated.ValidatedRevision, h.activated.ValidatedAt = nil, 0, time.Time{}
+}
+
+// ActivatedRevision answers the last activation where it is generation's.
+func (h *headInMemory) ActivatedRevision(_ context.Context, generation int64) (policyrev.Head, bool, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.activated, h.activated.Revision != 0 && h.activated.ProfileGeneration == generation, nil
 }
 
 // advance commits another process's newer revision of the head's own generation, profile file and

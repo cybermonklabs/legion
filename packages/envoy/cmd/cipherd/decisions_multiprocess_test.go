@@ -1344,6 +1344,10 @@ func TestTheBrokerFleetLogsTheExportedConfigurationDigest(t *testing.T) {
 		t.Fatalf("the fleet's processes are started with %s set; want it unset", unset)
 	}
 	_, exported := describe(t, binary, values)
+	// The identity the fleet logs is the one its first revision takes over a database with no head,
+	// from the profiles file it starts with: the version that file asks for, not the newest this
+	// build writes.
+	booted := describeBoot(t, binary, values, env["BROKER_PROFILES_FILE"])
 	if !slices.Contains(exported.Defaulted, unset) {
 		t.Fatalf("the descriptor reports %v defaulted; want %s, given as \"\", among them", exported.Defaulted, unset)
 	}
@@ -1354,8 +1358,8 @@ func TestTheBrokerFleetLogsTheExportedConfigurationDigest(t *testing.T) {
 	var lines []policy.HeadIdentity
 	for _, p := range []*fleetProcess{first, second} {
 		line := adopted(t, p, head.revision)
-		if line.ConfigurationDigest != exported.Digest || line.DescriptorVersion != exported.Version {
-			t.Errorf("the broker at %s logged configuration %s, descriptor version %d; want the export's %s, version %d", p.Addr, line.ConfigurationDigest, line.DescriptorVersion, exported.Digest, exported.Version)
+		if line.ConfigurationDigest != booted.Digest || line.DescriptorVersion != booted.Version {
+			t.Errorf("the broker at %s logged configuration %s, descriptor version %d; want the export's %s, version %d", p.Addr, line.ConfigurationDigest, line.DescriptorVersion, booted.Digest, booted.Version)
 		}
 		lines = append(lines, line)
 	}

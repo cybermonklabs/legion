@@ -111,6 +111,13 @@ type GitHubCall struct {
 	// EventSubscription is the id of the Event Streams subscription the call made or named
 	// (github_events.go), and "" for every other call.
 	EventSubscription string `json:"event_subscription,omitempty"`
+	// AskedRepositories and AskedPermissions are what a mint of an installation token asked to be
+	// cut to (POST /app/installations/{id}/access_tokens), and are empty for every other call and
+	// for a mint that asked for neither, which is the installation's whole reach. They are what
+	// the asking profile allows, never a credential: no token is among a call's fields but the
+	// digest of the one the call carried.
+	AskedRepositories []string          `json:"asked_repositories,omitempty"`
+	AskedPermissions  map[string]string `json:"asked_permissions,omitempty"`
 	// BodySHA256 is the hex SHA-256 of the body the stand received, and "" for a call with none.
 	BodySHA256 string `json:"body_sha256,omitempty"`
 }
@@ -452,13 +459,15 @@ func (g *GitHubStand) answerRoute(w http.ResponseWriter, r *http.Request, seen R
 		}
 		_ = json.NewEncoder(w).Encode(installations)
 	case "token":
+		asked := githubTokenRequest(seen)
+		call.AskedRepositories, call.AskedPermissions = slices.Clone(asked.Repositories), maps.Clone(asked.Permissions)
 		g.answerToken(w, seen, route.owner)
 	case "repository":
 		g.answerRepository(w, seen, route)
 	case "commits":
 		g.answerCommits(w, seen, route)
 	case "installation-repositories":
-		g.answerInstallationRepositories(w, githubCredential(seen))
+		g.answerInstallationRepositories(w, seen)
 	case "revoke":
 		g.answerRevoke(w, githubCredential(seen))
 	case "keys", "org-installations", "statuses":
@@ -746,10 +755,11 @@ func (g *GitHubStand) answerGit(w http.ResponseWriter, r *http.Request, seen Req
 }
 
 // answerInstallationRepositories lists the named repositories of a cut token or the configured
-// repositories of an uncut token. It refuses a credential the stand did not mint, one given back
-// and one past its expiry.
-func (g *GitHubStand) answerInstallationRepositories(w http.ResponseWriter, credential string) {
-	scope, live := g.liveScope(credential)
+// repositories of an uncut token, one page of them as GitHub does: per_page of the page asked for,
+// 30 and the first by default, beside the count of them all. It refuses a credential the stand did
+// not mint, one given back and one past its expiry.
+func (g *GitHubStand) answerInstallationRepositories(w http.ResponseWriter, seen Request) {
+	scope, live := g.liveScope(githubCredential(seen))
 	if !live {
 		w.WriteHeader(http.StatusUnauthorized)
 		_ = json.NewEncoder(w).Encode(map[string]string{"message": "Bad credentials"})
@@ -764,17 +774,32 @@ func (g *GitHubStand) answerInstallationRepositories(w http.ResponseWriter, cred
 		Name     string            `json:"name"`
 		Owner    map[string]string `json:"owner"`
 	}
+	total := len(names)
+	names = names[min(total, (pageNumber(seen, "page", 1)-1)*pageNumber(seen, "per_page", 30)):]
+	names = names[:min(len(names), pageNumber(seen, "per_page", 30))]
 	repositories := make([]repository, len(names))
-	if len(names) > 0 {
-		owner := map[string]string{"login": scope.owner}
-		for i, name := range names {
-			repositories[i] = repository{FullName: scope.owner + "/" + name, Name: name, Owner: owner}
-		}
+	owner := map[string]string{"login": scope.owner}
+	for i, name := range names {
+		repositories[i] = repository{FullName: scope.owner + "/" + name, Name: name, Owner: owner}
 	}
 	_ = json.NewEncoder(w).Encode(struct {
 		TotalCount   int          `json:"total_count"`
 		Repositories []repository `json:"repositories"`
-	}{TotalCount: len(repositories), Repositories: repositories})
+	}{TotalCount: total, Repositories: repositories})
+}
+
+// pageNumber is the whole number between 1 and 100 that name carries in seen's query, or fallback
+// for a query that carries none in that range.
+func pageNumber(seen Request, name string, fallback int) int {
+	query, err := url.ParseQuery(seen.Query)
+	if err != nil {
+		return fallback
+	}
+	number, err := strconv.Atoi(query.Get(name))
+	if err != nil || number < 1 || number > 100 {
+		return fallback
+	}
+	return number
 }
 
 // answerHeld answers one of the three routes that read what a token holds, as GitHub does:

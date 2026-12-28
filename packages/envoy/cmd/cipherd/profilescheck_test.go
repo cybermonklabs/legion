@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1108,6 +1110,27 @@ func rewrittenDescriptor(t *testing.T, path string, redigest bool, edit func(mem
 	return writeTempFile(t, "descriptor.json", append(line, '\n'))
 }
 
+// versionOneInputs is a version-1 descriptor's inputs for fixtureSettings, written out: no build in
+// reach writes version 1, so this literal is the record of its member set. It holds every member
+// of version 2 but azure_login_secret, which version 2 added, and so both lists of the github_app
+// field, which version 3 removed; each list holds one entry, so a build that reads version 1
+// without them refuses this file rather than reading it as equal.
+const versionOneInputs = `{"github_app_field_off":false,"github_app_field_requesters":["ada@example.com"],` +
+	`"github_app_field_secrets":["ALPHA_KEY"],"key_selection":"","prefix":"fixture/","project_checks":false,` +
+	`"registered_services":[],"second_prefix":"","second_source_prefix":"","service_accounts":{},` +
+	`"service_enrollers":{},"signin_off":false,"source_prefix":"memory:fixture/","store_provider":"memory",` +
+	`"uppercase_names_off":false}`
+
+// versionOneDescriptor is the descriptor file of versionOneInputs, as `policy-config descriptor`
+// of a version-1 build printed one, its digest hashed here from those bytes rather than by this
+// build's own DescriptorOf.
+func versionOneDescriptor(t *testing.T) string {
+	t.Helper()
+	sum := sha256.Sum256([]byte(`{"descriptor_version":1,"inputs":` + versionOneInputs + `}`))
+	line := `{"defaulted":[],"descriptor_version":1,"digest":"sha256:` + hex.EncodeToString(sum[:]) + `","inputs":` + versionOneInputs + "}\n"
+	return writeTempFile(t, "descriptor-v1.json", []byte(line))
+}
+
 func TestProfilesCheckComparesConfiguration(t *testing.T) {
 	t.Parallel()
 	bin := buildBroker(t)
@@ -1119,15 +1142,12 @@ func TestProfilesCheckComparesConfiguration(t *testing.T) {
 	edited := rewrittenDescriptor(t, base, false, func(_, inputs map[string]json.RawMessage) {
 		inputs["uppercase_names_off"] = json.RawMessage("true")
 	})
-	versionOne := rewrittenDescriptor(t, base, true, func(members, inputs map[string]json.RawMessage) {
-		members["descriptor_version"] = json.RawMessage("1")
-		delete(inputs, "azure_login_secret")
-	})
+	versionOne := versionOneDescriptor(t)
 	versionOneEdited := rewrittenDescriptor(t, versionOne, false, func(_, inputs map[string]json.RawMessage) {
 		inputs["uppercase_names_off"] = json.RawMessage("true")
 	})
-	versionOneWithAzure := rewrittenDescriptor(t, base, true, func(members, _ map[string]json.RawMessage) {
-		members["descriptor_version"] = json.RawMessage("1")
+	versionOneWithAzure := rewrittenDescriptor(t, versionOne, true, func(_, inputs map[string]json.RawMessage) {
+		inputs["azure_login_secret"] = json.RawMessage(`""`)
 	})
 	equal, greater := generationProfiles("1", alphaProfile), generationProfiles("2", alphaBetaProfiles)
 	newer := fmt.Sprintf("descriptor_version %d is newer than", policy.DescriptorVersion+1)
@@ -1147,8 +1167,10 @@ func TestProfilesCheckComparesConfiguration(t *testing.T) {
 		{"inputs edited after the digest", equal, []string{configArg, edited, againstConfigArg, base}, 1, []string{"is not the digest of its descriptor_version and inputs"}, true},
 		{"a newer descriptor version at a greater generation", greater, []string{configArg, nextVersion, againstConfigArg, base}, 1, []string{newer}, true},
 		{"version 1 on both sides at an equal generation", equal, []string{configArg, versionOne, againstConfigArg, versionOne}, 0, []string{"profiles check: policy configuration unchanged: "}, false},
-		{"version 1 against this version at an equal generation", equal, []string{configArg, base, againstConfigArg, versionOne}, 1, []string{"the policy configuration changed at", "descriptor_version 1 → 2", `azure_login_secret absent → ""`}, true},
-		{"version 1 against this version at a greater generation", greater, []string{configArg, base, againstConfigArg, versionOne}, 0, []string{"profiles check: policy configuration: descriptor_version 1 → 2", `profiles check: policy configuration: azure_login_secret absent → ""`}, false},
+		{"version 1 against this version at an equal generation", equal, []string{configArg, base, againstConfigArg, versionOne}, 1, []string{"the policy configuration changed at", "descriptor_version 1 → 3", `azure_login_secret absent → ""`,
+			`github_app_field_requesters ["ada@example.com"] → absent`, `github_app_field_secrets ["ALPHA_KEY"] → absent`}, true},
+		{"version 1 against this version at a greater generation", greater, []string{configArg, base, againstConfigArg, versionOne}, 0, []string{"profiles check: policy configuration: descriptor_version 1 → 3", `profiles check: policy configuration: azure_login_secret absent → ""`,
+			`profiles check: policy configuration: github_app_field_requesters ["ada@example.com"] → absent`, `profiles check: policy configuration: github_app_field_secrets ["ALPHA_KEY"] → absent`}, false},
 		{"a version-1 descriptor edited after its digest", greater, []string{configArg, base, againstConfigArg, versionOneEdited}, 1, []string{"is not the digest of its descriptor_version and inputs"}, true},
 		{"a version-1 descriptor that holds azure_login_secret", greater, []string{configArg, base, againstConfigArg, versionOneWithAzure}, 1, []string{"is not the canonical inputs of descriptor_version 1"}, true},
 		{"--config without --against-config", equal, []string{configArg, base}, 2, []string{profilesCheckUsage}, true},
@@ -1186,4 +1208,69 @@ func TestProfilesCheckComparesConfiguration(t *testing.T) {
 			t.Fatalf("a file checked alone = exit %d, stdout %q, stderr %q; want exit 0, no UNKNOWN and no configuration line", code, stdout, stderr)
 		}
 	})
+}
+
+// TestProfilesCheckReportsSuperseded: the policy store decides every GitHub App credential from
+// its own rows once the conversion has committed, and this command, which opens no database,
+// cannot tell whether it has. So the check names each profile of an App source in words true in
+// both states — the entry decides nothing once converted, and stays until then — and names no
+// other profile, and no line tells anybody to remove an entry. It reports, and refuses nothing:
+// the exit code is the one the same run gives with no App entry in the file. The control is a
+// build whose report supersedes every source type, under which the token profile is named too and
+// the reading below fails.
+func TestProfilesCheckReportsSuperseded(t *testing.T) {
+	t.Parallel()
+	const (
+		appProfile   = "APP_READ"
+		tokenProfile = "TOKEN_READ"
+		appEntry     = `{"name": "` + appProfile + `", "source": "APP", "github": {"accounts": ["acme"], "permissions": {"metadata": "read"}}}`
+		tokenEntry   = `{"name": "` + tokenProfile + `", "source": "TOKEN", "proxy": "github"}`
+	)
+	file := policytest.KindsFileOf(faultKinds, appEntry, tokenEntry)
+	secrets := gcloudList(t, []memory.Secret{app("APP", nil), stored("TOKEN", map[string]string{policy.TagProxy: "github"})})
+	named := func(report string) []string {
+		var names []string
+		for _, line := range strings.Split(report, "\n") {
+			if entry, held := strings.CutSuffix(line, ": "+supersededLine); held {
+				names = append(names, strings.Trim(strings.TrimPrefix(entry, "profile "), `"`))
+			}
+		}
+		return names
+	}
+	want := []string{appProfile}
+	code, stdout, stderr := runCheck(t, profilesFile(t, file), "--secrets-json", secrets)
+	if stderr != "" {
+		t.Fatalf("the check of an App profile beside a token profile wrote %q on stderr", stderr)
+	}
+	if got := named(stdout); !slices.Equal(got, want) {
+		t.Fatalf("the report names %q superseded, want %q", got, want)
+	}
+	if !strings.Contains(stdout, "Keep it until then.") {
+		t.Errorf("the report does not tell the operator to keep the entry until the conversion:\n%s", stdout)
+	}
+	for _, removal := range []string{"remove it", "at the next generation"} {
+		if strings.Contains(stdout, removal) {
+			t.Errorf("the report says %q, an instruction to drop an entry that decides the App until the conversion:\n%s", removal, stdout)
+		}
+	}
+	without, _, withoutErr := runCheck(t, profilesFile(t, policytest.KindsFileOf(faultKinds, tokenEntry)), "--secrets-json", secrets)
+	if withoutErr != "" {
+		t.Fatalf("the same file without the App entry wrote %q on stderr", withoutErr)
+	}
+	if code != without {
+		t.Fatalf("the file with the App entry = exit %d, and without it = exit %d; a superseded profile is reported, not refused", code, without)
+	}
+	now, err := readProfilesFile(profilesFile(t, file), policy.ParseProfiles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tags, err := readStoreTags(secrets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var control bytes.Buffer
+	writeSuperseded(&control, now, tags, func(string) bool { return true })
+	if got := named(control.String()); slices.Equal(got, want) || !slices.Contains(got, tokenProfile) {
+		t.Fatalf("a build that supersedes every source type names %q superseded; want the token profile named too, so that the reading above fails", got)
+	}
 }

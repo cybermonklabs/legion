@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
+	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -239,7 +240,7 @@ func TestNoDispatchReadOnTheJudgesPathSkipsItsBound(t *testing.T) {
 	m.Projects = log
 
 	log.during("JudgePolicy")
-	if decision, _, _, err := m.JudgePolicy(t.Context(), enr, "TEAM_HUMAN"); err != nil || decision.Outcome != policy.Approval {
+	if decision, _, _, err := m.JudgePolicy(t.Context(), enr, "TEAM_HUMAN", record.Target{}); err != nil || decision.Outcome != policy.Approval {
 		t.Fatalf("JudgePolicy = %+v, %v; want an approval", decision, err)
 	}
 	log.during("JudgeProject")

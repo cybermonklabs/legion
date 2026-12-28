@@ -60,6 +60,7 @@ func baseEnv(t *testing.T) map[string]string {
 		"BROKER_SIGNIN_CLIENT_ID":          "broker-client",
 		"BROKER_SIGNIN_CLIENT_SECRET_FILE": secret,
 		"BROKER_SIGNIN_DOMAIN":             "example.com",
+		"BROKER_POLICY_GATE_PERSONS":       "records",
 	}
 }
 

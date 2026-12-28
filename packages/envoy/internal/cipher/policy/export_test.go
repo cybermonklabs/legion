@@ -3,6 +3,7 @@ package policy
 import (
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 )
 
@@ -41,26 +42,46 @@ func GrantAndType(s *Secret, tags map[string]string, typeOf func() string) (secr
 	return grantAndType(s, tags, typeOf)
 }
 
-// RevisionDigestForTest exposes the complete raw-metadata identity to input-inventory tests.
+// RevisionDigestForTest is the snapshot digest of set by loader, at the descriptor version of the
+// revision set was published at, and at an unconverted one's for a set no revision holds.
 func RevisionDigestForTest(loader Loader, set *Set) (string, error) {
-	in, err := newInputs(loader)
+	unversioned, err := newInputs(loader)
 	if err != nil {
 		return "", err
 	}
-	candidate, err := revisionCandidate(in, set)
+	in, err := unversioned.at(CandidateDescriptorVersion(set.Head.DescriptorVersion, set.converted))
+	if err != nil {
+		return "", err
+	}
+	plain := *set
+	plain.policies = nil
+	candidate, _, err := revisionCandidate(in, &plain)
 	return candidate.SnapshotDigest, err
 }
 
 // SetPublicationConfigurationForTest isolates each immutable-identity preflight without
 // bypassing startup's conflict check in production. The fixture models an already-running pod
-// with a different immutable image/file; no revision or published snapshot is changed here.
+// with a different immutable image/file; no revision or published snapshot is changed here. The
+// pod's descriptor version stays its own, so what differs is what the caller changed.
 func SetPublicationConfigurationForTest(c *Current, profiles Profiles, configuration Configuration) error {
-	in, err := newInputs(Loader{Profiles: profiles, Configuration: configuration, Store: c.inputs.Load().store})
+	unversioned, err := newInputs(Loader{Profiles: profiles, Configuration: configuration, Store: c.inputs.Load().store})
 	if err != nil {
 		return err
 	}
 	c.mu <- struct{}{}
 	defer c.unlock()
+	in, err := unversioned.at(c.inputs.Load().descriptorVersion)
+	if err != nil {
+		return err
+	}
 	c.inputs.Store(in)
 	return nil
+}
+
+// PolicyChangeCandidateForTest is policyChangeCandidate, the identity a change of the policy
+// store alone leaves, for a rig that commits such a change with no Current of its own.
+// The broker builds a change's candidate through Current.PolicyChangeCandidate, whose cross-check
+// is the only caller of it outside this file.
+func PolicyChangeCandidateForTest(head policyrev.Head, cedarDigest string) (policyrev.Candidate, error) {
+	return policyChangeCandidate(head, cedarDigest)
 }

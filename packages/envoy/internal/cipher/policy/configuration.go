@@ -6,17 +6,71 @@ import (
 	"maps"
 	"slices"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 )
 
 // DescriptorVersion is the version of the descriptor's member set (Configuration), the
 // descriptor_version every descriptor carries. A change of the members, of a member's JSON type or
 // of what a member means is a new version. A reader reads each version from 1 through this one
 // (Inputs, DescriptorOf).
-const DescriptorVersion = 2
+//
+// Version 3 holds version 2's members but the two lists of the github_app field
+// (membersRemoved). It is the version of a converted revision and of the one that converts: such a
+// revision decides a GitHub App credential from the policy store, where every version before it
+// decides every credential from its tags and the profiles file, and one name must not be answered
+// from two inputs by two processes of one profile generation. A store that has not converted keeps
+// its rules and so its version (CandidateDescriptorVersion), whatever build serves it.
+const DescriptorVersion = 3
+
+// unconvertedDescriptorVersion is the version of a revision that has not converted: the last one
+// before the policy store. A build of either side of the conversion computes one digest at it, so
+// both serve such a revision during a roll.
+const unconvertedDescriptorVersion = 2
+
+// CandidateDescriptorVersion is the descriptor version of the revision a load commits over a head
+// of another profile generation, or over none (head 0): DescriptorVersion where the head has
+// converted or the load's profiles file converts it (Profiles.ConvertsPolicy), and the version
+// before the policy store otherwise, so a routine raise of an unconverted store writes what the
+// build before this one writes. A load over a head of its own generation is not asked: it serves
+// that head at the head's own version (DescriptorVersionOver).
+//
+// Only a converted revision is of version 3, so the head's version says whether the store has
+// converted. The load holds the two to each other: a version-3 head whose store records no
+// conversion and holds no row is refused (ErrHeadConversionUnrecorded), and never served from the
+// tags.
+func CandidateDescriptorVersion(head int, converts bool) int {
+	if head >= DescriptorVersion || converts {
+		return DescriptorVersion
+	}
+	return unconvertedDescriptorVersion
+}
+
+// DescriptorVersionOver is the descriptor version at which a policy of profile generation generation
+// is served, committed or prepared under head: head's own where head is of that generation, since only
+// a raise converts, so a build beside the one that wrote head computes the digest it computed, and
+// CandidateDescriptorVersion's under every other head. converts is whether the policy's profiles file
+// converts the store (Profiles.ConvertsPolicy). A head of a version this build cannot read is no head
+// it can serve, so its version is not taken, and no digest of this build is that head's.
+//
+// A digest is compared with head's at this version and no other: at another, the digest of the very
+// policy head was committed from differs from head's.
+func DescriptorVersionOver(head policyrev.Head, generation int64, converts bool) int {
+	if head.Revision != 0 && head.ProfileGeneration == generation && head.DescriptorVersion >= 1 && head.DescriptorVersion <= DescriptorVersion {
+		return head.DescriptorVersion
+	}
+	return CandidateDescriptorVersion(head.DescriptorVersion, converts)
+}
 
 // membersAdded is the descriptor version that added each member later than version 1: a
 // descriptor of an earlier version holds every member but these.
 var membersAdded = map[string]int{"azure_login_secret": 2}
+
+// membersRemoved is the descriptor version that removed each member a version before it held: a
+// descriptor of that version or a later one holds none of these. Configuration keeps each such
+// member, so a reader still recomputes a descriptor of the versions that held it, the version-2
+// head a deployment converts from among them (Inputs).
+var membersRemoved = map[string]int{"github_app_field_requesters": 3, "github_app_field_secrets": 3}
 
 // Configuration is the canonical descriptor of the broker's static policy configuration: the
 // options that construct the policy and authorize a grant, evaluated for requester facts already
@@ -41,8 +95,10 @@ var membersAdded = map[string]int{"azure_login_secret": 2}
 //   - service_enrollers (object of strings): BROKER_SERVICE_ENROLLERS, each enroller service to
 //     its pod services' names, sorted and joined by one space;
 //   - signin_off (boolean): BROKER_SIGNIN;
-//   - github_app_field_off (boolean), github_app_field_requesters and github_app_field_secrets
-//     (arrays of strings): BROKER_GITHUB_APP_FIELD and its two lists.
+//   - github_app_field_off (boolean): BROKER_GITHUB_APP_FIELD;
+//   - github_app_field_requesters and github_app_field_secrets (arrays of strings, through
+//     descriptor version 2): BROKER_GITHUB_APP_FIELD_REQUESTERS and
+//     BROKER_GITHUB_APP_FIELD_SECRETS, which a version-3 descriptor does not hold.
 //
 // Out of it, by design: the profiles file, which has its own digest; the memory store's file path,
 // which locates values rather than defining policy; the database, the directory and project
@@ -114,7 +170,7 @@ type Configuration struct {
 	// uppercase name and each profile of the profiles file of one, so the broker serves dotted
 	// names alone; each one left counts in broker_unservable_secrets, so turn it off once the
 	// store and the file hold no uppercase name. The settings that name a secret
-	// (BROKER_AZURE_LOGIN_SECRET, BROKER_SERVICE_ACCOUNT_SECRETS, BROKER_GITHUB_APP_FIELD_SECRETS)
+	// (BROKER_AZURE_LOGIN_SECRET, BROKER_SERVICE_ACCOUNT_SECRETS)
 	// take a name of either form whatever this says: one that names a refused secret names a
 	// secret the broker serves to nobody.
 	UppercaseNamesOff bool              `json:"uppercase_names_off"`
@@ -140,29 +196,53 @@ type Configuration struct {
 	// BROKER_GITHUB_APP_FIELD: off turns off the answer to the github_app field that an
 	// agent-secrets of a release before --target sends with --github-owner, --github-repo,
 	// --github-read-only and --github-token (requests.ErrGitHubAppFieldRefused): the field is
-	// then refused 400 GITHUB_APP_FIELD_REMOVED. Unset (or empty), the broker answers it as its two
-	// lists allow (BROKER_GITHUB_APP_FIELD_REQUESTERS, BROKER_GITHUB_APP_FIELD_SECRETS): for the
-	// stored github-app secret the old body names, it serves the profile of that secret the
-	// profiles file grants the caller at once, narrowed to the body's account and repositories,
+	// then refused 400 GITHUB_APP_FIELD_REMOVED. Unset (or empty), the broker answers it. While the
+	// served store is unconverted (Set.Unconverted), it answers as its two lists allow
+	// (BROKER_GITHUB_APP_FIELD_REQUESTERS, BROKER_GITHUB_APP_FIELD_SECRETS), as the release before
+	// this one did; once the store has converted, as the app-field policies of the stored
+	// github-app secret the old body names allow. Either way, for the stored github-app secret the
+	// old body names, it serves the profile of that secret the profiles file grants the caller at
+	// once, narrowed to the body's account and repositories,
 	// minted in the released installations form and handed over outside the airlock. Set it to off
 	// once no released client sends the field (the broker logs each answer,
 	// requests.GitHubAppFieldAnsweredMessage). Any other value refuses the start, naming the
 	// setting and the value.
 	GitHubAppFieldOff bool `json:"github_app_field_off"`
-	// BROKER_GITHUB_APP_FIELD_REQUESTERS: the services and people the broker answers the
-	// github_app field for, separated by commas or spaces, each a registered service's name or a
-	// person's lowercase email. Unset, the broker answers no service at all, so a deployment's
-	// own value is what turns the answer on for its pods. A person asking for their own App, which
-	// the secret's owner tag names, is answered beside this list. Every other requester is refused
-	// 400 GITHUB_APP_FIELD_REMOVED, whatever the profiles file would grant it: a profile with no
-	// requesters list is granted to every agent-tier caller, and the old body hands over a real
-	// token outside the airlock, which such a caller's own --target request never gets.
+	// BROKER_GITHUB_APP_FIELD_REQUESTERS: the services and people the github_app field is answered
+	// for, separated by commas or spaces, each a registered service's name or a person's
+	// lowercase email.
+	//
+	// While the served store is unconverted, the broker reads it at every answer, as the release
+	// before this one did (requests.Machine.GitHubAppFieldRequesters). Unset, the broker answers no
+	// service at all, so a deployment's own value is what turns the answer on for its pods. A
+	// person asking for their own App, which the secret's owner tag names, is answered beside this
+	// list. Every other requester is refused 400 GITHUB_APP_FIELD_REMOVED, whatever the profiles
+	// file would grant it: a profile with no requesters list is granted to every agent-tier
+	// caller, and the old body hands over a real token outside the airlock, which such a caller's
+	// own --target request never gets. It is a member of the descriptors through version 2
+	// (membersRemoved), so changing it changes an unconverted head's configuration digest, and so
+	// needs a raise of the profiles generation, as it did before.
+	//
+	// The conversion of the GitHub App credentials, at the load whose profiles file asks for it
+	// (Profiles.ConvertsPolicy), writes an app-field permit for each of these requesters on each
+	// App BROKER_GITHUB_APP_FIELD_SECRETS names. No decision of a converted store reads it, it
+	// moves no version-3 digest, and after the conversion an owner adds or withdraws such a permit
+	// with agent-secrets policy propose.
 	GitHubAppFieldRequesters []string `json:"github_app_field_requesters"`
 	// BROKER_GITHUB_APP_FIELD_SECRETS: the stored github-app secrets whose release the github_app
 	// field hands over outside the airlock, separated by commas or spaces, each an agent-secret
-	// name, uppercase or dotted, such as EXAMPLE_APP. Unset, the broker names none, so it answers
-	// the field for no secret. The field's answer removes the profile's proxy block, so this
-	// setting, and not the requester list, is what says which App may leave the airlock at all.
+	// name, uppercase or dotted, such as EXAMPLE_APP.
+	//
+	// While the served store is unconverted, the broker reads it at every answer, as the release
+	// before this one did (requests.Machine.GitHubAppFieldSecrets). Unset, the broker names none,
+	// so it answers the field for no secret. The field's answer removes the profile's proxy block,
+	// so this setting, and not the requester list, is what says which App may leave the airlock at
+	// all. It is held in the descriptors through version 2, as BROKER_GITHUB_APP_FIELD_REQUESTERS is.
+	//
+	// The conversion writes app-field permits on each App it names: one for each requester
+	// BROKER_GITHUB_APP_FIELD_REQUESTERS names, and one for the person the App's owner tag names.
+	// Unset, the conversion writes none, and a converted store answers the field for no App until
+	// an owner proposes such a permit. No decision of a converted store reads it.
 	GitHubAppFieldSecrets []string `json:"github_app_field_secrets"`
 }
 
@@ -196,7 +276,8 @@ func (c Configuration) Resolved() Configuration {
 
 // Inputs is c's canonical inputs as a descriptor of version holds them, each member by name and
 // its value as RFC 8785 JSON: c.Resolved() as CanonicalMembers writes it, without the members a
-// later version added (membersAdded). version is from 1 through DescriptorVersion.
+// later version added (membersAdded) and without those this version or an earlier one removed
+// (membersRemoved). version is from 1 through DescriptorVersion.
 func (c Configuration) Inputs(version int) (map[string]jsontext.Value, error) {
 	if version < 1 || version > DescriptorVersion {
 		return nil, fmt.Errorf("descriptor version %d is not one from 1 through %d", version, DescriptorVersion)
@@ -207,6 +288,11 @@ func (c Configuration) Inputs(version int) (map[string]jsontext.Value, error) {
 	}
 	for name, added := range membersAdded {
 		if version < added {
+			delete(members, name)
+		}
+	}
+	for name, removed := range membersRemoved {
+		if version >= removed {
 			delete(members, name)
 		}
 	}

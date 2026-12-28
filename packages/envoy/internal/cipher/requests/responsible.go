@@ -87,8 +87,9 @@ func (m *Machine) responsiblePerson(set *policy.Set, e enrollmentRow, req policy
 // refused, or whose Dispatch is slow, is seen to list every Legion pod's request for everyone. An
 // issue nobody is assigned to logs nothing: that is an answer. No error here names a token: the
 // Dispatch read's errors name the status and the issue, and a token file's the file. facts are
-// what Create read of the names' projects, which the policy read needs for a tagged name.
-func (m *Machine) claimAssignee(ctx context.Context, principal SessionPrincipal, e enrollmentRow, set *policy.Set, names []string, reason string, facts projectFacts) string {
+// what Create read of the names' projects, which the policy read needs for a tagged name, and token
+// is how a release hands over the token of the request's one name.
+func (m *Machine) claimAssignee(ctx context.Context, principal SessionPrincipal, e enrollmentRow, set *policy.Set, names []string, reason string, facts projectFacts, token policy.Token) string {
 	if e.Kind != "pod" || m.Assignees == nil {
 		return ""
 	}
@@ -104,7 +105,7 @@ func (m *Machine) claimAssignee(ctx context.Context, principal SessionPrincipal,
 	if err != nil {
 		return unread(fmt.Errorf("read the pod's requester: %w", err), false)
 	}
-	if decided, err := m.evaluate(set, names, requester, reason); err != nil || decided.state != "pending" || decided.approver != record.AnyoneApprover {
+	if decided, err := m.evaluate(set, names, requester, reason, token); err != nil || decided.state != "pending" || decided.approver != record.AnyoneApprover {
 		return ""
 	}
 	bounded, cancel := m.clock().WithTimeout(ctx, assigneeBound)

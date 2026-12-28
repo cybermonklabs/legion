@@ -1,0 +1,14 @@
+{{define "policy_new.html"}}{{template "head" .}}
+<p>Upload a Cipher policy file to see what the change would do. Nothing applies until you review and confirm the report.</p>
+<form class="policy" method="post" action="{{.Form.Action}}" enctype="multipart/form-data">
+  {{template "policy_token" .Form}}
+  <p><label for="policy-file">Policy file (JSON)</label><br>
+  <input id="policy-file" type="file" name="file" accept="application/json,.json" required></p>
+  <button type="submit">{{.Form.Label}}</button>
+</form>
+{{template "foot" .}}{{end}}
+
+{{define "policy_token"}}
+<input type="hidden" name="expires" value="{{.Expires}}">
+<input type="hidden" name="token" value="{{.Token}}">
+{{end}}

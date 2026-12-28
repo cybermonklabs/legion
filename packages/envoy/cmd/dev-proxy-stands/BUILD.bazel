@@ -7,6 +7,7 @@ go_library(
         "enroll.go",
         "front.go",
         "github.go",
+        "google_directory.go",
         "load.go",
         "main.go",
         "probe.go",
@@ -35,6 +36,8 @@ go_test(
     size = "small",
     srcs = [
         "anthropic_test.go",
+        "google_directory_test.go",
+        "installation_repositories_test.go",
         "load_test.go",
         "main_test.go",
     ],
@@ -48,11 +51,13 @@ go_test(
         }],
     })},  # keep
     deps = [
+        "//packages/envoy/internal/cipher/groups",
         "//packages/envoy/internal/cipher/proxyrules/proxyrulestest",
         "//packages/envoy/internal/cipher/secrets",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/testwait",
+        "@org_golang_x_oauth2//google",
     ],
 )

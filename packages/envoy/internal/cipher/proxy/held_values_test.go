@@ -277,9 +277,9 @@ func (b *heldBroker) holdHead(t *testing.T) (letGo func()) {
 // TestACachedValueIsNotANewRelease: the first call of a grant through the proxy reads its values
 // through the broker's release, AirlockValues, once, which writes one grant.used row. With the
 // policy head then held for update, so that any fenced read of it would wait, two more calls on the
-// same connection are answered from the pod's cache: each completes, reads the head under no lock,
-// runs no release and writes no grant.used row, while the connection check (AirlockConnection) still runs
-// for each of them. A revoke of the grant then commits, and the next call on that connection is
+// same connection are answered from the pod's cache: each completes, reads the head under no lock and
+// waits for none, runs no release and writes no grant.used row, while the connection check
+// (AirlockConnection) still runs for each of them. A revoke of the grant then commits, and the next call on that connection is
 // refused 407 GRANT_NOT_LIVE by the connection check without reaching the service, whatever the
 // pod still holds.
 func TestACachedValueIsNotANewRelease(t *testing.T) {

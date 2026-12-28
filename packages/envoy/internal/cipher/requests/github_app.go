@@ -52,6 +52,12 @@ func (n GitHubAppNarrowing) target() record.Target {
 	return record.Target{Account: n.Owner, Repositories: n.Repositories}
 }
 
+// token is how a release hands over the token of a grant made from the field: to the session, whatever
+// proxy kind its profile is behind.
+func (n GitHubAppNarrowing) token() policy.Token {
+	return policy.Token{Narrowed: n.target(), Handed: true}
+}
+
 // readOnlyPermissions is the read set legion-envoy-v33.7.0 asked GitHub for (its secrets'
 // readOnlyPermissions), so a command that reads a repository's contents, its pull requests, the
 // Actions runs its merges produced and what CI said of a head works as it did. A read-only
@@ -123,36 +129,41 @@ func checkNarrowedObject(obj record.RequestObject, names []string) error {
 	return nil
 }
 
-// gitHubAppFieldServes reports whether the old body is answered for this caller and this stored
-// secret at all, before any profile is chosen. The profiles file alone would be wider than the
+// gitHubAppFieldUnder is the Machine the field's checks (checkGitHubAppField) are asked on for a
+// request or a release that captured set: it holds the three GitHubAppField settings of set's own
+// configuration and nothing else, so they move with the policy that decides, and a process that
+// switches to another generation answers no field by the settings of the one before.
+func gitHubAppFieldUnder(set *policy.Set) *Machine {
+	settings := set.Configuration()
+	return &Machine{
+		GitHubAppFieldOff:        settings.GitHubAppFieldOff,
+		GitHubAppFieldRequesters: settings.GitHubAppFieldRequesters,
+		GitHubAppFieldSecrets:    settings.GitHubAppFieldSecrets,
+	}
+}
+
+// gitHubAppFieldAnswer is whether the old body is answered for this caller and one profile of this
+// stored secret at all, before a profile is chosen. The profiles file alone would be wider than the
 // broker the field comes from: a profile with no requesters list is granted to every agent-tier
 // caller, and that caller would be handed a real token outside the airlock, where its own
 // --target request gets a placeholder behind the airlock or nothing. So the field is answered
-// only for the callers the deployment names in BROKER_GITHUB_APP_FIELD_REQUESTERS
-// (policy.Configuration.GitHubAppFieldRequesters: a registered service's name or a person's login),
-// and for a person asking for their own App, which owner, the stored secret's owner tag as its
-// profiles carry it, names. Unset or empty, the list answers no service and no person but that one.
-func gitHubAppFieldServes(set *policy.Set, requester policy.Requester, owner string) bool {
-	if owner != "" && requester.Operator != "" && owner == record.CanonicalLogin(requester.Operator) {
-		return true
+// only where an app-field permit of the credential answers the caller at once
+// (policy.ActionAppField): the conversion wrote one for each requester the deployment named and
+// one for the person its owner tag names, and an owner writes more through the policy path. A
+// credential the policy store does not decide (policy.Set.CedarDecides) carries no such permit
+// and is answered to nobody, as a deployment that named no requester answered no caller.
+//
+// The token goes to the session, so a policy on a repository is asked about each one that the token of
+// profile, narrowed to target, reaches (cedarpolicy.Snapshot.Decide).
+//
+// With BROKER_GITHUB_APP_FIELD off it answers no field before it asks Cedar at all, so no permit
+// hands the field over while the switch is off.
+func (m *Machine) gitHubAppFieldAnswer(set *policy.Set, name, profile string, requester policy.Requester, target record.Target) (policy.Decision, error) {
+	if m.GitHubAppFieldOff || !set.CedarDecides(name) {
+		return policy.Decision{Outcome: policy.Deny}, nil
 	}
-	for _, entry := range set.Configuration().GitHubAppFieldRequesters {
-		if requester.Service != "" && entry == requester.Service ||
-			requester.Operator != "" && record.CanonicalLogin(entry) == record.CanonicalLogin(requester.Operator) {
-			return true
-		}
-	}
-	return false
-}
-
-// gitHubAppFieldSecret reports whether name, a stored github-app secret, is one the deployment
-// lets the field hand over outside the airlock (BROKER_GITHUB_APP_FIELD_SECRETS,
-// policy.Configuration.GitHubAppFieldSecrets), unset naming none. legion-envoy-v33.7.0 refused a
-// narrowed release of a name its airlock held (its ErrNarrowingBehindAirlock), and this answer hands
-// the token past the proxy, so the Apps that may leave it are named one by one rather than taken
-// from the requester list, which bounds who asks and not which App.
-func gitHubAppFieldSecret(set *policy.Set, name string) bool {
-	return slices.Contains(set.Configuration().GitHubAppFieldSecrets, name)
+	return set.Policies().Decide(policy.ActionAppField, name, requester, preLifetime,
+		policy.Target{Profile: profile, Token: policy.Token{Narrowed: target, Handed: true}}, false, set.Groups())
 }
 
 // gitHubAppServable reports whether served, a name of the policy snapshot set, is one the old
@@ -161,73 +172,137 @@ func gitHubAppFieldSecret(set *policy.Set, name string) bool {
 // (policy.ReasonProjectChannelsNeedAirlock holds such a name to the proxy, which this answer hands
 // the token past), and of a source no proxy-narrowed tag holds to its one profile's allow
 // (policy.TagProxyNarrowed: the proxy alone enforces that allow, and the token goes past it).
-// gitHubAppCandidates is its one caller, and Create's choice and every release read it through
-// checkGitHubAppField, so no route serves what another refuses.
+// gitHubAppCandidates and unconvertedCandidates are its callers, and Create's choice and every
+// release read them through checkGitHubAppField, so no route serves what another refuses.
+//
+// A profile carrying an allow of its own is refused for the same reason, and not only through the
+// tag. Before the policy store, such a profile existed only on a narrowed source
+// (policy.ReasonProfileAllowNotNarrowed), so the tag answered for both; after the conversion an
+// owner may write an allow on a profile of any credential, and ProxyNarrowed carries the tag alone
+// (policy.ProfileServedAs). So a converted profile with an allow and no tag has ProxyNarrowed
+// false, and the allow is read here instead.
 func gitHubAppServable(served policy.Secret, source string) bool {
 	return served.Profile != nil && served.Profile.GitHub != nil && served.Profile.Source == source &&
-		policy.ActsAsGitHubApp(served.Type()) && served.ProjectChannels == "" && !served.ProxyNarrowed
+		policy.ActsAsGitHubApp(served.Type()) && served.ProjectChannels == "" &&
+		!served.ProxyNarrowed && served.Profile.Allow == nil
 }
 
 // gitHubAppCandidates is every profile of the stored secret name the old body may be served as,
-// in the profiles file's order with name's own profile first, and the owner of that secret as its
-// profiles carry it (policy.Secret.Owner, the source's owner tag). A secret the profiles file
-// serves only through profiles of other names holds no entry of its own name
-// (policy.Profiles.apply), so the owner is read from the first candidate rather than from that
-// entry.
-func gitHubAppCandidates(set *policy.Set, name string) (candidates []string, owner string) {
+// in the profiles file's order with name's own profile first. A secret the file serves only
+// through profiles of other names holds no entry of its own name (policy.Profiles.apply).
+func gitHubAppCandidates(set *policy.Set, name string) []string {
+	var candidates []string
 	for _, candidate := range append([]string{name}, set.ProfilesOf(name)...) {
 		served, ok := set.Secrets[candidate]
 		if !ok || !gitHubAppServable(served, name) {
 			continue
 		}
-		if owner == "" {
-			owner = served.Owner
-		}
 		candidates = append(candidates, candidate)
 	}
-	return candidates, owner
+	return candidates
 }
 
 // checkGitHubAppField is the one gate the request's choice (gitHubAppProfile) and every narrowed
-// release (narrowedRelease) ask of a stored secret name and a caller: the deployment lets that
-// App leave the airlock (gitHubAppFieldSecret), the profiles file serves it as a github-app
-// profile (gitHubAppCandidates, over gitHubAppServable), and the caller is
-// one the field is answered for. It answers the candidates the choice reads, and the refusal
+// release (narrowedRelease) ask of a stored secret name and a caller: the policy serves it as a
+// github-app profile (gitHubAppCandidates, over gitHubAppServable) and an app-field permit of it
+// answers this caller for the token of that profile, narrowed to target (gitHubAppFieldAnswer). It
+// answers the profiles that pass, of profile alone where a release names it, and the refusal
 // (ErrGitHubAppFieldRefused) both routes answer, so neither admits what the other refuses.
-func checkGitHubAppField(set *policy.Set, name string, requester policy.Requester) ([]string, error) {
-	if !gitHubAppFieldSecret(set, name) {
-		return nil, gitHubAppFieldRefused("BROKER_GITHUB_APP_FIELD_SECRETS does not name " + name + ", so no release of it is handed over outside the airlock")
+//
+// While the set has converted nothing, the settings answer instead, by the rules of the release
+// before this one (github_app_unconverted.go). One set decides which rule answers, so a
+// conversion that commits while this gate runs cannot mix the two.
+//
+// That set is the published one, which can be behind the head, so the choice is not held by the
+// read alone. What holds it is the fence: both callers run inside fenced (create, values), which
+// finds the head moved, brings this process to it and runs the operation again on
+// the converted set, so a setting answers nothing after a conversion has committed. A caller
+// outside a fence has no such catch-up and must read the set at the head itself, as the
+// App-operations route does (appops.Route.Do).
+func (m *Machine) checkGitHubAppField(set *policy.Set, name, profile string, requester policy.Requester, target record.Target) ([]string, error) {
+	if set.Unconverted() {
+		return m.unconvertedField(set, name, profile, requester)
 	}
-	candidates, owner := gitHubAppCandidates(set, name)
+	candidates := gitHubAppCandidates(set, name)
+	if profile != "" {
+		candidates = slices.DeleteFunc(candidates, func(candidate string) bool { return candidate != profile })
+	}
 	if len(candidates) == 0 {
-		return nil, gitHubAppFieldRefused(name + " is no github-app profile the field may narrow")
+		return nil, gitHubAppFieldRefused(cmp.Or(profile, name) + " is no github-app profile the field may narrow")
 	}
-	if !gitHubAppFieldServes(set, requester, owner) {
-		return nil, gitHubAppFieldRefused("this requester is served no github_app field: BROKER_GITHUB_APP_FIELD_REQUESTERS does not name it and it does not own " + name)
+	var served []string
+	reaching := ""
+	for _, candidate := range candidates {
+		d, err := m.gitHubAppFieldAnswer(set, name, candidate, requester, target)
+		switch {
+		case err != nil:
+			return nil, err
+		case d.Outcome == policy.Automatic:
+			served = append(served, candidate)
+		case reaching == "" && d.Repository != "":
+			reaching = " for a token that reaches " + d.Repository
+		}
 	}
-	return candidates, nil
+	if len(served) == 0 {
+		return nil, gitHubAppFieldRefused("no app-field policy of " + name + " answers this requester at once" + reaching + ", so no release of it is handed over outside the airlock")
+	}
+	return served, nil
+}
+
+// gitHubAppFieldName refuses a name set serves as a profile of another secret, which a stored secret
+// gives up its name to (policy.TagSupersededBy): a request with the github_app field names the stored
+// github-app secret the field narrows.
+func gitHubAppFieldName(set *policy.Set, name string) error {
+	if served, ok := set.Secrets[name]; ok && served.Profile != nil && served.Profile.Source != name {
+		return gitHubAppFieldRefused(name + " is a profile of " + served.Profile.Source + ", and the field narrows a stored github-app secret")
+	}
+	return nil
+}
+
+// AnswersGitHubAppField reports whether a request with the github_app field is answered at all for
+// requester and the stored secret name under set: the field is on, and gitHubAppFieldName and
+// checkGitHubAppField, the two checks gitHubAppProfile makes before it chooses, refuse neither. Which
+// profile is then chosen, and whether the policy grants it at once, is the decision to use that
+// profile and no part of this answer. The policy gate (policygate) compares the converted app-field
+// permits with it, on a Machine that holds the three GitHubAppField settings alone, so neither check
+// may read more of m. For this field the converted policy only permits, and forbids none of what is
+// refused here, so the route must keep these refusals after the switch to it.
+func (m *Machine) AnswersGitHubAppField(set *policy.Set, name string, requester policy.Requester) bool {
+	if m.GitHubAppFieldOff || gitHubAppFieldName(set, name) != nil {
+		return false
+	}
+	_, err := m.checkGitHubAppField(set, name, "", requester, record.Target{})
+	return err == nil
 }
 
 // gitHubAppProfile selects the highest-permission profile granted for the requested target.
 func (m *Machine) gitHubAppProfile(ctx context.Context, principal SessionPrincipal, enr enrollmentRow, set *policy.Set, facts projectFacts, name string, narrowing GitHubAppNarrowing, reason string) (string, error) {
-	if served, ok := set.Secrets[name]; ok && served.Profile != nil && served.Profile.Source != name {
-		return "", gitHubAppFieldRefused(name + " is a profile of " + served.Profile.Source + ", and the field narrows a stored github-app secret")
+	if err := gitHubAppFieldName(set, name); err != nil {
+		return "", err
 	}
 	requester, err := m.requesterFor(ctx, m.Store.Pool, set, principal, enr, facts)
 	if err != nil {
 		return "", err
 	}
-	candidates, err := checkGitHubAppField(set, name, requester)
+	candidates, err := gitHubAppFieldUnder(set).checkGitHubAppField(set, name, "", requester, narrowing.target())
 	if err != nil {
 		return "", err
 	}
 	best, bestWrites, bestAll := "", -1, -1
+	refused := "" // the first profile a policy refuses for one repository, with that repository
 	for _, candidate := range candidates {
-		if e, err := m.evaluate(set, []string{candidate}, requester, reason); err != nil || e.state != "granted" {
-			continue
-		}
 		served := narrowedServed(set.Secrets[candidate], narrowing)
 		if _, err := gitHubScope(candidate, served, narrowing.target()); err != nil {
+			continue
+		}
+		e, err := m.evaluate(set, []string{candidate}, requester, reason, narrowing.token())
+		if err != nil {
+			continue
+		}
+		if e.state != "granted" {
+			if refused == "" && len(e.denials) != 0 && e.denials[0].atRepository {
+				refused = candidate + ": " + e.denials[0].reason
+			}
 			continue
 		}
 		writes, all := 0, 0
@@ -242,7 +317,11 @@ func (m *Machine) gitHubAppProfile(ctx context.Context, principal SessionPrincip
 		}
 	}
 	if best == "" {
-		return "", gitHubAppFieldRefused("no profile of " + name + " is granted to this requester at once for the account and repositories the field names")
+		why := "no profile of " + name + " is granted to this requester at once for the account and repositories the field names"
+		if refused != "" {
+			why += ": " + refused
+		}
+		return "", gitHubAppFieldRefused(why)
 	}
 	return best, nil
 }
@@ -290,10 +369,10 @@ func (m *Machine) ValuesNarrowed(ctx context.Context, grantID, enrollmentID stri
 // (gitHubAppServable, the check Create's choice makes); the grant must have been made from a
 // github_app field of the same read_only (requestedSecret.gitHubAppField), so no --target grant,
 // and no grant a person approved for another form, is released past the airlock by adding the
-// field to a release body; the one gate (checkGitHubAppField, which reads the deployment's list
-// of Apps, the profiles of the stored secret and the requester list) must answer it today;
-// and today's policy must still grant that profile to this requester at once, so a release checks
-// what Create checked and never less.
+// field to a release body; the one gate (checkGitHubAppField, which reads the profiles of the
+// stored secret and its app-field policies) must answer it today, for the repositories the grant's
+// token reaches; and today's policy must still grant that profile to this requester at once, so a
+// release checks what Create checked and never less.
 func (m *Machine) narrowedRelease(ctx context.Context, checked grantRelease, narrowing GitHubAppNarrowing) (string, error) {
 	if len(checked.granted) != 1 {
 		return "", gitHubAppFieldRefused("the field narrows a grant of one secret")
@@ -317,14 +396,10 @@ func (m *Machine) narrowedRelease(ctx context.Context, checked grantRelease, nar
 	if err != nil {
 		return "", err
 	}
-	candidates, err := checkGitHubAppField(checked.set, source, requester)
-	if err != nil {
+	if _, err := gitHubAppFieldUnder(checked.set).checkGitHubAppField(checked.set, source, g.name, requester, g.target); err != nil {
 		return "", err
 	}
-	if !slices.Contains(candidates, g.name) {
-		return "", gitHubAppFieldRefused(g.name + " is no github-app profile the field may narrow")
-	}
-	if e, err := m.evaluate(checked.set, []string{g.name}, requester, checked.reason); err != nil {
+	if e, err := m.evaluate(checked.set, []string{g.name}, requester, checked.reason, g.token()); err != nil {
 		return "", err
 	} else if e.state != "granted" {
 		return "", gitHubAppFieldRefused(g.name + " is no longer granted to this requester at once")

@@ -6,6 +6,7 @@ go_library(
         "arm.go",
         "child.go",
         "clock.go",
+        "ending.go",
         "idle.go",
         "legacy.go",
         "remaining.go",

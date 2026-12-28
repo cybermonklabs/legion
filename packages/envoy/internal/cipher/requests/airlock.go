@@ -45,6 +45,11 @@ type AirlockPolicy struct {
 	// alone the proxy asks what Dispatch says of the request's person. It is true for a Machine that
 	// asks under every policy.
 	ChecksProjects bool
+	// HeldToHead is whether the policy's revision binds the call too, and not its generation, file and
+	// configuration alone (HoldsPolicy): the grant it was read for holds a name the committed policy
+	// decides (committedPolicy.covers). A call that rests on two grants is held to the head where
+	// either one's policy is.
+	HeldToHead bool
 }
 
 // airlockPolicyOf is set as the proxy decides by it, with no rules and no head for no set.
@@ -56,17 +61,9 @@ func (m *Machine) airlockPolicyOf(set *policy.Set) AirlockPolicy {
 	return AirlockPolicy{Rules: set.ProxyRules(), Head: set.Head, Passed: set.Passed(), ChecksProjects: checks}
 }
 
-// airlockSet is the set one airlock read decides under (policy.Current.AtHeadGeneration): the
-// committed head's profile generation, profile file and configuration, at the revision this
-// process publishes, or policy.ErrPolicyStale. It holds no read to a later revision of the same
-// generation, since a load for each proxied call after every reread is no cost a call may carry:
-// until this process rereads, a name narrowed or removed at that revision keeps its connection.
-// AirlockValues fences each read of the values to the revision, and a value the proxy already
-// holds is spent without one until this process publishes another (PolicyVersion).
-//
-// It is also the set of an operation that decides something for its caller and is no fenced one, or
-// is fenced by generation alone: a person's revoke, a dismissal and a session's cancel (beginHeld),
-// and the github_app setting (GitHubAppNarrowing).
+// airlockSet is the set at the committed head's profile generation, profile file and configuration, at
+// the revision this process publishes (policy.Current.AtHeadGeneration), or policy.ErrPolicyStale: the
+// set of an operation that reads the policy's configuration alone. It waits for no secret store.
 func (m *Machine) airlockSet(ctx context.Context) (*policy.Set, error) {
 	if m.Policy == nil {
 		return nil, nil
@@ -74,12 +71,49 @@ func (m *Machine) airlockSet(ctx context.Context) (*policy.Set, error) {
 	return m.Policy.AtHeadGeneration(ctx)
 }
 
+// heldSet is airlockSet with each name's project as the committed head serves it
+// (policy.Current.AtHeadProjects): the set of a write that takes access away or takes a record off a list,
+// a person's revoke, denial and dismissal and a session's cancel, whose transaction holds it (fenceHeld),
+// and of a read that shows a row (shownSet). None of them waits for the secret store, so somebody's access
+// ends while that store is down.
+func (m *Machine) heldSet(ctx context.Context) (*policy.Set, error) {
+	if m.Policy == nil {
+		return nil, nil
+	}
+	return m.Policy.AtHeadProjects(ctx)
+}
+
+// proxySet is the set one read for the proxy decides under: airlockSet's, and never one older than the
+// head this process switched under (policy.Current.AtReachedHead), since what a call may do rests on
+// what the secret store says of its names. It holds no read to a later revision of the same
+// generation, since a load for each proxied call after every reread is no cost a call may carry:
+// until this process rereads, a name narrowed or removed at that revision keeps its connection, unless
+// the policy store decides it (admitted). AirlockValues fences each read of the values to the revision,
+// and a value the proxy already holds is spent without one until this process publishes another
+// (PolicyVersion).
+func (m *Machine) proxySet(ctx context.Context) (*policy.Set, error) {
+	if m.Policy == nil {
+		return nil, nil
+	}
+	return m.Policy.AtReachedHead(ctx)
+}
+
+// reachedSet is the published set for an operation that gives access and whose own fence holds that set to
+// the head: a create, a decision and a release. It is never one older than the head this process switched
+// under (policy.Current.Reached): such a set could refuse, before the fence, what the head allows.
+func (m *Machine) reachedSet(ctx context.Context) (*policy.Set, error) {
+	if m.Policy == nil {
+		return nil, nil
+	}
+	return m.Policy.Reached(ctx)
+}
+
 // HeadPolicy is the policy at the committed head, which this process switches to first where it
-// holds it prepared (airlockSet), or policy.ErrPolicyStale: what the proxy decides an open tunnel
+// holds it prepared (proxySet), or policy.ErrPolicyStale: what the proxy decides an open tunnel
 // by again once a policy has passed, since the grant the tunnel was opened with can have ended and
 // no connection read then answers one.
 func (m *Machine) HeadPolicy(ctx context.Context) (AirlockPolicy, error) {
-	set, err := m.airlockSet(ctx)
+	set, err := m.proxySet(ctx)
 	if err != nil {
 		return AirlockPolicy{}, err
 	}
@@ -88,23 +122,28 @@ func (m *Machine) HeadPolicy(ctx context.Context) (AirlockPolicy, error) {
 
 // ChecksProjects reports whether the policy at the committed head checks projects
 // (AirlockPolicy.ChecksProjects). The API and the approval page ask it before they ask the hold
-// gate, which a process can hold for its other policy alone. It answers true where this process
-// cannot reach that policy, since a gate asked too often can only refuse more, and, reading no
-// head, for a Machine that asks under every policy.
+// gate, which a process can hold for its other policy alone. It reads the configuration alone
+// (airlockSet). It answers true where this process cannot reach that policy, since a gate asked too
+// often can only refuse more, and, reading no head, for a Machine that asks under every policy.
 func (m *Machine) ChecksProjects(ctx context.Context) bool {
 	if m.ProjectsUnder == nil {
 		return true
 	}
-	at, err := m.HeadPolicy(ctx)
-	return err != nil || at.ChecksProjects
+	set, err := m.airlockSet(ctx)
+	return err != nil || m.airlockPolicyOf(set).ChecksProjects
 }
 
 // HoldsPolicy reports whether the committed head still admits decided, the policy a proxied
-// request was decided under (policy.Current.HoldsGeneration): the proxy asks it once the
-// connection the request will leave on is open, immediately before it sends the request.
+// request was decided under: by its generation, profile file and configuration
+// (policy.Current.HoldsGeneration), and by its revision too where decided is HeldToHead
+// (policy.Current.HoldsRevision). The proxy asks it once the connection the request will leave on
+// is open, immediately before it sends the request.
 func (m *Machine) HoldsPolicy(ctx context.Context, decided AirlockPolicy) (bool, error) {
-	if m.Policy == nil {
+	switch {
+	case m.Policy == nil:
 		return true, nil
+	case decided.HeldToHead:
+		return m.Policy.HoldsRevision(ctx, decided.Head)
 	}
 	return m.Policy.HoldsGeneration(ctx, decided.Head)
 }
@@ -676,6 +715,19 @@ type AirlockConnection struct {
 	// they cost nothing: the read below already joins the enrollment row.
 	SessionID, RuntimeID string
 	Issue                string // the first Dispatch issue key in the request's own signed reason, "" when it names none
+	// Project is the project of that issue key, and "" where the reason names none. The
+	// per-request decision asks Cedar with both, as context.issue and context.project.
+	Project string
+	// Lifetime is the lifetime the grant was decided with, as the release's own evaluations read
+	// it (requestLifetime of the request's lifetime_seconds): Session for a grant that lasts
+	// until its session ends. The per-request decision asks Cedar with it, so a permit capped at
+	// a lifetime admits a request of the grant it admitted.
+	Lifetime policy.Lifetime
+	// Requester is the session as the policy sees it, built from this read's own rows: the
+	// enrollment's holder and operator, its service, the names its operator withheld and the
+	// project facts the connection's own check read (proxyNamesOf). The per-request decision
+	// asks Cedar as this principal, so it decides the session the grant was decided for.
+	Requester policy.Requester
 	// CheckRunID is the check run of the CI job a minted grant was made for (the grant's ci claim,
 	// checkRunOf), which every line the proxy writes about the grant's calls names; "" for a
 	// secret's grant and for a minted grant that carries no run.
@@ -695,11 +747,17 @@ type AirlockConnection struct {
 	Policy AirlockPolicy
 }
 
-// AirlockGrantName is one name a connection may carry: the placeholder of each of its slots, and
-// the type that says what those slots are.
+// AirlockGrantName is one name a connection may carry: the placeholder of each of its slots, the
+// type that says what those slots are, and the kind that decided it.
 type AirlockGrantName struct {
 	Slots map[string]string // slot -> placeholder
 	Type  string            // the policy type: "", "github-app", "google-login", "azure-login"
+	// Kind is the decision kind this name of the grant was decided at: "automatic" where the
+	// name's own request_secrets row says so, "judge" where a judge actor decided the request
+	// (record.JudgeLogin), and "person" otherwise. The per-request decision asks Cedar at it, so
+	// a person floor never refuses what a person approved and a permit that admits only at
+	// "person" never widens an automatic grant.
+	Kind string
 }
 
 // The ends EndedGrant.Why names: which end made a grant not live.
@@ -831,10 +889,18 @@ func endedGrantOf(conn AirlockConnection, ends grantEnds) error {
 // profile fingerprint — are AirlockValues's, once per grant per pod.
 //
 // It is read under a set of the committed head's profile generation, profile file and
-// configuration (airlockSet), captured before the grant is read, a minted capability's grant
+// configuration (proxySet), captured before the grant is read, a minted capability's grant
 // included: a process that has not switched yet when a generation activates publishes the one it
 // holds prepared first, and one that cannot reach the head answers policy.ErrPolicyStale. That is
 // one read of the head for each connection read.
+//
+// A connection that ends nothing takes no fence, and is still a new use of its grant, while that set
+// can be behind a later revision of its generation. So the first read also says what the store has
+// committed (committedPolicy), and a process behind it for a name the policy store decides reads the
+// connection again under the committed revision (admitted). The policy version has then moved, so the
+// proxy spends no value it held until the release checks have passed again (its valuesFor), and those
+// checks end a grant the change withdrew. The answer is marked AirlockPolicy.HeldToHead, for the
+// proxy's check before it sends.
 //
 // Its two ends, the restricted member's and the project rule's, are written in a fenced
 // transaction of their own (endFenced), which reads the head for share and compares it with that
@@ -848,42 +914,118 @@ func (m *Machine) AirlockConnection(ctx context.Context, presented string) (Airl
 		kind, minted = m.mintedKindOfPlaceholder(presented)
 	}
 	if minted {
-		set, err := m.airlockSet(ctx)
+		set, err := m.proxySet(ctx)
 		if err != nil {
 			return AirlockConnection{}, err
 		}
 		return m.mintedConnection(ctx, set, kind, presented, tail)
 	}
-	return fenced(ctx, m, func(ctx context.Context) (AirlockConnection, error) {
-		set, err := m.airlockSet(ctx)
-		if err != nil {
-			return AirlockConnection{}, err
-		}
+	return admitted(ctx, m, func(ctx context.Context, set *policy.Set) (AirlockConnection, error) {
 		return m.airlockConnection(ctx, set, presented)
+	})
+}
+
+// committedPolicy is what an admission read of a proxied call says of the policy the store has
+// committed: the head's revision, and the conversions recorded. The read takes both in a statement
+// it makes anyway, so they cost the call no query and no lock.
+type committedPolicy struct {
+	revision    int64
+	conversions []string
+}
+
+// committedPolicyColumns are the columns a statement answers a committedPolicy in.
+const committedPolicyColumns = `coalesce((select h.revision from policy_head h where h.singleton), 0),
+		coalesce((select array_agg(c.name order by c.name) from policy_conversions c), '{}')`
+
+// covers reports whether a grant of names holds a name the committed policy decides: one a row of
+// set's decides (CedarDecides), or a GitHub App once the store records the conversion that moves
+// them. A process from before that conversion holds no row CedarDecides could find, so it tells
+// such a name by its type. A name set does not serve has neither a row nor a type there, and once
+// there is a conversion it can be a profile that an owner has added since, so it counts too: the
+// proxy would otherwise find no binding for it and tunnel the call with its placeholder in it. Each
+// later conversion adds the types it moves here, behind its own record, so a conversion of other
+// names changes nothing for them.
+func (c committedPolicy) covers(set *policy.Set, names map[string]AirlockGrantName) bool {
+	apps := slices.Contains(c.conversions, policyrev.AppConversionName)
+	for name, held := range names {
+		_, served := set.Secrets[name]
+		if set.CedarDecides(name) || apps && (!served || policy.ActsAsGitHubApp(held.Type)) {
+			return true
+		}
+	}
+	return false
+}
+
+// ahead reports whether the store has committed another revision than set's for a grant that
+// covers holds to it. It is false before any conversion, whatever the head holds, and for a grant
+// of other names: both keep today's path.
+func (c committedPolicy) ahead(set *policy.Set, names map[string]AirlockGrantName) bool {
+	return c.revision != set.Head.Revision && c.covers(set, names)
+}
+
+// errAdmissionBehind is an admission read finding the committed policy ahead of its set
+// (committedPolicy.ahead). admitted then runs the read again, at the head. It is
+// policy.ErrPolicyStale to every caller of a read that admitted cannot bring to the head.
+var errAdmissionBehind = fmt.Errorf("%w: another process's policy change is not the one this process admits the call under", policy.ErrPolicyStale)
+
+// admitted runs op, an admission read of a proxied call, under the set the committed head's
+// generation admits (proxySet), and again under the committed revision's
+// (policy.Current.AtHeadRevision) each time op answers errAdmissionBehind. So a call of names the
+// policy store does not decide reads the head once and waits for no load but the one that brings this
+// process to the head it switched below, and a call of one it decides is admitted at the committed
+// revision. AtHeadRevision takes a change of the policy rows
+// alone from the database, and asks the secret store nothing for it. A head this process cannot use,
+// or cannot read, is its own error, and the call is refused with nothing ended.
+//
+// The head can move again before op reads it, and op then runs again however often that happens, so
+// no number of changes of the policy rows refuses a call: each run again needs another revision, and
+// ctx, the call's own bound, ends the rest. A change that needs a load has the operation's one
+// (policy.OneCatchUp). It is fenced for the grant ends op writes (endFenced).
+func admitted[T any](ctx context.Context, m *Machine, op func(context.Context, *policy.Set) (T, error)) (T, error) {
+	return fenced(ctx, m, func(ctx context.Context) (T, error) {
+		var zero T
+		set, err := m.proxySet(ctx)
+		for err == nil {
+			got, readErr := op(ctx, set)
+			if !errors.Is(readErr, errAdmissionBehind) {
+				return got, readErr
+			}
+			behind := set.Head.Revision
+			if set, err = m.Policy.AtHeadRevision(ctx); err == nil && set.Head.Revision == behind {
+				return zero, errAdmissionBehind
+			}
+		}
+		return zero, err
 	})
 }
 
 // airlockConnection is one run of AirlockConnection under set, the set it captured.
 func (m *Machine) airlockConnection(ctx context.Context, set *policy.Set, presented string) (AirlockConnection, error) {
 	conn := AirlockConnection{Policy: m.airlockPolicyOf(set)}
-	var reason, decidedBy string
+	var decided grantDecision
 	var live bool
 	var enr enrollmentRow
 	var ends grantEnds
+	var committed committedPolicy
 	err := m.Store.Pool.QueryRow(ctx, `select p.grant_id, g.enrollment_id, g.request_id, g.expires_at, r.reason, coalesce(r.decided_by, ''),
+		r.lifetime_seconds, coalesce(d.names, '{}'), coalesce(d.decisions, '{}'),
 		e.runtime_id, coalesce(e.session_id, ''), coalesce(e.operator, ''),
 		`+grantAndEnrollmentLive("g", "e")+`,
 		e.kind, e.operator, e.subject, e.issuer, e.projects, c.service,
-		g.revoked_at, coalesce(g.revoked_by, ''), e.revoked_at, e.lease_expires_at, enrollment_lease_live(e.lease_expires_at), now()
+		g.revoked_at, coalesce(g.revoked_by, ''), e.revoked_at, e.lease_expires_at, enrollment_lease_live(e.lease_expires_at), now(),
+		`+committedPolicyColumns+`
 		from airlock_placeholders p
 		join grants g on g.id = p.grant_id
 		join enrollments e on e.id = g.enrollment_id
 		join requests r on r.id = g.request_id
+		left join lateral (`+requestDecisionsQuery+`) d on true
 		left join launcher_credentials c on c.id = e.launcher_credential_id
 		where p.placeholder_sha256 = $1`, placeholder.Hash(presented)).
-		Scan(&conn.GrantID, &conn.EnrollmentID, &conn.RequestID, &conn.Expires, &reason, &decidedBy,
+		Scan(&conn.GrantID, &conn.EnrollmentID, &conn.RequestID, &conn.Expires, &decided.reason, &decided.decidedBy,
+			&decided.lifetime, &decided.names, &decided.decisions,
 			&conn.RuntimeID, &conn.SessionID, &conn.Operator, &live, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Issuer, &enr.Projects, &enr.Service,
-			&ends.revokedAt, &ends.revokedBy, &ends.enrollmentRevokedAt, &ends.leaseExpires, &ends.leaseLive, &ends.now)
+			&ends.revokedAt, &ends.revokedBy, &ends.enrollmentRevokedAt, &ends.leaseExpires, &ends.leaseLive, &ends.now,
+			&committed.revision, &committed.conversions)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return AirlockConnection{}, ErrGrantNotLive
 	}
@@ -908,7 +1050,8 @@ func (m *Machine) airlockConnection(ctx context.Context, set *policy.Set, presen
 	if m.rolePodActsForNobody(set, enr) {
 		return AirlockConnection{}, personPodActsForNobody()
 	}
-	conn.Issue = record.IssueKeyInReason(reason)
+	conn.Issue, conn.Project = record.IssueKeyInReason(decided.reason), reasonProject(decided.reason)
+	conn.Lifetime = requestLifetime(decided.lifetime)
 	held, err := placeholdersOf(ctx, m.Store.Pool, conn.GrantID)
 	if err != nil {
 		return AirlockConnection{}, err
@@ -917,12 +1060,16 @@ func (m *Machine) airlockConnection(ctx context.Context, set *policy.Set, presen
 	if err != nil {
 		return AirlockConnection{}, err
 	}
-	if conn.Names, err = m.proxyNamesOf(ctx, set, conn.GrantID, decidedBy, held, withheld, enr); err != nil {
+	if conn.Names, conn.Requester, err = m.proxyNamesOf(ctx, set, conn.GrantID, decided, held, withheld, enr); err != nil {
 		return AirlockConnection{}, asEndedGrant(conn.GrantID, err)
 	}
 	if len(conn.Names) == 0 {
 		return AirlockConnection{}, ErrAirlockNoNames
 	}
+	if committed.ahead(set, conn.Names) {
+		return AirlockConnection{}, errAdmissionBehind
+	}
+	conn.Policy.HeldToHead = committed.covers(set, conn.Names)
 	return conn, nil
 }
 
@@ -935,28 +1082,123 @@ func (m *Machine) withheldOf(ctx context.Context, enrollmentID string) ([]string
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
+// requestDecisionsQuery is the lateral that reads the decision each name of request r got: the
+// names in one array and their decisions in another, by the primary key request_id leads.
+const requestDecisionsQuery = `select array_agg(s.name order by s.name) as names,
+		array_agg(s.decision order by s.name) as decisions
+		from request_secrets s where s.request_id = r.id`
+
+// grantDecision is how the request behind a connection's grant was decided, read in the
+// connection's own row: its signed reason, who decided it, the seconds its grant was given, and
+// the decision each of its names got, by name (requestDecisionsQuery).
+type grantDecision struct {
+	reason, decidedBy string
+	lifetime          *int
+	names, decisions  []string
+}
+
+// The decision kinds a name of a grant can be decided at, which the Cedar request reads as
+// context.decision. kindAutomatic is policy.Automatic, the word request_secrets.decision writes
+// for a name the policy gave the session at once.
+const (
+	kindAutomatic = policy.Automatic
+	kindJudge     = "judge"
+	kindPerson    = "person"
+)
+
+// kindOf is the kind name was decided at: automatic where its own request_secrets row says so,
+// judge where a judge actor decided the request (record.JudgeLogin), and person otherwise.
+//
+// A name the request holds no row for is no kind at all, "": nothing says how it was decided, and
+// the per-request decision refuses a grant of no kind (ghrequest.Decide's grant.Kind == ""
+// branch, reason error). It must not fall through to person, which is the kind the converted
+// floors exempt - a human-tier or admin floor is written unless { context.decision == "person" }
+// (cedarconvert's principal) - so a name wrongly called person would skip a floor that a name
+// wrongly called automatic would trip. No read is known to reach it, since a grant holds the
+// names its request was decided for; a default that lands on the most permissive kind is worth
+// removing whether or not it is reachable.
+func (d grantDecision) kindOf(name string) string {
+	i := slices.Index(d.names, name)
+	if i < 0 || i >= len(d.decisions) {
+		return ""
+	}
+	if d.decisions[i] == kindAutomatic {
+		return kindAutomatic
+	}
+	if _, judged := record.JudgeLogin(d.decidedBy); judged {
+		return kindJudge
+	}
+	return kindPerson
+}
+
+// reasonProject is the project of the first issue key a request's reason names
+// (record.ReasonProjects), which is the key AirlockConnection.Issue holds, and "" for a reason
+// that names none.
+func reasonProject(reason string) string {
+	if projects := record.ReasonProjects(reason); len(projects) != 0 {
+		return projects[0]
+	}
+	return ""
+}
+
+// grantDecisionsOf is the lifetime and the name decisions of each of requests, by request id, and
+// what the store has committed. The enrollment read takes them here and not in its own statement,
+// which answers one row per placeholder and is held row for row to the statement it replaced
+// (grant_readers_test.go).
+func (m *Machine) grantDecisionsOf(ctx context.Context, requests []string) (map[string]grantDecision, committedPolicy, error) {
+	var committed committedPolicy
+	rows, err := m.Store.Pool.Query(ctx, `select r.id, r.lifetime_seconds,
+		coalesce(d.names, '{}'), coalesce(d.decisions, '{}'),
+		`+committedPolicyColumns+`
+		from requests r left join lateral (`+requestDecisionsQuery+`) d on true
+		where r.id = any($1::uuid[])`, requests)
+	if err != nil {
+		return nil, committed, err
+	}
+	defer rows.Close()
+	decided := make(map[string]grantDecision, len(requests))
+	for rows.Next() {
+		var id string
+		var one grantDecision
+		if err := rows.Scan(&id, &one.lifetime, &one.names, &one.decisions, &committed.revision, &committed.conversions); err != nil {
+			return nil, committed, err
+		}
+		decided[id] = one
+	}
+	return decided, committed, rows.Err()
+}
+
 // proxyNamesOf is the names a connection of grant grantID may carry under set, from held, its
 // placeholders by name and slot: each of them, less the names the enrollment's operator withheld
-// when nobody decided the grant (decidedBy empty), read as policy.Set.Withholds reads them, and
-// each with the type set gives it. It applies the project rule to what is left
-// (airlockProjectRule), which ends the grant for good when a name breaks it.
-func (m *Machine) proxyNamesOf(ctx context.Context, set *policy.Set, grantID, decidedBy string, held map[string]map[string]string, withheld []string, enr enrollmentRow) (map[string]AirlockGrantName, error) {
-	requester := policy.Requester{Withheld: withheld}
+// when nobody decided the grant (decided.decidedBy empty), read as policy.Set.Withholds reads
+// them, and each with the type set gives it and the kind it was decided at (grantDecision.kindOf).
+// It applies the project rule to what is left (airlockProjectRule), which ends the grant for good
+// when a name breaks it, and answers beside the names the session as the policy sees it, built
+// from the rows this read already holds - the enrollment's holder and operator, its service, the
+// withheld names and that rule's own project facts - which is what requesterFor builds for a
+// request, with no second read of withheld_secrets.
+func (m *Machine) proxyNamesOf(ctx context.Context, set *policy.Set, grantID string, decided grantDecision, held map[string]map[string]string, withheld []string, enr enrollmentRow) (map[string]AirlockGrantName, policy.Requester, error) {
+	withholds := policy.Requester{Withheld: withheld}
 	names := map[string]AirlockGrantName{}
 	for name, slots := range held {
 		delete(slots, proxyPasswordSlot)
 		if len(slots) == 0 {
 			continue
 		}
-		if decidedBy == "" && set.Withholds(requester, name) {
+		if decided.decidedBy == "" && set.Withholds(withholds, name) {
 			continue
 		}
-		names[name] = AirlockGrantName{Slots: slots, Type: set.Secrets[name].Type()}
+		names[name] = AirlockGrantName{Slots: slots, Type: set.Secrets[name].Type(), Kind: decided.kindOf(name)}
 	}
-	if err := m.airlockProjectRule(ctx, grantID, enr, slices.Collect(maps.Keys(names)), set); err != nil {
-		return nil, err
+	facts, err := m.airlockProjectRule(ctx, grantID, enr, slices.Collect(maps.Keys(names)), set)
+	if err != nil {
+		return nil, policy.Requester{}, err
 	}
-	return names, nil
+	principal := m.principalOf(set, enr)
+	holder, person := m.holderOf(enr, principal)
+	requester := facts.requester(policy.Requester{Holder: holder, Person: person, Operator: principal.Person,
+		Service: principal.Service, Withheld: withheld, Restricted: enr.Restricted})
+	return names, requester, nil
 }
 
 // proxyGrantsOfEnrollmentQuery is ProxyGrantsOfEnrollment's statement: enrollment $1's live grants
@@ -1002,16 +1244,13 @@ var proxyGrantsOfEnrollmentQuery = `select g.id, g.request_id, g.expires_at, r.r
 // refused with ErrGrantNotLive. An enrollment that is not live has no live grant. Besides those
 // two questions it is two indexed reads: the enrollment's live grants by enrollment_id and expiry
 // (proxyGrantsOfEnrollmentQuery), joined to their enrollment, their requests and their
-// placeholders, and the enrollment's withheld names.
+// placeholders, and the enrollment's withheld names. It is held to the committed policy as a
+// connection is (admitted), by what the read of the requests' decisions says of it.
 func (m *Machine) ProxyGrantsOfEnrollment(ctx context.Context, enrollmentID, exceptGrantID string, names []string) ([]AirlockConnection, error) {
 	if len(names) == 0 {
 		return nil, nil
 	}
-	return fenced(ctx, m, func(ctx context.Context) ([]AirlockConnection, error) {
-		set, err := m.airlockSet(ctx)
-		if err != nil {
-			return nil, err
-		}
+	return admitted(ctx, m, func(ctx context.Context, set *policy.Set) ([]AirlockConnection, error) {
 		return m.proxyGrantsOfEnrollment(ctx, set, enrollmentID, exceptGrantID, names)
 	})
 }
@@ -1024,16 +1263,16 @@ func (m *Machine) proxyGrantsOfEnrollment(ctx context.Context, set *policy.Set, 
 	}
 	defer rows.Close()
 	type liveGrant struct {
-		conn              AirlockConnection
-		reason, decidedBy string
-		held              map[string]map[string]string
+		conn    AirlockConnection
+		decided grantDecision
+		held    map[string]map[string]string
 	}
 	var grants []*liveGrant
 	enr := enrollmentRow{ID: enrollmentID}
 	for rows.Next() {
 		var row liveGrant
 		var name, slot, placeholder string
-		if err := rows.Scan(&row.conn.GrantID, &row.conn.RequestID, &row.conn.Expires, &row.reason, &row.decidedBy,
+		if err := rows.Scan(&row.conn.GrantID, &row.conn.RequestID, &row.conn.Expires, &row.decided.reason, &row.decided.decidedBy,
 			&name, &slot, &placeholder,
 			&row.conn.RuntimeID, &row.conn.SessionID, &row.conn.Operator, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Issuer, &enr.Projects, &enr.Service); err != nil {
 			return nil, err
@@ -1081,15 +1320,32 @@ func (m *Machine) proxyGrantsOfEnrollment(ctx context.Context, set *policy.Set, 
 		return nil, err
 	}
 	var answered []AirlockConnection
+	requests := make([]string, len(grants))
+	for i, g := range grants {
+		requests[i] = g.conn.RequestID
+	}
+	decided, committed, err := m.grantDecisionsOf(ctx, requests)
+	if err != nil {
+		return nil, err
+	}
 	for _, g := range grants {
-		g.conn.Issue = record.IssueKeyInReason(g.reason)
-		g.conn.Names, err = m.proxyNamesOf(ctx, set, g.conn.GrantID, g.decidedBy, g.held, withheld, enr)
+		g.decided.lifetime = decided[g.conn.RequestID].lifetime
+		g.decided.names, g.decided.decisions = decided[g.conn.RequestID].names, decided[g.conn.RequestID].decisions
+	}
+	for _, g := range grants {
+		g.conn.Issue, g.conn.Project = record.IssueKeyInReason(g.decided.reason), reasonProject(g.decided.reason)
+		g.conn.Lifetime = requestLifetime(g.decided.lifetime)
+		g.conn.Names, g.conn.Requester, err = m.proxyNamesOf(ctx, set, g.conn.GrantID, g.decided, g.held, withheld, enr)
 		if errors.Is(err, ErrGrantNotLive) {
 			continue
 		}
 		if err != nil {
 			return nil, err
 		}
+		if committed.ahead(set, g.conn.Names) {
+			return nil, errAdmissionBehind
+		}
+		g.conn.Policy.HeldToHead = committed.covers(set, g.conn.Names)
 		if len(g.conn.Names) > 0 {
 			answered = append(answered, g.conn)
 		}
@@ -1158,10 +1414,10 @@ func (m *Machine) ProxyPlaceholderGrant(ctx context.Context, presented string) (
 // connection may carry: a name tagged with a private project the credential no longer names, or
 // with a project Dispatch does not hold, ends the grant for good (projectNotNamed), under set's
 // fence (endFenced). A grant holding no tagged name asks Dispatch nothing.
-func (m *Machine) airlockProjectRule(ctx context.Context, grantID string, enr enrollmentRow, names []string, set *policy.Set) error {
+func (m *Machine) airlockProjectRule(ctx context.Context, grantID string, enr enrollmentRow, names []string, set *policy.Set) (projectFacts, error) {
 	facts, err := m.projectFacts(ctx, enr, names, set)
 	if err != nil || facts.states == nil {
-		return err
+		return facts, err
 	}
 	requester := facts.requester(policy.Requester{})
 	slices.Sort(names)
@@ -1169,13 +1425,13 @@ func (m *Machine) airlockProjectRule(ctx context.Context, grantID string, enr en
 		project := set.Secrets[name].Project
 		reason, err := policy.ProjectRule(project, requester)
 		if err != nil {
-			return fmt.Errorf("%w: %s is tagged %s", err, name, project)
+			return facts, fmt.Errorf("%w: %s is tagged %s", err, name, project)
 		}
 		if reason != "" {
-			return m.endFenced(ctx, set, facts, grantID, projectNotNamed(name))
+			return facts, m.endFenced(ctx, set, facts, grantID, projectNotNamed(name))
 		}
 	}
-	return nil
+	return facts, nil
 }
 
 // AirlockSecret is one airlock name as the proxy holds it: the real value behind each of its
@@ -1268,7 +1524,7 @@ func (m *Machine) AirlockValues(ctx context.Context, grantID string) (map[string
 func (m *Machine) airlockValues(ctx context.Context, grantID string, handed *HandedValues) (map[string]AirlockSecret, string, error) {
 	defer handed.GiveBack()
 	if kind, id, minted := m.mintedKindOfGrant(grantID); minted {
-		set, err := m.airlockSet(ctx)
+		set, err := m.proxySet(ctx)
 		if err != nil {
 			return nil, "", err
 		}
@@ -1279,7 +1535,11 @@ func (m *Machine) airlockValues(ctx context.Context, grantID string, handed *Han
 		version string
 	}
 	got, err := fenced(ctx, m, func(ctx context.Context) (held, error) {
-		values, version, err := m.airlockValuesUnder(ctx, m.live(), grantID, handed)
+		set, err := m.reachedSet(ctx)
+		if err != nil {
+			return held{}, err
+		}
+		values, version, err := m.airlockValuesUnder(ctx, set, grantID, handed)
 		return held{values, version}, err
 	})
 	return got.values, got.version, err
@@ -1343,7 +1603,11 @@ func (m *Machine) AirlockReleasable(ctx context.Context, grantID string) error {
 		return nil
 	}
 	_, err := fenced(ctx, m, func(ctx context.Context) (grantRelease, error) {
-		return m.releaseChecks(ctx, m.live(), grantID, "", "airlock", false)
+		set, err := m.reachedSet(ctx)
+		if err != nil {
+			return grantRelease{}, err
+		}
+		return m.releaseChecks(ctx, set, grantID, "", "airlock", false)
 	})
 	return err
 }

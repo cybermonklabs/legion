@@ -29,6 +29,7 @@ import (
 	"golang.org/x/net/http/httpguts"
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
+	"github.com/sjawhar/envoy/internal/cipher/ghrequest"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
@@ -268,6 +269,16 @@ func (s *Server) serveDecided(w http.ResponseWriter, r *http.Request, info connI
 	// now: a name the operator has withheld since the CONNECT is not among them, and its placeholder
 	// stops at this request while the grant's other names go on.
 	handled, found, err := s.handledFor(reads, rules, connection, request)
+	if err == nil && found && handled.grant.Policy.HeldToHead {
+		if triesKeyOf(handled.grant.Policy) != triesKeyOf(connection.Policy) {
+			// The read of another grant of the enrollment took a committed policy change, so the rules
+			// and the choice above are of the policy before it. The request is decided again whole, from
+			// the read of its connection on, and no number of such changes refuses it (policyTries).
+			return r
+		}
+		// The call rests on both grants, so the last check holds it to the revision where either is.
+		info.decided.policy.HeldToHead = true
+	}
 	if err != nil {
 		// The same rule as the connection read above (grantRefusal): a read of the enrollment's other
 		// grants that did not happen is 503, since nothing says which grant the request is for.
@@ -408,13 +419,23 @@ func (s *Server) serveDecided(w http.ResponseWriter, r *http.Request, info connI
 				parsed = parseGitHubGraphQL(body)
 			}
 		}
-		if why := graphQLOperationRefusal(parsed, operation); why != "" {
+		if why := graphQLOperationRefusal(parsed, operation); why != "" && !s.skipOperationCheck {
 			s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeNotAllowed, "not allowed by rule: its allow admits it by rows of the GraphQL operation "+operation+" alone, and "+why)
 			return true
 		}
 		operationHeld = operation
 		return false
 	}
+	// Two things are told apart here, and only the first is decided per request. A github:<owner>
+	// slot is an installation this request selects: the grant holds one slot per installation,
+	// and which one carries the request follows from what the request names (bindGitHubAccount),
+	// so each request is a fresh choice and Cedar decides it. The value slot of a profile whose
+	// github.value is token is the installation selected once, at release: the grant was given
+	// for it and holds one token, this request selects nothing, and its grant, its scope and the
+	// proxy's own rules are what hold it, as they did before Cedar. The App's own JSON Web Token
+	// is the value slot of no installation at all, held to GET and HEAD under /app below. Only
+	// the first is a request this proxy binds to an installation, which is what the decision covers;
+	// widening it to the second would be a new denial on profiles that are served today.
 	if holdsPlaceholder && strings.HasPrefix(chosen.slot, requests.SlotGitHubPrefix) &&
 		isGitHubHost(info.host, s.gitHubAPIHost) && request.HostHeader == info.host && request.SNI == info.host {
 		// The enclosing grant and its rules do not change when the App's slot changes, so what the
@@ -454,6 +475,43 @@ func (s *Server) serveDecided(w http.ResponseWriter, r *http.Request, info connI
 		chosen.slot = requests.GitHubSlot(picked.Account)
 		picked.Installation = secret.GitHubScopes[chosen.slot].InstallationID
 		account = picked
+		// Cedar decides after every check of the proxy's own and before the value goes into the
+		// request, so a refused request carries no token to the service; the account binding
+		// above may already have asked GitHub whose a repository id is, under the bound App's
+		// token, for an id the caller chose (githubOwnerLookup.OwnerOf). The order is
+		// fixed: the proxy's own checks run first, and the decision reads the repositories
+		// that binding resolved.
+		if s.decider != nil {
+			decides, endDecision := s.grantReads(r.Context())
+			// graphqlCall is what this block read again above, for every request. The operation
+			// check's own parsed body is not it: that one is read for a request that is no
+			// GraphQL call too.
+			outcome, err := s.decider.DecideGitHubRequest(decides, info.grant, chosen.name, ghrequest.Request{
+				Repositories: account.Repositories, APIHost: info.host == s.gitHubAPIHost, Host: info.host,
+				Method: r.Method, Path: request.RawPath, GraphQL: graphQLOperation(graphqlCall),
+			})
+			if err != nil {
+				// Read before the bound is released: grantRefusal tells a caller that left from a
+				// read that failed by how this context ended.
+				status, code, why := s.grantRefusal(decides, "request decision", err)
+				endDecision()
+				s.refuse(w, r, info.callFor(chosen), status, code, why)
+				return
+			}
+			endDecision()
+			info.decision = decisionOf(outcome)
+			if outcome.Refusal != nil {
+				retry, held := requests.AirlockSecret{}, false
+				if s.retryRefused != nil {
+					retry, held = values[s.retryRefused(chosen.name)]
+				}
+				if !held {
+					s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeGitHubRequestNotAllowed, outcome.Refusal.Error())
+					return
+				}
+				secret = retry
+			}
+		}
 	}
 	if !slotReleased(secret, chosen.slot) {
 		// The grant holds a placeholder for a slot the broker's read of this name no longer
@@ -1333,11 +1391,15 @@ type call struct {
 	caller proxyCaller
 	// route is the route of a call to the GitHub API host (githubRoute), "" for any other host.
 	route string
+	// decision is the per-request decision's answer, for a request one was made for
+	// (requestDecision), and the zero one for every other call.
+	decision requestDecision
 }
 
 // callFor is what a request on this connection knows of its call, once chosen is.
 func (info connInfo) callFor(chosen pair) call {
-	return call{grant: info.grant, host: info.host, chosen: chosen, caller: info.caller, route: info.route}
+	return call{grant: info.grant, host: info.host, chosen: chosen, caller: info.caller,
+		route: info.route, decision: info.decision}
 }
 
 // refuse answers a call the airlock will not carry, and it is the one writer of this port's
@@ -1371,6 +1433,12 @@ func (s *Server) refuse(w http.ResponseWriter, r *http.Request, c call, status i
 		return
 	}
 	s.log.Warn(answer.RefusalMessage, s.refusalFields(rec.ID(), c, r, status, code, reason)...)
+	if refusal := c.decision.refusal; refusal != nil && code == codeGitHubRequestNotAllowed {
+		// A caller reads this refusal's reason and policies as JSON, so it takes no text body, and
+		// the answer id is in its header alone.
+		refusal.WriteHTTP(w, code)
+		return
+	}
 	http.Error(w, "airlock: "+reason+" (answer "+rec.ID()+")", status)
 }
 
@@ -1447,6 +1515,7 @@ func (s *Server) refusalFields(id string, c call, r *http.Request, status int, c
 	if c.presented != "" {
 		trailing = append(trailing, "placeholder_sha256_prefix", c.presented)
 	}
+	trailing = append(trailing, c.decision.fields()...)
 	if c.ended != nil {
 		trailing = append(trailing, "not_live", c.ended.Why, "ended_at", c.ended.At)
 		if c.ended.RevokedBy != "" {
@@ -1509,6 +1578,7 @@ func (s *Server) callFields(id string, c call, r *http.Request, status int, reas
 	if c.route != "" {
 		fields = append(fields, "route", c.route)
 	}
+	fields = append(fields, c.decision.fields()...)
 	return answer.ClipFields(fields)
 }
 

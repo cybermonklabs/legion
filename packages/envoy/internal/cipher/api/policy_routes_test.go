@@ -76,6 +76,9 @@ func TestEveryRouteIsClassifiedForThePolicyLine(t *testing.T) {
 		"a static asset": {
 			"GET /approve/assets/approve.css",
 		},
+		"a page of the policy write path that holds an empty form, which no decision and no revision changes": {
+			"GET /policy/new",
+		},
 	}
 	reasons := map[string]string{}
 	for reason, names := range other {

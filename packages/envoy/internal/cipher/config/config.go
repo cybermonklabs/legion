@@ -53,6 +53,19 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
+// AppOperationBinding is appops.Binding under the name this package's settings carry. It is an
+// alias and not a type of its own, so what BROKER_GITHUB_APP_OPERATIONS parses into is the very
+// type the App-operations route reads while the served store is unconverted, with no conversion
+// at the wiring and no second spelling of the same two fields for a reader to tell apart.
+type AppOperationBinding = appops.Binding
+
+type LegacyGitHubInputs struct {
+	AppOperations   map[string]AppOperationBinding
+	Repositories    map[string][]string
+	FieldRequesters []string
+	FieldSecrets    []string
+}
+
 type Config struct {
 	PolicyConfiguration policy.Configuration
 	// BROKER_LISTEN_ADDR: the host:port the broker listens on.
@@ -709,28 +722,41 @@ type Config struct {
 	// login chains. Unset, the broker refuses every slack-login mint.
 	SlackChainKMSKey string
 
-	// BROKER_GITHUB_APP_OPERATIONS, BROKER_GITHUB_APP_REPOSITORIES: the App each caller of POST
-	// /v1/github/app-operations makes its operations as, and the repositories each account's
-	// operations may name. BROKER_GITHUB_APP_OPERATIONS is whitespace-separated
+	// BROKER_GITHUB_APP_OPERATIONS, BROKER_GITHUB_APP_REPOSITORIES, BROKER_GITHUB_APP_FIELD_*: the
+	// settings the policy store's github-apps conversion reads once and nothing reads for a
+	// decision after it. BROKER_GITHUB_APP_OPERATIONS is whitespace-separated
 	// <caller>=<SECRET NAME>:<App id> entries, such as dispatch=WIDGETS_APP:123456. The caller is
 	// a name of BROKER_API_ACCOUNTS that holds App operations (api.AppOperationsOf): dispatch or
 	// legion-daemond, each named once. The secret is the stored github-app or github-app-kms
 	// secret the operations are signed as, by its agent-secret name, never a profile's; the App id
 	// is the App that secret's value must name, a run of digits, so a value rewritten to name
-	// another App makes no operation (503 APP_BINDING_MISMATCH). These are the
-	// deployment's own, never a request's: the body of an operation names no App, secret or
-	// credential. Unset, no caller is bound and every operation is refused 503
-	// APP_OPERATIONS_UNBOUND; the rest of the broker serves as before. Which operations a caller
-	// may make is the broker's own table, not this setting's. BROKER_GITHUB_APP_REPOSITORIES is
+	// another App makes no operation (503 APP_BINDING_MISMATCH). BROKER_GITHUB_APP_REPOSITORIES is
 	// whitespace-separated <account>=<pattern>[,<pattern>…] entries, the account written as
 	// BROKER_API_ACCOUNTS writes it and each pattern owner/name or owner/*, such as
 	// system:serviceaccount:legion-acme:legion-daemon=acme/widgets,acme/*. It is the account's and
 	// not the caller name's, since every project's daemon calls as legion-daemond and each may name
-	// only its own project's repositories: an operation naming a repository outside its account's
-	// list, getRepositoryInstallation's, is 403 APP_REPOSITORY_NOT_PERMITTED before anything is
-	// signed. An account no entry names keeps its operations unscoped. Each account's list is kept
-	// on its BROKER_API_ACCOUNTS entry (api.Account.Repositories), not in this field.
-	AppOperations map[string]appops.Binding
+	// only its own project's repositories.
+	//
+	// Until the deployment converts, the two decide every App operation, as they did in the release
+	// before the policy store: with BROKER_GITHUB_APP_OPERATIONS unset no caller is bound, and every
+	// operation is refused 503 APP_OPERATIONS_UNBOUND; an operation naming a repository outside its
+	// account's list, getRepositoryInstallation's, is 403 APP_REPOSITORY_NOT_PERMITTED before
+	// anything is signed; and an account no entry names keeps its operations unscoped. The broker
+	// names, once after boot, each listed caller they bind to no App and each account they leave
+	// unscoped. The conversion makes a binding profile of each BROKER_GITHUB_APP_OPERATIONS entry and
+	// a repository condition on its permits of each BROKER_GITHUB_APP_REPOSITORIES entry, and from
+	// then on the policy store decides every App operation: no caller is bound by a setting, and a
+	// deployment that upgrades from a release before the conversion still needs them read, which
+	// is why they are parsed here and nowhere else.
+	LegacyGitHubInputs LegacyGitHubInputs
+	// BROKER_POLICY_GATE_PERSONS: where the conversion's gate takes the persons it compares every
+	// decision for, group:<email> or records, with no default. It is the one persons source of this
+	// deployment: the gate command reads the same setting (LoadGateInputs), so the broker and the
+	// gate compare the same population. Only a load whose profiles file asks for the conversion
+	// (policy_store) reads it, for a deployment with no GitHub App too, and it is refused, naming the
+	// setting, where the setting is unset (ErrGatePersonsUnset) and where the group cannot be read.
+	// Every other start needs no value, and a value of neither form refuses the start.
+	PolicyGatePersons string
 	// BROKER_DIRECTORY_URL: the base URL of the Directory API the broker reads each group's
 	// members at (internal/cipher/groups), an absolute https URL, or http to a loopback host for a
 	// run on one machine, since the reader account's token goes to it; read without the slashes it
@@ -834,6 +860,12 @@ type Config struct {
 	// pods of its own service; the login that made an enrollment under the setting still ends it
 	// after the setting is removed, while its credential authenticates.
 	ServiceEnrollers map[string][]string
+	// ServiceBindings are the machine subjects BROKER_VM_SERVICES and the other provider settings
+	// bind to a service, read without opening an identity provider
+	// (identity/boot.LoadServiceBindings). The conversion's evidence reads a recorded
+	// principal's service through them (cedarboot.ReadEvidence), so the broker names the
+	// service the gate command names for the same recorded request.
+	ServiceBindings boot.ServiceBindings
 	// BROKER_POD_REGISTRARS: who may register which pods at POST /v1/oauth/exchange/pod-sessions,
 	// whitespace-separated <registrar account>=<pod account> entries, such as
 	// system:serviceaccount:legion-system:legion-daemon-legion=system:serviceaccount:legion:legion-worker,
@@ -1891,42 +1923,57 @@ func parseKMSAppSecrets(setting, value string) (map[string]string, error) {
 	return bindings, nil
 }
 
-func scopeAppRepositories(accounts map[identity.Account]api.Account, setting, value string) error {
-	scoped := map[identity.Account]bool{}
+// accountName is the account as BROKER_API_ACCOUNTS writes it: a Kubernetes subject as it stands,
+// a Google account behind its google: tag. A converted app-operation permit names it as its Cedar
+// Workload and BROKER_GITHUB_APP_REPOSITORIES keys its patterns on it, so the two meet on one
+// spelling.
+func accountName(account identity.Account) string {
+	if account.Kind == google.Kind {
+		return google.Principal(account.Address)
+	}
+	return account.Address
+}
+
+// scopeAppRepositories is each account's repository patterns, keyed as accountName writes the
+// account. The conversion turns each into a condition on that account's app-operation permits, and
+// an account no entry names gets a permit with no repository condition.
+func scopeAppRepositories(accounts map[identity.Account]api.Account, setting, value string) (map[string][]string, error) {
+	var scoped map[string][]string
 	for _, text := range strings.Fields(value) {
 		named, list, ok := strings.Cut(text, "=")
 		if !ok {
-			return fmt.Errorf("%s must be <account>=<owner>/<repository>[,…] entries, each repository owner/name or owner/*, such as system:serviceaccount:legion-acme:legion-daemon=acme/widgets,acme/*, got %q", setting, text)
+			return nil, fmt.Errorf("%s must be <account>=<owner>/<repository>[,…] entries, each repository owner/name or owner/*, such as system:serviceaccount:legion-acme:legion-daemon=acme/widgets,acme/*, got %q", setting, text)
 		}
 		account, err := ParseAccount(setting, text, named)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		entry, listed := accounts[account]
 		if !listed {
-			return fmt.Errorf("%s names the account %s, which BROKER_API_ACCOUNTS does not list, got %q", setting, named, text)
+			return nil, fmt.Errorf("%s names the account %s, which BROKER_API_ACCOUNTS does not list, got %q", setting, named, text)
 		}
 		if len(api.AppOperationsOf(entry.Name)) == 0 {
-			return fmt.Errorf("%s names the account %s, whose caller %s makes no App operation, got %q", setting, named, entry.Name, text)
+			return nil, fmt.Errorf("%s names the account %s, whose caller %s makes no App operation, got %q", setting, named, entry.Name, text)
 		}
-		if scoped[account] {
-			return fmt.Errorf("%s names the account %s twice, got %q; give each account one list", setting, named, text)
+		if _, twice := scoped[accountName(account)]; twice {
+			return nil, fmt.Errorf("%s names the account %s twice, got %q; give each account one list", setting, named, text)
 		}
 		patterns := strings.Split(list, ",")
 		for _, pattern := range patterns {
 			if !appops.ValidRepositoryPattern(pattern) {
-				return fmt.Errorf("%s must give each repository as owner/name or owner/*, a GitHub login and a repository's name, got %q in %q", setting, pattern, text)
+				return nil, fmt.Errorf("%s must give each repository as owner/name or owner/*, a GitHub login and a repository's name, got %q in %q", setting, pattern, text)
 			}
 		}
-		scoped[account] = true
-		entry.Repositories = patterns
-		accounts[account] = entry
+		if scoped == nil {
+			scoped = map[string][]string{}
+		}
+		scoped[accountName(account)] = patterns
 	}
-	return nil
+	return scoped, nil
 }
 
-func parseAppOperations(setting, value string) (map[string]appops.Binding, error) {
-	var bindings map[string]appops.Binding
+func parseAppOperations(setting, value string) (map[string]AppOperationBinding, error) {
+	var bindings map[string]AppOperationBinding
 	for _, text := range strings.Fields(value) {
 		caller, bound, ok := strings.Cut(text, "=")
 		source, appID, named := strings.Cut(bound, ":")
@@ -1949,11 +1996,20 @@ func parseAppOperations(setting, value string) (map[string]appops.Binding, error
 			return nil, fmt.Errorf("%s names the caller %s twice, bound already to %s:%s, got %q; each caller makes its operations as one App, so name it once", setting, caller, earlier.Source, earlier.AppID, text)
 		}
 		if bindings == nil {
-			bindings = map[string]appops.Binding{}
+			bindings = map[string]AppOperationBinding{}
 		}
-		bindings[caller] = appops.Binding{Source: source, AppID: appID}
+		bindings[caller] = AppOperationBinding{Source: source, AppID: appID}
 	}
 	return bindings, nil
+}
+
+func legacyGitHubInputs(bindings map[string]AppOperationBinding, repositories map[string][]string, policyConfig policy.Configuration) LegacyGitHubInputs {
+	return LegacyGitHubInputs{
+		AppOperations:   bindings,
+		Repositories:    repositories,
+		FieldRequesters: policyConfig.GitHubAppFieldRequesters,
+		FieldSecrets:    policyConfig.GitHubAppFieldSecrets,
+	}
 }
 
 type apiAccountEntry struct {
@@ -2482,6 +2538,26 @@ func (c Config) RequireAirlock(proxied []string) error {
 	if len(proxied) == 0 {
 		return nil
 	}
+	return c.requireAirlock("BROKER_PROFILES_FILE declares " + strings.Join(proxied, ", "))
+}
+
+// RequireAirlockForStored is RequireAirlock for the profiles the policy store serves behind a kind
+// of their own (policy.Profiles.RulesWith), which no profiles file need name. Their releases hand
+// out placeholders alone, so a broker started without the proxy would hand each session one that
+// nothing takes. The refusal names the profiles, since a kind of a profile's own is in no file an
+// operator can read. The proxy's URL is checked here too: Load checks it only beside a profiles
+// file.
+func (c Config) RequireAirlockForStored(profiles []string) error {
+	if len(profiles) == 0 {
+		return nil
+	}
+	if err := c.requireAirlock("the policy store holds a proxy kind of its own for " + strings.Join(profiles, ", ")); err != nil {
+		return err
+	}
+	return httpURLSetting("BROKER_AIRLOCK_PROXY_URL", c.AirlockProxyURL)
+}
+
+func (c Config) requireAirlock(needs string) error {
 	type setting struct{ name, value string }
 	settings := []setting{{"BROKER_AIRLOCK_PROXY_URL", c.AirlockProxyURL}}
 	if c.ProxyCAPool == "" {
@@ -2497,14 +2573,25 @@ func (c Config) RequireAirlock(proxied []string) error {
 		}
 	}
 	if len(missing) > 0 {
-		return fmt.Errorf("BROKER_PROFILES_FILE declares %s, so the broker runs the airlock's proxy for them and needs %s, and BROKER_PROXY_CA_POOL or both of %s; missing %s",
-			strings.Join(proxied, ", "), "BROKER_AIRLOCK_PROXY_URL", "BROKER_AIRLOCK_CA_CERT_FILE and BROKER_AIRLOCK_CA_KEY_FILE", strings.Join(missing, ", "))
+		return fmt.Errorf("%s, so the broker runs the airlock's proxy for them and needs %s, and BROKER_PROXY_CA_POOL or both of %s; missing %s",
+			needs, "BROKER_AIRLOCK_PROXY_URL", "BROKER_AIRLOCK_CA_CERT_FILE and BROKER_AIRLOCK_CA_KEY_FILE", strings.Join(missing, ", "))
 	}
 	return requireClusterRanges(c.AirlockClusterRanges, c.kubernetesServiceHost)
 }
 
 func (c Config) TimeUnit() time.Duration {
 	return cmp.Or(c.TestSecond, time.Second)
+}
+
+// JudgeEnabled reports whether this deployment runs the model judge: BROKER_JUDGE_MODEL_URL is
+// set, which Load refuses without the rest of JudgeSettings. Every site that must know asks this
+// one answer — the policy loader, whose sets ask the store for the judge kind only while it is
+// true (policy.Loader.JudgeEnabled), the conversion's gate, which compares each case at the kinds
+// a judge could act on (cedarsource.Source.JudgeEnabled), and the request machine's own judge
+// (cmd/cipherd's wireJudge) — so no two of them can disagree about whether a judge exists. The
+// gate command reads the same setting for the same answer (GateInputs.JudgeEnabled).
+func (c Config) JudgeEnabled() bool {
+	return c.JudgeModelURL != ""
 }
 
 func loadProxyChain(cfg *Config, margin string) error {
@@ -2777,6 +2864,12 @@ func MintedEntryDigest(profileDigest string, upstream PrivateUpstream) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// ParseAirlockTestHost checks the syntax of a stand-in host setting. It is the syntax alone: a
+// caller outside the broker's own start applies refuseAirlockTestSettingsInProduction itself.
+func ParseAirlockTestHost(setting, value string) (string, error) {
+	return parseAirlockTestHost(setting, value)
+}
+
 func parseAirlockTestHost(setting, value string) (string, error) {
 	host := strings.TrimSpace(value)
 	if host == "" {
@@ -2988,6 +3081,7 @@ func Load(getenv func(string) string) (Config, error) {
 		Secrets:                          storeConfig,
 		ServicesByAccount:                policyInputs.ServicesByAccount,
 		ServiceEnrollers:                 policyInputs.ServiceEnrollers,
+		ServiceBindings:                  policyInputs.ServiceBindings,
 		ListenAddr:                       orDefault(getenv("BROKER_LISTEN_ADDR"), "127.0.0.1:13380"),
 		MetricsListenAddr:                orDefault(getenv("BROKER_METRICS_LISTEN_ADDR"), "127.0.0.1:13382"),
 		DatabaseURL:                      getenv("BROKER_DATABASE_URL"),
@@ -3247,7 +3341,8 @@ func Load(getenv func(string) string) (Config, error) {
 	if cfg.SlackChainKMSKey = getenv("BROKER_SLACK_CHAIN_KMS_KEY"); cfg.SlackChainKMSKey != "" && !slackChainKeyName.MatchString(cfg.SlackChainKMSKey) {
 		return Config{}, errors.New("BROKER_SLACK_CHAIN_KMS_KEY must be a full Cloud KMS CryptoKey resource name")
 	}
-	if cfg.AppOperations, err = parseAppOperations("BROKER_GITHUB_APP_OPERATIONS", getenv("BROKER_GITHUB_APP_OPERATIONS")); err != nil {
+	appBindings, err := parseAppOperations("BROKER_GITHUB_APP_OPERATIONS", getenv("BROKER_GITHUB_APP_OPERATIONS"))
+	if err != nil {
 		return Config{}, err
 	}
 	if cfg.DirectoryURL = strings.TrimRight(strings.TrimSpace(getenv("BROKER_DIRECTORY_URL")), "/"); cfg.DirectoryURL != "" {
@@ -3266,6 +3361,24 @@ func Load(getenv func(string) string) (Config, error) {
 			if cfg.PolicyConfiguration.ServiceAccounts[name] == cfg.DirectoryAccount {
 				return Config{}, fmt.Errorf("BROKER_DIRECTORY_ACCOUNT names %s, which BROKER_SERVICE_ACCOUNT_SECRETS binds to the secret %s: the directory account is bound to a secret, and a grant of that secret would release the token the group read uses; name a reader account no secret binds", cfg.DirectoryAccount, name)
 			}
+		}
+	}
+	cfg.PolicyGatePersons = strings.TrimSpace(getenv(gatePersonsSetting))
+	// Only a load that converts reads the persons, so an unset value is refused there
+	// (ErrGatePersonsUnset) and not here: a broker whose store has not converted starts and
+	// serves it. A value that is set is held to its form here, so a wrong one refuses the start.
+	if cfg.PolicyGatePersons != "" {
+		if err := validateGatePersons(cfg.PolicyGatePersons, cfg.DirectoryAccount); err != nil {
+			return Config{}, err
+		}
+	}
+	// The table is read again at the moment the conversion runs (cedarsource.Source.Owners), so a
+	// file that has become unreadable since the boot fails the conversion closed rather than
+	// converting with no owner. Reading it here as well is what refuses a malformed table before the
+	// pod serves.
+	if strings.TrimSpace(getenv(gateOwnersSetting)) != "" {
+		if _, err := LoadOwnerTable(getenv); err != nil {
+			return Config{}, err
 		}
 	}
 	if cfg.Identity, err = boot.LoadWithServiceBindings(getenv, policyInputs.ServiceBindings); err != nil {
@@ -3314,13 +3427,15 @@ func Load(getenv func(string) string) (Config, error) {
 		if cfg.APIAccounts == nil {
 			cfg.APIAccounts = map[identity.Account]api.Account{}
 		}
-		account.Issuers = entry.issuers
+		account.Issuers, account.Workload = entry.issuers, accountName(entry.account)
 		cfg.APIAccounts[entry.account] = account
 		callerKinds[entry.account.Kind] = true
 	}
-	if err := scopeAppRepositories(cfg.APIAccounts, "BROKER_GITHUB_APP_REPOSITORIES", getenv("BROKER_GITHUB_APP_REPOSITORIES")); err != nil {
+	appRepositories, err := scopeAppRepositories(cfg.APIAccounts, "BROKER_GITHUB_APP_REPOSITORIES", getenv("BROKER_GITHUB_APP_REPOSITORIES"))
+	if err != nil {
 		return Config{}, err
 	}
+	cfg.LegacyGitHubInputs = legacyGitHubInputs(appBindings, appRepositories, cfg.PolicyConfiguration)
 	for _, kind := range slices.Sorted(maps.Keys(callerKinds)) {
 		if err := cfg.Identity.Serves(kind, identity.UseAPI, identity.Site{Setting: "BROKER_API_ACCOUNTS"}); err != nil {
 			return Config{}, err

@@ -127,6 +127,7 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 		"BROKER_SIGNIN_ISSUER=" + issuer.URL(), "BROKER_SIGNIN_CLIENT_ID=" + cookieClientID,
 		"BROKER_SIGNIN_CLIENT_SECRET_FILE=" + file("broker-signin-secret", cookieClientSecret),
 		"BROKER_SIGNIN_DOMAIN=example.test",
+		"BROKER_POLICY_GATE_PERSONS=records",
 		"BROKER_MACHINE_LOGIN_URL=http://dispatch.example/credentials/machine", "BROKER_DISPATCH_SIGNIN=on",
 		"BROKER_K8S_OIDC_ISSUER=" + cluster.URL(), "BROKER_K8S_OIDC_AUDIENCE=" + audience,
 		"BROKER_EXCHANGE_K8S_AUDIENCE=" + exchangeAudience,

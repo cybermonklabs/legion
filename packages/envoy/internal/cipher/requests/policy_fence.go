@@ -139,8 +139,7 @@ func (m *Machine) fence(ctx context.Context, tx pgx.Tx, set *policy.Set, aged bo
 
 // fenceGeneration is the part of fence that holds the operation to set's profile generation,
 // profile file and configuration alone: it reads the head for share in tx and answers it, or
-// errPreparedAhead or policy.ErrPolicyStale as fence does. A revoke and a dismissal hold to it and
-// to nothing more (beginHeld).
+// errPreparedAhead or policy.ErrPolicyStale as fence does (fenceHeld).
 func (m *Machine) fenceGeneration(ctx context.Context, tx pgx.Tx, set *policy.Set) (policyrev.Head, error) {
 	head, err := store.SharePolicyHead(ctx, tx)
 	if err != nil {
@@ -162,7 +161,7 @@ func (m *Machine) fenceGeneration(ctx context.Context, tx pgx.Tx, set *policy.Se
 	return head, nil
 }
 
-// fenced runs op, one fenced operation: op captures the live set at its start (Current.Get),
+// fenced runs op, one fenced operation: op captures one set at its start (reachedSet, proxySet or heldSet),
 // decides under it alone, and fences that set in each transaction that writes (fence), answering
 // errPolicyBehind once that transaction has rolled back. fenced runs it by withCatchUp, which
 // brings an operation behind a newer revision, or a head of no full validation, to the head. ctx
@@ -263,8 +262,17 @@ func (m *Machine) refusedAtHead(ctx context.Context, before *policy.Set, refusal
 // catch-up load (policy.Current.CatchUp), holding no transaction, and runs op once more under the
 // set that load published. An operation still behind after it, or one whose catch-up could not
 // bring the process to the head or found ctx's budget spent, answers policy.ErrPolicyStale.
+//
+// A held operation whose projects a new revision overtook (errProjectsMoved) runs again for as long as
+// ctx lives: it needs no load, and to refuse it would keep somebody's access.
 func withCatchUp[T any](ctx context.Context, m *Machine, op func(context.Context) (T, error)) (T, error) {
 	got, err := op(ctx)
+	for errors.Is(err, errProjectsMoved) {
+		if ctx.Err() != nil {
+			return got, ctx.Err()
+		}
+		got, err = op(ctx)
+	}
 	if errors.Is(err, errRevisionBehind) {
 		if published, readErr := m.Policy.PublishesHead(ctx); readErr == nil && published {
 			got, err = op(ctx)
@@ -285,20 +293,13 @@ func withCatchUp[T any](ctx context.Context, m *Machine, op func(context.Context
 
 // fencedTx is a transaction whose first read took the policy head for share and held the
 // operation's captured set to it (beginFenced): the one kind of transaction a policy-driven grant
-// end is written in (endGrant), so no grant end compiles outside a fence. It keeps the Machine
-// that began it and each end it wrote, whose grant-log line commit writes once the transaction has
-// committed.
+// end of this package's is written in (endGrant), so none compiles outside a fence. It keeps the
+// Machine that began it and the grant-log line of each end it wrote, which commit writes once the
+// transaction has committed.
 type fencedTx struct {
 	pgx.Tx
 	m     *Machine
-	ended []fencedEnd
-}
-
-// fencedEnd is one grant end a fencedTx wrote: the grant.revoked row's grant, its enrollment and
-// request, and its detail.
-type fencedEnd struct {
-	enrollmentID, requestID, grantID string
-	detail                           auditDetail
+	ended []store.GrantLogEvent
 }
 
 // beginFenced begins a READ COMMITTED transaction, whatever the pool's default, and fences it
@@ -318,23 +319,38 @@ func (m *Machine) beginFenced(ctx context.Context, set *policy.Set, aged bool) (
 	return &fencedTx{Tx: tx, m: m}, nil
 }
 
+// errProjectsMoved is a held operation's head read finding another revision than the one its projects
+// were read at. The operation has rolled its transaction back and written nothing, and withCatchUp runs it
+// again, under the projects of the head as it then is. It never leaves this package.
+var errProjectsMoved = errors.New("the committed policy head moved after this operation read its projects")
+
 // beginHeld begins the transaction of a write that takes access away or takes a record off a list, a
-// person's revoke or a dismissal: READ COMMITTED, as beginFenced's is, and held to set's profile
-// generation, profile file and configuration (fenceGeneration), with the same refusals. It compares
-// no revision, since what such a write reads of the policy past that, which project a secret is
-// tagged with, is read at the revision this process publishes everywhere a person is shown a row,
-// and a revoke that had to load a newer revision first would wait on the secret store, and fail
-// while that store is down. A nil set, a Machine with no policy, is held to nothing.
+// person's revoke or a dismissal: READ COMMITTED, as beginFenced's is, and held as fenceHeld says. A nil
+// set, a Machine with no policy, is held to nothing.
 func (m *Machine) beginHeld(ctx context.Context, set *policy.Set) (pgx.Tx, error) {
 	tx, err := m.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil || set == nil {
 		return tx, err
 	}
-	if _, err := m.fenceGeneration(ctx, tx, set); err != nil {
+	if err := m.fenceHeld(ctx, tx, set); err != nil {
 		_ = tx.Rollback(ctx)
 		return nil, err
 	}
 	return tx, nil
+}
+
+// fenceHeld holds a write that takes access away, the denial of a person on a process that owes the head
+// (policy.Current.Owes) among them, to set's profile
+// generation, profile file and configuration (fenceGeneration), and to the revision whose projects set
+// answers with (heldSet): who may see a row rests on them, and the head's share lock keeps them until tx
+// ends. It does not hold the write to the revision this process publishes: one that had to load a newer
+// revision first would wait on the secret store, and fail while that store is down.
+func (m *Machine) fenceHeld(ctx context.Context, tx pgx.Tx, set *policy.Set) error {
+	head, err := m.fenceGeneration(ctx, tx, set)
+	if err == nil && head.Revision != set.ProjectsRevision() {
+		return errProjectsMoved
+	}
+	return err
 }
 
 // commit commits f and then logs the grant-log line of each grant end f wrote, as the grant.revoked
@@ -343,8 +359,8 @@ func (f *fencedTx) commit(ctx context.Context) error {
 	if err := f.Tx.Commit(ctx); err != nil {
 		return err
 	}
-	for _, end := range f.ended {
-		f.m.logGrantRow("grant.revoked", GrantEndedActor, enrollmentRow{ID: end.enrollmentID}, end.requestID, end.grantID, rawJSON(end.detail))
+	for _, line := range f.ended {
+		store.LogGrantEvent(f.m.logger(), line)
 	}
 	return nil
 }
@@ -380,20 +396,11 @@ const GrantEndedActor = "broker:release-recheck"
 // set that decided it: a process behind the committed head ends nothing, and a stale-policy refusal
 // rolls tx back with the end and its audit row.
 func (m *Machine) endGrant(ctx context.Context, tx *fencedTx, grantID string, reason error) error {
-	var enrollmentID, requestID string
-	err := tx.QueryRow(ctx, `update grants set revoked_at=now(), revoked_by=$2 where id=$1 and revoked_at is null returning enrollment_id, request_id`, grantID, GrantEndedActor).
-		Scan(&enrollmentID, &requestID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return reason
-	}
+	ended, err := store.EndGrants(ctx, tx.Tx, []string{grantID}, GrantEndedActor, auditDetail{"reason": reason.Error()})
 	if err != nil {
 		return err
 	}
-	rowDetail := auditDetail{"reason": reason.Error()}
-	if err := audit(ctx, tx.Tx, "grant.revoked", enrollmentID, requestID, &grantID, GrantEndedActor, rowDetail); err != nil {
-		return err
-	}
-	tx.ended = append(tx.ended, fencedEnd{enrollmentID: enrollmentID, requestID: requestID, grantID: grantID, detail: rowDetail})
+	tx.ended = append(tx.ended, ended...)
 	return reason
 }
 

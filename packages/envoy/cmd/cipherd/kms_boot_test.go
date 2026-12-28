@@ -96,7 +96,7 @@ func TestBootRefusesAKMSSourceOfAnotherApp(t *testing.T) {
 			)
 			profiles := policytest.Profiles(t, policytest.ProfilesFile(policytest.AppProfile("APP_KEY"), policytest.AppProfile("MALLORY")))
 
-			current, err := loadFirstPolicy(t.Context(), policyLoader(cfg, nil, local, profiles, metrics.New(), reader, newGitHubApp(cfg, nil, signer)), reader, metrics.New(), firstGroupReadsWait)
+			current, err := loadFirstPolicy(t.Context(), policyLoader(cfg, nil, local, profiles, metrics.New(), reader, newGitHubApp(cfg, nil, signer), nil, noGateSettings), reader, metrics.New(), firstGroupReadsWait)
 			if err != nil {
 				t.Fatalf("loadFirstPolicy: %v", err)
 			}
@@ -173,7 +173,7 @@ func TestBootLogsTheBoundVersionsFingerprintInGitHubsForm(t *testing.T) {
 	reader := newGroupReader(cfg, "", oauth2.StaticTokenSource(&oauth2.Token{AccessToken: podBearer}))
 	local := memory.New(policytest.TypeSecret("APP_KEY", policy.OwnerShared, policy.TierAgent, policy.TypeGitHubAppKMS, policytest.TypeValue(policy.TypeGitHubAppKMS)))
 	profiles := policytest.Profiles(t, policytest.ProfilesFile(policytest.AppProfile("APP_KEY")))
-	if _, err := loadFirstPolicy(t.Context(), policyLoader(cfg, nil, local, profiles, metrics.New(), reader, newGitHubApp(cfg, nil, &secrets.KMS{Signers: kms.Client()})), reader, metrics.New(), firstGroupReadsWait); err != nil {
+	if _, err := loadFirstPolicy(t.Context(), policyLoader(cfg, nil, local, profiles, metrics.New(), reader, newGitHubApp(cfg, nil, &secrets.KMS{Signers: kms.Client()}), nil, noGateSettings), reader, metrics.New(), firstGroupReadsWait); err != nil {
 		t.Fatalf("loadFirstPolicy: %v", err)
 	}
 	line := testwait.Until(t, "the boot's "+bindingLine+" line", func() (string, bool) {

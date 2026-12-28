@@ -1074,10 +1074,11 @@ func (w *airlockWorld) openRevocable(ctx context.Context) (phasedSocket, error) 
 	return s, nil
 }
 
-// connectionReadStatement is a part of the statement of AirlockConnection (requests.Machine), the
-// read of a grant that every watch read begins with, by which a read row tells a watch read's
-// backend from any other that waits on its lock.
-const connectionReadStatement = "where p.placeholder_sha256 = $1"
+// connectionReadStatement is the opening of the statement of AirlockConnection (requests.Machine),
+// the read of a grant that every watch read begins with, by which a read row tells a watch read's
+// backend from any other that waits on its lock. It is the opening because pg_stat_activity keeps
+// only the first track_activity_query_size bytes of a statement, 1024 by default.
+const connectionReadStatement = "select p.grant_id, g.enrollment_id, g.request_id"
 
 // readHold is a lock that holds the watch reads of the run's own database: airlock_placeholders in
 // access exclusive mode, the one mode a plain select waits on, and that table is the first of the

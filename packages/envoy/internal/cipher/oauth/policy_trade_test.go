@@ -124,6 +124,33 @@ func TestAnOvertakenTradeIsDecidedUnderTheNewPolicy(t *testing.T) {
 	}
 }
 
+// machineLoader answers the loader of a policy of generation over secrets that lists machines, each with
+// its service, on st's head.
+func machineLoader(t *testing.T, secrets *memory.Store, st *store.Store) func(generation int, machines map[string]string) policy.Loader {
+	return func(generation int, machines map[string]string) policy.Loader {
+		t.Helper()
+		loader := policytest.Loader(secrets)
+		loader.Attribution.Machines = machines
+		loader.Profiles = policytest.Profiles(t, fmt.Sprintf(`{"generation":%d,"profiles":[]}`, generation))
+		return policytest.Bind(loader, st)
+	}
+}
+
+// besidePolicy is a process's policy of serving, holding one of next beside it, as a rollout has it.
+func besidePolicy(t *testing.T, serving, next policy.Loader) *policy.Current {
+	t.Helper()
+	current, err := policy.NewCurrentOn(t.Context(), serving, 24*time.Hour, nil)
+	if err != nil {
+		t.Fatalf("load the served policy: %v", err)
+	}
+	candidate, err := policy.NewCandidateOn(t.Context(), next, nil)
+	if err != nil {
+		t.Fatalf("load the candidate policy: %v", err)
+	}
+	current.HoldCandidate(t.Context(), candidate, nil)
+	return current
+}
+
 // machineSwitch gives f's broker a policy of generation 1 that lists the machine accounts of serving,
 // each with its service, and holds beside it one of generation 2 that lists those of next, as a
 // process of a rollout does. It answers what activates generation 2, which fails nothing itself, for
@@ -131,28 +158,67 @@ func TestAnOvertakenTradeIsDecidedUnderTheNewPolicy(t *testing.T) {
 func machineSwitch(t *testing.T, f *signInFixture, serving, next map[string]string) (activate func()) {
 	t.Helper()
 	st := &store.Store{Pool: f.pool}
-	secrets := memory.New(policytest.Secret("KEY", policy.OwnerShared, policy.TierAgent, "v"))
-	loader := func(generation int, machines map[string]string) policy.Loader {
-		loader := policytest.Loader(secrets)
-		loader.Attribution.Machines = machines
-		loader.Profiles = policytest.Profiles(t, fmt.Sprintf(`{"generation":%d,"profiles":[]}`, generation))
-		return policytest.Bind(loader, st)
-	}
-	current, err := policy.NewCurrentOn(t.Context(), loader(1, serving), 24*time.Hour, nil)
-	if err != nil {
-		t.Fatalf("load the served policy: %v", err)
-	}
+	loader := machineLoader(t, memory.New(policytest.Secret("KEY", policy.OwnerShared, policy.TierAgent, "v")), st)
 	second := loader(2, next)
-	candidate, err := policy.NewCandidateOn(t.Context(), second, nil)
-	if err != nil {
-		t.Fatalf("load the candidate policy: %v", err)
-	}
-	current.HoldCandidate(t.Context(), candidate, nil)
-	oauth.SetPolicy(f.provider, current)
+	oauth.SetPolicy(f.provider, besidePolicy(t, loader(1, serving), second))
 	return func() {
 		if err := policytest.ActivateGeneration(context.Background(), second, st, nil); err != nil {
 			t.Errorf("activate generation 2: %v", err)
 		}
+	}
+}
+
+// TestAnOutageTradesAsASwitchedProcessDoes: the secret store is down, one process serves the new generation
+// already, and another holds it prepared while the head is a later revision whose record does not make its
+// digest there. A machine's trade gets the same answer at both: the service that the new generation gives the
+// machine, and a refusal where it lists the machine no longer.
+//
+// Control: testdata/mutants/policy-switch-waits-for-the-description.patch (package policy) keeps the second
+// from switching, and it refuses the machine that the new generation lists.
+func TestAnOutageTradesAsASwitchedProcessDoes(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		next    map[string]string
+		refused string
+	}{
+		{"a machine it moves", map[string]string{signInMachine: secondFleet}, ""},
+		{"a machine it drops", map[string]string{jobMachine: signInFleet}, "lists the machine account " + signInMachine + " for no service"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			f := newSignInFixtureWith(t, func(*oauth.Config) {}, listing(nil, nil, google.GoogleEntry{Account: signInMachine, Service: signInFleet}))
+			st := &store.Store{Pool: f.pool}
+			secrets := memory.New(policytest.Secret("KEY", policy.OwnerShared, policy.TierAgent, "v"))
+			loader := machineLoader(t, secrets, st)
+			below := besidePolicy(t, loader(1, map[string]string{signInMachine: signInFleet}), loader(2, row.next))
+			switched := policytest.Bound(t, loader(2, row.next), st, nil)
+			head, err := policytest.CommitThrough(t.Context(), st, switched, func() {
+				secrets.Put(policytest.Secret("KEY", policy.OwnerShared, policy.TierHuman, "v"))
+			})
+			if err != nil {
+				t.Fatalf("another process's load of the changed secret: %v", err)
+			}
+			if _, err := f.pool.Exec(t.Context(), `update policy_revisions set snapshot_digest='sha256:counted-by-another-image' where revision=$1`, head.Revision); err != nil {
+				t.Fatalf("record the head as another image counts it: %v", err)
+			}
+			for _, call := range []string{"list", "describe", "read"} {
+				secrets.Fail(call, errors.New("the secret store is down"))
+			}
+
+			for _, process := range []*policy.Current{switched, below} {
+				oauth.SetPolicy(f.provider, process)
+				status, body := f.exchange(t, exchangeForm(f.machineToken(t, signInMachine, machineAudience, true), oauthwire.SubjectTokenTypeGoogle, "example-box-session"), newKey(t))
+				if row.refused != "" {
+					refusedSaying(t, status, body, http.StatusBadRequest, "invalid_request", row.refused)
+				} else if answer := f.introspected(t, accessTokenOf(t, status, body)); answer.Service != secondFleet {
+					t.Fatalf("the token names the service %q; want %q, which the new generation gives the machine", answer.Service, secondFleet)
+				}
+			}
+			if got := below.Get().Head; got.ProfileGeneration != 2 || got.Revision >= head.Revision {
+				t.Fatalf("the second process publishes generation %d at revision %d; want 2 below the head's %d, or this proves nothing of it", got.ProfileGeneration, got.Revision, head.Revision)
+			}
+		})
 	}
 }
 

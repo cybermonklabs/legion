@@ -3,6 +3,7 @@ package policy_test
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/groups/groupstest"
@@ -78,14 +79,14 @@ func TestEvaluateFollowsOwnerAndTierAlone(t *testing.T) {
 	}
 	for name, row := range table {
 		for who, want := range row {
-			got, err := set.Evaluate(name, requesters[who])
+			got, err := set.Evaluate(name, requesters[who], policy.Lifetime{})
 			want.Source = policytest.Source(name)
-			if err != nil || got != want {
+			if err != nil || !reflect.DeepEqual(got, want) {
 				t.Errorf("Evaluate(%s, %s) = %+v, %v; want %+v", name, who, got, err, want)
 			}
 		}
 	}
-	if _, err := set.Evaluate("NOT_A_SECRET", requesters["owner's session"]); !errors.Is(err, policy.ErrUnknownSecret) {
+	if _, err := set.Evaluate("NOT_A_SECRET", requesters["owner's session"], policy.Lifetime{}); !errors.Is(err, policy.ErrUnknownSecret) {
 		t.Errorf("Evaluate(NOT_A_SECRET) = %v, want ErrUnknownSecret", err)
 	}
 }
@@ -130,13 +131,13 @@ func TestEvaluateTreatsAWithheldNameAsHumanTier(t *testing.T) {
 		{"SHARED_AGENT", withheld(policy.Requester{}, "PERSON_AGENT"), policy.Decision{Outcome: policy.Automatic}},
 		{"SERVICE_AGENT", withheld(policy.Requester{Service: legion}, "PERSON_AGENT"), policy.Decision{Outcome: policy.Automatic}},
 	} {
-		got, err := set.Evaluate(c.name, c.requester)
+		got, err := set.Evaluate(c.name, c.requester, policy.Lifetime{})
 		c.want.Source = policytest.Source(c.name)
-		if err != nil || got != c.want {
+		if err != nil || !reflect.DeepEqual(got, c.want) {
 			t.Errorf("Evaluate(%s, %+v) = %+v, %v; want %+v", c.name, c.requester, got, err, c.want)
 		}
 	}
-	if _, err := set.Evaluate("NOT_A_SECRET", withheld(policy.Requester{Operator: owner}, "NOT_A_SECRET")); !errors.Is(err, policy.ErrUnknownSecret) {
+	if _, err := set.Evaluate("NOT_A_SECRET", withheld(policy.Requester{Operator: owner}, "NOT_A_SECRET"), policy.Lifetime{}); !errors.Is(err, policy.ErrUnknownSecret) {
 		t.Errorf("Evaluate(NOT_A_SECRET) = %v, want ErrUnknownSecret", err)
 	}
 }
@@ -213,9 +214,9 @@ func TestRequesters(t *testing.T) {
 	}
 	for name, row := range table {
 		for who, want := range row {
-			got, err := set.Evaluate(name, requesters[who])
+			got, err := set.Evaluate(name, requesters[who], policy.Lifetime{})
 			want.Source = policytest.Source(name)
-			if err != nil || got != want {
+			if err != nil || !reflect.DeepEqual(got, want) {
 				t.Errorf("Evaluate(%s, %s) = %+v, %v; want %+v", name, who, got, err, want)
 			}
 		}
@@ -268,15 +269,15 @@ func TestARestrictedMemberIsDeniedEverySecret(t *testing.T) {
 	for name, want := range unmarked {
 		source := policytest.Source(name)
 		want.Source = source
-		if got, err := set.Evaluate(name, policy.Requester{Operator: outsider}); err != nil || got != want {
+		if got, err := set.Evaluate(name, policy.Requester{Operator: outsider}, policy.Lifetime{}); err != nil || !reflect.DeepEqual(got, want) {
 			t.Errorf("Evaluate(%s, the person unmarked) = %+v, %v; want %+v", name, got, err, want)
 		}
 		denied := policy.Decision{Outcome: policy.Deny, Reason: policy.ReasonRestrictedMember, Source: source}
-		if got, err := set.Evaluate(name, policy.Requester{Operator: outsider, Restricted: true}); err != nil || got != denied {
+		if got, err := set.Evaluate(name, policy.Requester{Operator: outsider, Restricted: true}, policy.Lifetime{}); err != nil || !reflect.DeepEqual(got, denied) {
 			t.Errorf("Evaluate(%s, the person a restricted member) = %+v, %v; want %+v", name, got, err, denied)
 		}
 	}
-	if _, err := set.Evaluate("NOT_A_SECRET", policy.Requester{Operator: outsider, Restricted: true}); !errors.Is(err, policy.ErrUnknownSecret) {
+	if _, err := set.Evaluate("NOT_A_SECRET", policy.Requester{Operator: outsider, Restricted: true}, policy.Lifetime{}); !errors.Is(err, policy.ErrUnknownSecret) {
 		t.Errorf("Evaluate(NOT_A_SECRET, a restricted member) = %v, want ErrUnknownSecret", err)
 	}
 }

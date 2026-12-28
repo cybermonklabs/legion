@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -316,6 +317,16 @@ func TestTheModelReadsEachKeysGuidanceAndWhatTheReasonPointsAt(t *testing.T) {
 		}
 		if asked := machine.policyAsked; len(asked) != 2 {
 			t.Errorf("the policy was re-read for %v; want each of the two keys", asked)
+		}
+	})
+
+	t.Run("a request that narrows its token", func(t *testing.T) {
+		dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "yes")), newRequests()
+		request := pending()
+		request.Target = record.Target{Account: "acme", Repositories: []string{"widgets"}}
+		New(t.Context(), testOptions(t, dispatch, model, machine)).consider(t.Context(), request)
+		if targets := machine.policyTargets; len(targets) != 1 || !targets[0].Equal(request.Target) {
+			t.Errorf("the policy was re-read for the targets %v; want the request's own, %v", targets, request.Target)
 		}
 	})
 

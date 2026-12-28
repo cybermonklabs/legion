@@ -130,21 +130,22 @@ func main() {
 }
 
 type options struct {
-	dir             string
-	addresses       standFlags
-	hosts           hostFlags
-	installations   map[string]int64
-	permissions     map[string]map[string]string
-	repositories    map[string]int64
-	personalTokens  map[string][]string
-	googleLifetime  time.Duration
-	githubLifetime  time.Duration
-	awsKeyID        string
-	awsSecretKey    string
-	awsSessionToken string
-	recordsAddress  string
-	askAnsweredBy   string
-	clockOffsetFile string
+	dir                      string
+	addresses                standFlags
+	hosts                    hostFlags
+	installations            map[string]int64
+	permissions              map[string]map[string]string
+	repositories             map[string]int64
+	installationRepositories map[string][]string
+	personalTokens           map[string][]string
+	googleLifetime           time.Duration
+	githubLifetime           time.Duration
+	awsKeyID                 string
+	awsSecretKey             string
+	awsSessionToken          string
+	recordsAddress           string
+	askAnsweredBy            string
+	clockOffsetFile          string
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
@@ -160,17 +161,20 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			return runProbeBound(args[1:], stdout, stderr)
 		case "load":
 			return runLoad(ctx, args[1:], stdout, stderr)
+		case "google-directory":
+			return runGoogleDirectory(ctx, args[1:], stdout, stderr)
 		}
 	}
 	fs := flag.NewFlagSet("dev-airlock-stands", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	o := options{addresses: standFlags{flagName: "--address"}, hosts: hostFlags{}, installations: map[string]int64{}, permissions: map[string]map[string]string{},
-		repositories: map[string]int64{}, personalTokens: map[string][]string{}}
+		repositories: map[string]int64{}, personalTokens: map[string][]string{}, installationRepositories: map[string][]string{}}
 	fs.StringVar(&o.dir, "dir", "", "write the authority's and the services' files into `<path>`, and with none a directory of this run's own")
 	fs.Var(&o.addresses, "address", "bind `<stand>=<host:port>` at that address rather than 127.0.0.1 on a port the system picks; the host loopback is the first address at or above 127.0.0.2 that has the port free, which the report names (repeatable)")
 	fs.Var(&o.hosts, "host", "add `<stand>=<name>`'s name or address to that stand's certificate (repeatable)")
 	fs.Var(installationFlags{installations: o.installations}, "installation", "the GitHub stand answers `<owner>=<installation id>` as an installation of the App (repeatable)")
 	fs.Var(permissionFlags{held: o.permissions}, "installation-permissions", "the App's installation on the owner of `<owner>=<permission>:<level>,...` holds those permissions, and nothing for an owner followed by nothing, in place of the stand's own map (repeatable)")
+	fs.Var(installationRepositoryFlags{held: o.installationRepositories}, "installation-repositories", "the App's installation on the owner of `<owner>=<repo>,...` reaches those repositories, named without their owner (repeatable). The conversion's gate samples them for every account a converted profile names, and reports an account with none as a population it could not read")
 	fs.Var(repositoryFlags{ids: o.repositories}, "repository", "the GitHub stand gives the repository of `<owner>/<repo>=<id>` that id, which GET /repositories/{id} and a node id on /graphql name it by (repeatable)")
 	fs.Var(personalTokenFlags{tokens: o.personalTokens}, "personal-token", "the GitHub stand knows the token of `<owner>/<repo>=<token>`, which no installation minted, and lets it read that repository (repeatable, one repository each)")
 	fs.DurationVar(&o.googleLifetime, "google-lifetime", time.Hour, "the Google stand's answer says the access token lasts `<duration>`")
@@ -209,6 +213,15 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	if len(o.installations) == 0 {
 		o.installations["acme-org"] = 7
+	}
+	if len(o.installationRepositories) == 0 {
+		o.installationRepositories["acme-org"] = []string{"proofs", "records", "a", "k1", "widgets"}
+	}
+	for _, owner := range slices.Sorted(maps.Keys(o.installationRepositories)) {
+		if _, installed := o.installations[owner]; !installed {
+			fmt.Fprintf(stderr, "dev-airlock-stands: --installation-repositories names %s, on which no --installation installs the App\n", owner)
+			return exitUsageError
+		}
 	}
 	for _, owner := range slices.Sorted(maps.Keys(o.permissions)) {
 		if _, installed := o.installations[owner]; !installed {
@@ -278,6 +291,38 @@ func (f installationFlags) Set(value string) error {
 		return fmt.Errorf("--installation names %s twice", owner)
 	}
 	f.installations[owner] = installation
+	return nil
+}
+
+// installationRepositoryFlags reads --installation-repositories, the repositories an
+// installation reaches. They are named without their owner, as GitHub's installation listing
+// gives them beside the full name it composes.
+type installationRepositoryFlags struct {
+	held map[string][]string
+}
+
+func (f installationRepositoryFlags) String() string { return "" }
+
+func (f installationRepositoryFlags) Set(value string) error {
+	owner, named, ok := strings.Cut(value, "=")
+	if !ok || owner == "" {
+		return errors.New("want <owner>=<repo>,...")
+	}
+	if _, twice := f.held[owner]; twice {
+		return fmt.Errorf("--installation-repositories names %s twice", owner)
+	}
+	var repositories []string
+	for _, name := range strings.Split(named, ",") {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			return fmt.Errorf("the repositories of %s hold an empty name", owner)
+		}
+		if strings.Contains(name, "/") {
+			return fmt.Errorf("the repository %q of %s names an owner; name it without one", name, owner)
+		}
+		repositories = append(repositories, name)
+	}
+	f.held[owner] = repositories
 	return nil
 }
 
@@ -394,7 +439,7 @@ func serve(ctx context.Context, o options, stdout, stderr io.Writer) int {
 	github := proxyrulestest.NewGitHubStand(proxyrulestest.GitHubOptions{
 		Installations: o.installations, Permissions: o.permissions, DistinctTokens: true,
 		AppKey: appKey, Lifetime: o.githubLifetime, GitRoot: out.GitHubGitRoot, LogsURL: services[standS].URL(),
-		RepositoryIDs: o.repositories, PersonalTokens: o.personalTokens,
+		RepositoryIDs: o.repositories, PersonalTokens: o.personalTokens, Repositories: o.installationRepositories,
 	})
 	services[standGitHub].AnswerWith(github.Answer)
 	services[standGitHubTLS].AnswerWith(github.Answer)

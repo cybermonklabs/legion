@@ -134,7 +134,7 @@ func TestAnEnrollmentAnActivationOvertakesWritesNothing(t *testing.T) {
 // pod's login still ends the login and the pod's enrollment, under the policy at the head.
 //
 // Control: have the switch describe the secrets that changed since the candidate was prepared
-// (policy-switch-asks-the-store), and the revoke fails and both stay live.
+// (policy-switch-asks-the-store), and the process stays at the activated revision, below the head.
 func TestALoginEndsWhileTheSecretStoreIsDown(t *testing.T) {
 	r := newPersonPodRig(t)
 	var secrets *memory.Store
@@ -166,6 +166,154 @@ func TestALoginEndsWhileTheSecretStoreIsDown(t *testing.T) {
 	}
 	if got := r.svc.Live.Get().Head; got.Revision != head.Revision {
 		t.Fatalf("the process publishes revision %d; want the head's, %d", got.Revision, head.Revision)
+	}
+}
+
+// outage activates generation 2 of policiesOf, whose loader second sets over secrets, and has another
+// process commit a later revision of it whose record does not make its digest at svc's process, as one of
+// another image does. The secret store is down from then on. It answers the policy of that other process,
+// which serves generation 2 already, and the head's revision.
+func outage(t *testing.T, svc *Service, second func(*policy.Loader), secrets *memory.Store, activate func()) (switched *policy.Current, head int64) {
+	t.Helper()
+	activate()
+	loader := policytest.Loader(secrets)
+	second(&loader)
+	loader.Profiles = policytest.Profiles(t, `{"generation":2,"profiles":[]}`)
+	switched = policytest.Bound(t, loader, svc.Store, nil)
+	committed, err := policytest.CommitThrough(t.Context(), svc.Store, switched, func() {
+		secrets.Put(policytest.Secret("KEY", policy.OwnerShared, policy.TierHuman, "v"))
+	})
+	if err != nil {
+		t.Fatalf("another process's load of the changed secret: %v", err)
+	}
+	if _, err := svc.Store.Pool.Exec(t.Context(), `update policy_revisions set snapshot_digest='sha256:counted-by-another-image' where revision=$1`, committed.Revision); err != nil {
+		t.Fatalf("record the head as another image counts it: %v", err)
+	}
+	for _, call := range []string{"list", "describe", "read"} {
+		secrets.Fail(call, errors.New("the secret store is down"))
+	}
+	return switched, committed.Revision
+}
+
+// TestAnOutageEnrollsAsASwitchedProcessDoes: the secret store is down, one process serves the new
+// generation already, and another holds it prepared, below the head. Each answers a launcher the same, by the
+// new generation's enrollers and by whether its login is live, and an enrollment the second decided under the
+// old generation is not written.
+//
+// Control: testdata/mutants/policy-switch-waits-for-the-description.patch (package policy) keeps the second
+// from switching, and it refuses every launcher.
+func TestAnOutageEnrollsAsASwitchedProcessDoes(t *testing.T) {
+	listed := map[string]string{"legion-daemon": "legion-worker"}
+	for _, row := range []struct {
+		name          string
+		first, second map[string]string
+		ended         bool
+		want          error
+	}{
+		{"the new policy lists the launcher", nil, listed, false, nil},
+		{"the new policy no longer lists the launcher", listed, nil, false, ErrPodNotLaunched},
+		{"the launcher's login has ended", listed, listed, true, ErrUnauthenticated},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := newDaemonRig(t)
+			var secrets *memory.Store
+			second := func(l *policy.Loader) {
+				l.Configuration.ServiceEnrollers = row.second
+				secrets = l.Store.(*memory.Store)
+			}
+			activate := policiesOf(t, r.svc, func(l *policy.Loader) { l.Configuration.ServiceEnrollers = row.first }, second, true)
+			daemon := r.login(t, launcherAccount, "pod-uid-daemon")
+			decided, err := r.svc.CapturedPolicy(t.Context())
+			if err != nil {
+				t.Fatalf("CapturedPolicy: %v", err)
+			}
+			below := r.svc.Live
+			switched, head := outage(t, r.svc, second, secrets, activate)
+			if row.ended {
+				if _, err := r.svc.Store.Pool.Exec(t.Context(), `update launcher_credentials set revoked_at=now() where id=$1`, daemon.ID); err != nil {
+					t.Fatalf("end the launcher's login: %v", err)
+				}
+			}
+			if row.first != nil {
+				in := r.podEnrollment(t, daemon, workerPodAccount, "pod-uid-overtaken")
+				in.SessionID = str("worker-g0")
+				if enr, err := r.svc.createUnder(t.Context(), decided, daemon, in); !errors.Is(err, ErrPolicyMoved) || r.rows(t, "pod-uid-overtaken") != 0 {
+					t.Fatalf("the enrollment decided before the activation = %+v, %v; want ErrPolicyMoved and no row", enr, err)
+				}
+			}
+			for _, process := range []struct {
+				name, pod, session string
+				policy             *policy.Current
+			}{
+				{"the process that had switched", "pod-uid-switched", "worker-g1", switched},
+				{"the process below the head", "pod-uid-below", "worker-g2", below},
+			} {
+				r.svc.Live = process.policy
+				enr, err := r.enrollSession(t, daemon, workerPodAccount, process.pod, process.session)
+				want := 0
+				if row.want == nil {
+					want = 1
+				}
+				if got := r.rows(t, process.pod); !errors.Is(err, row.want) || got != want {
+					t.Fatalf("%s: Create = %+v, %v with %d rows; want %v with %d", process.name, enr, err, got, row.want, want)
+				}
+			}
+			if got := below.Get().Head; got.ProfileGeneration != 2 || got.Revision >= head {
+				t.Fatalf("the second process publishes generation %d at revision %d; want 2 below the head's %d, or this proves nothing of it", got.ProfileGeneration, got.Revision, head)
+			}
+		})
+	}
+}
+
+// TestAnOutageRenewsAsASwitchedProcessDoes: in the outage of TestAnOutageEnrollsAsASwitchedProcessDoes, each
+// process renews the lease of a session whose machine the new generation still lists for its service, and of
+// no other.
+//
+// Control: testdata/mutants/policy-switch-waits-for-the-description.patch (package policy), as there.
+func TestAnOutageRenewsAsASwitchedProcessDoes(t *testing.T) {
+	listed := map[string]string{machineAccountEmail: machineFleet}
+	for _, row := range []struct {
+		name string
+		next map[string]string
+		want error
+	}{
+		{"the next policy keeps the account", listed, nil},
+		{"the next policy drops the account", map[string]string{}, ErrMachineLoginEnded},
+		{"the next policy moves the account", map[string]string{machineAccountEmail: "another-service"}, ErrMachineLoginEnded},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			svc := newService(t)
+			svc.Policy = fleets(listed)
+			var secrets *memory.Store
+			second := func(l *policy.Loader) {
+				l.Attribution.Machines = row.next
+				secrets = l.Store.(*memory.Store)
+			}
+			activate := policiesOf(t, svc, func(l *policy.Loader) { l.Attribution.Machines = listed }, second, true)
+			var sessions []Enrollment
+			for _, machine := range []string{"one", "two"} {
+				key := "tp-" + machine
+				cred := machineCredentialFor(t, svc, google.MachineSubject(google.Identity{Account: machineAccountEmail}, key), key)
+				enrolled, err := svc.Create(t.Context(), cred, Enrollment{Kind: "session", RuntimeID: "machine-" + machine, Thumbprint: "tp-session-" + machine})
+				if err != nil {
+					t.Fatalf("the session of machine %s: %v", machine, err)
+				}
+				sessions = append(sessions, enrolled)
+			}
+			below := svc.Live
+			switched, head := outage(t, svc, second, secrets, activate)
+			for i, process := range []*policy.Current{switched, below} {
+				svc.Live = process
+				lease := leaseEnd(t, svc, sessions[i].ID)
+				renewal, err := svc.Renew(t.Context(), sessions[i].ID.String(), "")
+				if extended := leaseEnd(t, svc, sessions[i].ID).After(lease); !errors.Is(err, row.want) || extended != (row.want == nil) {
+					t.Fatalf("Renew on process %d of the switched one and the one below = %+v, %v, extended=%t; want %v and %t", i, renewal, err, extended, row.want, row.want == nil)
+				}
+			}
+			if got := below.Get().Head; got.ProfileGeneration != 2 || got.Revision >= head {
+				t.Fatalf("the second process publishes generation %d at revision %d; want 2 below the head's %d, or this proves nothing of it", got.ProfileGeneration, got.Revision, head)
+			}
+		})
 	}
 }
 

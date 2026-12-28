@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
+	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -326,11 +327,13 @@ func TestAMintTheDecoderRefusesRefusesTheSecretTheLoadCouldNotRead(t *testing.T)
 		t.Fatal("the first load could not read APP_KEY's value and does not serve it; a failed read marks nothing")
 	}
 
-	cur.RefuseValue(context.Background(), "APP_KEY", "a-version-not-listed", policy.TypeGoogleLogin, nil)
+	unlisted := valueUnder(cur.Get(), "APP_KEY")
+	unlisted.Version = "a-version-not-listed"
+	cur.RefuseValue(context.Background(), unlisted, nil)
 	if _, served := cur.Get().Secrets["APP_KEY"]; !served {
 		t.Fatal("a refusal at a version the policy does not list refused APP_KEY")
 	}
-	cur.RefuseValue(context.Background(), "APP_KEY", cur.Get().ValueVersion("APP_KEY"), policy.TypeGoogleLogin, nil)
+	cur.RefuseValue(context.Background(), valueUnder(cur.Get(), "APP_KEY"), nil)
 	if _, served := cur.Get().Secrets["APP_KEY"]; served {
 		t.Fatal("a mint's refusal at the listed version left APP_KEY served")
 	}
@@ -608,29 +611,105 @@ func TestAMintsRefusalUnderAKeyARetagReplacedRefusesNothing(t *testing.T) {
 	store := &refusingReads{Store: memory.New(secret)}
 	cur, _, logged := valueCurrent(t, store)
 	gained := logChecker(logged)
-	id, version := policytest.ID("LOGIN_KEY"), cur.Get().ValueVersion("LOGIN_KEY")
+	id, before := policytest.ID("LOGIN_KEY"), valueUnder(cur.Get(), "LOGIN_KEY")
 	store.Put(typeSecret("LOGIN_KEY", policy.TypeAzureLogin, value))
 	refresh(t, cur)
-	if got := cur.Get().ValueVersion("LOGIN_KEY"); got != version {
-		t.Fatalf("the type retag moved the value's version from %q to %q", version, got)
+	if got := cur.Get().ValueVersion("LOGIN_KEY"); got != before.Version {
+		t.Fatalf("the type retag moved the value's version from %q to %q", before.Version, got)
 	}
 	if _, served := cur.Get().Secrets["LOGIN_KEY"]; !served {
 		t.Fatalf("the retagged secret is not served; refused %+v", cur.Get().Refused)
 	}
 
-	for _, stale := range []struct{ version, secretType string }{{version, policy.TypeGoogleLogin}, {"another-version", policy.TypeAzureLogin}} {
-		cur.RefuseValue(context.Background(), "LOGIN_KEY", stale.version, stale.secretType, nil)
+	otherVersion := valueUnder(cur.Get(), "LOGIN_KEY")
+	otherVersion.Version = "another-version"
+	for _, stale := range []policy.StoredValue{before, otherVersion} {
+		cur.RefuseValue(context.Background(), stale, nil)
 		if _, served := cur.Get().Secrets["LOGIN_KEY"]; !served {
-			t.Fatalf("a mint's refusal at version %q as %s, a key the policy no longer lists, refused LOGIN_KEY", stale.version, stale.secretType)
+			t.Fatalf("a mint's refusal at version %q from %s, a key the policy no longer lists, refused LOGIN_KEY", stale.Version, stale.Source)
 		}
 	}
 	if got := gained(); got != noProfilesLine {
 		t.Fatalf("the retag and the refusals of keys it replaced logged:\n%s", got)
 	}
-	cur.RefuseValue(context.Background(), "LOGIN_KEY", version, policy.TypeAzureLogin, nil)
+	cur.RefuseValue(context.Background(), valueUnder(cur.Get(), "LOGIN_KEY"), nil)
 	refusedAs(t, cur.Get(), "LOGIN_KEY", policy.ReasonValueMalformed)
 	if got, want := gained(), refusedLine(id, policy.ReasonValueMalformed, typeOwner, false, ""); got != want {
 		t.Fatalf("the mint's refusal under the listed key logged:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// valueUnder is the value of name as a release under set reads it.
+func valueUnder(set *policy.Set, name string) policy.StoredValue {
+	return policy.StoredValue{Set: set, Name: name, Source: set.Secrets[name].Source, Version: set.ValueVersion(name)}
+}
+
+// numberedAlike is a secret store that numbers the versions of each secret by itself, so two secrets that
+// each hold their first value list one version.
+type numberedAlike struct{ secretstore.Store }
+
+func (s numberedAlike) List(ctx context.Context, prefix string, opts secretstore.ReadOptions) ([]secretstore.Listing, error) {
+	listed, err := s.Store.List(ctx, prefix, opts)
+	for i := range listed {
+		listed[i].Version = "1"
+	}
+	return listed, err
+}
+
+func (s numberedAlike) Describe(ctx context.Context, id string, opts secretstore.ReadOptions) (secretstore.Listing, error) {
+	ls, err := s.Store.Describe(ctx, id, opts)
+	ls.Version = "1"
+	return ls, err
+}
+
+// TestALateReportOfABadValueRefusesNoOtherApp: a release read a profile's App, and its mint refused the
+// value. Before the release reports it, an owner moves the profile to another App, which is good and lists
+// the same version. The report is of the App that was read, so every name of the other one is served on. A
+// report of the App the profile is served from now does refuse it, so the first report was weighed.
+//
+// Control: testdata/mutants/policy-bad-value-report-marks-another-app.patch.
+func TestALateReportOfABadValueRefusesNoOtherApp(t *testing.T) {
+	t.Parallel()
+	r := newRevisionRig(t)
+	for _, app := range []string{convertedApp, secondApp} {
+		r.secrets.Put(policytest.TypeSecret(app, "ada@example.com", policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)))
+	}
+	loader := storeBrokerLoader(t, r, converting(t, 1, policytest.AppProfile(convertedApp)+", "+policytest.AppProfile(secondApp), convertedApp, secondApp))
+	loader.Store = numberedAlike{loader.Store}
+	p, err := r.start(loader)
+	if err != nil {
+		t.Fatalf("the first load: %v", err)
+	}
+	late := valueUnder(p.Get(), convertedApp)
+
+	original := heldRows(t, r)
+	own := rowsOf(original, convertedApp).Profiles
+	moved := own[0]
+	moved.Credential = secondApp
+	left, _ := without(original, policyrev.Rows{Profiles: own})
+	left.Profiles = append(left.Profiles, moved)
+	applyPolicyChange(t, r, policyrev.PolicyChange{Put: policyrev.Rows{Profiles: []policyrev.ProfileRow{moved}}}, left)
+	set, err := p.AtHeadRevision(t.Context())
+	if err != nil {
+		t.Fatalf("a call after the owner's change: %v", err)
+	}
+	now := valueUnder(set, convertedApp)
+	if now.Source == late.Source || now.Source != set.Secrets[secondApp].Source || now.Version != late.Version || !set.SharesInputs(late.Set) {
+		t.Fatalf("%s is served from %q at version %q after %q at %q; want it from %s, at the same version and under the same inputs", convertedApp, now.Source, now.Version, late.Source, late.Version, secondApp)
+	}
+
+	bad := errors.New("the stored value does not parse")
+	p.RefuseValue(t.Context(), late, bad)
+	for _, name := range []string{convertedApp, secondApp} {
+		if _, serves := p.Get().Secrets[name]; !serves {
+			t.Errorf("a late report of a value of %s took %s out of service, which is served from %s", late.Source, name, now.Source)
+		}
+	}
+	p.RefuseValue(t.Context(), now, bad)
+	for _, name := range []string{convertedApp, secondApp} {
+		if _, serves := p.Get().Secrets[name]; serves {
+			t.Errorf("a report of the value %s is served from now left it served", name)
+		}
 	}
 }
 

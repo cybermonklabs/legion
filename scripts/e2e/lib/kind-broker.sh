@@ -168,7 +168,7 @@ kind_broker_start_cipherd() {
     {
       printf 'BROKER_LISTEN_ADDR=127.0.0.1:8080\nBROKER_PUBLIC_URL=%s\nBROKER_METRICS_LISTEN_ADDR=127.0.0.1:0\n' "$kind_broker_url"
       printf 'BROKER_DRAIN_SECONDS=0\nBROKER_SECRETS_STORE=memory\nBROKER_MEMORY_SECRETS_FILE=/broker-memory/memory.json\n'
-      printf 'BROKER_SECRETS_PREFIX=example/kind/\nBROKER_SIGNIN=off\n'
+      printf 'BROKER_SECRETS_PREFIX=example/kind/\nBROKER_SIGNIN=off\nBROKER_POLICY_GATE_PERSONS=records\n'
       printf 'BROKER_K8S_OIDC_ISSUER=%s\nBROKER_K8S_OIDC_AUDIENCE=%s\nBROKER_EXCHANGE_K8S_AUDIENCE=%s\n' "$issuer" "$kind_broker_audience" "$kind_broker_exchange_audience"
       printf 'BROKER_API_ACCOUNTS=dispatch=system:serviceaccount:%s:dispatch\n' "$kind_broker_namespace"
       printf 'BROKER_SERVICE_LOGINS=legion-daemon=%s\n' "$kind_broker_registrar"

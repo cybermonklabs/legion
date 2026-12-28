@@ -1,0 +1,21 @@
+{
+  "BROKER_AZURE_LOGIN_SECRET": "AZURE_LOGIN",
+  "BROKER_GITHUB_APP_FIELD": "off",
+  "BROKER_GITHUB_APP_FIELD_REQUESTERS": "zeta-service,ada@example.com",
+  "BROKER_GITHUB_APP_FIELD_SECRETS": "ZETA_KEY ALPHA_KEY",
+  "BROKER_MEMORY_SECRETS_FILE": "/fixture/values-never-opened.json",
+  "BROKER_ONEPASSWORD_VAULT": "",
+  "BROKER_PROJECT_ACCESS_URL": "https://dispatch.example",
+  "BROKER_SECRETS_KMS_KEY_ARN": "",
+  "BROKER_SECRETS_KMS_KEY_NAME": "",
+  "BROKER_SECRETS_PREFIX": "fixture/",
+  "BROKER_SECRETS_SECOND_PREFIX": "",
+  "BROKER_SECRETS_STORE": "memory",
+  "BROKER_SERVICES": "worker=system:serviceaccount:fixture:worker reader=system:serviceaccount:fixture:reader",
+  "BROKER_SERVICE_ACCOUNT_SECRETS": "KEY=fixture-reader@fixture-project.iam.gserviceaccount.com",
+  "BROKER_SERVICE_ENROLLERS": "launcher=worker",
+  "BROKER_SERVICE_LOGINS": "launcher=system:serviceaccount:fixture:launcher",
+  "BROKER_SIGNIN": "off",
+  "BROKER_UPPERCASE_NAMES": "off",
+  "BROKER_VM_SERVICES": ""
+}

@@ -301,7 +301,6 @@ func TestABrokerStartsOnAMountedIntermediateAndItsChain(t *testing.T) {
 func TestMainRefusesAProxyChainItCannotStartOn(t *testing.T) {
 	t.Parallel()
 	binary := buildBroker(t)
-	const unreachable = "postgres://nonexistent-host-this-test-must-never-reach/db"
 	elsewhereCert, elsewhereKey, _ := mountedIntermediate(t, []string{"elsewhere.example"})
 	boundCert, boundKey, _ := mountedIntermediate(t, []string{"api.deel.com"})
 	for _, row := range []struct {
@@ -318,7 +317,7 @@ func TestMainRefusesAProxyChainItCannotStartOn(t *testing.T) {
 		}, []string{"BROKER_PROXY_TEST_CLOCK_OFFSET_FILE", "no duration"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			out := runRefusedBroker(t, binary, append(localProxyEnv(t, unreachable), row.env...)...)
+			out := runRefusedBroker(t, binary, append(localProxyEnv(t, storetest.URL(t)), row.env...)...)
 			for _, want := range row.want {
 				if !strings.Contains(out, want) {
 					t.Fatalf("the broker refused, but its output does not name %q: %s", want, out)

@@ -1,0 +1,22 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "cedarboot",
+    srcs = ["cedarboot.go"],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/cedarboot",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/cipher/cedarsource",
+        "//packages/envoy/internal/cipher/config",
+        "//packages/envoy/internal/cipher/enroll",
+        "//packages/envoy/internal/cipher/githubname",
+        "//packages/envoy/internal/cipher/policy",
+        "//packages/envoy/internal/cipher/policygate",
+        "//packages/envoy/internal/cipher/policyrev",
+        "//packages/envoy/internal/cipher/record",
+        "//packages/envoy/internal/cipher/secrets",
+        "//packages/envoy/internal/cipher/secretstore",
+        "//packages/envoy/internal/cipher/store",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)

@@ -25,7 +25,8 @@ one PASS or FAIL line for each property they name.
 DEV_BROKER_BROKER_BIN names a broker binary to run in place of the one the stack builds, which is
 how the negative control swaps the broker, and DEV_BROKER_PROFILES_WITHOUT_NAMESPACES=1, which
 that control sets too, is how it drops the namespaces list and github.demo.app for that broker:
-it has the stack write its profiles file without them, for a broker that reads no list.
+it has the stack write its profiles file without them, and without policy_store, for a broker that
+reads neither.
 
 It exits 0 only when every property passed, 1 when one did not, 2 on a usage error and 3 when
 the stack did not start (UNKNOWN).
@@ -49,7 +50,7 @@ while [ $# -gt 0 ]; do
 	shift
 done
 
-INSTALLATION_PERMISSIONS="acme-org=actions:read,checks:read,contents:read,issues:write,metadata:read,pull_requests:read,statuses:write,administration:read,members:read ada=metadata:read Ada=metadata:read"
+INSTALLATION_PERMISSIONS="acme-org=actions:read,checks:read,contents:read,issues:write,metadata:read,pull_requests:read,statuses:write,administration:read,members:read ada=metadata:read"
 APP_CUT='{"contents":"read","issues":"read","metadata":"read","pull_requests":"read","statuses":"write"}'
 APP_LEFT_OUT="contents:write pull_requests:write workflows"
 READ_CUT='{"actions":"read","checks":"read","contents":"read","issues":"read","metadata":"read","pull_requests":"read","statuses":"read"}'
@@ -133,8 +134,12 @@ await_stack() {
 
 echo "github-profile-check: starting the stack (dev-broker.sh, the proxied GitHub on a free loopback address)..." >&2
 : >"$STACK_LOG"
+# p1 judges a refusal that only the policy store gives, so the stack converts. The control's broker
+# is older than the namespaces list, and so than policy_store, and refuses a file that holds it.
+POLICY_STORE=1
+if [ -n "${DEV_BROKER_PROFILES_WITHOUT_NAMESPACES:-}" ]; then POLICY_STORE=""; fi
 DEV_BROKER_PROXIED_GITHUB_IP=loopback DEV_BROKER_GITHUB_PERMISSIONS="$INSTALLATION_PERMISSIONS" \
-	BROKER_GITHUB_APP_FIELD=off \
+	DEV_BROKER_POLICY_STORE="$POLICY_STORE" BROKER_GITHUB_APP_FIELD=off \
 	setsid bash "$SCRIPT_DIR/dev-broker.sh" >>"$STACK_LOG" 2>&1 &
 STACK_PID=$!
 STACK_STARTED=$SECONDS
@@ -308,10 +313,13 @@ cat "$WORK_DIR/memory-secrets.json" >"$MEMORY_SECRETS_FILE"
 p1_reread_url="$AGENT_SECRETS_URL/v1/secrets/DEMO_GITHUB_APP_UNPROFILED/reread"
 p1_reread="$(curl -sS -o /dev/null -w '%{http_code}' -X POST -H "Proof: $("$AGENT_SECRETS_BIN" sign --method POST --url "$p1_reread_url")" "$p1_reread_url")"
 run_agent_secrets DEMO_GITHUB_APP_UNPROFILED -- sh -c 'echo ran'
-judge "p1 a github-app secret no profile names is refused by its name and runs nothing (its reread answered $p1_reread; agent-secrets exited $STATUS)" \
+judge "p1 a github-app secret stored after the broker booted is refused by its name and runs nothing (its reread answered $p1_reread; agent-secrets exited $STATUS)" \
 	failed_without_running "$STATUS" "$CHILD_OUT"
-judge "p1 that refusal is PROFILE_REFUSED and names github-app-by-name (agent-secrets said: $OUTPUT)" \
-	both holds PROFILE_REFUSED "$OUTPUT" holds github-app-by-name "$OUTPUT"
+# Before the conversion the reason was github-app-by-name: a profile was all that could serve it.
+# After it the policy store decides, and what this secret lacks is a credential row, which its
+# owner writes with agent-secrets policy propose, so the reason names that and not a profile.
+judge "p1 that refusal is PROFILE_REFUSED and names credential-not-in-policy-store (agent-secrets said: $OUTPUT)" \
+	both holds PROFILE_REFUSED "$OUTPUT" holds credential-not-in-policy-store "$OUTPUT"
 
 
 p2_mark="$(token_requests "$DEV_BROKER_GITHUB_INSTALLATION")"

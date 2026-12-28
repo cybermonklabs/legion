@@ -39,15 +39,33 @@ type Answer struct {
 	Body   []byte
 }
 
+// RefusedError is a refusal of the broker's own, never GitHub's answer. Message carries the
+// broker's own words; Reason, Policies and Revision carry a policy decision's refusal instead:
+// why the operation was refused (forbid, none, error or invalid-request), the policies of that
+// reason, each once and sorted, and the policy revision the broker decided at. A refusal of one
+// kind leaves the other kind's fields empty.
 type RefusedError struct {
 	Status     int
 	Code       string
 	Message    string
 	RetryAfter string
+	Reason     string
+	Policies   []string
+	Revision   string
 }
 
 func (e *RefusedError) Error() string {
-	return fmt.Sprintf("the broker refused the GitHub App operation: %d %s: %s", e.Status, e.Code, e.Message)
+	detail := e.Message
+	if detail == "" && e.Reason != "" {
+		detail = "the policy refused it: " + e.Reason
+		if len(e.Policies) != 0 {
+			detail += " (" + strings.Join(e.Policies, ", ") + ")"
+		}
+		if e.Revision != "" {
+			detail += " at revision " + e.Revision
+		}
+	}
+	return fmt.Sprintf("the broker refused the GitHub App operation: %d %s: %s", e.Status, e.Code, detail)
 }
 
 func (c *Client) GetApp(ctx context.Context) (Answer, error) {
@@ -153,11 +171,15 @@ func (c *Client) do(ctx context.Context, body wire.AppOperationRequest) (Answer,
 	}
 	refused := &RefusedError{Status: response.StatusCode, RetryAfter: response.Header.Get("Retry-After")}
 	var named struct {
-		Code  string `json:"code"`
-		Error string `json:"error"`
+		Code     string   `json:"code"`
+		Error    string   `json:"error"`
+		Reason   string   `json:"reason"`
+		Policies []string `json:"policies"`
+		Revision string   `json:"revision"`
 	}
 	if json.Unmarshal(answered, &named) == nil {
 		refused.Code, refused.Message = named.Code, named.Error
+		refused.Reason, refused.Policies, refused.Revision = named.Reason, named.Policies, named.Revision
 	}
 	return Answer{}, refused
 }

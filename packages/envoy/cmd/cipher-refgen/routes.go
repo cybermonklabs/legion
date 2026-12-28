@@ -17,9 +17,21 @@ const approvalDir = envoyDir + "/internal/cipher/approval"
 
 const varies = "(varies)"
 
-var refusalWriters = map[string]string{"writeError": "", "writePageRefusal": "pageRefusal", "writeHoldRefusal": "holdRefusal", "writeHoldNoRow": "holdNoRow", "writeLifetimeRefusal": "lifetimeRefusal", "writeSuccessorRefusal": "successorRefusal", "writeSessionRefusal": "sessionRefusal"}
+var refusalWriters = map[string]string{"writeError": "", "writePageRefusal": "pageRefusal", "writeHoldRefusal": "holdRefusal", "writeHoldNoRow": "holdNoRow", "writeLifetimeRefusal": "lifetimeRefusal", "writeSuccessorRefusal": "successorRefusal", "writeSessionRefusal": "sessionRefusal", "writePolicyRefusal": "policyRefusal"}
 
 var pageAnswerers = map[string]string{"WriteRateLimited": approvalDir}
+
+// decisionRefusals are the methods that answer a per-request decision's own refusal body:
+// ghrequest.Refusal.WriteHTTP(w, code), which the App-operations route and the proxy answer a
+// policy refusal with. It takes the code alone and always answers 403, so the reference reads the
+// code from the argument and the status from here. Without it the reference drops every refusal
+// such a route answers, which reads as a route that cannot refuse.
+var decisionRefusals = map[string]int{"WriteHTTP": http.StatusForbidden}
+
+// decisionRefusalMessage is what the reference prints for a decision's refusal, whose body names
+// its reason, the policies of that reason, the repositories and request type it read, and the
+// revision it decided at, in place of a message.
+const decisionRefusalMessage = "the policy refused the request; the body names the reason, the deciding policies and the revision"
 
 type route struct {
 	Method, Pattern string
@@ -478,6 +490,8 @@ func (g *graph) collect(file *ast.File, body ast.Node, params *ast.FieldList) (f
 				s.kind, s.callee, s.query = siteCall, "", name
 			case g.funcs.declaresMethod(fun.Sel.Name):
 				s.kind, s.callee = siteCall, fun.Sel.Name
+			case !g.pages() && decisionRefusals[fun.Sel.Name] != 0 && len(call.Args) == 2:
+				s.kind = siteError
 			case !g.pages() && pageAnswerers[fun.Sel.Name] != "":
 				s.kind, s.callee, s.dir = siteCall, fun.Sel.Name, pageAnswerers[fun.Sel.Name]
 			default:
@@ -643,6 +657,16 @@ func (g *graph) resolve(info funcInfo, params map[string][]string, visiting map[
 		}
 		switch s.kind {
 		case siteError:
+			if sel, ok := s.call.Fun.(*ast.SelectorExpr); ok && len(s.call.Args) == 2 && decisionRefusals[sel.Sel.Name] != 0 {
+				codes := g.eval(s.call.Args[1], env, nil)
+				if len(codes) == 0 {
+					return nil, fmt.Errorf("%s: cannot read this refusal's code", s.at)
+				}
+				for _, code := range codes {
+					out = append(out, outcome{Status: decisionRefusals[sel.Sel.Name], Code: code, Messages: []string{decisionRefusalMessage}, At: s.at})
+				}
+				continue
+			}
 			if len(s.call.Args) < 4 {
 				return nil, fmt.Errorf("%s: a refusal writer takes (w, status, code, message, …)", s.at)
 			}

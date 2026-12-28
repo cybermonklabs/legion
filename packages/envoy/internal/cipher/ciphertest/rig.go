@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -150,6 +151,7 @@ type rigConfig struct {
 	rereadBudget         *ratelimit.Limit
 	storeCheck           func(ctx context.Context) error
 	observe              func(*http.Request)
+	authCounts           *AuthCounts
 }
 
 const (
@@ -277,6 +279,70 @@ func WithOpenedSecretStore(backend secretstore.Backend) Option {
 
 func WithStoreCheck(check func(ctx context.Context) error) Option {
 	return func(c *rigConfig) { c.storeCheck = check }
+}
+
+// AuthCounts counts the calls to the account and launcher authenticators, so a test can read how
+// often one request authenticated: it takes Calls before the request and after it, and requires a
+// difference of exactly one. A nil *AuthCounts counts nothing, so NewRig wraps its authenticators
+// whether or not WithAuthCounts named one.
+type AuthCounts struct {
+	accountCalls, launcherCalls atomic.Int64
+}
+
+// Calls is how many times each authenticator has been called.
+func (c *AuthCounts) Calls() (account, launcher int) {
+	if c == nil {
+		return 0, 0
+	}
+	return int(c.accountCalls.Load()), int(c.launcherCalls.Load())
+}
+
+// Callers is verifiers, each counting its account verifications on c. A broker built outside
+// NewRig, as the end-to-end package builds one, wraps its own verifiers with it.
+func (c *AuthCounts) Callers(verifiers []identity.CallerVerifier) []identity.CallerVerifier {
+	return c.callers(verifiers)
+}
+
+// Launcher is lookup, counting its launcher authentications on c.
+func (c *AuthCounts) Launcher(lookup func(ctx context.Context, launcherID string) (thumbprint string, live bool, err error)) func(ctx context.Context, launcherID string) (string, bool, error) {
+	return c.launcher(lookup)
+}
+
+func (c *AuthCounts) callers(verifiers []identity.CallerVerifier) []identity.CallerVerifier {
+	if c == nil {
+		return verifiers
+	}
+	counted := make([]identity.CallerVerifier, len(verifiers))
+	for i, verifier := range verifiers {
+		counted[i] = countedCaller{CallerVerifier: verifier, counts: c}
+	}
+	return counted
+}
+
+func (c *AuthCounts) launcher(lookup func(ctx context.Context, launcherID string) (string, bool, error)) func(ctx context.Context, launcherID string) (string, bool, error) {
+	if c == nil || lookup == nil {
+		return lookup
+	}
+	return func(ctx context.Context, launcherID string) (string, bool, error) {
+		c.launcherCalls.Add(1)
+		return lookup(ctx, launcherID)
+	}
+}
+
+type countedCaller struct {
+	identity.CallerVerifier
+	counts *AuthCounts
+}
+
+func (c countedCaller) VerifyCaller(ctx context.Context, raw string) (identity.Caller, error) {
+	c.counts.accountCalls.Add(1)
+	return c.CallerVerifier.VerifyCaller(ctx, raw)
+}
+
+// WithAuthCounts counts on counts each call this Rig's API makes to an account authenticator
+// (identity.CallerVerifier.VerifyCaller) and to the launcher authenticator.
+func WithAuthCounts(counts *AuthCounts) Option {
+	return func(c *rigConfig) { c.authCounts = counts }
 }
 
 func NewRig(t *testing.T, options ...Option) *Rig {
@@ -463,10 +529,11 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 			{Kind: pods, Address: APIAccount}:      apiCaller(APICaller),
 			{Kind: pods, Address: ListenerAccount}: apiCaller(ListenerCaller),
 		},
-		Callers: identities.Callers(identity.UseAPI),
+		Callers: config.authCounts.callers(identities.Callers(identity.UseAPI)),
 		Enroll:  enr, Machine: reqMachine, MachineLogin: mach, PodRegistrars: podRegistrars,
 		OAuth: provider, DeviceLogin: mach.LoginDevice, TokenHooks: mach.TokenHooks(),
-		Proof:  &proof.Verifier{Skew: time.Minute, Lookup: enr.Lookup, LookupLauncher: enr.AuthenticateLauncher, Replay: enr.Replay},
+		Proof: &proof.Verifier{Skew: time.Minute, Lookup: enr.Lookup,
+			LookupLauncher: config.authCounts.launcher(enr.AuthenticateLauncher), Replay: enr.Replay},
 		Policy: cur, SecretsStore: storeName, SecretsPrefix: prefix, SettingsFields: storeFields,
 		Approval: NewApprovalPage(t, SignIn(issuer, podKey), srv.URL, st, reqMachine, WithApprovalHold(gate)),
 		Hold:     gate,

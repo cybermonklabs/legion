@@ -14,6 +14,7 @@ import (
 	"net/http"
 	neturl "net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -644,11 +645,11 @@ func (s *Server) signLauncher(peer *Peer, pid int, method, url string) Response 
 	sess, unknown := s.Registry.RootOrUnknown(pid)
 	if sess != nil {
 		peer.Close()
-		return Response{Code: CodeInSession, Error: fmt.Sprintf("pid %d is inside a registered machine session, which acts on itself alone; run machine and grant commands from your own shell", pid)}
+		return Response{Code: CodeInSession, Error: fmt.Sprintf("pid %d is inside a registered machine session, which acts on itself alone; run operator commands from your own shell", pid)}
 	}
 	if unknown != nil {
 		peer.Close()
-		return Response{Code: CodeInSession, Error: fmt.Sprintf("pid %d may be inside a registered machine session: %v; run machine and grant commands from your own shell", pid, unknown)}
+		return Response{Code: CodeInSession, Error: fmt.Sprintf("pid %d may be inside a registered machine session: %v; run operator commands from your own shell", pid, unknown)}
 	}
 	if peer.PID() != pid {
 		peer.Close()
@@ -672,11 +673,28 @@ func operatorRoute(broker, method, url string) bool {
 		return false
 	}
 	switch path {
-	case "/v1/operator/machines", "/v1/operator/grants":
+	case "/v1/operator/machines", "/v1/operator/grants", "/v1/policy":
 		return method == http.MethodGet
+	case "/v1/policy/changes":
+		return method == http.MethodPost
+	}
+	if rev, ok := strings.CutPrefix(path, "/v1/policy/revisions/"); ok {
+		n, err := strconv.ParseInt(rev, 10, 64)
+		return method == http.MethodGet && err == nil && n > 0 && rev[0] >= '1' && rev[0] <= '9'
 	}
 	if name, ok := strings.CutPrefix(path, "/v1/operator/containers/"); ok {
 		return method == http.MethodPut && pathSegment(name)
+	}
+	if rest, ok := strings.CutPrefix(path, "/v1/policy/changes/"); ok {
+		switch method {
+		case http.MethodGet:
+			return pathSegment(rest)
+		case http.MethodPost:
+			id, ok := strings.CutSuffix(rest, "/withdraw")
+			return ok && pathSegment(id)
+		default:
+			return false
+		}
 	}
 	if method != http.MethodPost {
 		return false
@@ -695,7 +713,7 @@ func (s *Server) operatorRouteRefusal(url string) string {
 	if !strings.HasPrefix(url, s.Broker.URL.Raw()) {
 		failed = "the call is to another address than this helper's broker (AGENT_SECRETS_URL may name another broker than the helper serves)"
 	}
-	return fmt.Sprintf("sign-launcher signs only GET %[1]s/v1/operator/machines, POST %[1]s/v1/operator/machines/{id}/revoke, GET %[1]s/v1/operator/grants, POST %[1]s/v1/operator/grants/{id}/revoke and PUT %[1]s/v1/operator/containers/{name}; %[2]s (the call's method and URL are not printed: the URL can end in an id a person typed)", s.Broker.URL, failed)
+	return fmt.Sprintf("sign-launcher signs only GET %[1]s/v1/operator/machines, POST %[1]s/v1/operator/machines/{id}/revoke, GET %[1]s/v1/operator/grants, POST %[1]s/v1/operator/grants/{id}/revoke, PUT %[1]s/v1/operator/containers/{name}, GET %[1]s/v1/policy, GET %[1]s/v1/policy/revisions/{n}, POST %[1]s/v1/policy/changes, GET %[1]s/v1/policy/changes/{id} and POST %[1]s/v1/policy/changes/{id}/withdraw; %[2]s (the call's method and URL are not printed: the URL can end in an id a person typed)", s.Broker.URL, failed)
 }
 
 func pathSegment(seg string) bool {

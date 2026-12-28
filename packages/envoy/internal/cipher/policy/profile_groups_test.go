@@ -37,7 +37,7 @@ func groupListedApp() memory.Secret {
 // evaluated fails t unless set answers r's ask for name with outcome and reason.
 func evaluated(t *testing.T, set *policy.Set, name, what string, r policy.Requester, outcome, reason string) {
 	t.Helper()
-	d, err := set.Evaluate(name, r)
+	d, err := set.Evaluate(name, r, policy.Lifetime{})
 	if err != nil || d.Outcome != outcome || d.Reason != reason {
 		t.Errorf("%s: Evaluate(%s) = %+v, %v; want %s %q", what, name, d, err, outcome, reason)
 	}
@@ -117,12 +117,12 @@ func TestAProfileOfAGroupOwnedSourceIsTheGroups(t *testing.T) {
 		t.Fatalf("TEAM_PROXY's owner = %q, group-owned %t; want %s, true", profile.Owner, set.GroupOwned("TEAM_PROXY"), approversOwner)
 	}
 	evaluated(t, set, "TEAM_PROXY", "a member", policy.Requester{Operator: groupMember}, policy.Automatic, "")
-	d, err := set.Evaluate("TEAM_PROXY", policy.Requester{Operator: groupOutsider})
+	d, err := set.Evaluate("TEAM_PROXY", policy.Requester{Operator: groupOutsider}, policy.Lifetime{})
 	if err != nil || d.Outcome != policy.Approval || d.Approver != approversOwner {
 		t.Fatalf("an outsider: Evaluate(TEAM_PROXY) = %+v, %v; want an approval of %s", d, err, approversOwner)
 	}
 	fake.MarkStale(approversGroup)
-	if d, err := set.Evaluate("TEAM_PROXY", policy.Requester{Operator: groupMember}); err != nil || d.Outcome != policy.Approval || d.Approver != approversOwner {
+	if d, err := set.Evaluate("TEAM_PROXY", policy.Requester{Operator: groupMember}, policy.Lifetime{}); err != nil || d.Outcome != policy.Approval || d.Approver != approversOwner {
 		t.Fatalf("a member, group stale: Evaluate(TEAM_PROXY) = %+v, %v; want an approval of %s", d, err, approversOwner)
 	}
 }

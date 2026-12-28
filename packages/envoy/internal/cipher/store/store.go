@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -31,6 +32,9 @@ var migrationFiles embed.FS
 
 type Store struct {
 	Pool *pgxpool.Pool
+
+	// PolicyChangeFault is a test hook for failure between the revision and item writes.
+	PolicyChangeFault func(stage string) error
 
 	locking pgmigrate.Locking
 
@@ -273,7 +277,7 @@ func (s *Store) migrateWith(ctx context.Context, fsys fs.FS, texts pgmigrate.Ear
 			}
 			recorded, reconciled, err := pgmigrate.ReconcileRecorded(ctx, tx, versionTable, migrations)
 			if err != nil {
-				return pgmigrate.Labelled(versionTable, err)
+				return refusedMigrations(versionTable, err)
 			}
 			fixes = reconciled
 			applied := make(map[int]bool, len(recorded))
@@ -316,7 +320,7 @@ func (s *Store) migrateWith(ctx context.Context, fsys fs.FS, texts pgmigrate.Ear
 			err := inMigrationLockTx(ctx, conn, run, func(tx pgx.Tx) error {
 				applied, reconciled, err := pgmigrate.RecheckRecorded(ctx, tx, versionTable, migrations, migration)
 				if err != nil {
-					return pgmigrate.Labelled(versionTable, err)
+					return refusedMigrations(versionTable, err)
 				}
 				fixes = reconciled
 				if applied {
@@ -358,7 +362,81 @@ func (s *Store) CheckVersions(ctx context.Context) (*pgmigrate.VersionCheck, err
 		return nil, fmt.Errorf("connect: %w", err)
 	}
 	defer conn.Release()
-	return pgmigrate.CheckVersions(ctx, conn.Conn(), migrations, versionTable)
+	check, err := pgmigrate.CheckVersions(ctx, conn.Conn(), migrations, versionTable)
+	if err != nil {
+		return nil, err
+	}
+	// The report prints each refusal as it holds it, so the broker's words are put in here, where
+	// `envoy-broker versions` and a boot say the same thing about one database.
+	for i, refusal := range check.Refusals {
+		check.Refusals[i] = refusedMigrations(versionTable, refusal)
+	}
+	return check, nil
+}
+
+// refusedMigrations is a migration the runner refused, in the broker's own words. The runner is
+// shared with Dispatch and tells its operators to reset the database, which is no remedy here: a
+// broker's database holds somebody's work, and a development database that ran another build of
+// a migration is that build's, not ours to drop. Anything that is no refusal keeps the runner's
+// own label.
+func refusedMigrations(table string, err error) error {
+	if !pgmigrate.IsRefusal(err) {
+		return pgmigrate.Labelled(table, err)
+	}
+	return &migrationRefusal{table: table, err: err}
+}
+
+// migrationRefusal wraps the runner's refusal. Unwrap answers it, so pgmigrate.IsRefusal and
+// errors.As read it as before; Error is the broker's text and never the runner's.
+type migrationRefusal struct {
+	table string
+	err   error
+}
+
+func (r *migrationRefusal) Unwrap() error { return r.err }
+
+func (r *migrationRefusal) Error() string {
+	refusals := refusalsOf(r.err)
+	if len(refusals) == 0 {
+		return pgmigrate.Labelled(r.table, r.err).Error()
+	}
+	said := make([]string, 0, len(refusals))
+	for _, refusal := range refusals {
+		version := refusal.Recorded.Version
+		text := ""
+		if refusal.Text && refusal.Recorded.Applied != "" {
+			text = ", and the text applied under it has sha256 " + refusal.Recorded.Applied
+		}
+		said = append(said, fmt.Sprintf(
+			"version %d: this database records %s, and this build's file of version %d is %s%s. No migration was applied and nothing in this database was changed. Another build made this database, and this build may not be able to read what it made. To go on, start the build that wrote it on this database again, or give this build a database of its own",
+			version, refusal.Recorded.Identity, version, refusal.File.Identity(), text))
+	}
+	return "migrations refused, none applied: " + strings.Join(said, "; ")
+}
+
+// refusalsOf is every refusal in err, which the runner joins into one.
+func refusalsOf(err error) []*pgmigrate.Refusal {
+	var found []*pgmigrate.Refusal
+	var walk func(error)
+	walk = func(err error) {
+		if err == nil {
+			return
+		}
+		if refusal, ok := err.(*pgmigrate.Refusal); ok {
+			found = append(found, refusal)
+			return
+		}
+		switch held := err.(type) {
+		case interface{ Unwrap() []error }:
+			for _, one := range held.Unwrap() {
+				walk(one)
+			}
+		case interface{ Unwrap() error }:
+			walk(held.Unwrap())
+		}
+	}
+	walk(err)
+	return found
 }
 
 func releaseMigrationConn(ctx context.Context, conn *pgxpool.Conn) {

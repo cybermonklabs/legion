@@ -1,0 +1,51 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "cedarsource",
+    srcs = [
+        "doc.go",
+        "population.go",
+        "source.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/cedarsource",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/cipher/cedarconvert",
+        "//packages/envoy/internal/cipher/cedarpolicy",
+        "//packages/envoy/internal/cipher/config",
+        "//packages/envoy/internal/cipher/policy",
+        "//packages/envoy/internal/cipher/policygate",
+        "//packages/envoy/internal/cipher/policyrev",
+        "//packages/envoy/internal/cipher/record",
+        "//packages/envoy/internal/cipher/secrets",
+        "//packages/envoy/internal/cipher/secretstore",
+        "//packages/envoy/internal/cipher/store",
+    ],
+)
+
+go_test(
+    name = "cedarsource_test",
+    size = "small",  # keep
+    srcs = [
+        "population_test.go",
+        "source_test.go",
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    data = [],  # keep
+    embed = [":cedarsource"],
+    services = ["postgres"],
+    deps = [
+        "//packages/envoy/internal/cipher/cedarconvert",
+        "//packages/envoy/internal/cipher/config",
+        "//packages/envoy/internal/cipher/groups/groupstest",
+        "//packages/envoy/internal/cipher/policy",
+        "//packages/envoy/internal/cipher/policy/policytest",
+        "//packages/envoy/internal/cipher/policygate",
+        "//packages/envoy/internal/cipher/policyrev",
+        "//packages/envoy/internal/cipher/record",
+        "//packages/envoy/internal/cipher/secrets",
+        "//packages/envoy/internal/cipher/secretstore/memory",
+        "//packages/envoy/internal/cipher/store",
+        "//packages/envoy/internal/cipher/store/storetest",
+    ],
+)

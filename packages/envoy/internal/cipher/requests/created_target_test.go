@@ -92,7 +92,26 @@ func TestTheCreatedRowOfARequestNamesItsTargetAndNarrowing(t *testing.T) {
 			name: "a target and a narrowing, granted at once",
 			create: func(t *testing.T) (*Machine, *logtest.Recorder, Request) {
 				m, enr, key := targetFixture(t, policy.TierAgent, "")
+				appKeyConverted(t, m, fieldOwnerPermit)
+				capture := captureRecords(m)
+				req, err := m.CreateNarrowed(t.Context(), fixturePrincipal(t, m, enr), signAsk(t, m, key, new(oneDay), nil, "APP_KEY"), "", GitHubAppNarrowing{Owner: "ada", ReadOnly: true}, "")
+				if err != nil {
+					t.Fatalf("CreateNarrowed(APP_KEY, ada, read-only): %v", err)
+				}
+				return m, capture, req
+			},
+			state:     "granted",
+			target:    "ada",
+			narrowing: map[string]any{"owner": "ada", "repositories": nil, "read_only": true},
+		},
+		{
+			// On the store before the conversion: BROKER_GITHUB_APP_FIELD_SECRETS names APP_KEY, and its
+			// owner, the operator, is served the field by the owner rule.
+			name: "a target and a narrowing, granted at once by the settings of an unconverted store",
+			create: func(t *testing.T) (*Machine, *logtest.Recorder, Request) {
+				m, enr, key := targetFixture(t, policy.TierAgent, "")
 				allowField(t, m, policytest.ProfilesFile(policytest.AppProfile("APP_KEY")), "APP_KEY")
+				requireUnconverted(t, m)
 				capture := captureRecords(m)
 				req, err := m.CreateNarrowed(t.Context(), fixturePrincipal(t, m, enr), signAsk(t, m, key, new(oneDay), nil, "APP_KEY"), "", GitHubAppNarrowing{Owner: "ada", ReadOnly: true}, "")
 				if err != nil {

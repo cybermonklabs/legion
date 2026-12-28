@@ -59,7 +59,7 @@ func TestEveryDecisionSiteAdmitsAMember(t *testing.T) {
 	reader := newGroupReader(cfg, iam.URL, oauth2.StaticTokenSource(&oauth2.Token{AccessToken: podBearer}))
 
 	local := memory.New(policytest.Secret("TEAM_TOKEN", record.GroupPrefix+wiredGroup, policy.TierAgent, "team-v1"))
-	current, err := loadFirstPolicy(t.Context(), policyLoader(cfg, nil, local, policy.Profiles{}, metrics.New(), reader, secrets.GitHubApp{}), reader, metrics.New(), firstGroupReadsWait)
+	current, err := loadFirstPolicy(t.Context(), policyLoader(cfg, nil, local, policy.Profiles{}, metrics.New(), reader, secrets.GitHubApp{}, nil, noGateSettings), reader, metrics.New(), firstGroupReadsWait)
 	if err != nil {
 		t.Fatalf("loadFirstPolicy: %v", err)
 	}
@@ -72,7 +72,7 @@ func TestEveryDecisionSiteAdmitsAMember(t *testing.T) {
 		login string
 		want  string
 	}{{wiredMember, policy.Automatic}, {wiredOutsider, policy.Approval}} {
-		if d, err := set.Evaluate("TEAM_TOKEN", policy.Requester{Operator: c.login}); err != nil || d.Outcome != c.want {
+		if d, err := set.Evaluate("TEAM_TOKEN", policy.Requester{Operator: c.login}, policy.Lifetime{}); err != nil || d.Outcome != c.want {
 			t.Errorf("the policy's Evaluate(TEAM_TOKEN, %s) = %+v, %v; want %s", c.login, d, err, c.want)
 		}
 	}
@@ -130,7 +130,7 @@ func TestTheRosterGroupsAreReadAsMainWiresThem(t *testing.T) {
 	}
 	const account = "system:serviceaccount:engineering:agent-session"
 	local := memory.New(policytest.Secret("DEEL_API_KEY", "ada@example.com", policy.TierAgent, "v1"))
-	current, err := loadFirstPolicy(t.Context(), policyLoader(cfg, nil, local, policy.Profiles{}, metrics.New(), reader, secrets.GitHubApp{}), reader, metrics.New(), firstGroupReadsWait)
+	current, err := loadFirstPolicy(t.Context(), policyLoader(cfg, nil, local, policy.Profiles{}, metrics.New(), reader, secrets.GitHubApp{}, nil, noGateSettings), reader, metrics.New(), firstGroupReadsWait)
 	if err != nil {
 		t.Fatalf("loadFirstPolicy: %v", err)
 	}

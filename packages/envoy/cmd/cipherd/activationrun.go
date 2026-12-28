@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 )
 
@@ -43,7 +44,7 @@ type activationRequests struct {
 	policy servedPolicy
 	adopt  func(ctx context.Context, head policyrev.Head)
 	log    *slog.Logger
-	// settled is each request id this process is done with: committed, or refused for good.
+	// settled is each request this process is done with (asked): committed, or refused for good.
 	settled map[string]bool
 	// logged is each cause already written, so one that lasts writes one line and not one a beat.
 	logged map[string]bool
@@ -56,6 +57,15 @@ func newActivationRequests(file string, st activationStore, current servedPolicy
 	return &activationRequests{file: file, store: st, policy: current, adopt: adopt, log: slog.Default(), settled: map[string]bool{}, logged: map[string]bool{}}
 }
 
+// asked tells request from the others this process has met. A conversion that is checked again over a
+// later head can keep its request_id and is another request.
+func asked(request policyrev.ActivationRequest) string {
+	if request.CheckedHead == (policyrev.CheckedHead{}) {
+		return request.ID
+	}
+	return request.ID + " checked over " + request.CheckedHead.String()
+}
+
 func (a *activationRequests) beat(ctx context.Context, head policyrev.Head) {
 	waits := false
 	defer func() { a.waits.Store(waits) }()
@@ -64,18 +74,19 @@ func (a *activationRequests) beat(ctx context.Context, head policyrev.Head) {
 		a.once(slog.LevelInfo, policyActivationUnreadMessage, err.Error(), "error", err)
 		return
 	}
-	if a.settled[request.ID] {
+	asked := asked(request)
+	if a.settled[asked] {
 		return
 	}
 	if generation, err := request.Generation(); err == nil && head.Exactly(generation, request.ProfileFileDigest, request.ConfigurationDigest) {
 		// Every process that finds the activation reports it, since the one that committed it may
 		// have ended before it could.
-		a.settled[request.ID] = a.reportFound(ctx, request.ID, head)
+		a.settled[asked] = a.reportFound(ctx, request.ID, head)
 		return
 	}
 	candidate, err := a.policy.CandidateRequest(request)
 	if err != nil {
-		a.once(slog.LevelWarn, policyActivationUnpreparedMessage, request.ID+err.Error(), "request_id", request.ID, "error", err)
+		a.once(slog.LevelWarn, policyActivationUnpreparedMessage, asked+err.Error(), "request_id", request.ID, "error", err)
 		return
 	}
 	waits = true
@@ -86,16 +97,16 @@ func (a *activationRequests) beat(ctx context.Context, head policyrev.Head) {
 	case err == nil:
 	case ctx.Err() != nil:
 		return
-	case errors.Is(err, policyrev.ErrActivationSuperseded), errors.Is(err, policyrev.ErrActivationRequest):
-		a.settled[request.ID] = true
+	case errors.Is(err, policyrev.ErrActivationSuperseded), errors.Is(err, policyrev.ErrActivationRequest), errors.Is(err, policyrev.ErrCheckedHead):
+		a.settled[asked] = true
 		waits = false
 		a.log.Warn(policyActivationRefusedMessage, "request_id", request.ID, "error", err)
 		return
 	default:
-		a.once(slog.LevelInfo, policyActivationWaitingMessage, request.ID+waitingFor(err), "request_id", request.ID, "error", err)
+		a.once(slog.LevelInfo, policyActivationWaitingMessage, asked+waitingFor(err), "request_id", request.ID, "error", err)
 		return
 	}
-	a.settled[request.ID] = true
+	a.settled[asked] = true
 	waits = false
 	message := policyActivationFoundMessage
 	if committed {
@@ -109,11 +120,16 @@ func (a *activationRequests) beat(ctx context.Context, head policyrev.Head) {
 	}
 }
 
-// activate activates candidate where every process holds it. It asks that without a lock first: an
-// attempt locks the policy head, which every create, approval, reuse and release reads for share,
-// and a request that waits for one dead process would take that lock from every pod at every beat.
-// ActivatePolicy decides again under its locks.
+// activate activates candidate where every process holds it. A conversion whose request names no
+// checked head is refused before anything is read. It asks whether every process is ready without a
+// lock first: an attempt locks the policy head, which every create, approval, reuse and release reads
+// for share, and a request that waits for one dead process would take that lock from every pod at
+// every beat. ActivatePolicy decides again under its locks. It writes the line of a conversion that
+// this attempt committed, and no other process writes one.
 func (a *activationRequests) activate(ctx context.Context, request policyrev.ActivationRequest, candidate policyrev.Candidate) (policyrev.ActivationReceipt, bool, error) {
+	if err := request.RequireCheckedHead(candidate); err != nil {
+		return policyrev.ActivationReceipt{}, false, err
+	}
 	ready, snapshot, waiting, err := a.store.PolicyPreparedFor(ctx, request)
 	if err != nil {
 		return policyrev.ActivationReceipt{}, false, err
@@ -124,7 +140,11 @@ func (a *activationRequests) activate(ctx context.Context, request policyrev.Act
 	if !ready || len(waiting) > 0 {
 		return policyrev.ActivationReceipt{}, false, fmt.Errorf("%w: %s", policyrev.ErrActivationIncomplete, strings.Join(waiting, "; "))
 	}
-	return a.store.ActivatePolicy(ctx, request, candidate)
+	receipt, committed, err := a.store.ActivatePolicy(ctx, request, candidate)
+	if err == nil && committed {
+		policy.NoteConversion(candidate, receipt.Revision)
+	}
+	return receipt, committed, err
 }
 
 // reportFound reports the receipt of request id, whose policy head is, and answers false where it

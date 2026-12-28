@@ -2,6 +2,7 @@ package policy_test
 
 import (
 	"context"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -146,7 +147,7 @@ func TestEvaluateAdmitsAGroupMember(t *testing.T) {
 	member, outsider := policy.Requester{Operator: groupMember}, policy.Requester{Operator: groupOutsider}
 	evaluate := func(name string, r policy.Requester) policy.Decision {
 		t.Helper()
-		d, err := set.Evaluate(name, r)
+		d, err := set.Evaluate(name, r, policy.Lifetime{})
 		if err != nil {
 			t.Fatalf("Evaluate(%s, %+v): %v", name, r, err)
 		}
@@ -169,7 +170,7 @@ func TestEvaluateAdmitsAGroupMember(t *testing.T) {
 	} {
 		got := evaluate(c.secret, c.r)
 		got.Source = ""
-		if got != c.want {
+		if !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s: Evaluate(%s) = %+v, want %+v", c.name, c.secret, got, c.want)
 		}
 	}
@@ -185,10 +186,10 @@ func TestEvaluateAdmitsAGroupMember(t *testing.T) {
 	if got := evaluate("LISTED_KEY", policy.Requester{Service: "legion-daemon"}); got.Reason != policy.ReasonRequesterNotListed {
 		t.Errorf("a pod of no person, listed by a stale group: Evaluate = %+v, want %s", got, policy.ReasonRequesterNotListed)
 	}
-	if got, err := policy.NewSet(loaded.Secrets).Evaluate("LISTED_KEY", member); err != nil || got.Reason != policy.ReasonRequesterGroupUnread {
+	if got, err := policy.NewSet(loaded.Secrets).Evaluate("LISTED_KEY", member, policy.Lifetime{}); err != nil || got.Reason != policy.ReasonRequesterGroupUnread {
 		t.Errorf("a set with no group reader: Evaluate(LISTED_KEY, member) = %+v, %v; want %s", got, err, policy.ReasonRequesterGroupUnread)
 	}
-	if got, err := policy.NewSet(loaded.Secrets).Evaluate("TEAM_KEY", member); err != nil || got.Outcome != policy.Approval {
+	if got, err := policy.NewSet(loaded.Secrets).Evaluate("TEAM_KEY", member, policy.Lifetime{}); err != nil || got.Outcome != policy.Approval {
 		t.Errorf("a set with no group reader: Evaluate(TEAM_KEY, member) = %+v, %v; want an approval request", got, err)
 	}
 }
@@ -215,7 +216,7 @@ func TestARequestersGroupIsReadInOneLook(t *testing.T) {
 		policytest.ListedSecret("LISTED_KEY", policy.OwnerShared, policy.TierAgent, approversOwner, "v"),
 	))
 	turning := &turningDirectory{}
-	got, err := policy.NewSetWithGroups(loaded.Secrets, turning).Evaluate("LISTED_KEY", policy.Requester{Operator: groupMember})
+	got, err := policy.NewSetWithGroups(loaded.Secrets, turning).Evaluate("LISTED_KEY", policy.Requester{Operator: groupMember}, policy.Lifetime{})
 	if err != nil || got.Outcome != policy.Deny || got.Reason != policy.ReasonRequesterGroupUnread {
 		t.Fatalf("Evaluate as the group turns fresh between looks = %+v, %v; want %s", got, err, policy.ReasonRequesterGroupUnread)
 	}
@@ -249,7 +250,7 @@ func TestEvaluateReadsTheRequestersGroupBeforeTheProject(t *testing.T) {
 	}
 	check := func(what string, r policy.Requester, outcome, reason string) {
 		t.Helper()
-		d, err := set.Evaluate("PRIV_LISTED", r)
+		d, err := set.Evaluate("PRIV_LISTED", r, policy.Lifetime{})
 		if err != nil || d.Outcome != outcome || d.Reason != reason {
 			t.Errorf("%s: Evaluate = %+v, %v; want %s %q", what, d, err, outcome, reason)
 		}
@@ -257,7 +258,7 @@ func TestEvaluateReadsTheRequestersGroupBeforeTheProject(t *testing.T) {
 	check("a member naming PRIV", naming(groupMember), policy.Automatic, "")
 	check("a member naming no project", policy.Requester{Operator: groupMember, ProjectStates: private}, policy.Deny, policy.ReasonProjectNotNamed)
 	check("an outsider naming PRIV", naming(groupOutsider), policy.Deny, policy.ReasonRequesterNotListed)
-	if _, err := set.Evaluate("PRIV_LISTED", policy.Requester{Operator: groupOutsider}); err != nil {
+	if _, err := set.Evaluate("PRIV_LISTED", policy.Requester{Operator: groupOutsider}, policy.Lifetime{}); err != nil {
 		t.Errorf("an outsider with no project state: Evaluate = %v; want the list's denial, read before the project's state", err)
 	}
 	fake.MarkStale(approversGroup)

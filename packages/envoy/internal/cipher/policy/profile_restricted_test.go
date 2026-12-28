@@ -2,6 +2,7 @@ package policy_test
 
 import (
 	"errors"
+	"reflect"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
@@ -25,7 +26,7 @@ func TestARestrictedMemberIsDeniedEveryProfileNameBeforeAnyProfileAnswer(t *test
 	restricted := policy.Requester{Operator: outsider, Restricted: true}
 
 	served := servedProfile(t, set, "GITHUB_READ")
-	if got, err := set.Evaluate("GITHUB_READ", unmarked); err != nil || got.Reason == policy.ReasonRestrictedMember {
+	if got, err := set.Evaluate("GITHUB_READ", unmarked, policy.Lifetime{}); err != nil || got.Reason == policy.ReasonRestrictedMember {
 		t.Errorf("Evaluate(GITHUB_READ, unmarked) = %+v, %v; want the profile's own answer", got, err)
 	}
 	for _, row := range []struct {
@@ -38,17 +39,17 @@ func TestARestrictedMemberIsDeniedEveryProfileNameBeforeAnyProfileAnswer(t *test
 		{"HUMAN_APP", "", policy.ErrProfileRefused},
 	} {
 		if row.unmarked != nil {
-			if _, err := set.Evaluate(row.name, unmarked); !errors.Is(err, row.unmarked) {
+			if _, err := set.Evaluate(row.name, unmarked, policy.Lifetime{}); !errors.Is(err, row.unmarked) {
 				t.Errorf("Evaluate(%s, unmarked) = %v; want %v", row.name, err, row.unmarked)
 			}
 		}
 		want := policy.Decision{Outcome: policy.Deny, Reason: policy.ReasonRestrictedMember, Source: row.source}
-		if got, err := set.Evaluate(row.name, restricted); err != nil || got != want {
+		if got, err := set.Evaluate(row.name, restricted, policy.Lifetime{}); err != nil || !reflect.DeepEqual(got, want) {
 			t.Errorf("Evaluate(%s, a restricted member) = %+v, %v; want %+v", row.name, got, err, want)
 		}
 	}
 	for _, r := range []policy.Requester{unmarked, restricted} {
-		if _, err := set.Evaluate("NOT_A_SECRET", r); !errors.Is(err, policy.ErrUnknownSecret) || errors.Is(err, policy.ErrProfileRefused) {
+		if _, err := set.Evaluate("NOT_A_SECRET", r, policy.Lifetime{}); !errors.Is(err, policy.ErrUnknownSecret) || errors.Is(err, policy.ErrProfileRefused) {
 			t.Errorf("Evaluate(NOT_A_SECRET, restricted %t) = %v; want ErrUnknownSecret alone", r.Restricted, err)
 		}
 	}

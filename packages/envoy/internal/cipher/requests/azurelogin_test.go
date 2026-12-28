@@ -87,7 +87,7 @@ func TestAzureLoginReleaseUsesThePolicySecretNameAndTier(t *testing.T) {
 			if !ok {
 				t.Fatal("policy did not serve the Azure login fixture")
 			}
-			decision, err := set.Evaluate(row.secret, policy.Requester{Operator: fixtureOperator, Service: fixtureService})
+			decision, err := set.Evaluate(row.secret, policy.Requester{Operator: fixtureOperator, Service: fixtureService}, policy.Lifetime{})
 			if err != nil || decision.Outcome != row.decision {
 				t.Fatalf("policy decision = %+v, %v, want %s", decision, err, row.decision)
 			}
@@ -148,7 +148,7 @@ func TestOnlyTheConfiguredAzureSecretNeedsAPersonsApproval(t *testing.T) {
 			if !ok {
 				t.Fatalf("policy did not serve the Azure login fixture %s", row.secret)
 			}
-			decision, err := set.Evaluate(row.secret, policy.Requester{Operator: operator})
+			decision, err := set.Evaluate(row.secret, policy.Requester{Operator: operator}, policy.Lifetime{})
 			if err != nil || decision.Outcome != row.decision {
 				t.Fatalf("policy decision for %s = %+v, %v; want %s", row.secret, decision, err, row.decision)
 			}

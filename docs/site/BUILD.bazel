@@ -162,6 +162,15 @@ exports_files(
 
 exports_files(
     [
+        "src/content/docs/broker/guides/change-a-policy.md",
+    ],
+    visibility = [
+        "//packages/envoy/internal/cipher/cedarpolicy/cedarpolicytest:__pkg__",
+    ],
+)
+
+exports_files(
+    [
         "src/content/docs/dispatch/for-agents.md",
     ],
     visibility = [

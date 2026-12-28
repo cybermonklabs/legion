@@ -592,6 +592,7 @@ func newBootInfrastructure(t *testing.T, dir string, traffic *bootTraffic, diagn
 			"BROKER_METRICS_LISTEN_ADDR=127.0.0.1:0",
 			"BROKER_DRAIN_SECONDS=0",
 			"BROKER_SIGNIN=off",
+			"BROKER_POLICY_GATE_PERSONS=records",
 			"BROKER_SECRETS_STORE=memory",
 			"BROKER_SECRETS_PREFIX=fixture/agent-secrets/",
 			"BROKER_MEMORY_SECRETS_FILE=" + memory,

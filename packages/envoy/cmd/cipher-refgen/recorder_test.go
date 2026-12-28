@@ -31,6 +31,8 @@ func writeSuccessorRefusal(w http.ResponseWriter, status int, code, msg string, 
 
 func writeSessionRefusal(w http.ResponseWriter, status int, code, msg string, refusal any) { writeJSON(w, status) }
 
+func writePolicyRefusal(w http.ResponseWriter, status int, code, detail string, refusal any) { writeJSON(w, status) }
+
 func writeJSON(w http.ResponseWriter, status int) { w.WriteHeader(status) }
 
 func writeCarried(w http.ResponseWriter, status int) { w.WriteHeader(status) }

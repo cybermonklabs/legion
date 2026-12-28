@@ -171,10 +171,15 @@ type Deps struct {
 	TokenHooks oauth.TokenHooks
 	// Approval is the broker's own approval page and its sign-in (internal/cipher/approval),
 	// which cmd/cipherd builds from BROKER_SIGNIN_* where a policy it can serve signs people in.
-	// Its routes, every one under /approve and /signin/, are mounted only when it is set, and each
-	// request to one is served only while the live policy has sign-in on (signsIn): a broker that
-	// signs nobody in, and a test rig that wires no page, answer each of them 404.
+	// Its routes, every one under /approve, /signin/ and /policy/, are mounted only when it is set,
+	// and each request to one is served only while the live policy has sign-in on (signsIn): a
+	// broker that signs nobody in, and a test rig that wires no page, answer each of them 404.
 	Approval *approval.Page
+	// Policies is Cipher's one checked write path for Cedar policies (policywrite.Service), which
+	// cmd/cipherd builds where the broker holds a policy store. The five /v1/policy routes answer
+	// 404 with none, and no other path writes a policy row. It is not Policy, the live secret
+	// policy this process serves from.
+	Policies PolicyWriter
 	// Hold is the check of whether Dispatch holds a person's credentials until they sign in
 	// again (hold.Gate.Decide), which cmd/cipherd builds where a policy it can serve has
 	// BROKER_PROJECT_ACCESS_URL set, on the Dispatch client the token exchange asks. It is asked
@@ -211,7 +216,8 @@ type Deps struct {
 	// pod that can decide; until then the pod refuses each decision, which callers
 	// retry, rather than leave its address with no ready pod, which they would not. It is
 	// read on every health request, so it reads nothing itself: cmd/cipherd's answers what its
-	// last beat read. Nil is a broker that never falls behind a head of that kind.
+	// last beat read, or its start before that. Nil is a broker that never falls behind a head of
+	// that kind.
 	PolicyReady func() error
 	// NATSHold separates GET-only readers from signed operator writes. Its zero value admits
 	// neither.
@@ -230,10 +236,11 @@ type Deps struct {
 	// BROKER_PROJECT_REPOSITORIES_TOKEN_FILE). Nil is a broker that reads no project's
 	// repositories, where that route answers every listed edge listener 503 REPOSITORIES_UNKNOWN.
 	ProjectRepositories ProjectRepositoriesReader
-	// AppOperations makes the GitHub App operations POST /v1/github/app-operations asks for, each
-	// as the App BROKER_GITHUB_APP_OPERATIONS binds its caller to (appops.Executor). Nil binds no
-	// caller, so that route refuses every operation 503 APP_OPERATIONS_UNBOUND.
-	AppOperations *appops.Executor
+	// AppOperations serves POST /v1/github/app-operations: the live policy whose head each
+	// operation is decided at, the writer each decision is recorded on, and the executor that
+	// signs the operation as the binding profile's App. Nil decides nothing, so that route
+	// refuses every operation 503 APP_OPERATIONS_UNBOUND.
+	AppOperations *appops.Route
 	// PolicyCompletions is what the line of each answer of a policy-sensitive route (policyRoutes)
 	// names this process by, the value the airlock's proxy is given too (proxy.Options). The zero
 	// value writes each line with those fields empty.
@@ -477,12 +484,13 @@ func Register(mux *http.ServeMux, deps Deps) {
 // handler writes one: a refusal of authenticate or of the hold step rests on no policy revision, so
 // the policy's reads are marked from the handler's start.
 //
-// A route of the approval page is a 404 under a policy that signs nobody in, and its line, where it
-// is policy-sensitive, names no revision: the setting is the policy generation's, whatever its
-// revision. The setting is read at the committed head, and a head that cannot be read leaves the
-// live policy's answer (shownPolicy). That is safe either way. A page served then decides nothing,
-// since each decision is held to the head in its own transaction (requests.Machine.ApplyDecision),
-// and a 404 then refuses what the page could not have decided.
+// A route of the approval page, or of the page for a policy change, is a 404 under a policy that
+// signs nobody in, and its line, where it is policy-sensitive, names no revision: the setting is
+// the policy generation's, whatever its revision. The setting is read at the committed head, and a
+// head that cannot be read leaves the live policy's answer (shownPolicy). That is safe either way.
+// A page served then decides nothing, since each decision is held to the head in its own
+// transaction (requests.Machine.ApplyDecision), and a 404 then refuses what the page could not have
+// decided.
 func (s *server) handle(route apiRoute) http.HandlerFunc {
 	page := approvalRoute(route)
 	serve := func(w http.ResponseWriter, r *http.Request) {
@@ -523,16 +531,19 @@ func writeUnrouted(w http.ResponseWriter, r *http.Request) {
 // oauthRoutes prefixes the routes the OAuth provider serves, which Register mounts only with one.
 const oauthRoutes = "/v1/oauth/"
 
-// approvalRoutes and signInRoutes prefix the approval page's routes, which Register mounts only
-// with the page, and handle serves only while the committed policy signs people in: a broker with
-// BROKER_SIGNIN=off answers those paths 404, as does a rig that wires no page.
+// approvalRoutes, signInRoutes and policyPageRoutes prefix the approval page's routes, which
+// Register mounts only with the page, and handle serves only while the committed policy signs
+// people in: a broker with BROKER_SIGNIN=off answers those paths 404, as does a rig that wires no
+// page.
 const (
-	approvalRoutes = "/approve"
-	signInRoutes   = "/signin/"
+	approvalRoutes   = "/approve"
+	signInRoutes     = "/signin/"
+	policyPageRoutes = "/policy/"
 )
 
 func approvalRoute(route apiRoute) bool {
-	return strings.HasPrefix(route.Pattern, approvalRoutes) || strings.HasPrefix(route.Pattern, signInRoutes)
+	return strings.HasPrefix(route.Pattern, approvalRoutes) || strings.HasPrefix(route.Pattern, signInRoutes) ||
+		strings.HasPrefix(route.Pattern, policyPageRoutes)
 }
 
 // authenticate proves who r comes from, as route's authentication requires, or writes the

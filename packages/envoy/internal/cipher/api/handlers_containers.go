@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/policyfile"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 )
@@ -305,6 +306,15 @@ func (s *server) storeContainer(w http.ResponseWriter, r *http.Request, writer s
 // where held shows another owner or another type, the answer is 409 CONTAINER_HELD. left is what
 // a failed retag leaves in the store, as writeStoreFailure takes it.
 func retagContainer(ctx context.Context, w http.ResponseWriter, writer secretstore.BrokerWriter, id, name, operator string, kind policy.ContainerKind, tier string, held secretstore.HeldTags, left string) bool {
+	if policy.ActsAsGitHubApp(policy.TypeFromTags(held.Tags)) {
+		for tag := range kind.Tags(operator, tier, held.Tags[policy.TagRequesters]) {
+			if policyfile.IsGitHubAppPolicyTag(tag) {
+				writeError(w, http.StatusConflict, "POLICY_STORE_OWNS_TAG",
+					fmt.Sprintf("%s is a GitHub App credential, and its %s is in Cipher's policy store: change it with agent-secrets policy propose", name, tag))
+				return false
+			}
+		}
+	}
 	if held.Tags[policy.TagOwner] != operator || policy.TypeFromTags(held.Tags) != kind.Type {
 		writeError(w, http.StatusConflict, "CONTAINER_HELD", fmt.Sprintf("%s changed while the broker wrote it, and the broker takes no secret over", name))
 		return false

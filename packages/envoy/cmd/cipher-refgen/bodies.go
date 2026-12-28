@@ -209,6 +209,8 @@ func (g *graph) jsonType(src *source, file *ast.File, e ast.Expr, field *jsonFie
 		switch {
 		case named && pkgName.Name == "time" && x.Sel.Name == "Time":
 			return "string (RFC 3339 time)", nil
+		case named && pkgName.Name == "uuid" && x.Sel.Name == "UUID":
+			return "string (UUID)", nil
 		case named && pkgName.Name == "json" && x.Sel.Name == "RawMessage":
 			return "any JSON value", nil
 		}

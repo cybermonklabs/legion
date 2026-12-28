@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -13,7 +15,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // pageIssuer is the identity provider of every approval-page session these tests sign in.
@@ -59,6 +63,113 @@ func pageAccount(login string) store.IssuerSubject {
 	return store.IssuerSubject{Issuer: pageIssuer, Subject: "sub-" + login}
 }
 
+// TestAPageDecisionThatWaitsForItsPersonHoldsNoName: a decision whose person's lock another
+// transaction holds waits for it, and no name of its request is locked meanwhile. Three transactions
+// rest on that. A confirmed policy change holds the person's lock and waits for the policy head
+// (store.ApplyPolicyChange), and a Create holds the head's share and waits for a name
+// (beginFenced, lockPendingNames): a decision that waited for its person holding that name would
+// close the ring, and Postgres would end one of the three with SQLSTATE 40P01. Once the person's lock
+// is free, the decision grants.
+//
+// Its control is testdata/mutants/requests-decision-locks-names-before-its-person.patch.
+func TestAPageDecisionThatWaitsForItsPersonHoldsNoName(t *testing.T) {
+	t.Parallel()
+	m, enrollmentID, key, approver := newFixture(t)
+	ctx := testwait.Context(t)
+	req, err := m.Create(ctx, fixturePrincipal(t, m, enrollmentID), signRequest(t, m, key, "hold no name while it waits", "SHARED_KEY"), "")
+	if err != nil || req.State != "pending" || req.RecordID == nil {
+		t.Fatalf("Create = %+v, %v; want a pending request with a record", req, err)
+	}
+	session, err := m.signInToThePage(ctx, approver)
+	if err != nil {
+		t.Fatalf("sign %s in to the page: %v", approver, err)
+	}
+	shown := m.scopeForDecision(ctx, *req.RecordID)
+
+	person, err := m.Store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = person.Rollback(context.Background()) }()
+	if err := store.LockPerson(ctx, person, approver); err != nil {
+		t.Fatalf("hold %s's lock: %v", approver, err)
+	}
+	decided := make(chan error, 1)
+	go func() {
+		decision, err := m.ApplyPageDecision(ctx, *req.RecordID, true, session, shown)
+		if err == nil && decision.State != "granted" {
+			err = fmt.Errorf("the decision is %+v; want granted", decision)
+		}
+		decided <- err
+	}()
+	storetest.AwaitLockWaiters(t, m.Store.Pool, person, 1)
+
+	name, err := json.Marshal([]string{enrollmentID, "SHARED_KEY"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var free bool
+	if err := m.Store.Pool.QueryRow(ctx, `select pg_try_advisory_xact_lock(hashtextextended($1, 0))`, string(name)).Scan(&free); err != nil {
+		t.Fatalf("try the name's lock: %v", err)
+	}
+	if !free {
+		t.Error("the decision waits for its person and holds SHARED_KEY's lock; a Create that waits for that name holds the policy head's share, which a policy change of this person waits for")
+	}
+	if err := person.Rollback(ctx); err != nil {
+		t.Fatalf("let %s's lock go: %v", approver, err)
+	}
+	if err := <-decided; err != nil {
+		t.Errorf("the decision once its person's lock was free: %v", err)
+	}
+}
+
+// TestAPageDecisionSignedOutWhileItWaitsForANameDecidesNothing: a person who signs out while the decision
+// waits for a name of its request has decided nothing, since the decision reads its session after that wait.
+//
+// Its control is testdata/mutants/requests-decision-reads-its-session-before-the-names.patch.
+func TestAPageDecisionSignedOutWhileItWaitsForANameDecidesNothing(t *testing.T) {
+	t.Parallel()
+	m, enrollmentID, key, approver := newFixture(t)
+	ctx := testwait.Context(t)
+	req, err := m.Create(ctx, fixturePrincipal(t, m, enrollmentID), signRequest(t, m, key, "signed out while it waits", "SHARED_KEY"), "")
+	if err != nil || req.State != "pending" || req.RecordID == nil {
+		t.Fatalf("Create = %+v, %v; want a pending request with a record", req, err)
+	}
+	session, err := m.signInToThePage(ctx, approver)
+	if err != nil {
+		t.Fatalf("sign %s in to the page: %v", approver, err)
+	}
+	shown := m.scopeForDecision(ctx, *req.RecordID)
+
+	name, err := json.Marshal([]string{enrollmentID, "SHARED_KEY"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	holder, err := m.Store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(context.Background()) }()
+	if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended($1, 0))`, string(name)); err != nil {
+		t.Fatalf("hold the name's lock: %v", err)
+	}
+	decided := make(chan error, 1)
+	go func() {
+		_, err := m.ApplyPageDecision(ctx, *req.RecordID, true, session, shown)
+		decided <- err
+	}()
+	storetest.AwaitLockWaiters(t, m.Store.Pool, holder, 1)
+	if err := m.Store.DeleteBrowserSession(ctx, session.Hash); err != nil {
+		t.Fatalf("sign %s out: %v", approver, err)
+	}
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("let the name's lock go: %v", err)
+	}
+	if err := <-decided; !errors.Is(err, store.ErrBrowserSessionEnded) {
+		t.Errorf("the decision of a person who signed out while it waited for a name = %v; want ErrBrowserSessionEnded", err)
+	}
+}
+
 // BenchmarkPageDecisionsUnderThePersonLock measures what the person's lock a page decision takes
 // (store.HoldBrowserSessionTx) costs in contention. Each iteration opens decisions pending
 // requests for the shared human-tier SHARED_KEY, each from an enrollment of its own, and decides
@@ -71,7 +182,8 @@ func pageAccount(login string) store.IssuerSubject {
 // ns/op counts each iteration's setup as well and is not the figure.
 //
 // Run it with -run '^$' -bench PageDecisionsUnderThePersonLock -benchtime 20x. For the same
-// figures without the lock, take LockPerson out of store.HoldBrowserSessionTx and run it again.
+// figures without the lock, take LockPerson out of both places that take it, applyDecisionAttempt
+// and store.HoldBrowserSessionTx, and run it again.
 func BenchmarkPageDecisionsUnderThePersonLock(b *testing.B) {
 	logtest.SetDefault(b, slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	const decisions = 16

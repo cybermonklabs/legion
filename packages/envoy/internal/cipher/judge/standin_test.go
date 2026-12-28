@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
+	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
@@ -375,6 +376,7 @@ type fakeRequests struct {
 	admin                                   bool
 	policyErr                               error
 	policyAsked                             []string
+	policyTargets                           []record.Target
 	private                                 bool
 	projectErr                              error
 	projectAsked                            []string
@@ -428,10 +430,10 @@ func newRequests() *fakeRequests {
 	}
 }
 
-func (f *fakeRequests) JudgePolicy(ctx context.Context, _, name string) (policy.Decision, bool, bool, error) {
+func (f *fakeRequests) JudgePolicy(ctx context.Context, _, name string, target record.Target) (policy.Decision, bool, bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.policyAsked = append(f.policyAsked, name)
+	f.policyAsked, f.policyTargets = append(f.policyAsked, name), append(f.policyTargets, target)
 	f.bounded = append(f.bounded, boundedCall{"JudgePolicy", requests.UnderJudgeDispatch(ctx)})
 	f.notePhase(ctx)
 	withheld := f.withheld || (f.withheldName != "" && f.withheldName == name)

@@ -1,6 +1,7 @@
 package secrets
 
 import (
+	"cmp"
 	"crypto/rsa"
 	"encoding/json"
 	"fmt"
@@ -131,6 +132,16 @@ type (
 		Domain         string `json:"domain"`
 	}
 )
+
+// GitHubAppID is the App id that the stored value of a GitHub App names, of either type, and "" for a
+// value that does not parse or names none.
+func GitHubAppID(secretType, value string) string {
+	parsed, err := ParseValue(secretType, value)
+	if err != nil {
+		return ""
+	}
+	return cmp.Or(parsed.GitHubApp.AppID, parsed.GitHubAppKMS.AppID)
+}
 
 func ParseValue(secretType, value string) (Value, error) {
 	switch secretType {

@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
+	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
@@ -23,6 +24,33 @@ type staleServer struct {
 var staleProfiles = policytest.KindsFile(`{"name": "GITHUB_APP_ADA", "requesters": ["ada@example.com"], "github": {"accounts": ["acme", "ada"], "permissions": ` + adaPermissions + `, "value": "installations"}}`)
 
 func newStaleServer(t *testing.T) *staleServer {
+	t.Helper()
+	s := &staleServer{gitHubAppFieldServer: &gitHubAppFieldServer{rows: &policyrev.Rows{}}}
+	var loader policy.Loader
+	s.testServer = newTestServerWith(t, func(d *api.Deps) {
+		local := d.Machine.Secrets.(*memory.Store)
+		local.Put(policytest.TypeSecret("GITHUB_APP_ADA", boxPerson, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)))
+		s.view = &policytest.StaleStore{Store: local}
+		loader = policytest.Loader(s.view)
+		loader.Profiles = policytest.Profiles(t, policytest.NextGeneration(t, d.Machine.Policy, staleProfiles))
+		*s.rows = convertedRows(t, loader, []string{boxPerson}, []string{"GITHUB_APP_ADA"})
+		loader.Policies = convertedSource{rows: s.rows}
+		s.loader = loader
+		cur := policytest.Bound(t, loader, d.Machine.Store, nil)
+		d.Policy, d.Machine.Policy, d.MachineLogin.Policy = cur, cur, cur
+		d.Machine.Chain = requests.NewChainVerifier(d.Machine.Store, d.PublicURL, d.Machine.Skew, cur)
+		d.Machine.Minters = map[string]requests.TypeMinter{policy.TypeGitHubApp: {Mint: s.mint, Metadata: s.metadata}}
+	})
+	loader.Store = s.Secrets
+	s.ahead = policytest.Bound(t, loader, s.Store, nil)
+	return s
+}
+
+// newUnconvertedStaleServer is newStaleServer's deployment before its conversion, as the release
+// before this one served it: no policy store, so the server and the other replica both serve an
+// unconverted set, and the github_app field is answered from BROKER_GITHUB_APP_FIELD_REQUESTERS and
+// BROKER_GITHUB_APP_FIELD_SECRETS. It fails t unless both sets are unconverted.
+func newUnconvertedStaleServer(t *testing.T) *staleServer {
 	t.Helper()
 	s := &staleServer{gitHubAppFieldServer: &gitHubAppFieldServer{}}
 	var loader policy.Loader
@@ -41,6 +69,9 @@ func newStaleServer(t *testing.T) *staleServer {
 	})
 	loader.Store = s.Secrets
 	s.ahead = policytest.Bound(t, loader, s.Store, nil)
+	if !s.testServer.machine.Policy.Get().Unconverted() || !s.ahead.Get().Unconverted() {
+		t.Fatal("a replica serves a converted set; want both unconverted, whose field the two settings answer")
+	}
 	return s
 }
 
@@ -64,10 +95,14 @@ func (s *staleServer) behind(t *testing.T, change func()) <-chan error {
 // If this test fails because it is brittle, delete it.
 func TestAStalePolicyAnswers503PolicyStale(t *testing.T) {
 	t.Parallel()
-	for _, row := range []string{"create", "values", "values_narrowed", "reread"} {
+	for _, row := range []string{"create", "values", "values_narrowed", "values_narrowed_unconverted", "reread"} {
 		t.Run(row, func(t *testing.T) {
 			t.Parallel()
-			s := newStaleServer(t)
+			newServer := newStaleServer
+			if row == "values_narrowed_unconverted" {
+				newServer = newUnconvertedStaleServer
+			}
+			s := newServer(t)
 			session := s.box(t, boxPerson)
 			var grantID, releaseBody string
 			switch row {
@@ -78,7 +113,7 @@ func TestAStalePolicyAnswers503PolicyStale(t *testing.T) {
 					t.Fatalf("POST /v1/requests for WORKER_TOKEN = %d %s; want a grant at once", status, raw)
 				}
 				grantID, releaseBody = *created.GrantID, `{}`
-			case "values_narrowed":
+			case "values_narrowed", "values_narrowed_unconverted":
 				body := bodyOf(t, "box read-only")
 				status, raw := s.create(t, session, body.name, body.request)
 				created := decode[wireCreateRequestResponse](t, raw)
@@ -101,7 +136,7 @@ func TestAStalePolicyAnswers503PolicyStale(t *testing.T) {
 			switch row {
 			case "create":
 				status, raw = s.session(t, session.key, session.id, http.MethodPost, "/v1/requests", map[string]any{"request": signAgentSecretRequest(t, session.key, s.URL, "read the token", "WORKER_TOKEN")})
-			case "values", "values_narrowed":
+			case "values", "values_narrowed", "values_narrowed_unconverted":
 				status, raw = s.release(t, session, grantID, releaseBody)
 			case "reread":
 				status, raw = s.sessionReread(t, "DEEL_API_KEY")

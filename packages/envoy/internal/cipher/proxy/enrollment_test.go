@@ -211,6 +211,80 @@ func TestARequestIsHandledForTheLiveGrantOfTheEnrollmentWhosePlaceholderItCarrie
 	}
 }
 
+// movingGrants is the fake whose reads of an enrollment's other grants take a policy change on the
+// way, as the broker's do where another process has committed one: each read makes the next of moves
+// before it answers. held is whether the committed policy decides the grants it answers.
+type movingGrants struct {
+	*fakeGrants
+	held  bool
+	moves []func()
+}
+
+func (g *movingGrants) ProxyGrantsOfEnrollment(ctx context.Context, enrollmentID, exceptGrantID string, names []string) ([]requests.AirlockConnection, error) {
+	if len(g.moves) > 0 {
+		move := g.moves[0]
+		g.moves = g.moves[1:]
+		move()
+	}
+	others, err := g.fakeGrants.ProxyGrantsOfEnrollment(ctx, enrollmentID, exceptGrantID, names)
+	for i := range others {
+		others[i].Policy.HeldToHead = g.held
+	}
+	return others, err
+}
+
+// TestACallForAnotherGrantIsDecidedByThePolicyThatAdmittedIt: the proxy takes its rules before it
+// reads the session's other grants, and that read can be the first to find a committed policy change.
+// A grant held to the committed policy is then decided by the rules of that policy: a host its kind
+// lost is refused, with nothing sent. The policy can move again on each further pass: the call is
+// decided by the last one, and no number of changes refuses it. A grant the policy store does not
+// decide keeps the path from before the conversion, which is the control here: its call goes on by
+// the rules it began with.
+//
+// Its other controls are the source mutants proxy-other-grant-decided-by-old-rules and
+// proxy-policy-changes-count-as-tries.
+func TestACallForAnotherGrantIsDecidedByThePolicyThatAdmittedIt(t *testing.T) {
+	narrowed := enrollmentRules()
+	narrowed.Kinds[1] = swapKind("peer", []string{chatHost}, "x-second")
+	for _, row := range []struct {
+		name     string
+		held     bool
+		rules    []proxyrules.Rules
+		status   int
+		code     string
+		upstream int
+	}{
+		{"its kind lost the host", true, []proxyrules.Rules{narrowed}, http.StatusForbidden, codePlaceholderLeft, 0},
+		{"the policy moves more often than one policy has tries", true, slices.Repeat([]proxyrules.Rules{enrollmentRules()}, triesPerPolicy+1), http.StatusOK, "", 1},
+		{"its kind lost the host at the last of them", true, append(slices.Repeat([]proxyrules.Rules{enrollmentRules()}, triesPerPolicy), narrowed), http.StatusForbidden, codePlaceholderLeft, 0},
+		{"a grant of a name the policy store does not decide", false, []proxyrules.Rules{narrowed}, http.StatusOK, "", 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			fake := newFakeGrants()
+			fake.setRules(enrollmentRules())
+			grants := &movingGrants{fakeGrants: fake, held: row.held}
+			for i, rules := range row.rules {
+				grants.moves = append(grants.moves, func() {
+					fake.setRules(rules)
+					fake.setPolicyVersion(fmt.Sprintf("policy-moved-%d", i+1))
+				})
+			}
+			r := newRig(t, Options{Grants: grants})
+			r.grants = fake
+			r.addGrant(peerPlaceholder, peerGrantID, testEnrollID, peerName, peerValue)
+
+			answer, body := r.get(r.client(workerPlaceholder), "https://"+boundHost+"/v1/second", "X-Second", "Token "+peerPlaceholder)
+			seen := r.requests()
+			if answer.StatusCode != row.status || answer.Header.Get(codeHeader) != row.code || len(seen) != row.upstream {
+				t.Fatalf("the call answered %d %s %q and reached the service %d times; want %d %s and %d", answer.StatusCode, answer.Header.Get(codeHeader), body, len(seen), row.status, row.code, row.upstream)
+			}
+			if len(grants.moves) != 0 {
+				t.Fatalf("%d policy changes were never read; want each taken by a read of the session's grants", len(grants.moves))
+			}
+		})
+	}
+}
+
 // TestAConnectToAHostOnlyAnotherGrantOfTheEnrollmentBindsIsRead: a role's own grant binds GitHub,
 // and inside agent-secrets for another secret the command's proxy password is that secret's
 // placeholder, whose grant binds no GitHub host. The host is still read, since a live grant of the

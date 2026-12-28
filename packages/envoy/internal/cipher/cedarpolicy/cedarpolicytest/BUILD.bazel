@@ -1,0 +1,9 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "cedarpolicytest",
+    srcs = ["guide.go"],
+    data = ["//docs/site:src/content/docs/broker/guides/change-a-policy.md"],  # keep
+    importpath = "github.com/sjawhar/envoy/internal/cipher/cedarpolicy/cedarpolicytest",
+    visibility = ["//packages/envoy:__subpackages__"],
+)

@@ -3,13 +3,12 @@ package api
 import "net/http"
 
 // policyRoutes is every policy-sensitive route, by its method and pattern: each one whose answer a
-// policy decision, a grant's reuse, a grant's end or a release can change, and each one that
-// refuses where the process cannot use the committed policy: the enrollments,
-// their renewals and the token logins the policy decides, every route a launcher or a service
-// proves itself to, since which service an account is belongs to the policy too, and the token
-// exchange. Each answer of one
-// writes the line answer.PolicyCompletedMessage names (handle), so a count of those lines misses no
-// refusal.
+// policy decision, a grant's reuse, a grant's end or a release can change, each one that reads or
+// writes the policy store, and each one that refuses where the process cannot use the committed
+// policy: the enrollments, their renewals and the token logins the policy decides, every route a
+// launcher or a service proves itself to, since which service an account is belongs to the policy
+// too, and the token exchange. Each answer of one writes the line answer.PolicyCompletedMessage
+// names (handle), so a count of those lines misses no refusal.
 // TestEveryRouteIsClassifiedForThePolicyLine names every other route with why it is none, so a new
 // row of routes is put on one side or the other.
 //
@@ -47,6 +46,15 @@ var policyRoutes = []string{
 	http.MethodPost + " /v1/operator/grants/{id}/revoke",
 	http.MethodPut + " /v1/operator/containers/{name}",
 	http.MethodPost + " /v1/secrets/{name}/reread",
+	http.MethodGet + " /v1/policy",
+	http.MethodGet + " /v1/policy/revisions/{revision}",
+	http.MethodPost + " /v1/policy/changes",
+	http.MethodGet + " /v1/policy/changes/{id}",
+	http.MethodPost + " /v1/policy/changes/{id}/withdraw",
 	http.MethodGet + " /approve/{record}",
 	http.MethodPost + " /approve",
+	http.MethodPost + " /policy/changes",
+	http.MethodGet + " /policy/changes/{id}",
+	http.MethodPost + " /policy/changes/{id}/confirm",
+	http.MethodPost + " /policy/changes/{id}/approve",
 }

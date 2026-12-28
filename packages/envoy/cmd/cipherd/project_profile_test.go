@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
@@ -71,11 +72,12 @@ func TestTheBrokerBinaryMintsAccountWideAndFixedProfiles(t *testing.T) {
 		"BROKER_PUBLIC_URL=http://127.0.0.1:0",
 		"BROKER_SECRETS_STORE=memory",
 		"BROKER_MEMORY_SECRETS_FILE=" + store.path,
-		"BROKER_PROFILES_FILE=" + profilesFile(t, `{"profiles": [
+		"BROKER_PROFILES_FILE=" + profilesFile(t, policytest.PolicyStore(`{"profiles": [
 			{"name": "GITHUB_TASK", "source": "TASK_APP", "github": {"accounts": ["acme"], "permissions": {"contents": "write", "metadata": "read"}}},
 			{"name": "GITHUB_FIXED", "source": "TASK_APP", "github": {"accounts": ["acme"], "repositories": ["acme/widgets"], "permissions": {"contents": "write", "metadata": "read"}}}
-		]}`),
+		]}`, "TASK_APP")),
 		"BROKER_AIRLOCK_TEST_GITHUB_API_BASE=" + github.URL(),
+		gateOwnerTableEnv(t, map[string]string{"TASK_APP": ada}),
 		"BROKER_MACHINE_LOGIN_URL=" + testMachineLoginURL,
 		"BROKER_K8S_OIDC_ISSUER=" + issuer.URL(),
 		"BROKER_K8S_OIDC_AUDIENCE=" + enrolmentAudience,
@@ -95,6 +97,11 @@ func TestTheBrokerBinaryMintsAccountWideAndFixedProfiles(t *testing.T) {
 		t.Fatalf("the broker refused a GitHub profile at boot:\n%s", broker.Boot)
 	}
 	carol := machineLoginFor(t, newPlainBroker(broker.Addr), base, privateOwner, "carol-devbox", accountToken(t, issuer, clusterKey, apiAccount))
+	// The conversion's own gate mints a metadata-only installation token for each account a
+	// converted profile names, before any call below. Every count here is taken from after the
+	// conversion committed, so the gate's mints are not read as a release's.
+	broker.AwaitRecord(t, policy.PolicyConversionMessage, nil)
+	converted := len(github.Requests())
 	named := enrolProjectSession(t, cli, base, carol, privateOwner, "carol-devbox-task", "carol-task-1", privateProject)
 	type tokenBody struct {
 		Repositories []string          `json:"repositories"`
@@ -102,7 +109,7 @@ func TestTheBrokerBinaryMintsAccountWideAndFixedProfiles(t *testing.T) {
 	}
 	tokenBodies := func() []tokenBody {
 		var bodies []tokenBody
-		for _, seen := range github.Requests() {
+		for _, seen := range github.Requests()[converted:] {
 			if seen.Method == http.MethodPost && strings.HasSuffix(seen.Path, "/access_tokens") {
 				var body tokenBody
 				if err := json.Unmarshal([]byte(seen.Body), &body); err != nil {

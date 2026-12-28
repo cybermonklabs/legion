@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
+	"github.com/sjawhar/envoy/internal/cipher/ghrequest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -98,7 +99,45 @@ const (
 	// connectTunnel: a tunnel open to a host that a policy activated since binds, which the line of
 	// its end names (endUnread).
 	codeHostNowBound = "HOST_NOW_BOUND"
+	// serveBound: a GitHub request Cedar refused on the profile its grant names, which ends no
+	// grant. The refusal writes its own JSON body (refuse).
+	codeGitHubRequestNotAllowed = "GITHUB_REQUEST_NOT_ALLOWED"
 )
+
+// requestDecision is what the lines of one GitHub request name of its decision, and the refusal
+// its answer carries. It is made only where a revision was read: a name Cedar does not decide is
+// allowed at revision 0, which no committed revision has, and its lines name no decision.
+type requestDecision struct {
+	revision int64
+	reason   string
+	policies []string
+	refusal  *ghrequest.Refusal
+	err      error
+	made     bool
+}
+
+// decisionOf is outcome as its lines name it.
+func decisionOf(outcome ghrequest.Outcome) requestDecision {
+	decision := requestDecision{revision: outcome.Revision, policies: outcome.Policies, refusal: outcome.Refusal, err: outcome.Err, made: outcome.Revision != 0}
+	if outcome.Refusal != nil {
+		decision.reason, decision.policies = outcome.Refusal.Reason, outcome.Refusal.Policies
+	}
+	return decision
+}
+
+// fields are the three a decided request's lines carry, with decision_error beside them where Cedar
+// could not be asked, and none for an undecided request. The line is the only place that says why:
+// the caller's body holds the refusal alone.
+func (d requestDecision) fields() []any {
+	if !d.made {
+		return nil
+	}
+	fields := []any{"decision_reason", d.reason, "decision_policies", d.policies, "decision_revision", d.revision}
+	if d.err != nil {
+		fields = append(fields, "decision_error", d.err.Error())
+	}
+	return fields
+}
 
 // answerWriter is one answer of the proxy port as it is written: its id, which it sets in the
 // answer's header as the status goes, the status, the code the proxy's own writer named, and

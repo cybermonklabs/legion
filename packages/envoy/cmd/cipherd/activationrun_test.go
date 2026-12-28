@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -45,6 +46,7 @@ type fakePolicy struct {
 	activated chan struct{}
 	afterRead func()
 	switching func() error
+	sought    atomic.Int64
 }
 
 func servingPolicy(served policyrev.Head, candidate *policyrev.Candidate) *fakePolicy {
@@ -122,6 +124,12 @@ func (p *fakePolicy) SelectPrepared(_ context.Context, head policyrev.Head) (boo
 	}
 	p.set(head, nil)
 	return true, nil
+}
+
+// SeekHead counts the looks at which the replica had this process seek the head.
+func (p *fakePolicy) SeekHead() bool {
+	p.sought.Add(1)
+	return false
 }
 
 // fakeReplicaStore is the database as one process sees it: the head, and the process's own row,
@@ -618,6 +626,47 @@ func TestAFailedSwitchCountsUntilOneSucceeds(t *testing.T) {
 	}
 }
 
+// TestAStartThatCannotSwitchIsNotReady: a start whose last look at the head fails, while another process at
+// its address serves that head, is not ready before its first beat. One whose look succeeds is.
+//
+// Control: testdata/mutants/cipherd-failed-start-is-ready.patch.
+func TestAStartThatCannotSwitchIsNotReady(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name          string
+		failed, ready error
+	}{
+		{"the look fails", errDatabase, errHeadBeyond},
+		{"the look succeeds", nil, nil},
+	} {
+		r := newPolicyReplica(&fakeReplicaStore{head: headAt(2, 2)}, "https://a.example")
+		r.policy = servingPolicy(headAt(1, 1), candidateAt(2))
+		r.followAtStart(t.Context(), func(context.Context) error { return row.failed })
+		if err := r.Ready(); !errors.Is(err, row.ready) {
+			t.Errorf("%s: Ready = %v; want %v", row.name, err, row.ready)
+		}
+	}
+}
+
+// TestEachLookSeeksTheHeadTheProcessOwes: a process that serves asks for another try at the head it owes at
+// each look, and one that has not activated yet asks for none.
+//
+// Control: testdata/mutants/cipherd-no-look-seeks-the-head.patch.
+func TestEachLookSeeksTheHeadTheProcessOwes(t *testing.T) {
+	t.Parallel()
+	serving, staged := servingPolicy(headAt(2, 2), nil), servingPolicy(headAt(2, 2), nil)
+	staged.activated = make(chan struct{})
+	for _, current := range []*fakePolicy{serving, staged} {
+		r := newPolicyReplica(&fakeReplicaStore{}, "https://a.example")
+		r.policy = current
+		r.adopt(t.Context(), headAt(3, 2))
+		r.adopt(t.Context(), headAt(3, 2))
+	}
+	if served, waited := serving.sought.Load(), staged.sought.Load(); served != 2 || waited != 0 {
+		t.Fatalf("two looks sought the head %d times where the process serves and %d where it waits; want 2 and 0", served, waited)
+	}
+}
+
 func TestASwitchHoldsUpNoBeat(t *testing.T) {
 	t.Parallel()
 	st, current := &fakeReplicaStore{head: headAt(1, 1)}, servingPolicy(headAt(1, 1), candidateAt(2))
@@ -756,9 +805,25 @@ func (s *fakeActivationStore) PolicyIdentity(context.Context) (policyrev.Head, e
 	return headAt(2, 2), nil
 }
 
+// convertingCandidate is candidateAt(2) as a candidate that converts the policy store.
+func convertingCandidate() *policyrev.Candidate {
+	candidate := candidateAt(2)
+	candidate.Conversion = &policyrev.PolicyChange{Name: policyrev.AppConversionName}
+	return candidate
+}
+
+// checkedRequestJSON is activationRequestJSON with checked as its checked_head.
+func checkedRequestJSON(t *testing.T, checked string) string {
+	t.Helper()
+	return identityText(t, withMember(identityObject(t, activationRequestJSON), checkedHeadMember, checked))
+}
+
+// Control of the conversion that names no checked head:
+// testdata/mutants/cipherd-unchecked-conversion-asked.patch, under which the store is asked.
 func TestAnActivationRequestIsActedOnUntilItIsSettled(t *testing.T) {
 	t.Parallel()
 	request := writeTempFile(t, "request.json", []byte(activationRequestJSON))
+	checked := writeTempFile(t, "checked.json", []byte(checkedRequestJSON(t, `{"revision":"1","snapshot_digest":"sha256:s1"}`)))
 	for _, row := range []struct {
 		name      string
 		file      string
@@ -777,6 +842,9 @@ func TestAnActivationRequestIsActedOnUntilItIsSettled(t *testing.T) {
 			[]error{policyrev.ErrActivationIncomplete, policyrev.ErrActivationStale, policyrev.ErrHeadMoved, nil}, 4, true},
 		{"a superseded request", request, candidateAt(2), headAt(1, 1), []error{policyrev.ErrActivationSuperseded}, 1, false},
 		{"a request the store refuses", request, candidateAt(2), headAt(1, 1), []error{policyrev.ErrActivationRequest}, 1, false},
+		{"a conversion that names no checked head", request, convertingCandidate(), headAt(1, 1), []error{policyrev.ErrCheckedHead}, 0, false},
+		{"a conversion checked over another head than the store's", checked, convertingCandidate(), headAt(1, 1), []error{policyrev.ErrCheckedHead}, 1, false},
+		{"a conversion checked over the head", checked, convertingCandidate(), headAt(1, 1), []error{nil}, 1, true},
 	} {
 		st, current := &fakeActivationStore{answers: row.answers}, servingPolicy(row.head, row.candidate)
 		r := newPolicyReplica(&fakeReplicaStore{}, "https://a.example")
@@ -790,6 +858,35 @@ func TestAnActivationRequestIsActedOnUntilItIsSettled(t *testing.T) {
 		}
 		if switched := current.Get().Head.Revision == 2 && row.head.Revision == 1; switched != row.switched {
 			t.Errorf("%s: the process serves revision %d; want it switched: %t", row.name, current.Get().Head.Revision, row.switched)
+		}
+	}
+}
+
+// TestAConversionCheckedAgainIsAskedAgain: a refused conversion is asked for once, and again under the
+// same request_id once its request names another checked head.
+func TestAConversionCheckedAgainIsAskedAgain(t *testing.T) {
+	t.Parallel()
+	var log bytes.Buffer
+	file := filepath.Join(t.TempDir(), "request.json")
+	st := &fakeActivationStore{answers: []error{policyrev.ErrCheckedHead, nil}}
+	requests := newActivationRequests(file, st, servingPolicy(headAt(1, 1), convertingCandidate()), func(context.Context, policyrev.Head) {})
+	requests.log = slog.New(slog.NewJSONHandler(&log, nil))
+	for _, step := range []struct {
+		name, request             string
+		refused, asked, committed int
+	}{
+		{"no checked head", activationRequestJSON, 1, 0, 0},
+		{"a head the store refuses", checkedRequestJSON(t, `{"revision":"1","snapshot_digest":"sha256:s1"}`), 2, 1, 0},
+		{"the next head", checkedRequestJSON(t, `{"revision":"2","snapshot_digest":"sha256:s2"}`), 2, 2, 1},
+	} {
+		writeWhole(t, file, step.request)
+		for range 3 {
+			requests.beat(t.Context(), headAt(1, 1))
+		}
+		refused, committed := strings.Count(log.String(), policyActivationRefusedMessage), strings.Count(log.String(), policyActivationCommittedMessage)
+		if refused != step.refused || st.asked != step.asked || committed != step.committed {
+			t.Fatalf("after three beats on a request that names %s: %d refusals, %d activations asked for and %d commits; want %d, %d and %d:\n%s",
+				step.name, refused, st.asked, committed, step.refused, step.asked, step.committed, log.String())
 		}
 	}
 }

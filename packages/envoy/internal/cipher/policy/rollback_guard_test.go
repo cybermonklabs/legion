@@ -37,7 +37,7 @@ func checkProjectRequesterGuard(t *testing.T) {
 		{"GUARDED_LISTED", "a real list beside the guard keeps its meaning", policy.Requester{Operator: guardOutsider, Projects: []string{"PRIV"}, Named: []string{"PRIV"}, ProjectStates: privStates}, policy.Deny, policy.ReasonRequesterNotListed},
 		{"GUARDED_LISTED", "the person the list names asks as before", policy.Requester{Operator: guardOwner, Projects: []string{"PRIV"}, Named: []string{"PRIV"}, ProjectStates: privStates}, policy.Approval, ""},
 	} {
-		d, err := set.Evaluate(c.name, c.requester)
+		d, err := set.Evaluate(c.name, c.requester, policy.Lifetime{})
 		if err != nil || d.Outcome != c.outcome || d.Reason != c.reason {
 			t.Errorf("Evaluate(%s, %+v) = %+v, %v; want %s %s: %s", c.name, c.requester, d, err, c.outcome, c.reason, c.why)
 		}

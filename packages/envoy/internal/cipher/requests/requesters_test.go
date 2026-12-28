@@ -20,7 +20,7 @@ const listedValue = "listed-v1"
 // anHour is the lifetime most requests below sign; two sign a multiple of it to ask past an hour's
 // cap. policytest.ListedSecret gives each secret this file lists a max-grant of an hour, and a
 // request signing longer than a secret's own max-grant is refused before the policy decides it at
-// all (overMaxGrant), which is one of this file's cases rather than its premise. The hour is that
+// all (OverMaxGrant), which is one of this file's cases rather than its premise. The hour is that
 // fixture's choice and no rule of the list's: policy.TagRules demands a max-grant of an admin
 // secret and of a google-service-account one alone, so a secret that merely lists its requesters
 // keeps whatever cap it sets, or none at all (TestUncappedListedLoginAwaitsOwner).

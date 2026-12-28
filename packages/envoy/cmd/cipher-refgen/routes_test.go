@@ -764,3 +764,72 @@ type Response struct{}
 		t.Fatalf("missing aliased response documentation returned %v; want a missing-doc error starting %q", err, want)
 	}
 }
+
+// decisionHandler is a route that answers a decision's own refusal body through the two-argument
+// method ghrequest.Refusal.WriteHTTP, as the App-operations route and the proxy do. The method is
+// declared in another package, so the api package's own function table does not hold it: that is
+// the shape refgen read as nothing before decisionRefusals, which made the generated reference
+// drop the refusal and read as a route that cannot refuse. args is written into the call, so the
+// control can write one argument more.
+func decisionHandler(args string) string {
+	return `package api
+
+import (
+	"net/http"
+
+	"github.com/sjawhar/envoy/internal/cipher/ghrequest"
+)
+
+func (s *server) decided(w http.ResponseWriter, r *http.Request, c caller) {
+	refusal := &ghrequest.Refusal{}
+	refusal.WriteHTTP(` + args + `)
+}
+`
+}
+
+// decisionTree is brokerTree with one route added that refuses that way. It is a tree of its own
+// because TestRefusalsPrintsEachRouteOfTheAPIPage holds brokerTree's route set to an exact list.
+func decisionTree(args string) map[string]string {
+	tree := maps.Clone(brokerTree)
+	tree[apiDir+"/routes_table.go"] = strings.Replace(brokerTree[apiDir+"/routes_table.go"],
+		"\t\t// Decide the records the page printed.",
+		"\t\t// Answer a decision's own refusal body.\n\t\t{http.MethodGet, \"/v1/decided\", public((*server).decided)},\n\t\t// Decide the records the page printed.", 1)
+	tree[apiDir+"/decision.go"] = decisionHandler(args)
+	return tree
+}
+
+func decidedRefusals(t *testing.T, args string) []string {
+	t.Helper()
+	a, err := readAPI(writeTree(t, decisionTree(args)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := writeRefusals(&out, a); err != nil {
+		t.Fatalf("write refusals: %v", err)
+	}
+	var printed struct {
+		Routes map[string][]string `json:"routes"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &printed); err != nil {
+		t.Fatalf("decode refusals: %v\n%s", err, out.Bytes())
+	}
+	if _, served := printed.Routes["GET /v1/decided"]; !served {
+		t.Fatalf("the route is missing from %v; the fixture itself is wrong", printed.Routes)
+	}
+	return printed.Routes["GET /v1/decided"]
+}
+
+// TestRefusalsReadADecisionsOwnRefusalBody holds the generated reference to the refusals a route
+// answers through a decision's own body. Its control is the same route whose call takes one
+// argument more, which is no decision refusal and must print no code: without it a reader cannot
+// tell a route refgen read from one it passed over in silence.
+func TestRefusalsReadADecisionsOwnRefusalBody(t *testing.T) {
+	want := []string{"403 GITHUB_REQUEST_NOT_ALLOWED"}
+	if got := decidedRefusals(t, `w, "GITHUB_REQUEST_NOT_ALLOWED"`); !slices.Equal(got, want) {
+		t.Fatalf("a route that answers a decision's refusal body printed %v, want %v", got, want)
+	}
+	if got := decidedRefusals(t, `w, "GITHUB_REQUEST_NOT_ALLOWED", "extra"`); len(got) != 0 {
+		t.Fatalf("the control, a call of another shape, printed %v; it must print nothing, or this test cannot fail on a generator that reads no decision refusal", got)
+	}
+}

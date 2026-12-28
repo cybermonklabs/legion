@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -48,6 +49,7 @@ type Reader struct {
 	mu                 sync.Mutex
 	ctx                context.Context
 	wanted             map[string]*group
+	named              map[string]struct{}
 	running            int
 	idle               chan struct{}
 	every, readTimeout time.Duration
@@ -94,6 +96,14 @@ func (r *Reader) Want(names []string) {
 			defer r.readEnded()
 			r.read(ctx, name)
 		}()
+	}
+	// A group a caller named through ReadNamed stays wanted: nothing lists it in a tag, a policy
+	// or a roster, so this list would drop it and the next read of its members would answer that
+	// nobody is one.
+	for name := range r.named {
+		if g, ok := r.wanted[name]; ok && next[name] == nil {
+			next[name] = g
+		}
 	}
 	r.wanted = next
 }
@@ -151,6 +161,21 @@ func (r *Reader) Membership(group, login string) (listed, fresh bool) {
 	}
 	_, listed = g.members[record.CanonicalLogin(login)]
 	return listed, r.fresh(g)
+}
+
+// Members returns a snapshot of a bare group address's members, with a separate freshness result
+// so a successful empty read is distinguishable from a missing or stale read.
+func (r *Reader) Members(group string) ([]string, bool) {
+	r.mu.Lock()
+	g := r.wanted[group]
+	if g == nil || !r.fresh(g) {
+		r.mu.Unlock()
+		return nil, false
+	}
+	// A refresh replaces the map; it never changes the published snapshot.
+	members := g.members
+	r.mu.Unlock()
+	return slices.Sorted(maps.Keys(members)), true
 }
 
 func (r *Reader) GroupsOf(login string) []string { return r.groupsListing(login, true) }
@@ -254,3 +279,47 @@ func (r *Reader) list(ctx context.Context, name string) (map[string]struct{}, er
 }
 
 var errDirectoryAnswer = errors.New("the Directory answered no page of members")
+
+// ReadNamed reads the members of one group that the wanted list need not hold, keeps it wanted
+// from then on, and answers only when that read has finished. Want replaces the wanted list, so a
+// caller with one group to read calls this and not Want.
+//
+// A read that fails answers its error, and a caller must refuse on it. It never answers that
+// nobody is a member: a group nobody could read is unknown, not empty. A group read within
+// StaleAfter is answered from what was read then.
+func (r *Reader) ReadNamed(ctx context.Context, name string) error {
+	if name == "" {
+		return errors.New("read the members of a group with no name")
+	}
+	r.mu.Lock()
+	if r.wanted == nil {
+		r.wanted = map[string]*group{}
+	}
+	if r.named == nil {
+		r.named = map[string]struct{}{}
+	}
+	r.named[name] = struct{}{}
+	g, ok := r.wanted[name]
+	if !ok {
+		g = &group{}
+		r.wanted[name] = g
+	}
+	fresh := r.fresh(g)
+	r.mu.Unlock()
+	if fresh {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, cmp.Or(r.readTimeout, readTimeout))
+	defer cancel()
+	members, err := r.list(ctx, name)
+	if err != nil {
+		cmp.Or(r.Log, slog.Default()).Warn(ReadMessage, "group", name, "members", 0, "result", err.Error())
+		return fmt.Errorf("read the members of the group %s: %w", name, err)
+	}
+	r.mu.Lock()
+	g.members, g.readAt = members, r.now()
+	kept := len(members)
+	r.mu.Unlock()
+	cmp.Or(r.Log, slog.Default()).Info(ReadMessage, "group", name, "members", kept, "result", "ok")
+	return nil
+}

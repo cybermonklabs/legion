@@ -234,6 +234,7 @@ func TestASecretOwnedByAMappedAccountsLoginServiceIsRefusedAtLoad(t *testing.T) 
 		"BROKER_SIGNIN_CLIENT_ID":          ciphertest.SignInClientID,
 		"BROKER_SIGNIN_CLIENT_SECRET_FILE": signInClientSecretFile(t),
 		"BROKER_SIGNIN_DOMAIN":             ciphertest.SignInDomain,
+		"BROKER_POLICY_GATE_PERSONS":       bootGatePersons,
 	}
 	for _, setting := range personPodMapping {
 		name, value, _ := strings.Cut(setting, "=")

@@ -89,6 +89,7 @@ func commonSettings(iss *issuer, signInSecretFile, secretsFile string) []string 
 		"BROKER_SIGNIN_CLIENT_ID=" + signInClientID,
 		"BROKER_SIGNIN_CLIENT_SECRET_FILE=" + signInSecretFile,
 		"BROKER_SIGNIN_DOMAIN=example.com",
+		"BROKER_POLICY_GATE_PERSONS=records",
 		"BROKER_SECRETS_STORE=memory",
 		"BROKER_SECRETS_PREFIX=" + secretsPrefix,
 		"BROKER_MEMORY_SECRETS_FILE=" + secretsFile,

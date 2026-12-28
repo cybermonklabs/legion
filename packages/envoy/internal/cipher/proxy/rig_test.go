@@ -228,6 +228,9 @@ type fakeGrants struct {
 	// a policy change the broker took by its periodic reload, which reaches a pod's held values no
 	// other way, and each activation moves it once this process has switched (learnLocked).
 	version string
+	// revision is the committed head's, which each such change moves as an activation moves the
+	// generation.
+	revision int64
 	// access is the placeholder each (grant, name, slot) of an exchange was minted, as the
 	// broker's own table holds it: minted once and answered again after.
 	access      map[string]string
@@ -359,7 +362,7 @@ func (f *fakeGrants) stallReads() (answer func()) {
 func (f *fakeGrants) policyLocked() requests.AirlockPolicy {
 	f.learnLocked()
 	return requests.AirlockPolicy{
-		Rules: f.rules, Head: policyrev.Head{ProfileGeneration: f.generation}, Passed: f.passed,
+		Rules: f.rules, Head: policyrev.Head{ProfileGeneration: f.generation, Revision: f.revision}, Passed: f.passed,
 		ChecksProjects: !f.checksNoProjects,
 	}
 }
@@ -373,7 +376,8 @@ func (f *fakeGrants) HoldsPolicy(ctx context.Context, decided requests.AirlockPo
 		overtake()
 	}
 	f.mu.Lock()
-	stalls, err, holds := f.headStalls, f.headErr, decided.Head.ProfileGeneration == f.generation
+	stalls, err := f.headStalls, f.headErr
+	holds := decided.Head.ProfileGeneration == f.generation && (!decided.HeldToHead || decided.Head.Revision == f.revision)
 	f.mu.Unlock()
 	if stalls {
 		<-ctx.Done()
@@ -450,11 +454,12 @@ func (f *fakeGrants) PolicyVersion() string {
 }
 
 // setPolicyVersion is a policy change the broker took: the version every later read answers,
-// and the one the proxy compares what it holds against.
+// and the one the proxy compares what it holds against. It moves the head's revision too.
 func (f *fakeGrants) setPolicyVersion(version string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.version = version
+	f.revision++
 }
 
 // setValues replaces what the next read of grantID answers.

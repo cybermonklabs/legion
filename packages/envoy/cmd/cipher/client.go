@@ -82,6 +82,19 @@ type apiError struct {
 	said       *string
 	withheld   bool
 	bound      *cipherclient.LifetimeBoundError
+	// Problems are the items a policy change was refused for, as the broker names them (the
+	// POLICY_INVALID body): an item, a reason and a detail, each of which names a row of the file,
+	// never a value from one. A refusal that carries none leaves it empty, and every reader of an
+	// apiError prints exactly what it printed before.
+	Problems []apiProblem
+}
+
+// apiProblem is one item a validation refused: the broker names the row and the rule, never a
+// value the file carried.
+type apiProblem struct {
+	Item   string `json:"item"`
+	Reason string `json:"reason"`
+	Detail string `json:"detail"`
 }
 
 const maxRetryAfter = time.Minute
@@ -167,9 +180,10 @@ func (c *client) doStatus(ctx context.Context, method, url string, body []byte, 
 	}
 	if resp.StatusCode/100 != 2 {
 		var envelope struct {
-			Code     string `json:"code"`
-			Error    string `json:"error"`
-			AnswerID string `json:"answer_id"`
+			Code     string       `json:"code"`
+			Error    string       `json:"error"`
+			AnswerID string       `json:"answer_id"`
+			Problems []apiProblem `json:"problems"`
 		}
 		_ = json.Unmarshal(data, &envelope)
 		if envelope.Error == "" {
@@ -191,6 +205,7 @@ func (c *client) doStatus(ctx context.Context, method, url string, body []byte, 
 			Message:    c.baseURL.Words(envelope.Error),
 			AnswerID:   c.baseURL.Words(envelope.AnswerID),
 			RetryAfter: retryAfter,
+			Problems:   envelope.Problems,
 			said:       &envelope.Error,
 			withheld:   !c.baseURL.Clean(),
 			bound:      cipherclient.LifetimeBound(data),

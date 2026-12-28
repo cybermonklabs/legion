@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
@@ -91,12 +92,12 @@ func TestAPrivateProjectSecretGoesOnlyToACredentialThatNamesIt(t *testing.T) {
 		{"carol's dev-box session, carol a member of PRIV, naming no project", credential(carol, ""), refused},
 		{"a pod naming no project", credential("", projectSvc), refused},
 	} {
-		got, err := set.Evaluate("PRIV_KEY", c.requester)
+		got, err := set.Evaluate("PRIV_KEY", c.requester, policy.Lifetime{})
 		if err != nil {
 			t.Errorf("Evaluate(PRIV_KEY) for %s = %v; want %+v", c.credential, err, c.want)
 			continue
 		}
-		if got != c.want {
+		if !reflect.DeepEqual(got, c.want) {
 			if got.Outcome != policy.Deny && c.want.Outcome == policy.Deny {
 				t.Errorf("%s got the private project's secret PRIV_KEY (%+v), but its credential does not name %s; want %+v",
 					c.credential, got, privProject, c.want)
@@ -137,9 +138,9 @@ func TestAPrivateProjectSecretOwnedByAPersonStillAsksItsOwner(t *testing.T) {
 		{"PRIV_LISTED", "carol's session naming PRIV", credential(carol, "", privProject), approval},
 		{"PRIV_HUMAN", "carol's session naming no project", credential(carol, ""), policy.Decision{Outcome: policy.Deny, Reason: policy.ReasonProjectNotNamed}},
 	} {
-		got, err := set.Evaluate(c.name, c.requester)
+		got, err := set.Evaluate(c.name, c.requester, policy.Lifetime{})
 		c.want.Source = policytest.Source(c.name)
-		if err != nil || got != c.want {
+		if err != nil || !reflect.DeepEqual(got, c.want) {
 			t.Errorf("Evaluate(%s) for %s = %+v, %v; want %+v", c.name, c.credential, got, err, c.want)
 		}
 	}
@@ -170,9 +171,9 @@ func TestAPrivateProjectSecretOfAPublicProjectFollowsOwnerAndTier(t *testing.T) 
 		{"PUB_SERVICE", "the service's pod naming no project", credential("", projectSvc), automatic},
 		{"PUB_SERVICE", "alice's session naming PUB", credential(alice, "", pubProject), policy.Decision{Outcome: policy.Deny}},
 	} {
-		got, err := set.Evaluate(c.name, c.requester)
+		got, err := set.Evaluate(c.name, c.requester, policy.Lifetime{})
 		c.want.Source = policytest.Source(c.name)
-		if err != nil || got != c.want {
+		if err != nil || !reflect.DeepEqual(got, c.want) {
 			t.Errorf("Evaluate(%s) for %s = %+v, %v; want %+v", c.name, c.credential, got, err, c.want)
 		}
 	}
@@ -195,7 +196,7 @@ func TestAPrivateProjectSecretTaggedWithAMissingProjectGoesToNobody(t *testing.T
 		"carol's session naming both":   credential(carol, "", goneProject, privProject),
 		"the service's pod naming GONE": credential("", projectSvc, goneProject),
 	} {
-		if got, err := set.Evaluate("GONE_KEY", r); err != nil || got != want {
+		if got, err := set.Evaluate("GONE_KEY", r, policy.Lifetime{}); err != nil || !reflect.DeepEqual(got, want) {
 			t.Errorf("Evaluate(GONE_KEY) for %s = %+v, %v; want %+v: a tag naming no project goes to nobody", who, got, err, want)
 		}
 	}
@@ -223,11 +224,11 @@ func TestAPrivateProjectSecretWithNoStateIsAnError(t *testing.T) {
 		"states for another key": {Operator: carol, Projects: []string{privProject}, ProjectStates: map[string]policy.ProjectState{pubProject: policy.ProjectPublic}},
 		"the state unknown":      {Operator: carol, Projects: []string{privProject}, ProjectStates: map[string]policy.ProjectState{privProject: policy.ProjectStateUnknown}},
 	} {
-		if got, err := set.Evaluate("PRIV_KEY", r); !errors.Is(err, policy.ErrNoProjectState) {
+		if got, err := set.Evaluate("PRIV_KEY", r, policy.Lifetime{}); !errors.Is(err, policy.ErrNoProjectState) {
 			t.Errorf("Evaluate(PRIV_KEY) with %s = %+v, %v; want ErrNoProjectState", who, got, err)
 		}
 	}
-	if got, err := set.Evaluate("PLAIN_KEY", policy.Requester{Operator: carol}); err != nil || got.Outcome != policy.Automatic {
+	if got, err := set.Evaluate("PLAIN_KEY", policy.Requester{Operator: carol}, policy.Lifetime{}); err != nil || got.Outcome != policy.Automatic {
 		t.Errorf("Evaluate(PLAIN_KEY) with no states = %+v, %v; want automatic", got, err)
 	}
 }
@@ -441,7 +442,7 @@ func TestTheProjectRuleIsOneFunction(t *testing.T) {
 		if reason != c.reason || !errors.Is(err, c.err) || (c.err == nil && err != nil) {
 			t.Errorf("ProjectRule(%q, %+v) = %q, %v; want %q, %v", c.project, c.requester, reason, err, c.reason, c.err)
 		}
-		decision, evalErr := set.Evaluate(c.name, c.requester)
+		decision, evalErr := set.Evaluate(c.name, c.requester, policy.Lifetime{})
 		switch {
 		case c.err != nil:
 			if !errors.Is(evalErr, c.err) {

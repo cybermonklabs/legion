@@ -16,19 +16,21 @@ import (
 )
 
 // profilesFile is the profiles file as its author writes it: one JSON object, {"generation": n,
-// "kinds": [...], "profiles": [...], "namespaces": [...]}. Kinds is optional, since a file whose
-// names are none of them behind the proxy declares no kind, and a file written before kinds existed
-// has none. Namespaces is optional too: it is the namespaces the deployment holds as its own
-// (Namespaces), and a file that declares none leaves each namespace a person's. Generation is
-// optional: it orders the file among the files a deployment activates (Profiles.Generation), and a
-// file that leaves it out is generation zero, as every file written before it was. It is decoded
-// as the raw JSON the file writes, so that decodeProfiles holds it to an integer literal and reads
-// it exactly, never through a floating-point number.
+// "kinds": [...], "profiles": [...], "namespaces": [...], "policy_store": {...}}. Kinds is
+// optional, since a file whose names are none of them behind the proxy declares no kind, and a file
+// written before kinds existed has none. Namespaces is optional too: it is the namespaces the
+// deployment holds as its own (Namespaces), and a file that declares none leaves each namespace a
+// person's. Generation is optional: it orders the file among the files a deployment activates
+// (Profiles.Generation), and a file that leaves it out is generation zero, as every file written
+// before it was. It is decoded as the raw JSON the file writes, so that decodeProfiles holds it to
+// an integer literal and reads it exactly, never through a floating-point number.
 type profilesFile struct {
 	Kinds      []proxyrules.Kind `json:"kinds"`
 	Profiles   *[]profileEntry   `json:"profiles"`
 	Namespaces []string          `json:"namespaces"`
 	Generation json.RawMessage   `json:"generation"`
+	// PolicyStore is optional: a file that leaves it out converts nothing.
+	PolicyStore policyStoreField `json:"policy_store"`
 	// generation is Generation read (generationOf), zero when the file leaves it out.
 	generation int64
 }
@@ -74,7 +76,7 @@ func generationOf(raw json.RawMessage) (int64, error) {
 //     its author meant to go on;
 //   - a file with no profiles list, or a null one: a file of no profiles says so, {"profiles": []};
 //   - a profile's proxy key that is neither a kind's name nor an object (proxyField);
-//   - a generation that is not an integer literal from 0 through 9223372036854775807 (generationOf).
+//   - a policy_store key of any form but its one (policyStoreField);
 //
 // It also records, for each profile, the name of each member the file writes for it, whatever its
 // value (writtenMembers), since a login alias is refused for a policy field it writes as null.
@@ -118,7 +120,32 @@ func decodeProfiles(data []byte) (*profilesFile, error) {
 	if file.generation, err = generationOf(file.Generation); err != nil {
 		return nil, err
 	}
+	if file.PolicyStore.written {
+		if err := policyStoreSpelling(data); err != nil {
+			return nil, err
+		}
+	}
 	return file, nil
+}
+
+// policyStoreKey is the one spelling of the file's policy_store field.
+const policyStoreKey = "policy_store"
+
+// policyStoreSpelling refuses a policy_store key written in another case. The file's own read
+// matches a name whatever its case, but the program that deploys a file decides from the exact
+// member whether the deploy converts, so another case would be an opt-in to this broker and a
+// routine edit there, with none of the checks a conversion is given.
+func policyStoreSpelling(data []byte) error {
+	var members map[string]jsontext.Value
+	if err := jsonv2.Unmarshal(data, &members, json.DefaultOptionsV1()); err != nil {
+		return fmt.Errorf("not one JSON object: %w", err)
+	}
+	for _, name := range slices.Sorted(maps.Keys(members)) {
+		if name != policyStoreKey && strings.EqualFold(name, policyStoreKey) {
+			return fmt.Errorf("unknown field %q: the field is spelled %q", name, policyStoreKey)
+		}
+	}
+	return nil
 }
 
 // writtenMembers sets each profile's written (profileEntry.written) to the names of the members
@@ -192,6 +219,76 @@ func (f *proxyField) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 		}
 		return &formError{why: "is a JSON " + kindWords(kind) + takes}
 	}
+}
+
+// policyStoreField is the file's policy_store key as the file writes it, {"github_apps": [...]}:
+// the deployment's one statement that a load of this file converts its GitHub App credentials into
+// the policy store, naming every one it moves (Profiles.ConvertsPolicy, Profiles.ConvertedApps).
+// written tells the key from none, since an empty list is a statement of its own: the deployment
+// has no such credential.
+type policyStoreField struct {
+	written bool
+	apps    []string
+}
+
+// UnmarshalJSONFrom reads the key, and is stricter than the file around it: exactly the one member
+// github_apps, spelled so and written once, an array of agent secret names (NameToSlug), no two of
+// them one name to the broker (sameName). A null, a boolean and a key written twice are refused
+// too, so no spelling mistake reads as another statement. A refusal gives a name's place in the
+// list and never the text, as ErrNameInvalid does.
+func (f *policyStoreField) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	const takes = `: it takes {"github_apps": [...]}, the name of every GitHub App credential the conversion moves, and [] where the deployment has none`
+	kind := dec.PeekKind()
+	raw, err := dec.ReadValue()
+	switch {
+	case err != nil:
+		return err
+	case f.written:
+		return &formError{why: "is written twice"}
+	case kind != '{':
+		return &formError{why: "is a JSON " + kindWords(kind) + takes}
+	}
+	var members map[string]jsontext.Value
+	if err := jsonv2.Unmarshal(raw, &members); err != nil {
+		return &formError{why: "is not one object of distinct members" + takes}
+	}
+	for _, name := range slices.Sorted(maps.Keys(members)) {
+		if name != "github_apps" {
+			return &formError{why: fmt.Sprintf("holds the unknown field %q", name) + takes}
+		}
+	}
+	list, held := members["github_apps"]
+	if !held {
+		return &formError{why: "holds no github_apps" + takes}
+	}
+	if list.Kind() != '[' {
+		return &formError{why: "has a github_apps that is a JSON " + kindWords(list.Kind()) + takes}
+	}
+	var entries []jsontext.Value
+	if err := jsonv2.Unmarshal(list, &entries); err != nil {
+		return &formError{why: "has a github_apps that is no array" + takes}
+	}
+	apps := make([]string, 0, len(entries))
+	for i, entry := range entries {
+		if entry.Kind() != '"' {
+			return &formError{why: fmt.Sprintf("has a github_apps[%d] that is a JSON %s, not a name", i, kindWords(entry.Kind()))}
+		}
+		var name string
+		if err := jsonv2.Unmarshal(entry, &name); err != nil {
+			return &formError{why: fmt.Sprintf("has a github_apps[%d] that is not a name", i)}
+		}
+		if _, err := NameToSlug(name); err != nil {
+			return &formError{why: fmt.Sprintf("has a github_apps[%d] that is %v", i, err)}
+		}
+		for j, earlier := range apps {
+			if sameName(name, earlier) {
+				return &formError{why: fmt.Sprintf("has a github_apps[%d] that repeats github_apps[%d]: name each credential once", i, j)}
+			}
+		}
+		apps = append(apps, name)
+	}
+	f.written, f.apps = true, apps
+	return nil
 }
 
 // position reads offset, the index from zero of the byte at fault that encoding/json/v2 reports,

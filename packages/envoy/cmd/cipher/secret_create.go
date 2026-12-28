@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 )
 
@@ -164,6 +165,10 @@ func runCreate(p *pendingCreate, readValue func(deadline time.Time) (string, err
 }
 
 func (p *pendingCreate) sayStored() {
+	if policy.ActsAsGitHubApp(p.secretType) {
+		fmt.Fprintf(p.stdout, "created %s in %s; use agent-secrets policy propose to set its access\n", p.name, p.s.storeName())
+		return
+	}
 	fmt.Fprintf(p.stdout, "created %s in %s (owner=%s, tier=%s)\n", p.name, p.s.storeName(), p.owner, p.tier)
 }
 

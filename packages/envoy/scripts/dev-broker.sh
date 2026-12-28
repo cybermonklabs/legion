@@ -43,6 +43,14 @@ if [ -n "${DEV_BROKER_PROXIED_GITHUB_IP:-}" ] && ! [[ "$DEV_BROKER_PROXIED_GITHU
   echo "dev-broker: DEV_BROKER_PROXIED_GITHUB_IP must be a loopback address of 127.0.0.0/8, on whose port 443 the stands serve the proxied GitHub, or loopback for the first that has that port free" >&2
   exit 2
 fi
+if [ -n "${DEV_BROKER_POLICY_STORE:-}" ] && [ "$DEV_BROKER_POLICY_STORE" != 1 ]; then
+  echo "dev-broker: DEV_BROKER_POLICY_STORE is 1 or unset" >&2
+  exit 2
+fi
+if [ -n "${DEV_BROKER_POLICY_STORE:-}" ] && [ -n "${DEV_BROKER_GCP_PREFIX:-}${DEV_BROKER_ONEPASSWORD_VAULT:-}" ]; then
+  echo "dev-broker: DEV_BROKER_POLICY_STORE converts the github-app secrets this script stores, and this script does not know which ones the store of DEV_BROKER_GCP_* or DEV_BROKER_ONEPASSWORD_* holds" >&2
+  exit 2
+fi
 if [ -n "${DEV_BROKER_BROKER_BIN:-}" ] && { [ ! -f "$DEV_BROKER_BROKER_BIN" ] || [ ! -x "$DEV_BROKER_BROKER_BIN" ]; }; then
   echo "dev-broker: DEV_BROKER_BROKER_BIN ($DEV_BROKER_BROKER_BIN) is no executable file" >&2
   exit 2
@@ -78,6 +86,10 @@ fi
 BROKER_LOG="$WORK_DIR/broker.log"
 OPERATOR_FILE="$WORK_DIR/operator"
 PROFILES_FILE="$WORK_DIR/profiles.json"
+# A driver that writes its own table exports BROKER_POLICY_GATE_OWNERS, and the broker below is
+# started with the file it names: a table this script wrote instead would convert the credentials
+# under owners that driver's scenarios do not hold.
+OWNERS_FILE="${BROKER_POLICY_GATE_OWNERS:-$WORK_DIR/cipher-owner-table.json}"
 PROXY_FRONT_JSON="$WORK_DIR/proxy-front.json"
 PROXY_FRONT_LOG="$WORK_DIR/proxy-front.log"
 API_FRONT_JSON="$WORK_DIR/api-front.json"
@@ -90,10 +102,13 @@ STANDS_JSON="$WORK_DIR/stands.json"
 STANDS_LOG="$WORK_DIR/stands.log"
 GITHUB_OWNER="acme-org"
 GITHUB_INSTALLATION=7
+# The App is installed on $GITHUB_CASE_OWNER once. GitHub logins ignore case, so it cannot hold
+# two installations whose logins differ only in case, and the conversion's gate refuses to convert
+# a population it cannot read. That rule is covered in Go, by
+# TestAValueTokenProfileOfAnAccountWithTwoInstallationsIsRefusedBeforeAnyToken
+# (internal/cipher/secrets/githubapp_profile_test.go), which builds a stand holding both.
 GITHUB_CASE_OWNER="ada"
 GITHUB_CASE_INSTALLATION=8
-GITHUB_CASE_OTHER_OWNER="Ada"
-GITHUB_CASE_OTHER_INSTALLATION=9
 GITHUB_PROXIED_HOST="api.github.test"
 GITHUB_KIND="github"
 GITHUB_SECRET="DEMO_GITHUB_APP"
@@ -102,6 +117,11 @@ GITHUB_HUMAN_SECRET="DEMO_GITHUB_APP_HUMAN"
 GITHUB_PROXIED_SECRET="DEMO_GITHUB_APP_PROXIED"
 GITHUB_READ_PROFILE="DEMO_GITHUB_READ"
 GITHUB_ADMIN_READ_PROFILE="DEMO_GITHUB_ADMIN_READ"
+# Two installations-valued profiles behind the proxy, which the proxy binds to the named owner's
+# installation for each request and so decides each request of (proxy/bound.go): a bare-token
+# profile's release is bound before any request and is decided at its grant alone.
+GITHUB_INSTALLATIONS_PROFILE="DEMO_GITHUB_INSTALLATIONS_READ"
+GITHUB_HELD_PROFILE="DEMO_GITHUB_INSTALLATIONS_HELD"
 ISSUER_BIN="$BIN_DIR/dev-oidc-issuer"
 ISSUER_LOG="$WORK_DIR/issuer.log"
 BROKER_AUDIENCE="legion-broker-pod"
@@ -226,7 +246,11 @@ fi
 STANDS_ARGS=(--dir "$STANDS_DIR"
   --installation "$GITHUB_OWNER=$GITHUB_INSTALLATION"
   --installation "$GITHUB_CASE_OWNER=$GITHUB_CASE_INSTALLATION"
-  --installation "$GITHUB_CASE_OTHER_OWNER=$GITHUB_CASE_OTHER_INSTALLATION"
+  # The conversion's gate samples the repositories of every account a converted profile names,
+  # and reports an account with none as a population it could not read, which stops a broker that
+  # converts (DEV_BROKER_POLICY_STORE).
+  --installation-repositories "$GITHUB_OWNER=proofs,records,a,k1,widgets"
+  --installation-repositories "$GITHUB_CASE_OWNER=notes"
   --host "github-tls=$GITHUB_PROXIED_HOST")
 if [ -n "${DEV_BROKER_PROXIED_GITHUB_IP:-}" ]; then
   STANDS_ARGS+=(--address "github-tls=$DEV_BROKER_PROXIED_GITHUB_IP:443")
@@ -287,13 +311,28 @@ if [ -n "$MEMORY_SECRETS_FILE" ]; then
 fi
 echo "$APPROVER_LOGIN" >"$OPERATOR_FILE"
 
+# The broker converts only when its profiles file names every App of its store and no other, so the
+# names are read back from the secrets file it lists, each as the broker spells it
+# (policy.SlugToName).
+CONVERTED_APPS=null
+POLICY_STORE_LINE="not converted  (the profiles file holds no policy_store; DEV_BROKER_POLICY_STORE=1 starts a stack that converts its github-app credentials)"
+if [ -n "${DEV_BROKER_POLICY_STORE:-}" ]; then
+  CONVERTED_APPS="$(jq -c --arg prefix "$SECRETS_PREFIX" \
+    '[.secrets[] | select(.tags.type == "github-app" or .tags.type == "github-app-kms")
+      | .name | ltrimstr($prefix)
+      | if contains("_") then gsub("_"; ".") else (ascii_upcase | gsub("-"; "_")) end]' \
+    "$MEMORY_SECRETS_FILE")"
+  POLICY_STORE_LINE="converted at this start  (the profiles file's policy_store names $(jq -r 'join(", ")' <<<"$CONVERTED_APPS"))"
+fi
+
 if [ -z "$MEMORY_SECRETS_FILE" ]; then
   printf '{"profiles": []}\n' >"$PROFILES_FILE"
 else
-  jq -n --arg without "${DEV_BROKER_PROFILES_WITHOUT_NAMESPACES:-}" \
+  jq -n --arg without "${DEV_BROKER_PROFILES_WITHOUT_NAMESPACES:-}" --argjson apps "$CONVERTED_APPS" \
     --arg app "$GITHUB_SECRET" --arg casepair "$GITHUB_CASE_SECRET" --arg human "$GITHUB_HUMAN_SECRET" \
     --arg proxied "$GITHUB_PROXIED_SECRET" --arg kind "$GITHUB_KIND" \
     --arg read "$GITHUB_READ_PROFILE" --arg adminread "$GITHUB_ADMIN_READ_PROFILE" \
+    --arg installations "$GITHUB_INSTALLATIONS_PROFILE" --arg held "$GITHUB_HELD_PROFILE" \
     --arg owner "$GITHUB_OWNER" --arg caseowner "$GITHUB_CASE_OWNER" --arg host "$GITHUB_PROXIED_HOST" \
     '{"actions": "read", "attestations": "read", "checks": "read", "contents": "read",
       "issues": "read", "metadata": "read", "pull_requests": "read", "statuses": "read"} as $reads
@@ -311,13 +350,29 @@ else
          {name: $adminread, source: $proxied,
           github: {accounts: [$owner], value: "token", permissions: ($reads + {
             "administration": "read", "members": "read", "organization_administration": "read"})}},
+         {name: $installations, source: $proxied,
+          github: {accounts: [$owner], permissions: $reads, value: "installations"}},
+         {name: $held, source: $proxied,
+          github: {accounts: [$owner], permissions: $reads, value: "installations"}},
          {name: $casepair, github: {accounts: [$caseowner], permissions: {"contents": "read", "metadata": "read"}}},
          {name: $human, github: {accounts: [$owner], permissions: {"contents": "read", "metadata": "read"}}},
          {name: "github.demo.app", source: "github.demo",
           github: {accounts: [$owner], permissions: {"metadata": "read"}, value: "app"}}
        ]}
-     | if $without != "" then del(.namespaces) | .profiles |= map(select(.name != "github.demo.app")) else . end' \
+     | if $without != "" then del(.namespaces) | .profiles |= map(select(.name != "github.demo.app")) else . end
+     | if $apps == null then . else .policy_store = {github_apps: $apps} end' \
     >"$PROFILES_FILE"
+fi
+if [ -z "$MEMORY_SECRETS_FILE" ]; then
+  OWNERS_FILE=""
+elif [ -n "${BROKER_POLICY_GATE_OWNERS:-}" ]; then
+  echo "dev-broker: the owner table of BROKER_POLICY_GATE_OWNERS ($OWNERS_FILE) is used as it is" >&2
+else
+  jq -n --arg approver "$APPROVER_LOGIN" --arg group "group:demo-apps@$SIGNIN_DOMAIN" \
+    --arg app "$GITHUB_SECRET" --arg proxied "$GITHUB_PROXIED_SECRET" \
+    --arg casepair "$GITHUB_CASE_SECRET" --arg human "$GITHUB_HUMAN_SECRET" \
+    '{($app): $group, ($proxied): $group, ($casepair): $group, "github.demo": $group, ($human): $approver}' \
+    >"$OWNERS_FILE"
 fi
 
 ( umask 077 && od -An -N32 -tx1 /dev/urandom | tr -d ' \n' >"$SIGNIN_SECRET_FILE" )
@@ -443,6 +498,8 @@ BROKER_SERVICES="$SERVICE=$EXCHANGE_ACCOUNT" \
 BROKER_AIRLOCK_TEST_GITHUB_API_BASE="$TEST_GITHUB_URL" \
 BROKER_AIRLOCK_TEST_GITHUB_API_HOST="$TEST_GITHUB_HOST" \
 BROKER_PROFILES_FILE="$PROFILES_FILE" \
+BROKER_POLICY_GATE_PERSONS="records" \
+BROKER_POLICY_GATE_OWNERS="$OWNERS_FILE" \
 BROKER_AIRLOCK_LISTEN_ADDR="127.0.0.1:0" \
 BROKER_AIRLOCK_PROXY_URL="$PROXY_URL" \
 BROKER_AIRLOCK_CA_CERT_FILE="$CA_CERT_FILE" \
@@ -476,8 +533,14 @@ if [ -n "$API_FRONT_URL" ]; then
 fi
 await_logged_addr "broker's metrics port" 'broker metrics listening'
 METRICS_URL="http://${LOGGED_ADDR}/metrics"
-PROXY_BANNER="none  (the profiles file declares no kind and holds no dpop block, so the broker binds no proxy port)"
-if jq -e '(.kinds // []) != [] or any(.profiles[]; .proxy | type == "object" and .kind == "dpop")' "$PROFILES_FILE" >/dev/null; then
+# The broker binds its proxy port when the profiles file's rules hold a kind or a dpop block
+# (cmd/cipherd airlockListen over config.AirlockSubjects of Profiles.FileRules): a declared kind,
+# a dpop block, or, in a file that declares no kinds, any other proxy block, which the broker serves
+# behind a kind of its own (policy.ParseProfiles, the block's policyrev.PrivateKindName). A file
+# that declares kinds refuses every block but a dpop one, so any proxy block of a file that loads
+# binds the port.
+PROXY_BANNER="none  (the profiles file declares no kind and holds no proxy block, so the broker binds no proxy port)"
+if jq -e '(.kinds // []) != [] or any(.profiles[]?; .proxy | type == "object")' "$PROFILES_FILE" >/dev/null; then
   PROXY_ADDR="$(logged_addr 'airlock proxy listening' "$BROKER_LOG")"
   if [ -z "$PROXY_ADDR" ]; then
     echo "dev-broker: the broker logged its metrics address and no proxy address before it (see $BROKER_LOG)" >&2
@@ -537,10 +600,12 @@ dev-broker: ready.
   export DEV_BROKER_GITHUB_INSTALLATION=$GITHUB_INSTALLATION
   export DEV_BROKER_GITHUB_CASE_SECRET=$GITHUB_CASE_SECRET
   export DEV_BROKER_GITHUB_CASE_OWNER=$GITHUB_CASE_OWNER
-  export DEV_BROKER_GITHUB_CASE_INSTALLATIONS=$GITHUB_CASE_INSTALLATION,$GITHUB_CASE_OTHER_INSTALLATION
+  export DEV_BROKER_GITHUB_CASE_INSTALLATIONS=$GITHUB_CASE_INSTALLATION
   export DEV_BROKER_GITHUB_HUMAN_SECRET=$GITHUB_HUMAN_SECRET
   export DEV_BROKER_GITHUB_READ_PROFILE=$GITHUB_READ_PROFILE
   export DEV_BROKER_GITHUB_ADMIN_READ_PROFILE=$GITHUB_ADMIN_READ_PROFILE
+  export DEV_BROKER_GITHUB_INSTALLATIONS_PROFILE=$GITHUB_INSTALLATIONS_PROFILE
+  export DEV_BROKER_GITHUB_HELD_PROFILE=$GITHUB_HELD_PROFILE
   export DEV_BROKER_GITHUB_PROXIED_URL=$GITHUB_PROXIED_URL
   export DEV_BROKER_GITHUB_TLS_RECORDS_URL=$GITHUB_TLS_RECORDS_URL
   export DEV_BROKER_GITHUB_COMMIT=$GITHUB_COMMIT_SHA
@@ -573,7 +638,9 @@ dev-broker: ready.
   proxied github:      $GITHUB_PROXIED_URL  (the github-tls stand, the same GitHub over TLS, which a command reaches through the proxy: $PROXIED_GITHUB_WHERE; its calls at $GITHUB_TLS_RECORDS_URL)
   github answers:      $GITHUB_ANSWER_URL  (POST {"mode": "ordinary"|"refuse"|"refuse-repository"|"refuse-permissions"|"widen"|"fail-once", "repository": "<name>"}: what each token request is answered from then on; the repository is refuse-repository's own, and fail-once answers the next one 503, which the broker retries, and the rest as ordinary)
   github holds:        $GITHUB_HOLDS  (what the App's installations hold, DEV_BROKER_GITHUB_PERMISSIONS; every commit status is for $GITHUB_COMMIT_SHA)
-  profiles file:       $PROFILES_FILE  (BROKER_PROFILES_FILE: the kind $GITHUB_KIND, the namespace demo, the profile each uppercase github-app secret is served as, the two proxied ones and github.demo.app)
+  profiles file:       $PROFILES_FILE  (BROKER_PROFILES_FILE: the kind $GITHUB_KIND, the namespace demo, the profile each uppercase github-app secret is served as, the four proxied ones and github.demo.app)
+  policy store:        $POLICY_STORE_LINE
+  owner table:         ${OWNERS_FILE:-none  (the store is $SECRETS_STORE, in which this script writes no github-app secret)}  (BROKER_POLICY_GATE_OWNERS: the person or group that administers each github-app credential once the policy store decides it; the four the service owns are a group's, and $GITHUB_HUMAN_SECRET keeps the owner its tag names. BROKER_POLICY_GATE_PERSONS=records takes this stack's people from its own settings, records and policies, since it reads no directory)
   proxy:               $PROXY_BANNER
   stand-in files:      $STANDS_DIR  (this run's GitHub App key and the stands' certificate authority; the whole report in $STANDS_JSON, its log in $STANDS_LOG)
 
@@ -586,18 +653,20 @@ dev-broker: ready.
   github-app secrets $GITHUB_SECRET, whose github-owners tag names $GITHUB_OWNER, its copy
   $GITHUB_PROXIED_SECRET, which also carries the tag proxy=$GITHUB_KIND, and
   $GITHUB_CASE_SECRET, whose
-  tag names $GITHUB_CASE_OWNER, on which the App is installed twice under logins that differ
-  only in case ($GITHUB_CASE_OWNER and $GITHUB_CASE_OTHER_OWNER), so a release of it holds two
-  installations. A github-app request reaches a person only through $GITHUB_HUMAN_SECRET: a
+  tag names $GITHUB_CASE_OWNER, whose one installation of the App holds metadata alone, so the
+  cut of that profile's permissions leaves nothing and its release is refused
+  PROFILE_MINT_REFUSED. A github-app request reaches a person only through $GITHUB_HUMAN_SECRET: a
   secret the service owns is granted to that service's own sessions and denied to every other,
   and put to nobody. A grant lasts for the --ttl its request names, else 15 minutes for
   the human-tier ones and 12 hours for the agent-tier ones.
 
   Each github-app secret but $GITHUB_PROXIED_SECRET is served as the profile of its own name in
   the profiles file, whose release is the JSON of its installations, and $GITHUB_PROXIED_SECRET is
-  the source of two more: $GITHUB_READ_PROFILE and $GITHUB_ADMIN_READ_PROFILE, each $GITHUB_OWNER's
-  bare token behind the proxy under the kind $GITHUB_KIND, for GET
-  and HEAD at $GITHUB_PROXIED_URL alone. The broker asks GitHub for each profile's permissions cut
+  the source of four more, each behind the proxy under the kind $GITHUB_KIND, for GET and HEAD at
+  $GITHUB_PROXIED_URL alone: $GITHUB_READ_PROFILE and $GITHUB_ADMIN_READ_PROFILE, each $GITHUB_OWNER's
+  bare token, bound at release and decided at the grant alone, and $GITHUB_INSTALLATIONS_PROFILE and
+  $GITHUB_HELD_PROFILE, each the installations of $GITHUB_OWNER, which the proxy binds and decides for
+  each request. The broker asks GitHub for each profile's permissions cut
   to what the installation holds, names what the cut left out in the release (github_left_out)
   and in its log, and refuses a release whose cut leaves nothing but metadata of a profile that
   asks for more (PROFILE_MINT_REFUSED).

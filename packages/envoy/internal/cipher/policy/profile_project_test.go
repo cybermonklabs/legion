@@ -2,6 +2,7 @@ package policy_test
 
 import (
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
@@ -62,12 +63,12 @@ func TestAProfileOfAPrivateProjectSecretGoesOnlyToACredentialThatNamesIt(t *test
 		{"a credential naming the missing project", "GONE_READ", credential(carol, "", goneProject),
 			policy.Decision{Outcome: policy.Deny, Reason: policy.ReasonProjectMissing, Source: policytest.Source("GONE_KEY")}},
 	} {
-		got, err := set.Evaluate(c.secret, c.requester)
-		if err != nil || got != c.want {
+		got, err := set.Evaluate(c.secret, c.requester, policy.Lifetime{})
+		if err != nil || !reflect.DeepEqual(got, c.want) {
 			t.Errorf("Evaluate(%s) for %s = %+v, %v; want %+v", c.secret, c.name, got, err, c.want)
 		}
 	}
-	if _, err := set.Evaluate("PRIV_READ", policy.Requester{Operator: carol}); !errors.Is(err, policy.ErrNoProjectState) {
+	if _, err := set.Evaluate("PRIV_READ", policy.Requester{Operator: carol}, policy.Lifetime{}); !errors.Is(err, policy.ErrNoProjectState) {
 		t.Errorf("Evaluate(PRIV_READ) with no state for PRIV = %v; want ErrNoProjectState, as for PRIV_KEY", err)
 	}
 }
@@ -97,7 +98,7 @@ func TestAProfileOfAProjectChannelsSecretIsLimitedAsItsSource(t *testing.T) {
 		{"a credential naming PRIV, behind the proxy", "APP_PROXIED", credential(carol, "", privProject), policy.Automatic, ""},
 		{"a credential naming the public project, with no proxy block", "APP_READ", credential(carol, "", pubProject), policy.Automatic, ""},
 	} {
-		got, err := set.Evaluate(c.secret, c.requester)
+		got, err := set.Evaluate(c.secret, c.requester, policy.Lifetime{})
 		if err != nil || got.Outcome != c.outcome || got.Reason != c.reason {
 			t.Errorf("Evaluate(%s) for %s = %+v, %v; want %s %q", c.secret, c.name, got, err, c.outcome, c.reason)
 		}

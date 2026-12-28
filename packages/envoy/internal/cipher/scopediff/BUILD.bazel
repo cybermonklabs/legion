@@ -1,0 +1,27 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "scopediff",
+    srcs = ["scopediff.go"],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/scopediff",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/cipher/githubname",
+        "//packages/envoy/internal/cipher/policy",
+        "//packages/envoy/internal/cipher/policyrev",
+        "//packages/envoy/internal/cipher/proxyrules",
+    ],
+)
+
+go_test(
+    name = "scopediff_test",
+    size = "small",
+    srcs = ["scopediff_test.go"],
+    embed = [":scopediff"],
+    deps = [
+        "//packages/envoy/internal/cipher/policy",
+        "//packages/envoy/internal/cipher/policy/policytest",
+        "//packages/envoy/internal/cipher/policyrev",
+        "//packages/envoy/internal/cipher/proxyrules",
+    ],
+)

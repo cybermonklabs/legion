@@ -2,12 +2,16 @@ package policy
 
 import (
 	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
+	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 )
 
@@ -19,6 +23,11 @@ const profileKeyPrefix = "profile:"
 // profileKey is the key a refused profile has in Set.Refused and the name its RefusedMessage line
 // carries: "profile:" and the profile's name.
 func profileKey(name string) string { return profileKeyPrefix + name }
+
+// ApplyProfiles derives the served profiles without replacing the raw sources the conversion needs.
+func (l Loader) ApplyProfiles(set *Set) *Set {
+	return l.Profiles.apply(set, l.Configuration.Prefix, l.Configuration.UppercaseNamesOff)
+}
 
 // apply is set, the stored secrets a load or a reread read with the values Current refuses taken
 // out (withhold), with the profiles applied, which is the set Current makes live:
@@ -557,6 +566,13 @@ func ProfileKind(p *Profile, sourceTag string) string {
 //
 // It reads nothing but p and its arguments, and answers nil for a profile the load serves.
 func (p Profiles) ProxyFaults(profile *Profile, source *Secret) []ProfileFault {
+	return p.proxyFaultsUnder(profile, source, nil)
+}
+
+// proxyFaultsUnder is ProxyFaults where the kind the profile is served behind is already known:
+// a profile row's own (rowKind), which no profiles file holds and which p therefore cannot look
+// up. nil leaves the kind to the file, which is what ProxyFaults passes for a file's entry.
+func (p Profiles) proxyFaultsUnder(profile *Profile, source *Secret, known *proxyrules.Kind) []ProfileFault {
 	var faults []ProfileFault
 	fault := func(reason, detail string) { faults = append(faults, ProfileFault{reason, detail}) }
 	if profile.LoginAlias {
@@ -589,7 +605,10 @@ func (p Profiles) ProxyFaults(profile *Profile, source *Secret) []ProfileFault {
 		}
 		return faults
 	}
-	kind := p.fileRules.Kind(name)
+	kind := known
+	if kind == nil {
+		kind = p.fileRules.Kind(name)
+	}
 	if kind == nil {
 		fault(ReasonProxyKindUnknown, fmt.Sprintf("it is behind the kind %q, which is no kind of the profiles file", name))
 		return faults
@@ -627,7 +646,12 @@ func (p Profiles) ProxyFaults(profile *Profile, source *Secret) []ProfileFault {
 			fault(ReasonProfileAllowOutsideKind, fmt.Sprintf("allow rows %s are outside the kind %s's allow, and a profile narrows its kind and never widens it", strings.Join(rows, " and "), kind.Name))
 		}
 	}
-	if label, mismatch := kindMismatch(profile.Name, cmp.Or(tag, profile.ProxyKind)); mismatch {
+	// A kind of the profile's own is no label of its name, as the kind a file of no kinds makes
+	// from a proxy block is not (blockKind): the conversion writes that kind's name into the
+	// row's proxy kind, so a dotted profile that carried such a block would otherwise take a
+	// kind rule after its conversion that it never took before.
+	own := known != nil && known.Name == policyrev.PrivateKindName(profile.Name)
+	if label, mismatch := kindMismatch(profile.Name, cmp.Or(tag, profile.ProxyKind)); mismatch && !own {
 		if tag != "" {
 			fault(ReasonNameKindMismatch, fmt.Sprintf("the first label is %s, and its source %s's %s tag names %s", label, profile.Source, TagProxy, tag))
 		} else {
@@ -851,16 +875,41 @@ func kindOf(secretType string) string {
 // machine that asks whether a name is withheld from a session, the withhold's own ending of the
 // grants it covers among them (requests' withhold).
 func (s *Set) Withholds(r Requester, name string) bool {
+	return s.WithholdsServedFrom(nil, r, name)
+}
+
+// WithholdsServedFrom is Withholds where credentials says which credential a name is served from, and
+// the set says it only of a name credentials does not hold. A withhold gives it the committed rows
+// (store.ReadServedCredentials), since the set of a process behind the committed head can still serve a
+// name from the credential it has left.
+func (s *Set) WithholdsServedFrom(credentials map[string]string, r Requester, name string) bool {
 	if len(r.Withheld) == 0 {
 		return false
 	}
-	source, _ := s.profiles.SourceOf(name)
+	sourceOf := func(name string) string {
+		if credential, held := credentials[name]; held {
+			return credential
+		}
+		return s.sourceOf(name)
+	}
+	source := sourceOf(name)
 	for _, withheld := range r.Withheld {
-		if of, _ := s.profiles.SourceOf(withheld); of == source {
+		if sourceOf(withheld) == source {
 			return true
 		}
 	}
 	return false
+}
+
+// sourceOf is the credential the set serves name from: the credential of its row where the policy
+// store serves it, and the profiles file's source otherwise, which is name itself for a name that
+// is no profile (Profiles.SourceOf).
+func (s *Set) sourceOf(name string) string {
+	if credential, held := s.cedarSourceOf(name); held {
+		return credential
+	}
+	source, _ := s.profiles.SourceOf(name)
+	return source
 }
 
 // notServed is Evaluate's error for a name the set does not serve for a reason the profiles file
@@ -903,4 +952,977 @@ func (s *Set) unservedError(name string) error {
 		text = name + " " + ErrServedOnlyAsProfiles.Error() + ", and each of them is refused: " + strings.Join(profiles, ", ")
 	}
 	return &notServed{kind: ErrServedOnlyAsProfiles, text: text}
+}
+
+// ReasonBindingProfile is why a request by name for a binding profile is refused: a profile row
+// that carries a BindingAppID binds a GitHub App for the App-operations route, so the set serves
+// it to no grant and it signs no App JSON Web Token; only that route reads it.
+const ReasonBindingProfile = "binding-profile"
+
+// ReasonCredentialNotInPolicyStore is why a stored secret of a GitHub App type is refused once the
+// policy store holds the GitHub App credentials: a credential's policy is its row, written through
+// the checked write path, and a secret with no row has none. The store holds no row before the
+// github-apps conversion commits, so this refuses nothing then.
+const ReasonCredentialNotInPolicyStore = "credential-not-in-policy-store"
+
+// ReasonProfileNotInPolicyStore is why a name whose credential the policy store serves is served
+// to nobody: the credential's row is there and no profile row holds this name, because the
+// change that removed it left the credential in place. The profiles-file entry that used to
+// answer the name is superseded and answers nothing, so without this refusal the name would stop
+// being served with nothing written down to say so.
+const ReasonProfileNotInPolicyStore = "profile-not-in-policy-store"
+
+// ReasonCredentialNotGitHubApp is why a credential of the policy store is served to nobody though
+// the store holds a secret of its name: that secret's own type is no GitHub App's. The type is the
+// store's to say and never the row's (credentialLocation), so the row's type is no way round it.
+const ReasonCredentialNotGitHubApp = "credential-not-github-app"
+
+// ReasonProfileRowUnreadable is why a profile row of the policy store serves nothing: its GitHub
+// scope or its allow is not the JSON its column holds. The write path writes neither, so the name
+// is refused rather than served with a scope the store did not state.
+const ReasonProfileRowUnreadable = "profile-row-unreadable"
+
+// SupersededProfileMessage is the line Current writes, at INFO, once for each profiles-file entry
+// whose source the policy store serves: that credential's policy is its rows now, so the entry
+// decides nothing and the deployment drops it with the file. It names profile and credential.
+const SupersededProfileMessage = "broker: a profiles-file entry is superseded by the policy store"
+
+// cedarIndex is the policy store's rows of one revision, indexed once when the set is built: each
+// credential row by its name, each profile row by its name, and each credential's profile names in
+// row order. Every reader of a served name goes through it, so no decision clones the snapshot's
+// rows.
+type cedarIndex struct {
+	credentials map[string]policyrev.CredentialRow
+	profiles    map[string]policyrev.ProfileRow
+	of          map[string][]string
+	// locations is where the store keeps each credential's secret, by credential name, in
+	// Secret.Source form (credentialLocation): what every name of that credential is served from,
+	// and what the App-operations route signs as that App from (Set.CredentialSource). A
+	// credential whose only profile is a binding profile is served to no grant, so no served
+	// Secret records its location. serveFromRows fills it, on the index it builds for each set it
+	// publishes, for every credential row the listing holds one GitHub App for and for no other:
+	// a credential missing here is read by nobody.
+	locations map[string]string
+	// rows is how many rows the revision holds in all, which is zero for every revision before
+	// the github-apps conversion commits: a set of one of those folds no Cedar digest into its
+	// Version (withCedarVersion), so it is the Version the profiles file and the tags alone give.
+	rows int
+}
+
+func newCedarIndex(rows policyrev.Rows) *cedarIndex {
+	index := &cedarIndex{
+		credentials: make(map[string]policyrev.CredentialRow, len(rows.Credentials)),
+		profiles:    make(map[string]policyrev.ProfileRow, len(rows.Profiles)),
+		of:          make(map[string][]string, len(rows.Credentials)),
+		locations:   make(map[string]string, len(rows.Credentials)),
+		rows:        len(rows.Credentials) + len(rows.Profiles) + len(rows.Policies),
+	}
+	for _, row := range rows.Credentials {
+		index.credentials[row.Name] = row
+	}
+	for _, row := range rows.Profiles {
+		index.profiles[row.Name] = row
+		index.of[row.Credential] = append(index.of[row.Credential], row.Name)
+	}
+	return index
+}
+
+// credentialRowOf is the credential row the policy store serves name from, and false where it
+// serves name from none: the row of name itself, or the row of the credential of the profile row
+// of that name.
+func (s *Set) credentialRowOf(name string) (policyrev.CredentialRow, bool) {
+	if s.cedar == nil {
+		return policyrev.CredentialRow{}, false
+	}
+	if row, held := s.cedar.credentials[name]; held {
+		return row, true
+	}
+	if profile, held := s.cedar.profiles[name]; held {
+		row, credential := s.cedar.credentials[profile.Credential]
+		return row, credential
+	}
+	return policyrev.CredentialRow{}, false
+}
+
+// cedarSourceOf is the credential the policy store serves name from, and false for a name it
+// serves from none.
+func (s *Set) cedarSourceOf(name string) (string, bool) {
+	if s.cedar == nil {
+		return "", false
+	}
+	if profile, held := s.cedar.profiles[name]; held {
+		return profile.Credential, true
+	}
+	if _, held := s.cedar.credentials[name]; held {
+		return name, true
+	}
+	return "", false
+}
+
+// cedarProfilesOf is the profile rows of credential by name, in row order, and nil where the
+// policy store holds no row of it.
+func (s *Set) cedarProfilesOf(credential string) []string {
+	if s.cedar == nil {
+		return nil
+	}
+	return s.cedar.of[credential]
+}
+
+// credentialLocation is the Source of every name a credential row serves, its type and its address
+// both: what the listing says of the one secret that holds the credential's name. The row decides
+// neither. One that records another type, or the address of another owner's secret, changes nothing,
+// and its credential goes on being served from its own. why is the reason the credential is served to
+// nobody, and its rows' addresses are read for none of these:
+//
+//   - the listing holds no secret of the name, or more than one, so there is nothing to read or no
+//     saying which;
+//   - the row's name is no secret's name (NameToSlug), which slugOf would fold onto the slug of
+//     another;
+//   - the secret is no GitHub App (ReasonCredentialNotGitHubApp).
+//
+// Where a secret is kept is a fact about the store and not policy. A deployment that moves its
+// store to another prefix lists the same credential under the new one, and a release reads the
+// served source and never the grant's frozen one (requests' readSource). A move with no second
+// prefix ends the grants made before it, since their frozen source no longer counts as the served
+// one (sourceRule.counts), and so does a secret that becomes the other type of GitHub App. A
+// profile's fingerprint reads no location (ProfileContent takes the credential's attributes alone),
+// so a move ends no grant that a second prefix carries.
+//
+// It reads the listing's observations and not raw's served secrets, which hold no secret a tag
+// rule refused: a moved credential's stale tags decide nothing, and its location least of all.
+func credentialLocation(raw *Set, file Profiles, row policyrev.CredentialRow, prefix string) (location string, why Refusal) {
+	entry := Profile{Name: row.Name, Source: row.Name}
+	slug, err := NameToSlug(row.Name)
+	if err != nil {
+		fault := file.SourceMissingFault(&entry, "", "")
+		return "", Refusal{Reason: fault.Reason, Owner: row.Attributes.Owner, Detail: fault.Detail}
+	}
+	listed := raw.observed[prefix+slug]
+	if listed == nil || len(listed.Duplicates) != 0 {
+		return "", file.sourceMissing(&entry, raw, prefix)
+	}
+	kind := TypeFromTags(listed.Tags)
+	if !ActsAsGitHubApp(kind) {
+		return "", Refusal{Reason: ReasonCredentialNotGitHubApp, Owner: row.Attributes.Owner,
+			Detail: fmt.Sprintf("the policy store holds %s as a GitHub App, and its stored secret has the type %q", row.Name, kind)}
+	}
+	return TypeSource(kind, listed.Source), Refusal{}
+}
+
+// serveFromRows is applied, the set the profiles file left, with every name the policy store
+// serves taken from its rows instead:
+//
+//   - each profile row of a credential row is served as a Secret of that credential's attributes
+//     and the row's own scope, tier and proxy kind, at its credential's value version;
+//   - a binding profile (a row carrying BindingAppID) is served to no grant and refused
+//     ReasonBindingProfile;
+//   - a row under the name of a capability the broker mints (Profiles.Mints) is served to nobody and
+//     refused ReasonProfileMinted, whichever of the two was there first, and the file's binding of
+//     that capability stays as it is (rowRules);
+//   - a credential's own name is served to nobody: an uppercase one is served only through its
+//     rows (ErrServedOnlyAsProfiles) and a dotted one with access-word rows names them
+//     (ReasonGitHubAppByName), as each is answered before the conversion;
+//   - a stored secret of a GitHub App type with no credential row is refused
+//     ReasonCredentialNotInPolicyStore, and so is each profile of it;
+//   - a profiles-file entry of a moved credential is served no longer and is named in
+//     supersededProfiles, which Current logs once.
+//
+// A moved credential's own tags decide nothing once its row is written: its policy is the row,
+// and the loader's tag rules read the stored secret for its value alone, so a tag the rules
+// refuse (valueUnreadable names the refusals that are not tag rules) leaves its rows serving and
+// writes no refusal of its id. The rows carry what the tags said at the conversion, so a retag
+// after it changes no decision, no bound and no refused line. The type tag is the exception: it is
+// no policy but what the stored secret is, and it is read from the store alone (credentialLocation).
+//
+// raw is the set before the profiles were applied, whose versions are keyed by each stored
+// secret's own name: a profile row takes its credential's value version, as a file profile takes
+// its source's, so a value the decoder refuses refuses every name of that credential.
+//
+// The policy store holds no row until the github-apps conversion commits, so until then this
+// changes nothing the profiles file left, and that file and the tag rules decide. converted is what
+// decides that, and not the revision's row count: a deployment whose profiles file states that it
+// has no App commits a conversion that moves none, and an owner's change can take every row out of
+// a converted store, so a revision of no rows may be of either side. The two must answer
+// differently: after a conversion, a GitHub App secret with no credential row is refused
+// credential-not-in-policy-store until its owner writes one with agent-secrets policy propose;
+// before one, every name is the profiles file's and the tag rules' to decide.
+//
+// A revision that holds any row has converted, whatever converted says (hasConverted), so a change
+// that removes the last credential row still refuses that credential's App names rather than
+// handing them back to the tag rules.
+func serveFromRows(raw, applied *Set, file Profiles, policies CredentialPolicies, prefix string, judge, converted bool) *Set {
+	rows := policies.Rows()
+	index := newCedarIndex(rows)
+	converted = hasConverted(converted, rows)
+	if !converted {
+		with := *applied
+		with.policies, with.cedar, with.judgeEnabled, with.converted = policies, index, judge, false
+		withCedarVersion(&with, index, policies)
+		return &with
+	}
+	served, versions := maps.Clone(applied.Secrets), maps.Clone(applied.versions)
+	refused, byName := maps.Clone(applied.Refused), maps.Clone(applied.profileRefused)
+	if versions == nil {
+		versions = map[string]string{}
+	}
+	if refused == nil {
+		refused = map[string]Refusal{}
+	}
+	if byName == nil {
+		byName = map[string]Refusal{}
+	}
+	// moved is the Source of each stored secret whose name a credential row holds, as the loader
+	// serves it: what the profiles file served from one of those is the policy store's now. A row
+	// is matched to its secret by name, so no row takes another secret's names away.
+	moved := make(map[string]bool, len(index.credentials))
+	unserved := make(map[string]Refusal)
+	for name, row := range index.credentials {
+		if secret, listed := raw.Secrets[name]; listed {
+			moved[secret.Source] = true
+		}
+		if location, why := credentialLocation(raw, file, row, prefix); why.Reason == "" {
+			index.locations[name] = location
+		} else {
+			unserved[name] = why
+		}
+	}
+	var superseded []string
+	for name, secret := range applied.Secrets {
+		if !moved[secret.Source] {
+			continue
+		}
+		delete(served, name)
+		delete(versions, name)
+		if file.Lookup(name) != nil {
+			superseded = append(superseded, name)
+		}
+		if _, row := index.profiles[name]; !row {
+			// Its credential moved and the policy store holds no profile row of this name, so
+			// nothing serves it: the entry that did is superseded and the row that would have
+			// replaced it is gone. A name that stops being served says why, here as everywhere.
+			refusal := Refusal{Reason: ReasonProfileNotInPolicyStore, Owner: secret.Owner, SupersededBy: secret.SupersededBy,
+				Detail: "the policy store serves " + secret.Source + " and holds no profile row named " + name}
+			refused[profileKey(name)] = refusal
+			byName[name] = refusal
+		}
+	}
+	// private is the kind of its own each served row carries (policyrev.ProfileRow.PrivateKind),
+	// in name order. The profiles file declares none of them, so without this the set's rules
+	// would bind such a profile to a kind they do not hold: the proxy would find no hosts for it
+	// and the broker would hand the caller the credential itself. They are the set's rules' alone
+	// and are not Set.Kinds, which is what the file declares and GET /v1/settings lists.
+	var private []proxyrules.Kind
+	for _, name := range slices.Sorted(maps.Keys(index.profiles)) {
+		row := index.profiles[name]
+		credential, held := index.credentials[row.Credential]
+		if !held {
+			continue
+		}
+		delete(served, name)
+		delete(versions, name)
+		owner := credential.Attributes.Owner
+		if file.Mints(name) {
+			byName[name] = Refusal{Reason: ReasonProfileMinted, Owner: owner,
+				Detail: "the broker mints and holds the capability of this name, so no profile of the policy store is served by it"}
+			continue
+		}
+		if row.BindingAppID != "" {
+			byName[name] = Refusal{Reason: ReasonBindingProfile, Owner: owner,
+				Detail: "it binds a GitHub App for App operations and is served to no grant"}
+			continue
+		}
+		refusal, unreadable := unserved[row.Credential]
+		if !unreadable {
+			refusal, unreadable = credentialValueRefusal(raw, file, row.Credential, prefix)
+		}
+		if unreadable {
+			// The listing holds no one GitHub App under the credential's name (credentialLocation),
+			// this process refuses its value, or the store holds no value of it to read: its rows are
+			// refused with that reason, as a file profile of it is (Profiles.serve). Every other refusal of
+			// the stored secret is a tag rule the row replaced.
+			byName[name] = refusal
+			continue
+		}
+		secret, err := secretOfRows(credential, row, file, policies, index.locations[row.Credential])
+		if err != nil {
+			byName[name] = Refusal{Reason: ReasonProfileRowUnreadable, Owner: owner, Detail: err.Error()}
+			continue
+		}
+		served[name] = secret
+		if own := ownKindOf(row, credential.Attributes, file); own != nil {
+			private = append(private, *own)
+		}
+		if version, listed := raw.versions[credential.Name]; listed {
+			versions[name] = version
+		}
+		delete(byName, name)
+		delete(refused, profileKey(name))
+	}
+	for _, name := range slices.Sorted(maps.Keys(index.credentials)) {
+		// A credential is served through its profile rows alone, so its own name is served only
+		// where a profile row holds that name, which is the shape every uppercase App the broker
+		// releases is served in (policytest.AppProfile, Profiles.serve's own exemption). A bare
+		// credential — one no profile row names — is served to nobody.
+		if _, profile := index.profiles[name]; !profile {
+			delete(served, name)
+			delete(versions, name)
+		}
+		// Its own id loses the refusal a tag rule left, which the row replaced; a refusal of the
+		// value itself stays, so a credential whose value this process cannot read keeps its
+		// RefusedMessage line and its broker_unservable_secrets series. So does one the listing
+		// holds as no GitHub App, whose stored secret the loader may have found no fault with. A
+		// grant that stops working must never do so with no refusal recorded anywhere.
+		if why, nowhere := unserved[name]; nowhere {
+			if why.Reason == ReasonCredentialNotGitHubApp {
+				refused[prefix+slugOf(name)] = why
+			}
+		} else if _, unreadable := credentialValueRefusal(raw, file, name, prefix); !unreadable {
+			delete(refused, prefix+slugOf(name))
+		}
+		owner := index.credentials[name].Attributes.Owner
+		switch rows := index.of[name]; {
+		case len(rows) == 0:
+			byName[name] = Refusal{Reason: ReasonGitHubAppByName, Owner: owner, Detail: "the policy store holds no profile of it"}
+		case hasWordRows(index, name):
+			byName[name] = Refusal{Reason: ReasonGitHubAppByName, Owner: owner, Detail: appWordsDetail(name)}
+		default:
+			// A profile of the credential's own name keeps the refusal its row earned above.
+			if _, profile := index.profiles[name]; !profile {
+				delete(byName, name)
+			}
+		}
+	}
+	for name, secret := range applied.Secrets {
+		if !ActsAsGitHubApp(secret.Type()) {
+			continue
+		}
+		credential, key := name, prefix+slugOf(name)
+		if secret.Profile != nil {
+			credential, key = secret.Profile.Source, profileKey(name)
+		}
+		if _, held := index.credentials[credential]; held {
+			continue
+		}
+		delete(served, name)
+		delete(versions, name)
+		refusal := Refusal{Reason: ReasonCredentialNotInPolicyStore, Owner: secret.Owner, SupersededBy: secret.SupersededBy,
+			Detail: "the policy store holds no credential row for " + credential + "; its owner writes one with agent-secrets policy propose"}
+		refused[key] = refusal
+		byName[name] = refusal
+	}
+	// The loop above reaches only what the profiles file left served. A stored App that no profile
+	// names was already taken out by Profiles.apply, refused github-app-by-name, so its owner would
+	// be told that no profile names it when what is missing is its policy row. After the
+	// conversion every stored App with no credential row is refused for that, under its own id.
+	// An App already refused under the profile key of its own name keeps that one refusal, so
+	// broker_unservable_secrets counts it once, and a name a profile row holds is the policy
+	// store's to serve.
+	for name, secret := range raw.Secrets {
+		if !ActsAsGitHubApp(secret.Type()) {
+			continue
+		}
+		if _, held := index.credentials[name]; held {
+			continue
+		}
+		if _, row := index.profiles[name]; row {
+			continue
+		}
+		if _, asProfile := refused[profileKey(name)]; asProfile {
+			continue
+		}
+		refusal := Refusal{Reason: ReasonCredentialNotInPolicyStore, Owner: secret.Owner, SupersededBy: secret.SupersededBy,
+			Detail: "the policy store holds no credential row for " + name + "; its owner writes one with agent-secrets policy propose"}
+		refused[prefix+slugOf(name)] = refusal
+		byName[name] = refusal
+	}
+	next := *applied
+	next.Secrets, next.Refused, next.versions = served, refuseTaken(refused, raw, index, file, prefix), versions
+	out := setOf(applied.profiles, &next)
+	out.rules = rowRules(applied.profiles, served, index.profiles, private)
+	slices.Sort(superseded)
+	out.profiles, out.profileRefused, out.redundantProxy = applied.profiles, byName, applied.redundantProxy
+	out.policies, out.cedar, out.supersededProfiles = policies, index, superseded
+	out.judgeEnabled, out.converted = judge, converted
+	withCedarVersion(out, index, policies)
+	return out
+}
+
+// hasConverted is the one statement of whether a revision has converted: the store records its
+// conversion, or the revision holds any row at all, since only a conversion and the changes after
+// it write rows. A set (Set.Unconverted), a load (cedarFor) and the identity a revision commits
+// under (revisionCandidate, inputs.over) all read it here, so no two of them can disagree, and a
+// caller that read no record cannot make a revision with rows answer unconverted, which would
+// bring the tag rules back beside those rows.
+func hasConverted(recorded bool, rows policyrev.Rows) bool {
+	return recorded || len(rows.Credentials) != 0 || len(rows.Profiles) != 0 || len(rows.Policies) != 0
+}
+
+// rowRules is the set's proxy rules where the policy store serves profiles of its own: the file's
+// rules, with the kind that an entry's proxy block made (policyrev.PrivateKindName) taken out for each
+// name a profile row holds, and the rows' own kinds and bindings in its place. Nothing of such a name
+// comes from the file: an entry left in the file beside its row must not widen it, narrow it or bind it
+// another way, and a kind the file made and a kind the row carries must never both be here under one
+// name, which an order alone would hide. Every other kind of the file stays as it was: the kinds it
+// declares and the blocks of entries that did not move.
+//
+// So does every binding of the file, each of which is a capability's: the broker mints that credential,
+// and a row under its name would otherwise send a stored one in its place. Such a row (Profiles.Mints)
+// gives nothing here and takes nothing out.
+func rowRules(file Profiles, served map[string]Secret, rows map[string]policyrev.ProfileRow, private []proxyrules.Kind) proxyrules.Rules {
+	ofRows := make(map[string]bool, len(rows))
+	for name := range rows {
+		if !file.Mints(name) {
+			ofRows[policyrev.PrivateKindName(name)] = true
+		}
+	}
+	rules := proxyrules.Rules{Kinds: make([]proxyrules.Kind, 0, len(file.fileRules.Kinds)+len(private))}
+	for i, kind := range file.fileRules.Kinds {
+		// The kinds the file declares are the deployment's own and stay whatever moved; the
+		// kinds after them are the ones its entries' proxy blocks made (readsBlocks).
+		if i >= file.declared && ofRows[kind.Name] {
+			continue
+		}
+		rules.Kinds = append(rules.Kinds, kind)
+	}
+	rules.Kinds = append(rules.Kinds, private...)
+	rules.Names = append(rules.Names, file.fileRules.Names...)
+	for _, name := range slices.Sorted(maps.Keys(served)) {
+		secret := served[name]
+		if secret.Proxy == "" {
+			continue
+		}
+		if _, row := rows[name]; !row {
+			// A name the file serves behind a dpop block is that block's inline binding alone,
+			// as it is for a set the profiles' apply built (Profiles.proxyRules).
+			if held := file.Lookup(name); held != nil && held.Proxy != nil {
+				continue
+			}
+		}
+		rules.Names = append(rules.Names, proxyrules.Binding{Name: name, Kind: secret.Proxy, Way: secret.Way, Allow: secret.ProxyAllow()})
+	}
+	return rules
+}
+
+// KindsOnly is this profiles file's declared kinds and its capabilities' bindings, with none of its
+// entries that a stored credential is served through. That is what the change that follows a conversion
+// leaves: the conversion moves each such entry's profile into a row, and the next file deletes the
+// entry. The rows a conversion would commit are checked against this rather than against the file as it
+// stands, so a profile the file still covers today is weighed by what will hold it tomorrow
+// (Loader.CheckRows).
+func (p Profiles) KindsOnly() Profiles {
+	declared := p.Kinds()
+	return Profiles{fileRules: proxyrules.Rules{Kinds: declared, Names: p.fileRules.Names}, declared: len(declared), kindAllow: p.kindAllow}
+}
+
+// RulesWith is the rules a broker starts its proxy on, before any secret is listed: the file's
+// (FileRules) and, for the profiles of rows, each row's own kind in place of all the file gives its
+// name (rowRules). It binds no stored secret's name. stored is the profiles whose own kind is
+// there, in rows' order.
+//
+// A row the set would serve to nobody for what the row holds, or for having a capability's name
+// (Mints), gives no kind, so the hosts the proxy's certificate signs for are never wider than what is
+// served. One refused for its stored secret still does: that secret can be served later without a
+// restart. Rows of no profile, which is a deployment that has not converted, answer the file's rules as
+// they are.
+func (p Profiles) RulesWith(rows policyrev.Rows) (rules proxyrules.Rules, stored []string) {
+	if len(rows.Profiles) == 0 {
+		return p.fileRules, nil
+	}
+	credentials := make(map[string]policyrev.CredentialAttributes, len(rows.Credentials))
+	for _, credential := range rows.Credentials {
+		credentials[credential.Name] = credential.Attributes
+	}
+	profiles := make(map[string]policyrev.ProfileRow, len(rows.Profiles))
+	var private []proxyrules.Kind
+	for _, row := range rows.Profiles {
+		profiles[row.Name] = row
+		if p.Mints(row.Name) {
+			continue
+		}
+		a, held := credentials[row.Credential]
+		if !held {
+			continue
+		}
+		if _, _, err := ProfileServedAs(row, a, p, 0); err != nil {
+			continue
+		}
+		if own := ownKindOf(row, a, p); own != nil {
+			private, stored = append(private, *own), append(stored, row.Name)
+		}
+	}
+	return rowRules(p, nil, profiles, private), stored
+}
+
+// credentialValueRefusal is the refusal every profile row of credential carries where this
+// process cannot read that credential's stored value, and false where it can. The policy store
+// holds the credential's policy, so the stored secret is read for its value alone: a refusal the
+// value itself earns (valueUnreadable) refuses the rows, worded as a file profile of the source
+// is worded (Profiles.sourceMissing), and every other refusal, each of which a tag earned, leaves
+// the rows serving.
+func credentialValueRefusal(raw *Set, file Profiles, credential, prefix string) (Refusal, bool) {
+	if _, served := raw.Secrets[credential]; served {
+		return Refusal{}, false
+	}
+	id := prefix + slugOf(credential)
+	if _, waits := raw.Pending[id]; !waits {
+		refusal, refused := raw.Refused[id]
+		if refused && !valueUnreadable(refusal.Reason) {
+			return Refusal{}, false
+		}
+		if !refused && raw.observed[id] != nil {
+			// The store lists the secret and the load neither served nor refused it, which is a
+			// classification this set does not hold: the rows decide, as for any other tag rule.
+			return Refusal{}, false
+		}
+	}
+	entry := Profile{Name: credential, Source: credential}
+	return file.sourceMissing(&entry, raw, prefix), true
+}
+
+// valueUnreadable reports whether reason, a refusal of a moved credential's stored secret, is one
+// this process cannot read a value under: it refuses the value itself (ReasonValueMalformed), the
+// store holds no current version of it (ReasonNoCurrentValue), it cannot decrypt it
+// (ReasonNotOnAgentSecretsKey), or more than one secret of the store holds the name, so none of
+// them is the credential's value (ReasonNameDuplicated). Every other refusal names a tag, and a
+// moved credential's tags decide nothing.
+func valueUnreadable(reason string) bool {
+	switch reason {
+	case ReasonValueMalformed, ReasonNoCurrentValue, ReasonNotOnAgentSecretsKey, ReasonNameDuplicated:
+		return true
+	}
+	return false
+}
+
+// withCedarVersion folds the revision's policy rows into the set's Version: equal versions are
+// equal policies, and a change of the policy store moves no secret of the secret store, so
+// without this a change that removes a permit would leave every live grant of its name
+// re-checked by nothing (requests' release reads the version to decide whether to re-check). A
+// revision that holds no row folds nothing, so every process before the conversion computes the
+// version that the same secrets give with no policy store.
+func withCedarVersion(set *Set, index *cedarIndex, policies CredentialPolicies) {
+	digest := policies.Digest()
+	if index.rows == 0 || digest == "" {
+		return
+	}
+	sum := sha256.Sum256([]byte(set.Version + "\tcedar=" + digest + "\n"))
+	set.Version = hex.EncodeToString(sum[:])
+}
+
+// hasWordRows reports whether the policy store holds an access-word profile row of the credential
+// app (AccessWords): the rows a dotted github-app credential of the first label github converts
+// to, which its own name is refused in favour of.
+func hasWordRows(index *cedarIndex, app string) bool {
+	for _, word := range accessWordList {
+		if _, held := index.profiles[app+"."+word.word]; held {
+			return true
+		}
+	}
+	return false
+}
+
+// profileOfRow is the Profile a profile row is served as: its name, its credential, its tier, and
+// the GitHub scope, allow and proxy kind its columns hold. It reads no profiles-file entry: the
+// requesters and the grant cap a file entry carried moved into the converted policies, and a
+// profile the policy store serves takes no moved input from the file it replaced.
+func profileOfRow(row policyrev.ProfileRow) (Profile, error) {
+	profile := Profile{Name: row.Name, Source: row.Credential, Tier: row.Tier, ProxyKind: row.ProxyKind}
+	github, err := scopeOfRow(row)
+	if err != nil {
+		return Profile{}, err
+	}
+	if github == nil {
+		return Profile{}, errors.New("its row holds no GitHub scope")
+	}
+	profile.GitHub = github
+	if profile.Allow, err = allowOfRow(row); err != nil {
+		return Profile{}, err
+	}
+	return profile, nil
+}
+
+// scopeOfRow is the GitHub scope the row's github column holds, and nil for a column that is null
+// or absent. It reads the column as the profiles file's parser reads the same member
+// (decodeColumn): a name the member does not declare refuses the row, at any depth, rather than
+// being dropped. A row holding "repository" where "repositories" belongs would otherwise be
+// served as the scope the store does not hold — every repository of the installation — so the
+// name is refused and its profile is served to nobody.
+func scopeOfRow(row policyrev.ProfileRow) (*GitHubBlock, error) {
+	var github *GitHubBlock
+	if err := decodeColumn("github", row.GitHub, &github); err != nil {
+		return nil, fmt.Errorf("its GitHub scope is not the scope its row holds: %w", err)
+	}
+	return github, nil
+}
+
+// allowOfRow is the proxy allow the row's allow column holds, read as scopeOfRow reads the scope:
+// nil for a column that is null or absent, which allows every method and path, and an empty list
+// for one holding [], which allows none, so the two are never one.
+func allowOfRow(row policyrev.ProfileRow) ([]proxyrules.Allow, error) {
+	var allow []proxyrules.Allow
+	if err := decodeColumn("allow", row.Allow, &allow); err != nil {
+		return nil, fmt.Errorf("its proxy allow is not the allow its row holds: %w", err)
+	}
+	return allow, nil
+}
+
+// rowKind is the proxy kind the row is served behind, and nil for a profile behind no proxy: the
+// row's own private kind or the kind of the deployment's declared kinds its proxy kind names
+// (policyrev.ProfileRow.Kind), weighed against its credential's converted proxy tag. The kinds
+// are those the profiles file declares (Profiles.Kinds) and never those it makes from a proxy
+// block, which go when the profile's entry leaves the file: a row carries its own copy of such a
+// kind, so what it is served behind does not change with the file.
+//
+// A binding profile serves no credential, so it asks for no kind; a row that both binds an App and
+// names a kind is refused, since nothing says which of the two it is.
+func rowKind(row policyrev.ProfileRow, a policyrev.CredentialAttributes, kinds Profiles) (*proxyrules.Kind, error) {
+	if row.BindingAppID != "" {
+		if row.ProxyKind != "" {
+			return nil, fmt.Errorf("it binds the GitHub App %s and names the proxy kind %q, and a binding profile serves no credential", row.BindingAppID, row.ProxyKind)
+		}
+		return nil, nil
+	}
+	return row.Kind(a.Legacy[TagProxy], kinds.Kinds())
+}
+
+// privateKindOf is kind where it is the row's own — one the profiles file does not declare, so
+// nothing outside the row holds it — and nil where the file declares it or the row is behind no
+// proxy. The row's column is not read for this: a column holding null, or holding a kind the file
+// also declares, is refused or read as none by the resolver (policyrev.ProfileRow.Kind), so one
+// row never means two things here either.
+func privateKindOf(kind *proxyrules.Kind, kinds Profiles) *proxyrules.Kind {
+	if kind == nil || slices.ContainsFunc(kinds.Kinds(), func(k proxyrules.Kind) bool { return k.Name == kind.Name }) {
+		return nil
+	}
+	return kind
+}
+
+// ownKindOf is the kind of its own a row is served behind, and nil for a row behind no kind or
+// behind one the profiles file declares, and for a row whose kind cannot be read.
+func ownKindOf(row policyrev.ProfileRow, a policyrev.CredentialAttributes, kinds Profiles) *proxyrules.Kind {
+	kind, err := rowKind(row, a, kinds)
+	if err != nil {
+		return nil
+	}
+	return privateKindOf(kind, kinds)
+}
+
+// ProfileServedAs is the profile a row is served as and the facts beyond it that its fingerprint
+// reads: the kind it is served behind, that kind's allow and, for a kind of the row's own, that
+// kind whole; its credential's proxy-narrowed mode and its judge seconds. The kind comes from the
+// row and the credential's converted proxy tag (rowKind), never from a live tag read and never
+// from the profiles file's entry for the name. A kind the row names and nothing defines refuses
+// the row: a credential behind the proxy whose limits cannot be read goes nowhere, rather than
+// being handed over as a raw token.
+func ProfileServedAs(row policyrev.ProfileRow, a policyrev.CredentialAttributes, kinds Profiles, judge uint32) (Profile, servedAs, error) {
+	profile, err := profileOfRow(row)
+	if err != nil {
+		return Profile{}, servedAs{}, err
+	}
+	kind, err := rowKind(row, a, kinds)
+	if err != nil {
+		return Profile{}, servedAs{}, err
+	}
+	served := servedAs{narrowed: a.Legacy[TagProxyNarrowed] == ProxyNarrowedTrue}
+	if kind != nil {
+		served.kind, served.kindAllow, served.judge = kind.Name, allowForm(kind.Allow), judge
+		if own := privateKindOf(kind, kinds); own != nil {
+			whole, err := policyrev.EncodePrivateKind(*own)
+			if err != nil {
+				return Profile{}, servedAs{}, fmt.Errorf("its own proxy kind is not one this broker can serve: %w", err)
+			}
+			served.privateKind = string(whole)
+		}
+	}
+	return profile, served, nil
+}
+
+// ReasonProfileBlockInvalid is why a profile row's GitHub scope is refused: the scope its column
+// holds is not a scope at all — an account that is no GitHub login, a permission at a level
+// GitHub does not give, no metadata read, a repository of an account it does not name. The
+// profiles file's parser holds a file entry to the same shape (GitHubBlock.check); a row reaches
+// no parser, so the checked write path holds it to that shape here.
+const ReasonProfileBlockInvalid = "profile-block-invalid"
+
+// CheckProfileRow is the zero ProfileFault for a profile row the policy store can serve from its
+// credential's row, and otherwise the first fault that refuses it: what Profiles.serve runs for a
+// file entry, in serve's order, over a row. The checked write path runs it before it
+// commits, so a row an owner proposes is held to the rules the file's entries are held to.
+//
+// It is not Profiles.serve and it is not the file parser. serve's first two rules read a whole
+// Set — the source is a stored secret it serves, and no stored secret holds the profile's name —
+// which a change of the policy store does not have and its caller checks against the rows. And a
+// row must never go through ParseProfiles: a converted access word such as github.legion.read is
+// exactly the name that parser reserves (ProfileNameFault, ReasonNameIsAccessWord), so every
+// converted profile would be refused as invalid.
+//
+// Two of TagRules' rules read what the conversion moved out of the tags and into the credential's
+// permits: who may ask for the name, and its grant cap. No row carries either, so those two are
+// the policy text's to keep and this answers no fault for them; every other tag rule is weighed
+// here, the row's own tier over its credential's.
+func CheckProfileRow(row policyrev.ProfileRow, credential policyrev.CredentialRow, kinds Profiles, judge uint32) ProfileFault {
+	profile, _, err := ProfileServedAs(row, credential.Attributes, kinds, judge)
+	if err != nil {
+		return ProfileFault{Reason: ReasonProfileRowUnreadable, Detail: err.Error()}
+	}
+	if err := profile.GitHub.check(func(field, why string) error { return fmt.Errorf("%s %s", field, why) }); err != nil {
+		return ProfileFault{Reason: ReasonProfileBlockInvalid, Detail: err.Error()}
+	}
+	for i, allow := range profile.Allow {
+		// A row's operation, which the decision does not read and the proxy holds the body to,
+		// as the file's parser holds an entry's allow row to it (ParseProfiles).
+		if err := proxyrules.CheckRow(allow); err != nil {
+			return ProfileFault{Reason: ReasonProfileBlockInvalid, Detail: fmt.Sprintf("allow[%d] %s", i, strings.TrimPrefix(err.Error(), "allow row "))}
+		}
+	}
+	kind, _ := rowKind(row, credential.Attributes, kinds)
+	if faults := profileCredentialFaults(profile, credential, kinds, kind); len(faults) != 0 {
+		return faults[0]
+	}
+	return ProfileFault{}
+}
+
+// CheckProfileRowAgainstCredential is the first fault of the part of CheckProfileRow that a
+// credential row can move: every rule that reads the credential, and none that reads the profile
+// row alone.
+func CheckProfileRowAgainstCredential(row policyrev.ProfileRow, credential policyrev.CredentialRow, kinds Profiles, judge uint32) ProfileFault {
+	if faults := CheckProfileRowCredentialFaults(row, credential, kinds, judge); len(faults) != 0 {
+		return faults[0]
+	}
+	return ProfileFault{}
+}
+
+// CheckProfileRowCredentialFaults is every fault of those rules, not the first. The checked write
+// path compares the whole list with the list the credential gave before a change: a row that
+// already carried one fault must not be able to hide behind it a second that the change adds,
+// which is what comparing first faults alone does. A row whose own columns do not parse answers
+// the unreadable fault alone, since no rule can be weighed over a profile that cannot be built.
+func CheckProfileRowCredentialFaults(row policyrev.ProfileRow, credential policyrev.CredentialRow, kinds Profiles, judge uint32) []ProfileFault {
+	profile, _, err := ProfileServedAs(row, credential.Attributes, kinds, judge)
+	if err != nil {
+		return []ProfileFault{{Reason: ReasonProfileRowUnreadable, Detail: err.Error()}}
+	}
+	kind, _ := rowKind(row, credential.Attributes, kinds)
+	return profileCredentialFaults(profile, credential, kinds, kind)
+}
+
+// profileCredentialFaults weighs the rules of Profiles.serve that read the credential — its
+// namespace, its block against the credential's type, the tag rules over the two tag sets, the
+// narrowing rule and the proxy rules — and answers every fault they give, in serve's order. kind
+// is the kind the row is served behind (rowKind), which the proxy rules are weighed under: a
+// kind of the row's own is in no file, so nothing else could find it.
+func profileCredentialFaults(profile Profile, credential policyrev.CredentialRow, kinds Profiles, kind *proxyrules.Kind) []ProfileFault {
+	var faults []ProfileFault
+	// The rules read the type in a Source and never the address, which no row decides
+	// (credentialLocation), so this one names no secret of the store.
+	source := credentialSecret(credential, TypeSource(cmp.Or(credential.Attributes.Legacy[TagType], credential.Attributes.Kind), credential.Name))
+	if fault := kinds.NamespaceFault(&profile, source); fault.Reason != "" {
+		faults = append(faults, fault)
+	}
+	if detail := blockMismatch(&profile, source); detail != "" {
+		faults = append(faults, ProfileFault{Reason: ReasonProfileBlockMismatch, Detail: detail})
+	}
+	switch reason := TagRules(rowTags(profile, source)); reason {
+	case "", ReasonAdminRequesters, ReasonMaxGrantRequired:
+	default:
+		faults = append(faults, ProfileFault{Reason: reason, Detail: "the tag rules refuse the profile's tags, its own over its credential's"})
+	}
+	if detail := looser(&profile, source); detail != "" {
+		faults = append(faults, ProfileFault{Reason: ReasonProfileLooser, Detail: detail})
+	}
+	return append(faults, kinds.proxyFaultsUnder(&profile, &source, kind)...)
+}
+
+// rowTags is the tag set TagRules weighs for a profile row: the credential's tags as its row
+// records them, with the row's own tier and guidance over them, as serve weighs a file entry's
+// own tags over its source's. Its requesters and grant cap are empty because the conversion wrote
+// both into the credential's permits (CheckProfileRow).
+func rowTags(profile Profile, source Secret) TagSet {
+	return TagSet{
+		Type:     source.Type(),
+		Owner:    source.Owner,
+		Tier:     cmp.Or(profile.Tier, source.Tier),
+		Admin:    source.Admin,
+		Guidance: source.Guidance,
+	}
+}
+
+// credentialSecret is the credential's own Secret as its row records it: the Secret the loader
+// read from the stored secret's tags at the conversion, which every profile row of it is served
+// from (secretOfRows) and checked against (CheckProfileRow). It carries no profile and no
+// fingerprint: a credential with rows is served to nobody by its own name.
+func credentialSecret(credential policyrev.CredentialRow, source string) Secret {
+	a := credential.Attributes
+	return Secret{
+		Name:            credential.Name,
+		Source:          source,
+		Owner:           a.Owner,
+		ownership:       ownershipOf(a.Owner),
+		Tier:            a.Tier,
+		GitHubOwners:    strings.Join(a.Accounts, " "),
+		Project:         a.Project,
+		ProjectChannels: a.ProjectChannels,
+		Admin:           a.Admin,
+		Guidance:        a.Legacy[TagGuidance],
+		SessionDefault:  a.Legacy[TagDefaultGrant] == DefaultGrantSession,
+		SupersededBy:    a.Legacy[TagSupersededBy],
+		Proxy:           a.Legacy[TagProxy],
+		ProxyNarrowed:   a.Legacy[TagProxyNarrowed] == ProxyNarrowedTrue,
+	}
+}
+
+// ProfileContent is the hash of every effective input a profile's fingerprint reads, in canonical
+// form (CanonicalDigest), read from the row and its credential and never from raw column bytes,
+// whose member order and whitespace a jsonb column may change: the row's scope, allow, proxy kind,
+// tier and binding App id, and the kind it is served behind with that kind's allow, its
+// proxy-narrowed mode and its judge seconds. A change of any of them must end the grants decided
+// under the old one, so a change of any of them changes this hash.
+//
+// The conversion records it with the pre-conversion fingerprint (policyrev.ProfileRow's
+// ConvertedContent and ConvertedDigest). A later reader compares this hash with the recorded one:
+// equal means the row still holds what was converted, so the recorded fingerprint is the one to
+// serve; different means a real change, and the profile is fingerprinted from its own inputs. The
+// checked write path reads it the same way, to carry a live row's pair through a change that
+// leaves these inputs equivalent and to drop it where they differ.
+func ProfileContent(row policyrev.ProfileRow, a policyrev.CredentialAttributes, kinds Profiles, judge uint32) (string, error) {
+	profile, served, err := ProfileServedAs(row, a, kinds, judge)
+	if err != nil {
+		return "", err
+	}
+	_, digest, err := CanonicalDigest(struct {
+		Name         string             `json:"name"`
+		Credential   string             `json:"credential"`
+		GitHub       *GitHubBlock       `json:"github"`
+		Allow        []proxyrules.Allow `json:"allow"`
+		ProxyKind    string             `json:"proxyKind"`
+		Tier         string             `json:"tier"`
+		BindingAppID string             `json:"bindingAppId"`
+		Kind         string             `json:"kind"`
+		KindAllow    string             `json:"kindAllow"`
+		PrivateKind  string             `json:"privateKind"`
+		Narrowed     bool               `json:"proxyNarrowed"`
+		Judge        uint32             `json:"judge"`
+	}{profile.Name, profile.Source, profile.GitHub, profile.Allow, profile.ProxyKind, profile.Tier,
+		row.BindingAppID, served.kind, served.kindAllow, served.privateKind, served.narrowed, served.judge})
+	return strings.TrimPrefix(digest, "sha256:"), err
+}
+
+// ProfileFingerprint is the fingerprint a profile row is served with: the one the conversion
+// recorded, while the row's effective inputs still hash to the one it recorded beside it, and
+// otherwise the profile's own (digestOf, the fingerprint the profiles file writes for the same
+// profile). So an equivalent conversion ends no live grant of the profile, and every later change
+// of its scope, allow, tier, proxy kind, kind allow, narrowed mode or judge seconds moves the
+// fingerprint and ends the grants decided under what it replaced, as a file edit does today. The
+// pair is read only together: a row that carries one without the other is fingerprinted from its
+// own inputs. It governs the fingerprint alone: every other end of a grant — the Cedar
+// re-evaluation, a kind that lost a host or a header, a lowered lifetime bound, a revocation —
+// runs as it does for any other name.
+func ProfileFingerprint(row policyrev.ProfileRow, a policyrev.CredentialAttributes, kinds Profiles, judge uint32) (string, error) {
+	profile, served, err := ProfileServedAs(row, a, kinds, judge)
+	if err != nil {
+		return "", err
+	}
+	content, err := ProfileContent(row, a, kinds, judge)
+	if err != nil {
+		return "", err
+	}
+	if row.ConvertedDigest != "" && row.ConvertedContent != "" && row.ConvertedContent == content {
+		return row.ConvertedDigest, nil
+	}
+	return digestOf(profile, served), nil
+}
+
+// secretOfRows is the Secret a profile row of credential is served as: the credential's own
+// attributes, as the conversion recorded them, under the row's name, with the row's scope, allow,
+// proxy kind and tier, and the lifetime bounds the revision's policies carry for the name
+// (JudgeSeconds, MaxGrant). An empty row tier inherits the credential's, so a restart with no
+// profiles file recovers a profile's explicit tier and the grant lifetime that tier defaults to.
+// Its requesters are empty because the converted policies hold the requesters condition and Cedar
+// decides it. Its fingerprint is ProfileFingerprint, which reads the row and its credential alone.
+func secretOfRows(credential policyrev.CredentialRow, row policyrev.ProfileRow, kinds Profiles, policies CredentialPolicies, source string) (Secret, error) {
+	a := credential.Attributes
+	judge, _ := policies.JudgeSeconds(row.Name)
+	profile, served, err := ProfileServedAs(row, a, kinds, judge)
+	if err != nil {
+		return Secret{}, err
+	}
+	secret := credentialSecret(credential, source)
+	secret.Name = row.Name
+	secret.Tier = cmp.Or(row.Tier, a.Tier)
+	secret.MaxGrant = policies.MaxGrant(row.Name)
+	secret.GitHubOwners = strings.Join(profile.GitHub.Accounts, " ")
+	secret.Judge = judge
+	secret.ProxyNarrowed = served.narrowed
+	secret.Proxy = served.kind
+	secret.Profile = &profile
+	kind, err := rowKind(row, a, kinds)
+	if err != nil {
+		return Secret{}, err
+	}
+	if kind != nil {
+		way, carries := WayOf(*kind, secret.Type())
+		if !carries {
+			// The file path refuses the same profile (ReasonProxyWay, ProxyFaults): a kind whose
+			// ways do not hold the way this credential's type goes into a call by can carry none
+			// of its requests, so the row is served to nobody rather than bound to a kind that
+			// cannot reach it.
+			return Secret{}, errors.New(wayRefusal(*kind, secret.Type(), way))
+		}
+		secret.Way = way
+	}
+	if secret.ProfileDigest, err = ProfileFingerprint(row, a, kinds, judge); err != nil {
+		return Secret{}, err
+	}
+	return secret, nil
+}
+
+// applyChange is rows with change applied: each row it puts replaces the row of its key, each key
+// it removes is gone, and each list stays sorted by key. It is how a load reads the rows its own
+// conversion will leave before the commit writes them, so the identity it commits covers them.
+func applyChange(rows policyrev.Rows, change policyrev.PolicyChange) policyrev.Rows {
+	credentials := make(map[string]policyrev.CredentialRow, len(rows.Credentials)+len(change.Put.Credentials))
+	profiles := make(map[string]policyrev.ProfileRow, len(rows.Profiles)+len(change.Put.Profiles))
+	policies := make(map[string]policyrev.PolicyRow, len(rows.Policies)+len(change.Put.Policies))
+	for _, row := range rows.Credentials {
+		credentials[row.Name] = row
+	}
+	for _, row := range rows.Profiles {
+		profiles[row.Name] = row
+	}
+	for _, row := range rows.Policies {
+		policies[row.ID] = row
+	}
+	for _, row := range change.Put.Credentials {
+		credentials[row.Name] = row
+	}
+	for _, row := range change.Put.Profiles {
+		profiles[row.Name] = row
+	}
+	for _, row := range change.Put.Policies {
+		policies[row.ID] = row
+	}
+	for _, key := range change.Removed {
+		switch key.Item {
+		case "credential":
+			delete(credentials, key.Key)
+		case "profile":
+			delete(profiles, key.Key)
+		case "policy":
+			delete(policies, key.Key)
+		}
+	}
+	next := policyrev.Rows{
+		Credentials: make([]policyrev.CredentialRow, 0, len(credentials)),
+		Profiles:    make([]policyrev.ProfileRow, 0, len(profiles)),
+		Policies:    make([]policyrev.PolicyRow, 0, len(policies)),
+	}
+	for _, name := range slices.Sorted(maps.Keys(credentials)) {
+		next.Credentials = append(next.Credentials, credentials[name])
+	}
+	for _, name := range slices.Sorted(maps.Keys(profiles)) {
+		next.Profiles = append(next.Profiles, profiles[name])
+	}
+	for _, id := range slices.Sorted(maps.Keys(policies)) {
+		next.Policies = append(next.Policies, policies[id])
+	}
+	return next
 }

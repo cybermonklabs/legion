@@ -143,7 +143,7 @@ func TestAPersonsWordGoesToThatPersonAlone(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			set := cur.Get()
-			d, err := set.Evaluate("github.alice.push", policy.Requester{Operator: alice})
+			d, err := set.Evaluate("github.alice.push", policy.Requester{Operator: alice}, policy.Lifetime{})
 			if err != nil || d.Outcome != policy.Automatic {
 				t.Errorf("Evaluate(github.alice.push, alice) = %+v, %v; want Automatic", d, err)
 			}
@@ -151,7 +151,7 @@ func TestAPersonsWordGoesToThatPersonAlone(t *testing.T) {
 				"legion-daemon": {Service: "legion-daemon"},
 				"bob":           {Operator: bob},
 			} {
-				d, err := set.Evaluate("github.alice.push", req)
+				d, err := set.Evaluate("github.alice.push", req, policy.Lifetime{})
 				if err != nil || d.Outcome != policy.Deny || d.Reason != policy.ReasonRequesterNotListed {
 					t.Errorf("Evaluate(github.alice.push, %s) = %+v, %v; want Deny %s", who, d, err, policy.ReasonRequesterNotListed)
 				}
@@ -177,7 +177,7 @@ func TestAPersonsWordGoesToThatPersonAlone(t *testing.T) {
 		set := policytest.Current(t, memory.New(aliceApp(policy.TierHuman)), accessTestServices...).Get()
 		for _, word := range policy.AccessWords() {
 			wordName := "github.alice." + word
-			d, err := set.Evaluate(wordName, policy.Requester{Operator: alice})
+			d, err := set.Evaluate(wordName, policy.Requester{Operator: alice}, policy.Lifetime{})
 			if err != nil || d.Outcome != policy.Approval || d.Approver != alice {
 				t.Errorf("Evaluate(%s, alice) on a human-tier App = %+v, %v; want Approval by %s", wordName, d, err, alice)
 			}
@@ -195,7 +195,7 @@ func TestAPersonsWordGoesToThatPersonAlone(t *testing.T) {
 			if secret, served := set.Secrets[wordName]; served {
 				t.Errorf("%s is served (%+v); a proxy-narrowed App must get no access words", wordName, secret)
 			}
-			if _, err := set.Evaluate(wordName, policy.Requester{Operator: alice}); !errors.Is(err, policy.ErrUnknownSecret) || errors.Is(err, policy.ErrProfileRefused) {
+			if _, err := set.Evaluate(wordName, policy.Requester{Operator: alice}, policy.Lifetime{}); !errors.Is(err, policy.ErrUnknownSecret) || errors.Is(err, policy.ErrProfileRefused) {
 				t.Errorf("Evaluate(%s) on a proxy-narrowed App = %v; want ErrUnknownSecret", wordName, err)
 			}
 		}
@@ -211,7 +211,7 @@ func TestAPersonsWordGoesToThatPersonAlone(t *testing.T) {
 func TestAnAppByItsOwnNameIsRefusedAndNamesItsWords(t *testing.T) {
 	t.Run("a github-app-kms App", func(t *testing.T) {
 		set := policytest.Current(t, memory.New(aliceAppOf(policy.TierAgent, policy.TypeGitHubAppKMS)), accessTestServices...).Get()
-		_, err := set.Evaluate("github.alice", policy.Requester{Operator: alice})
+		_, err := set.Evaluate("github.alice", policy.Requester{Operator: alice}, policy.Lifetime{})
 		if !errors.Is(err, policy.ErrProfileRefused) || !strings.Contains(err.Error(), "github.alice.read") {
 			t.Fatalf("Evaluate(github.alice) of a github-app-kms App = %v; want ErrProfileRefused naming its words", err)
 		}
@@ -224,7 +224,7 @@ func TestAnAppByItsOwnNameIsRefusedAndNamesItsWords(t *testing.T) {
 	if secret, served := set.Secrets["github.alice"]; served {
 		t.Fatalf("github.alice is served (%+v); want it refused by its own name", secret)
 	}
-	_, err := set.Evaluate("github.alice", policy.Requester{Operator: alice})
+	_, err := set.Evaluate("github.alice", policy.Requester{Operator: alice}, policy.Lifetime{})
 	if !errors.Is(err, policy.ErrProfileRefused) || !strings.Contains(err.Error(), policy.ReasonGitHubAppByName) {
 		t.Fatalf("Evaluate(github.alice) = %v; want ErrProfileRefused naming %s", err, policy.ReasonGitHubAppByName)
 	}
@@ -251,7 +251,7 @@ func TestAnAppByItsOwnNameIsRefusedAndNamesItsWords(t *testing.T) {
 		if refusal, refused := set.Refused[policytest.ID("github.alice")]; refused {
 			t.Errorf("Set.Refused holds %s = %+v; want only profile:github.alice", policytest.ID("github.alice"), refusal)
 		}
-		_, err := set.Evaluate("github.alice", policy.Requester{Operator: alice})
+		_, err := set.Evaluate("github.alice", policy.Requester{Operator: alice}, policy.Lifetime{})
 		if !errors.Is(err, policy.ErrProfileRefused) || !strings.Contains(err.Error(), policy.ReasonGitHubAppByName) {
 			t.Fatalf("Evaluate(github.alice) with a file profile of its name = %v; want ErrProfileRefused naming %s", err, policy.ReasonGitHubAppByName)
 		}
@@ -330,11 +330,11 @@ func TestAProfileNamedAsAWordIsRefused(t *testing.T) {
 		if got.Profile.GitHub == nil || !maps.Equal(got.Profile.GitHub.Permissions, wantRead) {
 			t.Errorf("github.alice.read's permissions = %v; want the read word's %v", got.Profile.GitHub, wantRead)
 		}
-		if d, err := set.Evaluate("github.alice.read", policy.Requester{Operator: alice}); err != nil || d.Outcome != policy.Automatic {
+		if d, err := set.Evaluate("github.alice.read", policy.Requester{Operator: alice}, policy.Lifetime{}); err != nil || d.Outcome != policy.Automatic {
 			t.Errorf("Evaluate(github.alice.read, alice) = %+v, %v; want Automatic", d, err)
 		}
 		refusedProfile(t, set, "github.carol.read", policy.ReasonNameIsAccessWord)
-		if _, err := set.Evaluate("github.carol.read", policy.Requester{Operator: carol}); !errors.Is(err, policy.ErrUnknownSecret) || errors.Is(err, policy.ErrProfileRefused) {
+		if _, err := set.Evaluate("github.carol.read", policy.Requester{Operator: carol}, policy.Lifetime{}); !errors.Is(err, policy.ErrUnknownSecret) || errors.Is(err, policy.ErrProfileRefused) {
 			t.Errorf("Evaluate(github.carol.read) = %v; want ErrUnknownSecret (not in profileRefused)", err)
 		}
 	})
@@ -386,7 +386,7 @@ func TestAnUppercaseAppKeepsTodaysRule(t *testing.T) {
 		if _, served := set.Secrets["GITHUB_APP_TEST"]; served {
 			t.Errorf("GITHUB_APP_TEST is served by its own name; want ErrServedOnlyAsProfiles")
 		}
-		if _, err := set.Evaluate("GITHUB_APP_TEST", policy.Requester{Operator: alice}); !errors.Is(err, policy.ErrServedOnlyAsProfiles) || !strings.Contains(err.Error(), "GITHUB_APP_TEST_READ") {
+		if _, err := set.Evaluate("GITHUB_APP_TEST", policy.Requester{Operator: alice}, policy.Lifetime{}); !errors.Is(err, policy.ErrServedOnlyAsProfiles) || !strings.Contains(err.Error(), "GITHUB_APP_TEST_READ") {
 			t.Errorf("Evaluate(GITHUB_APP_TEST) = %v; want ErrServedOnlyAsProfiles naming GITHUB_APP_TEST_READ", err)
 		}
 		if refusal, refused := set.Refused[policytest.ID("GITHUB_APP_TEST")]; refused {
@@ -410,7 +410,7 @@ func TestAnUppercaseAppKeepsTodaysRule(t *testing.T) {
 				if refusal.Reason != policy.ReasonGitHubAppByName || refusal.Owner != alice || !strings.Contains(refusal.Detail, "no profile") {
 					t.Errorf("Refused[GITHUB_APP_TEST] = %+v; want %s owned by %s saying no profile", refusal, policy.ReasonGitHubAppByName, alice)
 				}
-				if _, err := set.Evaluate("GITHUB_APP_TEST", policy.Requester{Operator: alice}); !errors.Is(err, policy.ErrProfileRefused) || !strings.Contains(err.Error(), policy.ReasonGitHubAppByName) || !strings.Contains(err.Error(), "no profile") {
+				if _, err := set.Evaluate("GITHUB_APP_TEST", policy.Requester{Operator: alice}, policy.Lifetime{}); !errors.Is(err, policy.ErrProfileRefused) || !strings.Contains(err.Error(), policy.ReasonGitHubAppByName) || !strings.Contains(err.Error(), "no profile") {
 					t.Errorf("Evaluate(GITHUB_APP_TEST) = %v; want ErrProfileRefused naming %s and no profile", err, policy.ReasonGitHubAppByName)
 				}
 			})
@@ -459,7 +459,7 @@ func TestAnUppercaseAppKeepsTodaysRule(t *testing.T) {
 		if refusal.Reason != policy.ReasonGitHubAppByName || refusal.Owner != alice || !strings.Contains(refusal.Detail, "no profile names it") {
 			t.Errorf("Refused[gitlab.alice] = %+v; want %s owned by %s saying no profile names it", refusal, policy.ReasonGitHubAppByName, alice)
 		}
-		if _, err := set.Evaluate("gitlab.alice", policy.Requester{Operator: alice}); !errors.Is(err, policy.ErrProfileRefused) || !strings.Contains(err.Error(), policy.ReasonGitHubAppByName) {
+		if _, err := set.Evaluate("gitlab.alice", policy.Requester{Operator: alice}, policy.Lifetime{}); !errors.Is(err, policy.ErrProfileRefused) || !strings.Contains(err.Error(), policy.ReasonGitHubAppByName) {
 			t.Errorf("Evaluate(gitlab.alice) = %v; want ErrProfileRefused naming %s", err, policy.ReasonGitHubAppByName)
 		}
 	})
@@ -512,11 +512,11 @@ func TestTheVerdictAndAppProfilesGoToTheDaemonAlone(t *testing.T) {
 			if got := servedProfile(t, set, name); got.Profile.GitHub == nil || got.Profile.GitHub.Value != value || got.Proxy != "github" {
 				t.Errorf("%s is served as %+v (github %+v); want value %s behind the github kind", name, got, got.Profile.GitHub, value)
 			}
-			if d, err := set.Evaluate(name, policy.Requester{Service: "legion-daemon"}); err != nil || d.Outcome != policy.Automatic {
+			if d, err := set.Evaluate(name, policy.Requester{Service: "legion-daemon"}, policy.Lifetime{}); err != nil || d.Outcome != policy.Automatic {
 				t.Errorf("Evaluate(%s, legion-daemon) = %+v, %v; want Automatic", name, d, err)
 			}
 			for _, service := range []string{"legion-worker", "agent-session"} {
-				if d, err := set.Evaluate(name, policy.Requester{Service: service}); err != nil || d.Outcome != policy.Deny || d.Reason != policy.ReasonRequesterNotListed {
+				if d, err := set.Evaluate(name, policy.Requester{Service: service}, policy.Lifetime{}); err != nil || d.Outcome != policy.Deny || d.Reason != policy.ReasonRequesterNotListed {
 					t.Errorf("Evaluate(%s, %s) = %+v, %v; want Deny %s", name, service, d, err, policy.ReasonRequesterNotListed)
 				}
 			}
@@ -535,11 +535,11 @@ func TestTheMergeProfileGoesToLegionsServices(t *testing.T) {
 		t.Errorf("github.legion.merge is served as %+v (github %+v); want the write word's permissions and no allow", merge.Profile, merge.Profile.GitHub)
 	}
 	for _, service := range []string{"legion-daemon", "legion-worker"} {
-		if d, err := set.Evaluate("github.legion.merge", policy.Requester{Service: service}); err != nil || d.Outcome != policy.Automatic {
+		if d, err := set.Evaluate("github.legion.merge", policy.Requester{Service: service}, policy.Lifetime{}); err != nil || d.Outcome != policy.Automatic {
 			t.Errorf("Evaluate(github.legion.merge, %s) = %+v, %v; want Automatic", service, d, err)
 		}
 	}
-	if d, err := set.Evaluate("github.legion.merge", policy.Requester{Service: "agent-session"}); err != nil || d.Outcome != policy.Deny || d.Reason != policy.ReasonRequesterNotListed {
+	if d, err := set.Evaluate("github.legion.merge", policy.Requester{Service: "agent-session"}, policy.Lifetime{}); err != nil || d.Outcome != policy.Deny || d.Reason != policy.ReasonRequesterNotListed {
 		t.Errorf("Evaluate(github.legion.merge, agent-session) = %+v, %v; want Deny %s", d, err, policy.ReasonRequesterNotListed)
 	}
 }

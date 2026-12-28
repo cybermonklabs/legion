@@ -101,6 +101,7 @@ func TestSecretsBrokerDefaultsMakeWhatItRunsOn(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(children["agent-secrets-broker-task"].Inputs["containerDefinitions"].StringValue()), &containers))
 	require.Len(t, containers, 2)
 	require.Contains(t, children["agent-secrets-broker-task"].Inputs["containerDefinitions"].StringValue(), `"name": "BROKER_SIGNIN", "value": "off"`)
+	require.Contains(t, children["agent-secrets-broker-task"].Inputs["containerDefinitions"].StringValue(), `"name": "BROKER_POLICY_GATE_PERSONS", "value": "records"`, "the broker refuses to start without it")
 	require.Contains(t, children["agent-secrets-broker-task"].Inputs["containerDefinitions"].StringValue(), "https://secrets.example-tailnet.ts.net")
 	require.Len(t, children["agent-secrets-db-bootstrap"].Inputs["triggers"].ArrayValue(), 3)
 

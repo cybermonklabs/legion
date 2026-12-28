@@ -21,17 +21,24 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
+	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func bundleAt(generation int64) policyBundle {
-	return policyBundle{identity: headIdentity(headAt(1, generation))}
+	head := headAt(1, generation)
+	given := givenIdentity{generation: generation, file: head.ProfileFileDigest}
+	for version := range given.configurations {
+		given.configurations[version] = head.ConfigurationDigest
+	}
+	return policyBundle{identity: given}
 }
 
 func headOf(p policyIdentity) policyrev.Head {
@@ -68,9 +75,9 @@ func TestTheStartServesTheBundleTheHeadNames(t *testing.T) {
 	} {
 		serve, hold, err := selectPolicyBundle(row.head, row.active, row.candidate, row.unusable)
 		if row.refused {
-			wants := []string{row.active.identity.String(), headIdentity(row.head).String()}
+			wants := []string{row.active.identity.at(row.head).String(), headIdentity(row.head).String()}
 			if row.candidate != nil {
-				wants = append(wants, row.candidate.identity.String())
+				wants = append(wants, row.candidate.identity.at(row.head).String())
 			}
 			for _, want := range wants {
 				if err == nil || !strings.Contains(err.Error(), want) {
@@ -89,6 +96,137 @@ func TestTheStartServesTheBundleTheHeadNames(t *testing.T) {
 		if err != nil || serve.identity.generation != row.serves || holds != row.holds {
 			t.Errorf("%s: selectPolicyBundle serves generation %d and holds %d, %v; want %d and %d", row.name, serve.identity.generation, holds, err, row.serves, row.holds)
 		}
+	}
+}
+
+// givenBundle is the policy of file as a start reads it, under a configuration whose digest differs
+// between the descriptor versions, with the access settings access.
+func givenBundle(t *testing.T, configuration policy.Configuration, file, access string) policyBundle {
+	t.Helper()
+	bundle, err := newPolicyBundle(config.Config{PolicyConfiguration: configuration, AccessDigest: access}, policytest.Profiles(t, file), nil)
+	if err != nil {
+		t.Fatalf("read the policy %s: %v", file, err)
+	}
+	return bundle
+}
+
+// committedAs is the head that a revision of b's policy at descriptor version leaves.
+func committedAs(t *testing.T, b policyBundle, revision int64, version int) policyrev.Head {
+	t.Helper()
+	_, digest, err := b.cfg.PolicyConfiguration.DescriptorOf(version)
+	if err != nil {
+		t.Fatalf("the descriptor of version %d: %v", version, err)
+	}
+	return policyrev.Head{Revision: revision, ProfileGeneration: b.profiles.Generation(), ProfileFileDigest: b.profiles.FileDigest(),
+		ConfigurationDigest: digest, DescriptorVersion: version}
+}
+
+// A store that has not converted keeps the descriptor version of the revision before, whichever build
+// serves it. So a start that is given a candidate knows its own policy in such a head, and the
+// candidate in the head its activation leaves, and its row names the candidate as that head does.
+func TestAStartBesideACandidateReadsAHeadAtTheHeadsOwnDescriptorVersion(t *testing.T) {
+	t.Parallel()
+	const routine = `{"generation": 2, "profiles": []}`
+	configuration := policytest.Loader(nil).Configuration
+	for _, row := range []struct {
+		name, candidate string
+		before, after   int
+	}{
+		{"a routine raise of an unconverted store", routine, 2, 2},
+		{"a routine raise over a head of the first version", routine, 1, 2},
+		{"the raise that converts", policytest.PolicyStore(routine), 2, 3},
+		{"a routine raise of a converted store", routine, 3, 3},
+	} {
+		active, next := givenBundle(t, configuration, `{"generation": 1, "profiles": []}`, ""), givenBundle(t, configuration, row.candidate, "")
+		before, after := committedAs(t, active, 5, row.before), committedAs(t, next, 6, row.after)
+
+		serve, hold, err := selectPolicyBundle(before, active, &next, nil)
+		if err != nil || serve.identity != active.identity || hold == nil || hold.identity != next.identity {
+			t.Errorf("%s: before the activation the start serves generation %d and holds a candidate: %t, %v; want 1, and the candidate held", row.name, serve.identity.generation, hold != nil, err)
+			continue
+		}
+		if given := asCandidate(before, active, serve, hold); !given.of(after) {
+			t.Errorf("%s: before the activation the row names the candidate %s; want what the activation commits, %s", row.name, given, headIdentity(after))
+		}
+		gens := &generations{served: &generation{policyBundle: serve}, held: &generation{policyBundle: *hold}}
+		if gens.of(&policy.Set{Head: before}) != gens.served || gens.of(&policy.Set{Head: after}) != gens.held {
+			t.Errorf("%s: a set of the head before the activation is the served policy's: %t, and one of the head after it the candidate's: %t; want both", row.name,
+				gens.of(&policy.Set{Head: before}) == gens.served, gens.of(&policy.Set{Head: after}) == gens.held)
+		}
+		activated := new(policy.Current)
+		current, err := loadChosen(func() (*policy.Current, error) { return nil, policyrev.ErrConfiguration }, hold.identity,
+			func() (policyrev.Head, error) { return after, nil }, func() (*policy.Current, error) { return activated, nil })
+		if err != nil || current != activated {
+			t.Errorf("%s: a start whose candidate was activated meanwhile loads the candidate: %t, %v; want it to", row.name, current == activated, err)
+		}
+
+		serve, hold, err = selectPolicyBundle(after, active, &next, nil)
+		if err != nil || serve.identity != next.identity || hold != nil {
+			t.Errorf("%s: after the activation the start serves generation %d and holds a candidate: %t, %v; want 2 and none", row.name, serve.identity.generation, hold != nil, err)
+			continue
+		}
+		if given := asCandidate(after, active, serve, hold); !given.of(after) {
+			t.Errorf("%s: after the activation the row names the candidate %s; want the head's own, %s", row.name, given, headIdentity(after))
+		}
+	}
+}
+
+// A pod of an earlier preparation starts once the activation has committed. Its access settings are not
+// the ones activated, and the store refuses it by the candidate its row names, so that name must be the
+// one an unconverted head has.
+func TestAPodOfAnEarlierPreparationIsRefusedOverAnUnconvertedHead(t *testing.T) {
+	t.Parallel()
+	const activeFile, nextFile = `{"generation": 1, "profiles": []}`, `{"generation": 2, "profiles": []}`
+	const address, activated, earlier = "https://a.example", "the settings activated", "the settings of an earlier preparation"
+	ctx, st := t.Context(), storetest.Open(t)
+	loader := policytest.Bind(policytest.Loader(memory.New(policytest.Secret("DEEL_API_KEY", policy.OwnerShared, policy.TierAgent, "v"))), st)
+	loader.Profiles = policytest.Profiles(t, activeFile)
+	policytest.Bound(t, loader, st, nil)
+	loader.Profiles = policytest.Profiles(t, nextFile)
+	holder, err := policy.NewCandidateOn(ctx, loader, nil)
+	if err != nil {
+		t.Fatalf("load the candidate: %v", err)
+	}
+	candidate, listed, _ := holder.PreparedCandidate()
+
+	// started is the row of a process that starts now with the settings access, as the boot records it.
+	started := func(process, access string) store.PolicyReplica {
+		t.Helper()
+		head, err := st.PolicyIdentity(ctx)
+		if err != nil || head.DescriptorVersion != policytest.MainDescriptorVersion {
+			t.Fatalf("UNKNOWN: the head is of descriptor version %d, %v; want an unconverted one, of version %d", head.DescriptorVersion, err, policytest.MainDescriptorVersion)
+		}
+		active, next := givenBundle(t, loader.Configuration, activeFile, access), givenBundle(t, loader.Configuration, nextFile, access)
+		serve, hold, err := selectPolicyBundle(head, active, &next, nil)
+		if err != nil {
+			t.Fatalf("%s chooses its policy: %v", process, err)
+		}
+		gens := &generations{served: &generation{policyBundle: serve}, candidate: asCandidate(head, active, serve, hold)}
+		row := store.PolicyReplica{Process: process, Serves: address, Serving: true, LiveFor: time.Hour, ProfileGeneration: head.ProfileGeneration,
+			ProfileFileDigest: head.ProfileFileDigest, ConfigurationDigest: head.ConfigurationDigest, SnapshotDigest: head.SnapshotDigest}
+		if hold != nil {
+			gens.held = &generation{policyBundle: *hold}
+			writePrepared(&row, candidate, listed)
+		}
+		gens.record(&row)
+		return row
+	}
+
+	if _, err := st.RegisterPolicyReplica(ctx, started("a-1", activated)); err != nil {
+		t.Fatalf("register the process that holds the candidate: %v", err)
+	}
+	before, err := st.PolicyIdentity(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := policytest.Activate(ctx, st, before, candidate, listed); err != nil {
+		t.Fatalf("activate the candidate: %v", err)
+	}
+	if _, err := st.RegisterPolicyReplica(ctx, started("a-2", earlier)); !errors.Is(err, policyrev.ErrCandidateAccess) {
+		t.Errorf("the registration of a pod with %s = %v; want %v", earlier, err, policyrev.ErrCandidateAccess)
+	}
+	if _, err := st.RegisterPolicyReplica(ctx, started("a-3", activated)); err != nil {
+		t.Errorf("control: the registration of a pod with %s = %v; want it registered", activated, err)
 	}
 }
 
@@ -132,7 +270,7 @@ func TestACandidateThatFailsAStartCheckLeavesActiveToServe(t *testing.T) {
 		if (unusable != nil) != (row.unusable != "") || unusable != nil && !strings.Contains(unusable.Error(), row.unusable) {
 			t.Errorf("%s: the candidate is unusable for %v; want %q named", row.name, unusable, row.unusable)
 		}
-		serve, hold, err := selectPolicyBundle(headOf(active.identity), active, candidate, unusable)
+		serve, hold, err := selectPolicyBundle(headOf(active.identity.at(policyrev.Head{})), active, candidate, unusable)
 		var holds int64
 		if hold != nil {
 			holds = hold.identity.generation
@@ -241,6 +379,30 @@ func TestTheMintedEntriesAreTheCapturedPolicysOwn(t *testing.T) {
 	}
 }
 
+// The entry of a converted profile leaves the profiles file, and the policy store's row is then all
+// that says it is proxied. So the proxy's port is bound for what the rules at the head hold of either
+// generation, whatever its file holds.
+func TestTheProxyIsBoundForWhatOnlyThePolicyStoreProxies(t *testing.T) {
+	t.Parallel()
+	empty := policytest.Profiles(t, `{"generation": 2, "profiles": []}`)
+	stored := func(kind string) *generation {
+		return &generation{policyBundle: policyBundle{profiles: empty, rules: proxyrules.Rules{Kinds: []proxyrules.Kind{{Name: kind}}}}}
+	}
+	for _, row := range []struct {
+		name string
+		gens *generations
+		want []string
+	}{
+		{"no candidate", &generations{served: stored("served-row")}, []string{"kind served-row"}},
+		{"a candidate beside it", &generations{served: stored("served-row"), held: stored("held-row")}, []string{"kind served-row", "kind held-row"}},
+		{"a store that proxies nothing", &generations{served: &generation{policyBundle: policyBundle{profiles: empty}}}, nil},
+	} {
+		if got := row.gens.proxied(); !slices.Equal(got, row.want) {
+			t.Errorf("%s: the proxy is bound for %q; want %q", row.name, got, row.want)
+		}
+	}
+}
+
 func TestAProcessRecordsWhatAnActivationComparesItBy(t *testing.T) {
 	t.Parallel()
 	with := func(b policyBundle, digest string) *generation {
@@ -256,8 +418,8 @@ func TestAProcessRecordsWhatAnActivationComparesItBy(t *testing.T) {
 		given     policyIdentity
 		digest    string
 	}{
-		{"the candidate is prepared", headAt(4, 1), bundleAt(1), &next, next.identity, "held"},
-		{"the candidate is activated and not yet applied", headAt(4, 2), bundleAt(1), &next, next.identity, "served"},
+		{"the candidate is prepared", headAt(4, 1), bundleAt(1), &next, headIdentity(headAt(5, 2)), "held"},
+		{"the candidate is activated and not yet applied", headAt(4, 2), bundleAt(1), &next, headIdentity(headAt(5, 2)), "served"},
 		{"the apply has made the candidate this process's own", headAt(4, 2), bundleAt(2), &same, policyIdentity{}, "served"},
 		{"no candidate", headAt(4, 1), bundleAt(1), nil, policyIdentity{}, "served"},
 		{"a policy of its own that waits, beside an older candidate", headAt(4, 1), bundleAt(3), &next, policyIdentity{}, "served"},
@@ -266,7 +428,7 @@ func TestAProcessRecordsWhatAnActivationComparesItBy(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", row.name, err)
 		}
-		g := &generations{served: with(serve, "served"), candidate: asCandidate(row.active, serve, hold)}
+		g := &generations{served: with(serve, "served"), candidate: asCandidate(row.head, row.active, serve, hold)}
 		if hold != nil {
 			g.held = with(*hold, "held")
 		}
@@ -285,7 +447,7 @@ func TestTheCandidateLoadsItsOwnGenerationWhole(t *testing.T) {
 	configured := func(prefix, service string) config.Config {
 		return config.Config{PolicyConfiguration: policy.Configuration{Prefix: prefix}, ServicesByAccount: map[string]string{"account": service}}
 	}
-	base := policyLoader(configured("active/", "old"), nil, memory.New(), policytest.Profiles(t, entryProfiles(1)), metrics.New(), nil, secrets.GitHubApp{})
+	base := policyLoader(configured("active/", "old"), nil, memory.New(), policytest.Profiles(t, entryProfiles(1)), metrics.New(), nil, secrets.GitHubApp{}, nil, noGateSettings)
 	held := &generation{policyBundle: policyBundle{cfg: configured("next/", "new"), profiles: policytest.Profiles(t, entryProfiles(2))},
 		opened: secretstore.Opened{Store: memory.New()}}
 	view := &wantedGroups{}

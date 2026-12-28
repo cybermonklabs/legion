@@ -50,7 +50,7 @@ type check struct {
 }
 
 type Requests interface {
-	JudgePolicy(ctx context.Context, enrollmentID, name string) (now policy.Decision, withheld, admin bool, err error)
+	JudgePolicy(ctx context.Context, enrollmentID, name string, target record.Target) (now policy.Decision, withheld, admin bool, err error)
 
 	JudgeProject(ctx context.Context, enrollmentID, name, reason string) (private bool, err error)
 
@@ -259,7 +259,7 @@ func (r *Runner) beforeTheModel(ctx context.Context, p requests.PendingRequest) 
 	adminOK, adminDetail := true, ""
 	withheldOK, withheldDetail := true, ""
 	for _, name := range p.Secrets {
-		now, withheld, admin, err := r.opts.Requests.JudgePolicy(phase, p.EnrollmentID, name)
+		now, withheld, admin, err := r.opts.Requests.JudgePolicy(phase, p.EnrollmentID, name, p.Target)
 		if err != nil {
 			if policyOK {
 				policyOK, policyDetail = false, "the policy could not be re-read: "+err.Error()

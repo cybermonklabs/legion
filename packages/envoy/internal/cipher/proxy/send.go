@@ -25,13 +25,24 @@ import (
 // triesPerPolicy bounds how often one request is decided under one policy (policyTries).
 const triesPerPolicy = 3
 
+// triesKey is the policy that one decision of a request was made under: what the committed head admits
+// it by, and its revision, since a change of the policy rows moves the revision alone.
+type triesKey struct {
+	policyKey
+	revision int64
+}
+
+func triesKeyOf(decided requests.AirlockPolicy) triesKey {
+	return triesKey{policyKey: policyKeyOf(decided), revision: decided.Head.Revision}
+}
+
 // policyTries counts the decisions of one request by the rule of policy.Tries, which counts by the
 // policy.Set an operation captured; a request is decided under a requests.AirlockPolicy, which holds
-// none. A decision an activation overtook counts for nothing: the count starts again under each
-// policy, so no number of activations refuses a request, and only a head that will not hold one
-// policy still does.
+// none. A decision an activation or a policy change overtook counts for nothing: the count starts
+// again under each policy and each revision of it, so no number of them refuses a request, and only a
+// head that will not hold one policy still does.
 type policyTries struct {
-	last policyKey
+	last triesKey
 	made int
 	// copied is the value that a copy of the request carried which may have reached its service, and nil
 	// while there is none.
@@ -41,7 +52,7 @@ type policyTries struct {
 // under reports whether the request may be decided under decided, the policy just read, and counts
 // that decision.
 func (t *policyTries) under(decided requests.AirlockPolicy) bool {
-	if key := policyKeyOf(decided); key != t.last {
+	if key := triesKeyOf(decided); key != t.last {
 		t.last, t.made = key, 0
 	}
 	t.made++

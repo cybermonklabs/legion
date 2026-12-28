@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/rulehost"
 )
@@ -65,6 +66,10 @@ type Profiles struct {
 	// generation is Generation: the file's generation, zero for a file that writes none and for
 	// the zero Profiles.
 	generation int64
+	// converts and convertedApps are ConvertsPolicy and ConvertedApps: whether the file holds a
+	// policy_store statement, and the names it gives, sorted.
+	converts      bool
+	convertedApps []string
 }
 
 // Profile is one entry of the profiles file. A field the file leaves out is the source's: Source
@@ -108,7 +113,7 @@ type Profile struct {
 	Allow []proxyrules.Allow `json:"-"`
 	// blockKind and block are, in a file that declares no kinds, the name of the kind of its own
 	// that the profile's proxy block of kind "", aws or azure is served behind (readsBlocks,
-	// blockKindName), and that block; "" and nil for every other profile. ProfileKind answers the
+	// policyrev.PrivateKindName), and that block; "" and nil for every other profile. ProfileKind answers the
 	// name, since in such a file neither a source's proxy tag nor a proxy string can name a kind,
 	// and digestOf fingerprints the block whole, as the broker before the kinds did. Neither is a
 	// field of the JSON a Profile marshals to, and both go with readsBlocks.
@@ -155,8 +160,8 @@ type ProxyBlock struct {
 // ProxyBlockKindDPoP is the value of ProxyBlock.Kind for a dpop block: the proxy block of a
 // capability the broker mints and holds, the one kind of block a kinds file serves. It names a kind
 // of block, not a way, and not the kind of its own a file of no kinds serves an old block behind
-// (blockKindName): the block's binding takes the dpop way (proxyrules.WayDPoP), and a block's kind
-// is compared with this constant, never with the way.
+// (policyrev.PrivateKindName): the block's binding takes the dpop way (proxyrules.WayDPoP), and a
+// block's kind is compared with this constant, never with the way.
 const ProxyBlockKindDPoP = "dpop"
 
 // proxyEntry is a proxy block as the file writes it: the block, and the judge and guidance a block
@@ -269,12 +274,13 @@ func DecodeProfiles(data []byte) (Profiles, error) {
 	return profiles, nil
 }
 
-// fileRead keeps what both readers keep of the file as a whole: the SHA-256 of its exact bytes and
-// its generation.
+// fileRead keeps what both readers keep of the file as a whole: the SHA-256 of its exact bytes, its
+// generation and its policy_store statement.
 func (p *Profiles) fileRead(data []byte, file *profilesFile) {
 	sum := sha256.Sum256(data)
 	p.fileDigest = hex.EncodeToString(sum[:])
 	p.generation = file.generation
+	p.converts, p.convertedApps = file.PolicyStore.written, slices.Sorted(slices.Values(file.PolicyStore.apps))
 }
 
 // Generation is the file's activation generation, which orders the profiles files a deployment
@@ -282,8 +288,27 @@ func (p *Profiles) fileRead(data []byte, file *profilesFile) {
 // nothing by itself; profiles check holds a changed file to a greater one.
 func (p Profiles) Generation() int64 { return p.generation }
 
-// FileDigest is the SHA-256, in bare hex, of the exact bytes of the file, and "" with no file.
+// FileDigest is the SHA-256, in bare hex, of the exact bytes of the file, and "" with no file. It
+// covers every field of the file, policy_store included.
 func (p Profiles) FileDigest() string { return p.fileDigest }
+
+// ConvertsPolicy reports whether the file holds a policy_store statement: that a load which
+// activates it over an unconverted store, or over an empty database, converts the deployment's
+// GitHub App credentials into the policy store. A greater generation alone converts nothing.
+//
+// It says what the file asks for and never what the store is. Whether a store has converted is its
+// record's and its rows' to say (hasConverted, Set.Unconverted): an answer to that read from here
+// would bring the tag rules back once a file without the statement followed the conversion. So its
+// readers are the load's decision to convert, the choice of a revision's descriptor version
+// (CandidateDescriptorVersion) and the command that prints that version's digest, and no other.
+func (p Profiles) ConvertsPolicy() bool { return p.converts }
+
+// ConvertedApps is every GitHub App credential the file's policy_store statement names, sorted: the
+// whole population its author expects the conversion to move. It is nil for a statement that names
+// none and for a file with no statement, and ConvertsPolicy tells the two apart: the first says that
+// the deployment has no such credential, which a load must show, and the second says nothing. Its
+// readers are ConvertsPolicy's.
+func (p Profiles) ConvertedApps() []string { return slices.Clone(p.convertedApps) }
 
 // checkNamespaces holds the file's namespaces list to the form a namespace has, the second label
 // of a dotted name (labelPattern), and to each namespace once, each refusal naming the namespace
@@ -337,7 +362,7 @@ func readProfiles(kinds []proxyrules.Kind, entries []profileEntry, namespaces []
 			}
 			legacy[i] = &e.Proxy.block.ProxyBlock
 			if blocks {
-				p.blockKind, p.block = blockKindName(e.Name), legacy[i]
+				p.blockKind, p.block = policyrev.PrivateKindName(e.Name), legacy[i]
 				kinds = append(kinds, legacy[i].kindOf(p.blockKind))
 			}
 		}
@@ -662,6 +687,22 @@ func (e profileEntry) checkMinted(refuse func(field, why string) error) error {
 	return nil
 }
 
+// Mints reports whether name is a capability's: the broker mints its credential for a grant of its own
+// and holds it, so no stored credential may be asked for by that name. A row of the policy store that has
+// one is served to nobody (serveFromRows) and takes nothing of the capability's place at the proxy
+// (rowRules); the checked write path writes no such row, and a conversion makes none.
+//
+// A deployment makes a name a capability's by giving it a proxy block of kind dpop, so p's own bindings
+// are the answer. The results capability, oauthwire.AirlockResultsName, is one whatever p holds, as the
+// file's parser has it (checkMinted). name is a capability's in every spelling the broker takes for the
+// same name (sameName).
+func (p Profiles) Mints(name string) bool {
+	return sameName(name, oauthwire.AirlockResultsName) ||
+		slices.ContainsFunc(p.fileRules.Names, func(binding proxyrules.Binding) bool {
+			return binding.Way == proxyrules.WayDPoP && binding.Inline != nil && sameName(name, binding.Name)
+		})
+}
+
 // judgeFields refuses a dpop block that sets judge or guidance, a JSON null among them: a block of
 // kind dpop is made from no stored secret and its kind decides its grant (checkMinted), so it has
 // no judge, and its refusal names no tag to set.
@@ -864,7 +905,7 @@ func (b *ProxyBlock) binding(name string) proxyrules.Binding {
 // readsBlocks reports whether a profiles file whose kinds are kinds reads a proxy block of kind "",
 // aws or azure, the form the kinds replaced, as the broker before the kinds read it: as its
 // profile's name behind the block's hosts, headers and allow, in the way the block's kind took,
-// which is a kind of its own (kindOf, blockKindName) that no proxy tag names (Kinds). Only a file
+// which is a kind of its own (kindOf, policyrev.PrivateKindName) that no proxy tag names (Kinds). Only a file
 // that declares no kind does: every deployment's file was one before the kinds, and a broker that
 // refused it could not start against it. A file that declares a kind never does, and ParseProfiles
 // refuses such a block there, naming kinds. It is transitional: it goes, with each branch that
@@ -892,42 +933,6 @@ var blockWays = map[string][]string{
 // its kind (blockWays).
 func (b *ProxyBlock) kindOf(name string) proxyrules.Kind {
 	return proxyrules.Kind{Name: name, Hosts: b.Hosts, Headers: b.Headers, Allow: b.Allow, Ways: blockWays[b.Kind]}
-}
-
-// blockKindName is the name of the kind of its own that a file of no kinds serves the proxy block
-// of the profile of name behind (readsBlocks): one lowercase word, as every kind's name is
-// (proxyrules.Validate), and another one for each name a profile may hold, of either form
-// (NameToSlug), so no two blocks share a kind. A letter is itself lowercased, but q; an underscore
-// is x; and q, x, each digit, a dot and a hyphen are q and one letter after it (qq, qx, qa for 0
-// to qj for 9, qk for a dot and ql for a hyphen), so DEEL_API_KEY is deelxapixkey, TOKEN_2 is
-// tokenxqc and github.a-b is githubqkaqlb. No uppercase name holds a dot or a hyphen, so no dotted
-// name's kind is an uppercase name's. A character no name holds, which only a file DecodeProfiles
-// reads may give a name, is left out.
-func blockKindName(name string) string {
-	var b strings.Builder
-	b.Grow(len(name) + 2)
-	for _, c := range name {
-		if c >= 'A' && c <= 'Z' {
-			c += 'a' - 'A'
-		}
-		switch {
-		case c == 'q' || c == 'x':
-			b.WriteByte('q')
-			b.WriteRune(c)
-		case c >= 'a' && c <= 'z':
-			b.WriteRune(c)
-		case c == '_':
-			b.WriteByte('x')
-		case c >= '0' && c <= '9':
-			b.WriteByte('q')
-			b.WriteRune('a' + c - '0')
-		case c == '.':
-			b.WriteString("qk")
-		case c == '-':
-			b.WriteString("ql")
-		}
-	}
-	return b.String()
 }
 
 // CheckRequesters reads each profile's requesters against the deployment's registered services
@@ -1098,6 +1103,14 @@ type servedAs struct {
 	narrowed  bool
 	judge     uint32
 	scopes    string
+	// privateKind is the kind whole, as policyrev.EncodePrivateKind writes it, for a profile
+	// served behind a kind of its own that its policy row carries, and "" for every other
+	// profile, a file's included. Such a kind is in no file, so nothing else fingerprints its
+	// hosts, headers, ways or max grant: a kind the file declares is one the deployment's
+	// operators change under review, while this one travels with the row and may be edited with
+	// it. A change of any of it must end the grants decided under what it replaced, as an edit of
+	// the proxy block it was made from did before the conversion.
+	privateKind string
 }
 
 // fileServed is how profile, an entry of p, is served by its file alone: behind the kind its own
@@ -1178,12 +1191,13 @@ func digestOf(profile Profile, served servedAs) string {
 	// written before the kinds wrote, and the fields after it are new.
 	form := struct {
 		Profile
-		Proxy     any                 `json:"proxy,omitempty"`
-		Judge     *uint32             `json:"judge,omitempty"`
-		Narrowed  bool                `json:"proxyNarrowed,omitempty"`
-		Allow     *[]proxyrules.Allow `json:"allow,omitempty"`
-		KindAllow json.RawMessage     `json:"kindAllow,omitempty"`
-		Scopes    string              `json:"scopes,omitempty"`
+		Proxy       any                 `json:"proxy,omitempty"`
+		Judge       *uint32             `json:"judge,omitempty"`
+		Narrowed    bool                `json:"proxyNarrowed,omitempty"`
+		Allow       *[]proxyrules.Allow `json:"allow,omitempty"`
+		KindAllow   json.RawMessage     `json:"kindAllow,omitempty"`
+		Scopes      string              `json:"scopes,omitempty"`
+		PrivateKind json.RawMessage     `json:"privateKind,omitempty"`
 	}{Profile: profile, Narrowed: served.narrowed, Scopes: served.scopes}
 	var judge *uint32
 	if served.judge != 0 {
@@ -1198,6 +1212,9 @@ func digestOf(profile Profile, served servedAs) string {
 		form.Proxy, form.Judge = served.kind, judge
 		if served.kindAllow != "" {
 			form.KindAllow = json.RawMessage(served.kindAllow)
+		}
+		if served.privateKind != "" {
+			form.PrivateKind = json.RawMessage(served.privateKind)
 		}
 	}
 	if profile.Allow != nil {

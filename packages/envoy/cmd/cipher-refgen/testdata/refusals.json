@@ -30,6 +30,8 @@
       "503 POLICY_STALE",
       "503 SHUTTING_DOWN"
     ],
+    "GET /policy/changes/{id}": [],
+    "GET /policy/new": [],
     "GET /signin/callback": [],
     "GET /signin/status": [
       "429 RATE_LIMITED",
@@ -151,6 +153,88 @@
       "500 INTERNAL",
       "503 ISSUER_UNAVAILABLE"
     ],
+    "GET /v1/policy": [
+      "400 POLICY_INVALID",
+      "400 POLICY_REVISION_INPUT",
+      "401 LAUNCHER_INVALID",
+      "403 MEMBERSHIP_HELD",
+      "403 PERSON_POD_LOGIN",
+      "403 POLICY_AUTHOR_UNKNOWN",
+      "403 POLICY_BROWSER_SESSION_REQUIRED",
+      "403 POLICY_NOT_ADMINISTERED",
+      "403 POLICY_NOT_AUTHOR",
+      "403 POLICY_SESSION_LOGIN_DIFFERS",
+      "403 SERVICE_CREDENTIAL",
+      "404 NOT_FOUND",
+      "404 POLICY_CHANGE_NOT_FOUND",
+      "404 POLICY_REVISION_NOT_FOUND",
+      "409 POLICY_CHANGE_NOT_PENDING",
+      "409 POLICY_CONFIGURATION_MOVED",
+      "409 POLICY_NOT_CONVERTED",
+      "409 POLICY_NO_CHANGE",
+      "409 POLICY_OWNERS_WAITING",
+      "409 POLICY_REPORT_STALE",
+      "500 INTERNAL",
+      "503 DATABASE_UNAVAILABLE",
+      "503 HOLD_UNCHECKABLE",
+      "503 POLICY_GROUP_UNREAD",
+      "503 ROSTER_UNAVAILABLE"
+    ],
+    "GET /v1/policy/changes/{id}": [
+      "400 POLICY_CHANGE_ID_INPUT",
+      "400 POLICY_INVALID",
+      "400 POLICY_REVISION_INPUT",
+      "401 LAUNCHER_INVALID",
+      "403 MEMBERSHIP_HELD",
+      "403 PERSON_POD_LOGIN",
+      "403 POLICY_AUTHOR_UNKNOWN",
+      "403 POLICY_BROWSER_SESSION_REQUIRED",
+      "403 POLICY_NOT_ADMINISTERED",
+      "403 POLICY_NOT_AUTHOR",
+      "403 POLICY_SESSION_LOGIN_DIFFERS",
+      "403 SERVICE_CREDENTIAL",
+      "404 NOT_FOUND",
+      "404 POLICY_CHANGE_NOT_FOUND",
+      "404 POLICY_REVISION_NOT_FOUND",
+      "409 POLICY_CHANGE_NOT_PENDING",
+      "409 POLICY_CONFIGURATION_MOVED",
+      "409 POLICY_NOT_CONVERTED",
+      "409 POLICY_NO_CHANGE",
+      "409 POLICY_OWNERS_WAITING",
+      "409 POLICY_REPORT_STALE",
+      "500 INTERNAL",
+      "503 DATABASE_UNAVAILABLE",
+      "503 HOLD_UNCHECKABLE",
+      "503 POLICY_GROUP_UNREAD",
+      "503 ROSTER_UNAVAILABLE"
+    ],
+    "GET /v1/policy/revisions/{revision}": [
+      "400 POLICY_INVALID",
+      "400 POLICY_REVISION_INPUT",
+      "401 LAUNCHER_INVALID",
+      "403 MEMBERSHIP_HELD",
+      "403 PERSON_POD_LOGIN",
+      "403 POLICY_AUTHOR_UNKNOWN",
+      "403 POLICY_BROWSER_SESSION_REQUIRED",
+      "403 POLICY_NOT_ADMINISTERED",
+      "403 POLICY_NOT_AUTHOR",
+      "403 POLICY_SESSION_LOGIN_DIFFERS",
+      "403 SERVICE_CREDENTIAL",
+      "404 NOT_FOUND",
+      "404 POLICY_CHANGE_NOT_FOUND",
+      "404 POLICY_REVISION_NOT_FOUND",
+      "409 POLICY_CHANGE_NOT_PENDING",
+      "409 POLICY_CONFIGURATION_MOVED",
+      "409 POLICY_NOT_CONVERTED",
+      "409 POLICY_NO_CHANGE",
+      "409 POLICY_OWNERS_WAITING",
+      "409 POLICY_REPORT_STALE",
+      "500 INTERNAL",
+      "503 DATABASE_UNAVAILABLE",
+      "503 HOLD_UNCHECKABLE",
+      "503 POLICY_GROUP_UNREAD",
+      "503 ROSTER_UNAVAILABLE"
+    ],
     "GET /v1/project-repositories": [
       "400 PROJECT_REQUIRED",
       "401 ACCOUNT_TOKENS_OFF",
@@ -179,6 +263,9 @@
     ],
     "GET /v1/settings": [],
     "POST /approve": [],
+    "POST /policy/changes": [],
+    "POST /policy/changes/{id}/approve": [],
+    "POST /policy/changes/{id}/confirm": [],
     "POST /signin/logout": [],
     "POST /v1/credential-requests/{record}/approve": [
       "400 APPROVER_ACCOUNT_INPUT",
@@ -362,8 +449,10 @@
       "503 APP_OPERATIONS_UNBOUND",
       "503 APP_SOURCE_UNREADABLE",
       "503 APP_SOURCE_UNSERVED",
+      "503 DATABASE_UNAVAILABLE",
       "503 ISSUER_UNAVAILABLE",
       "503 KMS_UNAVAILABLE",
+      "503 POLICY_STALE",
       "503 REQUEST_ENDED"
     ],
     "POST /v1/grants/{id}/revoke": [
@@ -703,6 +792,61 @@
       "500 INTERNAL",
       "503 ISSUER_UNAVAILABLE"
     ],
+    "POST /v1/policy/changes": [
+      "400 POLICY_INVALID",
+      "400 POLICY_REVISION_INPUT",
+      "401 LAUNCHER_INVALID",
+      "403 MEMBERSHIP_HELD",
+      "403 PERSON_POD_LOGIN",
+      "403 POLICY_AUTHOR_UNKNOWN",
+      "403 POLICY_BROWSER_SESSION_REQUIRED",
+      "403 POLICY_NOT_ADMINISTERED",
+      "403 POLICY_NOT_AUTHOR",
+      "403 POLICY_SESSION_LOGIN_DIFFERS",
+      "403 SERVICE_CREDENTIAL",
+      "404 NOT_FOUND",
+      "404 POLICY_CHANGE_NOT_FOUND",
+      "404 POLICY_REVISION_NOT_FOUND",
+      "409 POLICY_CHANGE_NOT_PENDING",
+      "409 POLICY_CONFIGURATION_MOVED",
+      "409 POLICY_NOT_CONVERTED",
+      "409 POLICY_NO_CHANGE",
+      "409 POLICY_OWNERS_WAITING",
+      "409 POLICY_REPORT_STALE",
+      "500 INTERNAL",
+      "503 DATABASE_UNAVAILABLE",
+      "503 HOLD_UNCHECKABLE",
+      "503 POLICY_GROUP_UNREAD",
+      "503 ROSTER_UNAVAILABLE"
+    ],
+    "POST /v1/policy/changes/{id}/withdraw": [
+      "400 POLICY_CHANGE_ID_INPUT",
+      "400 POLICY_INVALID",
+      "400 POLICY_REVISION_INPUT",
+      "401 LAUNCHER_INVALID",
+      "403 MEMBERSHIP_HELD",
+      "403 PERSON_POD_LOGIN",
+      "403 POLICY_AUTHOR_UNKNOWN",
+      "403 POLICY_BROWSER_SESSION_REQUIRED",
+      "403 POLICY_NOT_ADMINISTERED",
+      "403 POLICY_NOT_AUTHOR",
+      "403 POLICY_SESSION_LOGIN_DIFFERS",
+      "403 SERVICE_CREDENTIAL",
+      "404 NOT_FOUND",
+      "404 POLICY_CHANGE_NOT_FOUND",
+      "404 POLICY_REVISION_NOT_FOUND",
+      "409 POLICY_CHANGE_NOT_PENDING",
+      "409 POLICY_CONFIGURATION_MOVED",
+      "409 POLICY_NOT_CONVERTED",
+      "409 POLICY_NO_CHANGE",
+      "409 POLICY_OWNERS_WAITING",
+      "409 POLICY_REPORT_STALE",
+      "500 INTERNAL",
+      "503 DATABASE_UNAVAILABLE",
+      "503 HOLD_UNCHECKABLE",
+      "503 POLICY_GROUP_UNREAD",
+      "503 ROSTER_UNAVAILABLE"
+    ],
     "POST /v1/requests": [
       "400 GITHUB_APP_FIELD_REMOVED",
       "400 GRANT_ID_INPUT",
@@ -814,6 +958,7 @@
       "403 PERSON_POD_LOGIN",
       "403 SERVICE_CREDENTIAL",
       "409 CONTAINER_HELD",
+      "409 POLICY_STORE_OWNS_TAG",
       "500 INTERNAL",
       "502 STORE_WRITE_FAILED",
       "503 DATABASE_UNAVAILABLE",
@@ -831,6 +976,96 @@
       "code",
       "error",
       "max_lifetime_seconds"
+    ],
+    "POLICY_AUTHOR_UNKNOWN": [
+      "code",
+      "error",
+      "items",
+      "problems"
+    ],
+    "POLICY_BROWSER_SESSION_REQUIRED": [
+      "code",
+      "error",
+      "items",
+      "problems"
+    ],
+    "POLICY_CHANGE_NOT_PENDING": [
+      "code",
+      "error",
+      "items",
+      "problems"
+    ],
+    "POLICY_CONFIGURATION_MOVED": [
+      "code",
+      "error",
+      "items",
+      "problems"
+    ],
+    "POLICY_GROUP_UNREAD": [
+      "code",
+      "error",
+      "items",
+      "problems"
+    ],
+    "POLICY_INVALID": [
+      "code",
+      "error",
+      "items",
+      "problems"
+    ],
+    "POLICY_NOT_ADMINISTERED": [
+      "code",
+      "error",
+      "items",
+      "problems"
+    ],
+    "POLICY_NOT_AUTHOR": [
+      "code",
+      "error",
+      "items",
+      "problems"
+    ],
+    "POLICY_NOT_CONVERTED": [
+      "code",
+      "error",
+      "items",
+      "problems"
+    ],
+    "POLICY_NO_CHANGE": [
+      "code",
+      "error",
+      "items",
+      "problems"
+    ],
+    "POLICY_OWNERS_WAITING": [
+      "code",
+      "error",
+      "items",
+      "problems"
+    ],
+    "POLICY_REPORT_STALE": [
+      "code",
+      "error",
+      "items",
+      "problems"
+    ],
+    "POLICY_REVISION_INPUT": [
+      "code",
+      "error",
+      "items",
+      "problems"
+    ],
+    "POLICY_REVISION_NOT_FOUND": [
+      "code",
+      "error",
+      "items",
+      "problems"
+    ],
+    "POLICY_SESSION_LOGIN_DIFFERS": [
+      "code",
+      "error",
+      "items",
+      "problems"
     ],
     "REQUEST_PENDING": [
       "code",

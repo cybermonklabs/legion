@@ -317,7 +317,27 @@ func TestALiveGrantThatCoversTheAskedLifetimeAnswersIt(t *testing.T) {
 			name: "other_narrowing",
 			scene: func(t *testing.T) *coverScene {
 				m, enr, key := targetFixture(t, policy.TierAgent, "")
+				appKeyConverted(t, m, fieldOwnerPermit)
+				s := &coverScene{m: m, enr: enr, key: key, approver: fixtureOperator, judged: fakeJudge(m)}
+				req, err := m.CreateNarrowed(t.Context(), fixturePrincipal(t, m, enr), signAsk(t, m, key, new(oneDay), nil, "APP_KEY"), "", GitHubAppNarrowing{Owner: "ada", ReadOnly: true}, "")
+				if err != nil || req.State != "granted" || req.GrantID == nil {
+					t.Fatalf("CreateNarrowed(APP_KEY, ada, read-only) = %+v, %v; want a grant at once", req, err)
+				}
+				s.request, s.grant = req.ID, *req.GrantID
+				return s
+			},
+			names:     []string{"APP_KEY"},
+			locations: []string{"https://github.com/ada"},
+			state:     "granted",
+		},
+		{
+			// other_narrowing on the store before the conversion, whose BROKER_GITHUB_APP_FIELD_SECRETS
+			// names APP_KEY.
+			name: "other_narrowing_unconverted",
+			scene: func(t *testing.T) *coverScene {
+				m, enr, key := targetFixture(t, policy.TierAgent, "")
 				allowField(t, m, policytest.ProfilesFile(policytest.AppProfile("APP_KEY")), "APP_KEY")
+				requireUnconverted(t, m)
 				s := &coverScene{m: m, enr: enr, key: key, approver: fixtureOperator, judged: fakeJudge(m)}
 				req, err := m.CreateNarrowed(t.Context(), fixturePrincipal(t, m, enr), signAsk(t, m, key, new(oneDay), nil, "APP_KEY"), "", GitHubAppNarrowing{Owner: "ada", ReadOnly: true}, "")
 				if err != nil || req.State != "granted" || req.GrantID == nil {
@@ -476,7 +496,24 @@ func TestEveryCoveringReuseRetainsTheExistingChecks(t *testing.T) {
 			name: "github_narrowing",
 			set: func(t *testing.T) (*coverScene, func(*testing.T)) {
 				m, enr, key := targetFixture(t, policy.TierAgent, "")
+				appKeyConverted(t, m, fieldOwnerPermit)
+				s := automaticGrant(t, m, enr, key, day, []string{"https://github.com/ada"}, "APP_KEY")
+				return s, func(*testing.T) {
+					s.ask = func(t *testing.T) (Request, error) {
+						return m.CreateNarrowed(t.Context(), fixturePrincipal(t, m, enr), signAsk(t, m, key, nil, nil, "APP_KEY"), "", GitHubAppNarrowing{Owner: "ada"}, "")
+					}
+				}
+			},
+			want: anew("granted"),
+		},
+		{
+			// github_narrowing on the store before the conversion, whose BROKER_GITHUB_APP_FIELD_SECRETS
+			// names APP_KEY.
+			name: "github_narrowing_unconverted",
+			set: func(t *testing.T) (*coverScene, func(*testing.T)) {
+				m, enr, key := targetFixture(t, policy.TierAgent, "")
 				allowField(t, m, policytest.ProfilesFile(policytest.AppProfile("APP_KEY")), "APP_KEY")
+				requireUnconverted(t, m)
 				s := automaticGrant(t, m, enr, key, day, []string{"https://github.com/ada"}, "APP_KEY")
 				return s, func(*testing.T) {
 					s.ask = func(t *testing.T) (Request, error) {
