@@ -1,7 +1,8 @@
 kind: Added
 body: |-
-  `eventline` writes one structured line on standard error for each event of the traffic
-  measurement, and `docs/queries/` holds the DuckDB query files that read those lines.
+  The new package `eventline` writes the traffic measurement's event lines, one structured line on
+  standard error each, for a program that starts its log. `docs/queries/` holds the DuckDB query
+  files that read those lines.
   `go test ./...` now needs `DUCKDB`, the path of the DuckDB command-line program that
   `bazel/tools/pins.yaml` pins: the tests of `internal/linequery` fail without it.
   `internal/measurebounds/census -programs` lists each place where a program handles a JetStream
