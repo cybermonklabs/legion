@@ -38,7 +38,7 @@ An answer is a text, `false` where nothing is there, or `null` where you do not 
 The engine only compares it, so a digest will do.
 `null` never equals anything, so it makes the unit run.
 If the answer is a list or a set, its text must change when an item comes, goes or moves.
-Files can change between two `answer` requests, so look again each time and keep nothing that you read before.
+Files can change between two `answer` requests, so look again each time and keep nothing that you read before, unless your program loads the project ([A program that loads the project](#a-program-that-loads-the-project)).
 
 Four questions exist for every language:
 
@@ -236,6 +236,7 @@ Name a program that loads the project in the same way:
   An answer that says it is not all, a null, a gap, or a load that fails is such a reason.
   Where the load program does not start, no unit that rests on the load is kept in that run.
 - Your program may answer and run units from what it read at its start: it starts anew where that may be another thing now.
+  So the engine keeps an answer that does not rest on the load for the next run only where nothing that it rests on changed since that start.
 - With `INCREMENTAL_PROFILE`, the counts say how long the engine waited for the load program after the units (`load_wait_ms`) and its CPU time (`load_cpu_ms`).
 - `status` starts no load program, so it cannot know about a unit whose record rests on the load.
   It says `unknown   <unit>: it rests on the load of the project, which only a run starts`, and a unit behind it waits.

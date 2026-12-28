@@ -369,7 +369,8 @@ impl<'a> Engine<'a> {
     /// Where it does not hold, standard error says why, and no keep may rest on the load for the rest of the run: the units
     /// that were kept on it run, after their needs, and those behind them are decided again. The plug-in starts anew, as
     /// it may answer and run its units from what it read at its start, and so does the answer to the load, so that no layer
-    /// of the old process holds. False says that the units have to be decided once more.
+    /// of the old process that rests on the load holds. A layer of it that rests on no load rests on what is the same since
+    /// the old process started ([`Plugin::reads_from`]). False says that the units have to be decided once more.
     pub fn confirm_load(&mut self) -> Result<bool> {
         let Some(state) = self.load.as_mut() else { return Ok(true) };
         let Some(program) = state.program.take() else { return Ok(true) };

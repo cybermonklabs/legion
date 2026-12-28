@@ -11,7 +11,8 @@
 //!   Where the unit, or a unit that it needs, reads the output of a unit that it does not need, that output can be an old
 //!   one, which the build from nothing makes anew: there the unit has to have what running it now gives instead.
 //! - A unit that the run kept without the plug-in being asked its param in that run was kept on a layer. Where its param
-//!   rests on the load, that is a wrong keep: no layer that rests on the load is kept for another run.
+//!   rests on the load, that is a wrong keep: no layer that rests on the load is kept for another run. A unit that another
+//!   makes is left to the comparison: its param is its line of `map.txt` whether its maker is free or not.
 //! - Where the load did not hold (`load: nothing that rests on it is kept`), each unit whose param rests on the load ran.
 //! - A unit that ran has to have what running it now gives (`loadgen-plugin expect`), where what it read cannot have
 //!   changed after it read it: the output of a unit that it needs, read when it ran, or an output that is the same since
@@ -797,6 +798,10 @@ impl Search {
         for (unit, word) in compared {
             match (word.as_str(), self.state.is_free(unit), said.asked.contains(*unit)) {
                 ("ran", ..) => self.counts.ran += 1,
+                // A unit that another makes has its line of `map.txt` as its param, whether its maker says `free` or not,
+                // and its free answer rests on `map.txt` alone: a layer of it from a time when its maker was free holds while
+                // `map.txt` is the same, also after its maker lost `free`. The comparison judges it, as any keep on a layer.
+                (_, false, false) if unit.contains('.') => self.counts.kept_on_a_layer += 1,
                 (_, false, false) => {
                     return fault(format!(
                         "{unit}: A WRONG KEEP: \"{word}\" on a layer that rests on the load: the plug-in was not asked its \
@@ -1599,6 +1604,33 @@ impl Case {
         self.end(self.start())
     }
 
+    /// A run in which loadgen waits at each of these hooks (`state/hook-<name>`) until all wait, while `edit` is made.
+    fn run_at(&mut self, hooks: &[&str], edit: impl FnOnce(&mut Self)) -> (BTreeMap<String, String>, String) {
+        for hook in hooks {
+            fs::write(self.root().join(format!("state/hook-{hook}")), "").unwrap();
+        }
+        let (child, began) = (self.start(), Instant::now());
+        for hook in hooks {
+            let at = self.root().join(format!("state/at-{hook}"));
+            while !at.exists() {
+                assert!(began.elapsed() < DEADLINE, "loadgen did not wait at {hook}");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        edit(self);
+        for hook in hooks {
+            fs::write(self.root().join(format!("state/go-{hook}")), "").unwrap();
+        }
+        self.end(child)
+    }
+
+    /// Gives a unit another param and other words.
+    fn words(&mut self, unit: usize, param: &str, words: &[&str]) {
+        let words = words.iter().map(|word| (*word).to_owned()).collect();
+        self.state.units[unit] = Spec { param: param.to_owned(), words };
+        self.state.put(&self.root());
+    }
+
     /// What `out/<unit>.txt` holds.
     fn out(&self, unit: usize) -> String {
         text(&self.root().join(format!("out/u{unit}.txt")))
@@ -1730,6 +1762,35 @@ fn a_load_that_never_holds_costs_one_pass_more_and_no_more() {
         let said = errors.matches("load: nothing that rests on it is kept").count();
         assert!(said == 1 || number == 1 && said == 0, "run {number}: {errors}");
     }
+}
+
+/// u1 says `free`: loadgen answers its param from the words that it read at its start, and that answer rests on
+/// `pipeline.txt`, not on the load. The words of u1 change after loadgen read them and before the load program and the
+/// engine look at them. The engine may keep u1 in that run, as for each edit while a run goes on, but no layer may pair the
+/// old param with its look at the new words: the next run gives what a build from nothing gives (seed 110214 of the search).
+#[test]
+fn a_layer_does_not_pair_what_the_plugin_read_at_its_start_with_a_look_after_an_edit() {
+    let mut case = Case::new("start", &[("p1", &["q:lazy"]), ("p0", &["q:lazy", "needs:u0", "free"])]);
+    case.run();
+    assert_eq!(case.run().0["u1"], "kept", "nothing changed");
+    case.run_at(&["after-load", "load-program"], |case| case.words(1, "p0", &["q:hid", "needs:u0"]));
+    let (said, errors) = case.run();
+    assert_eq!(case.out(1), case.built_from_nothing(1), "u1 {}: {errors}", said["u1"]);
+    assert_eq!(said["u1"], "ran", "{errors}");
+}
+
+/// The same, where the load program reads the new words too: the load does not hold, and loadgen starts anew in the run.
+/// No layer of the old process holds after that.
+#[test]
+fn a_layer_of_the_old_process_does_not_hold_after_the_plugin_starts_anew() {
+    let mut case = Case::new("anew", &[("p1", &["q:lazy"]), ("p0", &["q:lazy", "needs:u0", "free"])]);
+    case.run();
+    assert_eq!(case.run().0["u1"], "kept", "nothing changed");
+    let (_, errors) =
+        case.run_at(&["after-load", "load-program-read"], |case| case.words(1, "p0", &["q:hid", "needs:u0"]));
+    assert!(errors.contains("load: nothing that rests on it is kept"), "the load held: {errors}");
+    let (said, errors) = case.run();
+    assert_eq!(case.out(1), case.built_from_nothing(1), "u1 {}: {errors}", said["u1"]);
 }
 
 /// Seeds from `LOAD_SEARCH_SEED` (1) on, until `LOAD_SEARCH_SECONDS` (3600) are over, or `LOAD_SEARCH_SEQUENCES` ran, in

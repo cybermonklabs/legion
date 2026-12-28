@@ -714,6 +714,11 @@ impl Today {
     /// the run keeps its looks, what the layer rests on is looked at anew if the kept look is older than the request: a
     /// layer is for the next run, and an edit after the look counts there (contract, draft 29).
     ///
+    /// A plug-in that names a load may answer from what it read at the start of its process, which can be before this
+    /// attempt began. A layer pairs its answer with the looks of today, so it rests on what is the same since that start:
+    /// an edit between the two would pair an answer from before it with a look after it, and that layer would hold in each
+    /// later run.
+    ///
     /// A steady answer to "may it be kept", which is no layer, is kept with what it rests on for this run alone.
     fn keep(
         &mut self,
@@ -738,17 +743,20 @@ impl Today {
         for (key, found, ..) in &layers {
             self.found.insert(*key, found.clone());
         }
-        let mut seen = Map::default();
+        let (mut seen, mut seen_by_layers) = (Map::default(), Map::default());
         let made = self.made(from);
         let fresh = self.asked_at.get();
+        let read_from = from.plugin.as_deref().and_then(Plugin::reads_from);
+        let layers_began = self.began.map(|began| read_from.map_or(began, |then| began.back_to(then)));
         for (key, found, rests_on, is_layer) in layers {
+            let (began, seen) = if is_layer { (layers_began, &mut seen_by_layers) } else { (self.began, &mut seen) };
             let mut steady = found.answer != Answer::Unknown || found.by_asker;
             let mut notes = Vec::with_capacity(rests_on.len());
             for rest in rests_on {
                 let answer = self.answer(asker, rest).clone();
-                let since = self.began.map(|began| {
+                let since = began.map(|began| {
                     let from = &*from;
-                    from.world.anew_since(fresh, || self.since(from, (asker, rest), began, made, &mut seen))
+                    from.world.anew_since(fresh, || self.since(from, (asker, rest), began, made, seen))
                 });
                 steady = steady && answer != Answer::Unknown && since == Some(Since::Same);
                 notes.push(from.store.facts.notes.number(Note { question: rest, answer, for_all: None }));

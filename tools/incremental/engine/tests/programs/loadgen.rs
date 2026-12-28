@@ -16,9 +16,10 @@
 //! - `pause`: where `pause.txt` is there, its run removes it, writes `state/paused`, and waits until `go` is there, which
 //!   it removes: so a test can edit while a run goes on;
 //! - `via`: its param rests on the load only through another answer, about its base (`{"own": ["base", <unit>]}`);
-//! - `free`: none of its answers rests on the load. Each source is read when the question comes or when it runs, and its
-//!   param rests on what it read: `pipeline.txt`, and the file, directory or variable of each source (a unit that it makes
-//!   on `map.txt`). With `rand` the answer says that it is not all, so it is never a layer;
+//! - `free`: none of its answers rests on the load. Its param rests on `pipeline.txt`, of which it has the words that the
+//!   plug-in read at its start, and on the file, directory or variable of each source, which it reads when the question
+//!   comes or when it runs (a unit that it makes rests on `map.txt`). With `rand` the answer says that it is not all, so it
+//!   is never a layer;
 //! - each source of its param, read at the load (`e:`) or when the question comes (`q:`), as a load reads what a question
 //!   needs: `lazy` (`params/<unit>.txt`), `out:<unit>` (the output of another unit, needed or not), `opt:<name>`
 //!   (`opt/<name>.txt`, which may be missing), `dir:<name>` (the names in `dirs/<name>`), `q:gen` (the names in `gen`, of
@@ -69,6 +70,19 @@ fn text(path: &str) -> String {
 fn log(name: &str, line: &str) {
     let log = fs::OpenOptions::new().create(true).append(true).open(format!("state/{name}"));
     writeln!(log.expect("its log"), "{line}").expect("its log");
+}
+
+/// Where `state/hook-<name>` is there: removes it, writes `state/at-<name>`, and waits until `state/go-<name>` is there,
+/// which it removes, for a minute at most. So a test can edit at that moment. The load leaves `state` out.
+fn wait_at(name: &str) {
+    if fs::remove_file(format!("state/hook-{name}")).is_err() {
+        return;
+    }
+    fs::write(format!("state/at-{name}"), "").expect("its state");
+    let began = Instant::now();
+    while fs::remove_file(format!("state/go-{name}")).is_err() && began.elapsed() < Duration::from_secs(60) {
+        std::thread::sleep(Duration::from_millis(2));
+    }
 }
 
 /// Bytes in hexadecimal.
@@ -444,7 +458,9 @@ fn answers(loaded: &Loaded, request: &Value, note: bool) -> Option<Value> {
 fn load_alone() {
     let _alive = alive();
     log("loads.log", "load");
+    wait_at("load-program");
     let loaded = Loaded::new();
+    wait_at("load-program-read");
     hello(None);
     for request in stdin().lock().lines() {
         let request: Value = serde_json::from_str(&request.expect("a line")).expect("a request");
@@ -542,7 +558,9 @@ fn main() {
     }));
     let found = Path::new("hold.txt").exists().then(hold).map_or("-".to_owned(), |found| found.to_string());
     log("events.log", &format!("start {} {found}", std::process::id()));
+    wait_at("before-load");
     let loaded = Loaded::new();
+    wait_at("after-load");
     for request in stdin().lock().lines() {
         let request: Value = serde_json::from_str(&request.expect("a line")).expect("a request");
         if let Some(answers) = answers(&loaded, &request, true) {

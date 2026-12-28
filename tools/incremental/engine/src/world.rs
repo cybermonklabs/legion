@@ -128,6 +128,17 @@ impl Moment {
         if self.clock <= other.clock { self } else { other }
     }
 
+    /// The moment at `then`, where that is earlier: what changed at or after `then` is a change since it. A file time can
+    /// be up to a tick behind the clock, so it goes back one tick more for those.
+    pub fn back_to(self, then: Instant) -> Self {
+        match self.clock.checked_duration_since(then) {
+            Some(back) if !back.is_zero() => {
+                Self { time: self.time - back - TICK, system: self.system - back, clock: then }
+            }
+            _ => self,
+        }
+    }
+
     /// Whether the clock of the file times was put back since then, so that a later change can have an earlier time.
     fn is_lost(&self) -> bool {
         // In this order a pause between the two looks like no clock that was put back.

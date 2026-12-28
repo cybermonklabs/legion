@@ -30,6 +30,11 @@ pub trait Plugin {
     fn places(&self) -> BTreeMap<String, String> {
         BTreeMap::new()
     }
+    /// Since when what it answers may come from what it read: the start of its process where it may answer from what it
+    /// read then, as a program that names a load may. `None` where it reads at each request what an answer rests on.
+    fn reads_from(&self) -> Option<Instant> {
+        None
+    }
     /// How many units it said to have ended so far, whether [`Plugin::event`] gave them already or not.
     fn ended(&self) -> u64;
     /// Today's answers, in the order of the questions. `values` holds what the plug-in asked for and what the questions
@@ -192,6 +197,7 @@ impl Program {
             return Err(Error::new("its command is empty"));
         }
         let clock = Arc::new(Mutex::new(None));
+        let launched = Instant::now();
         let (process, to, from) = spawn(&mut *starter, &command, &root, &clock)?;
         let name = command[0].display().to_string();
         Ok(Self {
@@ -212,7 +218,7 @@ impl Program {
             places: BTreeMap::new(),
             ended: 0,
             load: None,
-            launched: Instant::now(),
+            launched,
             starts: 1,
             clock,
         })
@@ -445,6 +451,10 @@ impl Plugin for Program {
         self.ended
     }
 
+    fn reads_from(&self) -> Option<Instant> {
+        self.load.as_ref().map(|_| self.launched)
+    }
+
     fn answer(&mut self, asker: Option<&str>, questions: Vec<Question>, values: Vec<Handed>) -> Result<Vec<Given>> {
         let count = questions.len();
         let mut new = Vec::new();
@@ -493,9 +503,10 @@ impl Plugin for Program {
 
     fn restart(&mut self) -> Result<()> {
         self.process.kill();
+        let launched = Instant::now();
         let (process, to, from) = spawn(&mut *self.starter, &self.command, &self.root, &self.clock)?;
         (self.process, self.to, self.from) = (process, Some(to), from);
-        (self.launched, self.starts) = (Instant::now(), self.starts + 1);
+        (self.launched, self.starts) = (launched, self.starts + 1);
         (self.events, self.open, self.said) = (VecDeque::new(), HashMap::new(), Names::default());
         let before = (self.name.clone(), self.version.clone(), self.places.clone());
         self.greet()?;
