@@ -150,7 +150,7 @@ func extractFileTexts(t *testing.T, store *Store, objects files.Store) int {
 
 // TestEachLaneClaimsItsOwnRowsAndNoRowTwice: the fresh lane (FileTextLane{Since}) claims only the
 // rows owed at or after Since, the backlog lane (Backlog) only the rows owed before it, one at a
-// time (FileTextBacklogBatch) and the latest owed first, and the zero lane every owed row; a row
+// time (fileTextBacklogBatch) and the latest owed first, and the zero lane every owed row; a row
 // owed at exactly Since is the fresh lane's alone; and a row one lane claimed is claimed by no lane
 // for a minute, though two lanes' predicates, a fresh lane of one process and a backlog lane of
 // another with a later Since, both take it.
@@ -339,14 +339,14 @@ func TestTheNewestFileOwedItsItemIsQueuedFirst(t *testing.T) {
 
 	var queued []string
 	for range 4 {
-		result, err := store.QueueOwedFileSearchItem(context.Background())
+		result, err := store.queueOwedFileSearchItem(context.Background())
 		if err != nil {
 			t.Fatal(err)
 		}
 		queued = append(queued, result.Wrote...)
 	}
 	if want := []string{newer, older, gone}; !slices.Equal(queued, want) {
-		t.Errorf("QueueOwedFileSearchItem queued %v over four calls, want the newest first and the deleted file last, %v", queued, want)
+		t.Errorf("queueOwedFileSearchItem queued %v over four calls, want the newest first and the deleted file last, %v", queued, want)
 	}
 }
 
@@ -358,9 +358,9 @@ func TestTheBacklogTurnIsOneAtATime(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openTestStore(t)
-	take := func(what string, want bool) FileTextBacklogTurn {
+	take := func(what string, want bool) time.Time {
 		t.Helper()
-		turn, took, err := store.TakeFileTextBacklogTurn(ctx)
+		turn, took, err := store.takeFileTextBacklogTurn(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -369,9 +369,9 @@ func TestTheBacklogTurnIsOneAtATime(t *testing.T) {
 		}
 		return turn
 	}
-	end := func(turn FileTextBacklogTurn, pause time.Duration) {
+	end := func(turn time.Time, pause time.Duration) {
 		t.Helper()
-		if err := store.EndFileTextBacklogTurn(ctx, turn, pause); err != nil {
+		if err := store.endFileTextBacklogTurn(ctx, turn, pause); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -426,7 +426,7 @@ func openerOf(objects files.Store) FileObjectOpener {
 // writes not_text for a binary file; an image and a document are owed nothing. The search queue's
 // migration, which runs after a release with the extractor may have written that text, queues
 // none of their items, so no person's write waits behind them. OweFileSearchItemsMissing then owes
-// each text file its item in file_text_search_owed; queued one at a time (QueueOwedFileSearchItem),
+// each text file its item in file_text_search_owed; queued one at a time (queueOwedFileSearchItem),
 // both text files reach the search table and the binary file does not. After the migrations, a version the previous
 // build inserts, writing no file text, is owed by the trigger, and the extractor's next batch
 // writes its text, which the search table then holds.
@@ -485,7 +485,7 @@ func TestFileTextReachesFilesFromBeforeTheChange(t *testing.T) {
 	}
 	var owedItems []string
 	for range 3 {
-		result, err := store.QueueOwedFileSearchItem(ctx)
+		result, err := store.queueOwedFileSearchItem(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -495,7 +495,7 @@ func TestFileTextReachesFilesFromBeforeTheChange(t *testing.T) {
 	slices.Sort(owedItems)
 	slices.Sort(want)
 	if !slices.Equal(owedItems, want) {
-		t.Errorf("QueueOwedFileSearchItem queued %v over three calls, want each text file once, %v", owedItems, want)
+		t.Errorf("queueOwedFileSearchItem queued %v over three calls, want each text file once, %v", owedItems, want)
 	}
 	drainSearchItems(t, store)
 	for what, file := range map[string]struct{ id, text string }{
@@ -698,7 +698,7 @@ func TestAVersionOwedNowIsClaimedBeforeTheBackfill(t *testing.T) {
 	store := openMigratedTestStore(t, fileTextTableVersion-1)
 	objects := filestest.NewMemory()
 	seedFileTextIssue(t, store)
-	backfill := FileTextBatch + 4
+	backfill := fileTextBatch + 4
 	for index := range backfill {
 		id := fmt.Sprintf("00000000-0000-4000-8000-%012d", index+1)
 		seedFileTextFileWithID(t, store, id, fmt.Sprintf("old-%02d.txt", index))
@@ -713,8 +713,8 @@ func TestAVersionOwedNowIsClaimedBeforeTheBackfill(t *testing.T) {
 		storeFileVersion(t, store, objects, id, 1, []byte("a version the previous build stored during the backfill\n"), true)
 	}
 
-	if claimed := extractFileTexts(t, store, objects); claimed != FileTextBatch {
-		t.Fatalf("the first batch claimed %d rows, want a full batch of %d of the %d owed", claimed, FileTextBatch, backfill+2)
+	if claimed := extractFileTexts(t, store, objects); claimed != fileTextBatch {
+		t.Fatalf("the first batch claimed %d rows, want a full batch of %d of the %d owed", claimed, fileTextBatch, backfill+2)
 	}
 	requireFileText(t, store, "the version owed after the migration, first in key order", first, 1, "text", "a version the previous build stored during the backfill\n")
 	requireFileText(t, store, "the version owed after the migration, last in key order", last, 1, "text", "a version the previous build stored during the backfill\n")
@@ -722,8 +722,8 @@ func TestAVersionOwedNowIsClaimedBeforeTheBackfill(t *testing.T) {
 	if err := store.Pool.QueryRow(ctx, `select count(*) from file_text where state = 'pending'`).Scan(&pending); err != nil {
 		t.Fatal(err)
 	}
-	if pending != backfill+2-FileTextBatch {
-		t.Fatalf("%d rows are still owed after the first batch, want %d", pending, backfill+2-FileTextBatch)
+	if pending != backfill+2-fileTextBatch {
+		t.Fatalf("%d rows are still owed after the first batch, want %d", pending, backfill+2-fileTextBatch)
 	}
 }
 
@@ -737,7 +737,7 @@ func TestTheBackfillReadsTheNewestFilesFirst(t *testing.T) {
 	store := openMigratedTestStore(t, fileTextTableVersion-1)
 	objects := filestest.NewMemory()
 	seedFileTextIssue(t, store)
-	backfill := FileTextBatch + 4
+	backfill := fileTextBatch + 4
 	ids := make([]string, backfill)
 	for index := range backfill {
 		// Key order is age order: the first id is the oldest file, created backfill hours ago.
@@ -750,10 +750,10 @@ func TestTheBackfillReadsTheNewestFilesFirst(t *testing.T) {
 		t.Fatalf("migrate through %d: %v", fileTextTriggerVersion, err)
 	}
 
-	if claimed := extractFileTexts(t, store, objects); claimed != FileTextBatch {
-		t.Fatalf("the first batch claimed %d rows, want a full batch of %d of the %d owed", claimed, FileTextBatch, backfill)
+	if claimed := extractFileTexts(t, store, objects); claimed != fileTextBatch {
+		t.Fatalf("the first batch claimed %d rows, want a full batch of %d of the %d owed", claimed, fileTextBatch, backfill)
 	}
-	oldest := backfill - FileTextBatch
+	oldest := backfill - fileTextBatch
 	for index, id := range ids {
 		row, _ := readFileTextRow(t, store, id)
 		if read := row.state != "pending"; read != (index >= oldest) {

@@ -70,7 +70,7 @@ func TestTheSearchWorkerBringsEachWriteToTheTableWithinItsLatency(t *testing.T) 
 // A write starts every quarter second, whether or not the ones before it have arrived, so the
 // moments that the worker spends on a backlog file have their share of the writes.
 //
-// Negative control: a backlog lane that ends its turn with no pause (fileTextBacklogPausePerMiB)
+// Negative control: a backlog lane that ends its turn with no pause (store.FileTextBacklogPausePerMiB)
 // fails.
 //
 //nolint:paralleltest // it times each write, and a parallel test's load would be in that time.

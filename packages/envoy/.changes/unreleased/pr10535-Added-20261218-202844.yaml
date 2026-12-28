@@ -5,9 +5,10 @@ body: |-
   file's name and link and a snippet of its text. The files stored before the release become
   searchable in the background, one at a time and with a pause by the size of each text, so that they
   do not hold up other search writes: first the files whose text is already read, then the others,
-  each newest first. The file text extractor no longer looks for work every second: the write that
-  owes a file's text wakes it, and an event that owes it nothing costs each of its two lanes one
-  read. Migration `20261227205657` adds the trigger and two small tables.
+  each newest first. One batch of the search worker writes at most 1 MiB of file text, and other
+  writes pass the files that wait. The file text extractor no longer looks for work every second: the
+  write that owes a file's text wakes it, and an event that owes it nothing costs each of its two
+  lanes one read. Migration `20261227205657` adds the trigger and two small tables.
 time: 2026-12-18T20:28:44.838636262Z
 custom:
     Issue: pr10535

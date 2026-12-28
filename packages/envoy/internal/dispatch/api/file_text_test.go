@@ -289,7 +289,7 @@ func TestTheBacklogLaneWaitsForItsOwnItemAndPausesByItsText(t *testing.T) {
 	if queued := countRows(t, database, `select count(*) from search_items_queue`); queued == 0 {
 		t.Fatal("the search items queue is empty, want the uploads' rows, which the lane must not wait for")
 	}
-	const pause = fileTextBacklogPausePerMiB / 2
+	const pause = store.FileTextBacklogPausePerMiB / 2
 	itemWritten := func(id string) {
 		t.Helper()
 		execFileText(t, database, "write the item, as the worker does", `delete from search_items_queue where kind = 'document' and item_id = $1`, id)

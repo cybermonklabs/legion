@@ -4,13 +4,14 @@
 --
 -- The trigger. file_text_search_items_queue runs after each insert or delete of a file_text row and
 -- after each update that names its state or its text, and queues the file as a document item
--- (search_items_queue, kind 'document'). The worker (store.DrainSearchItemsQueue) then reads the
--- file through the document source: a row in state text writes the item, and any other state, or no
--- row, deletes it. The queue's own trigger notifies dispatch_events (20261222175301), so the same
--- row wakes the file text extractor (api.RunFileTextExtractor) for a version that owes its text. A
--- new version of a file whose text is still owed leaves the row's state and text as they are and
--- names both, so it queues the file too: without that nothing would wake the extractor. A claim of
--- the extractor's names neither column and queues nothing.
+-- (search_items_queue, kind 'document'). The search items worker (store.DrainSearchItemsQueueIn) then
+-- reads the file through a source of its own, after the one that reads a document: a row in state
+-- text writes the item, and any other state, or no row, deletes it. The queue's own trigger notifies
+-- dispatch_events (20261222175301), so the same row wakes the file text extractor
+-- (api.RunFileTextExtractor) for a version that owes its text. A new version of a file whose text is
+-- still owed leaves the row's state and text as they are and names both, so it queues the file too:
+-- without that nothing would wake the extractor. A claim of the extractor's names neither column and
+-- queues nothing.
 --
 -- The files whose text was written before this trigger are not queued here: there may be thousands
 -- of them, each up to 1 MiB of text, and the worker writes the queue oldest first under the lock
@@ -22,9 +23,9 @@
 --
 -- file_text_backlog_turn, one row, is the turn the backlog lanes of every process share: a lane runs
 -- a batch only once next_at has passed and it has work, sets it ahead while the batch runs, and then
--- sets it the batch's pause ahead where it still holds it (store.TakeFileTextBacklogTurn,
--- store.EndFileTextBacklogTurn). So the backlog's share of the search items lock is the same with
--- two app pods as with one, and a lane with no work writes nothing.
+-- sets it the batch's pause ahead where it still holds it (store.RunFileTextBacklogTurn). So the
+-- backlog's share of the search items lock is the same with two app pods as with one, and a lane with
+-- no work writes nothing.
 --
 -- Locks. create trigger takes SHARE ROW EXCLUSIVE on file_text, which waits for the file text
 -- writes in flight and holds every later one until this transaction commits; this migration reads

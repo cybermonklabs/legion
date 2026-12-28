@@ -103,8 +103,9 @@ func (state *startupState) configureWakes() {
 	}
 	searchItemsEventsWake := wakeFor(jobSearchItemsWorker, api.EventsChannel)
 	fileTextWakes := api.FileTextWakes{
-		Fresh:      wakeFor(jobFileTextExtractor, api.EventsChannel),
-		Backlog:    wakeFor(jobFileTextExtractor, api.EventsChannel),
+		Fresh:   wakeFor(jobFileTextExtractor, api.EventsChannel),
+		Backlog: wakeFor(jobFileTextExtractor, api.EventsChannel),
+		// kept for one release: file-search-roll-repair
 		Membership: wakeFor(jobFileTextExtractor, processes.MembershipChannel),
 	}
 	taskProgressOwedWake := wakeFor(jobTaskProgressReconciliation, docs.TaskProgressOwedChannel)

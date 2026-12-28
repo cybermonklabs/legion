@@ -16,11 +16,9 @@ import (
 )
 
 const (
-	fileTextFreshGap           = 250 * time.Millisecond
-	fileTextBacklogGap         = searchItemsWorkerGap
-	fileTextRollRetry          = 10 * time.Second
-	fileTextBacklogPausePerMiB = 30 * time.Second
-	fileTextTurnEndTimeout     = 5 * time.Second
+	fileTextFreshGap   = 250 * time.Millisecond
+	fileTextBacklogGap = searchItemsWorkerGap
+	fileTextRollRetry  = 10 * time.Second
 )
 
 // FileTextWakes are the wakes of the file text extractor's two lanes, registered on the process's
@@ -28,7 +26,9 @@ const (
 // EventsChannel, which the queue row of a version that owes its text notifies at its commit, and
 // Membership on processes.MembershipChannel.
 type FileTextWakes struct {
-	Fresh, Backlog, Membership <-chan struct{}
+	Fresh, Backlog <-chan struct{}
+	// kept for one release: file-search-roll-repair
+	Membership <-chan struct{}
 }
 
 // RunFileTextExtractor writes the file text that uploads did not (store.ExtractFileTexts): the
@@ -48,7 +48,7 @@ type FileTextWakes struct {
 //
 // The backlog lane writes one file's text at a time, waits until the search items queue holds none
 // of its own last file's items, and ends the turn every process's backlog lane shares a pause
-// ahead, 30 s for each MiB of text it wrote (store.EndFileTextBacklogTurn). The worker writes a
+// ahead, 30 s for each MiB of text it wrote (store.RunFileTextBacklogTurn). The worker writes a
 // file's item under the lock every search write waits for and holds it in proportion to the text,
 // about 1.3 s for 1 MiB of a service log on a quiet pod of two CPUs and 3 s on a busy one, so the
 // pause keeps thousands of old files to under a tenth of that lock's time.
@@ -138,6 +138,7 @@ func (e *fileTextExtractor) backlog(ctx context.Context, wake, membership <-chan
 		if err != nil {
 			return time.Time{}, err
 		}
+		// kept for one release: file-search-roll-repair
 		if membersChanged.Swap(false) {
 			uniform, err := e.oweItemsAfterRoll(ctx)
 			if err != nil || !uniform {
@@ -167,7 +168,7 @@ func (e *fileTextExtractor) backlog(ctx context.Context, wake, membership <-chan
 				}
 				wrote = nil
 			}
-			result, err := e.backlogBatch(ctx, since)
+			result, err := e.database.RunFileTextBacklogTurn(ctx, e.open, since)
 			wrote = result.Texts
 			if err != nil || len(result.Wrote) == 0 {
 				return next, err
@@ -184,6 +185,7 @@ func (e *fileTextExtractor) due(ctx context.Context, lane store.FileTextLane) (n
 	return e.clock.Now().Add(wait), wait <= 0, nil
 }
 
+// kept for one release: file-search-roll-repair
 func (e *fileTextExtractor) oweItemsAfterRoll(ctx context.Context) (uniform bool, err error) {
 	uniform, err = processes.EveryLiveServes(ctx, e.database.Pool, e.commit)
 	if err != nil || !uniform {
@@ -197,24 +199,6 @@ func (e *fileTextExtractor) oweItemsAfterRoll(ctx context.Context) (uniform bool
 		slog.Info("dispatch: the file text extractor owes the search items of files the search table lacks", "files", owed)
 	}
 	return true, nil
-}
-
-func (e *fileTextExtractor) backlogBatch(ctx context.Context, since time.Time) (store.FileTextBatchResult, error) {
-	turn, took, err := e.database.TakeFileTextBacklogTurn(ctx)
-	if err != nil || !took {
-		return store.FileTextBatchResult{}, err
-	}
-	result, err := e.database.QueueOwedFileSearchItem(ctx)
-	if err == nil && len(result.Wrote) == 0 {
-		result, err = e.database.ExtractFileTexts(ctx, e.open, store.FileTextLane{Since: since, Backlog: true})
-	}
-	endCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), fileTextTurnEndTimeout)
-	defer cancel()
-	pause := time.Duration(result.TextBytes) * fileTextBacklogPausePerMiB / (1 << 20)
-	if endErr := e.database.EndFileTextBacklogTurn(endCtx, turn, pause); err == nil {
-		err = endErr
-	}
-	return result, err
 }
 
 func fileObjectOpener(objects files.Store) store.FileObjectOpener {

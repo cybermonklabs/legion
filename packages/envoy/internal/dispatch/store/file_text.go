@@ -45,19 +45,10 @@ func FileTextColumns(content []byte) (state string, text *string) {
 // own, links none of the S3 and Cloud Storage clients that the file store's package does.
 type FileObjectOpener func(ctx context.Context, sha string) (io.ReadCloser, int64, error)
 
-// FileTextBatch is how many owed rows one batch of the fresh lane claims. A pass of the lane runs
-// one batch after another until none of its rows is due (api's RunFileTextExtractor), so the size
-// bounds a batch and not the rate. Each row is a read of its version's bytes, up to 25 MiB
-// (files.MaxObjectSize), from the row or from the file store, one at a time, so 16 rows keep a
-// batch to seconds and well inside the claim's minute even for files near that size.
-const FileTextBatch = 16
-
-// FileTextBacklogBatch is how many owed rows one batch of the backlog lane claims: one, since api's
-// RunFileTextExtractor waits for the worker to write the item of the file it read and pauses by the
-// size of its text before the next. A file's item costs the search items worker in proportion to
-// its text, under the lock every search write waits for, and the files stored before migration
-// 20261224024627 are thousands at once.
-const FileTextBacklogBatch = 1
+const (
+	fileTextBatch        = 16
+	fileTextBacklogBatch = 1
+)
 
 // FileTextLane is the owed rows of file_text one lane of the extractor claims, by when each became
 // owed (owed_at, the database's now() of the version's insert): the rows owed at or after Since
@@ -72,7 +63,10 @@ type FileTextLane struct {
 	Backlog bool
 }
 
-const fileTextClaimable = `state = 'pending' and (claimed_at is null or claimed_at < now() - interval '1 minute')`
+const (
+	fileTextClaimHold = `interval '1 minute'`
+	fileTextClaimable = `state = 'pending' and (claimed_at is null or claimed_at < now() - ` + fileTextClaimHold + `)`
+)
 
 const (
 	claimFileTextsHead = `
@@ -91,7 +85,7 @@ const (
 )
 
 const freshFileTextsDueQuery = `
-	select extract(epoch from min(coalesce(claimed_at + interval '1 minute', now())) - now())::float8
+	select extract(epoch from min(coalesce(claimed_at + ` + fileTextClaimHold + `, now())) - now())::float8
 	  from file_text where state = 'pending' and owed_at >= $1`
 
 const backlogFileTextsDueQuery = `
@@ -101,7 +95,7 @@ const backlogFileTextsDueQuery = `
 	       select case when exists (select from file_text_search_owed)
 	                     or exists (select from file_text where ` + fileTextClaimable + ` and owed_at < $1)
 	                   then now()
-	                   else (select min(claimed_at) + interval '1 minute' from file_text where state = 'pending' and owed_at < $1)
+	                   else (select min(claimed_at) + ` + fileTextClaimHold + ` from file_text where state = 'pending' and owed_at < $1)
 	              end as at) work
 	 where work.at is not null`
 
@@ -143,7 +137,7 @@ const fileVersionBytesQuery = `select content, sha256, size from artifact_versio
 const fileTextFailedQuery = `
 	update file_text
 	   set failures = failures + 1,
-	       claimed_at = now() + least(interval '1 minute' * power(2, least(failures, 11)), interval '1 day') - interval '1 minute'
+	       claimed_at = now() + least(interval '1 minute' * power(2, least(failures, 11)), interval '1 day') - ` + fileTextClaimHold + `
 	 where artifact_id = $1 and number = $2 and state = 'pending'
 	returning failures`
 
@@ -163,9 +157,11 @@ type FileTextBatchResult struct {
 	TextBytes int64
 }
 
-// ExtractFileTexts runs one batch of lane of the file text extractor: it claims up to FileTextBatch
-// owed rows of file_text on lane's side of its Since (FileTextLane), FileTextBacklogBatch for the
-// backlog lane, and for each one reads its version's bytes as serving the version reads them -
+// ExtractFileTexts runs one batch of lane of the file text extractor: it claims up to 16 owed rows of
+// file_text on lane's side of its Since (FileTextLane), and one for the backlog lane, whose turn
+// pauses by the text of the file it read (RunFileTextBacklogTurn). It reads one file at a time, up to
+// 25 MiB each (files.MaxObjectSize), so 16 keep a batch well inside the claim's minute. For each
+// row it reads the version's bytes as serving the version reads them -
 // from the row where the row holds them, and otherwise from objects by the row's hash - applies
 // the text test (filetext.Text, filetext.ReadText) and writes the result (WriteFileText), which
 // writes nothing where the row has moved to a newer version since the claim. It answers what the
@@ -238,20 +234,14 @@ const queueOwedFileSearchItemQuery = `
 	select t.artifact_id::text, coalesce(octet_length(f.text), 0)
 	  from taken t left join file_text f on f.artifact_id = t.artifact_id`
 
-// QueueOwedFileSearchItem queues the search item of one file of file_text_search_owed
-// (OweFileSearchItemsMissing), the one whose latest version is the newest (file_text.owed_at), so a
-// file uploaded during a roll never waits behind the files stored before it. It answers what one
-// batch of the backlog lane answers for a file it reads: a FileTextBatchResult with the file in
-// Wrote, in Texts where it still has text, and the bytes of its text in TextBytes, and Claimed 0.
-// With no file owed it answers an empty result.
-func (s *Store) QueueOwedFileSearchItem(ctx context.Context) (FileTextBatchResult, error) {
+func (s *Store) queueOwedFileSearchItem(ctx context.Context) (FileTextBatchResult, error) {
 	var id string
 	var size int64
 	switch err := s.Pool.QueryRow(ctx, queueOwedFileSearchItemQuery).Scan(&id, &size); {
 	case errors.Is(err, pgx.ErrNoRows):
 		return FileTextBatchResult{}, nil
 	case err != nil:
-		return FileTextBatchResult{}, fmt.Errorf("queue the search item of a file whose text was written before its trigger: %w", err)
+		return FileTextBatchResult{}, fmt.Errorf("queue the search item of a file the search table lacks: %w", err)
 	}
 	result := FileTextBatchResult{Wrote: []string{id}, TextBytes: size}
 	if size > 0 {
@@ -275,6 +265,7 @@ const oweFileSearchItemsMissingQuery = `
 // it at its start and after each change of the live processes, once none of another build serves. A
 // file whose queue row is still to be written is owed too, which costs one more write of its item
 // and nothing wrong.
+// kept for one release: file-search-roll-repair
 func (s *Store) OweFileSearchItemsMissing(ctx context.Context) (int64, error) {
 	tag, err := s.Pool.Exec(ctx, oweFileSearchItemsMissingQuery)
 	if err != nil {
@@ -283,16 +274,49 @@ func (s *Store) OweFileSearchItemsMissing(ctx context.Context) (int64, error) {
 	return tag.RowsAffected(), nil
 }
 
-// FileTextBacklogTurnHold is how far ahead TakeFileTextBacklogTurn sets the shared turn while the
-// lane that took it runs its batch: longer than a batch of one file can take (fileReadTimeout, the
-// claim and the write), so no other process's lane runs beside it, and short enough that a turn a
-// stopped process held comes back within minutes.
-const FileTextBacklogTurnHold = 2 * time.Minute
+const (
+	fileTextBacklogTurnHold    = 2 * time.Minute
+	fileTextBacklogTurnEndWait = 5 * time.Second
+)
 
-// FileTextBacklogTurn is a turn a backlog lane took (TakeFileTextBacklogTurn): the time its hold
-// ends, which its end matches (EndFileTextBacklogTurn).
-type FileTextBacklogTurn struct {
-	heldUntil time.Time
+// FileTextBacklogPausePerMiB is how long the shared turn of the backlog lanes stays closed for each
+// MiB of text that the last batch wrote or queued (RunFileTextBacklogTurn).
+const FileTextBacklogPausePerMiB = 30 * time.Second
+
+// RunFileTextBacklogTurn runs one batch of the backlog lane in the turn that the backlog lanes of
+// every process share (file_text_backlog_turn, migration 20261227205657): it takes the turn where its
+// time has come, runs the batch, and ends the turn. It answers what the batch did, and an empty
+// result where another lane holds the turn or its pause has not passed. So two app pods' lanes run
+// their batches one after another, paced together, as one process's does. A lane calls it only once
+// FileTextDue has answered that it has work, so a lane with nothing to do writes nothing.
+//
+// The batch queues the search item of one file of file_text_search_owed, the one whose latest
+// version is the newest (file_text.owed_at), so a file uploaded during a roll never waits behind the
+// files stored before it. Where none is owed, it reads one file owed before since (ExtractFileTexts,
+// which opens a file with objects). For a queued item it answers the file in Wrote, in Texts where it
+// still has text, the bytes of its text in TextBytes, and Claimed 0.
+//
+// Taking the turn holds it for two minutes, longer than a batch of one file can take
+// (fileReadTimeout, the claim and the write), so no other process's lane runs beside it, and a turn
+// that a stopped process held comes back within minutes. Its end closes the turn for
+// FileTextBacklogPausePerMiB by the batch's text, and writes nothing where the hold has passed and
+// another lane has taken the turn since.
+func (s *Store) RunFileTextBacklogTurn(ctx context.Context, objects FileObjectOpener, since time.Time) (FileTextBatchResult, error) {
+	heldUntil, took, err := s.takeFileTextBacklogTurn(ctx)
+	if err != nil || !took {
+		return FileTextBatchResult{}, err
+	}
+	result, err := s.queueOwedFileSearchItem(ctx)
+	if err == nil && len(result.Wrote) == 0 {
+		result, err = s.ExtractFileTexts(ctx, objects, FileTextLane{Since: since, Backlog: true})
+	}
+	endCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), fileTextBacklogTurnEndWait)
+	defer cancel()
+	pause := time.Duration(result.TextBytes) * FileTextBacklogPausePerMiB / (1 << 20)
+	if endErr := s.endFileTextBacklogTurn(endCtx, heldUntil, pause); err == nil {
+		err = endErr
+	}
+	return result, err
 }
 
 const takeFileTextBacklogTurnQuery = `
@@ -300,39 +324,29 @@ const takeFileTextBacklogTurnQuery = `
 	 where next_at <= now()
 	returning next_at`
 
-// TakeFileTextBacklogTurn takes the turn the backlog lanes of every process share
-// (file_text_backlog_turn, migration 20261227205657) where its time has come, setting it
-// FileTextBacklogTurnHold ahead, and answers the turn and whether it took it. A lane that took it
-// runs one batch and then ends it (EndFileTextBacklogTurn). So two app pods' backlog lanes run their
-// batches one after another, paced together, as one process's does. A lane takes the turn only once
-// FileTextDue has answered that it has work, so a lane with nothing to do writes nothing.
-func (s *Store) TakeFileTextBacklogTurn(ctx context.Context) (FileTextBacklogTurn, bool, error) {
-	var turn FileTextBacklogTurn
-	switch err := s.Pool.QueryRow(ctx, takeFileTextBacklogTurnQuery, FileTextBacklogTurnHold.Seconds()).Scan(&turn.heldUntil); {
+func (s *Store) takeFileTextBacklogTurn(ctx context.Context) (heldUntil time.Time, took bool, err error) {
+	switch err := s.Pool.QueryRow(ctx, takeFileTextBacklogTurnQuery, fileTextBacklogTurnHold.Seconds()).Scan(&heldUntil); {
 	case errors.Is(err, pgx.ErrNoRows):
-		return FileTextBacklogTurn{}, false, nil
+		return time.Time{}, false, nil
 	case err != nil:
-		return FileTextBacklogTurn{}, false, fmt.Errorf("take the file text backlog's turn: %w", err)
+		return time.Time{}, false, fmt.Errorf("take the file text backlog's turn: %w", err)
 	}
-	return turn, true, nil
+	return heldUntil, true, nil
 }
 
-// EndFileTextBacklogTurn ends turn, so the next turn comes pause from now: the pause the batch's
-// text gives (api's fileTextBacklogPausePerMiB), or none. It writes nothing where turn's hold has
-// passed and another lane has taken the turn since, so it never shortens that lane's hold.
-func (s *Store) EndFileTextBacklogTurn(ctx context.Context, turn FileTextBacklogTurn, pause time.Duration) error {
+func (s *Store) endFileTextBacklogTurn(ctx context.Context, heldUntil time.Time, pause time.Duration) error {
 	if _, err := s.Pool.Exec(ctx, `
 		update file_text_backlog_turn set next_at = now() + make_interval(secs => $1)
-		 where next_at = $2`, pause.Seconds(), turn.heldUntil); err != nil {
+		 where next_at = $2`, pause.Seconds(), heldUntil); err != nil {
 		return fmt.Errorf("end the file text backlog's turn: %w", err)
 	}
 	return nil
 }
 
 func (s *Store) claimFileTexts(ctx context.Context, lane FileTextLane) ([]fileTextClaim, error) {
-	query, limit := claimFreshFileTextsQuery, FileTextBatch
+	query, limit := claimFreshFileTextsQuery, fileTextBatch
 	if lane.Backlog {
-		query, limit = claimBacklogFileTextsQuery, FileTextBacklogBatch
+		query, limit = claimBacklogFileTextsQuery, fileTextBacklogBatch
 	}
 	rows, err := s.Pool.Query(ctx, query, limit, lane.Since)
 	if err != nil {
