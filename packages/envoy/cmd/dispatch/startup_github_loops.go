@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
@@ -197,7 +198,7 @@ func (startup *startupState) startGitHubLoops() func() {
 	startup.waitCancel = func() { waitForJob(cancelStopped) }
 
 	appCtx.Architecture().GitHubReads = recordGitHubRead
-	appCtx.Architecture().ScheduledLog = slog.New(slog.NewJSONHandler(os.Stderr, nil))
+	appCtx.Architecture().ScheduledLog = slog.New(logging.NewCloudHandler(os.Stderr))
 	appCtx.Architecture().PushIntakeHold = delivery.PushIntakeHold()
 	runner.startJob(jobArchitectureImport, func() {
 		architecture.Run(ctx, appCtx.Architecture(), leases.jobs[jobArchitectureImport], boot.ArchitectureImportAtStart || boot.LeaseInterval > 0, cmp.Or(boot.LeaseInterval, architecture.SyncInterval))
@@ -207,7 +208,7 @@ func (startup *startupState) startGitHubLoops() func() {
 		if gitHub := appCtx.GitHub(); gitHub != nil {
 			slog.Info("dispatch: reading the GitHub rate counters of each installation of the App", "client_id", appCfg.ClientID, "interval", githubrate.Interval)
 			runner.startJob(jobGitHubRateReading, func() {
-				runRateReading(ctx, gitHub, slog.New(slog.NewJSONHandler(os.Stderr, nil)),
+				runRateReading(ctx, gitHub, slog.Default(),
 					cmp.Or(boot.RateReadingBeforeReset, githubrate.BeforeReset), rateScopes)
 			})
 		} else {
