@@ -135,6 +135,9 @@ function standIn(
   const reads: Read[] = [];
   const turns: Turn[] = [];
   const selfChecks: Request[] = [];
+  // Control of found-rows-2-md line 549 (INFRA-8090), not for merge: closed held reads whose
+  // notice waits for a later step's model request.
+  const closed: Read[] = [];
   const state = {
     step: 0,
     turnsInStep: 0,
@@ -150,6 +153,11 @@ function standIn(
     const index = requests.length - 1;
     if (url.pathname === "/anthropic/v1/messages") {
       answered += 1;
+      for (const kept of closed.filter((read) => read.step < state.step)) {
+        closed.splice(closed.indexOf(kept), 1);
+        kept.aborted = true;
+        console.error(`NOTICE GIVEN by step ${state.step} (read of step ${kept.step})`);
+      }
       const record: Request = { path: url.pathname, body };
       let blocks: readonly Block[];
       if (isSelfCheck(record)) {
@@ -198,7 +206,8 @@ function standIn(
       held.resolve(read);
       const over = Promise.withResolvers<void>();
       request.signal.addEventListener("abort", () => {
-        read.aborted = true;
+        closed.push(read);
+        console.error(`NOTICE HELD step ${read.step}`);
         over.resolve();
       });
       void letGo.promise.then(over.resolve);
