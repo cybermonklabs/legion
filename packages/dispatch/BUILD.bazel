@@ -1351,8 +1351,11 @@ _MULTIPROCESS_PHASES = [
             "dashboard",
             "--shard=%d/%d" % (shard, _MULTIPROCESS_DASHBOARD_SHARDS),
         ],
-        _MULTIPROCESS_DASHBOARD_SPECS + ["e2e/multiprocess-shard-weights.json"],
-        [],
+        _MULTIPROCESS_DASHBOARD_SPECS + [
+            "e2e/multiprocess-shard-weights.json",
+            ":layout_postgres_template",
+        ],
+        ["tar"],
     )
     for shard in range(
         1,
