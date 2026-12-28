@@ -58,17 +58,19 @@ const controlMargin = 5 * time.Second
 // childMargin is what a child's waits leave before its deadline, passed to it as -testwait.margin
 // in place of testwait.Margin. The child's -test.timeout already ends controlMargin before the
 // deadline of the test that starts it, so the child keeps only what its own cleanup needs: twice
-// the longest a measured child took from the end of its testwait.Context to its exit. The longest
-// measured were second-generation tmux spawns still tearing down through killLaunched after their
-// contexts ended, during local compilation load with the fixture's /tmp socket fallback: cleanup
-// started 11.377 s after the context ended, and the process exited less than 12.29 s after it, the
-// bound that the starting test's end gives. In a 60 s small target a child that starts with its
-// test binary gets a 48 s -test.timeout, so its waits get 23 s; one that starts later, in a shard
-// it shares with other tests, gets less. The longest child body measured in that shape, one test
-// per shard, took 22.64 s. A local run of several controls in one process on a loaded host can
-// take longer. A child out of time fails at any check that needs time to pass, and can reach an
-// assertion only on a state it reads as true after its time ended.
-const childMargin = 25 * time.Second
+// the longest a measured child took from the end of its testwait.Context to its exit, rounded up
+// to a whole second. In Bazel's shape, one test per shard of a 60 s small target, 231 children
+// whose waits were cut, over 4 Jobs, took at most 0.959 s from the end of their context to their
+// exit (a tmux Oh My Pi spawn), so childMargin is 2 s. Such a child gets a 46 s to 48 s
+// -test.timeout, so its waits get 44 s to 46 s. That room must be at least 1.5 times the longest
+// child body measured in that shape. The longest measured took 26.31 s (the tmux Claude Code
+// lifecycle in build Job run 20261228T193307Z-63aeeae3a142-71c2), so the room needs 39.47 s; that
+// child ran 26.44 s of its 45 s and left 18.56 s. A local run of several controls in one process on
+// a loaded host can take longer, and can fail on time there: child bodies reached 40.52 s, and one
+// child's cleanup started 11.377 s after its context ended. A child out of time fails at any check
+// that needs time to pass, and can reach an assertion only on a state it reads as true after its
+// time ended.
+const childMargin = 2 * time.Second
 
 // controlRun returns the context that bounds a child's run, and the child's -test.timeout.
 func controlRun(t *testing.T) (context.Context, string) {
