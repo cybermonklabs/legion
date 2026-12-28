@@ -119,7 +119,7 @@ func (e *Engine) independentPassesOwed(ctx context.Context, tx pgx.Tx, issue rec
 		if record.IssueMerged(pr) {
 			head = pr.HeadSHA
 		}
-		if !independentPassStandsAt(plan, task.Task, head, evidence) {
+		if !plan.IndependentPassStandsAt(task.Task, head, evidence) {
 			owed = append(owed, task.Task)
 		}
 	}

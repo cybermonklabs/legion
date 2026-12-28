@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 type Inputs struct {
@@ -992,7 +991,7 @@ func mergePassesOwed(ctx context.Context, in Inputs, issue record.Issue, task st
 			!record.LeftBehind(&issue, pr, strings.EqualFold)
 	}
 	var owed []api.IndependentPassView
-	for _, id := range workflow.MissingIndependentPasses(stored, task, evidence, protected) {
+	for _, id := range stored.MissingIndependentPasses(task, evidence, protected) {
 		row, _ := stored.TaskOf(id)
 		owed = append(owed, api.IndependentPassView{Task: id, Head: row.PassedHead})
 	}

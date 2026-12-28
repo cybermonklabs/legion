@@ -90,13 +90,13 @@ func TestTheEngineGateReadsWhoAttested(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				authors, known := planAuthors(stored, "a")
+				authors, known := stored.ImplementationAuthors("a")
 				var agents []string
 				for _, row := range rows {
-					agents = append(agents, attesterAgent(stored, row))
+					agents = append(agents, stored.AttesterAgent(row))
 				}
 				t.Logf("ADAPTER %s: a's authors %v (known %t); attesting agents %v; independentPassStands(a) %t",
-					tc.name, authors, known, agents, independentPassStands(stored, "a", rows))
+					tc.name, authors, known, agents, stored.IndependentPassStands("a", rows))
 				return nil
 			})
 

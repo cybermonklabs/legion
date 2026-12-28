@@ -110,11 +110,11 @@ func TestAnIndependentPassClearsTheHoldAndNothingElse(t *testing.T) {
 			})
 			for _, e := range evidence {
 				t.Logf("EVIDENCE %s: task %q attester %q position %d by %q verdict %q source %q read %q",
-					tc.name, e.Task, e.Attester, e.Position, attesterAgent(stored, e), e.Verdict, e.SourceHead, e.ReadHead)
+					tc.name, e.Task, e.Attester, e.Position, stored.AttesterAgent(e), e.Verdict, e.SourceHead, e.ReadHead)
 			}
 			t.Logf("OUTCOME %s: a is %s; m is %s at %+v; r is %s; mergers of m %d; independent over m %t",
 				tc.name, after["a"].State, after["m"].State, after["m"].Place, after["r"].State, mergers,
-				independentPassStands(stored, "m", evidence))
+				stored.IndependentPassStands("m", evidence))
 
 			if completed := after["m"].State == record.TaskDone; completed != tc.release {
 				t.Errorf("%s: m completed %t, want %t: only a pass from an agent that wrote none of m clears its hold", tc.name, completed, tc.release)
@@ -126,7 +126,7 @@ func TestAnIndependentPassClearsTheHoldAndNothingElse(t *testing.T) {
 				t.Errorf("%s: a reads %s, want it still done: clearing m's hold re-runs no input", tc.name, after["a"].State)
 			}
 			for _, e := range evidence {
-				if attesterAgent(stored, e) == "" {
+				if stored.AttesterAgent(e) == "" {
 					t.Errorf("%s: the store holds a pass of %s by %s at %d whose step names no agent: no pass may be invented",
 						tc.name, e.Task, e.Attester, e.Position)
 				}

@@ -127,7 +127,7 @@ func TestADeliveredFailureLeavesNoCycleBeforeItsCorrection(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			stands = everyMergedImplementationIndependent(stored, "a", evidence, nil)
+			stands = stored.EveryMergedImplementationIndependent("a", evidence, nil)
 			t.Logf("%s: generation 2 evidence %d rows; the corrective merge independently attested %t", what, len(evidence), stands)
 			return nil
 		})

@@ -114,7 +114,7 @@ func TestTheReleaseTermRefusesAMergeOfItsOwnAuthorsWork(t *testing.T) {
 				}
 				if ready != tc.wantRelease {
 					t.Errorf("merge gate = %t, want %t (independent over a %t, over m %t)", ready, tc.wantRelease,
-						independentPassStands(stored, "a", evidence), independentPassStands(stored, "m", evidence))
+						stored.IndependentPassStands("a", evidence), stored.IndependentPassStands("m", evidence))
 				}
 				return nil
 			})

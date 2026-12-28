@@ -39,6 +39,7 @@ go_library(
         "handovers.go",
         "held.go",
         "holder_state.go",
+        "independent_pass.go",
         "intake_failures.go",
         "intake_sql.go",
         "issue_roles.go",
