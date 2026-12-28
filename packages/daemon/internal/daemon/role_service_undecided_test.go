@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -41,13 +40,13 @@ func TestAMessageWithoutADecisionOpensOneAlert(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		reply  roleReply
-		asked  error
+		asked  string
 		answer string
 	}{
 		{name: "the question who holds the role gets unavailable", reply: serviceStored, answer: "unavailable",
-			asked: &notify.UndecidedError{Answer: "unavailable", Err: errServiceNotReadIn}},
+			asked: "unavailable"},
 		{name: "the question who holds the role gets no answer", reply: serviceStored, answer: "no_answer",
-			asked: &notify.UndecidedError{Answer: notify.AnswerNone, Err: errServiceNoAnswer}},
+			asked: notify.AnswerNone},
 		{name: "the send gets no answer", reply: serviceSilent, answer: "no_answer"},
 		{name: "the send gets unavailable", reply: serviceUnavailable, answer: "unavailable"},
 		{name: "the send gets the error 500", reply: serviceBroken, answer: "error_500"},
@@ -55,9 +54,7 @@ func TestAMessageWithoutADecisionOpensOneAlert(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := forOneSession(t, tc.reply)
-			if undecided := (*notify.UndecidedError)(nil); errors.As(tc.asked, &undecided) {
-				undecided.Role, r.service.unread = r.role, tc.asked
-			}
+			r.service.undecided = tc.asked
 			a := r.alerting(t)
 			a.at(time.Minute)
 			forTheController(t, r)
@@ -68,7 +65,7 @@ func TestAMessageWithoutADecisionOpensOneAlert(t *testing.T) {
 			a.at(70 * time.Minute)
 			a.wantUndecided("after 16 minutes", 2, r.role, tc.answer, time.Minute)
 
-			r.service.unread = nil
+			r.service.undecided = ""
 			r.service.answers(serviceUnclaimed)
 			a.at(80 * time.Minute)
 			a.wantClosed("once the service decides", undecided)

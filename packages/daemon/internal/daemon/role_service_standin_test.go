@@ -63,15 +63,16 @@ type roleSend struct {
 }
 
 type roleServiceStandIn struct {
-	t        *testing.T
-	mu       sync.Mutex
-	reply    roleReply
-	decided  map[string]roleReply
-	sent     []roleSend
-	reached  map[string][]string
-	holders  map[string]notify.Holder
-	unread   error
-	answered func(roleReply)
+	t         *testing.T
+	mu        sync.Mutex
+	reply     roleReply
+	decided   map[string]roleReply
+	sent      []roleSend
+	reached   map[string][]string
+	holders   map[string]notify.Holder
+	unread    error
+	undecided string
+	answered  func(roleReply)
 }
 
 func newRoleService(t *testing.T, reply roleReply) *roleServiceStandIn {
@@ -119,6 +120,9 @@ func (s *roleServiceStandIn) PublishKept(ctx context.Context, topic, message str
 func (s *roleServiceStandIn) RoleHolder(_ context.Context, role string) (notify.Holder, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.undecided != "" {
+		return notify.Holder{}, &notify.UndecidedError{Role: role, Answer: s.undecided, Err: errServiceNotReadIn}
+	}
 	return s.holders[role], s.unread
 }
 
