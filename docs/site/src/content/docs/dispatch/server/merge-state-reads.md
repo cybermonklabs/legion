@@ -18,7 +18,7 @@ The listener's half is `internal/mergestate`, and `tests/models/stall-notice-env
   The reader adds the second read that confirms a conflict, and the retries below.
   No pass reads a pull request no read is owed for, and no periodic read repairs a lost webhook.
 
-- Every 5 seconds (`mergestate.PassInterval`) each `worker` process, with no lease, lists the records and claims each due one for 30 seconds (`mergestate.ClaimWait`) with a fresh clock for each record, so two processes never read one pull request at once.
+- Every 5 seconds (`mergestate.PassInterval`) each Dispatch process whose roles include `worker`, with no lease, lists the records and claims each due one for 30 seconds (`mergestate.ClaimWait`) with a fresh clock for each record, so two processes never read one pull request at once.
   It reads up to five pull requests of one repository in one GraphQL query (`mergestate.QueryChunk`), as that repository's installation, each query within a 25-second deadline inside its 30-second claims.
   Only canonical positive GraphQL `Int` numbers, 1 through 2,147,483,647, join a query (`mergestate.CheckNumbers`), so a record with another number cannot fail a valid pull request's query.
 
@@ -36,7 +36,7 @@ The listener's half is `internal/mergestate`, and `tests/models/stall-notice-env
   It puts one `merge_state` envelope in each subscribed session's existing inbox (`notifications.agent.<session>`), once for each head and session.
 
 - The queries spend the installation's GraphQL points under the rate limits every process shares (`github_rate_limits`).
-  The reader's App client counts its calls on the process's one counter for the rate reading, under the caller kind `merge_state`.
+  The reader's App client counts its calls on the process's one counter for the rate reading, under the caller kind `other`.
   The model's README gives the query budget for a number of subscribed pull requests and base pushes.
 
 - One notice for each head and session assumes that the listener recovers from a crash between a publication and its record within the notification stream's 72-hour duplicate window, that a subscribed session reads its notice within the stream's 72-hour retention, and that the listener renews a live subscription's interest within its 90-second lease.
