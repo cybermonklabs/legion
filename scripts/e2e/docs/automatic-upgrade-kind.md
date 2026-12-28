@@ -29,7 +29,9 @@ The driver verifies the image change itself, without changing resources or addin
   The driver records the pod, task, session, both commits and the request, then holds the implementer in its first turn.
   The daemon restarts on the new image, and the operator identity obtains a grant and requests the update for that pod; no controller session takes part.
   The worker does not answer, so the round reaches its bound while the local commit is still unpushed.
-  The pod must be replaced at the bound, and the implementer's first turn in the new pod must arrive with no prompt from the driver or a person, in the same session, carrying its earlier calls.
+  The pod must be replaced at the bound.
+  The round's `legion.dev/round-displaced-pod` mark only names that decision, so after it the API server must accept the eviction of the old pod by its UID, the old UID must be gone, and one pod with another UID must run on the new image.
+  The implementer's first turn in the new pod must arrive with no prompt from the driver or a person, in the same session, carrying its earlier calls.
   The new workspace must hold the pushed commit, and the request must still be open.
   The report lists each recorded item before and after the replacement.
 
@@ -91,7 +93,7 @@ The dirty fixture is actually read and held. |
 | `close-guard` | The issue suspension that a child's close queues waits for a confirmation. |
 | `release-read` | Project release runs a checkout read in the pod. |
 | `dry-run-stops` | Project release preview stops a live role. |
-| `replacement-unpushed-old-hold` | The replacement reads the pod's checkout and keeps a pod whose commits are not all on a remote. The due fixture is read and held, so the check fails. The same build replaces the due pod whose work is all on the remote. |
+| `replacement-unpushed-old-hold` | The replacement reads the pod's checkout and keeps a pod whose commits are not all on a remote. The due fixture is read and held, and the check fails once the bound of the due case's replacement passes with no accepted eviction of the old pod's UID, the old pod still standing and no new pod; an eviction, the old pod's end or a replacement within that bound fails the control as a hold that did not keep the pod. The same build replaces the due pod whose work is all on the remote. |
 | `replacement-waits-for-the-controller` | The due replacement waits for a scheduling message from the project's controller, which never comes. |
 | `replacement-loses-the-task` | The end of the round drops the delivery of the task the replacement cut off. |
 | `replacement-loses-the-session` | The resume after the round's replacement starts a new session. |

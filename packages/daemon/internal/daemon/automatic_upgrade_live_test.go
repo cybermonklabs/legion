@@ -1035,11 +1035,10 @@ func (r *upgradeRun) replaceDue(s *upgradeStep) {
 		}
 		return false, fmt.Sprintf("round %q, opened at %v", c.UpdateRound, c.UpdateOpenedAt)
 	})
-	if r.fault == "replacement-unpushed-old-hold" && r.fixture == "due" {
-		r.unpushedHoldKept(s)
-	}
+	bound := time.Duration(upgradeRoundGraceMinutes)*time.Minute + 5*time.Minute
+	until := time.Now().Add(bound)
 	discarded := false
-	s.await(time.Duration(upgradeRoundGraceMinutes)*time.Minute+5*time.Minute, "a replacement pod on the new image", func() (bool, string) {
+	replaced := func() (bool, string) {
 		gone := r.podGone(s, r.pod1)
 		if gone && r.fault == "replacement-loses-the-pushed-work" && !discarded {
 			r.origin.setBranch(claim.IssueBranch(r.issue), r.origin.head(r.origin.branch))
@@ -1054,7 +1053,11 @@ func (r *upgradeRun) replaceDue(s *upgradeStep) {
 			return true, pods[0].UID
 		}
 		return false, fmt.Sprintf("pods: %+v", pods)
-	})
+	}
+	if r.fault == "replacement-unpushed-old-hold" && r.fixture == "due" {
+		r.unpushedHoldKept(s, firstOp, until, replaced)
+	}
+	s.await(bound, "a replacement pod on the new image", replaced)
 	suspendedAt := r.requireKubeReplacement(s, firstOp, r.pod1)
 	if suspendedAt.Before(deadline) {
 		s.fail("the daemon replaced pod %s at %s, before the round's bound %s, while the task's turn still ran in it and no worker had answered",
@@ -1076,7 +1079,7 @@ func (r *upgradeRun) replaceDue(s *upgradeStep) {
 		r.pod1.UID, suspendedAt.UTC().Format(time.RFC3339), deadline.UTC().Format(time.RFC3339), round, r.work2, r.pod2.UID, r.images[1])
 }
 
-func (r *upgradeRun) unpushedHoldKept(s *upgradeStep) {
+func (r *upgradeRun) unpushedHoldKept(s *upgradeStep, first int, until time.Time, replaced func() (bool, string)) {
 	const marker = "control replacement-unpushed-old-hold reached its guard"
 	s.await(time.Duration(upgradeRoundGraceMinutes)*time.Minute+4*upgradeTick, "the due replacement to read and hold the unpushed commit", func() (bool, string) {
 		raw, err := os.ReadFile(filepath.Join(r.evidence, "boot-2", "daemon.log"))
@@ -1093,7 +1096,19 @@ func (r *upgradeRun) unpushedHoldKept(s *upgradeStep) {
 	if r.podGone(s, r.pod1) || r.kubeCalls.count("exec") == 0 {
 		s.fail("the unpushed-work hold control did not keep the original pod after it read it")
 	}
-	s.fail("the old unpushed-work hold kept %s after it found the unpushed local commit %s", r.pod1.UID, r.work2)
+	var read string
+	if testwait.Holds(time.Until(until), 2*time.Second, func() bool {
+		gone := r.podGone(s, r.pod1)
+		var done bool
+		done, read = replaced()
+		return gone || done || r.evictedBy(first, r.pod1, until)
+	}) {
+		s.fail("the unpushed-work hold control did not keep pod %s: by %s it was evicted, gone or replaced; the last read: %s",
+			r.pod1.UID, until.UTC().Format(time.RFC3339), read)
+	}
+	s.fail("the old unpushed-work hold kept %s after it found the unpushed local commit %s: by %s, the bound of the due case's replacement, "+
+		"Kubernetes accepted no eviction of pod %s by that UID, the pod stood, and no pod with another UID ran on %s; the last read: %s",
+		r.pod1.UID, r.work2, until.UTC().Format(time.RFC3339), r.pod1.Name, r.images[1], read)
 }
 
 func (r *upgradeRun) resumedOnItsOwn(s *upgradeStep) {
@@ -1731,18 +1746,49 @@ func (r *upgradeRun) requireKubeAct(s *upgradeStep, first int, pod upgradePod) {
 }
 
 func (r *upgradeRun) requireKubeReplacement(s *upgradeStep, first int, pod upgradePod) time.Time {
-	r.kubeMu.Lock()
-	ops := slices.Clone(r.kubeOperations[first:])
-	r.kubeMu.Unlock()
-	for _, op := range ops {
-		if op.Status >= 200 && op.Status < 300 && (op.Action == "suspend" || op.Action == "mark") &&
-			strings.HasSuffix(op.Path, "/sandboxes/"+pod.Sandbox) && op.RoundPodUID == pod.UID {
-			s.note("Kubernetes accepted a Sandbox %s naming pod UID %s", op.Action, pod.UID)
-			return op.At
+	var ops []upgradeKubeOperation
+	var act, eviction *upgradeKubeOperation
+	testwait.Holds(2*upgradeTick, time.Second, func() bool {
+		r.kubeMu.Lock()
+		ops = slices.Clone(r.kubeOperations[first:])
+		r.kubeMu.Unlock()
+		act, eviction = nil, nil
+		for i := range ops {
+			op := &ops[i]
+			if act == nil && op.Status >= 200 && op.Status < 300 && (op.Action == "suspend" || op.Action == "mark") &&
+				strings.HasSuffix(op.Path, "/sandboxes/"+pod.Sandbox) && op.RoundPodUID == pod.UID {
+				act = op
+			} else if act != nil && acceptedEviction(*op, pod) {
+				eviction = op
+				return true
+			}
 		}
+		return false
+	})
+	if act == nil {
+		s.fail("Kubernetes did not accept a round's suspension or mark of %s (UID %s): %+v", pod.Sandbox, pod.UID, ops)
+		return time.Time{}
 	}
-	s.fail("Kubernetes did not accept a round's suspension or mark of %s (UID %s): %+v", pod.Sandbox, pod.UID, ops)
-	return time.Time{}
+	if eviction == nil {
+		s.fail("no eviction of pod %s (UID %s) followed the round's %s at %s: %+v", pod.Name, pod.UID, act.Action, act.At.Format(time.RFC3339Nano), ops)
+		return time.Time{}
+	}
+	s.note("Kubernetes accepted the round's %s naming pod UID %s at %s, then the eviction of pod %s by that UID at %s (HTTP %d)",
+		act.Action, pod.UID, act.At.Format(time.RFC3339Nano), pod.Name, eviction.At.Format(time.RFC3339Nano), eviction.Status)
+	return act.At
+}
+
+func acceptedEviction(op upgradeKubeOperation, pod upgradePod) bool {
+	return op.Status >= 200 && op.Status < 300 && op.Action == "evict" && op.UID == pod.UID &&
+		strings.HasSuffix(op.Path, "/pods/"+pod.Name+"/eviction")
+}
+
+func (r *upgradeRun) evictedBy(first int, pod upgradePod, until time.Time) bool {
+	r.kubeMu.Lock()
+	defer r.kubeMu.Unlock()
+	return slices.ContainsFunc(r.kubeOperations[first:], func(op upgradeKubeOperation) bool {
+		return acceptedEviction(op, pod) && !op.At.After(until)
+	})
 }
 
 func (r *upgradeRun) requireReplacedBeforeTheBound(s *upgradeStep, round string, suspendedAt, deadline time.Time) {
@@ -1777,8 +1823,25 @@ func (r *upgradeRun) roundSuspensionsSince(first int, sandbox string) []string {
 
 type upgradeKubeAuditKey struct{}
 
+func upgradeEviction(req *http.Request) bool {
+	parts := strings.Split(req.URL.Path, "/")
+	return req.Method == http.MethodPost && len(parts) >= 4 && parts[len(parts)-1] == "eviction" && parts[len(parts)-3] == "pods"
+}
+
 func upgradeLifecycleRequest(req *http.Request, data []byte) (action, uid, roundPod string) {
 	parts := strings.Split(req.URL.Path, "/")
+	if upgradeEviction(req) {
+		var eviction struct {
+			DeleteOptions *metav1.DeleteOptions `json:"deleteOptions"`
+		}
+		if json.Unmarshal(data, &eviction) != nil || (eviction.DeleteOptions != nil && len(eviction.DeleteOptions.DryRun) > 0) || req.URL.Query().Has("dryRun") {
+			return "", "", ""
+		}
+		if eviction.DeleteOptions != nil && eviction.DeleteOptions.Preconditions != nil && eviction.DeleteOptions.Preconditions.UID != nil {
+			uid = string(*eviction.DeleteOptions.Preconditions.UID)
+		}
+		return "evict", uid, ""
+	}
 	if len(parts) < 3 || (parts[len(parts)-2] != "pods" && parts[len(parts)-2] != "sandboxes") {
 		return "", "", ""
 	}
@@ -1851,7 +1914,7 @@ func (r *upgradeRun) watchKubernetes(config *rest.Config) string {
 		if strings.HasSuffix(req.URL.Path, "/exec") {
 			r.kubeCalls.add("exec")
 		}
-		if req.Method == http.MethodPatch || req.Method == http.MethodPut || req.Method == http.MethodDelete {
+		if req.Method == http.MethodPatch || req.Method == http.MethodPut || req.Method == http.MethodDelete || upgradeEviction(req) {
 			if req.Body != nil {
 				body, err := io.ReadAll(io.LimitReader(req.Body, (1<<20)+1))
 				req.Body = struct {
