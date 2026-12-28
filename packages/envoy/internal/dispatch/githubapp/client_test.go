@@ -533,9 +533,11 @@ func TestAReadFailureKeepsTheNonSuccessStatus(t *testing.T) {
 
 // A read GitHub refuses with a rate limit whose body it cut off is the *RateLimitError with no
 // partial response, as every cut-off read has none, and the client holds the token's installation
-// for the refusal's wait: a 429 with a Retry-After, and a 403 with no requests remaining. The
-// controls: the whole 429 is GitHub's status and body to the read, with the same hold, and a
-// cut-off 403 whose status and headers name no limit stays the read error, with no hold.
+// for the refusal's wait: a 429 with a Retry-After, a 403 with no requests remaining, and a 429
+// whose cut-off bytes happen to parse as JSON. The limit is marked incomplete, and neither its
+// text nor its Message reads the bytes that arrived as GitHub's refusal. The controls: the whole
+// 429 is GitHub's status and body to the read, with the same hold, and a cut-off 403 whose status
+// and headers name no limit stays the read error, with no hold.
 func TestACutOffRateLimitRefusalIsTheLimitWithNoPartialResponse(t *testing.T) {
 	reset := strconv.FormatInt(time.Now().Add(time.Minute).Unix(), 10)
 	for _, tc := range []struct {
@@ -550,6 +552,8 @@ func TestACutOffRateLimitRefusalIsTheLimitWithNoPartialResponse(t *testing.T) {
 		{"a 403 with no requests remaining, cut off", http.StatusForbidden,
 			map[string]string{"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": reset}, `{"message":"API rate limit`, true, true},
 		{"a 429 with a wait, whole", http.StatusTooManyRequests, map[string]string{"Retry-After": "30"}, `{"message":"Too Many Requests"}`, false, true},
+		{"a 429 whose cut-off bytes parse as JSON", http.StatusTooManyRequests, map[string]string{"Retry-After": "30"},
+			`{"message":"API rate limit exceeded"}`, true, true},
 		{"a 403 naming no limit, cut off", http.StatusForbidden, nil, `{"message":"Resource not`, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -592,6 +596,9 @@ func TestACutOffRateLimitRefusalIsTheLimitWithNoPartialResponse(t *testing.T) {
 			switch {
 			case tc.limited && (!isLimit || limited.Held):
 				t.Errorf("Read error = %v, want GitHub's rate limit", err)
+			case tc.limited && (!limited.Incomplete || limited.Message() != "" || strings.Contains(limited.Error(), tc.body)):
+				t.Errorf("Read limit %q, incomplete %t, message %q; want it incomplete with no cut-off bytes read as GitHub's refusal",
+					limited.Error(), limited.Incomplete, limited.Message())
 			case !tc.limited && (isLimit || !errors.As(err, &incomplete) || incomplete.Status != tc.status):
 				t.Errorf("Read error = %v, want the read error with GitHub's status %d", err, tc.status)
 			}
@@ -1112,6 +1119,96 @@ func TestGraphQLPostsQueryAndVariablesWithAnInstallationToken(t *testing.T) {
 	}
 	if fake.lastGraphQLVariables["q"] != "repo:acme/widgets is:pr" {
 		t.Errorf("fake received variables = %v, want q = %q", fake.lastGraphQLVariables, "repo:acme/widgets is:pr")
+	}
+}
+
+// A query refusal whose JSON GitHub ended before it closed, with nothing missing from its declared
+// length, is the rate limit with no body, beside GitHub's status and headers, held as the whole
+// refusal is held. The limit is marked incomplete, and its text leaves out the bytes that arrived.
+// The controls: a whole refusal and a refusal in plain text keep their bodies and are not marked
+// incomplete.
+func TestGraphQLRefusalWithIncompleteJSONAtEOFKeepsOnlyTheResponseMetadata(t *testing.T) {
+	const prefix = `{"data":null,"errors":[{"type":"RATE_LIMITED"}]`
+	for _, row := range []struct {
+		name       string
+		status     int
+		body, want string
+	}{
+		{"incomplete 200", http.StatusOK, prefix, ""},
+		{"incomplete 403", http.StatusForbidden, prefix, ""},
+		{"incomplete 429", http.StatusTooManyRequests, `{"message":`, ""},
+		{"whole refusal", http.StatusOK, prefix + "}", prefix + "}"},
+		{"plain-text refusal", http.StatusTooManyRequests, "Too Many Requests", "Too Many Requests"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Retry-After", "30")
+				w.WriteHeader(row.status)
+				fmt.Fprint(w, row.body)
+			}})
+			_, pemText := githubtest.Key(t)
+			limits := &holdingLimits{}
+			client, err := New(&auth.AppConfig{ClientID: "Iv1.testclient", PEM: pemText}, base, WithLimits(limits))
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, status, header, err := client.GraphQL(t.Context(), "installation-token", "query { viewer { login } }", nil)
+			limited, ok := AsRateLimit(err)
+			if !ok || limited.Held || limited.Status != row.status || limited.Wait != 30*time.Second {
+				t.Fatalf("GraphQL error = %v, want a fresh %d rate limit with a 30-second wait", err, row.status)
+			}
+			if string(body) != row.want || row.want == "" && body != nil || status != row.status || header.Get("Retry-After") != "30" {
+				t.Fatalf("GraphQL body = %q, status = %d, headers = %v, want %q and the original status and headers", body, status, header, row.want)
+			}
+			if limited.Incomplete != (row.want == "") || row.want == "" && strings.Contains(limited.Error(), row.body) {
+				t.Errorf("GraphQL limit %q, incomplete %t; want incomplete %t and no cut-off bytes in its text", limited.Error(), limited.Incomplete, row.want == "")
+			}
+			if scopes := limits.recordedScopes(); !slices.Equal(scopes, []string{GraphQLScope}) {
+				t.Errorf("GraphQL recorded holds %v, want one hold under %s", scopes, GraphQLScope)
+			}
+		})
+	}
+}
+
+// A query GitHub refuses with a rate limit whose body it cut off is noted on its attempt as that
+// limit, as a whole refusal and a cut-off REST refusal are, and not as the read that failed. The
+// control: a cut-off 200 that names no limit is noted as the read's own error.
+func TestACutOffGraphQLRateLimitIsNotedOnItsAttemptAsTheLimit(t *testing.T) {
+	for _, row := range []struct {
+		name    string
+		status  int
+		body    string
+		limited bool
+	}{
+		{"a 429 with a wait, cut off", http.StatusTooManyRequests, `{"message":`, true},
+		{"an answer, cut off", http.StatusOK, `{"data":{"viewer":`, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Retry-After", "30")
+				w.Header().Set("Content-Length", strconv.Itoa(len(row.body)+100))
+				w.WriteHeader(row.status)
+				fmt.Fprint(w, row.body)
+			}})
+			_, pemText := githubtest.Key(t)
+			client, err := New(&auth.AppConfig{ClientID: "Iv1.testclient", PEM: pemText}, base, WithLimits(&holdingLimits{}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, attempt := githubreads.Begin(t.Context(), githubreads.CIReconcile)
+			_, _, _, err = client.GraphQL(ctx, "installation-token", "query { viewer { login } }", nil)
+			limited, isLimit := AsRateLimit(err)
+			if err == nil || isLimit != row.limited || isLimit && limited.Held {
+				t.Fatalf("GraphQL error = %v, want a fresh rate limit %t", err, row.limited)
+			}
+			want := err.Error()
+			if row.limited {
+				want = "POST " + ShownBody(base+"/graphql") + ": " + err.Error()
+			}
+			if sent, failed, cause := attempt.Outcome(); !sent || !failed || cause != want {
+				t.Errorf("the attempt: sent %t, failed %t, cause %q; want sent and the cause %q", sent, failed, cause, want)
+			}
+		})
 	}
 }
 

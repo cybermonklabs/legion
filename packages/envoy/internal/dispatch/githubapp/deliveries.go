@@ -165,13 +165,14 @@ func (c *Client) Redeliver(ctx context.Context, deliveryID int64) error {
 // per failure) reads one limit as one failure however much of it has passed, and a new or
 // extended limit as a new failure. Anything that needs the remaining wait reads Wait.
 type RateLimitError struct {
-	Status   int
-	Wait     time.Duration
-	Body     string
-	Scope    string
-	Held     bool
-	Recorded time.Time
-	wording  string
+	Status     int
+	Wait       time.Duration
+	Body       string
+	Scope      string
+	Held       bool
+	Incomplete bool
+	Recorded   time.Time
+	wording    string
 }
 
 func (e *RateLimitError) Error() string {
