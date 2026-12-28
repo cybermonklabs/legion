@@ -30,7 +30,6 @@ type neighbourDriveOptions struct {
 	profile       neighbourProfile
 	profileSHA256 string
 	only          []string
-	writesOnly    bool
 	warmup        time.Duration
 	warmupMin     time.Duration
 	warmupEndFile string
@@ -47,11 +46,12 @@ type neighbourDriveOptions struct {
 }
 
 func runNeighbourDrive(args []string) error {
-	fs := newCommandFlagSet("neighbour-drive", "-dsn-file <file> -profile <file> -duration <d> [-warmup <d> [-warmup-end-file <file> -warmup-min <d>]] [-start-minute <n> -minutes <n>] [-writes-only] -out <file> [flags]",
+	fs := newCommandFlagSet("neighbour-drive", "-dsn-file <file> -profile <file> -duration <d> [-warmup <d> [-warmup-end-file <file> -warmup-min <d>]] [-start-minute <n> -minutes <n>] -out <file> [flags]",
 		`Drives, beside the replay on each shared clone, and alone on the calibration's instance, the
 neighbour load of the profile on the test-owned databases loadgen neighbour-seed made: each
 database's statements (own, borrowed or fitted; an idle database runs none) and its writes, open
-loop, each at its calls in each selected minute of the profile's replayed hour. With -start-minute S
+loop, each at its calls in each selected minute of the profile's replayed hour, a read's with its
+database's factor in them where a trial set one (neighbour-profile -trial). With -start-minute S
 and -minutes W, profile minute m runs in window minute m-S; 0 minutes means the rest of the hour.
 The measured window starts as the warm-up ends: -warmup after the schedule's start, or
 with -warmup-end-file at the first look for that file, every `+endFilePoll.String()+` from -warmup-min on,
@@ -80,22 +80,24 @@ refers only to one half of its table's rows by a hash of the referred key, and a
 table takes only the other half, so no insert and delete running at once fail on each other's
 key. A table the schema lacks, or whose update or delete has no primary key to read rows by, is
 named with its share.
-With -writes-only, only the writes run, always for the whole hour: the calibration's first run,
-whose work (neighbour-cpu's databases) the profile's factor takes as W10 (neighbour-profile -writes-work).
 A statement that does not prepare on its schema runs no call and is named with its share of its
 database's work. It drops and counts an arrival past -in-flight calls on a database.
 It logs "driving <n> databases" as the schedule starts, runs for -duration or until SIGINT or
 SIGTERM, and waits up to `+neighbourDrainBound.String()+` for the calls in flight. Where -dsn-file's database
 holds pg_stat_statements, it reads it at each measured minute's edge for the server's calls and
 time. `+neighbourFileName+` holds start_minute and minutes, the selected span with arrays still indexed
-by hour minute; the warm-up (warmup: start, end, ended_by file or bound, min_s and max_s); writes_only;
-for each selected minute the calls held and those sent, failed and dropped; schedule_lowest_minute_share (the lowest selected minute's share sent, under which a run is
+by hour minute; the warm-up (warmup: start, end, ended_by file or bound, min_s and max_s); the trial
+that set the profile's factors, with each (trial, none where the profile carries none); for each
+selected minute the calls held and those sent, failed and dropped; schedule_lowest_minute_share (the
+lowest selected minute's share sent, under which a run is
 void), and each database beside production's figures: its mix's source and why (source,
 source_why) and the share of its work its own statements cover (own_mix_work_share); its
 relations' sizes; its mix's factor in each minute (factor); its CPU and block targets in each
 minute at the multiple (cpu_target_s_per_s, its share of the instance's work times the
 instance's CPU, as its group's; disk_target_per_s and buffer_cache_target_per_s); each
-statement's calls and mean time in each minute at the multiple beside the run's, a write's tuples
+statement's calls in each minute as the profile holds them (profile_calls: a read's are not ten
+times production's where the profile carries its database's factor) and its mean time in production,
+beside the run's calls and mean time, a write's tuples
 too (the schedule's, those its calls asked for and those the server wrote); and each write
 operation's statements and tuples in each minute at the multiple, every table's together, beside
 the statements sent and the tuples the server wrote (writes: operation, production_statements,
@@ -113,7 +115,6 @@ additional tuple-only calls, at table and operation levels, not measured product
 	inFlight := fs.Int("in-flight", 0, "calls in flight on each database past which an arrival is dropped and counted (default 4 times -conns)")
 	seed := fs.Uint64("seed", 20261222, "the schedule's random seed")
 	only := fs.String("databases", "", "comma-separated databases of the profile to drive (default: every one)")
-	writesOnly := fs.Bool("writes-only", false, "drive each database's writes alone, the calibration's first run, whose work the profile's factor takes")
 	out := fs.String("out", "", "where "+neighbourFileName+" is written (required)")
 	if err := parseCommandFlags(fs, args); err != nil {
 		return err
@@ -136,7 +137,7 @@ additional tuple-only calls, at table and operation levels, not measured product
 	case *out == "":
 		return errors.New("-out is required: where " + neighbourFileName + " is written")
 	}
-	if err := checkNeighbourWindow(*startMinute, *minutes, *writesOnly); err != nil {
+	if err := checkNeighbourWindow(*startMinute, *minutes); err != nil {
 		return err
 	}
 	if *inFlight == 0 {
@@ -152,7 +153,7 @@ additional tuple-only calls, at table and operation levels, not measured product
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	f, err := driveNeighbours(ctx, neighbourDriveOptions{dsn: dsn, profile: profile, profileSHA256: sum, only: splitList(*only), writesOnly: *writesOnly,
+	f, err := driveNeighbours(ctx, neighbourDriveOptions{dsn: dsn, profile: profile, profileSHA256: sum, only: splitList(*only),
 		warmup: *warmup, warmupMin: *warmupMin, warmupEndFile: *warmupEndFile, warmupPoll: endFilePoll,
 		duration: *duration, startMinute: *startMinute, minutes: *minutes, minute: time.Minute, conns: int32(*conns), inFlight: int64(*inFlight), seed: *seed,
 		logger: newLogger("neighbour-drive"), readings: readNeighbourReadings})
@@ -190,7 +191,7 @@ type neighbourDrivenStatement struct {
 }
 
 func driveNeighbours(ctx context.Context, opt neighbourDriveOptions) (neighbourFile, error) {
-	if err := checkNeighbourWindow(opt.startMinute, opt.minutes, opt.writesOnly); err != nil {
+	if err := checkNeighbourWindow(opt.startMinute, opt.minutes); err != nil {
 		return neighbourFile{}, err
 	}
 	opt.minutes = neighbourWindowMinutes(opt.startMinute, opt.minutes)
@@ -203,7 +204,7 @@ func driveNeighbours(ctx context.Context, opt neighbourDriveOptions) (neighbourF
 		return neighbourFile{}, fmt.Errorf("connect to the instance: %w", err)
 	}
 	defer admin.Close(context.Background())
-	file := neighbourFile{ProfileSHA256: opt.profileSHA256, Hour: opt.profile.Hour, Multiple: opt.profile.Multiple, WritesOnly: opt.writesOnly,
+	file := neighbourFile{ProfileSHA256: opt.profileSHA256, Hour: opt.profile.Hour, Multiple: opt.profile.Multiple, Trial: opt.profile.Trial,
 		StartMinute: opt.startMinute, Minutes: opt.minutes, Groups: opt.profile.Groups, Sources: opt.profile.Sources}
 	var ioTiming string
 	if err := admin.QueryRow(ctx, "show track_io_timing").Scan(&ioTiming); err != nil {
@@ -343,10 +344,7 @@ func openNeighbourDriven(ctx context.Context, opt neighbourDriveOptions, db neig
 	}
 	statements := db.Statements
 	limit := int64(neighbourDefaultLimit)
-	switch {
-	case opt.writesOnly:
-		statements = nil
-	case db.Fitted != nil:
+	if db.Fitted != nil {
 		if statements, err = neighbourFittedStatements(ctx, conn.Conn(), db); err != nil {
 			return d, err
 		}
@@ -357,7 +355,7 @@ func openNeighbourDriven(ctx context.Context, opt neighbourDriveOptions, db neig
 	for _, s := range statements {
 		ds := &neighbourDrivenStatement{s: s, calls: s.Calls}
 		ds.run = neighbourStatementRun{Hash: s.Hash, Text: s.Text, Origin: s.Origin, Share: s.Share,
-			ProductionCalls: s.Calls, ProductionMeanMs: productionMeanMs(s)}
+			ProfileCalls: s.Calls, ProductionMeanMs: productionMeanMs(s)}
 		text, desc, err := prepareNeighbourStatement(ctx, conn.Conn(), s.Text)
 		if err != nil {
 			d.run.NotRun = append(d.run.NotRun, neighbourNotRun{Hash: s.Hash, Text: s.Text, Error: truncText(err.Error(), 300), Share: s.Share})

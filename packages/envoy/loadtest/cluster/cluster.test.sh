@@ -10697,7 +10697,7 @@ pass "derive clones the prepared instance, sets its shape, brings the copy up on
 
 calibrate_setup() {
   part=cal32 nprofile=$tmp/calibrate-profile.json nschema=$tmp/calibrate-schema.json remade=$tmp/calibrate-remade.json
-  stranger=$tmp/calibrate-stranger.json unsized=$tmp/calibrate-unsized.json
+  stranger=$tmp/calibrate-stranger.json unsized=$tmp/calibrate-unsized.json stopped=$tmp/calibrate-stopped.json waiting=$tmp/calibrate-waiting.json
   inst=$(scratch_full "$part")
   da=$(delete_after 30)
   printf '%s\n' '{"schema": 1, "hour": "2026-11-30T22:00:00Z", "multiple": 10, "groups": [{"name": "broker"}, {"name": "daemons"}],
@@ -10705,8 +10705,11 @@ calibrate_setup() {
     {"name": "legion_infra", "relations": [{"name": "events", "kind": "table", "bytes": 32212254720}]}]}' >"$nprofile"
   printf '{"schema": 1, "databases": [{"name": "broker", "tables": []}]}\n' >"$nschema"
   jq '.databases[].relations = []' "$nprofile" >"$unsized"
-  jq --arg s "$(sha256sum <"$nprofile" | cut -d' ' -f1)" '. + {writes_work: {file: "neighbour-cpu-writes.json", sha256: "abcd", profile_sha256: $s}}' "$nprofile" >"$remade"
-  jq '. + {writes_work: {file: "neighbour-cpu-writes.json", sha256: "abcd", profile_sha256: "0000"}}' "$nprofile" >"$stranger"
+  jq --arg s "$(sha256sum <"$nprofile" | cut -d' ' -f1)" '. + {trial: {file: "trial-cpu.json", sha256: "abcd", profile_sha256: $s}}' "$nprofile" >"$remade"
+  jq '. + {trial: {file: "trial-cpu.json", sha256: "abcd", profile_sha256: "0000"}}' "$nprofile" >"$stranger"
+  jq '{stop: "legion_infra: 130 blocks a call, 1.300 of its 100", trial: (.trial + {databases: [{name: "legion_infra", factor: 1.2667,
+    work_share: 0.47, cpu_target_s_per_s: 22.857, cpu_s_per_s: 20, writes_cpu_s_per_s: 5, call_blocks: {calls: 400, run_per_call: 130, production_per_call: 100, of_production: 1.3}}]})}' "$remade" >"$stopped"
+  jq '{needs_ruling: "legion_infra 1.667", trial: .trial}' "$remade" >"$waiting"
   cal_core=(--instance-part "$part" --delete-after "$da" "${tool_args[@]}" --neighbour-profile "$nprofile" --neighbour-schema "$nschema"
     --prod-address "$cloudsql_prod_addr")
   cal_args=("${cal_core[@]}" --tier db-custom-32-212992 --profile-wait 30m)
@@ -10769,8 +10772,8 @@ jq -e --arg h "$scratch_addr" --arg i "$inst" '.cloudsql.host == $h and .cloudsq
   fail "up did not name the instance by the tool's answer: $(jq -c .cloudsql "$run_dir/state.json")"
 in_order "create=$(head -n1 "$fake/scratch-sql-calls" | cut -d' ' -f1)" "up=$(kline 'apply --server-side')" "guard=$(kline '-check-target -restore-create')" \
   "statements=$(kline 'create extension if not exists pg_stat_statements')" "schema=$(kline 'calibrate/neighbour-schema.json')" \
-  "seed=$(kline '/work/loadgen neighbour-seed')" "writes-only=$(kline ' -writes-only ')" \
-  "writes-shipped=$(awk '/job-files/ && /neighbour-writes\.json/ { print NR; exit }' "$fake/kubectl.log")" "paused=$(kline '/work/steps/calibrate/paused')" \
+  "seed=$(kline '/work/loadgen neighbour-seed')" "trial=$(kline ' -start-minute 0 -minutes 10 ')" \
+  "trial-shipped=$(awk '/job-files/ && /neighbour-trial\.json/ { print NR; exit }' "$fake/kubectl.log")" "paused=$(kline '/work/steps/calibrate/paused')" \
   "profile-wait=$(kline 'test -e /work/steps/calibrate/profile.json')" \
   "whole=$(awk '/neighbour-drive/ && /-profile \/work\/steps\/calibrate\/profile\.json/ { print NR; exit }' "$fake/kubectl.log")" \
   "shipped=$(awk '/job-files/ && /calibrate\.json/ { print NR; exit }' "$fake/kubectl.log")" "down=$(kline 'delete jobs -l dispatch-loadtest/run=' last)" \
@@ -10786,24 +10789,24 @@ grep -qxF 'DSN_DBNAME=postgres' "$fake/neighbour-runs" &&
   grep -qF "/work/loadgen neighbour-seed -dsn-file \"\$f\" -profile /work/steps/calibrate/neighbour-profile.json -schema /work/steps/calibrate/neighbour-schema.json -instance $inst -prod-address $cloudsql_prod_addr -instance-prefix $cloudsql_prefix -out /work/steps/calibrate/neighbour-seed.json" "$fake/neighbour-runs" ||
   fail "loadgen neighbour-seed did not run on the instance's postgres with the profile, the schemas, the instance, production's address and the prefix: $(cat "$fake/neighbour-runs" 2>/dev/null)"
 # shellcheck disable=SC2016
-grep -A8 -- '^calibrate-writes-only ' "$fake/runner-starts" | grep -qxF 'DSN_DBNAME=postgres' &&
-  grep -A8 -- '^calibrate-writes-only ' "$fake/runner-starts" | grep -qE '^/work/loadgen neighbour-drive -dsn-file "\$f" -profile /work/steps/calibrate/neighbour-profile\.json -warmup 1800s -duration 5520s -conns 64 -writes-only -out /work/steps/calibrate/neighbour-writes\.json( sh)?$' ||
-  fail "the writes did not run alone on the instance's postgres with the profile for the warm-up, the hour and 2 min on 64 connections: $(grep -A8 -- '^calibrate-' "$fake/runner-starts")"
+grep -A8 -- '^calibrate-trial ' "$fake/runner-starts" | grep -qxF 'DSN_DBNAME=postgres' &&
+  grep -A8 -- '^calibrate-trial ' "$fake/runner-starts" | grep -qE '^/work/loadgen neighbour-drive -dsn-file "\$f" -profile /work/steps/calibrate/neighbour-profile\.json -start-minute 0 -minutes 10 -warmup 1800s -duration 2520s -conns 64 -out /work/steps/calibrate/neighbour-trial\.json( sh)?$' ||
+  fail "the trial did not run the whole load on the instance's postgres with the profile as given for the warm-up, the hour's first ten minutes and 2 min on 64 connections: $(grep -A8 -- '^calibrate-' "$fake/runner-starts")"
 # shellcheck disable=SC2016
 grep -A8 -- '^calibrate-whole ' "$fake/runner-starts" | grep -qxF 'DSN_DBNAME=postgres' &&
   grep -A8 -- '^calibrate-whole ' "$fake/runner-starts" | grep -qE '^/work/loadgen neighbour-drive -dsn-file "\$f" -profile /work/steps/calibrate/profile\.json -warmup 1800s -duration 5520s -conns 64 -out /work/steps/calibrate/neighbour\.json( sh)?$' ||
-  fail "the whole load did not run on the profile made again with the writes' work: $(grep -A8 -- '^calibrate-' "$fake/runner-starts")"
-grep -qE "^calibrate [^ ]+ instance\.json neighbour-seed\.json neighbour-writes\.json$" "$fake/job-files-runs" &&
+  fail "the hour did not run on the profile made again with the trial's factors: $(grep -A8 -- '^calibrate-' "$fake/runner-starts")"
+grep -qE "^calibrate [^ ]+ instance\.json neighbour-seed\.json neighbour-trial\.json$" "$fake/job-files-runs" &&
   grep -qE "^calibrate [^ ]+ neighbour\.json calibrate\.json$" "$fake/job-files-runs" ||
-  fail "calibrate's job-files does not ship the instance, the seed and the writes' records at the pause, then the whole load's and calibrate.json: $(cat "$fake/job-files-runs")"
+  fail "calibrate's job-files does not ship the instance, the seed and the trial's records at the pause, then the hour's and calibrate.json: $(cat "$fake/job-files-runs")"
 [ ! -e "$fake/runner/work/steps/calibrate/paused" ] || fail "calibrate left its pause file in the runner"
 cal_json=$fake/runner/work/steps/calibrate/calibrate.json
 jq -e --arg i "$inst" --arg ps "$(sha256sum <"$nprofile" | cut -d' ' -f1)" --arg ws "$(sha256sum <"$remade" | cut -d' ' -f1)" '.instance == $i
   and .tier == "db-custom-32-212992" and .relations_bytes == 53687091200 and .storage_gb == 72
-  and [.steps[].step] == ["create", "up", "guard", "pg-stat-statements", "neighbour-seed", "drive-writes-only", "profile-wait", "drive-whole"]
+  and [.steps[].step] == ["create", "up", "guard", "pg-stat-statements", "neighbour-seed", "drive-trial", "profile-wait", "drive-whole"]
   and all(.steps[]; (.started_at | test("^[0-9]{4}-")) and (.ended_at | test("^[0-9]{4}-")) and .started_at <= .ended_at)
-  and .warmup_s == 1800 and .duration_s == 5520 and .conns == 64 and .profile_wait_s == 1800
-  and .writes_profile_sha256 == $ps and .whole_profile_sha256 == $ws and .track_io_flag.after == "on"' "$cal_json" >/dev/null ||
+  and .warmup_s == 1800 and .trial_minutes == 10 and .trial_duration_s == 2520 and .duration_s == 5520 and .conns == 64 and .profile_wait_s == 1800
+  and .trial_profile_sha256 == $ps and .whole_profile_sha256 == $ws and .stop == null and .track_io_flag.after == "on"' "$cal_json" >/dev/null ||
   fail "calibrate.json lacks the instance, its tier, the disk sized from the profile, a step's times in order, the drives' settings, --profile-wait, each profile's sha256 or the track_io_timing flag: $(cat "$cal_json" 2>/dev/null)"
 [ ! -f "$fake/lock.json" ] || fail "calibrate did not run down"
 ! grep -rqF -- "$cloudsql_pw" "$fake/kubectl.log" "$fake/kubectl-calls.log" "$fake/psql-runs" "$fake/neighbour-runs" "$run_dir" ||
@@ -10817,7 +10820,7 @@ FAKE_CALIBRATE_PROFILE=$remade run_cluster calibrate "${up_args[@]}" --dispatch-
   fail "calibrate --keep-instance deleted the instance or did not run down: $(scratch_verbs)"
 grep -qF -- "instance --namespace $ns --instance-prefix $cloudsql_prefix --tool-configmap $tool_configmap --tool-key $tool_key delete $inst" "$tmp/out" ||
   fail "calibrate --keep-instance does not name the instance's delete command: $(cat "$tmp/out")"
-pass "calibrate refuses each flag it does not take by name, a tier outside production's series, each missing required flag, each malformed value and a profile with no sizes, all before the tool runs; it creates the instance at the tier (Enterprise, zonal, PD-SSD for the profile's sizes with 30% free, track_io_timing on), brings up the runner on it opening nothing, runs the target guard on its postgres, makes pg_stat_statements there, stages the schemas and the profile and seeds the neighbour databases, drives the writes alone for the warm-up and the hour, ships them with the instance and the seed, pauses until the issue pod's profile made again from that run's work, drives the whole load on it, ships its records and calibrate.json, runs down and deletes the instance (kept with --keep-instance); its runner and SQL pods take a run-job Job's deadline"
+pass "calibrate refuses each flag it does not take by name, a tier outside production's series, each missing required flag, each malformed value and a profile with no sizes, all before the tool runs; it creates the instance at the tier (Enterprise, zonal, PD-SSD for the profile's sizes with 30% free, track_io_timing on), brings up the runner on it opening nothing, runs the target guard on its postgres, makes pg_stat_statements there, stages the schemas and the profile and seeds the neighbour databases, drives a trial of the whole load for the warm-up and the hour's first ten minutes, ships it with the instance and the seed, pauses until the issue pod's profile made again with that trial's factors, drives the hour on it, ships its records and calibrate.json, runs down and deletes the instance (kept with --keep-instance); its runner and SQL pods take a run-job Job's deadline"
 }
 
 part_calibrate_profile_stops() {
@@ -10826,9 +10829,9 @@ calibrate_setup
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-calibrate-no-profile
 run_cluster calibrate "${up_args[@]}" --dispatch-commit "$commit_ok" "${cal_core[@]}" --tier db-custom-32-212992 --profile-wait 30s
-{ ((RC == 1)) && grep -qF 'no profile made again with the writes'"'"' work reached /work/steps/calibrate/profile.json within 30s' "$tmp/out"; } ||
+{ ((RC == 1)) && grep -qF 'reached /work/steps/calibrate/profile.json within 30s' "$tmp/out"; } ||
   fail "calibrate with no profile by --profile-wait exited $RC or does not say so: $(cat "$tmp/out")"
-! grep -q '^calibrate-whole ' "$fake/runner-starts" || fail "calibrate drove the whole load with no profile made again"
+! grep -q '^calibrate-whole ' "$fake/runner-starts" || fail "calibrate drove the hour with no profile made again"
 [ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "create delete" ] && [ ! -f "$fake/lock.json" ] ||
   fail "calibrate with no profile did not run down and delete the instance: $(scratch_verbs)"
 
@@ -10842,11 +10845,38 @@ FAKE_RUNNER_ENDED="Failed OOMKilled" run_cluster calibrate "${up_args[@]}" --dis
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-calibrate-stranger
 FAKE_CALIBRATE_PROFILE=$stranger run_cluster calibrate "${up_args[@]}" --dispatch-commit "$commit_ok" "${cal_args[@]}"
-{ ((RC == 1)) && grep -qF "its writes_work names the profile 0000" "$tmp/out"; } ||
-  fail "calibrate took a profile made from another run's writes: exit $RC: $(cat "$tmp/out")"
-! grep -q '^calibrate-whole ' "$fake/runner-starts" || fail "calibrate drove the whole load on a profile made from another run's writes"
+{ ((RC == 1)) && grep -qF "its trial ran the profile 0000" "$tmp/out"; } ||
+  fail "calibrate took a profile made from another run's trial: exit $RC: $(cat "$tmp/out")"
+! grep -q '^calibrate-whole ' "$fake/runner-starts" || fail "calibrate drove the hour on a profile made from another run's trial"
 [ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "create delete" ] || fail "calibrate on a stranger's profile did not delete the instance: $(scratch_verbs)"
-pass "no profile by --profile-wait and a profile made from another run's writes each stop calibrate before the whole load, deleting the instance"
+
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-calibrate-waiting
+FAKE_CALIBRATE_PROFILE=$waiting run_cluster calibrate "${up_args[@]}" --dispatch-commit "$commit_ok" "${cal_args[@]}"
+{ ((RC == 1)) && grep -qF "holds no database" "$tmp/out" && ! grep -q '^calibrate-whole ' "$fake/runner-starts"; } ||
+  fail "calibrate drove the hour on a file that waits for a ruling: exit $RC: $(cat "$tmp/out")"
+[ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "create delete" ] || fail "calibrate handed a file that waits for a ruling did not delete the instance: $(scratch_verbs)"
+
+local by_hand=$tmp/calibrate-by-hand.json reason trial file cal_json=$fake/runner/work/steps/calibrate/calibrate.json
+printf '{"stop": "no ruling on the factor of legion_infra within 20 minutes"}\n' >"$by_hand"
+for file in "$stopped" "$by_hand"; do
+  reason=$(jq -r .stop "$file") trial=$(jq -c '.trial // null' "$file")
+  reset_fake
+  export LOADTEST_CLUSTER_ROOT=$tmp/root-calibrate-stop-$(basename "$file" .json)
+  FAKE_CALIBRATE_PROFILE=$file run_cluster calibrate "${up_args[@]}" --dispatch-commit "$commit_ok" "${cal_args[@]}"
+  { ((RC == 1)) && grep -qF "stops before its hour: $reason" "$tmp/out"; } ||
+    fail "calibrate handed the stop $file exited $RC or does not say why: $(cat "$tmp/out")"
+  ! grep -q '^calibrate-whole ' "$fake/runner-starts" || fail "calibrate drove the hour after the stop $file"
+  grep -qE "^calibrate [^ ]+ calibrate\.json$" "$fake/job-files-runs" ||
+    fail "calibrate handed the stop $file did not ship calibrate.json: $(cat "$fake/job-files-runs")"
+  jq -e --arg r "$reason" --argjson t "$trial" '.stop == {reason: $r, trial: $t} and .whole_profile_sha256 == null and [.steps[].step][-2:] == ["drive-trial", "profile-wait"]' "$cal_json" >/dev/null ||
+    fail "calibrate.json does not record the stop $file, its figures and no hour: $(cat "$cal_json" 2>/dev/null)"
+  [ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "create delete" ] && [ ! -f "$fake/lock.json" ] ||
+    fail "calibrate handed the stop $file did not run down and delete the instance: $(scratch_verbs)"
+  [ "$trial" = null ] || grep -qE 'legion_infra: .*1\.267.*22\.857.*20.*5.*130.*100' "$tmp/out" ||
+    fail "calibrate handed the stop $file does not print legion_infra's factor, CPU target, CPU, writes' CPU and blocks for each call: $(cat "$tmp/out")"
+done
+pass "no profile by --profile-wait, a profile made from another run's trial, a file that waits for a ruling and a stop, with the trial's figures or a reason alone, each end calibrate before its hour, deleting the instance; a stop is recorded in calibrate.json and shipped"
 }
 
 part_calibrate_run_stops() {
@@ -10861,13 +10891,13 @@ FAKE_GUARD=broker run_cluster calibrate "${up_args[@]}" --dispatch-commit "$comm
   fail "calibrate whose guard refused did not run down and delete the instance: $(scratch_verbs)"
 
 reset_fake
-export LOADTEST_CLUSTER_ROOT=$tmp/root-calibrate-writes-failed
-FAKE_CALIBRATE_PROFILE=$remade FAKE_RC_FAIL_JOB=calibrate-writes-only run_cluster calibrate "${up_args[@]}" --dispatch-commit "$commit_ok" "${cal_args[@]}"
-{ ((RC == 1)) && grep -qF 'loadgen neighbour-drive -writes-only ended with 1' "$tmp/out"; } || fail "calibrate whose writes failed exited $RC or does not say so: $(cat "$tmp/out")"
-[ -z "$(kline '/work/steps/calibrate/paused')" ] && ! grep -q '^calibrate-whole ' "$fake/runner-starts" || fail "calibrate paused or drove the whole load after its writes failed"
-[ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "create delete" ] || fail "calibrate whose writes failed did not delete the instance: $(scratch_verbs)"
+export LOADTEST_CLUSTER_ROOT=$tmp/root-calibrate-trial-failed
+FAKE_CALIBRATE_PROFILE=$remade FAKE_RC_FAIL_JOB=calibrate-trial run_cluster calibrate "${up_args[@]}" --dispatch-commit "$commit_ok" "${cal_args[@]}"
+{ ((RC == 1)) && grep -qF 'loadgen neighbour-drive (trial) ended with 1' "$tmp/out"; } || fail "calibrate whose trial failed exited $RC or does not say so: $(cat "$tmp/out")"
+[ -z "$(kline '/work/steps/calibrate/paused')" ] && ! grep -q '^calibrate-whole ' "$fake/runner-starts" || fail "calibrate paused or drove the hour after its trial failed"
+[ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "create delete" ] || fail "calibrate whose trial failed did not delete the instance: $(scratch_verbs)"
 unset FAKE_FAST_SLEEP
-pass "a refused guard and failed writes each stop calibrate, deleting the instance"
+pass "a refused guard and a failed trial each stop calibrate, deleting the instance"
 }
 
 part_embed_query_delays() {

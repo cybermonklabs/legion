@@ -467,7 +467,6 @@ type shapeNeighbourReached struct {
 	CPUPeakOfTarget    float64   `json:"cpu_peak_of_target"`
 	CPUPeakWithin      bool      `json:"cpu_peak_within"`
 	BlocksHourOfTarget float64   `json:"blocks_hour_of_target"`
-	BlocksHourWithin   bool      `json:"blocks_hour_within"`
 }
 
 type shapePrewarmRow struct {
@@ -1357,7 +1356,7 @@ func readRunRows(dir string, run *shapeRun) error {
 		run.Neighbour = append(run.Neighbour, shapeNeighbourReached{Group: g.Name, CPUHourOfTarget: g.CPUHourOfTarget, CPUHourWithin: g.CPUHourWithin,
 			CPUP95MinuteAt: g.CPUP95MinuteAt, CPUP95ReplayedAt: g.CPUP95ReplayedAt, CPUP95OfTarget: g.CPUP95OfTarget, CPUP95Within: g.CPUP95Within,
 			CPUPeakMinuteAt: g.CPUPeakMinuteAt, CPUPeakReplayedAt: g.CPUPeakReplayedAt, CPUPeakOfTarget: g.CPUPeakOfTarget, CPUPeakWithin: g.CPUPeakWithin,
-			BlocksHourOfTarget: g.BlocksHourOfTarget, BlocksHourWithin: g.BlocksHourWithin})
+			BlocksHourOfTarget: g.BlocksHourOfTarget})
 	}
 	steps, err := filepath.Glob(filepath.Join(dir, "prewarm-*.json"))
 	if err != nil {
@@ -2742,8 +2741,8 @@ func renderShapesMarkdown(sum shapesSummary) string {
 	for _, c := range sum.Controls {
 		windowRow(c.Name, c.shapeRun)
 	}
-	b.WriteString("\n## Neighbour load reached against its targets\n\nEach group's CPU must reach at least its target and at most 10% above it, over the measured minutes and in the measured minutes where the target is at its p95 and at its highest (each minute's start in the measured window, then in the replayed hour); its block accesses within 25% over the measured minutes.\n\n")
-	b.WriteString("| Shape | Run | Group | CPU over measured minutes, of target | CPU in the target's p95 minute, of target | CPU in the target's highest minute, of target | Blocks over measured minutes, of target | Within |\n| --- | --- | --- | ---: | --- | --- | ---: | --- |\n")
+	b.WriteString("\n## Neighbour load reached against its targets\n\nEach group's CPU must reach at least its target and at most 10% above it, over the measured minutes and in the measured minutes where the target is at its p95 and at its highest (each minute's start in the measured window, then in the replayed hour). Its block accesses are posted beside their target and not judged: the reads run at another number of calls than the multiple of production's, by their databases' factors (each run's neighbour-cpu.md).\n\n")
+	b.WriteString("| Shape | Run | Group | CPU over measured minutes, of target | CPU in the target's p95 minute, of target | CPU in the target's highest minute, of target | Blocks over measured minutes, of target | CPU within |\n| --- | --- | --- | ---: | --- | --- | ---: | --- |\n")
 	minute := func(of float64, at, replayed time.Time) string {
 		return fmt.Sprintf("%.3g at %s (replayed %s)", of, stamp(at), stamp(replayed))
 	}
@@ -2754,7 +2753,7 @@ func renderShapesMarkdown(sum shapesSummary) string {
 				for _, f := range []struct {
 					what   string
 					within bool
-				}{{"CPU over the measured minutes", n.CPUHourWithin}, {"CPU in the p95 minute", n.CPUP95Within}, {"CPU in the highest minute", n.CPUPeakWithin}, {"blocks", n.BlocksHourWithin}} {
+				}{{"over the measured minutes", n.CPUHourWithin}, {"in the p95 minute", n.CPUP95Within}, {"in the highest minute", n.CPUPeakWithin}} {
 					if !f.within {
 						outside = append(outside, f.what)
 					}

@@ -1334,24 +1334,32 @@
 #       which loadgen neighbour-drive reads the server's statements; the neighbour databases made as
 #       prepare makes them, by loadgen neighbour-seed on the instance's postgres DSN with
 #       --neighbour-schema (loadgen neighbour-schema's) and --neighbour-profile (loadgen
-#       neighbour-profile's); loadgen neighbour-drive -writes-only in the runner on that DSN with the
-#       profile, -warmup --warmup (default 30m), -duration that warm-up, the hour and 2 min, -conns
-#       --neighbour-conns (default 64), into neighbour-writes.json, which job-files ships at once with
+#       neighbour-profile's); the trial, loadgen neighbour-drive -start-minute 0 -minutes 10 in the
+#       runner on that DSN with the profile, the whole load of the hour's first ten minutes, -warmup
+#       --warmup (default 30m), -duration that warm-up, the ten minutes and 2 min, -conns
+#       --neighbour-conns (default 64), into neighbour-trial.json, which job-files ships at once with
 #       instance.json and neighbour-seed.json; then the pause: the runner's
 #       /work/steps/calibrate/paused holds one line, "calibrate <UTC time>", and every 10 s the run
 #       looks for /work/steps/calibrate/profile.json, for at most --profile-wait D (a whole number of
-#       s, m or h): the profile the issue pod makes again with loadgen neighbour-profile -writes-work
-#       from the writes' neighbour-cpu.json and copies in (kubectl cp to profile.json.part, then
-#       kubectl exec mv to profile.json, so the run never reads half a file). No file by then stops
-#       the run, and so does one whose writes_work.profile_sha256 is not --neighbour-profile's sha256,
-#       the profile the writes ran on. Then the whole load, loadgen neighbour-drive on that profile
-#       with the same warm-up, duration and connections, into neighbour.json; loadgen job-files of
+#       s, m or h): the profile the issue pod makes again with loadgen neighbour-profile -trial, from
+#       the trial's neighbour-cpu.json, with one factor for each database's reads, and copies in
+#       (kubectl cp to profile.json.part, then kubectl exec mv to profile.json, so the run never reads
+#       half a file). No file by then stops the run, and so does one whose trial.profile_sha256 is not
+#       --neighbour-profile's sha256, the profile the trial ran, or that holds no database. A file
+#       that holds stop, a reason, ends the calibration there with no hour: loadgen neighbour-profile
+#       -trial writes one where the trial's blocks were in memory in fewer than 5 minutes or a
+#       database's blocks for each call were over 25% from production's, and {"stop": "<reason>"}
+#       written by hand is one. The run prints the reason and each database's figures where the file
+#       holds them, records both in calibrate.json's stop, ships it and exits 1. Else the hour, loadgen
+#       neighbour-drive on the profile made again with the same warm-up and connections, -duration that
+#       warm-up, the hour and 2 min, into neighbour.json, judged on its own minutes; loadgen job-files of
 #       neighbour.json and calibrate.json (the instance's name, --tier, the relations' bytes and the
-#       disk sized from them, the track_io_timing flag as the tool answered it, the warm-up, duration
-#       and connections, --profile-wait, the sha256 of each profile driven and each step's start and
-#       end); down; and the tool's delete of the instance unless --keep-instance, which names its
-#       delete command. Any exit after the create runs down and that delete. calibrate takes no other
-#       SHAPE flag and no --dispatch-env: it starts no Dispatch.
+#       disk sized from them, the track_io_timing flag as the tool answered it, the warm-up, the
+#       trial's minutes, each drive's duration, the connections, --profile-wait, the sha256 of the
+#       profile the trial ran and of the hour's, null where no hour ran, stop, null but at a stop, and
+#       each step's start and end); down; and the tool's delete of the instance unless --keep-instance,
+#       which names its delete command. Any exit after the create runs down and that delete. calibrate
+#       takes no other SHAPE flag and no --dispatch-env: it starts no Dispatch.
 #       In a run-job Job, prepare, derive, shape and calibrate each run up's own checks of their
 #       flags before the tool's first create or clone, so flags up refuses make no instance.
 #   cluster.sh catalog --namespace NS --image REF@sha256:DIGEST --out FILE [--restore-service-account SA]
@@ -2183,6 +2191,7 @@ SWAP_SCALE_UP_S="" SWAP_SERVERS_STOPPED_S="" SWAP_BACK_START_S="" SWAP_BACK_END_
 SWAP_START_LINE="" SWAP_END_LINE="" SWAP_FAIL_LINE="" SWAP_PODS_SEEN='[]' SWAP_DEF="" SWAP_NEXT=null SWAP_OLD=null SWAP_SQL_POD=""
 CALIBRATE_TIERS=" db-custom-32-212992 db-custom-48-319488 db-custom-64-425984 db-custom-96-638976 "
 CALIBRATE_DIR=/work/steps/calibrate
+CALIBRATE_TRIAL_MINUTES=10
 BASELINE_DOCUMENTS_DEFAULT=130089
 BASELINE_COMMENTS_DEFAULT=268870
 BASELINE_ASKS_DEFAULT=13293

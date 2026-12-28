@@ -135,7 +135,7 @@ type neighbourFile struct {
 	ProfileSHA256             string                    `json:"profile_sha256"`
 	Hour                      time.Time                 `json:"hour"`
 	Multiple                  float64                   `json:"multiple"`
-	WritesOnly                bool                      `json:"writes_only"`
+	Trial                     *neighbourTrial           `json:"trial,omitempty"`
 	DriveStart                time.Time                 `json:"drive_start"`
 	DriveEnd                  time.Time                 `json:"drive_end"`
 	WindowStart               time.Time                 `json:"window_start"`
@@ -161,7 +161,7 @@ func neighbourWindowMinutes(first, n int) int {
 	return n
 }
 
-func checkNeighbourWindow(first, n int, writesOnly bool) error {
+func checkNeighbourWindow(first, n int) error {
 	switch {
 	case first < 0 || first >= 60:
 		return fmt.Errorf("-start-minute %d is not a minute of the hour", first)
@@ -169,8 +169,6 @@ func checkNeighbourWindow(first, n int, writesOnly bool) error {
 		return fmt.Errorf("-minutes must be 0 or more, not %d", n)
 	case n > 60-first:
 		return fmt.Errorf("-start-minute %d and -minutes %d run past the replayed hour's last minute, 59", first, n)
-	case writesOnly && (first != 0 || neighbourWindowMinutes(first, n) != 60):
-		return fmt.Errorf("-writes-only requires the whole hour, not minutes %d to %d", first, first+neighbourWindowMinutes(first, n)-1)
 	}
 	return nil
 }
@@ -253,7 +251,7 @@ type neighbourStatementRun struct {
 	ListValues          int               `json:"list_values,omitempty"`
 	ProductionBlocks    float64           `json:"production_mean_blocks,omitempty"`
 	ProbedBlocks        float64           `json:"probed_mean_blocks,omitempty"`
-	ProductionCalls     neighbourMinutes  `json:"production_calls"`
+	ProfileCalls        neighbourMinutes  `json:"profile_calls"`
 	ProductionMeanMs    neighbourMinutes  `json:"production_mean_ms"`
 	Scheduled           [60]int64         `json:"scheduled"`
 	SyntheticStatements [60]int64         `json:"synthetic_statements"`

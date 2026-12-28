@@ -130,7 +130,7 @@ func (d neighbourDistributions) of(database string) neighbourDistribution {
 }
 
 func runNeighbourProfile(args []string) error {
-	fs := newCommandFlagSet("neighbour-profile", "-series <dir> -hour <time> ((-catalog-snapshots <dir> | -seed-sizes <file>) -out <file> | -check <profile>) [-writes-work <file>] [flags]",
+	fs := newCommandFlagSet("neighbour-profile", "-series <dir> -hour <time> ((-catalog-snapshots <dir> | -seed-sizes <file>) -out <file> | -check <profile>) [-trial <file> [-factor-ruling <database>=<reference>]...] [flags]",
 		`Reads, from the stored Cloud Monitoring pages in -series (one .jsonl file of raw timeSeries.list
 pages per metric and fetch.json, as read in the issue pod), and from no database and no live read,
 the replayed hour -hour of production's instance, and from -catalog-snapshots the catalog snapshot
@@ -174,17 +174,41 @@ why, by the stand-in rule unless -sources names it:
 each mix scaled by one rule on work: in minute m each statement runs at -multiple x its base calls
 in m x factor(m). Its base calls are its measured calls in m, or, in a minute in which the mix's
 statements together measured under `+fmt.Sprint(neighbourSparseMixShare)+` of their mean work a minute over the hour
-(or none), its mean calls a minute over the hour. factor(m) = max(0, the database's work in m -
-W10(m) / -multiple) / the work of the base calls in m (the mix's measured work, or in such a minute
-its mean work a minute), W10 being the work its writes did in m of a run of the writes alone at
--multiple (-writes-work's, posted per minute; none without it, which the profile says), so that
-the mix and the writes at -multiple make -multiple times the database's work;
+(or none), its mean calls a minute over the hour. factor(m) = the database's work in m / the work of
+the base calls in m (the mix's measured work, or in such a minute its mean work a minute);
 its writes: `+neighbourWritesRule+`;
 each source's share of the work of every database not idle; and its relations' sizes, with their
 source (measured, empty, unreadable, seed or none): `+neighbourSizesRule+`; with seed
 sizes alone, `+neighbourSeedSizesRule+`. A held database records why in held: the snapshot's
 reason and whether it is idle; the profile is never refused for one. The profile records the pair:
 each snapshot's start (started_at) and SHA-256 (sizes.older, sizes.newer), beside the rule.
+With -trial FILE, the `+neighbourCPUFileName+` of a calibration's trial (the first minutes of the whole load on
+this profile made without it), each database's reads take one factor more, the same in every minute
+of the hour, since a call on synthetic data does not cost what production's call costs. Over the
+trial's minutes after the tables were in memory, with T the database's CPU target, C its measured CPU
+and W the part of C that its writes took,
+  k = max(0, `+fmt.Sprint(neighbourTrialAim)+` x T - W) / (C - W),
+and each read's calls in each minute are multiplied by k: the reads then run at another number of
+calls than -multiple times production's. The writes keep theirs. `+fmt.Sprint(neighbourTrialAim)+` is the middle of the band the
+hour's CPU is judged by. C is `+neighbourCPUFileName+`'s cpu_s_per_s, and W is C times the share of the server's
+time in the database's statements that its writes took (writes_server_ms beside reads_server_ms). The
+minutes are the trial's from the first one from which on every minute's blocks from disk are at most
+`+fmt.Sprintf("%g%%", 100*neighbourInMemoryDiskShare)+` of the block accesses of all the neighbour databases together. A database with no read scheduled
+takes no factor; one whose reads are scheduled and took nothing in those minutes is refused by name.
+A trial is refused where it is of another hour or multiple, where its databases' CPU targets are not
+this profile's (it ran another profile than this one without a factor), where the profile it ran
+carries a trial's factors already, and where one of its minutes holds no CPU or no block accesses,
+which a later neighbour-cpu may read.
+-out then holds one of three. The profile, whose trial records the trial's file, its sha256, the sha256
+of the profile it ran, its minutes, each one's share of blocks from disk (disk_shares), the minutes the
+factors come from (factor_start_minute, factor_minutes), the aim, and for each database its factor,
+its share of the neighbours' work over the hour, T, C, W, its blocks for each call beside
+production's (`+neighbourCPUFileName+`'s call_blocks) and its ruling. Or no profile but stop, the reason that the
+calibration stops before its hour, beside the same trial: fewer than `+fmt.Sprint(neighbourInMemoryMinutes)+` minutes in memory, or a
+database whose blocks for each call are over `+fmt.Sprintf("%.0f%%", 100*neighbourBlockTolerance)+` from production's or not known. Or no profile but
+needs_ruling beside the trial: a factor below `+fmt.Sprint(neighbourFactorLeast)+` or above `+fmt.Sprint(neighbourFactorMost)+` of a database that does `+fmt.Sprint(neighbourFactorWorkShare)+` or more of
+the neighbours' work, which INFRA-7170's architect rules on: -factor-ruling DATABASE=REFERENCE names
+the ruling, which the profile records. The command ends 1 where it writes no profile.
 -catalog-snapshots DIR: the catalog snapshots agent-infra's tenancy CronJob publishes, each a .json
 file of one JSON object in INFRA-9516's form (started, ended, complete, statement_ms; databases,
 each with its name, its state read, not_readable or missed, its reason (cloud_sql_own, private or
@@ -202,10 +226,11 @@ where both are at most 7 days old.
 The series must cover each minute of the hour: the instance's CPU, Query Insights' aggregate
 execution time and blocks_read_count each hold every minute, or the profile is refused.
 With -check, nothing is written: the profile -check names is recomputed from -series for -hour at
--multiple with the same -catalog-snapshots and -seed-sizes, each factor from the W10 the profile
-posts, and refused where the pair -catalog-snapshots gives is not the one the profile records,
+-multiple with the same -catalog-snapshots and -seed-sizes, each reads' factor from the target they
+give and the CPU, the writes' CPU and the disk shares the profile's trial records,
+and refused where the pair -catalog-snapshots gives is not the one the profile records,
 naming both hashes, or naming each difference, where its hour, its multiple, a group's target, a
-database's share of its work its own statements hold, its hold, its source, target, idle series, factor or
+database's share of its work its own statements hold, its hold, its source, target, idle series, factor, reads' factor or
 writes (each operation's measured statements, synthetic statements and tuples, each table's
 share and synthetic statements), or a statement's calls differ in any minute; with -tier, the
 neighbour-cpu.json that posts the neighbours' instance tier is refused where its tier is not the
@@ -220,7 +245,10 @@ loadgen neighbour-schema, neighbour-seed and neighbour-drive read the profile.`)
 	seedSizesPath := fs.String("seed-sizes", "", "a dry run's sizes, CSV database,relation,kind,bytes: alone, every database's; beside a pair, a held database's: one the pair names as not readable, except one that is idle and not readable for want of CONNECT (no_connect)")
 	sourcesPath := fs.String("sources", "", "CSV database,source naming a database's source where the stand-in rule's does not stand")
 	textsPath := fs.String("statement-texts", "", "a JSON object of whole statement texts by query hash, for those Query Insights holds the first 4,500 bytes of alone, which no server runs")
-	writesWorkPath := fs.String("writes-work", "", "the "+neighbourCPUFileName+" of a run of the writes alone (neighbour-drive -writes-only) of this profile's hour and multiple, whose work each factor leaves out")
+	trialPath := fs.String("trial", "", "the "+neighbourCPUFileName+" of a calibration's trial of this profile made without it, from which each database's reads take their factor")
+	rulings := neighbourRulings{}
+	fs.Var(rulings, "factor-ruling", "with -trial, the reference to INFRA-7170's architect's ruling on a database's factor outside "+
+		fmt.Sprintf("%g to %g", neighbourFactorLeast, neighbourFactorMost)+", as DATABASE=REFERENCE (repeated, one a database)")
 	dists := neighbourDistributions{}
 	fs.Var(dists, "distribution", "a database's value distribution, DATABASE=RATIO:SKEW (* for every database), repeated: the distinct values of a column that is no key as a share of its rows, and the Zipf exponent of the parameters' draws (default "+
 		fmt.Sprintf("%g:%g", neighbourDefaultDistribution.DistinctRatio, neighbourDefaultDistribution.DrawSkew)+"); the only setting a calibration tunes")
@@ -246,8 +274,10 @@ loadgen neighbour-schema, neighbour-seed and neighbour-drive read the profile.`)
 		return errors.New("-out is required to write a profile; -check recomputes one")
 	case *check == "" && *snapshotsDir == "" && *seedSizesPath == "":
 		return errors.New("-catalog-snapshots, the catalog snapshots the pair is chosen from, is required to write a profile, or a dry run's -seed-sizes")
-	case *check != "" && *writesWorkPath != "":
-		return errors.New("-writes-work is refused with -check, which recomputes each factor from the W10 the profile posts")
+	case *check != "" && *trialPath != "":
+		return errors.New("-trial is refused with -check, which recomputes each factor from the trial the profile records")
+	case *trialPath == "" && len(rulings) > 0:
+		return errors.New("-factor-ruling goes with -trial, whose factors it rules on")
 	case *check == "" && *tierPath != "":
 		return errors.New("-tier goes with -check")
 	}
@@ -289,15 +319,16 @@ loadgen neighbour-schema, neighbour-seed and neighbour-drive read the profile.`)
 		if err := checkNeighbourPair(*check, stored.Sizes, in.pair); err != nil {
 			return err
 		}
-		in.writesWork, in.writesWorkSource = map[string]neighbourMinutes{}, stored.WritesWork
-		for _, d := range stored.Databases {
-			if d.Mix != nil {
-				in.writesWork[d.Name] = d.Mix.WritesWorkAtMultipleUs
-			}
-		}
 		recomputed, err := computeNeighbourProfile(in)
 		if err != nil {
 			return err
+		}
+		if stored.Trial != nil {
+			trial, err := stored.Trial.recomputed(recomputed)
+			if err != nil {
+				return fmt.Errorf("-check %s: %w", *check, err)
+			}
+			recomputed.carry(trial)
 		}
 		diffs := checkNeighbourProfile(stored, recomputed)
 		if *tierPath != "" {
@@ -313,21 +344,19 @@ loadgen neighbour-schema, neighbour-seed and neighbour-drive read the profile.`)
 		newLogger("neighbour-profile").Printf("%s holds: its targets, factors, writes and schedule are the series' of %s at multiple %g", *check, hour.Format(time.RFC3339), *multiple)
 		return nil
 	}
-	if in.writesWork, in.writesWorkSource, err = readNeighbourWritesWork(*writesWorkPath, in.hour, in.multiple); err != nil {
-		return err
-	}
+	logger := newLogger("neighbour-profile")
 	p, err := computeNeighbourProfile(in)
 	if err != nil {
 		return err
 	}
-	b, err := json.Marshal(p)
-	if err != nil {
+	if *trialPath != "" {
+		if err := takeNeighbourTrial(*trialPath, *out, &p, rulings, logger); err != nil {
+			return err
+		}
+	}
+	if err := writeCompactJSON(*out, p); err != nil {
 		return err
 	}
-	if err := os.WriteFile(*out, append(b, '\n'), 0o644); err != nil {
-		return err
-	}
-	logger := newLogger("neighbour-profile")
 	if in.pair != nil {
 		logger.Printf("catalog snapshot pair: %s", in.pair.reason())
 		for line := range strings.SplitSeq(in.pair.summary(), "\n") {
@@ -353,13 +382,18 @@ loadgen neighbour-schema, neighbour-seed and neighbour-drive read the profile.`)
 			}
 			factor = fmt.Sprintf(", factor %.3f to %.3f", lo, hi)
 		}
+		if t := p.Trial.of(d.Name); t != nil {
+			factor += fmt.Sprintf(", reads' factor %.3f", t.Factor)
+		}
 		logger.Printf("%s: %s (%s), %d statements holding %.4f of its work%s%s, %d relations (%s)%s", d.Name, d.Source, d.SourceWhy, len(d.Statements), d.OwnMixWorkShare,
 			factor, neighbourWritesNote(d.Writes), len(d.Relations), d.SizeSource, gapsNote(d.Gaps))
 	}
 	for _, e := range p.Excluded {
 		logger.Printf("%s: excluded, %s", e.Name, e.Reason)
 	}
-	logger.Printf("writes' work: %s%s", p.WritesWork.File, p.WritesWork.Note)
+	if p.Trial == nil {
+		logger.Print("no -trial: the reads carry no factor for what their calls cost, so the profile is a trial's, not a calibrated run's")
+	}
 	logger.Printf("wrote %s", *out)
 	return nil
 }
@@ -409,17 +443,15 @@ func gapsNote(gaps []string) string {
 }
 
 type neighbourProfileInputs struct {
-	dir              string
-	hour             time.Time
-	multiple         float64
-	dispatchDB       string
-	pair             *catalogSnapshotPair
-	seedSizes        map[string][]neighbourRelation
-	sources          map[string]string
-	distributions    neighbourDistributions
-	writesWork       map[string]neighbourMinutes
-	writesWorkSource neighbourWritesWork
-	wholeTexts       map[string]string
+	dir           string
+	hour          time.Time
+	multiple      float64
+	dispatchDB    string
+	pair          *catalogSnapshotPair
+	seedSizes     map[string][]neighbourRelation
+	sources       map[string]string
+	distributions neighbourDistributions
+	wholeTexts    map[string]string
 }
 
 type neighbourStored struct {
@@ -554,9 +586,11 @@ func (f neighbourHourFigures) statementS(db string) neighbourMinutes {
 	return f.workUs(db).scaled(1 / 1e6 / 60)
 }
 
+// instanceStatementS sums in one order: a reads' factor comes from it and multiplies calls that are
+// then rounded, so a last bit that moved with the order would change a call that -check recomputes.
 func (f neighbourHourFigures) instanceStatementS() neighbourMinutes {
 	var out neighbourMinutes
-	for db := range f.exec {
+	for _, db := range slices.Sorted(maps.Keys(f.exec)) {
 		s := f.statementS(db)
 		for m := range out {
 			out[m] += s[m]
@@ -614,7 +648,7 @@ func computeNeighbourProfile(in neighbourProfileInputs) (neighbourProfile, error
 	p := neighbourProfile{Hour: in.hour, Multiple: in.multiple,
 		Series:     neighbourSeriesSource{Dir: in.dir, WindowStart: stored.fetch.Start, WindowEnd: stored.fetch.End},
 		Instance:   neighbourInstance{CPUSecondsPerSecond: f.cpu, StatementSPerS: f.instanceStatementS(), DispatchDatabase: in.dispatchDB},
-		WritesRule: neighbourWritesRule, WritesWork: in.writesWorkSource}
+		WritesRule: neighbourWritesRule}
 	switch {
 	case in.pair != nil:
 		p.Sizes = neighbourSizesSource{Older: neighbourSnapshotRefOf(in.pair.older), Newer: neighbourSnapshotRefOf(in.pair.newer), Rule: neighbourSizesRule}
@@ -737,23 +771,19 @@ func computeNeighbourProfile(in neighbourProfileInputs) (neighbourProfile, error
 			var gaps []string
 			d.Writes, gaps = neighbourWritesOf(f, db, in.multiple, tw, missing)
 			d.Gaps = append(d.Gaps, gaps...)
-			writesWork, ok := in.writesWork[db]
-			if in.writesWork != nil && !ok && d.Writes != nil {
-				d.Gaps = append(d.Gaps, "the run of the writes alone holds no work of it, so its factor leaves none out")
-			}
 			switch kind {
 			case neighbourSourceOwn:
 				hashes := ownStatements(db)
 				if len(hashes) == 0 {
 					return neighbourProfile{}, fmt.Errorf("-sources names %s own, but the series hold no statement of its own", db)
 				}
-				d.Mix, d.Statements = neighbourMixSchedule(f, db, db, hashes, texts, writesWork, in.multiple)
+				d.Mix, d.Statements = neighbourMixSchedule(f, db, db, hashes, texts, in.multiple)
 			case neighbourSourceBorrowed:
 				hashes := ownStatements(lender)
 				if len(hashes) == 0 {
 					return neighbourProfile{}, fmt.Errorf("%s borrows %s's statements, but the series hold none of %s's", db, lender, lender)
 				}
-				d.Mix, d.Statements = neighbourMixSchedule(f, db, lender, hashes, texts, writesWork, in.multiple)
+				d.Mix, d.Statements = neighbourMixSchedule(f, db, lender, hashes, texts, in.multiple)
 				if d.Mix.WorkUs.sum() == 0 {
 					d.Gaps = append(d.Gaps, "no work in Query Insights' series, so the borrowed mix runs no call")
 				}
@@ -817,8 +847,8 @@ func neighbourTargetOf(f neighbourHourFigures, db string, multiple float64) neig
 
 const neighbourSparseMixShare = 0.1
 
-func neighbourMixSchedule(f neighbourHourFigures, db, mixDB string, hashes []string, texts map[[2]string]string, w10 neighbourMinutes, multiple float64) (*neighbourMixScale, []neighbourStatement) {
-	scale := &neighbourMixScale{WorkUs: f.workUs(db), WritesWorkAtMultipleUs: w10}
+func neighbourMixSchedule(f neighbourHourFigures, db, mixDB string, hashes []string, texts map[[2]string]string, multiple float64) (*neighbourMixScale, []neighbourStatement) {
+	scale := &neighbourMixScale{WorkUs: f.workUs(db)}
 	work := map[string]neighbourMinutes{}
 	for _, hash := range hashes {
 		work[hash] = f.statementWorkUs(mixDB, hash)
@@ -836,7 +866,7 @@ func neighbourMixSchedule(f neighbourHourFigures, db, mixDB string, hashes []str
 			scale.BaseWorkUs[m] = mixMean
 			scale.SparseMinutes = append(scale.SparseMinutes, m)
 		}
-		scale.Factor[m] = ratio(max(0, scale.WorkUs[m]-w10[m]/multiple), scale.BaseWorkUs[m])
+		scale.Factor[m] = ratio(scale.WorkUs[m], scale.BaseWorkUs[m])
 	}
 	origin := neighbourSourceOwn
 	if mixDB != db {
@@ -934,6 +964,7 @@ func checkNeighbourProfile(stored, recomputed neighbourProfile) []string {
 			diffs = append(diffs, fmt.Sprintf("%s differs in %d minutes, first minute %d: %g, recomputed %g", what, len(off), off[0], got[off[0]], want[off[0]]))
 		}
 	}
+	diffs = append(diffs, checkNeighbourTrial(stored.Trial, recomputed.Trial)...)
 	groups := map[string]neighbourGroup{}
 	for _, g := range stored.Groups {
 		groups[g.Name] = g

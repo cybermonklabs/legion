@@ -308,7 +308,7 @@ func shapePriceCommand(args []string, stdout, stderr io.Writer) error {
 	fs := newCommandFlagSet("shape-price", "", "")
 	instanceFile := fs.String("instance", "", "the instance to price: the scratch tool's instance line (instance.json) or gcloud sql instances describe --format=json's output (this, -cpu-target or -neighbour-tier)")
 	cpuTarget := fs.Float64("cpu-target", 0, "size a db-custom tier in place of -instance: the CPU-seconds a second it must serve, which it serves at 65% of its vCPUs")
-	neighbourTier := fs.String("neighbour-tier", "", "price the neighbours' own instance in place of -instance, for a shape that runs Dispatch alone: the neighbour-cpu.json of the calibration's run of the whole load, whose tier it prices; with -neighbour-profile")
+	neighbourTier := fs.String("neighbour-tier", "", "price the neighbours' own instance in place of -instance, for a shape that runs Dispatch alone: the neighbour-cpu.json of the calibration's hour, whose tier it prices; with -neighbour-profile")
 	profile := fs.String("neighbour-profile", "", "with -neighbour-tier, the profile that file names by its profile_sha256, whose databases' total size plus 30% is the instance's PD-SSD")
 	storageGB := fs.Int64("storage-gb", 0, "with -cpu-target, the sized tier's PD-SSD in GB, at least 10 (required with it)")
 	name := fs.String("name", "", "with -cpu-target or -neighbour-tier, the label the output names the instance by (default sized, or neighbours)")
@@ -569,7 +569,7 @@ func pricedNeighbourInstance(tierPath, profilePath, name string) (cloudSQLDescri
 	t := f.Tier
 	switch {
 	case t == nil:
-		return cloudSQLDescribe{}, nil, fmt.Errorf("-neighbour-tier %s posts no tier: it is of no calibration run of the whole load", tierPath)
+		return cloudSQLDescribe{}, nil, fmt.Errorf("-neighbour-tier %s posts no tier: it is not of a calibration's whole hour", tierPath)
 	case t.Tier == "":
 		return cloudSQLDescribe{}, nil, fmt.Errorf("-neighbour-tier %s decides no tier yet: %s", tierPath, t.Why)
 	}

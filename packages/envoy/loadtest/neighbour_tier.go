@@ -117,7 +117,7 @@ func checkNeighbourTier(path string, p neighbourProfile, sum string) ([]string, 
 		return nil, fmt.Errorf("-tier %s does not decode as a %s: %w", path, neighbourCPUFileName, err)
 	}
 	if f.Tier == nil || f.OwnWorkTier == nil {
-		return nil, fmt.Errorf("-tier %s posts no tier: it is of no run of the whole load", path)
+		return nil, fmt.Errorf("-tier %s posts no tier: it is not of a whole hour of the load", path)
 	}
 	var diffs []string
 	if f.ProfileSHA256 != sum {

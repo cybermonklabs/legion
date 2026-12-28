@@ -2,14 +2,10 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"math"
 	mrand "math/rand/v2"
-	"os"
 	"slices"
 	"strings"
 	"time"
@@ -129,40 +125,6 @@ func neighbourTupleOnlyTuples(op neighbourWriteOp) []neighbourMinutes {
 		}
 	}
 	return out
-}
-
-func readNeighbourWritesWork(path string, hour time.Time, multiple float64) (map[string]neighbourMinutes, neighbourWritesWork, error) {
-	if path == "" {
-		return nil, neighbourWritesWork{Note: "none: each factor leaves out no writes' work; run the writes alone (neighbour-drive -writes-only), " +
-			"read their work with neighbour-cpu and give its file as -writes-work"}, nil
-	}
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return nil, neighbourWritesWork{}, fmt.Errorf("-writes-work: %w", err)
-	}
-	var f neighbourCPUFile
-	if err := json.Unmarshal(b, &f); err != nil {
-		return nil, neighbourWritesWork{}, fmt.Errorf("-writes-work %s does not decode as a %s: %w", path, neighbourCPUFileName, err)
-	}
-	switch {
-	case !f.WritesOnly:
-		return nil, neighbourWritesWork{}, fmt.Errorf("-writes-work %s is not of a run of the writes alone (neighbour-drive -writes-only)", path)
-	case !f.Hour.Equal(hour):
-		return nil, neighbourWritesWork{}, fmt.Errorf("-writes-work %s is of the hour from %s, not %s", path, f.Hour.Format(time.RFC3339), hour.Format(time.RFC3339))
-	case f.Multiple != multiple:
-		return nil, neighbourWritesWork{}, fmt.Errorf("-writes-work %s ran at multiple %g, not %g", path, f.Multiple, multiple)
-	case len(f.Databases) == 0:
-		return nil, neighbourWritesWork{}, fmt.Errorf("-writes-work %s holds no database's work", path)
-	}
-	if err := checkNeighbourWindow(f.StartMinute, f.Minutes, true); err != nil {
-		return nil, neighbourWritesWork{}, fmt.Errorf("-writes-work %s: %w", path, err)
-	}
-	out := map[string]neighbourMinutes{}
-	for _, d := range f.Databases {
-		out[d.Name] = d.WorkUs
-	}
-	sum := sha256.Sum256(b)
-	return out, neighbourWritesWork{File: path, SHA256: hex.EncodeToString(sum[:]), ProfileSHA256: f.ProfileSHA256}, nil
 }
 
 func checkNeighbourWrites(db string, got, want *neighbourWrites, minutes func(what string, got, want neighbourMinutes), add func(string)) {
@@ -352,7 +314,7 @@ func neighbourWriteStatements(ctx context.Context, conn *pgx.Conn, db neighbourD
 			}
 			ds := &neighbourDrivenStatement{s: neighbourStatement{Hash: hash, Text: text, Origin: neighbourOriginWrites, Calls: calls, Share: share.Share},
 				write: w, calls: calls}
-			ds.run = neighbourStatementRun{Hash: hash, Text: text, Origin: neighbourOriginWrites, Share: share.Share, ProductionCalls: calls,
+			ds.run = neighbourStatementRun{Hash: hash, Text: text, Origin: neighbourOriginWrites, Share: share.Share, ProfileCalls: calls,
 				SyntheticStatements: synthetic, ProductionTuples: &tuples, Tuples: &[60]int64{}, TuplesWritten: &[60]int64{}}
 			out = append(out, ds)
 		}

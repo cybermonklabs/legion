@@ -76,7 +76,6 @@ func TestTheNeighbourDriveRefusesAWindowOutsideTheHour(t *testing.T) {
 		{[]string{"-start-minute", "-1"}, []string{"-start-minute", "-1"}},
 		{[]string{"-minutes", "-1"}, []string{"-minutes", "-1"}},
 		{[]string{"-start-minute", "50", "-minutes", "15"}, []string{"-start-minute", "50", "-minutes", "15"}},
-		{[]string{"-start-minute", "45", "-minutes", "15", "-writes-only"}, []string{"-writes-only", "45", "59"}},
 	} {
 		err := runNeighbourDrive(args(c.window...))
 		for _, identity := range c.identities {

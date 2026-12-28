@@ -17,12 +17,7 @@ const neighbourTestNoDrop = 1 << 20
 
 func neighbourTestDrive(t *testing.T, admin string, profile neighbourProfile, inFlight int64, only ...string) neighbourFile {
 	t.Helper()
-	return neighbourTestDriveOf(t, admin, profile, inFlight, false, only...)
-}
-
-func neighbourTestDriveOf(t *testing.T, admin string, profile neighbourProfile, inFlight int64, writesOnly bool, only ...string) neighbourFile {
-	t.Helper()
-	f, err := driveNeighbours(context.Background(), neighbourDriveOptions{dsn: admin, profile: profile, profileSHA256: "sha", only: only, writesOnly: writesOnly,
+	f, err := driveNeighbours(context.Background(), neighbourDriveOptions{dsn: admin, profile: profile, profileSHA256: "sha", only: only,
 		warmup: 4 * neighbourTestMinute, duration: 64 * neighbourTestMinute, minute: neighbourTestMinute, conns: 4, inFlight: inFlight, seed: 7,
 		logger: log.New(io.Discard, "", 0), readings: func(context.Context, *pgx.Conn) (neighbourReadings, error) {
 			return neighbourReadings{}, errNoStatements

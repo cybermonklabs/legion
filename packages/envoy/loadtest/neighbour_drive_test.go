@@ -157,6 +157,7 @@ func TestTheNeighbourDriveWritesTupleOnlyMinutesWithOneStatementPerAllocatedTabl
 	name := neighbourTestNames(t)
 	profile := neighbourTestProfile(name)
 	tables := []neighbourTableShare{{Table: "write_major", Share: 0.75}, {Table: "write_minor", Share: 0.25}, {Table: "write_idle", Share: 0}}
+	profile.Databases[3].Fitted = nil
 	profile.Databases[3].Writes = &neighbourWrites{Operations: []neighbourWriteOp{
 		{Operation: "INSERT", Tuples: neighbourMinutes{0: 8, 1: 1}, Tables: tables},
 		{Operation: "UPDATE", Tuples: neighbourMinutes{7: 8, 8: 1}, Tables: tables},
@@ -191,7 +192,7 @@ func TestTheNeighbourDriveWritesTupleOnlyMinutesWithOneStatementPerAllocatedTabl
 		t.Fatal(err)
 	}
 	f, err := driveNeighbours(ctx, neighbourDriveOptions{dsn: admin, profile: profile, profileSHA256: "sha",
-		only: []string{name("ledger")}, writesOnly: true, duration: 64 * neighbourTestMinute, minute: neighbourTestMinute,
+		only: []string{name("ledger")}, duration: 64 * neighbourTestMinute, minute: neighbourTestMinute,
 		conns: 4, inFlight: neighbourTestNoDrop, seed: 7, logger: log.New(io.Discard, "", 0)})
 	if err != nil {
 		t.Fatalf("drive: %v", err)
@@ -283,10 +284,10 @@ func TestTheNeighbourDriveWritesTupleOnlyMinutesWithOneStatementPerAllocatedTabl
 					if m == target.smallMinute && table.name == "write_major" {
 						wantCalls, wantTuples = 1, 1
 					}
-					if s.ProductionCalls[m] != 0 || s.Scheduled[m] != wantCalls || s.Sent[m] != wantCalls || s.Errors[m] != 0 ||
+					if s.ProfileCalls[m] != 0 || s.Scheduled[m] != wantCalls || s.Sent[m] != wantCalls || s.Errors[m] != 0 ||
 						s.Tuples == nil || s.TuplesWritten == nil || s.Tuples[m] != wantTuples || s.TuplesWritten[m] != wantTuples {
 						t.Errorf("%s minute %d: measured %g, scheduled %d, sent %d, errors %d (%s), asked %v, wrote %v; want measured 0, calls %d and tuples %d",
-							hash, m, s.ProductionCalls[m], s.Scheduled[m], s.Sent[m], s.Errors[m], s.FirstError, s.Tuples, s.TuplesWritten, wantCalls, wantTuples)
+							hash, m, s.ProfileCalls[m], s.Scheduled[m], s.Sent[m], s.Errors[m], s.FirstError, s.Tuples, s.TuplesWritten, wantCalls, wantTuples)
 					}
 				}
 			}
@@ -312,28 +313,6 @@ func TestTheNeighbourDriveWritesTupleOnlyMinutesWithOneStatementPerAllocatedTabl
 				}
 			}
 		}
-	}
-}
-
-// TestTheNeighbourDriveRunsTheWritesAlone: with writesOnly, the calibration's first run, each
-// database runs its writes and none of its reads, and neighbour.json says so.
-func TestTheNeighbourDriveRunsTheWritesAlone(t *testing.T) {
-	name := neighbourTestNames(t)
-	profile := neighbourTestProfile(name)
-	_, admin, _ := seedNeighbourTestDatabases(t, profile, name)
-	f := neighbourTestDriveOf(t, admin, profile, neighbourTestNoDrop, true, name("legion_infra"), name("ledger"), name("broker"))
-	if !f.WritesOnly || f.ScheduleSentShare < 1 {
-		t.Errorf("a run of the writes alone says writes_only %t and sent %g of its schedule, want true and all of it", f.WritesOnly, f.ScheduleSentShare)
-	}
-	for _, d := range f.Databases {
-		for _, s := range d.Statements {
-			if s.Origin != neighbourOriginWrites {
-				t.Errorf("%s ran %s (%s) in a run of the writes alone", d.Name, s.Hash, s.Origin)
-			}
-		}
-	}
-	if n := len(drivenDatabase(t, f, name("legion_infra")).Statements); n != 5 {
-		t.Errorf("legion_infra ran %d writes alone, want its 5 that its schema holds", n)
 	}
 }
 

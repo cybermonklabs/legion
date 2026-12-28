@@ -180,8 +180,9 @@ func neighbourDatabaseRunOf(db neighbourDatabase, inst neighbourInstance) neighb
 		factor := db.Mix.Factor
 		d.Factor = &factor
 	}
+	work := db.Target.workMs()
 	for m := range d.CPUTarget {
-		workS := max(0, db.Target.ExecMs[m]-db.Target.IOMs[m]-db.Target.LockMs[m]) / 1e3 / 60
+		workS := work[m] / 1e3 / 60
 		if inst.StatementSPerS[m] > 0 {
 			d.CPUTarget[m] = workS / inst.StatementSPerS[m] * inst.CPUSecondsPerSecond[m]
 		}
@@ -210,17 +211,10 @@ type neighbourProfile struct {
 	Groups     []neighbourGroup       `json:"groups"`
 	Sources    []neighbourSourceShare `json:"sources"`
 	WritesRule string                 `json:"writes_rule"`
-	WritesWork neighbourWritesWork    `json:"writes_work"`
+	Trial      *neighbourTrial        `json:"trial,omitempty"`
 	Sizes      neighbourSizesSource   `json:"sizes"`
 	Databases  []neighbourDatabase    `json:"databases"`
 	Excluded   []neighbourExcluded    `json:"excluded"`
-}
-
-type neighbourWritesWork struct {
-	File          string `json:"file,omitempty"`
-	SHA256        string `json:"sha256,omitempty"`
-	ProfileSHA256 string `json:"profile_sha256,omitempty"`
-	Note          string `json:"note,omitempty"`
 }
 
 type neighbourSeriesSource struct {
@@ -305,12 +299,11 @@ type neighbourIdleSeries struct {
 }
 
 type neighbourMixScale struct {
-	WorkUs                 neighbourMinutes `json:"work_us"`
-	WritesWorkAtMultipleUs neighbourMinutes `json:"writes_work_at_multiple_us"`
-	MixWorkUs              neighbourMinutes `json:"mix_work_us"`
-	BaseWorkUs             neighbourMinutes `json:"base_work_us"`
-	Factor                 neighbourMinutes `json:"factor"`
-	SparseMinutes          []int            `json:"sparse_minutes,omitempty"`
+	WorkUs        neighbourMinutes `json:"work_us"`
+	MixWorkUs     neighbourMinutes `json:"mix_work_us"`
+	BaseWorkUs    neighbourMinutes `json:"base_work_us"`
+	Factor        neighbourMinutes `json:"factor"`
+	SparseMinutes []int            `json:"sparse_minutes,omitempty"`
 }
 
 type neighbourDatabaseTarget struct {
@@ -321,6 +314,14 @@ type neighbourDatabaseTarget struct {
 	Disk         neighbourMinutes `json:"disk_blocks"`
 	BufferCache  neighbourMinutes `json:"buffer_cache_blocks"`
 	Transactions neighbourMinutes `json:"transactions"`
+}
+
+func (t neighbourDatabaseTarget) workMs() neighbourMinutes {
+	var out neighbourMinutes
+	for m := range out {
+		out[m] = max(0, t.ExecMs[m]-t.IOMs[m]-t.LockMs[m])
+	}
+	return out
 }
 
 type neighbourStatement struct {

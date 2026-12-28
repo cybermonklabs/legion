@@ -2254,7 +2254,7 @@ func TestShapesReportShowsEachRunsNeighbourLoadAndPrewarmSteps(t *testing.T) {
 		neighbourCPUFileName: neighbourCPUFile{Groups: []neighbourCPUGroup{{Name: "monitoring", CPUHourOfTarget: 1.04, CPUHourWithin: true,
 			CPUP95Minute: 17, CPUP95MinuteAt: p95At, CPUP95ReplayedAt: p95At.Add(-7 * 24 * time.Hour), CPUP95OfTarget: 0.97,
 			CPUPeakMinute: 42, CPUPeakMinuteAt: peakAt, CPUPeakReplayedAt: peakAt.Add(-7 * 24 * time.Hour), CPUPeakOfTarget: 1.08, CPUPeakWithin: true,
-			BlocksHourOfTarget: 1.02, BlocksHourWithin: true}}},
+			BlocksHourOfTarget: 1.48}}},
 		"prewarm-restart.json":      map[string]any{"restart_to_ready_s": 45, "ready_to_back_within_limit_s": back, "graphs_still_cold": []any{map[string]any{"graph": "g"}}},
 		"prewarm-stop-2.json":       map[string]any{"restart_to_ready_s": 90, "ready_to_back_within_limit_s": nil, "graphs_still_cold": []any{}},
 		"prewarm-rate.json":         map[string]any{"took_s": 900},
@@ -2268,17 +2268,17 @@ func TestShapesReportShowsEachRunsNeighbourLoadAndPrewarmSteps(t *testing.T) {
 		t.Fatalf("neighbour = %+v, want the monitoring group", run.Neighbour)
 	}
 	if n := run.Neighbour[0]; n.Group != "monitoring" || n.CPUHourOfTarget != 1.04 || n.CPUP95OfTarget != 0.97 || !n.CPUP95MinuteAt.Equal(p95At) ||
-		n.CPUPeakOfTarget != 1.08 || !n.CPUPeakMinuteAt.Equal(peakAt) || n.BlocksHourOfTarget != 1.02 || n.CPUP95Within || !n.CPUPeakWithin || !n.BlocksHourWithin {
-		t.Fatalf("neighbour = %+v, want the monitoring group at 1.04 of its CPU target over the hour, 0.97 in the target's p95 minute at %s (short of it), 1.08 in its highest at %s, its blocks at 1.02",
+		n.CPUPeakOfTarget != 1.08 || !n.CPUPeakMinuteAt.Equal(peakAt) || n.BlocksHourOfTarget != 1.48 || n.CPUP95Within || !n.CPUPeakWithin {
+		t.Fatalf("neighbour = %+v, want the monitoring group at 1.04 of its CPU target over the hour, 0.97 in the target's p95 minute at %s (short of it), 1.08 in its highest at %s, its blocks at 1.48",
 			n, p95At, peakAt)
 	}
 	md, err := os.ReadFile(filepath.Join(root, "out", shapesReportMarkdownFile))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, v := range []string{p95At.Format(time.RFC3339), peakAt.Format(time.RFC3339), "0.97", "1.08"} {
+	for _, v := range []string{p95At.Format(time.RFC3339), peakAt.Format(time.RFC3339), "0.97", "1.08", "| 1.48 | no: in the p95 minute |"} {
 		if !strings.Contains(string(md), v) {
-			t.Errorf("%s does not post %s, a reading of the neighbour load's p95 or highest minute:\n%s", shapesReportMarkdownFile, v, md)
+			t.Errorf("%s does not post %s, a reading of the neighbour load's p95 or highest minute, or its blocks beside a verdict that reads its CPU alone:\n%s", shapesReportMarkdownFile, v, md)
 		}
 	}
 	if len(run.Prewarm) != 2 || run.Prewarm[0].Step != "restart" || run.Prewarm[0].RestartToReadyS != 45 ||

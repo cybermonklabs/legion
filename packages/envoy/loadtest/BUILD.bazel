@@ -222,6 +222,7 @@ go_library(
         "neighbour_seed.go",
         "neighbour_series.go",
         "neighbour_tier.go",
+        "neighbour_trial.go",
         "neighbour_writes.go",
         "oidcmint.go",
         "opendocs.go",
@@ -2180,6 +2181,7 @@ go_test(
 # gazelle:exclude neighbour_profile_fixture_test.go
 # gazelle:exclude neighbour_profile_test.go
 # gazelle:exclude neighbour_series_test.go
+# gazelle:exclude neighbour_trial_test.go
 # gazelle:exclude prewarm_rate_test.go
 # gazelle:exclude prewarm_test.go
 # gazelle:exclude shapeprice_test.go
@@ -2203,6 +2205,7 @@ go_test(
         "neighbour_profile_fixture_test.go",
         "neighbour_profile_test.go",
         "neighbour_series_test.go",
+        "neighbour_trial_test.go",
         "prewarm_rate_test.go",
         "prewarm_test.go",
         "shape_fixture_test.go",
