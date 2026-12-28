@@ -41,6 +41,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -521,7 +522,7 @@ func TestShutdownWaitsForDeliveryWorkBeforeClosingThePool(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build the router: %v", err)
 	}
-	handler, background := routes.New(appCtx, roles.All)
+	handler, background := routes.New(appCtx, app.MountAPI, roles.All)
 	server := httptest.NewServer(handler)
 	defer server.Close()
 	conn, response, err := gws.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+"/ws/live", http.Header{
@@ -620,7 +621,7 @@ func TestShutdownWaitsForTheOutboxToReleaseThePublisherHold(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build the router: %v", err)
 	}
-	handler, background := routes.New(appCtx, roles.All)
+	handler, background := routes.New(appCtx, app.MountAPI, roles.All)
 	server := httptest.NewServer(handler)
 	defer server.Close()
 

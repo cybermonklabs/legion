@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	dispatchapp "github.com/sjawhar/envoy/internal/dispatch/app"
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
@@ -262,7 +263,7 @@ func TestDecisionModelBootServesLeasedSocketClient(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler, background := routes.New(app, dispatchroles.All)
+	handler, background := routes.New(app, dispatchapp.MountAPI, dispatchroles.All)
 	t.Cleanup(background.Wait)
 	listener, err := background.ListenAgent("")
 	if err != nil {

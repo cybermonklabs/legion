@@ -12,10 +12,11 @@ var _ = declareRow(func(s *server) routeRow {
 			" This setting belongs to the deployment. A project-scoped credential gets 403 " +
 			"PROJECT_SCOPE_DEPLOYMENT, even for the named project. This write appends no event. Needs the " +
 			"settings scope, as every write of a setting does (403 OAUTH_SCOPE_REQUIRED otherwise).",
-		Handler:    s.deleteLegionSetting,
-		Body:       requestBody{Kind: bodyJSON, Type: actorInput{}, Optional: true},
-		Shape:      routeShape{Status: http.StatusNoContent},
-		Scope:      scopeDeployment,
-		OfINFRA979: true,
+		Handler:     s.deleteLegionSetting,
+		GoingExempt: goingWriteNoToolYet,
+		Body:        requestBody{Kind: bodyJSON, Type: actorInput{}, Optional: true},
+		Shape:       routeShape{Status: http.StatusNoContent},
+		Scope:       scopeDeployment,
+		OfINFRA979:  true,
 	}
 })

@@ -88,9 +88,17 @@ func (s *server) postReason(w http.ResponseWriter, r *http.Request) {} // allowe
 
 func (s *server) postList(w http.ResponseWriter, r *http.Request) {} // allowed: a body that is no string is no body string
 
-func (s *server) postAsk(w http.ResponseWriter, r *http.Request) {} // allowed: the census exempts the route
+func (s *server) postAsk(w http.ResponseWriter, r *http.Request) {} // allowed: its declaration exempts the route
 
-// postHandoff checks its body, though the census exempts its /api/v2 route.
+// postExemptReason takes a request whose body string is none (reasonInput) and checks nothing:
+// its declaration's exemption is not judged, since the rule judges no such route.
+func (s *server) postExemptReason(w http.ResponseWriter, r *http.Request) {}
+
+// putExemptMark takes a body string and checks nothing, and its declaration exempts it: a PUT row
+// of both versions, keyed at /api/v2 alone, whose /api/v1 mount the server does not key.
+func (s *server) putExemptMark(w http.ResponseWriter, r *http.Request) {}
+
+// postHandoff checks its body, though its declaration states an exemption.
 func (s *server) postHandoff(w http.ResponseWriter, r *http.Request) {
 	_ = blockBoundError(itemblocks.Check("body", r.FormValue("body")))
 }

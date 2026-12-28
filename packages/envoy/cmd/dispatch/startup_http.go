@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -122,7 +123,7 @@ func (state *startupState) prepareServer() {
 		TestCutoverHoldDirectory: boot.TestCutoverHoldDirectory,
 	})
 
-	routesHandler, background := routes.New(appCtx, boot.Roles)
+	routesHandler, background := routes.New(appCtx, app.MountAPI, boot.Roles)
 	if boot.Roles.Has(dispatchroles.API) {
 		if err := background.PrepareOpenAPI(); err != nil {
 			slog.Error("dispatch: prepare the /api/v2 OpenAPI document", "error", err)

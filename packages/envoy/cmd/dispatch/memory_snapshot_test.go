@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
@@ -126,14 +127,14 @@ func withMemorySeedRouter(database *store.Store, seed func(http.Handler) error) 
 		}
 	}()
 
-	app, err := routes.BuildAppContext(appContextOptions(boot, routes.AppContextOptions{
+	appCtx, err := routes.BuildAppContext(appContextOptions(boot, routes.AppContextOptions{
 		Store: database, People: people, Sessions: sessions, SigningKey: signingKey,
 		Identity: identity, Events: broker, Docs: documents, Lifetime: lifetime,
 	}))
 	if err != nil {
 		return fmt.Errorf("build the memory seed router: %w", err)
 	}
-	handler, background := routes.New(app, roles.All)
+	handler, background := routes.New(appCtx, app.MountAPI, roles.All)
 	waitBackground = background.Wait
 	return seed(handler)
 }

@@ -149,7 +149,7 @@ func sightSpecOnly(pattern string) bool {
 
 func (f *sightFixture) path(route apiRoute, of projectFixture, short bool) string {
 	path := route.Pattern
-	for _, name := range patternWildcards(route.Pattern) {
+	for _, name := range PatternWildcards(route.Pattern) {
 		value := f.value(route, name, of)
 		if short && name == "id" {
 			value = sightPrefix(value)

@@ -399,7 +399,7 @@ func callerTourWrites() map[string]tourStep {
 		}
 		successor := route.Successor.Method + " /api/v2" + route.Successor.Pattern
 		step, ok := chosen[successor]
-		if !ok || route.Successor.Deleted || !slices.Equal(patternWildcards(route.Pattern), patternWildcards(route.Successor.Pattern)) {
+		if !ok || route.Successor.Deleted || !slices.Equal(PatternWildcards(route.Pattern), PatternWildcards(route.Successor.Pattern)) {
 			continue
 		}
 		for _, row := range readOnlyTable() {
@@ -433,7 +433,7 @@ func callerTourWrite(step tourStep, mount string) callerRequest {
 func callerFilled(t *testing.T, pattern string, path map[string]string, query url.Values) string {
 	t.Helper()
 	target := pattern
-	for _, name := range patternWildcards(pattern) {
+	for _, name := range PatternWildcards(pattern) {
 		value, named := path[name]
 		if !named {
 			t.Fatalf("the request names no {%s} of %s", name, pattern)

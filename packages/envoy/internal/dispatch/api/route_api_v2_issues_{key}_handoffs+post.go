@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-var _ = declareRow(func(s *server) routeRow {
+var routePostIssuesKeyHandoffs = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/issues/{key}/handoffs", Caller: callerRule{Kind: callerBearer, Refusal: apicode.HandoffForbidden}, Versions: onlyV2,
 		Sight: sightPath,
@@ -43,5 +43,6 @@ var _ = declareRow(func(s *server) routeRow {
 			undeclaredKeyRefusal, issueMissingRefusal, issueClosedRefusal, handoffInputRefusal,
 			{Condition: apicode.HandoffFromCookie, Code: apicode.HandoffForbidden},
 		},
+		DecisionBlockExempt: handoffExemption,
 	}
 })

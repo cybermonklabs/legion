@@ -27,6 +27,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+const (
+	markdownRoundTripPattern = "/api/v1/markdown/round-trip"
+	markdownRoundTripRoute   = http.MethodPost + " " + markdownRoundTripPattern
+	fileRoundTripPattern     = "/api/v1/markdown/file-round-trip"
+	fileRoundTripRoute       = http.MethodPost + " " + fileRoundTripPattern
+)
+
 func markdownCorpus(t *testing.T) []string {
 	t.Helper()
 	paths, err := filepath.Glob("../pmdoc/testdata/corpus/*.md")

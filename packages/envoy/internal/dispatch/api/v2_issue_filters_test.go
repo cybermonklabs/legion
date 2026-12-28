@@ -2564,7 +2564,7 @@ func TestTheV2IssueListServesNoReadAtACut(t *testing.T) {
 					q = f.query + "&" + q
 				}
 				resp := dispatchRequest(t, rig.handler, http.MethodGet, route.path+"?"+q, nil, corpus.Owner)
-				var body queryKeyUnknownBody
+				var body QueryKeyUnknownBody
 				if err := json.Unmarshal(resp.Body.Bytes(), &body); err != nil {
 					t.Fatalf("decode as_of refusal: %v body=%s", err, resp.Body.String())
 				}

@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // TestEveryRouteDeclaresWhoMayCallIt holds every mount of the API to a caller rule the router can
@@ -172,7 +171,8 @@ func TestRegisterRefusesARouteWithNoCallerRule(t *testing.T) {
 	}
 	for _, plant := range rowPlants {
 		t.Run(plant.why, func(t *testing.T) {
-			planted := slices.Clone(rowRegistry)
+			registries := withRouteRegistry(packageRegistries().declarations())
+			planted := slices.Clone(registries.api.rows)
 			index := slices.IndexFunc(planted, func(build func(*server) routeRow) bool {
 				built := build(&server{})
 				return built.Method+" "+built.Pattern == plant.row
@@ -186,10 +186,8 @@ func TestRegisterRefusesARouteWithNoCallerRule(t *testing.T) {
 				plant.change(&built)
 				return built
 			}
-			kept := rowRegistry
-			rowRegistry = planted
-			testcleanup.Add(t, func() { rowRegistry = kept })
-			refusal := registerRefusal(t)
+			registries.api.rows = planted
+			refusal := registerRefusalOf(t, registries)
 			method, pattern, _ := strings.Cut(plant.row, " ")
 			for _, version := range plant.versions {
 				refused(t, refusal, method+" "+version+pattern)
@@ -725,7 +723,7 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 					if c.viewer != nil {
 						request = request.WithContext(withHeldViewer(request.Context(), *c.viewer))
 					}
-					if route.Caller.Kind == callerSubscriptionRemover && patternNames(route.Pattern, "id") {
+					if route.Caller.Kind == callerSubscriptionRemover && PatternNames(route.Pattern, "id") {
 						request.SetPathValue("id", "00000000-0000-0000-0000-000000000001")
 						request = request.WithContext(context.WithValue(request.Context(), seenDocumentKey{}, model.Artifact{ID: request.PathValue("id")}))
 					}

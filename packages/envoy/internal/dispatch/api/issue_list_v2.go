@@ -123,7 +123,7 @@ const (
 
 var v2Orders = []v2Order{v2OrderStatus, v2OrderStatusReversed, v2OrderRank, v2OrderRankReversed}
 
-func v2OrderOf(sort querySort) v2Order {
+func v2OrderOf(sort QuerySort) v2Order {
 	switch {
 	case sort.Field == issuelist.SortRank && sort.Descending:
 		return v2OrderRankReversed

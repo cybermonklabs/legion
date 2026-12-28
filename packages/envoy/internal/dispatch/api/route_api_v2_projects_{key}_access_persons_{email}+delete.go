@@ -16,11 +16,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"their machine logins, which commits with the removal; while an approval of theirs is being relayed to the " +
 			"secrets broker the removal is 409 MACHINE_LOGIN_APPROVAL_IN_FLIGHT and changes nothing. Appends " +
 			"project.access_changed naming the caller, and answers the project's access.",
-		Handler:   s.deleteProjectAccessPerson,
-		Shape:     routeShape{Status: http.StatusOK, Response: model.ProjectAccess{}},
-		Scope:     scopeProject,
-		ProjectOf: projectPathProject,
-		Resource:  "persons", Kind: kindItem, Key: "{email}",
+		Handler:     s.deleteProjectAccessPerson,
+		GoingExempt: goingWriteProjectAccess,
+		Shape:       routeShape{Status: http.StatusOK, Response: model.ProjectAccess{}},
+		Scope:       scopeProject,
+		ProjectOf:   projectPathProject,
+		Resource:    "persons", Kind: kindItem, Key: "{email}",
 		Refusals: projectAccessWriteRefusals(approvalInFlightRefusal),
 	}
 })

@@ -390,6 +390,11 @@ func (r *router) now() time.Time {
 	return time.Now()
 }
 
+// APIMount mounts the API's routes on a mux and answers the API server's background work: the
+// composition of the modules (app.MountAPI) in a process, which package routes cannot import,
+// since no package below app imports app, or api.Register in a test of routes' own.
+type APIMount func(api.RouteMux, context.Context, api.Deps) api.Background
+
 // New returns an http.Handler for the process's roles, and the API server's background
 // work (api.Background): its Wait returns once every keyed write's handler and every delivery a
 // request left running past its answer has settled, and the delivery hub, every live socket and
@@ -397,10 +402,11 @@ func (r *router) now() time.Time {
 // cancelled. ArmExit sets the deadline for agent-stream subscription joins and queued-message
 // publishes before draining HTTP. SettleDeliveries is the pass the worker runs under its
 // delivery-resume lease (api.RunDeliveryResume). The caller's address is resolved outside
-// everything else (resolveClientAddress), so no check reads a request before it.
-func New(ctx *AppContext, set roles.Set) (http.Handler, api.Background) {
+// everything else (resolveClientAddress), so no check reads a request before it. The API's routes
+// are the ones mount mounts (APIMount).
+func New(ctx *AppContext, mount APIMount, set roles.Set) (http.Handler, api.Background) {
 	mux := http.NewServeMux()
-	r, background := mount(ctx, mux, set)
+	r, background := mountOn(ctx, mux, mount, set)
 	var handler http.Handler = mux
 	switch {
 	case set.Has(roles.API):
@@ -424,17 +430,25 @@ func New(ctx *AppContext, set roles.Set) (http.Handler, api.Background) {
 	return r.resolveClientAddress(handler), background
 }
 
-func mount(ctx *AppContext, mux api.RouteMux, set roles.Set) (*router, api.Background) {
+// MountOn mounts every route New's router serves for the roles of set on mux, the API's by mount,
+// and answers the API server's background work, so a mux that keeps what is mounted on it reads
+// the server's routes from the mounting itself.
+func MountOn(ctx *AppContext, mux api.RouteMux, mount APIMount, set roles.Set) api.Background {
+	_, background := mountOn(ctx, mux, mount, set)
+	return background
+}
+
+func mountOn(ctx *AppContext, mux api.RouteMux, mount APIMount, set roles.Set) (*router, api.Background) {
 	r := newRouter(ctx)
 	r.noRooms = !set.Has(roles.Rooms)
 	deps := ctx.apiDeps
 	deps.ProcessRoles = set
 	if !set.Has(roles.API) {
-		return r, api.Register(mux, ctx.lifetime, deps)
+		return r, mount(mux, ctx.lifetime, deps)
 	}
 	shares := deps.Shares
 	deps.ReferenceReadGate = r.gateAPIV1Member
-	background := api.Register(mux, ctx.lifetime, deps)
+	background := mount(mux, ctx.lifetime, deps)
 	r.eventHead = ctx.eventHead
 	if r.eventHead == nil {
 		r.eventHead = background.EventHead

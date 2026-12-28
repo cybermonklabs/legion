@@ -61,8 +61,7 @@ func cutTokenRefusalDifference(response *httptest.ResponseRecorder, cut asof.Cut
 
 const malformedAsOf = "yesterday"
 
-func TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T) {
-	t.Parallel()
+func aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, routes []apiRoute) {
 	rig := newAsOfRig(t)
 	world := seedAsOfWorld(t, rig.handler, rig.database)
 	rig.settle(t)
@@ -88,7 +87,7 @@ func TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T) {
 		rows[row.route] = row
 	}
 	answers := 0
-	reads := declaredReads()
+	reads := declaredReads(declarationsOf(routes))
 	for _, name := range slices.Sorted(maps.Keys(reads)) {
 		if reads[name].AsOf != asOfAnswers {
 			continue
@@ -324,7 +323,7 @@ func TestTheLiveSocketRefusesACutTokenNamingTheCut(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	room := "/ws/doc/00000000-0000-0000-0000-000000000001"
-	documentName := documentSocketRoute
+	documentName := http.MethodGet + " " + documentSocketPattern
 	response = httptest.NewRecorder()
 	document.ServeHTTP(response, caller.presenting(t, http.MethodGet, room, token, nil))
 	if documentOpened != 0 {
