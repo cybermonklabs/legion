@@ -56,3 +56,20 @@ func TestPausesThatAreOverAreForgotten(t *testing.T) {
 		t.Errorf("%d pauses are kept, want those that still run", n)
 	}
 }
+
+func TestALookReleasesALeaseThatTheHostDoesNotWant(t *testing.T) {
+	t.Parallel()
+	own, err := native.EncodeRoleLeaseRead(native.RoleLeaseRead{
+		Result: native.LeaseResultLease, HolderEpoch: 7,
+		Holder: &native.RoleLeaseHolder{Session: "s", ClientInstanceID: "p", HolderState: "live"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, wanted := range []bool{true, false} {
+		v, err := afterRead(own, standing{session: "s", instance: "p", held: true, epoch: 7, wanted: wanted})
+		if err != nil || (v.do == giveUp) == wanted {
+			t.Errorf("a look shows the lease that the session holds, and the host wants the role: %t. The library does %v, %v", wanted, v.do, err)
+		}
+	}
+}

@@ -375,6 +375,7 @@ func (h *holder) knowsHolder() {
 func (h *holder) hold(epoch uint64, now time.Time) {
 	h.knowsHolder()
 	h.previous, h.pends, h.forbidden, h.claimDue = "", 0, false, false
+	delete(h.silent, native.RoleCallVerbRead)
 	if h.held && h.epoch == epoch && !h.leaseless {
 		h.tell(Word{Kind: WordHeld})
 		return

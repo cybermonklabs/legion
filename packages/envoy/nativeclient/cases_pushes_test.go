@@ -1739,3 +1739,67 @@ func TestCase_P4_NotNowToAnOlderMessageKeepsTheWait(t *testing.T) {
 		}
 	})
 }
+
+func TestCase_P5_AClaimAnswersWhatTheReadAsked(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		r.start(t)
+		after(130 * time.Second)
+		silent, waits := true, true
+		r.svc.treat = func(q request, _ int) *treatment {
+			switch {
+			case silent && q.Verb == native.RoleCallVerbRead:
+				return &treatment{loseRequest: true}
+			case waits && q.Verb == native.RoleCallVerbClaim:
+				waits = false
+				return &treatment{answer: unavailable(q.Verb, time.Minute)}
+			}
+			return nil
+		}
+		old := r.svc.leaseOf(reviewer).epoch
+		r.svc.take(reviewer)
+		pushRaw(r, reviewer.Name, old)
+		after(time.Second)
+		r.svc.with(func() { r.svc.leases[reviewer].free = true })
+		tenureClaim(t, r, reviewer, false)
+		after(90 * time.Second)
+		if l := r.svc.leaseOf(reviewer); !tenureMine(l) {
+			t.Fatalf("the session does not hold the role: %+v", l)
+		}
+		r.svc.with(func() { silent = false })
+		after(10 * time.Minute)
+		for _, w := range r.host.heard(reviewer) {
+			if w == nativeclient.WordStill || w == nativeclient.WordMoves {
+				t.Errorf("every call was answered since the role was held again, and the host heard %v", r.host.heard(reviewer))
+				break
+			}
+		}
+	})
+}
+
+func TestCase_P5_ALookGoesOutOnADeadConnection(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		silent := false
+		r.svc.treat = func(q request, _ int) *treatment {
+			if silent {
+				return &treatment{loseRequest: true}
+			}
+			return nil
+		}
+		r.start(t)
+		after(89 * time.Second)
+		r.svc.with(func() { silent = true })
+		r.svc.await(native.RoleCallVerbRead, reviewer, 1, 10*time.Millisecond)
+		after(40 * time.Second)
+		r.svc.with(func() { silent = false })
+		r.svc.lose(nil)
+		after(10 * time.Minute)
+		wantHeard(t, r, reviewer, nativeclient.WordHeld)
+		if errs := r.logs.lines("ERROR"); len(errs) != 0 {
+			t.Errorf("an outage of 40 seconds is no standstill, and the log has %q", errs)
+		}
+	})
+}

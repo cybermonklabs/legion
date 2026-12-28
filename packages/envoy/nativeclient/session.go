@@ -209,8 +209,8 @@ func (s *Session) holders() []*holder {
 
 // Claim asks for a role, which the host then holds until it releases it or hears WordLost. After that
 // word only another Claim brings it back, or one that had no answer yet: WordHeld can follow WordLost.
-// After a Release or HandBack that has no answer yet, the claim waits for that answer. byForce takes the
-// role from whoever holds it at that moment. Claim fails once End or Close was called.
+// After a Release or HandBack that has gone out and has no answer yet, the claim waits for that answer.
+// byForce takes the role from whoever holds it at that moment. Claim fails once End or Close was called.
 func (s *Session) Claim(role Role, byForce bool) error {
 	if err := checkRole(role); err != nil {
 		return err
@@ -230,7 +230,7 @@ var (
 
 // Release gives a role up, so that another session can take it. It returns at once. The role goes once the
 // host has answered the items of it that it has and the service has taken the receipts, and after Times.End
-// at the latest.
+// at the latest. It waits Times.Repeat longer for a receipt that could not go out before.
 func (s *Session) Release(role Role) { s.giveUp(role, native.RoleReleaseModeRelease) }
 
 // HandBack gives a role back in the same way: it becomes free after a while, in which this session can

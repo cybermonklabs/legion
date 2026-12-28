@@ -1154,3 +1154,99 @@ func TestCase_E3_TheHostWantsTheRoleBeforeTheReleaseGoes(t *testing.T) {
 		})
 	}
 }
+
+func TestAnOldReleaseEndsNoNewOne(t *testing.T) {
+	t.Parallel()
+	for again := 24 * time.Second; again <= 25*time.Second; again += 20 * time.Millisecond {
+		synctest.Test(t, func(t *testing.T) {
+			r := newRig(t, reviewer)
+			r.host.answers = func(*given) *nativeclient.Answer { return nil }
+			r.svc.store(reviewer, "one")
+			r.svc.treat = func(q request, n int) *treatment {
+				switch {
+				case q.Verb == native.RoleCallVerbClaim && n == 1:
+					return &treatment{delay: 20 * time.Second}
+				case q.Verb == native.RoleCallVerbRelease && n == 1:
+					return &treatment{loseAnswer: true}
+				}
+				return nil
+			}
+			begun := time.Now()
+			r.start(t)
+			until := func(d time.Duration) { after(time.Until(begun.Add(d))) }
+			until(9 * time.Second)
+			r.Release(reviewer)
+			until(19800 * time.Millisecond)
+			tenureClaim(t, r, reviewer, false)
+			until(21 * time.Second)
+			for _, g := range r.host.open(reviewer) {
+				r.host.answer(g, nativeclient.Handled)
+			}
+			until(again)
+			r.Release(reviewer)
+			after(time.Minute)
+			if l := r.svc.leaseOf(reviewer); !l.free {
+				t.Errorf("the host released the role after %s for the last time, and a minute later the lease is %+v", again, l)
+			}
+		})
+	}
+}
+
+func TestTheReadBeforeAClaimByForceReleasesALeaseThatNobodyWants(t *testing.T) {
+	t.Parallel()
+	for again := time.Duration(0); again <= 150*time.Millisecond; again += 10 * time.Millisecond {
+		synctest.Test(t, func(t *testing.T) {
+			r := newRig(t)
+			r.svc.treat = func(q request, n int) *treatment {
+				switch {
+				case q.Verb == native.RoleCallVerbClaim && n == 1:
+					return &treatment{delay: 20 * time.Second}
+				case q.Verb == native.RoleCallVerbRead && n == 1:
+					return &treatment{answer: unavailable(q.Verb, 12*time.Minute)}
+				}
+				return nil
+			}
+			r.start(t)
+			after(time.Second)
+			tenureClaim(t, r, reviewer, false)
+			after(time.Second)
+			r.Release(reviewer)
+			after(5 * time.Second)
+			tenureClaim(t, r, reviewer, true)
+			for len(r.svc.sent(native.RoleCallVerbRead, reviewer)) < 2 {
+				after(10 * time.Millisecond)
+			}
+			after(again)
+			r.Release(reviewer)
+			after(3 * time.Minute)
+			if l := r.svc.leaseOf(reviewer); !l.free {
+				t.Errorf("the host released the role %s after the read went, and three minutes later the lease is %+v", again, l)
+			}
+		})
+	}
+}
+
+func TestAReceiptOutlivesTheReleaseOfALostLease(t *testing.T) {
+	t.Parallel()
+	for claims := 10 * time.Millisecond; claims <= 200*time.Millisecond; claims += 10 * time.Millisecond {
+		synctest.Test(t, func(t *testing.T) {
+			r := newRig(t, reviewer)
+			r.host.answers = func(*given) *nativeclient.Answer { return nil }
+			r.svc.store(reviewer, "one")
+			r.start(t)
+			after(time.Second)
+			r.Release(reviewer)
+			after(9900 * time.Millisecond)
+			r.svc.with(func() { delete(r.svc.leases, reviewer) })
+			after(80 * time.Millisecond)
+			r.host.answer(r.host.open(reviewer)[0], nativeclient.Handled)
+			after(20*time.Millisecond + claims)
+			tenureClaim(t, r, reviewer, false)
+			after(time.Minute)
+			wantTexts(t, r, reviewer, "one")
+			if n := r.svc.unread(reviewer); n != 0 {
+				t.Errorf("the host claimed %s after the release, and %d messages that it had handled are still unread", claims, n)
+			}
+		})
+	}
+}

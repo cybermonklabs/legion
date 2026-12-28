@@ -26,6 +26,7 @@ type call struct {
 	key   string
 	why   purpose
 	wish  int
+	epoch uint64
 	body  func() ([]byte, error)
 	read  func(raw []byte) (verdict, error)
 	react func(verdict)
@@ -162,7 +163,7 @@ func (h *holder) needless(c *call) bool {
 	case native.RoleCallVerbRead:
 		return h.releasing != 0 || h.outlived(c) || c.why != beforeForce && h.force || c.why != afterLoss && c.why != beforeForce && h.claimIsDue()
 	case native.RoleCallVerbRelease:
-		return h.releasing == 0 || h.wanted && !h.forbidden && (h.ending || h.releasesOut == 0)
+		return h.releasing != c.epoch || h.wanted && !h.forbidden && (h.ending || h.releasesOut == 0)
 	}
 	return false
 }
@@ -186,7 +187,7 @@ func (h *holder) forget(c *call) {
 		h.losing = nil
 	case h.asking:
 		h.asking = nil
-		if c.verb == native.RoleCallVerbRelease && h.releasing != 0 {
+		if c.verb == native.RoleCallVerbRelease && h.releasing == c.epoch {
 			h.keep()
 		}
 	}
@@ -218,7 +219,7 @@ func (h *holder) answered(c *call, mine uint64, raw []byte, err error) {
 	now := h.now()
 	if v.do == repeat {
 		h.lastCall.answer = "unavailable"
-		if c.verb == native.RoleCallVerbRelease {
+		if c.verb == native.RoleCallVerbRelease && h.releasing == c.epoch {
 			h.releasesOut--
 		}
 		if c.over {
@@ -354,20 +355,27 @@ func (h *holder) newAsk(why purpose) *call {
 func (h *holder) newRelease() *call {
 	epoch := h.releasing
 	return &call{
-		verb: native.RoleCallVerbRelease, key: native.RoleCallVerbRelease,
+		verb: native.RoleCallVerbRelease, key: native.RoleCallVerbRelease, epoch: epoch,
 		body: func() ([]byte, error) {
 			held := h.named()
 			held.HolderEpoch = epoch
 			return native.EncodeRoleReleaseRequest(native.RoleReleaseRequest{HeldRole: held, Mode: h.releaseMode})
 		},
 		read: afterRelease,
-		react: func(verdict) {
+		react: func(v verdict) {
 			h.asking = nil
+			if h.releasing != epoch {
+				return
+			}
 			h.releaseEnds()
 			if h.wanted {
 				h.releaseMode = native.RoleReleaseModeRelease
 			}
-			if h.held && h.epoch == epoch {
+			switch {
+			case !h.held || h.epoch != epoch:
+			case v.do == claimAgain:
+				h.letGo()
+			default:
 				h.drop()
 			}
 		},

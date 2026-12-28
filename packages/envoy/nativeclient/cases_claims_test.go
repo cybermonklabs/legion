@@ -2641,6 +2641,7 @@ func TestCase_K11_TheReadFindsALeaseAfterTheWordLost(t *testing.T) {
 				r.svc.lose(nil)
 				after(15 * time.Second)
 				wantHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordLost)
+				tenureCount(t, r, native.RoleCallVerbRelease, reviewer, 1)
 				if l := r.svc.leaseOf(reviewer); !l.free {
 					t.Errorf("the host has heard that the role is lost, the read has named this session's own lease, and the session keeps it: %+v", l)
 				}
