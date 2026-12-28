@@ -274,6 +274,7 @@ type testServerOptions struct {
 	searchAddedIssues            bool
 	slotWait                     time.Duration
 	embedBudget                  time.Duration
+	writeSearchBudget            time.Duration
 	cutStatementBound            time.Duration
 	claimWalkStatement           string
 	claimWalkBound               time.Duration
@@ -620,7 +621,8 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	served.inboxStatementBound = options.inboxStatementBound
 	served.cutStatementBound = options.cutStatementBound
 	served.slotWait = options.slotWait
-	served.embedBudget = options.embedBudget
+	served.embedBudget = cmp.Or(options.embedBudget, pastTheRun)
+	served.writeSearchBudget = cmp.Or(options.writeSearchBudget, pastTheRun)
 	served.claimWalkStatement = options.claimWalkStatement
 	served.claimWalkBound = options.claimWalkBound
 	served.processLiveWindow = options.processLiveWindow
@@ -769,6 +771,7 @@ func registerJoined(t testing.TB, mux RouteMux, deps Deps) {
 func directServer(deps Deps) *server {
 	served := &server{deps: deps, lifetime: context.Background(), telemetry: deps.Telemetry}
 	served.brokerTokenCheck = served.brokerTokenStillLive
+	served.embedBudget, served.writeSearchBudget = pastTheRun, pastTheRun
 	return served
 }
 

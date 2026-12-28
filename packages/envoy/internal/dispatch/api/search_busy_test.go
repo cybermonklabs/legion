@@ -357,17 +357,14 @@ func TestSearchWhoseClientLeavesWhileWaitingHoldsNoSlot(t *testing.T) {
 // The related-item check's meaning stage holds a slot for its embedding and gives it back while
 // stage 1 still picks the terms. Once they are picked it waits, through an admission of its own,
 // for a slot while four searches hold them all, and runs its meaning statement once one of the
-// searches gives its slot back. A search of the present gives its slot back by itself once its
-// wait for the embedding ends, its budget after the embedding began (queryEmbedBudget); the
-// server's budget is pastTheRun (testServerOptions.embedBudget), since its timer runs on a held
-// fake clock that reads the wall clock, where a search whose read outlasted production's budget
-// (searchEmbedBudget) on a loaded machine would end its wait as it began it. So the four searches
-// keep their slots until the test releases their embeddings, and each answers by meaning.
+// searches gives its slot back. The four searches keep their slots until the test releases their
+// embeddings, since the test server's budget for an embedding lies past the run, and each answers
+// by meaning.
 func TestRelatedCheckHoldsNoSlotWhileItsTermsWait(t *testing.T) {
 	t.Parallel()
 	e := newHeldSearchEmbedder()
 	e.pass = "astrolabe"
-	handler, _, _, srv := newRegisteredTestServer(t, testServerOptions{embedder: e, clock: clocktest.Held(), embedBudget: pastTheRun})
+	handler, _, _, srv := newRegisteredTestServer(t, testServerOptions{embedder: e, clock: clocktest.Held()})
 	createSuggestionProject(t, handler, "SLOT")
 	slots := srv.meaningSearchSlots().shared
 	pick := &relatedPick{ready: make(chan struct{}), matched: make(chan struct{})}
@@ -436,7 +433,6 @@ func TestDecisionBlockChecksLeaveASlotForSearch(t *testing.T) {
 	t.Parallel()
 	e := newHeldSearchEmbedder()
 	handler, _, _, srv := newRegisteredTestServer(t, testServerOptions{embedder: e, clock: clocktest.Held()})
-	srv.writeSearchBudget = pastTheRun
 	createSuggestionProject(t, handler, "FANO")
 	document := createProjectDocument(t, handler, "FANO", "plan.md", "# Plan\n\nLedger notes for the quarter.\n")
 	releaseAll := sync.OnceFunc(func() { close(e.release) })

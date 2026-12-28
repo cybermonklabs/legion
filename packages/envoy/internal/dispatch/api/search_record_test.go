@@ -1054,6 +1054,7 @@ func TestASearchRecordNamesWhyItFellBack(t *testing.T) {
 				record.Words, deref(record.FallbackReason), record.Status, reason, status)
 		}
 	}
+	served.embedBudget = searchEmbedBudget
 	for _, row := range []struct{ words, reason, agent string }{
 		{"lighthouse refused", searchFallbackEmbedFailed, "pi-envoy/1.4.0 (fallback-embed-failed)"},
 		{"lighthouse wedged", searchFallbackEmbedTimeout, "claude-envoy/1.4.0 (fallback-embed-timeout)"},
@@ -1070,6 +1071,7 @@ func TestASearchRecordNamesWhyItFellBack(t *testing.T) {
 		requireSearchRecordFields(t, "the search of "+row.words, record, want, before, after)
 	}
 
+	served.embedBudget = pastTheRun
 	const abandonedAgent = "codex-envoy/1.4.0 (fallback-embed-cancelled)"
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

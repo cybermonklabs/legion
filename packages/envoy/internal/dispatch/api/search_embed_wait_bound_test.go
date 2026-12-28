@@ -26,7 +26,7 @@ func heldEmbeddingSearch(t *testing.T, held, bound time.Duration) heldEmbeddingA
 	t.Helper()
 	e := newGatedQueryEmbedder("sextant", nil)
 	statements := &backendStatements{}
-	handler, database, _, srv := newRegisteredTestServer(t, testServerOptions{embedder: e, tracer: statements, clock: clocktest.Held(), embedBudget: pastTheRun})
+	handler, database, _, srv := newRegisteredTestServer(t, testServerOptions{embedder: e, tracer: statements, clock: clocktest.Held()})
 	endSearchStatementsAt(t, srv, bound)
 	createInteractionIssue(t, handler, "WAITBOUND", "Sextant calibration", "The sextant drifts by a degree.")
 	awaitBackgroundWrites(t, srv)

@@ -71,7 +71,9 @@ func TestAWritesRelatedCheckAnswersByKeywordsAtItsDeadlineWhileTheEmbedderIsLate
 			}
 			defer close(embedder.release)
 			trace := &relatedWriteDeadlineTrace{keyword: make(chan struct{}, 1)}
-			handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder, clock: clk, tracer: trace})
+			handler, database, _ := newTestServer(t, testServerOptions{
+				embedder: embedder, clock: clk, tracer: trace, writeSearchBudget: relatedWriteSearchBudget,
+			})
 			createSuggestionProject(t, handler, "LATE")
 			target := createSearchIssue(t, handler, "LATE", "Zymurgy ledger reconciliation", "")
 			hostSpec := "# Spec\n\nPlanning notes.\n"
