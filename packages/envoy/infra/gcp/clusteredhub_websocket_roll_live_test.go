@@ -106,19 +106,6 @@ func (r *rollRoute) set(index int, address string) {
 	r.backends[index] = address
 }
 
-type rollNameDialer struct {
-	address string
-	bad     *atomic.Int64
-}
-
-func (d rollNameDialer) Dial(network, address string) (net.Conn, error) {
-	if address != "nats.internal.example:443" {
-		d.bad.Add(1)
-		return nil, fmt.Errorf("unexpected WSS reconnect destination %q", address)
-	}
-	return net.DialTimeout(network, d.address, 5*time.Second)
-}
-
 func rollWebsocketAddress(t *testing.T, server *testnats.Server) (string, string) {
 	t.Helper()
 	var result struct {
@@ -402,17 +389,10 @@ func TestClusteredNatsHubWebsocketSequentialRollDurability(t *testing.T) {
 	seedDir := t.TempDir()
 	require.NoError(t, keys.WriteSeeds(seedDir))
 	listenerSeedFile := filepath.Join(seedDir, "listener.seed")
-	adminSeedFile := filepath.Join(seedDir, "admin.seed")
 	require.NoError(t, os.WriteFile(listenerSeedFile, []byte(listenerSeed), 0o600))
-	require.NoError(t, os.WriteFile(adminSeedFile, []byte(adminSeed), 0o600))
-	adminAuth, err := natsgo.NkeyOptionFromSeed(adminSeedFile)
-	require.NoError(t, err)
 	var publisherReconnects atomic.Int64
-	admin, err := natsgo.Connect(cluster.URL(), adminAuth, natsgo.Name("roll-publisher"),
-		natsgo.MaxReconnects(-1), natsgo.ReconnectWait(100*time.Millisecond), natsgo.Timeout(testwait.UntilGiveUp(t)),
+	admin := connectHub(t, cluster.URLs(), adminSeed, natsgo.Name("roll-publisher"), natsgo.Timeout(testwait.UntilGiveUp(t)),
 		natsgo.ReconnectHandler(func(*natsgo.Conn) { publisherReconnects.Add(1) }))
-	require.NoError(t, err)
-	t.Cleanup(admin.Close)
 	require.NoError(t, bustest.Provision(admin, 3))
 	js, err := admin.JetStream(natsgo.MaxWait(10 * time.Second))
 	require.NoError(t, err)
@@ -470,13 +450,13 @@ func TestClusteredNatsHubWebsocketSequentialRollDurability(t *testing.T) {
 		backends[i], _ = rollWebsocketAddress(t, server)
 	}
 	route := startRollRoute(t, backends)
-	var badDial atomic.Int64
+	var otherNames atomic.Int64
 	measurements := newRollMeasurements()
 	ctx := testnats.Context(t)
 	for _, session := range sessions {
 		session := session
 		conn, err := natsgo.Connect("wss://nats.internal.example:443/", natsgo.Secure(tlsConfig),
-			natsgo.SetCustomDialer(rollNameDialer{address: route.listener.Addr().String(), bad: &badDial}),
+			natsgo.SetCustomDialer(fixedNameDialer{ctx: ctx, address: route.listener.Addr().String(), otherNames: &otherNames}),
 			natsgo.SkipHostLookup(), natsgo.IgnoreDiscoveredServers(), natsgo.Name("roll-"+session.id),
 			natsgo.UserJWT(func() (string, error) { return "-", nil }, func(nonce []byte) ([]byte, error) {
 				p, err := cipherclient.ConnectionProof(session.key, session.token, string(nonce))
@@ -689,7 +669,7 @@ func TestClusteredNatsHubWebsocketSequentialRollDurability(t *testing.T) {
 	defer measurements.mu.Unlock()
 	require.Empty(t, measurements.bad)
 	require.Zero(t, measurements.dupeAcks, "each publish used a new message ID")
-	require.Zero(t, badDial.Load(), "a client attempted a non-configured reconnect name")
+	require.Zero(t, otherNames.Load(), "a client dialed another name than the one it was given")
 	var maxReconnects int64
 	var longestDown time.Duration
 	for _, session := range sessions {

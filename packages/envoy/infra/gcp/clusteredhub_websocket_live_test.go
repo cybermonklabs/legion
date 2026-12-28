@@ -449,18 +449,14 @@ func TestClusteredNatsHubWebsocketTLSAndCallout(t *testing.T) {
 }
 
 type fixedNameDialer struct {
-	ctx      context.Context
-	address  string
-	attempts chan string
+	ctx        context.Context
+	address    string
+	otherNames *atomic.Int64
 }
 
 func (d fixedNameDialer) Dial(network, address string) (net.Conn, error) {
-	select {
-	case d.attempts <- address:
-	case <-d.ctx.Done():
-		return nil, d.ctx.Err()
-	}
 	if address != "nats.internal.example:443" {
+		d.otherNames.Add(1)
 		return nil, fmt.Errorf("unexpected WSS dial destination %q", address)
 	}
 	conn, err := (&net.Dialer{}).DialContext(d.ctx, network, d.address)
@@ -580,10 +576,10 @@ func TestClusteredNatsHubWebsocketReconnectViaConfiguredName(t *testing.T) {
 	secondURL, err := url.Parse(second.WebsocketURL())
 	require.NoError(t, err)
 	address, target := websocketTCPRoute(t, firstURL.Host)
-	dialer := fixedNameDialer{ctx: testwait.Context(t), address: address, attempts: make(chan string, 16)}
+	var otherNames atomic.Int64
 	reconnected := make(chan struct{}, 1)
 	conn, err := natsgo.Connect("wss://nats.internal.example:443/", natsgo.Secure(tlsConfig),
-		natsgo.SetCustomDialer(dialer), natsgo.SkipHostLookup(), natsgo.IgnoreDiscoveredServers(),
+		natsgo.SetCustomDialer(fixedNameDialer{ctx: testwait.Context(t), address: address, otherNames: &otherNames}), natsgo.SkipHostLookup(), natsgo.IgnoreDiscoveredServers(),
 		natsgo.Timeout(testwait.UntilGiveUp(t)),
 		natsgo.UserJWT(func() (string, error) { return "-", nil }, func(nonce []byte) ([]byte, error) {
 			p, err := cipherclient.ConnectionProof(key, token, string(nonce))
@@ -593,12 +589,11 @@ func TestClusteredNatsHubWebsocketReconnectViaConfiguredName(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(conn.Close)
 	require.Equal(t, first.ID(), conn.ConnectedServerId())
-	require.Equal(t, "nats.internal.example:443", testwait.Receive(t, "the initial WSS dial destination", dialer.attempts))
 	target.Store(secondURL.Host)
 	first.Shutdown()
 	first.WaitForShutdown()
 	testwait.Receive(t, "the WSS client to reconnect after the first backend stopped", reconnected)
 	require.Equal(t, second.ID(), conn.ConnectedServerId())
-	require.Equal(t, "nats.internal.example:443", testwait.Receive(t, "the WSS reconnect dial destination", dialer.attempts))
+	require.Zero(t, otherNames.Load(), "the client dialed another name than the one it was given")
 	require.NoError(t, conn.FlushTimeout(testwait.UntilGiveUp(t)))
 }
