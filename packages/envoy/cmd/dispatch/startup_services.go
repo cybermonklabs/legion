@@ -68,6 +68,7 @@ func (startup *startupState) prepareServices() {
 		Events:      broker,
 		Identity:    requestIdentity,
 		BuildCommit: buildCommit,
+		Metrics:     startup.met,
 	})
 	logProcessRoles(startup.ctx, boot, len(startup.declaredCallers), documentService.ProcessID())
 	specForm, err := api.NewSpecForm(boot.SpecRoots, documentOrigins, documentService)

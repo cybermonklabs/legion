@@ -1,6 +1,8 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
+# gazelle:build_tags testhooks
+
 workspace_sources(name = "tree")
 
 go_library(
@@ -8,7 +10,6 @@ go_library(
     srcs = [
         "causes.go",
         "check_rows.go",
-        "clock_coverage.go",
         "clones.go",
         "document_storage.go",
         "elsewhere.go",
@@ -35,6 +36,7 @@ go_library(
         "template_clock.go",
         "text_tree_partitions.go",
         "traced.go",
+        "upkeep_clock.go",
         "version_form.go",
     ],
     embedsrcs = ["testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql"],
@@ -74,6 +76,7 @@ go_test(
         "sent_wire_test.go",
         "storetest_test.go",
         "template_clock_test.go",
+        "template_lock_timeout_hooks_test.go",
         "template_lock_timeout_test.go",
         "template_restore_test.go",
     ],

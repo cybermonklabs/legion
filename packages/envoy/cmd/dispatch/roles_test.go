@@ -39,6 +39,7 @@ func TestEachJobStartsOnlyInTheRolesOfItsRow(t *testing.T) {
 		"keyword fill", "outbox publisher", "embedding queue", "meaning vectors fill",
 		"meaning vector index build", "search items worker", "file text extractor", "search counts", "search index build", "index retirement",
 		"merge window journal prune",
+		"search upkeep", "search upkeep recount",
 		"settlement resumption", "term statistics refresh", "task progress reconciliation", "reference excerpt reconciliation",
 		"compaction sweep", "display tree fill", "HNSW freeze", "edit notices", "block index reconciliation", "decision step",
 		"refs forms reconciliation", "issue ask repair", "GitHub reads copy", "webhook redelivery sweep", "CI reconcile",
@@ -46,7 +47,6 @@ func TestEachJobStartsOnlyInTheRolesOfItsRow(t *testing.T) {
 		"delivery reconcile", "deploy fan-out", "push sender", "delivery intakes", "Legion state intake", "search coverage counts",
 		"suggestion outcome sweep", "check states settler", "Legion facts", "maintenance sweep", "delivery resume",
 		"registry prune", "event store migrations", "deferred index migrations", "boot repairs", "CI intake", "private projects",
-		"search upkeep", "search upkeep recount",
 	}
 	for _, tc := range []struct {
 		set  roles.Set

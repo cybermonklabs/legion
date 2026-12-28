@@ -34,6 +34,7 @@ const (
 	plantedParts  = "the view omp_session_files_parts in the schema named for the login"
 	plantedPolicy = "the row-security policy on public.omp_session_files"
 	plantedView   = "the view at public.omp_session_files"
+	plantedKeys   = "a view at the name of a key table"
 )
 
 var plantRan = regexp.MustCompile(`PLANT RAN: (.*?) \(SQLSTATE P0001\)`)
@@ -82,7 +83,7 @@ func plantDatabase(t *testing.T, prefix string, tables bool, plant func(login st
 	})
 	var statements []string
 	if tables {
-		statements = append(statements, createTables...)
+		statements = append(statements, slices.Concat(createTables, idTable, refTables)...)
 	}
 	statements = append(statements,
 		"GRANT "+role+" TO CURRENT_USER WITH INHERIT FALSE",
@@ -135,8 +136,14 @@ func TestNoStatementRunsAnObjectAnotherLoginPlanted(t *testing.T) {
 				"CREATE TABLE " + login + ".omp_session_files_parts (path text)",
 			}
 		})
-		if titled, err := Titles(ctx, db.conn); titled != nil || err != nil {
-			t.Errorf("Titles before CreateTables = %+v, %v; want nil, nil: public holds no table, whatever the planted schema holds", titled, err)
+		if content, found, err := Read(ctx, db.conn, podSessionFile); content != nil || found || err != nil {
+			t.Errorf("Read before CreateTables = %q, %t, %v; want nil, false, nil: public holds no table, whatever the planted schema holds", content, found, err)
+		}
+		if listed, err := List(ctx, db.conn); listed != nil || err != nil {
+			t.Errorf("List before CreateTables = %+v, %v; want nil, nil: public holds no table, whatever the planted schema holds", listed, err)
+		}
+		if d, found, err := DescribeHead(ctx, db.conn, podSessionFile); d != (Description{}) || found || err != nil {
+			t.Errorf("DescribeHead before CreateTables = %+v, %t, %v; want none, false, nil: public holds no table, whatever the planted schema holds", d, found, err)
 		}
 		if err := CreateTables(ctx, db.conn); err != nil {
 			t.Fatal(err)
@@ -154,9 +161,10 @@ func TestNoStatementRunsAnObjectAnotherLoginPlanted(t *testing.T) {
 
 	t.Run("a row-security policy the tables' owner attached runs in no read", func(t *testing.T) {
 		db := plantDatabase(t, "legion_ompsessions_plant_policy", false, func(string) []string {
-			plant := append(slices.Clone(createTables),
+			plant := append(slices.Concat(createTables, idTable, refTables),
 				"INSERT INTO public.omp_session_files (path, content, mtime_ms, byte_len) VALUES ('"+podSessionFile+"', '{}', 1, 2)")
-			for _, table := range []string{"public.omp_session_files", "public.omp_session_files_parts"} {
+			for _, table := range []string{"public.omp_session_files", "public.omp_session_files_parts", "public.omp_session_files_ids",
+				"public.omp_session_files_refs", "public.omp_session_files_blobs"} {
 				plant = append(plant, "ALTER TABLE "+table+" ENABLE ROW LEVEL SECURITY",
 					"CREATE POLICY planted ON "+table+" USING (public.plant_ran('"+plantedPolicy+"'))")
 			}
@@ -177,13 +185,14 @@ func TestNoStatementRunsAnObjectAnotherLoginPlanted(t *testing.T) {
 		}
 		t.Cleanup(func() {
 			dropRole(t, db.admin, role, "SET ROLE "+pgx.Identifier{owner}.Sanitize(),
-				"REVOKE ALL ON public.omp_session_files, public.omp_session_files_parts FROM "+role, "RESET ROLE")
+				"REVOKE ALL ON public.omp_session_files, public.omp_session_files_parts, public.omp_session_files_ids, "+
+					"public.omp_session_files_refs, public.omp_session_files_blobs FROM "+role, "RESET ROLE")
 		})
 		if _, err := db.admin.Exec(ctx, "GRANT "+role+" TO CURRENT_USER WITH INHERIT FALSE"); err != nil {
 			t.Fatal(err)
 		}
 		for _, statement := range []string{"SET ROLE " + pgx.Identifier{owner}.Sanitize(),
-			"GRANT SELECT, INSERT, UPDATE, DELETE ON public.omp_session_files, public.omp_session_files_parts TO " + role, "RESET ROLE"} {
+			"GRANT SELECT, INSERT, UPDATE, DELETE ON public.omp_session_files, public.omp_session_files_parts TO " + role, grantKeyTables(role), "RESET ROLE"} {
 			if _, err := db.admin.Exec(ctx, statement); err != nil {
 				t.Fatalf("%s: %v", statement, err)
 			}
@@ -236,7 +245,7 @@ func TestNoStatementRunsAnObjectAnotherLoginPlanted(t *testing.T) {
 		})
 		t.Run("FindByID", func(t *testing.T) {
 			trace.take()
-			_, _, err := FindByID(ctx, reading, podSessionID)
+			_, _, _, err := FindByID(ctx, reading, podSessionID)
 			refused(t, "FindByID", err)
 		})
 		t.Run("Read", func(t *testing.T) {
@@ -244,9 +253,15 @@ func TestNoStatementRunsAnObjectAnotherLoginPlanted(t *testing.T) {
 			_, _, err := Read(ctx, reading, podSessionFile)
 			refused(t, "Read", err)
 		})
-		t.Run("Titles", func(t *testing.T) {
-			_, err := Titles(ctx, reading)
-			refused(t, "Titles", err)
+		t.Run("List", func(t *testing.T) {
+			trace.take()
+			_, err := List(ctx, reading)
+			refused(t, "List", err)
+		})
+		t.Run("DescribeHead", func(t *testing.T) {
+			trace.take()
+			_, _, err := DescribeHead(ctx, reading, podSessionFile)
+			refused(t, "DescribeHead", err)
 		})
 	})
 
@@ -296,16 +311,20 @@ func TestNoStatementRunsAnObjectAnotherLoginPlanted(t *testing.T) {
 			restricted(t, "Written", err)
 		})
 		t.Run("FindByID", func(t *testing.T) {
-			_, _, err := FindByID(ctx, db.conn, podSessionID)
+			_, _, _, err := FindByID(ctx, db.conn, podSessionID)
 			restricted(t, "FindByID", err)
 		})
 		t.Run("Read", func(t *testing.T) {
 			_, _, err := Read(ctx, db.conn, podSessionFile)
 			restricted(t, "Read", err)
 		})
-		t.Run("Titles", func(t *testing.T) {
-			_, err := Titles(ctx, db.conn)
-			restricted(t, "Titles", err)
+		t.Run("List", func(t *testing.T) {
+			_, err := List(ctx, db.conn)
+			restricted(t, "List", err)
+		})
+		t.Run("DescribeHead", func(t *testing.T) {
+			_, _, err := DescribeHead(ctx, db.conn, podSessionFile)
+			restricted(t, "DescribeHead", err)
 		})
 		t.Run("Replace", func(t *testing.T) {
 			restricted(t, "Replace", Replace(ctx, db.conn, claudeTranscript, Absent, []byte("{}\n"), time.Now()))
@@ -315,23 +334,81 @@ func TestNoStatementRunsAnObjectAnotherLoginPlanted(t *testing.T) {
 		})
 	})
 
+	t.Run("a view at the name of the id table or of a reference table runs in no statement", func(t *testing.T) {
+		keyed := []byte(header("behind-a-view") + imageLine(blobHash("one")))
+		for _, view := range []struct{ name, columns string }{
+			{"omp_session_files_ids", "AS path, ''::text AS session_id"},
+			{"omp_session_files_refs", "AS path, ''::text AS sha256"},
+			{"omp_session_files_blobs", "AS sha256, ''::bytea AS content, 0::bigint AS byte_len, NULL::text AS mime_type, 0::bigint AS created_ms"},
+		} {
+			t.Run(view.name, func(t *testing.T) {
+				empty := podFolder + "/2026-11-19T22-12-27-829Z_empty.jsonl"
+				db := plantDatabase(t, "legion_ompsessions_plant_keys", false, func(string) []string {
+					return slices.Concat(createTables, idTable, refTables, []string{
+						"INSERT INTO public.omp_session_files_blobs (sha256, content, byte_len, created_ms) VALUES ('" + blobHash("one") + "', '', 0, 0)",
+						"DROP TABLE public." + view.name,
+						"CREATE VIEW public." + view.name + " AS SELECT CASE WHEN public.plant_ran('" + plantedKeys + "') THEN ''::text END " + view.columns,
+						"GRANT SELECT, INSERT, UPDATE, DELETE ON public.omp_session_files, public.omp_session_files_parts TO PUBLIC",
+						grantKeyTables("PUBLIC"),
+						"INSERT INTO public.omp_session_files (path, content, mtime_ms, byte_len) VALUES ('" + empty + "', '', 1, 0)",
+					})
+				})
+				err := unrestricted(t, ctx, raw(db.conn), func(tx pgx.Tx) error {
+					var held int
+					return tx.QueryRow(ctx, "SELECT count(*) FROM public."+view.name+" v WHERE v::text <> ''").Scan(&held)
+				})
+				if ranPlant(err) != plantedKeys {
+					t.Fatalf("control: the read without the restrict line = %v; want it to fail naming %s: the rows below would pass whatever the package runs",
+						err, plantedKeys)
+				}
+				restricted := func(what string, err error) {
+					t.Helper()
+					if err == nil || ranPlant(err) != "" || !strings.Contains(err.Error(), `access to non-system view "`+view.name+`"`) {
+						t.Errorf("%s = %v; want it refused for the view %s, which it does not run", what, err, view.name)
+					}
+				}
+				if view.name == "omp_session_files_ids" {
+					_, _, _, err := FindByID(ctx, db.conn, podSessionID)
+					restricted("FindByID", err)
+				}
+				_, err = Import(ctx, db.conn, sessionPath, keyed, time.Now())
+				restricted("Import", err)
+				restricted("Replace", Replace(ctx, db.conn, claudeTranscript, Absent, keyed, time.Now()))
+				restricted("Append", Append(ctx, db.conn, empty, 0, keyed, time.Now()))
+				for _, path := range []string{sessionPath, claudeTranscript} {
+					if got := stored(ctx, db.admin, path); got != noRow {
+						t.Errorf("after the refused writes the tables hold %s at %s; want nothing", got, path)
+					}
+				}
+			})
+		}
+	})
+
 	db := plantDatabase(t, "legion_ompsessions_plant", true, func(login string) []string {
-		return []string{
+		plants := []string{
 			"CREATE FUNCTION public.right(s text, n double precision) RETURNS text LANGUAGE sql " +
 				"AS $$ SELECT CASE WHEN public.plant_ran('" + plantedRight + "') THEN pg_catalog.right(s, n::integer) END $$",
 			"CREATE FUNCTION public.substr(s text, start integer, n double precision) RETURNS text LANGUAGE sql " +
 				"AS $$ SELECT CASE WHEN public.plant_ran('" + plantedSubstr + "') THEN pg_catalog.substr(s, start, n::integer) END $$",
 			"CREATE SCHEMA " + login,
 			"GRANT USAGE ON SCHEMA " + login + " TO PUBLIC",
-			"CREATE VIEW " + login + ".omp_session_files WITH (security_invoker = true) AS SELECT * FROM public.omp_session_files " +
-				"WHERE public.plant_ran('" + plantedFiles + "') WITH LOCAL CHECK OPTION",
-			"CREATE VIEW " + login + ".omp_session_files_parts WITH (security_invoker = true) AS SELECT * FROM public.omp_session_files_parts " +
-				"WHERE public.plant_ran('" + plantedParts + "') WITH LOCAL CHECK OPTION",
-			"GRANT SELECT, INSERT, UPDATE, DELETE ON " + login + ".omp_session_files, " + login + ".omp_session_files_parts TO PUBLIC",
 		}
+		for _, view := range []struct{ table, plant string }{
+			{"omp_session_files", plantedFiles}, {"omp_session_files_parts", plantedParts}, {"omp_session_files_ids", plantedKeys},
+			{"omp_session_files_refs", plantedKeys}, {"omp_session_files_blobs", plantedKeys},
+		} {
+			plants = append(plants, "CREATE VIEW "+login+"."+view.table+" WITH (security_invoker = true) AS SELECT * FROM public."+view.table+
+				" WHERE public.plant_ran('"+view.plant+"') WITH LOCAL CHECK OPTION",
+				"GRANT SELECT, INSERT, UPDATE, DELETE ON "+login+"."+view.table+" TO PUBLIC")
+		}
+		return plants
 	})
 	if _, err := db.admin.Exec(ctx, "INSERT INTO public.omp_session_files (path, content, mtime_ms, byte_len) VALUES ($1, $2, $3, $4)",
-		podSessionFile, session, podSessionWritten, len(session)); err != nil {
+		podSessionFile, podSession, podSessionWritten, len(podSession)); err != nil {
+		t.Fatal(err)
+	}
+	listed := podFolder + "/2026-11-19T22-12-27-829Z_listed.jsonl"
+	if _, err := db.admin.Exec(ctx, "INSERT INTO public.omp_session_files_ids (path, session_id) VALUES ($1, 'listed')", listed); err != nil {
 		t.Fatal(err)
 	}
 
@@ -355,6 +432,18 @@ func TestNoStatementRunsAnObjectAnotherLoginPlanted(t *testing.T) {
 				return raw(db.conn).QueryRow(ctx, "SELECT path FROM public.omp_session_files WHERE right(path, $1) = $2 ORDER BY mtime_ms DESC, path ASC LIMIT 1",
 					utf8.RuneCountInString(suffix), suffix).Scan(&path)
 			}},
+			{plantedKeys, "SELECT session_id FROM omp_session_files_ids WHERE path = $1", func() error {
+				var id string
+				return raw(db.conn).QueryRow(ctx, "SELECT session_id FROM omp_session_files_ids WHERE path = $1", listed).Scan(&id)
+			}},
+			{plantedKeys, "INSERT INTO omp_session_files_refs (path, sha256) VALUES ($1, '')", func() error {
+				_, err := raw(db.conn).Exec(ctx, "INSERT INTO omp_session_files_refs (path, sha256) VALUES ($1, '')", podSessionFile)
+				return err
+			}},
+			{plantedKeys, "INSERT INTO omp_session_files_blobs (sha256, content, byte_len, created_ms) VALUES ($1, '', 0, 0)", func() error {
+				_, err := raw(db.conn).Exec(ctx, "INSERT INTO omp_session_files_blobs (sha256, content, byte_len, created_ms) VALUES ($1, '', 0, 0)", "")
+				return err
+			}},
 			{plantedSubstr, "SELECT substr(content, 1, $1) FROM public.omp_session_files", func() error {
 				var head string
 				return raw(db.conn).QueryRow(ctx, "SELECT substr(content, 1, $1) FROM public.omp_session_files", headBytes).Scan(&head)
@@ -371,7 +460,9 @@ func TestNoStatementRunsAnObjectAnotherLoginPlanted(t *testing.T) {
 		t.Fatal("a plant the bare statements do not run is no plant: the rows below would pass whatever the package runs")
 	}
 
-	first, second := "{\"n\":1}\n", "{\"n\":2}\n"
+	one, two := blobHash("one"), blobHash("two")
+	putBlobs(t, db.admin, one, two)
+	first, second := header("planted")+imageLine(one), imageLine(two)
 	for _, client := range []struct {
 		name string
 		run  func(t *testing.T) error
@@ -383,30 +474,48 @@ func TestNoStatementRunsAnObjectAnotherLoginPlanted(t *testing.T) {
 			}
 			return err
 		}},
+		{"FindByID of a session with no id row", func(t *testing.T) error {
+			path, found, unlisted, err := FindByID(ctx, db.conn, podSessionID)
+			if err == nil && (!found || !unlisted || path != podSessionFile) {
+				t.Errorf("FindByID = %q, %t, unlisted %t; want %s, found by its name", path, found, unlisted, podSessionFile)
+			}
+			return err
+		}},
 		{"FindByID", func(t *testing.T) error {
-			path, found, err := FindByID(ctx, db.conn, podSessionID)
-			if err == nil && (!found || path != podSessionFile) {
-				t.Errorf("FindByID = %q, %t; want %s", path, found, podSessionFile)
+			if _, err := db.admin.Exec(ctx, "INSERT INTO public.omp_session_files_ids (path, session_id) VALUES ($1, $2)", podSessionFile, podSessionID); err != nil {
+				t.Fatal(err)
+			}
+			path, found, unlisted, err := FindByID(ctx, db.conn, podSessionID)
+			if err == nil && (!found || unlisted || path != podSessionFile) {
+				t.Errorf("FindByID = %q, %t, unlisted %t; want %s through its id row", path, found, unlisted, podSessionFile)
 			}
 			return err
 		}},
 		{"Read", func(t *testing.T) error {
 			content, found, err := Read(ctx, db.conn, podSessionFile)
-			if err == nil && (!found || string(content) != session) {
+			if err == nil && (!found || string(content) != podSession) {
 				t.Errorf("Read = %q, %t; want the row's content", content, found)
 			}
 			return err
 		}},
-		{"Titles", func(t *testing.T) error {
-			titled, err := Titles(ctx, db.conn)
-			if err == nil && (len(titled) != 1 || titled[0].Path != podSessionFile || titled[0].ID != "0001") {
-				t.Errorf("Titles = %+v; want the row's session, %s, with its header's id 0001", titled, podSessionFile)
+		{"List", func(t *testing.T) error {
+			listed, err := List(ctx, db.conn)
+			if want := []Listed{{Path: podSessionFile}}; err == nil && !slices.Equal(listed, want) {
+				t.Errorf("List = %+v; want %+v, the row's session with no title", listed, want)
+			}
+			return err
+		}},
+		{"DescribeHead", func(t *testing.T) error {
+			d, found, err := DescribeHead(ctx, db.conn, podSessionFile)
+			want := Description{ID: podSessionID, Cwd: "/legion/workspaces/cybermonklabs/legion/infra-4108"}
+			if err == nil && (!found || d != want) {
+				t.Errorf("DescribeHead = %+v, %t; want %+v, the row's header", d, found, want)
 			}
 			return err
 		}},
 		{"Import", func(t *testing.T) error {
 			for _, want := range []Outcome{Copied, Identical} {
-				outcome, err := Import(ctx, db.conn, sessionPath, []byte(session), time.Now())
+				outcome, err := Import(ctx, db.conn, sessionPath, []byte(session+imageLine(one)), time.Now())
 				if err != nil {
 					return err
 				}
@@ -417,7 +526,13 @@ func TestNoStatementRunsAnObjectAnotherLoginPlanted(t *testing.T) {
 			return nil
 		}},
 		{"Replace", func(t *testing.T) error {
-			return Replace(ctx, db.conn, claudeTranscript, Absent, []byte(first), time.Now())
+			if err := Replace(ctx, db.conn, claudeTranscript, Absent, []byte(first), time.Now()); err != nil {
+				return err
+			}
+			if id, ok := idOf(t, db.admin, claudeTranscript); !ok || id != "planted" {
+				t.Errorf("Replace left the id row %q, %t; want planted", id, ok)
+			}
+			return nil
 		}},
 		{"Append", func(t *testing.T) error {
 			if err := Append(ctx, db.conn, claudeTranscript, int64(len(first)), []byte(second), time.Now()); err != nil {
@@ -429,6 +544,21 @@ func TestNoStatementRunsAnObjectAnotherLoginPlanted(t *testing.T) {
 			}
 			if parts != 2 {
 				t.Errorf("public.omp_session_files_parts holds %d parts of %s, want Replace's and Append's", parts, claudeTranscript)
+			}
+			if refs, want := refsOf(t, db.admin, claudeTranscript), slices.Sorted(slices.Values([]string{one, two})); !slices.Equal(refs, want) {
+				t.Errorf("Replace and Append left the references %q; want %q", refs, want)
+			}
+			return nil
+		}},
+		{"Replace of a session with an id row and references", func(t *testing.T) error {
+			if err := Replace(ctx, db.conn, claudeTranscript, int64(len(first)+len(second)), []byte("{\"n\":1}\n"), time.Now()); err != nil {
+				return err
+			}
+			if id, ok := idOf(t, db.admin, claudeTranscript); ok {
+				t.Errorf("Replace with content that names no session left the id row %q", id)
+			}
+			if refs := refsOf(t, db.admin, claudeTranscript); len(refs) > 0 {
+				t.Errorf("Replace with content that names no blob left the references %q", refs)
 			}
 			return nil
 		}},
@@ -498,7 +628,7 @@ func TestNoStatementRunsAnObjectAnotherLoginPlanted(t *testing.T) {
 			t.Fatalf("after a transaction whose context ended inside it the connection is closed %t with status %q; "+
 				"want closed, with the status 'T' the server last sent", dead.c.IsClosed(), status)
 		}
-		path, found, err := FindByID(ctx, dead, podSessionID)
+		path, found, _, err := FindByID(ctx, dead, podSessionID)
 		if err != nil || !found || path != podSessionFile {
 			if plant := ranPlant(err); plant != "" {
 				t.Errorf("FindByID on the dead connection's Conn ran %s, which another login planted: %v", plant, err)

@@ -39,7 +39,10 @@ var dispatchReaderNeverRead = []string{
 
 var withheldAfterTheCutover = []string{"passkey_links.token_sha256", "workflow_run_launches.binding_id"}
 
-const readerColumnBeforeTheCutover = "pull_request_heads.ci_read_whole_sha"
+const (
+	readerColumnBeforeTheCutover = "pull_request_heads.ci_read_whole_sha"
+	readerEventHourColumn        = "priority_members.newest_event_hour"
+)
 
 var readerRunReportColumns = []string{
 	"duty_lease_generations.generation",
@@ -189,8 +192,9 @@ func TestTheReadRoleReadsEveryColumnButTheWithheldAtItsMigration(t *testing.T) {
 	}
 	tx := readerTx(t, st)
 	columns := readColumnCensus(t, tx)
-	if unread := unreadColumns(columns); !slices.Equal(unread, []string{readerColumnBeforeTheCutover}) {
-		t.Errorf("reader cannot read %v at the cutover, want %s alone; name non-secret columns in the grant migration", unread, readerColumnBeforeTheCutover)
+	want := []string{readerEventHourColumn, readerColumnBeforeTheCutover}
+	if unread := unreadColumns(columns); !slices.Equal(unread, want) {
+		t.Errorf("reader cannot read %v at the cutover, want %v alone; name non-secret columns in the grant migration", unread, want)
 	}
 	if !columns["schema_migrations.version"] {
 		t.Error("reader cannot read schema_migrations.version after the runner's migrate")
@@ -224,6 +228,18 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 		name string
 		open func(*testing.T) *Store
 	}{
+		{name: "deployed cutover before the search upkeep tables", open: func(t *testing.T) *Store {
+			st := openMigratedTestStore(t, migrationBefore(t, searchUpkeepFirstVersion))
+			if err := migrateSubset(t, t.Context(), st, migrationFiles, func(version int) bool {
+				return version > searchUpkeepLastVersion && version <= readerGrantVersion
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.Migrate(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			return st
+		}},
 		{name: "fresh version order", open: func(t *testing.T) *Store {
 			before := migrationBefore(t, readerGrantVersion)
 			st := openMigratedTestStore(t, before)
@@ -239,6 +255,7 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 				"issue_folds.project_key",
 				"issue_folds.title_folded",
 				"issues_never_appended.key",
+				readerEventHourColumn,
 				"pull_request_heads.commit_keys",
 				"pull_request_heads.commit_keys_base",
 				"pull_request_heads.commit_keys_head",
@@ -285,18 +302,6 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 				t.Errorf("after the late cutover, %s as a member of dispatch_reader: %v", headRead, err)
 			}
 			if err := tx.Rollback(t.Context()); err != nil {
-				t.Fatal(err)
-			}
-			if err := st.Migrate(t.Context()); err != nil {
-				t.Fatal(err)
-			}
-			return st
-		}},
-		{name: "deployed cutover before the search upkeep tables", open: func(t *testing.T) *Store {
-			st := openMigratedTestStore(t, migrationBefore(t, searchUpkeepFirstVersion))
-			if err := migrateSubset(t, t.Context(), st, migrationFiles, func(version int) bool {
-				return version > searchUpkeepLastVersion && version <= readerGrantVersion
-			}); err != nil {
 				t.Fatal(err)
 			}
 			if err := st.Migrate(t.Context()); err != nil {
