@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The description of `dispatch_issue_update`'s `expected_sequence` names the issue read that counts
+  no backlinks, `dispatch api --path '/api/v1/issues/<KEY>?referenced_by_count=none'`.
+time: 2026-12-27T17:00:00Z
+custom:
+  Issue: INFRA-7290

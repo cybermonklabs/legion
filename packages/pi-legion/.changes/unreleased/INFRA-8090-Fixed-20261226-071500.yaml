@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  Real-host plugin tests prepare their ordinary locked cache before running within the existing target deadline. Native extraction and plugin parsing share that deadline, dispose of their watched process groups before validation, and retain finite command output on failure.
-  Real-host rows and cleanup hooks declare their own existing guards to shared cache waits. Target-capped rows keep their manual guard outside the owning Bazel target. Shared-cache tests name a missing flock program locally and fail rather than skip under GitHub Actions; private-build tests do not require flock.
-  A cache-retention failure no longer skips later real-host fixture cleanup. Every remaining resource callback is attempted before the original failure or ordered cleanup failures are reported.
-time: 2026-12-26T07:15:00Z
-custom:
-  Issue: INFRA-8090
