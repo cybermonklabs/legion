@@ -49,15 +49,24 @@ func seedLegionIssue(t *testing.T, database *store.Store, project string, number
 	return key
 }
 
+// seedLegionObservation stores one observation as the intake does (legion/store.go's upsertCurrent
+// and appendHistory): it becomes the field's legion_current row when it is newer, and a row it
+// writes there is also appended to legion_observations, so ReadIssue's probe of the earlier phase
+// rows finds what the intake would have kept, a `null` included.
 func seedLegionObservation(t *testing.T, database *store.Store, project, issue, field, value string, at time.Time) {
 	t.Helper()
-	legionExec(t, database, `insert into legion_current (project, issue_key, field, value, observed_at, changed_at)
+	legionExec(t, database, `with written as (
+		insert into legion_current as kept (project, issue_key, field, value, observed_at, changed_at)
 		values ($1, $2, $3, $4::jsonb, $5, $5)
 		on conflict (project, issue_key, field) do update
 		   set value = excluded.value, observed_at = excluded.observed_at,
-		       changed_at = case when legion_current.value is distinct from excluded.value
-		                         then excluded.observed_at else legion_current.changed_at end
-		 where excluded.observed_at > legion_current.observed_at`, project, issue, field, value, at)
+		       changed_at = case when kept.value is distinct from excluded.value
+		                         then excluded.observed_at else kept.changed_at end
+		 where excluded.observed_at > kept.observed_at
+		returning kept.project, kept.issue_key, kept.field, kept.value, kept.observed_at
+		)
+		insert into legion_observations (project, issue_key, field, value, observed_at, changed_at)
+		select project, issue_key, field, value, observed_at, $5 from written`, project, issue, field, value, at)
 }
 
 func seedLegionRead(t *testing.T, database *store.Store, project string, at time.Time, failure string) {
