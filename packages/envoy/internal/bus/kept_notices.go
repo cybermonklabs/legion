@@ -43,11 +43,15 @@ const keptNoticesPullWait = 500 * time.Millisecond
 // (topology.KeptNoticesDurable) without waiting for more than the stream holds: each one stays the
 // durable's until it is acknowledged (CIMessage.Ack), and comes again after the durable's AckWait
 // when it is not. A durable or stream the hub lacks answers ErrCIPullRefused: the server has no
-// responder for the pull of a durable it does not hold.
+// responder for the pull of a durable it does not hold. A pull while the client has no connection
+// answers ErrReconnecting, as every other read of the expiry pass does.
 func (c *Client) TakeKeptNotices(ctx context.Context, max int) ([]CIMessage, error) {
 	taken, err := c.FetchCIFrom(ctx, topology.KeptNoticesStream, topology.KeptNoticesDurable, max, keptNoticesPullWait)
-	if errors.Is(err, nats.ErrNoResponders) {
+	switch {
+	case errors.Is(err, nats.ErrNoResponders):
 		return taken, fmt.Errorf("%w: %w", ErrCIPullRefused, err)
+	case errors.Is(err, errCINotConnected):
+		return taken, fmt.Errorf("%w: %w", ErrReconnecting, err)
 	}
 	return taken, err
 }
