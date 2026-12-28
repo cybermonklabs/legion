@@ -199,7 +199,7 @@ func runTokens(ctx context.Context, rep *report, o options) error {
 	w.exhaustedRow(ctx)
 	w.cacheExpiryRow(ctx)
 	w.bucketRows(ctx)
-	w.batchRows(ctx, leeToken)
+	w.batchRows(ctx, leeTokenRedControl)
 	w.wholeQueryRow(ctx)
 	if staged != "" {
 		w.rotation(ctx, staged, stagedAt)
