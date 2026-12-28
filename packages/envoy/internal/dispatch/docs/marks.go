@@ -65,9 +65,6 @@ func ActorRef(actor model.Actor) string {
 // MarkWriter names the writer of a mark or of its record. Everybody who opens the document gets both as they are
 // stored, and some may not see the agent, so an agent gets the word that the editor has for a mark without a writer.
 func MarkWriter(actor model.Actor) string {
-	if actor.Kind == "session" {
-		return "unknown"
-	}
 	return ActorRef(actor)
 }
 
