@@ -217,22 +217,31 @@ type directOpenAPIRender struct {
 }
 
 // firstServedOpenAPIReads sends each handler its first GET of the document, which its server
-// answers with its own render (servedOpenAPI.load), and renders each route set directly, all at
-// once. Each first answer must be a 200, as readServedOpenAPI requires.
+// answers with its own render (servedOpenAPI.load), and renders each route set directly. The first
+// handler's read runs at once with the direct renders; the others' reads run at once after its
+// answer is in, as they ran after it one by one, so a server that served a document an earlier
+// server rendered would answer that server's bytes. Each first answer must be a 200, as
+// readServedOpenAPI requires.
 func firstServedOpenAPIReads(t *testing.T, handlers []http.Handler, routeSets ...[]apiRoute) ([]*httptest.ResponseRecorder, []directOpenAPIRender) {
 	t.Helper()
 	responses := make([]*httptest.ResponseRecorder, len(handlers))
 	renders := make([]directOpenAPIRender, len(routeSets))
-	var reads sync.WaitGroup
-	for i, handler := range handlers {
+	var direct, reads sync.WaitGroup
+	for i, routes := range routeSets {
+		direct.Go(func() { renders[i].body, renders[i].err = renderV2OpenAPIDocument(routes) })
+	}
+	read := func(i int) {
 		request := newDispatchRequest(t, http.MethodGet, OpenAPIV2Path, nil, "")
 		responses[i] = httptest.NewRecorder()
-		reads.Go(func() { handler.ServeHTTP(responses[i], request) })
+		reads.Go(func() { handlers[i].ServeHTTP(responses[i], request) })
 	}
-	for i, routes := range routeSets {
-		reads.Go(func() { renders[i].body, renders[i].err = renderV2OpenAPIDocument(routes) })
+	read(0)
+	reads.Wait()
+	for i := 1; i < len(handlers); i++ {
+		read(i)
 	}
 	reads.Wait()
+	direct.Wait()
 	for _, response := range responses {
 		if response.Code != http.StatusOK {
 			t.Fatalf("GET %s answered %d to its first read, want 200", OpenAPIV2Path, response.Code)
