@@ -170,14 +170,13 @@ func (state *startupState) prepareServer() {
 	})
 	waitCounts := func() { waitForJob(countsStopped) }
 	waitPush := state.startPush()
-	sharesStopped := runner.startTrackedJob(jobCallerShares, func() { shares.Run(ctx) })
-	waitShares := func() { waitForJob(sharesStopped) }
+	stopShares := runner.startShares(shares)
 	exitAfterIntakes := func() {
 		cancel()
 		waitIntakes()
 		waitFill()
 		waitCounts()
-		waitShares()
+		stopShares()
 		waitCancel()
 		waitPush()
 		state.stopGitHubRate()
@@ -189,8 +188,17 @@ func (state *startupState) prepareServer() {
 	state.waitFill = waitFill
 	state.waitCounts = waitCounts
 	state.waitPush = waitPush
-	state.waitShares = waitShares
+	state.stopShares = stopShares
 	state.exitAfterIntakes = exitAfterIntakes
+}
+
+func (r *jobRunner) startShares(shares *accesslog.Shares) (stop func()) {
+	ctx, end := context.WithCancel(context.Background())
+	stopped := r.startTrackedJob(jobCallerShares, func() { shares.Run(ctx) })
+	return func() {
+		end()
+		waitForJob(stopped)
+	}
 }
 
 func (state *startupState) serve() {
@@ -203,7 +211,7 @@ func (state *startupState) serve() {
 	registered, ciInstance := &state.registered, state.ciInstance
 	serving, background := state.serving, state.background
 	waitIntakes, waitFill, waitCounts := state.waitIntakes, state.waitFill, state.waitCounts
-	waitShares, waitCancel := state.waitShares, state.waitCancel
+	stopShares, waitCancel := state.stopShares, state.waitCancel
 	outboxStopped := state.outboxStopped
 	sweeper := state.sweeper
 	gitHubReadCopy, reconcile := state.gitHubReadCopy, state.reconcile
@@ -239,7 +247,7 @@ func (state *startupState) serve() {
 				waitIntakes()
 				waitFill()
 				waitCounts()
-				waitShares()
+				stopShares()
 				waitCancel()
 				state.waitPush()
 				slog.Info("dispatch: stopped while waiting for admission to the registry of live server processes")
@@ -294,7 +302,6 @@ func (state *startupState) serve() {
 		appCtx.Architecture().Close()
 		waitFill()
 		waitCounts()
-		waitShares()
 		waitCancel()
 		state.waitPush()
 		waitForJob(deferredIndexesDone)
@@ -304,7 +311,7 @@ func (state *startupState) serve() {
 		state.serveErr = startServing(cancel, state.server, state.listener)
 	}
 	exitDeadline, err := serveUntilStopped(ctx, cancel, state.server, state.serveErr, documentService, database.Pool, background.ArmExit, waitBackground, waitIntakes,
-		deregisterAfterDrain(registration), registration.Lost(), outboxStopped, httpDrain, shutdownProbes(boot.ShutdownProbe))
+		deregisterAfterDrain(registration), stopShares, registration.Lost(), outboxStopped, httpDrain, shutdownProbes(boot.ShutdownProbe))
 	state.exitDeadline = exitDeadline
 	if err != nil {
 		slog.Error("dispatch: serve", "error", err)

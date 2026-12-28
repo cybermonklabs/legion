@@ -884,9 +884,10 @@
 // caller at exactly a tenth is not logged, and a minute with no charge logs nothing.
 //
 // The ledger holds the current minute and the one before. When a boundary passed while the process
-// could not run, each held minute that has ended is logged once, oldest first. A stopping process
-// logs no more lines; the counter holds the time of the minute it did not report. Each process
-// keeps its own ledger, so a caller's share is a share of the process that served it.
+// could not run, each held minute that has ended is logged once, oldest first. A process that is
+// told to stop logs on until it has closed its database connections. The minute in which it closes
+// them has no line; the counter holds that minute's time. Each process keeps its own ledger, so a
+// caller's share is a share of the process that served it.
 //
 // [Operating limits]: https://cybermonklabs.github.io/legion/dispatch/reference/limits/
 package main

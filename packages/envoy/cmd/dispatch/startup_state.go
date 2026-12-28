@@ -129,7 +129,7 @@ type startupState struct {
 	waitFill         func()
 	waitCounts       func()
 	waitPush         func()
-	waitShares       func()
+	stopShares       func()
 	waitCancel       func()
 	stopGitHubRate   func()
 	exitAfterIntakes func()

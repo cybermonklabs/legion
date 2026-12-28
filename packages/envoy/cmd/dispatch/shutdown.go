@@ -77,7 +77,7 @@ func startServing(cancel context.CancelFunc, server *http.Server, listener net.L
 }
 
 func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *http.Server, serveErr <-chan error,
-	documentService *docs.Service, pool *store.Pool, armExit func(time.Time), waitBackground, waitIntakes, deregister func(), lost <-chan error, outboxStopped <-chan struct{}, httpDrain time.Duration, probes silenceBounds) (time.Time, error) {
+	documentService *docs.Service, pool *store.Pool, armExit func(time.Time), waitBackground, waitIntakes, deregister, stopShares func(), lost <-chan error, outboxStopped <-chan struct{}, httpDrain time.Duration, probes silenceBounds) (time.Time, error) {
 	var refused error
 	select {
 	case <-ctx.Done():
@@ -90,6 +90,7 @@ func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *h
 	pool.ArmLeaseExit(exitDeadline)
 	slog.Info("dispatch: shutting down")
 	shutdown(clock.Real(), server, documentService, pool, waitBackground, waitIntakes, deregister, outboxStopped, httpDrain, exitDeadline, probes)
+	stopShares()
 	select {
 	case err := <-serveErr:
 		return exitDeadline, err

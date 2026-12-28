@@ -104,6 +104,8 @@ level=INFO msg="dispatch: caller share" minute=2026-10-25T05:55:00Z caller_kind=
 `share` is the caller's part of that total, worked out before both times are cut to whole milliseconds.
 A request is charged when it ends, so all of its time counts in that minute.
 Each process reports its own minute, so a share is a share of the process that served the caller.
+A process that is told to stop reports each minute that ends before it has closed its database connections.
+The minute in which it closes them has no line, and only the counter holds its time.
 The server's background work is charged to no one, so a low `process_db_ms` does not show that the database is idle.
 
 ## Lock waits

@@ -4,18 +4,29 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log/slog"
+	"net"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -64,6 +75,160 @@ func TestTheServedProcessChargesEachCaller(t *testing.T) {
 			t.Errorf("/metrics carries %d ms for %s, want at least the %d ms of db_ms on its %d lines and less than 1 ms a line more:\n%s\nthe process's output:\n%s",
 				counter, kind, charged[kind], lines[kind], metricLines(scraped, accesslog.CallerDatabaseSeconds), process.Output.String())
 		}
+	}
+}
+
+// TestAStoppingServerLogsTheShareLinesOfEachMinuteThatEndsBeforeItsPoolIsClosed holds the order of
+// the stop: ending the share loop is the last step of serveUntilStopped. A caller spends time in a
+// minute, the server is told to stop inside that minute, and the minute ends while the stop still
+// waits: for a request that holds a statement open past the HTTP drain, or, with every request
+// ended, for a connection that something else took before the pool closes. The minute's line comes
+// in both. The minute in which the pool closes has none.
+//
+// Controls, each a planted edit of serveUntilStopped, after which no loop waits for the minute's
+// end: stopShares called at the signal, and both rows fail; called as waitBackground returns, and
+// both fail; called before deregister, once waitUntilIdle has returned, and the second fails.
+//
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
+func TestAStoppingServerLogsTheShareLinesOfEachMinuteThatEndsBeforeItsPoolIsClosed(t *testing.T) {
+	for _, row := range []struct {
+		name        string
+		requestOpen bool
+	}{
+		{"a request that holds a statement open", true},
+		{"no request open and a connection that something else holds as the pool closes", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			database := storetest.Open(t)
+			var logged cmdtest.LockedBuffer
+			logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
+			minute := time.Date(2026, 12, 28, 13, 20, 0, 0, time.UTC)
+			end := minute.Add(time.Minute)
+			fake := clocktest.New(minute.Add(30 * time.Second))
+			shares := accesslog.NewShares(metrics.New(), fake)
+			stopShares := (&jobRunner{roles: roles.All}).startShares(shares)
+			t.Cleanup(stopShares)
+			fake.AwaitArmedAt(t, "the share loop's first minute boundary", end)
+
+			mux := http.NewServeMux()
+			mux.Handle("/spends", accesslog.HandlerFunc("/spends", func(_ http.ResponseWriter, r *http.Request) {
+				accesslog.Note(r.Context(), accesslog.KindUser, "spender@d.example")
+				accesslog.TimingOf(r.Context()).AddDatabase(600*time.Millisecond, 1)
+			}, shares))
+			mux.Handle("/holds", accesslog.HandlerFunc("/holds", func(w http.ResponseWriter, r *http.Request) {
+				if _, err := database.Pool.Exec(r.Context(), `select count(*) from projects /* the request that outlasts the drain */`); err != nil {
+					http.Error(w, err.Error(), http.StatusInternalServerError)
+				}
+			}, shares))
+			listener, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			get := func(path string) error {
+				request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, "http://"+listener.Addr().String()+path, nil)
+				if err != nil {
+					return err
+				}
+				response, err := http.DefaultClient.Do(request)
+				if err != nil {
+					return err
+				}
+				defer func() { _ = response.Body.Close() }()
+				if body, _ := io.ReadAll(response.Body); response.StatusCode != http.StatusOK {
+					return fmt.Errorf("%s answered %s: %s", path, response.Status, body)
+				}
+				return nil
+			}
+
+			waits := make(chan struct{})
+			var letGo func()
+			waitIntakes, deregister := func() {}, func() {}
+			if row.requestOpen {
+				waitIntakes = func() { close(waits) }
+			} else {
+				deregister = func() {
+					defer close(waits)
+					taken, err := database.Pool.Acquire(context.Background())
+					if err != nil {
+						t.Errorf("take a connection before the pool closes: %v", err)
+						letGo = func() {}
+						return
+					}
+					letGo = taken.Release
+				}
+			}
+			server := &http.Server{Handler: mux}
+			service := docs.New(docs.Deps{Store: database, Events: events.NewBroker()})
+			ctx, signal := context.WithCancel(context.Background())
+			defer signal()
+			stopped := make(chan error, 1)
+			go func() {
+				_, err := serveUntilStopped(ctx, signal, server, startServing(signal, server, listener), service, database.Pool,
+					func(time.Time) {}, func() {}, waitIntakes, deregister, stopShares, nil, nil, quickHTTPDrain, shutdownProbes(0))
+				stopped <- err
+			}()
+			if err := get("/spends"); err != nil {
+				t.Fatal(err)
+			}
+			if row.requestOpen {
+				holder, err := database.Pool.Begin(context.Background())
+				if err != nil {
+					t.Fatalf("begin the transaction that holds projects: %v", err)
+				}
+				defer func() { _ = holder.Rollback(context.Background()) }()
+				if _, err := holder.Exec(context.Background(), `lock table projects in access exclusive mode`); err != nil {
+					t.Fatalf("hold projects: %v", err)
+				}
+				held := make(chan error, 1)
+				go func() { held <- get("/holds") }()
+				testwait.Until(t, "the request's statement to wait on projects", func() (int, bool) {
+					waiting, err := storetest.CountLockWaits(context.Background(), database, "%the request that outlasts the drain%")
+					if err != nil {
+						t.Fatalf("read the lock waits: %v", err)
+					}
+					return waiting, waiting == 1
+				})
+				letGo = func() {
+					if err := holder.Rollback(context.Background()); err != nil {
+						t.Fatalf("let projects go: %v", err)
+					}
+					if err := testwait.Receive(t, "the last request to answer", held); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+
+			signal()
+			testwait.Receive(t, "the stop to reach the wait that outlasts the minute", waits)
+			if armed := fake.Armed(); !slices.Equal(armed, []time.Time{end}) {
+				letGo()
+				t.Fatalf("while the stop waits, the share loop waits for %v, want the end of the minute, %v", armed, end)
+			}
+			fake.Set(end)
+			fake.AwaitArmedAt(t, "the share loop's next minute boundary, armed once its report is out", end.Add(time.Minute))
+			select {
+			case err := <-stopped:
+				t.Fatalf("the server stopped (%v) before what it waits for was let go, so this row proves nothing", err)
+			default:
+			}
+			want := accesslogtest.ShareLine(minute, "person", "spender@d.example", 600, "1.000", 600)
+			requireLine := func(when string) {
+				t.Helper()
+				if lines := accesslogtest.ShareLines(logged.String()); len(lines) != 1 || !strings.HasSuffix(lines[0], want) {
+					t.Errorf("%s, the share lines are %q, want one ending %q", when, lines, want)
+				}
+			}
+			requireLine("while the stop waits")
+
+			letGo()
+			if err := testwait.Receive(t, "the server to stop", stopped); err != nil {
+				t.Fatalf("serveUntilStopped: %v", err)
+			}
+			if armed := fake.Armed(); len(armed) != 0 {
+				t.Errorf("the share loop still waits for %v once the server has stopped", armed)
+			}
+			requireLine("once the server has stopped")
+		})
 	}
 }
 
