@@ -1465,6 +1465,10 @@ Dropping a trigger takes `ACCESS EXCLUSIVE` on `embeddings`, so the script sets 
 
 ## Migrations
 
+**Before this version's migrations first run on a database that a release before `legion-envoy-v51.5.9` created, run the query on the one-time fills below, and go on only when it answers `0`.**
+They run in `envoy-dispatch migrate` (step 2), or, with the step off, in the first start of a server of this version.
+They drop the tables that record the fills, and after that no release can finish a fill.
+
 To run migrations separately from serving, use the new image and the same database, dashboard
 files and configuration that its servers will use:
 
@@ -1527,10 +1531,10 @@ If it does not answer `0`, run `legion-envoy-v51.1.1` on the database until it d
 Give it only settings that it knows: its `migrate` stops at an unknown `DISPATCH_` setting, such as `DISPATCH_ROLES`, before it opens the database.
 A database running an older release must first upgrade to `legion-envoy-v51.1.1` and wait for `0` before upgrading further.
 A failed query does not confirm completion: before `legion-envoy-v51.1.1`, some of the tables may not exist yet.
-A release before `legion-envoy-v51.5.9` still reads the tables after its fills have finished, so its searches fail once this version's `migrate` has dropped them.
+A release before `legion-envoy-v51.5.9` still reads the tables after its fills have finished, so its searches can fail once this version's `migrate` has dropped them.
 Stop that release before you run `migrate`, or roll out `legion-envoy-v51.5.9` in between: it reads none of the tables and keeps them.
 The migration that drops the tables does not check the fills.
-If a release that drops them has already run on unfinished fills, no release can finish the fills there: go back to the backup from before the upgrade.
+If a release that drops them has already run on unfinished fills, no release can finish the fills there: go back to the backup from before the upgrade, and raise its event ids first, as below.
 A backup taken before the fills finished needs `legion-envoy-v51.1.1` first too, and the auto-deployer starts the newest image without asking.
 
 ```sql
@@ -1547,6 +1551,17 @@ select (select count(*) from session_titles_backfill)
 ```
 
 Otherwise searches, issue lists, priorities, session names, the Legion board and Legion facts leave out or misreport the rows a fill had not reached.
+
+**Before `legion-envoy-v51.1.1` or `legion-envoy-v51.5.9` starts on a restored database, raise its event ids by hand.**
+This version raises them at each start ([Restoring the database](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/docs/gcp-dispatch-operations.md#restoring-the-database)), and those two do not.
+New events would then get ids that were in use after the backup, and Envoy drops such an event as a repeat for up to 72 hours, with no error.
+Stop every Dispatch process, restore the database, and run:
+
+```sql
+select setval('public.events_id_seq',
+  greatest(last_value, (extract(epoch from clock_timestamp()) * 1000)::bigint))
+from public.events_id_seq;
+```
 
 `migrate` also fails when it cannot count the asks outside `asks_anchor_artifact_id`; a start with
 the step off only logs a warning for that count.
