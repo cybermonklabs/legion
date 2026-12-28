@@ -321,7 +321,7 @@ func openConnections(ctx context.Context, client *telemetry.Client) error {
 	if err != nil {
 		return err
 	}
-	if open = strings.TrimSpace(open); open != "0" {
+	if open = strings.TrimSpace(open); open != "never" {
 		return fmt.Errorf("%s fetches and HTTP sessions are open", open)
 	}
 	return nil
