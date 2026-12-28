@@ -99,7 +99,8 @@ A test that measures an issuer's or a broker's answer, not these bounds, must no
 
 - A test that runs the real `cipherd` binary gives it `BROKER_TEST_GIVE_UP`, the written form of `clock.DeadlineAt(testwait.GiveUpAt(t))`, on the `cipher_test_time_unit` build (`brokerGivingUp` in `cmd/cipherd`'s tests).
   The binary gives that give-up to the approval page's code flow, the sign-in client check, the Google and GitHub key sources, the Kubernetes provider's issuer set (`boot.Settings.WithWaitArm`), the exchange's keys deadline, and the API server's clock, whose `WithTimeout` arms the route bounds, the machine-login page's member-kind read and the edge health ping.
-  Its minters' attempts and revocations end there as well (`secrets.Retry.Deadline`), but a Slack login keeps its own limits: the binary sets no `SlackLogin.WaitArm`.
+  Its minters' attempts and revocations end there as well (`secrets.Retry.Deadline`).
+  A Slack login's attempts end there too, but the limits around them stay (25 s for a refresh, 5 s for `auth.test`): the binary sets no `SlackLogin.WaitArm`.
   The same admitted process clock covers the judge's exchange, Dispatch and access-account HTTP clients, the internal token sender, the startup aggregate and both standalone `judge-dispatch-check` invocations.
   Nil keeps the three 10 s `Client.Timeout` values, the sender's 30 s `tradeTimeout` and the startup aggregate's 80 s context.
   Armed clocks receive the same requested 10 s, 30 s and 80 s expressions, but an absolute give-up replaces those spans and `none` adds no deadline.

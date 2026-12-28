@@ -413,10 +413,11 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	}
 	enr.Sessions = oauthstore.New(st.Pool)
 
+	clk := clocktest.TimeoutsAtGiveUp(t, clock.Real())
 	reqMachine := &requests.Machine{
 		Store: st, Policy: cur, Secrets: secretStore, PendingTTL: 12 * time.Hour,
 		Audience: srv.URL, EdgeAudience: edgeURL, Skew: time.Minute, Replay: enr.Replay, Minters: config.minters,
-		Persons: enr, Subjects: identities, Issuers: booted.Issuers,
+		Persons: enr, Subjects: identities, Issuers: booted.Issuers, Clock: clk,
 	}
 	reqMachine.Chain = requests.NewChainVerifier(st, srv.URL, time.Minute, reqMachine.Policy)
 	if config.startAirlock != nil {
@@ -470,7 +471,7 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		Policy: cur, SecretsStore: storeName, SecretsPrefix: prefix, SettingsFields: storeFields,
 		Approval: NewApprovalPage(t, SignIn(issuer, podKey), srv.URL, st, reqMachine, WithApprovalHold(gate)),
 		Hold:     gate,
-		Clock:    clocktest.TimeoutsAtGiveUp(t, clock.Real()),
+		Clock:    clk,
 	}
 	if config.rereadBudget != nil {
 		deps.RereadRate = api.NewRereadRate(*config.rereadBudget, slog.Default())

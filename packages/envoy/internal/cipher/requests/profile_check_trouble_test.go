@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -134,18 +135,27 @@ func TestNarrowingCheckTroubleLetsTheRequestThroughAndTheReleaseRefuses(t *testi
 			trouble: func(t *testing.T, f *profileFixture) {
 				fake := clocktest.New(time.Now())
 				f.onClock(t, fake)
-				f.NarrowingCheckBudget, f.NarrowingCheckMint = 2*time.Minute, time.Minute
 				held := make(chan struct{})
 				t.Cleanup(func() { close(held) })
-				f.stand.answersTokensWith(func(w http.ResponseWriter, _ int) bool {
-					fake.Advance(time.Minute)
+				f.stand.answersTokensWith(func(w http.ResponseWriter, nth int) bool {
+					if nth == 1 {
+						asked, armed := fake.Now(), fake.Armed()
+						for limit, end := range map[string]time.Duration{"one mint": 5 * time.Second, "the whole check": 10 * time.Second} {
+							if !slices.ContainsFunc(armed, asked.Add(end).Equal) {
+								t.Errorf("at the check's first mint, %s, the clock holds the ends %s; want %s to end after %s", asked, armed, limit, end)
+								w.WriteHeader(http.StatusInternalServerError)
+								return true
+							}
+						}
+					}
+					fake.Advance(5 * time.Second)
 					<-held
 					w.WriteHeader(http.StatusInternalServerError)
 					return true
 				})
 			},
 			reason:       "the check's time ran out, or its caller went away, before GitHub answered",
-			releaseBound: time.Minute,
+			releaseBound: 5 * time.Second,
 			want:         requests.ErrMintFailed,
 			status:       "502 MINT_FAILED",
 		},

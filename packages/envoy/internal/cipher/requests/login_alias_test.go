@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -171,8 +172,8 @@ func TestSlackLoginAliasKeepsTheExistingGrantAndRefreshChain(t *testing.T) {
 
 	var refreshes atomic.Int32
 	const access = "xoxe.xoxp-fixture-access"
-	releaseCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
+	releaseCtx := testwait.Context(t)
+	arm := testwait.BoundArm(t)
 	resumeRefresh := make(chan struct{})
 	waiting := make(chan struct{})
 	reportWait := sync.OnceFunc(func() { close(waiting) })
@@ -183,7 +184,7 @@ func TestSlackLoginAliasKeepsTheExistingGrantAndRefreshChain(t *testing.T) {
 			if bound == 15*time.Second {
 				reportWait()
 			}
-			return context.WithTimeout(ctx, bound)
+			return arm(ctx, bound)
 		},
 		HTTP: &http.Client{Transport: fixtureSlackTransport(func(req *http.Request) (*http.Response, error) {
 			var body string

@@ -1,8 +1,9 @@
 kind: Fixed
 body: |-
-  The broker's tests that mint a token no longer fail because their stand-in for the token's issuer
-  took more than 5 s to answer. A call that Cloud KMS's stand-in never answers now fails its own test,
-  and no longer ends the whole test binary.
+  The broker's tests no longer fail on a machine that is slow for more than 5 s while a token is
+  minted or a request's profile is checked before a person is asked, or for more than 30 s while the
+  Slack login's test waits for `agent-secrets`. A call that Cloud KMS's stand-in never answers now
+  fails its own test, and no longer ends the whole test binary.
 time: 2026-12-28T12:30:00Z
 custom:
   Issue: INFRA-8088
