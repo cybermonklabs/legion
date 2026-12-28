@@ -80,6 +80,13 @@ func TestVerdictTimeFromFile(t *testing.T) {
 		{"peer-gap-rewritten-before-midnight", 1, "#12 read unread at 2026-12-07T23:59:52Z in a gap in another pull request's facts, before its peer_read_until 2026-12-08T00:05:00Z, and App 5341240's merge-window:held unlabeled at 2026-12-07T23:59:57Z came before its next decision: the gap keeps the label"},
 		{"peer-gap-write-after-deadline", 0, "PASS: verdict-time"},
 		{"peer-gap-write-before-deadline", 1, "#12 read unread at 2026-12-07T14:00:01Z in a gap in another pull request's facts, before its peer_read_until 2026-12-07T14:05:00Z, and App 5341240's merge-window:held unlabeled at 2026-12-07T14:04:59Z came before its next decision: the gap keeps the label"},
+		{"label-closer-next-day-own-trigger", 0, "PASS: verdict-time"},
+		{"label-closer-next-day-write-second-before", 0, "PASS: verdict-time"},
+		{"peer-gap-next-day-own-trigger", 1, "#12 read unread at 2026-12-07T23:59:52Z in a gap in another pull request's facts, before its peer_read_until 2026-12-08T00:05:00Z, and App 5341240's merge-window:held unlabeled at 2026-12-08T00:00:02Z came before its next decision: the gap keeps the label"},
+		{"label-read-closer-decided-after-limit", 1, "#12 stayed held at 2026-12-07T17:10:02Z while merge-window:held did not match it, and no merge-window:held labeled by App 5341240 follows it in its timeline before its free decision at 2026-12-09T00:05:03Z"},
+		{"label-read-closer-decided-before-limit", 1, "#12 stayed held at 2026-12-07T17:10:02Z while merge-window:held did not match it, and no merge-window:held labeled by App 5341240 follows it in its timeline before its free decision at 2026-12-08T23:59:59.9Z"},
+		{"label-write-at-read-limit", 3, "#12's held decision at 2026-12-07T17:10:02Z cannot tell whether App 5341240's merge-window:held labeled at 2026-12-09T00:00:00Z came before the decisions from 2026-12-09T00:00:00Z on, which it does not read"},
+		{"label-write-second-before-read-limit", 0, "PASS: verdict-time"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
