@@ -1,6 +1,7 @@
 """Small controls for the Bun syntax and comparison checks; no test bodies are run."""
 
 import contextlib
+import copy
 import io
 import json
 import os
@@ -382,6 +383,182 @@ class BunTimeoutTest(TestCase):
             self.assertIn("test/worker-clock.ts:1: Bun default", errors)
             self.assertIn("timeout must be a positive integer literal, got bound", errors)
             self.assertIn("timeout rose from 50000 to 55000 ms", errors)
+
+    def test_a_declaration_moved_from_a_deleted_file_keeps_its_limit(self):
+        compiler = (
+            Path(os.environ["TEST_SRCDIR"], os.environ["BUN_TIMEOUT_TYPESCRIPT_RUNFILE"])
+            if "BUN_TIMEOUT_TYPESCRIPT_RUNFILE" in os.environ
+            else Path(os.environ["BUN_TIMEOUT_TYPESCRIPT"])
+        ).resolve()
+
+        def graph(files, timeout):
+            args = ["$(rlocationpath @bun//:bun)", "members", "test", "--junit", "--", "bun", "test"]
+            args += [f"--timeout={timeout}"] if timeout else []
+            return RuleGraph([json.dumps({"type": "RULE", "rule": {
+                "name": f"//test:{file.split('.')[0]}", "ruleClass": "sh_test",
+                "ruleInput": [f"//test:{file}"],
+                "attribute": [{"name": "args", "stringListValue": args}],
+            }}) for file in files])
+
+        def source(default, *rows):
+            return (
+                'import {beforeEach, setDefaultTimeout, test} from "bun:test";\n'
+                f"setDefaultTimeout({default});\nbeforeEach(() => {{}});\n" + "".join(rows)
+            )
+
+        def row(name, timeout=""):
+            return f'test("{name}", () => {{}}{timeout});\n'
+
+        def rose(file, line, kind, key, before, after):
+            return f"test/{file}:{line}: Bun {kind} {key}: timeout rose from {before} to {after} ms or is not listed"
+
+        default, hook, one, two = '["setDefaultTimeout",1]', '["beforeEach",1]', '["one",1]', '["two",1]'
+        old = {"old.test.ts": source("60_000", row("one"), row("two"))}
+        split = {"a.test.ts": source("60_000", row("one")), "b.test.ts": source("60_000", row("two"))}
+        older = {**old, "older.test.ts": source("60_000", row("two"))}
+        renamed = 'import {test} from "bun:test";\ntest("two", () => {});\n'
+        opaque = source("60_000", row("two", ", wait()"))
+        guarded = 'import {{setDefaultTimeout, test}} from "bun:test";\n{}setDefaultTimeout(50_000);{}\ntest("g", () => {{}});\n'
+        rebound = (
+            'import {{{} as setup, setDefaultTimeout, test}} from "bun:test";\n'
+            'setDefaultTimeout(40_000);\nsetup(() => {{ 1; }});\ntest("r", () => {{}});\n'
+        )
+        skipped = (
+            'import {{describe, setDefaultTimeout, test}} from "bun:test";\nsetDefaultTimeout(30_000);\n'
+            '{}("scope", () => {{\n  test("s", () => {{}});\n}});\n'
+        )
+        untouched = {"u.test.ts": renamed, "old.test.ts": source("60_000", row("two"))}
+        scenarios = [
+            ("a true move, each new file with its own default and hook", old, split, {}, []),
+            ("an added declaration with a changed value", old, {
+                "a.test.ts": source("90_000", row("one")),
+                "b.test.ts": source("60_000", row("two", ", 90_000")),
+            }, {}, [
+                rose("a.test.ts", 2, "default", default, 5000, 90000),
+                rose("a.test.ts", 3, "hook", hook, 60000, 90000),
+                rose("a.test.ts", 4, "row", one, 60000, 90000),
+                rose("b.test.ts", 2, "default", default, 5000, 60000),
+                rose("b.test.ts", 3, "hook", hook, 5000, 60000),
+                rose("b.test.ts", 4, "row", two, 5000, 90000),
+            ]),
+            ("a second copy of a row or of a default, and new files that copy the default beside new rows", old, {
+                "a.test.ts": source("60_000", row("one"), row("two")) + "setDefaultTimeout(60_000);\n",
+                "b.test.ts": source("60_000", row("two")),
+                "c.test.ts": source("60_000", row("new")),
+                "d.test.ts": source("60_000", row("x", ", 5_000")),
+            }, {}, [
+                rose("a.test.ts", 6, "default", '["setDefaultTimeout",2]', 5000, 60000),
+                *(rose(file, 2, "default", default, 5000, 60000) for file in ("b.test.ts", "c.test.ts", "d.test.ts")),
+                *(rose(file, 3, "hook", hook, 5000, 60000) for file in ("b.test.ts", "c.test.ts", "d.test.ts")),
+                rose("b.test.ts", 4, "row", two, 5000, 60000),
+                rose("c.test.ts", 4, "row", '["new",1]', 5000, 60000),
+            ]),
+            ("the old file kept untouched", old, {**old, **split}, {}, None),
+            ("a declaration held by two deleted files", older, split, {}, None),
+            ("a declaration held by two deleted files, one with first-adoption table bounds", older, split,
+             {"tables": {"test/older.test.ts": {("x", 1): 1}}}, None),
+            ("a declaration also held by a changed file that stays",
+             {**old, "kept.test.ts": source("60_000", row("two"), row("stays"))},
+             {**split, "kept.test.ts": source("60_000", row("stays"))}, {}, None),
+            ("a deleted file with first-adoption table bounds", old, split,
+             {"tables": {"test/old.test.ts": {("x", 1): 1}}}, None),
+            ("a renamed file under a 60 s command default", {"old.test.ts": renamed}, {"new.test.ts": renamed},
+             {"timeout": 60_000}, []),
+            ("a moved timeout that is not a literal", {"old.test.ts": opaque}, {"b.test.ts": opaque}, {},
+             [f"test/b.test.ts:4: Bun row {two}: timeout must be a positive integer literal, got wait()"]),
+            ("a guarded default, a rebound hook and a skipped describe", {
+                "g.test.ts": guarded.format("if (false) { ", " }"),
+                "r.test.ts": rebound.format("beforeAll"),
+                "s.test.ts": skipped.format("describe.skip"),
+            }, {
+                "g2.test.ts": guarded.format("", ""),
+                "r2.test.ts": rebound.format("beforeEach"),
+                "s2.test.ts": skipped.format("describe"),
+            }, {}, [
+                rose("g2.test.ts", 2, "default", default, 5000, 50000),
+                rose("g2.test.ts", 3, "row", '["g",1]', 5000, 50000),
+                rose("r2.test.ts", 3, "hook", hook, 5000, 40000),
+                rose("s2.test.ts", 2, "default", default, 5000, 30000),
+                rose("s2.test.ts", 4, "row", '["scope","s",1]', 5000, 30000),
+            ]),
+            ("a row held by an untouched file and a deleted file moves", untouched,
+             {"u.test.ts": renamed, "n.test.ts": source("60_000", row("two"))}, {}, []),
+            ("the same copy with a 61 s limit", untouched,
+             {"u.test.ts": renamed, "n.test.ts": source("60_000", row("two", ", 61_000"))}, {}, None),
+        ]
+        parsed = {}
+
+        def shared_parse(inputs, compiler):
+            missing = list(dict.fromkeys(tuple(value) for value in inputs.values() if tuple(value) not in parsed))
+            if missing:
+                answers = parse_sources({str(i): list(value) for i, value in enumerate(missing)}, compiler)
+                parsed.update((value, answers[str(i)]) for i, value in enumerate(missing))
+            return {key: copy.deepcopy(parsed[tuple(value)]) for key, value in inputs.items()}
+
+        shared_parse({
+            f"{name}:{file}": [f"test/{file}", text]
+            for name, base, head, _, _ in scenarios for file, text in {**base, **head}.items()
+        }, compiler)
+        commit = [
+            "git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+            "-c", "core.hooksPath=/dev/null", "commit", "-qm", "comparison base", "--no-gpg-sign", "--allow-empty",
+        ]
+        results = {}
+        with (
+            TemporaryDirectory(dir=os.environ.get("TEST_TMPDIR")) as directory,
+            contextlib.chdir(directory),
+            mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "false"}),
+            mock.patch("casecap.bun_timeouts.parse_sources", side_effect=shared_parse),
+        ):
+            local_compiler = Path("node_modules/typescript/lib/typescript.js")
+            local_compiler.parent.mkdir(parents=True)
+            local_compiler.symlink_to(compiler)
+            for name in ("bazel/casecap/bun_timeouts.py", "bazel/test-case-exceptions.tsv", "test/.keep"):
+                Path(name).parent.mkdir(parents=True, exist_ok=True)
+                Path(name).write_text("")
+            subprocess.run(["git", "init", "-q", "--template="], check=True)
+            subprocess.run(["git", "add", "--", "bazel", "test"], check=True)
+            for name, base, head, options, expected in scenarios:
+                for file in Path("test").glob("*.test.ts"):
+                    file.unlink()
+                for file, text in base.items():
+                    Path(f"test/{file}").write_text(text)
+                subprocess.run(["git", "add", "-A", "--", "test"], check=True)
+                subprocess.run(commit, check=True)
+                for file in base.keys() - head.keys():
+                    Path(f"test/{file}").unlink()
+                for file, text in head.items():
+                    Path(f"test/{file}").write_text(text)
+                subprocess.run(["git", "add", "-A", "--", "test"], check=True)
+                problems = []
+                bounds = (
+                    mock.patch("casecap.bun_timeouts.bootstrap_table_bounds", return_value=options["tables"])
+                    if "tables" in options else contextlib.nullcontext()
+                )
+                with contextlib.redirect_stdout(io.StringIO()), bounds:
+                    check(graph(head, options.get("timeout")), "HEAD", graph(base, options.get("timeout")), problems)
+                results[name] = problems
+        for name, _, _, _, expected in scenarios:
+            if expected is not None:
+                with self.subTest(case=name):
+                    self.assertEqual(sorted(results[name]), sorted(expected))
+        no_move = {
+            "the old file kept untouched": [rose("a.test.ts", 2, "default", default, 5000, 60000)],
+            "a declaration held by two deleted files": [rose("a.test.ts", 2, "default", default, 5000, 60000)],
+            "a declaration held by two deleted files, one with first-adoption table bounds": [
+                rose("a.test.ts", 2, "default", default, 5000, 60000),
+            ],
+            "a declaration also held by a changed file that stays": [],
+            "a deleted file with first-adoption table bounds": [rose("a.test.ts", 2, "default", default, 5000, 60000)],
+        }
+        for name, also in no_move.items():
+            with self.subTest(case=name):
+                for problem in [rose("b.test.ts", 4, "row", two, 5000, 60000), *also]:
+                    self.assertIn(problem, results[name])
+                if name != "the old file kept untouched" and name != "a deleted file with first-adoption table bounds":
+                    self.assertNotIn(one, "\n".join(results[name]))
+        with self.subTest(case="the same copy with a 61 s limit"):
+            self.assertIn(rose("n.test.ts", 4, "row", two, 5000, 61000), results["the same copy with a 61 s limit"])
 
     def test_only_static_census_rejects_stale_rows(self):
         path = "web/sample.test.ts"

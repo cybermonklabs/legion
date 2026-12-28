@@ -430,13 +430,14 @@ def effective(calls, command_default, target, *, previous):
         yield call, timeout if bound is None else bound
 
 
-def compare_sources(path, prior, current, commands, caps, problems, *, table_bounds=None):
+def compare_sources(path, prior, current, commands, caps, problems, *, table_bounds=None, moved=None):
     if not commands:
         commands = [("", DEFAULT_MS, DEFAULT_MS)]
     comparisons = [
         (
             target,
-            {site(item): value for item, value in effective(prior, before, target, previous=True)},
+            moved_values(moved or {}, target, after)
+            | {site(item): value for item, value in effective(prior, before, target, previous=True)},
             {site(item): value for item, value in effective(current, after, target, previous=False)},
             after,
         )
@@ -667,6 +668,71 @@ def site(call):
     return call["kind"], call["key"]
 
 
+def declaration(call):
+    return call["kind"], tuple(json.loads(call["key"])[:-1]), call["text"], call["context"]
+
+
+def allocate_moves(added, deleted, kept, unusable=frozenset()):
+    holders = defaultdict(list)
+    for path, calls in sorted(deleted.items()):
+        for index, call in enumerate(calls):
+            holders[declaration(call)].append((path, index))
+    blocked = {declaration(call) for calls in kept.values() for call in calls}
+
+    def holder(call, taken):
+        found = holders.get(declaration(call), [])
+        paths = {path for path, _ in found}
+        if declaration(call) in blocked or len(paths) != 1 or paths & unusable:
+            return None
+        return next((item for item in found if item not in taken), None)
+
+    used, moves, sources = set(), {}, {}
+    for path, calls in sorted(added.items()):
+        rows = [call for call in calls if call["kind"] not in ("default", "hook")]
+        sources[path] = set()
+        for call in rows:
+            found = holder(call, used)
+            if found is None:
+                sources[path].add(None)
+                continue
+            used.add(found)
+            sources[path].add(found[0])
+            moves.setdefault(path, {})[site(call)] = (deleted[found[0]], found[1])
+    for path, calls in sorted(added.items()):
+        if None in sources[path] or len(sources[path]) > 1:
+            continue
+        used_here = set()
+        for call in calls:
+            if call["kind"] not in ("default", "hook"):
+                continue
+            found = holder(call, used_here)
+            if found is None or (sources[path] and found[0] not in sources[path]):
+                continue
+            used_here.add(found)
+            moves.setdefault(path, {})[site(call)] = (deleted[found[0]], found[1])
+    return moves
+
+
+def moved_values(moved, target, after):
+    values, cache = {}, {}
+    for key, (calls, index) in moved.items():
+        if id(calls) not in cache:
+            cache[id(calls)] = prior_values(calls, target)
+        values[key] = max(cache[id(calls)][index], after)
+    return values
+
+
+def prior_values(calls, target):
+    timeout, values = DEFAULT_MS, []
+    for call in calls:
+        bound = call.get("map", {}).get(target) if call.get("map") is not None else call["literal"]
+        if bound is None:
+            bound = call.get("resolved")
+        if call["kind"] == "default" and bound is not None and call.get("topLevel"):
+            timeout = bound
+        values.append(timeout if bound is None else bound)
+    return values
+
 
 def literal_rows(answer):
     """The rows a scanned file registers under a literal name, or None where the file registers a
@@ -808,9 +874,17 @@ def check(graph, base, previous_graph, problems, preloaded=None, rejected=frozen
             if target not in new_targets and new_limit > old_limit:
                 problems.append(f"{target}: inherited Bun default rose from {old_limit} to {new_limit} ms")
             effective.append((target, directory, words, old_dir, old_words, old_limit, new_limit, members))
+        deleted = {path: scanned[key]["calls"] for path, key in before_ids.items() if path not in head_files}
+        kept = {
+            path: scanned[key]["calls"] for path, key in before_ids.items() if path in head_files and path in changed
+        }
         checked = after_ids if scope is None else {
             path: key for path, key in after_ids.items() if path in scope
         }
+        moves = allocate_moves(
+            {path: scanned[key]["calls"] for path, key in checked.items() if path not in old_files}, deleted, kept,
+            {path for path in deleted if old_tables.get(path)},
+        ) if deleted else {}
         for path, key in checked.items():
             current = scanned[key]
             prior = scanned.get(before_ids.get(path), {"calls": [], "problems": []})
@@ -833,6 +907,7 @@ def check(graph, base, previous_graph, problems, preloaded=None, rejected=frozen
             compare_sources(
                 path, prior["calls"], current["calls"], sorted(comparisons), caps, problems,
                 table_bounds=old_tables.get(path),
+                moved=moves.get(path),
             )
         for path in changed & by_file.keys():
             prior = literal_rows(scanned.get(before_ids.get(path)))
