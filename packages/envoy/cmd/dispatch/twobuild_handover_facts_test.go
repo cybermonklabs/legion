@@ -301,9 +301,13 @@ func handoverRollHold(t *testing.T, ctx context.Context, b *twoBuilds, dsn strin
 	return key, handoverRollHoldOf(t, ctx, dsn, key)
 }
 
+// handoverRollStepBound is how long the test waits for the migrate run to reach a step it watches
+// for before it fails, naming what every connection was doing.
+const handoverRollStepBound = 90 * time.Second
+
 func handoverRollAwaitFillWait(t *testing.T, b *twoBuilds, run *cmdtest.Process) {
 	t.Helper()
-	testwait.Eventually(t, "the fill's batch to wait on the held issue", func() bool {
+	if !testwait.Holds(handoverRollStepBound, 50*time.Millisecond, func() bool {
 		select {
 		case <-run.Exited:
 			t.Fatalf("%v exited before its fill waited on the held issue:\n%s", run.Cmd.Args, run.Output.String())
@@ -311,7 +315,43 @@ func handoverRollAwaitFillWait(t *testing.T, b *twoBuilds, run *cmdtest.Process)
 		}
 		return migrateRead[int](t, b.database, `select count(*) from pg_stat_activity where datname = current_database()
 			and application_name = $1 and `+lockwaittest.WaitingOn("transactionid")+` and query like '%for no key update%'`, handoverRollMigrateApp) == 1
-	})
+	}) {
+		t.Fatalf("the fill's batch did not wait on the held issue within %s; %s", handoverRollStepBound, handoverRollState(t, b, run))
+	}
+}
+
+// handoverRollSessions names each client connection of the test's database: its application, its
+// state, what it waits on and which connections block it, how long its transaction has been open,
+// and its statement.
+const handoverRollSessions = `
+	select coalesce(array_agg(format('pid %s (%s) %s, waits on %s, blocked by %s, transaction open %s: %s',
+	       a.pid, coalesce(nullif(a.application_name, ''), '-'), coalesce(a.state, '-'),
+	       coalesce(a.wait_event_type || '/' || a.wait_event, 'nothing'), pg_blocking_pids(a.pid)::text,
+	       coalesce(date_trunc('milliseconds', clock_timestamp() - a.xact_start)::text, 'no'),
+	       left(regexp_replace(a.query, '\s+', ' ', 'g'), 240)) order by a.pid), '{}')
+	  from pg_stat_activity a
+	 where a.datname = current_database() and a.pid <> pg_backend_pid() and a.backend_type = 'client backend'`
+
+// handoverRollWaits names each lock a connection of the test's database waits for.
+const handoverRollWaits = `
+	select coalesce(array_agg(format('pid %s waits for %s (%s) on %s', l.pid, l.mode, l.locktype,
+	       coalesce(l.relation::regclass::text, l.transactionid::text, l.virtualxid, '-')) order by l.pid), '{}')
+	  from pg_locks l
+	 where not l.granted and (l.database is null or l.database = (select oid from pg_database where datname = current_database()))`
+
+// handoverRollState is, for a failure's message, what each connection of the test's database does
+// and waits on, the newest migration applied, and the end of the migrate run's output.
+func handoverRollState(t *testing.T, b *twoBuilds, run *cmdtest.Process) string {
+	t.Helper()
+	sessions := migrateRead[[]string](t, b.database, handoverRollSessions)
+	waits := migrateRead[[]string](t, b.database, handoverRollWaits)
+	newest := migrateRead[int64](t, b.database, `select coalesce(max(version), 0)::bigint from schema_migrations`)
+	output := run.Output.String()
+	if len(output) > 8000 {
+		output = "..." + output[len(output)-8000:]
+	}
+	return fmt.Sprintf("the newest applied migration is %d; the connections:\n  %s\nthe locks they wait for:\n  %s\nthe end of the migrate run's output:\n%s",
+		newest, strings.Join(sessions, "\n  "), strings.Join(waits, "\n  "), output)
 }
 
 func handoverRollCursor(t *testing.T, b *twoBuilds) string {
