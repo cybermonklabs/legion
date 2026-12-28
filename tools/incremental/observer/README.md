@@ -47,6 +47,23 @@ for the others.
 What this does not tell: what a unit left in the memory of the process, such as a module that it loaded. The plug-in has to
 ask a question for that.
 
+### Where a program's start ends
+
+A program uses some files only because it starts: its own binary, or the files of the container from which the runtime of Go
+counts the processors. If the client answers for those itself (`starts` in `Watched::seen`), the program says where its
+start ends, by a look at `$INCREMENTAL_MARK/ready/<name>` right before the unit's own code. `Seen::at_start` then has each of
+these files that was used only before that look. It leaves a file out if
+
+- a call named it after the look: to open it, to look at it, or to run it as a program once more, in this process or in one
+  below it;
+- it was open at the look, since a read of an open file does not stop. A program whose runtime keeps such a file open has to
+  put something else in its place first;
+- the look never came, or came from a process that is not below the one that made the begin mark.
+
+Only the first look of a process counts. By another name of the file, such as a link, a later use is a question about that
+name, and nothing hides it. What the start left in memory is not told apart, so the look has to come before any code of the
+unit.
+
 ## What the client has to say
 
 None of it is about a language (`Settings`):
@@ -66,6 +83,12 @@ None of it is about a language (`Settings`):
   Each Go program reads `/proc/self/cgroup`, `/proc/self/mountinfo` and the group's `cpu.max` as it starts. They hold the
   numbers of the container, so without that no record of a Go program holds in another container. For `uname` and
   `hostname` the same is true of another machine. `plug-in` is for a program that only hands out the work (above).
+
+Each limit of a process is a question of its own (`host`: `limit nofile`, `limit stack`). Those that the kernel holds a
+process to without being asked are in every record. The others are in a record only if the work asked for them: the kernel
+makes `limit sigpending` and `limit nproc` from the size of the machine, so a record that always had them would not hold on
+another one. If such a limit refuses a call, such as a fork, the record does not say so (`NEVER_SEEN`). `LIMITS` in
+`src/answer.rs` says which is which.
 
 A file that a unit looked for, did not find and then made stays a question (`nothing` was there), unless the client calls it
 a result. So a unit that keeps a cache runs a second time before it is kept: the first run made the cache, and the second
@@ -88,7 +111,10 @@ Three things are different for the work when it is watched:
 - A program gets no rights from its file (set-user-ID, capabilities), since the filter needs that. It is a named gap.
 - A signal can end a call that never fails for that else, such as a look at a path, if it comes before the recorder has
   taken the call. If its handler has `SA_RESTART`, the kernel makes the call again and nobody notices. Else the program
-  sees `EINTR`, and that is a named gap (`signal`). In Python, `signal.siginterrupt(number, False)` sets the flag.
+  sees `EINTR`, and that is a named gap (`signal`). In Python, `signal.siginterrupt(number, False)` sets the flag. The
+  recorder knows it from the kernel's numbers of the held calls, which count such a call too. The end of a thread stops as
+  well, so that a number also follows the last call. So such a signal can also end the call `exit_group`, in the moment before
+  the recorder takes it. A program with glibc then dies with `SIGSEGV`, and the record has the gap.
 
 ## Try it
 

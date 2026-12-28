@@ -1,7 +1,7 @@
 //! What a program learns from other processes and from the machine, by calls that look as if they brought nothing in.
 
-use super::{Case, both, case, changed, file, gap, has, hold, link, odd, remove, serve, sh};
-use crate::Want;
+use super::{Case, both, case, changed, file, free_port, gap, has, hold, link, odd, once_ready, remove, serve, sh};
+use crate::{Input, Want};
 use std::fs;
 use std::os::unix::net::UnixListener;
 
@@ -25,7 +25,15 @@ pub fn cases() -> Vec<Case> {
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let taken = port.local_addr().unwrap().to_string();
     hold(port);
-    let shared = shared_listener();
+    let shared = shared_listener(0);
+    let (joined, replaced) = (free_port(), free_port());
+    let join = |address: &str| {
+        let port = address.rsplit(':').next().unwrap().parse().unwrap();
+        once_ready(move |d| {
+            shared_listener(port);
+            fs::write(d.join("joined"), "").unwrap();
+        })
+    };
     let mut all = vec![
         // Locks.
         sh("a wait for a lock that a timer ends", "flock -w 0.2 l true || echo late", gap("lock: l")).setup(held),
@@ -65,6 +73,19 @@ pub fn cases() -> Vec<Case> {
             .setup(|d| serve(d.join("sock"))),
         odd("a port that somebody else has", &["bind", &taken], gap("network: ")),
         odd("a port that a stranger shares with it", &["tcp-shared", &shared], gap(&format!("network: {shared}"))),
+        odd(
+            "a port that a stranger joins after the first call",
+            &["tcp-joined", &joined],
+            gap(&format!("network: {joined}")),
+        )
+        .during(join(&joined)),
+        odd(
+            "a port that a stranger takes after the own server",
+            &["tcp-replaced", &replaced],
+            gap(&format!("network: {replaced}")),
+        )
+        .during(join(&replaced)),
+        odd("a call to port 0, where nobody can be", &["tcp", "127.0.0.1:0"], Want::Same),
         // Other processes.
         odd("the group of another process", &["probe", "getpgid", &me], gap("process: it asks for a process")),
         odd("the session of another process", &["probe", "getsid", &me], gap("process: it asks for a process")),
@@ -93,6 +114,12 @@ pub fn cases() -> Vec<Case> {
             gap("it leads through /proc/self by another way"),
         )
         .setup(both(file("s/a", "old"), link("l", "/proc/self/cwd"))),
+        sh(
+            "the same after the directory was looked at as a simple one",
+            "mkdir t; echo x > t/a; cat t/a; rm -r t; ln -s /proc/self/cwd/s t; cat t/a",
+            gap("it leads through /proc/self by another way"),
+        )
+        .setup(file("s/a", "old")),
         sh("a file of the kernel through a link", "cat up", gap("moved: up")).setup(link("up", "/proc/uptime")),
         // What a path says by its form.
         sh("a link with a slash after it", "stat -c %F l/", changed("file l"))
@@ -102,14 +129,16 @@ pub fn cases() -> Vec<Case> {
                 fs::write(d.join("s"), "").unwrap();
             }),
         // A signal that ends a call.
-        odd("a signal that ended a call", &["ended", "0"], gap("signal: one ended a call")).only_by("notify"),
-        odd("a signal after which the call was made again", &["ended", "restart"], Want::Same).only_by("notify"),
-        odd("a signal while a tracer watches", &["ended", "0"], Want::Same).only_by("trace"),
+        odd("a signal that ended a call", &["ended", "0", ""], gap("signal: one ended a call")).only_by("notify"),
+        odd("a signal that ended the last call", &["ended", "0", "exit_group"], gap("signal: one ended a call"))
+            .only_by("notify"),
+        odd("the same of a thread", &["ended", "0", "exit"], gap("signal: one ended a call")).only_by("notify"),
+        odd("a signal after which the call was made again", &["ended", "restart", ""], Want::Same).only_by("notify"),
+        odd("a signal while a tracer watches", &["ended", "0", ""], Want::Same).only_by("trace"),
         // What a program is born with.
         sh("a pipe that nobody reads any more", "yes 2> said | head -n 1 > first; cat said", Want::Same)
             .change(both(remove("said"), remove("first")))
             .leaves(),
-        sh("a FIFO that is run as a program", "mkfifo p 2>/dev/null; chmod 755 p; ./p 2>/dev/null; rm p", Want::Same),
         case("walking a tree", &["/usr/bin/find", "{d}/s"], changed("names in s"))
             .setup(file("s/a", "old"))
             .change(file("s/b", "")),
@@ -126,24 +155,60 @@ pub fn cases() -> Vec<Case> {
     for call in probes {
         all.push(odd("another process by one more call", &["probe", call, &me], gap("process: it asks for a process")));
     }
+    if observer::can_notify() {
+        // Some releases of gVisor wait for a writer there themselves, also when nobody watches.
+        let line = "mkfifo p 2>/dev/null; chmod 755 p; ./p 2>/dev/null; rm p";
+        all.push(sh("a FIFO that is run as a program", line, Want::Same));
+    }
+    all.push(has(sh("what the kernel can mount", "cat /proc/filesystems", Want::Same), r#"{"host":"filesystems"}"#));
     for call in ["alarm", "setitimer"] {
         let wait = odd("a wait for a lock with a timer", &["timed-lock", call, "{d}/l"], gap("lock: l"));
         all.push(wait.setup(file("l", "")));
     }
-    for fact in ["hostname", "identity", "limits", "terminal"] {
+    let mut unnamed = sh("output to a file that no name leads to", "echo out; echo err >&2", Want::Same);
+    unnamed.input = Input::Unnamed;
+    all.push(unnamed);
+    for fact in ["hostname", "identity", "terminal"] {
         let what: &'static str = match fact {
             "hostname" => r#"{"host":"hostname"}"#,
             "identity" => "capabilities ",
-            "limits" => "nice ",
             _ => r#"{"host":"terminal"}"#,
         };
         all.push(has(odd("a fact of the machine or of the process, whole", &["uname"], Want::Same), what));
     }
+    // What the process was born with, where the work asks for it or tries to change it.
+    let limit = r#"{"host":"limit nproc"}"#;
+    for call in ["getrlimit", "prlimit64", "setrlimit"] {
+        all.push(has(odd("a limit by one call", &["born-with", call], Want::Same), limit));
+    }
+    all.push(has(sh("all limits as a text", "cat /proc/self/limits", Want::Same), r#"{"host":"limit locks"}"#));
+    all.push(has(
+        sh("one limit in the state of a process", "wc -l /proc/self/status", Want::Same),
+        r#"{"host":"limit sigpending"}"#,
+    ));
+    let calls = [
+        "getpriority",
+        "setpriority",
+        "ioprio_get",
+        "ioprio_set",
+        "sched_getscheduler",
+        "sched_getparam",
+        "sched_getattr",
+        "sched_rr_get_interval",
+        "sched_setscheduler",
+        "sched_setparam",
+        "sched_setattr",
+    ];
+    for call in calls {
+        let of = odd("the priority by one call", &["born-with", call], Want::Same);
+        all.push(has(of, r#"{"host":"priority"}"#));
+    }
+    all.push(has(sh("the priority as a text", "wc -l /proc/self/stat", Want::Same), r#"{"host":"priority"}"#));
     all
 }
 
 /// A server that shares its port with whoever else asks for that.
-fn shared_listener() -> String {
+fn shared_listener(port: u16) -> String {
     use std::os::fd::{FromRawFd, OwnedFd};
     unsafe {
         let socket = libc::socket(libc::AF_INET, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0);
@@ -151,6 +216,7 @@ fn shared_listener() -> String {
         libc::setsockopt(socket, libc::SOL_SOCKET, libc::SO_REUSEPORT, (&raw const one).cast(), 4);
         let mut at: libc::sockaddr_in = std::mem::zeroed();
         at.sin_family = libc::AF_INET as _;
+        at.sin_port = port.to_be();
         at.sin_addr.s_addr = u32::from(std::net::Ipv4Addr::LOCALHOST).to_be();
         let size = size_of::<libc::sockaddr_in>() as libc::socklen_t;
         assert_eq!(libc::bind(socket, (&raw const at).cast(), size), 0);

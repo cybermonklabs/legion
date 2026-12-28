@@ -165,6 +165,33 @@ fn send_list(call: &str, to: &str) {
     }
 }
 
+/// Asks for something that this process was born with, by one call.
+fn born_with(call: &str) -> i64 {
+    let mut out = [0u64; 32];
+    let low = [0u64; 2];
+    // Nothing that such a call sets here is more than the process has.
+    let attributes = [48u32, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0];
+    unsafe {
+        match call {
+            "getrlimit" => syscall(SYS_getrlimit, RLIMIT_NPROC, out.as_mut_ptr()),
+            "prlimit64" => syscall(SYS_prlimit64, 0, RLIMIT_NPROC, 0, out.as_mut_ptr()),
+            "setrlimit" => syscall(SYS_setrlimit, RLIMIT_NPROC, low.as_ptr()),
+            "getpriority" => syscall(SYS_getpriority, PRIO_PROCESS, 0),
+            "setpriority" => syscall(SYS_setpriority, PRIO_PROCESS, 0, 5),
+            "ioprio_get" => syscall(SYS_ioprio_get, 1, 0),
+            "ioprio_set" => syscall(SYS_ioprio_set, 1, 0, 3 << 13),
+            "sched_getscheduler" => syscall(SYS_sched_getscheduler, 0),
+            "sched_getparam" => syscall(SYS_sched_getparam, 0, out.as_mut_ptr()),
+            "sched_getattr" => syscall(SYS_sched_getattr, 0, out.as_mut_ptr(), 56, 0),
+            "sched_rr_get_interval" => syscall(SYS_sched_rr_get_interval, 0, out.as_mut_ptr()),
+            "sched_setscheduler" => syscall(SYS_sched_setscheduler, 0, SCHED_BATCH, low.as_ptr()),
+            "sched_setparam" => syscall(SYS_sched_setparam, 0, low.as_ptr()),
+            "sched_setattr" => syscall(SYS_sched_setattr, 0, attributes.as_ptr(), 0),
+            other => panic!("odd: no call named {other}"),
+        }
+    }
+}
+
 /// Asks something about a process.
 fn probe(what: &str, pid: i32) -> i64 {
     let mut out = [0u64; 32];
@@ -198,6 +225,7 @@ fn main() {
     let own = std::env::current_exe().unwrap();
     match s(0) {
         "read" => show(s(1)),
+        "born-with" => println!("{}", born_with(s(1))),
         "look" => println!("{:?}", std::fs::metadata(s(1)).map(|m| (m.len(), m.permissions()))),
         "look-ff" => {
             let p = [s(1).as_bytes(), b"/\xff"].concat();
@@ -452,7 +480,12 @@ fn main() {
             while !was_ended && std::time::Instant::now() < until {
                 was_ended = access(c"/".as_ptr(), F_OK) != 0;
             }
-            syscall(SYS_setitimer, ITIMER_REAL, [0i64; 4].as_ptr(), 0);
+            // With one of the first two it ends right there, with no other call after the one that was ended.
+            match s(2) {
+                "exit" => syscall(SYS_exit, 0),
+                "exit_group" => syscall(SYS_exit_group, 0),
+                _ => syscall(SYS_setitimer, ITIMER_REAL, [0i64; 4].as_ptr(), 0),
+            };
             println!("{was_ended}");
         },
         "getlk" | "lease" => unsafe {
@@ -484,6 +517,39 @@ fn main() {
             println!("{:?}", std::os::unix::net::UnixStream::connect(path).map(drop));
         },
         "bind" => println!("{:?}", std::net::TcpListener::bind(s(1)).map(drop)),
+        // Calls its own server, lets others have the same port, and calls again once somebody has it.
+        "tcp-joined" => unsafe {
+            let to: std::net::SocketAddrV4 = s(1).parse().unwrap();
+            let l = socket(AF_INET, SOCK_STREAM, 0);
+            let one = 1;
+            setsockopt(l, SOL_SOCKET, SO_REUSEPORT, (&raw const one).cast(), 4);
+            let mut at: sockaddr_in = std::mem::zeroed();
+            at.sin_family = AF_INET as _;
+            at.sin_port = to.port().to_be();
+            at.sin_addr.s_addr = u32::from(*to.ip()).to_be();
+            must(bind(l, (&raw const at).cast(), size_of::<sockaddr_in>() as _) as _, "bind");
+            must(listen(l, 8) as _, "listen");
+            println!("{:?}", std::net::TcpStream::connect(to).map(drop));
+            std::fs::write("ready", "").unwrap();
+            while !std::path::Path::new("joined").exists() {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            println!("{:?}", std::net::TcpStream::connect(to).map(drop));
+        },
+        // Calls its own server many times, closes it, and calls whoever has the port then.
+        "tcp-replaced" => {
+            let server = std::net::TcpListener::bind(s(1)).unwrap();
+            for _ in 0..20 {
+                std::net::TcpStream::connect(s(1)).unwrap();
+                drop(server.accept().unwrap());
+            }
+            drop(server);
+            std::fs::write("ready", "").unwrap();
+            while !std::path::Path::new("joined").exists() {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            println!("{:?}", std::net::TcpStream::connect(s(1)).map(drop));
+        }
         "tcp-shared" => unsafe {
             let to: std::net::SocketAddrV4 = s(1).parse().unwrap();
             let l = socket(AF_INET, SOCK_STREAM, 0);
@@ -531,6 +597,7 @@ fn main() {
                 "pivot_root" => SYS_pivot_root,
                 "move_mount" => SYS_move_mount,
                 "fsmount" => SYS_fsmount,
+                "chroot" => SYS_chroot,
                 "seccomp" => SYS_seccomp,
                 other => panic!("odd: no call named {other}"),
             };

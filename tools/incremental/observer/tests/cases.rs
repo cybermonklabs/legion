@@ -35,6 +35,8 @@ enum Input {
     None,
     Pipe,
     File(&'static str),
+    /// Its output goes to a file of its own that no name leads to, and that it could read too.
+    Unnamed,
 }
 
 struct Case {
@@ -518,7 +520,7 @@ fn cases() -> Vec<Case> {
         })));
     }
     // A container can refuse a real mount, also in a user namespace of the work's own.
-    for call in ["mount", "umount2", "pivot_root", "move_mount", "fsmount"] {
+    for call in MOUNTS {
         all.push(odd("a try to change where a path leads", &["try", call], gap("namespace: ")));
     }
     all.push(odd("a try to record under the recorder", &["try", "seccomp"], gap("a second recorder")));
@@ -583,6 +585,32 @@ fn cases() -> Vec<Case> {
     all
 }
 
+/// Calls that change where a path leads.
+const MOUNTS: &[&str] = &["mount", "umount2", "pivot_root", "move_mount", "fsmount", "chroot"];
+
+/// Whether another filter, such as the profile of a container, refuses this one of [`MOUNTS`] to everybody. Its answer comes
+/// before that of the recorder's filter, and it is always the same. Linux itself finds first that the address is wrong.
+fn is_refused(call: &str) -> bool {
+    let status = fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let has_filter = status.lines().any(|line| line.split_whitespace().eq(["Seccomp:", "2"]));
+    let nowhere = std::ptr::without_provenance::<libc::c_char>(1);
+    let answer = match call {
+        "chroot" => unsafe { libc::chroot(nowhere) },
+        _ => unsafe { libc::mount(nowhere, nowhere, nowhere, 0, std::ptr::null()) },
+    };
+    has_filter && answer != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+/// The cases hold servers and locks open for all of the control, and a build Job begins with a low limit.
+fn raise_the_limit() {
+    let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    unsafe {
+        assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit), 0);
+        limit.rlim_cur = limit.rlim_max;
+        assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &raw const limit), 0);
+    }
+}
+
 /// How a case ended.
 enum End {
     Good,
@@ -629,10 +657,14 @@ fn run_in(case: &Case, way: &str, blind: Option<i64>, d: &Path, record: &Path) -
         Input::None => Stdio::null(),
         Input::Pipe => Stdio::piped(),
         Input::File(name) => fs::File::open(d.join(name)).unwrap().into(),
+        Input::Unnamed => Stdio::null(),
     });
     // Its output goes to a file: a process that lives on would hold a pipe open.
     let said = d.with_extension("said");
-    let out = fs::File::create(&said).unwrap();
+    let out = fs::File::options().read(true).write(true).create(true).truncate(true).open(&said).unwrap();
+    if matches!(case.input, Input::Unnamed) {
+        fs::remove_file(&said).unwrap();
+    }
     let mut work = work.stdout(out.try_clone().unwrap()).stderr(out).spawn().unwrap();
     drop(work.stdin.take());
     if let Some(during) = &case.during {
@@ -652,6 +684,11 @@ fn run_in(case: &Case, way: &str, blind: Option<i64>, d: &Path, record: &Path) -
     };
     let printed = fs::read_to_string(&said).unwrap_or_default();
     let _ = fs::remove_file(&said);
+    let tries =
+        |call: &&str| case.command.iter().any(|word| word == "try") && case.command.iter().any(|word| word == call);
+    if MOUNTS.iter().any(|call| tries(call) && is_refused(call)) {
+        return End::Refused("the profile of this container answers first".to_owned());
+    }
     match ended {
         None => return End::Bad("it hung".to_owned()),
         Some(3) => return End::Refused(printed.trim().to_owned()),
@@ -723,9 +760,13 @@ fn ways() -> Vec<&'static str> {
 
 #[test]
 fn a_record_knows_each_input() {
+    // `CASES` names the part of the names of those to run, for somebody at work on a few.
+    let some = std::env::var("CASES").unwrap_or_default();
     for way in ways() {
         let all = cases();
-        let places = places(&all, way);
+        let mut places = places(&all, way);
+        places.retain(|place| some.is_empty() || some.split(',').any(|part| all[*place].name.contains(part)));
+        assert!(!places.is_empty(), "no case has such a name");
         let (bad, refused) = run_all(&all, &places, way, None, false);
         let ran = places.len() - refused.len();
         let left_out = all.len() - places.len();
@@ -761,9 +802,17 @@ const NOT_TRIED: &[(&str, &str)] = &[
 ];
 
 /// Calls that no case can rest on under gVisor. It does not know the first two. A new attribute moves no time of the file
-/// there, so what the record says of the file is the same whether the call was seen or not.
-const NOT_ON_GVISOR: &[&str] =
-    &["SYS_openat2", "SYS_fchmodat2", "SYS_setxattr", "SYS_lsetxattr", "SYS_removexattr", "SYS_lremovexattr"];
+/// there, so what the record says of the file is the same whether the call was seen or not. And it does not say which protocol
+/// a socket has, so the recorder reads the whole table of sockets each time, and never rests on what the last call here tells.
+const NOT_ON_GVISOR: &[&str] = &[
+    "SYS_openat2",
+    "SYS_fchmodat2",
+    "SYS_setxattr",
+    "SYS_lsetxattr",
+    "SYS_removexattr",
+    "SYS_lremovexattr",
+    "SYS_setsockopt",
+];
 
 macro_rules! numbers {
     ($($name:ident)*) => { &[$((stringify!($name), libc::$name)),*] };
@@ -771,7 +820,7 @@ macro_rules! numbers {
 
 const NUMBERS: &[(&str, i64)] = numbers! {
     SYS_access SYS_alarm SYS_bind SYS_capget SYS_chdir SYS_chmod SYS_chown SYS_chroot SYS_clone SYS_clone3 SYS_connect
-    SYS_creat SYS_execve SYS_execveat SYS_faccessat SYS_faccessat2 SYS_fchmodat SYS_fchmodat2 SYS_fchownat SYS_fcntl
+    SYS_creat SYS_execve SYS_execveat SYS_exit SYS_exit_group SYS_faccessat SYS_faccessat2 SYS_fchmodat SYS_fchmodat2 SYS_fchownat SYS_fcntl
     SYS_fgetxattr SYS_flistxattr SYS_flock SYS_fork SYS_fsmount SYS_futimesat SYS_getcwd SYS_getdents SYS_getdents64
     SYS_getpgid SYS_getpriority SYS_getsid SYS_getxattr SYS_inotify_add_watch SYS_ioctl SYS_ioprio_get SYS_kill
     SYS_lchown SYS_lgetxattr SYS_link SYS_linkat SYS_listen SYS_listxattr SYS_llistxattr SYS_lremovexattr
@@ -783,10 +832,13 @@ const NUMBERS: &[(&str, i64)] = numbers! {
     SYS_sendto SYS_setitimer SYS_setxattr SYS_socket SYS_stat SYS_statfs SYS_statx SYS_symlink SYS_symlinkat
     SYS_sysinfo SYS_tgkill SYS_timer_settime SYS_tkill SYS_truncate SYS_umount2 SYS_uname SYS_unlink SYS_unlinkat
     SYS_utime SYS_utimensat SYS_utimes SYS_vfork
+    SYS_setsockopt SYS_getrlimit SYS_setrlimit SYS_setpriority SYS_ioprio_set SYS_sched_setattr SYS_sched_setparam
+    SYS_sched_setscheduler
 };
 
 #[test]
 fn hiding_any_call_from_the_recorder_makes_a_case_fail() {
+    raise_the_limit();
     let mut unseen = Vec::new();
     for way in ways() {
         // A case that fails or is refused with nothing hidden is no evidence when a call is hidden.
@@ -795,19 +847,38 @@ fn hiding_any_call_from_the_recorder_makes_a_case_fail() {
         let out: Vec<usize> = bad.iter().chain(&refused).map(|(place, _)| *place).collect();
         let good: Vec<usize> = places(&all, way).into_iter().filter(|place| !out.contains(place)).collect();
         for (name, call) in watched() {
+            if way == "trace" && ["SYS_rt_sigaction", "SYS_exit", "SYS_exit_group"].contains(&name.as_str()) {
+                println!("{way}: {name} does not stop there, since no signal ends a call that a tracer watches");
+                continue;
+            }
+            let short = name.trim_start_matches("SYS_");
+            if MOUNTS.contains(&short) && is_refused(short) {
+                println!("{way}: {name} not tried: the profile of this container answers it before the recorder can");
+                continue;
+            }
             if let Some((_, why)) = NOT_TRIED.iter().find(|(other, _)| *other == name) {
                 println!("{way}: {name} not tried: {why}");
                 continue;
             }
             // The cases that name this call come first, since one of them is the likely one to notice.
-            let all = cases();
-            let short = name.trim_start_matches("SYS_").trim_end_matches("64");
+            let short = short.trim_end_matches("64");
             let mut good = good.clone();
             good.sort_by_key(|place| !all[*place].command.iter().any(|word| word.contains(short)));
-            let (bad, _) = run_all(&all, &good, way, Some(call), true);
-            match bad.first() {
-                Some((_, first)) => {
-                    println!("{way}: blind to {name}: {}", first.split(": asked").next().unwrap_or(first))
+            let caught = loop {
+                // New ones each time, since what the last ones held, such as a port, is held still.
+                let (bad, _) = run_all(&cases(), &good, way, Some(call), true);
+                // It has to be the hiding that did it: with nothing hidden the case is good again, and with it bad again.
+                let is_good = |place: &usize, blind| matches!(run(&cases()[*place], way, blind), End::Good);
+                let is_by_hiding = |place: &usize| is_good(place, None) && !is_good(place, Some(call));
+                match bad.iter().find(|(place, _)| is_by_hiding(place)) {
+                    Some((_, what)) => break Some(what.clone()),
+                    None if bad.is_empty() => break None,
+                    None => good.retain(|place| !bad.iter().any(|(other, _)| other == place)),
+                }
+            };
+            match caught {
+                Some(first) => {
+                    println!("{way}: blind to {name}: {}", first.split(": asked").next().unwrap_or(&first))
                 }
                 None if !observer::can_notify() && NOT_ON_GVISOR.contains(&name.as_str()) => {
                     println!("{way}: {name} changes nothing here that a record holds");

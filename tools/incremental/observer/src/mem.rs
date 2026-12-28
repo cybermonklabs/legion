@@ -109,6 +109,22 @@ pub fn fd_path(tid: i32, fd: i32) -> Result<Vec<u8>, i32> {
     link(&format!("/proc/{tid}/fd/{fd}"))
 }
 
+/// The regular files that a process has open, by device and inode. `None` where that can not be read.
+pub fn open_files(pid: i32) -> Option<Vec<(u64, u64)>> {
+    use std::os::unix::fs::MetadataExt;
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(format!("/proc/{pid}/fd")).ok()? {
+        // The process goes on while this reads, so one can be closed by now.
+        match std::fs::metadata(entry.ok()?.path()) {
+            Ok(there) if there.is_file() => found.push((there.dev(), there.ino())),
+            Ok(_) => {}
+            Err(error) if error.raw_os_error() == Some(ENOENT) => {}
+            Err(_) => return None,
+        }
+    }
+    Some(found)
+}
+
 /// A link of a process in /proc: `cwd`, `root`, `exe`, `fd/N`.
 pub fn proc_link(pid: i32, what: &[u8]) -> Result<Vec<u8>, i32> {
     link(&format!("/proc/{pid}/{}", String::from_utf8_lossy(what)))
@@ -235,11 +251,20 @@ pub fn process(pid: i32) -> Option<(i32, u64)> {
     Some((parent, words.nth(17)?.parse().ok()?))
 }
 
-/// When a process began, and where the stack of its program begins.
+/// When a process began, and a number that is another one after each start of a program in it: where its stack begins. gVisor
+/// says 0 for that, and there it is where the kernel put the random bytes that each program gets.
 pub fn program(pid: i32) -> Option<(u64, u64)> {
     let text = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     let mut words = text[text.rfind(')')? + 1..].split_ascii_whitespace().skip(19);
-    Some((words.next()?.parse().ok()?, words.nth(5)?.parse().ok()?))
+    let (began, stack) = (words.next()?.parse().ok()?, words.nth(5)?.parse().ok()?);
+    Some((began, if stack == 0 { random_bytes(pid).unwrap_or(0) } else { stack }))
+}
+
+/// Where the random bytes are that the kernel gave a program at its start.
+fn random_bytes(pid: i32) -> Option<u64> {
+    let words = std::fs::read(format!("/proc/{pid}/auxv")).ok()?;
+    let mut words = words.as_chunks().0.iter().map(|word| u64::from_ne_bytes(*word));
+    std::iter::from_fn(|| Some((words.next()?, words.next()?))).find(|(key, _)| *key == AT_RANDOM).map(|(_, at)| at)
 }
 
 /// The time now, as [`process`] gives it.
@@ -308,6 +333,12 @@ pub fn is_dead(tid: i32) -> bool {
         Ok(text) => matches!(state(text).as_deref(), Some("Z" | "X")),
         Err(_) => true,
     }
+}
+
+/// Whether a thread of this very process sleeps, in a call that a signal could end.
+pub fn sleeps(tid: i32) -> bool {
+    let text = std::fs::read_to_string(format!("/proc/self/task/{tid}/stat")).unwrap_or_default();
+    text.rfind(')').is_some_and(|end| text[end..].starts_with(") S "))
 }
 
 /// The processes that a [`crate::Watched`] waits for itself. Nothing else may bury one of them: two recorders can run in
@@ -415,7 +446,30 @@ pub fn age_ms(t: (i64, i64)) -> i64 {
 
 #[cfg(test)]
 mod tests {
-    use super::clean;
+    use super::*;
+
+    #[test]
+    fn a_program_and_its_fork_have_the_same_random_bytes_and_another_program_has_not() {
+        let me = std::process::id().cast_signed();
+        let mut other = std::process::Command::new("/bin/sleep").arg("5").spawn().unwrap();
+        let of = |pid| random_bytes(pid).unwrap();
+        let pid = other.id().cast_signed();
+        // Its start takes a moment: first the kernel changes the program, then it writes down the bytes.
+        while link(&format!("/proc/{pid}/exe")) == link("/proc/self/exe") || random_bytes(pid).is_none() {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_ne!(of(me), of(pid));
+        other.kill().unwrap();
+        other.wait().unwrap();
+        let fork = unsafe { fork() };
+        if fork == 0 {
+            unsafe { sleep(5) };
+            unsafe { _exit(0) };
+        }
+        assert_eq!(of(me), of(fork));
+        unsafe { kill(fork, SIGKILL) };
+        unsafe { waitpid(fork, std::ptr::null_mut(), 0) };
+    }
 
     #[test]
     fn a_path_is_the_same_however_it_is_written() {

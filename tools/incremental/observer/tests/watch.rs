@@ -170,6 +170,38 @@ fn a_record_without_the_watching_is_never_whole() {
     assert!(all(&seen).iter().all(|(ask, _)| !matches!(ask, Ask::File(path) if path == "in.txt")));
 }
 
+/// The kernel makes some limits from the size of the machine, so on another one a record that holds them never fits.
+#[test]
+fn a_limit_that_only_a_larger_machine_has_counts_for_work_that_asked_for_it_and_for_no_other() {
+    let scratch = Scratch::new("one-limit");
+    let settings = settings(&scratch.at);
+    let nproc = Ask::Host("limit nproc".to_owned());
+    let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    assert_eq!(unsafe { libc::getrlimit(libc::RLIMIT_NPROC, &raw mut limit) }, 0);
+    let set = |cur| {
+        let one = libc::rlimit { rlim_cur: cur, ..limit };
+        assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NPROC, &raw const one) }, 0);
+    };
+    let asking = format!("{} born-with prlimit64 > /dev/null", env!("CARGO_BIN_EXE_odd"));
+    for (line, asks) in [("true", false), (asking.as_str(), true)] {
+        set(limit.rlim_cur);
+        let (_, seen) = run(&scratch.at, &settings, line);
+        let facts = all(&seen);
+        let hosts = facts.iter().filter(|(ask, _)| matches!(ask, Ask::Host(_)));
+        let hosts: Vec<_> = hosts.cloned().collect();
+        assert!(hosts.iter().all(|(ask, got)| answer::now(ask) == *got), "{line}: {hosts:?}");
+        // The next machine is a smaller one.
+        set(limit.rlim_cur - 1);
+        let others: Vec<_> = hosts.iter().filter(|(ask, got)| answer::now(ask) != *got).map(|(ask, _)| ask).collect();
+        assert_eq!(others, if asks { vec![&nproc] } else { vec![] }, "{line}");
+        // The kernel holds each process to these, also one that never asks.
+        for name in ["cpu", "fsize", "data", "stack", "core", "nofile", "memlock", "as", "rttime"] {
+            assert!(asked(&facts, &Ask::Host(format!("limit {name}"))).is_some(), "{line}: {name}");
+        }
+    }
+    set(limit.rlim_cur);
+}
+
 #[test]
 fn a_fact_of_the_machine_that_the_client_accepts_is_named_and_not_asked() {
     let scratch = Scratch::new("accepted-fact");
@@ -178,7 +210,7 @@ fn a_fact_of_the_machine_that_the_client_accepts_is_named_and_not_asked() {
     let (_, seen) = run(&scratch.at, &settings, "uname > /dev/null");
     let facts = all(&seen);
     assert_eq!(asked(&facts, &Ask::Host("uname".to_owned())), None);
-    assert!(asked(&facts, &Ask::Host("limits".to_owned())).is_some(), "only what it named is accepted");
+    assert!(asked(&facts, &Ask::Host("limit nofile".to_owned())).is_some(), "only what it named is accepted");
     assert!(seen.accepted.contains("host: uname"), "{:?}", seen.accepted);
 }
 

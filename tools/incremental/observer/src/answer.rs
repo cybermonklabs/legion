@@ -19,7 +19,60 @@ pub const REFUSED: &str = "not readable";
 
 /// The names of the facts of the machine that are a question. Each has the same answer while the machine is the same, which
 /// is what makes it one; free space and the clock do not and are gaps.
-pub const HOST: &[&str] = &["uname", "hostname", "cpus", "memory", "identity", "limits", "interfaces", "terminal"];
+pub const HOST: &[&str] = &[
+    "uname",
+    "hostname",
+    "cpus",
+    "memory",
+    "identity",
+    "interfaces",
+    "terminal",
+    "filesystems",
+    "priority",
+    "limit cpu",
+    "limit fsize",
+    "limit data",
+    "limit stack",
+    "limit core",
+    "limit rss",
+    "limit nproc",
+    "limit nofile",
+    "limit memlock",
+    "limit as",
+    "limit locks",
+    "limit sigpending",
+    "limit msgqueue",
+    "limit nice",
+    "limit rtprio",
+    "limit rttime",
+];
+
+/// The limits of a process in the order of the kernel's numbers for them: the name of each question, and whether the kernel
+/// holds a process to it that never asks. A question about such a one is in every record.
+///
+/// The others count only for work that asked for them. Two of them do nothing (`rss`, `locks`). Two say what a process may do
+/// to a priority (`nice`, `rtprio`), so they count for work that changes one, too. Three hold for all processes of a user
+/// together, so what else runs there decides about them, and the kernel makes some of them from the size of the machine: a
+/// record that always held them would never fit on another one. Where one of these three refuses a call, such as a fork,
+/// the record does not say so, and [`crate::NEVER_SEEN`] names that.
+pub const LIMITS: [(&str, bool); 16] = [
+    ("limit cpu", true),
+    ("limit fsize", true),
+    ("limit data", true),
+    ("limit stack", true),
+    ("limit core", true),
+    ("limit rss", false),
+    ("limit nproc", false),
+    ("limit nofile", true),
+    ("limit memlock", true),
+    ("limit as", true),
+    ("limit locks", false),
+    ("limit sigpending", false),
+    ("limit msgqueue", false),
+    ("limit nice", false),
+    ("limit rtprio", false),
+    ("limit rttime", true),
+];
 
 /// The identity of a file's content for as long as nothing writes to it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -149,7 +202,43 @@ pub fn is_through_proc(path: &[u8]) -> bool {
         unsafe { close(fd as c_int) };
         return false;
     }
-    errno() == ELOOP
+    match errno() {
+        ELOOP => true,
+        // Linux before 5.6, and gVisor in its release of 2026-07-21.
+        ENOSYS => leads_through_proc(path.to_bytes()),
+        _ => false,
+    }
+}
+
+/// The same with one look at each name on the way. Every link below the directory of a process in `/proc` leads by what that
+/// process has.
+fn leads_through_proc(path: &[u8]) -> bool {
+    let names = |path: &[u8]| -> Vec<Vec<u8>> {
+        let names = path.split(|byte| *byte == b'/').filter(|name| !name.is_empty() && *name != b".");
+        names.rev().map(<[u8]>::to_vec).collect()
+    };
+    let (mut at, mut left, mut links) = (Vec::new(), names(path), 0);
+    while let Some(name) = left.pop() {
+        if name == b".." {
+            at.truncate(at.iter().rposition(|byte| *byte == b'/').unwrap_or(0));
+            continue;
+        }
+        let next = [&at[..], b"/", &name].concat();
+        let Ok(to) = std::fs::read_link(Path::new(OsStr::from_bytes(&next))) else {
+            at = next;
+            continue;
+        };
+        links += 1;
+        if links > 40 || at.strip_prefix(b"/proc/").is_some_and(|rest| rest.first().is_some_and(u8::is_ascii_digit)) {
+            return true;
+        }
+        let to = to.into_os_string().into_encoded_bytes();
+        if to.starts_with(b"/") {
+            at.clear();
+        }
+        left.extend(names(&to));
+    }
+    false
 }
 
 /// The digest of these bytes, as the engine writes it.
@@ -377,16 +466,35 @@ pub fn host(what: &str) -> Got {
                 let (mask, may) = (field("Umask"), field("CapEff"));
                 format!("uid {} gid {} groups {groups:?} umask {mask} capabilities {may}", getuid(), getgid())
             }
-            "limits" => (0..16)
-                .map(|which| {
-                    let mut limit: rlimit = std::mem::zeroed();
-                    getrlimit(which, &mut limit);
-                    format!("{} {}", limit.rlim_cur as i64, limit.rlim_max as i64)
-                })
-                .chain([format!("nice {}", getpriority(PRIO_PROCESS, 0))])
-                .collect::<Vec<String>>()
-                .join(", "),
+            // How the kernel ranks the process among others, for the processor and for the disk. The calls themselves, since
+            // musl refuses some of them.
+            "priority" => {
+                let mut real_time: c_int = 0;
+                let policy = syscall(SYS_sched_getscheduler, 0);
+                syscall(SYS_sched_getparam, 0, &raw mut real_time);
+                let disk = syscall(SYS_ioprio_get, 1, 0);
+                format!("nice {} policy {policy} {real_time} disk {disk}", getpriority(PRIO_PROCESS, 0))
+            }
+            // What the process may use now, and up to where it may raise that itself.
+            _ if what.starts_with("limit ") => {
+                let Some(which) = LIMITS.iter().position(|(name, _)| *name == what) else { return Got::Unknown };
+                let mut limit: rlimit = std::mem::zeroed();
+                if getrlimit(which as _, &mut limit) != 0 {
+                    return Got::Unknown;
+                }
+                let word = |much: rlim_t| if much == RLIM_INFINITY { "unlimited".to_owned() } else { much.to_string() };
+                format!("{} of {}", word(limit.rlim_cur), word(limit.rlim_max))
+            }
             "interfaces" => return interfaces().map_or(Got::Unknown, Got::Found),
+            // What the kernel can mount. Each program with libselinux reads that, such as `ls`, and gVisor gives the lines in
+            // another order at each read.
+            "filesystems" => {
+                let Ok(text) = std::fs::read_to_string("/proc/filesystems") else { return Got::Unknown };
+                let mut lines: Vec<String> =
+                    text.lines().map(|line| line.split_whitespace().collect::<Vec<_>>().join(" ")).collect();
+                lines.sort_unstable();
+                lines.join(", ")
+            }
             _ => return Got::Unknown,
         }
     };
@@ -420,4 +528,40 @@ pub fn now(ask: &Ask) -> Got {
 /// The path of a C string.
 pub fn bytes(path: &CStr) -> &[u8] {
     path.to_bytes()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_path_through_a_link_of_a_process_is_found_with_and_without_the_call() {
+        let d = std::env::temp_dir().canonicalize().unwrap().join(format!("observer-links-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("s")).unwrap();
+        for (name, to) in
+            [("own", "/proc/self/cwd"), ("up", "s/../own/x"), ("plain", "s"), ("loop", "loop"), ("gone", "no")]
+        {
+            std::os::unix::fs::symlink(to, d.join(name)).unwrap();
+        }
+        let below = |name: &str| d.join(name).into_os_string().into_encoded_bytes();
+        let paths = [
+            (below("own"), true),
+            (below("own/a/b"), true),
+            (below("up"), true),
+            (below("loop"), true),
+            (below("plain/../s"), false),
+            (below("plain/no/one"), false),
+            (below("gone"), false),
+            (b"/proc/self/cwd".to_vec(), true),
+            (b"/proc/thread-self/root/tmp".to_vec(), true),
+            (b"/proc/self/status".to_vec(), false),
+            (b"/proc/mounts".to_vec(), false),
+            (b"/proc/self/../uptime".to_vec(), false),
+        ];
+        for (path, wants) in paths {
+            assert_eq!(leads_through_proc(&path), wants, "{}", text(&path));
+            assert_eq!(is_through_proc(&path), wants, "by the call: {}", text(&path));
+        }
+        std::fs::remove_dir_all(d).unwrap();
+    }
 }

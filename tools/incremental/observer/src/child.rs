@@ -21,6 +21,8 @@ const WAIT_KILLABLE: c_ulong = 1 << 5;
 
 const CLOSE_RANGE_UNSHARE: c_uint = 2;
 const CLOSE_RANGE_CLOEXEC: c_uint = 4;
+/// Linux takes any greater number too. gVisor does not, and with one it can give a table that has nothing in it.
+const LAST_DESCRIPTOR: c_uint = c_int::MAX as c_uint;
 
 /// The child looks for this just before its program starts. A recorder that does not see that look sees nothing.
 pub const CANARY: &CStr = c"/incremental-observer-canary";
@@ -93,10 +95,10 @@ pub fn start(
                 _exit(126);
             }
             // From here on the table is its own, so that its input and output are not those of the recorder. The profile of
-            // a container can refuse `unshare`, whatever is asked of it. The first call closes nothing, since no descriptor
+            // a container can refuse `unshare`, whatever is asked of it. The second call closes nothing, since no descriptor
             // has that number, and it comes with a table of its own (Linux 5.9).
-            let has_table = syscall(SYS_close_range, c_uint::MAX, c_uint::MAX, CLOSE_RANGE_UNSHARE) == 0
-                || unshare(CLONE_FILES) == 0;
+            let has_table = unshare(CLONE_FILES) == 0
+                || syscall(SYS_close_range, LAST_DESCRIPTOR, LAST_DESCRIPTOR, CLOSE_RANGE_UNSHARE) == 0;
             let has_ends = |(input, output)| dup2(input, 0) >= 0 && dup2(output, 1) >= 0;
             if !has_table || !own_ends.is_none_or(has_ends) || (own_ends.is_some() && !close_the_rest()) {
                 answer = -errno();
@@ -137,7 +139,7 @@ pub fn start(
 /// by accident, and then the work would have it in one run and not in the next.
 unsafe fn close_the_rest() -> bool {
     unsafe {
-        if syscall(SYS_close_range, 3, c_uint::MAX, CLOSE_RANGE_CLOEXEC) == 0 {
+        if syscall(SYS_close_range, 3, LAST_DESCRIPTOR, CLOSE_RANGE_CLOEXEC) == 0 {
             return true;
         }
         // Linux before 5.11.

@@ -34,18 +34,50 @@ fn main() {
     let mut over: Vec<std::process::Child> = Vec::new();
     let mut threads: Vec<std::thread::JoinHandle<()>> = Vec::new();
     let mut servers = Vec::new();
+    let mut held: Vec<std::fs::File> = Vec::new();
     let mut helper: Option<std::process::Child> = None;
+    if std::env::args().nth(1).as_deref() == Some("again") {
+        println!("ok");
+    }
     for line in std::io::stdin().lock().lines() {
         let line = line.expect("an order");
         let mut words = line.split_whitespace();
         let (order, what) = (words.next().unwrap_or(""), words.next().unwrap_or("").to_owned());
         match order {
-            "begin" | "end" => {
+            "begin" | "ready" | "end" => {
                 if let Some(at) = &mark_at {
                     mark(at, order, &what);
                 }
             }
             "read" => drop(read(&what)),
+            // Opens a file and keeps it open.
+            "hold" => held.push(std::fs::File::open(&what).expect("a file")),
+            "let-go" => held.clear(),
+            "run" => {
+                let mut program = std::process::Command::new(&what);
+                program.stdin(std::process::Stdio::null()).status().expect("a program");
+            }
+            // The same program once more in this very process. It answers in the place of this one.
+            "again" => {
+                let mut program = std::process::Command::new(&what);
+                panic!("{what}: {}", std::os::unix::process::CommandExt::exec(program.arg("again")));
+            }
+            // A process below this one does the unit, and ends it at the next `ask`.
+            "begins" => {
+                let line = format!(
+                    "test -e $INCREMENTAL_MARK/begin/{what}; read kept < a.txt; echo; read end; \
+                     test -e $INCREMENTAL_MARK/end/{what}; echo; read end"
+                );
+                let mut started = std::process::Command::new("/bin/sh");
+                let started = started
+                    .args(["-c", &line])
+                    .stdin(std::process::Stdio::piped())
+                    .stdout(std::process::Stdio::piped());
+                let mut started = started.spawn().expect("a helper");
+                let from = started.stdout.as_mut().expect("its output");
+                std::io::Read::read_exact(from, &mut [0u8; 1]).expect("its word that it began");
+                helper = Some(started);
+            }
             // A process that is only forked tries to become a program that the kernel refuses, and then does this unit itself.
             "refused" => {
                 let child = unsafe { libc::fork() };

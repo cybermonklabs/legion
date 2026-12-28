@@ -169,7 +169,12 @@ mod tests {
         let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
         assert_eq!(listeners(IPPROTO_UDP, udp.local_addr().unwrap()), Ok(vec![inode(udp.as_raw_fd())]));
         drop(any);
-        assert_eq!(listeners(IPPROTO_TCP, to), Ok(vec![]));
+        // A process that another test started at this moment has the socket too, until it runs its program or ends.
+        let begin = std::time::Instant::now();
+        while listeners(IPPROTO_TCP, to) != Ok(vec![]) {
+            assert!(begin.elapsed().as_secs() < 10, "somebody still listens");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         // The very address wins over any address.
         let one = TcpListener::bind("127.0.0.1:0").unwrap();
         let at = one.local_addr().unwrap();

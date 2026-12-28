@@ -140,7 +140,7 @@ fn run(options: &Options) -> Result<i32, String> {
     let ended = watched.wait().map_err(|error| error.to_string())?;
     let watch_ms = start.elapsed().as_millis() as u64;
     let seen = match &options.unit {
-        Some(unit) => watched.seen(unit, &options.settings.results, &[]),
+        Some(unit) => watched.seen(unit, &options.settings.results, &[], &[]),
         None => watched.whole(),
     };
     watched.save().map_err(|error| format!("the digests were not saved: {error}"))?;
