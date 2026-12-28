@@ -410,7 +410,6 @@
 ["TestASendHeldToThePrivateRuleIsRetriedWhileTheTargetsLegionEntryCannotBeRead"]	270
 ["TestASendIsStoredForAStalledSessionAndRefusedForAGoneOne"]	270
 ["TestASendPastAWithdrawnFrameReadsInAWindowOfItsOwn"]	270
-["TestASendRaisesTheWakeWhereTheEntryIsGoneAndNotForAProbeStoppedEntry"]	270
 ["TestASendRepeatedUnderOneIdempotencyKeyAnswersTheStoredCopy"]	270
 ["TestASendToAPrivateProjectsSessionIsRefusedToATokenThatDoesNotNameIt"]	270
 ["TestASendToASessionNeitherStoreKnowsIsTheNotFound"]	270
