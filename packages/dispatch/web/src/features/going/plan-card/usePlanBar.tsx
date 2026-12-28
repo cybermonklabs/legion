@@ -74,7 +74,6 @@ export interface PlanBar {
 interface Ticket {
   cancelled: boolean;
   readonly continues: string | undefined;
-  readonly enterAt: number | undefined;
   readonly typed: string;
   readonly words: string;
 }
@@ -204,10 +203,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   const writes = useWrites();
   const viewRef = useRef<HTMLDivElement>(null);
   const [draft, setDraft] = useState("");
-  const lastEnter = useRef<number | undefined>(undefined);
-  const firstShown = useRef<{ readonly blocked: boolean; readonly key: string } | undefined>(
-    undefined
-  );
+  const firstShown = useRef<{ readonly at: number; readonly key: string } | undefined>(undefined);
   const [shown, setShown] = useState<Shown | undefined>(() => {
     const kept = keptRun(input.context.path);
     return kept === undefined
@@ -218,7 +214,6 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
           ticket: {
             cancelled: false,
             continues: undefined,
-            enterAt: undefined,
             typed: kept.typed,
             words: "",
           },
@@ -281,14 +276,10 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   }, [input.inputRef, phase]);
   const planKey =
     id === undefined || run?.plan === undefined ? undefined : `${id}:${run.plan.plan}`;
-  const enterAt = shown?.ticket.enterAt;
   useEffect(() => {
     if (phase !== "review" || planKey === undefined || firstShown.current?.key === planKey) return;
-    firstShown.current = {
-      blocked: enterAt !== undefined && Date.now() - enterAt < UNSEEN_PLAN_MS,
-      key: planKey,
-    };
-  }, [enterAt, phase, planKey]);
+    firstShown.current = { at: Date.now(), key: planKey };
+  }, [phase, planKey]);
 
   const plan = run?.plan;
   const rows = plan?.rows ?? [];
@@ -297,8 +288,8 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       void queryClient.invalidateQueries({ exact: true, queryKey: ["going-run", id] });
   };
 
-  const start = (words: string, continues: string | undefined, typed: string, enterAt?: number) => {
-    const ticket: Ticket = { cancelled: false, continues, enterAt, typed, words };
+  const start = (words: string, continues: string | undefined, typed: string) => {
+    const ticket: Ticket = { cancelled: false, continues, typed, words };
     setShown({ error: undefined, id: undefined, ticket });
     setDraft("");
     startChangeRun({ context: input.context, continues, words }, input.login).then(
@@ -377,11 +368,11 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     );
   };
 
-  const followUp = (words: string, enterAt: number) => {
+  const followUp = (words: string) => {
     if (shown === undefined || local.busy !== undefined || phase === "landing") return;
     const { typed } = shown.ticket;
     if (id === undefined) {
-      if (shown.error !== undefined) start(words, shown.ticket.continues, typed, enterAt);
+      if (shown.error !== undefined) start(words, shown.ticket.continues, typed);
       return;
     }
     const ending =
@@ -398,7 +389,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     ending.then(
       () => {
         forgetRun(id);
-        start(words, readFailed ? undefined : id, typed, enterAt);
+        start(words, readFailed ? undefined : id, typed);
       },
       failedWith(id, "Dispatch could not end the change before the next one.")
     );
@@ -422,14 +413,13 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
           id: DO_OPTION_ID,
           kind: "offer",
           label: `Do: ${words}`,
-          select: () => start(words, undefined, input.typed, lastEnter.current),
+          select: () => start(words, undefined, input.typed),
         }
       : undefined;
 
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>): boolean => {
     if (inputMethodKey(event)) return shown !== undefined;
     if (shown === undefined) {
-      if (event.key === "Enter" && !event.repeat) lastEnter.current = Date.now();
       if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey) || row === undefined)
         return false;
       event.preventDefault();
@@ -440,10 +430,10 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       event.preventDefault();
       if (event.repeat) return true;
       const said = draft.trim();
-      if (said !== "") followUp(said, Date.now());
+      if (said !== "") followUp(said);
       else if (phase === "review" && planKey !== undefined) {
         const seen = firstShown.current;
-        if (seen?.key === planKey && !seen.blocked) approve();
+        if (seen?.key === planKey && Date.now() - seen.at >= UNSEEN_PLAN_MS) approve();
       }
     } else if (event.key === "Escape" && phase === "working") {
       event.preventDefault();
