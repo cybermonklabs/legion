@@ -1,5 +1,5 @@
 import { expect, type Mock, spyOn, test } from "bun:test";
-import { screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { ApiError, api, NetworkError } from "../../api/client";
@@ -70,6 +70,38 @@ test("confirming the staged file uploads it with the typed summary", async () =>
     expect(input?.name).toBe("notes.md");
     expect(input?.summary).toBe("First draft");
   } finally {
+    view.unmount();
+    uploadArtifact.mockRestore();
+    ownerArtifactText.mockRestore();
+  }
+});
+
+test("while a staged file's upload is out, its Upload and Cancel are held and a press of either does nothing", async () => {
+  const user = userEvent.setup();
+  const uploaded = Promise.withResolvers<typeof UPLOADED>();
+  const uploadArtifact = spyOn(api, "uploadArtifact").mockReturnValue(uploaded.promise);
+  const ownerArtifactText = spyOn(api, "ownerArtifactText").mockRejectedValue(
+    new ApiError(404, { code: "ARTIFACT_NOT_FOUND", error: "artifact not found" })
+  );
+  const view = renderHarness();
+
+  try {
+    await uploadNotes(ownerArtifactText);
+    await waitFor(() => expect(uploadArtifact).toHaveBeenCalledTimes(1));
+    for (const name of ["Upload", "Cancel"]) {
+      const control = screen.getByRole("button", { name });
+      expect(control).toHaveAttribute("aria-disabled", "true");
+      await user.click(control);
+      await user.keyboard("{Enter}");
+      expect(control).toHaveFocus();
+    }
+    expect(screen.getByText("notes.md")).toBeInTheDocument();
+
+    await act(async () => uploaded.resolve(UPLOADED));
+    await waitFor(() => expect(screen.queryByText("notes.md")).not.toBeInTheDocument());
+    expect(uploadArtifact).toHaveBeenCalledTimes(1);
+  } finally {
+    uploaded.resolve(UPLOADED);
     view.unmount();
     uploadArtifact.mockRestore();
     ownerArtifactText.mockRestore();
