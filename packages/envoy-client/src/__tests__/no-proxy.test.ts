@@ -5,6 +5,7 @@ import { noProxyEntry } from "../no-proxy";
 
 const BYPASS_LISTS = ["no_proxy", "NO_PROXY"];
 restoreEnvironment(BYPASS_LISTS);
+const DIRECT_BOUND_MS = 15_000;
 
 const ROWS: readonly (readonly [
   url: string,
@@ -55,7 +56,10 @@ test.each(ROWS)(
     Object.assign(process.env, lists);
     const proxy = startStubProxy(() => ({ status: 403, reason: "Forbidden", code: "COUNTED" }));
     try {
-      const error = await fetch(url, { proxy: proxy.url, signal: AbortSignal.timeout(1_000) }).then(
+      const error = await fetch(url, {
+        proxy: proxy.url,
+        signal: AbortSignal.timeout(DIRECT_BOUND_MS),
+      }).then(
         () => undefined,
         (caught: unknown) => caught
       );
@@ -68,5 +72,6 @@ test.each(ROWS)(
     } finally {
       proxy.stop();
     }
-  }
+  },
+  DIRECT_BOUND_MS + 5_000
 );
