@@ -47,7 +47,8 @@ but the session consumers' and the merge-state purge is the base `HostPermission
 `DispatchPermissions` are built from.
 It publishes to:
 
-- every notification topic, `notifications.>`: the subjects of the `ENVOY_NOTIFICATIONS` stream,
+- every notification topic, `notifications.>`: the subjects of the `ENVOY_NOTIFICATIONS` stream
+  that begin with `notifications.`,
   the role lanes, every exception lane, and every other `notifications.` topic a caller may
   publish straight onto NATS (one the stream does not capture), but the three lanes and the two
   stream barriers its publish deny names (below);
@@ -759,6 +760,10 @@ Its publish deny removes Dispatch's lane, `notifications.dispatch.>`, GitHub's l
 `notifications.github.>`, the CI lane, `notifications.ci.>`, and both stream barriers from the base
 entries' deny; the protected families deny the barriers where the grant leaves Envoy.
 Dispatch publishes events on its own lane and CI repair and replay messages on GitHub's lane.
+The set also allows `private.*.notifications.dispatch.record.>`, the private form of a project's
+Legion records, and no other private family. No Dispatch path publishes there yet.
+NATS cannot require a private wrapper's project token to equal the record subject's project token,
+so the publisher must enforce that equality.
 It also denies the listener's resume lane, `notifications.envoy.resume.>`, which holds each session's
 resume record: the floor its consumer starts again at. Only a listener that holds the session consumers' calls writes a record
 (`bus.SessionConsumers`), and this set holds none of them, so no Dispatch path publishes there. A
@@ -932,12 +937,13 @@ less what `held` already names (`natsgrant.GlobalSourceMoveRows`).
 
 No phase names a `$SYS` subject or the retired hold bucket `KV_envoy_maintenance`. The one grant
 that names a `$SYS` subject is the hold census's, `natsgrant.HoldCensus()`: publish
-`$SYS.REQ.SERVER.PING.CONNZ`, `$SYS.REQ.SERVER.PING.ACCOUNTZ` and `$SYS.REQ.SERVER.*.KICK`, and
-subscribe `_INBOX_envoy._hold_census.>` alone. The operator entry's account asks for it with the
-CONNECT user `hold-census` (`natscred.HoldCensusUser`), which the auth service admits only while the
-row reads `held`, into the system account `$SYS`, whatever the server's step, and the auth service
-answers no other grant in `$SYS`. `packages/envoy/natscensus` reads every declared server's
-connections and accounts through it, with the two `PING` requests alone.
+`$SYS.REQ.SERVER.PING.CONNZ`, `$SYS.REQ.SERVER.PING.ACCOUNTZ`, `$SYS.REQ.SERVER.PING.JSZ` and
+`$SYS.REQ.SERVER.*.KICK`, and subscribe `_INBOX_envoy._hold_census.>` alone. The operator entry's
+account asks for it with the CONNECT user `hold-census` (`natscred.HoldCensusUser`), which the auth
+service admits only while the row reads `held`, into the system account `$SYS`, whatever the
+server's step, and the auth service answers no other grant in `$SYS`. `packages/envoy/natscensus`
+reads every declared server's connections and accounts through it, with two of the three `PING`
+requests, `CONNZ` and `ACCOUNTZ`.
 
 `natsgrant.HoldProbe()` is the hold probe's grant: publish and subscribe `_ENVOY_HOLD_PROBE.none`,
 a subject nothing else uses, so the probe only shows whether the hub admits a connection.

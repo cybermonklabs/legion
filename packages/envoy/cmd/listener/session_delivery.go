@@ -117,7 +117,7 @@ type sessionDelivery struct {
 	registrationLocks      sessionLocks
 	// locks keeps the consumer calls made for one session one at a time: a registration's create or
 	// filter update, an unsubscribe's filter update, the relay's restart at the ack floor, which
-	// deletes the consumer and creates it again when a message awaits an ack, and the one delete
+	// updates the consumer or deletes it and creates it again, and the one delete
 	// a reaped session's record, a deregistration, the sweep or the retry of a failed delete by
 	// name asks for, which reads the bucket
 	// under the lock, removes the consumer only where it holds no record of the session, and
@@ -152,16 +152,17 @@ type sessionDelivery struct {
 	// create the consumer in that window at the session's resume point, or at what the stream holds
 	// for the session, or run its own restart's calls between this one's, and across two tasks the
 	// delete's own read of the bucket narrows that window rather than closing it.
-	locks         sessionLocks
-	deleteMu      sync.Mutex
-	deletes       inflight
-	deletesOff    bool
-	failed        failedDeletes
-	grantMu       sync.Mutex
-	noGrantUntil  time.Time
-	noGrantLogged bool
-	grantedAt     time.Time
-	grantProbeMu  sync.Mutex
+	locks           sessionLocks
+	deleteMu        sync.Mutex
+	deletes         inflight
+	deletesOff      bool
+	failed          failedDeletes
+	noConsumerGrant bool
+	grantMu         sync.Mutex
+	noGrantUntil    time.Time
+	noGrantLogged   bool
+	grantedAt       time.Time
+	grantProbeMu    sync.Mutex
 	// createsMu guards the two maps below. creates holds each session whose consumer create is in
 	// flight (consumerCreate), from the moment a registration fixes its start under the session's
 	// lock until the create has landed or failed; kept holds the start of each session whose create
@@ -1292,8 +1293,12 @@ func (m *sessionDelivery) grantRefused() bool {
 	return m.refusingAt(m.now())
 }
 
+func (m *sessionDelivery) configuredNoGrant() bool {
+	return m != nil && m.noConsumerGrant
+}
+
 func (m *sessionDelivery) refusingAt(now time.Time) bool {
-	return !m.noGrantUntil.IsZero() && now.Before(m.noGrantUntil)
+	return m.noConsumerGrant || (!m.noGrantUntil.IsZero() && now.Before(m.noGrantUntil))
 }
 
 func (m *sessionDelivery) granted() {
@@ -1553,7 +1558,7 @@ func (l *sessionLocks) leave(sessionID string, held *sessionLock) {
 //     hold one until a write of the row drops it. A literal topic is never of this kind, so a
 //     controller notice lane the session holds stays;
 //   - a topic that does not begin with the literal bus.NotificationTopicPrefix: a literal one
-//     matches nothing the stream stores, and one with a wildcard first token, such as
+//     names no canonical topic, and one with a wildcard first token, such as
 //     *.team.foo, which matches notifications.team.foo too, would merge with a notification topic
 //     it overlaps (notifications.team.*) into a filter over every subject;
 //   - every wildcard topic that fed a filter of the reduction of the rest
@@ -1580,6 +1585,9 @@ func sessionFilter(sessionID string, topics []string) ([]string, []filterLeftOut
 	filter, leftOut := sessionFilterUnexpanded(sessionID, topics)
 	expanded := make([]string, 0, len(filter))
 	for _, topic := range filter {
+		if private, ok := contracts.PrivateRecordFilter(topic); ok {
+			expanded = append(expanded, private)
+		}
 		if !strings.HasPrefix(topic, contracts.GithubTopicPrefix) {
 			expanded = append(expanded, topic)
 			continue
@@ -1680,7 +1688,7 @@ func (l filterLeftOut) equal(other filterLeftOut) bool {
 func (l filterLeftOut) warning(sessionID string) string {
 	switch {
 	case l.merged == "":
-		return fmt.Sprintf("%s was not registered: the consumer filter of %s carries only topics that begin with the literal %s, since the stream stores nothing outside it and a topic with a wildcard first token could widen the filter through its reduction; follow a topic that begins with %s instead",
+		return fmt.Sprintf("%s was not registered: the consumer filter of %s carries only topics that begin with the literal %s, since every topic a session follows has its canonical name there and a topic with a wildcard first token could widen the filter through its reduction; follow a topic that begins with %s instead",
 			l.topic, sessionID, bus.NotificationTopicPrefix, bus.NotificationTopicPrefix)
 	case len(l.mates) == 0:
 		return fmt.Sprintf("%s was not registered: the consumer filter of %s would carry it as %s, which reaches another session's private stream subjects",

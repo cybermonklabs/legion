@@ -66,6 +66,12 @@ const RoleTopicPrefix = "notifications.role."
 // DISPATCH_ISSUE_TOPIC_PREFIX in packages/contracts.
 const DispatchIssueTopicPrefix = "notifications.dispatch.issue."
 
+// DispatchRecordTopicPrefix begins each issue's plan and step records.
+const DispatchRecordTopicPrefix = "notifications.dispatch.record."
+
+// PrivatePrefix begins a private project's physical subject wrapper.
+const PrivatePrefix = "private."
+
 // NoProject is the project token of a message name that belongs to no project: an agent message
 // or a role lane outside every project. No project key (ProjectKeyPattern) can be it. Generated
 // from NO_PROJECT in packages/contracts.
@@ -887,7 +893,7 @@ func AllowsDispatchTiming(method, route string) bool {
 	switch method {
 	case "GET":
 		switch route {
-		case "/api/v1/asks/{id}", "/api/v1/comments/{id}", "/api/v1/issues/{key}/comments", "/api/v1/issues/{key}/messages", "/api/v1/artifacts/{id}/comments", "/api/v1/agents/{session_id}/messages":
+		case "/api/v1/asks/{id}", "/api/v1/comments/{id}", "/api/v1/issues/{key}/comments", "/api/v1/issues/{key}/messages/{id}", "/api/v1/issues/{key}/messages", "/api/v1/artifacts/{id}/comments", "/api/v1/agents/{session_id}/messages":
 			return true
 		}
 	case "POST":
