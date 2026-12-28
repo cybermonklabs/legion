@@ -38,8 +38,8 @@ Cases: `prerequisites`, `driver`, `cases`.
 `LEGION_TEST_PG_DSN` is required and names the PostgreSQL the daemon migrates and runs on;
 the script starts none.
 The DSN's host must be loopback: `prerequisites` refuses one that is not with exit 2, before the driver is built and before the broker starts.
-Each of the nineteen runs gets a fresh broker and JetStream store, as for [`child-adoption.sh`](./child-adoption.md#child-adoptionsh).
-The script builds one `-tags e2e` test binary and hands it to all nineteen runs through `live_daemon_proof`'s `DRIVER` argument.
+Each of the sixteen runs gets a fresh broker and JetStream store, as for [`child-adoption.sh`](./child-adoption.md#child-adoptionsh).
+The script builds one `-tags e2e` test binary and hands it to all sixteen runs through `live_daemon_proof`'s `DRIVER` argument.
 The driver migrates one connection-disabled database template per script invocation, including each Bazel part.
 The fixture process owns the template until the case runner returns and drops it even when a case fails.
 Each case clones it into a different database and drops that clone after use; no spare clones are prepared.
@@ -67,9 +67,6 @@ It restarts a seeded fixture and waits for no merge or held close.
 `TestAHeldListingPreparedBeforeTheChecksCloseAppliesAPersonsMoveLive` boots a fourteenth, with a person's later status round trip retained in history before the held boot listing is prepared.
 `TestARetryAfterTheChecksCloseAppliesAPersonsMoveTheBootLeftOutLive` boots a fifteenth, answers the boot's history read of C with HTTP 503, and commits the real checks close before the first retry pass, with a person's later round trip in history.
 `TestARetryAfterTheChecksCloseKeepsTheCloseOverTheDaemonsEchoTheBootLeftOutLive` boots a sixteenth for the same ordering, with only the daemon's `testing` in history.
-`TestARealMirrorReadingOfAnEndedChangesMarkedTodoKeepsTheParentLive` boots a seventeenth for an actual next change's stale marked todo, its consumed source after a native sweep and comment, and a person's later same-endpoint todo reopen.
-`TestANewerUnmarkedTodoReadingHoldsTheParentBeforeItsEventLive` boots an eighteenth for a real close followed by a newer unmarked todo reading, before and after its native event.
-`TestARerunChildsUnmarkedTodoReadingHoldsBeforeTheRouteAppliesLive` boots a nineteenth for the architect's actual rerun_child request, with Dispatch's response held after its todo is recorded and before the route applies it.
 Before any run, the script's `prerequisites` check validates the DSN and tools and finds or installs the broker, and its `driver` check builds that shared binary.
 The four checks below are [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh)'s, made separately for each run.
 
@@ -78,7 +75,7 @@ The four checks below are [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.m
 | `prerequisites` | `LEGION_TEST_PG_DSN` is set (the DSN itself is not printed), `go`, `awk` and `python3` are on PATH, the DSN names a loopback host ([`lib/loopback-dsn.sh`](./lib/loopback-dsn.md#libloopback-dsnsh)'s `require_loopback_dsn` reads it, and a host that is not `127.0.0.1`, `localhost` or `::1` ends the run with exit 2 before the driver is built), and a `nats-server` is named or built |
 | `broker` | that `nats-server`, with JetStream, listening on a loopback address of the run's own and ready |
 | `driver` | the shared test binary already built by the script; this check builds nothing |
-| `proof` | `TestParentWaitsLive` in `released-child`, `TestParentWaitsCloseEchoLive` in `close-before-echo`, `TestAChildCloseBeforeItsTestingEchoKeepsTheParentsTaskLive` in `testing-echo-before-close`, `TestALateTestingEchoAfterTheChildCloseKeepsTheParentsTaskLive` in `late-testing-echo`, `TestAReopenSeenBeforeTheCloseEchoHoldsTheParentOnceTheEchoAppliesLive` in `reopen-before-close-echo`, `TestAClosedChildThatIsATreeOfItsOwnMovedToInProgressKeepsItsParentLive` in `closed-root-child`, `TestARestartBeforeTheLateTestingEchoKeepsTheParentsTaskLive` in `restart-late-testing-echo`, `TestACaughtUpRestartListingOfTheDaemonsTestingKeepsTheParentsTaskLive` in `restart-caught-up-listing`, `TestACaughtUpRestartListingOfAPersonsMoveHoldsTheParentLive` in `restart-person-move`, `TestACaughtUpRestartListingOfAPersonsRoundTripHoldsTheParentLive` in `restart-person-roundtrip`, `TestAnEqualSequenceTodoListingOfAClosedOwnTreeChildKeepsItsParentLive` in `equal-sequence-todo`, `TestAHeldBootListingPreparedBeforeTheChecksCloseKeepsTheParentLive` in `held-boot-listing`, `TestARetryListingPreparedBeforeTheChecksCloseKeepsTheParentLive` in `held-retry-listing`, `TestAHeldListingPreparedBeforeTheChecksCloseAppliesAPersonsMoveLive` in `held-listing-person`, `TestARetryAfterTheChecksCloseAppliesAPersonsMoveTheBootLeftOutLive` in `retry-after-close-person`, `TestARetryAfterTheChecksCloseKeepsTheCloseOverTheDaemonsEchoTheBootLeftOutLive` in `retry-after-close-echo`, `TestARealMirrorReadingOfAnEndedChangesMarkedTodoKeepsTheParentLive` in `stale-marked-todo`, `TestANewerUnmarkedTodoReadingHoldsTheParentBeforeItsEventLive` in `unmarked-mirror-todo`, or `TestARerunChildsUnmarkedTodoReadingHoldsBeforeTheRouteAppliesLive` in `rerun-before-apply`; the first two print what they drove and read back between their steps' `== <name>` and `ok <name>`, and the other seventeen print their notes under no named step |
+| `proof` | `TestParentWaitsLive` in `released-child`, `TestParentWaitsCloseEchoLive` in `close-before-echo`, `TestAChildCloseBeforeItsTestingEchoKeepsTheParentsTaskLive` in `testing-echo-before-close`, `TestALateTestingEchoAfterTheChildCloseKeepsTheParentsTaskLive` in `late-testing-echo`, `TestAReopenSeenBeforeTheCloseEchoHoldsTheParentOnceTheEchoAppliesLive` in `reopen-before-close-echo`, `TestAClosedChildThatIsATreeOfItsOwnMovedToInProgressKeepsItsParentLive` in `closed-root-child`, `TestARestartBeforeTheLateTestingEchoKeepsTheParentsTaskLive` in `restart-late-testing-echo`, `TestACaughtUpRestartListingOfTheDaemonsTestingKeepsTheParentsTaskLive` in `restart-caught-up-listing`, `TestACaughtUpRestartListingOfAPersonsMoveHoldsTheParentLive` in `restart-person-move`, `TestACaughtUpRestartListingOfAPersonsRoundTripHoldsTheParentLive` in `restart-person-roundtrip`, `TestAnEqualSequenceTodoListingOfAClosedOwnTreeChildKeepsItsParentLive` in `equal-sequence-todo`, `TestAHeldBootListingPreparedBeforeTheChecksCloseKeepsTheParentLive` in `held-boot-listing`, `TestARetryListingPreparedBeforeTheChecksCloseKeepsTheParentLive` in `held-retry-listing`, `TestAHeldListingPreparedBeforeTheChecksCloseAppliesAPersonsMoveLive` in `held-listing-person`, `TestARetryAfterTheChecksCloseAppliesAPersonsMoveTheBootLeftOutLive` in `retry-after-close-person`, or `TestARetryAfterTheChecksCloseKeepsTheCloseOverTheDaemonsEchoTheBootLeftOutLive` in `retry-after-close-echo`; the first two print what they drove and read back between their steps' `== <name>` and `ok <name>`, and the other fourteen print their notes under no named step |
 
 Each test boots the whole daemon through `run`, the function `legion start` calls, over that PostgreSQL and its own broker, and seeds one root R implementing on an open pull request at `pw1` with base `main`, holding its tree's slot, its design gate approved, its implementer's claim mid-launch, serving run 1, and its architect's claim mid-launch, both of which the boot relaunches.
 R's implementer has no phases row, so its implementing phase stands under way with no start written and not delivered: the case where the admission pass stops a worker in the middle of its phase.
@@ -247,8 +244,7 @@ For sequence-zero listings, `record.Issue.Outdates` returns false, preserving th
 
 What the proof stands in for lies outside the change:
 the broker is a native `nats-server`, and Dispatch is the board the whole-daemon drivers share (`liveDispatch`, in `internal/daemon/dispatch_board_test.go`), which pages retained issue history as Dispatch does.
-Restart cases enable its project listing while stopped; the todo cases enable it after their real close.
-For the todo cases it retains the actual marked status request's UUID, actor, event and sequence, plus subsequent status requests and result/comment events.
+Restart cases enable its project listing while stopped.
 It also serves the checks and Verification documents a test supplies, captures each uploaded close-wait.md and can refuse one unmarked status write with `409 ISSUE_CHANGED`, as the held-merged-child proof needs.
 Envoy's listener is the package's `noticeListener`.
 GitHub is the harness's REST stand-in for R's pull request (`liveGitHub`, in `internal/daemon/live_issue_proof_test.go`), which answers the default branch's ref and the create of the issue branch C's first phase asks for.
@@ -257,26 +253,24 @@ The parent-waits and [held-merge-close](./held-merge-close.md#held-merge-closesh
 The two Apps' tokens are placeholders, and no agent runs:
 every claim is launched by the package's fake runtime, which provisions its own workspace so the daemon clones nothing, and each role the proof acts as is driven over the daemon's own worker stream and HTTP routes.
 R, its pull request, its slot, its design gate and the two claims the boot relaunches are seeded through the store, as every daemon test seeds its fixture;
-C is recorded by the daemon from its release and envelope in the first test, seeded at merging with its open pull request, merger's row and slot in the second to fifth, seventh to tenth and twelfth to nineteenth, and seeded done as a tree of its own in the sixth and eleventh.
-In the second to fifth, seventh to tenth and twelfth to nineteenth runs, no checks result or close is seeded in the daemon.
+C is recorded by the daemon from its release and envelope in the first test, seeded at merging with its open pull request, merger's row and slot in the second to fifth, seventh to tenth and twelfth to sixteenth, and seeded done as a tree of its own in the sixth and eleventh.
+In the second to fifth, seventh to tenth and twelfth to sixteenth runs, no checks result or close is seeded in the daemon.
 GitHub's merge enters verifying through the real workflow, and the outbox reads the real close handler's external stand-ins.
 The sixth and eleventh runs seed an already closed own-tree child instead.
 In the second to fifth runs, the `holdOutbox` and `beforeOutboxStatusWrite` hooks hold C's close read and done write, not any admission handler.
 In the seventh to tenth runs, `holdOutbox` holds the done write unrun until the run lets it go.
 The twelfth to sixteenth keep the existing close-read and done-write barriers, and wrap only the test's HTTP server to hold the unrelated delivery's preparation or refuse C's history read.
-The seventeenth and nineteenth hold later phase and close status writes after the next-change marked request, and the nineteenth holds the actual rerun's HTTP reply before its route applies.
-The eighteenth holds the real close's done write unrun.
 No admission handler, catch-up decision or production seam is replaced.
 The `supervising` hook applies controller ticks through the daemon's real mirror, workflow and admission handlers.
 The mirror-before-record case uses a controller observation followed by the issue event at the same sequence, not a pause between handlers of one uncommitted transaction.
 `recordOutboxWrites` retains every committed outbox insert in the test's own database, including the state changes that record phase and slot transitions and effects a lane has already run and deleted.
 Those records cover the whole observed interval, while the persisted phase row, slot and confirmed delivery are compared after each admission pass.
 The configuration, the store and its migrations, the HTTP API, the claim supervision and its worker stream, `openWorkflow`, the JetStream consumers, the admission pass and the outbox lanes — the role-message lane among them — are the real ones.
-`PARENT_WAITS_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, kept and printed) holds the combined `transcript.log`, `cases.log` with the template setup and case output, and nineteen subdirectories for a full run: `released-child/`, `close-before-echo/`, `testing-echo-before-close/`, `late-testing-echo/`, `reopen-before-close-echo/`, `closed-root-child/`, `restart-late-testing-echo/`, `restart-caught-up-listing/`, `restart-person-move/`, `restart-person-roundtrip/`, `equal-sequence-todo/`, `held-boot-listing/`, `held-retry-listing/`, `held-listing-person/`, `retry-after-close-person/`, `retry-after-close-echo/`, `stale-marked-todo/`, `unmarked-mirror-todo/` and `rerun-before-apply/`.
+`PARENT_WAITS_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, kept and printed) holds the combined `transcript.log`, `cases.log` with the template setup and case output, and sixteen subdirectories for a full run: `released-child/`, `close-before-echo/`, `testing-echo-before-close/`, `late-testing-echo/`, `reopen-before-close-echo/`, `closed-root-child/`, `restart-late-testing-echo/`, `restart-caught-up-listing/`, `restart-person-move/`, `restart-person-roundtrip/`, `equal-sequence-todo/`, `held-boot-listing/`, `held-retry-listing/`, `held-listing-person/`, `retry-after-close-person/` and `retry-after-close-echo/`.
 Each subdirectory holds that run's transcript, `nats.log`, `daemon.log` and `proof.log`.
 The script prints `parent waits e2e: PASS` only after every selected case passes and the template owner finishes cleanup.
 
-Eighteen negative controls cover these rules, in nineteen runs: ten controls run the whole script, the ninth runs the stale-person retry regression alone, the seventh's mutant also runs the held retry regression alone, the twelfth runs the held-person counterpart alone, the thirteenth runs the retry-after-close person test alone, the fourteenth runs the restart's person-move case alone, and four more run the todo cases alone.
+Fourteen negative controls cover these rules, in fifteen runs: ten controls run the whole script, the ninth runs the stale-person retry regression alone, the seventh's mutant also runs the held retry regression alone, the twelfth runs the held-person counterpart alone, the thirteenth runs the retry-after-close person test alone, and the fourteenth runs the restart's person-move case alone.
 The first eight each change the daemon and run the whole script.
 Making `record.ChildOpen` (`internal/record/children_first.go`) answer false for every child fails step 2, because no phase-ended message reaches R's implementer after C's release.
 That control's wait lasts until 30 s before the test binary's 20-minute deadline.
@@ -358,73 +352,3 @@ For an isolated live control, in a subshell at the repository root set `set -euo
 Use the exact test above and a separate evidence directory for each control; the helper builds that mutant's driver and starts a fresh broker.
 Alternatively supply `'' DRIVER` after `EVIDENCE` to reuse a driver built from that exact mutant.
 A nonzero exit at setup, compilation or an earlier assertion is not the required outcome-sensitive failure.
-
-## Mirror-only todo sources
-
-The additional event-log recovery runs only for a recorded member with committed status `done` whose real mirror-only reading shows `todo` at observation sequence V strictly above the record's LastDispatchSeq.
-A root or handed-over child keeps its own-record precedence.
-The controller reads the issue's whole event log with `EventsAfter(key, 0)`, outside intake transactions, once per eligible issue per reading.
-`intake.NewestStatusChange` selects its newest actual status change S at or below V.
-It does not infer provenance from the mirror, a daemon actor, an identity unrelated to that newest change, or V's freshness.
-Phase echoes in `in_progress`, `testing`, `needs_review` and `retro` keep their existing bounded handling without a next-change UUID.
-
-In the deciding transaction, `keepStaleTodoReading` re-reads the current record and L, its LastDispatchSeq.
-The consumed-source branch runs first: a decoded actual change with `0 < S <= L` is already consumed, as `record.Issue.Outdates(EventSeq, S)` and workflow's `statusMoved` define it.
-While the record remains a done/done member, the reading keeps that decision without an identity the native sweep may have retired.
-For `S > L`, the positive witness instead requires the newest change's exact WriteID, a kept identity of this same issue, `ReadSeq < S`, and `MatchedSeq == 0` or `MatchedSeq == S`, with current phase done, status done and NextChange zero.
-Anything missing, failed or inconclusive leaves the mirror row ahead and holds the parent, including a fresh person's todo and a route's unmarked todo.
-
-Only `StartNextChange` queues the marked row, atomically writing its generation, NextChange and status todo.
-Its marked event never moves the record: `ownNextChangeWrite` consumes it before re-entry.
-Current done with NextChange zero therefore follows either the change's end in `endChange`/`changeMerged`, or a fresh-generation writer that superseded it with an admitted todo before the current generation closed.
-`enterChild` is that fresh-generation writer for ReenterChild and adoption's todo branch.
-Adoption's non-todo branch copies NextChange, and a person's or owner's done during an open change leaves it set.
-`readmit` clears it but makes an own root with HandedOverFrom, which this predicate excludes.
-
-The durable result is the actual Dispatch observation recorded through `recordOwnWrite`/`keepStatus`, not a stored permission.
-The original summary or single-issue reading retains its title, rank, priority, resolved priority, parent and hand-over.
-A single-issue reading keeps its known links.
-For a summary, the same fetched history supplies the newest known links in `(L, V]` through the native issue decoder; no links event there leaves LinksKnown false, and an unreadable links field makes the read inconclusive.
-`takeLinks` applies known links before the observation advances LastDispatchSeq, so the shared fence loses no unseen links edit.
-The mirror still contains only values Dispatch read.
-`IssueStatus.Source` and `TodoSource` live only in the in-process ControllerTick between preparation and its transaction; they are neither decoded client fields nor serialized API/event/database state.
-Mirror status grants no move, person-confirmation or readmission authority.
-
-In `stale-marked-todo`, the failed after-merge HTTP result starts generation 2 and its real marked request creates the kept identity.
-A passing HTTP read then ends the change without a pull request, and the real checks close commits while the later phase and done writes remain unrun.
-The test prints the actual UUID, request fence, S, generation, resolved change and committed close before it reads the mirror.
-A later person's same-status todo supplies no changed-status event.
-The actual controller channel drives HTTP listing and source recovery; `parentKeeps` then drives admission passes with no reading and compares phase, entry, slot, admission time, confirmed delivery and task, plus durable parent effects.
-The native marked envelope then applies, and the same assertions run again.
-The native status repair retires the finished identity, a real non-status comment advances V, and a new real reading must preserve the consumed S and the same parent work through another no-read pass.
-Finally a person moves away and back to todo in retained history: that fresh source must hold before native application even though the endpoint equals DispatchStatus, and its native events keep the parent held.
-
-`unmarked-mirror-todo` takes a real checks close, reads a fresh person's unmarked todo through the actual controller source, and requires a hold before native delivery and afterward.
-`rerun-before-apply` takes the real change/end/close setup and applies the real close echo without a tick sweeping the earlier unmatched identity.
-The architect's actual rerun_child PATCH then records a new unmarked todo, and the board holds its HTTP reply before the route can apply it.
-A real controller read must hold the parent while the child still records done.
-Releasing the reply applies the native route fact and the parent stays held.
-
-Four additional negative controls run on separate fresh brokers, with no test changes:
-
-- Remove only the `markedTodoWitness` call and its witnessed-recording arm in `keepStaleTodoReading`, leaving the consumed-source branch and default hold.
-  Run `TestARealMirrorReadingOfAnEndedChangesMarkedTodoKeepsTheParentLive`.
-  It must fail at the parent-work assertion beginning `the stale marked todo reading interrupted its parent's work`, after the actual next-change request, resolving read, close and mirror-read milestones.
-
-- Insert `if change.DaemonActor { return e.recordOwnWrite(ctx, tx, *issue, reading) }` immediately before `markedTodoWitness` in `keepStaleTodoReading`.
-  Run `TestARerunChildsUnmarkedTodoReadingHoldsBeforeTheRouteAppliesLive`.
-  It must fail at `the real rerun_child todo did not hold its parent before route apply`, after the actual PATCH was retained and its HTTP reply is held.
-
-- At that same point, instead preserve through `recordOwnWrite` whenever `e.store.OpenStatusWrites(ctx, tx, issue.Key, 0)` reports an identity, irrespective of the newest change's WriteID.
-  Run the same rerun-before-apply test.
-  It must fail at the same parent-work assertion; the test requires the actual earlier unmatched identity before it sends the rerun.
-
-- Remove only the `if consumedTodoSource(*issue, *change)` arm in `keepStaleTodoReading`.
-  Run `TestARealMirrorReadingOfAnEndedChangesMarkedTodoKeepsTheParentLive`.
-  It must pass the initial exact-source and native-delivery assertions, retire the identity through the native sweep, append the non-status comment and commit the new actual reading, then fail at the parent-work assertion beginning `a comment after the native identity sweep interrupted its parent's work`.
-
-Each control must reach its named consumer-visible outcome, not fail in setup, a log wait, compilation or source preparation.
-`TestATodoReadingUsesItsNewestBoundedSourceWithoutLosingLinks` covers bounded source choice and link recovery.
-`TestTheControllerReadsTodoHistoryOnlyForANewerClosedMember` covers the read gate, sequence-zero/equal/older exclusions, one read per issue and the sequence-zero log origin.
-`TestATodoSourceRechecksTheCurrentCommittedClose` covers current-transaction state and consumed-source fences.
-`TestANewerTodoOfAClosedMemberHoldsItsParentUntilItsRecordTakesIt` covers ChildOpen and closedByRecord's same-endpoint todo hold without changing root precedence.
