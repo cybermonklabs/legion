@@ -121,7 +121,11 @@ func TestMsgIDClosureControlFirstCallerWins(t *testing.T) {
 		if daemonErr != nil || len(daemon) == 0 || daemon[len(daemon)-1].credential != "dpop" || !daemon[len(daemon)-1].duplicate {
 			t.Fatalf("the daemon's publish through the enforcing listener answered %v, exchanges %+v; the control expects a DPoP publish answered as a duplicate", daemonErr, daemon)
 		}
-		// Each check below reports on its own.
+		// Each check below reports on its own. The daemon's publish is one request: a second frame of
+		// the daemon under another key and with other content, which no count of copies sees, fails here.
+		if sent := publishes(daemon); len(sent) != 1 {
+			t.Errorf("the daemon's publish made %d publish requests through the enforcing listener's front, want one: %+v", len(sent), sent)
+		}
 		if daemonRequest, _ := lastPublish(t, daemon); !bytes.Equal(daemonRequest, firstRequest) {
 			t.Errorf("the daemon's publish sent %s and the first caller sent %s: the control needs the first caller to send the daemon's exact request", daemonRequest, firstRequest)
 		}
@@ -142,7 +146,7 @@ func TestMsgIDClosureControlFirstCallerWins(t *testing.T) {
 // TestMsgIDClosureRefusedCallersLeaveNoFrame: on the listener with the strict refusal, the same
 // calls get the reserved-key refusal and leave no frame under any key; an ordinary publish of the
 // same caller still stores, and the verified daemon then stores one copy under any key, not as a
-// duplicate.
+// duplicate, with one publish request that the listener records as its one accepted publish.
 func TestMsgIDClosureRefusedCallersLeaveNoFrame(t *testing.T) {
 	msgidCases(t, false, func(t *testing.T, family msgidFamily, caller msgidCaller) {
 		r := newMsgidRig(t)
@@ -186,11 +190,20 @@ func TestMsgIDClosureRefusedCallersLeaveNoFrame(t *testing.T) {
 		if len(daemon) == 0 || daemon[len(daemon)-1].credential != "dpop" || daemon[len(daemon)-1].duplicate {
 			t.Fatalf("the daemon's publish exchanges %+v, want a DPoP publish answered as no duplicate", daemon)
 		}
+		// The daemon's publish is one request and one accepted record: a second frame of the daemon
+		// under another key and with other content, which the count of copies below does not see, fails
+		// the request count here or the record check at the end.
+		if sent := publishes(daemon); len(sent) != 1 {
+			t.Errorf("the daemon's publish made %d publish requests through the listener's front, want one: %+v", len(sent), sent)
+		}
 		_, payload := lastPublish(t, daemon)
 		stored := r.copiesOf(t, send.key, payload)
 		r.forwardedOnce(t, send.key, stored)
 		if stored[0].payload != payload {
 			t.Fatalf("the stored copy carries the payload %q and the daemon sent %q: the count by payload would see no copy under another key", stored[0].payload, payload)
+		}
+		if named := fixed.daemonAnswerCopy(t); named != stored[0].eventID {
+			t.Errorf("the listener's record of the daemon's publish names the copy %q, want the copy it stored, %s at sequence %d", named, stored[0].eventID, stored[0].seq)
 		}
 	})
 }

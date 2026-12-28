@@ -115,6 +115,7 @@ def daemon_test_parts(daemon_test_env):
         go_test_part(
             name = name,
             size = "small",
+            timeout = "short",
             of = "daemon_test",
             args = [
                 "-test.run",
