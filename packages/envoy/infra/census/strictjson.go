@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"strings"
+	"regexp"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/strictjson"
@@ -13,6 +13,8 @@ import (
 var serverFields = []string{"name", "id", "varzBefore", "varzAfter", "healthz", "closedWindow", "connections"}
 var varzFields = []string{"version", "gitCommit", "now", "start", "configLoadTime", "configDigest"}
 var connectionFields = []string{"cid", "state", "authorizedUser", "class", "kind", "user", "lang", "type", "start", "stop", "reason"}
+
+var utcTimestamp = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z$`)
 
 func validateServers(raw json.RawMessage) error {
 	var servers []json.RawMessage
@@ -67,47 +69,10 @@ func decodeReading(raw []byte) (Reading, error) {
 	return reading, nil
 }
 func utc(value string) (time.Time, error) {
-	if !utcTimestamp(value) {
+	if !utcTimestamp.MatchString(value) {
 		return time.Time{}, errors.New("timestamp must be RFC3339Nano UTC with a trailing Z")
 	}
 	return time.Parse(time.RFC3339Nano, value)
-}
-func utcTimestamp(value string) bool {
-	if len(value) < 20 || !strings.HasSuffix(value, "Z") {
-		return false
-	}
-	for index := range 19 {
-		switch index {
-		case 4, 7:
-			if value[index] != '-' {
-				return false
-			}
-		case 10:
-			if value[index] != 'T' {
-				return false
-			}
-		case 13, 16:
-			if value[index] != ':' {
-				return false
-			}
-		default:
-			if value[index] < '0' || value[index] > '9' {
-				return false
-			}
-		}
-	}
-	if len(value) == 20 {
-		return true
-	}
-	if len(value) < 22 || len(value) > 30 || value[19] != '.' {
-		return false
-	}
-	for index := 20; index < len(value)-1; index++ {
-		if value[index] < '0' || value[index] > '9' {
-			return false
-		}
-	}
-	return true
 }
 func decimal(value string) bool {
 	if value == "" {
