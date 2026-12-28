@@ -69,8 +69,11 @@ const quantile = (list: number[], q: number) => {
 
 export function speedVerdict(results: readonly Sample[], run: Run) {
   const measured = results.filter((r) => r.bound !== undefined && !r.control);
-  // A press that found no row has no time (NaN): it is unknown, not over its bound.
+  // A press that found no row, or a window change on a page that never drew its content, has no
+  // time (NaN): it is unknown, not over its bound.
   const unknown = measured.filter((r) => Number.isNaN(r.ms));
+  const unknownPresses = unknown.filter((r) => r.kind === "press");
+  const unknownChanges = unknown.filter((r) => r.kind === "window");
   const over = measured.filter(
     (r) =>
       !Number.isNaN(r.ms) &&
@@ -94,7 +97,7 @@ export function speedVerdict(results: readonly Sample[], run: Run) {
   const heldFailedRight = heldContent.length - heldInTime.length - heldUnmarked.length;
   const loads = measured.filter((r) => r.kind === "load");
   const presses = measured.filter((r) => r.kind === "press" && !Number.isNaN(r.ms));
-  const changes = measured.filter((r) => r.kind === "window");
+  const changes = measured.filter((r) => r.kind === "window" && !Number.isNaN(r.ms));
   // The read ahead must wait for the page's first content, and a page reads ahead each offered
   // window other than its own.
   const offered = new Set<number>(offeredWindows.map(({ hours }) => hours));
@@ -127,7 +130,8 @@ export function speedVerdict(results: readonly Sample[], run: Run) {
       presses.map((r) => r.ms),
       1
     ),
-    pressesWithoutTarget: unknown.length,
+    pressesWithoutTarget: unknownPresses.length,
+    windowChangesNotMeasured: unknownChanges.length,
     // A load that sent a read twice, or left a read the HTML started untaken: the server read twice.
     loadsWithUnusedPreload: loads.filter(({ unusedPreloads = [] }) => unusedPreloads.length > 0)
       .length,
@@ -199,8 +203,13 @@ export function speedVerdict(results: readonly Sample[], run: Run) {
     ...(run.sessions === null || run.sessions === 0
       ? [`the experiment ${run.experiment} has no sessions in the last 7 days`]
       : []),
-    ...(unknown.length > 0
-      ? [`${unknown.length} presses found no row to press, or no click reached the page`]
+    ...(unknownPresses.length > 0
+      ? [`${unknownPresses.length} presses found no row to press, or no click reached the page`]
+      : []),
+    ...(unknownChanges.length > 0
+      ? [
+          `${unknownChanges.length} window changes not measured: the page never drew content to change from`,
+        ]
       : []),
     ...(noReadAhead.length > 0 ? [`no read ahead seen on ${noReadAhead.length} loads`] : []),
     ...(summary.delayControl.startsWith("fails as it must")

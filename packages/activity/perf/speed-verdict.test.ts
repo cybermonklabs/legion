@@ -108,6 +108,29 @@ test.each([
     verdict: "UNKNOWN: no read ahead seen on 1 loads",
   },
   {
+    name: "a window change on a page that never drew its content",
+    edit: (list: Sample[]) => [
+      ...list,
+      change({ ms: Number.NaN, pendingMs: undefined, state: "no content to change from" }),
+    ],
+    verdict: "UNKNOWN: 1 window changes not measured: the page never drew content to change from",
+  },
+  {
+    name: "a press that found no row",
+    edit: (list: Sample[]) => [
+      ...list,
+      {
+        kind: "press",
+        ...where,
+        phase: "warm",
+        ms: Number.NaN,
+        bound: interactionBoundMs,
+        state: "no target",
+      } satisfies Sample,
+    ],
+    verdict: "UNKNOWN: 1 presses found no row to press, or no click reached the page",
+  },
+  {
     name: "a window control change that showed no pending status",
     edit: (list: Sample[]) => [...list, held({ pendingMs: 540, pendingShown: false })],
     verdict:

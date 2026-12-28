@@ -61,7 +61,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { type Browser, type Cdp, openBrowser } from "./cdp";
+import { type Browser, type Cdp, openBrowser, openTab, type Tab } from "./cdp";
 import {
   interactionBoundMs,
   loadBoundMs,
@@ -255,11 +255,6 @@ const timingsScript = `(() => {
 
 // --- In the browser ----------------------------------------------------------------------------
 
-interface Tab {
-  sessionId: string;
-  close(): Promise<void>;
-}
-
 async function newTab(
   browser: Browser,
   size: (typeof sizes)[number],
@@ -269,25 +264,16 @@ async function newTab(
   // Each sample needs its own context: a cold load must not reuse a cache or a sign-in. An
   // attached browser that refuses a new context stops the run; the script never clears the
   // cookies or cache of a browser someone uses.
-  let context: string;
+  let tab: Tab;
   try {
-    context = (await cdp.send<{ browserContextId: string }>("Target.createBrowserContext", {}))
-      .browserContextId;
+    tab = await openTab(cdp, true);
   } catch (error) {
     throw new Error(
       `The browser refused a new context, which each sample needs (${error instanceof Error ? error.message : error}). Let c-speed start its own browser (--chrome), or attach one that allows new contexts.`
     );
   }
-  const { targetId } = await cdp.send<{ targetId: string }>("Target.createTarget", {
-    url: "about:blank",
-    browserContextId: context,
-  });
-  const { sessionId } = await cdp.send<{ sessionId: string }>("Target.attachToTarget", {
-    targetId,
-    flatten: true,
-  });
   const send = (method: string, params: Record<string, unknown> = {}) =>
-    cdp.send(method, params, sessionId);
+    cdp.send(method, params, tab.sessionId);
   await send("Page.enable");
   await send("Network.enable");
   await send("Emulation.setDeviceMetricsOverride", {
@@ -309,13 +295,7 @@ async function newTab(
     await send("Emulation.setCPUThrottlingRate", { rate: network.cpu });
   }
   if (script) await send("Page.addScriptToEvaluateOnNewDocument", { source: script });
-  return {
-    sessionId,
-    close: async () => {
-      await cdp.send("Target.closeTarget", { targetId }).catch(() => {});
-      await cdp.send("Target.disposeBrowserContext", { browserContextId: context });
-    },
-  };
+  return tab;
 }
 
 async function evaluate<T>(cdp: Cdp, tab: Tab, expression: string): Promise<T> {
@@ -641,10 +621,12 @@ async function measureCell(
   try {
     // The window control needs one load before it changes the window.
     const phases = control === "window" ? (["cold"] as const) : (["cold", "warm", "warm"] as const);
+    let lastState: string | null | undefined;
     let lastContentMs: number | null | undefined;
     for (const phase of phases) {
       await navigate(cdp, tab, phase === "cold" ? pageUrl(page, hours) : null);
       const paint = await firstContent(cdp, tab);
+      lastState = paint.state;
       lastContentMs = paint.firstContentMs;
       record({
         kind: "load",
@@ -675,6 +657,19 @@ async function measureCell(
       );
     }
     if (control !== "delay") {
+      if (lastState !== "content") {
+        // A page that never drew its content has no window to change from: the change is not
+        // measured (its load already counts over its bound).
+        record({
+          kind: "window",
+          ...where,
+          phase: control ? "cold" : "warm",
+          ms: Number.NaN,
+          bound: interactionBoundMs,
+          state: "no content to change from",
+        });
+        return;
+      }
       // The window control holds the read ahead until the change, so its page is never quiet.
       const quiet = control ? {} : await settle(cdp, tab, lastContentMs);
       record({

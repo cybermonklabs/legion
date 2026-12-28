@@ -25,7 +25,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { build } from "vite";
-import { openBrowser } from "./cdp";
+import { openBrowser, openTab } from "./cdp";
 import { controlVerdict, fontFailures } from "./font-check";
 
 function identityFor(base: URL): Record<string, string> {
@@ -166,19 +166,8 @@ async function pictures(
     for (const size of pictureSizes) {
       for (const shot of shots) {
         // A browser this script attached to keeps its own sign-ins only in its default context.
-        const browserContextId =
-          browser.kind === "launched"
-            ? (await cdp.send<{ browserContextId: string }>("Target.createBrowserContext", {}))
-                .browserContextId
-            : undefined;
-        const { targetId } = await cdp.send<{ targetId: string }>("Target.createTarget", {
-          url: "about:blank",
-          ...(browserContextId ? { browserContextId } : {}),
-        });
-        const { sessionId } = await cdp.send<{ sessionId: string }>("Target.attachToTarget", {
-          targetId,
-          flatten: true,
-        });
+        const tab = await openTab(cdp, browser.kind === "launched");
+        const { sessionId } = tab;
         try {
           await cdp.send("Page.enable", {}, sessionId);
           await cdp.send("Network.enable", {}, sessionId);
@@ -247,9 +236,7 @@ async function pictures(
             console.log(file);
           }
         } finally {
-          await cdp.send("Target.closeTarget", { targetId }).catch(() => undefined);
-          if (browserContextId)
-            await cdp.send("Target.disposeBrowserContext", { browserContextId });
+          await tab.close();
         }
       }
     }

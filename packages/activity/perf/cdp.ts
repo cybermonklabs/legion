@@ -106,11 +106,7 @@ export interface Browser {
 }
 
 /** Starts a headless Chromium with its own empty profile, or attaches to `cdpUrl`. */
-export async function openBrowser(options: {
-  chrome?: string;
-  cdpUrl?: string;
-  args?: string[];
-}): Promise<Browser> {
+export async function openBrowser(options: { chrome?: string; cdpUrl?: string }): Promise<Browser> {
   if (options.cdpUrl) {
     const version = (await (await fetch(new URL("/json/version", options.cdpUrl))).json()) as {
       Browser: string;
@@ -131,7 +127,6 @@ export async function openBrowser(options: {
       "--disable-background-networking",
       "--disable-component-update",
       "--disable-sync",
-      ...(options.args ?? []),
       "about:blank",
     ],
     { stdout: "ignore", stderr: "pipe" }
@@ -179,6 +174,39 @@ export async function openBrowser(options: {
       child.kill();
       await child.exited;
       await rm(profile, { recursive: true, force: true });
+    },
+  };
+}
+
+export interface Tab {
+  sessionId: string;
+  close(): Promise<void>;
+}
+
+/**
+ * Opens a blank tab and attaches to it. With `fresh`, the tab gets a new browser context of its
+ * own (no cache, no cookies, no open connection), which `close` disposes; otherwise it opens in
+ * the browser's default context, which keeps an attached browser's sign-ins. A browser that
+ * refuses a new context throws.
+ */
+export async function openTab(cdp: Cdp, fresh: boolean): Promise<Tab> {
+  const browserContextId = fresh
+    ? (await cdp.send<{ browserContextId: string }>("Target.createBrowserContext", {}))
+        .browserContextId
+    : undefined;
+  const { targetId } = await cdp.send<{ targetId: string }>("Target.createTarget", {
+    url: "about:blank",
+    ...(browserContextId ? { browserContextId } : {}),
+  });
+  const { sessionId } = await cdp.send<{ sessionId: string }>("Target.attachToTarget", {
+    targetId,
+    flatten: true,
+  });
+  return {
+    sessionId,
+    close: async () => {
+      await cdp.send("Target.closeTarget", { targetId }).catch(() => {});
+      if (browserContextId) await cdp.send("Target.disposeBrowserContext", { browserContextId });
     },
   };
 }
