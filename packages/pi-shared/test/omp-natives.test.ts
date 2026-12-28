@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { chmod, copyFile, realpath, symlink, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, realpath, symlink, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { resolveBinary } from "./omp-natives";
@@ -115,5 +115,83 @@ for (const row of rows) {
     }
     const dir = await realpath(row.takes === "entry" ? entryDir : wrapperDir);
     expect(await resolving).toBe(path.join(dir, "omp.real"));
+  });
+}
+
+const unsafeRows: readonly {
+  readonly name: string;
+  readonly wrapperMode: number;
+  readonly backing?: { readonly at: "file" | "link" | "directory"; readonly mode: number };
+}[] = [
+  { name: "missing backing file", wrapperMode: 0o755 },
+  { name: "symlink backing file", wrapperMode: 0o755, backing: { at: "link", mode: 0o755 } },
+  { name: "directory backing file", wrapperMode: 0o755, backing: { at: "directory", mode: 0o755 } },
+  { name: "group-writable backing file", wrapperMode: 0o755, backing: { at: "file", mode: 0o775 } },
+  { name: "nonexecutable backing file", wrapperMode: 0o755, backing: { at: "file", mode: 0o644 } },
+  { name: "world-writable wrapper", wrapperMode: 0o757, backing: { at: "file", mode: 0o755 } },
+];
+
+for (const row of unsafeRows) {
+  test(`resolveBinary refuses an installation: ${row.name}`, async () => {
+    const wrapperDir = directory("wrapper");
+    const entryDir = directory("entry");
+    const wrapper = path.join(wrapperDir, "omp");
+    await writeFile(wrapper, wrapperText);
+    await chmod(wrapper, row.wrapperMode);
+    const backing = `${wrapper}.real`;
+    if (row.backing?.at === "directory") {
+      await mkdir(backing);
+      await chmod(backing, row.backing.mode);
+    } else if (row.backing !== undefined) {
+      const file = row.backing.at === "link" ? `${backing}.target` : backing;
+      await place({ kind: "binary", mode: row.backing.mode }, file);
+      if (file !== backing) await symlink(file, backing);
+    }
+    const entry = path.join(entryDir, "omp");
+    await symlink(wrapper, entry);
+    await place(binary, path.join(entryDir, "omp.real"));
+    const resolving = resolveBinary(entry);
+    if (row.backing === undefined) {
+      await expect(resolving).rejects.toMatchObject({ cause: { code: "ENOENT" } });
+    } else {
+      await expect(resolving).rejects.toThrow(unsafe);
+    }
+  });
+}
+
+for (const row of [
+  {
+    name: "a script beside the wrapper and a binary in the lexical parent",
+    besideWrapper: script,
+    takes: "entry",
+  },
+  {
+    name: "the binary beside the wrapper and no lexical parent",
+    besideWrapper: binary,
+    takes: "wrapper",
+  },
+] as const) {
+  test(`resolveBinary resolves a link in the entry path before the .. after it: ${row.name}`, async () => {
+    const root = directory("dotdot");
+    const wrapperDir = path.join(root, "wrapper");
+    const entryDir = path.join(root, "physical", "bin");
+    const lexical = path.join(root, "lexical");
+    const nested = path.join(root, "physical", "nested");
+    for (const dir of [wrapperDir, entryDir, nested, lexical])
+      await mkdir(dir, { recursive: true });
+    await symlink(nested, path.join(lexical, "link"));
+    const wrapper = path.join(wrapperDir, "omp");
+    await writeFile(wrapper, wrapperText);
+    await chmod(wrapper, 0o755);
+    await place(row.besideWrapper, `${wrapper}.real`);
+    await symlink(wrapper, path.join(entryDir, "omp"));
+    await place(binary, path.join(entryDir, "omp.real"));
+    if (row.takes === "entry") {
+      await mkdir(path.join(lexical, "bin"));
+      await place(binary, path.join(lexical, "bin", "omp.real"));
+    }
+    const entry = `${path.join(lexical, "link")}/../bin/omp`;
+    const dir = await realpath(row.takes === "entry" ? entryDir : wrapperDir);
+    expect(await resolveBinary(entry)).toBe(path.join(dir, "omp.real"));
   });
 }
