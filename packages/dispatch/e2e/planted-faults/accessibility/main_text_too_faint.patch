@@ -8,12 +8,14 @@ palette).
 
 --- a/packages/dispatch/web/src/styles.css
 +++ b/packages/dispatch/web/src/styles.css
-@@ -1037,4 +1037,8 @@
-   pre {
-   background-color: var(--tw-prose-pre-bg);
+@@ -1029,6 +1029,10 @@ html[data-issue-page-drawn]
+   /* design-allow type: match prose-sm inline code at the size of the surrounding text. */
+   font-size: 0.8571429em;
+ }
 +/* Planted fault (INFRA-8839 B5): every page's main text is too faint to read in light. */
 +main, main * {
 +  color: #e5e5e5 !important;
 +}
-   /* design-allow radius: match prose-sm code panels outside the card's not-prose slot. */
-   border-radius: 0.25rem;
+ 
+ :is(.dispatch-doc, .dispatch-markdown)
+   .proof-typed-block-ask
