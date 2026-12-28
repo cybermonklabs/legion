@@ -177,8 +177,10 @@ export function IssueTree({
     onReport: reportHere,
   });
 
+  const [arrival, setArrival] = useState(0);
   const target = reveal?.at(-1);
-  const landingKey = target === undefined ? undefined : `${addressKey ?? ""}:${target.id}`;
+  const landingKey =
+    target === undefined ? undefined : `${addressKey ?? ""}:${target.id}:${arrival}`;
   const [zoomLeftFor, setZoomLeftFor] = useState<string | undefined>(undefined);
   if (focusReveal && landingKey !== zoomLeftFor) {
     setZoomLeftFor(landingKey);
@@ -486,7 +488,6 @@ export function IssueTree({
     { readonly row: HTMLElement; readonly signal: AbortSignal } | undefined
   >(undefined);
   const targetId = target?.id;
-  const [arrival, setArrival] = useState(0);
   const following = useFollowing();
   useEffect(() => {
     if (landingKey === undefined || targetId === undefined || !focusReveal) return;

@@ -7,6 +7,7 @@ import { MemoryRouter, type NavigateFunction, useNavigate } from "react-router-d
 import { api } from "../api/client";
 import type { Comment, IssueDetails } from "../api/types";
 import { AuthGate, DASHBOARD_ROUTES } from "../app";
+import { readComment } from "../features/issue-page/outline-fixtures";
 import { stubReads } from "../features/issue-page/slots/stage-fixtures";
 import { ROUTES } from "../route-data";
 import { preloadableLazy, ROUTE_LOADERS } from "../route-table";
@@ -105,7 +106,10 @@ function focusedRow(): string | null {
   return document.activeElement?.closest("[data-node-row]")?.getAttribute("data-node-id") ?? null;
 }
 
-function drawnAgainStubs(holds: "agents" | "inbox"): () => Promise<void> {
+function drawnAgainStubs(
+  holds: "agents" | "inbox",
+  comments: Comment[] = [comment, second]
+): () => Promise<void> {
   const entry = ROUTES.find(({ id }) => id === holds);
   const destination = DASHBOARD_ROUTES.find(({ path }) => path === entry?.paths[0]);
   if (entry === undefined || destination === undefined) {
@@ -148,7 +152,7 @@ function drawnAgainStubs(holds: "agents" | "inbox"): () => Promise<void> {
       },
     },
     spyOn(api, "getIssue").mockResolvedValue(issue),
-    spyOn(api, "listComments").mockResolvedValue([comment, second]),
+    spyOn(api, "listComments").mockResolvedValue(comments),
     spyOn(api, "getIssueEvents").mockResolvedValue([]),
     spyOn(api, "listSteps").mockResolvedValue({ issue: issue.key, tasks: [] }),
     spyOn(api, "listHandoffs").mockResolvedValue([]),
@@ -270,3 +274,71 @@ test("the page drawn again at an address lands that row again, not the first", a
     await act(releaseAgents);
   }
 });
+
+test.each(["folding", "zoom"] as const)(
+  "Back reopens an addressed row hidden by %s and follows the next address",
+  async (hiddenBy) => {
+    const reply = { ...readComment("reply-2", 3, second.id), issue_key: issue.key };
+    const address = `/issues/${issue.key}/conversation?issue_page=new&comment=`;
+    const releaseAgents = drawnAgainStubs("agents", [comment, second, reply]);
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+    });
+    try {
+      render(
+        <QueryClientProvider client={client}>
+          <MemoryRouter initialEntries={[`${address}${reply.id}`]}>
+            <AuthGate />
+            <Steer />
+          </MemoryRouter>
+        </QueryClientProvider>
+      );
+      const column = await screen.findByTestId("issue-column");
+      const tree = column.querySelector('[role="tree"]');
+      expect(tree, "the issue drew no outline").not.toBeNull();
+      await waitFor(() => expect(focusedRow()).toBe(reply.id));
+
+      const user = userEvent.setup({ document });
+      if (hiddenBy === "folding") {
+        await user.keyboard("{ArrowLeft}");
+        expect(focusedRow()).toBe(second.id);
+        await user.keyboard("{ArrowLeft}");
+      } else {
+        await user.keyboard("{Home}");
+        expect(focusedRow()).toBe(comment.id);
+        await user.keyboard(".");
+        expect(column.querySelector("[data-crumb]"), "the reader did not zoom in").not.toBeNull();
+      }
+      const replyRow = `[data-node-row][data-node-id="${reply.id}"]`;
+      expect(column.querySelector(replyRow), `${hiddenBy} left the addressed row drawn`).toBeNull();
+
+      await act(async () => steer.navigate?.("/agents"));
+      expect(
+        document.querySelector('main [aria-busy="true"]'),
+        "the shell drew no fallback while Agents was loading"
+      ).not.toBeNull();
+      await act(async () => steer.navigate?.(-1));
+      const returned = await screen.findByTestId("issue-column");
+      expect(returned).toBe(column);
+      expect(returned.querySelector('[role="tree"]')).toBe(tree);
+      await act(nextFrame);
+      await act(nextFrame);
+      expect(
+        focusedRow(),
+        `Back did not focus the row hidden by ${hiddenBy} (active: ${document.activeElement?.tagName})`
+      ).toBe(reply.id);
+
+      await act(async () => steer.navigate?.(`${address}${comment.id}`));
+      await waitFor(() =>
+        expect(focusedRow(), "the second navigation did not focus its own address").toBe(comment.id)
+      );
+    } finally {
+      await act(releaseAgents);
+    }
+    await act(nextFrame);
+    await act(nextFrame);
+    expect(focusedRow(), "releasing the held page took focus from the second address").toBe(
+      comment.id
+    );
+  }
+);
