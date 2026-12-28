@@ -45,8 +45,11 @@ if mode == 'empty-install':
     install = tar_bytes([])
 module = BytesIO()
 with zipfile.ZipFile(module, 'w', compression=zipfile.ZIP_DEFLATED) as z:
-    name = '../escaped' if mode == 'escape' else 'example.org/library@v0.0.1/README.md'
-    z.writestr(name, b'public module\n')
+    if mode == 'directory-only-module':
+        z.writestr('example.org/library@v0.0.1/', b'')
+    else:
+        name = '../escaped' if mode == 'escape' else 'example.org/library@v0.0.1/README.md'
+        z.writestr(name, b'public module\n')
 entries = [('source.tar', source), ('node_modules.tar', install)]
 dirs = ['goproxy', 'goproxy/example.org', 'goproxy/example.org/library', 'goproxy/example.org/library/@v']
 if mode == 'missing-install':
@@ -55,6 +58,11 @@ if mode == 'missing-proxy':
     dirs = []
 elif mode != 'empty-proxy':
     entries.append(('goproxy/example.org/library/@v/v0.0.1.zip', module.getvalue()))
+if mode == 'mixed-modules':
+    directory_only = BytesIO()
+    with zipfile.ZipFile(directory_only, 'w') as z:
+        z.writestr('example.org/library@v0.0.0/', b'')
+    entries.append(('goproxy/example.org/library/@v/v0.0.0.zip', directory_only.getvalue()))
 outer = tar_bytes(entries, dirs, [('goproxy/link', '../source.tar')] if mode == 'outer-link' else [])
 (root / 'fixture.tar').write_bytes(outer)
 PY
@@ -124,7 +132,8 @@ PY
 }
 
 if (($# == 0)); then
-  set -- escape duplicate duplicate-directory empty-source empty-install missing-install missing-proxy empty-proxy outer-link clean inventory
+  set -- escape duplicate duplicate-directory empty-source empty-install missing-install missing-proxy empty-proxy \
+    directory-only-module outer-link clean mixed-modules inventory
 fi
 for mode; do
   if [[ $mode == inventory ]]; then
@@ -136,8 +145,11 @@ for mode; do
   bash "$root/.github/scripts/dispatch-ci-input-validate.sh" "$work/fixture.tar.zst" \
     > "$work/validation.log" 2>&1 || status=$?
   case $mode in
-    clean) [[ $status == 0 ]] ;;
-    escape | duplicate | duplicate-directory | empty-source | empty-install | missing-install | missing-proxy | empty-proxy | outer-link) [[ $status == 2 ]] ;;
+    clean | mixed-modules) [[ $status == 0 ]] ;;
+    escape | duplicate | duplicate-directory | empty-source | empty-install | missing-install | missing-proxy | \
+      empty-proxy | directory-only-module | outer-link)
+      [[ $status == 2 ]]
+      ;;
     *) false ;;
   esac || { cat "$work/validation.log" >&2; printf '%s: unexpected validation exit %s\n' "$mode" "$status" >&2; exit 1; }
   printf '%s: validation exit %s\n' "$mode" "$status"

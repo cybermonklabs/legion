@@ -70,6 +70,8 @@ try:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 with contents.open(member) as source, target.open('xb') as output:
                     shutil.copyfileobj(source, output)
+    if not (work / 'go-modules').is_dir():
+        raise ValueError('Go module proxy ZIPs contain no files')
 except (OSError, ValueError, RuntimeError, tarfile.TarError, zipfile.BadZipFile):
     sys.exit('Unable to read every Dispatch archive member safely')
 PY
