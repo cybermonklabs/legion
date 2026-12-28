@@ -484,6 +484,17 @@ func (s *SessionConsumers) requeueUnacked(ctx context.Context, name string, conf
 	return restored, nil
 }
 
+// NotReturned is how many of the messages that the restart start had the server put back still await
+// an acknowledgement and were not delivered since. It holds until a message delivered since then is
+// acknowledged, so a relay asks before it hands on the first one.
+func (s *SessionConsumers) NotReturned(ctx context.Context, start SessionConsumerStart) (int, error) {
+	info, err := s.info(ctx, start.Name)
+	if err != nil {
+		return 0, err
+	}
+	return info.NumAckPending - int(info.Delivered.Consumer-start.PriorSent), nil
+}
+
 func (s *SessionConsumers) restartAtFloor(ctx context.Context, sessionID string, subjects []string, dropRequests bool) (SessionConsumerStart, error) {
 	if s.fresh != nil {
 		return s.freshRestartAtFloor(ctx, sessionID, subjects, dropRequests)
