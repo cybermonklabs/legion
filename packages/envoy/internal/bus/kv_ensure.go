@@ -65,6 +65,7 @@ func openKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration,
 	case errors.Is(err, nats.ErrBucketNotFound) && mode == openOnly:
 		err = namedRequest(lookup, ErrBucketMissing)
 	case errors.Is(err, nats.ErrBucketNotFound) && operatorMade:
+	case errors.Is(err, nats.ErrBucketNotFound) && mode == openOrCreate && !slices.Contains(CopiedBuckets(), config.Bucket):
 	case errors.Is(err, nats.ErrBucketNotFound):
 		var unread atomic.Bool
 		note := func(sent bool, err error) {
