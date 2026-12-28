@@ -253,7 +253,7 @@ func TestAnExitReportedBeforeALauncherLostContactEndsTheGeneration(t *testing.T)
 				reporting := g.r.launchers.sessions[workerToken]
 				g.r.launchers.mu.Unlock()
 				hello := func() *launcherSession {
-					return g.r.launchers.accept(workerToken, launcherIssue(workerToken), g.keptSince(workerToken),
+					return g.r.launchers.accept(workerToken, launcherIssue(workerToken),
 						shimwire.LauncherHello{LauncherID: reporting.id, PodUID: loc.Sandbox.PodUID})
 				}
 				var again *launcherSession

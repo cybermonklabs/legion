@@ -240,7 +240,7 @@ func TestAnExitIsKeptPastAnOlderSnapshotThatArrivesAfterIt(t *testing.T) {
 	launchers.reported = func(claim.Token) { reports <- struct{}{} }
 	lost := make(chan shimwire.LauncherExit, 1)
 	launchers.lost = func(_ claim.Token, _ string, exit shimwire.LauncherExit) { lost <- exit }
-	session := launchers.accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod", LauncherID: "launcher"})
+	session := launchers.accept(workerToken, testTree, shimwire.LauncherHello{PodUID: "pod", LauncherID: "launcher"})
 	server, peer := net.Pipe()
 	t.Cleanup(func() { _ = server.Close(); _ = peer.Close() })
 	go session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
@@ -297,7 +297,7 @@ func TestALateLauncherSnapshotLeavesTheNewestChildAndExit(t *testing.T) {
 			launchers := testLaunchers()
 			reports := make(chan struct{}, len(tc.frames))
 			launchers.reported = func(claim.Token) { reports <- struct{}{} }
-			session := launchers.accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod", LauncherID: "launcher"})
+			session := launchers.accept(workerToken, testTree, shimwire.LauncherHello{PodUID: "pod", LauncherID: "launcher"})
 			server, peer := net.Pipe()
 			t.Cleanup(func() { _ = server.Close(); _ = peer.Close() })
 			go session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
@@ -332,8 +332,8 @@ func TestAnExitReadBeforeAHelloClosedItsSessionIsHandedOn(t *testing.T) {
 	launchers := testLaunchers()
 	lost := make(chan shimwire.LauncherExit, 2)
 	launchers.lost = func(_ claim.Token, _ string, exit shimwire.LauncherExit) { lost <- exit }
-	old := launchers.accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod", LauncherID: "launcher"})
-	launchers.accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod", LauncherID: "launcher"})
+	old := launchers.accept(workerToken, testTree, shimwire.LauncherHello{PodUID: "pod", LauncherID: "launcher"})
+	launchers.accept(workerToken, testTree, shimwire.LauncherHello{PodUID: "pod", LauncherID: "launcher"})
 	old.report(shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: 7, Code: 1}})
 	select {
 	case exit := <-lost:
