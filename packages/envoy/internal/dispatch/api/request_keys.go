@@ -159,7 +159,7 @@ func (s *server) writeRefreshed(w http.ResponseWriter, r *http.Request, status i
 		}
 		var recipients *model.WriteRecipients
 		if json.Unmarshal(stored, &previous) == nil && previous.Recipients != nil {
-			recipients = s.replayedWriteRecipients(r.Context(), s.visibleReplayRecipients(r.Context(), previous.Recipients))
+			recipients = s.replayedWriteRecipients(r.Context(), previous.Recipients)
 		} else {
 			recipients = s.recoveredPostRecipients(r.Context(), fresh, current)
 		}
@@ -1327,10 +1327,10 @@ func (s *server) replayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 			headers.Del("Link")
 			headers.Del("ETag")
 		}
-		body = s.refreshKeyedRecipients(r.Context(), body)
+		body = s.refreshWriteRecipients(r.Context(), body)
 		recipients := held.recipients
 		if recipients != nil && wantsWriteRecipients(r) {
-			recipients = s.replayedWriteRecipients(r.Context(), s.visibleReplayRecipients(r.Context(), recipients))
+			recipients = s.replayedWriteRecipients(r.Context(), recipients)
 		}
 		w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
 		recordStoredSuccessorValues(r, held.linkValues)
@@ -1663,9 +1663,6 @@ func replayRecovered[T recoveryPoint](
 			Recipients *model.WriteRecipients `json:"write_recipients"`
 		}
 		_ = json.Unmarshal(stored, &previous)
-		if previous.Recipients != nil {
-			previous.Recipients = s.visibleReplayRecipients(r.Context(), previous.Recipients)
-		}
 		s.nameWriteRecipients(func(w http.ResponseWriter, r *http.Request) {
 			replay(w, r, point, stored)
 		}, previous.Recipients)(w, r)
