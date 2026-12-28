@@ -8,6 +8,7 @@ import "testing"
 
 // The helpers this package's own tests migrate a database with.
 var (
+	OpenTestStore                = openTestStore
 	OpenEmptyTestStore           = openEmptyTestStore
 	OpenMigratedTestStoreForTest = openMigratedTestStore
 	MigrateThrough               = migrateThrough
