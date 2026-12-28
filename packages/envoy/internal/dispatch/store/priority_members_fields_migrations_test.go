@@ -93,8 +93,8 @@ func TestThePriorityMembersFieldsMigrationsApplyBesideIssueWrites(t *testing.T) 
 			{"the status move", statusConn, statusWrite, `select exists (select from issues where key = 'PMFF-1' and status = 'in_progress')`},
 			{"the issue write", issueConn, issueWrite, `select exists (select from issues where key = 'PMFF-2' and parent_key = 'PMFF-1' and status = 'needs_review')`},
 		})
-	if _, err := db.FillPriorityMembersFields(ctx); err != nil {
-		t.Fatalf("fill the fields after the migrations: %v", err)
+	if _, err := db.Pool.Exec(ctx, `select public.priority_members_recompute('{PMFF-1,PMFF-2}'::text[], null, false)`); err != nil {
+		t.Fatalf("recompute the rows after the migrations: %v", err)
 	}
 	for _, want := range []struct{ key, status string }{{"PMFF-1", "in_progress"}, {"PMFF-2", "needs_review"}} {
 		var status *string
@@ -102,7 +102,7 @@ func TestThePriorityMembersFieldsMigrationsApplyBesideIssueWrites(t *testing.T) 
 			t.Fatalf("read the row of %s: %v", want.key, err)
 		}
 		if status == nil || *status != want.status {
-			t.Errorf("after the fill, the row of %s stores status %v, want %s", want.key, status, want.status)
+			t.Errorf("after the recompute, the row of %s stores status %v, want %s", want.key, status, want.status)
 		}
 	}
 }
@@ -140,8 +140,8 @@ func TestThePriorityMembersOrderMigrationsApplyBesideIssueWrites(t *testing.T) {
 			{"the rank move", rankConn, rankWrite, `select exists (select from issues where key = 'PMOR-1' and rank = '00000009')`},
 			{"the issue write", issueConn, issueWrite, `select exists (select from issues where key = 'PMOR-2' and parent_key = 'PMOR-1' and status = 'needs_review')`},
 		})
-	if _, err := db.FillPriorityMembersOrder(ctx); err != nil {
-		t.Fatalf("fill the order after the migrations: %v", err)
+	if _, err := db.Pool.Exec(ctx, `select public.priority_members_recompute('{PMOR-1,PMOR-2}'::text[], null, false)`); err != nil {
+		t.Fatalf("recompute the rows after the migrations: %v", err)
 	}
 	rows, err := db.Pool.Query(ctx, `
 		select m.issue_key, m.rank, i.rank, m.created_at = i.created_at
@@ -164,11 +164,11 @@ func TestThePriorityMembersOrderMigrationsApplyBesideIssueWrites(t *testing.T) {
 		t.Fatalf("read the rows of order-a: %v", err)
 	}
 	if len(stored) != 2 {
-		t.Fatalf("order-a has %d rows after the fill, want PMOR-1's and PMOR-2's: %+v", len(stored), stored)
+		t.Fatalf("order-a has %d rows after the recompute, want PMOR-1's and PMOR-2's: %+v", len(stored), stored)
 	}
 	for _, r := range stored {
 		if r.rank == nil || *r.rank != r.issueRank || r.createdAt == nil || !*r.createdAt {
-			t.Errorf("after the fill, the row of %s stores rank %v (its issue's %s), creation time equal %v, want its issue's", r.key, r.rank, r.issueRank, r.createdAt)
+			t.Errorf("after the recompute, the row of %s stores rank %v (its issue's %s), creation time equal %v, want its issue's", r.key, r.rank, r.issueRank, r.createdAt)
 		}
 	}
 	if stored[0].issueRank != "00000009" {

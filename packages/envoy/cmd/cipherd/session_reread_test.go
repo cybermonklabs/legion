@@ -19,7 +19,7 @@ import (
 
 func (p *brokerProcess) sessionReread(t *testing.T, databaseURL, name string) (int, http.Header, map[string]any) {
 	t.Helper()
-	ctx, cancel := callContext(t)
+	ctx, cancel := context.WithTimeout(t.Context(), testwait.Remaining(t, testwait.Margin()))
 	defer cancel()
 	conn, err := pgx.Connect(ctx, databaseURL)
 	if err != nil {

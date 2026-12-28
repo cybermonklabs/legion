@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -156,7 +157,7 @@ func (r *WindowReconcile) sweep(ctx context.Context, complete bool) error {
 			errs = append(errs, fmt.Errorf("merge window %s: not started: %w", full, ctx.Err()))
 			continue
 		}
-		if _, err := r.pool.Exec(ctx, `
+		if _, err := duty.ExecFenced(ctx, r.pool, `
 			insert into merge_window_reconcile_attempts (repo, attempted_at, first_at)
 			values ($1, clock_timestamp(), case when $2 then clock_timestamp() end)
 			on conflict (repo) do update set attempted_at = excluded.attempted_at,
@@ -186,7 +187,7 @@ func (r *WindowReconcile) sweep(ctx context.Context, complete bool) error {
 		if caughtUp, err = r.finishWindowEvents(ctx, through, stream); err != nil {
 			errs = append(errs, fmt.Errorf("record the window's events: %w", err))
 		}
-		if _, err := r.pool.Exec(ctx, `delete from merge_window_event_gaps where recorded_at < clock_timestamp() - $1::interval`, windowGapKeep); err != nil {
+		if _, err := duty.ExecFenced(ctx, r.pool, `delete from merge_window_event_gaps where recorded_at < clock_timestamp() - $1::interval`, windowGapKeep); err != nil {
 			errs = append(errs, fmt.Errorf("forget old gaps: %w", err))
 		}
 	}
@@ -239,16 +240,24 @@ func (r *WindowReconcile) startWindowEvents(ctx context.Context) (*windowEventsT
 	case err != nil:
 		return nil, stream, err
 	}
+	tx, err := duty.BeginFenced(ctx, r.pool, pgx.TxOptions{})
+	if err != nil {
+		return nil, stream, err
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
 	if stored != nil && *stored != "" && stream.ID != "" && *stored != stream.ID {
 		gap := fmt.Sprintf("the stream %s was created again (identity %s, before %s)", consumernames.NotificationStream, stream.ID, *stored)
 		r.logger.Error("dispatch: merge window: events may have been lost before the window applied them; each repository owes a cold start", "gap", gap)
-		if err := recordWindowGap(ctx, r.pool, "", gap); err != nil {
+		if err := recordWindowGap(ctx, tx, "", gap); err != nil {
 			return nil, stream, err
 		}
 	}
-	if _, err := r.pool.Exec(ctx, `
+	if _, err := tx.Exec(ctx, `
 		insert into merge_window_event_stream (stream, stream_id) values ($1, $2)
 		on conflict (stream) do update set stream_id = excluded.stream_id`, consumernames.NotificationStream, stream.ID); err != nil {
+		return nil, stream, err
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return nil, stream, err
 	}
 	return &windowEventsThrough{at: at, seq: stream.LastSeq}, stream, nil
@@ -259,7 +268,7 @@ func (r *WindowReconcile) finishWindowEvents(ctx context.Context, through *windo
 		return false, nil
 	}
 	caughtUp := r.caughtUp(ctx, through)
-	tx, err := r.pool.Begin(ctx)
+	tx, err := duty.BeginFenced(ctx, r.pool, pgx.TxOptions{})
 	if err != nil {
 		return caughtUp, err
 	}
@@ -350,7 +359,7 @@ func (r *WindowReconcile) windowRepairsDue(ctx context.Context, repo windowRepo,
 }
 
 func (r *WindowReconcile) endWindowRepairs(ctx context.Context, repo string, numbers []int, started time.Time) error {
-	_, err := r.pool.Exec(ctx, `
+	_, err := duty.ExecFenced(ctx, r.pool, `
 		delete from merge_window_repairs d
 		where d.repo = $1 and d.number = any($2) and d.owed_at <= $3
 			and exists (select from pull_request_window_facts f where f.repo = d.repo and f.number = d.number and f.mergeable_read_at >= $3
@@ -360,7 +369,7 @@ func (r *WindowReconcile) endWindowRepairs(ctx context.Context, repo string, num
 }
 
 func markWindowLostBaseMove(ctx context.Context, pool *store.Pool, repo, branch, prior string) (bool, error) {
-	tx, err := pool.Begin(ctx)
+	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{})
 	if err != nil {
 		return false, err
 	}
@@ -381,7 +390,7 @@ func markWindowLostBaseMove(ctx context.Context, pool *store.Pool, repo, branch,
 }
 
 func markWindowOwedBaseMoves(ctx context.Context, pool *store.Pool, repo string) error {
-	tx, err := pool.Begin(ctx)
+	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{})
 	if err != nil {
 		return err
 	}
