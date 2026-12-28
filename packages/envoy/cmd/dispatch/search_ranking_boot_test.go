@@ -133,10 +133,10 @@ func (p *dispatchProcess) stopped(t *testing.T) {
 
 func (p *dispatchProcess) requireBuiltinRanking(t *testing.T, reason string) {
 	t.Helper()
-	if lines := p.logLines(`msg="` + searchRanksBuiltinLine + `"`); len(lines) != 1 || !strings.Contains(lines[0], ` reason="`+reason+`"`) {
+	if lines := p.logLines(logLine(searchRanksBuiltinLine)); len(lines) != 1 || !logLine(searchRanksBuiltinLine, "reason", reason).holds(lines[0]) {
 		t.Errorf("the boot logged %q as its built-in ranking; want one line with the reason %q", lines, reason)
 	}
-	if lines := p.logLines(`msg="` + searchRanksBM25Line + `"`); len(lines) != 0 {
+	if lines := p.logLines(logLine(searchRanksBM25Line)); len(lines) != 0 {
 		t.Errorf("the boot logged %q; want no line of BM25", lines)
 	}
 }
@@ -350,7 +350,7 @@ func TestARefusedCreationOfPgTextsearchTakesTheBuiltinPathAndSaysWhy(t *testing.
 			"the server loads pg_textsearch and Dispatch's login may not create it. To rank with BM25, run " +
 				"CREATE EXTENSION pg_textsearch in this database as an administrator, then restart Dispatch"},
 		{"a type of the extension's name in the way", ownedSuperuser, "create type public.bm25vector as (x int)",
-			`the server loads pg_textsearch and refused to create it: ERROR: type \"bm25vector\" already exists (SQLSTATE 42710)`},
+			`the server loads pg_textsearch and refused to create it: ERROR: type "bm25vector" already exists (SQLSTATE 42710)`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

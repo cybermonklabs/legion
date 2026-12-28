@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const textTreeFillDeferral = `msg="dispatch: the display tree fill is deferred; this process fills and drops no display tree" setting=DISPATCH_TEXT_TREE_FILL value=off`
+var textTreeFillDeferral = logLine("dispatch: the display tree fill is deferred; this process fills and drops no display tree", "setting", "DISPATCH_TEXT_TREE_FILL", "value", "off")
 
 type textTreeFillCursor struct {
 	through time.Time

@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const coverageRecountedLine = `msg="dispatch embedqueue: coverage counts recounted"`
+var coverageRecountedLine = logLine("dispatch embedqueue: coverage counts recounted")
 
 const embedqueueTestdata = "../../internal/dispatch/embedqueue/testdata"
 
