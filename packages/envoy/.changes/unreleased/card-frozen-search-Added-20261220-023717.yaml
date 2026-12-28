@@ -1,7 +1,7 @@
 kind: Added
 body: |-
   A test process may seed the command bar's card with production's own search answers with
-  `DISPATCH_TEST_GOING_FROZEN_SEARCH` under `DISPATCH_TEST_HOOKS=1`: the card's seeding search of a
+  `DISPATCH_TEST_GOING_FROZEN_SEARCH` in `dispatchd-test`: the card's seeding search of a
   question the file holds takes its next frozen answer once that answer's `took_ms` has passed, a
   question it does not hold fails the run, and every other search stays the local one. The card
   harness (`packages/envoy/scripts/card-questions.sh`) measures the card this way on a slice of

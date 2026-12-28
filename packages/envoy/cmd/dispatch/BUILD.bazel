@@ -436,11 +436,18 @@ _DISPATCH_TEST_PARTS = [
             timeout = "short",
             of = "dispatch_test",
             data = [
+                ":dispatch",
                 ":dispatch_test_plain",
                 "//packages/contracts:files_schemas_dispatch_openapiany_all",
             ],
             deadline = 60,
-            env = {"ENVOY_TEST_BINARIES": json.encode([_PLAIN_BINARY])},
+            env = {"ENVOY_TEST_BINARIES": json.encode([{
+                "binaries": _PLAIN_BINARY["binaries"] + [{
+                    "flags": [],
+                    "path": "$(rlocationpath :dispatch)",
+                }],
+                "command": "envoy-dispatch",
+            }])},
             gotags = ["bazel"],
             shared_inner = True,
         ),

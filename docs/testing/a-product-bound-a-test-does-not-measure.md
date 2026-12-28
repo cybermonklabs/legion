@@ -59,7 +59,7 @@ A test that measures an issuer's or a broker's answer, not these bounds, must no
   `appContextFor` gives the membership of the identity it builds `clocktest.TimeoutsAtGiveUp(t, clock.Real())`.
   Unset, every read and refresh in the process keeps its own bound.
 
-- A test that cuts a request knows that Dispatch has had the cut while the route's handler runs from the line a test-hooked Dispatch writes when a request's context ends before its handler returns (`reportsContextEnd` in `packages/envoy/internal/dispatch/api`); only a Dispatch under `DISPATCH_TEST_HOOKS=1` writes it.
+- A test that cuts a request knows that Dispatch has had the cut while the route's handler runs from the line a test-hooked Dispatch writes when a request's context ends before its handler returns (`reportsContextEnd` in `packages/envoy/internal/dispatch/api`); only `dispatchd-test`, the build with `-tags testhooks`, writes it.
   The line names the request's method, path and remote address, and no listener send.
   No request sends a delivery itself: its write commits a delivery intent, and the outbox's relay sends it after the commit on a context of its own, in whichever process holds the publisher hold (`relay_intent.go`), so a cut request cannot end that send.
   The one listener send a request makes on its own context is a definition's side question, whose system frame `sendSideQuestion` sends through `sendSystemFrame` (`definitions.go`); a test that cuts such a request and asks whether that send outlives it records the send itself.

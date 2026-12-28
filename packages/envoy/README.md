@@ -115,6 +115,11 @@ The untagged `go vet ./...` checks the build that production runs.
 A test split out of `<name>_test.go` because it uses a hook goes in `<name>_hooks_test.go`, under `//go:build testhooks` or the origin file's constraint `&& testhooks`.
 A file that uses a hook in most of its lines keeps its name under the tag instead, so that a change of it on `main` merges, and what the untagged build needs of it goes in a file named for what that holds.
 
+A test of the production path that a hook replaces goes in a file under `//go:build !testhooks`, such as `<name>_nohooks_test.go`, which no tagged run compiles.
+`bash scripts/production-unit.sh`, Bazel's `//packages/envoy/checks/production:production_unit`, runs every test of those files untagged, and fails unless each reports its own pass and `go test` exits 0.
+It also runs each test named to it as `<package directory>:<test>`.
+It fails on a fuzz target or an example in such a file, which `go test -run` would run beside the tests, and on a test file that neither build compiles whose `//go:build` line negates `testhooks` (such as `natslive && !testhooks`), whose tests no run compiles.
+
 Plain `go vet ./...` runs none of the code rules under `internal/lint`.
 `bash scripts/code-rules-vet.sh` uses the caller's Go caches: Go's vet key includes the analyzer binary's content, and the script adds the content of files the build leaves out because some analyzers read them too.
 The script needs `jq`, `shasum` and Python 3.
