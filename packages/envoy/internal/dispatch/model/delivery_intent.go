@@ -139,15 +139,16 @@ const DeliverySettledChannel = "dispatch_delivery_settled"
 // (for example, an attempt another sender claimed after a lapse) and left pending without
 // counting a failure.
 type IntentOutcome struct {
-	Settled bool
-	State   string
-	Retry   bool
-	Error   string
 	// Unsent is the no-send fact of an outcome that carries no error: the relay answered it before
 	// it sent anything, to the listener or on Dispatch's own queue for a session the listener does
 	// not know, as ErrRelayUnsent says of an error. A relay that made either call leaves it false,
 	// whatever the call answered.
 	Unsent bool
+
+	Settled bool
+	State   string
+	Retry   bool
+	Error   string
 }
 
 // RelayFunc relays one delivery intent: it sends the intent's post to its addressee through the
