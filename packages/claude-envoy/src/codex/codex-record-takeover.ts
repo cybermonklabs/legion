@@ -47,7 +47,10 @@ export async function takeOverCodexRecords(
   const { binding, records, stateDirectory } = options
   try {
     const runs = await earlierRuns(binding, stateDirectory)
-    const opened = await takeOverClaudeRecords(options)
+    const opened = await takeOverClaudeRecords({
+      ...options,
+      records: { ...records, listLegacyRows: () => records.listLegacyRows(runs) },
+    })
     if (opened.kind !== "found" || runs.length === 0) return opened
     const saved = await records.importRuns(runs)
     return saved.kind === "committed" ? await records.read(binding) : saved

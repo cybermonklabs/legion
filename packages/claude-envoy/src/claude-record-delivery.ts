@@ -17,6 +17,7 @@ import {
   refusedForGood,
 } from "@legion/envoy-client/dispatch-http"
 import { messageFor } from "@legion/envoy-client/errors"
+import { personInputUuid } from "@legion/envoy-client/host/card-correlation"
 import { deliveryTarget, frameIdentity } from "@legion/envoy-client/host/frame-identity"
 import {
   attemptKey,
@@ -550,6 +551,7 @@ export function createClaudeRecordDelivery(
   const people = new Set<PersonEntry>()
   const stops = new Set<Promise<void>>()
   const namedByStops = new Set<string>()
+  const sentAgain = new Set<string>()
   let preparing: Promise<unknown> = Promise.resolve()
   let admitting: Promise<unknown> = Promise.resolve()
 
@@ -617,7 +619,7 @@ export function createClaudeRecordDelivery(
               holds: new Set(),
               stopped: Promise.withResolvers(),
               withdraw: async () => {
-                const isInDoubt = await mayRun()
+                const isInDoubt = await mayRun(await firstInput())
                 if ((await placed()) || notKnown !== undefined) return false
                 if (isInDoubt) {
                   tellStopped(candidate, CLAUDE_STOP_NOT_KNOWN)
@@ -662,18 +664,29 @@ export function createClaudeRecordDelivery(
         notKnown.catch(() => undefined)
       }
 
-      const firstInput = async (): Promise<string | undefined> => {
-        const key = attemptKey(identity)
-        const isBehindBridge = input.unreadPersonMessages === undefined
-        if (entry === undefined || key === undefined || !isBehindBridge) return undefined
-        return (await runtime.read()).personAttributions.get(key)?.uuid
+      const bridgedAttempt =
+        candidate === undefined || input.unreadPersonMessages !== undefined
+          ? undefined
+          : attemptKey(identity)
+      const firstInput = async (): Promise<string | undefined> =>
+        bridgedAttempt === undefined
+          ? undefined
+          : (await runtime.read()).personAttributions.get(bridgedAttempt)?.uuid
+      const wasSentAgain = (): boolean =>
+        bridgedAttempt !== undefined && sentAgain.has(bridgedAttempt)
+
+      const cardInput = async (): Promise<string | undefined> => {
+        if (candidate === undefined || bridgedAttempt === undefined) return undefined
+        const { id, attempt, mode } = candidate
+        const uuid = personInputUuid(runtime.binding.sessionId, id, attempt, mode, "card")
+        await runtime.attribute(identity, uuid)
+        return uuid
       }
 
-      const mayRun = async (): Promise<boolean> => {
+      const mayRun = async (first: string | undefined): Promise<boolean> => {
         if (entry === undefined) return false
-        if (entry.isWithClaude) return true
-        if ((await firstInput()) === undefined) return false
-        return (await entry.stopped.promise) === "not-known"
+        if (entry.isWithClaude || wasSentAgain()) return true
+        return first !== undefined && (await entry.stopped.promise) === "not-known"
       }
 
       const tell = (
@@ -777,19 +790,23 @@ export function createClaudeRecordDelivery(
               )
         const content = await runtime.card(identity, markableCard(whole.content))
         const eventId = whole.envelope?.event_id
-        const repeats = await firstInput()
+        const first = await firstInput()
+        const inputUuid = first === undefined ? await cardInput() : undefined
         const notification: ChannelNotification = {
           content,
           identity,
           ...(eventId === undefined ? {} : { eventId }),
           ...(candidate === undefined ? {} : { messageId: candidate.id }),
-          ...(repeats === undefined ? {} : { repeats }),
+          ...(first === undefined ? {} : { repeats: first }),
+          ...(inputUuid === undefined ? {} : { inputUuid }),
           ...(isTargetedPost(target) && whole.payloadShownAsText === undefined
             ? { dispatchMessageId: target.id }
             : {}),
         }
+        const isThirdCopy = wasSentAgain()
         const written = await guard(async () => {
           start()
+          if (first !== undefined && bridgedAttempt !== undefined) sentAgain.add(bridgedAttempt)
           input.deliveryWritten?.(deliveryKey)
           if (input.notifier.card === undefined) {
             return await input.notifier.notification(notification, deliveryKey)
@@ -805,8 +822,13 @@ export function createClaudeRecordDelivery(
               `the Legion inbox gave back ${eventId ?? "a line"}, which carries no person's message`,
             )
           }
+          if (typeof written === "object" && written.outcome === "repeat-pending") {
+            throw new Error(`the Legion bridge already has the input of ${eventId ?? "this card"}`)
+          }
           const isInDoubt =
-            written === "withdrawn" ? await mayRun() : written.outcome !== "withdrawn"
+            written === "withdrawn"
+              ? await mayRun(first)
+              : written.outcome !== "withdrawn" || isThirdCopy
           const effect = await runtime.find(identity)
           if (effect !== undefined) return { kind: "conversation", shown: true, effect }
           if (isInDoubt && notKnown === undefined) tellStopped(candidate, CLAUDE_STOP_NOT_KNOWN)

@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test"
 import { appendFile, mkdir, writeFile } from "node:fs/promises"
 import { join } from "node:path"
+import { personInputUuid } from "@legion/envoy-client/host/card-correlation"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
 import { createClaudeHostRecords } from "../src/claude-host-records"
@@ -10,7 +11,7 @@ import {
   createClaudeRecordRuntime,
   recordClaudeGap,
 } from "../src/claude-record-delivery"
-import type { ChannelNotifier } from "../src/envoy-channel-server"
+import type { ChannelNotification, ChannelNotifier } from "../src/envoy-channel-server"
 import { SessionIdentity } from "../src/session-identity"
 import { openDelivery, settled } from "./channel-session-harness"
 import { personPostFrame } from "./dispatch-frames"
@@ -207,6 +208,42 @@ test("the card of a direct post names the post to Claude Code, and a mention's c
   }
   expect(named).toEqual([post, undefined])
 })
+
+test.each([
+  { line: "is in the transcript", isWritten: true, sent: 1 },
+  { line: "is not in the transcript", isWritten: false, sent: 2 },
+])(
+  "a person's card whose input the bridge already has shows once where the line of that input $line",
+  async ({ isWritten, sent }) => {
+    const f = await fixture()
+    const lines: Pick<ChannelNotification, "inputUuid" | "repeats">[] = []
+    const delivery = deliveryOn(f.runtime, {
+      async notification({ content, inputUuid, repeats }) {
+        lines.push({
+          ...(inputUuid === undefined ? {} : { inputUuid }),
+          ...(repeats === undefined ? {} : { repeats }),
+        })
+        if (inputUuid === undefined) return await f.row("another-input", content)
+        if (isWritten) await f.row(inputUuid, content)
+        return { outcome: "repeat-pending", reason: "the bridge has it", inputUuid }
+      },
+    })
+    const postId = "44444444-4444-4444-8444-444444444444"
+    const raw = personPostFrame({
+      session: sessionId,
+      eventId: "event-1",
+      postId,
+      body: "Look at the build.",
+    })
+    await expect(delivery.enqueue({ subject, raw }, openDelivery)).rejects.toThrow("already has")
+    expect(await delivery.enqueue({ subject, raw }, openDelivery)).toBe(true)
+    const inputUuid = personInputUuid(sessionId, postId, 1, "steer", "card")
+    expect(lines).toEqual([{ inputUuid }, { repeats: inputUuid }].slice(0, sent))
+    expect((await f.runtime.read()).completions.map(({ outcome }) => outcome.kind)).toEqual([
+      "conversation",
+    ])
+  },
+)
 
 test.each([
   ["the session's own copy", [subject], 1],

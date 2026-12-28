@@ -352,6 +352,34 @@ test.each([0, 31_000])(
   },
 )
 
+test("a card that a person pasted into a later post does not make the 72 hours of its message start again", async () => {
+  const hour = 3_600_000
+  const start = Date.now() - 100 * hour
+  const pastedAt = start + 70 * hour
+  const { home, open } = homes(Date.now)
+  const records = open(THREAD)
+  const card = found(await records.prepareCard(attemptOf(1, "evt-first"), cardOf("Ship it.")))
+  const rollout = writeRollout(home, { thread: THREAD, made: 1 })
+  rollout.append(...inputRows(card, Bun.randomUUIDv7("hex", start), start))
+  const { person } = attemptOf(1)
+  const post = { ...attemptOf(1, "evt-post"), person: { ...person, id: "message-2" } }
+  setSystemTime(new Date(pastedAt))
+  try {
+    found(await records.recordRun(post as HandledIdentity, card))
+  } finally {
+    setSystemTime()
+  }
+  rollout.append(...inputRows(card, Bun.randomUUIDv7("hex", pastedAt + 100), pastedAt + 100))
+
+  const retryAt = async (hours: number) =>
+    (await records.findRepeat(PERSON, attemptOf(2, "evt-retry"), start + hours * hour)).kind
+  expect({ at71: await retryAt(71), at80: await retryAt(80) }).toEqual({
+    at71: "found",
+    at80: "absent",
+  })
+  expect((await records.findRow(PERSON, post as HandledIdentity)).kind).toBe("found")
+})
+
 test("a queue run whose message a later card showed does not take the next message's row", async () => {
   const { home, open } = homes(Date.now)
   const records = open(THREAD)

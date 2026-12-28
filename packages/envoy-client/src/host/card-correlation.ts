@@ -61,11 +61,16 @@ export function heldByMarks(marks: readonly string[], secret: string, seenAt: nu
   return { seenAt, holds: (name) => marks.includes(mark(name, secret)) };
 }
 
+/**
+ * The UUID of the input that carries one attempt of a person's message, either as the person's own
+ * words or as a card. Claude Code skips an input whose UUID it has read before, so the two differ.
+ */
 export function personInputUuid(
   sessionId: string,
   dispatchId: string,
   attempt: number,
-  mode: PersonIdentity["mode"]
+  mode: PersonIdentity["mode"],
+  form: "words" | "card" = "words"
 ): string {
   if (
     sessionId === "" ||
@@ -78,8 +83,9 @@ export function personInputUuid(
       "Person input requires a recipient, validated Dispatch id, positive attempt and delivery mode"
     );
   }
+  const name = form === "card" ? "envoy-person-card-v1" : "envoy-person-input-v1";
   const bytes = createHash("sha256")
-    .update(JSON.stringify(["envoy-person-input-v1", sessionId, dispatchId, attempt, mode]))
+    .update(JSON.stringify([name, sessionId, dispatchId, attempt, mode]))
     .digest();
   bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x80;
   bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80;
