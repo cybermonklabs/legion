@@ -21,9 +21,9 @@ body: |-
   Every integer setting (the ports, `DISPATCH_LISTEN_FD`, the App ids, the tokens-per-minute quotas,
   the room and connection caps, `ENVOY_NATS_REPLICAS` and the others `envoy-dispatch settings`
   lists as numbers) is decimal digits alone within its bounds, with whitespace at either end
-  trimmed and an empty value unset, except `DISPATCH_LISTEN_FD`, which refuses an empty or
-  whitespace-only value (`DISPATCH_LISTEN_FD is set but empty`) so a failed socket hand-over never
-  falls back to binding a port. A sign (`+5`), a point, an exponent, a hexadecimal prefix or any
+  trimmed and an empty value unset, except `DISPATCH_LISTEN_FD` and the eight `DISPATCH_POOL_SIZE_*`
+  settings, which refuse an empty or whitespace-only value (`DISPATCH_LISTEN_FD is set but empty`),
+  so a failed socket hand-over never falls back to binding a port. A sign (`+5`), a point, an exponent, a hexadecimal prefix or any
   other character that is not a digit refuses startup, `NAME="<value>" (expected …)`. The same rule
   reads the numbers inside `DISPATCH_MERGE_WINDOW_QUEUE_CAPS`, `DISPATCH_MERGE_BOT_GROUP_SIZES` and
   `DISPATCH_MODEL_DEPLOYMENT_QUOTAS`. `DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID` is an integer setting

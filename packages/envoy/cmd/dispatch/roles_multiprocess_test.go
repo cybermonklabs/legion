@@ -1203,6 +1203,13 @@ var workerTakeovers = []workerTakeover{
 	{name: "fill-review-content-hashes", otherTest: bootRepairTakeoverTest},
 }
 
+func (row workerTakeover) passRan() lineWant {
+	return logLine(leaseRan).where("lease beginning "+strconv.Quote(row.name), func(line logtest.Line) bool {
+		lease, _ := line.Field("lease")
+		return strings.HasPrefix(lease, row.name)
+	})
+}
+
 func TestEveryLeaseAndHoldOfTheWorkerHasATakeoverRow(t *testing.T) {
 	t.Parallel()
 	found := make(map[string]int)
@@ -1311,7 +1318,7 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 				testwait.Eventually(t, "C's live push sender hold", func() bool { return rig.pushHolder(true) != "" })
 			default:
 				testwait.Eventually(t, "C to log a completed pass", func() bool {
-					return countLease(c, leaseRan, row.name) > 0
+					return c.logged(row.passRan())
 				})
 				switch row.name {
 				case cireconcile.Lease:
@@ -1467,7 +1474,7 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 				}
 				testwait.Eventually(t, fmt.Sprintf("D to complete %d %s passes after the kill", want, row.name), func() bool {
 					var completed int
-					for _, line := range d.logLines(logLine(leaseRan, "lease", row.name)) {
+					for _, line := range d.logLines(row.passRan()) {
 						if !workerLogTime(line).Before(killed.Truncate(time.Millisecond)) {
 							completed++
 						}
