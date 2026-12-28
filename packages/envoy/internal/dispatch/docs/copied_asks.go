@@ -198,29 +198,35 @@ func ownerDocuments(owner artifactOwner) (string, string) {
 	return `d.issue_key is null and d.session_id is null and d.project_key = $3`, owner.Project
 }
 
-func asksOfDocuments(ctx context.Context, documents, issue string) string {
-	if _, atCut := asof.CutFrom(ctx); !atCut {
-		return `asks a`
-	}
-	return `((` + asof.BlockAskCandidates(documents, issue) + `) candidate
-			cross join lateral (select one.* from asks one where one.id = candidate.id offset 0) a)`
-}
-
 func copiedAskSourcesQuery(ctx context.Context, owner artifactOwner) (string, string) {
 	documents, ownerKey := ownerDocuments(owner)
-	return `
-		select ` + AskColumns + `, place.issue_key, coalesce(place.project_key, ''), coalesce(place.slug, ''),
-		       coalesce(place.kind, ''), coalesce(place.is_primary, false)
-		from artifacts d
-		join ` + asksOfDocuments(ctx, documents, "$3") + ` on a.block_artifact_id = d.id
-			and block_id_key(a.block_id) = any(array(select block_id_key(id) from unnest($1::text[]) id))
-			and a.block_id = any($1)
+	_, atCut := asof.CutFrom(ctx)
+	ofItsOwner := ""
+	switch {
+	case atCut && owner.IssueKey != nil:
+		ofItsOwner = ` and a.issue_key = $3`
+	case atCut:
+		ofItsOwner = ` and a.artifact_id = any(array(select d.id from artifacts d where ` + documents + `))`
+	}
+	place := `d`
+	joinPlace := ""
+	if !atCut {
+		place = `place`
+		joinPlace = `
 		left join artifacts place on place.id = case when a.node_kind is null then d.id else (
 			select part_of.id from artifacts part_of
 			where part_of.ref_key = (
 				select part.to_id from (` + graphstore.CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_kind, t.to_id, t.asserted, t.seq`,
-		`t.from_kind = '`+graphstore.KindAsk+`' and t.from_id = a.id::text and t.kind = '`+graphstore.TuplePartOf+`'`) + ` offset 0) part
-				where part.asserted and part.to_kind = '` + graphstore.KindArtifact + `' order by part.seq desc limit 1)) end
+			`t.from_kind = '`+graphstore.KindAsk+`' and t.from_id = a.id::text and t.kind = '`+graphstore.TuplePartOf+`'`) + ` offset 0) part
+				where part.asserted and part.to_kind = '` + graphstore.KindArtifact + `' order by part.seq desc limit 1)) end`
+	}
+	return `
+		select ` + AskColumns + `, ` + place + `.issue_key, coalesce(` + place + `.project_key, ''), coalesce(` + place + `.slug, ''),
+		       coalesce(` + place + `.kind, ''), coalesce(` + place + `.is_primary, false)
+		from artifacts d
+		join asks a on a.block_artifact_id = d.id
+			and block_id_key(a.block_id) = any(array(select block_id_key(id) from unnest($1::text[]) id))
+			and a.block_id = any($1)` + ofItsOwner + joinPlace + `
 		where ` + documents + ` and d.id <> $2
 		order by a.created_at, a.id
 	`, ownerKey
