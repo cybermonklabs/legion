@@ -4,59 +4,48 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-func dispatchFormSession(subject string) (string, bool) {
-	form, ok := contracts.PerSessionFormOf(subject)
-	if !ok || form.Kind != contracts.PerSessionFormDispatch {
-		return "", false
-	}
-	return form.Session, true
-}
-
 func sessionOfSubject(subject string) (string, bool) {
-	if session, ok := dispatchFormSession(subject); ok {
-		return session, true
-	}
-	session, ok := strings.CutPrefix(subject, contracts.AgentTopicPrefix)
-	if !ok || session == "" {
-		return "", false
-	}
-	return session, true
+	return subjectnames.AgentSession(subject)
 }
 
 func recordedKey(subject string) string {
-	if key, ok := dispatchFormKey(subject); ok {
-		return key
+	if refusedAgentSubject(subject) {
+		return subject
 	}
-	return subject
+	return subjectnames.OldForm(subject)
 }
 
-// recordedSet is a set of subjects held by their recordedKey, so a subject on Dispatch's form of a
-// session's copy and that session's own topic are one member.
+func refusedAgentSubject(subject string) bool {
+	if !strings.HasPrefix(subject, contracts.AgentTopicPrefix) {
+		return false
+	}
+	session, ok := subjectnames.AgentSession(subject)
+	return !ok || subjectnames.OldForm(subject) != subject || !native.ValidSubjectToken(session)
+}
+
+// recordedSet is a set of subjects a copy is done with. A published one counts under its old form
+// (recordedSetOf), so a copy recorded on any form of a session's or a role's name is the copy this
+// build would send. A refused one (add) counts under its recordedKey: an agent subject the outbox
+// refuses to send to keeps its own name, and never stands for the session its last token names.
 type recordedSet map[string]struct{}
 
-func recordedSetOf(subjects []string) recordedSet {
-	set := make(recordedSet, len(subjects))
-	for _, subject := range subjects {
-		set.add(subject)
+func recordedSetOf(published []string) recordedSet {
+	set := make(recordedSet, len(published))
+	for _, subject := range published {
+		set[subjectnames.OldForm(subject)] = struct{}{}
 	}
 	return set
 }
 
-func (s recordedSet) add(subject string) {
-	s[recordedKey(subject)] = struct{}{}
+func (s recordedSet) add(refused string) {
+	s[recordedKey(refused)] = struct{}{}
 }
 
 func (s recordedSet) has(subject string) bool {
 	_, ok := s[recordedKey(subject)]
 	return ok
-}
-
-func dispatchFormKey(subject string) (string, bool) {
-	session, ok := dispatchFormSession(subject)
-	if !ok {
-		return "", false
-	}
-	return contracts.LegacyAgentSubject(session), true
 }
