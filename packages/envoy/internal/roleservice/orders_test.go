@@ -250,6 +250,7 @@ type client struct {
 }
 
 type orders struct {
+	sleep   func(time.Duration)
 	rng     *rand.Rand
 	world   *storetest.World
 	engines [2]*roleservice.Engine
@@ -294,7 +295,7 @@ type message struct {
 
 func playSeed(t *testing.T, seed uint64, plant planted) (problem string, order []string) {
 	synctest.Test(t, func(t *testing.T) {
-		r := newOrders(seed, plant)
+		r := newOrders(seed, plant, time.Sleep)
 		r.play()
 		r.end()
 		synctest.Wait()
@@ -303,8 +304,8 @@ func playSeed(t *testing.T, seed uint64, plant planted) (problem string, order [
 	return problem, order
 }
 
-func newOrders(seed uint64, plant planted) *orders {
-	r := &orders{rng: rand.New(rand.NewPCG(seed, 7348)), world: storetest.NewWorldOn(time.Now), pushed: map[string]bool{}}
+func newOrders(seed uint64, plant planted, sleep func(time.Duration)) *orders {
+	r := &orders{sleep: sleep, rng: rand.New(rand.NewPCG(seed, 7348)), world: storetest.NewWorldOn(time.Now), pushed: map[string]bool{}}
 	r.ctx, r.end = context.WithCancel(context.Background())
 	for i := range r.engines {
 		stores := storetest.Around(r.world.Stores(), r.hold)
@@ -482,7 +483,7 @@ func (r *orders) goOn() bool {
 	i := r.rng.IntN(len(r.waiting))
 	h := r.waiting[i]
 	r.waiting = slices.Delete(r.waiting, i, i+1)
-	time.Sleep(time.Millisecond)
+	r.sleep(time.Millisecond)
 	r.note("  #%d %s %s", h.act.id, h.call.Name, h.call.Key)
 	close(h.goes)
 	return true
@@ -490,7 +491,7 @@ func (r *orders) goOn() bool {
 
 func (r *orders) pass(d time.Duration) {
 	r.note("%v pass", d)
-	time.Sleep(d)
+	r.sleep(d)
 	r.beat()
 }
 
