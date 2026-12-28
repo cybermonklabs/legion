@@ -169,11 +169,16 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 		return natscred.ServiceFile(*tokenFile, "--token-file").Read()
 	}
 	end := c.Now().Add(*admitWait)
+	admittedOnce := false
 	admit := func(ctx context.Context, bounded bool) (*attempt, error) {
-		return admitted(ctx, c, *servers, *seedFile, readToken, *admitWait, end, stderr, bounded)
+		held, err := admitted(ctx, c, *servers, *seedFile, readToken, *admitWait, end, stderr, bounded)
+		if err == nil && !admittedOnce {
+			admittedOnce, end = true, c.Now().Add(*admitWait)
+		}
+		return held, err
 	}
 	if word == "apply" {
-		wait := &grantWait{admit: admit, clock: c, bound: *admitWait, end: end, stderr: stderr}
+		wait := &grantWait{admit: admit, clock: c, bound: *admitWait, stderr: stderr}
 		defer wait.close()
 		changes, err := applyWhileMomentary(ctx, c, stderr, *placementWait, wait.apply)
 		var printErr error
@@ -337,6 +342,9 @@ func (g *grantWait) apply(ctx context.Context) ([]reconcile.Change, error) {
 				return made, err
 			}
 			g.held = held
+			if g.end.IsZero() {
+				g.end = g.clock.Now().Add(g.bound)
+			}
 		}
 		changes, err := reconcile.Apply(g.held.work, g.held, topology.Declared())
 		made = append(made, changes...)
