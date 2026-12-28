@@ -16,9 +16,10 @@ import {
   compiledBlockSchema as manifest,
 } from "../../web/src/features/doc/schema";
 import * as wire from "../tools/raw-document-socket";
-import { type RegistryPhase, type RegistryRead, UnknownEvidence } from "./production-read-evidence";
+import { UnknownEvidence } from "./production-read-evidence";
 import { productionReadIssue } from "./production-read-issue";
 import { fixtureRegistryEvidence } from "./production-registry.fixture";
+import type { RegistryPhase, RegistryRead } from "./production-registry-evidence";
 import { fixtureRoute, fixtureRouteSha256 } from "./production-route.fixture";
 
 const fault = process.env.COMMAND_ONE_FIXTURE;
