@@ -4846,6 +4846,66 @@ test("the button of a gap is held while the gap's read is out, sends one read fo
   expect(transcriptFocus()).toBe("the transcript");
 });
 
+test("a conversation that Dispatch refuses while earlier turns load ends the busy words, and hands the focus to the control before them", async () => {
+  const read = threadWithEarlierTurns();
+  const page = Promise.withResolvers<never>();
+  read.mockImplementation((_session, _before, signal) => {
+    signal?.addEventListener("abort", () => page.reject(signal.reason));
+    return page.promise;
+  });
+  const button = await screen.findByRole("button", { name: "Load earlier turns" });
+  await pressHeld(userEvent.setup(), button, {
+    name: "Load earlier turns",
+    sent: () => read.mock.calls.length,
+  });
+  expect(button).toHaveTextContent("Loading earlier turns…");
+
+  const socket = sockets.latest();
+  await act(async () =>
+    socket.receive(errorFrame(agentSubscription(socket), "STREAM_UNAVAILABLE", "the relay is down"))
+  );
+  await afterFrameAndTasks();
+  expect(screen.getByTestId("agent-stream-unavailable")).toBeInTheDocument();
+  expect(screen.queryByText("Loading earlier turns…")).toBeNull();
+  expect(screen.getByRole("button", { name: "Load earlier turns" })).toBeDisabled();
+  expect(document.activeElement).toHaveAccessibleName("Pin Planner");
+});
+
+test("Load earlier turns is held, not disabled, while a gap reads by itself, and sends once that read is over", async () => {
+  const user = userEvent.setup();
+  const read = threadWithEarlierTurns();
+  await screen.findByRole("button", { name: "Load earlier turns" });
+  const gap = Promise.withResolvers<HistoryPage>();
+  read.mockReturnValue(gap.promise);
+  await replayAfterDrop([userFrame(5, GAP_AT + 2_000, AFTER_GAP)], GAP_CURSOR);
+  await screen.findByRole("button", { name: "Loading missing turns…" });
+  const button = screen.getByRole<HTMLButtonElement>("button", { name: "Load earlier turns" });
+  expect(heldNotDisabled(button, "Load earlier turns")).toBe(true);
+  act(() => button.focus());
+  await user.keyboard("{Enter}");
+  expect(read).toHaveBeenCalledTimes(1);
+
+  await act(async () =>
+    gap.resolve(
+      historyPage(
+        [
+          userFrame(3, GAP_AT, "The third turn."),
+          userFrame(4, GAP_AT + 1_000, "The missing turn."),
+        ],
+        "before the third"
+      )
+    )
+  );
+  await screen.findByText("The missing turn.");
+  await afterFrameAndTasks();
+  expect(focusedName(button, "Load earlier turns")).toBe("Load earlier turns");
+  expect(button).not.toHaveAttribute("aria-disabled");
+  read.mockClear();
+  read.mockReturnValue(new Promise<never>(() => undefined));
+  await user.keyboard("{Enter}");
+  expect(read.mock.calls.map((call) => call[1])).toEqual(["before the third"]);
+});
+
 test("a missing-scope refusal shows the view unavailable", async () => {
   const queryClient = renderLiveView({
     agentState: {},

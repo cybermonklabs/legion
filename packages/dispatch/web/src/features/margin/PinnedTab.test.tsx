@@ -18,7 +18,12 @@ import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { comment as commentFixture, stubViewport } from "./margin-fixture";
 import { PinnedTab } from "./PinnedTab";
-import { type MarginOwner, type MarkPlacement, useMarginItems } from "./useMarginItems";
+import {
+  type MarginOwner,
+  type MarkPlacement,
+  type PinnedConversationCard,
+  useMarginItems,
+} from "./useMarginItems";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -417,6 +422,7 @@ function openPinnedTab(pins: readonly string[], events: readonly DispatchEvent[]
   });
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
   const feed = correctionFeed(client);
+  const drawn: PinnedConversationCard[][] = [];
   function Page(): ReactNode {
     useEventFeed();
     const items = useMarginItems(
@@ -427,6 +433,7 @@ function openPinnedTab(pins: readonly string[], events: readonly DispatchEvent[]
       NO_PLACEMENTS,
       undefined
     );
+    drawn.push(items.pinnedConversations);
     return (
       <PinnedTab
         conversations={items.pinnedConversations}
@@ -437,16 +444,18 @@ function openPinnedTab(pins: readonly string[], events: readonly DispatchEvent[]
       />
     );
   }
-  const view = render(
+  const page = () => (
     <MemoryRouter>
       <QueryClientProvider client={client}>
         <Page />
       </QueryClientProvider>
     </MemoryRouter>
   );
+  const view = render(page());
   return {
     cards: () => [...view.container.querySelectorAll("article")].map((card) => card.textContent),
     deliver: feed.deliver,
+    drawn,
     fail: () => {
       feed.start();
       failure = noAnswer();
@@ -456,6 +465,7 @@ function openPinnedTab(pins: readonly string[], events: readonly DispatchEvent[]
       await act(() => client.refetchQueries({ queryKey }));
       return view.container.querySelectorAll("article").length;
     },
+    redraw: () => view.rerender(page()),
     restore: () => {
       view.unmount();
       feed.restore();
@@ -491,6 +501,20 @@ test("a pinned comment's and message's cards whose refetch fails read as edited,
         expect.stringMatching(/^Deleted by alice.*alice · [^·]+$/),
       ])
     );
+  } finally {
+    tab.restore();
+  }
+});
+
+test("the pinned cards are not made again when the margin redraws with nothing new", async () => {
+  const tab = openPinnedTab([`comment:${PINNED_COMMENT}`, `message:${PINNED_MESSAGE}`], []);
+  try {
+    await waitFor(() => expect(tab.cards()).toHaveLength(2));
+    const before = tab.drawn.at(-1);
+    const redraws = tab.drawn.length;
+    tab.redraw();
+    expect(tab.drawn.length).toBeGreaterThan(redraws);
+    expect(tab.drawn.at(-1)).toBe(before);
   } finally {
     tab.restore();
   }

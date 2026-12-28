@@ -38,14 +38,9 @@ import {
   useSyncExternalStore,
 } from "react";
 import { ChevronIcon, DisclosureToggle } from "../../components/DisclosureToggle";
-import {
-  causedByReader,
-  ownStopOf,
-  pressOfWrite,
-  pressWriteOut,
-} from "../../components/focus-place";
-import { heldPress } from "../../components/held-press";
+import { causedByReader, ownStopOf } from "../../components/focus-place";
 import { RefusableButton } from "../../components/RefusableButton";
+import { ownRead, useReadButton } from "../../components/read-button";
 import { ROW_MARKER } from "../../components/row-marker";
 import { ScrollingText } from "../../components/ScrollingText";
 import { TruncatedText } from "../../components/TruncatedText";
@@ -739,6 +734,8 @@ function SlashCommands({
 function HistoryPageButton({
   busyLabel,
   disabled,
+  failed,
+  held,
   label,
   load,
   loading,
@@ -746,22 +743,28 @@ function HistoryPageButton({
 }: {
   busyLabel: string;
   disabled: boolean;
+  failed: boolean;
+  held: boolean;
   label: string;
   load?: (() => Promise<void>) | undefined;
   loading: boolean;
   ref: Ref<HTMLButtonElement>;
 }): ReactNode {
+  const page = useReadButton({
+    held,
+    reads: [ownRead(loading, failed)],
+    start: () => void load?.(),
+    words: { busy: busyLabel, idle: label },
+  });
   return (
     <button
       className={`mt-1 min-h-11 rounded-md border px-3 text-sm ${secondaryButtonBorder} ${secondaryButtonHoverBorder} ${secondaryButtonText} disabled:opacity-50 refused:cursor-not-allowed refused:opacity-50`}
-      disabled={disabled && !loading}
-      {...heldPress(loading, () => {
-        void load?.().finally(pressWriteOut(pressOfWrite()));
-      })}
+      disabled={disabled && !held}
+      {...page.props}
       ref={ref}
       type="button"
     >
-      {loading ? busyLabel : label}
+      {page.label}
     </button>
   );
 }
@@ -785,6 +788,8 @@ function EarlierTurnsControl({
       <HistoryPageButton
         busyLabel="Loading earlier turns…"
         disabled={control.disabled}
+        failed={control.kind === "page" && control.error}
+        held={control.kind === "page" && control.held}
         label="Load earlier turns"
         load={control.kind === "page" ? () => control.load(keepPlace) : undefined}
         loading={control.kind === "page" && control.loading}
@@ -817,6 +822,8 @@ function MissingTurnsControl({
         <HistoryPageButton
           busyLabel="Loading missing turns…"
           disabled={control.kind !== "gap" || control.disabled}
+          failed={error}
+          held={control.kind === "gap" && control.held}
           label={error ? "Retry missing turns" : "Load missing turns"}
           load={control.kind === "gap" ? control.load : undefined}
           loading={control.kind === "gap" && control.loading}

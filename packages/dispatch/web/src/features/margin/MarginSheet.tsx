@@ -3,6 +3,7 @@ import { type ReactNode, type RefObject, useCallback, useLayoutEffect, useRef } 
 import type { PageRead } from "../../api/page-error";
 import type { Artifact, Ask, DispatchEvent } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
+import { ownRead } from "../../components/read-button";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { useFocusOrigin } from "../../hooks/useFocusOrigin";
 import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInset";
@@ -397,8 +398,7 @@ export function MarginSheet({
                   <QueryError
                     message="Could not load this issue's margin."
                     onRetry={actions.onRetryIssue}
-                    retryLabel={issueFetching ? "Retrying…" : "Retry"}
-                    retrying={issueFetching}
+                    reads={[ownRead(issueFetching, true)]}
                   />
                 </div>
               ) : null}

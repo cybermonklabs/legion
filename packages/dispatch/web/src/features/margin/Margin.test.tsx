@@ -3754,6 +3754,43 @@ test.each(["comments", "asks"] as const)(
   }
 );
 
+test("the margin's error over comments that got no answer stays with the focus while somebody corrects one of them, and its Retry reads them again", async () => {
+  const user = userEvent.setup();
+  const restoreWidth = stubViewport(1280);
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const root = documentComment("root-corrected", "A comment to review");
+  const margin = renderDocumentMargin([root]);
+  const queryKey = ["artifact", documentArtifact.id, "comments"];
+  try {
+    await screen.findByTestId(`margin-comment-${root.id}`);
+    margin.listArtifactComments.mockRejectedValue(noAnswer());
+    await act(() => margin.queryClient.refetchQueries({ queryKey }));
+    const alert = screen
+      .getByText("Could not load this document's comments.")
+      .closest("[role=alert]");
+    const retry = within(alert as HTMLElement).getByRole("button", { name: "Retry" });
+    act(() => retry.focus());
+    await act(async () =>
+      margin.queryClient.setQueryData(queryKey, [{ ...root, body: "A corrected comment" }])
+    );
+    expect(focusAt(retry, "Retry")).toBe("Retry");
+    expect(screen.queryByTestId(`margin-comment-${root.id}`)).toBeNull();
+
+    margin.listArtifactComments.mockClear();
+    margin.listArtifactComments.mockResolvedValue([root]);
+    await user.keyboard("{Enter}");
+    const card = await screen.findByTestId(`margin-comment-${root.id}`);
+    await afterFrameAndTasks();
+    expect(margin.listArtifactComments).toHaveBeenCalledTimes(1);
+    const thread = within(card).getByRole("button", { expanded: false });
+    expect(focusAt(thread, "the comment's thread")).toBe("the comment's thread");
+  } finally {
+    margin.restore();
+    stopFocusFixup();
+    restoreWidth();
+  }
+});
+
 const ASK_PRESSES = {
   Answer: async (user, card) => {
     await user.click(await within(card).findByRole("radio", { name: /^Ship/ }));

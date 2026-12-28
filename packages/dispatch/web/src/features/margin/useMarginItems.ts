@@ -1,6 +1,6 @@
 import { MAX_THREAD_PAGE_LIMIT } from "@legion/contracts/dispatch-api-constants";
-import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useMemo, useState } from "react";
+import { replaceEqualDeep, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
 
 import { api } from "../../api/client";
@@ -410,8 +410,6 @@ export function useMarginItems(
   });
   const commentsRead = usePageRead(commentsQueryKey, comments);
   const commentRows = commentsRead.replaced ? undefined : comments.data;
-  const commentsFailed = () =>
-    commentsRead.replacedNow() || queryClient.getQueryState(commentsQueryKey)?.status === "error";
   const userState = useQuery({ ...userStateQuery(), enabled: owner?.kind === "issue" });
   const dismissed =
     owner?.kind === "issue" ? (userState.data?.[owner.key]?.dismissed ?? NO_PINS) : NO_PINS;
@@ -470,43 +468,59 @@ export function useMarginItems(
     pinnedCommentQueries.map(({ queryKey }) => queryKey),
     pinnedCommentResults
   );
-  const pinnedComments = new Map<string, CommentWithTrees>();
-  for (const [at, { data }] of pinnedCommentResults.entries()) {
-    const comment = pinnedCommentReads[at]?.replaced === true ? undefined : data?.comment;
-    if (comment !== undefined && comment.issue_key === issueKey) {
-      pinnedComments.set(comment.id, comment);
+  const lastPinnedComments = useRef<readonly (CommentWithTrees | undefined)[]>([]);
+  const pinnedCommentRows = replaceEqualDeep(
+    lastPinnedComments.current,
+    pinnedCommentResults.map(({ data }, at) =>
+      pinnedCommentReads[at]?.replaced === true ? undefined : data?.comment
+    )
+  );
+  lastPinnedComments.current = pinnedCommentRows;
+  const pinnedCards = useMemo<PinnedConversationCard[]>(() => {
+    const asks = new Map(answeredAsks.all.map((ask) => [ask.id, ask]));
+    const pinnedComments = new Map<string, CommentWithTrees>();
+    for (const comment of pinnedCommentRows) {
+      if (comment !== undefined && comment.issue_key === issueKey) {
+        pinnedComments.set(comment.id, comment);
+      }
     }
-  }
-  const pinnedAsks = new Map(answeredAsks.all.map((ask) => [ask.id, ask]));
-  const messages = new Map((pinnedMessageRows ?? []).map((read) => [read.message.id, read]));
-  const pinnedCards = pinnedMarkers.flatMap<PinnedConversationCard>(({ id, kind }) => {
-    const record =
-      kind === "ask"
-        ? pinnedAsks.get(id)
-        : kind === "comment"
-          ? (scopedComments.get(id) ?? pinnedComments.get(id))
-          : messages.get(id);
-    if (record === undefined) {
-      return [];
-    }
-    const row = "message" in record ? record.message : record;
-    const post = "question" in row ? undefined : row;
-    return [
-      {
-        at: row.created_at,
-        author: row.author,
-        body: "question" in row ? row.question : row.body,
-        deleted: postDeletion(post),
-        edited: post?.edited_at ?? null,
-        tree: "question" in row ? row.question_tree : row.body_tree,
-        id: conversationItemId(kind, id),
-        kind,
-        recordId: id,
-        issue: row.issue_key,
-        questionDocument: row.question_document,
-      },
-    ];
-  });
+    const messages = new Map((pinnedMessageRows ?? []).map((read) => [read.message.id, read]));
+    return pinnedMarkers.flatMap(({ id, kind }) => {
+      const record =
+        kind === "ask"
+          ? asks.get(id)
+          : kind === "comment"
+            ? (scopedComments.get(id) ?? pinnedComments.get(id))
+            : messages.get(id);
+      if (record === undefined) {
+        return [];
+      }
+      const row = "message" in record ? record.message : record;
+      const post = "question" in row ? undefined : row;
+      return [
+        {
+          at: row.created_at,
+          author: row.author,
+          body: "question" in row ? row.question : row.body,
+          deleted: postDeletion(post),
+          edited: post?.edited_at ?? null,
+          tree: "question" in row ? row.question_tree : row.body_tree,
+          id: conversationItemId(kind, id),
+          kind,
+          recordId: id,
+          issue: row.issue_key,
+          questionDocument: row.question_document,
+        },
+      ];
+    });
+  }, [
+    answeredAsks.all,
+    issueKey,
+    pinnedCommentRows,
+    pinnedMarkers,
+    pinnedMessageRows,
+    scopedComments,
+  ]);
   const everyOpenAsk = owner?.kind === "document" || issueClosed === false;
   const takenOut = useAsksTakenOut();
   const listedAt = answeredAsks.updatedAt;
@@ -706,9 +720,7 @@ export function useMarginItems(
     answeredAsksPending:
       answeredAsks.pending ||
       (answeredAsks.error !== undefined && answeredAsks.error.fetchStatus !== "idle"),
-    commentsFailure: commentsFailed()
-      ? { ...commentsRead, replacedNow: commentsFailed }
-      : undefined,
+    commentsFailure: commentsRead.error === undefined ? undefined : commentsRead,
     commentsPending: readsComments && comments.isPending,
     commentRecords: commentRows ?? [],
     decisions,

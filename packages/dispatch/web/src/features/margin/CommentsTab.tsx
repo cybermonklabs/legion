@@ -3,8 +3,9 @@ import { memo, type ReactNode, useCallback, useMemo } from "react";
 import type { PageRead } from "../../api/page-error";
 import type { Ask } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
-import { PageError } from "../../components/PageError";
+import { useErrorControl } from "../../components/PageError";
 import { QueryError } from "../../components/QueryError";
+import { ownRead } from "../../components/read-button";
 import { useSending } from "../../hooks/useSending";
 import { highlightRing, textPrimaryOnSurface } from "../../theme/classes";
 import { borderDefault, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
@@ -205,6 +206,18 @@ export const MarginAskCard = memo(function MarginAskCard({
   );
 });
 
+function CommentsError({ read }: { readonly read: PageRead }): ReactNode {
+  const control = useErrorControl([read]);
+  return (
+    <QueryError
+      message="Could not load this document's comments."
+      onRetry={() => void read.refetch()}
+      retryRef={control}
+      reads={[read]}
+    />
+  );
+}
+
 export function CommentsTab({
   actionFailure,
   answeredAsksPending,
@@ -284,15 +297,11 @@ export function CommentsTab({
           <QueryError
             message="Could not load this document's asks."
             onRetry={onRetryAnsweredAsk}
-            retryLabel={answeredAsksPending ? "Retrying…" : "Retry"}
-            retrying={answeredAsksPending}
+            reads={[ownRead(answeredAsksPending, true)]}
           />
         )}
         {commentsFailure !== undefined ? (
-          <PageError
-            message="Could not load this document's comments."
-            reads={[{ ...commentsFailure, replaced: true }]}
-          />
+          <CommentsError read={commentsFailure} />
         ) : (
           <>
             <ThreadList
