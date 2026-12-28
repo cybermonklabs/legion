@@ -461,9 +461,14 @@ func TestTheProbeRegistersAndReceivesWithABrokerSessionCredential(t *testing.T) 
 		}
 		return answer, err
 	}
+	protected, err := natsgrant.NewProtectedConsumers([]string{"FIXTURE"}, []string{machine})
+	if err != nil {
+		t.Fatalf("build the protected-consumer inventory: %v", err)
+	}
 	service, err := natscallout.Start(t.Context(), natscallout.Settings{
 		URLs: []string{url}, SeedFile: write("service.seed", keys.ServiceSeed),
 		IssuerSeedFile: write("issuer.seed", keys.IssuerSeed), XKeySeedFile: write("xkey.seed", keys.XKeySeed),
+		Protected: protected,
 	}, natscallout.Deps{Introspect: introspect, Log: slog.New(slog.DiscardHandler)})
 	if err != nil {
 		t.Fatalf("start the auth service: %v", err)
