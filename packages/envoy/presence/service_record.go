@@ -38,9 +38,16 @@ func ReadServiceRecord(ctx context.Context, js jetstream.JetStream) (ServiceReco
 	const op = "read the read service's record"
 	ctx, cancel := withinDefault(ctx, js)
 	defer cancel()
-	messages, err := lastMessages(ctx, js, op, []string{serviceRecordSubject})
+	conn := js.Conn()
+	before := conn.LastError()
+	prefix := apiPrefix(js.Options())
+	legacy, err := conn.JetStream(nats.APIPrefix(prefix))
 	if err != nil {
-		return ServiceRecord{}, err
+		return ServiceRecord{}, failure(op, err, nil, nil)
+	}
+	messages, err := leaderMessages(ctx, legacy, []string{serviceRecordSubject})
+	if err != nil {
+		return ServiceRecord{}, failure(op, err, conn, before, prefix+"STREAM.MSG.GET."+presenceStream)
 	}
 	return serviceRecord(op, messages[0])
 }

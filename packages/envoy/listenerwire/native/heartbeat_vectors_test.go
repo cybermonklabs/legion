@@ -54,7 +54,7 @@ func TestHeartbeatVectors(t *testing.T) {
 		Service  heartbeatTable `json:"read_service"`
 	}
 	readVectors(t, "heartbeat", &vectors)
-	atLeast(t, "requests", len(vectors.Requests.Valid), 6)
+	atLeast(t, "requests", len(vectors.Requests.Valid), 7)
 	atLeast(t, "request refusals", len(vectors.Requests.Refused), 20)
 	atLeast(t, "answers", len(vectors.Answers.Valid), 7)
 	atLeast(t, "answers that are only read", len(vectors.Answers.ReadOnly), 3)

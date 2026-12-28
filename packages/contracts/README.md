@@ -150,7 +150,8 @@ An answer says that the presence `stands` as it was sent or is `ended`, or it ca
 A session counts a heartbeat without an answer as lost after `HEARTBEAT_ANSWER_WAIT_MS`.
 `HEARTBEAT_PAUSE_MAX_MS` bounds each pause before its next try, also the one that an answer names: a session takes a `retry_after_ms` above it as `HEARTBEAT_PAUSE_MAX_MS`.
 `bad_request` means that the request itself is wrong: the session does not repeat it, and its next regular heartbeat goes all the same.
-A new field of `presence`, or a new `protocol` number, goes to every reader first, the read service among them, and only then into a library: a service that does not know it answers `bad_request`.
+A new `protocol` number of `presence` goes to every reader first, the read service among them, and only then into a library: a service that does not know it answers `bad_request`.
+A new field may go into a library first: a service that does not know it ignores it, and stores the presence without it.
 A decoder keeps a code that this release does not know, since a service deployed later can answer one, and the session treats it as `bad_request`; an encoder refuses it.
 Go's `DecodeHeartbeatRequest` gives the request's id beside a refusal, since the service names it in the answer.
 
@@ -173,6 +174,8 @@ A role form's is `mailbox_stream_id`, `mailbox_subject` and `mailbox_seq`, with 
 Every decoder of a native record's body in `src/envoy-native-*.ts` (presence, positions, transfer states and topics, dead letters, role lease reads, the calls of a role holder, the catch-up forms, the role service's chain request and answer, and the context operation's JSON forms) reads it with one reader, `RecordReader` in `src/envoy-native-record-reader.ts`, the twin of Go's `readRecord` in `listenerwire/native/records.go`.
 Each takes the body's bytes, which it decodes strictly, or a string, which it refuses when it holds a lone surrogate, and refuses a body that is not UTF-8, as Go does, where a lenient decoder would read U+FFFD in place of the bytes.
 Of two fields a record does not name, the refusal names the first in the byte order of their UTF-8, as Go's does, so one body is refused alike in both languages.
+A presence is not refused for such a field: both languages' decoders ignore it, in the record and in its `tmux_place`, whatever its value, so a field that a later release adds stops no older reader.
+They still refuse a presence with a field missing or wrong.
 The shared vectors in `fixtures/envoy-native/` hold both readers to these refusals; a vector's `splice` puts raw bytes in place of a marker in its text, and its `reason` ends each decoder's refusal, or stands anywhere in it where the file's description says that the refusals hold it.
 
 ## Browser snippet authority and accounts

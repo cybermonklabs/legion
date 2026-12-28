@@ -88,7 +88,7 @@ Look at `/readyz` of each replica, and in its log for `catch-up does not write i
 
 Look at `envoy_catchup_heartbeats_total` by `outcome`.
 `no_place` with a high `envoy_catchup_write_seconds` is a slow store, `unavailable` one that refuses or does not confirm.
-Many `bad_request` at once mean that a library is newer than the service: it sends a field or a `protocol` number that the service does not know, and its sessions look gone while they work.
+Many `bad_request` at once mean that a library is newer than the service: it sends a `protocol` number that the service does not know, and its sessions look gone while they work.
 Roll the service forward.
 `no_request_id` is a heartbeat with no valid `request_id`, which gets no answer; for both, the log names the session and the reason (`catch-up refuses a heartbeat`).
 With `envoy_catchup_answers_refused_total` above 0, the answering login lacks its right to publish answers, and the log says so once: the presences are stored, and no session hears of it.

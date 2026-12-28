@@ -2,11 +2,13 @@ package presence_test
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/presence"
 )
@@ -35,6 +37,16 @@ func TestEachOperationRefusesWhatNamesNoOneKeyBeforeAnyRequest(t *testing.T) {
 		_, err := presence.ReadSession(ctx, nil, "ses_*")
 		var refused *presence.Refused
 		require.ErrorAs(t, err, &refused)
+	})
+	t.Run("ReadSessions of more ids than one query may name", func(t *testing.T) {
+		sids := make([]string, listenerwire.MaxSessionQueryIDs+1)
+		for i := range sids {
+			sids[i] = fmt.Sprintf("ses_%d", i)
+		}
+		sessions, err := presence.ReadSessions(ctx, nil, sids)
+		var refused *presence.Refused
+		require.ErrorAs(t, err, &refused)
+		require.Nil(t, sessions)
 	})
 	record := native.Presence{SessionID: "ses_a", ClientInstanceID: "a1", Plugin: "@sjawhar/pi-envoy", PluginVersion: "0.42.0", Host: "devbox", Dir: "/work"}
 	t.Run("Write of another session's record", func(t *testing.T) {
