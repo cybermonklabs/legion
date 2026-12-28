@@ -9,11 +9,7 @@ import type {
 } from "@legion/contracts";
 import { goBlankPattern } from "@legion/contracts/go-blank";
 import { commandName } from "../dispatch-command";
-import {
-  type AsOfRead,
-  type DispatchClient,
-  DispatchServiceError,
-} from "../dispatch-http";
+import { type AsOfRead, type DispatchClient, DispatchServiceError } from "../dispatch-http";
 import { dispatchDocumentRef, documentLabel, issueTopic } from "../dispatch-owner";
 import { readPictureHead } from "../dispatch-pictures";
 import { messageFor } from "../errors";
@@ -319,7 +315,7 @@ export async function docReadCommand(
   let artifact = resolved.artifact;
   const kind: Artifact["kind"] | undefined = artifact.kind;
   if (artifact.versions === undefined && kind === "doc" && version !== undefined) {
-    artifact = await client.getArtifact(artifact.id, cut);
+    artifact = await client.getArtifact(resolved.artifact.id, cut);
   }
   const versions = artifact.versions ?? [];
   const probed =
@@ -332,7 +328,9 @@ export async function docReadCommand(
   if (kind === "file" || kind === "image" || storedAsBytes) {
     return readUploadedFile(
       client,
-      artifact.versions === undefined ? await client.getArtifact(artifact.id, cut) : artifact,
+      artifact.versions === undefined
+        ? await client.getArtifact(resolved.artifact.id, cut)
+        : artifact,
       resolved.owner.kind === "project"
         ? {
             project: artifact.project,

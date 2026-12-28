@@ -71,9 +71,12 @@ const continuations: Readonly<Record<string, readonly Allowance[]>> = {
     ["docEditCommand", "client.docRead", "resolved.artifact.id"],
     ["docEditCommand", "client.docEdit", "resolved.artifact.id"],
     ["docReadCommand", "client.docRead", "resolved.artifact.id", "version", "cut"],
+    ["docReadCommand", "client.getArtifact", "resolved.artifact.id", "cut"],
+    ["docReadCommand", "client.getArtifact", "resolved.artifact.id", "cut"],
     ["requestApprovalCommand", "client.requestApproval", "resolved.artifact.id"],
     ["planApproveCommand", "client.planApprove", "resolved.artifact.id"],
     ["artifactRenameCommand", "client.renameArtifact", "resolved.artifact.id"],
+    ["artifactCommand", "client.getArtifact", "held.id"],
     ["artifactCommand", "client.docRead", "held.id"],
   ],
   [readCommand]: [
@@ -108,6 +111,7 @@ const continuations: Readonly<Record<string, readonly Allowance[]>> = {
 // An owner's inventory can be rendered without resolving a user-supplied document name.
 const inventories: Readonly<Record<string, readonly Allowance[]>> = {
   [readCommand]: [
+    ["readCommand", "client.listProjectDocuments", "projectOwner.project"],
     ["readCommand", "client.listProjectArtifacts", "projectOwner.project", "true", "cut"],
   ],
   [command("render-issue")]: [
@@ -485,6 +489,7 @@ function selectorBypasses(
         held.scope === scope &&
         held.spell === access &&
         (call === undefined) === (held.destination.length === 0) &&
+        (name !== "listProjectDocuments" || call?.arguments.length === held.destination.length) &&
         held.destination.every((argument, i) => {
           const actual = call?.arguments[i];
           return actual !== undefined && tokens(actual.getText(source)) === argument;
@@ -559,6 +564,37 @@ test("the source adapter cannot replace the ID in its exact text route", () => {
     expect.stringContaining("ProductionDispatch.artifactText: stale continuation for this.#get"),
   ]);
 });
+
+test.each([
+  [
+    command("documents"),
+    "client.getArtifact(resolved.artifact.id, cut)",
+    "client.getArtifact(artifactReference, cut)",
+    "docReadCommand",
+    "getArtifact",
+  ],
+  [
+    readCommand,
+    "client.listProjectDocuments(projectOwner.project)",
+    "client.listProjectDocuments(projectOwner.project, { reference: optionalString(args, 'artifact') })",
+    "readCommand",
+    "listProjectDocuments",
+  ],
+] as const)(
+  "the command boundary rejects a selector at %s",
+  (path, originalCall, bypass, scope, route) => {
+    const original = contents(path);
+    const changed = original.replace(originalCall, bypass);
+    expect(changed).not.toBe(original);
+    const violations = selectorBypasses(path, changed);
+    expect(violations).toContainEqual(
+      expect.stringContaining(`: ${route}: use the shared document resolver`)
+    );
+    expect(violations).toContainEqual(
+      expect.stringContaining(`${scope}: stale continuation for client.${route}`)
+    );
+  }
+);
 
 test.each([
   ["getProjectArtifact", 'client.getProjectArtifact("DSP", name)'],
@@ -767,8 +803,7 @@ function recordedCommand(
     const artifact = classifyArtifactRequest(request.method, url);
     if (artifact !== undefined) {
       const { id, metadata } = artifact;
-      const allowed =
-        id === undefined ? metadata : id === raw && (metadata || deliveredMetadata);
+      const allowed = id === undefined ? metadata : id === raw && (metadata || deliveredMetadata);
       if (!allowed) {
         refused.push(wire);
         throw new TypeError(`Unresolved document request: ${wire}`);
@@ -778,7 +813,10 @@ function recordedCommand(
     const response = await reply(url, wire);
     if (artifact?.id === raw && artifact.metadata) {
       const candidate = response.ok
-        ? ((await response.clone().json().catch(() => null)) as Artifact | null)
+        ? ((await response
+            .clone()
+            .json()
+            .catch(() => null)) as Artifact | null)
         : null;
       deliveredMetadata =
         candidate?.id === raw &&
@@ -859,7 +897,7 @@ test.each([
   } else {
     await expect(result).rejects.toThrow(`Document selection wire guard refused: ${wire}`);
     expect(served).toEqual([]);
-    expect(refused).toEqual([wire]);
+    expect(refused).toEqual([wire, wire]);
   }
 });
 
@@ -892,7 +930,7 @@ test.each([
     },
   });
   await expect(result).rejects.toThrow(`Document selection wire guard refused: GET ${route}`);
-  expect(refused).toEqual([`GET ${route}`]);
+  expect(refused).toEqual([`GET ${route}`, `GET ${route}`]);
   expect(served).toEqual([`GET ${metadata}`]);
 });
 
@@ -905,7 +943,7 @@ test("document request classification keeps encoded slashes inside the ID", asyn
     },
   });
   await expect(result).rejects.toThrow(`Document selection wire guard refused: GET ${path}`);
-  expect(refused).toEqual([`GET ${path}`]);
+  expect(refused).toEqual([`GET ${path}`, `GET ${path}`]);
 });
 
 test("document request classification refuses a followed relative 307 before resolution", async () => {
@@ -1073,7 +1111,7 @@ test.each([
     },
   });
   await expect(result).rejects.toThrow(`Document selection wire guard refused: GET ${path}`);
-  expect(refused).toEqual([`GET ${path}`]);
+  expect(refused).toEqual([`GET ${path}`, `GET ${path}`]);
   expect(commandError).toBeInstanceOf(DispatchUnreachableError);
   expect(served[0]).toBe(`GET ${metadata}`);
   expect(served).toContain(`GET ${"blocks" in args ? `${body}?blocks=true` : body}`);
@@ -1082,7 +1120,7 @@ test.each([
 test("the wire guard refuses a body request while metadata is held", async () => {
   const requested = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
-  const { result: heldRead, served, refused } = recordedCommand("dispatch_doc_read", {
+  const heldRead = recordedCommand("dispatch_doc_read", {
     reply: (path) => {
       if (path !== metadata) return undefined;
       requested.resolve();
@@ -1104,10 +1142,12 @@ test("the wire guard refuses a body request while metadata is held", async () =>
       await selecting;
     },
   });
-  await expect(heldRead).rejects.toThrow(`Document selection wire guard refused: GET ${body}`);
-  expect(refused).toEqual([`GET ${body}`]);
-  expect(served.slice(0, 2)).toEqual([`GET ${metadata}`, `GET ${metadata}`]);
-  expect(served).toContain(`GET ${body}`);
+  await expect(heldRead.result).rejects.toThrow(
+    `Document selection wire guard refused: GET ${body}`
+  );
+  expect(heldRead.refused).toEqual([`GET ${body}`, `GET ${body}`]);
+  expect(heldRead.served.slice(0, 2)).toEqual([`GET ${metadata}`, `GET ${metadata}`]);
+  expect(heldRead.served).toContain(`GET ${body}`);
 });
 
 test("resolving one ID does not authorize a v2 version request for another ID", async () => {
@@ -1119,7 +1159,7 @@ test("resolving one ID does not authorize a v2 version request for another ID", 
     },
   });
   await expect(result).rejects.toThrow(`Document selection wire guard refused: GET ${path}`);
-  expect(refused).toEqual([`GET ${path}`]);
+  expect(refused).toEqual([`GET ${path}`, `GET ${path}`]);
   expect(served).toContain(`GET ${body}`);
 });
 
@@ -1141,8 +1181,8 @@ test("an exact-ID probe does not authorize a body read or a write", async () => 
     },
   });
   await expect(result).rejects.toThrow(
-    `Document selection wire guard refused: GET ${body}, DELETE ${metadata}`
+    `Document selection wire guard refused: GET ${body}, GET ${body}, DELETE ${metadata}`
   );
-  expect(refused).toEqual([`GET ${body}`, `DELETE ${metadata}`]);
+  expect(refused).toEqual([`GET ${body}`, `GET ${body}`, `DELETE ${metadata}`]);
   expect(served).toEqual([`GET ${metadata}`, `GET ${metadata}`]);
 });
