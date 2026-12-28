@@ -1210,12 +1210,10 @@ func (h *keptHandovers) handed(role, holder string, seq uint64) {
 // pass over a lane makes as well (cmd/listener/role_keep.go, readKeptLaneHead), so the two writers
 // of a lane decode one body one way; the lane read differs, a pass reading the lane's last copy
 // and this the first past the cursor. bus.Client answers the lane and cursor reads over the
-// stored-message API and the identity with a stream info, both of which the outbox's own grant
-// covers (natsgrant.Dispatch), and is what cmd/dispatch passes.
+// stored-message API, and the lane's message count and the identity with a stream info, both of
+// which the outbox's own grant covers (natsgrant.Dispatch), and is what cmd/dispatch passes.
 type KeptLaneReader interface {
 	NextStoredMessage(ctx context.Context, subject string, seq uint64) (bus.StoredMessage, error)
-	// NextKeptMessage is bus.Client.NextKeptMessage, which also reads the lane's message count with a
-	// stream info.
 	NextKeptMessage(ctx context.Context, subject string, after uint64, searched bus.KeptSearch) (bus.StoredMessage, bus.KeptSearch, error)
 	// ReadKeptRoleCursor is role's drain cursor as the stream holds it, the zero cursor for a
 	// lane no walk has written one for (bus.Client.ReadKeptRoleCursor).
