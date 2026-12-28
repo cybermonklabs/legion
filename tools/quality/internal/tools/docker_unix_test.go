@@ -181,7 +181,7 @@ func (f *fakeDocker) requireExactRemoval(t *testing.T, name string) {
 
 func TestDockerCommandPreservesOrdinaryExitAndRegularCaptures(t *testing.T) {
 	f := newFakeDocker(t, "exit")
-	out, err := dockerRun(context.Background(), t.TempDir(), "test-image")
+	out, err := dockerRun(context.Background(), run.Work{Step: "test"}, t.TempDir(), "test-image")
 	if err != nil || out.Exit != 3 || string(out.Stdout) != "out\n" || string(out.Stderr) != "err\n" {
 		t.Fatalf("Docker result = %+v, %v; want ordinary exit 3 and complete regular-file output", out, err)
 	}
@@ -321,7 +321,7 @@ func TestDockerCancellationRemovesEachCallsOwnedName(t *testing.T) {
 	for range 2 {
 		dir := t.TempDir()
 		cancel, done := startDockerCall(t, func(ctx context.Context) error {
-			_, err := dockerRun(ctx, dir, "test-image")
+			_, err := dockerRun(ctx, run.Work{Step: "test"}, dir, "test-image")
 			return err
 		})
 		name := ownedName(t, f.wait(t, done))
