@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -137,21 +138,28 @@ func listedRollback(value any) ([]listedStep, bool) {
 
 const firstMigrationAbove6ca8f1c4 = 20261223231252
 
-var bootRollbackActions = map[int64]store.RollbackAction{
-	20261224171038: store.RollbackStanding,
-	20261224115614: store.RollbackWayBack,
-	20261224115613: store.RollbackWayBack,
-	20261224115612: store.RollbackWayBack,
-	20261224110445: store.RollbackWayBack,
-	20261224080503: store.RollbackWayBack,
-	20261224064840: store.RollbackWayBack,
-	20261224055525: store.RollbackWayBack,
-	20261224053600: store.RollbackWayBack,
-	20261224034600: store.RollbackStanding,
-	20261224031758: store.RollbackWayBack,
-	20261224031636: store.RollbackWayBack,
-	20261224023049: store.RollbackStanding,
-	20261223231252: store.RollbackWayBack,
+func rollbackActionsTo6ca8f1c4(t *testing.T) map[int64]store.RollbackAction {
+	t.Helper()
+	text, err := os.ReadFile("../store/testdata/rollback-to-6ca8f1c4.txt")
+	if err != nil {
+		t.Fatalf("read the rollback to 6ca8f1c4: %v", err)
+	}
+	actions := map[int64]store.RollbackAction{}
+	for _, line := range strings.Split(string(text), "\n") {
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) != 2 {
+			t.Fatalf("../store/testdata/rollback-to-6ca8f1c4.txt has the row %q; want <version> <action>", line)
+		}
+		version, err := strconv.ParseInt(fields[0], 10, 64)
+		if err != nil {
+			t.Fatalf("../store/testdata/rollback-to-6ca8f1c4.txt has the row %q; want <version> <action>", line)
+		}
+		actions[version] = store.RollbackAction(fields[1])
+	}
+	return actions
 }
 
 func expectedRollback(t *testing.T, newestFirst []string) []listedStep {
@@ -160,6 +168,7 @@ func expectedRollback(t *testing.T, newestFirst []string) []listedStep {
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
+	actions := rollbackActionsTo6ca8f1c4(t)
 	var steps []listedStep
 	for _, recorded := range newestFirst {
 		version, err := strconv.ParseInt(recorded, 10, 64)
@@ -173,7 +182,11 @@ func expectedRollback(t *testing.T, newestFirst []string) []listedStep {
 		if at < 0 {
 			t.Fatalf("no embedded migration has the recorded version %d", version)
 		}
-		steps = append(steps, listedStep{version: version, migration: strings.TrimSuffix(all[at].Name, ".up.sql"), action: bootRollbackActions[version]})
+		action, expected := actions[version]
+		if !expected {
+			t.Fatalf("the store records %d, above 6ca8f1c4's versions, and ../store/testdata/rollback-to-6ca8f1c4.txt names no action for it", version)
+		}
+		steps = append(steps, listedStep{version: version, migration: strings.TrimSuffix(all[at].Name, ".up.sql"), action: action})
 	}
 	return steps
 }
@@ -301,8 +314,8 @@ func TestTheBootStopsWhereTheUpgradePrecheckRefusesAndMigratesWhereItDoesNot(t *
 				t.Errorf("the boot's refusal line names rollback_target %#v; want %q, whose every version the store records", line["rollback_target"], store.RollbackTo6ca8f1c4)
 			}
 			want := expectedRollback(t, newestFirst)
-			if len(want) != len(bootRollbackActions) {
-				t.Fatalf("the store records %d versions above 6ca8f1c4's; this case expects the %d it names actions for", len(want), len(bootRollbackActions))
+			if len(want) == 0 {
+				t.Fatal("the store records no version above 6ca8f1c4's, so this case reads no rollback")
 			}
 			if steps, listed := listedRollback(line["rollback"]); !listed || !slices.Equal(steps, want) {
 				t.Errorf("the boot's refusal line names rollback %#v; want each recorded version 6ca8f1c4 lacks, newest first, %+v", line["rollback"], want)

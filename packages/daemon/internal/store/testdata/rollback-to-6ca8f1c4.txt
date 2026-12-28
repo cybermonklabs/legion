@@ -1,0 +1,32 @@
+# The action a rollback to 6ca8f1c4 takes for each embedded version above 6ca8f1c4's, read by hand
+# from each migration's header: way_back where the header's last paragraph is a way back, standing
+# where 6ca8f1c4 runs with the version recorded, unknown otherwise.
+# The rows stand in the order a rollback takes back a store that recorded 20261224064840 early and
+# then every other embedded version: newest applied first, so 20261224064840 comes last.
+# Each row: <version> <action>.
+20261226063429 unknown
+20261225235356 way_back
+20261225235355 way_back
+20261225235306 way_back
+20261225235305 way_back
+20261225235304 way_back
+20261225235303 way_back
+20261225235302 way_back
+20261225235301 way_back
+20261225235300 way_back
+20261225235259 way_back
+20261225235258 way_back
+20261224171038 standing
+20261224115614 way_back
+20261224115613 way_back
+20261224115612 way_back
+20261224110445 way_back
+20261224080503 way_back
+20261224055525 way_back
+20261224053600 way_back
+20261224034600 standing
+20261224031758 way_back
+20261224031636 way_back
+20261224023049 standing
+20261223231252 way_back
+20261224064840 way_back
