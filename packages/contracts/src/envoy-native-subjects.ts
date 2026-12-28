@@ -33,6 +33,7 @@ export const ENVOY_DEAD_LETTER_PREFIX = "notifications.envoy.deadletter." as con
 export const ENVOY_ROLE_DEAD_LETTER_PREFIX = `${ENVOY_DEAD_LETTER_PREFIX}r.` as const;
 export const ENVOY_CATCHUP_PREFIX = "envoy.catchup.v1." as const;
 export const ENVOY_CATCHUP_REPLY_TOKEN = "catchup" as const;
+export const ENVOY_HEARTBEAT_VERB = "heartbeat" as const;
 export const ENVOY_ROLE_SERVICE_PREFIX = "envoy.roles.v1." as const;
 export const ENVOY_ROLE_CHAIN_VERB = "successors" as const;
 export const ENVOY_ROLE_CHAIN_CALLERS = ["catchup", "listener"] as const;
