@@ -17,7 +17,7 @@ filled_kib() {
 }
 
 take_memory() {
-  local entry name gate lock left unfilled=0 before free
+  local entry name gate lock left running=() unfilled=0 before free
   if [[ $(stat -f -c %T -- "$shm" 2>/dev/null) != tmpfs ]]; then
     reason="$shm is not tmpfs"
     return
@@ -27,18 +27,19 @@ take_memory() {
     reason="cannot lock $servers"
     return
   fi
-  before=$(free_kib) || before=0
   for entry in "$servers"/*; do
-    name=${entry##*/}
-    [[ $name =~ ^[0-9]+\. ]] || continue
+    [[ ${entry##*/} =~ ^[0-9]+\. ]] || continue
     { exec {lock}<"$entry"; } 2>/dev/null || continue
-    if flock -n "$lock"; then
-      rm -rf -- "$entry"
-    else
-      left=$((10#${name%%.*} * 1024 - $(filled_kib "$entry")))
-      ((left <= 0)) || unfilled=$((unfilled + left))
+    if ! flock -n "$lock" || ! rm -rf -- "$entry" 2>/dev/null; then
+      running+=("$entry")
     fi
     exec {lock}<&-
+  done
+  before=$(free_kib) || before=0
+  for entry in "${running[@]}"; do
+    name=${entry##*/}
+    left=$((10#${name%%.*} * 1024 - $(filled_kib "$entry")))
+    ((left <= 0)) || unfilled=$((unfilled + left))
   done
   free=$(free_kib) || free=0
   ((free <= before)) || free=$before
@@ -54,11 +55,12 @@ take_memory() {
 }
 
 finish() {
+  trap '' HUP INT TERM
   local free filled
   [[ -n $memory ]] || return 0
   free=$(free_kib) || free=
   filled=$(filled_kib "$memory")
-  rm -rf -- "$memory"
+  rm -rf -- "$memory" || true
   if [[ -n $free ]] && ((free < 4096)); then
     printf "ClickHouse: %s has only %d MiB free at this server's end, which used %d of its %d MiB\n" \
       "$shm" "$((free / 1024))" "$((filled / 1024))" "$room" >&2
