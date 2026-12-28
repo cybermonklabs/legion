@@ -97,7 +97,7 @@ A leg is PASS or FAIL only when its instrument wrote a result for it that says s
 A case is FAIL when any leg fails, UNKNOWN when any other leg is not PASS or it has no leg, and PASS only when every leg passed.
 A case the run did not select is UNKNOWN.
 A Go package that failed before a test reported a result fails that test's leg.
-A cited verdict counts only when it names its evidence and ran on a commit whose `packages/daemon` tree is the repair commit's; a run on another tree is UNKNOWN, and its reason says what it read there.
+A cited verdict counts only when it names its evidence and ran on a commit whose `packages/daemon` tree is the repair commit's; a run on another tree is UNKNOWN, and its reason names both trees and says what it read there.
 `lib/v36-acceptance-verdicts.test.sh` feeds each of these rules a result that must pass and one that must not.
 
 ## What it keeps

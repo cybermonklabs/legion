@@ -213,17 +213,17 @@ go_leg() {
 }
 
 cited_leg() {
-  local leg=$1 file=$2 same_tree=${3:-unknown}
+  local leg=$1 file=$2 same_tree=${3:-unknown} there=${4:-} here=${5:-}
   if [ -z "$file" ]; then
     jq -cn --argjson leg "$leg" '$leg + {verdict: "UNKNOWN", reason: "no --cite \($leg.target) names the run that executes it", firstFailingLine: "not cited: \($leg.what)", evidence: []} | del(.what)'
     return 0
   fi
-  jq -c --argjson leg "$leg" --arg file "$file" --arg same "$same_tree" '
+  jq -c --argjson leg "$leg" --arg file "$file" --arg same "$same_tree" --arg there "$there" --arg here "$here" '
     (if .verdict == "PASS" or .verdict == "FAIL" then .verdict else "UNKNOWN" end) as $said |
     ((.evidence // []) | map(tostring) | map(select(. != ""))) as $ev |
     (if ($ev | length) == 0 then "the cited verdict names no evidence path"
      elif (.commit // "") == "" then "the cited verdict names no commit it ran on"
-     elif $same == "false" then "it ran on \(.commit), whose packages/daemon tree is not the repair commit'"'"'s (there it read \($said))"
+     elif $same == "false" then "it ran on \(.commit), whose packages/daemon tree\(if $there != "" then " \($there)" else "" end) is not the repair commit'"'"'s\(if $here != "" then " \($here)" else "" end) (there it read \($said))"
      elif $same != "true" then "the packages/daemon tree of \(.commit) could not be compared with the repair commit'"'"'s"
      else null end) as $why |
     ($leg | del(.what)) + {verdict: (if $why == null then $said else "UNKNOWN" end), ranOn: (.commit // null),
@@ -238,6 +238,11 @@ same_daemon_tree() {
   a=$(git -C "$root" rev-parse --verify --quiet "$1^{commit}:packages/daemon" 2>/dev/null) || { [ -z "$1" ] || commit_of "$1" >/dev/null 2>&1; a=$(git -C "$root" rev-parse --verify --quiet "$1^{commit}:packages/daemon" 2>/dev/null) || { echo unknown; return 0; }; }
   b=$(git -C "$root" rev-parse --verify --quiet "$2^{commit}:packages/daemon" 2>/dev/null) || { echo unknown; return 0; }
   [ "$a" = "$b" ] && echo true || echo false
+}
+
+daemon_tree() {
+  [ -n "$1" ] || return 0
+  git -C "$root" rev-parse --verify --quiet "$1^{commit}:packages/daemon" 2>/dev/null || true
 }
 
 none_leg() {
@@ -521,7 +526,7 @@ pins_json() {
 }
 
 judge_all() {
-  local row legs leg kind target pins verdict file entry name receipts_file
+  local row legs leg kind target pins verdict file entry name receipts_file cited_commit
   pins=$(pins_json)
   printf '%s\n' "$pins" | jq . >"$evidence/pins.json"
   mkdir -p "$evidence/cases"
@@ -557,7 +562,9 @@ judge_all() {
                 [ "${entry%%=*}" != "$target" ] || file=$evidence/cited/$target.json
               done
               if [ -n "$file" ]; then
-                cited_leg "$leg" "$file" "$(same_daemon_tree "$(jq -r '.commit // ""' "$file" 2>/dev/null)" "$repair_commit")"
+                cited_commit=$(jq -r '.commit // ""' "$file" 2>/dev/null || true)
+                cited_leg "$leg" "$file" "$(same_daemon_tree "$cited_commit" "$repair_commit")" \
+                  "$(daemon_tree "$cited_commit")" "$(daemon_tree "$repair_commit")"
               else
                 cited_leg "$leg" ''
               fi

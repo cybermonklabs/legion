@@ -104,6 +104,9 @@ expect 'a cited leg records the commit it ran on' "$(field .ranOn "$out")" abc
 out=$(cited_leg "$cleg" "$cited" false)
 expect 'a cited PASS on another daemon tree is UNKNOWN' "$(field .verdict "$out")" UNKNOWN
 expect 'a cited run on another tree says what it read there' "$(field '.reason | test("there it read PASS")' "$out")" true
+out=$(cited_leg "$cleg" "$cited" false 1111 2222)
+expect 'a cited run on another tree names both daemon trees' \
+  "$(field .reason "$out")" 'cited, not counted: it ran on abc, whose packages/daemon tree 1111 is not the repair commit'"'"'s 2222 (there it read PASS)'
 expect 'a cited PASS whose trees were not compared is UNKNOWN' "$(field .verdict "$(cited_leg "$cleg" "$cited" unknown)")" UNKNOWN
 jq -n '{verdict: "FAIL", reason: "two resumes", commit: "abc", evidence: ["a/b.json"], firstFailingLine: "resumed twice"}' >"$cited"
 out=$(cited_leg "$cleg" "$cited" true)
@@ -135,6 +138,8 @@ root=$repo
 expect 'a commit that changed only scripts has the same daemon tree' "$(same_daemon_tree HEAD~2 HEAD~1)" true
 expect 'a commit that changed the daemon has another daemon tree' "$(same_daemon_tree HEAD~1 HEAD)" false
 expect 'a commit that does not resolve leaves the trees uncompared' "$(same_daemon_tree '' HEAD 2>/dev/null)" unknown
+expect 'a commit names its daemon tree' "$(daemon_tree HEAD)" "$(git -C "$repo" rev-parse HEAD:packages/daemon)"
+expect 'no commit names no daemon tree' "$(daemon_tree '')" ''
 root=$saved_root
 
 out=$(none_leg "$nleg")
