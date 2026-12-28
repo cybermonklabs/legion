@@ -67,6 +67,7 @@
       "role": "implementer",
       "agent": "implementer",
       "claim": "legion-legion-legion-208-implementer",
+      "lastMovedAt": "2126-11-22T08:00:00Z",
       "stoppedReason": "its owner stopped it",
       "pullRequest": {
         "repo": "acme/widgets",
@@ -76,8 +77,7 @@
       },
       "counts": {
         "pass": 3
-      },
-      "lastMovedAt": "2126-11-22T08:00:00Z"
+      }
     },
     {
       "id": "b",
@@ -90,6 +90,7 @@
       "role": "reviewer",
       "agent": "reviewer",
       "claim": "legion-legion-legion-208-reviewer",
+      "lastMovedAt": "2126-11-22T08:00:00Z",
       "phaseEntry": 1,
       "phaseEntryRole": "reviewer",
       "pullRequest": {
@@ -111,8 +112,7 @@
       },
       "counts": {
         "pass": 0
-      },
-      "lastMovedAt": "2126-11-22T08:00:00Z"
+      }
     },
     {
       "id": "c",
@@ -146,12 +146,12 @@
       "role": "implementer",
       "agent": "k",
       "claim": "legion-legion-legion-208-k",
+      "lastMovedAt": "2126-11-22T08:00:00Z",
       "phaseEntry": 1,
       "phaseEntryRole": "implementer",
       "counts": {
         "pass": 0
-      },
-      "lastMovedAt": "2126-11-22T08:00:00Z"
+      }
     },
     {
       "id": "e",
@@ -164,11 +164,11 @@
       "role": "implementer",
       "agent": "implementer-2",
       "claim": "legion-legion-legion-208-implementer-2",
+      "lastMovedAt": "2126-11-22T08:00:00Z",
       "holdReason": "escalated",
       "counts": {
         "pass": 0
-      },
-      "lastMovedAt": "2126-11-22T08:00:00Z"
+      }
     }
   ],
   "plan": {

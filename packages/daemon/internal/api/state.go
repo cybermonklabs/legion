@@ -501,6 +501,9 @@ type TaskView struct {
 	Role           string           `json:"role,omitempty"`
 	Agent          string           `json:"agent,omitempty"`
 	Claim          claim.Token      `json:"claim,omitempty"`
+	WorkerState    string           `json:"workerState,omitempty"`
+	WorkerInTurn   *bool            `json:"workerInTurn,omitempty"`
+	LastMovedAt    *time.Time       `json:"lastMovedAt,omitempty"`
 	PhaseEntry     int64            `json:"phaseEntry,omitempty"`
 	GivenEntry     int64            `json:"givenEntry,omitempty"`
 	PhaseEntryRole claim.Role       `json:"phaseEntryRole,omitempty"`
@@ -511,9 +514,6 @@ type TaskView struct {
 	PullRequest    *PullRequestView `json:"pullRequest,omitempty"`
 	MergeWait      *MergeWaitView   `json:"mergeWait,omitempty"`
 	Counts         TaskCountsView   `json:"counts"`
-	LastMovedAt    *time.Time       `json:"lastMovedAt,omitempty"`
-	WorkerState    string           `json:"workerState,omitempty"`
-	WorkerInTurn   *bool            `json:"workerInTurn,omitempty"`
 }
 
 type AgentStepView struct {
