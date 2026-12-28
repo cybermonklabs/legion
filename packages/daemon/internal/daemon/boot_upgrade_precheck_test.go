@@ -116,6 +116,7 @@ type listedStep struct {
 	version   int64
 	migration string
 	action    store.RollbackAction
+	reason    string
 }
 
 func listedRollback(value any) ([]listedStep, bool) {
@@ -129,10 +130,11 @@ func listedRollback(value any) ([]listedStep, bool) {
 		version, isNumber := fields["version"].(float64)
 		migration, isText := fields["migration"].(string)
 		action, isAction := fields["action"].(string)
-		if !isNumber || !isText || !isAction {
+		reason, isReason := fields["reason"].(string)
+		if _, named := fields["reason"]; !isNumber || !isText || !isAction || named && !isReason {
 			return nil, false
 		}
-		steps = append(steps, listedStep{version: int64(version), migration: migration, action: store.RollbackAction(action)})
+		steps = append(steps, listedStep{version: int64(version), migration: migration, action: store.RollbackAction(action), reason: reason})
 	}
 	return steps, true
 }
@@ -162,26 +164,30 @@ func versionsOf6ca8f1c4(t *testing.T) []int64 {
 	return versions
 }
 
-func rollbackActionsTo6ca8f1c4(t *testing.T) map[int64]store.RollbackAction {
+func rollbackActionsTo6ca8f1c4(t *testing.T) map[int64]listedStep {
 	t.Helper()
 	text, err := os.ReadFile("../store/testdata/rollback-to-6ca8f1c4.txt")
 	if err != nil {
 		t.Fatalf("read the rollback to 6ca8f1c4: %v", err)
 	}
-	actions := map[int64]store.RollbackAction{}
+	actions := map[int64]listedStep{}
 	for _, line := range strings.Split(string(text), "\n") {
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		fields := strings.Fields(line)
-		if len(fields) != 2 {
-			t.Fatalf("../store/testdata/rollback-to-6ca8f1c4.txt has the row %q; want <version> <action>", line)
+		fields := strings.SplitN(line, " ", 3)
+		if len(fields) < 2 {
+			t.Fatalf("../store/testdata/rollback-to-6ca8f1c4.txt has the row %q; want <version> <action> [<reason>]", line)
 		}
 		version, err := strconv.ParseInt(fields[0], 10, 64)
 		if err != nil {
-			t.Fatalf("../store/testdata/rollback-to-6ca8f1c4.txt has the row %q; want <version> <action>", line)
+			t.Fatalf("../store/testdata/rollback-to-6ca8f1c4.txt has the row %q; want <version> <action> [<reason>]", line)
 		}
-		actions[version] = store.RollbackAction(fields[1])
+		step := listedStep{version: version, action: store.RollbackAction(fields[1])}
+		if len(fields) == 3 {
+			step.reason = fields[2]
+		}
+		actions[version] = step
 	}
 	return actions
 }
@@ -207,11 +213,12 @@ func expectedRollback(t *testing.T, newestFirst []string) []listedStep {
 		if at < 0 {
 			t.Fatalf("no embedded migration has the recorded version %d", version)
 		}
-		action, expected := actions[version]
+		step, expected := actions[version]
 		if !expected {
 			t.Fatalf("the store records %d, above 6ca8f1c4's versions, and ../store/testdata/rollback-to-6ca8f1c4.txt names no action for it", version)
 		}
-		steps = append(steps, listedStep{version: version, migration: strings.TrimSuffix(all[at].Name, ".up.sql"), action: action})
+		step.migration = strings.TrimSuffix(all[at].Name, ".up.sql")
+		steps = append(steps, step)
 	}
 	return steps
 }

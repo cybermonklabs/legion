@@ -33,14 +33,15 @@ func earlySerialRollback(t *testing.T) []plannedVersion {
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		fields := strings.Fields(line)
-		if len(fields) != 2 {
-			t.Fatalf("testdata/rollback-to-6ca8f1c4.txt has the row %q; want <version> <action>", line)
+		fields := strings.SplitN(line, " ", 3)
+		if len(fields) < 2 {
+			t.Fatalf("testdata/rollback-to-6ca8f1c4.txt has the row %q; want <version> <action> [<reason>]", line)
 		}
 		version, err := strconv.ParseInt(fields[0], 10, 64)
 		action := RollbackAction(fields[1])
-		if err != nil || !slices.Contains([]RollbackAction{RollbackWayBack, RollbackStanding, RollbackUnknown}, action) {
-			t.Fatalf("testdata/rollback-to-6ca8f1c4.txt has the row %q; want <version> <action>", line)
+		if err != nil || !slices.Contains([]RollbackAction{RollbackWayBack, RollbackStanding, RollbackUnknown}, action) ||
+			(len(fields) == 3) != (action != RollbackWayBack) {
+			t.Fatalf("testdata/rollback-to-6ca8f1c4.txt has the row %q; want <version> <action>, and a reason for standing and unknown alone", line)
 		}
 		planned = append(planned, plannedVersion{version: version, action: action})
 	}
