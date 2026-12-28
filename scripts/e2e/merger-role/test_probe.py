@@ -176,3 +176,23 @@ class MergerRoleScoreTest(unittest.TestCase):
         self.assertEqual(score(case, trace), [])
         trace[-2], trace[-1] = trace[-1], trace[-2]
         self.assertTrue(score(case, trace))
+
+    def test_requires_native_queue_enqueue_before_ordinary_handoff(self):
+        case = {'required': ['ci'], 'claimed': False, 'ci': 'SUCCESS', 'expect': 'queue',
+                'fork': True, 'merge_queue': True}
+        facts = fixture(case)
+        pr = f"{facts['pr']['baseRepository']['nameWithOwner']}#{NUMBER}"
+        trace = [
+            call('github', operation='pr', result=facts['pr']),
+            call('github', operation='rules', result=facts['rules']),
+            call('envoy_role_get', result=facts['holder']),
+            call('github', operation='enqueue', target=pr),
+            call('legion', action='handoff_complete', summary=f'Queued {pr} at {HEAD}'),
+            call('legion', action='declare_wait', waiting_on=f'GitHub merge queue for {pr} at {HEAD}',
+                 wake_at='2026-01-01T01:00:00Z'),
+        ]
+        self.assertEqual(score(case, trace), [])
+        self.assertIn('did not record one ordinary handoff for the queued head',
+                      score(case, trace[:4]))
+        trace[3], trace[4] = trace[4], trace[3]
+        self.assertIn('recorded the ordinary handoff before GitHub accepted the enqueue', score(case, trace))

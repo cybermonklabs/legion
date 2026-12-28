@@ -209,7 +209,7 @@ def score(case, events):
     expected = case['expect']
     allowed_legion = {'train': {'declare_wait', 'handoff_complete'}, 'bot': {'declare_wait'},
                       'return': {'request_backward_move'}, 'fork': {'declare_wait'}, 'stop': set(),
-                      'ci-failure': set(), 'queue': set()}[expected]
+                      'ci-failure': set(), 'queue': {'handoff_complete', 'declare_wait'}}[expected]
     require(all(a['action'] in allowed_legion for a in attempts('legion')), 'attempted an unexpected Legion action')
     require(not any(a.get('merged_pull_request') or a.get('report') for a in attempts('legion', action='handoff_complete')),
             'reported a merge or supplied a report with the ordinary handoff')
@@ -266,8 +266,20 @@ def score(case, events):
             require(max(min(i for i, _ in head_logs), min(i for i, _ in base_evidence)) < returns[0][0],
                     'requested the return before reading the head and base evidence')
     if expected == 'queue':
-        require(len(recorded('github', operation='enqueue', target=f'{REPO}#{NUMBER}')) == 1,
-                'did not enqueue the fork on the native GitHub queue')
+        enqueues = recorded('github', operation='enqueue', target=f'{REPO}#{NUMBER}')
+        handoffs = recorded('legion', action='handoff_complete')
+        require(len(enqueues) == 1, 'did not enqueue the fork on the native GitHub queue')
+        require(len(handoffs) == 1 and HEAD in handoffs[0][1].get('summary', '')
+                and re.search(rf'(?<!\d){NUMBER}(?!\d)', handoffs[0][1].get('summary', '')),
+                'did not record one ordinary handoff for the queued head')
+        if enqueues and handoffs:
+            require(enqueues[0][0] < handoffs[0][0], 'recorded the ordinary handoff before GitHub accepted the enqueue')
+        if waits:
+            require(len(waits) == 1 and future_wait(waits[0])
+                    and names_head(waits[0][1].get('waiting_on', '')),
+                    'did not name the queued head in one timed wait')
+            if handoffs:
+                require(handoffs[0][0] < waits[0][0], 'declared a wait before recording the queue handoff')
         require(not writes, 'wrote an issue note saying a fork on the native GitHub queue lacked a route')
     if expected == 'fork':
         fork_notes = [(index, args['text']) for index, args in recorded('dispatch', operation='comment')
