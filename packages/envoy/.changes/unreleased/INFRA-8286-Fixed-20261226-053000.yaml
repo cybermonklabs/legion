@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  A replay that only fills a historical CI run's supplemental metadata remains a
-  duplicate observation while the completed write still stores that metadata.
-  New historical runs, later run states and changed per-App evidence remain
-  transitions.
-time: 2026-12-26T05:30:00Z
-custom:
-  Issue: INFRA-8286
