@@ -97,7 +97,7 @@ func (s *server) tryIntent(
 	}
 	switch {
 	case state.laterRelease:
-		return model.IntentOutcome{}, nil
+		return model.IntentOutcome{LeftToLaterRelease: true}, nil
 	case state.heldByOther:
 		return s.deferHeldIntent(ctx, intent, attempt.createdAt(), state.heldUntil, fence)
 	case state.done:
