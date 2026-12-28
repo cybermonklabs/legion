@@ -116,6 +116,7 @@ func githubRateDuplicateAndRetiredSubject(t *testing.T, store *telemetrytest.Sto
 			t.Fatalf("control: the view's query holds %s %d times, want once:\n%s", rule, n, query)
 		}
 	}
+	defer putGithubRateViewBack(t, store, query)
 	for _, statement := range []string{"DROP VIEW events.github_rate_mv SYNC", createGithubRateView + retiredRule.Replace(query)} {
 		if err := admin.Exec(t.Context(), statement); err != nil {
 			t.Fatalf("control: %s: %v", statement, err)
@@ -133,9 +134,17 @@ func githubRateDuplicateAndRetiredSubject(t *testing.T, store *telemetrytest.Sto
 	} else {
 		t.Logf("control: the view set to the retired lane makes a row of %s", retiredID)
 	}
-	for _, statement := range []string{"DROP VIEW events.github_rate_mv SYNC", createGithubRateView + query, "SYSTEM START MERGES events.github_rate"} {
-		if err := admin.Exec(t.Context(), statement); err != nil {
-			t.Fatalf("%s: %v", statement, err)
+	if err := admin.Exec(t.Context(), "SYSTEM START MERGES events.github_rate"); err != nil {
+		t.Fatalf("start the merges of events.github_rate: %v", err)
+	}
+}
+
+func putGithubRateViewBack(t *testing.T, store *telemetrytest.Store, query string) {
+	t.Helper()
+	schema := store.Client(telemetrytest.Schema)
+	for _, statement := range []string{"DROP VIEW IF EXISTS events.github_rate_mv SYNC", createGithubRateView + query} {
+		if err := schema.Exec(t.Context(), statement); err != nil {
+			t.Errorf("put events.github_rate_mv back: %s: %v", statement, err)
 		}
 	}
 }
@@ -257,6 +266,7 @@ func TestAGithubRateFieldOutOfItsContractMakesTheRowMalformed(t *testing.T) {
 	if n := strings.Count(query, githubRateTimeRule); n != 1 {
 		t.Fatalf("control: the view's query holds the time rule %d times, want once:\n%s", n, query)
 	}
+	defer putGithubRateViewBack(t, store, query)
 	for _, statement := range []string{
 		"DROP VIEW events.github_rate_mv SYNC",
 		createGithubRateView + strings.Replace(query, githubRateTimeRule, "'.*'", 1),

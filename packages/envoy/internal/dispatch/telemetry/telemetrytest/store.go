@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -84,6 +85,7 @@ type Store struct {
 	running         *runningReader
 	servers         []Server
 	down            map[string]bool
+	ids             map[string]string
 	managedReplicas bool
 
 	heldSubjects map[string]bool
@@ -157,7 +159,7 @@ func Start(t testing.TB, options Options) *Store {
 	}
 	store := &Store{URL: clickHouse, NATSURL: natsURL, JS: js, Carried: provisioned.Carried, reader: reader,
 		durables: map[string]string{testnatsstream.NotificationsStream: testnatsstream.NotificationsDurable},
-		servers:  servers, down: map[string]bool{}, managedReplicas: replicated}
+		servers:  servers, down: map[string]bool{}, ids: map[string]string{}, managedReplicas: replicated}
 	if !options.WithoutCI {
 		store.ProvisionCI(t)
 	}
@@ -293,6 +295,8 @@ func (s *Store) takeDown(t testing.TB, name, action, signal string) {
 	if s.down[name] {
 		t.Fatalf("%s the store's server %s: it is down already", action, name)
 	}
+	s.ids[name] = s.serverID(t, name)
+	http.DefaultClient.CloseIdleConnections()
 	serviceReplicaRequest(t, name, "kill", signal)
 	s.down[name] = true
 }
@@ -305,7 +309,15 @@ func (s *Store) StartServer(t testing.TB, name string) {
 	}
 	serviceReplicaRequest(t, name, "start", "")
 	awaitServiceReplica(t, s.server(t, name))
+	if id := s.serverID(t, name); id != s.ids[name] {
+		t.Fatalf("the store's server %s started without the files that it had: its id was %s and is %s", name, s.ids[name], id)
+	}
 	delete(s.down, name)
+}
+
+func (s *Store) serverID(t testing.TB, name string) string {
+	t.Helper()
+	return s.QueryOn(t, name, Admin, "SELECT serverUUID()")
 }
 
 func (s *Store) server(t testing.TB, name string) Server {
