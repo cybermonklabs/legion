@@ -68,6 +68,9 @@ func QueueWrite(b *store.WriteBatch, nodes []Node, tuples []Tuple) {
 		queueRefusal(b, err)
 		return
 	}
+	if !queueConversationRules(b, nodes, tuples) {
+		return
+	}
 	mark := int64(0)
 	if len(nodes) > 0 {
 		mark = nextNodeMark()
