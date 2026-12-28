@@ -2,7 +2,8 @@
 //!
 //! [`change_what_the_plug_in_read`]: where the client accepts `plug-in`, what the plug-in's own processes used outside the
 //! units counts for no unit, and the record says so. The recorder still has the list. Each file of it is changed in turn;
-//! what the engine keeps then has to be what a new run gives.
+//! what the engine keeps then has to be what a new run gives. A plug-in that has run since before the change has to answer
+//! as one that has just started, with "the units of the project" first or last in one request.
 //!
 //! [`in_another_place`]: what the engine keeps where the work is done somewhere else has to be what a new run gives there.
 //!
@@ -82,6 +83,27 @@ pub struct Unsaid {
     pub answer: Difference,
 }
 
+/// An answer of a plug-in that has run since before a change, which is not what one that has just started gives: it did not
+/// look at the project again for that request (contract draft 23).
+#[derive(Debug)]
+pub struct Stale {
+    /// The file that was changed, or put back.
+    pub file: String,
+    /// How it was changed.
+    pub change: Change,
+    /// Whether it was put back, with "the units of the project" first in the request. Else it was changed, and the units
+    /// came last.
+    pub is_back: bool,
+    /// Who asked, or `None` for all.
+    pub asker: Option<String>,
+    /// The question.
+    pub question: Question,
+    /// What the plug-in that has run a while gave.
+    pub old: Answer,
+    /// What one that had just started gave.
+    pub new: Answer,
+}
+
 /// What the kit did.
 #[derive(Debug, Default)]
 pub struct Report {
@@ -97,8 +119,33 @@ pub struct Report {
     pub missed: Vec<Missed>,
     /// Each answer that rests on more than it says.
     pub unsaid: Vec<Unsaid>,
+    /// How many requests went to a plug-in that had run since before a change.
+    pub looks: usize,
+    /// Each answer of such a request that is not what a plug-in that has just started gives.
+    pub stale: Vec<Stale>,
     /// The changes with which the plug-in did not run to its end, each with why. Nobody knows what would be kept with these.
     pub stopped: Vec<(String, Change, String)>,
+}
+
+/// The answers in `old` that are not as in `new`, by what they say.
+fn stale(old: &Answers, new: &Answers, file: &str, change: Change, is_back: bool) -> Vec<Stale> {
+    let mut all: Vec<Stale> = old
+        .iter()
+        .filter_map(|(asked, then)| {
+            let now = new.get(asked)?;
+            ((&then.answer, then.by_asker) != (&now.answer, now.by_asker)).then(|| Stale {
+                file: file.to_owned(),
+                change,
+                is_back,
+                asker: asked.0.clone(),
+                question: asked.1.clone(),
+                old: then.answer.clone(),
+                new: now.answer.clone(),
+            })
+        })
+        .collect();
+    all.sort_by(|a, b| (&a.question, &a.asker).cmp(&(&b.question, &b.asker)));
+    all
 }
 
 /// Puts a file back when it goes away: its path, its content, how it was, where the store has the content for an engine that
@@ -134,8 +181,10 @@ fn put(world: &World, store: &Store, file: &str, change: Change) -> Result<Optio
 
 /// Changes up to `count` files that only the plug-in's own processes used, one at a time. With each it first asks the plug-in
 /// again all that the records rest on: an answer that is another one now, though by its own word nothing below it changed,
-/// rests on more than it says. Then it looks if each unit that the engine keeps is what a new run gives. `open` gives the
-/// store and the world anew, and `start` a watched plug-in.
+/// rests on more than it says. A plug-in that runs through all changes gets the same requests, with "the units of the
+/// project" in the request of the questions for all, last after a change and first after the file is put back: it has to
+/// answer as one that has just started. Then it looks if each unit that the engine keeps is what a new run gives. `open`
+/// gives the store and the world anew, and `start` a watched plug-in.
 ///
 /// It writes to the files of the project and puts them back, and it withdraws the records that it finds wrong. Give it a
 /// copy of the project and a store of its own. Where it is killed, [`Store::put_back`] puts the file back.
@@ -169,7 +218,7 @@ pub fn change_what_the_plug_in_read(
     with(world, store, &mut |engine| {
         status(engine, &[])?;
         asked = engine.asked();
-        before = engine.anew(&asked)?;
+        before = engine.anew_with_units(&asked, true)?;
         Ok(())
     })?;
     let files = used.into_iter().filter_map(|(question, answer)| match (question, answer) {
@@ -182,14 +231,18 @@ pub fn change_what_the_plug_in_read(
     let changes: Vec<(&String, Change)> =
         files.iter().take(count).flat_map(|file| Change::ALL.map(|change| (file, change))).collect();
     // First with each change what the plug-in says, before any unit runs with one and makes other outputs.
+    let mut new = Vec::new();
     for (file, change) in &changes {
         let (world, store) = open()?;
         let moment = Moment::now(store.tick()?);
-        let Some(_put) = put(&world, &store, file, *change)? else { continue };
+        let Some(_put) = put(&world, &store, file, *change)? else {
+            new.push(None);
+            continue;
+        };
         report.files.insert((*file).clone());
-        let mut unsaid = Vec::new();
+        let (mut unsaid, mut answers) = (Vec::new(), None);
         let done = with(world, store, &mut |engine| {
-            engine.anew(&asked)?;
+            answers = Some(engine.anew_with_units(&asked, false)?);
             unsaid = engine.unsaid(&before, moment);
             Ok(())
         });
@@ -197,9 +250,37 @@ pub fn change_what_the_plug_in_read(
             Ok(_) => report.answers += before.len(),
             Err(error) => report.stopped.push(((*file).clone(), *change, error.to_string())),
         }
+        new.push(answers);
         let unsaid = unsaid.into_iter().map(|answer| Unsaid { file: (*file).clone(), change: *change, answer });
         report.unsaid.extend(unsaid);
     }
+    // The same requests to one plug-in that runs through all changes (contract draft 23).
+    let (world, store) = open()?;
+    let (mut at, mut looks, mut stales) = (None, 0, Vec::new());
+    let warm = with(world, store, &mut |engine| {
+        engine.anew_with_units(&asked, false)?;
+        for ((file, change), new) in changes.iter().zip(&new) {
+            let Some(new) = new else { continue };
+            let (world, store) = open()?;
+            let Some(put) = put(&world, &store, file, *change)? else { continue };
+            at = Some(((*file).clone(), *change));
+            let changed = engine.anew_with_units(&asked, false)?;
+            stales.extend(stale(&changed, new, file, *change, false));
+            drop(put);
+            let back = engine.anew_with_units(&asked, true)?;
+            stales.extend(stale(&back, &before, file, *change, true));
+            looks += 2;
+        }
+        Ok(())
+    });
+    match (warm, at) {
+        (Err(error), Some((file, change))) => {
+            report.stopped.push((file, change, format!("a plug-in that ran through the changes: {error}")));
+        }
+        (Err(error), None) => return Err(error),
+        (Ok(_), _) => {}
+    }
+    (report.looks, report.stale) = (looks, stales);
     for (file, change) in &changes {
         let (world, store) = open()?;
         let Some(_put) = put(&world, &store, file, *change)? else { continue };

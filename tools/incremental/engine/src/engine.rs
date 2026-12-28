@@ -429,15 +429,39 @@ impl<'a> Engine<'a> {
     /// Asks the plug-in all these questions, and what their answers rest on, whatever a layer holds.
     pub fn anew(&mut self, asked: &BTreeSet<AskedBy>) -> Result<Answers> {
         self.units(None)?;
+        let of_asker = self.of_asker(asked);
+        self.anew_of(&of_asker)
+    }
+
+    /// The same, with "the units of the project" in the request of the questions for all: first where `units_first`, else
+    /// last. All answers of one request come from one look at the project (contract draft 23), so a plug-in that has run a
+    /// while gives what one that just started gives, in either order.
+    pub fn anew_with_units(&mut self, asked: &BTreeSet<AskedBy>, units_first: bool) -> Result<Answers> {
+        let listed = self.number(Question::Units(None));
+        let mut of_asker = self.of_asker(asked);
+        let for_all = of_asker.entry(None).or_default();
+        if units_first {
+            for_all.insert(0, listed);
+        } else {
+            for_all.push(listed);
+        }
+        self.anew_of(&of_asker)
+    }
+
+    fn of_asker(&mut self, asked: &BTreeSet<AskedBy>) -> BTreeMap<Option<AskerNo>, Vec<QuestionNo>> {
         let mut of_asker: BTreeMap<Option<AskerNo>, Vec<QuestionNo>> = BTreeMap::new();
         for (asker, question) in asked {
             let asker = asker.as_deref().map(|asker| self.today.asker(asker));
             let question = self.number(question.clone());
             of_asker.entry(asker).or_default().push(question);
         }
+        of_asker
+    }
+
+    fn anew_of(&mut self, of_asker: &BTreeMap<Option<AskerNo>, Vec<QuestionNo>>) -> Result<Answers> {
         let (now, ended) = (self.now()?, self.ended());
         let (today, mut from) = self.sources();
-        today.anew(&mut from, now, ended, &of_asker)
+        today.anew(&mut from, now, ended, of_asker)
     }
 
     /// The answers of [`Engine::anew`], if it was just called, that are others than these from before a moment, although by
