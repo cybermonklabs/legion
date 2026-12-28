@@ -183,17 +183,18 @@ func (rec *requestRecord) refuseBusUnavailable(w http.ResponseWriter, err error)
 	case errors.Is(err, errLateFrameUnsettled):
 		outcome = outcomeLateFrameUnsettled
 	case errors.Is(err, errStoredCopyUnread):
-		outcome = outcomeStoredCopyUnreadable
+		rec.write(status, outcomeStoredCopyUnreadable, slog.String("error", err.Error()))
+		return
 	case errors.Is(err, bus.ErrStreamFull):
 		outcome = outcomeStreamFull
 	case status == http.StatusRequestEntityTooLarge:
 		outcome = outcomeTooLarge
 	case status == http.StatusBadRequest:
 		outcome = outcomeInvalidRequest
-	case status == http.StatusForbidden:
-		outcome = outcomePublishDenied
 	case earlierAttemptInProcess(err):
 		outcome = outcomeEarlierAttemptInProcess
+	case status == http.StatusForbidden:
+		outcome = outcomePublishDenied
 	case notSent(err):
 		outcome = outcomeSubjectNotDeployed
 	}
@@ -251,7 +252,7 @@ func (rec *requestRecord) turns(status int) bool {
 	return rec.mayBeStored && rec.credential == credentialRolePass && (status >= http.StatusMultipleChoices || rec.hidesHeld)
 }
 
-func (rec *requestRecord) write(status int, outcome requestOutcome) {
+func (rec *requestRecord) write(status int, outcome requestOutcome, details ...slog.Attr) {
 	rec.logged = true
 	if status != http.StatusServiceUnavailable && rec.turns(status) {
 		rec.turned, status, outcome = true, http.StatusServiceUnavailable, outcomeBusUnavailable
@@ -260,7 +261,7 @@ func (rec *requestRecord) write(status int, outcome requestOutcome) {
 	if rec.item != nil {
 		eventID, source, sourceSession = rec.item.EventID, rec.item.Source, rec.item.SourceSession
 	}
-	attrs := make([]slog.Attr, 0, 16)
+	attrs := make([]slog.Attr, 0, 16+len(details))
 	attrs = append(attrs,
 		slog.String("request_id", rec.requestID),
 		slog.String("route", rec.route),
@@ -273,6 +274,7 @@ func (rec *requestRecord) write(status int, outcome requestOutcome) {
 		slog.String("source_session", sourceSession),
 		slog.String("outcome", string(outcome)),
 		slog.Int("status", status))
+	attrs = append(attrs, details...)
 	if rec.laneKey == "target_session" {
 		attrs = append(attrs, slog.String("role", rec.role))
 	}
