@@ -41,22 +41,12 @@ func TestEveryConstantSubjectUnderACaptureLiesUnderARow(t *testing.T) {
 		for _, translator := range reviewedTranslators {
 			require.Contains(t, s.translated, translator, "the scan passed no construction inside %s", translator)
 		}
+		require.NotZero(t, s.refused, "the scan passed no pattern inside natsgrant's %s", denyTable)
 	})
 
 	fixture := func(t *testing.T, body string) *scanResult {
 		t.Helper()
-		return m.scanFixture(t, `package scanfixture
-
-import (
-	"strings"
-
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
-)
-
-var _ = strings.HasPrefix
-
-`+body)
+		return m.scanFixtureIn(t, "scanfixture", scanFixtureHeader+body)
 	}
 	t.Run("translator-result-appended", func(t *testing.T) {
 		s := fixture(t, `func Kept(topic string) string {
@@ -75,6 +65,13 @@ var _ = strings.HasPrefix
 	t.Run("uncovered-constant-constructor", func(t *testing.T) {
 		s := fixture(t, `func KeptZZ(s string) string { _ = contracts.CanonicalTopic; return bus.KeptTopicPrefix + "zz." + s }`)
 		require.Len(t, s.findings, 1, "%v", s.findings)
+	})
+	t.Run("deny-table", func(t *testing.T) {
+		const table = `func protectedFamilies() string { _ = contracts.CanonicalTopic; return bus.KeptTopicPrefix + "zz.>" }`
+		const beside = `func otherFamilies() string { _ = contracts.CanonicalTopic; return bus.KeptTopicPrefix + "zz.>" }`
+		require.Empty(t, m.scanFixtureIn(t, "natsgrant", scanFixtureHeader+table).findings, "natsgrant's deny table")
+		require.Len(t, m.scanFixtureIn(t, "natsgrant", scanFixtureHeader+beside).findings, 1, "natsgrant outside its deny table")
+		require.Len(t, fixture(t, table).findings, 1, "a function of the table's name in another package")
 	})
 	t.Run("uncovered-named-constant", func(t *testing.T) {
 		s := fixture(t, `var _ = contracts.CanonicalTopic
@@ -128,6 +125,19 @@ func All() []string { return []string{keptAll} }`)
 		require.Empty(t, s.findings)
 	})
 }
+
+const scanFixtureHeader = `package scanfixture
+
+import (
+	"strings"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+)
+
+var _ = strings.HasPrefix
+
+`
 
 type scanModule struct {
 	path     string
@@ -277,25 +287,26 @@ type scanResult struct {
 	judged     []string
 	translated []string
 	kept       int
+	refused    int
 }
 
 func (m *scanModule) scan(t *testing.T) *scanResult {
 	t.Helper()
 	s := &scanResult{}
 	for _, path := range m.order {
-		m.scanPackage(path, m.packages[path].files, s)
+		m.scanFiles(path, m.infos[path], m.packages[path].files, s)
 	}
 	return s
 }
 
-func (m *scanModule) scanFixture(t *testing.T, source string) *scanResult {
+func (m *scanModule) scanFixtureIn(t *testing.T, dir, source string) *scanResult {
 	t.Helper()
 	file, err := parser.ParseFile(m.fset, "scanfixture.go", source, parser.SkipObjectResolution)
 	require.NoError(t, err)
 	path := m.path + "/scanfixture"
 	m.checkPackage(path, []*ast.File{file})
 	s := &scanResult{}
-	m.scanPackage(path, []*ast.File{file}, s)
+	m.scanFiles(m.path+"/"+dir, m.infos[path], []*ast.File{file}, s)
 	return s
 }
 
@@ -316,8 +327,7 @@ func governedCaptures() []governedCapture {
 	return out
 }
 
-func (m *scanModule) scanPackage(path string, files []*ast.File, s *scanResult) {
-	info := m.infos[path]
+func (m *scanModule) scanFiles(path string, info *types.Info, files []*ast.File, s *scanResult) {
 	captures := governedCaptures()
 	contracts := m.path + "/internal/contracts"
 	for _, file := range files {
@@ -334,6 +344,12 @@ func (m *scanModule) scanPackage(path string, files []*ast.File, s *scanResult) 
 			stack = append(stack, n)
 			e, ok := n.(ast.Expr)
 			if !ok {
+				return true
+			}
+			if path == m.path+"/natsgrant" && insideFunc(stack, denyTable) {
+				if value, ok := stringConstant(info, e); ok && strings.HasPrefix(value, bus.KeptTopicPrefix) {
+					s.refused++
+				}
 				return true
 			}
 			translator := enclosingTranslator(stack, path == contracts)
@@ -458,12 +474,23 @@ func enclosingTranslator(stack []ast.Node, inContracts bool) string {
 	if !inContracts {
 		return ""
 	}
-	for _, n := range stack {
-		if f, ok := n.(*ast.FuncDecl); ok && f.Recv == nil && slices.Contains(reviewedTranslators, f.Name.Name) {
-			return f.Name.Name
+	for _, name := range reviewedTranslators {
+		if insideFunc(stack, name) {
+			return name
 		}
 	}
 	return ""
+}
+
+// denyTable is the function of natsgrant whose patterns grants refuse. A pattern there can name a
+// family no program publishes yet; the publisher's own constant is still judged.
+const denyTable = "protectedFamilies"
+
+func insideFunc(stack []ast.Node, name string) bool {
+	return slices.ContainsFunc(stack, func(n ast.Node) bool {
+		f, ok := n.(*ast.FuncDecl)
+		return ok && f.Recv == nil && f.Name.Name == name
+	})
 }
 
 func stringConstant(info *types.Info, e ast.Expr) (string, bool) {
