@@ -227,7 +227,8 @@ func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) obse
 		return observe(runtime.Uncertain, "pod %s (uid %s) Running has no status for container %s", name, pod.UID, container)
 	}
 	state, connected := r.launchers.state(loc.Claim, loc.Sandbox.PodUID)
-	if connected && state.Child != nil && state.Child.Generation == loc.Sandbox.Generation {
+	exited := exitedGeneration(state, loc.Sandbox.Generation)
+	if connected && !exited && state.Child != nil && state.Child.Generation == loc.Sandbox.Generation {
 		moved, carried, err := r.movedEnvironment(v.sandbox, pod, role, loc.Sandbox.Generation)
 		var obs observation
 		switch {
@@ -254,13 +255,13 @@ func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) obse
 		return observe(runtime.Uncertain, "pod %s (uid %s) role %s's launcher is disconnected%s", name, pod.UID, role, containerRestarts(status))
 	}
 	switch {
-	case state.Child != nil:
+	case state.Child != nil && state.Child.Generation != loc.Sandbox.Generation:
 		return observe(runtime.NotRecordedProcess, "pod %s (uid %s) role %s runs generation %d, not the recorded %d",
 			name, pod.UID, role, state.Child.Generation, loc.Sandbox.Generation)
-	case state.LastExit != nil && state.LastExit.Generation == loc.Sandbox.Generation && state.LastExit.Code == shimwire.LauncherExitSetupFailed:
+	case exited && state.LastExit.Code == shimwire.LauncherExitSetupFailed:
 		return observe(runtime.Gone, "pod %s (uid %s) role %s reports generation %d failed setting up its namespaces before its shim started; last lines of %s:\n%s",
 			name, pod.UID, role, state.LastExit.Generation, role, r.roleLog(ctx, name, container, role, builtRoles(pod.Spec)))
-	case state.LastExit != nil && state.LastExit.Generation == loc.Sandbox.Generation:
+	case exited:
 		return observe(runtime.Gone, "pod %s (uid %s) role %s reports generation %d exited (code %d, signal %s)",
 			name, pod.UID, role, state.LastExit.Generation, state.LastExit.Code, state.LastExit.Signal)
 	case state.LastExit != nil:
