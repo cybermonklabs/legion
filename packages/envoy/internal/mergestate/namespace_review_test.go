@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -33,6 +35,94 @@ func TestReviewDistinctCanonicalRepositoriesDoNotOverwrite(t *testing.T) {
 	if got.PullRequest != a {
 		t.Fatalf("signed %s/%s#%s was overwritten by %s/%s#%s at key %s", a.Owner, a.Repo, a.Number, got.Owner, got.Repo, got.Number, Key(a))
 	}
+}
+
+// foldedSubscribers subscribes sessions to a lowercase topic, and matches a pull request without
+// letter case, as the listener's subscriber registry does for a former name (alias target).
+type foldedSubscribers struct {
+	subject  PullRequest
+	sessions []string
+}
+
+func (s foldedSubscribers) Sessions(p PullRequest) []string {
+	if strings.EqualFold(p.Owner, s.subject.Owner) && strings.EqualFold(p.Repo, s.subject.Repo) && p.Number == s.subject.Number {
+		return s.sessions
+	}
+	return nil
+}
+
+func (s foldedSubscribers) Subscriptions() ([]Subscription, error) {
+	subject := s.subject
+	subject.TopicOnly = true
+	return []Subscription{{PullRequest: subject, Sessions: s.sessions}}, nil
+}
+
+// A topic resolves to a canonical repository that GitHub spells in mixed case, and the record of
+// that pull request waits for a pull request event. A listener's first scan and a new session each
+// end the wait (Record.wake), also when the subscription's topic differs from the record's
+// subject only in letter case.
+func TestReviewScanWakesAMixedCaseCanonicalRecord(t *testing.T) {
+	subject := PullRequest{Owner: "acme", Repo: "site", Number: "1"}
+	canonical := PullRequest{Owner: "Acme", Repo: "Site", Number: "1"}
+	now := time.Unix(100, 0)
+	park := func(t *testing.T, b Bucket) {
+		t.Helper()
+		if _, _, err := update(b, canonical, true, func(r *Record) error {
+			r.OwedSeq = max(r.OwedSeq, 1)
+			r.Owed = false
+			r.Standing = &Event{Head: "head", Base: "main", ConfirmedAt: ms(now)}
+			r.AwaitsEvent = AwaitsPullRequest
+			r.PullRequestRetries = 0
+			r.NextReadAt = ms(now.Add(waitBound))
+			r.InterestUntil = ms(now.Add(time.Hour))
+			if !slices.Contains(r.Observed, "s1") {
+				r.Observed = append(r.Observed, "s1")
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	woken := func(t *testing.T, b Bucket, why string) {
+		t.Helper()
+		data, _, err := b.Get(Key(canonical))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got Record
+		if err := json.Unmarshal(data, &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.AwaitsEvent != "" || got.NextReadAt != 0 || got.PullRequestRetries != eventRetries {
+			t.Fatalf("%s did not wake %s/%s#%s under subscription topic %s: awaits=%q next_read_at=%d pull_request_retries=%d",
+				why, canonical.Owner, canonical.Repo, canonical.Number, Topic(subject), got.AwaitsEvent, got.NextReadAt, got.PullRequestRetries)
+		}
+	}
+	t.Run("first scan", func(t *testing.T) {
+		listener, bucket, _ := newTestListener(nil)
+		listener.Subscribers = foldedSubscribers{subject: subject, sessions: []string{"s1"}}
+		listener.Now = func() time.Time { return now }
+		park(t, bucket)
+		if err := listener.Scan(); err != nil {
+			t.Fatal(err)
+		}
+		woken(t, bucket, "a listener's first scan")
+	})
+	t.Run("new session", func(t *testing.T) {
+		listener, bucket, _ := newTestListener(nil)
+		listener.Subscribers = foldedSubscribers{subject: subject, sessions: []string{"s1"}}
+		listener.Now = func() time.Time { return now }
+		park(t, bucket)
+		if err := listener.Scan(); err != nil {
+			t.Fatal(err)
+		}
+		park(t, bucket)
+		listener.Subscribers = foldedSubscribers{subject: subject, sessions: []string{"s1", "s2"}}
+		if err := listener.Scan(); err != nil {
+			t.Fatal(err)
+		}
+		woken(t, bucket, "a new session")
+	})
 }
 
 type namespaceSubscribers struct {
