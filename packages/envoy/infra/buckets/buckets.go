@@ -801,9 +801,8 @@ func (f fence) call(ctx context.Context, name string, args ...string) ([]byte, e
 }
 
 func (f fence) kubectl(ctx context.Context, kube string, args ...string) ([]byte, error) {
-	args = append([]string{"--request-timeout=" + kubectlRequestTimeout}, args...)
 	if kube != "" {
-		args = append([]string{"--context", kube}, args...)
+		args = append([]string{"--context", kube, "--request-timeout=" + kubectlRequestTimeout}, args...)
 	}
 	return f.call(ctx, "kubectl", args...)
 }
