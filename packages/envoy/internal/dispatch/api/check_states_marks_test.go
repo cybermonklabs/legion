@@ -953,6 +953,7 @@ func TestEveryCIRecordWriteMarksTheIssueInLegacyMode(t *testing.T) {
 			held := rig.listener.holds(verifyKey)
 			return held, held
 		})
+		rig.stopSummary()
 		rig.record(99, eachHeadH2, "barrier-job", 992, "in_progress", "")
 		rig.awaitRecordProcessed(t, 99, eachHeadH2)
 		settleOwed(t, rig.checkStatesRig)
