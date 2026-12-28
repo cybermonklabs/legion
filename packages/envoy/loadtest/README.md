@@ -5140,6 +5140,8 @@ mode, which the script's header describes in full:
   Then `loadgen accesslog -v1-forms` judges the window (The access-log report, above) into `report.md`.
   Its negative control is `ISSUE_LIST_SIDE=base`, which runs part 1 alone:
   at a build whose lists of all issues and of the largest project end as 500, rules 3 and 4 fail and name them.
+  That build's own statements can take the processors that the generator needs.
+  So this side's step is judged even where it was set aside, and `report.md` says so before its rows; where every rule then holds, the run fails (exit 4).
   Part 2 runs `TestEachV1ListEndsWholeWithNoStatistics` (`cmd/dispatch`) over a server built at the head and writes `no-statistics.md`.
   Part 3 runs `TestNoV1ListTakesMoreDatabaseTimeThanTheBase` over servers built at the head and at `ISSUE_LIST_BASE_COMMIT` and writes `pairs.md`.
   Both use the Job's own PostgreSQL 18, as `check-stream` starts it, and seed their own corpora.

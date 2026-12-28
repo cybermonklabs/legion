@@ -293,7 +293,9 @@
 #                 the step's database, which must agree, and the run fails (4) where a check of a
 #                 value the mix writes out is not 0. Then loadgen accesslog -v1-forms judges the
 #                 window rule by rule, into report.md. Its negative control is ISSUE_LIST_SIDE=base,
-#                 which runs part 1 alone.
+#                 which runs part 1 alone. The base's own statements can take the processors that the
+#                 generator needs, so its step is judged though it was set aside, and report.md says
+#                 so; such a step on which every rule holds is no control (4).
 #                 Part 2 runs TestEachV1ListEndsWholeWithNoStatistics and part 3
 #                 TestNoV1ListTakesMoreDatabaseTimeThanTheBase of cmd/dispatch against the Job's own
 #                 PostgreSQL 18 (start_test_pg, as check-stream's), with servers built at the head
@@ -417,7 +419,7 @@
 # SQL, which v2-tenfold's controls must give; a read of the query-plan gate's forms
 # over its bound in v2-explain; a test that failed; a new lint finding) or 4 when the harness could not run it, which it reads from the
 # text its tools print as well as from their status (a build that failed, a seed or a step that did
-# not say it was done, a probe that did not pass, a step set aside, a named test that reported SKIP
+# not say it was done, a probe that did not pass, a step set aside (but v1-tenfold's base side), a named test that reported SKIP
 # or no verdict, a head's test binary that exited nonzero with no named test failed, a report that
 # gave no verdict, a statement that did not EXPLAIN, a write of the
 # kinds phase not answered 2xx, a kinds phase whose quiet gate never found its rows unchanged
@@ -1938,7 +1940,9 @@ load_step() {
   cgroup_reading >"$out/cgroup-end.txt"
   upload "$out/step.log" "$out/cgroup-start.txt" "$out/cgroup-end.txt"
   grep -q '^probe: PASS' "$out/step.log" || fail "the step's probe did not pass (step.log)"
-  ! grep -q 'IS SET ASIDE' "$out/step.log" || fail "the step was set aside: its generator did not keep its schedule (step.log)"
+  step_set_aside=$(sed -nE 's/.*(STEP issue-lists IS SET ASIDE.*)/\1/p' "$out/step.log" | tail -n 1)
+  [ -z "$step_set_aside" ] || [ "$mode:$side" = v1-tenfold:base ] ||
+    fail "the step was set aside: its generator did not keep its schedule (step.log)"
   grep -q 'step issue-lists done in' "$out/step.log" || fail "run-step.sh did not say the step was done (step.log)"
   gzip -1 -c "$step/dispatch.log" >"$out/dispatch.log.gz"
 
@@ -3875,6 +3879,7 @@ run_v1_load() {
     report_head "c-v1-tenfold's load," " ($from to $to)"
     printf "Dispatch's shared pool: %s connections. The seeded template every reset clones: %s issues in its statistics.\n\n" "$v1_pool" "$analyzed"
     printf 'The container at the start of the step: %s\nat its end: %s\n\n' "$(cat "$out/cgroup-start.txt")" "$(cat "$out/cgroup-end.txt")"
+    [ -z "$step_set_aside" ] || printf '%s\n\nThe rows below judge the answers of the base, which is the control. They prove nothing of the load it was given.\n\n' "$step_set_aside"
     # shellcheck disable=SC2016 # Markdown's code span, not a command substitution
     printf '`loadgen accesslog %s`\n\n' "${judge[*]}"
     cat -- "$out/report.log"
@@ -3884,7 +3889,10 @@ run_v1_load() {
   printf '\n========== the report ==========\n' >&2
   cat -- "$out/report.md" >&2
   logged stop "$lt/stack.sh" stop || fail "stack.sh stop failed (stop.log)"
-  if grep -qE '^PASS: every one of [0-9]+ rules of the /api/v1 issue list holds' "$out/report.log" && ((verdict == 0)); then return 0; fi
+  if grep -qE '^PASS: every one of [0-9]+ rules of the /api/v1 issue list holds' "$out/report.log" && ((verdict == 0)); then
+    [ -z "$step_set_aside" ] || fail "the base's step was set aside and no rule failed, so it is no control (step.log)"
+    return 0
+  fi
   why=$(grep -m 1 -oE '[0-9]+ of [0-9]+ rules of the /api/v1 issue list fail' "$out/report.log" || true)
   why=${why%%$'\n'*}
   [ -n "$why" ] || fail "loadgen accesslog -v1-forms gave no verdict (report.log)"
