@@ -195,8 +195,14 @@ _TEST_MEMBERSHIP = {
         "norace",
         "norace_counted",
         "pg_stat",
+        "reads_rest_on",
+        "references_access",
+        "references_access_backlinks",
+        "references_access_hidden_nodes",
+        "references_access_reserved",
         "snapshot_grants",
         "source_guards",
+        "unreadable_rows",
     ]
 }
 
@@ -236,7 +242,13 @@ go_test(
             _TEST_MEMBERSHIP["issue_list_filters"] +
             _TEST_MEMBERSHIP["issue_list_key_sets"] +
             _TEST_MEMBERSHIP["issue_list_scale"] +
-            _TEST_MEMBERSHIP["issue_list_stream"],
+            _TEST_MEMBERSHIP["issue_list_stream"] +
+            _TEST_MEMBERSHIP["reads_rest_on"] +
+            _TEST_MEMBERSHIP["references_access"] +
+            _TEST_MEMBERSHIP["references_access_backlinks"] +
+            _TEST_MEMBERSHIP["references_access_hidden_nodes"] +
+            _TEST_MEMBERSHIP["references_access_reserved"] +
+            _TEST_MEMBERSHIP["unreadable_rows"],
         ),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test.tsv",
@@ -562,6 +574,33 @@ go_test_part(
     shared = True,
     tags = _API_PART_TAGS,
 )
+
+# keep
+[
+    go_test_part(
+        name = "api_" + group + "_test",
+        size = "small",
+        timeout = "short",
+        of = "api_test",
+        args = [
+            "-test.run",
+            anchored(_TEST_MEMBERSHIP[group]),
+        ],
+        check = "//packages/envoy/scripts:database_skips_check",  # keep
+        deadline = 60,
+        services = ["postgres"],
+        shared = True,
+        tags = _API_PART_TAGS,
+    )
+    for group in [
+        "reads_rest_on",
+        "references_access",
+        "references_access_backlinks",
+        "references_access_hidden_nodes",
+        "references_access_reserved",
+        "unreadable_rows",
+    ]
+]
 
 # keep
 go_test_part(

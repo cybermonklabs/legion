@@ -408,6 +408,28 @@ describe("DispatchClient", () => {
   });
 
   // If this test fails because it is brittle, delete it.
+  test("asks for the session's targeted comments with `targeted_comments`, beside `command_outcomes`", async () => {
+    const body = { session_id: "session-1", since: "2026-10-24T00:00:00Z", total: 0, items: [] };
+    const { fetchImpl, requests } = fakeFetch([jsonResponse(body), jsonResponse(body)]);
+    const client = new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential("secret"),
+      fetchImpl
+    );
+
+    await client.sessionAnswers("session-1", { commandOutcomes: true, targetedComments: true });
+    await client.sessionAnswers("session-1", { targetedComments: false });
+
+    expect(requests.map((request) => [...new URL(request.url).searchParams])).toEqual([
+      [
+        ["command_outcomes", "true"],
+        ["targeted_comments", "true"],
+      ],
+      [["targeted_comments", "false"]],
+    ]);
+  });
+
+  // If this test fails because it is brittle, delete it.
   test("maps project document and reference routes to authenticated API requests", async () => {
     const read = () => jsonResponse({ ok: true });
     const { fetchImpl, requests } = fakeFetch([
@@ -1842,6 +1864,158 @@ test("createProject surfaces PROJECT_EXISTS as the refusal's code", async () => 
 });
 
 // If this test fails because it is brittle, delete it.
+test("takes a direct post's attempt with a PUT of the state accepted, sent again past no route", async () => {
+  const taken = {
+    comment_id: "comment-1",
+    attempt: 1,
+    body: "Ship it.",
+    delivery: "steer",
+    accepted_as: "user_turn",
+  };
+  const { fetchImpl, requests } = fakeFetch([
+    jsonResponse(
+      {
+        code: "NO_ROUTE",
+        error: "no route for PUT /api/v2/comments/comment-1/deliveries/1/state",
+        hint: "GET /api/v2 lists every route",
+      },
+      404
+    ),
+    jsonResponse(taken),
+  ]);
+  const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl, {
+    sleep: noWait,
+  });
+  const timing = {
+    envoy_stored_at: "2026-12-03T04:05:06.123456789Z",
+    plugin_receipt_to_accept_ms: 7,
+  };
+
+  expect(await client.acceptCommentDelivery("comment-1", 1, { actor }, undefined, timing)).toEqual(
+    taken as never
+  );
+  const path = "/api/v2/comments/comment-1/deliveries/1/state";
+  expect(requests.map((request) => [request.init.method, new URL(request.url).pathname])).toEqual([
+    ["PUT", path],
+    ["PUT", path],
+  ]);
+  for (const request of requests) {
+    expect(requestBody(request)).toEqual({ state: "accepted", actor, ...timing });
+  }
+  const [key] = keysOf(requests);
+  expect(key).toEqual(expect.any(String));
+  expect(keysOf(requests)).toEqual([key, key]);
+});
+
+// If this test fails because it is brittle, delete it.
+test("a take with a first-handling proof sends its token at /api/v2, under its key on every send", async () => {
+  const { fetchImpl, requests } = fakeFetch([
+    jsonResponse(
+      {
+        code: "NO_ROUTE",
+        error: "no route for PUT /api/v2/comments/comment-1/deliveries/1/state",
+        hint: "GET /api/v2 lists every route",
+      },
+      404
+    ),
+    jsonResponse({ comment_id: "comment-1", body: "Ship it.", delivery: "steer", attempt: 1 }),
+  ]);
+  const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl, {
+    sleep: noWait,
+  });
+  const firstHandling = { token: "ABCDEFGHIJKLMNOPQRSTUVWXYZ", key: crypto.randomUUID() };
+
+  await client.acceptCommentDelivery("comment-1", 1, { actor, firstHandling });
+
+  const path = "/api/v2/comments/comment-1/deliveries/1/state";
+  expect(requests.map((request) => [request.init.method, new URL(request.url).pathname])).toEqual([
+    ["PUT", path],
+    ["PUT", path],
+  ]);
+  expect(keysOf(requests)).toEqual([firstHandling.key, firstHandling.key]);
+  for (const request of requests) {
+    expect(requestBody(request)).toEqual({
+      state: "accepted",
+      actor,
+      first_handling: firstHandling.token,
+    });
+  }
+});
+
+// If this test fails because it is brittle, delete it.
+test("a take whose check before its first send throws sends nothing", async () => {
+  const { fetchImpl, requests } = fakeFetch([]);
+  const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl);
+
+  await expect(
+    client.acceptCommentDelivery("comment-1", 1, { actor }, () => {
+      throw new Error("the recipient moved");
+    })
+  ).rejects.toThrow("the recipient moved");
+  expect(requests).toEqual([]);
+});
+
+for (const [name, noRoute, answered, take] of [
+  [
+    "a direct message's take",
+    "no route for POST /api/v1/messages/post-1/deliveries/1/accept",
+    { message_id: "post-1", body: "Ship it.", delivery: "steer" },
+    (client: DispatchClient, check: () => void) =>
+      client.acceptMessageDelivery("post-1", 1, { actor }, check),
+  ],
+  [
+    "a direct post's take",
+    "no route for PUT /api/v2/comments/post-1/deliveries/1/state",
+    { comment_id: "post-1", body: "Ship it.", delivery: "steer" },
+    (client: DispatchClient, check: () => void) =>
+      client.acceptCommentDelivery("post-1", 1, { actor }, check),
+  ],
+] as const) {
+  const closing = (first: () => Response) => {
+    let open = true;
+    let sent = 0;
+    const close = async (): Promise<void> => {
+      open = false;
+    };
+    const fetchImpl = keyedLayer(async (_input: RequestInfo | URL, _init?: RequestInit) => {
+      sent += 1;
+      return sent === 1 ? first() : jsonResponse(answered);
+    }) as typeof fetch;
+    const client = new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential("secret"),
+      fetchImpl,
+      { sleep: close, writeRetry: { ...DISPATCH_WRITE_RETRY, pause: close } }
+    );
+    const taking = take(client, () => {
+      if (!open) throw new Error("the session closed");
+    });
+    return { taking, sent: () => sent };
+  };
+
+  // If this test fails because it is brittle, delete it.
+  test(`${name} checks its recipient again after a wait, so a session that closed meanwhile takes nothing`, async () => {
+    for (const first of [
+      () => jsonResponse({ code: "NOT_FOUND", error: noRoute }, 404),
+      () => refusal(429, "OVERLOADED", "1"),
+    ]) {
+      const { taking, sent } = closing(first);
+      await expect(taking).rejects.toThrow("the session closed");
+      expect(sent()).toBe(1);
+    }
+  });
+
+  // If this test fails because it is brittle, delete it.
+  test(`${name} that may be stored is sent to its end, so a session that closed meanwhile learns it took the post`, async () => {
+    const { taking, sent } = closing(() => {
+      throw new TypeError("The socket connection was closed unexpectedly");
+    });
+    expect((await taking) as unknown).toEqual(answered);
+    expect(sent()).toBe(2);
+  });
+}
+
+// If this test fails because it is brittle, delete it.
 test("maps handoff writes and reads to the handoff routes, the body sent as its own text", async () => {
   const summary = {
     id: "0b7c2c5e-8f6d-4b8a-9a43-5d2e8c1f0a11",
@@ -2825,6 +2999,30 @@ describe("a request a Dispatch process answers with no route", () => {
     expect(wait.waits[0]).toBeLessThanOrEqual(1_250);
   });
 
+  // If this test fails because it is brittle, delete it.
+  test("is sent again when its answer is an /api/v2 path's 404 NO_ROUTE", async () => {
+    const { fetchImpl, requests } = fakeFetch([
+      jsonResponse(
+        {
+          code: "NO_ROUTE",
+          error: "no route for GET /api/v2/projects",
+          hint: "GET /api/v2 lists every route",
+        },
+        404
+      ),
+      jsonResponse([{ key: "CORE", name: "Core" }]),
+    ]);
+    const client = new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential("secret"),
+      fetchImpl,
+      { sleep: noWait }
+    );
+
+    expect(await client.listProjects()).toEqual([{ key: "CORE", name: "Core" }] as never);
+    expect(requests).toHaveLength(2);
+  });
+
   test("ends a no-route retry sequence with DispatchNoRouteError", async () => {
     const { fetchImpl, requests } = fakeFetch(
       Array.from({ length: 4 }, () => noRoute("GET", "/api/v1/projects"))
@@ -2894,35 +3092,35 @@ describe("a request a Dispatch process answers with no route", () => {
   });
 });
 
-// Dispatch answers an /api/v2 refusal as an RFC 9457 problem: its own members behind `type`,
-// `title`, `status` and `detail`, typed `application/problem+json`. The client reads it as the
-// refusal those members make under `application/json`, with no retry, since /api/v2's no-route
-// code is NO_ROUTE.
 describe("an /api/v2 refusal typed application/problem+json", () => {
   const route = "/api/v2/merge-bot/shadow";
-  const members = {
+  const problemOf = (
+    members: { readonly code: string; readonly error: string },
+    status: number
+  ) => ({
+    type: `https://cybermonklabs.github.io/legion/dispatch/reference/problems/#${members.code.toLowerCase()}`,
+    title: status === 404 ? "Not Found" : "Bad Request",
+    status,
+    detail: members.error,
+    ...members,
+  });
+  const answer = (type: string, body: unknown, status: number) =>
+    new Response(`${JSON.stringify(body)}\n`, { status, headers: { "Content-Type": type } });
+  const invalidDay = {
+    code: "INVALID_QUERY",
+    error: 'day must be a UTC date, YYYY-MM-DD (got "20-12-2026")',
+  };
+  const noRoute = {
     code: "NO_ROUTE",
     error: `no route for GET ${route}`,
     hint: "GET /api/v2 lists every route",
   };
-  const problem = {
-    type: "https://cybermonklabs.github.io/legion/dispatch/reference/problems/#no_route",
-    title: "Not Found",
-    status: 404,
-    detail: members.error,
-    ...members,
-  };
 
   test.each([
-    ["application/problem+json", problem],
-    ["application/json", members],
-  ])("is Dispatch's refusal under %s, with its code, error and hint", async (type, body) => {
-    const { fetchImpl, requests } = fakeFetch([
-      new Response(`${JSON.stringify(body)}\n`, {
-        status: 404,
-        headers: { "Content-Type": type },
-      }),
-    ]);
+    ["application/problem+json", problemOf(invalidDay, 400)],
+    ["application/json", invalidDay],
+  ])("is Dispatch's refusal under %s, with its code and error", async (type, body) => {
+    const { fetchImpl, requests } = fakeFetch([answer(type, body, 400)]);
     const client = new DispatchClient(
       "http://dispatch.test",
       bearerCredential("secret"),
@@ -2930,17 +3128,33 @@ describe("an /api/v2 refusal typed application/problem+json", () => {
     );
 
     const error = await client
-      .mergeBotShadow("acme/web", "2026-12-20")
+      .mergeBotShadow("acme/web", "20-12-2026")
       .catch((thrown: unknown) => thrown);
     expect(error).toBeInstanceOf(DispatchServiceError);
     expect(error).toMatchObject({
       fromDispatch: true,
-      status: 404,
-      code: members.code,
-      message: members.error,
-      hint: members.hint,
+      status: 400,
+      code: invalidDay.code,
+      message: invalidDay.error,
     });
     expect(requests.map((request) => new URL(request.url).pathname)).toEqual([route]);
+  });
+
+  test.each([
+    ["application/problem+json", problemOf(noRoute, 404)],
+    ["application/json", noRoute],
+  ])("is sent again when it is a no-route answer under %s", async (type, body) => {
+    const shadow = { repo: "acme/web", day: "2026-12-20", groups: [] };
+    const { fetchImpl, requests } = fakeFetch([answer(type, body, 404), jsonResponse(shadow)]);
+    const client = new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential("secret"),
+      fetchImpl,
+      { sleep: noWait }
+    );
+
+    expect(await client.mergeBotShadow("acme/web", "2026-12-20")).toEqual(shadow as never);
+    expect(requests.map((request) => new URL(request.url).pathname)).toEqual([route, route]);
   });
 });
 

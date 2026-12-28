@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -561,7 +562,8 @@ func TestTheStateRouteRefusesABlockOfACommentInWordsThatAreTrue(t *testing.T) {
 func TestTheProposedReadTakesTheProposedIndex(t *testing.T) {
 	t.Parallel()
 	_, database := newTestHandlerWithStore(t)
-	plan := planWithoutSeqScans(t, database, issueProposedQuery, "PRP-1", refs.VisibilityArg(model.Actor{Kind: "user", ID: "alice"}))
+	plan := planWithoutSeqScans(t, database, issueProposedQuery, "PRP-1", refs.VisibilityArg(model.Actor{Kind: "user", ID: "alice"}),
+		access.VisibilityArgument(*model.ServerViewer))
 	if explaintest.SeqScansRelation(t, plan, "graph_nodes") {
 		t.Fatalf("the proposed read scans graph_nodes:\n%s", plan)
 	}
