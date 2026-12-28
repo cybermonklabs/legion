@@ -94,7 +94,18 @@ After migrating and before taking the backup, the fixture builder disables `fsyn
 Production migrations enable both settings on most of the store's MergeTree tables so that acknowledged rows survive a crash.
 Every ClickHouse service in `//bazel/clickhouse` runs with `fsync_metadata` off, because a restore writes a metadata file for each table and view, almost one at a time, and would wait for a busy disk at each of them.
 A server on the disk that a test stops or kills loses none of these files, since the kernel already holds them; only a crash of the machine could lose one.
+The single-server services and the replicas' own Keeper set Keeper's `min_time_between_fsyncs_ms` to 0: at its default of 5, Keeper starts no flush sooner than 5 ms after the last one started, and creating a table or view makes several Keeper writes, one after the other.
+Each write still waits for its own flush.
+No ClickHouse service here merges `system.query_log`, which the server flushes every 7.5 s into a new part.
+Without that setting, the server merges those parts again and again while a test runs, and such a merge can take all the memory left under the server's limit, so that a test's own query fails.
 A server in `/dev/shm` starts in a new, empty directory each time and has none of its earlier files, so put no test that restarts its server on such a service.
+The stop of a server counts in its test's time limit, and nothing reads a single server after its test has ended, so its stop is a kill.
+A service that restores a state gets `SIGTERM`, on which `run-clickhouse.sh` kills the server and waits for it.
+After a test, the runner under `bazel test` signals only the launcher; a kill of the launcher would leave an in-memory server's directory in `/dev/shm`, and the server itself to Bazel, which kills what a target leaves running.
+When the target's own time limit ends the test, the runner kills the launcher, so there an in-memory server's directory does stay in `/dev/shm`.
+In the other single-server services the launcher becomes the server, so the runner kills it with `SIGKILL`.
+The launcher turns ClickHouse's watchdog off, so that the process it kills is the server.
+The two replicas get `SIGTERM` after a test; a test that stops or kills one of them names the signal itself.
 `state_github_use_volume` keeps the GitHub history and its comparison clock in `events`, so restoring the database restores the clock with the rows it describes.
 The seeded “future” report is later than that fixed comparison instant but all seeded clock dates precede the build's UTC day.
 The seeded write times come from their fixed read times.
@@ -106,7 +117,6 @@ These outputs do not contain a server's data directory, stored password hashes o
 On restart, the launcher replaces the private configuration files rather than writing into the old copies, which can inherit read-only modes from the declared inputs.
 Each service restores its own replicated store and Keeper state before answering its health check.
 It checks the restored rows and refreshes the snapshots that depend on the current time without rerunning the migrations or the volume fill.
-The test servers and the replicas' own Keeper set Keeper's `min_time_between_fsyncs_ms` to 0: with its default of 5, each Keeper write waits for the next flush, and a restore makes several of them for each table and view.
 The restorer pauses default-volume merges while it loads the fixture, checks the active-part row count and refreshes snapshots.
 Merges can compact physical rows without losing logical data.
 The restorer resumes merges before publishing readiness.

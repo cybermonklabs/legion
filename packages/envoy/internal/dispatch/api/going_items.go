@@ -73,6 +73,13 @@ func goingItemTextProtected(ctx context.Context, pool *store.Pool, hits []going.
 		return nil, goingCopyProtection{}, err
 	}
 	defer rows.Close()
+	type issueText struct {
+		key, status, assignee, pulls string
+		open                         int
+		claimed                      *model.Actor
+	}
+	var issues []issueText
+	var claimants []model.Actor
 	for rows.Next() {
 		var kind, id string
 		var passage, status, assignee, pulls *string
@@ -91,26 +98,37 @@ func goingItemTextProtected(ctx context.Context, pool *store.Pool, hits []going.
 		key := going.Hit{Kind: kind, ID: id}.Key()
 		switch {
 		case kind == "issue":
-			open := 0
+			issue := issueText{key: key, status: deref(status), assignee: deref(assignee), pulls: deref(pulls), claimed: claimed}
 			if openChildren != nil {
-				open = int(*openChildren)
+				issue.open = int(*openChildren)
 			}
-			body := texts[key]
-			switch {
-			case claimed == nil:
-			case hidesDispatchActor(*claimed, "", referenceSeen(ctx)):
-				claimed = nil
-			default:
-				hidesDispatchActor(*claimed, "", protection.addProject)
+			if claimed != nil {
+				claimants = append(claimants, *claimed)
 			}
-			body.Fields = issueFields(deref(status), deref(assignee), open, claimed, deref(pulls))
-			texts[key] = body
+			issues = append(issues, issue)
 		case passage != nil && strings.TrimSpace(*passage) != "":
 			texts[key] = going.Body{Passage: *passage}
 		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, goingCopyProtection{}, err
+	}
+	rows.Close()
+	hides, err := hiddenActorsOf(ctx, pool, claimants...)
+	if err != nil {
+		return nil, goingCopyProtection{}, err
+	}
+	for _, issue := range issues {
+		switch {
+		case issue.claimed == nil:
+		case hides(*issue.claimed):
+			issue.claimed = nil
+		default:
+			protection.addAgent(workflowActor(*issue.claimed))
+		}
+		body := texts[issue.key]
+		body.Fields = issueFields(issue.status, issue.assignee, issue.open, issue.claimed, issue.pulls)
+		texts[issue.key] = body
 	}
 	return texts, protection, nil
 }

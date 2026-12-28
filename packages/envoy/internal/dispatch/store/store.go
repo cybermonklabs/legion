@@ -31,8 +31,6 @@ import (
 type Store struct {
 	Pool                           *Pool
 	TextVersionsReachMargin        time.Duration
-	IssueSessionsFillRows          int
-	CursorFillBatchSize            int
 	afterNonTransactionalStatement func(ctx context.Context, conn *pgx.Conn) error
 	beforeBaseline                 func(ctx context.Context) error
 	inBaseline                     func(ctx context.Context) error
@@ -49,8 +47,6 @@ func (s *Store) RequestStore(pool *Pool) *Store {
 	return &Store{
 		Pool:                    pool,
 		TextVersionsReachMargin: s.TextVersionsReachMargin,
-		IssueSessionsFillRows:   s.IssueSessionsFillRows,
-		CursorFillBatchSize:     s.CursorFillBatchSize,
 		locking:                 s.locking,
 		system:                  s,
 	}
@@ -152,6 +148,7 @@ func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleT
 		config.HealthCheckPeriod = max(maxConnIdleTime/5, time.Second)
 	}
 	config.ConnConfig.Tracer = withArgumentRelease(withRequestTime(config.ConnConfig.Tracer))
+	config.ConnConfig.OnNotice = pgmigrate.LogWarning
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)

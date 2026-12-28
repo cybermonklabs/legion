@@ -475,7 +475,7 @@ func (s *server) listNearCopyChecksV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := projectNearCopyParents(r.Context(), pool, checks); err != nil {
+	if err := s.projectNearCopyChecks(r.Context(), pool, checks); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -492,7 +492,7 @@ func (s *server) getNearCopyCheckV2(w http.ResponseWriter, r *http.Request) {
 	err = pgx.ErrNoRows
 	var check model.NearCopyCheck
 	if _, parsed := uuid.Parse(id); parsed == nil {
-		check, err = readNearCopyCheck(r.Context(), pool, id)
+		check, err = s.readNearCopyCheck(r.Context(), pool, id)
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		writeError(w, r, apicode.NearCopyCheckNotFound, "no near-copy check has the id "+id)

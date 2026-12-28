@@ -1378,6 +1378,7 @@ Where the role names a `model`, which must be one `models` lists, its agent runs
 The role acts on GitHub as the implement App where its type is `implementation`, and as the review App for another type or none.
 Under `runtime: kubernetes` an issue pod is built with a launcher and a role Secret for each agent of the issue's plan in force whose name none of Legion's roles has, the agent of a role the plan defines among them.
 An issue pod built before the plan named such an agent runs it once the pod's update round replaces the pod.
+The round opens when the agent has to start, not when the plan names it.
 Until then a start of the agent waits on its row, and a launch the supervisor makes itself, such as a retry, waits too: it is refused with a wait that names the pod, is charged nothing, and is tried again every minute.
 Where a claim of the issue records the pod, either wait opens the pod's update round, which asks each role in the pod to push first and replaces the pod only when no work that origin does not hold is left on it; where an earlier read of the pod's workspace, made after the wait began, found such work or failed, the round waits until a role of the issue starts or runs a turn, an hour after a read that failed, or until the pod goes, and the project's controller is told once.
 Where no claim records the pod, no round opens, and no idle time ends the pod; the project's controller is told once where the decline of the pod on record holds it ([Releasing a pod nothing uses](kubernetes/releasing-a-pod-nothing-uses.md#releasing-a-pod-nothing-uses)), and the start waits until one of the ends in [The disk dies with its pod](kubernetes/the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod) ends the pod.
@@ -1903,7 +1904,7 @@ A name in no row of this table is the pane's as the daemon holds it.
   `legion config reference --json` prints every key of the block with its default and what it
   does.
   `docs/kubernetes/operator-configuration.md` ("Operator configuration") has what the block does under `runtime:
-  kubernetes`, where an arm's newly declared overlay file replaces every live issue pod.
+  kubernetes`, where an arm's newly declared overlay file reaches a role at its next launch if its pod's mounts hold the file, and else at the issue's next pod.
 - **An arm's `plan`** says how the issues drawn into it are done, `owner` or `default`.
   An issue of `owner` takes the plan its owner gives with `register_plan`.
   An issue of `default` normally runs the project's `default_steps`.
@@ -2588,7 +2589,7 @@ The reviewer uses the runtime's normal Git path and configuration, without a rev
 Ordinary Git configuration can select external diff commands and text conversions.
 Normal issue-pod provisioning persists `gc.auto=0` and `maintenance.auto=false` in the shared clone (`configureIssueCloneMaintenance`); the launcher packs its refs.
 Tmux shared clones keep Git's automatic maintenance for every role, the reviewer included.
-In issue pods, reviewers have no separate contract-floor launch or delivery wait; the general paced update round replaces a below-floor pod for every role ([Contract discipline](kubernetes/contract-discipline.md#contract-discipline)).
+In issue pods, reviewers have no separate contract-floor launch or delivery wait; a below-floor pod is kept for every role ([Contract discipline](kubernetes/contract-discipline.md#contract-discipline)).
 A role of type `review` that the issue's plan defines starts, and receives tasks and held messages, only in a pod whose role-init prepares its recorded review commits; a pod made before that support waits for its normal update round ([Contract discipline](kubernetes/contract-discipline.md#contract-discipline)).
 The ordinary credential routing, commit trailers and push leak checks remain unchanged.
 The `ready_for_update` signal reads the remote bookmark without taking a Jujutsu snapshot of the working copy.

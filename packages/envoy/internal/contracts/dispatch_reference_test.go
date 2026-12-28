@@ -24,6 +24,14 @@ func TestWithoutReferenceProjectsLeavesOutTheProjectAlone(t *testing.T) {
 			`{"ask": {"references_changed": [{"id": "CORE-1", "project": "CORE"}]}, "references_changed": null}`,
 			`{"ask": {"references_changed": [{"id": "CORE-1", "project": "CORE"}]}, "references_changed": null}`,
 		},
+		"the counts of a kind past the cap": {
+			`{"id": "a", "references_changed_truncated": true, "references_changed_truncated_kinds": ["issue"], "references_changed_truncated_projects": {"issue": {"CORE": 101}}, "body": "b"}`,
+			`{"id": "a", "references_changed_truncated": true, "references_changed_truncated_kinds": ["issue"], "body": "b"}`,
+		},
+		"the counts first, beside a list": {
+			`{"references_changed_truncated_projects": {"ask": {"CORE": 101}}, "references_changed": [{"id": "CORE-1", "project": "CORE"}]}`,
+			`{"references_changed": [{"id": "CORE-1"}]}`,
+		},
 		"a payload without references": {`{"project": "CORE"}`, `{"project": "CORE"}`},
 	} {
 		t.Run(name, func(t *testing.T) {

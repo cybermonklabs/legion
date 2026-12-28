@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -32,7 +33,8 @@ func TestAKeyFillTriesEveryFirstUseBeforeItsProgressLock(t *testing.T) {
 		t.Fatalf("hold the later session's first use: held=%t err=%v", held, err)
 	}
 	var next int64
-	fake := FakeClockForTest(database)
+	fake := clocktest.New(time.Unix(0, 0).UTC())
+	database.locking.Clock = fake
 	fillCtx, cancel := context.WithCancel(ctx)
 	done := make(chan error, 1)
 	stopped := make(chan struct{})
@@ -63,7 +65,7 @@ func TestAKeyFillTriesEveryFirstUseBeforeItsProgressLock(t *testing.T) {
 		var paused bool
 		fake.SetWhen(func(now time.Time, deadlines []time.Time) (time.Time, bool) {
 			for _, deadline := range deadlines {
-				if deadline.Equal(now.Add(cursorFillXidPoll)) {
+				if deadline.Equal(now.Add(keyFillXidPoll)) {
 					return deadline, true
 				}
 				if deadline.Equal(now.Add(keyFillPause)) {

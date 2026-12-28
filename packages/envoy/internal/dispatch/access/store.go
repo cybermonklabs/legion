@@ -82,7 +82,8 @@ func MemberKind(ctx context.Context, q store.Queryer, login string) (model.Membe
 	return model.MemberKind(kind), nil
 }
 
-// The lock order every access write takes, so no two of them wait on each other in a cycle: the
+// The lock order every access write takes, so no two of them wait on each other in a cycle: the lock
+// of a write that hides rows from somebody (store.LockRestriction), then the
 // machine-login approval lock of the person a removal takes off the list
 // (store.LockMachineLoginApprovals), then a group's name (LockGroupName), then the project's owner
 // lock (store.LockOwner), then the rows a write appends events on. A removal of a person takes that
@@ -110,6 +111,7 @@ func LockGroupName(ctx context.Context, tx pgx.Tx, name string) error {
 }
 
 // LockForAccessWrite takes, in the order above, the locks a write of project key's access takes:
+// where hides says that the write makes the project private, the lock of a restriction, then
 // the approval lock of removed, the person the write takes off the list (empty for any other
 // write), where a read that takes no lock finds the removal owes the revocation of their machine
 // logins (RemovalOwes), then the group's name when the write names a group (empty when it names
@@ -120,7 +122,12 @@ func LockGroupName(ctx context.Context, tx pgx.Tx, name string) error {
 // group are sound only after it. The record of a removal's machine-login revocation
 // (store.RecordMachineLoginRevocation) takes removed's approval lock itself, at once where this
 // took it, so the removal decides by its own reads under the project's lock whether it owes.
-func LockForAccessWrite(ctx context.Context, tx pgx.Tx, key, group, removed string) (*string, error) {
+func LockForAccessWrite(ctx context.Context, tx pgx.Tx, key, group, removed string, hides bool) (*string, error) {
+	if hides {
+		if err := store.LockRestriction(ctx, tx); err != nil {
+			return nil, err
+		}
+	}
 	if removed != "" {
 		owes, err := RemovalOwes(ctx, tx, key, removed)
 		if err != nil {
@@ -308,10 +315,17 @@ var errOwnerNotAllowed = fmt.Errorf("%w: the new owner is not one", ErrOwnerNotA
 
 // SetVisibility makes project key public or private. It appends project.access_changed in tx.
 // Who may switch it is the caller's to decide first: the project's owner or an administrator
-// (api's project_access.go).
+// (api's project_access.go). Private is refused with store.ErrRowSecurityNotReady while a request can
+// still run without the row policies, and tx may hold a project's lock only after store.LockRestriction
+// (LockForAccessWrite).
 func SetVisibility(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, visibility string, by model.Actor) (model.ProjectAccess, model.Event, error) {
 	if !slices.Contains(model.ProjectVisibilities, visibility) {
 		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("%w, not %q", ErrVisibilityInput, visibility)
+	}
+	if visibility == model.ProjectPrivate {
+		if err := store.RequireRowSecurity(ctx, tx); err != nil {
+			return model.ProjectAccess{}, model.Event{}, err
+		}
 	}
 	if err := updateProject(ctx, tx, key, `update projects set visibility = $2 where key = $1`, visibility); err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
@@ -443,7 +457,7 @@ func SharedSlackChannel(ctx context.Context, q store.Queryer, key string, channe
 	err = store.AsOwnerIn(ctx, q, store.OwnerReadsAccess, func(q store.Queryer) error {
 		return q.QueryRow(ctx, `
 			select key, c from projects, unnest(slack_channels) c
-			where visibility = 'private' and key <> $1 and c = any($2)
+			where visibility is distinct from 'public' and key <> $1 and c = any($2)
 			order by c, key limit 1
 		`, key, channels).Scan(&other, &channel)
 	})
@@ -461,7 +475,7 @@ func SharedSlackChannel(ctx context.Context, q store.Queryer, key string, channe
 // private, never nil, since a reader takes anything but an array for the answer being down.
 func PrivateProjects(ctx context.Context, q store.Queryer) ([]model.PrivateProjectChannels, error) {
 	rows, err := q.Query(ctx, `
-		select key, slack_channels, slack_channels_changed_at from projects where visibility = 'private' order by key
+		select key, slack_channels, slack_channels_changed_at from projects where visibility is distinct from 'public' order by key
 	`)
 	if err != nil {
 		return nil, fmt.Errorf("list the private projects: %w", err)

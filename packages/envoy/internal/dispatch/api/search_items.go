@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"time"
 
@@ -34,9 +33,9 @@ const (
 // (cmd/dispatch/startup_store_loops.go).
 //
 // It takes no lease. Each batch takes, first in its own transaction, the one advisory lock every
-// writer of search_items takes, the fill's batches too (store's lockSearchItemsQuery), so two
-// processes' workers and the fill write the table one batch at a time, and each batch reads the
-// live tables only once it holds the lock.
+// writer of search_items and of its BM25 counts takes (store's lockSearchItemsQuery), so two
+// processes' workers and the counts fill write one batch at a time, and each batch reads the live
+// tables only once it holds the lock.
 //
 // A read or a batch that fails is logged and the queue rows stay, since they go only with a
 // batch's commit, and the worker tries again after searchItemsWorkerRetry; ctx ending is how the
@@ -82,42 +81,11 @@ func drainSearchItemsQueue(ctx context.Context, database *store.Store) bool {
 	return false
 }
 
-const searchItemsFillLease = "search-items-fill"
+// The build before this one runs this fill under the same name, so the two builds of a roll take
+// one lease.
+const bm25CountsFillLease = "search-items-fill"
 
-const searchItemsFillRetry = 5 * time.Minute
-
-// RunSearchItemsFill makes store.FillSearchItems' pass under searchItemsFillLease, and keeps
-// trying for that lease until the fill's record reads done, whichever process finishes it. The boot
-// starts it in the background (cmd/dispatch/startup_store_loops.go); this is the lease around it.
-//
-// Its loop is runLeasedFill's (api/leased_fill.go), for the reasons given there:
-// duty.Exclusive makes one attempt, so the process that skipped tries again every
-// searchItemsFillRetry, jittered; duty's loops tick for ever and gate on a period, and a pass made
-// once in the life of a release has no period. A failure is logged and the process serves on,
-// refusing a search of the present until a later try finishes the fill (searchItemsReady); ctx
-// ending is no failure. The one failure it stops on for good is the fill's record not being there
-// to read (store.ErrSearchItemsFillGone, progressRowGone): waiting brings neither the row nor its
-// table back.
-//
-// store.Store.FillSearchItems resumes from its saved position under the worker's transaction
-// lock. It starts every pass and every kind at one item so a worker need not wait behind an
-// unmeasured batch.
-func RunSearchItemsFill(ctx context.Context, database *store.Store, leases duty.Leases) {
-	runSearchItemsFillOn(ctx, clock.Real(), database, leases)
-}
-
-func runSearchItemsFillOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases) {
-	runLeasedFill(ctx, c, leases, searchItemsFillLease, fillLoop{
-		fill:           database.FillSearchItems,
-		done:           database.SearchItemsFillDone,
-		retry:          searchItemsFillRetry,
-		gone:           store.ErrSearchItemsFillGone,
-		table:          "search_items_fill",
-		failedLine:     "dispatch: the search items fill failed",
-		doneFailedLine: "dispatch: reading whether the search items fill is finished failed",
-		goneLine:       "dispatch: the search items fill has no record to keep its place in, so this process will not try to fill again",
-	})
-}
+const bm25CountsFillRetry = 5 * time.Minute
 
 var bm25CountsFillPauseLines = sessionanswers.PauseLines{
 	Paused:    "dispatch: BM25 count fill paused for slow answers reads",
@@ -125,9 +93,9 @@ var bm25CountsFillPauseLines = sessionanswers.PauseLines{
 }
 
 // RunBM25CountsFill makes the BM25 counts fill's pass (store.FillBM25CountsWhen) under
-// searchItemsFillLease, pausing before each batch while the answers reads latency times are slow
-// (sessionanswers.Pause). The boot runs it on the search items fill's goroutine once
-// RunSearchItemsFill returns, so it holds that fill's reservation and lease after that fill is done
+// bm25CountsFillLease, pausing before each batch while the answers reads latency times are slow
+// (sessionanswers.Pause), and keeps trying for that lease until the fill's record reads done,
+// whichever process finishes it (runLeasedFill). The boot starts it in the background
 // (cmd/dispatch/startup_store_loops.go).
 //
 // It takes nothing and writes nothing until serving closes, once the process listens and the
@@ -153,7 +121,7 @@ func runBM25CountsFillOn(ctx context.Context, c clock.Clock, database *store.Sto
 	loop := fillLoop{
 		fill:           func(ctx context.Context) (int64, error) { return database.FillBM25CountsWhen(ctx, pause) },
 		done:           database.BM25CountsFillDone,
-		retry:          searchItemsFillRetry,
+		retry:          bm25CountsFillRetry,
 		gone:           store.ErrBM25CountsFillGone,
 		table:          "search_items_bm25_terms_fill",
 		failedLine:     "dispatch: BM25 count fill failed",
@@ -175,7 +143,7 @@ func runBM25CountsFillOn(ctx context.Context, c clock.Clock, database *store.Sto
 	} else if done {
 		return
 	}
-	runLeasedFill(ctx, c, leases, searchItemsFillLease, loop)
+	runLeasedFill(ctx, c, leases, bm25CountsFillLease, loop)
 }
 
 const searchWordCountsFillLease = "search-word-counts-fill"
@@ -189,23 +157,17 @@ const searchWordCountsListEmptyLine = "dispatch: no project is on the search wor
 // searchWordCountsFillLease, so one process of a roll walks, and looks again every
 // searchWordCountsFillInterval, jittered, until ctx ends: the migration lists every project once, and
 // a recount by hand or a statement that finds a count wrong lists one while the server runs. A look
-// takes no lease. It walks only once the search items fill reads done (store.SearchItemsFillDone): until
-// then a search of the present refuses, and a walk beside the fill would add its batches to the
-// ones a worker batch already waits behind. It writes searchWordCountsListEmptyLine on the first
-// look that finds the list empty, at its start and after each walk, with how many times in all a
-// statement listed a project again, both from one statement (store.SearchWordCountsOwed), so the one
-// line says that the triggers keep every project's counts and whether a statement has ever found one
-// of them wrong.
+// takes no lease. It writes searchWordCountsListEmptyLine on the first look that finds the list
+// empty, at its start and after each walk, with how many times in all a statement listed a project
+// again, both from one statement (store.SearchWordCountsOwed), so the one line says that the
+// triggers keep every project's counts and whether a statement has ever found one of them wrong.
 //
-// The boot runs it on the goroutine of RunSearchItemsFill, once that loop and then RunBM25CountsFill
-// have returned, and on that fill's reservation of the lease pool
-// (cmd/dispatch/startup_store_loops.go): it starts only after both fills end, so no two of them
-// hold a connection of the pool at once, and the pool needs no connection more for it.
+// The boot runs it on the goroutine of RunBM25CountsFill, once that fill has returned, and on that
+// fill's reservation of the lease pool (cmd/dispatch/startup_store_loops.go), so the two never hold
+// a connection of the pool at once, and the pool needs no connection more for it.
 //
 // A failed walk is logged and the next look tries again from the cursors its committed batches
-// left; ctx ending is no failure. It stops for good where the search items fill's record is gone
-// (store.ErrSearchItemsFillGone), which that fill's own loop has logged: search refuses for as long
-// as it is gone, and waiting does not bring it back.
+// left; ctx ending is no failure.
 func RunSearchWordCountsFill(ctx context.Context, database *store.Store, leases duty.Leases) {
 	runSearchWordCountsFillOn(ctx, clock.Real(), database, leases)
 }
@@ -214,18 +176,12 @@ func runSearchWordCountsFillOn(ctx context.Context, c clock.Clock, database *sto
 	sayEmpty := true
 	warned := map[string]int{}
 	for {
-		done, err := database.SearchItemsFillDone(ctx)
-		var listed bool
-		var relists int64
-		if err == nil && done {
-			listed, relists, err = database.SearchWordCountsOwed(ctx)
-		}
+		listed, relists, err := database.SearchWordCountsOwed(ctx)
 		switch {
-		case ctx.Err() != nil, errors.Is(err, store.ErrSearchItemsFillGone):
+		case ctx.Err() != nil:
 			return
 		case err != nil:
 			slog.Error("dispatch: the search word counts walk could not read whether it is owed", "error", err)
-		case !done:
 		case listed:
 			sayEmpty = true
 			duty.Exclusive(ctx, nil, leases, searchWordCountsFillLease, time.Time{}, 0, func(ctx context.Context) {

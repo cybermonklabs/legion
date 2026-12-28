@@ -263,7 +263,7 @@ func putStep(ctx context.Context, tx pgx.Tx, write StepWrite, actor model.Actor,
 		return Step{}, nil, unmadeError{refusal(ErrStepInput, "step %s holds no node yet, and this write, which would make it, does not name its %s: the first write of a step names its task, kind, step, role and generation",
 			id, strings.Join(missing, ", "))}
 	case errors.As(err, &other):
-		return Step{}, nil, fmt.Errorf("%w: step %s is part of %s, and this write names %s", ErrStepOtherIssue, id, other.issue, write.Issue)
+		return Step{}, nil, &OtherIssueError{refusal: ErrStepOtherIssue, node: "step " + id, Issue: other.issue, named: write.Issue}
 	case errors.Is(err, errOtherMaker):
 		return Step{}, nil, fmt.Errorf("%w: step %s was made by another writer, and this writer writes only an acceptance it made itself", ErrStepOtherWriter, id)
 	case err != nil:

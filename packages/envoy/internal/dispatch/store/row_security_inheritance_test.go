@@ -270,7 +270,6 @@ func TestSearchRequestFunctionsKeepTheirAuditedParallelProperties(t *testing.T) 
 		{"public.dispatch_search_items_statement(text,text,boolean,boolean)", "s"},
 		{"public.dispatch_search_condition_words(tsquery,integer,interval,jsonb)", "s"},
 		{"public.dispatch_search_builtin_candidates(text,text,tsquery,text[],text[],text,text,timestamptz,timestamptz,jsonb)", "s"},
-		{"public.dispatch_embedding_project_keys_filled()", "s"},
 		{"public.dispatch_search_project_share(text[])", "s"},
 		{"public.dispatch_search_coverage(text)", "s"},
 		{"public.dispatch_writer_keys(jsonb,text,text,boolean,text,text)", "s"},

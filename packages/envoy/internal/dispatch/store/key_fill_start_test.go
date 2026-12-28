@@ -77,8 +77,10 @@ type runningKeyFill struct {
 func startKeyFill(t *testing.T, ctx context.Context, database *Store, classes RowSecurityList, tables ...string) *runningKeyFill {
 	t.Helper()
 	one, pid := singleConnection(t, database)
+	fake := clocktest.New(time.Unix(0, 0).UTC())
+	one.locking.Clock = fake
 	fillCtx, stop := context.WithCancel(ctx)
-	run := &runningKeyFill{pid: pid, clock: FakeClockForTest(one), done: make(chan error, 1), stop: stop}
+	run := &runningKeyFill{pid: pid, clock: fake, done: make(chan error, 1), stop: stop}
 	fills := make([]keyFill, len(tables))
 	for index, table := range tables {
 		fills[index] = keyFill{table: table}
@@ -103,7 +105,7 @@ func (run *runningKeyFill) waits(t *testing.T) bool {
 		}
 		var polls bool
 		run.clock.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
-			polls = slices.ContainsFunc(armed, now.Add(cursorFillXidPoll).Equal)
+			polls = slices.ContainsFunc(armed, now.Add(keyFillXidPoll).Equal)
 			return now, false
 		})
 		return polls, polls

@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 type keyedAnswerProjection struct {
@@ -26,7 +28,7 @@ func (s *server) projectKeyedAnswer(ctx context.Context, body []byte) ([]byte, b
 	if trimmed := bytes.TrimSpace(body); !bytes.HasPrefix(trimmed, []byte("{")) && !bytes.HasPrefix(trimmed, []byte("[")) {
 		return body, false, nil
 	}
-	redacted, hidden, err := redactHiddenActors(ctx, body)
+	redacted, hidden, err := s.redactHiddenActors(ctx, body)
 	if err != nil {
 		return nil, false, fmt.Errorf("project a kept answer: %w", err)
 	}
@@ -35,16 +37,20 @@ func (s *server) projectKeyedAnswer(ctx context.Context, body []byte) ([]byte, b
 	if err != nil {
 		return nil, false, err
 	}
-	projected, withheld, err := s.projectKeyedRoleHolders(ctx, projected)
+	projected, withheld, err := s.projectKeyedSessions(ctx, projected)
 	return projected, hidden || changed || withheld, err
 }
 
-func (s *server) projectKeyedRoleHolders(ctx context.Context, body []byte) ([]byte, bool, error) {
+func (s *server) projectKeyedSessions(ctx context.Context, body []byte) ([]byte, bool, error) {
 	route, mounted := mountedRoute(ctx)
 	if !mounted {
 		return body, false, nil
 	}
 	switch route.Shape.Response.(type) {
+	case projectControllerRecord:
+		return s.projectKeyedController(ctx, body)
+	case model.StepRecord:
+		return s.projectKeyedStep(ctx, body)
 	case issueRoleHolders, issueRoleHolderSet:
 	default:
 		return body, false, nil
@@ -89,6 +95,24 @@ func (s *server) projectKeyedRoleHolders(ctx context.Context, body []byte) ([]by
 	if answer["holders"], err = json.Marshal(visible); err != nil {
 		return nil, false, err
 	}
+	projected, err := json.Marshal(answer)
+	return projected, true, err
+}
+
+func (s *server) projectKeyedStep(ctx context.Context, body []byte) ([]byte, bool, error) {
+	var answer map[string]json.RawMessage
+	var session string
+	if err := json.Unmarshal(body, &answer); err != nil {
+		return nil, false, fmt.Errorf("read a kept step answer: %w", err)
+	}
+	if json.Unmarshal(answer["session"], &session) != nil || session == "" {
+		return body, false, nil
+	}
+	shown, err := s.shownSessions(ctx, []string{session})
+	if err != nil || shown(session) {
+		return body, false, err
+	}
+	answer["session"] = json.RawMessage(`""`)
 	projected, err := json.Marshal(answer)
 	return projected, true, err
 }

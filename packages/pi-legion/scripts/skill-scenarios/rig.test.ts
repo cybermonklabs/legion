@@ -192,7 +192,10 @@ describe("a setup that fails after install_model_route", () => {
       `ARG OMP_SHA256=${pinDigest}\nFROM scratch AS tools\nARG OMP_SHA256\n`
     );
     for (const file of ["install-key-file-model-route.sh", "model-endpoint.sh", "omp-home.sh"]) {
-      cpSync(path.join(root, "scripts/e2e/lib", file), path.join(co, "scripts/e2e/lib", file));
+      writeFileSync(
+        path.join(co, "scripts/e2e/lib", file),
+        readFileSync(path.join(root, "scripts/e2e/lib", file))
+      );
     }
     appendFileSync(
       path.join(co, "scripts/e2e/lib/omp-home.sh"),

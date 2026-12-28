@@ -217,10 +217,9 @@ func TestWhatARecipientWritesOnADeliveryStaysInItsProject(t *testing.T) {
 func TestTheBackfillGivesAStoredTitleAndSessionTheirProjects(t *testing.T) {
 	rig := newPrivateProjectRig(t, testServerOptions{})
 	const stored = "legacy-stored-title-session"
-	const absent = "legacy-missing-title-session"
 	const title = "The last title writer's private words"
-	seedExec(t, rig.database, "immutable broker session projects", `insert into agent_sessions (id, project_key, placed_by_broker, person, target_project_keys)
-		select id, $1, true, 'alice', array[$1] from unnest($2::text[]) id`, brokerTestProject, []string{stored, absent})
+	seedExec(t, rig.database, "an immutable broker session project", `insert into agent_sessions (id, project_key, placed_by_broker, person, target_project_keys)
+		values ($2, $1, true, 'alice', array[$1])`, brokerTestProject, stored)
 	tx, err := rig.database.Pool.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -234,18 +233,16 @@ func TestTheBackfillGivesAStoredTitleAndSessionTheirProjects(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, session := range []string{stored, absent} {
-		for index, project := range []string{brokerTestProject, privateTestProject} {
-			actor, err := json.Marshal(map[string]any{
-				"kind": "session", "id": session, "project": project,
-				"origin": map[string]string{"session_title": title},
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := tx.Exec(t.Context(), `insert into events (seq, type, actor, payload, notify, created_at) values (0, 'user_state.updated', $1::jsonb, '{}', false, '2020-01-01'::timestamptz + $2::int * interval '1 hour')`, actor, index); err != nil {
-				t.Fatal(err)
-			}
+	for index, project := range []string{brokerTestProject, privateTestProject} {
+		actor, err := json.Marshal(map[string]any{
+			"kind": "session", "id": stored, "project": project,
+			"origin": map[string]string{"session_title": title},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(t.Context(), `insert into events (seq, type, actor, payload, notify, created_at) values (0, 'user_state.updated', $1::jsonb, '{}', false, '2020-01-01'::timestamptz + $2::int * interval '1 hour')`, actor, index); err != nil {
+			t.Fatal(err)
 		}
 	}
 	if _, err := tx.Exec(t.Context(), `insert into session_titles (session_id, title, titled_at) values ($1, $2, '2020-01-01T01:00:00Z')`, stored, title); err != nil {
@@ -254,7 +251,6 @@ func TestTheBackfillGivesAStoredTitleAndSessionTheirProjects(t *testing.T) {
 	for _, statement := range []string{
 		`alter table events enable trigger events_session_title`,
 		`alter table session_titles enable trigger user`,
-		`insert into session_titles_backfill (singleton, session_id) values (true, '') on conflict (singleton) do update set session_id = ''`,
 	} {
 		if _, err := tx.Exec(t.Context(), statement); err != nil {
 			t.Fatal(err)
@@ -267,21 +263,13 @@ func TestTheBackfillGivesAStoredTitleAndSessionTheirProjects(t *testing.T) {
 	if err := rig.database.FillKeys(t.Context(), log); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := rig.database.FillSessionTitles(t.Context()); err != nil {
+	wantSessionUse(t, rig.database, stored, brokerTestProject, "broker", "", brokerTestProject, privateTestProject)
+	var project, actorProject, storedTitle string
+	if err := rig.database.Pool.QueryRow(t.Context(), `select coalesce(project_key, ''), coalesce(writer_actor->>'project', ''), title from session_titles where session_id = $1`, stored).Scan(&project, &actorProject, &storedTitle); err != nil {
 		t.Fatal(err)
 	}
-	if err := rig.database.FillKeys(t.Context(), log); err != nil {
-		t.Fatal(err)
-	}
-	for _, session := range []string{stored, absent} {
-		wantSessionUse(t, rig.database, session, brokerTestProject, "broker", "", brokerTestProject, privateTestProject)
-		var project, actorProject, storedTitle string
-		if err := rig.database.Pool.QueryRow(t.Context(), `select coalesce(project_key, ''), coalesce(writer_actor->>'project', ''), title from session_titles where session_id = $1`, session).Scan(&project, &actorProject, &storedTitle); err != nil {
-			t.Fatal(err)
-		}
-		if project != privateTestProject || actorProject != privateTestProject || storedTitle != title {
-			t.Errorf("%s title project=%q actor project=%q title=%q; want the latest matching title event's private project and unchanged title", session, project, actorProject, storedTitle)
-		}
+	if project != privateTestProject || actorProject != privateTestProject || storedTitle != title {
+		t.Errorf("title project=%q actor project=%q title=%q; want the latest matching title event's private project and unchanged title", project, actorProject, storedTitle)
 	}
 	rig.makePrivate(t)
 	seedMember(t, rig.database, rig.deps, "bob", "full", "")
@@ -294,28 +282,23 @@ func TestTheBackfillGivesAStoredTitleAndSessionTheirProjects(t *testing.T) {
 		{"bob", []string{brokerTestProject}, ""},
 	} {
 		ctx := store.WithViewer(t.Context(), store.Viewer{Open: true, Person: reader.person, Sees: reader.sees})
-		titles, err := delivery.ResolveSessionTitles(ctx, rig.served.deps.Store.Pool, []string{stored, absent})
+		titles, err := delivery.ResolveSessionTitles(ctx, rig.served.deps.Store.Pool, []string{stored})
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, session := range []string{stored, absent} {
-			if titles[session] != reader.want {
-				t.Errorf("%s reads %s title %q; want %q", reader.person, session, titles[session], reader.want)
-			}
+		if titles[stored] != reader.want {
+			t.Errorf("%s reads title %q; want %q", reader.person, titles[stored], reader.want)
 		}
-		for _, path := range []string{knownSessionsPath(stored, absent), "/api/v2/known-sessions?id=" + stored + "&id=" + absent} {
+		for _, path := range []string{knownSessionsPath(stored), "/api/v2/known-sessions?id=" + stored} {
 			response := dispatchRequest(t, rig.handler, http.MethodGet, path, nil, reader.person)
 			requireTaken(t, "read backfilled session identities", response, http.StatusOK)
-			if !strings.Contains(response.Body.String(), stored) || !strings.Contains(response.Body.String(), absent) || strings.Contains(response.Body.String(), title) != (reader.want != "") {
+			if !strings.Contains(response.Body.String(), stored) || strings.Contains(response.Body.String(), title) != (reader.want != "") {
 				t.Errorf("backfilled directory for %s: %s", reader.person, response.Body)
 			}
 		}
 	}
 	if err := rig.database.FillKeys(t.Context(), log); err != nil {
-		t.Fatal(err)
-	}
-	if written, err := rig.database.FillSessionTitles(t.Context()); err != nil || written != 0 {
-		t.Fatalf("second title fill wrote %d rows (%v); want none", written, err)
+		t.Fatalf("run the finished key fill again: %v", err)
 	}
 }
 

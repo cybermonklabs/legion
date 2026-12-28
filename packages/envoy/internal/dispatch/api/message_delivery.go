@@ -433,7 +433,7 @@ func lockDeliveredMessage(ctx context.Context, tx pgx.Tx, id string) error {
 }
 
 func lockWithdrawnMessages(ctx context.Context, tx pgx.Tx, ids []string) error {
-	return store.ExecLockWait(ctx, tx, `select id from messages where id = any($1::uuid[]) order by id for no key update`, ids)
+	return store.ExecLockWait(ctx, tx, `select id from messages where id = any($1::uuid[]) order by created_at, id for no key update`, ids)
 }
 
 type pendingMessageDelivery struct {
