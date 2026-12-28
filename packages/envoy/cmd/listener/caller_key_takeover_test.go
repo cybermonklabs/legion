@@ -272,7 +272,7 @@ func TestCallerKeyBoundaryAndRetainedRecords(t *testing.T) {
 			}
 			callerKeyDrain(t, d, role, holder)
 			callerKeyCount(t, client, contracts.LegacyAgentSubject(holder), 0)
-			ack, err := keepTakenRoleFrame(testwait.Context(t), *d.delivery, role, forwarded, seq, bus.Keep{})
+			ack, err := keepTakenRoleFrame(testwait.Context(t), *d.delivery, originCopyTakeover, role, forwarded, seq, bus.Keep{})
 			if err != nil || !ack.Duplicate {
 				t.Fatalf("a takeover copy after the drain passed the mark: %+v, %v; want the mark's duplicate", ack, err)
 			}
@@ -405,7 +405,7 @@ func spelledTakeoverKey(prefix, frameKey string, seq uint64) string {
 
 func callerKeyTakeover(t *testing.T, d *listenerDeps, role string, frame contracts.Envelope, seq uint64) bus.StoredAck {
 	t.Helper()
-	ack, err := keepTakenRoleFrame(testwait.Context(t), *d.delivery, role, frame, seq, bus.Keep{})
+	ack, err := keepTakenRoleFrame(testwait.Context(t), *d.delivery, originCopyTakeover, role, frame, seq, bus.Keep{})
 	if err != nil || ack.Duplicate {
 		t.Fatalf("take over frame %s at %d: %+v, %v; want a newly stored copy", frame.EventID, seq, ack, err)
 	}

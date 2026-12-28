@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	publicfixtureenv "github.com/sjawhar/envoy/fixtureenv"
 	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
@@ -477,6 +478,7 @@ func prepushRecorderArgs(recorder, trace string, cmd []string) []string {
 }
 
 func TestPrepushRecorderRequiresAbsoluteTool(t *testing.T) {
+	// Not parallel: t.Setenv and t.Chdir change the process's PATH, recorder variable and working directory.
 	strace := func(dir string, mode os.FileMode) string {
 		t.Helper()
 		path := filepath.Join(dir, "strace")
@@ -504,7 +506,7 @@ func TestPrepushRecorderRequiresAbsoluteTool(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.unset {
-				fixtureenv.Unset(t, leakguard.PrepushStraceVar)
+				publicfixtureenv.Unset(t, leakguard.PrepushStraceVar)
 			} else {
 				t.Setenv(leakguard.PrepushStraceVar, tc.value)
 			}
@@ -521,7 +523,7 @@ func TestPrepushRecorderRequiresAbsoluteTool(t *testing.T) {
 		t.Errorf("with %s=%s and another strace on PATH, prepushRecorderPath() = %q, %v; want %q", leakguard.PrepushStraceVar, explicit, recorder, err, explicit)
 	}
 
-	fixtureenv.Unset(t, leakguard.PrepushStraceVar)
+	publicfixtureenv.Unset(t, leakguard.PrepushStraceVar)
 	root := t.TempDir()
 	r := &prepushRig{kit: &prepushKit{bin: filepath.Join(root, "bin"), git: fixturegit.CompiledGit(t)}, root: root, home: filepath.Join(root, "home")}
 	r.setup = fixturegit.Isolated(t, r.home)

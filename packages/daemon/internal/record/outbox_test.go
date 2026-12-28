@@ -1656,9 +1656,6 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 		{Kind: "phase-finished", Role: claim.RoleTester, Phase: phase.Testing, Summary: "Tests passed", Verdict: "pass"},
 		{Kind: OwnerStepNotice, Role: claim.RoleArchitect, Phase: phase.Accepting, Reason: "Accept LEGION-208.",
 			OwnerStep: &NoticeStep{Task: "default", Kind: "step", Place: 5, Starts: 1}},
-		{Kind: CoreObligationOwnerNotice, Claim: "legion-legion-legion-208-architect",
-			Reason:     "Obligation step LEGION-208/default/2/implementer/1 episode 1 remains open after its work point.",
-			Obligation: &ObligationRef{Kind: "step", Subject: "LEGION-208/default/2/implementer/1", Episode: 1}},
 		{Kind: "worker-died", Role: claim.RoleImplementer, Phase: phase.Implementing, Failure: &NoticeFailure{
 			Cause: "launch_refused", Detail: "the pod did not start",
 			LaunchFailures: FailureBudget{Count: 3, Limit: 3}, Deaths: FailureBudget{Count: 1, Limit: 3},
@@ -1847,7 +1844,7 @@ func TestAPhaseEndedMessageIntoAwaitingChildrenGivesTheWaitsOwnWords(t *testing.
 			ended: PhaseEnded{Role: claim.RoleTester, From: phase.Testing, To: phase.AwaitingChildren, Reason: tested},
 			want: "LEGION-208: the daemon ended your testing phase, and the issue is in awaiting_children now: it waits on its open Dispatch children, and no task of yours follows." +
 				" A completion of testing is refused (HANDOFF_NOT_CURRENT_PHASE)." +
-				" Commit and push what you have to the issue's branch, and do no more work on testing." +
+				" Commit and push what you have to your task's branch, and do no more work on testing." +
 				" The daemon gives the issue its next task once its children are finished." +
 				" Nothing of yours is stopped: your turn, your jobs, your process and your session run on." +
 				" Reason: " + tested + "."},
@@ -1855,7 +1852,7 @@ func TestAPhaseEndedMessageIntoAwaitingChildrenGivesTheWaitsOwnWords(t *testing.
 			ended: PhaseEnded{Role: claim.RoleImplementer, From: phase.Implementing, To: phase.AwaitingChildren, Reason: implemented},
 			want: "LEGION-208: the daemon ended your implementing phase, and the issue is in awaiting_children now: it waits on its open Dispatch children, and no task of yours follows." +
 				" A completion of implementing is refused (HANDOFF_NOT_CURRENT_PHASE)." +
-				" Commit and push what you have to the issue's branch, and do no more work on implementing." +
+				" Commit and push what you have to your task's branch, and do no more work on implementing." +
 				" The daemon gives the issue its next task once its children are finished." +
 				" Nothing of yours is stopped: your turn, your jobs, your process and your session run on." +
 				" Reason: " + implemented + "."},
@@ -2064,16 +2061,10 @@ func TestCoreObligationNoticesKeepTheirExplicitDestination(t *testing.T) {
 		body string
 		want bool
 	}{
-		{"owner", OutboxKindNotice, `{"kind":"core-obligation-owner","claim":"legion-legion-legion-208-architect","obligation":{"kind":"notice","subject":"LEGION-209/a","episode":7}}`, true},
 		{"controller", OutboxKindControllerNotice, `{"kind":"core-obligation-controller","obligation":{"kind":"notice","subject":"LEGION-209/a","episode":7}}`, true},
-		{"missing owner", OutboxKindNotice, `{"kind":"core-obligation-owner","obligation":{"kind":"notice","subject":"LEGION-209/a","episode":7}}`, false},
-		{"foreign owner", OutboxKindNotice, `{"kind":"core-obligation-owner","claim":"legion-other-other-208-architect","obligation":{"kind":"notice","subject":"LEGION-209/a","episode":7}}`, false},
-		{"missing identity", OutboxKindNotice, `{"kind":"core-obligation-owner","claim":"legion-legion-legion-208-architect"}`, false},
 		{"controller with owner", OutboxKindControllerNotice, `{"kind":"core-obligation-controller","claim":"legion-legion-legion-208-architect","obligation":{"kind":"notice","subject":"LEGION-209/a","episode":7}}`, false},
-		{"alert", OutboxKindControllerNotice, `{"kind":"core-obligation-alert","reason":"open at its alert point","obligation":{"kind":"step","subject":"LEGION-209/a","episode":7}}`, true},
-		{"alert without its obligation", OutboxKindControllerNotice, `{"kind":"core-obligation-alert","reason":"open at its alert point"}`, false},
-		{"alert with an owner", OutboxKindControllerNotice, `{"kind":"core-obligation-alert","claim":"legion-legion-legion-208-architect","obligation":{"kind":"step","subject":"LEGION-209/a","episode":7}}`, false},
-		{"alert as an architect's notice", OutboxKindNotice, `{"kind":"core-obligation-alert","obligation":{"kind":"step","subject":"LEGION-209/a","episode":7}}`, false},
+		{"the owner notice of a work point", OutboxKindNotice, `{"kind":"core-obligation-owner","claim":"legion-legion-legion-208-architect","obligation":{"kind":"notice","subject":"LEGION-209/a","episode":7}}`, false},
+		{"the alert of an alert point", OutboxKindControllerNotice, `{"kind":"core-obligation-alert","reason":"open at its alert point","obligation":{"kind":"step","subject":"LEGION-209/a","episode":7}}`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := DecodeOutboxPayload(OutboxRow{Issue: "LEGION-209", Kind: tc.kind, Payload: json.RawMessage(tc.body)})

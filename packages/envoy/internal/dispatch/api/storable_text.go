@@ -1,13 +1,12 @@
 package api
 
 import (
+	"io"
 	"maps"
 	"net/http"
 	"net/url"
-	"regexp"
 	"slices"
 	"strings"
-	"sync"
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -19,19 +18,40 @@ func unstorableText(field, value string) *apiError {
 	if text.Storable(value) {
 		return nil
 	}
-	for at := 0; at < len(value); {
-		char, width := utf8.DecodeRuneInString(value[at:])
+	refusal, _ := unstorableTextReader(field, strings.NewReader(value))
+	return refusal
+}
+
+func unstorableTextReader(field string, value interface {
+	io.RuneScanner
+	io.ByteReader
+}) (*apiError, error) {
+	units := 0
+	for {
+		char, width, err := value.ReadRune()
+		if err == io.EOF {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
 		switch {
 		case char == 0:
 			return errorf(apicode.NULCharacter,
-				"%s holds a NUL character (U+0000) at character %d, which Dispatch cannot store", field, text.Units16(value[:at])+1)
+				"%s holds a NUL character (U+0000) at character %d, which Dispatch cannot store", field, units+1), nil
 		case char == utf8.RuneError && width == 1:
+			if err := value.UnreadRune(); err != nil {
+				return nil, err
+			}
+			invalid, err := value.ReadByte()
+			if err != nil {
+				return nil, err
+			}
 			return errorf(apicode.InvalidUTF8,
-				"%s holds a byte that is not UTF-8 (0x%02X) at character %d, which Dispatch cannot store", field, value[at], text.Units16(value[:at])+1)
+				"%s holds a byte that is not UTF-8 (0x%02X) at character %d, which Dispatch cannot store", field, invalid, units+1), nil
 		}
-		at += width
+		units += text.RuneUnits16(char)
 	}
-	return nil
 }
 
 func unstorableJSON(prefix string, data []byte) *apiError {
@@ -53,25 +73,9 @@ func unstorableForm(values map[string][]string) *apiError {
 	return nil
 }
 
-var patternWildcard = regexp.MustCompile(`\{([^}.$]+)(?:\.\.\.)?\}`)
-
-var wildcardsByPattern sync.Map
-
-func wildcardNames(pattern string) []string {
-	if wildcards, read := wildcardsByPattern.Load(pattern); read {
-		return wildcards.([]string)
-	}
-	var wildcards []string
-	for _, match := range patternWildcard.FindAllStringSubmatch(pattern, -1) {
-		wildcards = append(wildcards, match[1])
-	}
-	stored, _ := wildcardsByPattern.LoadOrStore(pattern, wildcards)
-	return stored.([]string)
-}
-
 // refuseUnstorableParameters serves handler only when none of the request's path or query
 func (s *server) refuseUnstorableParameters(pattern string, handler http.HandlerFunc) http.HandlerFunc {
-	wildcards := wildcardNames(pattern)
+	wildcards := PatternWildcards(pattern)
 	return func(w http.ResponseWriter, r *http.Request) {
 		if refusal := unstorableParameter(r, wildcards); refusal != nil {
 			s.writeHandlerError(w, r, refusal)
