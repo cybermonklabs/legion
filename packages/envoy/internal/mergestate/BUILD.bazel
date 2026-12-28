@@ -103,6 +103,48 @@ with_tools_test(
     ],
 )
 
+# The read interest's writers and clocks: the round-D design (stall-notice-envoy-interest) and
+# the design at #14785's 986bf66a it replaces (stall-notice-envoy-interest-before and its grace
+# boundary, stall-notice-envoy-interest-before-grace).
+# keep
+[
+    with_tools_test(
+        name = "formal_model_" + model.replace("-", "_"),
+        size = "medium",
+        args = [
+            "--",
+            "bash",
+            "tests/models/matrix-leg.sh",
+            "run",
+            "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+            model,
+        ],
+        data = [
+            "//tests/models:model_reads",
+            "//tools/models/cmd/models",
+        ],
+        deadline = 300,
+        env = {"MODELS_JOB_LIMIT": "6"},
+        tags = [
+            "block-network",
+            "cpu:16",
+            "resources:memory:20000",
+        ],
+        test = "//bazel/sh:checkout.sh",
+        tools = [
+            "go",
+            "jq",
+            "model_tools",
+            "source_tree",
+        ],
+    )
+    for model in [
+        "stall-notice-envoy-interest",
+        "stall-notice-envoy-interest-before",
+        "stall-notice-envoy-interest-before-grace",
+    ]
+]
+
 _GO_REPLAY = model_go_case_cap(
     "formal_model_stall_notice_envoy_go_tests",
     "//bazel/casecap/fragments:packages/envoy/internal/mergestate/formal_model_stall_notice_envoy_go_tests.tsv",

@@ -1,0 +1,12 @@
+diff --git a/tests/models/stall-notice-envoy/interest_clocks.qnt b/tests/models/stall-notice-envoy/interest_clocks.qnt
+--- a/tests/models/stall-notice-envoy/interest_clocks.qnt
++++ b/tests/models/stall-notice-envoy/interest_clocks.qnt
+@@ -139,7 +139,7 @@
+   pure def look(r: Reader, rev: int, t: int): Reader =
+     if (r.lastRev == rev) { ...r, prevLook: t }
+     else if (r.lastRev == NONE) { ...r, lastRev: rev, prevLook: t }
+-    else { ...r, lastRev: rev, changeAt: r.prevLook, prevLook: t }
++    else { ...r, lastRev: rev, changeAt: t, prevLook: t }
+ 
+   pure def live(r: Reader, t: int): bool = r.changeAt != NONE and t - r.changeAt < STOP
+ 

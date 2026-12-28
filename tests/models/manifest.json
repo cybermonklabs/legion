@@ -703,6 +703,182 @@
       "inputs": []
     },
     {
+      "id": "stall-notice-envoy-interest",
+      "kind": "quint",
+      "protocol": "The merge-state read interest of the round-D design: only the listener's scan writes a record's interest (subscribed or ended), and only on change; webhooks and Dispatch's reader owe reads and write none; each scan ends with one heartbeat write, and Dispatch judges the listeners stopped after 65 seconds of its own clock with no heartbeat change. Every process has its own clock.",
+      "owner": "INFRA-3663",
+      "dir": "tests/models/stall-notice-envoy",
+      "code": [
+        "packages/envoy/internal/mergestate",
+        "packages/envoy/cmd/listener/merge_state.go",
+        "packages/envoy/cmd/dispatch/merge_state.go"
+      ],
+      "quint": {
+        "main": "interest_clocks_checks.qnt",
+        "module": "interest_clocks_after",
+        "tests": ["interest_clocks_after_test.qnt"]
+      },
+      "properties": [
+        { "name": "departureEndsReads", "kind": "hold" },
+        { "name": "claimsStopAfterTheListeners", "kind": "hold" },
+        { "name": "subscribedReadsStayDue", "kind": "hold" },
+        { "name": "callsWithinMainInterest", "kind": "hold" },
+        { "name": "readWhileSubscribed", "kind": "witness" },
+        { "name": "departureObserved", "kind": "witness" },
+        { "name": "heldWebhookRead", "kind": "witness" },
+        { "name": "stoppedListenersRefused", "kind": "witness" }
+      ],
+      "faults": [
+        {
+          "name": "webhook-without-hold",
+          "patch": "tests/models/stall-notice-envoy/faults/webhook-without-hold.patch",
+          "violates": "callsWithinMainInterest"
+        },
+        {
+          "name": "unbounded-scan",
+          "patch": "tests/models/stall-notice-envoy/faults/unbounded-scan.patch",
+          "violates": "callsWithinMainInterest"
+        },
+        {
+          "name": "change-dated-at-the-look",
+          "patch": "tests/models/stall-notice-envoy/faults/change-dated-at-the-look.patch",
+          "violates": "claimsStopAfterTheListeners"
+        },
+        {
+          "name": "stop-bound-past-the-lease",
+          "patch": "tests/models/stall-notice-envoy/faults/stop-bound-past-the-lease.patch",
+          "violates": "claimsStopAfterTheListeners"
+        },
+        {
+          "name": "resolution-copies-interest",
+          "patch": "tests/models/stall-notice-envoy/faults/resolution-copies-interest.patch",
+          "violates": "departureEndsReads"
+        },
+        {
+          "name": "webhook-writes-interest",
+          "patch": "tests/models/stall-notice-envoy/faults/webhook-writes-interest.patch",
+          "violates": "departureEndsReads"
+        },
+        {
+          "name": "stop-bound-inside-the-scan-gap",
+          "patch": "tests/models/stall-notice-envoy/faults/stop-bound-inside-the-scan-gap.patch",
+          "violates": "subscribedReadsStayDue"
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "5m",
+          "simulate": {
+            "seed": "0x3663",
+            "samples": 2000,
+            "steps": 80
+          },
+          "exhaustive": {
+            "workers": 4,
+            "heap": "6G",
+            "module": "interest_clocks_after_tlc",
+            "timeout": "3m",
+            "timeouts": {
+              "transpile": "2m"
+            }
+          }
+        },
+        "deep": {
+          "simulate": {
+            "samples": 100000,
+            "steps": 120
+          },
+          "exhaustive": {
+            "workers": 4,
+            "heap": "12G",
+            "timeout": "8m",
+            "timeouts": {
+              "fault": "4m",
+              "transpile": "2m"
+            }
+          }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "stall-notice-envoy-interest-before",
+      "kind": "quint",
+      "protocol": "The merge-state read interest of cybermonklabs/legion #14785 at 986bf66a, which the round-D design replaces: a deadline that the scan renews and departs, the webhooks set and the reader's topic resolution copies, judged on the reader's clock with a grace and a claim-time clamp. The properties of the design after fail here, as the red team's counterexamples D1 to D3 and the call counts do; stall-notice-envoy-interest-before-grace holds D4.",
+      "owner": "INFRA-3663",
+      "dir": "tests/models/stall-notice-envoy",
+      "code": [
+        "packages/envoy/internal/mergestate",
+        "packages/envoy/cmd/listener/merge_state.go"
+      ],
+      "quint": {
+        "main": "interest_clocks_checks.qnt",
+        "module": "interest_clocks_before",
+        "tests": ["interest_clocks_before_test.qnt"]
+      },
+      "properties": [
+        { "name": "departureEndsReads", "kind": "hold", "stage": "simulate" },
+        { "name": "claimsStopAfterTheListeners", "kind": "hold", "stage": "simulate" },
+        { "name": "callsWithinMainInterest", "kind": "hold", "stage": "simulate" }
+      ],
+      "faults": [],
+      "depths": {
+        "ci": {
+          "limit": "5m",
+          "simulate": {
+            "seed": "0x3663",
+            "samples": 20000,
+            "steps": 200,
+            "module": "interest_clocks_before_traces"
+          }
+        },
+        "deep": {
+          "simulate": {
+            "samples": 200000,
+            "steps": 200,
+            "module": "interest_clocks_before_traces"
+          }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "stall-notice-envoy-interest-before-grace",
+      "kind": "quint",
+      "protocol": "The grace boundary of the merge-state read interest at cybermonklabs/legion #14785's 986bf66a (the red team's counterexample 5, D4): with the listener 55 seconds behind real time and Dispatch 5 minutes 30 seconds ahead, the renewal at half life leaves a window in each cycle where Dispatch refuses an owed read of a subscribed record.",
+      "owner": "INFRA-3663",
+      "dir": "tests/models/stall-notice-envoy",
+      "code": [
+        "packages/envoy/internal/mergestate"
+      ],
+      "quint": {
+        "main": "interest_clocks_checks.qnt",
+        "module": "interest_clocks_before_grace",
+        "tests": []
+      },
+      "properties": [
+        { "name": "subscribedReadsStayDue", "kind": "hold", "stage": "simulate" }
+      ],
+      "faults": [],
+      "depths": {
+        "ci": {
+          "limit": "5m",
+          "simulate": {
+            "seed": "0x3663",
+            "samples": 5000,
+            "steps": 300
+          }
+        },
+        "deep": {
+          "simulate": {
+            "samples": 50000,
+            "steps": 300
+          }
+        }
+      },
+      "inputs": []
+    },
+    {
       "id": "delivery-promise",
       "kind": "quint",
       "protocol": "This model specifies the delivery promise of Envoy's native delivery: fan-out's fenced, checkpointed copies into session mailboxes, and each session's catch-up, live delivery, change of scope and explicit gaps; this row checks its profiles without a restore.",

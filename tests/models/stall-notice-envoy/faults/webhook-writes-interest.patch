@@ -1,0 +1,11 @@
+diff --git a/tests/models/stall-notice-envoy/interest_clocks.qnt b/tests/models/stall-notice-envoy/interest_clocks.qnt
+--- a/tests/models/stall-notice-envoy/interest_clocks.qnt
++++ b/tests/models/stall-notice-envoy/interest_clocks.qnt
+@@ -410,6 +410,7 @@
+           else if (base.rev == wh.captured) lt - GRACE
+           else base.until,
+         awaits: base.awaits or (DESIGN == "after" and HOLD and not(wh.interested)),
++        interest: if (DESIGN == "after" and wh.interested) "subscribed" else base.interest,
+       }),
+       g' = if (not(writes)) g
+         else { ...g, mainUntil: g.mainUntil.set("C", if (wh.interested) now + MAIN_LEASE else now),

@@ -1,0 +1,12 @@
+diff --git a/tests/models/stall-notice-envoy/interest_clocks.qnt b/tests/models/stall-notice-envoy/interest_clocks.qnt
+--- a/tests/models/stall-notice-envoy/interest_clocks.qnt
++++ b/tests/models/stall-notice-envoy/interest_clocks.qnt
+@@ -60,7 +60,7 @@
+   pure val LIFE = 120      // before: InterestLife, 10 min
+   pure val HALF = 60       // before: a scan renews once less than half is left
+   pure val GRACE = 12      // before: InterestSkew, 1 min
+-  pure val STOP = 13       // after: the reader's stopped-listener bound N, 65 s (12 to 13 hold)
++  pure val STOP = 11       // after: the reader's stopped-listener bound N, 65 s (12 to 13 hold)
+   pure val MAIN_LEASE = 18 // main: 3 * ScanInterval, 90 s
+   pure val NONE = -1000
+   /// before: a record with no deadline (InterestUntil 0), which keeps reads due.
