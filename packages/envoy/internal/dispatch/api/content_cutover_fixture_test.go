@@ -12,19 +12,24 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+	ossignal "os/signal"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
@@ -46,6 +51,7 @@ type contentCutoverCase struct {
 	Keyword  bool              `json:"keyword"`
 	Capture  map[string]string `json:"capture,omitempty"`
 	Setup    bool              `json:"setup,omitempty"`
+	Past     bool              `json:"past,omitempty"`
 }
 
 type contentCutoverExport struct {
@@ -74,21 +80,18 @@ func TestContentCutoverFixtureService(t *testing.T) {
 		t.Fatal("DISPATCH_CONTENT_CUTOVER_FIXTURE_ENV_FILE must be an absolute scratch path")
 	}
 	service := &contentCutoverService{signers: map[string]contentCutoverSigner{}}
-	stopped := make(chan struct{})
-	var stopOnce sync.Once
+	stopped := make(chan os.Signal, 1)
+	ossignal.Notify(stopped, syscall.SIGTERM)
+	defer ossignal.Stop(stopped)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		WriteJSON(w, http.StatusOK, map[string]bool{"ready": true})
-	})
-	mux.HandleFunc("POST /shutdown", func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusNoContent)
-		stopOnce.Do(func() { close(stopped) })
 	})
 	mux.HandleFunc("POST /headers", func(w http.ResponseWriter, r *http.Request) {
 		var input struct {
 			Name   string `json:"name"`
 			Method string `json:"method"`
-			URL    string `json:"url"`
+			Path   string `json:"path"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 			http.Error(w, "invalid header request", http.StatusBadRequest)
@@ -97,14 +100,13 @@ func TestContentCutoverFixtureService(t *testing.T) {
 		service.mu.Lock()
 		signer, found := service.signers[input.Name]
 		service.mu.Unlock()
-		target, err := url.Parse(input.URL)
-		if !found || err != nil || target.Scheme != "http" || target.Hostname() != "127.0.0.1" || target.User != nil || target.Fragment != "" || input.Method != signer.method || target.RequestURI() != signer.path {
-			http.Error(w, "header request does not name an exported loopback case", http.StatusBadRequest)
+		if !found || input.Method != signer.method || input.Path != signer.path {
+			http.Error(w, "header request does not name an exported case", http.StatusBadRequest)
 			return
 		}
 		headers := http.Header{}
 		if signer.caller != nil {
-			signed := signer.caller.caller.Signed(t, input.Method, input.URL, signer.token)
+			signed := signer.caller.caller.Signed(t, input.Method, testServerURL+input.Path, signer.token)
 			headers.Set("Authorization", signed.Header.Get("Authorization"))
 			headers.Set("DPoP", signed.Header.Get("DPoP"))
 		}
@@ -140,13 +142,13 @@ func TestContentCutoverFixtureService(t *testing.T) {
 	select {
 	case <-stopped:
 	case <-testwait.Context(t).Done():
-		t.Fatal("fixture service ended before POST /shutdown")
+		t.Fatal("fixture service ended before SIGTERM")
 	}
 }
 
 func contentCutoverSeed(t, lifetime *testing.T, databaseURL string, service *contentCutoverService) contentCutoverExport {
 	t.Helper()
-	database, err := store.Open(t.Context(), databaseURL, store.WithPoolBudget(store.MinBudget()))
+	database, err := store.Open(t.Context(), databaseURL)
 	if err != nil {
 		t.Fatalf("open the supplied isolated fixture database: %v", err)
 	}
@@ -154,9 +156,14 @@ func contentCutoverSeed(t, lifetime *testing.T, databaseURL string, service *con
 	if err := database.Migrate(t.Context()); err != nil {
 		t.Fatalf("migrate the supplied isolated fixture database: %v", err)
 	}
+	if _, err := database.BuildSearchIndexes(t.Context()); err != nil {
+		t.Fatalf("build the search indexes of the supplied isolated fixture database: %v", err)
+	}
 	world, tour, environment, stop := contentCutoverWorld(t, lifetime, database)
 	defer stop()
 	world.seed(t)
+	cut := contentCutoverPast(t, world)
+	run := contentCutoverRunWithoutItsSource(t, world)
 	awaitSettledDocuments(t, database)
 	world.as(t, "alice", http.MethodPost, "/api/v1/artifacts/_test/quiesce", nil, http.StatusOK)
 	awaitSettledDocuments(t, database)
@@ -167,6 +174,8 @@ func contentCutoverSeed(t, lifetime *testing.T, databaseURL string, service *con
 	for _, route := range tour.served.routes() {
 		if contentSecurityRoute(route) {
 			routes[route.Method+" "+route.Pattern] = route
+		} else if declaredClass(route).AsOf == asOfAnswers {
+			t.Fatalf("%s %s answers as_of and no case reads it", route.Method, route.Pattern)
 		}
 	}
 	var missing []string
@@ -177,7 +186,8 @@ func contentCutoverSeed(t, lifetime *testing.T, databaseURL string, service *con
 		var found bool
 		if route.Method == http.MethodGet {
 			drive, driven := readRowDrives[name]
-			if !driven {
+			// The drive's stream belongs to its broker's caller, whom a named person cannot stand in for.
+			if !driven && route.Pattern != "/api/v2/going-requests/{id}/stream" {
 				drive, driven = getWriteDrives[name]
 			}
 			if driven && (drive.status == 0 || drive.status >= 200 && drive.status < 300) {
@@ -203,6 +213,11 @@ func contentCutoverSeed(t, lifetime *testing.T, databaseURL string, service *con
 				t.Fatalf("%s has no successful authorized fixture: expected status %d", name, status)
 			}
 		}
+		if strings.Contains(route.Pattern, "/deliveries/{attempt}/") {
+			// A session takes an attempt of the last minute alone, and the second server is asked later than that.
+			seedExec(t, database, "date the attempt ahead", `
+				update message_deliveries set created_at = now() + interval '1 hour' where message_id = $1::uuid`, request.Path["id"])
+		}
 		sending := tour.request(t, route, request, "")
 		body, err := io.ReadAll(sending.Body)
 		if err != nil {
@@ -217,7 +232,6 @@ func contentCutoverSeed(t, lifetime *testing.T, databaseURL string, service *con
 		if item.Headers.Get("X-Dispatch-User") == "" && item.Headers.Get("Authorization") == "" && request.As.Broker == nil {
 			item.Headers.Set("X-Dispatch-User", "alice")
 		}
-		service.signers[item.Name] = contentCutoverSigner{method: item.Method, path: item.Path, token: request.As.Token, caller: request.As.Broker}
 		if status != http.StatusConflict {
 			item.Volatile = contentCutoverVolatile(route)
 			item.Capture = contentCutoverCaptures(route, len(exported.Cases))
@@ -229,11 +243,29 @@ func contentCutoverSeed(t, lifetime *testing.T, databaseURL string, service *con
 				separator = "&"
 			}
 			item.Path += separator + "keywords_only=true"
-			signer := service.signers[item.Name]
-			signer.path = item.Path
-			service.signers[item.Name] = signer
 		}
-		exported.Cases = append(exported.Cases, item)
+		cases := []contentCutoverCase{item}
+		if name == "GET /api/v1/asks/open" {
+			// A question whose document is younger than the asked moment has no project there, so only this list can hold it.
+			item.Name += " by the session that asked"
+			item.Path = "/api/v1/asks/open?author_session=" + driveSession
+			cases = append(cases, item)
+		}
+		if declaredClass(route).AsOf == asOfAnswers {
+			for _, item := range slices.Clone(cases) {
+				item.Name += " at a past moment"
+				item.Past = true
+				item.Path = withAsOf(t, item.Path, cut)
+				if !item.Keyword {
+					item.Volatile = nil
+				}
+				cases = append(cases, item)
+			}
+		}
+		for _, item := range cases {
+			service.signers[item.Name] = contentCutoverSigner{method: item.Method, path: item.Path, token: request.As.Token, caller: request.As.Broker}
+		}
+		exported.Cases = append(exported.Cases, cases...)
 	}
 	if len(missing) != 0 {
 		t.Fatalf("owned mounted content routes have no real fixture:\n%s", strings.Join(missing, "\n"))
@@ -250,11 +282,78 @@ func contentCutoverSeed(t, lifetime *testing.T, databaseURL string, service *con
 	if !slices.Equal(exported.Routes, slices.Sorted(maps.Keys(routes))) {
 		t.Fatal("materialized case routes differ from the owned mounted content census")
 	}
+	// The census leaves the reads of references to another owner, and a person's run gives its saved answer there too.
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		read := http.MethodGet + " " + version + "/references"
+		item := contentCutoverCase{
+			Name: read + " of a run whose source is gone", Route: read, Method: http.MethodGet,
+			Path:    version + "/references?from=" + url.QueryEscape(run),
+			Headers: http.Header{"X-Dispatch-User": {drivePerson}}, Status: http.StatusOK,
+		}
+		service.signers[item.Name] = contentCutoverSigner{method: item.Method, path: item.Path}
+		exported.Cases = append(exported.Cases, item)
+		exported.Routes = append(exported.Routes, read)
+	}
 	awaitSettledDocuments(t, database)
 	awaitBackgroundWrites(t, tour.served)
 	stop()
+	database.TextVersionsReachMargin = asOfReachMargin
+	fillOfflineTextVersionsPast(t, database, cut)
 	database.Pool.Close()
 	return exported
+}
+
+// contentCutoverRunWithoutItsSource is the address of a person's run whose answer was made from a document that is gone.
+func contentCutoverRunWithoutItsSource(t *testing.T, world *driveWorld) string {
+	t.Helper()
+	served := directServer(world.rig.deps)
+	document := emptyDocument(t, world.rig.handler, world.values["issue"], "What the answer found").ID
+	awaitSettled(t, world.raw, document)
+	run, err := served.recordGoingRequest(t.Context(), model.Actor{Kind: "user", ID: drivePerson}, world.values["project"], "Which words did the answer use?")
+	if err != nil {
+		t.Fatalf("record the run: %v", err)
+	}
+	if err := served.recordGoingSources(t.Context(), run.ID, []going.Hit{{Kind: "document", ID: document}}, nil, nil); err != nil {
+		t.Fatalf("record the document that run %s found: %v", run.ID, err)
+	}
+	if _, err := appendGoingEvent(t.Context(), world.raw.Pool, run.ID, going.Text("The words that the answer used.")); err != nil {
+		t.Fatalf("store the answer of run %s: %v", run.ID, err)
+	}
+	if removed := removeDocument(t, world.rig.handler, document); removed.Code >= http.StatusMultipleChoices {
+		t.Fatalf("remove the document that run %s found: %d %s", run.ID, removed.Code, removed.Body)
+	}
+	return "dispatch://" + graphstore.KindInteraction + "/" + run.ID
+}
+
+func contentCutoverPast(t *testing.T, world *driveWorld) asof.Cut {
+	t.Helper()
+	askedOwners := func(asked string) (issue, document string) {
+		t.Helper()
+		title := "Dated after the past moment, asked " + asked + " it"
+		issue = decodeBody[model.Issue](t, world.as(t, "alice", http.MethodPost, "/api/v1/issues", map[string]any{
+			"project": world.values["project"], "title": title, "force": true,
+		}, http.StatusCreated)).Key
+		document = createProjectDocument(t, world.rig.handler, world.values["project"], "asked-"+asked+".md", "# "+title+"\n").ID
+		for _, owner := range []string{"/api/v1/issues/" + issue, "/api/v1/artifacts/" + document} {
+			world.asSession(t, driveSession, http.MethodPost, owner+"/asks", map[string]any{
+				"question": "Is this asked " + asked + " the past moment?", "asked_of": drivePerson,
+			}, http.StatusCreated)
+		}
+		return issue, document
+	}
+	issue, document := askedOwners("before")
+	guide := "/api/v1/artifacts/" + world.values["guide"]
+	world.as(t, "alice", http.MethodPost, guide+"/comments", map[string]any{"body": "The guide as it stood at the past moment."}, http.StatusCreated)
+	world.asSession(t, driveSession, http.MethodPost, guide+"/asks", map[string]any{
+		"question": "Does the guide stand at the past moment?", "asked_of": drivePerson,
+	}, http.StatusCreated)
+	cut := databaseCut(t, world.raw)
+	awaitDatabasePast(t, world.raw, cut.Time())
+	seedExec(t, world.raw, "date the issue's states after the cut", `
+		update events set created_at = clock_timestamp() where issue_key = $1 and type = any($2)`, issue, asof.IssueStateTypes())
+	seedExec(t, world.raw, "date the document after the cut", `update artifacts set created_at = clock_timestamp() where id = $1`, document)
+	askedOwners("after")
+	return cut
 }
 
 func contentCutoverWorld(t, lifetime *testing.T, database *store.Store) (*driveWorld, *routeTour, map[string]string, func()) {
@@ -308,6 +407,16 @@ func contentCutoverWorld(t, lifetime *testing.T, database *store.Store) (*driveW
 				return
 			}
 			WriteJSON(w, http.StatusOK, map[string]string{"event_id": "content-cutover-envelope", "recipient": input.Target, "state": "connected"})
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/interests/unsubscribe":
+			var input struct {
+				Topics []string `json:"topics"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+				http.Error(w, "topics are required", http.StatusBadRequest)
+				return
+			}
+			// Each compared server is asked to end the same subscription, so the first request leaves it to the second.
+			WriteJSON(w, http.StatusOK, map[string][]string{"removed": input.Topics})
 		default:
 			listenerProxy.ServeHTTP(w, r)
 		}
@@ -324,7 +433,7 @@ func contentCutoverWorld(t, lifetime *testing.T, database *store.Store) (*driveW
 	pemText := fixtureAppPEM(lifetime)
 	entries := clocktest.New(time.Now())
 	handler, deps, served, stop := newStoppableTestServer(t, testServerOptions{
-		store: database, testHooks: true, searchItemsWorkerRuns: true, identityCache: identity.NewCache(entries),
+		store: database, testHooks: true, identityCache: identity.NewCache(entries),
 		app: &auth.AppConfig{ClientID: driveAppClientID, PEM: pemText}, githubAPIBase: githubServer.URL,
 		githubOAuth:  githuboauth.New(driveAppClientID, driveAppClientSecret, githubServer.URL, githubServer.URL),
 		brokerTokens: stubBrokerTokens(t, broker), envoyURL: listenerServer.URL, oidc: verifier,
@@ -339,7 +448,7 @@ func contentCutoverWorld(t, lifetime *testing.T, database *store.Store) (*driveW
 	seedPeople(t, database, drivePerson)
 	world.mintTokens(t)
 	tour := &routeTour{handler: handler, database: database, served: served, listener: listener, github: tourGit,
-		brokerTokens: broker, serviceTokens: issuer, rewriteModel: stand,
+		brokerTokens: broker, serviceTokens: issuer, rewriteModel: stand, exported: true,
 		personToken:    personalTokenOwnedBy(t, database, "alice", model.ScopePerson),
 		scopelessToken: personalTokenOwnedBy(t, database, "alice"), routes: map[string]apiRoute{}, statements: &statementCounter{},
 	}
@@ -353,7 +462,8 @@ func contentCutoverWorld(t, lifetime *testing.T, database *store.Store) (*driveW
 		t.Fatal(err)
 	}
 	environment := map[string]string{
-		"DISPATCH_AGENT_TOKEN": "agent-token", "DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_SETTLE_DELAY": "20ms",
+		"DISPATCH_SERVER_URL": testServerURL, "DISPATCH_AGENT_TOKEN": "agent-token",
+		"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_SETTLE_DELAY": "20ms",
 		"DISPATCH_TEST_EMBEDDER_OFF": "1", "DISPATCH_APP_CLIENT_ID": driveAppClientID,
 		"DISPATCH_APP_PEM_B64": pemText, "DISPATCH_GITHUB_API_BASE": githubServer.URL,
 		"DISPATCH_GITHUB_WEB_ORIGIN": githubServer.URL, "ENVOY_URL": listenerServer.URL, "ENVOY_ACCOUNT_TOKEN_FILE": tokenPath,
@@ -385,63 +495,10 @@ func contentCutoverPathValues(t *testing.T, route apiRoute, target string) map[s
 
 func contentCutoverVolatile(route apiRoute) []string {
 	var paths []string
-	if drive, found := readRowDrives[route.Method+" "+route.Pattern]; found {
-		for _, member := range drive.volatile {
-			paths = append(paths, member.path)
-		}
+	for _, member := range readRowDrives[route.Method+" "+route.Pattern].volatile {
+		paths = append(paths, member.path)
 	}
-	if route.Method == http.MethodGet {
-		slices.Sort(paths)
-		return slices.Compact(paths)
-	}
-	var visit func(reflect.Type, string, int)
-	visit = func(typ reflect.Type, path string, depth int) {
-		if typ == nil || depth > 12 {
-			return
-		}
-		for typ.Kind() == reflect.Pointer {
-			typ = typ.Elem()
-		}
-		if typ == reflect.TypeFor[time.Time]() {
-			if path != "" {
-				paths = append(paths, path)
-			}
-			return
-		}
-		switch typ.Kind() {
-		case reflect.Slice, reflect.Array:
-			visit(typ.Elem(), contentCutoverJoin(path, "*"), depth+1)
-		case reflect.Struct:
-			for index := range typ.NumField() {
-				field := typ.Field(index)
-				if field.PkgPath != "" {
-					continue
-				}
-				name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
-				if name == "-" {
-					continue
-				}
-				if field.Anonymous && name == "" {
-					visit(field.Type, path, depth+1)
-					continue
-				}
-				if name == "" {
-					name = field.Name
-				}
-				visit(field.Type, contentCutoverJoin(path, name), depth+1)
-			}
-		}
-	}
-	visit(reflect.TypeOf(route.shape().Response), "", 0)
-	slices.Sort(paths)
-	return slices.Compact(paths)
-}
-
-func contentCutoverJoin(parent, name string) string {
-	if parent == "" {
-		return name
-	}
-	return parent + "." + name
+	return paths
 }
 
 func contentCutoverCaptures(route apiRoute, index int) map[string]string {

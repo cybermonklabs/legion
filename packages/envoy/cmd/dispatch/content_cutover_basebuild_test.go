@@ -17,9 +17,9 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -33,9 +33,11 @@ import (
 	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/reearth/ygo/crdt"
 
-	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -43,11 +45,30 @@ import (
 
 const contentCutoverFixtureVariable = "DISPATCH_CONTENT_CUTOVER_FIXTURE_URL"
 
-const contentCutoverSession = "ses_content_cutover"
+const (
+	contentCutoverSession = "ses_content_cutover"
+	// The caller, who sees no hidden project, is the only one whose use of this agent is recorded.
+	contentCutoverOwnSession = "ses_content_cutover_own"
+)
+
+const (
+	contentCutoverHiddenProject = "CUTPRIVATE"
+	contentCutoverMissingIssue  = contentCutoverHiddenProject + "-999999"
+)
+
+// contentCutoverHiddenHolders are role holders of the census whose stored row belongs to a hidden project. Dispatch has
+// never seen the other holders that the same requests name.
+var contentCutoverHiddenHolders = []string{"ses-tour-tester", "ses-tour-tester-a"}
 
 const contentCutoverSpec = "# Cutover\n\n:::requirement{#public-row}\nCutoverneedle remains readable.\n:::\n"
 
+const contentCutoverOwnAddress = "-<the start of its id>"
+
 type contentCutoverCase struct {
+	// MainStatus is the main build's status where it differs from Status, which is then the candidate's alone
+	// (contentCutoverMainAnswer).
+	MainStatus int `json:"-"`
+
 	Name     string            `json:"name"`
 	Route    string            `json:"route"`
 	Method   string            `json:"method"`
@@ -58,6 +79,7 @@ type contentCutoverCase struct {
 	Volatile []string          `json:"volatile"`
 	Keyword  bool              `json:"keyword"`
 	Setup    bool              `json:"setup,omitempty"`
+	Past     bool              `json:"past,omitempty"`
 	Capture  map[string]string `json:"capture,omitempty"`
 }
 
@@ -105,16 +127,37 @@ type contentCutoverSeeds struct {
 	standalone, census contentCutoverSeed
 }
 
+// TestTheContentCutoverCensusAsksEachMountedRoute makes the census that the later tests of a run copy. Making it takes
+// more than half of the 60 seconds that a test has, so no comparison has the time to make its own.
+func TestTheContentCutoverCensusAsksEachMountedRoute(t *testing.T) {
+	storetest.OpenBuilt(t, contentCutoverCensus(t).built).Pool.Close()
+}
+
 // TestTheContentCutoverMatchesTheMainBuild compares the two builds while every stored row has its keys and the policies
 // judge each request of the candidate, with every project public and then beside private projects that the caller does
 // not see.
 func TestTheContentCutoverMatchesTheMainBuild(t *testing.T) {
 	seeds := prepareContentCutover(t)
-	for _, seed := range []contentCutoverSeed{seeds.standalone, seeds.census} {
-		for _, private := range []bool{false, true} {
-			contentCutoverCompareClones(t, seeds.builds, seed, contentCutoverState{private: private, filled: true})
-		}
+	public := contentCutoverCompareClones(t, seeds.builds, seeds.standalone, contentCutoverState{filled: true}, nil)
+	contentCutoverCompareClones(t, seeds.builds, seeds.standalone, contentCutoverState{private: true, filled: true}, public)
+	seeds.checkout.requireTree(t, seeds.head, "after the content comparison")
+}
+
+// contentCutoverCensusPublic is what the main build answered to the census while every project was public.
+var contentCutoverCensusPublic []httpAnswer
+
+func TestTheContentCutoverCensusMatchesTheMainBuild(t *testing.T) {
+	seeds := prepareContentCutover(t)
+	contentCutoverCensusPublic = contentCutoverCompareClones(t, seeds.builds, seeds.census, contentCutoverState{filled: true}, nil)
+	seeds.checkout.requireTree(t, seeds.head, "after the content comparison")
+}
+
+func TestTheContentCutoverCensusMatchesTheMainBuildBesideAHiddenProject(t *testing.T) {
+	if contentCutoverCensusPublic == nil {
+		t.Fatal("TestTheContentCutoverCensusMatchesTheMainBuild gave no answers of the main build: it runs before this test in the same process")
 	}
+	seeds := prepareContentCutover(t)
+	contentCutoverCompareClones(t, seeds.builds, seeds.census, contentCutoverState{private: true, filled: true}, contentCutoverCensusPublic)
 	seeds.checkout.requireTree(t, seeds.head, "after the content comparison")
 }
 
@@ -123,9 +166,14 @@ func TestTheContentCutoverMatchesTheMainBuild(t *testing.T) {
 // waits for an operator. Row security is off, and no project can be private then.
 func TestTheContentCutoverMatchesTheMainBuildOnTheDayOfTheRelease(t *testing.T) {
 	seeds := prepareContentCutover(t)
-	for _, seed := range []contentCutoverSeed{seeds.standalone, contentCutoverAtMainSchema(t, seeds.standalone, seeds.census)} {
-		contentCutoverCompareClones(t, seeds.builds, seed, contentCutoverState{})
-	}
+	contentCutoverCompareClones(t, seeds.builds, seeds.standalone, contentCutoverState{}, nil)
+	seeds.checkout.requireTree(t, seeds.head, "after the content comparison")
+}
+
+func TestTheContentCutoverCensusMatchesTheMainBuildOnTheDayOfTheRelease(t *testing.T) {
+	seeds := prepareContentCutover(t)
+	census := contentCutoverAtMainSchema(t, seeds.standalone, seeds.census)
+	contentCutoverCompareClones(t, seeds.builds, census, contentCutoverState{}, nil)
 	seeds.checkout.requireTree(t, seeds.head, "after the content comparison")
 }
 
@@ -145,11 +193,9 @@ func prepareContentCutover(t *testing.T) contentCutoverSeeds {
 			}
 		})
 	}
-	contentCutoverStartFixture(t)
 	if runfiles := os.Getenv("CONTENT_CUTOVER_BINARY_RUNFILES"); runfiles != "" {
 		t.Setenv("TEST_SRCDIR", runfiles)
 	}
-	fixtureURL := contentCutoverFixtureURL(t)
 	builds := prepareNamedBuilds(t)
 	checkout := openCheckout(t)
 	head, base := builds.build(t, headBuild), builds.build(t, baselineBuild)
@@ -166,29 +212,34 @@ func prepareContentCutover(t *testing.T) contentCutoverSeeds {
 
 	listener := contentCutoverListener(t)
 	standalone := &contentCutoverFixture{}
-	census := &contentCutoverFixture{}
 	return contentCutoverSeeds{
-		builds: builds, checkout: checkout, head: head.Commit,
+		builds: builds, checkout: checkout, head: head.Commit, census: contentCutoverCensus(t),
 		standalone: contentCutoverSeed{fixture: standalone, sockets: true, mainSchema: true, built: storetest.Built{
 			Key:  t.Name() + "/main-seeded/" + base.Commit,
 			From: storetest.Template1,
 			Build: func(ctx context.Context, databaseURL string) error {
-				process := builds.start(t, baselineBuild, databaseURL, dispatchOptions{Env: map[string]string{"ENVOY_URL": listener.URL}})
+				process := builds.start(t, baselineBuild, databaseURL, dispatchOptions{Env: map[string]string{"ENVOY_URL": listener.URL, blockIndexWakeSetting: "1"}})
 				defer stopProcess(t, process)
 				*standalone = seedContentCutover(t, process, databaseURL)
 				standalone.Env["ENVOY_URL"] = listener.URL
 				return nil
 			},
 		}},
-		census: contentCutoverSeed{fixture: census, built: storetest.Built{
-			Key:  t.Name() + "/mounted-census/" + head.Commit,
-			From: storetest.Template1,
-			Build: func(ctx context.Context, databaseURL string) error {
-				*census = contentCutoverLoadFixture(t, fixtureURL, databaseURL)
-				return nil
-			},
-		}},
 	}
+}
+
+// contentCutoverCensusFixture goes with the one census database of a run, whose template its first user makes.
+var contentCutoverCensusFixture contentCutoverFixture
+
+func contentCutoverCensus(t *testing.T) contentCutoverSeed {
+	return contentCutoverSeed{fixture: &contentCutoverCensusFixture, built: storetest.Built{
+		Key:  "content-cutover/mounted-census",
+		From: storetest.Template1,
+		Build: func(ctx context.Context, databaseURL string) error {
+			contentCutoverCensusFixture = contentCutoverLoadFixture(t, contentCutoverFixtureURL(t), databaseURL)
+			return contentCutoverSettle(ctx, t, databaseURL, contentCutoverCensusFixture.Env)
+		},
+	}}
 }
 
 func contentCutoverConnect(ctx context.Context, databaseURL string, work func(*pgx.Conn) error) error {
@@ -341,68 +392,6 @@ func requireContentCutoverKeysOwed(t *testing.T, databaseURL string) {
 	}
 }
 
-func contentCutoverStartFixture(t *testing.T) {
-	t.Helper()
-	binary := os.Getenv("CONTENT_CUTOVER_API_FIXTURE_BINARY")
-	if binary == "" {
-		return
-	}
-	if strings.TrimSpace(os.Getenv(contentCutoverFixtureVariable)) != "" {
-		t.Fatal("the declared API fixture and an external fixture URL cannot both own the content comparison")
-	}
-	directory := t.TempDir()
-	output := filepath.Join(directory, "fixture.env")
-	cmd := exec.Command(binary, "-test.run=^TestContentCutoverFixtureService$", "-test.v")
-	cmd.Dir = filepath.Join("..", "..", "internal", "dispatch", "api")
-	for _, entry := range os.Environ() {
-		name, _, _ := strings.Cut(entry, "=")
-		if name != "TEST_SRCDIR" && name != "TEST_WORKSPACE" && name != "RUNFILES_DIR" {
-			cmd.Env = append(cmd.Env, entry)
-		}
-	}
-	cmd.Env = append(cmd.Env, "DISPATCH_CONTENT_CUTOVER_FIXTURE_ENV_FILE="+output, "DISPATCH_TEST_LAZY_TEMPLATES=1", "GO_TEST_WRAP=0")
-	fixture := cmdtest.Start(t, "the content comparison API fixture", cmd)
-	prefix := "content cutover fixture ready:"
-	testwait.UntilChanged(t, "the declared API fixture to publish its loopback address", func() (string, bool, <-chan struct{}) {
-		text, changed := fixture.Output.Snapshot()
-		select {
-		case <-fixture.Exited:
-			t.Fatalf("the API fixture exited before readiness:\n%s", text)
-		default:
-		}
-		return text, strings.Contains(text, prefix), changed
-	})
-	raw, err := os.ReadFile(output)
-	if err != nil {
-		t.Fatalf("read the API fixture address: %v", err)
-	}
-	address, found := strings.CutPrefix(strings.TrimSpace(string(raw)), contentCutoverFixtureVariable+"=")
-	if !found {
-		t.Fatalf("the API fixture wrote no address: %q", raw)
-	}
-	t.Setenv(contentCutoverFixtureVariable, address)
-	t.Cleanup(func() {
-		request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, address+"/shutdown", nil)
-		if err != nil {
-			t.Error(err)
-			return
-		}
-		response, err := dispatchTestClient.Do(request)
-		if err != nil {
-			t.Errorf("shut down the API fixture: %v", err)
-			return
-		}
-		_ = response.Body.Close()
-		if response.StatusCode != http.StatusNoContent {
-			t.Errorf("the API fixture shutdown answered %d", response.StatusCode)
-		}
-		testwait.Receive(t, "the API fixture to end after shutdown", fixture.Exited)
-		if !fixture.Cmd.ProcessState.Success() {
-			t.Errorf("the API fixture failed:\n%s", fixture.Output.String())
-		}
-	})
-}
-
 func contentCutoverFixtureURL(t *testing.T) string {
 	t.Helper()
 	raw := strings.TrimSpace(os.Getenv(contentCutoverFixtureVariable))
@@ -497,7 +486,9 @@ func contentCutoverRequireCensus(t *testing.T, fixture contentCutoverFixture) {
 	t.Logf("mounted content census: %d routes, %d behavioral cases", len(fixture.Routes), len(fixture.Cases))
 }
 
-func contentCutoverCompareClones(t *testing.T, builds *namedBuildRun, seed contentCutoverSeed, state contentCutoverState) {
+// contentCutoverCompareClones compares the two builds on copies of the seed in the state given, and gives the main build's
+// answers. For a state beside hidden projects, public is what the main build answered while every project was public.
+func contentCutoverCompareClones(t *testing.T, builds *namedBuildRun, seed contentCutoverSeed, state contentCutoverState, public []httpAnswer) []httpAnswer {
 	t.Helper()
 	stateSeed := seed.built
 	if state.private {
@@ -509,14 +500,20 @@ func contentCutoverCompareClones(t *testing.T, builds *namedBuildRun, seed conte
 					if _, err := connection.Exec(ctx, `
 						insert into people (email, member_kind) values ('cutover-other@example.com', 'full') on conflict do nothing;
 						insert into projects (key, name, default_assignee, owner, visibility)
-						values ('CUTOTHER', 'Unrelated private project', 'cutover-other@example.com', 'cutover-other@example.com', 'private')
+						values ('CUTOTHER', 'Unrelated private project', 'cutover-other@example.com', 'cutover-other@example.com', 'private');
+						insert into project_rank_orders (project_key, rank_order) values ('CUTOTHER', 'one_board_order')
+						on conflict (project_key) do update set rank_order = excluded.rank_order
 					`); err != nil {
 						return fmt.Errorf("seed the unrelated private project: %w", err)
 					}
 					if seed.sockets {
-						if _, err := connection.Exec(ctx, `update projects set owner = 'cutover-other@example.com', visibility = 'private' where key = 'CUTPRIVATE'`); err != nil {
+						if _, err := connection.Exec(ctx, `update projects set owner = 'cutover-other@example.com', visibility = 'private' where key = $1`, contentCutoverHiddenProject); err != nil {
 							return fmt.Errorf("hide the parent-write target: %w", err)
 						}
+						return nil
+					}
+					if _, err := connection.Exec(ctx, `insert into agent_sessions (id, project_key) select unnest($1::text[]), 'CUTOTHER'`, contentCutoverHiddenHolders); err != nil {
+						return fmt.Errorf("place role holders in the hidden project: %w", err)
 					}
 					return nil
 				})
@@ -526,18 +523,48 @@ func contentCutoverCompareClones(t *testing.T, builds *namedBuildRun, seed conte
 	var baseline contentCutoverObservation
 	for _, role := range []buildRole{baselineBuild, headBuild} {
 		opened := stateSeed
-		if role == headBuild && state.filled && seed.mainSchema {
+		if role == headBuild && state.filled {
 			opened = contentCutoverFilled(stateSeed)
 		}
 		database := storetest.OpenBuilt(t, opened)
 		databaseURL := database.Pool.Config().ConnString()
 		if role == headBuild && state.filled {
 			storetest.TurnRowSecurityOn(t, database)
+			if seed.sockets {
+				if _, err := store.RecordSessionUse(t.Context(), database.Pool, store.SessionUse{Session: contentCutoverOwnSession, Person: dispatchTestLogin}); err != nil {
+					t.Fatalf("record the caller's use of its agent: %v", err)
+				}
+			}
 		}
 		database.Pool.Close()
 		drives := slices.Clone(seed.fixture.Cases)
-		if seed.sockets && state.private {
-			drives = append(drives, contentCutoverHiddenWrites(seed.fixture.Values)...)
+		slices.SortStableFunc(drives, func(a, b contentCutoverCase) int {
+			switch first, second := contentCutoverAcknowledgement(a), contentCutoverAcknowledgement(b); {
+			case first == second:
+				return 0
+			case first:
+				return -1
+			default:
+				return 1
+			}
+		})
+		if seed.sockets {
+			if state.private {
+				drives = append(drives, contentCutoverHiddenWrites(seed.fixture.Values)...)
+			} else {
+				drives = append(drives, contentCutoverMissingComments()...)
+			}
+		}
+		if state.private {
+			for index := range drives {
+				drive := &drives[index]
+				if status := contentCutoverBesideHidden[drive.Route].mainStatus; status != 0 {
+					drive.MainStatus = status
+				}
+				if slices.Contains(contentCutoverEveryProject, drive.Route) {
+					drive.Status = http.StatusNotFound
+				}
+			}
 		}
 		observation := contentCutoverRun(t, builds, role, databaseURL, *seed.fixture, drives, seed.sockets)
 		if role == baselineBuild {
@@ -545,7 +572,16 @@ func contentCutoverCompareClones(t *testing.T, builds *namedBuildRun, seed conte
 			continue
 		}
 		for index, drive := range drives {
-			contentCutoverSameAnswer(t, state.String()+"/"+drive.Name, drive, baseline.Answers[index], observation.Answers[index])
+			var want httpAnswer
+			if beside, named := contentCutoverBesideHidden[drive.Route]; named && state.private {
+				want = contentCutoverBesideAnswer(t, seed, beside, public[index])
+			} else {
+				want = contentCutoverMainAnswer(t, drives, baseline.Answers, index)
+			}
+			contentCutoverSameAnswer(t, state.String()+"/"+drive.Name, drive, want, observation.Answers[index])
+		}
+		if seed.sockets && state.private {
+			contentCutoverHiddenAsMissing(t, state.String(), seed.fixture.Values["hidden"], drives, observation.Answers)
 		}
 		if !reflect.DeepEqual(baseline.Frames, observation.Frames) || !slices.Equal(baseline.Room, observation.Room) || !maps.Equal(baseline.Reads, observation.Reads) {
 			t.Errorf("%s socket behavior differs: main frames=%s room=%q reads=%v; candidate frames=%s room=%q reads=%v", state,
@@ -555,41 +591,115 @@ func contentCutoverCompareClones(t *testing.T, builds *namedBuildRun, seed conte
 			requireContentCutoverKeysOwed(t, databaseURL)
 		}
 	}
+	return baseline.Answers
+}
+
+// contentCutoverAwaitWindows waits until the process's first block-index pass has given every stored text its embedding
+// windows: a block's answer states whether it has one.
+func contentCutoverAwaitWindows(t *testing.T, databaseURL string) {
+	t.Helper()
+	if err := contentCutoverConnect(t.Context(), databaseURL, func(connection *pgx.Conn) error {
+		testwait.Until(t, "the block index to give every text its embedding windows", func() ([]string, bool) {
+			owed, err := refs.DocumentsOwedWindows(t.Context(), connection, "", 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, kind := range []refs.ItemKind{refs.ItemComment, refs.ItemMessage, refs.ItemAsk} {
+				items, err := refs.ItemsOwedWindows(t.Context(), connection, kind, "", 1)
+				if err != nil {
+					t.Fatal(err)
+				}
+				owed = append(owed, items...)
+			}
+			return owed, len(owed) == 0
+		})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// contentCutoverSettle runs the main build's server on the census until it has done the work that a server does on its
+// own there, so that both compared servers start from the same settled copy and do none of it between two requests.
+func contentCutoverSettle(ctx context.Context, t *testing.T, databaseURL string, env map[string]string) error {
+	t.Helper()
+	binary, err := releaseBinary(baselineBuild.what, baselineBuild.release, baselineBuild.variable)
+	if err != nil {
+		return err
+	}
+	env = maps.Clone(env)
+	env[blockIndexWakeSetting] = "1"
+	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: binary, SigningKey: previousBuildSigningKey, Env: env})
+	defer stopProcess(t, process)
+	process.waitHealthy(t)
+	return contentCutoverConnect(ctx, databaseURL, func(connection *pgx.Conn) error {
+		if _, err := connection.Exec(ctx, `select pg_notify($1, '')`, blockIndexTestWakeChannel); err != nil {
+			return fmt.Errorf("wake the block index: %w", err)
+		}
+		contentCutoverAwaitWindows(t, databaseURL)
+		testwait.Until(t, "the main build's server to rank every project and publish every check state", func() ([2]int, bool) {
+			var owed [2]int
+			if err := connection.QueryRow(t.Context(), `
+				select (select count(*) from projects p where not exists (
+				            select from project_rank_orders r where r.project_key = p.key and r.rank_order = 'one_board_order')),
+				       (select count(*) from check_states_owed where failures = 0 and due_at <= now())
+				     + (select count(*) from check_states where event_seq = 0) + (select count(*) from check_state_sets where event_seq = 0)
+			`).Scan(&owed[0], &owed[1]); err != nil {
+				t.Fatal(err)
+			}
+			return owed, owed == [2]int{}
+		})
+		// The import of architecture files falls on a five-minute clock, so its period is recorded as served for a day.
+		if _, err := connection.Exec(ctx, `
+			insert into duty_passes (lease, boundary, period_ns) values ('architecture-import', now() + interval '1 day', $1)
+			on conflict (lease) do update set boundary = excluded.boundary, period_ns = excluded.period_ns
+		`, duty.LeasePeriod(architecture.SyncInterval).Nanoseconds()); err != nil {
+			return fmt.Errorf("record the architecture import as done: %w", err)
+		}
+		return nil
+	})
+}
+
+func contentCutoverAcknowledgement(drive contentCutoverCase) bool {
+	return strings.HasPrefix(drive.Route, "PUT ") && strings.HasSuffix(drive.Route, "/privacy-state/acks/{store}")
+}
+
+// contentCutoverCancelPreparations ends each change of a project to private that the fixture left open for a store's
+// acknowledgement: while one is open, every caller is answered under the rules of a private project.
+func contentCutoverCancelPreparations(t *testing.T, databaseURL string) {
+	t.Helper()
+	if err := contentCutoverConnect(t.Context(), databaseURL, func(connection *pgx.Conn) error {
+		_, err := connection.Exec(t.Context(), `
+			insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at)
+			select project_key, revision + 1, 'cancelled', asked_by, now()
+			from (select distinct on (project_key) * from project_privacy_preparations order by project_key, revision desc) latest
+			where state = 'preparing'`)
+		return err
+	}); err != nil {
+		t.Fatalf("cancel the fixture's privacy preparations: %v", err)
+	}
 }
 
 func contentCutoverRun(t *testing.T, builds *namedBuildRun, role buildRole, databaseURL string, fixture contentCutoverFixture, drives []contentCutoverCase, sockets bool) contentCutoverObservation {
 	t.Helper()
+	made := contentCutoverBefore(t, databaseURL, role)
 	proxy, recorded := contentCutoverRecordSQL(t, databaseURL)
-	options := dispatchOptions{Env: maps.Clone(fixture.Env)}
-	if !sockets {
-		if options.Env == nil {
-			options.Env = map[string]string{}
-		}
-		reservation, err := net.Listen("tcp4", "127.0.0.1:0")
-		if err != nil {
-			t.Fatalf("reserve the content comparison's HTTP address: %v", err)
-		}
-		options.BindPort = reservation.Addr().(*net.TCPAddr).Port
-		if err := reservation.Close(); err != nil {
-			t.Fatal(err)
-		}
-		origin := "http://127.0.0.1:" + strconv.Itoa(options.BindPort)
-		if previous := options.Env["DISPATCH_PROOF_ORIGINS"]; previous != "" {
-			options.Env["DISPATCH_PROOF_ORIGINS"] = previous + "," + origin
-		} else {
-			options.Env["DISPATCH_PROOF_ORIGINS"] = origin
-		}
-	}
-	process := builds.start(t, role, proxy, options)
+	process := builds.start(t, role, proxy, dispatchOptions{Env: maps.Clone(fixture.Env)})
 	defer stopProcess(t, process)
 	builds.build(t, role).requireRecordedBinary(t)
+	contentCutoverAwaitWindows(t, databaseURL)
 	values := maps.Clone(fixture.Values)
 	if values == nil {
 		values = map[string]string{}
 	}
 	captured := map[string]any{}
 	observation := contentCutoverObservation{}
+	preparing := true
 	for _, drive := range drives {
+		if preparing && !contentCutoverAcknowledgement(drive) {
+			contentCutoverCancelPreparations(t, databaseURL)
+			preparing = false
+		}
 		path := contentCutoverExpand(t, drive.Path, values)
 		body := contentCutoverExpand(t, drive.Body, values)
 		header := drive.Headers.Clone()
@@ -602,7 +712,7 @@ func contentCutoverRun(t *testing.T, builds *namedBuildRun, role buildRole, data
 			}
 		}
 		if !sockets {
-			fresh := contentCutoverFreshHeaders(t, drive.Name, drive.Method, process.url(path))
+			fresh := contentCutoverFreshHeaders(t, drive.Name, drive.Method, path)
 			for key, entries := range fresh {
 				header[http.CanonicalHeaderKey(key)] = entries
 			}
@@ -616,13 +726,20 @@ func contentCutoverRun(t *testing.T, builds *namedBuildRun, role buildRole, data
 		}
 		answer := process.send(t, drive.Method, path, body, header)
 		contentCutoverKeep(t, builds, role, drive.Method, path, answer)
-		if answer.status != drive.Status {
-			t.Fatalf("%s %s: %s %s answered %s, want independently specified status %d", role.name, drive.Name, drive.Method, path, answer, drive.Status)
+		want := drive.Status
+		if role == baselineBuild && drive.MainStatus != 0 {
+			want = drive.MainStatus
+		}
+		if answer.status != want {
+			t.Fatalf("%s %s: %s %s answered %s, want independently specified status %d", role.name, drive.Name, drive.Method, path, answer, want)
 		}
 		if restoreFinished != nil {
 			restoreFinished(answer)
 		}
-		if len(drive.Capture) != 0 {
+		if drive.Past && contentCutoverListsNothing(answer.body) {
+			t.Errorf("%s %s: %s %s lists nothing, so its comparison proves nothing: %s", role.name, drive.Name, drive.Method, path, answer)
+		}
+		if len(drive.Capture) != 0 && answer.status == drive.Status {
 			var decoded any
 			if err := json.Unmarshal(answer.body, &decoded); err != nil {
 				t.Fatalf("decode captures for %s: %v", drive.Name, err)
@@ -649,7 +766,14 @@ func contentCutoverRun(t *testing.T, builds *namedBuildRun, role buildRole, data
 		observation.Answers = append(observation.Answers, answer)
 	}
 	for index, drive := range drives {
-		observation.Answers[index].body = contentCutoverCanonical(t, drive, observation.Answers[index].body, captured)
+		answer := &observation.Answers[index]
+		answer.body = contentCutoverCanonical(t, drive, answer.body, captured, made)
+		answer.header = answer.header.Clone()
+		for _, lines := range answer.header {
+			for line, text := range lines {
+				lines[line] = made.text(contentCutoverReplaceCaptured(text, captured).(string))
+			}
+		}
 	}
 	if sockets {
 		observation.Frames, observation.Room, observation.Reads = contentCutoverSockets(t, process, databaseURL, fixture.Values, recorded)
@@ -658,6 +782,24 @@ func contentCutoverRun(t *testing.T, builds *namedBuildRun, role buildRole, data
 		t.Fatalf("the %s process's SQL recording was incomplete: %v", role.name, failures)
 	}
 	return observation
+}
+
+func contentCutoverListsNothing(body []byte) bool {
+	var value any
+	if json.Unmarshal(body, &value) != nil {
+		return false
+	}
+	if page, ok := value.(map[string]any); ok {
+		for _, member := range []string{"items", "results", "asks"} {
+			if listed, found := page[member]; found {
+				rows, _ := listed.([]any)
+				return len(rows) == 0
+			}
+		}
+		return false
+	}
+	rows, ok := value.([]any)
+	return ok && len(rows) == 0
 }
 
 func contentCutoverRestoreRoute(route string) bool {
@@ -715,8 +857,6 @@ func contentCutoverRestoreControl(t *testing.T, builds *namedBuildRun, role buil
 			t.Fatalf("restore %s changed domain state:\nbefore: %s\nafter: %s", path, before, after)
 		}
 		drive := contentCutoverCase{Name: "the same artifact before and after its refused restore", Route: "GET " + target}
-		beforeRead.body = contentCutoverCanonical(t, drive, beforeRead.body, nil)
-		afterRead.body = contentCutoverCanonical(t, drive, afterRead.body, nil)
 		contentCutoverSameAnswer(t, drive.Name, drive, beforeRead, afterRead)
 		if err := connection.Close(context.Background()); err != nil {
 			t.Fatal(err)
@@ -724,9 +864,9 @@ func contentCutoverRestoreControl(t *testing.T, builds *namedBuildRun, role buil
 	}
 }
 
-func contentCutoverFreshHeaders(t *testing.T, name, method, target string) http.Header {
+func contentCutoverFreshHeaders(t *testing.T, name, method, path string) http.Header {
 	t.Helper()
-	body, err := json.Marshal(map[string]string{"name": name, "method": method, "url": target})
+	body, err := json.Marshal(map[string]string{"name": name, "method": method, "path": path})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -837,7 +977,7 @@ func contentCutoverDrop(value any, path []string) {
 	}
 }
 
-func contentCutoverCanonical(t *testing.T, drive contentCutoverCase, raw []byte, captured map[string]any) []byte {
+func contentCutoverCanonical(t *testing.T, drive contentCutoverCase, raw []byte, captured map[string]any, made contentCutoverMade) []byte {
 	t.Helper()
 	if contentCutoverRestoreRoute(drive.Route) && drive.Status == http.StatusConflict {
 		return slices.Clone(raw)
@@ -847,12 +987,12 @@ func contentCutoverCanonical(t *testing.T, drive contentCutoverCase, raw []byte,
 		if len(drive.Volatile) != 0 || drive.Keyword || len(drive.Capture) != 0 {
 			t.Fatalf("%s requires JSON normalization but answered %q: %v", drive.Name, raw, err)
 		}
-		return raw
+		return []byte(made.text(string(raw)))
 	}
 	for _, path := range drive.Volatile {
 		contentCutoverDrop(value, strings.Split(path, "."))
 	}
-	value = contentCutoverReplaceCaptured(value, captured)
+	value = made.value("", contentCutoverReplaceCaptured(value, captured))
 	if drive.Keyword {
 		object, ok := value.(map[string]any)
 		if !ok {
@@ -913,29 +1053,345 @@ func contentCutoverReplaceCaptured(value any, captured map[string]any) any {
 	return value
 }
 
+const contentCutoverUUID = `[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`
+
+var (
+	contentCutoverIDs   = regexp.MustCompile(contentCutoverUUID)
+	contentCutoverTimes = regexp.MustCompile(`\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(Z|[+-]\d\d:\d\d)`)
+)
+
+// contentCutoverMade tells the values that a run makes itself from those that its database held before. Each run makes
+// other times, ids and event ids, so those get a name, and every value from before is compared as it is.
+type contentCutoverMade struct {
+	began     time.Time
+	lastEvent int64
+	held      map[string]bool // each uuid of a row
+	main      bool
+}
+
+func contentCutoverBefore(t *testing.T, databaseURL string, role buildRole) contentCutoverMade {
+	t.Helper()
+	made := contentCutoverMade{held: map[string]bool{}, main: role == baselineBuild}
+	if err := contentCutoverConnect(t.Context(), databaseURL, func(connection *pgx.Conn) error {
+		var ids string
+		if err := connection.QueryRow(t.Context(), `
+			select clock_timestamp(), (select coalesce(max(id), 0) from events),
+			       string_agg(format('select %1$I::text from %2$s where %1$I::text ~ %3$L', a.attname, c.oid::regclass, $1::text), ' union ')
+			  from pg_attribute a join pg_class c on c.oid = a.attrelid
+			 where c.relkind = 'r' and c.relnamespace = 'public'::regnamespace and a.attnum > 0 and not a.attisdropped
+			   and a.atttypid in ('uuid'::regtype, 'text'::regtype)`, "^"+contentCutoverUUID+"$").Scan(&made.began, &made.lastEvent, &ids); err != nil {
+			return err
+		}
+		rows, err := connection.Query(t.Context(), ids)
+		if err != nil {
+			return err
+		}
+		held, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		for _, id := range held {
+			made.held[id] = true
+		}
+		return err
+	}); err != nil {
+		t.Fatalf("read what the database holds before the run: %v", err)
+	}
+	return made
+}
+
+func (made contentCutoverMade) text(text string) string {
+	text = contentCutoverIDs.ReplaceAllStringFunc(text, func(id string) string {
+		if made.held[id] {
+			return id
+		}
+		return "<an id of this run>"
+	})
+	return contentCutoverTimes.ReplaceAllStringFunc(text, func(moment string) string {
+		if at, err := time.Parse(time.RFC3339Nano, moment); err != nil || at.Before(made.began) {
+			return moment
+		}
+		return "<a time of this run>"
+	})
+}
+
+func (made contentCutoverMade) value(member string, value any) any {
+	const event = "<an event of this run>"
+	switch typed := value.(type) {
+	case map[string]any:
+		if made.main {
+			// Only the candidate stores the project of a changed reference, for the listener, and its own answers leave it out.
+			contentCutoverDrop(typed["references_changed"], []string{"*", "project"})
+		}
+		if id, _ := typed["id"].(string); contentCutoverIDs.MatchString(id) && !made.held[id] {
+			for _, name := range []string{"slug", "ref_key"} {
+				if address, ok := typed[name].(string); ok && strings.HasSuffix(address, "-"+id[:8]) {
+					typed[name] = strings.TrimSuffix(address, "-"+id[:8]) + contentCutoverOwnAddress
+				}
+			}
+		}
+		for name, child := range typed {
+			if name == "id" && typed["type"] != nil && typed["actor"] != nil {
+				typed[name] = made.value("event_id", child)
+				continue
+			}
+			typed[name] = made.value(name, child)
+		}
+	case []any:
+		for index, child := range typed {
+			typed[index] = made.value(member, child)
+		}
+	case string:
+		if number, _, found := strings.Cut(typed, "."); found && member == "cursor" {
+			if id, err := strconv.ParseInt(number, 10, 64); err == nil && id > made.lastEvent {
+				return event
+			}
+		}
+		return made.text(typed)
+	case float64:
+		if (member == "event_ids" || strings.HasSuffix(member, "event_id")) && typed > float64(made.lastEvent) {
+			return event
+		}
+	}
+	return value
+}
+
+// contentCutoverMainAnswer is what the candidate must answer to a drive: the main build's own answer, except for a
+// comment on an issue that the caller may not see or that is missing. The candidate refuses that path before it reads
+// the body or claims the key, so every body gets the main build's answer to a good one, and no key comes back.
+func contentCutoverMainAnswer(t *testing.T, drives []contentCutoverCase, answers []httpAnswer, index int) httpAnswer {
+	t.Helper()
+	if drives[index].MainStatus == 0 {
+		return answers[index]
+	}
+	good := slices.IndexFunc(drives, func(drive contentCutoverCase) bool {
+		return drive.Path == drives[index].Path && drive.MainStatus == drive.Status
+	})
+	if good < 0 {
+		t.Fatalf("%s has no drive with a good body", drives[index].Name)
+	}
+	answer := answers[good]
+	answer.header = answer.header.Clone()
+	answer.header.Del("Idempotency-Key")
+	return answer
+}
+
+// contentCutoverEveryProject are the reads that both builds refuse to a caller from whom a project is hidden.
+var contentCutoverEveryProject = []string{"GET /api/v1/search/coverage", "GET /api/v2/search-coverage"}
+
+// contentCutoverBeside is what the candidate answers to one route beside a hidden project: the main build's answer from
+// while every project was public, changed only as withhold does.
+type contentCutoverBeside struct {
+	mainStatus int // how the main build refuses the case beside a hidden project, where it does
+	withhold   func(t *testing.T, seed contentCutoverSeed, answer any) any
+}
+
+// contentCutoverBesideHidden holds the routes that answer otherwise than the main build does beside a hidden project. The
+// main build tells every caller of the hidden project, and hides every agent of no project together with its messages.
+var contentCutoverBesideHidden = map[string]contentCutoverBeside{
+	"GET /api/v1/projects":                                   {},
+	"GET /api/v2/projects":                                   {},
+	"GET /api/v1/settings/project-default-assignees":         {},
+	"GET /api/v1/events/log":                                 {withhold: contentCutoverWithoutHiddenEvents},
+	"GET /api/v2/events":                                     {withhold: contentCutoverWithoutHiddenEvents},
+	"GET /api/v1/agents":                                     {withhold: contentCutoverUntitled},
+	"GET /api/v2/agents":                                     {withhold: contentCutoverUntitled},
+	"GET /api/v1/agents/states":                              {withhold: contentCutoverUntitled},
+	"GET /api/v2/agents/states":                              {withhold: contentCutoverUntitled},
+	"GET /api/v1/agents/known":                               {withhold: contentCutoverUntitled},
+	"GET /api/v2/known-sessions":                             {withhold: contentCutoverUntitled},
+	"POST /api/v1/agents/{session_id}/artifacts":             {mainStatus: http.StatusNotFound, withhold: contentCutoverAtOwnAddress},
+	"POST /api/v2/agents/{session_id}/artifacts":             {mainStatus: http.StatusNotFound, withhold: contentCutoverAtOwnAddress},
+	"POST /api/v1/messages/{id}/deliveries/{attempt}/accept": {mainStatus: http.StatusNotFound},
+	"PUT /api/v2/messages/{id}/deliveries/{attempt}/state":   {mainStatus: http.StatusNotFound},
+	"POST /api/v2/definitions":                               {withhold: contentCutoverWithoutReaderWords},
+	"PUT /api/v1/issues/{key}/role-holders":                  {withhold: contentCutoverWithoutHiddenHolders},
+	"PUT /api/v2/issues/{key}/role-holder-set":               {withhold: contentCutoverWithoutHiddenHolders},
+	"PUT /api/v2/issues/{key}/role-holder-session-set":       {withhold: contentCutoverWithoutHiddenHolders},
+}
+
+// contentCutoverListed is the rows of an answer that is a list, or that holds one under the member given.
+func contentCutoverListed(t *testing.T, answer any, members ...string) []any {
+	t.Helper()
+	if rows, ok := answer.([]any); ok {
+		return rows
+	}
+	for _, member := range members {
+		if rows, ok := contentCutoverAt(answer, []string{member}); ok {
+			listed, _ := rows.([]any)
+			return listed
+		}
+	}
+	t.Fatalf("the main build's answer lists nothing under %v: %v", members, answer)
+	return nil
+}
+
+func contentCutoverWithoutHiddenEvents(t *testing.T, seed contentCutoverSeed, answer any) any {
+	t.Helper()
+	events := contentCutoverListed(t, answer, "items")
+	held := len(events)
+	events = slices.DeleteFunc(events, func(event any) bool {
+		project, _ := contentCutoverAt(event, []string{"project"})
+		return project == contentCutoverHiddenProject
+	})
+	if seed.sockets && len(events) == held {
+		t.Errorf("the main build lists no event of %s, so the comparison proves nothing about them", contentCutoverHiddenProject)
+	}
+	if page, paged := answer.(map[string]any); paged {
+		page["items"] = events
+		return page
+	}
+	return events
+}
+
+// contentCutoverUntitled takes away what tells an agent's work, its title and where it runs: the work of an agent of no
+// project can have been in a hidden one. The caller's own agent keeps both.
+func contentCutoverUntitled(t *testing.T, _ contentCutoverSeed, answer any) any {
+	t.Helper()
+	withheld := 0
+	for _, listed := range contentCutoverListed(t, answer, "items", "sessions") {
+		agent := listed.(map[string]any)
+		switch _, placed := agent["dir"]; {
+		case agent["title"] == nil:
+			t.Errorf("the main build gives no title of %v, so the comparison proves nothing about it", agent["session_id"])
+		case agent["session_id"] == contentCutoverOwnSession:
+		case placed:
+			agent["title"], agent["dir"], agent["machine_id"], agent["host"] = "", "", "", ""
+			withheld++
+		default:
+			agent["title"] = nil
+			withheld++
+		}
+	}
+	if withheld == 0 {
+		t.Errorf("the main build lists no agent of no project, so the comparison proves nothing about them: %v", answer)
+	}
+	return answer
+}
+
+// contentCutoverWithoutReaderWords leaves out the words that a reader used in other projects: others read the text that
+// the model writes.
+func contentCutoverWithoutReaderWords(t *testing.T, _ contentCutoverSeed, answer any) any {
+	t.Helper()
+	definition := answer.(map[string]any)
+	given := contentCutoverListed(t, answer, "inputs")
+	kept := slices.DeleteFunc(slices.Clone(given), func(input any) bool { return input == "reader_words" })
+	if len(kept) == len(given) {
+		t.Errorf("the main build gives the model no reader's words, so the comparison proves nothing about them: %v", given)
+	}
+	definition["inputs"] = kept
+	return definition
+}
+
+// contentCutoverAtOwnAddress gives an upload the address that ends with the start of its own id: the file goes to an
+// agent that Dispatch has never seen, and the next free address would tell whether a hidden one holds a file of that name.
+func contentCutoverAtOwnAddress(t *testing.T, _ contentCutoverSeed, answer any) any {
+	t.Helper()
+	uploaded, _ := contentCutoverAt(answer, []string{"artifact"})
+	artifact, ok := uploaded.(map[string]any)
+	if !ok {
+		t.Fatalf("the main build uploads no file: %v", answer)
+	}
+	for _, member := range []string{"slug", "ref_key"} {
+		artifact[member] = fmt.Sprint(artifact[member], contentCutoverOwnAddress)
+	}
+	return answer
+}
+
+func contentCutoverWithoutHiddenHolders(t *testing.T, _ contentCutoverSeed, answer any) any {
+	t.Helper()
+	set := answer.(map[string]any)
+	holders := contentCutoverListed(t, answer, "holders")
+	seen := slices.DeleteFunc(slices.Clone(holders), func(holder any) bool {
+		session, _ := contentCutoverAt(holder, []string{"session"})
+		name, _ := session.(string)
+		return slices.Contains(contentCutoverHiddenHolders, name)
+	})
+	if len(seen) == len(holders) || len(seen) == 0 {
+		t.Errorf("the main build must list a hidden holder and one that Dispatch has never seen: %v", holders)
+	}
+	set["holders"] = seen
+	return set
+}
+
+// contentCutoverBesideAnswer is the main build's answer from while every project was public, changed as a hidden project
+// changes the candidate's.
+func contentCutoverBesideAnswer(t *testing.T, seed contentCutoverSeed, beside contentCutoverBeside, public httpAnswer) httpAnswer {
+	t.Helper()
+	if beside.withhold == nil {
+		return public
+	}
+	var answer any
+	if err := json.Unmarshal(public.body, &answer); err != nil {
+		t.Fatalf("decode the main build's answer: %v: %s", err, public)
+	}
+	encoded, err := json.Marshal(beside.withhold(t, seed, answer))
+	if err != nil {
+		t.Fatal(err)
+	}
+	public.body = encoded
+	return public
+}
+
+// contentCutoverHeaders is every header of an answer with all its lines. Date is the time, and Content-Length and Etag
+// follow the raw bytes, which differ wherever the compared bodies are allowed to.
+func contentCutoverHeaders(header http.Header) map[string]string {
+	headers := map[string]string{}
+	for name, lines := range header {
+		if !slices.Contains([]string{"Date", "Content-Length", "Etag"}, name) {
+			headers[name] = strings.Join(lines, ", ")
+		}
+	}
+	return headers
+}
+
 func contentCutoverSameAnswer(t *testing.T, name string, drive contentCutoverCase, baseline, candidate httpAnswer) {
 	t.Helper()
-	for _, header := range []string{"Content-Type", "Content-Disposition", "Cache-Control", "Vary"} {
-		if baseline.header.Get(header) != candidate.header.Get(header) {
-			t.Errorf("%s %s differs: main %q, candidate %q", name, header, baseline.header.Get(header), candidate.header.Get(header))
-		}
+	if want, got := contentCutoverHeaders(baseline.header), contentCutoverHeaders(candidate.header); !maps.Equal(want, got) {
+		t.Errorf("%s headers differ:\nmain: %q\ncandidate: %q", name, want, got)
 	}
 	if baseline.status != candidate.status || !bytes.Equal(baseline.body, candidate.body) {
 		t.Errorf("%s (%s) differs outside its declared volatile fields %v and keyword order/score=%t:\nmain: %s\ncandidate: %s", name, drive.Route, drive.Volatile, drive.Keyword, baseline, candidate)
 	}
 }
 
+func contentCutoverHiddenAsMissing(t *testing.T, name, hidden string, drives []contentCutoverCase, answers []httpAnswer) {
+	t.Helper()
+	asMissing := func(text string) string { return strings.ReplaceAll(text, hidden, contentCutoverMissingIssue) }
+	compared := 0
+	for index, drive := range drives {
+		if !strings.Contains(drive.Path, "/issues/"+hidden+"/") {
+			continue
+		}
+		twin := slices.IndexFunc(drives, func(other contentCutoverCase) bool { return other.Name == asMissing(drive.Name) })
+		if twin < 0 {
+			t.Fatalf("%s has no drive on a missing issue", drive.Name)
+		}
+		answer, missing := answers[index], answers[twin]
+		headers := contentCutoverHeaders(answer.header)
+		for header, line := range headers {
+			headers[header] = asMissing(line)
+		}
+		if answer.status != missing.status || asMissing(string(answer.body)) != string(missing.body) || !maps.Equal(headers, contentCutoverHeaders(missing.header)) {
+			t.Errorf("%s/%s tells a hidden issue from a missing one:\nhidden: %s %q\nmissing: %s %q", name, drive.Name, answer, answer.header, missing, missing.header)
+		}
+		compared++
+	}
+	if compared == 0 {
+		t.Fatalf("%s writes to no hidden issue", name)
+	}
+}
+
 func contentCutoverListener(t *testing.T) *httptest.Server {
 	t.Helper()
+	registered := map[string]string{}
+	for session, title := range map[string]string{contentCutoverSession: "Cutover", contentCutoverOwnSession: "The caller's own work"} {
+		registered["/v1/registry/"+session] = `{"session_id":"` + session + `","title":"` + title + `","state":"live","capabilities":["aside","btw","steer"],"last_seen":1790000000000}`
+	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
-		case r.Method == http.MethodGet && (r.URL.Path == "/v1/registry/"+contentCutoverSession || r.URL.Path == "/v1/sessions"):
-			row := `{"session_id":"` + contentCutoverSession + `","title":"Cutover","state":"live","capabilities":["aside","btw","steer"],"last_seen":1790000000000}`
-			if r.URL.Path == "/v1/sessions" {
-				row = "[" + row + "]"
-			}
-			_, _ = io.WriteString(w, row)
+		case r.Method == http.MethodGet && registered[r.URL.Path] != "":
+			_, _ = io.WriteString(w, registered[r.URL.Path])
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
+			_, _ = io.WriteString(w, "["+strings.Join(slices.Sorted(maps.Values(registered)), ",")+"]")
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
 			var body struct {
 				TargetSession string `json:"target_session"`
@@ -1001,8 +1457,15 @@ func seedContentCutover(t *testing.T, process *dispatchProcess, databaseURL stri
 		}
 		return pending, pending == 0
 	})
+	// A timed pass records its period in duty_passes, and a clone copies that row, so the clone's server would skip its
+	// own pass until the next period. A woken pass records none.
+	if _, err := connection.Exec(t.Context(), `select pg_notify($1, '')`, blockIndexTestWakeChannel); err != nil {
+		t.Fatal(err)
+	}
+	contentCutoverAwaitWindows(t, databaseURL)
 	values := map[string]string{"issue": issue, "document": document, "hidden": hidden, "comment": comment, "message": message, "ask": ask,
-		"guide": projectDocument, "project_comment": projectComment, "project_ask": projectAsk, "session": contentCutoverSession}
+		"guide": projectDocument, "project_comment": projectComment, "project_ask": projectAsk,
+		"session": contentCutoverSession, "own_session": contentCutoverOwnSession}
 	fixture := contentCutoverFixture{Env: map[string]string{}, Values: values}
 	get := func(route, path string, volatile ...string) {
 		fixture.Cases = append(fixture.Cases, contentCutoverCase{Name: route, Route: "GET " + route, Method: http.MethodGet, Path: path, Status: http.StatusOK, Volatile: volatile})
@@ -1057,8 +1520,8 @@ func seedContentCutover(t *testing.T, process *dispatchProcess, databaseURL stri
 		{"/api/v1/issues/{key}/handoffs", "/api/v1/issues/${issue}/handoffs"},
 		{"/api/v2/issues/{key}/handoffs", "/api/v2/issues/${issue}/handoffs"},
 		{"/api/v1/issues/{key}/handoffs/{phase}/latest", "/api/v1/issues/${issue}/handoffs/planning/latest"},
-		{"/api/v1/agents/known", "/api/v1/agents/known?id=${session}"},
-		{"/api/v2/known-sessions", "/api/v2/known-sessions?id=${session}"},
+		{"/api/v1/agents/known", "/api/v1/agents/known?id=${session}&id=${own_session}"},
+		{"/api/v2/known-sessions", "/api/v2/known-sessions?id=${session}&id=${own_session}"},
 		{"/api/v1/agents/{session_id}/messages", "/api/v1/agents/${session}/messages"},
 		{"/api/v2/agents/{session_id}/messages", "/api/v2/agents/${session}/messages"},
 		{"/api/v1/me/state", "/api/v1/me/state"},
@@ -1081,7 +1544,7 @@ func seedContentCutover(t *testing.T, process *dispatchProcess, databaseURL stri
 		fixture.Cases = append(fixture.Cases, contentCutoverCase{Name: path + "/no-source", Route: "GET /api/v" + version + "/projects/{key}/architecture",
 			Method: http.MethodGet, Path: path, Status: http.StatusNotFound})
 	}
-	for _, path := range []string{"/api/v1/search?q=Cutoverneedle&project=CUT&limit=200", "/api/v1/search/results?q=Cutoverneedle&project=CUT&limit=200&keywords_only=true", "/api/v2/search-results?q=Cutoverneedle&project=CUT&limit=200&keywords_only=true"} {
+	for _, path := range []string{"/api/v1/search?q=Cutoverneedle&project=CUT&limit=50", "/api/v1/search/results?q=Cutoverneedle&project=CUT&limit=50&keywords_only=true", "/api/v2/search-results?q=Cutoverneedle&project=CUT&limit=50&keywords_only=true"} {
 		fixture.Cases = append(fixture.Cases, contentCutoverCase{Name: path, Route: "GET " + strings.Split(path, "?")[0], Method: http.MethodGet, Path: path,
 			Status: http.StatusOK, Volatile: []string{"took_ms", "search_id"}, Keyword: true})
 	}
@@ -1098,25 +1561,58 @@ func contentCutoverRunsAbout(issues ...string) []contentCutoverCase {
 		run := "run_" + issue
 		drives = append(drives, contentCutoverCase{Name: "a run from the page of " + issue, Route: "POST /api/v2/going-runs", Method: http.MethodPost, Path: "/api/v2/going-runs",
 			Body: `{"words":"Which way now?","context":{"path":"/issues/` + issue + `","issue":"` + issue + `"}}`, Status: http.StatusCreated,
-			Volatile: []string{"created_at"}, Capture: map[string]string{run: "id"}},
+			Capture: map[string]string{run: "id"}},
 			contentCutoverCase{Name: "the run from the page of " + issue + ", read back", Route: "GET /api/v2/going-runs/{id}", Method: http.MethodGet,
-				Path: "/api/v2/going-runs/${" + run + "}", Status: http.StatusOK, Volatile: []string{"created_at"}})
+				Path: "/api/v2/going-runs/${" + run + "}", Status: http.StatusOK})
 	}
 	return drives
 }
 
+// contentCutoverWrites are the bodies that the comparison posts to an issue that the caller cannot name, each with the
+// main build's answer to it as a comment by API version: that build judges the body, on version 2 only whether it
+// decodes, before it looks for the issue.
+var contentCutoverWrites = []struct {
+	body    string
+	comment map[string]int
+}{
+	{`{`, map[string]int{"1": http.StatusBadRequest, "2": http.StatusBadRequest}},
+	{`{}`, map[string]int{"1": http.StatusBadRequest, "2": http.StatusNotFound}},
+	{`{"body":"must not be stored","question":"must not be stored","name":"hidden-write.md","content":"must not be stored"}`,
+		map[string]int{"1": http.StatusNotFound, "2": http.StatusNotFound}},
+}
+
+func contentCutoverIssueWrite(version, collection, target, body string) contentCutoverCase {
+	path := "/api/v" + version + "/issues/" + target + "/" + collection
+	return contentCutoverCase{Name: path + "/" + body, Route: "POST /api/v" + version + "/issues/{key}/" + collection,
+		Method: http.MethodPost, Path: path, Body: body, Status: http.StatusNotFound,
+		Headers: asKeyed(dispatchTestLogin, fmt.Sprintf("cutover-hidden-%s-%s-%d-%s", version, collection, len(body), target))}
+}
+
 func contentCutoverHiddenWrites(values map[string]string) []contentCutoverCase {
-	drives := contentCutoverRunsAbout(values["hidden"], "CUTPRIVATE-999999")
+	drives := contentCutoverRunsAbout(values["hidden"], contentCutoverMissingIssue)
 	for _, version := range []string{"1", "2"} {
 		for _, collection := range []string{"comments", "messages", "asks", "artifacts"} {
-			for _, body := range []string{"{", `{}`, `{"body":"must not be stored","question":"must not be stored","name":"hidden-write.md","content":"must not be stored"}`} {
-				for _, target := range []string{values["hidden"], "CUTPRIVATE-999999"} {
-					path := "/api/v" + version + "/issues/" + target + "/" + collection
-					drives = append(drives, contentCutoverCase{Name: path + "/" + body, Route: "POST /api/v" + version + "/issues/{key}/" + collection,
-						Method: http.MethodPost, Path: path, Body: body, Status: http.StatusNotFound,
-						Headers: asKeyed(dispatchTestLogin, fmt.Sprintf("cutover-hidden-%s-%s-%d-%s", version, collection, len(body), target))})
+			for _, write := range contentCutoverWrites {
+				for _, target := range []string{values["hidden"], contentCutoverMissingIssue} {
+					drive := contentCutoverIssueWrite(version, collection, target, write.body)
+					if collection == "comments" {
+						drive.MainStatus = write.comment[version]
+					}
+					drives = append(drives, drive)
 				}
 			}
+		}
+	}
+	return drives
+}
+
+func contentCutoverMissingComments() []contentCutoverCase {
+	var drives []contentCutoverCase
+	for _, version := range []string{"1", "2"} {
+		for _, write := range contentCutoverWrites {
+			drive := contentCutoverIssueWrite(version, "comments", contentCutoverMissingIssue, write.body)
+			drive.Status = write.comment[version]
+			drives = append(drives, drive)
 		}
 	}
 	return drives
