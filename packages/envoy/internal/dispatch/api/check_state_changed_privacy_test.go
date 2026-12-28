@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -66,7 +67,7 @@ type checkStateFixture struct {
 	visible, hidden string
 }
 
-type appendedCheckState struct {
+type appendedEvent struct {
 	id      int64
 	payload json.RawMessage
 }
@@ -129,21 +130,30 @@ func (f checkStateFixture) unlink(t *testing.T, issue, url string) {
 	f.settleClaims(t)
 }
 
-func (f checkStateFixture) appendCheckStates(t *testing.T) []appendedCheckState {
+func (f checkStateFixture) appendCheckStates(t *testing.T) []appendedEvent {
+	t.Helper()
+	var payloads []any
+	for index, list := range checkStateLists {
+		payloads = append(payloads, model.CheckStateChangedEventPayload{
+			Issue: f.visible, CheckArtifactID: new("0a3f6c1e-5b2d-4e8a-9c7f-1d2e3f4a5b6c"), Repo: list.repo, Head: strings.Repeat("a", 40),
+			PullRequests: list.pulls, Checks: []string{"unit", "lint"}, Check: new("unit"), CheckVersion: new(2), State: new("no"),
+			Reason: "fail", Roles: []string{"ci"}, CICase: "failure", FailedCIRunIDs: []int64{4242}, Serial: int64(index + 1),
+		})
+	}
+	return f.appendOnVisible(t, model.CheckStateChangedEventType, model.CheckStatesActor, payloads...)
+}
+
+// appendOnVisible appends to the visible issue one event of kind for each payload.
+func (f checkStateFixture) appendOnVisible(t *testing.T, kind string, actor model.Actor, payloads ...any) []appendedEvent {
 	t.Helper()
 	tx, err := f.database.Pool.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(t.Context())
-	var appended []appendedCheckState
-	for index, list := range checkStateLists {
-		payload := model.CheckStateChangedEventPayload{
-			Issue: f.visible, CheckArtifactID: new("0a3f6c1e-5b2d-4e8a-9c7f-1d2e3f4a5b6c"), Repo: list.repo, Head: strings.Repeat("a", 40),
-			PullRequests: list.pulls, Checks: []string{"unit", "lint"}, Check: new("unit"), CheckVersion: new(2), State: new("no"),
-			Reason: "fail", Roles: []string{"ci"}, CICase: "failure", FailedCIRunIDs: []int64{4242}, Serial: int64(index + 1),
-		}
-		event, err := f.deps.Events.Append(t.Context(), tx, issueOwner(f.visible).event(model.CheckStateChangedEventType, model.CheckStatesActor, payload))
+	var appended []appendedEvent
+	for _, payload := range payloads {
+		event, err := f.deps.Events.Append(t.Context(), tx, issueOwner(f.visible).event(kind, actor, payload))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -151,7 +161,7 @@ func (f checkStateFixture) appendCheckStates(t *testing.T) []appendedCheckState 
 		if err != nil {
 			t.Fatal(err)
 		}
-		appended = append(appended, appendedCheckState{id: event.ID, payload: encoded})
+		appended = append(appended, appendedEvent{id: event.ID, payload: encoded})
 	}
 	if err := tx.Commit(t.Context()); err != nil {
 		t.Fatal(err)
@@ -168,7 +178,7 @@ func eventPageItems(t *testing.T, path string, response *httptest.ResponseRecord
 	return decodeBody[[]feedEvent](t, response)
 }
 
-func requireCheckStates(t *testing.T, where string, got []feedEvent, appended []appendedCheckState, pulls [][]int) {
+func requireCheckStates(t *testing.T, where string, got []feedEvent, appended []appendedEvent, pulls [][]int) {
 	t.Helper()
 	for index, state := range appended {
 		at := slices.IndexFunc(got, func(event feedEvent) bool { return event.ID == state.id })
@@ -195,6 +205,134 @@ func requireCheckStates(t *testing.T, where string, got []feedEvent, appended []
 	}
 }
 
+func (f checkStateFixture) dialEvents(t *testing.T, server *httptest.Server, login string, since *int64) *socketClient {
+	t.Helper()
+	client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/live?web_build=check-state-test", asUser(login)).
+		servedBy(f.database).read()
+	if start := subscribeEventsStart(t, client, "events", since); since != nil && !start.ReplayComplete {
+		t.Fatalf("the replay skips events: %+v", start)
+	}
+	return client
+}
+
+func socketEventsThrough(t *testing.T, client *socketClient, last int64) []feedEvent {
+	t.Helper()
+	var got []feedEvent
+	for {
+		_, event := nextEvent(t, client, "events")
+		got = append(got, event)
+		if event.ID >= last {
+			return got
+		}
+	}
+}
+
+// servedEvents is what login gets from each surface that serves events, by its name or path. live was open before appended
+// were, and login gets the last of them.
+func (f checkStateFixture) servedEvents(t *testing.T, server *httptest.Server, login string, live *socketClient, appended []appendedEvent) map[string][]feedEvent {
+	t.Helper()
+	since, last := appended[0].id-1, appended[len(appended)-1].id
+	served := map[string][]feedEvent{
+		"the live feed": socketEventsThrough(t, live, last),
+		"the replay":    socketEventsThrough(t, f.dialEvents(t, server, login, &since), last),
+	}
+	for _, path := range []string{
+		"/api/v1/issues/" + f.visible + "/events",
+		"/api/v2/issues/" + f.visible + "/events",
+		fmt.Sprintf("/api/v1/events/log?after=%d", since),
+		fmt.Sprintf("/api/v2/events?after=%d", since),
+	} {
+		served[path] = awaitHorizonRead(t, f.database, path, func() []feedEvent {
+			return eventPageItems(t, path, f.send(t, http.MethodGet, path, nil, login))
+		}, func(got []feedEvent) bool {
+			return slices.ContainsFunc(got, func(event feedEvent) bool { return event.ID == last })
+		}, func(got []feedEvent) string { return fmt.Sprintf("%d events", len(got)) })
+	}
+	return served
+}
+
+func TestAnAttributionEventNamesNoIssueThatItsReaderDoesNotSee(t *testing.T) {
+	t.Parallel()
+	f := newCheckStateFixture(t, nil)
+	server := httptest.NewServer(f.handler)
+	testcleanup.Add(t, server.Close)
+	move := func(from, to *string, source, reason string) delivery.IssuePullRequestAttributionEventPayload {
+		return delivery.IssuePullRequestAttributionEventPayload{
+			Repo: checkStateRepo, Number: checkStateOwnPull, URL: fmt.Sprintf("https://github.com/%s/pull/%d", checkStateRepo, checkStateOwnPull),
+			From: from, To: to, Source: source, Reason: reason,
+		}
+	}
+	const unshown = "the source of this change is not shown"
+	// The stored reasons are the words that the releases before this cut wrote, so they are spelled out here.
+	moves := []struct {
+		stored, outside delivery.IssuePullRequestAttributionEventPayload
+	}{
+		{
+			move(&f.visible, &f.hidden, "title_body", f.hidden+" mentioned in the title"),
+			move(&f.visible, nil, "title_body", unshown),
+		},
+		{
+			move(&f.hidden, &f.visible, "title_body", f.visible+" mentioned in the title"),
+			move(nil, &f.visible, "title_body", f.visible+" mentioned in the title"),
+		},
+		{
+			move(&f.visible, nil, "none", f.hidden+" mentioned in the title, but "+f.hidden+" is not an issue of "+checkStateRepo),
+			move(&f.visible, nil, "none", unshown),
+		},
+		{
+			move(nil, &f.visible, "branch", "the head branch legion/"+f.visible),
+			move(nil, &f.visible, "branch", "the head branch legion/"+f.visible),
+		},
+	}
+	var stored []any
+	for _, moved := range moves {
+		stored = append(stored, moved.stored)
+	}
+	check := func(name, login string, seesBoth bool) {
+		t.Run(name, func(t *testing.T) {
+			live := f.dialEvents(t, server, login, nil)
+			appended := f.appendOnVisible(t, delivery.AttributionEventType, delivery.AttributionEventActor, stored...)
+			for where, got := range f.servedEvents(t, server, login, live, appended) {
+				for index, event := range appended {
+					want := moves[index].outside
+					if seesBoth {
+						want = moves[index].stored
+					}
+					at := slices.IndexFunc(got, func(served feedEvent) bool { return served.ID == event.id })
+					if at < 0 {
+						t.Errorf("%s leaves out the move %s", where, event.payload)
+						continue
+					}
+					var served delivery.IssuePullRequestAttributionEventPayload
+					if err := json.Unmarshal(got[at].Payload, &served); err != nil {
+						t.Fatal(err)
+					}
+					wanted, err := json.Marshal(want)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if !reflect.DeepEqual(served, want) || !seesBoth && strings.Contains(string(got[at].Payload), "CHKHIDE") {
+						t.Errorf("%s serves the move %s as\n\t%s\nwant\n\t%s", where, event.payload, got[at].Payload, wanted)
+					}
+				}
+			}
+			pages := "/api/v2/events/pages?events_limit=200&issue=" + f.visible
+			response := f.send(t, http.MethodGet, pages, nil, login)
+			requireTaken(t, pages, response, http.StatusOK)
+			if body := response.Body.String(); !strings.Contains(body, delivery.AttributionEventType) || !seesBoth && strings.Contains(body, "CHKHIDE") {
+				t.Errorf("%s lists no move, or names CHKHIDE to a reader who does not see it: %s", pages, body)
+			}
+		})
+	}
+
+	check("full member, every project public", accessFull, true)
+	check("limited member, every project public", accessRestricted, false)
+	f.makePrivate(t, "CHKHIDE")
+	check("reader of both projects", accessOwner, true)
+	check("full member outside the private project", accessFull, false)
+	check("limited member", accessRestricted, false)
+}
+
 func TestCheckStatesNameOnlyThePullRequestsTheirReaderSees(t *testing.T) {
 	t.Parallel()
 	reads := &pullRequestAdmissionReads{}
@@ -203,41 +341,12 @@ func TestCheckStatesNameOnlyThePullRequestsTheirReaderSees(t *testing.T) {
 	testcleanup.Add(t, server.Close)
 	dial := func(t *testing.T, login string, since *int64) *socketClient {
 		t.Helper()
-		client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/live?web_build=check-state-test", asUser(login)).
-			servedBy(f.database).read()
-		if start := subscribeEventsStart(t, client, "events", since); since != nil && !start.ReplayComplete {
-			t.Fatalf("the replay skips events: %+v", start)
-		}
-		return client
+		return f.dialEvents(t, server, login, since)
 	}
-	socketThrough := func(t *testing.T, client *socketClient, last int64) []feedEvent {
+	check := func(t *testing.T, login string, live *socketClient, appended []appendedEvent, pulls [][]int) {
 		t.Helper()
-		var got []feedEvent
-		for {
-			_, event := nextEvent(t, client, "events")
-			got = append(got, event)
-			if event.ID >= last {
-				return got
-			}
-		}
-	}
-	check := func(t *testing.T, login string, live *socketClient, appended []appendedCheckState, pulls [][]int) {
-		t.Helper()
-		since, last := appended[0].id-1, appended[len(appended)-1].id
-		requireCheckStates(t, "the live feed", socketThrough(t, live, last), appended, pulls)
-		requireCheckStates(t, "the replay", socketThrough(t, dial(t, login, &since), last), appended, pulls)
-		for _, path := range []string{
-			"/api/v1/issues/" + f.visible + "/events",
-			"/api/v2/issues/" + f.visible + "/events",
-			fmt.Sprintf("/api/v1/events/log?after=%d", since),
-			fmt.Sprintf("/api/v2/events?after=%d", since),
-		} {
-			got := awaitHorizonRead(t, f.database, path, func() []feedEvent {
-				return eventPageItems(t, path, f.send(t, http.MethodGet, path, nil, login))
-			}, func(got []feedEvent) bool {
-				return slices.ContainsFunc(got, func(event feedEvent) bool { return event.ID == last })
-			}, func(got []feedEvent) string { return fmt.Sprintf("%d events", len(got)) })
-			requireCheckStates(t, path, got, appended, pulls)
+		for where, got := range f.servedEvents(t, server, login, live, appended) {
+			requireCheckStates(t, where, got, appended, pulls)
 		}
 	}
 

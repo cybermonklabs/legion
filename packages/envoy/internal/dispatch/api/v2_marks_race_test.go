@@ -1026,7 +1026,8 @@ func TestAgentMarksFilterUnreadOnlySessionsWithoutReadingHiddenMessages(t *testi
 			requireKnown(t, reader.login, "unread-visible")
 		})
 	}
-	requireKnown(t, brokerTestPerson, "unread-private-identity", "unread-absent", "unread-visible")
+	rig.makePublic(t)
+	requireKnown(t, full, "unread-private-identity", "unread-absent", "unread-visible")
 	if got := countRows(t, rig.database, `select count(*) from agent_sessions where id = 'unread-absent'`); got != 0 {
 		t.Errorf("personal unread state created %d absent session identities", got)
 	}

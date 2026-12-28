@@ -42,6 +42,8 @@ func TestSessionGroupListFollowsItsSessionsCurrentPlacement(t *testing.T) {
 			}
 			t.Run(name, func(t *testing.T) {
 				database := storetest.Open(t)
+				// A limited member reads a session without a project only as its one known person.
+				storetest.CompleteSessionHistory(t, database)
 				ctx, pool := t.Context(), database.Pool
 				const reader = "group-reader@example.com"
 				for _, statement := range []string{

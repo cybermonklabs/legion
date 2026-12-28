@@ -404,7 +404,7 @@ func (w *window) line(i int, v PullRequestVerdict, tops []int) string {
 
 // named is each other pull request that line names or counts for the same arguments. It is nil where
 // the line holds the words of a read that failed, since those can name any pull request. An issue
-// that lends its rank is in no number: WithoutHiddenLenders takes it out of the line.
+// that lends its rank is in no number, so whoever shows the line has to judge the keys in it too.
 func (w *window) named(i int, v PullRequestVerdict, tops []int) []int {
 	if v.Kind == NotJudged || v.Kind == GivesWay {
 		return nil

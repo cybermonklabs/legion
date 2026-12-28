@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"regexp"
 	"slices"
 	"testing"
 
@@ -138,6 +140,62 @@ func TestASourceGetsTheKeysThatTheKeyFillGivesIt(t *testing.T) {
 				t.Errorf("a source with keys was written again: %s, then %s", before, after)
 			}
 		})
+	}
+}
+
+var sourceLink = regexp.MustCompile(`'(\w+)', [pt]\.(\w+)::text from`)
+
+// linksOfSources follows each table that a caller of SourceOf names to the tables that its rows take their keys from. A
+// link to a table without the column that names its rows is a fault.
+func linksOfSources(classes RowSecurityList, catalog map[string]catalogRelation) (tables, faults []string) {
+	tables = []string{"agent_sessions", "artifact_versions", "artifacts", "asks", "check_results", "comments", "messages", "session_titles"}
+	for at := 0; at < len(tables); at++ {
+		for _, link := range sourceLink.FindAllStringSubmatch(classes.sourcesOwedStatement(tables[at]), -1) {
+			above, column := link[1], link[2]
+			if !slices.Contains(catalog[above].Columns, column) {
+				if fault := fmt.Sprintf("%s takes keys from %s, which has no column %s", tables[at], above, column); !slices.Contains(faults, fault) {
+					faults = append(faults, fault)
+				}
+			} else if !slices.Contains(tables, above) {
+				tables = append(tables, above)
+			}
+		}
+	}
+	return tables, faults
+}
+
+// TestEveryLinkOfASourceNamesARow: one statement reads every link of a table, so one row without keys tries them all.
+func TestEveryLinkOfASourceNamesARow(t *testing.T) {
+	t.Parallel()
+	catalog := readCatalogRelations(t, openTestStore(t))
+	tables, faults := linksOfSources(RowSecurityClasses, catalog)
+	for _, fault := range faults {
+		t.Error(fault)
+	}
+	for _, table := range tables {
+		t.Run(table, func(t *testing.T) {
+			t.Parallel()
+			database := openOldSources(t)
+			id := "s-old"
+			if table != "agent_sessions" {
+				column, _ := sourceID(table)
+				if err := database.Pool.QueryRow(t.Context(), `select t.`+column+`::text from `+table+` t where `+
+					RowSecurityClasses.unfilledRow(table, "t")+` limit 1`).Scan(&id); err != nil {
+					t.Fatalf("find a row of %s without keys in oldSources: %v", table, err)
+				}
+			}
+			if _, err := database.FillSources(t.Context(), []displaymodel.SearchProtection{oldSource(table, id)}); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+
+	classes := maps.Clone(RowSecurityClasses)
+	messages := classes["messages"]
+	messages.Targets = append(slices.Clone(messages.Targets), rowOf("message_deliveries", "p.message_id = t.id"))
+	classes["messages"] = messages
+	if _, faults := linksOfSources(classes, catalog); !slices.Equal(faults, []string{"messages takes keys from message_deliveries, which has no column id"}) {
+		t.Errorf("control: a link to a table without an id gives the faults %q", faults)
 	}
 }
 

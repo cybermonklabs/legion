@@ -32,15 +32,14 @@ var agentFieldsJudgedElsewhere = map[string][]string{
 		"delivery.DeliveryTimelineResponse.session_titles", "delivery.DeliveryTimelineResponse.session_pr_counts",
 	},
 	"its handler empties it": {
-		"api.commentRead.replaced_session", "api.definitionAgent.session", "api.newIssueSettings.session",
+		"api.commentRead.replaced_session", "api.newIssueSettings.session",
 		"api.projectControllerRecord.session", "api.projectControllerRecord.status_session",
 		"model.HandoffSummary.step_session", "model.IssueRouteReach.route_holder", "model.NearCopyCheck.actor_id",
-		"model.SpecCheckRecorder.session",
 	},
-	"it is part of an actor, or of what one did, which redactHiddenActors replaces": {
-		"model.ActorAct.agent", "model.ActorAct.session", "model.ActorOrigin.session_title",
-		"model.MyAgreementToken.session", "model.MyAnswerToken.session",
+	"actingAgents finds it by its shape": {
+		"api.definitionAgent.session", "model.ActorAct.session", "model.MyAgreementToken.session", "model.MyAnswerToken.session",
 	},
+	"it is part of an actor, which redactHiddenActors replaces": {"model.ActorOrigin.session_title"},
 	"the request names the agent, or the agent is the caller": {
 		"api.agentStreamHistoryResponse.session_id", "api.openAsksResponse.session_id", "api.sessionAnswersV2.session_id",
 		"displaymodel.SessionAnswersChanges.session_id", "displaymodel.SessionAnswersResponse.session_id",
@@ -52,7 +51,7 @@ var agentFieldsJudgedElsewhere = map[string][]string{
 	"only the run's daemon and its worker read it":                                        {"report.Receipt.session"},
 	"the row stays only where its project is visible, and a conversation's file has none": {"api.searchRecordShown.ref"},
 	"it names no agent": {
-		"model.StepRecord.agent", "model.IssueClaimLiveness.holder_state",
+		"model.ActorAct.agent", "model.SpecCheckRecorder.session", "model.StepRecord.agent", "model.IssueClaimLiveness.holder_state",
 		"api.PremortemDocument.address", "api.PremortemLens.address", "api.PremortemRisk.address", "api.constraintRead.address",
 		"api.lensFinding.address", "api.lensFindingRead.address", "api.lensInvoked.address", "api.lensRead.address",
 		"api.reasoningEnd.address", "api.riskRead.address", "api.riskWritten.address",

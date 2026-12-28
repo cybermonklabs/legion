@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
-	"sync"
 	"time"
 
 	"github.com/jackc/pgerrcode"
@@ -104,10 +103,8 @@ const (
 	keyFillProgressEvery      = time.Minute
 	keyFillSettings           = `set local lock_timeout = '500ms'; set local statement_timeout = '5s'; set local plan_cache_mode = force_custom_plan`
 	keyFillTransactionSetting = `select set_config('transaction_timeout',
-		(greatest(1, floor(extract(epoch from current_setting('deadlock_timeout')::interval) * 500))::bigint)::text, true),
-		clock_timestamp()`
-	keyFillStatement  = "dispatch_key_fill"
-	keyFillRoomToGrow = `select clock_timestamp() - $1::timestamptz < current_setting('transaction_timeout')::interval / 2`
+		(greatest(1, floor(extract(epoch from current_setting('deadlock_timeout')::interval) * 500))::bigint)::text, true)`
+	keyFillRoomToGrow = `select clock_timestamp() - transaction_timestamp() < current_setting('transaction_timeout')::interval / 2`
 )
 
 // FillKeys gives the rows stored before their table had key columns what they belong to.
@@ -210,11 +207,10 @@ func (s *Store) fillTable(ctx context.Context, log *slog.Logger, classes RowSecu
 		}
 	}
 	return s.walkBlocks(ctx, blockWalk{
-		over:      fill.over,
-		peek:      peek,
-		prepare:   prepare,
-		around:    fill.around,
-		statement: fill.statement,
+		over:    fill.over,
+		peek:    peek,
+		prepare: prepare,
+		around:  fill.around,
 		load: func(ctx context.Context, tx pgx.Tx) (place blockPlace, err error) {
 			err = tx.QueryRow(ctx, `select next_block, stale, done_at is not null, filled from key_fills where table_name = $1 for update`, progress).
 				Scan(&place.next, &place.stale, &place.done, &place.filled)
@@ -224,7 +220,7 @@ func (s *Store) fillTable(ctx context.Context, log *slog.Logger, classes RowSecu
 			if fill.run != nil {
 				stale, err = fill.run(ctx, tx, first, past)
 			} else {
-				err = tx.QueryRow(ctx, keyFillStatement, first, past).Scan(&stale)
+				err = tx.QueryRow(ctx, fill.statement, first, past).Scan(&stale)
 			}
 			return stale, err
 		},
@@ -359,29 +355,14 @@ func (step *blockStep) grow() {
 }
 
 type blockWalk struct {
-	over    string
-	peek    func(context.Context, pgx.Tx) (blockPlace, error)
-	prepare func(ctx context.Context, tx pgx.Tx, first, past string) error
-	around  aroundBatch
-	load    func(context.Context, pgx.Tx) (blockPlace, error)
-	// statement is what run runs under the name keyFillStatement. A run without one sends its own statements, and they are
-	// planned inside the bound.
-	statement string
+	over      string
+	peek      func(context.Context, pgx.Tx) (blockPlace, error)
+	prepare   func(ctx context.Context, tx pgx.Tx, first, past string) error
+	around    aroundBatch
+	load      func(context.Context, pgx.Tx) (blockPlace, error)
 	run       func(ctx context.Context, tx pgx.Tx, first, past string) (int64, error)
 	save      func(context.Context, pgx.Tx, blockPlace) error
 	committed func(blockPlace)
-}
-
-// plan makes the plan that each run of the transaction uses, by a run over no row.
-func (walk blockWalk) plan(ctx context.Context, tx pgx.Tx) error {
-	if _, err := tx.Exec(ctx, `set local plan_cache_mode = force_generic_plan`); err != nil {
-		return err
-	}
-	if _, err := tx.Prepare(ctx, keyFillStatement, walk.statement); err != nil {
-		return err
-	}
-	_, err := walk.run(ctx, tx, "(0,0)", "(0,0)")
-	return err
 }
 
 func (s *Store) walkBlocks(ctx context.Context, walk blockWalk) error {
@@ -427,25 +408,7 @@ func (s *Store) walkBatch(ctx context.Context, walk blockWalk, step *blockStep) 
 	if _, err := tx.Exec(ctx, `set local transaction_timeout = 0`); err != nil {
 		return false, err
 	}
-	var blocks int64
-	var leaf bool
-	if err := tx.QueryRow(ctx, `select pg_relation_size(c.oid) / current_setting('block_size')::bigint,
-		c.relkind = 'r' and not exists (select from pg_inherits i where i.inhparent = c.oid)
-		from pg_class c where c.oid = ('public.' || $1)::regclass`, walk.over).Scan(&blocks, &leaf); err != nil {
-		return false, err
-	}
-	drop := func() error { return nil }
-	if walk.statement != "" && (blocks > 0 || !leaf) {
-		drop = sync.OnceValue(func() error { return tx.Conn().Deallocate(ctx, keyFillStatement) })
-		defer drop()
-		// To plan the statement of a table with many sources can take longer than the bound allows for a batch of any
-		// size. It locks no row, and the bound is there for the locks.
-		if err := walk.plan(ctx, tx); err != nil {
-			return false, err
-		}
-	}
-	var bounded time.Time
-	if err := tx.QueryRow(ctx, keyFillTransactionSetting).Scan(nil, &bounded); err != nil {
+	if _, err := tx.Exec(ctx, keyFillTransactionSetting); err != nil {
 		return false, err
 	}
 	var prepared blockPlace
@@ -469,6 +432,13 @@ func (s *Store) walkBatch(ctx context.Context, walk blockWalk, step *blockStep) 
 	}
 	if walk.prepare != nil && place != prepared {
 		return false, errKeyFillFirstUseHeld
+	}
+	var blocks int64
+	var leaf bool
+	if err := tx.QueryRow(ctx, `select pg_relation_size(c.oid) / current_setting('block_size')::bigint,
+		c.relkind = 'r' and not exists (select from pg_inherits i where i.inhparent = c.oid)
+		from pg_class c where c.oid = ('public.' || $1)::regclass`, walk.over).Scan(&blocks, &leaf); err != nil {
+		return false, err
 	}
 	if walk.prepare == nil {
 		span, err = step.span(ctx, tx, walk.over, place)
@@ -495,12 +465,9 @@ func (s *Store) walkBatch(ctx context.Context, walk blockWalk, step *blockStep) 
 	}
 	var quick bool
 	if span.row == 0 && !step.full() {
-		if err := tx.QueryRow(ctx, keyFillRoomToGrow, bounded).Scan(&quick); err != nil {
+		if err := tx.QueryRow(ctx, keyFillRoomToGrow).Scan(&quick); err != nil {
 			return false, err
 		}
-	}
-	if err := drop(); err != nil {
-		return false, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return false, err

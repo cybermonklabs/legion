@@ -31,6 +31,7 @@ func redactHiddenActors(ctx context.Context, encoded []byte) ([]byte, bool, erro
 func (s *server) hideSessionActors(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		r = r.WithContext(context.WithValue(r.Context(), askedPostsKey{}, &askedPosts{}))
+		r = r.WithContext(withNamedAgents(r.Context()))
 		answer := &actorAnswer{ResponseWriter: w, server: s, request: r}
 		next(answer, r)
 		answer.finish()
@@ -146,6 +147,11 @@ func (w *actorAnswer) finish() {
 		redacted, blanked, err = w.server.hideNamedPosts(ctx, redacted)
 		changed = changed || blanked
 	}
+	if err == nil {
+		var acted bool
+		redacted, acted, err = w.server.hideActs(ctx, w.request, redacted)
+		changed = changed || acted
+	}
 	header := w.Header()
 	switch {
 	case err != nil:
@@ -207,17 +213,4 @@ func (s *server) bodyNotModified(w http.ResponseWriter, r *http.Request, etag st
 	answer.tagsBody = true
 	w.Header().Set("ETag", etag)
 	return false
-}
-
-func actorAnswerBelow(w http.ResponseWriter) *actorAnswer {
-	for {
-		if answer, ok := w.(*actorAnswer); ok {
-			return answer
-		}
-		wrapped, ok := w.(interface{ Unwrap() http.ResponseWriter })
-		if !ok {
-			return nil
-		}
-		w = wrapped.Unwrap()
-	}
 }

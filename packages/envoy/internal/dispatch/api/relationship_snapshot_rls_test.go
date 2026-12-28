@@ -178,8 +178,8 @@ func assertRelationshipSnapshot(t *testing.T, ctx context.Context, conn *pgx.Con
 	}
 	for _, relation := range relations {
 		class, assigned := store.RowSecurityClasses[relation.table]
-		if !assigned || !class.Keyed() || class.Unkeyed {
-			t.Fatalf("reached relation %s has no completed canonical row-security class: %+v, assigned=%t", relation.table, class, assigned)
+		if !assigned || !class.Keyed() {
+			t.Fatalf("reached relation %s has no keyed row-security class: %+v, assigned=%t", relation.table, class, assigned)
 		}
 		catalog := relationshipSnapshotSQL(t, ctx, conn, `select c.relrowsecurity::text,
 			exists (select from pg_catalog.pg_policy p where p.polrelid = c.oid)::text

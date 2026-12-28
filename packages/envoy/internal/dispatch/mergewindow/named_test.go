@@ -22,8 +22,9 @@ func requireNamed(t *testing.T, v mergewindow.PullRequestVerdict) {
 		}
 		return
 	}
-	if counted := v.Wait.Length + len(v.Wait.Taken) + v.Wait.Given + v.Wait.Needed + v.Wait.Above - 1; len(v.Named) < counted {
-		t.Errorf("#%d's line %q counts %d other pull requests, and the verdict names %v", v.Number, v.Line, counted, v.Named)
+	// v is one of the places that its head needs, and it can be in the queue as well.
+	if counted := v.Wait.Length + len(v.Wait.Taken) + v.Wait.Given + v.Wait.Needed + v.Wait.Above - 2; len(v.Named) < counted {
+		t.Errorf("#%d's line %q counts at least %d other pull requests, and the verdict names %v", v.Number, v.Line, counted, v.Named)
 	}
 	for _, match := range numberInLine.FindAllStringSubmatch(v.Line, -1) {
 		if n, err := strconv.Atoi(match[1]); err != nil || n != v.Number && !slices.Contains(v.Named, n) {
@@ -76,7 +77,7 @@ func TestALineNamesNoLenderThatItsReaderDoesNotSee(t *testing.T) {
 	}
 	fromAnother := line(inherits(issueAt("ACME", 29), issueAt("OTHER", 5)))
 	const want = "#1 (ACME-35 at board rank 0035; approved at h1): #1 would add a conflict to #2 (ACME-29 at board rank 0029, inheriting the rank of OTHER-5 " +
-		"at board rank 0005, which waits on it through blocked_by; approved at h2) in files git does not name. " +
+		"at board rank 0005, which waits on it through blocked_by; approved at h2) in `s.txt`. " +
 		"#2 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
 	if fromAnother != want {
 		t.Fatalf("the line of a pull request held by one with a rank of OTHER-5 is\n%q\nwant\n%q", fromAnother, want)
@@ -85,7 +86,7 @@ func TestALineNamesNoLenderThatItsReaderDoesNotSee(t *testing.T) {
 	ofAPrivateProject.Ranked.Effective.Private = true
 	unnamed := line(inherits(issueAt("ACME", 29), ofAPrivateProject))
 	fromItsOwn := line(inherits(issueAt("ACME", 29), issueAt("ACME", 5)))
-	path := strings.Replace(fromAnother, "files git does not name", "`x, inheriting the rank of ACME-1 at board rank 0`", 1)
+	path := strings.Replace(fromAnother, "`s.txt`", "`x, inheriting the rank of ACME-1 at board rank 0`", 1)
 	for _, tc := range []struct{ name, line, sees, want string }{
 		{"a reader of both projects", fromAnother, "ACME OTHER", fromAnother},
 		{"a reader of the pull requests' project", fromAnother, "ACME", unnamed},

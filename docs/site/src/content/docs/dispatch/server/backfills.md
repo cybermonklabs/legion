@@ -10,8 +10,7 @@ On a database that already held rows when the job's control row was made, the jo
 It keeps to a share of the time and a write-ahead log rate, which `DISPATCH_KEY_FILL_DUTY` and `DISPATCH_KEY_FILL_WAL_BYTES_PER_SECOND` set.
 The [store documentation](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#key-fill) has the operator's steps, and says what happens while the meaning vector fill runs too.
 It starts each table with batches of 64 blocks.
-A batch first plans its statement, which locks no row and can take longer than the rows themselves for a table with many sources.
-From then on it has half the connection's current PostgreSQL `deadlock_timeout` to take its progress-row lock, fill its rows and commit.
+A batch has half the connection's current PostgreSQL `deadlock_timeout` to take its progress-row lock, fill its rows and commit.
 The server's `transaction_timeout` bounds that whole span, including time between statements and the commit, rather than giving each statement a new budget.
 An overrun terminates that backend; the pool retires its connection and the fill retries from its committed progress at half the batch size, after a one-second pause.
 The batch also keeps its 500 ms lock wait and 5 s statement bounds.

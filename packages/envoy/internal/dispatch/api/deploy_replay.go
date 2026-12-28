@@ -18,7 +18,7 @@ func (s *server) authorizeStoredDeploy(w http.ResponseWriter, r *http.Request, s
 		s.writeHandlerError(w, r, fmt.Errorf("read a saved deploy answer: %w", err))
 		return false
 	}
-	return s.admitSavedDeploy(w, r, saved.Deploy)
+	return s.admitSavedDeploy(w, r, status, saved.Deploy)
 }
 
 func (s *server) authorizeStoredDeployV2(w http.ResponseWriter, r *http.Request, status int, body []byte) bool {
@@ -30,10 +30,13 @@ func (s *server) authorizeStoredDeployV2(w http.ResponseWriter, r *http.Request,
 		s.writeHandlerError(w, r, fmt.Errorf("read a saved deploy answer: %w", err))
 		return false
 	}
-	return s.admitSavedDeploy(w, r, saved)
+	return s.admitSavedDeploy(w, r, status, saved)
 }
 
-func (s *server) admitSavedDeploy(w http.ResponseWriter, r *http.Request, deploy displaymodel.Deploy) bool {
+func (s *server) admitSavedDeploy(w http.ResponseWriter, r *http.Request, status int, deploy displaymodel.Deploy) bool {
+	if !s.callerMissesRows(r) {
+		return true
+	}
 	if actor, _, err := s.optionalActor(r); err == nil && s.deps.DeployRecorderRows.allows(actor, deploy.Repo, deploy.Program) {
 		return true
 	}
@@ -43,7 +46,7 @@ func (s *server) admitSavedDeploy(w http.ResponseWriter, r *http.Request, deploy
 		return false
 	}
 	if !admitted {
-		s.writeKeyedPathMissing(w, r)
+		withholdStoredAnswer(w, r, status)
 		return false
 	}
 	return true

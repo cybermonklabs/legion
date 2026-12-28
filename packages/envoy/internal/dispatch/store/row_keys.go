@@ -97,9 +97,8 @@ func (l RowSecurityList) copyKeysInBatches(ctx context.Context, s *Store, parent
 			over:      child,
 			load:      func(context.Context, pgx.Tx) (blockPlace, error) { return place, nil },
 			committed: func(reached blockPlace) { place = reached },
-			statement: statement,
 			run: func(ctx context.Context, tx pgx.Tx, first, past string) (stale int64, err error) {
-				err = tx.QueryRow(ctx, keyFillStatement, first, past, identity).Scan(&stale)
+				err = tx.QueryRow(ctx, statement, first, past, identity).Scan(&stale)
 				return stale, err
 			},
 		})
@@ -175,10 +174,7 @@ func (l RowSecurityList) fillStatement(name string) (string, error) {
 		// A release from before the mark can have filled the targets of such a row.
 		unfilled = "(" + unfilled + ") or (" + marked + ")"
 	}
-	// The plan of a batch is made without its range, for which PostgreSQL then expects half a percent of the table. The last
-	// condition is always true and lowers that to about a batch. Without it, the plan for a large table reads other tables
-	// whole to find the sources of one batch.
-	return l.keyStatement(name, `select t.ctid as row_place, t.* from public.`+name+` t where (`+unfilled+`) and coalesce(t.ctid, t.ctid) = t.ctid`, false)
+	return l.keyStatement(name, `select t.ctid as row_place, t.* from public.`+name+` t where `+unfilled, false)
 }
 
 // keyStatement writes the keys that rows, rows of name with their row_place, do not hold.

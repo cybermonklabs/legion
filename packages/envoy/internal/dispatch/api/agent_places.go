@@ -18,7 +18,8 @@ import (
 
 // agentPlaces are the members that name an agent as plain text, by its id or by an address made of it, each with the
 // JSON that a reader gets who may not see that agent. A member that holds an actor needs no place: redactHiddenActors
-// finds it by its shape. TestEveryFieldThatCanNameAnAgentIsJudged holds the table to the types of the answers.
+// finds it by its shape, and actingAgents the one that acted for a person. TestEveryFieldThatCanNameAnAgentIsJudged holds
+// the table to the types of the answers.
 var agentPlaces = map[reflect.Type]map[string]string{
 	reflect.TypeFor[askReach]():                 {"claimant": `null`},
 	reflect.TypeFor[displaymodel.CheckResult](): {"session": `""`},
@@ -93,13 +94,6 @@ func reachesAgentPlace(t reflect.Type, seen map[reflect.Type]bool) bool {
 		reaches = reaches || agentPlaces[owner][name] != "" || reachesAgentPlace(field, seen)
 	})
 	return reaches
-}
-
-// placedAgent is one place of an encoded answer: the agent that it names, and the bytes that hidden replaces.
-type placedAgent struct {
-	id         string
-	start, end int
-	hidden     string
 }
 
 type agentPlaceFinder struct {
@@ -249,25 +243,6 @@ func agentNamedBy(value jsontext.Value) string {
 		return ""
 	}
 	return key
-}
-
-func blankAgentPlaces(encoded []byte, found []placedAgent, hides func(id string) bool) ([]byte, bool) {
-	var shown []byte
-	at := 0
-	for _, place := range found {
-		if !hides(place.id) {
-			continue
-		}
-		if shown == nil {
-			shown = make([]byte, 0, len(encoded))
-		}
-		shown = append(append(shown, encoded[at:place.start]...), place.hidden...)
-		at = place.end
-	}
-	if shown == nil {
-		return encoded, false
-	}
-	return append(shown, encoded[at:]...), true
 }
 
 // answerTypes are the types that the route of ctx declares for an answer of this status.

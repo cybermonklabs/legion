@@ -174,6 +174,11 @@ func measureKeyFillBlock(t *testing.T, database *Store, fill keyFill, series str
 	if stored.filled != "" {
 		unfilled = "(" + stored.filled + ") is not true"
 	}
+	original := "true"
+	if stored.complete != nil {
+		// A row without keys of its own is for the fill of its table, and the fills of filled rows leave it.
+		original = "not (" + RowSecurityClasses.unfilledRow(source, "t") + ")"
+	}
 	var block int64
 	var rows int
 	var width float64
@@ -187,7 +192,7 @@ func measureKeyFillBlock(t *testing.T, database *Store, fill keyFill, series str
 			}
 		}
 		if _, err := tx.Exec(ctx, `insert into `+table+` (`+strings.Join(quoted, ", ")+`) overriding system value
-			select `+strings.Join(selected, ", ")+` from (select to_jsonb(t) value from `+table+` t limit 1) original,
+			select `+strings.Join(selected, ", ")+` from (select to_jsonb(t) value from `+table+` t where `+original+` limit 1) original,
 			`+series+`,
 			lateral jsonb_populate_record(null::`+table+`, original.value || jsonb_build_object(`+patch+`)) copy`); err != nil {
 			return err

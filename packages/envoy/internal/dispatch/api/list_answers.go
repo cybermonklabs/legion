@@ -92,6 +92,9 @@ func writeListAnswerBytes(w http.ResponseWriter, gzipped bool, body listAnswerBy
 }
 
 func (s *server) writeListAnswer(w http.ResponseWriter, key listAnswerKey, encoded listAnswerBytes, ownerHeld bool) {
+	if s.writeListOfActs(w, encoded) {
+		return
+	}
 	body, gzipped := encoded, false
 	if key.gzip && len(encoded) >= compressibleMinimum {
 		compressed, err := gzipListAnswer(encoded)
@@ -115,7 +118,7 @@ func (s *server) writePastListAnswer(w http.ResponseWriter, r *http.Request, cut
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "as_of=%s\n", cut)
 	_, _ = hash.Write(encoded)
-	if answerNotModified(w, r, s.listETag(hash, trees)) {
+	if s.writeListOfActs(w, encoded) || answerNotModified(w, r, s.listETag(hash, trees)) {
 		return
 	}
 	writeListAnswerBytes(w, false, encoded)

@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  An `issue.pull_request_attribution_changed` event that names an issue its reader may not see carries `the source of this change is not shown` as its `reason`, beside the `from` or `to` that is null there. The event logs, the replay, the live feed and the listener's frames all do so, for stored events too.
+time: 2026-12-28T04:15:00Z
+custom:
+  Issue: INFRA-10020

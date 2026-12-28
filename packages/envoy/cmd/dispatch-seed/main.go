@@ -224,6 +224,10 @@ func seed(ctx context.Context, database *store.Store, sizes sizes, out io.Writer
 	}
 	fmt.Fprintf(out, "dispatch-seed: scale %g, random seed %d, base time %s, server URL %s\n",
 		sizes.Scale, randomSeed, baseTime.Format(time.RFC3339), serverURL)
+	ctx, err := store.OmitMissingGraphSourceLocks(ctx, database)
+	if err != nil {
+		return nil, err
+	}
 	run := &seedRun{database: database, sizes: sizes, out: out, started: time.Now()}
 	if err := run.do(ctx); err != nil {
 		return nil, err

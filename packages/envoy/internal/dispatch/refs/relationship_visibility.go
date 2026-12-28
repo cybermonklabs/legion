@@ -20,8 +20,9 @@ func rowSecurity(table, alias string) string {
 // viewerSeesEveryProject is true of a reader from whom no project is hidden, so a missing source row hides nothing.
 const viewerSeesEveryProject = `(select public.dispatch_viewer_sees_every_project())`
 
-// sourceVisibility admits such a reader without the source row: a mention of something that does not exist is listed. A
-// statement of one literal kind names that kind's tables alone, so what it reads can be told from its text.
+// sourceVisibility admits such a reader without the source row: a mention of something that does not exist is listed.
+// Where kind is one of these kinds as a literal, the condition names that kind's tables alone: whoever compares the
+// tables that a statement reads with those that a trigger watches then finds no other kind's.
 func sourceVisibility(kind, address string) string {
 	read := func(table, column, key string) string {
 		return `exists (select 1 from (select ` + key + ` as key offset 0) source_key

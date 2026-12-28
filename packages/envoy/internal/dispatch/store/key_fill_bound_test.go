@@ -2,14 +2,12 @@ package store
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -107,97 +105,6 @@ func TestAKeyFillReportsOneRowThatCannotFit(t *testing.T) {
 	}
 	if attempts != 14 {
 		t.Fatalf("unfit fill tried %d batches, want 64,32,16,8,4,2,1 blocks, then as many rows, once each", attempts)
-	}
-}
-
-// PostgreSQL runs an immutable function of constants once for each plan, so slow_to_plan costs time only to plan.
-func TestAKeyFillPlansItsStatementBeforeItsBound(t *testing.T) {
-	database := openTestStore(t)
-	ctx := testwait.Context(t)
-	clock := clocktest.New(time.Unix(0, 0))
-	clock.MoveAtEachArm(t)
-	database.locking.Clock = clock
-	changeRow(t, database, fmt.Sprintf(`create table planned_fill(id int); insert into planned_fill values (1), (2);
-		create function slow_to_plan() returns bigint language plpgsql immutable as $$
-		begin
-			perform pg_sleep(%f);
-			return 0;
-		end $$`, keyFillDeadlockTimeout(t, database).Seconds()*3/5))
-	const statement = `select count(*) * slow_to_plan() from planned_fill where ctid >= $1::text::tid and ctid < $2::text::tid`
-	walk := func(planned, run string) error {
-		return database.walkBlocks(ctx, blockWalk{
-			over:      "planned_fill",
-			load:      func(context.Context, pgx.Tx) (blockPlace, error) { return blockPlace{}, nil },
-			statement: planned,
-			run: func(ctx context.Context, tx pgx.Tx, first, past string) (stale int64, err error) {
-				err = tx.QueryRow(ctx, run, first, past).Scan(&stale)
-				return stale, err
-			},
-		})
-	}
-	if err := walk(statement, keyFillStatement); err != nil {
-		t.Errorf("a walk whose plan takes longer than its bound: %v", err)
-	}
-	if err := walk("", statement); !ReadSQLState(err).Is("25P04") {
-		t.Errorf("a walk that plans inside its bound returned %v, want it to stop at the bound, or this case would not find the loss", err)
-	}
-}
-
-func TestAKeyFillLeavesItsConnectionAsItWas(t *testing.T) {
-	database := openTestStore(t)
-	ctx := testwait.Context(t)
-	changeRow(t, database, `create table planned_fill(id int); insert into planned_fill select generate_series(1, 20000)`)
-	stopped := errors.New("stop after the first batch")
-	for _, end := range []struct {
-		name, statement string
-		around          aroundBatch
-		ends            func(error) bool
-	}{
-		{"done", `select count(*) - count(*) from planned_fill where ctid >= $1::text::tid and ctid < $2::text::tid`, nil,
-			func(err error) bool { return err == nil }},
-		{"paused", `select count(*) from planned_fill where ctid >= $1::text::tid and ctid < $2::text::tid`,
-			func(_ context.Context, batch func() (bool, error)) (bool, error) {
-				_, err := batch()
-				return false, errors.Join(err, stopped)
-			},
-			func(err error) bool { return errors.Is(err, stopped) && !ReadSQLState(err).Is("25P04") }},
-		{"refused", `select 1 / (1 - least(count(*), 1)) from planned_fill where ctid >= $1::text::tid and ctid < $2::text::tid`, nil,
-			func(err error) bool { return ReadSQLState(err).Is(pgerrcode.DivisionByZero) }},
-	} {
-		var used uint32
-		var place blockPlace
-		err := database.walkBlocks(ctx, blockWalk{
-			over: "planned_fill", around: end.around, statement: end.statement,
-			load: func(_ context.Context, tx pgx.Tx) (blockPlace, error) {
-				used = tx.Conn().PgConn().PID()
-				return place, nil
-			},
-			run: func(ctx context.Context, tx pgx.Tx, first, past string) (stale int64, err error) {
-				err = tx.QueryRow(ctx, keyFillStatement, first, past).Scan(&stale)
-				return stale, err
-			},
-			committed: func(reached blockPlace) { place = reached },
-		})
-		if !end.ends(err) {
-			t.Fatalf("%s: the walk ended with %v", end.name, err)
-		}
-		var seen bool
-		for _, conn := range database.Pool.AcquireAllIdle(ctx) {
-			var mode string
-			var statements int
-			if err := conn.QueryRow(ctx, `select current_setting('plan_cache_mode'), count(*) from pg_prepared_statements where name = $1`,
-				keyFillStatement).Scan(&mode, &statements); err != nil {
-				t.Error(err)
-			}
-			seen = seen || conn.Conn().PgConn().PID() == used
-			conn.Release()
-			if mode != "auto" || statements != 0 {
-				t.Errorf("%s: a pooled connection keeps plan_cache_mode=%s and %d statements of the fill, want auto and none", end.name, mode, statements)
-			}
-		}
-		if !seen {
-			t.Errorf("%s: the connection of the walk is not in the pool, so nothing was compared", end.name)
-		}
 	}
 }
 
