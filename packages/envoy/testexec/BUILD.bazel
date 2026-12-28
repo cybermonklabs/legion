@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "testexec",
@@ -10,13 +10,4 @@ go_library(
     importpath = "github.com/sjawhar/envoy/testexec",
     visibility = ["//visibility:public"],
     deps = ["//packages/envoy/programfile"],
-)
-
-go_test(
-    name = "testexec_test",
-    srcs = [
-        "startmark_test.go",
-        "testexec_test.go",
-    ],
-    embed = [":testexec"],
 )

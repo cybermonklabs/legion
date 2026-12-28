@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 
@@ -74,6 +75,9 @@ func generationOf(raw json.RawMessage) (int64, error) {
 //   - a file with no profiles list, or a null one: a file of no profiles says so, {"profiles": []};
 //   - a profile's proxy key that is neither a kind's name nor an object (proxyField);
 //   - a generation that is not an integer literal from 0 through 9223372036854775807 (generationOf).
+//
+// It also records, for each profile, the name of each member the file writes for it, whatever its
+// value (writtenMembers), since a login alias is refused for a policy field it writes as null.
 func decodeProfiles(data []byte) (*profilesFile, error) {
 	dec := jsontext.NewDecoder(bytes.NewReader(data), json.DefaultOptionsV1())
 	var file *profilesFile
@@ -102,18 +106,40 @@ func decodeProfiles(data []byte) (*profilesFile, error) {
 	if file == nil {
 		return nil, errors.New("the file is null: it holds no JSON object")
 	}
-	// The decoder stops at the end of the object, before the white space after it, so whatever
-	// follows that white space is a second value, a stray bracket or a word alike.
 	if rest := bytes.TrimLeft(data[dec.InputOffset():], " \t\r\n"); len(rest) > 0 {
 		return nil, fmt.Errorf("the file goes on after its one JSON object, at %s", position(data, int64(len(data)-len(rest))))
 	}
 	if file.Profiles == nil {
 		return nil, errors.New(`"profiles" is missing or null: the file is one JSON object {"profiles": [...]}, and a file of no profiles is {"profiles": []}`)
 	}
+	if err := writtenMembers(data, *file.Profiles); err != nil {
+		return nil, err
+	}
 	if file.generation, err = generationOf(file.Generation); err != nil {
 		return nil, err
 	}
 	return file, nil
+}
+
+// writtenMembers sets each profile's written (profileEntry.written) to the names of the members
+// data writes for it, as written. It reads data a second time, under the options of the first
+// read (decodeProfiles), into one map of raw values for each profile: the first read leaves a
+// member written null as no value of its field, and the map still holds its name. The first read
+// has already refused every fault of data, so this read meets none.
+func writtenMembers(data []byte, profiles []profileEntry) error {
+	var file struct {
+		Profiles []map[string]jsontext.Value `json:"profiles"`
+	}
+	if err := jsonv2.Unmarshal(data, &file, json.DefaultOptionsV1()); err != nil {
+		return fmt.Errorf("not one JSON object: %w", err)
+	}
+	if len(file.Profiles) != len(profiles) {
+		return fmt.Errorf("the profiles list read as %d profiles, and then as %d", len(profiles), len(file.Profiles))
+	}
+	for i, members := range file.Profiles {
+		profiles[i].written = slices.Sorted(maps.Keys(members))
+	}
+	return nil
 }
 
 // proxyField is a profile's proxy key as the file writes it, which takes one of two forms: a

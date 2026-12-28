@@ -112,12 +112,57 @@ func TestAnEnsureOfAVersionOnlyAPendingPartitionCoversAttachesTheSameTableAgain(
 	}
 }
 
+// The repair's attach of the pending table again runs under the detach's bound
+// (textTreeDetachStatementTimeout), whatever the connection's own is: the boot repairs on the
+// shared pool, whose sessions opened after the role-default migration start at the role's default.
+// An event trigger at the end of each ALTER TABLE records the statement it ends and the
+// statement_timeout in force inside it.
+func TestTheRepairsAttachRunsUnderTheDetachsBound(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openTestStore(t)
+	ensure(t, store, 12)
+	insertTextTrees(t, store, 12, 5, "seed")
+	leaveDetachPending(t, store, "text_trees_v12")
+	for _, statement := range []string{
+		`create table alter_timeouts_seen (seen bigserial primary key, query text not null, milliseconds bigint not null)`,
+		`create function record_alter_timeout() returns event_trigger language plpgsql as $$
+		begin
+			insert into alter_timeouts_seen (query, milliseconds)
+			values (current_query(), (select setting::bigint from pg_settings where name = 'statement_timeout'));
+		end $$`,
+		`create event trigger record_alter_timeout on ddl_command_end when tag in ('ALTER TABLE') execute function record_alter_timeout()`,
+	} {
+		if _, err := store.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("record each ALTER TABLE's statement_timeout: %v", err)
+		}
+	}
+	t.Cleanup(func() {
+		_, _ = store.Pool.Exec(context.Background(), `drop event trigger if exists record_alter_timeout`)
+	})
+
+	if err := EnsureTextTreePartition(ctx, store.Pool, 12); err != nil {
+		t.Fatalf("an ensure of version 12 while text_trees_v12's detach is pending: %v", err)
+	}
+	rows, err := store.Pool.Query(ctx, `select milliseconds from alter_timeouts_seen where query ilike '%attach partition%' order by seen`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []int64{textTreeDetachStatementTimeout.Milliseconds()}; !slices.Equal(seen, want) {
+		t.Fatalf("the repair's attach ran under statement_timeout %v (milliseconds), want the detach's bound, %v", seen, want)
+	}
+}
+
 // A store on the request path at a version only a detach-pending partition covers returns at once,
 // naming the partition: it runs no FINALIZE, which waits for every older snapshot in the database,
 // so it holds no connection of its pool. Here a repeatable-read transaction older than any FINALIZE
 // stays open, eight stores at version 12 start on a pool of four connections, and a plain read on
 // that pool, once the stores have returned or hold every connection of it, answers at once. The
-// partition stays pending for the boot or the fill.
+// partition stays pending for envoy-dispatch migrate, a step-off boot or the fill.
 func TestAStoreAtAVersionOnlyAPendingPartitionCoversReturnsAtOnceHoldingNoConnection(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

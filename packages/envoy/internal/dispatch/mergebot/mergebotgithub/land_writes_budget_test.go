@@ -15,9 +15,6 @@ import (
 
 func TestMain(m *testing.M) { storetest.SetDefaultParallel(); os.Exit(storetest.Main(m)) }
 
-// Each merge-bot check post carries GITHUB_DISPATCH_CHECKS's placeholder and reserves a write in
-// the window's shared budget under broker:GITHUB_DISPATCH_CHECKS, which a full budget refuses
-// before GitHub is asked.
 func TestLandCheckWritesUseTheSharedWindowReservation(t *testing.T) {
 	const scope = "broker:" + brokertokens.GITHUB_DISPATCH_CHECKS
 	for _, quota := range []string{"free", "minute", "hour"} {

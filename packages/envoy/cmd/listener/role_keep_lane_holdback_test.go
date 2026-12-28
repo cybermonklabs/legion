@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -15,12 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestADrainedKeepTimeLaneLeavesTheDefaultLaneItsBusyClaimRetry holds the default lane to its claim retry
-// (TestAClaimNoDrainReleasedHoldsTheLaneUntilItsWindowHasPassed): a handover that finds another
-// walk's claim outstanding on the default lane pauses bus.KeptRoleClaimWindow and walks it again.
-// A keep-time lane whose copies are all finished holds nothing for the holder, and its subject
-// stays on the stream for the stream's whole retention, so it must not take that retry from the
-// default lane.
 func TestADrainedKeepTimeLaneLeavesTheDefaultLaneItsBusyClaimRetry(t *testing.T) {
 	t.Parallel()
 	harness, _ := heldSessionHarness(t, setupPublishTestClient(t))
@@ -30,7 +26,6 @@ func TestADrainedKeepTimeLaneLeavesTheDefaultLaneItsBusyClaimRetry(t *testing.T)
 	)
 	ctx := testwait.Context(t)
 
-	// A copy Dispatch kept for 3 hours, which a walk has already finished.
 	finished := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "kept-claim-beside-drained-lane-3h")
 	if _, err := keepRoleMessage(harness.config, role, finished, bus.Keep{For: 3 * time.Hour, Key: finished.DedupeKey}); err != nil {
 		t.Fatalf("keep the 3-hour copy; the listener log says why:\n%s", harness.logs.String())
@@ -43,7 +38,6 @@ func TestADrainedKeepTimeLaneLeavesTheDefaultLaneItsBusyClaimRetry(t *testing.T)
 		t.Fatalf("finish role %s's 3-hour lane: %v", role, err)
 	}
 
-	// The default lane: one copy, claimed by a walk that was killed before its forward.
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "kept-claim-beside-drained-lane-00")
 	if _, err := keepRoleMessage(harness.config, role, item, bus.Keep{}); err != nil {
 		t.Fatalf("keep the copy; the listener log says why:\n%s", harness.logs.String())
@@ -75,12 +69,6 @@ func TestADrainedKeepTimeLaneLeavesTheDefaultLaneItsBusyClaimRetry(t *testing.T)
 	}
 }
 
-// TestALaneWhoseHeadCannotBeReadHoldsBackNoOtherLane holds a handover to the rule "no copy holds
-// back another": the default lane, whose cursor holds a body no reader decodes, is retried while the
-// role's claim names a holder, and that retry must not keep the handover from the role's other
-// lanes. The role's holder is gone, so a 30-minute copy past its end is the walk's to end with an
-// expiry notice. The handover runs on a clock that no row moves, so a pause it waits on lasts
-// until its context ends.
 func TestALaneWhoseHeadCannotBeReadHoldsBackNoOtherLane(t *testing.T) {
 	t.Parallel()
 	rig := newHourRig(t)
@@ -108,7 +96,7 @@ func TestALaneWhoseHeadCannotBeReadHoldsBackNoOtherLane(t *testing.T) {
 func TestALaneDiscoveryThatIsNotAnsweredStillWalksTheDefaultLane(t *testing.T) {
 	t.Parallel()
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.STREAM.INFO."+bus.Stream)
-	rig := newHourRigOn(t, relay.URL())
+	rig := newHourRigOn(t, relay.URL(), bus.WithKeepInterval(backgroundReadsHeld), bus.WithStreamSubjectsRefresh(backgroundReadsHeld))
 	listener := rig.listeners[0]
 	clk := listener.driveClock(t)
 	const role = "kept-lane-discovery-unanswered"
@@ -119,7 +107,7 @@ func TestALaneDiscoveryThatIsNotAnsweredStillWalksTheDefaultLane(t *testing.T) {
 	defer cancel()
 	relay.Arm(1)
 	ended := startDrain(ctx, listener.cfg, role, rig.now)
-	testwait.Eventually(t, "the relay to drop the keep-time lane discovery request", func() bool { return relay.Sent() > 0 })
+	testwait.Until(t, "the relay to drop the keep-time lane discovery request", func() (int, bool) { n := relay.Sent(); return n, n > 0 })
 	clk.Advance(roleKeepDrainWindow)
 	err := testwait.Receive(t, "the handover to return after the lane discovery's drain window", ended)
 	if !errors.Is(err, context.DeadlineExceeded) {
@@ -133,13 +121,12 @@ func TestALaneDiscoveryThatIsNotAnsweredStillWalksTheDefaultLane(t *testing.T) {
 func TestASweepDoesNotReportLaneDiscoveryItsShutdownCancelled(t *testing.T) {
 	t.Parallel()
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.STREAM.INFO."+bus.Stream)
-	client := setupPublishTestClientOn(t, relay.URL())
+	client := setupPublishTestClientOn(t, relay.URL(), bus.WithKeepInterval(backgroundReadsHeld), bus.WithStreamSubjectsRefresh(backgroundReadsHeld))
 	harness := newListenerDeliveryHarnessOn(t, client)
 	const role, previous = "sweep-shutdown-lane-discovery", "ses_sweep_shutdown_lane_discovery"
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
 
-	// The sweep discovers lanes again only after a takeover pass tries to store a copy.
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, role+"-00")
 	ack, err := client.PublishStoredAck(ctx, contracts.LegacyAgentSubject(previous), item, "")
 	if err != nil {
@@ -154,13 +141,13 @@ func TestASweepDoesNotReportLaneDiscoveryItsShutdownCancelled(t *testing.T) {
 		t.Fatalf("read the takeover record: got %v, %v; want one record", records, err)
 	}
 
-	relay.Arm(1)
+	dropped := dropTheLaneDiscovery(t, harness.config, relay, role, previous)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		handOverSweptRole(ctx, harness.config, role, records, nil, func() {})
 	}()
-	testwait.Eventually(t, "the relay to drop the sweep's lane discovery request", func() bool { return relay.Sent() > 0 })
+	testwait.Until(t, "the relay to drop the sweep's lane discovery request", dropped)
 	cancel()
 	testwait.Receive(t, "the cancelled sweep handover to return", done)
 	if lines := linesIn(harness.logs.String(), "listener kept role drain failed", map[string]any{"role": role, "level": "ERROR"}); len(lines) != 0 {
@@ -171,7 +158,7 @@ func TestASweepDoesNotReportLaneDiscoveryItsShutdownCancelled(t *testing.T) {
 func TestASweepWhoseLaneDiscoveryFailsStillWalksTheDefaultLane(t *testing.T) {
 	t.Parallel()
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.STREAM.INFO."+bus.Stream)
-	rig := newHourRigOn(t, relay.URL())
+	rig := newHourRigOn(t, relay.URL(), bus.WithKeepInterval(backgroundReadsHeld), bus.WithStreamSubjectsRefresh(backgroundReadsHeld))
 	listener := rig.listeners[0]
 	clk := listener.driveClock(t)
 	client := rig.client()
@@ -195,14 +182,13 @@ func TestASweepWhoseLaneDiscoveryFailsStillWalksTheDefaultLane(t *testing.T) {
 		t.Fatalf("read the takeover record: got %v, %v; want one record", records, err)
 	}
 
-	// The pass starts at record.Next and needs no stream info. The first request is discovery.
-	relay.Arm(1)
+	dropped := dropTheLaneDiscovery(t, listener.cfg, relay, role, previous)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		handOverSweptRole(ctx, listener.cfg, role, records, []keptLane{{role: role, keepFor: keepFor}}, func() {})
 	}()
-	testwait.Eventually(t, "the relay to drop the sweep's lane discovery request", func() bool { return relay.Sent() > 0 })
+	testwait.Until(t, "the relay to drop the sweep's lane discovery request", dropped)
 	stored, err := client.LastStoredMessage(ctx, bus.KeptRoleSubject(role))
 	if err != nil {
 		t.Fatalf("read the default lane copy stored by the takeover pass before discovery: %v", err)
@@ -218,5 +204,24 @@ func TestASweepWhoseLaneDiscoveryFailsStillWalksTheDefaultLane(t *testing.T) {
 	shortCursor, err := client.ReadKeptRoleCursorAt(ctx, role, bus.KeptRoleForCursorSubject(keepFor, role))
 	if err != nil || shortCursor.Cursor.Kept != short.Sequence || shortCursor.Sequence <= cursor.Sequence {
 		t.Fatalf("30-minute lane cursor after failed discovery = %+v (%v), want it to finish copy %d after the default lane's cursor at %d", shortCursor, err, short.Sequence, cursor.Sequence)
+	}
+}
+
+func dropTheLaneDiscovery(t *testing.T, cfg listenerDeliveryHandlerConfig, relay *testnats.UnansweredRelay, role, previous string) func() (int, bool) {
+	t.Helper()
+	var armed atomic.Bool
+	var arm sync.Once
+	setTakeoverFaults(t, cfg, takeoverFaultSet{beforeRecordWrite: func(r, from string, _ uint64, _ bool) {
+		if r == role && from == previous {
+			arm.Do(func() {
+				relay.Arm(1)
+				armed.Store(true)
+			})
+		}
+	}})
+	return func() (int, bool) {
+		ready := armed.Load()
+		n := relay.Sent()
+		return n, ready && n > 0
 	}
 }

@@ -18,13 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// Configure's Cancel runs in the race window between ctx firing and the process finishing on its
-// own: by the time its SIGTERM reaches the group, there may be nothing left to stop. exec's
-// watchCtx goroutine treats any Cancel error other than one equivalent to os.ErrProcessDone as a
-// real cancellation failure — wrapping it "exec: canceling Cmd: <err>" and returning that from
-// Wait even when the command's own exit was a clean success (exec.go's watchCtx) — so a raw ESRCH
-// from the kill syscall must be translated, not passed through. Nothing follows that answer: a
-// Cancel whose SIGTERM found no group spends no grace and sends no SIGKILL.
 func TestConfigureCancelMapsESRCHToErrProcessDone(t *testing.T) {
 	cmd := exec.CommandContext(context.Background(), "true")
 	killed := Configure(cmd)
@@ -34,8 +27,6 @@ func TestConfigureCancelMapsESRCHToErrProcessDone(t *testing.T) {
 	if _, err := cmd.Process.Wait(); err != nil {
 		t.Fatalf("wait for it to exit on its own: %v", err)
 	}
-	// The process, and its whole group (it is its own, and forked nothing), is already reaped:
-	// Cancel's kill(-pid, SIGTERM) now finds no such process or group.
 	if err := cmd.Cancel(); !errors.Is(err, os.ErrProcessDone) {
 		t.Fatalf("Cancel() on an already-finished command = %v, want an error equivalent to os.ErrProcessDone", err)
 	}
@@ -44,14 +35,54 @@ func TestConfigureCancelMapsESRCHToErrProcessDone(t *testing.T) {
 	}
 }
 
-// killed is true when the end of the command's context made Cancel signal its group, and false
-// for a command whose own process exited first, though WaitDelay then held Run open past the
-// context's deadline for a child still holding the command's output pipe. The first case's sleep
-// handles neither signal of Cancel's stop, so its group is gone as soon as the SIGTERM lands and
-// the grace adds nothing to the run. The second case's deadline is 100 ms short of WaitDelay, so
-// its Run always returns past it, while the leader still has 900 ms to exit under load: a caller
-// that read a timeout from the deadline having passed would call that command's own exit a
-// timeout.
+func TestCancelAfterTheLeaderExitedStopsTheRestOfItsGroupAndAnswersErrProcessDone(t *testing.T) {
+	requireProc(t)
+	dir := t.TempDir()
+	caught, trapped, pidFile := filepath.Join(dir, "member-caught"), filepath.Join(dir, "member-trapped"), filepath.Join(dir, "member.pid")
+	if err := syscall.Mkfifo(trapped, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	member := `trap 'echo term >"$1"' TERM; printf 'ready\n' >"$2"; ` + childLives
+	leader := `sh -c "$1" sh "$2" "$3" & echo $! >"$4"; read -r ready <"$3" || exit 2; exit 0`
+	cmd := exec.CommandContext(context.Background(), "sh", "-c", leader, "sh", member, caught, trapped, pidFile)
+	var spent time.Duration
+	killed := configure(cmd, func() time.Time { return time.Unix(0, int64(spent)) }, func(d time.Duration) {
+		testwait.Eventually(t, "the group member's record of its SIGTERM ("+caught+")", func() bool {
+			_, err := os.Stat(caught)
+			return err == nil
+		})
+		spent += d
+	})
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start the leader: %v", err)
+	}
+	group := cmd.Process.Pid
+	t.Cleanup(func() { _ = syscall.Kill(-group, syscall.SIGKILL) })
+	testwait.Eventually(t, "the leader's own exit, left unreaped", func() bool { return zombie(group) })
+	memberPID := pidOf(t, pidFile)
+
+	err := cmd.Cancel()
+
+	if !errors.Is(err, os.ErrProcessDone) {
+		t.Errorf("Cancel() = %v on a group whose leader had exited on its own and was not yet reaped, want an error equivalent to os.ErrProcessDone: the stop ended nothing of the command's own", err)
+	}
+	if killed() {
+		t.Error("killed() = true for a command whose leader exited on its own before the stop")
+	}
+	if _, statErr := os.Stat(caught); statErr != nil {
+		t.Errorf("the member the leader left in its group recorded no SIGTERM (%v): the stop must still reach the rest of the group", statErr)
+	}
+	if spent < StopGrace {
+		t.Errorf("the stop spent %s of its %s grace on the fake clock, want all of it: the member handles SIGTERM and keeps running, so the SIGKILL must follow the grace", spent, StopGrace)
+	}
+	testwait.Eventually(t, fmt.Sprintf("the member (pid %d), which handles SIGTERM and keeps running, to be ended by the group's SIGKILL", memberPID), func() bool {
+		return !runningUnder(t, memberPID, caught)
+	})
+	if err := cmd.Wait(); err != nil {
+		t.Errorf("the leader's wait = %v, want its own exit 0", err)
+	}
+}
+
 func TestKilledIsWhetherTheContextsEndSignaledTheGroup(t *testing.T) {
 	t.Run("cut off by its deadline", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -83,12 +114,8 @@ func TestKilledIsWhetherTheContextsEndSignaledTheGroup(t *testing.T) {
 		if cmd.Process == nil {
 			t.Fatalf("Run = %v before the command started: the deadline passed before Start, so this run proves nothing", err)
 		}
-		// The backgrounded sleep is still in the command's own process group, which outlives the
-		// reaped leader while it does.
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 
-		// The wall clock, not ctx.Err(): under load the context's own timer can fire after Run has
-		// returned, and what this run needs is that the drain outlasted the deadline.
 		if elapsed < budget {
 			t.Fatalf("Run = %v returned after %s, inside its %s deadline: nothing held the pipe past it, so this run proves nothing", err, elapsed, budget)
 		}
@@ -101,11 +128,6 @@ func TestKilledIsWhetherTheContextsEndSignaledTheGroup(t *testing.T) {
 	})
 }
 
-// A Cancel whose signal fails with anything but "already gone" still counts as the context's end
-// killing the command: exec then kills the process itself once WaitDelay has passed (watchCtx).
-// A killed that counted only a Cancel that succeeded would call a command its deadline ended one a
-// signal ended (`signal: killed`, procgroup.Err), where the old reading of the deadline called it a
-// timeout.
 func TestKilledCountsACancelWhoseSignalFailed(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
@@ -124,15 +146,6 @@ func TestKilledCountsACancelWhoseSignalFailed(t *testing.T) {
 	}
 }
 
-// Err is the one place both execRunner and the boot gate's probe runner read a command's real
-// exit: nil for an ordinary exit (whatever its own code) and for exec.ErrWaitDelay (a clean exit
-// whose I/O draining outlived WaitDelay), seen through a wrapped error too — a caller then reads
-// cmd.ProcessState.ExitCode() for both. Had Err instead let exec.ErrWaitDelay through unchanged, a
-// caller would propagate it as a real error, reporting a command that actually exited 0 as
-// "run git: exec: WaitDelay expired before I/O complete" rather than reading its own exit code.
-// A command a signal ended is the exception: it has no exit of its own, so its *exec.ExitError is
-// returned unchanged, naming the signal. Anything else — the command never started, or Run failed
-// some other way — is unchanged.
 func TestErrRecognizesAnOrdinaryExitAndErrWaitDelayButNothingElse(t *testing.T) {
 	exited := exec.Command("false").Run()
 	if exited == nil {
@@ -167,11 +180,6 @@ func TestErrRecognizesAnOrdinaryExitAndErrWaitDelayButNothingElse(t *testing.T) 
 	}
 }
 
-// Ended answers an exit of the command's own as its *exec.ExitError, with the status it chose, and
-// a signal's death as the signal's words and no ExitError, wrapped or not; anything else is
-// neither. Its String is the slot a failure's message fills: `exit 3`, or the signal's words. An
-// Ended that answered a signal's ExitError would hand its caller the status -1, which every such
-// caller once printed as `exit -1` or took for an answer.
 func TestEndedTellsAnExitOfTheCommandsOwnFromASignalsDeath(t *testing.T) {
 	exitedThree := exec.Command("sh", "-c", "exit 3").Run()
 	terminated := exec.Command("sh", "-c", "kill -TERM $$").Run()
@@ -204,9 +212,6 @@ func TestEndedTellsAnExitOfTheCommandsOwnFromASignalsDeath(t *testing.T) {
 	}
 }
 
-// Said puts what a command a signal ended printed beneath the signal, trimmed and wrapped or not,
-// and leaves every other error as it is: an exit (its caller reads the output beside the status),
-// a start that failed, nil, and a signal's death that printed nothing or only space.
 func TestSaidPutsWhatACommandASignalEndedPrintedBeneathTheSignal(t *testing.T) {
 	terminated := exec.Command("sh", "-c", "kill -TERM $$").Run()
 	exitedThree := exec.Command("sh", "-c", "exit 3").Run()
@@ -238,10 +243,6 @@ func TestSaidPutsWhatACommandASignalEndedPrintedBeneathTheSignal(t *testing.T) {
 	}
 }
 
-// Run starts cmd through the caller's Starter and calls its done only once the wait has read the
-// exit, which is what keeps a PID 1 reaper's hold on the child until then; a start that fails is
-// answered as it is, with no wait and no done; NoReaper is cmd.Run's own start; and no Starter at
-// all panics before anything starts, rather than run the command under one nobody chose.
 func TestRunStartsThroughTheStarterAndIsDoneOnceTheExitIsRead(t *testing.T) {
 	t.Run("a starter", func(t *testing.T) {
 		cmd := exec.Command("sh", "-c", "exit 3")
@@ -290,39 +291,16 @@ func TestRunStartsThroughTheStarterAndIsDoneOnceTheExitIsRead(t *testing.T) {
 	})
 }
 
-// The rows below write their own children, and these are the shell pieces they share. A shell
-// runs a trap when the command it is waiting for ends, so a child spends its life in a loop of
-// short sleeps rather than in one long one: a signal it handles is then acted on within one sleep
-// of its arrival, well inside the grace. A trap of the empty action on TERM ignores SIGTERM
-// outright, and a process started under that disposition inherits it, so an ignoring child's own
-// sleeps ignore SIGTERM too and only SIGKILL ends such a group.
 const (
-	// childLives keeps a child running until a signal ends it.
-	childLives = `while :; do sleep 0.05; done`
-	// helperTrapped is what a forked helper writes into the file $2 names once its own trap is
-	// installed, and the piece every helper script below carries: a helper is a shell of its own,
-	// which reaches its trap line some time after the fork that made it returned, so a stop sent
-	// before this marker appears would find the helper under the default disposition rather than
-	// under the one its script asks for.
-	helperTrapped = `: >"$2"; `
-	// ignoresSIGTERM is a child SIGKILL alone can end. Its $1 is a path of the test's own
-	// temporary directory, which it never reads and which names it in /proc (runningUnder).
+	childLives     = `while :; do sleep 0.05; done`
+	helperTrapped  = `: >"$2"; `
 	ignoresSIGTERM = `trap '' TERM; ` + helperTrapped + childLives
-	// handlesSIGTERM is a child that records its SIGTERM in the file $1 names and leaves.
 	handlesSIGTERM = `trap 'echo term >"$1"; exit 0' TERM; ` + helperTrapped + childLives
-	// holdsALock takes the lock $2 names before it reports that it is running by creating $1, and
-	// on SIGTERM removes the lock and leaves, as a git does from its signal handler.
-	holdsALock = `: >"$2"; trap 'rm -f "$2"; exit 0' TERM; : >"$1"; ` + childLives
+	holdsALock     = `: >"$2"; trap 'rm -f "$2"; exit 0' TERM; : >"$1"; ` + childLives
 )
 
-// loadSlack is what a row allows a loaded machine beyond the span it measures. It is scheduling
-// noise around the grace and WaitDelay, never a span anything under test may spend: a row's own
-// bound is written as the grace and the delay, with this added to it.
 const loadSlack = 2 * time.Second
 
-// childRun is one child started under Configure and still running: stop ends its context, ran
-// carries what Wait returned, killed is Configure's answer, and out holds everything the child
-// printed, which a failure names.
 type childRun struct {
 	cmd    *exec.Cmd
 	ran    <-chan error
@@ -331,11 +309,6 @@ type childRun struct {
 	out    *bytes.Buffer
 }
 
-// startChild starts `sh -c script sh args…` under Configure and waits for the child to report
-// that it is running by creating the file args[0] names. The stop is a cancel rather than a
-// deadline so that no row's measurement holds the child's own start-up: Cancel does the same work
-// either way, and killed answers the same. The child's output goes to a pipe, as a real command's
-// does, so a helper that outlived the stop would hold Run open the way git-remote-https does.
 func startChild(t *testing.T, script string, args ...string) childRun {
 	t.Helper()
 	return startChildWithConfigure(t, Configure, nil, script, args...)
@@ -349,8 +322,6 @@ func startChildWithConfigure(t *testing.T, configureCmd func(*exec.Cmd) func() b
 	cmd.Dir = filepath.Dir(args[0])
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
-	// Register the join before the group's SIGKILL cleanup so it runs after the kill.
-	// The test's context is canceled before any cleanup, releasing both the reap and grace holds.
 	waited := make(chan struct{})
 	t.Cleanup(func() { <-waited })
 	killed := configureCmd(cmd)
@@ -358,15 +329,11 @@ func startChildWithConfigure(t *testing.T, configureCmd func(*exec.Cmd) func() b
 		close(waited)
 		t.Fatalf("start the child: %v", err)
 	}
-	// Whatever a row leaves behind when it fails: the group is killed once the test ends, so a
-	// failing row costs the machine no lingering sleep loop.
 	t.Cleanup(func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) })
 	ran := make(chan error, 1)
 	done := t.Context().Done()
 	go func() {
 		defer close(waited)
-		// A row that passes reap holds Wait, and so the leader's reap, until reap closes or the row
-		// ends. Cancel runs all the same, since exec calls it once the context ends (watchCtx).
 		if reap != nil {
 			select {
 			case <-reap:
@@ -382,8 +349,6 @@ func startChildWithConfigure(t *testing.T, configureCmd func(*exec.Cmd) func() b
 	return childRun{cmd: cmd, ran: ran, stop: cancel, killed: killed, out: &out}
 }
 
-// wait answers what the child's Wait returned, failing the row when the run has not ended within
-// bound: a stop that reached nothing would otherwise hang the row until go test's own deadline.
 func (c childRun) wait(t *testing.T, bound time.Duration) error {
 	t.Helper()
 	select {
@@ -395,16 +360,11 @@ func (c childRun) wait(t *testing.T, bound time.Duration) error {
 	}
 }
 
-// killedBySIGKILL reports whether the child's own leader process was killed by SIGKILL, which is
-// what ends a child that outlives the grace.
 func killedBySIGKILL(state *os.ProcessState) bool {
 	status, ok := state.Sys().(syscall.WaitStatus)
 	return ok && status.Signaled() && status.Signal() == syscall.SIGKILL
 }
 
-// requireProc fails the row where /proc does not answer. The rows that read the command's
-// processes there, a forked helper or the leader itself, have no other way to ask, and a skip would
-// leave the stop unproven.
 func requireProc(t *testing.T) {
 	t.Helper()
 	if _, err := os.ReadFile("/proc/self/cmdline"); err != nil {
@@ -412,11 +372,6 @@ func requireProc(t *testing.T) {
 	}
 }
 
-// runningUnder reports whether pid is still running as the helper marker names. /proc/<pid>/cmdline
-// holds a running process's arguments and is empty for one that has exited, whether the kernel has
-// freed its entry or the leader's own death left it a zombie nobody has reaped yet. The marker, a
-// path of the row's own temporary directory that the helper carries as an argument, keeps the
-// answer about this row's helper rather than about whatever the kernel gave that pid next.
 func runningUnder(t *testing.T, pid int, marker string) bool {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "cmdline"))
@@ -426,7 +381,6 @@ func runningUnder(t *testing.T, pid int, marker string) bool {
 	return strings.Contains(string(raw), marker)
 }
 
-// pidOf reads the pid a child wrote into path.
 func pidOf(t *testing.T, path string) int {
 	t.Helper()
 	raw, err := os.ReadFile(path)
@@ -440,8 +394,6 @@ func pidOf(t *testing.T, path string) int {
 	return pid
 }
 
-// zombie reports whether pid has exited and still waits for its parent to reap it: the state in
-// /proc/<pid>/stat, the field after the command's name in parentheses, is Z.
 func zombie(pid int) bool {
 	raw, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))
 	if err != nil {
@@ -452,13 +404,6 @@ func zombie(pid int) bool {
 	return len(fields) > 0 && fields[0] == "Z"
 }
 
-// graceClock is the clock a row gives Cancel's grace in place of the wall clock. It moves only by
-// the spans the grace sleeps, and each sleep first holds, asking kill(-pid, 0) every
-// testwait.Poll, until the command's group answers ESRCH, so the time a loaded machine takes to
-// run the child's handler or to reap its leader never counts as grace. The hold has no real-time
-// bound of its own, since a bound would count a slow reap as grace spent, and it reports nothing,
-// since it runs on exec's Cancel goroutine: the row's wait for the run's end bounds it, and the
-// test's context releases it at the test's end. began closes as the first sleep begins.
 type graceClock struct {
 	cmd     *exec.Cmd
 	elapsed atomic.Int64
@@ -467,8 +412,6 @@ type graceClock struct {
 	slept   atomic.Bool
 }
 
-// holdGrace gives cmd a graceClock, whose now and sleep the row passes to configure.
-// The test's context releases the hold when the test ends.
 func holdGrace(t *testing.T, cmd *exec.Cmd) *graceClock {
 	return &graceClock{cmd: cmd, done: t.Context().Done(), began: make(chan struct{})}
 }
@@ -492,11 +435,6 @@ hold:
 
 func (c *graceClock) spent() time.Duration { return time.Duration(c.elapsed.Load()) }
 
-// The end of a command's context stops its whole group with SIGTERM first and SIGKILL only after
-// the grace. The child here records its SIGTERM and keeps running, so it proves both halves at
-// once: the record is the SIGTERM, and the SIGKILL that finally ends it cannot have been sent
-// before the grace was over. A stop that sent SIGKILL alone leaves a git no chance to remove the
-// lock files it holds, since SIGKILL runs no handler.
 func TestAStoppedCommandGetsSIGTERMThenSIGKILLOverItsGroup(t *testing.T) {
 	dir := t.TempDir()
 	ready, caught := filepath.Join(dir, "ready"), filepath.Join(dir, "caught")
@@ -521,11 +459,6 @@ func TestAStoppedCommandGetsSIGTERMThenSIGKILLOverItsGroup(t *testing.T) {
 	}
 }
 
-// A git removes its index.lock from its SIGTERM handler; SIGKILL runs no handler. The child here
-// takes a lock before reporting that it is running, removes it on SIGTERM and exits. The lock must
-// be gone when the run ends, and the grace must end without sleeping its whole span. The grace runs
-// on a held clock (holdGrace), so neither scheduling nor reaping time counts as grace, and the
-// run's end is bounded by the test binary's deadline alone rather than by a span of the grace's.
 func TestAChildThatHandlesSIGTERMRemovesItsLockBeforeTheRunEnds(t *testing.T) {
 	dir := t.TempDir()
 	ready, lock := filepath.Join(dir, "ready"), filepath.Join(dir, "index.lock")
@@ -538,8 +471,6 @@ func TestAChildThatHandlesSIGTERMRemovesItsLockBeforeTheRunEnds(t *testing.T) {
 	child.stop()
 	err := testwait.Receive(t, "the run's end after the stop", child.ran)
 
-	// The child took the lock before it reported that it was running, which startChild waited for,
-	// so a lock that is gone here is one the child's own SIGTERM handler removed.
 	if _, statErr := os.Stat(lock); !errors.Is(statErr, os.ErrNotExist) {
 		t.Errorf("the lock the child held is still there (%v) after the run ended: the stop gave it no SIGTERM to remove it on (Run = %v)", statErr, err)
 	}
@@ -551,12 +482,6 @@ func TestAChildThatHandlesSIGTERMRemovesItsLockBeforeTheRunEnds(t *testing.T) {
 	}
 }
 
-// An exited leader that nobody has reaped yet still answers kill(-pid, 0), so Cancel sees its group
-// as there until Wait reaps it, and a loaded machine can put that reap past the whole grace. This
-// row makes the reap late on purpose: it holds the child's Wait past the grace in real time, and
-// the held clock must not move meanwhile, so the lock row's measure of the grace counts what Cancel
-// spent once the group was gone and never the wait for a reap. Released, the reap ends the run with
-// the lock gone, the stop counted as a kill and less than half the grace spent.
 func TestAChildThatHandlesSIGTERMEndsTheGraceWhenItsHeldReapComes(t *testing.T) {
 	requireProc(t)
 	dir := t.TempDir()
@@ -579,7 +504,6 @@ func TestAChildThatHandlesSIGTERMEndsTheGraceWhenItsHeldReapComes(t *testing.T) 
 		_, err := os.Stat(lock)
 		return errors.Is(err, os.ErrNotExist) && zombie(leader)
 	})
-	// The row's input, not a bound: a hold that gave up after one real grace would act inside it.
 	time.Sleep(2 * StopGrace)
 	if spent := grace.spent(); spent != 0 {
 		t.Errorf("the grace spent %s on the held clock while the exited leader waited %s for its reap, want 0: the wait for a reap counted as grace", spent, 2*StopGrace)
@@ -598,11 +522,6 @@ func TestAChildThatHandlesSIGTERMEndsTheGraceWhenItsHeldReapComes(t *testing.T) 
 	}
 }
 
-// A child that ignores SIGTERM is still gone when the run ends: the grace is a grace and not a
-// reprieve. It is alive at half the grace, which is what pins the grace's length — a stop that
-// killed at once would have ended the run by then — and gone by the grace plus WaitDelay, which is
-// what keeps the whole stop inside the three seconds
-// TestFetchKillsGitsWholeProcessTreeWhenItsTimeoutFires (internal/workspace) allows a killed fetch.
 func TestAChildThatIgnoresSIGTERMIsKilledAfterTheGrace(t *testing.T) {
 	dir := t.TempDir()
 	ready := filepath.Join(dir, "ready")
@@ -629,26 +548,8 @@ func TestAChildThatIgnoresSIGTERMIsKilledAfterTheGrace(t *testing.T) {
 	}
 }
 
-// A helper the command forked is in the command's own group, and both signals of the stop are sent
-// to that group: the helper gets the SIGTERM, and where it ignores it, the group's SIGKILL ends it
-// too. The leader ignores SIGTERM in both cases, so what ends the leader is that same SIGKILL at
-// the end of the grace — and os/exec's own kill, at the end of WaitDelay, would reach the leader
-// alone (watchCtx), leaving the helper running, which is a git-remote-https holding the command's
-// pipes open forever.
 func TestAForkedHelperOfAStoppedCommandIsStoppedToo(t *testing.T) {
 	requireProc(t)
-	// $1 is the ready file, $2 the helper's own script, $3 the path the helper carries, $4 the file
-	// the leader writes the helper's pid into, and $5 the marker the helper writes once its own
-	// trap is installed (helperTrapped). The helper is forked before the leader ignores SIGTERM,
-	// because a shell cannot trap a signal that was already ignored when it started: the
-	// disposition is inherited across fork and exec, so a helper forked after that line could only
-	// ignore SIGTERM too, whatever its own script says. The fork returns as soon as the helper
-	// exists, which is before that helper's own shell has run its trap line, so the leader waits
-	// for the helper's marker before it writes the ready file: the stop lands after the ready file,
-	// which the leader writes once all three dispositions are in place. A stop that raced the
-	// helper's trap would say nothing about the stop under test — the handling helper would die of
-	// the group's SIGTERM with no record of it, and the ignoring helper would be ended by that same
-	// SIGTERM rather than outliving it, which is the opposite error and just as silent.
 	leader := `sh -c "$2" sh "$3" "$5" & echo $! >"$4"; trap '' TERM; until [ -e "$5" ]; do sleep 0.01; done; : >"$1"; ` + childLives
 
 	t.Run("a helper that ignores SIGTERM is killed with the group", func(t *testing.T) {

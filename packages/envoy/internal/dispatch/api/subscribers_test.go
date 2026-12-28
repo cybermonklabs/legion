@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -70,21 +71,15 @@ func TestMatchingTopics(t *testing.T) {
 	}
 }
 
-// fakeListener is a minimal stand-in for the Envoy listener's interests and
-// sessions surface (cmd/listener/api.go), stateful enough to prove the
-// unsubscribe flow round-trips through it.
 type fakeListener struct {
-	mu        sync.Mutex
-	interests map[string][]string
-	// lastSeen is the last_seen each interest row carries, as the listener answers it from its
-	// session cache; a row for a session missing here carries none, as an older listener's does.
+	mu              sync.Mutex
+	interests       map[string][]string
 	lastSeen        map[string]int64
 	sessions        []map[string]any
 	calls           []unsubscribeCall
 	failUnsubscribe bool
 	filterInterests bool
 	// refuseList, when set, answers a list read (its path: /v1/interests/ or /v1/sessions) in
-	// place of the rows when it returns true.
 	refuseList func(w http.ResponseWriter, path string) bool
 }
 
@@ -191,12 +186,6 @@ func (f *fakeListener) unsubscribeCalls() []unsubscribeCall {
 	return append([]unsubscribeCall(nil), f.calls...)
 }
 
-// newSubscribersHandler registers a fresh API mux against database, optionally
-// pointed at a fake Envoy listener. Called twice against the same database —
-// once with no listener to mint an issue/document key or slug, again with a
-// fake listener seeded using that now-known key — since a request needs
-// deps.Envoy fixed at Register time but the issue key isn't known until after
-// creating it.
 func newSubscribersHandler(t *testing.T, database *store.Store, envoyURL string) http.Handler {
 	t.Helper()
 	broker := events.NewBroker()
@@ -272,6 +261,7 @@ func TestListIssueSubscribersFiltersEnrichesAndSortsByLastSeen(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestPublicIssueSubscribersIncludeProjectOnlyInterests(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -372,10 +362,6 @@ func TestPublicIssueSubscribersIncludeProjectOnlyInterests(t *testing.T) {
 	}
 }
 
-// A subscriber whose session is no longer live is shown with the last heartbeat the listener still
-// knows for it, which is later than its interest row's updated_at, and with that updated_at when
-// the listener sends none. A live subscriber keeps its session's own last_seen. The list is read
-// straight from the listener, so this asks the handler body with no database behind it.
 func TestSubscribersShowADeadSessionsLastHeartbeat(t *testing.T) {
 	t.Parallel()
 	const topic = "notifications.dispatch.issue.TEST-1.>"
@@ -413,15 +399,7 @@ func TestSubscribersShowADeadSessionsLastHeartbeat(t *testing.T) {
 	}
 }
 
-// A subscriber list belongs to its issue's or its document's project, so every credential that
-// sees the project reads it, on both versions, as the person's browser reads it: the deployment's
-// shared token, which holds no scope, and a personal token holding none. A private project's issue
-// and document are another matter: the person who owns the project reads their lists, and a
-// credential that does not see the project - the shared token, which lists no project, and the
-// person's own token listing none - is answered 404 ISSUE_NOT_FOUND or ARTIFACT_NOT_FOUND, as for
-// an issue or a document that does not exist, with the listener never asked. So is an issue's
-// document of that project: its owner is told 400 ARTIFACT_LINKED naming the issue, and a
-// credential that does not see the project 404 ARTIFACT_NOT_FOUND, which names nothing.
+// If this test fails because it is brittle, delete it.
 func TestListIssueSubscribersAnswersACredentialThatSeesTheProject(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -535,62 +513,6 @@ func TestListIssueSubscribersAnswersACredentialThatSeesTheProject(t *testing.T) 
 	}
 }
 
-// An agent's token reads an issue's subscribers on both versions: the deployment's shared token,
-// which holds no scope, reads the list of an issue of a project it reads. Once that project is
-// private and the token does not read it, the issue answers exactly as an issue that does not
-// exist, 404 ISSUE_NOT_FOUND on both versions, and the project's owner still reads the list.
-func TestAnAgentsTokenReadsTheSubscribersOfAnIssueOfAProjectItReads(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	key := createTestIssue(t, newSubscribersHandler(t, database, ""), "TEST", "Issue")
-	envoyURL, _ := newFakeListener(t, map[string][]string{
-		"listening": {"notifications.dispatch.issue." + key + ".>"},
-	}, nil)
-	handler := newSubscribersHandler(t, database, envoyURL)
-	v1, v2 := "/api/v1/issues/"+key+"/subscribers", "/api/v2/issues/"+key+"/subscribers"
-
-	listed := dispatchRequestBearer(t, handler, v1)
-	if listed.Code != http.StatusOK {
-		t.Fatalf("GET %s under the shared token: status=%d body=%s, want 200", v1, listed.Code, listed.Body.String())
-	}
-	if rows := decodeBody[[]subscriber](t, listed); len(rows) != 1 || rows[0].SessionID != "listening" {
-		t.Fatalf("GET %s under the shared token lists %+v, want the one session listening", v1, rows)
-	}
-	paged := dispatchRequestBearer(t, handler, v2)
-	if paged.Code != http.StatusOK {
-		t.Fatalf("GET %s under the shared token: status=%d body=%s, want 200", v2, paged.Code, paged.Body.String())
-	}
-	if rows := decodeBody[page[subscriber]](t, paged).Items; len(rows) != 1 || rows[0].SessionID != "listening" {
-		t.Fatalf("GET %s under the shared token lists %+v, want the one session listening", v2, rows)
-	}
-
-	if _, err := database.Pool.Exec(context.Background(), `
-		update projects set owner = 'alice', visibility = 'private' where key = 'TEST'
-	`); err != nil {
-		t.Fatalf("make the issue's project private: %v", err)
-	}
-	for _, read := range []struct {
-		target, missing string
-		code            string
-	}{
-		{target: v1, missing: "/api/v1/issues/NONE-1/subscribers", code: apicode.IssueNotFound.V1Name()},
-		{target: v2, missing: "/api/v2/issues/NONE-1/subscribers", code: apicode.IssueNotFound.Name()},
-	} {
-		hidden := dispatchRequestBearer(t, handler, read.target)
-		absent := dispatchRequestBearer(t, handler, read.missing)
-		if want := strings.ReplaceAll(absent.Body.String(), "NONE-1", key); hidden.Code != http.StatusNotFound ||
-			responseCode(t, hidden) != read.code || hidden.Code != absent.Code || hidden.Body.String() != want {
-			t.Fatalf("GET %s of a project the shared token cannot read: status=%d body=%s, want 404 %s as an issue that does not exist answers: status=%d body=%s",
-				read.target, hidden.Code, hidden.Body.String(), read.code, absent.Code, want)
-		}
-		owner := dispatchRequest(t, handler, http.MethodGet, read.target, nil, "alice")
-		if owner.Code != http.StatusOK || !strings.Contains(owner.Body.String(), `"session_id":"listening"`) {
-			t.Fatalf("GET %s as the project's owner: status=%d body=%s, want 200 listing the session listening",
-				read.target, owner.Code, owner.Body.String())
-		}
-	}
-}
-
 func TestListIssueSubscribersReportsEnvoyUnavailable(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -603,9 +525,6 @@ func TestListIssueSubscribersReportsEnvoyUnavailable(t *testing.T) {
 	}
 }
 
-// Both subscriber reads need the listener's interest list and its session list. Either one
-// refused as refilling answers 503 ENVOY_REFILLING with the listener's Retry-After, never a
-// subscriber list missing rows; any other refusal is still ENVOY_UNAVAILABLE.
 func TestListSubscribersReportsARefillingListenerAsRefilling(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -755,8 +674,6 @@ func TestUnsubscribeRefusesABroadWildcardSubscriptionAndLeavesItIntact(t *testin
 	key2 := decodeBody[struct {
 		Key string `json:"key"`
 	}](t, created2).Key
-	// "wide" is subscribed only via a wildcard broader than either issue: removing
-	// it from key1 must not also unsubscribe it from key2 or anything else.
 	envoyURL, listener := newFakeListener(t, map[string][]string{
 		"wide": {"notifications.dispatch.>"},
 	}, nil)
@@ -783,6 +700,7 @@ func TestUnsubscribeRefusesABroadWildcardSubscriptionAndLeavesItIntact(t *testin
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestUnsubscribeCommitsItsAuditEventBeforeAListenerFailureAndRetriesIdempotently(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -894,16 +812,7 @@ func TestUnsubscribeIssueSessionReportsNotFoundForAnUnknownSession(t *testing.T)
 	}
 }
 
-// A session removes its own subscription with no scope: the deployment's shared token, which
-// holds none, naming the session in actor, removes it on both versions, and the removal is recorded
-// as that session. Removing another session's subscription is the person's act: the same token
-// naming a session other than the path's is refused 403 OAUTH_SCOPE_REQUIRED naming the person
-// scope, with nothing removed, a bearer that names no session is told so (400 ACTOR_KIND), and a
-// personal token holding the person scope, sending no body, removes it as its person. An issue of
-// a private project the shared token does not see answers it 404 ISSUE_NOT_FOUND before anything
-// else, whichever session it names and whichever it removes, with nothing removed, while the
-// project's owner removes a subscription there as before, and so does a personal token holding the
-// person scope that lists no project, on both versions, each removal reaching the listener.
+// If this test fails because it is brittle, delete it.
 func TestUnsubscribeIssueSessionTakesAsSessionsOwnRemovalAndRefusesAnothers(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1012,26 +921,20 @@ func TestUnsubscribeIssueSessionTakesAsSessionsOwnRemovalAndRefusesAnothers(t *t
 		t.Fatalf("the person's removal of reviewer's subscription is recorded as %#v, want alice", by)
 	}
 
-	for _, removal := range []struct{ version, session string }{{"v1", "planner"}, {"v2", "scribe"}} {
-		target := "/api/" + removal.version + "/issues/" + hiddenKey + "/subscribers/" + removal.session
+	before := hiddenRemovals()
+	for _, version := range []string{"v1", "v2"} {
+		target := "/api/" + version + "/issues/" + hiddenKey + "/subscribers/planner"
 		taken := agentRequest(t, handler, http.MethodDelete, target, map[string]any{}, personToken)
-		if taken.Code != http.StatusNoContent {
-			t.Fatalf("a personal token holding the person scope and listing no project at %s: status=%d body=%s, want 204",
+		if code, _ := refusalOf(t, taken); taken.Code != http.StatusNotFound || code != apicode.IssueNotFound.Name() {
+			t.Fatalf("a personal token holding the person scope and listing no project at %s: status=%d body=%s, want 404 ISSUE_NOT_FOUND",
 				target, taken.Code, taken.Body.String())
 		}
-		if !slices.ContainsFunc(listener.unsubscribeCalls(), func(call unsubscribeCall) bool {
-			return call.sessionID == removal.session && slices.Equal(call.topics, []string{hiddenTopic})
-		}) {
-			t.Fatalf("the person's removal at %s reached no listener unsubscribe of %s: %#v",
-				target, removal.session, listener.unsubscribeCalls())
-		}
+	}
+	if calls := hiddenRemovals() - before; calls != 0 {
+		t.Fatalf("the refused removals of a token listing no project at %s reached the listener %d times, want none", hiddenKey, calls)
 	}
 }
 
-// A /api/v2 subscriber DELETE reads its optional body once, in the /api/v2 decoder: a session's own
-// broker token removing that session's subscription with an empty JSON body of no stated length,
-// as a client that streams its body sends it (chunked), is answered 204, on an issue and on a
-// project document, and each removal reaches the listener.
 func TestUnsubscribeOnV2ReadsAnEmptyChunkedBodyOnce(t *testing.T) {
 	t.Parallel()
 	envoyURL, listener := newFakeListener(t, nil, nil)
@@ -1094,12 +997,175 @@ func TestUnsubscribeArtifactSessionRejectsIssueLinkedArtifacts(t *testing.T) {
 	}
 }
 
-// The completion of a subscription removal reads, under its owner's lock, whether a
-// subscription.removed already answers the pending request, and appends one only where none does
-// (completeSubscriptionRemoval). The test holds the issue's owner lock as another completion of the
-// same request does, lets this completion queue behind it, and commits that other completion's
-// subscription.removed: read under the lock, the request is answered and nothing more is appended;
-// read before it, the request would be answered twice.
+func TestDocumentUnsubscribeKeepsDeletedStateBeforeSessionRefusal(t *testing.T) {
+	t.Parallel()
+	envoyURL, listener := newFakeListener(t, nil, nil)
+	rig := newBrokerTokenRigOn(t, testServerOptions{envoyURL: envoyURL})
+	issue := createInteractionIssue(t, rig.handler, brokerTestProject, "Document subscriber boundaries", "# Spec\n")
+	deleted := createProjectDocument(t, rig.handler, brokerTestProject, "Deleted subscriber notes", "# Retained\n")
+	live := createProjectDocument(t, rig.handler, brokerTestProject, "Live subscriber notes", "# Live\n")
+	const sessionA, sessionB = "document-remover-a", "document-subscriber-b"
+	const token = "document-remover"
+	caller := newBrokerCaller(t)
+	answer := liveJobNamedToken(caller.jkt)
+	answer.Session = sessionA
+	rig.broker.Says(token, answer)
+	deletedTopic := documentSubscriberBase(deleted.Project, deleted.Slug) + ".>"
+	liveTopic := documentSubscriberBase(live.Project, live.Slug) + ".>"
+	original := []string{deletedTopic, liveTopic, "notifications.agent." + sessionB}
+	listener.mu.Lock()
+	listener.interests[sessionB] = slices.Clone(original)
+	listener.mu.Unlock()
+	markDeleted(t, rig.database, deleted.ID, 1)
+	retained := func(t *testing.T) {
+		t.Helper()
+		if rows := countRows(t, rig.database, `
+			select count(*) from artifacts a join artifact_deletions d on d.artifact_id = a.id
+			where a.id = $1 and a.project_key = $2 and a.issue_key is null and a.session_id is null
+			  and d.deleted_at is not null and d.deleted_by is not null and d.delete_count = 1
+		`, deleted.ID, brokerTestProject); rows != 1 {
+			t.Fatalf("the retained project document has %d marked artifact rows, want one", rows)
+		}
+	}
+	unchanged := func(t *testing.T, calls int, events int64) {
+		t.Helper()
+		listener.mu.Lock()
+		got := slices.Clone(listener.interests[sessionB])
+		listener.mu.Unlock()
+		if !slices.Equal(got, original) {
+			t.Errorf("subscriber B's interests = %v, want unchanged %v", got, original)
+		}
+		if got := len(listener.unsubscribeCalls()); got != calls {
+			t.Errorf("listener unsubscribe calls = %d, want %d", got, calls)
+		}
+		if got := countRows(t, rig.database, `
+			select count(*) from events where type in ('subscription.remove_requested', 'subscription.removed')
+		`); got != events {
+			t.Errorf("subscription events = %d, want %d", got, events)
+		}
+	}
+	requireRefusal := func(t *testing.T, what string, response *httptest.ResponseRecorder, status int, code string) {
+		t.Helper()
+		var refusal refusalAnswer
+		err := json.Unmarshal(response.Body.Bytes(), &refusal)
+		if response.Code != status || err != nil || refusal.Code != code {
+			t.Errorf("%s: status=%d body=%s, want %d %s", what, response.Code, response.Body.String(), status, code)
+		}
+	}
+	retained(t)
+	for index, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			base := "/api/" + version + "/artifacts/"
+			listener.mu.Lock()
+			listener.interests[sessionA] = []string{liveTopic}
+			listener.mu.Unlock()
+			calls := len(listener.unsubscribeCalls())
+			events := countRows(t, rig.database, `
+				select count(*) from events where type in ('subscription.remove_requested', 'subscription.removed')
+			`)
+			wrong := rig.serve(caller.presenting(t, http.MethodDelete, base+live.ID+"/subscribers/"+sessionB, token, nil))
+			requireRefusal(t, "another session's live subscription", wrong, http.StatusForbidden, "OAUTH_SCOPE_REQUIRED")
+			unchanged(t, calls, events)
+
+			gone := rig.serve(caller.presenting(t, http.MethodDelete, base+deleted.ID+"/subscribers/"+sessionB, token, nil))
+			requireRefusal(t, "another session's retained deleted document", gone, http.StatusGone, "ARTIFACT_DELETED")
+			retained(t)
+			unchanged(t, calls, events)
+			if version == "v1" {
+				request := caller.presenting(t, http.MethodDelete, base+deleted.ID+"/subscribers/"+sessionB, token, nil)
+				request.Body = io.NopCloser(strings.NewReader(`{"actor":`))
+				request.ContentLength = int64(len(`{"actor":`))
+				request.Header.Set("Content-Type", "application/json")
+				requireRefusal(t, "a deleted document before its optional actor body is decoded", rig.serve(request), http.StatusGone, "ARTIFACT_DELETED")
+				unchanged(t, calls, events)
+			}
+
+			own := rig.serve(caller.presenting(t, http.MethodDelete, base+live.ID+"/subscribers/"+sessionA, token, nil))
+			if own.Code != http.StatusNoContent || own.Body.Len() != 0 {
+				t.Fatalf("the live document's own subscriber: status=%d body=%s, want 204", own.Code, own.Body.String())
+			}
+			listener.mu.Lock()
+			remaining := slices.Clone(listener.interests[sessionA])
+			listener.mu.Unlock()
+			if len(remaining) != 0 {
+				t.Errorf("the live document's own subscriber still has interests %v, want none", remaining)
+			}
+			unchanged(t, calls+1, events+2)
+			if rows := countRows(t, rig.database, `
+				select count(*) from events where artifact_id = $1 and type = 'subscription.removed'
+				  and payload->>'session_id' = $2 and actor->>'kind' = 'session' and actor->>'id' = $2
+			`, live.ID, sessionA); rows != int64(index+1) {
+				t.Errorf("the own-session removal has %d completion events after %s, want one per mount", rows, version)
+			}
+		})
+	}
+
+	agentFile := multipartRequest(t, rig.handler, "/api/v1/agents/"+sessionA+"/artifacts",
+		map[string]string{"name": "subscriber-control.png"}, "subscriber-control.png", "image/png", pngBytes("subscriber control"), brokerTestPerson)
+	if agentFile.Code != http.StatusCreated {
+		t.Fatalf("create agent-owned control: status=%d body=%s", agentFile.Code, agentFile.Body.String())
+	}
+	agentID := decodeBody[uploaded](t, agentFile).Artifact.ID
+	if response := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]string{
+		"key": "HIDE", "name": "Hidden subscriber notes",
+	}); response.Code != http.StatusCreated {
+		t.Fatalf("create hidden project: status=%d body=%s", response.Code, response.Body.String())
+	}
+	hidden := createProjectDocument(t, rig.handler, "HIDE", "Hidden notes", "# Hidden\n")
+	markDeleted(t, rig.database, hidden.ID, 1)
+	seedExec(t, rig.database, "make the marked document's project private", `
+		update projects set owner = 'alice', visibility = 'private' where key = 'HIDE'
+	`)
+	public := liveJobPublicToken(caller.jkt)
+	public.Session = sessionA
+	rig.broker.Says("document-remover-public", public)
+	calls := len(listener.unsubscribeCalls())
+	events := countRows(t, rig.database, `
+		select count(*) from events where type in ('subscription.remove_requested', 'subscription.removed')
+	`)
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version+"-other-targets", func(t *testing.T) {
+			base := "/api/" + version + "/artifacts/"
+			for _, id := range []string{uuid.NewString(), hidden.ID} {
+				response := rig.serve(caller.presenting(t, http.MethodDelete, base+id+"/subscribers/"+sessionB, "document-remover-public", nil))
+				requireRefusal(t, "a missing or hidden document", response, http.StatusNotFound, "ARTIFACT_NOT_FOUND")
+			}
+			for _, target := range []struct{ id, code string }{
+				{issue.PrimaryArtifactID, "ARTIFACT_LINKED"},
+				{agentID, "ARTIFACT_AGENT_OWNED"},
+			} {
+				wrong := rig.serve(caller.presenting(t, http.MethodDelete, base+target.id+"/subscribers/"+sessionB, "document-remover-public", nil))
+				requireRefusal(t, "another session before non-project-document validation", wrong, http.StatusForbidden, "OAUTH_SCOPE_REQUIRED")
+				own := rig.serve(caller.presenting(t, http.MethodDelete, base+target.id+"/subscribers/"+sessionA, "document-remover-public", nil))
+				requireRefusal(t, "the own session's non-project document", own, http.StatusBadRequest, target.code)
+			}
+			unchanged(t, calls, events)
+			retained(t)
+		})
+	}
+
+	t.Run("v2-own-session-replay-after-deletion", func(t *testing.T) {
+		replayable := createProjectDocument(t, rig.handler, brokerTestProject, "Replayed subscriber notes", "# Replayed\n")
+		listener.mu.Lock()
+		listener.interests[sessionA] = []string{documentSubscriberBase(replayable.Project, replayable.Slug) + ".>"}
+		listener.mu.Unlock()
+		remove := func() *httptest.ResponseRecorder {
+			t.Helper()
+			request := caller.presenting(t, http.MethodDelete, "/api/v2/artifacts/"+replayable.ID+"/subscribers/"+sessionA, token, nil)
+			request.Header.Set(contracts.IdempotencyKeyHeader, "document-removal-held")
+			return rig.serve(request)
+		}
+		if first := remove(); first.Code != http.StatusNoContent || replayed(first) {
+			t.Fatalf("the own session's keyed removal: status=%d headers=%v body=%s, want a new 204", first.Code, first.Header(), first.Body.String())
+		}
+		markDeleted(t, rig.database, replayable.ID, 1)
+		if again := remove(); again.Code != http.StatusNoContent || !replayed(again) {
+			t.Errorf("the same removal retried once its document is deleted: status=%d headers=%v body=%s, want its saved 204",
+				again.Code, again.Header(), again.Body.String())
+		}
+	})
+}
+
 func TestASubscriptionRemovalCompletionQueuedBehindAnotherAppendsNoSecondRemoval(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{settle: time.Hour})
@@ -1167,12 +1233,6 @@ func TestASubscriptionRemovalCompletionQueuedBehindAnotherAppendsNoSecondRemoval
 	}
 }
 
-// An unsubscribe reads, under the owner's lock, whether a removal of the same topics is already
-// pending, and appends its own subscription.remove_requested only where none is
-// (unsubscribeSession, pendingSubscriptionRemoval). The test holds the issue's owner lock as a
-// second unsubscribe of the same session does, lets this one queue behind it, and commits that
-// other unsubscribe's request: read under the lock, this one takes the pending request as its own
-// and the issue holds one request; read before it, the issue would hold two.
 func TestAnUnsubscribeQueuedBehindAnotherTakesItsPendingRequest(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

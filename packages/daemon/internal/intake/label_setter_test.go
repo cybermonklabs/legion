@@ -8,21 +8,16 @@ import (
 	"testing"
 )
 
-// logEvent is one event of an issue's Dispatch event log as dispatch.Client.EventsAfter serves it,
-// which is the shape the durable stream carries: type typ at seq, written by an actor of kind,
-// with payload as its payload.
 func logEvent(seq int, typ, kind string, payload string) json.RawMessage {
 	return json.RawMessage(fmt.Sprintf(`{"id":%d,"issue_key":"LEGION-755","seq":%d,"type":%q,"actor":{"kind":%q,"id":"%s-1"},"notify":true,"created_at":"2026-10-14T17:00:%02dZ","payload":%s}`,
 		seq, seq, typ, kind, kind, seq, payload))
 }
 
-// payloadlessLogEvent is an event of type typ at seq, written by a person, with no payload field.
 func payloadlessLogEvent(seq int, typ string) json.RawMessage {
 	return json.RawMessage(fmt.Sprintf(`{"id":%d,"issue_key":"LEGION-755","seq":%d,"type":%q,"actor":{"kind":"user","id":"user-1"},"notify":true,"created_at":"2026-10-14T17:00:%02dZ"}`,
 		seq, seq, typ, seq))
 }
 
-// issueLogEvent is an issue.created or issue.updated event whose issue carries labels.
 func issueLogEvent(seq int, typ, kind string, labels ...string) json.RawMessage {
 	quoted := make([]string, len(labels))
 	for i, label := range labels {
@@ -31,12 +26,6 @@ func issueLogEvent(seq int, typ, kind string, labels ...string) json.RawMessage 
 	return logEvent(seq, typ, kind, fmt.Sprintf(`{"key":"LEGION-755","status":"triage","title":"Queue a person's handover","labels":[%s]}`, strings.Join(quoted, ",")))
 }
 
-// The label's setter is the actor of the event that added the legion label (spec R2): the newest
-// issue.created or issue.updated event whose labels carry it while the previous such event's did
-// not, read oldest to newest. Events of other kinds count for nothing, so a person's comment
-// between a session's label and a later edit does not make the person the setter; a label removed
-// and set again names whoever set it last; and the match on the label ignores case, as
-// dispatch.CarriesLegionLabel does.
 func TestLabelSetterIsTheActorOfTheEventThatAddedTheLabel(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -138,12 +127,6 @@ func TestLabelSetterIsTheActorOfTheEventThatAddedTheLabel(t *testing.T) {
 	}
 }
 
-// A deleted post's events are read from the log masked - its comment.created or message.created
-// carries deleted_at and deleted_by and no body (Dispatch's attachPostMarks) - and an author
-// corrects a post with comment.edited, comment.deleted, message.edited and message.deleted. None
-// of them is an issue event, so a log that holds them names the setter the same log without them
-// names: here the session that labelled the issue, though a person's posts and their corrections
-// stand before that label and between it and the person's later edit that keeps it.
 func TestLabelSetterPassesOverDeletedPostsAndCorrections(t *testing.T) {
 	t.Parallel()
 	const deleted = `"deleted_at":"2026-10-14T17:30:00Z","deleted_by":{"kind":"user","id":"user-1"}`
@@ -174,11 +157,6 @@ func TestLabelSetterPassesOverDeletedPostsAndCorrections(t *testing.T) {
 	}
 }
 
-// The intake's walk of the event log (walkIssueEvents, main's #4590) reads a deleted post's
-// events as every read of the log serves them - a comment.created or message.created with
-// deleted_at and deleted_by and no body - and the author's corrections of its posts. It reads no
-// post's body, so none of them is an error: the walk passes over each and gives the issue's own
-// events alone, and no deleted post is ever a message the intake fails on and gives up on.
 func TestWalkIssueEventsPassesOverADeletedPostsEventsWithNoError(t *testing.T) {
 	t.Parallel()
 	const deleted = `"deleted_at":"2026-10-14T17:30:00Z","deleted_by":{"kind":"user","id":"user-1"}`
@@ -202,9 +180,6 @@ func TestWalkIssueEventsPassesOverADeletedPostsEventsWithNoError(t *testing.T) {
 	}
 }
 
-// A log the daemon cannot read names no setter it can act on: LabelSetter returns the walk's error
-// (TestWalkIssueEventsRefusesAnEventItCannotDecode), here for an issue event with no payload, so
-// the consumer delivers the fact again rather than treating the label as nobody's.
 func TestLabelSetterRefusesAnEventItCannotDecode(t *testing.T) {
 	t.Parallel()
 	const want = "decode Dispatch issue payload of event 2 of 2"

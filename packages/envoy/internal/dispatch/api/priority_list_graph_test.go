@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -28,16 +29,12 @@ const (
 	listGraphLargestOpen      = 13
 )
 
-// The graph and its query bounds are fixed across the three fill variants. Each variant clones
-// the filled template before writing fill flags, archiving members or adding its deep chains.
 var listGraphStart = time.Unix(1_700_000_000, 0).UTC()
 
 func listGraphMoment(minute int) string {
 	return url.QueryEscape(listGraphStart.Add(time.Duration(minute) * time.Minute).Format(time.RFC3339))
 }
 
-// Each expectation counts the graph's matching issues before pagination. In particular an
-// ignored filter, a missing match or a retracted edge cannot pass because both sides agree.
 var listGraphFilters = []struct {
 	query string
 	total int
@@ -87,50 +84,13 @@ var listGraphFilters = []struct {
 	{"advances=any&own=true&status=backlog&status=icebox&moved=true", 2},
 }
 
-var listGraphV2Requests = []struct {
-	target  string
-	indexed bool
-}{
-	{"/api/v2/issues?advances=" + listGraphLargest + "&limit=1", true},
-	{"/api/v2/issues?advances=" + listGraphLargest + "&open=true&limit=1", true},
-	{"/api/v2/issues?advances=" + listGraphLargest, true},
-	{"/api/v2/issues?advances=" + listGraphSecond + "&limit=1", true},
-	{"/api/v2/issues?advances=" + listGraphSecond + "&open=true&limit=1", true},
-	{"/api/v2/issues?advances=" + listGraphThird + "&limit=1", true},
-	{"/api/v2/issues?advances=" + listGraphThird + "&open=true&limit=1", true},
-	{"/api/v2/issues?advances=" + listGraphThird + "&limit=50&offset=2", true}, // the last four
-	// An explicitly named filter, even one with a zero value, keeps the general statement.
-	{"/api/v2/issues?advances=" + listGraphLargest + "&status=in_progress&limit=50", false},
-	{"/api/v2/issues?advances=" + listGraphLargest + "&status=&limit=50", false},
-	{"/api/v2/issues?advances=" + listGraphLargest + "&parent=" + listGraphParent + "&limit=50", false},
-	{"/api/v2/issues?advances=" + listGraphLargest + "&parent=&limit=50", false},
-	{"/api/v2/issues?advances=" + listGraphLargest + "&label=alpha&limit=50", false},
-	{"/api/v2/issues?advances=" + listGraphLargest + "&priority=1&limit=50", false},
-	{"/api/v2/issues?advances=" + listGraphLargest + "&moved=true&limit=50", false},
-	{"/api/v2/issues?advances=" + listGraphLargest + "&moved=false&limit=50", false},
-	{"/api/v2/issues?advances=" + listGraphLargest + "&own=false&limit=50", false},
-	{"/api/v2/issues?advances=" + listGraphLargest + "&pinned=false&limit=50", false},
-	{"/api/v2/issues?advances=" + listGraphLargest + "&updated_from=" + listGraphMoment(20) + "&limit=50", false},
-	{"/api/v2/issues?advances=" + listGraphLargest + "&updated_to=" + listGraphMoment(20) + "&limit=50", false},
-	{"/api/v2/issues?advances=" + listGraphLargest + "&closed_from=" + listGraphMoment(10) + "&limit=50", false},
-	{"/api/v2/issues?advances=" + listGraphLargest + "&closed_to=" + listGraphMoment(30) + "&limit=50", false},
-	{"/api/v2/issues?advances=" + listGraphLargest + "&project=PRD02&limit=50", false},
-	{"/api/v2/issues?advances=" + listGraphLargest + "&ref=" + listGraphParent + "&limit=50", false},
-	{"/api/v2/issues?advances=" + listGraphLargest + "&session=&limit=50", false},
-	{"/api/v2/issues?advances=" + listGraphLargest + "&own=true&limit=50", false},
-	{"/api/v2/issues?advances=none&limit=1&offset=1", false},
-	{"/api/v2/issues?advances=" + listGraphLargest + "&advances=" + listGraphSecond + "&limit=50", false},
-}
-
-// holdListGraphBoundaries checks concrete rows in the reference answer. Comparing current
-// SQL with it would not protect these boundaries if the fixture no longer distinguished them.
 func holdListGraphBoundaries(t *testing.T, body []byte) {
 	t.Helper()
-	var issues []model.IssueSummary
+	var issues []displaymodel.IssueSummary
 	if err := json.Unmarshal(body, &issues); err != nil {
 		t.Fatalf("decode the complete listing: %v", err)
 	}
-	byKey := make(map[string]model.IssueSummary, len(issues))
+	byKey := make(map[string]displaymodel.IssueSummary, len(issues))
 	for _, issue := range issues {
 		byKey[issue.Key] = issue
 	}
@@ -159,8 +119,8 @@ func holdListGraphBoundaries(t *testing.T, body []byte) {
 		key      string
 		advances []model.IssueAdvance
 	}{
-		{"PRD01-2", nil}, // gone parent's edge
-		{"PRD03-2", nil}, // retracted parent's edge
+		{"PRD01-2", nil},
+		{"PRD03-2", nil},
 		{"PRD01-5", []model.IssueAdvance{{ID: listGraphLargest}}},
 		{"PRD01-6", []model.IssueAdvance{{ID: listGraphLargest}}},
 		{"PRD01-7", []model.IssueAdvance{{ID: listGraphLargest, Inherited: true}}},
@@ -190,10 +150,6 @@ func writeListGraph(ctx context.Context, t *testing.T, database *store.Store) er
 		seededProject("PRD01", 35, listGraphStart), seededProject("PRD02", 8, listGraphStart), seededProject("PRD03", 8, listGraphStart),
 	})
 
-	// Roots, children and grandchildren. PRD01-6 restates its parent's priority; PRD02-2
-	// states another while inheriting PRD02-3's. PRD02-1 has a parent in another project:
-	// priority membership crosses that edge, but component ownership stops there.
-	// The in-progress pair PRD01-5 and PRD01-10 must sort by rank, not key or creation time.
 	if _, err := database.Pool.Exec(ctx, `
 		insert into issues (key, project_key, number, title, status, parent_key, labels, priority,
 		                    repo, created_by, created_at, updated_at, closed_at, rank, last_seq)
@@ -270,8 +226,6 @@ func writeListGraph(ctx context.Context, t *testing.T, database *store.Store) er
 			values ('alice', 'PRD01-5', true), ('alice', 'PRD01-6', false), ('bob', 'PRD01-6', true), ('alice', 'PRD03-2', true)`,
 		`insert into issue_links (issue_key, kind, target_key) values ('PRD01-6', 'blocked_by', 'PRD01-5')`,
 		`update issues set claimed_by = '{"kind":"user","id":"bob"}'::jsonb, claimed_at = updated_at where key = 'PRD01-6'`,
-		`update priority_members_fields_fill set done = true`,
-		`update priority_members_order_fill set done = true`,
 	} {
 		if _, err := database.Pool.Exec(ctx, query); err != nil {
 			return err

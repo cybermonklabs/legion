@@ -5,9 +5,10 @@ import (
 )
 
 var _ = declareRoute(routeDecl{
-	Method:  http.MethodDelete,
-	Pattern: "/api/v1/artifacts/{id}/_test/live-write-pauses/{point}", ProjectOf: projectPathArtifact, DocumentPath: DocumentRoom,
-	Auth:        authAny,
+	Method:      http.MethodDelete,
+	Pattern:     "/api/v1/artifacts/{id}/_test/live-write-pauses/{point}",
+	Caller:      callerRule{Kind: callerSignedIn},
+	Sight:       sightPath,
 	Description: "Test hook: release the live write parked at the pause and disarm it.",
 	Handler:     (*server).releaseLiveWritePause,
 	TestHook:    true,

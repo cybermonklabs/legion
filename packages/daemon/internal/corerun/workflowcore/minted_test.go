@@ -7,11 +7,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 )
 
-// A reload's minted (State.LastEffect) is never below the highest effect id any committed store
-// references: the ids the runner keeps (core_effects) and the episodes its obligation table and
-// points hold, each the id of the effect that opened it. The runner mints every new effect above
-// it (corerun's mintedInOrder), so a reload below it would mint an id an open obligation already
-// names. The planted fault lowers the loaded minted, and the test then fails.
 func TestAReloadsMintedIsNeverBelowTheHighestCommittedId(t *testing.T) {
 	t.Parallel()
 	r, report := planned(t)

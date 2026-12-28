@@ -7,6 +7,7 @@ go_library(
         "app.go",
         "callback.go",
         "caller_log.go",
+        "doc.go",
         "people.go",
         "principal.go",
         "session.go",
@@ -32,6 +33,7 @@ go_test(
         "token_test.go",
         "trusted_proxy_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/auth/auth_test.tsv",
     embed = [":auth"],
     deps = [
         "//packages/envoy/internal/cipher/netaddr",

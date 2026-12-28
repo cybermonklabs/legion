@@ -9,10 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
 
-// productionTree is the shape of the largest tree of production INFRA on 2026-12-18, which the
-// production read of dispatch://INFRA-4847/artifact/r9-facts-before-production-txt (v1) answered
-// for INFRA-6366: 961 issues in its scope, of which 737 hold observations, 535,944 marks between
-// them, 526,029 of them claim marks.
 const (
 	productionTreeIssues   = 961
 	productionTreeObserved = 737
@@ -20,11 +16,6 @@ const (
 	productionTreeClaims   = 526029
 )
 
-// keptTree is a population of issues issues of project, observed of which hold marks marks between
-// them, claims of them claim marks spread over the six roles' claim fields and the rest phases,
-// slots and waits, each issue with the keyed inputs a worked issue holds: four role events, six
-// status marks, three handoffs, two runs, two plans and one ask turn. The marks are a second apart,
-// as the intake writes changes, and the claim values the ones the daemon sends.
 func keptTree(project string, issues, observed, marks, claims int, from time.Time) (*Population, []string) {
 	population := &Population{Project: project, Issues: map[string]*Issue{}, phaseWork: map[string]struct{}{}}
 	keys := make([]string, 0, issues)
@@ -71,7 +62,6 @@ func keptTree(project string, issues, observed, marks, claims int, from time.Tim
 	return population, keys
 }
 
-// heapInUse is the bytes of the heap that hold live objects, after a collection.
 func heapInUse() uint64 {
 	runtime.GC()
 	runtime.GC()
@@ -80,18 +70,9 @@ func heapInUse() uint64 {
 	return stats.HeapAlloc
 }
 
-// keptBytesPerRowAtMost is the most bytes one kept row may cost: what the consumer's budget of
-// rows is multiplied by to state the memory the kept inputs may take (legionfacts' keptBudget).
 const keptBytesPerRowAtMost = 96
 
-// TestTheKeptInputsCostWhatTheBudgetSays (constraint 3, memory measured on the raw history the
-// kept inputs hold): a Kept that keeps a cold computation of a tree of production's largest shape
-// (productionTree: INFRA-6366's 961 issues, 535,944 marks, 98% of them claims), with each issue's
-// keyed inputs beside them, holds that many rows, and the heap it holds once the population is gone
-// costs at most keptBytesPerRowAtMost bytes a row. The test logs the measured bytes a row and the
-// heap the consumer's budget of rows takes at that cost, which the pull request records.
-//
-// Not parallel: it reads the process's heap, which another test's allocations would move.
+//nolint:paralleltest // it reads the process's heap, which another test's allocations would move.
 func TestTheKeptInputsCostWhatTheBudgetSays(t *testing.T) {
 	from := time.Date(2026, 11, 21, 0, 0, 0, 0, time.UTC)
 	before := heapInUse()
@@ -120,14 +101,6 @@ func TestTheKeptInputsCostWhatTheBudgetSays(t *testing.T) {
 	runtime.KeepAlive(kept)
 }
 
-// TestKeptForgetsTheIssuesUsedLongestAgo (constraint 3, eviction): a Kept over its budget forgets
-// whole issues, those its computations used longest ago first, down to nine tenths of its budget,
-// and never an issue of the computation that took it over while an older one is left: three trees
-// of 110 rows each (10 issues, 90 marks and 10 keyed rows) are kept in turn under a budget of 250
-// rows, so the third computation forgets the first tree and keeps the second and the third; a
-// computation of the second then makes it the newest, and a fourth tree forgets the third, not the
-// second. Each tree not held whole is read cold, every issue of it its plan holds no longer, the
-// next time a computation's scope holds it.
 func TestKeptForgetsTheIssuesUsedLongestAgo(t *testing.T) {
 	t.Parallel()
 	from := time.Date(2026, 11, 21, 0, 0, 0, 0, time.UTC)
@@ -157,7 +130,6 @@ func TestKeptForgetsTheIssuesUsedLongestAgo(t *testing.T) {
 	if kept.Rows() > 250 {
 		t.Errorf("the kept inputs hold %d rows over the budget of 250", kept.Rows())
 	}
-	// A computation of B uses it again; the fourth tree then forgets C, used longer ago.
 	population, keys := keptTree("B", 10, 10, 0, 0, from)
 	kept.keep("B", population, kept.plan("B", keys, keys), nil, 1, keys, keys)
 	keepTree("D", 90)

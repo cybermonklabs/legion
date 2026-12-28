@@ -1,10 +1,5 @@
 import { posix } from "node:path";
 
-// A package's build scripts, run as a test runs them: into a directory the test owns, never the
-// package's own `dist/`, so a test reads what the script writes and nothing an earlier build left.
-// packages/contracts' entry-point test and the dashboard's test of the contracts subpaths it
-// imports both read a build this way.
-
 export async function buildInto(
   packageDir: string,
   script: string,

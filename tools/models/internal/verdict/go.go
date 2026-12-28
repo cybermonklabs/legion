@@ -18,7 +18,6 @@ var (
 	fuzzPanic = regexp.MustCompile(`(?m)^[ \t]*(?:testing\.go:[0-9]+: )?panic:`)
 )
 
-// Go reads completed frame and end pairs. Text printed by the test is not a frame.
 func Go(out checker.Output, expected []string, importPath string, fuzz, keepEvents bool) (Verdict, []string) {
 	var raw []string
 	var events []goEvent

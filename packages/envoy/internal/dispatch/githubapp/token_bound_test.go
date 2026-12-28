@@ -30,7 +30,6 @@ func clientForMintAnswer(t *testing.T, mint http.HandlerFunc) *Client {
 
 func TestATokenMintReadsA216RepositoryAnswer(t *testing.T) {
 	answer := githubtest.ReadFixture(t, "access-tokens-216.json")
-	// The OpenAPI example grants issues:write. A mint that answers our read-only request grants reads.
 	answer = bytes.Replace(answer, []byte(`"issues":"write"`), []byte(`"issues":"read"`), 1)
 	client := clientForMintAnswer(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusCreated)

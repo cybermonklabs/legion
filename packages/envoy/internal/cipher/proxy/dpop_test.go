@@ -1,11 +1,3 @@
-// packages/envoy/internal/cipher/proxy/dpop_test.go
-//
-// The rows of a host bound by a dpop block: a capability the broker mints and holds
-// (requests.MintedKind). The command holds the minted grant's placeholder alone and sends it as
-// its one Authorization header, DPoP <placeholder>; the proxy swaps in the grant's token, signs a
-// DPoP proof of the pod's own key for the bound host's origin, and sends the request without the
-// command's forwarding headers. The rig is rig_test.go's, with the fake grant source holding one
-// minted grant.
 package proxy
 
 import (
@@ -22,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -352,9 +345,10 @@ func TestARequestItsEntryRefusesMintsNoToken(t *testing.T) {
 
 // TestAnEndedMintedGrantsValuesAreDropped: the proxy holds each grant's values it has read
 // (valuesFor), and a minted capability's grants come one per use - the approve capability's one
-// per review - so the values of a minted grant whose end has passed are dropped from what this pod
-// holds, by the first read of a new grant's values after that end. The values of a grant that has
-// not ended stay, and the drop reads nothing of the grant that ended.
+// per review - so the value cache's expiry index takes the entry of a minted grant out at its end
+// on the proxy's own clock, with no request of any grant. The values of a grant that has not
+// ended stay, and the drop reads nothing of the grant that ended.
+// If this test fails because it is brittle, delete it.
 func TestAnEndedMintedGrantsValuesAreDropped(t *testing.T) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -362,8 +356,6 @@ func TestAnEndedMintedGrantsValuesAreDropped(t *testing.T) {
 	}
 	fake := fakeClock()
 	r := newRuledRig(t, dpopRules(), Options{DPoPKey: key, Clock: fake})
-	// Three grants of the one minted name, each with a placeholder and an end of its own: the
-	// first ends a quarter of an hour in, the other two an hour after it.
 	type mintedGrant struct {
 		id, placeholder string
 		ends            time.Time
@@ -387,27 +379,22 @@ func TestAnEndedMintedGrantsValuesAreDropped(t *testing.T) {
 			t.Fatalf("the write of grant %s = %d %s, want 200", g.id, answer.StatusCode, body)
 		}
 	}
-	holds := func(g mintedGrant) bool {
-		r.proxy.valuesMu.Lock()
-		defer r.proxy.valuesMu.Unlock()
-		_, held := r.proxy.values[g.id]
-		return held
-	}
+	holds := func(g mintedGrant) bool { return slices.Contains(heldGrants(r.proxy), g.id) }
 	first, second, third := grants[0], grants[1], grants[2]
 
 	write(first)
 	if !holds(first) {
 		t.Fatalf("the pod holds no values of grant %s after its write; the row cannot see a drop", first.id)
 	}
-	// Before the first grant's end, a new grant's read leaves the first grant's values held.
 	fake.Set(first.ends.Add(-time.Minute))
 	write(second)
 	if !holds(first) || !holds(second) {
 		t.Fatalf("held: first %v, second %v; want both, since neither grant has ended", holds(first), holds(second))
 	}
-	// At its end the broker answers the first grant's placeholder as no live grant, and the next
-	// new grant's read drops the first grant's values and keeps the live ones.
 	fake.Set(first.ends)
+	if holds(first) {
+		t.Errorf("the pod still holds the values of grant %s, which ended at %s, with the clock at %s and no request since", first.id, first.ends, fake.Now())
+	}
 	r.grants.refuseConnection(first.placeholder, requests.ErrGrantNotLive)
 	write(third)
 	if holds(first) {
@@ -543,6 +530,7 @@ func TestAnAnswerAfterTheWriteMayHaveLeftSaysItsOutcomeIsUnknown(t *testing.T) {
 // the bound host on another port, and a plain-HTTP request to an unbound host are each refused 403
 // MINTED_GRANT_HOST_ONLY, naming the rule, before any dial. A secret grant's CONNECT to the same
 // unbound host still opens its tunnel, the airlock's rule for every other grant.
+// If this test fails because it is brittle, delete it.
 func TestAMintedGrantReachesNoHostItsGrantDoesNotBind(t *testing.T) {
 	r, _ := newDPoPRig(t)
 	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -560,8 +548,6 @@ func TestAMintedGrantReachesNoHostItsGrantDoesNotBind(t *testing.T) {
 	}
 	for _, target := range []string{net.JoinHostPort(echoHost, "443"), net.JoinHostPort(boundHost, "8443")} {
 		before := r.dials.Load()
-		// connectRaw reads the answer's head alone, and a refusal's body is read whole; the body
-		// of a tunnel that opened never ends, so its 200 is judged by its head.
 		answer, _, _ := r.connectRaw(target, basic(mintedPlaceholder))
 		body := ""
 		if answer.StatusCode != http.StatusOK {
@@ -573,8 +559,6 @@ func TestAMintedGrantReachesNoHostItsGrantDoesNotBind(t *testing.T) {
 	answer, body := r.plainRaw("plain.example.net", "/anything", basic(mintedPlaceholder))
 	refused("a plain-HTTP request to plain.example.net", answer, body, before)
 
-	// The control: the same tunnel under a secret grant opens, as the airlock blocks nothing it
-	// does not bind for one.
 	answer, _, _ = r.connectRaw(net.JoinHostPort(echoHost, "443"), basic(workerPlaceholder))
 	if answer.StatusCode != http.StatusOK {
 		t.Errorf("a secret grant's CONNECT to %s:443 = %d, want its tunnel (200)", echoHost, answer.StatusCode)

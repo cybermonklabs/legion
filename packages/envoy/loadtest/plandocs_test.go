@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -15,263 +17,178 @@ import (
 	"time"
 )
 
-// planFixtureSeed is a small seed: n issues in key order, each with the quotes and the root
-// comment ids every event kind needs, and its own spec document.
-func planFixtureSeed(n int) seedFile {
-	sf := seedFile{Projects: []string{"LGA"}}
-	for i := range n {
-		sf.Issues = append(sf.Issues, seedIssue{
+func planDocsFixture(t *testing.T) (seedFile, runConfig) {
+	t.Helper()
+	seed := seedFile{Projects: []string{"LGA"}}
+	for i := range 20 {
+		seed.Issues = append(seed.Issues, seedIssue{
 			Key:                fmt.Sprintf("LGA-%03d", i+1),
 			Project:            "LGA",
 			ArtifactID:         fmt.Sprintf("20000000-0000-4000-8000-%012d", i+1),
-			SpecName:           specName,
+			SpecName:           "spec.md",
 			SpecBytes:          4000,
-			Quotes:             []string{fmt.Sprintf("Requirement LGA-%03d-R1 holds", i+1)},
+			Quotes:             []string{"A requirement holds."},
 			AnchoredCommentIDs: []string{fmt.Sprintf("30000000-0000-4000-8000-%012d", i+1)},
 			PlainCommentIDs:    []string{fmt.Sprintf("40000000-0000-4000-8000-%012d", i+1)},
 			Route:              "session:" + sessionID(i),
 		})
 	}
-	return sf
-}
-
-func planFixtureConfig() runConfig {
 	mix, err := parseEventMix(defaultEventMix)
 	if err != nil {
-		panic(err)
+		t.Fatal(err)
 	}
-	return runConfig{sessions: 12, events: 40, warmup: 2 * time.Second, duration: 8 * time.Second,
-		human: 0.1, mix: mix, rngSeed: 1}
+	return seed, runConfig{sessions: 12, events: 40, warmup: 2 * time.Second, duration: 8 * time.Second, mix: mix, rngSeed: 1}
 }
 
-// runPlannerCounts is what the run's own planner yields: openLoop, which runEvents drives, over a
-// window in the past, so it never sleeps; each in-window edit and upload counted on the document
-// of the issue its plan names.
-func runPlannerCounts(cfg runConfig, sf seedFile) map[string]docVersions {
-	st := newStep(cfg, sf, log.New(io.Discard, "", 0), 0)
-	st.openWindow(time.Now().Add(-cfg.warmup - cfg.duration - time.Second))
-	counts := map[string]docVersions{}
+func plannedWritesForTest(cfg runConfig, seed seedFile) []docVersions {
+	step := newStep(cfg, seed, log.New(io.Discard, "", 0), 0)
+	step.openWindow(time.Unix(1_700_000_000, 0))
+	byArtifact := make(map[string]docVersions)
+	pop := step.pops[0]
 	var marker int64
-	openLoop(context.Background(), cfg.rngSeed, eventStream, st.ratePlan(cfg.events), st.winStart, st.winEnd,
-		func(r *rand.Rand, _ time.Time, in bool) {
-			marker++
-			p := planEvent(r, st.pops[0], cfg, marker)
-			if !in || (p.kind != kindEdit && p.kind != kindUpload) {
-				return
-			}
-			id := sf.Issues[p.issue].ArtifactID
-			d := counts[id]
-			d.Artifact = id
-			if p.kind == kindEdit {
-				d.Edits++
-			} else {
-				d.Uploads++
-			}
-			d.Versions++
-			counts[id] = d
-		})
-	return counts
-}
-
-// TestPlanDocsGivesTheRunsOwnCounts: plan-docs' edit and upload counts are the ones the run's
-// event generator plans for the same inputs, and it prints them most versions first, ties by
-// artifact id.
-func TestPlanDocsGivesTheRunsOwnCounts(t *testing.T) {
-	sf := planFixtureSeed(20)
-	cfg := planFixtureConfig()
-	want := runPlannerCounts(cfg, sf)
-	if len(want) < 2 {
-		t.Fatalf("the fixture step plans versions for %d documents; it must write more than one", len(want))
-	}
-	got := planVersionDocs(cfg, sf)
-	if len(got) != len(want) {
-		t.Fatalf("plan-docs names %d documents, the run plans versions for %d", len(got), len(want))
-	}
-	for _, d := range got {
-		if w, ok := want[d.Artifact]; !ok || d != w {
-			t.Errorf("plan-docs gives %s %+v, the run's planner %+v (found %t)", d.Artifact, d, w, ok)
+	openLoop(context.Background(), cfg.rngSeed, pop.eventStream, step.ratePlan(pop.events), step.winStart, step.winEnd, func(rng *rand.Rand, _ time.Time, measured bool) {
+		marker++
+		event := planEvent(rng, pop, cfg, marker)
+		if !measured || event.kind != kindUpload && event.kind != kindEdit {
+			return
 		}
-		if d.Versions != d.Edits+d.Uploads || d.Versions == 0 {
-			t.Errorf("%s: versions %d is not its %d edits and %d uploads", d.Artifact, d.Versions, d.Edits, d.Uploads)
+		id := seed.Issues[event.issue].ArtifactID
+		row := byArtifact[id]
+		row.Artifact = id
+		row.Versions++
+		if event.kind == kindEdit {
+			row.Edits++
+		} else {
+			row.Uploads++
 		}
+		byArtifact[id] = row
+	})
+	rows := make([]docVersions, 0, len(byArtifact))
+	for _, row := range byArtifact {
+		rows = append(rows, row)
 	}
-	if !slices.IsSortedFunc(got, func(a, b docVersions) int {
-		if a.Versions != b.Versions {
-			return b.Versions - a.Versions
+	slices.SortFunc(rows, func(a, b docVersions) int {
+		if n := cmp.Compare(b.Versions, a.Versions); n != 0 {
+			return n
 		}
 		return strings.Compare(a.Artifact, b.Artifact)
-	}) {
-		t.Errorf("plan-docs' documents are not most versions first, ties by id: %+v", got)
-	}
+	})
+	return rows
+}
 
-	// The plan is a pure function of the inputs: the same flags give the same plan, another seed
-	// another one, and a step with no events plans nothing.
-	if again := planVersionDocs(cfg, sf); !slices.Equal(again, got) {
-		t.Error("the same flags gave two plans")
+func TestPlanDocsGivesTheRunsOwnCounts(t *testing.T) {
+	seed, cfg := planDocsFixture(t)
+	want := plannedWritesForTest(cfg, seed)
+	if len(want) < 2 {
+		t.Fatalf("fixture planned writes for %d documents, need at least two", len(want))
 	}
-	other := cfg
-	other.rngSeed = 2
-	if slices.Equal(planVersionDocs(other, sf), got) {
-		t.Error("another -rng-seed gave the same plan")
+	got := planVersionDocs(cfg, seed)
+	if !slices.Equal(got, want) {
+		t.Fatalf("document plan = %+v, observed run writes = %+v", got, want)
 	}
-	noEvents := cfg
-	noEvents.events = 0
-	if docs := planVersionDocs(noEvents, sf); len(docs) != 0 {
-		t.Errorf("a step at 0 events/s plans %d documents", len(docs))
+	if again := planVersionDocs(cfg, seed); !slices.Equal(again, got) {
+		t.Fatal("the same inputs produced a different plan")
 	}
+	cfg.rngSeed = 2
+	if other := planVersionDocs(cfg, seed); slices.Equal(other, got) {
+		t.Error("changing the random seed did not change the plan")
+	}
+	cfg.events = 0
+	if none := planVersionDocs(cfg, seed); len(none) != 0 {
+		t.Errorf("a run with no events planned writes to %d documents", len(none))
+	}
+}
+
+func writePlanDocsSeed(t *testing.T, seed seedFile) string {
+	t.Helper()
+	b, err := json.Marshal(seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "seed.json")
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }
 
 func TestPlanDocsScheduledCountsMatchRun(t *testing.T) {
-	sf := planFixtureSeed(20)
-	flat := planFixtureConfig()
-	cfg := flat
-	const scheduleFlag = "1x:2s,5x:6s"
+	seed, cfg := planDocsFixture(t)
+	flat := plannedWritesForTest(cfg, seed)
+	const schedule = "1x:2s,5x:6s"
 	var err error
-	cfg.schedule, err = parseSchedule(scheduleFlag)
+	cfg.schedule, err = parseSchedule(schedule)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.duration = cfg.schedule.total()
-	want := runPlannerCounts(cfg, sf)
-	docs := planVersionDocs(cfg, sf)
-	if slices.Equal(docs, planVersionDocs(flat, sf)) {
-		t.Fatal("the scheduled and flat plans have the same counts")
+	want := plannedWritesForTest(cfg, seed)
+	if len(want) == 0 || slices.Equal(flat, want) {
+		t.Fatal("fixture did not distinguish the scheduled run from the flat run")
 	}
-	if len(docs) != len(want) {
-		t.Fatalf("planVersionDocs names %d documents, the run plans versions for %d", len(docs), len(want))
-	}
-	for _, d := range docs {
-		if d != want[d.Artifact] {
-			t.Errorf("planVersionDocs gives %+v, the run's planner gives %+v", d, want[d.Artifact])
-		}
-	}
-
-	seedPath := filepath.Join(t.TempDir(), "seed.json")
-	b, err := json.Marshal(sf)
-	if err != nil {
+	args := []string{"-seed", writePlanDocsSeed(t, seed), "-events", "40", "-sessions", "12", "-warmup", "2s", "-schedule", schedule, "-json"}
+	var output bytes.Buffer
+	if err := runPlanDocs(args, &output); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(seedPath, b, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	args := []string{"-seed", seedPath, "-events", "40", "-sessions", "12", "-warmup", "2s",
-		"-schedule", scheduleFlag, "-json"}
 	var got []docVersions
-	if err := json.Unmarshal([]byte(planDocsOutput(t, args)), &got); err != nil {
+	if err := json.Unmarshal(output.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(got, docs) {
-		t.Errorf("plan-docs -schedule: planned %d versions, want %d (the run's plan)",
-			plannedVersionCount(got), plannedVersionCount(docs))
+	if !slices.Equal(got, want) {
+		t.Errorf("scheduled plan = %+v, observed run writes = %+v", got, want)
 	}
-	if err := runPlanDocs(append(args, "-duration", "9s")); err == nil || !strings.Contains(err.Error(), "-duration 9s differs from the -schedule total 8s") {
-		t.Errorf("plan-docs with a mismatched -duration returned %v, want a schedule duration error", err)
+	output.Reset()
+	if err := runPlanDocs(append(args, "-duration", "9s"), &output); err == nil || !strings.Contains(err.Error(), "-duration 9s differs from the -schedule total 8s") || output.Len() != 0 {
+		t.Errorf("conflicting duration: error %v, output %q; want refusal before output", err, output.String())
 	}
 }
 
-func plannedVersionCount(docs []docVersions) int {
-	var n int
-	for _, d := range docs {
-		n += d.Versions
-	}
-	return n
-}
-
-// TestPlanDocsCommandPrintsTheTopDocuments: the command reads the seed file, cuts the plan to
-// -top, prints one artifact id per line and, with -json, each document's counts.
 func TestPlanDocsCommandPrintsTheTopDocuments(t *testing.T) {
-	sf := planFixtureSeed(20)
-	cfg := planFixtureConfig()
-	want := planVersionDocs(cfg, sf)
+	seed, cfg := planDocsFixture(t)
+	want := plannedWritesForTest(cfg, seed)
 	if len(want) < 4 {
-		t.Fatalf("the fixture step plans versions for %d documents; it must write more than three", len(want))
+		t.Fatalf("fixture planned writes for %d documents, need more than three", len(want))
 	}
-	want = want[:3]
-
-	dir := t.TempDir()
-	seedPath := filepath.Join(dir, "seed.json")
-	b, err := json.Marshal(sf)
-	if err != nil {
+	args := []string{"-seed", writePlanDocsSeed(t, seed), "-events", "40", "-sessions", "12", "-warmup", "2s", "-duration", "8s", "-top", "3"}
+	var output bytes.Buffer
+	if err := runPlanDocs(args, &output); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(seedPath, b, 0o644); err != nil {
+	wantIDs := []string{want[0].Artifact, want[1].Artifact, want[2].Artifact}
+	if got := strings.Split(strings.TrimSuffix(output.String(), "\n"), "\n"); !slices.Equal(got, wantIDs) {
+		t.Errorf("printed top IDs %v, want %v", got, wantIDs)
+	}
+	output.Reset()
+	if err := runPlanDocs(append(args, "-json"), &output); err != nil {
 		t.Fatal(err)
 	}
-	args := []string{"-seed", seedPath, "-events", "40", "-sessions", "12", "-warmup", "2s",
-		"-duration", "8s", "-rng-seed", "1", "-top", "3"}
-
-	lines := strings.Split(strings.TrimSuffix(planDocsOutput(t, args), "\n"), "\n")
-	ids := make([]string, 0, len(want))
-	for _, d := range want {
-		ids = append(ids, d.Artifact)
+	var got []docVersions
+	if err := json.Unmarshal(output.Bytes(), &got); err != nil {
+		t.Fatal(err)
 	}
-	if !slices.Equal(lines, ids) {
-		t.Errorf("plan-docs printed %v, want the top 3 %v", lines, ids)
-	}
-
-	var asJSON []docVersions
-	if err := json.Unmarshal([]byte(planDocsOutput(t, append(args, "-json"))), &asJSON); err != nil {
-		t.Fatalf("plan-docs -json: %v", err)
-	}
-	if !slices.Equal(asJSON, want) {
-		t.Errorf("plan-docs -json printed %+v, want %+v", asJSON, want)
+	if !slices.Equal(got, want[:3]) {
+		t.Errorf("printed top JSON rows %+v, want %+v", got, want[:3])
 	}
 }
 
-// planDocsOutput is what runPlanDocs prints for args.
-func planDocsOutput(t *testing.T, args []string) string {
-	t.Helper()
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	stdout := os.Stdout
-	os.Stdout = w
-	runErr := runPlanDocs(args)
-	os.Stdout = stdout
-	if err := w.Close(); err != nil {
-		t.Fatal(err)
-	}
-	out, err := io.ReadAll(r)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := r.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if runErr != nil {
-		t.Fatalf("plan-docs %v: %v", args, runErr)
-	}
-	return string(out)
-}
-
-// TestPlanDocsRefusals: the flags a step's plan needs, each refusal naming its input.
 func TestPlanDocsRefusals(t *testing.T) {
-	dir := t.TempDir()
-	seedPath := filepath.Join(dir, "seed.json")
-	b, err := json.Marshal(planFixtureSeed(3))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(seedPath, b, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	ok := []string{"-seed", seedPath, "-events", "4", "-sessions", "3"}
-	cases := map[string][]string{
-		"-events":             {"-seed", seedPath, "-sessions", "3"},
-		"-sessions":           {"-seed", seedPath, "-events", "4"},
-		"-duration":           append(slices.Clone(ok), "-duration", "0s"),
-		"-top":                append(slices.Clone(ok), "-top", "0"),
-		"event mix":           append(slices.Clone(ok), "-event-mix", "bogus=1"),
-		"read seed":           {"-seed", filepath.Join(dir, "none.json"), "-events", "4", "-sessions", "3"},
-		"unexpected argument": append(slices.Clone(ok), "extra"),
-	}
-	for want, args := range cases {
-		err := runPlanDocs(args)
-		if err == nil {
-			t.Errorf("plan-docs %v was accepted", args)
-		} else if !strings.Contains(err.Error(), want) {
-			t.Errorf("plan-docs %v is refused with %q, which does not name %q", args, err, want)
-		}
+	seed, _ := planDocsFixture(t)
+	path := writePlanDocsSeed(t, seed)
+	valid := []string{"-seed", path, "-events", "4", "-sessions", "3"}
+	for want, args := range map[string][]string{
+		"-events":             {"-seed", path, "-sessions", "3"},
+		"-sessions":           {"-seed", path, "-events", "4"},
+		"-duration":           append(slices.Clone(valid), "-duration", "0s"),
+		"-top":                append(slices.Clone(valid), "-top", "0"),
+		"event mix":           append(slices.Clone(valid), "-event-mix", "bogus=1"),
+		"read seed":           {"-seed", filepath.Join(t.TempDir(), "missing.json"), "-events", "4", "-sessions", "3"},
+		"unexpected argument": append(slices.Clone(valid), "extra"),
+	} {
+		t.Run(want, func(t *testing.T) {
+			var output bytes.Buffer
+			if err := runPlanDocs(args, &output); err == nil || !strings.Contains(err.Error(), want) || output.Len() != 0 {
+				t.Errorf("%v returned %v with output %q, want refusal naming %q and no plan", args, err, output.String(), want)
+			}
+		})
 	}
 }

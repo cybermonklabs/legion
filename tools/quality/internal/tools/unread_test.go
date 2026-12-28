@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/legion/tools/quality/internal/run"
 )
 
-// TestTscUnlistedNamesAChangedFileInNoProgram: a changed file that no program's list holds is a
-// file tsc never reads, so the plan names it rather than reading the rest as clean.
 func TestTscUnlistedNamesAChangedFileInNoProgram(t *testing.T) {
 	lists := map[string][]string{
 		"packages/a/tsconfig.json": {"/root/packages/a/src/x.ts", "/root/node_modules/typescript/lib/lib.d.ts"},
@@ -23,8 +21,6 @@ func TestTscUnlistedNamesAChangedFileInNoProgram(t *testing.T) {
 	}
 }
 
-// TestTscListParseRefusesACutCapture: a list cut inside a line, or empty, is refused, never read
-// as a shorter list of files.
 func TestTscListParseRefusesACutCapture(t *testing.T) {
 	full := "/r/node_modules/typescript/lib/lib.es5.d.ts\n/r/packages/a/src/x.ts\n"
 	files, err := tscListParse([]byte(full))
@@ -38,8 +34,6 @@ func TestTscListParseRefusesACutCapture(t *testing.T) {
 	}
 }
 
-// emptySide is a side whose tree holds nothing: the base of a report against the empty tree.
-// PATH holds no program, so a run that tried to install or run a tool would fail.
 func emptySide(t *testing.T) run.Side {
 	t.Helper()
 	t.Setenv("PATH", t.TempDir())

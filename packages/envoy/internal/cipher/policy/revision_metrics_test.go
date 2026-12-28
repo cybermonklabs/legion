@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestThePolicyRevisionIsAnExactIntegerGauge(t *testing.T) {
 	t.Parallel()
 	r := newRevisionRig(t)

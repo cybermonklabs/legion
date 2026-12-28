@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os/exec"
@@ -12,49 +13,57 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	pg_query "github.com/pganalyze/pg_query_go/v6"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// checkDownFiles compares the schema before each up file and after its down file. Keep the
-// rolled-back copy on success so the next migration also checks the data the down file left.
-func checkDownFiles(t *testing.T, ctx context.Context, migrations []pgmigrate.Migration, ladder *templateLadder) (ran []string, failures []error) {
+func checkDownFiles(t *testing.T, ctx context.Context, migrations []pgmigrate.Migration, ladder *templateLadder, start, end int) (ran []string, failures []error) {
 	t.Helper()
 	if _, err := exec.LookPath("pg_dump"); err != nil {
 		testdb.SkipOutsideCI(t, "pg_dump is not on PATH: install PostgreSQL 18's client (postgresql-client-18)")
 	}
 	admin := adminDatabaseURL(t)
-	// Both passes apply the same immutable set.
-	load := func() ([]pgmigrate.Migration, error) { return migrations, nil }
 	var store *Store
-	for i, migration := range migrations {
+	var next int
+	applyAgain := func(through int) {
+		for _, pending := range migrations[next:through] {
+			if err := store.applyMigration(ctx, migrations, pending); err != nil {
+				failures = append(failures, fmt.Errorf("after %s ran, applying %s fails: %w", migrations[next].DownName, pending.Name, err))
+				store.Pool.Close()
+				store = nil
+				return
+			}
+		}
+	}
+	for i := start; i < end; i++ {
+		migration := migrations[i]
 		if migration.DownName == "" {
 			continue
 		}
-		var predecessor int
-		if i > 0 {
-			predecessor = migrations[i-1].Version
+		if store != nil {
+			applyAgain(i)
 		}
 		if store == nil {
-			// The version-zero template contains only the version table, which both dumps
-			// must include. The up file under test is never part of the starting clone.
+			var predecessor int
+			if i > 0 {
+				predecessor = migrations[i-1].Version
+			}
 			store = openTemplateCopy(t, admin, ladder.template(t, admin, predecessor))
-		} else if err := store.migrateSet(ctx, load, predecessor); err != nil {
-			t.Fatalf("migrate the rolled-back database through the migration before %s: %v", migration.Name, err)
 		}
 		databaseURL := store.Pool.Config().ConnString()
 		before := schemaDump(t, databaseURL)
-		if err := store.migrateSet(ctx, load, migration.Version); err != nil {
+		if err := store.applyMigration(ctx, migrations, migration); err != nil {
 			t.Fatalf("migrate through %s: %v", migration.Name, err)
 		}
 		conn, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
 		if err != nil {
 			t.Fatalf("connect to apply %s: %v", migration.DownName, err)
 		}
-		// Like psql, run the statements outside a transaction.
-		applied := applyStatements(ctx, conn, pgmigrate.Statements(migration.Down))
+		applied := runDownFile(ctx, conn, migration.DownName, migration.Down)
 		_ = conn.Close(ctx)
 		ran = append(ran, migration.DownName)
 		if applied != nil {
@@ -67,28 +76,208 @@ func checkDownFiles(t *testing.T, ctx context.Context, migrations []pgmigrate.Mi
 			if _, err := store.Pool.Exec(ctx, "delete from schema_migrations where version = $1", migration.Version); err != nil {
 				t.Fatalf("delete the version row of %s after its down file: %v", migration.Name, err)
 			}
+			next = i
 			continue
 		}
 		store.Pool.Close()
 		store = nil
 	}
+	if store != nil {
+		applyAgain(end)
+	}
 	return ran, failures
 }
 
-// Each down file of the store's set, applied right after its up file on real Postgres, leaves the
-// schema that stood before the up file: an operator who takes a migration back by hand gets the
-// schema the release before it ran on, not one that keeps a column, an index or a trigger that
-// release never knew. The walk records the down files it ran, and the test holds that list to the
-// names of the *.down.sql files of the migrations directory, read from the directory itself and not
-// through pgmigrate.Load or any other loader: a new down file is tested with no change here, and a
-// walk that passed one over, or a loader that did not give one with its migration, fails naming it.
+type downRunMode string
+
+const (
+	downInOneTransaction    downRunMode = "one transaction"
+	downOutsideATransaction downRunMode = "concurrent drop"
+	downOwnTransaction      downRunMode = "file-owned transaction"
+)
+
+func downRunModeOf(name, text string) (downRunMode, error) {
+	statements, err := parsedStatements(text)
+	if err != nil {
+		return "", fmt.Errorf("parse %s: %w", name, err)
+	}
+	own := false
+	for i, raw := range statements {
+		node := raw.GetStmt()
+		if drop := node.GetDropStmt(); drop.GetConcurrent() {
+			if len(statements) != 1 || drop.GetRemoveType() != pg_query.ObjectType_OBJECT_INDEX {
+				return "", fmt.Errorf("%s must contain only its concurrent index drop", name)
+			}
+			return downOutsideATransaction, nil
+		}
+		if transaction := node.GetTransactionStmt(); transaction != nil {
+			switch transaction.GetKind() {
+			case pg_query.TransactionStmtKind_TRANS_STMT_BEGIN, pg_query.TransactionStmtKind_TRANS_STMT_START:
+				if i != 0 || own {
+					return "", fmt.Errorf("%s must begin its transaction before any other statement", name)
+				}
+				own = true
+			case pg_query.TransactionStmtKind_TRANS_STMT_COMMIT:
+				if !own || i != len(statements)-1 || transaction.GetChain() {
+					return "", fmt.Errorf("%s must end its transaction with its final COMMIT", name)
+				}
+			default:
+				return "", fmt.Errorf("%s has unsupported transaction control %s", name, transaction.GetKind())
+			}
+		}
+	}
+	if own {
+		last := statements[len(statements)-1].GetStmt().GetTransactionStmt()
+		if last.GetKind() != pg_query.TransactionStmtKind_TRANS_STMT_COMMIT {
+			return "", fmt.Errorf("%s begins its transaction without a final COMMIT", name)
+		}
+		return downOwnTransaction, nil
+	}
+	return downInOneTransaction, nil
+}
+
+func runDownFile(ctx context.Context, conn *pgx.Conn, name, text string) error {
+	mode, err := downRunModeOf(name, text)
+	if err != nil {
+		return err
+	}
+	if mode == downInOneTransaction {
+		if _, err := conn.Exec(ctx, "begin"); err != nil {
+			return fmt.Errorf("begin %s: %w", name, err)
+		}
+	}
+	ran := runStatements(ctx, conn, text, psqlStops)
+	if ran == nil && mode == downInOneTransaction {
+		_, ran = conn.Exec(ctx, "commit")
+	}
+	if conn.PgConn().TxStatus() != 'I' {
+		if _, err := conn.Exec(ctx, "rollback"); err != nil {
+			return errors.Join(ran, fmt.Errorf("roll back %s: %w", name, err))
+		}
+	}
+	return ran
+}
+
+type downRange struct{ start, last, end int }
+
+func downRanges(migrations []pgmigrate.Migration, parts int) []downRange {
+	var down []int
+	for i, migration := range migrations {
+		if migration.DownName != "" {
+			down = append(down, i)
+		}
+	}
+	size := (len(down) + parts - 1) / parts
+	var ranges []downRange
+	for first := 0; first < len(down); first += size {
+		r := downRange{start: down[first], last: down[min(first+size, len(down))-1], end: len(migrations)}
+		if next := first + size; next < len(down) {
+			r.end = down[next]
+		}
+		ranges = append(ranges, r)
+	}
+	return ranges
+}
+
+func newDownFileLadder(t *testing.T, migrations []pgmigrate.Migration) *templateLadder {
+	t.Helper()
+	ladder := newTemplateLadder(func(*testing.T) []pgmigrate.Migration { return migrations })
+	ladder.apply = applyForTemplate
+	admin := adminDatabaseURL(t)
+	started := time.Now()
+	t.Cleanup(func() {
+		if err := ladder.dropAll(admin, testdb.TeardownDeadline(started)); err != nil {
+			t.Error(err)
+		}
+	})
+	return ladder
+}
+
+func applyForTemplate(store *Store, ctx context.Context, migrations []pgmigrate.Migration, migration pgmigrate.Migration) error {
+	if migration.NonTransactional || migration.Baseline != nil || migration.StatementTimeout > 0 || migration.Name == documentBlockPositionMigration {
+		return store.applyMigration(ctx, migrations, migration)
+	}
+	conn, err := store.Pool.Acquire(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Release()
+	if err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, migration.SQL); err != nil {
+			return fmt.Errorf("execute migration %s: %w", migration.Name, err)
+		}
+		return pgmigrate.Record(ctx, tx, versionTable, migration)
+	}); err != nil {
+		return err
+	}
+	return pgmigrate.ResetSession(ctx, conn.Conn())
+}
+
 func TestEveryDownFileRestoresTheSchemaBeforeItsUp(t *testing.T) {
 	t.Parallel()
+	if _, err := exec.LookPath("pg_dump"); err != nil {
+		testdb.SkipOutsideCI(t, "pg_dump is not on PATH: install PostgreSQL 18's client (postgresql-client-18)")
+	}
 	migrations, err := pgmigrate.LoadBuilt(migrationFiles, "migrations")
 	if err != nil {
 		t.Fatalf("load the set the down files belong to: %v", err)
 	}
-	ran, failures := checkDownFiles(t, context.Background(), migrations, migratedTemplates)
+	modes := map[downRunMode]int{}
+	topLevelLocks := 0
+	for _, migration := range migrations {
+		if migration.DownName == "" {
+			continue
+		}
+		mode, err := downRunModeOf(migration.DownName, migration.Down)
+		if err != nil {
+			t.Fatal(err)
+		}
+		modes[mode]++
+		statements, err := parsedStatements(migration.Down)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, statement := range statements {
+			if statement.GetStmt().GetLockStmt() != nil {
+				topLevelLocks++
+				break
+			}
+		}
+	}
+	t.Logf("parsed down-file modes: ordinary=%d concurrent-drop=%d file-owned=%d; files with top-level LOCK TABLE=%d",
+		modes[downInOneTransaction], modes[downOutsideATransaction], modes[downOwnTransaction], topLevelLocks)
+	ranges := downRanges(migrations, 8)
+	if len(ranges) == 0 {
+		t.Fatal("the loaded migration set contains no down files")
+	}
+	ladder := newDownFileLadder(t, migrations)
+	admin := adminDatabaseURL(t)
+	for _, r := range ranges {
+		var predecessor int
+		if r.start > 0 {
+			predecessor = migrations[r.start-1].Version
+		}
+		ladder.template(t, admin, predecessor)
+	}
+	results := make([][]string, len(ranges))
+	t.Run("migration ranges", func(t *testing.T) {
+		for part, r := range ranges {
+			t.Run(fmt.Sprintf("%d–%d", migrations[r.start].Version, migrations[r.last].Version), func(t *testing.T) {
+				t.Parallel()
+				ran, failures := checkDownFiles(t, t.Context(), migrations, ladder, r.start, r.end)
+				results[part] = ran
+				for _, failure := range failures {
+					t.Error(failure)
+				}
+			})
+		}
+	})
+	for _, ran := range results {
+		if ran == nil {
+			t.Fatal("a range stopped before its last down file, as its failure above says, so the walk's inventory is not checked")
+		}
+	}
+	ran := slices.Concat(results...)
 	for _, name := range ran {
 		t.Logf("ran %s", name)
 	}
@@ -110,16 +299,35 @@ func TestEveryDownFileRestoresTheSchemaBeforeItsUp(t *testing.T) {
 			t.Errorf("the walk ran %s, which is no *.down.sql file of the migrations directory", name)
 		}
 	}
-	for _, failure := range failures {
-		t.Error(failure)
+	if len(ran) != len(want) {
+		t.Errorf("the walk ran %d down files, want %d", len(ran), len(want))
 	}
 }
 
-// The down-file walk finds a down file that leaves what its up file added: 0002 adds the column b
-// and its down file drops nothing, so the schema after both still holds b, and the one failure
-// names the down file, its up file and b's own line of the dump after them. The control is the same
-// up file with a down file that drops b, which restores the schema and fails nothing, so the walk
-// does not fail every down file.
+func TestWindowGitHubReadinessDownAllowsReapply(t *testing.T) {
+	t.Parallel()
+	const version = 20261223121654
+	const name = "20261223121654_window_github_readiness"
+	ctx := t.Context()
+	store := openMigratedTestStore(t, version)
+	const table = "merge_window_readiness_policy_fences"
+	if !tableExists(t, store, table) {
+		t.Fatalf("%s missing after initial migration", table)
+	}
+	if err := runDownScript(t, store, name, psqlStops); err != nil {
+		t.Fatal(err)
+	}
+	if tableExists(t, store, table) {
+		t.Fatalf("%s survived the down migration", table)
+	}
+	if err := store.migrate(ctx, migrationsThrough(t, version)); err != nil {
+		t.Fatalf("apply readiness again after down: %v", err)
+	}
+	if !tableExists(t, store, table) {
+		t.Fatalf("%s is missing after reapplying: the down migration left the version recorded", table)
+	}
+}
+
 func TestTheDownFileTestFindsAColumnItsDownFileLeaves(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -128,7 +336,7 @@ func TestTheDownFileTestFindsAColumnItsDownFileLeaves(t *testing.T) {
 			"migrations/0001_t.up.sql":   {Data: []byte("create table t (a integer)")},
 			"migrations/0002_b.up.sql":   {Data: []byte("alter table t add column b integer")},
 			"migrations/0002_b.down.sql": {Data: []byte(down)},
-		})
+		}, 1)
 	}
 	ran, failures := run("-- Drops nothing, so the column b stays.\nselect 1")
 	if want := []string{"0002_b.down.sql"}; !slices.Equal(ran, want) {
@@ -151,19 +359,141 @@ func TestTheDownFileTestFindsAColumnItsDownFileLeaves(t *testing.T) {
 	}
 }
 
-func checkCraftedDownFiles(t *testing.T, ctx context.Context, fsys fs.FS) ([]string, []error) {
+func TestTheDownFileTestFindsARowItsDownFileLeavesAtARangesEnd(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fsys := fstest.MapFS{
+		"migrations/0001_t.up.sql":   {Data: []byte("create table t (a integer primary key)")},
+		"migrations/0002_r.up.sql":   {Data: []byte("insert into t values (1)")},
+		"migrations/0002_r.down.sql": {Data: []byte("select 1")},
+		"migrations/0003_c.up.sql":   {Data: []byte("alter table t add column c integer")},
+		"migrations/0003_c.down.sql": {Data: []byte("alter table t drop column c")},
+	}
+	for _, parts := range []int{1, 2} {
+		ran, failures := checkCraftedDownFiles(t, ctx, fsys, parts)
+		if want := []string{"0002_r.down.sql", "0003_c.down.sql"}; !slices.Equal(ran, want) {
+			t.Errorf("in %d ranges the walk ran %v, want %v", parts, ran, want)
+		}
+		if len(failures) != 1 {
+			t.Errorf("in %d ranges the walk failed %d times (%v), want once, naming 0002_r.down.sql and 0002_r.up.sql", parts, len(failures), failures)
+			continue
+		}
+		message := failures[0].Error()
+		t.Logf("in %d ranges the walk's failure: %s", parts, message)
+		for _, want := range []string{"0002_r.down.sql", "0002_r.up.sql", "duplicate key"} {
+			if !strings.Contains(message, want) {
+				t.Errorf("in %d ranges the failure does not name %q:\n%s", parts, want, message)
+			}
+		}
+	}
+}
+
+func checkCraftedDownFiles(t *testing.T, ctx context.Context, fsys fs.FS, parts int) (ran []string, failures []error) {
 	t.Helper()
 	migrations, err := pgmigrate.LoadBuilt(fsys, "migrations")
 	if err != nil {
 		t.Fatalf("load the crafted migrations: %v", err)
 	}
-	ladder := newTemplateLadder(func(*testing.T) []pgmigrate.Migration { return migrations })
-	admin := adminDatabaseURL(t)
-	started := time.Now()
-	t.Cleanup(func() {
-		if err := ladder.dropAll(admin, testdb.TeardownDeadline(started)); err != nil {
-			t.Error(err)
-		}
-	})
-	return checkDownFiles(t, ctx, migrations, ladder)
+	ladder := newDownFileLadder(t, migrations)
+	for _, part := range downRanges(migrations, parts) {
+		partRan, partFailures := checkDownFiles(t, ctx, migrations, ladder, part.start, part.end)
+		ran = append(ran, partRan...)
+		failures = append(failures, partFailures...)
+	}
+	return ran, failures
+}
+
+func TestDownFilesUseTheirOperatorTransactionMode(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, sql string
+		mode      downRunMode
+		fails     bool
+		column    bool
+		index     bool
+	}{
+		{"ordinary lock", "lock table down_mode_probe in access exclusive mode nowait; alter table down_mode_probe drop column b", downInOneTransaction, false, false, true},
+		{"ordinary late failure", "alter table down_mode_probe drop column b; select 1/0", downInOneTransaction, true, true, true},
+		{"file-owned transaction", "begin; alter table down_mode_probe drop column b; commit", downOwnTransaction, false, false, true},
+		{"file-owned late failure", "begin; alter table down_mode_probe drop column b; select 1/0; commit", downOwnTransaction, true, true, true},
+		{"concurrent index drop", "drop index concurrently if exists down_mode_probe_idx", downOutsideATransaction, false, true, false},
+		{"comment-only no-op", "-- BEGIN; DROP INDEX CONCURRENTLY; LOCK TABLE;\n", downInOneTransaction, false, true, true},
+		{"quoted words and DO body", "select 'BEGIN; DROP INDEX CONCURRENTLY'; do $$ begin lock table down_mode_probe in access exclusive mode; end; $$", downInOneTransaction, false, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			mode, err := downRunModeOf(tc.name, tc.sql)
+			if err != nil || mode != tc.mode {
+				t.Fatalf("mode = %q, %v, want %q", mode, err, tc.mode)
+			}
+			ctx := t.Context()
+			store := openEmptyTestStore(t)
+			if _, err := store.Pool.Exec(ctx, "create table down_mode_probe (a integer, b integer); insert into down_mode_probe values (7, 13); create index down_mode_probe_idx on down_mode_probe (a)"); err != nil {
+				t.Fatal(err)
+			}
+			conn, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = conn.Close(context.Background()) }()
+			err = runDownFile(ctx, conn, tc.name, tc.sql)
+			if tc.fails {
+				if !ReadSQLState(err).Is(pgerrcode.DivisionByZero) {
+					t.Fatalf("run = %v, want division by zero", err)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if conn.PgConn().TxStatus() != 'I' {
+				t.Fatal("the rollback left a transaction open")
+			}
+			var column, index bool
+			if err := store.Pool.QueryRow(ctx, `select
+				exists (select 1 from pg_attribute where attrelid = 'down_mode_probe'::regclass and attname = 'b' and not attisdropped),
+				to_regclass('down_mode_probe_idx') is not null`).Scan(&column, &index); err != nil {
+				t.Fatal(err)
+			}
+			if column != tc.column || index != tc.index {
+				t.Fatalf("column present=%t, index present=%t; want %t, %t", column, index, tc.column, tc.index)
+			}
+			var a int
+			if err := store.Pool.QueryRow(ctx, "select a from down_mode_probe").Scan(&a); err != nil || a != 7 {
+				t.Fatalf("retained row a=%d, %v, want 7", a, err)
+			}
+		})
+	}
+}
+
+func TestDownFilesRefuseIncompleteTransactionBoundaries(t *testing.T) {
+	t.Parallel()
+	for _, text := range []string{
+		"begin; select 1",
+		"select 1; begin; commit",
+		"begin; commit; select 1",
+		"begin; begin; commit; commit",
+		"commit",
+		"begin; rollback",
+		"begin; commit and chain",
+		"begin; drop index concurrently if exists probe; commit",
+		"drop index concurrently if exists probe; select 1",
+	} {
+		t.Run(text, func(t *testing.T) {
+			t.Parallel()
+			if mode, err := downRunModeOf("invalid.down.sql", text); err == nil {
+				t.Fatalf("mode=%q without an error for an incomplete or unsupported transaction boundary", mode)
+			}
+		})
+	}
+}
+
+func TestTheDownFileWalkRunsTransactionRequiredSQL(t *testing.T) {
+	t.Parallel()
+	ran, failures := checkCraftedDownFiles(t, t.Context(), fstest.MapFS{
+		"migrations/0001_t.up.sql":   {Data: []byte("create table down_walk_probe (a integer)")},
+		"migrations/0002_b.up.sql":   {Data: []byte("alter table down_walk_probe add column b integer")},
+		"migrations/0002_b.down.sql": {Data: []byte("lock table down_walk_probe in access exclusive mode nowait; alter table down_walk_probe drop column b")},
+	}, 1)
+	if !slices.Equal(ran, []string{"0002_b.down.sql"}) || len(failures) != 0 {
+		t.Fatalf("walk ran %v and failed %v, want the transaction-required down file and no failure", ran, failures)
+	}
 }

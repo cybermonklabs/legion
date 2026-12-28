@@ -17,10 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
 
-// linkedPullRequest is the pull request acme/other#45 that key links in Dispatch, open at
-// head-link on fix/other, a branch of no task: the issue's link, which no task holds
-// (record.PullRequest.Task ""), as a pull request an agent opens on a branch of its own naming and
-// links to its issue is.
 func linkedPullRequest(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) record.PullRequest {
 	t.Helper()
 	link := record.PullRequestLink{Repo: "acme/other", Number: 45}
@@ -36,14 +32,11 @@ func linkedPullRequest(t *testing.T, pool *pgxpool.Pool, engine *Engine, key str
 	return *linked
 }
 
-// settledRed is a CI settlement of pr at its head, the runs build and unit, unit failing.
 func settledRed(pr record.PullRequest) intake.PullRequestChecks {
 	return intake.PullRequestChecks{Repo: pr.Repo, Number: pr.Number, HeadSHA: pr.HeadSHA, Generation: 1, Snapshot: pr.HeadSHA + "-1",
 		CheckRuns: []record.AttemptRun{{Name: "build", ID: 1}, {Name: "unit", ID: 1}}, Failing: []string{"unit"}}
 }
 
-// ciToldTo is the claim each role message the outbox holds for key goes to that is the CI message
-// of pr settled at head, in order; a message of anything else is passed over.
 func ciToldTo(t *testing.T, pool *pgxpool.Pool, key string, pr record.PullRequest, head string) []string {
 	t.Helper()
 	var told []string
@@ -55,8 +48,6 @@ func ciToldTo(t *testing.T, pool *pgxpool.Pool, key string, pr record.PullReques
 	return told
 }
 
-// unnamedLines is each line of logged that says a CI settlement left out a recipient whose claim the
-// daemon cannot name (settlementUnnamedLine), as its JSON fields.
 func unnamedLines(t *testing.T, logged *testlog.Buffer) []map[string]any {
 	t.Helper()
 	var lines []map[string]any
@@ -70,20 +61,6 @@ func unnamedLines(t *testing.T, logged *testlog.Buffer) []map[string]any {
 	return lines
 }
 
-// A CI settlement of a pull request the issue links, which no task holds, while two tasks of one
-// role each run their implementer's step on a claim of its own, is recorded and told to the
-// architect and to each task's implementer by name; the implementation agent it names no task for
-// is left out with one line that says why, and the fact commits, so its consumer acknowledges it.
-// Tasks a and b each implement, on implementer-2 and implementer-3, and c, the task that merges,
-// waits for both: the implementer works open runs on two claims, and the link reads on c's scope,
-// so the settlement's implementation agent is the implementer of no task the record can name. The
-// settlement of a's own pull request after it is told to a's implementer alone.
-//
-// The fault it catches is a settlement whose whole transaction fails on a recipient it cannot name
-// (tellChecks's addressRoles with no unnamable policy): RoleWorker refuses the role whose open runs
-// name two claims, the fact rolls back, and its consumer delivers it again at each nak delay until
-// it gives it up an hour later, the settlement never recorded (its control: addressRoles with a
-// nil policy in tellChecks, under which ApplyFact fails naming both claims).
 func TestASettlementOfALinkWhileTwoTasksImplementIsRecordedAndToldToEachTasksImplementer(t *testing.T) {
 	t.Parallel()
 	engine, root, pool := aheadOfB(t)
@@ -125,14 +102,6 @@ func TestASettlementOfALinkWhileTwoTasksImplementIsRecordedAndToldToEachTasksImp
 	}
 }
 
-// A CI settlement of a pull request the issue links, while one task implements and the task that
-// merges waits, is told to the architect and to that task's implementer, as before: the role works
-// open runs on one claim, so the implementation agent the settlement names no task for is that
-// claim (RoleWorker), already told, and no line names a recipient left out. Task a implements on
-// implementer-2, and c, which needs a, waits on impl-c.
-//
-// It is the control of the case above: a recipient the daemon names is told as before, and the
-// line is written only for one it cannot name.
 func TestASettlementOfALinkWhileOneTaskImplementsIsToldAsBefore(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

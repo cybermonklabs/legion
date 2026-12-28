@@ -1,9 +1,9 @@
 package carry_test
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -25,8 +25,6 @@ const (
 	anchorsImport = "example.com/m/wire/anchors"
 )
 
-// anchorsMap moves Anchor, AnchorInput and DecodeAnchor, with their tests, from package model
-// to package anchors. It leaves //go:fix inline forwarders in package model.
 func anchorsMap() manifest.Manifest {
 	return manifest.Manifest{
 		ID: anchorsID, Kind: manifest.GoDeclExtract,
@@ -47,7 +45,6 @@ const (
 	decodeAnchor = "// DecodeAnchor decodes a stored anchor row.\nfunc DecodeAnchor(data []byte, anchor *Anchor) error {\n\tif err := json.Unmarshal(data, anchor); err != nil {\n\t\treturn errors.New(\"decode the anchor\")\n\t}\n\treturn nil\n}\n"
 )
 
-// modelSource is model.go made of its declarations, in order.
 func modelSource(decls ...string) string {
 	return "package model\n\nimport (\n\t\"encoding/json\"\n\t\"errors\"\n)\n\n" + strings.Join(decls, "\n")
 }
@@ -61,22 +58,15 @@ func extractBase() map[string]string {
 	}
 }
 
-// extract is a history with the anchor move on main: B holds package model; U is the move as a
-// move pull request makes it, and after it whatever main then changed in package anchors; H is a
-// branch from B, checked out.
 type extract struct {
 	dir, base, upstream, head string
 	repo                      *gitx.Repo
 }
 
-// newExtract builds the history. onMain edits the moved anchor.go after the move (nil for no
-// commit after the move); branch holds H's files over B.
 func newExtract(t *testing.T, onMain func(anchors string) string, branch map[string]string) extract {
 	t.Helper()
-	dir := testrepo.Init(t, extractBase())
-	r := openRepo(t, dir)
-	h := extract{dir: dir, repo: r, base: testrepo.Git(t, dir, "rev-parse", "HEAD")}
-	h.upstream = testrepo.MoveCommit(t, r, h.base, anchorsMap())
+	dir, base, upstream := movedHistory(t, extractBase(), nil, []manifest.Manifest{anchorsMap()})
+	h := extract{dir: dir, repo: openRepo(t, dir), base: base, upstream: upstream}
 	testrepo.Git(t, dir, "update-ref", "refs/heads/main", h.upstream)
 	if onMain != nil {
 		testrepo.Git(t, dir, "reset", "-q", "--hard", "main")
@@ -87,9 +77,6 @@ func newExtract(t *testing.T, onMain func(anchors string) string, branch map[str
 	return h
 }
 
-// nodeBranch adds a field and a method to Anchor, calls the method through the old import path,
-// and edits Unmoved. The carry must move Anchor's additions, retain the old-package forwarders
-// and retain the Unmoved edit.
 func nodeBranch() map[string]string {
 	anchor := strings.Replace(anchorStruct, "\tQuote      string `json:\"quote\"`\n", "\tQuote      string `json:\"quote\"`\n\tNode       string `json:\"node\"`\n", 1)
 	return map[string]string{
@@ -99,12 +86,10 @@ func nodeBranch() map[string]string {
 	}
 }
 
-// renameDecodeError is main's edit of the moved decoder after the move.
 func renameDecodeError(anchors string) string {
 	return strings.Replace(anchors, `"decode the anchor"`, `"decode the stored anchor"`, 1)
 }
 
-// lineOf is the 1-based line of content that holds needle, failing the test where none does.
 func lineOf(t *testing.T, content, needle string) int {
 	t.Helper()
 	i := strings.Index(content, needle)
@@ -114,15 +99,9 @@ func lineOf(t *testing.T, content, needle string) int {
 	return strings.Count(content[:i], "\n") + 1
 }
 
-// A branch that adds a field to a moved type, a method on it in a new file and a caller of the
-// method through the old import path, and edits a declaration the move leaves, carries clean
-// over the move and main's later edit of the moved decoder: the field and the method end in
-// package anchors beside main's edit, model keeps //go:fix inline forwarders, and the carried
-// tree builds and vets. An ordinary merge and a merge of T(H) over the untransformed base both
-// conflict; a two-sided edit of a moved declaration conflicts in the destination.
 func TestTransformedBaseCarryGoExtract(t *testing.T) {
-	testrepo.Isolate(t)
-	ctx := context.Background()
+	t.Parallel()
+	ctx := testrepo.Context(t.Context())
 	h := newExtract(t, renameDecodeError, nodeBranch())
 	o := runCarry(t, carry.Options{Dir: h.dir, Target: "main"})
 	if o.err != nil || o.code != 0 {
@@ -131,19 +110,24 @@ func TestTransformedBaseCarryGoExtract(t *testing.T) {
 	if !slices.Equal(o.result.Moves, []string{anchorsID}) {
 		t.Fatalf("Moves = %v, want [%s]", o.result.Moves, anchorsID)
 	}
-	if p1, p2 := testrepo.Git(t, h.dir, "rev-parse", "HEAD^1"), testrepo.Git(t, h.dir, "rev-parse", "HEAD^2"); p1 != h.head || p2 != h.upstream {
-		t.Fatalf("the carry's merge has parents %s %s, want H %s and U %s", p1, p2, h.head, h.upstream)
+	p := revParse(t, h.dir, "HEAD^1", "HEAD^2", "HEAD^{tree}")
+	if p[0] != h.head || p[1] != h.upstream {
+		t.Fatalf("the carry's merge has parents %s %s, want H %s and U %s", p[0], p[1], h.head, h.upstream)
 	}
 	if status := testrepo.Git(t, h.dir, "status", "--porcelain"); status != "" {
 		t.Fatalf("the checkout is not clean after the carry: %s", status)
 	}
-	testrepo.Contains(t, anchorsFile, testrepo.Show(t, h.dir, "HEAD", anchorsFile),
+	carried := filesUnder(t, h.repo, "HEAD", "")
+	testrepo.Contains(t, anchorsFile, carried[anchorsFile],
 		"\tNode       string `json:\"node\"`\n", "// NodeOf is the block the anchor names.\nfunc (a Anchor) NodeOf() string { return a.Node }", `"decode the stored anchor"`, "type AnchorInput struct")
-	testrepo.Contains(t, modelDir+"/model.go", testrepo.Show(t, h.dir, "HEAD", modelDir+"/model.go"),
+	testrepo.Contains(t, modelDir+"/model.go", carried[modelDir+"/model.go"],
 		"//go:fix inline\ntype Anchor = anchors.Anchor", "//go:fix inline\ntype AnchorInput = anchors.AnchorInput", "return anchors.DecodeAnchor(data, anchor)", "\tID   string\n\tName string\n")
-	paths := testrepo.Paths(t, h.dir, "HEAD")
-	if slices.Contains(paths, modelDir+"/anchor_node.go") || slices.Contains(paths, modelDir+"/anchor_test.go") || !slices.Contains(paths, anchorsDir+"/anchor_test.go") || !slices.Contains(paths, "carryprobe/probe.go") {
-		t.Fatalf("the carried tree holds %v", paths)
+	_, node := carried[modelDir+"/anchor_node.go"]
+	_, oldTest := carried[modelDir+"/anchor_test.go"]
+	_, newTest := carried[anchorsDir+"/anchor_test.go"]
+	_, probe := carried["carryprobe/probe.go"]
+	if node || oldTest || !newTest || !probe {
+		t.Fatalf("the carried tree holds %v", slices.Sorted(maps.Keys(carried)))
 	}
 	testrepo.GoBuildVet(t, testrepo.CheckoutTree(t, h.dir, "HEAD"))
 
@@ -167,9 +151,10 @@ func TestTransformedBaseCarryGoExtract(t *testing.T) {
 
 	t.Run("in a jj workspace the carry gives the same tree", func(t *testing.T) {
 		testrepo.RequireJJ(t)
-		want := testrepo.Git(t, h.dir, "rev-parse", "HEAD^{tree}")
+		want := p[2]
 		for _, mode := range []string{"--colocate", "--no-colocate"} {
 			t.Run(mode, func(t *testing.T) {
+				t.Parallel()
 				ws := filepath.Join(t.TempDir(), "ws")
 				testrepo.JJ(t, filepath.Dir(ws), "git", "clone", mode, h.dir, ws)
 				testrepo.JJ(t, ws, "new", h.head)
@@ -177,16 +162,18 @@ func TestTransformedBaseCarryGoExtract(t *testing.T) {
 					t.Fatalf("the jj carry did not carry clean:\n%s", o)
 				}
 				merge := testrepo.JJ(t, ws, "log", "--no-graph", "-r", "@-", "-T", "commit_id")
-				got, err := openRepo(t, ws).Tree(ctx, merge)
+				r := openRepo(t, ws)
+				got, err := r.Tree(ctx, merge)
 				if err != nil || got != want {
 					t.Fatalf("the jj carry gave tree %s (%v), the git carry %s", got, err, want)
 				}
-				noLeftovers(t, ws)
+				noLeftovers(t, r)
 			})
 		}
 	})
 
 	t.Run("a two-sided edit of a moved declaration conflicts in the destination", func(t *testing.T) {
+		t.Parallel()
 		tagOnMain := func(anchors string) string {
 			return strings.Replace(anchors, "`json:\"artifact_id\"`", "`json:\"artifact\"`", 1)
 		}
@@ -202,10 +189,8 @@ func TestTransformedBaseCarryGoExtract(t *testing.T) {
 	})
 }
 
-// A branch adds fields of new model types to both moved types. The carry refuses before writing
-// because the map does not move those types, and names each use.
 func TestCarryRefusesUnmovedDependency(t *testing.T) {
-	testrepo.Isolate(t)
+	t.Parallel()
 	anchor := strings.Replace(anchorStruct, "\tQuote      string `json:\"quote\"`\n", "\tQuote      string `json:\"quote\"`\n\tBox        *AnchorBox `json:\"box,omitempty\"`\n", 1)
 	input := strings.Replace(anchorInput, "\tQuote    *string `json:\"quote,omitempty\"`\n", "\tQuote    *string `json:\"quote,omitempty\"`\n\tBox      *AnchorBoxInput `json:\"box,omitempty\"`\n", 1)
 	branch := modelSource(anchor, decodeAnchor, unmoved, input,
@@ -219,12 +204,10 @@ func TestCarryRefusesUnmovedDependency(t *testing.T) {
 		fmt.Sprintf("%s/model.go:%d: AnchorInput uses AnchorBoxInput", modelDir, lineOf(t, branch, "\tBox      *AnchorBoxInput")))
 }
 
-// An unexported method a branch adds on a moved type moves with the type, out of reach of the old
-// package's callers; a method a test file of the old package adds on a moved type would be a
-// method on an alias. Each is refused before writing, every offending line listed.
 func TestCarryRefusesPrivateOrTestMethod(t *testing.T) {
-	testrepo.Isolate(t)
+	t.Parallel()
 	t.Run("an unexported method called from the old package", func(t *testing.T) {
+		t.Parallel()
 		private := "package model\n\nfunc (a Anchor) privateCarryMethod() string { return a.Quote }\n\n// UsesPrivateCarryMethod stays in model.\nfunc UsesPrivateCarryMethod(a Anchor) string { return a.privateCarryMethod() }\n"
 		caller := "package model\n\n// AlsoUses stays in model.\nfunc AlsoUses(a Anchor) string {\n\treturn a.privateCarryMethod() + \"!\"\n}\n"
 		h := newExtract(t, nil, map[string]string{modelDir + "/private.go": private, modelDir + "/caller.go": caller})
@@ -235,6 +218,7 @@ func TestCarryRefusesPrivateOrTestMethod(t *testing.T) {
 			fmt.Sprintf("%s/caller.go:%d: AlsoUses calls privateCarryMethod, an unexported method of moved type Anchor", modelDir, lineOf(t, caller, "return a.privateCarryMethod()")))
 	})
 	t.Run("a private method and field through imported calls", func(t *testing.T) {
+		t.Parallel()
 		anchor := strings.Replace(anchorStruct, "\tVersion", "\tprivateNote string\n\tVersion", 1)
 		caller := `package model
 
@@ -266,6 +250,7 @@ func UsesPrivateCarryField(values []Anchor) string {
 			fmt.Sprintf("%s/caller.go:%d: UsesPrivateCarryField uses privateNote, an unexported field of moved type Anchor", modelDir, lineOf(t, caller, "return slices.Clone")))
 	})
 	t.Run("an imported call on an unmoved type with the same method name", func(t *testing.T) {
+		t.Parallel()
 		caller := `package model
 
 import "slices"
@@ -284,6 +269,7 @@ func UsesUnmoved(values []Unmoved) string {
 		}
 	})
 	t.Run("a local import returns a moved receiver", func(t *testing.T) {
+		t.Parallel()
 		caller := `package model
 
 import "example.com/m/value"
@@ -300,6 +286,7 @@ func Label(a Anchor) string { return value.Keep(a).label() }
 		testrepo.Contains(t, "the refusal", o.printed, fmt.Sprintf("%s/caller.go:%d:", modelDir, lineOf(t, caller, "value.Keep(a).label()")), "label")
 	})
 	t.Run("a local import returns an unmoved receiver with the same method name", func(t *testing.T) {
+		t.Parallel()
 		caller := `package model
 
 import "example.com/m/value"
@@ -318,6 +305,7 @@ func Label(u Unmoved) string { return value.Keep(u).label() }
 		}
 	})
 	t.Run("a test-only receiver method on an alias", func(t *testing.T) {
+		t.Parallel()
 		test := "package model\n\nimport \"testing\"\n\nfunc (a Anchor) CarryTestOnlyMethod() string { return a.Quote }\n\nfunc (a *AnchorInput) reset() { a.Artifact = \"\" }\n\nfunc TestCarry(t *testing.T) {\n\t_ = Anchor{}.CarryTestOnlyMethod()\n\t(&AnchorInput{}).reset()\n}\n"
 		h := newExtract(t, nil, map[string]string{modelDir + "/carry_test.go": test})
 		o := runCarry(t, carry.Options{Dir: h.dir, Target: "main"})
@@ -328,6 +316,7 @@ func Label(u Unmoved) string { return value.Keep(u).label() }
 	})
 	for _, pkg := range []string{"model", "model_test"} {
 		t.Run("a staying "+pkg+" test calls a moved test method through slices", func(t *testing.T) {
+			t.Parallel()
 			moved := extractBase()[modelDir+"/anchor_test.go"] +
 				"\nfunc (a Anchor) TestLabel() string { return a.Quote }\n"
 			imports, anchor := "\"slices\"; \"testing\"", "Anchor"
@@ -346,6 +335,7 @@ func Label(u Unmoved) string { return value.Keep(u).label() }
 		})
 	}
 	t.Run("a staying external test calls a moved test hook", func(t *testing.T) {
+		t.Parallel()
 		moved := extractBase()[modelDir+"/anchor_test.go"] + "\nfunc AnchorTestLabel() string { return \"anchor\" }\n"
 		stays := "package model_test\n\nimport (\n\t\"testing\"\n\t\"" + modelImport + "\"\n)\n\n" +
 			"func TestStays(t *testing.T) { _ = model.AnchorTestLabel() }\n"
@@ -358,6 +348,7 @@ func Label(u Unmoved) string { return value.Keep(u).label() }
 		testrepo.Contains(t, "the refusal", o.printed, fmt.Sprintf("%s/stays_test.go:%d:", modelDir, lineOf(t, stays, "func TestStays")), "AnchorTestLabel")
 	})
 	t.Run("a moved external test calls a hook that stays", func(t *testing.T) {
+		t.Parallel()
 		moved := "package model_test\n\nimport (\n\t\"testing\"\n\t\"" + modelImport + "\"\n)\n\n" +
 			"func TestMoved(t *testing.T) { _ = model.AnchorTestLabel() }\n"
 		stays := "package model\n\nfunc AnchorTestLabel() string { return \"anchor\" }\n"
@@ -370,6 +361,7 @@ func Label(u Unmoved) string { return value.Keep(u).label() }
 		testrepo.Contains(t, "the refusal", o.printed, fmt.Sprintf("%s/anchor_test.go:%d:", modelDir, lineOf(t, moved, "func TestMoved")), "AnchorTestLabel")
 	})
 	t.Run("a staying external test calls a helper from a moved external test", func(t *testing.T) {
+		t.Parallel()
 		moved := "package model_test\n\nfunc labelForTest() string { return \"anchor\" }\n"
 		stays := "package model_test\n\nimport \"testing\"\n\nfunc TestStays(t *testing.T) { _ = labelForTest() }\n"
 		h := newExtract(t, nil, map[string]string{
@@ -381,6 +373,7 @@ func Label(u Unmoved) string { return value.Keep(u).label() }
 		testrepo.Contains(t, "the refusal", o.printed, fmt.Sprintf("%s/stays_test.go:%d:", modelDir, lineOf(t, stays, "func TestStays")), "labelForTest")
 	})
 	t.Run("an unkeyed moved struct literal stays in the old package", func(t *testing.T) {
+		t.Parallel()
 		caller := "package model\n\nfunc newAnchor() Anchor { return Anchor{\"x\", 3, \"y\"} }\n"
 		h := newExtract(t, nil, map[string]string{modelDir + "/caller.go": caller})
 		o := runCarry(t, carry.Options{Dir: h.dir, Target: "main"})
@@ -389,10 +382,8 @@ func Label(u Unmoved) string { return value.Keep(u).label() }
 	})
 }
 
-// A grouped declaration with a moved name and a name that stays is refused before writing because
-// extraction cannot split the group. The refusal lists every affected line in one pass.
 func TestCarryRefusesGroupedDeclaration(t *testing.T) {
-	testrepo.Isolate(t)
+	t.Parallel()
 	branch := "package model\n\nimport (\n\t\"encoding/json\"\n\t\"errors\"\n)\n\n" +
 		"// The anchor and a type the move leaves.\ntype (\n\t// Anchor identifies a document mark.\n\tAnchor struct {\n\t\tArtifactID string `json:\"artifact_id\"`\n\t\tVersion    int    `json:\"version\"`\n\t\tQuote      string `json:\"quote\"`\n\t}\n\n\t// Unmoved stays in model.\n\tUnmoved struct{ ID string }\n)\n\n" +
 		decodeAnchor + "\n" +
@@ -406,7 +397,7 @@ func TestCarryRefusesGroupedDeclaration(t *testing.T) {
 }
 
 func TestCarryExplainsMoveBaseRefusal(t *testing.T) {
-	testrepo.Isolate(t)
+	t.Parallel()
 	broken := extractBase()
 	broken[modelDir+"/caller.go"] = "package model\n\nfunc newAnchor() Anchor { return Anchor{\"x\", 3, \"y\"} }\n"
 	dir := testrepo.Init(t, broken)
@@ -434,7 +425,7 @@ func TestCarryExplainsMoveBaseRefusal(t *testing.T) {
 }
 
 func TestCarryMergeBaseRefusalWithoutACarryableParent(t *testing.T) {
-	testrepo.Isolate(t)
+	t.Parallel()
 	broken := extractBase()
 	broken[modelDir+"/caller.go"] = "package model\n\nfunc newAnchor() Anchor { return Anchor{\"x\", 3, \"y\"} }\n"
 	dir := testrepo.Init(t, broken)

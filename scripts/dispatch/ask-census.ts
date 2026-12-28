@@ -20,8 +20,6 @@ import {
 
 const CODES = ["to-do", "design", "may-I-proceed", "operations"] as const;
 const EVENT_PAGE_SIZE = 200;
-/** Issues read at once: a few requests' latency each, well inside one client's deadline, while
- * the run as a whole has no deadline at all. */
 export const ISSUE_CONCURRENCY = 8;
 
 type Code = (typeof CODES)[number];
@@ -33,36 +31,25 @@ export type CensusAsk = Pick<
   "id" | "created_at" | "kind" | "block_id" | "block_artifact" | "question" | "author"
 >;
 
-/** The document an approval ask names, as every `ask.*` event of one records it. */
 type RecordedApproval = Pick<AskApproval, "artifact_id">;
 
-/** An event's or an ask's actor, as loose as the recorded history it reads. */
 interface CensusActor {
   readonly kind: string;
   readonly id: string;
 }
 
-/**
- * The fields of a recorded Dispatch event the approval count reads. The history it reads predates
- * parts of today's contract, so each payload field is optional and checked before use.
- */
 export interface CensusEvent {
   readonly id: DispatchEvent["id"];
   readonly type: string;
   readonly actor?: CensusActor;
   readonly payload: {
-    /** The ask an `ask.*` event carries. */
     readonly id?: Ask["id"];
-    /** The ask kind an `ask.*` event carries, or the review kind an `artifact.*` event does:
-     *  one field, two vocabularies, of which the census reads `"approval"` alone. */
     readonly kind?: Ask["kind"] | ArtifactReviewEventPayload["kind"];
-    /** The ask a comment replied to or a review answered. */
     readonly ask_id?: ArtifactReviewEventPayload["ask_id"];
     readonly approval?: RecordedApproval;
   };
 }
 
-/** An event as `GET /api/v1/issues/{key}/events` returns it. */
 type RecordedEvent = CensusEvent & Pick<DispatchEvent, "seq" | "created_at">;
 
 interface ApprovalRound {
@@ -102,7 +89,6 @@ interface RunOptions extends CensusOptions {
 }
 
 interface MutableApprovalRound {
-  /** Where in the events the round's first approval event stands. */
   readonly start: number;
   inboxRows: number;
   arrivals: number;
@@ -124,15 +110,12 @@ interface QuestionRow {
   readonly question: string;
 }
 
-/** Every number one run counts, as both output modes print them, so neither can report a count
- * the other does not. */
 export interface CensusReport {
   readonly totals: AskSummary;
   readonly issues: readonly (AskSummary & { issue: string })[];
   readonly approvalRounds: readonly (ApprovalRound & { issue: string })[];
   readonly standaloneQuestions: readonly QuestionRow[];
   readonly codingTotals: Record<Code | "uncoded", number>;
-  /** The excluded sessions' asks, left out of every count above. */
   readonly droppedAsks: number;
   readonly sessions: readonly SessionSummary[];
 }
@@ -148,8 +131,6 @@ function inWindow(timestamp: string, from: number, to: number): boolean {
   return value >= from && value < to;
 }
 
-/** Text a session or the server chose, with control characters escaped, so a printed table
- * carries no terminal escape sequence. */
 function printable(text: string): string {
   return text.replace(
     /\p{Cc}/gu,
@@ -209,20 +190,6 @@ function approvalRound(
   return created;
 }
 
-/**
- * Counts, per document, every time an approval request reached the human's Inbox (`arrivals`):
- * each `ask.opened` and each `ask.handed_back`. An `ask.edited` only rewords a request, by moving
- * it to a new version or giving it a new summary, so it never arrives; a hand-back with a new
- * summary is an `ask.edited` followed by its `ask.handed_back`, and arrives once. Before #1671,
- * when an approval request began following its document's versions, a request made again opened
- * a new row, a new `ask.opened`, so the same rule counts it.
- *
- * A human's turn is an answer to the request or a reply in its thread, and, once the round has
- * begun, an answer or a reply on a decision block in the document the request names: a choice a
- * request's thread raises becomes such a block, and the hand-back after its answer responds to
- * that turn. `asks`, every ask on the issue in every state, names each block's document. A round
- * with more arrivals than human turns plus one is flagged.
- */
 export function summarizeApprovalRounds(
   events: readonly CensusEvent[],
   asks: readonly Pick<CensusAsk, "id" | "block_artifact">[]
@@ -253,8 +220,6 @@ export function summarizeApprovalRounds(
     const artifactId = approvalArtifactId ?? blockAskArtifacts.get(askId);
     const round = artifactId === undefined ? undefined : rounds.get(artifactId);
     if (round === undefined) continue;
-    // A block answered before the round's first request was part of writing the document, not a
-    // turn in the round.
     if (approvalArtifactId === undefined && index < round.start) continue;
     if (event.type === "comment.created") round.humanTurnKeys.add(`comment:${event.id}`);
     if (
@@ -388,9 +353,6 @@ function parseArguments(argv: readonly string[]): RunOptions {
 
 export async function get<T>(config: DispatchConfig, path: string): Promise<T> {
   const url = `${config.url}${path}`;
-  // The bearer, or the access token this machine traded its own identity for, with the proof
-  // that goes with it: this read goes around DispatchClient, so it presents the credential itself,
-  // under the bound DispatchClient puts on each of its own requests.
   const deadline = AbortSignal.timeout(DISPATCH_TOOL_DEADLINE_MS);
   const response = await fetch(url, {
     headers: await config.credential.headers("GET", url, undefined, deadline),
@@ -407,8 +369,6 @@ export async function fetchIssueEvents(
   const events: RecordedEvent[] = [];
   let after = 0;
   while (true) {
-    // The client types an event by today's contract, and the history the census reads predates
-    // parts of it, so each event is read as the census's own all-optional shape.
     const page = (await client.getIssueEvents(
       issueKey,
       after,
@@ -431,16 +391,10 @@ async function censusIssue(
 ): Promise<IssueCensus> {
   const fromTime = date(options.from, "from");
   const toTime = date(options.to, "to");
-  // A client's deadline (DISPATCH_TOOL_DEADLINE_MS) runs from its construction, so each issue's
-  // reads get one of their own, never what is left of the whole run's.
   const client = new DispatchClient(config.url, config.credential);
   const issueAsks = await client.listIssueAsks(issue);
   const windowAsks = filterAsksInWindow(issueAsks, options.from, options.to);
   const asks = excludeSessionAsks(windowAsks, options.excludedSessionIds);
-  // Since #1671 one approval row follows its document from the first request until a human
-  // answers it, so a request opened before the window can be handed back inside it. Approval
-  // rounds come from the in-window events of every issue that carries an approval ask, whenever
-  // it was opened.
   const events = issueAsks.some((ask) => ask.kind === "approval")
     ? (await fetchIssueEvents(client, issue)).filter(
         (event) =>
@@ -460,11 +414,6 @@ async function censusIssue(
   };
 }
 
-/**
- * Reads every issue's census, `ISSUE_CONCURRENCY` at a time, in the order given. Each issue starts
- * its client's deadline when its turn comes, so a run of any length reads every issue whose own
- * reads fit in one deadline; issues all started at once would share one in effect.
- */
 export async function censusIssues(
   config: DispatchConfig,
   issues: readonly string[],
@@ -482,7 +431,6 @@ export async function censusIssues(
   return census;
 }
 
-/** Every table's numbers, counted once, so the text and the JSON mode print the same run. */
 export function censusReport(
   census: readonly IssueCensus[],
   codes: Readonly<Record<string, Code>>,
@@ -545,7 +493,6 @@ async function run(options: RunOptions): Promise<void> {
     process.env,
     { cwd: process.cwd() }
   );
-  // A checkout's OpenCode-era file, which is not read, is said on every run while it is there.
   for (const warning of warnings) console.error(formatDispatchWarning(warning));
   if (!resolution.enabled) {
     throw new Error(
@@ -557,11 +504,6 @@ async function run(options: RunOptions): Promise<void> {
   const config = resolution;
   const codes =
     options.codesPath === undefined ? {} : parseCodes(await readFile(options.codesPath, "utf8"));
-  // Without limit or offset the issues route answers every matching issue in one array, so this
-  // read is deliberately unpaged and goes around DispatchClient, whose `listIssuePage` pages by
-  // offset (over a list that changes as it is read, which can skip or repeat an issue) and refuses
-  // a bare array. Every event bumps an issue's updated_at, so the list holds every issue with
-  // activity in the window.
   const projectIssues = await Promise.all(
     options.projects.map((project) =>
       get<Pick<Issue, "key">[]>(
@@ -576,7 +518,6 @@ async function run(options: RunOptions): Promise<void> {
     options
   );
   const report = censusReport(census, codes, options.excludedSessionIds);
-  // One object and nothing else on stdout under --json, so a program can read the whole of it.
   if (options.json) console.log(JSON.stringify(report));
   else printCensus(report);
 }

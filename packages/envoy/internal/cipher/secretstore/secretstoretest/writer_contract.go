@@ -13,19 +13,11 @@ import (
 )
 
 type WriterRig struct {
-	Writer secretstore.Writer
-	Prefix string
-	// LoseNextAnswer makes the next call of kind call ("create", "set", "tags", "delete" or
-	// "restore") apply and then lose its answer, as a connection that drops after the store acted.
-	// fired reports whether that call came and its answer was lost: a case that arms a loss checks
-	// it before it judges the outcome, so a rig whose loss never fires fails the case rather than
-	// passing it as a call whose answer came.
+	Writer         secretstore.Writer
+	Prefix         string
 	LoseNextAnswer func(call string) (fired func() bool)
-	// DenyNext makes the next call of kind call refused as access denied, the service's own text
-	// being message.
-	DenyNext func(call, message string)
-	// Retag is another writer's tag write: it sets tags on the secret id, keeping its other tags.
-	Retag func(t *testing.T, id string, tags map[string]string)
+	DenyNext       func(call, message string)
+	Retag          func(t *testing.T, id string, tags map[string]string)
 }
 
 type writerCase struct {
@@ -58,8 +50,6 @@ func create(t *testing.T, w secretstore.Writer, id, value string) {
 	}
 }
 
-// readValue is the current value of the secret id, failing t when it cannot be read. It reads by
-// Describe, which every store answers read-after-write consistent, so it waits for no list lag.
 func readValue(t *testing.T, w secretstore.Writer, id string) string {
 	t.Helper()
 	ctx := context.Background()
@@ -74,14 +64,6 @@ func readValue(t *testing.T, w secretstore.Writer, id string) string {
 	return value
 }
 
-// held is how many secrets of id the store holds, those scheduled for deletion included. A store
-// whose names are not unique lists every secret of one name as a single listing marked with the
-// source of each (secretstore.Listing.Duplicates), so counting listings would read two secrets of
-// one name as one: each such listing counts the secrets it names, not itself. That is what makes
-// the create cases a real test of "at most one secret, however the answer was lost" on a store
-// where a second secret of the same name is possible, 1Password among them. The mutant
-// lost-create-twice-marked (TestWriterContractOnMutants) is a writer that lists two secrets of one
-// name that way, and passes the contract without this count.
 func held(t *testing.T, w secretstore.Writer, prefix, id string) int {
 	t.Helper()
 	listings, err := w.List(context.Background(), prefix, secretstore.ReadOptions{IncludeDeleted: true})
@@ -102,8 +84,6 @@ func held(t *testing.T, w secretstore.Writer, prefix, id string) int {
 	return n
 }
 
-// refuseUnheld is a TagCheck that refuses a tag value the held read did not hold, as the CLI's
-// retag guard refuses a race.
 func refuseUnheld(held map[string]string, set map[string]string) secretstore.TagCheck {
 	return secretstore.TagCheck{What: "another write changed a tag this one did not set", Holds: func(after map[string]string) error {
 		for k, v := range after {
@@ -118,7 +98,6 @@ func refuseUnheld(held map[string]string, set map[string]string) secretstore.Tag
 	}}
 }
 
-// canary is a random word no store's own text holds.
 func canary(t *testing.T) string {
 	t.Helper()
 	var b [8]byte
@@ -183,10 +162,6 @@ var writerCases = []writerCase{
 			t.Errorf("the store holds %d secrets named %s, want the 1 scheduled for deletion", n, id)
 		}
 	}},
-	// A create whose answer is lost never leaves two secrets of its name. It may leave one - then
-	// either it answered nil and its value reads back, or it answered an error naming what is left
-	// (Unsettled) - or none, where a store that makes the secret before its value read its own
-	// empty secret back and removed it, which it answers as an error: there is no create to finish.
 	{"a create whose answer is lost makes no second secret", func(t *testing.T, r WriterRig) {
 		ctx := context.Background()
 		id := r.Prefix + "deel-api-key"

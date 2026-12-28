@@ -9,8 +9,9 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/projects/{key}/near-copy-checks", Auth: authAny, Versions: onlyV2,
-		Read: s.declaredRead("GET /api/v1/near-copy-checks"),
+		Method: http.MethodGet, Pattern: "/projects/{key}/near-copy-checks", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
+		Sight: sightPath,
+		Read:  s.declaredRead("GET /api/v1/near-copy-checks"),
 		Description: fmt.Sprintf("List a project's near-copy gate answers, one row for a create the gate "+
 			"answered (an external create runs no gate and has none, and a written create whose row could not be "+
 			"written has none), recorded when the create was refused or once it "+

@@ -14,6 +14,8 @@
     "merged": "false",
     "number": "42",
     "repo": "example-org/example-repo",
+    "repository_id": "1296269",
+    "repository_node_id": "MDEwOlJlcG9zaXRvcnkxMjk2MjY5",
     "sender": "octocat",
     "stack_read": "true",
     "state": "open",

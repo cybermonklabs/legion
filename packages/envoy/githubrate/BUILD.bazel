@@ -3,11 +3,15 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "githubrate",
     srcs = [
+        "events.go",
         "githubrate.go",
+        "graphql_quota.go",
         "limits.go",
         "native.go",
         "native_reader.go",
+        "process.go",
         "quota.go",
+        "untagged.go",
     ],
     importpath = "github.com/sjawhar/envoy/githubrate",
     visibility = ["//visibility:public"],
@@ -15,13 +19,17 @@ go_library(
 
 go_test(
     name = "githubrate_test",
+    size = "small",
     srcs = [
         "counting_test.go",
+        "events_test.go",
         "githubrate_test.go",
         "graphql_bound_test.go",
         "limits_test.go",
         "native_test.go",
+        "process_start_test.go",
         "quota_test.go",
+        "untagged_test.go",
         "window_expiry_test.go",
         "window_idle_test.go",
         "window_schedule_test.go",
@@ -31,5 +39,6 @@ go_test(
     deps = [
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/testwait",
     ],
 )

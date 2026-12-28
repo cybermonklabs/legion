@@ -9,19 +9,13 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// RunRecord is one run of an entry's workflow on a merge queue branch as a workflow_run envelope
-// names it, which the intake hands to RecordRun.
 type RunRecord struct {
-	// Repo and Workflow are the entry's.
-	Repo, Workflow string
-	ID             int64
-	Attempt        int
-	// Event is the run's trigger event, HeadBranch its gh-readonly-queue branch with no
-	// refs/heads/, and HeadSHA its head commit.
+	Repo, Workflow             string
+	ID                         int64
+	Attempt                    int
 	Event, HeadBranch, HeadSHA string
 	Status                     string
-	// UpdatedAt is GitHub's updated_at of the run as the envelope names it.
-	UpdatedAt time.Time
+	UpdatedAt                  time.Time
 }
 
 const recordRun = `
@@ -34,10 +28,6 @@ const recordRun = `
 	where (excluded.run_attempt, excluded.updated_at, excluded.status = 'completed')
 		> (merge_group_cancel_runs.run_attempt, merge_group_cancel_runs.updated_at, merge_group_cancel_runs.status = 'completed')`
 
-// RecordRun writes run, received at receivedAt, as its run's row where the row holds no newer
-// state of the run, and answers whether it wrote. The row only chooses which runs the worker
-// reads from GitHub by their IDs, so a run whose row is wrong, or that has none, costs at most a
-// read or the worker's cancel of it, and that run is then left to CI.
 func RecordRun(ctx context.Context, db DB, run RunRecord, receivedAt time.Time) (bool, error) {
 	tag, err := db.Exec(ctx, recordRun, run.Repo, run.Workflow, run.ID, run.Attempt, run.Event, run.HeadBranch, run.HeadSHA,
 		run.Status, run.UpdatedAt, receivedAt)
@@ -98,10 +88,6 @@ func storedIDs(runs []storedRun) []int64 {
 	return out
 }
 
-// groupSegment is the segment `/pr-<number>-` of the queue branches of the pull request whose
-// group branch is branch, read from its last such segment, and false where branch holds none. A
-// branch mergegroupcancel takes as one of that pull request's groups holds the segment, so the
-// rows that hold it are every run its decision may cancel, and perhaps a few more.
 func groupSegment(branch string) (string, bool) {
 	i := strings.LastIndex(branch, "/pr-")
 	if i < 0 {

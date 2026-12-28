@@ -1,40 +1,24 @@
-// The Bun process test/not-dumpable-preload.test.ts starts with preload/not-dumpable.ts named in
-// its BUN_OPTIONS: it prints one JSON line of what it reads of itself once the preload has run, of
-// what the children it starts are handed, and of what its Bun child reads of itself. That child is
-// this file again (`--grandchild`, the test's grandchild), started with Bun.spawn and no `env`,
-// which hands it Bun's startup copy of the environment, as one of Oh My Pi's spawns hands a Bun
-// child: it runs the preload too, and its parent is not the pid the preload is told is the agent's
-// parent. Each process reads the C environment through getenv(3), because process.env is Bun's own
-// copy of it, and what it was started with from /proc/self/environ, which neither changes.
 import { CString, dlopen, FFIType } from "bun:ffi";
 import { spawnSync } from "node:child_process";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 
-/** The two names the preload removes, each as one reader found it: null where it is unset. */
 interface PreloadNames {
   readonly BUN_OPTIONS: string | null;
   readonly LEGION_NOT_DUMPABLE_PARENT: string | null;
 }
 
-/** A child's exit status and what it printed: both names as it was handed them. */
 interface EchoChild {
   readonly status: number | null;
   readonly out: string;
 }
 
-/** What one process reads of itself once the preload has run. */
 export interface ProcessReading {
   readonly pid: number;
   readonly ppid: number;
   readonly uid: number;
-  /** prctl(PR_GET_DUMPABLE). */
   readonly dumpable: number;
-  /** The owners of /proc/self/status, which turns root's in a process that is not dumpable, and
-   *  of /proc/<pid>, which stays the process's own. */
   readonly statusOwner: number;
   readonly procOwner: number;
-  /** What the process was started with, from its /proc/self/environ; null where it may not open
-   *  that file, as a process that is not dumpable may not: the file turns root's, mode 0400. */
   readonly handed: PreloadNames | null;
   readonly processEnv: PreloadNames;
   readonly cEnv: PreloadNames;
@@ -44,12 +28,9 @@ export interface NotDumpableReport extends ProcessReading {
   readonly children: {
     readonly nodeChildProcess: EchoChild;
     readonly bunSpawnProcessEnv: EchoChild;
-    /** The exit status of a child started and waited for. */
     readonly waited: number;
   };
-  /** What a Bun child started with Bun.spawn and no `env` reads of itself. */
   readonly grandchild: ProcessReading;
-  /** What the process reads of its own /proc files: lines of status and maps, entries of fd. */
   readonly own: { readonly statusLines: number; readonly fds: number; readonly mapsLines: number };
 }
 
@@ -68,8 +49,6 @@ function names(read: (name: string) => string | undefined): PreloadNames {
   };
 }
 
-/** What this process was started with: its /proc/self/environ, which no change to the environment
- *  reaches; null where the open is refused. */
 function startedWith(): PreloadNames | null {
   let text: string;
   try {
@@ -104,8 +83,6 @@ const reading: ProcessReading = {
 if (process.argv[2] === "--grandchild") {
   console.log(JSON.stringify(reading));
 } else {
-  /** A child that prints both names as it was handed them: the shell command the test passes as
-   *  the first argument. */
   const printNames = process.argv[2];
   if (printNames === undefined) throw new Error("usage: not-dumpable-report.ts <shell command>");
   const echo = ["sh", "-c", printNames];

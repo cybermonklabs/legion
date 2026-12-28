@@ -8,11 +8,14 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/references", Auth: authAny, Versions: onlyV2,
-		Read: readNoHistoryNoted("Writes nothing itself. With an after position, readReferences waits on the event horizon; the observation may persist event_horizon through writePersisted on its own context, as with since on /api/v1. For a caller that sent Dispatch-Trees: 1, the document of each text of a document's block that calls a footnote, whose bytes stand at two or more starts in its outermost container's text, two of which write different prefixes, or whose placement in that text passed the request's budget of placement work, is read through the document service, whose cold read may queue a compaction (docsCompactionNote)."),
+		Method: http.MethodGet, Pattern: "/references", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
+		Sight: sightUntilPrivate,
+		Read:  readNoHistoryNoted("Writes nothing itself. With an after position, readReferences waits on the event horizon; the observation may persist event_horizon through writePersisted on its own context, as with since on /api/v1. For a caller that sent Dispatch-Trees: 1, the document of each text of a document's block that calls a footnote, whose bytes stand at two or more starts in its outermost container's text, two of which write different prefixes, or whose placement in that text passed the request's budget of placement work, is read through the document service, whose cold read may queue a compaction (docsCompactionNote)."),
 		Description: "Edges of one node in the reference graph: to=<dispatch ref> its backlinks or from=<dispatch ref> its " +
 			"links, exactly one (400 INVALID_REFERENCE); kind=<kind>,<kind>... keeps those edge kinds, and a kind this build " +
-			"does not emit is listed in unknown_kinds beside the page rather than refused. With no kind, an ask's backlinks " +
+			"does not emit is listed in unknown_kinds beside the page rather than refused. dependency_kind=build or runtime " +
+			"keeps the depends_on edges of that kind alone, and each depends_on edge between components answers its kind as " +
+			"dependency_kind. With no kind, an ask's backlinks " +
 			"leave out its own replies and parts, and a document's, an ask's, a comment's or a message's leave out part_of. " +
 			"Position: source_seq, the mention's publication position in events.id. A late block index publishes an unlisted " +
 			"mention at the references.published event its own transaction appends; published mentions keep their positions. " +
@@ -25,7 +28,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"limit 1 to 200 (default 50) and offset; total the exact count " +
 			"of the edges the filters keep. 404 NOT_FOUND for a node nothing holds, 409 ID_AMBIGUOUS for a short id two items " +
 			"carry; an after above the highest event id written, or an after or a before that is no integer of 0 or more, is " +
-			"400 POSITION_INVALID naming the parameter and source_seq. " + referenceBlockIndexOwedDescription(),
+			"400 POSITION_INVALID naming the parameter and source_seq. The edges can cross projects, and a node the " +
+			"caller may not read, of any kind, answers as a node nothing holds: read as the node, it is 404 NOT_FOUND, in the " +
+			"same words; as an edge's other end, or as the block an edge is at, its edge is in no page and counts in no " +
+			"total; as the parent or the issue_key that a node the caller may read names, it is withheld: the parent is null and the issue_key is left out. A restricted member gets 403 RESTRICTED_MEMBER. " + referenceBlockIndexOwedDescription(),
 		Handler:  s.listReferencesV2,
 		Resource: "references", Kind: kindLog, Position: sourceSeqPosition,
 		Query: referencesV2Query{},

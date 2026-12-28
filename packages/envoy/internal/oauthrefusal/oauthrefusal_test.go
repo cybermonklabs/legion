@@ -11,15 +11,10 @@ import (
 	"github.com/sjawhar/envoy/internal/oauthrefusal"
 )
 
-// answered is the error x/oauth2 returns for a token endpoint's answer of status naming code.
 func answered(status int, code string) error {
 	return &oauth2.RetrieveError{Response: &http.Response{StatusCode: status}, ErrorCode: code}
 }
 
-// TestRefusalReadsTheCodeOfARefusalAlone pins which failures name an OAuth error code: a token
-// endpoint's answer whose status is a refusal (Refuses), wrapped or not. A status that is no
-// refusal, an answer with no response, and an error that is no answer at all name none, whatever
-// the body said.
 func TestRefusalReadsTheCodeOfARefusalAlone(t *testing.T) {
 	for _, c := range []struct {
 		name string
@@ -48,8 +43,6 @@ func TestRefusalReadsTheCodeOfARefusalAlone(t *testing.T) {
 	}
 }
 
-// TestRefusesNamesTheStatusesARefusalComesWith pins the statuses a token endpoint refuses with:
-// every 4xx but 408 and 429.
 func TestRefusesNamesTheStatusesARefusalComesWith(t *testing.T) {
 	for status, want := range map[int]bool{
 		http.StatusOK:                  false,
@@ -70,9 +63,6 @@ func TestRefusesNamesTheStatusesARefusalComesWith(t *testing.T) {
 	}
 }
 
-// TestEndsGrantIsA400Or401InvalidGrantAlone pins the one answer that ends a grant: a 400 or 401
-// naming invalid_grant, wrapped or not. Any other refusal, invalid_grant at another status, and
-// every failure that is no refusal end nothing.
 func TestEndsGrantIsA400Or401InvalidGrantAlone(t *testing.T) {
 	for _, c := range []struct {
 		name string

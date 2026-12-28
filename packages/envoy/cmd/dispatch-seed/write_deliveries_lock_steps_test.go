@@ -10,26 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 )
 
-// TestTheSeedsDeliveryWriteTakesTheStoreLockOrder holds one batch of the seed's delivery write
-// (writeDeliveries) to the lock order written on api/inbox_read.go's markInboxReadThreads, against
-// a real Postgres. A batch that answers an ask indexes the ask's parts again, and the window write
-// that ends that index takes the ask's owner lock (indexAskParts, refs.WriteItemWindows), so the
-// batch takes the owner lock of every ask it answers or declines first, in one store.LockOwners
-// call, as writeAsks takes its asks' owners: before it reads or writes the asks row, the ask's
-// index or the events table.
-//
-// The batch runs through the real plan. The fixture's issue holds two open asks with no block,
-// created long before the old session's span and written by writeAsks first, and the plan names
-// one session and two deliveries in the window: planDeliveries takes both asks, the first turn
-// answering one and the second, finding no comment and no message in the span, declining the
-// other (deliveryPools.draw). The issue's owner lock, which owns both asks, is held for the whole
-// run, and the batch is followed through it (lockstep.Follow): it must queue behind that lock at
-// store.LockOwners' statement, holding no lock on asks, on the ask's index tables (ask_blocks,
-// ask_block_state, ask_block_texts, ask_block_refs), on the tables its windows are written to
-// (embedding_window_states, embeddings) or on events, and then finish. What it wrote is then read
-// back - the answered ask holding the planned answer, the declined one the planned decline, and
-// each delivery's event on the issue - so the run followed is the one that committed.
 func TestTheSeedsDeliveryWriteTakesTheStoreLockOrder(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f := newSeedLockFixture(t)
 	ask := func(number int) askPlan {

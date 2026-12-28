@@ -2,16 +2,6 @@ package supervise
 
 import "testing"
 
-// R6 of dispatch://INFRA-1132 binds both turn lines alike: each carries the claim, its generation
-// and, where the turn is a task's, the delivery. A turn that is no task's names no delivery when
-// it starts, and so it names none when it ends either, whatever the claim holds pending then.
-//
-// The path below is one a worker meets. A task is delivered; Oh My Pi acknowledges the prompt and
-// then refuses it with no turn of its own (lateRefused), which sends the task back unread and
-// leaves it pending with nothing in flight. The agent then starts a turn of its own — an Envoy
-// notice, a person's steer — which is no task's, so the start line names no delivery. An end line
-// that named the task still waiting to be read would give a reader pairing the two an end for a
-// turn that never started, and a task read as run when it is not.
 func TestTheTurnLogEndLineNamesNoDeliveryForATurnThatIsNoTasks(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -36,19 +26,6 @@ func TestTheTurnLogEndLineNamesNoDeliveryForATurnThatIsNoTasks(t *testing.T) {
 	wantTurnLine(t, h, endedLine, h.generation(), "")
 }
 
-// The pair holds for every turn whose task nothing took back, not for the unconfirmed case alone:
-// the end line names what its own start line named (Machine.turnsDelivery, startTurn, endTurn),
-// or no delivery where an answer took back the confirmation the start took (disownTurn), never
-// what the claim holds pending when the turn ends, because the claim can hold a confirmed delivery
-// while a turn that is not that delivery's runs.
-//
-// The window is the daemon's own: a turn of the task's ends before Oh My Pi says which turn the
-// prompt's was, so settle retires nothing, the claim goes idle holding that task confirmed, and
-// the task is still in the worker's hands (turnEnded's resultPending branch). A turn of the
-// agent's own then — a background task finishing, an Envoy notice, a person's steer — is no
-// task's, so turnStarted's own test (p.ConfirmedAt.IsZero()) leaves it unconfirmed and its start
-// line names no delivery. An end line read from the claim would name the task that is waiting
-// for its result, and a reader pairing the two would read that task's turn as having run twice.
 func TestTheTurnLogEndLineNamesWhatItsOwnStartLineNamed(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -56,7 +33,6 @@ func TestTheTurnLogEndLineNamesWhatItsOwnStartLineNamed(t *testing.T) {
 	h.must(RequestDeliver{Claim: testToken, Task: "the task"})
 	delivery := h.pending().ID
 
-	// The task's own turn, start to end, with no prompt_result behind it yet.
 	h.must(StreamTurnStart{Claim: testToken})
 	h.mustQuiet(StreamTurnEnd{Claim: testToken})
 
@@ -65,7 +41,6 @@ func TestTheTurnLogEndLineNamesWhatItsOwnStartLineNamed(t *testing.T) {
 		t.Fatalf("the task is not still in the worker's hands: pending %+v, state %s", p, h.state())
 	}
 
-	// A turn of the agent's own in that window.
 	h.must(StreamTurnStart{Claim: testToken})
 	h.wantState(StateWorking)
 	h.mustQuiet(StreamTurnEnd{Claim: testToken})

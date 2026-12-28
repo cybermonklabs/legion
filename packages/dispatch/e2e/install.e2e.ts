@@ -2,7 +2,6 @@
 import { test as base, expect } from "./test";
 
 const test = base.extend({
-  // Incognito contexts and Chrome's headless shell cannot exercise app installation.
   context: async ({ playwright, baseURL }, use) => {
     const context = await playwright.chromium.launchPersistentContext("", {
       baseURL,
@@ -20,7 +19,6 @@ const test = base.extend({
 test("Chromium can install Dispatch", async ({ baseURL, context, page }) => {
   const origin = new URL("/", baseURL);
   await context.addCookies([{ name: "manifest-session", value: "signed-in", url: origin.href }]);
-  // An identity proxy redirects requests that lack the sign-in cookie.
   await context.route(new URL("/manifest.webmanifest", origin).href, async (route) => {
     const cookies = await route.request().headerValue("cookie");
     if (cookies?.split(/;\s*/).includes("manifest-session=signed-in")) {

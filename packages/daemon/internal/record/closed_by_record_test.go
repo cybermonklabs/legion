@@ -6,24 +6,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// closedByRecord is the record's own close of a child, which childWaits reads before ChildOpen
-// reads the status that the mirror shows. The record closes a child whose own status is out of
-// the workflow, because the daemon's own close changes neither the record's Dispatch status nor
-// its sequence, and the mirror can still show the child active. A mirror row that is ahead of the
-// record with a status other than the one the record last took from Dispatch can be a reopen that
-// intake has not applied yet, so the record does not close that child. A row ahead of the record
-// with the same status shows no newer status, so the record still closes the child, but for a
-// newer todo of a closed member (ClosedMemberTodo): a person can move the member away and back to
-// the todo its record last applied, so ChildOpen judges that row. A root's own record closes it.
-// The row of a record ahead of the mirror fails if closedByRecord drops its child.Behind(row.Seq)
-// term. There, the record has applied a later Dispatch status (done at sequence 2) than the mirror
-// row shows (testing at sequence 1). The row is not ahead of the record, so the record closes the
-// child. Without the term, the other status alone keeps the child open, and the child holds its
-// parent. The row of a record at phase done that a person's move reopened fails without the
-// record-status test (OutOfWorkflow(child.Status)): its phase alone puts it outside the workflow,
-// so the record would close a child whose reopen it has applied, and that child would hold no
-// parent.
 func TestTheRecordClosesAChildOutsideTheWorkflowUnlessTheMirrorIsAheadWithAnotherStatus(t *testing.T) {
+	t.Parallel()
 	const child = "LEGION-301"
 	working := issueFixture(child)
 	working.Phase, working.Status, working.DispatchStatus, working.LastDispatchSeq = phase.Testing, "testing", "testing", 1
