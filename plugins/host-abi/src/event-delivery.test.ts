@@ -1,0 +1,344 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { createConnection, type Socket } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { HostAbiClient, HostAbiConnection, HostAbiError } from "./client";
+import { startHostAbiServer, type HostAbiServer } from "./server";
+import type { HostAbiDisposition, HostAbiEvent } from "./types";
+import { HOST_ABI_MAJOR } from "./types";
+
+function readPpid(): number {
+  const stat = readFileSync(`/proc/${process.pid}/stat`, "utf8");
+  const closeParen = stat.lastIndexOf(")");
+  const fields = stat.slice(closeParen + 2).split(" ");
+  return Number(fields[1]);
+}
+
+let sessionCounter = 0;
+function uniqueSession(prefix: string): string {
+  return `${prefix}-${++sessionCounter}`;
+}
+
+describe("event delivery over host-abi", () => {
+  let server: HostAbiServer;
+  const socketDir = mkdtempSync(join(tmpdir(), "host-abi-event-"));
+
+  function registerSession(name: string): string {
+    server.register({
+      session: name,
+      major: HOST_ABI_MAJOR,
+      capabilities: ["publish", "subscribe"],
+    });
+    return name;
+  }
+
+  beforeAll(async () => {
+    server = await startHostAbiServer({
+      hostPid: readPpid(),
+      socketDir,
+    });
+
+    server.onMethod("ping", async () => "pong");
+    server.onMethod("echo", async (_session, params) => params);
+  });
+
+  afterAll(async () => {
+    await server.stop();
+  });
+
+  test("subscribe and receive a typed event with disposition", async () => {
+    const session = registerSession(uniqueSession("dispatch"));
+    const client = new HostAbiClient({ socketPath: server.socketPath });
+    const conn = await client.connect(session);
+
+    conn.onEvent(async (event: HostAbiEvent): Promise<HostAbiDisposition> => {
+      return { id: event.id, accepted: true, result: `handled:${event.data.content}` };
+    });
+    await conn.subscribe();
+
+    const disposition = await server.deliver(session, "msg-1", {
+      type: "dispatch.message",
+      messageId: "msg-1",
+      identity: "user-abc",
+      session,
+      mode: "ask",
+      content: "hello from envoy",
+      conversation: "conv-001",
+    });
+    expect(disposition.id).toBe("msg-1");
+    expect(disposition.accepted).toBe(true);
+    expect(disposition.result).toBe("handled:hello from envoy");
+
+    conn.close();
+  });
+
+  test("deliver to absent subscriber rejects with NO_SUBSCRIBER", async () => {
+    const session = registerSession(uniqueSession("no-sub"));
+    try {
+      await server.deliver(session, "evt-absent", { type: "noop" });
+      expect.unreachable("should have thrown");
+    } catch (err) {
+      expect(err).toBeInstanceOf(Error);
+      expect((err as Error).message).toContain("NO_SUBSCRIBER");
+    }
+  });
+
+  test("interleave method calls and event delivery on two sessions", async () => {
+    const envoy = registerSession(uniqueSession("envoy"));
+    const dispatch = registerSession(uniqueSession("dispatch"));
+    const client = new HostAbiClient({ socketPath: server.socketPath });
+
+    const dispatchConn = await client.connect(dispatch);
+    const envoyConn = await client.connect(envoy);
+
+    const events: string[] = [];
+    dispatchConn.onEvent(async (event: HostAbiEvent): Promise<HostAbiDisposition> => {
+      events.push(event.id);
+      return { id: event.id, accepted: true, result: event.data };
+    });
+    await dispatchConn.subscribe();
+
+    const [pingResult, disposition] = await Promise.all([
+      envoyConn.call("ping"),
+      server.deliver(dispatch, "evt-interleave", {
+        type: "dispatch.message",
+        messageId: "evt-interleave",
+        identity: "user-x",
+        session: dispatch,
+        mode: "tell",
+        content: "concurrent",
+        conversation: "conv-002",
+      }),
+    ]);
+
+    expect(pingResult).toBe("pong");
+    expect(disposition.accepted).toBe(true);
+    expect(events).toEqual(["evt-interleave"]);
+
+    const echoAfter = await dispatchConn.call("ping");
+    expect(echoAfter).toBe("pong");
+
+    dispatchConn.close();
+    envoyConn.close();
+  });
+
+  test("handler makes ordinary call on the same socket without deadlock", async () => {
+    const session = registerSession(uniqueSession("dispatch"));
+    const client = new HostAbiClient({ socketPath: server.socketPath });
+    const conn = await client.connect(session);
+
+    conn.onEvent(async (event: HostAbiEvent): Promise<HostAbiDisposition> => {
+      const pong = await conn.call("ping");
+      return { id: event.id, accepted: true, result: pong };
+    });
+    await conn.subscribe();
+
+    const disposition = await server.deliver(session, "evt-reentrant", {
+      type: "dispatch.message",
+      messageId: "evt-reentrant",
+      identity: "user-y",
+      session,
+      mode: "ask",
+      content: "can I call?",
+      conversation: "conv-003",
+    });
+    expect(disposition.accepted).toBe(true);
+    expect(disposition.result).toBe("pong");
+
+    conn.close();
+  });
+
+  test("pending method response is not affected by concurrent event", async () => {
+    const session = registerSession(uniqueSession("dispatch"));
+    const client = new HostAbiClient({ socketPath: server.socketPath });
+    const conn = await client.connect(session);
+
+    conn.onEvent(async (event: HostAbiEvent): Promise<HostAbiDisposition> => {
+      return { id: event.id, accepted: false, result: "refused" };
+    });
+    await conn.subscribe();
+
+    server.onMethod("slow", async () => {
+      await server.deliver(session, "evt-during-call", {
+        type: "dispatch.notification",
+        messageId: "evt-during-call",
+        identity: "system",
+        session,
+        mode: "tell",
+        content: "mid-call",
+        conversation: "conv-004",
+      });
+      return "slow-done";
+    });
+
+    const callResult = await conn.call("slow");
+    expect(callResult).toBe("slow-done");
+
+    conn.close();
+  });
+
+  test("subscriber disconnect rejects pending delivery", async () => {
+    const session = registerSession(uniqueSession("dispatch"));
+    const client = new HostAbiClient({ socketPath: server.socketPath });
+    const conn = await client.connect(session);
+
+    conn.onEvent(async (event: HostAbiEvent): Promise<HostAbiDisposition> => {
+      conn.close();
+      return { id: event.id, accepted: true };
+    });
+    await conn.subscribe();
+
+    try {
+      await server.deliver(session, "evt-disconnect", { type: "noop" });
+      expect.unreachable("should have thrown on disconnect");
+    } catch (err) {
+      expect(err).toBeInstanceOf(Error);
+    }
+  });
+
+  test("handler rejection (thrown error) rejects the delivery promise", async () => {
+    const session = registerSession(uniqueSession("dispatch"));
+    const client = new HostAbiClient({ socketPath: server.socketPath });
+    const conn = await client.connect(session);
+
+    conn.onEvent(async (): Promise<HostAbiDisposition> => {
+      throw new Error("handler crashed");
+    });
+    await conn.subscribe();
+
+    const disposition = await server.deliver(session, "evt-throw", { type: "noop" });
+    expect(disposition.accepted).toBe(false);
+    expect(disposition.result).toContain("handler crashed");
+
+    conn.close();
+  });
+
+  test("refused disposition is delivered to server", async () => {
+    const session = registerSession(uniqueSession("dispatch"));
+    const client = new HostAbiClient({ socketPath: server.socketPath });
+    const conn = await client.connect(session);
+
+    conn.onEvent(async (event: HostAbiEvent): Promise<HostAbiDisposition> => {
+      return { id: event.id, accepted: false, result: "not-wanted" };
+    });
+    await conn.subscribe();
+
+    const disposition = await server.deliver(session, "evt-refuse", {
+      type: "dispatch.message",
+      messageId: "evt-refuse",
+      identity: "user-z",
+      session,
+      mode: "ask",
+      content: "unwanted",
+      conversation: "conv-005",
+    });
+    expect(disposition.accepted).toBe(false);
+    expect(disposition.result).toBe("not-wanted");
+
+    conn.close();
+  });
+
+  test("second subscribe on same session is refused", async () => {
+    const session = registerSession(uniqueSession("dispatch"));
+    const client = new HostAbiClient({ socketPath: server.socketPath });
+    const conn1 = await client.connect(session);
+    const conn2 = await client.connect(session);
+
+    conn1.onEvent(async (e) => ({ id: e.id, accepted: true }));
+    await conn1.subscribe();
+
+    conn2.onEvent(async (e) => ({ id: e.id, accepted: true }));
+    try {
+      await conn2.subscribe();
+      expect.unreachable("second subscribe should fail");
+    } catch (err) {
+      expect(err).toBeInstanceOf(HostAbiError);
+    }
+
+    conn1.close();
+    conn2.close();
+  });
+
+  test("subscribe requires bound connection", async () => {
+    const { promise, resolve } = Promise.withResolvers<Socket>();
+    const raw = createConnection(server.socketPath, () => resolve(raw));
+    const sock = await promise;
+    const conn = new HostAbiConnection(sock);
+
+    try {
+      await conn.subscribe();
+      expect.unreachable("subscribe without bind should fail");
+    } catch (err) {
+      expect(err).toBeInstanceOf(HostAbiError);
+      expect((err as HostAbiError).code).toBe("NOT_CONNECTED");
+    }
+
+    conn.close();
+  });
+
+  test("ordinary calls still work after subscriber disconnects", async () => {
+    const session = registerSession(uniqueSession("dispatch"));
+    const client = new HostAbiClient({ socketPath: server.socketPath });
+
+    const sub = await client.connect(session);
+    sub.onEvent(async (e) => ({ id: e.id, accepted: true }));
+    await sub.subscribe();
+    sub.close();
+
+    const conn = await client.connect(session);
+    const result = await conn.call("ping");
+    expect(result).toBe("pong");
+    conn.close();
+  });
+
+  test("duplicate in-flight delivery of same ID is rejected", async () => {
+    const session = registerSession(uniqueSession("dispatch"));
+    const client = new HostAbiClient({ socketPath: server.socketPath });
+    const conn = await client.connect(session);
+
+    const { promise: gate, resolve: openGate } = Promise.withResolvers<void>();
+    conn.onEvent(async (event: HostAbiEvent): Promise<HostAbiDisposition> => {
+      await gate;
+      return { id: event.id, accepted: true, result: "first" };
+    });
+    await conn.subscribe();
+
+    const first = server.deliver(session, "evt-dup", { type: "noop" });
+
+    try {
+      await server.deliver(session, "evt-dup", { type: "noop" });
+      expect.unreachable("duplicate in-flight ID should reject");
+    } catch (err) {
+      expect(err).toBeInstanceOf(Error);
+      expect((err as Error).message).toContain("evt-dup");
+    }
+
+    openGate();
+    const disposition = await first;
+    expect(disposition.accepted).toBe(true);
+    expect(disposition.result).toBe("first");
+
+    conn.close();
+  });
+
+  test("disposition from a superseded connection is rejected", async () => {
+    const session = registerSession(uniqueSession("dispatch"));
+    const client = new HostAbiClient({ socketPath: server.socketPath });
+
+    const conn1 = await client.connect(session);
+    conn1.onEvent(async (e) => ({ id: e.id, accepted: true }));
+    await conn1.subscribe();
+
+    conn1.close();
+
+    const conn2 = await client.connect(session);
+    conn2.onEvent(async (e) => ({ id: e.id, accepted: true, result: "conn2" }));
+    await conn2.subscribe();
+
+    const disposition = await server.deliver(session, "evt-supersede", { type: "noop" });
+    expect(disposition.result).toBe("conn2");
+
+    conn2.close();
+  });
+});

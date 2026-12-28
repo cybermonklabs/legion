@@ -7,7 +7,9 @@ export type HostAbiErrorCode =
   | "MAJOR_MISMATCH"
   | "UNAUTHORIZED_CALLER"
   | "NOT_CONNECTED"
-  | "INVALID_REQUEST";
+  | "INVALID_REQUEST"
+  | "NO_SUBSCRIBER"
+  | "DUPLICATE_DELIVERY";
 
 export interface HostAbiRequest {
   readonly method: string;
@@ -31,3 +33,29 @@ export interface HostAbiRegistration {
 export interface HostAbiMethodHandler {
   (session: string, params: unknown): Promise<unknown>;
 }
+
+export interface HostAbiEvent {
+  readonly id: string;
+  readonly data: HostAbiEventData;
+}
+
+export interface HostAbiEventData {
+  readonly type: string;
+  readonly messageId?: string;
+  readonly identity?: string;
+  readonly session?: string;
+  readonly mode?: string;
+  readonly content?: unknown;
+  readonly conversation?: string;
+  readonly [key: string]: unknown;
+}
+
+export interface HostAbiDisposition {
+  readonly id: string;
+  readonly accepted: boolean;
+  readonly result?: unknown;
+}
+
+export type HostAbiEventHandler = (
+  event: HostAbiEvent,
+) => Promise<HostAbiDisposition>;

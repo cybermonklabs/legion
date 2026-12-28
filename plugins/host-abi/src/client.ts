@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { createConnection, type Socket } from "node:net";
+import type { HostAbiDisposition, HostAbiEvent, HostAbiEventHandler } from "./types";
 import { HOST_ABI_MAJOR, type HostAbiResponse } from "./types";
 
 export interface HostAbiClientOptions {
@@ -16,6 +17,7 @@ export class HostAbiConnection {
   }> = [];
   private buffer = "";
   private closed = false;
+  private eventHandler: HostAbiEventHandler | undefined;
 
   constructor(socket: Socket) {
     this.socket = socket;
@@ -26,15 +28,25 @@ export class HostAbiConnection {
         const line = this.buffer.slice(0, newline);
         this.buffer = this.buffer.slice(newline + 1);
         if (line.length === 0) continue;
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(line);
+        } catch {
+          const entry = this.pending.shift();
+          if (entry !== undefined) {
+            entry.reject(new Error("invalid JSON from server"));
+          }
+          continue;
+        }
+
+        if (isEventFrame(parsed)) {
+          void this.handleEvent(parsed.event);
+          continue;
+        }
+
         const entry = this.pending.shift();
         if (entry === undefined) continue;
-        try {
-          entry.resolve(JSON.parse(line) as HostAbiResponse);
-        } catch (err) {
-          entry.reject(
-            err instanceof Error ? err : new Error(String(err)),
-          );
-        }
+        entry.resolve(parsed as HostAbiResponse);
       }
     });
     socket.on("error", (err) => {
@@ -53,6 +65,30 @@ export class HostAbiConnection {
         entry.reject(closeErr);
       }
     });
+  }
+
+  private async handleEvent(event: HostAbiEvent): Promise<void> {
+    const handler = this.eventHandler;
+    if (handler === undefined) return;
+    let disposition: HostAbiDisposition;
+    try {
+      disposition = await handler(event);
+    } catch (err) {
+      disposition = {
+        id: event.id,
+        accepted: false,
+        result: err instanceof Error ? err.message : String(err),
+      };
+    }
+    if (!this.closed) {
+      this.socket.write(
+        `${JSON.stringify({ dispose: { id: disposition.id, accepted: disposition.accepted, result: disposition.result } })}\n`,
+      );
+    }
+  }
+
+  onEvent(handler: HostAbiEventHandler): void {
+    this.eventHandler = handler;
   }
 
   private send(msg: unknown): Promise<HostAbiResponse> {
@@ -79,12 +115,32 @@ export class HostAbiConnection {
     return resp.result;
   }
 
+  async subscribe(): Promise<void> {
+    const resp = await this.send({ subscribe: {} });
+    if (!resp.ok) throw new HostAbiError(resp.error, resp.code);
+  }
+
   close(): void {
     if (!this.closed) {
       this.closed = true;
       this.socket.end();
     }
   }
+}
+
+interface EventFrame {
+  readonly event: HostAbiEvent;
+}
+
+function isEventFrame(msg: unknown): msg is EventFrame {
+  return (
+    typeof msg === "object" &&
+    msg !== null &&
+    "event" in msg &&
+    typeof (msg as EventFrame).event === "object" &&
+    (msg as EventFrame).event !== null &&
+    typeof (msg as EventFrame).event.id === "string"
+  );
 }
 
 export class HostAbiClient {

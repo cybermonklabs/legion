@@ -6,6 +6,7 @@ import { isDescendantOf } from "./peer-check";
 import { getPeerCredentials } from "./peercred";
 import type { PeerCredentials } from "./peercred";
 import type {
+  HostAbiDisposition,
   HostAbiMethodHandler,
   HostAbiRegistration,
   HostAbiResponse,
@@ -22,6 +23,7 @@ export interface HostAbiServer {
   register(registration: HostAbiRegistration): void;
   unregister(session: string): void;
   onMethod(method: string, handler: HostAbiMethodHandler): void;
+  deliver(session: string, id: string, data: unknown): Promise<HostAbiDisposition>;
   stop(): Promise<void>;
 }
 
@@ -49,6 +51,18 @@ interface CallRequest {
   };
 }
 
+interface SubscribeRequest {
+  readonly subscribe: Record<string, never>;
+}
+
+interface DisposeRequest {
+  readonly dispose: {
+    readonly id: string;
+    readonly accepted: boolean;
+    readonly result?: unknown;
+  };
+}
+
 function isBindRequest(msg: unknown): msg is BindRequest {
   return (
     typeof msg === "object" &&
@@ -69,6 +83,28 @@ function isCallRequest(msg: unknown): msg is CallRequest {
     typeof (msg as CallRequest).call === "object" &&
     (msg as CallRequest).call !== null &&
     typeof (msg as CallRequest).call.method === "string"
+  );
+}
+
+function isSubscribeRequest(msg: unknown): msg is SubscribeRequest {
+  return (
+    typeof msg === "object" &&
+    msg !== null &&
+    "subscribe" in msg &&
+    typeof (msg as SubscribeRequest).subscribe === "object" &&
+    (msg as SubscribeRequest).subscribe !== null
+  );
+}
+
+function isDisposeRequest(msg: unknown): msg is DisposeRequest {
+  return (
+    typeof msg === "object" &&
+    msg !== null &&
+    "dispose" in msg &&
+    typeof (msg as DisposeRequest).dispose === "object" &&
+    (msg as DisposeRequest).dispose !== null &&
+    typeof (msg as DisposeRequest).dispose.id === "string" &&
+    typeof (msg as DisposeRequest).dispose.accepted === "boolean"
   );
 }
 
@@ -102,6 +138,17 @@ export async function startHostAbiServer(
   const peerCreds = new WeakMap<Socket, PeerCredentials | null>();
   const bindings = new WeakMap<Socket, BoundConnection>();
 
+  const subscribers = new Map<string, Socket>();
+  const pendingDeliveries = new Map<
+    string,
+    {
+      session: string;
+      socket: Socket;
+      resolve: (d: HostAbiDisposition) => void;
+      reject: (err: Error) => void;
+    }
+  >();
+
   function handleConnection(socket: Socket): void {
     const fd = socketFd(socket);
     if (fd < 0) {
@@ -120,6 +167,22 @@ export async function startHostAbiServer(
         buffer = buffer.slice(newline + 1);
         if (line.length === 0) continue;
         void processMessage(socket, line);
+      }
+    });
+
+    socket.on("close", () => {
+      const bound = bindings.get(socket);
+      if (bound !== undefined) {
+        const sub = subscribers.get(bound.session);
+        if (sub === socket) {
+          subscribers.delete(bound.session);
+          for (const [id, entry] of pendingDeliveries) {
+            if (entry.socket === socket) {
+              pendingDeliveries.delete(id);
+              entry.reject(new Error(`subscriber disconnected for session ${bound.session}`));
+            }
+          }
+        }
       }
     });
   }
@@ -217,9 +280,52 @@ export async function startHostAbiServer(
       return;
     }
 
+    if (isSubscribeRequest(msg)) {
+      const bound = bindings.get(socket);
+      if (bound === undefined) {
+        respond(socket, {
+          ok: false,
+          error: "connection not bound to a session; send a bind message first",
+          code: "NOT_CONNECTED",
+        });
+        return;
+      }
+
+      const existing = subscribers.get(bound.session);
+      if (existing !== undefined && existing !== socket && !existing.destroyed) {
+        respond(socket, {
+          ok: false,
+          error: `session ${JSON.stringify(bound.session)} already has a subscriber`,
+          code: "INVALID_REQUEST",
+        });
+        return;
+      }
+
+      subscribers.set(bound.session, socket);
+      respond(socket, { ok: true, result: { subscribed: true } });
+      return;
+    }
+
+    if (isDisposeRequest(msg)) {
+      const bound = bindings.get(socket);
+      if (bound === undefined) return;
+
+      const entry = pendingDeliveries.get(msg.dispose.id);
+      if (entry === undefined) return;
+      if (entry.socket !== socket) return;
+
+      pendingDeliveries.delete(msg.dispose.id);
+      entry.resolve({
+        id: msg.dispose.id,
+        accepted: msg.dispose.accepted,
+        result: msg.dispose.result,
+      });
+      return;
+    }
+
     respond(socket, {
       ok: false,
-      error: "message must be a bind or call request",
+      error: "message must be a bind, call, subscribe, or dispose request",
       code: "INVALID_REQUEST",
     });
   }
@@ -250,6 +356,25 @@ export async function startHostAbiServer(
     },
     onMethod(method: string, handler: HostAbiMethodHandler) {
       methods.set(method, handler);
+    },
+    deliver(session: string, id: string, data: unknown): Promise<HostAbiDisposition> {
+      const sub = subscribers.get(session);
+      if (sub === undefined) {
+        return Promise.reject(
+          new Error(`NO_SUBSCRIBER: no subscriber for session ${JSON.stringify(session)}`),
+        );
+      }
+
+      if (pendingDeliveries.has(id)) {
+        return Promise.reject(
+          new Error(`DUPLICATE_DELIVERY: event ${JSON.stringify(id)} is already in flight`),
+        );
+      }
+
+      const { promise, resolve, reject } = Promise.withResolvers<HostAbiDisposition>();
+      pendingDeliveries.set(id, { session, socket: sub, resolve, reject });
+      sub.write(`${JSON.stringify({ event: { id, data } })}\n`);
+      return promise;
     },
     async stop() {
       const { promise, resolve } = Promise.withResolvers<void>();
