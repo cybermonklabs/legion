@@ -218,6 +218,15 @@ The three share one module, which pins their dependency versions, and one image;
 
 ## Invariants
 
+- Broker test IO give-up is admitted against the process's actual declared development backend and test-enabled build, never a guessed remote store.
+  A diagnostic opens no store and, with give-up unset, requires no backend declaration even inside a pod.
+  The admitted process clock replaces the judge's HTTP, sender, startup and access-read bounds without changing token, proof, grant or hold lifetimes.
+  The judge stores that clock once at construction so its clients, startup aggregate and access reads cannot receive independently supplied clocks.
+  Sender clock injection remains internal to preserve the public client's configuration contract.
+  Nil clocks preserve product IO bounds; the shared reader's armed bounds also affect judge runs and assignee reads, while earlier parents still win.
+  Armed callers can also end their own wait for another trade or token invalidation; one caller's cancellation never ends the trade another caller owns.
+  An inactive-token refusal still invalidates the matching cached token when that wait is canceled, without clearing a replacement.
+
 - The Envoy image (`docker/Dockerfile`) also builds `envoy-infra`, so a Kubernetes Job runs `envoy-infra buckets create` from the image a deployment already pins.
   Its build stage holds no copy of the root `go.work`, so it makes a workspace of this module and the Envoy module in `infra` alone, and the image's other binaries build from `packages/envoy/go.mod`.
 
@@ -328,6 +337,14 @@ The three share one module, which pins their dependency versions, and one image;
 
 - `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames, receipt answers, the role service's chain request and answer, and the records of a session's mark) and imports the standard library alone.
   `presence` writes and reads presence records, and `positions` writes session positions, by a publish to the key's subject on a NATS connection and a read of its acknowledgement (`internal/kvpublish`), so a native session's account, which has no JetStream, writes through the same call.
+
+- `publish` stores the daemon's state lane and agent-input family in the notification stream, over the daemon's own connection and grant.
+  A publication id ends in a nonce that the daemon stores in its outbox row before the first publish, so a duplicate answer is always the row's own earlier publish.
+  A row that is sent again is stored once within the stream's duplicate window, which is as long as the stream keeps a message.
+  A `Refused` answer never clears and an `Outage` can: a caller drops a row only on a refusal, so an answer that could be either, such as a lost acknowledgement, is an outage.
+  The first publisher on a connection owns its error handler, because the server refuses a subject outside the grant only through that handler, and the error names a subject, not a publish.
+  So calls on one subject go one at a time, each behind a flush unless it takes over from an open call whose answer was certain, and every publish to such a subject goes through the package.
+  A call ends at its wait even while the NATS client is stuck in a write or a dial, and the send that it leaves behind keeps the subject's turn until it ends.
 
 - `attributiontext` owns the public pull-request attribution inputs that Dispatch reads.
   The webhook normalizer and that package use one parser, `internal/prtext`, which imports the standard library alone so intake links no Dispatch implementation.

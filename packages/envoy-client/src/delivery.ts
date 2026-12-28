@@ -50,6 +50,7 @@ import { pictureAddresses } from "./dispatch-pictures";
 import { messageFor } from "./errors";
 import { parseFrameJSON } from "./frame-json";
 import { humanEditDiffBlock, humanEditHead } from "./human-edit";
+import { isDirectPost } from "./inbound-card";
 import { sessionAnswerRelationPhrase } from "./session-answer-relations";
 
 const KNOWN_SOURCES: ReadonlySet<string> = new Set(ENVELOPE_SOURCES);
@@ -126,18 +127,16 @@ export type DispatchDelivery = {
   readonly id: string;
   readonly attempt: number;
   readonly mode: DeliveryCapability;
-  readonly replyPath: string;
   readonly replyFields: Readonly<Record<string, string>>;
   readonly issueKey: string | null;
   readonly body: string;
   readonly bodyTruncated?: boolean;
   readonly broadcastId?: string;
+  /** A comment that no issue or document owns (`isDirectPost`). It is answered at
+   *  `POST /api/v1/comments/{id}/direct-replies`, with no `target`: such a post was sent to one
+   *  target alone, so its attempt number names one delivery. */
+  readonly direct?: true;
 };
-
-function dispatchReplyPath(resource: DispatchDelivery["resource"], id: string): string {
-  const collection = resource === "message" ? "messages" : "comments";
-  return `/api/v1/${collection}/${encodeURIComponent(id)}/reply`;
-}
 
 export type DeliveryReplyArgs = Readonly<Pick<MessageReplyInput, "command_outcome">> & {
   readonly body?: string;
@@ -163,10 +162,13 @@ export async function postDeliveryReply(
     {
       actor: { kind: "session", id: sessionId },
       attempt: delivery.attempt,
-      ...delivery.replyFields,
+      ...(delivery.direct === true ? {} : delivery.replyFields),
       ...reply,
     },
-    followUp === undefined ? {} : { followUp }
+    {
+      ...(followUp === undefined ? {} : { followUp }),
+      ...(delivery.direct === true ? { direct: true } : {}),
+    }
   );
 }
 
@@ -418,6 +420,7 @@ function carriedBodyNote(event: DispatchEvent): string | undefined {
 
 export interface WholeBody {
   readonly body: string;
+  readonly editedAt?: string;
   readonly mark?: string;
 }
 
@@ -430,7 +433,12 @@ export async function wholeCarriedBody(
   try {
     let posts: readonly (CommentRead["comment"] | MessageRead["message"])[];
     if (item.resource === "comment") {
-      const answer = await client.getComment(item.id, read);
+      const answer = await client.getComment(
+        item.id,
+        read,
+        undefined,
+        item.issueKey === null ? session : undefined
+      );
       posts = [answer.comment, ...(answer.replies ?? [])];
     } else {
       if (item.issueKey === null && session === undefined) return undefined;
@@ -447,7 +455,8 @@ export async function wholeCarriedBody(
     }
     const body: string | undefined = post.body;
     if (body === undefined) return undefined;
-    return post.edited_at == null ? { body } : { body, mark: editedMark(post.edited_at) };
+    const { edited_at: editedAt } = post;
+    return editedAt == null ? { body } : { body, editedAt, mark: editedMark(editedAt) };
   } catch {
     return undefined;
   }
@@ -670,6 +679,12 @@ function askResolutionText(
   return words === undefined ? closed : `${closed} · ${words}`;
 }
 
+function editTime(payload: unknown): { readonly edited_at?: string } {
+  if (!isObject(payload)) return {};
+  const { edited_at } = payload;
+  return typeof edited_at === "string" ? { edited_at } : {};
+}
+
 function dispatchCompact(
   event: DispatchEvent,
   comment: CommentPayload | undefined,
@@ -686,6 +701,8 @@ function dispatchCompact(
     return {
       askId: comment.ask_id,
       record: {
+        ...(comment.id === undefined ? {} : { comment: comment.id }),
+        ...editTime(comment),
         ...(question === undefined ? {} : { question }),
         reply: comment.body ?? "",
         ...(comment.ask_state === undefined ? {} : { state: comment.ask_state }),
@@ -949,13 +966,17 @@ function withoutAttributionInputs(payload: unknown): unknown {
   return shown;
 }
 
-function withWholeBody(event: DispatchEvent, body: string | undefined): DispatchEvent {
-  if (body === undefined || !isObject(event.payload)) return event;
+function withWholeBody(event: DispatchEvent, whole: WholeBody | undefined): DispatchEvent {
+  if (whole === undefined || !isObject(event.payload)) return event;
   const { body_truncated: _cut, payload_omitted: _omitted, ...carried } = event.payload;
-  return { ...event, payload: { ...carried, body } };
+  const { body, editedAt } = whole;
+  return {
+    ...event,
+    payload: { ...carried, body, ...(editedAt === undefined ? {} : { edited_at: editedAt }) },
+  };
 }
 
-export function parseDispatchFrame(rawPayload: string, wholeBody?: string): DispatchFrame {
+export function parseDispatchFrame(rawPayload: string, wholeBody?: WholeBody): DispatchFrame {
   let value: unknown;
   try {
     value = parseFrameJSON(rawPayload);
@@ -985,7 +1006,6 @@ export function parseDispatchFrame(rawPayload: string, wholeBody?: string): Disp
           id,
           attempt: delivery.attempt,
           mode: delivery.mode,
-          replyPath: dispatchReplyPath(resource, id),
           replyFields: commentDelivery ? { target: delivery.target } : {},
           issueKey: event.issue_key,
           body: event.payload.body ?? "",
@@ -1014,6 +1034,7 @@ function encodeWithin(value: unknown, maxBytes: number): string | undefined {
 export type DispatchCardEvent = {
   readonly owner?: string;
   readonly type: string;
+  readonly attempt?: number;
   readonly actor: DispatchEvent["actor"];
   readonly relation?: string;
   readonly payload?: unknown;
@@ -1035,6 +1056,7 @@ function headerActor(actor: DispatchEvent["actor"]): Readonly<Record<string, unk
 function dispatchCardAsText(
   record: InboundCardRecord,
   event: DispatchCardEvent,
+  targetedPost: Readonly<Record<string, unknown>>,
   reason: string,
   bound: number
 ): string {
@@ -1047,7 +1069,12 @@ function dispatchCardAsText(
   if (asText !== undefined) return asText;
   const notShown = `not shown: ${reason}`;
   const owner = event.owner === undefined ? {} : { owner: event.owner };
-  const header = { type: event.type, actor: headerActor(event.actor), payload: notShown };
+  const header = {
+    type: event.type,
+    ...targetedPost,
+    actor: headerActor(event.actor),
+    payload: notShown,
+  };
   return (
     encodeWithin({ envoy: { ...record, dispatch: { ...owner, ...header } } }, bound) ??
     encodeWithin({ envoy: { dispatch: { ...owner, ...header } } }, bound) ??
@@ -1227,7 +1254,7 @@ export function readDispatchEvent(
 }
 
 /** A delivery a targeted Dispatch frame asks of the session, and the command that answers a
- *  targeted message. */
+ *  targeted message or a direct post (`isDirectPost`). */
 export type TargetedDelivery = {
   readonly delivery: DispatchDelivery;
   readonly reply?: ReplyHint;
@@ -1236,8 +1263,9 @@ export type TargetedDelivery = {
 /** The delivery a targeted Dispatch frame asks of the session (`requested`, the frame's
  *  `delivery`): a `message.created` event whose message the targeted schema reads, under a
  *  message delivery, with the `dispatch message` command that answers it, or a `comment.created`
- *  event whose comment that schema reads, under a comment delivery. Undefined for any other event,
- *  for a frame that requests no delivery, and for a delivery of the other resource. */
+ *  event whose comment that schema reads, under a comment delivery, with that command too for a
+ *  direct post. Undefined for any other event, for a frame that requests no delivery, and for a
+ *  delivery of the other resource. */
 export function targetedDelivery(
   event: DispatchEvent,
   requested: DispatchEventFrame["delivery"]
@@ -1252,7 +1280,6 @@ export function targetedDelivery(
         id: message.data.id,
         attempt: requested.attempt,
         mode: requested.mode,
-        replyPath: dispatchReplyPath("message", message.data.id),
         replyFields: {},
         issueKey: event.issue_key,
         body: message.data.body,
@@ -1273,18 +1300,31 @@ export function targetedDelivery(
   if (event.type === "comment.created") {
     const comment = DispatchTargetedCommentPayloadSchema.safeParse(event.payload);
     if (!comment.success || !isCommentTargetedDelivery(requested)) return undefined;
+    const { broadcast_id: broadcastId } = comment.data;
+    const direct = isDirectPost(comment.data);
     return {
       delivery: {
         resource: "comment",
         id: requested.comment_id,
         attempt: requested.attempt,
         mode: requested.mode,
-        replyPath: dispatchReplyPath("comment", requested.comment_id),
         replyFields: { target: requested.target },
         issueKey: event.issue_key,
         body: comment.data.body,
         ...(comment.data.body_truncated === true ? { bodyTruncated: true } : {}),
+        ...(direct ? { direct: true as const } : {}),
+        ...(typeof broadcastId === "string" ? { broadcastId } : {}),
       },
+      ...(direct
+        ? {
+            reply: {
+              command: commandLine("dispatch_message", {
+                in_reply_to: requested.comment_id,
+                body: "...",
+              }),
+            },
+          }
+        : {}),
     };
   }
   return undefined;
@@ -1429,6 +1469,9 @@ export type DispatchEventCard = {
   readonly inReplyTo: string | undefined;
   readonly reply: ReplyHint | undefined;
   readonly delivery: DispatchDelivery | undefined;
+  /** What names the delivery on a card too small for the payload: its attempt, the id of its
+   *  message or comment, and that one's edit time. */
+  readonly targetedPost: Readonly<Record<string, unknown>>;
   readonly payloadSessions: readonly string[];
   readonly pictures: readonly string[];
   readonly bodyNote?: string;
@@ -1457,6 +1500,7 @@ export function dispatchEventCard(
     card: {
       ...(owner === "unknown" ? {} : { owner }),
       type: event.type,
+      ...(targeted === undefined ? {} : { attempt: targeted.delivery.attempt }),
       actor: dispatchCardActor(event.actor),
       ...(why === undefined ? {} : { why }),
       ...(standing.relation === undefined ? {} : { relation: standing.relation }),
@@ -1476,6 +1520,14 @@ export function dispatchEventCard(
         : dispatchReplyRef(event, topic, envelope.in_reply_to, comment),
     reply: standing.reply,
     delivery: targeted?.delivery,
+    targetedPost:
+      targeted === undefined
+        ? {}
+        : {
+            attempt: targeted.delivery.attempt,
+            [targeted.delivery.resource]: targeted.delivery.id,
+            ...editTime(event.payload),
+          },
     payloadSessions: dispatchPayloadSessions(reading),
     pictures: eventPictures(event),
     ...dispatchCutBody(event, bodyMark),
@@ -1507,7 +1559,7 @@ export function renderDispatchPayload(
   context: DispatchCardContext,
   wholeBody?: WholeBody
 ): DispatchRendering {
-  const frame = parseDispatchFrame(payload, wholeBody?.body);
+  const frame = parseDispatchFrame(payload, wholeBody);
   if (!("event" in frame)) return { kind: "unrecognised", ...frame };
   const { sessionID, topic, skipNothing } = context;
   if (!skipNothing && dispatchFrameDropped(frame, sessionID, topic)) return { kind: "skip" };
@@ -1707,11 +1759,13 @@ export type InboundCardText = { readonly card: string; readonly payloadShownAsTe
 
 /** `record` as the card's TOON text, with the payload it lays out (its `dispatch` block or its
  *  `message`) held to `bound` (`inboundCardBound`); `payload` is the envelope's payload as its
- *  sender sent it, which the card shows in place of a layout it cannot hold. */
+ *  sender sent it, which the card shows in place of a layout it cannot hold, and `targetedPost`
+ *  names the delivery on a card that holds not even that. */
 export function encodeInboundCard(
   record: InboundCardRecord,
   payload: string | undefined,
-  bound: number
+  bound: number,
+  targetedPost: DispatchEventCard["targetedPost"] = {}
 ): InboundCardText {
   const payloadValue = record.dispatch ?? record.message;
   let card: string | undefined;
@@ -1730,7 +1784,7 @@ export function encodeInboundCard(
     card =
       record.dispatch === undefined
         ? encode({ envoy: { ...record, message: payload } })
-        : dispatchCardAsText(record, record.dispatch, payloadShownAsText, bound);
+        : dispatchCardAsText(record, record.dispatch, targetedPost, payloadShownAsText, bound);
   }
   return payloadShownAsText === undefined ? { card } : { card, payloadShownAsText };
 }
@@ -1757,7 +1811,8 @@ export function renderInbound(
   const { card, payloadShownAsText } = encodeInboundCard(
     inboundCardRecord(envelope, context, parseIssues, dispatch),
     envelope.payload,
-    inboundCardBound(raw, wholeBody?.body)
+    inboundCardBound(raw, wholeBody?.body),
+    event?.targetedPost
   );
 
   return {

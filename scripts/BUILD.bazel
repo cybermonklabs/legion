@@ -1,3 +1,4 @@
+load("//bazel:controls.bzl", "control_run_inventory_test")  # keep
 load("//bazel/bun:defs.bzl", "bun_build", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
@@ -788,6 +789,30 @@ exports_files(
 )
 
 agentsession_controls()  # keep
+
+# keep
+control_run_inventory_test(
+    name = "entry16_judge_control_runs",
+    size = "small",
+    patches = ["//packages/envoy/cmd/cipherd:entry16_judge_control_patches"],
+    roots = ["packages/envoy/cmd/cipherd/controls/entry16-judge/"],
+    runs = [
+        "//packages/envoy/cmd/cipherd:control_entry16_c2_judge_sender_clock_run",
+        "//packages/envoy/cmd/cipherd:control_entry16_a1_startup_aggregate_judge_phase_run",
+        "//packages/envoy/cmd/cipherd:control_entry16_a2_startup_aggregate_access_phase_run",
+    ],
+    tags = ["manual"],
+)
+
+# keep
+control_run_inventory_test(
+    name = "entry16_serving_control_runs",
+    size = "small",
+    patches = ["//packages/envoy/cmd/cipherd:entry16_serving_control_patches"],
+    roots = ["packages/envoy/cmd/cipherd/controls/entry16-serving/"],
+    runs = ["//packages/envoy/cmd/cipherd:control_entry16_serving_judge_client_clock_run"],
+    tags = ["manual"],
+)
 
 all_files()
 
