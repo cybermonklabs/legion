@@ -32,8 +32,8 @@ ci_bazel_run() {
 # What the lint of every package names: //... without the kinds below, which would only be analyzed for
 # nothing, and whose downloads would fail the lint where one of them failed. A rule of such a kind returns
 # no validation and gives what it holds no configuration of its own, so each package below it is linted as
-# a target of //... too. A manual target is none, so a rule that holds one with Go in it is named. A new
-# kind is linted until it is named here.
+# a target of //... too. A manual target is none, so a rule that itself holds a manual go_ or lean_ target
+# of its own package is named. A new kind is linted until it is named here.
 ci_lint_targets="let unlinted = kind('^(filegroup|sh_test|sh_binary|genrule|alias|int_flag|go_srcs|_go_sleep_test|_runfile_kinds|_case_script|_test_inputs|bun_build|bun_output) rule\$', //...) \
 in //... except \$unlinted + same_pkg_direct_rdeps(attr(tags, '\bmanual\b', kind('^_?(go|lean)_', //...)))"
 

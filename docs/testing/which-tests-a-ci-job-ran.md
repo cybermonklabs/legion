@@ -13,7 +13,7 @@ For a benchmark part such as `pmdoc_bench_test`, `test.xml` can list benchmarks 
 
 ## Failed targets and interruptions
 
-Download `bazel-bep` from the run and read `ci-failed-targets.json` for the last Bazel invocation, or for the tests where a lint of every package passed after them.
+Download `bazel-bep` from the run and read `ci-failed-targets.json` for the first of the build, the tests, the lint of every package and the tests of its findings that failed, or for the tests where all passed.
 The `ci` job publishes it for pull requests and merge-bot staging pushes.
 For a push to `main`, each `main-cache` job publishes the record of its part of the targets as `bazel-bep-<part>`, and `run.env` and `parts/` in the `selection` artifact name the comparison base and each part's targets.
 The record is diagnostic evidence, not a queue verdict or a replacement for the exact query's target list.
@@ -37,7 +37,7 @@ An interrupted or timed-out client cannot attest its file, so no event in it cou
 `tests_judged` counts observed target and configuration pairs with a judged test summary; it is a lower bound when the event file is incomplete, or null when an incomplete test invocation yielded no trusted summary.
 A timeout in `build` reports `tests_judged: 0` because the test command did not run.
 
-A change of the lint program, or a selection of `//...`, adds a lint of every package after the tests, with the event file `lint.json`.
+In the `ci` job, a change of the lint program, or a selection of `//...`, adds a lint of every package after the tests, with the event file `lint.json`.
 The tests that read lint findings, such as `//packages/envoy:go_vet_linux`, then run after it, with the event file `lint-tests.json`.
 Where the build and the tests passed and the lint did not, the record describes the lint, `bep.json` holds the events of the part that failed, and `tests.json` holds those of the tests.
 The job log says how many targets the lint reached, how many validations ran and how many of its tests passed.
