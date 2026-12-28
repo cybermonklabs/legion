@@ -83,12 +83,10 @@ func (s *server) listReferenceReads(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	answers := make([]referenceRead, len(listed.Items))
 	var panicked atomic.Pointer[memberPanic]
-	var group duty.Work
-	slots := make(chan struct{}, referenceReadsAtOnce)
+	var running duty.Work
+	group, _ := running.Group(ctx, referenceReadsAtOnce)
 	for index, read := range listed.Items {
-		slots <- struct{}{}
-		group.Go(func() {
-			defer func() { <-slots }()
+		group.Go(func() error {
 			defer func() {
 				if recovered := recover(); recovered != nil {
 					escaped, _, _ := strings.Cut(read, "?")
@@ -96,9 +94,10 @@ func (s *server) listReferenceReads(w http.ResponseWriter, r *http.Request) {
 				}
 			}()
 			answers[index] = s.referenceRead(ctx, w, r, read)
+			return nil
 		})
 	}
-	group.Wait()
+	_ = group.Wait()
 	if p := panicked.Load(); p != nil {
 		p.raise()
 	}

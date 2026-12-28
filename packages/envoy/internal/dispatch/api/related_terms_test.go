@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -210,6 +211,30 @@ func TestRelatedTermsProbeAProjectWithNoStatisticsAndStartItsRefresh(t *testing.
 	}
 	if items == 0 {
 		t.Fatal("the refreshed totals count no items")
+	}
+}
+
+func TestRelatedTermsARefreshItStartsIsInFlightOnceTheStartReturns(t *testing.T) {
+	t.Parallel()
+	handler, database, srv := relatedTermsServer(t)
+	createSuggestionProject(t, handler, "INFLIGHT")
+	started := srv.ensureSearchTermStats("INFLIGHT")
+	barrierLed := errors.New("the barrier led a flight of its own")
+	joined := testwait.Receive(t, "a flight on INFLIGHT's statistics to end", srv.termStats.DoChan("INFLIGHT", func() (any, error) {
+		return nil, barrierLed
+	}))
+	if errors.Is(joined.Err, barrierLed) {
+		t.Fatal("a flight on INFLIGHT's statistics, asked for once ensureSearchTermStats returned, led a flight of its own: the refresh it started was not in flight")
+	}
+	var totals int
+	if err := database.Pool.QueryRow(context.Background(), `select count(*) from search_term_totals where project_key = 'INFLIGHT'`).Scan(&totals); err != nil {
+		t.Fatalf("read INFLIGHT's totals: %v", err)
+	}
+	if totals != 1 {
+		t.Fatalf("INFLIGHT has %d totals rows once the flight it joined ended, want the 1 its refresh writes", totals)
+	}
+	if result := testwait.Receive(t, "the refresh ensureSearchTermStats started", started); result.Err != nil {
+		t.Fatalf("the refresh ensureSearchTermStats started failed: %v", result.Err)
 	}
 }
 
