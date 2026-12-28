@@ -29,7 +29,7 @@ Handler-drift and role-only negative controls remain separate required runs; the
 
 Run from a committed candidate checkout whose commit is reachable by the remote runner.
 Do not use `--pr-base`: the tested source must remain the exact `--ref` commit, not a runner-created merge.
-The remote `--sh` route permits an explicit `--repo_env`; the runner's `--bazel` route does not forward this repository input.
+The remote `--sh` route can stage the inputs and pass Bazel's flags; the runner's `--bazel` route can do neither.
 The command uses the repository's pinned tool fetcher because a `--sh` Job does not install Bazel itself.
 
 ```bash
@@ -61,6 +61,14 @@ printf "%s\n" "$head" > "$inputs/HEAD_SHA"
 printf "%s\n" "$main" > "$inputs/MAIN_SHA"
 printf "%s\n" "$base" > "$inputs/BASELINE_SHA"
 git bundle create "$inputs/history.bundle" HEAD refs/remotes/origin/main
+cat > "$inputs/BUILD.bazel" <<EOF
+filegroup(
+    name = "inputs",
+    srcs = ["BASELINE_SHA", "HEAD_SHA", "MAIN_SHA", "history.bundle"],
+    visibility = ["//visibility:public"],
+)
+EOF
+touch "$inputs/REPO.bazel"
 chmod a-w "$inputs/history.bundle" "$inputs/HEAD_SHA" "$inputs/MAIN_SHA" "$inputs/BASELINE_SHA"
 cp "$inputs/HEAD_SHA" "$inputs/MAIN_SHA" "$inputs/BASELINE_SHA" "$evidence/"
 sha256sum "$inputs/history.bundle" > "$evidence/history.sha256"
@@ -72,7 +80,8 @@ status=0
 "$bazel" --output_user_root="$TMPDIR/bazel" --host_jvm_args=-Xmx1536m \
   test --config=ci --nocache_test_results \
   --jobs=2 --local_test_jobs=1 --local_resources=cpu=2 --local_resources=memory=2048 \
-  --repo_env=LEGION_CONTENT_CUTOVER_INPUTS="$inputs" \
+  --inject_repository=content_cutover_inputs="$inputs" \
+  --//packages/envoy/cmd/dispatch:content_cutover_inputs=@content_cutover_inputs//:inputs \
   --repo_env=LEGION_BASE_SHA="$base" --repo_env=LEGION_BASE_KIND=merged-range \
   --repo_env=LEGION_BASE_SNAPSHOTS="$snapshots" \
   --build_metadata=COMMIT_SHA="$head" \
@@ -92,6 +101,9 @@ exit "$status"
 ```
 
 Staging runs before the Bazel action and outside the checkout's source closure.
+`--inject_repository` makes the staged directory a Bazel repository for that one command, and the flag `content_cutover_inputs` names its files.
+Without the flag, both targets fail and name the missing files.
+Keep the inputs out of `MODULE.bazel`, since CI selects every target when that file changes.
 The refetch materializes the remote runner's blobless history so the bundle needs no promisor remote inside the offline action.
 `HEAD_SHA` records the checked-out `--ref`, `MAIN_SHA` records the fetched main tip, and `BASELINE_SHA` records their actual merge-base.
 The action rejects abbreviated or identical candidate/baseline identities, an incorrect merge-base, and any declared source that differs from the recorded candidate.

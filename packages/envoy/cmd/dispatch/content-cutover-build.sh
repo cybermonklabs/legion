@@ -3,20 +3,15 @@ set -euo pipefail
 
 go=$(readlink -f "$1")
 proxy=$(readlink -f "$2")
-status=$3
-bundle=$(readlink -f "$4")
-head_file=$5
-main_file=$6
-base_file=$7
-files=$8
-output=$PWD/$9
-git=$(readlink -f "${10}")
+bundle=$(readlink -f "$3")
+head_file=$4
+main_file=$5
+base_file=$6
+files=$7
+output=$PWD/$8
+git=$(readlink -f "$9")
 export PATH="${git%/*}:$PATH"
 
-if [[ $(<"$status") != ready ]]; then
-  cat "$status" >&2
-  exit 1
-fi
 command -v git >/dev/null || { printf '%s\n' 'content-cutover-build: configured git is unavailable on PATH' >&2; exit 1; }
 head=$(<"$head_file")
 main=$(<"$main_file")
