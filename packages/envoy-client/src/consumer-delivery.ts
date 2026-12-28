@@ -682,8 +682,6 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
                   gapFloor = floor;
                   pendingFloor = undefined;
                 }
-                gapPending = false;
-                gapRestored = false;
                 persist();
               }
             },
@@ -711,7 +709,6 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
           const epoch = ++gapGeneration;
           const retell = tellGap("retention_gap", () => {
             if (gapGeneration === epoch) {
-              gapPending = false;
               gapRestored = false;
               persist();
             }
@@ -768,9 +765,10 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       persisted = JSON.stringify(snapshot());
     },
     gapDisplayed() {
-      // The host ack (promise resolution from showStatus/putInbox) is the
-      // durable-write evidence. gapDisplayed is kept on the interface but
-      // the host ack in onAccepted clears gapPending directly.
+      if (gapPending) {
+        gapPending = false;
+        persist();
+      }
     },
     close(refusal = "switch") {
       closed = true;

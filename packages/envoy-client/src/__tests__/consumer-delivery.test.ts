@@ -3247,7 +3247,7 @@ describe("gaps", () => {
     expect(fresh.gaps).toHaveLength(1); // still exactly one
   });
 
-  test("gap_pending set at tell time, cleared by host ack (durable write)", async () => {
+  test("gap_pending set at tell time, host ack sets gap_floor but gap_pending survives", async () => {
     const resolvers: Array<Deferred<void>> = [];
     const persisted: ConsumerDeliverySnapshot[] = [];
 
@@ -3286,17 +3286,17 @@ describe("gaps", () => {
     expect(delivery.snapshot().gap_pending).toBe(true);
     expect(delivery.snapshot().gap_floor).toBeUndefined();
 
-    // Host ack (durable write evidence): gap_pending cleared, gap_floor set
+    // Host ack sets gap_floor but gap_pending survives (not proof of model visibility)
     resolvers[0]!.resolve();
     await Promise.resolve();
-    expect(delivery.snapshot().gap_pending).toBeUndefined();
+    expect(delivery.snapshot().gap_pending).toBe(true);
     expect(delivery.snapshot().gap_floor).toBe(150);
     const snap = persisted.at(-1)!;
     expect(snap.gap_floor).toBe(150);
-    expect(snap.gap_pending).toBeUndefined();
+    expect(snap.gap_pending).toBe(true);
   });
 
-  test("crash before host ack retells; crash after host ack does not", async () => {
+  test("crash before host ack retells; crash after ack retells; crash after gapDisplayed does not", async () => {
     const resolvers: Array<Deferred<void>> = [];
     const persisted: ConsumerDeliverySnapshot[] = [];
 
@@ -3348,14 +3348,14 @@ describe("gaps", () => {
     });
     expect(fresh.gaps.map((n) => n.kind)).toEqual(["retention_gap"]);
 
-    // Now resolve the original: host ack clears gap_pending
+    // Now resolve the original: host ack sets gap_floor but gap_pending stays
     resolvers[0]!.resolve();
     await Promise.resolve();
     const postAckSnap = persisted.at(-1)!;
-    expect(postAckSnap.gap_pending).toBeUndefined();
+    expect(postAckSnap.gap_pending).toBe(true);
     expect(postAckSnap.gap_floor).toBe(150);
 
-    // --- Crash after host ack: restart does NOT retell ---
+    // --- Crash after host ack (before gapDisplayed): restart DOES retell ---
     const second = setup();
     second.delivery.restore(postAckSnap);
     second.delivery.registration();
@@ -3366,8 +3366,27 @@ describe("gaps", () => {
       gap: true,
       consumer_start: 151,
     });
-    expect(second.gaps).toHaveLength(0);
-    expect(second.delivery.snapshot().gap_floor).toBe(150);
+    expect(second.gaps).toHaveLength(1);
+
+    // Now gapDisplayed confirms model visibility
+    original.gapDisplayed();
+    const displayedSnap = original.snapshot();
+    expect(displayedSnap.gap_pending).toBeUndefined();
+    expect(displayedSnap.gap_floor).toBe(150);
+
+    // --- Crash after gapDisplayed: restart does NOT retell ---
+    const third = setup();
+    third.delivery.restore(displayedSnap);
+    third.delivery.registration();
+    third.delivery.answered({
+      mode: "consumer",
+      subject: deliverSubject(SESSION),
+      stream_id: STREAM,
+      gap: true,
+      consumer_start: 151,
+    });
+    expect(third.gaps).toHaveLength(0);
+    expect(third.delivery.snapshot().gap_floor).toBe(150);
   });
 
   test("restart before next turn: deferred status visible once and no idle wake path", () => {
@@ -3476,9 +3495,11 @@ describe("gaps", () => {
     expect(delivery.snapshot().gap_pending).toBe(true);
     resolvers[0]!.resolve();
     await Promise.resolve();
-    expect(delivery.snapshot().gap_pending).toBeUndefined();
+    // Host ack sets gap_floor but gap_pending survives
+    expect(delivery.snapshot().gap_pending).toBe(true);
     expect(delivery.snapshot().gap_floor).toBe(150);
 
+    // Rising floor: a new gap is told
     delivery.registration();
     delivery.answered({
       mode: "consumer",
@@ -3491,7 +3512,8 @@ describe("gaps", () => {
     resolvers[1]!.resolve();
     await Promise.resolve();
     expect(delivery.snapshot().gap_floor).toBe(200);
-    expect(delivery.snapshot().gap_pending).toBeUndefined();
+    // gap_pending still true — needs gapDisplayed
+    expect(delivery.snapshot().gap_pending).toBe(true);
   });
 
   test("gap cleared by answer without gap resets gap_pending", async () => {
@@ -3594,7 +3616,7 @@ describe("gaps", () => {
     expect(second.gaps).toHaveLength(1);
   });
 
-  test("unrelated turn-complete does NOT clear unseen gap_pending", async () => {
+  test("gapDisplayed clears gap_pending; host ack alone does not", async () => {
     const resolvers: Array<Deferred<void>> = [];
 
     const delivery = createConsumerDelivery({
@@ -3626,19 +3648,19 @@ describe("gaps", () => {
     });
     expect(delivery.snapshot().gap_pending).toBe(true);
 
-    // gapDisplayed() must NOT clear gap_pending — the host ack is the
-    // durable-write evidence, not a turn ending.
-    delivery.gapDisplayed();
-    expect(delivery.snapshot().gap_pending).toBe(true);
-
-    // Only the host ack clears gap_pending
+    // Host ack does NOT clear gap_pending — showStatus resolving is not
+    // proof of model visibility.
     resolvers[0]!.resolve();
     await Promise.resolve();
-    expect(delivery.snapshot().gap_pending).toBeUndefined();
+    expect(delivery.snapshot().gap_pending).toBe(true);
     expect(delivery.snapshot().gap_floor).toBe(150);
+
+    // gapDisplayed() confirms the model processed a turn after the notice.
+    delivery.gapDisplayed();
+    expect(delivery.snapshot().gap_pending).toBeUndefined();
   });
 
-  test("same-floor repeated after host ack is suppressed without retell", async () => {
+  test("same-floor repeated after host ack is suppressed in the same process", async () => {
     const resolvers: Array<Deferred<void>> = [];
 
     const delivery = createConsumerDelivery({
@@ -3671,8 +3693,10 @@ describe("gaps", () => {
     resolvers[0]!.resolve();
     await Promise.resolve();
     expect(delivery.snapshot().gap_floor).toBe(150);
-    expect(delivery.snapshot().gap_pending).toBeUndefined();
+    // gap_pending stays true — host ack alone is not proof
+    expect(delivery.snapshot().gap_pending).toBe(true);
 
+    // Same-floor re-answer in the same process: NO second tell
     delivery.registration();
     delivery.answered({
       mode: "consumer",
@@ -3684,7 +3708,7 @@ describe("gaps", () => {
     expect(resolvers).toHaveLength(1);
   });
 
-  test("no retell after host ack even without turn completion", async () => {
+  test("restart after host ack without gapDisplayed retells the gap", async () => {
     const resolvers: Array<Deferred<void>> = [];
 
     const delivery = createConsumerDelivery({
@@ -3717,9 +3741,64 @@ describe("gaps", () => {
     resolvers[0]!.resolve();
     await Promise.resolve();
     const snap = delivery.snapshot();
+    // Host ack sets floor but gap_pending survives
+    expect(snap.gap_pending).toBe(true);
+    expect(snap.gap_floor).toBe(150);
+
+    // After restart, the gap IS retold because gap_pending was true
+    const restarted = setup();
+    restarted.delivery.restore(snap);
+    restarted.delivery.registration();
+    restarted.delivery.answered({
+      mode: "consumer",
+      subject: deliverSubject(SESSION),
+      stream_id: STREAM,
+      gap: true,
+      consumer_start: 151,
+    });
+    expect(restarted.gaps).toHaveLength(1);
+    expect(restarted.gaps[0]!.kind).toBe("retention_gap");
+  });
+
+  test("restart after gapDisplayed does NOT retell for same floor", async () => {
+    const resolvers: Array<Deferred<void>> = [];
+
+    const delivery = createConsumerDelivery({
+      sessionID: SESSION,
+      host: {
+        deliver: () => undefined,
+        gap: () => {
+          const r = deferred();
+          resolvers.push(r);
+          return r.promise;
+        },
+        log: () => undefined,
+      },
+      publish: () => undefined,
+      ledger: { delivered: () => false, liveFailed: async () => true },
+      persist: () => true,
+      now: () => T0,
+    });
+
+    delivery.restore({ resume: { stream_id: STREAM, seq: 100 }, follows: {} });
+
+    delivery.registration();
+    delivery.answered({
+      mode: "consumer",
+      subject: deliverSubject(SESSION),
+      stream_id: STREAM,
+      gap: true,
+      consumer_start: 151,
+    });
+    resolvers[0]!.resolve();
+    await Promise.resolve();
+    // Confirm model processed a turn
+    delivery.gapDisplayed();
+    const snap = delivery.snapshot();
     expect(snap.gap_pending).toBeUndefined();
     expect(snap.gap_floor).toBe(150);
 
+    // After restart, the gap is NOT retold because gapDisplayed confirmed visibility
     const restarted = setup();
     restarted.delivery.restore(snap);
     restarted.delivery.registration();
@@ -3781,7 +3860,7 @@ describe("gaps", () => {
     expect(restarted.gaps).toHaveLength(0);
   });
 
-  test("async path: host ack clears gap_pending without gapDisplayed", async () => {
+  test("async path: host ack does not clear gap_pending; gapDisplayed does", async () => {
     const resolvers: Array<Deferred<void>> = [];
     const gaps: ConsumerGapNotice[] = [];
 
@@ -3816,10 +3895,15 @@ describe("gaps", () => {
     expect(gaps).toHaveLength(1);
     expect(delivery.snapshot().gap_pending).toBe(true);
 
+    // Host ack sets gap_floor but gap_pending survives
     resolvers[0]!.resolve();
     await Promise.resolve();
-    expect(delivery.snapshot().gap_pending).toBeUndefined();
+    expect(delivery.snapshot().gap_pending).toBe(true);
     expect(delivery.snapshot().gap_floor).toBe(150);
+
+    // gapDisplayed confirms model visibility and clears gap_pending
+    delivery.gapDisplayed();
+    expect(delivery.snapshot().gap_pending).toBeUndefined();
 
     const snap = delivery.snapshot();
     const restarted = setup();
@@ -3835,7 +3919,7 @@ describe("gaps", () => {
     expect(restarted.gaps).toHaveLength(0);
   });
 
-  test("crash before host ack retells; host ack on retell clears gap_pending", async () => {
+  test("crash before host ack retells every restart until a synchronous handler confirms", async () => {
     const resolvers: Array<Deferred<void>> = [];
 
     const delivery = createConsumerDelivery({
@@ -3887,6 +3971,238 @@ describe("gaps", () => {
     second.delivery.registration();
     second.delivery.answered(gapAnswer);
     expect(second.gaps).toHaveLength(1);
+  });
+
+  test("idle session: kill after queue acceptance before display retells on restart", async () => {
+    const resolvers: Array<Deferred<void>> = [];
+    const persisted: ConsumerDeliverySnapshot[] = [];
+
+    const delivery = createConsumerDelivery({
+      sessionID: SESSION,
+      host: {
+        deliver: () => undefined,
+        gap: () => {
+          const r = deferred();
+          resolvers.push(r);
+          return r.promise;
+        },
+        log: () => undefined,
+      },
+      publish: () => undefined,
+      ledger: { delivered: () => false, liveFailed: async () => true },
+      persist: (snapshot) => {
+        persisted.push(snapshot);
+        return true;
+      },
+      now: () => T0,
+    });
+
+    // Idle session: no prior frames, only a restore with an old resume
+    delivery.restore({ resume: { stream_id: STREAM, seq: 50 }, follows: {} });
+
+    delivery.registration();
+    delivery.answered({
+      mode: "consumer",
+      subject: deliverSubject(SESSION),
+      stream_id: STREAM,
+      gap: true,
+      consumer_start: 101,
+    });
+
+    // Gap queued (pending) but NOT displayed yet — kill here
+    const snap = persisted.at(-1)!;
+    expect(snap.gap_pending).toBe(true);
+    expect(snap.gap_floor).toBeUndefined();
+
+    // Restart: the gap IS retold
+    const restarted = setup();
+    restarted.delivery.restore(snap);
+    restarted.delivery.registration();
+    restarted.delivery.answered({
+      mode: "consumer",
+      subject: deliverSubject(SESSION),
+      stream_id: STREAM,
+      gap: true,
+      consumer_start: 101,
+    });
+    expect(restarted.gaps).toHaveLength(1);
+    expect(restarted.gaps[0]!.kind).toBe("retention_gap");
+  });
+
+  test("idle session: kill after display before turn end retells on restart", async () => {
+    const resolvers: Array<Deferred<void>> = [];
+    const persisted: ConsumerDeliverySnapshot[] = [];
+
+    const delivery = createConsumerDelivery({
+      sessionID: SESSION,
+      host: {
+        deliver: () => undefined,
+        gap: () => {
+          const r = deferred();
+          resolvers.push(r);
+          return r.promise;
+        },
+        log: () => undefined,
+      },
+      publish: () => undefined,
+      ledger: { delivered: () => false, liveFailed: async () => true },
+      persist: (snapshot) => {
+        persisted.push(snapshot);
+        return true;
+      },
+      now: () => T0,
+    });
+
+    delivery.restore({ resume: { stream_id: STREAM, seq: 50 }, follows: {} });
+
+    delivery.registration();
+    delivery.answered({
+      mode: "consumer",
+      subject: deliverSubject(SESSION),
+      stream_id: STREAM,
+      gap: true,
+      consumer_start: 101,
+    });
+
+    // Host ack fires (showStatus resolved) — but no model turn yet
+    resolvers[0]!.resolve();
+    await Promise.resolve();
+
+    const snap = persisted.at(-1)!;
+    expect(snap.gap_floor).toBe(100);
+    // gap_pending survives — host ack is not proof of model visibility
+    expect(snap.gap_pending).toBe(true);
+
+    // Restart (kill before turn end): the gap IS retold
+    const restarted = setup();
+    restarted.delivery.restore(snap);
+    restarted.delivery.registration();
+    restarted.delivery.answered({
+      mode: "consumer",
+      subject: deliverSubject(SESSION),
+      stream_id: STREAM,
+      gap: true,
+      consumer_start: 101,
+    });
+    expect(restarted.gaps).toHaveLength(1);
+    expect(restarted.gaps[0]!.kind).toBe("retention_gap");
+  });
+
+  test("active session: gap during delivery does not issue extra model requests", async () => {
+    const resolvers: Array<Deferred<void>> = [];
+    const gaps: ConsumerGapNotice[] = [];
+    const handed: ConsumerFrame[] = [];
+
+    const delivery = createConsumerDelivery({
+      sessionID: SESSION,
+      host: {
+        deliver: (frame) => {
+          handed.push(frame);
+        },
+        gap: (notice) => {
+          gaps.push(notice);
+          const r = deferred();
+          resolvers.push(r);
+          return r.promise;
+        },
+        log: () => undefined,
+      },
+      publish: () => undefined,
+      ledger: { delivered: () => false, liveFailed: async () => true },
+      persist: () => true,
+      now: () => T0,
+    });
+
+    delivery.restore({ resume: { stream_id: STREAM, seq: 50 }, follows: {} });
+
+    delivery.registration();
+    delivery.answered({
+      mode: "consumer",
+      subject: deliverSubject(SESSION),
+      stream_id: STREAM,
+      gap: true,
+      consumer_start: 101,
+    });
+
+    // The gap notice calls host.gap exactly once (no extra model requests)
+    expect(gaps).toHaveLength(1);
+    expect(gaps[0]!.kind).toBe("retention_gap");
+
+    // Receiving a frame after the gap: delivered normally, no duplicate gap
+    delivery.receive(relay({ seq: 101 }));
+    expect(handed).toHaveLength(1);
+
+    // The same answered call does not retell
+    delivery.registration();
+    delivery.answered({
+      mode: "consumer",
+      subject: deliverSubject(SESSION),
+      stream_id: STREAM,
+      gap: true,
+      consumer_start: 101,
+    });
+    // Still only 1 gap call — no extra model requests
+    expect(gaps).toHaveLength(1);
+  });
+
+  test("stream_recreated is distinct from retention_gap — not suppressed by gap_floor", () => {
+    const { delivery, gaps, persisted } = setup();
+    delivery.restore({ resume: { stream_id: "stream-old", seq: 90 }, follows: {} });
+
+    delivery.registration();
+    delivery.answered({
+      mode: "consumer",
+      subject: deliverSubject(SESSION),
+      stream_id: "stream-old",
+      gap: true,
+      consumer_start: 60,
+    });
+    expect(gaps.map((n) => n.kind)).toEqual(["retention_gap"]);
+
+    // Now the stream is recreated (new ID)
+    delivery.receive(relay({ seq: 1, streamID: "stream-new" }));
+    expect(gaps.map((n) => n.kind)).toEqual(["retention_gap", "stream_recreated"]);
+
+    // After the recreated notice, gap_floor is reset
+    expect(delivery.snapshot().gap_floor).toBeUndefined();
+  });
+
+  test("gapDisplayed is idempotent and does not persist when already clear", () => {
+    const persisted: ConsumerDeliverySnapshot[] = [];
+
+    const delivery = createConsumerDelivery({
+      sessionID: SESSION,
+      host: {
+        deliver: () => undefined,
+        gap: () => undefined,
+        log: () => undefined,
+      },
+      publish: () => undefined,
+      ledger: { delivered: () => false, liveFailed: async () => true },
+      persist: (snapshot) => {
+        persisted.push(snapshot);
+        return true;
+      },
+      now: () => T0,
+    });
+
+    delivery.restore({ resume: { stream_id: STREAM, seq: 50 }, follows: {} });
+    delivery.registration();
+    delivery.answered({
+      mode: "consumer",
+      subject: deliverSubject(SESSION),
+      stream_id: STREAM,
+      gap: true,
+      consumer_start: 101,
+    });
+
+    // Synchronous path: gap_pending was never set
+    expect(delivery.snapshot().gap_pending).toBeUndefined();
+    const countBefore = persisted.length;
+
+    // gapDisplayed when gap_pending is already clear: no extra persist
+    delivery.gapDisplayed();
+    expect(persisted.length).toBe(countBefore);
   });
 });
 
