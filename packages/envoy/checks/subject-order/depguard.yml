@@ -985,6 +985,7 @@ linters:
             - "!**/internal/dispatch/githubapp/ratelimit/ratelimittest/*.go"
             - "!**/internal/dispatch/graphcensus/*.go"
             - "!**/internal/dispatch/graphstore/*.go"
+            - "!**/internal/dispatch/graphstore/conversationnodes/*.go"
             - "!**/internal/dispatch/graphstore/graphseedtest/*.go"
             - "!**/internal/dispatch/hnswfreeze/*.go"
             - "!**/internal/dispatch/hnswfreeze/freezetest/*.go"
