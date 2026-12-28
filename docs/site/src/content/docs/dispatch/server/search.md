@@ -536,6 +536,9 @@ A reader reads a record under the rules that hold every other record (`searchRec
 A record the reader may not see is neither listed nor counted in `total`.
 A listed record shows its words, filters, caller and client, but a result or an opened hit names its kind, id, `dispatch://` address, owner and title only where the reader may see it: its node resolves for the reader (`refs.TargetNodes`) and the reader sees its project (`access`).
 Every other, one gone since the search included, is listed by its rank alone.
+That is what the caller who made the search reads, and a reader who sees every project (`searchRecordWholeSQL`).
+Any other reader gets what was asked and the hits that they see, numbered as if the search had found no other, and every other field empty whatever the search found (`toOthers`): a total, a time or a step can tell that a search found an item hidden from them.
+The filters `fallback_reason` and `status` go by that empty value.
 The route answers the present alone (`asOfNoHistory`): it takes no `as_of`, and refuses a read-only token that carries a cut `403 AS_OF_TOKEN_NOT_SERVED`.
 
 The dashboard's command bar reports each result a person opens from it through `POST /api/v1/search-records/{id}/opened-hits`, or its `/api/v2` path: the `search_id` of the answer the bar's list shows, and the hit's `kind`, `id` and `rank`, its 1-based place in that answer's `results` plus the answer's `offset`, not its place on screen.
