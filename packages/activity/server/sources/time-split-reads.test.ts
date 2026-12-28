@@ -1146,6 +1146,86 @@ test("an eval comment ends at each line end of its language, and a line end betw
     expect([text, callFromRow(call("eval", text))]).toEqual([text, subscribe]);
 });
 
+test("the eval scanner's edges: a longer name, a string or comment that does not close, a brace after a backslash, text after an interpolation, a postfix slash are unparsed; a closed comment, a regex class or escape, a parenthesis in a topic keep the call", () => {
+  const subscribe = { envoy: { at: 1000, op: "subscribe" as const, topics: ["a.b"] } };
+  const js = "await tool.envoy_subscribe({ topics: ['a.b'] });";
+  const py = "await tool.envoy_subscribe({'topics': ['a.b']})";
+  for (const text of [
+    cell(`await my_envoy_subscribe({'topics': ['a.b']})`),
+    cell("do_envoy_subscribe(5)"),
+    cell(`s = """abc\n${py}`),
+    jsCell(`const s = \`abc\n${js}`),
+    jsCell(`/* abc\n${js}`),
+    cell(`print(f"\\{${py}}")`),
+    cell(`print(f"{v} envoy_unsubscribe()")`),
+    jsCell(`let n = 1; n++ / 2; const p = "/"; ${js} const q = "x";`),
+  ])
+    expect([text, callFromRow(call("eval", text))]).toEqual([
+      text,
+      { unparsed: expect.any(String) },
+    ]);
+  for (const text of [
+    jsCell(`/* abc */\n${js}`),
+    jsCell(`const r = /[/]/; ${js}`),
+    jsCell(`const r = /\\//; ${js}`),
+  ])
+    expect([text, callFromRow(call("eval", text))]).toEqual([text, subscribe]);
+  expect(
+    callFromRow(call("eval", cell("await tool.envoy_subscribe({'topics': ['a.)b']})")))
+  ).toEqual({
+    envoy: { at: 1000, op: "subscribe", topics: ["a.)b"] },
+  });
+});
+
+test("a cut write whose path is not a string keeps the cut, or is unparsed where its kept text names a subscription address; an escaped quote in its content does not end the content", () => {
+  const lastBraceCut = (content: string, path: unknown) => {
+    const fill = 4001 - JSON.stringify({ content, path }).length;
+    const whole = JSON.stringify({ content: content + "x".repeat(fill), path });
+    return call("write", whole.slice(0, 4000), false, 1000, true);
+  };
+  expect(callFromRow(lastBraceCut("", 5))).toEqual({ cut: { at: 1000, tool: "write" } });
+  expect(callFromRow(lastBraceCut("xd://envoy_subscribe ", 5))).toEqual({
+    unparsed: expect.any(String),
+  });
+  expect(callFromRow(lastBraceCut('a"[', "notes.md"))).toBeNull();
+  const noCodeKey = JSON.stringify({ language: "py", note: `envoy_subscribe ${"x".repeat(4000)}` });
+  expect(callFromRow(call("eval", noCodeKey.slice(0, 4000), false, 1000, true))).toEqual({
+    cut: { at: 1000, tool: "eval" },
+  });
+});
+
+test("a cut write whose whole path comes first or in the middle is read by that path; a failed JavaScript cell is read as a failed Python cell", () => {
+  const cutWrite = (args: Record<string, unknown>) =>
+    call(
+      "write",
+      JSON.stringify({ ...args, content: "x".repeat(4000) }).slice(0, 4000),
+      false,
+      1000,
+      true
+    );
+  for (const path of ["xd://envoy_subscribe", "xd://envoy_unsubscribe"]) {
+    expect([path, callFromRow(cutWrite({ path }))]).toEqual([
+      path,
+      { unparsed: expect.any(String) },
+    ]);
+    expect([path, callFromRow(cutWrite({ mode: 1, path }))]).toEqual([
+      path,
+      { unparsed: expect.any(String) },
+    ]);
+  }
+  for (const path of ["xd://envoy_publish", "notes.md"]) {
+    expect([path, callFromRow(cutWrite({ path }))]).toEqual([path, null]);
+    expect([path, callFromRow(cutWrite({ mode: 1, path }))]).toEqual([path, null]);
+  }
+  const js = jsCell("await tool.envoy_subscribe({ topics: ['a.b'] }); throw new Error('x');");
+  expect(callFromRow(call("eval", js, true))).toEqual({ unparsed: expect.any(String) });
+  expect(callFromRow(call("eval", jsCell("throw new Error('x');"), true))).toBeNull();
+  const cutJs = jsCell(`const a = 1;\n// ${"x".repeat(4000)}`).slice(0, 4000);
+  expect(callFromRow(call("eval", cutJs, true, 1000, true))).toEqual({
+    cut: { at: 1000, tool: "eval" },
+  });
+});
+
 test("an eval call name in an f-string's braces, a template's code, or a regex is unparsed", () => {
   const topic = "dispatch.issue.EXA.EXA-1.>";
   for (const text of [

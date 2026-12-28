@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import {
   type ApiPart,
+  type EnvoyCall,
   errorKind,
   type Member,
   partsOf,
@@ -2569,6 +2570,43 @@ test("the ci_wait and merge_queue_wait seconds a pull request subscription read 
   expect(after.cutSubscriptionWaitMs).toBe(0);
 });
 
+test("the reverse note: a subscription read after the cut call ends it where both give agent_wait, one read in the cut call's own millisecond keeps it, unknown agent_wait is not counted, and a write's note is the write's", () => {
+  const wait = iv("parked", at(0), at(30));
+  const sub = (s: number, topic: string) => ({
+    at: at(s),
+    op: "subscribe" as const,
+    topics: [topic],
+  });
+  const split = (
+    cutAt: number,
+    tool: "eval" | "write",
+    envoyCalls: EnvoyCall[],
+    legion: SessionInput["legion"] = endedArchitect
+  ) =>
+    splitSession(
+      input([wait], { kind: "worker", legion, cutCalls: [{ at: at(cutAt), tool }], envoyCalls }),
+      window
+    );
+  const one = [sub(0, "dispatch.issue.EXA.EXA-1.>")];
+  const two = [...one, sub(8, "dispatch.issue.EXA.EXA-2.>")];
+  expect(split(5, "eval", one).cutSubscriptionWaitMs).toBe(25_000);
+  const renewed = split(5, "eval", two);
+  expect(members(renewed)).toEqual({ agent_wait: 30_000 });
+  expect(renewed.cutSubscriptionWaitMs).toBe(3_000);
+  const sameMs = [sub(5, "dispatch.issue.EXA.EXA-1.>")];
+  expect(split(5, "eval", sameMs).cutSubscriptionWaitMs).toBe(25_000);
+  expect(split(5, "eval", [sub(5.001, "dispatch.issue.EXA.EXA-1.>")]).cutSubscriptionWaitMs).toBe(
+    0
+  );
+  const unread = split(5, "eval", one, { missing: "no Legion worker events for this session" });
+  expect(unread.values.agent_wait).toBeNull();
+  expect(unread.cutSubscriptionWaitMs).toBe(0);
+  const byEval = split(5, "eval", one).mayInclude;
+  const byWrite = split(5, "write", one).mayInclude;
+  expect(byWrite.map((m) => m.member)).toEqual(["agent_wait"]);
+  expect(byWrite[0]?.reason).not.toBe(byEval[0]?.reason);
+});
+
 test("a session with no cut call carries neither note", () => {
   for (const envoyCalls of [
     [unsubscribeAll],
@@ -2641,6 +2679,24 @@ test("tools: two classes open through one second of tool work get 500 ms of work
     { class: "lean build", work_ms: 500 },
     { class: "tool:read", work_ms: 500 },
   ]);
+  const unknownWork = { ...split, tools: split.tools.map((t) => ({ ...t, workMs: null })) };
+  expect(toolsOf(unknownWork).map((t) => t.work_ms)).toEqual([null, null]);
+});
+
+test("two cut calls on either side of a read unsubscribe of all topics: the first note ends there, the second runs from its own call", () => {
+  const split = splitSession(
+    input([iv("parked", at(0), at(30))], {
+      kind: "worker",
+      legion: endedArchitect,
+      cutCalls: [
+        { at: at(5), tool: "eval" },
+        { at: at(15), tool: "write" },
+      ],
+      envoyCalls: [{ at: at(10), op: "unsubscribe", topics: null }],
+    }),
+    window
+  );
+  expect(split.cutCallMs).toBe(20_000);
 });
 
 test("tools: a second of tool work is shared per class, not per call", () => {
