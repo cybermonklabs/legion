@@ -157,22 +157,26 @@ RUN set -eu; \
     bun scripts/build.ts --out /out/claude-envoy; \
     chmod -R go-w /out/claude-envoy; \
     test -f /out/claude-envoy/dist/envoy-channel.js; \
+    bun scripts/build.ts --codex-out /out/codex-envoy --dist /out/claude-envoy/dist; \
+    test -s /out/claude-envoy/legion/codex-role-server.js; \
     for role in architect planner implementer tester reviewer merger; do \
       for plugin in legion superpowers compound-engineering; do \
         test -f "/out/claude-envoy/legion/roles/$role/$plugin/.claude-plugin/plugin.json"; \
       done; \
     done
 
-FROM docker.io/library/debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3 AS tools
+FROM docker.io/library/debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3 AS tools-base
+# hadolint ignore=DL3008
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl openssl unzip \
+    && rm -rf /var/lib/apt/lists/*
+
+FROM tools-base AS tools
 ARG MISE_VERSION
 ARG MISE_SHA256
 ARG JJ_TOOL
 ARG GH_TOOL
 ARG GH_STACK_TOOL
 ARG WATCHMAN_TOOL
-# hadolint ignore=DL3008
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl unzip \
-    && rm -rf /var/lib/apt/lists/*
 RUN set -eu; \
     t=/tmp/mise; mkdir -p "$t"; \
     curl --retry 1 --retry-all-errors -fsSLo "$t/mise.tar.gz" \
@@ -241,6 +245,13 @@ RUN set -eu; \
     /opt/omp/bin/omp --version; /opt/tools/jj --version; /opt/tools/gh --version; \
     stack="$(/opt/tools/gh-extensions/gh-stack/gh-stack --version)"; echo "tools: gh-stack: $stack"; \
     [ "$stack" = "gh stack version ${stack_version}" ] || { echo "tools: gh-stack: the binary says '$stack', and ARG GH_STACK_TOOL pins ${stack_version}" >&2; exit 1; }
+
+FROM tools-base AS codex
+ARG TARGETARCH
+RUN --mount=type=bind,source=.codex-pin,target=/tmp/codex-pin \
+    --mount=type=bind,source=bazel/tools/tools.MODULE.bazel,target=/tmp/codex-tools.MODULE.bazel \
+    --mount=type=bind,source=packages/daemon/docker/install-codex.sh,target=/tmp/install-codex.sh \
+    sh /tmp/install-codex.sh /tmp/codex-pin "$TARGETARCH" /out/codex /tmp/codex-tools.MODULE.bazel
 
 FROM tools AS bazel
 ARG BAZELISK_VERSION
@@ -687,6 +698,17 @@ RUN install -d -m 0755 /etc/apt/keyrings \
       /var/run/legion/state /var/run/legion/agent-secrets \
     && install -d -m 0700 -o 1000 -g 1000 /var/run/legion/watchman
 
+# Use the source package of the Git installed in runtime-base so both builds get Debian's updates.
+FROM runtime-base AS virtual-git
+WORKDIR /build/virtual-git
+RUN sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/debian.sources \
+    && apt-get -o APT::Update::Error-Mode=any update \
+    && apt-get install -y --no-install-recommends build-essential dpkg-dev gettext \
+      libcurl4-gnutls-dev libexpat1-dev libpcre2-dev zlib1g-dev
+RUN --mount=type=bind,source=packages/daemon/docker/virtual-git,target=/tmp/virtual-git \
+    sh /tmp/virtual-git/build.sh /tmp/virtual-git/promised-cache-tree.patch /out \
+    && rm -rf /build/virtual-git /var/lib/apt/lists/*
+
 FROM tar-checked AS tar-stressed
 RUN --mount=type=bind,from=runtime-base,source=/var/lib/dpkg/status,target=/tmp/debian-status \
     --mount=type=bind,from=go,source=/out/legion-carry,target=/tmp/legion-carry \
@@ -719,6 +741,13 @@ COPY --from=plugin-deps /out/codegraph-node-version /in/codegraph-node-version.b
 COPY packages/daemon/docker/language-servers/package.json /in/language-servers/package.json
 COPY packages/daemon/docker/codegraph/package.json /in/codegraph/package.json
 RUN --network=none set -eu; \
+    test -s /in/worker-notice-pins; \
+    while IFS='=' read -r name pinned; do \
+      if ! actual="$(printenv "$name")" || [ "$actual" != "$pinned" ]; then \
+        printf 'Worker notice sources do not match the image argument %s\n' "$name" >&2; exit 1; \
+      fi; \
+    done < /in/worker-notice-pins; \
+    rm /in/worker-notice-pins; \
     omp_pin="$(cat /omp-pin)"; omp_repo="${omp_pin#github:}"; omp_repo="${omp_repo%@*}"; \
     omp_tag="v${omp_pin##*@}"; \
     jj_repo="${JJ_TOOL#github:}"; jj_repo="${jj_repo%@*}"; jj_tag="v${JJ_TOOL##*@}"; \
@@ -788,6 +817,7 @@ COPY --from=toolchain /opt/language-servers/node_modules/typescript/ThirdPartyNo
 COPY --from=toolchain /opt/language-servers/node_modules/typescript-language-server/LICENSE /in/typescript-language-server-LICENSE
 COPY --from=toolchain /opt/language-servers/node_modules/pyright/LICENSE.txt /in/pyright-LICENSE.txt
 COPY --from=toolchain /opt/language-servers/node_modules/pyright/dist/typeshed-fallback/LICENSE /in/pyright-typeshed-LICENSE
+COPY --from=virtual-git /out/opt/legion/virtual-git/source.txt /in/virtual-git-source
 RUN set -eu; mkdir -p /out; . /in/tags.env; \
     azure_cli_version=$(sed -n 's/^azure-cli==//p' /in/azure-cli/requirements.in); \
     : "${azure_cli_version:?azure-cli pin not read from /in/azure-cli/requirements.in}"; \
@@ -806,6 +836,7 @@ RUN set -eu; mkdir -p /out; . /in/tags.env; \
     assemble-third-party-notices.sh /out/THIRD_PARTY_NOTICES \
       "Third-party software in the Legion worker image, with the license of each piece. Legion's own code is under the Apache License 2.0. The Debian packages the image installs, listed in the first section below, carry their terms in /usr/share/doc/<package>/copyright. /usr/bin/tar is not the binary of the Debian package tar, which that list still names: it is GNU tar, which this image builds from Ubuntu's tar source package and links statically with musl and libacl. Its section and theirs, next after that list, give their licenses and where that source is. The image ships only a chromium launcher and a download pin, not Chrome: a running pod fetches Chrome for Testing on first browser use. The downloaded browser's ABOUT and chrome://credits page stay with that runtime installation, not in these image notices. The CodeGraph plugin is patched (the patch is in /opt/omp-plugins/patches) and keeps its MIT license at /opt/omp-plugins/node_modules/@bopstack/pi-codegraph/LICENSE. npm packages installed unmodified carry their own license files beside them: the plugin's dependencies under /opt/omp-plugins/node_modules, the CodeGraph CLI's dependencies under /opt/codegraph/lib/node_modules, and the language servers under /opt/language-servers/node_modules (their sections below). azure-cli's Python distributions carry their own license files in their *.dist-info directories under /opt/azure-cli/env, where a wheel ships one (azure-cli's sections below)." \
       "Debian packages installed in the image, one per line, each with its terms in /usr/share/doc/<package>/copyright" /in/debian-packages \
+      "Git for virtual workspaces: source and license locations" /in/virtual-git-source \
       "GNU tar ${TAR_VERSION}, /usr/bin/tar, in place of the binary of the Debian package tar: where its source is, then the COPYING of that source" /in/tar-source \
       "libacl ${acl_version%-r*}, linked statically into /usr/bin/tar: the COPYING.LGPL of Alpine's acl-doc ${acl_version}" "$acl_license" \
       "musl ${musl_version%-r*}, linked statically into /usr/bin/tar (Alpine's musl-dev ${musl_version}), and the musl of /usr/local/bin/jj, the jj release's x86_64 musl build: COPYRIGHT of musl's ${musl_version%-r*} release, https://musl.libc.org/releases/musl-${musl_version%-r*}.tar.gz (the tar stage checks the archive against ARG MUSL_SHA256)" "$musl_license" \
@@ -1076,6 +1107,8 @@ COPY --from=notices /out/THIRD_PARTY_NOTICES /usr/share/doc/legion/THIRD_PARTY_N
 COPY --from=plugin /out/pi-envoy /opt/legion/pi-envoy
 COPY --from=plugin /out/pi-legion /opt/legion/pi-legion
 COPY --from=plugin /out/claude-envoy /opt/legion/claude-envoy
+COPY --from=plugin /out/codex-envoy /opt/legion/codex-envoy
+COPY --from=codex /out/codex /opt/legion/codex
 COPY --from=go /out/legion /opt/legion/bin/legion
 COPY --from=go /out/legiond /opt/legion/bin/legiond
 COPY --from=go /out/legion-harness /opt/legion/bin/legion-harness
@@ -1092,6 +1125,22 @@ RUN --mount=type=bind,source=packages/daemon/docker/kubectl/image-check/main.go,
     set -eu; scratch="$(mktemp -d)"; \
     GOCACHE="$scratch" GO111MODULE=off go run /tmp/kubectl-image-check.go; \
     rm -rf "$scratch"
+COPY --from=virtual-git /out/opt/legion/virtual-git /opt/legion/virtual-git
+RUN --mount=type=bind,source=packages/daemon/docker/virtual-git/check.sh,target=/tmp/virtual-git-check.sh \
+    set -eu; \
+    git=/opt/legion/virtual-git/bin/git; \
+    sh /tmp/virtual-git-check.sh "$git"; \
+    test "$("$git" config --system --get core.packedGitWindowSize)" = 32m; \
+    unset GIT_EXEC_PATH; \
+    exec_path="$("$git" --exec-path)"; \
+    helper="$(realpath -e "$exec_path/git-remote-https")"; \
+    case "$helper" in \
+      /opt/legion/virtual-git/*) test -x "$helper" ;; \
+      *) echo "virtual workspace Git resolved its HTTPS helper outside its prefix: $helper" >&2; exit 1 ;; \
+    esac; \
+    printf 'capabilities\n\n' | "$git" remote-https fixture https://example.invalid > /tmp/virtual-git-capabilities; \
+    grep -Fx fetch /tmp/virtual-git-capabilities; \
+    rm /tmp/virtual-git-capabilities
 COPY --chmod=0755 packages/daemon/docker/gh /opt/legion/bin/gh
 COPY --chmod=0755 packages/daemon/docker/git /opt/legion/bin/git
 COPY --chmod=0755 packages/daemon/docker/jj /opt/legion/bin/jj
@@ -1225,6 +1274,14 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
     agent-secrets --help >/dev/null; \
     rm -rf /home/legion/.omp/profiles/legion/logs /home/legion/.config/go; \
     test -s /home/legion/.omp/profiles/legion/agent/agent.db
+RUN --network=none set -eu; \
+    test -z "$(find /opt/legion/codex-envoy /opt/legion/codex \( ! -user 0 -o ! -group 0 -o -perm /022 \) -print)"; \
+    codex_version="$(/opt/legion/codex/bin/codex --version)"; echo "$codex_version"; \
+    test "$codex_version" = "codex-cli $(cat /opt/legion/codex/version)"; \
+    test -x /opt/legion/codex/bin/codex-code-mode-host; \
+    test -s /opt/legion/claude-envoy/legion/codex-role-server.js; \
+    DISPATCH_HOST=codex DISPATCH_SESSION_ID=image-check HOME=/tmp \
+      /opt/legion/codex-envoy/bin/dispatch --help >/dev/null
 USER root
 RUN python3 - <<'PY'
 import os

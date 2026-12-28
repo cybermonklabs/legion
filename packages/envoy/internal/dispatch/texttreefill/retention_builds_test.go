@@ -622,6 +622,7 @@ func TestAFillPassBesideAnotherProcesssRepairLogsTheSkipAtInfo(t *testing.T) {
 	}
 
 	control := storetest.OpenFilled(t, retentionFillTemplate)
+	storetest.DropTextTreePartition(t, control, now)
 	locker, err := pgx.ConnectConfig(ctx, control.Pool.Config().ConnConfig)
 	if err != nil {
 		t.Fatal(err)

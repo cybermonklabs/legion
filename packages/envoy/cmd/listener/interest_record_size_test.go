@@ -32,10 +32,10 @@ const (
 	recordTestShortToken = 10
 )
 
-func recordSizeBus(t *testing.T, maxValue int32) (*bus.Client, string) {
+func recordSizeBus(t *testing.T, maxValue int32, options ...bus.ConnectOption) (*bus.Client, string) {
 	t.Helper()
 	_, url := testnats.StartConfig(t, fmt.Sprintf("max_payload: %d\n", recordTestMaxPayload), []string{"-js"}, true)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{url}, append([]bus.ConnectOption{bus.WithReplicas(1)}, options...)...)
 	if err != nil {
 		t.Fatalf("connect to the small-payload server: %v", err)
 	}

@@ -9,7 +9,7 @@ LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable
 Bazel runs it sealed, one `small` test per case: `//scripts:dispatch_delivery_intents_<case>_test`, with the case's `-` as `_`, generated from `DELIVERY_INTENTS_CASES` in `scripts/BUILD.bazel`, and `bazel test //scripts:dispatch_delivery_intents_test` runs them all.
 Each target sets `DELIVERY_INTENTS_E2E_CASE` to its case and hands the run the five programs of `//packages/envoy:delivery_intents_binaries` in `DELIVERY_INTENTS_E2E_BINARIES`, the driver's bundle (`//scripts:delivery_intents_driver_bundle`, the driver with the `nats` client built in) in `DELIVERY_INTENTS_E2E_DRIVER`, a PostgreSQL server of its own (the `postgres` service, which sets `LEGION_TEST_PG_DSN`) and Bun.
 So the run builds nothing and unpacks no dependency install, and the Dispatch server log goes to the test's undeclared outputs.
-Under Bazel, the script sets `LOOPBACK_LIBPQ` to the absolute path of the declared PostgreSQL client's `libpq.so.5` before the first guard call and puts that file's directory first in `LD_LIBRARY_PATH` for its dependencies.
+The `loopback_libpq` tool supplies the absolute path of the declared PostgreSQL client library in `LOOPBACK_LIBPQ`.
 A new case needs its own name in `DELIVERY_INTENTS_CASES`, and the case must pass alone within the 60 s deadline, the setup and the Postgres service included.
 
 Runs on any Linux host with `bun`, `curl`, `python3` and libpq (for [`lib/held-port.py`](lib/held-port.md), [`lib/delivery-intents-db.py`](lib/delivery-intents-db.md) and [`lib/loopback-dsn.py`](lib/loopback-dsn.md)), and `go` where it builds the programs — no Docker.
@@ -22,7 +22,7 @@ Each item below names an input and its default, then what it means.
 
 - `LEGION_TEST_PG_DSN` — required
 
-  a scratch PostgreSQL server with `pgvector` available and `pg_textsearch` in `shared_preload_libraries`, as Dispatch's migrations need, on `127.0.0.1`, `localhost` or `::1`: [`lib/loopback-dsn.py`](lib/loopback-dsn.md) asks libpq which host the DSN names, and the run refuses every other answer.
+  a scratch PostgreSQL server with `pgvector` available and `pg_textsearch` in `shared_preload_libraries`, on `127.0.0.1`, `localhost` or `::1`: [`lib/loopback-dsn.py`](lib/loopback-dsn.md) asks libpq which host the DSN names, and the run refuses every other answer.
   The run creates a database of its own there, which every process it starts is given, and attempts to drop it on exit.
   Shell create/drop reads this variable by name through [`lib/delivery-intents-db.py`](lib/delivery-intents-db.md).
   The driver uses the same helper to read `DATABASE_URL` from the private `dispatch-env.json`.
@@ -106,11 +106,11 @@ Each item below names a case and how it is driven, then what each session's cons
 
 - `message-direct` — the person sends a direct message to `dintents-a` (`POST /api/v1/agents/{session_id}/messages`)
 
-  one copy for `dintents-a`, none for `dintents-b`, and the create answers its attempt `sent` rather than `pending`
+  one copy for `dintents-a`, none for `dintents-b`, and the attempt settles `sent`: the create answers that, or `pending` once it has waited one second for the relay, and the message then reads `sent`
 
 - `message-direct-during-registration` — the driver leaves a direct message pending, adds a live row to `server_processes` whose signing keys no server of the run holds, restarts Dispatch with `DISPATCH_TEST_HOOKS=1 DISPATCH_TEST_PROCESS_HEARTBEAT=2s` (a live window of three heartbeats, 6 s, and a wait of 8 s after the first refusal), keeps that row's heartbeat fresh until the server logs `a live server process refuses this one's signing keys`, then sets it 4 s old, so it lapses about 2 s later inside that wait, and sends a second direct message to the retained listening socket while the server waits at admission
 
-  no publisher hold and no send before admission: the refusal line comes first (a server that reaches admission without waiting there fails the case); until the server logs `dispatch: registered this server process`, the outbox's `dispatch-outbox` row in `duty_holds` does not appear (none stands when the server starts) and the log holds no `dispatch outbox: took the publisher hold` line before it; after it both appear, the second create answers `sent` within its normal wait, and `dintents-a` gets one copy of each message, `dintents-b` none.
+  no publisher hold and no send before admission: the refusal line comes first (a server that reaches admission without waiting there fails the case); until the server logs `dispatch: registered this server process`, the outbox's `dispatch-outbox` row in `duty_holds` does not appear (none stands when the server starts) and the log holds no `dispatch outbox: took the publisher hold` line before it; after it both appear, the second create's attempt settles `sent`, and `dintents-a` gets one copy of each message, `dintents-b` none.
   The server is held where its outbox already stands built, so the case does not rest on which boot step takes the registry lock first.
   The case judges what it read inside the window before the create's answer:
   a hold taken there fails it with `the outbox took the publisher hold before registration` (`… took the publisher hold and tried to send before registration` when the message from before the restart also arrived), and an early copy alone with `the outbox tried to send before registration`
