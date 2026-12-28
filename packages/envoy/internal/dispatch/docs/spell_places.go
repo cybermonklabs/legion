@@ -118,19 +118,19 @@ func callStack() string {
 }
 
 func spellPlaceCapacity() int {
-	return max(containerCPULimit()/2, 1)
-}
-
-func containerCPULimit() int {
 	if quota, period, ok := readCPUMax("/sys/fs/cgroup/cpu.max"); ok {
-		return int((quota + period - 1) / period)
+		return spellPlacesUnder(quota, period)
 	}
 	quota, okQuota := readCgroupInt("/sys/fs/cgroup/cpu/cpu.cfs_quota_us")
 	period, okPeriod := readCgroupInt("/sys/fs/cgroup/cpu/cpu.cfs_period_us")
 	if okQuota && okPeriod && quota > 0 && period > 0 {
-		return int((quota + period - 1) / period)
+		return spellPlacesUnder(quota, period)
 	}
-	return runtime.NumCPU()
+	return spellPlacesUnder(int64(runtime.NumCPU()), 1)
+}
+
+func spellPlacesUnder(quota, period int64) int {
+	return int(max(quota/(2*period), 1))
 }
 
 func readCPUMax(path string) (quota, period int64, ok bool) {

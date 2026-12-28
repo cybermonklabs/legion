@@ -11,6 +11,21 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func TestTheSpellingPlacesAreAtMostHalfOfTheCPULimit(t *testing.T) {
+	t.Parallel()
+	const period = 100_000
+	for _, limit := range []struct {
+		quota int64
+		want  int
+	}{
+		{50_000, 1}, {100_000, 1}, {350_000, 1}, {400_000, 2}, {550_000, 2}, {900_000, 4},
+	} {
+		if places := spellPlacesUnder(limit.quota, period); places != limit.want {
+			t.Errorf("a limit of %.1f CPU gives %d places, want %d", float64(limit.quota)/period, places, limit.want)
+		}
+	}
+}
+
 func TestAWriteTakesAPlaceOnlyWhereItsTreeIsSearched(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
