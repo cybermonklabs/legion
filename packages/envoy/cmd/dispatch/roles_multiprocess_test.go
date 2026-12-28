@@ -2232,8 +2232,22 @@ func TestAWorkerAloneDoesTheWorkOfEachLoop(t *testing.T) {
 	for _, name := range []string{"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START", "DISPATCH_TEST_RECONCILE_AT_START", "DISPATCH_TEST_CI_RECONCILE_AT_START"} {
 		env[name] = "1"
 	}
+	holder, err := pgx.ConnectConfig(ctx, db.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Close(context.Background())
+	if _, err := holder.Exec(ctx, `select pg_advisory_lock($1)`, store.MeaningVectorsIndexLockKeyForTest); err != nil {
+		t.Fatal(err)
+	}
 	r.p = startTaggedRole(t, db, "worker-alone", "worker", dispatchOptions{Binary: binary, NATSURL: natsURL, Env: env, SettleDelay: resumingSettleDelay})
 	r.p.waitHealthy(t)
+	testwait.Until(t, "the owed index build's deferral", func() (struct{}, bool) {
+		return struct{}{}, strings.Contains(r.p.Output.String(), "the owed index build waits")
+	})
+	if _, err := holder.Exec(ctx, `select pg_advisory_unlock($1)`, store.MeaningVectorsIndexLockKeyForTest); err != nil {
+		t.Fatal(err)
+	}
 	if fields := roleLogFields(t, r.p, roleBootLog); fields["roles"] != "worker" {
 		t.Fatalf("started roles %q, want worker alone", fields["roles"])
 	}
