@@ -785,11 +785,11 @@ func TestVerdictTimeBounds(t *testing.T) {
 		labelEvent("unlabeled", day.Add(12*time.Hour+4*time.Second), labelWriterAppID+1),
 	}}
 	decided := day.Add(10*time.Hour + 4*time.Second + 600*time.Millisecond)
-	unjournalled := (&verdictTimeRecord{}).placedLabels(&pull, nil, nil, day, end)
+	unjournalled := (&verdictTimeRecord{}).placedLabels(&pull, nil, nil)
 	journalled := (&verdictTimeRecord{LabelWrites: []labelWrite{
 		{Action: "add", Outcome: "written", WrittenAt: decided.Add(-100 * time.Millisecond)},
 		{Action: "remove", Outcome: "written", WrittenAt: day.Add(12*time.Hour + 4*time.Second)},
-	}}).placedLabels(&pull, nil, nil, day, end)
+	}}).placedLabels(&pull, nil, nil)
 	rank := sourceEvent{source: "dispatch", at: day.Add(14 * time.Hour)}
 	write := sourceEvent{source: "dispatch", at: day.Add(16 * time.Hour), lag: workflowWriteLag}
 	second := day.Add(18 * time.Hour)
@@ -802,36 +802,36 @@ func TestVerdictTimeBounds(t *testing.T) {
 	}
 	tamper := dayPull{IssueEvents: []issueEvent{labelEvent("labeled", second, labelWriterAppID), labelEvent("unlabeled", second, 0)}}
 	tamperDecided := []journalRow{own("labeled", ms(700)), own("unlabeled", ms(700))}
-	contradicted := (&verdictTimeRecord{LabelWrites: []labelWrite{written("add", ms(800))}}).placedLabels(&tamper, nil, tamperDecided, day, end)
-	consistent := (&verdictTimeRecord{LabelWrites: []labelWrite{written("add", ms(600))}}).placedLabels(&tamper, nil, tamperDecided, day, end)
+	contradicted := (&verdictTimeRecord{LabelWrites: []labelWrite{written("add", ms(800))}}).placedLabels(&tamper, nil, tamperDecided)
+	consistent := (&verdictTimeRecord{LabelWrites: []labelWrite{written("add", ms(600))}}).placedLabels(&tamper, nil, tamperDecided)
 	other := labelEvent("unlabeled", second, 0)
 	other.Label.Name = "review-needed"
 	held := labelEvent("unlabeled", second, labelWriterAppID)
-	unrelatedFirst := (&verdictTimeRecord{}).placedLabels(&dayPull{IssueEvents: []issueEvent{other, held}}, nil, []journalRow{own("unlabeled", ms(200))}, day, end)
-	heldFirst := (&verdictTimeRecord{}).placedLabels(&dayPull{IssueEvents: []issueEvent{held, other}}, nil, []journalRow{own("unlabeled", ms(200))}, day, end)
+	unrelatedFirst := (&verdictTimeRecord{}).placedLabels(&dayPull{IssueEvents: []issueEvent{other, held}}, nil, []journalRow{own("unlabeled", ms(200))})
+	heldFirst := (&verdictTimeRecord{}).placedLabels(&dayPull{IssueEvents: []issueEvent{held, other}}, nil, []journalRow{own("unlabeled", ms(200))})
 	reversed := (&verdictTimeRecord{LabelWrites: []labelWrite{written("add", ms(800)), written("remove", ms(400))}}).placedLabels(
-		&dayPull{IssueEvents: []issueEvent{labelEvent("labeled", second, labelWriterAppID), labelEvent("unlabeled", second, labelWriterAppID)}}, nil, nil, day, end)
+		&dayPull{IssueEvents: []issueEvent{labelEvent("labeled", second, labelWriterAppID), labelEvent("unlabeled", second, labelWriterAppID)}}, nil, nil)
 	reversedLabeled, reversedKnown, _ := placeAt(reversed, ms(600)).labeled()
 	beforePlaced := placeAt((&verdictTimeRecord{LabelWrites: []labelWrite{written("remove", ms(400))}}).placedLabels(
-		&dayPull{IssueEvents: []issueEvent{labelEvent("labeled", second, labelWriterAppID), labelEvent("unlabeled", second, labelWriterAppID)}}, nil, nil, day, end), ms(600))
+		&dayPull{IssueEvents: []issueEvent{labelEvent("labeled", second, labelWriterAppID), labelEvent("unlabeled", second, labelWriterAppID)}}, nil, nil), ms(600))
 	skewed := func(skew time.Duration) placedLabel {
 		row := own("unlabeled", ms(900))
 		row.EventAt = second.Add(skew)
-		return (&verdictTimeRecord{}).placedLabels(&dayPull{IssueEvents: []issueEvent{held}}, nil, []journalRow{row}, day, end)[0]
+		return (&verdictTimeRecord{}).placedLabels(&dayPull{IssueEvents: []issueEvent{held}}, nil, []journalRow{row})[0]
 	}
 	nameless := labelEvent("unlabeled", second, 0)
 	nameless.Label = nil
 	afterRemoval := func(removal issueEvent) heldAt {
-		return placeAt((&verdictTimeRecord{}).placedLabels(&dayPull{IssueEvents: []issueEvent{labelEvent("labeled", second, labelWriterAppID), removal}}, nil, nil, day, end), ms(1000))
+		return placeAt((&verdictTimeRecord{}).placedLabels(&dayPull{IssueEvents: []issueEvent{labelEvent("labeled", second, labelWriterAppID), removal}}, nil, nil), ms(1000))
 	}
 	_, namelessKnown, namelessAt := afterRemoval(nameless).labeled()
 	otherLabeled, otherKnown, _ := afterRemoval(other).labeled()
 	bothRemovals := (&verdictTimeRecord{}).placedLabels(&dayPull{IssueEvents: []issueEvent{other, held}}, nil,
-		[]journalRow{own("unlabeled", ms(200)), own("unlabeled", ms(200))}, day, end)
+		[]journalRow{own("unlabeled", ms(200)), own("unlabeled", ms(200))})
 	overnight := labelEvent("unlabeled", day.Add(-500*time.Millisecond), labelWriterAppID)
 	midnightDecided := day.Add(300 * time.Millisecond)
 	midnightRow := journalRow{Source: "github", Kind: "unlabeled", EventAt: day, DecidedAt: &midnightDecided}
-	previousDay := (&verdictTimeRecord{}).placedLabels(&dayPull{IssueEvents: []issueEvent{overnight}}, nil, []journalRow{midnightRow}, day, end)
+	previousDay := (&verdictTimeRecord{}).placedLabels(&dayPull{IssueEvents: []issueEvent{overnight}}, nil, []journalRow{midnightRow})
 	tampered := day.Add(20 * time.Hour)
 	tamperRead := tampered.Add(500 * time.Millisecond)
 	repairWith := func(add issueEvent, writes ...labelWrite) result {
@@ -934,7 +934,7 @@ func TestVerdictTimeBounds(t *testing.T) {
 		{"a removal GitHub lists with no label name after the held label's addition leaves the label unknown", !namelessKnown && namelessAt == 1, true},
 		{"a removal of another named label leaves the held label on", otherKnown && otherLabeled, true},
 		{"two removals in one decision take two of GitHub's events, so the held label's removal listed second is before it", bothRemovals[0].side(ms(200)) < 0, true},
-		{"an event of the day before is not a timing candidate, so a row at midnight orders nothing against it", previousDay[0].side(midnightDecided) == 0, true},
+		{"an event of the day before is a timing candidate too, so a row at midnight follows it", previousDay[0].side(midnightDecided) < 0, true},
 		{"an App label event with no label name after a decision answers no needed write, so the decision reads UNKNOWN", len(unnamedRepair.unknown) == 1 && len(unnamedRepair.failures) == 0, true},
 		{"the same App add of the held label answers it", len(namedRepair.unknown)+len(namedRepair.failures) == 0, true},
 		{"an App add that GitHub lists after the tamper a decision follows, in that decision's second, meets it in each place: before the add the add follows it, after the add the label matches", len(sameSecondRepair.unknown)+len(sameSecondRepair.failures) == 0, true},
@@ -987,7 +987,7 @@ func BenchmarkVerdictTimeLabelPlacement(b *testing.B) {
 		}
 		b.Run(fmt.Sprintf("placement/%d", n), func(b *testing.B) {
 			for b.Loop() {
-				r.placedLabels(pull, nil, r.Decisions, day, end)
+				r.placedLabels(pull, nil, r.Decisions)
 			}
 		})
 		b.Run(fmt.Sprintf("check/%d", n), func(b *testing.B) {
@@ -1290,14 +1290,36 @@ func sweepCheck(r verdictTimeRecord, day, end time.Time) map[string][]string {
 	return sweepLines(out)
 }
 
+func sweepPlaces(r verdictTimeRecord, day, end, from, until time.Time, by time.Duration) map[string]string {
+	pulls, pushes := map[int]*dayPull{}, map[int][]repoActivity{}
+	for i := range r.PullRequests {
+		p := &r.PullRequests[i]
+		pulls[p.Number], pushes[p.Number] = p, p.pushes(r.activityOf(*p))
+	}
+	rows, own := r.readDecisions(day, end)
+	labels, places := map[int][]placedLabel{}, map[string]string{}
+	for _, row := range rows {
+		if pulls[row.Number] == nil || !within(*row.DecidedAt, from, until) {
+			continue
+		}
+		if _, ok := labels[row.Number]; !ok {
+			labels[row.Number] = r.placedLabels(pulls[row.Number], pushes[row.Number], own[row.Number])
+		}
+		h := placeAt(labels[row.Number], *row.DecidedAt)
+		places[fmt.Sprintf("#%d@%s", row.Number, row.DecidedAt.Add(-by).Format(time.RFC3339Nano))] = fmt.Sprintf("after %d and before %d of %d", h.lo, h.hi, len(h.labels))
+	}
+	return places
+}
+
 var sweepSkip []string
 
 // TestVerdictTimeLabelCheckIgnoresWhereMidnightFalls shifts each recorded day so that a UTC
 // midnight falls in each gap between two of its times, and judges each shifted day on what the
 // collector reads for it: decisions and label writes of the day before, the day and the day after.
-// Each decision is held to the lines the label check gives it with every row read and no day bound.
-// Where a time of the record falls at or past the read limit, a failure that names a read closer
-// must stay, and any other line may also become UNKNOWN.
+// Each decision read is held to its place among the label events, and each decision judged to its
+// lines, as the label check gives them with every row read and no day bound. Where a time of the
+// record falls at or past the read limit, a failure that names a read closer must stay, and any
+// other line may also become UNKNOWN.
 func TestVerdictTimeLabelCheckIgnoresWhereMidnightFalls(t *testing.T) {
 	t.Parallel()
 	names, err := filepath.Glob(filepath.Join("testdata", "verdict-time", "*.json"))
@@ -1323,6 +1345,7 @@ func TestVerdictTimeLabelCheckIgnoresWhereMidnightFalls(t *testing.T) {
 			t.Fatalf("%s: %v", name, err)
 		}
 		reference := sweepCheck(record, day.AddDate(-1, 0, 0), day.AddDate(1, 0, 0))
+		placed := sweepPlaces(record, day.AddDate(-1, 0, 0), day.AddDate(1, 0, 0), day.AddDate(-1, 0, 0), day.AddDate(1, 0, 0), 0)
 		var times []time.Time
 		for _, s := range sweepStamp.FindAllString(string(data), -1) {
 			if at, err := time.Parse(time.RFC3339Nano, s); err == nil {
@@ -1371,6 +1394,13 @@ func TestVerdictTimeLabelCheckIgnoresWhereMidnightFalls(t *testing.T) {
 					}
 				}
 				got := sweepCheck(view, k, k.AddDate(0, 0, 1))
+				for key, place := range sweepPlaces(view, k, k.AddDate(0, 0, 1), k, limit, by) {
+					compared++
+					if place != placed[key] {
+						failed++
+						t.Errorf("%s shifted by %s, read on %s: %s is placed %s; with every row read, %s", name, by, k.Format(time.DateOnly), key, place, placed[key])
+					}
+				}
 				read := func(line string) bool {
 					m := sweepClose.FindStringSubmatch(line)
 					return m == nil || slices.ContainsFunc(view.Decisions, func(row journalRow) bool {

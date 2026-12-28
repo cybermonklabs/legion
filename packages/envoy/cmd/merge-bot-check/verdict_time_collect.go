@@ -20,8 +20,8 @@ func collectVerdictTime(ctx context.Context, c *apiClient, o options, r *verdict
 	if r.readOK(err) {
 		r.SourceManifest = manifest
 	}
-	c.collectVerdictDispatch(ctx, r, day)
 	c.collectVerdictGitHub(ctx, r, day)
+	c.collectVerdictDispatch(ctx, r, day)
 	return nil
 }
 
@@ -47,11 +47,19 @@ func (c *apiClient) collectVerdictDispatch(ctx context.Context, r *verdictTimeRe
 		decisions = append(decisions, rows...)
 	}
 	r.Decisions = decisions
-	writes, err := dispatchList[labelWrite](ctx, c, "merge-window/labels", verdictDayQuery(r.Repo, day), "writes")
+	var writes []labelWrite
+	var err error
+	for _, offset := range []int{-1, 0, 1} {
+		var rows []labelWrite
+		if rows, err = dispatchList[labelWrite](ctx, c, "merge-window/labels", verdictDayQuery(r.Repo, day.AddDate(0, 0, offset)), "writes"); err != nil {
+			break
+		}
+		writes = append(writes, rows...)
+	}
 	var status *dispatchStatusError
 	switch {
 	case err == nil:
-		r.LabelWrites = writes
+		r.LabelWrites = orEmpty(writes)
 	case errors.As(err, &status) && status.status == http.StatusNotFound:
 		r.LabelsAbsent = true
 		var pull struct {

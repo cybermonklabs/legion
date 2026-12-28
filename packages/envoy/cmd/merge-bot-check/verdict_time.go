@@ -684,17 +684,30 @@ func nearestRank(sorted []time.Duration, q float64) time.Duration {
 	return sorted[max(int(math.Ceil(q*float64(len(sorted))))-1, 0)]
 }
 
+func (r *verdictTimeRecord) readDecisions(day, end time.Time) (read []journalRow, own map[int][]journalRow) {
+	own = map[int][]journalRow{}
+	for _, row := range r.Decisions {
+		if row.DecidedAt == nil || row.Number == 0 || !within(row.EventAt, day.AddDate(0, 0, -1), end.AddDate(0, 0, 1)) {
+			continue
+		}
+		read = append(read, row)
+		if row.Source == "github" && (row.Kind == "labeled" || row.Kind == "unlabeled") {
+			own[row.Number] = append(own[row.Number], row)
+		}
+	}
+	return read, own
+}
+
 func (r *verdictTimeRecord) checkLabelWrites(day, end time.Time, pulls map[int]*dayPull, pushes map[int][]repoActivity, out *result) {
 	type pass struct {
 		number int
 		at     time.Time
 	}
+	read := end.AddDate(0, 0, 1)
+	journal, own := r.readDecisions(day, end)
 	var due, gaps, other []journalRow
 	decisions := map[int][]time.Time{}
-	for _, row := range r.Decisions {
-		if row.DecidedAt == nil || row.Number == 0 {
-			continue
-		}
+	for _, row := range journal {
 		decisions[row.Number] = append(decisions[row.Number], *row.DecidedAt)
 		switch {
 		case row.Verdict == "":
@@ -716,18 +729,11 @@ func (r *verdictTimeRecord) checkLabelWrites(day, end time.Time, pulls map[int]*
 	for _, rows := range ordered {
 		slices.SortStableFunc(rows, byDecision)
 	}
-	read := end.AddDate(0, 0, 1)
 	seen, checked := map[pass]bool{}, map[pass]bool{}
-	own := map[int][]journalRow{}
-	for _, row := range r.Decisions {
-		if row.DecidedAt != nil && within(row.EventAt, day, end) && row.Source == "github" && (row.Kind == "labeled" || row.Kind == "unlabeled") {
-			own[row.Number] = append(own[row.Number], row)
-		}
-	}
 	labels := map[int][]placedLabel{}
 	placed := func(number int) []placedLabel {
 		if _, ok := labels[number]; !ok {
-			labels[number] = r.placedLabels(pulls[number], pushes[number], own[number], day, end)
+			labels[number] = r.placedLabels(pulls[number], pushes[number], own[number])
 		}
 		return labels[number]
 	}
@@ -762,13 +768,10 @@ func (r *verdictTimeRecord) checkLabelWrites(day, end time.Time, pulls map[int]*
 			continue
 		}
 		stop := heldAt{labels: at.labels, lo: len(at.labels), hi: len(at.labels)}
-		soon, closed, early := stop, "", ""
+		soon, closed, early, soonAt := stop, "", "", time.Time{}
 		rows := ordered[row.Number]
 		from, _ := slices.BinarySearchFunc(rows, decided.at, func(r journalRow, t time.Time) int { return r.DecidedAt.Compare(t) })
 		for _, next := range rows[from:] {
-			if !next.DecidedAt.Before(read) {
-				break
-			}
 			if !next.DecidedAt.After(decided.at) {
 				continue
 			}
@@ -778,14 +781,14 @@ func (r *verdictTimeRecord) checkLabelWrites(day, end time.Time, pulls map[int]*
 			}
 			h := placeOf(row.Number, *next.DecidedAt)
 			if early == "" {
-				soon, early = h, text
+				soon, early, soonAt = h, text, *next.DecidedAt
 			}
 			if sure {
 				stop, closed = h, text
 				break
 			}
 		}
-		if closed == "" && early == "" {
+		if early == "" || soonAt.After(read) {
 			soon, early = placeOf(row.Number, read), fmt.Sprintf(" before the decisions from %s on, which it does not read", read.Format(time.RFC3339Nano))
 		}
 		write := "unlabeled"
@@ -852,7 +855,13 @@ func (r *verdictTimeRecord) checkLabelWrites(day, end time.Time, pulls map[int]*
 				row.Number, decided.at.Format(time.RFC3339Nano), labelWriterAppID, events[unsure].what())
 		}
 	}
-	out.summary = append(out.summary, fmt.Sprintf("the CI gate wrote %d labels that day; %d changed decisions were held to its label", len(r.LabelWrites), len(checked)))
+	written := 0
+	for _, w := range r.LabelWrites {
+		if within(w.WrittenAt, day, end) {
+			written++
+		}
+	}
+	out.summary = append(out.summary, fmt.Sprintf("the CI gate wrote %d labels that day; %d changed decisions were held to its label", written, len(checked)))
 }
 
 type placedLabel struct {
@@ -894,12 +903,12 @@ func (l placedLabel) side(t time.Time) int {
 }
 
 type anyLabel struct {
-	source        sourceEvent
-	timed, placed bool
-	upto          int
+	source sourceEvent
+	placed bool
+	upto   int
 }
 
-func (r *verdictTimeRecord) placedLabels(p *dayPull, branch []repoActivity, own []journalRow, day, end time.Time) []placedLabel {
+func (r *verdictTimeRecord) placedLabels(p *dayPull, branch []repoActivity, own []journalRow) []placedLabel {
 	var labels []placedLabel
 	var events []anyLabel
 	for _, e := range p.IssueEvents {
@@ -908,7 +917,7 @@ func (r *verdictTimeRecord) placedLabels(p *dayPull, branch []repoActivity, own 
 		}
 		unnamed := e.Label == nil || e.Label.Name == ""
 		placed := unnamed || e.Label.Name == heldLabel
-		events = append(events, anyLabel{source: p.issueSource(branch, e), timed: within(e.CreatedAt, day, end), placed: placed})
+		events = append(events, anyLabel{source: p.issueSource(branch, e), placed: placed})
 		if placed {
 			labels = append(labels, placedLabel{labeled: e.Event == "labeled", app: e.App != nil && e.App.ID == labelWriterAppID, unnamed: unnamed, second: e.CreatedAt})
 		}
@@ -979,7 +988,7 @@ func followedBy(events []anyLabel, rows []journalRow) int {
 		var set []int
 		from, _ := slices.BinarySearchFunc(events, row.EventAt.Add(-verdictJoinSlack), func(e anyLabel, t time.Time) int { return e.source.at.Compare(t) })
 		for i := from; i < len(events) && !events[i].source.at.After(row.EventAt.Add(verdictJoinSlack)); i++ {
-			if _, ok := joinGap(events[i].source, row); ok && events[i].timed {
+			if _, ok := joinGap(events[i].source, row); ok {
 				set = append(set, i)
 			}
 		}

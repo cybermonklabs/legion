@@ -9,7 +9,7 @@ body: |-
   decision. Dispatch journals a write after GitHub answers it, so a journalled time only puts the
   write before a later decision, never after one. A decision comes after its own label event, but the
   journal names only that event's verb and a webhook time, so the event can be any label event, of
-  any label, that the timing join accepts for the row: same verb and head, within 2 seconds, on the
+  any label, that the timing join accepts for the row: same verb and head, within 2 seconds, on any
   day. The decision now comes after only the events GitHub lists no later than its rows' events in
   every distinct assignment of them; before, it came after the first events of the row's verb and
   exact second, so another label's event, or a second's skew, could stand for a `merge-window:held`
@@ -20,11 +20,14 @@ body: |-
   the other state, is in a gap in another pull request's facts, or is on another head. It passes when
   met in every place, fails when met in none, and reads UNKNOWN otherwise; before, any later write
   answered every decision before it, however late. One write can meet several decisions, and a later
-  decision whose head is not read can close the window. Every decision the check reads, from the day
-  before to the day after, closes windows and ends gaps, though only the day's decisions are judged;
-  before, a decision after midnight was left out, so a write after it could meet an earlier one. A
-  place that only a write after the day after can meet reads UNKNOWN, as the check reads no decision
-  then.
+  decision whose head is not read can close the window. The check reads GitHub first and then
+  Dispatch's decisions and label writes of the day before, the day and the day after, the decisions
+  by their event's time. Every decision it reads takes its place among the label events, closes
+  windows and ends gaps, even when decided after the day after, though only the day's decisions are
+  judged; before, a decision after midnight was left out or could not use its own label event, so a
+  write after it could meet an earlier decision, and a decision still pending when Dispatch was read
+  before GitHub could hide one. A place that only a write after the day after can meet reads
+  UNKNOWN, as the check reads no decision whose event came then.
   A label event with no label name can be the held label's and now leaves the decision it can affect
   UNKNOWN; before, it was left out. A day on which the labels route answers with no write is checked
   too; before, it passed with no look at the timeline. An `unread` decision before its
