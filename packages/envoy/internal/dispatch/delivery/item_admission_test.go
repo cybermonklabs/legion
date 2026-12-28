@@ -170,9 +170,9 @@ func TestSharedPullRequestItemChoosesTheFirstAdmittedAssociation(t *testing.T) {
 		rig.link(t, hiddenIssue, firstSourceURL(number)+"/files")
 	}
 	q := &itemUseQueryCounter{Queryer: rig.requests}
-	got, found, err := NewAttributor().SharedPullRequestItem(rig.outsider, q, rig.own, from, to)
-	if err != nil || !found || got.Head.RowRepo() != gadgetsRepo || got.Head.Number != 912 || !slices.Equal(got.TargetProjectKeys, []string{"GDGT"}) {
-		t.Fatalf("shared admitted association=%+v found=%t err=%v, want #912/GDGT after hidden #911", got, found, err)
+	got, targets, found, err := NewAttributor().SharedPullRequestItem(rig.outsider, q, rig.own, from, to)
+	if err != nil || !found || got.RowRepo() != gadgetsRepo || got.Number != 912 || !slices.Equal(targets, []string{"GDGT"}) {
+		t.Fatalf("shared admitted association=%+v targets=%v found=%t err=%v, want #912/GDGT after hidden #911", got, targets, found, err)
 	}
 	if q.queries != 1 {
 		t.Errorf("shared association issued %d SQL reads, want one", q.queries)

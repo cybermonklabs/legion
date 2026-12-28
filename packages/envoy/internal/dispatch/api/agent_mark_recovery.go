@@ -81,8 +81,8 @@ func ownAgentMarkRoute(r *http.Request) bool {
 }
 
 func (s *server) ownAgentMarkPerson(r *http.Request) (login, person string, ok bool) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil || !actor.Credential.Holds(model.ScopePerson) {
+	actor, human, ok := admittedCallerOf(r)
+	if !ok || !actor.Credential.Holds(model.ScopePerson) {
 		return "", "", false
 	}
 	return requestKeyLogin(actor, human), personActor(actor, "").ID, true

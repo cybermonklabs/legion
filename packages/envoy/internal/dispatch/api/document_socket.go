@@ -185,17 +185,11 @@ func (credential socketProjectCredential) canReadRoom(ctx context.Context, q sto
 	return allowed, err
 }
 
-var socketProjectAccessSQL, socketProjectAccessError = documentSocketAccessSQL()
+var socketRoomPredicate, socketProjectAccessError = store.RowSecurityPredicate(store.RowSecurityClasses, "artifacts", "a", store.RowSecurityViewer{
+	Projects: `array(select jsonb_array_elements_text(current_viewer.arg->'sees'))`,
+	Open:     access.ViewerFlag("current_viewer.arg", "open"),
+	Parties:  `array_remove(array['person:' || (current_viewer.arg->>'person')], null)::text[]`,
+})
 
-func documentSocketAccessSQL() (string, error) {
-	predicate, err := store.RowSecurityPredicate(store.RowSecurityClasses, "artifacts", "a", store.RowSecurityViewer{
-		Projects: `array(select jsonb_array_elements_text(current_viewer.arg->'sees'))`,
-		Open:     access.ViewerFlag("current_viewer.arg", "open"),
-		Parties:  `array_remove(array['person:' || (current_viewer.arg->>'person')], null)::text[]`,
-	})
-	if err != nil {
-		return "", err
-	}
-	return `with current_viewer as materialized (select ` + access.ResolveArgumentSQL("$2") + ` as arg)
-		select exists (select from public.artifacts a cross join current_viewer where a.id = $1 and ` + predicate + `)`, nil
-}
+var socketProjectAccessSQL = `with current_viewer as materialized (select ` + access.ResolveArgumentSQL("$2") + ` as arg)
+		select exists (select from public.artifacts a cross join current_viewer where a.id = $1 and ` + socketRoomPredicate + `)`

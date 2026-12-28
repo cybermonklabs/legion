@@ -28,7 +28,7 @@ import (
 
 var Analyzer = &analysis.Analyzer{
 	Name:     "storewriters",
-	Doc:      "reports a function of a non-test file that names a writer of graphstore and the register StoreWriteCallSites does not list, a listed site that names none, a driver of the register that names no test of its package, a package that declares WriteFunctions and no register beside it, and a statement of a non-test file outside internal/dispatch/graphstore and internal/dispatch/graphstore/graphseedtest that writes graph_nodes or graph_tuples",
+	Doc:      "reports a function of a non-test file that names a writer of graphstore and the register StoreWriteCallSites does not list, a listed site that names none, a driver of the register that names no test of its package, a package that declares WriteFunctions and no register beside it, and a statement of a non-test file outside internal/dispatch/graphstore, internal/dispatch/graphstore/graphseedtest and storetest's rows for the owner functions (request_calls.go, which cannot seed through graphseedtest: that imports graphstore, whose own tests import storetest) that writes graph_nodes or graph_tuples",
 	Run:      run,
 	Requires: []*analysis.Analyzer{sqltext.Analyzer},
 }
@@ -38,6 +38,7 @@ const (
 	graphstoreImportPath   = module + "internal/dispatch/graphstore"
 	graphstoreDirectory    = "internal/dispatch/graphstore"
 	graphseedtestDirectory = graphstoreDirectory + "/graphseedtest"
+	ownerFunctionRows      = "internal/dispatch/store/storetest/request_calls.go"
 	dispatchPrefix         = "internal/dispatch/"
 	writersFunction        = "WriteFunctions"
 	registerFunction       = "StoreWriteCallSites"
@@ -85,7 +86,7 @@ func run(pass *analysis.Pass) (any, error) {
 			}
 			found[write.site] = append(found[write.site], write.named)
 		}
-		if directory := path.Dir(site.Path); directory == graphstoreDirectory || directory == graphseedtestDirectory {
+		if directory := path.Dir(site.Path); directory == graphstoreDirectory || directory == graphseedtestDirectory || site.Path == ownerFunctionRows {
 			continue
 		}
 		statements, next := file.Statements(), 0

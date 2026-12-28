@@ -13,7 +13,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
@@ -548,9 +551,10 @@ func TestEachDaysEarlierPullRequestsAreBoundedByTheirOwnWindow(t *testing.T) {
 		{waitingRepo, 2, days[0].Add(-50 * time.Hour)},
 		{"acme/other", 1, days[0].Add(-time.Hour)},
 	})
-	seedPullRequestsASecondApart(t, ctx, pool, waitingRepo, 1000, maxPullRequestsPerWindow, days[0].Add(-40*time.Hour))
 	attributeLinearHistory(t, ctx, pool, waitingRepo, settings.Production())
 	attributeToRun(t, ctx, pool, waitingRepo, 2, 2)
+	seedPullRequestsASecondApart(t, ctx, pool, waitingRepo, 1000, maxPullRequestsPerWindow, days[0].Add(-40*time.Hour))
+	attributeSeededToRun(t, ctx, pool, waitingRepo, 1000, maxPullRequestsPerWindow, 1)
 	firstWindow := fmt.Sprintf("[%s, %s)", time.Time{}.Format(time.RFC3339Nano), days[0].Format(time.RFC3339Nano))
 
 	read, err := ReadDaysDeploys(ctx, pool, settings, days, true)
@@ -632,18 +636,63 @@ func pullRequestIDs(prs []DeliveryPullRequest) []string {
 	return ids
 }
 
+// seedPullRequestsASecondApart writes the first pull request with the triggers of its table on, and the others as copies
+// of it. The triggers cost each row some milliseconds and write rows that no read of these tests asks for.
 func seedPullRequestsASecondApart(t *testing.T, ctx context.Context, pool *store.Pool, repo string, first, count int, after time.Time) {
 	t.Helper()
-	if _, err := pool.Exec(ctx, `alter table delivery_pull_requests disable trigger delivery_pull_requests_changed`); err != nil {
-		t.Fatalf("stop logging the pull requests' changes: %v", err)
-	}
-	if _, err := pool.Exec(ctx, `
-		insert into delivery_pull_requests (repo, number, title, url, author, created_at, merged_at)
-		select $1::text, $2::int + n, 'feat: a widget', 'https://github.com/' || $1::text || '/pull/' || ($2::int + n), 'octocat',
-			merged - interval '1 hour', merged
-		from generate_series(1, $3::int) n, lateral (select $4::timestamptz + n * interval '1 second' as merged) moment
-	`, repo, first, count, after); err != nil {
+	if err := storetest.WithoutStatementTimeout(ctx, pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `alter table delivery_pull_requests disable trigger delivery_pull_requests_changed`); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			insert into delivery_pull_requests (repo, number, title, url, author, created_at, merged_at)
+			select $1::text, $2::int + 1, 'feat: a widget', 'https://github.com/' || $1::text || '/pull/' || ($2::int + 1), 'octocat',
+				merged - interval '1 hour', merged
+			from (select $3::timestamptz + interval '1 second' as merged) moment
+		`, repo, first, after); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `
+			insert into delivery_pull_requests select copied.*
+			from delivery_pull_requests stamped cross join generate_series(2, $3::int) n
+			cross join lateral (select $4::timestamptz + n * interval '1 second' as merged) moment
+			cross join lateral jsonb_populate_record(stamped, jsonb_build_object(
+				'number', $2::int + n, 'url', 'https://github.com/' || $1::text || '/pull/' || ($2::int + n),
+				'created_at', merged - interval '1 hour', 'merged_at', merged)) copied
+			where stamped.repo = $1::text and stamped.number = $2::int + 1
+		`, repo, first, count, after)
+		return err
+	}); err != nil {
 		t.Fatalf("seed %d pull requests of %s: %v", count, repo, err)
+	}
+}
+
+// attributeSeededToRun attributes the pull requests of seedPullRequestsASecondApart to the deploy of run. It writes both
+// tables that the mirror trigger keeps alike, because the trigger costs each row some milliseconds.
+func attributeSeededToRun(t *testing.T, ctx context.Context, pool *store.Pool, repo string, first, count int, run int64) {
+	t.Helper()
+	if err := storetest.WithoutStatementTimeout(ctx, pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `insert into pull_request_deploys (repo, number, merge_sha, deploy_id)
+			select lower($1), $2::int + n, lpad(to_hex($2::int + n), 40, '0'), d.id
+			from deploys d cross join generate_series(1, $3::int) n where d.source = 'delivery_run' and d.run_id = $4`, repo, first, count, run); err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, `update delivery_pull_requests p
+			set deploy_id = a.deploy_id, deploy_merge_sha = a.merge_sha, deploy_attributed_at = a.attributed_at
+			from pull_request_deploys a
+			where a.repo = lower($1) and a.number > $2 and a.number <= $2 + $3 and lower(p.repo) = a.repo and p.number = a.number`, repo, first, count)
+		if err == nil && tag.RowsAffected() != int64(count) {
+			err = fmt.Errorf("%d rows", tag.RowsAffected())
+		}
+		return err
+	}); err != nil {
+		t.Fatalf("attribute %d pull requests of %s to the deploy of run %d: %v", count, repo, run, err)
 	}
 }
 

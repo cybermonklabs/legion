@@ -79,7 +79,7 @@ func (a *Attributor) LinkedPullRequests(ctx context.Context, q store.Queryer, is
 // that has held both commits as heads, the first by repository and number where several have.
 // An empty repository means no such pull request is stored.
 func (a *Attributor) SharedPullRequestHeadRepo(ctx context.Context, q store.Queryer, issue, from, to string) (string, error) {
-	heads, err := a.HeadsAttributedTo(ctx, q, issue, HeadAnswers{}, nil, &[2]string{from, to})
+	heads, err := a.HeadsAttributedTo(ctx, q, issue, HeadAnswers{}, nil, &SharedCommits{From: from, To: to})
 	if err != nil {
 		return "", err
 	}
@@ -89,30 +89,15 @@ func (a *Attributor) SharedPullRequestHeadRepo(ctx context.Context, q store.Quer
 	return heads[0].Repo, nil
 }
 
-// SharedPullRequestItem keeps the selected canonical association and all copy-protection targets.
-type SharedPullRequestItem struct {
-	Head              AttributedHead
-	TargetProjectKeys []string
-}
-
-// SharedPullRequestItem admits the first shared association in the content statement's snapshot.
-// q carries the raw viewer; target keys remain required even when no private project exists.
-func (a *Attributor) SharedPullRequestItem(ctx context.Context, q store.Queryer, issue, from, to string) (SharedPullRequestItem, bool, error) {
-	rows, err := q.Query(ctx, sharedPullRequestItemQuery, issue, from, to)
-	if err != nil {
-		return SharedPullRequestItem{}, false, fmt.Errorf("read the admitted shared pull request of %s: %w", issue, err)
+// SharedPullRequestItem is SharedPullRequestHeadRepo's pull request where q's viewer may read it,
+// chosen in the statement that reads it, with the targets that a copy of it requires. q carries
+// the raw viewer; the targets stay required even when no private project exists.
+func (a *Attributor) SharedPullRequestItem(ctx context.Context, q store.Queryer, issue, from, to string) (head AttributedHead, targets []string, found bool, err error) {
+	heads, err := a.HeadsAttributedTo(ctx, q, issue, HeadAnswers{}, nil, &SharedCommits{From: from, To: to, Targets: &targets})
+	if err != nil || len(heads) == 0 {
+		return AttributedHead{}, nil, false, err
 	}
-	defer rows.Close()
-	if !rows.Next() {
-		return SharedPullRequestItem{}, false, rows.Err()
-	}
-	var item SharedPullRequestItem
-	head := &item.Head
-	if err := rows.Scan(&head.Repo, &head.Number, &head.HeadSHA, &head.HeadRef, &head.BaseRef, &head.MergeCommitSHA, &head.Open, &head.CheckedAt, &head.EventAt,
-		&head.LinkedRepo, &head.PullRepo, &head.MergedAt, &head.AttributionRule, &head.MergeRank, &head.InRepo, &head.CIReadWholeSHA, &item.TargetProjectKeys); err != nil {
-		return SharedPullRequestItem{}, false, fmt.Errorf("read the admitted shared pull request of %s: %w", issue, err)
-	}
-	return item, true, rows.Err()
+	return heads[0], targets, true, nil
 }
 
 func headAttributedQuery() string {
