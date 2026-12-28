@@ -3514,6 +3514,9 @@ packages/envoy/loadtest/recipients-parity.sh --base <base> --rate F --compare-on
 packages/envoy/loadtest/recipients-parity.sh --base <base> --rate F --latency writes --deadline <Unix second>
 ```
 
+The script reads the default recording, `replay-2026-10-26.json`, alone.
+`replay-get` refuses it for a build that holds a removed fill's migration, as every current build does (Finishing the seed's one-time fills, above).
+
 **The run.** Every command runs from the head's checkout, so both steps have the head's `loadgen`
 and its `-replay-outbox-wait`; the base's builds take `envoy-dispatch` alone from `--base`.
 `LOADTEST_REPLAY_ISSUE` defaults to `INFRA-639`, whose file artifacts the parts are. The script
