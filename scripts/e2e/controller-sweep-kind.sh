@@ -42,7 +42,8 @@ trap cleanup EXIT
 
 drive() {
   local name=TestTheControllerOrphanSweepLive missing
-  (umask 077 && printf 'LEGION_E2E_STORE_DSN=postgres://postgres:p@%s:5432/postgres?sslmode=disable\n' "$pg" >"$work/driver.env")
+  docker exec "$pg" createdb -U postgres "sweep_$1" || fail "could not create the store of $3 in $pg"
+  (umask 077 && printf 'LEGION_E2E_STORE_DSN=postgres://postgres:p@%s:5432/%s?sslmode=disable\n' "$pg" "sweep_$1" >"$work/driver.env")
   docker run --rm --name "$driver" --cpus 2 --memory 2g --network kind --user "$(id -u):$(id -g)" \
     -v "$work:$work" -e HOME=/tmp \
     -e LEGION_E2E_KUBECONFIG="$work/kubeconfig-internal" -e LEGION_E2E_KUBE_CONTEXT="$kind_context" \
