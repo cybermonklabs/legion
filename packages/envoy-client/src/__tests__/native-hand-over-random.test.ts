@@ -10,7 +10,6 @@ import {
   newHandOver,
   PUT_OFF_MS,
   pushed,
-  readFailed,
   readWanted,
   startRead,
   takeAnswer,
@@ -93,7 +92,6 @@ class World {
     else if (drawn < 0.58) this.#startRead();
     else if (drawn < 0.68) this.#takePage();
     else if (rough && drawn < 0.8) this.#store();
-    else if (rough && drawn < 0.83) this.#failRead();
     else if (rough && drawn < 0.87) this.#cut();
     else if (rough && drawn < 0.9) this.#lose();
     else if (rough && drawn < 0.92) this.#gap = (this.#gap ?? 0) + 1;
@@ -148,12 +146,6 @@ class World {
       const passed = seq > read.after && (seq <= end || !read.more);
       if (passed && !read.copies.some((mail) => mail.copy === copy)) this.#putOff.delete(seq);
     }
-  }
-
-  #failRead(): void {
-    if (this.#read === undefined) return;
-    this.#state = readFailed(this.#state, this.#read.after);
-    this.#read = undefined;
   }
 
   #cut(): void {

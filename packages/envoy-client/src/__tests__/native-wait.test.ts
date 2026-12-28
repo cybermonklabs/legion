@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { ask, claimPause, isDue, pause, reconnect, type Wait } from "../native/wait";
+import { ask, claimPause, isDue, pause, recall, type Wait } from "../native/wait";
 
 const SECOND = 1_000;
 const least = () => 0;
@@ -36,7 +36,7 @@ describe("a call without an answer", () => {
 
   test("P3: goes again at once on a new connection, one time", () => {
     const long = ask(4, 0, least, ask(3, 0, least, ask(2, 0, least, ask(1, 0, least))));
-    const back = reconnect(long, 7 * SECOND);
+    const back = recall(long, 7 * SECOND);
     expect(isDue(back, 7 * SECOND)).toBe(true);
     expect(ask(5, 7 * SECOND, least, back).until).toBe(87 * SECOND);
   });
@@ -49,8 +49,15 @@ describe("a pause that the service named", () => {
       since: 0,
       tries: 0,
       until: 61 * SECOND,
+      named: true,
     });
     expect(pause(60 * SECOND, SECOND, most, asked).until).toBe(76 * SECOND);
+  });
+
+  test("is what is waited for until a later request has no answer", () => {
+    const next = ask(2, 60 * SECOND, least, pause(60 * SECOND, 0, least, ask(1, 0, least)));
+    expect(recall(next, 61 * SECOND).named).toBe(true);
+    expect(ask(3, 65 * SECOND, least, next).named).toBeUndefined();
   });
 
   test("is a second at least", () => {
@@ -59,7 +66,7 @@ describe("a pause that the service named", () => {
 
   test("P4: is not shortened by a new connection", () => {
     const named = pause(60 * SECOND, 0, least, ask(1, 0, least));
-    expect(reconnect(named, 10 * SECOND)).toEqual(named);
+    expect(recall(named, 10 * SECOND)).toEqual(named);
   });
 
   test("P5: is an answer, so a silence after it starts from 5 seconds again", () => {

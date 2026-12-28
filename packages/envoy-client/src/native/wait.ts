@@ -14,24 +14,30 @@ export interface Wait {
   /** How many requests in a row had no answer. */
   readonly tries: number;
   readonly until: number;
+  /** The service's last word was a pause, and no request since then has gone without an answer. */
+  readonly named?: true;
 }
 
 /** A request goes out, for the first time or again after `before`. */
 export function ask(call: number, now: number, random: () => number, before?: Wait): Wait {
   const tries = (before?.tries ?? 0) + 1;
   const until = now + doubled(REPEAT_FIRST_MS, tries, REPEAT_MAX_MS, random);
-  return { call, since: before?.since ?? now, tries, until };
+  const named = before?.named && tries === 1 ? { named: before.named } : {};
+  return { call, since: before?.since ?? now, tries, until, ...named };
 }
 
 /** The service answered that it cannot decide now. */
 export function pause(ms: number, now: number, random: () => number, before: Wait): Wait {
-  return { since: before.since, tries: 0, until: now + longer(Math.max(ms, NAMED_MIN_MS), random) };
+  const until = now + longer(Math.max(ms, NAMED_MIN_MS), random);
+  return { since: before.since, tries: 0, until, named: true };
 }
 
-/** A request without an answer goes again at once on a new connection. A named pause speaks of the
- *  service and not of the connection, so it stays. */
-export function reconnect(wait: Wait, now: number): Wait {
-  return wait.call === undefined ? wait : { ...wait, until: now };
+/** The connection, the rights or the hold that a request went out under is gone. The request goes
+ *  again at once, and an answer to the old one counts no more. A named pause speaks of the service
+ *  and not of these, so it stays. */
+export function recall(wait: Wait, now: number): Wait {
+  const { call, ...rest } = wait;
+  return call === undefined ? wait : { ...rest, until: now };
 }
 
 export function isDue(wait: Wait, now: number): boolean {

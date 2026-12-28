@@ -18,3 +18,11 @@ export type HoldNotice =
   | { readonly kind: "pending" }
   | { readonly kind: "lost"; readonly holder?: string }
   | { readonly kind: "not-allowed" };
+
+/** What a host is told beside that. A role is `silent` once nothing of it had a definite answer for two
+ *  minutes, and it `answers` again after that. */
+export type RoleNotice =
+  | HoldNotice
+  | { readonly kind: "newer"; readonly mail: RoleMailCopy }
+  | { readonly kind: "silent"; readonly since: number }
+  | { readonly kind: "answers" };

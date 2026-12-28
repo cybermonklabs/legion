@@ -27,6 +27,8 @@ type Place =
 interface Entry {
   readonly item: RoleItem;
   readonly place: Place;
+  /** When the host was first given it. */
+  readonly since?: number;
 }
 
 /**
@@ -43,6 +45,10 @@ export interface HandOver {
   readonly toldNewer: ReadonlySet<string>;
   readonly savedGap: number;
   readonly calls: number;
+  /** The "not-now"s that were taken in, also those of an earlier hold. A call carries this number as
+   *  it stood when the call started, so the host can tell a call that started before its "not-now"
+   *  was known. Only a new object starts it again. */
+  readonly putOffs: number;
   readonly answeredAt: number;
   /** The host has put something off, and nothing has been given since. */
   readonly paused: boolean;
@@ -69,6 +75,7 @@ export function newHandOver(): HandOver {
     toldNewer: NONE,
     savedGap: 0,
     calls: 0,
+    putOffs: 0,
     answeredAt: 0,
     paused: false,
     reading: false,
@@ -131,11 +138,6 @@ export function startRead(state: HandOver): { readonly state: HandOver; readonly
     after,
     state: { ...state, reading: true, endedInRead: NONE, asked: false },
   };
-}
-
-/** The open read gave no page, and is due again. */
-export function readFailed(state: HandOver, after: bigint): HandOver {
-  return { ...state, reading: false, asked: state.asked || (after === 0n && !state.owed) };
 }
 
 /** Takes the answer of the open read. `refusals` go out now, and `newer` are told to the host. */
@@ -221,7 +223,7 @@ export function giveNext(
   now: number
 ): {
   readonly state: HandOver;
-  readonly give?: { readonly call: number; readonly item: RoleItem };
+  readonly give?: { readonly call: number; readonly item: RoleItem; readonly number: number };
   readonly at?: number;
 } {
   if (!state.held) return { state };
@@ -244,11 +246,15 @@ export function giveNext(
   return {
     state: {
       ...state,
-      row: replaced(row, index, { ...entry, place: { kind: "open", call, old: false } }),
+      row: replaced(row, index, {
+        ...entry,
+        place: { kind: "open", call, old: false },
+        since: entry.since ?? now,
+      }),
       calls: call,
       paused: false,
     },
-    give: { call, item: entry.item },
+    give: { call, item: entry.item, number: state.putOffs },
   };
 }
 
@@ -282,12 +288,12 @@ export function takeAnswer(
   const { item } = entry;
   const answered = { ...state, answeredAt: now };
   if (word === "not-now") {
-    const row = replaced(state.row, index, { item, place: PUT_OFF });
+    const row = replaced(state.row, index, { ...entry, place: PUT_OFF });
+    const putOff = { ...answered, putOffs: state.putOffs + 1, paused: true };
     const kept =
       item.kind === "gap" ||
       (!entry.place.old && !state.row.slice(0, index).some(({ place }) => place.kind === "gone"));
-    if (state.held && kept) return { state: { ...answered, row, paused: true } };
-    return { state: { ...reread(answered, row, index), paused: true } };
+    return { state: state.held && kept ? { ...putOff, row } : reread(putOff, row, index) };
   }
   const row = state.row.filter((other) => other !== entry);
   if (item.kind === "gap") {
@@ -311,9 +317,16 @@ export function ended(state: HandOver, copy: string): HandOver {
   };
 }
 
-/** The receipts and refusals that go out again under a new epoch or on a new connection. */
-export function unanswered(state: HandOver): readonly Ending[] {
-  return state.endings;
+/** Since when the host has the item that it has had for the longest time, also one that it puts off
+ *  again and again. */
+export function hostSince(state: HandOver): number | undefined {
+  const times = state.row.flatMap(({ since }) => (since === undefined ? [] : [since]));
+  return times.length === 0 ? undefined : Math.min(...times);
+}
+
+/** Whether the host has answered every call. */
+export function hostIsDone(state: HandOver): boolean {
+  return !state.row.some(({ place }) => place.kind === "open");
 }
 
 function isWaiting(entry: Entry): boolean {

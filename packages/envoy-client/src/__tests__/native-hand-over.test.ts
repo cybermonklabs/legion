@@ -10,12 +10,10 @@ import {
   lose,
   newHandOver,
   pushed,
-  readFailed,
   readWanted,
   startRead,
   takeAnswer,
   takePage,
-  unanswered,
 } from "../native/hand-over";
 import type { RoleWord } from "../native/host";
 
@@ -212,7 +210,7 @@ describe("what the host gets", () => {
     row.settle("m1").page(read).run();
     expect(row.given).toEqual(["m1", "m2"]);
     row.settle().push();
-    expect(unanswered(row.state)).toEqual([]);
+    expect(row.state.endings).toEqual([]);
   });
 
   test("R6: handled before is confirmed like handled", () => {
@@ -250,27 +248,6 @@ describe("what the host gets", () => {
   });
 });
 
-describe("a read that gives no page", () => {
-  test("is due again from the same place", () => {
-    const row = new Row().store(...names(101)).run();
-    for (const name of names(83)) row.answer(name, "handled").settle(name).run();
-    row.answer("m84", "handled").settle("m84");
-    row.state = giveNext(row.state, row.now).state;
-    row.read();
-    row.state = readFailed(row.state, 100n);
-    expect(row.reads).toEqual([0n, 100n]);
-    expect(readWanted(row.state)).toBe(100n);
-  });
-
-  test("that a push had asked for is due again, though the push came before it", () => {
-    const row = new Row().run();
-    row.state = pushed(row.state);
-    row.read();
-    row.state = readFailed(row.state, 0n);
-    expect(readWanted(row.state)).toBe(0n);
-  });
-});
-
 describe("a not now", () => {
   test("R12: the fourth waits, and after 5 seconds the second and the third come again before it", () => {
     const row = new Row().store("m1", "m2", "m3").run();
@@ -304,7 +281,7 @@ describe("a not now", () => {
     const row = new Row().store("m1", "m2", "m3").run();
     row.answer("m2", NEVER).answer("m1", "handled").answer("m3", "handled");
     expect(row.sent).toEqual(["refuse m2", "receipt m1", "receipt m3"]);
-    expect(unanswered(row.state)).toContainEqual({
+    expect(row.state.endings).toContainEqual({
       kind: "refuse",
       copy: "m2",
       seq: 2n,
@@ -572,7 +549,7 @@ describe("a loss, a new claim, new rights and a new connection", () => {
     row.state = lose(row.state);
     row.answer("m2", "handled");
     expect(row.sent).toEqual(["receipt m1"]);
-    expect(unanswered(row.state)).toEqual([]);
+    expect(row.state.endings).toEqual([]);
   });
 
   test("C8: a refusal without an answer stays through a lost connection, and a new hold refuses anew", () => {
@@ -582,7 +559,7 @@ describe("a loss, a new claim, new rights and a new connection", () => {
       .run();
     row.state = cut(row.state);
     row.run();
-    expect(unanswered(row.state)).toHaveLength(1);
+    expect(row.state.endings).toHaveLength(1);
     expect(row.sent).toEqual(["refuse m1 malformed"]);
     row.state = hold(lose(row.state));
     row.run();
