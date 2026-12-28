@@ -480,6 +480,19 @@ export function IssueTree({
         ? undefined
         : rowKeyOf(first);
 
+  const opening = useRef<{
+    blurred?: boolean;
+    done: boolean;
+    failed?: boolean;
+    from?: HTMLElement;
+    landing?: { readonly from: Element | null; readonly signal: AbortSignal };
+    landingKey?: string;
+    lost?: boolean;
+    next?: { readonly frame: number; readonly row: HTMLElement };
+    placed?: string;
+    question?: string;
+    row?: HTMLElement;
+  }>({ done: false });
   const taken = useRef<{ readonly acts: AbortController; readonly key: string } | undefined>(
     undefined
   );
@@ -491,7 +504,10 @@ export function IssueTree({
   const following = useFollowing();
   useEffect(() => {
     if (landingKey === undefined || targetId === undefined || !focusReveal) return;
+    const arrived = opening.current;
+    arrived.landingKey ??= landingKey;
     const held = taken.current?.key === landingKey ? taken.current : undefined;
+    if (held === undefined && arrived.blurred === true && arrived.landingKey === landingKey) return;
     const loose = focusIsLoose(body.current);
     if (held !== undefined && (held.acts.signal.aborted || !loose)) return;
     const selector =
@@ -533,17 +549,6 @@ export function IssueTree({
     targetId,
   ]);
 
-  const opening = useRef<{
-    done: boolean;
-    failed?: boolean;
-    from?: HTMLElement;
-    landing?: { readonly from: Element | null; readonly signal: AbortSignal };
-    lost?: boolean;
-    next?: { readonly frame: number; readonly row: HTMLElement };
-    placed?: string;
-    question?: string;
-    row?: HTMLElement;
-  }>({ done: false });
   const arrivedFor = useRef(following);
   const pageShown = useRef(false);
   const drawnAgain = useRef<AbortController | undefined>(undefined);
@@ -591,6 +596,7 @@ export function IssueTree({
         if (held.from === undefined || event.target !== held.from) return;
         if (event.relatedTarget !== null || document.activeElement === held.from) return;
         held.from = undefined;
+        held.blurred = true;
         held.done = true;
         if (held.next !== undefined) cancelAnimationFrame(held.next.frame);
         held.next = undefined;

@@ -391,6 +391,7 @@ async function holdInboxCode(page: Page) {
   };
 }
 
+// SLOW(>=2s): a signed-in page on a real stack, two navigations and the held Inbox code's release.
 test("Back from the loading Inbox refocuses the addressed comment @phone", async ({
   browser,
 }, info) => {

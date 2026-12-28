@@ -8691,14 +8691,21 @@ function ShellMain({
   landing,
 }: {
   children: ReactNode;
-  landing: { land?: () => void };
+  landing: { land?: (blurAfterFocus?: boolean) => void };
 }): ReactNode {
   const main = useRef<HTMLElement>(null);
-  const [lands, setLands] = useState(0);
-  landing.land = () => setLands((count) => count + 1);
+  const [arrival, setArrival] = useState<{ readonly blurAfterFocus: boolean }>();
+  landing.land = (blurAfterFocus = false) => setArrival({ blurAfterFocus });
   useEffect(() => {
-    if (lands > 0) focusPageMain(main.current);
-  }, [lands]);
+    const page = main.current;
+    if (arrival === undefined || page === null) return;
+    focusPageMain(page);
+    if (arrival.blurAfterFocus) {
+      expect(document.activeElement).toBe(page);
+      page.blur();
+      expect(document.activeElement).toBe(document.body);
+    }
+  }, [arrival]);
   return (
     <main data-testid="page-main" ref={main} tabIndex={-1}>
       {children}
@@ -8867,18 +8874,22 @@ type MainBlurLanding =
   | "the failed read's Retry"
   | "the addressed comment";
 
-function MainBlurOutline({ landing }: { readonly landing: MainBlurLanding }): ReactNode {
+function MainBlurOutline({
+  landing,
+  targetPending,
+}: {
+  readonly landing: MainBlurLanding;
+  readonly targetPending: boolean;
+}): ReactNode {
   const acts = useFollowingReaderActs();
   const { key } = useLocation();
   const first = node({ id: "head-a", type: "comment" });
   const addressed = node({ id: "head-b", type: "comment" });
   const question = node({ id: "ask-1", question: true, type: "ask", waiting: true });
-  const root = node({
-    children:
-      landing === "the waiting question" ? [first, question, addressed] : [first, addressed],
-    id: KEY,
-    type: "issue",
-  });
+  const children = [first];
+  if (landing === "the waiting question") children.push(question);
+  if (!targetPending) children.push(addressed);
+  const root = node({ children, id: KEY, type: "issue" });
   return (
     <IssueTree
       addressActs={acts}
@@ -8907,7 +8918,8 @@ function MainBlurOutline({ landing }: { readonly landing: MainBlurLanding }): Re
       isClosed={false}
       onEditing={() => {}}
       published={publishedTree(root)}
-      reveal={landing === "the addressed comment" ? [root, addressed] : undefined}
+      readsSettled={!targetPending}
+      reveal={landing === "the addressed comment" && !targetPending ? [root, addressed] : undefined}
       root={root}
       rootRow
     />
@@ -8924,8 +8936,8 @@ function renderMainBlurOutline(landing: MainBlurLanding) {
       ? buildIssuePath({ id: "head-b", key: KEY, kind: "comment" })
       : `/issues/${KEY}/conversation`;
   const hold: { pending?: Promise<void>; set?: () => void } = {};
-  const shell: { land?: () => void } = {};
-  const view = render(
+  const shell: { land?: (blurAfterFocus?: boolean) => void } = {};
+  const draw = (targetPending = false) => (
     <MemoryRouter initialEntries={[path]}>
       <QueryClientProvider client={client}>
         <KeymapProvider>
@@ -8937,7 +8949,7 @@ function renderMainBlurOutline(landing: MainBlurLanding) {
                   <ShellMain landing={shell}>
                     <Suspense fallback={<p data-testid="fallback">Loading</p>}>
                       <FollowingReaderActsProvider>
-                        <MainBlurOutline landing={landing} />
+                        <MainBlurOutline landing={landing} targetPending={targetPending} />
                       </FollowingReaderActsProvider>
                       <Suspending hold={hold} />
                     </Suspense>
@@ -8950,9 +8962,10 @@ function renderMainBlurOutline(landing: MainBlurLanding) {
       </QueryClientProvider>
     </MemoryRouter>
   );
+  const view = render(draw());
   const main = view.getByTestId("page-main");
   return {
-    async comeBack(heldOn?: HTMLElement) {
+    async comeBack(heldOn?: HTMLElement, { blurInShell = false, targetPending = false } = {}) {
       const pending = Promise.withResolvers<void>();
       await act(async () => {
         hold.pending = pending.promise;
@@ -8971,14 +8984,16 @@ function renderMainBlurOutline(landing: MainBlurLanding) {
           hold.pending = undefined;
           pending.resolve();
           hold.set?.();
-          shell.land?.();
+          if (targetPending) view.rerender(draw(true));
+          shell.land?.(blurInShell);
         });
       } finally {
         focus?.mockRestore();
       }
       expect(view.queryByTestId("fallback")).toBeNull();
-      expect(document.activeElement).toBe(heldOn ?? main);
+      expect(document.activeElement).toBe(blurInShell ? document.body : (heldOn ?? main));
     },
+    drawTarget: () => act(async () => view.rerender(draw())),
     main,
     unmount() {
       view.unmount();
@@ -9065,6 +9080,64 @@ test.each(mainBlurLandings)(
       ).toBe(outside);
     } finally {
       outside.remove();
+      page.unmount();
+      frames.restore();
+      names.mockRestore();
+    }
+  }
+);
+
+test.each(["in the shell effect", "before the addressed row is drawn"] as const)(
+  "Back leaves focus on the body after a blur %s",
+  async (when) => {
+    setViewport(1440);
+    const user = userEvent.setup();
+    const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+    const frames = framesByHand();
+    const page = renderMainBlurOutline("the addressed comment");
+    const { main } = page;
+    const targetPending = when === "before the addressed row is drawn";
+    const targetSelector = '[data-node-row][data-node-id="head-b"]';
+    try {
+      const tree = main.querySelector('[role="tree"]');
+      expect(tree).not.toBeNull();
+      const expectTargetFocused = () => {
+        const target = main.querySelector(targetSelector);
+        expect(target, "the addressed row was not drawn").not.toBeNull();
+        expect(document.activeElement, "the addressed row did not take focus").toBe(target);
+      };
+      await frames.run();
+      await frames.run();
+      expectTargetFocused();
+
+      for (const blur of [false, true]) {
+        await user.keyboard("{Shift}");
+        await page.comeBack(undefined, { blurInShell: blur && !targetPending, targetPending });
+        expect(main.querySelector('[role="tree"]')).toBe(tree);
+        if (targetPending) {
+          expect(main.querySelector(targetSelector)).toBeNull();
+          if (blur) {
+            act(() => main.blur());
+            expect(document.activeElement).toBe(document.body);
+          }
+          await page.drawTarget();
+          expect(main.querySelector('[role="tree"]')).toBe(tree);
+          expect(
+            main.querySelector(targetSelector),
+            "the pending addressed row was not drawn"
+          ).not.toBeNull();
+        }
+        await frames.run();
+        await frames.run();
+        if (blur) {
+          expect(document.activeElement, "the addressed row took focus after the blur").toBe(
+            document.body
+          );
+        } else {
+          expectTargetFocused();
+        }
+      }
+    } finally {
       page.unmount();
       frames.restore();
       names.mockRestore();
