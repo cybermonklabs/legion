@@ -171,8 +171,9 @@ const MOST_CELL_CARDS =
 
 // Hold the automatic read so the boundary key arrives before the next card exists.
 for (const returnByChoice of [false, true]) {
-  const step =
-    returnByChoice ? "leaving and returning cancels the step" : "one key crosses the page";
+  const step = returnByChoice
+    ? "leaving and returning cancels the step"
+    : "one key crosses the page";
   test(`Board while page two is loading: ${step}`, async ({ page }) => {
     await createProject({ key: "WAIT", name: "Board boundary" });
     await sql(`
