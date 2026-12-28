@@ -302,6 +302,7 @@ export type ModUnreadMessage =
       readonly kind: "card"
       readonly text: string
       readonly dispatchMessageId?: string
+      readonly quiet?: true
     }
 
 const PROMPT_FENCE_CHARS = 8

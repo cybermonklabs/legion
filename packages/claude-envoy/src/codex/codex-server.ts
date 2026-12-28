@@ -1843,7 +1843,7 @@ function startCodexThreadRuntime(
         notifier,
         pluginVersion: installedPluginVersion(build.installedBundle) ?? "source",
         pluginName: CODEX_PACKAGE_NAME,
-        router: (state, reply, taken) =>
+        router: (state, reply, taken, tell) =>
           createCodexUserTurnRouter({
             ask: async (question) => {
               if (legacy === undefined) await requireActive()
@@ -1890,6 +1890,7 @@ function startCodexThreadRuntime(
             reply,
             sessionId: () => id.id,
             state,
+            tell,
             warn,
           }),
         reopen,

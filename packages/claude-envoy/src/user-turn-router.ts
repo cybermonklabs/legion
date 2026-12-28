@@ -1,5 +1,4 @@
 import { comparableLines } from "@legion/contracts"
-import { mayHaveReachedServer } from "@legion/contracts/http-status"
 import type {
   DeliveryReplyArgs,
   DispatchDelivery,
@@ -7,14 +6,13 @@ import type {
 } from "@legion/envoy-client/delivery"
 import {
   type DispatchClient,
-  DispatchServiceError,
   DispatchWriteLandedError,
-  DispatchWriteUnsettledError,
   stillRunningText,
   writeStillRunning,
 } from "@legion/envoy-client/dispatch-http"
 import { pictureAddresses } from "@legion/envoy-client/dispatch-pictures"
 import { messageFor } from "@legion/envoy-client/errors"
+import { lostAnswers, mayHaveBeenPosted } from "@legion/envoy-client/lost-answer"
 import {
   type AcceptedUserTurnDelivery,
   acceptUserTurn,
@@ -106,13 +104,6 @@ export function withdrawnTurn(startHandoff: () => void): PreparedUserTurn {
   }
 }
 
-function mayHaveBeenPosted(error: unknown): boolean {
-  return (
-    error instanceof DispatchWriteUnsettledError ||
-    (error instanceof DispatchServiceError && mayHaveReachedServer(error.status))
-  )
-}
-
 export function replyWarning(messageId: string, error: unknown): string {
   if (writeStillRunning(error)) {
     return `a reply to message ${messageId} ${stillRunningText(error.running.told)} on Dispatch under key ${error.key}`
@@ -193,6 +184,8 @@ interface AwaitedRow {
   readonly messageId: string
 }
 
+export type TellSession = (notice: string, sessionId: string) => void
+
 export interface UserTurnRouterOptions {
   readonly sessionId: () => string
   readonly taken: (take: TakenMessage) => Promise<void>
@@ -206,6 +199,7 @@ export interface UserTurnRouterOptions {
   readonly inbox?: (input: ChannelNotification) => Promise<ChannelNotificationOutcome>
   readonly refreshSettings: () => void
   readonly warn: (text: string) => void
+  readonly tell?: TellSession
   readonly commandWaitingMs?: number
 }
 
@@ -347,6 +341,7 @@ export function createModUserTurnRouter<Effort>(
   const shownPictures = new Set<string>()
   const awaited: AwaitedRow[] = []
   const answered = new Set<string>()
+  const lost = lostAnswers((notice, sessionId) => options.tell?.(notice, sessionId))
 
   const expectRow = (body: string, messageId: string): AwaitedRow => {
     const row = { body, messageId }
@@ -527,6 +522,7 @@ export function createModUserTurnRouter<Effort>(
           ))
     } catch (error) {
       warn(replyWarning(delivery.id, error))
+      if (final !== undefined) lost.tell(delivery, { body }, final.acceptingSessionId, error)
     }
   }
 
@@ -592,7 +588,8 @@ export function createModUserTurnRouter<Effort>(
         if (!mod.connected()) throw new Error("this session has no link to Claude Code")
         return mod.fork(question)
       },
-      (target, result) => reply(target, result, acceptingSessionId),
+      (target, result) =>
+        lost.watch(target, result, acceptingSessionId, reply(target, result, acceptingSessionId)),
       warn,
       () => writes.take({ sessionId: acceptingSessionId, messageId: delivery.id }),
     )

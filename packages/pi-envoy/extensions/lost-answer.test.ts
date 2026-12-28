@@ -1,0 +1,228 @@
+import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { runDispatchCli } from "@legion/envoy-client/dispatch-cli";
+import {
+  cardCommand,
+  commandOf,
+  DIRECT_POST,
+  type DirectReplyStandIn,
+  directReplyStandIn,
+  ROUTE_TRIES,
+} from "@legion/envoy-client/test/direct-reply-stand-in";
+import { commentFrame } from "@legion/pi-shared/test/comment-frames";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { REPLAY_NOTICE_ENTRY } from "../src/missed-messages";
+import { bootConsumer, SESSION } from "../test/consumer-delivery-session";
+import {
+  onPassClock,
+  type PassClock,
+  sessionContext,
+  useExtensionHarness,
+} from "../test/extension-harness";
+import { inRow } from "../test/listener-stand-in";
+
+useExtensionHarness();
+
+const makeHome = temporaryDirectories("pi-envoy-lost-answer");
+
+const QUESTION = "What blocks the release?";
+const ANSWER = "The migration guard.\nIt waits for the second replica.";
+const SIDE_QUESTION = commentFrame({
+  session: SESSION,
+  id: DIRECT_POST,
+  body: QUESTION,
+  mode: "btw",
+});
+const COMMAND = "/model anthropic/opus";
+
+type Session = Awaited<ReturnType<typeof bootConsumer>>;
+
+function boot(query: string, standIn: DirectReplyStandIn, output = ""): Promise<Session> {
+  return bootConsumer(query, {
+    dispatch: (url, init) =>
+      url.pathname.startsWith("/api/") ? standIn.fetchImpl(url, init) : undefined,
+    runEphemeralTurn: async () => ({ replyText: ANSWER }),
+    sendUserInput: async () => ({ handled: "command", output }),
+  });
+}
+
+const notices = (session: Session) =>
+  session.fixture.deliveries.filter(({ content }) => content.startsWith("Dispatch "));
+
+async function throughRouteWaits(
+  clock: PassClock,
+  standIn: DirectReplyStandIn,
+  from: number,
+  waiting: () => void = () => undefined
+): Promise<void> {
+  await clock.wait(`try ${from} at Dispatch`, () => standIn.tries.length >= from);
+  for (let attempt = from + 1; attempt < from + ROUTE_TRIES; attempt += 1) {
+    waiting();
+    await clock.steppingUntil(
+      `try ${attempt} at Dispatch`,
+      () => standIn.tries.length >= attempt,
+      60_000,
+      100
+    );
+  }
+}
+
+describe("an answer that Dispatch did not store, in Oh My Pi", () => {
+  test(
+    "a side question's answer is told after the last try, once and with no turn, and its command sends it again",
+    inRow(async () => {
+      const standIn = directReplyStandIn(() => "older build");
+      const session = await boot("lost-answer-btw", standIn);
+
+      await onPassClock(async (clock) => {
+        session.relay(9, SIDE_QUESTION);
+        await throughRouteWaits(clock, standIn, 1, () => expect(notices(session)).toEqual([]));
+        await clock.wait("the notice", () => notices(session).length > 0);
+        await throughRouteWaits(clock, standIn, 5);
+        await clock.turns(20, "a second notice");
+
+        expect(standIn.tries.map(({ body }) => body)).toEqual([
+          ...Array(4).fill(ANSWER),
+          ...Array(4).fill(undefined),
+        ]);
+        const [notice] = notices(session);
+        expect(notices(session)).toEqual([
+          expect.objectContaining({
+            customType: "envoy-message",
+            options: { deliverAs: "steer", triggerTurn: false },
+          }),
+        ]);
+        expect(notice?.content).toContain("did not store");
+        expect(notice?.content).toContain(QUESTION);
+        expect(notice?.content).toContain(ANSWER);
+        expect(notice?.content).toEndWith(`: ${cardCommand(SIDE_QUESTION, SESSION)}`);
+
+        const again = async () => {
+          const home = makeHome();
+          let said = "";
+          const print = (text: string): void => {
+            said += text;
+          };
+          const code = await runDispatchCli(
+            commandOf(notice?.content ?? "", ANSWER),
+            {
+              ...process.env,
+              HOME: home,
+              DISPATCH_HOST: "omp",
+              DISPATCH_SESSION_ID: SESSION,
+              DISPATCH_STATE_DIR: home,
+            },
+            {
+              stdout: print,
+              stderr: print,
+              readText: (path) => readFileSync(path, "utf-8"),
+              cwd: home,
+              fetchImpl: standIn.fetchImpl,
+            }
+          );
+          return { code, said };
+        };
+        const refusing = again();
+        await throughRouteWaits(clock, standIn, 9);
+        const refused = await clock.waitOn("the command's refusal", refusing);
+        await clock.turns(20, "a notice of the command's own failure");
+        expect(refused).toEqual({ code: 1, said: expect.stringContaining("NOT_FOUND") });
+        expect(notices(session)).toHaveLength(1);
+
+        standIn.answers = () => "stored";
+        expect((await clock.waitOn("the command's post", again())).code).toBe(0);
+        expect(standIn.tries.at(-1)?.body).toBe(ANSWER);
+      });
+    })
+  );
+
+  test(
+    "an answer that a later try stores brings no notice",
+    inRow(async () => {
+      const standIn = directReplyStandIn((attempt) => (attempt === 1 ? "unavailable" : "stored"));
+      const session = await boot("lost-answer-healed", standIn);
+
+      await onPassClock(async (clock) => {
+        const inbox = session.relay(9, SIDE_QUESTION);
+        await clock.wait("the first try", () => standIn.tries.length === 1);
+        await clock.steppingUntil("the second try", () => standIn.tries.length === 2, 60_000, 100);
+        await clock.wait("the relay's done", () => session.replies(inbox).includes("done"));
+
+        expect(standIn.tries).toHaveLength(2);
+        expect(notices(session)).toEqual([]);
+      });
+    })
+  );
+
+  // If this test fails because it is brittle, delete it.
+  test(
+    "an answer whose write landed is said to be stored perhaps, with the command that reads the conversation",
+    inRow(async () => {
+      const standIn = directReplyStandIn(() => "landed");
+      const session = await boot("lost-answer-landed", standIn);
+
+      await onPassClock(async (clock) => {
+        session.relay(9, SIDE_QUESTION);
+        await clock.wait("the notice", () => notices(session).length > 0);
+
+        const [notice] = notices(session);
+        expect(standIn.tries).toHaveLength(1);
+        expect(notice?.content).not.toContain("did not store");
+        expect(notice?.content).toContain("may have stored");
+        expect(notice?.content).toContain(`dispatch read --comment ${DIRECT_POST}`);
+        expect(notice?.content).toContain(ANSWER);
+      });
+    })
+  );
+
+  test(
+    "a command's outcome is told with the command, after the last try and with no turn",
+    inRow(async () => {
+      const outcome = "Model set to anthropic/opus.";
+      const standIn = directReplyStandIn(() => "older build", COMMAND);
+      const session = await boot("lost-answer-command", standIn, outcome);
+      const frame = commentFrame({ session: SESSION, id: DIRECT_POST, body: COMMAND });
+
+      await onPassClock(async (clock) => {
+        session.relay(9, frame);
+        await throughRouteWaits(clock, standIn, 1, () => expect(notices(session)).toEqual([]));
+        await clock.wait("the notice", () => notices(session).length > 0);
+        await throughRouteWaits(clock, standIn, 5);
+        await clock.turns(20, "a second notice");
+
+        expect(standIn.tries[0]).toMatchObject({ body: outcome, command_outcome: "ran" });
+        expect(notices(session)).toHaveLength(1);
+        const [notice] = notices(session);
+        expect(notice?.options).toEqual({ deliverAs: "steer", triggerTurn: false });
+        expect(notice?.content).toContain(COMMAND);
+        expect(notice?.content).toContain(outcome);
+        expect(notice?.content).toEndWith(`: ${cardCommand(frame, SESSION)}`);
+      });
+    })
+  );
+
+  test(
+    "a session that closed before the last try is told nothing, and nothing is kept for it",
+    inRow(async () => {
+      const standIn = directReplyStandIn(() => "older build");
+      const session = await boot("lost-answer-closed", standIn);
+
+      await onPassClock(async (clock) => {
+        session.relay(9, SIDE_QUESTION);
+        await clock.wait("the first try", () => standIn.tries.length === 1);
+        await session.fixture.handlers.get("session_switch")?.(
+          { reason: "new" },
+          { ...sessionContext("ses_after"), hasPendingMessages: () => false, isIdle: () => true }
+        );
+        await throughRouteWaits(clock, standIn, 1);
+        await throughRouteWaits(clock, standIn, 5);
+        await clock.turns(20, "a notice in the next session");
+
+        expect(notices(session)).toEqual([]);
+        expect(
+          session.fixture.entries.filter(({ customType }) => customType === REPLAY_NOTICE_ENTRY)
+        ).toEqual([]);
+      });
+    })
+  );
+});

@@ -137,6 +137,7 @@ import {
   UNREACHED_RETRY_TEXT,
 } from "@legion/envoy-client/inbound-outage";
 import { connectListenerRelay } from "@legion/envoy-client/listener-relay";
+import { lostAnswers } from "@legion/envoy-client/lost-answer";
 import { machineID } from "@legion/envoy-client/machine";
 import {
   clientBuild,
@@ -1890,6 +1891,9 @@ function installDispatchReply(
 ) {
   const { pi, logger, dispatchConfigFor } = scope;
   const sessionOpen: EnvoyExtensionLater["sessionOpen"] = (...args) => later.sessionOpen(...args);
+  const lost = lostAnswers((notice, session) => {
+    if (!vars.shuttingDown && sessionOpen(session)) later.unwritten.sendNotice(notice);
+  });
   const postDispatchReply = async (
     delivery: DispatchDelivery,
     result: DeliveryReplyArgs,
@@ -1917,6 +1921,7 @@ function installDispatchReply(
         attempt: delivery.attempt,
         error: error.message,
       });
+      lost.tell(delivery, result, replySessionID, error);
     }
   };
 
@@ -1929,7 +1934,10 @@ function installDispatchReply(
     return images === undefined ? undefined : { images: [...(event.images ?? []), ...images] };
   });
 
-  return { postDispatchReply, typedPictures };
+  const postAnswer: typeof postDispatchReply = (delivery, result, session) =>
+    lost.watch(delivery, result, session, postDispatchReply(delivery, result, session));
+
+  return { postDispatchReply, postAnswer, typedPictures };
 }
 
 type DispatchReplyPart = ReturnType<typeof installDispatchReply>;
@@ -2237,6 +2245,7 @@ function installPersonTurns(
     releaseSession,
     underWay,
     postDispatchReply,
+    postAnswer,
     typedPictures,
     recordTake,
     unwritten,
@@ -2277,7 +2286,7 @@ function installPersonTurns(
     result: DeliveryReplyArgs
   ): Promise<void> => {
     try {
-      await postDispatchReply(delivery, result, replySessionID);
+      await postAnswer(delivery, result, replySessionID);
     } catch (error) {
       if (
         !(error instanceof DispatchServiceError) ||
@@ -3964,6 +3973,7 @@ function installDelivery(
     ensureConnection,
     underWay,
     postDispatchReply,
+    postAnswer,
     cardNotShown,
     recordTake,
     unwritten,
@@ -4269,7 +4279,7 @@ function installDelivery(
       });
       claim.release();
     };
-    const refuse = dispatchRefusalFor({ postDispatchReply, held, relayed, session });
+    const refuse = dispatchRefusalFor({ postDispatchReply: postAnswer, held, relayed, session });
     const offWorker = (work: () => Promise<void>): void => {
       void underWay(session, work).catch((error: unknown) => {
         held.release();
@@ -4354,7 +4364,7 @@ function installDelivery(
         owner.waitingHandoffs.delete(held);
         const delivery = rendered.delivery;
         startBtwSideTurn({
-          postDispatchReply,
+          postDispatchReply: postAnswer,
           recordTake,
           vars,
           logger,
@@ -4420,7 +4430,7 @@ function installDelivery(
             returnPendingCommand,
             markCommand,
             runTypedInput,
-            postDispatchReply,
+            postDispatchReply: postAnswer,
             notedSessionIDs,
             markPicturesShown,
             unwritten,
