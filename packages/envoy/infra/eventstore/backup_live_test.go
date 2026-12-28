@@ -87,9 +87,9 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 	for id := 1; id <= eventstore.KeeperReplicas; id++ {
 		startKeeper(t, binary, filepath.Join(stores, eventstoretest.KeeperDir(id)), id)
 	}
-	// Both Keeper checks start with the Keepers and share two minutes, as main's wait did, while the
-	// independent source starts beside them. The store's wait takes the answer of any Keeper at the
-	// addresses; each must also be the Keeper this test started there, not one of another run.
+	// The Keeper checks start with the Keepers, beside the independent source's start, and share two
+	// minutes, as main's wait did: the store's wait first, then, once it succeeds, the check that each
+	// Keeper at the addresses is the one this test started there, not one of another run.
 	quorumCtx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
 	type waited struct {
@@ -180,7 +180,7 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 			afterTheSecondOf(t, names[len(names)-1])
 		}
 		before := bucket.names()
-		out, err := runBackup(t, script, source, client, endpoint, bucket.URL)
+		out, err := runBackup(t, script, source, client, endpoint, bucket.URL, 2)
 		require.NoError(t, err, "the backup script: %s", out)
 		made := slices.DeleteFunc(bucket.names(), func(n string) bool { return slices.Contains(before, n) })
 		require.Len(t, made, 1, "each run writes one object")
@@ -200,9 +200,9 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 		afterTheSecondOf(t, last)
 		bucket.setLaterPage(page)
 		before := bucket.names()
-		out, err := runBackup(t, script, source, client, endpoint, bucket.URL)
+		out, err := runBackup(t, script, source, client, endpoint, bucket.URL, 1)
 		require.Error(t, err, "a later page %q fails the run: %s", page, out)
-		require.NotContains(t, out, "DELETE", "the run deletes nothing")
+		require.NotContains(t, out, "DELETE", "the run deletes nothing, though the first page lists more backups than it keeps")
 		require.Equal(t, 1, bucket.deletes(), "no object was deleted after a later page %q", page)
 		made := slices.DeleteFunc(bucket.names(), func(n string) bool { return slices.Contains(before, n) })
 		require.Len(t, made, 1, "the run wrote its backup before it read the listing")
@@ -316,7 +316,7 @@ func insertRows(t *testing.T, s *server, password string) {
 		"INSERT INTO events.bus_in (stream, subject, body) SELECT 'ENVOY_NOTIFICATIONS', 'notifications.envoy.backup_test._', concat('{\"n\":', toString(number), '}') FROM numbers(1000)")
 }
 
-func runBackup(t *testing.T, script string, s *server, client, endpoint, api string) (string, error) {
+func runBackup(t *testing.T, script string, s *server, client, endpoint, api string, keep int) (string, error) {
 	t.Helper()
 	bin := t.TempDir()
 	require.NoError(t, os.Symlink(s.binary, filepath.Join(bin, "clickhouse")))
@@ -331,7 +331,7 @@ func runBackup(t *testing.T, script string, s *server, client, endpoint, api str
 		eventstore.BackupTokenURLEnv+"="+api+"/token",
 		eventstore.BackupBucketEnv+"="+backupBucket,
 		eventstore.BackupPrefixEnv+"="+backupPrefix,
-		eventstore.BackupKeepEnv+"=2",
+		eventstore.BackupKeepEnv+"="+fmt.Sprint(keep),
 	)
 	out, err := cmd.CombinedOutput()
 	t.Logf("the backup script: %s", out)
