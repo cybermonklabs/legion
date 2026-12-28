@@ -187,7 +187,7 @@ type olderKept struct {
 }
 
 func (s *roleSend) behindKept(ctx context.Context) bool {
-	if s.vouched == nil || s.item.Source != "dispatch" {
+	if s.vouched == nil {
 		return false
 	}
 	cfg, lane := *s.d.delivery, keptLane{role: s.role}
