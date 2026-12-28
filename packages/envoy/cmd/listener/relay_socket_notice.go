@@ -146,7 +146,7 @@ func (socket *relaySocket) canonicalNotice(msg *nats.Msg, subject string, origin
 	case frameSize <= limit:
 		return fmt.Errorf("the message at stream sequence %d reaches the session in a frame of %d bytes, which the max payload of %d takes: it is relayed as itself, never as a notice", original.Sequence, frameSize, limit)
 	}
-	raw, named, err := exactJSONField(roleframe.TrimBOM(msg.Data), "issued_at")
+	raw, named, err := roleframe.JSONField(roleframe.TrimBOM(msg.Data), "issued_at")
 	if err != nil || !named {
 		return fmt.Errorf("the notice names no single issued_at: %v", err)
 	}
@@ -154,15 +154,20 @@ func (socket *relaySocket) canonicalNotice(msg *nats.Msg, subject string, origin
 	if err != nil {
 		return fmt.Errorf("the notice's issued_at %.40s is no time in milliseconds", raw)
 	}
-	message := bus.SessionMessage{StreamSeq: original.Sequence, Subject: subject, Data: original.Data}
-	notice, _, err := relayTooLargeNotice(message, streamID, frameSize, limit, limit-headerBytes, issuedAt)
-	if err != nil {
-		return fmt.Errorf("build the notice of the message at stream sequence %d: %w", original.Sequence, err)
+	message := newTooLargeMessage(bus.SessionMessage{StreamSeq: original.Sequence, Subject: subject, Data: original.Data},
+		streamID, frameSize, limit, issuedAt)
+	var unbuilt error
+	for _, form := range []tooLargeMessage{message, message.beforeHolderEpoch()} {
+		notice, _, err := form.fitting(limit - headerBytes)
+		if err == nil && bytes.Equal(msg.Data, notice) {
+			return nil
+		}
+		unbuilt = errors.Join(unbuilt, err)
 	}
-	if !bytes.Equal(msg.Data, notice) {
-		return fmt.Errorf("the frame is not the notice the relay sends of the message at stream sequence %d", original.Sequence)
+	if unbuilt != nil {
+		return fmt.Errorf("build the notice of the message at stream sequence %d: %w", original.Sequence, unbuilt)
 	}
-	return nil
+	return fmt.Errorf("the frame is not a notice the relay sends of the message at stream sequence %d", original.Sequence)
 }
 
 func (socket *relaySocket) logNoticeHold(msg *nats.Msg, subject, reason, answer string, cause error) {

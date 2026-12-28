@@ -3,9 +3,9 @@
 # must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/first-hold/service-topology
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -248,7 +248,10 @@
- 	// containment cut each store's calls from the account that holds it, the readiness get, which
- 	// the first hold's API import already carries, and Dispatch's two reads of the control store.
+@@ -254,7 +254,10 @@
+ 	// the first hold's API import already carries, Dispatch's two reads of the control store, and
+ 	// the listeners' two reads of the presence bucket.
  	if step == StepFirstHold {
 -		b.service(JetStreamAccount, ClientsAccount, jsAPI+">", streamedResponse)
 +		b.service(JetStreamAccount, ClientsAccount, info, readResponse)

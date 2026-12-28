@@ -106,6 +106,7 @@ scripts/e2e/lib/*.go                               quality-class=go-script
 .github/actions/setup-bazel/sandbox.bazelrc         quality-class=config
 .github/actions/setup-bazel/downloader.cfg          quality-class=config
 .github/changelog-packages                         quality-class=config
+bazel/postgres/bin/locale                          quality-class=shell
 docs/site/media/broker/agent/bashrc                quality-class=shell
 packages/envoy/scripts/airlock/credential-helper   quality-class=shell
 packages/daemon/docker/kubectl/in-cluster.kubeconfig quality-class=yaml
@@ -118,9 +119,7 @@ packages/envoy/loadtest/cluster/manifests/nats.yaml quality-class=generated
 packages/envoy/internal/dispatch/telemetry/schema/*.sql quality-class=clickhouse-sql
 **/CHANGELOG.md                                    quality-class=generated
 
-docs/plans/**                    quality-class=history
 docs/solutions/**                quality-class=history
-docs/superpowers/**              quality-class=history
 docs/research/**                 quality-class=research
 packages/dispatch/e2e/fonts/**   quality-class=vendored
 tools/moves/registry/**/diffs/*.diff                 quality-class=test-data
