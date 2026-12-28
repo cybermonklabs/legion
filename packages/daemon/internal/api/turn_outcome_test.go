@@ -233,11 +233,11 @@ func TestAnUnpromptedTurnsReportIsJudgedAndAnswersWhetherItFailedTheClaim(t *tes
 
 	recorder, answer := report(2, 400)
 
-	if recorder.Code != http.StatusOK || answer != (claim.TurnOutcomeResponse{RefusedRun: 2, Failed: true}) {
-		t.Fatalf("the 400 = %d %+v, want 200 with a run of 2 and the claim failed", recorder.Code, answer)
+	if recorder.Code != http.StatusOK || answer != (claim.TurnOutcomeResponse{RefusedRun: 2}) {
+		t.Fatalf("the 400 = %d %+v, want 200 with a run of 2 and no failure: R49, architects do not exhaust while the issue runs", recorder.Code, answer)
 	}
-	if stored := h.stored(token); stored.State != supervise.StateFailed || stored.FailureCause != supervise.CauseProviderError {
-		t.Fatalf("after the 400 the claim is %s (%q), want it failed by a provider error", stored.State, stored.FailureCause)
+	if stored := h.stored(token); stored.State == supervise.StateFailed {
+		t.Fatalf("after the 400 the claim is failed (%q), want the architect live with its task sent again on the ladder: R49, architects do not exhaust while the issue runs", stored.FailureCause)
 	}
 }
 
