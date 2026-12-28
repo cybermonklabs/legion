@@ -73,7 +73,7 @@ func inProcessJetStream(t *testing.T, url string) jetstream.JetStream {
 		t.Fatalf("connect to the in-process server: %v", err)
 	}
 	t.Cleanup(conn.Close)
-	js, err := jetstream.New(conn)
+	js, err := jetstream.New(conn, jetstream.WithDefaultTimeout(testwait.Remaining(t)))
 	if err != nil {
 		t.Fatalf("JetStream on the in-process server: %v", err)
 	}
