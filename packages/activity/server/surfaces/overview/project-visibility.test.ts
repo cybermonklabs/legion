@@ -56,11 +56,6 @@ const events: readonly Event[] = [
 const first = { to: at("12:00:00"), observedAt: at("12:00:00") };
 const second = { to: at("12:15:00"), observedAt: at("12:15:00") };
 
-/**
- * A store whose Dispatch views show the events of `shown` projects only, as the store's `_public`
- * views do, answering each statement the Overview work and check-in steps read; a read with a
- * lower bound takes the events written since it (or, for work, issued after `previousTo`).
- */
 function store(shown: { projects: ReadonlySet<string> }, reads: string[]): StoreReader {
   return async function* <T>(
     sql: string,
@@ -245,8 +240,7 @@ test.each<{ change: string; before: string[]; after: string[]; keys: string[] }>
     );
     expect(reads).toContain("work whole");
     expect(reads).toContain("check-in history from the start");
-  },
-  30_000
+  }
 );
 
 test("Overview work and check-in read only what changed while the same projects stay visible", async () => {
@@ -256,4 +250,4 @@ test("Overview work and check-in read only what changed while the same projects 
   expect(reads).not.toContain("work whole");
   expect(reads).toContain("work changes");
   expect(reads).toContain("check-in history from the last read");
-}, 30_000);
+});
