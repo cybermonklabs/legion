@@ -25,6 +25,7 @@ The listener's half is `internal/mergestate`, and `tests/models/stall-notice-env
 - Only the listener's scan writes a record's read interest (`interest`), and only when it changes: `subscribed` when the scan reads a session for the pull request at its write, `ended` when it reads none.
   A scan that changes nothing writes no record, so the bucket takes one heartbeat write for each listener for each scan, plus the writes of what changed.
   A webhook or a topic resolution owes a read and grants none: a record it creates waits for the next scan, and a webhook that reads no session holds the read it owes (`awaits_scan`) until the next scan.
+  A topic record the scan ends stays, resolved, until that listener has seen it ended for 90 seconds of its own clock, as an earlier release kept it until its lease lapsed, so a session that drops a topic and takes it back sooner causes no new resolution and no new read.
   At the end of each scan whose listings and interest writes succeeded, the listener writes the key `merge_heartbeat`, which no release lists as a record.
   Dispatch reads only that key's revision, on its own clock: it dates a revision change to its previous look, and reads a subscribed record while less than 65 seconds (`mergestate.StopAfter`) have passed since then, so no process compares its clock with another's.
   Once every listener stops, Dispatch starts no read of a subscribed record 65 seconds after the change it saw last.
