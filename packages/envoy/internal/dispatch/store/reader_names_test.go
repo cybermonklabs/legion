@@ -945,6 +945,7 @@ func TestTheReadLoginReadsNoRowUnderAMarker(t *testing.T) {
 	login := readerLogin(t, tx)
 	readerExec(t, tx, `set local session_replication_role = replica`)
 	publishReaderRows(t, tx, plantedAgent{project: "PUB"}, readerColumns(t, tx))
+	readerExec(t, tx, `insert into public.refs select (jsonb_populate_record(held, '{"to_id":"a second target"}')).* from public.refs held`)
 	readerExec(t, tx, readerRules(t)+readerNames(t))
 	for _, held := range []struct{ marker, table string }{
 		{EveryProjectTarget, "refs"},
