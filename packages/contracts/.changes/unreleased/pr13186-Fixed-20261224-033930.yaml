@@ -1,5 +1,0 @@
-kind: Fixed
-body: 'Six committed entries of the Dispatch OpenAPI documents now hold the generator''s output. GET /api/v1/issues/{key}/results and GET /api/v2/issues/{key}/checks write < and > as \u003c and \u003e, with the same decoded text. GET /api/v2/me/push, POST /api/v2/me/push-subscriptions, DELETE /api/v2/me/push-subscriptions/{id} and GET /api/v2/request-keys/{key}/received list PROOF_STORE_UNAVAILABLE (503) and TOKEN_EXPIRED (401) in their x-refusal-codes.'
-time: 2026-12-24T03:39:30.220334271Z
-custom:
-    Issue: pr13186

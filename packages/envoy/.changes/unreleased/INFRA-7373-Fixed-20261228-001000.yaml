@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A corpus copy (`corpus-copy.sh`) restores from a current export again. Its long steps, and the
+  database steps of a copy run, no longer stop at the 30-second statement limit that a migration
+  gives the database's role. Its last step, which tries `pg_textsearch`, no longer fails where a
+  migration has already made that extension.
+  The load test's `cluster.sh replay-prepare`, and the `loadgen` commands that scan a whole replay
+  database, no longer stop at that limit either.
+time: 2026-12-28T00:10:00Z
+custom:
+    Issue: INFRA-7373
