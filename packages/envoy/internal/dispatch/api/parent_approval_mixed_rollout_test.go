@@ -152,7 +152,7 @@ func publishLegacyCheckChange(t *testing.T, ctx context.Context, rig *checkState
 	if err := broker.LockOwners(ctx, tx, owner.event(model.CheckStateChangedEventType, model.CheckStatesActor, nil)); err != nil {
 		t.Fatal(err)
 	}
-	serial, err := checkStatesSerial(ctx, tx, rig.issue)
+	serial, _, err := checkStatesSerial(ctx, tx, rig.issue)
 	if err != nil {
 		t.Fatal(err)
 	}

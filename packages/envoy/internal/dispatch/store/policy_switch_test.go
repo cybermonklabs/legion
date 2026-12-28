@@ -31,6 +31,14 @@ func requireSwitch(t *testing.T, database *Store, when, want string) {
 	}
 }
 
+func switchTimes(t *testing.T, database *Store) (held string) {
+	t.Helper()
+	if err := database.Pool.QueryRow(t.Context(), `select format('on at %s, seen at %s', turned_on_at, seen_at) from row_security_switch`).Scan(&held); err != nil {
+		t.Fatal(err)
+	}
+	return held
+}
+
 // requireHiding asks what a write that hides rows asks, in a transaction of its own. An empty want lets it go on.
 func requireHiding(t *testing.T, pool *Pool, when, want string) {
 	t.Helper()
@@ -92,11 +100,13 @@ func TestRowSecurityStaysOffWhileAConditionDoesNotHold(t *testing.T) {
 			[]string{"the key fill is paused", "the key fill of asks has not ended", "the key fill of comments has not ended", checks}},
 	} {
 		changeRow(t, database, row.change)
-		_, missing, err := database.TurnRowSecurityOn(t.Context())
-		if slices.Sort(missing); err != nil || !slices.Equal(missing, slices.Sorted(slices.Values(row.want))) {
-			t.Errorf("after %s turning row security on lacks %q (%v), want %q", row.change, missing, err, row.want)
+		since, missing, err := database.TurnRowSecurityOn(t.Context())
+		if slices.Sort(missing); err != nil || !since.IsZero() || !slices.Equal(missing, slices.Sorted(slices.Values(row.want))) {
+			t.Errorf("after %s turning row security on = since %v, lacking %q (%v); want no time, and %q", row.change, since, missing, err, row.want)
 		}
-		requireSwitch(t, database, "after "+row.change, "off")
+		if got, want := switchTimes(t, database), "on at , seen at "; got != want {
+			t.Errorf("after %s and the refusal the switch holds %q, want %q", row.change, got, want)
+		}
 	}
 	requireHiding(t, request, "while it is off", "row security is off")
 	since, gaps, err := database.RowSecurityGaps(t.Context())
@@ -299,10 +309,13 @@ func TestRowSecurityStaysOnWhileSomethingIsHidden(t *testing.T) {
 			plant(t, database, "projects", map[string]any{"key": "ALPHA"})
 			turnRowSecurityOnForTest(t, database)
 			changeRow(t, database, row.hide)
+			before := switchTimes(t, database)
 			if hidden, err := database.TurnRowSecurityOff(t.Context()); err != nil || !slices.Equal(hidden, []string{row.want}) {
 				t.Errorf("turning it off names %q (%v), want %q", hidden, err, row.want)
 			}
-			requireSwitch(t, database, "after the refusal", "on")
+			if after := switchTimes(t, database); after != before {
+				t.Errorf("the refusal left the switch %q, want %q as before", after, before)
+			}
 			changeRow(t, database, row.show)
 			if hidden, err := database.TurnRowSecurityOff(t.Context()); err != nil || len(hidden) > 0 {
 				t.Errorf("turning it off once nothing is hidden names %q (%v), want nothing", hidden, err)
@@ -312,20 +325,101 @@ func TestRowSecurityStaysOnWhileSomethingIsHidden(t *testing.T) {
 	}
 }
 
+// TestNothingIsHiddenWhileARequestOfTheOpenRoleIsOpenFromBeforeTheSwitch: the login may take OpenRole and nothing else.
+// The write takes OpenRole out of RequestRole in its own transaction, so the login counts by OpenRole alone and no other
+// test on the server sees the change. The control is the same write once the request has ended.
+func TestNothingIsHiddenWhileARequestOfTheOpenRoleIsOpenFromBeforeTheSwitch(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	login, password := "open_role_"+randomDatabaseSuffix(t), randomDatabaseSuffix(t)
+	changeRow(t, database, `create role `+login+` login nosuperuser password '`+password+`'`)
+	t.Cleanup(func() { dropRoleAfterTestDatabase(t, database, login) })
+	changeRow(t, database, `grant `+OpenRole+` to `+login+` with set true, inherit false`)
+	config, err := pgx.ParseConfig(database.Pool.Config().ConnString())
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.User, config.Password = login, password
+	conn, err := pgx.ConnectConfig(t.Context(), config)
+	if err != nil {
+		t.Fatalf("connect as %s: %v", login, err)
+	}
+	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	request, err := conn.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := request.Exec(t.Context(), `set local role `+OpenRole); err != nil {
+		t.Fatalf("take %s as %s: %v", OpenRole, login, err)
+	}
+	named := fmt.Sprintf("process %d of the login %s", conn.PgConn().PID(), login)
+
+	turnRowSecurityOnForTest(t, database)
+	hide := func() error {
+		tx, err := database.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(context.Background()) }()
+		var member bool
+		if _, err := tx.Exec(t.Context(), `revoke `+RequestRole+` from `+OpenRole); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.QueryRow(t.Context(), `select pg_has_role($1::name, $2::name, 'member')`, login, RequestRole).Scan(&member); err != nil || member {
+			t.Fatalf("%s is still a member of %s: %t (%v)", login, RequestRole, member, err)
+		}
+		return RequireRowSecurity(t.Context(), tx)
+	}
+	if err := hide(); !errors.Is(err, ErrRowSecurityNotReady) || !strings.Contains(err.Error(), named) {
+		t.Errorf("a write that hides rows beside the older request is answered %v, want a refusal that names %q", err, named)
+	}
+	if err := request.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := hide(); err != nil {
+		t.Errorf("once the older request has ended a write that hides rows is refused: %v, want it to go on", err)
+	}
+}
+
+func TestTurningOnTwiceAtOnceKeepsTheFirstTime(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	first, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = first.Rollback(context.Background()) })
+	var want time.Time
+	if err := first.QueryRow(t.Context(), `update row_security_switch set turned_on_at = clock_timestamp(), seen_at = null returning turned_on_at`).Scan(&want); err != nil {
+		t.Fatal(err)
+	}
+	type answer struct {
+		since   time.Time
+		missing []string
+		err     error
+	}
+	one, pid := singleConnection(t, database)
+	answered := make(chan answer, 1)
+	go func() {
+		since, missing, err := one.turnRowSecurityOn(t.Context(), nil)
+		answered <- answer{since, missing, err}
+	}()
+	if later, early := awaitBlockedBy(t, database, first.Conn().PgConn().PID(), pid, answered); early {
+		t.Fatalf("the later one did not wait for the first, and was answered %+v", later)
+	}
+	if err := first.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if later := testwait.Receive(t, "turning row security on behind another", answered); later.err != nil || len(later.missing) > 0 || !later.since.Equal(want) {
+		t.Errorf("the later one is answered %+v, want on since %v", later, want)
+	}
+	requireSwitch(t, database, "after both", "on")
+}
+
 // TestTurningOffAndAWriteThatHidesRowsPassEachOther: the later of the two waits for the earlier, and then sees what it
 // wrote.
 func TestTurningOffAndAWriteThatHidesRowsPassEachOther(t *testing.T) {
 	t.Parallel()
-	awaitBehind := func(t *testing.T, holder pgx.Tx) {
-		t.Helper()
-		testwait.Until(t, "a transaction to wait for the held lock", func() (bool, bool) {
-			var waits bool
-			if err := holder.QueryRow(t.Context(), waitingBehind("pg_backend_pid()")+`select exists (select from waiting)`).Scan(&waits); err != nil {
-				t.Fatalf("read the waiting transactions: %v", err)
-			}
-			return waits, waits
-		})
-	}
 	hold := func(t *testing.T, database *Store) pgx.Tx {
 		t.Helper()
 		tx, err := database.Pool.Begin(t.Context())
@@ -334,6 +428,38 @@ func TestTurningOffAndAWriteThatHidesRowsPassEachOther(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
 		return tx
+	}
+	exec := func(t *testing.T, tx pgx.Tx, statement string) {
+		t.Helper()
+		if _, err := tx.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	const makePrivate = `update projects set visibility = 'private' where key = 'ALPHA'`
+	// behind calls call on one connection of its own, and returns once that waits for holder.
+	behind := func(t *testing.T, database *Store, holder pgx.Tx, call func(*Store) string) <-chan string {
+		t.Helper()
+		one, pid := singleConnection(t, database)
+		answered := make(chan string, 1)
+		go func() { answered <- call(one) }()
+		if answer, early := awaitBlockedBy(t, database, holder.Conn().PgConn().PID(), pid, answered); early {
+			t.Fatalf("the later one did not wait for the earlier, and was answered %q", answer)
+		}
+		return answered
+	}
+	turnOff := func(one *Store) string {
+		hidden, err := one.TurnRowSecurityOff(t.Context())
+		return fmt.Sprintf("%q, %v", hidden, err)
+	}
+	requireOffRefused := func(t *testing.T, database *Store, write pgx.Tx, off <-chan string) {
+		t.Helper()
+		if err := write.Commit(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if got, want := testwait.Receive(t, "turning row security off", off), `["the project ALPHA is private"], <nil>`; got != want {
+			t.Errorf("turning it off behind the write is answered %s, want %s", got, want)
+		}
+		requireSwitch(t, database, "after the write", "on")
 	}
 
 	t.Run("the write is first", func(t *testing.T) {
@@ -345,27 +471,23 @@ func TestTurningOffAndAWriteThatHidesRowsPassEachOther(t *testing.T) {
 		if err := RequireRowSecurity(t.Context(), write); err != nil {
 			t.Fatal(err)
 		}
-		type answer struct {
-			hidden []string
-			err    error
-		}
-		answered := make(chan answer, 1)
-		go func() {
-			hidden, err := database.TurnRowSecurityOff(t.Context())
-			answered <- answer{hidden, err}
-		}()
-		awaitBehind(t, write)
-		if _, err := write.Exec(t.Context(), `update projects set visibility = 'private' where key = 'ALPHA'`); err != nil {
+		off := behind(t, database, write, turnOff)
+		exec(t, write, makePrivate)
+		requireOffRefused(t, database, write, off)
+	})
+
+	t.Run("the write is first and went past a limiting", func(t *testing.T) {
+		t.Parallel()
+		database := openTestStore(t)
+		plant(t, database, "projects", map[string]any{"key": "ALPHA"})
+		turnRowSecurityOnForTest(t, database)
+		if err := LockRestriction(t.Context(), hold(t, database)); err != nil {
 			t.Fatal(err)
 		}
-		if err := write.Commit(t.Context()); err != nil {
-			t.Fatal(err)
-		}
-		off := testwait.Receive(t, "turning row security off", answered)
-		if off.err != nil || !slices.Equal(off.hidden, []string{"the project ALPHA is private"}) {
-			t.Errorf("turning it off behind the write names %q (%v), want the project that the write hid", off.hidden, off.err)
-		}
-		requireSwitch(t, database, "after the write", "on")
+		write := hold(t, database)
+		exec(t, write, `select from row_security_switch for share`)
+		exec(t, write, makePrivate)
+		requireOffRefused(t, database, write, behind(t, database, write, turnOff))
 	})
 
 	t.Run("turning off is first", func(t *testing.T) {
@@ -373,22 +495,15 @@ func TestTurningOffAndAWriteThatHidesRowsPassEachOther(t *testing.T) {
 		database := openTestStore(t)
 		turnRowSecurityOnForTest(t, database)
 		off := hold(t, database)
-		if err := LockRestriction(t.Context(), off); err != nil {
-			t.Fatal(err)
-		}
-		answered := make(chan error, 1)
-		go func() {
-			answered <- pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error { return RequireRowSecurity(t.Context(), tx) })
-		}()
-		awaitBehind(t, off)
-		if _, err := off.Exec(t.Context(), `update row_security_switch set turned_on_at = null, seen_at = null`); err != nil {
-			t.Fatal(err)
-		}
+		exec(t, off, `update row_security_switch set turned_on_at = null, seen_at = null`)
+		write := behind(t, database, off, func(one *Store) string {
+			return fmt.Sprint(pgx.BeginFunc(t.Context(), one.Pool, func(tx pgx.Tx) error { return RequireRowSecurity(t.Context(), tx) }))
+		})
 		if err := off.Commit(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-		if err := testwait.Receive(t, "the write that hides rows", answered); !errors.Is(err, ErrRowSecurityNotReady) || !strings.Contains(err.Error(), "row security is off") {
-			t.Errorf("the write behind turning it off is answered %v, want a refusal because it is off", err)
+		if got, want := testwait.Receive(t, "the write that hides rows", write), ErrRowSecurityNotReady.Error()+": row security is off"; got != want {
+			t.Errorf("the write behind turning it off is answered %q, want %q", got, want)
 		}
 	})
 }

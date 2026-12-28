@@ -42,6 +42,15 @@ func KeyedTablesForTest() []string {
 	})
 }
 
+// EventKeyFunctionsForTest names the functions that give a request the ids of the events its policy admits.
+func EventKeyFunctionsForTest() []string {
+	names := make([]string, len(eventKeyReads))
+	for index, read := range eventKeyReads {
+		names[index] = read.function
+	}
+	return names
+}
+
 // MisKeyedRowsForTest describes the rows of tables that hold other keys than their sources give them, or no complete
 // key: how many a table has, and at most five of them with the keys that their sources give.
 func (s *Store) MisKeyedRowsForTest(ctx context.Context, tables ...string) ([]string, error) {

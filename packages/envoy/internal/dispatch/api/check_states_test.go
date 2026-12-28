@@ -5,7 +5,8 @@
 // The tests are in check_states_publish_test.go (what is published), check_states_settle_test.go
 // (how a settle starts and runs), check_states_subjects_test.go (which heads are subjects, across
 // repositories, links and letter cases), check_states_former_heads_test.go (the former heads of an
-// open pull request) and check_states_ci_test.go (CI from Dispatch's CI record).
+// open pull request), check_states_ci_test.go (CI from Dispatch's CI record) and
+// check_states_privacy_test.go (what an event names to whom).
 //
 // Each test drives the settler itself: settleOwed runs its pass until no mark is due, so a test
 // reads the events one write caused before it makes the next. The tests of the loop run it as

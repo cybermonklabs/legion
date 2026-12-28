@@ -50,6 +50,13 @@ type askRewriteRun struct {
 	waiting      *waitingSideQuestion
 }
 
+// askedBy is the person as the rewrite's event names them. The project of their credential is only what the run reads by.
+func (run askRewriteRun) askedBy() model.Actor {
+	person := run.person
+	person.Project = nil
+	return person
+}
+
 type waitingSideQuestion struct {
 	message, question string
 	deadline          time.Time
@@ -296,7 +303,7 @@ func (s *server) runAskRewrite(ctx context.Context, run askRewriteRun) {
 		s.failAskRewrite(ctx, run, reason)
 		return
 	}
-	edit := model.AskRewriteEdit{By: model.RewriteByPerson, AskedBy: run.person, Reason: run.instructions, Kept: keepNames(rewritten.Kept)}
+	edit := model.AskRewriteEdit{By: model.RewriteByPerson, AskedBy: run.askedBy(), Reason: run.instructions, Kept: keepNames(rewritten.Kept)}
 	applied, reason, err := s.applyAskRewrite(ctx, run, subject.Text, rewritten.Text, edit)
 	switch {
 	case err != nil:
@@ -334,7 +341,7 @@ func (s *server) refineAskRewrite(ctx context.Context, run askRewriteRun, applie
 	)
 	if reason == "" {
 		edit := model.AskRewriteEdit{
-			By: model.RewriteByPerson, AskedBy: run.person, Reason: run.instructions, Kept: keepNames(refine.Kept),
+			By: model.RewriteByPerson, AskedBy: run.askedBy(), Reason: run.instructions, Kept: keepNames(refine.Kept),
 			AgentAnswer: true, QuestionMessage: side.message, Original: &applied.original,
 		}
 		written, reason, err = s.applyAskRewriteRefine(ctx, run, applied, refine.Text, edit)
