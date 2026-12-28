@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A test's ClickHouse server no longer waits over a minute for its own program file where that file is not in memory and the disk is busy: its launcher first reads the file in 16 parts at once.
+time: 2026-12-28T16:40:00Z
+custom:
+  Issue: INFRA-9932

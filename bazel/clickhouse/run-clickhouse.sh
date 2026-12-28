@@ -87,9 +87,6 @@ else
 XML
 fi
 cd "$dir"
-if [[ -z $restore && -z ${CLICKHOUSE_SHM_MIB:-} ]]; then
-  exec "$runfiles/$CLICKHOUSE" server --config-file=config.xml
-fi
 stop() {
   # shellcheck disable=SC2046
   kill -KILL $(jobs -p) 2>/dev/null || true
@@ -97,7 +94,18 @@ stop() {
 }
 trap 'stop; exit 143' TERM
 trap 'stop; exit 130' INT
-"$runfiles/$CLICKHOUSE" server --config-file=config.xml &
+program="$runfiles/$CLICKHOUSE"
+if size=$(stat -L -c %s -- "$program"); then
+  part=$((size / 16777216 + 1))
+  for ((at = 0; at << 20 < size; at += part)); do
+    setpriv --pdeathsig KILL dd if="$program" of=/dev/null bs=1M skip="$at" count="$part" status=none &
+  done
+  wait
+fi
+if [[ -z $restore && -z ${CLICKHOUSE_SHM_MIB:-} ]]; then
+  exec "$program" server --config-file=config.xml
+fi
+"$program" server --config-file=config.xml &
 server=$!
 if [[ -n $restore ]]; then
   "$runfiles/$CLICKHOUSE_STATE_TOOL" -restore "$CLICKHOUSE_BACKUP_ROOT" -url "http://127.0.0.1:$CLICKHOUSE_HTTP_PORT" &

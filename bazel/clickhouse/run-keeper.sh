@@ -36,5 +36,13 @@ stop() {
 }
 trap 'stop; exit 143' TERM
 trap 'stop; exit 130' INT
-"$runfiles/$CLICKHOUSE" keeper --config-file=keeper.xml &
+program="$runfiles/$CLICKHOUSE"
+if size=$(stat -L -c %s -- "$program"); then
+  part=$((size / 16777216 + 1))
+  for ((at = 0; at << 20 < size; at += part)); do
+    setpriv --pdeathsig KILL dd if="$program" of=/dev/null bs=1M skip="$at" count="$part" status=none &
+  done
+  wait
+fi
+"$program" keeper --config-file=keeper.xml &
 wait "$!"

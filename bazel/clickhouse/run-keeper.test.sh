@@ -16,7 +16,7 @@ trap finish EXIT
 cp bazel/clickhouse/run-clickhouse.sh bazel/clickhouse/run-clickhouse-in-memory.sh bazel/clickhouse/run-keeper.sh "$work"
 : >"$work/config.xml"
 
-cat >"$work/clickhouse" <<'SH'
+cat >"$work/program" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
 for fd in /proc/self/fd/*; do
@@ -26,12 +26,34 @@ done
 files=$CLICKHOUSE_KEEPER_LOG
 [[ $1 == keeper ]] || files=${CLICKHOUSE_DATA%/}
 mkdir -p "$files"
+cat "$WHERE".read.* >"$WHERE.whole" 2>/dev/null || true
 echo started >>"$files/starts"
 echo "$$ $files" >"$WHERE.new"
 mv -- "$WHERE.new" "$WHERE"
 exec sleep 600
 SH
-chmod +x "$work/clickhouse"
+seq 3000000 >>"$work/program"
+chmod +x "$work/program"
+ln -s program "$work/clickhouse"
+mkdir "$work/bin"
+cat >"$work/bin/dd" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+case ${READ:-} in
+  fails) exit 1 ;;
+  hangs)
+    echo "$$" >>"$WHERE.readers"
+    exec sleep 600
+    ;;
+  kept)
+    sleep 0.2
+    for arg; do [[ $arg != skip=* ]] || printf -v part %04d "${arg#skip=}"; done
+    exec "$DD" "${@/#of=*/of=$WHERE.read.$part}"
+    ;;
+esac
+exec "$DD" "$@"
+SH
+chmod +x "$work/bin/dd"
 cat >"$work/stand-ins" <<'SH'
 stat() {
   if [[ ${*: -1} == "$TEST_TMPDIR" ]]; then
@@ -44,18 +66,23 @@ stat() {
 }
 SH
 
-launch() {
+begin() {
   local test=$1 name=$2
   shift 2
   mkdir -p -- "$work/$test"
   rm -f -- "$work/$test/$name.where"
-  env BASH_ENV="$work/stand-ins" RUNFILES_DIR="$work" TEST_TMPDIR="$work/$test" WHERE="$work/$test/$name.where" \
+  env BASH_ENV="$work/stand-ins" DD="$(command -v dd)" PATH="$work/bin:$PATH" RUNFILES_DIR="$work" TEST_TMPDIR="$work/$test" WHERE="$work/$test/$name.where" \
     CLICKHOUSE=clickhouse CLICKHOUSE_KEEPER_PORT=9001 KEEPER_CONFIG=config.xml CLICKHOUSE_CONFIG=config.xml CLICKHOUSE_BASE_USERS=config.xml \
     CLICKHOUSE_FIXTURE_CONFIG=config.xml CLICKHOUSE_FIXTURE_USERS=config.xml CLICKHOUSE_FIXTURE_REPLICA=config.xml "$@" 2>>"$work/$test/stderr" &
   launched=$!
   running+=("$launched")
+}
+launch() {
+  local test=$1 name=$2
+  begin "$@"
   until [[ -e $work/$test/$name.where ]]; do
     if ! kill -0 "$launched" 2>/dev/null; then
+      echo "the launcher of $name in $test ended before its server started" >&2
       cat -- "$work/$test/stderr" >&2
       exit 1
     fi
@@ -69,6 +96,7 @@ keeper() {
   keeper=$launched keeper_server=$server room=${files%/*}
 }
 replica() { launch "$1" "$2" CLICKHOUSE_HTTP_PORT="$3" LEGION_REPLICA="$2" "$work/run-clickhouse.sh"; }
+whole() { cmp -s -- "$work/program" "$work/$1.where.whole" && echo true || echo false; }
 starts() { wc -l <"$1/starts"; }
 absent() { [[ ! -e $1 ]] && echo true || echo false; }
 
@@ -109,6 +137,28 @@ until ! kill -0 "$launcher" "$keeper_server" 2>/dev/null; do sleep 0.05; done
 check "a Keeper whose launchers are killed leaves its directory with the replicas' files" "$(is "$(starts "$left/clickhouse-1/data")" 1)"
 keeper next 48
 check "the next one removes it" "$(absent "$left")"
+
+for signal in TERM KILL; do
+  READ=hangs begin next clickhouse-2 CLICKHOUSE_HTTP_PORT=8002 LEGION_REPLICA=clickhouse-2 "$work/run-clickhouse.sh"
+  readers=$work/next/clickhouse-2.where.readers
+  until [[ -s $readers && $(wc -l <"$readers") == "$(pgrep -c -P "$launched")" ]]; do sleep 0.05; done
+  kill "-$signal" "$launched"
+  status=0
+  wait "$launched" || status=$?
+  while read -r reader; do
+    until ! kill -0 "$reader" 2>/dev/null; do sleep 0.05; done
+  done <"$readers"
+  rm -- "$readers"
+  check "a launcher that gets SIG$signal while it reads the program ends with it, and so do its readers" "$(is "$status" $((128 + $(kill -l "$signal"))))"
+done
+
+READ=kept keeper read 48
+check "the Keeper starts once its whole program is read" "$(whole read/keeper)"
+READ=kept replica read clickhouse-1 8001
+check "and so does a replica" "$(whole read/clickhouse-1)"
+READ=fails keeper unread 48
+READ=fails replica unread clickhouse-1 8001
+check "both start where the program cannot be read" "$(is "$(starts "$files")" 1)"
 
 keeper no-room 101
 check "without room, the Keeper's files are in the test's directory" "$([[ $room == "$work"/no-room/* ]] && echo true || echo false)"

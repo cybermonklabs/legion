@@ -83,6 +83,10 @@ A `--bazel` run of `$LEGION_REMOTE_TEST` has 1 GiB plus 512 MiB for each CPU, an
 A run whose own `--sh` or `--script` command starts Bazel keeps the 64 MiB, so give it that size with `--shm`.
 Where `TEST_TMPDIR` is in memory already, as on GitHub Actions, the files stay there.
 Both routes use the same replicated fixture and table settings.
+Before a launcher starts the server or the Keeper, it reads ClickHouse's whole program file, in 16 parts at once.
+The server needs nearly all of that file at its start, because it checks its own program against a stored checksum, and by itself it reads the file piece by piece: from a busy disk that took over a minute, and the 16 parts took a few seconds.
+In memory the read takes about 0.1 s.
+It has no time limit of its own, so a slow one counts in the health check's; one that fails does not hold the start.
 Every service sets Keeper's `max_log_file_size` to 0, because Keeper otherwise reserves 100 MiB of empty space for its log, more than the 64 MiB of `/dev/shm` that a container has by default.
 Put a test on such a service only where its server's directory stays under the room: past it, a small `/dev/shm` can run full.
 A statement that finds no space there fails with exception 243 (`NOT_ENOUGH_SPACE`) or 75 (`No space left on device`), and so does its test.
