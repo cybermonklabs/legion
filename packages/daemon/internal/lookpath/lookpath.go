@@ -1,6 +1,7 @@
 package lookpath
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -120,36 +121,39 @@ func ResolveSessionAgent(path string) (string, error) {
 		return agent, nil
 	}
 
-	dir, err := filepath.EvalSymlinks(filepath.Dir(path))
-	if err != nil {
-		return "", err
-	}
-	runs := agent + ".real"
-	candidates := []string{runs}
-	if beside := filepath.Join(dir, "omp.real"); beside != runs {
-		candidates = append(candidates, beside)
-	}
 	wrapperStat, wrapperOK := wrapper.Sys().(*syscall.Stat_t)
-	for i, backing := range candidates {
+	compiledAt := func(backing string) (bool, error) {
 		binary, err := os.Lstat(backing)
-		if i > 0 && errors.Is(err, fs.ErrNotExist) {
-			break
-		}
 		if err != nil {
-			return "", err
+			return false, err
 		}
 		binaryStat, binaryOK := binary.Sys().(*syscall.Stat_t)
 		if !wrapperOK || !binaryOK || wrapperStat.Uid != binaryStat.Uid ||
 			wrapper.Mode().Perm()&0o022 != 0 || binary.Mode().Perm()&0o022 != 0 ||
 			!binary.Mode().IsRegular() || binary.Mode().Perm()&0o111 == 0 {
-			return "", fmt.Errorf("installed OMP wrapper %s must name a regular executable of the same owner at %s; neither file may be group- or world-writable", agent, backing)
+			return false, fmt.Errorf("installed OMP wrapper %s must name a regular executable of the same owner at %s; neither file may be group- or world-writable", agent, backing)
 		}
 		_, compiled, err := Kind(backing)
-		if err != nil {
+		return compiled, err
+	}
+	runs := agent + ".real"
+	switch compiled, err := compiledAt(runs); {
+	case err != nil:
+		return "", err
+	case compiled:
+		return runs, nil
+	}
+	parent, _ := filepath.Split(path)
+	dir, err := filepath.EvalSymlinks(cmp.Or(parent, "."))
+	if err != nil {
+		return "", err
+	}
+	if beside := filepath.Join(dir, "omp.real"); beside != runs {
+		switch compiled, err := compiledAt(beside); {
+		case compiled:
+			return beside, nil
+		case err != nil && !errors.Is(err, fs.ErrNotExist):
 			return "", err
-		}
-		if compiled {
-			return backing, nil
 		}
 	}
 	return "", fmt.Errorf("installed OMP wrapper %s runs %s, which is not a compiled executable, and the entry %s has no compiled omp.real beside it", agent, runs, path)
