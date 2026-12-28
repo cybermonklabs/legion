@@ -18,6 +18,7 @@ import {
   holdHandOff,
   pressLive,
   pressOfWrite,
+  pressOrFocusOfWrite,
   pressSaved,
   pressWriteOut,
   type WritePress,
@@ -306,8 +307,9 @@ export function pressFollowsWrite(
   };
 }
 
-function pressAtStart(given: WritePress | undefined): WritePress {
-  return given === undefined ? pressOfWrite() : given;
+function pressAtStart(given: WritePress | undefined, quiet = false): WritePress {
+  if (given !== undefined) return given;
+  return quiet ? pressOfWrite() : pressOrFocusOfWrite();
 }
 
 export function pressStillReaders(press: WritePress): boolean {
@@ -490,7 +492,7 @@ export class Writes {
       this.#signingOut.add(login);
       this.#holdWritesOf(login);
     }
-    const madeUnder = pressAtStart(spec.press);
+    const madeUnder = pressAtStart(spec.press, spec.presentation === "quiet");
     const entry: Entry = {
       attempt:
         request === undefined

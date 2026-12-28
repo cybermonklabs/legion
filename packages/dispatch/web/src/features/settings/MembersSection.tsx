@@ -44,6 +44,7 @@ function MembersStep({
     words: { busy: "Loading members…", idle: children },
   });
   return (
+    // biome-ignore lint/plugin/native-control: main's native control; the design Button takes no className, so it cannot draw this control unchanged
     <button className={stepButtonClass()} {...button.props} type="button">
       {button.label}
     </button>

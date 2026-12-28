@@ -432,7 +432,7 @@ export function ReferencedBy({
       {failed ? (
         <p className={`flex flex-wrap items-center gap-2 text-sm ${tokens.line}`}>
           <span>Referenced by unavailable.</span>
-          {}
+          {/* biome-ignore lint/plugin/native-control: main's native control; the design Button takes no className, so it cannot draw this control unchanged */}
           <button className={`font-medium underline ${tokens.link}`} {...again.props} type="button">
             {again.label}
           </button>

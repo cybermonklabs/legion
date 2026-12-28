@@ -1918,6 +1918,36 @@ test("the press of a write that was made before lasts until the refresh of every
   });
 });
 
+test("a quiet write made under an armed press lasts with that press", async () => {
+  await onFakeClock(async () => {
+    const define = document.createElement("button");
+    document.body.append(define);
+    define.focus();
+    armHandOff(define);
+    const press = pressOfWrite();
+    const answer = Promise.withResolvers<null>();
+    try {
+      const { writes } = storeOf();
+      const landed = writes.run({
+        detail: null,
+        kind: plainWrite,
+        label: "Definition",
+        method: "POST",
+        presentation: "quiet",
+        write: attemptOf(patch, () => answer.promise),
+      });
+      await tick(ACTION_BOUND_MS + 1_000);
+      expect(pressLive(press)).toBe(true);
+      answer.resolve(null);
+      await landed;
+      await tick(ACTION_BOUND_MS + 1_000);
+      expect(pressLive(press)).toBe(false);
+    } finally {
+      define.remove();
+    }
+  });
+});
+
 test("a write the reader was stopping resumes with exactly one attempt", async () => {
   await onFakeClock(async () => {
     const tab = keptTab();

@@ -27,6 +27,7 @@ const PAGE_LOOKS: Record<keyof typeof LOOKS, string> = {
 
 export function useRefusal(refusal: string | null): {
   readonly props: { readonly "aria-describedby"?: string; readonly title?: string };
+  // biome-ignore lint/plugin/free-element-prop: what the hook gives its control to draw, no prop that a caller fills
   readonly words: ReactNode;
 } {
   const tooltips = useTooltips();

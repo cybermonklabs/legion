@@ -198,6 +198,57 @@ for (const { after, savedBefore } of READS) {
   });
 }
 
+async function pressPriorityKey(page: Page): Promise<void> {
+  await page.getByRole("button", { exact: true, name: "Edit title" }).focus();
+  await page.keyboard.press("1");
+}
+
+const UNARMED: Record<string, (page: Page, key: string) => Promise<void>> = {
+  "Close issue in the actions menu": async (page) => {
+    await page.getByRole("button", { exact: true, name: "Issue actions" }).focus();
+    await page.keyboard.press("Enter");
+    const close = page.getByRole("button", { exact: true, name: "Close issue" });
+    await close.focus();
+    await page.keyboard.press("Enter");
+  },
+  "The key 1 for a priority": pressPriorityKey,
+  "The key 1 for a priority on the old page": pressPriorityKey,
+  "Tab out of an edited due date": async (page, key) => {
+    await openDetails(page);
+    await page.getByRole("button", { exact: true, name: `None, Due date of ${key}` }).focus();
+    await page.keyboard.press("Enter");
+    const box = page.getByLabel(`Due date of ${key}`, { exact: true });
+    await box.fill("2027-03-04");
+    for (
+      let part = 0;
+      part < 4 && (await box.evaluate((own) => own === document.activeElement));
+      part++
+    )
+      await page.keyboard.press("Tab");
+    await expect(box, "Tab leaves the box").not.toBeFocused();
+  },
+};
+
+for (const [what, press] of Object.entries(UNARMED)) {
+  // SLOW(>=2s): Open the issue page, then wait for the real write and the refused read.
+  test(`${what} hands the focus to the error's Back to inbox when Dispatch refuses the read that the live event of the save starts`, async ({
+    page,
+  }) => {
+    await createProject({ key: "CORE", name: "Core" });
+    const { key } = await createIssue({ project: "CORE", spec: "The plan.", title: TITLE });
+    if (!what.endsWith("old page")) await withIssuePage(page.context(), "alice");
+    const reads = await refuseReadsAfterWrite(page, `/api/v1/issues/${key}`);
+    await page.goto(`/issues/${key}`);
+    await expect(page.getByRole("button", { exact: true, name: "Edit title" })).toBeVisible();
+    await press(page, key);
+    const back = page.getByRole("link", { exact: true, name: "Back to inbox" });
+    await expect(back).toBeVisible();
+    expect(reads.written(), "one write is sent").toBe(1);
+    expect(reads.refused(), "Dispatch refuses the read after it").toBeGreaterThan(0);
+    await expectFocus(back, { message: "focus goes to Back to inbox, not BODY", timeout: 1000 });
+  });
+}
+
 // SLOW(>=2s): Open Settings and the token's dialog, then wait for the real write and the refused read.
 test("Save in an agent token's Edit dialog hands the focus to the error's Retry when Dispatch refuses the read of a save made before", async ({
   page,

@@ -31,7 +31,7 @@ import {
   notingReads,
   type ReadHold,
 } from "../../api/query-client";
-import { pressOfWrite, pressWriteOut, type WritePress } from "../../components/focus-place";
+import { pressOrFocusOfWrite, pressWriteOut, type WritePress } from "../../components/focus-place";
 import { newSendKey } from "../../lib/send-key";
 import {
   refusedByDispatch,
@@ -179,7 +179,7 @@ function endHold(context: MutationFunctionContext, refused = false): void {
 const madeUnder = new WeakMap<object, { readonly press: WritePress; readonly out: () => void }>();
 
 function madeNow(made: object): void {
-  const press = pressOfWrite();
+  const press = pressOrFocusOfWrite();
   madeUnder.set(made, { out: pressWriteOut(press), press });
 }
 

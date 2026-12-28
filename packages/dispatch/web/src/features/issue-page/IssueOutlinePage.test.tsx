@@ -1,7 +1,7 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { onlineManager } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useEffect } from "react";
 import { MemoryRouter } from "react-router-dom";
 
@@ -361,6 +361,137 @@ test("a picked Status hands the focus to the error's Back to inbox when Dispatch
     page.restore();
     stopFocusFixup();
     patchIssue.mockRestore();
+  }
+});
+
+const HEADER_SAVES = {
+  "Close issue": { from: { ...issue, status: "todo" }, by: "the menu", to: { status: "done" } },
+  Release: {
+    from: {
+      ...issue,
+      claim: { actor: { id: "session-one", kind: "session" }, at: "2026-10-02T09:00:00Z" },
+      status: "in_progress",
+    },
+    by: "Release the claim on CORE-1",
+    to: { claim: null },
+  },
+  "Reopen into Backlog": {
+    from: { ...issue, closed_at: "2026-10-02T09:00:00Z", status: "done" },
+    by: "the menu",
+    to: { closed_at: null, status: "backlog" },
+  },
+  "The key 2 for a priority": {
+    from: { ...issue, status: "todo" },
+    by: "2",
+    to: { priority: 2, resolved_priority: 2 },
+  },
+} as const satisfies Record<string, { from: IssueDetails; by: string; to: Partial<IssueDetails> }>;
+
+async function saveFromHeader(name: keyof typeof HEADER_SAVES, user: UserEvent) {
+  const { by, from, to } = HEADER_SAVES[name];
+  const inMenu = by === "the menu";
+  const page = openOutlinePage({ details: name === "Release", of: from });
+  const answer = Promise.withResolvers<IssueDetails>();
+  const patchIssue = answerIssuePatches().mockReturnValue(answer.promise);
+  const release = spyOn(api, "releaseIssueClaim").mockReturnValue(answer.promise);
+  const control = await screen.findByRole("button", {
+    name: name === "Release" ? by : "Issue actions",
+  });
+  act(() => control.focus());
+  if (inMenu) {
+    await user.keyboard("{Enter}");
+    const item = await screen.findByRole("button", { name });
+    act(() => item.focus());
+  }
+  await user.keyboard(by === "2" ? "2" : "{Enter}");
+  await waitFor(() => expect(patchIssue.mock.calls.length + release.mock.calls.length).toBe(1));
+  const opener = document.activeElement;
+  return {
+    land: () => act(async () => answer.resolve({ ...from, ...to })),
+    opener,
+    page,
+    readAgain: async (failure: ApiError) => {
+      page.getIssue.mockRejectedValue(failure);
+      await act(() =>
+        page.queryClient.invalidateQueries({ queryKey: issueQuery("CORE-1", true).queryKey })
+      );
+      await afterFrameAndTasks();
+    },
+    restore: () => {
+      page.restore();
+      patchIssue.mockRestore();
+      release.mockRestore();
+    },
+  };
+}
+
+const headerSaves = Object.keys(HEADER_SAVES) as (keyof typeof HEADER_SAVES)[];
+
+test.each(
+  headerSaves.flatMap((name) => [
+    [name, "after its save"] as const,
+    [name, "before its save has an answer"] as const,
+  ])
+)(
+  "%s hands the focus to the error's Back to inbox when Dispatch refuses the live event's read %s",
+  async (name, when) => {
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const save = await saveFromHeader(name, userEvent.setup());
+    try {
+      if (when === "after its save") {
+        await save.land();
+        await afterFrameAndTasks();
+        await afterFrameAndTasks();
+        expect(document.activeElement).not.toBe(document.body);
+      }
+      await save.readAgain(new ApiError(403, { error: "not yours" }));
+      const landing = await screen.findByRole("link", { name: "Back to inbox" });
+      expect(focusedName(landing, "Back to inbox")).toBe("Back to inbox");
+      await save.land();
+      await afterFrameAndTasks();
+      expect(focusedName(landing, "Back to inbox")).toBe("Back to inbox");
+    } finally {
+      save.restore();
+      stopFocusFixup();
+    }
+  }
+);
+
+test.each(headerSaves)(
+  "%s keeps the page, and the focus on a control of it, when the live event's read gets no answer",
+  async (name) => {
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const save = await saveFromHeader(name, userEvent.setup());
+    try {
+      await save.land();
+      await afterFrameAndTasks();
+      const kept = document.activeElement;
+      expect(kept).not.toBe(document.body);
+      await save.readAgain(noAnswer());
+      await screen.findByText("Could not refresh this issue. Showing what was last loaded.");
+      expect(document.activeElement).toBe(kept);
+    } finally {
+      save.restore();
+      stopFocusFixup();
+    }
+  }
+);
+
+test("guard: a reader who tabs away while Close issue is out gets no focus when Dispatch refuses the read after it", async () => {
+  const user = userEvent.setup();
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const save = await saveFromHeader("Close issue", user);
+  try {
+    await user.tab();
+    expect(document.activeElement).not.toBe(save.opener);
+    await save.land();
+    await afterFrameAndTasks();
+    await save.readAgain(new ApiError(403, { error: "not yours" }));
+    await screen.findByRole("link", { name: "Back to inbox" });
+    expect(document.activeElement).toBe(document.body);
+  } finally {
+    save.restore();
+    stopFocusFixup();
   }
 });
 

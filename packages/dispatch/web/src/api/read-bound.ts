@@ -29,10 +29,6 @@ export function readWithinBound(read: Promise<unknown>): Promise<string | undefi
   return promise;
 }
 
-/**
- * Runs `read`, the reads after a write that does not go through `useKeyedWrite`. `press` lasts until
- * each query that it reads again has an answer (`notingReads`), and until its own promise settles.
- */
 export function pressThroughReads<T>(client: QueryClient, press: WritePress, read: () => T): T {
   pressSaved(press);
   const reads: Promise<void>[] = [];

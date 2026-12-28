@@ -57,6 +57,7 @@ export function QueryError({
       {refilling ? <AgentListRefilling /> : <p className="whitespace-pre-line">{message}</p>}
       {onRetry === undefined ? null : (
         <>
+          {/* biome-ignore lint/plugin/native-control: main's native control; the design Button takes no className, so it cannot draw this control unchanged */}
           <button
             className="font-medium underline refused:cursor-not-allowed refused:opacity-50"
             {...retry.props}

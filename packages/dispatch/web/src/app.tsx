@@ -40,6 +40,7 @@ import {
   firstFocusableIn,
   takeFocusOfReplaced,
   useFocusPlace,
+  writtenByThePage,
 } from "./components/focus-place";
 import { heldPress } from "./components/held-press";
 import { armBarFor } from "./components/narrow-bar";
@@ -765,7 +766,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     migrated.current = key;
     void (async () => {
       for (const sessionId of legacyPinnedIds(kept)) {
-        if (!(await writePin(sessionId, true))) return;
+        if (!(await writtenByThePage(() => writePin(sessionId, true)))) return;
       }
       window.localStorage.removeItem(key);
     })();

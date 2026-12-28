@@ -1,6 +1,7 @@
 import { expect, jest, test } from "bun:test";
 import { QueryClientProvider, useQuery, useQueryClient } from "@tanstack/react-query";
-import { act, render, screen } from "@testing-library/react";
+// biome-ignore lint/style/noRestrictedImports: a press beside every control, which user-event has no form for
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, type RefObject, useEffect, useRef, useState } from "react";
 
@@ -15,9 +16,13 @@ import {
   ACTION_BOUND_MS,
   ARM_ON_PRESS,
   armHeldControl,
+  endPressOnLeaving,
+  FOCUS_ENDS_WITH_PRESS,
   pressLive,
   pressOfWrite,
+  takeFocusOfReplaced,
   useFocusPlace,
+  writtenByThePage,
 } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
@@ -923,6 +928,295 @@ test.each([
       disarm();
       view.unmount();
       stopFixup();
+      realClock();
+    }
+  }
+);
+
+function Unarmed({
+  attempt,
+  failed,
+  inInbox = false,
+  throughMenu = false,
+}: {
+  attempt: (name: string) => Promise<unknown>;
+  failed: boolean;
+  inInbox?: boolean;
+  throughMenu?: boolean;
+}): ReactNode {
+  const save = useKeyedWrite({
+    inline: true,
+    label: (name: string) => name,
+    method: "PATCH",
+    write: (name) => attempt(name),
+  });
+  const writes = writesOf(useQueryClient());
+  const run = (label: string, presentation: "indicator" | "quiet") =>
+    void writes
+      .run({
+        detail: null,
+        inline: true,
+        kind: plainWrite,
+        label,
+        method: "POST",
+        presentation,
+        write: () => attempt(label),
+      })
+      .catch(() => undefined);
+  const trigger = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "2") save.mutate("key");
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+  if (failed) {
+    return (
+      <main key="failed">
+        <button
+          ref={(control) => {
+            if (control !== null) takeFocusOfReplaced(control);
+          }}
+          type="button"
+        >
+          Retry
+        </button>
+      </main>
+    );
+  }
+  return (
+    <main {...(inInbox ? FOCUS_ENDS_WITH_PRESS : {})}>
+      <button ref={trigger} type="button">
+        Actions
+      </button>
+      <button
+        onClick={() => {
+          save.mutate("close");
+          if (throughMenu) trigger.current?.focus();
+        }}
+        type="button"
+      >
+        Close issue
+      </button>
+      <input
+        aria-label="Title"
+        onKeyDown={(event) => {
+          if (event.key === "Enter") save.mutate("title");
+        }}
+      />
+      <input aria-label="Route" onBlur={() => save.mutate("route")} />
+      <button onClick={() => run("straight", "indicator")} type="button">
+        Straight
+      </button>
+      <button onClick={() => run("mark", "quiet")} type="button">
+        Mark
+      </button>
+      <button onClick={() => writtenByThePage(() => save.mutate("page"))} type="button">
+        Page
+      </button>
+    </main>
+  );
+}
+
+interface UnarmedWrite {
+  readonly answer: () => Promise<void>;
+  readonly refuse: (error: Error) => Promise<void>;
+  readonly user: ReturnType<typeof userOnFakeClock>;
+}
+
+const VERDICT = new ApiError(403, { code: "FORBIDDEN", error: "no" });
+
+const focusOn = (name: string) => act(() => screen.getByRole("button", { name }).focus());
+
+const UNARMED_WRITES: Record<
+  string,
+  {
+    readonly from?: string;
+    readonly inInbox?: boolean;
+    readonly key?: string;
+    readonly lands: "Retry" | "the page";
+    readonly happens: (write: UnarmedWrite) => Promise<unknown> | unknown;
+    readonly throughMenu?: boolean;
+  }
+> = {
+  "after the write landed": { lands: "Retry", happens: ({ answer }) => answer() },
+  "after a write that may have landed": {
+    lands: "Retry",
+    happens: ({ refuse }) => refuse(new SendStoppedError()),
+  },
+  "before the write has its own answer": { lands: "Retry", happens: () => undefined },
+  "after a write that was out for longer than a press can last": {
+    lands: "Retry",
+    happens: async ({ answer }) => {
+      await tick(ACTION_BOUND_MS + 10_000, 5_000);
+      await answer();
+    },
+  },
+  "just before the bound from the landing": {
+    lands: "Retry",
+    happens: async ({ answer }) => {
+      await tick(20_000, 5_000);
+      await answer();
+      await tick(ACTION_BOUND_MS - 5_000, 5_000);
+    },
+  },
+  "past the bound from the landing": {
+    lands: "the page",
+    happens: async ({ answer }) => {
+      await answer();
+      await tick(ACTION_BOUND_MS + 5_000, 5_000);
+    },
+  },
+  "after Dispatch refused the write": {
+    lands: "the page",
+    happens: ({ refuse }) => refuse(VERDICT),
+  },
+  "after a second write of the same control landed, the first refused": {
+    lands: "Retry",
+    happens: async ({ answer, refuse, user }) => {
+      await user.keyboard("{Enter}");
+      await refuse(VERDICT);
+      await answer();
+    },
+  },
+  "after the reader tabbed away while the write was out": {
+    lands: "the page",
+    happens: async ({ answer, user }) => {
+      await user.tab();
+      await answer();
+    },
+  },
+  "after the reader moved the focus once the write had landed": {
+    lands: "the page",
+    happens: async ({ answer }) => {
+      await answer();
+      await tick(500);
+      focusOn("Actions");
+    },
+  },
+  "after the reader pressed beside every control": {
+    lands: "the page",
+    happens: async ({ answer }) => {
+      await answer();
+      fireEvent.pointerDown(screen.getByRole("main"));
+    },
+  },
+  "after the reader left for another page": {
+    lands: "the page",
+    happens: async ({ answer }) => {
+      await answer();
+      endPressOnLeaving();
+    },
+  },
+  "after a write of a menu that gave the focus to its trigger": {
+    lands: "Retry",
+    happens: ({ answer }) => answer(),
+    throughMenu: true,
+  },
+  "after the app moved the focus at the landing": {
+    lands: "Retry",
+    happens: async ({ answer }) => {
+      await answer();
+      focusOn("Actions");
+    },
+  },
+  "after the reader typed on in the box that sent the write": {
+    from: "Title",
+    lands: "Retry",
+    happens: async ({ answer, user }) => {
+      await answer();
+      await user.keyboard("more");
+    },
+  },
+  "after a write that a box sent as the reader left it by Tab": {
+    from: "Route",
+    key: "{Tab}",
+    lands: "Retry",
+    happens: ({ answer }) => answer(),
+  },
+  "after a write of a key pressed on a control": {
+    from: "Actions",
+    key: "2",
+    lands: "Retry",
+    happens: ({ answer }) => answer(),
+  },
+  "after a write of a key pressed with the focus on the page": {
+    from: "",
+    key: "2",
+    lands: "the page",
+    happens: ({ answer }) => answer(),
+  },
+  "after a write that went straight to the store": {
+    from: "Straight",
+    lands: "Retry",
+    happens: ({ answer }) => answer(),
+  },
+  "after a quiet write": { from: "Mark", lands: "the page", happens: ({ answer }) => answer() },
+  "after a write that the page made by itself": {
+    from: "Page",
+    lands: "the page",
+    happens: ({ answer }) => answer(),
+  },
+  "in the Inbox, after the write landed": {
+    inInbox: true,
+    lands: "the page",
+    happens: ({ answer }) => answer(),
+  },
+};
+
+test.each(Object.keys(UNARMED_WRITES))(
+  "a write made with no press armed, on a page that an error replaces %s",
+  async (when) => {
+    const row = UNARMED_WRITES[when];
+    if (row === undefined) throw new Error(`no row "${when}"`);
+    const { from = "Close issue", inInbox, key = "{Enter}", lands, happens, throughMenu } = row;
+    jest.useFakeTimers();
+    const out: PromiseWithResolvers<unknown>[] = [];
+    const attempt = () => {
+      const settled = Promise.withResolvers<unknown>();
+      out.push(settled);
+      return settled.promise;
+    };
+    const next = () => {
+      const settled = out.shift();
+      if (settled === undefined) throw new Error("no write is out");
+      return settled;
+    };
+    const ui = (failed: boolean) => (
+      <Unarmed
+        attempt={attempt}
+        failed={failed}
+        inInbox={inInbox ?? false}
+        throughMenu={throughMenu ?? false}
+      />
+    );
+    const view = drawn(ui(false));
+    try {
+      const user = userOnFakeClock();
+      if (from !== "") {
+        const control =
+          screen.queryByRole("textbox", { name: from }) ??
+          screen.getByRole("button", { name: from });
+        act(() => control.focus());
+      }
+      await user.keyboard(key);
+      await tick(100, 100);
+      expect(pressOfWrite()).toBeNull();
+      expect(out).toHaveLength(1);
+      await happens({
+        answer: () => act(async () => next().resolve({ id: "saved" })),
+        refuse: (error) => act(async () => next().reject(error)),
+        user,
+      });
+      await tick(0);
+      view.rerender(ui(true));
+      const focused = document.activeElement;
+      expect(focused === document.body ? "the page" : focused?.textContent).toBe(lands);
+    } finally {
+      disarm();
+      endPressOnLeaving();
+      view.unmount();
       realClock();
     }
   }
