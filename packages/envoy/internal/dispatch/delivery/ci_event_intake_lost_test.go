@@ -370,6 +370,7 @@ func TestOtherSubjectsOfTheSharedStreamNeverReadAsAGap(t *testing.T) {
 	_, stop := r.start()
 	r.awaitBound()
 	stop()
+	r.awaitNoPull(bus.Stream, ciRigDurable)
 	const otherCI = "notifications.github.*.*.ci.merge_group.>"
 	if _, err := r.js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{
 		Durable: "other-ci", AckPolicy: natsgo.AckExplicitPolicy, FilterSubject: otherCI,
