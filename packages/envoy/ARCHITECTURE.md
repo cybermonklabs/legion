@@ -158,6 +158,7 @@ The three share one module, which pins their dependency versions, and one image;
   The session and its readers do not get it in their lists, and a reader who may not see the session gets only such files.
 
 - Stored quotes, events, deliveries, plan landings and keyed answers retain the source protection copied with their words.
+  So does the message that asks an author what a reader must know before Dispatch rewrites their question: it repeats the question, and its text alone names it (`rewrittenAsk` in `internal/dispatch/store/row_security_classes.go`).
   A carried check result takes the protection of every earlier pass of the same check at the commit it was carried from, by an edge of `check_results` to itself (`carriedPass` in `internal/dispatch/store/row_security_classes.go`).
   A trigger that derives rows from a saved row runs as its owner, so what it writes follows from that row and not from what its writer sees (the store's README, "A trigger function that touches a table with row security runs as its owner").
 
