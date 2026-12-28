@@ -27,8 +27,8 @@ const (
 // and keeps the key's recovery point naming that comment, alone or as its message too. This build
 // cannot read such a point, or one whose message no row holds, so a repeat under the same key - of
 // POST agents/{session_id}/messages, issues/{key}/messages and broadcasts, on /api/v1 and /api/v2
-// alike - answers 503 RECOVERY_UNREADABLE with no Idempotency-Replayed header, each time it is
-// repeated, keeps no answer of it in request_keys and writes nothing: the caller asks again under
+// alike - answers 503 RECOVERY_UNREADABLE with no Idempotency-Replayed header on a connection that
+// closes, each time it is repeated, keeps no answer of it in request_keys and writes nothing: the caller asks again under
 // that key until a process of the later build answers it, where a refusal it took as final would
 // have it send the post again under a new key; the same key with another body answers 422
 // KEY_REUSED and writes nothing. A point that names a message this build holds answers that

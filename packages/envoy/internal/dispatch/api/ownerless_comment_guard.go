@@ -21,6 +21,11 @@ func (s *server) refuseOwnerlessComment(route apiRoute, handler http.HandlerFunc
 		return handler
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
+		r, _, _, err := s.requestViewerOf(r)
+		if err != nil {
+			s.writeAuthenticationError(w, r, err)
+			return
+		}
 		if refusal := s.ownerlessRefusal(r.Context(), r.PathValue("id")); refusal != nil {
 			s.writeHandlerError(w, r, refusal)
 			return
@@ -124,8 +129,8 @@ func actsAsSession(r *http.Request, supplied *model.Actor) bool {
 	if !ok || human {
 		return false
 	}
-	actor, err := bearerSessionActor(r, caller, supplied)
-	return err == nil && actor.Kind == "session"
+	_, err := bearerSessionActor(r, caller, supplied)
+	return err == nil
 }
 
 func (s *server) ownerlessRefusalAfterBody(r *http.Request, requested string) error {

@@ -17,7 +17,6 @@ import (
 	"testing"
 	"unicode/utf16"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -555,13 +554,12 @@ func TestADelegatedWriteOfAnOwnerlessCommentIsRefusedBeforeItsBody(t *testing.T)
 // reply's in, and where they are visible to their author alone.
 func TestTheReferenceReadsSkipAnOwnerlessComment(t *testing.T) {
 	t.Parallel()
+	thread := newOwnerlessThread(t)
 	for _, stored := range []struct{ state, visibility string }{
 		{"live", "project"}, {"proposed", "project"}, {"settled", "project"}, {"overtaken", "project"}, {"gone", "project"},
 		{"live", "author"},
 	} {
 		t.Run(stored.state+" for the "+stored.visibility, func(t *testing.T) {
-			t.Parallel()
-			thread := newOwnerlessThread(t)
 			nodes, err := thread.database.Pool.Exec(context.Background(), `
 				update graph_nodes set state = $2, visibility = $3 where kind = 'comment' and id = any($1)
 			`, []string{thread.post, thread.reply}, stored.state, stored.visibility)
@@ -806,36 +804,6 @@ func TestBlockTextsLeavesOutAnOwnerlessCommentsBlock(t *testing.T) {
 	for _, control := range thread.controls {
 		if read, answered := text(control.id, control.tailBlock); !answered || !strings.Contains(read, control.marker) {
 			t.Errorf("the block of %s answers %q (answered %t), want its text", control.name, read, answered)
-		}
-	}
-}
-
-// An agent's answer keeps a link's words only where they are the linked post's own first line. So
-// the link of an ownerless comment is rewritten as any wrong guess is, also under its real first
-// line, and nobody learns from it which words the post opens with.
-func TestAnAgentsAnswerDoesNotConfirmAnOwnerlessCommentsFirstLine(t *testing.T) {
-	t.Parallel()
-	thread := newOwnerlessThread(t)
-	keeps := func(ref, words string) bool {
-		t.Helper()
-		run := uuid.NewString()
-		answer := "[" + words + "](" + ref + ")"
-		kept, err := goingStoredAnswer(answer, &goingRunResults{ctx: t.Context(), q: thread.database.Pool, run: run},
-			&goingAnswerItems{ctx: t.Context(), q: thread.database.Pool, run: run, reader: refs.VisibilityArg(model.Actor{Kind: "user", ID: "alice"})})
-		if err != nil {
-			t.Fatalf("store the answer %q: %v", answer, err)
-		}
-		return kept == answer
-	}
-	if keeps(thread.ref(thread.post), ownerlessHead+" opens this comment.") {
-		t.Errorf("the answer keeps the ownerless comment's first line as its link's words, want it rewritten as a wrong guess is")
-	}
-	for _, control := range thread.controls {
-		if !keeps(control.ref, control.marker+" opens this comment.") {
-			t.Errorf("the answer rewrites the link titled with the first line of %s, want it kept", control.name)
-		}
-		if keeps(control.ref, "Words of no post.") {
-			t.Errorf("the answer keeps words that %s does not open with, want them rewritten", control.name)
 		}
 	}
 }

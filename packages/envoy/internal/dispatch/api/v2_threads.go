@@ -255,7 +255,7 @@ func (s *server) requireAnsweredMessageV2(w http.ResponseWriter, r *http.Request
 	case !held:
 		s.writeHandlerError(w, r, messageMissingV2(id))
 	}
-	return err == nil && held
+	return held
 }
 
 func (s *server) getCommentV2(w http.ResponseWriter, r *http.Request) {

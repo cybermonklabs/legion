@@ -228,9 +228,69 @@ func TestASessionThatTakesOrAnswersALaterBuildsPostIsSentToThatBuild(t *testing.
 			t.Errorf("%s: request_keys keeps %d answers of 503, want none", phase, kept)
 		}
 	}
+	// The later build answered the first request and stored that answer under its key, and the client
+	// lost the response, so its repeat reaches this build. A repeat of a take replays the stored
+	// answer, which holds all of it. A repeat of an answer would read the reply's message, which this
+	// build holds once the message is here, and is sent on until then with the key as it was.
+	keyedByTheLaterBuild := func() {
+		for _, w := range writes {
+			what := "the later build stored its answer of " + w.method + " " + w.pattern
+			id, reply, key := seedRelease1Comment(t, rig.database, nil, nil), seedRelease1Comment(t, rig.database, nil, nil), uuid.NewString()
+			holdRequestKey(t, rig.database, heldKey{
+				login: brokerTestPerson, key: key, pattern: w.pattern, status: &w.taken,
+				request: jsonRequest(t, w.method, strings.NewReplacer("{id}", id, "{attempt}", "1").Replace(w.pattern), w.body,
+					map[string]string{"id": id, "attempt": "1"}),
+			})
+			kept := `{"id": "` + reply + `", "body": "An answer."}`
+			seedExec(t, rig.database, "the later build's stored answer", `
+				update request_keys set response = $2, committed_at = now() where idempotency_key = $1
+			`, key, []byte(kept))
+			keyRow := func() string {
+				t.Helper()
+				var row string
+				if err := rig.database.Pool.QueryRow(context.Background(), `
+					select to_jsonb(k)::text from request_keys k where idempotency_key = $1
+				`, key).Scan(&row); err != nil {
+					t.Fatalf("%s: read the key: %v", what, err)
+				}
+				return row
+			}
+			before := keyRow()
+			repeat := send(callers[0], w.method, w.pattern, id, w.body, key)
+			if w.stored == takes {
+				if repeat.Code != w.taken || !replayed(repeat) || repeat.Body.String() != kept {
+					t.Errorf("%s: a repeat answered status=%d header=%v body=%s, want the stored answer replayed",
+						what, repeat.Code, repeat.Header(), repeat.Body.String())
+				}
+			} else {
+				requireSentOn(what, strings.Split(w.pattern, "/")[2], reply, repeat)
+				if header := repeat.Header().Get(contracts.IdempotencyReplayedHeader); header != "" {
+					t.Errorf("%s: answered %s %q, though it replays nothing", what, contracts.IdempotencyReplayedHeader, header)
+				}
+			}
+			if after := keyRow(); after != before {
+				t.Errorf("%s: a repeat changed the key from %s to %s", what, before, after)
+			}
+			if w.stored == takes {
+				continue
+			}
+			seedExec(t, rig.database, "the two messages that a server which holds the post has", `
+				with post as (
+					insert into messages (id, author, body, target) values ($1, '{"kind":"user","id":"alice"}', $3, 'session:' || $4::text) returning id, target
+				)
+				insert into messages (id, author, body, target, in_reply_to)
+				select $2, jsonb_build_object('kind', 'session', 'id', $4::text), 'An answer.', target, id from post
+			`, id, reply, words, brokerTestSession)
+			if again := send(callers[0], w.method, w.pattern, id, w.body, key); again.Code != w.taken || !replayed(again) || !strings.Contains(again.Body.String(), reply) {
+				t.Errorf("%s: a repeat once the messages are here answered status=%d header=%v body=%s, want %d with the reply, replayed",
+					what, again.Code, again.Header(), again.Body.String(), w.taken)
+			}
+		}
+	}
 	walk("no project is private", false)
 	keyed("no project is private", callers[0])
 	keyed("no project is private", callers[2])
+	keyedByTheLaterBuild()
 	rig.makePrivate(t)
 	walk("a project is private", true)
 	keyed("a project is private", callers[0])
