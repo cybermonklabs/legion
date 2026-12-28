@@ -54,29 +54,42 @@ func newRepairFixture(t *testing.T) repairFixture {
 
 func newRepairFixtureSettlingAfter(t *testing.T, settle time.Duration) repairFixture {
 	t.Helper()
-	return newRepairFixtureWith(t, settle, nil, "")
+	return newRepairFixtureWith(t, settle, nil, "", nil)
 }
 
-func newRepairFixtureFrom(t *testing.T, settle time.Duration, specRoots string) repairFixture {
+func newRepairFixtureFrom(t *testing.T, specRoots string, documentClock *clocktest.Fake) repairFixture {
 	t.Helper()
-	return newRepairFixtureWith(t, settle, nil, specRoots)
+	return newRepairFixtureWith(t, 0, nil, specRoots, documentClock)
 }
 
 const repairRoomsNeverIdleOut = time.Duration(1<<63 - 1)
 
 func newRepairFixtureOn(t *testing.T, settle time.Duration, tracer pgx.QueryTracer) repairFixture {
 	t.Helper()
-	return newRepairFixtureWith(t, settle, tracer, "")
+	return newRepairFixtureWith(t, settle, tracer, "", nil)
 }
 
-func newRepairFixtureWith(t *testing.T, settle time.Duration, tracer pgx.QueryTracer, specRoots string) repairFixture {
+func newRepairFixtureWith(t *testing.T, settle time.Duration, tracer pgx.QueryTracer, specRoots string, documentClock *clocktest.Fake) repairFixture {
 	t.Helper()
 	database := storetest.Open(t)
 	if tracer != nil {
 		database = &store.Store{Pool: storetest.Traced(t, database.Pool, tracer, nil)}
 	}
-	documents := docs.New(docs.Deps{Store: database, Identity: headerIdentity(database), Settle: settle, RoomIdleTimeout: repairRoomsNeverIdleOut})
-	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documents) })
+	documentDeps := docs.Deps{Store: database, Identity: headerIdentity(database), Settle: settle, RoomIdleTimeout: repairRoomsNeverIdleOut}
+	if documentClock != nil {
+		if settle != 0 {
+			t.Fatalf("newRepairFixtureWith sets settle %s beside a fake document clock: a fixture on a fake settle clock runs production's settle, so leave settle zero", settle)
+		}
+		documentDeps.Clock = documentClock
+	}
+	documents := docs.New(documentDeps)
+	testcleanup.Add(t, func() {
+		if documentClock != nil {
+			_ = docstest.Shutdown(t, testwait.Context(t), documents)
+			return
+		}
+		_ = docstest.Shutdown(t, context.Background(), documents)
+	})
 	runDocumentRoomSync(t, database, documents)
 	seedPeople(t, database, "alice", "bob")
 	deps, err := NewDeps(DepsInput{
@@ -92,7 +105,7 @@ func newRepairFixtureWith(t *testing.T, settle time.Duration, tracer pgx.QueryTr
 	}
 	mux := http.NewServeMux()
 	served := register(mux, t.Context(), deps)
-	registerQuietServer(t, database, served, documents)
+	registerQuietServerUntil(cleanupsOf(t), database, served, documents, documentClock, nil, false)
 	testcleanup.Add(t, served.waitBackground)
 	return repairFixture{handler: mux, database: database, documents: documents, deps: deps, served: served}
 }
@@ -246,7 +259,7 @@ func TestTheIssueAskRepairRunsItsFirstLeasedPassWhenItsLoopStarts(t *testing.T) 
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		RunIssueAskRepair(ctx, f.deps, leases, time.Minute)
+		RunIssueAskRepair(ctx, f.deps, leases, time.Minute, 0)
 	}()
 	testwait.Eventually(t, "the first pass to take the issue ask repair lease", func() bool {
 		held, err := duty.LeaseHeld(ctx, f.database.Pool, IssueAskRepairLease)
@@ -920,16 +933,18 @@ func TestTheBlockIndexAfterTheBootRepairIndexesAClosedIssuesDocument(t *testing.
 
 	leases := storetest.Leases(t, f.database.Pool)
 	loopCtx, stopLoop := context.WithCancel(ctx)
+	wake := make(chan struct{}, 1)
 	loopDone := make(chan struct{})
 	go func() {
 		defer close(loopDone)
-		f.documents.RunBlockIndexReconciliation(loopCtx, leases)
+		f.documents.RunBlockIndexReconciliationOnWake(loopCtx, leases, wake)
 	}()
 	defer func() {
 		stopLoop()
 		<-loopDone
 	}()
 	testwait.UntilPolling(t, 20*time.Millisecond, "the block-index loop to index the closed issue's document, with no document owed (its indexed version and the count owed)", func() (string, bool) {
+		signal(wake)
 		var indexed *int
 		var owed int
 		if err := f.database.Pool.QueryRow(ctx, `
@@ -970,7 +985,7 @@ func TestTheBlockIndexAfterTheBootRepairIndexesAClosedIssuesDocument(t *testing.
 		if !ok {
 			t.Fatalf("%s is no reference", reference)
 		}
-		node, found, err := refs.Node(ctx, f.database.Pool, model.Actor{}, "block", text.TargetID(ref), true)
+		node, found, err := refs.Node(ctx, f.database.Pool, model.ServerReader, "block", text.TargetID(ref), true)
 		if err != nil || !found || node.BlockID != block.ID {
 			t.Fatalf("%s resolves to %#v, found %v (%v), want block %s", reference, node, found, err, block.ID)
 		}

@@ -64,6 +64,43 @@ func TestAReviewerWaitingAtA64DigitHeadOpensTheRoundOfAPodBelowTheSHA256ReviewHe
 	}
 }
 
+func TestAReviewerRefusedAtA64DigitHeadGetsTheRoundOfItsPod(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		digits int
+		opens  bool
+	}{
+		{name: "a 64-digit head", digits: 64, opens: true},
+		{name: "a 40-digit head", digits: 40},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPodUpdateRigWith(t, podUpdateRigOptions{pod: podFacts{made: madeAt(api.DaemonAPISHA256ReviewHeads() - 1)}},
+				readyWorker(claim.RoleImplementer), readyWorker(claim.RoleReviewer))
+			rig.goneRefused(rig.refuseLaunches(), claim.RoleReviewer, podUpdatePod, false)
+			claims, err := snapshotClaims(rig.ctx, rig.st, rig.sup.project)
+			if err != nil {
+				t.Fatalf("read the claims for the sweep: %v", err)
+			}
+			reviewer := slices.IndexFunc(claims, func(c supervise.Claim) bool { return c.Role == claim.RoleReviewer })
+			claims[reviewer].ReviewLaunchHead = strings.Repeat("c", tc.digits)
+
+			rig.s.reconcilePodUpdates(rig.ctx, claims)
+
+			if !tc.opens {
+				rig.sweepsSettled(1)
+				rig.wantNoRound("a sweep while the reviewer waits at " + tc.name)
+				return
+			}
+			c := rig.awaitRound(claim.RoleImplementer, podUpdateRound)
+			if want := sha256ReviewHeadsFakeReason(podUpdatePod); c.UpdateReasons != want {
+				t.Errorf("the round records the reasons %q, want %q", c.UpdateReasons, want)
+			}
+		})
+	}
+}
+
 func TestABootReadingGivesAPodBelowTheSHA256ReviewHeadsEntryTheReviewersWait(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRigWith(t, podUpdateRigOptions{pod: podFacts{made: madeAt(api.DaemonAPISHA256ReviewHeads() - 1)}})
