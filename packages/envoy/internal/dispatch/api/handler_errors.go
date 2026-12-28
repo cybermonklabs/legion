@@ -185,6 +185,10 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	}
 	documentCode, documentError := documentErrorCode(err)
 	switch {
+	case errors.Is(err, docs.ErrCommitUnanswered):
+		writeError(w, r, documentCode, docs.ErrCommitUnanswered.Error())
+		s.logHandlerError(r, slog.LevelWarn, "dispatch: API document commit got no answer", err)
+		return
 	case documentError && documentCode == apicode.DocServiceUnavailable:
 		writeError(w, r, documentCode, docs.ErrServiceUnavailable.Error())
 		return

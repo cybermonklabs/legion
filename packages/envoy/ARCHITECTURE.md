@@ -64,6 +64,8 @@ The three share one module, which pins their dependency versions, and one image;
   The lock key is `hashtext` of the room, the key the build before takes, so the writers of both builds exclude each other.
   A transaction lock passes on at the commit, so a writer's versions are in flight on its room's cursor across the commit, and a decision under the document's lock waits until every recording lands or drops; each recording keeps the cursor that received it, including one transferred from a load.
   A room's batch sends its writes before it takes its room's state, since a write can wait for a lock for much longer than the commit's bound, up to the role's statement timeout, and a stopping process needs the state to close the room's sockets; the batch holds the state for its commit alone, under a bound of its own, so a dead connection cannot keep it.
+  The commit of an API write or a settlement that changes a document has a bound too, longer than the batch's: Postgres frees the document's lock at the commit, but the next writer in the process waits for the outcome, so a commit whose answer is lost would hold that document for as long as its request lives.
+  Past the bound the outcome is unknown: the write's answer says that it may be stored, and the room loads again from the stored rows, which hold the truth.
 
 - A setting is a row in its `cmd/dispatch/settings_<feature>.go`, never an `os.Getenv`: the configuration reference is generated from that table.
 

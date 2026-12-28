@@ -317,6 +317,7 @@ go_test(
         "deleted_socket_test.go",
         "delivery_record_test.go",
         "disconnect_settlement_test.go",
+        "document_commit_timeout_test.go",
         "document_copy_plain_test.go",
         "document_copy_test.go",
         "dropped_refusal_test.go",

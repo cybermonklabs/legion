@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A document whose write lost its database connection during the save no longer blocks the
+  document's other writers in that process until the first request ends, which could take up to
+  10 minutes. Dispatch now waits 10 seconds for the answer of such a commit. Then the write is
+  answered `503 DOC_SERVICE_UNAVAILABLE` with a message saying that it may be stored, and the room
+  loads the document again from the stored rows. A repeat of the write under the same
+  `Idempotency-Key` stores nothing twice.
+time: 2026-12-28T07:00:00Z
+custom:
+    Issue: document-commit-limit
