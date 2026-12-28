@@ -52,6 +52,9 @@ The `DISPATCH_POOL_SIZE_*` settings are optional, and only for pools the process
 When neither `NATS_URLS` nor `DISPATCH_NATS_DISABLED=1` is set, Dispatch reads the NATS address
 from `envoy.natsUrls` in `${XDG_CONFIG_HOME:-~/.config}/legion/envoy.json`, the file agents use,
 whatever that file's `envoy.enabled` says, so set one of them explicitly.
+With NATS on, set `ENVOY_MACHINE_ID` to the machine id Dispatch's NATS grant is built for: the hub's `dispatchMachineId` user or the broker's `dispatch/<machine id>` entry, which is its listener's machine id, and envoy-infra's `gcp:Dispatch` and `aws:Dispatch` set it only with `ownReplyInbox`.
+Unset, Dispatch starts and sends each event by a single publish, with no fast batch, and takes the answers under `_INBOX.`; it logs one Warn line, and `/healthz` reports `outbox_one_at_a_time` `true`.
+Against a NATS server that grants nothing, any id serves that holds no wildcard, space, percent sign, double quote or character that does not print, such as a control character or U+200B, and no byte that is not UTF-8, and whose durable name `listener-<machine id>` is within NATS's 255-byte limit; Dispatch refuses any other id at startup, and `envoy-dispatch config check` and `migrate` refuse it too.
 A Dispatch that reaches NATS only through a SOCKS5 proxy, such as a tailnet sidecar's, sets
 `ENVOY_NATS_SOCKS5_PROXY` to the proxy's `host:port` (for example `127.0.0.1:1055`) with
 `ENVOY_ALLOW_REMOTE_NATS=1`, and every NATS connection then goes through the proxy, which is
@@ -513,7 +516,7 @@ order:
 
 - `migration <version>_<name>` for each migration of the image the database has not recorded.
 - `pass <name>` for each required release pass not yet finished ([Migrations](#migrations)):
-  `pass issue-last-event-fill`, `pass version-counts-fill`, `pass task-run-starts-fill` and
+  `pass issue-last-event-fill`, `pass version-counts-fill` and
   `pass decisions-phase-1` (while this build's receipt is missing),
   `pass parent-status-repair` (with a project in
   `DISPATCH_PARENT_STATUS_RULE_PROJECTS`, while this build's receipt is missing) and
@@ -539,26 +542,80 @@ A server with the step off serves before six optional indexes are built, by its 
 ([Migrations](#migrations)), so until one read finds nothing missing its `/readyz` reads the
 release prerequisites on the server's shared pool, within one second, and answers `503` naming
 what is missing as the list above does (`migration <version>_<name>` for each optional index not
-yet built), or naming only `database` when that read fails.
-After the gate opens, or after that first `200` of a server with the step off, `/readyz` answers
-`200` with `{"ready":true,"missing":[]}` when Postgres answers a ping on a dedicated health
-connection within one second, and `503` with `"missing":["database"]` otherwise. It does not
-check the release prerequisites again, and neither NATS nor the file store decides readiness.
+yet built), or `database` when that read fails, with `outbox_inbox` beside either while the
+outbox's reply path is not ready.
+After the gate opens, or once that read of a server with the step off finds nothing missing,
+`/readyz` answers `200` with `{"ready":true,"missing":[]}` when Postgres answers a ping on a
+dedicated health connection within one second and the outbox's reply path is ready, and `503`
+otherwise, with `missing` naming each part that is not: `database`, `outbox_inbox` or both. It
+does not check the release prerequisites again, and the file store does not decide readiness.
+NATS decides it only through the outbox's reply path: the outbox's own connection, its inbox and
+the subscription under that inbox that hears the stream's answers, which Dispatch's grant for
+`ENVOY_MACHINE_ID` admits. With that setting unset, the inbox is under `_INBOX.`, which the grant
+admits too, and the outbox sends no fast batch. `/readyz` reads the reply path's state directly, with
+no cache, so it answers without waiting on NATS. Once the NATS server has confirmed the
+subscription, the server stays ready for the life of its process, whatever the subscription does
+later. Until then, a refusal makes the server not ready, also after its connection ends, and
+`missing` names `outbox_inbox`. With no refusal, a subscription sent and not yet confirmed is not
+ready, and one not yet sent, as while NATS is down, is ready. While the inbox is refused, the outbox sends nothing. After a refusal, the outbox's
+connection reconnects by itself once the grant admits the inbox, and the outbox sends again once
+the subscription is confirmed after that reconnect.
+
+So a release whose grant lacks the inbox never becomes ready, while a grant withdrawn from running
+servers stops their outboxes and leaves them serving: their events wait in Postgres.
+Neither probe's status shows that second case. `/healthz` names the refusal in `outbox_inbox_refused`, and each server
+writes one line at `ERROR` the first time the NATS server refuses the inbox after each connect:
+
+```text
+level=ERROR msg="dispatch outbox: the server refused the outbox's inbox" inbox=<subscription> reason=<the NATS server's refusal>
+```
+
+Alert on the message of that line.
+
+A NATS that is down, unreachable or reconnecting, or a connection that NATS closed, leaves
+readiness as it was once the subscription was confirmed or refused, so an outage takes no confirmed
+server out of service.
+During an outage the deploy order is the only guard against a release whose grant lacks the
+outbox's inbox: a server that cannot reach NATS has sent no subscription and serves. A server
+started during the outage is not ready until its first confirmation after NATS returns.
 
 Use `GET /healthz` for dependency and build diagnostics. Before a step-on server opens
 application routes, `/healthz` and those routes answer `503 NOT_READY`, a body with none of the
-fields below; `/readyz` says why. After that, `/healthz` answers `200` when Postgres answers:
+fields below; `/readyz` says why. After that, `/healthz` answers `200` when Postgres answers and
+the outbox's reply path is ready, as `/readyz` reads it:
 
 ```json
-{"ok":true,"db":true,"nats":null,"missing_streams":null,"files":null,"signin":null,"service_tokens":null,"github":null,"commit":null,"fleet_commit":null,"schema_version":121,"outbox_publisher":false}
+{"ok":true,"db":true,"nats":null,"outbox_nats":null,"outbox_inbox":null,"outbox_inbox_refused":null,"outbox_one_at_a_time":null,"missing_streams":null,"files":null,"signin":null,"service_tokens":null,"github":null,"commit":null,"fleet_commit":null,"schema_version":121,"outbox_publisher":false}
 ```
 
-- `ok` is whether this server can serve requests, the same as `db`.
+- `ok` is whether this server can serve requests: `db` is true and the outbox's reply path is
+  ready, as `/readyz` reads it. `envoy-infra`'s `gcp:Dispatch` readiness probe without
+  `migrateStep`, `aws:Dispatch`'s load balancer target group, the Compose health check and its
+  auto-deployer read this status, so while NATS is up a release whose grant lacks the outbox's
+  inbox does not pass them.
 - `db` is whether Postgres answered within two seconds. When it does not, the answer is `503` with
   `db: false`.
 - `nats` is whether NATS is connected, or `null` when NATS is turned off. A server serves while NATS
   is down, so it never decides `ok` or the status, and a NATS that stops answering without closing
   the connection reads `false` within three seconds.
+- `outbox_nats` is whether the outbox's own NATS connection is connected, or `null` when NATS is
+  turned off. It never decides `ok`, the status or readiness. A process that does not run the
+  [`worker` role](#roles) opens no such connection: this field and the three below are
+  `null` there, and neither of its probes depends on the outbox's inbox.
+- `outbox_inbox` is the state of the subscription under the outbox connection's inbox since that
+  connection last connected: `not_subscribed` (no connection, or a subscription not yet sent),
+  `pending` (sent and not yet confirmed), `confirmed` or `refused`, or `null` when NATS is turned
+  off. It decides `ok` and readiness only while no outcome has settled, when `pending` is not
+  ready.
+- `outbox_inbox_refused` is the server's refusal of that subscription while a refusal is the last
+  settled outcome, or `null` otherwise and when NATS is turned off. While it is set, the outbox
+  sends nothing, and a server whose subscription was never confirmed answers `503` on `/healthz`,
+  with `ok: false`, and on `/readyz`; one confirmed before keeps answering `200` on both. A
+  connection that is lost, reconnecting or closed neither sets nor clears it: only a confirmation
+  after the connection has connected again clears it.
+- `outbox_one_at_a_time` is `true` while the outbox sends one publish at a time, with no fast batch, by
+  its own settings: `ENVOY_MACHINE_ID` is unset, or `DISPATCH_OUTBOX_LANE_WINDOW` is `1` or `2`. It is `null`
+  when NATS is turned off.
 - `missing_streams` is `[]` if the last stream read found `ENVOY_NOTIFICATIONS` and `["ENVOY_NOTIFICATIONS"]` if it confirmed the stream was missing.
   It is `null` when presence is unknown or NATS is turned off.
   It reports a cached result and does not decide `ok` or the status.
@@ -713,7 +770,7 @@ counts.
 ## Metrics
 
 `GET /metrics` needs no credential either, so whoever reaches the server's HTTP port can read it.
-It serves counters and gauges in the Prometheus text format.
+It serves counters, gauges and histograms in the Prometheus text format.
 `envoy_dispatch_outbox_publish_failures_total` counts each destination of an event publish that
 was not reached, labelled `reason`. `denied` is a publish NATS refused under the server's own
 grant, `refused` one NATS refuses however often it is retried,
@@ -731,6 +788,19 @@ here rather than with the failures above, and its event's back-off is logged at 
 (`dispatch outbox: event waits for its role's holder`). An expired copy held in these states is
 counted here too, and logged at INFO (`dispatch outbox: an expired copy waits for its role's
 holder`). An event that reaches the dead-letter threshold logs at ERROR however it was held.
+
+`envoy_dispatch_outbox_send_seconds` is a histogram, with no label, of the seconds from each acknowledged publish of the outbox's NATS client, to a topic or to a session's subject, to its answer, leaving out role forwards: a one-at-a-time publish counts once, and a fast batch counts twice, its first message and its commit.
+Its buckets run from 1 ms to 50 ms, each at most 1.25 times the one below, and are coarser above, so its median reads the round trip to NATS.
+`envoy_dispatch_outbox_windows_total` counts each run of one owner's topic publishes the outbox handed to a JetStream fast batch, labelled `outcome`: `batch` where the batch covered the run whole, `stopped` where it stopped or went unanswered part-way with some of it sent, and `one_at_a_time` where none of it was sent.
+`DISPATCH_OUTBOX_LANE_WINDOW` sets how many publishes a run holds: a whole number from 1 to 1000, default 200. While `ENVOY_MACHINE_ID` is unset, every publish goes alone, whatever this setting says.
+`1` sends one publish at a time and hands nothing to a batch; a window of `2` also never batches because a batch requires at least three sends; a value outside the permitted range refuses startup.
+A stopped run's rest goes again at once, one publish at a time.
+So does every event that may have been sent before, which is each one numbered no higher than the last event the server read once it had taken the publisher hold and each one it sent and has not marked published: on a stream with more than one copy a fast batch counts as stored a message the stream has not committed yet, where a single publish answers that it is still in process and the outbox backs it off.
+In a run that went unanswered on a live connection, the first event the stream did not confirm backs off with one attempt counted, and the events behind it wait for it.
+Only a lost connection or a stopped pass releases a run's unconfirmed events to go again on the next scan with no attempt counted.
+After a take of the publisher hold, the events up to that last one go one publish at a time, and higher-numbered events go in runs again.
+`one_at_a_time` means none of the run was sent, whether a gate or a pre-send refusal stopped it.
+When the stream or its server disallows fast batches, the outbox logs `dispatch outbox: the stream takes no fast batch, so each lane sends one publish at a time` at WARN once, then `dispatch outbox: the stream takes fast batches again` once a batch goes whole.
 
 A comment's mention waits until every earlier event of its issue that its recipient may take first
 has been published, so the recipient takes them in order. The recipient is the mentioned session,
@@ -1107,9 +1177,11 @@ first; Dispatch checks the first for you.
   more: beside a running server whose keys it does not share, it logs why, finishes the requests
   it is answering, and exits 1.
 - **Give every server the same embedder settings.** Each stored vector records the embedder that
-  made it, and each server drops the vectors another embedder made and embeds that text again, so
-  two servers set up differently keep replacing each other's work. A rollout that changes the
-  settings settles once the last old server stops. For the same reason, a new model on Azure goes
+  made it, and the servers work for one embedder at a time. It stays the active one for as long as
+  any live server carries it, one without the `worker` role included. A `worker` with other settings
+  drops no vector and embeds nothing, so after a change of the settings the embedding queue can wait
+  until the last server with the old settings stops. Then the new embedder becomes active, drops the
+  vectors of the old one and embeds their texts again. For the same reason, a new model on Azure goes
   under a new deployment name: the name, not the model, tells the vectors apart.
 - **Every migration leaves the version before it able to read and write the database**
   ([Migrations](#migrations)), because a rolling update runs both versions against the one
@@ -1255,7 +1327,7 @@ On `envoy-infra`'s `gcp:Dispatch`, the input `roles` renders one Deployment for 
 Every role serves `GET /healthz`, `GET /livez` and `GET /metrics`, and runs the `listener hub`, `room sync`, `schema installer`, `startup announcer`, `pprof`, `NATS stream presence`, `GitHub call receipts`, `caller shares` and `GitHub rate publisher` jobs.
 Send document socket requests to processes that include `rooms`, and every other application request to processes that include `api`.
 The keyword fill and the BM25 counts fill run in `api` because they pause on the answer latency that their own process's routes record.
-The search word counts' walk does not pause, so it runs in `worker`, on a lease caller of its own.
+The search word counts' walk does not pause, so it runs in `worker`, as the job `search word counts walk`, on a lease caller and under a lease of its own, `search-word-counts-fill`.
 The job table in `packages/envoy/cmd/dispatch/roles.go` says which roles start each job, and configuration can still leave a job idle: a merge window job with no repository named, or a GitHub job with no App key.
 At boot, `dispatch: roles` logs the selected roles, the sizes of their configurable pools, the total `connections`, the declared `lease_callers` and the `process` ID.
 Once the registry admits the process, `dispatch: jobs` lists the jobs that started, without those its configuration leaves idle.
@@ -1451,16 +1523,20 @@ files and configuration that its servers will use:
    the server does at startup, it reads a removed setting set to an empty value as unset. It
    ignores every other environment variable.
 2. Run `envoy-dispatch migrate` before rolling out the new servers. It checks the configuration
-   again and applies pending migrations. It refuses a `text_trees` that a rollback left a plain
+   again, as `config check` does, with one difference: it names each `DISPATCH_` setting it does
+   not know in a `WARN` line, by its name alone, and goes on, so a deployment can set a name before
+   the release that reads it. Every other problem, a removed or invalid setting among them, still
+   stops it before it opens the database, and `config check` still exits nonzero on an unknown
+   setting. Then it applies pending migrations. It refuses a `text_trees` that a rollback left a plain
    table under its recorded partitioning migrations, printing the recovery, and makes this build's
    display-tree partition of `text_trees`, logging a failure without failing. It then runs the
    release passes in this order: the `issue_last_event` fill, the `artifact_version_counts` fill,
-   the readable task-run starts fill, the decisions step's first phase, the parent status repair
+   the decisions step's first phase, the parent status repair
    (with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`), the project owners pass, and the
    dashboard assets' publication and pruning. It logs how many asks are outside the anchor
    artifact index, zero included. After the release passes, it builds the
    search indexes where any is missing and the search table holds at most 64 MiB, and otherwise
-   leaves them to the new servers, which build them in the background once they are ready; a
+   leaves them to the new worker processes, which build them in the background once they are ready; a
    failed build is logged and does not fail `migrate`. A failed migration, pass, count,
    publication or prune exits nonzero, so do not roll out the image if it fails. It registers no
    serving process and announces no build.
@@ -1535,10 +1611,6 @@ What the release passes leave, and how each one fails:
   the fill changes no answer. No table can say when the fill is done, because a document made
   later with no version also has no stored count, so the pass records a receipt in
   `release_pass_receipts` for this build, as the decisions step's first phase does.
-- The readable task-run starts fill records, for each plan task in a stored document version,
-  the first version of its current run in `artifact_version_forms.task_run_starts`.
-  It defers unreadable versions and records a `task-run-starts-fill` receipt in
-  `release_pass_receipts` for this build, including when nothing was owed.
 - The decisions step's first phase records a receipt in `release_pass_receipts`, keyed by the pass
   and this build: the stamped commit, or the executable's hash in a build that was not stamped.
   It records the receipt even when nothing was owed. Readiness reads this build's receipt, not
@@ -1650,6 +1722,9 @@ server that takes over after another dies starts from what is left.
   ([The parent status repair](/legion/dispatch/server/processes/#parent-status-repair)); one
   closed after this run waits for the next start of a server whose roles include `worker` or the
   next `migrate` run.
+
+An upgrade can remove or rename a table or column.
+Saved SQL, your own database tools and a secrets broker that uses Dispatch's tables are not checked and can break.
 
 A new version rolls into the running one: every migration Dispatch ships is written to leave the
 version before it able to read and write the database, so both can run against it while the roll

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"log/slog"
 	"slices"
@@ -38,15 +39,17 @@ func (r streamPresenceReads) StoredMessageExists(ctx context.Context, seq uint64
 }
 
 type presenceObserver struct {
-	relays  *sessionRelays
-	reads   presenceReads
-	logger  *logging.Logger
-	state   bus.StreamPresence
-	present map[uint64]struct{}
+	relays   *sessionRelays
+	reads    presenceReads
+	logger   *logging.Logger
+	state    bus.StreamPresence
+	present  map[uint64]struct{}
+	clock    clock.Clock
+	walkHeld bool
 }
 
 func startPresenceObserver(ctx context.Context, relays *sessionRelays, reads presenceReads, clk clock.Clock, interval time.Duration, logger *logging.Logger) (done <-chan struct{}) {
-	o := &presenceObserver{relays: relays, reads: reads, logger: logger, present: map[uint64]struct{}{}}
+	o := &presenceObserver{relays: relays, reads: reads, logger: logger, present: map[uint64]struct{}{}, clock: clk}
 	ended := make(chan struct{})
 	ticks := clock.NewTicker(clk, interval, false)
 	go func() {
@@ -67,6 +70,7 @@ func startPresenceObserver(ctx context.Context, relays *sessionRelays, reads pre
 }
 
 func (o *presenceObserver) cycle(ctx context.Context) {
+	o.walkExpiry(ctx)
 	state, err := o.reads.StreamPresence(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -113,6 +117,17 @@ func (o *presenceObserver) cycle(ctx context.Context) {
 		o.relays.presenceRemoved(state.StreamID, seq)
 	}
 	o.relays.outcomes().presenceBacklog(len(queue) - read)
+}
+
+func (o *presenceObserver) walkExpiry(ctx context.Context) {
+	err := o.relays.walkExpiry(ctx, cmp.Or[clock.Clock](o.clock, clock.Real()).Now())
+	if ctx.Err() != nil {
+		return
+	}
+	if err != nil && !o.walkHeld {
+		o.logger.Warn("expiry walk stopped early because a read or write it needs failed; each cycle goes on from the last message whose recipients are all recorded", slog.String("error", err.Error()))
+	}
+	o.walkHeld = err != nil
 }
 
 func (m *sessionRelays) presenceSweep(streamID string, firstSeq uint64) []uint64 {
