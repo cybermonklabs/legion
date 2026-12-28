@@ -21,7 +21,10 @@ export function startStubProxy(answer: (connect: number) => StubProxyAnswer): St
   const answerConnect = (socket: Socket<Link>, target: string): void => {
     connects.push(target);
     const given = answer(connects.length);
-    if (given === "hold") return;
+    if (given === "hold") {
+      socket.data.head = "";
+      return;
+    }
     if (given === "open-then-close") {
       socket.data.tunnel = true;
       socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
