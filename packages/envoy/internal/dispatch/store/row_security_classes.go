@@ -50,6 +50,10 @@ type RowSecurityParent struct {
 	// Lookup follows from On, and lets an index find the rows that a changed parent names. The propagation and CopyKeys add
 	// it, and no stamp does.
 	Lookup string
+	// Value is the SQL text over row t by which the row finds its parent, where nothing else joins the two and another
+	// transaction can be storing the parent. The stamp takes a shared lock on it before it looks, and the insert of the
+	// parent takes the lock alone (ValueLockTriggerSQL), so the later of the two sees the row of the other.
+	Value string
 	// Awaited is the SQL condition over row t under which it copies one row of Table. While that row is missing, the words
 	// of its pull requests count as not read, so the edge is Late too.
 	Awaited string
@@ -149,6 +153,10 @@ type RowSecurityTable struct {
 	// its keys on at its insert alone, along the edges that are Late, and a stamp takes no lock that only orders it with
 	// a change of those keys.
 	FixedKeys string
+	// LeavesUnfilled keeps an insert from stamping a row without keys whose table's fill has not started. That fill reaches
+	// the row, since it waits for every transaction that wrote before it started. It cannot see one that has only read, so a
+	// repeatable read writer could miss the start, and none may insert into a table with this field.
+	LeavesUnfilled bool
 	// GenericPlanStamp sets plan_cache_mode = force_generic_plan on the stamp only where a measurement requires it.
 	GenericPlanStamp bool
 	// GenericPlanPropagation sets plan_cache_mode = force_generic_plan on the propagation only where a measurement requires it.

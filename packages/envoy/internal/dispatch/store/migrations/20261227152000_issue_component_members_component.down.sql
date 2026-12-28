@@ -1,2 +1,2 @@
--- pgmigrate:non-transactional
-drop index concurrently if exists public.issue_component_members_component;
+set local lock_timeout = '500ms';
+drop index public.issue_component_members_component;

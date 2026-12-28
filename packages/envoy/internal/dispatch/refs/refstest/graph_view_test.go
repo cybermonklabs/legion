@@ -52,9 +52,9 @@ func graphViewTestWrapper(body string) string {
 		return `(CURRENT_USER <> 'dispatch_app'::name OR
 			CASE ` + end + `_kind WHEN 'issue'::text THEN EXISTS (
 				SELECT 1 FROM issues source_row WHERE source_row.key = g.` + end + `_id)
-			ELSE true END) AND COALESCE((SELECT true FROM graph_nodes endpoint
+			ELSE true END) AND (CURRENT_USER <> 'dispatch_app'::name OR COALESCE((SELECT true FROM graph_nodes endpoint
 			WHERE endpoint.kind = g.` + end + `_kind AND endpoint.id = g.` + end + `_id),
-			CURRENT_USER <> 'dispatch_app'::name OR NOT dispatch_graph_node_recorded(` + end + `_kind, ` + end + `_id))`
+			NOT dispatch_viewer_graph_node_recorded(` + end + `_kind, ` + end + `_id)))`
 	}
 	return ` SELECT from_kind,
     from_id,
@@ -153,6 +153,8 @@ func TestGraphViewArmsRejectUnknownShapes(t *testing.T) {
 		"unknown guards":         wrapped[:wrapperWhere] + " WHERE true;",
 		"unknown reader":         graphViewTestEveryProjectWrapper(strings.Replace(graphViewTestSource, "AS dependency_kind", `AS "?column?"`, 1), "dispatch_viewer_open"),
 		"wrong guarded endpoint": strings.Replace(wrapped, "endpoint.id = g.to_id", "endpoint.id = g.from_id", 1),
+		"lookup before the role": strings.Replace(wrapped, "CURRENT_USER <> 'dispatch_app'::name OR COALESCE(", "COALESCE(", 1),
+		"no presence probe":      strings.Replace(wrapped, "NOT dispatch_viewer_graph_node_recorded(to_kind, to_id)", "true", 1),
 		"extra wrapper clause":   strings.TrimSuffix(wrapped, ";") + " LIMIT 1;",
 		"extra statement":        wrapped + " SELECT 1;",
 		"unclosed wrapper":       strings.Replace(wrapped, ") g\n", " g\n", 1),

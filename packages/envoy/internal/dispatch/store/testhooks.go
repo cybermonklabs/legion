@@ -31,6 +31,21 @@ func RetiredIndexRebuildsForTest() []string {
 	return statements
 }
 
+// StagingLookupForTest is the lookup of a batch by its first members, as the file of merge_bot_member_keys gives it.
+func StagingLookupForTest() (string, error) {
+	file, err := migrationFiles.ReadFile("migrations/20261225193811_merge_bot_member_keys.up.sql")
+	if err != nil {
+		return "", err
+	}
+	var statement strings.Builder
+	for line := range strings.Lines(string(file)) {
+		if text, given := strings.CutPrefix(line, "--   "); given {
+			statement.WriteString(text)
+		}
+	}
+	return statement.String(), nil
+}
+
 func (s *Store) SetLockingRetryBudgetForTest(budget time.Duration) { s.locking.RetryBudget = budget }
 
 // KeyedTablesForTest lists the tables of RowSecurityClasses whose rows store protection keys. A partition's rows are
@@ -87,6 +102,37 @@ func (s *Store) MisKeyedRowsForTest(ctx context.Context, tables ...string) ([]st
 		return nil, err
 	}
 	return found, nil
+}
+
+// apartFromItemSQL finds each commit and claim that a source of a pull request stores now and its item does not hold. A mark
+// says that a settlement still owes it. A row about the pull request takes its keys from the item alone, so beside such a gap
+// it holds just what a fresh stamp gives it, and holds it wrongly.
+const apartFromItemSQL = `
+	with named (source, repo, number, head_sha, head_ref, read_via) as (
+		select 'pull_request_heads', regexp_replace(lower(h.repo), '\.git$', ''), h.number, lower(h.head_sha), coalesce(h.head_ref, ''), regexp_replace(lower(coalesce(h.read_via, '')), '\.git$', '')
+		from pull_request_heads h where h.head_sha <> ''
+		union all
+		select 'pull_request_former_heads', regexp_replace(lower(f.repo), '\.git$', ''), f.number, lower(f.head_sha), null, null from pull_request_former_heads f where f.head_sha <> ''
+	), apart as (
+		select format('the item of %s#%s holds no commit %s, which %s names', n.repo, n.number, n.head_sha, n.source) as said, n.repo, n.number from named n
+		where n.repo <> '' and n.number > 0 and not exists (select from pull_request_item_heads i where i.repo = n.repo and i.number = n.number and i.head_sha = n.head_sha
+			and i.head_ref = coalesce(n.head_ref, i.head_ref) and i.read_via = coalesce(n.read_via, i.read_via))
+		union all
+		select format('the item of %s#%s holds the claims %s, and its sources give %s', i.repo, i.number, held.claims, given.claims), i.repo, i.number from pull_request_items i
+		cross join lateral pull_request_item_claims(i.repo, i.number) c
+		cross join lateral (select concat_ws(' ', i.item_claim_issue_keys, i.item_claims_unread, i.item_own_claimed, i.item_words_unread) as claims) held
+		cross join lateral (select concat_ws(' ', c.issue_keys, c.unread, c.own_claimed, c.words_unread) as claims) given
+		where held.claims <> given.claims
+	)
+	select said from apart where not exists (select from pull_request_item_claim_marks m where m.repo = apart.repo and m.number = apart.number) order by said limit 5`
+
+// ItemsApartFromTheirSourcesForTest describes at most five commits and claims that no item holds and that no mark owes it.
+func (s *Store) ItemsApartFromTheirSourcesForTest(ctx context.Context) ([]string, error) {
+	rows, err := s.Pool.Query(ctx, apartFromItemSQL)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
 func rowSecurityExpectedKeyDifferenceSQL(metadata RowSecurityMetadata) string {

@@ -12,8 +12,17 @@ type repositoryLink struct {
 	repository string // SQL of the repository in lower case
 	held       string // the condition of a row that counts, "" where each does
 	// The index of repository and project over the rows that count. A table without one is small, or an index holds the
-	// few of its rows that count.
+	// few of its rows that count. The index of a relation of smallTableIndexFiles has no migration of its own.
 	index, migration string
+}
+
+func (l repositoryLink) tableIndex() tableIndex {
+	table, alias, _ := strings.Cut(strings.TrimPrefix(l.rows, "public."), " ")
+	column := func(sql string) string { return strings.ReplaceAll(sql, alias+".", "") }
+	return tableIndex{
+		table, l.index, "((" + column(l.repository) + "), (" + column(l.project) + "))\n    where " + column(l.held),
+		"Whether a hidden project names a repository must take one search of public." + table + ", however many rows name it.",
+	}
 }
 
 // issueProject is the project of the issue that key names. A key begins with the key of its project
@@ -53,7 +62,7 @@ var (
 		},
 		repositoryLink{
 			rows: "public.delivery_pull_requests naming_delivery", project: issueProject("naming_delivery.issue_key"), repository: "lower(naming_delivery.repo)",
-			held: "naming_delivery.issue_key is not null", index: "delivery_pull_requests_repo_project", migration: "20261227134621",
+			held: "naming_delivery.issue_key is not null", index: "delivery_pull_requests_repo_project",
 		},
 		// A close and its head mostly spell the repository alike. The first lookup then spares the second, which reads each
 		// head of the repository.
@@ -92,7 +101,7 @@ var (
 		repositoryLink{
 			rows: "public.issue_external_links naming_link", project: issueProject("naming_link.issue_key"), repository: gitHubRepositoryOfLink("naming_link.url"),
 			held:  gitHubRepositoryOfLink("naming_link.url") + " is not null",
-			index: "issue_external_links_repository_project", migration: "20261227134624",
+			index: "issue_external_links_repository_project",
 		},
 	)
 )
@@ -273,31 +282,21 @@ func viewerRepositoriesDownSQL() string {
 	return "drop function public." + viewerClosedRepositories + "();\ndrop function public." + viewerHiddenNamedRepositories + "();\n"
 }
 
-// RepositoryLinkIndexMigrations renders the indexes that the lists and the links of an item read, each in a migration of
-// its own.
+// RepositoryLinkIndexMigrations renders the indexes of repository and project of the large relations, each in a migration
+// of its own.
 func RepositoryLinkIndexMigrations() []RowSecurityMigration {
 	var migrations []RowSecurityMigration
 	for _, link := range repositoryNamings {
-		if link.index == "" {
+		if link.migration == "" {
 			continue
 		}
-		table, alias, _ := strings.Cut(link.rows, " ")
-		column := func(sql string) string { return strings.ReplaceAll(sql, alias+".", "") }
+		index := link.tableIndex()
 		migrations = append(migrations, RowSecurityMigration{
-			Name: link.migration + "_" + link.index,
-			Up: "-- pgmigrate:non-transactional\n-- Whether a hidden project names a repository must take one search of " + table + ", however many rows name it.\n" +
-				"create index concurrently if not exists " + link.index + "\n    on " + table + " ((" + column(link.repository) + "), (" + column(link.project) + "))\n" +
-				"    where " + column(link.held) + ";\n",
-			Down: "drop index concurrently if exists public." + link.index + ";\n",
+			Name: link.migration + "_" + index.name,
+			Up: "-- pgmigrate:non-transactional\n-- " + index.why + "\ncreate index concurrently if not exists " + index.name +
+				"\n    on public." + index.table + " " + index.on + ";\n",
+			Down: "drop index concurrently if exists public." + index.name + ";\n",
 		})
 	}
-	migrations = append(migrations, RowSecurityMigration{
-		Name: "20261227134625_issue_external_links_item",
-		Up: "-- pgmigrate:non-transactional\n-- Each settled pull request asks which issues link it, and must not read every link for that.\n" +
-			"create index concurrently if not exists issue_external_links_item\n    on public.issue_external_links ((" + GitHubItemOfLink("url") + "))\n" +
-			"    where " + GitHubItemOfLink("url") + " is not null;\n",
-		Down: "drop index concurrently if exists public.issue_external_links_item;\n",
-	})
-	slices.SortFunc(migrations, func(a, b RowSecurityMigration) int { return strings.Compare(a.Name, b.Name) })
 	return migrations
 }

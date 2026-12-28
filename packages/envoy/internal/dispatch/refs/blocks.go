@@ -1379,7 +1379,7 @@ type blockState struct {
 // The owner's rows come from dispatch_embedding_window_keys, which reads embeddings_window_owner:
 // a policy keeps a request's own condition on an expression of the id out of that index.
 func writeWindows(ctx context.Context, tx pgx.Tx, kind, ownerKey string, windows []itemblocks.Window, state blockState) error {
-	statement, args, err := windowsStatement(kind, ownerKey, windows, state)
+	statement, args, err := windowsStatement(ownerWindowIDs(ctx), kind, ownerKey, windows, state)
 	if err != nil {
 		return err
 	}
@@ -1395,11 +1395,40 @@ func writeWindows(ctx context.Context, tx pgx.Tx, kind, ownerKey string, windows
 
 const windowsStatementTimeout = 150 * time.Second
 
+const (
+	windowIDsByFunction = `select held.id from public.dispatch_embedding_window_keys($1, array[$2::text]) held`
+	windowIDsByTable    = `select held.id from embeddings held
+				where held.kind = $1 and held.kind in ` + WindowKinds + ` and split_part(held.id, '#', 1) = $2`
+)
+
+type windowIDsByTableKey struct{}
+
+// OmitMissingWindowKeys is for a run as the tables' owner that can meet a database from before
+// dispatch_embedding_window_keys: where that function is missing, writeWindows under the ctx it
+// returns finds an owner's rows in the table itself. A server serves only after its migrations.
+func OmitMissingWindowKeys(ctx context.Context, database *store.Store) (context.Context, error) {
+	var installed bool
+	if err := database.Pool.QueryRow(ctx, `select to_regprocedure('public.dispatch_embedding_window_keys(text, text[])') is not null`).Scan(&installed); err != nil {
+		return nil, fmt.Errorf("read whether the database has the window key function: %w", err)
+	}
+	if installed {
+		return ctx, nil
+	}
+	return context.WithValue(ctx, windowIDsByTableKey{}, true), nil
+}
+
+func ownerWindowIDs(ctx context.Context) string {
+	if byTable, _ := ctx.Value(windowIDsByTableKey{}).(bool); byTable {
+		return windowIDsByTable
+	}
+	return windowIDsByFunction
+}
+
 // queueWindows is writeWindows' one statement queued on a write phase's batch, for a writer that
 // decides the windows before it writes anything and sends its writes as one batch: the delete of
 // a post, whose item is left with no block and so with no window (TombstoneItem).
 func queueWindows(b *store.WriteBatch, kind, ownerKey string, windows []itemblocks.Window, state blockState) error {
-	statement, args, err := windowsStatement(kind, ownerKey, windows, state)
+	statement, args, err := windowsStatement(windowIDsByFunction, kind, ownerKey, windows, state)
 	if err != nil {
 		return err
 	}
@@ -1408,8 +1437,8 @@ func queueWindows(b *store.WriteBatch, kind, ownerKey string, windows []itembloc
 }
 
 // windowsStatement is the one statement writeWindows sends and queueWindows queues, with its
-// arguments.
-func windowsStatement(kind, ownerKey string, windows []itemblocks.Window, state blockState) (string, []any, error) {
+// arguments. ownerIDs reads the ids of the owner's rows.
+func windowsStatement(ownerIDs, kind, ownerKey string, windows []itemblocks.Window, state blockState) (string, []any, error) {
 	type row struct {
 		Suffix string   `json:"suffix"`
 		Text   string   `json:"text"`
@@ -1438,7 +1467,7 @@ func windowsStatement(kind, ownerKey string, windows []itemblocks.Window, state 
 		locked as materialized (
 			select e.kind, e.id from embeddings e
 			where e.kind = $1
-			  and e.id = any(array(select held.id from public.dispatch_embedding_window_keys($1, array[$2::text]) held))
+			  and e.id = any(array(` + ownerIDs + `))
 			order by e.kind, e.id for update of e
 		),
 		dropped as (

@@ -171,7 +171,7 @@ func TestAnEventFollowsTheRowThatItCopies(t *testing.T) {
 	claim("HIDE-1")
 	requireRepositoryRows(t, database, openOutsider, "once the pull request names HIDE-1 again", "", copiedEvents)
 
-	sources := []string{"deploys", "pull_request_heads", "delivery_pull_requests", "pull_request_items"}
+	sources := []string{"deploys", "pull_request_items"}
 	for _, source := range sources {
 		changeRow(t, database, "alter table "+source+" disable trigger zz_row_security_propagate")
 	}
@@ -431,7 +431,7 @@ func TestAChangedRowSearchesForTheEventsThatCopyIt(t *testing.T) {
 	}
 	changeRow(t, database, `analyze events`)
 	planner := newPropagationPlanner(t, database)
-	sources := []string{"delivery_pull_requests", "deploys", "pull_request_heads", "pull_request_items"}
+	sources := []string{"deploys", "pull_request_items"}
 	unsearched := func() (failing []string, plans string, searches map[string]int) {
 		t.Helper()
 		planned, searches := map[string]bool{}, map[string]int{}
@@ -479,7 +479,7 @@ func TestAChangedRowSearchesForTheEventsThatCopyIt(t *testing.T) {
 		table string
 		row   map[string]any
 	}{
-		{"pull_request_heads", map[string]any{"repo": "acme/free", "number": 1500}},
+		{"pull_request_items", map[string]any{"repo": "acme/free", "number": 1500}},
 		{"deploys", map[string]any{"id": 1500, "repo": "acme/free", "program": "web", "commit_sha": fmt.Sprintf("%040x", 1500)}},
 	} {
 		searched := false
@@ -504,7 +504,7 @@ func TestAChangedRowSearchesForTheEventsThatCopyIt(t *testing.T) {
 		}
 	}
 
-	pullRequests := []string{"delivery_pull_requests", "pull_request_heads", "pull_request_items"}
+	pullRequests := []string{"pull_request_items"}
 	for name, failing := range map[string][]string{
 		"events_repository_copy": sources,
 		"events_stack_lending":   pullRequests,

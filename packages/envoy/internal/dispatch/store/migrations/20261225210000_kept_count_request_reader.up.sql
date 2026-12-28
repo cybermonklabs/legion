@@ -78,6 +78,10 @@ begin
 end
 $source$;
 revoke all on function public.dispatch_kept_count_source_changed() from public, dispatch_app, dispatch_row_limited;
+
+lock table only public.messages, only public.message_blocks, only public.graph_nodes, only public.refs, only public.graph_tuples,
+  only public.block_refs, only public.ask_block_refs, only public.comment_block_refs, only public.message_block_refs
+in share row exclusive mode nowait;
 create trigger dispatch_kept_source_messages_update after update on public.messages
   for each row when (old.copied_owner_required is distinct from new.copied_owner_required) execute function public.dispatch_kept_count_source_changed();
 alter table public.messages enable always trigger dispatch_kept_source_messages_update;

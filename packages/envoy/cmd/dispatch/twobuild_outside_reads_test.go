@@ -130,8 +130,8 @@ func TestEachReadOfARunsReportAnswersAsThePreviousBuildWhileTheKeyFillIsPaused(t
 }
 
 // requireOutsideReadsAnswerAsThePreviousBuild reads each group through a previous build with the group's settings, migrates
-// without the key fill, and compares the current build's answers. The groups have to read each route that unreadRoutes leaves
-// out for this reason.
+// without the key fill, and compares the answers of both builds there. The groups have to read each route that unreadRoutes
+// leaves out for this reason.
 func requireOutsideReadsAnswerAsThePreviousBuild(t *testing.T, builds *twoBuilds, reason string, groups []outsideReads) {
 	t.Helper()
 	var paths []string
@@ -161,9 +161,14 @@ func requireOutsideReadsAnswerAsThePreviousBuild(t *testing.T, builds *twoBuilds
 		}
 	}
 
-	keys := keysToCome(t, builds, "deploys.target_project_key", "pull_request_heads.target_project_key", "merge_bot_outcomes.target_project_key", "workflow_run_reports.project_key")
+	keys := keysToCome(t, builds, "deploys.target_project_keys", "pull_request_heads.target_project_keys", "merge_bot_outcomes.target_project_keys", "workflow_run_reports.project_key")
 	migrateWithoutFill(t, builds)
 	for index, group := range groups {
+		previous := builds.startPrevious(t, group.settings)
+		awaitOutside(t, previous)
+		requirePreviousBuildKeepsItsAnswers(t, builds, manifests[index], readEvery(reads[index], readWithoutClocks(t, previous, group.caller)))
+		stopProcess(t, previous)
+
 		current := builds.startCurrent(t, group.settings)
 		awaitOutside(t, current)
 		reading := readEvery(reads[index], readWithoutClocks(t, current, group.caller))

@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A migration that builds an index concurrently is no longer recorded as applied over an index that another session's build of the same name left unfinished. The migrate run, or a boot that migrates, now fails with an error naming the index, and the next one drops the unfinished index and builds it. The broker's migrations and Dispatch's search indexes take the same check.
+time: 2026-12-28T05:35:00Z
+custom:
+  Issue: INFRA-10020

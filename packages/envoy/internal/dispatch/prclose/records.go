@@ -9,6 +9,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -216,19 +218,46 @@ func (row candidate) commentURL() string {
 	return fmt.Sprintf("%s#issuecomment-%d", row.url, *row.attempt.commentID)
 }
 
+// closeComment is the comment that row's pull request gets. GitHub shows it to every reader of the
+// repository, so for an issue of a private project it names neither the issue nor the rule. Where
+// the repository is not known to be private it does not say either that a private project is
+// involved, as the merge window's check run does not.
+func (c *Closer) closeComment(ctx context.Context, row candidate) (string, error) {
+	projects, err := deliveryrank.IssueProjects(ctx, c.pool, []string{row.issue})
+	if err != nil {
+		return "", fmt.Errorf("read whether the issue's project is private: %w", err)
+	}
+	if project, held := projects[row.issue]; held && !project.Private {
+		return row.commentBody(), nil
+	}
+	repository, err := delivery.ReadWindowRepository(ctx, c.pool, row.repo)
+	if err != nil {
+		return "", fmt.Errorf("read whether the repository is private: %w", err)
+	}
+	issue := "its Dispatch issue, which is not public"
+	if repository != nil && repository.Private {
+		issue = "its issue, an issue of a private project"
+	}
+	return fmt.Sprintf("Dispatch closed this pull request because nobody works on %s. To keep it: reopen it, or %s\n\n%s",
+		issue, row.keepByLink(), row.marker()), nil
+}
+
+func (row candidate) keepByLink() string {
+	return "link this pull request to the issue that carries its work (`dispatch issue-update --issue <that issue> --external-links " + row.url + "`), and then reopen it."
+}
+
 func (row candidate) commentBody() string {
 	since := row.enteredAt.UTC().Format(time.RFC3339)
-	keepByLink := "link this pull request to the issue that carries its work (`dispatch issue-update --issue <that issue> --external-links " + row.url + "`), and then reopen it."
 	if row.rule == ruleIdle {
 		return fmt.Sprintf("Dispatch closed this pull request: its issue dispatch://%s advances a priority, no Legion tree runs it, no running session claims it, and nobody changed this pull request for 7 days (last change %s). To keep it: reopen it, which counts as a change, so Dispatch waits 7 more days with no change before it closes it again; give %s to Legion or claim it from a running session; or %s\n\n%s",
-			row.issue, since, row.issue, keepByLink, row.marker())
+			row.issue, since, row.issue, row.keepByLink(), row.marker())
 	}
 	state := row.rule
 	if row.rule == ruleBacklog {
 		state = "in backlog"
 	}
 	return fmt.Sprintf("Dispatch closed this pull request: its issue dispatch://%s has been %s since %s, and nobody works a %s issue. To keep it: move %s out of %s, or %s Dispatch does not close it again until %s enters done or backlog again.\n\n%s",
-		row.issue, state, since, row.rule, row.issue, row.rule, keepByLink, row.issue, row.marker())
+		row.issue, state, since, row.rule, row.issue, row.rule, row.keepByLink(), row.issue, row.marker())
 }
 
 func (c *Closer) recordClose(ctx context.Context, row candidate, commentURL string) (bool, error) {

@@ -17,7 +17,7 @@ type mergeBotVisibility struct {
 }
 
 func (s *server) readMergeBotVisibility(ctx context.Context, q store.Queryer, viewer model.Viewer, repo string, numbers []int) (mergeBotVisibility, error) {
-	visible := mergeBotVisibility{all: viewer.All || viewer.EveryProject, projects: viewer.Sees}
+	visible := mergeBotVisibility{all: viewer.All || viewer.EveryProject}
 	if visible.all {
 		return visible, nil
 	}

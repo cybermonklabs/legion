@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -93,7 +94,7 @@ begin
             except
             select ` + itemClaimHeadInputs + ` from old_rows
             union all
-            -- An item holds each commit that was stored since it was made. Without one, a replaced commit is known only here.
+            -- Without an item, a replaced commit is known only here.
             select ` + itemClaimHeadInputs + ` from old_rows o
             where o.head_sha <> '' and exists (select from new_rows n where n.repo = o.repo and n.number = o.number and n.head_sha <> o.head_sha)
                 and not exists (select from public.pull_request_items i
@@ -112,6 +113,42 @@ begin
         ` + itemClaimRemovedHeadsSQL("v_removed") + `);
     end if;
     perform public.maintain_pull_request_item_claims(v_writes, true);
+    return null;
+end $$;
+
+create or replace function public.pull_request_items_first_unread_at() returns trigger
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+begin
+    if not (new.item_claims_unread or new.item_words_unread or new.own_words_owed_head is not null) then
+        new.first_unread_at := null;
+    elsif new.first_unread_at is null then
+        -- A mark can be settled long after the write that left it, and is deleted only after this.
+        new.first_unread_at := coalesce((select min(m.created_at) from public.pull_request_item_claim_marks m
+            where m.repo = new.repo and m.number = new.number), now());
+    end if;
+    return new;
+end $$;
+
+-- An item holds every commit that was stored before it, whoever makes it, and each write adds its own. So where there is an
+-- item, no commit of the pull request is known only to a row that a push replaces or a close deletes.
+create or replace function public.pull_request_items_item_heads() returns trigger
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+begin
+    insert into public.pull_request_item_heads (repo, number, head_sha, head_ref, read_via)
+    select distinct new.repo, new.number, lower(stored.head_sha), coalesce(stored.head_ref, ''),
+        regexp_replace(lower(coalesce(stored.read_via, '')), '\.git$', '')
+    from (
+        select h.head_sha, h.head_ref, h.read_via
+        from public.pull_request_heads h
+        where regexp_replace(lower(h.repo), '\.git$', '') = new.repo and h.number = new.number
+        union all
+        select f.head_sha, null, (
+            select h.read_via from public.pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number limit 1)
+        from public.pull_request_former_heads f
+        where regexp_replace(lower(f.repo), '\.git$', '') = new.repo and f.number = new.number
+    ) stored
+    where stored.head_sha <> ''
+    on conflict do nothing;
     return null;
 end $$;
 
@@ -323,11 +360,20 @@ func itemClaimMarksTriggerDDL() string {
 			b.WriteString("\n    for each statement execute function public." + trigger.function + "();\n")
 		}
 	}
+	b.WriteString(store.ValueLockTriggerSQL("pull_request_item_heads", "head_sha", "repo", "number", "head_sha", "head_ref", "read_via"))
+	b.WriteString("create trigger pull_request_items_first_unread_at\n" +
+		"    before insert or update of item_claims_unread, item_words_unread, own_words_owed_head on public.pull_request_items\n" +
+		"    for each row execute function public.pull_request_items_first_unread_at();\n")
+	b.WriteString("create trigger pull_request_items_item_heads after insert on public.pull_request_items\n" +
+		"    for each row execute function public.pull_request_items_item_heads();\n")
 	return b.String()
 }
 
 func itemClaimMarksTriggerDownSQL() string {
 	var b strings.Builder
+	b.WriteString("drop trigger if exists pull_request_items_item_heads on public.pull_request_items;\n" +
+		"drop trigger if exists pull_request_items_first_unread_at on public.pull_request_items;\n" +
+		"drop function if exists public.pull_request_item_heads_value_lock() cascade;\n")
 	for _, trigger := range slices.Backward(itemClaimTriggers) {
 		for _, operation := range trigger.operations {
 			b.WriteString("drop trigger if exists " + trigger.function + "_" + operation + " on public." + trigger.table + ";\n")

@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/errgroup"
 
@@ -638,6 +639,45 @@ func TestSeedOnTheSchemaBeforeTheVersionForm(t *testing.T) {
 	if held["artifact_versions"] == 0 || held["document_blocks"] == 0 || held["search_items"] == 0 {
 		t.Errorf("the seed wrote %d document versions, %d document blocks and %d search table rows, want each above 0",
 			held["artifact_versions"], held["document_blocks"], held["search_items"])
+	}
+}
+
+// seedDoesWithout are the names that the schema before the version form lacks and that the seed reads the catalogue
+// for, so that it sends that schema another statement.
+var seedDoesWithout = []string{}
+
+// TestTheOlderSchemaParsesEveryStatementOfTheSeed names at once each function, table and column that the seed needs and
+// the schema before the version form lacks: a seed of that schema stops at the first.
+func TestTheOlderSchemaParsesEveryStatementOfTheSeed(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	var sent storetest.SentStatements
+	seedAtOnce(t, oldSchemaScale, storetest.SentStore(t, storetest.Open(t), &sent))
+	older, err := storetest.OpenBeforeVersionForm(t).Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer older.Release()
+	parsed, lacked := map[string]bool{}, map[string]string{}
+	for _, statement := range sent.Statements() {
+		if parsed[statement.SQL] {
+			continue
+		}
+		parsed[statement.SQL] = true
+		_, err := older.Conn().PgConn().Prepare(ctx, "", statement.SQL, nil)
+		if store.ReadSQLState(err).Is(pgerrcode.UndefinedFunction, pgerrcode.UndefinedTable, pgerrcode.UndefinedColumn) {
+			lacked[err.Error()] = statement.SQL
+		}
+	}
+	for _, lack := range slices.Sorted(maps.Keys(lacked)) {
+		if !slices.ContainsFunc(seedDoesWithout, func(name string) bool { return strings.Contains(lack, name) }) {
+			t.Errorf("the seed needs what the older schema lacks: %s, in\n%s", lack, lacked[lack])
+		}
+	}
+	for _, name := range seedDoesWithout {
+		if !slices.ContainsFunc(slices.Collect(maps.Keys(lacked)), func(lack string) bool { return strings.Contains(lack, name) }) {
+			t.Errorf("control: no statement of the seed names %s, so the list has nothing to leave out for it", name)
+		}
 	}
 }
 

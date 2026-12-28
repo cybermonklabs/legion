@@ -419,12 +419,17 @@ func TestAMentionOfNothingIsListedToAReaderOfEveryProjectAlone(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer tx.Rollback(ctx)
-		login := pgx.Identifier{"graph_read_" + strings.ReplaceAll(uuid.NewString(), "-", "")}.Sanitize()
-		if _, err := tx.Exec(ctx, `create role `+login+` nologin nosuperuser nobypassrls;
-			grant `+login+` to current_user with set true;
-			grant usage on schema public to `+login+`;
-			grant select on all tables in schema public to `+login+`;
-			grant dispatch_row_limited to `+login); err != nil {
+		unique := strings.ReplaceAll(uuid.NewString(), "-", "")
+		login, limited := pgx.Identifier{"graph_read_" + unique}.Sanitize(), pgx.Identifier{"graph_limited_" + unique}.Sanitize()
+		for _, role := range []string{login, limited} {
+			if _, err := tx.Exec(ctx, `create role `+role+` nologin nosuperuser nobypassrls;
+				grant `+role+` to current_user with set true;
+				grant usage on schema public to `+role+`;
+				grant select on all tables in schema public to `+role); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := tx.Exec(ctx, `grant dispatch_row_limited to `+limited); err != nil {
 			t.Fatal(err)
 		}
 		asRole := func(role string, read func()) {
@@ -437,16 +442,20 @@ func TestAMentionOfNothingIsListedToAReaderOfEveryProjectAlone(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		rows := func() (edges []string) {
+		rows := func(role string) (edges []string) {
 			t.Helper()
-			asRole(login, func() {
+			asRole(role, func() {
 				if err := tx.QueryRow(ctx, `select array_agg(to_jsonb(g)::text order by to_jsonb(g)::text) from graph_edges g`).Scan(&edges); err != nil {
-					t.Fatalf("read the view as a login that is no request: %v", err)
+					t.Fatalf("read the view as %s, which is no request: %v", role, err)
 				}
 			})
 			return edges
 		}
-		after := rows()
+		// The role none is the owner, which an older build works as while everything is public.
+		roles, after := []string{"none", login, limited}, map[string][]string{}
+		for _, role := range roles {
+			after[role] = rows(role)
+		}
 		down, err := fs.ReadFile(store.Migrations(), "migrations/20261227055638_shared_catalogue_graph_edges.down.sql")
 		if err != nil {
 			t.Fatal(err)
@@ -454,8 +463,10 @@ func TestAMentionOfNothingIsListedToAReaderOfEveryProjectAlone(t *testing.T) {
 		if _, err := tx.Exec(ctx, string(down)); err != nil {
 			t.Fatalf("put the view before this one back: %v", err)
 		}
-		if before := rows(); len(before) < len(targets) || !slices.Equal(after, before) {
-			t.Errorf("a login that is no request reads %d edges, and read %d before, want the same rows", len(after), len(before))
+		for _, role := range roles {
+			if before := rows(role); len(before) < len(targets) || !slices.Equal(after[role], before) {
+				t.Errorf("%s, which is no request, reads %d edges, and read %d before, want the same rows", role, len(after[role]), len(before))
+			}
 		}
 		asRole(store.RequestRole, func() {
 			if err := store.SetViewer(ctx, tx, store.Viewer{Person: "bob", Open: true, Sees: every}); err != nil {

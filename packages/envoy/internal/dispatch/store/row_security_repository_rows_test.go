@@ -369,6 +369,7 @@ func TestACommitRowFollowsOnlyThePullRequestsOfItsCommit(t *testing.T) {
 	storePullRequest(t, database, "acme/free", 11, "HIDE-1", false)
 	head, former, other := fmt.Sprintf("%040x", 11), strings.Repeat("f", 40), strings.Repeat("e", 40)
 	changeRow(t, database, `insert into pull_request_former_heads (repo, number, head_sha) values ('acme/free', 11, $1)`, former)
+	settleItems(t, database)
 	for name, commit := range map[string]string{"head": head, "former": former, "other": other} {
 		changeRow(t, database, `insert into deploys (repo, program, commit_sha, deployed_at, source, recorded_by) values ('acme/free', $1, $2, now(), 'route', '{}')`, name, commit)
 		changeRow(t, database, `insert into branch_commits (repo, branch, sha, on_branch) values ('acme/free', $1, $2, true)`, name, commit)
@@ -855,7 +856,7 @@ func TestAChangedPullRequestSearchesForItsRowsOfALongHistory(t *testing.T) {
 		t.Helper()
 		found, planned := map[string][]string{}, map[string]bool{}
 		for _, lookup := range installedPropagationLookups(t, database) {
-			if lookup.source != "pull_request_heads" && lookup.source != "pull_request_item_heads" || !indexed[lookup.child] {
+			if lookup.source != "pull_request_items" && lookup.source != "pull_request_item_heads" || !indexed[lookup.child] {
 				continue
 			}
 			planned[lookup.child] = true

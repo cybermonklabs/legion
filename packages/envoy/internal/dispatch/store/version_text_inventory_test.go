@@ -27,9 +27,11 @@ const versionFormsTable = "artifact_version_forms"
 // artifact_version_forms. A function reads version text where its body names a version-text
 // column as a word and also names artifact_versions, or is a trigger function attached to either
 // table, or names artifact_version_forms at all, every column of which describes a version's text.
-// Each such function is an accessor function or a pinned reader; each accessor function and each
-// pinned reader, read or not by that rule, has the body of its pin; and each trigger is pinned. So
-// a new read added to any of them, or a new object that reads, fails the test.
+// Each such function is an accessor function, a pinned reader or a row security function; each
+// accessor function and each pinned reader, read or not by that rule, has the body of its pin; and
+// each trigger that runs no row security function is pinned. A row security function and its
+// triggers name no column that holds version text. So a new read added to any of them, or a new
+// object that reads, fails the test.
 
 // versionTextAccessorFunctions are the accessor's SQL functions, each by the md5 of its prosrc.
 var versionTextAccessorFunctions = map[string]string{
@@ -48,7 +50,7 @@ var versionTextPinnedReaders = map[string]struct{ md5, reason string }{
 		reason: "it reads the newest version, which every form keeps whole; changing it would empty embedding_issue_sources",
 	},
 	"search_coverage_issue_refresh": {
-		md5:    "e7c1aeadd1cd63c2f1be9d6385d372ad",
+		md5:    "59ddbe832c118a28acd146861f4838ec",
 		reason: "it reads text only through issue_embedding_spec",
 	},
 	"artifact_versions_document_search": {
@@ -62,8 +64,8 @@ var versionTextPinnedReaders = map[string]struct{ md5, reason string }{
 // markdown, a statement trigger that counts the table's rows, or a row trigger whose function reads
 // no version text (artifact_versions_question_revisions moves the question-map revisions of the
 // row's document and of its (artifact_id, number) slot, and its WHEN compares old.markdown with
-// new.markdown alone, so a delta row's write moves them as a whole row's does). No trigger is on
-// artifact_version_forms.
+// new.markdown alone, so a delta row's write moves them as a whole row's does). The triggers of the
+// row security functions, the only ones on artifact_version_forms, have no pin (rowSecurityFunction).
 var versionTextPinnedTriggers = map[string]string{
 	"artifact_versions_block_index_owed":           `CREATE TRIGGER artifact_versions_block_index_owed AFTER INSERT ON public.artifact_versions FOR EACH ROW WHEN ((new.markdown IS NOT NULL)) EXECUTE FUNCTION document_block_versions_owe()`,
 	"artifact_versions_document_search":            `CREATE TRIGGER artifact_versions_document_search AFTER INSERT OR UPDATE OF markdown, search ON public.artifact_versions FOR EACH ROW WHEN ((new.markdown IS NOT NULL)) EXECUTE FUNCTION artifact_versions_document_search()`,
@@ -94,10 +96,36 @@ var (
 // artifact_version_forms through to_regclass, which is null on a database that has no such table.
 const versionTextTables = `('public.artifact_versions'::regclass, to_regclass('public.` + versionFormsTable + `'))`
 
+func rowSecurityFunction(name string) bool {
+	for _, suffix := range []string{"_row_security_stamp", "_row_security_propagate"} {
+		if table, written := strings.CutSuffix(name, suffix); written {
+			_, classed := RowSecurityClasses[table]
+			return classed
+		}
+	}
+	return false
+}
+
+func versionTextColumnOf(t *testing.T, store *Store) *regexp.Regexp {
+	t.Helper()
+	var columns []string
+	if err := store.Pool.QueryRow(t.Context(), `select array_agg(attname::text) from pg_attribute
+		where attrelid = 'public.`+versionFormsTable+`'::regclass and attnum > 0 and not attisdropped
+		  and attname <> 'version_id' and attname::text <> all($1::text[])`, RowSecurityClasses.KeyColumns(versionFormsTable)).Scan(&columns); err != nil {
+		t.Fatalf("read the columns of %s: %v", versionFormsTable, err)
+	}
+	if !slices.Contains(columns, "delta") {
+		t.Fatalf("%s has the text columns %v, want delta among them", versionFormsTable, columns)
+	}
+	columns = slices.AppendSeq(columns, maps.Keys(versionTextColumns))
+	return regexp.MustCompile(`\b(` + strings.Join(columns, "|") + `)\b`)
+}
+
 func TestEverySQLObjectThatReadsVersionTextIsAnAccessorFunctionOrPinned(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, latestVersion)
+	textColumn := versionTextColumnOf(t, store)
 	rows, err := store.Pool.Query(ctx, `
 		select p.proname, p.oid::regprocedure::text, p.prosrc, md5(p.prosrc),
 		       exists (select 1 from pg_trigger t
@@ -130,7 +158,11 @@ func TestEverySQLObjectThatReadsVersionTextIsAnAccessorFunctionOrPinned(t *testi
 		}
 		if (versionTextColumnWord.MatchString(body) && (attached || versionTextRelationWord.MatchString(body))) ||
 			versionFormsTableWord.MatchString(body) {
-			t.Errorf("SQL function %s reads version text and is neither an accessor function nor a pinned reader (md5 %s); its body:\n%s", signature, sum, body)
+			if !rowSecurityFunction(name) {
+				t.Errorf("SQL function %s reads version text and is neither an accessor function nor a pinned reader (md5 %s); its body:\n%s", signature, sum, body)
+			} else if column := textColumn.FindString(body); column != "" {
+				t.Errorf("row security function %s names %s, a column that holds version text; its body:\n%s", signature, column, body)
+			}
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -148,8 +180,8 @@ func TestEverySQLObjectThatReadsVersionTextIsAnAccessorFunctionOrPinned(t *testi
 	}
 
 	rows, err = store.Pool.Query(ctx, `
-		select t.tgname, t.tgrelid::regclass::text, pg_get_triggerdef(t.oid)
-		  from pg_trigger t
+		select t.tgname, t.tgrelid::regclass::text, p.proname, pg_get_triggerdef(t.oid)
+		  from pg_trigger t join pg_proc p on p.oid = t.tgfoid
 		 where t.tgrelid in `+versionTextTables+` and not t.tgisinternal
 		 order by t.tgname`)
 	if err != nil {
@@ -157,11 +189,17 @@ func TestEverySQLObjectThatReadsVersionTextIsAnAccessorFunctionOrPinned(t *testi
 	}
 	triggers := map[string]bool{}
 	for rows.Next() {
-		var name, table, definition string
-		if err := rows.Scan(&name, &table, &definition); err != nil {
+		var name, table, function, definition string
+		if err := rows.Scan(&name, &table, &function, &definition); err != nil {
 			t.Fatalf("scan a trigger: %v", err)
 		}
 		triggers[name] = true
+		if rowSecurityFunction(function) {
+			if column := textColumn.FindString(definition); column != "" {
+				t.Errorf("trigger %s on %s names %s, a column that holds version text: %s", name, table, column, definition)
+			}
+			continue
+		}
 		want, ok := versionTextPinnedTriggers[name]
 		switch {
 		case !ok:

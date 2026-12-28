@@ -53,6 +53,8 @@ create table public.pull_request_items (
     -- The last whole read of the words, and the commit of a later head whose words are still to be read.
     own_inputs jsonb,
     own_words_owed_head text,
+    -- The time of the write that left claims or words to be read, and null once all are read.
+    first_unread_at timestamptz,
     -- Since when GitHub refuses that read. A read that only failed sets the time of its retry alone.
     item_claims_gone_since timestamptz,
     item_claims_retry_after timestamptz,
@@ -184,6 +186,8 @@ revoke all on function
     public.refresh_pull_request_item_claims(text, integer),
     public.fill_pull_request_item_claims(text, integer),
     public.pull_request_heads_item_claims(),
+    public.pull_request_items_item_heads(),
+    public.pull_request_items_first_unread_at(),
     public.pull_request_former_heads_item_heads(),
     public.delivery_pull_requests_item_claims(),
     public.issue_external_links_item_claims(),
@@ -208,6 +212,8 @@ drop function if exists public.refresh_issue_pull_request_item_claims(text[]);
 drop function if exists public.issue_external_links_item_claims();
 drop function if exists public.delivery_pull_requests_item_claims();
 drop function if exists public.pull_request_former_heads_item_heads();
+drop function if exists public.pull_request_items_item_heads();
+drop function if exists public.pull_request_items_first_unread_at();
 drop function if exists public.pull_request_heads_item_claims();
 drop function if exists public.fill_pull_request_item_claims(text, integer);
 drop function if exists public.pull_request_item_admission(text, integer);

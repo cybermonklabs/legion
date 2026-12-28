@@ -117,17 +117,18 @@ func graphViewEveryProjectReader(node *pg_query.Node) bool {
 }
 
 func graphViewProjectionGuard(node *pg_query.Node, end string) bool {
-	args := node.GetCoalesceExpr().GetArgs()
+	outer := node.GetBoolExpr()
+	if outer.GetBoolop() != pg_query.BoolExprType_OR_EXPR || len(outer.GetArgs()) != 2 || !graphViewAppGuard(outer.GetArgs()[0]) {
+		return false
+	}
+	args := outer.GetArgs()[1].GetCoalesceExpr().GetArgs()
 	if len(args) != 2 || args[0].GetSubLink().GetSubLinkType() != pg_query.SubLinkType_EXPR_SUBLINK {
 		return false
 	}
 	selected := args[0].GetSubLink().GetSubselect().GetSelectStmt()
 	from := selected.GetFromClause()
-	fallback := args[1].GetBoolExpr()
-	if !plainGraphViewSelect(selected, false) || len(selected.GetTargetList()) != 1 ||
-		len(from) != 1 ||
-		fallback.GetBoolop() != pg_query.BoolExprType_OR_EXPR || len(fallback.GetArgs()) != 2 ||
-		!graphViewAppGuard(fallback.GetArgs()[0]) {
+	if !plainGraphViewSelect(selected, false) || len(selected.GetTargetList()) != 1 || len(from) != 1 ||
+		!graphViewUnrecordedGuard(args[1]) {
 		return false
 	}
 	match := selected.GetWhereClause().GetBoolExpr()
@@ -145,6 +146,18 @@ func graphViewProjectionGuard(node *pg_query.Node, end string) bool {
 	return graphViewEquality(kind) && graphViewEquality(id) &&
 		graphViewQualifiedColumn(kind.GetLexpr(), "endpoint", "kind") && graphViewEndpointKind(kind.GetRexpr(), end) &&
 		graphViewQualifiedColumn(id.GetLexpr(), "endpoint", "id") && graphViewEndpointAddress(id.GetRexpr(), end)
+}
+
+func graphViewUnrecordedGuard(node *pg_query.Node) bool {
+	guard := node.GetBoolExpr()
+	if guard.GetBoolop() == pg_query.BoolExprType_AND_EXPR && len(guard.GetArgs()) == 2 {
+		guard = guard.GetArgs()[1].GetBoolExpr()
+	}
+	if guard.GetBoolop() != pg_query.BoolExprType_NOT_EXPR || len(guard.GetArgs()) != 1 {
+		return false
+	}
+	names := guard.GetArgs()[0].GetFuncCall().GetFuncname()
+	return len(names) != 0 && names[len(names)-1].GetString_().GetSval() == "dispatch_viewer_graph_node_recorded"
 }
 
 func graphViewKeyedProjection(selected *pg_query.SelectStmt, join *pg_query.JoinExpr, end string) bool {
