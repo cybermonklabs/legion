@@ -912,7 +912,7 @@ type maskedKey struct{}
 // that runs when ctx ends still reads as its request's (ClientEnded), so it keeps its connection.
 func Detached(ctx context.Context) context.Context {
 	if rec, _ := ctx.Value(callerKey{}).(*recorder); rec != nil {
-		ctx = context.WithValue(ctx, maskedKey{}, ctx)
+		ctx = context.WithValue(ctx, maskedKey{}, rec.request)
 	}
 	return context.WithValue(ctx, callerKey{}, (*recorder)(nil))
 }
