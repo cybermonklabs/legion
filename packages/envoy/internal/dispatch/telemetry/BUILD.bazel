@@ -155,6 +155,9 @@ CONTAINER_PARTS = {
     "telemetry_containers_later_migrations_test": [
         "TestLaterMigrationsKeepTheStoredRowsAndTypeNewOnes",
     ],
+    "telemetry_containers_migrations_run_again_test": [
+        "TestEachLaterMigrationRunsAgainOverWhatItMade",
+    ],
     "telemetry_containers_issue_prs_test": [
         "TestAnIssuesPullRequestsKeepEveryCreditedPullRequest",
     ],
@@ -407,6 +410,12 @@ CONTAINER_PARTS = {
     "telemetry_containers_phase_session_end_test": [
         "TestAPhaseVisitIsTheEarlierVisitOfTheSessionsInIt",
     ],
+    "telemetry_containers_public_view_isolation_test": [
+        "TestAReadersConditionsSeeNoHiddenRowOfARepositoryPublicView",
+    ],
+    "telemetry_containers_public_view_isolation_projects_test": [
+        "TestAReadersConditionsSeeNoHiddenRowOfAProjectPublicView",
+    ],
 }
 
 # keep
@@ -421,6 +430,8 @@ _PART_BUDGETS = {
     "telemetry_containers_blocked_by_edges_test": ("small", 60),
     "telemetry_containers_blocker_hours_test": ("small", 60),
     "telemetry_containers_blocker_waits_test": ("small", 60),
+    "telemetry_containers_public_view_isolation_test": ("small", 60),
+    "telemetry_containers_public_view_isolation_projects_test": ("small", 60),
     "telemetry_containers_bus_writer_test": ("small", 60),
     "telemetry_containers_check_attempt_request_test": ("small", 60),
     "telemetry_containers_check_attempts_timeline_test": ("small", 60),
@@ -462,6 +473,7 @@ _PART_BUDGETS = {
     "telemetry_containers_lane_private_rows_test": ("small", 60),
     "telemetry_containers_later_migrations_test": ("small", 60),
     "telemetry_containers_linear_views_claims_test": ("medium", 120),
+    "telemetry_containers_migrations_run_again_test": ("small", 60),
     "telemetry_containers_next_comparable_check_test": ("small", 60),
     "telemetry_containers_phase_session_end_test": ("small", 60),
     "telemetry_containers_prerequisite_edges_test": ("medium", 120),
@@ -538,6 +550,8 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_blocked_by_edges_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_blocker_hours_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_blocker_waits_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_public_view_isolation_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_public_view_isolation_projects_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_bus_writer_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_check_attempt_request_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_check_attempts_test": _EXPANDED_MIGRATED_CLICKHOUSE,
@@ -568,6 +582,7 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_claim_visits_mix_test": ("clickhouse_migrated", 1500),
     "telemetry_containers_claim_visits_tl_test": ("clickhouse_migrated", 1500),
     "telemetry_containers_claim_visits_wide_test": ("clickhouse_migrated", 1500),
+    "telemetry_containers_deliveries_parsed_test": ("clickhouse_before_unknown_intervals", 1500),
     "telemetry_containers_deliveries_projection_test": _TIMELINE_CLICKHOUSE,
     "telemetry_containers_design_gate_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_dispatch_reads_test": _EXPANDED_MIGRATED_CLICKHOUSE,
@@ -590,6 +605,7 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_later_migrations_test": ("clickhouse_before_starting_state", 1500),
     "telemetry_containers_linear_views_claims_test": ("clickhouse_claims", 3000),
     "telemetry_containers_linear_views_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_migrations_run_again_test": ("clickhouse_before_starting_state", 1500),
     "telemetry_containers_next_comparable_check_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_one_record_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_phase_session_end_test": _MIGRATED_CLICKHOUSE,
@@ -682,6 +698,7 @@ go_test(
         "prerequisite_edges_test.go",
         "project_deploys_test.go",
         "projection_by_kind_time_test.go",
+        "public_view_isolation_test.go",
         "repository_ci_test.go",
         "review_rounds_test.go",
         "snapshot_update_test.go",
@@ -774,6 +791,22 @@ _PART_CASE_CAPS = {
         "two_replicas",
     ]
 }
+
+[
+    fail("%s names %s, which is no part of this package" % (table, name))
+    for table, names, parts in [
+        ("_PART_BUDGETS", _PART_BUDGETS, CONTAINER_PARTS),
+        ("_RUNS_ALONE", _RUNS_ALONE, CONTAINER_PARTS),
+        ("_CLICKHOUSE_SERVICE", _CLICKHOUSE_SERVICE, CONTAINER_PARTS),
+        (
+            "_PART_CASE_CAPS",
+            _PART_CASE_CAPS,
+            CONTAINER_PARTS | TWO_REPLICA_PARTS,
+        ),
+    ]
+    for name in names
+    if name not in parts
+]
 
 _CONTAINER_BINARY = "telemetry_containers_acceptance_edges_test"
 
