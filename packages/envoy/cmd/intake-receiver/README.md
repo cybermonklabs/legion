@@ -55,6 +55,8 @@ The route deadline starts at the first byte for HTTP/1 and at dispatch of the de
   GitHub's and Slack's own request heads take under 1 KiB.
 - Go's other HTTP/1 responses before a route runs count as `malformed`: 400 for a malformed request line or header, 417 for an `Expect` other than `100-continue`, 501 for an unsupported transfer coding and 505 for an unsupported protocol version.
 - A Slack `type` too long for that header block is stored without its event header.
+- A GitHub event or a Slack `type` that a header would change, or that holds the name of a header that the NATS server acts on, is stored without its event header.
+  A GitHub hook id or target type of that kind gets 503 `store_error`, and nothing is stored.
 - A delivery whose stored message, its header block and its content together, would take more than 1 MiB (1,048,576 bytes), the delivery stream's largest message, gets 503 `store_error` before any object is put.
   Only a Slack delivery reaches it: its content holds the `event_id` whole, while GitHub's delivery id is a request header within the 48 KiB bound.
 

@@ -9,6 +9,7 @@ go_library(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/intake/bodies",
+        "//packages/envoy/internal/serverheader",
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
     ],

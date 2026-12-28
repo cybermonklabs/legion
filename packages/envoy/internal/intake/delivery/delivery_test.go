@@ -167,6 +167,9 @@ func TestADeliveryThatWouldNotReadBackWholeIsRefused(t *testing.T) {
 			{"a size that is not the body's", inline, func(d *delivery.Delivery) { d.Size++ }},
 			{"a hook a header would trim", inline, func(d *delivery.Delivery) { d.Hook = hook + " " }},
 			{"an event a header would change", inline, func(d *delivery.Delivery) { d.Event = "issue\ncomment" }},
+			{"a hook that holds the name of a NATS header", inline, func(d *delivery.Delivery) { d.Hook = "a-Nats-Msg-Id-b" }},
+			{"a target type that holds the name of a NATS header", inline, func(d *delivery.Delivery) { d.TargetType = "a-Nats-Msg-Id-b" }},
+			{"an event that holds the name of a NATS header", inline, func(d *delivery.Delivery) { d.Event = "a-Nats-Msg-Id-b" }},
 			{"a hook above what a header block holds", inline, func(d *delivery.Delivery) { d.Hook = strings.Repeat("5", 64<<10) }},
 			{"an inline body named as an object", inline, func(d *delivery.Delivery) {
 				d.Object = delivery.ObjectName(intaketest.Identity(t, *d), d.Attempt)

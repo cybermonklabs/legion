@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/intake/bodies"
+	"github.com/sjawhar/envoy/internal/serverheader"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -293,8 +294,10 @@ func lowerHex(s string) bool {
 	return true
 }
 
+// HeaderKeeps reports whether a stored delivery's header may hold v: v reads back as it was
+// written, and does not hold the name of a header that the NATS server acts on.
 func HeaderKeeps(v string) bool {
-	return v == textproto.TrimString(v) && !strings.ContainsAny(v, "\r\n")
+	return v == textproto.TrimString(v) && !strings.ContainsAny(v, "\r\n") && !serverheader.Named(v)
 }
 
 var ErrHeaderBlock = errors.New("the header block is too large")

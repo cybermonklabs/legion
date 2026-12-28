@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/intaketest"
 	"github.com/sjawhar/envoy/internal/intake/receiver"
+	"github.com/sjawhar/envoy/internal/serverheader"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -561,6 +562,13 @@ func TestTheNATSStoreMarksAsRefusedOnlyAWriteNothingOfWhichCanBeStored(t *testin
 		err := store.PutBody(testnats.Context(t), "noattempt", []byte("x"))
 		require.ErrorIs(t, err, receiver.ErrRefused)
 	})
+	t.Run("a header that holds the name of a NATS header", func(t *testing.T) {
+		msg := message(t)
+		msg.Header.Set("Envoy-Intake-Hook", namesANATSHeader)
+		_, err := store.Publish(testnats.Context(t), msg)
+		require.ErrorIs(t, err, serverheader.ErrNamed)
+		require.ErrorIs(t, err, receiver.ErrRefused)
+	})
 	t.Run("a context's end", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(testnats.Context(t))
 		cancel()
@@ -570,6 +578,45 @@ func TestTheNATSStoreMarksAsRefusedOnlyAWriteNothingOfWhichCanBeStored(t *testin
 		require.NotErrorIs(t, err, receiver.ErrStoreFull)
 	})
 	require.Zero(t, rig.Stored(t))
+}
+
+const namesANATSHeader = "a-Nats-Msg-Id-b"
+
+func TestADeliveryFieldThatHoldsTheNameOfANATSHeaderStoresNoHeaderWithIt(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		route   delivery.Route
+		headers map[string]string
+		status  int
+	}{
+		{"a GitHub hook id", delivery.GitHub, map[string]string{"X-GitHub-Hook-ID": namesANATSHeader}, http.StatusServiceUnavailable},
+		{"a GitHub target type", delivery.GitHub, map[string]string{"X-GitHub-Hook-Installation-Target-Type": namesANATSHeader}, http.StatusServiceUnavailable},
+		{"a GitHub event", delivery.GitHub, map[string]string{"X-GitHub-Event": namesANATSHeader}, http.StatusOK},
+		{"a Slack type", delivery.Slack, nil, http.StatusOK},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig, served := realReceiver(t, nil)
+			request := intaketest.SlackRequest(t, "/webhook/slack", []byte(`{"type":"`+namesANATSHeader+`","event_id":"EvNamesAHeader"}`), time.Now())
+			if row.route == delivery.GitHub {
+				request = intaketest.GitHubRequest(t, "/webhook/github", "push", "72d3162e-cc78-11e3-81ab-4c9367dc0999", []byte(`{}`), row.headers)
+			}
+			answer := served.serve(request)
+			require.Equal(t, row.status, answer.Code, answer.Body.String())
+			if row.status != http.StatusOK {
+				require.Zero(t, rig.Stored(t), "the refused delivery is stored")
+				require.EqualValues(t, 1, intaketest.Count(served.registry, receiver.RefusalsMetric, map[string]string{"reason": string(receiver.StoreError)}))
+				require.Len(t, intaketest.LinesOf(t, served.logs, receiver.RefusedLine), 1)
+				return
+			}
+			taken := intaketest.Take(t, rig.JS, row.route, 1)[0]
+			require.NotContains(t, taken.Header, "Envoy-Intake-Event", "the stored delivery carries the event it was sent under")
+			for name, values := range taken.Header {
+				require.NotContains(t, strings.Join(values, " "), namesANATSHeader, "the stored delivery's header %s", name)
+			}
+		})
+	}
 }
 
 func TestAnUnsignedRequestAddsNoHookLabel(t *testing.T) {

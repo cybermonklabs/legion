@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/intake/bodies"
 	"github.com/sjawhar/envoy/internal/intake/stores"
+	"github.com/sjawhar/envoy/internal/serverheader"
 )
 
 type natsStore struct {
@@ -33,6 +34,9 @@ func (s *natsStore) DeleteBody(ctx context.Context, name string) error {
 }
 
 func (s *natsStore) Publish(ctx context.Context, msg *nats.Msg) (bool, error) {
+	if err := serverheader.Check(msg.Header); err != nil {
+		return false, storeError(err)
+	}
 	ack, err := s.js.PublishMsg(msg, nats.Context(ctx))
 	if err != nil {
 		return false, storeError(err)
@@ -61,6 +65,7 @@ func refusedBeforeSending(err error) bool {
 		nats.ErrInvalidConnection,
 		nats.ErrInvalidMsg,
 		bodies.ErrName,
+		serverheader.ErrNamed,
 	} {
 		if errors.Is(err, before) {
 			return true

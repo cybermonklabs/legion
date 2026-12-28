@@ -1,11 +1,30 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "kvpublish",
-    srcs = ["kvpublish.go"],
+    srcs = [
+        "batch.go",
+        "kvpublish.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/kvpublish",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/serverheader",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_nats_io_nuid//:nuid",
+    ],
+)
+
+go_test(
+    name = "kvpublish_test",
+    size = "small",  # keep
+    srcs = ["batch_test.go"],
+    deps = [
+        ":kvpublish",
+        "//packages/envoy/internal/serverheader",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ],
