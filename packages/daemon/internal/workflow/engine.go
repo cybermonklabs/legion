@@ -78,7 +78,6 @@ type Engine struct {
 	bootSource, bootEvent string
 	bootTaken             atomic.Bool
 	unprovedStarts        atomic.Int64
-	taskSynchronize       bool
 	coreEvents            CoreEvents
 }
 
@@ -108,19 +107,10 @@ func New(store record.Store, cfg Config, log *slog.Logger, core CoreDoor) *Engin
 		log = slog.Default()
 	}
 	cfg.SlotRule = cfg.SlotRule.OrMain()
-	e := &Engine{store: store, cfg: cfg, log: log, taskSynchronize: true,
+	e := &Engine{store: store, cfg: cfg, log: log,
 		droppedSettlements: intake.NewRecentKeys[intake.SettlementIdentity](intake.DroppedSettlementsKept)}
 	e.coreEvents = core(store, e)
 	return e
-}
-
-func (e *Engine) UseTaskSynchronize() {
-	e.taskSynchronize = true
-}
-
-// TaskSynchronized reports whether the task workflow owns the project's phase workers' steps.
-func (e *Engine) TaskSynchronized() bool {
-	return e != nil && e.taskSynchronize
 }
 
 func (e *Engine) now() time.Time { return e.cfg.Clock().UTC() }
