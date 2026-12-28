@@ -25,7 +25,9 @@ go_test(
     name = "texttreefill_test",
     srcs = [
         "pacing_test.go",
+        "retention_builds_hooks_test.go",
         "retention_builds_test.go",
+        "texttreefill_hooks_test.go",
         "texttreefill_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/texttreefill/texttreefill_test.tsv",

@@ -391,7 +391,7 @@ func (s *server) runTestHook(ctx context.Context, call testHookCall) (int, []byt
 			s.writeHandlerError(answer, nil, err)
 			return answer.status, answer.body.Bytes()
 		}
-		if memory, ok := s.deps.AgentStream.(*agentstream.Memory); ok {
+		if memory, ok := hookAgentStream(s.deps.AgentStream); ok {
 			memory.ResetAnswers()
 		}
 		s.deps.IdentityCache.ForgetAll()
@@ -399,7 +399,7 @@ func (s *server) runTestHook(ctx context.Context, call testHookCall) (int, []byt
 		if set := s.deps.ProcessRoles; set != 0 && !set.Has(roles.API) {
 			break
 		}
-		memory, ok := s.deps.AgentStream.(*agentstream.Memory)
+		memory, ok := hookAgentStream(s.deps.AgentStream)
 		if !ok {
 			return testHookFailure(http.StatusServiceUnavailable, "STREAM_UNAVAILABLE",
 				"a process's relay takes frames from sessions, not from a test hook")
