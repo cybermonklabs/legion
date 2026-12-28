@@ -58,6 +58,15 @@ func (r *rig) resumes(agents ...*agent) {
 	}
 }
 
+func (r *rig) spoilsMark(a *agent) {
+	r.t.Helper()
+	key, err := native.MarkKey(owner, a.by.identity)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	rolestoretest.Put(r.t, r.admin, native.MarksBucket, key, []byte("{}"))
+}
+
 func (r *rig) lastOn(stream, subject string) *nats.RawStreamMsg {
 	r.t.Helper()
 	js, err := r.admin.JetStream(nats.MaxWait(answerWait))
@@ -216,11 +225,7 @@ func TestASuspendedHolderKeepsItsRoles(t *testing.T) {
 		sleeper, planner, other := r.holder("ses_a", "reviewer"), r.holder("ses_a", "planner"), r.agent("ses_other")
 		r.suspends(sleeper)
 		r.pass()
-		key, err := native.MarkKey(owner, "ses_a")
-		if err != nil {
-			t.Fatal(err)
-		}
-		rolestoretest.Put(t, r.admin, native.MarksBucket, key, []byte("{}"))
+		r.spoilsMark(sleeper)
 		other.role = sleeper.role
 		if got := other.asks(); got.Holder == nil || got.Holder.HolderState != native.HolderLive {
 			t.Errorf("under a mark that nobody can read an agent with a presence is named %+v", got.Holder)
@@ -519,6 +524,28 @@ func TestASuspendedHolderIsWoken(t *testing.T) {
 		r.clock.Pass(time.Hour)
 		r.pass()
 		r.alarmShows("nobody can say that the hidden message is private", 3)
+	})
+	t.Run("nobody can read its mark", func(t *testing.T) {
+		t.Parallel()
+		r := newRig(t)
+		sender, a := r.agent("ses_sender").by, r.holder("ses_a", "reviewer")
+		wakes := func(when string, want int) {
+			t.Helper()
+			if n := r.wakes(a.role); n != want {
+				t.Errorf("%s: the role has %d stored wakes, want %d", when, n, want)
+			}
+		}
+		r.suspends(a)
+		r.clock.Pass(301 * time.Second)
+		r.send(sender, a.role, "one", "one")
+		r.pass()
+		wakes("its mark stands", 0)
+		r.spoilsMark(a)
+		r.send(sender, a.role, "two", "two")
+		wakes("a message comes while its mark cannot be read", 1)
+		r.lose(marksStore)
+		r.pass()
+		wakes("the marks are lost, and a pass finds the first message", 2)
 	})
 	t.Run("a message is stored after the answer", func(t *testing.T) {
 		t.Parallel()
