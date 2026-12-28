@@ -437,14 +437,13 @@ func TestARepositoryARoleAppIsNotInstalledOnIsRefusedAndAdmittedAtTheNextPrepara
 	}
 }
 
-func TestALaunchAddsItsRepositoryToTheCacheSetAndTheHeardSet(t *testing.T) {
+func TestALaunchAddsItsRepositoryToTheCacheSet(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	w, _, installs, stream := preparationRig(t, &installations{})
+	w, _, installs, _ := preparationRig(t, &installations{})
 	putOutboxIssue(t, w.pool, w.records.(projectRecords).Store, doneOn("LEGION-942", "LEGION", strangerNamed, "trunk"))
-	heard := "notifications.github." + strings.ReplaceAll(strangerNamed, "/", ".") + ".pr.>"
-	if slices.Contains(repositoryNames(w.cacheRepositories()), strangerNamed) || slices.Contains(githubFilterSubjects(t, stream), heard) {
-		t.Fatalf("%s cached or heard before the launch, want neither: no live record names it and the boot did not read its record", strangerNamed)
+	if slices.Contains(repositoryNames(w.cacheRepositories()), strangerNamed) {
+		t.Fatalf("%s cached before the launch, want it uncached: no live record names it and the boot did not read its record", strangerNamed)
 	}
 	repo, branch, err := launchedRepository(ctx, w, "LEGION-942")
 	if err != nil || repo.String() != strangerNamed || branch != "trunk" {

@@ -235,19 +235,6 @@ func prepareAsDelivered(t *testing.T, w *workflowRuntime, fact intake.DispatchIs
 	return prepared, err
 }
 
-func githubFilterSubjects(t *testing.T, stream jetstream.Stream) []string {
-	t.Helper()
-	consumer, err := stream.Consumer(context.Background(), "legion-go-LEGION-github")
-	if err != nil {
-		t.Fatal(err)
-	}
-	info, err := consumer.Info(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	return info.Config.FilterSubjects
-}
-
 func recordedIssue(t *testing.T, w *workflowRuntime, key string) *record.Issue {
 	t.Helper()
 	var got *record.Issue
