@@ -145,9 +145,17 @@ func TestAWebhookFromTheStreamIsTimedFromItsStore(t *testing.T) {
 	natsClient := intakeTestClient(t)
 	natsURL := testnats.URL(t)
 	runCtx, cancel := context.WithCancel(ctx)
-	stop, err := startIntakes(runCtx, tuningFor(t), func(name string) (*bus.Client, error) {
-		return bus.Connect([]string{natsURL}, bus.WithName(name))
-	}, pool, deliveryTestIntakeLeases(t, pool), fake.newTestClient(), broker, nil, nil, NewAttributor(), nil, nil, nil, NewProjectionTimer(registry))
+	stop, err := startIntakes(runCtx, tuningFor(t), IntakeDeps{
+		Connect: func(name string) (*bus.Client, error) {
+			return bus.Connect([]string{natsURL}, bus.WithName(name))
+		},
+		Pool:        pool,
+		Leases:      deliveryTestIntakeLeases(t, pool),
+		GitHub:      fake.newTestClient(),
+		Broker:      broker,
+		Attributor:  NewAttributor(),
+		Projections: NewProjectionTimer(registry),
+	})
 	if err != nil {
 		cancel()
 		t.Fatalf("start the intakes: %v", err)
