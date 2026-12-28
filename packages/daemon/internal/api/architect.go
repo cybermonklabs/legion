@@ -288,7 +288,7 @@ func (s *server) gateRegister(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if len(s.steps) > 0 && !stepDocument(step, approval) {
+	if len(s.steps) > 0 && !stepDocumentOnIssue(step, root, artifactID, approval) {
 		s.writeFailure(w, r, http.StatusConflict, "GATE_STEP_DOCUMENT_MISMATCH", fmt.Sprintf(
 			"%s is not the %s step's document of %s; that step records the issue's %s", artifactID, step, req.Issue, step.Document()))
 		return
@@ -429,7 +429,20 @@ func stepNames(steps []record.DesignStep) string {
 	return strings.Join(record.StepNames(steps), ", ")
 }
 
+func stepDocumentOnIssue(step record.DesignStep, issue dispatch.Issue, id string, document dispatch.Approval) bool {
+	if step == record.DesignStepCriteria {
+		if issue.RequirementsAsNodes {
+			return document.Primary && id != "" && id == issue.PrimaryArtifactID
+		}
+		return document.Role == dispatch.ArtifactRoleVerification
+	}
+	return stepDocument(step, document)
+}
+
 func stepDocument(step record.DesignStep, document dispatch.Approval) bool {
+	if step == record.DesignStepCriteria && document.Primary && document.QueryRevision != nil {
+		return true
+	}
 	return stepRecords(step, document.Primary, document.Role)
 }
 

@@ -319,8 +319,11 @@ func (noArtifacts) IssueResults(_ context.Context, key string) (dispatch.IssueRe
 func (noArtifacts) IssueResultsAt(_ context.Context, key, _ string) (dispatch.IssueResults, error) {
 	return dispatch.IssueResults{Issue: key, Checks: []dispatch.CheckBlock{}}, nil
 }
-func (noArtifacts) IssueChildren(context.Context, string) ([]dispatch.IssueChild, error) {
-	return nil, nil
+func (noArtifacts) IssueChildren(context.Context, string) (dispatch.IssueFamily, error) {
+	return dispatch.IssueFamily{}, nil
+}
+func (noArtifacts) SpecificationChecks(context.Context, string, *int64) (dispatch.SpecChecks, error) {
+	return dispatch.SpecChecks{}, errors.New("unexpected specification read")
 }
 
 var errNoOutageRoute = errors.New("this fake Dispatch serves no outage route")

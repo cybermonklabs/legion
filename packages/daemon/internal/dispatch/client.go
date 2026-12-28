@@ -222,18 +222,36 @@ func ReadIssueRowWithPath(ctx context.Context, client Client, key string) (Issue
 	return issue, "", err
 }
 
-func (c *HTTPClient) IssueChildren(ctx context.Context, key string) ([]IssueChild, error) {
-	var response struct {
-		Children *[]IssueChild `json:"children"`
-	}
+func (c *HTTPClient) IssueChildren(ctx context.Context, key string) (IssueFamily, error) {
+	var response IssueFamily
 	path, err := c.readIssue(ctx, key, childrenReads[:], issueChildrenFallback, &response)
 	if err != nil {
-		return nil, err
+		return IssueFamily{}, err
 	}
 	if response.Children == nil {
-		return nil, fmt.Errorf("Dispatch's answer of GET %s has no children member", path)
+		return IssueFamily{}, fmt.Errorf("Dispatch's answer of GET %s has no children member", path)
 	}
-	return *response.Children, nil
+	return response, nil
+}
+
+func (c *HTTPClient) SpecificationChecks(ctx context.Context, key string, revision *int64) (SpecChecks, error) {
+	path := "/api/v2/issues/" + url.PathEscape(key) + "/requirements"
+	if revision != nil {
+		path += "?revision=" + strconv.FormatInt(*revision, 10)
+	}
+	var answer SpecChecks
+	if err := c.request(ctx, http.MethodGet, path, nil, &answer); err != nil {
+		return SpecChecks{}, err
+	}
+	if answer.Checks == nil || answer.Digest == "" || (revision != nil && answer.Revision != *revision) {
+		return SpecChecks{}, InvalidRead(path, "expected the requested specification revision, its digest and checks")
+	}
+	for _, check := range answer.Checks {
+		if check.ID == "" || (check.State != "settled" && check.State != "proposed") {
+			return SpecChecks{}, InvalidRead(path, "a specification check lacks an identity or a valid state")
+		}
+	}
+	return answer, nil
 }
 
 const (
@@ -896,6 +914,8 @@ func (c *HTTPClient) Approval(ctx context.Context, artifactID string) (Approval,
 		Role:           response.Role,
 		Slug:           response.Slug,
 		CurrentSHA256:  response.Approval.CurrentSHA256,
+		QueryRevision:  response.Approval.QueryRevision,
+		ContentSHA256:  response.Approval.ContentSHA256,
 		DigestOwed:     response.Approval.DigestOwed,
 		Kind:           DecodeReviewKind(response.Approval.Kind),
 		CarriesVersion: carries,

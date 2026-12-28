@@ -189,6 +189,38 @@ func TestIssueResultsReadsEachCheckState(t *testing.T) {
 	})
 }
 
+func TestSpecificationChecksDistinguishRevisionZeroFromCurrent(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.RequestURI() {
+		case "/api/v2/issues/ACME-1/requirements?revision=0":
+			_, _ = io.WriteString(w, `{"revision":0,"digest":"first","checks":[]}`)
+		case "/api/v2/issues/ACME-1/requirements":
+			_, _ = io.WriteString(w, `{"revision":1,"digest":"next","checks":[{"id":"one","state":"settled"}]}`)
+		case "/api/v2/issues/ACME-1/requirements?revision=2":
+			_, _ = io.WriteString(w, `{"revision":1,"digest":"wrong","checks":[]}`)
+		default:
+			_, _ = io.WriteString(w, `{"revision":3,"digest":"missing checks"}`)
+		}
+	}))
+	defer server.Close()
+	client := New(server.URL, dispatchtest.Contract, http.DefaultTransport)
+	stored, err := client.SpecificationChecks(t.Context(), "ACME-1", new(int64(0)))
+	if err != nil || stored.Digest != "first" || len(stored.Checks) != 0 {
+		t.Fatalf("revision zero = %+v, %v", stored, err)
+	}
+	now, err := client.SpecificationChecks(t.Context(), "ACME-1", nil)
+	if err != nil || now.Revision != 1 || len(now.Checks) != 1 || now.Checks[0].ID != "one" {
+		t.Fatalf("current = %+v, %v", now, err)
+	}
+	for _, revision := range []int64{2, 3} {
+		if _, err := client.SpecificationChecks(t.Context(), "ACME-1", &revision); err == nil {
+			t.Fatalf("accepted an incomplete or mismatched revision %d", revision)
+		}
+	}
+}
+
 func TestIssueChildrenReadsTheChildrenAndFallsBackOnADispatchWithoutTheRead(t *testing.T) {
 	const fallback = "Dispatch does not serve the issue children read; reading the issue's whole detail"
 	withChildren := madeRead{http.MethodGet, "/api/v2/issues/ACME-1", "exclude=artifacts&include=children"}
@@ -251,7 +283,8 @@ func TestIssueChildrenReadsTheChildrenAndFallsBackOnADispatchWithoutTheRead(t *t
 			records := &keptRecords{}
 			client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil), Logs(slog.New(records)))
 
-			got, err := client.IssueChildren(context.Background(), "ACME-1")
+			family, err := client.IssueChildren(context.Background(), "ACME-1")
+			got := family.Children
 			switch {
 			case tc.fails == "" && err != nil:
 				t.Errorf("IssueChildren = %v, want the children of ACME-1", err)

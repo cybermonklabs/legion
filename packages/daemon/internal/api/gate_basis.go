@@ -162,7 +162,7 @@ func (s *server) registrationApproval(ctx context.Context, artifactID string) (d
 }
 
 func stepDocumentOf(step record.DesignStep, issue dispatch.Issue) string {
-	if step == record.DesignStepCriteria {
+	if step == record.DesignStepCriteria && !issue.RequirementsAsNodes {
 		return issue.VerificationArtifactID
 	}
 	return issue.PrimaryArtifactID
@@ -269,7 +269,7 @@ func (s *server) registrationBasis(w http.ResponseWriter, r *http.Request, grant
 		return refuse("BASIS_NOT_ON_CHAIN", "Dispatch shows %s on %s, which is not on %s's child_of chain (%s); a basis is the same step's document of an issue above the root",
 			basisID, shown.IssueKey, root.Key, chainNames(root, chain))
 	}
-	if !stepDocument(step, shown) {
+	if !stepDocumentOnIssue(step, *ancestor, basisID, shown) {
 		return refuse("GATE_STEP_DOCUMENT_MISMATCH", "%s is not the %s step's document of %s; that step records the issue's %s, and its basis is the ancestor's %s",
 			basisID, step, ancestor.Key, step.Document(), step.Document())
 	}

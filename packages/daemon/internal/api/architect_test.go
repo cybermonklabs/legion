@@ -614,8 +614,11 @@ func (r *statusRecorder) IssueResultsAt(_ context.Context, key, _ string) (dispa
 	return dispatch.IssueResults{Issue: key, Checks: []dispatch.CheckBlock{}}, nil
 }
 
-func (r *statusRecorder) IssueChildren(context.Context, string) ([]dispatch.IssueChild, error) {
-	return nil, nil
+func (r *statusRecorder) IssueChildren(context.Context, string) (dispatch.IssueFamily, error) {
+	return dispatch.IssueFamily{}, nil
+}
+func (r *statusRecorder) SpecificationChecks(context.Context, string, *int64) (dispatch.SpecChecks, error) {
+	return dispatch.SpecChecks{}, errors.New("unexpected specification read")
 }
 
 var errNoOutageRoute = errors.New("this fake Dispatch serves no outage route")
@@ -1322,6 +1325,27 @@ func readmitRoot(t *testing.T, h *harness, root string) {
 	setIssue(t, h, root, func(issue *record.Issue) { issue.Generation++ })
 	if _, err := h.store.Pool().Exec(context.Background(), `update issues set tree_generation = generation where key = $1 and tree = key`, root); err != nil {
 		t.Fatalf("raise the tree's run of %s: %v", root, err)
+	}
+}
+
+func TestMarkedCriteriaUseOnlyThePrimaryDocument(t *testing.T) {
+	t.Parallel()
+	issue := dispatch.Issue{RequirementsAsNodes: true, PrimaryArtifactID: "primary", VerificationArtifactID: "old"}
+	if id := stepDocumentOf(record.DesignStepCriteria, issue); id != "primary" {
+		t.Fatalf("criteria use %q", id)
+	}
+	primary := dispatch.Approval{Primary: true}
+	legacy := dispatch.Approval{Role: dispatch.ArtifactRoleVerification}
+	if !stepDocumentOnIssue(record.DesignStepCriteria, issue, "primary", primary) ||
+		stepDocumentOnIssue(record.DesignStepCriteria, issue, "old", legacy) ||
+		stepDocumentOnIssue(record.DesignStepCriteria, issue, "other", primary) {
+		t.Fatal("marked criteria must bind to this issue's primary even before its first approval")
+	}
+	issue.RequirementsAsNodes = false
+	if stepDocumentOf(record.DesignStepCriteria, issue) != "old" ||
+		!stepDocumentOnIssue(record.DesignStepCriteria, issue, "old", legacy) ||
+		stepDocumentOnIssue(record.DesignStepCriteria, issue, "primary", primary) {
+		t.Fatal("unmarked criteria must still use Verification")
 	}
 }
 
