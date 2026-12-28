@@ -2,6 +2,7 @@
 import { withAnswerCard } from "./answer-card-option";
 import { createIssue, createProject } from "./api";
 import { modKey } from "./keyboard-palette";
+import { databaseUrl, openPsql } from "./psql";
 import { searchable } from "./search";
 import { expect, test } from "./test";
 import { asUser } from "./users";
@@ -14,6 +15,11 @@ for (const [name, text] of [
   test(`a ${name} answer streams above the hits without opening a panel`, async ({ browser }) => {
     await createProject({ key: "CORE", name: "Core" });
     const issue = await createIssue({ project: "CORE", title: "Quasar log" });
+    if (process.env.GOING_PLANT && name === "longer") {
+      const held = openPsql(databaseUrl());
+      await held.query("begin", "lock table search_items in access exclusive mode");
+      setTimeout(() => void held.query("commit").finally(() => held.close()), 7_000);
+    }
     await searchable("quasar", "issue", issue.key);
     const context = await asUser(browser, "alice");
     await withAnswerCard(context, "alice");

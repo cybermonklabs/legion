@@ -9,7 +9,7 @@ if [[ -n ${BUN_RUNNER_RUNFILE_ONLY_PG_TEMPLATE:-} ]]; then
   export DISPATCH_E2E_PG_TEMPLATE="${TEST_SRCDIR:?}/$BUN_RUNNER_RUNFILE_ONLY_PG_TEMPLATE"
 fi
 
-browser=(bun x playwright test --config e2e/playwright.config.ts --project=chromium --workers=1)
+browser=(bun x playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 ${GOING_PLANT:+--retries=0})
 no_model='without an answer model'
 DISPATCH_E2E_MODELS=fake "${browser[@]}" e2e/going-agent-answer.e2e.ts e2e/going-answer.e2e.ts \
   --grep-invert "$no_model" --output "$output/fake"

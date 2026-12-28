@@ -71,7 +71,7 @@ export async function searchable(
         const body = (await response.json()) as { results: { id: string; kind: string }[] };
         return body.results.some((hit) => hit.kind === kind && hit.id === id);
       },
-      { message: `the search for ${JSON.stringify(words)} answers ${kind} ${id}`, timeout: 0 }
+      { message: `the search for ${JSON.stringify(words)} answers ${kind} ${id}`, timeout: process.env.GOING_OLD_WAIT ? 5_000 : 0 }
     )
     .toBe(true);
 }
