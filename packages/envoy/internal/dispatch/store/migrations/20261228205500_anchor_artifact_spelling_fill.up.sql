@@ -33,8 +33,9 @@
 -- One row, as 20261109120100's cursor is one row, and the same singleton primary key keeps it
 -- one.
 --
--- This migration creates one table and inserts its one row. It reads no other table, takes no
--- lock that grows with any table, and commits in milliseconds.
+-- This migration creates one table, inserts its one row and grants dispatch_reader its five
+-- columns, since none holds a credential. It reads no other table, takes no lock that grows with
+-- any table, and commits in milliseconds.
 create table anchor_artifact_spelling_fill (
   singleton boolean primary key default true check (singleton),
   comments bigint not null default 0,
@@ -43,3 +44,11 @@ create table anchor_artifact_spelling_fill (
   done boolean not null default false
 );
 insert into anchor_artifact_spelling_fill default values;
+do $$
+begin
+  if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+    grant select (asks, comments, done, singleton, started_at)
+      on public.anchor_artifact_spelling_fill to dispatch_reader;
+  end if;
+end
+$$;
