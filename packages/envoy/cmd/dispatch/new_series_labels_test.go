@@ -29,7 +29,7 @@ var newSeries = map[string]bool{
 	"envoy_dispatch_db_sampled_at_seconds":         false,
 	"envoy_dispatch_outbox_events_published_total": false,
 	"envoy_dispatch_events_committed_total":        false,
-	"envoy_dispatch_outbox_send_seconds":           true,
+	"envoy_dispatch_outbox_event_send_seconds":     true,
 	"envoy_dispatch_room_round_trip_seconds":       true,
 	"envoy_dispatch_rooms":                         false,
 	"envoy_dispatch_sockets":                       false,
@@ -226,8 +226,16 @@ func scrapeNewSeries(t *testing.T, ctx context.Context, url string) map[string]m
 		bounds[strconv.FormatFloat(bound, 'g', -1, 64)] = true
 	}
 	sets := map[string]map[string]bool{}
+	declared := map[string]bool{}
 	for line := range strings.Lines(string(text)) {
 		line = strings.TrimSpace(line)
+		if family, ok := strings.CutPrefix(line, "# TYPE "); ok {
+			name, _, _ := strings.Cut(family, " ")
+			if declared[name] {
+				t.Errorf("/metrics declares %s twice: two metrics share the name", name)
+			}
+			declared[name] = true
+		}
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}

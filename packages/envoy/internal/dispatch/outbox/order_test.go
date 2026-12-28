@@ -60,9 +60,9 @@ func holdRow(t *testing.T, database *store.Store, holder uuid.UUID) {
 // fresh holder.
 func writePublisherHold(ctx context.Context, database *store.Store, holder uuid.UUID) error {
 	_, err := database.Pool.Exec(ctx, `
-		insert into duty_holds (name, holder, expires_at) values ($1, $2, now() + interval '1 hour')
-		on conflict (name) do update set holder = excluded.holder, expires_at = excluded.expires_at
-	`, publisherHold, holder)
+		insert into duty_holds (name, holder, expires_at, token_write) values ($1, $2, now() + interval '1 hour', $3)
+		on conflict (name) do update set holder = excluded.holder, expires_at = excluded.expires_at, token_write = excluded.token_write
+	`, publisherHold, holder, unfenced{}.TakeID())
 	return err
 }
 
@@ -82,41 +82,6 @@ func holdingProcess(t *testing.T, database *store.Store) uuid.UUID {
 	return holder
 }
 
-// statementTracer records every statement its pool's connections run, with its arguments.
-type statementTracer struct {
-	mu         sync.Mutex
-	statements []tracedStatement
-}
-
-type tracedStatement struct {
-	sql  string
-	args []any
-}
-
-func (s *statementTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.statements = append(s.statements, tracedStatement{sql: data.SQL, args: slices.Clone(data.Args)})
-	return ctx
-}
-
-func (s *statementTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
-// matching returns the statements recorded so far whose SQL holds every one of fragments.
-func (s *statementTracer) matching(fragments ...string) []tracedStatement {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var found []tracedStatement
-	for _, statement := range s.statements {
-		if !slices.ContainsFunc(fragments, func(fragment string) bool { return !strings.Contains(statement.sql, fragment) }) {
-			found = append(found, statement)
-		}
-	}
-	return found
-}
-
-// tracedStore opens a store on database's database whose every statement tracer sees: one that
-// records them (statementTracer), or one that holds one of them up (heldRelease).
 func tracedStore(t *testing.T, database *store.Store, tracer pgx.QueryTracer) *store.Store {
 	t.Helper()
 	config := database.Pool.Config().Copy()
@@ -791,8 +756,7 @@ func TestASendToASessionGoesOnPastARefusedTopicSendOfItsBatch(t *testing.T) {
 }
 
 // In one batch, an owner's send to a session waits for the answers to the owner's earlier topic
-// sends (chainSend.after). The first event goes to both issue subjects in order. The second
-// event's topic and session sends wait until NATS has answered both first-event sends.
+// sends (chainSend.after), there the fast batch that carries both events' topic sends.
 func TestASendToASessionWaitsForTheAnswerToAnEarlierTopicSendOfItsBatch(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -808,40 +772,33 @@ func TestASendToASessionWaitsForTheAnswerToAnEarlierTopicSendOfItsBatch(t *testi
 	first := write(model.Actor{Kind: "session", ID: "agent-other"}, "first, by an agent")
 	second := write(model.Actor{Kind: "user", ID: "alice"}, "second, by a person")
 	publisher := &heldPublisher{}
-	stop := run(t, database, publisher, broker)
+	stop := scanOn(t, database, outboxOn(database, publisher, broker))
 	defer stop()
 
 	topic := "notifications.dispatch.issue.T-1.message.created"
 	projectTopic := contracts.DispatchIssueSubject("TT", "T-1", "message.created")
 	session := contracts.LegacyAgentSubject("S")
-	publisher.waitFor(t, "the first event's topic sent", func() bool { return len(publisher.sent()) >= 1 })
-	if got := publisher.sent()[0]; got != topic {
-		t.Fatalf("sent %s first, want the first event's topic %s", got, topic)
+	publisher.waitFor(t, "the topic family's batch", func() bool { return len(publisher.batched()) == 1 })
+	if got, want := publisher.batched()[0], []string{topic, projectTopic, topic, projectTopic}; !slices.Equal(got, want) {
+		t.Fatalf("the batch holds %v, want both events' topic sends in order %v", got, want)
 	}
+	publisher.coverThrough(0, 1)
+	publisher.waitFor(t, "the first event's topic answer read", func() bool { return publisher.batchRead(0) == 1 })
+	if got := publisher.sent(); len(got) != 0 {
+		t.Fatalf("sent %v before the first event's project subject was answered, want nothing beside the batch", got)
+	}
+	publisher.coverThrough(0, 2)
+	publisher.waitFor(t, "the second event's session send", func() bool { return len(publisher.sent()) >= 1 })
+	if got, after := publisher.sent(), publisher.sentAfterBatchAnswers(); !slices.Equal(got, []string{session}) || after[0] != 2 {
+		t.Fatalf("sent %v after %v answers of the batch were read, want the second event's session send after both of the first event's topic answers", got, after)
+	}
+	publisher.cover(0)
 	publisher.accept(0, 1)
-	publisher.waitFor(t, "the first event's project subject sent", func() bool { return len(publisher.sent()) >= 2 })
-	if got := publisher.sent(); !slices.Equal(got, []string{topic, projectTopic}) {
-		t.Fatalf("sent %v before the first event's project subject was answered, want only its two issue subjects", got)
-	}
-	publisher.accept(1, 2)
-	publisher.waitFor(t, "the second event's topic and session sends", func() bool { return len(publisher.sent()) >= 4 })
-	if after := publisher.answeredBefore(); after[2] != 2 || after[3] != 2 {
-		t.Fatalf("the second event's first sends saw %v answers, want both after both first-event topic answers", after[2:4])
-	}
-	if got := publisher.sent()[2:]; !slices.Contains(got, topic) || !slices.Contains(got, session) {
-		t.Fatalf("sent %v after the first event was answered, want the second event's legacy subject and %s", got, session)
-	}
-	publisher.accept(2, 4)
-	publisher.waitFor(t, "the second event's project subject sent", func() bool { return len(publisher.sent()) >= 5 })
-	if got := publisher.sent()[4]; got != projectTopic {
-		t.Fatalf("sent %s last, want the second event's project subject %s", got, projectTopic)
-	}
-	publisher.accept(4, 5)
 	waitFor(t, "both events marked published", func() bool {
 		return publishedAt(t, database, first.ID) != nil && publishedAt(t, database, second.ID) != nil
 	})
-	if got := publisher.sent(); len(got) != 5 {
-		t.Fatalf("the batch sent %v, want the five destinations once each", got)
+	if got := publisher.sent(); len(got) != 1 {
+		t.Fatalf("sent %v beside the batch, want the session send once", got)
 	}
 	if again := publisher.sentAgain(); len(again) > 0 {
 		t.Logf("a batch read again after this one sent %v: the batch's record did not land in time (recordTimeout)", again)
@@ -1162,7 +1119,7 @@ func TestABatchThatAsksEveryLookupKindRunsTenLookupStatements(t *testing.T) {
 	ctx := context.Background()
 	reading := Deps{Store: database}
 	reading.lanes = newLanes(func() {})
-	pending, stopped, _, err := readBatch(ctx, reading)
+	pending, stopped, _, err := readBatch(ctx, reading, holding(t, reading).instance)
 	if err != nil || stopped {
 		t.Fatalf("read the batch: stopped %v, %v", stopped, err)
 	}
@@ -1186,12 +1143,12 @@ func TestABatchThatAsksEveryLookupKindRunsTenLookupStatements(t *testing.T) {
 	}
 	t.Logf("the batch of %d events ran %d lookup statements", len(seeded), counted.statements)
 
-	tracer := &statementTracer{}
+	tracer := &storetest.StatementArgsRecorder{}
 	publisher := &recordingPublisher{}
 	holding(t, Deps{Store: tracedStore(t, database, tracer), Publisher: publisher}).scan(ctx, unfenced{})
 	scanned := 0
-	for _, statement := range tracer.matching() {
-		if _, ok := counted.sql[statement.sql]; ok {
+	for _, statement := range tracer.Matching() {
+		if _, ok := counted.sql[statement.SQL]; ok {
 			scanned++
 		}
 	}
@@ -1269,7 +1226,7 @@ func TestOneBrokenRowOfARecipientReadCostsTheBatchAboutTwoStatementsPerHalving(t
 	}
 	edits = appendEvents(t, database, broker, edits...)
 
-	tracer := &statementTracer{}
+	tracer := &storetest.StatementArgsRecorder{}
 	deps := Deps{Store: tracedStore(t, database, tracer), Publisher: &recordingPublisher{}}
 	if _, err := scanBatch(context.Background(), deps, unfenced{}, holding(t, deps).instance); err != nil {
 		t.Fatalf("scan batch: %v", err)
@@ -1289,7 +1246,7 @@ func TestOneBrokenRowOfARecipientReadCostsTheBatchAboutTwoStatementsPerHalving(t
 				index, row.publishedAt, row.attempts, row.destinations, want)
 		}
 	}
-	reads := len(tracer.matching("artifact_versions"))
+	reads := len(tracer.Matching("artifact_versions"))
 	if limit := 1 + 2*int(math.Ceil(math.Log2(n))); reads > limit {
 		t.Fatalf("the batch ran %d document credit reads for %d documents, one broken, want at most %d", reads, n, limit)
 	}
@@ -1488,7 +1445,7 @@ type claimCost struct {
 //
 // A reset moves neither row figure: what it makes the backend read again is catalogs and btree
 // metapages, and neither is a row of events.
-func claimReads(t *testing.T, conn *pgxpool.Conn, claim tracedStatement) (rowsRead, seqRead, blocks int64, kept []int64) {
+func claimReads(t *testing.T, conn *pgxpool.Conn, claim storetest.RecordedStatement) (rowsRead, seqRead, blocks int64, kept []int64) {
 	t.Helper()
 	ctx := context.Background()
 	tx, err := conn.Begin(ctx)
@@ -1496,16 +1453,16 @@ func claimReads(t *testing.T, conn *pgxpool.Conn, claim tracedStatement) (rowsRe
 		t.Fatalf("begin: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, "explain "+claim.sql, claim.args...); err != nil {
-		t.Fatalf("lock the tables the claim reads and their indexes: %v\n%s", err, claim.sql)
+	if _, err := tx.Exec(ctx, "explain "+claim.SQL, claim.Args...); err != nil {
+		t.Fatalf("lock the tables the claim reads and their indexes: %v\n%s", err, claim.SQL)
 	}
 	if _, err := tx.Exec(ctx, claimLocksSQL); err != nil {
 		t.Fatalf("lock the catalogs and the toast tables: %v", err)
 	}
 	before := readEventsRows(t, tx)
 	var explained []byte
-	if err := tx.QueryRow(ctx, "explain (analyze, buffers, format json) "+claim.sql, claim.args...).Scan(&explained); err != nil {
-		t.Fatalf("count what the claim read from events: %v\n%s", err, claim.sql)
+	if err := tx.QueryRow(ctx, "explain (analyze, buffers, format json) "+claim.SQL, claim.Args...).Scan(&explained); err != nil {
+		t.Fatalf("count what the claim read from events: %v\n%s", err, claim.SQL)
 	}
 	after := readEventsRows(t, tx)
 	var plan []struct {
@@ -1516,9 +1473,9 @@ func claimReads(t *testing.T, conn *pgxpool.Conn, claim tracedStatement) (rowsRe
 	}
 	blocks = plan[0].Plan.eventsBlocks()
 
-	claimed, err := tx.Query(ctx, claim.sql, claim.args...)
+	claimed, err := tx.Query(ctx, claim.SQL, claim.Args...)
 	if err != nil {
-		t.Fatalf("run the claim: %v\n%s", err, claim.sql)
+		t.Fatalf("run the claim: %v\n%s", err, claim.SQL)
 	}
 	columns := make([]any, len(claimed.FieldDescriptions()))
 	var id int64
@@ -1530,7 +1487,7 @@ func claimReads(t *testing.T, conn *pgxpool.Conn, claim tracedStatement) (rowsRe
 		kept = append(kept, id)
 	}
 	if err := claimed.Err(); err != nil {
-		t.Fatalf("run the claim: %v\n%s", err, claim.sql)
+		t.Fatalf("run the claim: %v\n%s", err, claim.SQL)
 	}
 	seqRead = after.seq - before.seq
 	return seqRead + after.fetched - before.fetched, seqRead, blocks, kept
@@ -1632,9 +1589,9 @@ func measureClaim(t *testing.T, backlog int) claimCost {
 		t.Fatalf("analyze events: %v", err)
 	}
 
-	tracer := &statementTracer{}
+	tracer := &storetest.StatementArgsRecorder{}
 	holding(t, Deps{Store: tracedStore(t, database, tracer), Publisher: &recordingPublisher{}}).scan(ctx, unfenced{})
-	claims := tracer.matching("published_at is null", "limit")
+	claims := tracer.Matching("published_at is null", "limit")
 	if len(claims) == 0 {
 		t.Fatal("the scan ran no statement choosing a batch")
 	}
@@ -1665,9 +1622,9 @@ func measureClaim(t *testing.T, backlog int) claimCost {
 			t.Fatalf("begin: %v", err)
 		}
 		var plan []byte
-		if err := tx.QueryRow(ctx, "explain (analyze, buffers, format json) "+claim.sql, claim.args...).Scan(&plan); err != nil {
+		if err := tx.QueryRow(ctx, "explain (analyze, buffers, format json) "+claim.SQL, claim.Args...).Scan(&plan); err != nil {
 			_ = tx.Rollback(ctx)
-			t.Fatalf("explain the claim: %v\n%s", err, claim.sql)
+			t.Fatalf("explain the claim: %v\n%s", err, claim.SQL)
 		}
 		_ = tx.Rollback(ctx)
 		var explained []struct {
@@ -1864,10 +1821,11 @@ func TestARecordFromAProcessThatLostTheHoldWritesNoBackOff(t *testing.T) {
 	done, failing, behind := message("T-1"), message("T-2"), message("T-2")
 	publisher := &recordingPublisher{failTopic: roleTopic}
 	formerRegistry, former := publishedCounter()
-	outbox := New(withHeldRoles(Deps{Store: database, Publisher: publisher, EventsPublished: former}))
-	// Another process holds the hold now.
 	newHolder := uuid.New()
-	holdRow(t, database, newHolder)
+	outbox := holding(t, withHeldRoles(Deps{
+		Store: database, Publisher: takenOverPublisher{publisher, func() { holdRow(t, database, newHolder) }},
+		EventsPublished: former,
+	}))
 
 	end := outbox.scan(ctx, unfenced{})
 	if !end.fenced {

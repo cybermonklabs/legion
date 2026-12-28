@@ -92,7 +92,10 @@ WHERE embedding IS NOT NULL AND model IS DISTINCT FROM :'identity'
   AND (:'forced'::boolean OR model = (SELECT identity FROM public.embedder_active));
 UPDATE public.embedder_active SET identity = :'identity';
 TRUNCATE public.search_coverage_counts, public.search_coverage_deltas,
-  public.search_coverage_issues, public.search_coverage_filled;
+  public.search_coverage_issues;
+SELECT 'UPDATE public.search_upkeep_state SET activated_at = NULL, ages_filled_at = NULL, ages_cursor = NULL'
+WHERE to_regclass('public.search_upkeep_state') IS NOT NULL
+\gexec
 SELECT definition FROM copy_hnsw
 \gexec
 COMMIT;
@@ -719,7 +722,8 @@ class CopyJob:
     def psql(self, sql, **variables):
         flags = [f"--set={key}={value}" for key, value in variables.items()]
         return self.command([PG_BIN / "psql", "-XqAt", "--no-password", "--set=ON_ERROR_STOP=1",
-                             self.database, *flags], sql=sql, capture=True)[1].strip()
+                             self.database, *flags], env=self.env | {"PGOPTIONS": "-c statement_timeout=0"},
+                            sql=sql, capture=True)[1].strip()
 
     def table_counts(self):
 

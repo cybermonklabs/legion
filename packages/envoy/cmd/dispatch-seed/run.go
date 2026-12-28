@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"math/rand/v2"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -34,6 +35,8 @@ type seedRun struct {
 	tableRow string
 
 	searchItems, excerptFreshness, excerptOwed, taskProgressRules, taskProgressOwed bool
+
+	upkeepTriggers upkeepTriggerSwitch
 
 	subject subjects
 }
@@ -89,6 +92,9 @@ func (r *seedRun) do(ctx context.Context) error {
 		return err
 	}
 	if r.taskProgressOwed, err = schemaCarriesTable(ctx, r.database, "task_progress_owed"); err != nil {
+		return err
+	}
+	if r.upkeepTriggers, err = readUpkeepTriggers(ctx, r.database); err != nil {
 		return err
 	}
 
@@ -164,6 +170,66 @@ func (r *seedRun) inBatches(ctx context.Context, label string, total, size int, 
 	}
 	fmt.Fprintf(r.out, "  %s %d in %s\n", label, total, time.Since(started).Round(time.Millisecond))
 	return nil
+}
+
+func (r *seedRun) inItemBatches(ctx context.Context, label string, total, size int, write func(context.Context, pgx.Tx, int, int) error) error {
+	if r.upkeepTriggers.off == nil {
+		return r.inBatches(ctx, label, total, size, write)
+	}
+	return r.inBatches(ctx, label, total, size, func(ctx context.Context, tx pgx.Tx, from, to int) error {
+		for _, statement := range r.upkeepTriggers.off {
+			if _, err := tx.Exec(ctx, statement); err != nil {
+				return fmt.Errorf("turn off the search upkeep triggers for the batch: %w", err)
+			}
+		}
+		if err := write(ctx, tx, from, to); err != nil {
+			return err
+		}
+		for _, statement := range r.upkeepTriggers.on {
+			if _, err := tx.Exec(ctx, statement); err != nil {
+				return fmt.Errorf("turn the search upkeep triggers on again: %w", err)
+			}
+		}
+		return nil
+	})
+}
+
+type upkeepTriggerSwitch struct{ off, on []string }
+
+func readUpkeepTriggers(ctx context.Context, database *store.Store) (upkeepTriggerSwitch, error) {
+	rows, err := database.Pool.Query(ctx, `
+		select c.relname::text, array_agg(t.tgname::text order by t.tgname)
+		  from pg_trigger t join pg_class c on c.oid = t.tgrelid
+		 where c.relnamespace = 'public'::regnamespace and c.relname in ('embeddings', 'embedding_queue')
+		   and not t.tgisinternal and t.tgname ~ '^search_upkeep_(embeddings|embedding_queue)_'
+		 group by c.relname order by c.relname`)
+	if err != nil {
+		return upkeepTriggerSwitch{}, fmt.Errorf("read the search upkeep triggers: %w", err)
+	}
+	type table struct {
+		name     string
+		triggers []string
+	}
+	tables, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (table, error) {
+		var t table
+		return t, row.Scan(&t.name, &t.triggers)
+	})
+	if err != nil {
+		return upkeepTriggerSwitch{}, fmt.Errorf("read the search upkeep triggers: %w", err)
+	}
+	var triggers upkeepTriggerSwitch
+	for _, t := range tables {
+		off := make([]string, len(t.triggers))
+		on := make([]string, len(t.triggers))
+		for i, trigger := range t.triggers {
+			name := pgx.Identifier{trigger}.Sanitize()
+			off[i], on[i] = "disable trigger "+name, "enable trigger "+name
+		}
+		alter := "alter table " + pgx.Identifier{"public", t.name}.Sanitize() + " "
+		triggers.off = append(triggers.off, alter+strings.Join(off, ", "))
+		triggers.on = append(triggers.on, alter+strings.Join(on, ", "))
+	}
+	return triggers, nil
 }
 
 func (r *seedRun) inTransaction(ctx context.Context, write func(context.Context, pgx.Tx) error) error {
