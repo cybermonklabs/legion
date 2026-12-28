@@ -310,6 +310,10 @@ Each row that keeps words of a post goes with the post: `readerPostWords` lists 
 A column with such words that does not say of which post they are is closed (`readerWordColumns`).
 Name a new table or column that keeps words of posts in one of the two.
 
+Each table that the role may read has a rule for it from `ReadLoginSQL` (`read_login.go`), or the role reads every row of it and `readerOpenTables` in the test says what stands there.
+`TestTheReadLoginReadsNoTableWithoutARule` takes the tables from the catalog, so it names a new one.
+The role loses the tables of the server's own work, and those of `readerWithheld`, which no key can judge.
+
 Who wrote an event stays readable in the view `events_reader`, which leaves an agent's id empty unless a project of that agent is known and none of them is private.
 `TestTheReadLoginReadsNoHiddenAgent` writes the words of a private project and of its agent into each of these columns, on rows of a public project, and reads as the login every column that the login may read.
 It names each column that it did not reach, and `TestEveryColumnOfTheReadLoginIsJudged` names each new text column that nobody has judged: close a column that can hold such a name, and add any other to `readerOtherText` in the test.

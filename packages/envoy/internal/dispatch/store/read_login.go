@@ -18,9 +18,10 @@ const (
 
 // ReadLoginSQL renders what restricts the read login on the named tables, or on all of them when nil. A table with
 // policies gets one more, which only narrows what the login reads. A table of the server's own work without row
-// security is taken from the login: to switch row security on there would hide its rows from every request too. The dump
-// login may still hold the limited role from an older grants Job, so the policy lets it through. Neither login's role
-// has to exist, since the grants Job makes them. ReadLoginSQL refuses a table that no migration has given its keys.
+// security is taken from the login: to switch row security on there would hide its rows from every request too. So is
+// each of readerWithheld. The dump login may still hold the limited role from an older grants Job, so the policy lets it
+// through. Neither login's role has to exist, since the grants Job makes them. ReadLoginSQL refuses any other table that
+// no migration has given its keys.
 func ReadLoginSQL(tables []string) (string, error) {
 	return readLoginSQL(RowSecurityClasses, tables)
 }
@@ -46,11 +47,15 @@ func readLoginSQL(classes RowSecurityList, tables []string) (string, error) {
 		if table.View {
 			return "", fmt.Errorf("read login: public.%s is a view, not a policy table", name)
 		}
+		relation := pgx.Identifier{"public", name}.Sanitize()
+		if slices.Contains(readerWithheld, name) {
+			withheld = append(withheld, relation)
+			continue
+		}
 		predicate, err := readerPredicate(classes, name, "")
 		if err != nil {
 			return "", err
 		}
-		relation := pgx.Identifier{"public", name}.Sanitize()
 		switch {
 		case classes.policied(name):
 			fmt.Fprintf(&sql, "create policy %s on %s as restrictive for select to %s\n\tusing ((select coalesce(pg_catalog.pg_has_role(current_user, pg_catalog.to_regrole('%s')::oid, 'USAGE'), false)) or (%s));\n", readLoginPolicy, relation, readLimitedRole, readDumpRole, predicate)
@@ -65,6 +70,11 @@ func readLoginSQL(classes RowSecurityList, tables []string) (string, error) {
 	}
 	return sql.String(), nil
 }
+
+// readerWithheld are the tables that the login loses although their class gives them keys. One row of the merge bot's two
+// lists the pull requests of many projects, so no key can say who may read it, and it stores none. The two of the pull
+// request items hold what the server works out other rows' keys from, for no reader.
+var readerWithheld = []string{"merge_bot_groups", "merge_bot_queue_reads", "pull_request_item_heads", "pull_request_items"}
 
 // readerNamedNodes lists the columns by which a row names a graph node, by kind and id. A row of graph_nodes names itself.
 var readerNamedNodes = map[string][][2]string{

@@ -221,6 +221,9 @@ func ofNoProject(name string) bool {
 // readerReadsNoRow says whether the login reads no row of the table, whatever stands in it.
 func readerReadsNoRow(t *testing.T, name string) bool {
 	t.Helper()
+	if slices.Contains(readerWithheld, name) {
+		return true
+	}
 	if RowSecurityClasses[name].Unkeyed {
 		return false
 	}
