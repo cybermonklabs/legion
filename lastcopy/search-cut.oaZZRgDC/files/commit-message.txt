@@ -1,0 +1,5 @@
+fix(test): speed up the search-at-a-cut crossing proof (INFRA-9347)
+
+Use less unrelated corpus data for the changed-message case. Preserve the
+crossing message when rewriting versions, and verify that main's walk hits
+the cap on that message and the routed search returns it for both readers.
