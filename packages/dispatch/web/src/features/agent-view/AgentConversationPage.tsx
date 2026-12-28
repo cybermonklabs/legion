@@ -61,6 +61,8 @@ import { interruptWrite } from "./interrupt-write";
 import { useLiveViews } from "./live-views";
 import { useColumnWidth } from "./reasoning-body";
 import { SessionSettings, SessionSwitchLines } from "./SessionSettings";
+import { SubagentTranscript } from "./SubagentTranscript";
+import { SubagentOpener, useOpenedSubagent } from "./subagent-opener";
 import {
   HIDDEN_WITH_KEYBOARD,
   KEYBOARD_VIEW_CLASSES,
@@ -410,7 +412,11 @@ export function AgentConversationPage({
   const presence = shown === undefined ? undefined : STATUS[shown];
   const noDelivery = noDeliveryLine(agent?.capabilities ?? []);
   const footerRef = useRef<HTMLDivElement>(null);
-  useFootInset(footerRef, front, "page");
+  const footerRow = useRef<HTMLDivElement>(null);
+  const opened = useOpenedSubagent(sessionId, subagents, footerRow);
+  const { child } = opened;
+  const threadFront = front && child === null;
+  useFootInset(footerRef, threadFront, "page");
   const viewRef = useRef<HTMLDivElement>(null);
   useKeyboardOverlay(viewRef, front);
 
@@ -519,7 +525,7 @@ export function AgentConversationPage({
           conversation={conversation}
           empty={texts?.empty ?? NOTHING_YET_TEXT}
           firstScreenReady={replays > 0 || status === "not-answering" || status === "unavailable"}
-          front={front}
+          front={threadFront}
           history={history}
           lineHold={lineHold}
           modes={modes}
@@ -561,6 +567,7 @@ export function AgentConversationPage({
         <div
           className="mt-2 flex items-center gap-2 text-xs"
           data-testid="agent-composer-footer"
+          ref={footerRow}
           tabIndex={-1}
           {...{ [DIALOG_RETURN_ATTRIBUTE]: "" }}
         >
@@ -634,14 +641,39 @@ export function AgentConversationPage({
       ref={viewRef}
     >
       {top}
-      <div className="flex min-h-0 flex-1 gap-4" ref={setPanes}>
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col">{thread}</div>
-        {paneShown ? (
-          <ErrorBoundary region="the activity pane" resetKey={sessionId}>
-            <ActivityPane id={paneId} plan={plan} subagents={subagents} />
-          </ErrorBoundary>
-        ) : null}
-      </div>
+      <SubagentOpener.Provider value={opened.open}>
+        <div className="flex min-h-0 flex-1 gap-4" ref={setPanes}>
+          <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+            <div
+              aria-hidden={child === null ? undefined : true}
+              className={
+                child === null
+                  ? "flex min-h-0 min-w-0 flex-1 flex-col"
+                  : "invisible absolute inset-0 flex min-h-0 min-w-0 flex-col"
+              }
+              inert={child !== null}
+            >
+              {thread}
+            </div>
+            {child === null ? null : (
+              <ErrorBoundary region="this subagent's transcript" resetKey={child.transcriptCursor}>
+                <SubagentTranscript
+                  back={opened.back}
+                  front={front}
+                  sessionId={sessionId}
+                  subagent={child}
+                  viewRef={opened.viewRef}
+                />
+              </ErrorBoundary>
+            )}
+          </div>
+          {paneShown ? (
+            <ErrorBoundary region="the activity pane" resetKey={sessionId}>
+              <ActivityPane id={paneId} plan={plan} subagents={subagents} />
+            </ErrorBoundary>
+          ) : null}
+        </div>
+      </SubagentOpener.Provider>
     </div>
   );
 }
