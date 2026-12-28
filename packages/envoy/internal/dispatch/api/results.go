@@ -922,13 +922,11 @@ var verificationDocumentQueryAtCut = `
 	`
 
 func (s *server) verificationDocument(ctx context.Context, q queryer, issueKey, slug string) (model.Artifact, bool, error) {
-	var row pgx.Row
+	query := verificationDocumentQuery
 	if _, atCut := asof.CutFrom(ctx); atCut {
-		row = q.QueryRow(ctx, verificationDocumentQueryAtCut, issueKey, slug)
-	} else {
-		row = q.QueryRow(ctx, verificationDocumentQuery, issueKey, slug)
+		query = verificationDocumentQueryAtCut
 	}
-	artifact, err := docs.ScanArtifact(row)
+	artifact, err := docs.ScanArtifact(q.QueryRow(ctx, query, issueKey, slug))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.Artifact{}, false, nil
 	}
