@@ -1,10 +1,9 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/roles dispatch://INFRA-7180
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7347
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/roles dispatch://INFRA-7347
 package outbox
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,8 +15,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -26,29 +23,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// KeptExpiryNoticeReader reads the listeners' expiry notices (bus.KeptExpiredSubject) from the
-// stream: the first one it holds at or after sequence, whose absence is an error matching
-// natsgo.ErrMsgNotFound. While it has no connection it answers natsgo.ErrDisconnected at once.
-// envoybus.KeptExpiries, Envoy's public reader, is what cmd/dispatch passes: it reads on a
-// connection of its own, so a loss of that one alone leaves the publisher hold where it is. Nor is
-// that loss, or a read with no answer within its bound, a failure of the pass, which would make the
-// outbox scan again each retry.BaseDelay: the cursor stays, and the first scan or tick of
-// keptExpiryReadEvery reads from it once the reader is back and its rest is over. With this reader or
-// Deps.KeptLanes nil, the pass reads no notice.
-type KeptExpiryNoticeReader interface {
-	Next(ctx context.Context, sequence uint64) (envoybus.KeptExpiryEvent, error)
-}
-
-type boundedKeptExpiryNotices struct {
-	reader KeptExpiryNoticeReader
-	clock  *timerClock
-}
-
-func (b boundedKeptExpiryNotices) Next(ctx context.Context, sequence uint64) (envoybus.KeptExpiryEvent, error) {
-	ctx, cancel := clock.WithShownTimeout(*b.clock, ctx, probeTimeout)
-	defer cancel()
-	return b.reader.Next(ctx, sequence)
-}
+const keptExpiryNotices = bus.KeptExpiredSubjectPrefix + ">"
 
 // maxNoticedRoleBytes is the longest role name whose expiry notice recordKeptExpiry handles. A
 // notice's rows key the name: outbox_role_copy_expiries by (event_id, role, keep_attempt),
@@ -70,7 +45,7 @@ func shortName(name string) string {
 
 func (o *Outbox) readKeptExpiries(ctx context.Context, hold fence) (full, failed bool) {
 	deps, instance, stream := o.deps, o.instance, &o.keptStream
-	if deps.KeptExpiryNotices == nil || deps.KeptLanes == nil || ctx.Err() != nil || o.pastDeadline(hold) {
+	if deps.KeptLanes == nil || ctx.Err() != nil || o.pastDeadline(hold) {
 		return false, false
 	}
 	after, proceed, failed := keptExpiryStart(ctx, deps, instance, stream)
@@ -78,15 +53,8 @@ func (o *Outbox) readKeptExpiries(ctx context.Context, hold fence) (full, failed
 		return false, failed
 	}
 	for range batchSize {
-		notice, err := deps.KeptExpiryNotices.Next(ctx, after+1)
+		stored, err := deps.KeptLanes.NextStoredMessage(ctx, keptExpiryNotices, after+1)
 		if errors.Is(err, natsgo.ErrMsgNotFound) {
-			return false, false
-		}
-		silent := errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil
-		if silent {
-			slog.Warn("dispatch outbox: a read of the expiry notices had no answer in time; they wait at the cursor", "after", after, "error", err)
-		}
-		if silent || errors.Is(err, natsgo.ErrDisconnected) {
 			return false, false
 		}
 		if err != nil {
@@ -95,18 +63,18 @@ func (o *Outbox) readKeptExpiries(ctx context.Context, hold fence) (full, failed
 			}
 			return false, true
 		}
-		if err := recordKeptExpiry(ctx, deps, instance, notice, stream.id); err != nil {
+		if err := recordKeptExpiry(ctx, deps, instance, stored, stream.id); err != nil {
 			if errors.Is(err, errNotTheHolder) {
 				slog.Warn("dispatch outbox: the publisher hold is no longer this process's, so the expiry notices are left to the hold's next pass",
-					"sequence", notice.Sequence)
+					"sequence", stored.Sequence)
 				return false, false
 			}
 			if !lostToContextEnd(ctx, err) {
-				slog.Error("dispatch outbox: record an expiry notice", "sequence", notice.Sequence, "error", err)
+				slog.Error("dispatch outbox: record an expiry notice", "sequence", stored.Sequence, "error", err)
 			}
 			return false, true
 		}
-		after = notice.Sequence
+		after = stored.Sequence
 	}
 	return true, false
 }
@@ -176,7 +144,7 @@ func (r *keptStreamRead) refresh(ctx context.Context, reader KeptLaneReader, for
 // its post to the notice's role (settleKeptDelivery), and an outbox copy's notice when its event was
 // never routed to that role (routedEventToRole). An error is a failed read of the kept lane, on which
 // the outbox records nothing and reads the notice again on its next pass.
-func ExpiryNoticeRefusal(ctx context.Context, reader KeptLaneReader, stored envoybus.KeptExpiryEvent) (string, error) {
+func ExpiryNoticeRefusal(ctx context.Context, reader KeptLaneReader, stored bus.StoredMessage) (string, error) {
 	read, err := readExpiryNotice(ctx, reader, stored)
 	if err != nil || read.refusal == nil {
 		return "", err
@@ -191,7 +159,7 @@ type expiryNotice struct {
 	refusal error
 }
 
-func readExpiryNotice(ctx context.Context, reader KeptLaneReader, stored envoybus.KeptExpiryEvent) (expiryNotice, error) {
+func readExpiryNotice(ctx context.Context, reader KeptLaneReader, stored bus.StoredMessage) (expiryNotice, error) {
 	var read expiryNotice
 	decodeErr := json.Unmarshal(stored.Data, &read.KeptCopyExpiry)
 	notice := read.KeptCopyExpiry
@@ -225,7 +193,7 @@ func readExpiryNotice(ctx context.Context, reader KeptLaneReader, stored envoybu
 	return read, nil
 }
 
-func recordKeptExpiry(ctx context.Context, deps Deps, instance uuid.UUID, stored envoybus.KeptExpiryEvent, streamID string) error {
+func recordKeptExpiry(ctx context.Context, deps Deps, instance uuid.UUID, stored bus.StoredMessage, streamID string) error {
 	ctx, cancel := context.WithTimeout(ctx, recordTimeout)
 	defer cancel()
 	read, err := readExpiryNotice(ctx, deps.KeptLanes, stored)
@@ -253,18 +221,12 @@ func recordKeptExpiry(ctx context.Context, deps Deps, instance uuid.UUID, stored
 				}
 				if !routed {
 					refusal = fmt.Errorf("event %d was never routed to role %s", eventID, notice.Role)
-					break
-				}
-				if appended, err = oneEvent(recordExpiry(ctx, deps, tx, eventID, notice, eventType == model.ControllerFeedEventType)); err != nil {
+				} else if appended, err = oneEvent(recordExpiry(ctx, deps, tx, eventID, notice, eventType == model.ControllerFeedEventType)); err != nil {
 					return nil, err
 				}
 			}
 		}
-		if refusal == nil {
-			if err := markKeptExpiry(ctx, tx, stored.DeliveryID); err != nil {
-				return nil, err
-			}
-		} else {
+		if refusal != nil {
 			slog.Error("dispatch outbox: an expiry notice names no copy this outbox answers for on a role; it is passed over",
 				"sequence", stored.Sequence, "subject", shortName(stored.Subject), "event_id", notice.EventID,
 				"source_event_id", notice.SourceEventID, "role", shortName(notice.Role), "copy_sequence", notice.Sequence, "error", refusal)
@@ -280,18 +242,6 @@ func recordKeptExpiry(ctx context.Context, deps Deps, instance uuid.UUID, stored
 		}
 		return appended, nil
 	})
-}
-
-func markKeptExpiry(ctx context.Context, tx pgx.Tx, deliveryID string) error {
-	if deliveryID == "" {
-		return nil
-	}
-	key := sha256.Sum256([]byte(deliveryID))
-	_, err := tx.Exec(ctx, `
-		insert into outbox_role_expiry_deliveries (delivery_key, delivery_id) values ($1, $2)
-		on conflict (delivery_key) do nothing
-	`, key[:], []byte(deliveryID))
-	return err
 }
 
 type keptDeliveryAttempts struct {
@@ -416,7 +366,7 @@ func settleKeptDelivery(ctx context.Context, deps Deps, tx pgx.Tx, post listener
 	return receipts, true, nil
 }
 
-func noticedCopy(ctx context.Context, reader KeptLaneReader, stored envoybus.KeptExpiryEvent, notice bus.KeptCopyExpiry) (string, error) {
+func noticedCopy(ctx context.Context, reader KeptLaneReader, stored bus.StoredMessage, notice bus.KeptCopyExpiry) (string, error) {
 	if notice.Sequence == 0 || notice.Sequence >= stored.Sequence {
 		return fmt.Sprintf("it names the copy at sequence %d, which is not below its own %d", notice.Sequence, stored.Sequence), nil
 	}

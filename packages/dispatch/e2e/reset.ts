@@ -201,7 +201,6 @@ const tables = [
   "outbox_role_undelivered_notes",
   "event_horizon",
   "graph_backfill_horizon",
-  "outbox_role_expiry_deliveries",
 ];
 
 const tablesIfPresent = [
