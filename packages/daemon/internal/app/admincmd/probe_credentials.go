@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"strconv"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -16,6 +17,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/daemon"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
+
+// probeCredentialsNow is the clock of the probe's broker client.
+var probeCredentialsNow = time.Now
 
 func newProbeCredentialsCommand(stdout, stderr io.Writer, release string) *cobra.Command {
 	cmd := &cobra.Command{
@@ -30,7 +34,7 @@ func newProbeCredentialsCommand(stdout, stderr io.Writer, release string) *cobra
 			redact.PrintRefusal(stderr, "legion probe-credentials", err)
 			return 1
 		}
-		probe := daemon.NewCredentialProbe()
+		probe := daemon.NewCredentialProbe(probeCredentialsNow)
 		stdout, stderr := probe.Printed(stdout), probe.Printed(stderr)
 		// Go's standard logger prints nothing while the probe runs: net/http writes to it the bytes
 		// a service sends on an idle connection.

@@ -683,7 +683,7 @@ func (r *dispatchBrokerRig) daemonClient(subject string) (*dispatch.HTTPClient, 
 func (r *dispatchBrokerRig) daemonTokenClient(subject string) *cipherclient.Client {
 	r.t.Helper()
 	cfg, getenv := r.daemonBoot(subject)
-	client, _, err := daemonBrokerClient(cfg, brokerReason(cfg), getenv, quietLogger(), nil)
+	client, _, err := daemonBrokerClient(cfg, brokerReason(cfg), getenv, quietLogger(), nil, nil)
 	if err != nil {
 		r.t.Fatalf("the daemon's broker client under dispatch_token_broker: %v", err)
 	}

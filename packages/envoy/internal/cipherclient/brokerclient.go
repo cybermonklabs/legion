@@ -18,6 +18,7 @@ import (
 
 	"golang.org/x/oauth2"
 
+	"github.com/sjawhar/envoy/answerreason"
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -726,10 +727,13 @@ func (e *quotingError) Error() string    { return e.text }
 func (e *quotingError) Unquoted() string { return e.unquoted }
 
 // notJSON is the failure of an answer the decoder could not read: err, the decoder's error, quotes
-// the value it could not read, which is the answer's own text.
+// the value it could not read, which is the answer's own text; unquoted, the decoder's reason
+// alone (answerreason.Decode).
 func (c *Client) notJSON(shown string, err error) *quotingError {
-	sentence := fmt.Sprintf("the broker's answer from %s is not JSON", shown)
-	return &quotingError{sentence + ": " + c.brokerURL.Words(err.Error()), sentence + "; the decoder's error, which quotes it, is not printed"}
+	return &quotingError{
+		fmt.Sprintf("the broker's answer from %s is not JSON: %s", shown, c.brokerURL.Words(err.Error())),
+		fmt.Sprintf("the broker at %s: %s", shown, answerreason.Decode(err)),
+	}
 }
 
 // withCode is sentence followed by code, the error member of the broker's answer, where it is a

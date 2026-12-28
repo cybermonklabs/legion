@@ -326,7 +326,7 @@ func TestProbeCredentialsRejectsTheBearerSelectedAtBoot(t *testing.T) {
 			t.Fatalf("startup did not present the configured shared bearer to %s", r.path)
 		}
 	}
-	if _, err := NewCredentialProbe().Run(t.Context(), cfg, getenv, "", quietLogger()); err == nil ||
+	if _, err := NewCredentialProbe(nil).Run(t.Context(), cfg, getenv, "", quietLogger()); err == nil ||
 		!strings.HasPrefix(err.Error(), "Envoy listener: ") || !strings.Contains(err.Error(), "envoy_token_file") {
 		t.Errorf("probe = %v, want an Envoy listener refusal naming envoy_token_file", err)
 	}

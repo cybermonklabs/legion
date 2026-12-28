@@ -120,6 +120,7 @@
       "packages/envoy/agentloop/protocols/",
       "packages/envoy/agentloop/responsessdk/",
       "packages/envoy/legionacp/",
+      "packages/envoy/answerreason/",
       "packages/envoy/awsbody/",
       "packages/envoy/checknames/",
       "packages/envoy/cicase/",

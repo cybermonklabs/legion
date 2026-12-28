@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/answerreason"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/roleholder"
 
@@ -377,7 +378,7 @@ func (p *HTTPPublisher) RoleHolder(ctx context.Context, role string) (Holder, er
 		}
 		var answer listenerwire.RoleHolder
 		if decodeErr := json.Unmarshal(body, &answer); decodeErr != nil || answer.Holder == "" {
-			return Holder{}, refused("the listener's answer names no holder: "+excerpt(body, cut), undecoded(decodeErr, len(body), answerBodyLimit, cut, "its answer names no holder"))
+			return Holder{}, refused("the listener's answer names no holder: "+excerpt(body, cut), undecoded(decodeErr, answerBodyLimit, cut, "its answer names no holder"))
 		}
 		return Holder{Session: answer.Holder, State: cmp.Or(string(answer.HolderState), StateLive), Side: Listener}, nil
 	}
@@ -388,7 +389,7 @@ func (p *HTTPPublisher) RoleHolder(ctx context.Context, role string) (Holder, er
 			if readErr != nil {
 				return Holder{}, unreadAnswer("look up the holder of role "+role, response.StatusCode, &bodyFailure)
 			}
-			cause := undecoded(bodyFailure.Err, len(body), refusalBodyLimit, cut, "its answer names no error")
+			cause := undecoded(bodyFailure.Err, refusalBodyLimit, cut, "its answer names no error")
 			bodyFailure.Err = fmt.Errorf("the listener's 404 is unreadable (%s): %s", cause, excerpt(body, cut))
 			return Holder{}, fmt.Errorf("look up the holder of role %s: %w", role,
 				&UnreadableRoleLookup{Status: response.StatusCode, Err: &bodyFailure, Cause: cause})
@@ -408,21 +409,15 @@ func (p *HTTPPublisher) RoleHolder(ctx context.Context, role string) (Holder, er
 	return Holder{}, refused(fmt.Sprintf("listener returned status %d: %s", response.StatusCode, excerpt(body, cut)), "")
 }
 
-// undecoded is why an answer is not the JSON the lookup reads, in the decoder's words and none of the
-// answer's: a decoder's message can quote the answer (a syntax error names the byte it stopped at).
-// absent says why when the answer decoded and lacks the member the lookup needs.
-func undecoded(decodeErr error, size, limit int, cut bool, absent string) string {
-	var syntax *json.SyntaxError
-	var kind *json.UnmarshalTypeError
+// undecoded is why an answer is not the JSON the lookup reads, in none of the answer's words: the
+// decoder's reason (answerreason.Decode), as each client says it. absent says why when the answer
+// decoded and lacks the member the lookup needs.
+func undecoded(decodeErr error, limit int, cut bool, absent string) string {
 	switch {
 	case cut:
 		return fmt.Sprintf("its answer is longer than %d bytes", limit)
-	case errors.As(decodeErr, &syntax):
-		return fmt.Sprintf("its answer is not JSON: the decoder stopped at byte %d of %d", syntax.Offset, size)
-	case errors.As(decodeErr, &kind):
-		return fmt.Sprintf("its answer is JSON of another shape: the decoder wanted a %s", kind.Type)
 	case decodeErr != nil:
-		return "its answer could not be decoded"
+		return answerreason.Decode(decodeErr)
 	}
 	return absent
 }

@@ -3,13 +3,11 @@ package daemon
 import (
 	"cmp"
 	"context"
-	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
@@ -19,9 +17,9 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
+	"github.com/sjawhar/envoy/answerreason"
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/tlstimeout"
@@ -52,13 +50,20 @@ type CredentialProbeReport struct {
 // CredentialProbe checks the daemon's credentials without starting its workflow or renewing its
 // token. What it prints goes to a candidate Job's log, and a service may echo a credential: each
 // stream its caller prints to passes Printed, which withholds every credential the probe holds.
-// Its requests turn each failure that would quote an answer, or the network, into one that does not
-// (presentingTransport); its error and its retry warnings print no other words a service chose in an
-// answer (answerFree); the clients it makes log nothing (clientLog); and its report prints no value
-// an answer gave that has no id's form (printable).
-type CredentialProbe struct{ sent *presentedCredentials }
+// Its requests turn each failure that would quote an answer, or the network, into one each client
+// says by its kind (presentingTransport, answerreason); its error and its retry warnings print no
+// other words a service chose in an answer (answerFree); the clients it makes log nothing
+// (clientLog); and its report prints no value an answer gave that has no id's form (printable).
+type CredentialProbe struct {
+	sent *presentedCredentials
+	now  func() time.Time
+}
 
-func NewCredentialProbe() CredentialProbe { return CredentialProbe{sent: &presentedCredentials{}} }
+// NewCredentialProbe is a probe whose broker client reads the time from now, or from the system's
+// clock when now is nil.
+func NewCredentialProbe(now func() time.Time) CredentialProbe {
+	return CredentialProbe{sent: &presentedCredentials{}, now: now}
+}
 
 // Printed is w with each credential the probe holds withheld from what is written to it, in each
 // form a printer gives it (presentedCredentials.withheld). Each write must hold whole lines, as
@@ -67,7 +72,7 @@ func (p CredentialProbe) Printed(w io.Writer) io.Writer { return withheldWriter{
 
 func (p CredentialProbe) Run(ctx context.Context, cfg config.Config, getenv func(string) string, release string, log *slog.Logger) (CredentialProbeReport, error) {
 	ctx = context.WithValue(ctx, answerFreeDetails{}, p.sent)
-	report, err := probeCredentials(ctx, cfg, getenv, release, log)
+	report, err := probeCredentials(ctx, cfg, getenv, release, log, p.now)
 	if err != nil {
 		return CredentialProbeReport{}, answerFree(ctx, err)
 	}
@@ -94,7 +99,7 @@ func answerFree(ctx context.Context, err error) error {
 	return &answerFreeError{text: text, err: err}
 }
 
-func probeCredentials(ctx context.Context, cfg config.Config, getenv func(string) string, release string, log *slog.Logger) (CredentialProbeReport, error) {
+func probeCredentials(ctx context.Context, cfg config.Config, getenv func(string) string, release string, log *slog.Logger, now func() time.Time) (CredentialProbeReport, error) {
 	if cfg.DispatchURL == "" {
 		return CredentialProbeReport{}, errors.New("Dispatch: dispatch_url is required")
 	}
@@ -112,7 +117,7 @@ func probeCredentials(ctx context.Context, cfg config.Config, getenv func(string
 	}
 	ctx, cancel := context.WithTimeout(ctx, bootTimeoutOf(ctx))
 	defer cancel()
-	brokerClient, _, err := tradeBrokerCredential(ctx, cfg, getenv, log)
+	brokerClient, _, err := tradeBrokerCredential(ctx, cfg, getenv, log, now)
 	if err != nil {
 		return CredentialProbeReport{}, err
 	}
@@ -220,9 +225,8 @@ func answerQuoters(err error) []answerQuoter {
 	return found
 }
 
-// decoderQuoter is an error of Go's JSON decoder, whose text can quote the answer it read (a syntax
-// error names the byte it stopped at, a type error the number it found), said by its position or
-// the type it wanted alone.
+// decoderQuoter is an error of Go's JSON decoder, whose text can quote the answer it read, said by
+// the decoder's reason alone (answerreason.Decode), as each client the probe uses says it.
 type decoderQuoter struct {
 	error
 	unquoted string
@@ -231,11 +235,9 @@ type decoderQuoter struct {
 func (e decoderQuoter) Unquoted() string { return e.unquoted }
 
 func decoderQuoterOf(err error) (decoderQuoter, bool) {
-	switch decoder := err.(type) {
-	case *json.SyntaxError:
-		return decoderQuoter{err, fmt.Sprintf("its answer is not JSON: the decoder stopped at byte %d", decoder.Offset)}, true
-	case *json.UnmarshalTypeError:
-		return decoderQuoter{err, fmt.Sprintf("its answer is JSON of another shape: the decoder wanted a %s", decoder.Type)}, true
+	switch err.(type) {
+	case *json.SyntaxError, *json.UnmarshalTypeError:
+		return decoderQuoter{err, answerreason.Decode(err)}, true
 	}
 	return decoderQuoter{}, false
 }
@@ -254,7 +256,7 @@ type brokerRenewalHooks struct {
 }
 
 func settleCredentials(ctx context.Context, cfg config.Config, envoyToken, release string, declareEvery time.Duration, getenv func(string) string, log *slog.Logger, hooks ...brokerRenewalHooks) (credentials, error) {
-	brokerClient, held, err := tradeBrokerCredential(ctx, cfg, getenv, log)
+	brokerClient, held, err := tradeBrokerCredential(ctx, cfg, getenv, log, nil)
 	if err != nil {
 		return credentials{}, err
 	}
@@ -314,12 +316,12 @@ func brokerReason(cfg config.Config) string {
 
 const brokerCredentialProbe = "daemon's broker credential trade"
 
-func tradeBrokerCredential(ctx context.Context, cfg config.Config, getenv func(string) string, log *slog.Logger) (*cipherclient.Client, *cipherclient.Token, error) {
+func tradeBrokerCredential(ctx context.Context, cfg config.Config, getenv func(string) string, log *slog.Logger, now func() time.Time) (*cipherclient.Client, *cipherclient.Token, error) {
 	why := brokerReason(cfg)
 	if why == "" {
 		return nil, nil, nil
 	}
-	client, broker, err := daemonBrokerClient(cfg, why, getenv, log, presentedIn(ctx))
+	client, broker, err := daemonBrokerClient(cfg, why, getenv, log, presentedIn(ctx), now)
 	if err != nil {
 		return nil, nil, fmt.Errorf("Local identity: %w", err)
 	}
@@ -473,8 +475,9 @@ func renewBrokerCredential(ctx context.Context, client *cipherclient.Client, hel
 }
 
 // daemonBrokerClient trades the daemon's pod identity at the broker; sent, when not nil, records
-// each subject token the trades present, and each proof their requests carry.
-func daemonBrokerClient(cfg config.Config, why string, getenv func(string) string, log *slog.Logger, sent *presentedCredentials) (*cipherclient.Client, cipheraddr.Address, error) {
+// each subject token the trades present, and each proof their requests carry; now, when not nil,
+// is the client's clock.
+func daemonBrokerClient(cfg config.Config, why string, getenv func(string) string, log *slog.Logger, sent *presentedCredentials, now func() time.Time) (*cipherclient.Client, cipheraddr.Address, error) {
 	RecordBrokerTLSTimeouts(tlsTimeouts)
 	identity, err := cipherclient.MachineIdentity(getenv)
 	if err != nil {
@@ -495,7 +498,7 @@ func daemonBrokerClient(cfg config.Config, why string, getenv func(string) strin
 	}
 	client, err := cipherclient.New(cipherclient.Config{
 		BrokerURL: broker, Key: key, Subject: sent.source(identity), Session: dispatch.DaemonSession(cfg.Project),
-		NoLauncherCredential: true, HTTP: sent.client(cipherclient.HTTPClient()), Log: sent.clientLog(log),
+		NoLauncherCredential: true, HTTP: sent.client(cipherclient.HTTPClient()), Log: sent.clientLog(log), Now: now,
 	})
 	if err != nil {
 		return nil, cipheraddr.Address{}, fmt.Errorf("%s: %w", why, err)
@@ -600,66 +603,26 @@ type presentingTransport struct {
 	sent *presentedCredentials
 }
 
-// errRedirectElsewhere, errLocationUnparsed, unreadAnswer and unanswered say a failure net/http would
-// say with words of the answer or of the network: a redirect's Location, a status line, header or
-// body it could not read, or a certificate's names.
-var (
-	errRedirectElsewhere = errors.New("its answer redirects to another origin, which the probe does not follow (the Location is not printed)")
-	errLocationUnparsed  = errors.New("its answer redirects to a Location that does not parse as a URL (the Location is not printed)")
-)
-
-type unreadAnswer struct{ err error }
-
-func (e *unreadAnswer) Error() string {
-	return "its answer could not be read (the reader's error quotes the answer, and is not printed)"
-}
-func (e *unreadAnswer) Unwrap() error { return e.err }
-
-type unanswered struct{ err error }
-
-func (e *unanswered) Error() string {
-	var dns *net.DNSError
-	var certificate *tls.CertificateVerificationError
-	var dial *net.OpError
-	var timeout interface{ Timeout() bool }
-	switch {
-	case errors.Is(e.err, context.Canceled):
-		return "it got no answer: the request was canceled"
-	case errors.Is(e.err, context.DeadlineExceeded), errors.As(e.err, &timeout) && timeout.Timeout():
-		return "it got no answer in time"
-	case errors.As(e.err, &dns):
-		return "it got no answer: its host name does not resolve"
-	case errors.As(e.err, &certificate):
-		return "it got no answer: its TLS certificate does not verify (the certificate's names are not printed)"
-	case errors.Is(e.err, syscall.ECONNREFUSED):
-		return "it got no answer: it refused the connection"
-	case errors.As(e.err, &dial) && dial.Op == "dial":
-		return "it got no answer: no connection could be made"
-	}
-	return "it got no answer (the network's error is not printed)"
-}
-func (e *unanswered) Unwrap() error { return e.err }
-
-// answerBody is an answer's body whose read failures say no word of it (unreadAnswer).
+// answerBody is an answer's body whose read failures say no word of it (answerreason.Unread).
 type answerBody struct{ io.ReadCloser }
 
 func (b answerBody) Read(p []byte) (int, error) {
 	n, err := b.ReadCloser.Read(p)
 	if err != nil && !errors.Is(err, io.EOF) {
-		err = &unreadAnswer{err: err}
+		err = &answerreason.Failure{Kind: answerreason.Unread, Err: err}
 	}
 	return n, err
 }
 
-// RoundTrip records what r presents, and fails with no words of the answer or of the network where
-// net/http would quote them: it sends no redirect to another origin, refuses a redirect whose
-// Location does not parse, says a request that got no answer by its kind alone (unanswered), and
-// replaces an error that came after the answer's first byte, its body's included (unreadAnswer).
-// Each connection closes after its answer, so that no byte a service sends after it reaches
-// net/http's log of an idle connection.
+// RoundTrip records what r presents, and fails where net/http would quote the answer or the network
+// with an answerreason.Failure, which each client says by its kind alone (answerreason.Request): it
+// sends no redirect to another origin, refuses a redirect whose Location does not parse, and says a
+// request that got no answer, and an error that came after the answer's first byte, its body's
+// included, by kind. Each connection closes after its answer, so that no byte a service sends after
+// it reaches net/http's log of an idle connection.
 func (t presentingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	if r.Response != nil && (r.Response.Request == nil || !sameOrigin(r.URL, r.Response.Request.URL)) {
-		return nil, errRedirectElsewhere
+		return nil, &answerreason.Failure{Kind: answerreason.RedirectedElsewhere}
 	}
 	if _, credential, ok := strings.Cut(r.Header.Get("Authorization"), " "); ok {
 		t.sent.add(credential)
@@ -671,16 +634,16 @@ func (t presentingTransport) RoundTrip(r *http.Request) (*http.Response, error) 
 	response, err := t.base.RoundTrip(traced)
 	if err != nil {
 		if answered.Load() {
-			return nil, &unreadAnswer{err: err}
+			return nil, &answerreason.Failure{Kind: answerreason.Unread, Err: err}
 		}
-		return nil, &unanswered{err: err}
+		return nil, &answerreason.Failure{Kind: answerreason.Unanswered, Err: err}
 	}
 	switch response.StatusCode {
 	case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther, http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
 		if location := response.Header.Get("Location"); location != "" {
 			if _, err := r.URL.Parse(location); err != nil {
 				_ = response.Body.Close()
-				return nil, errLocationUnparsed
+				return nil, &answerreason.Failure{Kind: answerreason.LocationUnparsed}
 			}
 		}
 	}

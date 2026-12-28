@@ -2,16 +2,12 @@ package daemon
 
 import (
 	"bytes"
-	"context"
-	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"net/url"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -86,7 +82,7 @@ func TestCredentialProbePrintedWithholdsEachFormOfAHeldCredential(t *testing.T) 
 		"Go-quoted": strconv.Quote(credential), "JSON-quoted": string(inJSON), "Go-quoted percent-encoded": strconv.Quote(upper.String()),
 		"Go-quoted \\u-escaped": strconv.Quote(escapedLower.String()),
 	}
-	probe := NewCredentialProbe()
+	probe := NewCredentialProbe(nil)
 	probe.sent.add(credential)
 	for name, form := range forms {
 		t.Run(name, func(t *testing.T) {
@@ -109,32 +105,4 @@ func TestCredentialProbePrintedWithholdsEachFormOfAHeldCredential(t *testing.T) 
 			t.Errorf("Printed wrote %q (%v), want %q as it is", out.String(), err, line)
 		}
 	})
-}
-
-func TestUnansweredSaysTheFailureByItsKindAlone(t *testing.T) {
-	t.Parallel()
-	const words = "made-up-network-words.example.test"
-	for _, tc := range []struct {
-		name string
-		err  error
-	}{
-		{"a canceled request", &net.OpError{Op: "read", Net: "tcp", Err: fmt.Errorf("%s: %w", words, context.Canceled)}},
-		{"a request past its deadline", fmt.Errorf("%s: %w", words, context.DeadlineExceeded)},
-		{"a host name that does not resolve", &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{Err: "no such host", Name: words}}},
-		{"a certificate that does not verify", &tls.CertificateVerificationError{Err: errors.New("certificate is valid for " + words)}},
-		{"a refused connection", &net.OpError{Op: "dial", Net: "tcp", Addr: &net.UnixAddr{Name: words, Net: "unix"}, Err: syscall.ECONNREFUSED}},
-		{"a dial failure", &net.OpError{Op: "dial", Net: "tcp", Err: errors.New(words)}},
-		{"any other failure", errors.New(words)},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			if !strings.Contains(tc.err.Error(), words) {
-				t.Fatalf("the fixture %q holds no words of the network's", tc.err)
-			}
-			got := &unanswered{err: tc.err}
-			if strings.Contains(got.Error(), words) || !errors.Is(got, tc.err) {
-				t.Errorf("unanswered(%q) = %q, want no words of the network's, unwrapping to its error", tc.err, got)
-			}
-		})
-	}
 }
