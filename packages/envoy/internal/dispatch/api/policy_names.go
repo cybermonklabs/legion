@@ -38,6 +38,7 @@ const (
 	callerBearer                  = CallerBearer
 	callerBrowser                 = CallerBrowser
 	callerPerson                  = CallerPerson
+	callerArtifactDelete          = CallerArtifactDelete
 	callerPersonApprove           = CallerPersonApprove
 	callerOwnSession              = CallerOwnSession
 	callerLegionDaemon            = CallerLegionDaemon
@@ -125,6 +126,7 @@ const (
 
 	noScopeRule          = NoScopeRule
 	controllerRule       = ControllerRule
+	documentDeleteRule   = DocumentDeleteRule
 	sightUnset           = SightUnset
 	sightPath            = SightPath
 	sightFiltered        = SightFiltered

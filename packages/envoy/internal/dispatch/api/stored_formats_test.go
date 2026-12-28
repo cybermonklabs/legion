@@ -256,6 +256,8 @@ func storedFormatAnswerOf(t *testing.T, response *httptest.ResponseRecorder) sto
 	return answer
 }
 
+const storedFormatCutText = "GET /api/v1/artifacts/{id}/text?as_of={the cut between versions 1 and 2}"
+
 func (d *storedFormatDocument) answers(t *testing.T) map[string]storedFormatAnswer {
 	t.Helper()
 	answers := map[string]storedFormatAnswer{}
@@ -269,7 +271,7 @@ func (d *storedFormatDocument) answers(t *testing.T) map[string]storedFormatAnsw
 		spec := fmt.Sprintf("/spec-form?version=%d", number)
 		answers["GET /api/v1/artifacts/{id}"+spec] = d.get(t, document+spec, false)
 	}
-	answers["GET /api/v1/artifacts/{id}/text?as_of={the cut between versions 1 and 2}"] = d.get(t, withAsOf(t, document+"/text", d.cut), false)
+	answers[storedFormatCutText] = d.get(t, withAsOf(t, document+"/text", d.cut), false)
 	for number := 1; number < len(d.rows); number++ {
 		changes := fmt.Sprintf("/changes?from=%d&to=%d", number, number+1)
 		answers["GET /api/v1/artifacts/{id}"+changes] = d.get(t, document+changes, false)
@@ -390,6 +392,16 @@ func holdStoredFormatAnswers(t *testing.T, fixture string, answers map[string]st
 		case !wasRecorded:
 			t.Errorf("%s: this build reads %s, which %s does not hold", fixture, name, path)
 		default:
+			if name == storedFormatCutText {
+				wantText, _ := recorded.(map[string]any)["body"].(map[string]any)
+				gotText, _ := answered.(map[string]any)["body"].(map[string]any)
+				if gotText["document_delete"] != false {
+					t.Errorf("%s: %s should report document_delete=false with the flag unset; got %v", fixture, name, gotText["document_delete"])
+				}
+				if _, held := wantText["document_delete"]; !held {
+					delete(gotText, "document_delete")
+				}
+			}
 			want, got := encodeStoredFormatValue(t, recorded), encodeStoredFormatValue(t, answered)
 			if !bytes.Equal(want, got) {
 				t.Errorf("%s: %s does not read back as at the base:\n%s", fixture, name, storedFormatDifference(want, got))

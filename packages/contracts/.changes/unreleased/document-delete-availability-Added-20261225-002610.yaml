@@ -1,0 +1,3 @@
+kind: Added
+body: |-
+  The Dispatch document text response reports whether the document's project has written-document delete and restore enabled. Servers that predate this field omit it.

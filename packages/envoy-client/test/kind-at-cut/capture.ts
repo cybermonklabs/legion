@@ -369,6 +369,7 @@ try {
       version: `/api/v1/artifacts/${scenario.artifact}/versions/1`,
       slug: `/api/v1/issues/${scenario.issue}/artifacts/${scenario.slug}`,
       list: `/api/v1/issues/${scenario.issue}/artifacts`,
+      "list-with-deleted": `/api/v1/issues/${scenario.issue}/artifacts?include_deleted=true`,
       issue: `/api/v1/issues/${scenario.issue}`,
       "issue-no-count": `/api/v1/issues/${scenario.issue}?referenced_by_count=none`,
       "project-list": `/api/v1/projects/${scenario.project}/artifacts`,

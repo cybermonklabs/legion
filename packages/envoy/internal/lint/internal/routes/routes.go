@@ -59,7 +59,7 @@ const (
 )
 
 var readFields = map[string][]string{
-	"routeDecl": {FieldMethod, FieldPattern, FieldHandler, FieldShape, FieldTestHook, FieldDecisionBlockExempt},
+	"routeDecl": {FieldMethod, FieldPattern, FieldHandler, FieldShape, FieldTestHook, FieldNoRequestKey, FieldDecisionBlockExempt},
 	"routeRow":  {FieldMethod, FieldPattern, FieldHandler, FieldShape, FieldVersions, FieldOfINFRA979, FieldQuery, FieldBody, FieldNoRequestKey, FieldDecisionBlockExempt},
 }
 
@@ -336,7 +336,7 @@ func (r Route) V2Bound() bool {
 	return r.V2 && r.Decoded()
 }
 
-// Keyed is keyedMethod: never a routeRow declared with NoRequestKey; otherwise a POST or a PATCH,
+// Keyed is keyedMethod: never a declaration with NoRequestKey; otherwise a POST or a PATCH,
 // and a PUT or a DELETE of a route the rules of /api/v2 bind.
 func (r Route) Keyed() bool {
 	if r.Declaration.NoRequestKey {
@@ -620,6 +620,11 @@ func (r *reader) declaration(file string, call *ast.CallExpr, row bool) {
 			unread(FieldDecisionBlockExempt, exempt, "a DecisionBlockExempt that is no string constant")
 		}
 	}
+	if exempt, ok := fields[FieldNoRequestKey]; ok {
+		if declaration.NoRequestKey, ok = r.boolean(exempt); !ok {
+			unread(FieldNoRequestKey, exempt, "a NoRequestKey that is no constant")
+		}
+	}
 
 	var shape routeShape
 	if value, ok := fields[FieldShape]; ok {
@@ -644,11 +649,6 @@ func (r *reader) declaration(file string, call *ast.CallExpr, row bool) {
 		if marked, ok := fields[FieldOfINFRA979]; ok {
 			if declaration.OfINFRA979, ok = r.boolean(marked); !ok {
 				unread(FieldOfINFRA979, marked, "an OfINFRA979 that is no constant")
-			}
-		}
-		if exempt, ok := fields[FieldNoRequestKey]; ok {
-			if declaration.NoRequestKey, ok = r.boolean(exempt); !ok {
-				unread(FieldNoRequestKey, exempt, "a NoRequestKey that is no constant")
 			}
 		}
 		if query, ok := fields[FieldQuery]; ok {

@@ -5,7 +5,7 @@
 
 import { randomBytes, randomUUID } from "node:crypto";
 import { createWriteStream, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { Readable } from "node:stream";
 import { text } from "node:stream/consumers";
 import { fileURLToPath } from "node:url";
@@ -217,6 +217,7 @@ async function startServer(
       {
         ...stackInputs(database),
         DISPATCH_E2E_LISTEN_FROM: rig.keeper,
+        DISPATCH_E2E_SERVER_TMPDIR: dirname(rig.keeper),
         DISPATCH_E2E_SERVER_URL: canonical,
         DISPATCH_E2E_SIGNIN: "oidc",
         DISPATCH_E2E_SIGNIN_CLIENT_ID: oidcSignIn.clientId,

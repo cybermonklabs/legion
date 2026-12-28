@@ -24,7 +24,7 @@ function psqlCommand(
   return { args: [split.url, ...rest], env };
 }
 
-function databaseUrl(): string {
+export function databaseUrl(): string {
   const deployed = process.env.PLAYWRIGHT_BASE_URL
     ? process.env.PLAYWRIGHT_DATABASE_URL
     : undefined;

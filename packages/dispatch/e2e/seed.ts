@@ -1,5 +1,6 @@
 import { restoreRetiredBuildsBlock, retiredBuildsTable } from "./build-retirement";
 import { sql } from "./psql";
+import { liveWindowSeconds } from "./schema-admission";
 
 export function sqlLiteral(value: string): string {
   return `'${value.replaceAll("'", "''")}'`;
@@ -50,8 +51,6 @@ export async function setCommentAuthorService(commentId: string, service: string
 export async function clearIssueCreator(issueKey: string): Promise<void> {
   await sql(`UPDATE issues SET created_by = 'null'::jsonb WHERE key = ${sqlLiteral(issueKey)}`);
 }
-
-export const liveWindowSeconds = 15;
 
 const liveBuilds = `SELECT dashboard_build FROM server_processes
           WHERE heartbeat_at > now() - interval '${liveWindowSeconds} seconds' AND dashboard_build <> ''`;

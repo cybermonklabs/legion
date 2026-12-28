@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -15,12 +17,14 @@ import (
 
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
+	"github.com/reearth/ygo/encoding"
 	ygsync "github.com/reearth/ygo/sync"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
+	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -42,6 +46,152 @@ func openGuardedPageRoom(t *testing.T, invalid bool) (*Service, string, *statusF
 	b := dialWritableStatusFramePage(t, server.URL, room)
 	b.handshake()
 	return service, room, a, b, f, logs
+}
+
+func dialReceiptStatusFramePage(t *testing.T, serverURL, room string) *statusFramePage {
+	t.Helper()
+	address := "ws" + strings.TrimPrefix(serverURL, "http") + "/ws/doc/" + room + "?" + writableStatusFramePage().Encode()
+	headers := http.Header{"X-Dispatch-User": {"alice"}}
+	headers.Set("Dispatch-Update-Receipts", "1")
+	conn, _, err := documentDialer(t).Dial(address, headers)
+	if err != nil {
+		t.Fatalf("dial the opted-in document socket: %v", err)
+	}
+	testcleanup.Add(t, func() { _ = conn.Close() })
+	page := &statusFramePage{t: t, connection: conn, artifactID: room, doc: crdt.New()}
+	testcleanup.Add(t, page.doc.Destroy)
+	page.answerToken()
+	page.handshake()
+	return page
+}
+
+func TestOptedInSocketReceivesItsIntegratedAndParkedRowVersionsBeforeSyncStatus(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := makeGuardedHistory(t, false)
+	database := storetest.Open(t)
+	room := createDocument(t, database, "Earlier.")
+	appendUpdates(t, NewPgVersioned(database), room, f.base)
+	service := newTestServiceOn(t, database)
+	service.settle = time.Hour
+	server := newTestServer(t, service)
+	opted := dialReceiptStatusFramePage(t, server.URL, room)
+	plain := dialWritableStatusFramePage(t, server.URL, room)
+	plain.handshake()
+
+	const prefix = "dispatch-stored-update:"
+	receipts := func(page *statusFramePage) []int64 {
+		var versions []int64
+		for _, message := range page.stateless {
+			if text, ok := strings.CutPrefix(message, prefix); ok {
+				version, err := strconv.ParseInt(text, 10, 64)
+				if err != nil || version <= 0 {
+					t.Fatalf("bad receipt %q", message)
+				}
+				versions = append(versions, version)
+			}
+		}
+		slices.Sort(versions)
+		return versions
+	}
+	versionOf := func(text string) int64 {
+		t.Helper()
+		var version int64
+		var count int
+		err := database.Pool.QueryRow(ctx, `select coalesce(min(version), 0), count(*)
+			from doc_updates where artifact_id = $1 and position(convert_to($2, 'UTF8') in update) > 0`,
+			room, text).Scan(&version, &count)
+		if err != nil || count != 1 || version <= 0 {
+			t.Fatalf("look up the one stored version holding %q: version %d, rows %d, err %v", text, version, count, err)
+		}
+		return version
+	}
+
+	// The plain socket persists its own row but gets no receipt.
+	const plainText = "a plain socket wrote this"
+	plainWriter := copyPageDocument(t, f.base, 824)
+	plainEdit := docspeer.Transact(plainWriter, typeParagraph(plainWriter, plainText))
+	plain.sendOwnEdit(plainEdit)
+	plain.readUntil("the plain edit's SyncStatus", func() bool { return len(plain.statuses) == 2 })
+	if plain.statuses[1] != 1 || len(receipts(plain)) != 0 {
+		t.Fatalf("plain edit: statuses %v, receipts %v", plain.statuses, receipts(plain))
+	}
+	plainVersion := versionOf(plainText)
+
+	// The single opted-in frame produces two database rows, but the normal
+	// SyncStatus is still 0 while the part missing its predecessor is parked.
+	const independentText = "an opted-in socket wrote this"
+	writer := copyPageDocument(t, f.base, 826)
+	integrated := docspeer.Transact(writer, typeParagraph(writer, independentText))
+	mixed, err := mergeUpdates([][]byte{integrated, f.update})
+	if err != nil {
+		t.Fatal(err)
+	}
+	opted.sendOwnEdit(mixed)
+	opted.readUntil("the mixed frame's SyncStatus", func() bool { return len(opted.statuses) == 2 })
+	if opted.statuses[1] != 0 {
+		t.Fatalf("mixed frame's SyncStatus = %d, want 0", opted.statuses[1])
+	}
+	integratedVersion := versionOf(independentText)
+	want := []int64{integratedVersion, versionOf(" landed")}
+	slices.Sort(want)
+	if want[0] == want[1] || want[0] <= plainVersion || !slices.Equal(receipts(opted), want) {
+		t.Fatalf("mixed frame's receipts before SyncStatus = %v, want the two distinct stored rows %v after the plain row %d",
+			receipts(opted), want, plainVersion)
+	}
+
+	// Replaying the integrated part changes neither the stored rows nor the
+	// receipts. The plain peer can still receive edits without their receipts.
+	opted.sendSync(ygsync.EncodeUpdate(integrated))
+	opted.readUntil("the duplicate frame's SyncStatus", func() bool { return len(opted.statuses) == 3 })
+	if opted.statuses[2] != 1 || versionOf(independentText) != integratedVersion || !slices.Equal(receipts(opted), want) {
+		t.Fatalf("duplicate frame: statuses %v, receipts %v, want unchanged receipts %v", opted.statuses, receipts(opted), want)
+	}
+	plain.sendSync(ygsync.EncodeUpdate(plainEdit))
+	plain.readUntil("the plain socket to receive the edit and its own following SyncStatus", func() bool {
+		return plain.updates >= 1 && len(plain.statuses) == 3
+	})
+	if got := receipts(plain); len(got) != 0 {
+		t.Fatalf("opted-in socket's receipt reached the plain socket: %v", got)
+	}
+
+	// A plain peer can relay ordinary Stateless text but cannot impersonate
+	// the service by broadcasting a receipt to an opted-in socket.
+	for _, text := range []string{prefix + strconv.FormatInt(plainVersion, 10), "ordinary stateless broadcast"} {
+		plain.send(encoding.EncodeBytes(func(e *encoding.Encoder) {
+			e.WriteVarString(room)
+			e.WriteVarUint(6) // Hocuspocus BroadcastStateless
+			e.WriteVarString(text)
+		}))
+	}
+	opted.readUntil("the ordinary stateless broadcast", func() bool {
+		return slices.Contains(opted.stateless, "ordinary stateless broadcast")
+	})
+	if got := receipts(opted); !slices.Equal(got, want) {
+		t.Fatalf("plain peer's forged receipt reached the opted-in socket: %v, want %v", got, want)
+	}
+}
+
+func TestOptedInSocketClosesWithoutAReceiptWhenAppendFails(t *testing.T) {
+	t.Parallel()
+	rig := newStoreHoldRig(t)
+	page := dialReceiptStatusFramePage(t, rig.serverURL, rig.artifactID)
+	rig.switches.Set(safedeletehooks.Settings{FailNextAppend: rig.artifactID})
+	const text = "this append must fail"
+	edit := docspeer.Transact(page.doc, typeParagraph(page.doc, text))
+	page.sendSync(ygsync.EncodeUpdate(edit))
+	page.readToTheEnd("the close after the failed append")
+	if close, ok := page.closeFrame(); !ok || close.Code != contracts.DocumentAdmissionRevokedCloseCode {
+		t.Fatalf("failed append ended the socket with %v, want an admission-revoked close", page.ended)
+	}
+	for _, message := range page.stateless {
+		if strings.HasPrefix(message, "dispatch-stored-update:") {
+			t.Fatalf("failed append sent receipt %q", message)
+		}
+	}
+	if found, err := rig.storeHolds(text); found || err != nil {
+		t.Fatalf("failed append's text found in doc_updates = %v, err %v", found, err)
+	}
 }
 
 type inflightGuardedRefusal struct {

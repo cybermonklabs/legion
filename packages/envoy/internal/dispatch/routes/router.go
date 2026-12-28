@@ -179,6 +179,7 @@ type AppContextOptions struct {
 	StagedCI                     bool
 	CIRecords                    api.CIRecords
 	SafeDeleteHooks              *safedeletehooks.Switches
+	DocumentDeleteFile           string
 	CheckStatesCurrentHeadExpiry bool
 	DispatchChecks               cievents.DispatchChecks
 	Metrics                      *metrics.Registry
@@ -315,6 +316,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		StagedCI:                     opts.StagedCI,
 		CIRecords:                    opts.CIRecords,
 		SafeDeleteHooks:              opts.SafeDeleteHooks,
+		DocumentDeleteFile:           opts.DocumentDeleteFile,
 		CheckStatesCurrentHeadExpiry: opts.CheckStatesCurrentHeadExpiry,
 		DispatchChecks:               opts.DispatchChecks,
 		Metrics:                      opts.Metrics,
