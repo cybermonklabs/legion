@@ -3165,8 +3165,8 @@
       },
       "write_recipients": {
         "event_ids": [
-          8,
-          9
+          9,
+          10
         ],
         "items": [],
         "known": false
