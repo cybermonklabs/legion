@@ -60,7 +60,12 @@ body: |-
   mentions a rate limit. A REST answer with no request remaining, a reset and GitHub's secondary
   or abuse wording now holds the installation's REST calls alone (a primary limit) for the same
   wait, where it held every transport; one with no request remaining and no reset now holds every
-  transport (a secondary limit), where it held REST calls alone. The airlock's call line
+  transport (a secondary limit), where it held REST calls alone. A GraphQL query's answer holds by
+  the rule's hold of a query, with no reading of the client's own: the 4xx hold above, the rule's
+  reading of a 200 whose errors name a limit, and, held as before, an envelope naming a limit at
+  any status and a 200 with no request remaining or a Retry-After. A 200 whose error of no type
+  carries GitHub's primary message ("API rate limit exceeded") now holds the installation's
+  queries; no other answer holds for less, or in a narrower scope, than before. The airlock's call line
   `airlock proxy: a call to a bound host` names `class` by the same rule for a call to GitHub's
   API, to `uploads.github.com` and to `github.com`, and `inspection_gap` where the body was not
   read whole; a 403's or a 429's body of git's smart HTTP on github.com is read as text, where a
