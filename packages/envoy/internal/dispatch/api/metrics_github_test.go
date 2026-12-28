@@ -393,8 +393,11 @@ func TestGitHubQuotaDispatchRefusals(t *testing.T) {
 	text := scrapeGitHubQuota(t, registry)
 	for _, want := range []string{
 		fmt.Sprintf(`github_api_rate_limit_last_refusal_timestamp_seconds{installation="101",resource="core",source="response",class="primary"} %d`, now.Add(-2*time.Second).Unix()),
-		fmt.Sprintf(`github_api_rate_limit_last_refusal_timestamp_seconds{installation="202",resource="unknown",source="response",class="secondary"} %d`, now.Add(-time.Second).Unix()),
-		fmt.Sprintf(`github_api_rate_limit_last_refusal_timestamp_seconds{resource="unknown",source="response",class="secondary"} %d`, now.Unix()),
+		// The 429 names neither X-RateLimit-Remaining: 0 nor Retry-After, and its body is never read,
+		// so the refusal rule leaves it unclassified; the refusal of a token no installation registered
+		// is counted under installation="unknown".
+		fmt.Sprintf(`github_api_rate_limit_last_refusal_timestamp_seconds{installation="202",resource="unknown",source="response",class="unclassified"} %d`, now.Add(-time.Second).Unix()),
+		fmt.Sprintf(`github_api_rate_limit_last_refusal_timestamp_seconds{installation="unknown",resource="unknown",source="response",class="secondary"} %d`, now.Unix()),
 	} {
 		requireQuotaLine(t, text, want)
 	}
@@ -422,7 +425,7 @@ func TestGitHubQuotaDispatchRefusals(t *testing.T) {
 	if len(events) != 3 {
 		t.Fatalf("got %d quota refusal events, want three:\n%s", len(events), &log)
 	}
-	if events[0]["request_id"] != "ABCD:1234:ABCD:1234" || events[1]["request_id"] != nil || events[2]["installation"] != nil {
+	if events[0]["request_id"] != "ABCD:1234:ABCD:1234" || events[1]["request_id"] != nil || events[2]["installation"] != "unknown" {
 		t.Errorf("unexpected request and installation identifiers: %v", events)
 	}
 	for _, event := range events {
@@ -532,10 +535,12 @@ func TestGitHubQuotaDispatchKeepsOnlyHeaderEvidenceOnInterruptedREST(t *testing.
 		name      string
 		remaining int
 		used      int
-		refusal   bool
+		class     string
 	}{
-		{"body prefix alone", 75, 25, false},
-		{"independently exhausted budget", 0, 100, true},
+		// A 403 is a refusal unless its body is one of GitHub's non-rate messages; this body stops
+		// short, so the headers alone class it, and they name no limit: unclassified.
+		{"body prefix alone", 75, 25, "unclassified"},
+		{"independently exhausted budget", 0, 100, "primary"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			log.Reset()
@@ -562,13 +567,9 @@ func TestGitHubQuotaDispatchKeepsOnlyHeaderEvidenceOnInterruptedREST(t *testing.
 			text := scrapeGitHubQuota(t, registry)
 			requireQuotaLine(t, text, fmt.Sprintf(`github_api_rate_limit_remaining{installation="101",resource="core",source="response",window_slot="0"} %d`, row.remaining))
 			refusals := strings.Count(text, "\ngithub_api_rate_limit_last_refusal_timestamp_seconds{")
-			if row.refusal {
-				requireQuotaLine(t, text, fmt.Sprintf(`github_api_rate_limit_last_refusal_timestamp_seconds{installation="101",resource="core",source="response",class="primary"} %d`, now.Unix()))
-				if refusals != 1 {
-					t.Errorf("expected exactly one primary refusal, got %d", refusals)
-				}
-			} else if refusals != 0 {
-				t.Errorf("interrupted message produced a refusal:\n%s", text)
+			requireQuotaLine(t, text, fmt.Sprintf(`github_api_rate_limit_last_refusal_timestamp_seconds{installation="101",resource="core",source="response",class="%s"} %d`, row.class, now.Unix()))
+			if refusals != 1 {
+				t.Errorf("expected exactly one %s refusal, got %d", row.class, refusals)
 			}
 			var gaps int
 			for line := range strings.SplitSeq(strings.TrimSpace(log.String()), "\n") {
@@ -616,7 +617,10 @@ func TestGitHubQuotaDispatchGraphQL(t *testing.T) {
 			case 2:
 				body = refusal
 			case 3:
+				// Budget left, so the rule reads the class from the message; with
+				// X-RateLimit-Remaining: 0 it would be primary.
 				body = secondary
+				header = quotaFixtureHeaders("graphql", 25, 100, now.Add(time.Hour))
 			case 4:
 				body = plain
 				header = quotaFixtureHeaders("graphql", 25, 100, now.Add(time.Hour))
@@ -681,17 +685,17 @@ func TestGitHubQuotaDispatchGraphQLWithoutPacing(t *testing.T) {
 		retry             bool
 		interrupted       bool
 	}{
-		{"envelope", `{"errors":[{"type":"RATE_LIMITED"}]}`, "primary", http.StatusOK, false, false},
+		{"envelope", `{"errors":[{"type":"RATE_LIMITED"}]}`, "unclassified", http.StatusOK, false, false},
 		{"forbidden-typed-envelope", `{"data":null,"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded for installation"}]}`, "primary", http.StatusForbidden, false, false},
 		{"forbidden-rest-message", `{"message":"You have exceeded a secondary rate limit."}`, "secondary", http.StatusForbidden, false, false},
-		{"forbidden-duplicate-envelopes", `{"errors":[],"errors":[{"type":"RATE_LIMITED"}]}`, "", http.StatusForbidden, false, false},
-		{"forbidden-interrupted-envelope", `{"errors":[{"type":"RATE_LIMITED"}]}`, "", http.StatusForbidden, false, true},
+		{"forbidden-duplicate-envelopes", `{"errors":[],"errors":[{"type":"RATE_LIMITED"}]}`, "unclassified", http.StatusForbidden, false, false},
+		{"forbidden-interrupted-envelope", `{"errors":[{"type":"RATE_LIMITED"}]}`, "unclassified", http.StatusForbidden, false, true},
 		{"successful-retry-after", `{"data":{"viewer":{"login":"fixture"}}}`, "", http.StatusOK, true, false},
 		{"permission-quoting-secondary-limit", `{"errors":[{"type":"FORBIDDEN","message":"Resource not accessible by integration for 'secondary rate limit'."}]}`, "", http.StatusOK, false, false},
 		{"duplicate-error-arrays", `{"errors":[],"errors":[{"type":"RATE_LIMITED"}]}`, "", http.StatusOK, false, false},
 		{"interrupted-typed-envelope", `{"errors":[{"type":"RATE_LIMITED"}]}`, "", http.StatusOK, false, true},
-		{"refused-with-retry-after", `{"data":null,"errors":[{"type":"RATE_LIMITED"}]}`, "primary", http.StatusOK, true, false},
-		{"interrupted-refusal", `{"data":null}`, "secondary", http.StatusTooManyRequests, false, true},
+		{"refused-with-retry-after", `{"data":null,"errors":[{"type":"RATE_LIMITED"}]}`, "secondary", http.StatusOK, true, false},
+		{"interrupted-refusal", `{"data":null}`, "unclassified", http.StatusTooManyRequests, false, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			now := time.Now().Truncate(time.Second)
