@@ -695,6 +695,41 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 			Secret: chosen.name, Slot: chosen.slot, Account: account.Account, Repository: account.Repository, Installation: account.Installation,
 		}}
 	}
+	// upstreamFields is what a call's one line says of the answer its service gave:
+	// upstream_status, the cache, the installation of the slot whose token the call carried, and,
+	// for a call to GitHub's API, the rate GitHub counted it under and the class and inspection_gap
+	// the refusal rule gives (githubrate.ReadAnswer), or git_transport for a 429 of git's own
+	// transport. A carried call's line names them (logCarried), and so does the refusal of a call
+	// whose grant stopped carrying it after its service answered and before any of that answer
+	// reached the command (ErrorHandler), whose body the rule then never read: each answer a
+	// service gives is named once, on the call's one line, whatever happens to it after.
+	upstreamFields := func() []any {
+		var fields []any
+		if result.upstreamStatus != 0 {
+			fields = append(fields, "upstream_status", result.upstreamStatus)
+		}
+		if result.cache != "" {
+			fields = append(fields, "cache", result.cache)
+		}
+		// The slot's installation, from the value generation's Installations, else from the
+		// GitHubScopes the account binding read (requests.AirlockSecret).
+		if logged := cmp.Or(installation, account.Installation); logged != 0 {
+			fields = append(fields, "installation", logged)
+		}
+		// A call to GitHub's API names the rate limit GitHub counted it under, beside the route
+		// callFields names, so an hour of lines is counted by what each call asked and what it
+		// cost, and the class of a rate-limit refusal, which neither a 403's status nor a 200's
+		// tells. A 429 of git's own transport names a class of its own, since it names no budget of
+		// the API's.
+		switch {
+		case info.host == s.gitHubAPIHost:
+			result.rate.class, result.rate.gap = result.refusal.Class()
+			fields = append(fields, result.rate.fields()...)
+		case info.host == gitHubGitHost && result.upstreamStatus == http.StatusTooManyRequests:
+			fields = append(fields, "class", githubrate.GitTransportClass)
+		}
+		return fields
+	}
 	proxy := &httputil.ReverseProxy{
 		Transport: transport,
 		// httputil's own lines - a body copy that failed, which quotes what the service sent -
@@ -769,7 +804,8 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 			// every refusal's is. The call may have reached the service before the cut - it can
 			// hold a whole write and not have answered, or have answered on the way back - so the
 			// answer says Cipher-Proxy-Forwarded: unknown once the transport held a connection for it
-			// (leaving, ownAnswer).
+			// (leaving, ownAnswer). Where the service had answered, the line names that answer
+			// (upstreamFields), since no other line will.
 			refusedByCut = true
 			if r.ProtoMajor == 1 {
 				// The cut set a read deadline in the past on this HTTP/1.1 connection
@@ -780,7 +816,11 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 				// its own. An HTTP/2 stream's cut ends that stream alone, and its connection goes on.
 				w.Header().Set("Connection", "close")
 			}
-			s.refuse(w, r, info.callFor(chosen), why.status, why.code, why.why)
+			var upstream []any
+			if result.upstreamStatus != 0 {
+				upstream = upstreamFields()
+			}
+			s.refuse(w, r, info.callFor(chosen), why.status, why.code, why.why, upstream...)
 		},
 	}
 	// The service's answer, which the proxy carries and does not write: counted served whatever
@@ -799,28 +839,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 			info.route = graphqlRoute(streamed.call())
 		}
 		fields := append(s.callFields(id, info.callFor(chosen), r, served.status, ""), account.callFields()...)
-		if result.upstreamStatus != 0 {
-			fields = append(fields, "upstream_status", result.upstreamStatus)
-		}
-		if result.cache != "" {
-			fields = append(fields, "cache", result.cache)
-		}
-		// The slot's installation, from the value generation's Installations, else from the
-		// GitHubScopes the account binding read (requests.AirlockSecret).
-		if logged := cmp.Or(installation, account.Installation); logged != 0 {
-			fields = append(fields, "installation", logged)
-		}
-		// A call to GitHub's API names the rate limit GitHub counted it under, beside the route
-		// callFields names, so an hour of lines is counted by what each call asked and what it cost,
-		// and the class of a rate-limit refusal, which neither a 403's status nor a 200's tells. A
-		// 429 of git's own transport names a class of its own, since it names no budget of the API's.
-		switch {
-		case info.host == s.gitHubAPIHost:
-			result.rate.class, result.rate.gap = result.refusal.Class()
-			fields = append(fields, result.rate.fields()...)
-		case info.host == gitHubGitHost && result.upstreamStatus == http.StatusTooManyRequests:
-			fields = append(fields, "class", githubrate.GitTransportClass)
-		}
+		fields = append(fields, upstreamFields()...)
 		if aborted {
 			fields = append(fields, "aborted", true)
 		}
@@ -1185,7 +1204,9 @@ func (info connInfo) callFor(chosen pair) call {
 // before it hands the request to a transport, and the one that refuses after, serveBound's
 // ErrorHandler for a call its grant watcher cut, answers with Cipher-Proxy-Forwarded: unknown when the
 // request may already have reached the service (ownAnswer). c is what is known of the call, code
-// names the refusal, and reason is the broker's own words for it.
+// names the refusal, and reason is the broker's own words for it. upstream is what the line says
+// of an answer the service already gave, which that ErrorHandler alone passes (serveBound's
+// upstreamFields), each cut as the line's own fields are.
 //
 // A refusal (answer.Refused: a status from 400 to 499 but a 429) is one line under
 // answer.RefusalMessage at WARN (refusalFields), and then the answer, whose text body ends with
@@ -1194,16 +1215,16 @@ func (info connInfo) callFor(chosen pair) call {
 // well - an exchange the token endpoint could not make, a grant read that did not happen, an
 // endpoint's own status that is no refusal, a 429 among them - which keeps callMessage's line at
 // INFO and writes no refusal line, as the API port writes none for a 429.
-func (s *Server) refuse(w http.ResponseWriter, r *http.Request, c call, status int, code, reason string) {
+func (s *Server) refuse(w http.ResponseWriter, r *http.Request, c call, status int, code, reason string, upstream ...any) {
 	rec := answerOf(w)
 	rec.note(code)
 	ownAnswer(w, code)
 	if !answer.Refused(status, code) {
-		s.log.Info(callMessage, s.callFields(rec.ID(), c, r, status, reason)...)
+		s.log.Info(callMessage, append(s.callFields(rec.ID(), c, r, status, reason), answer.ClipFields(upstream)...)...)
 		http.Error(w, "airlock: "+reason, status)
 		return
 	}
-	s.log.Warn(answer.RefusalMessage, s.refusalFields(rec.ID(), c, r, status, code, reason)...)
+	s.log.Warn(answer.RefusalMessage, append(s.refusalFields(rec.ID(), c, r, status, code, reason), answer.ClipFields(upstream)...)...)
 	http.Error(w, "airlock: "+reason+" (answer "+rec.ID()+")", status)
 }
 
