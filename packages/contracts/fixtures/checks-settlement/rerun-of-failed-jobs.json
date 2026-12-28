@@ -1,5 +1,5 @@
 {
-  "about": "One workflow run's failed job runs again. The second attempt began at 16:00, lists a copy of the job that passed under a new id with its first start, and started the failed job again at 16:10. The first attempt has no recorded number. Each round is a set of deliveries and the settlement it publishes.",
+  "about": "One workflow run's failed job runs again. The second attempt began at 16:00, lists a copy of the job that passed under a new id with its first start, and started the failed job again at 16:10. The first attempt has no recorded number. GitHub sends no workflow_job message for the kept job 201: its entry under workflowJobs stands for a place recorded from any source. Each round is a set of deliveries and the settlement it publishes.",
   "verdictAppId": "271000",
   "rounds": [
     {

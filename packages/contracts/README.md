@@ -322,10 +322,11 @@ Skipped, neutral, and unresolved runs do not prove successful execution.
 
 For Actions, recorded members of the newest attempt are current.
 While that attempt's membership or completion is incomplete, other recorded runs of its suite are unresolved and settlement waits.
+GitHub sends no `workflow_job` message for a job that a rerun keeps and does not run again, so a commit whose rerun keeps jobs gets in most cases no settlement for that rerun.
 Once the attempt is complete and whole, its members include copied jobs from a partial rerun and exclude earlier attempts, except where GitHub counts no run in it: a rerun without a job says nothing of the earlier runs, which stay unresolved.
 A run of no recorded attempt is excluded only where its recorded start, a queued run's included, or its end where it has none, is before the newest attempt's start; any other is unresolved, and holds the settlement while it is queued or running.
-A failed one is excluded only where, besides, the newest attempt has as many recorded members of its name as the suite has runs of that name in no recorded attempt; otherwise it is unresolved, because a rerun's copy of a job keeps its first start and its place can be missing.
-So a copied run that did not fail, a cancelled one included, is named as replaced until its place arrives, where the suite's recorded end already counts as the rerun's.
+A failed one is excluded only where, besides, the newest attempt has as many recorded members of its name as the suite has runs of that name in no recorded attempt; otherwise it is unresolved, because a rerun's copy of a job keeps its first start and no message of GitHub places it.
+So a copied run that did not fail, a cancelled one included, is named as replaced until its attempt is recorded, where the suite's recorded end already counts as the rerun's.
 A first attempt settles only once GitHub's own run count for its completed suite says that the record holds every member; a completed suite with no recorded count holds the settlement, and a supplied count of zero is complete where the record holds no run of it.
 A workflow run that has started and has no job yet holds the settlement until its end is recorded.
 Where the recorded facts of a suite show only attempt 1, neither of two runs of one name in it replaces the other.
@@ -357,7 +358,7 @@ A commit can have a second record, under another name of its repository, and eac
 That happens where the repository or its owner is renamed, or the repository moves to another owner, between two results of the commit, a change of letter case alone included, and where the repository's name has a capital letter and Dispatch stored the commit's statuses under the lower-case name before the commit had a check suite.
 With `ENVOY_CI_VERIFY` on, Dispatch reads the commit from GitHub into the record before that record settles, but an unchanged snapshot that was already verified settles again with no new read; with it off, a record without the failure can settle as all passed.
 A subscriber hears only the name that it asks for.
-`fixtures/checks-settlement/distinct-workflow-runs.json` holds an emitted settlement with a same-named failed and successful run, and `rerun-of-failed-jobs.json` the settlements of a first attempt and of the rerun that replaced its failure.
+`fixtures/checks-settlement/distinct-workflow-runs.json` holds an emitted settlement with a same-named failed and successful run, and `rerun-of-failed-jobs.json` the settlements of a first attempt and of the rerun that replaced its failure; its `workflowJobs` entry for the kept job stands for a place recorded from any source, since no webhook brings one.
 
 `check_runs`, the six status groups, `check_runs_by_app`, and `concluded_runs` remain name-level compatibility fields.
 A check whose newest run has no end on record under its name, because it was replaced or goes by another name now, keeps that run in `check_runs`, with no conclusion, and stands in the group of a failed run of its name that the settlement reports, else of a cancelled one, else of the newest finished one, an unresolved pass apart, and with none in `skipped`: never in `running` or `queued`, since an earlier daemon reads a run in none of the groups `failed`, `cancelled` and `skipped` as a success.

@@ -995,7 +995,7 @@ func TestAnUnplacedFailureThatMayBeARerunsCopyIsNeverReplaced(t *testing.T) {
 	}
 }
 
-func TestARecordedRerunThatPassedReadsAsPassed(t *testing.T) {
+func TestARecordedRerunWhoseAttemptsAreKnownReadsAsPassed(t *testing.T) {
 	t.Parallel()
 	type listing struct {
 		CheckRuns []struct {
