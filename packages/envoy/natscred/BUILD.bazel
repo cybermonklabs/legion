@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "environment.go",
         "expiry.go",
+        "reconnect.go",
         "seed.go",
         "service.go",
         "session.go",

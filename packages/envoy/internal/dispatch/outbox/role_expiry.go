@@ -260,7 +260,7 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 		forward *roleForward
 		answer  <-chan error
 	}
-	sender := deps.Publisher.WindowUntil(hold.Deadline)
+	sender := bus.SenderWithin(ctx, deps.Publisher.WindowUntil(hold.Deadline))
 	handed := newKeptHandovers()
 	var sent []sentKeep
 	for _, held := range claimed {
@@ -328,6 +328,7 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 			fail(item.held)
 		}
 	}
+	handed.wait()
 	return full, false
 }
 

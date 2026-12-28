@@ -184,10 +184,11 @@ func (d *intakeDelivery) awaitDrain(draining *natsgo.Subscription) {
 		if !draining.IsValid() {
 			return
 		}
-		changed, answered := callNATS(d.tuning, "take the intake's next connection event while the drain ends", func() (<-chan struct{}, error) {
-			return d.nats.ConnectionChanged(), nil
+		event, answered := callNATS(d.tuning, "take the intake's next connection event while the drain ends", func() (drainConnection, error) {
+			changed := d.nats.ConnectionChanged()
+			return drainConnection{changed: changed, conn: d.nats.Connection()}, nil
 		})
-		lost := !answered || !d.natsConnected()
+		lost := !answered || !bus.ConnectionUp(event.conn)
 		if lost || expired || d.handling.Err() != nil {
 			d.tuning.log.Error("dispatch delivery: the intake's subscription did not finish draining; unsubscribing it", "waited", d.clock.Now().Sub(waitedFrom), "connection_lost", lost)
 			callNATS(d.tuning, "unsubscribe the intake's subscription", func() (struct{}, error) {
@@ -198,7 +199,7 @@ func (d *intakeDelivery) awaitDrain(draining *natsgo.Subscription) {
 		check := d.clock.NewTimer(drainCheckEvery)
 		select {
 		case <-drained:
-		case <-changed:
+		case <-event.changed:
 		case <-d.handling.Done():
 		case <-bound.C():
 			expired = true
@@ -209,6 +210,11 @@ func (d *intakeDelivery) awaitDrain(draining *natsgo.Subscription) {
 }
 
 const drainCheckEvery = 10 * time.Millisecond
+
+type drainConnection struct {
+	changed <-chan struct{}
+	conn    *natsgo.Conn
+}
 
 func callNATS[T any](tuning *intakeTuning, what string, call func() (T, error), attrs ...any) (value T, answered bool) {
 	answers := make(chan T, 1)

@@ -9,11 +9,13 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -45,26 +47,80 @@ func (running *runningSubscription) stop() {
 		select {
 		case <-running.done:
 		default:
-			running.agentExit.abandonedSubscriptions.Add(1)
+			running.agentExit.deferredSubscriptions.Add(1)
 		}
 	}
 }
 
 type natsExitWait struct {
-	ctx                    context.Context
-	expire                 context.CancelFunc
-	abandonedSubscriptions atomic.Int64
+	ctx                   context.Context
+	expire                context.CancelFunc
+	deferredSubscriptions atomic.Int64
+	mu                    sync.Mutex
+	timer                 *natsExitTimer
+	timerWork             duty.Work
+	waited                bool
+}
+
+type natsExitTimer struct {
+	timer    *time.Timer
+	deadline time.Time
+	stopped  chan bool
+}
+
+func (timer *natsExitTimer) stop() {
+	if timer.timer.Stop() {
+		timer.stopped <- !time.Now().Before(timer.deadline)
+	}
+}
+
+func (timer *natsExitTimer) run(expire context.CancelFunc) {
+	select {
+	case <-timer.timer.C:
+	case due := <-timer.stopped:
+		if !due {
+			return
+		}
+	}
+	expire()
 }
 
 func (exit *natsExitWait) arm(deadline time.Time) {
 	if deadline.IsZero() {
 		return
 	}
+	exit.mu.Lock()
+	defer exit.mu.Unlock()
+	if exit.waited {
+		return
+	}
+	if exit.timer != nil {
+		exit.timer.stop()
+	}
 	if left := time.Until(deadline); left > 0 {
-		time.AfterFunc(left, exit.expire)
+		timer := &natsExitTimer{
+			timer:    time.NewTimer(left),
+			deadline: deadline,
+			stopped:  make(chan bool, 1),
+		}
+		exit.timer = timer
+		if !exit.timerWork.Go(func() { timer.run(exit.expire) }) {
+			timer.timer.Stop()
+		}
 		return
 	}
 	exit.expire()
+}
+
+func (exit *natsExitWait) wait() {
+	exit.mu.Lock()
+	exit.waited = true
+	exit.timerWork.Stop()
+	if exit.timer != nil {
+		exit.timer.stop()
+	}
+	exit.mu.Unlock()
+	exit.timerWork.Wait()
 }
 
 func (s *server) runSubscription(ctx context.Context, life func(ctx context.Context)) *runningSubscription {

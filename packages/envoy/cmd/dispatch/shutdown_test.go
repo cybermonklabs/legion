@@ -1122,6 +1122,7 @@ func requireShutdownDecidesByTheExitDeadline(t *testing.T) {
 		shutdown(fake, shutdownPlan{
 			server: server, documents: documentService, pool: pool, closeAfterDrain: func() {}, running: noneRunning,
 			deregister: func() {}, httpDrain: httpDrainBeforeDocuments, probes: probes,
+			continuation: shutdownContinuation{normalIdle: func() { t.Error("normal-only continuation ran after the database-silence branch") }},
 		}, exitDeadline)
 	}()
 	step := func(what string, at time.Time) {

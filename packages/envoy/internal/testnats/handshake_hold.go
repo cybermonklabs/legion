@@ -92,7 +92,7 @@ func (h *HandshakeHold) HoldReconnectUntilEnded(t testing.TB, conn *natsgo.Conn)
 func OwnConnectTimeout(t testing.TB, conn *natsgo.Conn) {
 	t.Helper()
 	timeout := left(t)
-	lock := connLock(t, conn)
+	lock := ConnLock(t, conn)
 	testwait.Until(t, "nats.go to let its connection lock go, so the row can set the connect timeout under it", func() (string, bool) {
 		if lock.TryLock() {
 			return "the lock taken", true
@@ -105,7 +105,7 @@ func OwnConnectTimeout(t testing.TB, conn *natsgo.Conn) {
 
 func AwaitLockHeld(t testing.TB, conn *natsgo.Conn) {
 	t.Helper()
-	lock := connLock(t, conn)
+	lock := ConnLock(t, conn)
 	testwait.Until(t, "nats.go to hold its connection lock: a handshake or a write holding it", func() (string, bool) {
 		if lockTaken(lock) {
 			return "the lock taken", true
@@ -116,7 +116,7 @@ func AwaitLockHeld(t testing.TB, conn *natsgo.Conn) {
 
 func (h *HandshakeHold) AwaitAttempt(t testing.TB, conn *natsgo.Conn, after int64) {
 	t.Helper()
-	lock := connLock(t, conn)
+	lock := ConnLock(t, conn)
 	what := fmt.Sprintf("a handshake attempt after the first %d to reach the hold, with nats.go's connection lock taken", after)
 	testwait.Until(t, what, func() (string, bool) {
 		attempts := h.Attempts()
@@ -150,7 +150,7 @@ func (h *HandshakeHold) HoldWriteLock(t testing.TB, conn *natsgo.Conn) (release 
 	return release
 }
 
-func takeConnLock(t testing.TB, conn *natsgo.Conn) (*sync.RWMutex, bool) {
+func takeConnLock(t testing.TB, conn *natsgo.Conn) (ConnectionLock, bool) {
 	t.Helper()
 	lock, err := connLockOf(conn)
 	if err != nil {
@@ -245,6 +245,28 @@ func (h *HandshakeHold) HoldStalledWrite(t *testing.T, conn *natsgo.Conn) (relea
 	return release
 }
 
+// HoldStalledWriteFrom attributes a held socket to action rather than fixture traffic.
+// action must start its work and return the exact request child's goroutine ID.
+func (h *HandshakeHold) HoldStalledWriteFrom(t *testing.T, conn *natsgo.Conn, action func() uint64) (release func()) {
+	t.Helper()
+	lock, release, ok := h.freezeWriteReader(t, conn, "HoldStalledWriteFrom")
+	if !ok {
+		return release
+	}
+	id := action()
+	if id == 0 {
+		t.Fatal("testnats: the action identified no request child whose own socket write can be held")
+	}
+	testwait.WithinPolling(t, 2*time.Second, testwait.Poll, "the action's own request write to stall on the frozen proxy's socket", func() bool {
+		stalled, err := h.stalledForGood(id, nil)
+		if err != nil {
+			t.Fatalf("testnats: %v", err)
+		}
+		return stalled && lockTaken(lock)
+	})
+	return release
+}
+
 type FrozenWrite struct {
 	publishes *stalledPublishes
 	thaw      func()
@@ -282,39 +304,50 @@ func (w *FrozenWrite) Ended(t *testing.T) (err error, lasted time.Duration) {
 	return w.publishes.err, w.publishes.lasted
 }
 
-func (h *HandshakeHold) startStalledPublishes(t *testing.T, conn *natsgo.Conn, helper string) (*stalledPublishes, *sync.RWMutex, func(), bool) {
+func (h *HandshakeHold) freezeWriteReader(t *testing.T, conn *natsgo.Conn, helper string) (ConnectionLock, func(), bool) {
 	t.Helper()
 	h.Freeze()
-	stop := make(chan struct{})
-	release := sync.OnceFunc(func() {
-		close(stop)
-		h.Restore()
-	})
+	release := sync.OnceFunc(h.Restore)
 	t.Cleanup(release)
 	lock, err := connLockOf(conn)
 	if err != nil {
 		t.Errorf("testnats: %v", err)
-		return nil, nil, release, false
+		return nil, release, false
 	}
 	reader := conn.LocalAddr()
 	if reader == "" {
 		t.Errorf("testnats: conn is not connected, so its reader at the hold's proxy has no address to go by: %s takes a connection that stays connected", helper)
-		return nil, nil, release, false
+		return nil, release, false
 	}
 	if err := conn.Publish(stalledWriteSubject, []byte{0}); err != nil {
 		t.Errorf("testnats: publish one byte to wake the hold's proxy's reader of the client's socket at %s: %v", reader, err)
-		return nil, nil, release, false
+		return nil, release, false
 	}
 	if err := testwait.InHelper("testnats", fmt.Sprintf("the hold's proxy's reader of the client's socket at %s to wait at the freeze's gate, before the publishes that stall a write begin", reader), func() bool {
 		return h.gatedReaders()[reader]
 	}); err != nil {
 		t.Errorf("%v", err)
-		return nil, nil, release, false
+		return nil, release, false
 	}
 	if err := setSmallSendBuffer(lock, conn); err != nil {
 		t.Errorf("testnats: give the client's socket at %s a %d-byte send buffer, so no publish fits past the frozen proxy: %v", reader, smallBuffer, err)
-		return nil, nil, release, false
+		return nil, release, false
 	}
+	return lock, release, true
+}
+
+func (h *HandshakeHold) startStalledPublishes(t *testing.T, conn *natsgo.Conn, helper string) (*stalledPublishes, ConnectionLock, func(), bool) {
+	t.Helper()
+	lock, thaw, ok := h.freezeWriteReader(t, conn, helper)
+	if !ok {
+		return nil, nil, thaw, false
+	}
+	stop := make(chan struct{})
+	release := sync.OnceFunc(func() {
+		close(stop)
+		thaw()
+	})
+	t.Cleanup(release)
 	publishes := &stalledPublishes{started: make(chan struct{}), done: make(chan struct{})}
 	go publishUntil(conn, stop, publishes)
 	<-publishes.started
@@ -322,7 +355,10 @@ func (h *HandshakeHold) startStalledPublishes(t *testing.T, conn *natsgo.Conn, h
 }
 
 func (h *HandshakeHold) stalledForGood(id uint64, returned *atomic.Int64) (bool, error) {
-	before := returned.Load()
+	var before int64
+	if returned != nil {
+		before = returned.Load()
+	}
 	if !writeParked(id) {
 		return false, nil
 	}
@@ -335,7 +371,7 @@ func (h *HandshakeHold) stalledForGood(id uint64, returned *atomic.Int64) (bool,
 	if err != nil {
 		return false, fmt.Errorf("read the sockets to the hold's proxy at %s: %w", server, err)
 	}
-	if !writeParked(id) || returned.Load() != before {
+	if !writeParked(id) || returned != nil && returned.Load() != before {
 		return false, nil
 	}
 	loaded := 0
@@ -425,12 +461,12 @@ func writeParked(id uint64) bool {
 
 func RequireLockHeld(t testing.TB, conn *natsgo.Conn) {
 	t.Helper()
-	if !lockTaken(connLock(t, conn)) {
+	if !lockTaken(ConnLock(t, conn)) {
 		t.Fatal("nats.go's connection lock was free once the calls had answered: neither a handshake nor a write held it then")
 	}
 }
 
-func lockTaken(lock *sync.RWMutex) bool {
+func lockTaken(lock ConnectionLock) bool {
 	if lock.TryRLock() {
 		lock.RUnlock()
 		return false
@@ -447,7 +483,18 @@ func lockLetGo(conn *natsgo.Conn) <-chan struct{} {
 	return letGo
 }
 
-func connLock(t testing.TB, conn *natsgo.Conn) *sync.RWMutex {
+// ConnectionLock preserves the connection mutex's own unlock handoff during fixture holds.
+type ConnectionLock interface {
+	Lock()
+	Unlock()
+	TryLock() bool
+	RLock()
+	RUnlock()
+	TryRLock() bool
+}
+
+// ConnLock refuses dependency mutex shapes the held-transport fixtures do not support.
+func ConnLock(t testing.TB, conn *natsgo.Conn) ConnectionLock {
 	t.Helper()
 	lock, err := connLockOf(conn)
 	if err != nil {
@@ -456,12 +503,21 @@ func connLock(t testing.TB, conn *natsgo.Conn) *sync.RWMutex {
 	return lock
 }
 
-func connLockOf(conn *natsgo.Conn) (*sync.RWMutex, error) {
+func connLockOf(conn *natsgo.Conn) (ConnectionLock, error) {
 	field := reflect.ValueOf(conn).Elem().FieldByName("mu")
-	if !field.IsValid() || field.Type() != reflect.TypeFor[sync.RWMutex]() {
-		return nil, errors.New("nats.go's Conn holds no mu sync.RWMutex, the connection lock the handshake hold reads (nats.go v1.55.0 nats.go:659)")
+	if !field.IsValid() {
+		return nil, errors.New("nats.go's Conn holds no connection mutex")
 	}
-	return (*sync.RWMutex)(unsafe.Pointer(field.UnsafeAddr())), nil
+	kind := field.Type()
+	if kind != reflect.TypeFor[sync.RWMutex]() &&
+		(kind.PkgPath() != "github.com/nats-io/nats.go" || kind.Name() != "connMutex") {
+		return nil, fmt.Errorf("nats.go's connection mutex has unsupported type %s", kind)
+	}
+	lock, supported := reflect.NewAt(kind, unsafe.Pointer(field.UnsafeAddr())).Interface().(ConnectionLock)
+	if !supported {
+		return nil, fmt.Errorf("nats.go's connection mutex %s lacks the fixture lock operations", kind)
+	}
+	return lock, nil
 }
 
 func Answers(t testing.TB, what string, calls ...func() error) []error {
