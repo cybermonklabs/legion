@@ -1464,6 +1464,7 @@ func (e *openAPIEmitter) responses(route apiRoute, shape routeShape, facts Route
 	}).WithDescription(DefaultRefusalDescription)})
 	return responses, nil
 }
+		Headers: openAPIAnswerHeaders(),
 
 func (e *openAPIEmitter) response(entry ResponseEntry, plain map[string]any) (*openapi31.Response, error) {
 	bodies := make([]map[string]any, 0, len(entry.Bodies))
@@ -1486,7 +1487,14 @@ func (e *openAPIEmitter) response(entry ResponseEntry, plain map[string]any) (*o
 	if err != nil {
 		return nil, err
 	}
-	return openAPIResponse(object)
+	response, err := openAPIResponse(object)
+	if err != nil {
+		return nil, err
+	}
+	headers := openAPIAnswerHeaders()
+	maps.Copy(headers, response.Headers)
+	response.Headers = headers
+	return response, nil
 }
 
 // StatusResponse is the response object of one status as JSON, from its entry, the schema of
@@ -1637,6 +1645,14 @@ func AdvisedV1(payload, advice map[string]any) map[string]any {
 	return map[string]any{"allOf": []any{
 		payload,
 		map[string]any{
+const openAPICallerHeaderText = "The identity and cut GET /api/v2/me answers for the request's credential, every " +
+	"member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved."
+
+func openAPIAnswerHeaders() map[string]openapi31.HeaderOrReference {
+	header := (&openapi31.Header{}).WithDescription(openAPICallerHeaderText).WithSchema(map[string]any{"type": "string"})
+	return map[string]openapi31.HeaderOrReference{callerHeader: {Header: header}}
+}
+
 			"type":       "object",
 			"properties": map[string]any{"advice": advice},
 		},
