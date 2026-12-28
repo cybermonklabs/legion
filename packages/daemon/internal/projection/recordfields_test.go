@@ -213,7 +213,7 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 		RoleEntries:      supervise.RoleEntries{claim.RoleTester: {Given: 2, Served: 1}},
 		Handshake:        supervise.EntryHandshake{Entry: 7, Generation: 3, QueuedAt: queuedAt, ConfirmedAt: openedAt},
 		ServingCheckLook: supervise.CheckLook{Look: 2, OpenedAt: openedAt},
-		LastStartRow:     811, DeliveredRows: []int64{809, 811},
+		LastStartRow:     811, StoppedStartRow: 811, DeliveredRows: []int64{809, 811},
 		Locator:            locator,
 		WorkingRepository:  &working,
 		Enrollment:         &supervise.Enrollment{ID: "enr_42", Incarnation: podUID + "/5"},
@@ -367,9 +367,10 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 					"promptRetires":  current.Budgets.PromptRetires,
 				},
 			},
-			"pendingCause":   current.PendingCause,
-			"leakCheckCause": current.LeakCheckCause,
-			"launchProfile":  current.LaunchProfile,
+			"pendingCause":     current.PendingCause,
+			"leakCheckCause":   current.LeakCheckCause,
+			"launchProfile":    current.LaunchProfile,
+			"convertedStopRow": current.StoppedStartRow,
 		})
 		if got, wanted := canonical(t, document), canonical(t, want); got != wanted {
 			t.Errorf("the claim view is %s, want the record's own values, %s", got, wanted)

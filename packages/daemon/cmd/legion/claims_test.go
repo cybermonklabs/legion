@@ -537,7 +537,7 @@ func TestClaimsSpawnPostsTheClaimWithTheOperatorBearer(t *testing.T) {
 	if spawns := d.runtime.CallsOf("Spawn"); len(spawns) != 1 || spawns[0].Spec.Claim != architectClaim {
 		t.Fatalf("spawns = %+v, want one launch of %s", spawns, architectClaim)
 	}
-	if want := "legion-legion-legion-208-architect architect LEGION-208 starting - 1 0 - - - -\n"; out != want {
+	if want := "legion-legion-legion-208-architect architect LEGION-208 starting - 1 0 - - - - -\n"; out != want {
 		t.Fatalf("stdout = %q, want %q", out, want)
 	}
 }
@@ -589,7 +589,7 @@ func TestClaimsDeliverPostsTheTask(t *testing.T) {
 	if answered.Pending == nil || answered.Pending.Task != "Review the plan." {
 		t.Fatalf("the daemon answered pending %+v, want the task queued", answered.Pending)
 	}
-	if want := "legion-legion-legion-208-architect architect LEGION-208 starting - 1 0 - - - -\n"; out != want {
+	if want := "legion-legion-legion-208-architect architect LEGION-208 starting - 1 0 - - - - -\n"; out != want {
 		t.Fatalf("stdout = %q, want %q", out, want)
 	}
 }
@@ -608,8 +608,8 @@ func TestClaimsStopDrivesTheClaim(t *testing.T) {
 		claim                legionclaim.Token
 		calls                int
 	}{
-		{"stop", "Release", "legion-legion-legion-209-implementer implementer LEGION-209 queued - 1 0 - - - -\n", workerClaim, 1},
-		{"stop", "Release", "legion-legion-legion-208-architect architect LEGION-208 queued - 1 " + thisBinarysContract + " - - - -\n", architectClaim, 2},
+		{"stop", "Release", "legion-legion-legion-209-implementer implementer LEGION-209 queued - 1 0 - - - - -\n", workerClaim, 1},
+		{"stop", "Release", "legion-legion-legion-208-architect architect LEGION-208 queued - 1 " + thisBinarysContract + " - - - - -\n", architectClaim, 2},
 	} {
 		out := d.succeed(append(append([]string{step.action}, d.reach()...), "--claim", string(step.claim))...)
 
@@ -677,7 +677,7 @@ func TestClaimsRetryPostsToTheClaimsRetryRoute(t *testing.T) {
 	if len(seen.Body) != 0 {
 		t.Fatalf("retry sent a body %q, want none", seen.Body)
 	}
-	if want := "legion-legion-legion-208-architect architect LEGION-208 starting - 4 0 - - - -\n"; out != want {
+	if want := "legion-legion-legion-208-architect architect LEGION-208 starting - 4 0 - - - - -\n"; out != want {
 		t.Fatalf("retry stdout = %q, want %q", out, want)
 	}
 	if spawns := runtimeCallsOf(t, d.runtime, "Spawn", 4); len(spawns) != 4 {
@@ -731,7 +731,7 @@ func TestClaimsRetryFailedRetriesEveryFailedClaim(t *testing.T) {
 	if want := []string{"GET /legion/v1/operator/claims", "POST /legion/v1/operator/claims/" + string(architectClaim) + "/retry"}; !slices.Equal(asked, want) {
 		t.Fatalf("retry --failed asked %q, want %q", asked, want)
 	}
-	if want := "legion-legion-legion-208-architect architect LEGION-208 starting - 4 0 - - - -\n"; out != want {
+	if want := "legion-legion-legion-208-architect architect LEGION-208 starting - 4 0 - - - - -\n"; out != want {
 		t.Fatalf("retry --failed stdout = %q, want %q", out, want)
 	}
 
@@ -765,8 +765,8 @@ func TestClaimsListPrintsOneLinePerClaim(t *testing.T) {
 	out := d.succeed(append([]string{"list"}, d.reach()...)...)
 
 	wantOperatorRequest(t, d.lastOperatorRequest(), http.MethodGet, "/legion/v1/operator/claims")
-	want := "legion-legion-legion-208-architect architect LEGION-208 starting - 1 " + thisBinarysContract + " - - - -\n" +
-		"legion-legion-legion-209-implementer implementer LEGION-209 starting - 1 0 - - - -\n" +
+	want := "legion-legion-legion-208-architect architect LEGION-208 starting - 1 " + thisBinarysContract + " - - - - -\n" +
+		"legion-legion-legion-209-implementer implementer LEGION-209 starting - 1 0 - - - - -\n" +
 		podUpdateNotSwept + "\n"
 	if out != want {
 		t.Fatalf("stdout = %q, want %q", out, want)
@@ -1246,13 +1246,13 @@ func TestClaimLineNamesQueuedAndFailedClaims(t *testing.T) {
 			name: "queued, its session ended",
 			claim: api.OperatorClaim{Token: "legion-legion-legion-209-tester", Role: "tester", Issue: "LEGION-209",
 				State: "queued", Session: "ses_tester", Generation: 1, PluginContract: api.DaemonAPIVersion()},
-			want: "legion-legion-legion-209-tester tester LEGION-209 queued - 1 " + thisBinarysContract + " - - - -\n",
+			want: "legion-legion-legion-209-tester tester LEGION-209 queued - 1 " + thisBinarysContract + " - - - - -\n",
 		},
 		{
 			name: "failed",
 			claim: api.OperatorClaim{Token: "legion-legion-legion-210-reviewer", Role: "reviewer", Issue: "LEGION-210",
 				State: "failed", Generation: 2, PluginContract: api.DaemonAPIVersion()},
-			want: "legion-legion-legion-210-reviewer reviewer LEGION-210 failed - 2 " + thisBinarysContract + " - - - -\n",
+			want: "legion-legion-legion-210-reviewer reviewer LEGION-210 failed - 2 " + thisBinarysContract + " - - - - -\n",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1279,7 +1279,7 @@ func TestClaimLineNamesTheCallAClaimIsIn(t *testing.T) {
 
 	var out bytes.Buffer
 	writeClaimLine(&out, controller)
-	want := "legion-legion-controller controller  working - 2 0 - - \"bash toolu_ctl_4 since 2026-11-07T04:15:09Z\" -\n"
+	want := "legion-legion-controller controller  working - 2 0 - - \"bash toolu_ctl_4 since 2026-11-07T04:15:09Z\" - -\n"
 	if out.String() != want {
 		t.Fatalf("claim line = %q, want %q", out.String(), want)
 	}
@@ -1290,7 +1290,7 @@ func TestClaimLineNamesTheCallAClaimIsIn(t *testing.T) {
 	ended.Step = &step
 	out.Reset()
 	writeClaimLine(&out, ended)
-	if !strings.HasSuffix(out.String(), " - - - -\n") {
+	if !strings.HasSuffix(out.String(), " - - - - -\n") {
 		t.Fatalf("claim line of a claim whose call ended = %q, want the call column `-`", out.String())
 	}
 
@@ -1330,8 +1330,8 @@ func TestTheClaimsListPrintsTheCause(t *testing.T) {
 
 	listing := listingOf(t, answer)
 
-	want := "legion-legion-legion-208-implementer implementer LEGION-208 failed died 4 " + thisBinarysContract + " - - - -\n" +
-		"legion-legion-legion-209-tester tester LEGION-209 working - 1 " + thisBinarysContract + " - - - -\n" +
+	want := "legion-legion-legion-208-implementer implementer LEGION-208 failed died 4 " + thisBinarysContract + " - - - - -\n" +
+		"legion-legion-legion-209-tester tester LEGION-209 working - 1 " + thisBinarysContract + " - - - - -\n" +
 		podUpdateNotSwept + "\n"
 	if listing != want {
 		t.Fatalf("the listing is %q, want %q", listing, want)
@@ -1368,8 +1368,8 @@ func TestTheClaimsListPrintsTheLeakCheckCause(t *testing.T) {
 	listing := listingOf(t, answer)
 
 	quoted := strconv.Quote(sentence)
-	want := "legion-legion-controller controller  launching - 2 0 - - - " + quoted + "\n" +
-		"legion-legion-legion-209-tester tester LEGION-209 failed launch_refused 3 " + thisBinarysContract + " - - - " + quoted + "\n" +
+	want := "legion-legion-controller controller  launching - 2 0 - - - " + quoted + " -\n" +
+		"legion-legion-legion-209-tester tester LEGION-209 failed launch_refused 3 " + thisBinarysContract + " - - - " + quoted + " -\n" +
 		podUpdateNotSwept + "\n"
 	if listing != want {
 		t.Fatalf("the listing is %q, want %q", listing, want)

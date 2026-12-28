@@ -1,0 +1,23 @@
+{
+  "answers": [
+    {
+      "answer": "issue-record",
+      "addKeyPaths": [
+        "architect.convertedStopRow",
+        "claims.*.claim.convertedStopRow",
+        "workers.*.claim.convertedStopRow"
+      ]
+    },
+    {
+      "answer": "state",
+      "addKeyPaths": [
+        "issues.*.architect.convertedStopRow",
+        "issues.*.claims.*.claim.convertedStopRow",
+        "issues.*.workers.*.claim.convertedStopRow"
+      ]
+    }
+  ],
+  "routes": [],
+  "answerRows": [],
+  "enumeratedRows": []
+}

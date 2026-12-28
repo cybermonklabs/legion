@@ -225,6 +225,7 @@ const legionClaimView = z.object({
   registrationDeadline: timestamp.optional(),
   launchFailures: z.number().int().nonnegative().optional(),
   launchFailureLimit: z.number().int().positive().optional(),
+  convertedStopRow: z.number().int().positive().optional(),
 });
 
 const legionHandoffRecordView = z.object({
@@ -1679,6 +1680,7 @@ export const LegionOperatorClaimResponse = z.object({
   failure: legionClaimFailureView.optional(),
   leakCheckCause: nonEmptyString.optional(),
   launchProfile: nonEmptyString.optional(),
+  convertedStopRow: z.number().int().positive().optional(),
 });
 
 export type LegionOperatorClaim = z.output<typeof LegionOperatorClaimResponse>;

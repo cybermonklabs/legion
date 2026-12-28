@@ -1028,7 +1028,7 @@ the shared public leak check could not be installed: <what happened>
 Every launch try sets it: to that sentence when the check refused the try, and to nothing when
 the try started or failed for another reason. It is not cleared while the claim waits between
 tries. It shows in `legion state --json`, `read_state` and `read_record` for a workflow role's
-claim, and in `legion claims list --json` and the last column of `legion claims list` for every
+claim, and in `legion claims list --json` and the eleventh column of `legion claims list` for every
 claim. The project's controller is on no claim view of the state, so its sentence shows in the
 listing alone. What follows the colon says where to look. Each sentence names the repository the
 deployment configured (`leak_check.repository`, or `LEGION_LEAK_CHECK_REPOSITORY` in the daemon's

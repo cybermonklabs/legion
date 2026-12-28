@@ -44,6 +44,7 @@ type OperatorClaim struct {
 	Failure            *ClaimFailureView `json:"failure,omitempty"`
 	LeakCheckCause     string            `json:"leakCheckCause,omitempty"`
 	LaunchProfile      string            `json:"launchProfile,omitempty"`
+	ConvertedStopRow   int64             `json:"convertedStopRow,omitempty"`
 }
 
 type BudgetsView struct {
@@ -143,6 +144,7 @@ func operatorView(c supervise.Claim, step supervise.StepRecord) OperatorClaim {
 		Failure:            FailureViewOf(c),
 		LeakCheckCause:     c.LeakCheckCause,
 		LaunchProfile:      c.LaunchProfile,
+		ConvertedStopRow:   ConvertedStopRowOf(c),
 	}
 	if p := c.Pending; p != nil {
 		view.Pending = &DeliveryView{

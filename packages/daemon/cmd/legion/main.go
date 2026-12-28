@@ -198,6 +198,7 @@ func runState(ctx context.Context, c *operatorCall, asJSON bool, stdout, stderr 
 	fmt.Fprintln(stdout, mergeWaitsSummary(mergeWaits(state.Issues)))
 	fmt.Fprintln(stdout, roundsSummary(state.Issues))
 	fmt.Fprintln(stdout, openCallsSummary(state.Issues))
+	fmt.Fprintln(stdout, convertedStopsSummary(state.Issues))
 	fmt.Fprintln(stdout, entrySummary(state.Issues))
 	for _, key := range slices.Sorted(maps.Keys(state.Issues)) {
 		for _, wait := range state.Issues[key].Waits {
@@ -644,6 +645,20 @@ func openCallsSummary(issues map[string]api.Issue) string {
 		named[i] = fmt.Sprintf("%s %s %s", call.issue, call.role, strconv.Quote(openCallWord(&call.step)))
 	}
 	return fmt.Sprintf("agents in a tool call: %d — %s", len(calls), strings.Join(named, "; "))
+}
+
+func convertedStopsSummary(issues map[string]api.Issue) string {
+	var stopped []string
+	eachStateClaim(issues, func(issue, label string, view api.ClaimView) {
+		if view.ConvertedStopRow > 0 {
+			stopped = append(stopped, fmt.Sprintf("%s %s at outbox row %d", issue, label, view.ConvertedStopRow))
+		}
+	})
+	if len(stopped) == 0 {
+		return "claims a converted claims stop holds: none"
+	}
+	slices.Sort(stopped)
+	return fmt.Sprintf("claims a converted claims stop holds: %d — %s", len(stopped), strings.Join(stopped, "; "))
 }
 
 func heldSummary(held []api.HeldOutboxRow) string {
