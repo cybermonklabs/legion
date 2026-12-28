@@ -51,9 +51,9 @@ parts among them, a bun_test or bun_script_test (bazel/bun/defs.bzl), and a tool
 not under block-network (bazel/go/services.bzl's service_test_tags). docker_refusal says
 what such a test cannot also be.
 
-requires-docker and requires-userns tests run where the CI job itself runs, never on a remote
-executor, which has no Docker and gives no unprivileged user namespace: test_tags adds
-no-remote-exec to each, so a new one cannot forget it, and to no other test.
+requires-docker, requires-userns and requires-ptrace tests run where the CI job itself runs, never
+on a remote executor, which has no Docker, gives no unprivileged user namespace and can refuse
+ptrace: test_tags adds no-remote-exec to each, so a new one cannot forget it, and to no other test.
 """
 
 load("@bazel_skylib//lib:shell.bzl", "shell")
@@ -69,7 +69,10 @@ REQUIRES_DOCKER = "requires-docker"
 
 REQUIRES_USERNS = "requires-userns"
 
+REQUIRES_PTRACE = "requires-ptrace"
+
 NO_REMOTE_EXEC = "no-remote-exec"
+_LOCAL_ONLY = [REQUIRES_DOCKER, REQUIRES_USERNS, REQUIRES_PTRACE]
 _DOCKER_REFUSED = ["block-network", "local", "no-sandbox"]
 DOCKER_ENV = ["DOCKER_HOST", "LEGION_TEST_DOCKER_HOST", "LEGION_TEST_NET_CGROUP"]
 IMAGE_TAG = "image="
@@ -126,21 +129,22 @@ def docker_images_check(target, tags, images, env = {}):
 def without_docker(tags):
     """Remove the Docker contract from a part that starts none of its base's images: requires-docker,
     and the requires-network and no-remote-exec it brought (test_tags); a part that still needs user
-    namespaces gets no-remote-exec back from test_tags."""
+    namespaces or ptrace gets no-remote-exec back from test_tags."""
     if REQUIRES_DOCKER not in tags:
         return tags
     return without(tags, [REQUIRES_DOCKER, "requires-network", NO_REMOTE_EXEC])
 
 def test_tags(tags, cacheable = False):
     """tags, with external added to a target that reads the network or runs outside the sandbox,
-    and no-remote-exec to a requires-docker or requires-userns target and to no other.
+    and no-remote-exec to a requires-docker, requires-userns or requires-ptrace target and to no
+    other.
 
     requires-docker keeps requires-network for the runner's Docker ports and is never made
     external; its loaders are inputs of its key. Other requires-network tests stay external;
     cacheable lifts only the external added for no-sandbox or local.
     """
     tags = without(list(tags or []), [NO_REMOTE_EXEC])
-    local_only = [NO_REMOTE_EXEC] if REQUIRES_DOCKER in tags or REQUIRES_USERNS in tags else []
+    local_only = [NO_REMOTE_EXEC] if any([tag in tags for tag in _LOCAL_ONLY]) else []
     if REQUIRES_DOCKER in tags:
         reason = _docker_tags_refusal(tags)
         if reason:
