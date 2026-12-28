@@ -218,11 +218,26 @@ func (w *callerWorld) recordSideBySide(t *testing.T, name string, server callerS
 		_, err := os.Stat(cloned)
 		return err == nil, err == nil
 	})
-	// The copy ended every session on the database, and the world's pool pings no connection
-	// before it hands it out, so each idle one is tried here and a dead one dropped on release.
-	for _, conn := range w.database.Pool.AcquireAllIdle(t.Context()) {
-		_ = conn.Ping(t.Context())
-		conn.Release()
+	// The copy ended every session on the database, and the world's pools ping no connection before
+	// they hand it out, so each idle one is tried here and a dead one dropped on release.
+	drain := func(conns []*pgxpool.Conn) {
+		for _, conn := range conns {
+			_ = conn.Ping(t.Context())
+			conn.Release()
+		}
+	}
+	pool := w.database.Pool
+	drain(pool.AcquireAllIdle(t.Context()))
+	for _, open := range []func() (*pgxpool.Pool, error){pool.Rooms, pool.RoomAppends, pool.Compaction, pool.Horizon} {
+		if opened, err := open(); err == nil {
+			drain(opened.AcquireAllIdle(t.Context()))
+		}
+	}
+	if outbox, err := pool.Outbox(); err == nil {
+		drain(outbox.AcquireAllIdle(t.Context()))
+	}
+	if trees, err := pool.TextTrees(); err == nil {
+		drain(trees.AcquireAllIdle(t.Context()))
 	}
 	logPool, err := pgxpool.New(t.Context(), w.database.Pool.Config().ConnString())
 	if err != nil {
