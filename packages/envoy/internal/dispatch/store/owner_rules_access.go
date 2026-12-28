@@ -17,3 +17,8 @@ const OwnerReadsProjectRepositories OwnerRule = "read a private project's reposi
 // names, and the answer is those two facts, with no project or issue in it. It also reads the name
 // that a renamed repository has now, which the caller is judged by and never told.
 const OwnerReadsRepositoryReferences OwnerRule = "read whether a hidden project names a repository"
+
+// OwnerReadsCoveredRepositories lists the repository names of every stored pull request head and
+// project default for a caller that proves a service alone. The CI intake must keep the evidence of
+// repositories that only private projects use, which such a caller does not see.
+const OwnerReadsCoveredRepositories OwnerRule = "list every covered repository for a verified service"

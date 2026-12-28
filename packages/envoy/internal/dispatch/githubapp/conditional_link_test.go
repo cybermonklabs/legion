@@ -151,7 +151,7 @@ func TestALinkPagedReadIsConditionalAndComplete(t *testing.T) {
 			{name: "the ETag of the page's answer", validator: current, status: http.StatusNotModified},
 			{name: "the ETag of an answer since changed", validator: `"0000000000000000"`, status: http.StatusOK},
 		} {
-			got, status, header, err := client.ReadConditionalWithin(t.Context(), token, linkCommentsPage, row.validator, responseLimit)
+			got, status, header, _, err := client.ReadConditionalWithin(t.Context(), token, linkCommentsPage, row.validator, responseLimit)
 			sent := github.take()
 			if err != nil {
 				t.Errorf("ReadConditionalWithin with %s: %v", row.name, err)
@@ -181,7 +181,7 @@ func TestALinkPagedReadIsConditionalAndComplete(t *testing.T) {
 		}
 		kept := header.Get("ETag")
 		github.addComments(1)
-		_, status, header, err = client.ReadConditionalWithin(t.Context(), token, linkCommentsPage, kept, responseLimit)
+		_, status, header, _, err = client.ReadConditionalWithin(t.Context(), token, linkCommentsPage, kept, responseLimit)
 		if err != nil || status != http.StatusOK || header.Get("ETag") == kept {
 			t.Fatalf("ReadConditionalWithin of the changed page: status %d, ETag %s, %v; want 200 under another ETag than %s", status, header.Get("ETag"), err, kept)
 		}
@@ -199,7 +199,7 @@ func TestALinkPagedReadIsConditionalAndComplete(t *testing.T) {
 		client, github := newLinkGitHub(t)
 		token := linkToken(t, client)
 		github.addComments(150)
-		body, status, header, err := client.ReadConditionalWithin(t.Context(), token, linkCommentsPage, "", responseLimit)
+		body, status, header, _, err := client.ReadConditionalWithin(t.Context(), token, linkCommentsPage, "", responseLimit)
 		sent := github.take()
 		if err != nil || status != http.StatusOK || len(sent) != 1 || sent[0].ifNoneMatch != "" {
 			t.Fatalf("ReadConditionalWithin with no validator: status %d, %v, sent %+v; want 200 to one GET with no If-None-Match", status, err, sent)
