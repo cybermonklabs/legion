@@ -94,6 +94,7 @@ type judgeInput struct {
 	NamedChanges          []heldChange
 	LiveClient            *liveClientFrames
 	MigrateJobs           []migrateJobRecord
+	Notes                 []string
 }
 
 type replayEntryCounts struct {
@@ -752,6 +753,9 @@ func atMostMeasure(id string, value, limit float64, unit string) measure {
 func renderReportMarkdown(r report) string {
 	var b strings.Builder
 	fmt.Fprint(&b, "# Load test report\n\n")
+	for _, note := range r.Notes {
+		fmt.Fprintf(&b, "Note: %s\n\n", note)
+	}
 	server := "the server's version is not recorded (meta.json postgres_version)"
 	if r.Run.PostgresVersion != "" {
 		server = "the server's `" + r.Run.PostgresVersion + "` (meta.json postgres_version)"
@@ -864,6 +868,7 @@ type judgeInputJSON struct {
 	CILane                *ciLaneRecord            `json:"ci_lane,omitempty"`
 	LiveClient            *liveClientFrames        `json:"live_client,omitempty"`
 	MigrateJobs           []migrateJobRecord       `json:"migrate_jobs,omitempty"`
+	Notes                 []string                 `json:"notes,omitempty"`
 }
 
 func readJudgeInput(step string) (judgeInput, reportRun, error) {
@@ -923,6 +928,7 @@ func readJudgeInput(step string) (judgeInput, reportRun, error) {
 		LiveClient:            j.LiveClient,
 		FixturePreparation:    j.FixturePreparation,
 		MigrateJobs:           j.MigrateJobs,
+		Notes:                 j.Notes,
 	}
 	for _, c := range []struct{ file, source string }{{podCPUFileName, podCPUSource}, {cloudsqlCPUFileName, cloudsqlCPUSource}} {
 		cpu, found, err := readStepFile[podCPUFile](filepath.Join(step, c.file), "database CPU", "a CPU file", true)

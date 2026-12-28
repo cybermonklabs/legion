@@ -381,7 +381,7 @@
 #       finds them unmeasured with the span's reason.
 #   cluster.sh replay-mix --namespace NS NAME --mix FILE --rate-multiple R --session-multiple S
 #                 --mix-hour day|peak|HH --duration D [--probe both|one]
-#                 [--create-project KEY]
+#                 [--create-project KEY] [--report-note TEXT]...
 #                 [--schedule FILE [--schedule-start-minute N]]
 #                 [--merges-per-day N [--merge-views N]]
 #                 [--ci-lane serve [--ci-backfill-commit SHA [--ci-backfill-image REF@sha256 --ci-backfill-check FILE]]]
@@ -462,6 +462,9 @@
 #       --create-project KEY passes -mix-create-project KEY to the measured mix runner.
 #       Only issue creates move to KEY. Provision that copy project and its memberships before
 #       the window. Empty keeps the original spread. The pre-window phase is unchanged.
+#       --report-note TEXT, repeatable, one line each, is kept in state.json (report_notes) and
+#       passed, in order, to loadgen judge-input -report-note, so the report states each as a line
+#       under REPORT.md's header and in report.json's notes; a note decides nothing.
 #       --rollback-after-ddl starts SHA's server on the head-migrated copy after the run, with its own
 #       probe, migrate step, setting and readiness (a failed step stops the run), and reports
 #       whether it serves (its /readyz or /healthz answer, or the refusal it logged). images.json
@@ -739,7 +742,7 @@
 #                     --private-projects KEYS|none [copy's flags] | --reuse-copy copy.json))
 #                  --mix FILE --rate-multiple R --session-multiple S --mix-hour day|peak|HH
 #                  --duration D [--probe both|one] [--mix-change C] [--name tenfold]
-#                  [--create-project KEY]
+#                  [--create-project KEY] [--report-note TEXT]...
 #                  [--schedule FILE [--schedule-start-minute N]]
 #                  [--merges-per-day N [--merge-views N]] --embed-sample FILE | --embed-no-record WHY --stub-embed-latency D
 #                  --stub-embed-documents-latency D [--webhook-rates FILE | --webhook-no-record WHY]
@@ -1648,16 +1651,22 @@ positive_number() {
 
 declare -A OPT=()
 POS=()
+REPORT_NOTES=()
 
 parse() {
   local vflags=" $1 " bflags=" $2 " flag
   shift 2
-  OPT=() POS=()
+  OPT=() POS=() REPORT_NOTES=()
   while [ $# -gt 0 ]; do
     case $1 in
       --*)
         flag=${1#--}
-        if [[ $vflags == *" $flag "* ]]; then
+        if [ "$flag" = report-note ] && [[ $vflags == *" $flag "* ]]; then
+          [ $# -ge 2 ] || die "$CMD: --$flag needs a value"
+          [[ -n ${2//[[:space:]]/} && $2 != *[$'\r\n']* ]] || die "$CMD: --$flag '$2' is not one line of text"
+          REPORT_NOTES+=("$2")
+          shift 2
+        elif [[ $vflags == *" $flag "* ]]; then
           [ $# -ge 2 ] || die "$CMD: --$flag needs a value"
           [ -z "${OPT[$flag]+set}" ] || die "$CMD: --$flag is given twice"
           OPT[$flag]=$2
@@ -5867,7 +5876,7 @@ UP_LAYOUT_FLAGS="layout api-replicas api-cpu api-memory api-pools worker-replica
 UP_SAMPLE_FLAGS="chat-sample gateway-sample broker-sample merge-window-sample identity-sample legion-sample file-store-sample"
 UP_VALUE_FLAGS="namespace storage-class dispatch-commit dispatch-image pg-major production-repo pg-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class dispatch-cpu dispatch-memory listener-image stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix github-fake github-fake-image github-fake-graphql-costs chat-no-record gateway-no-record broker-no-record merge-window-no-record identity-no-record grace-seconds prestop-seconds migrate-deadline file-store-no-record file-store-latency mix $UP_SAMPLE_FLAGS $UP_LAYOUT_FLAGS"
 UP_BOOLEAN_FLAGS="no-migrate-job bus-allow-batched attribute-spend"
-REPLAY_MIX_VALUE_FLAGS="mix rate-multiple session-multiple mix-hour create-project duration schedule schedule-start-minute probe fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image mix-change merges-per-day merge-views background-multiple embed-sample embed-no-record stub-embed-latency stub-embed-documents-latency phase-duration phase-pending embed-pending background-base webhook-rates webhook-no-record ci-lane ci-backfill-commit ci-backfill-image ci-backfill-check"
+REPLAY_MIX_VALUE_FLAGS="mix rate-multiple session-multiple mix-hour create-project duration schedule schedule-start-minute probe fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image mix-change merges-per-day merge-views background-multiple embed-sample embed-no-record stub-embed-latency stub-embed-documents-latency phase-duration phase-pending embed-pending background-base webhook-rates webhook-no-record ci-lane ci-backfill-commit ci-backfill-image ci-backfill-check report-note"
 
 layout_opts() {
   local memory=$1 cpu=${OPT[dispatch-cpu]:-$DISPATCH_CPU_DEFAULT} role f api worker
@@ -7101,9 +7110,10 @@ replay_collect() {
 }
 
 replay_judge() {
-  local name=$1 mix=$2 step=/work/steps/$1
+  local name=$1 mix=$2 step=/work/steps/$1 notes=() note_text
+  for note_text in ${REPORT_NOTES[@]+"${REPORT_NOTES[@]}"}; do notes+=(-report-note "$note_text"); done
   note "replay-mix $name: assembling the judge's input in the runner (loadgen judge-input)"
-  runner_exec /work/loadgen judge-input -step "$step" -mix "$mix" ||
+  runner_exec /work/loadgen judge-input -step "$step" -mix "$mix" ${notes[@]+"${notes[@]}"} ||
     die "replay-mix $name: loadgen judge-input failed; the judge has no input"
   note "replay-mix $name: writing the step's files to the Job's log (loadgen job-files); loadgen judge reads them from Cloud Logging in the issue pod"
   # shellcheck disable=SC2016 # $1 and $2 are the runner's sh variables
@@ -7374,6 +7384,8 @@ replay_mix_run() {
     replay_mix_schedule_check replay-mix "$LOADGEN" "$copy_record"
   fi
   mkdir -p -- "$dir" "$RUN_DIR/phases"
+  # shellcheck disable=SC2016 # $ARGS and $n are jq's
+  state_set '.report_notes = $n' --argjson n "$(jq -nc '$ARGS.positional' --args ${REPORT_NOTES[@]+"${REPORT_NOTES[@]}"})"
   printf '%s\n' "$name" >>"$RUN_DIR/phases/replay-mix"
   REPLAY_LOG_PIDS=() REPLAY_LOG_SEEN=" "
   note "replay-mix $name: mix ${base}, rate-multiple $rate, session-multiple $sess, mix-hour $hour, window $duration${probe:+, probe $probe}"

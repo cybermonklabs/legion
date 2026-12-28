@@ -181,7 +181,11 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 
 func judgeReport(in judgeInput, run reportRun, measures []measure) report {
 	run.FamiliesVersion, run.NamedChanges = familiesVersion, in.NamedChanges
-	return report{Schema: reportSchema, Run: run, Measures: measures, Fleet: in.Fleet, CPU: reportCPUOf(in.CPU, in.CPUFile),
+	notes := in.Notes
+	if notes == nil {
+		notes = []string{}
+	}
+	return report{Schema: reportSchema, Run: run, Notes: notes, Measures: measures, Fleet: in.Fleet, CPU: reportCPUOf(in.CPU, in.CPUFile),
 		Layout: in.Layout, Background: in.Background, Rollout: in.Rollout, Minutes: in.Minutes, StandIns: in.StandIns,
 		DisturbedPods: in.DisturbedPods, Sizing: sizingOf(in, measures), FixturePreparation: in.FixturePreparation}
 }

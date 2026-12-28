@@ -32,13 +32,27 @@ type judgeProcessRecord struct {
 	Scrapes   []processScrape `json:"scrapes"`
 }
 
+type reportNotes []string
+
+func (n *reportNotes) String() string { return strings.Join(*n, "; ") }
+
+func (n *reportNotes) Set(v string) error {
+	if strings.TrimSpace(v) == "" || strings.ContainsAny(v, "\r\n") {
+		return fmt.Errorf("a report note is one line of text, not %q", v)
+	}
+	*n = append(*n, v)
+	return nil
+}
+
 func runJudgeInput(args []string) error {
 	fs := newCommandFlagSet("judge-input", "", "")
 	step := fs.String("step", "", "the step directory holding the run's files (required)")
 	mix := fs.String("mix", "", "the mix document the run drove (default the step's mix-<day>.json)")
 	out := fs.String("out", "", "where judge-input.json is written (default <step>)")
+	var notes reportNotes
+	fs.Var(&notes, "report-note", "a note the run's report states as a line under REPORT.md's header and in report.json's notes, in the order given; repeatable, and it decides nothing")
 	fs.Usage = func() {
-		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen judge-input -step <step dir> [-mix <mix doc>] [-out <dir>]")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen judge-input -step <step dir> [-mix <mix doc>] [-out <dir>] [-report-note <text>]...")
 		_, _ = fmt.Fprintln(fs.Output(), "Assembles the step's files (the per-process scrapes and final metrics logs, summary.json,")
 		_, _ = fmt.Fprintln(fs.Output(), "the mix, pg-statements.json with its WAL fsyncs of each minute, the Postgres pod's postgres.log,")
 		_, _ = fmt.Fprintln(fs.Output(), "the restarts, the disturbed pods and the probe lines) into judge-input.json, the one file")
@@ -61,6 +75,7 @@ func runJudgeInput(args []string) error {
 	if err != nil {
 		return err
 	}
+	j.Notes = notes
 	dst := filepath.Join(*out, judgeInputFile)
 	if err := writeIndentedJSON(dst, j); err != nil {
 		return err

@@ -4913,6 +4913,26 @@ done
 pass "replay-mix --fault-delay or --fault-plant on an image whose settings table lacks its hook stops before any step of the run, naming the image and the setting"
 }
 
+part_report_notes() {
+local bad first='File and download durations are the time to the first byte.' second='GET /api/v1/issues streams its answer (bounded at 130 s).'
+local mix_args=(--mix "$replay_mix_file" "${embed_args[@]}" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m)
+replay_mix_setup "$tmp/root-report-notes"
+for bad in '' ' ' $'two\nlines'; do
+  run_cluster replay-mix --namespace "$ns" rn "${mix_args[@]}" --report-note "$bad"
+  { ((RC != 0)) && grep -qF -- "--report-note '" "$tmp/out" && grep -qF "' is not one line of text" "$tmp/out"; } ||
+    fail "replay-mix took --report-note '$bad': $(tail -n 3 "$tmp/out")"
+done
+run_cluster replay-mix --namespace "$ns" rn "${mix_args[@]}" --report-note "$first" --report-note "$second"
+((RC == 0)) || fail "replay-mix with two --report-note exited $RC: $(tail -n 5 "$tmp/out")"
+grep -qF -- "-report-note $first -report-note $second" "$fake/judge-input-runs" ||
+  fail "the runner's loadgen judge-input was not given both notes in order: $(cat "$fake/judge-input-runs" 2>/dev/null)"
+jq -e --arg a "$first" --arg b "$second" '.report_notes == [$a, $b]' "$run_dir/state.json" >/dev/null ||
+  fail "state.json does not keep both notes in order: $(jq -c .report_notes "$run_dir/state.json")"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down after replay-mix --report-note exited $RC: $(cat "$tmp/out")"
+pass "replay-mix --report-note given twice reaches the runner's loadgen judge-input and state.json in order, and a note that is empty or not one line is refused by name"
+}
+
 part_replay_mix_kill() {
 replay_mix_setup "$tmp/root-replay-mix-kill"
 run_cluster replay-mix --namespace "$ns" k --mix "$replay_mix_file" "${embed_args[@]}" \
