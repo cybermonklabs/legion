@@ -1,9 +1,8 @@
 // The tests of daemon-pane.go's own copies of the daemon, compiled with the program as
 // cmd/daemon-pane's main_test.go inside this checkout's daemon module (goInDaemonModule in
-// daemon-pane.ts, run by rows of daemon-pane.test.ts). They hold the sentences of an owner's roles
-// and of the production check, plan guidance and prompt composition to the daemon's own functions.
-// An older checkout lacks those functions, so no row compiles the tests in another checkout: they
-// hold each copy to the daemon of the checkout they belong to.
+// daemon-pane.ts, run by rows of daemon-pane.test.ts). They check role selection, prompt placement,
+// and the deployment and guidance inputs the program supplies. An older checkout lacks some daemon
+// functions, so these comparisons run in this checkout.
 package main
 
 import (
