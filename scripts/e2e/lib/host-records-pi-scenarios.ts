@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { OpenSession } from "./host-records-answers";
 import type { Host, Rig } from "./host-records-host";
 import type { Model } from "./host-records-model";
 import type { Schedule, Selection } from "./host-records-options";
+import { piSessions } from "./host-records-pi-answers";
 import { PiModelDoor } from "./host-records-pi-doors";
 import type { PiAccess } from "./host-records-pi-follows";
 import { PiHost, type PiRig, type PiStart } from "./host-records-pi-host";
@@ -108,6 +110,9 @@ export class PiScenarios extends Scenarios {
     this.hosts.push(host);
     return host;
   }
+  answering(): OpenSession {
+    return piSessions(this);
+  }
   async run(schedule: Schedule, dir: string): Promise<void> {
     const unsaved = this.door.unsaved.length;
     const own =
@@ -203,9 +208,7 @@ export class PiScenarios extends Scenarios {
       assert.notEqual(host.uid, uid, "A restart reused the old pod and its disk");
   }
   async again(host: PiHost, delivery: Json, words: string, rows = 1): Promise<void> {
-    const floor = this.relay.deliveries.length;
     await this.relay.replay(delivery, host.id);
-    await this.relay.done(await this.relay.delivery(host.id, words, floor));
     assert.equal(
       (await this.rows(host, words)).length,
       rows,
