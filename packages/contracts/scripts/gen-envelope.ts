@@ -16,6 +16,7 @@ type Property = {
   additionalProperties?: Property | boolean;
   "x-go-type"?: string;
   "x-old-forms"?: OldForm[];
+  "x-time"?: string;
 };
 
 const TEXT_PATTERN = goBlankPattern.source.replace(/^\^\[(.+)\]\*\$$/u, "[^$1]");
@@ -55,6 +56,12 @@ function integerBounds(prop: Property): { minimum: number; maximum: number } {
     throw new Error(`an envelope integer states no bounds: ${JSON.stringify(prop)}`);
   }
   return { minimum, maximum };
+}
+
+/** What a refusal says of an integer, with the unit of one whose schema calls it a time. */
+export function integerRule(prop: Pick<Property, "minimum" | "maximum" | "x-time">): string {
+  const unit = prop["x-time"] === undefined ? "" : `a time in ${prop["x-time"]}, `;
+  return `must be ${unit}from ${prop.minimum} to ${prop.maximum}`;
 }
 
 function zodFormat(prop: Property): string {
@@ -106,7 +113,9 @@ function zod(prop: Property, root = false): string {
   if (prop.type === "string") return zodString(prop);
   if (prop.type === "integer") {
     const { minimum, maximum } = integerBounds(prop);
-    return `z.number().int().min(${minimum}).max(${maximum})`;
+    if (prop["x-time"] === undefined) return `z.number().int().min(${minimum}).max(${maximum})`;
+    const why = JSON.stringify(integerRule(prop));
+    return `z.number().int(${why}).min(${minimum}, ${why}).max(${maximum}, ${why})`;
   }
   throw new Error(`unsupported envelope property ${JSON.stringify(prop)}`);
 }

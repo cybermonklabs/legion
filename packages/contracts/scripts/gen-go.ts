@@ -257,6 +257,7 @@ import {
   uncapturedTopicWarning,
 } from "../src/subject";
 import {
+  integerRule,
   readEnvelopeSchema,
   renderEnvelopeDecoderGo,
   renderEnvelopeReaderGo,
@@ -289,6 +290,7 @@ type Prop = {
   items?: Prop;
   additionalProperties?: Prop | false;
   "x-go-type"?: string;
+  "x-time"?: string;
 };
 
 type Schema = {
@@ -1735,10 +1737,7 @@ function boundCheck(access: string, path: string, prop: Prop, pointer: boolean, 
   if (prop.type === "integer") {
     const value = pointer ? `*${access}` : access;
     const past = `${value} < ${prop.minimum} || ${value} > ${prop.maximum}`;
-    return refuse(
-      pointer ? `${access} != nil && (${past})` : past,
-      `must be from ${prop.minimum} to ${prop.maximum}`
-    );
+    return refuse(pointer ? `${access} != nil && (${past})` : past, integerRule(prop));
   }
   if (prop.type === "string" && (prop.minLength ?? 0) > 1) {
     return refuse(

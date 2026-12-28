@@ -46,12 +46,23 @@
     },
     "topic": { "$ref": "#/$defs/text" },
     "dedupe_key": { "$ref": "#/$defs/text" },
-    "issued_at": { "type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991 },
-    "expires_at": { "type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991 },
+    "issued_at": {
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991,
+      "x-time": "milliseconds since 1970"
+    },
+    "expires_at": {
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991,
+      "x-time": "milliseconds since 1970"
+    },
     "kept_at": {
       "type": "integer",
       "minimum": -9007199254740991,
       "maximum": 9007199254740991,
+      "x-time": "milliseconds since 1970",
       "description": "Unix milliseconds when the listener kept a copy it could not deliver, so the next holder can judge its age."
     },
     "holder_epoch": {

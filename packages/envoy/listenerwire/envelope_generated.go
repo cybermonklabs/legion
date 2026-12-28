@@ -218,13 +218,13 @@ func (e Envelope) ValidateSend() error {
 		return err
 	}
 	if e.IssuedAt < -9007199254740991 || e.IssuedAt > 9007199254740991 {
-		return fmt.Errorf("issued_at must be from -9007199254740991 to 9007199254740991")
+		return fmt.Errorf("issued_at must be a time in milliseconds since 1970, from -9007199254740991 to 9007199254740991")
 	}
 	if e.ExpiresAt != nil && (*e.ExpiresAt < -9007199254740991 || *e.ExpiresAt > 9007199254740991) {
-		return fmt.Errorf("expires_at must be from -9007199254740991 to 9007199254740991")
+		return fmt.Errorf("expires_at must be a time in milliseconds since 1970, from -9007199254740991 to 9007199254740991")
 	}
 	if e.KeptAt != nil && (*e.KeptAt < -9007199254740991 || *e.KeptAt > 9007199254740991) {
-		return fmt.Errorf("kept_at must be from -9007199254740991 to 9007199254740991")
+		return fmt.Errorf("kept_at must be a time in milliseconds since 1970, from -9007199254740991 to 9007199254740991")
 	}
 	if e.HolderEpoch != nil && (*e.HolderEpoch < 1 || *e.HolderEpoch > 9007199254740991) {
 		return fmt.Errorf("holder_epoch must be from 1 to 9007199254740991")
