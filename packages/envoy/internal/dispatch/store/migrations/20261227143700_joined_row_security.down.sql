@@ -28,8 +28,6 @@ drop trigger zz_row_security_stamp_unfilled on public.pull_request_reviews;
 drop trigger zz_row_security_stamp on public.pull_request_reviews;
 drop trigger zz_row_security_stamp_unfilled on public.pull_request_reads_owed;
 drop trigger zz_row_security_stamp on public.pull_request_reads_owed;
-drop trigger zz_row_security_stamp_unfilled on public.pull_request_link_reads;
-drop trigger zz_row_security_stamp on public.pull_request_link_reads;
 drop trigger zz_row_security_stamp_unfilled on public.pull_request_items;
 drop trigger zz_row_security_stamp on public.pull_request_items;
 drop trigger zz_row_security_stamp_unfilled on public.pull_request_item_heads;

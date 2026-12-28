@@ -114,6 +114,7 @@ func branchNamesHiddenIssue(ctx context.Context, q store.Queryer, branch string,
 
 // QueueObservedPullRequest records an observed pull request so reconciliation can read its words.
 // It never overwrites an existing record, and never records an issue as permanently not a PR.
+// It gives up where another write about the pull request is open, since a read asks for it (giveUpOnLock).
 // q may be a pool or a transaction with no pull-request row locks unless it already holds P.
 func QueueObservedPullRequest(ctx context.Context, q windowDB, repository string, number int) error {
 	owner, name, err := refs.ParseGitHubRepo(repository)
@@ -128,6 +129,9 @@ func QueueObservedPullRequest(ctx context.Context, q windowDB, repository string
 		return err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
+	if _, err := tx.Exec(ctx, giveUpOnLock); err != nil {
+		return err
+	}
 	if err := lockHeadLinkReadOf(ctx, tx, owner+"/"+name, number); err != nil {
 		return err
 	}
@@ -137,6 +141,9 @@ func QueueObservedPullRequest(ctx context.Context, q windowDB, repository string
 		on conflict (repo, number) do nothing`, owner+"/"+name, number)
 	if err != nil {
 		return fmt.Errorf("queue observed pull request %s/%s#%d: %w", owner, name, number, err)
+	}
+	if _, err := tx.Exec(ctx, waitForLocks); err != nil {
+		return err
 	}
 	return tx.Commit(ctx)
 }

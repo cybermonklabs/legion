@@ -364,27 +364,18 @@ func readBranchCommit(ctx context.Context, q store.Queryer, repoFull, branch, sh
 }
 
 func recordBranchComparison(ctx context.Context, pool *store.Pool, repoFull, branch, sha string, onBranch bool, now time.Time) error {
-	tx, err := pool.Begin(store.WithoutBeforeCommit(ctx))
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(context.WithoutCancel(ctx))
-	if err := store.AsOwner(ctx, tx, store.OwnerStoresPullRequestHeads, func(tx pgx.Tx) error {
-		return writeBranchCommit(ctx, tx, repoFull, branch, sha, onBranch, now)
-	}); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	return keepAnswer(ctx, pool, recordBranchCommit, repoFull, branch, sha, onBranch, now)
 }
 
-func writeBranchCommit(ctx context.Context, db refs.Execer, repoFull, branch, sha string, onBranch bool, now time.Time) error {
-	_, err := db.Exec(ctx, `
+const recordBranchCommit = `
 		insert into branch_commits (repo, branch, sha, on_branch, checked_at)
 		values (lower($1), $2, $3, $4, $5)
 		on conflict (repo, branch, sha) do update set on_branch = excluded.on_branch, checked_at = excluded.checked_at
 		where not branch_commits.on_branch or excluded.on_branch
-	`, repoFull, branch, sha, onBranch, now)
-	if err != nil {
+	`
+
+func writeBranchCommit(ctx context.Context, db refs.Execer, repoFull, branch, sha string, onBranch bool, now time.Time) error {
+	if _, err := db.Exec(ctx, recordBranchCommit, repoFull, branch, sha, onBranch, now); err != nil {
 		return fmt.Errorf("record whether %s@%s is on %s: %w", repoFull, sha, branch, err)
 	}
 	return nil

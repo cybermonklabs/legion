@@ -1092,6 +1092,49 @@ func TestGitHubProxyWithholdsUnreadPullRequestsOnlyWhereAHiddenProjectNamesTheRe
 	}
 }
 
+// A read notes a pull request that Dispatch does not store, so that its words are read. While another transaction stores its
+// head, the read answers without the note, and the next one takes it.
+func TestGitHubProxyAnswersBesideAnOpenWriteOfThePullRequest(t *testing.T) {
+	t.Parallel()
+	const unstored, target = 26, "repos/acme/shared/issues/26"
+	rig := newRepositoryRig(t)
+	rig.github.pulls = []int{unstored}
+	absent := rig.router(t, &repositoryGitHub{absent: true, installations: map[string]int{}}, nil)
+	rig.project(t, "PUBLIC", "public")
+	rig.project(t, "OTHER", "private", repositoryMember)
+	rig.exec(t, `update projects set default_repo = 'acme/shared' where key in ('PUBLIC', 'OTHER')`)
+	wantAsked := func(what string, want int) {
+		t.Helper()
+		content := len(rig.github.content())
+		rig.wantSame(t, what, rig.read(repositoryOutsider, target), readRepository(absent, http.MethodGet, repositoryOwner, target), target)
+		if asked := rig.github.content()[content:]; len(asked) != want {
+			t.Errorf("%s: GET %s asked GitHub %q, want %d reads", what, target, asked, want)
+		}
+	}
+	open, err := rig.database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer open.Rollback(t.Context())
+	if err := delivery.LockPullRequestHead(t.Context(), open, "acme/shared", unstored); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := open.Exec(t.Context(), repositoryHead("acme/shared", unstored, "open", "", "")); err != nil {
+		t.Fatal(err)
+	}
+	began := time.Now()
+	wantAsked("beside the open write", 1)
+	// The server would end the wait for the other transaction after 30 seconds.
+	if took := time.Since(began); took > 5*time.Second {
+		t.Errorf("the read beside the open write took %s, so it waited for that write", took)
+	}
+	if err := open.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	wantAsked("once the write has ended, with no note of the read beside it", 1)
+	wantAsked("once a read has noted it", 0)
+}
+
 // Access that ends while a read waits decides that read's answer: what the wait brings is not
 // published to a reader who no longer sees a project naming the repository, and a reader who still
 // does is answered.

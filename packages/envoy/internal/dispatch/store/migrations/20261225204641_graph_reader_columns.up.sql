@@ -37,7 +37,6 @@ begin
     grant select ("target_project_keys", "target_owner_required", "target_parties", "copied_project_keys", "copied_owner_required", "copied_parties") on "public"."pull_request_event_window_checks" to dispatch_reader;
     grant select ("target_project_keys", "target_owner_required", "target_parties", "copied_project_keys", "copied_owner_required", "copied_parties") on "public"."pull_request_former_heads" to dispatch_reader;
     grant select ("target_project_keys", "target_owner_required", "target_parties", "copied_project_keys", "copied_owner_required", "copied_parties") on "public"."pull_request_heads" to dispatch_reader;
-    grant select ("target_project_keys", "target_owner_required", "target_parties", "copied_project_keys", "copied_owner_required", "copied_parties") on "public"."pull_request_link_reads" to dispatch_reader;
     grant select ("target_project_keys", "target_owner_required", "target_parties", "copied_project_keys", "copied_owner_required", "copied_parties") on "public"."pull_request_reads_owed" to dispatch_reader;
     grant select ("target_project_keys", "target_owner_required", "target_parties", "copied_project_keys", "copied_owner_required", "copied_parties") on "public"."pull_request_reviews" to dispatch_reader;
     grant select ("target_project_keys", "target_owner_required", "target_parties", "copied_project_keys", "copied_owner_required", "copied_parties") on "public"."pull_request_window_checks" to dispatch_reader;
