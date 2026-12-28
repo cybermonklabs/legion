@@ -120,23 +120,23 @@ func (r ReferencesAccessRead) Send(t testing.TB, client Client) (status int, bod
 type ReferencesAccessWorld struct {
 	seed            string
 	full            *ReferencesAccessWorld
-	addresses       map[string]string
 	keys            map[string]string
 	documents       map[string]string
 	blocks          map[string][]string
 	values          map[string]string
 	marks           []referencesAccessMark
-	stored          map[string]referencesAccessStored
 	citing          map[string][]string
 	windows         int
 	scalars         map[string]referencesAccessScalar
 	scalarTimes     map[time.Time]string
 	scalarSequences map[int64]string
+	wrote           *sync.Cond
 
-	mu       sync.Mutex
-	wrote    *sync.Cond
-	ended    bool
-	finished bool
+	mu        sync.Mutex
+	addresses map[string]string
+	stored    map[string]referencesAccessStored
+	ended     bool
+	finished  bool
 }
 
 type referencesAccessMark struct {
@@ -208,7 +208,8 @@ func (w *ReferencesAccessWorld) Without() *ReferencesAccessWorld {
 // Seed writes the world into the database client's server serves. The seeds of a full world and of the
 // world without the second reader's rows run at once, each on its own goroutine: the second takes the
 // address of a row only the first writes when the first has written it, labels its values once the first
-// is whole, and fails where the first ends without either.
+// is whole, and fails where the first ends without either. So the second never ends unless the full
+// world's Seed is called too.
 func (w *ReferencesAccessWorld) Seed(t testing.TB, client Client, database ReferencesAccessDatabase) {
 	t.Helper()
 	defer w.update(func() { w.ended = true })

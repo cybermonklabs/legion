@@ -208,16 +208,14 @@ type referencesAccessArm struct {
 	client referencesAccessClient
 }
 
-// withReferencesAccessArms seeds the full world and the one without the second reader's rows at once,
-// each on a server of its own, and hands both to compare. Each side is a subtest, so that a failure ends
-// its own goroutine: the full side keeps its server until compare ends.
 func withReferencesAccessArms(t *testing.T, world *apitest.ReferencesAccessWorld, compare func(t *testing.T, full, without referencesAccessArm)) {
 	t.Helper()
+	storetest.SkipWithoutDatabase(t)
 	served, compared := make(chan referencesAccessArm, 1), make(chan struct{})
 	var side sync.WaitGroup
 	side.Go(func() {
+		defer close(served)
 		t.Run("the full seed", func(t *testing.T) {
-			defer close(served)
 			database, client := referencesAccessServer(t)
 			served <- referencesAccessArm{world: world, client: client}
 			world.Seed(t, client, database)
@@ -225,7 +223,6 @@ func withReferencesAccessArms(t *testing.T, world *apitest.ReferencesAccessWorld
 		})
 	})
 	t.Run("against the seed without the hidden rows", func(t *testing.T) {
-		defer close(compared)
 		database, client := referencesAccessServer(t)
 		full, held := <-served
 		if !held {
@@ -236,11 +233,10 @@ func withReferencesAccessArms(t *testing.T, world *apitest.ReferencesAccessWorld
 		apitest.PrepareReferencesAccessScalars(t, full.world, without.world)
 		compare(t, full, without)
 	})
+	close(compared)
 	side.Wait()
 }
 
-// Each connection plans each statement for itself, so the pool holds two, the fewest that serve
-// every caller (store's pool.go).
 func referencesAccessServer(t *testing.T) (apitest.ReferencesAccessDatabase, referencesAccessClient) {
 	t.Helper()
 	database := storetest.Open(t)
