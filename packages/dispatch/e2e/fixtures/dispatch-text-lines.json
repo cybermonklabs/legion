@@ -1,0 +1,30 @@
+[
+  {
+    "insertId": "0example0entry05",
+    "textPayload": "time=2026-12-19T23:08:19.934Z level=INFO msg=\"dispatch: request\" method=GET route=/api/v1/asks/{id} path=/api/v1/asks/8dff8b04-ebcf-4744-b9a9-a53a274a69a7 caller_kind=user caller=alice host=127.0.0.1:17565 address=127.0.0.1 peer=127.0.0.1 user_agent=\"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36\" status=404 elapsed_ms=7 bytes=41 db_ms=6 db_calls=2 db_wait_ms=0 roster_wait_ms=0 github_calls=0 web_build=/assets/index-C4mXq2Lb.js",
+    "timestamp": "2026-12-19T23:08:19.934412000Z",
+    "labels": {
+      "compute.googleapis.com/resource_name": "example-node",
+      "k8s-pod/app": "dispatch",
+      "k8s-pod/pod-template-hash": "5f6d7c8b9",
+      "k8s-pod/topology_kubernetes_io/region": "example-region",
+      "k8s-pod/topology_kubernetes_io/zone": "example-region-a",
+      "logging.gke.io/top_level_controller_name": "dispatch",
+      "logging.gke.io/top_level_controller_type": "Deployment"
+    },
+    "logName": "projects/example-logging-project/logs/stderr",
+    "receiveTimestamp": "2026-12-19T23:08:20.812094305Z",
+    "resource": {
+      "labels": {
+        "cluster_name": "example-cluster",
+        "container_name": "envoy-dispatch",
+        "location": "example-region",
+        "namespace_name": "dispatch",
+        "pod_name": "dispatch-5f6d7c8b9-x2k4m",
+        "project_id": "example-logging-project"
+      },
+      "type": "k8s_container"
+    },
+    "severity": "ERROR"
+  }
+]

@@ -4,26 +4,35 @@ Usage: LOGGING_PROJECT=<project of the container logs> python3 c-server-producti
        (RFC 3339, END exclusive; a full UTC day is the check's unit)
 
 For each of the six routes it reads the production request log in Cloud Logging, as the pod
-(gcloud logging read, the project LOGGING_PROJECT names, namespace dispatch, every container),
-and prints the count, the 50th, 90th and 99th percentile of the handler's server time
-(elapsed_ms), and the database time, connection wait and calls at the 90th percentile.
+(gcloud logging read --format=json, the project LOGGING_PROJECT names, namespace dispatch, every
+container), and prints the count, the 50th, 90th and 99th percentile of the handler's server time
+(elapsed_ms), and the database time, connection wait and calls at the 90th percentile. It reads
+each access line by its fields, in either form a build of the server writes it, through the shared
+reader lib/dispatch_log_line.py: slog's text line, as the server writes it, which Logging stores as
+the entry's textPayload, or one JSON object, its jsonPayload; each term of the query names both
+forms.
 
-  web app       a request whose log line carries web_build= (the page's own build), the check's cohort
+  web app       a request whose log line carries web_build (the page's own build), the check's cohort
   all callers   every caller, for the sixth route, the ask read for all callers
 
 A route with fewer than 20 lines that carry a number in elapsed_ms is pending and names its count.
 Each percentile is the value at rank ceil(p n) of the n values in ascending order, counting from 1.
 A route whose read reaches the 200000-entry limit may be cut short: it is incomplete and prints no
-percentiles. A route whose gcloud read fails is not read and prints gcloud's error on its line. The
-script prints every route, then exits 2 if it could not measure one of them, and 0 otherwise. A
-line without a value for a database column is left out of that column, which names how many lines
-it left out; a column with no values prints n/a. A run without exactly two arguments, or with an
-unset or empty LOGGING_PROJECT, is refused with exit 2 before any read.
+percentiles. A route whose gcloud read fails, or answers no list of entries, is not read and
+prints why on its line. The script prints every route, then exits 2 if it could not measure one of
+them, and 0 otherwise. A line without a value for a database column is left out of that column,
+which names how many lines it left out; a column with no values prints n/a. A run without exactly
+two arguments, or with an unset or empty LOGGING_PROJECT, is refused with exit 2 before any read.
 """
+import json
 import os
-import re
 import subprocess
 import sys
+
+# No __pycache__ beside the shared reader, in the checkout or a test's runfiles.
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib"))
+from dispatch_log_line import entry_fields  # noqa: E402
 
 ROUTES = [
     ("open an ask", "GET", "/api/v1/asks/{id}", True),
@@ -34,29 +43,48 @@ ROUTES = [
     ("open an ask, all callers", "GET", "/api/v1/asks/{id}", False),
 ]
 READ_LIMIT = 200000
+REQUEST = "dispatch: request"
 
 
 def read(project, start, end, method, route, web):
-    """Every entry gcloud printed for the route in the window, one per line, before any filter, and
-    None; or, where the read failed, None and gcloud's error on one line."""
+    """Every entry gcloud printed for the route in the window, before any filter, and None; or,
+    where the read failed, None and why on one line."""
     query = ('resource.type="k8s_container" AND resource.labels.namespace_name="dispatch" '
-             f'AND timestamp>="{start}" AND timestamp<"{end}" AND textPayload:"method={method} route={route} "')
+             f'AND timestamp>="{start}" AND timestamp<"{end}" '
+             f'AND (textPayload:"msg=\\"{REQUEST}\\"" OR jsonPayload.message="{REQUEST}") '
+             f'AND (textPayload:"method={method} " OR jsonPayload.method="{method}") '
+             f'AND (textPayload:"route={route} " OR jsonPayload.route="{route}")')
     if web:
-        query += ' AND textPayload:"web_build="'
+        query += ' AND (textPayload:"web_build=" OR jsonPayload.web_build:*)'
     try:
         ran = subprocess.run(["gcloud", "logging", "read", query, f"--project={project}", f"--limit={READ_LIMIT}",
-                              "--format=value(textPayload)"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                              "--format=json"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     except OSError as error:
         return None, f"gcloud could not start: {error}"
     if ran.returncode != 0:
         return None, f"gcloud exited {ran.returncode}: {' '.join(ran.stderr.split()) or 'no error output'}"
     sys.stderr.write(ran.stderr)
-    return ran.stdout.splitlines(), None
+    try:
+        entries = json.loads(ran.stdout or "[]")
+    except ValueError as error:
+        return None, f"gcloud answered no list of entries: {error}"
+    if not isinstance(entries, list):
+        return None, "gcloud answered no list of entries"
+    return entries, None
 
 
 def num(line, key):
-    m = re.search(r"\b" + key + r"=(\d+)", line)
-    return int(m.group(1)) if m else None
+    """The whole number line's key holds, or None where it holds none."""
+    value = line.get(key)
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    if isinstance(value, str) and value.isdigit():
+        return int(value)
+    return None
 
 
 def q(values, percent):
@@ -100,7 +128,10 @@ def main(argv) -> int:
             unmeasured = True
             continue
         lines, el = [], []
-        for line in entries:
+        for entry in entries:
+            line = entry_fields(entry) or {}
+            if line.get("message") != REQUEST or line.get("method") != method or line.get("route") != route:
+                continue
             elapsed = num(line, "elapsed_ms")
             if elapsed is not None:
                 lines.append(line)

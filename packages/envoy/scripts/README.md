@@ -110,6 +110,8 @@ LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable
 `packages/envoy/scripts/e2e-local.sh --merge-state` runs the same script.
 `LEGION_TEST_PG_DSN` names a loopback PostgreSQL with pgvector, where the run creates a database of
 its own and drops it at the end, and the checkout's Bun dependencies must be installed.
+The helper resolves NATS from `scripts/package.json`, its dependency's workspace, so an isolated
+install needs no root-level NATS link.
 Dispatch reaches the stand-in through `DISPATCH_GITHUB_API_BASE` with a throwaway App key the run
 generates, under `DISPATCH_DEV_SIGNIN=1`, whose boot refuses a GitHub base that is not loopback.
 The stand-in verifies each App JWT against the key's public half and each installation token
@@ -2261,7 +2263,10 @@ where no model can be called, and production's embedder does not answer a develo
   server logged, or no input and output tokens makes the whole run UNKNOWN, and so does an answered
   run whose input or output tokens are 0, since the run record writes a count its provider never
   reported as 0; so does a line with no thinking tokens under `--need-thinking`, or a set with no
-  question. `--server <url>` and `--server-log <file>` use a server already running instead.
+  question. `--server <url>` and `--server-log <file>` use a server already running instead. Since
+  `--binary` and `--server` can name any build, `ask` reads the log in either form, through
+  `scripts/e2e/lib/dispatch_log_line.py`: slog's text line, as this tree's server writes it, or
+  one JSON object of `logging.NewCloudHandler`.
 
 Any subcommand that cannot measure is UNKNOWN (exit 2): a server that does not build, start or
 answer, a missing tool or `DATABASE_URL`, a corpus that does not load, or any other failure. Exit 1

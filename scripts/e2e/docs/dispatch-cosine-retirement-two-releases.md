@@ -29,7 +29,7 @@ bash scripts/e2e/dispatch-cosine-retirement-two-releases.sh \
 
 The database must be disposable and reserved for this run alone: the shared [two-build harness](lib/two-builds.md) refuses a non-loopback `DATABASE_URL` and empties the database's `public` schema, keeping its extensions, before any build starts.
 The login must own the database, since the rollback step sets two planner settings on it, and must be able to create and drop a trigger and a function and end its own sessions.
-Use PostgreSQL 18 with pgvector and pg_textsearch, and Go, Bun, curl, psql, Git, tar, OpenSSL, Python 3 with libpq and `sha256sum` on `PATH`.
+Use PostgreSQL 18 with pgvector and pg_textsearch, and Go, Bun, curl, jq, psql, Git, tar, OpenSSL, Python 3 with libpq and `sha256sum` on `PATH`.
 Both meaning readers use `DISPATCH_DEV_EMBEDDER=1`; no model service is reached.
 The default loopback ports are 15111, 15112, 15113 and 15114 for the base, the reader release, the head and the fake Envoy; `RETIREMENT_TWO_RELEASES_BASE_PORT`, `RETIREMENT_TWO_RELEASES_READER_PORT`, `RETIREMENT_TWO_RELEASES_HEAD_PORT` and `RETIREMENT_TWO_RELEASES_ENVOY_PORT` override them.
 They sit below 16000, the first ephemeral port of a gVisor pod (its range is 16000–65535, Linux's 32768–60999): in the 19000s, a client socket of the proof's own `psql` and `curl` calls took a server's port often enough that its bind failed with "address already in use" (10 of 300 connections in one pod drew a port in 19000–19999).

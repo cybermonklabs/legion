@@ -80,6 +80,7 @@ Everything goes in `--out`.
 - `run.stdout` and `run.stderr`
 
   the e2e run's output; `run.stderr` holds the stack's server log, with each request's access-log line.
+  The summary reads those lines through `line_fields` from `packages/dispatch/e2e/acceptance/dispatch-lines.jq`, so it accepts either form a build can write: slog's text line, as this checkout's server writes it, or one JSON object.
 
 - `install.log`
 
