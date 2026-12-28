@@ -1,9 +1,6 @@
+import type { NodeOperation, NodeOperationsWritten } from "@legion/contracts/dispatch-api-v2";
 import { flagName } from "../dispatch-command";
-import {
-  type ConversationNodeInput,
-  type ConversationNodesWritten,
-  DispatchServiceError,
-} from "../dispatch-http";
+import { DispatchServiceError } from "../dispatch-http";
 import {
   type CommandContext,
   type DispatchToolResult,
@@ -17,7 +14,6 @@ import { refusalWithCode } from "./failures";
 import { withWriteRecipients } from "./results";
 
 type Kind = "requirement" | "check";
-type Operation = ConversationNodeInput["ops"][number];
 
 const UUID = "[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}";
 const ITEM_ADDRESS = new RegExp(
@@ -145,7 +141,7 @@ export function conversationNodeProblems(args: ToolArguments, kind: Kind): strin
   return problems;
 }
 
-export function conversationOperations(args: ToolArguments, kind: Kind): Operation[] {
+export function conversationOperations(args: ToolArguments, kind: Kind): NodeOperation[] {
   const node = optionalString(args, "node");
   const underArg = optionalString(args, "under");
   const under = underArg === undefined ? undefined : sourceAddress(underArg, kind);
@@ -167,7 +163,7 @@ export function conversationOperations(args: ToolArguments, kind: Kind): Operati
     ];
   }
   const address = storedAddress(node, [kind]) ?? node;
-  const ops: Operation[] = [];
+  const ops: NodeOperation[] = [];
   if (optionalBoolean(args, "delete") === true) {
     ops.push({ op: "delete", node: address });
   } else {
@@ -199,7 +195,7 @@ async function writeConversationNode(
 ): Promise<DispatchToolResult> {
   const { args, actor, client, issue } = context;
   const issueKey = issue();
-  let written: ConversationNodesWritten;
+  let written: NodeOperationsWritten;
   try {
     written = await client.applyConversationNodes(issueKey, {
       actor,
