@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/dispatch/joblogrefusals"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -216,7 +217,8 @@ func (startup *startupState) startGitHubLoops() func() {
 	}
 	if runner.allows(jobLogRefusals) {
 		if gitHub := appCtx.GitHub(); gitHub != nil {
-			slog.Info("dispatch: reading once the log of each failed, timed-out or started-then-cancelled workflow job, and of each that marks a refusal, for GitHub rate refusals")
+			slog.Info("dispatch: reading once, for GitHub rate refusals, the log of each failed or timed-out workflow job and of each whose refusal receipt counts one",
+				"hourly_cap_per_installation", joblogrefusals.HourlyCap)
 			runner.startJob(jobLogRefusals, func() {
 				duty.RunWoken(ctx, jobLogLoop(database, gitHub, startup.met, gitHubCalls, wakes.jobLogs))
 			})

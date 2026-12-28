@@ -71,9 +71,6 @@ jobs:
             echo "version=$version"
             echo "matrix=$matrix"
           } >> "$GITHUB_OUTPUT"
-      - name: github-rate-refusal
-        if: ${{ always() && env.GITHUB_RATE_REFUSAL != '' }}
-        run: cat -- "$RUNNER_TEMP/github-rate-refusals"
       - name: Check this job holds no credential (tripwire)
         run: .github/scripts/release-push.sh no-credential
 

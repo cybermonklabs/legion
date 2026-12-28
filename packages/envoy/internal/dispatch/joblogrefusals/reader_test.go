@@ -101,10 +101,10 @@ func logLines(t *testing.T, written *bytes.Buffer) []logLine {
 // Each owed log is read once: a refused job's log writes one github_job_log_refusal line a
 // refusal, with its repository, job, run, class and credential; a clean log writes none; a log
 // GitHub no longer holds, and a repository no token reaches, each write an unread line; every row
-// is read before its log is asked for, so a second pass asks GitHub for nothing; a read row owed
-// past Keep is deleted, and an unread one is kept and read. Mutants: the claim not marking rows read
-// (the second pass asks again; fails); a finding not written, or written once for its lines (fewer
-// refusal lines; fails); unread rows deleted past their keep (job 6 never read; fails).
+// read is given its result, so a second pass asks GitHub for nothing; a finished row owed past Keep
+// is deleted, and one with no result is kept and read. Mutants: the finish not giving rows their
+// result (the second pass asks again; fails); a record not written (fewer refusal lines; fails);
+// rows with no result deleted past their keep (job 6 never read; fails).
 func TestEachOwedLogIsReadOnceAndEachRefusalWritesOneLine(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
@@ -112,13 +112,13 @@ func TestEachOwedLogIsReadOnceAndEachRefusalWritesOneLine(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(t.Context(), `insert into ci_job_logs_owed (job_id, repo, run_id, run_attempt, owed_at, read_at) values
-		(1, 'example/widgets', 11, 1, now() - interval '3 minutes', null),
-		(2, 'example/widgets', 12, 2, now() - interval '2 minutes', null),
-		(3, 'example/widgets', 13, 1, now() - interval '1 minute', null),
-		(4, 'tokenless/widgets', 14, 1, now(), null),
-		(5, 'example/widgets', 15, 1, now() - interval '8 days', now() - interval '8 days'),
-		(6, 'example/widgets', 16, 1, now() - interval '8 days', null)`); err != nil {
+	if _, err := pool.Exec(t.Context(), `insert into ci_job_logs_owed (job_id, repo, run_id, run_attempt, owed_at, result, done_at) values
+		(1, 'example/widgets', 11, 1, now() - interval '3 minutes', null, null),
+		(2, 'example/widgets', 12, 2, now() - interval '2 minutes', null, null),
+		(3, 'example/widgets', 13, 1, now() - interval '1 minute', null, null),
+		(4, 'tokenless/widgets', 14, 1, now(), null, null),
+		(5, 'example/widgets', 15, 1, now() - interval '8 days', 'clean', now() - interval '8 days'),
+		(6, 'example/widgets', 16, 1, now() - interval '8 days', null, null)`); err != nil {
 		t.Fatal(err)
 	}
 	github := &fakeLogs{logs: map[int64]string{
@@ -163,11 +163,11 @@ func TestEachOwedLogIsReadOnceAndEachRefusalWritesOneLine(t *testing.T) {
 		}
 	}
 	var left, unclaimed int
-	if err := pool.QueryRow(t.Context(), `select count(*), count(*) filter (where read_at is null) from ci_job_logs_owed`).Scan(&left, &unclaimed); err != nil {
+	if err := pool.QueryRow(t.Context(), `select count(*), count(*) filter (where result is null) from ci_job_logs_owed`).Scan(&left, &unclaimed); err != nil {
 		t.Fatal(err)
 	}
 	if left != 5 || unclaimed != 0 {
-		t.Errorf("%d rows left, %d unread; want 5 left (job 5, read past its keep, deleted), none unread", left, unclaimed)
+		t.Errorf("%d rows left, %d with no result; want 5 left (job 5, finished past its keep, deleted), none with no result", left, unclaimed)
 	}
 
 	github.asked = nil
@@ -177,11 +177,12 @@ func TestEachOwedLogIsReadOnceAndEachRefusalWritesOneLine(t *testing.T) {
 	}
 }
 
-// A read a rate limit keeps from being sent gives its row back unread, writes no line, ends the
-// pass for that repository's owner at the limit's end, and is read by the pass after it; another
-// owner's rows are read during the hold. Mutants: the row not given back (it is never read;
-// fails); the pass going on with the held owner (job 32 asked during the hold; fails); a hold of
-// one owner stopping another's (job 33 not asked; fails).
+// A read a rate limit keeps from being sent gives its row back unread, writes no refusal or unread
+// line, ends the pass for that repository's owner at the limit's end, and is read by the pass after
+// it; another owner's rows are read during the hold. The pass's queue lines (QueueMsg) are the only
+// lines it writes for the held row. Mutants: the row not given back (it is never read; fails); the
+// pass going on with the held owner (job 32 asked during the hold; fails); a hold of one owner
+// stopping another's (job 33 not asked; fails).
 func TestARateLimitGivesTheRowBackAndEndsThePassAtItsEnd(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
@@ -199,11 +200,17 @@ func TestARateLimitGivesTheRowBackAndEndsThePassAtItsEnd(t *testing.T) {
 	if next.Before(before.Add(10*time.Minute)) || next.After(time.Now().Add(10*time.Minute)) {
 		t.Errorf("the pass returned %s, want the hold's end, 10 minutes on", next.Format(time.RFC3339))
 	}
-	if !slices.Equal(github.asked, []int64{31, 33}) || written.Len() != 0 {
-		t.Errorf("GitHub was asked for %v and the reader wrote %q; want 31 and 33, and nothing", github.asked, written.String())
+	var written31 []logLine
+	for _, line := range logLines(t, &written) {
+		if line.Msg == RefusalMsg || line.Msg == UnreadMsg {
+			written31 = append(written31, line)
+		}
+	}
+	if !slices.Equal(github.asked, []int64{31, 33}) || len(written31) != 0 {
+		t.Errorf("GitHub was asked for %v and the reader wrote %+v; want 31 and 33, and no refusal or unread line", github.asked, written31)
 	}
 	var unread int
-	if err := pool.QueryRow(t.Context(), `select count(*) from ci_job_logs_owed where read_at is null`).Scan(&unread); err != nil || unread != 2 {
+	if err := pool.QueryRow(t.Context(), `select count(*) from ci_job_logs_owed where result is null`).Scan(&unread); err != nil || unread != 2 {
 		t.Fatalf("%d rows unread after the hold (%v), want 31 and 32", unread, err)
 	}
 	github.held, github.asked = nil, nil
@@ -251,7 +258,7 @@ func TestAnInstallationsBudgetAtTheFloorHoldsItsLogsAlone(t *testing.T) {
 		t.Errorf("at the floor GitHub was asked for %v, want 52 alone", github.asked)
 	}
 	var unread []int64
-	rows, err := pool.Query(t.Context(), `select job_id from ci_job_logs_owed where read_at is null order by job_id`)
+	rows, err := pool.Query(t.Context(), `select job_id from ci_job_logs_owed where result is null order by job_id`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -301,11 +308,12 @@ func TestALogPastTheLimitWritesTheRefusalsOfWhatWasRead(t *testing.T) {
 
 // A real job log (testdata/linux-exp-repo-publish.txt: a linux-exp-repo publish job that failed
 // with no refusal, its repository, App and installation names replaced) reads clean, with no line
-// written. The same log with a refusal its installation-quota step met, marked by its script and
-// printed by the mark step, writes one refusal line, the mark's; with the mark step's cat finding
-// no marks file, it writes the refusal GitHub's words name and an unread line marks_lost, which the
-// census reads as unknown. Mutants: lost marks not read (job 83 counts refused; fails); the mark
-// not paired with GitHub's words (job 82 writes two lines; fails).
+// written. The same log with a refusal its installation-quota step met, marked by its script with
+// the answer's request ID (request=) and printed by the mark step, writes one refusal line, the
+// mark's; with the mark step's cat finding no marks file, it writes the refusal GitHub's words name
+// and an unread line marks_lost, which the census reads as unknown. Mutants: lost marks not read
+// (job 83 counts refused; fails); the mark not joined with GitHub's words by its request (job 82
+// writes two lines; fails).
 func TestARealJobLogReadsCleanAndItsRefusalOnceAndLostMarksUnknown(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
@@ -321,7 +329,7 @@ func TestARealJobLogReadsCleanAndItsRefusalOnceAndLostMarksUnknown(t *testing.T)
 	}
 	words := "2026-12-28T07:31:25.7500000Z gh: API rate limit exceeded for installation ID 4242. If you reach out to GitHub Support for help, " +
 		"please include the request ID 1440:6B63A:1C5BBB2:51AE5D4:6B284D83 and timestamp 2026-12-28 07:31:25 UTC. (HTTP 403)\n"
-	mark := "github-rate-refusal class=primary credential=installation:4242\n"
+	mark := "github-rate-refusal class=primary credential=installation:4242 request=1440:6B63A:1C5BBB2:51AE5D4:6B284D83\n"
 	markStep := "2026-12-28T07:31:25.8500000Z ##[group]Run cat -- \"$RUNNER_TEMP/github-rate-refusals\"\n" +
 		"2026-12-28T07:31:25.8500001Z cat -- \"$RUNNER_TEMP/github-rate-refusals\"\n" +
 		"2026-12-28T07:31:25.8500002Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}\n" +

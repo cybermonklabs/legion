@@ -253,6 +253,3 @@ jobs:
             fi
           done
           exit "$status"
-      - name: github-rate-refusal
-        if: ${{ always() && env.GITHUB_RATE_REFUSAL != '' }}
-        run: cat -- "$RUNNER_TEMP/github-rate-refusals"

@@ -1,26 +1,47 @@
 -- 20261224221846_ci_job_logs_owed.up.sql
--- The workflow jobs whose log Dispatch reads once for GitHub's rate refusals: each job the CI lane
--- delivers completed with the conclusion failure or timed_out, cancelled after one of its steps
--- ran, or with a run of the step that marks a refusal a script met and carried on from
--- (cievents.JobLogOwedHandler). A GitHub refusal of an Actions job's
--- token, or of an App token a job mints, lives only in the job's log.
+-- The workflow jobs whose log Dispatch reads once for GitHub's rate refusals, and the jobs it reads
+-- as unknown without a download (cievents.JobLogOwedHandler): a job the CI lane delivers completed
+-- failed or timed out, or whose refusal receipt (its last step's expanded name) counts a refusal,
+-- says lost or says unknown, is owed a download (download true); a job cancelled after a step ran
+-- with no receipt is owed only an unread line (download false). A GitHub refusal of an Actions
+-- job's token, or of an App token a job mints, lives only in the job's log.
 --
 -- One row a job, keyed by its id, so a second delivery of the same completion owes nothing more.
--- read_at is set in the transaction that takes the row, before the log is asked for, so a read cut
--- short by a stop is not asked again: a job's log is read at most once. A rate limit that kept the
--- read from being sent gives the row back unread. The reader deletes read rows a week after they
--- were owed (joblogrefusals.Reader).
+-- A reader claims a row (claimed_at) before its log is asked for and finishes it with a result
+-- (result, done_at) after its lines are written; the first finish wins. A row claimed longer than
+-- the reader's lease with no result (a process stopped between the download and the finish) is
+-- claimed again, so a job's log is read whole at most once and downloaded once more per such stop.
+-- A rate limit, or the hourly cap of an installation's downloads, gives a claimed row back
+-- (claimed_at null). The reader deletes finished rows a week after they were owed
+-- (joblogrefusals.Reader).
 --
--- It creates one table and its two indexes and takes no existing table's lock.
+-- ci_job_log_downloads counts the log downloads of each repository owner (one App installation)
+-- in each clock hour: the reader takes one before each download, and a take past the cap takes
+-- none (joblogrefusals.HourlyCap), so the processes that read logs share one count.
+--
+-- It creates two tables and their indexes and takes no existing table's lock.
 create table ci_job_logs_owed (
   job_id bigint primary key,
   repo text not null,
   run_id bigint not null,
   run_attempt bigint not null,
   owed_at timestamptz not null default now(),
-  read_at timestamptz
+  download boolean not null default true,
+  receipt text,
+  job_started_at timestamptz,
+  job_completed_at timestamptz,
+  claimed_at timestamptz,
+  result text check (result in ('refused', 'clean', 'gone', 'too_large', 'unread', 'marks_lost', 'no_receipt')),
+  done_at timestamptz,
+  check ((result is null) = (done_at is null))
 );
--- The reader's claim reads the unread rows oldest first (joblogrefusals.Reader.claim), and its
--- delete of the read rows past their keep reads the rows by owed_at.
-create index ci_job_logs_owed_unread on ci_job_logs_owed (owed_at, job_id) where read_at is null;
+-- The reader's claim reads the rows with no result oldest first (joblogrefusals.Reader.claim), and
+-- its delete of the finished rows past their keep reads the rows by owed_at.
+create index ci_job_logs_owed_unread on ci_job_logs_owed (owed_at, job_id) where result is null;
 create index ci_job_logs_owed_owed_at on ci_job_logs_owed (owed_at);
+create table ci_job_log_downloads (
+  owner text not null,
+  hour timestamptz not null,
+  downloads integer not null check (downloads >= 0),
+  primary key (owner, hour)
+);

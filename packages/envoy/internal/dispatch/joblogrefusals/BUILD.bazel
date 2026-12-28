@@ -3,8 +3,10 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "joblogrefusals",
     srcs = [
+        "mark.go",
         "reader.go",
         "scan.go",
+        "table.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/joblogrefusals",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -35,6 +37,7 @@ go_test(
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/githubapp",
+        "//packages/envoy/internal/dispatch/githubapp/ratelimit",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/metrics",

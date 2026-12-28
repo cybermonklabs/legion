@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
@@ -287,7 +288,8 @@ func (g *standInGitHub) serve(w http.ResponseWriter, r *http.Request) {
 // rows of acme/web (installation 7; one of them claimed past the lease and owed again) and one of
 // other/tools (installation 8) whose log GitHub refuses at the primary limit: one installation
 // lookup and one mint for each installation, one log request a row, storage once a log GitHub
-// redirected, and no other route; a second pass at once, during the refusal's hold, asks nothing.
+// redirected, and no other route; a second pass at once, during the refusal's hold, which the
+// client keeps in the ledger every process shares, asks nothing.
 // Mutant m-R5 (the reader reads the job, GET .../actions/jobs/{id}, before its log): a route the
 // table does not count; fails.
 func TestAPassMakesTheCallsTheBodyCounts(t *testing.T) {
@@ -304,7 +306,8 @@ func TestAPassMakesTheCallsTheBodyCounts(t *testing.T) {
 	fake := &standInGitHub{refusedJob: "95", routes: map[string]int{}}
 	fake.base = githubtest.Server(t, githubtest.Spec{Handle: fake.serve})
 	_, pemText := githubtest.Key(t)
-	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.joblogs", PEM: pemText}, fake.base)
+	// The ledger every process shares, as Dispatch's client has it (api.Server's githubapp.WithLimits).
+	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.joblogs", PEM: pemText}, fake.base, githubapp.WithLimits(ratelimit.New(pool)))
 	if err != nil {
 		t.Fatal(err)
 	}
