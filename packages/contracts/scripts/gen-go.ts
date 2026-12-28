@@ -735,10 +735,9 @@ const GoingRequestTTL = ${GOING_REQUEST_TTL_MS} * time.Millisecond
 // server's check and every caller that sends the header name it once.
 const GoingRunHeader = ${JSON.stringify(GOING_RUN_HEADER)}
 
-// MaxIssueBlockers is the most blockers that the writer of an issue sees once a write has added
-// one. A create names at most this many before deduplication, and a patch names more only where its
-// writer sees each key among the issue's blockers. Generated from MAX_ISSUE_BLOCKERS in
-// packages/contracts so the server and tool schemas share the limit.
+// MaxIssueBlockers is the limit on the blockers of one issue. The server's write rule says which it
+// counts. Generated from MAX_ISSUE_BLOCKERS in packages/contracts so the server and tool schemas
+// share the limit.
 const MaxIssueBlockers = ${MAX_ISSUE_BLOCKERS}
 
 // MaxIssueAdvances bounds the \`advances\` input of an issue write before deduplication: the most
