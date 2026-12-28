@@ -435,6 +435,27 @@ for (const section of sections) {
     }
   });
 
+  test(`${section.heading}: a list that loaded stays, under its line, when a later read gets no answer`, async () => {
+    const stubs = section.stub(async () => undefined);
+    const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+    try {
+      render(<QueryClientProvider client={queryClient}>{section.section()}</QueryClientProvider>);
+      const revoke = await screen.findByRole("button", { name: "Revoke" });
+      act(() => revoke.focus());
+
+      stubs.readList(Promise.reject(noAnswer()));
+      await act(() => queryClient.invalidateQueries());
+      await screen.findByText(/^Could not refresh the .+\. Showing what was last loaded\.$/);
+      expect(document.activeElement).toBe(revoke);
+      expect(revoke).not.toHaveAttribute("aria-disabled");
+      expect(screen.queryByText(/^Couldn't load /)).not.toBeInTheDocument();
+    } finally {
+      cleanup();
+      queryClient.clear();
+      stubs.restore();
+    }
+  });
+
   test(`${section.heading}: a list that never loaded shows its error alone while Retry reads it again`, async () => {
     const user = userEvent.setup();
     const stubs = section.stub(async () => undefined);

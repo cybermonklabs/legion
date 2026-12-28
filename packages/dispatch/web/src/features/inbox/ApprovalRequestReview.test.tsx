@@ -179,6 +179,43 @@ test.each(UNREAD_LEADS)(
   }
 );
 
+test("the Inbox's Approve still sends for the version that the pane shows while that text may be old", async () => {
+  const user = userEvent.setup();
+  const shown = leadDocumentAt(4);
+  const answerAsk = answerAskAnswers().mockRejectedValue(new SendStoppedError());
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  const { queryKey } = artifactQueryOptions(shown.id);
+  queryClient.setQueryData(queryKey, shown);
+  const view = render(
+    <QueryClientProvider client={queryClient}>
+      <ApprovalRequestReview
+        artifact={shown}
+        ask={approvalRow()}
+        documents={waitingDocuments}
+        onAnswered={() => undefined}
+      />
+    </QueryClientProvider>
+  );
+  try {
+    await act(() =>
+      queryClient
+        .fetchQuery({ queryFn: () => Promise.reject(noAnswer()), queryKey })
+        .catch(() => undefined)
+    );
+    const approve = screen.getByRole("button", { name: "Approve" });
+    expect(approve).not.toHaveAttribute("aria-disabled");
+    act(() => approve.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+  } finally {
+    writesOf(queryClient).clear();
+    view.unmount();
+    queryClient.clear();
+    answerAsk.mockRestore();
+  }
+});
+
 test("the Retry of an approval kept through a reload sends nothing while its document can no longer be read", async () => {
   const user = userEvent.setup();
   const ask = approvalRow();

@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { act, render, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 import { graphNode } from "../../__tests__/graph-fixture";
@@ -25,7 +25,7 @@ const artifact: ArtifactWithTrees = {
   versions: [],
 };
 
-test("a refused read takes the artifact's name off the tab until a read succeeds, and a read with no answer keeps it", async () => {
+test("a refused read takes the artifact, and its name off the tab, until a read succeeds, and a read with no answer keeps both", async () => {
   const getAgentArtifact = spyOn(api, "getAgentArtifact").mockResolvedValue(artifact);
   const getReferences = spyOn(api, "getReferences").mockResolvedValue({
     edges: [],
@@ -41,15 +41,18 @@ test("a refused read takes the artifact's name off the tab until a read succeeds
       </QueryClientProvider>
     </MemoryRouter>
   );
+  const drawn = () => screen.queryByRole("heading", { name: "shot.png" });
   const readAgain = () =>
     act(() => queryClient.refetchQueries({ queryKey: ["agent-artifacts", "ses-1", "shot-png"] }));
 
   try {
     await waitFor(() => expect(document.title).toBe("shot.png · Dispatch"));
+    expect(drawn()).not.toBeNull();
 
     getAgentArtifact.mockRejectedValue(new ApiError(403, { error: "not yours" }));
     await readAgain();
     expect(document.title).toBe("Dispatch");
+    expect(drawn()).toBeNull();
 
     getAgentArtifact.mockRejectedValue(noAnswer());
     await readAgain();
@@ -62,6 +65,10 @@ test("a refused read takes the artifact's name off the tab until a read succeeds
     getAgentArtifact.mockRejectedValue(noAnswer());
     await readAgain();
     expect(document.title).toBe("shot.png · Dispatch");
+    expect(drawn()).not.toBeNull();
+    expect(
+      screen.getByText("Could not refresh this artifact. Showing what was last loaded.")
+    ).toBeInTheDocument();
   } finally {
     view.unmount();
     queryClient.clear();
