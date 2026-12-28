@@ -92,6 +92,7 @@ func AsOwner(ctx context.Context, tx pgx.Tx, rule OwnerRule, fn func(pgx.Tx) err
 	if role == nil {
 		return fn(tx)
 	}
+	notePlace(rule)
 	if _, err := tx.Exec(ctx, switchToOwnerSQL); err != nil {
 		rollbackBounded(ctx, tx)
 		return fmt.Errorf("run as the owner for the rule %q: %w", rule, err)
@@ -255,11 +256,13 @@ func AsOwnerIn(ctx context.Context, q Queryer, rule OwnerRule, fn func(Queryer) 
 		if requestRoleOf(q) == nil {
 			return fn(q)
 		}
+		notePlace(rule)
 		return fn(ownerReads{tx: q})
 	case *Pool:
 		if !q.IsRequest() {
 			return fn(q)
 		}
+		notePlace(rule)
 		return fn(ownerStatements{pool: q})
 	case ownerReads, ownerStatements:
 		return fn(q)
@@ -278,6 +281,7 @@ func QueueReadAsOwner(ctx context.Context, tx pgx.Tx, b *pgx.Batch, rule OwnerRu
 		queue(b)
 		return nil
 	}
+	notePlace(rule)
 	b.Queue(switchToOwnerSQL)
 	queue(b)
 	b.Queue(switchBackSQL)
@@ -339,6 +343,7 @@ type ownerSwitches struct{ to, back int }
 // QueueAsOwner confines a write phase's derived effects to a declared owner operation.
 // It returns no protected row to the request's caller.
 func QueueAsOwner(b *WriteBatch, rule OwnerRule, queue func(*WriteBatch)) {
+	notePlace(rule)
 	b.ownerRules = append(b.ownerRules, rule)
 	queueAsOwner(b, queue)
 }
