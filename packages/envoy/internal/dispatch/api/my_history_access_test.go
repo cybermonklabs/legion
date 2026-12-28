@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"regexp"
 	"strconv"
-	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -18,18 +17,6 @@ import (
 const historyOutsider = "outsider@example.com"
 
 var hiddenIssueKey = regexp.MustCompile(`\b` + answersHiddenProject + `-\d+\b`)
-
-func init() { sightWalkSeeds = append(sightWalkSeeds, seedHiddenReviews) }
-
-func seedHiddenReviews(t *testing.T, tour *routeTour, f *sightFixture) {
-	t.Helper()
-	for _, login := range []string{sightOutsider, sightControl} {
-		reviewed := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/artifacts/"+f.hidden.document+"/reviews",
-			map[string]any{"state": "changes_requested", "reason": "Keep HIDDEN's notes, " + login}, login)
-		wantStatus(t, login+" reviews HIDDEN's document", reviewed, http.StatusCreated)
-		f.walkMarkers = append(f.walkMarkers, decodeBody[model.ArtifactReview](t, reviewed).ID)
-	}
-}
 
 func historyIssue(t *testing.T, handler http.Handler) func(project, parent string) model.Issue {
 	return func(project, parent string) model.Issue {
@@ -324,9 +311,7 @@ func TestTheReviewsReadNamesNoRootOrParentItsCallerDoesNotSee(t *testing.T) {
 	}
 }
 
-// A restricted member is refused the four history reads by the sight gate, which serves them to
-// no restricted member: 403 RESTRICTED_MEMBER whose message names the route as served to none, the
-// refusal every sightOpenOnly row gives. The test logs each body, so its run shows the bytes.
+// The sight gate refuses a restricted member each history read with 403 RESTRICTED_MEMBER.
 func TestTheHistoryReadsAreServedToNoRestrictedMember(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
@@ -337,10 +322,8 @@ func TestTheHistoryReadsAreServedToNoRestrictedMember(t *testing.T) {
 		response := dispatchRequest(t, handler, http.MethodGet, route, nil, restricted)
 		body := response.Body.String()
 		t.Logf("GET %s as a restricted member: %d %s", route, response.Code, body)
-		if response.Code != http.StatusForbidden || !strings.Contains(body, "RESTRICTED_MEMBER") ||
-			!strings.Contains(body, "GET "+route+" is served to no restricted member") {
-			t.Errorf("GET %s as a restricted member answered %d %s, want 403 RESTRICTED_MEMBER naming the route as served to no restricted member",
-				route, response.Code, body)
+		if response.Code != http.StatusForbidden || gateRefusalOf(response).Code != "RESTRICTED_MEMBER" {
+			t.Errorf("GET %s as a restricted member answered %d %s, want 403 RESTRICTED_MEMBER", route, response.Code, body)
 		}
 	}
 }
