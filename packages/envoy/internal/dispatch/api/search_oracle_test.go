@@ -2499,6 +2499,8 @@ type statementAnswer struct {
 	rows, uncapped   []string
 	total, reachable int64
 	items            []string
+	values           [][]any
+	columns          []uint32
 }
 
 func readStatementAnswer(t *testing.T, ctx context.Context, database *store.Store, statement string, arguments []any, settings []string) statementAnswer {
@@ -2513,6 +2515,13 @@ func (a *statementAnswer) read(row pgx.CollectableRow) error {
 	if err != nil {
 		return err
 	}
+	if a.columns == nil {
+		a.columns = []uint32{}
+		for _, field := range row.FieldDescriptions() {
+			a.columns = append(a.columns, field.DataTypeOID)
+		}
+	}
+	a.values = append(a.values, values)
 	a.rows = append(a.rows, fmt.Sprint(values...))
 	a.uncapped = append(a.uncapped, fmt.Sprint(values[:len(values)-1]...))
 	var kind, id *string
@@ -3187,6 +3196,82 @@ func searchAtACutAnswersMains(t *testing.T) {
 	if finished != nil {
 		t.Errorf("finish the oracle reads: %v", finished)
 	}
+	// scratch(INFRA-9347): read every oracle read again as main's case read it: one reader in order,
+	// unprepared through the cut's decorator under the read's own settings (a custom plan), and
+	// compare each answer's typed columns, in order, with readAtACut's prepared generic-plan answer.
+	var serialTx pgx.Tx
+	var serialApplied []string
+	serialEnd := func() {
+		if serialTx != nil {
+			if err := serialTx.Rollback(ctx); err != nil {
+				t.Errorf("finish the serial reads: %v", err)
+			}
+			serialTx = nil
+		}
+	}
+	defer serialEnd()
+	serialRead := func(t *testing.T, statement string, arguments []any, settings []string) statementAnswer {
+		t.Helper()
+		if serialTx == nil || !slices.Equal(serialApplied, settings) {
+			serialEnd()
+			var err error
+			serialTx, err = w.database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the oracle reads: %v", err)
+			}
+			for _, setting := range settings {
+				if _, err := serialTx.Exec(ctx, setting); err != nil {
+					t.Fatalf("set up the oracle reads: %v", err)
+				}
+			}
+			serialApplied = settings
+		}
+		answer := statementAnswer{rows: []string{}}
+		runSearchStatementIn(t, ctx, serialTx, statement, arguments, nil, answer.read)
+		return answer
+	}
+	serial := make([]searchAtACutAnswer, len(oracle))
+	for read, r := range oracle {
+		if !r.prepared {
+			t.Fatalf("COMPARE: oracle read %d is not prepared", read)
+		}
+		serial[read] = searchAtACutAnswer{statementAnswer: serialRead(t, r.statement, r.arguments, r.settings)}
+	}
+	serialEnd()
+	// scratch(INFRA-9347) plant: change one answer of main's serial reads, so the comparison must
+	// report exactly that one. The kind of change depends on the part.
+	planted := slices.IndexFunc(serial, func(a searchAtACutAnswer) bool { return len(a.values) >= 2 })
+	if planted < 0 {
+		t.Fatalf("PLANT: no serial answer has two rows")
+	}
+	total, ok := serial[planted].values[0][0].(int64)
+	if !ok {
+		t.Fatalf("PLANT: the first column is a %T, want int64", serial[planted].values[0][0])
+	}
+	switch at % 3 {
+	case 0:
+		serial[planted].values[0][0] = total + 1
+		t.Logf("PLANTED a value: read %d, row 0, column 0 is %d, was %d", planted, total+1, total)
+	case 1:
+		serial[planted].values[0][0] = int32(total)
+		t.Logf("PLANTED a type: read %d, row 0, column 0 is int32(%d), was int64(%d); both print the same", planted, total, total)
+	case 2:
+		serial[planted].values[0], serial[planted].values[1] = serial[planted].values[1], serial[planted].values[0]
+		t.Logf("PLANTED an order: read %d, rows 0 and 1 swapped", planted)
+	}
+	oracleDiffer, oracleRows, oracleValues := 0, 0, 0
+	for read := range oracle {
+		if why := searchAtACutSameAnswer(serial[read], answered[read]); why != "" {
+			oracleDiffer++
+			t.Errorf("ORACLE DIFFERS at read %d: %s", read, why)
+		}
+		oracleRows += len(serial[read].values)
+		for _, row := range serial[read].values {
+			oracleValues += len(row)
+		}
+	}
+	t.Logf("ORACLE COMPARED %d answers (%d rows, %d typed values) of main's statement, main's serial unprepared custom-plan reads against readAtACut's prepared generic-plan reads: %d differ",
+		len(oracle), oracleRows, oracleValues, oracleDiffer)
 	for at := range cases {
 		c := &cases[at]
 		main := answered[c.mainRead]
@@ -3240,6 +3325,17 @@ func searchAtACutAnswersMains(t *testing.T) {
 	if finished != nil {
 		t.Errorf("finish this build's reads: %v", finished)
 	}
+	// scratch(INFRA-9347): read every live read again with main's serial reader and compare typed columns.
+	liveDiffer := 0
+	for read, r := range lives {
+		again := searchAtACutAnswer{statementAnswer: serialRead(t, r.statement, r.arguments, r.settings)}
+		if why := searchAtACutSameAnswer(again, gotten[read]); why != "" {
+			liveDiffer++
+			t.Errorf("LIVE DIFFERS at read %d: %s", read, why)
+		}
+	}
+	serialEnd()
+	t.Logf("LIVE COMPARED %d answers of this build's statement, main's serial reader against readAtACut's: %d differ", len(lives), liveDiffer)
 	for at, c := range checked {
 		t.Run(c.name, func(t *testing.T) {
 			got := gotten[at]
@@ -3378,4 +3474,33 @@ func readAtACut(ctx context.Context, database *store.Store, reads []searchAtACut
 	}
 	readers.Wait()
 	return answers, errors.Join(unended...)
+}
+
+// searchAtACutSameAnswer is "" when a and b are the same answer, and otherwise says how they first
+// differ: an error, the column types, the row count, or a column's Go type or value, row by row in order.
+func searchAtACutSameAnswer(a, b searchAtACutAnswer) string {
+	if a.err != nil || b.err != nil {
+		return fmt.Sprintf("errors %v and %v", a.err, b.err)
+	}
+	if !slices.Equal(a.columns, b.columns) {
+		return fmt.Sprintf("column types %v and %v", a.columns, b.columns)
+	}
+	if len(a.values) != len(b.values) {
+		return fmt.Sprintf("%d rows and %d rows", len(a.values), len(b.values))
+	}
+	for row := range a.values {
+		if len(a.values[row]) != len(b.values[row]) {
+			return fmt.Sprintf("row %d: %d columns and %d", row, len(a.values[row]), len(b.values[row]))
+		}
+		for column := range a.values[row] {
+			x, y := a.values[row][column], b.values[row][column]
+			if reflect.TypeOf(x) != reflect.TypeOf(y) {
+				return fmt.Sprintf("row %d, column %d: a %T and a %T", row, column, x, y)
+			}
+			if !reflect.DeepEqual(x, y) {
+				return fmt.Sprintf("row %d, column %d: %#v and %#v", row, column, x, y)
+			}
+		}
+	}
+	return ""
 }
