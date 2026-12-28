@@ -68,10 +68,6 @@ func StartDeciding(t testing.TB, services string, verify Verifier, decide natsca
 	if err != nil {
 		t.Fatalf("testnatscallout: read the services the hub lists: %v", err)
 	}
-	protected, err := calloutinventory.Of(listed)
-	if err != nil {
-		t.Fatalf("testnatscallout: read the protected-consumer inventory: %v", err)
-	}
 	keys := testnats.NewCalloutKeys(t)
 	adminSeed, adminKey := testnats.User(t)
 	admin, err := nkeys.FromSeed([]byte(adminSeed))
@@ -99,7 +95,6 @@ func StartDeciding(t testing.TB, services string, verify Verifier, decide natsca
 			URLs:     []string{url},
 			SeedFile: write("service.seed", keys.ServiceSeed), IssuerSeedFile: write("issuer.seed", keys.IssuerSeed),
 			XKeySeedFile: write("xkey.seed", keys.XKeySeed), Services: listed,
-			Protected: protected,
 		},
 	}
 	h.deps = natscallout.Deps{
@@ -123,11 +118,26 @@ func StartDeciding(t testing.TB, services string, verify Verifier, decide natsca
 	for _, option := range options {
 		option(t, &h.deps)
 	}
+	h.settings.Protected, err = calloutinventory.Of(listed, h.deps.DaemonProjects)
+	if err != nil {
+		t.Fatalf("testnatscallout: read the protected-consumer inventory: %v", err)
+	}
 	h.StartService(t)
 	return h
 }
 
 type Option func(testing.TB, *natscallout.Deps)
+
+func DaemonProjects(account string, projects ...string) Option {
+	return func(_ testing.TB, deps *natscallout.Deps) {
+		deps.DaemonProjects = func(caller, _ string) ([]string, bool) {
+			if caller != account {
+				return nil, false
+			}
+			return slices.Clone(projects), true
+		}
+	}
+}
 
 // WithoutSubscription leaves subject out of each grant, as an auth service of a release before that
 // right does.
