@@ -155,6 +155,10 @@ func nextLink(h http.Header) string {
 	return ""
 }
 
+type wrongListError struct{ why string }
+
+func (e *wrongListError) Error() string { return e.why }
+
 type continuationWalk struct {
 	Total  int
 	Keys   []string
@@ -163,29 +167,32 @@ type continuationWalk struct {
 	Last   string
 }
 
-func (w continuationWalk) complete(expected int) error {
+func (w continuationWalk) complete(form string, expected int) error {
+	wrong := func(format string, args ...any) error {
+		return &wrongListError{form + ": " + fmt.Sprintf(format, args...)}
+	}
 	if w.Total != expected {
-		return fmt.Errorf("the walk read a total of %d, expected %d", w.Total, expected)
+		return wrong("the walk read a total of %d, expected %d", w.Total, expected)
 	}
 	if len(w.Keys) != expected {
-		return fmt.Errorf("the walk read %d keys of the expected %d", len(w.Keys), expected)
+		return wrong("the walk read %d keys of the expected %d", len(w.Keys), expected)
 	}
 	seen := make(map[string]struct{}, len(w.Keys))
 	for _, key := range w.Keys {
 		if _, repeated := seen[key]; repeated {
-			return fmt.Errorf("the walk read %s twice", key)
+			return wrong("the walk read %s twice", key)
 		}
 		seen[key] = struct{}{}
 	}
 	pages := max(1, 1+(expected-1)/continuationLimit)
 	if w.Pages != pages {
-		return fmt.Errorf("the walk read %d pages of the expected %d", w.Pages, pages)
+		return wrong("the walk read %d pages of the expected %d", w.Pages, pages)
 	}
 	if pages > 1 && (w.Second == "" || w.Last == "") {
-		return errors.New("the walk has no second or last page target")
+		return wrong("the walk has no second or last page target")
 	}
 	if pages > 2 && w.Second == w.Last {
-		return errors.New("the walk has the same target for its second and last pages")
+		return wrong("the walk has the same target for its second and last pages")
 	}
 	return nil
 }
@@ -199,7 +206,7 @@ func (c *continuationClient) walk(ctx context.Context, first, form string) (cont
 		}
 		w.Pages++
 		if page.Status != http.StatusOK {
-			return w, fmt.Errorf("page %d of the walk (%s) answered %s", w.Pages, form, page.answer())
+			return w, &wrongListError{fmt.Sprintf("page %d of the walk (%s) answered %s", w.Pages, form, page.answer())}
 		}
 		if w.Pages == 1 {
 			w.Total = page.Total
@@ -215,7 +222,7 @@ func (c *continuationClient) walk(ctx context.Context, first, form string) (cont
 			return w, nil
 		}
 		if w.Pages > w.Total {
-			return w, fmt.Errorf("the walk (%s) read %d pages of a list of %d and was still linked on", form, w.Pages, w.Total)
+			return w, &wrongListError{fmt.Sprintf("the walk (%s) read %d pages of a list of %d and was still linked on", form, w.Pages, w.Total)}
 		}
 		target = page.Next
 	}
@@ -273,7 +280,7 @@ func (c *continuationClient) firstPages(ctx context.Context, list continuationLi
 		}
 	}
 	if len(made) == 0 {
-		return nil, fmt.Errorf("no first page of %s (%s) answered 200 with a rel=\"next\" link", list.Path, check.Form)
+		return nil, &wrongListError{fmt.Sprintf("no first page of %s (%s) answered 200 with a rel=\"next\" link", list.Path, check.Form)}
 	}
 	return made, nil
 }

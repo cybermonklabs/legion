@@ -74,8 +74,11 @@ func TestContinuationMeasurementsRefuseAnIncompleteFreshWalk(t *testing.T) {
 				t.Fatal(err)
 			}
 			err := cost.run(context.Background(), 0)
-			if err == nil || !strings.Contains(err.Error(), "measure-walk-issues") || !strings.Contains(err.Error(), c.want) {
-				t.Fatalf("measurement walk returned %v, want its incompleteness refused: %s", err, c.want)
+			if !errors.Is(err, errContinuationVerdict) {
+				t.Fatalf("the run ended with %v, want its failed verdict", err)
+			}
+			if failed := strings.Join(cost.summary.Judge.failures(), "; "); !strings.Contains(failed, "measure-walk-issues") || !strings.Contains(failed, c.want) {
+				t.Fatalf("the verdict fails %q, want the measurement walk's incompleteness: %s", failed, c.want)
 			}
 			for _, call := range calls {
 				if call == callVacuum || strings.HasPrefix(call, "counters:") {
@@ -121,8 +124,8 @@ func TestContinuationPeakSamplingIncludesTheLimitedCaller(t *testing.T) {
 	if err := os.WriteFile(cost.log, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := cost.run(context.Background(), 0); err != nil {
-		t.Fatal(err)
+	if err := cost.run(context.Background(), 0); !errors.Is(err, errContinuationVerdict) {
+		t.Fatalf("the run over an empty access log ended with %v, want its failed verdict", err)
 	}
 	want := db.requests
 	if cost.requests != want || len(db.sampled) == 0 || db.sampled[len(db.sampled)-1] != want/continuationSizeEvery*continuationSizeEvery {
@@ -138,7 +141,7 @@ func TestContinuationPeakSamplingIncludesTheLimitedCaller(t *testing.T) {
 	}
 }
 
-func judgedContinuationRun(t *testing.T, answers map[string]fakeAnswer) continuationVerdict {
+func judgedContinuationRun(t *testing.T, answers map[string]fakeAnswer, unlinked map[string]int) *continuationCost {
 	t.Helper()
 	var calls []string
 	at := time.Now()
@@ -150,7 +153,7 @@ func judgedContinuationRun(t *testing.T, answers map[string]fakeAnswer) continua
 	}
 	everyone := newFakeContinuationLists(map[string]int{"/api/v2/issues": 1450, "/api/v2/projects/P01/issues": 550})
 	limited := newFakeContinuationLists(map[string]int{"/api/v2/issues": 550})
-	everyone.answers, limited.answers = answers, answers
+	everyone.answers, limited.answers, everyone.unlinked = answers, answers, unlinked
 	cost := issuesCost(t, db, everyone)
 	var quietTooLate atomic.Bool
 	now := cost.gate.now
@@ -189,10 +192,18 @@ func judgedContinuationRun(t *testing.T, answers map[string]fakeAnswer) continua
 	cost.limited = newContinuationClient(server.URL, "limited-fixture")
 	cost.summary.Limited = &continuationLimitedCaller{Caller: "limited"}
 	cost.project = "P01"
-	if err := cost.run(context.Background(), 1450); err != nil {
-		t.Fatal(err)
+	err = cost.run(context.Background(), 1450)
+	if cost.summary.Judge == nil {
+		t.Fatalf("the run ended with no verdict: %v", err)
 	}
-	return *cost.summary.Judge
+	var want error
+	if !cost.summary.Judge.Passed {
+		want = errContinuationVerdict
+	}
+	if !errors.Is(err, want) {
+		t.Fatalf("the run ended with %v beside a verdict of passed=%t", err, cost.summary.Judge.Passed)
+	}
+	return cost
 }
 
 type wrongAnswer struct {
@@ -232,7 +243,7 @@ func TestTheContinuationRunFailsEachGroupWhosePagesAreNotItsLists(t *testing.T) 
 			for group, wrong := range c.wrong {
 				answers[group] = wrong.answer
 			}
-			verdict := judgedContinuationRun(t, answers)
+			verdict := *judgedContinuationRun(t, answers, nil).summary.Judge
 			failed := map[string]string{}
 			for _, failure := range verdict.failures() {
 				group, why, _ := strings.Cut(failure, ": ")
@@ -250,6 +261,53 @@ func TestTheContinuationRunFailsEachGroupWhosePagesAreNotItsLists(t *testing.T) 
 	}
 }
 
+// TestTheContinuationRunFailsAListThatIsWrongOnEachPage: a continued list whose every page is wrong
+// has no whole walk, so no last page to time. The run ends there with a failed verdict that says so
+// and names each group that read wrong pages before, in summary.json too.
+func TestTheContinuationRunFailsAListThatIsWrongOnEachPage(t *testing.T) {
+	each := func(answer fakeAnswer) map[string]fakeAnswer {
+		answers := map[string]fakeAnswer{}
+		for _, form := range []string{"first-issues", "fresh-first-issues", "second-issues", "walk-issues", "last-issues"} {
+			answers[form] = answer
+		}
+		return answers
+	}
+	read := []string{"first-issues", "fresh-first-issues", "second-issues"}
+	for _, c := range []struct {
+		name     string
+		answers  map[string]fakeAnswer
+		unlinked map[string]int
+		why      string
+		wrong    []string
+	}{
+		{"short pages", each(fakeAnswer{total: 1450, issues: 200}), nil, "walk-issues: the walk read 1200 keys of the expected 1450", read},
+		{"another total", each(fakeAnswer{total: 1449, issues: 250}), nil, "walk-issues: the walk read a total of 1449, expected 1450", read},
+		{"no link", nil, map[string]int{"first-issues": continuationRequests}, "no first page of /api/v2/issues (first-issues) answered 200 with a rel=\"next\" link", nil},
+		{"a walk that a page breaks", map[string]fakeAnswer{"walk-issues": {status: http.StatusInternalServerError}}, nil, "page 1 of the walk (walk-issues) answered", nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			cost := judgedContinuationRun(t, c.answers, c.unlinked)
+			var summary continuationCostSummary
+			if err := json.Unmarshal(readCostOutput(t, cost, "summary.json"), &summary); err != nil {
+				t.Fatal(err)
+			}
+			if summary.Judge == nil || summary.Judge.Passed {
+				t.Fatalf("summary.json holds the verdict %+v, want a failed one", summary.Judge)
+			}
+			failures := summary.Judge.failures()
+			if len(failures) != 1+len(c.wrong) || !strings.Contains(failures[0], c.why) {
+				t.Fatalf("the verdict fails %q, want first %q and then %d groups", failures, c.why, len(c.wrong))
+			}
+			for i, group := range c.wrong {
+				if !strings.HasPrefix(failures[i+1], group+": 200 of its pages") || summary.WrongPages[i].Form != group {
+					t.Errorf("the verdict names %q and wrong_pages %+v, want the group %s", failures[i+1], summary.WrongPages[i], group)
+				}
+			}
+		})
+	}
+}
+
 // TestAContinuationWalkIsRefusedWhereItMissesOrRepeatsAKey holds each refusal of
 // continuationWalk.complete, a walk of the right count that read one key twice among them.
 func TestAContinuationWalkIsRefusedWhereItMissesOrRepeatsAKey(t *testing.T) {
@@ -258,7 +316,7 @@ func TestAContinuationWalkIsRefusedWhereItMissesOrRepeatsAKey(t *testing.T) {
 		keys[i] = "K-" + strconv.Itoa(i)
 	}
 	whole := continuationWalk{Total: 600, Keys: keys, Pages: 3, Second: "second", Last: "last"}
-	if err := whole.complete(600); err != nil {
+	if err := whole.complete("walk-issues", 600); err != nil {
 		t.Fatalf("a whole walk was refused: %v", err)
 	}
 	for _, c := range []struct {
@@ -277,7 +335,7 @@ func TestAContinuationWalkIsRefusedWhereItMissesOrRepeatsAKey(t *testing.T) {
 	} {
 		walk := whole
 		c.change(&walk)
-		if err := walk.complete(600); err == nil || !strings.Contains(err.Error(), c.want) {
+		if err := walk.complete("walk-issues", 600); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: the walk's refusal is %v, want it to say %q", c.name, err, c.want)
 		}
 	}

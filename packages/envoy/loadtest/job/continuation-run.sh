@@ -79,7 +79,8 @@
 #                     last page reading 714 key rows where the second page reads 2, while its
 #                     latency groups are judged as any run's. Any other verdict, a pass or a
 #                     failure of other groups alone, ends the mode with 4: the control then did not
-#                     show the growth it is there to show.
+#                     show the growth it is there to show. So does a page that did not answer its
+#                     own issues (summary.json's wrong_pages), which the patch leaves right.
 #   copy              c-continuation-cost on INFRA-7159's copy of production's data, in namespace
 #                     dispatch-scratch of cluster dispatch: stack.sh setup with
 #                     LOADTEST_DISPATCH_COMMIT at the head (the same builds as cost) and start, for
@@ -916,6 +917,9 @@ cost_verdict() {
   if [ "$mode" = negative-control ] &&
     ! jq -e '.judge.growth | any(.list == "issues" and (.failures | length) > 0)' "$out/cost/summary.json" >/dev/null 2>&1; then
     fail "the negative control's judge did not fail the growth verdict of the largest list (cost/summary.json): ${judge#continuation-judge: }"
+  fi
+  if [ "$mode" = negative-control ] && ! jq -e '(.wrong_pages // []) == []' "$out/cost/summary.json" >/dev/null; then
+    fail "the negative control's pages did not answer their own issues, which its patch leaves right (cost/summary.json, wrong_pages): ${judge#continuation-judge: }"
   fi
   why=$(printf '%s; ' "$@")
   why=${why%; }

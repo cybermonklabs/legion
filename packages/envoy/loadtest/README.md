@@ -134,7 +134,7 @@ same step before and after its change, and compares the two rows.
 | `routes-INFRA-7548-v2-priority-gate.txt` | The query-plan gate's priority forms at ten times the data: `GET /api/v2/issues` and the largest project's route, each with `priority=none`, with every priority level (`priority=0` to `3` and `none`), with the four levels without `none` (`priority=0` to `3`), with `priority=3` and with `advances=none`, as c-v2-tenfold's three readers and as the walk reader `person-11`, whom the Tenfold seed lists on the largest project alone; a form the v2 mix names too is the same line there, and the `advances=none` forms are the gate's alone; the Job's `v2-explain` mode reads it after the v2 mix, and no step runs it (The issue list's checks in a Job, below) |
 | `testdata/accesslog/` | Dispatch's access lines as the real systems wrote them, for `loadgen accesslog`'s tests: `production.txt`, one line of each shape from production's log, each host, caller, address and peer replaced by a placeholder; `issue-list-production.txt`, production's lines of the issue list in each size class and of `GET /api/v2/issues`, read the same way; `issue-list-new-shapes.txt`, the lines of each shape the request line gained for the issue list, which `TestTheRequestLineShapesForTheJudge` (`internal/dispatch/accesslog`) prints; and `issue-list-advances-forms.txt`, the lines of four advances forms, which `TestTheRequestLineNamesTheAdvancesFormAndNoID` (`internal/dispatch/api`) writes under `ISSUE_LIST_CAPTURE_DIR` (The access-log report, below) |
 | `testdata/changedafter/` | The `/api/v2` issue list's `changed_after` pages as a built server answered them, which `TestTheV2IssueFiltersAnswerOnABuiltServer` (`cmd/dispatch`) writes under `ISSUE_LIST_CAPTURE_DIR`, and the base's refusal of the filter, `base-refused.json`: the load client's cursor is tested on them |
-| `testdata/continuation/` | What the continued lists' readers read, as the real systems wrote it: the pages, refusals and access lines that `TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer` (`cmd/dispatch`) writes under `ISSUE_CONTINUATION_CAPTURE_DIR`; and the PostgreSQL counters and WAL bytes `capture-counters.sql` writes, `table-counters.tsv` and `pg-stat-wal.tsv` (The continuation cost run in a Job, below) |
+| `testdata/continuation/` | What the continued lists' readers read, as the real systems wrote it: the pages and access lines that `TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer` (`cmd/dispatch`) writes under `ISSUE_CONTINUATION_CAPTURE_DIR`; and the PostgreSQL counters and WAL bytes `capture-counters.sql` writes, `table-counters.tsv` and `pg-stat-wal.tsv` (The continuation cost run in a Job, below) |
 | `testdata/heaponly/` | Two made-up `heap-only.json` in `heap_only_summary`'s shape, a base run and a head run, over which `heaponly_test.go` runs `job/issue-list-run.sh heap-only-judge` (The issue list's checks in a Job, below) |
 | `testdata/rosterfront/sessions.json` | The stack's own listener's answer to `GET /v1/sessions?include=unresponsive` with three sessions, which `loadgen roster-front` clones its synthetic sessions from (The roster front, below) |
 | `job/lists-run.sh`, `job/lists-job.yaml` | One run of INFRA-7293's read limits in a Kubernetes Job, and its manifest (The lists run in a Job, below) |
@@ -5353,7 +5353,8 @@ branch's pushed head, and runs that tree's `job/continuation-run.sh` in one mode
   expected end is `fail` (3): the growth verdict of the largest list fails (`summary.json`'s
   `judge.growth`), naming its last page (place 178,250, chunk 713) reading 714 key rows where the
   second page (place 250, chunk 1) reads 2. Any other verdict, a pass or a failure of other groups
-  alone, ends the mode with 4, since the control then did not show the growth it is there to show.
+  alone, ends the mode with 4, since the control then did not show the growth it is there to show, and
+  so does a `summary.json` with `wrong_pages`: the patch leaves every page its own issues.
 - `copy`, on the copy of production's data, in namespace
   `dispatch-scratch` of cluster `dispatch`: the same builds and `stack.sh start`, for the stack's
   listener (its own Postgres stays unused), then `envoy-dispatch` started on
@@ -5479,10 +5480,11 @@ since each first page it sends writes a continuation. `-node`, the node the Job'
    (`sizes.tsv`). Right after the wait before each list's first pages and before their first
    request, the run reads `relpages` and `relallvisible` of `public.issues` in `pg_class` as they
    stand and keeps them under the phase's name (`first-issues`, `first-project`) in
-   `summary.json`'s `issues_visibility`, with one line of `report.md` a phase. The timed phases run with
-   autovacuum on and the dirty groups with it off on `issues` alone, all at the head's migrations
-   and with no manual VACUUM of any table: the measurement windows, whose tries vacuum the continuation tables, wait until every
-   list's timed phases and dirty groups have run (step 5). The migration
+   `summary.json`'s `issues_visibility`, with one line of `report.md` a phase. The timed phases run
+   with autovacuum on and the dirty groups with it off on `issues` alone, all at the head's
+   migrations and with no manual VACUUM of any table: the measurement windows, whose tries vacuum the
+   continuation tables, wait until every list's timed phases and dirty groups have run (step 6). The
+   migration
    `20261221144802_issues_autovacuum` sets `autovacuum_vacuum_scale_factor = 0` and
    `autovacuum_vacuum_threshold = 100` on `issues` alone, which the run never changes (it turns
    autovacuum off on `issues` only for the span of a dirty group), and an autovacuum of `issues`
@@ -5672,6 +5674,11 @@ the run sent one, answered another `total`, or none, and the
 whole verdict where a reading of `issue_list_times` holds other than one row for each issue
 (`requireIssueListTimes`). Every percentile is by nearest rank,
 as `loadgen accesslog`'s.
+
+A list with no whole walk has no last page to time, so the run ends there, with a failed verdict: where
+a walk's total, keys or pages are not the list's, where a page of it answers another status than 200,
+and where no first page of a group links on. The verdict says which, and names each group that read
+wrong pages before it (`wrongListError`).
 
 `testdata/continuation/table-counters.tsv` and `pg-stat-wal.tsv`, which the tests of the reading and
 of the judge read, are PostgreSQL's own output for the server's statements, captured in a database of

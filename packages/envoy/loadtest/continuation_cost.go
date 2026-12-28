@@ -25,12 +25,11 @@ import (
 )
 
 type continuationTimed struct {
-	Total   int                     `json:"total"`
-	Pages   int                     `json:"pages"`
-	WAL     [2]walReading           `json:"wal"`
-	Made    int                     `json:"continuations_made"`
-	Renewed []string                `json:"renewed,omitempty"`
-	Checks  []continuationPageCheck `json:"checks"`
+	Pages   int                      `json:"pages"`
+	WAL     [2]walReading            `json:"wal"`
+	Made    int                      `json:"continuations_made"`
+	Renewed []string                 `json:"renewed,omitempty"`
+	Checks  []*continuationPageCheck `json:"checks"`
 }
 
 func continuationLatestStart(made time.Time) time.Time {
@@ -50,6 +49,10 @@ func timeContinuationList(ctx context.Context, c *continuationClient, list conti
 	lastPlace, _ := continuationLastPlace(list.FirstTotal)
 	first, fresh := list.checkPages("first-"+list.Name, 0), list.checkPages("fresh-first-"+list.Name, 0)
 	second, last := list.checkPages("second-"+list.Name, continuationLimit), list.checkPages("last-"+list.Name, lastPlace)
+	timed.Checks = []*continuationPageCheck{&first, &fresh, &second, &last}
+	if list.FirstTotal <= continuationLimit {
+		return timed, fmt.Errorf("%s fits one page of %d issues, so it has no later page to time", list.Path, continuationLimit)
+	}
 	if _, err := quietAt(ctx, quiet, "first-"+list.Name); err != nil {
 		return timed, err
 	}
@@ -106,11 +109,8 @@ func timeContinuationList(ctx context.Context, c *continuationClient, list conti
 		if walk, err = c.walk(ctx, list.firstTarget(), "walk-"+list.Name); err != nil {
 			return timed, err
 		}
-		if walk.Last == "" {
-			return timed, fmt.Errorf("%s fits one page of %d issues, so it has no later page to time", list.Path, continuationLimit)
-		}
-		if err := walk.complete(walk.Total); err != nil {
-			return timed, fmt.Errorf("walk-%s: %w", list.Name, err)
+		if err := walk.complete("walk-"+list.Name, list.FirstTotal); err != nil {
+			return timed, err
 		}
 		at, err := quietAt(ctx, quiet, "last-"+list.Name)
 		if err != nil {
@@ -123,7 +123,7 @@ func timeContinuationList(ctx context.Context, c *continuationClient, list conti
 		fmt.Printf("continuation-cost: the database went quiet %s after the walk last-%s reads was made, past its latest start of %s: the list is walked again\n",
 			at.Sub(walkedAt).Round(time.Second), list.Name, continuation.Life-continuationPhaseReserve)
 	}
-	timed.Total, timed.Pages = walk.Total, walk.Pages
+	timed.Pages = walk.Pages
 	for range continuationRequests {
 		if time.Since(walkedAt) >= continuation.Life {
 			return timed, fmt.Errorf("the last pages of %s ran past the %s of the continuation they read", list.Path, continuation.Life)
@@ -134,7 +134,6 @@ func timeContinuationList(ctx context.Context, c *continuationClient, list conti
 		}
 		last.read(page)
 	}
-	timed.Checks = []continuationPageCheck{first, fresh, second, last}
 	return timed, nil
 }
 
@@ -144,10 +143,6 @@ func (r *continuationCost) recordTimed(list *continuationListSummary, timed cont
 	list.WALFirstPages = walBytesBetween(timed.WAL[0], timed.WAL[1])
 	list.Made = timed.Made
 	list.Renewed = timed.Renewed
-	r.summary.addWrongPages(timed.Checks...)
-	if timed.Total != list.FirstTotal {
-		return fmt.Errorf("the walk of %s read a total of %d, where the preflight read %d", list.Path, timed.Total, list.FirstTotal)
-	}
 	return r.writeSummary("timed-" + list.Name)
 }
 
@@ -497,6 +492,7 @@ func (r *continuationCost) groupFirstPages(ctx context.Context, list continuatio
 	}
 	check := list.checkPages(phase, 0)
 	made, err := r.client.firstPages(ctx, list, target, &check)
+	r.summary.addWrongPages(&check)
 	if err != nil {
 		return err
 	}
@@ -505,7 +501,6 @@ func (r *continuationCost) groupFirstPages(ctx context.Context, list continuatio
 		return err
 	}
 	r.summary.GroupWAL = append(r.summary.GroupWAL, groupWAL{Phase: phase, Before: before, After: after, Bytes: walBytesBetween(before, after), Made: len(made)})
-	r.summary.addWrongPages(check)
 	return r.writeSummary("wal-" + phase)
 }
 
@@ -586,6 +581,31 @@ func (r *continuationCost) planGroups(ctx context.Context) error {
 }
 
 func (r *continuationCost) run(ctx context.Context, expectTotal int) error {
+	err := r.measure(ctx, expectTotal)
+	var wrong *wrongListError
+	if !errors.As(err, &wrong) {
+		return err
+	}
+	verdict := continuationVerdict{Failures: []string{"the run ended at a list that is not whole: " + strings.ReplaceAll(err.Error(), "\n", "; ")}}
+	verdict.requirePages(r.summary.WrongPages)
+	return r.give(verdict)
+}
+
+func (r *continuationCost) give(verdict continuationVerdict) error {
+	r.summary.Judge = &verdict
+	if err := r.writeSummary("judged"); err != nil {
+		return err
+	}
+	if err := writeContinuationVerdict(os.Stdout, verdict); err != nil {
+		return err
+	}
+	if !verdict.Passed {
+		return errContinuationVerdict
+	}
+	return nil
+}
+
+func (r *continuationCost) measure(ctx context.Context, expectTotal int) error {
 	var stopPoll func() (checkpointsPolled, error)
 	if r.checkpoints != nil {
 		var cancelAndWait func()
@@ -614,6 +634,7 @@ func (r *continuationCost) run(ctx context.Context, expectTotal int) error {
 	for i := range r.summary.Lists {
 		list := &r.summary.Lists[i]
 		timed, err := timeContinuationList(ctx, r.client, list.continuationList, r.readWAL, r.quiet, r.readIssuesPages)
+		r.summary.addWrongPages(timed.Checks...)
 		if err != nil {
 			return err
 		}
@@ -648,8 +669,8 @@ func (r *continuationCost) run(ctx context.Context, expectTotal int) error {
 		if err != nil {
 			return err
 		}
-		if err := walk.complete(list.FirstTotal); err != nil {
-			return fmt.Errorf("measure-walk-%s: %w", list.Name, err)
+		if err := walk.complete("measure-walk-"+list.Name, list.FirstTotal); err != nil {
+			return err
 		}
 		second, againSecond, err := r.measureWindow(ctx, "measure-second-"+list.Name, walk.Second)
 		if err != nil {
@@ -701,11 +722,7 @@ func (r *continuationCost) run(ctx context.Context, expectTotal int) error {
 			verdict.CheckpointsUnsettled = fmt.Sprintf("No read within %d checkpoint_timeout periods (%s) found the checkpointer asleep with a count that settles a checkpoint starting after the last group. Checkpoints still running or missed between samples cannot be excluded; sampled groups show possible overlaps, not exact coverage.", checkpointSettleBound, polled.Settle)
 		}
 	}
-	r.summary.Judge = &verdict
-	if err := r.writeSummary("judged"); err != nil {
-		return err
-	}
-	return writeContinuationVerdict(os.Stdout, verdict)
+	return r.give(verdict)
 }
 
 func ignoreClosedOutput() { signal.Ignore(syscall.SIGPIPE) }
@@ -839,11 +856,5 @@ func runContinuationCost(args []string) error {
 		cost.limited = newContinuationClient(baseURL, limitedToken)
 		cost.summary.Limited = &continuationLimitedCaller{Caller: *limitedCaller}
 	}
-	if err := cost.run(ctx, *expectTotal); err != nil {
-		return err
-	}
-	if !cost.summary.Judge.Passed {
-		return errContinuationVerdict
-	}
-	return nil
+	return cost.run(ctx, *expectTotal)
 }

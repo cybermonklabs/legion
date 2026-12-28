@@ -156,7 +156,7 @@ spec:
               value: https://github.com/cybermonklabs/legion.git
             - name: CONTINUATION_WORK
               value: /scratch
-            - name: CONTINUATION_CPUS             # the CPU limit: Dispatch's and the tests' GOMAXPROCS
+            - name: CONTINUATION_CPUS             # the CPU limit: Dispatch's GOMAXPROCS
               valueFrom:
                 resourceFieldRef: {resource: limits.cpu}
             - name: CONTINUATION_CPU_REQUESTED    # the CPU request, which the run records beside its cgroup

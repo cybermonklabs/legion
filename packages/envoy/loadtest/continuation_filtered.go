@@ -111,7 +111,7 @@ func (r *continuationCost) sendFilteredGroup(ctx context.Context, p filteredPlan
 		}
 	}
 	r.summary.FilteredGroups = append(r.summary.FilteredGroups, g)
-	r.summary.addWrongPages(check)
+	r.summary.addWrongPages(&check)
 	return r.writeSummary("filtered-" + p.form)
 }
 

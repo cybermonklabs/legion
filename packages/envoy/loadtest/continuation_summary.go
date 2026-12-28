@@ -51,10 +51,10 @@ type continuationListSummary struct {
 	MeasuredWindows []string      `json:"measured_again,omitempty"`
 }
 
-func (s *continuationCostSummary) addWrongPages(checks ...continuationPageCheck) {
+func (s *continuationCostSummary) addWrongPages(checks ...*continuationPageCheck) {
 	for _, check := range checks {
 		if check.Wrong > 0 {
-			s.WrongPages = append(s.WrongPages, check)
+			s.WrongPages = append(s.WrongPages, *check)
 		}
 	}
 }

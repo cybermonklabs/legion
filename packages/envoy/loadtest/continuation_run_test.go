@@ -791,6 +791,55 @@ printf 'built: %s\n' "$built_verdict"
 	}
 }
 
+// TestContinuationRunnersExitIsItsVerdict holds the exit of a cost run to the last line of loadgen's
+// judge: 0 for a pass, 3 for a failure, and 4 where there is no verdict or it contradicts loadgen's
+// own exit. A negative control ends with 3 only where the growth of the largest list failed while
+// every page answered its own issues.
+func TestContinuationRunnersExitIsItsVerdict(t *testing.T) {
+	t.Parallel()
+	const (
+		pass, fails = "continuation-judge: PASS", "continuation-judge: FAIL: first-issues: p95 301 ms is over 300 ms"
+		grew        = `{"judge": {"growth": [{"list": "issues", "failures": ["712 key rows more"]}, {"list": "project"}]}}`
+		grewWrong   = `{"judge": {"growth": [{"list": "issues", "failures": ["712 key rows more"]}]}, "wrong_pages": [{"form": "last-issues"}]}`
+	)
+	for _, c := range []struct {
+		name, mode, log, summary string
+		loadgen, exit            int
+		says                     string
+	}{
+		{"a pass", "cost", pass, `{}`, 0, 0, "continuation-run: cost pass"},
+		{"a failure", "cost", fails, `{}`, 1, 3, "continuation-run: cost fail: first-issues: p95 301 ms"},
+		{"no verdict", "cost", "could not connect", `{}`, 1, 4, "gave no verdict: could not connect"},
+		{"a pass loadgen denies", "cost", pass, `{}`, 1, 4, "exited 1 after a passing verdict"},
+		{"a control that grew", "negative-control", fails, grew, 1, 3, "continuation-run: negative-control fail: first-issues"},
+		{"a control that failed otherwise", "negative-control", fails, `{"judge": {"growth": [{"list": "issues"}]}}`, 1, 4, "did not fail the growth verdict"},
+		{"a control that passed", "negative-control", pass, `{"judge": {"growth": [{"list": "issues"}]}}`, 0, 4, "did not fail the growth verdict"},
+		{"a control with wrong pages", "negative-control", fails, grewWrong, 1, 4, "did not answer their own issues"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			out, err, _ := runContinuationShell(t, "", "", `
+stop_started() { :; }
+copy_logs() { :; }
+mode=`+c.mode+` cost_rc=`+strconv.Itoa(c.loadgen)+`
+mkdir -p "$out/cost"
+printf '%s\n' `+shellword.Word(c.log)+` >"$out/cost.log"
+printf '%s\n' `+shellword.Word(c.summary)+` >"$out/cost/summary.json"
+cost_verdict
+`)
+			exit := 0
+			if ended := (*exec.ExitError)(nil); errors.As(err, &ended) {
+				exit = ended.ExitCode()
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if exit != c.exit || !strings.Contains(out, c.says) {
+				t.Errorf("the run ends with %d and says\n%s\nwant %d and %q", exit, out, c.exit, c.says)
+			}
+		})
+	}
+}
+
 // TestTheCopysRestrictedReaderGetsItsTokenOnACopyMeasuredBefore: Dispatch refuses the token of a
 // restricted member that names no project, and a copy that an earlier run measured holds the reader
 // as one. The stand-in refuses as Dispatch does, for a login that is restricted by then.
