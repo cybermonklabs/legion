@@ -3118,32 +3118,10 @@ function installControllerRequests(
   scope: EnvoyExtensionSetup & InboundDialPart & DispatchReplyPart,
   later: EnvoyExtensionLater
 ) {
-  const { logger, publishedInterface, underWay, postDispatchReply } = scope;
+  const { logger, publishedInterface, underWay, sendAnswer } = scope;
   const relayOpen: EnvoyExtensionLater["relayOpen"] = (...args) => later.relayOpen(...args);
   const closedRelayRefusal: EnvoyExtensionLater["closedRelayRefusal"] = (...args) =>
     later.closedRelayRefusal(...args);
-  const refuseControllerTarget = (
-    owner: Relay,
-    relayed: HandledFrame,
-    claim: FrameClaim,
-    delivery: DispatchDelivery,
-    error: string,
-    session: string
-  ): void => {
-    releaseWaitingHandoff({ owner, claim });
-    relayed.release();
-    void underWay(session, async () => {
-      await postDispatchReply(delivery, { error }, session);
-      relayed.complete(refusedOutcome(error));
-    }).catch((failure: unknown) => {
-      logger.warn("envoy: a controller's refusal of a targeted message did not reach Dispatch", {
-        error: messageFor(failure),
-        messageID: delivery.id,
-      });
-      relayed.complete(failedOutcome(messageFor(failure)));
-    });
-  };
-
   const checkControllerRequest = async (
     owner: Relay,
     relayed: HandledFrame,
@@ -3165,7 +3143,7 @@ function installControllerRequests(
       return sendAgain("other");
     };
     const refuse = (error: string): undefined => {
-      refuseControllerTarget(owner, relayed, claim, delivery, error, session);
+      refuseOffWorker({ sendAnswer, underWay, logger, owner, relayed, claim, delivery, error });
       return undefined;
     };
     if (!relayOpen(owner)) return sendAgain(closedRelayRefusal());
@@ -3445,7 +3423,7 @@ function queuedCommand(view: RecordView, identity: HandledIdentity): CommandPayl
 function* acceptPersonTurn(
   scope: Pick<DispatchTurnsAndAsksPart, "acceptingDispatchAttempts"> &
     Pick<InboundDialPart, "underWay"> &
-    Pick<DispatchReplyPart, "postDispatchReply"> &
+    Pick<DispatchReplyPart, "sendAnswer"> &
     Pick<
       PersonTurnsPart,
       | "answeringCommands"
@@ -3485,7 +3463,7 @@ function* acceptPersonTurn(
   const {
     acceptingDispatchAttempts,
     underWay,
-    postDispatchReply,
+    sendAnswer,
     answeringCommands,
     commandAnswerKey,
     refuseCommand,
@@ -3599,13 +3577,6 @@ function* acceptPersonTurn(
       }
     }
     if (relayOpen(owner)) {
-      const refuseAtBound = async (): Promise<void> => {
-        const error = `This session already holds ${AGENT_STREAM_LIMITS.withdrawnMessages} pending Dispatch messages. Please resend later.`;
-        releaseWaitingHandoff({ owner, claim });
-        relayed.release();
-        await underWay(session, () => postDispatchReply(delivery, { error }, session));
-        relayed.complete(refusedOutcome(error));
-      };
       const needsReservation = canWithdraw && !owner.attempts.has(key);
       let storedShell = false;
       if (needsReservation && commandKind(delivery.body) === "shell") {
@@ -3623,7 +3594,17 @@ function* acceptPersonTurn(
       }
       if (needsReservation && !storedShell) {
         if (pendingInputCount({ owner }) >= AGENT_STREAM_LIMITS.withdrawnMessages) {
-          yield* awaited(refuseAtBound());
+          const error = `This session already holds ${AGENT_STREAM_LIMITS.withdrawnMessages} pending Dispatch messages. Please resend later.`;
+          refuseOffWorker({
+            sendAnswer,
+            underWay,
+            logger,
+            owner,
+            relayed,
+            claim,
+            delivery,
+            error,
+          });
           return undefined;
         }
         outcome.input = held;
@@ -3667,7 +3648,7 @@ function* acceptPersonTurn(
 
 function dispatchRefusalFor(
   scope: Pick<DispatchReplyPart, "sendAnswer"> & {
-    readonly claim: RelayDeliveryClaim;
+    readonly claim: FrameClaim;
     readonly session: string;
   }
 ): (delivery: DispatchDelivery, error: string) => Promise<void> {
@@ -3678,6 +3659,31 @@ function dispatchRefusalFor(
       end.kind === "refused" ? failedOutcome(messageFor(end.error)) : refusedOutcome(error)
     );
   };
+}
+
+function refuseOffWorker(
+  scope: Pick<DispatchReplyPart, "sendAnswer"> &
+    Pick<InboundDialPart, "underWay"> & {
+      readonly logger: EnvoyExtensionSetup["logger"];
+      readonly owner: Relay;
+      readonly relayed: HandledFrame;
+      readonly claim: FrameClaim;
+      readonly delivery: DispatchDelivery;
+      readonly error: string;
+    }
+): void {
+  const { sendAnswer, underWay, logger, owner, relayed, claim, delivery, error } = scope;
+  const session = owner.sessionID;
+  releaseWaitingHandoff({ owner, claim });
+  relayed.release();
+  const refuse = dispatchRefusalFor({ sendAnswer, claim, session });
+  void underWay(session, () => refuse(delivery, error)).catch((failure: unknown) => {
+    logger.warn("envoy: the refusal of a person's message did not reach Dispatch", {
+      error: messageFor(failure),
+      messageID: delivery.id,
+    });
+    claim.release();
+  });
 }
 
 function commandFinishFor(scope: {
@@ -4301,7 +4307,7 @@ function installDelivery(
       const turnSteps = acceptPersonTurn({
         acceptingDispatchAttempts,
         underWay,
-        postDispatchReply,
+        sendAnswer,
         answeringCommands,
         commandAnswerKey,
         refuseCommand,

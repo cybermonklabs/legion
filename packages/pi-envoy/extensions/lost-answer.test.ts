@@ -11,6 +11,7 @@ import {
   longestWait,
   ROUTE_TRIES,
 } from "@legion/envoy-client/test/direct-reply-stand-in";
+import { envoyPluginInterface } from "@legion/pi-shared/interface";
 import { commentFrame } from "@legion/pi-shared/test/comment-frames";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { COMMAND_RECEIPT_ENTRY } from "../src/dispatch-command-receipts";
@@ -74,7 +75,7 @@ function boot(
   standIn: DirectReplyStandIn,
   options: Pick<
     NonNullable<Parameters<typeof bootConsumer>[1]>,
-    "entries" | "losesRow" | "refuseEntry" | "sendUserInput" | "turn"
+    "dispatch" | "entries" | "losesRow" | "refuseEntry" | "sendUserInput" | "turn"
   > = {}
 ): Promise<Session> {
   return bootConsumer(query.replaceAll("/", "-"), {
@@ -690,6 +691,49 @@ describe("an answer that Dispatch did not store, in Oh My Pi", () => {
         expect(
           session.fixture.entries.filter(({ customType }) => customType === REPLAY_NOTICE_ENTRY)
         ).toEqual([]);
+      });
+    })
+  );
+
+  test(
+    "a controller's refusal waits out an outage with its delivery open, and is stored once",
+    inRow(async () => {
+      const standIn = directReplyStandIn(() => "unavailable");
+      const session = await boot("controller-refusal", standIn, {
+        dispatch: (url, init) =>
+          url.pathname === `/api/v1/comments/${DIRECT_POST}`
+            ? Response.json(
+                { code: "COMMENT_NOT_FOUND", error: "no such comment" },
+                { status: 404 }
+              )
+            : url.pathname.startsWith("/api/")
+              ? standIn.fetchImpl(url, init)
+              : undefined,
+      });
+      envoyPluginInterface().roleClaim.controllerProcess = true;
+
+      await onPassClock(async (clock) => {
+        const inbox = session.relay(9, COMMAND_POST);
+        await clock.steps(5 * MINUTE, 1_000);
+        expect(session.replies(inbox)).not.toContain("done");
+        expect(session.replies(inbox)).not.toContain("nak");
+
+        const before = standIn.tries.length;
+        standIn.answers = () => "stored";
+        await clock.steppingUntil(
+          "the relay's done",
+          () => session.replies(inbox).includes("done"),
+          10 * MINUTE,
+          1_000
+        );
+
+        expect(standIn.tries).toHaveLength(before + 1);
+        expect(standIn.tries.at(-1)).toMatchObject({
+          error: "The controller could not read your request in Dispatch.",
+        });
+        expect(completionsIn(session.entries()).map(({ outcome }) => outcome.kind)).toEqual([
+          "refused",
+        ]);
       });
     })
   );

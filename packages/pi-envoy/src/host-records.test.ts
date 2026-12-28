@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, jest, setSystemTime, spyOn, test } from "
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { AGENT_STREAM_LIMITS } from "@legion/contracts";
 import { renderInbound } from "@legion/envoy-client/delivery";
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory";
 import {
@@ -74,7 +75,8 @@ beforeEach(() => {
   }) as unknown as typeof setTimeout;
 });
 
-const HOUR = 60 * 60_000;
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
 const BEGUN = { firstUpgradedAt: 0, checkpoint: { sources: [] } } as const;
 const workDirectory = temporaryDirectories("host-records-");
 
@@ -2160,6 +2162,51 @@ describe("a message whose person was told of a Stop does not come back", () => {
       expect(host.settled(inbox)).toEqual(["done"]);
       expect(recorded(host.journal())).toBe("withdrawn");
       expect(reached(host)).toBe(0);
+    })
+  );
+
+  test(
+    "the refusal of one message more than may wait waits out an outage with its delivery open",
+    inRow(async () => {
+      const most = AGENT_STREAM_LIMITS.withdrawnMessages;
+      const mail = (index: number) => {
+        const message = `55555555-5555-4555-8555-${String(index).padStart(12, "0")}`;
+        return { message, raw: personMail({ message, event: `dispatch-send-${index}` }) };
+      };
+      const dispatch = service();
+      const answer = dispatch.answer.bind(dispatch);
+      let isDown = true;
+      dispatch.answer = (url, init) =>
+        isDown && url.pathname.endsWith("/reply")
+          ? Response.json({ code: "UNAVAILABLE", error: "starting" }, { status: 503 })
+          : answer(url, init);
+      const host = await bootRecordedHost("refused-at-bound", new ConfirmedJournal(), { dispatch });
+      await host.startTurn();
+      await onPassClock(async (clock) => {
+        for (let index = 1; index <= most; index += 1) host.relay(index, mail(index).raw);
+        await clock.wait("Oh My Pi to queue as many as may wait", () => host.typed.length === most);
+
+        const { message, raw } = mail(most + 1);
+        const inbox = host.relay(most + 1, raw);
+        await clock.steps(2 * MINUTE, 1_000);
+        expect(host.settled(inbox)).toEqual([]);
+
+        isDown = false;
+        await clock.steppingUntil(
+          "the refusal to be stored",
+          () => host.settled(inbox).length > 0,
+          2 * MINUTE,
+          1_000
+        );
+        expect(host.settled(inbox)).toEqual(["done"]);
+        const error = expect.stringContaining(`already holds ${most} pending Dispatch messages`);
+        expect(dispatch.replies).toEqual([
+          {
+            path: `/api/v1/messages/${message}/reply`,
+            body: expect.objectContaining({ attempt: 1, error }),
+          },
+        ]);
+      });
     })
   );
 
