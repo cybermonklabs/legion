@@ -214,10 +214,25 @@ func keyedPathSource(r *http.Request) (relation, id string) {
 	return "", ""
 }
 
+// keyedMarksVisible judges the object that a write of one mark names, and the agents that a write of several names.
+// It runs before the key is read: an answer that was kept while the caller saw an agent would tell them that a hidden
+// agent exists.
+func (s *server) keyedMarksVisible(w http.ResponseWriter, r *http.Request) bool {
+	if kind := r.PathValue("kind"); kind != "" {
+		return s.requireMarkTarget(w, r, kind, r.PathValue("id"))
+	}
+	for _, session := range v2Body[marksPatchV2Input](r).sessionsAddressed(r) {
+		if !s.requireMarkedAgent(w, r, session) {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *server) keyedPathVisible(w http.ResponseWriter, r *http.Request, handler http.HandlerFunc) bool {
 	relation, id := keyedPathSource(r)
 	route, mounted := mountedRoute(r.Context())
-	mark := mounted && route.Pattern == "/api/v2/me/marks/{kind}/{id}"
+	mark := mounted && strings.HasPrefix(route.Pattern, "/api/v2/me/marks")
 	if (relation == "" || id == "") && !mark {
 		return true
 	}
@@ -234,7 +249,7 @@ func (s *server) keyedPathVisible(w http.ResponseWriter, r *http.Request, handle
 		return true
 	}
 	if mark {
-		return s.requireMarkTarget(w, r, r.PathValue("kind"), r.PathValue("id"))
+		return s.keyedMarksVisible(w, r)
 	}
 	if relation == "asks" {
 		if _, addressed := postgresUUID(id); !addressed {

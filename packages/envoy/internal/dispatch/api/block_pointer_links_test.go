@@ -425,8 +425,8 @@ func TestALimitedMemberReadsAPointerOnlyWhileItsTargetHasAnAllowedType(t *testin
 			where p.oid = 'public.dispatch_block_type_pointer_targets(text, text)'::regprocedure and a.grantee <> p.proowner`).Scan(&grantees); err != nil {
 			t.Fatal(err)
 		}
-		if !slices.Equal(grantees, []string{"dispatch_app"}) {
-			t.Errorf("the owner-run lookup is granted to %q, want dispatch_app alone", grantees)
+		if want := []string{store.RequestRole, store.OpenRole}; !slices.Equal(grantees, want) {
+			t.Errorf("the owner-run lookup is granted to %q, want the roles of a request alone, %q", grantees, want)
 		}
 		var definer, pinned, readerAllowed bool
 		if err := tx.QueryRow(t.Context(), `select p.prosecdef,

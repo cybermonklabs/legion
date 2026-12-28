@@ -1,12 +1,10 @@
 set local lock_timeout = '500ms';
-drop trigger zz_row_security_propagate on public.pull_request_items;
-drop trigger zz_row_security_propagate on public.pull_request_item_heads;
-drop trigger zz_row_security_stamp_unfilled on public.pull_request_items;
-drop trigger zz_row_security_stamp on public.pull_request_items;
-drop trigger zz_row_security_stamp_unfilled on public.pull_request_item_heads;
-drop trigger zz_row_security_stamp on public.pull_request_item_heads;
 drop trigger if exists pull_request_items_item_heads on public.pull_request_items;
 drop trigger if exists pull_request_items_first_unread_at on public.pull_request_items;
+drop trigger if exists issue_external_links_value_lock on public.issue_external_links;
+drop trigger if exists issues_value_lock on public.issues;
+drop trigger if exists pull_request_item_heads_value_lock on public.pull_request_item_heads;
+drop trigger if exists pull_request_items_value_lock on public.pull_request_items;
 drop trigger if exists projects_item_claims_update on public.projects;
 drop trigger if exists issues_item_claims_insert on public.issues;
 drop trigger if exists issues_item_claims_update on public.issues;
@@ -22,5 +20,3 @@ drop trigger if exists pull_request_former_heads_item_heads_delete on public.pul
 drop trigger if exists pull_request_heads_item_claims_insert on public.pull_request_heads;
 drop trigger if exists pull_request_heads_item_claims_update on public.pull_request_heads;
 drop trigger if exists pull_request_heads_item_claims_delete on public.pull_request_heads;
-create or replace trigger zz_row_security_stamp before insert or update of "copied_owner_required", "copied_parties", "copied_project_keys", "issue_key", "target_owner_required", "target_parties", "target_project_keys" on public.pull_request_heads for each row execute function public.pull_request_heads_row_security_stamp();
-create or replace trigger zz_row_security_stamp before insert or update of "copied_owner_required", "copied_parties", "copied_project_keys", "issue_key", "target_owner_required", "target_parties", "target_project_keys" on public.delivery_pull_requests for each row execute function public.delivery_pull_requests_row_security_stamp();

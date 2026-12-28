@@ -141,7 +141,7 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 		}}}
 		fixture.sources = 1
 
-	case "check_state_serials", "issue_components", "issue_task_progress_rules":
+	case "check_state_serials", "issue_components", "issue_resolved", "issue_task_progress_rules", "priority_members":
 		fixture.row = map[string]string{"issue_key": keyFillIssue}
 	case "design_gate_publications", "design_gates":
 		fixture.row = map[string]string{"issue": keyFillIssue}

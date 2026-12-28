@@ -31,7 +31,7 @@ func TestAFillFromBeforeTheMarkersIsFilledAgain(t *testing.T) {
 	for table, links := range lostSources {
 		for _, source := range links.sources {
 			if source.marker != "" && source.fromKind != "later_kind" {
-				rows[table] = lostRow{links.insert, []any{source.fromKind, source.fromID, source.toKind, source.toID}}
+				rows[table] = lostRow{links.insert, []any{source.fromKind, source.fromID, "issue", "KEYCASE-1"}}
 			}
 		}
 	}

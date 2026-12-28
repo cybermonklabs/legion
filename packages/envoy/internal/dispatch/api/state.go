@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -320,6 +321,30 @@ func (s *server) appendMarkEvent(ctx context.Context, tx pgx.Tx, event model.Eve
 	return appended, err
 }
 
+// requireMarkedAgent admits a person's mark on an agent that they could add as a follower (seesFollower). Its refusal
+// names no id, so that a hidden agent and an unknown one get the same bytes. It may ask the listener: call it with no
+// transaction open.
+func (s *server) requireMarkedAgent(w http.ResponseWriter, r *http.Request, session string) bool {
+	actor, human, ok := s.admittedCaller(w, r)
+	if !ok {
+		return false
+	}
+	caller := followerCallerOf(actor, human)
+	caller.person = true
+	if !human {
+		caller.named = &model.Actor{Kind: "session", ID: strings.TrimSpace(requestSessionSent(r))}
+	}
+	seen, err := s.seesFollower(r.Context(), caller, session, true)
+	if err != nil {
+		s.writeEnvoyError(w, r, err)
+		return false
+	}
+	if !seen {
+		writeError(w, r, apicode.InvalidState, "this id cannot be marked")
+	}
+	return seen
+}
+
 func (s *server) putUserAgentState(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actingPerson(w, r)
 	if !ok {
@@ -333,6 +358,9 @@ func (s *server) putUserAgentState(w http.ResponseWriter, r *http.Request) {
 	write, err := parseUserAgentStateInput(s.clock().Now(), r.PathValue("session_id"), input)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
+		return
+	}
+	if !s.requireMarkedAgent(w, r, r.PathValue("session_id")) {
 		return
 	}
 	state, err := s.writeUserAgentState(r.Context(), actor, r.PathValue("session_id"), write)

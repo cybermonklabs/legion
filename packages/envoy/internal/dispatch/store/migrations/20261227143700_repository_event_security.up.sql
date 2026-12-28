@@ -1,9 +1,0 @@
--- The stamp of an event that copies a row about a GitHub repository takes that row's targets and source rule, and the
--- propagation of the row keeps them current. The key fill events_source_rule gives the stored events theirs.
-set local lock_timeout = '500ms';
-lock table "public"."events",
-  "public"."deploys"
-  in share row exclusive mode nowait;
-create or replace trigger zz_row_security_stamp before insert or update of "actor", "artifact_id", "copied_owner_required", "copied_parties", "copied_project_keys", "issue_key", "owner", "parties", "payload", "project_key", "recipient_project", "source_rule_required", "subject_project", "target_owner_required", "target_parties", "target_project_keys", "type", "words_unread", "writer_decides", "writer_origin", "writer_person", "writer_project", "writer_project_known", "writer_recorded" on public.events for each row execute function public.events_row_security_stamp();
-create or replace trigger zz_row_security_stamp_unfilled before update on public.events for each row when ((((old.subject_project is null and old.owner is null) or old.target_project_keys is null) or old.type in ('merge_window.stack_lending_changed', 'deploy.written', 'deploy.recorded', 'issue.deployed', 'issue.pull_request_attribution_changed', 'issue.pull_request_closed') and (old.source_rule_required is null or old.words_unread is null)) and (((new.subject_project is null and new.owner is null) or new.target_project_keys is null) or new.type in ('merge_window.stack_lending_changed', 'deploy.written', 'deploy.recorded', 'issue.deployed', 'issue.pull_request_attribution_changed', 'issue.pull_request_closed') and (new.source_rule_required is null or new.words_unread is null))) execute function public.events_row_security_stamp();
-create or replace trigger zz_row_security_propagate after insert or update on public.deploys for each row execute function public.deploys_row_security_propagate();

@@ -1,8 +1,0 @@
--- Undelivered role notices retain every copied source's project and owner protection.
-set local lock_timeout = '500ms';
-lock table "public"."messages",
-  "public"."outbox_role_undelivered_notes"
-  in share row exclusive mode nowait;
-create or replace trigger zz_row_security_stamp before insert or update of "author", "body", "copied_owner_required", "copied_parties", "copied_project_keys", "id", "in_reply_to", "issue_key", "owner", "parties", "project_key", "recipient_decided", "recipient_person", "recipient_project", "replies_to_block", "replies_to_quote", "target", "target_owner_required", "target_parties", "target_project_keys", "undelivered_event_ids", "undelivered_role", "writer_decides", "writer_origin", "writer_person", "writer_project", "writer_project_known", "writer_recorded" on public.messages for each row execute function public.messages_row_security_stamp();
-create or replace trigger zz_row_security_stamp before insert or update of "artifact_id", "copied_owner_required", "copied_parties", "copied_project_keys", "event_id", "issue_key", "project_key", "target_owner_required", "target_parties", "target_project_keys" on public.outbox_role_undelivered_notes for each row execute function public.outbox_role_undelivered_notes_row_security_stamp();
-create or replace trigger zz_row_security_stamp_unfilled before update on public.outbox_role_undelivered_notes for each row when (((old.project_key is null) or old.target_project_keys is null) and ((new.project_key is null) or new.target_project_keys is null)) execute function public.outbox_role_undelivered_notes_row_security_stamp();
