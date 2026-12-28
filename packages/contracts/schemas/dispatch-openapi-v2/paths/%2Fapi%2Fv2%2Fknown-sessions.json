@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "Which of the sessions the repeated id parameter names (1 to 100 session ids) Dispatch holds a visible record of, in the order asked and each once. Hidden and missing sessions are omitted. Identity follows the immutable initial project, not later work. A title follows its last writer's protection: a hidden stored title is null and never falls back to an older listener title. A listener title with no stored title requires complete-transcript access. limit 1 to 100 (default 100) and offset; {items, total, limit, offset}. No id, more than 100, an invalid id or one longer than 2048 bytes is 400 INVALID_QUERY.",
+    "description": "Which of the sessions the repeated id parameter names (1 to 100 session ids) Dispatch holds a visible record of, in the order asked and each once. Hidden and missing sessions are omitted. For a caller who does not see every project, so is a session whose use Dispatch has not recorded, unless the listener lists it. Identity follows the immutable initial project, not later work. A title follows its last writer's protection: a hidden stored title is null and never falls back to an older listener title. A listener title with no stored title requires complete-transcript access. limit 1 to 100 (default 100) and offset; {items, total, limit, offset}. No id, more than 100, an invalid id or one longer than 2048 bytes is 400 INVALID_QUERY.",
     "operationId": "getApiV2KnownSessions",
     "parameters": [
       {

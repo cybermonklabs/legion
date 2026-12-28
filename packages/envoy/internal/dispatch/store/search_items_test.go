@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -637,8 +638,11 @@ func TestSearchTableHoldsFixedValuesOnly(t *testing.T) {
 		columns = append(columns, column)
 	}
 	rows.Close()
-	if fmt.Sprint(columns) != fmt.Sprint(searchItemColumns[:]) {
-		t.Fatalf("search_items has the columns %v, want exactly %v", columns, searchItemColumns)
+	want := append(searchItemColumns[:],
+		"subject_project", "owner", "parties", "target_project_keys", "target_owner_required", "target_parties",
+		"copied_project_keys", "copied_owner_required", "copied_parties")
+	if !slices.Equal(columns, want) {
+		t.Fatalf("search_items has the columns %v, want exactly %v", columns, want)
 	}
 
 	seedSearchItemsProject(t, store)

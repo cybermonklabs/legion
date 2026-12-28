@@ -52,12 +52,7 @@ func TestGraphRowSecurityMigrationMatchesRegistry(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, migration := range migrations {
-		path := "migrations/" + migration.Name + ".up.sql"
-		held, err := migrationFiles.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		requireStageMigration(t, path, string(held), migration.Up)
+		matchContentMigration(t, "migrations/"+migration.Name+".up.sql", migration.Up)
 	}
 }
 
@@ -95,13 +90,7 @@ func TestGraphForwardReaderGrantsMatchCanonicalHelper(t *testing.T) {
 		t.Fatal(err)
 	}
 	const header = "-- Existing read-role logins retain named access to graph, priority and workflow protection columns.\n"
-	held, err := fs.ReadFile(Migrations(), "migrations/20261226074005_graph_reader_grants.up.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(held) != header+rendered {
-		t.Fatal("the forward graph reader-grant migration differs from RowSecurityReaderGrantsSQL")
-	}
+	matchContentMigration(t, "migrations/20261226074005_graph_reader_grants.up.sql", header+rendered)
 	for _, name := range []string{"search_records", "search_opened_hits"} {
 		for _, variant := range []string{"table", "view", "partition"} {
 			t.Run(name+"/"+variant, func(t *testing.T) {
@@ -338,32 +327,27 @@ func TestGraphRowSecurityServerTablesRefuseTheRequestRole(t *testing.T) {
 	relationshipSeed(t, database, names)
 	for _, name := range names {
 		t.Run(name, func(t *testing.T) {
-			relation := pgx.Identifier{"public", name}.Sanitize()
-			var row []byte
-			var granted bool
-			if err := database.Pool.QueryRow(t.Context(),
-				`select to_jsonb(t), has_table_privilege('dispatch_app', $1, 'INSERT') from `+relation+` t limit 1`, "public."+name).Scan(&row, &granted); err != nil {
-				t.Fatal(err)
-			}
-			if !granted {
-				t.Fatalf("%s grants the request role no INSERT, so a refusal would not prove its policy", name)
-			}
 			tx := relationshipProbeTransaction(t, database)
-			graphRelationshipExec(t, tx, `select set_config('dispatch.backlink_counts_worker', 'off', true)`)
-			relationshipSetViewer(t, tx, relationshipPolicyCase{person: "reader", open: true})
-			var count int
-			if err := tx.QueryRow(t.Context(), `select count(*) from `+relation).Scan(&count); err != nil || count != 0 {
-				t.Fatalf("the request role read %d rows of %s: %v", count, name, err)
+			reader := relationshipPolicyCase{person: "reader", open: true}
+			// The guard of the kept counts refuses every other writer than their worker, before a policy is asked.
+			graphRelationshipExec(t, tx, `select set_config('dispatch.backlink_counts_worker', 'on', true)`)
+			for _, fault := range serverTableFaults(t, tx, name, reader) {
+				t.Error(fault)
 			}
-			_, err := tx.Exec(t.Context(), `insert into `+relation+` overriding system value select * from jsonb_populate_record(null::`+relation+`, $1::jsonb)`, row)
+			graphRelationshipExec(t, tx, `select set_config('dispatch.backlink_counts_worker', 'off', true);
+				grant insert, delete on public.`+name+` to dispatch_app`)
+			relationshipSetViewer(t, tx, reader)
+			writes := []string{`delete from public.` + name}
 			if name == "backlink_count_epochs" {
-				if !ReadSQLState(err).Is(pgerrcode.RaiseException) {
-					t.Fatalf("the kept-count worker guard answered %v, want SQLSTATE P0001", err)
-				}
-				return
+				writes = append(writes, `insert into public.`+name+` default values`)
 			}
-			if !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
-				t.Fatalf("a request insert into %s answered %v, want SQLSTATE 42501", name, err)
+			for _, write := range writes {
+				if err := pgx.BeginFunc(t.Context(), tx, func(tx pgx.Tx) error {
+					_, err := tx.Exec(t.Context(), write)
+					return err
+				}); !ReadSQLState(err).Is(pgerrcode.RaiseException) {
+					t.Errorf("the guard of the kept counts answered %q with %v, want SQLSTATE P0001", write, err)
+				}
 			}
 		})
 	}

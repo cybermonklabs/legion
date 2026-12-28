@@ -81,7 +81,7 @@ func (s *server) readProjectsV2(r *http.Request, key *string, limit, offset int,
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (projectV2, error) {
+	projects, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (projectV2, error) {
 		var project projectV2
 		var assignee string
 		if err := row.Scan(&project.Key, &project.Name, &project.OpenAsks, &project.GatedSteps, &project.DefaultRepository, &project.ProvenSessions, &project.CreatedAt, &assignee); err != nil {
@@ -94,6 +94,27 @@ func (s *server) readProjectsV2(r *http.Request, key *string, limit, offset int,
 		}
 		return project, nil
 	})
+	if err != nil || !withDefault || len(projects) == 0 {
+		return projects, err
+	}
+	viewer, limited := restrictedPersonViewer(r.Context())
+	if !limited {
+		return projects, nil
+	}
+	filter := namedPeopleFilter{ctx: r.Context(), q: s.deps.Store.Pool, viewer: viewer}
+	for i := range projects {
+		if projects[i].DefaultAssignee == nil {
+			continue
+		}
+		names, err := filter.names(projects[i].Key)
+		if err != nil {
+			return nil, err
+		}
+		if _, known := slices.BinarySearch(names, *projects[i].DefaultAssignee); !known {
+			projects[i].DefaultAssignee = nil
+		}
+	}
+	return projects, nil
 }
 
 func (s *server) listProjectsV2(w http.ResponseWriter, r *http.Request) {

@@ -21,6 +21,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -123,10 +124,7 @@ const changedEmbedderIdentity = "azure:example.services.ai.azure.com/embed-v-5-0
 //     page of embeddings is all-visible.
 //   - third: one row of every third heap page of embeddings updated, then the table analyzed, so
 //     about a third of its pages are not all-visible and its statistics say so, as an ANALYZE
-//     records them between two vacuums of a table the queue keeps writing. INFRA-4241's tester
-//     found an earlier version of this statement, which left the planner free, reading the
-//     unembedded half of the windows by a Seq Scan of embeddings once a third or more of the pages
-//     were not all-visible (dispatch://INFRA-4241/artifact/tester-scale-job-b3756b91-log).
+//     records them between two vacuums of a table the queue keeps writing.
 //   - all: one row of every page updated the same way, then the table analyzed, so no page is
 //     all-visible and its statistics say so.
 //   - stale: embeddings vacuumed, so every page is all-visible again; one row of every even page
@@ -135,19 +133,16 @@ const changedEmbedderIdentity = "azure:example.services.ai.azure.com/embed-v-5-0
 //     all-visible while the statistics still record about half. Autoanalyze waits for a tenth of
 //     the rows to change, and one row of each of half the pages is fewer (97,369 rows against
 //     99,566 at production's size), so a production table can stand so until its next ANALYZE.
-//     Its statistics must record at least laggingVisibleShare of the pages all-visible; an
-//     earlier version of this statement, which read the windows by index-only scans at that
-//     share, fetched every window row from the heap one at a time in this state
-//     (dispatch://INFRA-4241/artifact/tester-r2-job-2f9a6fc1-log).
+//     Its statistics must record at least laggingVisibleShare of the pages all-visible: at that
+//     share the planner can prefer index-only scans of the windows, which fetch every window row
+//     from the heap one at a time in this state.
 //   - embedder: the configured embedder changes to changedEmbedderIdentity, and its pass's
 //     identity step drops every vector another identity made, over every covered kind
 //     (dropForeignVectors over coverageKinds, as runIdentitySteps runs it), so every window row
 //     leaves the embedded half for the other until the queue embeds it again, which takes hours at
-//     production's size; with no ANALYZE after it, so the statistics are the stale state's.
-//     INFRA-4241's tester found an earlier version of this statement, which had the bitmap from
-//     the planner's underestimate of the embedded half, reading the windows in this state through
-//     embeddings_kind_project, with the blank test's regex as the heap scan's filter
-//     (dispatch://INFRA-4241/artifact/tester-r3-job-0ec6b4ad-log).
+//     production's size; with no ANALYZE after it, so the statistics are the stale state's. The
+//     embedded half is empty in it, which the planner can answer by reading the windows through
+//     embeddings_kind_project, with the blank test's regex as the heap scan's filter.
 //   - embedder-analyzed: the same table, then analyzed.
 //
 // From the embedder state on, the statements are compared and timed for the new identity; which
@@ -193,10 +188,7 @@ const coverageVisibleShare = `select case when relpages > 0 then relallvisible::
 // TestCoverageFetchesNoWindowRowByRowWhileTheStatisticsLagTheVisibilityMap are not made unless
 // their statistics record at least this share. The planner prices an index-only scan's heap
 // fetches by that record, so on such a table it takes that share of a window index's rows to be
-// read from the index alone, where every one is fetched from the heap. An earlier version of this
-// statement read each window half by an index-only scan of its own index from this share up, and
-// on such a table fetched every window row from the heap one at a time (planCoverage gives its
-// times, dispatch://INFRA-4241/artifact/tester-r2-job-2f9a6fc1-log).
+// read from the index alone, where every one is fetched from the heap.
 const laggingVisibleShare = 0.3
 
 // coverageWindowIndexes are the two window indexes the recount's window statement reads and the
@@ -243,13 +235,14 @@ func (r countsRun) String() string {
 
 // statePoint is what one state measured at one scale: how many vectors its embedder change
 // dropped (none in a state that changes no embedder); how many of embeddings' pages its
-// statistics record as all-visible, of how many, and that share (coverageVisibleShare); and the
-// whole recount run in it.
+// statistics record as all-visible, of how many, and that share (coverageVisibleShare); the
+// whole recount run in it; and the filtered count read in it (timeFilteredCount).
 type statePoint struct {
 	dropped        int64
 	visible, pages int64
 	share          float64
 	recount        countsRun
+	filtered       time.Duration
 }
 
 // coverageScalePoint is what one scale measured: the corpus's items (every covered kind's, as the
@@ -267,9 +260,11 @@ type coverageScalePoint struct {
 // counts that read every row they count, on a synthetic corpus at each scale
 // DISPATCH_COVERAGE_SCALES names, and judges them against the bounds the counts loop holds them
 // to: it fails when four times the fill at the largest scale passes coverageFillTimeout, or four
-// times the longest whole recount there passes coverageRecountTimeout. The route reads the kept
-// counts and never main's coverage statement (coverageRead), so the route's own time is held
-// elsewhere (TestCoverageReadsTheSameRowsAtTwiceTheCorpus) and not here. It also times the builds of
+// times the longest whole recount there passes coverageRecountTimeout. It times the filtered count
+// (filteredCoverageStatement) in each state too, as the caller who sees every project once one is
+// private, and fails when it passes coverageStatementTimeout at a scale of at most 1, production's
+// size. The kept counts' own read is held elsewhere (TestCoverageReadsTheSameRowsAtTwiceTheCorpus).
+// It also times the builds of
 // the two window indexes (rebuildWindowIndexes), which a deploy of their migrations waits for
 // before it serves. scripts/coverage-scale.sh runs it in a Job of its own, with a Postgres of its
 // own; a pod's test server is too small and too shared for corpora of production's size, and CI
@@ -548,6 +543,8 @@ func measureCoverageAtScale(t *testing.T, admin *pgx.Conn, server string, scale 
 
 		measured.recount = timeCountsRun(t, timer, stage+": the recount", func() error { return counts.recount(ctx) })
 		t.Logf("%s: the whole recount took %s", stage, measured.recount)
+		measured.filtered = timeFilteredCount(t, database, stage, state.identity)
+		t.Logf("%s: the filtered count took %s", stage, inMilliseconds(measured.filtered))
 		_, heads := requireMainsAnswerFor(t, database, stage+", after the recount", state.identity)
 		// No state changes which items there are: updateOneRowOfPages changes no row's answer, and
 		// the embedder change drops vectors, not rows. So the fresh state's report counts every
@@ -567,10 +564,53 @@ func measureCoverageAtScale(t *testing.T, admin *pgx.Conn, server string, scale 
 	}
 	recounts := make([]string, len(scaleStates))
 	for i, state := range scaleStates {
-		recounts[i] = "state " + state.name + " recount " + point.states[i].recount.String()
+		recounts[i] = "state " + state.name + " recount " + point.states[i].recount.String() + ", filtered count " + inMilliseconds(point.states[i].filtered)
 	}
 	fmt.Printf("coverage-scale: scale %s, %d items: fill %s; %s\n", scale.text, point.items, point.fill, strings.Join(recounts, "; "))
 	return point
+}
+
+// filteredCountProjects is how many projects the caller of the timed filtered count sees. The
+// corpus's own comes last, so row security compares every counted row with each of them.
+const filteredCountProjects = 50
+
+// timeFilteredCount answers how long the filtered count takes for a caller who sees every project,
+// read after main's statement has read the same rows in the same snapshot, whose answer it must
+// repeat, and logs its analyzed plan.
+func timeFilteredCount(t *testing.T, database *store.Store, stage, identity string) time.Duration {
+	t.Helper()
+	tx := beginSnapshot(t, database)
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	mustExec(t, tx, `set local statement_timeout = 0`)
+	want, _ := mainRouteRowsOf(t, tx, identity)
+	viewer := store.Viewer{Person: "corpus", Open: true}
+	for n := 1; n < filteredCountProjects; n++ {
+		viewer.Sees = append(viewer.Sees, "OTHER"+strconv.Itoa(n))
+	}
+	viewer.Sees = append(viewer.Sees, "CORPUS")
+	var took time.Duration
+	got, _ := callerRowsOf(t, tx, viewer, identity, func(ctx context.Context, tx pgx.Tx, identity string) (model.SearchCoverage, error) {
+		started := time.Now()
+		report, err := readFilteredCoverage(ctx, tx, identity)
+		took = time.Since(started)
+		return report, err
+	})
+	if !slices.Equal(got, want) {
+		t.Errorf("%s: the filtered count differs from main's statement:\n  %s\nmain's:\n  %s", stage, strings.Join(got, "\n  "), strings.Join(want, "\n  "))
+	}
+	inSavepoint(t, tx, func(savepoint pgx.Tx) {
+		becomeCaller(t, savepoint, viewer)
+		rows, err := savepoint.Query(t.Context(), `explain (analyze, buffers) `+filteredCoverageStatement, identity)
+		if err != nil {
+			t.Fatalf("%s: explain the filtered count: %v", stage, err)
+		}
+		plan, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("%s: read the filtered count's plan: %v", stage, err)
+		}
+		t.Logf("%s: the filtered count's plan:\n%s", stage, strings.Join(plan, "\n"))
+	})
+	return took
 }
 
 // rebuildWindowIndexes drops the two window indexes the corpus script built and builds each again
@@ -1018,6 +1058,14 @@ func judgeCoverageScale(t *testing.T, scales []coverageScale, points []coverageS
 		failures = append(failures, fmt.Sprintf("four times the longest whole recount at scale %s, %s in state %s, passes coverageRecountTimeout, %v",
 			largest.scale.text, inMilliseconds(4*longest), longestState, recountBound))
 	}
+	for _, point := range points {
+		for i, state := range scaleStates {
+			if filtered := point.states[i].filtered; point.scale.value <= 1 && filtered > coverageStatementTimeout {
+				failures = append(failures, fmt.Sprintf("the filtered count at scale %s, %s in state %s, passes coverageStatementTimeout, %v",
+					point.scale.text, inMilliseconds(filtered), state.name, coverageStatementTimeout))
+			}
+		}
+	}
 
 	builds := make([]string, 0, len(coverageWindowIndexes))
 	for i, window := range coverageWindowIndexes {
@@ -1037,8 +1085,8 @@ func judgeCoverageScale(t *testing.T, scales []coverageScale, points []coverageS
 		if state.changeEmbedder {
 			summary += fmt.Sprintf("%d and %d vectors dropped for %s, ", a.dropped, b.dropped, state.identity)
 		}
-		summary += fmt.Sprintf("statistics recording %.3f and %.3f of the pages all-visible, whole recount %s and %s",
-			a.share, b.share, inMilliseconds(a.recount.whole), inMilliseconds(b.recount.whole))
+		summary += fmt.Sprintf("statistics recording %.3f and %.3f of the pages all-visible, filtered count %s and %s against coverageStatementTimeout %v, whole recount %s and %s",
+			a.share, b.share, inMilliseconds(a.filtered), inMilliseconds(b.filtered), coverageStatementTimeout, inMilliseconds(a.recount.whole), inMilliseconds(b.recount.whole))
 		t1, t2 := float64(a.recount.whole), float64(b.recount.whole)
 		if !(s2 > s1) || !(t2 > t1) {
 			states = append(states, summary+", no fit: the whole recount does not grow")

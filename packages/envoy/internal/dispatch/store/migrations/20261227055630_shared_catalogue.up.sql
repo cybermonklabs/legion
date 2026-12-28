@@ -7,9 +7,9 @@ as $$
   with entries as materialized (
     select n.id from public.graph_nodes n
     where n.kind = 'lens_kind' and n.state <> 'gone' and n.owner = 'deployment' and n.subject_project is null
-      and n.project_key is null and n.parties is null and n.visibility <> 'author' and n.reader_person is null
+      and n.project_key is null and n.parties is null and n.visibility <> 'author'
       and n.target_project_keys = '{}' and not n.target_owner_required
-      and n.copied_project_keys = '{}' and not n.copied_owner_required and n.copied_reader_people = '{}'
+      and n.copied_project_keys = '{}' and not n.copied_owner_required
   ), sources as (
     select distinct n.id from entries
     cross join lateral (
@@ -21,9 +21,9 @@ as $$
     ) named
     join public.graph_nodes n on n.kind = 'constraint' and n.id = named.to_id
     where named.asserted and n.state <> 'gone' and n.owner = 'deployment' and n.subject_project is null
-      and n.project_key is null and n.parties is null and n.visibility <> 'author' and n.reader_person is null
+      and n.project_key is null and n.parties is null and n.visibility <> 'author'
       and n.target_project_keys = '{}' and not n.target_owner_required
-      and n.copied_project_keys = '{}' and not n.copied_owner_required and n.copied_reader_people = '{}'
+      and n.copied_project_keys = '{}' and not n.copied_owner_required
   )
   select array(select 'lens_kind/' || id from entries union all select 'constraint/' || id from sources)
 $$;
@@ -36,7 +36,7 @@ set search_path = pg_catalog, public, pg_temp
 as $$
   with shared as materialized (
     select named.address, split_part(named.address, '/', 1) as kind, split_part(named.address, '/', 2) as id
-    from unnest(public.dispatch_shared_catalogue()) as named(address)
+    from unnest((select public.dispatch_shared_catalogue())) as named(address)
   ), newest as (
     select word.* from shared
     cross join lateral (
@@ -57,8 +57,8 @@ as $$
     where shared.kind = 'lens_kind' and exists (select from shared source where source.address = 'constraint/' || named.to_id)
   )
   select array(select newest.seq from newest where newest.asserted and newest.owner = 'deployment' and newest.project_key is null
-    and newest.reader_person is null and newest.target_project_keys = '{}'
-    and newest.copied_project_keys = '{}' and not newest.copied_owner_required and newest.copied_reader_people = '{}')
+    and newest.target_project_keys = '{}'
+    and newest.copied_project_keys = '{}' and not newest.copied_owner_required)
 $$;
 revoke all on function public.dispatch_shared_catalogue_tuples() from public;
 grant execute on function public.dispatch_shared_catalogue_tuples() to dispatch_app;

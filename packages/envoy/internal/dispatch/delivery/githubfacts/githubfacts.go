@@ -24,7 +24,7 @@ import (
 // read as the caller whose viewer the context carries and at the grants of its own snapshot. What
 // only the server may read, whether the CI record serves and whether it is whole, is read there as
 // the tables' owner and answers no content (OwnerReadsGitHubFactSettings,
-// OwnerReadsGitHubFactIntegrity).
+// OwnerReadsGitHubFactIntegrity, OwnerReadsCILaneEvidence).
 type Store struct {
 	DB *store.Pool
 }

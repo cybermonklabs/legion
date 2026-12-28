@@ -734,7 +734,12 @@ func TestAMarkAllOverTwoProjectsTakesTheirLocksInLockKeyOrder(t *testing.T) {
 
 type batchStatementTrace struct{ *statementTrace }
 
-func (batchStatementTrace) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+func (b batchStatementTrace) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, queued := range data.Batch.QueuedQueries {
+		b.events = append(b.events, statementTraceEvent{pid: conn.PgConn().PID(), sql: queued.SQL})
+	}
 	return ctx
 }
 

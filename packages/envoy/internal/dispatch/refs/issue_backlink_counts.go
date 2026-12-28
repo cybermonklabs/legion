@@ -21,25 +21,13 @@ func issueItemBlocksArm(kind ItemKind, target backlinkTarget, exclude string) st
 	) r`
 }
 
-// issueItemBlocksVisibility is VisibleKind of each link's block, asked once for all the links. The join to current_blocks
-// reads each block under its own policy, so what is left of the source test is the block's item.
+// issueItemBlocksVisibility is unreservedKind of each link's block, asked once for all the links.
 func issueItemBlocksVisibility(kind ItemKind) string {
-	tables, _ := kind.tables()
 	blockKind := kind.BlockKind()
-	block, _ := registered(blockKind)
-	return `(case when current_user = 'dispatch_app' then
-		(` + viewerSeesEveryProject + ` or r.` + tables.item + ` in (select source.id from ` + tables.items + ` source
-			where source.id = any(array(select distinct ` + tables.item + ` from links))))
-		and (r.from_node in (select held.id from graph_nodes held
-				where held.kind = '` + blockKind + `' and held.id = any(array(select from_node from links))
-				and ` + VisibilityMarker + blockKind + ` */` + visibleHeldRow("held", block.visibility.compares.authorIs("held", backlinkSeen)) + `)
-			or r.from_node not in (select recorded.id
-				from public.dispatch_graph_nodes_recorded('` + blockKind + `', array(select from_node from links)) recorded))
-		else r.from_node not in (select hidden.id from graph_nodes hidden
+	return `r.from_node not in (select hidden.id from graph_nodes hidden
 			where hidden.kind = '` + blockKind + `' and ` + MayBeRefusedRow(blockKind, "hidden") + `
-			and not (` + VisibleKindRow(blockKind, "hidden", backlinkSeen) + `)
-			and hidden.id = any(array(select from_node from links)))
-		end)`
+			and not (` + unreservedKindRow(blockKind, "hidden", backlinkSeen) + `)
+			and hidden.id = any(array(select from_node from links)))`
 }
 
 func heldIssueMentionsArm(target backlinkTarget, exclude string) string {
@@ -63,5 +51,5 @@ func heldIssueMentionsArm(target backlinkTarget, exclude string) string {
 	)
 	offset 0`
 	return `select r.to_id from (` + rows + `) r where ` +
-		VisibleEnd(refsSources, `r.from_kind`, `r.from_id`, false, backlinkSeen)
+		refsSourceSeen()
 }

@@ -40,6 +40,8 @@ var Writers = map[string][]string{
 	"internal/dispatch/delivery/ci_event_intake_gaps.go": {"ci_event_gaps", "ci_event_positions"},
 
 	"internal/dispatch/cievents/cieventstest/cieventstest.go": {"ci_lane_controls"},
+	"internal/dispatch/store/storedrowstest/relations.go":     {"ci_check_runs", "ci_check_suites", "ci_commit_statuses", "ci_workflow_jobs", "ci_workflow_runs"},
+	"internal/dispatch/store/storetest/request_calls.go":      {"ci_event_held", "ci_lane_controls", "ci_lane_covers"},
 }
 
 var write = regexp.MustCompile(`\b(?:insert into|update|delete from|merge into|copy|truncate)\s+(?:(?:table|only)\s+)*` +

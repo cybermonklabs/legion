@@ -97,13 +97,7 @@ func (stream *issueStream) run(ctx context.Context, bound time.Duration) (string
 		}
 		release()
 	}()
-
-	ctx, _, err = snapshotViewerOf(ctx, tx)
-	if err != nil {
-		return accesslog.StreamEndDatabase, err
-	}
-	listing, err := listingForReader(ctx, stream.listing)
-	if err != nil {
+	if ctx, _, err = snapshotViewerOf(ctx, tx); err != nil {
 		return accesslog.StreamEndDatabase, err
 	}
 	statementBound := cmp.Or(stream.s.issueStreamStatementTimeout, defaultIssueStreamStatementTimeout)
@@ -112,7 +106,7 @@ func (stream *issueStream) run(ctx context.Context, bound time.Duration) (string
 		"select set_config('cursor_tuple_fraction', '1', true), set_config('statement_timeout', $1, true), set_config('idle_in_transaction_session_timeout', $2, true), set_config('work_mem', '"+issueStreamWorkMem+"', true)",
 		fmt.Sprintf("%dms", wholeMilliseconds(statementBound)), fmt.Sprintf("%dms", wholeMilliseconds(bound)))
 	store.QueueExec(batch, "declare the cursor of a streamed issue listing",
-		"declare "+issueStreamCursor+" no scroll cursor for "+listing, stream.arguments...)
+		"declare "+issueStreamCursor+" no scroll cursor for "+stream.listing, stream.arguments...)
 	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return accesslog.StreamEndDatabase, err
 	}
@@ -137,6 +131,9 @@ func (stream *issueStream) run(ctx context.Context, bound time.Duration) (string
 			stream.line.RowsAfterFirstByte()
 		}
 		if err := projectIssueSummaries(ctx, tx, issues); err != nil {
+			return accesslog.StreamEndDatabase, err
+		}
+		if err := hideIssueActs(ctx, tx, issues); err != nil {
 			return accesslog.StreamEndDatabase, err
 		}
 		stream.s.shapeComponentsReasons(shapingRequest, issues)
@@ -210,10 +207,19 @@ func (stream *issueStream) write(ctx context.Context, issues []displaymodel.Issu
 			stream.block.WriteByte('[')
 			stream.opened = true
 		}
+		start := stream.block.Len()
 		if err := stream.encoder.Encode(issues[index]); err != nil {
 			return fmt.Errorf("encode the issue %s of a streamed listing: %w", issues[index].Key, err)
 		}
 		stream.block.Truncate(stream.block.Len() - 1)
+		redacted, changed, err := redactHiddenActors(ctx, stream.block.Bytes()[start:])
+		if err != nil {
+			return fmt.Errorf("hide the session actors of the issue %s of a streamed listing: %w", issues[index].Key, err)
+		}
+		if changed {
+			stream.block.Truncate(start)
+			stream.block.Write(redacted)
+		}
 	}
 	switch {
 	case !last:
@@ -229,6 +235,7 @@ func (stream *issueStream) write(ctx context.Context, issues []displaymodel.Issu
 		return err
 	}
 	if !stream.began {
+		passProjectedAnswer(stream.w)
 		stream.w.Header().Set("Content-Type", "application/json")
 		stream.w.WriteHeader(http.StatusOK)
 		stream.began = true

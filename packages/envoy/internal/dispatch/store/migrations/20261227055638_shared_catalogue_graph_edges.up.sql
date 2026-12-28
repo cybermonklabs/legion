@@ -282,7 +282,8 @@ where
       join message_blocks source_row on source_row.node_id = source_key.key
       join messages source_parent on source_parent.id = source_row.message_id offset 0)
     else true end)
-  and coalesce((select true from (
+  -- The role test stands before the lookup, or a server that works as the owner reads graph_nodes for every edge.
+  and (current_user <> 'dispatch_app' or coalesce((select true from (
     select (case g.from_kind when 'lens_block' then 'block' else g.from_kind end) as kind,
       case g.from_kind when 'artifact' then coalesce(
         case when g.kind = 'changed_by_run' then (
@@ -295,7 +296,6 @@ where
         ) artifact_key join artifacts store_artifact on store_artifact.id = artifact_key.id))
         else g.from_id end as id offset 0
   ) endpoint_key join graph_nodes endpoint on endpoint.kind = endpoint_key.kind and endpoint.id = endpoint_key.id),
-    current_user <> 'dispatch_app' or (
       ((select public.dispatch_viewer_reads_every_project())
         or (case g.from_kind when 'lens_block' then 'block' else g.from_kind end) in
           ('issue', 'artifact', 'ask', 'comment', 'message', 'component', 'result',
@@ -371,10 +371,9 @@ where
       join message_blocks source_row on source_row.node_id = source_key.key
       join messages source_parent on source_parent.id = source_row.message_id offset 0)
     else true end)
-  and coalesce((select true from (
+  and (current_user <> 'dispatch_app' or coalesce((select true from (
     select (case g.to_kind when 'lens_block' then 'block' else g.to_kind end) as kind, g.to_id as id offset 0
   ) endpoint_key join graph_nodes endpoint on endpoint.kind = endpoint_key.kind and endpoint.id = endpoint_key.id),
-    current_user <> 'dispatch_app' or (
       ((select public.dispatch_viewer_reads_every_project())
         or (case g.to_kind when 'lens_block' then 'block' else g.to_kind end) in
           ('issue', 'artifact', 'ask', 'comment', 'message', 'component', 'result',

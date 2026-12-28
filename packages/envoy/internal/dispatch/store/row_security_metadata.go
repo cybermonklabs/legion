@@ -111,9 +111,6 @@ func RowSecurityMetadataFor(classes RowSecurityList, table string) (RowSecurityM
 	if entry.HasTargets() {
 		metadata.CopyColumns = []string{"copied_project_keys", "copied_owner_required", "copied_parties"}
 	}
-	if entry.Reader {
-		metadata.CopyColumns = append(metadata.CopyColumns, "copied_reader_people")
-	}
 	if !entry.Keyed() {
 		metadata.Placement = RowSecurityPlacement{
 			RowProject:         "null::text",
@@ -133,15 +130,6 @@ func RowSecurityMetadataFor(classes RowSecurityList, table string) (RowSecurityM
 		if table == "going_request_sources" || table == "going_request_posts" || table == "going_events" {
 			metadata.Complete = "(" + metadata.Complete + ") and (copied_project_keys is not null and array_position(copied_project_keys, null) is null)"
 		}
-	}
-	if entry.RetainedComment {
-		if complete, found := RowSecurityRetainedCommentComplete(table); found {
-			metadata.Complete = complete
-		}
-	}
-	if table == "search_term_queue" && entry.Class == RowSecurityLink && entry.EachTarget && entry.Reader {
-		metadata.Complete = "(" + metadata.Complete + ") and (" + searchTermQueueCompleteSQL() + ")"
-		metadata.CopyColumns = nil
 	}
 	expected, err := classes.keysOfRow(table, false)
 	if err != nil {
@@ -176,6 +164,9 @@ func (l RowSecurityList) placementOfRow(name string) RowSecurityPlacement {
 }
 
 func searchRecordMetadata(classes RowSecurityList, table string) RowSecurityMetadata {
+	// A record keeps the project that its session had when the record was written, so for a session placed later this
+	// policy alone is wider than the search-records route, which asks for the session as it is now. Every other
+	// request statement on search_records names one record by its id and gives none of its words.
 	readPolicy := searchRecordPredicate("", RowSecurityViewer{
 		Projects: "(select public.dispatch_viewer_projects())",
 		Open:     "(select public.dispatch_viewer_open())",
@@ -199,7 +190,10 @@ func searchRecordMetadata(classes RowSecurityList, table string) RowSecurityMeta
 				` case when t.caller_kind = 'session' then 'session:' || t.caller_id` +
 				` when t.caller_kind in ('user', 'token') or (t.caller_kind = 'broker-token' and t.caller_id not like 'service:%' and t.caller_id not like 'ci-results:%')` +
 				` then 'person:' || public.user_threads_login(t.caller_id) else 'deployment' end as key_maker_key,` +
-				` case when t.caller_kind = 'session' then (select s.project_key from public.agent_sessions s where s.id = t.caller_id) end as key_maker_project_key`,
+				` case when t.caller_kind = 'session' then case` +
+				` when t.filter_project_keys is null or t.filter_projects_truncated is null or t.maker_key is null` +
+				` then (select s.project_key from public.agent_sessions s where s.id = t.caller_id)` +
+				` else t.maker_project_key end end as key_maker_project_key`,
 			Placement: RowSecurityPlacement{
 				RowProject:         "null::text",
 				WriterDecides:      "false",
@@ -232,7 +226,7 @@ func searchRecordMetadata(classes RowSecurityList, table string) RowSecurityMeta
 		},
 		Policies: []RowSecurityPolicy{
 			{Name: "dispatch_search_opened_hits_read", Command: "SELECT", Permissive: true, Roles: []string{"dispatch_app"}, Using: readPolicy},
-			{Name: "dispatch_search_opened_hits_insert", Command: "INSERT", Permissive: true, Roles: []string{"dispatch_app"}, WithCheck: `exists (select from public.search_records r where r.id = search_id) and (maker_key = 'person:' || (select public.dispatch_viewer_person()) or maker_key = 'session:' || (select public.dispatch_viewer_session()))`},
+			{Name: "dispatch_search_opened_hits_insert", Command: "INSERT", Permissive: true, Roles: []string{"dispatch_app"}, WithCheck: `exists (select from public.search_records r where r.id = search_id) and (maker_key = 'person:' || (select public.dispatch_viewer_person()) or maker_key = 'session:' || (select public.dispatch_viewer_session()) or maker_key is null and ` + fullMemberOfEveryProject + `)`},
 			{Name: "dispatch_search_opened_hits_others", Command: "ALL", Permissive: true, Roles: []string{"public"}, Using: "not (select public.dispatch_request_role())", WithCheck: "not (select public.dispatch_request_role())"},
 		},
 	}

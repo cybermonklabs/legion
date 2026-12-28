@@ -134,7 +134,7 @@ func repairUndeliveredMark(ctx context.Context, tx pgx.Tx, message string) (reso
 		return false, false, nil
 	}
 	_, noteComplete, _ := RowSecurityKeyCheck(RowSecurityClasses, "outbox_role_undelivered_notes")
-	rows, err := tx.Query(ctx, `select event_id, role, issue_key, (`+noteComplete+`) is true and copied_reader_people is not null
+	rows, err := tx.Query(ctx, `select event_id, role, issue_key, (`+noteComplete+`) is true and copied_project_keys is not null
 		from public.outbox_role_undelivered_notes where message_id = $1::uuid order by event_id, role for no key update nowait`, message)
 	if err != nil {
 		return false, false, err
@@ -175,7 +175,7 @@ func repairUndeliveredMark(ctx context.Context, tx pgx.Tx, message string) (reso
 		return false, false, nil
 	}
 	_, eventComplete, _ := RowSecurityKeyCheck(RowSecurityClasses, "events")
-	rows, err = tx.Query(ctx, `select id, (`+eventComplete+`) is true and copied_reader_people is not null,
+	rows, err = tx.Query(ctx, `select id, (`+eventComplete+`) is true and copied_project_keys is not null,
 		issue_key = $2 or (issue_key is null and exists (select from public.artifacts a where a.id = events.artifact_id and a.issue_key = $2))
 		from public.events where id = any($1::bigint[]) order by id`, ids, *issue)
 	if err != nil {

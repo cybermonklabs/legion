@@ -39,10 +39,9 @@ func TestTheStatusCommentFunctionGivesTheRowsItsPolicyAdmits(t *testing.T) {
 		viewer Viewer
 		want   []string
 	}{
-		{"a full member of the private project", Viewer{Sees: []string{"SEEDA", "SEEDB"}, Person: "dave", Open: true}, []string{"copied", "hidden", "open", "owned", "unfilled"}},
-		{"a full member outside it", Viewer{Sees: []string{"SEEDA"}, Person: "dave", Open: true}, []string{"open", "owned", "unfilled"}},
+		{"a full member of the private project", Viewer{Sees: []string{"SEEDA", "SEEDB"}, Person: "dave", Open: true}, []string{"hidden", "open", "unfilled"}},
+		{"a full member outside it", Viewer{Sees: []string{"SEEDA"}, Person: "dave", Open: true}, []string{"open", "unfilled"}},
 		{"a limited member", Viewer{Sees: []string{"SEEDA"}, Person: "dave"}, []string{"open"}},
-		{"the reader of a reserved item", Viewer{Sees: []string{"SEEDA"}, Person: "carol"}, []string{"open", "owned", "reserved"}},
 		{"a session of the private project", Viewer{Sees: []string{"SEEDB"}, Session: "status-comment-session"}, []string{"hidden"}},
 		{"no viewer", Viewer{}, nil},
 	} {
@@ -63,6 +62,7 @@ func TestTheStatusCommentFunctionGivesDispatchsOwnBodiesAsWritten(t *testing.T) 
 	t.Parallel()
 	database := openTestStore(t)
 	seedContentProjects(t, database)
+	changeRow(t, database, `update projects set visibility = 'private' where key = 'SEEDB'`)
 	const (
 		kept    = "a7200000-0000-4000-8000-000000000001"
 		deleted = "a7200000-0000-4000-8000-000000000002"
@@ -143,9 +143,5 @@ func TestOnlyARequestAndTheOwnerRunTheStatusCommentFunction(t *testing.T) {
 }
 
 func TestStatusCommentMigrationMatchesItsGenerator(t *testing.T) {
-	up, err := RowSecurityStatusCommentsSQL(RowSecurityClasses)
-	if err != nil {
-		t.Fatal(err)
-	}
-	requireJoinedInstall(t, up, RowSecurityStatusCommentsDownSQL())
+	matchContentReaders(t, "20261227103000_status_comments", RowSecurityStatusCommentsSQL, RowSecurityStatusCommentsDownSQL())
 }

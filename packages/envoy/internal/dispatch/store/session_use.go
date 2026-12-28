@@ -54,13 +54,16 @@ type SessionUse struct {
 // RecordSessionUse records use in the session's row of agent_sessions, and makes the row at the
 // session's first use. The first credential that is held to one project gives the session that
 // project for good: a broker token of one project, or a token of a limited member whose list names
-// one. A limited member's personal token gives it only while that member is the session's only user.
+// one. A limited member's personal token gives it only while that member is the session's only user,
+// and after the first use only where dispatch_session_reader_person says so: the row can miss a use
+// from before it was made.
 // The row names the only person whose credentials used the session, and nobody once another person's
 // credential, or one of no person, has, or where Dispatch held writes or an owner of the session
 // before the row.
 //
 // It answers false while a later identical use can still place the session: its project may not
-// exist yet, or its only project is not held until the person becomes a limited member.
+// exist yet, its only project is not held until the person becomes a limited member, or nothing
+// proves yet that the person is the session's only user.
 //
 // Every write that names a session with no row waits for that session's first use, and a process that hangs ends
 // nothing itself. So Postgres ends the transaction of a use after at most 5 seconds and closes its connection, and
@@ -115,6 +118,11 @@ func recordSessionUseIn(ctx context.Context, tx pgx.Tx, use SessionUse) (bool, e
 	return settled, nil
 }
 
+// laterUsePlaces is whether the credential c gives its project to held, a session that has a row. Only a
+// limited member's personal token rests on the session's person, so the condition asks the history for it alone.
+const laterUsePlaces = `c.project is not null and (c.broker or held.person = c.person
+	and public.dispatch_session_reader_person(held.person, held.first_at, held.seen_before) is not null)`
+
 const recordSessionUse = `
 	with credential as (
 		select nullif($2::text, '') as person, $5::boolean as broker, $4::text[] as projects, held.project as named,
@@ -137,12 +145,12 @@ const recordSessionUse = `
 		cross join lateral (select case when c.broker or (first_use.is_first and c.person is not null) then c.project end as project) placed
 		on conflict (id) do update set
 			person = case when held.person = $2::text then held.person end,
-			project_key = coalesce(held.project_key, (select c.project from credential c where c.broker or held.person = c.person)),
-			placed_by_broker = coalesce(held.placed_by_broker, (select c.broker from credential c where c.project is not null and (c.broker or held.person = c.person))),
+			project_key = coalesce(held.project_key, (select c.project from credential c where ` + laterUsePlaces + `)),
+			placed_by_broker = coalesce(held.placed_by_broker, (select c.broker from credential c where ` + laterUsePlaces + `)),
 			target_project_keys = array(select distinct listed from unnest(held.target_project_keys || $4::text[]) listed order by listed)
 		where held.person <> $2::text
 			or not held.target_project_keys @> $4::text[]
-			or held.project_key is null and exists (select from credential c where c.project is not null and (c.broker or held.person = c.person))
+			or held.project_key is null and exists (select from credential c where ` + laterUsePlaces + `)
 		returning project_key, person
 	)
 	select coalesce(

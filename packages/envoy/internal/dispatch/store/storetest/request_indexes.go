@@ -185,7 +185,29 @@ func (r indexReport) skips() int {
 
 type indexException struct{ table, function, reason, sizeBound string }
 
-var indexExceptions = []indexException{
+var indexExceptions = append(repositoryListReads(), []indexException{
+	{table: "projects", function: "dispatch_viewer_sees_every_project", reason: "deciding whether a reader sees every project reads every project", sizeBound: "one row per project, created by a person"},
+	{table: "project_privacy_preparations", function: "request_pull_request_item_claim_marks", reason: "asks dispatch_privacy_active whether something is private", sizeBound: "one row per change of a project to private, asked by a person"},
+	{table: "people", function: "request_pull_request_item_claim_marks", reason: "while nothing is private, a restricted member decides whether the marks matter", sizeBound: "one row per person who signed in"},
+	{table: "projects", function: "dispatch_search_sees_every_project", reason: "deciding whether a reader sees every project reads every project", sizeBound: "one row per project, created by a person"},
+	{table: "projects", function: "dispatch_projects_cover_all", reason: "deciding whether a list of projects covers every project reads every project", sizeBound: "one row per project, created by a person"},
+	{table: "projects", function: "dispatch_viewer_projects", reason: "while nothing is private, the projects of an open viewer are every project", sizeBound: "one row per project, created by a person"},
+	{table: "project_privacy_preparations", function: "dispatch_privacy_active", reason: "the newest preparation of each project decides whether something is private", sizeBound: "one row per change of a project to private, asked by a person"},
+	{table: "project_privacy_preparations", function: "dispatch_viewer_projects", reason: "asks dispatch_privacy_active whether something is private", sizeBound: "one row per change of a project to private, asked by a person"},
+	{table: "project_privacy_preparations", function: "dispatch_search_coverage", reason: "asks dispatch_privacy_active whether something is private", sizeBound: "one row per change of a project to private, asked by a person"},
+	{table: "project_privacy_preparations", function: "dispatch_every_search_item_readable", reason: "asks dispatch_privacy_active whether something is private", sizeBound: "one row per change of a project to private, asked by a person"},
+	{table: "projects", function: "dispatch_search_items", reason: "asks dispatch_search_sees_every_project whether the reader sees every project", sizeBound: "one row per project, created by a person"},
+	{table: "projects", function: "dispatch_search_builtin_candidates", reason: "asks dispatch_search_sees_every_project whether the reader sees every project", sizeBound: "one row per project, created by a person"},
+	{table: "projects", function: "dispatch_search_items_terms", reason: "asks dispatch_search_sees_every_project whether the reader sees every project", sizeBound: "one row per project, created by a person"},
+	{table: "projects", function: "dispatch_comment_search_keys", reason: "asks dispatch_search_sees_every_project whether the reader sees every project", sizeBound: "one row per project, created by a person"},
+	{table: "projects", function: "dispatch_search_term_counts", reason: "asks dispatch_search_sees_every_project whether the reader sees every project", sizeBound: "one row per project, created by a person"},
+	{table: "search_term_queue", function: "dispatch_search_term_counts",
+		reason:    "judges each queued write by the queue's policy, for which no index serves, and only while a project is private or a member is limited",
+		sizeBound: "the writes since the last refresh, which runs every ten minutes; in a pod with a build beside it, 1,000 rows took 17 ms and 20,000 rows 240 ms, and the related check has 5 s"},
+	{table: "projects", function: "dispatch_search_condition_words", reason: "asks dispatch_search_sees_every_project whether the reader sees every project", sizeBound: "one row per project, created by a person"},
+	{table: "projects", function: "dispatch_search_coverage", reason: "asks dispatch_search_sees_every_project whether the reader sees every project", sizeBound: "one row per project, created by a person"},
+	{table: "search_coverage_counts", function: "dispatch_search_coverage", reason: "sums every stored coverage count, as main does", sizeBound: "one row per kind, model and state"},
+	{table: "search_coverage_deltas", function: "dispatch_search_coverage", reason: "sums stored coverage deltas under its statement limit, as main does", sizeBound: "limit 100001 in the statement"},
 	{
 		table: "backlink_pending", function: "dispatch_kept_ask_counts_v1",
 		reason:    "it reads the whole list of pending changes on purpose, to see whether one of them reaches the ask",
@@ -196,6 +218,28 @@ var indexExceptions = []indexException{
 		reason:    "it asks whether the reader sees every project, so it compares each one",
 		sizeBound: "one row for each project",
 	},
+}...)
+
+// repositoryListReads are the whole reads of the two repository lists and of the admissions, which ask by the same links,
+// each of a table or of a partial index with few rows. A statement asks once, only while a project is private.
+func repositoryListReads() []indexException {
+	var reads []indexException
+	for table, bound := range map[string]string{
+		"architecture_sources":       "one row per source of a project, added by a person",
+		"merge_bot_staging_left":     "the departures that nobody was told of, which merge_bot_staging_left_untold holds",
+		"merge_bot_stagings":         "the batches with a member that nobody was told of, which merge_bot_stagings_untold_members holds",
+		"merge_window_stack_lending": "one row per stack that lends its rank at present",
+		"projects":                   "one row per project, created by a person",
+		"pull_request_closes":        "the closes that have not ended, which pull_request_closes_unfinished holds",
+		"spec_sources":               "one row per source of a project, added by a person",
+	} {
+		for _, function := range []string{
+			"dispatch_viewer_closed_repositories", "dispatch_viewer_hidden_named_repositories", "pull_request_item_admission", "pull_request_items_admission",
+		} {
+			reads = append(reads, indexException{table: table, function: function, reason: "it compares each repository that a project names", sizeBound: bound})
+		}
+	}
+	return reads
 }
 
 func checkExceptions(exceptions []indexException) error {

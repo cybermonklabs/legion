@@ -34,6 +34,10 @@
 --
 -- The release before this one names its columns in every write and reads only the old tables, so it
 -- serves beside this one. The old tables stay; rolling back is an image rollback alone.
+lock table only delivery_pull_requests in access exclusive mode nowait;
+lock table only deploys, only pull_request_deploys, only merge_bot_judgements, only merge_bot_outcome_claims,
+    only merge_bot_staging_claims, only merge_bot_tree_claims, only merge_window_queues, only merge_bot_queue_reads
+in share row exclusive mode nowait;
 alter table delivery_pull_requests
     add column deploy_id bigint,
     add column deploy_merge_sha text,
@@ -52,8 +56,6 @@ create table merge_bot_marks (
     check ((kind = 'judgement') = (judgement is not null)),
     check ((kind = 'judgement') = (claimed_at is null))
 );
-
-alter table merge_bot_queue_reads add column entries jsonb;
 
 create function delivery_mirror_deploy() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
@@ -264,7 +266,7 @@ language plpgsql security definer set search_path = pg_catalog, public, pg_temp 
 declare
     ignored constant text[] := array['updated_at', 'attribution_checked_at', 'facts_refused_at', 'attribution_tried_at',
         'attribution_gone_since', 'attribution_retry_after', 'deploy_id', 'deploy_merge_sha', 'deploy_attributed_at',
-        'project_key', 'owner', 'parties', 'target_project_key'];
+        'project_key', 'owner', 'parties'];
 begin
     if tg_op = 'INSERT' then
         perform delivery_change_log('pull_request', null, new.repo, new.number::text, null, new.merged_at);
@@ -280,7 +282,7 @@ create or replace function delivery_runs_changed() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
     ignored constant text[] := array['jobs_complete', 'jobs_final_attempt', 'jobs_final_digest',
-        'project_key', 'owner', 'parties', 'target_project_key'];
+        'project_key', 'owner', 'parties'];
 begin
     if tg_op = 'INSERT' then
         perform delivery_change_log('run', new.kind, new.repo, new.run_id::text, null, greatest(new.head_commit_at, new.started_at));
@@ -296,7 +298,7 @@ end $$;
 create or replace function delivery_run_jobs_changed() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
-    ignored constant text[] := array['project_key', 'owner', 'parties', 'target_project_key'];
+    ignored constant text[] := array['project_key', 'owner', 'parties'];
     r record;
     v_kind text;
     v_t timestamptz;
@@ -338,7 +340,6 @@ begin
             on public.delivery_pull_requests to dispatch_reader;
         grant select (repo, kind, judgement, claimed_at, half_cursor_at, half_cursor_id, half_cursor_ordinal)
             on public.merge_bot_marks to dispatch_reader;
-        grant select (entries) on public.merge_bot_queue_reads to dispatch_reader;
     end if;
 end
 $$;

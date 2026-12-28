@@ -2,13 +2,14 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -90,52 +91,113 @@ func TestAKeyFillReportsOneRowThatCannotFit(t *testing.T) {
 	clock := clocktest.New(time.Unix(0, 0))
 	clock.MoveAtEachArm(t)
 	database.locking.Clock = clock
-	changeRow(t, database, `create table unfit_block(id int primary key, touched boolean not null default false);
-		insert into unfit_block (id) select n from generate_series(1, 5) n`)
-	const unfit = int32(3)
-	var place blockPlace
-	var batches [][]int32
+	changeRow(t, database, `create table unfit_block(id int); insert into unfit_block values(1)`)
+	attempts := 0
 	err := database.walkBlocks(ctx, blockWalk{
-		over:      "unfit_block",
-		load:      func(context.Context, pgx.Tx) (blockPlace, error) { return place, nil },
-		committed: func(reached blockPlace) { place = reached },
-		run: func(ctx context.Context, tx pgx.Tx, first, past string) (stale int64, err error) {
-			var ids []int32
-			if err := tx.QueryRow(ctx, `select coalesce(array_agg(id order by ctid), '{}') from unfit_block
-				where ctid >= $1::tid and ctid < $2::tid and not touched`, first, past).Scan(&ids); err != nil {
-				return 0, err
-			}
-			batches = append(batches, ids)
-			switch {
-			case !slices.Contains(ids, unfit):
-				err = tx.QueryRow(ctx, `with changed as (update unfit_block set touched = true
-					where ctid >= $1::tid and ctid < $2::tid and not touched returning 1) select count(*) from changed`, first, past).Scan(&stale)
-			case len(ids) > 1:
-				_, err = tx.Exec(ctx, `do $$ begin raise exception 'canceling statement due to statement timeout' using errcode = 'query_canceled'; end $$`)
-			default:
-				_, err = tx.Exec(ctx, `select pg_sleep($1)`, deadlock.Seconds()*3/5)
-			}
-			return stale, err
+		over: "unfit_block",
+		load: func(context.Context, pgx.Tx) (blockPlace, error) { return blockPlace{}, nil },
+		run: func(ctx context.Context, tx pgx.Tx, first, past string) (int64, error) {
+			attempts++
+			_, err := tx.Exec(ctx, `select pg_sleep($1)`, deadlock.Seconds()*3/5)
+			return 0, err
 		},
 	})
-	if !ReadSQLState(err).Is("25P04") || !strings.Contains(err.Error(), "unfit_block") {
-		t.Fatalf("a row that outlives the server's bound returned %v, want the server's transaction timeout with the row's table", err)
+	if err == nil || !ReadSQLState(err).Is("25P04") || !strings.Contains(err.Error(), "one row") || !strings.Contains(err.Error(), "unfit_block") || !strings.Contains(err.Error(), "deadlock_timeout") {
+		t.Fatalf("unfit single-row batch returned %v, want a plain report naming its table and bound", err)
 	}
-	if last := batches[len(batches)-1]; !slices.Equal(last, []int32{unfit}) {
-		t.Fatalf("the fill gave up on a batch of rows %v, want row %d alone", last, unfit)
+	if attempts != 14 {
+		t.Fatalf("unfit fill tried %d batches, want 64,32,16,8,4,2,1 blocks, then as many rows, once each", attempts)
 	}
-	for index, rows := range batches[1:] {
-		before := batches[index]
-		if slices.Contains(before, unfit) && (len(rows) == 0 || len(rows) > len(before) || !slices.Equal(rows, before[:len(rows)])) {
-			t.Fatalf("the batches held rows %v; want each that did not finish retried from its first row over no more rows", batches)
+}
+
+// PostgreSQL runs an immutable function of constants once for each plan, so slow_to_plan costs time only to plan.
+func TestAKeyFillPlansItsStatementBeforeItsBound(t *testing.T) {
+	database := openTestStore(t)
+	ctx := testwait.Context(t)
+	clock := clocktest.New(time.Unix(0, 0))
+	clock.MoveAtEachArm(t)
+	database.locking.Clock = clock
+	changeRow(t, database, fmt.Sprintf(`create table planned_fill(id int); insert into planned_fill values (1), (2);
+		create function slow_to_plan() returns bigint language plpgsql immutable as $$
+		begin
+			perform pg_sleep(%f);
+			return 0;
+		end $$`, keyFillDeadlockTimeout(t, database).Seconds()*3/5))
+	const statement = `select count(*) * slow_to_plan() from planned_fill where ctid >= $1::text::tid and ctid < $2::text::tid`
+	walk := func(planned, run string) error {
+		return database.walkBlocks(ctx, blockWalk{
+			over:      "planned_fill",
+			load:      func(context.Context, pgx.Tx) (blockPlace, error) { return blockPlace{}, nil },
+			statement: planned,
+			run: func(ctx context.Context, tx pgx.Tx, first, past string) (stale int64, err error) {
+				err = tx.QueryRow(ctx, run, first, past).Scan(&stale)
+				return stale, err
+			},
+		})
+	}
+	if err := walk(statement, keyFillStatement); err != nil {
+		t.Errorf("a walk whose plan takes longer than its bound: %v", err)
+	}
+	if err := walk("", statement); !ReadSQLState(err).Is("25P04") {
+		t.Errorf("a walk that plans inside its bound returned %v, want it to stop at the bound, or this case would not find the loss", err)
+	}
+}
+
+func TestAKeyFillLeavesItsConnectionAsItWas(t *testing.T) {
+	database := openTestStore(t)
+	ctx := testwait.Context(t)
+	changeRow(t, database, `create table planned_fill(id int); insert into planned_fill select generate_series(1, 20000)`)
+	stopped := errors.New("stop after the first batch")
+	for _, end := range []struct {
+		name, statement string
+		around          aroundBatch
+		ends            func(error) bool
+	}{
+		{"done", `select count(*) - count(*) from planned_fill where ctid >= $1::text::tid and ctid < $2::text::tid`, nil,
+			func(err error) bool { return err == nil }},
+		{"paused", `select count(*) from planned_fill where ctid >= $1::text::tid and ctid < $2::text::tid`,
+			func(_ context.Context, batch func() (bool, error)) (bool, error) {
+				_, err := batch()
+				return false, errors.Join(err, stopped)
+			},
+			func(err error) bool { return errors.Is(err, stopped) && !ReadSQLState(err).Is("25P04") }},
+		{"refused", `select 1 / (1 - least(count(*), 1)) from planned_fill where ctid >= $1::text::tid and ctid < $2::text::tid`, nil,
+			func(err error) bool { return ReadSQLState(err).Is(pgerrcode.DivisionByZero) }},
+	} {
+		var used uint32
+		var place blockPlace
+		err := database.walkBlocks(ctx, blockWalk{
+			over: "planned_fill", around: end.around, statement: end.statement,
+			load: func(_ context.Context, tx pgx.Tx) (blockPlace, error) {
+				used = tx.Conn().PgConn().PID()
+				return place, nil
+			},
+			run: func(ctx context.Context, tx pgx.Tx, first, past string) (stale int64, err error) {
+				err = tx.QueryRow(ctx, keyFillStatement, first, past).Scan(&stale)
+				return stale, err
+			},
+			committed: func(reached blockPlace) { place = reached },
+		})
+		if !end.ends(err) {
+			t.Fatalf("%s: the walk ended with %v", end.name, err)
 		}
-	}
-	var filled []int32
-	if err := database.Pool.QueryRow(ctx, `select coalesce(array_agg(id order by id), '{}') from unfit_block where touched`).Scan(&filled); err != nil || !slices.Equal(filled, []int32{1, 2}) {
-		t.Fatalf("filled rows=%v err=%v; want the rows before row %d committed and none from it on", filled, err, unfit)
-	}
-	if place.next != 0 || place.done {
-		t.Fatalf("the fill stopped at %+v, want block 0 not finished", place)
+		var seen bool
+		for _, conn := range database.Pool.AcquireAllIdle(ctx) {
+			var mode string
+			var statements int
+			if err := conn.QueryRow(ctx, `select current_setting('plan_cache_mode'), count(*) from pg_prepared_statements where name = $1`,
+				keyFillStatement).Scan(&mode, &statements); err != nil {
+				t.Error(err)
+			}
+			seen = seen || conn.Conn().PgConn().PID() == used
+			conn.Release()
+			if mode != "auto" || statements != 0 {
+				t.Errorf("%s: a pooled connection keeps plan_cache_mode=%s and %d statements of the fill, want auto and none", end.name, mode, statements)
+			}
+		}
+		if !seen {
+			t.Errorf("%s: the connection of the walk is not in the pool, so nothing was compared", end.name)
+		}
 	}
 }
 

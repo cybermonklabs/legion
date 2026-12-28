@@ -96,12 +96,12 @@ func sharedCatalogueTargetPredicate(classes RowSecurityList, name string) (strin
 // A row that lacks a stored key fails these terms, since nothing says whose it is.
 const (
 	sharedCatalogueNodeTerms = `n.state <> 'gone' and n.owner = 'deployment' and n.subject_project is null
-      and n.project_key is null and n.parties is null and n.visibility <> 'author' and n.reader_person is null
+      and n.project_key is null and n.parties is null and n.visibility <> 'author'
       and n.target_project_keys = '{}' and not n.target_owner_required
-      and n.copied_project_keys = '{}' and not n.copied_owner_required and n.copied_reader_people = '{}'`
+      and n.copied_project_keys = '{}' and not n.copied_owner_required`
 	sharedCatalogueTupleTerms = `newest.asserted and newest.owner = 'deployment' and newest.project_key is null
-    and newest.reader_person is null and newest.target_project_keys = '{}'
-    and newest.copied_project_keys = '{}' and not newest.copied_owner_required and newest.copied_reader_people = '{}'`
+    and newest.target_project_keys = '{}'
+    and newest.copied_project_keys = '{}' and not newest.copied_owner_required`
 )
 
 // Each relation and each value is read at its newest record of all, which its reader may not see, so a retraction hidden
@@ -136,7 +136,7 @@ set search_path = pg_catalog, public, pg_temp
 as $$
   with shared as materialized (
     select named.address, split_part(named.address, '/', 1) as kind, split_part(named.address, '/', 2) as id
-    from unnest(public.dispatch_shared_catalogue()) as named(address)
+    from unnest((select public.dispatch_shared_catalogue())) as named(address)
   ), newest as (
     select word.* from shared
     cross join lateral (

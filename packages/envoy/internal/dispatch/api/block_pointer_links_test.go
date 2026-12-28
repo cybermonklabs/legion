@@ -329,6 +329,9 @@ func TestALimitedMemberReadsAPointerOnlyWhileItsTargetHasAnAllowedType(t *testin
 			if response.Code != http.StatusOK {
 				t.Fatalf("%s reads %s?%s: status=%d body=%s", login, path, query.Encode(), response.Code, response.Body.String())
 			}
+			if strings.HasPrefix(path, "/api/v2/") {
+				return decodeBody[page[model.GraphEdge]](t, response).Items
+			}
 			return decodeBody[model.GraphReferences](t, response).Edges
 		}
 		requireEdgeSources(t, login+": v1 links to the requirement", edgesFor("/api/v1/references", url.Values{"to": {specRef + "#b-r1"}}), "serves block "+c1)
@@ -497,16 +500,16 @@ func TestALimitedMemberReadsAPointerOnlyWhileItsTargetHasAnAllowedType(t *testin
 			}
 			_, err := tx.Exec(t.Context(), `
 				insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event,
-					owner, subject_parties, reader_person, target_project_keys, target_owner_required, copied_project_keys, copied_owner_required, copied_reader_people)
-				values ('attribute', 'claim/serves-person-shadow', 'attribute', 'author', 'live',
-					'{"kind":"block[]","name":"serves","store_name":"serves","position":0,"targets":["callout","person_only"]}'::jsonb,
+					owner, subject_parties, target_project_keys, target_owner_required, copied_project_keys, copied_owner_required)
+				values ('attribute', 'claim/person_attr', 'attribute', 'author', 'live',
+					'{"kind":"block[]","name":"person_attr","store_name":"person_attr","position":0,"targets":["callout","person_only"]}'::jsonb,
 					now(), '{"kind":"user","id":"alice"}', 0,
-					'person:alice', '{person:alice}', 'alice', '{}', false, '{}', false, '{}');
+					'person:alice', '{person:alice}', '{}', false, '{}', false);
 				insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted,
-					owner, parties, reader_person, target_project_keys, target_owner_required, copied_project_keys, copied_owner_required, copied_reader_people)
-				values ('attribute', 'claim/serves-person-shadow', 'attribute_of', 'supertag', 'claim',
+					owner, parties, target_project_keys, target_owner_required, copied_project_keys, copied_owner_required)
+				values ('attribute', 'claim/person_attr', 'attribute_of', 'supertag', 'claim',
 					now(), '{"kind":"user","id":"alice"}', 0, null, true,
-					'person:alice', '{person:alice}', 'alice', '{}', false, '{}', false, '{}');
+					'person:alice', '{person:alice}', '{}', false, '{}', false);
 				insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 				values ('attribute', 'claim/unfilled_attr', 'attribute', 'project', 'live', '{"kind":"block[]","name":"unfilled_attr","store_name":"unfilled_attr","position":0,"targets":["unfilled_only"]}'::jsonb, now(), '{"kind":"system","id":"block-schema-seed"}', 0);
 				insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted)
@@ -527,22 +530,23 @@ func TestALimitedMemberReadsAPointerOnlyWhileItsTargetHasAnAllowedType(t *testin
 			if err := store.SetViewer(t.Context(), tx, viewer.viewer); err != nil {
 				t.Fatal(err)
 			}
-			var serves, secretAttr, secretType, authorAttr, unfilledAttr, viaBlock []string
+			var serves, secretAttr, secretType, authorAttr, personAttr, unfilledAttr, viaBlock []string
 			if err := tx.QueryRow(t.Context(), `select
 				public.dispatch_block_type_pointer_targets('claim', 'serves'),
 				public.dispatch_block_type_pointer_targets('claim', 'secret_attr'),
 				public.dispatch_block_type_pointer_targets('secret_type', 'only'),
 				public.dispatch_block_type_pointer_targets('claim', 'author_attr'),
+				public.dispatch_block_type_pointer_targets('claim', 'person_attr'),
 				public.dispatch_block_type_pointer_targets('claim', 'unfilled_attr'),
-				block_pointer_targets($1, 'serves')`, c1).Scan(&serves, &secretAttr, &secretType, &authorAttr, &unfilledAttr, &viaBlock); err != nil {
+				block_pointer_targets($1, 'serves')`, c1).Scan(&serves, &secretAttr, &secretType, &authorAttr, &personAttr, &unfilledAttr, &viaBlock); err != nil {
 				t.Fatal(err)
 			}
 			if !slices.Equal(serves, []string{"requirement"}) {
 				t.Errorf("%s: dispatch_block_type_pointer_targets('claim', 'serves') = %q, want [requirement]", viewer.name, serves)
 			}
-			if secretAttr != nil || secretType != nil || authorAttr != nil || unfilledAttr != nil {
-				t.Errorf("%s: protected/unfilled shadow targets leaked: secret_attr=%#v secret_type=%#v author_attr=%#v unfilled=%#v",
-					viewer.name, secretAttr, secretType, authorAttr, unfilledAttr)
+			if secretAttr != nil || secretType != nil || authorAttr != nil || personAttr != nil || unfilledAttr != nil {
+				t.Errorf("%s: protected/unfilled shadow targets leaked: secret_attr=%#v secret_type=%#v author_attr=%#v person_attr=%#v unfilled=%#v",
+					viewer.name, secretAttr, secretType, authorAttr, personAttr, unfilledAttr)
 			}
 			if !slices.Equal(viaBlock, []string{"requirement"}) {
 				t.Errorf("%s: block_pointer_targets(%s, 'serves') = %q, want [requirement]", viewer.name, c1, viaBlock)
@@ -554,7 +558,13 @@ func TestALimitedMemberReadsAPointerOnlyWhileItsTargetHasAnAllowedType(t *testin
 			if response.Code != http.StatusOK {
 				t.Fatalf("limited member reads %s after shadow seed: status=%d body=%s", path, response.Code, response.Body.String())
 			}
-			requireEdgeSources(t, "limited member "+path+" callout with shadow present", decodeBody[model.GraphReferences](t, response).Edges)
+			var edges []model.GraphEdge
+			if strings.HasPrefix(path, "/api/v2/") {
+				edges = decodeBody[page[model.GraphEdge]](t, response).Items
+			} else {
+				edges = decodeBody[model.GraphReferences](t, response).Edges
+			}
+			requireEdgeSources(t, "limited member "+path+" callout with shadow present", edges)
 		}
 		response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/block-links?"+url.Values{"from": {checksRef}, "to": {specRef}}.Encode(), nil, sightRestricted)
 		if response.Code != http.StatusOK {

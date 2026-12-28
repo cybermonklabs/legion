@@ -27,6 +27,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -311,11 +312,6 @@ func (r *rig) connects(t *testing.T, role, password, db string) (bool, string) {
 	return code == 0 && strings.TrimSpace(out) == role, out
 }
 
-// The database bootstrap, run against PostgreSQL by a master that is no
-// superuser: it creates the login and a database the login owns, installs pgvector there, keeps
-// CONNECT from PUBLIC and grants it to the two people's roles, and runs again cleanly. It
-// completes from the state a failed first run left (the role made, the database not), refuses a
-// database another role owns without changing it, and fails naming a connect role that is gone.
 func TestTheDatabaseBootstrapAsRendered(t *testing.T) {
 	t.Parallel()
 	children := renderedDispatch(t)
@@ -350,6 +346,57 @@ func TestTheDatabaseBootstrapAsRendered(t *testing.T) {
 		ok, out := r.connects(t, "stranger", "stranger", "dispatch")
 		require.False(t, ok)
 		require.Contains(t, out, `permission denied for database "dispatch"`)
+	})
+
+	t.Run("migrate and start without role creation privileges", func(t *testing.T) {
+		require.Equal(t, "dispatch_app|f|f|f|f|f", r.sql(t, "postgres", `SELECT rolname, rolcanlogin, rolsuper, rolcreaterole, rolreplication, rolbypassrls FROM pg_roles WHERE rolname = 'dispatch_app'`))
+		require.Equal(t, "dispatch_row_limited|f|f|f|f|f", r.sql(t, "postgres", `SELECT rolname, rolcanlogin, rolsuper, rolcreaterole, rolreplication, rolbypassrls FROM pg_roles WHERE rolname = 'dispatch_row_limited'`))
+		require.Equal(t, "t|f|f", r.sql(t, "postgres", `SELECT pg_has_role('`+login.username+`', 'dispatch_app', 'SET'), pg_has_role('`+login.username+`', 'dispatch_app', 'USAGE'), rolcreaterole FROM pg_roles WHERE rolname = '`+login.username+`'`))
+		code, out := r.run(t, []string{"psql", login.url, "-v", "ON_ERROR_STOP=1", "-c", "CREATE ROLE service_must_not_create_roles"}, nil)
+		require.NotZero(t, code)
+		require.Contains(t, out, "permission denied to create role")
+		system, err := store.Open(t.Context(), strings.Replace(login.url, "@pg:", "@127.0.0.1:", 1))
+		require.NoError(t, err)
+		defer system.Pool.Close()
+		_, err = system.Pool.Exec(t.Context(), `create table public.projects (key text primary key, visibility text not null); insert into public.projects values ('PUB', 'public'), ('PRIV', 'private');
+			create table public.project_privacy_preparations (project_key text not null, revision bigint not null, state text not null);
+			create table public.issues (key text not null, project_key text not null); insert into public.issues values ('PUB-1', 'PUB'), ('PRIV-1', 'PRIV')`)
+		require.NoError(t, err)
+		applied, err := system.MigrateVersions(t.Context(), nil, []int{20261225163000, 20261225163001, 20261225194950})
+		require.NoError(t, err)
+		require.Equal(t, []int{20261225163000, 20261225163001, 20261225194950}, applied)
+		request, err := store.OpenRequestPool(t.Context(), system.Pool)
+		require.NoError(t, err)
+		var keys []string
+		require.NoError(t, system.Pool.QueryRow(t.Context(), `select array_agg(key order by key) from public.issues`).Scan(&keys))
+		require.Equal(t, []string{"PRIV-1", "PUB-1"}, keys)
+		require.NoError(t, request.QueryRow(store.WithViewer(t.Context(), store.Viewer{Sees: []string{"PUB"}}), `select array_agg(key order by key) from public.issues`).Scan(&keys))
+		require.Equal(t, []string{"PUB-1"}, keys)
+		_, err = request.Exec(store.WithViewer(t.Context(), store.Viewer{Sees: []string{"PUB"}}), `insert into public.issues values ('PRIV-2', 'PRIV')`)
+		require.True(t, store.ReadSQLState(err).Is("42501"), "%v", err)
+		require.ErrorIs(t, request.QueryRow(t.Context(), `select 1`).Scan(new(int)), store.ErrNoViewer)
+		_, err = system.MigrateVersions(t.Context(), nil, []int{20261225163000, 20261225163001, 20261225194950})
+		require.NoError(t, err)
+	})
+
+	t.Run("an unsafe existing request role", func(t *testing.T) {
+		r.sql(t, "postgres", `ALTER ROLE dispatch_app CREATEROLE`)
+		defer r.sql(t, "postgres", `ALTER ROLE dispatch_app NOCREATEROLE`)
+		code, out := r.script(t, bootstrap, bootstrapEnv(login, "unsafe_db", "unsafe_service"))
+		require.NotZero(t, code)
+		require.Contains(t, out, "The role dispatch_app holds SUPERUSER, CREATEROLE, REPLICATION or BYPASSRLS")
+		require.Equal(t, "t", r.sql(t, "postgres", `SELECT rolcreaterole FROM pg_roles WHERE rolname = 'dispatch_app'`))
+		require.Equal(t, "0", r.sql(t, "postgres", `SELECT count(*) FROM pg_roles WHERE rolname = 'unsafe_service'`))
+	})
+
+	t.Run("an unsafe request role membership", func(t *testing.T) {
+		r.sql(t, "postgres", `CREATE ROLE unsafe_parent CREATEROLE; GRANT unsafe_parent TO dispatch_app WITH INHERIT FALSE, SET TRUE`)
+		defer r.sql(t, "postgres", `REVOKE unsafe_parent FROM dispatch_app; DROP ROLE unsafe_parent`)
+		code, out := r.script(t, bootstrap, bootstrapEnv(login, "unsafe_db", "unsafe_service"))
+		require.NotZero(t, code)
+		require.Contains(t, out, "The role dispatch_app holds SUPERUSER, CREATEROLE, REPLICATION or BYPASSRLS")
+		require.Equal(t, "t", r.sql(t, "postgres", `SELECT pg_has_role('dispatch_app', 'unsafe_parent', 'MEMBER')`))
+		require.Equal(t, "0", r.sql(t, "postgres", `SELECT count(*) FROM pg_roles WHERE rolname = 'unsafe_service'`))
 	})
 
 	t.Run("the state a failed first run left", func(t *testing.T) {
@@ -740,6 +787,7 @@ func TestTheRestoreAsRendered(t *testing.T) {
 		require.Equal(t, dumped, d.state(t))
 		require.Contains(t, dumped, "before the dump [1,2,3]")
 		require.Contains(t, dumped, "| "+masterRole+" |", "the master keeps pgvector")
+		d.asService(t, `SET ROLE dispatch_app; SELECT 1`)
 	})
 }
 

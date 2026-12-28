@@ -260,6 +260,11 @@
 // with the same command, a valid index of that name on its target table that is not unique, which
 // IF NOT EXISTS would skip over as if it were the unique index. An index with a different name is
 // neither dropped nor refused.
+// A build that returns no error is then read again, before its version is recorded. Another
+// session's build of the same index can begin after the check for a leftover and end without
+// finishing: IF NOT EXISTS skips over the INVALID index it leaves, and Postgres reports no error.
+// The runner returns an error naming the index wherever it is not valid, so nothing is recorded,
+// and the next attempt drops the leftover and builds the index.
 //
 // A unique build that meets two rows sharing a key fails with Postgres's unique violation, to
 // which the runner adds Postgres's detail naming the key (uniqueBuildError). Its version is not
@@ -293,7 +298,8 @@
 // standalone ALTER TABLE ONLY … ENABLE ROW LEVEL SECURITY gets a parent-only first lock.
 // The runner takes each lock under [FirstLockTimeout], then restores [LockTimeout].
 // [FirstLockTables] covers DDL targets (including REFERENCES), the tables of dropped or altered
-// indexes, and the tables referenced by foreign keys of a dropped table.
+// indexes, and the tables referenced by foreign keys of a dropped table. Inside a DO block, it
+// reads a dollar-quoted literal directly after EXECUTE, but not names built at run time.
 // It skips new tables, tables for which the login lacks all of UPDATE, DELETE and TRUNCATE,
 // and tables that a CASCADE reaches only through an inbound foreign key. DML alone takes no
 // first lock. ALTER INDEX can wait on a vacuum of its table, so all its forms get the first lock.

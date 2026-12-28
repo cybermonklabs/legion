@@ -4,15 +4,18 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRoute(routeDecl{
-	Method:  http.MethodGet,
-	Pattern: "/api/v1/inbox",
-	Auth:    authAny,
-	Sight:   sightFiltered,
+	Method:     http.MethodGet,
+	Pattern:    "/api/v1/inbox",
+	Auth:       authAny,
+	Sight:      sightFiltered,
+	OwnerRules: []store.OwnerRule{store.OwnerReadsIssueInheritance},
 	Description: "Open asks, ordered by the priority the ask's issue resolves to (its own, else that of the nearest issue above it that has one; none last), then by whose turn it is (the person's before the agent's), then by the latest activity, newest first; with no ?assignee= every open ask on an open issue or on a project document, of the projects the caller reads, whoever it waits on: the read filters by no caller unless ?assignee=me. ?project= and ?assignee=me|unassigned|<email> filter on the person each ask waits on, resolved as the ask is read: the person named at creation or handed to later, then the issue's assignee, then the project's default assignee (unassigned is every ask nobody waits on; an email nobody has signed in with is 400 ASSIGNEE_NOT_ALLOWED)." +
-		" For an ask on an issue, the issue object has the issue key, title, and assignee. assignee=me uses " +
+		" " + limitedPersonFilterDescription +
+		"For an ask on an issue, the issue object has the issue key, title, and assignee. assignee=me uses " +
 		"the caller's email. An email matches asks waiting on that person. Every project names a default " +
 		"assignee, so unassigned matches no asks. An ask on an issue carries approval_gate: the root's " +
 		"configured steps in order, or one line for the issue's primary document when no steps apply. " +
@@ -21,7 +24,7 @@ var _ = declareRoute(routeDecl{
 	Handler:     (*server).listInbox,
 	Successor:   successorIs(http.MethodGet, "/asks?state=open"),
 	OAuthScopes: routeScopeSet{model.ScopePerson},
-	Read:        readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: "At a cut the route lists the asks open at the cut, on an issue open then or on a project document, that waited on the person at the cut by the same three steps. Snoozes keep no history, so the answer leaves out snoozed_until. An ask whose person is a project default that the records at the cut do not give matches no ?assignee=."},
+	Read:        readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: "At a cut the route lists the asks open at the cut, on an issue open then or on a project document, that waited on the person at the cut by the same three steps. Snoozes keep no history, so the answer leaves out snoozed_until. An ask whose person is a project default that the records at the cut do not give matches no ?assignee=. Nor does an ask that waited at the cut on a person who is hidden from a limited member now, when that member asks."},
 	Shape: routeShape{
 		Status: http.StatusOK, Response: []inboxAsk{}, Params: inboxQuery{},
 		TaggedAtV1: "Pages read this list again on each ask event and on focus, and most reads find it as it " +

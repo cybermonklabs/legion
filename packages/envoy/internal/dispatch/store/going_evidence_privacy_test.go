@@ -15,20 +15,38 @@ func TestGoingEvidenceStampsLiveAndHistoricalSourceProtection(t *testing.T) {
 		plant(t, database, "projects", map[string]any{"key": project})
 	}
 	plant(t, database, "issues", map[string]any{"key": "OTHER-1", "project_key": "OTHER"})
+	changeRow(t, database, `insert into agent_sessions (id, project_key, placed_by_broker) values ('source-writer', 'MOVED', true)`)
+	const file = "71000000-0000-4000-8000-000000000001"
 	changeRow(t, database, `insert into artifacts (id, session_id, slug, name, kind, created_by)
-		values ($1, 'writer', 'file', 'File', 'file', '{"kind":"user","id":"carol","project":"SOURCE"}')`, rowSecurityFile)
-	changeRow(t, database, `insert into comments (id, artifact_id, author, body)
-		values ($1, $2, '{"kind":"user","id":"carol","project":"SOURCE"}', 'old source words')`, rowSecurityCommentSource, rowSecurityFile)
+		values ($1, 'source-conversation', 'notes-txt', 'notes.txt', 'file', '{"kind":"user","id":"carol"}')`, file)
+	writeAs := func(viewer Viewer, statement string, args ...any) {
+		t.Helper()
+		if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+			if err := SetViewer(ctx, tx, viewer); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, statement, args...)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const newVersion = `insert into artifact_versions (artifact_id, number, authors) values ($1, $2, '[{"kind":"session","id":"source-writer","owner":"dave"}]')`
+	writeAs(Viewer{Person: "dave", Sees: []string{"SOURCE"}, HeldTo: "SOURCE"}, newVersion, file, 1)
 	var run string
 	if err := database.Pool.QueryRow(ctx, `insert into going_requests (author, project, words, ends_at)
 		values ('{"kind":"user","id":"carol"}', 'HOME', 'source protection', now()+interval '1 hour') returning id::text`).Scan(&run); err != nil {
 		t.Fatal(err)
 	}
-	changeRow(t, database, `insert into going_request_sources (request_id, kind, item_id) values ($1, 'comment', $2)`, run, rowSecurityCommentSource)
+	changeRow(t, database, `insert into going_request_sources (request_id, kind, item_id) values ($1, 'document', $2)`, run, file)
 	changeRow(t, database, `insert into going_events (request_id, sequence, name, data)
-		values ($1, 1, 'item', jsonb_build_object('kind', 'comment', 'id', $2::text, 'title', 'old source words'))`, run, rowSecurityCommentSource)
-	assert := func(want []string) {
+		values ($1, 1, 'item', jsonb_build_object('kind', 'document', 'id', $2::text, 'title', 'old source words'))`, run, file)
+	assert := func(project string, want []string) {
 		t.Helper()
+		var current string
+		if err := database.Pool.QueryRow(ctx, `select subject_project from artifacts where id=$1`, file).Scan(&current); err != nil || current != project {
+			t.Fatalf("source project=%q (%v), want %s", current, err, project)
+		}
 		for _, table := range []string{"going_request_sources", "going_events"} {
 			var targets, copied []string
 			if err := database.Pool.QueryRow(ctx, `select target_project_keys, copied_project_keys from `+table+` where request_id=$1`, run).Scan(&targets, &copied); err != nil {
@@ -39,11 +57,11 @@ func TestGoingEvidenceStampsLiveAndHistoricalSourceProtection(t *testing.T) {
 			}
 		}
 	}
-	assert([]string{"SOURCE"})
-	contentCredentialWrite(t, database, "carol", "MOVED", rowSecurityEditSource, rowSecurityCommentSource)
-	assert([]string{"MOVED", "SOURCE"})
+	assert("SOURCE", []string{"SOURCE"})
+	writeAs(Viewer{Person: "carol", Sees: []string{"HOME", "SOURCE", "MOVED", "OTHER"}, Open: true}, newVersion, file, 2)
+	assert("MOVED", []string{"MOVED", "SOURCE"})
 	changeRow(t, database, `update going_events set data = data || '{"writer_update":true}' where request_id=$1`, run)
-	assert([]string{"MOVED", "SOURCE"})
+	assert("MOVED", []string{"MOVED", "SOURCE"})
 	changeRow(t, database, `update going_request_sources set kind='issue', item_id='OTHER-1' where request_id=$1`, run)
 	changeRow(t, database, `update going_events set data='{"kind":"issue","id":"OTHER-1","title":"replacement words"}' where request_id=$1`, run)
 	for _, table := range []string{"going_request_sources", "going_events"} {
@@ -58,6 +76,8 @@ func TestGoingEvidenceUnknownIdentityStaysIncompleteAfterFillAndOldWriterUpdate(
 	t.Parallel()
 	database := openTestStore(t)
 	ctx := t.Context()
+	// A full member reads a row of unknown identity while no project is hidden from them.
+	plant(t, database, "projects", map[string]any{"key": "HIDDEN", "visibility": "private", "owner": "alice"})
 	var run string
 	if err := database.Pool.QueryRow(ctx, `insert into going_requests (author, project, words, ends_at)
 		values ('{"kind":"user","id":"carol"}', '', 'unknown inputs', now()+interval '1 hour') returning id::text`).Scan(&run); err != nil {

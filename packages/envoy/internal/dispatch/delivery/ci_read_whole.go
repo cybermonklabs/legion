@@ -26,32 +26,18 @@ const requestWholeReads = `
 // whatever their count, so a caller that asks for several heads adds one statement: it sets each
 // request to its commit where the winning row is open and holds that commit as its head, and
 // writes nothing elsewhere, nor where the request names that commit already. With no reads it
-// sends nothing. It writes as the owner, because a check is judged at heads that its reader may
-// not see, and an update passes over a hidden row without an error.
+// sends nothing. It writes as the tables' owner (store.OwnerStoresPullRequestHeads), since the
+// head of a pull request is one for every reader, in a transaction of its own that runs no
+// before-commit hook.
 func RequestCIWholeReads(ctx context.Context, pool *store.Pool, reads []CIWholeRead) error {
 	if len(reads) == 0 {
 		return nil
 	}
 	repos, numbers, shas := wholeReadColumns(reads)
-	return wholeReadsError(reads, store.AsOwnerIn(ctx, pool, store.OwnerStoresPullRequestHeads, func(q store.Queryer) error {
-		rows, err := q.Query(ctx, requestWholeReads, repos, numbers, shas)
-		if err != nil {
-			return err
-		}
-		rows.Close()
-		return rows.Err()
-	}))
-}
-
-// RequestCIWholeReadsInTransaction is RequestCIWholeReads in a transaction of its own, two round
-// trips more, for a keyed route, which the keyedwrite rule allows no write outside one. The
-// request is no part of the route's write, so it does not mark the route's key committed.
-func RequestCIWholeReadsInTransaction(ctx context.Context, pool *store.Pool, reads []CIWholeRead) error {
-	if len(reads) == 0 {
-		return nil
+	if err := execDiscoveryWriteAsOwner(ctx, pool, store.OwnerStoresPullRequestHeads, requestWholeReads, repos, numbers, shas); err != nil {
+		return fmt.Errorf("ask a whole CI read of %s#%d at %s and %d more: %w", reads[0].Repo, reads[0].Number, reads[0].SHA, len(reads)-1, err)
 	}
-	repos, numbers, shas := wholeReadColumns(reads)
-	return wholeReadsError(reads, execDiscoveryWriteAsOwner(ctx, pool, store.OwnerStoresPullRequestHeads, requestWholeReads, repos, numbers, shas))
+	return nil
 }
 
 func wholeReadColumns(reads []CIWholeRead) (repos []string, numbers []int64, shas []string) {
@@ -60,13 +46,6 @@ func wholeReadColumns(reads []CIWholeRead) (repos []string, numbers []int64, sha
 		repos[i], numbers[i], shas[i] = read.Repo, int64(read.Number), read.SHA
 	}
 	return repos, numbers, shas
-}
-
-func wholeReadsError(reads []CIWholeRead, err error) error {
-	if err == nil {
-		return nil
-	}
-	return fmt.Errorf("ask a whole CI read of %s#%d at %s and %d more: %w", reads[0].Repo, reads[0].Number, reads[0].SHA, len(reads)-1, err)
 }
 
 // ClearCIWholeRead clears the whole-read request of pull request number of repo, named in any

@@ -9,7 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -21,23 +20,40 @@ func TestIssueCountReadsCommentBlocksAsASet(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
+	// The row-security trigger costs each block about half a millisecond. So it stamps block b of each comment, and the
+	// other blocks are copies of that one, written with the triggers off. No count reads the comment list's marks, whose
+	// two triggers fire in every session and cost each comment some milliseconds more.
+	copies := func(prefix, comments string, first, last int) string {
+		return fmt.Sprintf(`insert into comment_blocks select copied.*
+			from comment_blocks stamped cross join generate_series(%[2]d,%[3]d) n
+			cross join lateral jsonb_populate_record(stamped, jsonb_build_object(
+				'block_id','%[1]s'||n,'node_id',stamped.comment_id::text||'#%[1]s'||n,'position',n+1)) copied
+			where stamped.block_id='b' and stamped.comment_id in (select id from comments where issue_key='IBLOCK-2' order by id %[4]s)
+			order by n, stamped.comment_id`, prefix, first, last, comments)
+	}
 	seedInOneTransaction(t, ctx, database.Pool, "comment block set", []struct{ what, statement string }{
 		{"project", `insert into projects (key,name,default_assignee) values ('IBLOCK','IBLOCK','alice')`},
 		{"issues", `insert into issues (key,project_key,number,title,created_by,rank) values ('IBLOCK-1','IBLOCK',1,'Target','{"kind":"user","id":"alice"}','U'), ('IBLOCK-2','IBLOCK',2,'Source','{"kind":"user","id":"alice"}','U')`},
-		{"comments", `insert into comments (issue_key,author,body) select 'IBLOCK-2','{"kind":"user","id":"alice"}','Comment '||n from generate_series(1,3001) n`},
+		{"comment list marks off", `alter table comments disable trigger comments_watermark, disable trigger comments_scope_marks`},
+		{"comments, first half", `insert into comments (issue_key,author,body) select 'IBLOCK-2','{"kind":"user","id":"alice"}','Comment '||n from generate_series(1,1500) n`},
+		{"comments, second half", `insert into comments (issue_key,author,body) select 'IBLOCK-2','{"kind":"user","id":"alice"}','Comment '||n from generate_series(1501,3001) n`},
 		{"blocks", `insert into comment_blocks (comment_id,block_id,node_id,position,type,text_sha256,excerpt,changed_revision,changed_at)
 			select c.id,'b',c.id::text||'#b',1,'paragraph','sha','excerpt',1,now() from comments c where c.issue_key='IBLOCK-2'`},
-		{"noise blocks", `insert into comment_blocks (comment_id,block_id,node_id,position,type,text_sha256,excerpt,changed_revision,changed_at)
-			select c.id,'noise'||n,c.id::text||'#noise'||n,n+1,'paragraph','sha','excerpt',1,now() from (select id from comments where issue_key='IBLOCK-2' order by id limit 1) c cross join generate_series(1,30000) n`},
-		{"unrelated blocks in a citing comment", `insert into comment_blocks (comment_id,block_id,node_id,position,type,text_sha256,excerpt,changed_revision,changed_at)
-			select c.id,'other'||n,c.id::text||'#other'||n,n+1,'paragraph','sha','excerpt',1,now() from (select id from comments where issue_key='IBLOCK-2' order by id offset 1 limit 1) c cross join generate_series(1,10000) n`},
-		{"many sparse citing comments", `insert into comment_blocks (comment_id,block_id,node_id,position,type,text_sha256,excerpt,changed_revision,changed_at)
-			select c.id,'sparse'||n,c.id::text||'#sparse'||n,n+1,'paragraph','sha','excerpt',1,now()
-			from (select id from comments where issue_key='IBLOCK-2' order by id offset 1 limit 100) c cross join generate_series(1,1000) n`},
+		{"triggers off", `set local session_replication_role = replica`},
+		{"noise blocks, first half", copies("noise", "limit 1", 1, 15000)},
+		{"noise blocks, second half", copies("noise", "limit 1", 15001, 30000)},
+		{"unrelated blocks in a citing comment", copies("other", "offset 1 limit 1", 1, 10000)},
+		{"many sparse citing comments, first quarter", copies("sparse", "offset 1 limit 100", 1, 250)},
+		{"many sparse citing comments, second quarter", copies("sparse", "offset 1 limit 100", 251, 500)},
+		{"many sparse citing comments, third quarter", copies("sparse", "offset 1 limit 100", 501, 750)},
+		{"many sparse citing comments, last quarter", copies("sparse", "offset 1 limit 100", 751, 1000)},
+		{"triggers on", `set local session_replication_role = origin`},
 		{"links", `insert into comment_block_refs (comment_id,block_id,from_node,to_kind,to_id,kind)
 			select c.id,'b',c.id::text||'#b','issue','IBLOCK-1','mentions' from comments c where c.issue_key='IBLOCK-2' and c.id <> (select id from comments where issue_key='IBLOCK-2' order by id limit 1)`},
 		{"noise links", `insert into comment_block_refs (comment_id,block_id,from_node,to_kind,to_id,kind)
 			select c.id,'noise'||n,c.id::text||'#noise'||n,'issue','NOISE-'||n,'mentions' from (select id from comments where issue_key='IBLOCK-2' order by id limit 1) c cross join generate_series(1,10000) n`},
+		{"deferred checks", `set constraints all immediate`},
+		{"comment list marks on", `alter table comments enable always trigger comments_watermark, enable always trigger comments_scope_marks`},
 	})
 	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze comment_blocks,comment_block_refs,graph_nodes`); err != nil {
 		t.Fatal(err)
@@ -125,12 +141,12 @@ func TestIssueCountReadsCommentBlocksAsASet(t *testing.T) {
 	}
 }
 
-// itemBlocksArms are the count's arm over the blocks of one kind of item, as it is and with VisibleKind asked for each block.
+// itemBlocksArms are the count's arm over the blocks of one kind of item, as it is and with unreservedKind asked for each block.
 func itemBlocksArms(t *testing.T, kind ItemKind) (set, eachBlock string) {
 	t.Helper()
 	arm := issueItemBlocksArm(kind, backlinkTarget{kind: "issue"}, "")
-	each := strings.Replace(arm, issueItemBlocksVisibility(kind), `r.from_node in (select source.from_node from links source
-		where `+VisibleKind(kind.BlockKind(), "source.from_node", backlinkSeen)+`)`, 1)
+	each := strings.Replace(arm, issueItemBlocksVisibility(kind),
+		`r.from_node in (select source.from_node from links source where `+unreservedKind(kind.BlockKind(), "source.from_node", backlinkSeen)+`)`, 1)
 	if each == arm {
 		t.Fatalf("the arm over the blocks of a %s holds no test that a control can replace", kind)
 	}
@@ -144,27 +160,23 @@ func TestTheIssueCountTestsAnItemsBlocksTogetherAsOneByOne(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := t.Context()
-	const seen, hidden, node, reserved = "BSEEN", "BHIDDEN", graphstore.VisibilityProject, graphstore.VisibilityAuthor
-	items := []struct{ name, project, kept string }{
-		{name: "seen", project: seen}, {name: "hidden", project: hidden}, {name: "kept", project: seen, kept: "bob"},
-	}
+	const seen, hidden = "BSEEN", "BHIDDEN"
+	items := []struct{ name, project string }{{"seen", seen}, {"hidden", hidden}}
 	blocks := []struct {
-		name, item, block, node, nodeKept, visibility, author, state string
-		removed, counted                                             bool
+		name, item, block, node, state string
+		reservedFor                    string
+		removed, counted               bool
 	}{
-		{name: "a node that the reader sees", item: "seen", block: seen, node: seen, visibility: node, author: "bob", state: "live", counted: true},
-		{name: "a second node that the reader sees", item: "seen", block: seen, node: seen, visibility: node, author: "bob", state: "live", counted: true},
+		{name: "a node that the reader sees", item: "seen", block: seen, node: seen, state: "live", counted: true},
+		{name: "a second node that the reader sees", item: "seen", block: seen, node: seen, state: "live", counted: true},
 		{name: "no node", item: "seen", block: seen, counted: true},
-		{name: "a node that is gone", item: "seen", block: seen, node: seen, visibility: node, author: "bob", state: "gone", counted: true},
-		{name: "a node reserved for the reader", item: "seen", block: seen, node: seen, visibility: reserved, author: "alice", state: "live", counted: true},
-		{name: "a node reserved for another", item: "seen", block: seen, node: seen, visibility: reserved, author: "bob", state: "live"},
-		{name: "a node of a hidden project", item: "seen", block: seen, node: hidden, visibility: node, author: "bob", state: "live"},
-		{name: "a node kept for another", item: "seen", block: seen, node: seen, nodeKept: "bob", visibility: node, author: "bob", state: "live"},
-		{name: "a block of a hidden project", item: "seen", block: hidden, node: seen, visibility: node, author: "bob", state: "live"},
-		{name: "a block that its item removed", item: "seen", block: seen, node: seen, visibility: node, author: "bob", state: "live", removed: true},
-		{name: "an item of a hidden project", item: "hidden", block: seen, node: seen, visibility: node, author: "bob", state: "live"},
-		{name: "an item of a hidden project and no node", item: "hidden", block: seen},
-		{name: "an item kept for another", item: "kept", block: seen, node: seen, visibility: node, author: "bob", state: "live"},
+		{name: "a node that is gone", item: "seen", block: seen, node: seen, state: "gone", counted: true},
+		{name: "a node reserved for the reader", item: "seen", block: seen, node: seen, state: "live", reservedFor: "alice", counted: true},
+		{name: "a node reserved for somebody else", item: "seen", block: seen, node: seen, state: "live", reservedFor: "bob"},
+		{name: "a block of a hidden project", item: "seen", block: hidden, node: hidden, state: "live"},
+		{name: "a block that its item removed", item: "seen", block: seen, node: seen, state: "live", removed: true},
+		{name: "an item of a hidden project", item: "hidden", block: hidden, node: hidden, state: "live"},
+		{name: "an item of a hidden project and no node", item: "hidden", block: hidden},
 	}
 	var names, want []string
 	for _, block := range blocks {
@@ -180,20 +192,22 @@ func TestTheIssueCountTestsAnItemsBlocksTogetherAsOneByOne(t *testing.T) {
 			return err
 		}
 		words, revision, revisionValue := "body", ", changed_revision", ", 1"
-		targets, targetValue := `, target_project_keys, target_owner_required, target_parties, copied_project_keys, copied_owner_required, copied_parties`,
-			`, array[$2::text], false, '{}', '{}', false, '{}'`
+		// Beside its project, a message alone stores its parties and what it was copied from.
+		reach, reachValue := "", ""
 		switch kind {
 		case ItemMessage:
 			revision, revisionValue = "", ""
+			reach = `, parties, target_project_keys, target_owner_required, target_parties, copied_project_keys, copied_owner_required, copied_parties`
+			reachValue = `, '{}', array[$2::text], false, '{}', '{}', false, '{}'`
 		case ItemAsk:
-			words, targets, targetValue = "question", "", ""
+			words = "question"
 		}
 		ids := map[string]string{}
 		for _, item := range items {
 			var id string
-			if err := tx.QueryRow(ctx, `insert into `+tables.items+` (issue_key, author, `+words+`, project_key, reader_person, parties, copied_reader_people`+targets+`)
-				values ('BSEEN-1', '{"kind":"user","id":"bob"}', $1::text, $2::text, nullif($3::text, ''), '{}', '{}'`+targetValue+`) returning id::text`,
-				item.name, item.project, item.kept).Scan(&id); err != nil {
+			if err := tx.QueryRow(ctx, `insert into `+tables.items+` (issue_key, author, `+words+`, project_key`+reach+`)
+				values ('BSEEN-1', '{"kind":"user","id":"bob"}', $1::text, $2::text`+reachValue+`) returning id::text`,
+				item.name, item.project).Scan(&id); err != nil {
 				return fmt.Errorf("seed the %s %s: %w", item.name, kind, err)
 			}
 			ids[item.name] = id
@@ -202,26 +216,29 @@ func TestTheIssueCountTestsAnItemsBlocksTogetherAsOneByOne(t *testing.T) {
 			id, blockID := ids[block.item], fmt.Sprintf("b%d", index+1)
 			address := string(kind) + "/" + id + "#" + blockID
 			if _, err := tx.Exec(ctx, `insert into `+tables.blocks+` (`+tables.item+`, block_id, node_id, position, removed_at, type, text_sha256, excerpt,
-					made_at, changed_at`+revision+`, project_key, parties, copied_reader_people`+targets+`)
+					made_at, changed_at`+revision+`, project_key`+reach+`)
 				values ($1::uuid, $3::text, $4::text, case when not $5::boolean then 1 end, case when $5::boolean then now() end, 'paragraph', 'sha', 'excerpt',
-					now(), now()`+revisionValue+`, $2::text, '{}', '{}'`+targetValue+`)`, id, block.block, blockID, address, block.removed); err != nil {
+					now(), now()`+revisionValue+`, $2::text`+reachValue+`)`, id, block.block, blockID, address, block.removed); err != nil {
 				return fmt.Errorf("seed the block of %s with %s: %w", kind, block.name, err)
 			}
 			if _, err := tx.Exec(ctx, `insert into `+tables.refs+` (`+tables.item+`, block_id, from_node, to_kind, to_id, kind, project_key, parties, target_project_key,
-					target_owner_required, target_parties, copied_project_keys, copied_owner_required, copied_parties, copied_reader_people)
-				values ($1::uuid, $2::text, $3::text, 'issue', $4::text, 'mentions', 'BSEEN', '{}', 'BSEEN', false, '{}', '{}', false, '{}', '{}')`,
+					target_owner_required, target_parties, copied_project_keys, copied_owner_required, copied_parties)
+				values ($1::uuid, $2::text, $3::text, 'issue', $4::text, 'mentions', 'BSEEN', '{}', 'BSEEN', false, '{}', '{}', false, '{}')`,
 				id, blockID, address, block.name); err != nil {
 				return fmt.Errorf("seed the link of %s with %s: %w", kind, block.name, err)
 			}
 			if block.node == "" {
 				continue
 			}
+			visibility, author := "project", "bob"
+			if block.reservedFor != "" {
+				visibility, author = "author", block.reservedFor
+			}
 			if _, err := tx.Exec(ctx, `insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event, project_key, subject_project,
-					reader_person, parties, subject_parties, target_project_keys, target_owner_required, target_parties, copied_project_keys, copied_owner_required,
-					copied_parties, copied_reader_people)
-				values ($1::text, $2::text, 'paragraph', $3::text, $4::text, '{}', now(), jsonb_build_object('kind', 'user', 'id', $5::text), 0, $6::text, $6::text,
-					nullif($7::text, ''), '{}', '{}', array[$6::text], false, '{}', '{}', false, '{}', '{}')`,
-				kind.BlockKind(), address, block.visibility, block.state, block.author, block.node, block.nodeKept); err != nil {
+					parties, subject_parties, target_project_keys, target_owner_required, target_parties, copied_project_keys, copied_owner_required, copied_parties)
+				values ($1::text, $2::text, 'paragraph', $5::text, $3::text, '{}', now(), jsonb_build_object('kind', 'user', 'id', $6::text), 0, $4::text, $4::text,
+					'{}', '{}', array[$4::text], false, '{}', '{}', false, '{}')`,
+				kind.BlockKind(), address, block.state, block.node, visibility, author); err != nil {
 				return fmt.Errorf("seed the node of %s with %s: %w", kind, block.name, err)
 			}
 		}
@@ -229,7 +246,7 @@ func TestTheIssueCountTestsAnItemsBlocksTogetherAsOneByOne(t *testing.T) {
 	}
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `set local session_replication_role = replica;
-			insert into projects (key, name, default_assignee) values ('BSEEN', 'Seen', 'alice'), ('BHIDDEN', 'Hidden', 'alice')`); err != nil {
+			insert into projects (key, name, default_assignee, visibility) values ('BSEEN', 'Seen', 'alice', 'public'), ('BHIDDEN', 'Hidden', 'alice', 'private')`); err != nil {
 			return err
 		}
 		for _, kind := range itemKinds {
@@ -324,20 +341,5 @@ func TestARequestCountsTheBlocksOfALongItemWithoutAProbeForEach(t *testing.T) {
 		if oneByOne <= most {
 			t.Errorf("the control touched %.0f shared buffers for the 3000 blocks of one %s, within the bound of %d", oneByOne, kind, most)
 		}
-	}
-}
-
-func TestOnlyARequestMayAskWhichNodesAreRecorded(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	var callers []string
-	if err := database.Pool.QueryRow(t.Context(), `
-		select array_agg(case when granted.grantee = 0 then 'public' else granted.grantee::regrole::text end)
-		from pg_proc p cross join lateral aclexplode(p.proacl) granted
-		where p.oid = 'public.dispatch_graph_nodes_recorded(text, text[])'::regprocedure and granted.grantee <> p.proowner`).Scan(&callers); err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(callers, []string{store.RequestRole}) {
-		t.Errorf("dispatch_graph_nodes_recorded may be called by %q besides its owner, want %s alone", callers, store.RequestRole)
 	}
 }

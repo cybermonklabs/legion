@@ -227,7 +227,7 @@ func TestEventLogsKeepHiddenProjectsOutOfPresentAndPastPages(t *testing.T) {
 		{
 			Type: model.PlanRecordedEventType, Actor: model.Actor{Kind: "session", ID: legionDaemonSessionOf(hidden)},
 			Payload: model.PlanRecordedEventPayload{
-				PlanRecord: model.PlanRecord{ID: "840ac691-2a06-4a34-8b1f-c855040fd621", Issue: hidden, Generation: 1, Source: "default"},
+				PlanRecord: model.PlanRecord{ID: "840ac691-2a06-4a34-8b1f-c855040fd621", Issue: hidden, Generation: 1, Source: "default", ArtifactID: &document.ID},
 				Changed:    []string{"issue", "generation", "source"},
 			},
 		},
@@ -236,7 +236,7 @@ func TestEventLogsKeepHiddenProjectsOutOfPresentAndPastPages(t *testing.T) {
 			Payload: model.StepRecordedEventPayload{
 				StepRecord: model.StepRecord{
 					ID: "ecc45d22-b37c-442f-88dd-dd6755108788", Issue: hidden, Task: "default", Step: 1, Kind: "step", Role: "implementer",
-					RatingReason: new("Keep this unrelated record detail."),
+					Session: legionDaemonSessionOf(hidden), RatingReason: new("Keep this unrelated record detail."),
 				},
 				Changed: []string{"issue", "role"},
 			},
@@ -371,7 +371,7 @@ func TestEventLogsKeepHiddenProjectsOutOfPresentAndPastPages(t *testing.T) {
 						}
 					}
 					if found != reader.inside {
-						t.Fatalf("ownerless record %d visible=%t, want %t: %s", record.ID, found, reader.inside, response.Body)
+						t.Fatalf("private issue record %d visible=%t, want %t: %s", record.ID, found, reader.inside, response.Body)
 					}
 				}
 				if !reader.inside {

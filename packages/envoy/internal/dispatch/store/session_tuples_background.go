@@ -41,9 +41,7 @@ func (s *Store) DrainSessionTuplesInBackground(ctx context.Context, log *slog.Lo
 			var urgent bool
 			var walBytes int64
 			if err := s.Pool.QueryRow(ctx, `select
-				exists (select from public.projects where visibility = 'private')
-				or exists (select from public.people where member_kind = 'restricted')
-				or exists (select from (select distinct on(project_key) state from public.project_privacy_preparations order by project_key, revision desc) latest where state in ('preparing', 'committed')),
+				public.dispatch_privacy_active() or exists (select from public.people where member_kind = 'restricted'),
 				pg_wal_lsn_diff(pg_current_wal_insert_lsn(), $1::pg_lsn)::bigint`, start).Scan(&urgent, &walBytes); err != nil {
 				return errors.Join(stepErr, err)
 			}

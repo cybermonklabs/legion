@@ -14,7 +14,7 @@ import (
 func TestKeptBacklinkCountsDoNotReuseAnAllProjectsCountForANarrowerViewer(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
-	ask, visibleComment, hiddenComment := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	ask, visibleComment, privateFinding := uuid.NewString(), uuid.NewString(), "lens/"+uuid.NewString()+"#f1"
 	for _, step := range []struct {
 		sql  string
 		args []any
@@ -22,17 +22,15 @@ func TestKeptBacklinkCountsDoNotReuseAnAllProjectsCountForANarrowerViewer(t *tes
 		{`insert into projects (key, name, default_assignee, visibility) values
 			('KBOPEN', 'Visible', 'alice@d.example', 'public'), ('KBHID', 'Hidden', 'alice@d.example', 'private')`, nil},
 		{`insert into issues (key, project_key, number, title, created_by, rank) values
-			('KBOPEN-1', 'KBOPEN', 1, 'Visible', '{"kind":"user","id":"alice"}', 'a'),
-			('KBHID-1', 'KBHID', 1, 'Hidden', '{"kind":"user","id":"alice"}', 'a')`, nil},
+			('KBOPEN-1', 'KBOPEN', 1, 'Visible', '{"kind":"user","id":"alice"}', 'a')`, nil},
 		{`insert into asks (id, issue_key, author, question)
 			values ($1::uuid, 'KBOPEN-1', '{"kind":"user","id":"alice"}', 'Which way?')`, []any{ask}},
 		{`insert into comments (id, issue_key, author, body) values
-			($1::uuid, 'KBOPEN-1', '{"kind":"user","id":"alice"}', 'Visible citation'),
-			($2::uuid, 'KBHID-1', '{"kind":"user","id":"alice"}', 'Author citation')`, []any{visibleComment, hiddenComment}},
-		{`insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
-			values ('comment', $1, 'comment', 'author', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0)`, []any{hiddenComment}},
+			($1::uuid, 'KBOPEN-1', '{"kind":"user","id":"alice"}', 'Visible citation')`, []any{visibleComment}},
+		{`insert into graph_nodes (kind, id, supertag, project_key, visibility, state, attributes, made_at, made_by, source_event)
+			values ('block', $1, 'block', 'KBHID', 'author', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0)`, []any{privateFinding}},
 		{`insert into refs (from_kind, from_id, to_kind, to_id, kind) values
-			('comment', $2, 'ask', $1, 'mentions'), ('comment', $3, 'ask', $1, 'mentions')`, []any{ask, visibleComment, hiddenComment}},
+			('comment', $2, 'ask', $1, 'mentions'), ('lens_block', $3, 'ask', $1, 'mentions')`, []any{ask, visibleComment, privateFinding}},
 	} {
 		if _, err := database.Pool.Exec(ctx, step.sql, step.args...); err != nil {
 			t.Fatalf("%s: %v", step.sql, err)
@@ -105,44 +103,5 @@ func TestKeptBacklinkCountsDoNotReuseAnAllProjectsCountForANarrowerViewer(t *tes
 			poison(tx)
 			read(tx, viewer.person, viewer.projects, viewer.open, viewer.want)
 		})
-	}
-
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.Exec(ctx, `update comments set reader_person = 'bob' where id = $1::uuid`, hiddenComment); err != nil {
-		t.Fatal(err)
-	}
-	poison(tx)
-	read(tx, "bob", "KBOPEN,KBHID", "true", 1)
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	settle()
-	var restricted bool
-	if err := database.Pool.QueryRow(ctx, `select source_restricted from backlink_counts where target_kind = 'ask' and target_id = $1`, ask).Scan(&restricted); err != nil {
-		t.Fatal(err)
-	}
-	if !restricted {
-		t.Fatal("worker did not record the source reader restriction")
-	}
-	for _, person := range []struct {
-		name string
-		want int
-	}{{"alice", 1}, {"bob", 1}} {
-		tx, err := database.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		poison(tx)
-		read(tx, person.name, "KBOPEN,KBHID", "true", person.want)
-		if err := tx.Rollback(ctx); err != nil {
-			t.Fatal(err)
-		}
 	}
 }

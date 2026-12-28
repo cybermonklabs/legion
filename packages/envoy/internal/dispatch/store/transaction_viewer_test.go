@@ -197,6 +197,70 @@ func TestIndependentTransactionViewersAndImportedSnapshots(t *testing.T) {
 	}
 }
 
+// TestAnImporterTakesTheViewerOfItsExporter: a transaction that imports a snapshot runs under the viewer that the
+// exporter resolved. A resolve of its own answers the same viewer, also where access ended between the two, and the
+// next transaction sees that end.
+func TestAnImporterTakesTheViewerOfItsExporter(t *testing.T) {
+	t.Parallel()
+	background := context.Background()
+	system, request := openRequestProbe(t)
+	exec := func(statement string) {
+		t.Helper()
+		if _, err := system.Pool.Exec(background, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	exec(`create table probe_grants (project_key text)`)
+	exec(`insert into probe_grants values ('PRIV')`)
+	var resolves atomic.Int64
+	ctx := WithViewerSource(background, func(context.Context) (*PreparedViewer, error) {
+		return nil, errors.New("a snapshot asked for the viewer of ordinary statements")
+	})
+	ctx = WithTransactionViewerSource(ctx, func(ctx context.Context, tx pgx.Tx, _ pgx.TxOptions) (context.Context, *PreparedViewer, error) {
+		resolves.Add(1)
+		var granted []string
+		if err := AsOwnerIn(ctx, tx, OwnerReadsAccess, func(q Queryer) error {
+			return q.QueryRow(ctx, `select coalesce(array_agg(project_key), '{}') from probe_grants`).Scan(&granted)
+		}); err != nil {
+			return nil, nil, err
+		}
+		prepared, err := Prepare(Viewer{Sees: granted})
+		return ctx, prepared, err
+	})
+	options := pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
+	exporter, err := request.BeginTx(ctx, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = exporter.Rollback(background) }()
+	var snapshot string
+	if err := exporter.QueryRow(ctx, `select pg_export_snapshot()`).Scan(&snapshot); err != nil {
+		t.Fatal(err)
+	}
+	exec(`delete from probe_grants`)
+
+	read := func(ctx context.Context, options pgx.TxOptions) []int {
+		t.Helper()
+		tx, err := request.BeginTx(ctx, options)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(background) }()
+		return readProbe(t, ctx, tx)
+	}
+	importing := options
+	importing.BeginQuery = `begin isolation level repeatable read read only; set transaction snapshot ` + QuoteLiteral(snapshot)
+	if got := read(WithViewerOf(ctx, exporter), importing); !slices.Equal(got, []int{2}) || resolves.Load() != 1 {
+		t.Fatalf("the importer read %v after %d resolves, want the exporter's row 2 and its one resolve", got, resolves.Load())
+	}
+	if got := read(ctx, importing); !slices.Equal(got, []int{2}) || resolves.Load() != 2 {
+		t.Fatalf("an importer that resolves for itself read %v after %d resolves, want row 2 after 2", got, resolves.Load())
+	}
+	if got := read(ctx, options); len(got) != 0 || resolves.Load() != 3 {
+		t.Fatalf("the transaction after the access ended read %v after %d resolves, want no row after 3", got, resolves.Load())
+	}
+}
+
 func TestTransactionViewerRestartsOutsideTheConnectionAndKeepsOneGateDeadline(t *testing.T) {
 	t.Parallel()
 	background := context.Background()

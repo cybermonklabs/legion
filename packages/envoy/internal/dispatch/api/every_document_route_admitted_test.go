@@ -245,7 +245,7 @@ func (rig *admittedDocumentRig) admissionFaults(t *testing.T, route apiRoute, ca
 		outcome.ran++
 		outcome.seen = r.PathValue(wildcard)
 		if wildcard == "id" {
-			switch _, err := loadArtifactRowByID(r.Context(), rig.database.Pool, outcome.seen); {
+			switch _, err := loadArtifactRowByID(r.Context(), rig.served.deps.Store.Pool, outcome.seen); {
 			case err == nil:
 				outcome.read = "the document"
 			case isArtifactNotFound(err):

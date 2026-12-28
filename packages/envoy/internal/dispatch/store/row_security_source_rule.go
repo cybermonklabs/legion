@@ -130,7 +130,7 @@ func sourceRuleKeyCheck(table RowSecurityTable) string {
 
 // sourceRuleKeyFills fill again each table that takes its source rule, under a progress of its own: an earlier release
 // can have ended the fill of its targets. A table comes after the tables that it takes the rule from, as in existing. A
-// table whose rows only copy such a row comes last, and its fill takes the rows of SourceRuleFor alone.
+// table whose rows only copy such a row comes last.
 func sourceRuleKeyFills(existing []keyFill) []keyFill {
 	var fills, copies []keyFill
 	for _, fill := range existing {
@@ -140,7 +140,6 @@ func sourceRuleKeyFills(existing []keyFill) []keyFill {
 		}
 		own := keyFill{table: fill.table, progress: fill.table + "_source_rule"}
 		if table.SourceRuleFor != "" {
-			own.indexed = true
 			copies = append(copies, own)
 			continue
 		}
@@ -150,17 +149,7 @@ func sourceRuleKeyFills(existing []keyFill) []keyFill {
 }
 
 // lacksSourceRule is whether a row of name that copies a row about a repository lacks a source-rule key, over the
-// columns that column gives. The index that finds these rows has it as its predicate.
+// columns that column gives.
 func (l RowSecurityList) lacksSourceRule(name string, column func(string) string) string {
 	return ofRow(l[name].SourceRuleFor, column) + " and (" + column("source_rule_required") + " is null or " + column("words_unread") + " is null)"
-}
-
-// sourceRuleFillStatement fills at most $1 of the rows that lacksSourceRule finds.
-func (l RowSecurityList) sourceRuleFillStatement(name string) (string, error) {
-	order, err := l.propagationOrder(name, "t")
-	if err != nil {
-		return "", err
-	}
-	rows := `select t.ctid as row_place, t.* from public.` + name + ` t where ` + l.lacksSourceRule(name, func(column string) string { return "t." + column })
-	return l.keyStatementOf(name, rows, false, "true", " order by "+order+" limit $1")
 }

@@ -47,7 +47,7 @@ func (s *server) handAskOn(w http.ResponseWriter, r *http.Request, actor model.A
 		if hidesID(r.Context(), askID) {
 			return "", nil
 		}
-		project, _, err := askProject(r.Context(), s.deps.Store.Pool, askID)
+		project, _, _, err := askProject(r.Context(), s.deps.Store.Pool, askID)
 		return project, err
 	})
 	if err != nil {
@@ -81,11 +81,16 @@ func (s *server) handAskOn(w http.ResponseWriter, r *http.Request, actor model.A
 	}
 	var waitedOn *string
 	var assignee *string
+	var project string
 	if err := tx.QueryRow(r.Context(), `
-		select `+inboxsql.AskedOfPersonExpression+`, i.assignee
+		select `+inboxsql.AskedOfPersonExpression+`, i.assignee, coalesce(i.project_key, ar.project_key, '')
 		from asks a`+inboxsql.AskedOfPersonJoins+`
 		where a.id = $1
-	`, ask.ID).Scan(&waitedOn, &assignee); err != nil {
+	`, ask.ID).Scan(&waitedOn, &assignee, &project); err != nil {
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, false
+	}
+	if err := s.requireAskRecipientReadsProject(r.Context(), tx, named, askedOf, project); err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}

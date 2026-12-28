@@ -98,8 +98,8 @@ content_cutover_builds = rule(
     doc = "Offline cached builds of actual recorded head and merge-base, refusing declared sources that differ from the recorded head.",
 )
 
-def content_cutover_test(name, builds, inner, fixture, data = []):
-    """Run the explicit two-executable proof and its API fixture under one 60-second owner."""
+def content_cutover_test(name, test, builds, inner, fixture, data = []):
+    """Run one test of the explicit two-executable proof and its API fixture under one 60-second owner."""
     declared = tool_attributes(["git", "jq"])
     wrapper = "//bazel/go:wrapper.sh"
     check = "//packages/envoy/scripts:require_one_go_test_pass"
@@ -117,7 +117,7 @@ def content_cutover_test(name, builds, inner, fixture, data = []):
     service_runner_test(
         name = name,
         runner = "//bazel/tools:with-tools.sh",
-        args = ["$(rlocationpath %s)" % inner, "-test.run", "^TestTheContentCutoverMatchesTheMainBuild$$"],
+        args = ["$(rlocationpath %s)" % inner, "-test.run", "^%s$$" % test],
         data = capped.data + ["//bazel/tools:with-tools.sh"],
         env = env,
         tags = ["manual", "external", "release-comparison", "x86_64", "go-case-cap"],

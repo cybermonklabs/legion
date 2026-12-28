@@ -29,88 +29,16 @@ end $$;
 alter function public.artifacts_question_revisions() security invoker;
 alter function public.artifacts_question_revisions() reset all;
 grant execute on function public.artifacts_question_revisions() to public;
-create or replace function asks_question_revisions() returns trigger language plpgsql as $$
-declare
-  old_anchored uuid;
-  new_anchored uuid;
-begin
-  if tg_op <> 'INSERT' then
-    old_anchored := case when pg_input_is_valid(old.anchor ->> 'artifact_id', 'uuid') then (old.anchor ->> 'artifact_id')::uuid end;
-    perform question_document_bump(old.block_artifact_id);
-    perform question_document_bump(old_anchored);
-    perform question_document_bump(old.artifact_id);
-  end if;
-  if tg_op <> 'DELETE' then
-    new_anchored := case when pg_input_is_valid(new.anchor ->> 'artifact_id', 'uuid') then (new.anchor ->> 'artifact_id')::uuid end;
-    perform question_document_bump(new.block_artifact_id);
-    perform question_document_bump(new_anchored);
-    perform question_document_bump(new.artifact_id);
-  end if;
-  if tg_op = 'DELETE' then
-    perform question_owner_bump(old.issue_key, old.artifact_id);
-  elsif tg_op = 'UPDATE' and (old.block_artifact_id is distinct from new.block_artifact_id
-      or (old.anchor ->> 'artifact_id') is distinct from (new.anchor ->> 'artifact_id')
-      or old.artifact_id is distinct from new.artifact_id
-      or old.issue_key is distinct from new.issue_key) then
-    if old.block_artifact_id is null and old_anchored is null and old.artifact_id is null then
-      perform question_owner_bump(old.issue_key, null);
-    end if;
-    if new.block_artifact_id is null and new_anchored is null and new.artifact_id is null then
-      perform question_owner_bump(new.issue_key, null);
-    end if;
-  end if;
-  return null;
-end $$;
 alter function public.asks_question_revisions() security invoker;
 alter function public.asks_question_revisions() reset all;
 grant execute on function public.asks_question_revisions() to public;
-create or replace function comments_question_revisions() returns trigger language plpgsql as $$
-begin
-  perform question_owner_bump(old.issue_key, old.artifact_id);
-  if tg_op = 'UPDATE' then
-    perform question_owner_bump(new.issue_key, new.artifact_id);
-  end if;
-  return null;
-end $$;
 alter function public.comments_question_revisions() security invoker;
 alter function public.comments_question_revisions() reset all;
 grant execute on function public.comments_question_revisions() to public;
-create or replace function messages_search_items_queue() returns trigger language plpgsql as $$
-begin
-  if tg_op = 'DELETE' then
-    if old.issue_key is not null then
-      insert into search_items_queue (kind, item_id) values ('message', old.id::text);
-    end if;
-  elsif tg_op = 'INSERT' then
-    if new.issue_key is not null then
-      insert into search_items_queue (kind, item_id) values ('message', new.id::text);
-    end if;
-  elsif old.issue_key is not null or new.issue_key is not null then
-    insert into search_items_queue (kind, item_id) values ('message', new.id::text);
-  end if;
-  if tg_op = 'DELETE' then
-    perform question_owner_bump(old.issue_key, null);
-  elsif tg_op = 'UPDATE' and old.issue_key is distinct from new.issue_key then
-    perform question_owner_bump(old.issue_key, null);
-    perform question_owner_bump(new.issue_key, null);
-  end if;
-  return null;
-end $$;
-alter function public.messages_search_items_queue() security definer;
-alter function public.messages_search_items_queue() set search_path = pg_catalog, public, pg_temp;
-revoke all on function public.messages_search_items_queue() from public;
 do $legacy$
 begin
   if to_regprocedure('public.messages_question_revisions()') is not null then
-    execute $function$create or replace function messages_question_revisions() returns trigger language plpgsql as $$
-begin
-  perform question_owner_bump(old.issue_key, null);
-  if tg_op = 'UPDATE' then
-    perform question_owner_bump(new.issue_key, null);
-  end if;
-  return null;
-end $$;
-alter function public.messages_question_revisions() security invoker;
+    execute $function$alter function public.messages_question_revisions() security invoker;
 alter function public.messages_question_revisions() reset all;
 grant execute on function public.messages_question_revisions() to public;
 $function$;
@@ -118,7 +46,11 @@ $function$;
 end $legacy$;
 create or replace function public.question_document_revisions_row_security_stamp() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
-declare t public.question_document_revisions; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
+declare
+  t public.question_document_revisions%rowtype;
+  k record;
+  recorded_writer record;
+  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
 source_scan boolean;
 source_0_present boolean := false;
 source_fact_0_present boolean := false; source_fact_0_project text; source_fact_0_owner text; source_fact_0_parties text[];
@@ -128,31 +60,16 @@ if tg_op = 'UPDATE' then replacing := (new.artifact_id is distinct from old.arti
 t := new;
 t := new;
 if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.artifact_id is distinct from old.artifact_id)) then
-if true then
+if (t.artifact_id) is not null then
   if tg_op = 'INSERT' or replacing or copy_replacing or (new.artifact_id is distinct from old.artifact_id) then
-    with source_rows as materialized (
-      select p.owner, p.parties, p.subject_project
-      from public.artifacts p
-      where (p.id = t.artifact_id)
-      order by p.id
-      for key share
-    )
-    select (select count(*) <> 0 from source_rows), coalesce(source_home_0.present, false), source_home_0.project, source_home_0.owner, source_home_0.parties
-      into source_0_present, source_fact_0_present, source_fact_0_project, source_fact_0_owner, source_fact_0_parties from (values (0)) one left join lateral (select true as present, (p.subject_project)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_0 on true;
-  else
-    with source_rows as materialized (select p.owner, p.parties, p.subject_project from public.artifacts p where (p.id = t.artifact_id) order by p.id) select (select count(*) <> 0 from source_rows), coalesce(source_home_0.present, false), source_home_0.project, source_home_0.owner, source_home_0.parties into source_0_present, source_fact_0_present, source_fact_0_project, source_fact_0_owner, source_fact_0_parties from (values (0)) one left join lateral (select true as present, (p.subject_project)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_0 on true;
+    perform 1 from public.artifacts p where (p.id = t.artifact_id) order by p.id for key share;
   end if;
+  with source_rows as materialized (select p.owner, p.parties, p.subject_project from public.artifacts p where (p.id = t.artifact_id) order by p.id) select (select count(*) <> 0 from source_rows), coalesce(source_home_0.present, false), source_home_0.project, source_home_0.owner, source_home_0.parties into source_0_present, source_fact_0_present, source_fact_0_project, source_fact_0_owner, source_fact_0_parties from (values (0)) one left join lateral (select true as present, (p.subject_project)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_0 on true;
 end if;
 end if;
-if tg_op = 'INSERT' or was_unfilled or replacing then
 select * into k from (select home.project as key_project_key, case when home.project is null then home.owner end as key_owner, case when home.project is null then home.parties end as key_parties from (values (0)) one left join lateral (
 		select * from (select 0 as place, (source_fact_0_project)::text as project, (source_fact_0_owner)::text as owner, (source_fact_0_parties)::text[] as parties where source_fact_0_present) homes
 		order by homes.place, homes.project limit 1) home on true) expected;
-else
-select * into k from (select home.project as key_project_key, case when home.project is null then home.owner end as key_owner, case when home.project is null then home.parties end as key_parties from (values (0)) one left join lateral (
-		select * from (select 0 as place, (source_fact_0_project)::text as project, (source_fact_0_owner)::text as owner, (source_fact_0_parties)::text[] as parties where source_fact_0_present) homes
-		order by homes.place, homes.project limit 1) home on true) expected;
-end if;
 new.project_key := k.key_project_key;
 new.owner := k.key_owner;
 new.parties := k.key_parties;
@@ -164,7 +81,11 @@ create or replace trigger zz_row_security_stamp before insert or update of "arti
 create or replace trigger zz_row_security_stamp_unfilled before update on public.question_document_revisions for each row when ((old.project_key is null and old.owner is null) and (new.project_key is null and new.owner is null)) execute function public.question_document_revisions_row_security_stamp();
 create or replace function public.question_version_revisions_row_security_stamp() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
-declare t public.question_version_revisions; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
+declare
+  t public.question_version_revisions%rowtype;
+  k record;
+  recorded_writer record;
+  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
 source_scan boolean;
 source_0_present boolean := false;
 source_fact_0_present boolean := false; source_fact_0_project text; source_fact_0_owner text; source_fact_0_parties text[];
@@ -174,31 +95,16 @@ if tg_op = 'UPDATE' then replacing := (new.artifact_id is distinct from old.arti
 t := new;
 t := new;
 if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.artifact_id is distinct from old.artifact_id)) then
-if true then
+if (t.artifact_id) is not null then
   if tg_op = 'INSERT' or replacing or copy_replacing or (new.artifact_id is distinct from old.artifact_id) then
-    with source_rows as materialized (
-      select p.owner, p.parties, p.subject_project
-      from public.artifacts p
-      where (p.id = t.artifact_id)
-      order by p.id
-      for key share
-    )
-    select (select count(*) <> 0 from source_rows), coalesce(source_home_0.present, false), source_home_0.project, source_home_0.owner, source_home_0.parties
-      into source_0_present, source_fact_0_present, source_fact_0_project, source_fact_0_owner, source_fact_0_parties from (values (0)) one left join lateral (select true as present, (p.subject_project)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_0 on true;
-  else
-    with source_rows as materialized (select p.owner, p.parties, p.subject_project from public.artifacts p where (p.id = t.artifact_id) order by p.id) select (select count(*) <> 0 from source_rows), coalesce(source_home_0.present, false), source_home_0.project, source_home_0.owner, source_home_0.parties into source_0_present, source_fact_0_present, source_fact_0_project, source_fact_0_owner, source_fact_0_parties from (values (0)) one left join lateral (select true as present, (p.subject_project)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_0 on true;
+    perform 1 from public.artifacts p where (p.id = t.artifact_id) order by p.id for key share;
   end if;
+  with source_rows as materialized (select p.owner, p.parties, p.subject_project from public.artifacts p where (p.id = t.artifact_id) order by p.id) select (select count(*) <> 0 from source_rows), coalesce(source_home_0.present, false), source_home_0.project, source_home_0.owner, source_home_0.parties into source_0_present, source_fact_0_present, source_fact_0_project, source_fact_0_owner, source_fact_0_parties from (values (0)) one left join lateral (select true as present, (p.subject_project)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_0 on true;
 end if;
 end if;
-if tg_op = 'INSERT' or was_unfilled or replacing then
 select * into k from (select home.project as key_project_key, case when home.project is null then home.owner end as key_owner, case when home.project is null then home.parties end as key_parties from (values (0)) one left join lateral (
 		select * from (select 0 as place, (source_fact_0_project)::text as project, (source_fact_0_owner)::text as owner, (source_fact_0_parties)::text[] as parties where source_fact_0_present) homes
 		order by homes.place, homes.project limit 1) home on true) expected;
-else
-select * into k from (select home.project as key_project_key, case when home.project is null then home.owner end as key_owner, case when home.project is null then home.parties end as key_parties from (values (0)) one left join lateral (
-		select * from (select 0 as place, (source_fact_0_project)::text as project, (source_fact_0_owner)::text as owner, (source_fact_0_parties)::text[] as parties where source_fact_0_present) homes
-		order by homes.place, homes.project limit 1) home on true) expected;
-end if;
 new.project_key := k.key_project_key;
 new.owner := k.key_owner;
 new.parties := k.key_parties;
@@ -210,7 +116,11 @@ create or replace trigger zz_row_security_stamp before insert or update of "arti
 create or replace trigger zz_row_security_stamp_unfilled before update on public.question_version_revisions for each row when ((old.project_key is null and old.owner is null) and (new.project_key is null and new.owner is null)) execute function public.question_version_revisions_row_security_stamp();
 create or replace function public.question_owner_revisions_row_security_stamp() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
-declare t public.question_owner_revisions; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
+declare
+  t public.question_owner_revisions%rowtype;
+  k record;
+  recorded_writer record;
+  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
 source_scan boolean;
 source_0_present boolean := false;
 source_fact_0_present boolean := false; source_fact_0_project text; source_fact_0_owner text; source_fact_0_parties text[];
@@ -222,36 +132,21 @@ if tg_op = 'UPDATE' then replacing := (new.issue_key is distinct from old.issue_
 t := new;
 t := new;
 if true then
-if true then
+if (t.issue_key) is not null then
   with source_rows as materialized (select p.project_key from public.issues p where (p.key = t.issue_key) order by p.key) select (select count(*) <> 0 from source_rows), coalesce(source_home_0.present, false), source_home_0.project, source_home_0.owner, source_home_0.parties into source_0_present, source_fact_0_present, source_fact_0_project, source_fact_0_owner, source_fact_0_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (null::text)::text as owner, (null::text[])::text[] as parties from source_rows p order by project limit 1) source_home_0 on true;
 end if;
 end if;
 if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.artifact_id is distinct from old.artifact_id)) then
-if true then
+if (t.artifact_id) is not null then
   if tg_op = 'INSERT' or replacing or copy_replacing or (new.artifact_id is distinct from old.artifact_id) then
-    with source_rows as materialized (
-      select p.owner, p.parties, p.subject_project
-      from public.artifacts p
-      where (p.id = t.artifact_id)
-      order by p.id
-      for key share
-    )
-    select (select count(*) <> 0 from source_rows), coalesce(source_home_1.present, false), source_home_1.project, source_home_1.owner, source_home_1.parties
-      into source_1_present, source_fact_1_present, source_fact_1_project, source_fact_1_owner, source_fact_1_parties from (values (0)) one left join lateral (select true as present, (p.subject_project)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_1 on true;
-  else
-    with source_rows as materialized (select p.owner, p.parties, p.subject_project from public.artifacts p where (p.id = t.artifact_id) order by p.id) select (select count(*) <> 0 from source_rows), coalesce(source_home_1.present, false), source_home_1.project, source_home_1.owner, source_home_1.parties into source_1_present, source_fact_1_present, source_fact_1_project, source_fact_1_owner, source_fact_1_parties from (values (0)) one left join lateral (select true as present, (p.subject_project)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_1 on true;
+    perform 1 from public.artifacts p where (p.id = t.artifact_id) order by p.id for key share;
   end if;
+  with source_rows as materialized (select p.owner, p.parties, p.subject_project from public.artifacts p where (p.id = t.artifact_id) order by p.id) select (select count(*) <> 0 from source_rows), coalesce(source_home_1.present, false), source_home_1.project, source_home_1.owner, source_home_1.parties into source_1_present, source_fact_1_present, source_fact_1_project, source_fact_1_owner, source_fact_1_parties from (values (0)) one left join lateral (select true as present, (p.subject_project)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_1 on true;
 end if;
 end if;
-if tg_op = 'INSERT' or was_unfilled or replacing then
 select * into k from (select home.project as key_project_key, case when home.project is null then home.owner end as key_owner, case when home.project is null then home.parties end as key_parties from (values (0)) one left join lateral (
 		select * from (select 0 as place, (source_fact_0_project)::text as project, (source_fact_0_owner)::text as owner, (source_fact_0_parties)::text[] as parties where source_fact_0_present union all select 1 as place, (source_fact_1_project)::text as project, (source_fact_1_owner)::text as owner, (source_fact_1_parties)::text[] as parties where source_fact_1_present) homes
 		order by homes.place, homes.project limit 1) home on true) expected;
-else
-select * into k from (select home.project as key_project_key, case when home.project is null then home.owner end as key_owner, case when home.project is null then home.parties end as key_parties from (values (0)) one left join lateral (
-		select * from (select 0 as place, (source_fact_0_project)::text as project, (source_fact_0_owner)::text as owner, (source_fact_0_parties)::text[] as parties where source_fact_0_present union all select 1 as place, (source_fact_1_project)::text as project, (source_fact_1_owner)::text as owner, (source_fact_1_parties)::text[] as parties where source_fact_1_present) homes
-		order by homes.place, homes.project limit 1) home on true) expected;
-end if;
 new.project_key := k.key_project_key;
 new.owner := k.key_owner;
 new.parties := k.key_parties;

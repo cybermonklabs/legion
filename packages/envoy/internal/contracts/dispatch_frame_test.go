@@ -66,7 +66,7 @@ func TestDispatchAttributionKeepsReadableArtifacts(t *testing.T) {
 					t.Fatal(err)
 				}
 				projection := ProjectableDispatchEvent(kind)
-				projected, err := projection.Apply(fields, "PUB", func(project string) bool {
+				projected, err := projection.Apply(json.RawMessage(raw), fields, "PUB", func(project string) bool {
 					return project == "PUB" || authorized
 				}, nil, nil)
 				if err != nil {
@@ -170,7 +170,7 @@ func TestDispatchPlanProjectionKeepsVisibleTaskInputs(t *testing.T) {
 	if err := json.Unmarshal([]byte(raw), &fields); err != nil {
 		t.Fatal(err)
 	}
-	projected, err := ProjectableDispatchEvent("plan.recorded").Apply(fields, "PUB", func(project string) bool { return project == "PUB" }, nil, nil)
+	projected, err := ProjectableDispatchEvent("plan.recorded").Apply(json.RawMessage(raw), fields, "PUB", func(project string) bool { return project == "PUB" }, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,7 +189,7 @@ func TestDispatchPlanProjectionKeepsVisibleTaskInputs(t *testing.T) {
 		if err := json.Unmarshal([]byte(invalid), &fields); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := ProjectableDispatchEvent("plan.recorded").Apply(fields, "PUB", func(string) bool { return true }, nil, nil); err == nil {
+		if _, err := ProjectableDispatchEvent("plan.recorded").Apply(json.RawMessage(invalid), fields, "PUB", func(string) bool { return true }, nil, nil); err == nil {
 			t.Fatalf("invalid plan target was accepted: %s", invalid)
 		}
 	}
@@ -200,10 +200,11 @@ func TestArtifactEventProjectionKeepsVisibleReferencesWithoutHiddenAuthors(t *te
 	for _, kind := range []string{"artifact.created", "artifact.version"} {
 		t.Run(kind, func(t *testing.T) {
 			var payload map[string]json.RawMessage
-			if err := json.Unmarshal([]byte(`{"artifact":{"id":"doc","created_by":{"kind":"user","id":"alice"},"versions":[]},"version":{"number":1,"authors":[{"kind":"user","id":"alice"}]},"references_changed":[{"kind":"issue","id":"PRIV-1","project":"PRIV"},{"kind":"issue","id":"PUB-1","project":"PUB"}]}`), &payload); err != nil {
+			stored := json.RawMessage(`{"artifact":{"id":"doc","created_by":{"kind":"user","id":"alice"},"versions":[]},"version":{"number":1,"authors":[{"kind":"user","id":"alice"}]},"references_changed":[{"kind":"issue","id":"PRIV-1","project":"PRIV"},{"kind":"issue","id":"PUB-1","project":"PUB"}]}`)
+			if err := json.Unmarshal(stored, &payload); err != nil {
 				t.Fatal(err)
 			}
-			projected, err := ProjectableDispatchEvent(kind).Apply(payload, "PUB", func(project string) bool { return project == "PUB" }, nil, nil)
+			projected, err := ProjectableDispatchEvent(kind).Apply(stored, payload, "PUB", func(project string) bool { return project == "PUB" }, nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -224,7 +225,7 @@ func TestArtifactEventProjectionKeepsVisibleReferencesWithoutHiddenAuthors(t *te
 	if err := json.Unmarshal([]byte(`{"version":{"authors":"not-an-array"}}`), &malformed); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ProjectableDispatchEvent("artifact.version").Apply(malformed, "PUB", func(string) bool { return true }, nil, nil); err == nil {
+	if _, err := ProjectableDispatchEvent("artifact.version").Apply(nil, malformed, "PUB", func(string) bool { return true }, nil, nil); err == nil {
 		t.Fatal("malformed version attribution was accepted")
 	}
 }
@@ -277,7 +278,7 @@ func TestEveryReferenceEventProjectsItsNamedItems(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				projected, err := ProjectableDispatchEvent(event.kind).Apply(fields, "PUB",
+				projected, err := ProjectableDispatchEvent(event.kind).Apply(original, fields, "PUB",
 					func(project string) bool { return project != "PRIV" || authorized }, func() bool { return authorized },
 					func(kind, id string) bool { return kind == "artifact" && id == "projectless-file" })
 				if err != nil {
@@ -333,10 +334,11 @@ func TestReferencePlacementDistinguishesUnknownAndProjectless(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var fields map[string]json.RawMessage
-			if err := json.Unmarshal([]byte(`{"body":"Guess PRIV-1","references_changed":[{"kind":"artifact","id":"known-projectless","project":""},{"kind":"artifact","id":"old-file"},{"kind":"ask","id":"old-ask","artifact_id":"old-document","project":null},{"kind":"issue","id":"PUB-1"}]}`), &fields); err != nil {
+			stored := json.RawMessage(`{"body":"Guess PRIV-1","references_changed":[{"kind":"artifact","id":"known-projectless","project":""},{"kind":"artifact","id":"old-file"},{"kind":"ask","id":"old-ask","artifact_id":"old-document","project":null},{"kind":"issue","id":"PUB-1"}]}`)
+			if err := json.Unmarshal(stored, &fields); err != nil {
 				t.Fatal(err)
 			}
-			projected, err := ProjectableDispatchEvent("message.created").Apply(fields, "PUB",
+			projected, err := ProjectableDispatchEvent("message.created").Apply(stored, fields, "PUB",
 				func(project string) bool { return project == "PUB" || project == "" && test.open },
 				func() bool { return test.every }, func(_, id string) bool { return id == "known-projectless" && test.open || test.every })
 			if err != nil {
@@ -370,11 +372,12 @@ func TestReferenceProjectionReadsConversationAddressesAsItems(t *testing.T) {
 	t.Parallel()
 	for _, authorized := range []bool{false, true} {
 		var fields map[string]json.RawMessage
-		if err := json.Unmarshal([]byte(`{"body":"Visible guess PRIV-1","references_changed":[{"kind":"artifact","id":"hidden-file","ref":"dispatch://agent/private-session/artifact/secret-file"},{"kind":"ask","id":"reserved-ask","issue_key":"PUB-1","project":""}]}`), &fields); err != nil {
+		stored := json.RawMessage(`{"body":"Visible guess PRIV-1","references_changed":[{"kind":"artifact","id":"hidden-file","ref":"dispatch://agent/private-session/artifact/secret-file"},{"kind":"ask","id":"reserved-ask","issue_key":"PUB-1","project":""}]}`)
+		if err := json.Unmarshal(stored, &fields); err != nil {
 			t.Fatal(err)
 		}
 		reads := 0
-		projected, err := ProjectableDispatchEvent("message.created").Apply(fields, "PUB", func(string) bool { return true }, nil,
+		projected, err := ProjectableDispatchEvent("message.created").Apply(stored, fields, "PUB", func(string) bool { return true }, nil,
 			func(kind, id string) bool {
 				reads++
 				if kind != "artifact" && kind != "ask" {
@@ -396,7 +399,7 @@ func TestReferenceProjectionRejectsMalformedMetadata(t *testing.T) {
 	t.Parallel()
 	for _, raw := range []string{`{}`, `["not-an-item"]`, `[{"kind":"artifact","id":"file","project":[]}]`} {
 		fields := map[string]json.RawMessage{"references_changed": json.RawMessage(raw)}
-		if _, err := ProjectableDispatchEvent("message.created").Apply(fields, "PUB", func(string) bool { return true }, nil, nil); err == nil {
+		if _, err := ProjectableDispatchEvent("message.created").Apply(nil, fields, "PUB", func(string) bool { return true }, nil, nil); err == nil {
 			t.Fatalf("malformed references were accepted: %s", raw)
 		}
 	}
@@ -411,7 +414,7 @@ func TestArtifactReviewEventsProjectPrivateSessionActors(t *testing.T) {
 			if err := json.Unmarshal([]byte(raw), &fields); err != nil {
 				t.Fatal(err)
 			}
-			projected, err := ProjectableDispatchEvent(kind).Apply(fields, "PUB", func(project string) bool {
+			projected, err := ProjectableDispatchEvent(kind).Apply(json.RawMessage(raw), fields, "PUB", func(project string) bool {
 				return authorized || project == "PUB"
 			}, nil, nil)
 			if err != nil {
@@ -449,7 +452,7 @@ func TestRetiredDocumentProjectsItsSupersededPrivateReviewer(t *testing.T) {
 		if err := json.Unmarshal([]byte(raw), &fields); err != nil {
 			t.Fatal(err)
 		}
-		projected, err := ProjectableDispatchEvent("document.retired").Apply(fields, "PUB", func(project string) bool {
+		projected, err := ProjectableDispatchEvent("document.retired").Apply(json.RawMessage(raw), fields, "PUB", func(project string) bool {
 			return authorized || project == "PUB"
 		}, nil, nil)
 		if err != nil {
@@ -495,7 +498,7 @@ func TestApprovalAskEventsProjectOnlyTheirPrivateRequester(t *testing.T) {
 					t.Fatal(err)
 				}
 				projection := ProjectableDispatchEvent(kind)
-				projected, err := projection.Apply(fields, "PUB", func(project string) bool { return authorized || project == "PUB" }, nil, nil)
+				projected, err := projection.Apply(json.RawMessage(raw), fields, "PUB", func(project string) bool { return authorized || project == "PUB" }, nil, nil)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -560,10 +563,10 @@ func TestFollowerEventsProjectTheirRecordedActorWithoutAskKind(t *testing.T) {
 									t.Fatal(err)
 								}
 								projection := ProjectableDispatchEvent(eventType)
-								if !projection.ActorScoped(fields) || !projection.Needed() {
+								if !projection.ActorScoped(fields) || !projection.NeedsPayload() {
 									t.Fatal("follower attribution requires no ask discriminator")
 								}
-								projected, err := projection.Apply(fields, "PUB", func(project string) bool {
+								projected, err := projection.Apply(before, fields, "PUB", func(project string) bool {
 									return authorized || project == "PUB"
 								}, nil, nil)
 								if err != nil {
@@ -607,7 +610,7 @@ func TestFollowerEventProjectionRejectsMalformedBy(t *testing.T) {
 	t.Parallel()
 	for _, eventType := range []string{"ask.follower_added", "ask.follower_removed"} {
 		fields := map[string]json.RawMessage{"by": json.RawMessage(`{"kind":"session","project":[]}`)}
-		if _, err := ProjectableDispatchEvent(eventType).Apply(fields, "PUB", func(string) bool { return false }, nil, nil); err == nil {
+		if _, err := ProjectableDispatchEvent(eventType).Apply(nil, fields, "PUB", func(string) bool { return false }, nil, nil); err == nil {
 			t.Fatalf("%s accepted malformed follower attribution", eventType)
 		}
 	}
@@ -621,7 +624,7 @@ func TestApprovalCommentFollowerCopiesKeepVisibleAndUnknownActors(t *testing.T) 
 		if err := json.Unmarshal([]byte(raw), &fields); err != nil {
 			t.Fatal(err)
 		}
-		projected, err := ProjectableDispatchEvent("comment.created").Apply(fields, "PUB", func(project string) bool {
+		projected, err := ProjectableDispatchEvent("comment.created").Apply(json.RawMessage(raw), fields, "PUB", func(project string) bool {
 			return authorized || project == "PUB"
 		}, nil, nil)
 		if err != nil {

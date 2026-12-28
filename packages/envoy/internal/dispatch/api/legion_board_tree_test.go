@@ -7,11 +7,13 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -455,8 +457,9 @@ func TestAFailedLegionReadLeavesTheDeliveryFeedRunning(t *testing.T) {
 	}
 	seedLegionRead(t, rig.database, "INFRA", now.Add(-time.Minute), "")
 	legionExec(t, rig.database, `alter table handoffs rename to handoffs_unreadable`)
-	if _, err := rig.hub.server.readLegionBoard(t.Context(), "INFRA", []string{"INFRA"}, now); err == nil {
-		t.Fatal("the board's read succeeded with no handoffs table, so nothing here fails a Legion read")
+	reading := rig.hub.server.requestContext(withRequestViewer(t.Context(), model.BrowserActor("alice")))
+	if _, err := rig.hub.server.readLegionBoard(reading, "INFRA", []string{"INFRA"}, now); err == nil || !strings.Contains(err.Error(), "handoffs") {
+		t.Fatalf("the board's read with no handoffs table answered %v, want that table's failure, or nothing here fails a Legion read", err)
 	}
 
 	board, timeline := newFakeLiveConn(), newFakeLiveConn()

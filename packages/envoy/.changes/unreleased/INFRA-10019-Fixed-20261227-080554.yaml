@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The filters by person and the past open asks no longer tell a limited member of a person hidden from them. `assignee=` on `GET /api/v1/inbox`, and `waiting_on=` on `GET /api/v2/me/inbox` and `GET /api/v2/asks`, give a limited member the same empty list for a hidden person as for a login nobody has, where the second was `400 ASSIGNEE_NOT_ALLOWED`. Both Inboxes do so at a past time too. A past `GET /api/v1/asks/open` leaves out `waiting_on_person` where the limited member may not know that person now. Full members see no change.
+time: 2026-12-27T08:05:54Z
+custom:
+  Issue: INFRA-10019

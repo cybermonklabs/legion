@@ -74,6 +74,12 @@ func (p *ownedPostgres) start(t *testing.T, preload string) {
 		}
 		return conn.Close(ctx), true
 	})
+	p.exec(t, "postgres", `do $$ begin
+		if not exists (select from pg_roles where rolname = 'dispatch_app') then
+			create role dispatch_app nologin noinherit nobypassrls;
+			create role dispatch_row_limited nologin;
+		end if;
+	end $$`)
 }
 
 func (p *ownedPostgres) stop(t *testing.T) {
@@ -110,7 +116,7 @@ func (p *ownedPostgres) dispatchDatabase(t *testing.T, login string) string {
 	t.Helper()
 	database := "dispatch_of_" + login
 	if login != ownedSuperuser {
-		p.exec(t, "postgres", "create role "+login+" login")
+		p.exec(t, "postgres", "create role "+login+" login", "grant dispatch_app to "+login+" with set true, inherit false")
 	}
 	p.exec(t, "postgres", "create database "+database+" owner "+login+" template template0")
 	p.exec(t, database, "create extension vector")

@@ -44,9 +44,9 @@ func movedTarget(toID string) string {
 				select coalesce(probe.node_id, case when moved.kind = 'block' then moved.id end) as node_id,
 				       case when moved.kind = 'ask' then moved.id end as ask_id,
 				       case when moved.kind = 'ask' then (
-				           select asked_in.ref_key from asks moved_ask
-				           join artifacts asked_in on asked_in.id = moved_ask.block_artifact_id
-				           where moved_ask.id = moved.id::uuid) end as ask_document
+				           select asked_in.ref_key from (select moved.id::uuid as id offset 0) moved_key
+				           join asks moved_ask on moved_ask.id = moved_key.id
+				           join artifacts asked_in on asked_in.id = moved_ask.block_artifact_id) end as ask_document
 				from (select (select d.node_id from document_blocks d where d.node_id = ` + toID + ` limit 1) as node_id) probe
 				left join lateral (
 					select reach.kind, reach.id from moved_to_reach(` + toID + `) reach where probe.node_id is null offset 0
@@ -290,7 +290,8 @@ var linksInQuery = sync.OnceValue(func() string {
 					group by l.from_kind, l.from_id, l.kind
 				) l (from_kind, from_id, kind, via)
 				left join lateral (
-					select a.ref_key from artifacts a where l.from_kind = 'artifact' and a.id::text = l.from_id limit 1
+					select a.ref_key from (select ` + store.CanonicalUUID(`l.from_id`) + ` as id offset 0) source_key
+					join artifacts a on a.id = source_key.id where l.from_kind = 'artifact' limit 1
 				) src on true
 			) r (node_kind, node_id, kind, via)
 			where r.node_id is not null and ` + unhiddenNode(`r.node_kind`, `r.node_id`, closureSeen) + `

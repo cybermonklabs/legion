@@ -530,7 +530,8 @@ func WithPointerCaller(ctx context.Context, caller model.Actor) context.Context 
 
 type pointerTargetsKey struct{}
 
-// WithPointerTargets calls note for each other document resolved by a written block's pointer.
+// WithPointerTargets has note called with the id of each other document that a pointer of a written
+// block resolves to, since a refusal of the write can quote that document.
 func WithPointerTargets(ctx context.Context, note func(artifactID string)) context.Context {
 	return context.WithValue(ctx, pointerTargetsKey{}, note)
 }
@@ -1661,7 +1662,9 @@ func checkTableAnchorRows(ctx context.Context, tx pgx.Tx, artifactID string, sna
 	sort.Strings(markIDs)
 	seen := make(map[string]struct{}, len(markIDs))
 	var active []string
-	rows, err := tx.Query(ctx, tableAskAnchorsQuery, artifactID, markIDs)
+	rows, err := queryAnchoredRows(ctx, tx, func(q store.Queryer) (pgx.Rows, error) {
+		return q.Query(ctx, tableAskAnchorsQuery, artifactID, markIDs)
+	})
 	if err != nil {
 		return fmt.Errorf("read table ask anchors: %w", err)
 	}
@@ -1682,7 +1685,9 @@ func checkTableAnchorRows(ctx context.Context, tx pgx.Tx, artifactID string, sna
 	}
 	rows.Close()
 
-	rows, err = tx.Query(ctx, tableCommentAnchorsQuery, artifactID, markIDs)
+	rows, err = queryAnchoredRows(ctx, tx, func(q store.Queryer) (pgx.Rows, error) {
+		return q.Query(ctx, tableCommentAnchorsQuery, artifactID, markIDs)
+	})
 	if err != nil {
 		return fmt.Errorf("read table comment anchors: %w", err)
 	}

@@ -40,7 +40,8 @@ var events = []eventPlace{
 		'status', 'todo', 'since', s.at, 'comment_id', s.n, 'comment_url', s.url || '#issuecomment-' || s.n)`),
 	eventOf("merge_bot.group_recorded", Open, 2000, batchKinds, "right(payload ->> 'group', 12)::integer", `jsonb_build_object('repo', s.repo, 'group', s.batch, 'judgement', s.n,
 		'pass_at', s.at, 'mode', 'print', 'waits', '[]'::jsonb,
-		'members', (select coalesce(jsonb_agg(jsonb_build_object('number', member, 'lower', 0)), '[]') from unnest(s.listed) member))`),
+		'members', (select coalesce(jsonb_agg(jsonb_build_object('number', member, 'lower', 0)), '[]') from unnest(s.listed) member))`).
+		forEveryProject(),
 	eventOf("merge_window.stack_lending_changed", Open, 3000, []Kind{ClaimsHidden, ClaimsOpen, ListsBothHoldsHidden, NoPullRequest}, "(payload ->> 'pass')::integer",
 		`jsonb_build_object('repo', s.repo, 'pass', s.n, 'pass_at', s.at, 'lending', case when s.lender = 0 then '[]' else
 			jsonb_build_array(jsonb_build_object('lower', s.listed[1], 'lender', s.lender, 'stack', s.n, 'trunk', 'main')) end)`).
@@ -55,6 +56,11 @@ var events = []eventPlace{
 
 func (e eventPlace) limitedTo(only func(*Subject) bool) eventPlace {
 	e.only = only
+	return e
+}
+
+func (e eventPlace) forEveryProject() eventPlace {
+	e.everyProject = true
 	return e
 }
 

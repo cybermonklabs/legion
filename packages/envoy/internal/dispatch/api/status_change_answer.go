@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"maps"
 	"net/http"
 	"slices"
@@ -28,13 +27,8 @@ func (s *server) projectStatusChangeKeys(ctx context.Context, issue *model.Issue
 		for i := range changed {
 			keys[i] = changed[i].Key
 		}
-		hidden, err := hiddenIssueKeys(ctx, s.deps.Store.Pool, keys)
-		if err != nil {
-			slog.WarnContext(ctx, "dispatch: omit unverified changed entries from a status reply", "route", routeName(ctx), "error", err)
-		}
-		changed = slices.DeleteFunc(slices.Clone(changed), func(entry statusChangeEntry) bool {
-			return err != nil || hidden[entry.Key]
-		})
+		withheld := withheldIssueKeys(ctx, s.deps.Store.Pool, keys)
+		changed = slices.DeleteFunc(slices.Clone(changed), func(entry statusChangeEntry) bool { return withheld(entry.Key) })
 	}
 	fields := make([]**string, 0, len(changed))
 	if issue != nil {
@@ -52,12 +46,17 @@ func (s *server) projectStatusChangeKeys(ctx context.Context, issue *model.Issue
 }
 
 func (s *server) writeProjectedStatusChange(w http.ResponseWriter, r *http.Request, status int, answer any) {
+	route, mounted := mountedRoute(r.Context())
+	if !mounted || !viewerHidesRows(r.Context()) {
+		WriteJSON(w, status, answer)
+		return
+	}
 	encoded, err := json.Marshal(answer)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	projected, _, err := projectKeptIssueKeys(r.Context(), s.deps.Store.Pool, status, encoded)
+	projected, _, err := projectKeptIssueMembers(r.Context(), s.deps.Store.Pool, route.Shape, status, encoded)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

@@ -30,22 +30,15 @@ func TestGraphReferenceVisibilityUsesCanonicalSourceAndRecordedGraphRows(t *test
 		`insert into projects (key, name, default_assignee) values
 			('VOPEN', 'Visible', 'alice@d.example'), ('VHID', 'Hidden', 'alice@d.example')`,
 		`insert into issues (key, project_key, number, title, created_by, rank) values
-			('VOPEN-1', 'VOPEN', 1, 'Visible source, hidden copy', '{"kind":"user","id":"alice"}', 'a'),
-			('VOPEN-2', 'VOPEN', 2, 'Visible source, visible copy', '{"kind":"user","id":"alice"}', 'b'),
+			('VOPEN-2', 'VOPEN', 2, 'Visible source, recorded copy', '{"kind":"user","id":"alice"}', 'b'),
 			('VOPEN-3', 'VOPEN', 3, 'Visible source, no copy', '{"kind":"user","id":"alice"}', 'c'),
-			('VHID-1', 'VHID', 1, 'Hidden source, no copy', '{"kind":"user","id":"alice"}', 'a')`,
+			('VHID-1', 'VHID', 1, 'Hidden source, recorded copy', '{"kind":"user","id":"alice"}', 'a')`,
 		`insert into refs (from_kind, from_id, to_kind, to_id, kind) values
-			('issue', 'VOPEN-3', 'issue', 'VOPEN-1', 'mentions'),
+			('issue', 'VOPEN-3', 'issue', 'VHID-1', 'mentions'),
 			('issue', 'VOPEN-3', 'issue', 'VOPEN-2', 'mentions')`,
-		`delete from graph_nodes where kind = 'issue' and id in ('VOPEN-1', 'VOPEN-2', 'VOPEN-3', 'VHID-1')`,
 		`insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event) values
-			('issue', 'VOPEN-2', 'issue', 'project', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0)`,
-		`set local session_replication_role = replica`,
-		`insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event,
-			subject_project, target_project_keys, target_owner_required, target_parties,
-			copied_project_keys, copied_owner_required, copied_parties) values
-			('issue', 'VOPEN-1', 'issue', 'project', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0,
-			 'VHID', '{}', false, '{}', '{}', false, '{}')`,
+			('issue', 'VOPEN-2', 'issue', 'project', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0),
+			('issue', 'VHID-1', 'issue', 'project', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0)`,
 	} {
 		if _, err := seed.Exec(ctx, statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
@@ -97,13 +90,13 @@ func TestGraphReferenceVisibilityUsesCanonicalSourceAndRecordedGraphRows(t *test
 				where from_kind='issue' and from_id='VOPEN-3' and kind='mentions'`).Scan(&targets); err != nil {
 				t.Fatal(err)
 			}
-			if !slices.Equal(targets, []string{"VOPEN-1", "VOPEN-2"}) {
+			if !slices.Equal(targets, []string{"VHID-1", "VOPEN-2"}) {
 				t.Fatalf("non-request graph targets=%v, want both existing rows", targets)
 			}
 			if _, err := login.Exec(ctx, `savepoint private_helper`); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := login.Exec(ctx, `select public.dispatch_graph_node_recorded('issue', 'VOPEN-1')`); !store.ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
+			if _, err := login.Exec(ctx, `select public.dispatch_graph_node_recorded('issue', 'VHID-1')`); !store.ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
 				t.Fatalf("private node presence helper: %v, want SQLSTATE 42501", err)
 			}
 			if _, err := login.Exec(ctx, `rollback to savepoint private_helper`); err != nil {
@@ -129,10 +122,9 @@ func TestGraphReferenceVisibilityUsesCanonicalSourceAndRecordedGraphRows(t *test
 		name, key string
 		want      bool
 	}{
-		{"recorded copy stamped hidden while its source is visible", "VOPEN-1", false},
-		{"recorded copy stamped visible", "VOPEN-2", true},
+		{"recorded copy of a visible source", "VOPEN-2", true},
 		{"visible source with no recorded copy", "VOPEN-3", true},
-		{"hidden source", "VHID-1", false},
+		{"recorded copy of a hidden source", "VHID-1", false},
 		{"no source", "MISSING-1", false},
 	} {
 		var seen bool
@@ -145,7 +137,7 @@ func TestGraphReferenceVisibilityUsesCanonicalSourceAndRecordedGraphRows(t *test
 		}
 	}
 	var recorded int
-	if err := tx.QueryRow(ctx, `select count(*) from graph_nodes where kind = 'issue' and id = 'VOPEN-1'`).Scan(&recorded); err != nil {
+	if err := tx.QueryRow(ctx, `select count(*) from graph_nodes where kind = 'issue' and id = 'VHID-1'`).Scan(&recorded); err != nil {
 		t.Fatal(err)
 	}
 	if recorded != 0 {
@@ -219,7 +211,12 @@ func TestWholeDocumentReferencesRequireVisibleCitingAskParts(t *testing.T) {
 	`, document, blockNode); err != nil {
 		t.Fatal(err)
 	}
-	hiddenAsk := insertAsk(t, tx, "CORE-1", "Hidden part?", model.AskOption{Label: "Hidden option"})
+	createReferenceProject(t, tx, "HIDE")
+	createReferenceIssue(t, tx, "HIDE-1", "HIDE")
+	if _, err := tx.Exec(ctx, `update projects set visibility = 'private', owner = 'bob' where key = 'HIDE'`); err != nil {
+		t.Fatal(err)
+	}
+	hiddenAsk := insertAsk(t, tx, "HIDE-1", "Hidden part?", model.AskOption{Label: "Hidden option"})
 	visibleAsk := insertAsk(t, tx, "CORE-1", "Visible part?", model.AskOption{Label: "Visible option"})
 	indexAskPartsAt(t, tx, hiddenAsk, 1)
 	indexAskPartsAt(t, tx, visibleAsk, 2)
@@ -240,19 +237,6 @@ func TestWholeDocumentReferencesRequireVisibleCitingAskParts(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-	}
-	if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.Exec(ctx, `
-		insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event,
-			subject_project, target_project_keys, target_owner_required, target_parties,
-			copied_project_keys, copied_owner_required, copied_parties)
-		values ('ask_block', $1, 'block', 'project', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0,
-			'CORE', '{UNSEEN}', false, '{}', '{UNSEEN}', false, '{}')
-		on conflict (kind, id) do update set target_project_keys = '{UNSEEN}', copied_project_keys = '{UNSEEN}'
-	`, hiddenPart); err != nil {
-		t.Fatal(err)
 	}
 	if _, err := tx.Exec(ctx, `set local role dispatch_app`); err != nil {
 		t.Fatal(err)
@@ -286,7 +270,7 @@ func TestWholeDocumentReferencesRequireVisibleCitingAskParts(t *testing.T) {
 	}
 }
 
-func TestAReaderOfEveryRowFindsTheReservedNodesByTheirIndex(t *testing.T) {
+func TestARequestFindsTheReservedNodesByTheirIndex(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	database := storetest.Open(t)
@@ -308,8 +292,8 @@ func TestAReaderOfEveryRowFindsTheReservedNodesByTheirIndex(t *testing.T) {
 		name, predicate string
 		want            bool
 	}{
-		{"for a caller who sees every row", MayBeRefusedRowSeeingAll("comment", "held"), true},
-		{"for every caller", MayBeRefusedRow("comment", "held"), false},
+		{"of a node that may be refused", MayBeRefusedRow("comment", "held"), true},
+		{"with a condition on the role", `(current_user = 'dispatch_app' or ` + MayBeRefusedRow("comment", "held") + `)`, false},
 	} {
 		rows, err := request.Pool.Query(read, `explain select held.id from graph_nodes held where held.kind = 'comment' and `+test.predicate)
 		if err != nil {
@@ -503,7 +487,7 @@ func TestAHiddenAgentIsReadAsOneThatNobodyHas(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				counts, err := BacklinkCounts(read, request.Pool, who, "session", []string{session}, nil)
+				counts, err := countedByATest(read, request.Pool, who, "session", []string{session}, nil)
 				if err != nil {
 					t.Fatal(err)
 				}

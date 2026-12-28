@@ -18,9 +18,6 @@ const (
 	closureBroadcast = "99000000-0000-4000-8000-000000000003"
 	closureRequest   = "99000000-0000-4000-8000-000000000004"
 	closureLateReply = "99000000-0000-4000-8000-000000000005"
-	closureArtifact  = "99000000-0000-4000-8000-000000000006"
-	closureAsk       = "99000000-0000-4000-8000-000000000007"
-	closureComment   = "99000000-0000-4000-8000-000000000008"
 	closureFirst     = "99000000-0000-4000-8000-000000000012"
 	closureSecond    = "99000000-0000-4000-8000-000000000011"
 	closureAbsent    = "99000000-0000-4000-8000-000000000099"
@@ -29,12 +26,6 @@ const (
 func seedMessageClosure(t *testing.T, database *Store, reverse bool) {
 	t.Helper()
 	seedRacedChildren(t, database)
-	changeRow(t, database, `insert into artifacts (id, project_key, slug, name, kind, created_by)
-		values ($1, 'ALPHA', 'message-closure', 'Message closure', 'doc', '{"kind":"user","id":"carol"}')`, closureArtifact)
-	changeRow(t, database, `insert into asks (id, issue_key, author, question)
-		values ($1, 'ALPHA-1', '{"kind":"user","id":"carol"}', 'Message closure?')`, closureAsk)
-	changeRow(t, database, `insert into comments (id, issue_key, author, body)
-		values ($1, 'ALPHA-1', '{"kind":"user","id":"carol"}', 'Message closure')`, closureComment)
 	changeRow(t, database, `insert into broadcasts (id, author, body, delivery)
 		values ($1, '{"kind":"user","id":"carol","project":"ALPHA"}', 'summary', 'btw')`, closureBroadcast)
 	changeRow(t, database, `insert into messages (id, author, target, body, created_at)
@@ -78,10 +69,6 @@ func messageClosureRefreshSQL(t *testing.T, classes RowSecurityList) string {
 		ownerIntersection(parties),
 	}
 	name := pgx.Identifier{"public", "messages"}.Sanitize()
-	if classes["messages"].Reader {
-		readers := "array(select distinct person from (select unnest(t.copied_reader_people) as person union all " + classes.readerRows("messages", true) + ") readers where person is not null order by person)"
-		return "update " + name + " t set copied_project_keys = " + copies[0] + ", copied_owner_required = " + copies[1] + ", copied_parties = " + copies[2] + ", copied_reader_people = " + readers + " where t.ctid = any($1::text[]::tid[])"
-	}
 	return "update " + name + " t set copied_project_keys = " + copies[0] + ", copied_owner_required = " + copies[1] + ", copied_parties = " + copies[2] + " where t.ctid = any($1::text[]::tid[])"
 }
 
@@ -101,7 +88,7 @@ func TestAFilledMessagePassesLateCopiedProtectionThroughItsCanonicalEdges(t *tes
 		"ask_block_refs", "block_refs", "broadcasts", "comment_block_refs", "delivery_intents", "embedding_window_states", "embeddings",
 		"events", "going_events", "going_request_posts", "going_request_sources", "graph_nodes", "graph_tuples", "item_person_mentions",
 		"kept_delivery_expiries", "message_block_refs", "message_block_state", "message_blocks", "message_deliveries", "message_send_request_keys",
-		"messages", "post_body_history", "refs", "request_keys", "search_items", "user_agent_thread_dismissed", "user_threads", "workflow_tuples", "write_suggestions",
+		"messages", "post_body_history", "refs", "request_keys", "search_items", "search_term_queue", "user_agent_thread_dismissed", "user_threads", "workflow_tuples", "write_suggestions",
 	}
 	var canonical []string
 	for name, table := range RowSecurityClasses {
@@ -206,8 +193,8 @@ func TestAFilledMessagePassesLateCopiedProtectionThroughItsCanonicalEdges(t *tes
 				`where suggested_kind = '` + kind + `' and suggested_id = '` + id + `'`, alpha, alpha, []any{index + 1, kind, id}},
 		)
 		for _, ref := range []struct{ table, column, owner string }{
-			{"ask_block_refs", "ask_id", closureAsk}, {"block_refs", "artifact_id", closureArtifact},
-			{"comment_block_refs", "comment_id", closureComment}, {"message_block_refs", "message_id", closureMessage},
+			{"ask_block_refs", "ask_id", racedAsk}, {"block_refs", "artifact_id", racedFile},
+			{"comment_block_refs", "comment_id", racedComment}, {"message_block_refs", "message_id", closureMessage},
 		} {
 			columns, values := "", ""
 			if ref.table == "block_refs" {
@@ -279,7 +266,7 @@ func TestAFilledMessagePassesLateCopiedProtectionThroughItsCanonicalEdges(t *tes
 		t.Fatal(err)
 	}
 	wantUpdated := slices.DeleteFunc(append(slices.Clone(names), "going_requests"), func(name string) bool {
-		return slices.Contains([]string{"delivery_intents", "events", "message_deliveries", "post_body_history", "request_keys"}, name)
+		return slices.Contains([]string{"delivery_intents", "events", "message_deliveries", "post_body_history", "request_keys", "search_term_queue"}, name)
 	})
 	slices.Sort(wantUpdated)
 	slices.Sort(updated)

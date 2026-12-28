@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -290,6 +291,11 @@ func viewOwes(view *deliveryView, now time.Time, still bool) string {
 	at, _, due := view.dueAt()
 	switch {
 	case !due:
+		for sub := range view.subs {
+			if view.dirty && sub.rereadAt.IsZero() {
+				return "dirty, a reader not yet read"
+			}
+		}
 		return ""
 	case view.dirty && !still:
 		return "dirty"
@@ -556,6 +562,9 @@ func (c *fakeLiveConn) refusal(t *testing.T, sub, code string) LiveError {
 func (c *fakeLiveConn) firstSnapshots(t *testing.T, subs ...string) map[string]DeliveryLiveSnapshot {
 	t.Helper()
 	snapshots := map[string]DeliveryLiveSnapshot{}
+	// The hub takes its first verdict from the first delivery view, after it has sent that view, and views that are due
+	// together go out in any order.
+	verdicts := false
 	for len(snapshots) < len(subs) {
 		frame := c.next(t, "each view's snapshot")
 		snapshot, ok := frame.(DeliveryLiveSnapshot)
@@ -564,9 +573,10 @@ func (c *fakeLiveConn) firstSnapshots(t *testing.T, subs ...string) map[string]D
 			t.Fatalf("frame = %s, want the first snapshot of one of %v", raw, subs)
 		}
 		snapshots[snapshot.Sub] = snapshot
-		if len(snapshots) > 1 {
+		if verdicts {
 			c.freshness(t, "the verdict after the snapshot of "+snapshot.Sub)
 		}
+		verdicts = verdicts || bytes.Contains(snapshot.Body, []byte(`"freshness":`))
 	}
 	return snapshots
 }
@@ -594,10 +604,15 @@ func livePipelineView(at *time.Time) DeliveryLiveView {
 	return DeliveryLiveView{Kind: deliveryLivePipeline, At: &s}
 }
 
+// subscribeFrame names whose view it is. A Legion view is read as alice, as its GET route reads it
+// for getBody; a delivery view, which no route serves, is the server's.
 func subscribeFrame(sub string, view DeliveryLiveView) deliverySubscription {
-	frame := deliverySubscription{Sub: sub, View: view}
+	frame := deliverySubscription{Sub: sub, View: view, Caller: model.ServerReader}
+	if view.Kind == legionBoardView || view.Kind == legionIssueView {
+		frame.Caller = model.BrowserActor("alice")
+	}
 	if view.Kind == legionBoardView && view.Project != nil {
-		frame.Visible, frame.Caller = []string{*view.Project}, model.BrowserActor("alice")
+		frame.Visible = []string{*view.Project}
 	}
 	return frame
 }

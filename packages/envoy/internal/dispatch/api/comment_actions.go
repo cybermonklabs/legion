@@ -427,17 +427,9 @@ func planCommentChangedForRun(ctx context.Context, tx pgx.Tx, comment model.Comm
 	if store.RunOf(ctx) == "" {
 		return graphstore.Uncaused{}, nil
 	}
-	var stored bool
-	var project string
-	var parties []string
-	if err := tx.QueryRow(ctx, `
-		select node_kind is not null, coalesce(project_key, ''), coalesce(parties, '{}'::text[])
-		from comments where id = $1
-	`, comment.ID).Scan(&stored, &project, &parties); err != nil {
+	stored, project, parties, err := graphstore.CommentScopeOf(ctx, tx, comment.ID, comment.IssueKey, comment.ArtifactID)
+	if err != nil || !stored {
 		return graphstore.Uncaused{}, err
-	}
-	if !stored {
-		return graphstore.Uncaused{}, nil
 	}
 	return graphstore.PlanChangedForRun(ctx, at, by, func() (graphstore.Node, error) {
 		node, _ := graphstore.CommentFacts(nil, comment.ID, comment.Author, comment.CreatedAt, graphstore.NoEvent, "", "", project, parties)

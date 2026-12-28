@@ -72,11 +72,6 @@ func TestATupleOfASessionWithNoNodeFollowsTheSession(t *testing.T) {
 			ctx := t.Context()
 			pool := store.OpenLatestMigratedTestStore(t).Pool
 			seedProject(t, ctx, pool, "HOLDER")
-			execSQL(t, ctx, pool, "clear the session history fixture cutoff", `delete from public.session_history_complete`)
-			var recorded int
-			if err := pool.QueryRow(ctx, `select count(*) from public.session_history_complete`).Scan(&recorded); err != nil || recorded != 0 {
-				t.Fatalf("the cleared history gate holds %d cutoffs, want none: %v", recorded, err)
-			}
 			if history.complete {
 				execSQL(t, ctx, pool, "record complete history before the session's first use",
 					`insert into public.session_history_complete (complete_from) values ('-infinity')`)

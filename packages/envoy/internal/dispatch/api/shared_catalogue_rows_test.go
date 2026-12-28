@@ -32,15 +32,12 @@ var sharedCatalogueNodeMisses = []struct{ name, stored string }{
 	{"person", `owner = 'person:bob@example.com', subject_parties = '{person:bob@example.com}'`},
 	{"session", `owner = 'session:bob-session', subject_parties = '{person:bob@example.com}'`},
 	{"author", `visibility = 'author'`},
-	{"reader", `reader_person = 'bob@example.com'`},
 	{"target-project", `target_project_keys = '{CATUNSEEN}'`},
 	{"target-owner", `target_owner_required = true`},
 	{"copied-unseen-project", `copied_project_keys = '{CATUNSEEN}'`},
 	{"copied-seen-project", `copied_project_keys = '{CATALOGUE}'`},
 	{"copied-person", `copied_owner_required = true, copied_parties = '{person:bob@example.com}'`},
 	{"copied-member", `copied_owner_required = true, copied_parties = '{person:catalogue-limited@example.com}'`},
-	{"copied-reader", `copied_reader_people = '{bob@example.com}'`},
-	{"copied-member-reader", `copied_reader_people = '{catalogue-limited@example.com}'`},
 	{"unfilled", `owner = null, subject_parties = null`},
 	{"gone", `state = 'gone'`},
 }
@@ -50,11 +47,9 @@ var sharedCatalogueNodeMisses = []struct{ name, stored string }{
 var sharedCatalogueRowMisses = []struct{ name, stored string }{
 	{"row-project", `project_key = 'CATUNSEEN'`},
 	{"row-person", `owner = 'person:bob@example.com', parties = '{person:bob@example.com}'`},
-	{"row-reader", `reader_person = 'bob@example.com'`},
 	{"row-target-project", `target_project_keys = '{CATUNSEEN}'`},
 	{"row-copied-project", `copied_project_keys = '{CATALOGUE}'`},
 	{"row-copied-member", `copied_owner_required = true, copied_parties = '{person:catalogue-limited@example.com}'`},
-	{"row-copied-reader", `copied_reader_people = '{catalogue-limited@example.com}'`},
 	{"row-unfilled", `owner = null, parties = null`},
 }
 
@@ -96,7 +91,7 @@ func (f *sharedCatalogueFixture) seedExcluded(t *testing.T) {
 	exclude("constraint", retracted, "a source whose relation is retracted")
 	hidden := f.add(t, "hidden-retraction")
 	f.restate(t, "hidden-retraction", "constrained_by", hidden, false)
-	f.restamp(t, `update graph_tuples set reader_person = 'bob@example.com' where from_kind = 'lens_kind' and from_id = $1 and not asserted`, "hidden-retraction")
+	f.restamp(t, `update graph_tuples set owner = 'person:bob@example.com', parties = '{person:bob@example.com}' where from_kind = 'lens_kind' and from_id = $1 and not asserted`, "hidden-retraction")
 	exclude("constraint", hidden, "a source whose relation is retracted by a record that the member may not see")
 	again := f.add(t, "named-again")
 	f.restate(t, "named-again", "constrained_by", again, false)
@@ -356,11 +351,14 @@ func (f *sharedCatalogueFixture) rawExcluded(t *testing.T) {
 
 // sharedCatalogueCensus gives each relation of the row-security registry one outcome. A table that can hold a row of the
 // deployment, or a relation that ends at one, is a subtest: it plants such a row and reads it under the request role as a
-// limited and as a full member. A table that stores no owner fails as unproved besides, since no row planted in it can say
-// whose it is. A project table gets a row of a project the member cannot see, so a view that reads it can name that proof.
-// A partition is read by its own name, under its own policy. A view holds no row and shows those of its tables, so it is
-// proved only where it reads them as its caller and each of them is. The other tables can hold no such row by their class
-// and are logged by name. One node of each other kind follows.
+// limited and as a full member. A row about a repository has no owner, and the issues that claim its pull requests decide
+// who reads it, so such a table gets a row for each way that a limited member must not read it. Any other table that
+// stores no owner fails as unproved, since no row planted in it can say whose it is. A project table gets a row of a
+// project the member cannot see, so a view that reads it can name that proof. A partition is read by its own name, under
+// its own policy. A table that is closed to requests refuses both members, or shows neither a row where a request keeps the
+// right to read it. A view holds no row and shows those of its tables, so it is proved only where it reads them as its
+// caller and each of them is. The other tables can hold no such row by their class and are logged by name. One node of
+// each other kind follows.
 //
 // The rows are synthetic: they hold stored keys alone, in a database of the census's own whose constraints and triggers
 // are off, so the census shows what a policy answers for the keys and not that a writer stores them.
@@ -384,8 +382,8 @@ func sharedCatalogueCensus(t *testing.T, private bool) {
 	}
 
 	type held struct {
-		columns                    []string
-		secured, shuts, restricted bool
+		columns                             []string
+		secured, shuts, refuses, restricted bool
 	}
 	tables := map[string]held{}
 	rows, err := tx.Query(t.Context(), `
@@ -393,6 +391,7 @@ func sharedCatalogueCensus(t *testing.T, private bool) {
 			array(select a.attname::text from pg_attribute a where a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped and a.attgenerated = ''),
 			c.relrowsecurity,
 			exists (select from pg_policy p where p.polrelid = c.oid and p.polname = $1 and pg_get_expr(p.polqual, p.polrelid) = 'false'),
+			not has_table_privilege('dispatch_app', c.oid, 'SELECT'),
 			exists (select from pg_policy p where p.polrelid = c.oid and not p.polpermissive)
 		from pg_class c
 		where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p')`, store.RowSecurityPolicyName)
@@ -401,8 +400,8 @@ func sharedCatalogueCensus(t *testing.T, private bool) {
 	}
 	var name string
 	var table held
-	if _, err := pgx.ForEachRow(rows, []any{&name, &table.columns, &table.secured, &table.shuts, &table.restricted}, func() error {
-		tables[name] = held{columns: slices.Clone(table.columns), secured: table.secured, shuts: table.shuts, restricted: table.restricted}
+	if _, err := pgx.ForEachRow(rows, []any{&name, &table.columns, &table.secured, &table.shuts, &table.refuses, &table.restricted}, func() error {
+		tables[name] = held{columns: slices.Clone(table.columns), secured: table.secured, shuts: table.shuts, refuses: table.refuses, restricted: table.restricted}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -417,7 +416,7 @@ func sharedCatalogueCensus(t *testing.T, private bool) {
 			views = append(views, name)
 			continue
 		}
-		if entry.PartitionOf == "" && !owned && !searched && !entry.HasTargets() && entry.Class != store.RowSecurityProject {
+		if entry.PartitionOf == "" && !owned && !searched && !entry.HasTargets() && entry.Class != store.RowSecurityProject && !tables[name].shuts {
 			never = append(never, name)
 			proved[name] = entry.Class == store.RowSecurityNone
 			continue
@@ -426,19 +425,22 @@ func sharedCatalogueCensus(t *testing.T, private bool) {
 			defer func() { proved[name] = !t.Failed() }()
 			table := tables[name]
 			holds := func(column string) bool { return slices.Contains(table.columns, column) }
+			hidden, want := "0", "1"
+			if table.refuses {
+				hidden = "SQLSTATE " + pgerrcode.InsufficientPrivilege
+			}
+			if table.shuts {
+				want = hidden
+			}
 			plant := func(what, want string, stored map[string]string) {
 				t.Helper()
 				if table.restricted {
 					stored["name"] = "'item'"
 				}
 				maps.DeleteFunc(stored, func(column, _ string) bool { return !holds(column) })
-				if limited, full := sharedCatalogueSeen(t, tx, name, stored); limited != "0" || full != want {
-					t.Errorf("%s in %s (row security %t): a limited member reads %s and a full member %s, want 0 and %s", what, name, table.secured, limited, full, want)
+				if limited, full := sharedCatalogueSeen(t, tx, name, stored); limited != hidden || full != want {
+					t.Errorf("%s in %s (row security %t): a limited member reads %s and a full member %s, want %s and %s", what, name, table.secured, limited, full, hidden, want)
 				}
-			}
-			want := "1"
-			if table.shuts {
-				want = "0"
 			}
 			switch {
 			case searched:
@@ -449,13 +451,26 @@ func sharedCatalogueCensus(t *testing.T, private bool) {
 				plant("a row that the deployment owns", want, sharedCatalogueOwned(entry))
 			case owned && table.shuts:
 				plant("a row of any owner", want, sharedCatalogueOwned(entry))
+			case entry.SourceRule && holds("source_rule_required"):
+				about := func(projects, ruled, unread string) map[string]string {
+					return map[string]string{
+						"repo": "'census/unmapped'", "target_project_keys": projects, "target_owner_required": "false", "target_parties": "'{}'",
+						"source_rule_required": ruled, "words_unread": unread,
+					}
+				}
+				plant("a row about a repository whose words name no issue", want, about("'{}'", "true", "false"))
+				plant("a row about a repository whose words are not read", want, about("'{}'", "true", "true"))
+				plant("a row about a repository whose words name an issue of no project", want, about("'{}'", "false", "false"))
+				plant("a row about a repository that a project the member cannot see claims", want, about("'{CATPRIVATE}'", "false", "false"))
+				plant("a row about a repository that is not filled", want, about("null", "null", "null"))
 			case owned:
 				t.Errorf("unproved ownership: %s can hold a row of the deployment and stores no owner", name)
-				plant("a row of a repository that no project maps", want, map[string]string{"repo": "'census/unmapped'"})
 			case entry.Class == store.RowSecurityProject:
 				plant("a row of a project the member cannot see", want, map[string]string{entry.KeyColumn(): "'CATPRIVATE'"})
 			case entry.PartitionOf != "":
 				plant("a row of no project", want, map[string]string{entry.KeyColumn(): "null"})
+			case table.shuts:
+				plant("any row", want, map[string]string{})
 			}
 			if entry.HasTargets() && !searched {
 				if !holds("target_owner_required") {
@@ -464,10 +479,18 @@ func sharedCatalogueCensus(t *testing.T, private bool) {
 				plant("a relation that ends at a row of the deployment", want, sharedCatalogueRelated(entry))
 			}
 			if table.restricted {
-				// A record of a Going request shows to nobody until it stores the protection of the item that it quotes.
+				// Until a record of a Going request stores the protection of the item that it quotes, only a full member who
+				// sees every project reads it.
 				unrecorded := sharedCatalogueOwned(entry)
 				unrecorded["target_owner_required"] = "null"
-				plant("a row that stores no protection of the item it quotes", "0", unrecorded)
+				plant("a row that stores no protection of the item it quotes", want, unrecorded)
+				outside := want
+				if private {
+					outside = "0"
+				}
+				if seen := sharedCatalogueReads(t, tx, name, unrecorded, store.Viewer{Person: "outside@example.com", Sees: []string{"CATALOGUE"}, Open: true})[0]; seen != outside {
+					t.Errorf("such a row in %s: a full member who does not see CATPRIVATE reads %s, want %s", name, seen, outside)
+				}
 			}
 		})
 	}
@@ -547,7 +570,7 @@ func sharedCatalogueOwned(entry store.RowSecurityTable) map[string]string {
 	stored := map[string]string{
 		entry.KeyColumn(): "null", "owner": "'deployment'", entry.PartiesColumn(): "'{}'",
 		"target_owner_required": "false", "target_parties": "'{}'",
-		"copied_project_keys": "'{}'", "copied_owner_required": "false", "copied_parties": "'{}'", "copied_reader_people": "'{}'",
+		"copied_project_keys": "'{}'", "copied_owner_required": "false", "copied_parties": "'{}'",
 	}
 	if entry.HasTargets() {
 		stored[entry.TargetColumn()] = "''"
@@ -567,11 +590,21 @@ func sharedCatalogueRelated(entry store.RowSecurityTable) map[string]string {
 	return stored
 }
 
-// sharedCatalogueSeen plants a row that holds stored alone and answers what a limited and a full member read of it under
-// the request role: the number of rows, or the SQLSTATE that refuses the read. A policy reads the stored keys, so the
-// constraints and triggers of the table are off while the row stands, and a partition stands apart from its table, whose
-// bounds would refuse the row.
+// sharedCatalogueSeen answers what a limited and a full member read of the row that sharedCatalogueReads plants.
 func sharedCatalogueSeen(t *testing.T, tx pgx.Tx, table string, stored map[string]string) (limited, full string) {
+	t.Helper()
+	seen := sharedCatalogueReads(t, tx, table, stored,
+		store.Viewer{Person: sharedCatalogueMember, Sees: []string{"CATALOGUE"}},
+		store.Viewer{Person: "full@example.com", Sees: []string{"CATALOGUE", "CATPRIVATE"}, Open: true})
+	return seen[0], seen[1]
+}
+
+// sharedCatalogueReads plants a row that holds stored alone and answers what each viewer reads of it under the request
+// role: the number of rows, or the SQLSTATE that refuses the read. A policy reads the stored keys, so the constraints and
+// triggers of the table are off while the row stands, and a partition stands apart from its table, whose bounds would
+// refuse the row. A partitioned table without a default partition gets one for the row. A trigger that is always enabled
+// fires in the replica role too, so the triggers are disabled besides.
+func sharedCatalogueReads(t *testing.T, tx pgx.Tx, table string, stored map[string]string, viewers ...store.Viewer) []string {
 	t.Helper()
 	planting, err := tx.Begin(t.Context())
 	if err != nil {
@@ -580,13 +613,15 @@ func sharedCatalogueSeen(t *testing.T, tx pgx.Tx, table string, stored map[strin
 	defer planting.Rollback(t.Context())
 	var relax string
 	if err := planting.QueryRow(t.Context(), `
-		select 'set local session_replication_role = replica;'
+		select 'set local session_replication_role = replica;' || format('alter table public.%I disable trigger user;', c.relname)
 			|| coalesce((select format('alter table public.%I detach partition public.%I;', p.relname, c.relname)
 				from pg_inherits i join pg_class p on p.oid = i.inhparent where i.inhrelid = c.oid), '')
 			|| coalesce((select string_agg(format('alter table public.%I drop constraint if exists %I cascade;', c.relname, k.conname), ' ')
 				from pg_constraint k where k.conrelid = c.oid and k.contype in ('c', 'f', 'p', 'u', 'x')), '')
 			|| coalesce((select string_agg(format('alter table public.%I alter column %I drop not null;', c.relname, a.attname), ' ')
 				from pg_attribute a where a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped and a.attnotnull and a.attidentity = ''), '')
+			|| case when (select partdefid from pg_partitioned_table where partrelid = c.oid) = 0
+				then format('create table public.%I partition of public.%I default;', c.relname || '_census', c.relname) else '' end
 		from pg_class c where c.relnamespace = 'public'::regnamespace and c.relname = $1`, table).Scan(&relax); err != nil {
 		t.Fatalf("read the constraints of %s: %v", table, err)
 	}
@@ -607,7 +642,7 @@ func sharedCatalogueSeen(t *testing.T, tx pgx.Tx, table string, stored map[strin
 	if err := planting.QueryRow(t.Context(), insert+` returning ctid::text`).Scan(&place); err != nil {
 		t.Fatalf("plant a row in %s: %v", table, err)
 	}
-	seen := func(viewer store.Viewer) string {
+	read := func(viewer store.Viewer) string {
 		reading, err := planting.Begin(t.Context())
 		if err != nil {
 			t.Fatal(err)
@@ -629,7 +664,9 @@ func sharedCatalogueSeen(t *testing.T, tx pgx.Tx, table string, stored map[strin
 		}
 		return strconv.Itoa(count)
 	}
-	limited = seen(store.Viewer{Person: sharedCatalogueMember, Sees: []string{"CATALOGUE"}})
-	full = seen(store.Viewer{Person: "full@example.com", Sees: []string{"CATALOGUE", "CATPRIVATE"}, Open: true})
-	return limited, full
+	seen := make([]string, len(viewers))
+	for index, viewer := range viewers {
+		seen[index] = read(viewer)
+	}
+	return seen
 }

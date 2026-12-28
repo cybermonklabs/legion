@@ -151,6 +151,20 @@ func WithSystemWork(ctx context.Context) context.Context {
 	return context.WithValue(ctx, scopeKey{}, &scope{system: true})
 }
 
+// ViewerPerson answers the person whose viewer a statement sent under ctx runs under, empty for a credential of no
+// person. It reports false under the server's own work and where ctx carries no viewer.
+func ViewerPerson(ctx context.Context) (person string, carried bool, err error) {
+	held, _ := ctx.Value(scopeKey{}).(*scope)
+	if held == nil || held.viewer == nil {
+		return "", false, nil
+	}
+	prepared, err := held.viewer(ctx)
+	if err != nil || prepared == nil {
+		return "", false, err
+	}
+	return prepared.settings[settingPerson], true, nil
+}
+
 // SetViewer replaces all five transaction-local settings without changing the transaction's role.
 func SetViewer(ctx context.Context, tx pgx.Tx, viewer Viewer) error {
 	prepared, err := Prepare(viewer)

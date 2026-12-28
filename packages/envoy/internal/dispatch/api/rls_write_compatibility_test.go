@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -35,11 +36,10 @@ const (
 )
 
 type compatibilityWorld struct {
-	tour              *routeTour
-	server            *rlsServer
-	callers           map[string]tourCaller
-	unrelated         string
-	canonicalSessions bool
+	tour      *routeTour
+	server    *rlsServer
+	callers   map[string]tourCaller
+	unrelated string
 }
 
 func newCompatibilityWorld(t *testing.T, requestPool bool) *compatibilityWorld {
@@ -84,9 +84,6 @@ func newCompatibilityWorld(t *testing.T, requestPool bool) *compatibilityWorld {
 		"service-account":    tourBearer(tour.serviceTokens.mint(t, serviceTokenAudience)),
 		"restricted-member":  tourPerson(compatibilityRestricted),
 	}}
-	if err := tour.database.Pool.QueryRow(t.Context(), `select to_regclass('public.agent_sessions') is not null`).Scan(&world.canonicalSessions); err != nil {
-		t.Fatalf("read the comparison database's session storage: %v", err)
-	}
 	world.unrelated = world.unrelatedState(t, model.ProjectPublic)
 	return world
 }
@@ -95,17 +92,13 @@ func (world *compatibilityWorld) unrelatedState(t *testing.T, visibility string)
 	t.Helper()
 	var state, gotVisibility string
 	var dependents int
-	sessionDependents := `(select count(*) from agent_sessions where project_key = p.key or p.key = any(target_project_keys))`
-	if !world.canonicalSessions {
-		sessionDependents = `(select count(*) from session_projects where project_key = p.key)`
-	}
-	err := world.tour.database.Pool.QueryRow(t.Context(), fmt.Sprintf(`
+	err := world.tour.database.Pool.QueryRow(t.Context(), `
 		select (to_jsonb(p) - 'visibility')::text, p.visibility,
 			(select count(*) from issues where project_key = p.key) +
 			(select count(*) from artifacts where project_key = p.key) +
 			(select count(*) from project_access where project_key = p.key) +
-			%s
-		from projects p where p.key = $1`, sessionDependents), compatibilityUnrelated).Scan(&state, &gotVisibility, &dependents)
+			(select count(*) from agent_sessions where project_key = p.key or p.key = any(target_project_keys))
+		from projects p where p.key = $1`, compatibilityUnrelated).Scan(&state, &gotVisibility, &dependents)
 	if err != nil || gotVisibility != visibility || dependents != 0 {
 		t.Fatalf("unrelated project: visibility %q, %d dependents, error %v; want %q and no dependents",
 			gotVisibility, dependents, err, visibility)
@@ -124,31 +117,20 @@ func (world *compatibilityWorld) makeUnrelatedPrivate(t *testing.T) {
 			model.ProjectPrivate, model.Actor{Kind: "user", ID: "alice"})
 		return err
 	})
-	if !world.canonicalSessions {
-		seedExec(t, world.tour.database, "mark the old-build session pairs filled",
-			`insert into session_projects_filled default values on conflict do nothing`)
-	}
 	world.unrelated = ""
 	world.unrelated = world.unrelatedState(t, model.ProjectPrivate)
 }
 
 func (world *compatibilityWorld) authorizeSession(t *testing.T, session string) {
 	t.Helper()
-	if world.canonicalSessions {
-		seedExec(t, world.tour.database, "place the addressed session in the admitted project",
-			`insert into agent_sessions (id, project_key, placed_by_broker, target_project_keys)
-			values ($1, $2, true, array[$2]::text[])
-			on conflict (id) do update set
-				project_key = coalesce(agent_sessions.project_key, excluded.project_key),
-				placed_by_broker = coalesce(agent_sessions.placed_by_broker, excluded.placed_by_broker),
-				target_project_keys = array(select distinct project from unnest(agent_sessions.target_project_keys || excluded.target_project_keys) project order by project)`,
-			session, compatibilityAdmitted)
-		return
-	}
-	seedExec(t, world.tour.database, "place the addressed session for the old build",
-		`insert into session_projects (session_id, project_key) values ($1, $2) on conflict do nothing`, session, compatibilityAdmitted)
-	seedExec(t, world.tour.database, "tie the addressed session to its person",
-		`insert into session_owners (session_id, login) values ($1, 'bob') on conflict do nothing`, session)
+	seedExec(t, world.tour.database, "place the addressed session in the admitted project",
+		`insert into agent_sessions (id, project_key, placed_by_broker, target_project_keys)
+		values ($1, $2, true, array[$2]::text[])
+		on conflict (id) do update set
+			project_key = coalesce(agent_sessions.project_key, excluded.project_key),
+			placed_by_broker = coalesce(agent_sessions.placed_by_broker, excluded.placed_by_broker),
+			target_project_keys = array(select distinct project from unnest(agent_sessions.target_project_keys || excluded.target_project_keys) project order by project)`,
+		session, compatibilityAdmitted)
 }
 
 func (world *compatibilityWorld) projects(t *testing.T, private bool) []string {
@@ -217,6 +199,13 @@ func (world *compatibilityWorld) requireRestrictedViewer(t *testing.T, route api
 	if err != nil {
 		t.Fatalf("resolve the restricted request's actual credential: %v", err)
 	}
+	var preparing bool
+	if err := world.tour.database.Pool.QueryRow(t.Context(), `
+		select exists (select from project_privacy_preparations open where open.state = 'preparing'
+			and not exists (select from project_privacy_preparations later where later.project_key = open.project_key and later.revision > open.revision))`).Scan(&preparing); err != nil {
+		t.Fatalf("read whether a project is being made private: %v", err)
+	}
+	private = private || preparing
 	viewer, err := access.Resolve(t.Context(), world.tour.database.Pool, actor)
 	if err != nil || !viewer.Restricted || viewer.Open || viewer.Person != compatibilityRestricted ||
 		viewer.AnyPrivate != private || !slices.Equal(viewer.Sees, projects) {
@@ -585,6 +574,9 @@ func compatibilityDrives(t *testing.T) map[string][]compatibilityDrive {
 }
 
 func compatibilityExtraSetup(route apiRoute) func(*testing.T, *routeTour) tourRequest {
+	if route.Method+" "+route.Pattern == premortemConvertRoute {
+		return compatibilityPremortemRequest
+	}
 	if setup := compatibilityLegacyExtraSetup(route); setup != nil {
 		return setup
 	}
@@ -643,6 +635,7 @@ func compatibilityExtraSetup(route apiRoute) func(*testing.T, *routeTour) tourRe
 		}
 	case "/comments/{id}/followers/{session_id}":
 		return func(t *testing.T, tour *routeTour) tourRequest {
+			seedStoredSessions(t, tour.database, tourSession)
 			return tourRequest{Path: map[string]string{"id": tour.comment(t, tour.issue(t)), "session_id": tourSession}, As: tourPerson("alice")}
 		}
 	case "/me/asks/{id}/snooze":
@@ -916,6 +909,7 @@ func compatibilityRun(t *testing.T, sessions bool, family string, part int) {
 			phase = "unrelated-project-private"
 		}
 		t.Run(phase, func(t *testing.T) {
+			t.Parallel()
 			baseline, request := newCompatibilityWorld(t, false), newCompatibilityWorld(t, true)
 			worlds := []*compatibilityWorld{baseline, request}
 			for _, world := range worlds {
@@ -943,6 +937,13 @@ func compatibilityRun(t *testing.T, sessions bool, family string, part int) {
 						t.Run(caller, func(t *testing.T) {
 							answers := [2]*httptest.ResponseRecorder{}
 							fixtureProjects := [2][]string{}
+							sentRequests := [2]tourRequest{}
+							hiddenCase, fixedHidden := compatibilityHiddenCaseFor(drive, caller, sessions, private)
+							missingAnswers := [2]*httptest.ResponseRecorder{}
+							missingID := ""
+							if fixedHidden {
+								missingID = uuid.NewString()
+							}
 							callerWorlds := worlds
 							if caller == "restricted-member" {
 								callerWorlds = restricted()
@@ -968,24 +969,52 @@ func compatibilityRun(t *testing.T, sessions bool, family string, part int) {
 								route := drive.route
 								if caller == "restricted-member" {
 									fixtureProjects[index] = slices.DeleteFunc(fixtureProjects[index], func(project string) bool {
+										if fixture := world.tour.compatibilityPremortem; fixture != nil &&
+											route.Method+" "+route.Pattern == premortemConvertRoute && project == fixture.project {
+											return false
+										}
 										return project != compatibilityAdmitted && slices.Contains(previousProjects, project)
 									})
 									sent.As = world.restrictedCaller(t, fixtureProjects[index], sessions)
 								} else if caller != "as-the-drive" {
 									sent.As = world.callers[caller]
 								}
+								var sessionExpected compatibilitySessionExpected
 								if sessions {
+									original := sent.As
 									if sent.As.Login != "" || sent.As.Token == "" {
 										sent.As = world.callers["shared-agent"]
 									}
 									sent = compatibilitySessionRequest(t, route, sent, sent.As)
+									sessionExpected = world.prepareSessionDrive(t, drive, &sent, original, caller)
 								}
 								if caller == "restricted-member" {
 									world.requireRestrictedViewer(t, route, sent, fixtureProjects[index], private, sessions)
 								}
+								sentRequests[index] = sent
 								world.server.awaitWork(t)
+								beforeHidden := ""
+								if fixedHidden {
+									world.requireHiddenCompatibilityFixture(t, drive, sent, previousProjects, fixtureProjects[index])
+									beforeHidden = world.hiddenCompatibilityState(t, hiddenCase.relation, sent.Path["id"])
+									missing := sent
+									missing.Path = maps.Clone(sent.Path)
+									missing.Path["id"] = missingID
+									world.requireCompatibilityTargetAbsent(t, hiddenCase.relation, missingID)
+									missingAnswers[index] = world.serve(t, route, missing)
+									world.server.awaitWork(t)
+									world.requireHiddenCompatibilityState(t, hiddenCase.relation, sent.Path["id"], beforeHidden)
+								}
+								compatibilityRequirePremortemInputs(t, world.tour, route)
 								answers[index] = world.serve(t, route, sent)
 								world.server.awaitWork(t)
+								compatibilityRequirePremortemInputs(t, world.tour, route)
+								if sessions {
+									world.requireSessionOutcome(t, drive, sessionExpected, answers[index])
+								}
+								if fixedHidden && index == 1 {
+									world.requireHiddenCompatibilityState(t, hiddenCase.relation, sent.Path["id"], beforeHidden)
+								}
 								world.projects(t, private)
 							}
 							if !slices.Equal(fixtureProjects[0], fixtureProjects[1]) {
@@ -1012,7 +1041,19 @@ func compatibilityRun(t *testing.T, sessions bool, family string, part int) {
 								t.Fatalf("the restricted member's admitted issue edit answers %d %s, want %d",
 									answers[0].Code, answers[0].Body, drive.status)
 							}
-							requireCompatibleAnswer(t, drive.route, answers[0], answers[1])
+							if fixedHidden {
+								for index, answer := range missingAnswers {
+									if answer.Code < http.StatusBadRequest || answer.Code >= http.StatusInternalServerError {
+										t.Fatalf("pool %d missing target answers %d %s, want an actual missing refusal", index, answer.Code, answer.Body)
+									}
+								}
+								requireCompatibilityOwnerOutcome(t, answers[0], hiddenCase)
+								requireCompatibleAnswer(t, drive.route, missingAnswers[0], missingAnswers[1])
+								requireCompatibleAnswer(t, drive.route, missingAnswers[1], answers[1])
+								requireHiddenCompatibilityOrder(t, drive.route, callerWorlds, sentRequests, hiddenCase.relation, missingID)
+							} else {
+								requireCompatibleAnswer(t, drive.route, answers[0], answers[1])
+							}
 							if answers[0].Code >= 200 && answers[0].Code < 300 {
 								counted["successful pairs"]++
 							} else {

@@ -116,7 +116,6 @@ var eventProtections = []struct{ label, columns string }{
 	{"hidden", eventHidden},
 	{"open", eventSeenByAll},
 	{"owned", "owner = 'person:carol', parties = '{person:carol}', target_project_keys = '{}', target_owner_required = false, target_parties = '{}'"},
-	{"reserved", eventSeenByAll + ", reader_person = 'carol'"},
 	{"unfilled", "subject_project = null"},
 }
 
@@ -165,6 +164,7 @@ func TestAnEventKeyFunctionGivesTheIDsItsPolicyAdmits(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	seedContentProjects(t, database)
+	changeRow(t, database, `update projects set visibility = 'private' where key = 'SEEDB'`)
 	labels := make([]string, len(eventProtections))
 	for index, protection := range eventProtections {
 		labels[index] = protection.label
@@ -191,7 +191,7 @@ func TestAnEventKeyFunctionGivesTheIDsItsPolicyAdmits(t *testing.T) {
 		{"a full member of the private project", Viewer{Sees: []string{"SEEDA", "SEEDB"}, Person: "dave", Open: true}, false, []string{"copied", "hidden", "open", "owned", "unfilled"}},
 		{"a full member outside it", outsider, false, []string{"open", "owned", "unfilled"}},
 		{"a limited member", Viewer{Sees: []string{"SEEDA"}, Person: "dave"}, false, []string{"open"}},
-		{"the reader of a reserved item", Viewer{Sees: []string{"SEEDA"}, Person: "carol"}, false, []string{"open", "owned", "reserved"}},
+		{"a limited member who is a party of a row with no project", Viewer{Sees: []string{"SEEDA"}, Person: "carol"}, false, []string{"open", "owned"}},
 		{"a session of the private project", Viewer{Sees: []string{"SEEDB"}, Session: "event-key-session"}, false, []string{"hidden"}},
 		{"no viewer", Viewer{}, false, []string{}},
 		{"the owner's work inside a request with a viewer", outsider, true, labels},
@@ -228,21 +228,27 @@ func TestOnlyARequestAndTheOwnerRunTheEventKeyFunctions(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	for _, family := range eventKeyFamilies {
-		var definer, stable, parallel, pinned, public, limited, request bool
+		var definer, stable, parallel, public, limited, request bool
 		var result string
-		var grantees []string
-		if err := database.Pool.QueryRow(t.Context(), `select p.prosecdef, p.provolatile = 's', p.proparallel = 's',
-			coalesce(p.proconfig = array['search_path=pg_catalog, public, pg_temp'], false),
+		var grantees, settings []string
+		if err := database.Pool.QueryRow(t.Context(), `select p.prosecdef, p.provolatile = 's', p.proparallel = 's', p.proconfig,
 			has_function_privilege('public'::name, p.oid, 'EXECUTE'), has_function_privilege($2::name, p.oid, 'EXECUTE'),
 			has_function_privilege($3::name, p.oid, 'EXECUTE'), pg_get_function_result(p.oid),
 			array(select distinct granted.grantee::regrole::text from aclexplode(p.proacl) granted where granted.grantee <> p.proowner)
 			from pg_catalog.pg_proc p where p.oid = ($1::text)::regprocedure`, family.named(), LimitedReaderRole, RequestRole).
-			Scan(&definer, &stable, &parallel, &pinned, &public, &limited, &request, &result, &grantees); err != nil {
+			Scan(&definer, &stable, &parallel, &settings, &public, &limited, &request, &result, &grantees); err != nil {
 			t.Fatalf("%s: %v", family.function, err)
 		}
-		if !definer || !stable || !parallel || !pinned || public || limited || !request || !slices.Equal(grantees, []string{RequestRole}) {
-			t.Errorf("%s: owner-run %t, stable %t, parallel safe %t, pinned %t, PUBLIC %t, read login %t, request %t, granted to %v; want true, true, true, true, false, false, true and the request role alone",
-				family.function, definer, stable, parallel, pinned, public, limited, request, grantees)
+		pinned := []string{"search_path=pg_catalog, public, pg_temp"}
+		if strings.HasPrefix(family.arguments, "text[]") {
+			pinned = append(pinned, "plan_cache_mode=force_generic_plan")
+		}
+		if !slices.Equal(settings, pinned) {
+			t.Errorf("%s runs with %v, want %v", family.function, settings, pinned)
+		}
+		if !definer || !stable || !parallel || public || limited || !request || !slices.Equal(grantees, []string{RequestRole}) {
+			t.Errorf("%s: owner-run %t, stable %t, parallel safe %t, PUBLIC %t, read login %t, request %t, granted to %v; want true, true, true, false, false, true and the request role alone",
+				family.function, definer, stable, parallel, public, limited, request, grantees)
 		}
 		if want := "TABLE(id bigint)"; result != want {
 			t.Errorf("%s returns %s, want %s", family.function, result, want)
@@ -424,6 +430,7 @@ func TestTheLastEventOfASessionIsTheNewestTheReaderMaySee(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	seedContentProjects(t, database)
+	changeRow(t, database, `update projects set visibility = 'private' where key = 'SEEDB'`)
 	sessions := eventKeyFamilyOf(t, "dispatch_session_last_event_keys")
 	oldest := sessions.write(t, database, []string{"worker", "idle"}, eventSeenByAll+", created_at = '2026-12-01T10:00:00Z'")
 	newest := sessions.write(t, database, []string{"worker"}, eventSeenByAll+", created_at = '2026-12-01T12:00:00Z'")
@@ -470,6 +477,7 @@ func TestTheSessionWritesAreCappedAfterThePolicyAndTheCommentsLeftOut(t *testing
 	t.Parallel()
 	database := openTestStore(t)
 	seedContentProjects(t, database)
+	changeRow(t, database, `update projects set visibility = 'private' where key = 'SEEDB'`)
 	comments := func(body string) eventKeyFamily {
 		family := eventKeyFamilyOf(t, "dispatch_session_write_event_keys")
 		family.kind, family.payload = "comment.created", `jsonb_build_object('body', '`+strings.ReplaceAll(body, "'", "''")+`')`
@@ -521,9 +529,5 @@ func TestTheFunctionsWithATimeBoundFindNothingAfterIt(t *testing.T) {
 }
 
 func TestEventKeyMigrationMatchesItsGenerator(t *testing.T) {
-	up, err := RowSecurityEventKeySQL(RowSecurityClasses)
-	if err != nil {
-		t.Fatal(err)
-	}
-	requireJoinedInstall(t, up, RowSecurityEventKeyDownSQL())
+	matchContentReaders(t, "20261227102204_event_keys", RowSecurityEventKeySQL, RowSecurityEventKeyDownSQL())
 }

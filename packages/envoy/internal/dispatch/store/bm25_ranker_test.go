@@ -60,10 +60,13 @@ func TestAMoveIsReadFromItsRecordAlone(t *testing.T) {
 			if row.ranker != RankerMoving {
 				return
 			}
+			requests := store.RequestStore(store.Pool)
 			requireRead := func(builtin bool, when string) {
 				t.Helper()
-				if read, err := store.SearchRead(ctx, store.Pool); err != nil || read.Builtin != builtin || (read.Missing != 0) != builtin {
-					t.Errorf("%s: SearchRead answered %+v, %v; want the built-in read, and an index missing: %t", when, read, err, builtin)
+				for _, reader := range []*Store{store, requests} {
+					if read, err := reader.SearchRead(ctx, reader.Pool); err != nil || read.Builtin != builtin || (read.Missing != 0) != builtin {
+						t.Errorf("%s: SearchRead answered %+v, %v; want the built-in read, and an index missing: %t", when, read, err, builtin)
+					}
 				}
 			}
 			requireRead(true, "before the build")
@@ -79,6 +82,9 @@ func TestAMoveIsReadFromItsRecordAlone(t *testing.T) {
 				if err != nil || ended != want || ranking.Ranker() != RankerBM25 {
 					t.Errorf("EndSearchMove after the build answered ranker %v, ended %t, %v; want RankerBM25 and %t", ranking.Ranker(), ended, err, want)
 				}
+			}
+			if ranking, err := requests.searchRanking(ctx, requests.Pool); err != nil || ranking.Ranker() != RankerBM25 {
+				t.Errorf("the store of requests ranks with %v once the move ended, %v; want RankerBM25", ranking.Ranker(), err)
 			}
 			if records := builtinRankingRecords(t, store); records != 0 {
 				t.Errorf("search_builtin_ranking holds %d rows after the move, want none", records)

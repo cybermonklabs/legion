@@ -186,9 +186,9 @@ const cursorCheckQuery = `
 // The destination arm's events at or below the cursor's event whose publication was not settled
 // at the cursor's read, from their created_at $3 (Position.Unsettled, held to Window before the
 // cursor's event at the earliest, readTouched; null reads none), whose published_destinations
-// now hold the session's topic $4 (destinationTest): an event the outbox published to the session
-// after that read. They are read through events_person_words_destinations, as the full read reads
-// the session's window, from $3 rather than from the window's start.
+// now hold the session's topic $4 (destinationPredicate): an event the outbox published to the
+// session after that read, found as the full read finds the session's window, from $3 rather than
+// from the window's start.
 var touchedQuery = `
 	with logged as materialized (
 		select e.type, e.actor, e.payload from events e where e.id > $1 and e.id <= $2
@@ -221,7 +221,7 @@ var touchedQuery = `
 		where type in ('message.delivery', 'message.accepted', 'message.withdrawn')
 		union all
 		select 'message', p.in_reply_to::text
-		from own o join messages p on p.id::text = o.payload->>'in_reply_to'
+		from own o` + itemJoin("messages", "p", "o.payload->>'in_reply_to'") + `
 		where o.type in ('message.created', 'message.answered') and p.in_reply_to is not null
 		union all
 		select k.kind, o.payload->>'ask_id'
@@ -234,47 +234,47 @@ var touchedQuery = `
 		union all
 		select case when e.type in ('ask.answered', 'ask.resolved') then 'ask'
 		            when e.type = 'comment.created' then 'comment' else 'message' end,
-		       e.payload->>'id'
-		from events e
-		where ` + destinationTest("$3", "$4") + ` and e.id <= $1
+		       e.payload->>'id'` + destinationPredicate("$3", "$4") + ` and e.id <= $1
 	)
 	select kind, id from named where kind <> 'thread' and id is not null
 	union
 	select 'comment', c.id::text from comments c
-	where c.ask_id::text in (select id from named where kind = 'thread' and id is not null)`
+	where c.ask_id = any(array(select ` + store.CanonicalUUID("id") + ` from named where kind = 'thread' and id is not null))`
 
 // touchedEvents reads the events that name the items an after read touched, by those ids alone:
-// $4 the touched asks, $5 the touched comments, $6 the touched messages, each kind through the
-// index of its events' payload ids, by the types of that index's predicate: events_ask_payload_id
-// (migration 0030), events_comment_created_id, events_message_state. reached says whether the
-// event is one of query's S1 for the session (destinationTest, with the window's start $2 and the
-// session's topic $3). The test sits in the select list, and touchedSources materializes these rows
-// before it reads it, so none of it reaches the scan, whose where clause then implies the
-// predicate of no other partial index of events that it could AND in and read whole: a where
-// clause that held the person's actor implies those of events_person_words_destinations and
+// $4 the touched asks, $5 the touched comments, $6 the touched messages, each kind by the event ids
+// that the function of its events' payload ids finds, by the types of that function's index:
+// events_ask_payload_id (migration 0030), events_comment_created_id, events_message_state. reached
+// says whether the event is one of query's S1 for the session (destinationTest, with the window's
+// start $2 and the session's topic $3). The test sits in the select list, and touchedSources
+// materializes these rows before it reads it, so none of it reaches the scan, whose where clause
+// then implies the predicate of no partial index of events that it could AND in and read whole: a
+// where clause that held the person's actor implies those of events_person_words_destinations and
 // events_person_words_with_declines, which hold the session's whole window, and one that held the
 // asks' types to ask.answered and ask.resolved implies that of events_issue_ask_turns, which
 // holds every ask turn of every issue.
-var touchedEvents = touchedEventsOf(`('ask.opened', 'ask.answered', 'ask.resolved', 'ask.edited')`, "$4") + `
-		union all` + touchedEventsOf(`('comment.created')`, "$5") + `
-		union all` + touchedEventsOf(`('message.created', 'message.answered', 'message.edited', 'message.deleted')`, "$6")
+var touchedEvents = touchedEventsOf("dispatch_ask_event_keys", "$4") + `
+		union all` + touchedEventsOf("dispatch_comment_created_event_keys", "$5") + `
+		union all` + touchedEventsOf("dispatch_message_state_event_keys", "$6")
 
-// touchedEventsOf is touchedEvents' read of the events of types whose payload id is one of ids.
-func touchedEventsOf(types, ids string) string {
+// touchedEventsOf is touchedEvents' read of the events that the function keys finds for ids.
+func touchedEventsOf(keys, ids string) string {
 	return `
 		select e.type, e.payload->>'id' as id, e.payload->'resolution' as resolution,
 		       (` + destinationTest("$2", "$3") + `) as reached
 		from events e
-		where e.type in ` + types + ` and e.payload->>'id' = any(` + ids + `::text[])`
+		where e.id = any(array(select found.id from public.` + keys + `(` + ids + `::text[]) found))`
 }
 
 // touchedFilter holds the delivery arms of itemSources to the touched items: the mentions to the
 // touched comments $7, read by comment_deliveries' primary key, the message deliveries to the
 // touched messages $8, read by message_deliveries' primary key, and the failed receipts to the
-// touched messages $6.
+// touched messages $6. The offset keeps the deliveries on that key: the planner may otherwise walk
+// the session's window and test each message after.
 var touchedFilter = sourceFilter{
-	mentions:       ` and cd.comment_id = any($7::uuid[])`,
-	deliveries:     ` and md.message_id = any($8::uuid[])`,
+	mentions: ` and cd.comment_id = any($7::uuid[])`,
+	deliveries: `(select message_id, session_id, state, created_at
+			from message_deliveries where message_id = any($8::uuid[]) offset 0)`,
 	failedReceipts: ` and e.payload->>'message_id' = any($6::text[])`,
 }
 
@@ -293,13 +293,13 @@ func touchedSources(commandOutcomes bool) string {
 // renderStatement renders the touched items the session's list holds, as query renders its
 // window: every row query would read for a touched item, and no other.
 func renderStatement(commandOutcomes bool) string {
-	return touchedSources(commandOutcomes) + itemRows("$9", false) + itemOrder
+	return touchedSources(commandOutcomes) + itemRows("$9") + itemOrder
 }
 
 // reachStatement lists the touched items the session reached, by kind and id: each its sources
 // name that a person wrote, whatever the list renders of it, since the list renders a person's
 // words alone (itemRows). Answers and declines are a person's already (destinationTest); a comment
-// or a message is read by its id through comments_id_text or messages_id_text for its author.
+// or a message is read by its id through its table's primary key for its author.
 // A reached item the caller may read, but the list does not render, is one it no longer holds.
 func reachStatement(commandOutcomes bool) string {
 	return touchedSources(commandOutcomes) + `
@@ -308,20 +308,19 @@ func reachStatement(commandOutcomes bool) string {
 		select 'answer' as kind, id from answer_ids
 		union all
 		select 'declined', id from decline_ids
-	) x join asks a on a.id::text = x.id` + postOwnerJoins("a", false) + `
-	where ` + readablePost("$9", false) + `
+	) x` + itemJoin("asks", "a", "x.id") + `
+	where ` + readablePost("$9") + `
 	union all
-	select 'comment', x.id from comment_ids x join comments c on c.id::text = x.id` + postOwnerJoins("c", false) + `
-	where c.author->>'kind' = 'user' and ` + readableComment("$9", false) + `
+	select 'comment', x.id from comment_ids x` + itemJoin("comments", "c", "x.id") + `
+	where c.author->>'kind' = 'user' and ` + readableComment("$9") + `
 	union all
 	select 'message', x.id
 	from (
 		select id from message_ids
 		union all
 		select id from failed_receipt_ids
-	) x join messages m on m.id::text = x.id
-	left join issues i on i.key = m.issue_key
-	where m.author->>'kind' = 'user' and ` + readableMessage("$9", false)
+	) x` + itemJoin("messages", "m", "x.id") + `
+	where m.author->>'kind' = 'user' and ` + readableMessage("$9")
 }
 
 var (
@@ -399,6 +398,16 @@ func checkCursor(ctx context.Context, tx pgx.Tx, after Position, upTo int64, sin
 	var following int64
 	if err := tx.QueryRow(ctx, cursorCheckQuery, after.ID, upTo, maxAfterEvents+1).Scan(&createdAt, &next, &following); err != nil {
 		return fmt.Errorf("read the cursor's event: %w", err)
+	}
+	if after.ID > 0 && createdAt == nil {
+		// A reader can lose sight of the event its own cursor names, as when that event's project
+		// turns private, while the log still holds it. The answer to a wrong time is the answer to a
+		// missing event, so this tells the reader nothing of an event its cursor does not name.
+		if err := store.AsOwnerIn(ctx, tx, store.OwnerChecksAnswersCursor, func(owner store.Queryer) error {
+			return owner.QueryRow(ctx, `select (select e.created_at from events e where e.id = $1)`, after.ID).Scan(&createdAt)
+		}); err != nil {
+			return fmt.Errorf("read the cursor's event for the owner: %w", err)
+		}
 	}
 	switch {
 	case after.ID > 0 && createdAt == nil:

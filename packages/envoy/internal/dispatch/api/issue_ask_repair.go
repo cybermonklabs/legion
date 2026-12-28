@@ -56,6 +56,7 @@ func (r *IssueAskRepair) add(other IssueAskRepair) {
 	r.LeftResolved += other.LeftResolved
 }
 
+// RunIssueAskRepair repairs issue asks as the server's own work until ctx ends.
 func RunIssueAskRepair(ctx context.Context, deps Deps, leases duty.Leases, retry time.Duration) {
 	s := &server{deps: deps.systemWork()}
 	var markedSince *time.Time
@@ -138,7 +139,7 @@ func (s *server) repairIssueAsks(ctx context.Context, markedSince *time.Time, re
 	if s.deps.Store == nil || s.deps.Store.Pool == nil {
 		return total, began, nil, errors.New("repair issue asks: database unavailable")
 	}
-	ctx = poolguard.WithTransactionTracking(ctx)
+	ctx = withHeldViewer(poolguard.WithTransactionTracking(ctx), *model.ServerViewer)
 	var issues []string
 	if err := s.deps.Store.Pool.QueryRow(ctx, issueAskRepairCandidates, markedSince, retry).Scan(&began, &issues); err != nil {
 		return total, time.Time{}, nil, fmt.Errorf("list the issues whose asks need repair: %w", err)
@@ -185,15 +186,21 @@ func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string, opened 
 	if err := tx.QueryRow(ctx, `
 		select
 			count(*) filter (where a.state = 'open'),
-			count(*) filter (where `+restorableAsk+`),
-			exists (
+			count(*) filter (where `+restorableAsk+`)
+		from asks a where a.issue_key = $1
+	`, issueKey).Scan(&open, &withdrawn); err != nil {
+		return repair, fmt.Errorf("read the issue's asks: %w", err)
+	}
+	if err := store.AsOwnerIn(ctx, tx, store.OwnerMaintainsDocumentWork, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `
+			select exists (
 				select 1 from artifacts d join doc_settlements_pending p on p.artifact_id = d.id
 				where d.issue_key = $1 and d.kind = 'doc'
 					and not exists (select 1 from artifact_deletions deletion where deletion.artifact_id = d.id and deletion.deleted_at is not null)
 			)
-		from asks a where a.issue_key = $1
-	`, issueKey).Scan(&open, &withdrawn, &owesSettlement); err != nil {
-		return repair, fmt.Errorf("read the issue's asks: %w", err)
+		`, issueKey).Scan(&owesSettlement)
+	}); err != nil {
+		return repair, fmt.Errorf("read whether the issue's documents owe a settlement: %w", err)
 	}
 	var events []*model.Event
 	var restored []string

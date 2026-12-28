@@ -275,6 +275,7 @@ func TestTheWideReadAnswersAKindWhoseOwnIndexIsMissing(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	setSearchReader(t, ctx, tx, parameters.viewer)
 	read, err := readBM25ForTest(ctx, tx, parameters, searchStatementBound)
 	if err != nil {
 		t.Fatalf("the read of comments with %s missing: %v", searchBM25KindIndex("comment"), err)
@@ -297,10 +298,10 @@ func TestTheWideReadTestsEachRowsKindFirst(t *testing.T) {
 		if read.Type != "Index Scan" || read.Index != searchBM25Index || !strings.Contains(read.OrderBy, "<@>") {
 			continue
 		}
-		kind, rest, ok := strings.Cut(strings.TrimLeft(read.Filter, "("), "'::text) IS TRUE)")
-		kind, named := strings.CutPrefix(strings.TrimPrefix(kind, "s."), "kind = '")
-		if !ok || !named || strings.Contains(kind, "'") || !strings.HasPrefix(rest, " AND ") {
-			t.Errorf("a scan of %s is filtered by %q, want its kind's test, (s.kind = '...') IS TRUE, first", searchBM25Index, read.Filter)
+		kind, rest, ok := strings.Cut(strings.TrimLeft(read.Filter, "("), "}'::text[])) IS TRUE)")
+		kind, named := strings.CutPrefix(strings.TrimPrefix(kind, "s."), "kind = ANY ('{")
+		if !ok || !named || strings.Contains(kind, ",") || !strings.HasPrefix(rest, " AND ") {
+			t.Errorf("a scan of %s is filtered by %q, want its one kind's test, (s.kind = ANY ('{...}')) IS TRUE, first", searchBM25Index, read.Filter)
 			continue
 		}
 		first = append(first, kind)

@@ -16,7 +16,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"it held and broadcast copies among them. Issue messages are listed only when the caller may read the issue's " +
 			"project. " + messageThreadText + " unread is whether the thread holds a reply the caller has not read, " +
 			"and unread=true keeps only those. limit 1 to 200 (default 50) and offset. " +
-			"A session with no readable conversation answers an empty page.",
+			"A session with no readable conversation answers an empty page. " + conversationSidesScope,
 		Handler:  s.listAgentMessagesV2,
 		Resource: "messages", Kind: kindCollection, Key: "{id}",
 		Query:       agentMessagesV2Query{},

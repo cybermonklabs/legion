@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -18,7 +17,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -167,9 +165,14 @@ func TestALimitedMembersSingleProjectTokenGivesItsSessionItsProject(t *testing.T
 
 	seedExec(t, rig.database, "make dave a limited member", `update people set member_kind = 'restricted' where email = 'dave'`)
 	comment("ses_of_dave_before_limit", dave)
-	wantSessionUse(t, rig.database, "ses_of_dave_before_limit", brokerTestProject, "personal", "dave", brokerTestProject)
+	wantSessionUse(t, rig.database, "ses_of_dave_before_limit", "", "", "dave", brokerTestProject)
 	presentWhoami(t, rig, caller, "daves-broker-token")
 	wantSessionUse(t, rig.database, "ses_broker_of_dave", "SOLO", "broker", "dave", "SOLO")
+
+	// The token places a session that was used before only where its complete history names dave alone.
+	storetest.CompleteSessionHistory(t, rig.database)
+	comment("ses_of_dave_before_limit", dave)
+	wantSessionUse(t, rig.database, "ses_of_dave_before_limit", brokerTestProject, "personal", "dave", brokerTestProject)
 	comment("ses_of_dave", dave)
 	wantSessionUse(t, rig.database, "ses_of_dave", "", "", "", brokerTestProject)
 }
@@ -255,114 +258,9 @@ func TestSessionUseBookkeepingDoesNotCommitAKeyedContentWrite(t *testing.T) {
 	}
 }
 
-func TestAPublicRecordedSessionAddsNoStatementWithoutATupleMark(t *testing.T) {
-	t.Parallel()
-	trace := &listReadStatements{}
-	rig := newBusySessionRig(t, busySessionFilled(t), testServerOptions{tracer: trace})
-	if response := rig.send(rig.whoami(t, "placed"), goOnStepping); response.Code != http.StatusOK {
-		t.Fatalf("record the busy session: %d %s", response.Code, response.Body.String())
-	}
-	read := func() []listReadStatement {
-		t.Helper()
-		request := rig.whoami(t, "placed")
-		request = request.WithContext(context.WithValue(request.Context(), countedRead{}, true))
-		if response := rig.send(request, goOnStepping); response.Code != http.StatusOK {
-			t.Fatalf("read the recorded session: %d %s", response.Code, response.Body.String())
-		}
-		return slices.DeleteFunc(trace.take(), func(statement listReadStatement) bool {
-			return statement.sql == storetest.PoolPing || statement.sql == store.RecordDefaultStatementTimeoutQuery
-		})
-	}
-	open := read()
-	drainBusySession(t, rig.database, goOnStepping)
-	closed := read()
-	viewers, additional := 0, 0
-	for _, statement := range closed {
-		if statement.sql == access.VisibleProjectsSQL {
-			viewers++
-		}
-		if strings.Contains(statement.sql, "session_tuple_marks") && statement.sql != access.VisibleProjectsSQL ||
-			strings.Contains(statement.sql, "project_privacy_preparations") {
-			additional++
-		}
-	}
-	if viewers != 1 || additional != 0 {
-		t.Fatalf("the closed-mark public request made %d viewer reads and %d additional mark/privacy statements, want one and zero: %+v", viewers, additional, closed)
-	}
-	if len(open) != len(closed)+1 {
-		t.Fatalf("the open-mark public request sent %d statements and the closed-mark request %d, want exactly one extra", len(open), len(closed))
-	}
-}
-
-func TestARestrictedSessionSnapshotRestartsAfterItsTuplesFollow(t *testing.T) {
-	t.Parallel()
-	trace := &listReadStatements{}
-	rig := newBusySessionRig(t, busySessionFilled(t), testServerOptions{tracer: trace})
-	if response := rig.send(rig.whoami(t, "placed"), goOnStepping); response.Code != http.StatusOK {
-		t.Fatalf("record the busy session: %d %s", response.Code, response.Body.String())
-	}
-	rig.makePrivate(t, busySealedProject)
-	caller := model.Actor{
-		Kind: "session", ID: busySession, Owner: new(brokerTestPerson),
-		Credential: &model.Credential{Session: busySession, Projects: []string{brokerTestProject}},
-	}
-	ctx := rig.served.requestContext(withRequestViewer(context.WithValue(t.Context(), countedRead{}, true), caller))
-	steps := 0
-	ctx = withBusySessionSteps(ctx, func(store.SessionTuplesState) error {
-		steps++
-		return nil
-	})
-	var tx pgx.Tx
-	for {
-		opened, err := rig.served.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-		if err == nil {
-			tx = opened
-			break
-		}
-		var refusal *apiError
-		if !errors.As(err, &refusal) || refusal.code != apicode.TransactionTimeout {
-			t.Fatal(err)
-		}
-	}
-	defer tx.Rollback(context.Background())
-	if steps == 0 {
-		t.Fatal("the snapshot admitted a marked session without a committed step")
-	}
-	boundary := store.TransactionContext(tx)
-	if boundary == nil || boundary.Err() != nil {
-		t.Fatalf("the admitted snapshot's caller context ended with its gate: %v", boundary)
-	}
-	var old int
-	if err := store.AsOwnerIn(ctx, tx, store.OwnerReadsAccess, func(q store.Queryer) error {
-		return q.QueryRow(ctx, `select count(*) from graph_tuples
-			where to_kind = 'session' and to_id = $1 and target_project_keys <> array[$2::text]`,
-			busySession, brokerTestProject).Scan(&old)
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if old != 0 {
-		t.Fatalf("the admitted snapshot still reads %d tuples with old session keys, want none", old)
-	}
-	viewers, begins, rollbacks := 0, 0, 0
-	for _, statement := range trace.take() {
-		switch {
-		case statement.sql == access.VisibleProjectsSQL:
-			viewers++
-		case strings.HasPrefix(statement.sql, "begin isolation level repeatable read"):
-			begins++
-		case statement.sql == "rollback":
-			rollbacks++
-		}
-	}
-	if viewers < 2 || begins != viewers || rollbacks == 0 {
-		t.Fatalf("the gate made %d viewer reads, %d snapshot begins and %d rollbacks, want a resolve per snapshot and at least one restart", viewers, begins, rollbacks)
-	}
-	rig.wantMarked(t, busySession, false, "after the restarted snapshot")
-}
-
 func TestASessionTupleMarkDoesNotChangeSerializedViewerIdentity(t *testing.T) {
 	t.Parallel()
-	viewer := model.Viewer{Person: "alice", Session: busySession, Open: true, Sees: []string{"BRK"}}
+	viewer := model.Viewer{Person: "alice", Session: brokerTestSession, Open: true, Sees: []string{"BRK"}}
 	without, err := json.Marshal(viewer)
 	if err != nil {
 		t.Fatal(err)
@@ -392,7 +290,7 @@ func (trace *namedSessionOrderTrace) TraceQueryStart(ctx context.Context, _ *pgx
 	switch {
 	case data.SQL == access.VisibleProjectsSQL:
 		event = "viewer"
-	case strings.Contains(data.SQL, "insert into public.agent_sessions") && len(data.Args) > 0 && data.Args[0] == busySession:
+	case strings.Contains(data.SQL, "insert into public.agent_sessions") && len(data.Args) > 0 && data.Args[0] == brokerTestSession:
 		event = "record"
 		if lazy, ok := ctx.Value(requestViewerKey{}).(*lazyViewer); ok && lazy.read.Load() {
 			event = "record after viewer"
@@ -437,15 +335,15 @@ func TestNamedSessionRecordingFollowsTheMountedViewerAndPrecedesContent(t *testi
 			}
 			token := mintPersonalToken(t, rig.handler, "alice", mode, scopes).Token
 			method, target := http.MethodPost, "/api/v1/issues/"+issue+"/comments"
-			input := map[string]any{"body": busyNote, "actor": model.Actor{Kind: "session", ID: busySession}}
+			input := map[string]any{"body": "A note.", "actor": model.Actor{Kind: "session", ID: brokerTestSession}}
 			want, content := http.StatusCreated, "comment"
 			if mode != "body writer" {
 				method, target, want, content = http.MethodPut, "/api/v1/me/issues/"+issue+"/state", http.StatusOK, "state"
 				input = map[string]any{"pinned": true}
 				if mode == "query writer" {
-					target += "?session=" + busySession
+					target += "?session=" + brokerTestSession
 				} else {
-					input["actor"] = model.Actor{Kind: "session", ID: busySession}
+					input["actor"] = model.Actor{Kind: "session", ID: brokerTestSession}
 				}
 			}
 			ctx := context.WithValue(t.Context(), namedSessionOrderKey{}, true)
@@ -465,44 +363,6 @@ func TestNamedSessionRecordingFollowsTheMountedViewerAndPrecedesContent(t *testi
 	}
 }
 
-func TestANamedBusySessionRetriesItsUnrememberedMarkBeforeContent(t *testing.T) {
-	t.Parallel()
-	rig := newBusySessionRig(t, busySessionFilled(t), testServerOptions{})
-	token := mintPersonalToken(t, rig.handler, "alice", "named busy session", nil).Token
-	if _, err := store.RecordSessionUse(t.Context(), storetest.SecondProcess(t, rig.database).Pool, store.SessionUse{
-		Session: busySession, Person: "alice", Project: brokerTestProject, Projects: []string{brokerTestProject}, Broker: true,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	rig.makePrivate(t, busySealedProject)
-	request := func() *http.Request {
-		return brokerRequest(t, http.MethodPost, "/api/v1/issues/"+busyPlacedNotes+"/comments",
-			map[string]any{"body": busyNote, "actor": model.Actor{Kind: "session", ID: busySession}}, "Bearer "+token, "")
-	}
-	var stopped store.SessionTuplesState
-	refused := rig.send(request(), func(state store.SessionTuplesState) error {
-		stopped = state
-		return errBusySessionStepStopped
-	})
-	if refused.Code != http.StatusServiceUnavailable || gateRefusalOf(refused).Code != "TRANSACTION_TIMEOUT" || stopped.Done <= 0 {
-		t.Fatalf("the named session stopped at %+v with %d %s, want committed progress and 503 TRANSACTION_TIMEOUT", stopped, refused.Code, refused.Body.String())
-	}
-	if rig.served.sessionRecords.recorded(store.SessionUse{Session: busySession, Person: "alice"}) {
-		t.Fatal("the refused named use was remembered while its mark remained")
-	}
-	if notes := rig.notesOn(t, busyPlacedNotes); notes != 0 {
-		t.Fatalf("the refused named use wrote %d comments, want none", notes)
-	}
-	resumed := rig.sendUntilApplied(request, goOnStepping)
-	if resumed.Code != http.StatusCreated {
-		t.Fatalf("the resumed named use answered %d %s, want 201", resumed.Code, resumed.Body.String())
-	}
-	rig.wantMarked(t, busySession, false, "after the resumed named use")
-	if !rig.served.sessionRecords.recorded(store.SessionUse{Session: busySession, Person: "alice"}) {
-		t.Fatal("the completed named use was not remembered")
-	}
-}
-
 func TestAPublicNamedSessionUseChecksItsMarkOnlyBeforeItIsRemembered(t *testing.T) {
 	t.Parallel()
 	trace := &listReadStatements{}
@@ -513,7 +373,7 @@ func TestAPublicNamedSessionUseChecksItsMarkOnlyBeforeItIsRemembered(t *testing.
 	send := func() []listReadStatement {
 		t.Helper()
 		request := brokerRequest(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
-			map[string]any{"body": busyNote, "actor": model.Actor{Kind: "session", ID: busySession}}, "Bearer "+token, "")
+			map[string]any{"body": "A note.", "actor": model.Actor{Kind: "session", ID: brokerTestSession}}, "Bearer "+token, "")
 		request = request.WithContext(context.WithValue(t.Context(), countedRead{}, true))
 		if response := rig.serve(request); response.Code != http.StatusCreated {
 			t.Fatalf("the named public use answered %d %s, want 201", response.Code, response.Body.String())

@@ -18,10 +18,16 @@ var Analyzer = &analysis.Analyzer{
 	Run:      run,
 }
 
+// The two sites of coverage.go read issues and lock rows of embeddings alone.
 var OwnerRowLockSites = map[string][]string{
+	"internal/dispatch/embedqueue/coverage.go":         {"coverPass", "repairStaleIssues"},
 	"internal/dispatch/events/broker.go":               {"lockEventOwner"},
 	"internal/dispatch/store/issue_last_event_fill.go": {"writeIssueLastEventIDs"},
 }
+
+// generatedTriggers begins the path of each file that writes the text of triggers and of functions
+// for a migration to install, which the server never sends.
+const generatedTriggers = "internal/dispatch/store/row_security_"
 
 var ownerLockTables = []string{"issues", "artifacts", "projects", "asks"}
 
@@ -60,7 +66,7 @@ func run(pass *analysis.Pass) (any, error) {
 			continue
 		}
 		site, ok := report.SiteOf(pass, file.Syntax.Package)
-		if !ok {
+		if !ok || strings.HasPrefix(site.Path, generatedTriggers) {
 			continue
 		}
 		seen := map[string]bool{}

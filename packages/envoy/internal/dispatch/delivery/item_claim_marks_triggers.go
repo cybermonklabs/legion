@@ -5,11 +5,12 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
-	itemClaimHeadInputs = `repo, number, head_sha, head_ref, base_ref, read_via, issue_key, attribution_source, title, event_at,
-                commit_keys, commit_trailer_keys, commit_keys_head, commit_keys_base, commit_keys_version`
+	itemClaimHeadInputs = `repo, number, head_sha, head_ref, base_ref, read_via, issue_key, attribution_source, title,
+                commit_keys, commit_trailer_keys, commit_keys_head, commit_keys_base, commit_keys_version, read_inputs_digest`
 	itemClaimDeliveryInputs = `repo, number, url, issue_key, attribution_title_keys, attribution_cited_issues, attribution_branch_keys,
                 attribution_commit_keys, attribution_body_trailer_keys, attribution_commit_trailer_keys, attribution_title_only_keys,
                 attribution_head_repo, attribution_inputs_stale`
@@ -42,7 +43,9 @@ func itemClaimRemovedHeadsSQL(removed string) string {
                 not exists (select from public.delivery_pull_requests d
                     where regexp_replace(lower(d.repo), '\.git$', '') = named.repo and d.number = h.number and not ` + itemClaimDeliveryUnread + `)
                 and not exists (select from public.pull_request_items s
-                    where s.repo = named.repo and s.number = h.number and ` + itemClaimInputsCurrent + ` and not ` + itemClaimInputsDiffer + `) as words_unread
+                    where s.repo = named.repo and s.number = h.number and ` + itemClaimInputsWhole + `
+                        and (not ` + itemClaimInputsDiffer + ` or s.own_words_owed_head is not null and s.item_claims_gone_since is null
+                            and not s.own_claims_unread and s.own_words_unread is not true)) as words_unread
         ) n`
 }
 
@@ -63,7 +66,7 @@ func itemClaimRemovedDeliveriesSQL(removed string) string {
                 else '{}'::text[] end,
             'own_unread', n.unread or (n.same_repo and coalesce(cardinality(d.attribution_cited_issues), 0) > 0
                 and not exists (select from public.pull_request_items s
-                    where s.repo = n.repo and s.number = d.number and ` + itemClaimInputsCurrent + `
+                    where s.repo = n.repo and s.number = d.number and ` + itemClaimInputsWhole + `
                         and coalesce(s.own_inputs->'inputs'->'CitedIssues', '[]'::jsonb) @> to_jsonb(d.attribution_cited_issues))),
             'own_words_unread', n.unread))
         from jsonb_populate_recordset(null::public.delivery_pull_requests, ` + removed + `) d
@@ -90,6 +93,12 @@ begin
             select ` + itemClaimHeadInputs + ` from new_rows
             except
             select ` + itemClaimHeadInputs + ` from old_rows
+            union all
+            -- Without an item, a replaced commit is known only here.
+            select ` + itemClaimHeadInputs + ` from old_rows o
+            where o.head_sha <> '' and exists (select from new_rows n where n.repo = o.repo and n.number = o.number and n.head_sha <> o.head_sha)
+                and not exists (select from public.pull_request_items i
+                where i.repo = regexp_replace(lower(o.repo), '\.git$', '') and i.number = o.number)
         ) h;
         select jsonb_agg(to_jsonb(o)) into v_removed from old_rows o
         where not exists (select from new_rows n where n.repo = o.repo and n.number = o.number)
@@ -107,6 +116,42 @@ begin
     return null;
 end $$;
 
+create or replace function public.pull_request_items_first_unread_at() returns trigger
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+begin
+    if not (new.item_claims_unread or new.item_words_unread or new.own_words_owed_head is not null) then
+        new.first_unread_at := null;
+    elsif new.first_unread_at is null then
+        -- A mark can be settled long after the write that left it, and is deleted only after this.
+        new.first_unread_at := coalesce((select min(m.created_at) from public.pull_request_item_claim_marks m
+            where m.repo = new.repo and m.number = new.number), now());
+    end if;
+    return new;
+end $$;
+
+-- An item holds every commit that was stored before it, whoever makes it, and each write adds its own. So where there is an
+-- item, no commit of the pull request is known only to a row that a push replaces or a close deletes.
+create or replace function public.pull_request_items_item_heads() returns trigger
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+begin
+    insert into public.pull_request_item_heads (repo, number, head_sha, head_ref, read_via)
+    select distinct new.repo, new.number, lower(stored.head_sha), coalesce(stored.head_ref, ''),
+        regexp_replace(lower(coalesce(stored.read_via, '')), '\.git$', '')
+    from (
+        select h.head_sha, h.head_ref, h.read_via
+        from public.pull_request_heads h
+        where regexp_replace(lower(h.repo), '\.git$', '') = new.repo and h.number = new.number
+        union all
+        select f.head_sha, null, (
+            select h.read_via from public.pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number limit 1)
+        from public.pull_request_former_heads f
+        where regexp_replace(lower(f.repo), '\.git$', '') = new.repo and f.number = new.number
+    ) stored
+    where stored.head_sha <> ''
+    on conflict do nothing;
+    return null;
+end $$;
+
 create or replace function public.pull_request_former_heads_item_heads() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
@@ -116,6 +161,11 @@ begin
         select jsonb_agg(jsonb_build_object('repo', f.repo, 'number', f.number, 'head_sha', f.head_sha, 'read_via', (
             select h.read_via from public.pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number limit 1)))
         into v_writes from new_rows f where f.head_sha <> '';
+    elsif tg_op = 'DELETE' then
+        select jsonb_agg(jsonb_build_object('repo', f.repo, 'number', f.number, 'head_sha', f.head_sha, 'read_via', (
+            select h.read_via from public.pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number limit 1)))
+        into v_writes from old_rows f where f.head_sha <> '' and not exists (select from public.pull_request_items i
+                where i.repo = regexp_replace(lower(f.repo), '\.git$', '') and i.number = f.number);
     else
         select jsonb_agg(jsonb_build_object('repo', f.repo, 'number', f.number, 'head_sha', f.head_sha, 'read_via', (
             select h.read_via from public.pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number limit 1)))
@@ -257,13 +307,11 @@ declare
 begin
     if tg_op = 'INSERT' then
         select array_agg(i.key) into v_keys from new_rows i;
-    elsif tg_op = 'DELETE' then
-        select array_agg(i.key) into v_keys from old_rows i;
     else
         select array_agg(distinct i.key) into v_keys from (
-            (select key, project_key, parent_key, repo from new_rows except select key, project_key, parent_key, repo from old_rows)
+            (select key, parent_key, repo from new_rows except select key, parent_key, repo from old_rows)
             union all
-            (select key, project_key, parent_key, repo from old_rows except select key, project_key, parent_key, repo from new_rows)
+            (select key, parent_key, repo from old_rows except select key, parent_key, repo from new_rows)
         ) i;
     end if;
     perform public.refresh_issue_pull_request_item_claims(v_keys);
@@ -291,10 +339,10 @@ type itemClaimTrigger struct {
 
 var itemClaimTriggers = []itemClaimTrigger{
 	{"pull_request_heads", "pull_request_heads_item_claims", []string{"insert", "update", "delete"}},
-	{"pull_request_former_heads", "pull_request_former_heads_item_heads", []string{"insert", "update"}},
+	{"pull_request_former_heads", "pull_request_former_heads_item_heads", []string{"insert", "update", "delete"}},
 	{"delivery_pull_requests", "delivery_pull_requests_item_claims", []string{"insert", "update", "delete"}},
 	{"issue_external_links", "issue_external_links_item_claims", []string{"insert", "update", "delete"}},
-	{"issues", "issues_item_claims", []string{"insert", "update", "delete"}},
+	{"issues", "issues_item_claims", []string{"insert", "update"}},
 	{"projects", "projects_item_claims", []string{"update"}},
 }
 
@@ -312,11 +360,20 @@ func itemClaimMarksTriggerDDL() string {
 			b.WriteString("\n    for each statement execute function public." + trigger.function + "();\n")
 		}
 	}
+	b.WriteString(store.ValueLockTriggerSQL("pull_request_item_heads", "head_sha", "repo", "number", "head_sha", "head_ref", "read_via"))
+	b.WriteString("create trigger pull_request_items_first_unread_at\n" +
+		"    before insert or update of item_claims_unread, item_words_unread, own_words_owed_head on public.pull_request_items\n" +
+		"    for each row execute function public.pull_request_items_first_unread_at();\n")
+	b.WriteString("create trigger pull_request_items_item_heads after insert on public.pull_request_items\n" +
+		"    for each row execute function public.pull_request_items_item_heads();\n")
 	return b.String()
 }
 
 func itemClaimMarksTriggerDownSQL() string {
 	var b strings.Builder
+	b.WriteString("drop trigger if exists pull_request_items_item_heads on public.pull_request_items;\n" +
+		"drop trigger if exists pull_request_items_first_unread_at on public.pull_request_items;\n" +
+		"drop function if exists public.pull_request_item_heads_value_lock() cascade;\n")
 	for _, trigger := range slices.Backward(itemClaimTriggers) {
 		for _, operation := range trigger.operations {
 			b.WriteString("drop trigger if exists " + trigger.function + "_" + operation + " on public." + trigger.table + ";\n")

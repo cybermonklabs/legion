@@ -28,6 +28,7 @@ const oneHopMinimumRows = 10000
 
 var oneHopTables = []copyTable{
 	{"projects", []string{"key", "name", "default_assignee"}},
+	{"agent_sessions", []string{"id", "project_key", "placed_by_broker", "person"}},
 	{"architecture_sources", []string{"project_key", "id", "repo", "branch", "installation_id", "created_by"}},
 	{"architecture_snapshots", []string{"id", "project_key", "commit", "files"}},
 	{"issues", []string{"key", "project_key", "number", "title", "created_by", "rank", "parent_key"}},
@@ -450,6 +451,7 @@ func newOneHopFixture(t *testing.T) oneHopFixture {
 	}
 	for number := 1; number <= oneHopMinimumRows; number++ {
 		owner := "OPS-" + strconv.Itoa(number)
+		add("agent_sessions", "session-"+strconv.Itoa(number), "OPS", "true", "alice")
 		retired := document(owner, "OPS", "retired", "The retired document of "+owner)
 		add("artifact_retirements", retired.id.String())
 		add("check_results", seededUUID(random).String(), owner, owner, retired.id.String(), "c1", 1,

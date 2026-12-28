@@ -61,6 +61,10 @@ type Reconcile struct {
 	buildCommit       string
 	warnedRuns        map[warnedProductionRun]struct{}
 	log               *slog.Logger
+	// readsEveryWord lets a pass ask GitHub for the commits of a pull request whose issue a link or its own title, body or
+	// branch decides, which no attribution reads. Until many pull requests are read in one request, the passes leave it off:
+	// the Apps share one hourly budget.
+	readsEveryWord bool
 }
 
 type reconcileClock interface {

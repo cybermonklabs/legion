@@ -41,6 +41,10 @@ func builtinReadAnswered(t *testing.T, database *store.Store, parameters searchP
 		t.Fatalf("begin the built-in read's transaction: %v", err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	setSearchReader(t, ctx, tx, parameters.viewer)
+	if _, err := tx.Exec(ctx, "set local role "+store.RequestRole); err != nil {
+		t.Fatalf("run the built-in read as a request: %v", err)
+	}
 	read, err := readBM25ForTest(ctx, tx, parameters, SearchStatementBound)
 	if err != nil {
 		t.Fatalf("run the built-in read for %q: %v", parameters.text, err)

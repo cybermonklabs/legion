@@ -4,6 +4,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -299,8 +300,22 @@ func TestTheSenderChecksAccessToAConversationFile(t *testing.T) {
 	check()
 	seedExec(t, database, "make bob a restricted member",
 		`update people set member_kind = 'restricted' where email = 'bob'`)
-	for _, path := range []string{"/api/v1/inbox", "/api/v1/me/asks/waiting-count", "/api/v2/me/inbox", "/api/v2/me/inbox?shape=counts"} {
-		requirePushAnswer(t, dispatchRequest(t, handler, http.MethodGet, path, nil, "bob"), http.StatusForbidden, "RESTRICTED_MEMBER")
+	listed := func(path string) *httptest.ResponseRecorder {
+		t.Helper()
+		response := dispatchRequest(t, handler, http.MethodGet, path, nil, "bob")
+		requirePushAnswer(t, response, http.StatusOK, "")
+		if strings.Contains(response.Body.String(), askID) {
+			t.Errorf("GET %s gives a restricted member the ask of a file in no project: %s", path, response.Body)
+		}
+		return response
+	}
+	listed("/api/v1/inbox")
+	listed("/api/v2/me/inbox")
+	if got := decodeBody[asksWaitingCount](t, listed("/api/v1/me/asks/waiting-count")).Count; got != 0 {
+		t.Errorf("a restricted member's Inbox counts %d waiting asks, want none", got)
+	}
+	if got := decodeBody[meInbox](t, listed("/api/v2/me/inbox?shape=counts")).Counts.AsksWaiting; got != 0 {
+		t.Errorf("a restricted member's unified Inbox counts %d waiting asks, want none", got)
 	}
 	if pairs, err := WaitingPairs(ctx, database.Pool, []string{"alice", "bob"}, now); err != nil || len(pairs) != 0 {
 		t.Errorf("waiting pairs after Bob became restricted = %+v, %v; want none", pairs, err)

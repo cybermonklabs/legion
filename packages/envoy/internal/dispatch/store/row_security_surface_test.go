@@ -95,6 +95,20 @@ func TestTheKeyFillChangesNothingElse(t *testing.T) {
 	})
 }
 
+// waitForTheirFill names the tables whose old rows can meet a parent without keys when tables are written in their
+// order: a parent's first key passes to the rows of a table only once the fill of that table has started.
+func waitForTheirFill(tables []string) map[string]bool {
+	waiting := map[string]bool{}
+	for at, table := range tables {
+		waiting[table] = slices.ContainsFunc(RowSecurityClasses[table].edges(), func(edge RowSecurityParent) bool {
+			return waiting[edge.Table] || slices.Contains(tables[at:], edge.Table)
+		})
+	}
+	return waiting
+}
+
+// TestAnUnfilledRowTakesTheOldWritersUpdates: no fill has started. The update gives a row its keys where its parents
+// have theirs, and the fill gives the rest theirs without losing what the update wrote.
 func TestAnUnfilledRowTakesTheOldWritersUpdates(t *testing.T) {
 	t.Run("legacy-message-update", oldWriterUpdatesUnfilledMessage)
 	forEachRowSecurityKeyCase(t, func(t *testing.T, database *Store, fixture rowSecurityKeyCase) {
@@ -107,6 +121,9 @@ func TestAnUnfilledRowTakesTheOldWritersUpdates(t *testing.T) {
 		before := rowSecurityContentRows(t, database, fixture.Tables)
 		fixture.WriteOld(t, database)
 		requireRowSecurityWrites(t, fixture, before, rowSecurityContentRows(t, database, fixture.Tables))
+		waiting := waitForTheirFill(fixture.Tables)
+		requireRowSecurityExpectedKeys(t, database, slices.DeleteFunc(slices.Clone(fixture.Tables), func(table string) bool { return waiting[table] }))
+		fillRowSecurityKeys(t, database)
 		requireRowSecurityExpectedKeys(t, database, fixture.Tables)
 		fixture.Verify(t, database, "old-write")
 	})
@@ -248,45 +265,13 @@ func rowSecurityMetadataOf(t *testing.T, table string) RowSecurityMetadata {
 
 func requireRowSecurityExpectedKeys(t *testing.T, database *Store, tables []string) {
 	t.Helper()
-	type keyCounts struct {
-		table               string
-		differs, incomplete int
-	}
-	counts := make([]keyCounts, len(tables))
-	var batch pgx.Batch
-	for index, table := range tables {
-		metadata := rowSecurityMetadataOf(t, table)
-		differs := rowSecurityExpectedKeyDifferenceSQL(metadata)
-		counts[index].table = table
-		batch.Queue("select count(*) filter (where " + differs + "), count(*) filter (where (" + metadata.Complete + ") is not true) from " +
-			pgx.Identifier{"public", table}.Sanitize() + " t").QueryRow(func(row pgx.Row) error {
-			if err := row.Scan(&counts[index].differs, &counts[index].incomplete); err != nil {
-				return fmt.Errorf("check the keys of %s: %w", table, err)
-			}
-			return nil
-		})
-	}
-	if err := database.Pool.SendBatch(context.Background(), &batch).Close(); err != nil {
+	found, err := database.MisKeyedRowsForTest(context.Background(), tables...)
+	if err != nil {
 		t.Fatal(err)
 	}
-	for _, count := range counts {
-		if count.differs != 0 {
-			t.Errorf("%d rows of %s hold other keys than their parents give them: %s", count.differs, count.table, rowSecurityKeyRows(t, database, []string{count.table})[count.table])
-		}
-		if count.incomplete != 0 {
-			t.Errorf("%d rows of %s have no complete key: %s", count.incomplete, count.table, rowSecurityKeyRows(t, database, []string{count.table})[count.table])
-		}
+	for _, rows := range found {
+		t.Error(rows)
 	}
-}
-
-func rowSecurityExpectedKeyDifferenceSQL(metadata RowSecurityMetadata) string {
-	stored := make([]string, len(metadata.Columns))
-	expected := make([]string, len(metadata.Columns))
-	for index, column := range metadata.Columns {
-		stored[index] = "t." + pgx.Identifier{column.Name}.Sanitize()
-		expected[index] = "k." + pgx.Identifier{"key_" + column.Name}.Sanitize()
-	}
-	return "row(" + strings.Join(stored, ", ") + ") is distinct from (select row(" + strings.Join(expected, ", ") + ") from (" + metadata.ExpectedKeys + ") k)"
 }
 
 func statesItsOwnKey(table string) bool {
@@ -310,11 +295,8 @@ func rowSecurityStoredProtection(t *testing.T, database *Store, table string) (a
 	if entry.Writer {
 		names = append(names, "writer_project", "writer_person", "writer_recorded", "writer_decides", "writer_project_known", "writer_origin", "recipient_project")
 	}
-	if entry.decidesRecipient() {
+	if entry.Recipient != "" {
 		names = append(names, "recipient_person", "recipient_decided")
-	}
-	if slices.Contains([]string{"asks", "comments", "messages"}, table) {
-		names = append(names, "previous_project_key", "previous_parties")
 	}
 	rows, err := database.Pool.Query(context.Background(), `select attname::text, attnotnull from pg_attribute
 		where attrelid = ('public.' || $1)::regclass and attnum > 0 and not attisdropped and attname = any($2::text[]) order by attname`, table, names)

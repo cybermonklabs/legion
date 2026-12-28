@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -91,7 +92,11 @@ func TestAKeyedReplayUsesCurrentVisibilityWithoutRepeatingTheWrite(t *testing.T)
 				if !replayed(hidden) {
 					t.Fatalf("the retry ran instead of replaying: %d %s", hidden.Code, hidden.Body)
 				}
-				keyedReplayVisibleAnswer(t, tour, route, request, first, hidden)
+				if keyedReplayWithheld(hidden) {
+					keyedReplayRequireWithheld(t, first, hidden)
+				} else {
+					keyedReplayVisibleAnswer(t, tour, route, request, first, hidden)
+				}
 			} else {
 				keyedReplayNoPrivateAnswer(t, first, hidden, keyedReplayMissingTwin(t, tour, route, request, key, missingPlan, hidden))
 			}
@@ -282,6 +287,103 @@ func keyedReplaySameMissingAnswer(t *testing.T, refused, missing *httptest.Respo
 		!reflect.DeepEqual(keyedReplayHeaders(missing.Header()), keyedReplayHeaders(refused.Header())) {
 		t.Errorf("hidden replay differs from its genuinely missing target twin: replay=%d headers=%v body=%s missing=%d headers=%v body=%s",
 			refused.Code, refused.Header(), refused.Body, missing.Code, missing.Header(), missing.Body)
+	}
+}
+
+func keyedReplayWithheld(replay *httptest.ResponseRecorder) bool {
+	var answer struct {
+		Code string `json:"code"`
+	}
+	return replayed(replay) && json.Unmarshal(replay.Body.Bytes(), &answer) == nil && answer.Code == contracts.IdempotencyAnswerNotKept
+}
+
+// The caller saw first, so its repeat keeps that status. A refusal in its place would say that nothing was
+// written, and the caller would write again.
+func keyedReplayRequireWithheld(t *testing.T, first, replay *httptest.ResponseRecorder) {
+	t.Helper()
+	if replay.Code != first.Code || !keyedReplayWithheld(replay) {
+		t.Fatalf("the repeat of a hidden or missing row: %d replayed=%t %s, want %d %s", replay.Code, replayed(replay), replay.Body, first.Code, contracts.IdempotencyAnswerNotKept)
+	}
+	keyedReplayNoPrivateAnswer(t, first, replay, nil)
+}
+
+func TestARepeatedIssueCreateKeepsItsAnswerUntilAProjectIsPrivate(t *testing.T) {
+	t.Parallel()
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			rig := newPrivateProjectRig(t, testServerOptions{settle: time.Hour})
+			seedMember(t, rig.database, rig.deps, "bob", "full", "")
+			send := func(project, name string) *httptest.ResponseRecorder {
+				return keyedRequest(t, rig.handler, http.MethodPost, "/api/"+version+"/issues",
+					map[string]any{"project": project, "title": "The " + name + " issue", "force": true}, "bob", "create-"+name)
+			}
+			hidden, gone, refused := send(privateTestProject, "hidden"), send(brokerTestProject, "gone"), send(brokerTestProject, "refused")
+			for _, first := range []*httptest.ResponseRecorder{hidden, gone, refused} {
+				requireTaken(t, "file an issue under a key", first, http.StatusCreated)
+			}
+			keyOf := func(first *httptest.ResponseRecorder) string {
+				return decodeBody[struct {
+					Key string `json:"key"`
+				}](t, first).Key
+			}
+			graphStoredRestamp(t, rig.database, `delete from issues where key = $1`, keyOf(gone))
+			refusal := httptest.NewRecorder()
+			WriteJSON(refusal, http.StatusConflict, issueDuplicateError{Code: apicode.PossibleDuplicate.Name(), Error: "possible duplicate of " + keyOf(hidden)})
+			seedExec(t, rig.database, "keep a refusal that names the issue to hide",
+				`update request_keys set status = $1, response = $2 where idempotency_key = 'create-refused'`, refusal.Code, refusal.Body.Bytes())
+			issues := func() int64 { return countRows(t, rig.database, `select count(*) from issues`) }
+			before := issues()
+
+			volatile := []string{"write_recipients"}
+			keyedReplaySameAnswer(t, hidden, send(privateTestProject, "hidden"), volatile)
+			keyedReplaySameAnswer(t, gone, send(brokerTestProject, "gone"), volatile)
+			keyedReplaySameAnswer(t, refusal, send(brokerTestProject, "refused"), nil)
+
+			rig.makePrivate(t)
+			hiddenAgain, goneAgain, refusedAgain := send(privateTestProject, "hidden"), send(brokerTestProject, "gone"), send(brokerTestProject, "refused")
+			keyedReplayRequireWithheld(t, hidden, hiddenAgain)
+			keyedReplayRequireWithheld(t, gone, goneAgain)
+			goneAgain.Header().Set(contracts.IdempotencyKeyHeader, "create-hidden")
+			keyedReplaySameMissingAnswer(t, hiddenAgain, goneAgain)
+			if code, text := refusalOf(t, refusedAgain); refusedAgain.Code != http.StatusConflict || code != apicode.PossibleDuplicate.Name() || text != keptRefusalWithheld || !replayed(refusedAgain) {
+				t.Errorf("the refusal that names the hidden issue: %d replayed=%t %s, want its status and code alone", refusedAgain.Code, replayed(refusedAgain), refusedAgain.Body)
+			}
+			if after := issues(); after != before {
+				t.Errorf("the repeats brought the issues from %d to %d", before, after)
+			}
+		})
+	}
+}
+
+func TestARereadKeepsTheFirstAnswersHeadersAtAnySize(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	seedMember(t, rig.database, rig.deps, "bob", "full", "")
+	issue := rig.issue(t, brokerTestProject, "An issue whose comment grows", nil)
+	comment := createdID(t, dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "A comment."}, "bob"))
+	const key = "edit-that-grows"
+	edit := func() *httptest.ResponseRecorder {
+		return keyedRequest(t, rig.handler, http.MethodPatch, "/api/v1/comments/"+comment, map[string]any{"body": "An edited comment."}, "bob", key)
+	}
+	requireTaken(t, "edit the comment under a key", edit(), http.StatusOK)
+	seedExec(t, rig.database, "keep a header that only the first answer had",
+		`update request_keys set headers = headers || '{"X-First-Answer": ["kept"]}' where idempotency_key = $1`, key)
+	for _, private := range []bool{false, true} {
+		if private {
+			rig.makePrivate(t)
+		}
+		for _, size := range []int{100, keyedAnswerKept + 1} {
+			t.Run(fmt.Sprintf("private=%t/%d", private, size), func(t *testing.T) {
+				graphStoredRestamp(t, rig.database, `update comments set body = repeat('x', $2::integer) where id = $1::uuid`, comment, size)
+				again := edit()
+				if again.Code != http.StatusOK || !replayed(again) || again.Header().Get("X-First-Answer") != "kept" {
+					t.Errorf("the repeat: %d replayed=%t headers=%v, want 200 with the first answer's headers", again.Code, replayed(again), again.Header())
+				}
+				if !strings.Contains(again.Body.String(), strings.Repeat("x", size)) {
+					t.Errorf("the repeat has %d bytes, want the comment as it stands", again.Body.Len())
+				}
+			})
+		}
 	}
 }
 
@@ -661,9 +763,9 @@ func keyedReplayVisibleAnswer(t *testing.T, tour *routeTour, route apiRoute, req
 			{"definitions", "id"}, {"check_results", "id"}, {"spec_check_results", "id"},
 			{"handoffs", "id"}, {"going_requests", "id"}, {"going_runs", "id"}, {"search_records", "id"},
 		} {
-			statement := `select ` + pgx.Identifier{source.column}.Sanitize() + `::text from ` +
-				pgx.Identifier{source.table}.Sanitize() + ` where ` + pgx.Identifier{source.column}.Sanitize() + `::text = any($1::text[])`
-			rows, err := tour.database.Pool.Query(t.Context(), statement, identities)
+			column := pgx.Identifier{source.column}.Sanitize()
+			read := `select ` + column + `::text from ` + pgx.Identifier{source.table}.Sanitize() + ` where ` + column
+			rows, err := tour.database.Pool.Query(t.Context(), read+`::text = any($1::text[])`, identities)
 			if err != nil {
 				t.Fatalf("read %s identities for the authorization oracle: %v", source.table, err)
 			}
@@ -674,7 +776,7 @@ func keyedReplayVisibleAnswer(t *testing.T, tour *routeTour, route apiRoute, req
 			if len(stored) == 0 {
 				continue
 			}
-			rows, err = tour.served.deps.Store.Pool.Query(ctx, statement, stored)
+			rows, err = tour.served.deps.Store.Pool.Query(ctx, read+` = any($1)`, stored)
 			if err != nil {
 				t.Fatalf("authorize %s under the revoked request role: %v", source.table, err)
 			}

@@ -7,6 +7,7 @@ CODE_RULES = [
     "appendonly",
     "approvalreaders",
     "askedofexpr",
+    "batchreads",
     "boardreadpath",
     "changekindarms",
     "changekinds",

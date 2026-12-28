@@ -208,6 +208,11 @@ const scopedCommentThreadRows = `
 var commentThreadPageQuery = commentThreadsWith + selectThreadPage
 
 func (s *server) readCommentThreadPage(ctx context.Context, who model.Actor, key, artifact string, page threadPage, trees bool) (commentThreadPage, error) {
+	author, err := s.sessionToRead(ctx, page.author)
+	if err != nil {
+		return commentThreadPage{}, err
+	}
+	page.author = author
 	pool := s.deps.Store.Pool
 	selected, err := selectThreads(ctx, pool, commentThreadPageQuery, page.commentArgs(key, artifact)...)
 	if err != nil {
@@ -309,6 +314,11 @@ var messageThreadPageQuery = `
  )` + selectThreadPage
 
 func (s *server) readMessageThreadPage(ctx context.Context, who model.Actor, key string, page threadPage, trees bool) (messageThreadPage, error) {
+	author, err := s.sessionToRead(ctx, page.author)
+	if err != nil {
+		return messageThreadPage{}, err
+	}
+	page.author = author
 	pool := s.deps.Store.Pool
 	selected, err := selectThreads(ctx, pool, messageThreadPageQuery, append(page.args(key), page.person, legionDaemonSessionOf(key))...)
 	if err != nil {
@@ -386,6 +396,11 @@ func (s *server) readAskThreadPage(ctx context.Context, who model.Actor, key, st
 	default:
 		statement = askThreadPageQueryAll
 	}
+	author, err := s.sessionToRead(ctx, page.author)
+	if err != nil {
+		return askThreadPage{}, err
+	}
+	page.author = author
 	pool := s.deps.Store.Pool
 	selected, err := selectThreads(ctx, pool, statement, page.args(key)...)
 	if err != nil {
@@ -423,11 +438,16 @@ func (s *server) shapeIssueAskRows(ctx context.Context, who model.Actor, asks []
 			return nil, err
 		}
 	}
+	var threaded []model.Ask
+	var threads []*askThread
 	for i, ask := range asks {
 		if rows[i].Thread != nil {
-			projectApprovalThread(ctx, ask, rows[i].Thread)
+			threaded, threads = append(threaded, ask), append(threads, rows[i].Thread)
 		}
 		rows[i].shapedAsk.shape(ctx, reader)
+	}
+	if err := s.projectAskThreads(ctx, projectionViewer(ctx), threaded, threads); err != nil {
+		return nil, err
 	}
 	reader.resolve()
 	return rows, nil

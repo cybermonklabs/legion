@@ -216,7 +216,7 @@ func (answer recipientJSON) MarshalJSON() ([]byte, error) {
 }
 
 func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteRecipients {
-	answer := s.visibleReplayRecipients(ctx, &model.WriteRecipients{Known: true, EventIDs: ids})
+	ctx, answer := s.visibleWriteRecipientEvents(ctx, ids)
 	answer.Items = []model.WriteRecipient{}
 	ids = answer.EventIDs
 	if answer.EventIDs == nil {
@@ -334,6 +334,45 @@ func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteR
 		return item.Kind == "session" && held
 	})
 	return answer
+}
+
+// visibleWriteRecipientEvents answers which of the events that a write committed its caller sees now. The write can
+// change what its own caller sees, as the creation of a project does, so where a row can be hidden from the caller the
+// request's first viewer cannot decide it.
+func (s *server) visibleWriteRecipientEvents(ctx context.Context, ids []int64) (context.Context, *model.WriteRecipients) {
+	if len(ids) == 0 {
+		return ctx, &model.WriteRecipients{Known: true}
+	}
+	unread := &model.WriteRecipients{}
+	lazy, carried := ctx.Value(requestViewerKey{}).(*lazyViewer)
+	if !carried || lazy.read.Load() && lazy.err != nil {
+		return ctx, unread
+	}
+	if lazy.read.Load() && viewerSeesEveryRow(lazy.viewer) {
+		return ctx, &model.WriteRecipients{Known: true, EventIDs: ids}
+	}
+	var viewer model.Viewer
+	if lazy.held {
+		viewer = lazy.viewer
+	} else {
+		var err error
+		if viewer, err = s.viewerOf(ctx, lazy.caller); err != nil {
+			return ctx, unread
+		}
+		ctx = withReadViewer(ctx, &lazyViewer{caller: lazy.caller, viewer: viewer})
+	}
+	if viewerSeesEveryRow(viewer) {
+		return ctx, &model.WriteRecipients{Known: true, EventIDs: ids}
+	}
+	rows, err := s.deps.Store.Pool.Query(ctx, `select id from events where id = any($1::bigint[]) order by id`, ids)
+	if err != nil {
+		return ctx, unread
+	}
+	visible, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return ctx, unread
+	}
+	return ctx, &model.WriteRecipients{Known: len(visible) == len(ids), EventIDs: visible}
 }
 
 var inboxRecipientPersonQuery = `select ` + inboxsql.AskedOfPersonExpression + ` from asks a` + inboxsql.AskedOfPersonJoins + `
@@ -528,22 +567,6 @@ func deliverWriteAnswer(w http.ResponseWriter, r *http.Request, status int, head
 	return err
 }
 
-func (s *server) refreshWriteRecipients(ctx context.Context, body []byte) []byte {
-	start, end, found := topLevelMember(body, "write_recipients")
-	if !found {
-		return body
-	}
-	var stored *model.WriteRecipients
-	if json.Unmarshal(body[start:end], &stored) != nil || stored == nil {
-		return body
-	}
-	fresh, err := json.Marshal(s.replayedWriteRecipients(ctx, stored))
-	if err != nil {
-		return body
-	}
-	return slices.Concat(body[:start], fresh, body[end:])
-}
-
 func (s *server) replayedWriteRecipients(ctx context.Context, stored *model.WriteRecipients) *model.WriteRecipients {
 	recipients := s.writeRecipients(ctx, stored.EventIDs)
 	if !stored.Known {
@@ -572,12 +595,12 @@ func topLevelMember(body []byte, name string) (start, end int, found bool) {
 }
 
 func (s *server) recoveredPostRecipients(ctx context.Context, fresh any, current map[string]json.RawMessage) *model.WriteRecipients {
-	kind := ""
+	var kind, keys string
 	switch fresh.(type) {
 	case shapedComment, model.Comment, replayedComment:
-		kind = "comment.created"
+		kind, keys = "comment.created", "dispatch_comment_created_event_keys"
 	case shapedMessage, model.Message:
-		kind = "message.created"
+		kind, keys = "message.created", "dispatch_message_state_event_keys"
 	default:
 		return nil
 	}
@@ -589,7 +612,8 @@ func (s *server) recoveredPostRecipients(ctx context.Context, fresh any, current
 	var eventID int64
 	err := s.deps.Store.Pool.QueryRow(ctx, `
 		select id from events where issue_key is not distinct from $2
-		  and artifact_id is not distinct from $3::uuid and type = $4 and payload->>'id' = $1
+		  and artifact_id is not distinct from $3::uuid and type = $4
+		  and id = any(array(select found.id from public.`+keys+`(array[$1::text]) found))
 		order by id desc limit 1
 	`, id, issue, artifact, kind).Scan(&eventID)
 	if err != nil {

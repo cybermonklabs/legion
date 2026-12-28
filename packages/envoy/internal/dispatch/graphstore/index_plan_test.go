@@ -175,7 +175,7 @@ var planCacheModes = []string{"force_custom_plan", "force_generic_plan"}
 // The diff must show no line of the new read; a read whose plan differs is not checked at this
 // size, and needs a larger seed found the same way. For the 16 plans the diff shows two things:
 // the control under force_custom_plan, which read the whole inbox by a parallel sequential scan
-// of the log on the seed of a million and reads it by a bitmap scan of graph_tuples_as_of_in at
+// of the log on the seed of a million and reads it by a walk of graph_tuples_block_owner at
 // this size (requireWholeInbox), and the count of rows the control read under each mode, which is
 // the size of the inbox.
 func TestEveryCurrentStoreReadRunsThroughTheTupleIndexes(t *testing.T) {
@@ -269,7 +269,9 @@ func requireReadRunsThroughTheIndexes(
 // requireWholeInbox holds the read that names no kind to what naming none costs: the crowded
 // node's whole inbox, every row of it read and all but inboxLimit of them thrown away. How the
 // planner reaches those rows differs by mode and by size - under the custom plan, which sees the
-// node's own values, by a bitmap scan of graph_tuples_as_of_in at this test's size and by a
+// node's own values, by a walk of the whole of graph_tuples_block_owner at this test's size, where
+// three quarters of the rows that index holds are this node's (161 buffers, against 187 for a bitmap
+// scan of graph_tuples_as_of_in on a database without that index), and by a
 // parallel sequential scan of the log on the seed of a million; under the generic plan, which
 // does not, by the whole of one index range sorted at either size - so what is held here is the
 // rows the plan read out of graph_tuples rather than the node it read them with. The generic
@@ -1616,7 +1618,12 @@ type laterGraphTuplesIndex struct {
 // the node's kind cannot, so it is no read index of this package: CurrentIn and AsOfIn read every
 // kind into a node and keep graph_tuples_as_of_in (storeReads). Its key list is written as
 // indexesOf reads it: the scan cuts a key list at the bracket before `where`, so the columns the
-// index includes are read with the keys they follow.
+// index includes are read with the keys they follow. graph_tuples_block_owner is the index that a
+// document, a comment, a question or a message whose readers change finds the tuples at its blocks
+// through, to give them its row security keys again: a block's address starts with its owner's, and
+// no other index keys that part of it (store's
+// TestTheLookupCheckRefusesAPlanThatDoesNotSearchForTheChangedRow). No read of this package compares
+// that part, so none can search it.
 var laterGraphTuplesIndexes = []laterGraphTuplesIndex{
 	{
 		requiredGraphIndex: requiredGraphIndex{
@@ -1638,6 +1645,14 @@ var laterGraphTuplesIndexes = []laterGraphTuplesIndex{
 				"and kind in ('part_of', 'authored_by', 'changed_by_run', 'has_kind', 'triggered_by', 'constrained_by', 'prevented_by')))",
 		},
 		migration: "20261220000107_graph_tuples_current_in.up.sql",
+	},
+	{
+		requiredGraphIndex: requiredGraphIndex{
+			name: "graph_tuples_block_owner", table: "graph_tuples",
+			keys:      `split_part(to_id, '#', 1) collate "c"`,
+			predicate: "to_kind in ('block', 'comment_block', 'ask_block', 'message_block')",
+		},
+		migration: "20261227030100_graph_tuples_block_owner.up.sql",
 	},
 }
 

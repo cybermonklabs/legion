@@ -314,7 +314,7 @@ func (s *server) runRelatedCheck(
 	pick := &relatedPick{ready: make(chan struct{})}
 	keyword := make(chan relatedStage, 1)
 	s.goReadWorker(func() {
-		pick.terms, pick.err = s.pickRelatedTerms(keywordCtx, s.deps.Store.Pool, project, input.text, input.title, exclusion, probeUnknownTerms)
+		pick.terms, pick.err = s.readRelatedTerms(keywordCtx, project, input.text, input.title, exclusion)
 		close(pick.ready)
 		stage := relatedStage{err: pick.err}
 		switch {
@@ -694,7 +694,9 @@ func (s *server) resolveSuggestionProject(ctx context.Context, source suggestion
 	var err error
 	switch {
 	case source.issueKey != "":
-		err = s.deps.Store.Pool.QueryRow(ctx, `select project_key from issues where key = $1`, source.issueKey).Scan(&project)
+		err = s.readIssueWritePreflight(ctx, func(q queryer) error {
+			return q.QueryRow(ctx, `select project_key from issues where key = $1`, source.issueKey).Scan(&project)
+		})
 	case source.artifactID != "":
 		err = s.deps.Store.Pool.QueryRow(ctx, `select coalesce(project_key, '') from artifacts where id = $1`, source.artifactID).Scan(&project)
 	}

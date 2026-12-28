@@ -12,7 +12,6 @@ alter function public.dispatch_search_coverage(text) parallel safe;
 alter function public.dispatch_session_reader_person(text, timestamptz, boolean) parallel safe;
 alter function public.dispatch_writer_keys(jsonb, text, text, boolean, text, text) parallel safe;
 alter function public.dispatch_title_writer_keys(jsonb, text, text, boolean, text, text) parallel safe;
-alter function public.dispatch_issue_inheritance(text[], timestamptz) parallel safe;
 
 create or replace function public.dispatch_search_items_statement(mode text, index_name text, by_items boolean, by_ids boolean)
 returns text
@@ -23,19 +22,18 @@ declare
   selection text := 'select s.kind, s.id, s.project_key, s.issue_key, s.author, s.written_at, s.node_kind, s.node_id, s.name, s.text, s.search, s.ctid as item, ';
   predicate text := public.dispatch_search_items_policy() || $predicate$
     and (cardinality($3) = 0 or s.project_key = any($3))
-    and (cardinality($4) = 0 or s.kind = any($4))
     and ($5 = '' or exists (select from public.issues i where i.key = s.issue_key and i.status = $5))
     and ($6 = '' or s.author->>'id' = $6)
     and ($7 is null or case when s.kind = 'issue' then (select i.updated_at from public.issues i where i.key = s.id) else s.written_at end >= $7)
     and ($8 is null or case when s.kind = 'issue' then (select i.updated_at from public.issues i where i.key = s.id) else s.written_at end < $8)
     and case s.kind
-      when 'issue' then exists (select from public.issues i where i.key = s.id)
+      when 'issue' then exists (select from public.issues i where i.key = s.id offset 0)
       when 'document' then exists (select from public.artifacts a join public.document_search d on d.artifact_id = a.id
         where a.id = case when pg_input_is_valid(s.id, 'uuid') then s.id::uuid end and a.kind = 'doc'
-          and not exists (select from public.artifact_deletions gone where gone.artifact_id = a.id and gone.deleted_at is not null))
-      when 'comment' then exists (select from public.comments c where c.id = case when pg_input_is_valid(s.id, 'uuid') then s.id::uuid end and c.deleted_at is null)
-      when 'ask' then exists (select from public.asks k where k.id = case when pg_input_is_valid(s.id, 'uuid') then s.id::uuid end)
-      when 'message' then exists (select from public.messages m where m.id = case when pg_input_is_valid(s.id, 'uuid') then s.id::uuid end and m.deleted_at is null)
+          and not exists (select from public.artifact_deletions gone where gone.artifact_id = a.id and gone.deleted_at is not null) offset 0)
+      when 'comment' then exists (select from public.comments c where c.id = case when pg_input_is_valid(s.id, 'uuid') then s.id::uuid end and c.deleted_at is null offset 0)
+      when 'ask' then exists (select from public.asks k where k.id = case when pg_input_is_valid(s.id, 'uuid') then s.id::uuid end offset 0)
+      when 'message' then exists (select from public.messages m where m.id = case when pg_input_is_valid(s.id, 'uuid') then s.id::uuid end and m.deleted_at is null offset 0)
       else false end
     and coalesce((select n.visibility <> 'author' or coalesce(
       case
@@ -92,12 +90,17 @@ begin
       and not (select public.dispatch_search_sees_every_project())$status$;
   else
     if by_items then predicate := predicate || ' and s.ctid = any($9)'; end if;
-    if by_ids then predicate := predicate || ' and s.id = any($10)'; end if;
+    if by_ids then predicate := predicate || ' and (cardinality($10) = 1 or s.id = any($10)) and (cardinality($10) <> 1 or s.id = ($10)[1])'; end if;
   end if;
   if mode in ('body', 'condition', 'condition_words', 'count', 'newest') then
     predicate := predicate || $status$ and not (s.kind = 'comment' and s.author->>'kind' = 'system'
       and s.author->>'id' = 'parent-status-rule'
       and not (select public.dispatch_search_sees_every_project()))$status$;
+  end if;
+  if mode = 'newest' or (mode = 'keyed' and by_ids) then
+    predicate := predicate || ' and (cardinality($4) < 2 or s.kind = any($4)) and (cardinality($4) <> 1 or s.kind = ($4)[1])';
+  else
+    predicate := predicate || ' and (cardinality($4) = 0 or (s.kind = any($4)) is true)';
   end if;
   if mode = 'count' then
     selection := 'select s.kind, s.id, null::text, null::text, null::jsonb, s.written_at, null::text, null::text, null::text, null::text, null::tsvector, s.ctid, ';
@@ -107,28 +110,4 @@ begin
   if mode <> 'status' then statement := statement || ' limit $12'; end if;
   return statement;
 end
-$$;
-
-create or replace function public.dispatch_search_coverage_author_visible(window_kind text, window_id text)
-returns boolean
-language sql stable parallel safe security definer
-set search_path = pg_catalog, public, pg_temp
-as $$
-  select $1 in ('comment_block', 'ask_part')
-    and not exists (
-      select from public.graph_nodes n
-       where n.kind = case $1 when 'comment_block' then 'comment' when 'ask_part' then 'ask' end
-         and n.id = split_part(split_part($2, '#', 1), '/', 2)
-         and n.visibility = 'author'
-         and coalesce(nullif(lower(btrim(n.made_by ->> 'owner', E' \t\n\x0b\f\r')), ''),
-               case when n.made_by ->> 'kind' = 'user' then lower(btrim(n.made_by ->> 'id', E' \t\n\x0b\f\r')) end, '')
-             is distinct from public.dispatch_viewer_person())
-    and not exists (
-      select from public.comments c
-       where $1 = 'comment_block' and c.id::text = split_part(split_part($2, '#', 1), '/', 2)
-         and c.reader_person is not null and c.reader_person is distinct from public.dispatch_viewer_person())
-    and not exists (
-      select from public.asks a
-       where $1 = 'ask_part' and a.id::text = split_part(split_part($2, '#', 1), '/', 2)
-         and a.reader_person is not null and a.reader_person is distinct from public.dispatch_viewer_person())
 $$;

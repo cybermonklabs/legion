@@ -123,28 +123,14 @@ func TestTheClosureVisibilityPredicatesKeepRequestProtectionAndBackgroundAnswers
 	for _, statement := range []string{
 		`update projects set visibility = 'private', owner = 'alice' where key = 'HIDE'`,
 		`insert into issues (key, project_key, number, title, created_by, rank) values
-			('CORE-2', 'CORE', 2, 'Visible copy', '{"kind":"user","id":"alice"}', 'V'),
-			('CORE-3', 'CORE', 3, 'No copy', '{"kind":"user","id":"alice"}', 'W'),
-			('CORE-4', 'CORE', 4, 'Author only', '{"kind":"user","id":"alice"}', 'X')`,
-		`delete from graph_nodes where kind = 'issue' and id in ('CORE-1', 'CORE-2', 'CORE-3', 'CORE-4', 'HIDE-1')`,
+			('CORE-2', 'CORE', 2, 'Recorded copy', '{"kind":"user","id":"alice"}', 'V'),
+			('CORE-3', 'CORE', 3, 'No copy', '{"kind":"user","id":"alice"}', 'W')`,
 		`insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event) values
-			('issue', 'CORE-2', 'issue', 'project', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0)`,
+			('issue', 'CORE-2', 'issue', 'project', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0),
+			('issue', 'HIDE-1', 'issue', 'project', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0)`,
 	} {
 		if _, err := tx.Exec(ctx, statement); err != nil {
 			t.Fatalf("seed closure visibility: %v", err)
-		}
-	}
-	reserveForAuthor(t, tx, "issue", "CORE-4")
-	for _, statement := range []string{
-		`set local session_replication_role = replica`,
-		`insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event,
-			subject_project, target_project_keys, target_owner_required, target_parties,
-			copied_project_keys, copied_owner_required, copied_parties) values
-			('issue', 'CORE-1', 'issue', 'project', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0,
-			 'CORE', '{HIDE}', false, '{}', '{HIDE}', false, '{}')`,
-	} {
-		if _, err := tx.Exec(ctx, statement); err != nil {
-			t.Fatalf("seed copied closure protection: %v", err)
 		}
 	}
 	forms := []struct {
@@ -161,46 +147,42 @@ func TestTheClosureVisibilityPredicatesKeepRequestProtectionAndBackgroundAnswers
 				t.Fatal(err)
 			}
 		}
-		for _, person := range []string{"alice", "bob"} {
-			if _, err := tx.Exec(ctx, `select set_config('dispatch.viewer_sees', 'CORE', true),
-				set_config('dispatch.viewer_open', 'true', true), set_config('dispatch.viewer_person', $1, true),
-				set_config('dispatch.viewer_session', '', true), set_config('dispatch.viewer_project', '', true)`, person); err != nil {
-				t.Fatal(err)
-			}
-			who := VisibilityArg(model.Actor{Kind: "user", ID: person})
-			for _, row := range []struct {
-				id   string
-				want bool
-			}{
-				{"CORE-1", !request},
-				{"CORE-2", true},
-				{"CORE-3", true},
-				{"CORE-4", person == "alice"},
-				{"HIDE-1", !request},
-				{"MISSING-1", !request},
-			} {
-				for _, form := range forms {
-					var got bool
-					if err := tx.QueryRow(ctx, `select `+form.predicate, row.id, who, "issue").Scan(&got); err != nil {
-						t.Fatalf("%s of %s as %s (request=%t): %v", form.name, row.id, person, request, err)
-					}
-					if got != row.want {
-						t.Errorf("%s of %s as %s (request=%t) = %t, want %t", form.name, row.id, person, request, got, row.want)
-					}
-				}
-			}
+		if _, err := tx.Exec(ctx, `select set_config('dispatch.viewer_sees', 'CORE', true),
+			set_config('dispatch.viewer_open', 'true', true), set_config('dispatch.viewer_person', 'bob', true),
+			set_config('dispatch.viewer_session', '', true), set_config('dispatch.viewer_project', '', true)`); err != nil {
+			t.Fatal(err)
+		}
+		who := VisibilityArg(model.Actor{Kind: "user", ID: "bob"})
+		for _, row := range []struct {
+			id   string
+			want bool
+		}{
+			{"CORE-2", true},
+			{"CORE-3", true},
+			{"HIDE-1", !request},
+			{"MISSING-1", !request},
+		} {
 			for _, form := range forms {
-				predicate := form.predicate
-				if form.name == "kind" {
-					predicate = unhiddenKind("unknown_closure_kind", "$1::text", "$2") + ` and $3::text = 'unknown_closure_kind' and $2::jsonb is not null and $1::text is not null`
-				}
 				var got bool
-				if err := tx.QueryRow(ctx, `select `+predicate, "missing", who, "unknown_closure_kind").Scan(&got); err != nil {
-					t.Fatalf("%s of an unknown kind as %s (request=%t): %v", form.name, person, request, err)
+				if err := tx.QueryRow(ctx, `select `+form.predicate, row.id, who, "issue").Scan(&got); err != nil {
+					t.Fatalf("%s of %s (request=%t): %v", form.name, row.id, request, err)
 				}
-				if want := form.unknown && !request; got != want {
-					t.Errorf("%s of an unknown kind as %s (request=%t) = %t, want %t", form.name, person, request, got, want)
+				if got != row.want {
+					t.Errorf("%s of %s (request=%t) = %t, want %t", form.name, row.id, request, got, row.want)
 				}
+			}
+		}
+		for _, form := range forms {
+			predicate := form.predicate
+			if form.name == "kind" {
+				predicate = unhiddenKind("unknown_closure_kind", "$1::text", "$2") + ` and $3::text = 'unknown_closure_kind' and $2::jsonb is not null and $1::text is not null`
+			}
+			var got bool
+			if err := tx.QueryRow(ctx, `select `+predicate, "missing", who, "unknown_closure_kind").Scan(&got); err != nil {
+				t.Fatalf("%s of an unknown kind (request=%t): %v", form.name, request, err)
+			}
+			if want := form.unknown && !request; got != want {
+				t.Errorf("%s of an unknown kind (request=%t) = %t, want %t", form.name, request, got, want)
 			}
 		}
 	}

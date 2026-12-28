@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  `GET /api/v1/references/questions` tags a question map by the SHA-256 of its body for a reader who does not see every project, unless the document holds all its questions itself. The route then answers `304` only while the body is the same, so a change of a hidden source neither leaves a stale map nor shows that something hidden changed. Every other map keeps its sealed tag, which also holds the projects its reader sees.
+time: 2026-12-27T10:45:00Z
+custom:
+  Issue: INFRA-10019

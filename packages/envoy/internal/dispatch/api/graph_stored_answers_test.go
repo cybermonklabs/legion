@@ -70,7 +70,7 @@ func TestGraphStoredAnswersRequireEverySavedNode(t *testing.T) {
 	t.Parallel()
 	rig := newPremortemRig(t)
 	createTestProject(t, rig.handler, "KEYHIDDEN")
-	seedExec(t, rig.database, "an inaccessible source project", `update projects set visibility = 'private', owner = 'bob' where key = 'KEYHIDDEN'`)
+	graphStoredSetPrivate(t, rig.database, true)
 	trigger := rig.invoke(rig.spec, "inversion", "alice", nil)
 	premortem := rig.invoke(rig.spec, graphstore.LensKindPreMortem, "alice", nil)
 	under := "/api/v1/issues/" + rig.issue
@@ -186,7 +186,7 @@ func TestGraphStoredAnswersRequireEverySavedNode(t *testing.T) {
 							defer restore()
 							requireTaken(t, "the containing issue stays readable", dispatchRequest(t, rig.handler, http.MethodGet, under, nil, "alice"), http.StatusOK)
 							hidden := send()
-							graphStoredRequireWithheld(t, hidden)
+							keyedReplayRequireWithheld(t, written.first, hidden)
 							if graphStoredKey(t, rig.database, written.key) != kept || graphStoredMutationCounts(t, rig.database) != mutations {
 								t.Fatal("withholding changed the saved answer, nodes, tuples or events")
 							}
@@ -207,8 +207,8 @@ func TestGraphStoredAnswersRequireEverySavedNode(t *testing.T) {
 				restoreMissing := graphStoredMissingNode(t, rig.database, endpoint.address)
 				missing := send()
 				restoreMissing()
-				graphStoredRequireWithheld(t, hidden)
-				graphStoredRequireWithheld(t, missing)
+				keyedReplayRequireWithheld(t, written.first, hidden)
+				keyedReplayRequireWithheld(t, written.first, missing)
 				if hidden.Code != missing.Code || !bytes.Equal(hidden.Body.Bytes(), missing.Body.Bytes()) {
 					t.Fatalf("same-key hidden and missing %s answers differ: hidden=%s missing=%s", written.name, hidden.Body, missing.Body)
 				}
@@ -245,12 +245,13 @@ func graphStoredMutationCounts(t *testing.T, database *store.Store) string {
 	return counts
 }
 
-func graphStoredRequireWithheld(t *testing.T, response *httptest.ResponseRecorder) {
+func graphStoredSetPrivate(t *testing.T, database *store.Store, private bool) {
 	t.Helper()
-	requireTaken(t, "withhold the saved graph answer", response, http.StatusNotFound)
-	if code, _ := refusalOf(t, response); code != "NOT_FOUND" || replayed(response) {
-		t.Fatalf("withheld answer disclosed a replay: headers=%v body=%s", response.Header(), response.Body)
+	visibility := "public"
+	if private {
+		visibility = "private"
 	}
+	seedExec(t, database, "who sees another project", `update projects set visibility = $1, owner = 'bob' where key = 'KEYHIDDEN'`, visibility)
 }
 
 func graphStoredHideNode(t *testing.T, database *store.Store, address, protection string) func() {
@@ -332,32 +333,42 @@ func TestGraphStoredAnswersHiddenAndMissingAreEqual(t *testing.T) {
 	first := send()
 	requireTaken(t, "write the original constraint", first, http.StatusCreated)
 	answer := decodeBody[constraintRead](t, first)
+	createTestProject(t, rig.handler, "KEYHIDDEN")
 	kept := graphStoredKey(t, rig.database, key)
 	counts := graphStoredMutationCounts(t, rig.database)
-	restore := graphStoredHideNode(t, rig.database, answer.Address, "author")
-	hidden := send()
-	graphStoredRequireWithheld(t, hidden)
-	restore()
-	missingID := uuid.NewString()
-	graphStoredRestamp(t, rig.database, `update graph_nodes set id = $3 where kind = $1 and id = $2`, "constraint", answer.ID, missingID)
-	missing := send()
-	graphStoredRequireWithheld(t, missing)
-	graphStoredRestamp(t, rig.database, `update graph_nodes set id = $3 where kind = $1 and id = $2`, "constraint", missingID, answer.ID)
-	if hidden.Code != missing.Code || !bytes.Equal(hidden.Body.Bytes(), missing.Body.Bytes()) || !reflect.DeepEqual(hidden.Header(), missing.Header()) {
-		t.Fatalf("same-key hidden and missing answers differ: hidden=%d %v %s missing=%d %v %s", hidden.Code, hidden.Header(), hidden.Body, missing.Code, missing.Header(), missing.Body)
-	}
-	for _, secret := range []string{answer.ID, "retained secret"} {
-		if strings.Contains(hidden.Body.String(), secret) || strings.Contains(fmt.Sprint(hidden.Header()), secret) {
-			t.Errorf("withheld answer disclosed %q", secret)
-		}
-	}
-	keyedReplaySameAnswer(t, first, send(), nil)
-	if graphStoredKey(t, rig.database, key) != kept || graphStoredMutationCounts(t, rig.database) != counts {
-		t.Fatal("hidden/missing/restored repeats changed the saved answer or ran a second write")
+	for _, private := range []bool{false, true} {
+		t.Run(fmt.Sprintf("private=%t", private), func(t *testing.T) {
+			graphStoredSetPrivate(t, rig.database, private)
+			restore := graphStoredHideNode(t, rig.database, answer.Address, "author")
+			hidden := send()
+			restore()
+			restore = graphStoredMissingNode(t, rig.database, answer.Address)
+			missing := send()
+			restore()
+			if private {
+				keyedReplayRequireWithheld(t, first, hidden)
+				keyedReplayRequireWithheld(t, first, missing)
+				if !bytes.Equal(hidden.Body.Bytes(), missing.Body.Bytes()) || !reflect.DeepEqual(hidden.Header(), missing.Header()) {
+					t.Fatalf("same-key hidden and missing answers differ: hidden=%v %s missing=%v %s", hidden.Header(), hidden.Body, missing.Header(), missing.Body)
+				}
+				for _, secret := range []string{answer.ID, "retained secret"} {
+					if strings.Contains(hidden.Body.String(), secret) || strings.Contains(fmt.Sprint(hidden.Header()), secret) {
+						t.Errorf("withheld answer disclosed %q", secret)
+					}
+				}
+			} else {
+				keyedReplaySameAnswer(t, first, hidden, nil)
+				keyedReplaySameAnswer(t, first, missing, nil)
+			}
+			keyedReplaySameAnswer(t, first, send(), nil)
+			if graphStoredKey(t, rig.database, key) != kept || graphStoredMutationCounts(t, rig.database) != counts {
+				t.Fatal("hidden/missing/restored repeats changed the saved answer or ran a second write")
+			}
+		})
 	}
 }
 
-func TestGraphStoredAnswersKeepCanonicalSourceProtection(t *testing.T) {
+func TestAStoredGraphAnswerIsWithheldWhileItsProjectIsPrivate(t *testing.T) {
 	t.Parallel()
 	rig := newPremortemRig(t)
 	lens := rig.invoke(rig.spec, graphstore.LensKindPreMortem, "alice", nil)
@@ -369,32 +380,27 @@ func TestGraphStoredAnswersKeepCanonicalSourceProtection(t *testing.T) {
 	}
 	first := send()
 	requireTaken(t, "write the cross-issue risk", first, http.StatusCreated)
+	saved := decodeBody[riskWritten](t, first)
 	kept := graphStoredKey(t, rig.database, key)
 	counts := graphStoredMutationCounts(t, rig.database)
-	var originalProject string
-	if err := rig.database.Pool.QueryRow(t.Context(), `select project_key from artifacts where id = $1`, rig.otherIssueDocumentID).Scan(&originalProject); err != nil {
-		t.Fatal(err)
+	project, _, _ := strings.Cut(rig.issue, "-")
+	seedExec(t, rig.database, "the project becomes private", `update projects set visibility = 'private', owner = 'bob' where key = $1`, project)
+	withheld := send()
+	requireTaken(t, "withhold a private project's saved risk", withheld, http.StatusNotFound)
+	if body := withheld.Body.String(); replayed(withheld) || strings.Contains(body, saved.ID) || strings.Contains(body, "Retained risk") {
+		t.Fatalf("the withheld answer discloses the saved risk: headers=%v body=%s", withheld.Header(), body)
 	}
-	if _, err := rig.database.Pool.Exec(t.Context(), `insert into projects (key, name, default_assignee, visibility) values ('KEYHIDDEN', 'Hidden source project', 'bob', 'private') on conflict do nothing`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := rig.database.Pool.Exec(t.Context(), `update artifacts set project_key = 'KEYHIDDEN' where id = $1`, rig.otherIssueDocumentID); err != nil {
-		t.Fatal(err)
-	}
-	graphStoredRequireWithheld(t, send())
-	requireTaken(t, "the issue stays visible with a hidden prevention document", dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/issues/"+rig.issue, nil, "alice"), http.StatusOK)
-	if _, err := rig.database.Pool.Exec(t.Context(), `update artifacts set project_key = $1 where id = $2`, originalProject, rig.otherIssueDocumentID); err != nil {
-		t.Fatal(err)
-	}
+	seedExec(t, rig.database, "the project is public again", `update projects set visibility = 'public' where key = $1`, project)
 	keyedReplaySameAnswer(t, first, send(), nil)
 	if graphStoredKey(t, rig.database, key) != kept || graphStoredMutationCounts(t, rig.database) != counts {
-		t.Fatal("source visibility checks changed the saved answer or repeated a graph write")
+		t.Fatal("the withheld repeat changed the saved answer or repeated a graph write")
 	}
 }
 
 func TestGraphStoredAnswersReplayGoneAndDeletedContent(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)
+	createTestProject(t, rig.handler, "KEYHIDDEN")
 	under := "/api/v1/issues/" + rig.issue
 	for _, suffix := range []string{"state", "settle"} {
 		t.Run(suffix, func(t *testing.T) {
@@ -419,8 +425,12 @@ func TestGraphStoredAnswersReplayGoneAndDeletedContent(t *testing.T) {
 			counts, kept := graphStoredMutationCounts(t, rig.database), graphStoredKey(t, rig.database, key)
 			keyedReplaySameAnswer(t, first, send(), nil)
 			restore := graphStoredHideNode(t, rig.database, lens.Address, "author")
-			graphStoredRequireWithheld(t, send())
+			keyedReplaySameAnswer(t, first, send(), nil)
+			graphStoredSetPrivate(t, rig.database, true)
+			keyedReplayRequireWithheld(t, first, send())
 			restore()
+			keyedReplaySameAnswer(t, first, send(), nil)
+			graphStoredSetPrivate(t, rig.database, false)
 			keyedReplaySameAnswer(t, first, send(), nil)
 			if graphStoredMutationCounts(t, rig.database) != counts || graphStoredKey(t, rig.database, key) != kept {
 				t.Fatal("gone-state replay changed the stored state, tuples or answer")
@@ -467,8 +477,8 @@ func TestGraphStoredAnswersAdmitSharedCatalogueTargets(t *testing.T) {
 	keyedReplaySameAnswer(t, pointer, call(pointerPath, "catalogue-limited-pointer", pointerBody, limited), nil)
 	seedExec(t, fixture.tour.database, "retire the catalogue entry", `update graph_nodes set state = 'gone' where kind = 'lens_kind' and id = $1`, kind)
 	counts := graphStoredMutationCounts(t, fixture.tour.database)
-	graphStoredRequireWithheld(t, call(under+"/lenses", "catalogue-limited-lens", lensBody, limited))
-	graphStoredRequireWithheld(t, call(pointerPath, "catalogue-limited-pointer", pointerBody, limited))
+	keyedReplayRequireWithheld(t, limitedLens, call(under+"/lenses", "catalogue-limited-lens", lensBody, limited))
+	keyedReplayRequireWithheld(t, pointer, call(pointerPath, "catalogue-limited-pointer", pointerBody, limited))
 	keyedReplaySameAnswer(t, fullLens, call(under+"/lenses", "catalogue-full-lens", lensBody, tourPerson("alice")), nil)
 	if graphStoredMutationCounts(t, fixture.tour.database) != counts {
 		t.Fatal("retired-catalogue replay ran a graph mutation")

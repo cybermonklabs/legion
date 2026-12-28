@@ -3,6 +3,7 @@ package store
 import (
 	"fmt"
 	"maps"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -127,33 +128,52 @@ func ownerExec(t *testing.T, tx pgx.Tx, statement string, args ...any) {
 	}
 }
 
-// storedRowCopies are copies of the seeded database. Each part takes one and leaves it as it was, so that the parts run beside
-// each other although a change holds locks on what the others read.
-type storedRowCopies chan *Store
+// storedRowCopies lends copies of the seeded database. Each part takes one and leaves it as it was, so that the parts run
+// beside each other although a change holds locks on what the others read.
+type storedRowCopies struct {
+	// t is the test that the copies end with, since a part that makes one gives it to the next.
+	t      *testing.T
+	admin  url.URL
+	seeded string
+	free   chan *Store
+	unmade chan struct{}
+}
 
 const storedRowCopyCount = 4
 
-func openStoredRowCopies(t *testing.T, seeded *Store) storedRowCopies {
+func newStoredRowCopies(t *testing.T, seeded *Store) *storedRowCopies {
 	t.Helper()
-	var name string
-	if err := seeded.Pool.QueryRow(t.Context(), `select current_database()`).Scan(&name); err != nil {
+	copies := &storedRowCopies{t: t, admin: adminDatabaseURL(t), free: make(chan *Store, storedRowCopyCount), unmade: make(chan struct{}, storedRowCopyCount)}
+	if err := seeded.Pool.QueryRow(t.Context(), `select current_database()`).Scan(&copies.seeded); err != nil {
 		t.Fatal(err)
 	}
 	seeded.Pool.Close()
-	admin := adminDatabaseURL(t)
-	copies := make(storedRowCopies, storedRowCopyCount)
 	for range storedRowCopyCount {
-		copies <- openTemplateCopy(t, admin, name)
+		copies.unmade <- struct{}{}
 	}
 	return copies
 }
 
+func (c *storedRowCopies) take() *Store {
+	select {
+	case database := <-c.free:
+		return database
+	default:
+	}
+	select {
+	case database := <-c.free:
+		return database
+	case <-c.unmade:
+		return openTemplateCopy(c.t, c.admin, c.seeded)
+	}
+}
+
 // run is a part of t that runs beside the others.
-func (c storedRowCopies) run(t *testing.T, name string, part func(t *testing.T, database *Store)) {
+func (c *storedRowCopies) run(t *testing.T, name string, part func(t *testing.T, database *Store)) {
 	t.Run(name, func(t *testing.T) {
 		t.Parallel()
-		database := <-c
-		defer func() { c <- database }()
+		database := c.take()
+		defer func() { c.free <- database }()
 		part(t, database)
 	})
 }
@@ -170,7 +190,7 @@ func TestStoredRowsOfClosedRepositoriesReadAsTheirCasesSay(t *testing.T) {
 }
 
 func testStoredRepositoryRows(
-	t *testing.T, share storedrowstest.Share, controls func(t *testing.T, copies storedRowCopies, world *storedrowstest.World),
+	t *testing.T, share storedrowstest.Share, controls func(t *testing.T, copies *storedRowCopies, world *storedrowstest.World),
 ) {
 	t.Helper()
 	seeded := openTestStore(t)
@@ -178,25 +198,27 @@ func testStoredRepositoryRows(
 	if err != nil {
 		t.Fatal(err)
 	}
-	copies := openStoredRowCopies(t, seeded)
+	copies := newStoredRowCopies(t, seeded)
 	relations := repositoryRowRelations(t)
 	places := slices.Concat(relations, storedrowstest.EventPlaces())
 
 	copies.run(t, "each relation holds a row of each of its kinds", func(t *testing.T, database *Store) {
-		if held := storedrowstest.Relations(); !slices.Equal(held, relations) {
+		held := slices.DeleteFunc(storedrowstest.Relations(), func(name string) bool { return slices.Contains(storedrowstest.BatchRelations, name) })
+		if !slices.Equal(held, relations) {
 			t.Fatalf("the world holds rows of %v, and these relations take the source rule: %v", held, relations)
 		}
-		if !slices.Equal(storedrowstest.CopiedEventTypes, copiedEventTypes) {
-			t.Fatalf("the world copies rows in %v, and the policy of events names %v", storedrowstest.CopiedEventTypes, copiedEventTypes)
+		if copied := slices.Sorted(slices.Values(append(slices.Clone(copiedEventTypes), batchEvent))); !slices.Equal(storedrowstest.CopiedEventTypes, copied) {
+			t.Fatalf("the world copies rows in %v, and the rules of events name %v", storedrowstest.CopiedEventTypes, copied)
 		}
 		inRolledBack(t, database, func(tx pgx.Tx) {
 			stored := readPlacedNumbers(t, tx, places)
-			for _, place := range places {
+			maps.Copy(stored, readPlacedNumbers(t, tx, storedrowstest.BatchRelations))
+			for _, place := range slices.Concat(places, storedrowstest.BatchRelations) {
 				held, want := slices.Compact(slices.Clone(stored[place])), world.Held(place)
 				if !slices.Equal(held, want) {
 					t.Errorf("%s holds rows of %v, want %v", place, held, want)
 				}
-				if len(held) == 0 && slices.Contains(relations, place) {
+				if len(held) == 0 && !slices.Contains(storedrowstest.EventPlaces(), place) {
 					t.Errorf("%s holds no row in %s", place, share)
 				}
 			}
@@ -225,7 +247,10 @@ func testStoredRepositoryRows(
 			})
 		})
 	}
-	copies.run(t, "the read-only login", func(t *testing.T, database *Store) { testReadLoginOfStoredRows(t, database, relations) })
+	copies.run(t, "no request reads or writes a batch", testBatchesRefuseRequests)
+	copies.run(t, "the read-only login", func(t *testing.T, database *Store) {
+		testReadLoginOfStoredRows(t, database, slices.Concat(relations, storedrowstest.BatchRelations))
+	})
 	t.Run("each change is followed", func(t *testing.T) {
 		t.Parallel()
 		for _, steps := range world.Changes() {
@@ -235,6 +260,48 @@ func testStoredRepositoryRows(
 	t.Run("controls", func(t *testing.T) {
 		t.Parallel()
 		controls(t, copies, world)
+	})
+}
+
+func testBatchesRefuseRequests(t *testing.T, database *Store) {
+	refused := func(change string) (faults []string) {
+		t.Helper()
+		for _, relation := range storedrowstest.BatchRelations {
+			for _, statement := range []string{
+				"select from public." + relation, "insert into public." + relation + " (repo) values ('acme/request')",
+				"update public." + relation + " set repo = repo", "delete from public." + relation,
+			} {
+				inRolledBack(t, database, func(tx pgx.Tx) {
+					if change != "" {
+						ownerExec(t, tx, fmt.Sprintf(change, relation))
+					}
+					sight, _ := storedrowstest.SightOf(storedrowstest.MemberOfHidden, false)
+					if err := SetViewer(t.Context(), tx, Viewer{Sees: sight.Projects, EveryProject: sight.EveryProject, Open: sight.Open}); err != nil {
+						t.Fatal(err)
+					}
+					ownerExec(t, tx, `set local role dispatch_app`)
+					if _, err := tx.Exec(t.Context(), statement); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
+						faults = append(faults, fmt.Sprintf("%s: %v", statement, err))
+					}
+				})
+			}
+		}
+		return faults
+	}
+	if faults := refused(""); len(faults) != 0 {
+		t.Errorf("a request is not refused with SQLSTATE %s:\n%s", pgerrcode.InsufficientPrivilege, strings.Join(faults, "\n"))
+	}
+	if faults := refused("grant select on public.%s to dispatch_app"); len(faults) != len(storedrowstest.BatchRelations) {
+		t.Errorf("with the right to read given back the check finds %q, want one statement on each of %v", faults, storedrowstest.BatchRelations)
+	}
+	inRolledBack(t, database, func(tx pgx.Tx) {
+		for _, relation := range storedrowstest.BatchRelations {
+			ownerExec(t, tx, "grant select on public."+relation+" to dispatch_app")
+		}
+		sight, _ := storedrowstest.SightOf(storedrowstest.MemberOfHidden, false)
+		if read := readPlacedNumbersAs(t, tx, storedrowstest.BatchRelations, sight, true); len(read) != 0 {
+			t.Errorf("with the right alone given back a member of both projects reads %v, want no row under the policy", read)
+		}
 	})
 }
 
@@ -365,36 +432,15 @@ func requireControl(t *testing.T, database *Store, world *storedrowstest.World, 
 	})
 }
 
-// viewerRepositoriesWith defines the two owner-run lists again, one of them from the text that change makes of it.
-func viewerRepositoriesWith(t *testing.T, name string, change func(string) string) string {
+// viewerRepositoriesWith defines the two owner-run lists again, with one part of their text changed wherever it stands.
+func viewerRepositoriesWith(t *testing.T, part, with string) string {
 	t.Helper()
 	const define = "create function public."
-	var defined strings.Builder
-	for _, text := range strings.Split(viewerRepositoriesSQL(), define)[1:] {
-		if strings.HasPrefix(text, name+"()") {
-			changed := change(text)
-			if changed == text {
-				t.Fatalf("the control leaves %s as it is", name)
-			}
-			text = changed
-		}
-		defined.WriteString("create or replace function public." + text)
+	lists := viewerRepositoriesSQL()
+	if !strings.Contains(lists, part) {
+		t.Fatalf("the repository lists do not hold%s", part)
 	}
-	return defined.String()
-}
-
-const betweenArms = "\n\t\tunion all"
-
-// repositoryArms are the queries of a CTE of RepositoryNamingSQL or RepositoryOpeningSQL, one for each kind of link.
-func repositoryArms(cte string) []string {
-	_, queries, _ := strings.Cut(cte, " as (")
-	return strings.Split(strings.TrimSuffix(queries, "\n\t)"), betweenArms)
-}
-
-func withoutArm(t *testing.T, name, arm string) string {
-	return viewerRepositoriesWith(t, name, func(text string) string {
-		return strings.Replace(text, arm, "\n\t\tselect null::text, null::text where false", 1)
-	})
+	return strings.ReplaceAll(strings.ReplaceAll(lists, part, with), define, "create or replace function public.")
 }
 
 func predicateOf(t *testing.T, relation string) string {
@@ -460,12 +506,12 @@ const linksByTheirAddress = `
 	do $$
 	declare
 		held constant text := pg_get_functiondef('public.pull_request_item_claims(text, integer)'::regprocedure);
-		numbered constant text := 'and link.part[3] = (p_number)::text';
+		links constant text := 'from public.issue_external_links l';
 	begin
-		if strpos(held, numbered) = 0 then
-			raise exception 'the claims of a pull request no longer match the number of a link by %', numbered;
+		if strpos(held, links) = 0 then
+			raise exception 'the claims of a pull request no longer read its links by %', links;
 		end if;
-		execute replace(held, numbered, numbered || ' and lower(l.url) = ''https://github.com/'' || n.repo || ''/pull/'' || p_number');
+		execute replace(held, links, 'from (select * from public.issue_external_links a where lower(a.url) = ''https://github.com/'' || n.repo || ''/pull/'' || p_number) l');
 	end $$;
 	select public.refresh_pull_request_item_claims(repo, number) from pull_request_heads`
 
@@ -475,17 +521,17 @@ type (
 	rowStandings = map[storedrowstest.Standing]storedrowstest.Standing
 )
 
-func runStoredRowControls(t *testing.T, copies storedRowCopies, world *storedrowstest.World, controls []storedRowControl) {
+func runStoredRowControls(t *testing.T, copies *storedRowCopies, world *storedrowstest.World, controls []storedRowControl) {
 	t.Helper()
 	for _, control := range controls {
 		copies.run(t, control.name, func(t *testing.T, database *Store) { requireControl(t, database, world, control) })
 	}
 }
 
-func testClosedRepositoryControls(t *testing.T, copies storedRowCopies, world *storedrowstest.World) {
+func testClosedRepositoryControls(t *testing.T, copies *storedRowCopies, world *storedrowstest.World) {
 	const closed = storedrowstest.ClosedRepo
-	naming, opening := repositoryArms(RepositoryNamingSQL("")), repositoryArms(RepositoryOpeningSQL(""))
-	linksArm := naming[len(naming)-1]
+	links := repositoryNamings[len(repositoryNamings)-1]
+	openedByLinks := armsOf(append(slices.Clone(repositoryOpenings), links), func(l repositoryLink) string { return l.names(true) })
 	runStoredRowControls(t, copies, world, []storedRowControl{
 		{
 			name: "without the source rule", place: "deploys", change: policyUsing("deploys", targetsOf(t, "deploys")), reader: storedrowstest.Outsider,
@@ -494,10 +540,8 @@ func testClosedRepositoryControls(t *testing.T, copies storedRowCopies, world *s
 		},
 		{
 			name: "where a link to a pull request opens its repository", place: "deploys", reader: storedrowstest.Outsider,
-			change: viewerRepositoriesWith(t, viewerClosedRepositories, func(text string) string {
-				return strings.Replace(text, opening[len(opening)-1], opening[len(opening)-1]+betweenArms+linksArm, 1)
-			}),
-			opens: closed, shows: rowDifference{closed, storedrowstest.NoPullRequest, true},
+			change: viewerRepositoriesWith(t, seenOpeningArms(), openedByLinks),
+			opens:  closed, shows: rowDifference{closed, storedrowstest.NoPullRequest, true},
 		},
 		{
 			name: "where a claimed and linked pull request claims nothing", place: "pull_request_reviews", reader: storedrowstest.LimitedInOpen,
@@ -516,11 +560,11 @@ func testClosedRepositoryControls(t *testing.T, copies storedRowCopies, world *s
 		},
 	})
 	copies.run(t, "without one kind of link", func(t *testing.T, database *Store) {
-		requireEachArmCounts(t, database, world, viewerHiddenNamedRepositories, naming, world.NamedBy)
+		requireEachArmCounts(t, database, world, repositoryNamings, false, world.NamedBy)
 	})
 }
 
-func testOpenRepositoryControls(t *testing.T, copies storedRowCopies, world *storedrowstest.World) {
+func testOpenRepositoryControls(t *testing.T, copies *storedRowCopies, world *storedrowstest.World) {
 	const (
 		shared  = storedrowstest.SharedRepo
 		reviews = "pull_request_reviews"
@@ -531,8 +575,7 @@ func testOpenRepositoryControls(t *testing.T, copies storedRowCopies, world *sto
 	for _, subject := range world.Subjects {
 		eachReadable[subject.Kind] = storedrowstest.NoPullRequest
 	}
-	currentHeads := pullRequestTargetsOf(headPullRequestsOf)[:1]
-	currentHeads[0].On = "lower(p.repo) = lower(t.repo) and p.head_sha = t.head_sha"
+	currentHeads := from{secondProjectOf(rowOf("pull_request_heads", "lower(p.repo) = lower(t.repo) and p.head_sha = t.head_sha"))}
 
 	controls := []storedRowControl{
 		{
@@ -573,10 +616,10 @@ func testOpenRepositoryControls(t *testing.T, copies storedRowCopies, world *sto
 			shows:  rowDifference{shared, storedrowstest.ShipsHidden, false},
 		},
 		{
-			name: "where one readable pull request admits a list", place: "merge_bot_groups", reader: storedrowstest.Outsider,
-			change: policyReplacing(t, "merge_bot_groups", `"target_project_keys" <@ `, `"target_project_keys" = '{}' or "target_project_keys" && `),
+			name: "where one readable pull request admits a list", place: "merge_bot_stagings", reader: storedrowstest.Outsider,
+			change: policyReplacing(t, "merge_bot_stagings", `"target_project_keys" <@ `, `"target_project_keys" = '{}' or "target_project_keys" && `),
 			kinds: rowKinds{
-				storedrowstest.ListsBothHoldsHidden: storedrowstest.ClaimsOpen, storedrowstest.ListsBothLeavesHiddenOut: storedrowstest.ClaimsOpen,
+				storedrowstest.ListsBothHoldsHidden:     storedrowstest.ClaimsOpen,
 				storedrowstest.ClaimsOpenLinkedByHidden: storedrowstest.ClaimsOpen, storedrowstest.BranchOpenBodyHidden: storedrowstest.ClaimsOpen,
 				storedrowstest.ClaimsHiddenLinkedByOpen: storedrowstest.ClaimsOpen, storedrowstest.CitesWhatBothLink: storedrowstest.LinkedByOpen,
 				storedrowstest.UnreadLinkedByOpen: storedrowstest.Unread,
@@ -608,10 +651,25 @@ func testOpenRepositoryControls(t *testing.T, copies storedRowCopies, world *sto
 	}
 	runStoredRowControls(t, copies, world, controls)
 
+	copies.run(t, "where the event of a batch stands on its project alone", func(t *testing.T, database *Store) {
+		inRolledBack(t, database, func(tx pgx.Tx) {
+			places := []string{batchEvent + " on " + storedrowstest.Open}
+			stored := readPlacedNumbers(t, tx, places)
+			sight, _ := storedrowstest.SightOf(storedrowstest.Outsider, false)
+			if read := readPlacedNumbersAs(t, tx, places, sight, true); len(stored[places[0]]) == 0 || len(read) != 0 {
+				t.Errorf("of %d events the outsider reads %v, want none", len(stored[places[0]]), read)
+			}
+			ownerExec(t, tx, policyUsing("events", `subject_project = any((select public.dispatch_viewer_projects())::text[])`))
+			if read := readPlacedNumbersAs(t, tx, places, sight, true); !slices.Equal(read[places[0]], stored[places[0]]) {
+				t.Errorf("without the marker the outsider reads %v, want each event of the project: %v", read, stored)
+			}
+		})
+	})
+
 	copies.run(t, "where a copied event keeps its first targets", func(t *testing.T, database *Store) {
 		claim, args, claimed := world.Claim("HUSH-2")
 		inRolledBack(t, database, func(tx pgx.Tx) {
-			for _, source := range []string{"deploys", "merge_bot_groups", "pull_request_heads", "delivery_pull_requests", "pull_request_items"} {
+			for _, source := range []string{"deploys", "pull_request_items"} {
 				ownerExec(t, tx, "alter table "+source+" disable trigger zz_row_security_propagate")
 			}
 			ownerExec(t, tx, claim, args...)
@@ -625,20 +683,21 @@ func testOpenRepositoryControls(t *testing.T, copies storedRowCopies, world *sto
 	})
 
 	copies.run(t, "without one way of opening", func(t *testing.T, database *Store) {
-		requireEachArmCounts(t, database, world, viewerClosedRepositories, repositoryArms(RepositoryOpeningSQL("")), world.OpenedBy)
+		requireEachArmCounts(t, database, world, repositoryOpenings, true, world.OpenedBy)
 	})
 }
 
-// requireEachArmCounts leaves each of arms out of the function name in turn, and requires that the outsider's rows of no pull
-// request then change in the repositories of alone, which one arm alone names or opens, and beside them only in the one that
-// both projects open.
-func requireEachArmCounts(t *testing.T, database *Store, world *storedrowstest.World, name string, arms []string, alone map[string]string) {
+// requireEachArmCounts leaves each of links out of the lists in turn, as names of seen or of hidden projects, and requires
+// that the outsider's rows of no pull request then change in the repositories of alone, which one link alone names or
+// opens, and beside them only in the one that both projects open.
+func requireEachArmCounts(t *testing.T, database *Store, world *storedrowstest.World, links []repositoryLink, seen bool, alone map[string]string) {
 	t.Helper()
 	var changed []string
-	for index, arm := range arms {
+	for index, link := range links {
+		arm := link.names(seen)
 		var repositories []string
 		inRolledBack(t, database, func(tx pgx.Tx) {
-			ownerExec(t, tx, withoutArm(t, name, arm))
+			ownerExec(t, tx, viewerRepositoriesWith(t, arm, "\n\t\tselect null::text where false"))
 			sight, viewer := storedrowstest.SightOf(storedrowstest.Outsider, false)
 			places := []string{"deploys"}
 			stored, read := readPlacedNumbers(t, tx, places)["deploys"], readPlacedNumbersAs(t, tx, places, sight, viewer)["deploys"]

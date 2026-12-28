@@ -206,9 +206,9 @@ func explainingConnection(t *testing.T, database *store.Store, plans *explainedS
 		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
 		config.ConnConfig.OnNotice = plans.notice
 		previous := config.AfterConnect
-		config.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+		config.AfterConnect = func(ctx context.Context, connection *pgx.Conn) error {
 			if previous != nil {
-				if err := previous(ctx, conn); err != nil {
+				if err := previous(ctx, connection); err != nil {
 					return err
 				}
 			}
@@ -221,8 +221,8 @@ func explainingConnection(t *testing.T, database *store.Store, plans *explainedS
 				"set auto_explain.log_format = json",
 				"set auto_explain.log_level = notice",
 			}, settings...) {
-				if _, err := conn.Exec(ctx, statement); err != nil {
-					return fmt.Errorf("%s on a connection the plans are read on: %w", statement, err)
+				if _, err := connection.Exec(ctx, statement); err != nil {
+					return fmt.Errorf("%s on the connection the plans are read on: %w", statement, err)
 				}
 			}
 			return nil

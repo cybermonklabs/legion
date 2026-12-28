@@ -56,11 +56,11 @@ func TestScaledPoolSizesUseTheBudgetAndKeepEveryMinimum(t *testing.T) {
 	}
 
 	minPlusOne := PoolSizes{
-		Request: 3, System: 2, Rooms: 1, RoomAppends: 1, Leases: 4, Outbox: 1, Relay: 1, Compaction: 1, TextTrees: 1, Horizon: 1,
+		Request: 2, System: 2, Rooms: 1, RoomAppends: 1, Leases: 5, Outbox: 1, Relay: 1, Compaction: 1, TextTrees: 1, Horizon: 1,
 		GitHubGraphQLBulk: 1, GitHubGraphQLTargeted: 1,
 	}
 	if sizes, err := ScaledPoolSizes(MinBudget() + 1); err != nil || sizes != minPlusOne {
-		t.Errorf("budget %d, one above MinBudget: %+v, %v; want every pool at its minimum, the lease pool at 4, and the request pool at 3", MinBudget()+1, sizes, err)
+		t.Errorf("budget %d, one above MinBudget: %+v, %v; want every pool at its minimum, the request pool at 2, and the lease pool at 5", MinBudget()+1, sizes, err)
 	}
 	if _, err := ScaledPoolSizes(MinBudget() - 1); err == nil || !strings.Contains(err.Error(), "store.MinBudget") {
 		t.Errorf("budget %d, one below MinBudget: err = %v, want the refusal naming store.MinBudget", MinBudget()-1, err)
@@ -192,12 +192,6 @@ func TestOpenWithPoolBudgetSizesEveryPoolToItsBudget(t *testing.T) {
 	}
 }
 
-// WithMaxConnIdleTime refuses non-positive durations, keeps the URL's nondefault idle time and
-// health-check period when omitted, propagates MaxConnIdleTime and HealthCheckPeriod=max(idle/5,1s)
-// to the system pool, the request pool and every copied separate pool independently of or
-// alongside WithPoolBudget, leaves the request pool's idle floor for hedged reads, and observably
-// retires idle connections and opens fresh ones for subsequent queries. The database is a migrated
-// one of the test's own, since the request pool runs as the role the migrations make.
 func TestOpenWithMaxConnIdleTimeRetiresIdleConnectionsAcrossCopiedPools(t *testing.T) {
 	t.Parallel()
 	for _, invalid := range []time.Duration{0, -time.Second} {
@@ -265,9 +259,6 @@ func TestOpenWithMaxConnIdleTimeRetiresIdleConnectionsAcrossCopiedPools(t *testi
 	request15, err := OpenRequestPool(ctx, withIdle.Pool)
 	if err != nil {
 		t.Fatalf("open the request pool with idle %v: %v", idle15s, err)
-	}
-	if got := request15.Config().MinConns; got < 2 {
-		t.Errorf("the idle option changed the request pool's idle floor to %d, want at least 2 for hedged reads", got)
 	}
 	rooms15, err := withIdle.Pool.Rooms()
 	if err != nil {

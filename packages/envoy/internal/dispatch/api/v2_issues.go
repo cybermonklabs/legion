@@ -403,7 +403,7 @@ func loadReferenceRowsV2(ctx context.Context, q queryer, ids []string) (map[stri
 		if err != nil {
 			return nil, err
 		}
-		documents[artifact.ID] = newArtifactV2(artifact, head)
+		documents[artifact.ID] = newArtifactV2(ctx, artifact, head)
 	}
 	return documents, rows.Err()
 }
@@ -429,6 +429,12 @@ func (s *server) issueReferenceRowsV2(ctx context.Context, who model.Actor, key,
 }
 
 func referenceRowsV2(ctx context.Context, q queryer, relation string, links []model.ReferenceLink, trees bool) ([]referenceRowV2, error) {
+	if viewerHidesRows(ctx) {
+		links = slices.Clone(links)
+		if err := projectApprovalReferenceLinks(ctx, q, links); err != nil {
+			return nil, err
+		}
+	}
 	rows := make([]referenceRowV2, len(links))
 	var documentRows []int
 	var ids []string
@@ -1081,7 +1087,7 @@ func (s *server) listIssueReferencesV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if answerNotModified(w, r, etag) {
+	if s.bodyNotModified(w, r, etag) {
 		return
 	}
 	WriteJSON(w, http.StatusOK, answer)

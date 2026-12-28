@@ -77,7 +77,7 @@ func bindRequestRoleRows(rows []requestRoleRow, subjects map[string]string) ([]r
 		"/api/v1/issues/{key}/comments":            "/api/v1/issues/" + i + "/comments",
 		"/api/v2/events":                           "/api/v2/events?after=0&limit=200",
 		"/api/v1/whoami":                           "/api/v1/whoami",
-		"/api/v1/references":                       "/api/v1/references?to=" + url.QueryEscape("dispatch://"+subjects["issue"]) + "&since=0",
+		"/api/v1/references":                       "/api/v1/references?to=" + url.QueryEscape("dispatch://"+subjects["reference_issue"]) + "&since=0",
 		"/api/v1/issues/{key}/events":              "/api/v1/issues/" + i + "/events?after=0&limit=200",
 		"/api/v1/issues/{key}/handoffs":            "/api/v1/issues/" + i + "/handoffs",
 		"/api/v1/issues/{key}/handoffs/bodies":     "/api/v1/issues/" + i + "/handoffs/bodies?ids=" + url.QueryEscape(subjects["handoff"]),
@@ -191,7 +191,26 @@ func checkRequestRoleAnswer(row requestRoleRow, status int, body []byte, subject
 		valid = object["links"] != nil && object["linked_from"] != nil && len(field("links"))+len(field("linked_from")) > 0
 	case "/api/v1/references":
 		node, _ := object["node"].(map[string]any)
-		valid = node["id"] == subjects["issue"] && len(field("edges")) > 0
+		event, eventErr := strconv.ParseInt(subjects["reference_event"], 10, 64)
+		if subjects["reference_issue"] != "" && subjects["reference_comment"] != "" &&
+			subjects["reference_node"] != "" && subjects["reference_block"] != "" &&
+			subjects["reference_excerpt"] != "" && eventErr == nil && event > 0 &&
+			node["kind"] == "issue" && node["id"] == subjects["reference_issue"] && len(field("edges")) > 0 {
+			for _, item := range field("edges") {
+				edge, _ := item.(map[string]any)
+				source, _ := edge["node"].(map[string]any)
+				parent, _ := source["parent"].(map[string]any)
+				excerpt, _ := edge["excerpt"].(map[string]any)
+				if edge["kind"] == "mentions" && edge["direction"] == "in" &&
+					edge["source_seq"] == float64(event) &&
+					(source["kind"] == "block" || source["kind"] == "comment_block") &&
+					source["id"] == subjects["reference_node"] && source["block_id"] == subjects["reference_block"] &&
+					parent["kind"] == "comment" && parent["id"] == subjects["reference_comment"] &&
+					excerpt["block_id"] == subjects["reference_block"] && excerpt["text"] == subjects["reference_excerpt"] {
+					valid = true
+				}
+			}
+		}
 	case "/api/v1/comments/{id}":
 		comment, _ := object["comment"].(map[string]any)
 		valid = comment["id"] == subjects["comment"] && comment["body"] != ""
@@ -261,10 +280,17 @@ func TestRequestRoleTimingInputs(t *testing.T) {
 	}
 	subjects := map[string]string{"project": "SCALE", "issue": "SCALE-1", "artifact": "11111111-1111-4111-8111-111111111111",
 		"session": "ses_123456789abc", "answers_since": "2025-12-28T00:00:00Z", "handoff": requestRoleHandoffID,
-		"version": "1", "comment": "22222222-2222-4222-8222-222222222222"}
+		"version": "1", "comment": "22222222-2222-4222-8222-222222222222",
+		"reference_issue": "SCALE-3", "reference_comment": "33333333-3333-4333-8333-333333333333",
+		"reference_node": "comment/33333333-3333-4333-8333-333333333333#b1", "reference_block": "b1",
+		"reference_excerpt": "dispatch://SCALE-3 Existing citation.", "reference_event": "42"}
 	bound, err := bindRequestRoleRows(rows, subjects)
 	if err != nil || len(bound) != 20 || bound[8].target != "/api/v1/issues/SCALE-1/handoffs/bodies?ids="+requestRoleHandoffID {
 		t.Fatalf("bind seeded targets: rows=%v error=%v", bound, err)
+	}
+	if bound[5].target != "/api/v1/references?to=dispatch%3A%2F%2FSCALE-3&since=0" ||
+		bound[1].target != "/api/v1/issues/SCALE-1" || bound[2].target != "/api/v1/issues/SCALE-1/comments" {
+		t.Fatalf("the reference subject must not replace the common issue or its cursor: %+v", bound)
 	}
 	unknown := slices.Clone(rows)
 	unknown[0].pattern = "/api/v1/not-a-timing-target"
@@ -311,6 +337,25 @@ func TestRequestRoleTimingInputs(t *testing.T) {
 	if err := checkRequestRoleAnswer(search, http.StatusOK,
 		[]byte(`{"results":[{"kind":"issue","id":"SCALE-1"}],"total":1,"search_id":"search"}`), vectorSubjects); err != nil {
 		t.Fatalf("refused a populated vector search: %v", err)
+	}
+	reference := requestRoleRow{pattern: "/api/v1/references", target: bound[5].target}
+	const published = `{"node":{"kind":"issue","id":"SCALE-3"},"edges":[{"kind":"mentions","direction":"in","source_seq":42,"node":{"kind":"block","id":"comment/33333333-3333-4333-8333-333333333333#b1","block_id":"b1","parent":{"kind":"comment","id":"33333333-3333-4333-8333-333333333333"}},"excerpt":{"block_id":"b1","text":"dispatch://SCALE-3 Existing citation."}}]}`
+	for _, invalid := range []string{
+		`{"node":{"kind":"issue","id":"SCALE-3"},"edges":[]}`,
+		`{"node":{"kind":"issue","id":"SCALE-3"},"edges":[{"kind":"mentions","node":{"kind":"comment","id":"unrelated"}}]}`,
+		strings.Replace(published, `"id":"SCALE-3"`, `"id":"SCALE-1"`, 1),
+		strings.Replace(published, `"parent":{"kind":"comment","id":"33333333-3333-4333-8333-333333333333"}`, `"parent":{"kind":"comment","id":"wrong-comment"}`, 1),
+		strings.Replace(published, `"source_seq":42`, `"source_seq":null`, 1),
+		strings.Replace(published, `"source_seq":42`, `"source_seq":41`, 1),
+		strings.Replace(published, `"direction":"in"`, `"direction":"out"`, 1),
+		strings.Replace(published, `"text":"dispatch://SCALE-3 Existing citation."`, `"text":"Different source text."`, 1),
+	} {
+		if err := checkRequestRoleAnswer(reference, http.StatusOK, []byte(invalid), subjects); err == nil {
+			t.Errorf("accepted a reference response without the exact published citation: %s", invalid)
+		}
+	}
+	if err := checkRequestRoleAnswer(reference, http.StatusOK, []byte(published), subjects); err != nil {
+		t.Fatalf("refused the exact published citation of the separate reference issue: %v", err)
 	}
 	durations := make([]time.Duration, 100)
 	for index := range durations {

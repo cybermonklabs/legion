@@ -1,14 +1,10 @@
 -- dispatch_search_coverage answers the counts that the writes keep, and answers no row where one of
--- them could count an item that the caller may not read: a project is private, the caller is a limited
--- member or does not see every project, or a comment or an ask is reserved for its author. It is
--- stable, so its checks and its counts read the calling statement's one snapshot. A reserved item is
--- judged by its graph_nodes row as well as by reader_person, which a row holds only once a key fill
--- has reached it.
+-- them could count an item that the caller may not read: a project is private or is being made private, or
+-- the caller is a limited member or does not see every project. It is stable, so its checks and its counts
+-- read the calling statement's one snapshot.
 --
--- The filtered count needs facts that row security hides: whether the counts are filled, how many
--- listed sessions the caller sees, and whether an author reservation exists. These scalar facts
--- disclose no item identity. A separate boolean check applies author reservations to a supplied
--- window, including reservations that the key fill has not yet copied to that window.
+-- The filtered count needs facts that row security hides: whether the counts are filled, and how many
+-- listed sessions the caller sees. These scalar facts disclose no item identity.
 create function public.dispatch_search_coverage(identity text)
 returns table (delta_rows bigint, filled boolean, kind text, indexed boolean, items bigint, current bigint, failed bigint, oldest bigint)
 language plpgsql stable security definer
@@ -17,10 +13,7 @@ as $$
 begin
   if not public.dispatch_viewer_open()
     or not public.dispatch_search_sees_every_project()
-    or exists (select from public.projects p where p.visibility = 'private')
-    or exists (select from public.graph_nodes n where n.visibility = 'author' and n.kind in ('ask', 'comment'))
-    or exists (select from public.comments c where c.reader_person is not null)
-    or exists (select from public.asks a where a.reader_person is not null)
+    or public.dispatch_privacy_active()
   then
     return;
   end if;
@@ -70,7 +63,7 @@ revoke all on function public.dispatch_search_coverage(text) from public;
 grant execute on function public.dispatch_search_coverage(text) to dispatch_app;
 
 create function public.dispatch_search_coverage_facts()
-returns table (filled boolean, sessions bigint, reserved boolean)
+returns table (filled boolean, sessions bigint)
 language sql stable security definer
 set search_path = pg_catalog, public, pg_temp
 as $$
@@ -78,40 +71,11 @@ as $$
     (select count(*)
        from public.route_roster r cross join lateral jsonb_array_elements(r.sessions) listed
       where (viewer.open and not viewer.private)
-         or public.session_clause_visible(listed.value ->> 'session_id', viewer.argument, true)),
-    exists (select from public.graph_nodes n where n.visibility = 'author' and n.kind in ('ask', 'comment'))
-      or exists (select from public.comments c where c.reader_person is not null)
-      or exists (select from public.asks a where a.reader_person is not null)
+         or public.session_clause_visible(listed.value ->> 'session_id', viewer.argument, true))
     from (select public.dispatch_viewer_open() as open,
-                 exists (select from public.projects p where p.visibility = 'private') as private,
+                 public.dispatch_privacy_active() as private,
                  jsonb_build_object('open', public.dispatch_viewer_open(), 'person', public.dispatch_viewer_person(),
                    'sees', to_jsonb(public.dispatch_viewer_projects())) as argument) viewer
 $$;
 revoke all on function public.dispatch_search_coverage_facts() from public;
 grant execute on function public.dispatch_search_coverage_facts() to dispatch_app;
-
-create function public.dispatch_search_coverage_author_visible(window_kind text, window_id text)
-returns boolean
-language sql stable security definer
-set search_path = pg_catalog, public, pg_temp
-as $$
-  select $1 in ('comment_block', 'ask_part')
-    and not exists (
-      select from public.graph_nodes n
-       where n.kind = case $1 when 'comment_block' then 'comment' when 'ask_part' then 'ask' end
-         and n.id = split_part(split_part($2, '#', 1), '/', 2)
-         and n.visibility = 'author'
-         and coalesce(nullif(public.user_threads_login(n.made_by ->> 'owner'), ''),
-               case when n.made_by ->> 'kind' = 'user' then public.user_threads_login(n.made_by ->> 'id') end, '')
-             is distinct from public.dispatch_viewer_person())
-    and not exists (
-      select from public.comments c
-       where $1 = 'comment_block' and c.id::text = split_part(split_part($2, '#', 1), '/', 2)
-         and c.reader_person is not null and c.reader_person is distinct from public.dispatch_viewer_person())
-    and not exists (
-      select from public.asks a
-       where $1 = 'ask_part' and a.id::text = split_part(split_part($2, '#', 1), '/', 2)
-         and a.reader_person is not null and a.reader_person is distinct from public.dispatch_viewer_person())
-$$;
-revoke all on function public.dispatch_search_coverage_author_visible(text, text) from public;
-grant execute on function public.dispatch_search_coverage_author_visible(text, text) to dispatch_app;

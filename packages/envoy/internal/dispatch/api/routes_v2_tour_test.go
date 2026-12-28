@@ -132,7 +132,7 @@ func tourSteps() []tourStep {
 //     second time (the same JSON value, for a route whose Replay or Reread answers the resource
 //     afresh, but the members its step names as answered as they stand, ReplayMoves), marked a
 //     replay, with no second event; a route whose answer holds a secret answers the repeat 409
-//     KEY_COMMITTED (R8).
+//     KEY_COMMITTED (R8). No write leaves a row without a complete protection key.
 //   - conditional-reads: each GET step that answers 200 is read plain, under gzip, and then again
 //     naming each read's ETag in If-None-Match (requireConditionalReads): a JSON answer carries a
 //     strong ETag and Cache-Control: private, no-cache, or its route's own, and answers 304 with no
@@ -175,6 +175,7 @@ func TestV2RouteTour(t *testing.T) {
 				request.Query = withQueryValue(request.Query, "zz_undeclared", "1")
 				sending := tour.request(t, route, request, "")
 				proof, carried := dpopProofOf(t, sending)
+				wantTie := tour.expectedTie(request.As.Token)
 				var before map[string]string
 				var proofsBefore map[dpopProof]bool
 				var ownersBefore map[string]bool
@@ -182,6 +183,7 @@ func TestV2RouteTour(t *testing.T) {
 					awaitBackgroundWrites(t, tour.served)
 					awaitRelayAndOutboxIdle(t, tour.database)
 					before, proofsBefore, ownersBefore = databaseFingerprint(t, tour.database), dpopProofRows(t, tour.database), sessionOwnerRows(t, tour.database)
+					before["agent_sessions"] = otherAgentSessions(t, tour.database, wantTie)
 				}
 				response := tour.serve(sending)
 				refusal := decodeBody[queryKeyUnknownBody](t, response)
@@ -192,9 +194,11 @@ func TestV2RouteTour(t *testing.T) {
 				if write {
 					awaitBackgroundWrites(t, tour.served)
 					awaitRelayAndOutboxIdle(t, tour.database)
-					for _, problem := range refusedWriteProblems(before, databaseFingerprint(t, tour.database),
+					after := databaseFingerprint(t, tour.database)
+					after["agent_sessions"] = otherAgentSessions(t, tour.database, wantTie)
+					for _, problem := range refusedWriteProblems(before, after,
 						proofsBefore, dpopProofRows(t, tour.database), ownersBefore, sessionOwnerRows(t, tour.database), proof, carried,
-						tour.expectedTie(request.As.Token)) {
+						wantTie) {
 						t.Errorf("%s with an undeclared key %s", step.name(), problem)
 					}
 				}
@@ -308,6 +312,7 @@ func TestV2RouteTour(t *testing.T) {
 	t.Run("replays", func(t *testing.T) {
 		t.Parallel()
 		tour := newRouteTour(t)
+		refuseIncompleteKeys(t, tour.database)
 		steps := tourSteps()
 		for _, step := range steps {
 			route := tour.stepRoute(t, step)
@@ -316,6 +321,9 @@ func TestV2RouteTour(t *testing.T) {
 			}
 			t.Run(step.name(), func(t *testing.T) {
 				tour, request := step.setup(t, tour)
+				if step.SetupIsolated != nil {
+					refuseIncompleteKeys(t, tour.database)
+				}
 				key := uuid.NewString()
 				first := tour.send(t, route, request, key)
 				if first.Code != step.Status {

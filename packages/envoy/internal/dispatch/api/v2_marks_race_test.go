@@ -870,6 +870,29 @@ func TestAgentMarksFilterUnreadOnlySessionsWithoutReadingHiddenMessages(t *testi
 			t.Fatalf("stored direct-message protection for %s = %d rows, want %d", row.session, got, row.want)
 		}
 	}
+	// A message shows no session behind the id that it addresses, because a reader can write one to any id. So an id
+	// with no stored session answers as a hidden session does, to each reader from whom something is hidden.
+	requireKnown := func(t *testing.T, login string, known ...string) {
+		t.Helper()
+		sessions := make([]any, len(known))
+		for index, session := range known {
+			sessions[index] = map[string]any{"session_id": session, "title": nil}
+		}
+		for _, path := range []string{
+			knownSessionsPath("unread-private-identity", "unread-absent", "unread-visible"),
+			"/api/v2/known-sessions?limit=100&id=unread-private-identity&id=unread-absent&id=unread-visible",
+		} {
+			want := map[string]any{"sessions": sessions}
+			if strings.HasPrefix(path, "/api/v2/") {
+				want = map[string]any{
+					"items": sessions, "total": float64(len(sessions)), "limit": float64(100), "offset": float64(0),
+				}
+			}
+			answer := dispatchRequest(t, rig.handler, http.MethodGet, path, nil, login)
+			requireTaken(t, "read the known sessions as "+login, answer, http.StatusOK)
+			requireAgentStateJSON(t, answer, want)
+		}
+	}
 	for _, reader := range []struct {
 		login string
 		open  bool
@@ -1000,28 +1023,72 @@ func TestAgentMarksFilterUnreadOnlySessionsWithoutReadingHiddenMessages(t *testi
 			}
 			pins["unread-private-words"] = *hiddenState.PinnedAt
 			check(pins, 4)
-			for _, path := range []string{
-				knownSessionsPath("unread-private-identity", "unread-absent", "unread-visible"),
-				"/api/v2/known-sessions?limit=100&id=unread-private-identity&id=unread-absent&id=unread-visible",
-			} {
-				sessions := []any{map[string]any{"session_id": "unread-visible", "title": nil}}
-				if reader.open {
-					sessions = []any{
-						map[string]any{"session_id": "unread-absent", "title": nil},
-						map[string]any{"session_id": "unread-visible", "title": nil},
-					}
-				}
-				want := map[string]any{"sessions": sessions}
-				if strings.HasPrefix(path, "/api/v2/") {
-					want = map[string]any{
-						"items": sessions, "total": float64(len(sessions)), "limit": float64(100), "offset": float64(0),
-					}
-				}
-				requireAgentStateJSON(t, get(path), want)
-			}
+			requireKnown(t, reader.login, "unread-visible")
 		})
 	}
+	rig.makePublic(t)
+	requireKnown(t, full, "unread-private-identity", "unread-absent", "unread-visible")
 	if got := countRows(t, rig.database, `select count(*) from agent_sessions where id = 'unread-absent'`); got != 0 {
 		t.Errorf("personal unread state created %d absent session identities", got)
+	}
+}
+
+func TestAMarkUnderARunningKeyIsJudgedByTheFirstRequest(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	const first, second, key = "/api/v2/me/marks/agent/first-agent", "/api/v2/me/marks/agent/second-agent", "marks-at-once"
+	send := func(target string, pinned, waits bool) *httptest.ResponseRecorder {
+		request := newDispatchRequest(t, http.MethodPatch, target, map[string]any{"pinned": pinned}, "alice")
+		request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		if waits {
+			request.Header.Set("Expect", "100-continue")
+		}
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		return response
+	}
+	holder, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback(context.Background())
+	if _, err := holder.Exec(t.Context(), `lock table user_agent_pin in share mode`); err != nil {
+		t.Fatal(err)
+	}
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- send(first, true, false) }()
+	pollUntil(t, 20*time.Second, "the first mark to wait for the table", func() bool {
+		return countRows(t, database, `select count(*) from pg_locks where not granted and relation = 'user_agent_pin'::regclass
+			and database = (select oid from pg_database where datname = current_database())`) == 1
+	})
+	for _, row := range []struct {
+		name, target  string
+		pinned, waits bool
+		status        int
+		code, names   string
+	}{
+		{"the same request", first, true, false, http.StatusConflict, contracts.IdempotencyKeyInFlight, key},
+		{"a mark on another agent", second, true, false, http.StatusUnprocessableEntity, contracts.IdempotencyKeyReused, http.MethodPatch + " " + first},
+		{"another mark on the same agent", first, false, false, http.StatusUnprocessableEntity, contracts.IdempotencyKeyReused, http.MethodPatch + " " + first},
+		{"a mark on another agent that waits to send its body", second, true, true, http.StatusConflict, contracts.IdempotencyKeyInFlight, key},
+	} {
+		response := send(row.target, row.pinned, row.waits)
+		code, text := refusalOf(t, response)
+		if response.Code != row.status || code != row.code || !strings.Contains(text, row.names) {
+			t.Errorf("%s while the first runs: %d %s, want %d %s that names %q", row.name, response.Code, response.Body, row.status, row.code, row.names)
+		}
+		if wait := response.Header().Get("Retry-After"); (wait == "1") != (row.status == http.StatusConflict) {
+			t.Errorf("%s while the first runs: Retry-After %q with status %d, want 1 for a request to ask again", row.name, wait, response.Code)
+		}
+	}
+	if err := holder.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	requireTaken(t, "the first mark", awaitResponse(t, answered), http.StatusOK)
+	if again := send(first, true, false); again.Code != http.StatusOK || !replayed(again) {
+		t.Errorf("the first mark repeated: %d %s, want its stored answer", again.Code, again.Body)
+	}
+	if pinned := countRows(t, database, `select count(*) from user_agent_pin where login = 'alice'`); pinned != 1 {
+		t.Errorf("alice has pinned %d agents, want only the first", pinned)
 	}
 }

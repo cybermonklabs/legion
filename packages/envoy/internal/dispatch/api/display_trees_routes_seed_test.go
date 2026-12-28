@@ -308,6 +308,7 @@ func (w *driveWorld) seedStoredTextRewrite(t *testing.T, id string) {
 		t.Fatalf("load the ask before its seeded rewrite: %v", err)
 	}
 	person := model.Actor{Kind: "user", ID: "alice"}
+	ctx := withRequestViewer(w.rig.served.requestContext(t.Context()), model.BrowserActor(person.ID))
 	run := askRewriteRun{askID: id, run: uuid.NewString(), person: person}
 	original, err := encodeJSON(askWordingRead(ask))
 	if err != nil {
@@ -322,12 +323,12 @@ func (w *driveWorld) seedStoredTextRewrite(t *testing.T, id string) {
 		values ($1, $2, 'rewriting', $3, $4)`, id, run.run, askedBy, original); err != nil {
 		t.Fatalf("seed the ask's running rewrite: %v", err)
 	}
-	tx, err := w.rig.served.begin(t.Context())
+	tx, err := w.raw.Pool.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback(t.Context())
-	_, err = w.rig.served.appendEvent(t.Context(), tx, ownerOf(ask.IssueKey, ask.ArtifactID).event(
+	defer tx.Rollback(ctx)
+	_, err = w.rig.served.appendEvent(ctx, tx, ownerOf(ask.IssueKey, ask.ArtifactID).event(
 		"ask.rewriting", person, model.AskRewriteEventPayload{
 			ID: ask.ID, IssueKey: ask.IssueKey, ArtifactID: ask.ArtifactID,
 			Rewrite: model.TextRewrite{
@@ -338,7 +339,7 @@ func (w *driveWorld) seedStoredTextRewrite(t *testing.T, id string) {
 	if err != nil {
 		t.Fatalf("seed the rewriting event: %v", err)
 	}
-	if err := tx.Commit(t.Context()); err != nil {
+	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the rewriting event: %v", err)
 	}
 	subject, err := reviewer.AskSubject(t.Context(), w.raw, id)
@@ -347,7 +348,7 @@ func (w *driveWorld) seedStoredTextRewrite(t *testing.T, id string) {
 	}
 	rewritten := subject.Text
 	rewritten.Body += " Read the original wording."
-	_, refusal, err := w.rig.served.applyAskRewrite(t.Context(), run, subject.Text, rewritten,
+	_, refusal, err := w.rig.served.applyAskRewrite(w.rig.served.postContext(), run, subject.Text, rewritten,
 		model.AskRewriteEdit{By: model.RewriteByPerson, AskedBy: person})
 	if err != nil || refusal != "" {
 		t.Fatalf("seed the rewritten ask: refusal=%q error=%v", refusal, err)

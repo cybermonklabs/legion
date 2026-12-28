@@ -161,17 +161,30 @@ func (r Replacement) QueueWithExcerpts(b *store.WriteBatch, version int, excerpt
 	r.queue(b, version, blockIDs, texts)
 }
 
+// unheldReference leaves out the references that stand already. Postgres runs a before-insert trigger for each row
+// proposed to an insert before it finds the row's conflict, and most references of an edited text stand unchanged. The
+// owner's lock, which every writer of a source's references holds, keeps a reference found here until the write ends.
+//
+// Every comparison of a text's links with those that stand is a `not in`: Postgres answers it from a hash table while
+// it expects the list to fit in work_mem, which takes some 55,000 links by default. The generic plan of a prepared
+// statement expects ten entries of an array parameter, and may compare every pair of a `not exists`. A `not in` finds
+// nothing beside a null, and no value compared here is null.
+const unheldReference = `
+	where (target.kind, target.id) not in (
+		select standing.to_kind, standing.to_id from refs standing
+		where standing.from_kind = $1 and standing.from_id = $2)`
+
 const insertReferencesStatement = `
 	insert into refs (from_kind, from_id, to_kind, to_id, created_at)
 	select $1, $2, target.kind, target.id, coalesce($5::timestamptz, now())
-	from unnest($3::text[], $4::text[]) as target(kind, id)
+	from unnest($3::text[], $4::text[]) as target(kind, id)` + unheldReference + `
 	on conflict (from_kind, from_id, to_kind, to_id) do nothing
 `
 
 const insertReferencesWithExcerptsStatement = `
 	insert into refs (from_kind, from_id, to_kind, to_id, created_at, excerpt_version, excerpt_block_id, excerpt_text)
 	select $1, $2, target.kind, target.id, coalesce($5::timestamptz, now()), $6, target.block_id, target.text
-	from unnest($3::text[], $4::text[], $7::text[], $8::text[]) as target(kind, id, block_id, text)
+	from unnest($3::text[], $4::text[], $7::text[], $8::text[]) as target(kind, id, block_id, text)` + unheldReference + `
 	on conflict (from_kind, from_id, to_kind, to_id) do nothing
 `
 
@@ -217,10 +230,7 @@ func (r Replacement) queue(b *store.WriteBatch, version int, blockIDs, texts []*
 		b.Queue("clear references", `
 		delete from refs
 		where from_kind = $1 and from_id = $2 and to_kind = any($5)
-		  and not exists (
-		    select 1 from unnest($3::text[], $4::text[]) as target(kind, id)
-		    where target.kind = refs.to_kind and target.id = refs.to_id
-		  )
+		  and (to_kind, to_id) not in (select target.kind, target.id from unnest($3::text[], $4::text[]) as target(kind, id))
 	`, r.fromKind, r.fromID, r.kinds, r.ids, nodeKinds)
 		if len(r.kinds) > 0 {
 			if blockIDs == nil {
@@ -558,10 +568,9 @@ func resolveAskTargets(ctx context.Context, q store.Queryer, ids []string) (map[
 	}
 	rows, err := q.Query(ctx, `
 		select a.id::text, a.issue_key, a.artifact_id::text,
-		       case when a.reader_person is not null then '' else coalesce(a.project_key, i.project_key, d.project_key, '') end
+		       coalesce(a.project_key, (select i.project_key from issues i where i.key = a.issue_key),
+		                (select d.project_key from artifacts d where d.id = a.artifact_id), '')
 		from asks a
-		left join issues i on i.key = a.issue_key
-		left join artifacts d on d.id = a.artifact_id
 		where a.id = any($1)
 	`, addressable)
 	if err != nil {
@@ -620,10 +629,10 @@ func resolveArtifactTargets(ctx context.Context, q store.Queryer, refKeys []stri
 		return found, nil
 	}
 	rows, err := q.Query(ctx, `
-		select id::text, ref_key, issue_key, coalesce(project_key, ''), session_id, slug, kind, is_primary,
-		       coalesce(subject_project, project_key, '')
-		from artifacts
-		where ref_key = any($1)
+		select a.id::text, a.ref_key, a.issue_key, coalesce(a.project_key, ''), a.session_id, a.slug, a.kind, a.is_primary,
+		       coalesce(a.subject_project, a.project_key, (select i.project_key from issues i where i.key = a.issue_key), '')
+		from artifacts a
+		where a.ref_key = any($1)
 	`, refKeys)
 	if err != nil {
 		return nil, fmt.Errorf("resolve changed artifact references: %w", err)
@@ -816,7 +825,11 @@ const outgoingTargetColumns = `e.to_kind, e.to_id,
 
 const outgoingFrom = `from graph_edges e
 		left join document_blocks d on e.to_kind = 'block' and d.node_id = e.to_id
-		left join artifacts a on a.ref_key = case e.to_kind when 'artifact' then e.to_id when 'block' then split_part(d.node_id, '#', 1) end`
+		cross join lateral (
+			select case e.to_kind when 'artifact' then e.to_id when 'block' then split_part(d.node_id, '#', 1) end as ref_key
+			offset 0
+		) named
+		left join artifacts a on a.ref_key = named.ref_key`
 
 type outgoingTarget struct {
 	reference  model.OutgoingReference

@@ -22,38 +22,44 @@ const (
 	itemClaimOwnSources     = `('branch', 'title_body', 'title', 'commit_message')`
 	itemClaimDeliveryUnread = `(` + attributionInputsUnread + ` or attribution_commit_keys is null or attribution_commit_trailer_keys is null)`
 
+	// itemClaimInputsDiffer is whether head h has other words than those that item s was read with. The digest tells of a
+	// changed body, which a head row does not hold; the time of an event does not, since a label moves it too.
 	itemClaimInputsDiffer = `(h.head_sha is distinct from s.own_inputs->>'head_sha'
             or h.base_ref is distinct from s.own_inputs->>'base_ref'
             or h.head_ref is distinct from s.own_inputs->>'head_ref'
             or h.title is distinct from s.own_inputs->>'title'
-            or h.event_at is distinct from (s.own_inputs->>'event_at')::timestamptz)`
+            or h.read_inputs_digest is distinct from s.own_inputs->>'read_inputs_digest')`
 )
 
 var (
-	itemClaimInputsCurrent = `(s.own_inputs->>'version')::integer = ` + strconv.Itoa(attributiontext.Version) + `
+	// itemClaimInputsWhole is whether item s was read whole once, at its present head or a former one.
+	itemClaimInputsWhole = `(s.own_inputs->>'version')::integer = ` + strconv.Itoa(attributiontext.Version) + `
         and jsonb_typeof(s.own_inputs->'inputs'->'CommitKeys') = 'array'
         and jsonb_typeof(s.own_inputs->'inputs'->'CommitTrailerKeys') = 'array'`
 
-	itemClaimHeadColumns = `h.repo, h.number, h.head_sha, h.base_ref, h.head_ref, h.title, h.event_at, h.issue_key, h.attribution_source,
+	itemClaimHeadColumns = `h.repo, h.number, h.head_sha, h.base_ref, h.head_ref, h.title, h.read_inputs_digest, h.issue_key, h.attribution_source,
         case when ` + itemClaimCommitsCurrent + ` then h.commit_keys end as commit_keys,
         case when ` + itemClaimCommitsCurrent + ` then h.commit_trailer_keys end as commit_trailer_keys`
 
 	itemClaimCommitsCurrent = `h.commit_keys_head = h.head_sha and h.commit_keys_base = h.base_ref and h.commit_keys_version = ` + strconv.Itoa(attributiontext.Version)
 )
 
+// pullRequestItemClaimsQuery is what claims a pull request, and whether its words are unread. They are until they were
+// all read once. After that a changed head keeps what the read words claim until its own words are read, and only what
+// its row names itself comes and goes at once. A read that GitHub refuses makes the words unread again.
 func pullRequestItemClaimsQuery(source itemClaimSources) string {
 	words, claimWords, wordSource := "", "", "words"
 	if source.words != "" {
 		words = `
     union all
-    select w.url, w.title_keys, w.cited_issues, w.branch_keys, w.commit_keys,
+    select true, w.url, w.title_keys, w.cited_issues, w.branch_keys, w.commit_keys,
         w.body_trailer_keys, w.commit_trailer_keys, w.title_only_keys, w.head_repo
     from ` + source.words + ` w cross join norm n
     where regexp_replace(lower(w.repo), '\.git$', '') = n.repo and w.number = ` + source.number + ` and w.complete`
 		claimWords = `, claim_words as materialized (
     select * from words
     union all
-    select w.url, w.title_keys, w.cited_issues, w.branch_keys, w.commit_keys,
+    select false, w.url, w.title_keys, w.cited_issues, w.branch_keys, w.commit_keys,
         w.body_trailer_keys, w.commit_trailer_keys, w.title_only_keys, w.head_repo
     from ` + source.words + ` w cross join norm n
     where regexp_replace(lower(w.repo), '\.git$', '') = n.repo and w.number = ` + source.number + ` and not w.complete
@@ -74,9 +80,10 @@ func pullRequestItemClaimsQuery(source itemClaimSources) string {
     from ` + source.deliveries + ` d, norm n
     where regexp_replace(lower(d.repo), '\.git$', '') = n.repo and d.number = ` + source.number + `
 ), saved as materialized (
-    select i.*
-    from ` + source.saved + ` i cross join norm n
-    where i.repo = n.repo and i.number = ` + source.number + `
+    select s.own_inputs, s.item_claims_gone_since is not null as refused,
+        not exists (select from heads h where ` + itemClaimInputsDiffer + `) as present
+    from ` + source.saved + ` s cross join norm n
+    where s.repo = n.repo and s.number = ` + source.number + ` and ` + itemClaimInputsWhole + `
 ), kept as materialized (
     select i.own_issue_keys, i.own_claims_unread as unread, i.own_words_unread as words_unread, true as observed
     from public.pull_request_items i cross join norm n
@@ -86,20 +93,19 @@ func pullRequestItemClaimsQuery(source itemClaimSources) string {
     from public.pull_request_item_claim_marks m cross join norm n
     where m.repo = n.repo and m.number = ` + source.number + `
 ), words as materialized (
-    select d.url, d.attribution_title_keys as title_keys, d.attribution_cited_issues as cited_issues,
+    select true as present, d.url, d.attribution_title_keys as title_keys, d.attribution_cited_issues as cited_issues,
         d.attribution_branch_keys as branch_keys, d.attribution_commit_keys as commit_keys,
         d.attribution_body_trailer_keys as body_trailer_keys, d.attribution_commit_trailer_keys as commit_trailer_keys,
         d.attribution_title_only_keys as title_only_keys, d.attribution_head_repo as head_repo
     from deliveries d where not d.unread
     union all
-    select s.own_inputs->>'url', parsed."TitleKeys", parsed."CitedIssues", parsed."BranchKeys", parsed."CommitKeys",
+    select s.present, s.own_inputs->>'url', parsed."TitleKeys", parsed."CitedIssues", parsed."BranchKeys", parsed."CommitKeys",
         parsed."BodyTrailerKeys", parsed."CommitTrailerKeys", parsed."TitleOnlyKeys", parsed."HeadRepo"
     from saved s
     cross join lateral jsonb_to_record(s.own_inputs->'inputs') as parsed(
         "TitleKeys" text[], "CitedIssues" text[], "BranchKeys" text[], "CommitKeys" text[],
         "BodyTrailerKeys" text[], "CommitTrailerKeys" text[], "TitleOnlyKeys" text[], "HeadRepo" text)
-    where ` + itemClaimInputsCurrent + `
-        and not exists (select from heads h where ` + itemClaimInputsDiffer + `)` + words + `
+    where s.present or not exists (select from deliveries d where not d.unread)` + words + `
 ), linked as materialized (
     select lk.issue_key
     from norm n
@@ -108,7 +114,9 @@ func pullRequestItemClaimsQuery(source itemClaimSources) string {
     select
         exists (select from heads) as has_heads,
         exists (select from heads) or exists (select from deliveries) or exists (select from kept where observed) as observed,
-        exists (select from words) as words_read,
+        exists (select from words where present) as words_present,
+        exists (select from words where present) or exists (select from saved where not refused)
+            and not exists (select from kept where kept.unread or kept.words_unread) as words_read,
         exists (select from kept where kept.unread) as kept_unread,
         exists (select from deliveries) as has_deliveries,
         exists (select from kept where kept.words_unread) as kept_words_unread,
@@ -157,7 +165,7 @@ func pullRequestItemClaimsQuery(source itemClaimSources) string {
         coalesce(ak.title_keys, '{}'::text[]) || coalesce(ak.branch_keys, '{}'::text[])
         || coalesce(h.commit_keys, '{}'::text[]) || coalesce(h.commit_trailer_keys, '{}'::text[])
     ) k(key)
-    where not dec.words_read
+    where not dec.words_present
     union
     select k.key
     from kept

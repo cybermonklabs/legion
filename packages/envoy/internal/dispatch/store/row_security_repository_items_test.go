@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"slices"
@@ -170,7 +171,12 @@ func TestItemClaimsReachEveryRowOfAPullRequestAndOutliveItsHead(t *testing.T) {
 
 	seedItemHead(t, database, 1, "second", "KEYCASE-3", "branch")
 	settleItems(t, database)
-	requireItemTargets(t, database.Pool, "reopened for another issue at another commit", 1, "GAMMA")
+	requireItemTargets(t, database.Pool, "reopened for another issue at another commit, its words not read", 1, "GAMMA", "SEEDA")
+	changeRow(t, database, `insert into delivery_pull_requests (repo, number, title, url, author, issue_key)
+		values ('Acme/Widgets', 1, 'Work', 'https://github.com/acme/widgets/pull/1', 'carol', 'KEYCASE-3')`)
+	changeRow(t, database, `update delivery_pull_requests set `+wordsNamingNothing)
+	settleItems(t, database)
+	requireItemTargets(t, database.Pool, "once the words of the reopened pull request are read", 1, "GAMMA")
 }
 
 func TestAnUnreadItemKeepsRequiringEveryProjectWithoutItsHead(t *testing.T) {
@@ -221,6 +227,46 @@ func TestADeliveryRecordAloneHoldsItsRowsToItsClaims(t *testing.T) {
 	require("after the removal settles", 2, "*", "SEEDA")
 }
 
+// A logged change follows the pull request that it is about where the pull request, its run and the change spell their
+// repository in different capitals, and where the only claim is a link that a person wrote with .git at the end.
+func TestALoggedChangeFollowsItsPullRequestInAnySpelling(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	seedContentProjects(t, database)
+	for index, spelled := range []struct{ pullRequest, run, change string }{
+		{"ACME/Widgets", "Acme/widgets", "acme/widgets"},
+		{"acme/widgets", "ACME/WIDGETS", "Acme/Widgets"},
+	} {
+		number := 21 + index
+		changeRow(t, database, `insert into issue_external_links (issue_key, url, kind) values ('KEYCASE-1', $1, 'url')`,
+			fmt.Sprintf("https://github.com/Acme/Widgets.git/pull/%d", number))
+		changeRow(t, database, `insert into pull_request_heads (repo, number, head_sha, head_ref, state) values ($1, $2, 'spelled', 'work', 'open')`,
+			spelled.pullRequest, number)
+		changeRow(t, database, `insert into delivery_runs (repo, run_id, kind, pr_number, head_sha, head_commit_at, started_at, url)
+			values ($1, $2::int, 'pr_checks', $2::int, 'unknown', now(), now(), 'https://github.com/acme/widgets/actions/runs/1')`, spelled.run, number)
+		for _, kind := range []string{"pull_request", "run", "run_job"} {
+			changeRow(t, database, `insert into delivery_changes (kind, repo, ref) values ($1, $2, $3)`, kind, spelled.change, fmt.Sprint(number))
+		}
+		settleItems(t, database)
+		const logged = `select t.kind as place, to_jsonb(t) as held from delivery_changes t where t.repo = $1 and t.ref = $2`
+		require := func(when string) {
+			t.Helper()
+			held := itemTargetsOf(t, database.Pool, logged, spelled.change, fmt.Sprint(number))
+			for _, kind := range []string{"pull_request", "run", "run_job"} {
+				if targets := held[kind]; len(targets) != 1 || !slices.Equal(targets[0], []string{"*", "SEEDA"}) {
+					t.Errorf("%s: a change of the kind %s in %s, of a pull request in %s, targets %#v, want the unread marker and SEEDA", when, kind, spelled.change, spelled.pullRequest, targets)
+				}
+			}
+		}
+		require("after the claims pass their keys on")
+		changeRow(t, database, `delete from delivery_changes where repo = $1 and ref = $2`, spelled.change, fmt.Sprint(number))
+		for _, kind := range []string{"pull_request", "run", "run_job"} {
+			changeRow(t, database, `insert into delivery_changes (kind, repo, ref) values ($1, $2, $3)`, kind, spelled.change, fmt.Sprint(number))
+		}
+		require("logged after the claims are settled")
+	}
+}
+
 func TestACommitReadThroughAForkTakesItsPullRequestsClaims(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -251,7 +297,7 @@ func TestACommitReadThroughAForkTakesItsPullRequestsClaims(t *testing.T) {
 	require("after the pull request moves to another issue", "BETA")
 }
 
-func TestAnUnfilledHeadLeavesItsRowsUnknownUnlessTheyRequireEveryProject(t *testing.T) {
+func TestAnUnfilledItemLeavesItsRowsUnknownUnlessTheyRequireEveryProject(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	seedContentProjects(t, database)
@@ -261,11 +307,28 @@ func TestAnUnfilledHeadLeavesItsRowsUnknownUnlessTheyRequireEveryProject(t *test
 	seedItemRows(t, database, "acme/widgets", 6, "read")
 	seedItemRows(t, database, "acme/widgets", 7, "waiting")
 	settleItems(t, database)
-	changeRow(t, database, `alter table pull_request_heads disable trigger user; update pull_request_heads set target_project_keys = null;
-		alter table pull_request_heads enable trigger user`)
-	changeRow(t, database, `update pull_request_reviews set number = number; update ci_workflow_runs set head_sha = head_sha; update delivery_runs set pr_number = pr_number`)
-	requireItemTargets(t, database.Pool, "beside an unfilled head", 6)
+	empty := func(table, rows string) {
+		t.Helper()
+		changeRow(t, database, fmt.Sprintf(`alter table %[1]s disable trigger user; update %[1]s set target_project_keys = null where %[2]s;
+			alter table %[1]s enable trigger user`, table, rows))
+	}
+	stampAgain := func() {
+		t.Helper()
+		changeRow(t, database, `update pull_request_reviews set number = number; update ci_workflow_runs set head_sha = head_sha; update delivery_runs set pr_number = pr_number`)
+	}
+	empty("pull_request_heads", "true")
+	stampAgain()
+	requireItemTargets(t, database.Pool, "beside an unfilled head", 6, "SEEDA")
 	requireItemTargets(t, database.Pool, "unread beside an unfilled head", 7, "*", "SEEDA")
+
+	empty("pull_request_items", "number = 6")
+	empty("pull_request_item_heads", "number = 6")
+	stampAgain()
+	requireItemTargets(t, database.Pool, "of an unfilled item", 6)
+	changeRow(t, database, `insert into merge_window_stack_lending (repo, lower_pr, lower_issue, lender_pr, lender_issue, stack_number, stack_trunk, pass_at) values
+		('acme/widgets', 6, 'NONE-1', 7, 'NONE-2', 1, 'main', now()), ('acme/widgets', 6, 'NONE-1', 8, 'NONE-2', 2, 'main', now())`)
+	contentWant(t, database, `select string_agg(concat_ws(' ', lender_pr, coalesce(target_project_keys::text, 'unknown')), ', ' order by lender_pr) from merge_window_stack_lending`,
+		"7 {*,SEEDA}, 8 unknown")
 }
 
 func TestTreeCheckMembersOfAnyShapeKeepTheirPullRequests(t *testing.T) {
@@ -322,9 +385,12 @@ func TestStoredPullRequestsTakeTheirItemClaimsInTheKeyFill(t *testing.T) {
 		values ('acme/widgets', 2, 'Work', 'https://github.com/acme/widgets/pull/2', 'carol', 'KEYCASE-1')`)
 	linkItem(t, database, "KEYCASE-2", 1)
 	linkItem(t, database, "KEYCASE-2", 2)
-	changeRow(t, database, `alter table pull_request_heads disable trigger user;
-		update pull_request_heads set target_project_keys = null, target_owner_required = null, target_parties = null;
-		alter table pull_request_heads enable trigger user`)
+	filled := []string{"pull_request_heads", "delivery_pull_requests", "pull_request_reviews", "ci_workflow_runs", "delivery_runs", "delivery_run_jobs", "delivery_changes"}
+	for _, table := range filled {
+		changeRow(t, database, fmt.Sprintf(`alter table %[1]s disable trigger user;
+			update %[1]s set target_project_keys = null, target_owner_required = null, target_parties = null;
+			alter table %[1]s enable trigger user`, table))
+	}
 	migrateAbove(t, database, repositoryItemClaimsVersion-1, latestVersion)
 	changeRow(t, database, `update pull_request_heads set title = 'An earlier build renames it' where number = 3`)
 	settleItems(t, database)
@@ -336,7 +402,9 @@ func TestStoredPullRequestsTakeTheirItemClaimsInTheKeyFill(t *testing.T) {
 		t.Fatalf("the run of pull request 2 targets %v before the fill, so the fill would prove nothing", held)
 	}
 
-	fills := repositoryItemKeyFills()
+	fills := slices.DeleteFunc(rowSecurityKeyFills(), func(fill keyFill) bool {
+		return !slices.Contains(filled, fill.table) || fill.progress != "" && !strings.HasSuffix(fill.progress, "_item_claims")
+	})
 	for range 2 {
 		if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, fills); err != nil {
 			t.Fatal(err)
@@ -352,8 +420,9 @@ func TestStoredPullRequestsTakeTheirItemClaimsInTheKeyFill(t *testing.T) {
 			}
 		}
 		for _, fill := range fills {
-			if record := readKeyFill(t, database, fill.progress); !record.done || record.filled != 1 {
-				t.Errorf("%s filled %d rows, done=%t; want one row and done", fill.progress, record.filled, record.done)
+			record := readKeyFill(t, database, cmp.Or(fill.progress, fill.table))
+			if !record.done || fill.progress != "" && record.filled != 1 {
+				t.Errorf("%s %s filled %d rows, done=%t; want it done, and one row for the claims", fill.table, fill.progress, record.filled, record.done)
 			}
 		}
 	}
@@ -477,7 +546,8 @@ func TestTheSharedStagesRenderTheSameWithTheItemClaims(t *testing.T) {
 		"live":               RowSecurityLiveSQL,
 		"document revisions": RowSecurityDocumentRevisionsSQL,
 		"search maintenance": func() (string, error) { return RowSecurityClasses.stampSQL("search_coverage_issues") },
-		"issue sessions":     func() (string, error) { return RowSecurityIssueSessionsSQL(RowSecurityClasses) },
+		"issue sessions":     func() (string, error) { return RowSecurityIssueSessionsSQL(contentFinalRegistry()) },
+		"session tuples":     func() (string, error) { return RowSecuritySessionTuplesSQL(contentFinalRegistry()) },
 		"delivery":           func() (string, error) { return RowSecuritySettledDeliverySQL(deliveryMigrationRegistry) },
 		"repository mapping": func() (string, error) { return RowSecurityRepositoryMappingSQL(repositoryMappingMigrationRegistry) },
 	}

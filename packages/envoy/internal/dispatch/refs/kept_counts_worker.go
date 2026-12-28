@@ -507,10 +507,8 @@ func keptAskCountAs(ctx context.Context, q store.Queryer, statement, ask string,
 // kinds whose predicate compares the whole credential bound as $2: the key (graphstore.AuthorKeySQL,
 // or graphstore.CredentialKeySQL for those kinds) of each node reserved for its author that a row
 // of an arm names as its source, at the ask or at a part of it, whatever else the arm asks of the
-// row, and of the ask and each part of it that is reserved so. Each arm gates a row on the
-// visibility of its source and its target, so the count of a reader is the first part plus what that
-// reader's author key adds and what its credential key adds, but for a row whose source needs one of
-// the keys and whose target the other, which a request counts live (keptSourceRestrictedSQL).
+// row. Each arm gates a row on its one source's visibility, so the count of a reader is the first
+// part plus what that reader's author key adds and what its credential key adds.
 //
 // Every arm reads its table by an index on the target, and each source is looked up in graph_nodes
 // by its key, so one ask's read costs its links, not the tables' size, and stays within the unit's
@@ -524,7 +522,6 @@ func keptAskCountAs(ctx context.Context, q store.Queryer, statement, ask string,
 // reserved for their author would otherwise read the sources once for each such node.
 var keptCountKeysSQL = func() string {
 	sources := []string{
-		`select t.to_kind, t.to_id from targets t`,
 		`select case r.from_kind when 'lens_block' then 'block' else r.from_kind end,
 			case r.from_kind when 'artifact' then (select a.ref_key from artifacts a where a.id::text = r.from_id) else r.from_id end
 			from targets t join refs r on r.to_kind = t.to_kind and r.to_id = t.to_id`,

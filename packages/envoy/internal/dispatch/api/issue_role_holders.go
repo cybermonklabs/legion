@@ -19,6 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
+const roleHoldersChangedEvent = "issue.role_holders_changed"
+
 type issueRoleHoldersChange struct {
 	Key             string                  `json:"key"`
 	Holders         []issueRoleHolderRecord `json:"holders"`
@@ -45,6 +47,26 @@ type issueRoleHolderRecord struct {
 type issueRoleHolders struct {
 	Issue   string                  `json:"issue"`
 	Holders []issueRoleHolderRecord `json:"holders"`
+}
+
+func (answer issueRoleHolders) sessions() []string {
+	sessions := make([]string, len(answer.Holders))
+	for index, holder := range answer.Holders {
+		sessions[index] = holder.Session
+	}
+	return sessions
+}
+
+func (answer issueRoleHolders) seenBy(seen map[string]bool) issueRoleHolders {
+	answer.Holders = seenRoleHolders(answer.Holders, seen)
+	return answer
+}
+
+func seenRoleHolders(holders []issueRoleHolderRecord, seen map[string]bool) []issueRoleHolderRecord {
+	if !slices.ContainsFunc(holders, func(holder issueRoleHolderRecord) bool { return !seen[holder.Session] }) {
+		return holders
+	}
+	return slices.DeleteFunc(slices.Clone(holders), func(holder issueRoleHolderRecord) bool { return !seen[holder.Session] })
 }
 
 type issueRoleHoldersInput struct {
@@ -82,6 +104,39 @@ type issueRoleHolderSetRecord struct {
 type issueRoleHolderSet struct {
 	Issue   string                     `json:"issue"`
 	Holders []issueRoleHolderSetRecord `json:"holders"`
+}
+
+func (answer issueRoleHolderSet) sessions() []string {
+	sessions := make([]string, len(answer.Holders))
+	for index, holder := range answer.Holders {
+		sessions[index] = holder.Session
+	}
+	return sessions
+}
+
+func (answer issueRoleHolderSet) seenBy(seen map[string]bool) issueRoleHolderSet {
+	if !slices.ContainsFunc(answer.Holders, func(holder issueRoleHolderSetRecord) bool { return !seen[holder.Session] }) {
+		return answer
+	}
+	answer.Holders = slices.DeleteFunc(slices.Clone(answer.Holders), func(holder issueRoleHolderSetRecord) bool { return !seen[holder.Session] })
+	return answer
+}
+
+type roleHolderAnswer[A any] interface {
+	sessions() []string
+	seenBy(seen map[string]bool) A
+}
+
+func visibleRoleHolderAnswer[A roleHolderAnswer[A]](ctx context.Context, s *server, viewer model.Viewer, answer A) (A, error) {
+	if viewerSeesEveryRow(viewer) {
+		return answer, nil
+	}
+	seen, err := s.sessionsInList(ctx, answer.sessions(), viewer)
+	if err != nil {
+		var zero A
+		return zero, fmt.Errorf("read which role holders the caller sees: %w", err)
+	}
+	return answer.seenBy(seen), nil
 }
 
 type issueRoleHolderSetInput struct {
@@ -274,7 +329,7 @@ func sessionRoleHoldersAnswer(issue string, _ []issueRoleHolderRecord, storedSes
 	return issueRoleHolderSet{Issue: issue, Holders: storedSession}
 }
 
-type roleHolderShape[A any] struct {
+type roleHolderShape[A roleHolderAnswer[A]] struct {
 	oneSessionPerRole bool
 	answer            func(issue string, storedV1 []issueRoleHolderRecord, storedSession []issueRoleHolderSetRecord) A
 }
@@ -323,7 +378,7 @@ func foldRoleHolders(records []issueRoleHolderSetRecord) []issueRoleHolderRecord
 	return fold
 }
 
-func putIssueRoleHoldersFrom[A any](
+func putIssueRoleHoldersFrom[A roleHolderAnswer[A]](
 	s *server, w http.ResponseWriter, r *http.Request,
 	input issueRoleHolderSetInput,
 	shape roleHolderShape[A],
@@ -419,6 +474,21 @@ func putIssueRoleHoldersFrom[A any](
 		}
 	}
 
+	viewer, err := s.requestViewer(r.Context())
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	sessions := make([]string, len(entries))
+	for index, holder := range entries {
+		sessions[index] = holder.Session
+	}
+	// The answer names no session but these, and its judgement can turn on the listener, which no transaction waits for.
+	seen, err := s.sessionsInList(r.Context(), sessions, viewer)
+	if err != nil {
+		s.writeHandlerError(w, r, fmt.Errorf("read which role holders the caller sees: %w", err))
+		return
+	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -453,6 +523,7 @@ func putIssueRoleHoldersFrom[A any](
 	}
 	previous := foldRoleHolders(before.Holders)
 	storedSession, storedV1 := roleHoldersToStore(entries, before.Holders, now)
+	answer := shape.answer(issue, storedV1, storedSession).seenBy(seen)
 
 	if _, err := tx.Exec(r.Context(), `
 		with cleared_sessions as (
@@ -495,7 +566,7 @@ func putIssueRoleHoldersFrom[A any](
 	}
 	var changed []model.Event
 	if !sameRoleHolders(previous, storedV1) {
-		event, err := s.appendEvent(r.Context(), tx, issueOwner(issue).event("issue.role_holders_changed", writer.actor,
+		event, err := s.appendEvent(r.Context(), tx, issueOwner(issue).event(roleHoldersChangedEvent, writer.actor,
 			issueRoleHoldersChange{Key: issue, Holders: storedV1, PreviousHolders: previous}))
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -508,7 +579,7 @@ func putIssueRoleHoldersFrom[A any](
 		return
 	}
 	s.publish(r.Context(), changed...)
-	WriteJSON(w, http.StatusOK, shape.answer(issue, storedV1, storedSession))
+	WriteJSON(w, http.StatusOK, answer)
 }
 
 func roleHoldersToStore(entries []issueRoleHolderSetEntry, before []issueRoleHolderSetRecord, now time.Time) ([]issueRoleHolderSetRecord, []issueRoleHolderRecord) {
@@ -538,7 +609,7 @@ func (s *server) getIssueRoleHolderSessionSet(w http.ResponseWriter, r *http.Req
 	getRoleHolders(s, w, r, readIssueRoleHolderSet)
 }
 
-func getRoleHolders[A any](s *server, w http.ResponseWriter, r *http.Request, read func(ctx context.Context, q queryer, key string) (A, bool, error)) {
+func getRoleHolders[A roleHolderAnswer[A]](s *server, w http.ResponseWriter, r *http.Request, read func(ctx context.Context, q queryer, key string) (A, bool, error)) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
@@ -552,5 +623,15 @@ func getRoleHolders[A any](s *server, w http.ResponseWriter, r *http.Request, re
 		writeRoleHoldersIssueNotFound(w, r, key)
 		return
 	}
-	WriteJSON(w, http.StatusOK, set)
+	viewer, err := s.requestViewer(r.Context())
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	answer, err := visibleRoleHolderAnswer(r.Context(), s, viewer, set)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, answer)
 }

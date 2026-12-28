@@ -22,5 +22,7 @@ func TestAStoreWriterOffTheRegisterIsReported(t *testing.T) {
 		"github.com/sjawhar/envoy/internal/dispatch/graphcensus/namedmap",
 		"github.com/sjawhar/envoy/internal/dispatch/outbox",
 		"github.com/sjawhar/envoy/internal/dispatch/asks",
+		"github.com/sjawhar/envoy/internal/dispatch/store/storetest",
+		"github.com/sjawhar/envoy/internal/lint/storewriters",
 		"github.com/sjawhar/envoy/cmd/dispatch-seed")
 }

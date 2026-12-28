@@ -181,7 +181,7 @@ func TestBroadcastRefusalUsesTitleProtectionWithoutSessionPresence(t *testing.T)
 	keyedReplaySameAnswer(t, absent, send(unknown), nil)
 }
 
-func TestBroadcastTitlesFollowTheCurrentReader(t *testing.T) {
+func TestARepeatedBroadcastWithholdsATitleOfAHiddenWriter(t *testing.T) {
 	t.Parallel()
 	const session, title = "reader-title-session", "Title protected by its writer"
 	listener, _ := newBroadcastListener(t, fmt.Sprintf(`[{"session_id":%q,"title":%q,"capabilities":["aside"]}]`, session, title))

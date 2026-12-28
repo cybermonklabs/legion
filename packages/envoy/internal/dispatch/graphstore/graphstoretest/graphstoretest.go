@@ -10,7 +10,7 @@ func BaseAttributes() []string { return []string{"visibility", "state", "project
 func WriteFunctions() []string {
 	return []string{"Write", "WriteState", "WriteArms", "WriteArmsUncaused", "Caused",
 		"QueueWrite", "QueueNodes", "QueueCaused",
-		"QueueAuthored", "QueueReached", "QueueSessionRecorded",
+		"QueueAuthored", "QueueReached", "QueueSessionRecorded", "QueueDeliveredTo",
 		"Retarget", "QueueFrameTuple", "WriteRun", "FillScopes"}
 }
 

@@ -37,11 +37,35 @@ func (j *specFormJudge) approvedUnder(ctx context.Context, root string) (approve
 		approved, err = j.form.approvedSpecTexts(ctx, q, root)
 		return err
 	})
+	if gone := (*goneApproval)(nil); errors.As(err, &gone) {
+		return approvedSpec{}, gone.heldTo(ctx, j.q)
+	}
 	if err != nil {
 		return approvedSpec{}, err
 	}
 	j.approved[root] = approved
 	return approved, nil
+}
+
+// goneApproval is an approved document whose approved version has no row. approvedSpecTexts reads it as the tables'
+// owner, so its caller may not be allowed to read the document: heldTo makes the answer.
+type goneApproval struct{ document approvedSpecDocument }
+
+func (g *goneApproval) Error() string {
+	return fmt.Sprintf("%s has no version %d", g.document.name, g.document.version)
+}
+
+func (g *goneApproval) heldTo(ctx context.Context, q queryer) error {
+	hidden, err := hiddenIssueKeys(ctx, q, []string{g.document.issue})
+	if err != nil {
+		return err
+	}
+	if hidden[g.document.issue] {
+		return errorf(apicode.VersionNotFound, "the approved version of a document under the root that you may not read is gone. "+
+			"Ask a person who may read that document to approve a new version of it")
+	}
+	noteRefusalItem(ctx, refusalItem{Table: "artifacts", ID: g.document.id})
+	return errorf(apicode.VersionNotFound, "%s", g.Error())
 }
 
 func lockSpecTerms(ctx context.Context, q queryer, root string) error {
@@ -161,8 +185,7 @@ func (f SpecForm) approvedSpecTexts(ctx context.Context, q store.Queryer, root s
 	for _, each := range approvedVersions {
 		document := each.document
 		if each.stored == nil {
-			noteRefusalItem(ctx, refusalItem{Table: "artifacts", ID: document.id})
-			return approvedSpec{}, errorf(apicode.VersionNotFound, "%s has no version %d", document.name, document.version)
+			return approvedSpec{}, &goneApproval{document: document}
 		}
 		extracted, err := specform.ExtractStoredDocument(document.name, document.version, each.markdown, each.declared)
 		if unreadable := (*specform.UnreadableError)(nil); errors.As(err, &unreadable) {

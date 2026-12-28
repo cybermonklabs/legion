@@ -68,6 +68,12 @@ type mergeBotStagingLeftV2 struct {
 	Comment string `json:"comment"`
 }
 
+type mergeBotDeparture struct {
+	staging string
+	number  int
+	head    string
+}
+
 type mergeBotStagingReads interface {
 	DayStagings(context.Context, string, time.Time) ([]mergebot.Staging, error)
 	DayStagingLeft(context.Context, string, time.Time) ([]mergebot.StagingLeftTold, error)
@@ -127,7 +133,7 @@ func (s *server) getMergeBotStaging(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
-	answer, err := mergeBotStagingDay(ctx, mergebotstore.NewReader(tx), viewer, repo, day, query.By == "ended")
+	answer, named, err := mergeBotStagingDay(ctx, mergebotstore.NewReader(tx), viewer, repo, day, query.By == "ended")
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -141,12 +147,19 @@ func (s *server) getMergeBotStaging(w http.ResponseWriter, r *http.Request) {
 			numbers = append(numbers, left.Number)
 		}
 	}
+	for _, others := range named {
+		numbers = append(numbers, others...)
+	}
 	visible, err := s.readMergeBotVisibility(ctx, tx, viewer, repo, numbers)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	visible.staging(&answer)
+	visible.staging(&answer, named)
+	if err := s.withholdRelationshipText(ctx, tx, mergeBotStagingCauses(&answer, named)...); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	if err := s.projectRelationshipText(ctx, tx, mergeBotStagingText(&answer)...); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -154,30 +167,33 @@ func (s *server) getMergeBotStaging(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, answer)
 }
 
-func mergeBotStagingDay(ctx context.Context, reads mergeBotStagingReads, viewer model.Viewer, repo string, day time.Time, byEnd bool) (mergeBotStagingsV2, error) {
+// mergeBotStagingDay answers the day's stagings and, of each departure whose test can name another pull request, the ones
+// that it may name: nil where they are not known.
+func mergeBotStagingDay(ctx context.Context, reads mergeBotStagingReads, viewer model.Viewer, repo string, day time.Time, byEnd bool) (mergeBotStagingsV2, map[mergeBotDeparture][]int, error) {
 	read, readLeft := reads.DayStagings, reads.DayStagingLeft
 	if byEnd {
 		read, readLeft = reads.DayEndedStagings, reads.DayEndedStagingLeft
 	}
 	stagings, err := read(ctx, repo, day)
 	if err != nil {
-		return mergeBotStagingsV2{}, err
+		return mergeBotStagingsV2{}, nil, err
 	}
 	left, err := readLeft(ctx, repo, day)
 	if err != nil {
-		return mergeBotStagingsV2{}, err
+		return mergeBotStagingsV2{}, nil, err
 	}
 	byStaging := make(map[uuid.UUID][]mergebot.StagingLeftTold)
 	for _, l := range left {
 		byStaging[l.Staging] = append(byStaging[l.Staging], l)
 	}
 	answer := mergeBotStagingsV2{Stagings: make([]mergeBotStagingV2, len(stagings))}
+	named := map[mergeBotDeparture][]int{}
 	for i, staging := range stagings {
 		row := mergeBotStagingV2{
 			ID: staging.ID.String(), GroupID: staging.Group.String(), HalfOf: mergeBotID(staging.HalfOf),
 			BaseSHA: staging.BaseSHA, SHA: staging.SHA, Tree: staging.Tree,
 			StartedAt: staging.StartedAt.UTC(), EndedAt: mergeBotTime(staging.EndedAt), Verdict: string(staging.Verdict),
-			Members: make([]mergeBotMemberV2, 0, len(staging.Members)),
+			Members: make([]mergeBotMemberV2, len(staging.Members)),
 			Pushes:  make([]mergeBotStagingPushV2, len(staging.Pushes)),
 			Cancels: make([]mergeBotStagingCancelV2, 0, len(staging.Cancels)),
 			Retried: staging.Retried,
@@ -186,13 +202,8 @@ func mergeBotStagingDay(ctx context.Context, reads mergeBotStagingReads, viewer 
 		if row.Retried == nil {
 			row.Retried = []string{}
 		}
-		hidden := false
-		for _, member := range staging.Members {
-			if mergeBotSees(viewer, member.Rank) {
-				row.Members = append(row.Members, mergeBotMemberV2Of(member, viewer))
-			} else {
-				hidden = true
-			}
+		for j, member := range staging.Members {
+			row.Members[j] = mergeBotMemberV2Of(member, viewer)
 		}
 		for j, push := range staging.Pushes {
 			p := mergeBotStagingPushV2{N: push.N, Ref: push.Ref, Reason: push.Reason, IntendedAt: push.IntendedAt.UTC(), SentAt: mergeBotTime(push.SentAt), Run: push.Run, Retry: make([]mergeBotRetryPairV2, len(push.Retry))}
@@ -213,34 +224,27 @@ func mergeBotStagingDay(ctx context.Context, reads mergeBotStagingReads, viewer 
 		}
 		for _, l := range byStaging[staging.ID] {
 			entry := mergeBotStagingLeftV2{Number: l.Number, Head: l.Head, Reason: l.Reason, Run: l.Run, Told: l.Told}
-			visible, attributed := mergeBotSeesUnplaced(viewer), l.IssueKey == ""
+			visible := l.IssueKey == ""
 			for _, member := range staging.Members {
 				if member.Number == l.Number && member.Head == l.Head && member.Rank.IssueKey == l.IssueKey {
-					visible, attributed = mergeBotSees(viewer, member.Rank), true
+					visible = mergeBotSees(viewer, member.Rank)
 					break
 				}
 			}
-			if !visible {
-				continue
-			}
-			if attributed {
+			if visible {
 				entry.Test = l.Test
+				if mergebot.NamesOthers(l.Reason) {
+					named[mergeBotDeparture{row.ID, l.Number, l.Head}] = l.Named
+				}
 				if l.IssueKey != "" && l.CommentID != "" {
 					entry.Comment = "dispatch://" + l.IssueKey + "/comment/" + l.CommentID
 				}
 			}
 			row.Left = append(row.Left, entry)
 		}
-		if hidden {
-			row.Retried = []string{}
-			row.Cancels = []mergeBotStagingCancelV2{}
-			for k := range row.Pushes {
-				row.Pushes[k].Retry = []mergeBotRetryPairV2{}
-			}
-		}
 		answer.Stagings[i] = row
 	}
-	return answer, nil
+	return answer, named, nil
 }
 
 func mergeBotTime(at time.Time) *time.Time {

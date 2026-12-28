@@ -72,6 +72,10 @@ var judgementSettings = []string{
 	"set local enable_memoize = off",
 }
 
+// onePrivateProject keeps the check in the state that the policies are for. While nothing is private, each function that
+// asks for the viewer's projects reads every project.
+const onePrivateProject = `update public.projects set visibility = 'private' where key = (select min(key) from public.projects)`
+
 func prepareTables(ctx context.Context, tx pgx.Tx, rows []string) (checkCatalog, error) {
 	for _, sql := range rows {
 		if _, err := tx.Exec(ctx, sql); err != nil {
@@ -90,6 +94,9 @@ func prepareTables(ctx context.Context, tx pgx.Tx, rows []string) (checkCatalog,
 	protected, err := seedProtectedTables(ctx, tx, oneRow)
 	if err != nil {
 		return checkCatalog{}, err
+	}
+	if _, err := tx.Exec(ctx, onePrivateProject); err != nil {
+		return checkCatalog{}, fmt.Errorf("make one project private: %w", err)
 	}
 	catalog := checkCatalog{protected: protected}
 	var large bool

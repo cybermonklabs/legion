@@ -40,7 +40,8 @@ type StoreDrive struct {
 	Name string
 	// Sites are the sites of the register of the store's writers
 	// (graphstoretest.StoreWriteCallSites) whose real code the drive runs: the site Name names, and
-	// every listed site that one runs in turn.
+	// every listed site that one runs in turn. A drive of a writer that runs no other writer, which
+	// the register does not list, names none.
 	Sites []string
 	// Database is the database the drive writes, which its tuples are read off.
 	Database *store.Store
@@ -133,8 +134,7 @@ func graphstoreDrives(t *testing.T) []StoreDrive {
 	var comment string
 	var commented time.Time
 	return []StoreDrive{{
-		Name: authoredDrive, Sites: []string{"graphstore/people.go#QueueAuthored"},
-		Database: database,
+		Name: authoredDrive, Database: database,
 		Ready: func(t *testing.T) {
 			t.Helper()
 			if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'dana')`); err != nil {
@@ -167,7 +167,7 @@ func graphstoreDrives(t *testing.T) []StoreDrive {
 		},
 	}, {
 		Name: reachedDrive, Database: database,
-		Sites: []string{"graphstore/people.go#QueueReached", "graphstore/people.go#QueueSessionRecorded"},
+		Sites: []string{"graphstore/people.go#QueueReached"},
 		Drive: func(t *testing.T) {
 			inTransaction(t, "record the session a sent attempt reached", func(tx pgx.Tx) error {
 				return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
@@ -181,7 +181,6 @@ func graphstoreDrives(t *testing.T) []StoreDrive {
 		},
 	}, {
 		Name: sessionRecordedDrive, Database: database,
-		Sites: []string{"graphstore/people.go#QueueSessionRecorded"},
 		Drive: func(t *testing.T) {
 			inTransaction(t, "record a session a write names", func(tx pgx.Tx) error {
 				return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
@@ -284,8 +283,14 @@ func runAndCatalogueDrives(t *testing.T) []StoreDrive {
 	}, {
 		Name: owedRunDrive, Sites: []string{"graphcensus/backfill.go#writeOwedRun", "graphstore/interaction.go#WriteRun"},
 		Database: database,
-		Ready:    func(t *testing.T) { olderPodRun(t, database, alice, "CORE", "who answers this?", "Half an answer.") },
-		Drive:    pass(backfillRuns),
+		Ready: func(t *testing.T) {
+			// A run states its project only where that project is there.
+			if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice')`); err != nil {
+				t.Fatalf("add the project of the owed run: %v", err)
+			}
+			olderPodRun(t, database, alice, "CORE", "who answers this?", "Half an answer.")
+		},
+		Drive: pass(backfillRuns),
 		Counts: map[StoredKind][]string{
 			{graphstore.KindInteraction, graphstore.AttributeVisibility}: {graphstore.KindInteraction},
 			{graphstore.KindInteraction, graphstore.AttributeState}:      {graphstore.KindInteraction},

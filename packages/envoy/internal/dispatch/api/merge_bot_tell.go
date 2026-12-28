@@ -4,13 +4,19 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -25,6 +31,7 @@ func NewMergeBotTeller(deps Deps) *MergeBotTeller {
 }
 
 func (t *MergeBotTeller) Tell(ctx context.Context, left mergebot.StagingLeft) (bool, error) {
+	ctx = withHeldViewer(ctx, *model.ServerViewer)
 	s := t.s
 	tx, err := s.begin(ctx)
 	if err != nil {
@@ -56,7 +63,11 @@ func (t *MergeBotTeller) Tell(ctx context.Context, left mergebot.StagingLeft) (b
 			return false, err
 		}
 	}
-	body, err := mergeBotTellBody(left, mode)
+	left, withheld, err := s.speakableCause(ctx, tx, left)
+	if err != nil {
+		return false, err
+	}
+	body, err := mergeBotTellBody(left, mode, withheld)
 	if err != nil {
 		return false, err
 	}
@@ -90,7 +101,63 @@ func mergeBotForkNotice(left mergebot.StagingLeft) bool {
 	return left.Reason == mergebot.LeftFromFork || left.Reason == mergebot.LeftNotReady && left.Test == string(mergebot.LeftOutFromFork)
 }
 
-func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
+// speakableCause gives left as its comment may print it, and whether the comment leaves the cause out. The comment is
+// stored once for every reader of the issue. So while a project is private or a member is limited, it names another
+// pull request only where a limited member who sees the issue's project alone may know it: every issue of it is of that
+// project, and its words are read. A cause that waits for a layer stands without the layer's number. Any other cause is
+// left out completely, with its failed tests and details, since they can also hold the rank and the files of the pull
+// request that it names, and so is one that names an issue of another project. A rank inherited from such an issue stands
+// without the issue and its place. A log line is raw text of a test run, so nobody knows what it names, and it always goes.
+func (s *server) speakableCause(ctx context.Context, tx pgx.Tx, left mergebot.StagingLeft) (mergebot.StagingLeft, bool, error) {
+	names := mergebot.NamesOthers(left.Reason)
+	if !names && left.Log == "" {
+		return left, false, nil
+	}
+	limited, err := access.RecipientAccessRequired(ctx, tx)
+	if err != nil || !limited {
+		return left, false, err
+	}
+	left.Log = ""
+	if !names {
+		return left, false, nil
+	}
+	project, _, _, err := issueProject(ctx, tx, left.IssueKey)
+	if err != nil {
+		return left, false, err
+	}
+	left.Test = mergewindow.WithoutHiddenLenders(left.Test, func(lender string) bool { return lender == project })
+	readers := model.Viewer{Sees: []string{project}, Restricted: true, AnyPrivate: true}
+	// A notice can be told long after its text was stored. A pull request in it can have another issue by then, while the
+	// text still gives the key and the board rank of the one before.
+	shown := left.Test
+	if err := s.withholdRelationshipText(withHeldViewer(ctx, readers), tx, &shown); err != nil {
+		return left, false, err
+	}
+	hidden := left.Named == nil || shown != left.Test
+	if !hidden && len(left.Named) > 0 {
+		others := make([]delivery.PullRequestKey, len(left.Named))
+		for i, number := range left.Named {
+			others[i] = delivery.PullRequestKey{Repo: left.Repo, Number: number}
+		}
+		uses, err := s.readPullRequestItemUses(ctx, tx, readers, others)
+		if err != nil {
+			return left, false, err
+		}
+		hidden = slices.ContainsFunc(uses, func(use delivery.PullRequestItemUse) bool {
+			return !slices.Equal(use.TargetProjectKeys, []string{project})
+		})
+	}
+	if !hidden {
+		return left, false, nil
+	}
+	if left.Reason == mergebot.LeftNotReady && strings.HasPrefix(left.Test, string(mergebot.LeftOutWaitsForLayer)+": ") {
+		left.Test = string(mergebot.LeftOutWaitsForLayer)
+		return left, false, nil
+	}
+	return left, true, nil
+}
+
+func mergeBotTellBody(left mergebot.StagingLeft, mode string, withheld bool) (string, error) {
 	if left.Reason == mergebot.LeftFromFork {
 		return fmt.Sprintf("#%d at %.12s was left out of merge bot group %s on %s.\n"+
 			"Reason: its head branch is in a fork, and the merge bot takes only pull requests from branches of %s.\n"+
@@ -120,10 +187,11 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 		return "", fmt.Errorf("unknown staging departure reason %q", left.Reason)
 	}
 	body := fmt.Sprintf("#%d at %.12s left merge bot staging %s on %s.\nReason: %s.\n", left.Number, left.Head, left.Staging, left.Repo, reason)
-	evidence := left.Test
+	heading, evidence := "", left.Test
 	switch left.Reason {
 	case mergebot.LeftConflict:
-		body += "Run: none (no commit was built)\nFiles:\n"
+		body += "Run: none (no commit was built)\n"
+		heading = "Files:\n"
 	case mergebot.LeftUnknown, mergebot.LeftStalled:
 		body += mergeBotTellRunLine(left)
 		if left.Reason == mergebot.LeftUnknown && left.UnknownCount >= 3 {
@@ -132,20 +200,24 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 		if left.Reason == mergebot.LeftStalled {
 			body += mergeBotTellRetryLine(left)
 		}
-		body += "Cause details:\n"
-		evidence = left.Detail
+		heading, evidence = "Cause details:\n", left.Detail
 	case mergebot.LeftStaleStack:
 		body += "Run: none (the worker refused the stack before a staging run started)\nThe merge bot holds this head until it changes.\n"
 	case mergebot.LeftCancelledThrice:
-		body += mergeBotTellRunLine(left) + mergeBotTellRetryLine(left) + "Cancelled work:\n"
+		body += mergeBotTellRunLine(left) + mergeBotTellRetryLine(left)
+		heading = "Cancelled work:\n"
 	case mergebot.LeftNotReady:
-		body += mergeBotTellRunLine(left) + "Not ready:\n"
+		body += mergeBotTellRunLine(left)
+		heading = "Not ready:\n"
 	case mergebot.LeftFailedAlone:
-		body += mergeBotTellRunLine(left) + "The merge bot holds these heads until a head of this unit changes.\nFailed tests:\n"
+		body += mergeBotTellRunLine(left) + "The merge bot holds these heads until a head of this unit changes.\n"
+		heading = "Failed tests:\n"
 	case mergebot.LeftLayerBelow:
-		body += mergeBotTellRunLine(left) + "Layer below:\n"
+		body += mergeBotTellRunLine(left)
+		heading = "Layer below:\n"
 	default:
-		body += fmt.Sprintf("Run: https://github.com/%s/actions/runs/%d\nFailed test:\n", left.Repo, left.Run)
+		body += fmt.Sprintf("Run: https://github.com/%s/actions/runs/%d\n", left.Repo, left.Run)
+		heading = "Failed test:\n"
 	}
 	suffix := ""
 	if mode == mergebot.ModeStage {
@@ -157,6 +229,10 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 	if left.Reason == mergebot.LeftStaleStack {
 		return body + suffix, nil
 	}
+	if withheld {
+		return strings.TrimSuffix(body, "\n") + suffix, nil
+	}
+	body += heading
 	room := contracts.DispatchBlockUnits - text.Units16(body) - text.Units16(suffix)
 	logLine := ""
 	if left.Reason == mergebot.LeftOwnFailure && left.Log != "" {

@@ -134,7 +134,7 @@ func TestGoingInputsKeepHiddenAndMissingAnswersAtTheSameValidationOrder(t *testi
 	requireTaken(t, "create the predecessor while visible", created, http.StatusCreated)
 	run := decodeBody[struct{ ID string }](t, created).ID
 	rig.makePrivate(t)
-	for routeIndex, path := range []string{"/api/v2/going-requests", commandBarRuns} {
+	for _, path := range []string{"/api/v2/going-requests", commandBarRuns} {
 		for _, invalid := range []bool{false, true} {
 			for _, keyed := range []bool{false, true} {
 				words := "Read this project"
@@ -153,7 +153,7 @@ func TestGoingInputsKeepHiddenAndMissingAnswersAtTheSameValidationOrder(t *testi
 					send := func(body any, side string) *httptest.ResponseRecorder {
 						request := brokerRequest(t, http.MethodPost, path, body, "", "")
 						if keyed {
-							request.Header.Set(contracts.IdempotencyKeyHeader, fmt.Sprintf("going-input-%d-%t-%d-%s", routeIndex, invalid, pairIndex, side))
+							request.Header.Set(contracts.IdempotencyKeyHeader, fmt.Sprintf("going-input-%s-%t-%d-%s", strings.TrimPrefix(path, "/api/v2/"), invalid, pairIndex, side))
 						}
 						return rig.serve(withPerson(request, "bob"))
 					}
@@ -167,15 +167,13 @@ func TestGoingInputsKeepHiddenAndMissingAnswersAtTheSameValidationOrder(t *testi
 					}
 					if missing.Code == http.StatusCreated {
 						for index, response := range []*httptest.ResponseRecorder{hidden, missing} {
-							streams := goingRoutesRig{handler: rig.handler, server: directServer(rig.deps), database: rig.database}
-							id := decodeBody[struct{ ID string }](t, response).ID
 							namedProject := ""
 							if pairIndex == 0 {
 								namedProject = []string{privateTestProject, missingProject}[index]
 							}
+							id := decodeBody[struct{ ID string }](t, response).ID
 							readCreated(path, id, namedProject, "")
 							if path == "/api/v2/going-requests" {
-								streams.awaitTerminal(t, id)
 								answer := rig.serve(withPerson(brokerRequest(t, http.MethodGet, path+"/"+id+"/stream", nil, "", ""), "bob"))
 								want := fmt.Sprintf("id: 1\nevent: %s\ndata: {\"code\":\"%s\"}\n\n", contracts.GoingEventError, contracts.GoingErrorNoModelConfigured)
 								if answer.Code != http.StatusOK || answer.Body.String() != want {

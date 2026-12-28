@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -269,9 +270,9 @@ func TestABroadenedReadPastItsBoundAnswersTheFirstReadsAnswer(t *testing.T) {
 	t.Parallel()
 	w := newFallbackWorld(t, testServerOptions{})
 	const recordID = "5d0c9f1e-6a43-4b8e-9b0e-2f4c1a7d3e55"
-	ctx := withSearchTrace(t.Context(), &searchTrace{id: recordID})
+	ctx := w.served.requestContext(withRequestViewer(withSearchTrace(t.Context(), &searchTrace{id: recordID}), model.BrowserActor("alice")))
 	createSearchIssue(t, w.handler, "FALL", "Keeper ledger", strings.Repeat("The lighthouse keeper logs the tide at dawn. ", 4000))
-	drainSearchItems(t, ctx, w.database)
+	drainSearchItems(t, t.Context(), w.database)
 	parameters := searchParameters{text: fallbackParagraph(fallbackAbsentPhrase), limit: searchDefaultLimit, viewer: everyProjectViewer}
 	for _, row := range []struct {
 		name      string
@@ -287,6 +288,12 @@ func TestABroadenedReadPastItsBoundAnswersTheFirstReadsAnswer(t *testing.T) {
 				t.Fatalf("begin the search's transaction: %v", err)
 			}
 			defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+			ctx, viewer, err := snapshotViewerOf(ctx, tx)
+			if err != nil {
+				t.Fatalf("read what the search's caller sees: %v", err)
+			}
+			parameters := parameters
+			parameters.viewer = viewer
 			read, err := readBM25(ctx, tx, parameters, row.bound)
 			if err != nil {
 				t.Fatalf("the read failed: %v; want the first read's answer, or the second's", err)

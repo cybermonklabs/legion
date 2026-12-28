@@ -15,7 +15,7 @@ import {
   type SentencePart,
 } from "../activity/SentenceParts";
 import { capabilityLabel } from "../conversation/delivery";
-import type { AgentPart } from "../refs/AgentName";
+import { type AgentPart, sessionPart } from "../refs/AgentName";
 import { type DeletablePost, postDeletion } from "../refs/post-marks";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
@@ -334,23 +334,17 @@ function describe(event: DispatchEvent): string | SentencePart[] {
     case "child.removed":
       return `Removed child ${event.payload.child_key}`;
     case "subscription.remove_requested":
-      return [
-        "Unsubscribe requested for ",
-        { sessionId: event.payload.session_id, storedTitle: undefined },
-      ];
+      return ["Unsubscribe requested for ", sessionPart(event.payload.session_id)];
     case "subscription.removed":
-      return ["Unsubscribed ", { sessionId: event.payload.session_id, storedTitle: undefined }];
+      return ["Unsubscribed ", sessionPart(event.payload.session_id)];
     case "ask.follower_added":
-      return [{ sessionId: event.payload.session_id, storedTitle: undefined }, " follows an ask"];
+      return [sessionPart(event.payload.session_id), " follows an ask"];
     case "ask.follower_removed":
-      return [
-        { sessionId: event.payload.session_id, storedTitle: undefined },
-        " unfollowed an ask",
-      ];
+      return [sessionPart(event.payload.session_id), " unfollowed an ask"];
     case "thread.follower_added":
-      return [{ sessionId: event.payload.session_id, storedTitle: undefined }, " follows a thread"];
+      return [sessionPart(event.payload.session_id), " follows a thread"];
     case "thread.follower_removed":
-      return [{ sessionId: event.payload.session_id, storedTitle: undefined }, " left a thread"];
+      return [sessionPart(event.payload.session_id), " left a thread"];
     case "block.repaired":
       return `Repaired block ${event.payload.block_id}`;
     case "block.invalid":

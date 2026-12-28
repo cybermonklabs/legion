@@ -270,9 +270,10 @@ const projectRequiresDesignApproval = `cardinality(p.gated_steps) > 0`
 
 const verificationApprovalApplies = "(not " + inboxsql.IssueGateRoot + " or " + projectRequiresDesignApproval + ")"
 
-var latestVerificationApprovalSQL = docs.StandingDesignVersionSQL(
-	"(case when " + verificationApprovalApplies + " then a.id end)",
-)
+var latestVerificationApprovalSQL = `
+	select standing.version
+	from (select case when ` + verificationApprovalApplies + ` then a.id end as id offset 0) approvable
+	cross join lateral (` + docs.StandingDesignVersionSQL("approvable.id") + `) standing`
 
 var approvedCheckCandidateSQL = `
 	select approved.version from (` + latestVerificationApprovalSQL + `) approved

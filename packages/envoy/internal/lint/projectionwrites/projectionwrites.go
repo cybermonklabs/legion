@@ -112,9 +112,9 @@ var RuntimeTableSites = []RuntimeTableSite{
 	{Function: Function{"internal/dispatch/refs/refs.go", "refs.queueStamp"}, Verb: "update", Table: "tables.refs"},
 	{Function: Function{"internal/dispatch/refs/rebuild.go", "refs.OwedQueue.settleOwedStatement"}, Verb: "delete from", Table: "queue.table"},
 	{Function: Function{"internal/dispatch/store/cursor_fill.go", "store.*CursorFill.batch"}, Verb: "update", Table: "f.table"},
-	{Function: Function{"internal/dispatch/store/row_security_copy_refresh.go", "store.refreshCopiedRowsWithOwners"}, Verb: "update", Table: "name", Tables: []string{"comments"}, Sets: []string{"copied_project_keys", "copied_owner_required", "copied_parties"}},
-	{Function: Function{"internal/dispatch/store/row_security_copy_refresh.go", "store.refreshCopiedRowsWithOwners"}, Verb: "update", Table: "name", Tables: []string{"comments"}, Sets: []string{"copied_project_keys", "copied_owner_required", "copied_parties", "copied_reader_people"}},
 	{Function: Function{"internal/dispatch/store/meaning_vectors_partitions.go", "store.attachMeaningVectorPartitionInTx"}, Verb: "insert into", Table: "child"},
+	// It sets the keys that row security copies, which no tuple projects.
+	{Function: Function{"internal/dispatch/store/row_security_copy_refresh.go", "store.refreshRowSecurityWithOwners"}, Verb: "update", Table: "name"},
 	{Function: Function{"internal/pgmigrate/baseline.go", "pgmigrate.RecordBaseline"}, Verb: "insert into", Table: "pgx.Identifier{…}.Sanitize()"},
 	{Function: Function{"internal/pgmigrate/identity.go", "pgmigrate.writeFixes"}, Verb: "update", Table: "pgx.Identifier{…}.Sanitize()"},
 	{Function: Function{"internal/pgmigrate/identity.go", "pgmigrate.Record"}, Verb: "insert into", Table: "pgx.Identifier{…}.Sanitize()"},

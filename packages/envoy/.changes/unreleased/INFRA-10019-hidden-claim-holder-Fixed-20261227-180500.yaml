@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A refused claim or release of an issue no longer names a session of a project the reader cannot see. The `error` of `409 ISSUE_CLAIMED`, `409 CLAIM_CONTENDED` and `503 ENVOY_UNAVAILABLE` held that session's id and title, although the `claim` beside it was already hidden. It now names the same system actor as `claim`. While no project is private, these refusals are as before.
+  The live delivery page keeps the priority that an issue inherits from a parent its reader cannot see, as the issue page does.
+time: 2026-12-27T18:05:00Z
+custom:
+  Issue: INFRA-10019

@@ -12,11 +12,37 @@ Without that override, Bazel reads `PREVIOUS_RELEASE_COMMIT` from `packages/envo
 Use `//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test` to run both sides from this tree.
 See [Two builds at once](../../../../docs/site/src/content/docs/dispatch/server/processes.md#two-builds-at-once) for the release roles.
 
+## A server of the previous release on this release's schema
+
+The tests whose names begin with `TestAServerOfTheReleaseBeforeKeepsItsAnswers` run the previous release on this release's schema.
+Its first name and `Part2` to `Part8` apply this release's migrations one at a time, and after each step they send every request in `twobuild_rollout_tables_test.go`.
+`InItsOwnWork` runs that release's own work on GitHub's events after the last step.
+The others hold what it refuses, what it hides once something is private, and its open transactions.
+
+A migration that changes the rights or policies of `dispatch_app` on another table fails the last part, which names the table.
+Add a request that reaches the table to `rolloutUses`, or say in `rolloutReasons` why no request of the previous release names it.
+
+## Every read over the previous release's rows
+
+The tests whose names begin with `TestEachRead` have the previous release write rows and answer each `GET` route, migrate the database, and compare the answers that the previous release and this source then give.
+While the key fill is paused, those rows lack the keys that row security reads.
+
+A route that both builds serve needs a row of the world in `twobuild_key_fill_reads_test.go`, or a reason in `unreadRoutes`.
+A route that asks GitHub, or that answers a service account or a run's worker alone, has its read in `twobuild_outside_reads_test.go`.
+
+To compare with `main`, set `TWO_BUILDS_PREVIOUS` to the merge base, so that a newer change of `main` is no difference.
+
 ## Content row-security cutover
 
-`//packages/envoy/cmd/dispatch:dispatch_content_cutover_test` compares actual candidate and exact main merge-base builds.
-It is an explicit manual target, not the pinned-release `dispatch_basebuild_test`.
-Its build action compiles both executables with the declared Go SDK and offline module proxy before the 60-second runtime proof starts.
+Two targets of `//packages/envoy/cmd/dispatch` compare actual candidate and exact main merge-base builds, each in one state of the database:
+
+- `dispatch_content_cutover_test`: every stored row has its keys, with every project public and then beside private projects.
+
+- `dispatch_content_cutover_release_day_test`: the rows are at the main build's own schema, which the candidate migrates, so they have no keys and the key fill waits for an operator.
+  Every project is public.
+
+Both are explicit manual targets, not the pinned-release `dispatch_basebuild_test`.
+Their build action compiles both executables with the declared Go SDK and offline module proxy before the 60-second runtime proof starts.
 The runtime proof retains the mounted-route, restore, socket and source-identity assertions.
 The public wrapper declares both executables' runtime inputs; the fixture executable does not inherit the ordinary API test suite's data.
 Handler-drift and role-only negative controls remain separate required runs; the command below does not replace them.
@@ -72,11 +98,14 @@ status=0
   --build_metadata=COMMIT_SHA="$head" \
   --build_event_json_file="$evidence/bep.json" \
   --nobuild_event_json_file_path_conversion \
-  //packages/envoy/cmd/dispatch:dispatch_content_cutover_test || status=$?
+  //packages/envoy/cmd/dispatch:dispatch_content_cutover_test \
+  //packages/envoy/cmd/dispatch:dispatch_content_cutover_release_day_test || status=$?
 testlogs=$("$bazel" --output_user_root="$TMPDIR/bazel" --host_jvm_args=-Xmx1536m info bazel-testlogs)
-if [[ -d $testlogs/packages/envoy/cmd/dispatch/dispatch_content_cutover_test ]]; then
-  cp -a "$testlogs/packages/envoy/cmd/dispatch/dispatch_content_cutover_test" "$evidence/test"
-fi
+for target in dispatch_content_cutover_test dispatch_content_cutover_release_day_test; do
+  if [[ -d $testlogs/packages/envoy/cmd/dispatch/$target ]]; then
+    cp -a "$testlogs/packages/envoy/cmd/dispatch/$target" "$evidence/$target"
+  fi
+done
 "$bazel" --output_user_root="$TMPDIR/bazel" --host_jvm_args=-Xmx1536m shutdown
 exit "$status"
 '

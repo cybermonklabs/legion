@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
@@ -95,7 +94,18 @@ func (s *server) answerIssueWrite(w http.ResponseWriter, r *http.Request, call i
 		return
 	}
 	projectWrittenIssue(r.Context(), s.deps.Store.Pool, &written.issue)
+	projectNeedsChange(r.Context(), s.deps.Store.Pool, written.needsChange)
 	WriteJSON(w, http.StatusOK, withAdvice(issuePatchAnswer{Issue: written.issue, NeedsChange: written.needsChange}, written.advice))
+}
+
+func projectNeedsChange(ctx context.Context, q store.Queryer, change *issueNeedsChange) {
+	if change == nil || !viewerHidesRows(ctx) || (len(change.Added) == 0 && len(change.Removed) == 0) {
+		return
+	}
+	keys := append(slices.Clone(change.Added), change.Removed...)
+	drop := withheldIssueKeys(ctx, q, keys)
+	change.Added = slices.DeleteFunc(slices.Clone(change.Added), drop)
+	change.Removed = slices.DeleteFunc(slices.Clone(change.Removed), drop)
 }
 
 type issuePatchAnswer struct {
@@ -116,6 +126,7 @@ type issueWriteCall struct {
 	outageEnd      *outageEndWrite
 	writeID        string
 	rankVisibility []byte
+	seenBlockers   []string
 }
 
 type issueWriteCallStep struct {
@@ -176,12 +187,12 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	if input.waits.provided && changesBlockers {
 		return issueWriteResult{}, errorf(apicode.BlockedByInput, "%s cannot be set beside needs_add or needs_remove", input.waits.field)
 	}
-	waits, err := resolveIssueWaits(input.waits)
+	waits, err := resolveIssueWaits(input.waits, call.seenBlockers...)
 	if err != nil {
 		return issueWriteResult{}, err
 	}
 	waitsProvided := waits.provided
-	blockerAdds, blockerRemoves, err := normalizeNeedsChange(input.NeedsAdd, input.NeedsRemove)
+	blockerAdds, blockerRemoves, err := normalizeNeedsChange(input.NeedsAdd, input.NeedsRemove, call.seenBlockers)
 	if err != nil {
 		return issueWriteResult{}, err
 	}
@@ -229,8 +240,11 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		if slices.ContainsFunc(*input.Labels, func(value string) bool {
 			return strings.HasPrefix(strings.ToLower(strings.TrimSpace(value)), repoLabelPrefix)
 		}) {
-			var err error
-			if own, err = heldOwnRepoLabel(ctx, s.deps.Store.Pool, call.key); err != nil {
+			if err := s.readIssueWritePreflight(ctx, func(q queryer) error {
+				var readErr error
+				own, readErr = heldOwnRepoLabel(ctx, q, call.key)
+				return readErr
+			}); err != nil {
 				return issueWriteResult{}, err
 			}
 		}
@@ -338,6 +352,17 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	if s.deps.TestHooksEnabled {
 		if _, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, IssuePatchApplicationName); err != nil {
 			return issueWriteResult{}, fmt.Errorf("name the transaction: %w", err)
+		}
+	}
+	if input.ExternalLinks != nil {
+		var lockKeys []string
+		for _, link := range *input.ExternalLinks {
+			if github, ok := githubLinkForms(link.URL); ok {
+				lockKeys = append(lockKeys, github.lockKey)
+			}
+		}
+		if err := lockGitHubIssueLinks(ctx, tx, lockKeys); err != nil {
+			return issueWriteResult{}, err
 		}
 	}
 	documentCtx, ledger := s.deps.Docs.Join(ctx, tx)
@@ -450,7 +475,11 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	if err != nil {
 		return issueWriteResult{}, err
 	}
-	recordBefore, err := s.ownerIssueRead(ctx, tx, before)
+	// shown is the issue as its writer reads it. The advances that a save carries answer that list, so a priority hidden
+	// from the writer is missing there and is not retracted. A plan compares shown with the writer's next read, so its
+	// effect names nothing hidden.
+	shown, heldAdvances := before, ownAdvances(before.Advances)
+	before, err = s.ownerIssueRead(ctx, tx, before)
 	if err != nil {
 		return issueWriteResult{}, err
 	}
@@ -532,13 +561,23 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			return issueWriteResult{}, err
 		}
 	}
-	var needsChange *issueNeedsChange
-	if changesBlockers {
-		change, err := mergeNeeds(recordBefore.BlockedBy, blockerAdds, blockerRemoves)
+	var blockersMoved issueNeedsChange
+	if waitsProvided || changesBlockers {
+		seen, err := visibleBlockers(ctx, tx, callerProject, before.BlockedBy)
 		if err != nil {
 			return issueWriteResult{}, err
 		}
-		needsChange = &change
+		removes := blockerRemoves
+		if waitsProvided {
+			removes = slices.DeleteFunc(slices.Clone(seen), func(key string) bool { return slices.Contains(waits.targets, key) })
+		}
+		if blockersMoved, err = mergeNeeds(seen, targets, removes); err != nil {
+			return issueWriteResult{}, err
+		}
+	}
+	var needsChange *issueNeedsChange
+	if changesBlockers {
+		needsChange = &blockersMoved
 	}
 	var labelsMerged error
 	if input.LabelsAdd != nil {
@@ -593,9 +632,9 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			return issueWriteResult{}, err
 		}
 	}
-	var heldAdvances []string
-	if input.Advances != nil {
-		heldAdvances = ownAdvances(before.Advances)
+	// A limited member reads no priority and no revision, can name no priority, and retracts none that is hidden from it.
+	// So its save never changes the set, and there is no revision to hold it to.
+	if input.Advances != nil && !hidesPriorities(ctx) {
 		if err := refuseAdvancesRevision(heldAdvances, before.AdvancesRevision, input.AdvancesRevision, advances); err != nil {
 			return issueWriteResult{}, err
 		}
@@ -676,8 +715,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	if dueDateProvided {
 		set("due_date", dueDate)
 	}
-	linksMoved := needsChange != nil && needsChange.moved()
-	changed := len(sets) > 0 || componentsProvided || waitsProvided || linksMoved || input.Advances != nil
+	changed := len(sets) > 0 || componentsProvided || waitsProvided || blockersMoved.moved() || input.Advances != nil
 	var closingAsks withdrawal
 	var restore restoration
 	var restoredEvents []*model.Event
@@ -712,7 +750,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		opened:   scopedAskIDs(restore.restored),
 	})
 	if input.ExternalLinks != nil {
-		if err := refuseTakenExternalLinks(ctx, tx, key, *input.ExternalLinks); err != nil {
+		if err := refuseTakenExternalLinks(ctx, tx, key, before.ExternalLinks, *input.ExternalLinks); err != nil {
 			return issueWriteResult{}, err
 		}
 	}
@@ -764,6 +802,9 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		if err := writeBlockedBy(ctx, tx, key, before.Project, callerProject, waits); err != nil {
 			return issueWriteResult{}, err
 		}
+		if err := removeBlockers(ctx, tx, key, blockersMoved.Removed); err != nil {
+			return issueWriteResult{}, err
+		}
 	}
 	if needsChange != nil {
 		if err := writeNeedsChange(ctx, tx, key, before.Project, callerProject, blockerAdds, *needsChange); err != nil {
@@ -812,7 +853,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 				return issueWriteResult{}, err
 			}
 		}
-		if err := ledger.CommitReading(ctx, s.goingIssueCommit(ctx, "field", before, key, http.StatusOK)); err != nil {
+		if err := ledger.CommitReading(ctx, s.goingIssueCommit(ctx, "field", shown, key, http.StatusOK)); err != nil {
 			return issueWriteResult{}, err
 		}
 		return issueWriteResult{issue: before, advice: advice, previousLastSeq: before.LastSeq, needsChange: needsChange}, nil
@@ -855,17 +896,16 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	if err != nil {
 		return issueWriteResult{}, err
 	}
-	recordAfter, err := s.ownerIssueRead(ctx, tx, after)
+	after, err = s.ownerIssueRead(ctx, tx, after)
 	if err != nil {
 		return issueWriteResult{}, err
 	}
-	after.ResolvedPriority, after.PriorityFrom = recordAfter.ResolvedPriority, recordAfter.PriorityFrom
 	eventType := "issue.updated"
 	if statusChanged && after.Status == "done" {
 		eventType = "issue.closed"
 	}
-	changedFields := issueChangedFields(recordBefore, recordAfter)
-	payload, err := buildIssueWriteEventPayload(ctx, tx, recordBefore, recordAfter, changedFields)
+	changedFields := issueChangedFields(before, after)
+	payload, err := buildIssueWriteEventPayload(ctx, tx, before, after, changedFields)
 	if err != nil {
 		return issueWriteResult{}, err
 	}
@@ -954,7 +994,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		appended = append(appended, released)
 	}
 	if statusChanged && after.Parent != nil {
-		childEvent, err := s.queueChildStatusEvent(ctx, ledger, actor, before.Status, after)
+		childEvent, err := s.queueChildStatusEvent(ctx, tx, ledger, actor, before.Status, after)
 		if err != nil {
 			return issueWriteResult{}, err
 		}
@@ -969,7 +1009,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	appended = append(appended, aboveEvents...)
 	if parentChanged {
 		if before.Parent != nil {
-			removedEvent, err := s.queueDerivedIssueEvent(ctx, ledger, issueOwner(*before.Parent).event(
+			removedEvent, err := s.queueDerivedIssueEvent(ctx, tx, ledger, issueOwner(*before.Parent).event(
 				contracts.DispatchChildRemoved, actor, map[string]any{contracts.DispatchChildKeyField: after.Key},
 			))
 			if err != nil {
@@ -1056,7 +1096,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			return issueWriteResult{}, err
 		}
 	}
-	if err := ledger.CommitReading(ctx, s.goingIssueCommit(ctx, "field", before, key, http.StatusOK)); err != nil {
+	if err := ledger.CommitReading(ctx, s.goingIssueCommit(ctx, "field", shown, key, http.StatusOK)); err != nil {
 		return issueWriteResult{}, writeIDTaken(err, call.writeID)
 	}
 	after.LastSeq = appendedIssueLastSeq(key, appended)
@@ -1218,7 +1258,7 @@ func (s *server) queueInheritedPriorityEvents(
 		payload := model.NewIssueEventPayload(issue, model.ReferenceChanges{})
 		payload.Changed = changed
 		payload.Ancestors = chains[key]
-		event, err := s.queueDerivedIssueEvent(ctx, ledger, issueOwner(key).event("issue.updated", actor, payload))
+		event, err := s.queueDerivedIssueEvent(ctx, tx, ledger, issueOwner(key).event("issue.updated", actor, payload))
 		if err != nil {
 			return nil, err
 		}
@@ -1250,46 +1290,121 @@ func isExternalLinksSubset(requested, existing []model.ExternalLink) bool {
 	return true
 }
 
-// refuseTakenExternalLinks refuses links at the first of them, in the request's order, that the
-func refuseTakenExternalLinks(ctx context.Context, tx pgx.Tx, key string, links []model.ExternalLink) error {
+// githubIssueLinkPattern captures the GitHub repository, repository name, number and trailing slash.
+var githubIssueLinkPattern = regexp.MustCompile(`^(?i:https?://github\.com/)((?:` + refs.GitHubOwnerPattern + `)/(` + refs.GitHubNamePattern + `))/(?i:issues|pull)/([1-9][0-9]*)(/?)$`)
+
+type githubExternalLink struct {
+	lockKey    string
+	comparison string
+	issuesURL  string
+	pullURL    string
+}
+
+// githubLinkForms identifies the GitHub number and both URL forms. The comparison retains the
+// scheme, trailing slash and exact suffix, and the stored link keeps its original spelling.
+func githubLinkForms(linkURL string) (githubExternalLink, bool) {
+	end := strings.IndexAny(linkURL, "?#")
+	if end < 0 {
+		end = len(linkURL)
+	}
+	address, suffix := linkURL[:end], linkURL[end:]
+	match := githubIssueLinkPattern.FindStringSubmatch(address)
+	if match == nil || match[2] == "." || match[2] == ".." {
+		return githubExternalLink{}, false
+	}
+	scheme, _, _ := strings.Cut(address, "://")
+	base, path := scheme+"://github.com/"+match[1]+"/", match[3]+match[4]
+	issuesURL := base + "issues/" + path
+	return githubExternalLink{
+		lockKey:    githubIssueLockKey(match[1], match[3]),
+		comparison: strings.ToLower(issuesURL) + suffix,
+		issuesURL:  issuesURL + suffix,
+		pullURL:    base + "pull/" + path + suffix,
+	}, true
+}
+
+// githubIssueLockKey names the reservation shared by imports and patches of one GitHub number.
+func githubIssueLockKey(repo, number string) string {
+	return strings.ToLower(repo) + "#" + number
+}
+
+// lockGitHubIssueLinks takes reservations before the caller reads ownership in a new snapshot.
+// Sorting gives patches that write several links the same lock order.
+func lockGitHubIssueLinks(ctx context.Context, tx pgx.Tx, keys []string) error {
+	slices.Sort(keys)
+	for _, key := range slices.Compact(keys) {
+		if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended('external-link:' || $1, 0))`, key); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// refuseTakenExternalLinks checks committed owners in request order. The caller holds the GitHub
+// link reservations, and an issue may retain any exact spelling it already holds.
+func refuseTakenExternalLinks(ctx context.Context, tx pgx.Tx, key string, existing, links []model.ExternalLink) error {
 	if len(links) == 0 {
 		return nil
 	}
-	urls := make([]string, len(links))
-	for index, link := range links {
-		urls[index] = link.URL
-	}
-	rows, err := tx.Query(ctx, `select l.url, l.issue_key, i.project_key from issue_external_links l join issues i on i.key = l.issue_key
-		where l.url = any($1) and l.issue_key <> $2`, urls, key)
-	if err != nil {
-		return err
+	var exactURLs, foldedURLs []string
+	for _, link := range links {
+		if github, ok := githubLinkForms(link.URL); ok {
+			foldedURLs = append(foldedURLs, github.issuesURL, github.pullURL)
+		} else {
+			exactURLs = append(exactURLs, link.URL)
+		}
 	}
 	viewer, held := viewerFrom(ctx)
 	hides := held && !viewerSeesEveryRow(viewer)
-	owners := make(map[string]string, len(links))
-	var url, owner, project string
-	if _, err := pgx.ForEachRow(rows, []any{&url, &owner, &project}, func() error {
-		if hides && !slices.Contains(viewer.Sees, project) {
-			owner = "an issue of another project"
+	exactOwners := make(map[string]string, len(links))
+	foldedOwners := make(map[string]string, len(foldedURLs))
+	if err := store.AsOwnerIn(ctx, tx, store.OwnerFiltersIssueKeys, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, `select l.url, l.issue_key, i.project_key from issue_external_links l join issues i on i.key = l.issue_key
+			where (l.url = any($1) or lower(l.url) = any(array(select lower(url) from unnest($2::text[]) as input(url))))
+				and l.issue_key <> $3
+			order by l.issue_key`, exactURLs, foldedURLs, key)
+		if err != nil {
+			return err
 		}
-		owners[url] = owner
-		return nil
+		var url, owner, project string
+		_, err = pgx.ForEachRow(rows, []any{&url, &owner, &project}, func() error {
+			if hides && !slices.Contains(viewer.Sees, project) {
+				owner = hiddenIssueHolder
+			}
+			exactOwners[url] = owner
+			if github, ok := githubLinkForms(url); ok {
+				if prior := foldedOwners[github.comparison]; prior == "" || prior == hiddenIssueHolder {
+					foldedOwners[github.comparison] = owner
+				}
+			}
+			return nil
+		})
+		return err
 	}); err != nil {
 		return err
+	}
+	retained := make(map[string]bool, len(existing))
+	for _, link := range existing {
+		retained[link.URL] = true
 	}
 	for _, link := range links {
 		if err := validateExternalURL(link.URL); err != nil {
 			return err
 		}
-		if owner, taken := owners[link.URL]; taken {
+		owner := exactOwners[link.URL]
+		if (owner == "" || owner == hiddenIssueHolder) && !retained[link.URL] {
+			if github, ok := githubLinkForms(link.URL); ok {
+				owner = cmp.Or(foldedOwners[github.comparison], owner)
+			}
+		}
+		if owner != "" {
 			return errorf(apicode.ExternalLinkTaken, "%s is already linked from %s", link.URL, owner)
 		}
-		owners[link.URL] = key
+		exactOwners[link.URL] = key
 	}
 	return nil
 }
 
-// transaction holds its id. refuseTakenExternalLinks refused a URL another issue held before the
 func writeExternalLinks(ctx context.Context, tx pgx.Tx, key string, links []model.ExternalLink) error {
 	urls := make([]string, len(links))
 	kinds := make([]string, len(links))
@@ -1297,21 +1412,38 @@ func writeExternalLinks(ctx context.Context, tx pgx.Tx, key string, links []mode
 		urls[index] = link.URL
 		kinds[index] = cmp.Or(link.Kind, "url")
 	}
-	err := store.RunWrite(ctx, tx, func(write *store.WriteBatch) error {
+	taken := ""
+	if err := store.RunWrite(ctx, tx, func(write *store.WriteBatch) error {
 		write.Queue("", `delete from issue_external_links where issue_key = $1`, key)
 		if len(links) > 0 {
+			// Another issue can take a URL after refuseTakenExternalLinks read them. The statement reads which one,
+			// since PostgreSQL leaves the key out of a unique violation where the role is under row security.
 			write.Queue("", `
-				insert into issue_external_links (issue_key, url, kind)
-				select $1, link.url, link.kind from unnest($2::text[], $3::text[]) as link(url, kind)
-				order by link.url
-			`, key, urls, kinds)
+				with written as (
+					insert into issue_external_links (issue_key, url, kind)
+					select $1, link.url, link.kind from unnest($2::text[], $3::text[]) as link(url, kind)
+					order by link.url
+					on conflict do nothing
+					returning url
+				)
+				select link.url from unnest($2::text[]) as link(url)
+				where not exists (select from written where written.url = link.url)
+				order by link.url limit 1
+			`, key, urls, kinds).QueryRow(func(row pgx.Row) error {
+				if err := row.Scan(&taken); !errors.Is(err, pgx.ErrNoRows) {
+					return err
+				}
+				return nil
+			})
 		}
 		return nil
-	})
-	if isUniqueViolation(err) {
-		return errorf(apicode.ExternalLinkTaken, "%s is already linked from another issue", takenExternalLink(err, urls))
+	}); err != nil {
+		return err
 	}
-	return err
+	if taken != "" {
+		return errorf(apicode.ExternalLinkTaken, "%s is already linked from another issue", taken)
+	}
+	return nil
 }
 
 func (s *server) leaveRelinkedHeadsUnread(ctx context.Context, changed []string) {
@@ -1340,16 +1472,4 @@ func changedLinkURLs(before, after []model.ExternalLink) []string {
 		changed = append(changed, url)
 	}
 	return changed
-}
-
-func takenExternalLink(err error, urls []string) string {
-	var pgError *pgconn.PgError
-	if errors.As(err, &pgError) {
-		if url, found := strings.CutPrefix(pgError.Detail, "Key (url)=("); found {
-			if url, found = strings.CutSuffix(url, ") already exists."); found {
-				return url
-			}
-		}
-	}
-	return strings.Join(urls, ", ")
 }

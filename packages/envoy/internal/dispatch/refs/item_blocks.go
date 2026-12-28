@@ -409,8 +409,8 @@ func QueueItemIndex(b *pgx.Batch, kind ItemKind, itemID string) (*ItemIndexRead,
 // whatever it says, and Index answers what they found only where it says a block-aware build
 // indexed the item, as ReadItemIndex reads them only then: an item never indexed holds no block
 // and no mention, so for it they are two statements of the batch that find nothing. Once the
-// caller has sent b, Index reads nothing more.
-func QueueWholeItemIndex(b *pgx.Batch, kind ItemKind, itemID string) (*ItemIndexRead, error) {
+// caller has sent b on tx, Index reads nothing more.
+func QueueWholeItemIndex(ctx context.Context, tx pgx.Tx, b *pgx.Batch, kind ItemKind, itemID string) (*ItemIndexRead, error) {
 	read, err := QueueItemIndex(b, kind, itemID)
 	if err != nil {
 		return nil, err
@@ -424,14 +424,20 @@ func QueueWholeItemIndex(b *pgx.Batch, kind ItemKind, itemID string) (*ItemIndex
 		return nil
 	})
 	query, args, refsRead := heldItemBlockLinksQuery(kind, itemID)
-	b.Queue(query, args...).Query(func(rows pgx.Rows) error {
-		var err error
-		if read.index.held, read.index.refs, err = scanHeldItemBlockLinks(rows, kind, itemID); err != nil {
-			return err
-		}
-		read.index.refsRead = refsRead
-		return nil
+	// As the owner, since a link whose target the writer may not see would otherwise stay when the write replaces it.
+	err = store.QueueReadAsOwner(ctx, tx, b, store.OwnerWritesTextReferences, func(b *pgx.Batch) {
+		b.Queue(query, args...).Query(func(rows pgx.Rows) error {
+			var err error
+			if read.index.held, read.index.refs, err = scanHeldItemBlockLinks(rows, kind, itemID); err != nil {
+				return err
+			}
+			read.index.refsRead = refsRead
+			return nil
+		})
 	})
+	if err != nil {
+		return nil, err
+	}
 	return read, nil
 }
 
@@ -445,11 +451,6 @@ func (r *ItemIndexRead) Index(ctx context.Context, q store.Queryer) (ItemIndex, 
 	}
 	index := r.index
 	index.state = r.state
-	var err error
-	index.held, index.refs, index.refsRead, err = heldItemBlockLinks(ctx, q, r.kind, r.itemID)
-	if err != nil {
-		return ItemIndex{}, err
-	}
 	return index, nil
 }
 
@@ -1399,7 +1400,8 @@ func (i ItemIndexing) AppendSourceLocks(inputs *store.GraphSourceLockInputs) err
 
 // queueBlockRefs queues the reconciliation of the item's block mentions with the links its blocks
 // hold, matching on the columns of their key: the delete of the links the body dropped and the
-// insert of the ones it holds. A link that survives keeps its created_at and source_seq; a new
+// insert of the ones that do not stand yet (unheldReference says why the others are left out, and
+// why both compare with `not in`). A link that survives keeps its created_at and source_seq; a new
 // one takes `at`, or at the item's first indexing the item's own refs row for that target's
 // created_at and source_seq, when one exists. At the first indexing the item holds no block
 // mention, so nothing is deleted. The targets the two statements move are already known
@@ -1426,9 +1428,9 @@ func (i ItemIndexing) queueBlockRefs(b *store.WriteBatch) {
 		if !i.firstIndexing {
 			b.Queue(fmt.Sprintf("delete the block mentions %s %s dropped", kind, itemID), `
 			delete from `+tables.refs+` r
-			where r.`+tables.item+` = $1::uuid and not exists (
-				select 1 from unnest($2::text[], $3::text[], $4::text[], $5::text[]) as p (block_id, kind, to_kind, to_id)
-				where p.block_id = r.block_id and p.kind = r.kind and p.to_kind = r.to_kind and p.to_id = r.to_id)
+			where r.`+tables.item+` = $1::uuid and (r.block_id, r.kind, r.to_kind, r.to_id) not in (
+				select p.block_id, p.kind, p.to_kind, p.to_id
+				from unnest($2::text[], $3::text[], $4::text[], $5::text[]) as p (block_id, kind, to_kind, to_id))
 		`, itemID, blockIDs, kinds, toKinds, toIDs)
 		}
 		if len(pairs) == 0 {
@@ -1441,6 +1443,9 @@ func (i ItemIndexing) queueBlockRefs(b *store.WriteBatch) {
 		from unnest($2::text[], $3::text[], $4::text[], $5::text[]) as p (block_id, kind, to_kind, to_id)
 		left join refs r on r.from_kind = $6 and r.from_id = $1::uuid::text
 		                and r.to_kind = p.to_kind and r.to_id = p.to_id
+		where (p.block_id, p.kind, p.to_kind, p.to_id) not in (
+			select standing.block_id, standing.kind, standing.to_kind, standing.to_id
+			from `+tables.refs+` standing where standing.`+tables.item+` = $1::uuid)
 		on conflict (`+tables.item+`, block_id, to_kind, to_id, kind) do nothing
 	`, itemID, blockIDs, kinds, toKinds, toIDs, string(kind), i.at, i.firstIndexing)
 	})

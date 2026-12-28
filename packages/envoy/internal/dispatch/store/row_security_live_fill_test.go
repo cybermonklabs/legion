@@ -37,13 +37,12 @@ func TestLiveFillRepairsVerifiedMessagesAndTheirCopiedEvents(t *testing.T) {
 		t.Fatalf("filled identity role=%s ids=%v (%v)", role, ids, err)
 	}
 	for _, query := range []string{
-		`select target_project_keys, reader_person from messages where id = '` + message + `'`,
-		`select target_project_keys, reader_person from events where type = 'message.created'`,
+		`select target_project_keys from messages where id = '` + message + `'`,
+		`select target_project_keys from events where type = 'message.created'`,
 	} {
 		var projects []string
-		var reader *string
-		if err := database.Pool.QueryRow(ctx, query).Scan(&projects, &reader); err != nil || !slices.Equal(projects, []string{"HOME", "SOURCE"}) || reader == nil || *reader != "carol" {
-			t.Fatalf("%s: projects=%v reader=%v (%v)", query, projects, reader, err)
+		if err := database.Pool.QueryRow(ctx, query).Scan(&projects); err != nil || !slices.Equal(projects, []string{"HOME", "SOURCE"}) {
+			t.Fatalf("%s: projects=%v (%v), want [HOME SOURCE]", query, projects, err)
 		}
 	}
 	var ordinaryAfter string

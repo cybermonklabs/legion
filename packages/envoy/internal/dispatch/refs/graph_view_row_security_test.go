@@ -18,16 +18,28 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-func TestGraphReferenceVisibilityCoversEveryViewArm(t *testing.T) {
+// graphArmParts are the tests that share the proof of the view's arms, each with the tables whose arms it takes.
+var graphArmParts = map[string][]string{
+	"TestGraphReferenceVisibilityOfCommentArms": {"comments"},
+	"TestGraphReferenceVisibilityOfPostArms":    {"ask_followers", "asks", "issue_links", "issues", "messages", "refs"},
+	"TestGraphReferenceVisibilityOfStoreArms": {
+		"artifacts", "component_depends", "components", "graph_tuples", "issue_component_members",
+	},
+	"TestGraphReferenceVisibilityOfBlockArms": {
+		"ask_block_refs", "ask_blocks", "block_refs", "comment_block_refs", "comment_blocks", "document_blocks", "message_block_refs", "message_blocks",
+	},
+}
+
+func TestGraphReferenceVisibilityOfCommentArms(t *testing.T) { requireGraphArmsHeld(t) }
+func TestGraphReferenceVisibilityOfPostArms(t *testing.T)    { requireGraphArmsHeld(t) }
+func TestGraphReferenceVisibilityOfStoreArms(t *testing.T)   { requireGraphArmsHeld(t) }
+func TestGraphReferenceVisibilityOfBlockArms(t *testing.T)   { requireGraphArmsHeld(t) }
+
+func TestEveryArmOfTheGraphViewStandsInOnePart(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	database := storetest.Open(t)
-	arms := refstest.SeedGraphArms(t, database)
-	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee, visibility) values ('ARMHIDDEN', 'Hidden arm endpoints', 'alice', 'private')`); err != nil {
-		t.Fatal(err)
-	}
+	database, arms := openGraphArms(t)
 	var definition string
-	if err := database.Pool.QueryRow(ctx, `select pg_get_viewdef('graph_edges'::regclass, true)`).Scan(&definition); err != nil {
+	if err := database.Pool.QueryRow(t.Context(), `select pg_get_viewdef('graph_edges'::regclass, true)`).Scan(&definition); err != nil {
 		t.Fatal(err)
 	}
 	fixtureArms := map[refstest.GraphViewArm]int{}
@@ -54,6 +66,53 @@ func TestGraphReferenceVisibilityCoversEveryViewArm(t *testing.T) {
 		t.Fatalf("graph arm multisets differ: fixture=%v live=%v", fixtureArms, liveArms)
 	}
 
+	parts, tables := map[string][]string{}, map[string]bool{}
+	for part, held := range graphArmParts {
+		for _, table := range held {
+			parts[table] = append(parts[table], part)
+		}
+	}
+	for _, arm := range arms {
+		tables[arm.Table] = true
+	}
+	for table := range tables {
+		if len(parts[table]) != 1 {
+			t.Errorf("the arms over %s stand in the parts %v, want one", table, parts[table])
+		}
+	}
+	for table, held := range parts {
+		if !tables[table] {
+			t.Errorf("%v takes the arms over %s, and the view has none", held, table)
+		}
+	}
+}
+
+// openGraphArms opens a database that holds the shared arms, whose rows are written once for all the parts.
+func openGraphArms(t *testing.T) (*store.Store, []refstest.GraphArmFixture) {
+	t.Helper()
+	database := storetest.OpenFilled(t, storetest.Filled{
+		Key: "the arms of graph_edges (openGraphArms)",
+		Fill: func(ctx context.Context, database *store.Store) error {
+			graphArms = refstest.SeedGraphArms(t, database)
+			_, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee, visibility) values ('ARMHIDDEN', 'Hidden arm endpoints', 'alice', 'private')`)
+			return err
+		},
+	})
+	return database, graphArms
+}
+
+// graphArms are the arms of the template that openGraphArms fills once.
+var graphArms []refstest.GraphArmFixture
+
+func requireGraphArmsHeld(t *testing.T) {
+	t.Helper()
+	t.Parallel()
+	tables, found := graphArmParts[t.Name()]
+	if !found {
+		t.Fatalf("graphArmParts gives %s no arm", t.Name())
+	}
+	ctx := context.Background()
+	database, arms := openGraphArms(t)
 	request := storetest.Request(t, database)
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	every, core := []string{"CORE", "ARMHIDDEN"}, []string{"CORE"}
@@ -68,6 +127,9 @@ func TestGraphReferenceVisibilityCoversEveryViewArm(t *testing.T) {
 		{"outside-limited", store.Viewer{Sees: core, Person: "alice"}, false},
 	}
 	for index, arm := range arms {
+		if !slices.Contains(tables, arm.Table) {
+			continue
+		}
 		t.Run(fmt.Sprintf("arm-%02d/%s/%s", index+1, arm.Table, arm.Kind), func(t *testing.T) {
 			var sourceRLS bool
 			if err := database.Pool.QueryRow(ctx, `select relrowsecurity from pg_class where oid = ('public.' || $1)::regclass`, arm.Table).Scan(&sourceRLS); err != nil {
@@ -82,19 +144,21 @@ func TestGraphReferenceVisibilityCoversEveryViewArm(t *testing.T) {
 			if err != nil || !found {
 				t.Fatalf("target endpoint of %+v is not resolvable: found=%t %v", arm, found, err)
 			}
-			for _, end := range []string{"source", "target"} {
+			ends := []string{"source", "target"}
+			if arm.OnItsOwnItem() {
+				ends = []string{"both"}
+			}
+			for _, end := range ends {
 				t.Run(end, func(t *testing.T) {
-					if end == "source" {
+					if end != "target" {
 						hideArmEndpoint(t, database, arm.FromKind, arm.FromID)
-					} else {
+					}
+					if end != "source" {
 						hideArmEndpoint(t, database, arm.ToKind, arm.ToID)
 					}
-					authorizedOfKind := 0
-					for readerIndex, reader := range readers {
+					for _, reader := range readers {
 						t.Run(reader.name, func(t *testing.T) {
-							if readerIndex > 0 {
-								t.Parallel()
-							}
+							t.Parallel()
 							observed := false
 							read := store.WithRequestViewerObserverForTest(store.WithViewer(t.Context(), reader.viewer),
 								func(_ context.Context, state store.RequestViewerStateForTest) {
@@ -134,44 +198,10 @@ func TestGraphReferenceVisibilityCoversEveryViewArm(t *testing.T) {
 									t.Errorf("%s edge listed=%t, want %t: %+v", direction, listed, reader.want, edges)
 								}
 							}
-							count := func(excluded []string) int {
-								counts, err := BacklinkCounts(read, tx, alice, arm.ToKind, []string{arm.ToID}, excluded)
-								if err != nil {
-									t.Fatal(err)
-								}
-								return counts[arm.ToID]
-							}
-							total := count(nil)
-							var expectedID string
-							var expectedCount int
-							err = tx.QueryRow(read, refstest.ViewBacklinkCountSQL("graph_edges", arm.ToKind, false),
-								arm.ToKind, []string{arm.ToID}, ResolvableKinds()).Scan(&expectedID, &expectedCount)
-							if err != nil && err != pgx.ErrNoRows {
-								t.Fatal(err)
-							}
-							if end == "target" && !reader.want {
-								expectedCount = 0
-							}
-							if total != expectedCount {
-								t.Errorf("backlink count=%d, want the live view's exact %d", total, expectedCount)
-							}
-							ofKind := total - count([]string{arm.Kind})
-							if reader.name == "authorized-full" {
-								authorizedOfKind = ofKind
-							}
-							switch {
-							case reader.want:
-								if ofKind <= 0 {
-									t.Errorf("authorized %s count=%d, want the seeded arm", arm.Kind, ofKind)
-								}
-							case end == "target":
-								if total != 0 {
-									t.Errorf("hidden target count=%d, want 0", total)
-								}
-							default:
-								if ofKind >= authorizedOfKind {
-									t.Errorf("hidden source %s count=%d, want fewer than the authorized %d", arm.Kind, ofKind, authorizedOfKind)
-								}
+							// Hiding an end changes the key of its node alone, and a count reads the keys of the link, which
+							// follow the key of a source that moves: TestABacklinkCountLeavesOutEachHiddenSourceOfALink.
+							if reader.want || end != "source" {
+								requireArmCounted(t, read, tx, alice, arm, reader.want)
 							}
 							var role string
 							if err := tx.QueryRow(read, `select current_user::text`).Scan(&role); err != nil || role != store.RequestRole {
@@ -185,6 +215,38 @@ func TestGraphReferenceVisibilityCoversEveryViewArm(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+// requireArmCounted compares the count of the arm's target with the view's own for a reader who sees both ends, and with
+// nothing for one from whom the target is hidden.
+func requireArmCounted(t *testing.T, ctx context.Context, tx pgx.Tx, who model.Actor, arm refstest.GraphArmFixture, seen bool) {
+	t.Helper()
+	count := func(excluded []string) int {
+		counts, err := countedByATest(ctx, tx, who, arm.ToKind, []string{arm.ToID}, excluded)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return counts[arm.ToID]
+	}
+	total := count(nil)
+	if !seen {
+		if total != 0 {
+			t.Errorf("hidden target count=%d, want 0", total)
+		}
+		return
+	}
+	var id string
+	var expected int
+	if err := tx.QueryRow(ctx, refstest.ViewBacklinkCountSQL("graph_edges", arm.ToKind, false),
+		arm.ToKind, []string{arm.ToID}, ResolvableKinds()).Scan(&id, &expected); err != nil {
+		t.Fatal(err)
+	}
+	if total != expected {
+		t.Errorf("backlink count=%d, want the live view's exact %d", total, expected)
+	}
+	if ofKind := total - count([]string{arm.Kind}); ofKind <= 0 {
+		t.Errorf("authorized %s count=%d, want the seeded arm", arm.Kind, ofKind)
 	}
 }
 
@@ -357,12 +419,17 @@ func TestAMentionOfNothingIsListedToAReaderOfEveryProjectAlone(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer tx.Rollback(ctx)
-		login := pgx.Identifier{"graph_read_" + strings.ReplaceAll(uuid.NewString(), "-", "")}.Sanitize()
-		if _, err := tx.Exec(ctx, `create role `+login+` nologin nosuperuser nobypassrls;
-			grant `+login+` to current_user with set true;
-			grant usage on schema public to `+login+`;
-			grant select on all tables in schema public to `+login+`;
-			grant dispatch_row_limited to `+login); err != nil {
+		unique := strings.ReplaceAll(uuid.NewString(), "-", "")
+		login, limited := pgx.Identifier{"graph_read_" + unique}.Sanitize(), pgx.Identifier{"graph_limited_" + unique}.Sanitize()
+		for _, role := range []string{login, limited} {
+			if _, err := tx.Exec(ctx, `create role `+role+` nologin nosuperuser nobypassrls;
+				grant `+role+` to current_user with set true;
+				grant usage on schema public to `+role+`;
+				grant select on all tables in schema public to `+role); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := tx.Exec(ctx, `grant dispatch_row_limited to `+limited); err != nil {
 			t.Fatal(err)
 		}
 		asRole := func(role string, read func()) {
@@ -375,16 +442,20 @@ func TestAMentionOfNothingIsListedToAReaderOfEveryProjectAlone(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		rows := func() (edges []string) {
+		rows := func(role string) (edges []string) {
 			t.Helper()
-			asRole(login, func() {
+			asRole(role, func() {
 				if err := tx.QueryRow(ctx, `select array_agg(to_jsonb(g)::text order by to_jsonb(g)::text) from graph_edges g`).Scan(&edges); err != nil {
-					t.Fatalf("read the view as a login that is no request: %v", err)
+					t.Fatalf("read the view as %s, which is no request: %v", role, err)
 				}
 			})
 			return edges
 		}
-		after := rows()
+		// The role none is the owner, which an older build works as while everything is public.
+		roles, after := []string{"none", login, limited}, map[string][]string{}
+		for _, role := range roles {
+			after[role] = rows(role)
+		}
 		down, err := fs.ReadFile(store.Migrations(), "migrations/20261227055638_shared_catalogue_graph_edges.down.sql")
 		if err != nil {
 			t.Fatal(err)
@@ -392,8 +463,10 @@ func TestAMentionOfNothingIsListedToAReaderOfEveryProjectAlone(t *testing.T) {
 		if _, err := tx.Exec(ctx, string(down)); err != nil {
 			t.Fatalf("put the view before this one back: %v", err)
 		}
-		if before := rows(); len(before) < len(targets) || !slices.Equal(after, before) {
-			t.Errorf("a login that is no request reads %d edges, and read %d before, want the same rows", len(after), len(before))
+		for _, role := range roles {
+			if before := rows(role); len(before) < len(targets) || !slices.Equal(after[role], before) {
+				t.Errorf("%s, which is no request, reads %d edges, and read %d before, want the same rows", role, len(after[role]), len(before))
+			}
 		}
 		asRole(store.RequestRole, func() {
 			if err := store.SetViewer(ctx, tx, store.Viewer{Person: "bob", Open: true, Sees: every}); err != nil {

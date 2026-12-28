@@ -13,7 +13,6 @@ type liveRowSecurityChange struct {
 	before           RowSecurityTable
 	addedTargets     []RowSecurityParent
 	addedCopyChanges []string
-	reader           bool
 }
 
 var liveRowSecurityChanges map[string]liveRowSecurityChange
@@ -24,7 +23,7 @@ func init() {
 	before := maps.Clone(RowSecurityClasses)
 	notes := RowSecurityClasses["outbox_role_undelivered_notes"]
 	notes.Class, notes.Unkeyed, notes.Activated = RowSecurityLink, false, true
-	notes.EachTarget, notes.Reader = true, true
+	notes.EachTarget = true
 	notes.Targets = copiedRowsOf(from{
 		requiredRowOf("events", "p.id = t.event_id", "true"),
 		secondProjectOf(requiredRowOf("events", "p.id = t.event_id", "true")),
@@ -41,25 +40,10 @@ func init() {
 	source := requiredRowOf("events", "p.id = case when t.type = 'role.undelivered' and t.payload ->> 'event_id' ~ '^[0-9]{1,18}$' then (t.payload ->> 'event_id')::bigint end", "t.type = 'role.undelivered'")
 	events.Targets = append(slices.Clone(events.Targets), copiedRowOf(source), copiedRowOf(secondProjectOf(source)))
 	RowSecurityClasses["events"] = events
-	for changed := true; changed; {
-		changed = false
-		for name, table := range RowSecurityClasses {
-			if table.Reader || !table.Keyed() || len(table.CustomKeyColumns) != 0 {
-				continue
-			}
-			for _, parent := range slices.Concat(table.Parents, table.Targets) {
-				if RowSecurityClasses[parent.Table].Reader {
-					table.Reader, changed = true, true
-					RowSecurityClasses[name] = table
-					break
-				}
-			}
-		}
-	}
 	liveRowSecurityChanges = make(map[string]liveRowSecurityChange)
 	for name, table := range RowSecurityClasses {
 		old := before[name]
-		change := liveRowSecurityChange{before: old, reader: table.Reader && !old.Reader}
+		change := liveRowSecurityChange{before: old}
 		for _, target := range table.Targets {
 			if !slices.Contains(old.Targets, target) {
 				change.addedTargets = append(change.addedTargets, target)
@@ -70,7 +54,7 @@ func init() {
 				change.addedCopyChanges = append(change.addedCopyChanges, column)
 			}
 		}
-		if change.reader || len(change.addedTargets) != 0 || len(change.addedCopyChanges) != 0 {
+		if len(change.addedTargets) != 0 || len(change.addedCopyChanges) != 0 {
 			liveRowSecurityChanges[name] = change
 		}
 	}
@@ -79,7 +63,7 @@ func init() {
 
 func liveRowSecurityRegistry(installed RowSecurityList) RowSecurityList {
 	classes := maps.Clone(installed)
-	for _, name := range slices.Concat([]string{"search_term_queue", "comment_list_marks", "comment_watermarks", "issue_sessions"}, retainedDocumentRevisionTables) {
+	for _, name := range slices.Concat([]string{"issue_sessions", "search_coverage_issues"}, retainedDocumentRevisionTables) {
 		table := contentMigrationRegistry[name]
 		current := classes[name]
 		table.Surface, table.Unkeyed, table.Activated = current.Surface, current.Unkeyed, current.Activated
@@ -110,9 +94,6 @@ func liveRowSecurityReach(classes RowSecurityList) []string {
 func withoutLiveRowSecurity(classes RowSecurityList) {
 	for name, change := range liveRowSecurityChanges {
 		table := classes[name]
-		if change.reader {
-			table.Reader = false
-		}
 		table.Targets = slices.DeleteFunc(slices.Clone(table.Targets), func(parent RowSecurityParent) bool {
 			return slices.Contains(change.addedTargets, parent)
 		})
@@ -126,12 +107,8 @@ func withoutLiveRowSecurity(classes RowSecurityList) {
 	}
 }
 
-func liveRowSecurityTables() []string {
-	return slices.DeleteFunc(liveRowSecurityReach(liveMigrationRegistry), func(name string) bool {
-		table := liveMigrationRegistry[name]
-		return table.Unkeyed || table.Surface != "" && !table.Activated || table.PartitionOf != ""
-	})
-}
+// liveRowSecurityTables are the tables whose own stamp takes an undelivered source.
+func liveRowSecurityTables() []string { return slices.Sorted(maps.Keys(liveRowSecurityChanges)) }
 
 // RowSecurityLiveSQL renders every live-source stage in migration order.
 func RowSecurityLiveSQL() (string, error) {
@@ -162,6 +139,8 @@ func livePolicyMigrationName(index int, table string) string {
 	return fmt.Sprintf("202612252251%02d_live_policy_%s", index+1, table)
 }
 
+const liveRowSecurity = "20261225225000_live_undelivered_source_protection"
+
 // RowSecurityLiveMigrations installs all source columns before stampers and isolates held-table locks.
 func RowSecurityLiveMigrations() ([]RowSecurityMigration, error) {
 	statements, err := rowSecuritySQL(beforeSessionTuples(liveMigrationRegistry), liveRowSecurityTables())
@@ -186,16 +165,6 @@ func RowSecurityLiveMigrations() ([]RowSecurityMigration, error) {
 		sql.WriteString(policy)
 		statements.Policies[name] = sql.String()
 	}
-	for _, name := range []string{"messages", "message_blocks"} {
-		var sql strings.Builder
-		trigger := pgx.Identifier{"dispatch_kept_source_" + name + "_update"}.Sanitize()
-		relation := pgx.Identifier{"public", name}.Sanitize()
-		fmt.Fprintf(&sql, "drop trigger if exists %s on %s;\n", trigger, relation)
-		fmt.Fprintf(&sql, "create trigger %s after update on %s for each row when (%s) execute function public.dispatch_kept_count_source_changed();\n",
-			trigger, relation, RowSecurityReadRestrictionChanged(liveMigrationRegistry[name]))
-		fmt.Fprintf(&sql, "alter table %s enable always trigger %s;\n", relation, trigger)
-		statements.Policies[name] += sql.String()
-	}
 	var migrations []RowSecurityMigration
 	add := func(name, description, table, sql string) {
 		if sql == "" {
@@ -216,7 +185,7 @@ func RowSecurityLiveMigrations() ([]RowSecurityMigration, error) {
 				continue
 			}
 			name := livePolicyMigrationName(index, table)
-			description := "Live-source policies and reader-change triggers lock only " + table + "."
+			description := "Live-source policies lock only " + table + "."
 			if columns {
 				name = liveColumnMigrationName(index, table)
 				description = "Nullable live-source columns on " + table + " precede every dependent stamper."
@@ -231,8 +200,11 @@ func RowSecurityLiveMigrations() ([]RowSecurityMigration, error) {
 		remaining.WriteString(statements.Columns[table])
 	}
 	add("20261225224940_live_columns_other", "Nullable live-source columns precede every dependent stamper.", "", remaining.String())
-	add("20261225225000_live_undelivered_source_protection", "Undelivered role notices retain every copied source's project, owner and reader protection.", "",
-		statements.Stamps)
+	stamps, err := leftToContentStages(liveRowSecurity, statements.Stamps)
+	if err != nil {
+		return nil, err
+	}
+	add(liveRowSecurity, "Undelivered role notices retain every copied source's project and owner protection.", "", stamps)
 	isolate(statements.Policies, false)
 	remaining.Reset()
 	for _, table := range slices.Sorted(maps.Keys(statements.Policies)) {

@@ -12,9 +12,10 @@ const OwnerNumbersArtifactVersion OwnerRule = "number a file's next version acro
 // reading its content. No routing metadata is returned before that exact version passes row security.
 const OwnerReadsVersionAddress OwnerRule = "resolve the address of a visible file version"
 
-// OwnerCopiesDocumentKeys updates only protection metadata derived from a document version.
-// Previous ownership must not hide stale current projections from the writer that replaces it.
-const OwnerCopiesDocumentKeys OwnerRule = "copy a document version's protection to its current projections"
+// OwnerMaintainsDocumentAnchors searches a document's asks and comments by the document of their anchor, for the write
+// that moves an anchor with its text or removes its table row. Row security gives a request no index for that search,
+// and an anchor is always on a document of its row's own project.
+const OwnerMaintainsDocumentAnchors OwnerRule = "maintain the anchors of a document's asks and comments"
 
 // OwnerMaintainsDocumentWork reads and changes only a permitted document write's compaction
 // and settlement markers. Those server-owned rows must stay hidden from ordinary request SQL.

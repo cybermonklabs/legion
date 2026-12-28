@@ -3,8 +3,10 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -433,10 +435,10 @@ func TestGoingIssueLookupRetainsPriorityAtTheHistoricalCut(t *testing.T) {
 					defer tx.Rollback(ctx)
 					q = tx
 				}
-				viewer := model.Viewer{Open: true, Person: brokerTestPerson, Sees: []string{brokerTestProject}}
+				viewer := model.Viewer{Open: true, AnyPrivate: true, Person: brokerTestPerson, Sees: []string{brokerTestProject}}
 				backend := &planBackend{
 					server: rig.served, q: q, viewer: viewer, visibility: access.VisibilityArgument(viewer),
-					issues: make(map[string]model.Issue),
+					issues: make(map[string]model.Issue), inherits: !viewerSeesEveryRow(viewer),
 				}
 				raw, err := backend.read(ctx, "issue", read.key)
 				if read.key == root {
@@ -471,10 +473,10 @@ func TestGoingIssueLookupRetainsPriorityAtTheHistoricalCut(t *testing.T) {
 		if _, err := tx.Exec(ctx, `update issues set title = $2 where key = $1`, child, title); err != nil {
 			t.Fatal(err)
 		}
-		viewer := model.Viewer{Open: true, Person: brokerTestPerson, Sees: []string{brokerTestProject}}
+		viewer := model.Viewer{Open: true, AnyPrivate: true, Person: brokerTestPerson, Sees: []string{brokerTestProject}}
 		backend := &planBackend{
 			server: rig.served, q: tx, viewer: viewer, visibility: access.VisibilityArgument(viewer),
-			issues: make(map[string]model.Issue),
+			issues: make(map[string]model.Issue), inherits: !viewerSeesEveryRow(viewer),
 		}
 		issue, err := backend.issue(ctx, child)
 		if err != nil || issue.Title != title {
@@ -529,6 +531,7 @@ func TestPriorityReadsCountOnlyVisibleMembers(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
 	seedMember(t, rig.database, rig.deps, unlistedPerson, "full", "")
+	seedMember(t, rig.database, rig.deps, limitedPriorityMember, "restricted", brokerTestProject)
 	priority := createTestPriority(t, rig.handler, map[string]any{
 		"id": "visible-members", "title": "Visible members", "owner": brokerTestPerson,
 	}, brokerTestPerson)
@@ -539,20 +542,116 @@ func TestPriorityReadsCountOnlyVisibleMembers(t *testing.T) {
 		return key
 	}
 	public := file(brokerTestProject, "Public member", "todo", map[string]any{"advances": []string{priority.ID}})
-	hidden := file(privateTestProject, "Hidden member", "todo", map[string]any{"advances": []string{priority.ID}})
-	inherited := file(brokerTestProject, "Visible inherited member", "todo", map[string]any{"parent": hidden})
+	// The hidden member and the one that belongs to the priority through it alone each have a status of their own, a
+	// claim and an open question, so each count shows whether it holds them.
+	hidden := file(privateTestProject, "Hidden member", "testing", map[string]any{"advances": []string{priority.ID}})
+	inherited := file(brokerTestProject, "Visible inherited member", "needs_review", map[string]any{"parent": hidden})
 	parked := file(brokerTestProject, "Visible parked member", "backlog", map[string]any{"advances": []string{priority.ID}})
 	hiddenParked := file(privateTestProject, "Hidden parked member", "backlog", map[string]any{"advances": []string{priority.ID}})
+	hiddenClosed := file(privateTestProject, "Hidden closed member", "done", map[string]any{"advances": []string{priority.ID}})
 	unplaced := file(brokerTestProject, "Visible unplaced work", "in_progress", nil)
 	hiddenUnplaced := file(privateTestProject, "Hidden unplaced work", "in_progress", nil)
-	requireTaken(t, "claim the public member", rig.asPerson(t, http.MethodPost, "/api/v1/issues/"+public+"/claim", map[string]any{}), http.StatusOK)
-	for _, key := range []string{public, hidden} {
+	for _, key := range []string{public, hidden, inherited} {
+		requireTaken(t, "claim the member", rig.asPerson(t, http.MethodPost, "/api/v1/issues/"+key+"/claim", map[string]any{}), http.StatusOK)
 		response := sessionRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+key+"/asks", map[string]any{
 			"question": "Is this member ready?", "actor": map[string]any{"kind": "session", "id": "visible-members-author"},
 		})
 		requireTaken(t, "ask about the member", response, http.StatusCreated)
 	}
 	rig.makePrivate(t)
+	unprotected := newRLSServer(t, rig.database, false, testServerOptions{})
+	serve := func(served *server, members, fields bool) {
+		later := time.Now().Add(time.Hour).UnixNano()
+		served.priorityMembers.filled.Store(members)
+		served.priorityMembers.rereadAt.Store(later)
+		served.priorityMembersFields.filled.Store(fields)
+		served.priorityMembersFields.rereadAt.Store(later)
+	}
+	workOf := func(statuses map[string]int, claimed, asks, closed int) model.PriorityWork {
+		work := model.PriorityWork{ByStatus: zeroPriorityStatusCounts(), Claimed: claimed, OpenAsks: asks, ClosedLast7Days: closed}
+		maps.Copy(work.ByStatus, statuses)
+		return work
+	}
+	// counted is what a page says of the priority, without the time of its newest event, and of each fault.
+	type counted struct {
+		work             []model.PriorityWork
+		unplaced, parked int
+	}
+	// members is what the list of the one priority answers, counted as its row of a page counts it.
+	type members struct {
+		work  model.PriorityWork
+		total int
+	}
+	everyStatus := map[string]int{"todo": 1, "testing": 1, "needs_review": 1, "backlog": 2}
+	every := workOf(everyStatus, 3, 3, 1)
+	everything := counted{[]model.PriorityWork{every}, 2, 2}
+	visible, none := workOf(map[string]int{"todo": 1, "needs_review": 1, "backlog": 1}, 2, 2, 0), workOf(nil, 0, 0, 0)
+	readers := []struct {
+		login  string
+		page   counted
+		v1, v2 members
+	}{
+		// The v2 list alone leaves out a member that belongs to the priority only through an issue its reader may not see.
+		{unlistedPerson, counted{[]model.PriorityWork{visible}, 1, 1}, members{visible, 3},
+			members{workOf(map[string]int{"todo": 1, "backlog": 1}, 1, 1, 0), 2}},
+		// A limited member reads no strategic priority, so no work is under one.
+		{limitedPriorityMember, counted{nil, 2, 0}, members{none, 0}, members{none, 0}},
+		{brokerTestPerson, everything, members{every, 6}, members{every, 6}},
+	}
+	get := func(t *testing.T, handler http.Handler, path, login string) *httptest.ResponseRecorder {
+		t.Helper()
+		response := dispatchRequest(t, handler, http.MethodGet, path, nil, login)
+		requireTaken(t, login+" reads "+path, response, http.StatusOK)
+		return response
+	}
+	protected := func(t *testing.T, path, login string) *httptest.ResponseRecorder {
+		t.Helper()
+		response := get(t, rig.handler, path, login)
+		if login != brokerTestPerson && strings.Contains(response.Body.String(), privateTestProject) {
+			t.Errorf("%s names the hidden project or an issue of it to %s: %s", path, login, response.Body)
+		}
+		return response
+	}
+	read := func(t *testing.T, response *httptest.ResponseRecorder) counted {
+		t.Helper()
+		type fault struct {
+			Count int `json:"count"`
+		}
+		body := decodeBody[struct {
+			Priorities []displaymodel.PriorityRow `json:"priorities"`
+			Items      []displaymodel.PriorityRow `json:"items"`
+			Unplaced   fault                      `json:"work_under_no_priority"`
+			Parked     fault                      `json:"priority_work_parked"`
+		}](t, response)
+		got := counted{unplaced: body.Unplaced.Count, parked: body.Parked.Count}
+		for _, row := range append(body.Priorities, body.Items...) {
+			row.Work.NewestEventAt = nil
+			got.work = append(got.work, row.Work)
+		}
+		return got
+	}
+	listed := func(t *testing.T, response *httptest.ResponseRecorder) members {
+		t.Helper()
+		body := decodeBody[struct {
+			Issues []displaymodel.IssueSummary `json:"issues"`
+			Items  []displaymodel.IssueSummary `json:"items"`
+			Total  int                         `json:"total"`
+		}](t, response)
+		work := workOf(nil, 0, 0, 0)
+		for _, issue := range append(body.Issues, body.Items...) {
+			if issue.ClosedAt != nil {
+				work.ClosedLast7Days++
+				continue
+			}
+			work.ByStatus[issue.Status]++
+			work.OpenAsks += issue.OpenAsks
+			if issue.Claim != nil {
+				work.Claimed++
+			}
+		}
+		return members{work, body.Total}
+	}
+	pages := []string{"/api/v1/priorities", "/api/v2/priorities?include=fault_issues"}
 	for _, state := range []struct {
 		name            string
 		members, fields bool
@@ -562,19 +661,27 @@ func TestPriorityReadsCountOnlyVisibleMembers(t *testing.T) {
 		{"stored fields", true, true},
 	} {
 		t.Run(state.name, func(t *testing.T) {
-			rig.served.priorityMembers.filled.Store(state.members)
-			rig.served.priorityMembers.rereadAt.Store(time.Now().Add(time.Hour).UnixNano())
-			rig.served.priorityMembersFields.filled.Store(state.fields)
-			rig.served.priorityMembersFields.rereadAt.Store(time.Now().Add(time.Hour).UnixNano())
+			serve(rig.served, state.members, state.fields)
+			serve(unprotected.served, state.members, state.fields)
+			for _, reader := range readers {
+				for _, path := range pages {
+					if got := read(t, protected(t, path, reader.login)); !reflect.DeepEqual(got, reader.page) {
+						t.Errorf("%s reads %s as\n%+v\nwant\n%+v", reader.login, path, got, reader.page)
+					}
+					if got := read(t, get(t, unprotected.handler, path, reader.login)); !reflect.DeepEqual(got, everything) {
+						t.Errorf("past the policies %s reads %s as\n%+v\nwant the hidden issues in each count:\n%+v", reader.login, path, got, everything)
+					}
+				}
+				for version, want := range map[string]members{"v1": reader.v1, "v2": reader.v2} {
+					path := "/api/" + version + "/issues?limit=50&advances=" + priority.ID
+					if got := listed(t, protected(t, path, reader.login)); !reflect.DeepEqual(got, want) {
+						t.Errorf("%s reads %s as\n%+v\nwant\n%+v", reader.login, path, got, want)
+					}
+				}
+			}
 			response := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/priorities", nil, unlistedPerson)
 			requireTaken(t, "read visible priority members", response, http.StatusOK)
 			body := decodeBody[displaymodel.Priorities](t, response)
-			row := priorityRow(t, body, priority.ID)
-			wantTodo := 2
-			if row.Work.ByStatus["todo"] != wantTodo || row.Work.ByStatus["backlog"] != 1 ||
-				row.Work.Claimed != 1 || row.Work.OpenAsks != 1 {
-				t.Errorf("visible priority work = %+v, want todo=%d backlog=1 claimed=1 asks=1", row.Work, wantTodo)
-			}
 			if body.PriorityWorkParked.Count != 1 || body.PriorityWorkParked.ByPriority[priority.ID] != 1 ||
 				len(body.PriorityWorkParked.Issues) != 1 || body.PriorityWorkParked.Issues[0].Key != parked {
 				t.Errorf("visible parked work = %+v, want only %s", body.PriorityWorkParked, parked)
@@ -583,7 +690,7 @@ func TestPriorityReadsCountOnlyVisibleMembers(t *testing.T) {
 				body.WorkUnderNoPriority.Issues[0].Key != unplaced {
 				t.Errorf("visible unplaced work = %+v, want only %s", body.WorkUnderNoPriority, unplaced)
 			}
-			for _, key := range []string{hidden, hiddenParked, hiddenUnplaced} {
+			for _, key := range []string{hidden, hiddenParked, hiddenClosed, hiddenUnplaced} {
 				if strings.Contains(response.Body.String(), key) {
 					t.Errorf("priority response disclosed hidden member %s: %s", key, response.Body)
 				}
@@ -630,7 +737,7 @@ func TestPriorityReadsCountOnlyVisibleMembers(t *testing.T) {
 					if got := slices.ContainsFunc(filteredRows, func(row displaymodel.IssueSummary) bool { return row.Key == inherited }); got != want {
 						t.Errorf("%s includes inherited child = %t, want %t: %s", target, got, want, filtered.Body)
 					}
-					for _, key := range []string{hidden, hiddenParked, hiddenUnplaced} {
+					for _, key := range []string{hidden, hiddenParked, hiddenClosed, hiddenUnplaced} {
 						if strings.Contains(filtered.Body.String(), key) {
 							t.Errorf("%s disclosed hidden member %s: %s", target, key, filtered.Body)
 						}
@@ -643,13 +750,160 @@ func TestPriorityReadsCountOnlyVisibleMembers(t *testing.T) {
 			if counts.WorkUnderNoPriority.Count != 1 || counts.PriorityWorkParked.Count != 1 {
 				t.Errorf("summary counts changed visible faults: %+v", counts)
 			}
-			v2 := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v2/priorities?include=fault_issues", nil, unlistedPerson)
-			requireTaken(t, "read v2 visible members", v2, http.StatusOK)
-			v2Body := decodeBody[prioritiesV2](t, v2)
-			if len(v2Body.Items) != 1 || v2Body.Items[0].Work.ByStatus["todo"] != wantTodo ||
-				v2Body.PriorityWorkParked.Count != 1 || v2Body.WorkUnderNoPriority.Count != 1 {
-				t.Errorf("v2 counts changed visible priority work: %s", v2.Body)
+		})
+	}
+	t.Run("the policies that close the stored counts", func(t *testing.T) {
+		serve(rig.served, true, true)
+		// The policy on asks alone still holds the hidden question once the one on priority_members is off.
+		for _, step := range []struct {
+			table string
+			asks  int
+		}{{"priority_members", 2}, {"asks", 3}} {
+			seedExec(t, rig.database, "take the policy off "+step.table, `alter table `+step.table+` disable row level security`)
+			want := []model.PriorityWork{workOf(everyStatus, 3, step.asks, 1)}
+			for _, path := range pages {
+				if got := read(t, get(t, rig.handler, path, unlistedPerson)).work; !reflect.DeepEqual(got, want) {
+					t.Errorf("without the policy on %s an outsider reads %s as\n%+v\nwant the hidden member counted:\n%+v", step.table, path, got, want)
+				}
+			}
+		}
+	})
+}
+
+// Each fault of the page answers its newest 50 rows beside the count of all of them, so a cut made before the hidden
+// issues are out would answer 49 rows, and a count made then would say that one more is there.
+func TestThePrioritiesFaultsAreCutOnceHiddenIssuesAreOut(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	seedMember(t, rig.database, rig.deps, unlistedPerson, "full", "")
+	priority := createTestPriority(t, rig.handler, map[string]any{
+		"id": "cut-faults", "title": "Cut faults", "owner": brokerTestPerson,
+	}, brokerTestPerson).ID
+	unplaced, parked := seedBulkFaults(t, rig.database, priority)
+	file := func(title string, fields map[string]any, statuses ...string) string {
+		t.Helper()
+		key := rig.issue(t, privateTestProject, title, fields)
+		for _, status := range statuses {
+			requireTaken(t, "move "+title+" to "+status,
+				rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": status}), http.StatusOK)
+		}
+		return key
+	}
+	hiddenParked := file("Hidden parked work", map[string]any{"advances": []string{priority}}, "todo", "backlog")
+	hiddenUnplaced := file("Hidden work in flight", nil, "in_progress")
+	seedExec(t, rig.database, "the first rank of the hidden parked issue",
+		`update issues set rank = $2 where key = $1`, hiddenParked, seededRank(0))
+	fillPriorityMembers(t, rig.database)
+	allParked := append([]string{hiddenParked}, parked...)
+	allUnplaced := append([]string{hiddenUnplaced}, unplaced...)
+
+	type fault struct {
+		count  int
+		groups map[string]int
+		rows   []string
+	}
+	type faults struct{ parked, unplaced fault }
+	want := func(parked, unplaced []string) faults {
+		projects := map[string]int{}
+		for _, key := range unplaced {
+			project, _, _ := strings.Cut(key, "-")
+			projects[project]++
+		}
+		return faults{
+			parked:   fault{len(parked), map[string]int{priority: len(parked)}, parked[:priorityFaultRows]},
+			unplaced: fault{len(unplaced), projects, unplaced[:priorityFaultRows]},
+		}
+	}
+	get := func(t *testing.T, handler http.Handler, path, login string) *httptest.ResponseRecorder {
+		t.Helper()
+		response := dispatchRequest(t, handler, http.MethodGet, path, nil, login)
+		requireTaken(t, login+" reads "+path, response, http.StatusOK)
+		return response
+	}
+	read := func(t *testing.T, handler http.Handler, path, login string) faults {
+		t.Helper()
+		body := decodeBody[struct {
+			Unplaced model.WorkUnderNoPriority `json:"work_under_no_priority"`
+			Parked   model.PriorityWorkParked  `json:"priority_work_parked"`
+		}](t, get(t, handler, path, login))
+		return faults{
+			parked:   fault{body.Parked.Count, body.Parked.ByPriority, faultKeys(body.Parked.Issues)},
+			unplaced: fault{body.Unplaced.Count, body.Unplaced.ByProject, faultKeys(body.Unplaced.Issues)},
+		}
+	}
+	pages := []string{"/api/v1/priorities", "/api/v2/priorities?include=fault_issues"}
+	counts := []string{"/api/v1/priorities?summary=true", "/api/v2/priorities?limit=0"}
+
+	states := []struct {
+		name            string
+		members, fields bool
+	}{
+		{"unfilled", false, false},
+		{"stored membership", true, false},
+		{"stored fields", true, true},
+	}
+	serve := func(members, fields bool) {
+		later := time.Now().Add(time.Hour).UnixNano()
+		rig.served.priorityMembers.filled.Store(members)
+		rig.served.priorityMembers.rereadAt.Store(later)
+		rig.served.priorityMembersFields.filled.Store(fields)
+		rig.served.priorityMembersFields.rereadAt.Store(later)
+	}
+	public := map[string]string{}
+	for _, state := range states {
+		serve(state.members, state.fields)
+		for _, path := range pages {
+			public[state.name+path] = get(t, rig.handler, path, brokerTestPerson).Body.String()
+		}
+	}
+	rig.makePrivate(t)
+	unprotected := newRLSServer(t, rig.database, false, testServerOptions{})
+
+	for _, state := range states {
+		t.Run(state.name, func(t *testing.T) {
+			serve(state.members, state.fields)
+			for _, path := range pages {
+				if got, want := read(t, rig.handler, path, unlistedPerson), want(parked, unplaced); !reflect.DeepEqual(got, want) {
+					t.Errorf("an outsider reads %s as\n%+v\nwant\n%+v", path, got, want)
+				}
+				if got, want := read(t, rig.handler, path, brokerTestPerson), want(allParked, allUnplaced); !reflect.DeepEqual(got, want) {
+					t.Errorf("a member of the project reads %s as\n%+v\nwant\n%+v", path, got, want)
+				}
+				if got := get(t, rig.handler, path, brokerTestPerson).Body.String(); got != public[state.name+path] {
+					t.Errorf("a member of the project reads %s as\n%s\nand read while every project was public\n%s", path, got, public[state.name+path])
+				}
+			}
+			for _, path := range counts {
+				if got := read(t, rig.handler, path, unlistedPerson); got.parked.count != len(parked) || got.unplaced.count != len(unplaced) {
+					t.Errorf("an outsider reads %s as %d parked and %d under no priority, want %d and %d",
+						path, got.parked.count, got.unplaced.count, len(parked), len(unplaced))
+				}
 			}
 		})
 	}
+	t.Run("the outsider on the owner's pool", func(t *testing.T) {
+		for _, path := range pages {
+			if got, want := read(t, unprotected.handler, path, unlistedPerson), want(allParked, allUnplaced); !reflect.DeepEqual(got, want) {
+				t.Errorf("without the policies an outsider reads %s as\n%+v\nwant the hidden issues in it:\n%+v", path, got, want)
+			}
+		}
+	})
+	t.Run("the issues of one priority", func(t *testing.T) {
+		listed := func(path, login string) ([]string, int) {
+			t.Helper()
+			answer := decodeBody[struct {
+				Issues []displaymodel.IssueSummary `json:"issues"`
+				Items  []displaymodel.IssueSummary `json:"items"`
+				Total  int                         `json:"total"`
+			}](t, get(t, rig.handler, path, login))
+			return summaryKeys(append(answer.Issues, answer.Items...)), answer.Total
+		}
+		for _, path := range []string{"/api/v1/issues?limit=50&advances=" + priority, "/api/v2/issues?limit=50&sort=rank&advances=" + priority} {
+			for login, keys := range map[string][]string{unlistedPerson: parked, brokerTestPerson: allParked} {
+				if got, total := listed(path, login); total != len(keys) || !slices.Equal(got, keys[:50]) {
+					t.Errorf("%s reads %s as %v of %d, want %v of %d", login, path, got, total, keys[:50], len(keys))
+				}
+			}
+		}
+	})
 }

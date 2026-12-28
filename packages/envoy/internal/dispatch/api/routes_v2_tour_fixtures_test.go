@@ -44,6 +44,7 @@ type routeTour struct {
 	personToken, scopelessToken string
 	rewriteModel                *modeltest.Model
 	statements                  *statementCounter
+	compatibilityPremortem      *compatibilityPremortemFixture
 	keys                        atomic.Int32
 	external                    *relationshipExternalFixture
 }

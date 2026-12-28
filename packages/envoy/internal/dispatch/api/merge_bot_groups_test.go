@@ -25,7 +25,7 @@ func TestTheMergeBotGroupsReadAnswersTheDaysGroupsInPassOrderToEachCallerAsItMay
 	seedExec(t, database, "PRIV made private", `update projects set owner = 'alice', visibility = 'private' where key = 'PRIV'`)
 	seedRelationshipHead(t, database, "cybermonklabs/legion", 7, "head-7", "PRIV-7")
 	seedRelationshipHead(t, database, "cybermonklabs/legion", 10, "head-10", "PRIV-7")
-	seedRelationshipHead(t, database, "cybermonklabs/legion", 11, "head-11", "")
+	seedReadPullRequest(t, database, "cybermonklabs/legion", 11, "head-11")
 	day := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
 	priority := 1
 	own := deliveryrank.Base{Issue: "PRIV-7", Project: "PRIV", Board: "a0", CreatedAt: day, Private: true}
@@ -45,8 +45,10 @@ func TestTheMergeBotGroupsReadAnswersTheDaysGroupsInPassOrderToEachCallerAsItMay
 	later.LeftOut[0].Reason = mergebot.LeftOutStackNotProven
 	later.LeftOut[0].OwnReadiness = "check_not_passed"
 	later.LeftOut = append(later.LeftOut, mergebot.LeftOut{Number: 11, Rank: mergewindow.DeliveryRank{Known: true}, Reason: mergebot.LeftOutStackNotProven, OwnReadiness: "ready"})
+	readable := group("cybermonklabs/legion", day.Add(16*time.Hour))
+	readable.Members, readable.LeftOut, readable.Size = nil, later.LeftOut[1:], 0
 	bot := mergebotstore.New(database.Pool)
-	for _, g := range []mergebot.Group{earlier, later, group("cybermonklabs/legion", day.Add(24*time.Hour)), group("cybermonklabs/other", day.Add(10*time.Hour))} {
+	for _, g := range []mergebot.Group{earlier, later, readable, group("cybermonklabs/legion", day.Add(24*time.Hour)), group("cybermonklabs/other", day.Add(10*time.Hour))} {
 		if recorded, err := bot.RecordGroup(t.Context(), g); err != nil || !recorded {
 			t.Fatalf("record a group: %t, %v", recorded, err)
 		}
@@ -71,10 +73,10 @@ func TestTheMergeBotGroupsReadAnswersTheDaysGroupsInPassOrderToEachCallerAsItMay
 		}
 		return out
 	}
-	want := []string{earlier.ID.String(), later.ID.String()}
+	want := []string{earlier.ID.String(), later.ID.String(), readable.ID.String()}
 	seen, _ := read("alice", query)
 	if !reflect.DeepEqual(ids(seen), want) {
-		t.Fatalf("alice's groups of 2026-12-07 = %v; want %v, the day's two of cybermonklabs/legion in pass order", ids(seen), want)
+		t.Fatalf("alice's groups of 2026-12-07 = %v; want %v, the day's three of cybermonklabs/legion in pass order", ids(seen), want)
 	}
 	if rank := seen[0].Members[0].Rank; rank.IssueKey != "PRIV-7" || seen[0].LeftOut[0].Rank.IssueKey != "PRIV-7" || seen[0].LeftOut[0].Check != "e2e PRIV-10" || !seen[0].PassAt.Equal(earlier.PassAt) || seen[0].Judgement != earlier.Judgement {
 		t.Fatalf("alice, who sees PRIV, read %+v; want #7's issue PRIV-7, #10's issue PRIV-7, #10's check and judgement %d", seen[0], earlier.Judgement)
@@ -87,10 +89,10 @@ func TestTheMergeBotGroupsReadAnswersTheDaysGroupsInPassOrderToEachCallerAsItMay
 		t.Fatalf("alice's stack rows = %+v; want #10's failed check and #11's ready marker", got)
 	}
 	hidden, _ := read("bob", query)
-	if !reflect.DeepEqual(ids(hidden), want) || len(hidden[0].Members) != 0 || len(hidden[0].LeftOut) != 0 {
-		t.Fatalf("bob read %+v; want the same groups without hidden pull request identities", hidden)
+	if !reflect.DeepEqual(ids(hidden), want[2:]) {
+		t.Fatalf("bob's groups of 2026-12-07 = %v; want %v, the one that lists no hidden pull request", ids(hidden), want[2:])
 	}
-	if got := hidden[1].LeftOut; len(got) != 1 || got[0].Number != 11 || got[0].OwnReadiness != "ready" {
+	if got := hidden[0].LeftOut; len(got) != 1 || got[0].Number != 11 || got[0].OwnReadiness != "ready" {
 		t.Fatalf("bob's stack rows = %+v; want only visible #11's readiness", got)
 	}
 	if none, body := read("alice", "repo=cybermonklabs/legion&day=2026-12-09"); len(none) != 0 || !strings.Contains(body, `"groups":[]`) {

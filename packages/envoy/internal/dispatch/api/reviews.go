@@ -287,7 +287,7 @@ func (s *server) listArtifactReviews(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	reads := artifactReviewReads(reviews, reader)
+	reads := artifactReviewReads(r.Context(), artifact.Project, reviews, reader)
 	reader.resolve()
 	WriteJSON(w, http.StatusOK, reads)
 }
@@ -436,7 +436,9 @@ func (s *server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 	if reason != nil {
 		s.storeDisplayTrees(r.Context(), artifact.ID, *reason)
 	}
-	WriteJSON(w, http.StatusCreated, *review)
+	response := *review
+	response.Actor = visibleArtifactActor(r.Context(), artifact.Project, response.Actor)
+	WriteJSON(w, http.StatusCreated, response)
 }
 
 func (s *server) queueApprovalReviews(
@@ -613,7 +615,7 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 	}
 	if settled {
 		return http.StatusOK, approvalRequestResponse{Ask: nil, ArtifactID: artifact.ID, Version: version,
-			Approval:       newArtifactApprovalRead(*artifact.Approval, trees),
+			Approval:       newArtifactApprovalRead(r.Context(), artifact.Project, *artifact.Approval, trees),
 			Coverage:       coverage,
 			CoverageUnread: coverageUnread}, true
 	}
@@ -693,7 +695,7 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 		askAnswer = &read
 	}
 	return status, approvalRequestResponse{Ask: askAnswer, ArtifactID: artifact.ID, Version: version,
-		Approval:       newArtifactApprovalRead(approval, trees),
+		Approval:       newArtifactApprovalRead(r.Context(), artifact.Project, approval, trees),
 		Coverage:       coverage,
 		CoverageUnread: coverageUnread,
 		SpecForm:       formSummary}, true
@@ -1052,5 +1054,6 @@ func (s *server) recordPlanReview(w http.ResponseWriter, r *http.Request, input 
 		return
 	}
 	s.publish(r.Context(), *reviewEvent)
+	review.Actor = visibleArtifactActor(r.Context(), artifact.Project, review.Actor)
 	WriteJSON(w, http.StatusCreated, review)
 }

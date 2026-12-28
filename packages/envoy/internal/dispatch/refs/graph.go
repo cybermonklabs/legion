@@ -454,8 +454,8 @@ type plainKeyEdge struct {
 }
 
 // plainKeyEdges is every plainKeyEdge at the node that query names, whose id is the parameter id. An
-// ask or a comment anchored to a document is none of an artifact's: an anchor has no column of its own,
-// and the view's arms over them answer only the rows that name no node.
+// anchor has no column of its own, so the ids of the rows anchored to a document come from a function
+// that searches the anchor's index as the owner.
 func plainKeyEdges(query Query, id string) []plainKeyEdge {
 	const undated = `null::bigint, null::text`
 	uuidKey := `(select ` + store.CanonicalUUID(id+`::text`) + `)`
@@ -479,14 +479,18 @@ func plainKeyEdges(query Query, id string) []plainKeyEdge {
 		return plainKeyEdge{item.BlockKind(), "part_of", string(item), `select b.node_id, b.` + tables.item + `::text, b.created_at, ` + undated + `
 			from ` + tables.blocks + ` b where b.` + tables.item + ` = ` + uuidKey + ` and ` + itemBlockCurrent}
 	}
+	near, far := `t.from_id`, `t.to_id`
+	if query.Direction == "in" {
+		near, far = far, near
+	}
 	// A row that names no node answers its edge from its own columns, and a row that names one from the
 	// store's current tuple (projectionCarries).
 	stored := func(fromKind, kind, toKind, table, unnamed string) plainKeyEdge {
 		return plainKeyEdge{fromKind, kind, toKind, unnamed + `
 			union all
 			select newest.from_id, newest.to_id, newest.at, newest.legacy_source_seq, null::text
-			from (` + graphstore.CurrentTupleRead(`t.to_id`, `t.from_id, t.to_id, t.at, t.legacy_source_seq, t.asserted`,
-			`t.from_kind = '`+fromKind+`' and t.from_id = `+id+`::text and t.kind = '`+kind+`' and t.to_kind = '`+toKind+`'`) + `
+			from (` + graphstore.CurrentTupleRead(far, `t.from_id, t.to_id, t.at, t.legacy_source_seq, t.asserted`,
+			`t.from_kind = '`+fromKind+`' and `+near+` = `+id+`::text and t.kind = '`+kind+`' and t.to_kind = '`+toKind+`'`) + `
 			) newest
 			where newest.asserted and ` + projectionCarries(table, fromKind, "newest") + `
 			and exists (select 1 from graph_nodes live
@@ -497,6 +501,11 @@ func plainKeyEdges(query Query, id string) []plainKeyEdge {
 			from (select x.id::text as id, `+document+` as document, x.created_at
 				from `+table+` x where x.id = `+uuidKey+` and `+rowNamesNoNode(`x.node_kind`)+` offset 0) x
 			join artifacts a on a.id = x.document`)
+	}
+	anchored := func(fromKind, table, keys string) plainKeyEdge {
+		return stored(fromKind, graphstore.TupleAnchoredTo, graphstore.KindArtifact, table, `select x.id::text, `+id+`::text, x.created_at, `+undated+`
+			from `+table+` x where `+rowNamesNoNode(`x.node_kind`)+` and x.id = any(array(select found.id
+				from public.`+keys+`(array(select a.id from artifacts a where a.ref_key = `+id+`::text)) found))`)
 	}
 	component := func(kind, columns, from, keys string) plainKeyEdge {
 		return plainKeyEdge{"component", kind, "component", `select ` + columns + `
@@ -531,6 +540,12 @@ func plainKeyEdges(query Query, id string) []plainKeyEdge {
 			from issue_component_members m join issue_components c on c.issue_key = m.issue_key
 			where m.project_key = ` + projectKey + ` and m.component_id = ` + componentKey,
 		}}
+	case in && query.Kind == graphstore.KindArtifact:
+		return []plainKeyEdge{
+			// kept for one release: asks-arms
+			anchored(graphstore.KindAsk, "asks", "dispatch_ask_anchor_keys"),
+			anchored(graphstore.KindComment, "comments", "dispatch_comment_anchor_keys"),
+		}
 	case in:
 		return nil
 	case query.Kind == graphstore.KindArtifact:
@@ -1416,7 +1431,8 @@ var _ = declareNodeKind("issue", resolvedKind(loadIssueNodes))
 // loadIssueNodes resolves issue nodes. An issue is made by its creator; its last change is the
 // latest event that wrote its own fields (issue.created, issue.updated, issue.closed: a claim, a
 // deploy notice or a comment is no change of it), by that event's actor. It belongs to its parent
-// issue, which has no versions. Its status is read in the same statement, for TargetNames.
+// issue, which has no versions. That parent can stand in a project the reader may not see, and then
+// the node has none. Its status is read in the same statement, for TargetNames.
 func loadIssueNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, _ nodeScopes, keys []string, nodes map[[2]string]resolvedNode) error {
 	storedJoin, storedColumns := storedNode("issue", "i.key")
 	rows, err := q.Query(ctx, `
@@ -1458,27 +1474,53 @@ func loadIssueNodes(ctx context.Context, q store.Queryer, who model.Actor, _ str
 
 var _ = declareNodeKind("artifact", resolvedKind(loadArtifactNodes))
 
+// loadArtifactNodes resolves artifact nodes. An artifact is made by its creator; its last change
+// is its latest version, by that version's authors. It belongs to its issue, else to the session
+// whose conversation owns it, else (a project document) to no node. A document its delete marked
+// still resolves, as a deleted post does, carrying the row's mark (DeletedAt, DeletedBy): every
+// reference to it and from it stays, and the mark is what tells a reader why its text is not
+// shown. Its name is still the words it is named by, which the delete keeps.
+//
+// The address of a retired document of an issue (artifact_retirements, docs.RetireDocument),
+// `dispatch://KEY/artifact/<slug>` read by its ref_key, resolves to the issue KEY, whose node it
+// answers in the document's place, while the document is not deleted: the document plays no part
+// in its issue any more, and a citation of it stays valid and reaches what took its place, the
+// issue and its reads. Until its restore, a deleted retired document keeps its own address and
+// its deleted mark.
+// The document read by its uuid is the document still, so its versions, its blocks
+// and its own edges stay readable. Whether a document is retired, and its deleted mark, are each
+// read through a lateral join that its limit keeps the planner from flattening, so that each
+// document probes artifact_retirements and artifact_deletions by their primary keys, where an
+// exists in the select list, like a flattened join, is hashed over the whole table once the
+// planner expects enough documents.
+//
+// One artifact is bound as itself, as one block is (blockNodesAddressed): that is what every read
+// of one node asks for - the document a block's address names, read before the block - and an
+// equality on an index each of whose values is one row's (artifacts_ref_key_key for a ref_key,
+// artifacts_pkey for a uuid) is a plan Postgres builds the same whether or not it knows the
+// value, so it keeps one plan for the statement. Bound as an array of one, the plan made for the
+// value in hand, which reads one element, was costed below the generic plan, which reads an array
+// of unknown length as one of ten, so the read of one document was planned again on every
+// execution: 0.5 to 1.0 ms of planning against 0.2 ms to run, over the read-cost corpus (check
+// c-read-cost).
 func loadArtifactNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, byRefKey bool, scopes nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
 	var predicate string
-	var addressed any
-	if byRefKey {
-		if len(ids) == 1 {
-			predicate, addressed = `a.ref_key = $1`, ids[0]
-		} else {
-			predicate, addressed = `a.ref_key = any($1)`, ids
-		}
-	} else if len(ids) == 1 {
-		predicate, addressed = `a.id = (select `+store.CanonicalUUID("$1::text")+`)`, ids[0]
-	} else {
-		predicate, addressed = `a.id = any(array(select `+store.CanonicalUUID("asked.id")+` from unnest($1::text[]) asked(id)))`, ids
+	var addressed any = ids
+	switch {
+	case len(ids) == 1 && byRefKey:
+		predicate, addressed = `a.ref_key = $1`, ids[0]
+	case len(ids) == 1:
+		predicate, addressed = `a.id = `+store.CanonicalUUID(`$1::text`), ids[0]
+	case byRefKey:
+		predicate = `a.ref_key = any($1)`
+	default:
+		predicate = `a.id = any(` + canonicalUUIDArray(`$1`) + `)`
 	}
 	storedJoin, storedColumns := storedNode("artifact", "a.ref_key")
 	rows, err := q.Query(ctx, `
 		select a.id::text, a.ref_key, a.issue_key, coalesce(a.project_key, ''), a.session_id, a.slug, a.name, a.kind, a.is_primary,
 		       a.created_by, a.created_at, latest.authors, latest.created_at, deletion.deleted_at, deletion.deleted_by, `+storedColumns+`, retirement.retired is not null,
-		       case when a.issue_key is not null then `+VisibleKind("issue", "a.issue_key", "$2")+`
-		         when a.session_id is not null then `+visibleSessionParent("a.session_id", "$2")+`
-		         else false end
+		       a.issue_key is not null or a.session_id is null or `+visibleSessionParent("a.session_id", "$2")+`
 		from artifacts a
 		left join lateral (
 			select v.authors, v.created_at from artifact_versions v
@@ -1535,7 +1577,7 @@ func loadArtifactNodes(ctx context.Context, q store.Queryer, who model.Actor, _ 
 		case session != nil:
 			node.Parent = &model.NodeParent{Kind: "session", ID: *session, NamedDocument: noParentDocument()}
 		}
-		projectNodeParent(&node, parentSeen, issueKey == nil || parentSeen)
+		projectNodeParent(&node, parentSeen, true)
 		nodes[[2]string{"artifact", lookup}] = resolvedNode{GraphNode: node, text: name, refKey: refKey}
 	}
 	if err := rows.Err(); err != nil {
@@ -1745,11 +1787,32 @@ func anchorVersion(alias string) string {
 
 var _ = declareNodeKind("ask", resolvedKind(loadAskNodes))
 
+// loadAskNodes resolves ask nodes. An ask is made by its author. Its last change is its own edit
+// (edited_at: its wording, a block ask's settlement, an approval request's version move), by the
+// editor the latest ask.edited event names; an answer or a resolution is no change of it. It
+// belongs to the document it is written on: the one its anchor names, when the anchor's
+// artifact_id casts to a uuid, at the anchored version; a block ask's document, at the version
+// that first held its block when Dispatch knows it (blockFirstVersion); an approval request's
+// document, at the version it named when it opened (written_version); the document that owns it,
+// at the version current when it was written (written_version). An ask written on no document
+// belongs to its issue.
+//
+// An artifact_id that casts to no uuid names no document, so such an anchor falls through to the
+// branch below - the ask's block document, at that branch's version - exactly as an anchor
+// carrying no artifact_id at all does, and as both search arms link the same ask. The version and
+// the document therefore always come from one branch.
+//
+// The edit lookup calls dispatch_ask_event_keys once for the whole list: the events' payloads name
+// the ask in an expression that row security keeps out of an index search.
+//
+// An ask a project document owns carries that document's name beside its node
+// (projectDocumentName), read from the row that gives its reference the document's slug.
+//
+// Its joins to issues and artifacts are lateral probes by key (nodeLoader).
 func loadAskNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, scopes nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
 	anchorArtifact := store.CastableUUID(`k.anchor->>'artifact_id'`)
 	storedJoin, storedColumns := storedNode("ask", "k.id::text")
-	// The type is tested outside the search by id: beside it, it proves the partial index of the asks' events, which
-	// Postgres then reads whole while that index is small.
+	// The type beside the search proves the asks' partial index, which Postgres then reads whole.
 	rows, err := q.Query(ctx, `
 		with edits as materialized (
 			select distinct on (e.payload->>'id') e.payload->>'id' as ask_id, e.payload->'edited_by' as edited_by
@@ -1768,18 +1831,12 @@ func loadAskNodes(ctx context.Context, q store.Queryer, who model.Actor, _ strin
 		         when k.block_artifact_id is not null then case when first.known then first.version end
 		         else k.written_version
 		       end,
-		       `+scopes.column(askNodeScope)+`, `+storedColumns+`,
-		       case when doc.id is not null then `+VisibleKind("artifact", "doc.ref_key", "$2")+`
-		         else `+VisibleKind("issue", "k.issue_key", "$2")+` end,
-		       k.issue_key is null or `+VisibleKind("issue", "k.issue_key", "$2")+`
+		       `+scopes.column(askNodeScope)+`, `+storedColumns+`
 		from asks k
 		left join lateral (select i.project_key from issues i where i.key = k.issue_key limit 1) i on true
+		left join lateral (select a.project_key, a.slug, a.name from artifacts a where a.id = k.artifact_id limit 1) a on true
 		left join lateral (
-			select a.project_key, a.slug, case when `+VisibleKind("artifact", "a.ref_key", "$2")+` then a.name end as name
-			from artifacts a where a.id = k.artifact_id limit 1
-		) a on true
-		left join lateral (
-			select doc.id, doc.ref_key, doc.issue_key, doc.project_key, doc.session_id, doc.slug, doc.kind, doc.is_primary
+			select doc.id, doc.issue_key, doc.project_key, doc.session_id, doc.slug, doc.kind, doc.is_primary
 			from (
 				select case
 				  when `+anchorArtifact+` is not null then `+anchorArtifact+`
@@ -1795,7 +1852,7 @@ func loadAskNodes(ctx context.Context, q store.Queryer, who model.Actor, _ strin
 		left join edits edit on edit.ask_id = k.id::text and k.edited_at is not null
 		`+blockFirstVersion("first", "k.block_artifact_id", "k.block_id")+`
 		`+storedJoin+`
-		where k.id = any(array(select `+store.CanonicalUUID("asked.id")+` from unnest($1::text[]) asked(id))) and (k.issue_key is null or i.project_key is not null)
+		where k.id = any(`+canonicalUUIDArray("$1")+`)
 		  and `+VisibleKind("ask", "k.id::text", "$2"), ids, VisibilityArg(who))
 	if err != nil {
 		return fmt.Errorf("load ask nodes: %w", err)
@@ -1810,9 +1867,8 @@ func loadAskNodes(ctx context.Context, q store.Queryer, who model.Actor, _ strin
 		var document documentParent
 		var version *int
 		var stored StoredNode
-		var parentSeen, issueSeen bool
 		targets := append([]any{&id, &issueKey, &project, &slug, &name, &question, &author, &createdAt, &editedAt, &editedBy}, document.targets()...)
-		if err := rows.Scan(append(targets, &version, &scope, &stored.State, &stored.Visibility, &parentSeen, &issueSeen)...); err != nil {
+		if err := rows.Scan(append(targets, &version, &scope, &stored.State, &stored.Visibility)...); err != nil {
 			return fmt.Errorf("scan ask node: %w", err)
 		}
 		node := model.GraphNode{Kind: "ask", ID: id, IssueKey: issueKey, Project: project, Ref: itemRef("ask", issueKey, project, slug, id)}
@@ -1825,7 +1881,6 @@ func loadAskNodes(ctx context.Context, q store.Queryer, who model.Actor, _ strin
 		if parent := document.parent(); parent != nil {
 			node.Parent, node.ParentVersion = parent, version
 		}
-		projectNodeParent(&node, parentSeen, issueSeen)
 		nodes[[2]string{"ask", id}] = resolvedNode{GraphNode: node, text: question, documentName: projectDocumentName(issueKey, project, slug, name)}
 	}
 	return rows.Err()
@@ -1845,23 +1900,18 @@ func loadCommentNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 		         when c.replies_to_block is not null then `+replyBlockVisible("c.replies_to_block", "$2")+`
 		         when c.reply_to is not null then `+VisibleKind("comment", "c.reply_to::text", "$2")+`
 		         when c.ask_id is not null then `+VisibleKind("ask", "c.ask_id::text", "$2")+`
-		         when doc.id is not null then `+VisibleKind("artifact", "doc.ref_key", "$2")+`
-		         else `+VisibleKind("issue", "c.issue_key", "$2")+` end,
-		       c.issue_key is null or `+VisibleKind("issue", "c.issue_key", "$2")+`
+		         else true end
 		from comments c
 		left join lateral (select i.project_key from issues i where i.key = c.issue_key limit 1) i on true
+		left join lateral (select a.project_key, a.slug, a.name from artifacts a where a.id = c.artifact_id limit 1) a on true
 		left join lateral (
-			select a.project_key, a.slug, case when `+VisibleKind("artifact", "a.ref_key", "$2")+` then a.name end as name
-			from artifacts a where a.id = c.artifact_id limit 1
-		) a on true
-		left join lateral (
-			select doc.id, doc.ref_key, doc.issue_key, doc.project_key, doc.session_id, doc.slug, doc.kind, doc.is_primary
+			select doc.id, doc.issue_key, doc.project_key, doc.session_id, doc.slug, doc.kind, doc.is_primary
 			from (select coalesce((c.anchor->>'artifact_id')::uuid, c.artifact_id) as id offset 0) doc_key
 			join artifacts doc on doc.id = doc_key.id
 			limit 1
 		) doc on true
 		`+storedJoin+`
-		where c.id = any(array(select `+store.CanonicalUUID("asked.id")+` from unnest($1::text[]) asked(id))) and (c.issue_key is null or i.project_key is not null)
+		where c.id = any(`+canonicalUUIDArray("$1")+`)
 		  and `+VisibleKind("comment", "c.id::text", "$2"), ids, VisibilityArg(who))
 	if err != nil {
 		return fmt.Errorf("load comment nodes: %w", err)
@@ -1876,9 +1926,9 @@ func loadCommentNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 		var document documentParent
 		var version *int
 		var stored StoredNode
-		var parentSeen, issueSeen bool
+		var parentSeen bool
 		targets := append([]any{&id, &issueKey, &project, &slug, &name, &body, &author, &createdAt, &editedAt, &deletedAt, &deletedBy, &replyTo, &replyBlock, &askID}, document.targets()...)
-		if err := rows.Scan(append(targets, &version, &scope, &parentScope, &stored.State, &stored.Visibility, &parentSeen, &issueSeen)...); err != nil {
+		if err := rows.Scan(append(targets, &version, &scope, &parentScope, &stored.State, &stored.Visibility, &parentSeen)...); err != nil {
 			return fmt.Errorf("scan comment node: %w", err)
 		}
 		node := model.GraphNode{Kind: "comment", ID: id, IssueKey: issueKey, Project: project, Ref: itemRef("comment", issueKey, project, slug, id), EditedAt: editedAt}
@@ -1903,7 +1953,7 @@ func loadCommentNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 		default:
 			node.Parent = issueParent(issueKey)
 		}
-		projectNodeParent(&node, parentSeen, issueSeen)
+		projectNodeParent(&node, parentSeen, true)
 		nodes[[2]string{"comment", id}] = resolvedNode{GraphNode: node, text: body, documentName: projectDocumentName(issueKey, project, slug, name)}
 	}
 	return rows.Err()
@@ -1911,6 +1961,8 @@ func loadCommentNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 
 var _ = declareNodeKind("message", resolvedKind(loadMessageNodes))
 
+// loadMessageNodes resolves message nodes. A reader can see a reply without the message it answers,
+// and then the node has no parent.
 func loadMessageNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, scopes nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
 	storedJoin, storedColumns := storedNode("message", "m.id::text")
 	rows, err := q.Query(ctx, `
@@ -1920,12 +1972,11 @@ func loadMessageNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 		       case
 		         when m.replies_to_block is not null then `+replyBlockVisible("m.replies_to_block", "$2")+`
 		         when m.in_reply_to is not null then `+VisibleKind("message", "m.in_reply_to::text", "$2")+`
-		         else `+VisibleKind("issue", "m.issue_key", "$2")+` end,
-		       m.issue_key is null or `+VisibleKind("issue", "m.issue_key", "$2")+`
+		         else true end
 		from messages m
 		left join lateral (select i.project_key from issues i where i.key = m.issue_key limit 1) i on true
 		`+storedJoin+`
-		where m.id = any(array(select `+store.CanonicalUUID("asked.id")+` from unnest($1::text[]) asked(id))) and (m.issue_key is null or i.project_key is not null)
+		where m.id = any(`+canonicalUUIDArray("$1")+`)
 		  and `+VisibleKind("message", "m.id::text", "$2"), ids, VisibilityArg(who))
 	if err != nil {
 		return fmt.Errorf("load message nodes: %w", err)
@@ -1938,9 +1989,9 @@ func loadMessageNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 		var createdAt time.Time
 		var editedAt, deletedAt *time.Time
 		var stored StoredNode
-		var parentSeen, issueSeen bool
+		var parentSeen bool
 		if err := rows.Scan(&id, &issueKey, &project, &body, &author, &createdAt, &editedAt, &deletedAt, &deletedBy, &inReplyTo, &replyBlock,
-			&scope, &parentScope, &stored.State, &stored.Visibility, &parentSeen, &issueSeen); err != nil {
+			&scope, &parentScope, &stored.State, &stored.Visibility, &parentSeen); err != nil {
 			return fmt.Errorf("scan message node: %w", err)
 		}
 		node := model.GraphNode{Kind: "message", ID: id, IssueKey: issueKey, Project: project, Ref: itemRef("message", issueKey, project, "", id), EditedAt: editedAt}
@@ -1961,7 +2012,7 @@ func loadMessageNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 		default:
 			node.Parent = issueParent(issueKey)
 		}
-		projectNodeParent(&node, parentSeen, issueSeen)
+		projectNodeParent(&node, parentSeen, true)
 		nodes[[2]string{"message", id}] = resolvedNode{GraphNode: node, text: body}
 	}
 	return rows.Err()

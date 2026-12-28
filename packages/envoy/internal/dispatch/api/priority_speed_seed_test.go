@@ -200,7 +200,7 @@ func seedSpeedCorpus(t *testing.T) speedCorpusShape {
 var speedCountedTables = []string{
 	"access_group_members", "artifacts", "asks", "components", "delivery_rank_issue_revisions", "events",
 	"issue_component_members", "issue_components", "issue_links", "issue_resolved", "issues", "people",
-	"priority_members", "priority_nodes", "priority_tuples", "project_access", "projects",
+	"priority_members", "priority_nodes", "priority_tuples", "project_access", "projects", "session_tuple_marks",
 }
 
 func holdSpeedCorpusStill(t *testing.T, database *store.Store) {

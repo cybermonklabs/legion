@@ -3,9 +3,9 @@ package store
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -43,27 +43,9 @@ func TestDeliverySessionGroupTablesRefuseEveryRequestViewer(t *testing.T) {
 		{name: "unset", unset: true},
 	} {
 		t.Run(viewer.name, func(t *testing.T) {
-			tx := relationshipProbeTransaction(t, database)
-			relationshipSetViewer(t, tx, viewer)
 			for _, table := range []string{"delivery_session_groups", "delivery_session_group_members"} {
-				var count int
-				if err := tx.QueryRow(t.Context(), `select count(*) from `+table).Scan(&count); err != nil || count != 0 {
-					t.Errorf("request read %d rows of %s, want none: %v", count, table, err)
-				}
-			}
-			for _, statement := range []string{
-				`update delivery_session_groups set name = 'Renamed by a request'`,
-				`update delivery_session_group_members set group_id = '00000000-0000-4000-8000-000000000952'`,
-				`update delivery_session_group_members set session_id = 'delivery-replacement'`,
-				`delete from delivery_session_group_members`,
-				`delete from delivery_session_groups`,
-			} {
-				tag, err := tx.Exec(t.Context(), statement)
-				if err != nil {
-					t.Fatalf("%s: %v", statement, err)
-				}
-				if tag.RowsAffected() != 0 {
-					t.Errorf("%s affected %d rows, want none", statement, tag.RowsAffected())
+				for _, fault := range serverTableFaults(t, relationshipProbeTransaction(t, database), table, viewer) {
+					t.Errorf("%s: %s", table, fault)
 				}
 			}
 		})
@@ -79,9 +61,10 @@ func TestDeliverySessionGroupTablesRefuseEveryRequestViewer(t *testing.T) {
 			t.Run(viewer.name+"/insert/"+name, func(t *testing.T) {
 				tx := relationshipProbeTransaction(t, database)
 				graphRelationshipExec(t, tx, `delete from delivery_session_group_members`)
+				graphRelationshipExec(t, tx, `grant insert on delivery_session_groups, delivery_session_group_members to dispatch_app`)
 				relationshipSetViewer(t, tx, viewer)
-				if _, err := tx.Exec(t.Context(), statement); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
-					t.Fatalf("request insert answered %v, want SQLSTATE 42501", err)
+				if _, err := tx.Exec(t.Context(), statement); err == nil || !strings.Contains(err.Error(), policyRefusesRow) {
+					t.Fatalf("with the right to insert, the request answered %v, want the policy's refusal", err)
 				}
 			})
 		}

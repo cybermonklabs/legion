@@ -1,60 +1,19 @@
 kind: Fixed
 body: |-
-  Graph and reference reads protect both endpoints and copied source text. Inherited
-  priorities remain visible while inaccessible source identities are withheld.
-  Going issue lookups keep historical priority reads in a caller transaction or
-  a read-only pool transaction without losing uncommitted caller changes.
-  Projectless item and document lookups honor their stored person parties.
-  Historical message reads retain source identities verified after the content was written.
-  Delivery attribution, merge-bot markers and queue snapshots use their consolidated
-  storage with two-way compatibility writes for rolling releases and rollback.
-  Delivery settings use declared owner operations while operational tables remain
-  hidden from ordinary request SQL. Trigger maintenance preserves permitted writes.
-  Delivery job labels withhold hidden references without changing production matching,
-  job grouping or unrelated response text. The delivery settings answer their configured
-  names as they were typed, so that a save keeps them. A reader who does not see every
-  project gets no time of the last GitHub event and a fixed text for a reconcile error.
-  A graph node answers its parent only to a reader who may see that parent.
-  Constraint pointers check complete canonical placement without disclosing a hidden
-  issue or mistaking its filtered placement for an unplaced catalogue constraint.
-  A keyed `PATCH /api/v2/me/marks/agent/{id}` replays its first mark and unread count, and
-  withholds that answer while a message the count read is no longer readable.
-  Graph-edge reads retain existing dump and named-column reader access without
-  granting those callers the private node-presence helper.
-  Graph and reference writes install their canonical source-lock contract without
-  exposing locked content or changing the request's role and viewer.
-  Session-group tables deny direct request reads and writes while the owner-run
-  timeline reader omits any group containing an inaccessible session.
-  Unset viewer settings admit no session group. Deploy and delivery-settings routes
-  retain their restricted-member refusals. Delivery timeline, measures and pipeline
-  subscriptions refuse restricted members and end when their reader becomes restricted.
-  Removing a delivery record retains its own-word claims and unread protection.
-  Failed reads of observed pull requests back off without exposing the item or
-  starving newly observed work.
-  The GitHub proxy and forward-merge read check current project references before
-  accessing a repository and again after waits. A repository named only by hidden
-  projects answers as one the App is not installed on, without a GitHub request.
-  Limited members can use eligible deployment-owned entries and sources in the shared
-  lens catalogue without gaining writes to it or access to other deployment rows.
-  Event lists, replay and live delivery filter changed references independently of
-  their visible text. Agent credentials without the person scope do not receive
-  their person's own mark events for sessions those credentials cannot read.
-  A repeat of a keyed deploy or issue-scoped graph write is answered from its saved
-  answer only while its caller still sees what that answer names. Recording a deploy
-  on a program that holds a hidden deploy returns a neutral conflict before comparing
-  against stored deploys unless the caller is that row's configured recorder. Block
-  footnotes read a document's live text only for a reader who sees the document. The
-  people and users directories refuse limited members.
-  Stored records of a GitHub repository follow the pull requests that they are about and
-  the projects that use the repository. A reader outside a private project no longer reads
-  the deploys, runs and merge-queue records of a repository that only private projects use,
-  nor those of a pull request that a private issue links or that names one in its own words.
-  A deploy post to such a repository gets the neutral `409 DEPLOY_NOT_NEWEST`, also for a
-  program with no deploy. Each new deploy leaves `deploy.written` on every project that uses
-  the repository, whoever records it. `check.state_changed` leaves out the numbers of pull
-  requests that its reader may not see. A member can close an issue whose production check
-  passed on a deploy that they may not read, and the answer holds no field of that deploy.
-  Dispatch prunes the delivery page's change log also where no delivery settings are saved.
+  Once a project is private, a caller who cannot see it no longer finds it through references, delivery records or repeated writes.
+  A list or a count of references leaves out an item that its reader cannot see, and shows no text copied from it.
+  A limited member can read the references, block links, priorities and lenses of the projects they see, where they got `403 RESTRICTED_MEMBER`.
+  The deploys, runs and merge-queue records of a repository that only hidden projects use are left out, and so are those of a pull request that a hidden issue links.
+  A GitHub read through Dispatch answers for such a repository as for one that the App is not installed on.
+  A deploy post answers `409 DEPLOY_NOT_NEWEST` for such a repository, and for a program with a deploy that the caller cannot see. The configured recorder is exempt.
+  An issue whose production check passed on a hidden deploy can still be closed, and the answer holds no field of that deploy.
+  A caller who does not see every project gets no `last_event_at` from `GET /api/v2/settings/delivery`, and a fixed text in place of `last_error`.
+  A `check.state_changed` event leaves out the pull requests that its reader cannot see.
+  A repeat of a keyed deploy, lens, finding, risk, constraint or pointer gives back the saved answer only while the caller sees what that answer names.
+  A repeat of a keyed `PATCH /api/v2/me/marks/agent/{id}` answers `404` where the caller can no longer read a message that the mark counted, and `409 KEY_COMMITTED` where the mark was made while no project was private.
+
+  Dispatch now prunes the delivery change log also where no delivery settings are saved.
+  Before you start the paused key fill, wait until the oldest row of `delivery_changes` is less than 25 hours old, as the store's README says. A server without a GitHub App key prunes nothing, so there the wait does not end.
 time: 2026-12-25T20:10:00Z
 custom:
   Issue: INFRA-10020

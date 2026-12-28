@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
@@ -146,6 +147,37 @@ func TestAnAgentMarkMadeWhileNothingWasHiddenIsWithheldOnceAProjectIsPrivate(t *
 	}
 }
 
+func TestAnAgentMarkThatWroteNothingIsCommittedOnlyBesideAPrivateProject(t *testing.T) {
+	t.Parallel()
+	for _, private := range []bool{false, true} {
+		t.Run(fmt.Sprintf("private=%t", private), func(t *testing.T) {
+			t.Parallel()
+			rig := newPublicAgentMarkRig(t)
+			if private {
+				hideAProject(t, rig.database)
+			}
+			body := map[string]any{"read_replies": []string{rig.reply}}
+			requireTaken(t, "read the reply", rig.send(t, "reads", body), http.StatusOK)
+			requireTaken(t, "read the same reply again", rig.send(t, "reads-nothing", body), http.StatusOK)
+			if !committedAt(t, rig.database, "reads") {
+				t.Error("the mark that read the reply is not marked committed")
+			}
+			if committed := committedAt(t, rig.database, "reads-nothing"); committed != private {
+				t.Errorf("the mark that wrote nothing is marked committed: %t, want %t", committed, private)
+			}
+			if private {
+				return
+			}
+			loseAnswer(t, rig.database, "reads-nothing")
+			again := rig.send(t, "reads-nothing", body)
+			requireTaken(t, "repeat the mark whose answer was lost", again, http.StatusOK)
+			if replayed(again) {
+				t.Errorf("the repeat answers a stored answer, want a second run: %s", again.Body)
+			}
+		})
+	}
+}
+
 func TestAPinOfABlockThatAnItemNeverHadNamesTheRevision(t *testing.T) {
 	t.Parallel()
 	for _, private := range []bool{false, true} {
@@ -164,16 +196,20 @@ func TestAPinOfABlockThatAnItemNeverHadNamesTheRevision(t *testing.T) {
 			} else {
 				leaveRowsUnfilled(t, database)
 			}
-			for _, item := range []struct{ kind, id, noun string }{
-				{"comment", comment.ID, "block"}, {"ask", ask.ID, "part"}, {"message", message.ID, "block"},
-			} {
-				pinned := url.Values{"to": {"dispatch://" + issue.Key + "/" + item.kind + "/" + item.id + "#b-zz@v1"}}
-				answer := dispatchRequest(t, handler, http.MethodGet, "/api/v1/references?"+pinned.Encode(), nil, "bob")
+			address := func(kind, id string) string { return "dispatch://" + issue.Key + "/" + kind + "/" + id + "#b-zz@v1" }
+			read := func(address string) *httptest.ResponseRecorder {
+				return dispatchRequest(t, handler, http.MethodGet, "/api/v1/references?"+url.Values{"to": {address}}.Encode(), nil, "bob")
+			}
+			for _, item := range []struct{ kind, id, noun string }{{"comment", comment.ID, "block"}, {"ask", ask.ID, "part"}} {
+				answer := read(address(item.kind, item.id))
 				requireTaken(t, "read a block that the "+item.kind+" never had", answer, http.StatusNotFound)
 				if code, text := refusalOf(t, answer); code != "NOT_FOUND" || text != fmt.Sprintf("no %s %q in %s %s%s", item.noun, "zz", item.kind, item.id, at) {
 					t.Errorf("the pin of a block that the %s never had answers %s %q, want NOT_FOUND ending with %q", item.kind, code, text, at)
 				}
 			}
+			// The address of a message's block takes no pin, so it is refused before any row is read.
+			expectRefusal(t, "a pin of a message's block", read(address("message", message.ID)), http.StatusBadRequest, "INVALID_REFERENCE",
+				"pins a block of a message, which records no revisions")
 		})
 	}
 }
@@ -287,6 +323,55 @@ func TestANeedOfAProjectDocumentsTaskNamesThatDocument(t *testing.T) {
 	expectRefusal(t, "a need of a task that no document holds", need("absent"), http.StatusBadRequest, "INVALID_MARKDOWN", "which no document holds")
 }
 
+// eventDifferences names, by id and type, each event that one of two answers holds alone and each member that they hold
+// otherwise. It is empty for answers that list no events.
+func eventDifferences(t *testing.T, unfilled, keyed *httptest.ResponseRecorder) []string {
+	t.Helper()
+	eventsOf := func(answer *httptest.ResponseRecorder) map[int64]map[string]any {
+		rows := json.RawMessage(answer.Body.Bytes())
+		var paged struct {
+			Items json.RawMessage `json:"items"`
+		}
+		if json.Unmarshal(rows, &paged) == nil {
+			rows = paged.Items
+		}
+		var listed []map[string]any
+		if json.Unmarshal(rows, &listed) != nil {
+			return nil
+		}
+		events := map[int64]map[string]any{}
+		for _, event := range listed {
+			id, numbered := event["id"].(float64)
+			if _, typed := event["type"].(string); numbered && typed {
+				events[int64(id)] = event
+			}
+		}
+		return events
+	}
+	without, with := eventsOf(unfilled), eventsOf(keyed)
+	all := maps.Clone(without)
+	if all == nil {
+		all = map[int64]map[string]any{}
+	}
+	maps.Copy(all, with)
+	var differences []string
+	for _, id := range slices.Sorted(maps.Keys(all)) {
+		event := fmt.Sprintf("event %d (%s)", id, all[id]["type"])
+		_, inWithout := without[id]
+		_, inWith := with[id]
+		if inWithout && inWith {
+			differences = memberDifferences(event, without[id], with[id], differences)
+			continue
+		}
+		body, err := json.Marshal(all[id])
+		if err != nil {
+			t.Fatal(err)
+		}
+		differences = append(differences, fmt.Sprintf("%s is only in the answer with keys=%t: %s", event, inWith, cutBody(string(body))))
+	}
+	return differences
+}
+
 // Each GET route answers a full member the same before and after every stored row loses its keys. An answer is compared
 // without the members that its drive names as volatile, each with its reason there.
 func TestEveryReadAnswersRowsWithoutKeysAsWithThem(t *testing.T) {
@@ -341,11 +426,11 @@ func TestEveryReadAnswersRowsWithoutKeysAsWithThem(t *testing.T) {
 	if keyed := countRows(t, world.raw, byKey, driveProject, questions); keyed != 2 {
 		t.Fatalf("%d of the two questions hold the key of %s, want both", keyed, driveProject)
 	}
-	// These reads write on their first request, which would show as a difference between the two passes.
-	world.rig.serve(session.request(t, "/api/v1/whoami"))
-	for _, name := range slices.Sorted(maps.Keys(getWriteDrives)) {
-		world.rig.serve(session.request(t, world.fill(t, getWriteDrives[name].target)))
-	}
+	// The notice of a seeded edit is an event that falls due half a minute later, between two passes on a slow machine.
+	seedExec(t, world.raw, "no notice left to fall due", `delete from document_edit_notices`)
+	// Some reads write on their first request, and so can the work that a server starts with. The first pass lets both
+	// happen, so the two passes after it differ by the keys alone.
+	ask()
 	asked, keyed := ask()
 	leaveRowsUnfilled(t, world.raw)
 	_, unfilled := ask()
@@ -357,7 +442,8 @@ func TestEveryReadAnswersRowsWithoutKeysAsWithThem(t *testing.T) {
 				t.Fatalf("with keys it answers %d %s, want %d", want.Code, cutBody(want.Body.String()), expected)
 			}
 			if difference := allPublicDifference(got, want, drives[key.route].volatile); difference != "" {
-				t.Errorf("without keys (the request store below) and with keys (the baseline below): %s", difference)
+				t.Errorf("without keys (the request store below) and with keys (the baseline below): %s\n%s",
+					difference, strings.Join(eventDifferences(t, got, want), "\n"))
 			}
 			for _, header := range []string{"Cache-Control", "Content-Type", "Link", "Location", "Retry-After"} {
 				if got.Header().Get(header) != want.Header().Get(header) {

@@ -63,13 +63,7 @@ func issueAncestors(ctx context.Context, q store.Queryer, issue model.Issue) ([]
 	if issue.Parent == nil {
 		return []string{}, nil
 	}
-	var ancestors []string
-	err := store.AsOwnerIn(ctx, q, store.OwnerRecordsIssueWrites, func(owner store.Queryer) error {
-		var err error
-		ancestors, err = refs.IssueAncestors(ctx, owner, issue.Key)
-		return err
-	})
-	return ancestors, err
+	return refs.IssueAncestors(ctx, q, issue.Key)
 }
 
 func newIssueEventPayload(ctx context.Context, tx pgx.Tx, issue model.Issue, changes model.ReferenceChanges, changed []string) (model.IssueEventPayload, error) {
@@ -98,7 +92,7 @@ func (s *server) ownerIssueRead(ctx context.Context, q store.Queryer, issue mode
 	var recorded model.Issue
 	err := store.AsOwnerIn(ctx, q, store.OwnerRecordsIssueWrites, func(q store.Queryer) error {
 		var err error
-		recorded, _, err = loadIssueRowWithLinks(ctx, q, issueWriteRowStatement, issue.Key)
+		recorded, err = s.loadIssue(ctx, q, issue.Key)
 		return err
 	})
 	recorded.LastSeq = issue.LastSeq
@@ -109,23 +103,35 @@ func (s *server) queueIssueChangeEvent(ledger *docs.Ledger, kind string, actor m
 	return s.queueLoggedEvent(ledger, issueOwner(payload.Key).event(kind, actor, payload), logins, "", "")
 }
 
-func (s *server) queueChildStatusEvent(ctx context.Context, ledger *docs.Ledger, actor model.Actor, previousStatus string, after model.Issue) (*model.Event, error) {
-	return s.queueDerivedIssueEvent(ctx, ledger, issueOwner(*after.Parent).event(contracts.DispatchChildStatus, actor, map[string]any{
+func (s *server) queueChildStatusEvent(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, actor model.Actor, previousStatus string, after model.Issue) (*model.Event, error) {
+	return s.queueDerivedIssueEvent(ctx, tx, ledger, issueOwner(*after.Parent).event(contracts.DispatchChildStatus, actor, map[string]any{
 		contracts.DispatchChildKeyField: after.Key, "from": previousStatus, "to": after.Status,
 	}))
 }
 
-func (s *server) queueDerivedIssueEvent(ctx context.Context, ledger *docs.Ledger, event model.Event) (*model.Event, error) {
-	if projectSeen(ctx)(legionProjectOf(*event.IssueKey)) {
-		return s.queueEvent(ledger, event)
+func (s *server) queueDerivedIssueEvent(ctx context.Context, q store.Queryer, ledger *docs.Ledger, event model.Event) (*model.Event, error) {
+	visible := false
+	if payload, ok := event.Payload.(model.IssueEventPayload); ok {
+		visible = projectSeen(ctx)(payload.Project)
+	} else {
+		seen, err := seenIssueKeys(ctx, q, []string{*event.IssueKey})
+		if err != nil {
+			return nil, err
+		}
+		visible = len(seen) != 0
 	}
-	return nil, ledger.Queue(func(b *store.WriteBatch) error {
+	appended := new(model.Event)
+	err := ledger.Queue(func(b *store.WriteBatch) error {
 		var err error
 		store.QueueAsOwner(b, store.OwnerDerivesIssueEvents, func(b *store.WriteBatch) {
-			err = s.deps.Events.QueueAppend(b, event, func(model.Event) {})
+			err = s.deps.Events.QueueAppend(b, event, func(written model.Event) { *appended = written })
 		})
 		return err
 	})
+	if err != nil || !visible {
+		return nil, err
+	}
+	return appended, nil
 }
 
 func issueEdgeChanges(ctx context.Context, q store.Queryer, before, after model.Issue, retitled bool) (model.ReferenceChanges, error) {

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
@@ -165,7 +166,9 @@ func explainDismissedNarrowing(t *testing.T, shape *dismissedScaleShape, name st
 		{"Reply", myRepliesDismissedPageQuery},
 		{"Agent", myAgentDismissedRowsQuery},
 	} {
-		index := slices.IndexFunc(sent, func(statement dismissedScaleSent) bool { return statement.sql == arm.sql })
+		index := slices.IndexFunc(sent, func(statement dismissedScaleSent) bool {
+			return statement.sql == arm.sql || statement.sql == refs.ReadPastHiddenParents(arm.sql)
+		})
 		if index == -1 {
 			t.Fatalf("%s did not send the %s page statement", name, arm.name)
 		}

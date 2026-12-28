@@ -11,7 +11,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		OwnerRules: []store.OwnerRule{store.OwnerReadsGoingRunGrant},
+		OwnerRules: []store.OwnerRule{store.OwnerReadsGoingRunGrant, store.OwnerWalksIssueTree, store.OwnerReadsIssueInheritance},
 		Method:     http.MethodPut, Pattern: "/going-runs/{id}/plan-review", Auth: authSignIn, Versions: onlyV2,
 		Sight:       sightOwn,
 		Description: "Approve or reject the displayed version of your run's plan with your current sign-in. Approval runs only rows sent with tick: true and skips rows that need an omitted change. If a value changed, the same run waits for review again without its previous lease.",

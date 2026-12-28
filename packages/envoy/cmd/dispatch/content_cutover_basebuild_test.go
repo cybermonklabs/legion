@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"net"
 	"net/http"
@@ -35,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -73,7 +75,62 @@ type contentCutoverObservation struct {
 	Reads   map[string]int
 }
 
+// contentCutoverSeed is a database of rows and the requests to compare on clones of it.
+type contentCutoverSeed struct {
+	built      storetest.Built
+	fixture    *contentCutoverFixture
+	sockets    bool
+	mainSchema bool // the main build made the schema, so the candidate migrates stored rows
+}
+
+type contentCutoverState struct {
+	private bool // projects are private that the caller does not see
+	filled  bool // every stored row has its keys; otherwise the key fill waits, as after the migration of a stored database
+}
+
+func (state contentCutoverState) String() string {
+	name := "all-public"
+	if state.private {
+		name = "unrelated-private-project"
+	}
+	if !state.filled {
+		name += "-keys-owed"
+	}
+	return name
+}
+
+type contentCutoverSeeds struct {
+	builds             *namedBuildRun
+	checkout           sourceCheckout
+	head               string
+	standalone, census contentCutoverSeed
+}
+
+// TestTheContentCutoverMatchesTheMainBuild compares the two builds while every stored row has its keys, with every
+// project public and then beside private projects that the caller does not see.
 func TestTheContentCutoverMatchesTheMainBuild(t *testing.T) {
+	seeds := prepareContentCutover(t)
+	for _, seed := range []contentCutoverSeed{seeds.standalone, seeds.census} {
+		for _, private := range []bool{false, true} {
+			contentCutoverCompareClones(t, seeds.builds, seed, contentCutoverState{private: private, filled: true})
+		}
+	}
+	seeds.checkout.requireTree(t, seeds.head, "after the content comparison")
+}
+
+// TestTheContentCutoverMatchesTheMainBuildOnTheDayOfTheRelease compares the two builds on the database that a release
+// meets: rows at the main build's own schema, which the candidate migrates and which have no keys while the key fill
+// waits for an operator. No project can be private then.
+func TestTheContentCutoverMatchesTheMainBuildOnTheDayOfTheRelease(t *testing.T) {
+	seeds := prepareContentCutover(t)
+	for _, seed := range []contentCutoverSeed{seeds.standalone, contentCutoverAtMainSchema(t, seeds.standalone, seeds.census)} {
+		contentCutoverCompareClones(t, seeds.builds, seed, contentCutoverState{})
+	}
+	seeds.checkout.requireTree(t, seeds.head, "after the content comparison")
+}
+
+func prepareContentCutover(t *testing.T) contentCutoverSeeds {
+	t.Helper()
 	if checkout := os.Getenv("CONTENT_CUTOVER_SOURCE_CHECKOUT"); checkout != "" {
 		here, err := os.Getwd()
 		if err != nil {
@@ -108,31 +165,187 @@ func TestTheContentCutoverMatchesTheMainBuild(t *testing.T) {
 	}
 
 	listener := contentCutoverListener(t)
-	var standalone contentCutoverFixture
-	seed := storetest.Built{
-		Key:  t.Name() + "/main-seeded/" + base.Commit,
-		From: storetest.Template1,
-		Build: func(ctx context.Context, databaseURL string) error {
-			process := builds.start(t, baselineBuild, databaseURL, dispatchOptions{Env: map[string]string{"ENVOY_URL": listener.URL}})
-			defer stopProcess(t, process)
-			standalone = seedContentCutover(t, process, databaseURL)
-			standalone.Env["ENVOY_URL"] = listener.URL
-			return nil
-		},
+	standalone := &contentCutoverFixture{}
+	census := &contentCutoverFixture{}
+	return contentCutoverSeeds{
+		builds: builds, checkout: checkout, head: head.Commit,
+		standalone: contentCutoverSeed{fixture: standalone, sockets: true, mainSchema: true, built: storetest.Built{
+			Key:  t.Name() + "/main-seeded/" + base.Commit,
+			From: storetest.Template1,
+			Build: func(ctx context.Context, databaseURL string) error {
+				process := builds.start(t, baselineBuild, databaseURL, dispatchOptions{Env: map[string]string{"ENVOY_URL": listener.URL}})
+				defer stopProcess(t, process)
+				*standalone = seedContentCutover(t, process, databaseURL)
+				standalone.Env["ENVOY_URL"] = listener.URL
+				return nil
+			},
+		}},
+		census: contentCutoverSeed{fixture: census, built: storetest.Built{
+			Key:  t.Name() + "/mounted-census/" + head.Commit,
+			From: storetest.Template1,
+			Build: func(ctx context.Context, databaseURL string) error {
+				*census = contentCutoverLoadFixture(t, fixtureURL, databaseURL)
+				return nil
+			},
+		}},
 	}
-	contentCutoverCompareClones(t, builds, seed, &standalone, true)
+}
 
-	var census contentCutoverFixture
-	full := storetest.Built{
-		Key:  t.Name() + "/mounted-census/" + head.Commit,
-		From: storetest.Template1,
+func contentCutoverConnect(ctx context.Context, databaseURL string, work func(*pgx.Conn) error) error {
+	connection, err := pgx.Connect(ctx, databaseURL)
+	if err != nil {
+		return err
+	}
+	defer connection.Close(context.Background())
+	return work(connection)
+}
+
+// contentCutoverFilled is a database of the main build after the candidate's migrations and after the key fill.
+func contentCutoverFilled(from storetest.Built) storetest.Built {
+	return storetest.Built{
+		Key:  from.Key + "/filled",
+		From: &from,
 		Build: func(ctx context.Context, databaseURL string) error {
-			census = contentCutoverLoadFixture(t, fixtureURL, databaseURL)
-			return nil
+			database, err := store.Open(ctx, databaseURL, store.WithPoolBudget(store.MinBudget()))
+			if err != nil {
+				return err
+			}
+			defer database.Pool.Close()
+			if err := database.Migrate(ctx); err != nil {
+				return fmt.Errorf("run the candidate's migrations on the main build's rows: %w", err)
+			}
+			if _, err := database.Pool.Exec(ctx, `update key_fill_control set paused = false`); err != nil {
+				return fmt.Errorf("start the key fill: %w", err)
+			}
+			return database.FillKeys(ctx, slog.New(slog.DiscardHandler))
 		},
 	}
-	contentCutoverCompareClones(t, builds, full, &census, false)
-	checkout.requireTree(t, head.Commit, "after the content comparison")
+}
+
+// contentCutoverAtMainSchema is the census in a database whose schema the main build made, so each row holds only what
+// that build can store.
+func contentCutoverAtMainSchema(t *testing.T, standalone, census contentCutoverSeed) contentCutoverSeed {
+	t.Helper()
+	source := storetest.OpenBuilt(t, census.built)
+	sourceURL := source.Pool.Config().ConnString()
+	source.Pool.Close()
+	return contentCutoverSeed{fixture: census.fixture, mainSchema: true, built: storetest.Built{
+		Key:  census.built.Key + "/at-the-main-schema",
+		From: &standalone.built,
+		Build: func(ctx context.Context, databaseURL string) error {
+			return contentCutoverConnect(ctx, sourceURL, func(from *pgx.Conn) error {
+				return contentCutoverConnect(ctx, databaseURL, func(to *pgx.Conn) error {
+					return contentCutoverReplaceRows(ctx, from, to)
+				})
+			})
+		},
+	}}
+}
+
+func contentCutoverColumns(ctx context.Context, connection *pgx.Conn) (map[string][]string, error) {
+	rows, err := connection.Query(ctx, `
+		select c.oid::regclass::text, array_agg(quote_ident(a.attname) order by a.attnum)
+		  from pg_class c
+		  join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped and a.attgenerated = ''
+		 where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p') and not c.relispartition
+		   and c.relname <> 'schema_migrations'
+		 group by c.oid`)
+	if err != nil {
+		return nil, fmt.Errorf("list the tables to copy: %w", err)
+	}
+	tables := map[string][]string{}
+	var table string
+	var columns []string
+	if _, err := pgx.ForEachRow(rows, []any{&table, &columns}, func() error {
+		tables[table] = slices.Clone(columns)
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("list the tables to copy: %w", err)
+	}
+	return tables, nil
+}
+
+// contentCutoverReplaceRows gives each table of to the rows that from holds, in the columns that both have.
+// session_replication_role stops every trigger and foreign key but those that fire in each session, and those would
+// store marks beside the copied ones.
+func contentCutoverReplaceRows(ctx context.Context, from, to *pgx.Conn) error {
+	held, err := contentCutoverColumns(ctx, from)
+	if err != nil {
+		return err
+	}
+	taken, err := contentCutoverColumns(ctx, to)
+	if err != nil {
+		return err
+	}
+	tables := slices.Sorted(maps.Keys(taken))
+	return pgx.BeginFunc(ctx, to, func(tx pgx.Tx) error {
+		var disable, enable string
+		if err := tx.QueryRow(ctx, `
+			select string_agg(format('alter table %s disable trigger %I', tgrelid::regclass, tgname), '; '),
+			       string_agg(format('alter table %s enable %s trigger %I', tgrelid::regclass,
+			         case tgenabled when 'A' then 'always' else 'replica' end, tgname), '; ')
+			  from pg_trigger
+			 where not tgisinternal and tgparentid = 0 and tgenabled in ('A', 'R')`).Scan(&disable, &enable); err != nil {
+			return fmt.Errorf("read the triggers that fire in each session: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `set local session_replication_role = replica; `+disable+`; truncate table `+strings.Join(tables, ", ")); err != nil {
+			return fmt.Errorf("empty the main build's tables: %w", err)
+		}
+		for _, table := range tables {
+			shared := slices.DeleteFunc(taken[table], func(column string) bool { return !slices.Contains(held[table], column) })
+			if len(shared) == 0 {
+				continue
+			}
+			columns := strings.Join(shared, ", ")
+			var rows bytes.Buffer
+			if _, err := from.PgConn().CopyTo(ctx, &rows, `copy (select `+columns+` from `+table+`) to stdout`); err != nil {
+				return fmt.Errorf("read the rows of %s: %w", table, err)
+			}
+			if _, err := to.PgConn().CopyFrom(ctx, &rows, `copy `+table+` (`+columns+`) from stdin`); err != nil {
+				return fmt.Errorf("store the rows of %s at the main build's schema: %w", table, err)
+			}
+		}
+		var sequences []string
+		var values []int64
+		if err := from.QueryRow(ctx, `
+			select array_agg(format('%I.%I', schemaname, sequencename) order by sequencename), array_agg(last_value order by sequencename)
+			  from pg_sequences where schemaname = 'public' and last_value is not null`).Scan(&sequences, &values); err != nil {
+			return fmt.Errorf("read the sequences: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `
+			select setval(name::regclass, value) from unnest($1::text[], $2::bigint[]) sequences (name, value)
+			 where to_regclass(name) is not null`, sequences, values); err != nil {
+			return fmt.Errorf("set the sequences: %w", err)
+		}
+		_, err := tx.Exec(ctx, enable)
+		return err
+	})
+}
+
+// requireContentCutoverKeysOwed fails unless the candidate served rows without keys while the key fill waited.
+func requireContentCutoverKeysOwed(t *testing.T, databaseURL string) {
+	t.Helper()
+	if err := contentCutoverConnect(t.Context(), databaseURL, func(connection *pgx.Conn) error {
+		var paused bool
+		if err := connection.QueryRow(t.Context(), `select paused from key_fill_control`).Scan(&paused); err != nil {
+			return err
+		}
+		if !paused {
+			t.Error("the key fill runs after the migration of stored rows, want it to wait")
+		}
+		for table, key := range map[string]string{"artifact_versions": "project_key", "asks": "project_key", "comments": "project_key", "events": "subject_project", "messages": "project_key"} {
+			var owed int
+			if err := connection.QueryRow(t.Context(), `select count(*) from `+table+` where `+key+` is null`).Scan(&owed); err != nil {
+				return err
+			}
+			if owed == 0 {
+				t.Errorf("no row of %s is without its key, so the comparison met none", table)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("read the keys that the candidate's database owes: %v", err)
+	}
 }
 
 func contentCutoverStartFixture(t *testing.T) {
@@ -291,22 +504,15 @@ func contentCutoverRequireCensus(t *testing.T, fixture contentCutoverFixture) {
 	t.Logf("mounted content census: %d routes, %d behavioral cases", len(fixture.Routes), len(fixture.Cases))
 }
 
-func contentCutoverCompareClones(t *testing.T, builds *namedBuildRun, seed storetest.Built, fixture *contentCutoverFixture, sockets bool) {
+func contentCutoverCompareClones(t *testing.T, builds *namedBuildRun, seed contentCutoverSeed, state contentCutoverState) {
 	t.Helper()
-	for _, private := range []bool{false, true} {
-		state := "all-public"
-		stateSeed := seed
-		if private {
-			state = "unrelated-private-project"
-			stateSeed = storetest.Built{
-				Key:  seed.Key + "/unrelated-private",
-				From: &seed,
-				Build: func(ctx context.Context, databaseURL string) error {
-					connection, err := pgx.Connect(ctx, databaseURL)
-					if err != nil {
-						return err
-					}
-					defer connection.Close(context.Background())
+	stateSeed := seed.built
+	if state.private {
+		stateSeed = storetest.Built{
+			Key:  seed.built.Key + "/unrelated-private",
+			From: &seed.built,
+			Build: func(ctx context.Context, databaseURL string) error {
+				return contentCutoverConnect(ctx, databaseURL, func(connection *pgx.Conn) error {
 					if _, err := connection.Exec(ctx, `
 						insert into people (email, member_kind) values ('cutover-other@example.com', 'full') on conflict do nothing;
 						insert into projects (key, name, default_assignee, owner, visibility)
@@ -314,36 +520,43 @@ func contentCutoverCompareClones(t *testing.T, builds *namedBuildRun, seed store
 					`); err != nil {
 						return fmt.Errorf("seed the unrelated private project: %w", err)
 					}
-					if sockets {
+					if seed.sockets {
 						if _, err := connection.Exec(ctx, `update projects set owner = 'cutover-other@example.com', visibility = 'private' where key = 'CUTPRIVATE'`); err != nil {
 							return fmt.Errorf("hide the parent-write target: %w", err)
 						}
 					}
 					return nil
-				},
-			}
+				})
+			},
 		}
-		var baseline contentCutoverObservation
-		for _, role := range []buildRole{baselineBuild, headBuild} {
-			database := storetest.OpenBuilt(t, stateSeed)
-			databaseURL := database.Pool.Config().ConnString()
-			database.Pool.Close()
-			drives := slices.Clone(fixture.Cases)
-			if sockets && private {
-				drives = append(drives, contentCutoverHiddenWrites(fixture.Values)...)
-			}
-			observation := contentCutoverRun(t, builds, role, databaseURL, *fixture, drives, sockets)
-			if role == baselineBuild {
-				baseline = observation
-				continue
-			}
-			for index, drive := range drives {
-				contentCutoverSameAnswer(t, state+"/"+drive.Name, drive, baseline.Answers[index], observation.Answers[index])
-			}
-			if !reflect.DeepEqual(baseline.Frames, observation.Frames) || !slices.Equal(baseline.Room, observation.Room) || !maps.Equal(baseline.Reads, observation.Reads) {
-				t.Errorf("%s socket behavior differs: main frames=%s room=%q reads=%v; candidate frames=%s room=%q reads=%v", state,
-					baseline.Frames, baseline.Room, baseline.Reads, observation.Frames, observation.Room, observation.Reads)
-			}
+	}
+	var baseline contentCutoverObservation
+	for _, role := range []buildRole{baselineBuild, headBuild} {
+		opened := stateSeed
+		if role == headBuild && state.filled && seed.mainSchema {
+			opened = contentCutoverFilled(stateSeed)
+		}
+		database := storetest.OpenBuilt(t, opened)
+		databaseURL := database.Pool.Config().ConnString()
+		database.Pool.Close()
+		drives := slices.Clone(seed.fixture.Cases)
+		if seed.sockets && state.private {
+			drives = append(drives, contentCutoverHiddenWrites(seed.fixture.Values)...)
+		}
+		observation := contentCutoverRun(t, builds, role, databaseURL, *seed.fixture, drives, seed.sockets)
+		if role == baselineBuild {
+			baseline = observation
+			continue
+		}
+		for index, drive := range drives {
+			contentCutoverSameAnswer(t, state.String()+"/"+drive.Name, drive, baseline.Answers[index], observation.Answers[index])
+		}
+		if !reflect.DeepEqual(baseline.Frames, observation.Frames) || !slices.Equal(baseline.Room, observation.Room) || !maps.Equal(baseline.Reads, observation.Reads) {
+			t.Errorf("%s socket behavior differs: main frames=%s room=%q reads=%v; candidate frames=%s room=%q reads=%v", state,
+				baseline.Frames, baseline.Room, baseline.Reads, observation.Frames, observation.Room, observation.Reads)
+		}
+		if !state.filled {
+			requireContentCutoverKeysOwed(t, databaseURL)
 		}
 	}
 }
@@ -876,14 +1089,31 @@ func seedContentCutover(t *testing.T, process *dispatchProcess, databaseURL stri
 		fixture.Cases = append(fixture.Cases, contentCutoverCase{Name: path, Route: "GET " + strings.Split(path, "?")[0], Method: http.MethodGet, Path: path,
 			Status: http.StatusOK, Volatile: []string{"took_ms", "search_id"}, Keyword: true})
 	}
+	fixture.Cases = append(fixture.Cases, contentCutoverRunsAbout("CUT-999999")...)
 	for _, drive := range fixture.Cases {
 		fixture.Routes = append(fixture.Routes, drive.Route)
 	}
 	return fixture
 }
 
-func contentCutoverHiddenWrites(values map[string]string) []contentCutoverCase {
+// contentCutoverRunsAbout starts a command bar run from the page of each issue and reads it back. The server records the
+// issue that a page names without looking it up, so an issue that does not exist or that the caller cannot see stops no
+// run.
+func contentCutoverRunsAbout(issues ...string) []contentCutoverCase {
 	var drives []contentCutoverCase
+	for _, issue := range issues {
+		run := "run_" + issue
+		drives = append(drives, contentCutoverCase{Name: "a run from the page of " + issue, Route: "POST /api/v2/going-runs", Method: http.MethodPost, Path: "/api/v2/going-runs",
+			Body: `{"words":"Which way now?","context":{"path":"/issues/` + issue + `","issue":"` + issue + `"}}`, Status: http.StatusCreated,
+			Volatile: []string{"created_at"}, Capture: map[string]string{run: "id"}},
+			contentCutoverCase{Name: "the run from the page of " + issue + ", read back", Route: "GET /api/v2/going-runs/{id}", Method: http.MethodGet,
+				Path: "/api/v2/going-runs/${" + run + "}", Status: http.StatusOK, Volatile: []string{"created_at"}})
+	}
+	return drives
+}
+
+func contentCutoverHiddenWrites(values map[string]string) []contentCutoverCase {
+	drives := contentCutoverRunsAbout(values["hidden"], "CUTPRIVATE-999999")
 	for _, version := range []string{"1", "2"} {
 		for _, collection := range []string{"comments", "messages", "asks", "artifacts"} {
 			for _, body := range []string{"{", `{}`, `{"body":"must not be stored","question":"must not be stored","name":"hidden-write.md","content":"must not be stored"}`} {

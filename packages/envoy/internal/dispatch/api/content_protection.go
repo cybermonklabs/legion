@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"slices"
 	"sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -35,8 +36,41 @@ func collectContentProtection(ctx context.Context, source displaymodel.SearchPro
 	CollectContentProtection(ctx, source)
 }
 
+func copiesContent(ctx context.Context) bool {
+	_, copying := ctx.Value(contentProtectionKey{}).(*contentProtection)
+	return copying
+}
+
+func collectIssueKeys(ctx context.Context, keys ...string) {
+	for _, key := range keys {
+		project := legionProjectOf(key)
+		collectContentProtection(ctx, displaymodel.SearchProtection{Project: &project})
+	}
+}
+
 func (c *contentProtection) take() goingCopyProtection {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.copied
+}
+
+// fill gives the sources collected so far their keys. It leaves out, and answers, each session that has no row even
+// then: nothing says who may read its title, and no later try would find more.
+func (c *contentProtection) fill(ctx context.Context, s *server) ([]string, error) {
+	copied := c.take()
+	if err := s.fillGoingSources(ctx, &copied); err != nil {
+		return nil, err
+	}
+	var unknown []string
+	copied.unfilled = slices.DeleteFunc(copied.unfilled, func(source displaymodel.SearchProtection) bool {
+		if source.Table != "agent_sessions" {
+			return false
+		}
+		unknown = append(unknown, source.ID)
+		return true
+	})
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.copied = copied
+	return unknown, nil
 }

@@ -49,20 +49,31 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	replyToAskAs(t, rig.handler, issueKey, askID, expertPressSession, unshownText("I **checked** the sample."))
 	replyToAskAs(t, rig.handler, issueKey, askID, "s2", unshownText("I **checked** it too."))
 
-	const timeoutBookkeepingStatements = 3
+	rig.openRequestConnections(t)
+
+	const (
+		timeoutBookkeepingStatements = 3
+		// A snapshot resolves its viewer inside itself, then takes on what it resolved in a trip of its own.
+		snapshotViewerStatements = 1
+		snapshotViewerRoundTrips = 2
+		// The graph rows that the server derives from an answer, and the compaction that an edited document
+		// owes, are written as the tables' owner, each by a statement of its own in the write's batch.
+		derivedGraphStatement   = 1
+		owedCompactionStatement = 1
+	)
 	rig.wantStatements = map[string]int{
 		"cookie-get-ask":             13 + timeoutBookkeepingStatements,
 		"bearer-get-ask":             11 + timeoutBookkeepingStatements,
 		expertPressColdComments:      6,
-		expertPressKeptComments:      9,
-		"cookie-post-answer":         36 + 4*timeoutBookkeepingStatements,
+		expertPressKeptComments:      9 + snapshotViewerStatements,
+		"cookie-post-answer":         36 + 4*timeoutBookkeepingStatements + derivedGraphStatement,
 		"cookie-post-comment":        35 + 4*timeoutBookkeepingStatements,
 		expertPressSendName:          24 + 2*timeoutBookkeepingStatements,
-		expertPressBlockAnswer:       50 + 6*timeoutBookkeepingStatements,
-		expertPressBlockAnswerChange: 56 + 6*timeoutBookkeepingStatements,
+		expertPressBlockAnswer:       50 + 6*timeoutBookkeepingStatements + derivedGraphStatement + owedCompactionStatement,
+		expertPressBlockAnswerChange: 56 + 6*timeoutBookkeepingStatements + derivedGraphStatement + owedCompactionStatement,
 		expertPressAskReply:          37 + 4*timeoutBookkeepingStatements,
-		meInboxCookieList:            10,
-		meInboxCookieListNoTrees:     10,
+		meInboxCookieList:            9 + snapshotViewerStatements,
+		meInboxCookieListNoTrees:     9 + snapshotViewerStatements,
 		meInboxCookieCounts:          4,
 		meInboxCookieCountsNoTrees:   4,
 	}
@@ -70,15 +81,15 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		"cookie-get-ask":             11,
 		"bearer-get-ask":             9,
 		expertPressColdComments:      6,
-		expertPressKeptComments:      9,
+		expertPressKeptComments:      9 + snapshotViewerRoundTrips,
 		"cookie-post-answer":         12,
 		"cookie-post-comment":        11,
 		expertPressSendName:          10,
 		expertPressBlockAnswer:       17,
 		expertPressBlockAnswerChange: 21,
 		expertPressAskReply:          12,
-		meInboxCookieList:            10,
-		meInboxCookieListNoTrees:     10,
+		meInboxCookieList:            9 + snapshotViewerRoundTrips,
+		meInboxCookieListNoTrees:     9 + snapshotViewerRoundTrips,
 		meInboxCookieCounts:          4,
 		meInboxCookieCountsNoTrees:   4,
 	}
@@ -299,6 +310,7 @@ func (rig *expertPressRig) settle(t *testing.T, artifactID string) {
 
 type expertPressRig struct {
 	database  *store.Store
+	requests  *store.Store
 	handler   http.Handler
 	documents *docs.Service
 	cookie    *http.Cookie
@@ -353,7 +365,26 @@ func newExpertPressRig(t *testing.T, database *store.Store, sessionsJSON string)
 	if rig.documents, ok = deps.Docs.(*docs.Service); !ok {
 		t.Fatalf("the test server's document service is a %T, want *docs.Service", deps.Docs)
 	}
+	rig.requests = served.deps.Store
 	return rig
+}
+
+func (rig *expertPressRig) openRequestConnections(t *testing.T) {
+	t.Helper()
+	ctx := store.WithViewer(t.Context(), store.Viewer{})
+	held := make([]pgx.Tx, rig.requests.Pool.Config().MaxConns)
+	for index := range held {
+		tx, err := rig.requests.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("open request connection %d of %d: %v", index+1, len(held), err)
+		}
+		held[index] = tx
+	}
+	for index, tx := range held {
+		if err := tx.Rollback(ctx); err != nil {
+			t.Fatalf("give request connection %d of %d back: %v", index+1, len(held), err)
+		}
+	}
 }
 
 func (rig *expertPressRig) signedIn() http.Handler {
@@ -550,7 +581,9 @@ func (expertPressTracer) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data
 func (expertPressTracer) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	if trace := expertPressTraceOf(ctx); trace != nil {
 		span := expertPressSpan{trace: trace, start: time.Now()}
-		ctx = trace.statementCounter.TraceBatchStart(ctx, conn, data)
+		// The statements that give a request its role and viewer travel in the round trip of the statement they serve.
+		callers, _ := store.CallersStatements(data.Batch)
+		ctx = trace.statementCounter.TraceBatchStart(ctx, conn, pgx.TraceBatchStartData{Batch: &pgx.Batch{QueuedQueries: callers}})
 		return context.WithValue(ctx, expertPressBatch, span)
 	}
 	return ctx

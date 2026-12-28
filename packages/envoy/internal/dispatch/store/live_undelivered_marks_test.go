@@ -17,8 +17,8 @@ func TestUndeliveredMarksRepairAfterTheIdentityFillFinished(t *testing.T) {
 	first := seedLiveNote(t, database)
 	var second int64
 	if err := database.Pool.QueryRow(ctx, `insert into events
-		(issue_key, type, actor, payload, notify, seq, copied_project_keys, copied_reader_people)
-		values ('HOME-1', 'comment.created', '{"kind":"user","id":"carol"}', '{}', false, 2, '{SOURCE}', '{carol}')
+		(issue_key, type, actor, payload, notify, seq, copied_project_keys)
+		values ('HOME-1', 'comment.created', '{"kind":"user","id":"carol"}', '{}', false, 2, '{SOURCE}')
 		returning id`).Scan(&second); err != nil {
 		t.Fatal(err)
 	}
@@ -26,8 +26,8 @@ func TestUndeliveredMarksRepairAfterTheIdentityFillFinished(t *testing.T) {
 		(event_id, role, issue_key, event_type, keeps, reason, window_opened_at)
 		values ($1, 'reviewer', 'HOME-1', 'comment.created', 1, 'expired', now())`, second)
 	const message = "61616161-6161-4161-8161-616161616161"
-	changeRow(t, database, `insert into messages (id, issue_key, author, body, copied_project_keys, copied_reader_people)
-		values ($1, 'HOME-1', '{"kind":"system","id":"dispatch-outbox"}', 'earlier summary', '{MOVED}', '{carol}')`, message)
+	changeRow(t, database, `insert into messages (id, issue_key, author, body, copied_project_keys)
+		values ($1, 'HOME-1', '{"kind":"system","id":"dispatch-outbox"}', 'earlier summary', '{MOVED}')`, message)
 	changeRow(t, database, `insert into messages (issue_key, author, body)
 		values ('HOME-1', '{"kind":"user","id":"carol"}', 'ordinary positive control')`)
 	if err := database.FillKeys(ctx, discardLog); err != nil {
@@ -58,8 +58,7 @@ func TestUndeliveredMarksRepairAfterTheIdentityFillFinished(t *testing.T) {
 			"issue_key": "HOME-1", "type": kind, "actor": map[string]any{"kind": "system", "id": "dispatch-outbox"},
 			"payload": payload, "seq": index + 3, "notify": false, "subject_project": "HOME",
 			"copied_project_keys": "{MOVED}", "copied_owner_required": false, "copied_parties": "{}",
-			"copied_reader_people": "{carol}", "target_project_keys": "{MOVED}",
-			"target_owner_required": false, "target_parties": "{}", "reader_person": "carol",
+			"target_project_keys": "{MOVED}", "target_owner_required": false, "target_parties": "{}",
 		})
 	}
 	changeRow(t, database, `update outbox_role_undelivered_notes set message_id = $1, posted_at = now()
@@ -74,8 +73,8 @@ func TestUndeliveredMarksRepairAfterTheIdentityFillFinished(t *testing.T) {
 		Scan(&role, &ids); err != nil || role != "reviewer" || !slices.Equal(ids, []int64{first, second}) {
 		t.Fatalf("repaired identity role=%s ids=%v (%v)", role, ids, err)
 	}
-	rows, err := database.Pool.Query(ctx, `select target_project_keys, reader_person from messages where id = $1
-		union all select target_project_keys, reader_person from events
+	rows, err := database.Pool.Query(ctx, `select target_project_keys from messages where id = $1
+		union all select target_project_keys from events
 		where type like 'message.%' or type = 'role.undelivered'`, message)
 	if err != nil {
 		t.Fatal(err)
@@ -83,13 +82,12 @@ func TestUndeliveredMarksRepairAfterTheIdentityFillFinished(t *testing.T) {
 	count := 0
 	for rows.Next() {
 		var projects []string
-		var reader *string
-		if err := rows.Scan(&projects, &reader); err != nil {
+		if err := rows.Scan(&projects); err != nil {
 			rows.Close()
 			t.Fatal(err)
 		}
-		if !slices.Equal(projects, []string{"HOME", "MOVED", "SOURCE"}) || reader == nil || *reader != "carol" {
-			t.Errorf("copied protection projects=%v reader=%v, want [HOME MOVED SOURCE] carol", projects, reader)
+		if !slices.Equal(projects, []string{"HOME", "MOVED", "SOURCE"}) {
+			t.Errorf("copied protection projects=%v, want [HOME MOVED SOURCE]", projects)
 		}
 		count++
 	}
@@ -257,8 +255,8 @@ func TestUndeliveredMarksDeferAnOwnerWithoutLockingItsMessage(t *testing.T) {
 	plant(t, database, "issues", map[string]any{"key": "HOME-2", "project_key": "HOME", "number": 2})
 	var nextEvent int64
 	if err := database.Pool.QueryRow(ctx, `insert into events
-		(issue_key, type, actor, payload, notify, seq, copied_project_keys, copied_reader_people)
-		values ('HOME-2', 'comment.created', '{"kind":"user","id":"carol"}', '{}', false, 1, '{SOURCE}', '{carol}')
+		(issue_key, type, actor, payload, notify, seq, copied_project_keys)
+		values ('HOME-2', 'comment.created', '{"kind":"user","id":"carol"}', '{}', false, 1, '{SOURCE}')
 		returning id`).Scan(&nextEvent); err != nil {
 		t.Fatal(err)
 	}

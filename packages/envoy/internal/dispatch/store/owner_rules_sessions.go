@@ -15,3 +15,7 @@ const OwnerManagesSessionMoves OwnerRule = "manage a verified session's Sandbox 
 // OwnerReadsPodMetrics reads the server's cached figures and records demand only for sessions
 // the route has already filtered for the viewer. Request SQL cannot read the cache directly.
 const OwnerReadsPodMetrics OwnerRule = "read and demand pod metrics for visible sessions"
+
+// OwnerChecksAnswersCursor finds whether the event log still holds the event that a session answers
+// cursor names. The cursor's holder may no longer read that event, and gets only its stale answer.
+const OwnerChecksAnswersCursor OwnerRule = "check that the log still holds an answers cursor's event"

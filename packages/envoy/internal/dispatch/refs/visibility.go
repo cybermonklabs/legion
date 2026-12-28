@@ -320,12 +320,21 @@ func VisibilityArg(who model.Actor) any {
 //
 // It panics when rendered before init has filled the registry (registered).
 func VisibleKind(kind, address, param string) string {
+	return kindPredicate(kind, address, param, visibleWhere)
+}
+
+// unreservedKind is VisibleKind without its test of the source's own row (unreservedWhere).
+func unreservedKind(kind, address, param string) string {
+	return kindPredicate(kind, address, param, unreservedWhere)
+}
+
+func kindPredicate(kind, address, param string, where func(kindExpr, address, authorIs string) string) string {
 	entry, held := registered(kind)
 	if !held {
 		return "false"
 	}
 	return VisibilityMarker + kind + ` */(` +
-		visibleWhere(`'`+StoredKindOf(kind)+`'`, address, entry.visibility.compares.authorIs(`visible_node`, param)) +
+		where(`'`+StoredKindOf(kind)+`'`, address, entry.visibility.compares.authorIs(`visible_node`, param)) +
 		` and ` + notStaleOfLiteralKind(kind, address) + `)`
 }
 
@@ -502,10 +511,15 @@ func registered(kind string) (nodeKind, bool) {
 // its edge anyway (resolveNodes), and refusing here would refuse the whole read for one row a
 // newer build wrote.
 func VisibleEnd(kinds NodeKinds, kindExpr, idExpr string, byRefKey bool, param string) string {
-	return visibleEnd(kinds, kindExpr, idExpr, byRefKey, param)
+	return endPredicate(kinds, kindExpr, idExpr, byRefKey, param, visibleWhere)
 }
 
-func visibleEnd(kinds NodeKinds, kindExpr, idExpr string, byRefKey bool, param string) string {
+// unreservedEnd is VisibleEnd without its test of the source's own row (unreservedWhere).
+func unreservedEnd(kinds NodeKinds, kindExpr, idExpr string, byRefKey bool, param string) string {
+	return endPredicate(kinds, kindExpr, idExpr, byRefKey, param, unreservedWhere)
+}
+
+func endPredicate(kinds NodeKinds, kindExpr, idExpr string, byRefKey bool, param string, where func(kindExpr, address, authorIs string) string) string {
 	address := idExpr
 	if !byRefKey {
 		address = `case ` + kindExpr + ` when 'artifact' then ` + artifactStoreAddress(idExpr) + ` else ` + idExpr + ` end`
@@ -514,7 +528,7 @@ func visibleEnd(kinds NodeKinds, kindExpr, idExpr string, byRefKey bool, param s
 	if kinds.mayBeStanding() {
 		stale = ` and not ` + staleOfKindSQL(kindExpr, idExpr)
 	}
-	visible := visibleWhere(storedKindSQL(kindExpr), address, authorIsOfRow(`visible_node`, param))
+	visible := where(storedKindSQL(kindExpr), address, authorIsOfRow(`visible_node`, param))
 	return VisibilityMarker + `every kind */(` + visible + stale + `)`
 }
 
@@ -541,7 +555,16 @@ func VisibleNode(kindExpr, idExpr, param string) string {
 // does the count of an arm whose tuples come out of nodes of several kinds (liveVisibleNodeOf). A
 // stale row of a standing kind is no row it admits (staleOfKindSQL), as VisibleKind holds one.
 func VisibleRow(alias, param string) string {
-	return VisibilityMarker + `the row's own kind */(` + sourceVisibility(alias+`.kind`, alias+`.id`) + ` and ` +
+	return rowPredicate(alias, param, sourceVisibility(alias+`.kind`, alias+`.id`)+` and `)
+}
+
+// unreservedRow is VisibleRow without its test of the source's own row (unreservedWhere).
+func unreservedRow(alias, param string) string {
+	return rowPredicate(alias, param, "")
+}
+
+func rowPredicate(alias, param, source string) string {
+	return VisibilityMarker + `the row's own kind */(` + source +
 		visibleHeldRow(alias, authorIsOfRow(alias, param)) + ` and not ` + staleOfKindSQL(alias+`.kind`, alias+`.id`) + `)`
 }
 
@@ -569,11 +592,20 @@ func VisibleGoneRow(alias, param string) string {
 // of a row that is there, and a read binds this only where it answers nothing for a node that has
 // none. A stale row of a standing kind is no row it admits, as VisibleKind holds one.
 func VisibleKindRow(kind, alias, param string) string {
+	return kindRowPredicate(kind, alias, param, sourceVisibility(`'`+StoredKindOf(kind)+`'`, alias+`.id`)+` and `)
+}
+
+// unreservedKindRow is VisibleKindRow without its test of the source's own row (unreservedWhere).
+func unreservedKindRow(kind, alias, param string) string {
+	return kindRowPredicate(kind, alias, param, "")
+}
+
+func kindRowPredicate(kind, alias, param, source string) string {
 	entry, held := registered(kind)
 	if !held {
 		return "false"
 	}
-	return VisibilityMarker + kind + ` */(` + sourceVisibility(`'`+StoredKindOf(kind)+`'`, alias+`.id`) + ` and ` +
+	return VisibilityMarker + kind + ` */(` + source +
 		visibleHeldRow(alias, entry.visibility.compares.authorIs(alias, param)) + ` and ` + notStaleOfLiteralKind(kind, alias+`.id`) + `)`
 }
 
@@ -583,19 +615,17 @@ func rowAloneRefuses(kind string) bool {
 	return held && !slices.Contains(standingKinds, kind)
 }
 
-// MayBeRefusedRow keeps all request-role rows because stored source protection can hide any kind.
+// MayBeRefusedRow is the test that a `graph_nodes` row a read holds is of a node VisibleKindRow
+// can refuse at all. For a kind that is not standing it is that the node's visibility is not
+// project: VisibleKindRow refuses such a node only where it is reserved for its author
+// (visibleHeldRow), so every node it refuses passes this test, and a read that lists the nodes of
+// the kind VisibleKindRow refuses may add it and answer the same. Its text is then the predicate
+// of the partial index graph_nodes_hidden (migration 20261207023303), so that such a read reads
+// that index rather than every node of the kind; it opens with the registry's marker, as every
+// test of `visibility` a read makes does. A standing kind's predicate also refuses a stale node
+// whatever its visibility (notStaleOfLiteralKind), and a kind the registry does not hold is
+// refused whole, so for either it answers true: every node of it may be refused.
 func MayBeRefusedRow(kind, alias string) string {
-	if !rowAloneRefuses(kind) {
-		return "true"
-	}
-	return `(current_user = 'dispatch_app' or ` + VisibilityMarker + kind + ` */` + alias + `.visibility <> '` + graphstore.VisibilityProject + `')`
-}
-
-// MayBeRefusedRowSeeingAll is MayBeRefusedRow for a caller who sees every row, which the caller's code establishes in Go
-// before it renders the statement: for anybody else it leaves out the nodes that stored protection hides. The choice
-// cannot be a condition on the role in SQL, since Postgres reads the partial index graph_nodes_hidden only where the
-// statement states the index's own predicate.
-func MayBeRefusedRowSeeingAll(kind, alias string) string {
 	if !rowAloneRefuses(kind) {
 		return "true"
 	}
@@ -657,6 +687,17 @@ func visibleWhere(kindExpr, address, authorIs string) string {
 		join graph_nodes visible_node on visible_node.kind = visible_key.kind and visible_node.id = visible_key.id),
 		(current_user <> 'dispatch_app' or ((` + viewerSeesEveryProject + ` or ` + projectionKind(kindExpr) + `)
 			and not public.dispatch_graph_node_recorded(` + kindExpr + `, ` + address + `)))))`
+}
+
+// unreservedWhere is visibleWhere for the source of a row that a row policy has admitted. A row that links two nodes holds
+// the projects of both, so a reader who has the row sees them, and what is left to ask is whether the source's node is
+// reserved for an author who is not the acting person. To ask for the source's own row again, as visibleWhere does,
+// writes the table and the policy of every kind into each arm of a count, and Postgres then takes far longer to plan the
+// count than to run it.
+func unreservedWhere(kindExpr, address, authorIs string) string {
+	return `coalesce((select ` + visibleHeldRow("visible_node", authorIs) + `
+		from (select (` + kindExpr + `)::text as kind, (` + address + `)::text as id offset 0) visible_key
+		join graph_nodes visible_node on visible_node.kind = visible_key.kind and visible_node.id = visible_key.id), true)`
 }
 
 func visibilityEvidence(kind, address string) string {

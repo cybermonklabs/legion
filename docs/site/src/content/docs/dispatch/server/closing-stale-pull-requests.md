@@ -29,6 +29,8 @@ Each pass reads at most 20 pull requests afresh and records at most five closes.
 Before writing to GitHub it reads the pull request and issue again to confirm that the pull request is still open, attributed to the same issue and eligible for the same entry.
 It records the attempt in `pull_request_closes` before writing.
 It posts one comment before the close, naming the Dispatch issue, the rule and how to keep the pull request.
+For an issue of a private project, the comment names neither the issue nor the rule.
+In a repository that the merge window's last complete read found private, it says that the issue is of a private project, and in any other repository only that the issue is not public.
 A retry first reads the pull request and recovers a missing comment ID from the App's marker, starting one minute before the attempt to allow for differences between clocks.
 Before checking whether it can write again, the step repairs an unrecorded close on the original issue, even if attribution or eligibility has changed.
 For a closed pull request with a recorded comment, GitHub's issue events decide if Dispatch closed it.

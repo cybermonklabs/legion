@@ -50,11 +50,6 @@ func RowSecurityForeignKeys(classes RowSecurityList, table string) ([]RowSecurit
 			result = append(result, key)
 			continue
 		}
-		if key.Name == "delivery_pull_requests_deploy_id_fkey" {
-			key.Reason = "unvalidated deploy attribution is an optional association, not the pull request's repository protection parent"
-			result = append(result, key)
-			continue
-		}
 		if slices.ContainsFunc(entry.Parents, func(parent RowSecurityParent) bool { return parent.Table == "repo_projects" }) {
 			key.Reason = "repository ownership authority is unresolved; legacy routing is not ownership evidence"
 			result = append(result, key)
@@ -64,7 +59,7 @@ func RowSecurityForeignKeys(classes RowSecurityList, table string) ([]RowSecurit
 		case "answer_agreements_ask_id_fkey", "artifact_deletions_artifact_id_fkey", "artifact_retirements_artifact_id_fkey", "artifact_version_counts_artifact_id_fkey",
 			"ask_blocks_ask_id_fkey", "ask_block_state_ask_id_fkey", "ask_block_texts_ask_id_fkey", "ask_followers_ask_id_fkey", "ask_rewrites_ask_id_fkey",
 			"check_result_retractions_result_id_fkey", "check_results_issue_key_fkey", "check_states_issue_key_fkey", "check_state_serials_issue_key_fkey", "check_state_sets_issue_key_fkey",
-			"comment_blocks_comment_id_fkey", "comment_block_state_comment_id_fkey", "comment_block_texts_comment_id_fkey", "comment_mentions_comment_id_fkey", "comment_thread_follows_comment_id_fkey", "comments_issue_key_fkey",
+			"comment_blocks_comment_id_fkey", "comment_block_state_comment_id_fkey", "comment_block_texts_comment_id_fkey", "comment_mentions_comment_id_fkey", "comment_thread_follows_comment_id_fkey", "asks_issue_key_fkey", "asks_artifact_id_fkey", "comments_issue_key_fkey", "comments_artifact_id_fkey",
 			"definitions_ask_id_fkey", "design_gate_changes_issue_fkey", "design_gate_publications_issue_fkey", "design_gates_issue_fkey",
 			"doc_ask_block_authors_artifact_id_fkey", "doc_closed_edit_sources_artifact_id_fkey", "doc_conditional_edit_queue_artifact_id_fkey", "doc_guarded_ranges_artifact_id_fkey", "doc_pending_authors_artifact_id_fkey", "doc_refused_clients_artifact_id_fkey", "doc_retired_clients_artifact_id_fkey",
 			"document_blocks_artifact_id_fkey", "document_block_versions_artifact_id_fkey", "document_edit_notices_artifact_id_fkey", "file_text_artifact_id_fkey",
@@ -80,12 +75,9 @@ func RowSecurityForeignKeys(classes RowSecurityList, table string) ([]RowSecurit
 			key.Eligible, key.Reason = true, ""
 			key.ProtectionColumns = []string{entry.KeyColumn()}
 			key.ParentProtectionColumns = []string{parent.KeyColumn()}
-		case "asks_issue_key_fkey":
-			key.Eligible, key.Reason = true, ""
-			key.ProtectionColumns, key.ParentProtectionColumns = []string{entry.KeyColumn()}, []string{classes["issues"].KeyColumn()}
 		case "doc_checkpoints_artifact_id_fkey", "doc_snapshots_artifact_id_fkey", "doc_updates_artifact_id_fkey", "document_block_texts_artifact_id_fkey", "document_indexed_versions_artifact_id_fkey", "events_artifact_id_fkey", "events_issue_key_fkey", "events_project_key_fkey", "going_runs_continues_fkey", "post_body_history_comment_id_fkey", "post_body_history_message_id_fkey", "comment_deliveries_comment_id_fkey", "message_deliveries_message_id_fkey":
 			key.Reason = "copied protection stays stamped when the referenced row moves"
-		case "artifact_reviews_artifact_id_fkey", "artifact_versions_artifact_id_fkey", "asks_artifact_id_fkey", "comments_artifact_id_fkey", "decision_keeps_artifact_id_fkey", "definitions_artifact_id_fkey", "user_document_reads_artifact_id_fkey":
+		case "artifact_reviews_artifact_id_fkey", "artifact_versions_artifact_id_fkey", "decision_keeps_artifact_id_fkey", "definitions_artifact_id_fkey", "user_document_reads_artifact_id_fkey":
 			key.Reason = "conversation-file rows use their own writer rather than the file's current home"
 		case "component_depends_project_key_from_id_fkey", "component_depends_project_key_to_id_fkey", "components_source_fkey", "core_outage_effects_project_item_fkey", "legion_event_parts_project_fkey", "project_privacy_acks_project_key_revision_fkey":
 			key.Reason = "original foreign key already includes the shared project identity"
@@ -108,7 +100,7 @@ func RowSecurityForeignKeys(classes RowSecurityList, table string) ([]RowSecurit
 		case "asks_handed_back_reply_id_fkey":
 			key.Reason = "hand-back reply is workflow identity, not the ask's protection parent"
 		case "comments_answers_fkey", "comments_reply_to_fkey", "comments_ask_id_fkey", "messages_in_reply_to_fkey":
-			key.Reason = "thread pointer does not place the reply; quoted text has separately stamped target protection"
+			key.Reason = "thread pointer does not place the reply; the text that a message quotes has separately stamped target protection"
 		case "comment_deliveries_reply_id_fkey", "message_deliveries_reply_id_fkey":
 			key.Reason = "delivered reply identity does not replace the original copied post protection"
 		case "issues_parent_key_fkey":
@@ -116,9 +108,9 @@ func RowSecurityForeignKeys(classes RowSecurityList, table string) ([]RowSecurit
 		case "messages_broadcast_id_fkey":
 			key.Reason = "broadcast collects copied message protection; a message keeps its own writer or issue home"
 		case "related_checks_source_artifact_id_fkey", "related_checks_source_ask_id_fkey":
-			key.Reason = "check records the project resolved at execution; current conversation-file or ask home may later move"
+			key.Reason = "check records the project resolved at execution, not its source's current home"
 		case "write_suggestions_source_ask_id_fkey":
-			key.Reason = "source issue or artifact places the suggestion before the optional ask; conversation-file ask writer may differ"
+			key.Reason = "source issue or artifact places the suggestion before the optional ask"
 		case "workflow_run_reports_after_receipt_fkey":
 			key.Reason = "earlier receipt of the same run does not place the report; its launch does"
 		case "workflow_run_reports_handoff_id_fkey":
@@ -202,7 +194,6 @@ var rowSecurityOriginalForeignKeys = []RowSecurityForeignKey{
 	rowSecurityOriginalFK("decision_keeps", "decision_keeps_artifact_id_fkey", []string{"artifact_id"}, "artifacts", []string{"id"}, "a", "c", true),
 	rowSecurityOriginalFK("definitions", "definitions_artifact_id_fkey", []string{"artifact_id"}, "artifacts", []string{"id"}, "a", "c", true),
 	rowSecurityOriginalFK("definitions", "definitions_ask_id_fkey", []string{"ask_id"}, "asks", []string{"id"}, "a", "c", true),
-	rowSecurityOriginalFK("delivery_pull_requests", "delivery_pull_requests_deploy_id_fkey", []string{"deploy_id"}, "deploys", []string{"id"}, "a", "a", false),
 	rowSecurityOriginalFK("delivery_pull_requests", "delivery_pull_requests_issue_key_fkey", []string{"issue_key"}, "issues", []string{"key"}, "a", "n", true),
 	rowSecurityOriginalFK("delivery_run_jobs", "delivery_run_jobs_repo_run_id_fkey", []string{"repo", "run_id"}, "delivery_runs", []string{"repo", "run_id"}, "a", "c", true),
 	rowSecurityOriginalFK("delivery_session_group_members", "delivery_session_group_members_group_id_fkey", []string{"group_id"}, "delivery_session_groups", []string{"id"}, "a", "c", true),

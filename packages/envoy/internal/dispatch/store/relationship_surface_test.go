@@ -14,9 +14,6 @@ func TestRepositoryGraphWorkflowPoliciesRejectHiddenRows(t *testing.T) {
 	database := openTestStore(t)
 	relationshipCatalog(t, database, names)
 	relationshipSeed(t, database, names)
-	if _, err := database.Pool.Exec(t.Context(), `update projects set visibility = 'private' where key = 'SECRET'`); err != nil {
-		t.Fatalf("make SECRET private: %v", err)
-	}
 	for _, name := range names {
 		table := RowSecurityClasses[name]
 		if table.View || table.Class == RowSecurityNone {
@@ -56,6 +53,11 @@ func TestRepositoryGraphWorkflowPoliciesRejectHiddenRows(t *testing.T) {
 			for _, test := range cases {
 				t.Run(test.name, func(t *testing.T) {
 					tx := relationshipProbeTransaction(t, database)
+					if test.open && test.target == "SECRET" {
+						if _, err := tx.Exec(t.Context(), `update projects set visibility = 'private' where key = 'SECRET'`); err != nil {
+							t.Fatalf("make SECRET private: %v", err)
+						}
+					}
 					place := relationshipStageKeys(t, tx, name, test)
 					relationshipSetViewer(t, tx, test)
 					var role string

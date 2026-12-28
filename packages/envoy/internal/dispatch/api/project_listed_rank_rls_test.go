@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
 	"testing"
@@ -42,8 +43,8 @@ func TestProjectListedDeliveryRankKeepsItsDecisionUnderIssueRLS(t *testing.T) {
 		deps.MergeBot = mergebotstore.New(deps.Store.Pool)
 	}
 	mux := http.NewServeMux()
-	baseline := register(mux, t.Context(), deps)
-	testcleanup.Add(t, func() { waitBackgroundOf(t, baseline) })
+	ownerServer := register(mux, t.Context(), deps)
+	testcleanup.Add(t, func() { waitBackgroundOf(t, ownerServer) })
 	path := "/api/v2/projects/" + privateTestProject + "/delivery-rank"
 	body := deliveryRankRequest{Returned: []string{}, Starting: []string{lower, higher}, Holding: []string{lower}, Waiting: []string{higher}}
 	want := serveAnswer(t, mux, rig.caller.presenting(t, http.MethodPost, path, token, body))
@@ -51,7 +52,7 @@ func TestProjectListedDeliveryRankKeepsItsDecisionUnderIssueRLS(t *testing.T) {
 	requireDeliveryRank(t, want, privateTestProject, []deliveryrank.BandEntries{{Band: deliveryrank.All, Returned: []string{}, Starting: []string{higher, lower}}})
 	answer := requireDeliveryRank(t, got, privateTestProject, []deliveryrank.BandEntries{{Band: deliveryrank.All, Returned: []string{}, Starting: []string{higher, lower}}})
 	if !reflect.DeepEqual(deliveryRankBodyWithoutTime(t, got), deliveryRankBodyWithoutTime(t, want)) {
-		t.Fatalf("listed rank changed its admitted decision:\nrequest %s\nowner %s", got.Body, want.Body)
+		t.Fatalf("listed rank changed its admitted decision in current-source owner/request parity:\nrequest %s\nowner %s", got.Body, want.Body)
 	}
 	if _, read := answer.ReadSet.Issues[hidden]; read || answer.HiddenInputs {
 		t.Fatalf("rank read an unlisted lender: %+v", answer)
@@ -60,6 +61,15 @@ func TestProjectListedDeliveryRankKeepsItsDecisionUnderIssueRLS(t *testing.T) {
 		invalid := deliveryRankRequest{Returned: []string{}, Starting: []string{key}}
 		owner := serveAnswer(t, mux, rig.caller.presenting(t, http.MethodPost, path, token, invalid))
 		request := rig.send(t, token, http.MethodPost, path, invalid)
+		for _, answer := range []*httptest.ResponseRecorder{owner, request} {
+			if answer.Code != http.StatusOK {
+				t.Fatalf("candidate %s refused with %d %s, want 200 RANK_INPUT_MISSING", key, answer.Code, answer.Body)
+			}
+			unread := decodeStrict[deliveryRankUnread](t, answer)
+			if unread.Project != privateTestProject || unread.Unread.Code != deliveryrank.RankInputMissing || unread.Unread.Reason == "" || unread.ReadAt.IsZero() {
+				t.Fatalf("candidate %s lost its complete missing-input answer: %s", key, answer.Body)
+			}
+		}
 		if !reflect.DeepEqual(deliveryRankBodyWithoutTime(t, request), deliveryRankBodyWithoutTime(t, owner)) {
 			t.Fatalf("candidate %s changed its hidden/missing refusal: request %s, owner %s", key, request.Body, owner.Body)
 		}

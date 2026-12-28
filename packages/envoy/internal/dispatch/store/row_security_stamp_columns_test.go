@@ -14,13 +14,11 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// stampedTables leaves out comment_list_marks, comment_watermarks and search_term_queue, whose hand-written stamps
-// run on every update.
 func stampedTables() []string {
 	var names []string
 	for name, table := range RowSecurityClasses {
-		if table.installed() && len(table.CustomKeyColumns) == 0 && !table.RetainedComment && name != "search_term_queue" &&
-			(len(table.Parents) != 0 || table.Owner != "" || table.Writer || table.HasTargets() || table.Reader) {
+		if table.installed() && len(table.CustomKeyColumns) == 0 &&
+			(len(table.Parents) != 0 || table.Owner != "" || table.Writer || table.HasTargets()) {
 			names = append(names, name)
 		}
 	}
@@ -45,17 +43,19 @@ const (
 	unusedID = "93000000-0000-4000-8000-00000000000d"
 )
 
-// seedStampSources drops the checks and foreign keys first. They judge a whole row, so they would refuse most writes of
-// one column alone, and the proof is about the triggers, which stay.
+// seedStampSources drops the checks and foreign keys first, and stops the two guards of the comment lists. They judge a
+// whole row, so they would refuse most writes of one column alone, and the proof is about the stamps.
 func seedStampSources(t *testing.T, database *Store) {
 	t.Helper()
 	seedContentProjects(t, database)
 	seedContentCatalog(t, database, slices.DeleteFunc(stampedTables(), func(name string) bool { return RowSecurityClasses[name].TargetOnly }))
 	dropRowConstraints(t, database)
+	changeRow(t, database, `alter table comment_list_marks disable trigger comment_list_marks_guard;
+		alter table comment_watermarks disable trigger comment_watermarks_guard`)
 	// first_at can cross the completed-history boundary only when the fixture has a finite one, and a copied row has keys
 	// only when it names a stored source.
+	setSessionHistory(t, database, "2026-01-01")
 	for _, statement := range []string{
-		`update session_history_complete set complete_from = '2026-01-01'`,
 		`update agent_sessions set first_at = '2026-02-01', seen_before = false`,
 		`update delivery_intents set post_kind = 'comment', post_id = (select id from comments order by ctid limit 1)`,
 		`update request_key_steps set entry = '{"key":"KEYCASE-1"}'`,
@@ -107,13 +107,11 @@ func seedStampSources(t *testing.T, database *Store) {
 			t.Errorf("copy a row of %s into SEEDB: %v", row.table, err)
 		}
 	}
-	for _, kind := range []string{"ask", "comment"} {
-		plant(t, database, "graph_nodes", map[string]any{"kind": kind, "id": unusedID, "visibility": "author", "made_by": map[string]any{"kind": "user", "id": "erin"}})
-	}
-	changeRow(t, database, `update graph_nodes set kind = kind where subject_project is null and owner is null;
-		update graph_tuples set kind = kind where project_key is null and owner is null`)
 	contentExec(t, database, `delete from going_requests where id = $1`, unusedID)
 	contentExec(t, database, `delete from search_coverage_issues where key = 'KEYCASE-2'`)
+	// Migrations wrote nodes and facts before any stamp was there.
+	changeRow(t, database, `update graph_nodes set kind = kind where subject_project is null and owner is null;
+		update graph_tuples set kind = kind where project_key is null and owner is null`)
 	seedTargetSources(t, database)
 }
 
@@ -145,7 +143,8 @@ func seedTargetSources(t *testing.T, database *Store) {
 		values map[string]any
 	}{
 		{"pull_request_heads", map[string]any{"repo": repo, "number": 1, "head_sha": "shared", "state": "open", "issue_key": "KEYCASE-1"}},
-		{"pull_request_heads", map[string]any{"repo": repo, "number": 2, "head_sha": other, "state": "open", "issue_key": "KEYCASE-2"}},
+		// An item holds its commits in lower case, so the second one is a value of stampValues in lower case.
+		{"pull_request_heads", map[string]any{"repo": repo, "number": 2, "head_sha": "moved-key", "state": "open", "issue_key": "KEYCASE-2"}},
 		{"pull_request_heads", map[string]any{"repo": repo, "number": 900000001, "head_sha": "far", "state": "open", "issue_key": "KEYCASE-2"}},
 		{"pull_request_heads", map[string]any{"repo": other, "number": 1, "head_sha": "shared", "state": "open", "issue_key": "KEYCASE-2"}},
 		{"delivery_pull_requests", map[string]any{"repo": repo, "number": 1, "issue_key": "KEYCASE-1"}},
@@ -188,12 +187,9 @@ func seedTargetSources(t *testing.T, database *Store) {
 		{"merge_window_merge_groups", map[string]any{"repo": repo, "head_ref": "gh-readonly-queue/main/pr-1-base", "head_sha": "none"}},
 		{"merge_window_code_owners", map[string]any{"repo": repo}},
 		{"merge_window_repositories", map[string]any{"repo": repo}},
-		{"merge_bot_groups", map[string]any{"repo": repo, "members": listed, "left_out": []any{}}},
-		{"merge_bot_groups", map[string]any{"repo": repo, "id": movedArtifact, "members": listedOther, "left_out": []any{}}},
 		{"merge_bot_stagings", map[string]any{"repo": repo, "members": listed, "commits": []any{}, "sha": "none"}},
 		{"merge_bot_stagings", map[string]any{"repo": repo, "id": movedVersion, "members": listedOther, "commits": []any{}, "ended_at": "2026-01-01T00:00:00Z"}},
 		{"merge_bot_merges", map[string]any{"repo": repo, "layers": listed}},
-		{"merge_bot_queue_reads", map[string]any{"repo": repo, "groups": []map[string]any{{"entries": listed}}}},
 		{"merge_bot_run_causes", map[string]any{"repo": repo, "named": []int{1}, "group_sha": "missing"}},
 		{"merge_bot_staging_cancels", map[string]any{"repo": repo, "run": 1}},
 		{"merge_bot_staging_pushes", map[string]any{"repo": repo, "run": 1}},
@@ -251,12 +247,9 @@ var stampStates = map[string][]string{
 		`in_reply_to = '` + movedMessage + `', replies_to_quote = null, replies_to_block = null`,
 		`issue_key = 'KEYCASE-2', undelivered_role = 'stamp-role', undelivered_event_ids = '{900000002}' then copied_project_keys = '{ALPHA}'`,
 	},
-	"comments": {
-		`issue_key = null, author = '{"kind":"user","id":"carol"}'`,
-		`issue_key = null, artifact_id = '` + sessionFile + `'`,
-		`reply_to = '` + movedComment + `', replies_to_quote = null, replies_to_block = null`,
-	},
-	"asks":                    {`issue_key = null, author = '{"kind":"user","id":"carol"}'`},
+	"comments":                {`issue_key = null`},
+	"comment_watermarks":      {`issue_key = null`},
+	"asks":                    {`issue_key = null`},
 	"artifacts":               {fileOfASession + `, created_by = '{"kind":"user","id":"dave","project":"SEEDB"}'`, fileOfASession + ` then id = '` + movedHandoff + `'`},
 	"artifact_reviews":        {`artifact_id = '` + sessionFile + `'`},
 	"artifact_versions":       {`artifact_id = '` + sessionFile + `'`},
@@ -308,19 +301,22 @@ var stampStates = map[string][]string{
 		`from_kind = 'note', from_id = 'missing-node', to_kind = 'note', to_id = 'missing-target', who = '{"kind":"user","id":"carol"}'`,
 		`to_kind = 'issue', to_id = 'KEYCASE-1', copied_owner_required = true, copied_parties = '{person:carol}'`,
 	},
-	"workflow_nodes":                {`kind = 'step', id = 'stamp-step'`},
-	"workflow_tuples":               {`from_kind = 'step', from_id = 'stamp-node', ` + namesOtherIssue},
+	"workflow_nodes": {`kind = 'step', id = 'stamp-step'`},
+	"workflow_tuples": {
+		`from_kind = 'step', from_id = 'stamp-node', ` + namesOtherIssue,
+		`from_kind = 'step', from_id = 'missing-node', to_kind = 'step', to_id = 'missing-target', who = '{"kind":"user","id":"carol"}'`,
+	},
 	"outbox_role_undelivered_notes": {`issue_key = 'KEYCASE-2', event_id = 900000002 then copied_project_keys = '{ALPHA}'`},
 	"merge_bot_tree_checks":         {`members = '[]'`},
 	"delivery_changes": {
-		`kind = 'pull_request', repo = 'acme/widgets', ref = '1'`,
+		`kind = 'pull_request', repo = 'acme/widgets', ref = '1', copied_owner_required = true`,
 		`kind = 'run', repo = 'acme/widgets', ref = '900000001'`,
 		`kind = 'issue_facts', repo = 'SEEDB', ref = 'KEYCASE-1'`,
 	},
 	"delivery_pull_requests":         {`item_words_unread = false`},
 	"delivery_runs":                  {`pr_number = null`},
-	"merge_window_stack_lending":     {`lower_pr = 0, lender_pr = 0`},
-	"pull_request_attribution_moves": {`number = 0`},
+	"merge_window_stack_lending":     {`lower_pr = 0, lender_pr = 0`, `lender_pr = 1, lower_issue = '', lender_issue = ''`},
+	"pull_request_attribution_moves": {`number = 0`, `from_key = '', to_key = ''`},
 	"pull_request_heads":             {`item_words_unread = false`},
 	"pull_request_items":             {`item_words_unread = false`},
 }
@@ -349,6 +345,11 @@ const copiedOnce = "the row keeps the protection that it copied when it was writ
 
 // stampUnmoved explains each column that the expected keys read and that no written value moves them through.
 var stampUnmoved = map[string]string{
+	"check_results.carried_from":            copiedOnce,
+	"check_results.check_block_id":          copiedOnce,
+	"check_results.created_at":              copiedOnce,
+	"check_results.event_seq":               copiedOnce,
+	"check_results.id":                      copiedOnce,
 	"doc_checkpoints.artifact_id":           copiedOnce,
 	"doc_snapshots.artifact_id":             copiedOnce,
 	"doc_updates.artifact_id":               copiedOnce,
@@ -361,6 +362,10 @@ var stampUnmoved = map[string]string{
 	"going_runs.continues":                  copiedOnce,
 	"going_runs.issues":                     copiedOnce,
 	"request_key_steps.entry":               copiedOnce,
+	"search_term_queue.artifact_id":         copiedOnce,
+	"search_term_queue.issue_key":           copiedOnce,
+	"search_term_queue.item_id":             copiedOnce,
+	"search_term_queue.kind":                copiedOnce,
 }
 
 type stampColumn struct {
@@ -700,11 +705,11 @@ func requireEveryWriteStamps(t *testing.T, tables []string) {
 			retained := !entry.TargetOnly && (entry.Writer || slices.ContainsFunc(entry.Parents, func(parent RowSecurityParent) bool { return parent.Copy })) &&
 				slices.Contains([]string{entry.KeyColumn(), "owner", entry.PartiesColumn(), "writer_decides", "writer_origin"}, column)
 			writerRecord := entry.Writer && slices.Contains([]string{"writer_project", "writer_person", "writer_recorded"}, column)
-			decided := entry.decidesRecipient() && recordsRecipientDecision(entry, column)
+			decided := recordsRecipientDecision(entry, column)
 			kept := entry.SourceRuleFor != "" &&
 				slices.Contains([]string{entry.TargetColumn(), "target_owner_required", "target_parties", "source_rule_required", "words_unread"}, column)
 			if !retained && !writerRecord && !decided && !kept {
-				t.Errorf("the stamp of %s puts back every value written to %s, which is neither retained protection nor its writing credential", table, column)
+				t.Errorf("the stamp of %s puts back every value written to %s, which is neither retained protection, nor its writing credential, nor what its recipient gave it", table, column)
 			}
 		}
 	}

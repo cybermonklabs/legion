@@ -28,12 +28,9 @@ func TestContentSchemaProducersGrantOnlyNamedReaderColumns(t *testing.T) {
 		"20261225163100_agent_sessions.up.sql",
 		"20261225192310_search_records_row_security.up.sql",
 		"20261225193553_session_history_complete.up.sql",
-		"20261225193554_content_writer_keys.up.sql",
 		"20261225193612_content_row_security.up.sql",
 		"20261225211412_session_title_writer_provenance.up.sql",
-		"20261226000501_retained_comment_marks.up.sql",
 		"20261226000502_retained_document_revisions.up.sql",
-		"20261226000503_retained_search_maintenance.up.sql",
 		"20261227022148_key_fill_control.up.sql",
 	}
 	split, err := RowSecurityContentMigrations()
@@ -85,10 +82,8 @@ func TestContentSchemaProducersGrantOnlyNamedReaderColumns(t *testing.T) {
 				"key_fill_control.paused", "key_fills.table_name", "agent_sessions.id", "agent_sessions.seen_before", "search_records.maker_key",
 				"search_opened_hits.filter_projects_truncated", "session_titles.writer_actor",
 				"message_deliveries.error_author", "comment_deliveries.error_author",
-				"artifact_version_forms.owner", "answer_agreements.copied_reader_people",
-				"comment_list_mark_sources.comment_id", "comment_list_mark_scopes.artifact_id",
-				"question_document_removals.removed_xid", "search_term_queue_sources.source_before",
-				"search_term_queue.copied_project_keys",
+				"artifact_version_forms.owner", "answer_agreements.project_key",
+				"question_document_removals.removed_xid", "search_term_queue.parties",
 			} {
 				if !slices.Contains(added, column) {
 					t.Errorf("actual producers did not add %s", column)

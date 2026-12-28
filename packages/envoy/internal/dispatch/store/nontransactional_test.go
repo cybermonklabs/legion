@@ -393,6 +393,73 @@ func TestMigrateReportsAUniqueConcurrentBuildOverADuplicateKey(t *testing.T) {
 	}
 }
 
+// TestMigrateRecordsNoVersionOverAnotherSessionsUnfinishedIndex: the other session's build queues
+// for the table ahead of the runner's, so its index appears after the runner looked for a leftover.
+func TestMigrateRecordsNoVersionOverAnotherSessionsUnfinishedIndex(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store, _ := migratedToOne(t)
+	set := fstest.MapFS{
+		"migrations/0001_things.up.sql":      thingsBase["migrations/0001_things.up.sql"],
+		"migrations/0002_things_kind.up.sql": {Data: []byte("-- pgmigrate:non-transactional\ncreate index concurrently if not exists things_kind on things (kind);")},
+	}
+	if _, err := store.Pool.Exec(ctx, "insert into things (id, kind) values (1, 'same'), (2, 'same')"); err != nil {
+		t.Fatal(err)
+	}
+	held, err := connectForTest(t, ctx, store).Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := held.Exec(ctx, "lock table things in share update exclusive mode"); err != nil {
+		t.Fatalf("hold both builds off: %v", err)
+	}
+	other := connectForTest(t, ctx, store)
+	otherPID := other.PgConn().PID()
+	built := make(chan error, 1)
+	go func() {
+		_, err := other.Exec(ctx, "create unique index concurrently things_kind on things (kind)")
+		built <- err
+	}()
+	testwait.Until(t, "the other session's build to queue for things", func() (bool, bool) {
+		var queued bool
+		if err := store.Pool.QueryRow(ctx, `select exists (select from pg_locks
+			where pid = $1 and relation = 'things'::regclass and not granted)`, otherPID).Scan(&queued); err != nil {
+			t.Fatalf("read pg_locks: %v", err)
+		}
+		return queued, queued
+	})
+	migrated := make(chan error, 1)
+	go func() { migrated <- store.migrate(ctx, set) }()
+	waitForQueuedLock(t, store, "things", "ShareUpdateExclusiveLock")
+	if err := held.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the other session's build to fail", built); !ReadSQLState(err).Is(pgerrcode.UniqueViolation) {
+		t.Fatalf("the other session's build = %v, want a unique violation", err)
+	}
+	err = testwait.Receive(t, "migrate to return after the other session's build", migrated)
+	leftover, valid, found := indexValidity(t, store, "things_kind")
+	if !found || valid {
+		t.Fatalf("after both builds things_kind is oid %d, valid %t, found %t; want the other session's INVALID index", leftover, valid, found)
+	}
+	if err == nil || !strings.Contains(err.Error(), "0002_things_kind.up.sql") || !strings.Contains(err.Error(), `no valid index "things_kind" on "things"`) {
+		t.Errorf("migrate over the other session's INVALID index = %v, want an error naming the migration and the index", err)
+	}
+	if got := schemaVersion(t, store); got != 1 {
+		t.Fatalf("schema version after both builds = %d, want 1: the build was recorded over an INVALID index", got)
+	}
+	if err := store.migrate(ctx, set); err != nil {
+		t.Fatalf("the next migrate = %v, want the leftover dropped and the index built", err)
+	}
+	oid, valid, found := indexValidity(t, store, "things_kind")
+	if !found || !valid || oid == leftover {
+		t.Fatalf("after the next migrate things_kind is oid %d, valid %t, found %t; want a valid index other than the leftover %d", oid, valid, found, leftover)
+	}
+	if got := schemaVersion(t, store); got != 2 {
+		t.Fatalf("schema version after the next migrate = %d, want 2", got)
+	}
+}
+
 // A runner frees the migration key before it returns, whatever its last step: a set whose last
 // migration is transactional or a concurrent build, a concurrent build that gives up at its lock
 // timeout on every attempt, and a migration that fails, transactional or a concurrent build. Each

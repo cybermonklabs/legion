@@ -7,6 +7,10 @@ import "strings"
 // item-link matcher so database triggers, old-build writers, and raw writes apply the same claim
 // ranking and repository resolution as Go attribution.
 func ItemClaimSQL() string {
+	// These functions run as the owner, whom no policy keeps from the links, and this stage comes before the one that
+	// makes the key function of the links.
+	picked := attributionOneColumns
+	picked.Links = "issue_external_links"
 	var b strings.Builder
 	b.WriteString(`-- Pull request item-claim metadata and retained protection records.
 -- Keeps known claim issue keys and unread uncertainty on pull_request_heads and
@@ -39,13 +43,19 @@ create table public.pull_request_items (
     repo text not null,
     number integer not null,
     item_claim_issue_keys text[] not null default '{}',
-    item_claims_unread boolean not null default false,
+    -- A row that is inserted without its claims must not read as one that nothing claims.
+    item_claims_unread boolean not null default true,
     item_own_claimed boolean not null default false,
     item_words_unread boolean not null default false,
     own_issue_keys text[] not null default '{}',
     own_claims_unread boolean not null default false,
     own_words_unread boolean,
+    -- The last whole read of the words, and the commit of a later head whose words are still to be read.
     own_inputs jsonb,
+    own_words_owed_head text,
+    -- The time of the write that left claims or words to be read, and null once all are read.
+    first_unread_at timestamptz,
+    -- Since when GitHub refuses that read. A read that only failed sets the time of its retry alone.
     item_claims_gone_since timestamptz,
     item_claims_retry_after timestamptz,
     primary key (repo, number)
@@ -80,7 +90,7 @@ create or replace function public.pull_request_item_pick(
 language sql stable parallel safe security definer set search_path = pg_catalog, public, pg_temp as $$
 select picked.key, picked.source
 from (
-` + attributionCandidatesQuery + `
+with recursive ` + attributionCandidatesOf(picked) + `
 ) picked
 where picked.held
 order by picked.n, picked.key collate "C"
@@ -90,7 +100,7 @@ $$;
 create or replace function public.pull_request_item_cited_keys(text, text[]) returns text[]
 language sql stable parallel safe security definer set search_path = pg_catalog, public, pg_temp as $$
 with recursive ` + attributionCitedHeld(attributionColumns{
-		Repo: "$1::text", Number: "0", CitedIssues: "$2::text[]",
+		Repo: "$1::text", Number: "0", CitedIssues: "$2::text[]", Links: picked.Links,
 	}) + `
 select coalesce(array_agg(distinct k.key order by k.key), '{}'::text[])
 from cited_held h
@@ -141,26 +151,9 @@ begin
 end $$;
 
 create or replace function public.fill_pull_request_item_claims(p_repo text, p_number integer) returns void
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
-declare
-    v_repo text := regexp_replace(lower(p_repo), '\.git$', '');
-    v_writes jsonb;
-begin
-    select jsonb_build_array(jsonb_build_object('repo', v_repo, 'number', p_number, 'head_sha', ''))
-        || coalesce(jsonb_agg(provenance.item), '[]'::jsonb) into v_writes
-    from (
-        select jsonb_build_object('repo', h.repo, 'number', h.number, 'head_sha', h.head_sha, 'head_ref', h.head_ref,
-            'read_via', h.read_via) as item
-        from public.pull_request_heads h
-        where regexp_replace(lower(h.repo), '\.git$', '') = v_repo and h.number = p_number
-        union all
-        select jsonb_build_object('repo', f.repo, 'number', f.number, 'head_sha', f.head_sha, 'read_via',
-            (select h.read_via from public.pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number limit 1))
-        from public.pull_request_former_heads f
-        where regexp_replace(lower(f.repo), '\.git$', '') = v_repo and f.number = p_number
-    ) provenance;
-    perform public.settle_pull_request_item_claim_marks(v_repo, p_number, v_writes);
-end $$;
+language sql security definer set search_path = pg_catalog, public, pg_temp as $$
+select public.settle_pull_request_item_claim_marks(p_repo, p_number, '[{"head_sha": ""}]')
+$$;
 
 ` + itemClaimMarksTriggersSQL() + `
 
@@ -193,6 +186,8 @@ revoke all on function
     public.refresh_pull_request_item_claims(text, integer),
     public.fill_pull_request_item_claims(text, integer),
     public.pull_request_heads_item_claims(),
+    public.pull_request_items_item_heads(),
+    public.pull_request_items_first_unread_at(),
     public.pull_request_former_heads_item_heads(),
     public.delivery_pull_requests_item_claims(),
     public.issue_external_links_item_claims(),
@@ -217,9 +212,14 @@ drop function if exists public.refresh_issue_pull_request_item_claims(text[]);
 drop function if exists public.issue_external_links_item_claims();
 drop function if exists public.delivery_pull_requests_item_claims();
 drop function if exists public.pull_request_former_heads_item_heads();
+drop function if exists public.pull_request_items_item_heads();
+drop function if exists public.pull_request_items_first_unread_at();
 drop function if exists public.pull_request_heads_item_claims();
 drop function if exists public.fill_pull_request_item_claims(text, integer);
 drop function if exists public.pull_request_item_admission(text, integer);
+drop function if exists public.pull_request_items_admission(text[], integer[]);
+drop function if exists public.pull_request_item_current_claims(text, integer);
+drop function if exists public.pull_request_repository_named_unseen(text, text[]);
 drop function if exists public.refresh_pull_request_item_claims(text, integer);
 drop function if exists public.pull_request_item_claims(text, integer);
 drop function if exists public.pull_request_item_cited_keys(text, text[]);

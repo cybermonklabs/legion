@@ -111,6 +111,8 @@ type Input struct {
 	Defined  []Term
 }
 
+// Finding is one break of a rule. Issue is the issue of another document that the finding names, and
+// Source is the id of another document whose definition Detail quotes.
 type Finding struct {
 	Node    string `json:"node"`
 	Kind    Kind   `json:"kind"`

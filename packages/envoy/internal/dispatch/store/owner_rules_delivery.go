@@ -26,3 +26,14 @@ const OwnerReadsGitHubFactSettings OwnerRule = "read whether stored CI answers a
 // OwnerReadsGitHubFactIntegrity returns bounded lane state and check-gap booleans, not CI content.
 // Completeness cannot be established from request-filtered server repair records.
 const OwnerReadsGitHubFactIntegrity OwnerRule = "read complete integrity metadata for stored GitHub checks"
+
+// OwnerAnswersReceivedMessage reads and writes one message's delivery for the session that the message was
+// sent to. Dispatch delivers a message to a session whose person may not read it, as where others have used
+// that session too, and its sender still waits for the answer. The route admits only a credential that proves
+// that session, and answers it nothing of the message but the words it was sent.
+const OwnerAnswersReceivedMessage OwnerRule = "answer a message that the caller's session received"
+
+// OwnerReadsMergeBatches reads the batches and the queue reads of the merge bot. One such row lists many pull requests,
+// and one pull request stands in thousands of rows, so the rows store no keys and no request may read them. The read
+// gives the caller the rows whose every pull request it may read (PullRequestSight), and no trace of another row.
+const OwnerReadsMergeBatches OwnerRule = "read the merge batches whose every pull request the caller may read"

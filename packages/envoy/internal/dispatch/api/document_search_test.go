@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 const documentSearchIndex = "document_search_vector"
@@ -242,15 +241,6 @@ func (f documentSearchFixture) excludingStatements() []documentSearchStatement {
 	}
 }
 
-// A1. Each statement of R1 reaches its document arm through document_search's GIN index, and no
-// read of artifact_versions in its plan tests a tsquery: that test is what the new table exists
-// to move off a table no index can serve. Naming the index is the assertion, not merely the
-// absence of a sequential scan - a scan can carry an index condition on a column its index does
-// not lead with and still read the whole index - so the scan's condition is held to the index's
-// own first key column too. Sequential scans are off for the plan: a fixture this small is read
-// faster whole than through any index, so this says the statement's shape permits the index scan,
-// which is the claim under test.
-//
 // A search of the present matches no document through document_search:
 // its bm25 read ranks search_items, every kind's item in one table, and its statement joins the
 // read's answer to artifacts. So search's three statements are held to that instead
@@ -266,7 +256,6 @@ func (f documentSearchFixture) excludingStatements() []documentSearchStatement {
 func TestEveryDocumentArmSearchesTheDocumentSearchIndex(t *testing.T) {
 	t.Parallel()
 	fixture := newDocumentSearchFixture(t)
-	firstKeys := explaintest.NewIndexKeys(fixture.database.Pool)
 	for _, statement := range slices.Concat(fixture.statements(t), fixture.excludingStatements()) {
 		t.Run(statement.name, func(t *testing.T) {
 			plan := planWithoutSeqScans(t, fixture.database, statement.statement, statement.arguments...)
@@ -274,7 +263,8 @@ func TestEveryDocumentArmSearchesTheDocumentSearchIndex(t *testing.T) {
 				requirePresentSearchReads(t, context.Background(), fixture.database, statement.name, *statement.present, plan,
 					"set local enable_seqscan = off")
 			} else {
-				firstKeys.RequireIndexKeyed(t, plan, documentSearchIndex, statement.name, explaintest.CondRequired)
+				requireSearchedInside(t, fixture.database, statement.name, statement.statement, statement.arguments,
+					map[string]string{"document_search": documentSearchIndex})
 			}
 			if matched := artifactVersionsTestingATSQuery(t, plan); len(matched) > 0 {
 				t.Fatalf("%s still tests a tsquery against artifact_versions at %s:\n%s",
@@ -313,7 +303,7 @@ func TestEveryDocumentArmAnswersWhatMainsStatementDoes(t *testing.T) {
 				want, got = wantAnswer.rows, gotAnswer.rows
 			} else if statement.sorted {
 				want = documentSearchRows(t, ctx, fixture.database, statement.oracle, statement.oracleArgs(), nil)
-				got = documentSearchRows(t, ctx, fixture.database, statement.statement, statement.arguments, seqScansOff)
+				got = documentSearchRows(t, ctx, fixture.database, statement.statement, statement.arguments, append(seqScansOff, everyProjectSettings))
 				slices.Sort(want)
 				slices.Sort(got)
 				if !slices.Equal(got, want) {

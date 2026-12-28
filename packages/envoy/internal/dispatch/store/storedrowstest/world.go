@@ -32,6 +32,10 @@ const (
 	FirstNumber = 77710001
 	LastNumber  = FirstNumber + 998
 
+	// sharedProgram has the deploy of NoPullRequest and after it the one of ShipsHidden. It holds no number, since an answer
+	// with one of the two would otherwise name the other.
+	sharedProgram = "web"
+
 	// OpenIssue is the issue of OPEN that its issue events stand on.
 	OpenIssue = Open + "-1"
 )
@@ -68,7 +72,7 @@ type Subject struct {
 	Cites      []string `json:"cites"`
 	Unread     bool     `json:"unread"`
 	Merged     bool     `json:"merged"`
-	// Program is the program of the deploy of this subject alone, but for ShipsHidden, whose deploy came after another.
+	// Program is the program of the deploy of this subject alone, but for sharedProgram.
 	Program string `json:"program"`
 
 	// Headless says that only the record of the merge is stored, and Unrecorded that only the head is.
@@ -264,7 +268,7 @@ func (w *World) openRepositories() {
 	w.repository(SharedRepo, Shared)
 	w.repository(OpenedRepo, Opened)
 	w.repository(FreeRepo, Free)
-	w.add(SharedRepo, ShipsHidden).Program = w.Of(SharedRepo, NoPullRequest).Program
+	w.Of(SharedRepo, NoPullRequest).Program, w.add(SharedRepo, ShipsHidden).Program = sharedProgram, sharedProgram
 	w.list(SharedRepo, NamesHiddenBeside, []int{w.Of(SharedRepo, ClaimsOpen).Number, w.Of(SharedRepo, ClaimsHidden).Number}, []int{})
 	w.repository(NewName, Free)
 	for _, opened := range []struct{ repo, way string }{

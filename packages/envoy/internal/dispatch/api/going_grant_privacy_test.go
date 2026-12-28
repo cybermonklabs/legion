@@ -110,15 +110,14 @@ func TestGoingRunGrantValidationReadsOnlyItsDeclaredServerReference(t *testing.T
 			assertRequestRole := func() {
 				t.Helper()
 				var role string
-				var grants, tokens int
-				if err := tx.QueryRow(ctx, `select current_user::text,
-					(select count(*) from going_run_grants where run_id=$1::uuid),
-					(select count(*) from agent_tokens)`, run).Scan(&role, &grants, &tokens); err != nil {
+				var tokens int
+				if err := tx.QueryRow(ctx, `select current_user::text, (select count(*) from agent_tokens)`).Scan(&role, &tokens); err != nil {
 					t.Fatal(err)
 				}
-				if role != store.RequestRole || grants != 0 || tokens != 0 {
-					t.Fatalf("ordinary grant read = role %q, %d grants, %d tokens; want dispatch_app and no server references", role, grants, tokens)
+				if role != store.RequestRole || tokens != 0 {
+					t.Fatalf("the grant's reader runs as %q and reads %d tokens, want %s and none", role, tokens, store.RequestRole)
 				}
+				requireClosedToRequest(t, ctx, tx, "going_run_grants")
 			}
 			assertRequestRole()
 			caller, err := served.goingGrantCallerOn(ctx, tx, run, time.Now().Add(time.Minute), true)

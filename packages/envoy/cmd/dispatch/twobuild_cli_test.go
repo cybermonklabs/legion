@@ -574,6 +574,11 @@ func TestKeyedWriteRepresentationsSurviveTwoBuildsAndRollback(t *testing.T) {
 				t.Fatalf("create ask: %s (%v)", body, err)
 			}
 			in.ask = ask.ID
+			if newer {
+				if _, err := database.Pool.Exec(t.Context(), `insert into agent_sessions (id) values ('wire-session') on conflict (id) do nothing`); err != nil {
+					t.Fatal(err)
+				}
+			}
 			process.call(t, http.MethodPut, "/api/v1/asks/"+in.ask+"/followers/wire-session", "", http.StatusNoContent)
 			in.method, in.path, in.status = http.MethodDelete, "/api/v2/asks/"+in.ask+"/followers/wire-session", http.StatusNoContent
 			in.wire = []byte{}

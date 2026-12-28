@@ -239,8 +239,8 @@ func seedContentPolicyTable(t *testing.T, ctx context.Context, conn *pgx.Conn, t
 	}
 	if table.name == "search_term_queue" {
 		issue := []string{"KEYCASE-1", "KEYCASE-2"}[side]
-		tag, err := conn.Exec(ctx, `select public.dispatch_search_term_enqueue('message', m.issue_key, null::uuid,
-			m.id, coalesce(m.search, ''::tsvector), to_jsonb(m), null::jsonb)
+		tag, err := conn.Exec(ctx, `insert into search_term_queue (kind, issue_key, item_id, old_search)
+			select 'message', m.issue_key, m.id, coalesce(m.search, ''::tsvector)
 			from public.messages m where m.id = (select id from public.messages where issue_key = $1 order by id limit 1)`, issue)
 		if err != nil || tag.RowsAffected() != 1 {
 			t.Fatalf("seed search_term_queue policy marker %d from its actual message: rows=%d (%v)", side, tag.RowsAffected(), err)
@@ -307,6 +307,8 @@ func seedContentPolicyTable(t *testing.T, ctx context.Context, conn *pgx.Conn, t
 		row["kind"] = "'read'"
 	case "outbox_role_copy_expiries":
 		row["settled_at"] = "'2026-01-02'"
+	case "outbox_role_undelivered_notes":
+		row["event_id"] = "(select id from events where issue_key = " + QuoteLiteral(issue) + " order by id limit 1)"
 	case "document_edit_notices":
 		row["editors"], row["last_editor"], row["due_at"] = "'[]'", "null", "null"
 	case "embeddings", "meaning_vectors", "meaning_vectors_default":

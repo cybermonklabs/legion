@@ -60,52 +60,60 @@ func TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheFill(t *testing.T) {
 	listAnswersAsTheMergeBaseAnswers(t, listingWalk)
 }
 
+// The merge base's text answers the issues of every project, so its caller has to see them all.
 func TestAPriorityListAnswersAsTheMergeBaseAnswersOnAccessTree(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	database := storetest.Open(t)
-	if _, err := issuelistseed.Seed(ctx, database.Pool, issuelistseed.AccessTree); err != nil {
-		t.Fatalf("seed AccessTree: %v", err)
-	}
-	if _, err := database.Pool.Exec(ctx, `update issues set route = null where route is not null`); err != nil {
-		t.Fatalf("clear AccessTree's routes: %v", err)
-	}
-	recordV2ChainFills(t, database, true)
-	if _, err := database.Pool.Exec(ctx, `vacuum (analyze)`); err != nil {
-		t.Fatalf("vacuum and analyze AccessTree: %v", err)
-	}
-	trace := &speedTrace{}
-	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: database, tracer: trace, identity: headerIdentity(database)})
-	if !served.priorityMembersFilled(ctx) || !served.issueResolvedFilled(ctx) {
-		t.Fatalf("the server reads the fills of priority_members and issue_resolved done = %t and %t, want both done",
-			served.priorityMembersFilled(ctx), served.issueResolvedFilled(ctx))
-	}
-	// The merge base's text answers the issues of every project, so its caller has to see them all.
-	seedExec(t, database, "alice on the private project's access list", `
-		insert into project_access (project_key, principal_kind, principal, added_by)
-		select key, 'person', 'alice', jsonb_build_object('kind', 'user', 'id', owner) from projects where visibility = 'private'`)
-	mergeBase := planCacheServer(t, database, "force_custom_plan", 4)
-	generic := planCacheServer(t, database, "force_generic_plan", 4)
-	for _, query := range []string{
-		"advances=access-01",
-		"advances=access-02",
-		"advances=access-03",
-		"advances=access-01&advances=access-03",
-		"advances=any",
-		"advances=none",
-		"advances=access-01&own=true",
-		"advances=any&own=true",
-		"advances=any&priority=1",
-		"advances=any&priority=2",
-		"advances=any&priority=3",
-		"advances=access-01&priority=3&project=PA",
+	for _, sight := range []struct{ name, what, statement string }{
+		{"every project is public", "every project of AccessTree public", `update projects set visibility = 'public'`},
+		{"a private project that alice sees", "alice on the private project's access list", `
+			insert into project_access (project_key, principal_kind, principal, added_by)
+			select key, 'person', 'alice', jsonb_build_object('kind', 'user', 'id', owner) from projects where visibility = 'private'`},
 	} {
-		for _, paging := range []string{"", "limit=50", "limit=50&offset=50"} {
-			target := "/api/v1/issues?" + strings.Trim(query+"&"+paging, "&")
-			if want, _ := compareWithMergeBase(t, handler, trace, mergeBase, generic, target); want.total == 0 {
-				t.Errorf("%s answers no issue in the merge base's text, so its comparison proves nothing", target)
+		t.Run(sight.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			database := storetest.Open(t)
+			if _, err := issuelistseed.Seed(ctx, database.Pool, issuelistseed.AccessTree); err != nil {
+				t.Fatalf("seed AccessTree: %v", err)
 			}
-		}
+			if _, err := database.Pool.Exec(ctx, `update issues set route = null where route is not null`); err != nil {
+				t.Fatalf("clear AccessTree's routes: %v", err)
+			}
+			seedExec(t, database, sight.what, sight.statement)
+			recordV2ChainFills(t, database, true)
+			if _, err := database.Pool.Exec(ctx, `vacuum (analyze)`); err != nil {
+				t.Fatalf("vacuum and analyze AccessTree: %v", err)
+			}
+			trace := &speedTrace{}
+			handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: database, tracer: trace, identity: headerIdentity(database)})
+			if !served.priorityMembersFilled(asRequest(served)) || !served.issueResolvedFilled(asRequest(served)) {
+				t.Fatalf("the server reads the fills of priority_members and issue_resolved done = %t and %t, want both done",
+					served.priorityMembersFilled(asRequest(served)), served.issueResolvedFilled(asRequest(served)))
+			}
+			mergeBase := directServer(Deps{Store: planCacheStore(t, database, "force_custom_plan", 4)})
+			generic := directServer(Deps{Store: planCacheStore(t, database, "force_generic_plan", 4)})
+			for _, query := range []string{
+				"advances=access-01",
+				"advances=access-02",
+				"advances=access-03",
+				"advances=access-01&advances=access-03",
+				"advances=any",
+				"advances=none",
+				"advances=access-01&own=true",
+				"advances=any&own=true",
+				"advances=any&priority=1",
+				"advances=any&priority=2",
+				"advances=any&priority=3",
+				"advances=access-01&priority=3&project=PA",
+			} {
+				for _, paging := range []string{"", "limit=50", "limit=50&offset=50"} {
+					target := "/api/v1/issues?" + strings.Trim(query+"&"+paging, "&")
+					if want, _ := compareWithMergeBase(t, handler, trace, mergeBase, generic, target); want.total == 0 {
+						t.Errorf("%s answers no issue in the merge base's text, so its comparison proves nothing", target)
+					}
+				}
+			}
+		})
 	}
 }
 
@@ -125,10 +133,11 @@ func listAnswersAsTheMergeBaseAnswers(t *testing.T, source issueListingSource) {
 	}
 	trace := &speedTrace{}
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: database, tracer: trace, identity: headerIdentity(database)})
-	if got := served.priorityMembersFilled(ctx); got != membersDone {
+	request := asRequest(served)
+	if got := served.priorityMembersFilled(request); got != membersDone {
 		t.Fatalf("the server reads the fill of priority_members done = %t, want %t", got, membersDone)
 	}
-	if got := served.issueResolvedFilled(ctx); got != resolvedDone {
+	if got := served.issueResolvedFilled(request); got != resolvedDone {
 		t.Fatalf("the server reads the fill of issue_resolved done = %t, want %t", got, resolvedDone)
 	}
 	priorityList := listingTextsV1.selectText(false, false, source)
@@ -151,8 +160,8 @@ func listAnswersAsTheMergeBaseAnswers(t *testing.T, source issueListingSource) {
 			t.Fatalf("%s sent a statement that is not the text of source %d it must send where a request that names an `advances` key sends source %d's", check.target, check.source, source)
 		}
 	}
-	mergeBase := planCacheServer(t, database, "force_custom_plan", 1)
-	generic := planCacheServer(t, database, "force_generic_plan", 1)
+	mergeBase := directServer(Deps{Store: planCacheStore(t, database, "force_custom_plan", 1)})
+	generic := directServer(Deps{Store: planCacheStore(t, database, "force_generic_plan", 1)})
 	compare := func(t *testing.T, target string) listAnswer {
 		t.Helper()
 		want, _ := compareWithMergeBase(t, handler, trace, mergeBase, generic, target)
@@ -299,7 +308,7 @@ func refuseRepoPastTheCap(t *testing.T, handler http.Handler, trace *speedTrace,
 	t.Helper()
 	ctx := context.Background()
 	deepest := chain[len(chain)-1]
-	if _, err := mergeBase.deps.System.Pool.Exec(ctx, `update issues set repo = null where key = $1`, deepest); err != nil {
+	if _, err := mergeBase.deps.Store.Pool.Exec(ctx, `update issues set repo = null where key = $1`, deepest); err != nil {
 		t.Fatalf("clear %s's repository: %v", deepest, err)
 	}
 	target := "/api/v1/issues?advances=none&project=" + valuesPastTheCapProject
@@ -423,8 +432,8 @@ func TestListIssuesOrderMatchesEnUSOnKeysAndRanksThatSortApart(t *testing.T) {
 
 	trace := &speedTrace{}
 	tracedHandler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: database, tracer: trace, identity: headerIdentity(database)})
-	mergeBase := planCacheServer(t, database, "force_custom_plan", 2)
-	generic := planCacheServer(t, database, "force_generic_plan", 2)
+	mergeBase := directServer(Deps{Store: planCacheStore(t, database, "force_custom_plan", 2)})
+	generic := directServer(Deps{Store: planCacheStore(t, database, "force_generic_plan", 2)})
 
 	wantOrder := []string{ab11, ab2, ab3, ab1, ab12, ab13}
 	for _, query := range []string{"", "advances=any", "advances=" + cicd + "&advances=" + ciFixes} {

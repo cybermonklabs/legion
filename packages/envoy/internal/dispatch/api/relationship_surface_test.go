@@ -354,8 +354,8 @@ func TestRelationshipSurfaceKeepsEveryPublicCaller(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				drive := drives[name]
 				target := world.fill(t, drive.target)
-				baseline := pair.baseline.serve(t, writer.request(t, target))
-				pair.baseline.awaitWork(t)
+				baseline := pair.owner.serve(t, writer.request(t, target))
+				pair.owner.awaitWork(t)
 				request := pair.request.serve(t, writer.request(t, target))
 				pair.request.awaitWork(t)
 				if baseline.Code != max(http.StatusOK, drive.status) {
@@ -449,7 +449,7 @@ func relationshipCompareWrite(t *testing.T, test relationshipSurfaceCase) {
 					pair := newAllPublicPairOn(t, tour.served.deps, database)
 					server := pair.request
 					if asOwner {
-						server = pair.baseline
+						server = pair.owner
 					}
 					before := relationshipStoredRows(t, database)
 					answer := server.serve(t, tour.request(t, test.route, request, writeKey))
@@ -648,7 +648,7 @@ func TestBacklinkCountsRespectEveryReader(t *testing.T) {
 			for _, reader := range []struct {
 				login string
 				want  int
-			}{{"alice", 3}, {"bob", 1}, {"count-limited@example.com", 1}} {
+			}{{"alice", 2}, {"bob", 1}, {"count-limited@example.com", 1}} {
 				observation := &relationshipSQLObservation{}
 				response := tour.serve(relationshipObservedRequest(newDispatchRequest(t, http.MethodGet, consumer.path, nil, reader.login), observation))
 				observation.requireDeclared(t, route, ownerReads, reader.login, false)
@@ -705,8 +705,6 @@ func relationshipCountFixture(t *testing.T) (*routeTour, string, string, string)
 			t.Fatalf("cite counted ask: %d %s", response.Code, response.Body.String())
 		}
 	}
-	privateComment := seedAuthorOnlyComment(t, tour.database, issue, model.Actor{Kind: "user", ID: "alice"}, "Author-only count source")
-	seedExec(t, tour.database, "author-only backlink", `insert into refs (from_kind, from_id, kind, to_kind, to_id) values ('comment', $1, 'mentions', 'ask', $2)`, privateComment, ask)
 	seedMember(t, tour.database, tour.served.deps, "count-limited@example.com", "restricted", "COUNT")
 	seedExec(t, tour.database, "private count source", `update projects set owner = 'alice', visibility = 'private' where key = 'COUNTSEC'`)
 	worker := &refs.KeptCounts{Pool: tour.database.Pool}
@@ -752,6 +750,14 @@ func relationshipGraphArmProofs(t *testing.T) {
 	consumers := relationshipConsumers(t, tour)
 	for index, arm := range arms {
 		t.Run(fmt.Sprintf("arm-%02d/%s/%s", index+1, arm.Table, arm.Kind), func(t *testing.T) {
+			if arm.Table == "refs" {
+				// The shared arm cites the issue that its own comment stands on, which a project hides together with the comment.
+				arm.FromID = uuid.NewString()
+				seedExec(t, tour.database, "a comment on another issue than the one it cites", `insert into comments (id, issue_key, author, body)
+					values ($1::uuid, 'CORE-4', '{"kind":"user","id":"alice"}', 'A comment that cites another issue')`, arm.FromID)
+				relationshipInsertMention(t, tour, arm, arm.ToKind, arm.ToID, false)
+				relationshipNode(t, tour, arm.FromKind, arm.FromID, false)
+			}
 			sourceNode, sourceFound, err := refs.Node(t.Context(), tour.database.Pool, model.Actor{Kind: "user", ID: "alice"}, arm.FromKind, arm.FromID, false)
 			if err != nil || !sourceFound {
 				t.Fatalf("shared source endpoint is not resolvable: %+v %v", arm, err)
@@ -760,14 +766,19 @@ func relationshipGraphArmProofs(t *testing.T) {
 			if err != nil || !targetFound {
 				t.Fatalf("shared target endpoint is not resolvable: %+v %v", arm, err)
 			}
-			for _, end := range []string{"source", "target"} {
+			ends := []string{"source", "target"}
+			// A document's node names the document's own issue, and a project hides the two together.
+			if arm.OnItsOwnItem() || arm.Table == "artifacts" {
+				ends = []string{"both"}
+			}
+			for _, end := range ends {
 				t.Run(end, func(t *testing.T) {
-					kind, id := arm.FromKind, arm.FromID
-					if end == "target" {
-						kind, id = arm.ToKind, arm.ToID
+					if end != "target" {
+						defer relationshipHideEndpoint(t, tour.database, arm.FromKind, arm.FromID)()
 					}
-					restore := relationshipHideEndpoint(t, tour.database, kind, id)
-					defer restore()
+					if end != "source" {
+						defer relationshipHideEndpoint(t, tour.database, arm.ToKind, arm.ToID)()
+					}
 					for _, reader := range []struct {
 						name       string
 						open, want bool
@@ -853,10 +864,10 @@ func relationshipMountedArmReaders(t *testing.T, tour *routeTour, consumers []re
 	}
 	for _, direction := range []string{"in", "out"} {
 		queried, other, parameter := target, source, "to"
-		queriedHidden := hiddenEnd == "target"
+		queriedHidden := hiddenEnd != "source"
 		if direction == "out" {
 			queried, other, parameter = source, target, "from"
-			queriedHidden = hiddenEnd == "source"
+			queriedHidden = hiddenEnd != "target"
 		}
 		if queried.Ref == "" {
 			if queried.Kind != "session" {
@@ -941,7 +952,7 @@ func relationshipMountedArmReaders(t *testing.T, tour *routeTour, consumers []re
 	for _, endpoint := range []struct {
 		node   model.GraphNode
 		hidden bool
-	}{{source, hiddenEnd == "source"}, {target, hiddenEnd == "target"}} {
+	}{{source, hiddenEnd != "target"}, {target, hiddenEnd != "source"}} {
 		if endpoint.node.Ref == "" {
 			continue
 		}

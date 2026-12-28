@@ -2,638 +2,665 @@ package store
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"maps"
+	"reflect"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestOneBlockOfTheSlowestKeyFillFitsBeforeTheDeadlockCheck(t *testing.T) {
-	database := openTestStore(t)
-	ctx := t.Context()
-	seedContentProjects(t, database)
-	seedContentCatalog(t, database, []string{"events", "request_keys", "request_key_steps", "search_items"})
-	type candidate struct {
-		fill keyFill
-		cost float64
+const (
+	keyFillRoot      = "TestKeyFillsFinishBlocksAndDearestRows"
+	keyFillRootFills = 8
+)
+
+var keyFillOwnRoots = map[string]string{
+	"artifacts":               "Artifacts",
+	"asks":                    "Asks",
+	"comments":                "Comments",
+	"embedding_window_states": "EmbeddingWindowStates",
+	"embeddings":              "Embeddings",
+	"events":                  "Events",
+	"going_events":            "GoingEvents",
+	"going_request_posts":     "GoingRequestPosts",
+	"going_request_sources":   "GoingRequestSources",
+	"messages":                "Messages",
+	"write_suggestions":       "WriteSuggestions",
+}
+
+func TestEveryKeyFillIsTimedByOneRoot(t *testing.T) {
+	t.Parallel()
+	var roots []string
+	for _, root := range []func(*testing.T){
+		TestKeyFillsFinishBlocksAndDearestRowsArtifacts,
+		TestKeyFillsFinishBlocksAndDearestRowsAsks,
+		TestKeyFillsFinishBlocksAndDearestRowsComments,
+		TestKeyFillsFinishBlocksAndDearestRowsContent1,
+		TestKeyFillsFinishBlocksAndDearestRowsContent2,
+		TestKeyFillsFinishBlocksAndDearestRowsContent3,
+		TestKeyFillsFinishBlocksAndDearestRowsDocument1,
+		TestKeyFillsFinishBlocksAndDearestRowsDocument2,
+		TestKeyFillsFinishBlocksAndDearestRowsDocument3,
+		TestKeyFillsFinishBlocksAndDearestRowsDocument4,
+		TestKeyFillsFinishBlocksAndDearestRowsEmbeddingWindowStates,
+		TestKeyFillsFinishBlocksAndDearestRowsEmbeddings,
+		TestKeyFillsFinishBlocksAndDearestRowsEvents,
+		TestKeyFillsFinishBlocksAndDearestRowsGoing1,
+		TestKeyFillsFinishBlocksAndDearestRowsGoingEvents,
+		TestKeyFillsFinishBlocksAndDearestRowsGoingRequestPosts,
+		TestKeyFillsFinishBlocksAndDearestRowsGoingRequestSources,
+		TestKeyFillsFinishBlocksAndDearestRowsMessages,
+		TestKeyFillsFinishBlocksAndDearestRowsPost1,
+		TestKeyFillsFinishBlocksAndDearestRowsPost2,
+		TestKeyFillsFinishBlocksAndDearestRowsProject1,
+		TestKeyFillsFinishBlocksAndDearestRowsProject2,
+		TestKeyFillsFinishBlocksAndDearestRowsProject3,
+		TestKeyFillsFinishBlocksAndDearestRowsProject4,
+		TestKeyFillsFinishBlocksAndDearestRowsProject5,
+		TestKeyFillsFinishBlocksAndDearestRowsProject6,
+		TestKeyFillsFinishBlocksAndDearestRowsProject7,
+		TestKeyFillsFinishBlocksAndDearestRowsProject8,
+		TestKeyFillsFinishBlocksAndDearestRowsProject9,
+		TestKeyFillsFinishBlocksAndDearestRowsServer1,
+		TestKeyFillsFinishBlocksAndDearestRowsWriteSuggestions,
+	} {
+		name := runtime.FuncForPC(reflect.ValueOf(root).Pointer()).Name()
+		roots = append(roots, name[strings.LastIndex(name, ".")+1:])
 	}
-	required := []string{"comment_list_mark_sources", "pull_request_heads_item_claims", "delivery_pull_requests_item_claims"}
-	var candidates []candidate
-	var callbacks []keyFill
+	slices.Sort(roots)
+	groups := groupedKeyFills(t)
+	timed := 0
+	var want []string
+	for _, group := range slices.Sorted(maps.Keys(groups)) {
+		want = append(want, keyFillRoot+group)
+		timed += len(groups[group])
+		names := make([]string, len(groups[group]))
+		for index, fill := range groups[group] {
+			names[index] = fill.progress
+		}
+		t.Logf("KEY FILL ROOT %s%s: %d fills %v", keyFillRoot, group, len(names), names)
+	}
+	if !slices.Equal(roots, want) {
+		t.Fatalf("the tests of the key fills are %v, want one for each group %v", roots, want)
+	}
+	if scheduled := len(scheduledKeyFills(t)); timed != scheduled {
+		t.Fatalf("the tests time %d key fills, want each of the %d scheduled once", timed, scheduled)
+	}
+	t.Logf("KEY FILL CENSUS: %d fills, each timed by one of %d tests", timed, len(roots))
+}
+
+//nolint:paralleltest // it measures wall-clock spans against the server's bound.
+func TestKeyFillsFinishBlocksAndDearestRowsArtifacts(t *testing.T) { proveKeyFills(t) }
+
+//nolint:paralleltest // it measures wall-clock spans against the server's bound.
+func TestKeyFillsFinishBlocksAndDearestRowsAsks(t *testing.T) { proveKeyFills(t) }
+
+//nolint:paralleltest // it measures wall-clock spans against the server's bound.
+func TestKeyFillsFinishBlocksAndDearestRowsComments(t *testing.T) { proveKeyFills(t) }
+
+//nolint:paralleltest // it measures wall-clock spans against the server's bound.
+func TestKeyFillsFinishBlocksAndDearestRowsContent1(t *testing.T) { proveKeyFills(t) }
+
+//nolint:paralleltest // it measures wall-clock spans against the server's bound.
+func TestKeyFillsFinishBlocksAndDearestRowsContent2(t *testing.T) { proveKeyFills(t) }
+
+//nolint:paralleltest // it measures wall-clock spans against the server's bound.
+func TestKeyFillsFinishBlocksAndDearestRowsContent3(t *testing.T) { proveKeyFills(t) }
+
+//nolint:paralleltest // it measures wall-clock spans against the server's bound.
+func TestKeyFillsFinishBlocksAndDearestRowsDocument1(t *testing.T) { proveKeyFills(t) }
+
+//nolint:paralleltest // it measures wall-clock spans against the server's bound.
+func TestKeyFillsFinishBlocksAndDearestRowsDocument2(t *testing.T) { proveKeyFills(t) }
+
+//nolint:paralleltest // it measures wall-clock spans against the server's bound.
+func TestKeyFillsFinishBlocksAndDearestRowsDocument3(t *testing.T) { proveKeyFills(t) }
+
+//nolint:paralleltest // it measures wall-clock spans against the server's bound.
+func TestKeyFillsFinishBlocksAndDearestRowsDocument4(t *testing.T) { proveKeyFills(t) }
+
+//nolint:paralleltest // it measures wall-clock spans against the server's bound.
+func TestKeyFillsFinishBlocksAndDearestRowsEmbeddingWindowStates(t *testing.T) { proveKeyFills(t) }
+
+//nolint:paralleltest // it measures wall-clock spans against the server's bound.
+func TestKeyFillsFinishBlocksAndDearestRowsEmbeddings(t *testing.T) { proveKeyFills(t) }
+
+//nolint:paralleltest // it measures wall-clock spans against the server's bound.
+func TestKeyFillsFinishBlocksAndDearestRowsEvents(t *testing.T) { proveKeyFills(t) }
+
+//nolint:paralleltest // it measures wall-clock spans against the server's bound.
+func TestKeyFillsFinishBlocksAndDearestRowsGoing1(t *testing.T) { proveKeyFills(t) }
+
+//nolint:paralleltest // it measures wall-clock spans against the server's bound.
+func TestKeyFillsFinishBlocksAndDearestRowsGoingEvents(t *testing.T) { proveKeyFills(t) }
+
+//nolint:paralleltest // it measures wall-clock spans against the server's bound.
+func TestKeyFillsFinishBlocksAndDearestRowsGoingRequestPosts(t *testing.T) { proveKeyFills(t) }
+
+//nolint:paralleltest // it measures wall-clock spans against the server's bound.
+func TestKeyFillsFinishBlocksAndDearestRowsGoingRequestSources(t *testing.T) { proveKeyFills(t) }
+
+//nolint:paralleltest // it measures wall-clock spans against the server's bound.
+func TestKeyFillsFinishBlocksAndDearestRowsMessages(t *testing.T) { proveKeyFills(t) }
+
+//nolint:paralleltest // it measures wall-clock spans against the server's bound.
+func TestKeyFillsFinishBlocksAndDearestRowsPost1(t *testing.T) { proveKeyFills(t) }
+
+//nolint:paralleltest // it measures wall-clock spans against the server's bound.
+func TestKeyFillsFinishBlocksAndDearestRowsPost2(t *testing.T) { proveKeyFills(t) }
+
+//nolint:paralleltest // it measures wall-clock spans against the server's bound.
+func TestKeyFillsFinishBlocksAndDearestRowsProject1(t *testing.T) { proveKeyFills(t) }
+
+//nolint:paralleltest // it measures wall-clock spans against the server's bound.
+func TestKeyFillsFinishBlocksAndDearestRowsProject2(t *testing.T) { proveKeyFills(t) }
+
+//nolint:paralleltest // it measures wall-clock spans against the server's bound.
+func TestKeyFillsFinishBlocksAndDearestRowsProject3(t *testing.T) { proveKeyFills(t) }
+
+//nolint:paralleltest // it measures wall-clock spans against the server's bound.
+func TestKeyFillsFinishBlocksAndDearestRowsProject4(t *testing.T) { proveKeyFills(t) }
+
+//nolint:paralleltest // it measures wall-clock spans against the server's bound.
+func TestKeyFillsFinishBlocksAndDearestRowsProject5(t *testing.T) { proveKeyFills(t) }
+
+//nolint:paralleltest // it measures wall-clock spans against the server's bound.
+func TestKeyFillsFinishBlocksAndDearestRowsProject6(t *testing.T) { proveKeyFills(t) }
+
+//nolint:paralleltest // it measures wall-clock spans against the server's bound.
+func TestKeyFillsFinishBlocksAndDearestRowsProject7(t *testing.T) { proveKeyFills(t) }
+
+//nolint:paralleltest // it measures wall-clock spans against the server's bound.
+func TestKeyFillsFinishBlocksAndDearestRowsProject8(t *testing.T) { proveKeyFills(t) }
+
+//nolint:paralleltest // it measures wall-clock spans against the server's bound.
+func TestKeyFillsFinishBlocksAndDearestRowsProject9(t *testing.T) { proveKeyFills(t) }
+
+//nolint:paralleltest // it measures wall-clock spans against the server's bound.
+func TestKeyFillsFinishBlocksAndDearestRowsServer1(t *testing.T) { proveKeyFills(t) }
+
+//nolint:paralleltest // it measures wall-clock spans against the server's bound.
+func TestKeyFillsFinishBlocksAndDearestRowsWriteSuggestions(t *testing.T) { proveKeyFills(t) }
+
+//nolint:paralleltest // it waits out the server's bound.
+func TestAKeyFillNamesTheTableWhoseDearestRowCannotFit(t *testing.T) {
+	fills := slices.DeleteFunc(scheduledKeyFills(t), func(fill keyFill) bool { return fill.progress != "handoffs" })
+	if len(fills) != 1 {
+		t.Fatalf("the schedule fills handoffs %d times, want once", len(fills))
+	}
+	proof := openKeyFillProof(t, fills)
+	changeRow(t, proof.database, fmt.Sprintf(`create function dear_key_fill_row() returns trigger language plpgsql as $$
+		begin
+			perform pg_sleep(%f);
+			return new;
+		end $$;
+		create trigger dear_key_fill_row before update on handoffs for each row execute function dear_key_fill_row()`, proof.limit.Seconds()*1.2))
+	settled := unsettledKeyFillRows(t, proof.database, fills[0])
+	run, err := proof.run(t, fills[0], keyFillDearest, keyFillDearest)
+	if err == nil || !ReadSQLState(err).Is("25P04") || !strings.Contains(err.Error(), "fill the keys of handoffs: one row of handoffs") {
+		t.Fatalf("a row dearer than %s made the fill answer %v, want an error that names handoffs", proof.limit, err)
+	}
+	for _, batch := range run.batches {
+		if batch.rows != 0 {
+			t.Errorf("the fill committed %d rows in %s, want none of a row that takes %s", batch.rows, batch.took, proof.limit*6/5)
+		}
+	}
+	if left := unsettledKeyFillRows(t, proof.database, fills[0]) - settled; run.changed != 1 || left != 1 {
+		t.Errorf("the fill left %d of %d rows without their keys, want its one row", left, run.changed)
+	}
+}
+
+// scheduledKeyFills are the fills of the content surface. TestOneBlockOfTheSlowestKeyFillFitsBeforeTheDeadlockCheck times
+// those of the other surfaces, and those that copy or repair protection after them.
+func scheduledKeyFills(t *testing.T) []keyFill {
+	t.Helper()
+	fills := slices.DeleteFunc(RowSecurityClasses.keyFills(), func(fill keyFill) bool { return RowSecurityClasses[fill.table].Surface == "relationships" })
 	seen := map[string]bool{}
-	for _, fill := range rowSecurityKeyFills() {
-		progress := fill.progress
-		if progress == "" {
-			progress = fill.table
+	for index := range fills {
+		fill := &fills[index]
+		if fill.progress == "" {
+			fill.progress = fill.table
 		}
-		if seen[progress] {
-			t.Fatalf("key fill progress %s is repeated", progress)
-		}
-		seen[progress] = true
-		fill.progress = progress
 		if fill.over == "" {
 			fill.over = fill.table
 		}
-		if fill.indexed {
-			statement, err := RowSecurityClasses.sourceRuleFillStatement(fill.table)
-			if err != nil {
-				t.Fatal(err)
-			}
-			// The batch takes as many rows as the measured block holds.
-			fill.run = func(ctx context.Context, tx pgx.Tx, first, past string) (written int64, err error) {
-				var held int64
-				if err := tx.QueryRow(ctx, `select count(*) from public.`+fill.over+` where ctid >= $1::tid and ctid < $2::tid`, first, past).Scan(&held); err != nil {
-					return 0, err
-				}
-				err = tx.QueryRow(ctx, statement, held).Scan(&written)
-				return written, err
-			}
+		if seen[fill.progress] {
+			t.Fatalf("two key fills record their place as %s", fill.progress)
 		}
-		if fill.run != nil {
-			callbacks = append(callbacks, fill)
+		seen[fill.progress] = true
+	}
+	return fills
+}
+
+func keyFillFamily(fill keyFill) string {
+	class := RowSecurityClasses[fill.table]
+	var parent string
+	if len(class.Parents) != 0 {
+		parent = class.Parents[0].Table
+	}
+	switch {
+	case strings.HasPrefix(fill.table, "going_"):
+		return "Going"
+	case class.Class == RowSecurityProject:
+		return "Project"
+	case class.Class == RowSecurityServer:
+		return "Server"
+	case parent == "artifacts", parent == "artifact_versions":
+		return "Document"
+	case parent == "asks", parent == "comments", parent == "messages":
+		return "Post"
+	default:
+		return "Content"
+	}
+}
+
+func groupedKeyFills(t *testing.T) map[string][]keyFill {
+	t.Helper()
+	families, groups := map[string][]keyFill{}, map[string][]keyFill{}
+	for _, fill := range scheduledKeyFills(t) {
+		if own := keyFillOwnRoots[fill.progress]; own != "" {
+			groups[own] = []keyFill{fill}
 			continue
 		}
-		if fill.statement == "" {
-			var err error
-			fill.statement, err = RowSecurityClasses.fillStatement(fill.table)
-			if err != nil {
-				t.Fatal(err)
-			}
-		}
-		var encoded []byte
-		if err := database.Pool.QueryRow(ctx, "explain (format json) "+fill.statement, "(0,0)", "(1,0)").Scan(&encoded); err != nil {
-			t.Fatalf("plan one rendered block of %s: %v", fill.table, err)
-		}
-		var plans []struct {
-			Plan struct {
-				TotalCost float64 `json:"Total Cost"`
-			} `json:"Plan"`
-		}
-		if err := json.Unmarshal(encoded, &plans); err != nil || len(plans) != 1 {
-			t.Fatalf("decode %s's fill plan: %s (%v)", fill.table, encoded, err)
-		}
-		candidates = append(candidates, candidate{fill, plans[0].Plan.TotalCost})
+		family := keyFillFamily(fill)
+		families[family] = append(families[family], fill)
 	}
-	for _, progress := range required {
-		if !seen[progress] {
-			t.Fatalf("the key fill schedule lacks %s", progress)
+	for family, fills := range families {
+		roots := (len(fills) + keyFillRootFills - 1) / keyFillRootFills
+		for index, fill := range fills {
+			group := fmt.Sprintf("%s%d", family, index%roots+1)
+			groups[group] = append(groups[group], fill)
 		}
 	}
-	slices.SortFunc(candidates, func(a, b candidate) int {
-		if a.cost > b.cost {
-			return -1
-		}
-		if a.cost < b.cost {
-			return 1
-		}
-		return strings.Compare(a.fill.progress, b.fill.progress)
-	})
-	if len(candidates) < 3 {
-		t.Fatalf("rendered only %d keyed fill candidates", len(candidates))
+	return groups
+}
+
+func proveKeyFills(t *testing.T) {
+	t.Helper()
+	group := strings.TrimPrefix(t.Name(), keyFillRoot)
+	fills := groupedKeyFills(t)[group]
+	if len(fills) == 0 {
+		t.Fatalf("no key fill belongs to the group %s", group)
 	}
-	for _, candidate := range candidates[:min(10, len(candidates))] {
-		t.Logf("rendered one-block fill plan heuristic: progress=%s table=%s over=%s estimated_cost=%.2f", candidate.fill.progress, candidate.fill.table, candidate.fill.over, candidate.cost)
-	}
-	var measured []keyFill
-	for index, candidate := range candidates {
-		if index < 3 || candidate.fill.over != candidate.fill.table || slices.Contains(required, candidate.fill.progress) {
-			measured = append(measured, candidate.fill)
-		}
-	}
-	for _, fill := range callbacks {
-		t.Logf("callback fill measured without a plan estimate: progress=%s table=%s over=%s", fill.progress, fill.table, fill.over)
-	}
-	var slowest string
-	var longest time.Duration
-	for _, fill := range append(measured, callbacks...) {
+	proof := openKeyFillProof(t, fills)
+	var dear, complete []string
+	for _, fill := range fills {
 		t.Run(fill.progress, func(t *testing.T) {
-			elapsed := measureKeyFillBlock(t, database, fill)
-			if elapsed > longest {
-				slowest, longest = fill.progress, elapsed
+			block, err := proof.run(t, fill, 1, keyFillPlanted)
+			if err != nil {
+				t.Fatalf("the fill %s did not finish a block of %d rows of %s in parts, after %d tries that committed %v: %v", fill.progress, block.rows, fill.over, block.tries, block.batches, err)
+			}
+			t.Logf("KEY FILL BLOCK fill=%s table=%s over=%s block=%d rows=%d filled=%d mean_row_bytes=%.0f tries=%d committed=%d longest=%s limit=%s batches=%v",
+				fill.progress, fill.table, fill.over, block.number, block.rows, block.changed, block.width, block.tries, len(block.batches), block.longest(), proof.limit, block.batches)
+			row, err := proof.run(t, fill, keyFillDearest, keyFillDearest)
+			if err != nil {
+				t.Fatalf("the dearest row of %s, with %d sources, does not fit alone in the fill %s: %v", fill.over, row.sources, fill.progress, err)
+			}
+			fixture := keyFillFixtureOf(fill, keyFillDearest)
+			if want := fixture.sources; row.sources != want {
+				t.Errorf("the dearest row of %s names %d sources, want %d", fill.over, row.sources, want)
+			}
+			t.Logf("KEY FILL DEAREST ROW fill=%s table=%s over=%s row=%s sources=%d not_named=%v filled=%d took=%s limit=%s batches=%v",
+				fill.progress, fill.table, fill.over, row.place, row.sources, row.absent, row.changed, row.repairTook(), proof.limit, row.batches)
+			if row.repairTook() > proof.limit/2 {
+				dear = append(dear, fmt.Sprintf("%s %s", fill.progress, row.repairTook()))
+			}
+			if block.changed == 0 {
+				complete = append(complete, fill.table)
+			}
+			if fixture.scaled {
+				proof.reportScale(t, fill, row)
 			}
 		})
 	}
-	t.Logf("KEY FILL MEASUREMENT: slowest among measured heuristic candidates, item-claim fills, every over-relation fill and every callback fill=%s one-block span=%s; this is not proof that unmeasured tables are faster; native route: TestOneBlockOfTheSlowestKeyFillFitsBeforeTheDeadlockCheck", slowest, longest)
+	t.Logf("KEY FILL OVER HALF THE LIMIT group=%s limit=%s: %v", group, proof.limit, dear)
+	t.Logf("KEY FILL NOTHING TO REPAIR group=%s: %v; every stored row held its complete key before the fill", group, complete)
 }
 
-func measureKeyFillBlock(t *testing.T, database *Store, fill keyFill) time.Duration {
+func (p keyFillProof) reportScale(t *testing.T, fill keyFill, small keyFillRun) {
 	t.Helper()
-	ctx := t.Context()
-	source := fill.over
-	stored := keyFillRowsOf(t, database, fill)
-	if stored.base == nil {
-		seedContentCatalog(t, database, []string{source})
-	} else if countRowSecurityRows(t, database, source, "true") == 0 {
-		plant(t, database, source, stored.base)
-	}
-	columns, err := database.Pool.Query(ctx, `select attname::text from pg_attribute
-		where attrelid = ('public.' || $1)::regclass and attnum > 0 and not attisdropped and attgenerated = '' order by attnum`, source)
+	t.Logf("KEY FILL STATED SCALE fill=%s varied_sources=%d all_sources=%d took=%s limit=%s; no schema or API cap makes this a maximum",
+		fill.progress, keyFillScale, small.sources, small.repairTook(), p.limit)
+	large, err := p.run(t, fill, keyFillLarge, keyFillLarge)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("a row of %s with %d varied sources, a stated scale and not a maximum, does not fit alone in the fill %s: %v", fill.over, keyFillLargeScale, fill.progress, err)
 	}
-	names, err := pgx.CollectRows(columns, pgx.RowTo[string])
-	if err != nil {
-		t.Fatal(err)
+	if want := keyFillFixtureOf(fill, keyFillLarge).sources; large.sources != want {
+		t.Fatalf("the larger row of %s names %d sources, want %d", fill.over, large.sources, want)
 	}
-	quoted := make([]string, len(names))
-	selected := make([]string, len(names))
-	for index, name := range names {
-		quoted[index] = pgx.Identifier{name}.Sanitize()
-		selected[index] = "copy." + quoted[index]
+	t.Logf("KEY FILL STATED SCALE fill=%s varied_sources=%d all_sources=%d took=%s limit=%s; no schema or API cap makes this a maximum",
+		fill.progress, keyFillLargeScale, large.sources, large.repairTook(), p.limit)
+	grew := large.repairTook() - small.repairTook()
+	if grew <= 0 {
+		t.Logf("KEY FILL ESTIMATE fill=%s: none, since the time did not grow from %d to %d varied sources", fill.progress, keyFillScale, keyFillLargeScale)
+		return
 	}
-	var protection, nullable []string
-	if RowSecurityClasses[source].TargetOnly {
-		for _, column := range rowSecurityStoredColumns(RowSecurityClasses, source) {
-			nullable = append(nullable, column.Name)
-		}
-	} else if source == fill.table {
-		protection, nullable = rowSecurityStoredProtection(t, database, source)
+	each := float64(grew) / (keyFillLargeScale - keyFillScale)
+	crossing := keyFillLargeScale + float64(p.limit-large.repairTook())/each
+	t.Logf("KEY FILL ESTIMATE fill=%s: a straight line through these two times passes %s at about %.0f varied sources; this is an estimate, not a measurement", fill.progress, p.limit, crossing)
+}
+
+type keyFillBatch struct {
+	rows int64
+	took time.Duration
+}
+
+func (b keyFillBatch) String() string { return fmt.Sprintf("%d/%s", b.rows, b.took) }
+
+type keyFillMeter struct {
+	mu            sync.Mutex
+	began         time.Time
+	open          bool
+	filled, saved int64
+	tries         int
+	batches       []keyFillBatch
+}
+
+func (m *keyFillMeter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if data.SQL == keyFillTransactionSetting {
+		m.began, m.open, m.saved = time.Now(), true, m.filled
+		m.tries++
 	}
-	if stored.natural != nil {
-		own := slices.DeleteFunc(slices.Clone(names), func(name string) bool { return slices.Contains(protection, name) })
-		if !slices.Equal(own, stored.natural) {
-			t.Fatalf("%s holds %v besides its protection, want %v alone; give its fixture a realistic payload", source, own, stored.natural)
-		}
+	if m.open && strings.HasPrefix(strings.TrimSpace(data.SQL), "update key_fills set") {
+		m.saved, _ = data.Args[3].(int64)
 	}
-	stripped := make([]string, 0, len(nullable))
-	for _, name := range nullable {
-		value := "null"
-		if stored.complete != nil {
-			var restricts bool
-			if value, restricts = stored.complete[name]; !restricts {
-				continue
-			}
-		}
-		stripped = append(stripped, `'`+name+`', `+value)
+	return ctx
+}
+
+func (m *keyFillMeter) TraceQueryEnd(_ context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.open || data.Err != nil || data.CommandTag.String() != "COMMIT" {
+		return
 	}
-	patch := stored.identity + ", " + stored.payload
-	if len(stripped) != 0 {
-		patch += ", " + strings.Join(stripped, ", ")
+	m.batches = append(m.batches, keyFillBatch{rows: m.saved - m.filled, took: time.Since(m.began)})
+	m.filled, m.open = m.saved, false
+}
+
+func (m *keyFillMeter) take() (tries int, batches []keyFillBatch) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	tries, batches = m.tries, m.batches
+	m.open, m.filled, m.saved, m.tries, m.batches = false, 0, 0, 0, nil
+	return tries, batches
+}
+
+type keyFillProof struct {
+	database *Store
+	meter    *keyFillMeter
+	limit    time.Duration
+}
+
+func openKeyFillProof(t *testing.T, fills []keyFill) keyFillProof {
+	t.Helper()
+	meter := &keyFillMeter{}
+	database := openTestStoreWithPool(t, func(config *pgxpool.Config) { config.ConnConfig.Tracer = meter })
+	clock := clocktest.New(time.Unix(0, 0))
+	clock.MoveAtEachArm(t)
+	database.locking.Clock = clock
+	sources := keyFillSourceRows()
+	clones := slices.Clone(sources)
+	var stored []string
+	for _, fill := range fills {
+		fixture := keyFillFixtureOf(fill, keyFillDearest)
+		clones = slices.Concat(clones, fixture.beside, fixture.named)
+		stored = append(stored, fill.over)
 	}
-	table := pgx.Identifier{"public", source}.Sanitize()
-	unfilled := "true"
-	if stored.filled != "" {
-		unfilled = "(" + stored.filled + ") is not true"
+	for _, clone := range clones {
+		stored = append(stored, clone.relation)
 	}
-	var block int64
-	var rows int
-	var width float64
-	err = pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+	slices.Sort(stored)
+	seedContentProjects(t, database)
+	seedContentCatalog(t, database, slices.Compact(stored))
+	ctx := testwait.Context(t)
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
 			return err
 		}
-		if stored.before != "" {
-			if _, err := tx.Exec(ctx, stored.before); err != nil {
-				return fmt.Errorf("store what the rows name: %w", err)
+		for _, source := range sources {
+			if err := cloneKeyFillRows(ctx, tx, source, 1, max(source.rows, keyFillDearest)); err != nil {
+				return err
 			}
 		}
-		if _, err := tx.Exec(ctx, `insert into `+table+` (`+strings.Join(quoted, ", ")+`) overriding system value
-			select `+strings.Join(selected, ", ")+` from (select to_jsonb(t) value from `+table+` t limit 1) original,
-			generate_series(1, 256) n,
-			lateral jsonb_populate_record(null::`+table+`, original.value || jsonb_build_object(`+patch+`)) copy`); err != nil {
+		return nil
+	}); err != nil {
+		t.Fatalf("store the rows that the filled rows take their keys from: %v", err)
+	}
+	if err := database.fillKeys(ctx, discardLog, RowSecurityClasses, fills); err != nil {
+		t.Fatalf("fill the catalog's own rows: %v", err)
+	}
+	return keyFillProof{database: database, meter: meter, limit: keyFillDeadlockTimeout(t, database) / 2}
+}
+
+type keyFillRun struct {
+	number  int64
+	rows    int
+	width   float64
+	place   string
+	changed int64
+	sources int
+	absent  []string
+	tries   int
+	batches []keyFillBatch
+}
+
+func (r keyFillRun) longest() time.Duration {
+	var longest time.Duration
+	for _, batch := range r.batches {
+		longest = max(longest, batch.took)
+	}
+	return longest
+}
+
+func (r keyFillRun) repairTook() time.Duration {
+	for _, batch := range r.batches {
+		if batch.rows != 0 {
+			return batch.took
+		}
+	}
+	return r.longest()
+}
+
+func (p keyFillProof) run(t *testing.T, fill keyFill, first, last int) (keyFillRun, error) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	settled := unsettledKeyFillRows(t, p.database, fill)
+	run, repairs := p.plant(t, fill, first, last)
+	run.changed = unsettledKeyFillRows(t, p.database, fill) - settled
+	owed := int64(run.rows)
+	if repairs := keyFillFixtureOf(fill, last).repairs; first == last && repairs != 0 {
+		owed = int64(repairs)
+	}
+	switch {
+	case repairs && run.changed != owed:
+		t.Fatalf("the %d planted rows of %s lack %d keys that the fill %s gives them, want %d", run.rows, fill.over, run.changed, fill.progress, owed)
+	case !repairs && (run.changed != 0 || settled != 0):
+		t.Fatalf("%d stored and %d planted rows of %s lack their keys, want none of a table whose rows state their own", settled, run.changed, fill.over)
+	}
+	if first == last {
+		run.sources, run.absent = p.sourcesOf(t, fill, run.place)
+		p.database.Pool.pool.Reset()
+	}
+	changeRow(t, p.database, `insert into key_fills (table_name, next_block) values ($1, $2)
+		on conflict (table_name) do update set next_block = excluded.next_block, stale = 0, filled = 0, done_at = null`, fill.progress, run.number)
+	p.meter.take()
+	err := p.database.fillKeys(ctx, discardLog, RowSecurityClasses, []keyFill{fill})
+	run.tries, run.batches = p.meter.take()
+	if err != nil {
+		return run, err
+	}
+	if left := unsettledKeyFillRows(t, p.database, fill) - settled; left != 0 {
+		t.Errorf("the fill %s left %d of %d rows without their expected keys", fill.progress, left, run.changed)
+	}
+	if record := readKeyFill(t, p.database, fill.progress); !record.done || record.filled != run.changed {
+		t.Errorf("the fill %s records %+v, want done with %d rows", fill.progress, record, run.changed)
+	}
+	var committed int64
+	for _, batch := range run.batches {
+		committed += batch.rows
+		// The server ends a transaction past its limit. This clock also holds the commit and its answer.
+		if batch.took >= p.limit+p.limit/10 {
+			t.Errorf("a transaction of the fill %s on %s committed %d rows after %s, past its limit of %s", fill.progress, fill.over, batch.rows, batch.took, p.limit)
+		}
+	}
+	if len(run.batches) == 0 || committed != run.changed {
+		t.Errorf("the %d committed transactions of the fill %s hold %d rows, want %d", len(run.batches), fill.progress, committed, run.changed)
+	}
+	if cleanup := keyFillFixtureOf(fill, last).cleanup; cleanup != "" {
+		changeRow(t, p.database, cleanup)
+	}
+	return run, nil
+}
+
+func (p keyFillProof) plant(t *testing.T, fill keyFill, first, last int) (run keyFillRun, repairs bool) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	fixture := keyFillFixtureOf(fill, last)
+	row := map[string]string{}
+	if !fixture.inPlace {
+		row = keyFillIdentity(t, p.database, fill, fixture.row)
+	}
+	clones := fixture.beside
+	if first == last {
+		maps.Copy(row, fixture.dearest)
+		clones = slices.Concat(clones, fixture.named)
+	}
+	repairs = fill.over != fill.table
+	var emptied []string
+	if fill.over == fill.table {
+		_, stripped := rowSecurityStoredProtection(t, p.database, fill.table)
+		for _, column := range stripped {
+			row[column] = `null`
+			emptied = append(emptied, pgx.Identifier{column}.Sanitize()+" = null")
+		}
+		repairs = len(stripped) != 0
+	}
+	table := pgx.Identifier{"public", fill.over}.Sanitize()
+	const planted = `t.xmin = pg_current_xact_id()::xid`
+	const block = `split_part(trim(both '()' from t.ctid::text), ',', 1)::bigint`
+	err := pgx.BeginFunc(ctx, p.database.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
 			return err
 		}
-		if stored.after != "" {
-			if _, err := tx.Exec(ctx, stored.after); err != nil {
-				return fmt.Errorf("take what an earlier build did not store: %w", err)
+		if fixture.guard != "" {
+			if _, err := tx.Exec(ctx, `alter table `+table+` disable trigger `+fixture.guard); err != nil {
+				return err
 			}
 		}
-		return tx.QueryRow(ctx, `select block, count(*)::int, avg(width)::float8 from (
-			select split_part(trim(both '()' from ctid::text), ',', 1)::bigint block, pg_column_size(t) width
-			from `+table+` t where t.xmin = pg_current_xact_id()::xid and `+unfilled+`
-		) rows group by block order by count(*) filter(where width >= 400) desc, count(*) desc, block desc limit 1`).Scan(&block, &rows, &width)
+		if fixture.clear != "" {
+			if _, err := tx.Exec(ctx, fixture.clear); err != nil {
+				return err
+			}
+		}
+		if fixture.inPlace {
+			if _, err := tx.Exec(ctx, `update `+table+` set `+strings.Join(emptied, ", ")); err != nil {
+				return err
+			}
+		} else if err := cloneKeyFillRows(ctx, tx, keyFillClone{relation: fill.over, row: row}, first, last); err != nil {
+			return err
+		}
+		for _, clone := range clones {
+			from, to := first, last
+			if clone.rows != 0 {
+				from, to = 1, clone.rows
+			}
+			if err := cloneKeyFillRows(ctx, tx, clone, from, to); err != nil {
+				return err
+			}
+		}
+		if err := tx.QueryRow(ctx, `select `+block+`, count(*)::int, avg(pg_column_size(t))::float8, min(t.ctid::text)
+			from `+table+` t where `+planted+` group by 1 order by 2 desc, 1 desc limit 1`).Scan(&run.number, &run.rows, &run.width, &run.place); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `delete from `+table+` t where `+planted+` and `+block+` <> $1`, run.number); err != nil {
+			return err
+		}
+		if fixture.guard != "" {
+			if _, err := tx.Exec(ctx, `alter table `+table+` enable always trigger `+fixture.guard); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	if err != nil {
-		t.Fatalf("load realistic-width rows of %s for %s: %v", source, fill.progress, err)
+		t.Fatalf("plant rows %d to %d of %s for the fill %s: %v", first, last, fill.over, fill.progress, err)
 	}
-	if stored.natural != nil {
-		if rows < 20 {
-			t.Fatalf("natural-width %s block holds %d eligible rows averaging %.0f bytes, want at least 20", source, rows, width)
-		}
-	} else if rows < 2 || width < 400 {
-		t.Fatalf("realistic %s block holds %d rows averaging %.0f bytes, want multiple rows at least 400 bytes wide", source, rows, width)
-	}
-	var filled int
-	if stored.filled != "" {
-		filled = countRowSecurityRows(t, database, source, stored.filled)
-	}
-	changeRow(t, database, `insert into key_fills(table_name) values($1) on conflict do nothing`, "timing-"+fill.progress)
-	var boundSeconds float64
-	if err := database.Pool.QueryRow(ctx, `select extract(epoch from current_setting('deadlock_timeout')::interval) / 2`).Scan(&boundSeconds); err != nil {
-		t.Fatal(err)
-	}
-	bound := time.Duration(boundSeconds * float64(time.Second))
-	var elapsed time.Duration
-	var processed int64
-	began := time.Now()
-	_, err = database.walkBatch(ctx, blockWalk{
-		over: source,
-		load: func(ctx context.Context, tx pgx.Tx) (blockPlace, error) {
-			began = time.Now()
-			var ignored int64
-			err := tx.QueryRow(ctx, `select next_block from key_fills where table_name = $1 for update`, "timing-"+fill.progress).Scan(&ignored)
-			return blockPlace{next: block}, err
-		},
-		run: func(ctx context.Context, tx pgx.Tx, first, past string) (written int64, err error) {
-			if fill.run != nil {
-				written, err = fill.run(ctx, tx, first, past)
-			} else {
-				err = tx.QueryRow(ctx, fill.statement, first, past).Scan(&written)
-			}
-			processed = written
-			if err == nil && written == 0 {
-				return 0, fmt.Errorf("one block of %s wrote no key; the measurement did not exercise a fill", fill.table)
-			}
-			return written, err
-		},
-		save: func(ctx context.Context, tx pgx.Tx, place blockPlace) error {
-			_, err := tx.Exec(ctx, `update key_fills set next_block = $2 where table_name = $1`, "timing-"+fill.progress, place.next)
-			return err
-		},
-		committed: func(blockPlace) { elapsed = time.Since(began) },
-	}, &blockStep{blocks: 1})
-	if err != nil {
-		t.Fatalf("one realistic block of %s does not fit: elapsed=%s bound=%s: %v", fill.table, time.Since(began), bound, err)
-	}
-	t.Logf("KEY FILL MEASUREMENT: progress=%s table=%s over=%s block=%d eligible_rows=%d mean_row_bytes=%.0f rows_processed=%d progress-lock-through-commit=%s bound=%s server_deadlock_timeout=%s", fill.progress, fill.table, source, block, rows, width, processed, elapsed, bound, bound*2)
-	if elapsed >= bound {
-		t.Fatalf("one block of %s took %s against bound %s", fill.table, elapsed, bound)
-	}
-	if stored.filled != "" {
-		gained := countRowSecurityRows(t, database, source, stored.filled) - filled
-		if processed < int64(rows) || gained < rows {
-			t.Fatalf("%s processed %d rows and gave %d rows of %s what they lacked, want each of the measured block's %d", fill.progress, processed, gained, source, rows)
-		}
-	}
-	return elapsed
+	return run, repairs
 }
 
-type timingRows struct {
-	identity, payload string
-	before, after     string
-	filled            string
-	base              map[string]any
-	natural           []string
-	// complete is the stored restrictions of rows that hold complete keys, in place of rows that hold none.
-	complete map[string]string
-}
-
-var timingNoRestriction = map[string]string{
-	"target_project_keys": `'[]'::jsonb`, "target_project_key": `''`, "target_owner_required": `false`, "target_parties": `'[]'::jsonb`,
-	"copied_project_keys": `'[]'::jsonb`, "copied_owner_required": `false`, "copied_parties": `'[]'::jsonb`,
-	"reader_person": `null`, "copied_reader_people": `'[]'::jsonb`,
-}
-
-var timingDroppedReader = func() map[string]string {
-	dropped := maps.Clone(timingNoRestriction)
-	dropped["reader_person"] = `'fill-timing-dropped'`
-	return dropped
-}()
-
-const (
-	timingWords   = `repeat(md5(n::text), 12)`
-	timingSummary = `md5('fill-timing-summary-' || n)::uuid`
-	timingSource  = `(select note.event_id from public.outbox_role_undelivered_notes note where note.role = 'fill-timing-' || n)`
-	timingOutbox  = `jsonb_build_object('kind', 'system', 'id', 'dispatch-outbox')`
-	timingWriter  = `jsonb_build_object('kind', 'user', 'id', 'carol', 'origin', jsonb_build_object('session_title', ` + timingWords + `))`
-	timingCopied  = `t.copied_project_keys is not null and array_position(t.copied_project_keys, null) is null`
-	timingClaimed = `t.item_claim_issue_keys = array['KEYCASE-1'] and t.item_claims_unread is not null and t.target_project_keys @> array['SEEDA']`
-)
-
-const timingUnidentifiedNotes = `insert into public.outbox_role_undelivered_notes
-	select copy.* from public.outbox_role_undelivered_notes note join generate_series(1, 256) n on note.role = 'fill-timing-' || n,
-	lateral jsonb_populate_record(note, jsonb_build_object('role', 'fill-timing-unidentified-' || n,
-		'message_id', md5('fill-timing-unidentified-' || n)::uuid, 'posted_at', now())) copy`
-
-const timingBroadcastMessages = `insert into public.messages
-	select copy.* from public.messages summary join generate_series(1, 256) n on summary.id = ` + timingSummary + `,
-	lateral jsonb_populate_record(summary, jsonb_build_object('id', gen_random_uuid(),
-		'broadcast_id', md5('fill-timing-broadcast-' || n)::uuid)) copy`
-
-const timingRequestPosts = `insert into public.going_request_posts
-	select copy.* from generate_series(1, 256) n,
-	(select post from public.going_request_posts post
-		where post.target_project_keys is not null and array_position(post.target_project_keys, null) is null limit 1) held,
-	lateral jsonb_populate_record(held.post, jsonb_build_object('request_id', md5('fill-timing-request-' || n)::uuid,
-		'comment_id', null, 'message_id', ` + timingSummary + `)) copy`
-
-const timingPostedRequests = `insert into public.going_requests
-	select copy.* from generate_series(1, 256) n,
-	(select request from public.going_requests request
-		where request.target_project_keys is not null and array_position(request.target_project_keys, null) is null limit 1) held,
-	lateral jsonb_populate_record(held.request, jsonb_build_object('id', md5('fill-timing-posted-' || n)::uuid)) copy`
-
-const timingSummaryStates = `delete from public.message_block_state
-	where message_id in (select ` + timingSummary + ` from generate_series(1, 256) n)`
-
-const timingDeliveredHeads = `insert into public.delivery_pull_requests (repo, number, title, url, author, issue_key)
-	select 'acme/widgets', (select max(number) from public.pull_request_heads) + n, ` + timingWords + `,
-		'https://github.com/acme/widgets/pull/' || n, 'carol', 'KEYCASE-1' from generate_series(1, 256) n on conflict do nothing`
-
-const timingNotice = `(select notice.id from public.events notice where notice.type = 'role.undelivered' and notice.payload ->> 'role' = 'fill-timing-notice')`
-
-const timingAccessEvents = `insert into public.events (issue_key, type, actor, payload, notify, seq, subject_project, owner, parties, target_project_keys,
-		target_owner_required, target_parties, reader_person, copied_project_keys, copied_owner_required, copied_parties, copied_reader_people)
-	select notice.issue_key, notice.type, notice.actor, jsonb_build_object('event_id', notice.payload -> 'event_id', 'role', 'fill-timing-access-' || n), false,
-		(select max(seq) from public.events) + n, notice.subject_project, notice.owner, notice.parties, notice.target_project_keys,
-		notice.target_owner_required, notice.target_parties, notice.reader_person, notice.copied_project_keys, notice.copied_owner_required,
-		notice.copied_parties, notice.copied_reader_people
-	from public.events notice, generate_series(1, 256) n where notice.id = ` + timingNotice
-
-var joinedTimingRows = map[string]timingRows{
-	"outbox_role_undelivered_notes": {
-		identity: `'role', 'fill-timing-joined-' || n, 'event_id', ` + timingSource,
-		payload:  `'item_ref', ` + timingWords,
-	},
-	"user_threads": {
-		identity: `'kind', 'message', 'thread_id', ` + timingSummary,
-		payload:  `'login', ` + timingWords,
-	},
-	"word_questions": {
-		identity: `'id', nextval(pg_get_serial_sequence('public.word_questions', 'id')), 'text_key', 'fill-timing-' || n, 'source', 'event', 'event_id', ` + timingNotice,
-		payload:  `'answers', ` + timingWords,
-	},
-	"project_access_changes": {
-		identity: `'event_id', (select named.id from public.events named where named.type = 'role.undelivered' and named.payload ->> 'role' = 'fill-timing-access-' || n)`,
-		payload:  `'principal', ` + timingWords,
-		before:   timingAccessEvents,
-	},
-}
-
-var undeliveredTimingRows = map[string]timingRows{
-	"events_source_rule": {
-		identity: `'id', nextval('events_id_seq'), 'seq', (select coalesce(max(seq), 0) from public.events) + n`,
-		payload: `'type', 'issue.deployed', 'issue_key', 'KEYCASE-1', 'project_key', null, 'artifact_id', null, 'actor', ` + timingWriter + `,
-			'payload', jsonb_build_object('repo', 'acme/fill-timing', 'number', n, 'body', ` + timingWords + `)`,
-		filled: `t.source_rule_required is not null and t.words_unread is not null and t.subject_project is not null`,
-	},
-	"messages_undelivered_identities": {
-		identity: `'id', md5('fill-timing-unidentified-' || n)::uuid`,
-		payload:  `'author', ` + timingOutbox + `, 'body', ` + timingWords + `, 'undelivered_role', null, 'undelivered_event_ids', null`,
-		before:   timingUnidentifiedNotes,
-		filled:   `t.undelivered_role is not null and t.undelivered_event_ids is not null`,
-	},
-	"outbox_role_undelivered_notes_copies": {
-		identity: `'role', 'fill-timing-note-' || n`,
-		payload:  `'item_ref', ` + timingWords,
-	},
-	"messages_undelivered_copies": {
-		identity: `'id', gen_random_uuid()`,
-		payload:  `'author', ` + timingOutbox + `, 'body', ` + timingWords + `, 'undelivered_role', 'fill-timing-' || n, 'undelivered_event_ids', jsonb_build_array(` + timingSource + `)`,
-	},
-	"events_undelivered_copies": {
-		identity: `'id', nextval('events_id_seq'), 'seq', (select coalesce(max(seq), 0) from public.events) + n`,
-		payload:  `'type', 'role.undelivered', 'actor', ` + timingOutbox + `, 'payload', jsonb_build_object('event_id', ` + timingSource + `, 'role', 'fill-timing-' || n, 'body', ` + timingWords + `)`,
-	},
-	"broadcasts_undelivered_copies": {
-		identity: `'id', md5('fill-timing-broadcast-' || n)::uuid`,
-		payload:  `'body', ` + timingWords,
-		before:   timingBroadcastMessages,
-	},
-	"delivery_intents_undelivered_copies": {
-		identity: `'id', gen_random_uuid(), 'post_kind', 'message', 'post_id', ` + timingSummary,
-		payload:  `'last_error', ` + timingWords,
-	},
-	"message_deliveries_undelivered_copies": {
-		identity: `'message_id', ` + timingSummary,
-		payload:  `'error', ` + timingWords,
-	},
-	"message_blocks_undelivered_copies": {
-		identity: `'message_id', ` + timingSummary + `, 'block_id', 'timing', 'node_id', 'message/' || ` + timingSummary + ` || '#timing'`,
-		payload:  `'excerpt', ` + timingWords,
-	},
-	"message_block_state_undelivered_copies": {
-		identity: `'message_id', ` + timingSummary,
-		payload:  `'body_sha256', ` + timingWords,
-		before:   timingSummaryStates,
-	},
-	"message_send_request_keys_undelivered_copies": {
-		identity: `'message_id', ` + timingSummary,
-		payload:  `'send_request_key', ` + timingWords,
-	},
-	"user_agent_thread_dismissed_undelivered_copies": {
-		identity: `'message_id', ` + timingSummary,
-		payload:  `'login', ` + timingWords,
-	},
-	"post_body_history_undelivered_copies": {
-		identity: `'id', nextval('public.post_body_history_id_seq'), 'comment_id', null, 'message_id', ` + timingSummary,
-		payload:  `'body', ` + timingWords,
-	},
-	"item_person_mentions_undelivered_copies": {
-		identity: `'comment_id', null, 'ask_id', null, 'message_id', ` + timingSummary,
-		payload:  `'writer', ` + timingWriter,
-	},
-	"kept_delivery_expiries_undelivered_copies": {
-		identity: `'post_kind', 'message', 'post_id', ` + timingSummary,
-		payload:  `'envelope_id', ` + timingWords,
-	},
-	"outbox_role_copy_expiries_undelivered_copies": {
-		identity: `'event_id', (select notice.id from public.events notice where notice.type = 'role.undelivered' and notice.payload ->> 'role' = 'fill-timing-notice'), 'role', 'fill-timing-' || n`,
-		payload:  `'dedupe_key', ` + timingWords,
-	},
-	"request_keys_undelivered_copies": {
-		identity: `'idempotency_key', 'fill-timing-copy-' || n`,
-		payload:  `'path', '/api/v2/messages/' || ` + timingWords + `, 'source_relation', 'messages', 'source_id', ` + timingSummary,
-	},
-	"search_items_undelivered_copies": {
-		identity: `'kind', 'message', 'id', ` + timingSummary,
-		payload:  `'text', ` + timingWords,
-	},
-	"embeddings_undelivered_copies": {
-		identity: `'kind', 'message_block', 'id', 'message/' || ` + timingSummary + ` || '#timing'`,
-		payload:  `'text_snapshot', ` + timingWords,
-	},
-	"embedding_window_states_undelivered_copies": {
-		identity: `'kind', 'message_block', 'owner_key', 'message/' || ` + timingSummary + ` || '#timing'`,
-		payload:  `'block_state', ` + timingWords,
-	},
-	"going_events_undelivered_copies": {
-		identity: `'sequence', (select max(sequence) from public.going_events) + n`,
-		payload:  `'name', 'item', 'data', jsonb_build_object('kind', 'message', 'id', ` + timingSummary + `, 'title', ` + timingWords + `)`,
-	},
-	"going_requests_undelivered_copies": {
-		identity: `'id', md5('fill-timing-request-' || n)::uuid`,
-		payload:  `'words', ` + timingWords,
-		before:   timingRequestPosts,
-	},
-	"going_request_posts_undelivered_copies": {
-		identity: `'request_id', md5('fill-timing-posted-' || n)::uuid`,
-		payload:  `'comment_id', null, 'message_id', ` + timingSummary,
-		before:   timingPostedRequests,
-		natural:  []string{"request_id", "comment_id", "message_id"},
-	},
-	"going_request_sources_undelivered_copies": {
-		identity: `'kind', 'message'`,
-		payload:  `'item_id', ` + timingSummary,
-		natural:  []string{"request_id", "kind", "item_id"},
-	},
-	"write_suggestions_undelivered_copies": {
-		identity: `'id', gen_random_uuid(), 'suggested_kind', 'message', 'suggested_id', ` + timingSummary + `, 'suggested_issue_key', null`,
-		payload:  `'outcome_detail', ` + timingWords,
-	},
-	"refs_undelivered_copies": {
-		identity: `'from_kind', 'message', 'from_id', ` + timingSummary,
-		payload:  `'excerpt_text', ` + timingWords,
-	},
-	"ask_block_refs_undelivered_copies": {
-		identity: `'to_kind', 'message', 'to_id', ` + timingSummary,
-		payload:  `'from_node', ` + timingWords,
-	},
-	"block_refs_undelivered_copies": {
-		identity: `'to_kind', 'message', 'to_id', ` + timingSummary,
-		payload:  `'from_node', ` + timingWords,
-	},
-	"comment_block_refs_undelivered_copies": {
-		identity: `'to_kind', 'message', 'to_id', ` + timingSummary,
-		payload:  `'from_node', ` + timingWords,
-	},
-	"message_block_refs_undelivered_copies": {
-		identity: `'message_id', ` + timingSummary,
-		payload:  `'from_node', ` + timingWords,
-	},
-	"graph_nodes_undelivered_copies": {
-		identity: `'kind', 'message', 'id', ` + timingSummary,
-		payload:  `'supertag', 'message', 'made_by', ` + timingWriter + `, 'attributes', jsonb_build_object('name', ` + timingWords + `)`,
-	},
-	"graph_tuples_undelivered_copies": {
-		identity: `'seq', nextval('public.graph_tuples_seq_seq'), 'from_kind', 'person', 'from_id', 'fill-timing-reader', 'kind', 'mentions', 'to_kind', 'message', 'to_id', ` + timingSummary,
-		payload:  `'who', ` + timingWriter,
-	},
-	"workflow_tuples_undelivered_copies": {
-		identity: `'seq', nextval('public.workflow_tuples_seq_seq'), 'kind', 'mentions', 'to_kind', 'message', 'to_id', ` + timingSummary,
-		payload:  `'who', ` + timingWriter,
-	},
-}
-
-func keyFillRowsOf(t *testing.T, database *Store, fill keyFill) timingRows {
+func (p keyFillProof) sourcesOf(t *testing.T, fill keyFill, place string) (named int, absent []string) {
 	t.Helper()
-	table, retained := strings.CutSuffix(fill.progress, joinedRetentionSuffix)
-	joined := retained
-	if !joined {
-		table, joined = strings.CutSuffix(fill.progress, joinedSourceRepairSuffix)
+	var places, missing []string
+	source := func(table, on string) {
+		from := " from public." + table + " p where " + on
+		places = append(places, "select "+QuoteLiteral(table)+" || p.tableoid::text || p.ctid::text as place"+from)
+		missing = append(missing, "case when not exists (select"+from+") then "+QuoteLiteral(table)+" end")
 	}
-	if joined {
-		rows, found := joinedTimingRows[table]
-		if !found {
-			rows, found = undeliveredTimingRows[table+"_undelivered_copies"]
-		}
-		if !found {
-			t.Fatalf("joined-source fill %s has no fixture; store rows that it must write before claiming one block fits", fill.progress)
-		}
-		rows.complete, rows.filled = timingNoRestriction, `t.reader_person is not null`
-		if retained {
-			rows.complete, rows.filled = timingDroppedReader, `'fill-timing-dropped' = any(t.copied_reader_people)`
-		}
-		seedTimingSummaries(t, database)
-		return rows
-	}
-	if fill.run != nil && fill.progress != "comment_list_mark_sources" {
-		rows, found := undeliveredTimingRows[fill.progress]
-		if !found {
-			t.Fatalf("callback fill %s over %s has no fixture; store rows that it must write before claiming one block fits", fill.progress, fill.over)
-		}
-		if rows.filled == "" {
-			rows.filled = timingCopied
-		}
-		seedTimingSummaries(t, database)
-		return rows
-	}
-	var claimed string
-	if strings.HasSuffix(fill.progress, "_item_claims") {
-		claimed = timingClaimed
-	}
-	switch fill.over {
-	case "events":
-		return timingRows{
-			identity: `'id', nextval('events_id_seq'), 'seq', (select coalesce(max(seq), 0) from public.events) + n`,
-			payload:  `'actor', jsonb_build_object('kind', 'session', 'id', 'fill-timing-' || n), 'created_at', '2020-01-01'::timestamptz, 'payload', jsonb_build_object('title', 'Key fill measurement', 'body', ` + timingWords + `)`,
-		}
-	case "request_keys":
-		return timingRows{identity: `'idempotency_key', 'fill-timing-' || n`, payload: `'path', '/api/v2/messages/' || ` + timingWords}
-	case "messages", "comments", "asks", "broadcasts":
-		column := "body"
-		if fill.table == "asks" {
-			column = "question"
-		}
-		rows := timingRows{identity: `'id', gen_random_uuid()`, payload: `'` + column + `', ` + timingWords}
-		if fill.run != nil {
-			rows.after = `set constraints all immediate; delete from public.comment_list_mark_sources`
-			rows.filled = `exists (select from public.comment_list_mark_sources s
-				where s.comment_id = t.id and s.issue_key = t.issue_key and s.project_key = 'SEEDA')`
-		}
-		return rows
-	case "search_items":
-		return timingRows{identity: `'id', gen_random_uuid()::text`, payload: `'text', ` + timingWords}
-	case "request_key_steps":
-		return timingRows{identity: `'id', 10000+n`, payload: `'entry', jsonb_build_object('key', 'KEYCASE-1', 'step', ` + timingWords + `)`}
-	case "pull_request_heads":
-		return timingRows{
-			identity: `'number', (select max(number) from public.pull_request_heads) + n, 'head_sha', md5(n::text) || left(md5((-n)::text), 8)`,
-			payload:  `'head_ref', 'work', 'title', ` + timingWords + `, 'attribution_source', 'external_link', 'item_claim_issue_keys', null, 'item_claims_unread', null`,
-			before:   timingDeliveredHeads,
-			filled:   claimed,
-			base:     map[string]any{"repo": "acme/widgets", "number": 1, "head_sha": "stored", "state": "open", "issue_key": "KEYCASE-1"},
-		}
-	case "delivery_pull_requests":
-		return timingRows{
-			identity: `'number', (select max(number) from public.delivery_pull_requests) + n`,
-			payload: `'title', ` + timingWords + `, 'attribution_title_keys', '[]'::jsonb, 'attribution_cited_issues', '[]'::jsonb,
-				'attribution_branch_keys', '[]'::jsonb, 'attribution_commit_keys', '[]'::jsonb, 'attribution_body_trailer_keys', '[]'::jsonb,
-				'attribution_commit_trailer_keys', '[]'::jsonb, 'attribution_title_only_keys', '[]'::jsonb, 'attribution_head_repo', 'acme/widgets',
-				'item_claim_issue_keys', null, 'item_claims_unread', null`,
-			filled: claimed,
-			base:   map[string]any{"repo": "acme/widgets", "number": 100001, "issue_key": "KEYCASE-1"},
-		}
-	case "going_events", "going_request_sources":
-		prefix := "fill-timing-" + fill.progress
-		contentExec(t, database, `insert into messages (id, issue_key, author, body)
-			select md5($1 || '-message-' || n)::uuid, 'KEYCASE-1', '{"kind":"user","id":"carol"}', `+timingWords+`
-			from generate_series(1, 256) n`, prefix)
-		contentExec(t, database, `insert into going_requests (id, author, project, words, ends_at)
-			select md5($1 || '-request-' || n)::uuid, '{"kind":"user","id":"carol"}', 'SEEDA', `+timingWords+`, now() + interval '1 hour'
-			from generate_series(1, 256) n`, prefix)
-		message := `md5(` + QuoteLiteral(prefix) + ` || '-message-' || n)::uuid`
-		rows := timingRows{identity: `'request_id', md5(` + QuoteLiteral(prefix) + ` || '-request-' || n)::uuid`}
-		if fill.over == "going_events" {
-			rows.payload = `'sequence', 10000 + n, 'name', 'item', 'data', jsonb_build_object('kind', 'message', 'id', ` + message + `, 'text', ` + timingWords + `)`
-		} else {
-			rows.payload = `'kind', 'message', 'item_id', ` + message + `::text`
-			rows.natural = []string{"request_id", "kind", "item_id"}
-		}
-		return rows
+	switch fill.progress {
+	case "agent_sessions":
+		places = []string{`select t.actor ->> 'id' as place`, `select t.actor -> 'act' ->> 'session'`}
+	case "session_titles_writer":
+		source("events", `p.actor ->> 'kind' = 'session' and p.actor ->> 'id' = t.session_id and p.created_at = t.titled_at`)
+	case "search_records":
+		source("agent_sessions", `t.caller_kind = 'session' and p.id = t.caller_id`)
+	case "search_opened_hits":
+		source("search_records", `p.id = t.search_id`)
 	default:
-		t.Fatalf("rendered fill %s over %s ranks among the measured candidates; add its real-row-width fixture before claiming one block fits", fill.progress, fill.over)
-		return timingRows{}
+		for _, held := range RowSecurityClasses.stampSources(fill.over) {
+			source(held.Table, held.On)
+		}
 	}
+	if len(places) == 0 {
+		return 0, nil
+	}
+	statement := `select (select count(distinct held.place) from (` + strings.Join(places, " union all ") + `) held)::int,
+		array_remove(array[` + strings.Join(missing, ", ") + `]::text[], null)
+		from ` + pgx.Identifier{"public", fill.over}.Sanitize() + ` t where t.ctid = $1::tid`
+	if err := p.database.Pool.QueryRow(t.Context(), statement, place).Scan(&named, &absent); err != nil {
+		t.Fatalf("count the sources of the row %s of %s: %v", place, fill.over, err)
+	}
+	return named, absent
 }
 
-func seedTimingSummaries(t *testing.T, database *Store) {
+func unsettledKeyFillRows(t *testing.T, database *Store, fill keyFill) int64 {
 	t.Helper()
-	ctx := t.Context()
-	var stored bool
-	if err := database.Pool.QueryRow(ctx, `select exists (select from messages where undelivered_role = 'fill-timing-1')`).Scan(&stored); err != nil {
-		t.Fatal(err)
+	var statement string
+	switch fill.progress {
+	case "agent_sessions":
+		statement = `select count(distinct writer.session) from public.events t
+			cross join lateral (values (case when t.actor ->> 'kind' = 'session' then t.actor ->> 'id' end), (t.actor -> 'act' ->> 'session')) writer(session)
+			where writer.session <> '' and not exists (select from public.agent_sessions held
+				where held.id = writer.session and (held.project_key is not null or held.owner = 'session:' || writer.session))`
+	case "session_titles_writer":
+		statement = `select count(*) from public.session_titles t where exists (select from public.events e
+			where e.actor ->> 'kind' = 'session' and e.actor ->> 'id' = t.session_id and e.created_at = t.titled_at
+				and e.actor -> 'origin' ->> 'session_title' = t.title and t.writer_actor is distinct from e.actor)`
+	default:
+		metadata := rowSecurityMetadataOf(t, fill.table)
+		stored, expected := make([]string, len(metadata.Columns)), make([]string, len(metadata.Columns))
+		for index, column := range metadata.Columns {
+			stored[index] = "t." + pgx.Identifier{column.Name}.Sanitize()
+			expected[index] = "k." + pgx.Identifier{"key_" + column.Name}.Sanitize()
+		}
+		statement = `select count(*) from ` + pgx.Identifier{"public", fill.table}.Sanitize() + ` t
+			where row(` + strings.Join(stored, ", ") + `) is distinct from (select row(` + strings.Join(expected, ", ") + `) from (` + metadata.ExpectedKeys + `) k)
+				or (` + metadata.Complete + `) is not true`
 	}
-	if stored {
-		return
+	var rows int64
+	if err := database.Pool.QueryRow(t.Context(), statement).Scan(&rows); err != nil {
+		t.Fatalf("count the rows that the fill %s still owes their keys: %v", fill.progress, err)
 	}
-	var source int64
-	if err := database.Pool.QueryRow(ctx, `insert into events (issue_key, type, actor, payload, notify, seq, copied_reader_people)
-		values ('KEYCASE-1', 'comment.created', '{"kind":"user","id":"carol"}', '{}', false, (select coalesce(max(seq), 0) + 1 from events), '{carol}') returning id`).Scan(&source); err != nil {
-		t.Fatal(err)
-	}
-	contentExec(t, database, `insert into events (issue_key, type, actor, payload, notify, seq)
-		values ('KEYCASE-1', 'role.undelivered', '{"kind":"system","id":"dispatch-outbox"}',
-			jsonb_build_object('event_id', $1::bigint, 'role', 'fill-timing-notice'), false, (select coalesce(max(seq), 0) + 1 from events))`, source)
-	contentExec(t, database, `insert into outbox_role_undelivered_notes (event_id, role, issue_key, event_type, keeps, reason, window_opened_at)
-		select $1::bigint, 'fill-timing-' || n, 'KEYCASE-1', 'comment.created', 1, 'expired', now() from generate_series(1, 256) n`, source)
-	contentExec(t, database, `insert into messages (id, issue_key, author, body, undelivered_role, undelivered_event_ids)
-		select `+timingSummary+`, 'KEYCASE-1', `+timingOutbox+`, `+timingWords+`, 'fill-timing-' || n, array[$1::bigint] from generate_series(1, 256) n`, source)
-	contentExec(t, database, `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-		values ('person', 'fill-timing-reader', 'person', 'project', 'live', now(), '{"kind":"user","id":"carol"}', 0)`)
+	return rows
 }

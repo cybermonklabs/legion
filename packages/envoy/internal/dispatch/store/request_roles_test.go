@@ -137,21 +137,7 @@ func TestTheRolesHoldWhatTheMigrationGives(t *testing.T) {
 				where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p', 'v')
 					and not exists (select from pg_catalog.pg_depend d
 						where d.classid = 'pg_catalog.pg_class'::regclass and d.objid = c.oid and d.deptype = 'e')
-					and has_table_privilege($1, c.oid, p.privilege) is distinct from
-						case c.relname
-							when 'github_repository_identity_cursor' then false
-							when 'github_repository_observations' then false
-							when 'key_fill_control' then false
-							when 'question_document_removals' then p.privilege = 'SELECT'
-							when 'search_builtin_ranking' then false
-							when 'search_term_queue_sources' then false
-							when 'pull_request_item_claim_marks' then false
-							when 'pull_request_item_heads' then false
-							when 'pull_request_items' then false
-							when 'session_history_complete' then false
-							when 'session_tuple_marks' then false
-							else true
-						end
+					and has_table_privilege($1, c.oid, p.privilege) = `+closedToRequests+`
 				union all
 				select c.relname::text || '/USAGE'
 				from pg_catalog.pg_class c
@@ -176,12 +162,11 @@ func TestTheRolesHoldWhatTheMigrationGives(t *testing.T) {
 		grant select on pull_request_item_heads to dispatch_app;
 		grant select on pull_request_items to dispatch_app;
 		grant select on search_builtin_ranking to dispatch_app;
-		grant select on search_term_queue_sources to dispatch_app;
 		grant select on session_history_complete to dispatch_app;
 		grant select on session_tuple_marks to dispatch_app`); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := mismatches(), []string{"github_repository_identity_cursor/SELECT", "github_repository_observations/SELECT", "key_fill_control/SELECT", "later_probe/INSERT", "pull_request_item_claim_marks/SELECT", "pull_request_item_heads/SELECT", "pull_request_items/SELECT", "question_document_removals/INSERT", "search_builtin_ranking/SELECT", "search_term_queue_sources/SELECT", "session_history_complete/SELECT", "session_tuple_marks/SELECT"}; !slices.Equal(got, want) {
+	if got, want := mismatches(), []string{"github_repository_identity_cursor/SELECT", "github_repository_observations/SELECT", "key_fill_control/SELECT", "later_probe/INSERT", "pull_request_item_claim_marks/SELECT", "pull_request_item_heads/SELECT", "pull_request_items/SELECT", "question_document_removals/INSERT", "search_builtin_ranking/SELECT", "session_history_complete/SELECT", "session_tuple_marks/SELECT"}; !slices.Equal(got, want) {
 		t.Errorf("missing and excessive privilege controls = %q, want %q", got, want)
 	}
 	var creates bool

@@ -82,7 +82,7 @@ func TestGoingStoredKeyChecksDoNotProveItsOriginalWriterDecision(t *testing.T) {
 	}
 	readChecks("one writer_decides bit corrupted", true, false)
 	changeRow(t, database, `update going_requests set project_key=project_key where id=$1::uuid`, id)
-	readChecks("after viewerless restamp", true, true)
+	readChecks("after viewerless restamp", true, false)
 	requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from going_requests t where id=$1`, id),
-		`{"project_key":"DECIDECHK","writer_project":"DECIDECHK","writer_decides":true,"writer_origin":"credential"}`)
+		`{"project_key":"DECIDECHK","writer_project":"DECIDECHK","writer_decides":true,"writer_origin":"parent"}`)
 }

@@ -3,7 +3,8 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 ISSUE_RULE = [
     "TestAGroupWriteTakesALimitedMember",
     "TestALimitedMemberIsAdmittedThroughAGroup",
-    "TestALimitedMembersGroupRevocationRecordsItsSessionsReach",
+    "TestALimitedMembersGroupRevocationRemovesItsProjectAccess",
+    "TestAProjectBeingMadePrivateCountsAsPrivate",
     "TestDirectSignInAdmissionDoesNotIncludeGroupMembership",
     "TestTheRuleOverTheSeededCallers",
 ]
@@ -17,6 +18,7 @@ go_library(
         "items.go",
         "listed.go",
         "members.go",
+        "recipient.go",
         "store.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/access",
@@ -49,6 +51,7 @@ go_test(
         "owner_writes_test.go",
         "person_error_test.go",
         "project_lock_test.go",
+        "recipient_test.go",
         "session_access_notify_test.go",
         "session_content_function_test.go",
         "session_directory_test.go",

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type specCheckResultInput struct {
@@ -34,7 +35,6 @@ type specCheckResults struct {
 	RunReads []model.SpecCheckRunRead `json:"run_reads" nullable:"false"`
 }
 
-// again (githubUnanswered). The project check of the path is withinProjectScope's, which register
 func (s *server) recordSpecCheckResult(w http.ResponseWriter, r *http.Request) {
 	actor, _, err := s.optionalActor(r)
 	if err != nil {
@@ -65,7 +65,16 @@ func (s *server) recordSpecCheckResult(w http.ResponseWriter, r *http.Request) {
 	}
 	project := r.PathValue("key")
 	ctx := r.Context()
-	isDefault, err := specresults.IsProjectsDefaultRepository(ctx, s.deps.Store.Pool, project, run.Repository)
+	var isDefault bool
+	if caller, scoped := s.callerProject(r); scoped && caller == project {
+		err = store.AsOwnerIn(ctx, s.deps.Store.Pool, store.OwnerChecksResultsRepository, func(q store.Queryer) error {
+			var err error
+			isDefault, err = specresults.IsProjectsDefaultRepository(ctx, q, project, run.Repository)
+			return err
+		})
+	} else {
+		isDefault, err = specresults.IsProjectsDefaultRepository(ctx, s.deps.Store.Pool, project, run.Repository)
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -179,7 +188,6 @@ func jobRefusal(err error) error {
 	return err
 }
 
-// (readSpecCheckResults). A results token never reaches this read (refuseLimitedToken): it is
 func (s *server) listSpecCheckResults(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return

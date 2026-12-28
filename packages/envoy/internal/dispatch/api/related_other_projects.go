@@ -25,9 +25,10 @@ var relatedOtherProjectsSQL = `with ` + searchMeaningCandidates("other_project",
          e.id as window_id,
          e.embedding <=> $1::vector as distance
     from embeddings e
-    join asks k on k.id = `+windowItemUUID+`
+    cross join lateral (select `+windowItemUUID+` as id offset 0) item
+    join asks k on k.id = item.id
     left join issues i on i.key = k.issue_key
-    left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
+    left join artifacts a on a.id = `+store.FallbackKey("k.artifact_id", "k.block_artifact_id")+`
    where e.kind = 'ask_part' and e.embedding is not null and e.model = $3
      and k.kind = 'question' and `+asks.NodeStateOf("k")+` = '`+asks.StateAnswered+`'
      and btrim(coalesce(`+asks.NodeAnswerTextOf("k")+`, '')) <> ''

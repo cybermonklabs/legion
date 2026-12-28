@@ -231,10 +231,13 @@ func (s *server) replayBroadcast(w http.ResponseWriter, r *http.Request, point b
 			return
 		}
 		for _, item := range point.Excluded {
-			if seen[item.SessionID] {
+			// An id that names nothing stays listed for a full member, so an omission would mark a hidden session.
+			if !seen[item.SessionID] {
+				item.Title, item.Reason = "", contracts.NoLiveSession
+			} else if titles != nil {
 				item.Title = titles[item.SessionID]
-				excluded = append(excluded, item)
 			}
+			excluded = append(excluded, item)
 		}
 	}
 	WriteJSON(w, http.StatusCreated, broadcastCreated{broadcastRead: read, Excluded: excluded})
@@ -243,17 +246,24 @@ func (s *server) replayBroadcast(w http.ResponseWriter, r *http.Request, point b
 func (s *server) resolveBroadcastSessions(
 	ctx context.Context, requested []string,
 ) (map[string]dispatchenvoy.Session, error) {
-	viewer, err := s.requestViewer(ctx)
-	if err != nil {
-		return nil, err
-	}
-	visible, err := s.projectVisibleSessions(ctx, requested, viewer)
-	if err != nil {
-		return nil, err
-	}
 	budget := s.broadcastResolveAllowance()
 	ctx, cancel := s.clock().WithTimeout(ctx, budget)
 	defer cancel()
+	// The reads of what the caller sees spend the listener's budget, so one that outlasts it is the listener's refusal.
+	readFailure := func(err error) error {
+		if ctx.Err() == nil {
+			return err
+		}
+		return fmt.Errorf("%w: selected sessions were not resolved within %s: %w", dispatchenvoy.ErrUnavailable, budget, err)
+	}
+	viewer, err := s.requestViewer(ctx)
+	if err != nil {
+		return nil, readFailure(err)
+	}
+	visible, err := s.projectVisibleSessions(ctx, requested, viewer)
+	if err != nil {
+		return nil, readFailure(err)
+	}
 	var mu sync.Mutex
 	live := make(map[string]dispatchenvoy.Session, len(requested))
 	decided := 0
@@ -294,14 +304,16 @@ func (s *server) resolveBroadcastSessions(
 	}
 	titles, err := s.visibleSessionTitles(ctx, requested)
 	if err != nil {
-		return nil, err
+		return nil, readFailure(err)
+	}
+	for id, title := range titles {
+		if session, held := live[id]; held {
+			session.Title = title
+			live[id] = session
+		}
 	}
 	for _, sessionID := range requested {
-		if session, resolved := live[sessionID]; resolved {
-			if title, replaced := titles[sessionID]; replaced {
-				session.Title = title
-				live[sessionID] = session
-			}
+		if session, titled := live[sessionID]; titled && session.Title != "" {
 			noteRefusalItem(ctx, refusalItem{Table: "session_titles", ID: sessionID})
 		}
 	}
@@ -478,6 +490,7 @@ func (s *server) broadcastSummaries(ctx context.Context, trees bool, limit, offs
 		from broadcasts b
 		left join messages m on m.broadcast_id = b.id
 		left join message_deliveries d on d.message_id = m.id and d.reply_id is not null
+			and exists (select from messages answer where answer.id = d.reply_id offset 0)
 		group by b.id
 		order by b.created_at desc, b.id desc
 		limit $1 offset $2

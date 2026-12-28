@@ -284,7 +284,7 @@ func (r *docsWriterRig) settledCarry() docsWriter {
 				return "new.id = " + docsLiteral(request) + "::uuid and new.state = 'answered'"
 			})),
 			docsGatedEventStep(r, "the answer's event", "ask.answered"),
-			docsCausedTuplesStep("the answer's facts", "the answer's event", gatedDocsWrites(r, "insert", "graph_tuples", func() string {
+			docsCausedPlainTuplesStep("the answer's facts", "the answer's event", gatedDocsWrites(r, "insert", "graph_tuples", func() string {
 				return docsAnswerStateTuples(request)
 			})),
 			docsGatedEventStep(r, "the approval's event", "artifact.approved"),

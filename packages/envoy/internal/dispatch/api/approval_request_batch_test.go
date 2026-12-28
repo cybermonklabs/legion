@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -212,22 +213,46 @@ func TestApprovalRequestsCostAtMostTwentyThreeRoundTrips(t *testing.T) {
 		identity: headerIdentity(database),
 		settle:   time.Hour,
 	})
-	issue := createInteractionIssue(t, handler, "APPRC", "Count the request", "A spec")
+	first := createInteractionIssue(t, handler, "APPRC", "Warm the session record", "A spec")
+	another := func(title string) model.Issue {
+		t.Helper()
+		created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{
+			"project": "APPRC", "title": title, "spec": "A spec",
+		}, "alice")
+		requireTaken(t, "create the issue "+title, created, http.StatusCreated)
+		return decodeBody[model.Issue](t, created)
+	}
+	second, third := another("Count the request"), another("Repeat the request")
 	if err := store.EnsureTextTreePartition(context.Background(), traced.Pool, pmdoc.DisplayTreeVersionNow()); err != nil {
 		t.Fatalf("make the partition of display-tree version %d: %v", pmdoc.DisplayTreeVersionNow(), err)
 	}
-	counter.take()
-
-	response := countedApprovalRequest(t, handler, issue.PrimaryArtifactID)
-	served.detached.Wait()
-	counted := withoutViewerResolve(t, counter.take())
-	if response.Code != http.StatusCreated {
-		t.Fatalf("request approval: status=%d body=%s", response.Code, response.Body.String())
+	measure := func(label, artifactID string) []string {
+		t.Helper()
+		counter.take()
+		response := countedApprovalRequest(t, handler, artifactID)
+		served.detached.Wait()
+		counted := withoutViewerResolve(t, counter.take())
+		if response.Code != http.StatusCreated {
+			t.Fatalf("%s request approval: status=%d body=%s", label, response.Code, response.Body.String())
+		}
+		return counted
 	}
-	const ceiling = 23
-	if len(counted) > ceiling {
-		t.Fatalf("the approval request made %d round trips, want at most %d:\n%s",
-			len(counted), ceiling, strings.Join(roundTripLines(counted), "\n"))
+
+	firstTrips := measure("first", first.PrimaryArtifactID)
+	secondTrips := measure("second", second.PrimaryArtifactID)
+	thirdTrips := measure("third", third.PrimaryArtifactID)
+	const ceiling, firstUseBound = 23, 7
+	if len(secondTrips) > ceiling {
+		t.Fatalf("the second approval request made %d round trips, want at most %d:\n%s",
+			len(secondTrips), ceiling, strings.Join(roundTripLines(secondTrips), "\n"))
+	}
+	if extra := len(firstTrips) - len(secondTrips); extra > firstUseBound {
+		t.Fatalf("the session's first approval request made %d round trips (%d more than the second's %d), want at most %d more:\n%s",
+			len(firstTrips), extra, len(secondTrips), firstUseBound, strings.Join(roundTripLines(firstTrips), "\n"))
+	}
+	if len(thirdTrips) != len(secondTrips) {
+		t.Fatalf("the third approval request made %d round trips and the second %d; want the same once the session is remembered:\n%s",
+			len(thirdTrips), len(secondTrips), strings.Join(roundTripLines(thirdTrips), "\n"))
 	}
 }
 

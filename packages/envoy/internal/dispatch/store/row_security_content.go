@@ -15,6 +15,10 @@ var searchRecordKeyColumns = []RowSecurityColumn{
 
 var contentMigrationRegistry RowSecurityList
 
+// contentInstalledRegistry is what every content stage together installs. Another surface changes RowSecurityClasses after
+// it, so a content stage that renders from RowSecurityClasses would differ between two branches.
+var contentInstalledRegistry RowSecurityList
+
 var contentRelations = []string{
 	"agent_sessions", "answer_agreements", "architecture_snapshots", "architecture_sources",
 	"artifact_deletions", "artifact_retirements", "artifact_reviews", "artifact_version_counts",
@@ -74,7 +78,7 @@ func init() {
 		table.Unkeyed, table.Surface, table.Activated = false, "content", true
 		RowSecurityClasses[name] = table
 	}
-	for _, name := range []string{"comment_block_state", "comment_block_texts", "comment_blocks", "comment_fallback_copies", "comment_list_marks", "comment_mentions", "comment_thread_follows", "message_block_state", "message_blocks", "message_send_request_keys", "item_person_mentions", "kept_delivery_expiries", "post_body_history", "outbox_role_copy_expiries", "user_agent_thread_dismissed", "user_ask_snooze"} {
+	for _, name := range []string{"message_block_state", "message_blocks", "message_send_request_keys", "item_person_mentions", "kept_delivery_expiries", "post_body_history", "outbox_role_copy_expiries", "user_agent_thread_dismissed"} {
 		table := RowSecurityClasses[name]
 		table.Class, table.EachTarget = RowSecurityLink, true
 		table.Targets = secondProjectsOf(table.Parents)
@@ -89,20 +93,9 @@ func init() {
 		table.WriterActor = "jsonb_build_object('kind', 'user', 'id', " + person + ")"
 		RowSecurityClasses[name] = table
 	}
-	for _, name := range []string{"asks", "comments", "search_items"} {
-		table := RowSecurityClasses[name]
-		table.Reader = true
-		RowSecurityClasses[name] = table
-	}
-	for _, edge := range []struct{ source, child, condition string }{
-		{"messages", "messages", "p.in_reply_to = t.id"},
-		{"comments", "comments", "p.reply_to = t.id and exists (select from public.artifacts file where file.id = p.artifact_id and file.session_id is not null)"},
-		{"asks", "comments", "p.ask_id = t.id and exists (select from public.artifacts file where file.id = p.artifact_id and file.session_id is not null)"},
-	} {
-		table := RowSecurityClasses[edge.source]
-		table.Changes = append(table.Changes, rowOf(edge.child, edge.condition))
-		RowSecurityClasses[edge.source] = table
-	}
+	messages := RowSecurityClasses["messages"]
+	messages.Changes = append(messages.Changes, rowOf("messages", "p.in_reply_to = t.id"))
+	RowSecurityClasses["messages"] = messages
 	for _, name := range []string{"user_agent_state", "user_agent_read", "user_agent_pin", "user_agent_reply_read"} {
 		table := RowSecurityClasses[name]
 		table.Parents, table.Owner = nil, "'person:' || t.login"
@@ -119,7 +112,6 @@ func init() {
 	RowSecurityClasses["user_threads"] = threads
 	for name, columns := range map[string][]string{
 		"messages":           {"in_reply_to", "replies_to_quote", "replies_to_block"},
-		"comments":           {"answers", "reply_to", "ask_id", "replies_to_quote", "replies_to_block"},
 		"comment_deliveries": {"comment_id"},
 		"message_deliveries": {"message_id"},
 		"delivery_intents":   {"post_kind", "post_id"},
@@ -142,7 +134,7 @@ func init() {
 	runEvents.Targets = append(runEvents.Targets, copiedRowOf(plan), copiedRowOf(secondProjectOf(plan)))
 	RowSecurityClasses["going_run_events"] = runEvents
 	replay := RowSecurityClasses["request_keys"]
-	replay.Source, replay.Key, replay.EachTarget, replay.Reader = true, "subject_project", true, true
+	replay.Source, replay.Key, replay.EachTarget, replay.Owner = true, "subject_project", true, deploymentOwned
 	for _, name := range []string{"going_request_sources", "going_events"} {
 		table := RowSecurityClasses[name]
 		if name == "going_request_sources" {
@@ -172,10 +164,10 @@ func init() {
 	replay.Parents = copiedRowsOf(from{
 		rowOf("messages", "p.id::text = t.recovery ->> 'message_id'"),
 		rowOf("comments", "p.id::text = t.recovery ->> 'comment_id'"),
-		rowOf("broadcasts", "p.id::text = t.recovery ->> 'broadcast_id'"),
-		rowOf("artifact_versions", "p.artifact_id::text = t.recovery ->> 'artifact_id' and p.number::text = t.recovery ->> 'version'"),
+		rowOf("broadcasts", uuidNamed("id", "t.recovery ->> 'broadcast_id'")),
+		rowOf("artifact_versions", uuidNamed("artifact_id", "t.recovery ->> 'artifact_id'")+" and "+numberNamed("number", "t.recovery ->> 'version'")),
 		rowOf("artifacts", "p.id::text = t.recovery ->> 'artifact_id'"),
-		rowOf("definitions", "p.id::text = t.recovery ->> 'definition_id'"),
+		rowOf("definitions", uuidNamed("id", "t.recovery ->> 'definition_id'")),
 		rowOf("issues", "p.key = t.recovery -> 'issue' ->> 'key' or p.key = t.recovery -> 'answer' ->> 'issue'"),
 		rowOf("projects", "p.key = t.recovery -> 'answer' ->> 'project'"),
 	})
@@ -183,15 +175,15 @@ func init() {
 		"messages":       "p.id::text = t.source_id",
 		"comments":       "p.id::text = t.source_id",
 		"asks":           "p.id::text = t.source_id",
-		"broadcasts":     "p.id::text = t.source_id",
+		"broadcasts":     uuidNamed("id", "t.source_id"),
 		"artifacts":      "p.id::text = t.source_id",
-		"definitions":    "p.id::text = t.source_id",
+		"definitions":    uuidNamed("id", "t.source_id"),
 		"issues":         "p.key = t.source_id",
 		"projects":       "p.key = t.source_id",
 		"check_results":  "p.id::text = t.source_id",
-		"handoffs":       "p.id::text = t.source_id",
-		"going_requests": "p.id::text = t.source_id",
-		"going_runs":     "p.id::text = t.source_id",
+		"handoffs":       uuidNamed("id", "t.source_id"),
+		"going_requests": uuidNamed("id", "t.source_id"),
+		"going_runs":     uuidNamed("id", "t.source_id"),
 	}
 	for _, relation := range slices.Sorted(maps.Keys(identities)) {
 		replay.Parents = append(replay.Parents, copiedRowOf(rowOf(relation, "t.source_relation = '"+relation+"' and "+identities[relation])))
@@ -211,63 +203,21 @@ func init() {
 	event.Parents = append(copiedRowsOf(from{comment, message}), event.Parents...)
 	ask := rowOf("asks", "t.type like 'ask.%' and p.id::text = coalesce(t.payload ->> 'ask_id', t.payload ->> 'id')")
 	event.Parents = append(copiedRowsOf(from{ask}), event.Parents...)
-	previous := ask
-	previous.On = "t.type = 'ask.edited' and p.id::text = t.payload ->> 'id'"
-	previous.Column = "previous_project_key"
-	event.Targets = append(event.Targets, copiedRowOf(previous))
 	event.Targets = append(event.Targets, rowOf("agent_sessions", "t.type = 'user_agent_state.updated' and p.id = (t.payload ->> 'session_id')"))
 	event.Targets = append(event.Targets, copiedRowsOf(from{
-		secondProjectOf(comment), secondProjectOf(message),
-		secondProjectOf(rowOf("message_deliveries", "t.type = 'message.delivery' and p.message_id::text = t.payload ->> 'message_id' and p.attempt::text = t.payload ->> 'attempt'")),
-		secondProjectOf(rowOf("comment_deliveries", "t.type = 'comment.delivery' and p.comment_id::text = t.payload ->> 'comment_id' and p.attempt::text = t.payload ->> 'attempt' and p.target = t.payload ->> 'target'")),
+		secondProjectOf(message),
+		secondProjectOf(rowOf("message_deliveries", "t.type = 'message.delivery' and "+uuidNamed("message_id", "t.payload ->> 'message_id'")+" and p.attempt::text = t.payload ->> 'attempt'")),
+		secondProjectOf(rowOf("comment_deliveries", "t.type = 'comment.delivery' and "+uuidNamed("comment_id", "t.payload ->> 'comment_id'")+" and p.attempt::text = t.payload ->> 'attempt' and p.target = t.payload ->> 'target'")),
 	})...)
 	RowSecurityClasses["events"] = event
-	for changed := true; changed; {
-		changed = false
-		for name, table := range RowSecurityClasses {
-			if table.Reader || !table.Keyed() || len(table.CustomKeyColumns) != 0 {
-				continue
-			}
-			for _, parent := range slices.Concat(table.Parents, table.Targets) {
-				if RowSecurityClasses[parent.Table].Reader {
-					table.Reader, changed = true, true
-					RowSecurityClasses[name] = table
-					break
-				}
-			}
-		}
-	}
 	contentMigrationRegistry = cloneRowSecurityClasses(RowSecurityClasses)
 	documentRevisionSources(RowSecurityClasses, true)
-	queue := RowSecurityClasses["search_term_queue"]
-	queue.Class, queue.Parents, queue.Owner = RowSecurityLink, nil, "null::text"
-	queue.EachTarget, queue.Reader = true, true
-	RowSecurityClasses["search_term_queue"] = queue
-	for _, name := range []string{"comment_list_marks", "comment_watermarks"} {
+	for _, name := range []string{"issue_sessions", "search_coverage_issues"} {
 		table := RowSecurityClasses[name]
-		table.RetainedComment = true
-		for index, parent := range table.Parents {
-			if parent.Table == "comments" {
-				table.Parents[index].Copy = true
-			}
-		}
-		for index, target := range table.Targets {
-			if target.Table == "comments" {
-				table.Targets[index].Copy = true
-			}
-		}
+		table.ParentGuard = true
 		RowSecurityClasses[name] = table
 	}
-	sessions := RowSecurityClasses["issue_sessions"]
-	sessions.ParentGuard = true
-	RowSecurityClasses["issue_sessions"] = sessions
-	followsARow := func(table RowSecurityTable) bool {
-		return slices.ContainsFunc(slices.Concat(table.Parents, table.Targets), func(edge RowSecurityParent) bool { return !edge.Copy })
-	}
-	for name, table := range contentMigrationRegistry {
-		table.laterCopies = followsARow(table) && !followsARow(RowSecurityClasses[name])
-		contentMigrationRegistry[name] = table
-	}
+	contentInstalledRegistry = cloneRowSecurityClasses(RowSecurityClasses)
 }
 
 func contentSQLTables() []string {
@@ -316,9 +266,8 @@ func RowSecuritySurfaceActive(surface string) bool {
 	return false
 }
 
-func contentSQLRegistry() RowSecurityList {
-	classes := cloneRowSecurityClasses(contentMigrationRegistry)
-	withoutLiveRowSecurity(classes)
+func contentOnlyRegistry(source RowSecurityList) RowSecurityList {
+	classes := cloneRowSecurityClasses(source)
 	for name, table := range classes {
 		surface := RowSecurityClasses[name].Surface
 		if surface != "" && surface != "content" {
@@ -332,6 +281,25 @@ func contentSQLRegistry() RowSecurityList {
 		}
 	}
 	return classes
+}
+
+func contentSQLRegistry() RowSecurityList {
+	return contentOnlyRegistry(contentMigrationRegistry)
+}
+
+func contentFinalRegistry() RowSecurityList {
+	return contentOnlyRegistry(contentInstalledRegistry)
+}
+
+func activePropagationTables(classes RowSecurityList) []string {
+	var active []string
+	for _, name := range slices.Sorted(maps.Keys(classes)) {
+		table := classes[name]
+		if table.installed() && len(table.CustomKeyColumns) == 0 {
+			active = append(active, name)
+		}
+	}
+	return active
 }
 
 func cloneRowSecurityClasses(source RowSecurityList) RowSecurityList {
@@ -365,14 +333,18 @@ func visibleToWriter(column string) string {
 	return "(" + viewerAbsent + " or " + column + " = any((select public.dispatch_viewer_projects())::text[]))"
 }
 
+// Where a row's keys are empty, or were taken from a source whose keys are, nobody can tell whom it is
+// hidden from. So only a reader from whom no project is hidden passes.
+const fullMemberOfEveryProject = `((select public.dispatch_viewer_open()) and (select public.dispatch_search_sees_every_project()))`
+
 func goingEvidenceReadPolicy(name string) (RowSecurityPolicy, bool) {
 	switch name {
 	case "going_request_sources", "going_request_posts", "going_events":
 	default:
 		return RowSecurityPolicy{}, false
 	}
-	predicate := `"target_project_keys" is not null and array_position("target_project_keys", null) is null
-		and "target_owner_required" is not null and "target_parties" is not null`
+	predicate := `("target_project_keys" is not null and array_position("target_project_keys", null) is null
+		and "target_owner_required" is not null and "target_parties" is not null) or ` + fullMemberOfEveryProject
 	if name == "going_events" {
 		predicate = `"name" <> 'item' or (` + predicate + `)`
 	}
@@ -380,14 +352,10 @@ func goingEvidenceReadPolicy(name string) (RowSecurityPolicy, bool) {
 		Roles: []string{RequestRole}, Using: predicate}, true
 }
 
-func goingEvidenceSourcePresent(classes RowSecurityList, name string) string {
-	return goingEvidenceSourcePresentFrom(classes, name, nil)
-}
-
-func goingEvidenceSourcePresentFrom(classes RowSecurityList, name string, read *stampSourceCache) string {
+func goingEvidenceSourcePresent(classes RowSecurityList, name string, read *stampSourceCache) string {
 	var sources []string
 	for _, parent := range classes[name].Targets {
-		if !parent.Copy || parent.Second || parent.Column != "" || parent.Table == "going_requests" {
+		if !parent.Copy || parent.Second || parent.Table == "going_requests" {
 			continue
 		}
 		exists := "exists (select from public." + parent.Table + " p where " + parent.On + ")"

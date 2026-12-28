@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -74,6 +75,15 @@ func (s *server) readReferenceDisclosure(w http.ResponseWriter, r *http.Request,
 		_, total := incomingReferenceDisclosure(read, 0, 0)
 		answer = issueReferenceCounts{ReferencesCount: len(read.Links), ReferencedByCount: total}
 	} else {
+		if viewerHidesRows(r.Context()) {
+			read.Links, read.LinkedFrom = slices.Clone(read.Links), slices.Clone(read.LinkedFrom)
+			for _, links := range [][]model.ReferenceLink{read.Links, read.LinkedFrom} {
+				if err := projectApprovalReferenceLinks(r.Context(), s.deps.Store.Pool, links); err != nil {
+					s.writeHandlerError(w, r, err)
+					return true
+				}
+			}
+		}
 		answer = referenceDisclosurePage(read, direction, limit, offset, trees)
 	}
 	encoded, err := json.Marshal(answer)
@@ -81,7 +91,7 @@ func (s *server) readReferenceDisclosure(w http.ResponseWriter, r *http.Request,
 		s.writeHandlerError(w, r, err)
 		return true
 	}
-	if !answerNotModified(w, r, s.referencesETag(encoded, latestOnly, trees)) {
+	if !s.bodyNotModified(w, r, s.referencesETag(encoded, latestOnly, trees)) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(encoded)
 	}

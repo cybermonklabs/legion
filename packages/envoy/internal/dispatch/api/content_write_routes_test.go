@@ -395,6 +395,7 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 	reply := map[string]any{"actor": map[string]any{"kind": "session", "id": tourRecipient}, "attempt": 1, "body": "It can ship."}
 	followedThread := remark(t)
 	const threadFollower, askFollowerV1, askFollowerV2 = "session-probe-thread", "session-probe-follows-v1", "session-probe-follows-v2"
+	seedStoredSessions(t, tour.database, threadFollower, askFollowerV2)
 	risks := make([]PremortemEntry, 0, 11)
 	for risk := range 11 {
 		risks = append(risks, PremortemEntry{Risk: risk, Checks: []string{}, Reason: fmt.Sprintf("No check of this issue covers risk %d.", risk)})

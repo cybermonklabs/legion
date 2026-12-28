@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A request that names an agent session of a private project gets, for a caller who may not see that session, what the same request gets for an id that nobody has.
+  This holds for a session's answers and its messages, for the questions of one `author_session`, and for the `author` filter of an issue's threads and of search.
+  A caller who may not see a session gets, in its list of messages, only those that were sent by people who could not see it either; the session and the people who may see it get the others.
+  `GET /api/v1/me/asks/by-session` and `GET /api/v2/me/asks/by-session` leave out a session that the caller may not see.
+  `?session=` on a direct thread refuses a session that the caller may not see with the `403 THREAD_FORBIDDEN` of an unknown id, also where that session is in the thread.
+time: 2026-12-27T18:20:00Z
+custom:
+  Issue: INFRA-10019

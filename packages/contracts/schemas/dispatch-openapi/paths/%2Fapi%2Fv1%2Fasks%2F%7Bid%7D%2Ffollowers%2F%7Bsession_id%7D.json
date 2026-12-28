@@ -1,6 +1,6 @@
 {
   "put": {
-    "description": "Follow an ask (a credential holding the person scope for any session; every other for its own session alone).",
+    "description": "Follow an ask (a credential holding the person scope for any session; every other for its own session alone). The caller names a session that they can see: one that GET /agents lists for them, or one that has used Dispatch and that they may see. Every other id answers 400 FOLLOWER_INPUT in one fixed text, with no change, whether it is hidden or unknown and whether or not it already follows. While the Envoy listener does not answer, an id that only its session list could show answers 503 ENVOY_UNAVAILABLE or ENVOY_REFILLING. After an upgrade, until Dispatch has recorded the sessions that ended before it kept a record of each, a caller from whom nothing is hidden can add an id that has no record. A session follows itself: always where the credential proves it, and where only the request's actor names it, unless Dispatch holds that session and the caller cannot see it, which answers the same 400. An id that Dispatch has never seen is then a new agent and is taken.",
     "operationId": "putApiV1AsksByIdFollowersBySessionId",
     "parameters": [
       {
@@ -83,7 +83,7 @@
     "x-write-scope": "project"
   },
   "delete": {
-    "description": "Unfollow an ask (a credential holding the person scope for any session; every other for its own session alone).",
+    "description": "Unfollow an ask (a credential holding the person scope for any session; every other for its own session alone). A session the caller cannot see answers 404 FOLLOWER_NOT_FOUND and stays following, also where only the request's actor names it. For a caller who does not see every project, that includes a session whose use Dispatch has not recorded, unless GET /agents lists it for them: while the Envoy listener does not answer, nothing lists it. A credential's proven session always unfollows itself.",
     "operationId": "deleteApiV1AsksByIdFollowersBySessionId",
     "parameters": [
       {

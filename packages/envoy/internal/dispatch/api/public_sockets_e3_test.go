@@ -189,8 +189,10 @@ func TestAnAccessChangeLosesNoPublicFrame(t *testing.T) {
 	database = tracePublicSocketStore(t, database, gate)
 	notices := newNoticeHub(database)
 	held := &heldWrites{}
+	// The clock stands still: a refresh of the access while the writer is held has the subscription wait for that writer.
 	rig := newLiveSocketRig(t, testServerOptions{
-		store: database, notices: notices.hub, liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
+		store: database, notices: notices.hub, clock: clocktest.New(time.Now()),
+		liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
 	}, held.listen)
 	delivered := make(chan struct{}, 1)
 	notices.hub.Handle(store.AccessChangedChannel, func(string) { signalOnce(delivered) })
@@ -247,8 +249,10 @@ func TestPublicAccessChangeRepairsAnAlreadyBoundedReplay(t *testing.T) {
 	database := storetest.Open(t)
 	notices := newNoticeHub(database)
 	held := &heldWrites{}
+	// The clock stands still: a refresh of the access while the writer is held has the subscription wait for that writer.
 	rig := newLiveSocketRig(t, testServerOptions{
-		store: database, notices: notices.hub, liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
+		store: database, notices: notices.hub, clock: clocktest.New(time.Now()),
+		liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
 	}, held.listen)
 	delivered := make(chan struct{}, 1)
 	notices.hub.Handle(store.AccessChangedChannel, func(string) { signalOnce(delivered) })

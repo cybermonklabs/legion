@@ -15,9 +15,9 @@ const (
 	sessionStamp        = "public.agent_sessions_row_security_stamp()"
 )
 
-type sessionHistoryEdit struct{ function, mechanism, instead string }
+type functionEdit struct{ function, mechanism, instead string }
 
-var sessionHistoryControls = map[string]sessionHistoryEdit{
+var sessionHistoryControls = map[string]functionEdit{
 	"gate": {sessionReaderPerson, `from public.session_history_complete`,
 		`from (values ('-infinity'::timestamptz)) always (complete_from)`},
 	"time":            {sessionReaderPerson, `first_at >= complete_from`, `true`},
@@ -38,20 +38,25 @@ func openSessionHistoryStore(t *testing.T) (*Store, *Pool) {
 		if !known {
 			t.Fatalf("-session-history-control=%s names no mechanism", *sessionHistoryControl)
 		}
-		var definition string
-		if err := database.Pool.QueryRow(t.Context(), `select pg_get_functiondef($1::text::regprocedure)`, edit.function).Scan(&definition); err != nil {
-			t.Fatalf("read %s: %v", edit.function, err)
-		}
-		if !strings.Contains(definition, edit.mechanism) {
-			t.Fatalf("-session-history-control=%s: %s does not hold the text it takes out: %s", *sessionHistoryControl, edit.function, edit.mechanism)
-		}
-		changeRow(t, database, strings.ReplaceAll(definition, edit.mechanism, edit.instead))
+		editStoredFunction(t, database, "-session-history-control="+*sessionHistoryControl, edit)
 	}
 	request, err := OpenRequestPool(t.Context(), database.Pool)
 	if err != nil {
 		t.Fatalf("open the request pool: %v", err)
 	}
 	return database, request
+}
+
+func editStoredFunction(t *testing.T, database *Store, control string, edit functionEdit) {
+	t.Helper()
+	var definition string
+	if err := database.Pool.QueryRow(t.Context(), `select pg_get_functiondef($1::text::regprocedure)`, edit.function).Scan(&definition); err != nil {
+		t.Fatalf("read %s: %v", edit.function, err)
+	}
+	if !strings.Contains(definition, edit.mechanism) {
+		t.Fatalf("%s: %s does not hold the text it takes out: %s", control, edit.function, edit.mechanism)
+	}
+	changeRow(t, database, strings.ReplaceAll(definition, edit.mechanism, edit.instead))
 }
 
 func setSessionHistory(t *testing.T, database *Store, completeFrom string) {
@@ -126,7 +131,7 @@ func TestASessionsPersonIsAStoredReaderOnlyOnceItsHistoryIsComplete(t *testing.T
 			setSessionHistory(t, database, row.completeFrom)
 			changeRow(t, database, `insert into agent_sessions (id, person, first_at, seen_before) values ($1, $2, $3::timestamptz, $4)`,
 				row.name, row.person, row.firstAt, row.seenBefore)
-			message := sendMessage(t, request, Viewer{Person: "frank"}, `{"kind":"user","id":"frank"}`, "session:"+row.name, nil)
+			message := sendMessage(t, request, Viewer{Person: "frank", Open: true}, `{"kind":"user","id":"frank"}`, "session:"+row.name, nil)
 
 			sessionParties, messageParties := `{}`, `{person:frank}`
 			if row.reads {
@@ -138,6 +143,35 @@ func TestASessionsPersonIsAStoredReaderOnlyOnceItsHistoryIsComplete(t *testing.T
 				rowReader{person: "carol", reads: row.reads}, rowReader{person: "erin"}, rowReader{person: "dave", full: true, reads: true})
 			wantRowReaders(t, request, "messages", message,
 				rowReader{person: "frank", reads: true}, rowReader{person: "carol", reads: row.reads}, rowReader{person: "erin"}, rowReader{person: "dave", full: true, reads: true})
+		})
+	}
+}
+
+func TestASessionGivesAMessageItsProjectOnlyWhereABrokerOrItsOneUserPlacedIt(t *testing.T) {
+	t.Parallel()
+	database, request := openSessionHistoryStore(t)
+	changeRow(t, database, `insert into projects (key, name, default_assignee) values ('PLACED', 'Placed', 'carol')`)
+	const sendersOwn = `{"project_key":null,"owner":"person:frank","parties":["person:frank"],"recipient_project":null,"recipient_person":null}`
+	for _, row := range []struct {
+		name, completeFrom   string
+		seenBefore, byBroker bool
+		want                 string
+	}{
+		{name: "its person's token, no history", want: sendersOwn},
+		{name: "its person's token, used before its row", completeFrom: "-infinity", seenBefore: true, want: sendersOwn},
+		{name: "its person's token, a whole history", completeFrom: "-infinity",
+			want: `{"project_key":"PLACED","owner":null,"parties":null,"recipient_project":"PLACED","recipient_person":"carol"}`},
+		{name: "a broker's token, no history", byBroker: true,
+			want: `{"project_key":"PLACED","owner":null,"parties":null,"recipient_project":"PLACED","recipient_person":null}`},
+		{name: "a broker's token, a whole history", completeFrom: "-infinity", byBroker: true,
+			want: `{"project_key":"PLACED","owner":null,"parties":null,"recipient_project":"PLACED","recipient_person":"carol"}`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			setSessionHistory(t, database, row.completeFrom)
+			changeRow(t, database, `insert into agent_sessions (id, person, project_key, placed_by_broker, seen_before) values ($1, 'carol', 'PLACED', $2, $3)`,
+				row.name, row.byBroker, row.seenBefore)
+			message := sendMessage(t, request, Viewer{Person: "frank", Open: true, Sees: []string{"PLACED"}}, `{"kind":"user","id":"frank"}`, "session:"+row.name, nil)
+			requireRecipientMessage(t, database, message, row.want)
 		})
 	}
 }
@@ -174,12 +208,12 @@ func TestAMessageKeepsItsOtherReadersWithoutTheSessionsPerson(t *testing.T) {
 		readers []rowReader
 	}{
 		{
-			name: "from the credential of another person than its author", viewer: Viewer{Person: "grace"},
+			name: "from the credential of another person than its author", viewer: Viewer{Person: "grace", Open: true},
 			author: `{"kind":"user","id":"frank"}`, target: "session:recipient", parties: `{person:frank,person:grace}`,
 			readers: []rowReader{{person: "frank", reads: true}, {person: "grace", reads: true}, {person: "carol"}, {person: "dave", full: true, reads: true}},
 		},
 		{
-			name: "in a thread", viewer: Viewer{Person: "grace"}, answers: root,
+			name: "in a thread", viewer: Viewer{Person: "grace", Open: true}, answers: root,
 			author: `{"kind":"user","id":"grace"}`, target: "session:recipient", parties: `{person:erin,person:frank,person:grace}`,
 			readers: []rowReader{{person: "erin", reads: true}, {person: "frank", reads: true}, {person: "grace", reads: true}, {person: "carol"}},
 		},

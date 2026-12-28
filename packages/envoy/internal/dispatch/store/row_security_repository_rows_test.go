@@ -3,6 +3,7 @@ package store
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -83,7 +84,7 @@ func repositoryRowsKeyCase(t *testing.T) rowSecurityKeyCase {
 // repositoryRowsOldWrites writes the rows that others take their keys from first, as an unfilled source leaves them unfilled.
 func repositoryRowsOldWrites(t *testing.T, database *Store) {
 	t.Helper()
-	tables := []string{"pull_request_heads", "delivery_pull_requests", "ci_workflow_runs", "delivery_runs", "merge_window_merge_groups", "merge_bot_groups", "merge_bot_stagings"}
+	tables := []string{"pull_request_heads", "delivery_pull_requests", "ci_workflow_runs", "delivery_runs", "merge_window_merge_groups", "merge_bot_stagings"}
 	for _, table := range repositoryRowRelations(t) {
 		if !slices.Contains(tables, table) {
 			tables = append(tables, table)
@@ -163,6 +164,7 @@ var (
 	openOutsider    = repositoryReader{"an open viewer outside HIDE", "VISA", true}
 	limitedOutsider = repositoryReader{"a limited member of VISA", "VISA", false}
 	openMember      = repositoryReader{"an open member of HIDE", "HIDE,VISA", true}
+	everyReader     = repositoryReader{"an open member of every project", EveryProjectTarget + ",HIDE,VISA", true}
 	limitedMember   = repositoryReader{"a limited member of HIDE", "HIDE", false}
 	noReader        = repositoryReader{name: "a connection without a viewer"}
 )
@@ -289,13 +291,13 @@ func TestAPullRequestThatIsNotStoredHasUnreadWords(t *testing.T) {
 	t.Parallel()
 	database := openRepositories(t)
 	changeRow(t, database, `
-		insert into merge_bot_groups (repo, id, pass_at, judgement, base_sha, members, size, left_out, mode)
-			select repo, gen_random_uuid(), now(), 1, 'b', '[{"number":99}]', 1, '[]', 'print' from unnest(array['acme/default', 'acme/free']) named(repo);
+		insert into merge_bot_stagings (repo, id, group_id, base_sha, members, commits, ended_at)
+			select repo, gen_random_uuid(), gen_random_uuid(), 'b', '[{"number":99}]', '[]', now() from unnest(array['acme/default', 'acme/free']) named(repo);
 		insert into pull_request_reviews (repo, number, reviewer, review_id, state, commit_sha, submitted_at)
 			select repo, 99, 'carol', 99, 'APPROVED', 'reviewed', now() from unnest(array['acme/default', 'acme/free']) named(repo);
 		insert into delivery_changes (at, kind, repo, ref)
 			select now(), 'pull_request', repo, '99' from unnest(array['acme/default', 'acme/free']) named(repo)`)
-	tables := []string{"delivery_changes", "merge_bot_groups", "pull_request_reviews"}
+	tables := []string{"delivery_changes", "merge_bot_stagings", "pull_request_reviews"}
 	for _, table := range tables {
 		query := "select repo from public." + table + " order by repo"
 		requireRepositoryRows(t, database, openOutsider, table, "", query, "acme/free")
@@ -318,11 +320,8 @@ func TestABatchWithOneHiddenPullRequestIsRefusedWhole(t *testing.T) {
 	storePullRequest(t, database, "acme/free", 10, "VISA-1", false)
 	storePullRequest(t, database, "acme/free", 11, "HIDE-1", false)
 	changeRow(t, database, `
-		insert into merge_bot_groups (repo, id, pass_at, judgement, base_sha, members, size, left_out, mode, verdicts) values
-			('acme/free', 'a0000000-0000-4000-8000-000000000001', now(), 1, 'b', '[{"number":10}]', 1, '[]', 'print', '[]'),
-			('acme/free', 'a0000000-0000-4000-8000-000000000002', now(), 2, 'b', '[{"number":10},{"number":11}]', 2, '[]', 'print', '[]'),
-			('acme/free', 'a0000000-0000-4000-8000-000000000003', now(), 3, 'b', '[{"number":10}]', 1, '[{"number":11}]', 'print', '[]'),
-			('acme/free', 'a0000000-0000-4000-8000-000000000004', now(), 4, 'b', '[{"number":10}]', 1, '[]', 'print', '[{"number":11}]');
+		insert into merge_bot_groups (repo, id, pass_at, judgement, base_sha, members, size, left_out, mode)
+			values ('acme/free', 'a0000000-0000-4000-8000-000000000003', now(), 3, 'b', '[{"number":10}]', 1, '[{"number":11}]', 'print');
 		insert into merge_bot_stagings (repo, id, group_id, base_sha, members, commits, ended_at) values
 			('acme/free', 'b0000000-0000-4000-8000-000000000001', 'a0000000-0000-4000-8000-000000000001', 'b', '[{"number":10}]', '[]', now()),
 			('acme/free', 'b0000000-0000-4000-8000-000000000002', 'a0000000-0000-4000-8000-000000000001', 'b', '[{"number":10},{"number":11}]', '[]', now()),
@@ -336,9 +335,6 @@ func TestABatchWithOneHiddenPullRequestIsRefusedWhole(t *testing.T) {
 		insert into merge_bot_staging_cancels (repo, staging, n, run, work) values
 			('acme/free', 'b0000000-0000-4000-8000-000000000001', 1, 1, 'work'),
 			('acme/free', 'b0000000-0000-4000-8000-000000000002', 1, 2, 'work');
-		insert into merge_bot_queue_reads (repo, read_at, groups) values
-			('acme/free', '2026-01-01T00:00:00Z', '[{"entries":[{"number":10}]}]'),
-			('acme/free', '2026-01-02T00:00:00Z', '[{"entries":[{"number":10}]},{"entries":[{"number":11}]}]');
 		insert into merge_bot_run_causes (repo, run, attempt, group_sha, at, verdict, named, tests, cancelled) values
 			('acme/free', 1, 1, 'one', now(), 'leaves', '{10}', '{}', false),
 			('acme/free', 2, 1, 'two', now(), 'leaves', '{10,11}', '{}', false)`)
@@ -347,17 +343,15 @@ func TestABatchWithOneHiddenPullRequestIsRefusedWhole(t *testing.T) {
 		whole        []string
 		mixed        []string
 	}{
-		{"merge_bot_groups", "right(id::text, 1)", []string{"1"}, []string{"2", "3", "4"}},
-		{"merge_bot_stagings", "right(id::text, 1)", []string{"1"}, []string{"2", "3"}},
+		{"merge_bot_stagings", "right(id::text, 1)", []string{"1", "3"}, []string{"2"}},
 		{"merge_bot_merges", "right(staging::text, 1)", []string{"1"}, []string{"2"}},
 		{"merge_bot_staging_pushes", "right(staging::text, 1)", []string{"1"}, []string{"2"}},
 		{"merge_bot_staging_cancels", "right(staging::text, 1)", []string{"1"}, []string{"2"}},
-		{"merge_bot_queue_reads", "to_char(read_at at time zone 'UTC', 'FMDD')", []string{"1"}, []string{"2"}},
 		{"merge_bot_run_causes", "run::text", []string{"1"}, []string{"2"}},
 	} {
 		t.Run(batch.table, func(t *testing.T) {
 			query := "select " + batch.label + " from public." + batch.table + " order by 1"
-			every := slices.Concat(batch.whole, batch.mixed)
+			every := slices.Sorted(slices.Values(slices.Concat(batch.whole, batch.mixed)))
 			requireRepositoryRows(t, database, openOutsider, "as stored", "", query, batch.whole...)
 			requireRepositoryRows(t, database, limitedOutsider, "as stored", "", query, batch.whole...)
 			requireRepositoryRows(t, database, limitedMember, "as stored", "", query)
@@ -375,6 +369,7 @@ func TestACommitRowFollowsOnlyThePullRequestsOfItsCommit(t *testing.T) {
 	storePullRequest(t, database, "acme/free", 11, "HIDE-1", false)
 	head, former, other := fmt.Sprintf("%040x", 11), strings.Repeat("f", 40), strings.Repeat("e", 40)
 	changeRow(t, database, `insert into pull_request_former_heads (repo, number, head_sha) values ('acme/free', 11, $1)`, former)
+	settleItems(t, database)
 	for name, commit := range map[string]string{"head": head, "former": former, "other": other} {
 		changeRow(t, database, `insert into deploys (repo, program, commit_sha, deployed_at, source, recorded_by) values ('acme/free', $1, $2, now(), 'route', '{}')`, name, commit)
 		changeRow(t, database, `insert into branch_commits (repo, branch, sha, on_branch) values ('acme/free', $1, $2, true)`, name, commit)
@@ -433,12 +428,6 @@ func TestARowFollowsWhatItNamesAlsoWhereThatIsStoredLater(t *testing.T) {
 			`insert into merge_bot_stagings (repo, id, group_id, base_sha, members, commits) values ('acme/free', 'b0000000-0000-4000-8000-000000000009', 'a0000000-0000-4000-8000-000000000009', 'b', '[{"number":11}]', '[]')`,
 			`merge_bot_staging_pushes`,
 		},
-		{
-			"the staging's group",
-			`insert into merge_bot_stagings (repo, id, group_id, base_sha, members, commits) values ('acme/free', 'b0000000-0000-4000-8000-000000000009', 'a0000000-0000-4000-8000-000000000009', 'b', '[]', '[]')`,
-			`insert into merge_bot_groups (repo, id, pass_at, judgement, base_sha, members, size, left_out, mode) values ('acme/free', 'a0000000-0000-4000-8000-000000000009', now(), 1, 'b', '[]', 0, '[{"number":11}]', 'print')`,
-			`merge_bot_stagings`,
-		},
 	} {
 		t.Run(late.name, func(t *testing.T) {
 			t.Parallel()
@@ -456,6 +445,45 @@ func TestARowFollowsWhatItNamesAlsoWhereThatIsStoredLater(t *testing.T) {
 			changeRow(t, database, late.source)
 			require("after "+late.name, "{HIDE} f")
 		})
+	}
+}
+
+func TestARowStoredBeforeItsPullRequestFollowsEachRecordOfIt(t *testing.T) {
+	t.Parallel()
+	database := openRepositories(t)
+	dropRowConstraints(t, database)
+	const repo, number = "acme/free", 12
+	first, second := fmt.Sprintf("%040x", 12), fmt.Sprintf("%040x", 13)
+	rows := map[string]map[string]any{
+		"branch_commits":             {"sha": first},
+		"ci_check_suites":            {"head_sha": first},
+		"delivery_changes":           {"kind": "pull_request", "ref": fmt.Sprint(number)},
+		"merge_bot_stagings":         {"members": []any{}, "commits": []any{}, "sha": first},
+		"merge_window_stack_lending": {"lower_pr": number, "lender_pr": number},
+		"pull_request_reviews":       {"number": number},
+	}
+	tables := slices.Sorted(maps.Keys(rows))
+	for _, table := range tables {
+		rows[table]["repo"] = repo
+		plant(t, database, table, rows[table])
+		changeRow(t, database, "update public."+table+" set repo = repo")
+	}
+	for _, record := range []struct{ name, stored string }{
+		{"its head", `insert into pull_request_heads (repo, number, head_sha, head_ref, state) values ('acme/free', 12, '` + first + `', 'work', 'open')`},
+		{"its delivery row", `insert into delivery_pull_requests (repo, number, title, url, author) values ('acme/free', 12, 'Work', 'https://github.com/acme/free/pull/12', 'carol')`},
+		{"its words", `update delivery_pull_requests set ` + strings.Replace(wordsNamingNothing, "attribution_title_keys = '{}'", "attribution_title_keys = '{HIDE-1}'", 1)},
+		{"another head", `update pull_request_heads set head_sha = '` + second + `'`},
+		{"its former head", `insert into pull_request_former_heads (repo, number, head_sha) values ('acme/free', 12, '` + first + `')`},
+	} {
+		changeRow(t, database, record.stored)
+		settleItems(t, database)
+		requireRowSecurityExpectedKeys(t, database, tables)
+		if t.Failed() {
+			t.Fatalf("a row stored before %s does not follow it", record.name)
+		}
+	}
+	for _, table := range tables {
+		contentWant(t, database, "select target_project_keys::text from public."+table+" where repo = 'acme/free'", "{HIDE}")
 	}
 }
 
@@ -625,7 +653,7 @@ func TestAReceiverWithoutItsRepositoryListsIsRefused(t *testing.T) {
 	}
 
 	const unfilled = `(select 'acme/free' as repo, 'deploy.written' as type, '{"repo":"acme/free"}'::jsonb as payload, 'VISA' as subject_project, null::text as owner,
-			null::text[] as parties, null::text as reader_person, '{VISA}'::text[] as target_project_keys, false as target_owner_required, '{}'::text[] as target_parties,
+			null::text[] as parties, '{VISA}'::text[] as target_project_keys, false as target_owner_required, '{}'::text[] as target_parties,
 			flags.source_rule_required, flags.words_unread
 		from (values (false, null::boolean), (null, false), (null, null)) flags(source_rule_required, words_unread)) t`
 	readOnlyLogin := RowSecurityViewer{Projects: outside, Open: "false", Parties: "'{}'::text[]", Anonymous: true}
@@ -795,13 +823,8 @@ const longRepositoryHistory = `set local session_replication_role = replica;
 		select 'acme/free', n, 'pr_checks', case when n % 2 = 0 then n end, to_hex(n), now(), now(), 'run' from generate_series(1000, 1999) n;
 	insert into deploys (repo, program, commit_sha, deployed_at, source, recorded_by)
 		select 'acme/free', 'web', lpad(to_hex(n), 40, '0'), now(), 'route', '{}' from generate_series(1000, 1999) n;
-	insert into merge_bot_groups (repo, id, pass_at, judgement, base_sha, members, size, left_out, mode)
-		select 'acme/free', gen_random_uuid(), now(), n, 'b', jsonb_build_array(jsonb_build_object('number', n)), 1, '[]', 'print' from generate_series(1000, 1999) n;
 	insert into merge_bot_merges (repo, action, layers)
 		select 'acme/free', 'drained', jsonb_build_array(jsonb_build_object('number', n)) from generate_series(1000, 1999) n;
-	insert into merge_bot_queue_reads (repo, read_at, groups)
-		select 'acme/free', now() + n * interval '1 second', jsonb_build_array(jsonb_build_object('entries', jsonb_build_array(jsonb_build_object('number', n))))
-		from generate_series(1000, 1999) n;
 	insert into merge_bot_run_causes (repo, run, attempt, group_sha, at, verdict, named, tests, cancelled)
 		select 'acme/free', n, 1, to_hex(n), now(), 'leaves', array[n], '{}', false from generate_series(1000, 1999) n;
 	insert into merge_bot_staging_cancels (repo, staging, n, run, work)
@@ -833,7 +856,7 @@ func TestAChangedPullRequestSearchesForItsRowsOfALongHistory(t *testing.T) {
 		t.Helper()
 		found, planned := map[string][]string{}, map[string]bool{}
 		for _, lookup := range installedPropagationLookups(t, database) {
-			if lookup.source != "pull_request_heads" && lookup.source != "pull_request_item_heads" || !indexed[lookup.child] {
+			if lookup.source != "pull_request_items" && lookup.source != "pull_request_item_heads" || !indexed[lookup.child] {
 				continue
 			}
 			planned[lookup.child] = true

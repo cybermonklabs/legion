@@ -57,14 +57,6 @@ func postBodyHistoryStep(kind refs.ItemKind, itemID, body string, actor model.Ac
 	}, nil
 }
 
-func queuePostBodyHistory(ledger *docs.Ledger, kind refs.ItemKind, itemID, body string, actor model.Actor) error {
-	step, err := postBodyHistoryStep(kind, itemID, body, actor)
-	if err != nil {
-		return err
-	}
-	return ledger.Queue(step)
-}
-
 const deletedPostDeliveryError = contracts.DeletedPostDeliveryError
 
 const deleteContendedRetryAfter = 1

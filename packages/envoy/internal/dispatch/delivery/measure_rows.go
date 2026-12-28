@@ -211,7 +211,7 @@ func deploysOf(ctx context.Context, q store.Queryer, settings DeliverySettings, 
 	}
 	rows, err := q.Query(ctx, `
 		select `+PullRequestColumns+`, `+pullRequestShipColumns+`
-		`+earlierPullRequests("$1", "$2", "$3")+`
+		`+earlierPullRequests("$1", "$2", "$2", "$3")+`
 		order by merged_at, (repo || '#' || number) collate "C"
 		limit $4
 	`, settings.DeployRepo, runIDs, from, maxPullRequestsPerWindow)
@@ -221,15 +221,20 @@ func deploysOf(ctx context.Context, q store.Queryer, settings DeliverySettings, 
 	return deploys, nil
 }
 
-func earlierPullRequests(repo, runIDs, before string) string {
-	return `from (
-			select deploy.id as ship_deploy, deploy.run_id as ship_run, deploy.deployed_at as ship_at
+// earlierPullRequests reads the pull requests that runIDs shipped. everyRunID holds the runs of the whole statement.
+func earlierPullRequests(repo, runIDs, everyRunID, before string) string {
+	shippedBy := func(runIDs string) string {
+		return `from (
+			select deploy.id as ship_deploy, deploy.run_id as ship_run, deploy.deployed_at as ship_at, deploy.repo as ship_repo
 			from unnest(` + runIDs + `::bigint[]) as window_run(run_id)
 			join deploys deploy on deploy.source = 'delivery_run' and deploy.run_id = window_run.run_id
 		) ship
 		join delivery_pull_requests on deploy_id = ship.ship_deploy
-		where lower(repo) = lower(` + repo + `) and merged_at < ` + before + `
-			and (` + pullRequestItemAdmissionPredicate("delivery_pull_requests.repo", "delivery_pull_requests.number") + `)`
+		where lower(repo) = lower(` + repo + `)`
+	}
+	return shippedBy(runIDs) + ` and merged_at < ` + before + `
+			and (` + pullRequestItemAdmissionPredicate("delivery_pull_requests.repo", "delivery_pull_requests.number",
+		"select distinct repo, number "+shippedBy(everyRunID)) + `)`
 }
 
 func collectBoundedPullRequests(rows pgx.Rows, windows int, refusal func(window int) *RefusedWindow) ([][]DeliveryPullRequest, []*RefusedWindow, error) {
@@ -388,7 +393,9 @@ func listPullRequestsInWindows(ctx context.Context, q store.Queryer, from, to []
 			select `+PullRequestColumns+`, `+pullRequestShipColumns+`
 			from delivery_pull_requests `+pullRequestShipJoin("delivery_pull_requests")+`
 			where merged_at >= d.from_at and merged_at < d.to_at
-				and (`+pullRequestItemAdmissionPredicate("delivery_pull_requests.repo", "delivery_pull_requests.number")+`)
+				and (`+pullRequestItemAdmissionPredicate("delivery_pull_requests.repo", "delivery_pull_requests.number",
+		`select listed.repo, listed.number from unnest($1::timestamptz[], $2::timestamptz[]) as w(from_at, to_at)
+			join delivery_pull_requests listed on listed.merged_at >= w.from_at and listed.merged_at < w.to_at`)+`)
 			limit $3
 		) p
 		order by d.i, p.merged_at, (p.repo || '#' || p.number) collate "C"
@@ -636,7 +643,7 @@ func listEarlierPullRequests(ctx context.Context, q store.Queryer, repo string, 
 		from unnest($2::timestamptz[]) with ordinality as d(before_at, i)
 		cross join lateral (
 			select `+PullRequestColumns+`, `+pullRequestShipColumns+`
-			`+earlierPullRequests("$1", "array(select r.run_id from unnest($3::bigint[], $4::bigint[]) as r(i, run_id) where r.i = d.i)", "d.before_at")+`
+			`+earlierPullRequests("$1", "array(select r.run_id from unnest($3::bigint[], $4::bigint[]) as r(i, run_id) where r.i = d.i)", "$4", "d.before_at")+`
 			limit $5
 		) p
 		order by d.i, p.merged_at, (p.repo || '#' || p.number) collate "C"

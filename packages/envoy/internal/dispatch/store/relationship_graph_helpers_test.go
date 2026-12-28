@@ -133,7 +133,6 @@ type relationshipPolicyCase struct {
 	owner               string
 	target              string
 	targetOwnerRequired bool
-	readerPerson        string
 	// sourceRule is "" for a row that its own words claim, "required" for one that the source rule protects, and "<null>"
 	// for one whose source-rule keys are not filled.
 	sourceRule string
@@ -213,12 +212,6 @@ func relationshipPolicyCases(table RowSecurityTable, owns bool) []relationshipPo
 				)
 			}
 		}
-	}
-	if table.Reader {
-		cases = append(cases,
-			relationshipPolicyCase{name: "author-only/author", project: "SURFACE", target: "SURFACE", readerPerson: "party", person: "party", want: 1},
-			relationshipPolicyCase{name: "author-only/other-full", project: "SURFACE", target: "SURFACE", readerPerson: "party", person: "reader", open: true},
-		)
 	}
 	return cases
 }
@@ -350,13 +343,6 @@ func relationshipApplyStagedKeys(t *testing.T, tx pgx.Tx, name, relation string,
 			} else {
 				values["target_parties"] = []string{}
 			}
-		}
-	}
-	if table.Reader {
-		if test.readerPerson != "" {
-			values["reader_person"] = test.readerPerson
-		} else {
-			values["reader_person"] = nil
 		}
 	}
 	data, err := json.Marshal(values)

@@ -51,8 +51,24 @@ func (h *repositoryHold) wait() {
 	<-h.released
 }
 
+// awaited returns once the member's read waits on h. A read that answers without that wait ends the test there, and not
+// at the test binary's deadline.
+func (h *repositoryHold) awaited(t *testing.T, on string, served <-chan *httptest.ResponseRecorder) {
+	t.Helper()
+	testwait.UntilBeforeAnswer(t, "the wait on "+on, "the member's read", served, func() (struct{}, bool) {
+		select {
+		case <-h.entered:
+			return struct{}{}, true
+		default:
+			return struct{}{}, false
+		}
+	})
+}
+
 type repositoryGitHub struct {
 	uninstalled, suspended, unminted, absent bool
+	// pulls are the numbers that GitHub's issue path answers as pull requests.
+	pulls []int
 
 	mu            sync.Mutex
 	installations map[string]int
@@ -117,7 +133,14 @@ func (g *repositoryGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	case strings.HasSuffix(path, "/actions/runs"):
 		fmt.Fprint(w, `{"total_count":1,"workflow_runs":[{"check_suite_id":2,"event":"push","path":".github/workflows/ci.yml"}]}`)
 	default:
-		fmt.Fprintf(w, `{"state":"open","title":%q}`, "GitHub's "+path)
+		item := map[string]any{"state": "open", "title": "GitHub's " + path}
+		address := strings.TrimPrefix(strings.Replace(path, "/pulls/", "/pull/", 1), "/repos")
+		if slices.ContainsFunc(g.pulls, func(number int) bool { return strings.HasSuffix(path, fmt.Sprintf("/issues/%d", number)) }) {
+			address = strings.Replace(address, "/issues/", "/pull/", 1)
+			item["pull_request"] = map[string]string{"html_url": "https://github.com" + address}
+		}
+		item["html_url"] = "https://github.com" + address
+		_ = json.NewEncoder(w).Encode(item)
 	}
 }
 
@@ -303,10 +326,13 @@ func (r *repositoryRig) wantHidden(t *testing.T, what, target string) {
 	}
 }
 
+// withheldRuns is in the answer for a withheld commit's workflow runs, which is a 200 as GitHub's own is.
+const withheldRuns = `"total_count":0`
+
 func (r *repositoryRig) wantRead(t *testing.T, what, person, target string) string {
 	t.Helper()
 	got := r.read(person, target)
-	if got.Code != http.StatusOK || got.Header().Get(githubapi.SourceHeader) != githubapi.SourceGitHub {
+	if got.Code != http.StatusOK || got.Header().Get(githubapi.SourceHeader) != githubapi.SourceGitHub || strings.Contains(got.Body.String(), withheldRuns) {
 		t.Errorf("%s: GET %s as %s answered %d %v %s, want GitHub's 200", what, target, person, got.Code, got.Header(), got.Body.String())
 	}
 	return got.Body.String()
@@ -367,9 +393,9 @@ func repositoryAttributed(number int, issue, source, branchNames string) string 
 		number, repositoryHeadSHA(number), strings.ToLower(branchNames), issue, source)
 }
 
-// A merged pull request's delivery row is the one place that stores all its own words as read: every
-// input is set, and an empty one says that it names nothing. So nothing here is unread, and only the
-// issue the branch names and the GitHub issues the body cites can hold the pull request.
+// A merged pull request's delivery row stores all its own words as read: every input is set, and an empty one says
+// that it names nothing. So nothing here is unread, and only its attribution, its links, the issue the branch names and
+// the GitHub issues the body cites can hold the pull request.
 func repositoryMerged(number int, issue, source, branchNames string, cites ...int) string {
 	cited := make([]string, len(cites))
 	for index, githubIssue := range cites {
@@ -389,14 +415,31 @@ func repositoryMerged(number int, issue, source, branchNames string, cites ...in
 
 // Attribution takes an issue's link to the pull request before it asks for the commit messages, so
 // an issue that only a commit names can go unread. Dispatch's own refresh writes this row, and the
-// two paths that could bring the messages are counted: the row holds what the commits name exactly
-// where one of them was asked for.
+// row holds what the commits name exactly where the refresh asked for them.
 func (r *repositoryRig) refreshCommitOnly(t *testing.T, number int, commitNames string) {
 	t.Helper()
+	read := r.refresh(t, number, commitNames+": the hidden work")
+	var holds bool
+	if err := r.database.Pool.QueryRow(t.Context(), `
+		select num_nonnulls(commit_keys_head, commit_keys_base, commit_keys, commit_trailer_keys, commit_keys_version) > 0
+		from pull_request_heads
+		where repo = 'Acme/Shared' and number = $1 and issue_key = 'PUBLIC-1' and attribution_source = 'external_link'
+			and attribution_complete and read_inputs_digest <> ''`, number).Scan(&holds); err != nil {
+		t.Fatalf("read #%d as a complete read that a link decided: %v", number, err)
+	}
+	if holds != read {
+		t.Fatalf("the refresh read the commits: %t, and the row holds what they name: %t", read, holds)
+	}
+}
+
+// refresh has Dispatch read an open pull request with one commit from GitHub, and reports whether it asked for the
+// commits by either of the two paths that could bring them.
+func (r *repositoryRig) refresh(t *testing.T, number int, message string) bool {
+	t.Helper()
 	installed := &repositoryGitHub{installations: map[string]int{}}
-	commits := fmt.Sprintf(`[{"sha":"%s","commit":{"message":"%s: the hidden work","author":{"date":"2026-12-01T00:00:00Z"}}}]`, repositoryHeadSHA(number), commitNames)
+	commits := fmt.Sprintf(`[{"sha":"%s","commit":{"message":%q,"author":{"date":"2026-12-01T00:00:00Z"}}}]`, repositoryHeadSHA(number), message)
 	pull := fmt.Sprintf("/repos/Acme/Shared/pulls/%d", number)
-	var listed, compared atomic.Int32
+	var asked atomic.Bool
 	base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
 		switch path := req.URL.Path; {
 		case path == pull:
@@ -404,10 +447,10 @@ func (r *repositoryRig) refreshCommitOnly(t *testing.T, number int, commitNames 
 				"state":"open","merged":false,"updated_at":"2026-12-01T00:00:00Z","head":{"ref":"work","sha":"%[2]s","repo":{"full_name":"Acme/Shared"}},
 				"base":{"ref":"main","repo":{"full_name":"Acme/Shared"}}}`, number, repositoryHeadSHA(number))
 		case path == pull+"/commits":
-			listed.Add(1)
+			asked.Store(true)
 			fmt.Fprint(w, commits)
 		case strings.Contains(path, "/compare/"):
-			compared.Add(1)
+			asked.Store(true)
 			fmt.Fprintf(w, `{"total_commits":1,"commits":%s}`, commits)
 		default:
 			installed.serve(w, req)
@@ -421,17 +464,7 @@ func (r *repositoryRig) refreshCommitOnly(t *testing.T, number int, commitNames 
 	if err := delivery.NewAttributor().RefreshPullRequestHead(t.Context(), r.database.Pool, client, nil, nil, "Acme/Shared", number, time.Now()); err != nil {
 		t.Fatalf("refresh #%d: %v", number, err)
 	}
-	var holds bool
-	if err := r.database.Pool.QueryRow(t.Context(), `
-		select num_nonnulls(commit_keys_head, commit_keys_base, commit_keys, commit_trailer_keys, commit_keys_version) > 0
-		from pull_request_heads
-		where repo = 'Acme/Shared' and number = $1 and issue_key = 'PUBLIC-1' and attribution_source = 'external_link'
-			and attribution_complete and read_inputs_digest <> ''`, number).Scan(&holds); err != nil {
-		t.Fatalf("read #%d as a complete read that a link decided: %v", number, err)
-	}
-	if read := listed.Load()+compared.Load() > 0; holds != read {
-		t.Fatalf("the refresh listed the commits %d times and compared them %d, and the row holds what they name: %t", listed.Load(), compared.Load(), holds)
-	}
+	return asked.Load()
 }
 
 func repositoryLending(repository, lower, lender string) string {
@@ -478,6 +511,7 @@ func repositoryResult(repository, checkIssue, recordedFrom string) string {
 func TestGitHubProxyEnforcesViewerRepositories(t *testing.T) {
 	t.Parallel()
 	rig := newRepositoryRig(t)
+	rig.github.pulls = []int{70}
 
 	t.Run("every path the proxy serves", func(t *testing.T) {
 		rig.privateDefault(t, "HPATHS", "acme/by-path")
@@ -763,16 +797,16 @@ func TestGitHubProxyHidesAHiddenIssuesItemsInASharedRepository(t *testing.T) {
 		update projects set default_repo = 'acme/away' where key = 'AWAY';`+
 		repositoryIssue("PUBLIC", 1, "")+repositoryIssue("PUBLIC", 2, "")+repositoryIssue("AWAY", 1, "")+
 		repositoryIssue("HITEMS", 1, "")+repositoryIssue("HITEMS", 2, "acme/shared")+
-		repositoryAttributed(7, "PUBLIC-1", "branch", "PUBLIC-1")+
-		repositoryHead("Acme/Shared", 8, "open", "", "")+
-		repositoryAttributed(10, "HITEMS-1", "branch", "HITEMS-1")+
+		repositoryMerged(7, "PUBLIC-1", "branch", "PUBLIC-1")+
+		repositoryMerged(8, "", "none", "")+
+		repositoryMerged(10, "HITEMS-1", "branch", "HITEMS-1")+
 		repositoryDelivery("Acme/Shared", 11, "HITEMS-1")+
-		repositoryAttributed(14, "HITEMS-1", "branch", "HITEMS-1")+
-		repositoryAttributed(15, "PUBLIC-1", "branch", "PUBLIC-1")+
-		repositoryAttributed(17, "PUBLIC-1", "branch", "PUBLIC-1")+
-		strings.Replace(repositoryAttributed(18, "HITEMS-1", "branch", "HITEMS-1"), repositoryHeadSHA(18), repositoryHeadSHA(17), 1)+
-		repositoryHead("Acme/Shared", 21, "open", "", "")+
-		repositoryHead("Acme/Shared", 23, "open", "", "")+
+		repositoryMerged(14, "HITEMS-1", "branch", "HITEMS-1")+
+		repositoryMerged(15, "PUBLIC-1", "branch", "PUBLIC-1")+
+		repositoryMerged(17, "PUBLIC-1", "branch", "PUBLIC-1")+
+		strings.ReplaceAll(repositoryMerged(18, "HITEMS-1", "branch", "HITEMS-1"), repositoryHeadSHA(18), repositoryHeadSHA(17))+
+		repositoryMerged(21, "", "none", "")+
+		repositoryMerged(23, "", "none", "")+
 		repositoryMerged(24, "", "none", "")+
 		// H is HITEMS-2, an issue of the shared repository, which is what lets a branch or a cited GitHub
 		// issue choose it. The links that move these seven away from it are of issues the reader sees.
@@ -856,6 +890,7 @@ func TestGitHubProxyHidesAHiddenIssuesItemsInASharedRepository(t *testing.T) {
 		}},
 		{"a head a push replaced", ofCommit(former)},
 		{"an attributed pull request an issue the reader sees links too", everyPath(14)},
+		{"a pull request of an issue the reader sees that a hidden issue links", everyPath(15)},
 		{"a commit that heads a hidden and a visible pull request", ofCommit(repositoryHeadSHA(17))},
 		{"a delivery pull request with no stored head", numbered(11)},
 		{"a linked pull request with no stored head", numbered(12)},
@@ -900,7 +935,7 @@ func TestGitHubProxyHidesAHiddenIssuesItemsInASharedRepository(t *testing.T) {
 					if strings.Contains(target, "/issues/") {
 						from = githubapi.SourceGitHub
 					}
-					if got := read(server.handler, repositoryMember, target, server.source); got.Code != http.StatusOK || got.Header().Get(githubapi.SourceHeader) != from {
+					if got := read(server.handler, repositoryMember, target, server.source); got.Code != http.StatusOK || got.Header().Get(githubapi.SourceHeader) != from || strings.Contains(got.Body.String(), withheldRuns) {
 						t.Errorf("the member's GET %s, of %s, answered %d %v %s, want the %s 200", target, server.answers, got.Code, got.Header(), got.Body.String(), from)
 					}
 					hidden("after a member's read")
@@ -914,10 +949,10 @@ func TestGitHubProxyHidesAHiddenIssuesItemsInASharedRepository(t *testing.T) {
 			what    string
 			targets []string
 		}{
-			{"an item of an issue the reader sees", everyPath(7)},
+			{"a pull request of an issue the reader sees", everyPath(7)},
 			{"a pull request attributed to nobody and linked by nobody", everyPath(8)},
-			{"an item no issue names", everyPath(9)},
-			{"a pull request of an issue the reader sees that a hidden issue links", everyPath(15)},
+			{"a GitHub issue that Dispatch does not know", numbered(9)[1:]},
+			{"a commit that heads no pull request Dispatch knows", ofCommit(repositoryHeadSHA(9))},
 			{"a pull request of an issue the reader sees, whose commit also heads a hidden one", numbered(17)},
 			{"a pull request attributed to nobody that two issues the reader sees link", everyPath(24)},
 		} {
@@ -966,7 +1001,7 @@ func TestGitHubProxyHidesAHiddenIssuesItemsInASharedRepository(t *testing.T) {
 		t.Run("access that ends during the wait for "+wait.on, func(t *testing.T) {
 			project, number := fmt.Sprintf("HWAIT%d", index), 31+index
 			rig.project(t, project, "private", repositoryMember)
-			rig.exec(t, repositoryIssue(project, 1, "")+repositoryAttributed(number, project+"-1", "branch", project+"-1"))
+			rig.exec(t, repositoryIssue(project, 1, "")+repositoryMerged(number, project+"-1", "branch", project+"-1"))
 			github := &repositoryGitHub{installations: map[string]int{}}
 			var waited githubapi.Facts
 			var hold *repositoryHold
@@ -982,7 +1017,7 @@ func TestGitHubProxyHidesAHiddenIssuesItemsInASharedRepository(t *testing.T) {
 			target := numbered(number)[0]
 			served := make(chan *httptest.ResponseRecorder, 1)
 			go func() { served <- readRepository(handler, http.MethodGet, repositoryMember, target) }()
-			testwait.Receive(t, "the member's read to wait on "+wait.on, hold.entered)
+			hold.awaited(t, wait.on, served)
 			rig.exec(t, `delete from project_access where project_key = $1 and principal = $2`, project, repositoryMember)
 			release()
 			wantAbsent(t, "the member removed during the wait", testwait.Receive(t, "the removed member's answer", served), target)
@@ -993,6 +1028,62 @@ func TestGitHubProxyHidesAHiddenIssuesItemsInASharedRepository(t *testing.T) {
 				t.Errorf("the owner's read after the removed member's refusal answered %d %s, want 200", got.Code, got.Body.String())
 			}
 		})
+	}
+}
+
+// A pull request that Dispatch stores without its words, or does not store, may name a hidden issue, and nobody knows
+// it yet. So it answers as missing where a project hidden from the reader names the repository, until Dispatch has read
+// its words. While every project is public, no reader is refused for it.
+func TestGitHubProxyWithholdsUnreadPullRequestsOnlyWhereAHiddenProjectNamesTheRepository(t *testing.T) {
+	t.Parallel()
+	const unread, unattributed, unstored = 7, 8, 26
+	rig := newRepositoryRig(t)
+	rig.github.pulls = []int{unread, unattributed, unstored}
+	absent := rig.router(t, &repositoryGitHub{absent: true, installations: map[string]int{}}, nil)
+	rig.project(t, "PUBLIC", "public")
+	rig.project(t, "OTHER", "public", repositoryMember)
+	rig.exec(t, `update projects set default_repo = 'acme/shared' where key in ('PUBLIC', 'OTHER');`+
+		repositoryIssue("PUBLIC", 1, "")+
+		repositoryAttributed(unread, "PUBLIC-1", "branch", "PUBLIC-1")+
+		repositoryHead("Acme/Shared", unattributed, "open", "", ""))
+	paths := func(number int) []string {
+		return []string{fmt.Sprintf("repos/acme/shared/pulls/%d", number), fmt.Sprintf("repos/acme/shared/issues/%d", number)}
+	}
+	stored := func(number int) []string {
+		sha := repositoryHeadSHA(number)
+		return append(paths(number), "repos/acme/shared/commits/"+sha+"/check-runs", "repos/acme/shared/actions/runs?head_sha="+sha)
+	}
+	everyItem := slices.Concat(stored(unread), stored(unattributed), paths(unstored))
+	wantAbsent := func(t *testing.T, what, target string, wantAsked int) {
+		t.Helper()
+		content := len(rig.github.content())
+		rig.wantSame(t, what, rig.read(repositoryOutsider, target), readRepository(absent, http.MethodGet, repositoryOwner, target), target)
+		if asked := rig.github.content()[content:]; len(asked) != wantAsked {
+			t.Errorf("%s: GET %s asked GitHub %q, want %d reads", what, target, asked, wantAsked)
+		}
+	}
+
+	for _, target := range everyItem {
+		for _, person := range []string{repositoryOutsider, repositoryMember} {
+			rig.wantRead(t, "while every project is public", person, target)
+		}
+	}
+	rig.exec(t, `update projects set visibility = 'private' where key = 'OTHER'`)
+	for _, target := range slices.Concat(stored(unread), stored(unattributed), paths(unstored)[:1]) {
+		wantAbsent(t, "a pull request whose words are unread", target, 0)
+	}
+	// GitHub alone can tell whether a number that Dispatch does not know is a pull request, so one read asks it. From
+	// then on Dispatch knows, and asks nothing for a reader whom it refuses.
+	wantAbsent(t, "a pull request that Dispatch does not store", paths(unstored)[1], 1)
+	wantAbsent(t, "a pull request that Dispatch has seen and not read", paths(unstored)[1], 0)
+	for _, target := range everyItem {
+		rig.wantRead(t, "with a private project that the reader sees", repositoryMember, target)
+	}
+	if !rig.refresh(t, unstored, "the work") {
+		t.Fatal("the refresh read no commits, so the words are still unread")
+	}
+	for _, target := range stored(unstored) {
+		rig.wantRead(t, "once Dispatch has read its words", repositoryOutsider, target)
 	}
 }
 
@@ -1022,7 +1113,7 @@ func TestGitHubProxyRechecksViewerRepositoriesAfterItsWaits(t *testing.T) {
 			defer release()
 			served := make(chan *httptest.ResponseRecorder, 1)
 			go func() { served <- readRepository(wait.handler, http.MethodGet, repositoryMember, target) }()
-			testwait.Receive(t, "the member's read to wait on "+wait.name, hold.entered)
+			hold.awaited(t, wait.name, served)
 			rig.exec(t, `delete from project_access where project_key = $1 and principal = $2`, wait.project, repositoryMember)
 			release()
 			rig.wantMissing(t, "the member removed during the wait", testwait.Receive(t, "the removed member's answer", served), target)

@@ -423,11 +423,9 @@ var (
 	// of its thread at /api/v2/me/marks/ask/{id} and /api/v2/me/marks/thread/{id}, and
 	// PUT /api/v1/me/threads/{id}/read), as is a comment's create on an issue (POST
 	// /api/v1/issues/{key}/comments and its /api/v2 path), a reply in an ask's thread among them.
-	// Who can see an ask or an issue is the access package's rule of that row
-	// (access.ItemOwnerClause, access.IssueProjectClause): an ask by the project of its issue or
-	// its document, and an ask on a file of an agent's conversation, which no project owns, by
-	// that conversation's session. The check marks the request just inside the prefix layer and
-	// runs the route as before; each read of the marked ask or issue by its id or key answers it
+	// Who can see an ask or an issue is the rule of that row (the row policy of asks,
+	// access.IssueProjectClause): an ask by the project of its issue or its document. The check
+	// marks the request just inside the prefix layer and runs the route as before; each read of the marked ask or issue by its id or key answers it
 	// as one no row has, so every refusal made before that read is the missing one's, and the
 	// Idempotency-Key layer records and replays the missing one's 404. A short ask id is held to
 	// the same rule: one only such asks carry answers NotFound as a short id no ask has, and one

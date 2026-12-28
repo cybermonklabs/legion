@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/bytelru"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 const listAnswerCacheBytes = 64 << 20
@@ -93,6 +92,9 @@ func writeListAnswerBytes(w http.ResponseWriter, gzipped bool, body listAnswerBy
 }
 
 func (s *server) writeListAnswer(w http.ResponseWriter, key listAnswerKey, encoded listAnswerBytes, ownerHeld bool) {
+	if s.writeListOfActs(w, encoded) {
+		return
+	}
 	body, gzipped := encoded, false
 	if key.gzip && len(encoded) >= compressibleMinimum {
 		compressed, err := gzipListAnswer(encoded)
@@ -116,7 +118,7 @@ func (s *server) writePastListAnswer(w http.ResponseWriter, r *http.Request, cut
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "as_of=%s\n", cut)
 	_, _ = hash.Write(encoded)
-	if answerNotModified(w, r, s.listETag(hash, trees)) {
+	if s.writeListOfActs(w, encoded) || answerNotModified(w, r, s.listETag(hash, trees)) {
 		return
 	}
 	writeListAnswerBytes(w, false, encoded)
@@ -160,15 +162,19 @@ func listAnswerKeyFor(r *http.Request, route, owner, etag string) listAnswerKey 
 
 func listAnswerSight(ctx context.Context) string {
 	viewer, held := viewerFrom(ctx)
-	if !held {
+	switch {
+	case !held:
 		return "unresolved"
+	case viewerSeesEveryRow(viewer):
+		return ""
 	}
-	request := ctx.Value(requestViewerKey{}).(*lazyViewer)
-	credential, _ := refs.VisibilityArg(request.caller).([]byte)
 	digest := sha256.New()
-	_, _ = fmt.Fprintf(digest, "person=%q\nsession=%q\nopen=%t\nrestricted=%t\nall=%t\nheld_to=%q\nprivate=%t\nprojects=%q\nevery_project=%t\nlisted=%q\ncredential=%s\n",
-		viewer.Person, viewer.Session, viewer.Open, viewer.Restricted, viewer.All, viewer.HeldTo,
-		viewer.AnyPrivate, viewer.Sees, viewer.EveryProject, viewer.Lists, credential)
+	for _, project := range viewer.Sees {
+		digest.Write([]byte(project))
+		digest.Write([]byte{0})
+	}
+	_, _ = fmt.Fprintf(digest, "open=%t\nrestricted=%t\nheld_to=%q\nevery_project=%t\n",
+		viewer.Open, viewer.Restricted, viewer.HeldTo, viewer.EveryProject)
 	return hex.EncodeToString(digest.Sum(nil))
 }
 

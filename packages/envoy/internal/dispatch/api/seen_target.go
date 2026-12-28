@@ -39,6 +39,12 @@ func (s *server) withinSeenTarget(route apiRoute, handler http.HandlerFunc) http
 			handler(w, r)
 			return
 		}
+		if id := r.PathValue("id"); route.IDs != nil && route.IDs.Kind == "ask" && id != "" {
+			if _, addressed := postgresUUID(id); !addressed {
+				handler(w, r)
+				return
+			}
+		}
 		found, sees, err := seen(asof.WithoutCut(r.Context()), s.deps.Store.Pool, r, viewer)
 		switch {
 		case err != nil:
@@ -52,7 +58,7 @@ func (s *server) withinSeenTarget(route apiRoute, handler http.HandlerFunc) http
 }
 
 func viewerSeesEveryRow(viewer model.Viewer) bool {
-	return viewer.All || viewer.Open && !viewer.AnyPrivate
+	return viewer.SeesEveryRow()
 }
 
 var (
@@ -72,12 +78,21 @@ func seenThread(ctx context.Context, q queryer, r *http.Request, _ model.Viewer)
 	return scanSeen(q.QueryRow(ctx, threadExistsStatement, r.PathValue("id")), "the thread "+r.PathValue("id"))
 }
 
+func seenSearchRecord(ctx context.Context, q queryer, r *http.Request, _ model.Viewer) (bool, bool, error) {
+	if _, valid := postgresUUID(r.PathValue("id")); !valid {
+		return false, false, nil
+	}
+	return scanSeen(q.QueryRow(ctx, `select true from public.search_records where id = $1`, r.PathValue("id")), "the search record "+r.PathValue("id"))
+}
+
 func seenMarkTarget(ctx context.Context, q queryer, r *http.Request, viewer model.Viewer) (bool, bool, error) {
 	switch r.PathValue("kind") {
 	case "ask":
 		return seenAsk(ctx, q, r, viewer)
 	case "thread":
 		return seenThread(ctx, q, r, viewer)
+	case "message":
+		return scanSeen(q.QueryRow(ctx, sightMessageStatement, r.PathValue("id"), access.VisibilityArgument(viewer)), "the message "+r.PathValue("id"))
 	default:
 		return true, true, nil
 	}
@@ -108,6 +123,8 @@ func scanSeen(row pgx.Row, what string) (bool, bool, error) {
 
 func (s *server) seenTargetOf(route apiRoute, handler http.HandlerFunc) (seenResolver, http.HandlerFunc) {
 	switch {
+	case route.Method == http.MethodPost && holdsSegments(route.Pattern, "/search-records/{id}/opened-hits"):
+		return seenSearchRecord, s.missingSeenTargetAnswer(route, handler)
 	case route.Method == http.MethodPost && strings.HasSuffix(route.Pattern, "/issues/{key}/comments"):
 		return seenIssue, s.missingSeenIssueAnswer(route)
 	case route.IDs != nil && route.IDs.Kind == "ask":
@@ -135,6 +152,25 @@ func (s *server) missingSeenIssueAnswer(route apiRoute) http.HandlerFunc {
 
 func (s *server) missingSeenTargetAnswer(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	missing := missingAskAnswer(route)
+	if route.Method == http.MethodPost && holdsSegments(route.Pattern, "/search-records/{id}/opened-hits") {
+		missing = func(w http.ResponseWriter, r *http.Request) {
+			if _, valid := postgresUUID(r.PathValue("id")); !valid {
+				writeError(w, r, apicode.SearchRecordNotFound, "no search record has this id, which is no uuid")
+				return
+			}
+			s.writeHandlerError(w, r, searchRecordNotFound(r.PathValue("id")))
+		}
+	}
+	if holdsSegments(route.Pattern, "/marks/{kind}/{id}") {
+		other := missing
+		missing = func(w http.ResponseWriter, r *http.Request) {
+			if r.PathValue("kind") == "message" {
+				s.requireMessageV2(w, r, r.PathValue("id"))
+				return
+			}
+			other(w, r)
+		}
+	}
 	if route.Method == http.MethodGet {
 		return markedByID(handler, missing)
 	}

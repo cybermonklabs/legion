@@ -97,6 +97,7 @@ go_library(
         "//packages/envoy/internal/dispatch/pmdoc/schemanodes",
         "//packages/envoy/internal/dispatch/podview",
         "//packages/envoy/internal/dispatch/prioritystore",
+        "//packages/envoy/internal/dispatch/privacyanswer",
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/push/pushstore",
         "//packages/envoy/internal/dispatch/refs",
@@ -199,6 +200,8 @@ SESSION_USE = [
     "TestALimitedMembersSingleProjectTokenGivesItsSessionItsProject",
     "TestANamedTokenGivesItsSessionItsProject",
     "TestASessionKeepsItsFirstProject",
+    "TestAnAgentsFileTakesAndListsNoCommentOrAsk",
+    "TestAnAuthorOnlyNodeIsAnsweredToItsAuthorAndToNobodyElse",
 ]
 
 COUNTED_WALK_PACKAGES = [
@@ -234,10 +237,90 @@ ISSUE_SURFACE_GROUPS = {
         "TestIssueMapLinksHaveTwoVisibleEnds",
         "TestIssueProjectionPreservesTheCallersRelationshipSlices",
     ],
+    "api_issue_hidden_owner_test": [
+        "TestAMarkOnAnUnseenIssueAnswersAsMissing",
+        "TestAnIssueMadePrivateLeavesOpenAskCountsReviewListsAndAnswerPages",
+        "TestHistoryRootEndsBelowAHiddenParent",
+        "TestInboxMarksFollowAPriorityFromAHiddenParent",
+        "TestThePlanOfAnIssueEndsAtAHiddenDescendant",
+    ],
+    "api_issue_hidden_values_test": ["TestV1ReadsKeepValuesBelowAHiddenParentBeforeTheFills"],
+    "api_issue_hidden_values_filled_test": ["TestV1ReadsKeepValuesBelowAHiddenParentAfterTheFills"],
+    "api_issue_v2_hidden_values_test": ["TestV2ReadsKeepValuesBelowAHiddenParentBeforeTheFills"],
+    "api_issue_v2_hidden_values_filled_test": ["TestV2ReadsKeepValuesBelowAHiddenParentAfterTheFills"],
+    "api_issue_index_test": ["TestRequestStatementsSearchIssuesByIndexUnderRLS"],
     "api_issue_kept_relationships_test": ["TestKeptIssueRepliesFilterRelationshipsMadePrivate"],
     "api_issue_kept_projection_test": [
         "TestKeptIssueRepliesOmitUnverifiedRelationshipArrays",
         "TestKeptStatusChangeRepliesOmitChildrenMadePrivate",
+    ],
+    "api_issue_going_priority_test": [
+        "TestGoingPlanKeepsInheritedPriorityWithoutItsHiddenSource",
+        "TestGoingPriorityWalkRequiresItsDeclaredOwnerRule",
+        "TestInheritedPriorityApprovalKeepsTheOriginalTokenLifetime",
+        "TestTokenStartedGoingChildReviewChecksInheritedPriority",
+        "TestTokenStartedGoingPriorityClearReviewChecksInheritedPriority",
+        "TestTokenStartedGoingReparentReviewChecksInheritedPriority",
+    ],
+    "api_issue_tree_root_test": [
+        "TestIssueTreeChildHelperRequiresReadableRootWithoutSightGate",
+        "TestIssueTreeContentSnapshotsRequireReadableRoots",
+        "TestIssueTreeCursorStillRefusesChangedSnapshotViewer",
+    ],
+    "api_issue_kept_refusals_test": [
+        "TestAKeptRefusalIsReplayedOnlyWhereEachIssueInItIsReadable",
+        "TestKeptCascadeCloseRefusalHidesAChildMadePrivateAndItsChecks",
+        "TestKeptChildStatusRefusalsHideIssuesMadePrivate",
+        "TestKeptIssueRefusalsHideTheNamesOfIssuesMadePrivate",
+        "TestKeptPartlyAppliedCascadeStillListsTheIssuesItsCallerReads",
+    ],
+    "api_issue_newer_project_test": [
+        "TestAPersonDispatchDoesNotHoldSeesEveryProjectOnlyWhileNoneIsPrivate",
+        "TestAProjectMadeAfterTheGrantsKeepsWhatItsIssuesPassDown",
+    ],
+    "api_issue_kept_going_refusals_test": [
+        "TestKeptGoingReviewRefusalDoesNotTellAHiddenIssueFromAMissingOne",
+        "TestKeptGoingReviewRefusalsHideEachIssueMadePrivate",
+    ],
+    "api_issue_create_replay_test": [
+        "TestIssueCreateReplayReauthorizesRetainedDuplicateCandidates",
+        "TestIssueCreateReplayReauthorizesTheSavedIssueWithoutRepeatingTheWrite",
+        "TestIssueCreateValidationPrecedesMalformedExternalReferences",
+        "TestProjectScopedIssueCreateJudgesItsBodyBeforeItsTargets",
+    ],
+    "api_issue_external_import_test": [
+        "TestALinkInOtherCapitalsIsTakenFromAHiddenAndAVisibleHolder",
+        "TestExistingExternalImportKeepsHiddenAncestorInheritanceWithoutCreating",
+        "TestExternalImportCollisionKeepsItsRedactedDecision",
+        "TestExternalImportCreatesOnlyUnheldReferences",
+        "TestExternalImportNamesAVisibleHolderAndOneThatWinsTheRace",
+        "TestExternalLinkHeldByAHiddenIssueIsRefusedWithoutNamingIt",
+    ],
+    "api_issue_parent_inheritance_test": [
+        "TestIssueInheritanceKeepsValuesAndProjectBoundaries",
+        "TestIssueInheritanceReadRequiresDeclaredOwnerRule",
+        "TestIssueParentFiltersHideUnseenParentsBeforePaging",
+    ],
+    "api_issue_stored_project_writes_test": [
+        "TestChildReopenAuthorityUsesStoredAncestorProjects",
+        "TestIssueCycleRefusalsUseStoredProjects",
+        "TestIssueDerivedEventsUseStoredProjects",
+        "TestP0ClearRefusalUsesTheSourcesStoredProject",
+        "TestRecoveredStatusCommentsUseCurrentStoredProjects",
+        "TestStatusChangeCommentsUseStoredIssueProjects",
+        "TestUnprovenArchitectRefusalUsesStoredProjectVisibility",
+    ],
+    "api_issue_needs_prechecks_test": [
+        "TestABlockerWriteThatAddsNoneIsNeverRefusedForTheLimit",
+        "TestALongBlockerListIsRefusedFirstWhereNoIssueHoldsMore",
+        "TestAFullBlockerListKeepsAHiddenBlockerWithoutASign",
+        "TestAHeldHiddenBlockerInAListAnswersAsAMissingOne",
+        "TestHiddenNeedsRemovalsCannotMakeRoomPastTwenty",
+        "TestHiddenNeedsRemovalsMatchMissingTargets",
+        "TestListedAskCreateChecksItsAdmittedProject",
+        "TestListedIssuePrechecksUseOnlyTheAdmittedWriteViewer",
+        "TestListedNeedsRemovalUsesItsAdmittedProject",
+        "TestNeedsRemovalKeepsAuthorizedAndPublicControls",
     ],
 }
 
@@ -270,6 +353,7 @@ REQUEST_COMPATIBILITY = {
         "TestATokenNamingAPrivateProjectWritesByItsListWhereNoDocumentIDIsNamed",
         "TestAnUndeclaredOwnerRuleIsRefused",
         "TestBatchedIssueReadAnswersTheSequentialLoadersBytes",
+        "TestCompatibilityClaimReleaseRepeatKeepsANewClaimOnlyWhenKeyed",
         "TestEveryWriteCompatibilityDriveHasExactlyOnePartPerMode",
         "TestMakingARestrictedMemberIsNotYetAvailable",
         "TestProjectListedDeliveryRankKeepsItsDecisionUnderIssueRLS",
@@ -442,7 +526,34 @@ go_test(
             _TEST_MEMBERSHIP["issue_list_stream"] +
             ISSUE_SURFACE +
             ISSUE_SNAPSHOT +
-            REQUEST_COMPATIBILITY_TESTS,
+            REQUEST_COMPATIBILITY_TESTS +
+            _TEST_MEMBERSHIP["builtin_ranker"] +
+            _TEST_MEMBERSHIP["builtin_hidden_rows"] +
+            _TEST_MEMBERSHIP["issue_list_gathering"] +
+            _TEST_MEMBERSHIP["issue_list_gathering_in_one_project"] +
+            _TEST_MEMBERSHIP["issue_list_totals"] +
+            _TEST_MEMBERSHIP["issue_list_reads"] +
+            _TEST_MEMBERSHIP["issue_list_statements"] +
+            _TEST_MEMBERSHIP["issue_list_statements_filled"] +
+            _TEST_MEMBERSHIP["issue_list_filters"] +
+            _TEST_MEMBERSHIP["issue_list_key_sets"] +
+            _TEST_MEMBERSHIP["issue_list_scale"] +
+            _TEST_MEMBERSHIP["issue_list_stream"] +
+            ISSUE_SURFACE +
+            ISSUE_SNAPSHOT +
+            REQUEST_COMPATIBILITY_TESTS +
+            _TEST_MEMBERSHIP["builtin_ranker"] +
+            _TEST_MEMBERSHIP["builtin_hidden_rows"] +
+            _TEST_MEMBERSHIP["issue_list_gathering"] +
+            _TEST_MEMBERSHIP["issue_list_gathering_in_one_project"] +
+            _TEST_MEMBERSHIP["issue_list_totals"] +
+            _TEST_MEMBERSHIP["issue_list_reads"] +
+            _TEST_MEMBERSHIP["issue_list_statements"] +
+            _TEST_MEMBERSHIP["issue_list_statements_filled"] +
+            _TEST_MEMBERSHIP["issue_list_filters"] +
+            _TEST_MEMBERSHIP["issue_list_key_sets"] +
+            _TEST_MEMBERSHIP["issue_list_scale"] +
+            _TEST_MEMBERSHIP["issue_list_stream"],
         ),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test.tsv",
@@ -1312,6 +1423,7 @@ go_tagged_inner(
     name = "api_content_cutover_fixture_inner",
     of = "api_issue_list_filters_test",
     data = [],
+    standalone = True,
     tag = "basebuild",
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )

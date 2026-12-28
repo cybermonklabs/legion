@@ -317,8 +317,9 @@
 // describes the per-minute caller-share log.
 //
 // dispatch_db_pool_in_use_conns, dispatch_db_pool_open_conns and dispatch_db_pool_max_conns report
-// each opened pool's acquired, open and maximum connections, labeled by pool (store.Pool.Stats).
-// A scrape opens no pool.
+// each opened pool's acquired, open and maximum connections, labeled by pool (store.Pool.Stats):
+// requests is the pool that runs each request's SQL as dispatch_app, and system the pool that runs
+// the server's own work as the tables' owner. A scrape opens no pool.
 //
 // envoy_dispatch_result_roles_named_total{held} counts committed result writes whose body named a
 // role: held is yes where the named role is the role Dispatch stored, and no where it is not. Each
@@ -639,9 +640,10 @@
 //     the row of the parent a reply names a block of (queueReplyParentMessageLock), the root of
 //     the Agent thread a person's own reply marks read (queueOwnAgentReplyRootLock), a session's
 //     moves (lockSessionMoves), and the row of the attempt the delivery relay checks its claim on, a
-//     message's (lockMessageAttemptTx) or a mention's (lockCommentAttemptTx). Also the Inbox's rows,
-//     under its own 10 s: the Agent threads' roots (lockInboxAgentRoots), the caller's dismissals of
-//     them (lockInboxAgentThreads) and the caller's threads (lockInboxThreads).
+//     message's (lockMessageAttemptTx) or a mention's (lockCommentAttemptTx). Also the source events
+//     of an undelivered summary (validateUndeliveredMessageSources) and the Inbox's rows under its
+//     own 10 s: the Agent threads' roots (lockInboxAgentRoots), the caller's dismissals of them
+//     (lockInboxAgentThreads) and the caller's threads (lockInboxThreads).
 //   - In boardrank: a project's board rank (Lock) and a contended rank key a move waits for alone
 //     (WaitKey's lockKey).
 //   - In access: a group's name, the Slack channels and an owner's groups. Also a person's
@@ -662,8 +664,9 @@
 //     lock the BM25 counts fill's batch takes on the rows it writes (lockBM25CountsFillRows); the
 //     lock that the priority_members and issue_resolved boot fills' batches take
 //     (lockPriorityMembers); the snippet cache's publication (lockSnippetCachePublication); a
-//     pending GitHub link's row, which a completion holds to its commit (lockPendingLink); and a
-//     GitHub GraphQL lane's slot, a session-level lock on the lane's own connection
+//     pending GitHub link's row, which a completion holds to its commit (lockPendingLink); a
+//     session's first use, which waits for each open row that names the session (lockFirstUse); and
+//     a GitHub GraphQL lane's slot, a session-level lock on the lane's own connection
 //     (Pool.TakeGraphQLSlot).
 //     Copied-source maintenance's item, message and parent rows use lockCopiedRows,
 //     lockCopiedMessages and lockCopiedRowSources.
@@ -707,6 +710,11 @@
 // Their bodies reuse RowSecurityLockBodySQL's canonical source populations and ordering.
 // Requests call them through lock-wait helpers without changing the role or viewer of later content
 // statements; lockwaits.LockFunctions names each installed wrapper.
+//
+// Go writes the text of some triggers and functions for a migration to install
+// (internal/dispatch/store, row_security_*.go) and never sends it, so the analyzer lockwaits (below)
+// does not read those files. A lock in one waits inside the statement that calls it, and that
+// statement's own bounds end the wait.
 //
 // Tests hold each rule. TestTheGraphAppendRunsUnderItsOwnBoundAndGivesTheEarlierOneBack and its kind
 // read each bound inside its statement's transaction. TestTheOwnerLocksWaitPastTheRolesDefault and
@@ -761,7 +769,8 @@
 //     clause): the body check cannot prove that any other statement does no work. A function that
 //     returns void may also hold the forms that RowSecurityLockBodySQL writes: a perform of 1 that
 //     takes the rows of one alias for key share, and the loop that locks the sessions of a list,
-//     with its one declared text variable. What they read may call only lockwaits' readFunctions.
+//     with its one declared text variable, each alone or inside an if exists. What they read may
+//     call only lockwaits' readFunctions.
 //   - A lock-only function whose name a later migration defines again with different argument
 //     types (such as lock-only f(int) followed by non-lock-only f(text)): the scan keys functions
 //     by name alone and deletes the name on the later definition.

@@ -128,28 +128,29 @@ func TestContentRequestsKeepTheirServerCheckMaintenance(t *testing.T) {
 
 func TestIssueControlRequestsKeepEveryAffectedCheckObligation(t *testing.T) {
 	t.Parallel()
-	for _, test := range []struct{ name, write, want string }{
-		{"repository", `update issues set repo = 'example/two' where key = 'KEYCASE-1'`, "KEYCASE-1,KEYCASE-3"},
-		{"parent", `update issues set parent_key = 'KEYCASE-6' where key = 'KEYCASE-1'`, "KEYCASE-1,KEYCASE-3"},
+	for _, test := range []struct{ name, projects, write, want string }{
+		{"repository", "SEEDA", `update issues set repo = 'example/two' where key = 'KEYCASE-1'`, "KEYCASE-1,KEYCASE-3"},
+		{"parent", "SEEDA", `update issues set parent_key = 'KEYCASE-6' where key = 'KEYCASE-1'`, "KEYCASE-1,KEYCASE-3"},
+		{"parent in another project", "SEEDA,SEEDB", `update issues set parent_key = 'KEYCASE-2' where key = 'KEYCASE-1'`, "KEYCASE-1,KEYCASE-3"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			database := openTestStore(t)
 			seedContentCheckMaintenance(t, database)
 			contentExec(t, database, `insert into issues (key, project_key, number, title, rank, created_by, parent_key, repo) values
-				('KEYCASE-3', 'SEEDA', 3, 'same project child', '00000000000000000003', '{"kind":"user","id":"carol"}', 'KEYCASE-1', null),
-				('KEYCASE-4', 'SEEDB', 4, 'other project child', '00000000000000000004', '{"kind":"user","id":"carol"}', 'KEYCASE-1', null),
+				('KEYCASE-3', 'SEEDA', 3, 'child', '00000000000000000003', '{"kind":"user","id":"carol"}', 'KEYCASE-1', null),
+				('KEYCASE-4', 'SEEDB', 4, 'child in another project', '00000000000000000004', '{"kind":"user","id":"carol"}', 'KEYCASE-1', null),
 				('KEYCASE-5', 'SEEDA', 5, 'own repository child', '00000000000000000005', '{"kind":"user","id":"carol"}', 'KEYCASE-1', 'example/own'),
 				('KEYCASE-6', 'SEEDA', 6, 'new parent', '00000000000000000006', '{"kind":"user","id":"carol"}', null, null)`)
 			contentExec(t, database, `insert into issue_external_links (issue_key, url, kind)
 				select key, 'https://github.com/example/one/pull/' || (70 + number), 'url' from issues where key in ('KEYCASE-1', 'KEYCASE-3', 'KEYCASE-4', 'KEYCASE-5')`)
 			execFixture(t, t.Context(), database, "clear fixture obligations", `delete from check_states_owed`)
-			if err := contentIssueRequest(t.Context(), database, "SEEDA", func(tx pgx.Tx) error {
+			if err := contentIssueRequest(t.Context(), database, test.projects, func(tx pgx.Tx) error {
 				return writeContentCheckRequest(t, tx, test.write)
 			}); err != nil {
 				t.Fatal(err)
 			}
 			contentWant(t, database, `select coalesce(string_agg(issue_key, ',' order by issue_key), '') from check_states_owed`, test.want)
-			if test.name == "parent" {
+			if test.name != "repository" {
 				contentWant(t, database, `select (parent_verification_owed is not null)::text from check_state_serials where issue_key = 'KEYCASE-1'`, "true")
 			}
 		})
@@ -392,12 +393,17 @@ func (a checkMaintenanceAccess) restores(before checkMaintenanceAccess) bool {
 
 func readCheckMaintenanceAccess(t *testing.T, database Queryer) map[string]checkMaintenanceAccess {
 	t.Helper()
-	read := map[string]checkMaintenanceAccess{}
-	for _, function := range []string{
+	return readFunctionAccess(t, database, []string{
 		"check_states_owe_ci_attesters(text[])",
 		"merge_window_workflow_rows()",
 		"check_states_owe_ci_role_holders()",
-	} {
+	})
+}
+
+func readFunctionAccess(t *testing.T, database Queryer, functions []string) map[string]checkMaintenanceAccess {
+	t.Helper()
+	read := map[string]checkMaintenanceAccess{}
+	for _, function := range functions {
 		var access checkMaintenanceAccess
 		if err := database.QueryRow(t.Context(), `select p.prosecdef, coalesce(p.proconfig::text, 'null'), coalesce(p.proacl::text, 'null'),
 				(select coalesce(string_agg(item::text, ',' order by item::text), '')
@@ -444,13 +450,7 @@ func writeContentCheckRequest(t *testing.T, tx pgx.Tx, statement string) error {
 	if tag.RowsAffected() != 1 {
 		return fmt.Errorf("request write affected %d rows, want one", tag.RowsAffected())
 	}
-	var visible int
-	if err := tx.QueryRow(t.Context(), `select count(*) from check_states_owed`).Scan(&visible); err != nil {
-		return err
-	}
-	if visible != 0 {
-		return fmt.Errorf("request reads %d server check obligations, want none", visible)
-	}
+	requireClosedToRequest(t, tx, "check_states_owed")
 	if err := tx.QueryRow(t.Context(), `select current_user`).Scan(&role); err != nil {
 		return err
 	}

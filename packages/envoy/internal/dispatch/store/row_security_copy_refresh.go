@@ -145,10 +145,6 @@ type copiedItem struct{ table, key string }
 var copiedItems = map[string]copiedItem{
 	"messages":            {table: "messages", key: "id"},
 	"message_block_state": {table: "messages", key: "message_id"},
-	"comments":            {table: "comments", key: "id"},
-	"comment_block_state": {table: "comments", key: "comment_id"},
-	"asks":                {table: "asks", key: "id"},
-	"ask_block_state":     {table: "asks", key: "ask_id"},
 }
 
 func lockCopiedItemOwners(ctx context.Context, tx pgx.Tx, table string, ids []string) error {
@@ -179,24 +175,18 @@ func copiedItemOwners(ctx context.Context, tx pgx.Tx, table string, ids []string
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	document := "t.artifact_id::text"
-	if table == "messages" {
-		document = "null::text"
-	}
-	rows, err := tx.Query(ctx, "select distinct t.issue_key, "+document+" from "+pgx.Identifier{"public", table}.Sanitize()+" t where t.id = any($1::uuid[])", ids)
+	rows, err := tx.Query(ctx, "select distinct t.issue_key from "+pgx.Identifier{"public", table}.Sanitize()+" t where t.id = any($1::uuid[]) and t.issue_key is not null", ids)
 	if err != nil {
 		return nil, fmt.Errorf("read the owners of %s: %w", table, err)
 	}
 	defer rows.Close()
 	var owners []Owner
 	for rows.Next() {
-		var issue, artifact *string
-		if err := rows.Scan(&issue, &artifact); err != nil {
+		var issue string
+		if err := rows.Scan(&issue); err != nil {
 			return nil, err
 		}
-		if owner := OwnerOf(issue, artifact); owner != nil {
-			owners = append(owners, *owner)
-		}
+		owners = append(owners, IssueOwner(issue))
 	}
 	return owners, rows.Err()
 }
@@ -257,9 +247,6 @@ func (l RowSecurityList) accumulatedCopies(name string) ([]accumulatedCopy, erro
 			{"copied_owner_required", "exists (select from (" + parties + ") required)"},
 			{"copied_parties", ownerIntersection(parties)},
 		}
-	}
-	if l[name].Reader {
-		copies = append(copies, accumulatedCopy{"copied_reader_people", "array(select distinct person from (select unnest(t.copied_reader_people) as person union all " + l.readerRows(name, true) + ") readers where person is not null order by person)"})
 	}
 	return copies, nil
 }

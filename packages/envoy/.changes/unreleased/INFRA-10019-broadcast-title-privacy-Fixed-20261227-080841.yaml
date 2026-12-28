@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A broadcast and its repeat under the same key no longer show the title of a session that the sender cannot see. Such an excluded session has an empty title and the reason "no live session", as an id that no session has. If the time to find the recipients runs out, the broadcast is still refused as unavailable and nothing is written.
+time: 2026-12-27T08:08:41Z
+custom:
+  Issue: INFRA-10019

@@ -139,7 +139,7 @@ func scanCIPass(row pgx.Row, more ...any) (pass passRecord, live bool, err error
 
 // The counts take in the repositories of every project, so a caller from whom one is hidden reads none.
 func ciPassesFor(ctx context.Context, passes []passRecord) []passRecord {
-	if viewerHidesRows(ctx) {
+	if viewerHidesIssues(ctx) {
 		for index := range passes {
 			passes[index].Counts = nil
 		}

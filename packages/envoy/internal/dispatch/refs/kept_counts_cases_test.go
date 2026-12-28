@@ -237,23 +237,6 @@ func TestTheKeptAskCountAnswersAsTheLiveStatementAfterEachChange(t *testing.T) {
 			})
 			w.change(marks, func() { w.write(`delete from refs where from_id = 'part-citer'`) })
 		}},
-		{"the ask's cited part, then the ask, reserved for their author and released", func(w *keptWorld) {
-			unmarked := keptChecks{noMarkCheck: true, noPendingCheck: true}
-			part := "ask/" + w.ids.ask + "#p2"
-			reserve := func(kind, id string) {
-				w.write(`insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
-					values ($1, $2, $1, 'author', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0)`, kind, id)
-			}
-			release := func(kind, id string) {
-				w.write(`delete from graph_nodes where kind = $1 and id = $2`, kind, id)
-			}
-			w.change(unmarked, func() { reserve("ask_block", part) })
-			w.change(unmarked, func() { release("ask_block", part) })
-			reserve("ask", w.ids.ask)
-			w.settle()
-			w.requireAsLive("after the ask was reserved for its author")
-			w.change(unmarked, func() { release("ask", w.ids.ask) })
-		}},
 		{"a citing node's row inserted after its links and deleted", func(w *keptWorld) {
 			d, a := w.ids.artifact, w.ids.ask
 			w.replica(`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
@@ -962,6 +945,20 @@ func TestTheKeptCountsManifestIsTheMigrations(t *testing.T) {
 	if manifest != keptCountManifest {
 		t.Fatalf("a database this build migrated holds the kept count's triggers and functions as manifest %q, and keptCountManifest is %q: "+
 			"a migration changed one, so set keptCountManifest to the database's once its marks are reviewed", manifest, keptCountManifest)
+	}
+}
+
+func TestTheStoredCountReaderIsTheMigrations(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	var body string
+	if err := database.Pool.QueryRow(t.Context(),
+		`select prosrc from pg_proc where oid = 'public.dispatch_kept_ask_counts_v1(text[], text, jsonb)'::regprocedure`).Scan(&body); err != nil {
+		t.Fatal(err)
+	}
+	if want := keptStoredCountBody(keptStoredCountChecks()); strings.TrimSpace(body) != strings.TrimSpace(want) {
+		t.Fatalf("dispatch_kept_ask_counts_v1 accepts a stored count by another rule than the worker stores it under: "+
+			"its migration has to hold the text of keptStoredCountBody\nstored:\n%s\nwant:\n%s", body, want)
 	}
 }
 

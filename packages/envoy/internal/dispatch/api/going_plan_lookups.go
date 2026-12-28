@@ -32,6 +32,7 @@ type planBackend struct {
 	lookups    goingplan.Lookups
 	issues     map[string]model.Issue
 	protection goingCopyProtection
+	inherits   bool
 }
 
 func (s *server) goingPlanBackend(ctx context.Context, q queryer, person model.Actor) (*planBackend, error) {
@@ -39,7 +40,12 @@ func (s *server) goingPlanBackend(ctx context.Context, q queryer, person model.A
 	if credential == nil || credential.ReadOnly || credential.ResultsOnly || credential.ApproveOnly {
 		return nil, goingplan.Refusal{Reason: "the run credential does not permit changes"}
 	}
-	return s.goingPlanReader(ctx, q, person)
+	b, err := s.goingPlanReader(ctx, q, person)
+	if err != nil {
+		return nil, err
+	}
+	b.inherits = !viewerSeesEveryRow(b.viewer)
+	return b, nil
 }
 
 func (s *server) goingPlanReader(ctx context.Context, q queryer, person model.Actor) (*planBackend, error) {
@@ -82,6 +88,9 @@ func (b *planBackend) Authorize(ctx context.Context, change agentwire.PlanChange
 	if err := json.Unmarshal(change.Arguments, &args); err != nil {
 		return goingplan.Refusal{Reason: "the change's arguments do not match its operation"}
 	}
+	// The context of a worker's call carries no viewer, and a refusal withholds a hidden issue's key only from a viewer
+	// that the context carries.
+	ctx = withHeldViewer(ctx, b.viewer)
 	switch change.Tool {
 	case "dispatch_issue":
 		project, err := b.project(ctx, args.Project)
@@ -482,6 +491,9 @@ var goingPlanIssueRow = issueRowCTEsStart + `select $1::text as key),
 	issueRowColumnsAfterProgress + `, ` + issueRowLinksColumn + issueRowFrom + issueRowJoins +
 	`i.key = $1 and ` + access.IssueProjectClause("i.key", "$2") + "\n\t"
 
+var goingPlanIssueRowVisible = issueRowCTEsStart + issueRowSelectWithInheritance(`select $1::text as key`, `, `+issueRowLinksColumn,
+	`i.key = $1 and `+access.IssueProjectClause("i.key", "$2"), issueComponentsTerms, ``, false)
+
 func (b *planBackend) issue(ctx context.Context, ref string) (model.Issue, error) {
 	if issue, ok := b.issues[ref]; ok {
 		return issue, nil
@@ -489,27 +501,20 @@ func (b *planBackend) issue(ctx context.Context, ref string) (model.Issue, error
 	if named, ok := text.ParseRef(ref, b.server.deps.Origins); ok && named.Kind == "issue" {
 		ref = named.IssueKey
 	}
-	tx, held := b.q.(pgx.Tx)
-	if !held {
-		pool, ok := b.q.(*store.Pool)
-		if !ok {
-			return model.Issue{}, fmt.Errorf("a plan's issue lookup reads on %T, neither a transaction nor the pool", b.q)
-		}
-		var err error
-		if tx, err = pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly}); err != nil {
-			return model.Issue{}, err
-		}
-		defer tx.Rollback(ctx)
-	}
-	keys, err := issueRefKeysOn(ctx, tx, ref)
+	keys, err := issueRefKeysOn(ctx, b.q, ref)
 	if err != nil {
 		return model.Issue{}, goingPlanPermission(err)
 	}
 	var issue model.Issue
-	statement := issuePriorityReadAtCut(ctx, goingPlanIssueRow)
 	for _, key := range keys {
+		var row pgx.Row
+		if b.inherits {
+			row = b.q.QueryRow(ctx, goingPlanIssueRowVisible, key, b.visibility)
+		} else {
+			row = b.q.QueryRow(ctx, goingPlanIssueRow, key, b.visibility)
+		}
 		var links []byte
-		next, _, err := scanIssueRow(tx.QueryRow(ctx, statement, key, b.visibility), &links)
+		next, _, err := scanIssueRow(row, &links)
 		if errors.Is(err, pgx.ErrNoRows) {
 			continue
 		}
@@ -521,6 +526,9 @@ func (b *planBackend) issue(ctx context.Context, ref string) (model.Issue, error
 		}
 		if err := json.Unmarshal(links, &next.ExternalLinks); err != nil {
 			return model.Issue{}, err
+		}
+		if !b.viewer.Open {
+			next.AdvancesRevision = 0
 		}
 		issue = next
 	}
@@ -554,13 +562,13 @@ func (b *planBackend) ask(ctx context.Context, ref string) (goingPlanAsk, error)
 	}
 	var ask goingPlanAsk
 	var source displaymodel.SearchProtection
-	err := b.q.QueryRow(ctx, `select a.id::text, a.issue_key, a.project_key, a.owner, a.parties from asks a where a.id = $1::uuid and `+
-		access.OwnedRowClause("a.project_key", "a.parties", "$2"), id, b.visibility).Scan(&ask.ID, &ask.IssueKey, &source.Project, &source.Owner, &source.Parties)
+	err := b.q.QueryRow(ctx, `select a.id::text, a.issue_key, a.project_key from asks a where a.id = $1::uuid and `+
+		access.StoredProjectClause("a.project_key", "$2"), id, b.visibility).Scan(&ask.ID, &ask.IssueKey, &source.Project)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return goingPlanAsk{}, planTargetRefusal()
 	}
 	if err == nil {
-		b.protection.add(source)
+		b.protection.add(store.SourceOf("asks", ask.ID, source))
 	}
 	return ask, err
 }

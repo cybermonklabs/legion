@@ -17,6 +17,7 @@ workspace_sources(name = "tree")
 # gazelle:build_tags basebuild
 # gazelle:build_tags bazel
 # gazelle:build_tags e2e
+# gazelle:build_tags issuerls_previous
 # gazelle:build_tags memory
 # gazelle:build_tags multiprocess
 # gazelle:build_tags odatrace
@@ -413,6 +414,22 @@ _DISPATCH_TEST_PARTS = [
                 "bun",
                 "git",
             ],
+        ),
+    ),
+    dict(
+        cases = ["TestTheServerRefusesToStartWhereTheRequestRoleHoldsAnOwnersPrivileges"],
+        rule = dict(
+            name = "dispatch_request_role_boot_test",
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            data = [":dispatch_test_plain"],
+            deadline = 60,
+            env = {
+                "DISPATCH_TEST_LAZY_TEMPLATES": "1",
+                "ENVOY_TEST_BINARIES": json.encode([_PLAIN_BINARY]),
+            },
+            services = ["postgres"],
         ),
     ),
     dict(
@@ -1021,6 +1038,20 @@ dispatch_build_inner(
 )
 
 # keep
+go_tagged_inner(
+    name = "dispatch_issue_rls_previous_inner",
+    of = "dispatch_test",
+    data = [
+        "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",
+        "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",
+        "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",
+        "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",
+    ],
+    tag = "issuerls_previous",
+)
+
+# keep
 dispatch_build_inner(
     name = "dispatch_basebuild_inner",
     of = "dispatch_test",
@@ -1044,20 +1075,27 @@ content_cutover_builds(
 )
 
 # keep
-content_cutover_test(
-    name = "dispatch_content_cutover_test",
-    builds = ":content_cutover_builds",
-    data = [
-        ":all_files",
-        ":content_cutover_basebuild_test.go",
-        "//packages/envoy/internal/dispatch/api:content_cutover_fixture_test.go",
-        "//packages/envoy/internal/dispatch/api:go_files",
-        "//packages/envoy/internal/dispatch/api:test_files",
-        "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",
-    ],
-    fixture = "//packages/envoy/internal/dispatch/api:api_content_cutover_fixture_inner",
-    inner = ":dispatch_basebuild_inner",
-)
+[
+    content_cutover_test(
+        name = name,
+        builds = ":content_cutover_builds",
+        data = [
+            ":all_files",
+            ":content_cutover_basebuild_test.go",
+            "//packages/envoy/internal/dispatch/api:content_cutover_fixture_test.go",
+            "//packages/envoy/internal/dispatch/api:go_files",
+            "//packages/envoy/internal/dispatch/api:test_files",
+            "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",
+        ],
+        fixture = "//packages/envoy/internal/dispatch/api:api_content_cutover_fixture_inner",
+        inner = ":dispatch_basebuild_inner",
+        test = test,
+    )
+    for name, test in {
+        "dispatch_content_cutover_release_day_test": "TestTheContentCutoverMatchesTheMainBuildOnTheDayOfTheRelease",
+        "dispatch_content_cutover_test": "TestTheContentCutoverMatchesTheMainBuild",
+    }.items()
+]
 
 _CURRENT_COMMIT = "1111111111111111111111111111111111111111"
 
@@ -1207,13 +1245,31 @@ dispatch_build_test(
         "DISPATCH_ROLLBACK_FLOOR_BUILD": "//packages/envoy/scripts:dispatch_rollback_floor_release",
     },
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_twobuild_previous_test.tsv",
-    data = _CURRENT_DATA,
+    data = _CURRENT_DATA + [
+        "testdata/merge-bot-runtime/jobs.json",
+        "//packages/envoy-client:dispatch_cli_bundle",
+        "//packages/envoy/cmd/merge-bot-check",
+        "//packages/envoy/cmd/merge-bot-check:testdata/staging/synthetic-pass.json",
+        "//packages/envoy/cmd/merge-window",
+    ],
     deadline = 120,
     declare = _CURRENT_DECLARE,
     env = dict(
         _CURRENT_ENV,
+        DISPATCH_MERGE_BOT_RUNTIME_CHECKER = "$(rlocationpath //packages/envoy/cmd/merge-bot-check)",
+        DISPATCH_MERGE_BOT_RUNTIME_CLI = "$(rlocationpath //packages/envoy-client:dispatch_cli_bundle)",
+        DISPATCH_MERGE_BOT_RUNTIME_WORKER = "$(rlocationpath //packages/envoy/cmd/merge-window)",
         DISPATCH_TEST_LAZY_TEMPLATES = "1",
         DISPATCH_TWOBUILD_DEDICATED_TESTS = ",".join(_TWOBUILD_LONG_CASES + [
+            "TestAServerOfTheReleaseBeforeKeepsItsAnswers",
+            "TestAServerOfTheReleaseBeforeKeepsItsAnswersInItsOwnWork",
+            "TestAServerOfTheReleaseBeforeKeepsItsAnswersPart2",
+            "TestAServerOfTheReleaseBeforeKeepsItsAnswersPart3",
+            "TestAServerOfTheReleaseBeforeKeepsItsAnswersPart4",
+            "TestAServerOfTheReleaseBeforeKeepsItsAnswersPart5",
+            "TestAServerOfTheReleaseBeforeKeepsItsAnswersPart6",
+            "TestAServerOfTheReleaseBeforeKeepsItsAnswersPart7",
+            "TestAServerOfTheReleaseBeforeKeepsItsAnswersPart8",
             "TestAnAskAnOlderBuildWritesAfterTheFirstReadyIsStatedByTheCandidatesTick",
             "TestTheLaneRecordsThePreviousBuildThenTheCandidatesStep",
             "TestThePreviousBuildServesOverTheDatabaseTheCandidatesStepMigrated",
@@ -1223,14 +1279,17 @@ dispatch_build_test(
     ),
     inner = ":dispatch_twobuild_inner",
     services = ["postgres"],
-    shard_count = 24,
+    shard_count = 33,
     tag = "twobuild",
     tags = [
         "cpu:5",
         "release-comparison",
         "x86_64",
     ],
-    tools = ["bun"],
+    tools = [
+        "bun",
+        "git",
+    ],
 )
 
 _BASEBUILD_HEAD_STAMP = "1150115011501150115011501150115011501150"
@@ -1299,6 +1358,29 @@ dispatch_build_test(
     tags = [
         "cpu:2",
         "resources:memory:3700",
+        "x86_64",
+    ],
+    tools = ["bun"],
+)
+
+# keep
+dispatch_build_test(
+    name = "dispatch_issue_rls_previous_test",
+    size = "small",
+    timeout = "short",
+    builds = {"DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_previous_release"},
+    data = _CURRENT_DATA,
+    deadline = 60,
+    declare = _CURRENT_DECLARE,
+    env = dict(
+        _CURRENT_ENV,
+        DISPATCH_TEST_LAZY_TEMPLATES = "1",
+    ),
+    inner = ":dispatch_issue_rls_previous_inner",
+    services = ["postgres"],
+    tag = "issuerls_previous",
+    tags = [
+        "release-comparison",
         "x86_64",
     ],
     tools = ["bun"],

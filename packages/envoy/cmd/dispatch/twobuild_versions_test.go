@@ -338,6 +338,17 @@ var readBackClient = &http.Client{Transport: func() *http.Transport {
 }()}
 
 func readThrough(t *testing.T, p *dispatchProcess) func(versionRead) versionAnswer {
+	return readAs(t, p, sameHeader(asUser(dispatchTestLogin)))
+}
+
+// readHeader gives the credential for one read of a target. A credential that signs each request has another for each.
+type readHeader func(target string) http.Header
+
+func sameHeader(header http.Header) readHeader {
+	return func(string) http.Header { return header }
+}
+
+func readAs(t *testing.T, p *dispatchProcess, caller readHeader) func(versionRead) versionAnswer {
 	return func(read versionRead) versionAnswer {
 		t.Helper()
 		request, err := http.NewRequest(http.MethodGet, p.url(read.target), nil)
@@ -345,9 +356,7 @@ func readThrough(t *testing.T, p *dispatchProcess) func(versionRead) versionAnsw
 			t.Fatalf("GET %s: %v", read.target, err)
 		}
 		request.Header.Set("Content-Type", "application/json")
-		for name, values := range asUser(dispatchTestLogin) {
-			request.Header[name] = values
-		}
+		maps.Copy(request.Header, caller(read.target))
 		request.Header.Set("Accept-Encoding", "gzip")
 		if read.trees {
 			request.Header.Set("Dispatch-Trees", "1")
@@ -575,11 +584,11 @@ func (w *previousWorld) reads(t *testing.T) []versionRead {
 	return reads
 }
 
-func recordManifest(t *testing.T, p *dispatchProcess, reads []versionRead) versionManifest {
+func recordManifest(t *testing.T, read func(versionRead) versionAnswer, reads []versionRead) versionManifest {
 	t.Helper()
 	var manifest versionManifest
 	testwait.Until(t, "two readings in a row of every read through the previous build to answer alike (the reads whose answers still changed)", func() (string, bool) {
-		reading := readEvery(reads, readThrough(t, p))
+		reading := readEvery(reads, read)
 		if manifest.answers == nil {
 			manifest = reading
 			return "the first reading", false
@@ -603,7 +612,7 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 	awaitNothingOwed(t, builds.database)
 	awaitKeywordFillPast(t, builds.database, world.cut, 0)
 	reads := world.reads(t)
-	manifest := recordManifest(t, previous, reads)
+	manifest := recordManifest(t, readThrough(t, previous), reads)
 
 	type versionFact struct {
 		document *servedDocument

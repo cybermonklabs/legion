@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -289,8 +290,8 @@ func TestDeliveryTimelineHidesGroupsWithHiddenMembers(t *testing.T) {
 					t.Errorf("%s visible first session PR retains hidden second session: %v", person, pr.Sessions)
 				}
 			case "acme/widgets#2":
-				if !reflect.DeepEqual(pr.Sessions, []string{"timeline-visible"}) || pr.ParentAgent != nil {
-					t.Errorf("%s hidden first session retains sessions=%v parent_agent=%v; want only the visible session and no promoted parent", person, pr.Sessions, pr.ParentAgent)
+				if !reflect.DeepEqual(pr.Sessions, []string{"timeline-visible"}) || pr.ParentAgent == nil || *pr.ParentAgent != "Visible planner" {
+					t.Errorf("%s reads sessions=%v parent_agent=%s behind a hidden first session; want the visible session as the parent", person, pr.Sessions, body.parentAgents()[pr.ID])
 				}
 			case "acme/widgets#4":
 				if pr.Issue == nil || *pr.Issue != visibleIssue || pr.Priority == nil || *pr.Priority != "P2" || pr.PriorityFrom != nil {
@@ -336,6 +337,102 @@ func TestDeliveryTimelineHidesGroupsWithHiddenMembers(t *testing.T) {
 	var storedSessions []string
 	if err := rig.database.Pool.QueryRow(t.Context(), `select sessions from delivery_pull_requests where repo = 'acme/widgets' and number = 2`).Scan(&storedSessions); err != nil || !reflect.DeepEqual(storedSessions, []string{"timeline-hidden", "timeline-visible"}) {
 		t.Errorf("reader projection changed stored sessions to %v: %v", storedSessions, err)
+	}
+}
+
+// The outsider's whole answer is compared, since a field left empty for a hidden session, beside the sessions that
+// are shown, tells its reader that there is one.
+func TestAHiddenSessionLeavesNoGapInTheDeliveryViews(t *testing.T) {
+	t.Parallel()
+	const visible, hidden, outsider = "gap-visible", "gap-hidden", "bob"
+	from := time.Date(2024, 3, 1, 0, 0, 0, 0, time.UTC)
+	merged := from.Add(12 * time.Hour)
+	world := func(withHidden bool) *privateProjectRig {
+		rig := newPrivateProjectRig(t, testServerOptions{})
+		projects, titles := map[string]string{visible: brokerTestProject}, map[string]string{visible: "Visible planner"}
+		if withHidden {
+			projects[hidden], titles[hidden] = privateTestProject, "Hidden planner"
+		}
+		for session, project := range projects {
+			seedExec(t, rig.database, "the session "+session, `
+				insert into agent_sessions (id, project_key, placed_by_broker, person) values ($1, $2, true, 'alice')`, session, project)
+		}
+		seedGroupsTimeline(t, rig.database, nil, nil, titles)
+		for index, sessions := range [][]string{{hidden, visible}, {hidden}, {visible}, {}} {
+			if !withHidden {
+				sessions = slices.DeleteFunc(sessions, func(id string) bool { return id == hidden })
+			}
+			number := index + 1
+			at := merged.Add(time.Duration(number) * time.Minute)
+			if err := delivery.UpsertPullRequest(t.Context(), rig.database.Pool, delivery.DeliveryPullRequest{
+				Repo: "acme/widgets", Number: number, Title: "change " + strconv.Itoa(number),
+				URL: "https://github.com/acme/widgets/pull/" + strconv.Itoa(number), Author: "octocat",
+				MergedAt: &at, CreatedAt: &at,
+			}); err != nil {
+				t.Fatalf("seed PR #%d: %v", number, err)
+			}
+			var updated time.Time
+			if err := rig.database.Pool.QueryRow(t.Context(), `select updated_at from delivery_pull_requests where repo = 'acme/widgets' and number = $1`, number).Scan(&updated); err != nil {
+				t.Fatal(err)
+			}
+			if err := delivery.StoreAttributionInputs(t.Context(), rig.database.Pool, "acme/widgets", number, updated,
+				delivery.AttributionInputs{HeadRepo: new("acme/widgets")}, sessions); err != nil {
+				t.Fatalf("attribute PR #%d to %v: %v", number, sessions, err)
+			}
+		}
+		seedExec(t, rig.database, "the repository of the visible project",
+			`update projects set default_repo = 'acme/widgets' where key = $1`, brokerTestProject)
+		rig.makePrivate(t)
+		seedMember(t, rig.database, rig.deps, outsider, "full", "")
+		return rig
+	}
+	holding, never := world(true), world(false)
+	timeline := func(rig *privateProjectRig, login string) groupsTimeline {
+		var body groupsTimeline
+		if err := json.Unmarshal(readRelationshipDeliveryView(t, rig.handler, timelineRange(from, from.Add(24*time.Hour), ""), login), &body); err != nil {
+			t.Fatalf("decode the timeline as %s: %v", login, err)
+		}
+		return body
+	}
+
+	if inside := timeline(holding, brokerTestPerson); !reflect.DeepEqual(inside.SessionPRCounts, map[string]int{hidden: 2, visible: 1}) {
+		t.Fatalf("a reader of both projects reads session_pr_counts %v, want the hidden session first on two pull requests", inside.SessionPRCounts)
+	}
+	outside := timeline(holding, outsider)
+	if got, want := outside.parentAgents(), map[string]string{
+		"acme/widgets#1": "Visible planner", "acme/widgets#2": "<null>", "acme/widgets#3": "Visible planner", "acme/widgets#4": "<null>",
+	}; !reflect.DeepEqual(got, want) {
+		t.Errorf("the outsider's parent_agent by PR = %v, want %v", got, want)
+	}
+	if got, want := outside.FacetCounts["parent_agent"], map[string]int{"Visible planner": 2, deliveryNoSession: 2}; !reflect.DeepEqual(got, want) {
+		t.Errorf("the outsider's facet_counts.parent_agent = %v, want %v", got, want)
+	}
+	if want := map[string]int{visible: 2}; !reflect.DeepEqual(outside.SessionPRCounts, want) {
+		t.Errorf("the outsider's session_pr_counts = %v, want %v", outside.SessionPRCounts, want)
+	}
+	if want := map[string]string{visible: "Visible planner"}; !reflect.DeepEqual(outside.SessionTitles, want) {
+		t.Errorf("the outsider's session_titles = %v, want %v", outside.SessionTitles, want)
+	}
+
+	byPlanner := "parent_agent=" + url.QueryEscape("Visible planner")
+	for _, read := range []struct {
+		name string
+		view DeliveryLiveView
+	}{
+		{"every pull request", timelineRange(from, from.Add(24*time.Hour), "")},
+		{"one parent agent", timelineRange(from, from.Add(24*time.Hour), byPlanner)},
+		{"no session", timelineRange(from, from.Add(24*time.Hour), "parent_agent="+deliveryNoSession)},
+		{"the hidden session", timelineRange(from, from.Add(24*time.Hour), "session="+hidden)},
+		{"waiting under one parent agent", timelineRange(merged.Add(time.Hour), merged.Add(25*time.Hour), byPlanner)},
+		{"the measures of one parent agent", measuresRange(from, from.Add(24*time.Hour), byPlanner)},
+	} {
+		t.Run(read.name, func(t *testing.T) {
+			got := readRelationshipDeliveryView(t, holding.handler, read.view, outsider)
+			want := readRelationshipDeliveryView(t, never.handler, read.view, outsider)
+			if !reflect.DeepEqual(withoutComputedAt(t, got), withoutComputedAt(t, want)) {
+				t.Errorf("the hidden session shows in the outsider's answer:\nwith it:    %s\nwithout it: %s", got, want)
+			}
+		})
 	}
 }
 

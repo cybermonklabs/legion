@@ -92,10 +92,10 @@ func QueueBacklinkCounts(ctx context.Context, b *pgx.Batch, who model.Actor, toK
 // the arm table is refused before any SQL is built: the count has no arms to read for it, and
 // would otherwise be silently low.
 //
-// The acting credential is bound as $3, which every arm's visibility predicate names: an edge
-// whose source who may not see raises no count. Each arm binds its source's predicate whole,
-// whatever the source's kind, as the list (readEdgeRows) binds it, so a count and its list agree
-// on every row. The count is held to main's statement at 16d6d3e2
+// The acting credential is bound as $3, which every arm's predicate names: an edge whose source is
+// reserved for somebody else raises no count. A source of a project that who may not see raises none
+// either, since the policy of the arm's own table hides the link (unreservedWhere), so the statement
+// is one text for every reader. The count is held to main's statement at 16d6d3e2
 // (refstest.Main16d6d3e2BacklinkCountSQL), which tests every source, over whatever rows the
 // tables hold, a row that reserves for its author a node of a kind no writer reserves so among
 // them.
@@ -208,8 +208,13 @@ func backlinkCountSQL(toKind string, excludeKinds []string, one bool) (string, b
 		arms = append(arms, atBlocks...)
 	}
 	return `select to_id, count(*)::int from (` + strings.Join(arms, " union all ") + `) edge (to_id)
-		group by to_id having ` + VisibleKind(toKind, "edge.to_id", backlinkSeen), true
+		group by to_id having ` + nothingLimited + ` or ` + VisibleKind(toKind, "edge.to_id", backlinkSeen), true
 }
+
+// nothingLimited is true while no project is private, or about to be, and the reader's own list leaves none out. A count
+// then answers for every address, as it did before a project could be private. Otherwise it answers nothing for a target
+// that the reader may not see.
+const nothingLimited = `(not (select public.dispatch_privacy_active()) and (current_user <> 'dispatch_app' or ` + viewerSeesEveryProject + `))`
 
 // backlinkTargetArms is every arm of graph_edges that can point at target: the mention arms
 // every node kind has and the structural arms declared for that kind, with the arms a caller's
@@ -279,11 +284,11 @@ func (t backlinkTarget) readOnce(rows func(toIDIs string) string, where string) 
 
 // currentBlockOfItem is the view's rule for a current block of the item, written over its blocks
 // table aliased part: counted is the address an arm over those blocks counts, the item's id as
-// text, and keyed the predicate that keys the arm on the addresses bound as $1 and keeps a block
+// text, and keyed the predicate that keys the arm on the uuids of the addresses bound as $1, since
+// row security keeps a condition on the id's text out of an index search, and keeps a block
 // only while it has a position, which a block its item removed has not (itemBlockCurrent). read
 // and readOnce both key their arms by it, so the two ways an arm is read count the same blocks
-// under the same item. keyed also tests the block itself, since a reader of the item can be refused
-// the copy the graph holds of one of its blocks.
+// under the same item.
 //
 // keyed compares the item's id as a uuid: a row policy keeps a cast of the column from its index,
 // because the cast is no leakproof function.
@@ -293,8 +298,7 @@ func (t backlinkTarget) currentBlockOfItem() (counted, keyed string) {
 	if !t.one {
 		asked = `any(array(select ` + store.CanonicalUUID(`asked.id`) + ` from unnest($1) asked (id)))`
 	}
-	return item + `::text`, item + ` = ` + asked + ` and part.position is not null and ` +
-		VisibleKind(t.kind, `part.node_id`, backlinkSeen)
+	return item + `::text`, item + ` = ` + asked + ` and part.position is not null`
 }
 
 // addressed is the test every arm is keyed on: the one address bound as $1, or membership of
@@ -464,16 +468,16 @@ func currentRelationsFrom(toKind, toIDIs, fromKind, narrow string) string {
 // TestAskBacklinkCountStaysKeyedUnderStaleStatistics holds the count to its keys under those
 // statistics.
 func liveVisibleNode(kind, address string) string {
-	return liveNode(`'`+kind+`'`, address, VisibleKindRow(kind, "live", backlinkSeen))
+	return liveNode(`'`+kind+`'`, address, unreservedKindRow(kind, "live", backlinkSeen))
 }
 
 // liveVisibleNodeOf is liveVisibleNode over an edge whose source kind is a column, kindExpr: the
-// same one read of the node's row, with the predicate of the row's own kind over it (VisibleRow),
+// same one read of the node's row, with the predicate of the row's own kind over it (unreservedRow),
 // which compares each kind's author as that kind's entry states, bound whole on every arm as
 // liveVisibleNode binds its own. The arm that binds it keeps only sources of kinds the registry
 // holds (storedSQL), so no row of a kind without a predicate reaches it.
 func liveVisibleNodeOf(kindExpr, address string) string {
-	return liveNode(kindExpr, address, VisibleRow("live", backlinkSeen))
+	return liveNode(kindExpr, address, unreservedRow("live", backlinkSeen))
 }
 
 // liveNode is the one read of the node's row that liveVisibleNode and liveVisibleNodeOf make: the
@@ -559,7 +563,7 @@ func (a backlinkArm) sql(target backlinkTarget) string {
 		where += ` and `
 	}
 	read := `select ` + counted + ` from ` + a.from + join + ` where ` + where + keyed +
-		` and ` + VisibleKind(a.fromKind, a.fromID, backlinkSeen)
+		` and ` + unreservedKind(a.fromKind, a.fromID, backlinkSeen)
 	if a.tupleKind == "" {
 		return read
 	}
@@ -829,11 +833,11 @@ var backlinkArms = map[string][]backlinkArm{
 // the edge kind is a column, so an exclusion is a predicate and never drops an arm, and an empty
 // list adds nothing.
 //
-// Each arm carries the visibility predicate of the node its mention comes from, whole
+// Each arm asks whether the node its mention comes from is reserved for somebody else
 // (backlinkCountStatement): the refs arm's source kind is a column of the kinds a refs row's source
-// can be (refsSources), so it binds the registry over every one of them at once (VisibleEnd, over
+// can be (refsSources), so it binds the registry over every one of them at once (refsSourceSeen, over
 // the from side's spelling of an id), and each block arm's source is a block of the kind its table
-// holds (VisibleKind). The arms over the store's tuples test the source's state and its predicate
+// holds (unreservedKind). The arms over the store's tuples test the source's state and its predicate
 // out of one read of its row (liveVisibleNode).
 func mentionBacklinkArms(target backlinkTarget, excludeKinds []string) []string {
 	exclude := ""
@@ -867,7 +871,7 @@ func mentionBacklinkArms(target backlinkTarget, excludeKinds []string) []string 
 		// the count the moment it leaves the list, with no rewrite of either.
 		arm(`block_refs r`, `(r.to_types is null or block_ref_listed(r.to_types, r.to_id))
 			and `+rowNamesNoNode(`r.node_kind`),
-			VisibleKind("block", `r.from_node`, backlinkSeen)),
+			unreservedKind("block", `r.from_node`, backlinkSeen)),
 		blockTupleArm(target, excludeKinds),
 	}
 	// An answered ask's shaped, its tie to a block of its issue, which the store states from the
@@ -888,7 +892,7 @@ func mentionBacklinkArms(target backlinkTarget, excludeKinds []string) []string 
 			continue
 		}
 		arms = append(arms, arm(itemBlockLinks(item), itemBlockCurrent,
-			VisibleKind(item.BlockKind(), `r.from_node`, backlinkSeen)))
+			unreservedKind(item.BlockKind(), `r.from_node`, backlinkSeen)))
 	}
 	return arms
 }
@@ -901,8 +905,8 @@ func mentionBacklinkArms(target backlinkTarget, excludeKinds []string) []string 
 // from_kind as a literal that is none of the four. Its exists probes carry no position filter,
 // as the view's readers do not. The source-kind filter is this arm's alone for the same reason:
 // every other arm's from_kind is a literal, or one of a list of literals (storedSQL), of a kind
-// nodeRegistry resolves, so the filter would drop nothing there. Its source's predicate is
-// VisibleEnd's over the kinds a refs row's source can be (refsSources).
+// nodeRegistry resolves, so the filter would drop nothing there. Its source's test is
+// refsSourceSeen.
 // An issue's own count takes the same rule over sets (heldIssueMentionsArm).
 //
 // The rows a block holds are left out before the visibility predicate of their source is read,
@@ -921,7 +925,18 @@ func heldMentionsArm(target backlinkTarget, exclude string) string {
 			where r.to_kind = '` + target.kind + `' and r.to_id` + toIDIs + ` and r.from_kind = any($2)` + exclude + `
 			and not ` + heldByABlock("r") + `
 			offset 0`
-	}, VisibleEnd(refsSources, `r.from_kind`, `r.from_id`, false, backlinkSeen))
+	}, refsSourceSeen())
+}
+
+// refsSourceSeen is the test of a refs row's source: unreservedEnd's, and for a message that the reader may read it. A
+// message that quotes one of another project is hidden with either project, and a refs row holds the project of the
+// message's own issue alone.
+func refsSourceSeen() string {
+	return unreservedEnd(refsSources, `r.from_kind`, `r.from_id`, false, backlinkSeen) + `
+		and (r.from_kind <> 'message' or current_user <> 'dispatch_app' or ` + viewerSeesEveryProject + ` or exists (
+			select 1 from (select ` + store.CanonicalUUID(`r.from_id`) + ` as id offset 0) source_key
+			join messages source_row on source_row.id = source_key.id
+			offset 0))`
 }
 
 // blockTupleArm is the same links as the block_refs arm, in the store: every current relation a
@@ -1018,7 +1033,7 @@ func carriedInOnePass(target backlinkTarget, fromKind, narrow, kept string) stri
 			select null, live.id, null, false, false, true
 			from graph_nodes live
 			where live.kind = '` + fromKind + `' and live.id = any (array(select related.from_id from related))
-				and live.state <> '` + graphstore.StateGone + `' and ` + VisibleKindRow(fromKind, "live", backlinkSeen) + `
+				and live.state <> '` + graphstore.StateGone + `' and ` + unreservedKindRow(fromKind, "live", backlinkSeen) + `
 		) side
 		group by side.from_id collate "C", side.to_id, side.kind
 	) edge where edge.stands and edge.live`

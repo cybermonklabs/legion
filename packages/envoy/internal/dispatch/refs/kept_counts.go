@@ -75,7 +75,7 @@ var keptCountStorage = func() string {
 	}.SQL()
 }()
 
-const keptCountManifest = "c26372c69f0d320f9dad2ce177f4d7d6"
+const keptCountManifest = "2e39b384818cd94b91048e123b16a696"
 
 var keptCountManifestSQL = func() string {
 	var triggers []string
@@ -151,8 +151,7 @@ func keptAskCountStatementFrom(ctx context.Context, who model.Actor, ids []strin
 		select coalesce(array_agg(asked.id), '{}') as ids from unnest($1::text[]) asked (id)
 		where not exists (select 1 from stored s where s.id = asked.id)
 	)`
-		live = strings.NewReplacer(`any($1)`, `any((select missing.ids from missing)::text[])`,
-			`unnest($1)`, `unnest((select missing.ids from missing))`).Replace(live)
+		live = strings.ReplaceAll(live, `$1`, `(select missing.ids from missing)::text[]`)
 		gate = `not exists (select 1 from stored s where s.id = live.to_id)
 			and cardinality((select missing.ids from missing)) > 0`
 	}

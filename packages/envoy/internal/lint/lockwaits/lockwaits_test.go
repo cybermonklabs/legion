@@ -2,6 +2,7 @@ package lockwaits
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"golang.org/x/tools/go/analysis/analysistest"
@@ -64,13 +65,15 @@ var testLockFunctions = []string{"planted_lock", "priority_members_lock"}
 // whose answer reaches a helper (as an argument, or through a range each element of which reaches
 // one), a value that is not text, the exemptions whose reasons hold, locks that wait for nothing (a
 // try, skip locked, nowait), the two spellings of a table lock beyond the rule's reach, a test file,
-// test support, a package outside the scope roots, a pass that holds none of its package's test
-// files (api's plain pass) and a helper-site package with no test file are not.
+// test support, the text of a function that a migration installs, a package outside the scope roots, a pass
+// that holds none of its package's test files (api's plain pass) and a helper-site package with no test
+// file are not.
 func TestALockOutsideTheLockWaitHelpersIsReported(t *testing.T) {
 	t.Parallel()
 	const module = report.ModulePath + "/internal/"
 	got := linttest.Reported(t, analysistest.TestData(), newAnalyzer(testHelperSites, testExemptions, testLockFunctions), linttest.Unmatched,
-		module+"dispatch/api", module+"dispatch/dashboard", module+"dispatch/legion", module+"dispatch/store", module+"dispatch/store/storetest",
+		module+"dispatch/api", module+"dispatch/dashboard", module+"dispatch/delivery", module+"dispatch/legion", module+"dispatch/store",
+		module+"dispatch/store/storetest",
 		module+"other", module+"pgmigrate")
 	linttest.Expect(t, got)
 }
@@ -149,5 +152,47 @@ create or replace function planted_redefined() returns void language sql as $$ s
 	want := []string{"planted_lock", "planted_lock_of_locks", "planted_nested_lock", "planted_table_lock"}
 	if got := LockFunctionsIn(migrations); !slices.Equal(got, want) {
 		t.Errorf("LockFunctionsIn of the planted migrations = %q, want %q", got, want)
+	}
+}
+
+// A function that returns void is a lock function too where its body only holds the rows and the
+// sessions its input names, in the forms store.RowSecurityLockBodySQL writes. A body that could
+// write, lock harder or lock something else beside them is none.
+func TestAFunctionThatHoldsTheRowsItsInputNamesIsALockFunction(t *testing.T) {
+	t.Parallel()
+	const (
+		declared = "declare session_id text; begin "
+		sessions = `for session_id in select distinct named.id from (select t.id from unnest(ids) as t(id) where t.id <> 'delete (x) for') named
+			loop perform 1 from public.agent_sessions named where named.id = session_id for key share;
+			if not found then perform pg_advisory_xact_lock_shared(7, hashtext(session_id)); end if; end loop; `
+		rows = `perform 1 from "public"."comments" p join (select nullif(input.id, '') as id from unnest(ids) as input(id)) named on ((p.id::text = named.id))
+			order by p."id" for key share of p; `
+		guard = "if exists (select from unnest(ids) as t(id) where case when (t.id is null) then (false) else true end) then "
+	)
+	for _, row := range []struct {
+		name, returns, body string
+		want                bool
+	}{
+		{"the sessions, then the rows", "void", declared + sessions + rows + "end", true},
+		{"the rows alone", "void", "begin " + rows + "end", true},
+		{"both behind a guard", "void", declared + guard + sessions + "end if; " + guard + rows + "end if; end", true},
+		{"another answer where the guard fails", "void", "begin " + guard + rows + "else update issues set title = ''; end if; end", false},
+		{"a guard that could write", "void", "begin " + strings.Replace(guard, "unnest(ids)", "settled(ids)", 1) + rows + "end if; end", false},
+		{"an answer beside the locks", "text", "begin " + rows + "return 'held'; end", false},
+		{"another return type", "text", "begin " + rows + "end", false},
+		{"a write after the locks", "void", "begin " + rows + "update issues set title = ''; end", false},
+		{"a write inside the read", "void", "begin perform 1 from (with gone as (delete from asks returning id) select id from gone) p for key share of p; end", false},
+		{"a function that could write", "void", "begin " + strings.Replace(rows, "unnest(ids)", "unnest(settled(ids))", 1) + "end", false},
+		{"a function of another schema", "void", "begin " + strings.Replace(rows, "unnest(ids)", "other.unnest(ids)", 1) + "end", false},
+		{"a stronger lock", "void", "begin " + strings.Replace(rows, "for key share", "for update", 1) + "end", false},
+		{"a loop that locks another session", "void", declared + strings.Replace(sessions, "named.id = session_id", "named.id = other_id", 1) + "end", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			migration := "create function planted(ids text[]) returns " + row.returns + " language plpgsql security definer as $$ " + row.body + " $$;"
+			if got := slices.Contains(LockFunctionsIn([]string{migration}), "planted"); got != row.want {
+				t.Errorf("the function is a lock function: %t, want %t:\n%s", got, row.want, migration)
+			}
+		})
 	}
 }

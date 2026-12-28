@@ -3,7 +3,9 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -49,8 +51,7 @@ func TestIssuePolicyEnforcesUnfilteredReadsAndWrites(t *testing.T) {
 	}
 	for _, statement := range []string{
 		`insert into issues (key, project_key, number, title, created_by, rank) values ('PRIV-2', 'PRIV', 2, 'Denied', '{"kind":"user","id":"alice"}', '00000003')`,
-		// issues_key_has_project_prefix judges the row before the policy does, so the key moves too.
-		`update issues set key = 'PRIV-3', project_key = 'PRIV', number = 3 where key = 'PUB-1'`,
+		`update issues set key = 'PRIV-2', project_key = 'PRIV', number = 2 where key = 'PUB-1'`,
 	} {
 		if _, err := request.Exec(outsider, statement); !refusedByPolicy(err) {
 			t.Fatalf("WITH CHECK allowed %s: %v", statement, err)
@@ -104,7 +105,7 @@ func TestIssuePolicyEnforcesUnfilteredReadsAndWrites(t *testing.T) {
 	})
 }
 
-func TestIssuePolicyKeepsOwnerConnectedPreviousBuildWorking(t *testing.T) {
+func TestIssuePolicyKeepsOwnerLoginSQLWorkingBesideRequestRole(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	system := openTestStore(t)
@@ -147,46 +148,560 @@ func TestIssuePolicyKeepsOwnerConnectedPreviousBuildWorking(t *testing.T) {
 	}
 }
 
-func TestIssueInheritanceFunctionWalksHiddenAncestorsOnlyForVisibleSubjects(t *testing.T) {
-	t.Parallel()
+func seedHiddenInheritance(t *testing.T, system *Store) {
+	t.Helper()
 	ctx := context.Background()
-	system := openTestStore(t)
 	seedIssuePolicy(t, system)
 	execFixture(t, ctx, system, "seed inheritance chain", `
 		update issues set parent_key = null, priority = 1, repo = 'example/hidden' where key = 'PRIV-1';
 		update issues set parent_key = 'PRIV-1', priority = null, repo = null where key = 'PUB-1';
 		insert into events (issue_key, seq, type, actor, payload, notify, created_at) values
-			('PRIV-1', 1, 'issue.created', '{"kind":"user","id":"alice"}', '{"priority":1,"repo":"example/hidden-cut"}', false, '2026-12-25 10:00:00+00'),
+			('PRIV-1', 1, 'issue.created', '{"kind":"user","id":"alice"}', '{"priority":3,"repo":"example/hidden-cut"}', false, '2026-12-25 10:00:00+00'),
 			('PUB-1', 1, 'issue.created', '{"kind":"user","id":"alice"}', '{"parent":"PRIV-1"}', false, '2026-12-25 10:00:00+00'),
 			('PRIV-1', 2, 'issue.updated', '{"kind":"user","id":"alice"}', '{"priority":2,"repo":"example/hidden-after"}', false, '2026-12-25 12:00:00+00')`)
+	execFixture(t, ctx, system, "seed inherited advances", `
+		insert into priority_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event) values
+			('priority', 'inherited-goal', 'priority', 'project', 'live', '2026-12-25 10:00:00+00', '{"kind":"user","id":"alice"}', 0),
+			('priority', 'own-goal', 'priority', 'project', 'live', '2026-12-25 10:00:00+00', '{"kind":"user","id":"alice"}', 0),
+			('priority', 'old-goal', 'priority', 'project', 'gone', '2026-12-25 10:00:00+00', '{"kind":"user","id":"alice"}', 0);
+		insert into priority_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted) values
+			('priority', 'inherited-goal', 'state', 'value', 'live', '2026-12-25 10:00:00+00', '{"kind":"user","id":"alice"}', 0, true),
+			('priority', 'own-goal', 'state', 'value', 'live', '2026-12-25 10:00:00+00', '{"kind":"user","id":"alice"}', 0, true),
+			('priority', 'old-goal', 'state', 'value', 'live', '2026-12-25 10:00:00+00', '{"kind":"user","id":"alice"}', 0, true),
+			('issue', 'PRIV-1', 'advances', 'priority', 'inherited-goal', '2026-12-25 10:00:00+00', '{"kind":"user","id":"alice"}', 0, true),
+			('issue', 'PRIV-1', 'advances', 'priority', 'old-goal', '2026-12-25 10:00:00+00', '{"kind":"user","id":"alice"}', 0, true),
+			('issue', 'PUB-1', 'advances', 'priority', 'inherited-goal', '2026-12-25 10:00:00+00', '{"kind":"user","id":"alice"}', 0, true),
+			('issue', 'PUB-1', 'advances', 'priority', 'own-goal', '2026-12-25 10:00:00+00', '{"kind":"user","id":"alice"}', 0, true),
+			('priority', 'old-goal', 'state', 'value', 'gone', '2026-12-25 12:00:00+00', '{"kind":"user","id":"alice"}', 0, true),
+			('issue', 'PUB-1', 'advances', 'priority', 'own-goal', '2026-12-25 12:00:00+00', '{"kind":"user","id":"alice"}', 0, false)`)
+}
+
+func TestIssueInheritanceFunctionWalksHiddenAncestorsOnlyForVisibleSubjects(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	system := openTestStore(t)
+	seedHiddenInheritance(t, system)
 	request, err := OpenRequestPool(ctx, system.Pool)
 	if err != nil {
 		t.Fatal(err)
 	}
-	outsider := WithViewer(ctx, Viewer{Sees: []string{"PUB"}})
-	var keys []string
-	var ancestorPriority int16
-	var ancestorRepo string
-	if err := request.QueryRow(outsider, `
-		select coalesce(array_agg(key order by depth), '{}'),
-			max(priority) filter (where depth = 1), max(repo) filter (where depth = 1)
-		from dispatch_issue_inheritance(array['PUB-1', 'PRIV-1'])`).Scan(&keys, &ancestorPriority, &ancestorRepo); err != nil {
+	outsider := WithViewer(ctx, Viewer{Sees: []string{"PUB"}, Open: true})
+	member := WithViewer(ctx, Viewer{Sees: []string{"PUB", "PRIV"}, Open: true})
+	for _, viewer := range []context.Context{outsider, member, WithViewer(ctx, Viewer{})} {
+		for _, statement := range []string{
+			`select * from dispatch_issue_inheritance(array['PUB-1', 'PRIV-1'])`,
+			`select key, parent_key, project_key, priority, repo from dispatch_issue_inheritance(array['PUB-1'], '2026-12-25 11:00:00+00'::timestamptz)`,
+		} {
+			if _, err := request.Exec(viewer, statement); !refusedByPolicy(err) {
+				t.Fatalf("request role read raw inheritance with %s: %v", statement, err)
+			}
+		}
+	}
+	const derived = `select coalesce(array_agg(issue_key order by issue_key), '{}'),
+		max(priority), max(priority_source)
+		from dispatch_issue_inherited_values(array['PUB-1', 'PRIV-1'], $1::timestamptz)`
+	for _, test := range []struct {
+		name     string
+		viewer   context.Context
+		cut      *string
+		keys     []string
+		priority int16
+		source   *string
+	}{
+		{"present outsider", outsider, nil, []string{"PUB-1"}, 1, nil},
+		{"historical outsider", outsider, new("2026-12-25 11:00:00+00"), []string{"PUB-1"}, 3, nil},
+		{"present member", member, nil, []string{"PRIV-1", "PUB-1"}, 1, new("PRIV-1")},
+		{"historical member", member, new("2026-12-25 11:00:00+00"), []string{"PRIV-1", "PUB-1"}, 3, new("PRIV-1")},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var keys []string
+			var priority int16
+			var source *string
+			if err := request.QueryRow(test.viewer, derived, test.cut).Scan(&keys, &priority, &source); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(keys, test.keys) || priority != test.priority ||
+				(source == nil) != (test.source == nil) || source != nil && *source != *test.source {
+				t.Fatalf("derived keys=%v priority=%d source=%v, want %v/%d/%v", keys, priority, source, test.keys, test.priority, test.source)
+			}
+		})
+	}
+	for _, test := range []struct {
+		cut                     *string
+		ids, inherited, origins []string
+	}{
+		{nil, []string{"inherited-goal"}, []string{"inherited-goal"}, []string{}},
+		{new("2026-12-25 11:00:00+00"), []string{"inherited-goal", "own-goal"}, []string{"inherited-goal", "old-goal"}, []string{"own-goal"}},
+	} {
+		var ids, inherited, origins []string
+		var revision, wantRevision int64
+		if err := request.QueryRow(outsider, `select ids, revision, inherited, origins
+			from dispatch_issue_inherited_values(array['PUB-1'], $1::timestamptz)`, test.cut).
+			Scan(&ids, &revision, &inherited, &origins); err != nil {
+			t.Fatal(err)
+		}
+		if err := system.Pool.QueryRow(ctx, `select max(seq) from priority_tuples
+			where from_kind='issue' and from_id='PUB-1' and kind='advances' and to_kind='priority'
+				and ($1::timestamptz is null or at <= $1)`, test.cut).Scan(&wantRevision); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(ids, test.ids) || !slices.Equal(inherited, test.inherited) ||
+			!slices.Equal(origins, test.origins) || revision != wantRevision {
+			t.Fatalf("derived advances ids=%v inherited=%v origins=%v revision=%d, want %v/%v/%v/%d",
+				ids, inherited, origins, revision, test.ids, test.inherited, test.origins, wantRevision)
+		}
+	}
+	var fields []string
+	if err := request.QueryRow(outsider, `select array_agg(field order by field)
+		from dispatch_issue_inherited_values(array['PUB-1']) d
+		cross join lateral jsonb_object_keys(to_jsonb(d)) field`).Scan(&fields); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(keys, []string{"PUB-1", "PRIV-1"}) || ancestorPriority != 1 || ancestorRepo != "example/hidden" {
-		t.Fatalf("present inheritance keys=%v priority=%d repo=%q", keys, ancestorPriority, ancestorRepo)
+	if !slices.Equal(fields, []string{"ids", "inherited", "issue_key", "origins", "priority", "priority_source", "revision"}) {
+		t.Fatalf("derived inheritance exposes unexpected fields: %v", fields)
 	}
-	var hiddenOnly []string
-	if err := request.QueryRow(outsider, `select coalesce(array_agg(key), '{}') from dispatch_issue_inheritance(array['PRIV-1'])`).Scan(&hiddenOnly); err != nil || len(hiddenOnly) != 0 {
-		t.Fatalf("hidden subject returned %v: %v", hiddenOnly, err)
+	for _, viewer := range []context.Context{WithViewer(ctx, Viewer{}), WithViewer(ctx, Viewer{Session: "session-without-projects"})} {
+		var count int
+		if err := request.QueryRow(viewer, `select count(*) from dispatch_issue_inherited_values(array['PUB-1', 'PRIV-1'])`).Scan(&count); err != nil || count != 0 {
+			t.Fatalf("ungranted derived rows=%d: %v", count, err)
+		}
 	}
-	if err := request.QueryRow(outsider, `
-		select max(priority) filter (where depth = 1), max(repo) filter (where depth = 1)
-		from dispatch_issue_inheritance(array['PUB-1'], '2026-12-25 11:00:00+00'::timestamptz)`).Scan(&ancestorPriority, &ancestorRepo); err != nil || ancestorPriority != 1 || ancestorRepo != "example/hidden-cut" {
-		t.Fatalf("cut inheritance priority=%d repo=%q: %v", ancestorPriority, ancestorRepo, err)
+	var unsetCount int
+	if err := request.pool.QueryRow(ctx, `select count(*) from dispatch_issue_inherited_values(array['PUB-1', 'PRIV-1'])`).Scan(&unsetCount); err != nil || unsetCount != 0 {
+		t.Fatalf("unset viewer returned %d derived rows: %v", unsetCount, err)
+	}
+	login, err := system.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer login.Rollback(ctx)
+	if _, err := login.Exec(ctx, `set local session authorization dispatch_app`); err != nil {
+		t.Fatal(err)
+	}
+	for _, sees := range []string{"", "PUB"} {
+		var role string
+		var requests bool
+		var keys, issues []string
+		var source *string
+		if err := login.QueryRow(ctx, `select set_config('dispatch.viewer_sees', $1, true), current_setting('role'), dispatch_request_role(),
+			(select coalesce(array_agg(key order by key), '{}') from issues)`, sees).Scan(new(string), &role, &requests, &issues); err != nil {
+			t.Fatal(err)
+		}
+		for _, cut := range []*string{nil, new("2026-12-25 11:00:00+00")} {
+			if err := login.QueryRow(ctx, `select coalesce(array_agg(issue_key order by issue_key), '{}'), max(priority_source)
+				from dispatch_issue_inherited_values(array['PUB-1', 'PRIV-1'], $1::timestamptz)`, cut).Scan(&keys, &source); err != nil {
+				t.Fatal(err)
+			}
+			want := []string{}
+			if sees != "" {
+				want = []string{"PUB-1"}
+			}
+			if role != "none" || !requests || source != nil || !slices.Equal(keys, want) || !slices.Equal(issues, want) {
+				t.Fatalf("a dispatch_app login seeing %q (role %s, request %t) read issues %v and inherited values of %v from %v, want %v",
+					sees, role, requests, issues, keys, source, want)
+			}
+		}
+	}
+	if err := login.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, subjects := range []string{"PRIV-1", "NONE-1"} {
+		var count int
+		if err := request.QueryRow(outsider, `select count(*) from dispatch_issue_inherited_values(array[$1::text])`, subjects).Scan(&count); err != nil || count != 0 {
+			t.Fatalf("unreadable subject %s returned %d rows: %v", subjects, count, err)
+		}
 	}
 	var ownerKeys []string
+	var ancestorPriority int16
+	var ancestorRepo string
+	if err := system.Pool.QueryRow(ctx, `select array_agg(key order by depth),
+		max(priority) filter (where depth = 1), max(repo) filter (where depth = 1)
+		from dispatch_issue_inheritance(array['PUB-1'])`).Scan(&ownerKeys, &ancestorPriority, &ancestorRepo); err != nil ||
+		!slices.Equal(ownerKeys, []string{"PUB-1", "PRIV-1"}) || ancestorPriority != 1 || ancestorRepo != "example/hidden" {
+		t.Fatalf("owner inheritance keys=%v priority=%d repo=%q: %v", ownerKeys, ancestorPriority, ancestorRepo, err)
+	}
+	if err := system.Pool.QueryRow(ctx, `select max(priority) filter (where depth = 1), max(repo) filter (where depth = 1)
+		from dispatch_issue_inheritance(array['PUB-1'], '2026-12-25 11:00:00+00'::timestamptz)`).Scan(&ancestorPriority, &ancestorRepo); err != nil ||
+		ancestorPriority != 3 || ancestorRepo != "example/hidden-cut" {
+		t.Fatalf("owner cut inheritance priority=%d repo=%q: %v", ancestorPriority, ancestorRepo, err)
+	}
 	if err := system.Pool.QueryRow(ctx, `select coalesce(array_agg(key order by depth), '{}') from dispatch_issue_inheritance(array['PRIV-1'])`).Scan(&ownerKeys); err != nil || !slices.Equal(ownerKeys, []string{"PRIV-1"}) {
 		t.Fatalf("system pool seed keys=%v: %v", ownerKeys, err)
+	}
+}
+
+func TestAnOpenViewerSeesEveryProjectOnlyWhileNoneIsPrivate(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	system := openTestStore(t)
+	request, err := OpenRequestPool(ctx, system.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed := func(project, visibility string) {
+		t.Helper()
+		execFixture(t, ctx, system, "make "+visibility+" project "+project, `
+			insert into projects (key, name, default_assignee, visibility) values ('`+project+`', '`+project+`', 'alice@example.com', '`+visibility+`');
+			insert into issues (key, project_key, number, title, created_by, rank) values ('`+project+`-1', '`+project+`', 1, 'An issue', '{"kind":"user","id":"alice"}', 'V')`)
+	}
+	seed("OLD", "public")
+	open := WithViewer(ctx, Viewer{Person: "member@example.com", Sees: []string{"OLD"}, Open: true})
+	unknown := WithViewer(ctx, Viewer{Person: "unknown@example.com", Open: true})
+	limited := WithViewer(ctx, Viewer{Person: "limited@example.com", Sees: []string{"OLD"}})
+	snapshot, err := request.BeginTx(open, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = snapshot.Rollback(ctx) }()
+	policyIssueKeys(t, open, snapshot, []string{"OLD-1"})
+
+	seed("NEWER", "public")
+	policyIssueKeys(t, open, request, []string{"NEWER-1", "OLD-1"})
+	policyIssueKeys(t, unknown, request, []string{"NEWER-1", "OLD-1"})
+	policyIssueKeys(t, limited, request, []string{"OLD-1"})
+	policyIssueKeys(t, open, snapshot, []string{"OLD-1"})
+	if tag, err := request.Exec(open, `update issues set title = 'Written' where key = 'NEWER-1'`); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("an open viewer's write in the newer project = %d rows: %v", tag.RowsAffected(), err)
+	}
+	own, err := request.Begin(open)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = own.Rollback(ctx) }()
+	if err := AsOwner(open, own, OwnerCreatesProject, func(tx pgx.Tx) error {
+		_, err := tx.Exec(open, `insert into projects (key, name, default_assignee) values ('OWN', 'Own', 'alice@example.com')`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := own.Exec(open, `insert into issues (key, project_key, number, title, created_by, rank) values ('OWN-1', 'OWN', 1, 'An issue', '{"kind":"user","id":"alice"}', 'V')`); err != nil {
+		t.Fatalf("file an issue in the project this transaction made: %v", err)
+	}
+	policyIssueKeys(t, open, own, []string{"NEWER-1", "OLD-1", "OWN-1"})
+	if err := own.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	prepare := func(project string, revision int, state string) {
+		t.Helper()
+		execFixture(t, ctx, system, state+" the privacy of "+project, fmt.Sprintf(`
+			insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at) values ('%s', %d, '%s', 'alice@example.com', now())`, project, revision, state))
+	}
+	for _, step := range []struct {
+		project  string
+		revision int
+		state    string
+		every    bool
+	}{
+		{"OLD", 1, "preparing", false},
+		{"OLD", 2, "cancelled", true},
+		{"NEWER", 1, "preparing", false},
+		{"OLD", 3, "cancelled", false},
+		{"NEWER", 2, "cancelled", true},
+		{"NEWER", 3, "committed", false},
+		{"NEWER", 4, "cancelled", true},
+	} {
+		prepare(step.project, step.revision, step.state)
+		wantOpen, wantUnknown := []string{"OLD-1"}, []string(nil)
+		if step.every {
+			wantOpen = []string{"NEWER-1", "OLD-1"}
+			wantUnknown = wantOpen
+		}
+		policyIssueKeys(t, open, request, wantOpen)
+		policyIssueKeys(t, unknown, request, wantUnknown)
+		policyIssueKeys(t, limited, request, []string{"OLD-1"})
+	}
+
+	seed("SECRET", "private")
+	policyIssueKeys(t, open, request, []string{"OLD-1"})
+	policyIssueKeys(t, unknown, request, nil)
+	policyIssueKeys(t, limited, request, []string{"OLD-1"})
+
+	execFixture(t, ctx, system, "make the listed project the private one", `update projects set visibility = case key when 'OLD' then 'private' else 'public' end`)
+	policyIssueKeys(t, open, request, []string{"OLD-1"})
+	policyIssueKeys(t, unknown, request, nil)
+}
+
+func TestIssueSearchKeysReadTheTextIndexAndAnswerReadableIssuesAlone(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	system := openTestStore(t)
+	seedIssuePolicy(t, system)
+	execFixture(t, ctx, system, "title three issues with one word, and many without it", `
+		update issues set title = 'Astrolabe', status = 'done', closed_at = now();
+		insert into issues (key, project_key, number, title, created_by, rank)
+			select 'PUB-' || n, 'PUB', n, case n when 2 then 'Astrolabe' else 'Sextant' end, '{"kind":"user","id":"alice"}', lpad(n::text, 8, '0') from generate_series(2, 400) n;
+		analyze issues`)
+	request, err := OpenRequestPool(ctx, system.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outsider := WithViewer(ctx, Viewer{Person: "outsider@example.com", Sees: []string{"PUB"}, Open: true})
+	member := WithViewer(ctx, Viewer{Person: "member@example.com", Sees: []string{"PRIV", "PUB"}, Open: true})
+	const word = `plainto_tsquery('english', 'astrolabe')`
+	keys := func(who string, ctx context.Context, q Queryer, statement string) []string {
+		t.Helper()
+		var keys []string
+		if err := q.QueryRow(ctx, `select coalesce(array_agg(key order by key), '{}') from (`+statement+`) found(key)`).Scan(&keys); err != nil {
+			t.Fatalf("%s: %s: %v", who, statement, err)
+		}
+		return keys
+	}
+	limited := WithViewer(ctx, Viewer{Person: "limited@example.com", Sees: []string{"PRIV"}})
+	every, public := []string{"PRIV-1", "PUB-1", "PUB-2"}, []string{"PUB-1", "PUB-2"}
+	differing := func(onePrivate bool) (names []string) {
+		t.Helper()
+		for _, viewer := range []struct {
+			name                    string
+			ctx                     context.Context
+			q                       Queryer
+			whenPrivate, whenPublic []string
+		}{
+			{"a full member outside the private project", outsider, request, public, every},
+			{"a full member inside it", member, request, every, every},
+			{"a limited member inside it alone", limited, request, []string{"PRIV-1"}, []string{"PRIV-1"}},
+			{"a session held to one project", WithViewer(ctx, Viewer{Person: "member@example.com", Session: "session", HeldTo: "PUB", Sees: []string{"PUB"}, Open: true}), request, public, every},
+			{"a person who sees no project", WithViewer(ctx, Viewer{Person: "unknown@example.com", Open: true}), request, []string{}, every},
+			{"no viewer", WithViewer(ctx, Viewer{}), request, []string{}, []string{}},
+			{"a request connection on which no viewer was ever set", ctx, request.pool, []string{}, []string{}},
+		} {
+			want := viewer.whenPublic
+			if onePrivate {
+				want = viewer.whenPrivate
+			}
+			direct := keys(viewer.name, viewer.ctx, viewer.q, `select key from issues where search @@ `+word)
+			if !slices.Equal(direct, want) {
+				t.Fatalf("%s reads %v by a direct search, want %v (one project private: %t)", viewer.name, direct, want, onePrivate)
+			}
+			if !slices.Equal(keys(viewer.name, viewer.ctx, viewer.q, `select * from dispatch_issue_search_keys(`+word+`)`), direct) {
+				names = append(names, viewer.name)
+			}
+		}
+		return names
+	}
+	if names := differing(true); len(names) != 0 {
+		t.Errorf("the function finds other issues than a direct search for %v", names)
+	}
+	execFixture(t, ctx, system, "make every project public", `update projects set visibility = 'public'`)
+	if names := differing(false); len(names) != 0 {
+		t.Errorf("with no private project, the function finds other issues than a direct search for %v", names)
+	}
+	execFixture(t, ctx, system, "make one project private again", `update projects set visibility = 'private' where key = 'PRIV'`)
+	if got := keys("the owner", ctx, system.Pool, `select * from dispatch_issue_search_keys(`+word+`)`); !slices.Equal(got, []string{"PRIV-1", "PUB-1", "PUB-2"}) {
+		t.Errorf("the owner finds %v, want every issue", got)
+	}
+	for _, search := range []struct {
+		name, limits string
+		ctx          context.Context
+		want         []string
+	}{
+		{"an outsider in the hidden project", `, 'PRIV'`, outsider, []string{}},
+		{"an outsider in the public one", `, 'PUB'`, outsider, public},
+		{"at most two issues for an outsider", `, null, 2`, outsider, public},
+		{"at most one issue for a limited member", `, null, 1`, limited, []string{"PRIV-1"}},
+		{"at most one issue of the private project for a member", `, 'PRIV', 1`, member, []string{"PRIV-1"}},
+		{"at most two issues of the public project for a member", `, 'PUB', 2`, member, public},
+	} {
+		if got := keys(search.name, search.ctx, request, `select * from dispatch_issue_search_keys(`+word+search.limits+`)`); !slices.Equal(got, search.want) {
+			t.Errorf("%s: %v, want %v", search.name, got, search.want)
+		}
+	}
+
+	const function, match = `select * from dispatch_issue_search_keys(` + word + `)`, `i.search @@ query`
+	scans := func(statement string) (table, text, others int) {
+		t.Helper()
+		tx, err := system.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		count := func() (table, text, others int) {
+			t.Helper()
+			if err := tx.QueryRow(ctx, `
+				select pg_stat_get_xact_numscans('issues'::regclass), pg_stat_get_xact_numscans('issues_search'::regclass),
+					(select sum(pg_stat_get_xact_numscans(indexrelid)) from pg_index where indrelid = 'issues'::regclass and indexrelid <> 'issues_search'::regclass)`).
+				Scan(&table, &text, &others); err != nil {
+				t.Fatal(err)
+			}
+			return table, text, others
+		}
+		tableBefore, textBefore, othersBefore := count()
+		for _, step := range []string{
+			`set local enable_seqscan = off`,
+			`select set_config('dispatch.viewer_sees', 'PUB', true)`,
+			`set local role ` + RequestRole,
+			statement,
+			`reset role`,
+		} {
+			if _, err := tx.Exec(ctx, step); err != nil {
+				t.Fatalf("%s: %v", step, err)
+			}
+		}
+		table, text, others = count()
+		return table - tableBefore, text - textBefore, others - othersBefore
+	}
+	for _, limits := range []string{``, `, 'PUB'`, `, 'PUB', 2`} {
+		if table, text, others := scans(`select * from dispatch_issue_search_keys(` + word + limits + `)`); table != 0 || text != 1 || others != 0 {
+			t.Errorf("one call with %q reads issues whole %d times, issues_search %d times and its other indexes %d times, want issues_search once alone", limits, table, text, others)
+		}
+	}
+	if _, text, _ := scans(`select key from issues where search @@ ` + word); text != 0 {
+		t.Errorf("a direct search as %s reads issues_search %d times, want none: a request then needs no function", RequestRole, text)
+	}
+	var definition string
+	if err := system.Pool.QueryRow(ctx, `select pg_get_functiondef('dispatch_issue_search_keys(tsquery,text,bigint)'::regprocedure)`).Scan(&definition); err != nil {
+		t.Fatal(err)
+	}
+	const rule = `or i.project_key = any((select public.dispatch_viewer_projects())::text[])`
+	if strings.Count(definition, rule) != 1 || strings.Count(definition, match) != 1 {
+		t.Fatalf("the function does not hold its rule and its match once:\n%s", definition)
+	}
+	execFixture(t, ctx, system, "match by an expression no index holds", strings.Replace(definition, match, `to_tsvector('english', i.title) @@ query`, 1))
+	if table, text, others := scans(function); table+others == 0 || text != 0 {
+		t.Errorf("a function that no text index serves reads issues whole %d times, issues_search %d times and its other indexes %d times: the counts do not see what a call reads", table, text, others)
+	}
+	execFixture(t, ctx, system, "leave the viewer's projects out of the function", strings.Replace(definition, rule, `or true`, 1))
+	if names := differing(true); len(names) == 0 {
+		t.Error("with the viewer's projects left out, the function still finds what a direct search does: the comparison sees no missing rule")
+	}
+}
+
+func TestInheritedValuesReadTheSameInAParallelWorker(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	system := openTestStore(t)
+	seedHiddenInheritance(t, system)
+	request, err := OpenRequestPool(ctx, system.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const read = `select coalesce(string_agg(v::text, ' ' order by v.issue_key), '')
+		from dispatch_issue_inherited_values(array['PUB-1', 'PRIV-1'], $1::timestamptz) v`
+	parallel := func(viewer context.Context, cut *string) (planned bool, rows string) {
+		t.Helper()
+		tx, err := request.Begin(viewer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		if _, err := tx.Exec(viewer, `set local debug_parallel_query = on`); err != nil {
+			t.Fatal(err)
+		}
+		var plan string
+		if err := tx.QueryRow(viewer, `explain (format json) `+read, cut).Scan(&plan); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.QueryRow(viewer, read, cut).Scan(&rows); err != nil {
+			t.Fatal(err)
+		}
+		return strings.Contains(plan, `"Workers Planned": 1`), rows
+	}
+	outsider := WithViewer(ctx, Viewer{Sees: []string{"PUB"}, Open: true})
+	member := WithViewer(ctx, Viewer{Sees: []string{"PUB", "PRIV"}, Open: true})
+	past := new("2026-12-25 11:00:00+00")
+	for _, test := range []struct {
+		name   string
+		viewer context.Context
+		cut    *string
+		issues int
+	}{
+		{"an outsider now", outsider, nil, 1},
+		{"an outsider at a past time", outsider, past, 1},
+		{"a member now", member, nil, 2},
+		{"a member at a past time", member, past, 2},
+		{"a viewer who sees no project", WithViewer(ctx, Viewer{}), nil, 0},
+	} {
+		var serial string
+		if err := request.QueryRow(test.viewer, read, test.cut).Scan(&serial); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Count(serial, "-1,"); got < test.issues || (test.issues == 0) != (serial == "") {
+			t.Fatalf("%s reads %q, want the values of %d issues", test.name, serial, test.issues)
+		}
+		planned, rows := parallel(test.viewer, test.cut)
+		if !planned {
+			t.Errorf("%s: a read of inherited values takes no parallel plan", test.name)
+		}
+		if rows != serial {
+			t.Errorf("%s reads %q in a parallel worker and %q outside one", test.name, rows, serial)
+		}
+	}
+	execFixture(t, ctx, system, "take the function for unsafe", `alter function public.dispatch_issue_inherited_values(text[], timestamptz) parallel unsafe`)
+	if planned, _ := parallel(member, nil); planned {
+		t.Error("a function that is not parallel safe takes a parallel plan: the test sees no difference")
+	}
+}
+
+func TestThePrivacyConditionSeesAPrivateProjectAPolicyHides(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	system := openTestStore(t)
+	seedIssuePolicy(t, system)
+	execFixture(t, ctx, system, "hide private projects from requests", `
+		alter table projects enable row level security;
+		create policy public_projects on projects for select to dispatch_app using (visibility = 'public')`)
+	request, err := OpenRequestPool(ctx, system.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	open := WithViewer(ctx, Viewer{Person: "outsider@example.com", Sees: []string{"PUB"}, Open: true})
+	require := func(security string, active bool) {
+		t.Helper()
+		execFixture(t, ctx, system, "run the condition as its "+security, `alter function public.dispatch_privacy_active() security `+security)
+		var got, visible bool
+		if err := request.QueryRow(open, `select public.dispatch_privacy_active(), exists (select from public.projects where visibility = 'private')`).Scan(&got, &visible); err != nil {
+			t.Fatal(err)
+		}
+		if visible || got != active {
+			t.Fatalf("as its %s, with the private project visible to the request %t, the condition answers %t, want it hidden and %t", security, visible, got, active)
+		}
+	}
+	require("definer", true)
+	policyIssueKeys(t, open, request, []string{"PUB-1"})
+	require("invoker", false)
+}
+
+func TestTheIssuePolicyReadsTheViewersProjectsOnceAStatement(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	system := openTestStore(t)
+	execFixture(t, ctx, system, "seed many issues", `
+		insert into projects (key, name, default_assignee) values ('MANY', 'Many', 'alice@example.com');
+		insert into issues (key, project_key, number, title, created_by, rank)
+			select 'MANY-' || n, 'MANY', n, 'An issue', '{"kind":"user","id":"alice"}', lpad(n::text, 8, '0') from generate_series(1, 40) n`)
+	read := func(projects string) (rows, calls int) {
+		t.Helper()
+		tx, err := system.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		for _, statement := range []string{
+			`alter policy issue_viewer on issues using (project_key = any(` + projects + `))`,
+			`set local track_functions = 'all'`,
+			`set local enable_indexscan = off`, `set local enable_indexonlyscan = off`, `set local enable_bitmapscan = off`,
+			`select set_config('dispatch.viewer_sees', 'MANY', true), set_config('dispatch.viewer_open', 'true', true)`,
+			`set local role ` + RequestRole,
+		} {
+			if _, err := tx.Exec(ctx, statement); err != nil {
+				t.Fatalf("%s: %v", statement, err)
+			}
+		}
+		if err := tx.QueryRow(ctx, `select count(*) from issues`).Scan(&rows); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, `reset role`); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.QueryRow(ctx, `select calls from pg_stat_xact_user_functions where funcname = 'dispatch_viewer_projects'`).Scan(&calls); err != nil {
+			t.Fatal(err)
+		}
+		return rows, calls
+	}
+	if rows, calls := read(`(select dispatch_viewer_projects())::text[]`); rows != 40 || calls != 1 {
+		t.Fatalf("the policy admitted %d rows over %d reads of the viewer's projects, want 40 over 1", rows, calls)
+	}
+	if rows, calls := read(`dispatch_viewer_projects()`); rows != 40 || calls < 40 {
+		t.Fatalf("a policy with no scalar subquery admitted %d rows over %d reads, want 40 over at least 40: the count does not see a read for each row", rows, calls)
 	}
 }

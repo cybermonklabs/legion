@@ -499,12 +499,14 @@ func ListPullRequestsWaitingAt(ctx context.Context, q store.Queryer, deployRepo 
 	return waiting, rows.Err()
 }
 
+var pullRequestsWaitingAt = `from delivery_pull_requests pr
+		` + pullRequestShipJoin("pr") + `
+		where lower(pr.repo) = lower($1) and pr.merged_at < $2 and (ship.ship_at is null or ship.ship_at >= $2)`
+
 var pullRequestsWaitingAtQuery = `
 		select ` + PullRequestColumns + `, ` + pullRequestShipColumns + `
-		from delivery_pull_requests pr
-		` + pullRequestShipJoin("pr") + `
-		where lower(pr.repo) = lower($1) and pr.merged_at < $2 and (ship.ship_at is null or ship.ship_at >= $2)
-			and (` + pullRequestItemAdmissionPredicate("pr.repo", "pr.number") + `)
+		` + pullRequestsWaitingAt + `
+			and (` + pullRequestItemAdmissionPredicate("pr.repo", "pr.number", "select pr.repo, pr.number "+pullRequestsWaitingAt) + `)
 		order by pr.merged_at, (pr.repo || '#' || pr.number) collate "C"
 		limit $3`
 
@@ -544,8 +546,9 @@ func MarkPullRequestUnfetchable(ctx context.Context, pool *store.Pool, repo stri
 
 func CountUnfetchablePullRequests(ctx context.Context, q store.Queryer) (int, error) {
 	var count int
-	err := q.QueryRow(ctx, `select count(*) from delivery_pull_requests where unfetchable_at is not null
-		and (`+pullRequestItemAdmissionPredicate("delivery_pull_requests.repo", "delivery_pull_requests.number")+`)`).Scan(&count)
+	const unfetchable = `from delivery_pull_requests where unfetchable_at is not null`
+	err := q.QueryRow(ctx, `select count(*) `+unfetchable+`
+		and (`+pullRequestItemAdmissionPredicate("delivery_pull_requests.repo", "delivery_pull_requests.number", "select repo, number "+unfetchable)+`)`).Scan(&count)
 	return count, err
 }
 
@@ -1156,15 +1159,17 @@ func runsWithJobsStartedIn(ctx context.Context, q store.Queryer, repo string, ki
 
 const maxPullRequestsPerWindow = 50_000
 
-func ListPullRequestsInWindow(ctx context.Context, q store.Queryer, from, to time.Time) ([]DeliveryPullRequest, error) {
-	rows, err := q.Query(ctx, `
-		select `+PullRequestColumns+`, `+pullRequestShipColumns+`
-		from delivery_pull_requests `+pullRequestShipJoin("delivery_pull_requests")+`
+var pullRequestsInWindowQuery = `
+		select ` + PullRequestColumns + `, ` + pullRequestShipColumns + `
+		from delivery_pull_requests ` + pullRequestShipJoin("delivery_pull_requests") + `
 		where merged_at >= $1 and merged_at < $2
-			and (`+pullRequestItemAdmissionPredicate("delivery_pull_requests.repo", "delivery_pull_requests.number")+`)
+			and (` + pullRequestItemAdmissionPredicate("delivery_pull_requests.repo", "delivery_pull_requests.number",
+	"select repo, number from delivery_pull_requests where merged_at >= $1 and merged_at < $2") + `)
 		order by merged_at, (repo || '#' || number) collate "C"
-		limit $3
-	`, from, to, maxPullRequestsPerWindow)
+		limit $3`
+
+func ListPullRequestsInWindow(ctx context.Context, q store.Queryer, from, to time.Time) ([]DeliveryPullRequest, error) {
+	rows, err := q.Query(ctx, pullRequestsInWindowQuery, from, to, maxPullRequestsPerWindow)
 	return scanPullRequests(rows, err)
 }
 

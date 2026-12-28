@@ -210,6 +210,7 @@ own list, and your counts, from then on. An ask on a project document belongs to
 never has one.
 
 To hand an open question to somebody else, choose **Hand this question to…** in the card's menu, or press `a`, and pick the person.
+Dispatch refuses a person who cannot read the question's project.
 For a limited member, the API accepts themselves, the project owner, or someone who wrote,
 acted, or was named on an item the member can read in that project. The web picker does not
 list people for limited members.
@@ -683,6 +684,7 @@ It also holds **Reaches N**: every agent session that receives this ask's answer
 - **Followers.** The session that opened the ask, every session that replied to it, and any session
   someone added. Each follower receives the answer, edits, resolution, and every reply directly.
   **Unfollow** removes one, after you confirm.
+  The group leaves out a session that you may not see.
 - **Via issue subscription** (or **via document subscription**). Sessions subscribed to everything
   on the issue or document. **Unsubscribe** stops delivery to one, after you confirm. A session
   subscribed through a wider topic shows that topic and has no control.

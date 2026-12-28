@@ -641,6 +641,8 @@ func (b BlockIndexing) appendReferenceSourceLocks(inputs *store.GraphSourceLockI
 	return nil
 }
 
+// queueBlockRefs deletes the links the version dropped and proposes to its insert only the ones that do not stand with
+// the same types (unheldReference says why, and why both compare with `not in`).
 func (b BlockIndexing) queueBlockRefs(batch *store.WriteBatch) {
 	var inputs store.GraphSourceLockInputs
 	if err := b.appendReferenceSourceLocks(&inputs); err != nil {
@@ -681,9 +683,9 @@ func (b BlockIndexing) queueBlockRefs(batch *store.WriteBatch) {
 	store.QueueAsOwner(batch, store.OwnerWritesTextReferences, func(batch *store.WriteBatch) {
 		batch.Queue(fmt.Sprintf("delete the block mentions version %d of %s dropped", b.version, b.artifactID), `
 		delete from block_refs r
-		where r.artifact_id = $1 and not exists (
-			select 1 from unnest($2::text[], $3::text[], $4::text[], $5::text[]) as p (block_id, kind, to_kind, to_id)
-			where p.block_id = r.block_id and p.kind = r.kind and p.to_kind = r.to_kind and p.to_id = r.to_id)
+		where r.artifact_id = $1 and (r.block_id, r.kind, r.to_kind, r.to_id) not in (
+			select p.block_id, p.kind, p.to_kind, p.to_id
+			from unnest($2::text[], $3::text[], $4::text[], $5::text[]) as p (block_id, kind, to_kind, to_id))
 		  and ($6::text[] is null or (r.kind = any($6::text[]) and r.block_id = any($7::text[])))
 	`, b.artifactID, blockIDs, kinds, toKinds, toIDs, scopeKinds, scopeBlocks)
 		if len(pairs) == 0 {
@@ -702,6 +704,9 @@ func (b BlockIndexing) queueBlockRefs(batch *store.WriteBatch) {
 		from unnest($2::text[], $3::text[], $4::text[], $5::text[], $9::text[], $12::text[], $13::text[], $7::timestamptz[], $8::bigint[])
 		     as p (block_id, kind, to_kind, to_id, to_types, node_kind, node_address, created_at, source_seq)
 		cross join (select ref_key from artifacts where id = $1::uuid) a
+		where (p.block_id, p.kind, p.to_kind, p.to_id, coalesce(p.to_types, '')) not in (
+			select standing.block_id, standing.kind, standing.to_kind, standing.to_id, coalesce(array_to_string(standing.to_types, ' '), '')
+			from block_refs standing where standing.artifact_id = $1::uuid)
 		on conflict (artifact_id, block_id, to_kind, to_id, kind) do update set to_types = excluded.to_types
 		where block_refs.to_types is distinct from excluded.to_types
 	`, b.artifactID, blockIDs, kinds, toKinds, toIDs, b.version, createdAts, sourceSeqs, toTypes, BlockNodeKind, MaxBlockNodeBytes,

@@ -24,14 +24,6 @@ func (l RowSecurityList) ownerGuardRowsFrom(name string, copied bool, read *stam
 		if !l.gives(parent) {
 			continue
 		}
-		if parent.Column != "" {
-			row := "select p.previous_parties as parties from public." + parent.Table + " p where " + parent.On + " and p." + parent.Column + " is null and p.previous_parties is not null"
-			if read != nil {
-				row = read.rows(parent, "p.previous_parties", "parties", "p."+parent.Column+" is null and p.previous_parties is not null", stampParties)
-			}
-			rows = append(rows, row)
-			continue
-		}
 		if !table.sessionTuplesBefore && parent.Table == "agent_sessions" && !parent.Second && !parent.Copy {
 			named, _, err := namedSession(parent)
 			if err != nil {
@@ -55,13 +47,6 @@ func (l RowSecurityList) ownerGuardRowsFrom(name string, copied bool, read *stam
 			row := "select p." + above.PartiesColumn() + " as parties from public." + parent.Table + " p where " + parent.On + " and p." + above.KeyColumn() + " is null and p.owner is not null"
 			if read != nil {
 				row = read.rows(parent, "p."+above.PartiesColumn(), "parties", "p."+above.KeyColumn()+" is null and p.owner is not null", stampParties)
-			}
-			rows = append(rows, row)
-		}
-		if above.Reader {
-			row := "select array['person:' || p.reader_person] as parties from public." + parent.Table + " p where " + parent.On + " and p.reader_person is not null"
-			if read != nil {
-				row = read.rows(parent, "array['person:' || p.reader_person]", "parties", "p.reader_person is not null", stampParties)
 			}
 			rows = append(rows, row)
 		}
@@ -94,51 +79,6 @@ func (l RowSecurityList) ownerGuard(name string, copying bool, read *stampSource
 	return "exists(select from (" + rows + ") required)", ownerIntersection(rows), nil
 }
 
-func (l RowSecurityList) readerRows(name string, copied bool) string {
-	return l.readerRowsFrom(name, copied, nil)
-}
-
-func (l RowSecurityList) readerRowsFrom(name string, copied bool, read *stampSourceCache) string {
-	var readers []string
-	for _, parent := range l[name].edges() {
-		above := l[parent.Table]
-		if parent.Copy == copied && parent.Column == "" && above.Reader && l.gives(parent) {
-			rows := "select p.reader_person as person from public." + parent.Table + " p where " + parent.On + " and p.reader_person is not null"
-			if read != nil {
-				rows = read.rows(parent, "p.reader_person", "person", "p.reader_person is not null", stampPeople)
-			}
-			readers = append(readers, rows)
-		}
-	}
-	if len(readers) == 0 {
-		return "select null::text as person where false"
-	}
-	return strings.Join(readers, " union all ")
-}
-
-func (l RowSecurityList) readerOfRow(name string, copying bool, read *stampSourceCache) string {
-	readers := []string{l.readerRowsFrom(name, false, read), "select unnest(t.copied_reader_people) as person"}
-	if !copying {
-		pending := "t.copied_reader_people is null"
-		if l[name].HasTargets() {
-			pending += " or array_position(t.copied_project_keys, null) is not null"
-		}
-		readers = append(readers, "select person from ("+l.readerRowsFrom(name, true, read)+") source where "+pending)
-	}
-	if name == "asks" || name == "comments" {
-		kind := "ask"
-		if name == "comments" {
-			kind = "comment"
-		}
-		author := "select coalesce(nullif(public.user_threads_login(p.made_by ->> 'owner'), ''), case when p.made_by ->> 'kind' = 'user' then public.user_threads_login(p.made_by ->> 'id') end, '') as person from public.graph_nodes p where p.kind = '" + kind + "' and p.id = t.id::text and p.visibility = 'author'"
-		if read != nil {
-			author = read.auxiliaryRows(rowOf("graph_nodes", "p.kind = '"+kind+"' and p.id = t.id::text"), "coalesce(nullif(public.user_threads_login(p.made_by ->> 'owner'), ''), case when p.made_by ->> 'kind' = 'user' then public.user_threads_login(p.made_by ->> 'id') end, '')", "person", "p.visibility = 'author'", stampPeople)
-		}
-		readers = append(readers, "select t.reader_person as person where t.reader_person is not null", author)
-	}
-	return "(select case when count(distinct person) > 1 then '' else min(person) end from (" + strings.Join(readers, " union all ") + ") readers)"
-}
-
 func (l RowSecurityList) copiedSourcesReady(name string) string {
 	return l.copiedSourcesReadyFrom(name, nil)
 }
@@ -146,7 +86,7 @@ func (l RowSecurityList) copiedSourcesReady(name string) string {
 func (l RowSecurityList) copiedSourcesReadyFrom(name string, read *stampSourceCache) string {
 	ready := l.sourcesReady(l[name].edges(), true, read)
 	if name == "going_request_sources" || name == "going_events" || name == "going_request_posts" {
-		ready = "(" + ready + ") and (" + goingEvidenceSourcePresentFrom(l, name, read) + ")"
+		ready = "(" + ready + ") and (" + goingEvidenceSourcePresent(l, name, read) + ")"
 	}
 	if known := liveRowSecuritySourcesKnown(name, l[name], "t"); known != "" {
 		ready = known + " and (" + ready + ")"
@@ -155,38 +95,14 @@ func (l RowSecurityList) copiedSourcesReadyFrom(name string, read *stampSourceCa
 }
 
 func (l RowSecurityList) liveTargetsReady(name string, read *stampSourceCache) string {
-	parents := l[name].Targets
-	if extra := l.laterReaderParents(name); len(extra) != 0 {
-		parents = slices.Concat(parents, extra)
-	}
-	return l.sourcesReady(parents, false, read)
-}
-
-func (l RowSecurityList) laterReaderParents(name string) []RowSecurityParent {
-	table := l[name]
-	if table.TargetOnly {
-		return nil
-	}
-	var parents []RowSecurityParent
-	for index, parent := range table.Parents {
-		if index == 0 || parent.Copy || parent.Column != "" || !l[parent.Table].Reader || !l.gives(parent) {
-			continue
-		}
-		if slices.ContainsFunc(table.Targets, func(target RowSecurityParent) bool {
-			return !target.Copy && target.Table == parent.Table && target.On == parent.On
-		}) {
-			continue
-		}
-		parents = append(parents, parent)
-	}
-	return parents
+	return l.sourcesReady(l[name].Targets, false, read)
 }
 
 func (l RowSecurityList) sourcesReady(parents []RowSecurityParent, copied bool, read *stampSourceCache) string {
 	var ready []string
 	for _, parent := range parents {
 		above := l[parent.Table]
-		if parent.Copy != copied || parent.Column != "" || !l.gives(parent) || !above.Keyed() || len(above.CustomKeyColumns) != 0 {
+		if parent.Copy != copied || !l.gives(parent) || !above.Keyed() || len(above.CustomKeyColumns) != 0 {
 			continue
 		}
 		exists := "exists (select from public." + parent.Table + " p where (" + parent.On + ") and (" + l.unfilledKeys(parent.Table, "p") + "))"
@@ -210,19 +126,13 @@ func (l RowSecurityList) semanticChange(name string) string {
 	if table.HasTargets() {
 		columns = append(columns, "copied_project_keys", "copied_owner_required", "copied_parties")
 	}
-	if table.Reader {
-		columns = append(columns, "copied_reader_people")
-	}
 	if table.Writer {
 		columns = append(columns, "writer_project", "writer_person", "writer_recorded", "writer_decides", "writer_project_known", "writer_origin", "recipient_project")
 	}
-	if table.decidesRecipient() {
+	if table.Recipient != "" {
 		for _, column := range recipientDecisionColumns {
 			columns = append(columns, column.Name)
 		}
-	}
-	if name == "asks" || name == "comments" || name == "messages" {
-		columns = append(columns, "previous_project_key", "previous_parties")
 	}
 	excluded := "array['" + strings.Join(columns, "', '") + "']::text[]"
 	return "(to_jsonb(old) - " + excluded + ") is distinct from (to_jsonb(new) - " + excluded + ")"

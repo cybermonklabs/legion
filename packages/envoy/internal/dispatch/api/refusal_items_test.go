@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -19,8 +20,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -33,12 +37,7 @@ func withheldAnswer(code string) string {
 		`send the request under a new Idempotency-Key"}`
 }
 
-func seedBroadcastSession(t *testing.T, rig *privateProjectRig, session, project string) {
-	t.Helper()
-	seedExec(t, rig.database, "the session's project", `insert into agent_sessions (id, project_key, placed_by_broker, person)
-		values ($1, $2, true, $3)`, session, project, brokerTestPerson)
-}
-
+// quotedSessionToken is a token of quotedSession that names the project the tests later make private.
 func quotedSessionToken(rig *privateProjectRig) string {
 	const token = "a-token-of-the-quoted-session"
 	answer := liveNamedToken(rig.caller.jkt)
@@ -90,6 +89,52 @@ func proposeClaim(t *testing.T, rig *privateProjectRig, person, issue string) (s
 	return commandBarRuns + "/" + id, plan
 }
 
+// contendedDocs runs contend once an edit of artifact is applied and before its version is taken, which is when
+// another writer's change can take the edit back.
+type contendedDocs struct {
+	docs.API
+	artifact string
+	contend  func()
+}
+
+func (d contendedDocs) ApplyOps(ctx context.Context, artifactID string, ops []model.EditOp, actor model.Actor, precondition *model.EditPrecondition) (docs.EditOutcome, error) {
+	outcome, err := d.API.ApplyOps(ctx, artifactID, ops, actor, precondition)
+	if err == nil && artifactID == d.artifact {
+		d.contend()
+	}
+	return outcome, err
+}
+
+// contendedDocument is a document that quotedSession has open. While a request replaces its last paragraph, a person
+// deletes that paragraph in the browser.
+func contendedDocument(t *testing.T, rig *privateProjectRig, issue, token, paragraph string) string {
+	t.Helper()
+	document := uploadDocument(t, rig.handler, issue, "contended.md", "Stays.\n\n"+paragraph+"\n").Artifact.ID
+	server := httptest.NewServer(rig.handler)
+	testcleanup.Add(t, server.Close)
+	openRigRoom(t, server, document, presentingAt(t, rig.caller, document, token), "the quoted session")
+	browser := openRigRoom(t, server, document, http.Header{"X-Dispatch-User": {brokerTestPerson}}, "the person in the browser")
+	person := &syncedPeer{conn: browser, doc: browser.Doc}
+	person.barrier(t)
+	documents := rig.served.deps.Docs
+	rig.served.deps.Docs = contendedDocs{API: documents, artifact: document, contend: func() {
+		person.edit(t, func(tree *pmdoc.Node) error {
+			tree.Children = tree.Children[:len(tree.Children)-1]
+			return nil
+		})
+		// A room answers a peer only once its edit is stored, and that waits for the request this runs inside. So the
+		// room's own text says when the deletion has arrived.
+		testwait.Until(t, "the room to hold the person's deletion (its text)", func() (string, bool) {
+			text, err := documents.Text(store.WithSystemWork(t.Context()), document)
+			if err != nil {
+				t.Fatalf("read the room of the contended document: %v", err)
+			}
+			return text, text == "Stays.\n"
+		})
+	}}
+	return document
+}
+
 func TestAKeptRefusalIsWithheldOnceAnItemItQuotesIsHidden(t *testing.T) {
 	t.Parallel()
 	const caller, otherProject = "bob", "OTHER"
@@ -97,7 +142,7 @@ func TestAKeptRefusalIsWithheldOnceAnItemItQuotesIsHidden(t *testing.T) {
 	stand := modeltest.New(t, modeltest.Rule{Contains: rewriteMarker, Reply: modeltest.Reply{Text: keptRewrite(t)}})
 	root := privateTestProject + "-1"
 	rig := newPrivateProjectRig(t, testServerOptions{
-		envoyURL: listener.URL, files: filestest.NewMemory(), testHooks: true, specRoots: root,
+		envoyURL: listener.URL, files: filestest.NewMemory(), testHooks: true, specRoots: root, documentSocket: true,
 		rewriteDefine: NewRewriteDefine(RewriteDefineConfig{Model: standInModel(stand.URL), Rules: reviewer.DefaultRules}),
 	})
 	seedMember(t, rig.database, rig.deps, caller, "full", "")
@@ -129,7 +174,8 @@ func TestAKeptRefusalIsWithheldOnceAnItemItQuotesIsHidden(t *testing.T) {
 	run, plan := proposeClaim(t, rig, caller, claimed)
 	closeIssue(t, rig.handler, claimed)
 
-	comment := writeAsQuotedSession(t, rig, quotedSessionToken(rig), at+"/comments")
+	token := quotedSessionToken(rig)
+	comment := writeAsQuotedSession(t, rig, token, at+"/comments")
 	deleted := uploadDocument(t, rig.handler, at, "gone.md", "# Gone\n").Artifact.ID
 	writeDeleteMark(t, rig.handler, deleted, "mark")
 	seedExec(t, rig.database, "a session of the private project as the deleter", `
@@ -139,17 +185,8 @@ func TestAKeptRefusalIsWithheldOnceAnItemItQuotesIsHidden(t *testing.T) {
 		insert into artifacts (session_id, slug, name, kind, created_by)
 		values ($1, 'standing-png', 'standing.png', 'image', jsonb_build_object('kind', 'session', 'id', $1::text))`, quotedSession)
 
-	const lostEdit = "/test/lost-edit"
-	project := privateTestProject
-	limit, tooLarge := routeBody(http.MethodPost, lostEdit)
-	lostEdits := http.NewServeMux()
-	lostEdits.HandleFunc(http.MethodPost+" "+lostEdit, rig.served.routeContext(rig.served.keyedWrites(apiRoute{
-		routeRow: routeRow{Method: http.MethodPost, Pattern: lostEdit, BodyLimit: routeBodyLimit{limit, tooLarge}}, Version: apiV2,
-	}, func(w http.ResponseWriter, r *http.Request) {
-		rig.served.writeHandlerError(w, r, &docs.ErrEditLost{ArtifactID: again, Ops: []int{0}, Participants: []model.Actor{
-			{Kind: "session", ID: quotedSession, Project: &project},
-		}})
-	})))
+	const lostParagraph = "Alpha paragraph."
+	contended := contendedDocument(t, rig, at, token, lostParagraph)
 
 	to := func(handler http.Handler, method, path string, body any) func(string) *httptest.ResponseRecorder {
 		return func(key string) *httptest.ResponseRecorder {
@@ -191,7 +228,8 @@ func TestAKeptRefusalIsWithheldOnceAnItemItQuotesIsHidden(t *testing.T) {
 			map[string]any{"body": "Other words."})},
 		{"document_deleter", "ARTIFACT_DELETED", quotedSession, to(rig.handler, http.MethodPost, "/api/v1/artifacts/"+deleted+"/edits",
 			map[string]any{"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": "More."}}})},
-		{"edit_participant", "EDIT_LOST_TO_CONCURRENT_CHANGE", quotedSession, to(lostEdits, http.MethodPost, lostEdit, map[string]any{})},
+		{"edit_participant", "EDIT_LOST_TO_CONCURRENT_CHANGE", quotedSession, to(rig.handler, http.MethodPost, "/api/v1/artifacts/"+contended+"/edits",
+			map[string]any{"ops": []map[string]any{{"op": "replace", "find": lostParagraph, "with": "Alpha paragraph edited."}}})},
 		{"conversation_upload", "ARTIFACT_KIND_MISMATCH", "whose kind is image", upload},
 	}
 	first := make([]*httptest.ResponseRecorder, len(rows))
@@ -234,11 +272,100 @@ func TestAKeptRefusalIsWithheldOnceAnItemItQuotesIsHidden(t *testing.T) {
 	}
 }
 
+// An approved version has a row for as long as its document has one, so the test deletes the row.
+func TestTheRefusalOfAGoneApprovedVersionTellsNothingOfAHiddenDocument(t *testing.T) {
+	t.Parallel()
+	const caller = "bob"
+	const spec = "# The Spec\n\nThe design of the written account.\n"
+	documents := []struct {
+		root, name, refusal, judged string
+		first                       *httptest.ResponseRecorder
+	}{
+		{root: privateTestProject + "-1", name: "terms.md", refusal: "terms.md has no version 2"},
+		{root: privateTestProject + "-2", name: "spec.md", refusal: "spec.md has no version 1"},
+	}
+	rig := newPrivateProjectRig(t, testServerOptions{testHooks: true, specRoots: documents[0].root + "," + documents[1].root})
+	seedMember(t, rig.database, rig.deps, caller, "full", "")
+	file := func(project string, fields map[string]any) model.Issue {
+		t.Helper()
+		body := map[string]any{"project": project, "title": "An issue of " + project, "force": true, "spec": spec}
+		for name, value := range fields {
+			body[name] = value
+		}
+		issue := createdIssue(t, "file an issue of "+project, rig.asPerson(t, http.MethodPost, "/api/v1/issues", body))
+		awaitSettled(t, rig.database, issue.PrimaryArtifactID)
+		return issue
+	}
+	request := func(judged, login, key string) *httptest.ResponseRecorder {
+		return keyedRequest(t, rig.handler, http.MethodPost, "/api/v2/artifacts/"+judged+"/approval-requests", map[string]any{}, login, key)
+	}
+	requireNamed := func(answer *httptest.ResponseRecorder, login, refusal string) {
+		t.Helper()
+		if code, message := refusalOf(t, answer); answer.Code != http.StatusNotFound || code != "VERSION_NOT_FOUND" || message != refusal || replayed(answer) {
+			t.Fatalf("%s's request answered %d %s, want 404 VERSION_NOT_FOUND %q", login, answer.Code, answer.Body, refusal)
+		}
+	}
+	for index := range documents {
+		document := &documents[index]
+		root := file(privateTestProject, nil)
+		if root.Key != document.root {
+			t.Fatalf("issue %d of %s is %s, and the server's spec root is %s", index+1, privateTestProject, root.Key, document.root)
+		}
+		var approved string
+		if document.name == "terms.md" {
+			uploadFormDocument(t, rig.handler, root.Key, document.name, termsMd(termLine("gale", "A strong wind.")))
+			approved = uploadFormDocument(t, rig.handler, root.Key, document.name, termsMd(termLine("gale", "A very strong wind."))).ID
+		} else {
+			// The form reads the design of each issue under the root, and never the root's own.
+			approved = file(privateTestProject, map[string]any{"parent": root.Key}).PrimaryArtifactID
+		}
+		approveFormDocument(t, rig.handler, approved)
+		document.judged = file(brokerTestProject, map[string]any{"parent": root.Key}).PrimaryArtifactID
+		seedExec(t, rig.database, "the approved version is gone", `
+			delete from artifact_versions where artifact_id = $1::uuid and number = (select max(number) from artifact_versions where artifact_id = $1::uuid)`, approved)
+		document.first = request(document.judged, caller, "named-"+document.name)
+		requireNamed(document.first, caller, document.refusal)
+	}
+	rig.makePrivate(t)
+	var withheld string
+	for _, document := range documents {
+		requireNamed(request(document.judged, brokerTestPerson, "seen-"+document.name), brokerTestPerson, document.refusal)
+
+		answer := request(document.judged, caller, "hidden-"+document.name)
+		if code, _ := refusalOf(t, answer); answer.Code != document.first.Code || code != "VERSION_NOT_FOUND" || replayed(answer) {
+			t.Fatalf("the request beside a hidden %s answered %d %s, want 404 VERSION_NOT_FOUND", document.name, answer.Code, answer.Body)
+		}
+		body := answer.Body.String()
+		for _, told := range []string{document.name, document.root, document.refusal} {
+			if strings.Contains(body, told) {
+				t.Errorf("the refusal tells %q of a document that %s may not read: %s", told, caller, body)
+			}
+		}
+		if withheld == "" {
+			withheld = body
+		}
+		if body != withheld {
+			t.Errorf("the refusal beside a hidden %s is %s, want the bytes of the other hidden document's, %s", document.name, body, withheld)
+		}
+		if repeat := request(document.judged, caller, "hidden-"+document.name); repeat.Code != answer.Code || !replayed(repeat) || repeat.Body.String() != body {
+			t.Errorf("the repeat beside a hidden %s answered %d, replayed=%t, %s; want the first answer %s", document.name, repeat.Code, replayed(repeat), repeat.Body, body)
+		}
+		if repeat := request(document.judged, caller, "named-"+document.name); repeat.Code != document.first.Code || !replayed(repeat) ||
+			repeat.Body.String() != withheldAnswer("VERSION_NOT_FOUND") {
+			t.Errorf("the repeat of the refusal that named %s answered %d, replayed=%t, %s; want it withheld", document.name, repeat.Code, replayed(repeat), repeat.Body)
+		}
+	}
+}
+
 func TestARefusalsTextNamesAnActorAsItsAnswerShowsIt(t *testing.T) {
 	t.Parallel()
-	rig := newPrivateProjectRig(t, testServerOptions{})
+	listener, _ := newBroadcastListener(t, fmt.Sprintf(`[{"session_id":%q,"title":%q}]`, quotedSession, quotedSessionTitle))
+	rig := newPrivateProjectRig(t, testServerOptions{envoyURL: listener.URL})
 	at := "/api/v1/issues/" + rig.issue(t, brokerTestProject, "Stays readable", nil)
 	token := quotedSessionToken(rig)
+	requireTaken(t, "claim the issue", rig.send(t, token, http.MethodPost, at+"/claim", map[string]any{
+		"actor": model.Actor{Kind: "session", ID: quotedSession},
+	}), http.StatusOK)
 	posts := map[string]string{
 		"comment": "/api/v1/comments/" + writeAsQuotedSession(t, rig, token, at+"/comments"),
 		"message": "/api/v1/messages/" + writeAsQuotedSession(t, rig, token, at+"/messages"),
@@ -265,6 +392,14 @@ func TestARefusalsTextNamesAnActorAsItsAnswerShowsIt(t *testing.T) {
 				}
 			})
 		}
+		t.Run(reader.login+"/claim", func(t *testing.T) {
+			refused := dispatchRequest(t, rig.handler, http.MethodPost, at+"/claim", map[string]any{}, reader.login)
+			code, message := refusalOf(t, refused)
+			if refused.Code != http.StatusConflict || code != "ISSUE_CLAIMED" || !strings.Contains(message, " "+reader.named) ||
+				strings.Contains(refused.Body.String(), quotedSession) != inside || !inside && strings.Contains(refused.Body.String(), quotedSessionTitle) {
+				t.Errorf("the contested claim answered %d %s, want 409 ISSUE_CLAIMED that names %s", refused.Code, refused.Body, reader.named)
+			}
+		})
 		t.Run(reader.login+"/edit_participant", func(t *testing.T) {
 			lost := &docs.ErrEditLost{Ops: []int{0}, Participants: []model.Actor{{Kind: "session", ID: quotedSession, Project: &project}}}
 			request := httptest.NewRequest(http.MethodPost, at+"/edits", nil)

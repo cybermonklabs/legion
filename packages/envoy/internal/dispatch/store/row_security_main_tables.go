@@ -13,6 +13,7 @@ const (
 	mainTableColumns     = "20261227153000_issue_list_and_run_columns"
 	mainTableMaintenance = "20261227153001_issue_list_maintenance"
 	mainTableSecurity    = "20261227153100_issue_list_and_run_security"
+	runReadPolicy        = "20261228025400_spec_check_run_reads_policy"
 )
 
 // repositoryEventRegistry is the registry that the stage of the copied events installs, before the tables of the issue
@@ -30,6 +31,7 @@ var mainTablePolicies = []struct {
 	{"20261227153103_issues_never_appended_policy", projectRowsPolicyHeader, []string{"issues_never_appended"}},
 	{"20261227153104_workflow_run_policies", projectRowsPolicyHeader, []string{"workflow_run_launch_seals", "workflow_run_launches", "workflow_run_reports"}},
 	{"20261227153105_search_builtin_ranking_policy", serverRowsPolicyHeader, []string{"search_builtin_ranking"}},
+	{"20261227153701_ci_and_window_server_policies", serverWorkPolicyHeader, []string{"ci_lane_covers", "ci_receipt_debts", "merge_window_base_force_pushes"}},
 }
 
 // issueListMaintenance are the trigger functions that keep the tables which the lists of issues read.
@@ -38,7 +40,14 @@ var issueListMaintenance = []string{
 	"issue_folds_truncate", "issue_folds_write", "issues_never_appended_truncate", "issues_never_appended_write",
 }
 
+// runReadProjects are the projects that the refusal of a run names, where its repository is the default of several. The
+// words of other refusals can quote what a run's author wrote, so only the whole start of this sentence counts.
+const runReadProjects = `string_to_array(substring(t.reason from '^[^ ]+, the repository GitHub names run [0-9]+ by, is the default repository of the projects ([^:]+):'), ', ')`
+
 func configureMainTables(classes RowSecurityList) {
+	reads := classes["spec_check_run_reads"]
+	reads.NamedProjects = runReadProjects
+	classes["spec_check_run_reads"] = reads
 	for _, stage := range mainTablePolicies {
 		for _, name := range stage.tables {
 			table := classes[name]
@@ -71,6 +80,18 @@ const serverRowsPolicyHeader = `-- Only the start of a server reads or writes th
 set local lock_timeout = '500ms';
 `
 
+const serverWorkPolicyHeader = `-- The server reads and writes these tables for its own work, as their owner. A request learns from them only what a function
+-- or a read under an owner rule answers for one head or one file list.
+set local lock_timeout = '500ms';
+`
+
+const runReadPolicyHeader = `-- The refusal of a run whose repository is the default of several projects names each of them. A request reads it where it
+-- sees them all. The policy takes the names from the stored words, so it needs no fill and holds for what an earlier release
+-- writes.
+` + runReadLockTimeout
+
+const runReadLockTimeout = "set local lock_timeout = '3s';\n"
+
 // RowSecurityMainTableMigrations renders, above the stage of the copied events and in installation order, the protection of
 // the tables of the issue lists, the workflow runs and the built-in search. Each Down restores what its Up replaced.
 func RowSecurityMainTableMigrations() ([]RowSecurityMigration, error) {
@@ -82,7 +103,7 @@ func rowSecurityMainTableMigrations(files fs.FS) ([]RowSecurityMigration, error)
 	if err != nil {
 		return nil, err
 	}
-	names, texts, err := joinedObjects(RowSecurityClasses)
+	names, texts, err := registryObjects()
 	if err != nil {
 		return nil, err
 	}
@@ -114,12 +135,27 @@ func rowSecurityMainTableMigrations(files fs.FS) ([]RowSecurityMigration, error)
 			down += locked + fmt.Sprintf("drop policy dispatch_other_roles on %s;\ndrop policy %s on %[1]s;\nalter table only %[1]s disable row level security;\n",
 				relation, RowSecurityPolicyName)
 			if RowSecurityClasses[name].Class == RowSecurityServer {
-				up += "revoke all on " + relation + " from " + RequestRole + ";\n"
 				down += "grant select, insert, update, delete on " + relation + " to " + RequestRole + ";\n"
 			}
 		}
 		policies = append(policies, RowSecurityMigration{Name: stage.migration, Up: up, Down: down})
 	}
+	runReads := func(classes RowSecurityList) (string, error) {
+		predicate, err := RowSecurityPredicate(classes, "spec_check_run_reads", "", requestRowViewer)
+		return "lock table only public.spec_check_run_reads in access exclusive mode;\n" +
+			"alter policy " + RowSecurityPolicyName + " on public.spec_check_run_reads using (" + predicate + ") with check (" + predicate + ");\n", err
+	}
+	before, err := runReads(repositoryEventRegistry)
+	if err != nil {
+		return nil, err
+	}
+	after, err := runReads(RowSecurityClasses)
+	if err != nil {
+		return nil, err
+	}
+	policies = append(policies, RowSecurityMigration{
+		Name: runReadPolicy, Up: runReadPolicyHeader + after, Down: runReadLockTimeout + before,
+	})
 	var owned, returned strings.Builder
 	for _, name := range issueListMaintenance {
 		fmt.Fprintf(&owned, "alter function public.%s() security definer set search_path = pg_catalog, public, pg_temp;\nrevoke all on function public.%[1]s() from public;\n", name)

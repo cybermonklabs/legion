@@ -1013,10 +1013,7 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 	}{
 		{
 			"done form", "done",
-			"Dispatch closed this pull request: its issue dispatch://ACME-1 has been done since 2026-01-02T03:04:05Z, and nobody works a done issue. " +
-				"To keep it: move ACME-1 out of done, or link this pull request to the issue that carries its work " +
-				"(`dispatch issue-update --issue <that issue> --external-links https://github.com/acme/widgets/pull/1`), and then reopen it. " +
-				"Dispatch does not close it again until ACME-1 enters done or backlog again.\n\n<!-- dispatch-close: %d -->",
+			doneComment,
 		},
 		{
 			"backlog form", "backlog",
@@ -1037,26 +1034,10 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := newRulesRig(t)
-			since := time.Date(2026, time.January, 2, 4, 4, 5, 0, time.FixedZone("UTC+1", 3600))
-			r.now = since.Add(8 * 24 * time.Hour)
-			key := r.seedClose(1, tc.status, since)
-			if tc.status == "in_progress" {
-				r.priority(key, false)
-			}
+			key := r.seedReason(tc.status)
 			r.pass()
 			r.assertPull(1, key, true)
-			var id int64
-			must(t, r.pool.QueryRow(r.ctx, `select id from pull_request_closes where repo = $1 and number = 1`, testRepo).Scan(&id))
-			for _, req := range r.github.pullRequests(1) {
-				if req.method != http.MethodPost {
-					continue
-				}
-				var comment struct{ Body string }
-				must(t, json.Unmarshal([]byte(req.body), &comment))
-				if want := fmt.Sprintf(tc.body, id); comment.Body != want {
-					t.Errorf("comment body = %q\nwant         = %q", comment.Body, want)
-				}
-			}
+			r.assertCloseComment(1, tc.body)
 		})
 	}
 
@@ -1102,6 +1083,90 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 			t.Errorf("requests = %+v, want %+v", got, want)
 		}
 	})
+}
+
+const doneComment = "Dispatch closed this pull request: its issue dispatch://ACME-1 has been done since 2026-01-02T03:04:05Z, and nobody works a done issue. " +
+	"To keep it: move ACME-1 out of done, or link this pull request to the issue that carries its work " +
+	"(`dispatch issue-update --issue <that issue> --external-links https://github.com/acme/widgets/pull/1`), and then reopen it. " +
+	"Dispatch does not close it again until ACME-1 enters done or backlog again.\n\n<!-- dispatch-close: %d -->"
+
+func TestTheCloseCommentTellsNothingOfAPrivateProjectsIssue(t *testing.T) {
+	t.Parallel()
+	const keep = " To keep it: reopen it, or link this pull request to the issue that carries its work " +
+		"(`dispatch issue-update --issue <that issue> --external-links https://github.com/acme/widgets/pull/1`), and then reopen it.\n\n<!-- dispatch-close: %d -->"
+	const (
+		privateRepository = "Dispatch closed this pull request because nobody works on its issue, an issue of a private project." + keep
+		publicRepository  = "Dispatch closed this pull request because nobody works on its Dispatch issue, which is not public." + keep
+	)
+	recorded := func(private *bool) func(*rulesRig) {
+		return func(r *rulesRig) {
+			r.exec(`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at, private)
+				values ($1, 'main', 'base', '{}', $2, $3)`, testRepo, r.now, private)
+		}
+	}
+	for _, repository := range []struct {
+		name string
+		seed func(*rulesRig)
+		body string
+	}{
+		{"a private repository", recorded(new(true)), privateRepository},
+		{"a public repository", recorded(new(false)), publicRepository},
+		{"a repository whose read recorded no visibility", recorded(nil), publicRepository},
+		{"a repository that no read recorded", func(*rulesRig) {}, publicRepository},
+	} {
+		for _, status := range []string{"done", "backlog", "in_progress"} {
+			t.Run(repository.name+" / "+status, func(t *testing.T) {
+				t.Parallel()
+				r := newRulesRig(t)
+				key := r.seedReason(status)
+				repository.seed(r)
+				r.exec(`update projects set visibility = 'private', owner = 'alex' where key = 'ACME'`)
+				r.pass()
+				r.assertPull(1, key, true)
+				r.assertCloseComment(1, repository.body)
+			})
+		}
+	}
+
+	t.Run("an issue of a public project in a private repository", func(t *testing.T) {
+		t.Parallel()
+		r := newRulesRig(t)
+		key := r.seedReason("done")
+		recorded(new(true))(r)
+		r.pass()
+		r.assertPull(1, key, true)
+		r.assertCloseComment(1, doneComment)
+	})
+}
+
+// seedReason has pull request 1 stale by the rule that its issue's status gives, since
+// 2026-01-02T03:04:05Z.
+func (r *rulesRig) seedReason(status string) string {
+	r.t.Helper()
+	since := time.Date(2026, time.January, 2, 4, 4, 5, 0, time.FixedZone("UTC+1", 3600))
+	r.now = since.Add(8 * 24 * time.Hour)
+	key := r.seedClose(1, status, since)
+	if status == "in_progress" {
+		r.priority(key, false)
+	}
+	return key
+}
+
+func (r *rulesRig) assertCloseComment(number int, format string) {
+	r.t.Helper()
+	var id int64
+	must(r.t, r.pool.QueryRow(r.ctx, `select id from pull_request_closes where repo = $1 and number = $2`, testRepo, number).Scan(&id))
+	want := fmt.Sprintf(format, id)
+	for _, req := range r.github.pullRequests(number) {
+		if req.method != http.MethodPost {
+			continue
+		}
+		var comment struct{ Body string }
+		must(r.t, json.Unmarshal([]byte(req.body), &comment))
+		if comment.Body != want {
+			r.t.Errorf("comment body = %q\nwant         = %q", comment.Body, want)
+		}
+	}
 }
 
 func TestANewEntryWhoseCommitReadGitHubFailsToAnswerWaitsWithNoAttempt(t *testing.T) {

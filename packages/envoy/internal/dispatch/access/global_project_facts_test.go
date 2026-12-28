@@ -111,7 +111,7 @@ func TestTheInlineViewerUnderRequestRLSIsTheResolvedViewer(t *testing.T) {
 	readPrivate := func(q store.Queryer) bool {
 		t.Helper()
 		var private bool
-		if err := q.QueryRow(ctx, `select public.dispatch_any_project_private()`).Scan(&private); err != nil {
+		if err := q.QueryRow(ctx, `select public.dispatch_privacy_active()`).Scan(&private); err != nil {
 			t.Fatal(err)
 		}
 		return private
@@ -133,10 +133,10 @@ func TestTheInlineViewerUnderRequestRLSIsTheResolvedViewer(t *testing.T) {
 	}
 	var requestExecutes, limitedExecutes, publicExecutes bool
 	if err := database.Pool.QueryRow(t.Context(), `select
-		has_function_privilege('dispatch_app', 'public.dispatch_any_project_private()', 'EXECUTE'),
-		has_function_privilege('dispatch_row_limited', 'public.dispatch_any_project_private()', 'EXECUTE'),
+		has_function_privilege('dispatch_app', 'public.dispatch_privacy_active()', 'EXECUTE'),
+		has_function_privilege('dispatch_row_limited', 'public.dispatch_privacy_active()', 'EXECUTE'),
 		exists (select from pg_proc p cross join lateral aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) acl
-			where p.oid = 'public.dispatch_any_project_private()'::regprocedure and acl.grantee = 0 and acl.privilege_type = 'EXECUTE')`).
+			where p.oid = 'public.dispatch_privacy_active()'::regprocedure and acl.grantee = 0 and acl.privilege_type = 'EXECUTE')`).
 		Scan(&requestExecutes, &limitedExecutes, &publicExecutes); err != nil {
 		t.Fatal(err)
 	}

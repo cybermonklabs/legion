@@ -5,13 +5,15 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/me/inbox", Auth: authAny, Versions: onlyV2,
-		Sight: sightFiltered,
-		Read:  readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: meInboxAtACut},
+		Sight:      sightFiltered,
+		OwnerRules: []store.OwnerRule{store.OwnerReadsIssueInheritance},
+		Read:       readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: meInboxAtACut},
 		Description: "The caller's whole Inbox (the person scope) in one read: each open ask that waits on them, with " +
 			"its thread, as GET /api/v1/inbox answers it (kind ask); each thread they take part in and each " +
 			"conversation of theirs with an agent, as GET /api/v2/me/threads answers it (kind thread); and the counts " +
@@ -20,7 +22,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"conversations included), needs_you (their sum) and by_type. state is inbox (the default), every thread in " +
 			"the Inbox, or unread; it narrows the thread entries and keeps every ask entry. waiting_on decides whose " +
 			"asks: me (the default), one person's email (400 ASSIGNEE_NOT_ALLOWED where nobody signed in with it), or " +
-			"anyone. type keeps the entries of the types it names (question, decision, approval, thread), and " +
+			"anyone. " + limitedPersonFilterDescription +
+			"type keeps the entries of the types it names (question, decision, approval, thread), and " +
 			"issue=<key> or artifact=<document id> one owner's entries, an agent conversation then in no answer; both " +
 			"are 400 INVALID_QUERY. The answer is a report, not a list: it holds every entry the query keeps, with no " +
 			"limit and no offset. shape is list (the default) or counts, which answers the counts alone, read by " +

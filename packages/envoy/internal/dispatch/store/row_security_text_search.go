@@ -77,7 +77,7 @@ func textSearchSQL(classes RowSecurityList, search textSearch) (string, error) {
 		readable += "\n     and not (" + partlyHiddenStatusComment + ")"
 	}
 	return requestReadSQL(search.function, "condition tsquery, project text, most integer", textSearchArguments,
-		"table ("+strings.Join(returned, ", ")+", rank real)", "", fmt.Sprintf(
+		"table ("+strings.Join(returned, ", ")+", rank real)", "\nset enable_seqscan = off", fmt.Sprintf(
 			`  select %s, case when most is not null then ts_rank_cd(t.search, condition, 32) end as rank
     from public.%s t
    where t.search @@ condition
@@ -89,14 +89,10 @@ func textSearchSQL(classes RowSecurityList, search textSearch) (string, error) {
 }
 
 func beyondOwnProject(table RowSecurityTable, row string) string {
-	var limits []string
-	if table.Reader {
-		limits = append(limits, row+"reader_person is not null")
+	if !table.HasTargets() {
+		return ""
 	}
-	if table.HasTargets() {
-		limits = append(limits, row+"target_owner_required", "not ("+row+"target_project_keys <@ array["+row+table.KeyColumn()+"])")
-	}
-	return strings.Join(limits, " or ")
+	return row + "target_owner_required or not (" + row + "target_project_keys <@ array[" + row + table.KeyColumn() + "])"
 }
 
 func searchTermCountsSQL(classes RowSecurityList) (string, error) {
@@ -104,10 +100,6 @@ func searchTermCountsSQL(classes RowSecurityList) (string, error) {
 	for _, items := range countedSearchTables {
 		filled = append(filled, QuoteLiteral(items.table))
 		table := classes[items.table]
-		beyond := beyondOwnProject(table, "t.")
-		if beyond == "" {
-			continue
-		}
 		predicate, err := RowSecurityPredicate(classes, items.table, "t", requestRowViewer)
 		if err != nil {
 			return "", err
@@ -119,7 +111,9 @@ func searchTermCountsSQL(classes RowSecurityList) (string, error) {
        and t.%s = project
        and %s = project`, QuoteLiteral(items.kind), items.id, whole, items.table, held, table.KeyColumn(), items.project)
 		}
-		hidden = append(hidden, read(true, "("+beyond+")\n       and ("+predicate+") is not true"))
+		if beyond := beyondOwnProject(table, "t."); beyond != "" {
+			hidden = append(hidden, read(true, "("+beyond+")\n       and ("+predicate+") is not true"))
+		}
 		if items.table == "comments" {
 			hidden = append(hidden, read(false, partlyHiddenStatusComment+"\n       and ("+predicate+")"))
 		}
@@ -138,21 +132,23 @@ func searchTermCountsSQL(classes RowSecurityList) (string, error) {
 %[1]s
   ), queued as materialized (
     select distinct on (q.kind, coalesce(q.item_id::text, q.issue_key, q.artifact_id::text))
-           q.kind, coalesce(q.item_id::text, q.issue_key, q.artifact_id::text) as id, q.old_search,
+           q.kind, coalesce(q.item_id::text, q.issue_key, q.artifact_id::text) as id, q.id as entry,
            (%[2]s) as readable
       from public.search_term_queue q
      where coalesce((select i.project_key from public.issues i where i.key = q.issue_key),
              (select a.project_key from public.artifacts a where a.id = q.artifact_id and (q.kind <> 'document' or a.kind = 'doc'))) = project
      order by q.kind, coalesce(q.item_id::text, q.issue_key, q.artifact_id::text), q.id
   ), taken as materialized (
-    select case when q.id is null then h.search else q.old_search end as search,
-           q.id is null or q.old_search is not null as counted, coalesce(h.whole, true) as whole
-      from hidden h full join queued q on q.kind = h.kind and q.id = h.id
-     where h.id is not null or q.readable is not true
+    select case when k.entry is null then k.search else held.old_search end as search,
+           k.entry is null or held.old_search is not null as counted, k.whole
+      from (select h.search, coalesce(h.whole, true) as whole, q.entry
+              from hidden h full join queued q on q.kind = h.kind and q.id = h.id
+             where h.id is not null or q.readable is not true) k
+      left join public.search_term_queue held on held.id = k.entry
   ), given as (
     select u.lexeme, count(*) as n
       from taken k cross join lateral unnest(k.search) u
-     where u.lexeme = any(words)
+      join (select distinct word from unnest(words) word) asked on asked.word = u.lexeme
      group by u.lexeme
   )
   select w.word, greatest(s.ndoc - coalesce(g.n, 0), 0)::integer,
@@ -168,15 +164,9 @@ func searchTermCountsSQL(classes RowSecurityList) (string, error) {
 			strings.Join(hidden, "\n    union all\n"), queued, totals, strings.Join(filled, ", "), len(filled))), nil
 }
 
-func everySearchItemReadableSQL(classes RowSecurityList) string {
-	body := `  select not (select public.dispatch_any_project_private())
-     and not exists (select from public.people p where p.member_kind = 'restricted')`
-	for _, items := range countedSearchTables {
-		if classes[items.table].Reader {
-			body += "\n     and not exists (select from public." + items.table + " t where t.reader_person is not null)"
-		}
-	}
-	return requestReadSQL("dispatch_every_search_item_readable", "", "", "boolean", "", body)
+func everySearchItemReadableSQL() string {
+	return requestReadSQL("dispatch_every_search_item_readable", "", "", "boolean", "", `  select not (select public.dispatch_privacy_active())
+     and not exists (select from public.people p where p.member_kind = 'restricted')`)
 }
 
 // RowSecurityTextSearchSQL renders the owner-run functions that search a text index for a request, and those that count
@@ -196,7 +186,7 @@ func RowSecurityTextSearchSQL(classes RowSecurityList) (string, error) {
 		return "", err
 	}
 	sql.WriteString(counts)
-	sql.WriteString(everySearchItemReadableSQL(classes))
+	sql.WriteString(everySearchItemReadableSQL())
 	return sql.String(), nil
 }
 
@@ -213,12 +203,15 @@ func RowSecurityTextSearchDownSQL() string {
 // RowSecurityBeyondProjectIndexSQL renders the partial index of the rows that the project's own readers may not all
 // read, which the word counts read in place of the whole table, and its down file.
 func RowSecurityBeyondProjectIndexSQL(classes RowSecurityList, name string) (up, down string, err error) {
+	return beyondProjectIndexSQL(classes, name, name+"_beyond_project")
+}
+
+func beyondProjectIndexSQL(classes RowSecurityList, name, index string) (up, down string, err error) {
 	table := classes[name]
 	beyond := beyondOwnProject(table, "")
 	if beyond == "" {
 		return "", "", fmt.Errorf("row security: %q has no row beyond its own project", name)
 	}
-	index := name + "_beyond_project"
 	up = fmt.Sprintf("-- pgmigrate:non-transactional\ncreate index concurrently if not exists %s\n    on public.%s (%s) where %s;\n",
 		index, name, table.KeyColumn(), beyond)
 	return up, "drop index concurrently if exists public." + index + ";\n", nil

@@ -56,7 +56,7 @@ func (h *deliveryHub) Subscribe(conn deliveryLiveConn, frame deliverySubscriptio
 		conn.Send(*refusal)
 		return false
 	}
-	spec.forReader(frame.Caller, frame.readerEpoch)
+	spec.forReader(frame.Caller)
 	var held *DeliveryLiveRevs
 	if frame.Resume != nil {
 		seq, err := strconv.ParseInt(frame.Resume.Seq, 10, 64)
@@ -106,9 +106,11 @@ func (h *deliveryHub) Subscribe(conn deliveryLiveConn, frame deliverySubscriptio
 	view.subs[sub] = struct{}{}
 	subs[frame.Sub] = sub
 	switch {
-	case view.body != nil && !view.dirty && !view.computing:
+	case view.answers():
 		h.answerLocked(g, sub)
 	case view.computing || view.dirty:
+		// A dirty view without a present reader has no wake of its own, and this subscriber can be its reader.
+		signal(g.wakeWork)
 	default:
 		h.markDirtyLocked(g, view, now, deliveryCauseSubscribe)
 	}
@@ -232,6 +234,7 @@ type deliveryView struct {
 	pipe                  pipelinePopulation
 	readFrom              time.Time
 	body                  *deliveryLiveEncoded
+	bodyReader            string
 	seq                   int64
 	readingSeq            int64
 	changedAt             *time.Time
@@ -251,20 +254,21 @@ type deliverySub struct {
 	needsVerdict  bool
 	told          bool
 	readerEpoch   <-chan struct{}
+	rereadAt      time.Time
+	snapshotEpoch <-chan struct{}
 }
 
 type deliveryLiveSpec struct {
-	kind        string
-	preset      int
-	from, to    time.Time
-	query       url.Values
-	at          *time.Time
-	project     string
-	visible     []string
-	issue       string
-	key         string
-	reader      *model.Actor
-	readerEpoch <-chan struct{}
+	kind     string
+	preset   int
+	from, to time.Time
+	query    url.Values
+	at       *time.Time
+	project  string
+	visible  []string
+	issue    string
+	key      string
+	reader   *model.Actor
 }
 
 func (spec *deliveryLiveSpec) seenBy(visible []string) *LiveError {
@@ -276,13 +280,36 @@ func (spec *deliveryLiveSpec) seenBy(visible []string) *LiveError {
 	return nil
 }
 
-func (spec *deliveryLiveSpec) forReader(reader model.Actor, epoch <-chan struct{}) {
+func (spec *deliveryLiveSpec) forReader(reader model.Actor) {
 	spec.key, _, _ = strings.Cut(spec.key, "\x00")
-	spec.reader, spec.readerEpoch = &reader, epoch
+	spec.reader = &reader
 	if reader.Viewer == nil || viewerSeesEveryRow(*reader.Viewer) {
 		return
 	}
 	spec.key += "\x00" + socketViewerKey(*reader.Viewer)
+}
+
+func (spec deliveryLiveSpec) readerKey() string {
+	_, key, _ := strings.Cut(spec.key, "\x00")
+	return key
+}
+
+// answers reports whether a subscriber can be sent the view's body as it is. The hub resolves a reader again for each
+// read, so a body that was read while access changed can be of another access than the view's.
+func (view *deliveryView) answers() bool {
+	return view.body != nil && !view.dirty && !view.computing && view.bodyReader == view.spec.readerKey()
+}
+
+// presentReader answers a subscriber whose access was read in an epoch that still lasts, for whom the view may be made.
+// A view with no such subscriber is not due, so the worker reads its readers again first: a view made for an access that
+// has ended is refused by its sockets and asked for again, and two such views would keep the worker busy for ever.
+func (view *deliveryView) presentReader() *deliverySub {
+	for sub := range view.subs {
+		if !epochEnded(sub.readerEpoch) {
+			return sub
+		}
+	}
+	return nil
 }
 
 type legionSubCheck struct {
@@ -343,7 +370,7 @@ func (h *deliveryHub) moveLegionSubLocked(g *hubGeneration, sub *deliverySub, vi
 	_ = spec.seenBy(viewer.Sees)
 	reader := sub.caller
 	reader.Viewer = &viewer
-	spec.forReader(reader, nil)
+	spec.forReader(reader)
 	g.leaveLocked(sub)
 	view := g.views[spec.key]
 	if view == nil {
@@ -354,7 +381,7 @@ func (h *deliveryHub) moveLegionSubLocked(g *hubGeneration, sub *deliverySub, vi
 	view.subs[moved] = struct{}{}
 	g.conns[sub.conn][sub.id] = moved
 	switch {
-	case view.body != nil && !view.dirty && !view.computing:
+	case view.answers():
 		h.answerLocked(g, moved)
 	case view.computing || view.dirty:
 	default:

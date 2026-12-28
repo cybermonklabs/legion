@@ -1,7 +1,6 @@
 package store
 
 import (
-	"io/fs"
 	"maps"
 	"slices"
 	"testing"
@@ -33,11 +32,7 @@ func TestDeliveryRowSecurityMigrationMatchesRegistry(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			held, err := fs.ReadFile(Migrations(), stage.path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			requireStageMigration(t, stage.path, string(held), rendered)
+			matchContentMigration(t, stage.path, rendered)
 		})
 	}
 }
@@ -141,45 +136,14 @@ func TestDeliveryRowSecurityServerTablesRefuseRequestReadsAndWrites(t *testing.T
 	relationshipSeed(t, database, names)
 	for _, name := range names {
 		t.Run(name, func(t *testing.T) {
-			relation := pgx.Identifier{"public", name}.Sanitize()
-			var row []byte
-			var first string
-			var privileges bool
-			if err := database.Pool.QueryRow(t.Context(), `select to_jsonb(t),
-				(select attname::text from pg_attribute where attrelid = $1::regclass and attnum > 0 and not attisdropped order by attnum limit 1),
-				has_table_privilege('dispatch_app', $1, 'SELECT') and has_table_privilege('dispatch_app', $1, 'INSERT')
-				and has_table_privilege('dispatch_app', $1, 'UPDATE') and has_table_privilege('dispatch_app', $1, 'DELETE')
-				from `+relation+` t limit 1`, "public."+name).Scan(&row, &first, &privileges); err != nil {
-				t.Fatal(err)
-			}
-			if !privileges {
-				t.Fatal("the request role lacks table privileges, so a refusal would not prove row security")
-			}
 			for _, viewer := range []relationshipPolicyCase{
 				{name: "full", person: "reader", open: true},
 				{name: "limited", person: "party"},
 				{name: "unset", unset: true},
 			} {
 				t.Run(viewer.name, func(t *testing.T) {
-					tx := relationshipProbeTransaction(t, database)
-					relationshipSetViewer(t, tx, viewer)
-					var count int
-					if err := tx.QueryRow(t.Context(), `select count(*) from `+relation).Scan(&count); err != nil || count != 0 {
-						t.Fatalf("request read %d rows, want none: %v", count, err)
-					}
-					column := pgx.Identifier{first}.Sanitize()
-					for _, statement := range []string{
-						`update ` + relation + ` set ` + column + ` = ` + column,
-						`delete from ` + relation,
-					} {
-						tag, err := tx.Exec(t.Context(), statement)
-						if err != nil || tag.RowsAffected() != 0 {
-							t.Fatalf("request write affected %d rows, want none: %v", tag.RowsAffected(), err)
-						}
-					}
-					_, err := tx.Exec(t.Context(), `insert into `+relation+` overriding system value select * from jsonb_populate_record(null::`+relation+`, $1::jsonb)`, row)
-					if !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
-						t.Fatalf("request insert answered %v, want SQLSTATE 42501", err)
+					for _, fault := range serverTableFaults(t, relationshipProbeTransaction(t, database), name, viewer) {
+						t.Error(fault)
 					}
 				})
 			}
@@ -323,11 +287,13 @@ func TestDeliveryMaintenanceTriggersKeepRequestWritesAndPrivateStorage(t *testin
 					} else if err != nil {
 						t.Fatalf("permitted source write failed: %v", err)
 					}
+					requireClosedToRequest(t, tx, test.destination)
+					graphRelationshipExec(t, tx, `reset role; grant select on public.`+test.destination+` to dispatch_app; set local role dispatch_app`)
 					var role string
 					var rows int
 					if err := tx.QueryRow(t.Context(), `select current_user::text, (select count(*) from public.`+
 						test.destination+`)`).Scan(&role, &rows); err != nil || role != RequestRole || rows != 0 {
-						t.Fatalf("request after maintenance: role=%q rows=%d error=%v", role, rows, err)
+						t.Fatalf("request after maintenance, given the right: role=%q rows=%d error=%v", role, rows, err)
 					}
 					graphRelationshipExec(t, tx, `reset role`)
 					if err := tx.QueryRow(t.Context(), `select count(*) from public.`+test.destination).Scan(&rows); err != nil || rows != before+1 {

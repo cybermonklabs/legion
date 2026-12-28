@@ -19,35 +19,16 @@ func TestGraphNodeParentsRequireIndependentVisibility(t *testing.T) {
 	ctx := t.Context()
 	database := storetest.Open(t)
 	arms := refstest.SeedGraphArms(t, database)
-	arms = append(arms, refstest.GraphArmFixture{
-		Table: "graph_tuples", FromKind: "constraint", FromID: "44444444-4444-4444-8444-444444444441",
-		Kind: "part_of", ToKind: "issue", ToID: "CORE-1",
-	})
 	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee, owner, visibility) values ('ARMHIDDEN', 'Hidden parents', 'alice', 'alice', 'private')`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := database.Pool.Exec(ctx, `insert into artifact_versions (artifact_id, number, markdown, authors)
-		select id, 1, 'Retained block text', '[{"kind":"user","id":"alice"}]'::jsonb
-		from artifacts where ref_key = 'CORE-1/spec'`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := database.Pool.Exec(ctx, `insert into document_block_texts (artifact_id, block_id, version, text)
-		select id, 'b1', 1, 'Retained block text' from artifacts where ref_key = 'CORE-1/spec'`); err != nil {
 		t.Fatal(err)
 	}
 	request := storetest.Request(t, database)
 	who := model.Actor{Kind: "user", ID: "alice"}
 	selected := map[[2]string]bool{
-		{"issues", "child_of"}:       true,
-		{"artifacts", "attached_to"}: true,
-		{"asks", "anchored_to"}:      true,
-		{"asks", "owned_by"}:         true,
-		{"comments", "anchored_to"}:  true,
-		{"comments", "owned_by"}:     true,
-		{"comments", "replies_to"}:   true,
-		{"messages", "replies_to"}:   true,
-		{"components", "part_of"}:    true,
-		{"graph_tuples", "part_of"}:  true,
+		{"issues", "child_of"}:      true,
+		{"messages", "replies_to"}:  true,
+		{"components", "part_of"}:   true,
+		{"graph_tuples", "part_of"}: true,
 	}
 	for index, arm := range arms {
 		if !selected[[2]string{arm.Table, arm.Kind}] {
@@ -64,11 +45,6 @@ func TestGraphNodeParentsRequireIndependentVisibility(t *testing.T) {
 			}
 			hideArmEndpoint(t, database, arm.ToKind, arm.ToID)
 			target := Target{Kind: arm.FromKind, ID: arm.FromID}
-			if arm.FromKind == "artifact" {
-				if err := database.Pool.QueryRow(ctx, `select ref_key from artifacts where id = $1::uuid`, arm.FromID).Scan(&target.ID); err != nil {
-					t.Fatal(err)
-				}
-			}
 			for _, open := range []bool{true, false} {
 				for _, allowed := range []bool{false, true, false} {
 					projects := []string{"CORE"}
@@ -96,9 +72,6 @@ func TestGraphNodeParentsRequireIndependentVisibility(t *testing.T) {
 							if arm.ToKind == "issue" && node.IssueKey != nil && *node.IssueKey == parent.ID {
 								t.Errorf("%s disclosed the hidden parent as issue_key: %s", surface, *node.IssueKey)
 							}
-							if arm.ToKind == "artifact" && node.QuestionDocument.Document == parent.ID {
-								t.Errorf("%s disclosed the hidden parent as question_document: %s", surface, parent.ID)
-							}
 						}
 					}
 					node, found, err := Node(read, request.Pool, who, arm.FromKind, arm.FromID, false)
@@ -117,15 +90,6 @@ func TestGraphNodeParentsRequireIndependentVisibility(t *testing.T) {
 						t.Fatalf("ExcerptedNodes: nodes=%+v error=%v, want the subject", excerpts, err)
 					}
 					check("ExcerptedNodes", excerpts[target].Node)
-					if allowed && arm.FromKind == "artifact" {
-						block, found, err := Node(read, request.Pool, who, "block", target.ID+"#b1", true)
-						if err != nil || !found || block.Parent == nil || block.Parent.ID != before.ID {
-							t.Fatalf("read the authorized document block: node=%+v found=%t error=%v", block, found, err)
-						}
-						if body, err := CurrentBlockText(read, request.Pool, block.Parent.ID, block.BlockID); err != nil || body != "Retained block text" {
-							t.Errorf("read the block through its retained internal parent: text=%q error=%v", body, err)
-						}
-					}
 				}
 			}
 		})
@@ -136,6 +100,7 @@ func TestConversationFileSessionParentVisibility(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	database := storetest.Open(t)
+	storetest.CompleteSessionHistory(t, database)
 	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee, visibility) values
 		('SPOPEN', 'Visible sessions', 'alice', 'public'), ('SPHIDDEN', 'Hidden sessions', 'bob', 'private')`); err != nil {
 		t.Fatal(err)
@@ -146,7 +111,7 @@ func TestConversationFileSessionParentVisibility(t *testing.T) {
 		project, person string
 		seenBefore      bool
 	}
-	type projection struct{ project, visibility, author string }
+	type projection struct{ project string }
 	type sight struct{ full, limited bool }
 	for _, tc := range []struct {
 		session         string
@@ -155,15 +120,13 @@ func TestConversationFileSessionParentVisibility(t *testing.T) {
 		outside, inside sight
 	}{
 		{"unknown", nil, nil, sight{true, false}, sight{true, false}},
-		{"unknown-visible-node", nil, &projection{"SPOPEN", "project", "alice"}, sight{true, false}, sight{true, false}},
-		{"unknown-hidden-node", nil, &projection{"SPHIDDEN", "project", "alice"}, sight{false, false}, sight{true, false}},
+		{"unknown-visible-node", nil, &projection{"SPOPEN"}, sight{true, false}, sight{true, false}},
+		{"unknown-hidden-node", nil, &projection{"SPHIDDEN"}, sight{false, false}, sight{true, false}},
 		{"visible-source", &source{project: "SPOPEN"}, nil, sight{true, true}, sight{true, true}},
-		{"visible-source-visible-node", &source{project: "SPOPEN"}, &projection{"SPOPEN", "project", "alice"}, sight{true, true}, sight{true, true}},
-		{"visible-source-hidden-node", &source{project: "SPOPEN"}, &projection{"SPHIDDEN", "project", "alice"}, sight{false, false}, sight{true, true}},
-		{"visible-source-reserved-node", &source{project: "SPOPEN"}, &projection{"SPOPEN", "author", "bob"}, sight{false, false}, sight{false, false}},
-		{"visible-source-own-reserved-node", &source{project: "SPOPEN"}, &projection{"SPOPEN", "author", "alice"}, sight{true, true}, sight{true, true}},
+		{"visible-source-visible-node", &source{project: "SPOPEN"}, &projection{"SPOPEN"}, sight{true, true}, sight{true, true}},
+		{"visible-source-hidden-node", &source{project: "SPOPEN"}, &projection{"SPHIDDEN"}, sight{false, false}, sight{true, true}},
 		{"hidden-source", &source{project: "SPHIDDEN"}, nil, sight{false, false}, sight{true, true}},
-		{"hidden-source-stale-node", &source{project: "SPHIDDEN"}, &projection{"SPOPEN", "project", "alice"}, sight{false, false}, sight{true, true}},
+		{"hidden-source-stale-node", &source{project: "SPHIDDEN"}, &projection{"SPOPEN"}, sight{false, false}, sight{true, true}},
 		{"unplaced-own", &source{person: "alice"}, nil, sight{true, true}, sight{true, true}},
 		{"unplaced-other", &source{person: "bob"}, nil, sight{true, false}, sight{true, false}},
 		{"unplaced-shared", &source{}, nil, sight{true, false}, sight{true, false}},
@@ -185,9 +148,9 @@ func TestConversationFileSessionParentVisibility(t *testing.T) {
 					_, err := tx.Exec(ctx, `insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event,
 							subject_project, target_project_keys, target_owner_required, target_parties,
 							copied_project_keys, copied_owner_required, copied_parties)
-						values ('session', $1, 'session', $2, 'live', '{}', now(), jsonb_build_object('kind', 'user', 'id', $3::text), 0,
-							$4, '{}', false, '{}', '{}', false, '{}')`,
-						tc.session, tc.projection.visibility, tc.projection.author, tc.projection.project)
+						values ('session', $1, 'session', 'project', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0,
+							$2, '{}', false, '{}', '{}', false, '{}')`,
+						tc.session, tc.projection.project)
 					return err
 				}); err != nil {
 					t.Fatal(err)

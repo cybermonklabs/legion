@@ -15,8 +15,10 @@ import (
 
 	"github.com/google/uuid"
 	gws "github.com/gorilla/websocket"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -35,6 +37,11 @@ func seedIssueWriteProjects(t *testing.T, database *store.Store) {
 func seedIssueWriteRow(t *testing.T, database *store.Store, key, parent, status, rank string, priority *int) {
 	t.Helper()
 	project, _, _ := strings.Cut(key, "-")
+	seedIssueWriteRowIn(t, database, project, key, parent, status, rank, priority)
+}
+
+func seedIssueWriteRowIn(t *testing.T, database *store.Store, project, key, parent, status, rank string, priority *int) {
+	t.Helper()
 	seedExec(t, database, "seed issue write row", `insert into issues
 		(key, project_key, number, title, parent_key, status, closed_at, priority, rank, created_by)
 		values ($1, $2, substring($1 from '[0-9]+$')::integer, $1, nullif($3, ''), $4,
@@ -556,8 +563,35 @@ func TestIssueOwnerOperationsPreserveHiddenChecksAndEffects(t *testing.T) {
 				if err := database.Pool.QueryRow(t.Context(), `select count(*) from issues where key in ('PUB-1', 'PRIV-1') and status = 'in_progress' and closed_at is null`).Scan(&open); err != nil || open != 2 {
 					t.Fatalf("reopen changed %d issues, want both: %v", open, err)
 				}
+				var events int
+				if err := database.Pool.QueryRow(t.Context(), `select count(*) from events where issue_key = 'PRIV-1'`).Scan(&events); err != nil || events == 0 {
+					t.Fatalf("the hidden parent holds %d events, want its reopening: %v", events, err)
+				}
+				requireTaken(t, "rename the reopened issue", issueWriteRequest(t, mounted, "bob", http.MethodPatch, "/api/v1/issues/PUB-1", map[string]any{"title": "Renamed under a hidden parent"}), http.StatusOK)
 			}
+			requireIssueSideTables(t, database)
 		})
+	}
+}
+
+// requireIssueSideTables holds the tables that triggers keep beside issues to what the issues and
+// their events say, whoever wrote them.
+func requireIssueSideTables(t *testing.T, database *store.Store) {
+	t.Helper()
+	var stale string
+	if err := database.Pool.QueryRow(t.Context(), `select coalesce(string_agg(i.key || ' ' || wrong.held, ', ' order by i.key, wrong.held), '')
+		from issues i cross join lateral (
+			select 'newest event' as held where (select l.last_event_id from issue_last_event l where l.key = i.key)
+				is distinct from (select max(e.id) from events e where e.issue_key = i.key)
+			union all
+			select 'folded title' where (select f.title_folded from issue_folds f where f.key = i.key) is distinct from issue_fold(i.title)
+			union all
+			select 'place among the issues with no event' where exists (select 1 from issues_never_appended n where n.key = i.key) <> (i.last_seq = 0)
+		) wrong`).Scan(&stale); err != nil {
+		t.Fatalf("read the tables kept beside issues: %v", err)
+	}
+	if stale != "" {
+		t.Errorf("the write left these stale: %s", stale)
 	}
 }
 
@@ -695,12 +729,44 @@ func TestIssueWriterVisibilityDoesNotChangeStoredInheritance(t *testing.T) {
 	}
 }
 
+// changesNamed counts the events of an answer that name each field as changed.
+func changesNamed(t *testing.T, body []byte) map[string]int {
+	t.Helper()
+	var answer any
+	if err := json.Unmarshal(body, &answer); err != nil {
+		t.Fatalf("decode %s: %v", body, err)
+	}
+	named := map[string]int{}
+	var walk func(value any)
+	walk = func(value any) {
+		switch value := value.(type) {
+		case []any:
+			for _, member := range value {
+				walk(member)
+			}
+		case map[string]any:
+			if fields, listed := value["changed"].([]any); listed {
+				for _, field := range fields {
+					if name, text := field.(string); text {
+						named[name]++
+					}
+				}
+			}
+			for _, member := range value {
+				walk(member)
+			}
+		}
+	}
+	walk(answer)
+	return named
+}
+
 func TestALimitedMembersSaveKeepsThePrioritiesItDoesNotSee(t *testing.T) {
 	t.Parallel()
 	f := newAccessFixture(t, testServerOptions{})
 	f.project(t, "ADVSAVE")
 	seedMember(t, f.database, f.deps, accessRestricted, "restricted", "ADVSAVE")
-	goals := []string{"goal-above", "goal-first", "goal-second"}
+	goals := []string{"goal-above", "goal-first", "goal-second", "goal-third"}
 	for _, goal := range goals {
 		createTestPriority(t, f.handler, map[string]any{"id": goal, "title": "Title of " + goal}, accessOwner)
 	}
@@ -722,7 +788,7 @@ func TestALimitedMembersSaveKeepsThePrioritiesItDoesNotSee(t *testing.T) {
 	}
 	for _, version := range []string{"v1", "v2"} {
 		t.Run(version, func(t *testing.T) {
-			issue := create(t, "Work saved on "+version, map[string]any{"parent": parent, "advances": goals[1:]})
+			issue := create(t, "Work saved on "+version, map[string]any{"parent": parent, "advances": goals[1:3]})
 			path := "/api/" + version + "/issues/" + issue
 			read := func(t *testing.T, login string) model.Issue {
 				t.Helper()
@@ -731,8 +797,8 @@ func TestALimitedMembersSaveKeepsThePrioritiesItDoesNotSee(t *testing.T) {
 				return decodeBody[model.Issue](t, response)
 			}
 			before := read(t, accessRestricted)
-			if len(before.Advances) != 0 {
-				t.Fatalf("the limited member reads the priorities %v, want none", advanceEntries(before.Advances))
+			if len(before.Advances) != 0 || before.AdvancesRevision != 0 {
+				t.Fatalf("the limited member reads the priorities %v at revision %d, want none at 0", advanceEntries(before.Advances), before.AdvancesRevision)
 			}
 			renamed := "Renamed on " + version
 			saved := f.send(t, http.MethodPatch, path, map[string]any{
@@ -751,12 +817,58 @@ func TestALimitedMembersSaveKeepsThePrioritiesItDoesNotSee(t *testing.T) {
 					}
 				}
 			}
+			for what, target := range map[string]string{"the whole list": "", "a page of the list": "&limit=20"} {
+				listed := f.send(t, http.MethodGet, "/api/"+version+"/issues?project=ADVSAVE"+target, nil, accessRestricted)
+				requireTaken(t, "read "+what, listed, http.StatusOK)
+				requirePriorities(t, what, listed.Body.Bytes(), false)
+			}
+			if got := standing(t, f.database.Pool, issue); !slices.Equal(got, goals[1:3]) {
+				t.Errorf("after the limited member's first save the issue states %v, want %v", got, goals[1:3])
+			}
+			named := changesNamed(t, events.Body.Bytes())["advances"]
+			changed := f.send(t, http.MethodPatch, path, map[string]any{"advances": goals[1:]}, accessOwner)
+			requireTaken(t, "advance one more priority as the owner", changed, http.StatusOK)
+			events = f.send(t, http.MethodGet, path+"/events", nil, accessRestricted)
+			requireTaken(t, "read the change's event as the limited member", events, http.StatusOK)
+			if body := events.Body.String(); changesNamed(t, events.Body.Bytes())["advances"] != named+1 || strings.Contains(body, "goal-") {
+				t.Errorf("the limited member's events show no change of advances, or name a priority: %s", body)
+			}
+
+			// The next save is a plan's, which keeps what it changed for its reader and its undo.
+			renamed += " again"
+			answered := decodeBody[model.Issue](t, changed)
+			var kept *goingplan.Effect
+			plan := &goingRouteMutation{item: issue, fields: []string{"title", "advances"}, sequence: &answered.LastSeq,
+				keep: func(_ context.Context, _ pgx.Tx, effect *goingplan.Effect, _ int) error {
+					kept = effect
+					return nil
+				}}
+			request := newDispatchRequest(t, http.MethodPatch, path, map[string]any{
+				"title": renamed, "advances": []string{}, "advances_revision": before.AdvancesRevision,
+			}, accessRestricted)
+			again := httptest.NewRecorder()
+			f.handler.ServeHTTP(again, request.WithContext(context.WithValue(request.Context(), goingMutationKey{}, plan)))
+			requireTaken(t, "save the issue over a change of its priorities since the limited member read it", again, http.StatusOK)
+			if kept == nil || !slices.Equal(kept.Fields, []string{"title"}) || strings.Contains(string(goingValue(kept)), "goal-") {
+				t.Errorf("the plan keeps the effect %s, want a change of the title that names no priority", goingValue(kept))
+			}
 			after := read(t, accessOwner)
-			if got, want := advanceEntries(after.Advances), []string{"goal-above inherited", "goal-first own", "goal-second own"}; !slices.Equal(got, want) {
-				t.Errorf("after the limited member's save the issue advances %v, want %v", got, want)
+			if got, want := advanceEntries(after.Advances), []string{"goal-above inherited", "goal-first own", "goal-second own", "goal-third own"}; !slices.Equal(got, want) {
+				t.Errorf("after the limited member's saves the issue advances %v, want %v", got, want)
 			}
 			if got := standing(t, f.database.Pool, issue); !slices.Equal(got, goals[1:]) {
-				t.Errorf("after the limited member's save the issue states %v, want %v", got, goals[1:])
+				t.Errorf("after the limited member's saves the issue states %v, want %v", got, goals[1:])
+			}
+			promoted := "promoted-" + version + "@example.com"
+			seedMember(t, f.database, f.deps, promoted, "restricted", "ADVSAVE")
+			carried := read(t, promoted).AdvancesRevision
+			seedMember(t, f.database, f.deps, promoted, "full", "")
+			refused := f.send(t, http.MethodPatch, path, map[string]any{"advances": []string{}, "advances_revision": carried}, promoted)
+			if refused.Code != http.StatusConflict || !strings.Contains(refused.Body.String(), "ADVANCES_REVISION") {
+				t.Errorf("a save read as a limited member and sent as a full one answers %d %s, want the 409 of its revision", refused.Code, refused.Body)
+			}
+			if got := standing(t, f.database.Pool, issue); !slices.Equal(got, goals[1:]) {
+				t.Errorf("after the refused save the issue states %v, want %v", got, goals[1:])
 			}
 
 			tx, err := f.database.Pool.Begin(t.Context())
@@ -770,6 +882,15 @@ func TestALimitedMembersSaveKeepsThePrioritiesItDoesNotSee(t *testing.T) {
 			}
 			if got := standing(t, tx, issue); len(got) != 0 {
 				t.Errorf("control, a save that retracts by the stored list leaves %v, want nothing", got)
+			}
+			if err := plan.keepIssue(t.Context(), nil, "field", after, before, http.StatusOK); err != nil {
+				t.Fatalf("control, keep the effect of the owner's read against the member's: %v", err)
+			}
+			if kept == nil || !slices.Contains(kept.Fields, "advances") || !strings.Contains(string(goingValue(kept)), goals[1]) {
+				t.Errorf("control, a plan that compares the owner's read keeps %+v, want a change of advances that names %s", kept, goals[1])
+			}
+			if err := refuseAdvancesRevision(nil, after.AdvancesRevision, &before.AdvancesRevision, nil); err == nil {
+				t.Errorf("control, a comparison of the limited member's revision %d with the issue's %d passes, want a refusal", before.AdvancesRevision, after.AdvancesRevision)
 			}
 		})
 	}
@@ -996,6 +1117,34 @@ func TestListedIssueCloseKeepsItsAdmittedPrechecks(t *testing.T) {
 	requireTaken(t, "listed close does not widen ordinary reads", read, http.StatusNotFound)
 }
 
+func TestAListedCloseReadsTheChecksThatItsWriteConfirms(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, resultsGitHubOptions(t, map[string]bool{closeCheckRepo: true}, nil, "main",
+		func(string, string) (int, string) { return http.StatusOK, "diverged" }))
+	seedMember(t, rig.database, rig.deps, unlistedPerson, "full", "")
+	setDefaultRepository(t, rig.handler, privateTestProject, closeCheckRepo)
+	unpassed := rig.issue(t, privateTestProject, "A merged listed issue with no result", nil)
+	passed := rig.issue(t, privateTestProject, "A merged listed issue whose check passes", nil)
+	for _, key := range []string{unpassed, passed} {
+		closeCheckDocument(t, rig.handler, key, ciCheckBlock("k1", ciCheckOrdinary))
+	}
+	closeCheckStoredMerge(t, rig.database, unpassed)
+	writePullRequestHeads(t, rig.database, pullRequestHead{
+		repo: closeCheckRepo, number: 13, state: "merged", issue: passed, mergedAt: &mergedHeadsAt,
+	})
+	closeCheckResult(t, rig.handler, passed, "k1", "pass", fmt.Sprintf("%040d", 13))
+	rig.makePrivate(t)
+	token := rig.namingTokenOf(unlistedPerson)
+	closeIt := func(key string) *httptest.ResponseRecorder {
+		return rig.send(t, token, http.MethodPatch, "/api/v1/issues/"+key,
+			map[string]any{"status": "done", "actor": model.Actor{Kind: "session", ID: brokerTestSession}})
+	}
+	closeCheckRefusal(t, closeIt(unpassed), http.StatusConflict, closeCheckNotPassing, "k1 (no, no_result)")
+	closeCheckStatus(t, rig.database, unpassed, "triage", false)
+	requireTaken(t, "close the issue whose check passes", closeIt(passed), http.StatusOK)
+	closeCheckStatus(t, rig.database, passed, "done", true)
+}
+
 func TestHiddenIssueEdgesRemainInEventsAndLeaveProjectedChangeAnswers(t *testing.T) {
 	database := storetest.Open(t)
 	seedIssueWriteProjects(t, database)
@@ -1014,20 +1163,76 @@ func TestHiddenIssueEdgesRemainInEventsAndLeaveProjectedChangeAnswers(t *testing
 		!slices.ContainsFunc(payload.ReferencesChanged, func(ref model.ChangedReference) bool { return ref.Kind == "issue" && ref.ID == "PRIV-1" }) {
 		t.Fatalf("stored issue event lost full hidden edges: %+v", payload)
 	}
+	beforeRemoval := issueBoundaryRevisionOf(t, database, "PUB-1")
 	removed := issueWriteRequest(t, mounted, "bob", http.MethodPatch, "/api/v1/issues/PUB-1",
 		map[string]any{"needs_remove": []string{"PRIV-1"}})
-	requireTaken(t, "remove a held hidden blocker", removed, http.StatusOK)
+	requireTaken(t, "ignore a guessed hidden blocker removal", removed, http.StatusOK)
 	change := decodeBody[issuePatchAnswer](t, removed)
 	if change.NeedsChange == nil || len(change.NeedsChange.Removed) != 0 || strings.Contains(removed.Body.String(), "PRIV-1") {
 		t.Fatalf("needs-change answer exposed a hidden key: %s", removed.Body)
 	}
 	var count int
-	if err := database.Pool.QueryRow(t.Context(), `select count(*) from issue_links where issue_key = 'PUB-1'`).Scan(&count); err != nil || count != 0 {
-		t.Fatalf("hidden blocker removal left %d links: %v", count, err)
+	if err := database.Pool.QueryRow(t.Context(), `select count(*) from issue_links where issue_key = 'PUB-1'`).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("hidden blocker removal left %d links, want the held link: %v", count, err)
+	}
+	if afterRemoval := issueBoundaryRevisionOf(t, database, "PUB-1"); afterRemoval != beforeRemoval {
+		t.Fatalf("hidden-only removal changed the issue or its events: before %+v, after %+v", beforeRemoval, afterRemoval)
 	}
 	detached := issueWriteRequest(t, mounted, "bob", http.MethodPatch, "/api/v1/issues/PUB-1", map[string]any{"parent": nil})
 	requireTaken(t, "detach from a hidden parent", detached, http.StatusOK)
 	if err := database.Pool.QueryRow(t.Context(), `select count(*) from events where issue_key = 'PRIV-1' and type = 'child.removed'`).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("hidden parent has %d removal events, want 1: %v", count, err)
 	}
+}
+
+func TestAParentTooDeepRefusalCountsNoUnseenIssue(t *testing.T) {
+	database := storetest.Open(t)
+	seedIssueWriteProjects(t, database)
+	mounted := newRLSServer(t, database, true, testServerOptions{})
+	chain := func(root string, first, links int) string {
+		t.Helper()
+		seedIssueWriteRow(t, database, root, "", "triage", "M"+root, nil)
+		parent := root
+		for number := first; number < first+links; number++ {
+			key := fmt.Sprintf("PUB-%d", number)
+			seedIssueWriteRow(t, database, key, parent, "triage", "M"+key, nil)
+			parent = key
+		}
+		return parent
+	}
+	underUnseen := chain("PRIV-1", 101, parentDepthCap)
+	underSeen := chain("PUB-200", 201, parentDepthCap)
+	seedIssueWriteRow(t, database, "PUB-300", "", "triage", "MPUB-300", nil)
+	seedIssueWriteRow(t, database, "PRIV-300", "PUB-300", "triage", "MPRIV-300", nil)
+	seedIssueWriteRow(t, database, "PUB-400", "", "triage", "MPUB-400", nil)
+	seedIssueWriteRow(t, database, "PUB-401", "PUB-400", "triage", "MPUB-401", nil)
+	const counted, withheld = " 33 links below", "more than 32 links below"
+	scenarios := []struct {
+		name, method, path string
+		body               map[string]any
+		everyIssue, unseen string
+	}{
+		{"create below an unseen root", http.MethodPost, "/api/v1/issues", map[string]any{"project": "PUB", "title": "Too deep", "parent": underUnseen, "force": true}, withheld, withheld},
+		{"create below seen issues", http.MethodPost, "/api/v1/issues", map[string]any{"project": "PUB", "title": "Too deep", "parent": underSeen, "force": true}, withheld, withheld},
+		{"move below an unseen root", http.MethodPatch, "/api/v1/issues/PUB-400", map[string]any{"parent": "PUB-131"}, counted, withheld},
+		{"move with an unseen child", http.MethodPatch, "/api/v1/issues/PUB-300", map[string]any{"parent": "PUB-231"}, counted, withheld},
+		{"move below seen issues", http.MethodPatch, "/api/v1/issues/PUB-400", map[string]any{"parent": "PUB-231"}, counted, counted},
+	}
+	requireRefusals := func(stage, person string, seesEveryIssue bool) {
+		t.Helper()
+		for _, scenario := range scenarios {
+			text := scenario.everyIssue
+			if !seesEveryIssue {
+				text = scenario.unseen
+			}
+			refused := issueWriteRequest(t, mounted, person, scenario.method, scenario.path, scenario.body)
+			if refused.Code != http.StatusConflict || !strings.Contains(refused.Body.String(), "PARENT_INPUT") || !strings.Contains(refused.Body.String(), text) {
+				t.Errorf("%s, %s as %s: %d %s, want 409 PARENT_INPUT saying %q", stage, scenario.name, person, refused.Code, refused.Body, text)
+			}
+		}
+	}
+	requireRefusals("while public", "bob", true)
+	takeProjectFromTheReader(t, database, mounted.served.deps.Events, "PRIV")
+	requireRefusals("once private", "bob", false)
+	requireRefusals("once private", "alice", true)
 }

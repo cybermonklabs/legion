@@ -1,360 +1,137 @@
 package store
 
 import (
-	"encoding/json"
 	"fmt"
+	"maps"
+	"regexp"
 	"slices"
-	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/dispatch/store/storedrowstest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-const longPullRequests = 2000
+// writtenRowValue is a value in an index condition that comes from the written row: one of its columns, a subquery on
+// it, or a column of a list that the row holds.
+var writtenRowValue = regexp.MustCompile(`(?:\(\$1\)|\b[a-z_][a-z0-9_]*)\."?([a-z_]+)"?|\(InitPlan \d+\)`)
 
-// longPullRequestHistory holds the pull requests of one repository and as many that are read through it, and a few whose
-// repository has a second spelling, or whose commit two of them share. Each table that a stamp reads holds rows, since the
-// indexes of an empty one all cost the planner the same.
-const longPullRequestHistory = `
-	insert into pull_request_heads (repo, number, head_sha, head_ref, state, attribution_source, read_via)
-		select 'acme/free', n, to_hex(n), 'work', 'open', 'none', null from generate_series(1000, 2999) n
-		union all select 'acme/mirror', n, to_hex(n + 20000), 'work', 'open', 'none', 'acme/free' from generate_series(1000, 2999) n
-		union all values ('Acme/Free', 1000, 'spelled', 'work', 'open', 'none', null), ('acme/source', 7, 'through', 'work', 'open', 'none', 'acme/free'),
-			('acme/decoy', 8, 'decoy', 'work', 'open', 'none', 'acme/free'), ('acme/apart', 8, 'apart', 'work', 'open', 'none', null);
-	insert into pull_request_former_heads (repo, number, head_sha)
-		select 'acme/free', n, to_hex(n + 10000) from generate_series(1000, 2999) n
-		union all values ('acme/free', 1001, 'shared'), ('acme/free', 1002, 'shared'), ('acme/source', 7, 'through-before'), ('acme/apart', 8, 'through-before');
-	insert into delivery_pull_requests (repo, number, title, url, author, created_at)
-		select 'acme/free', n, 'work', 'pull', 'octocat', now() from generate_series(1000, 2999) n union all values ('Acme/Free', 1000, 'work', 'pull', 'octocat', now());
-	insert into pull_request_items (repo, number) select 'acme/free', n from generate_series(1000, 2999) n;
-	insert into pull_request_item_heads (repo, number, head_sha) select 'acme/free', n, to_hex(n) from generate_series(1000, 2999) n;
-	insert into delivery_runs (repo, run_id, kind, head_sha, head_commit_at, started_at, url)
-		select 'acme/free', n, 'pr_checks', to_hex(n), now(), now(), 'run' from generate_series(1000, 2999) n union all values ('Acme/Free', 1000, 'pr_checks', 'spelled', now(), now(), 'run');
-	insert into merge_bot_stagings (repo, id, group_id, base_sha, members, commits, sha, ended_at)
-		select 'acme/free', gen_random_uuid(), gen_random_uuid(), 'b', '[]', '[]', to_hex(n), now() from generate_series(1000, 2999) n`
-
-func openLongPullRequestHistory(t *testing.T) *Store {
+// unsearchedStampReads plans each read of a source by the stamp of child, as the stamp reads it, and describes those
+// that no index serves with a value of the written row. A repository alone names one row of repo_projects, and most rows
+// of any other table.
+func unsearchedStampReads(t *testing.T, planner propagationPlanner, classes RowSecurityList, child string) (planned int, problems []string) {
 	t.Helper()
-	database := openRepositories(t)
-	tables := []string{"pull_request_heads", "pull_request_former_heads", "delivery_pull_requests", "pull_request_items", "pull_request_item_heads", "delivery_runs", "merge_bot_stagings"}
-	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
-		statements := longPullRequestHistory
-		for _, table := range tables {
-			statements = "alter table " + table + " disable trigger user;" + statements + ";alter table " + table + " enable trigger user"
-		}
-		_, err := tx.Exec(t.Context(), statements)
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	changeRow(t, database, "analyze "+strings.Join(tables, ", "))
-	return database
-}
-
-type stampLookup struct {
-	name, child string
-	edge        RowSecurityParent
-	// plain is the condition of edge without what lets an index find the rows.
-	plain string
-	rows  []string
-}
-
-func targetOf(t *testing.T, child, table, holds string) RowSecurityParent {
-	t.Helper()
-	for _, edge := range RowSecurityClasses[child].Targets {
-		if edge.Table == table && strings.Contains(edge.On, holds) {
-			return edge
-		}
-	}
-	t.Fatalf("%s has no target %s that holds %q", child, table, holds)
-	return RowSecurityParent{}
-}
-
-func stampLookups(t *testing.T) []stampLookup {
-	t.Helper()
-	const (
-		ofRepository = "lower(p.repo) = lower(t.repo) and "
-		wasHeadOf    = "exists (select from public.pull_request_former_heads former where lower(former.repo) = lower(p.repo) and former.number = p.number and former.head_sha = t.head_sha)"
-	)
-	refs := func(kind string) []string {
-		var rows []string
-		for _, ref := range []string{"1000", "1001", "01000", " 1000", "1000 ", "+1000", "-1000", "1e3", "1000.0", "", "abc", "2147483648", "9223372036854775808", "99999999999999999999"} {
-			for _, repo := range []string{"acme/free", "ACME/Free", "acme/none"} {
-				rows = append(rows, `{"kind": "`+kind+`", "repo": "`+repo+`", "ref": "`+ref+`"}`)
-			}
-		}
-		return append(rows, `{"kind": "`+kind+`", "repo": "acme/free"}`, `{"kind": "`+kind+`", "ref": "1000"}`, `{"kind": "settings", "repo": "acme/free", "ref": "1000"}`)
-	}
-	commits := []string{
-		`{"repo": "acme/free", "head_sha": "3e8"}`, `{"repo": "ACME/free", "head_sha": "spelled"}`, `{"repo": "acme/free", "head_sha": "shared"}`, `{"repo": "acme/free", "head_sha": "2af8"}`,
-		`{"repo": "acme/free", "head_sha": "through"}`, `{"repo": "acme/free", "head_sha": "through-before"}`, `{"repo": "acme/source", "head_sha": "through-before"}`,
-		`{"repo": "acme/free", "head_sha": "of nobody"}`, `{"repo": "acme/none", "head_sha": "3e8"}`, `{"repo": "acme/free"}`,
-	}
-	return []stampLookup{
-		{
-			name: "a logged pull request", child: "delivery_changes", edge: targetOf(t, "delivery_changes", "pull_request_heads", ""),
-			plain: "t.kind = 'pull_request' and " + ofRepository + "p.number::text = t.ref", rows: refs("pull_request"),
-		},
-		{
-			name: "a logged run", child: "delivery_changes", edge: targetOf(t, "delivery_changes", "delivery_runs", ""),
-			plain: "t.kind in ('run', 'run_job') and " + ofRepository + "p.run_id::text = t.ref", rows: refs("run"),
-		},
-		{
-			name: "a head", child: "ci_check_runs", edge: headPullRequestsOf,
-			plain: ofRepository + "(p.head_sha = t.head_sha or " + wasHeadOf + ")", rows: commits,
-		},
-		{
-			name: "a head read through another repository", child: "ci_check_runs", edge: readThroughHeadsOf,
-			plain: "p.read_via is not null and lower(p.read_via) = lower(t.repo) and (p.head_sha = t.head_sha or " + wasHeadOf + ")", rows: commits[4:],
-		},
-		{
-			name: "the members of a tree check", child: "merge_bot_tree_checks", edge: treeCheckMembersOf,
-			plain: ofRepository + `exists (select from jsonb_array_elements(case when jsonb_typeof(t.members) = 'array' then t.members else '[]'::jsonb end) member
-				where case when (member ->> 'number') ~ '^[0-9]{1,18}$' then (member ->> 'number')::bigint = p.number else false end)`,
-			rows: []string{
-				`{"repo": "ACME/free", "members": [{"number": 1000}, {"number": "1002"}, {"number": 8.5}, {"number": null}, 1003, null, [1004]]}`,
-				`{"repo": "acme/free", "members": [{"number": 99999999999999999999}, {"number": 4294968296}]}`, `{"repo": "acme/free", "members": {"number": 1000}}`,
-				`{"repo": "acme/free", "members": []}`, `{"repo": "acme/free"}`,
-			},
-		},
-		{
-			name: "the pull requests of a list", child: "merge_bot_groups", edge: targetOf(t, "merge_bot_groups", "pull_request_heads", "jsonb_array_elements"),
-			plain: ofRepository + "p.number in (select " + listedPullRequestNumber + " from jsonb_array_elements(" + groupPullRequests + ") listed(number))",
-			rows: []string{
-				`{"repo": "ACME/free", "members": [{"number": 1000, "lower": 1002}, {"number": "1003"}, {"number": {"number": 1007}}, {"number": null}, "1008", {"none": 1009}, null], "left_out": [{"number": 1004, "behind": 1005}], "verdicts": [{"number": 1006}]}`,
-				`{"repo": "acme/free", "members": [{"number": 4294968296}, {"number": 1000.0}], "left_out": [], "verdicts": []}`, `{"repo": "acme/free", "members": [], "left_out": [], "verdicts": []}`,
-			},
-		},
-	}
-}
-
-// stampRead is the read that a stamp sends for edge, over a row of its table in $1.
-func stampRead(edge RowSecurityParent) string {
-	return "select 1 from public." + edge.Table + " p where " + ofRow(edge.On, func(column string) string { return "($1)." + column }) +
-		" order by p." + strings.Join(RowSecurityClasses[edge.Table].KeyOrder, ", p.") + " for key share"
-}
-
-func withCondition(edge RowSecurityParent, on string) RowSecurityParent {
-	edge.On = on
-	return edge
-}
-
-func TestEveryStampSearchesForThePullRequestsThatItsRowIsAbout(t *testing.T) {
-	t.Parallel()
-	database := openLongPullRequestHistory(t)
-	planner := newPropagationPlanner(t, database)
-	unsearched := func(child string, edge RowSecurityParent) []string {
-		t.Helper()
-		plan := explaintest.GenericPlan(t, t.Context(), planner.session, "stamp_read", stampRead(edge),
-			[]string{"public." + child}, []string{"null"}, "set local enable_seqscan = off")
-		return unsearchedRepositoryRows(t, plan, "p")
-	}
-	read := 0
-	for _, child := range repositoryRowRelations(t) {
-		for _, edge := range RowSecurityClasses[child].Targets {
-			if !edge.Second {
-				continue
-			}
-			read++
-			if problems := unsearched(child, edge); len(problems) != 0 {
-				t.Errorf("the stamp of %s reads %s without searching an index for %s:\n%s", child, edge.Table, edge.On, strings.Join(problems, "\n"))
-			}
-		}
-	}
-	if read == 0 {
-		t.Error("no relation of a repository's rows takes keys from another")
-	}
-	for _, lookup := range stampLookups(t) {
-		if len(unsearched(lookup.child, withCondition(lookup.edge, lookup.plain))) == 0 {
-			t.Errorf("the check passes the plain condition of %s, which no index serves: %s", lookup.name, lookup.plain)
-		}
-	}
-}
-
-func TestASearchedStampReadsTheRowsOfItsPlainCondition(t *testing.T) {
-	t.Parallel()
-	database := openLongPullRequestHistory(t)
-	session := newPropagationPlanner(t, database).session
-	for _, lookup := range stampLookups(t) {
-		found := func(on, row string) []string {
-			t.Helper()
-			rows, err := database.Pool.Query(t.Context(), "select concat_ws('#', p."+strings.Join(RowSecurityClasses[lookup.edge.Table].KeyOrder, ", p.")+
-				") from (select (jsonb_populate_record(null::public."+lookup.child+", $1)).*) t, public."+lookup.edge.Table+" p where "+on+" order by 1", json.RawMessage(row))
-			if err != nil {
-				t.Fatal(err)
-			}
-			keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
-			if err != nil {
-				t.Fatalf("%s for %s: %v", lookup.name, row, err)
-			}
-			return keys
-		}
-		held := 0
-		for _, row := range lookup.rows {
-			searched, plain := found(lookup.edge.On, row), found(lookup.plain, row)
-			held += len(plain)
-			if !slices.Equal(searched, plain) {
-				t.Errorf("%s: the row %s finds %v, want %v", lookup.name, row, searched, plain)
-			}
-		}
-		if held == 0 {
-			t.Errorf("%s: no row names a stored one", lookup.name)
-		}
-
-		reads := func(on string) (rows float64) {
-			t.Helper()
-			plan := explaintest.AnalyzedGenericPlan(t, t.Context(), session, "stamp_read", stampRead(withCondition(lookup.edge, on)), []string{"public." + lookup.child},
-				[]string{"jsonb_populate_record(null::public." + lookup.child + ", '" + lookup.rows[0] + "')"}, "set local enable_seqscan = off")
-			for _, scan := range explaintest.ScanReads(t, plan) {
-				rows += scan.RowsRead
-			}
-			return rows
-		}
-		if got := reads(lookup.edge.On); got > 20 {
-			t.Errorf("%s: the stamp reads %.0f rows of a repository with %d pull requests, want at most 20", lookup.name, got, longPullRequests)
-		}
-		if got := reads(lookup.plain); got < longPullRequests {
-			t.Errorf("%s: the plain condition reads %.0f rows, want each of the %d pull requests, or the count shows nothing", lookup.name, got, longPullRequests)
-		}
-	}
-}
-
-func TestAChangedPullRequestOrRunSearchesForWhatNamesItsNumber(t *testing.T) {
-	t.Parallel()
-	database := openRepositories(t)
-	changeRow(t, database, `alter table delivery_changes disable trigger user;
-		alter table ci_merged_head_runs disable trigger user;
-		insert into delivery_changes (kind, repo, ref) select (array['pull_request', 'run', 'run_job'])[1 + n % 3], 'acme/free', n::text from generate_series(1000, 2999) n;
-		insert into ci_merged_head_runs (repo, head_sha, check_key, name, check_run_id, status, conclusion, url, app_id, observed_at, pull_request, source)
-			select 'acme/free', to_hex(n), 'unit', 'unit', n, 'completed', 'success', 'run', '1', 'now', n, 'read' from generate_series(1000, 2999) n;
-		alter table delivery_changes enable trigger user;
-		alter table ci_merged_head_runs enable trigger user;
-		analyze delivery_changes, ci_merged_head_runs`)
-	planner := newPropagationPlanner(t, database)
-	unsearched := func(child string) (found []string) {
-		t.Helper()
-		planned := 0
-		for _, lookup := range installedPropagationLookups(t, database) {
-			if lookup.child != child || !RowSecurityClasses[lookup.source].SourceRule {
-				continue
-			}
-			planned++
-			plan := explaintest.GenericPlan(t, t.Context(), planner.session, "named_lookup", propagationRow.ReplaceAllString(lookup.sql, "($$1).*"),
-				[]string{"public." + lookup.source}, []string{"null"}, "set local enable_seqscan = off")
-			if problems := unsearchedRepositoryRows(t, plan, lookup.alias); len(problems) != 0 {
-				found = append(found, lookup.String()+"\n"+strings.Join(problems, "\n"))
-			}
-		}
-		if planned == 0 {
-			t.Errorf("no change of a pull request or a run looks for its rows of %s", child)
-		}
-		return found
-	}
-	for child, index := range map[string]string{"delivery_changes": "delivery_changes_ref", "ci_merged_head_runs": "ci_merged_head_runs_pull_request"} {
-		if found := unsearched(child); len(found) != 0 {
-			t.Errorf("a changed pull request or run reads %s without searching an index:\n%s", child, strings.Join(found, "\n"))
-		}
-		changeRow(t, database, "drop index "+index)
-		if len(unsearched(child)) == 0 {
-			t.Errorf("the check passes %s without %s", child, index)
-		}
-	}
-}
-
-// oddRows are records of child whose words, numbers and documents have a shape that Dispatch does not write.
-func oddRows(t *testing.T, database *Store, child string) []string {
-	t.Helper()
-	rows, err := database.Pool.Query(t.Context(), `select attname::text, format_type(atttypid, atttypmod) from pg_attribute
-		where attrelid = ('public.' || $1)::regclass and attnum > 0 and not attisdropped`, child)
+	sources, err := classes.stampSourcePlan(child)
 	if err != nil {
 		t.Fatal(err)
 	}
-	columns := map[string]string{}
-	var column, kind string
-	if _, err := pgx.ForEachRow(rows, []any{&column, &kind}, func() error { columns[column] = kind; return nil }); err != nil {
-		t.Fatal(err)
-	}
-	// The conditions of these tables ask first what a row is, and read the rest of the row where that holds.
-	kinds := map[string]map[string][]string{
-		"delivery_changes": {"kind": {"pull_request", "run", "issue_facts"}}, "deploys": {"source": {"delivery_run"}}, "events": {"type": storedrowstest.CopiedEventTypes},
-	}[child]
-	if kinds == nil {
-		kinds = map[string][]string{"": {""}}
-	}
-	var odd []string
-	for _, values := range []struct{ word, document string }{
-		{"", `null`}, {"x", `"x"`}, {"007", `8`}, {"99999999999999999999", `[]`}, {"-8", `{}`}, {"8.5", `[8, "x", null, [8], {}]`},
-		{"gh-readonly-queue/main/pr-99999999999999999999-x", `[{"number": "x", "lower": {"number": 8}, "entries": 8}, {"number": 1e30, "lower": null, "entries": "x"}, {"number": [8], "entries": [8, null]}]`},
-		{"8", `{"id": "x", "group": "x", "number": "x", "repo": 8, "lending": "x", "commit": null}`}, {"8", `{"id": {}, "group": [], "number": 1e30, "repo": null, "lending": [8, {"lower": "x"}]}`},
-	} {
-		record := map[string]any{}
-		for column, kind := range columns {
-			switch kind {
-			case "text":
-				record[column] = values.word
-			case "jsonb":
-				record[column] = json.RawMessage(values.document)
-			case "integer", "bigint":
-				record[column] = 8
-			}
+	for _, source := range sources {
+		plan := explaintest.GenericPlan(t, t.Context(), planner.session, "stamp_lookup",
+			"select p.* from (select ($1).*) t, public."+source.Table+" p where "+source.Join,
+			[]string{"public." + child}, []string{"null"}, "set local enable_seqscan = off")
+		broad := []string{"repo"}
+		if source.Table == "repo_projects" {
+			broad = nil
 		}
-		for column, names := range kinds {
-			for _, name := range names {
-				if column != "" {
-					record[column] = name
-				}
-				encoded, err := json.Marshal(record)
-				if err != nil {
-					t.Fatal(err)
-				}
-				odd = append(odd, string(encoded))
-			}
+		for _, problem := range planner.unsearched(t, plan, "p", writtenRowValue, broad...) {
+			problems = append(problems, fmt.Sprintf("%s reads %s on %s: %s", child, source.Table, source.Join, problem))
 		}
 	}
-	return odd
+	return len(sources), problems
 }
 
-func TestNoConditionOfARepositoryRowFailsOnAnOddRow(t *testing.T) {
+// plantRepositoryRows gives the planner a reason to prefer an index on a number, a run or a commit to one on the
+// repository alone, or on the repository that a head is read through: on an empty table, both cost the same.
+func plantRepositoryRows(t *testing.T, database *Store) {
+	t.Helper()
+	for _, planted := range []struct{ table, rows string }{
+		{"pull_request_heads", `(repo, number, head_sha, state, read_via) select 'acme/planted', n, md5(n::text), 'open', 'acme/fork'`},
+		{"pull_request_former_heads", `(repo, number, head_sha) select 'acme/planted', n, md5('former ' || n)`},
+		{"pull_request_items", `(repo, number) select 'acme/planted', n`},
+		{"pull_request_item_heads", `(repo, number, head_sha, head_ref, read_via) select 'acme/planted', n, md5(n::text), 'work', 'acme/fork'`},
+		{"delivery_pull_requests", `(repo, number, title, url, author) select 'acme/planted', n, '', '', ''`},
+		{"delivery_runs", `(repo, run_id, kind, head_sha, head_commit_at, started_at, url)
+			select 'acme/planted', n, 'deploy', md5(n::text), now(), now(), ''`},
+	} {
+		changeRow(t, database, fmt.Sprintf(`alter table %[1]s disable trigger user;
+			insert into %[1]s %[2]s from generate_series(1, 2000) n;
+			alter table %[1]s enable trigger user;
+			analyze %[1]s`, planted.table, planted.rows))
+	}
+}
+
+// The edges of a table that no migration has given its keys yet are judged too, so that the migration which does so
+// finds them ready.
+func TestEveryStampFindsItsSourcesByAnIndex(t *testing.T) {
 	t.Parallel()
-	database := openRepositories(t)
-	const parent = `{"repo": "acme/free", "number": 8, "run_id": 8, "head_sha": "x", "head_ref": "x", "read_via": "acme/free", "sha": "x"}`
-	fails := func(child, table, condition string, rows []string) error {
-		t.Helper()
-		for _, row := range rows {
-			var holds *bool
-			if err := database.Pool.QueryRow(t.Context(), "select ("+condition+") from (select (jsonb_populate_record(null::public."+child+", $1)).*) t, (select (jsonb_populate_record(null::public."+
-				table+", $2)).*) p", json.RawMessage(row), json.RawMessage(parent)).Scan(&holds); err != nil {
-				return fmt.Errorf("%s: %w", row, err)
-			}
-		}
-		return nil
+	classes := maps.Clone(RowSecurityClasses)
+	for name, table := range classes {
+		table.Unkeyed = false
+		classes[name] = table
 	}
-	lookups := 0
-	for _, child := range append(repositoryRowRelations(t), "events") {
-		rows := oddRows(t, database, child)
-		for _, edge := range RowSecurityClasses[child].Targets {
-			if !RowSecurityClasses[edge.Table].SourceRule {
-				continue
-			}
-			if err := fails(child, edge.Table, edge.On, rows); err != nil {
-				t.Errorf("a write of %s fails where it takes %s by %s: %v", child, edge.Table, edge.On, err)
-			}
-			if edge.Lookup == "" {
-				continue
-			}
-			lookups++
-			if err := fails(child, edge.Table, edge.Lookup, rows); err != nil {
-				t.Errorf("a change of %s fails on a row of %s by %s: %v", edge.Table, child, edge.Lookup, err)
-			}
+	database := openTestStore(t)
+	plantRepositoryRows(t, database)
+	planner := newPropagationPlanner(t, database)
+	planned := 0
+	for _, child := range slices.Sorted(maps.Keys(classes)) {
+		if table := classes[child]; table.View || table.PartitionOf != "" {
+			continue
+		}
+		reads, problems := unsearchedStampReads(t, planner, classes, child)
+		planned += reads
+		for _, problem := range problems {
+			t.Error(problem)
 		}
 	}
-	if lookups == 0 {
-		t.Error("no edge of a repository's rows has a lookup")
+	if planned == 0 {
+		t.Fatal("no stamp reads a source")
 	}
-	if fails("delivery_changes", "delivery_runs", "t.ref::bigint = p.run_id", oddRows(t, database, "delivery_changes")) == nil {
-		t.Error("the check passes a condition that casts a word that is no number")
+	t.Logf("planned %d reads", planned)
+}
+
+// The primary key of comment_deliveries starts with the comment, so a search by its second column reads all of it. The
+// index on a pull request's head starts with the repository, so a search by that alone reads the whole repository.
+func TestAStampReadThatNoIndexServesIsFound(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	plantRepositoryRows(t, database)
+	planner := newPropagationPlanner(t, database)
+	for _, read := range []struct{ child, source, on string }{
+		{"events", "artifact_versions", "p.artifact_id::text = t.payload ->> 'artifact_id' and p.number::text = t.payload ->> 'version'"},
+		{"events", "comment_deliveries", "p.comment_id::text = t.payload ->> 'comment_id' and p.target = t.payload ->> 'target'"},
+		{"delivery_changes", "delivery_runs", "lower(p.repo) = lower(t.repo) and p.run_id::text = t.ref"},
+		{"delivery_changes", "delivery_pull_requests", "lower(p.repo) = lower(t.repo) and p.number::text = t.ref"},
+		{"ci_check_runs", "pull_request_heads", `lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+			or exists (select 1 from public.pull_request_former_heads former where former.number = p.number and former.head_sha = t.head_sha))`},
+	} {
+		classes := RowSecurityList{
+			read.child:  {Class: RowSecurityLink, Parents: from{rowOf(read.source, read.on)}},
+			read.source: {Class: RowSecurityProject},
+		}
+		if reads, problems := unsearchedStampReads(t, planner, classes, read.child); reads != 1 || len(problems) != 1 {
+			t.Errorf("%d of %d reads of %s by %s have no index, want the one read: %v", len(problems), reads, read.source, read.child, problems)
+		}
+	}
+}
+
+func TestATypedComparisonFindsWhatItsTextFindsAndRefusesNoWord(t *testing.T) {
+	t.Parallel()
+	const id = "0a1b2c3d-0000-4000-8000-00000000abcd"
+	database := openTestStore(t)
+	words := []string{id, "0A1B2C3D-0000-4000-8000-00000000ABCD", "{" + id + "}", "0a1b2c3d00004000800000000000abcd", id + " ", id + "\n", "0a1b2c3d",
+		"0", "-0", "+1", "01", "1", " 1", "1\n", "-1", "1.0", "1e0", "2147483647", "-2147483648", "2147483648", "99999999999999999999", "", "null", `{"a":1}`}
+	for _, column := range []struct {
+		name, held, on string
+		found          int
+	}{
+		{"uuid", "(values ('" + id + "'::uuid)) p(v)", uuidNamed("v", "t.word"), 1},
+		{"integer", "(values (0), (1), (-1), (2147483647), (-2147483648)) p(v)", numberNamed("v", "t.word"), 5},
+	} {
+		var byText, byBoth int
+		if err := database.Pool.QueryRow(t.Context(), "select count(*) filter (where p.v::text = t.word), count(*) filter (where "+column.on+
+			") from "+column.held+", unnest($1::text[]) t(word)", words).Scan(&byText, &byBoth); err != nil {
+			t.Fatalf("compare a %s with each word: %v", column.name, err)
+		}
+		if byText != column.found || byBoth != column.found {
+			t.Errorf("a %s is found by %d words as text and by %d with its type, want %d", column.name, byText, byBoth, column.found)
+		}
 	}
 }

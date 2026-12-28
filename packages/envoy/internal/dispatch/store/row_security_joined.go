@@ -1,26 +1,13 @@
 package store
 
 import (
-	"fmt"
 	"io/fs"
 	"regexp"
 	"slices"
 	"strings"
-
-	"github.com/jackc/pgx/v5"
 )
 
-const (
-	joinedRecipientColumns = "20261227123701_joined_recipient_columns"
-	joinedRowSecurity      = "20261227123702_joined_row_security"
-	joinedCommentsIndex    = "20261227123703_joined_comments_beyond_project"
-	joinedMessagesIndex    = "20261227123704_joined_messages_beyond_project"
-)
-
-const joinedRecipientColumnsHeader = `-- A message records what its recipient gave it, so that a later write does not decide it again by what that writer sees.
--- The columns are nullable and have no default: an earlier build writes messages without them.
-set local lock_timeout = '500ms';
-`
+const joinedRowSecurity = "20261227123702_joined_row_security"
 
 const joinedRowSecurityHeader = `-- The stamps, the propagation and the owner-run readers of every surface, from one registry. The stage of each surface
 -- installed the functions that its own registry knew, and a later stage left some of them without a source of an earlier
@@ -35,6 +22,7 @@ var (
 	createdObject = regexp.MustCompile(`(?m)^create (?:or replace )?(?:function public\.(\w+)\(|trigger (zz_row_security_\w+) [^;]*? on public\.(\w+)\b)`)
 	functionBody  = regexp.MustCompile(`\bas (\$\w*\$)`)
 	madeParallel  = regexp.MustCompile(`(?m)^alter (function public\.[^;]+) parallel safe;\n`)
+	droppedObject = regexp.MustCompile(`(?m)^drop (function public\.\w+_row_security_propagate\(\)|trigger zz_row_security_propagate on public\.\w+);\n`)
 )
 
 // createdObjects splits sql into the functions and row-security triggers that it creates, each with its privileges and
@@ -103,6 +91,9 @@ func installedObjects(files fs.FS, version string) (map[string]installedObject, 
 		for _, name := range names {
 			installed[name] = installedObject{text: texts[name]}
 		}
+		for _, dropped := range droppedObject.FindAllStringSubmatch(string(content), -1) {
+			delete(installed, dropped[1])
+		}
 		for _, altered := range madeParallel.FindAllStringSubmatch(string(content), -1) {
 			if held, found := installed[altered[1]]; found {
 				held.altered = altered[0]
@@ -113,8 +104,14 @@ func installedObjects(files fs.FS, version string) (map[string]installedObject, 
 	return installed, text.String(), nil
 }
 
-// joinedObjects renders each function and trigger of classes, a function before those that call it.
-func joinedObjects(classes RowSecurityList) ([]string, map[string]string, error) {
+// registryObjects renders each function and trigger of RowSecurityClasses, for the stage that is above all that create one.
+func registryObjects() ([]string, map[string]string, error) {
+	return joinedObjects(RowSecurityClasses, RowSecurityKeyLookupSQL)
+}
+
+// joinedObjects renders each function and trigger of classes, a function before those that call it. above renders those
+// that a migration above the joined stage creates.
+func joinedObjects(classes RowSecurityList, above ...func(RowSecurityList) (string, error)) ([]string, map[string]string, error) {
 	keys, err := writerKeysSQL(classes)
 	if err != nil {
 		return nil, nil, err
@@ -125,9 +122,9 @@ func joinedObjects(classes RowSecurityList) ([]string, map[string]string, error)
 	}
 	var sql strings.Builder
 	sql.WriteString(keys + statements.Stamps)
-	for _, render := range []func(RowSecurityList) (string, error){
+	for _, render := range append([]func(RowSecurityList) (string, error){
 		rowSecurityGoingLocksSQL, RowSecurityTextSearchSQL, RowSecurityBlockAnchorSQL, RowSecurityStatusCommentsSQL, RowSecurityEventKeySQL,
-	} {
+	}, above...) {
 		rendered, err := render(classes)
 		if err != nil {
 			return nil, nil, err
@@ -165,49 +162,18 @@ func RowSecurityJoinedMigrations() ([]RowSecurityMigration, error) {
 }
 
 func rowSecurityJoinedMigrations(files fs.FS) ([]RowSecurityMigration, error) {
-	installed, earlier, err := installedObjects(files, joinedRecipientColumns)
+	installed, _, err := installedObjects(files, joinedRowSecurity)
 	if err != nil {
 		return nil, err
-	}
-	var migrations []RowSecurityMigration
-	var columns, drops, readable []string
-	for _, column := range recipientDecisionColumns {
-		name := pgx.Identifier{column.Name}.Sanitize()
-		if added := "add column if not exists " + name + " " + column.Type; !strings.Contains(earlier, added) {
-			columns, drops, readable = append(columns, added), append(drops, "drop column "+name), append(readable, name)
-		}
-	}
-	if len(columns) != 0 {
-		const messages = `"public"."messages"`
-		migrations = append(migrations, RowSecurityMigration{
-			Name: joinedRecipientColumns,
-			Up: joinedRecipientColumnsHeader + "lock table only " + messages + " in access exclusive mode nowait;\nalter table " + messages + " " + strings.Join(columns, ", ") + ";\n" +
-				readerColumnGrantsSQL("    grant select ("+strings.Join(readable, ", ")+") on "+messages+" to dispatch_reader;\n"),
-			Down: "alter table " + messages + " " + strings.Join(drops, ", ") + ";\n",
-		})
 	}
 	names, texts, err := joinedObjects(joinedMigrationRegistry)
 	if err != nil {
 		return nil, err
 	}
 	changed, restored := changedObjects(names, texts, installed)
-	migrations = append(migrations, RowSecurityMigration{
+	return []RowSecurityMigration{{
 		Name: joinedRowSecurity,
 		Up:   joinedRowSecurityHeader + changed + "insert into public.backlink_pending (kind, key) values ('everything', '');\n",
 		Down: "set local lock_timeout = '500ms';\n" + restored,
-	})
-	for _, index := range []struct{ migration, table string }{{joinedCommentsIndex, "comments"}, {joinedMessagesIndex, "messages"}} {
-		up, down, err := RowSecurityBeyondProjectIndexSQL(joinedMigrationRegistry, index.table)
-		if err != nil {
-			return nil, err
-		}
-		if strings.Contains(earlier, up) {
-			continue
-		}
-		if name := index.table + "_beyond_project"; strings.Contains(earlier, "create index concurrently if not exists "+name+"\n") {
-			return nil, fmt.Errorf("row security: an earlier migration builds %s with a predicate that leaves out rows of the joined registry", name)
-		}
-		migrations = append(migrations, RowSecurityMigration{Name: index.migration, Up: up, Down: down})
-	}
-	return migrations, nil
+	}}, nil
 }

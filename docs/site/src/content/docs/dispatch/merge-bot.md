@@ -412,6 +412,13 @@ split, so a half consumed with a group recorded before the split still finds its
 evidence. The evidence and each left-out row's head are part of the group: a pass that changes
 either records a new group. A line that changes for any other open pull request does not.
 
+The comment on the issue is stored once for all its readers. While a project is private or a member
+is limited, it names another pull request only where each issue of that pull request belongs to the
+told issue's project and Dispatch has read its title, body and commits. Otherwise the comment keeps
+its reason: a cause that waits for a layer stands without that layer's number, and every other cause
+that names such a pull request is left out. The log line of a failed test is left out as well, since
+nobody can say for certain what it names. A comment that stands already does not change.
+
 See [splitStaging and startStaging](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging.go),
 [ReadStagingSelection and SelectStagingCandidates](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_selection.go),
 [NextHalf and ConsumeStagingHalf](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/mergebotstore/staging_halves.go),
@@ -777,6 +784,8 @@ and `GET /api/v2/merge-bot/journal` reads it ([Stored records and reports](#stor
 Its `base_runs` records the base run and attempt numbers used in the comparison.
 `merge_bot_queue_reads` stores exact queue membership and ordered entries, including each entry's state and held-verdict flag.
 The newest read with entries is the repository's current queue.
+One row of `merge_bot_groups` or `merge_bot_queue_reads` lists up to a hundred pull requests, so the two tables store no row-security keys, and no request has a right on them.
+[mergebotstore.NewReader](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/mergebotstore/batch_rows.go) reads them for a caller as the owner of the tables, and leaves out each row that lists a pull request the caller may not read.
 Database compatibility writes keep the earlier judgement, claim and current-queue tables synchronized while an earlier build can serve; those tables remain until a later release proves the copies equal and no deployed build needs them.
 [recordQueueRead](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/window_queue.go)
 prunes that repository's reads older than **30 days** when recording a new read. The window's

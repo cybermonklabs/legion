@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -18,9 +19,13 @@ import (
 )
 
 const (
-	sessionUseTimeout  = time.Second
-	sessionTuplesRetry = time.Second
+	sessionUseTimeout = time.Second
+	sessionUseBegin   = `begin; set local lock_timeout = '200ms'`
+	sessionTieRetry   = `select set_config('lock_timeout', ceil(extract(epoch from current_setting('transaction_timeout')::interval) * 800)::text, true)
+		where current_setting('lock_timeout')::interval not between interval '1 ms' and current_setting('transaction_timeout')::interval * 0.8`
 )
+
+const sessionTuplesRetry = time.Second
 
 var sessionTuplesMarkedQuery = `select ` + store.SessionTuplesMarkedSQL(`$1::text`)
 
@@ -33,10 +38,11 @@ func (s *server) recordProvenSession(ctx context.Context, caller ciphertoken.Cal
 	if heldToOneProject(caller) {
 		use.Project = caller.Projects[0]
 	}
-	return s.recordSessionUse(store.WithSystemWork(store.WithoutBeforeCommit(asof.WithoutCut(ctx))), use, false)
+	return s.recordSessionUse(asof.WithoutCut(ctx), use, false)
 }
 
 func (s *server) recordNamedSession(ctx context.Context, caller model.Actor, session string) error {
+	noteNamedAgent(ctx, session)
 	if _, past := asof.CutFrom(ctx); past || credentialProvesSession(caller) {
 		return nil
 	}
@@ -47,43 +53,61 @@ func (s *server) recordNamedSession(ctx context.Context, caller model.Actor, ses
 	if caller.Credential != nil {
 		use.Projects = caller.Credential.Projects
 	}
-	return s.recordSessionUse(store.WithoutBeforeCommit(ctx), use, true)
+	return s.recordSessionUse(ctx, use, true)
+}
+
+type sessionUseState struct {
+	settled bool
+	marked  bool
 }
 
 func (s *server) recordSessionUse(ctx context.Context, use store.SessionUse, named bool) error {
 	if s.deps.Store == nil || use.Session == "" || s.sessionRecords.recorded(use) {
 		return nil
 	}
+	if _, err := s.readyPool(); err != nil {
+		return err
+	}
+	ctx = store.WithSystemWork(store.WithoutBeforeCommit(ctx))
+	state, unrecorded := s.writeSessionUseBriefly(ctx, use, named)
+	if unrecorded == nil {
+		return s.finishSessionUse(ctx, use, state)
+	}
+	// This read has no bound of its own: whoever holds projects also holds the request's next read of it, so a read
+	// that gave up here would refuse a request that only has to wait.
+	if required, err := privacyanswer.Required(ctx, s.deps.Store.Pool); err == nil && !required {
+		s.log().Warn("dispatch: a session's use was not recorded, so the request goes on without the record",
+			"session", use.Session, "error", unrecorded)
+		return nil
+	}
+	ctx, cancel := boundedTransaction(ctx)
+	defer cancel()
 	tx, err := s.begin(ctx)
+	if err == nil {
+		state, err = s.writeSessionUse(ctx, tx, use, named)
+	}
+	if stoppedBeforeCommit(ctx, err) {
+		return errorf(apicode.TransactionTimeout,
+			"the session's use could not be recorded within %s, so the request was not applied; retry the request",
+			serverTransactionBound)
+	}
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback(ctx)
-	var settled, marked bool
-	if err := store.AsOwner(ctx, tx, store.OwnerRecordsSessionUse, func(tx pgx.Tx) error {
-		var err error
-		settled, err = store.RecordSessionUse(ctx, tx, use)
-		if err == nil && named {
-			marked, err = sessionTuplesMarked(ctx, tx, use.Session)
-		}
-		return err
-	}); err != nil {
-		return err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return err
-	}
-	if marked {
+	return s.finishSessionUse(ctx, use, state)
+}
+
+func (s *server) finishSessionUse(ctx context.Context, use store.SessionUse, state sessionUseState) error {
+	if state.marked {
 		if err := s.followSessionTuples(ctx, use.Session); err != nil {
 			return err
 		}
 	}
-	if !settled {
-		return nil
+	if state.settled {
+		s.sessionRecords.mu.Lock()
+		s.sessionRecords.remember(use.Session).use = use
+		s.sessionRecords.mu.Unlock()
 	}
-	s.sessionRecords.mu.Lock()
-	defer s.sessionRecords.mu.Unlock()
-	s.sessionRecords.remember(use.Session).use = use
 	return nil
 }
 
@@ -93,13 +117,6 @@ func sessionTuplesMarked(ctx context.Context, q store.Queryer, session string) (
 		return q.QueryRow(ctx, sessionTuplesMarkedQuery, session).Scan(&marked)
 	})
 	return marked, err
-}
-
-func (s *server) knownPublic(ctx context.Context, q store.Queryer) bool {
-	ctx, cancel := s.clock().WithTimeout(ctx, sessionUseTimeout)
-	defer cancel()
-	required, err := privacyanswer.Required(ctx, q)
-	return err == nil && !required
 }
 
 func (s *server) followSessionTuples(ctx context.Context, session string) error {
@@ -145,6 +162,84 @@ func settleSessionTuples(ctx context.Context, system *store.Store, c clock.Clock
 			return nil
 		}
 	}
+}
+
+func (s *server) knownPublic(ctx context.Context, q store.Queryer) bool {
+	ctx, cancel := s.clock().WithTimeout(ctx, sessionUseTimeout)
+	defer cancel()
+	required, err := privacyanswer.Required(ctx, q)
+	return err == nil && !required
+}
+
+func (s *server) writeSessionUseBriefly(ctx context.Context, use store.SessionUse, named bool) (sessionUseState, error) {
+	ctx, cancel := s.clock().WithTimeout(ctx, sessionUseTimeout)
+	defer cancel()
+	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: sessionUseBegin})
+	if err != nil {
+		return sessionUseState{}, err
+	}
+	return s.writeSessionUse(ctx, tx, use, named)
+}
+
+func (s *server) writeSessionUse(ctx context.Context, tx pgx.Tx, use store.SessionUse, named bool) (sessionUseState, error) {
+	defer tx.Rollback(ctx)
+	var state sessionUseState
+	if err := store.AsOwner(ctx, tx, store.OwnerRecordsSessionUse, func(tx pgx.Tx) error {
+		var err error
+		state.settled, err = store.RecordSessionUse(ctx, tx, use)
+		if err == nil && named {
+			state.marked, err = sessionTuplesMarked(ctx, tx, use.Session)
+		}
+		return err
+	}); err != nil {
+		return sessionUseState{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return sessionUseState{}, err
+	}
+	return state, nil
+}
+
+func (s *server) tieSession(ctx context.Context, pool *store.Pool, session, person string) (bool, error) {
+	ctx = store.WithoutBeforeCommit(asof.WithoutCut(ctx))
+	err := writeSessionTie(ctx, pool, pgx.TxOptions{BeginQuery: sessionUseBegin}, session, person)
+	if !store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+		return err == nil, err
+	}
+	if s.knownPublic(ctx, pool) {
+		s.log().Warn("dispatch: a session was not tied to its person, so the request goes on without the tie",
+			"session", session, "error", err)
+		return false, nil
+	}
+	ctx, cancel := boundedTransaction(ctx)
+	defer cancel()
+	err = writeSessionTie(ctx, pool, pgx.TxOptions{}, session, person)
+	if stoppedBeforeCommit(ctx, err) {
+		return false, errorf(apicode.TransactionTimeout,
+			"the session's person could not be recorded within %s, so the request was not applied; retry the request",
+			serverTransactionBound)
+	}
+	return err == nil, err
+}
+
+func writeSessionTie(ctx context.Context, pool *store.Pool, options pgx.TxOptions, session, person string) error {
+	tx, err := pool.BeginTx(ctx, options)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if err := limitToTransactionBound(ctx, tx); err != nil {
+		return err
+	}
+	if underTransactionBound(ctx) {
+		if _, err := tx.Exec(ctx, sessionTieRetry); err != nil {
+			return err
+		}
+	}
+	if err := access.TieSession(ctx, tx, session, person); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 func (records *sessionRecords) recorded(use store.SessionUse) bool {

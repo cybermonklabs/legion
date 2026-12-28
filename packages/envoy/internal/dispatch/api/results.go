@@ -92,6 +92,9 @@ type resultWrite struct {
 	carryProtection goingCopyProtection
 }
 
+const keepCheckResultProtection = `update check_results set ` + goingCopiedAssignments + `
+	where id=$1::uuid returning id::text`
+
 type checkResultRecorded struct {
 	Line         string                   `json:"line"`
 	Result       displaymodel.CheckResult `json:"result"`
@@ -360,16 +363,16 @@ func refuseHiddenResultProject(ctx context.Context, q queryer, caller, project s
 
 func refuseHiddenResultCheck(ctx context.Context, q queryer, caller, checkIssue, value string) error {
 	var project string
-	var private bool
+	var private, found bool
 	err := store.AsOwnerIn(ctx, q, store.OwnerFiltersIssueKeys, func(q store.Queryer) error {
 		var err error
-		project, private, err = issueProject(ctx, q, checkIssue)
+		project, private, found, err = issueProject(ctx, q, checkIssue)
 		return err
 	})
 	if err != nil {
 		return err
 	}
-	if project == "" {
+	if !found {
 		return unknownCheck(value)
 	}
 	return refuseHiddenResultProject(ctx, q, caller, project, private, value)

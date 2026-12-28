@@ -2,14 +2,15 @@ package store
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestIssueSessionsFillGivesWayToAHeldOwnerWithoutDelayingItsWrite(t *testing.T) {
-	ctx := testwait.Context(t)
+func seedOwnerFill(t *testing.T, ctx context.Context) *Store {
+	t.Helper()
 	database := openMigratedTestStore(t, migrationBefore(t, issueSessionsTable))
 	execFixture(t, ctx, database, "seed pre-trigger owner pairs", `
 		insert into projects (key, name, default_assignee) values ('OWNERFILL', 'Owner fill', 'alice');
@@ -22,6 +23,89 @@ func TestIssueSessionsFillGivesWayToAHeldOwnerWithoutDelayingItsWrite(t *testing
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
+	return database
+}
+
+// TestTheIssueSessionsFillPassesTheEventsBeforeALockedIssue holds the second issue's owner lock. The fill commits the
+// first issue's pair by halving its batch, then tries the locked issue alone, waiting longer after each try up to the
+// longest pause, and ends once the lock is free.
+func TestTheIssueSessionsFillPassesTheEventsBeforeALockedIssue(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := seedOwnerFill(t, ctx)
+	fake := FakeClockForTest(database)
+	writer, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Rollback(context.Background())
+	if err := LockOwners(ctx, writer, IssueOwner("OWNERFILL-2")); err != nil {
+		t.Fatal(err)
+	}
+	fillCtx, cancel := context.WithCancel(ctx)
+	done := make(chan error, 1)
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		_, err := database.FillIssueSessions(fillCtx)
+		done <- err
+	}()
+	defer func() {
+		cancel()
+		<-stopped
+	}()
+
+	var pauses []time.Duration
+	testwait.Until(t, "the fill to take its longest pause twice behind the locked issue", func() ([]time.Duration, bool) {
+		select {
+		case err := <-done:
+			t.Fatalf("the fill returned %v while an issue it owes was locked", err)
+		default:
+		}
+		if pause, armed := fillRetryPause(fake, true); armed {
+			pauses = append(pauses, pause)
+		}
+		last := len(pauses) - 1
+		return pauses, last > 0 && pauses[last] == issueSessionsFillLongestPause && pauses[last-1] == issueSessionsFillLongestPause
+	})
+	want := []time.Duration{issueSessionsFillFirstPause}
+	for want[len(want)-1] < issueSessionsFillLongestPause {
+		want = append(want, min(2*want[len(want)-1], issueSessionsFillLongestPause))
+	}
+	if got := slices.Compact(slices.Clone(pauses)); !slices.Equal(got, want) {
+		t.Errorf("the fill's pauses were %v, each kept once; want %v", got, want)
+	}
+	first := issueSessionKey{issue: "OWNERFILL-1", session: "first"}
+	second := issueSessionKey{issue: "OWNERFILL-2", session: "second"}
+	requireSameIssueSessions(t, "the pairs before the locked issue", readIssueSessions(t, ctx, database), map[issueSessionKey]time.Time{
+		first: time.Date(2026, 10, 1, 9, 0, 0, 0, time.UTC),
+	})
+
+	if err := writer.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var filled error
+	testwait.Until(t, "the fill to end once the issue is free, the test moving the store's clock past each pause", func() (bool, bool) {
+		select {
+		case filled = <-done:
+			return true, true
+		default:
+		}
+		_, armed := fillRetryPause(fake, true)
+		return armed, false
+	})
+	if filled != nil {
+		t.Fatalf("the fill after the lock was released: %v", filled)
+	}
+	requireSameIssueSessions(t, "every pair", readIssueSessions(t, ctx, database), map[issueSessionKey]time.Time{
+		first:  time.Date(2026, 10, 1, 9, 0, 0, 0, time.UTC),
+		second: time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC),
+	})
+}
+
+func TestIssueSessionsFillGivesWayToAHeldOwnerWithoutDelayingItsWrite(t *testing.T) {
+	ctx := testwait.Context(t)
+	database := seedOwnerFill(t, ctx)
 	writer, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -35,17 +119,17 @@ func TestIssueSessionsFillGivesWayToAHeldOwnerWithoutDelayingItsWrite(t *testing
 		t.Fatal(err)
 	}
 	type result struct {
-		rows             int64
-		finished, locked bool
-		err              error
+		rows    int64
+		outcome issueSessionsFillOutcome
+		err     error
 	}
 	fillCtx, cancel := context.WithCancel(ctx)
 	done := make(chan result, 1)
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		rows, finished, locked, err := database.tryFillIssueSessionsBatch(fillCtx, IssueSessionsFillBatch)
-		done <- result{rows, finished, locked, err}
+		rows, outcome, err := database.tryFillIssueSessionsBatch(fillCtx, IssueSessionsFillBatch)
+		done <- result{rows, outcome, err}
 	}()
 	defer func() {
 		cancel()
@@ -68,7 +152,7 @@ func TestIssueSessionsFillGivesWayToAHeldOwnerWithoutDelayingItsWrite(t *testing
 		}
 		return false, false
 	})
-	if got.err != nil || got.rows != 0 || got.finished || got.locked {
+	if got.err != nil || got.rows != 0 || got.outcome != issueSessionsFillIssueHeld {
 		t.Fatalf("held-owner batch = %+v, want no rows, no progress and a retry", got)
 	}
 	var issue *string

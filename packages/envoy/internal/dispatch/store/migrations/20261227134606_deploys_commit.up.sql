@@ -1,4 +1,7 @@
--- pgmigrate:non-transactional
+-- The table holds less than 16 MB in production, so this build holds up its writers for a moment only. A concurrent
+-- build waits for every older transaction of the database.
+set local lock_timeout = '500ms';
 -- A changed pull request must find its rows of deploys without reading the rest.
-create index concurrently if not exists deploys_commit
+-- squawk-ignore require-concurrent-index-creation
+create index deploys_commit
     on public.deploys (commit_sha);

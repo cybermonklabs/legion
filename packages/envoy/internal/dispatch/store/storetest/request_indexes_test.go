@@ -613,6 +613,95 @@ func TestTheOwnerFunctionCatalogueFailsAListedCallThatFindsNoRow(t *testing.T) {
 	}
 }
 
+func TestTheOwnerFunctionCatalogueRunsTheSetupOfOneCallForThatCallAlone(t *testing.T) {
+	t.Parallel()
+	const probe = "probe_issue_of_one_call"
+	ctx, conn := checkConnection(t, `
+		create function public.probe_issue_of_one_call(wanted text) returns setof text
+		language sql stable security definer set search_path = pg_catalog, public, pg_temp as $$
+			select i.key from public.issues i where i.key = wanted
+		$$;
+		grant execute on function public.probe_issue_of_one_call(text) to dispatch_app`)
+	const call = `select * from public.probe_issue_of_one_call('CAT-1')`
+
+	faults, err := proveOwnerFunctions(ctx, conn, map[string]OwnerFunctionProof{
+		probe: {Calls: []OwnerFunctionCall{{Setup: []string{catalogueIssues}, SQL: call}, {SQL: call}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := ownerFaultsOf(faults, probe); len(got) != 1 || got[0].Table != "" || got[0].Refused == nil || !strings.Contains(got[0].Refused.Error(), "found no row") {
+		t.Errorf("%s answered %v, want only the call without the setup to find no row", probe, got)
+	}
+}
+
+func TestABodyReachesNoTableThatOnlyItsParameterOrCommentNames(t *testing.T) {
+	t.Parallel()
+	ctx, conn := checkConnection(t, `
+		create function public.probe_takes_a_name(issues text[]) returns boolean
+		language sql stable security definer set search_path = pg_catalog, public, pg_temp as $$
+			select 'word' = any(issues)
+		$$;
+		create function public.probe_reads_a_relation(issues text[]) returns bigint
+		language sql stable security definer set search_path = pg_catalog, public, pg_temp as $$
+			select count(*) from asks a where a.issue_key = any(issues)
+		$$;
+		create function public.probe_reads_through(wanted text) returns boolean
+		language sql stable security definer set search_path = pg_catalog, public, pg_temp
+		begin atomic
+			select public.probe_reads_a_relation(array[i.key]) > 0 from public.issues i where i.key = wanted;
+		end;
+		create function public.probe_names_a_table_in_a_comment(wanted text) returns boolean
+		language plpgsql stable security definer set search_path = pg_catalog, public, pg_temp as $$
+		begin
+			-- The comments of the issue are no part of the answer.
+			return exists (select from public.asks a where a.issue_key = wanted);
+		end $$`)
+	_, catalog := prepared(t, ctx, conn)
+
+	for function, want := range map[string][]string{
+		"probe_takes_a_name":               nil,
+		"probe_reads_a_relation":           {"asks"},
+		"probe_reads_through":              {"asks", "issues"},
+		"probe_names_a_table_in_a_comment": {"asks"},
+	} {
+		if tables, dynamic := catalog.reachedFrom(function); !slices.Equal(tables, want) || dynamic {
+			t.Errorf("%s reaches %q, dynamic %t, want %q and no built SQL", function, tables, dynamic, want)
+		}
+	}
+}
+
+func TestAFunctionIsNotJudgedByWhatTheViewerFunctionsRead(t *testing.T) {
+	t.Parallel()
+	ctx, conn := checkConnection(t, `
+		create function public.probe_asks_the_viewer(wanted text) returns setof text
+		language sql stable security definer set search_path = pg_catalog, public, pg_temp as $$
+			select i.key from public.issues i where i.key = wanted and i.project_key = any((select public.dispatch_viewer_projects())::text[])
+		$$;
+		create function public.probe_reads_projects_too(wanted text) returns setof text
+		language sql stable security definer set search_path = pg_catalog, public, pg_temp as $$
+			select p.key from public.projects p where p.key = wanted and p.key = any((select public.dispatch_viewer_projects())::text[])
+		$$;
+		create function public.probe_asks_for_the_repositories(wanted text) returns setof text
+		language sql stable security definer set search_path = pg_catalog, public, pg_temp as $$
+			select d.repo from public.deploys d where d.repo = wanted and not lower(d.repo) = any((select public.dispatch_viewer_closed_repositories())::text[])
+		$$`)
+	_, catalog := prepared(t, ctx, conn)
+
+	for function, want := range map[string][]string{
+		"probe_asks_the_viewer":           {"issues"},
+		"probe_reads_projects_too":        {"projects"},
+		"probe_asks_for_the_repositories": {"deploys"},
+		"dispatch_viewer_projects":        {"projects"},
+		"dispatch_privacy_active":         {"project_privacy_preparations", "projects"},
+	} {
+		if tables, dynamic := catalog.reachedFrom(function); !slices.Equal(tables, want) || dynamic {
+			t.Errorf("%s reaches %q, dynamic %t, want %q and no built SQL", function, tables, dynamic, want)
+		}
+	}
+}
+
 func TestAnUnlistedOwnerFunctionFailsBothTheCatalogueAndProcessEnd(t *testing.T) {
 	t.Parallel()
 	ctx, conn := checkConnection(t, `

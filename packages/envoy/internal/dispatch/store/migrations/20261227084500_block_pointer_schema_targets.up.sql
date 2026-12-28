@@ -35,17 +35,17 @@ as $$
   where supertag.kind = 'supertag' and supertag.id = $1
     and supertag.state <> 'gone' and supertag.owner = 'deployment' and supertag.subject_project is null
     and supertag.project_key is null and supertag.parties is null and supertag.subject_parties = '{}'
-    and supertag.visibility <> 'author' and supertag.reader_person is null
+    and supertag.visibility <> 'author'
     and supertag.target_project_keys = '{}' and not supertag.target_owner_required
-    and supertag.copied_project_keys = '{}' and not supertag.copied_owner_required and supertag.copied_reader_people = '{}'
+    and supertag.copied_project_keys = '{}' and not supertag.copied_owner_required
     and held.owner = 'deployment' and held.project_key is null and held.parties = '{}'
-    and held.reader_person is null and held.target_project_keys = '{}'
-    and held.copied_project_keys = '{}' and not held.copied_owner_required and held.copied_reader_people = '{}'
+    and held.target_project_keys = '{}'
+    and held.copied_project_keys = '{}' and not held.copied_owner_required
     and attribute.state <> 'gone' and attribute.owner = 'deployment' and attribute.subject_project is null
     and attribute.project_key is null and attribute.parties is null and attribute.subject_parties = '{}'
-    and attribute.visibility <> 'author' and attribute.reader_person is null
+    and attribute.visibility <> 'author'
     and attribute.target_project_keys = '{}' and not attribute.target_owner_required
-    and attribute.copied_project_keys = '{}' and not attribute.copied_owner_required and attribute.copied_reader_people = '{}'
+    and attribute.copied_project_keys = '{}' and not attribute.copied_owner_required
     and attribute.attributes->>'name' = $2
     and not exists (select 1 from public.graph_tuples later
                     where later.from_kind = held.from_kind and later.from_id = held.from_id

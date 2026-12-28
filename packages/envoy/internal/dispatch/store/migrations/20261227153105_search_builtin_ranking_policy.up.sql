@@ -3,5 +3,5 @@ set local lock_timeout = '500ms';
 lock table only "public"."search_builtin_ranking" in access exclusive mode nowait;
 alter table only "public"."search_builtin_ranking" enable row level security;
 create policy dispatch_row_security on "public"."search_builtin_ranking" to dispatch_app using (false) with check (false);
+revoke select, insert, update, delete on "public"."search_builtin_ranking" from dispatch_app;
 create policy dispatch_other_roles on "public"."search_builtin_ranking" using (not (select public.dispatch_request_role()));
-revoke all on "public"."search_builtin_ranking" from dispatch_app;

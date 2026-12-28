@@ -258,13 +258,16 @@ func (d *socketEventDelivery) missesNewProject(event model.Event) bool {
 		viewerSeesEveryRow(*reader.Viewer) && !slices.Contains(reader.Viewer.Sees, event.Project)
 }
 
+// liveEventNeedsProjection reports whether the event can name what a reader may not see. An event
+// that cannot goes out without a read of its reader, which every socket would make for itself.
 func liveEventNeedsProjection(event model.Event) bool {
 	if contracts.IsDispatchChildEvent(event.Type) || contracts.ProjectableDispatchEvent(event.Type).Needed() ||
-		projectOwnEvents[event.Type] || event.Type == model.CheckStateChangedEventType || event.Actor.Kind == "session" {
+		projectOwnEvents[event.Type] || followerEvents[event.Type] || event.Type == model.CheckStateChangedEventType ||
+		event.Actor.Kind == "session" || event.Actor.Act != nil {
 		return true
 	}
 	payload, ok := event.Payload.(json.RawMessage)
-	return !ok || contracts.MayNameDispatchSession(payload) || bytes.Contains(payload, referencesChangedMember)
+	return !ok || contracts.MayNameDispatchSession(payload) || bytes.Contains(payload, askSessionsMember) || bytes.Contains(payload, referencesChangedMember)
 }
 
 func (d *socketEventDelivery) readableAgentMarks(viewer model.Viewer, marks []int64) ([]int64, error) {
@@ -436,16 +439,16 @@ func (d *socketEventDelivery) refresh(ctx context.Context) bool {
 
 func (d *socketEventDelivery) rereadDiscarded(after int64, frames []queuedLiveEvent) ([]queuedLiveEvent, error) {
 	last := frames[len(frames)-1]
-	sent := make([]int64, len(frames))
+	ids := make([]int64, len(frames))
 	for i, frame := range frames {
-		sent[i] = frame.position
+		ids[i] = frame.position
 	}
 	rows, err := d.server.readEventRows(systemLogRead(withHeldViewer(d.ctx, *model.ServerViewer)), model.Actor{}, eventSelect+`
 		where e.id > $1 and e.id <= $2
-		  and (e.type <> '`+agentMarkEvent+`' and e.type not in `+workflowRecordTypesSQL+` or e.id = any($4::bigint[]))
 		  and exists (select 1 from events c where c.id = $2 and c.created_at = $3)
-		order by e.id asc limit cardinality($4::bigint[]) + 1
-	`, after, last.position, last.createdAt, sent)
+		  and e.id = any($4)
+		order by e.id asc
+	`, after, last.position, last.createdAt, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -745,6 +748,11 @@ func liveEventFrameAt(sub string, event relayedEvent, epoch <-chan struct{}) que
 }
 
 func encodeLiveEvent(event model.Event) ([]byte, error) {
+	payload, err := eventAnswerPayload(event)
+	if err != nil {
+		return nil, err
+	}
+	event.Payload = payload
 	event.Trees = eventDisplayTrees(event)
 	return json.Marshal(event)
 }

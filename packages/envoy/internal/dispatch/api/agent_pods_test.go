@@ -277,6 +277,10 @@ func TestAgentReadsKeepUnplacedIdentityIndependentOfPodLabels(t *testing.T) {
 		check(t, []string{byOwnerLabel, byStoredOwner})
 	})
 	seedMember(t, f.rig.database, f.rig.deps, sightControl, "restricted", sightHidden)
+	t.Run("limited sole person of an incomplete history", func(t *testing.T) {
+		check(t, nil)
+	})
+	storetest.CompleteSessionHistory(t, f.rig.database)
 	t.Run("limited sole person", func(t *testing.T) {
 		check(t, []string{byStoredOwner})
 	})

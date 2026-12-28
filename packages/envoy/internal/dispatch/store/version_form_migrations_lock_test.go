@@ -19,11 +19,27 @@ import (
 
 const taskRunStartsMigration = "20261224144057_version_task_run_starts.up.sql"
 
+// readerColumnsMigration grants columns of tables that it names, so no database without one of those tables has run it.
+const readerColumnsMigration = "20261224052013_dispatch_reader_columns.up.sql"
+
+// versionFormMigrations are the migrations that the release before has not run, in the order they run.
 var versionFormMigrations = []string{
 	"20261222010748_artifact_versions_text_form.up.sql",
 	"20261222010749_artifact_version_text_functions.up.sql",
 	"20261222010750_server_processes_version_forms.up.sql",
+	readerColumnsMigration,
 	taskRunStartsMigration,
+}
+
+func beforeRequestRoles(t testing.TB) int {
+	t.Helper()
+	last := 0
+	for _, migration := range shippedMigrations(t) {
+		if migration.Version < 20261225163000 {
+			last = max(last, migration.Version)
+		}
+	}
+	return last
 }
 
 var heldTables = []string{"artifact_versions", "server_processes"}
@@ -102,7 +118,7 @@ func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrite
 		holders := holdThePreviousReleasesLocks(t, store)
 		before := recordedVersions(t, store)
 		start := time.Now()
-		err := store.Migrate(ctx)
+		err := store.MigrateThrough(ctx, beforeRequestRoles(t))
 		took := time.Since(start)
 		if err != nil {
 			t.Fatalf("Migrate beside the held locks returned after %s: %v", took.Round(time.Millisecond), err)
@@ -150,7 +166,7 @@ func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrite
 				t.Errorf("the lock read of %s found %v, want AccessExclusiveLock on %s among them", name, findings, table)
 			}
 
-			set := migrationsThrough(t, latestVersion)
+			set := migrationsThrough(t, beforeRequestRoles(t))
 			set["migrations/"+name] = &fstest.MapFile{Data: []byte(statement)}
 			holders := holdThePreviousReleasesLocks(t, store)
 			runCtx, cancel := context.WithCancel(ctx)
@@ -349,7 +365,7 @@ func previousReleaseStore(t *testing.T, first int) *Store {
 		return slices.Contains(versionFormMigrations, migration.Name)
 	})
 	store := openMigratedTestStore(t, below)
-	applyAbove(t, store, base, below, latestVersion)
+	applyAbove(t, store, base, below, beforeRequestRoles(t))
 	if _, err := store.Pool.Exec(ctx, `
 		with project as (
 			insert into projects (key, name, default_assignee) values ('LOCK', 'Locks', 'alice@example.com')

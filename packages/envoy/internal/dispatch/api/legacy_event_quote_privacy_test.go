@@ -200,10 +200,11 @@ func TestUnknownReplySourceRefusesALimitedViewerWhoSeesEveryProject(t *testing.T
 		viewer := model.Viewer{Person: accessFull, Open: open, Sees: []string{"REPLY"}}
 		unknown := served.eventSeesUnknownReplySource(t.Context(), viewer)
 		var fields map[string]json.RawMessage
-		if err := json.Unmarshal([]byte(`{"body":"Readable reply","reply_block":{"node":"comment/source#b1","block_id":"b1","text":"Other person's words"}}`), &fields); err != nil {
+		stored := json.RawMessage(`{"body":"Readable reply","reply_block":{"node":"comment/source#b1","block_id":"b1","text":"Other person's words"}}`)
+		if err := json.Unmarshal(stored, &fields); err != nil {
 			t.Fatal(err)
 		}
-		projected, err := contracts.ProjectableDispatchEvent("comment.created").Apply(fields, "REPLY", func(string) bool { return true }, unknown, nil)
+		projected, err := contracts.ProjectableDispatchEvent("comment.created").Apply(stored, fields, "REPLY", func(string) bool { return true }, unknown, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
