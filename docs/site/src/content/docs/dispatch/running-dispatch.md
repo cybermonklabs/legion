@@ -1103,11 +1103,15 @@ first; Dispatch checks the first for you.
   from the database) is not counted meanwhile, so it checks its keys again before it counts once
   more: beside a running server whose keys it does not share, it logs why, finishes the requests
   it is answering, and exits 1.
-- **Give every server the same embedder settings.** Each stored vector records the embedder that
-  made it, and each server drops the vectors another embedder made and embeds that text again, so
-  two servers set up differently keep replacing each other's work. A rollout that changes the
-  settings settles once the last old server stops. For the same reason, a new model on Azure goes
-  under a new deployment name: the name, not the model, tells the vectors apart.
+- **Give every server the same embedder.** Each stored vector records the identity of the embedder
+  that made it, its model or its Azure deployment, and the servers work for one identity at a time. A
+  new credential or token limit alone changes no identity. The active one stays active for as long as
+  any live server whose roles include `worker` carries it. A `worker` with another embedder drops no
+  vector and embeds nothing until the last `worker` with the old one stops. Then the new embedder
+  becomes active and, once it has embedded a text, drops the vectors of the old one and embeds their
+  texts again. An `api` server that still has the old embedder then answers meaning search by text
+  alone. For the same reason, a new model on Azure goes under a new deployment name: the name, not
+  the model, tells the vectors apart.
 - **Every migration leaves the version before it able to read and write the database**
   ([Migrations](#migrations)), because a rolling update runs both versions against the one
   database while it lasts.
@@ -1251,7 +1255,7 @@ On `envoy-infra`'s `gcp:Dispatch`, the input `roles` renders one Deployment for 
 
 Every role serves `GET /healthz`, `GET /livez` and `GET /metrics`, and runs the `listener hub`, `room sync`, `schema installer`, `startup announcer`, `pprof`, `NATS stream presence`, `GitHub call receipts`, `caller shares` and `GitHub rate publisher` jobs.
 Send document socket requests to processes that include `rooms`, and every other application request to processes that include `api`.
-The `search counts` job runs the BM25 counts fill and then the search word counts' walk.
+The `search counts` job runs the BM25 counts fill and then the search word counts' walk, on one lease caller; the walk holds the lease `search-word-counts-fill`.
 The keyword fill and the BM25 counts fill pause while at least `DISPATCH_TEXT_FILL_PAUSE_BACKENDS` other clients of the whole database are in a transaction, or while that number cannot be read.
 An embedder is counted as in use only by a process that runs the `embedding queue`, so an `api` process with an earlier embedder does not hold back the workers with a new one.
 The job table in `packages/envoy/cmd/dispatch/roles.go` says which roles start each job, and configuration can still leave a job idle: a merge window job with no repository named, or a GitHub job with no App key.
@@ -1272,7 +1276,7 @@ The floor is the smallest size Dispatch accepts; a dash means the size is fixed.
 | Rooms | Every role | 4 | 1 | `DISPATCH_POOL_SIZE_ROOMS` | `dispatch-rooms` |
 | Room appends | Every role | 8 | 1 | `DISPATCH_POOL_SIZE_ROOM_APPENDS` | `dispatch-room-appends` |
 | Compaction | Every role | 2 | 1 | `DISPATCH_POOL_SIZE_COMPACTION` | `dispatch-compaction` |
-| Lease | Every role | Declared callers | Declared callers | `DISPATCH_POOL_SIZE_LEASES` | `dispatch-leases` |
+| Lease | `worker` | 50 | 50 | `DISPATCH_POOL_SIZE_LEASES` | `dispatch-leases` |
 | Outbox | `worker` | 2 | 2 | `DISPATCH_POOL_SIZE_OUTBOX` | `dispatch-outbox` |
 | Delivery relay | `worker` | 4 | — | — | `dispatch-relay` |
 | Display tree fill | `worker` | 2 | 1 | `DISPATCH_POOL_SIZE_TEXT_TREES` | `dispatch-text-trees` |
@@ -1458,7 +1462,7 @@ files and configuration that its servers will use:
    dashboard assets' publication and pruning. It logs how many asks are outside the anchor
    artifact index, zero included. After the release passes, it builds the
    search indexes where any is missing and the search table holds at most 64 MiB, and otherwise
-   leaves them to the new servers, which build them in the background once they are ready; a
+   leaves them to the new worker processes, which build them in the background once they are ready; a
    failed build is logged and does not fail `migrate`. A failed migration, pass, count,
    publication or prune exits nonzero, so do not roll out the image if it fails. It registers no
    serving process and announces no build.
