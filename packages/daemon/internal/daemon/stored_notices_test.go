@@ -728,6 +728,46 @@ func TestTheDaemonsOwnHandlersApplyAStoredNotice(t *testing.T) {
 	}
 }
 
+// A stored notice ends the notice of a workspace that no reader could read, and then the listener
+// reports a failed delivery of the same attempt. The late report queues nothing, and the record
+// keeps the end that the stored notice gave it. Without a stored notice the same report queues one
+// copy.
+func TestALateReportAfterAStoredNoticeQueuesNoCopyOfANoReaderNotice(t *testing.T) {
+	t.Parallel()
+	const alone = "no stored notice"
+	for _, reason := range []string{alone, listenerwire.ReasonExpired, listenerwire.ReasonRecipientRefused} {
+		t.Run(reason, func(t *testing.T) {
+			t.Parallel()
+			r := newStoredNoticeRig(t)
+			read := r.noReaderRead()
+			key := record.OutboxKey(read.row)
+			var notice record.Notice
+			if err := json.Unmarshal([]byte(read.payload), &notice); err != nil {
+				t.Fatalf("read the architect's notice: %v", err)
+			}
+			want, outcome := 1, ""
+			r.run(r.connect(), r.handler())
+			if reason != alone {
+				want, outcome = 0, "not delivered: its stored notice ended it ("+reason+")"
+				r.acknowledged(r.publish(read.ends(t, reason, key)))
+				if got := read.outcome(); got != outcome {
+					t.Fatalf("before the late report the record says %q, want %q", got, outcome)
+				}
+			}
+			before := r.copiesOf(read.row)
+			late := laneReport{"evt-late", "delivery_failed", storedArchitectTopic(t, "INFRA-12"),
+				string(record.WorkspaceNoReaderNotice) + " on INFRA-12", notice, key, "ses_infra_architect"}
+			if err := r.runner.rehold(t.Context(), late.envelope(t)); err != nil {
+				t.Fatalf("apply the late report: %v", err)
+			}
+			if after, says := r.copiesOf(read.row), read.outcome(); before != 0 || after != want || says != outcome {
+				t.Errorf("%d copies before the late report and %d after it, the record says %q; want none, then %d, and %q",
+					before, after, says, want, outcome)
+			}
+		})
+	}
+}
+
 type storedNoReaderRead struct {
 	*storedNoticeRig
 	row     int64
