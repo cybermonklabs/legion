@@ -40,7 +40,7 @@ func stepLongFirst(t *testing.T, m mode) {
 
 func stepLongWindow(t *testing.T, m mode, start, stop int) {
 	t.Helper()
-	r := newRig(t, m)
+	r := newConfiguredRig(t, m, rigOptions{untilTeardown: true})
 	r.logStepDurability()
 	rule := fmt.Sprintf("steps-%d", stop)
 	prompt := "e2e-" + rule
@@ -195,14 +195,14 @@ func (r *rig) waitStepEvent(t *testing.T, sid uuid.UUID, after int64, kind event
 		t.Fatal(err)
 	}
 	defer conn.Close(r.ctx)
-	testwait.Eventually(t, "the long turn to commit "+string(kind), func() bool {
+	testwait.WithinPolling(t, testwait.Bounded(t, testwait.DefaultSpan, rigTeardown), testwait.Poll, "the long turn to commit "+string(kind), func() bool {
 		var body []byte
 		err := conn.QueryRow(r.ctx, `select body from events where session_id=$1 and seq>$2 and kind=$3 order by seq limit 1`, sid, after, string(kind)).Scan(&body)
 		if err == pgx.ErrNoRows {
 			return false
 		}
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("wait for the long turn to commit %s: %v", kind, err)
 		}
 		if err := json.Unmarshal(body, dst); err != nil {
 			t.Fatal(err)

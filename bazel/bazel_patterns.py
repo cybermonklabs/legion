@@ -1,15 +1,17 @@
 """Native Bazel graph queries and the readers of their answers.
 
 query_lines and query run `bazel query`, QueryFailed says why one gave no answer, expression writes
-ordered target patterns as one query, path_of reads a source label as a file's path, flag_value
-reads a scalar flag of a test's args, Graph reads target patterns against labels already queried,
-values reads a rule's attribute as RuleGraph's query prints it, and RuleGraph reads what reaches
-what in the main repository from one query of every rule.
+ordered target patterns as one query, path_of reads a source label as a file's path, bazel_args
+tokenizes a rule's args with Bazel's Bourne-shell quoting, flag_value reads a scalar flag of a
+test's args, named_test_args reads the one test a wrapper's `--test` names, Graph reads target
+patterns against labels already queried, values reads a rule's attribute as RuleGraph's query prints
+it, and RuleGraph reads what reaches what in the main repository from one query of every rule.
 """
 
 import json
 import os
 import re
+import shlex
 import subprocess
 import tempfile
 from collections import defaultdict, namedtuple
@@ -152,6 +154,33 @@ def manifest_of(path, text) -> tuple:
     return (data, None)
 
 
+LABEL_VARIABLE = re.compile(r"\$\((?:rootpaths?|locations?|execpaths?|rlocationpaths?) ([^)\s]+)\)")
+
+
+def bazel_args(args) -> list:
+    """Tokenize a rule's `args` with Bazel's Bourne-shell quoting, preserving label expansions.
+    Raises ValueError on unreadable quoting."""
+    words = []
+    for argument in args:
+        if argument and not any(character in argument for character in "'\"\\ \t"):
+            words.append(argument)
+            continue
+        variables = [match[0] for match in LABEL_VARIABLE.finditer(argument)]
+        protected = argument
+        for index, variable in enumerate(variables):
+            protected = protected.replace(variable, f"\x00{index}\x00", 1)
+        lexer = shlex.shlex(protected, posix=True)
+        lexer.whitespace = " \t"
+        lexer.whitespace_split = True
+        lexer.commenters = ""
+        tokens = list(lexer)
+        for token in tokens:
+            for index, variable in enumerate(variables):
+                token = token.replace(f"\x00{index}\x00", variable)
+            words.append(token)
+    return words
+
+
 def flag_value(args, flag):
     """The last scalar flag value, as two words or `flag=value`, or None when absent.
     Go test and packages/envoy/scripts/database-skips-check.sh, which reads a target's
@@ -164,6 +193,14 @@ def flag_value(args, flag):
         elif arg.startswith(flag + "="):
             value = arg.split("=", 1)[1].replace("$$", "$")
     return value
+
+
+def named_test_args(before):
+    """The arguments a wrapper gives its inner Go test for the `--test NAME` in the words before it:
+    packages/envoy/scripts/dispatch-build-test.sh runs that one test. They go ahead of the inner's
+    own, so a -test.run of the inner replaces them. [] where the words name no test."""
+    name = flag_value(before, "--test")
+    return ["-test.run", f"^{name}$"] if name else []
 
 
 class Graph:
@@ -232,6 +269,22 @@ def values(attribute):
     if "labelKeyedStringDictValue" in attribute:
         return tuple(entry["key"] for entry in attribute["labelKeyedStringDictValue"])
     return tuple(attribute.get("stringListValue", ()))
+
+
+# What a flattened query prints for the gotags that bazel/go/defs.bzl's _module_gotags gives a test
+# with no tags of its own, in a package whose tests compile with testhooks: a select() of testhooks
+# beside each .bazelrc configuration's tag, printed as the values of every branch, testhooks once for
+# each branch. No list written out names testhooks twice (_module_gotags adds it only where it is missing).
+BUILT_GOTAGS_SELECT_MARK = "testhooks"
+
+
+def built_gotags(gotags):
+    """A go_test's gotags, as a flattened query prints them, read as the build outside a --config
+    run compiles them: the default branch, testhooks alone, for the select() of
+    BUILT_GOTAGS_SELECT_MARK; else the list as written. A run under a configuration adds that
+    configuration's tag, as rules_go then compiles the select()'s branch of it."""
+    gotags = tuple(gotags)
+    return (BUILT_GOTAGS_SELECT_MARK,) if gotags.count(BUILT_GOTAGS_SELECT_MARK) > 1 else gotags
 
 
 Rule = namedtuple("Rule", "kind attrs line")

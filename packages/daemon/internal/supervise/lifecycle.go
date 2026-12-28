@@ -59,16 +59,23 @@ func (m *Machine) startHolds(ctx context.Context, start StartWork) error {
 	return nil
 }
 
-func (m *Machine) revive(ctx context.Context, request string, exempt, requested bool, place *wakepace.Place, start StartWork, newSession string, admitted func()) error {
+type reviveSession struct {
+	replacementReason string
+	newCodexHome      bool
+}
+
+func (m *Machine) revive(ctx context.Context, request string, exempt, requested bool, place *wakepace.Place, start StartWork, session reviveSession, admitted func()) error {
 	another := m.claim.SessionOfAnotherAgent(start.Agent)
-	leave := another || newSession != ""
+	leave := another || session.replacementReason != ""
+	var epoch uint64
 	if leave {
-		if err := m.mayForget(ctx, request); err != nil {
+		var err error
+		if epoch, err = m.mayForget(ctx, request); err != nil {
 			return err
 		}
 	}
 	if until, waits := m.writesWait(); waits {
-		m.reviveAfterWindow(until, request, exempt, requested, start, newSession, admitted)
+		m.reviveAfterWindow(until, request, exempt, requested, start, session, admitted)
 		return nil
 	}
 	if err := m.writeCarried(ctx); err != nil {
@@ -80,7 +87,7 @@ func (m *Machine) revive(ctx context.Context, request string, exempt, requested 
 	held := m.claim.SessionAgent
 	var abandoned AbandonedSession
 	if leave {
-		why := newSession
+		why := session.replacementReason
 		if another {
 			why = fmt.Sprintf("the step it was started for is another agent's (%s) than the one whose session it held (%s)",
 				start.Agent, held)
@@ -92,6 +99,10 @@ func (m *Machine) revive(ctx context.Context, request string, exempt, requested 
 	}
 	if leave {
 		forgetStored(&c, abandoned)
+		c.ClearedAtEpoch = epoch
+	}
+	if session.newCodexHome || another {
+		c.authorizeFreshCodexLaunch()
 	}
 	bound, err := Claim{}, m.withheld()
 	if err == nil {
@@ -103,7 +114,7 @@ func (m *Machine) revive(ctx context.Context, request string, exempt, requested 
 		return err
 	case err != nil:
 		m.recorded(ctx, err)
-		return m.writeFailed("AdmitClaim", err)
+		return m.clearRefused(request, m.writeFailed("AdmitClaim", err))
 	}
 	m.confirmWork(c.WorkAdvance)
 	m.rowState, m.claim.Over = bound.State, bound.Over
@@ -122,6 +133,8 @@ func (m *Machine) revive(ctx context.Context, request string, exempt, requested 
 	if leave {
 		m.forget(abandoned)
 	}
+	m.claim.SessionRun.CodexFreshGeneration = c.SessionRun.CodexFreshGeneration
+	m.claim.SessionRun.CodexHomeGeneration = c.SessionRun.CodexHomeGeneration
 	if start.Agent != "" {
 		m.claim.SessionAgent = start.Agent
 	}
@@ -139,7 +152,7 @@ func otherAgent(held, agent plan.AgentID) bool {
 	return agent != "" && held != "" && held != agent
 }
 
-func (m *Machine) reviveAfterWindow(until time.Time, request string, exempt, requested bool, start StartWork, newSession string, admitted func()) {
+func (m *Machine) reviveAfterWindow(until time.Time, request string, exempt, requested bool, start StartWork, session reviveSession, admitted func()) {
 	found := m.claim.State
 	m.log.Info("supervise: the launch waits out the window after a refused claim write; it is made at the window's end",
 		"request", request, "state", found, "writesWaitUntil", until)
@@ -153,10 +166,10 @@ func (m *Machine) reviveAfterWindow(until time.Time, request string, exempt, req
 		case err != nil:
 			m.log.Warn("supervise: the read of the work of the start whose launch waited out the window failed; it is read again at the probe interval",
 				"state", found, "error", err)
-			m.reviveAfterWindow(m.deps.Clock.Now().Add(m.deps.Timeouts.Probe), request, exempt, requested, start, newSession, admitted)
+			m.reviveAfterWindow(m.deps.Clock.Now().Add(m.deps.Timeouts.Probe), request, exempt, requested, start, session, admitted)
 			return nil
 		}
-		return m.revive(ctx, request, exempt, requested, nil, start, newSession, admitted)
+		return m.revive(ctx, request, exempt, requested, nil, start, session, admitted)
 	})
 }
 

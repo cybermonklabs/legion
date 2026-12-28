@@ -197,7 +197,7 @@ func freshSessionOf(m *Machine, ctx context.Context, ev Event) error {
 	if err != nil {
 		return &RefusedError{State: m.claim.State, Request: "fresh session", Err: err}
 	}
-	if err := m.mayForget(ctx, "fresh session"); err != nil {
+	if _, err := m.mayForget(ctx, "fresh session"); err != nil {
 		return err
 	}
 	if m.claim.State == StateWorking && !m.deadTurn() {
@@ -217,5 +217,6 @@ func freshSessionOf(m *Machine, ctx context.Context, ev Event) error {
 			return err
 		}
 	}
-	return m.revive(ctx, "fresh session", exemptWake(ev) && m.keptPlace.IsZero(), true, nil, StartWork{}, why, nil)
+	session := reviveSession{replacementReason: why, newCodexHome: true}
+	return m.revive(ctx, "fresh session", exemptWake(ev) && m.keptPlace.IsZero(), true, nil, StartWork{}, session, nil)
 }
