@@ -47,6 +47,7 @@ go_test(
         "daemon_denies_test.go",
         "daemon_scope_live_test.go",
         "dispatch_ci_grant_test.go",
+        "dispatch_reply_prefix_test.go",
         "dispatch_runner_events_grant_test.go",
         "edge_selection_test.go",
         "expiry_notice_grant_live_test.go",

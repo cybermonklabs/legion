@@ -180,6 +180,22 @@ func scopedDaemonIntakePreservesBacklog(t *testing.T, scope string) {
 	if position, err := consumers.ReconcilePosition(ctx); err != nil || position.Idle {
 		t.Fatalf("Dispatch position = %+v, %v, want pending backlog", position, err)
 	}
+	waiting := 0
+	for _, lag := range consumers.Lag(ctx) {
+		if lag.Waiting == 0 {
+			continue
+		}
+		waiting++
+		if !lag.OldestAt.IsZero() || lag.Unavailable != OldestNotHeld {
+			t.Fatalf("lag before the first delivery = %+v, want no age and %q", lag, OldestNotHeld)
+		}
+	}
+	if waiting != 4 {
+		t.Fatalf("control: %d consumers have messages waiting, want the issue, rank, GitHub and wake ones", waiting)
+	}
+	if strings.Contains(logs.String(), "$JS.API.STREAM.MSG.GET") {
+		t.Fatalf("the scoped daemon asked for a stored message, which its grant does not hold:\n%s", logs.String())
+	}
 	applied := make(chan string, 16)
 	handler := handlerFunc(func(_ context.Context, _ pgx.Tx, fact Fact) (Result, error) {
 		applied <- fmt.Sprintf("%T", fact)
@@ -722,6 +738,9 @@ func TestAScopedDispatchPositionIsHeldByTheFirstOpenMessageOfItsLanes(t *testing
 	testwait.Receive(t, "the rank event to fail", failed)
 	if done, position := reached(first); !done {
 		t.Errorf("the failing rank event %d holds the target %d before it: %+v", rank.Sequence, first, position)
+	}
+	if lag := lagNamed(t, consumers.Lag(ctx), "legion-go-CAPTURE-project"); lag.Waiting != 1 || lag.OldestAt.IsZero() || lag.Unavailable != "" {
+		t.Errorf("the lag with the rank event held = %+v, want its age", lag)
 	}
 
 	later := publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.created", capturedIssueCreatedEnvelope(t))
