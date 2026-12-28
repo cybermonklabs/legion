@@ -1,0 +1,64 @@
+//go:build tmux_runtime_suite
+
+package tmux
+
+import (
+	"os/exec"
+	"testing"
+
+	"github.com/sjawhar/envoy/clock"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/runtimetest"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+func TestRuntimeSuite(t *testing.T) {
+	t.Parallel()
+	runtimetest.Run(t, suiteFixture)
+}
+
+func TestRuntimeSuiteControls(t *testing.T) {
+	t.Parallel()
+	runtimetest.Controls(t, suiteFixture)
+}
+
+func suiteFixture(t *testing.T, backend runtime.Backend) runtimetest.Fixture {
+	if _, err := exec.LookPath("tmux"); err != nil {
+		t.Fatalf("the runtime suite needs a real tmux: %v", err)
+	}
+	r := newRig(t, func(o *Options) {
+		o.Clock = clock.Real()
+		if backend == runtime.BackendClaude {
+			o.Launchers[backend] = standinClaudeLauncher(t)
+		}
+	})
+	return runtimetest.Fixture{
+		Runtime:   r.rt,
+		StopGrace: r.rt.stopGrace,
+		Spec: func(role claim.Role, generation uint64) runtime.SpawnSpec {
+			spec := r.spec("LEGION-6", "LEGION-6", role)
+			spec.Generation = generation
+			r.daemon.mu.Lock()
+			boot := r.daemon.claims[spec.BootToken]
+			boot.generation = generation
+			r.daemon.claims[spec.BootToken] = boot
+			r.daemon.mu.Unlock()
+			return spec
+		},
+		AwaitStarted: func(spec runtime.SpawnSpec, loc runtime.Locator) runtime.Backend {
+			pane := panePid(t, loc)
+			pidFile := standinClaudePIDFile(r.workspace(spec.Issue), spec)
+			return testwait.Until(t, "an agent of "+string(spec.Claim)+" to start", func() (runtime.Backend, bool) {
+				if _, ok := readStandinClaudePID(pane, pidFile); ok {
+					return runtime.BackendClaude, true
+				}
+				if _, ok := r.daemon.readyRegistration(spec.BootToken); ok {
+					return runtime.BackendOmp, true
+				}
+				return "", false
+			})
+		},
+	}
+}

@@ -3,6 +3,7 @@ package runtimetest
 import (
 	"context"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -23,58 +24,71 @@ type Fixture struct {
 	StopGrace    time.Duration
 }
 
+// Run checks the role lifecycle with each harness: start a tester and an implementer, stop the
+// tester, replace it with a new incarnation of the same claim, fence the old incarnation, and
+// freeze and thaw where the runtime implements runtime.Freezer. Controls checks that the same
+// steps catch each planted fault. Call each from a top-level test of its own, so that a sharded
+// target can run them in deadlines of their own.
 func Run(t *testing.T, factory func(*testing.T, runtime.Backend) Fixture) {
 	t.Helper()
-	fault := *suiteFault
-	switch fault {
-	case "":
-		checkSuiteControl(t, unfencedFault, runtime.BackendOmp, "observe reported the wrong live incarnation")
-		checkSuiteControl(t, staleStopFault, runtime.BackendOmp, "a stop of the replaced incarnation ended")
-		checkSuiteControl(t, staleReportFault, runtime.BackendOmp, "observe reported the wrong live incarnation")
-		checkSuiteControl(t, wrongHarnessFault, runtime.BackendClaude, "started harness omp, want claude")
-	case unfencedFault, staleStopFault, staleReportFault, wrongHarnessFault:
-	default:
-		t.Fatalf("unknown runtime suite control fault %q", fault)
-	}
 	for _, backend := range []runtime.Backend{runtime.BackendOmp, runtime.BackendClaude} {
 		t.Run(string(backend), func(t *testing.T) {
 			t.Parallel()
-			f := factory(t, backend)
-			freezer, canFreeze := f.Runtime.(runtime.Freezer)
-			if !canFreeze && f.CheckFrozen != nil {
-				t.Fatal("fixture supplies CheckFrozen but its runtime does not implement Freezer")
-			}
-			switch fault {
-			case unfencedFault:
-				f.Runtime = &unfencedRuntime{trackedRuntime: trackedRuntime{Runtime: f.Runtime}}
-			case staleStopFault:
-				f.Runtime = &staleStopRuntime{trackedRuntime: trackedRuntime{Runtime: f.Runtime}}
-			case staleReportFault:
-				f.Runtime = &staleReportRuntime{trackedRuntime: trackedRuntime{Runtime: f.Runtime}}
-			case wrongHarnessFault:
-				f.Runtime = &wrongHarnessRuntime{trackedRuntime: trackedRuntime{Runtime: f.Runtime}}
-			}
-			ctx := testwait.Context(t)
-			first := spawn(t, ctx, f, backend, claim.RoleTester, 1)
-			peer := spawn(t, ctx, f, backend, claim.RoleImplementer, 1)
-			observeLive(t, ctx, f.Runtime, f.StopGrace, first, peer)
+			lifecycle(t, factory(t, backend), backend, "")
+		})
+	}
+}
 
-			stop(t, ctx, f.Runtime, first)
-			awaitStopped(t, ctx, f.Runtime, first)
-			next := spawn(t, ctx, f, backend, claim.RoleTester, 2)
-			if first.Claim != next.Claim || first.Incarnation == next.Incarnation {
-				t.Fatalf("replacement = %s/%s, want claim %s with a new incarnation (old %s)", next.Claim, next.Incarnation, first.Claim, first.Incarnation)
-			}
-			awaitStopped(t, ctx, f.Runtime, first)
-			stop(t, ctx, f.Runtime, first)
-			holdAlive(t, ctx, f.Runtime, f.StopGrace, "a stop of the replaced incarnation", next, peer)
-			observeLive(t, ctx, f.Runtime, f.StopGrace, next, peer)
-			if canFreeze {
-				freezeAndThaw(t, ctx, f, freezer, next)
-				holdAlive(t, ctx, f.Runtime, f.StopGrace, "a thaw", next, peer)
-				observeLive(t, ctx, f.Runtime, f.StopGrace, next, peer)
+// Controls requires Run's steps to fail at the intended assertion under each fault of controls.
+// Each fault runs in a child process of this test binary, and the children run at the same time.
+// In a child, -runtimetest.fault names the fault, and Controls runs the lifecycle with it.
+func Controls(t *testing.T, factory func(*testing.T, runtime.Backend) Fixture) {
+	t.Helper()
+	planted := *suiteFault
+	if planted != "" && !slices.ContainsFunc(controls, func(c control) bool { return c.fault == planted }) {
+		t.Fatalf("unknown runtime suite control fault %q", planted)
+	}
+	for _, c := range controls {
+		t.Run(c.fault, func(t *testing.T) {
+			t.Parallel()
+			switch planted {
+			case "":
+				checkSuiteControl(t, c.fault, c.backend, c.want)
+			case c.fault:
+				t.Run(string(c.backend), func(t *testing.T) {
+					lifecycle(t, factory(t, c.backend), c.backend, c.fault)
+				})
 			}
 		})
+	}
+}
+
+func lifecycle(t *testing.T, f Fixture, backend runtime.Backend, fault string) {
+	t.Helper()
+	freezer, canFreeze := f.Runtime.(runtime.Freezer)
+	if !canFreeze && f.CheckFrozen != nil {
+		t.Fatal("fixture supplies CheckFrozen but its runtime does not implement Freezer")
+	}
+	f.Runtime = withFault(f.Runtime, fault)
+	ctx := testwait.Context(t)
+	first := spawn(t, ctx, f, backend, claim.RoleTester, 1)
+	peer := spawn(t, ctx, f, backend, claim.RoleImplementer, 1)
+	observeLive(t, ctx, f.Runtime, f.StopGrace, first, peer)
+
+	stop(t, ctx, f.Runtime, first)
+	awaitStopped(t, ctx, f.Runtime, first)
+	next := spawn(t, ctx, f, backend, claim.RoleTester, 2)
+	if first.Claim != next.Claim || first.Incarnation == next.Incarnation {
+		t.Fatalf("replacement = %s/%s, want claim %s with a new incarnation (old %s)", next.Claim, next.Incarnation, first.Claim, first.Incarnation)
+	}
+	awaitStopped(t, ctx, f.Runtime, first)
+	stop(t, ctx, f.Runtime, first)
+	holdAlive(t, ctx, f.Runtime, f.StopGrace, "a stop of the replaced incarnation", next, peer)
+	observeLive(t, ctx, f.Runtime, f.StopGrace, next, peer)
+	if canFreeze {
+		freezeAndThaw(t, ctx, f, freezer, next)
+		holdAlive(t, ctx, f.Runtime, f.StopGrace, "a thaw", next, peer)
+		observeLive(t, ctx, f.Runtime, f.StopGrace, next, peer)
 	}
 }
 

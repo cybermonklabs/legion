@@ -24,6 +24,21 @@ const (
 	wrongHarnessFault = "wrong-harness"
 )
 
+// control is a fault Controls plants, with the harness it runs under and the failure that Run's
+// steps must report for it.
+type control struct {
+	fault   string
+	backend runtime.Backend
+	want    string
+}
+
+var controls = []control{
+	{unfencedFault, runtime.BackendOmp, "observe reported the wrong live incarnation"},
+	{staleStopFault, runtime.BackendOmp, "a stop of the replaced incarnation ended"},
+	{staleReportFault, runtime.BackendOmp, "observe reported the wrong live incarnation"},
+	{wrongHarnessFault, runtime.BackendClaude, "started harness omp, want claude"},
+}
+
 // staleReportDelay is how long after both live reports the stale-report control sends the
 // replaced incarnation's Alive: within every fixture's stop grace, and after a watch that
 // stops reading as soon as both reports arrive has already cancelled.
@@ -89,6 +104,22 @@ func (r *trackedRuntime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (run
 
 func sameIncarnation(a, b runtime.Locator) bool {
 	return a.Claim == b.Claim && a.Incarnation == b.Incarnation
+}
+
+// withFault wraps rt in the runtime that plants fault, or returns it as it is for no fault.
+func withFault(rt runtime.Runtime, fault string) runtime.Runtime {
+	tracked := trackedRuntime{Runtime: rt}
+	switch fault {
+	case unfencedFault:
+		return &unfencedRuntime{trackedRuntime: tracked}
+	case staleStopFault:
+		return &staleStopRuntime{trackedRuntime: tracked}
+	case staleReportFault:
+		return &staleReportRuntime{trackedRuntime: tracked}
+	case wrongHarnessFault:
+		return &wrongHarnessRuntime{trackedRuntime: tracked}
+	}
+	return rt
 }
 
 type unfencedRuntime struct{ trackedRuntime }

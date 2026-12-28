@@ -13,27 +13,34 @@ import (
 
 func TestRuntimeSuite(t *testing.T) {
 	t.Parallel()
-	runtimetest.Run(t, func(t *testing.T, _ runtime.Backend) runtimetest.Fixture {
-		g := newRig(t, nil)
-		return runtimetest.Fixture{
-			Runtime:   g.r,
-			StopGrace: g.r.terminationGrace,
-			Spec: func(role claim.Role, generation uint64) runtime.SpawnSpec {
-				token, err := claim.NewToken(testProject, testTree, role)
-				if err != nil {
-					t.Fatal(err)
-				}
-				g.launcher(token)
-				return nextGeneration(testSpec(t, token, role, testTree), generation)
-			},
-			AwaitStarted: func(spec runtime.SpawnSpec, _ runtime.Locator) runtime.Backend {
-				start := testwait.Until(t, "the launcher start of "+string(spec.Claim), func() (shimwire.LauncherStart, bool) {
-					return g.launcherStart(spec.Claim, spec.Generation)
-				})
-				return startedHarness(t, g, spec, start)
-			},
-		}
-	})
+	runtimetest.Run(t, suiteFixture)
+}
+
+func TestRuntimeSuiteControls(t *testing.T) {
+	t.Parallel()
+	runtimetest.Controls(t, suiteFixture)
+}
+
+func suiteFixture(t *testing.T, _ runtime.Backend) runtimetest.Fixture {
+	g := newRig(t, nil)
+	return runtimetest.Fixture{
+		Runtime:   g.r,
+		StopGrace: g.r.terminationGrace,
+		Spec: func(role claim.Role, generation uint64) runtime.SpawnSpec {
+			token, err := claim.NewToken(testProject, testTree, role)
+			if err != nil {
+				t.Fatal(err)
+			}
+			g.launcher(token)
+			return nextGeneration(testSpec(t, token, role, testTree), generation)
+		},
+		AwaitStarted: func(spec runtime.SpawnSpec, _ runtime.Locator) runtime.Backend {
+			start := testwait.Until(t, "the launcher start of "+string(spec.Claim), func() (shimwire.LauncherStart, bool) {
+				return g.launcherStart(spec.Claim, spec.Generation)
+			})
+			return startedHarness(t, g, spec, start)
+		},
+	}
 }
 
 func (g *rig) launcherStart(token claim.Token, generation uint64) (shimwire.LauncherStart, bool) {
