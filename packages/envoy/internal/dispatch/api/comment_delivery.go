@@ -1123,7 +1123,7 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 	if attempt.SessionID != nil {
 		answered.session = *attempt.SessionID
 	}
-	published := []model.Event{event}
+	var receipts []model.Event
 	if err := store.RunWrite(r.Context(), tx, func(b *store.WriteBatch) error {
 		refs.QueueStamp(b, graphstore.KindComment, reply.ID)
 		if !plan.stored.unprojected {
@@ -1147,7 +1147,7 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		sent.State, sent.Error, sent.ReplyID = model.DeliveryStateSent, nil, &reply.ID
 		receipt := commentDeliveryReceipt(comment, replyReceiptActor(requestedBy, comment.Author), sent)
 		return s.queueReplyReceipt(b, receipt, model.IntentPostComment, comment.ID, attempt.Target, attempt.Attempt,
-			func(written model.Event) { published = append(published, written) })
+			func(written model.Event) { receipts = append(receipts, written) })
 	}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1156,7 +1156,8 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.publish(r.Context(), published...)
+	s.publish(r.Context(), event)
+	s.publishUnnamed(r.Context(), receipts...)
 	s.storeBodyDisplayTrees(r.Context(), reply.ID, reply.Body)
 	WriteJSON(w, http.StatusCreated, commentWriteResponse{shapedComment: newShapedComment(reply, wantsDisplayTrees(r)), AskWaitingOn: waitingOn})
 }
