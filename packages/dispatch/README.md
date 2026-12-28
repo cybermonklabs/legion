@@ -384,6 +384,7 @@ Page-only forms receive the existing `PAGE_WORDS` object from `features/issue-pa
 The same object supplies the shared controls' context, so the vocabulary loads with the lazy issue page alone.
 
 The browser suite's guides are `e2e/README.md` (the end-to-end suite, its projects and its Playwright configuration), `e2e/acceptance/README.md` (the acceptance drivers), `e2e/stub/README.md` (the stubbed layer), `e2e/preview/README.md` (a preview with copied production issues, on the tailnet), and the repository's `docs/testing/a-dispatch-browser-row.md` and `docs/testing/what-a-spec-costs-the-browser-lane.md`.
+For the current coverage launcher, required build-farm inputs and historical replay prerequisites, see [Browser coverage](e2e/tools/browser-cover/README.md).
 
 A person runs these tools by hand:
 

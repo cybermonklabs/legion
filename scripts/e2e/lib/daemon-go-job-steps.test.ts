@@ -1,11 +1,11 @@
 import { expect } from "bun:test";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { hostGate } from "@legion/test-fixtures/host-tools";
+import { hostGate } from "@legion/test-fixtures/host-gate";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { comparisonRef, createRunJobSteps } from "./daemon-go-job-steps-fixture";
+import { comparisonRef, createRunJobSteps, stepPrograms } from "./daemon-go-job-steps-fixture";
 
-const stepGate = hostGate({ programs: ["bash", "python3", "jq", "tee", "mkfifo"] });
+const stepGate = hostGate({ programs: stepPrograms });
 const jqGate = hostGate({ programs: ["jq"] });
 const reportScratch = temporaryDirectories("go-ci-only-report");
 const ciOnlyReport = join(import.meta.dir, "daemon-go-ci-only-report.jq");

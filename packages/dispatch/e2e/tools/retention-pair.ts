@@ -15,6 +15,10 @@ const defaultBuilder = fileURLToPath(
   new URL("../../../envoy/scripts/build-dispatch-build.sh", import.meta.url)
 );
 
+const newestPublicRelease = fileURLToPath(
+  new URL("../../../envoy/scripts/newest-public-release.sh", import.meta.url)
+);
+
 const floorTag = "legion-envoy-v30.11.0";
 
 const lastLineCount = 40;
@@ -58,6 +62,20 @@ function releasesIn(revision: string): Release[] {
     if (version !== undefined) releases.push({ tag, commit: peeled || object, version });
   }
   return releases;
+}
+
+function isPublicRelease(tag: string): boolean {
+  const ran = Bun.spawnSync([newestPublicRelease], {
+    stdin: Buffer.from(`${tag}\n`),
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  if (!ran.success) {
+    throw new Stop(
+      `UNKNOWN: whether ${tag} is a public release could not be read, so the walk ends there:\n${ran.stderr.toString().trim()}`
+    );
+  }
+  return ran.stdout.toString().trim() === tag;
 }
 
 function witnessLine(direction: string, witnesses: readonly string[]): string {
@@ -168,6 +186,12 @@ async function walk(
   mkdirSync(out, { recursive: true });
   for (const release of candidates) {
     const name = `${release.tag} (${release.commit})`;
+    if (!isPublicRelease(release.tag)) {
+      const reason = "it is not a public release";
+      tried.push(`${name}: ${reason}`);
+      console.log(`passed over ${name}: ${reason}`);
+      continue;
+    }
     const dir = join(out, release.commit);
     console.log(`building ${name} into ${dir}`);
     const built = await build(builder, release.tag, dir);

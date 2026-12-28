@@ -64,13 +64,14 @@ type uploadFile struct {
 }
 
 type v2Request struct {
-	query    any
-	values   map[string][]string
-	body     any
-	bodyRead bool
-	members  map[string]json.RawMessage
-	raw      []byte
-	file     *uploadFile
+	query     any
+	values    map[string][]string
+	body      any
+	bodyRead  bool
+	delegated bool
+	members   map[string]json.RawMessage
+	raw       []byte
+	file      *uploadFile
 }
 
 type v2RequestKey struct{}
@@ -82,6 +83,16 @@ func decodedV2(r *http.Request) (*v2Request, bool) {
 
 func withDecodedV2(r *http.Request, decoded *v2Request) *http.Request {
 	return r.WithContext(context.WithValue(r.Context(), v2RequestKey{}, decoded))
+}
+
+func markedDelegated(r *http.Request) *http.Request {
+	marked := &v2Request{}
+	if read, ok := decodedV2(r); ok {
+		copied := *read
+		marked = &copied
+	}
+	marked.delegated = true
+	return withDecodedV2(r, marked)
 }
 
 func v2Query[T any](r *http.Request) T {
@@ -237,7 +248,7 @@ func (s *server) readV2Body(decoder *v2Decoder, handler http.HandlerFunc) http.H
 		return handler
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		if decoded, ok := decodedV2(r); ok && decoded.bodyRead && delegatedRequest(r) {
+		if decoded, ok := decodedV2(r); ok && decoded.bodyRead && decoded.delegated {
 			handler(w, r)
 			return
 		}
@@ -779,7 +790,7 @@ func (d *v2Decoder) readJSON(r *http.Request, decoded *v2Request) error {
 		return nil
 	}
 	if refusal := jsonContentTypeRefusal(r); refusal != nil {
-		if d.route.Delegation != "" && delegatedRequest(r) {
+		if decoded.delegated {
 			return delegationRefusal("this operation accepts JSON text, not an upload or form")
 		}
 		return refusal
@@ -792,7 +803,7 @@ func (d *v2Decoder) readJSON(r *http.Request, decoded *v2Request) error {
 		decoded.body = reflect.Zero(reflect.TypeOf(body.Type)).Interface()
 		return nil
 	}
-	if d.route.Delegation != "" && delegatedRequest(r) {
+	if decoded.delegated {
 		if json.Unmarshal(data, &decoded.members) == nil {
 			if err := delegationBodyRefusal(d.route, decoded.members, data); err != nil {
 				return err
