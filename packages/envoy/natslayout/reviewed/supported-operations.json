@@ -928,7 +928,7 @@
   {
     "kind": "dispatch",
     "operation": "core-publish",
-    "subject": "_INBOX_envoy._session_access_edge.e1.x",
+    "subject": "_INBOX_envoy._session_access_edge.example-machine.x",
     "crosses": false
   },
   {
@@ -1266,7 +1266,7 @@
   {
     "kind": "edge-listener",
     "operation": "core-publish",
-    "subject": "dispatch.session-access.edge.e1.v1",
+    "subject": "dispatch.session-access.edge.example-machine.v1",
     "crosses": false
   },
   {

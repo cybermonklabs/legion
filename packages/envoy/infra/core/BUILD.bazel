@@ -281,6 +281,7 @@ go_test(
     tags = ["cpu:2"],
     deps = [
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cipher/config",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cmdtest",

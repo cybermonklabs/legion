@@ -14,7 +14,8 @@ repair answers `ENVOY_NOTIFICATIONS`; see
 [the CI copy stream purge procedure](nats-hub.md#purging-the-ci-copy-stream).
 
 `envoy_privacy_answer` holds Dispatch's deployment-wide `answer` key with no expiry.
-Only Dispatch's grant writes that key, and every listener's grant reads it from the stream leader.
+Of all grants, only Dispatch's publishes that key, and every listener's grant reads it from the stream leader.
+Before the hub is split into accounts, a listener or a host user can have the server store a value there: see [Dispatch session-access service](nats-permissions.md#dispatch-session-access-service).
 It is separate from `envoy_private_projects`, whose sync deletes each key that names no private project.
 [Stored privacy answer](../../deploy/README.md#stored-privacy-answer) says when to apply it.
 

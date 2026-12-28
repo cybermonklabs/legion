@@ -2,7 +2,6 @@ package bus
 
 import (
 	"context"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -108,33 +107,26 @@ func NewEdgeDispatchSessionAccess(client *Client, machineID string) *DispatchSes
 	return &DispatchSessionAccess{client: client, subject: EdgeSessionAccessSubject(machineID), replies: EdgeSessionAccessReplyPrefix(machineID)}
 }
 
-// Request answers once Dispatch does. An error authorizes nothing.
+// Request answers once Dispatch does, and by the end of ctx or of its own limit. An error authorizes nothing.
 func (s *DispatchSessionAccess) Request(ctx context.Context, request DispatchSessionAccessRequest) (DispatchSessionAccessAnswer, error) {
 	ctx, cancel := context.WithTimeout(ctx, dispatchSessionAccessTimeout)
 	defer cancel()
-	var answer DispatchSessionAccessAnswer
 	data, err := json.Marshal(request)
 	if err != nil {
-		return answer, err
+		return DispatchSessionAccessAnswer{}, err
 	}
-	conn := s.client.Connection()
-	if conn == nil {
-		return answer, errors.New("session access: no NATS connection")
-	}
-	reply := s.replies + rand.Text()
-	sub, err := conn.SubscribeSync(reply)
+	message, err := RequestOnConnectionWithoutWait(ctx, s.client, func(ctx context.Context) (*nats.Msg, error) {
+		conn := s.client.Connection()
+		if conn == nil {
+			return nil, errors.New("session access: no NATS connection")
+		}
+		return askOnOwnReply(ctx, conn, s.replies, &nats.Msg{Subject: s.subject, Data: data})
+	})
 	if err != nil {
-		return answer, Reconnecting(err)
+		return DispatchSessionAccessAnswer{}, err
 	}
-	defer func() { _ = sub.Unsubscribe() }()
-	if err := conn.PublishRequest(s.subject, reply, data); err != nil {
-		return answer, Reconnecting(err)
-	}
-	msg, err := sub.NextMsgWithContext(ctx)
-	if err != nil {
-		return answer, err
-	}
-	if err := json.Unmarshal(msg.Data, &answer); err != nil {
+	var answer DispatchSessionAccessAnswer
+	if err := json.Unmarshal(message.Data, &answer); err != nil {
 		return DispatchSessionAccessAnswer{}, fmt.Errorf("session access answer: %w", err)
 	}
 	if answer.Error != "" {
@@ -160,13 +152,19 @@ func dispatchSessionAccessAsker(msg *nats.Msg) (atEdge, own bool) {
 	return atEdge, own && token != "" && !strings.Contains(token, ".")
 }
 
+// sessionAccessPool names the requests that share one set of slots. The edges have slots of their own, so a broken-in
+// one keeps no listener of the cluster from an answer.
+type sessionAccessPool struct{ atEdge, item bool }
+
 // ServeDispatchSessionAccess answers requests with handle until the returned stop is called. It
 // takes client's one core subscription. A request whose subject is no asker's, or whose reply
 // address is not that asker's own, is neither judged nor answered.
 func ServeDispatchSessionAccess(ctx context.Context, client *Client, handle func(context.Context, DispatchSessionAccessRequest) (DispatchSessionAccessAnswer, error)) (func(), error) {
 	serviceCtx, cancel := context.WithCancel(ctx)
-	reportSlots := make(chan struct{}, dispatchSessionAccessConcurrent)
-	itemSlots := make(chan struct{}, dispatchSessionAccessConcurrent)
+	slots := map[sessionAccessPool]chan struct{}{}
+	for _, pool := range []sessionAccessPool{{}, {item: true}, {atEdge: true}, {atEdge: true, item: true}} {
+		slots[pool] = make(chan struct{}, dispatchSessionAccessConcurrent)
+	}
 	var running sync.WaitGroup
 	var mu sync.Mutex
 	stopped := false
@@ -178,13 +176,7 @@ func ServeDispatchSessionAccess(ctx context.Context, client *Client, handle func
 			_ = msg.Respond(data)
 		}
 	}
-	serve := func(msg *nats.Msg, atEdge bool) {
-		var request DispatchSessionAccessRequest
-		if err := json.Unmarshal(msg.Data, &request); err != nil || request.Session == "" {
-			respond(msg, atEdge, DispatchSessionAccessAnswer{Error: "invalid session access request"})
-			return
-		}
-		request.AtEdge = atEdge
+	serve := func(msg *nats.Msg, request DispatchSessionAccessRequest) {
 		call, done := context.WithTimeout(serviceCtx, dispatchSessionAccessTimeout)
 		defer done()
 		answer, err := handle(call, request)
@@ -192,30 +184,39 @@ func ServeDispatchSessionAccess(ctx context.Context, client *Client, handle func
 			slog.Warn("session access request failed", slog.String("session_id", request.Session), slog.String("error", err.Error()))
 			answer = DispatchSessionAccessAnswer{Error: "session access unavailable"}
 		}
-		respond(msg, atEdge, answer)
+		respond(msg, request.AtEdge, answer)
+	}
+	// begin serves a request in a slot of its pool, and answers false where the pool has none free.
+	begin := func(msg *nats.Msg, request DispatchSessionAccessRequest) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		if stopped {
+			return true
+		}
+		pool := slots[sessionAccessPool{atEdge: request.AtEdge, item: request.Item != nil}]
+		select {
+		case pool <- struct{}{}:
+			running.Go(func() {
+				defer func() { <-pool }()
+				serve(msg, request)
+			})
+			return true
+		default:
+			return false
+		}
 	}
 	sub, err := client.SubscribeCore(DispatchSessionAccessSubjects, func(msg *nats.Msg) {
 		atEdge, own := dispatchSessionAccessAsker(msg)
 		if !own {
 			return
 		}
-		mu.Lock()
-		defer mu.Unlock()
-		if stopped {
+		var request DispatchSessionAccessRequest
+		if err := json.Unmarshal(msg.Data, &request); err != nil || request.Session == "" {
+			respond(msg, atEdge, DispatchSessionAccessAnswer{Error: "invalid session access request"})
 			return
 		}
-		slots := reportSlots
-		var request DispatchSessionAccessRequest
-		if json.Unmarshal(msg.Data, &request) == nil && request.Item != nil {
-			slots = itemSlots
-		}
-		select {
-		case slots <- struct{}{}:
-			running.Go(func() {
-				defer func() { <-slots }()
-				serve(msg, atEdge)
-			})
-		default:
+		request.AtEdge = atEdge
+		if !begin(msg, request) {
 			respond(msg, atEdge, DispatchSessionAccessAnswer{Error: "session access busy"})
 		}
 	}, DispatchSessionAccessQueue)
@@ -228,7 +229,7 @@ func ServeDispatchSessionAccess(ctx context.Context, client *Client, handle func
 		stopped = true
 		mu.Unlock()
 		cancel()
-		_ = sub.Unsubscribe()
+		_ = client.UnsubscribeCore(sub)
 		running.Wait()
 	}, nil
 }

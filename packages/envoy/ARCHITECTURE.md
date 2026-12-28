@@ -373,9 +373,12 @@ The three share one module, which pins their dependency versions, and one image;
 
 - The listener's copy of the role claims serves lists; every act on a role reads the claim from the bucket, since the copy can lag it.
 
-- A listener asks Dispatch about a session on a core NATS subject of its kind: every listener in the cluster on one, and each edge listener on its own, which its grant alone publishes.
+- `bus.DispatchSessionAccess` is a listener's question to Dispatch about a session; no production call makes it or answers it.
+  It goes on a core NATS subject of the listener's kind: every listener in the cluster asks on one, and each edge listener on its own, which its grant alone publishes.
   Dispatch reads who asks from that subject and never from the request, because an edge server stands at a public address and whoever breaks into it can write any request.
   The answer to an edge listener is a verdict with no content, at an address that no other listener reads.
+  The question, and each read and write of the stored privacy answer, goes out with a reply address of its own and takes only the message that has that address for its subject.
+  nats.go's shared inbox gives whatever the server delivers there to the one request that waits, so a host user could answer a listener's read with a message that it stored.
 
 - A head's CI records and the read requests are listed from the stream's leader (`bus.KeyValue.StoredKeys`), and no end marker of a new watch is taken for the end of such a list.
   A watch made while a write replaces a message can deliver its end marker before that key, with no error.

@@ -2,13 +2,11 @@ package bus_test
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -68,17 +66,21 @@ func TestAnAbsentSessionAccessServiceNeverAuthorizes(t *testing.T) {
 	}
 }
 
-func TestSessionAccessReportsAndItemsHaveIndependentBoundedPools(t *testing.T) {
+// TestSessionAccessPoolsAreBoundedApart: sixteen requests of one pool wait at Dispatch. The seventeenth is refused, and each
+// other pool still answers. Control: give an edge's requests the slots of the cluster's.
+func TestSessionAccessPoolsAreBoundedApart(t *testing.T) {
 	t.Parallel()
-	for _, heldItems := range []bool{true, false} {
-		t.Run(fmt.Sprintf("held_items=%t", heldItems), func(t *testing.T) {
+	type pool struct{ atEdge, item bool }
+	pools := []pool{{}, {item: true}, {atEdge: true}, {atEdge: true, item: true}}
+	for _, held := range pools {
+		t.Run(fmt.Sprintf("held at_edge=%t item=%t", held.atEdge, held.item), func(t *testing.T) {
+			t.Parallel()
 			client := keptClient(t)
-			arrived := make(chan struct{}, 16)
-			release := make(chan struct{})
+			arrived, release := make(chan struct{}, 16), make(chan struct{})
 			unblock := sync.OnceFunc(func() { close(release) })
 			defer unblock()
 			stop, err := bus.ServeDispatchSessionAccess(t.Context(), client, func(ctx context.Context, request bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
-				if (request.Item != nil) == heldItems {
+				if (pool{request.AtEdge, request.Item != nil}) == held {
 					arrived <- struct{}{}
 					select {
 					case <-release:
@@ -95,13 +97,16 @@ func TestSessionAccessReportsAndItemsHaveIndependentBoundedPools(t *testing.T) {
 			if err := client.Connection().Flush(); err != nil {
 				t.Fatal(err)
 			}
-			access := bus.NewDispatchSessionAccess(client)
-			request := func(item bool, id string) bus.DispatchSessionAccessRequest {
-				result := bus.DispatchSessionAccessRequest{Session: id, Credential: &listenerwire.SessionCredential{Person: "alice"}}
-				if item {
-					result.Item = &contracts.Envelope{Source: "dispatch"}
+			cluster, edge := bus.NewDispatchSessionAccess(client), bus.NewEdgeDispatchSessionAccess(client, "edge-a")
+			ask := func(ctx context.Context, from pool, id string) (bus.DispatchSessionAccessAnswer, error) {
+				request := bus.DispatchSessionAccessRequest{Session: id, Credential: &listenerwire.SessionCredential{Person: "alice"}}
+				if from.item {
+					request.Item = &contracts.Envelope{Source: "dispatch"}
 				}
-				return result
+				if from.atEdge {
+					return edge.Request(ctx, request)
+				}
+				return cluster.Request(ctx, request)
 			}
 			type result struct {
 				answer bus.DispatchSessionAccessAnswer
@@ -110,61 +115,65 @@ func TestSessionAccessReportsAndItemsHaveIndependentBoundedPools(t *testing.T) {
 			completed := make(chan result, 16)
 			for index := range 16 {
 				go func() {
-					answer, err := access.Request(t.Context(), request(heldItems, fmt.Sprintf("held-%d", index)))
+					answer, err := ask(t.Context(), held, fmt.Sprintf("held-%d", index))
 					completed <- result{answer, err}
 				}()
 			}
 			for range 16 {
 				testwait.Receive(t, "an occupied request slot", arrived)
 			}
-			independent, err := access.Request(testwait.Context(t), request(!heldItems, "independent"))
-			if err != nil || !independent.Allowed || independent.Settled != heldItems {
-				t.Fatalf("independent request = %+v, %v", independent, err)
-			}
-			busy := 0
-			if answer, err := access.Request(testwait.Context(t), request(heldItems, "seventeenth")); err != nil && err.Error() == "session access busy" && !answer.Allowed {
-				busy++
-			} else {
-				t.Fatalf("the seventeenth request = %+v, %v; want the existing busy error", answer, err)
+			for _, other := range pools {
+				answer, err := ask(testwait.Context(t), other, "one more")
+				switch {
+				case other == held:
+					if err == nil || err.Error() != "session access busy" || answer.Allowed {
+						t.Errorf("the seventeenth request of the held pool = %+v, %v; want it refused as busy", answer, err)
+					}
+				case err != nil || !answer.Allowed || answer.Settled == other.item:
+					t.Errorf("a request of pool %+v = %+v, %v; want it answered", other, answer, err)
+				}
 			}
 			unblock()
-			allowed := 0
 			for range 16 {
 				got := testwait.Receive(t, "a released request's own answer", completed)
-				if got.err != nil || !got.answer.Allowed || got.answer.Settled == heldItems {
+				if got.err != nil || !got.answer.Allowed || got.answer.Settled == held.item {
 					t.Fatalf("released request = %+v, %v", got.answer, got.err)
 				}
-				allowed++
 			}
-			t.Logf("held allowed=%d busy=%d independent allowed=1", allowed, busy)
 		})
 	}
 }
 
-func TestSessionAccessEdgeAnswersContainOnlyAVerdict(t *testing.T) {
+// TestAnEdgeIsKnownByTheSubjectItAsksOnAndGetsAVerdictAlone: what a request says of itself changes nothing. Control: read
+// AtEdge from the request's body, or answer an edge with the whole answer.
+func TestAnEdgeIsKnownByTheSubjectItAsksOnAndGetsAVerdictAlone(t *testing.T) {
 	t.Parallel()
 	client := keptClient(t)
-	want := bus.DispatchSessionAccessAnswer{
-		Allowed: true, Payload: `{"title":"private session title","ask_sessions":["private-follower"]}`,
-		PayloadSummary: "private summary", OmitInReplyTo: true,
-	}
-	stop, err := bus.ServeDispatchSessionAccess(t.Context(), client, func(context.Context, bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
-		return want, nil
+	atEdge := make(chan bool, 1)
+	stop, err := bus.ServeDispatchSessionAccess(t.Context(), client, func(_ context.Context, request bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
+		atEdge <- request.AtEdge
+		return bus.DispatchSessionAccessAnswer{
+			Allowed: true, Payload: `{"title":"private session title","ask_sessions":["private-follower"]}`,
+			PayloadSummary: "private summary", OmitInReplyTo: true,
+		}, nil
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(stop)
 	conn := client.Connection()
-	if err := conn.Flush(); err != nil {
-		t.Fatal(err)
-	}
 	for _, row := range []struct {
-		name, subject, reply string
-		edge                 bool
+		name, subject, reply, claim, want string
+		edge                              bool
 	}{
-		{"cluster", "dispatch.session-access.v1", "_INBOX_envoy._session_access.answer", false},
-		{"edge", "dispatch.session-access.edge.edge-a.v1", "_INBOX_envoy._session_access_edge.edge-a.answer", true},
+		{
+			name: "the cluster", subject: "dispatch.session-access.v1", reply: "_INBOX_envoy._session_access.answer", claim: "true",
+			want: `{"allowed":true,"settled":false,"payload":"{\"title\":\"private session title\",\"ask_sessions\":[\"private-follower\"]}","payload_summary":"private summary","omit_in_reply_to":true}`,
+		},
+		{
+			name: "an edge", subject: "dispatch.session-access.edge.edge-a.v1", reply: "_INBOX_envoy._session_access_edge.edge-a.answer", claim: "false",
+			want: `{"allowed":false,"settled":false,"part_hidden":true}`, edge: true,
+		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			sub, err := conn.SubscribeSync(row.reply)
@@ -172,28 +181,19 @@ func TestSessionAccessEdgeAnswersContainOnlyAVerdict(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = sub.Unsubscribe() }()
-			if err := conn.PublishRequest(row.subject, row.reply, []byte(`{"session":"another-persons-session","item":{"source":"dispatch"}}`)); err != nil {
+			claim := `{"session":"asking","AtEdge":` + row.claim + `,"at_edge":` + row.claim + `,"atEdge":` + row.claim + `,"item":{"source":"dispatch"}}`
+			if err := conn.PublishRequest(row.subject, row.reply, []byte(claim)); err != nil {
 				t.Fatal(err)
 			}
-			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-			defer cancel()
-			message, err := sub.NextMsgWithContext(ctx)
+			message, err := sub.NextMsgWithContext(testwait.Context(t))
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !row.edge {
-				var answer bus.DispatchSessionAccessAnswer
-				if err := json.Unmarshal(message.Data, &answer); err != nil || answer != want {
-					t.Fatalf("cluster answer = %s, %v; want %+v", message.Data, err, want)
-				}
-				return
+			if got := testwait.Receive(t, "the served request", atEdge); got != row.edge {
+				t.Errorf("a request that says %s is served with AtEdge %t, want %t", claim, got, row.edge)
 			}
-			var answer map[string]any
-			if err := json.Unmarshal(message.Data, &answer); err != nil {
-				t.Fatal(err)
-			}
-			if len(answer) != 3 || answer["allowed"] != false || answer["settled"] != false || answer["part_hidden"] != true {
-				t.Fatalf("edge answer = %s; want only a refusal with part_hidden", message.Data)
+			if string(message.Data) != row.want {
+				t.Errorf("a request that says %s is answered %s, want %s", claim, message.Data, row.want)
 			}
 		})
 	}
@@ -276,86 +276,6 @@ func TestSessionAccessAnswersASubjectOnlyAtItsOwnAddress(t *testing.T) {
 	slices.Sort(answered)
 	if want := []string{toCluster, toEdgeA}; !slices.Equal(answered, want) {
 		t.Errorf("answers went to %q, want %q", answered, want)
-	}
-}
-
-func TestSessionAccessKnowsAnEdgeByTheSubjectItAsksOnAlone(t *testing.T) {
-	t.Parallel()
-	client := keptClient(t)
-	atEdge := make(chan bool, 4)
-	stop, err := bus.ServeDispatchSessionAccess(t.Context(), client, func(_ context.Context, request bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
-		atEdge <- request.AtEdge
-		return bus.DispatchSessionAccessAnswer{Allowed: true, PayloadSummary: "content"}, nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(stop)
-	for _, row := range []struct {
-		name, subject, reply, claim string
-		edge                        bool
-	}{
-		{"the cluster", "dispatch.session-access.v1", "_INBOX_envoy._session_access.answer", `true`, false},
-		{"an edge", "dispatch.session-access.edge.edge-a.v1", "_INBOX_envoy._session_access_edge.edge-a.answer", `false`, true},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			conn := client.Connection()
-			sub, err := conn.SubscribeSync(row.reply)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = sub.Unsubscribe() }()
-			claim := `{"session":"asking","AtEdge":` + row.claim + `,"at_edge":` + row.claim + `,"atEdge":` + row.claim + `,"item":{"source":"dispatch"}}`
-			if err := conn.PublishRequest(row.subject, row.reply, []byte(claim)); err != nil {
-				t.Fatal(err)
-			}
-			message, err := sub.NextMsgWithContext(testwait.Context(t))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got := testwait.Receive(t, "the served request", atEdge); got != row.edge {
-				t.Errorf("a request that says %s is served with AtEdge %t, want %t", claim, got, row.edge)
-			}
-			if holds := strings.Contains(string(message.Data), "content"); holds == row.edge {
-				t.Errorf("a request that says %s is answered %s, want content %t", claim, message.Data, !row.edge)
-			}
-		})
-	}
-}
-
-// A Dispatch of the release before subscribes the cluster's subject alone, in the same queue.
-func TestDispatchesOfTwoReleasesServeEachSessionAccessRequestOnce(t *testing.T) {
-	t.Parallel()
-	client := keptClient(t)
-	var later, earlier atomic.Int32
-	stop, err := bus.ServeDispatchSessionAccess(t.Context(), client, func(context.Context, bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
-		later.Add(1)
-		return bus.DispatchSessionAccessAnswer{Allowed: true}, nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(stop)
-	before, err := client.Connection().QueueSubscribe("dispatch.session-access.v1", bus.DispatchSessionAccessQueue, func(message *nats.Msg) {
-		earlier.Add(1)
-		_ = message.Respond([]byte(`{"allowed":true,"settled":false}`))
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = before.Unsubscribe() })
-	const requests = 64
-	access := bus.NewDispatchSessionAccess(client)
-	for range requests {
-		if answer, err := access.Request(testwait.Context(t), bus.DispatchSessionAccessRequest{Session: "asking"}); err != nil || !answer.Allowed {
-			t.Fatalf("a request between two releases = %+v, %v", answer, err)
-		}
-	}
-	if err := client.Connection().Flush(); err != nil {
-		t.Fatal(err)
-	}
-	if later.Load()+earlier.Load() != requests || later.Load() == 0 || earlier.Load() == 0 {
-		t.Errorf("the later release served %d requests and the earlier %d, want both to share %d", later.Load(), earlier.Load(), requests)
 	}
 }
 

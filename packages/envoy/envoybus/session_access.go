@@ -32,8 +32,7 @@ type SessionAccessAnswer struct {
 }
 
 func ConnectSessionAccess(name string, urls []string, environment func(string) (string, bool)) (*SessionAccess, error) {
-	client, err := bus.Connect(urls, bus.WithName(name), bus.WithEnvironment(environment),
-		bus.WithConnectInBackground(), bus.WithSilentCutDetection())
+	client, err := connectInBackground(name, urls, environment)
 	if err != nil {
 		return nil, err
 	}

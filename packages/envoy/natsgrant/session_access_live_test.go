@@ -286,8 +286,7 @@ func TestABrokenInEdgeReportsASessionsUseAsItselfAlone(t *testing.T) {
 				edgeJS, err := attacker.JetStream(testnats.MaxWait(t))
 				require.NoError(t, err)
 				for index, target := range append(slices.Clone(foreign), own.asks) {
-					// The server starts a push consumer once a client subscribes its deliver subject to the letter, as a
-					// Dispatch of the release before does with the cluster's.
+					// The server starts a push consumer once a client subscribes its deliver subject to the letter.
 					literal, err := hub.admin.SubscribeSync(target)
 					require.NoError(t, err)
 					require.NoError(t, hub.admin.Flush())

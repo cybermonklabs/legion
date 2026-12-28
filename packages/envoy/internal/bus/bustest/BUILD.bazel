@@ -6,6 +6,7 @@ go_library(
         "bustest.go",
         "client.go",
         "fixture.go",
+        "forged_privacy_answer.go",
         "legacy.go",
         "narrow.go",
         "provision.go",

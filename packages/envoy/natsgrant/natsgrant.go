@@ -113,9 +113,10 @@ func ConsumerRepairs() []string {
 // The listener that receives GitHub's webhook takes WebhookListener instead.
 //
 // No listener reads the Legion task bucket, and this grant holds no subject of it.
-// Listener alone, and the listener variants built on it, publish session-access requests and
-// subscribe to their replies: Edge on the subject and the address of its own machine, each other
-// one on those that every listener in the cluster shares. Host and session grants reach neither.
+// Listener, the listener variants built on it and Dispatch, whose user the listener beside it
+// connects as, publish session-access requests and subscribe to their replies: Edge on the subject
+// and the address of its own machine, each other one on those that every listener in the cluster
+// shares. Host and session grants reach neither.
 func Listener(machineID string) Permissions {
 	grant := listenerGrant(machineID)
 	grant.Publish = append(grant.Publish, jsAPI+"STREAM.PURGE."+kvStream+bus.MergeStateBucket)

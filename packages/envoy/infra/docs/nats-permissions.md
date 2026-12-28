@@ -302,7 +302,8 @@ subscribes every subject: a push consumer aimed at the lane delivers there while
 an exact subscription to its deliver subject.
 
 The shared base also publishes the stream info and leader message-get requests for `envoy_privacy_answer`.
-The host, static-user, edge and webhook grants hold them too, and none of these grants writes the bucket.
+The host, static-user, edge and webhook grants hold them too, and none of these grants publishes a key of the bucket.
+On a hub whose clients share one account, the server can still store a message there for them: see [Dispatch session-access service](#dispatch-session-access-service).
 
 The server sends some messages through its own client, which no permission of a user's holds back,
 so any user that holds a JetStream request, every set here but `SessionPermissions`, can have
@@ -436,13 +437,26 @@ The grants separate those operations:
 
 - `DispatchPermissions` publishes `dispatch.session-access.v1`, `_INBOX_envoy._session_access.>` and `_INBOX_envoy._session_access_edge.*.>`, and subscribes `dispatch.session-access.> dispatch-session-access` and `_INBOX_envoy._session_access.>`.
   The listener beside it asks under the same user.
-  It alone publishes `$KV.envoy_privacy_answer.answer`.
+  Of all grants it alone publishes `$KV.envoy_privacy_answer.answer`.
 
 - `HostPermissions` holds neither the request nor its reply.
-  It reads the bucket, as every listener's grant does, and cannot write it.
+  It reads the bucket, as every listener's grant does, and publishes no key of it.
 
 - `SessionPermissions` holds nothing of the service or the bucket.
   Its `_INBOX.>` does not match `_INBOX_envoy._session_access.>`, whose first subject token differs.
+
+While the hub's clients share one account, the server itself can change the stored answer for a user that may not publish it, since it answers an API request on whatever reply subject the request names:
+
+- A listener or a host user stores `open` in a bucket that it writes, and asks for a direct get of it with `{"no_hdr":true}` and the answer's key as the reply address.
+  The copy reads as Dispatch's own answer.
+
+- An edge listener names the key as the reply address of a `$JS.API.STREAM.INFO` request.
+  The JSON that is stored reads as an unknown answer, and a listener then holds every message of Dispatch.
+
+- A session's user can do neither.
+
+The split into accounts closes the direct get, since the import by a wildcard keeps such a copy out of the bucket (`TestAListenersReplyAddressWritesNoPrivacyAnswer`).
+So no server may rely on the answer before that split.
 
 No grant subscribes `_INBOX_envoy.>` as a whole, which would hold both reply forms.
 The [session-access grant tests](../../natsgrant/session_access_live_test.go) exercise each allowed and refused request and reply, and a broken-in edge user, which asks as itself alone and reads no answer but its own.

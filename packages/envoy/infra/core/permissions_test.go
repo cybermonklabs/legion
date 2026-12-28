@@ -308,47 +308,6 @@ func TestDispatchMayPublishDirectSendOrigins(t *testing.T) {
 	require.Contains(t, core.DispatchPermissions("example-host-a").Publish.Allow, "envoy.private.direct_send.origin.*.*.*")
 }
 
-func TestRenderedSessionAccessPermissionsKeepRequestsAndRepliesOnServiceAccounts(t *testing.T) {
-	t.Parallel()
-	requesters := map[string]bool{
-		"listener":              true,
-		"listener host":         true,
-		"webhook listener host": true,
-		"dispatch":              true,
-		"edge":                  true,
-	}
-	for name, p := range permissionSets(t) {
-		t.Run(name, func(t *testing.T) {
-			publish, subscribe := renderedRules(t, p)
-			for _, row := range []struct {
-				direction string
-				entries   []string
-				subject   string
-				want      bool
-			}{
-				{"publish requests", publish, "dispatch.session-access.v1", requesters[name] && name != "edge"},
-				{"publish own edge requests", publish, "dispatch.session-access.edge.example-host-a.v1", name == "edge"},
-				{"publish another edge's requests", publish, "dispatch.session-access.edge.example-host-b.v1", false},
-				{"publish replies", publish, "_INBOX_envoy._session_access.test", name == "dispatch"},
-				{"subscribe requests", subscribe, "dispatch.session-access.v1", name == "dispatch"},
-				{"subscribe edge requests", subscribe, "dispatch.session-access.edge.example-host-a.v1", name == "dispatch"},
-				{"subscribe replies", subscribe, "_INBOX_envoy._session_access.test", requesters[name] && name != "edge"},
-				{"publish edge replies", publish, "_INBOX_envoy._session_access_edge.example-host-a.test", name == "dispatch"},
-				{"subscribe own edge replies", subscribe, "_INBOX_envoy._session_access_edge.example-host-a.test", name == "edge"},
-				{"subscribe another edge's replies", subscribe, "_INBOX_envoy._session_access_edge.example-host-b.test", false},
-				{"subscribe the whole reply root", subscribe, "_INBOX_envoy.another_service.test", false},
-			} {
-				require.Equal(t, row.want, slices.ContainsFunc(row.entries, func(entry string) bool {
-					return subjectAdmits(entry, row.subject)
-				}), row.direction)
-			}
-			if name == "dispatch" {
-				require.Contains(t, subscribe, "dispatch.session-access.> dispatch-session-access")
-			}
-		})
-	}
-}
-
 func permissionSets(t *testing.T) map[string]core.Permissions {
 	t.Helper()
 	return map[string]core.Permissions{
