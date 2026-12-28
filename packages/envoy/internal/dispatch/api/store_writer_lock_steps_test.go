@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -1353,7 +1354,7 @@ func newStoreWriterRig(t *testing.T) *storeWriterRig {
 	testcleanup.Add(t, listener.Close)
 	broker := ciphertokentest.NewStubBroker(t)
 	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{
-		envoyURL: listener.URL, settle: time.Hour, brokerTokens: stubBrokerTokens(t, broker),
+		envoyURL: listener.URL, documentClock: clocktest.New(time.Now()), brokerTokens: stubBrokerTokens(t, broker),
 		issueSettleBudget: testwait.UntilGiveUp(t), shutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
 	})
 	issue := createInteractionIssue(t, handler, "LOCK", "The store writers' lock steps", "# Spec\n\nWhat the writers write.\n")
