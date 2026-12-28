@@ -77,20 +77,35 @@ import {
 import { ThreadOn } from "./ThreadOn";
 import { UnsentText } from "./UnsentText";
 
+export type AskReplyBody = (comment: CommentWithTrees, words: ReactNode) => ReactNode;
+
 const AskReply = memo(function AskReply({
   comment,
   current = false,
   markRef,
   owner,
+  replyBody,
   threadOn,
 }: {
   comment: CommentWithTrees;
   current?: boolean;
   markRef?: DwellRef;
   owner?: DocumentOwner;
+  replyBody?: AskReplyBody;
   threadOn?: OpenAskOwner | null;
 }): ReactNode {
   const reference = itemRoute("comment", comment, owner);
+  const words = (
+    <PostBody
+      taskComments={WHOLE_TEXT}
+      deleted={postDeletion(comment)}
+      markdown={comment.body}
+      source={textSourceOf("comment", comment.id, comment.issue_key, comment.question_document)}
+      surface="ask-thread-reply"
+      tree={comment.body_tree}
+      wholeText
+    />
+  );
   return (
     <li
       aria-current={current ? "true" : undefined}
@@ -99,15 +114,7 @@ const AskReply = memo(function AskReply({
       ref={markRef}
     >
       <div className={textPrimaryOnSurfaceMuted}>
-        <PostBody
-          taskComments={WHOLE_TEXT}
-          deleted={postDeletion(comment)}
-          markdown={comment.body}
-          source={textSourceOf("comment", comment.id, comment.issue_key, comment.question_document)}
-          surface="ask-thread-reply"
-          tree={comment.body_tree}
-          wholeText
-        />
+        {replyBody === undefined ? words : replyBody(comment, words)}
       </div>
       <p
         className={`mt-1 flex flex-wrap items-center gap-x-1.5 text-xs ${textMutedOnSurfaceMuted}`}
@@ -437,6 +444,8 @@ export interface AskThreadProps {
   quote?: { readonly key: MutationKey; readonly ref: QuoteRef };
   unread?: ReadonlySet<string>;
   repliesWhileOpen?: boolean;
+  replyBody?: AskReplyBody;
+  replyIds?: ReadonlySet<string>;
   threadOn?: OpenAskOwner | null;
 }
 
@@ -454,8 +463,13 @@ export function AskThread({
   unread,
   repliesWhileOpen = false,
   threadOn,
+  replyBody,
+  replyIds,
 }: AskThreadProps): ReactNode {
-  const replies = thread.data?.replies ?? [];
+  const tooltips = useTooltips();
+  const replies = (thread.data?.replies ?? []).filter(
+    (reply) => replyIds === undefined || replyIds.has(reply.id)
+  );
   const [showAllReplies, setShowAllReplies] = useState<boolean>();
   const { composerFirst, folded, shown } = threadLayout({
     collapse: true,
@@ -476,6 +490,7 @@ export function AskThread({
             key={comment.id}
             markRef={comment === newestReply ? markNewest : undefined}
             owner={owner}
+            replyBody={replyBody}
             threadOn={threadOn}
           />
         ))}
@@ -494,6 +509,7 @@ export function AskThread({
               current={comment.id === currentReplyId}
               key={comment.id}
               owner={owner}
+              replyBody={replyBody}
               threadOn={threadOn}
             />
           ))}
@@ -516,7 +532,14 @@ export function AskThread({
       data-testid={`thread-${ask.id}`}
       ref={quote?.ref}
     >
-      {}
+      {replies.length === 0 ? null : (
+        <p
+          className={`text-xs ${tooltips ? textSecondaryOnCanvas : pageQuietText}`}
+          data-quote-skip=""
+        >
+          {replies.length} {replies.length === 1 ? "reply" : "replies"}
+        </p>
+      )}
       {composerFirst ? composer : fold}
       {replyList}
       {composerFirst ? fold : composer}

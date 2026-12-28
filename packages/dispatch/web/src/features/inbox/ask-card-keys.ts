@@ -21,6 +21,28 @@ const cards = new WeakMap<Element, AskCardActions>();
 
 const ANSWERING = "[data-ask-answering]";
 
+function answeringBody(element: Element | null): Element | null {
+  if (element === null) return null;
+  if (element.matches("[data-ask-card]")) {
+    const body = element.querySelector(ANSWERING);
+    return body?.closest("[data-ask-card]") === element ? body : null;
+  }
+  return element.closest(ANSWERING) ?? element.querySelector(ANSWERING);
+}
+
+export function askAnswerControl(
+  element: Element | null,
+  selector: string,
+  index = 0
+): HTMLElement | null {
+  const body = answeringBody(element);
+  if (body === null) return null;
+  for (const control of body.querySelectorAll<HTMLElement>(selector)) {
+    if (control.closest(ANSWERING) === body && index-- === 0) return control;
+  }
+  return null;
+}
+
 export function registerAskCard(element: Element, actions: AskCardActions): () => void {
   cards.set(element, actions);
   return () => {
@@ -29,8 +51,8 @@ export function registerAskCard(element: Element, actions: AskCardActions): () =
 }
 
 export function askCardActions(element: Element | null): AskCardActions | undefined {
-  const body = element?.closest(ANSWERING) ?? element?.querySelector(ANSWERING);
-  return body === null || body === undefined ? undefined : cards.get(body);
+  const body = answeringBody(element);
+  return body === null ? undefined : cards.get(body);
 }
 
 export function askCardLeadKeys(card: () => Element | null): KeyBinding[] {

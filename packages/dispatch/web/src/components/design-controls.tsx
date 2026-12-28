@@ -6,7 +6,10 @@ import { focusVisibleRing, linkHoverText, linkText } from "../theme/shell-classe
 export const dsHeight = "h-7 pointer-coarse:h-9";
 export const dsMinHeight = "min-h-7 pointer-coarse:min-h-9";
 
-export const dsGhostControl = `ds-control inline-flex ${dsHeight} shrink-0 items-center gap-1 rounded-md px-2 text-sm font-medium outline-none focus-visible:ring-2 ${focusVisibleRing} ${dsGhostHoverOnHead} ${dsGhostRefused}`;
+const ghostControlBox = `ds-control inline-flex ${dsHeight} shrink-0 items-center gap-1 rounded-md px-2 text-sm font-medium outline-none focus-visible:ring-2 ${focusVisibleRing} ${dsGhostHoverOnHead}`;
+
+export const dsGhostControl = `${ghostControlBox} ${dsGhostRefused}`;
+export const dsPageGhostControl = `${ghostControlBox} refused:cursor-not-allowed refused:text-page-quiet`;
 
 export const dsGhostControlStart = `${dsGhostControl} -ml-2`;
 
@@ -15,6 +18,7 @@ export const dsControlBox = `ds-control inline-flex ${dsHeight} items-center rou
 export const dsTextAction = `ds-control inline-flex ${dsHeight} items-center text-sm font-medium ${linkText} ${linkHoverText}`;
 
 export const dsGhostTrigger = `${dsGhostControl} min-w-0`;
+export const dsPageGhostTrigger = `${dsPageGhostControl} min-w-0`;
 
 export const dsGhostTriggerFace = "flex items-center";
 

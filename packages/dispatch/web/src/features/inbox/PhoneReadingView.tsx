@@ -1,20 +1,14 @@
 import {
   type ReactNode,
   type RefCallback,
-  type RefObject,
-  useCallback,
   useEffect,
-  useId,
-  useImperativeHandle,
   useLayoutEffect,
-  useMemo,
   useRef,
   useState,
 } from "react";
 import { createPortal } from "react-dom";
 
-import { usePanelDismiss } from "../../components/usePanelDismiss";
-import { canvasText, card } from "../../theme/shell-classes";
+import { canvasText } from "../../theme/shell-classes";
 import { putTheBoxAt } from "../doc/readers-place";
 import { type KeyboardWrites, useKeyboardFrame } from "../shell/useKeyboardFit";
 import { AskOwnerLink, InboxOwnerLink, ThreadOwnerLine } from "./AskOwnerLink";
@@ -22,15 +16,12 @@ import { keepAnswerVisible, theAnswerKeeperMovedIt } from "./answer-place";
 import { type InboxListRow, rowId } from "./list-row";
 import { PhoneBackButton, PhoneShape, phoneControl } from "./phone-controls";
 import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
-import { ReadingViewSlotsContext } from "./reading-view-slots";
+import { takeSectionPlacement } from "./pane-placement";
+import { ReadingViewSlotsContext, StripMarkHost } from "./reading-view-slots";
 
 interface ReadingViewSteps {
   readonly next: ((event: Event) => void) | undefined;
   readonly previous: ((event: Event) => void) | undefined;
-}
-
-export interface PhoneMore {
-  readonly reach: (element: HTMLElement, act: (element: HTMLElement) => void) => void;
 }
 
 function ReadingViewTitle({ row }: { row: InboxListRow }): ReactNode {
@@ -87,7 +78,6 @@ const SCROLL_SLACK = 4;
 export function PhoneReadingView({
   children,
   itemControlsHost,
-  more,
   onBack,
   row,
   selectionShown,
@@ -97,7 +87,6 @@ export function PhoneReadingView({
 }: {
   children: ReactNode;
   itemControlsHost: HTMLSpanElement | null;
-  more: RefObject<PhoneMore | null>;
   onBack?: () => void;
   row: InboxListRow;
   selectionShown: boolean;
@@ -106,65 +95,12 @@ export function PhoneReadingView({
   viewRef?: RefCallback<HTMLDivElement>;
 }): ReactNode {
   const id = rowId(row);
-  const menuId = useId();
   const [mark, setMark] = useState<HTMLElement | null>(null);
-  const [menu, setMenu] = useState<HTMLElement | null>(null);
-  const [menuFor, setMenuFor] = useState<string | undefined>(undefined);
-  const menuOpen = strip && menuFor === id;
   const [stripHiddenFor, setStripHiddenFor] = useState<string | undefined>(undefined);
-  const stripHidden = stripHiddenFor === id && !menuOpen;
-  const openMenu = useCallback(() => {
-    setMenuFor(id);
-    setStripHiddenFor(undefined);
-  }, [id]);
-  const closeMenu = useCallback(() => setMenuFor(undefined), []);
+  const stripHidden = stripHiddenFor === id;
   useLayoutEffect(() => {
-    if (!strip || selectionShown) {
-      closeMenu();
-      setStripHiddenFor(undefined);
-    }
-  }, [closeMenu, selectionShown, strip]);
-  const panelRef = useRef<HTMLElement | null>(null);
-  const menuRef = useCallback((node: HTMLDivElement | null) => {
-    panelRef.current = node;
-    setMenu(node);
-  }, []);
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const onMenuOpenChange = useCallback(
-    (open: boolean) => (open ? openMenu() : closeMenu()),
-    [closeMenu, openMenu]
-  );
-  const holdPanels = usePanelDismiss({
-    onOpenChange: onMenuOpenChange,
-    open: menuOpen,
-    panelRef,
-    triggerRef,
-  });
-  const slots = useMemo(
-    () => ({ closeMenu, holdPanels, mark, menu }),
-    [closeMenu, holdPanels, mark, menu]
-  );
-  const afterShown = useRef<(() => void) | null>(null);
-  useImperativeHandle(
-    more,
-    () => ({
-      reach: (element, act) => {
-        if (menuOpen || panelRef.current?.contains(element) !== true) {
-          act(element);
-          return;
-        }
-        afterShown.current = () => act(element);
-        openMenu();
-      },
-    }),
-    [menuOpen, openMenu]
-  );
-  useLayoutEffect(() => {
-    const then = afterShown.current;
-    if (!menuOpen || then === null) return;
-    afterShown.current = null;
-    then();
-  }, [menuOpen]);
+    if (!strip || selectionShown) setStripHiddenFor(undefined);
+  }, [selectionShown, strip]);
   const body = useRef<HTMLDivElement>(null);
   useKeyboardFrame(body, strip, keepTypingInView);
   useEffect(() => {
@@ -178,12 +114,11 @@ export function PhoneReadingView({
       const top = scroller.scrollTop;
       const moved = top - last;
       last = top;
-      if (theAnswerKeeperMovedIt(scroller)) return;
+      if (theAnswerKeeperMovedIt(scroller) || takeSectionPlacement(scroller)) return;
       if (top <= STRIP_HEIGHT || moved < -SCROLL_SLACK) {
         setStripHiddenFor(undefined);
       } else if (moved > SCROLL_SLACK) {
         setStripHiddenFor(id);
-        setMenuFor(undefined);
       }
     };
     const onFocus = (event: FocusEvent) => {
@@ -228,18 +163,6 @@ export function PhoneReadingView({
       >
         <PhoneShape shape="next" />
       </button>
-      <button
-        aria-controls={menuId}
-        aria-expanded={menuOpen}
-        aria-label="More"
-        className={phoneControl}
-        data-inbox-more=""
-        onClick={menuOpen ? closeMenu : openMenu}
-        ref={triggerRef}
-        type="button"
-      >
-        <PhoneShape shape="more" />
-      </button>
     </>
   );
   return (
@@ -261,18 +184,9 @@ export function PhoneReadingView({
           {itemControls}
         </div>
       )}
-      {strip && selectionShown && itemControlsHost !== null
+      {(!strip || selectionShown) && itemControlsHost !== null
         ? createPortal(itemControls, itemControlsHost)
         : null}
-      {}
-      <div
-        className={`absolute inset-x-0 ${selectionShown ? "top-0" : "top-11"} z-20 max-h-[calc(100%-3rem)] overflow-y-auto rounded-xl border p-3 shadow-lg ${card}`}
-        data-inbox-more-menu=""
-        hidden={!menuOpen}
-        id={menuId}
-        ref={menuRef}
-        tabIndex={-1}
-      />
       <div
         className={
           !strip
@@ -283,7 +197,13 @@ export function PhoneReadingView({
         }
         ref={body}
       >
-        <ReadingViewSlotsContext value={strip ? slots : null}>{children}</ReadingViewSlotsContext>
+        {strip ? (
+          <ReadingViewSlotsContext value={true}>
+            <StripMarkHost value={mark}>{children}</StripMarkHost>
+          </ReadingViewSlotsContext>
+        ) : (
+          children
+        )}
       </div>
     </div>
   );

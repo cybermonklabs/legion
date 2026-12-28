@@ -7,6 +7,7 @@ import { COPY_FALLBACK_ATTRIBUTE } from "../lib/clipboard";
 import { pageFailedText, pageRowAct, pageStatusDoneText, successText } from "../theme/classes";
 import { dangerText, linkHoverText, linkText, pageMutedText } from "../theme/shell-classes";
 import { copyBoxClassName, copyIconBoxClassName } from "./copy-button-classes";
+import { dsGhostControl } from "./design-controls";
 import { useTooltips } from "./tooltips";
 
 export function CopyButton({
@@ -15,6 +16,8 @@ export function CopyButton({
   copiedMark = false,
   failureIn,
   label,
+  look = "value",
+  role,
   statusIn,
   value,
   what,
@@ -24,12 +27,19 @@ export function CopyButton({
   copiedMark?: boolean;
   failureIn?: Element | null;
   label?: string;
+  look?: "design" | "row" | "value";
+  role?: "menuitem";
   statusIn?: Element | null;
   value: string | ((event: MouseEvent<HTMLButtonElement>) => string);
   what: string;
 }): ReactNode {
   const tooltips = useTooltips();
-  const look = tooltips ? `${linkText} ${linkHoverText}` : `${pageMutedText} ${pageRowAct}`;
+  const words =
+    look === "row"
+      ? "hover:underline"
+      : tooltips
+        ? `${linkText} ${linkHoverText}`
+        : `${pageMutedText} ${pageRowAct}`;
   const { copy, reset, status } = useCopyFeedback();
   const trail = useRef<FocusTrail | null>(null);
   const [copyOut, setCopyOut] = useState(false);
@@ -44,8 +54,10 @@ export function CopyButton({
   const name = label ?? (typeof value === "string" ? `Copy ${what} ${value}` : `Copy ${what}`);
   const box =
     children === undefined
-      ? copyIconBoxClassName
-      : `${copyBoxClassName} ${tooltips ? "shrink-0" : "min-w-0"} max-w-full gap-1 px-1 font-mono text-xs font-medium select-text`;
+      ? look === "design"
+        ? `${dsGhostControl} justify-center`
+        : copyIconBoxClassName
+      : `${copyBoxClassName} ${tooltips ? "shrink-0" : "min-w-0"} max-w-full gap-1 ${look === "row" ? "text-sm" : "px-1 font-mono text-xs"} font-medium select-text`;
   const statusHost = statusIn ?? (typeof status === "object" ? failureIn : null);
   const marked = copiedMark && status === "copied";
   const tone =
@@ -87,7 +99,7 @@ export function CopyButton({
       <button
         aria-disabled={copyOut || undefined}
         aria-label={name}
-        className={`${box} ${look} ${className ?? ""}`}
+        className={`${box} ${words} ${className ?? ""}`}
         onClick={(event) => {
           if (!tooltips && trail.current !== null) return;
           const text = typeof value === "string" ? value : value(event);
@@ -101,6 +113,7 @@ export function CopyButton({
           copy(text);
           returnFocus(trail.current);
         }}
+        role={role}
         title={tooltips ? name : undefined}
         type="button"
       >

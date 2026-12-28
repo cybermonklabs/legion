@@ -1,5 +1,12 @@
 import { type QueryClient, type QueryKey, useQueryClient } from "@tanstack/react-query";
-import { createContext, type ReactNode, useMemo, useState } from "react";
+import {
+  createContext,
+  type ReactNode,
+  useCallback,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from "react";
 
 import {
   askSnoozeRequest,
@@ -17,6 +24,43 @@ import { refusedByDispatch, SendStoppedError } from "../writes/keyed-write";
 import { keptNote, stoppedNote } from "../writes/useKeyedWrite";
 import { plainWrite, useWrites } from "../writes/write-store";
 import { type AskRetryRefusals, useAskWrites, useInboxSubject, useInboxWrites } from "./ask-writes";
+
+export type AskSnoozeState =
+  | { readonly state: "loading" }
+  | { readonly state: "ready"; readonly until: string | null };
+
+const INBOX_KEY = inboxQuery().queryKey;
+
+export function useAskSnoozeState(
+  askId: string,
+  enabled: boolean,
+  inboxUntil: string | null | undefined
+): AskSnoozeState {
+  const client = useQueryClient();
+  const readsCache = enabled && inboxUntil === undefined;
+  const subscribe = useCallback(
+    (changed: () => void) => {
+      if (!readsCache) return () => {};
+      return client.getQueryCache().subscribe(({ query, type }) => {
+        if (
+          (type === "added" || type === "updated" || type === "removed") &&
+          query.queryKey.length === INBOX_KEY.length &&
+          query.queryKey[0] === INBOX_KEY[0]
+        ) {
+          changed();
+        }
+      });
+    },
+    [client, readsCache]
+  );
+  const carried = useSyncExternalStore(subscribe, () => {
+    if (!readsCache) return undefined;
+    const rows = client.getQueryData<InboxRow[]>(INBOX_KEY);
+    return rows === undefined ? undefined : (rows.find((row) => row.id === askId)?.snoozed_until ?? null);
+  });
+  if (!enabled || inboxUntil !== undefined) return { state: "ready", until: inboxUntil ?? null };
+  return carried === undefined ? { state: "loading" } : { state: "ready", until: carried };
+}
 
 export interface AskSnoozeWrite {
   error: string | undefined;

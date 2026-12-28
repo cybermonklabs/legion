@@ -7,21 +7,20 @@ import { myRepliesKey } from "../../api/queries";
 import type { MyReplyRow, UserAgentState } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
-import { PriorityControl } from "../../components/list/priority";
 import { QueryError } from "../../components/QueryError";
 import { textMutedOnCanvas } from "../../theme/classes";
-import { borderDefault, card, linkHoverText, linkText } from "../../theme/shell-classes";
+import { linkHoverText, linkText } from "../../theme/shell-classes";
 import { storeAgentState } from "../agents/unread";
-import { issuePriority } from "../issue/issue-priority";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
+import type { ThreadHeadProps } from "../threads/ThreadHead";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
-import { ThreadOwnerLine } from "./AskOwnerLink";
+import { ASK_CARD_FRAME } from "./AskCard";
 import { DismissControl } from "./DismissControl";
-import { rowApprovalGate, rowType } from "./list-row";
-import { CardHeading } from "./reading-view-slots";
-import { RowApprovalMark } from "./RowMarks";
+import { rowApprovalGate } from "./list-row";
+import { ApprovalLines } from "./ReadingPaneHead";
 import { RowsLeftContext } from "./rows-left";
 import { ThreadBody } from "./ThreadBody";
+import { ThreadPaneHead } from "./ThreadPaneHead";
 import { ThreadTitle } from "./ThreadTitle";
 import { dismissThreadRow } from "./useInboxDismiss";
 
@@ -37,7 +36,13 @@ export function CardOpenLink({ to }: { to: string }): ReactNode {
   );
 }
 
-export function ThreadCardControls({ thread }: { thread: MyReplyRow }): ReactNode {
+export function ThreadCardControls({
+  headed = false,
+  thread,
+}: {
+  headed?: boolean;
+  thread: MyReplyRow;
+}): ReactNode {
   const queryClient = useQueryClient();
   const left = useContext(RowsLeftContext).has(dismissThreadRow(thread).id);
   const markRead = useKeyedWrite<UserAgentState | undefined, MyReplyRow>({
@@ -62,8 +67,7 @@ export function ThreadCardControls({ thread }: { thread: MyReplyRow }): ReactNod
   return (
     <>
       <div className="mt-2 flex flex-wrap items-center gap-4 text-sm">
-        {}
-        <CardOpenLink to={thread.ref} />
+        {headed ? null : <CardOpenLink to={thread.ref} />}
         {left ? null : (
           <button
             className={`min-h-11 font-medium refused:cursor-not-allowed refused:opacity-50 ${linkText} ${linkHoverText}`}
@@ -73,7 +77,7 @@ export function ThreadCardControls({ thread }: { thread: MyReplyRow }): ReactNod
             {markRead.isPending ? "Marking read…" : "Mark read"}
           </button>
         )}
-        <DismissControl shown thread={thread} />
+        {headed ? null : <DismissControl shown thread={thread} />}
       </div>
       {markRead.isError ? (
         <div className="mt-2">
@@ -90,40 +94,27 @@ export function ThreadCardControls({ thread }: { thread: MyReplyRow }): ReactNod
   );
 }
 
-export function ThreadIssuePriority({ thread }: { thread: MyReplyRow }): ReactNode {
-  const row = inboxThreadRow(thread);
-  return row.kind === "agent" || row.issue === undefined ? null : (
-    <PriorityControl issueKey={row.issue.key} priority={issuePriority(row)} />
-  );
-}
-
-export function ThreadRowCard({ thread }: { thread: MyReplyRow }): ReactNode {
-  const row = { kind: "thread", thread } as const;
+export function ThreadRowCard({
+  mark,
+  thread,
+}: {
+  mark?: ThreadHeadProps["mark"];
+  thread: MyReplyRow;
+}): ReactNode {
   return (
-    <div className={`rounded-xl border p-3 ${card} ${borderDefault}`} data-inbox-thread-card="">
-      <header>
-        <CardHeading
-          kind={rowType(row)}
-          owner={
-            <ThreadOwnerLine
-              cardTitle
-              className={`truncate text-sm ${textMutedOnCanvas}`}
-              thread={thread}
-            />
-          }
-          priority={<ThreadIssuePriority thread={thread} />}
-          status={thread.kind === "agent" ? undefined : thread.issue_status}
-        />
-        <div className="mt-1 flex min-w-0 items-baseline gap-2">
+    <article className={ASK_CARD_FRAME} data-inbox-thread-card="">
+      <ThreadPaneHead mark={mark} thread={thread} />
+      <div className="px-4 pt-3 pb-4 max-md:px-3">
+        <div className="flex min-w-0 items-baseline gap-2">
           <ThreadTitle className="min-w-0 grow truncate text-sm" thread={thread} />
           <span className={`shrink-0 text-xs ${textMutedOnCanvas}`}>
             <Timestamp at={thread.reply.created_at} />
           </span>
         </div>
-        <RowApprovalMark gate={rowApprovalGate(row)} />
-      </header>
-      <ThreadBody quote thread={thread} />
-      <ThreadCardControls thread={thread} />
-    </div>
+        <ApprovalLines gate={rowApprovalGate({ kind: "thread", thread })} />
+        <ThreadBody quote thread={thread} />
+        <ThreadCardControls headed thread={thread} />
+      </div>
+    </article>
   );
 }

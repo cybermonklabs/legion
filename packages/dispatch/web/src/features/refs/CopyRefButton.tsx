@@ -12,7 +12,9 @@ export function CopyRefButton({
   className,
   copiedMark,
   failureIn,
+  look,
   primary,
+  role,
   route,
   showLabel = false,
   statusIn,
@@ -20,7 +22,9 @@ export function CopyRefButton({
   className?: string;
   copiedMark?: boolean;
   failureIn?: Element | null;
+  look?: "design";
   primary?: { label: string; value: string };
+  role?: "menuitem";
   route: DispatchReferenceRoute;
   showLabel?: boolean;
   statusIn?: Element | null;
@@ -32,6 +36,8 @@ export function CopyRefButton({
         className={className}
         copiedMark={copiedMark}
         failureIn={failureIn}
+        look={look}
+        role={role}
         label={
           primary === undefined
             ? undefined

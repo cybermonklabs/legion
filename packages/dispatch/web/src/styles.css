@@ -757,6 +757,10 @@ html[data-issue-page-drawn] {
     position: relative;
     z-index: 1;
   }
+
+  [data-ask-card-head] :is([data-ask-more], [data-inbox-snooze]) {
+    min-width: 44px;
+  }
 }
 
 @layer components {

@@ -294,7 +294,18 @@ export function AnsweredPane({ answered }: { answered: AnsweredAsk }): ReactNode
   if (thread?.kind === "ask" && !changeOn) {
     return (
       <div className="contents" onClickCapture={keepPlace}>
-        <AskThreadPane frame={{ after: record, head, label: PANE_LABEL }} thread={thread} />
+        <AskThreadPane
+          frame={{
+            after: (
+              <>
+                <DoneActLine answered={answered} change={false} className="mt-3" />
+                {record}
+              </>
+            ),
+            label: PANE_LABEL,
+          }}
+          thread={thread}
+        />
       </div>
     );
   }

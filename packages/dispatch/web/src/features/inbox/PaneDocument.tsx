@@ -1,6 +1,14 @@
 import { foldAnchor } from "@legion/proof-editor/fold-anchor";
 import { queryOptions, useQuery } from "@tanstack/react-query";
-import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from "react";
+import {
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
 import { api } from "../../api/client";
 import { issueQuery, whoAmIQuery } from "../../api/queries";
@@ -20,7 +28,7 @@ import {
 import { moveTheBox, putTheBoxAt } from "../doc/readers-place";
 import { cancelBlockScroll, scrollBlockToTop, scrollElementToTop } from "../doc/scroll-block";
 import { DOCUMENT_SETTLE_MS } from "./column-limit";
-import { holdSection, type SectionHold } from "./pane-placement";
+import { holdSection, recordSectionPlacement, type SectionHold } from "./pane-placement";
 
 export const PANE_DOCUMENT_LOADING_SELECTOR = "[data-inbox-document-loading]";
 
@@ -154,7 +162,7 @@ export function PaneFrame({
   );
 }
 
-interface DocumentAtBlock {
+export interface DocumentAtBlock {
   readonly artifact: Artifact | undefined;
   readonly blockFound: boolean | undefined;
   readonly content: RefObject<HTMLDivElement | null>;
@@ -176,12 +184,14 @@ function useDocumentAtBlock({
   issueKey,
   item,
   markId,
+  openAt,
 }: {
   artifactId: string;
   blockId: string;
   issueKey: string | null;
   item: string;
   markId: string | null;
+  openAt: "section" | "start";
 }): DocumentAtBlock {
   const scroller = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
@@ -190,6 +200,13 @@ function useDocumentAtBlock({
   const [blockFound, setBlockFound] = useState<boolean | undefined>(undefined);
   const placement = useRef<{ hold: SectionHold; item: string } | undefined>(undefined);
   const settled = useSettledOnDocument(artifactId);
+
+  // The phone decision opens at its shared head, including when the reader moves between
+  // decisions that reuse this scroller. Do not reset it on later editor redraws.
+  useLayoutEffect(() => {
+    const column = scroller.current;
+    if (openAt === "start" && column !== null && column.scrollTop !== 0) putTheBoxAt(column, 0);
+  }, [item, openAt]);
 
   const user = useQuery(whoAmIQuery()).data;
   const issue = useQuery({
@@ -213,7 +230,7 @@ function useDocumentAtBlock({
     if (column === null || drawn === null || !showsDocument) {
       return;
     }
-    if (placement.current?.item !== item) {
+    if (openAt === "section" && placement.current?.item !== item) {
       placement.current?.hold.release();
       placement.current = { hold: holdSection(column), item };
     }
@@ -234,6 +251,7 @@ function useDocumentAtBlock({
       const heading = headingId === undefined ? null : blockElement(drawn, headingId);
       setSectionBlockId(headingId);
       if (hold?.writes() === true && (headingId === undefined || heading !== null)) {
+        const before = column.scrollTop;
         if (heading === null) {
           putTheBoxAt(column, 0);
         } else {
@@ -242,6 +260,7 @@ function useDocumentAtBlock({
         if (markId !== null) {
           bringMarkIntoView(drawn, markId, column);
         }
+        recordSectionPlacement(column, before);
       }
       const bar = sectionBarOf(drawn, heading, block);
       setSectionBar((current) => (sameBar(current, bar) ? current : bar));
@@ -260,7 +279,7 @@ function useDocumentAtBlock({
       drawing.disconnect();
       resizing.disconnect();
     };
-  }, [blockId, item, markId, showsDocument]);
+  }, [blockId, item, markId, openAt, showsDocument]);
 
   useEffect(() => {
     return () => {
@@ -268,7 +287,7 @@ function useDocumentAtBlock({
       placement.current = undefined;
       cancelBlockScroll();
     };
-  }, [item]);
+  }, [item, openAt]);
 
   const skipToBlock = useCallback(() => {
     const column = scroller.current;
@@ -299,12 +318,14 @@ function PaneDocument({
   anchoredThread,
   artifact,
   document,
+  hostedBlockId,
   onAskAnswered,
   user,
 }: {
   anchoredThread: ProofDocumentProps["anchoredThread"];
   artifact: Artifact;
   document: DocumentAtBlock;
+  hostedBlockId?: string;
   onAskAnswered?: AskAnswered;
   user: AuthenticatedUser;
 }): ReactNode {
@@ -313,6 +334,7 @@ function PaneDocument({
       anchoredThread={anchoredThread}
       artifact={artifact}
       highlight={undefined}
+      hostedBlockId={hostedBlockId}
       isClosed={document.isClosed}
       key={artifact.id}
       onAskAnswered={onAskAnswered}
@@ -340,28 +362,34 @@ function noVersionChange(): void {}
 export function DocumentPane({
   after,
   anchoredThread,
+  around,
   artifactId,
   blockId,
   fallback,
   head,
+  hostedBlockId,
   issueKey,
   item,
   label,
   loadingName,
   onAskAnswered,
+  openAt = "section",
   paneBody,
 }: {
   after?: ReactNode;
   anchoredThread: ProofDocumentProps["anchoredThread"];
+  around?: (document: ReactNode, at: DocumentAtBlock) => ReactNode;
   artifactId: string;
   blockId: string;
   fallback: ReactNode;
-  head: (document: DocumentAtBlock) => ReactNode;
+  head?: ((document: DocumentAtBlock) => ReactNode) | null;
+  hostedBlockId?: string;
   issueKey: string | null;
   item: string;
   label?: string;
   loadingName: string;
   onAskAnswered?: AskAnswered;
+  openAt?: "section" | "start";
   paneBody?: "ask" | "document";
 }): ReactNode {
   const document = useDocumentAtBlock({
@@ -370,11 +398,15 @@ export function DocumentPane({
     issueKey,
     item,
     markId: anchoredThread?.markId ?? null,
+    openAt,
   });
   const { artifact, blockFound, failed, user } = document;
 
   const body = (): ReactNode => {
-    if (failed || (anchoredThread !== undefined && blockFound === false)) {
+    if (
+      failed ||
+      (blockFound === false && (anchoredThread !== undefined || hostedBlockId !== undefined))
+    ) {
       return fallback;
     }
     const drawn =
@@ -387,17 +419,19 @@ export function DocumentPane({
           anchoredThread={anchoredThread}
           artifact={artifact}
           document={document}
+          hostedBlockId={hostedBlockId}
           onAskAnswered={onAskAnswered}
           user={user}
         />
       );
-    return paneBody === undefined ? drawn : <div data-inbox-pane-body={paneBody}>{drawn}</div>;
+    const wrapped = around === undefined ? drawn : around(drawn, document);
+    return paneBody === undefined ? wrapped : <div data-inbox-pane-body={paneBody}>{wrapped}</div>;
   };
 
   return (
     <PaneFrame
       content={document.content}
-      head={head(document)}
+      head={head?.(document) ?? null}
       label={label}
       scroller={document.scroller}
       sectionBar={document.sectionBar}

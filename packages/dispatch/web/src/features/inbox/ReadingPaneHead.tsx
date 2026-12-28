@@ -1,47 +1,17 @@
-import { createContext, type ReactNode, useContext } from "react";
-import { Link } from "react-router-dom";
+import { createContext, type ReactNode } from "react";
 
-import type {
-  ApprovalGateLine,
-  Artifact,
-  AskBlockArtifact,
-  InboxRow,
-  MyReplyRow,
-} from "../../api/types";
-import { PriorityControl } from "../../components/list/priority";
-import { askUrgency } from "../../components/list/urgency-words";
+import type { ApprovalGateLine, AskBlockArtifact, InboxRow } from "../../api/types";
 import { approvalPillClassName } from "../../components/Pill";
 import { issueProject } from "../../lib/issue-key";
 import { textMutedOnCanvas } from "../../theme/classes";
-import { linkHoverText, linkText, secondaryButtonCompact } from "../../theme/shell-classes";
-import { EarlierApproval } from "../ask-body/EarlierApproval";
-import { ApprovalChip } from "../doc/ApprovalChip";
 import { gateStepLabel } from "../issue/gated-steps";
-import { issuePriority } from "../issue/issue-priority";
 import { blockFragment } from "../refs/block-reference";
 import { buildIssuePath } from "../refs/page-routes";
-import { buildReferencePath, documentRoute, itemRoute } from "../refs/routes";
-import { WorkspaceLink } from "../refs/WorkspaceLink";
-import {
-  ApprovalRequestReview,
-  requestDocumentsApproved,
-  useRequestDocuments,
-} from "./ApprovalRequestReview";
-import { InboxOwnerLink, ThreadOwnerLine } from "./AskOwnerLink";
-import { AssignToMe, useAskAssign } from "./AssignToMe";
-import { CardReferenceMenu } from "./CardReferenceMenu";
+import { buildReferencePath, documentRoute } from "../refs/routes";
 import { askIssueKey } from "./ask-name";
-import { DismissControl } from "./DismissControl";
-import { rowApprovalGate, rowType, threadReferenceRoute } from "./list-row";
 import { gateLineState, gateLineWords } from "./RowMarks";
-import { CardHeading, PaneHead, ReadingViewSlotsContext } from "./reading-view-slots";
-import { SnoozeControl } from "./SnoozeControl";
-import { ThreadIssuePriority } from "./ThreadRowCard";
-import { isUnassigned } from "./sections";
-import { isSnoozed } from "./snooze";
-import { useControlName } from "./useControlName";
 
-function ApprovalLines({
+export function ApprovalLines({
   gate,
   review,
   reviewDocument,
@@ -124,7 +94,7 @@ function issueDocumentOf(ask: InboxRow): IssueDocument | undefined {
   return undefined;
 }
 
-function openPagePath(ask: InboxRow, sectionBlockId: string | undefined): string | undefined {
+export function openPagePath(ask: InboxRow, sectionBlockId: string | undefined): string | undefined {
   const issueKey = askIssueKey(ask);
   const blockId = sectionBlockId ?? ask.block_id ?? ask.anchor?.block_id;
   if (issueKey !== null) {
@@ -153,171 +123,3 @@ export interface HeadReviews {
 }
 
 export const HeadReviewsContext = createContext<HeadReviews | undefined>(undefined);
-
-export interface ReadingPaneHeadProps {
-  artifact: Artifact | undefined;
-  ask: InboxRow;
-  onAnswered: (askId: string) => void;
-  onNextChange: (() => void) | undefined;
-  onSkipToAnswer: (() => void) | undefined;
-  sectionBlockId: string | undefined;
-  viewer: string | undefined;
-}
-
-export function ReadingPaneHead({
-  artifact,
-  ask,
-  onAnswered,
-  onNextChange,
-  onSkipToAnswer,
-  sectionBlockId,
-  viewer,
-}: ReadingPaneHeadProps): ReactNode {
-  const assign = useAskAssign(ask.id);
-  const { name, reads } = useControlName(ask, undefined);
-  const slots = useContext(ReadingViewSlotsContext);
-  const page = openPagePath(ask, sectionBlockId);
-  const reference = itemRoute("ask", ask, ask.document);
-  const approval = ask.kind === "approval" ? ask.approval : undefined;
-  const requestDocuments = useRequestDocuments(approval, artifact !== undefined);
-  const allApproved = requestDocumentsApproved(requestDocuments);
-  const reviews = useContext(HeadReviewsContext);
-  const lead = approval === undefined ? undefined : artifact;
-  const gate = rowApprovalGate({ ask, kind: "ask" });
-  const leadChip =
-    lead === undefined ? undefined : (
-      <ApprovalChip
-        approve={false}
-        artifact={lead}
-        onReviewFailed={() => reviews?.failed(ask.id)}
-        onReviewSent={() => reviews?.sent(ask.id)}
-        onReviewed={() => onAnswered(ask.id)}
-        variant="header"
-      />
-    );
-  const reviewDocument =
-    lead?.approval !== undefined &&
-    lead.approval.state !== "draft" &&
-    gate?.some((line) => line.artifact_id === lead.id)
-      ? lead.id
-      : undefined;
-
-  return (
-    <PaneHead>
-      {}
-      <CardHeading
-        kind={rowType({ ask, kind: "ask" })}
-        owner={<InboxOwnerLink ask={ask} cardTitle elementTiming="inbox-content" rowOwner />}
-        priority={
-          ask.issue_key === null ? null : (
-            <PriorityControl issueKey={ask.issue_key} priority={issuePriority(ask)} />
-          )
-        }
-        status={ask.issue?.status}
-        urgency={askUrgency(ask.urgency)}
-      />
-      {page === undefined ? null : (
-        <Link className={`text-sm ${linkText} ${linkHoverText}`} to={page}>
-          Open page
-        </Link>
-      )}
-      {ask.issue_key !== null &&
-      viewer !== undefined &&
-      (isUnassigned({ ask, kind: "ask" }) || assign.pending || assign.failed) ? (
-        <AssignToMe askId={ask.id} issueKey={ask.issue_key} viewer={viewer} />
-      ) : null}
-      {}
-      {reads}
-      <SnoozeControl
-        askId={ask.id}
-        label={name}
-        snoozedUntil={isSnoozed(ask) ? ask.snoozed_until : null}
-      />
-      {reference === undefined ? null : <CardReferenceMenu route={reference} />}
-      {onSkipToAnswer === undefined ? null : (
-        <button
-          className={secondaryButtonCompact}
-          onClick={() => {
-            onSkipToAnswer();
-            slots?.closeMenu();
-          }}
-          type="button"
-        >
-          Skip to the answer
-        </button>
-      )}
-      {onNextChange === undefined ? null : (
-        <button
-          className={secondaryButtonCompact}
-          onClick={() => {
-            onNextChange();
-            slots?.closeMenu();
-          }}
-          type="button"
-        >
-          Next change
-        </button>
-      )}
-      {lead === undefined ? null : (
-        <ApprovalRequestReview
-          artifact={lead}
-          ask={ask}
-          documents={requestDocuments}
-          onAnswered={onAnswered}
-        />
-      )}
-      {reviewDocument === undefined ? leadChip : null}
-      <ApprovalLines gate={gate} review={leadChip} reviewDocument={reviewDocument} />
-      {lead !== undefined && approval !== undefined && allApproved ? (
-        <EarlierApproval approval={approval} />
-      ) : null}
-    </PaneHead>
-  );
-}
-
-export function ThreadPaneHead({
-  questionDocument,
-  sectionBlockId,
-  thread,
-}: {
-  questionDocument?: QuestionDocument | undefined;
-  sectionBlockId?: string | undefined;
-  thread: MyReplyRow;
-}): ReactNode {
-  const reference = threadReferenceRoute(thread);
-  const page =
-    questionDocument === undefined
-      ? atBlock(thread.ref, sectionBlockId)
-      : atBlock(
-          issueDocumentPath(questionDocument.issueKey, questionDocument.document),
-          sectionBlockId ?? questionDocument.blockId
-        );
-  return (
-    <PaneHead key={thread.thread_id}>
-      {}
-      <CardHeading
-        kind={rowType({ kind: "thread", thread })}
-        owner={
-          <ThreadOwnerLine
-            cardTitle
-            className={`min-w-0 truncate text-sm font-semibold ${textMutedOnCanvas}`}
-            elementTiming="inbox-content"
-            thread={thread}
-          />
-        }
-        priority={<ThreadIssuePriority thread={thread} />}
-        status={thread.kind === "agent" ? undefined : thread.issue_status}
-      />
-      <WorkspaceLink
-        className={`text-sm ${linkText} ${linkHoverText}`}
-        data-inbox-owner=""
-        to={page}
-      >
-        Open page
-      </WorkspaceLink>
-      {reference === undefined ? null : <CardReferenceMenu route={reference} />}
-      <DismissControl shown thread={thread} />
-      <ApprovalLines gate={rowApprovalGate({ kind: "thread", thread })} />
-    </PaneHead>
-  );
-}

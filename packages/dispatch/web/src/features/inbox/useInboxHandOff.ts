@@ -33,7 +33,6 @@ import { askMovedTo, changedAskOf } from "./answer-changes";
 import { ROW_SELECTOR } from "./inbox-row";
 import { changeEndAfterKeep, pressAfterKeep } from "./keep-start";
 import type { InboxListRow } from "./list-row";
-import type { PhoneMore } from "./PhoneReadingView";
 import type { PaneSelection } from "./pane-selection";
 import type { InboxDismissRow } from "./useInboxDismiss";
 
@@ -66,7 +65,6 @@ export function useInboxHandOff({
   paneRef,
   paneScroller,
   paneSelection,
-  reach,
   rowFocusPending,
   rows,
   readerTook,
@@ -84,7 +82,6 @@ export function useInboxHandOff({
     PaneSelection,
     "id" | "keepBegun" | "nextAfterSelected" | "paneId" | "retainedRow"
   >;
-  reach: PhoneMore["reach"];
   rowFocusPending: () => boolean;
   rows: () => readonly HTMLElement[];
   readerTook: (id: string) => boolean;
@@ -298,11 +295,8 @@ export function useInboxHandOff({
       paneRef.current === pane;
     const finish = (control: HTMLElement) => {
       if (!canFinish() || !pane.contains(control)) return;
-      reach(control, (target) => {
-        if (!canFinish() || !pane.contains(target)) return;
-        if (landNearest(target)) keepFocusThroughRedraw(handoff.press, target);
-        clearReadingHandOff();
-      });
+      if (landNearest(control)) keepFocusThroughRedraw(handoff.press, control);
+      clearReadingHandOff();
     };
     const selector = `[data-inbox-dismiss="${CSS.escape(handoff.next)}"]`;
     const control =

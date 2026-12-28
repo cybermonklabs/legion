@@ -25,7 +25,12 @@ import {
   pageQuietText,
   textMutedOnSurface,
 } from "../../theme/shell-classes";
-import { ChevronDownIcon, dsGhostTrigger, dsGhostTriggerFace } from "../design-controls";
+import {
+  ChevronDownIcon,
+  dsGhostTrigger,
+  dsGhostTriggerFace,
+  dsPageGhostTrigger,
+} from "../design-controls";
 import { type ListMarks, MultiSelect } from "../MultiSelect";
 import { QueryError } from "../QueryError";
 import { type PageWords, usePageWords } from "../tooltips";
@@ -151,7 +156,9 @@ export function PriorityEditor({
           searchLabel="Search priorities"
           triggerClassName={
             variant === "design"
-              ? dsGhostTrigger
+              ? page === null
+                ? dsGhostTrigger
+                : dsPageGhostTrigger
               : variant === "header"
                 ? badgeSelectHeaderTrigger
                 : page === null
@@ -231,13 +238,20 @@ function DesignPriorityFace({
         <PriorityBars priority={priority} />
       )}
       {priority === null ? (
-        <span className={compact ? "max-md:hidden" : undefined} {...page?.pageChrome}>
+        <span
+          className={compact ? "max-md:hidden @max-[26rem]/askhead:hidden" : undefined}
+          {...page?.pageChrome}
+        >
           No priority
         </span>
       ) : (
         <span {...page?.authorText}>{label}</span>
       )}
-      {chevron ? <ChevronDownIcon className={compact ? "max-md:hidden" : undefined} /> : null}
+      {chevron ? (
+        <ChevronDownIcon
+          className={compact ? "max-md:hidden @max-[26rem]/askhead:hidden" : undefined}
+        />
+      ) : null}
     </span>
   );
 }

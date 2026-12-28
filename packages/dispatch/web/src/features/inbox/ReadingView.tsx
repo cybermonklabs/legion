@@ -139,13 +139,11 @@ export function useReadingViewLanding({
   columns,
   open,
   openId,
-  reach,
   viewRef,
 }: {
   columns: boolean;
   open: (id: string) => void;
   openId: string | undefined;
-  reach: (element: HTMLElement, act: (element: HTMLElement) => void) => void;
   viewRef: RefObject<HTMLElement | null>;
 }): (id: string, target?: ReadingViewTarget) => void {
   const pending = useLeavingWatch<{
@@ -178,8 +176,8 @@ export function useReadingViewLanding({
       const landing = landingIn(view, want.id, want.target);
       if (landing === null) return false;
       pending.take();
-      if ("press" in landing) reach(landing.press, (control) => control.click());
-      else reach(landing.focus, (stop) => stop.focus({ preventScroll: true }));
+      if ("press" in landing) landing.press.click();
+      else landing.focus.focus({ preventScroll: true });
       return true;
     };
     if (land()) return;

@@ -1,4 +1,4 @@
-import { type ReactNode, useContext, useState } from "react";
+import { createContext, type ReactNode, useContext, useState } from "react";
 
 import type { Ask, AskResolution, AskUrgency } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
@@ -21,7 +21,7 @@ import {
 } from "../../theme/shell-classes";
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { RewriteBadgeSizes } from "../inbox/RewriteBadge";
-import { CardReferenceInHead, ReadingViewSlotsContext } from "../inbox/reading-view-slots";
+import { ReadingViewSlotsContext } from "../inbox/reading-view-slots";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { askResolutionBadge } from "../refs/actor";
 import { CopyRefButton } from "../refs/CopyRefButton";
@@ -63,6 +63,8 @@ const ON_PAGE = {
   quiet: pageQuietText,
   state: pageLabelChip,
 } as const;
+
+export const FramedAskHeaderContext = createContext(false);
 
 export function useNotchRoom(ask: Pick<Ask, "urgency">, inBlock: boolean): boolean {
   const inReadingView = useContext(ReadingViewSlotsContext) !== null;
@@ -128,14 +130,13 @@ interface AskHeaderFacts {
 
 function askHeaderFacts(
   { ask, block, carded = false, inBlock = false, marks, owner }: AskHeaderProps,
-  asker: AskHeaderAsker | undefined,
-  copyInHead: string | undefined
+  asker: AskHeaderAsker | undefined
 ): AskHeaderFacts {
   const reference = ask === undefined ? undefined : itemRoute("ask", ask, owner);
   const urgency = block?.urgency ?? ask?.urgency;
   const state = block?.state ?? ask?.state;
   const provenance = ask !== undefined && !carded;
-  const copied = provenance && ask?.id !== copyInHead ? reference : undefined;
+  const copied = provenance ? reference : undefined;
 
   const attributes: Record<string, string> = { "data-ask-header": "" };
   if (urgency !== undefined) attributes["data-ask-urgency"] = urgency;
@@ -195,8 +196,7 @@ type PlaceProps = AskHeaderProps & {
 
 function DrawnAskHeader(props: AskHeaderProps & { asker: AskHeaderAsker | undefined }): ReactNode {
   const tooltips = useTooltips();
-  const copyInHead = useContext(CardReferenceInHead);
-  const facts = askHeaderFacts(props, props.asker, copyInHead);
+  const facts = askHeaderFacts(props, props.asker);
   if (props.place === "block") {
     return <BlockAskHeader {...props} facts={facts} tooltips={tooltips} />;
   }
@@ -543,7 +543,11 @@ function CardAskHeader({
   );
 }
 
-export const RECORD_DOT = <span className="[-webkit-nbsp-mode:normal]">{"\u00a0·\u00a0"}</span>;
+export const RECORD_DOT = (
+  <span className="[-webkit-nbsp-mode:normal]" data-ask-record-dot="">
+    {"\u00a0·\u00a0"}
+  </span>
+);
 
 function RecordAskHeader({
   agentNames = "live",
@@ -558,13 +562,14 @@ function RecordAskHeader({
   place,
   trailing,
 }: PlaceProps): ReactNode {
+  const framed = useContext(FramedAskHeaderContext);
   const author = ask?.author;
   const firstScreen = useTurnFirstScreen();
   const { copy, failureLine } = useCopyControl(facts, "shrink-0", "mt-1");
   return (
     <div {...facts.attributes}>
       {facts.notch}
-      {ask === undefined ? null : (
+      {framed || ask === undefined ? null : (
         <AskAnchorHeader
           ask={ask}
           inBlock={inBlock}
@@ -574,8 +579,11 @@ function RecordAskHeader({
       )}
       {children}
       <div className={`mt-2 flex items-start gap-x-1.5 text-xs ${lineTone}`} data-ask-record-row="">
-        <span className="min-w-0 [&>[data-ask-state-label]]:mr-1.5" {...firstScreen}>
-          {facts.stateLabel === null ? null : (
+        <span
+          className={`min-w-0 [&>[data-ask-state-label]]:mr-1.5 ${framed ? "[&>[data-ask-record-dot]:first-child]:hidden" : ""}`}
+          {...firstScreen}
+        >
+          {framed || facts.stateLabel === null ? null : (
             <span
               className={`inline-block rounded-full px-2.5 py-1 text-xs font-medium ${labelTone}`}
               {...facts.stateLabel.attributes}
@@ -583,7 +591,7 @@ function RecordAskHeader({
               {facts.stateLabel.words}
             </span>
           )}
-          {!facts.provenance || author === undefined ? null : (
+          {framed || !facts.provenance || author === undefined ? null : (
             <>
               {asker === undefined ? null : (
                 <>
@@ -597,9 +605,9 @@ function RecordAskHeader({
           )}
           {trailing}
         </span>
-        {copy}
+        {framed ? null : copy}
       </div>
-      {failureLine}
+      {framed ? null : failureLine}
     </div>
   );
 }

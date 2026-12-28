@@ -244,12 +244,12 @@ import { PaneDivider } from "./PaneDivider";
 import { PANE_DOCUMENT_LOADING_SELECTOR } from "./PaneDocument";
 import { PANE_READER_MOVE } from "./pane-placement";
 import { PhoneInboxBar } from "./PhoneInboxBar";
-import { type PhoneMore, PhoneReadingView } from "./PhoneReadingView";
+import { PhoneReadingView } from "./PhoneReadingView";
 import { usePaneSelection } from "./pane-selection";
 import { PhoneBackButton, PhoneShape, phoneControl } from "./phone-controls";
 import { useFoldedGroups } from "./preferences";
 import { ReadingPane } from "./ReadingPane";
-import { type HeadReviews, HeadReviewsContext } from "./ReadingPaneHead";
+import { ApprovalLines, type HeadReviews, HeadReviewsContext, openPagePath } from "./ReadingPaneHead";
 import {
   INBOX_REPLY_BOX,
   PANE_SCROLLER_SELECTOR,
@@ -257,7 +257,6 @@ import {
   useAnswerFocusAcrossInboxSplit,
   useReadingViewLanding,
 } from "./ReadingView";
-import { CardHeading, CardReferenceInHead } from "./reading-view-slots";
 import { RowApprovalMark, RowKindIcon } from "./RowMarks";
 import { RowsLeftContext } from "./rows-left";
 import {
@@ -945,16 +944,6 @@ const InboxShortRow = memo(function InboxShortRow({
   );
 });
 
-/**
- * The drawer's row: the question's whole card, under a head of two lines, each a named group:
- *
- * - Line one, **Identity**: the mark checkbox, the kind's icon, then the approval mark,
- *   the owner (its key whole, its title cut with an ellipsis) and the reply chip. The owner
- *   wraps under the approval mark if its key cannot fit beside it.
- * - Line two, **Actions**: the urgency, the priority control, "Assign to me" and Snooze, the
- *   controls that defer or reroute the question. Too narrow a line wraps them as whole
- *   controls, and a refusal from Snooze or Assign to me is a full-width line inside the group.
- */
 const InboxCardRow = memo(function InboxCardRow({
   ask,
   group: groupKey,
@@ -972,19 +961,11 @@ const InboxCardRow = memo(function InboxCardRow({
   onAnswered: AskAnswered;
   ordinalIndex: number | undefined;
   ordinalTotal: number | undefined;
-  /** The signed-in person's lowercase email; "Assign to me" writes it. */
   viewer: string;
 }): ReactNode {
-  const ordinal =
-    ordinalIndex === undefined || ordinalTotal === undefined
-      ? undefined
-      : { index: ordinalIndex, total: ordinalTotal };
-  const { name, reads } = useControlName(ask, ordinal);
-  // The optimistic assignee takes the issue out of `isUnassigned` at the press, so the row draws
-  // Assign to me while its write is out or refused as well: `Assigning…`, and a refusal with its
-  // Retry.
-  const assign = useAskAssign(ask.id);
-  const reference = itemRoute("ask", ask, ask.document);
+  const gate = rowApprovalGate(row);
+  const author = ask.last_reply?.author;
+  const agentText = useAgentText(author, ask.waiting_on);
   return (
     <InboxRowShell
       group={groupKey}
@@ -994,47 +975,31 @@ const InboxCardRow = memo(function InboxCardRow({
       section={section}
       selected={false}
     >
-      <header className="relative mb-1.5 flex flex-col gap-1">
-        <div className="flex min-w-0 items-center gap-2" data-inbox-card-identity="">
-          {reads}
-          <MarkCheckbox id={ask.id} marked={marked} name={name} onMark={onMark} />
-          <CardHeading
-            kind={rowType(row)}
-            owner={<InboxOwnerLink ask={ask} cardTitle rowOwner />}
-            priority={
-              ask.issue_key === null ? null : (
-                <PriorityControl issueKey={ask.issue_key} priority={issuePriority(ask)} />
-              )
-            }
-            status={ask.issue?.status}
-            urgency={askUrgency(ask.urgency)}
-          />
-        </div>
-        <div
-          className="flex min-w-0 max-w-full flex-wrap items-center gap-1 pl-6"
-          data-inbox-card-actions=""
-        >
-          <RowApprovalMark gate={rowApprovalGate(row)} />
-          <InboxRowChip ask={ask} />
-          {ask.issue_key !== null && (isUnassigned(row) || assign.pending || assign.failed) ? (
-            <AssignToMe askId={ask.id} issueKey={ask.issue_key} viewer={viewer} />
-          ) : null}
-          <SnoozeControl
-            askId={ask.id}
-            label={name}
-            snoozedUntil={isSnoozed(ask) ? ask.snoozed_until : null}
-          />
-          {reference === undefined ? null : <CardReferenceMenu route={reference} />}
-        </div>
-      </header>
-      <CardReferenceInHead value={reference === undefined ? undefined : ask.id}>
-        <AskCard
-          ask={ask}
-          initialThread={{ ask, ...ask.thread }}
-          initialThreadUpdatedAt={inboxRowSnapshotAt(ask)}
-          onAnswered={onAnswered}
-        />
-      </CardReferenceInHead>
+      <AskCard
+        approvalState={gate === undefined || gate.length === 0 ? undefined : <ApprovalLines gate={gate} />}
+        ask={ask}
+        head={{
+          actions: {
+            assigns: true,
+            openPage: openPagePath(ask, undefined),
+            snoozes: true,
+            unassigned: isUnassigned(row),
+            viewer,
+          },
+          mark: { marked, onMark },
+          ordinal:
+            ordinalIndex === undefined || ordinalTotal === undefined
+              ? undefined
+              : { index: ordinalIndex, total: ordinalTotal },
+          replied:
+            ask.waiting_on === "human" && author?.kind === "session"
+              ? { agentName: agentText.label(author) }
+              : undefined,
+        }}
+        initialThread={{ ask, ...ask.thread }}
+        initialThreadUpdatedAt={inboxRowSnapshotAt(ask)}
+        onAnswered={onAnswered}
+      />
     </InboxRowShell>
   );
 });
@@ -1059,11 +1024,7 @@ function ThreadCardRow({
       section={section}
       selected={false}
     >
-      {/* The mark sits where a question card's does, on a line of its own above the card. */}
-      <div className="mb-1.5 flex items-center gap-2">
-        <ThreadMarkCheckbox marked={marked} onMark={onMark} row={row} thread={thread} />
-      </div>
-      <ThreadRowCard thread={thread} />
+      <ThreadRowCard mark={{ marked, onMark, row, thread }} thread={thread} />
     </InboxRowShell>
   );
 }
@@ -1522,8 +1483,6 @@ function InboxBody({
     setAddressSearch(filter.q);
     if ((filter.q ?? "") !== "") setPhoneSearching(true);
   }
-  // The phone reading view's More, which a key that reaches one of the head's controls shows.
-  const phoneMore = useRef<PhoneMore | null>(null);
   // One inbox query, which only this page and its drawer read; the list below is a client-side
   // partition of it, so an answered row leaves every list of it at once.
   const inbox = useQuery(inboxQuery());
@@ -1709,13 +1668,6 @@ function InboxBody({
   const openPhoneSearch = () => {
     flushSync(() => setPhoneSearching(true));
     searchRef.current?.focus();
-  };
-  /** Acts on `element` once the reader can see it: on a phone the head's controls are under the
-   *  reading view's More, which shows them first (`PhoneMore.reach`). */
-  const reach = (element: HTMLElement, act: (element: HTMLElement) => void) => {
-    const more = phoneMore.current;
-    if (more === null) act(element);
-    else more.reach(element, act);
   };
   const agentText = useAgentText(filter.agent);
   // Every row's snooze write, held by ask around this list (`Inbox`) rather than by the control
@@ -2335,7 +2287,6 @@ function InboxBody({
       paneSelection.open(id);
     },
     openId: paneSelection.paneId,
-    reach,
     viewRef: paneRef,
   });
   const { slot: openTiming, start: startOpenTiming } = useInboxOpenTiming(
@@ -2463,7 +2414,6 @@ function InboxBody({
     paneRef,
     paneScroller,
     paneSelection,
-    reach,
     rowFocusPending: () => dismissedWindow.current?.focusTarget() !== undefined,
     rows,
     readerTook,
@@ -3459,7 +3409,7 @@ function InboxBody({
           return;
         }
         const copy = inHand(COPY_REF_SELECTOR);
-        if (copy !== null) reach(copy, (control) => control.click());
+        copy?.click();
       },
       when: () =>
         inHand(COPY_REF_SELECTOR) !== null || (mode === "list" && handRow()?.kind === "ask"),
@@ -3683,7 +3633,7 @@ function InboxBody({
         // The selected short row carries no Snooze of its own: the reading column's head does,
         // for the row it is showing.
         const snooze = inHand(ROW_SNOOZE_SELECTOR);
-        if (snooze !== null) reach(snooze, (control) => control.focus());
+        snooze?.focus();
       },
       // The selection's key works from wherever marking leaves the reader - a row, the checkbox
       // they just ticked, the bar - but not from inside an ask they are answering: an option
@@ -4976,11 +4926,10 @@ function InboxBody({
                         >
                           <PhoneReadingView
                             itemControlsHost={null}
-                            more={phoneMore}
                             row={subject}
                             selectionShown={false}
                             steps={phoneItem.steps}
-                            strip={tightHead}
+                            strip={false}
                           >
                             {readingPane}
                           </PhoneReadingView>
@@ -4995,7 +4944,6 @@ function InboxBody({
                       <div className="inbox-phone-item" ref={phoneItem.ref}>
                         <PhoneReadingView
                           itemControlsHost={phoneItemControlsHost}
-                          more={phoneMore}
                           onBack={paneSelection.close}
                           row={subject}
                           selectionShown={bulkBarShown}
