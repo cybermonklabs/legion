@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
@@ -40,12 +41,20 @@ func completesFirstRequest(t *testing.T, store, conn *natsgo.Conn, kind string) 
 	requireSucceeded(t, conn, first)
 }
 
-// With no step tag, Cipher's real decisions place every callout kind, the operator in each phase,
-// ClickHouse's reader and a session in the account BROKER_NATS_ACCOUNT names, $G here, each
-// completing one operation: its first reviewed request succeeds on the stores it names, which a
-// test-only admin provides; the probe's own subject comes back to it; a session receives a
-// delivery. The hold census user is placed in $SYS while the row is held, its CONNZ answered, and
-// refused released, so its grant never sits in the configured account.
+func handsASendToAListener(t *testing.T, url string, roles *rigClient) {
+	t.Helper()
+	listener, err := service(t, url, natsgrant.KindListener, "", "")
+	require.NoError(t, err)
+	_, err = listener.QueueSubscribe(native.RolePassSubject, native.RolePassQueue, func(m *natsgo.Msg) {
+		_ = m.Respond([]byte("stored " + string(m.Data)))
+	})
+	require.NoError(t, err)
+	require.NoError(t, listener.Flush())
+	answer, err := roles.RequestWithContext(rigContext(t), native.RolePassSubject, []byte("a send"))
+	require.NoError(t, err, "no listener answered the role service")
+	require.Equal(t, "stored a send", string(answer.Data))
+}
+
 func TestTheDefaultPlacesEveryUserAsOnMain(t *testing.T) {
 	t.Parallel()
 	h := newRigHub(t, natslayout.StepNone)
@@ -68,6 +77,10 @@ func TestTheDefaultPlacesEveryUserAsOnMain(t *testing.T) {
 				require.NoError(t, c.Publish(subject, []byte("probe")))
 				_, err = sub.NextMsg(testwait.UntilGiveUp(t))
 				require.NoError(t, err, "the probe's own subject did not come back")
+				return
+			}
+			if entry.kind == natsgrant.KindRoleService {
+				handsASendToAListener(t, s.url, c)
 				return
 			}
 			completesFirstRequest(t, store, c.Conn, entry.kind)

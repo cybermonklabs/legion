@@ -11,6 +11,7 @@ The module `github.com/sjawhar/envoy/infra` in `packages/envoy/infra` holds the 
 | Program | Built from | Shipped in |
 | --- | --- | --- |
 | `envoy-listener` | `cmd/listener` | the Envoy image, and the `legion-envoy-<arch>` archives of each `legion-envoy-v` release |
+| `envoy-role-service` | `cmd/role-service` | the Envoy image |
 | `envoy-probe` | `cmd/envoy-probe` | the Envoy image |
 | `envoy-dispatch` | `cmd/dispatch` | the Envoy image |
 | `envoy-broker` | `cmd/cipherd` | the Envoy image |
