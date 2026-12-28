@@ -239,7 +239,7 @@ func (world *compatibilityWorld) requireFixtureBehavior(t *testing.T, private, s
 	sent := tourRequest{Path: map[string]string{"key": key}, Body: map[string]any{"title": "The restricted caller wrote this"},
 		As: world.restrictedCaller(t, projects, sessions)}
 	if sessions {
-		sent = compatibilitySessionRequest(t, route, sent, sent.As)
+		sent = compatibilitySessionRequest(t, world.tour, route, sent, sent.As)
 	}
 	world.requireRestrictedViewer(t, route, sent, projects, private, sessions)
 	response := world.server.serve(t, world.tour.request(t, route, sent, ""))
@@ -264,7 +264,7 @@ func (world *compatibilityWorld) requireFixtureBehavior(t *testing.T, private, s
 	refused := tourRequest{Path: map[string]string{"key": compatibilityAdmitted},
 		Body: map[string]any{"gated_steps": []string{"spec"}}, As: sent.As}
 	if sessions {
-		refused = compatibilitySessionRequest(t, settings, refused, refused.As)
+		refused = compatibilitySessionRequest(t, world.tour, settings, refused, refused.As)
 	}
 	before := world.tour.eventCount(t, "", "project.updated")
 	response = world.server.serve(t, world.tour.request(t, settings, refused, ""))
@@ -546,8 +546,11 @@ func compatibilityDrives(t *testing.T) map[string][]compatibilityDrive {
 }
 
 func compatibilityExtraSetup(route apiRoute) func(*testing.T, *routeTour) tourRequest {
-	if route.Method+" "+route.Pattern == premortemConvertRoute {
+	switch route.Method + " " + route.Pattern {
+	case premortemConvertRoute:
 		return compatibilityPremortemRequest
+	case "POST /api/v2/issues/{key}/notice-comments":
+		return compatibilityNoticeRequest
 	}
 	if setup := compatibilityLegacyExtraSetup(route); setup != nil {
 		return setup
@@ -648,6 +651,17 @@ func compatibilityExtraSetup(route apiRoute) func(*testing.T, *routeTour) tourRe
 	return nil
 }
 
+func compatibilityNoticeRequest(t *testing.T, tour *routeTour) tourRequest {
+	t.Helper()
+	issue, blocker := tour.issue(t), tour.issue(t)
+	sent := outageByItsDaemon(t, tour, legionProjectOf(issue.Key), map[string]any{
+		"body":  "Blocked by " + blocker.Key + " and " + compatibilityUnrelated + "-1.\n\n<!-- legion-outbox:7 -->",
+		"actor": map[string]any{"kind": "session", "id": legionDaemonSessionOf(issue.Key)},
+	})
+	sent.Path = map[string]string{"key": issue.Key}
+	return sent
+}
+
 func compatibilityHasActor(typ reflect.Type) bool {
 	if typ == nil {
 		return false
@@ -667,14 +681,18 @@ func compatibilityHasActor(typ reflect.Type) bool {
 	return false
 }
 
-func compatibilitySessionRequest(t *testing.T, route apiRoute, sent tourRequest, caller tourCaller) tourRequest {
+func compatibilitySessionRequest(t *testing.T, tour *routeTour, route apiRoute, sent tourRequest, caller tourCaller) tourRequest {
 	t.Helper()
 	actor := sessionActor()
 	if session := sent.Path["session_id"]; session != "" {
 		actor = map[string]any{"kind": "session", "id": session}
 	}
 	if caller.Broker != nil {
-		actor = map[string]any{"kind": "session", "id": brokerTestSession}
+		proven, told := tour.brokerAnswer(caller.Token)
+		if !told {
+			t.Fatalf("the broker proves no session for the caller of %s %s", route.Method, route.Pattern)
+		}
+		actor = map[string]any{"kind": "session", "id": proven.Session}
 	}
 	if upload, ok := sent.Body.(tourUpload); ok {
 		upload.Fields = maps.Clone(upload.Fields)
@@ -949,7 +967,7 @@ func compatibilityRun(t *testing.T, sessions bool, family string, part int) {
 									if sent.As.Login != "" || sent.As.Token == "" {
 										sent.As = world.callers["shared-agent"]
 									}
-									sent = compatibilitySessionRequest(t, route, sent, sent.As)
+									sent = compatibilitySessionRequest(t, world.tour, route, sent, sent.As)
 									sessionExpected = world.prepareSessionDrive(t, drive, &sent, original, caller)
 								}
 								if caller == "restricted-member" {
