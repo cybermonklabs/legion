@@ -1,7 +1,6 @@
 package store
 
 import (
-	"cmp"
 	"fmt"
 	"maps"
 	"slices"
@@ -124,9 +123,6 @@ func RowSecurityPredicate(classes RowSecurityList, name, alias string, viewer Ro
 		}
 		return pgx.Identifier{alias, name}.Sanitize()
 	}
-	if table.Class == RowSecurityBeside {
-		return besidePredicate(name, alias, table.Beside, viewer), nil
-	}
 	if table.SourceRule && !viewer.Anonymous && (viewer.ClosedRepositories == "" || viewer.HiddenNamedRepositories == "") {
 		return "", fmt.Errorf("row security: %s takes the source rule of its repository: supply the viewer's closed and hidden-named repositories", name)
 	}
@@ -177,19 +173,6 @@ func RowSecurityTargetPredicate(classes RowSecurityList, name, alias string, vie
 		return pgx.Identifier{alias, name}.Sanitize()
 	}
 	return rowSecurityTargetPredicate(table, column, viewer), nil
-}
-
-// besidePredicate is whether the reader reads the row that a row of name is about. It asks with the reader's own rights, so
-// the policy of beside.Table decides. A reader who sees every project also reads a row about one that is not stored.
-func besidePredicate(name, alias string, beside RowSecurityParent, viewer RowSecurityViewer) string {
-	// Inside the subquery a bare column would be the other row's.
-	outer := cmp.Or(alias, name)
-	column := func(column string) string { return pgx.Identifier{outer, column}.Sanitize() }
-	everything := "(" + viewer.Open + ") and (select public.dispatch_projects_cover_all((" + viewer.Projects + ")::text[]))"
-	if viewer.AllPublic != "" {
-		everything = viewer.AllPublic + " or " + everything
-	}
-	return "(" + everything + " or exists (select from public." + beside.Table + " p where " + ofRow(beside.On, column) + "))"
 }
 
 func rowSecurityTargetPredicate(table RowSecurityTable, column func(string) string, viewer RowSecurityViewer) string {

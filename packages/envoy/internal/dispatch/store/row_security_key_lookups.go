@@ -40,6 +40,10 @@ var keyLookups = []keyLookup{
 		`t.project_key || '/' || t.component_id = any(components)`},
 }
 
+// A search by meaning calls this function once for each item that it shows, and PostgreSQL 18 plans the statement in a
+// function anew for each call unless the function keeps one plan.
+const keyLookupOfEachItem = "dispatch_embedding_window_keys"
+
 const keyLookupHeader = `-- Each function here serves one index over an expression whose functions are not leakproof, so a policy keeps a
 -- request's condition on that expression out of the index. It searches the index as the owner and gives only the keys
 -- of the rows that the caller's policy admits. The owner's own work, which no policy holds, gets every key, as it does
@@ -61,8 +65,12 @@ func RowSecurityKeyLookupSQL(classes RowSecurityList) (string, error) {
 		for i, key := range lookup.keys {
 			columns[i], returned[i] = "t."+key.Name, key.Name+" "+key.Type
 		}
+		settings := ""
+		if lookup.function == keyLookupOfEachItem {
+			settings = "\nset plan_cache_mode = force_generic_plan"
+		}
 		sql.WriteString(requestReadSQL(lookup.function, lookup.parameters, lookup.arguments,
-			"table ("+strings.Join(returned, ", ")+")", "", fmt.Sprintf(`  select %s
+			"table ("+strings.Join(returned, ", ")+")", settings, fmt.Sprintf(`  select %s
     from public.%s t
    where %s
      and (not (select public.dispatch_request_role()) or (%s))`, strings.Join(columns, ", "), lookup.table, lookup.condition, predicate)))

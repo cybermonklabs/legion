@@ -173,8 +173,11 @@ func ranOutOfTime(ctx context.Context, err error) bool {
 }
 
 // prepareBounded prepares statement and then bounds its run. On a new connection the server reads the catalog to parse a
-// long statement, so the run gets what that leaves.
+// long statement, which can take the whole limit on a slow server, so the preparation has a bound of its own.
 func prepareBounded(ctx context.Context, tx pgx.Tx, statement string) error {
+	if err := boundStatement(ctx, tx); err != nil {
+		return err
+	}
 	if _, err := tx.Prepare(ctx, statement, statement); err != nil {
 		return err
 	}

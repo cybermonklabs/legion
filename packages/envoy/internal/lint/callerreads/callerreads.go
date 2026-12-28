@@ -149,9 +149,8 @@ var Allowed = []Entry{
 	{Function: "server.mountDocumentSocket", CalledBy: []string{"register"}, Reason: "mounts " + documentSocket + ", behind its chain (documentSocketHandler), in a process whose roles include rooms"},
 	{Function: "server.gateRunGrant", CalledBy: []string{"callerKind.facts"}, Reason: "callerPersonalCredential's late part: it builds the run's grant once from the admitted caller (goingGrantOf) and hands it to the run's create"},
 	{Function: "server.gateSignedRunGrant", CalledBy: []string{"callerKind.facts"}, Reason: "the sign-in-only rule's late part builds and carries the admitted browser's grant before key lookup and the handler"},
-	{Function: "AgentListener.authorizeCall", CalledBy: []string{"AgentListener.claimOne", "AgentListener.step", "AgentListener.call", "AgentListener.decisionCall", "AgentListener.workerWrite"}, Reason: "the agent listener's gate of a command-bar agent's calls, which no route's gate runs: it decides the run's caller from its stored grant (authorizeCallOn)"},
-	{Function: "AgentListener.authorizeCallOn", CalledBy: []string{"AgentListener.planCall", "AgentListener.callApprovedRow", "AgentListener.finishGoingCall", "AgentListener.refreshGoingRow", "AgentListener.workerWrite"}, Reason: "checks a worker call's stored grant under the transaction holding its plan, its effects or its record"},
-	{Function: "AgentListener.workerWrite", CalledBy: []string{"AgentListener.step", "AgentListener.frames", "AgentListener.end"}, Reason: "checks a worker's stored grant under the transaction of its own record, and once outside it where the sign-in could not be checked there"},
+	{Function: "AgentListener.authorizeCall", CalledBy: []string{"AgentListener.claimOne", "AgentListener.step", "AgentListener.call", "AgentListener.decisionCall"}, Reason: "the agent listener's gate of a command-bar agent's calls, which no route's gate runs: it decides the run's caller from its stored grant (authorizeCallOn)"},
+	{Function: "AgentListener.authorizeCallOn", CalledBy: []string{"AgentListener.planCall", "AgentListener.callApprovedRow", "AgentListener.finishGoingCall", "AgentListener.refreshGoingRow"}, Reason: "checks a worker call's stored grant under the transaction holding its plan or effects"},
 	{Function: "AgentListener.serveRead", CalledBy: []string{"AgentListener.checkSavedRead", "AgentListener.routeCall"}, Reads: []string{"resolvedCallerKey"}, Reason: "serves a command-bar agent's read through the route chain as the run's person: it carries the caller it decided from the run's grant (resolvedCallerKey) to that chain's caller gate, which admits it"},
 	{Function: "AgentListener.routeCall", CalledBy: []string{"AgentListener.call"}, Reason: "sends a command-bar agent's read through the route chain as the run's person (serveRead)"},
 	{Function: "AgentListener.checkSavedRead", CalledBy: []string{"AgentListener.blockCall", "AgentListener.claimOne"}, Reason: "reads a command-bar agent's saved evidence again through the route chain as the run's person (serveRead)"},
@@ -183,8 +182,6 @@ var Exempt = []Entry{
 	{Function: "server.postPushSubscription", Reason: "stores a push subscription under the current browser session of the person at a browser its route's rule admitted (currentBrowserSession)"},
 	{Function: "AgentListener.claimOne", Reason: agentMessage},
 	{Function: "AgentListener.step", Reason: agentMessage},
-	{Function: "AgentListener.frames", Reason: agentMessage},
-	{Function: "AgentListener.end", Reason: agentMessage},
 	{Function: "AgentListener.call", Reason: agentMessage},
 	{Function: "AgentListener.decisionCall", Reason: agentMessage},
 	{Function: "AgentListener.blockCall", Reason: agentMessage},
@@ -198,11 +195,11 @@ var Exempt = []Entry{
 // RuleDecisions are the functions of package api that decide a caller rule, each with the
 // functions that may call it: the gate that decides the rule, so no handler decides it again.
 var RuleDecisions = []Entry{
-	{Function: "listsServiceAccount", CalledBy: []string{"callerKind.facts", "server.holdToSightClass", "server.keyedMetadataRule"}, Reason: "callerProjectRepositoryReader, callerAccessAccount and callerSessionMoveConsumer (a service-account token DISPATCH_PROJECT_REPOSITORY_READERS, DISPATCH_ACCESS_ACCOUNTS or DISPATCH_SESSION_MOVE_CONSUMERS lists), and the sight gate's reach of the membership answer for the second, which a keyed retry has too"},
+	{Function: "listsServiceAccount", CalledBy: []string{"callerKind.facts", "server.holdToSightClass"}, Reason: "callerProjectRepositoryReader, callerAccessAccount and callerSessionMoveConsumer (a service-account token DISPATCH_PROJECT_REPOSITORY_READERS, DISPATCH_ACCESS_ACCOUNTS or DISPATCH_SESSION_MOVE_CONSUMERS lists), and the sight gate's reach of the membership answer for the second"},
 	{Function: "provesBoxSession", CalledBy: []string{"callerKind.facts"}, Reason: "callerBoxSession (a session's own box sign-in token)"},
 	{Function: "provesServiceAlone", CalledBy: []string{"callerKind.facts"}, Reason: "callerServiceAlone (a verified service-account token, or the broker token of an account entry that names no person and no project)"},
 	{Function: "readsExclusionRoster", CalledBy: []string{"callerKind.facts"}, Reason: "callerExclusionRosterReader (the read-only broker token of the service DISPATCH_EXCLUSION_ROSTER_READERS names for the project)"},
-	{Function: "server.privacyStoreOf", CalledBy: []string{"callerKind.facts", "server.holdToSightClass", "server.keyedMetadataRule"}, Reason: "callerPrivacyStore (a service account DISPATCH_PRIVACY_STORES lists, on an acknowledgement for the {store} it names), and the sight gate's reach of a privacy store, which a keyed retry has too"},
+	{Function: "server.privacyStoreOf", CalledBy: []string{"callerKind.facts", "server.holdToSightClass"}, Reason: "callerPrivacyStore (a service account DISPATCH_PRIVACY_STORES lists, on an acknowledgement for the {store} it names), and the sight gate's reach of a privacy store"},
 	{Function: "refusesAllButAnAdmin", CalledBy: []string{"callerKind.facts"}, Reason: "callerAdmin and callerAdminApprove (an administrator on their own sign-in)"},
 }
 

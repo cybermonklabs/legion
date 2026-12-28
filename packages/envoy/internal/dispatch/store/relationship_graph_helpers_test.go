@@ -41,7 +41,7 @@ func relationshipSeed(t *testing.T, database *Store, names []string) {
 				include(key.parent)
 			}
 		}
-		for _, parent := range slices.Concat(RowSecurityClasses[name].Parents, RowSecurityClasses[name].Targets, from{RowSecurityClasses[name].Beside}) {
+		for _, parent := range slices.Concat(RowSecurityClasses[name].Parents, RowSecurityClasses[name].Targets) {
 			if parent.Table != name {
 				include(parent.Table)
 			}

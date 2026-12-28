@@ -8,7 +8,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -57,20 +56,17 @@ func TestEveryNodeKindAnswersAVisibilityPredicate(t *testing.T) {
 	linked := seedBlockLink(t, ctx, database)
 	families := graphReads(t, WithResultNodes(ctx), database, linked)
 	var (
-		mu       sync.Mutex
 		recorded = map[string]bool{}
 		finished int
 	)
 	t.Run("reads", func(t *testing.T) {
 		for _, family := range families {
 			t.Run(family.name, func(t *testing.T) {
-				t.Parallel()
+				// Not parallel: run in parallel, each family queues for a slot behind the binary's other tests, and that queue counts as this case's time.
 				reads := family.record(t, database)
 				for _, read := range reads {
 					checkGraphRead(t, read, declared)
 				}
-				mu.Lock()
-				defer mu.Unlock()
 				for _, read := range reads {
 					recorded[read.function] = true
 				}
@@ -639,6 +635,48 @@ func (r *recordingQueryer) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.
 func (r *recordingQueryer) WithOwnerReads(ctx context.Context, rule store.OwnerRule, fn func(store.Queryer) error) error {
 	return store.AsOwnerIn(ctx, r.inner, rule, func(q store.Queryer) error {
 		return fn(recordingOwnerReads{Queryer: q, recorder: r})
+	})
+}
+
+func (r *recordingQueryer) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
+	pool, ok := r.inner.(interface {
+		BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error)
+	})
+	if !ok {
+		return nil, fmt.Errorf("record a transaction: %T begins none", r.inner)
+	}
+	tx, err := pool.BeginTx(ctx, options)
+	if err != nil {
+		return nil, err
+	}
+	return recordingTx{Tx: tx, recorder: r}, nil
+}
+
+type recordingTx struct {
+	pgx.Tx
+	recorder *recordingQueryer
+}
+
+func (r recordingTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	r.recorder.statements = append(r.recorder.statements, sql)
+	return r.Tx.Query(ctx, sql, args...)
+}
+
+func (r recordingTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	r.recorder.statements = append(r.recorder.statements, sql)
+	return r.Tx.QueryRow(ctx, sql, args...)
+}
+
+func (r recordingTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	for _, queued := range batch.QueuedQueries {
+		r.recorder.statements = append(r.recorder.statements, queued.SQL)
+	}
+	return r.Tx.SendBatch(ctx, batch)
+}
+
+func (r recordingTx) WithOwnerReads(ctx context.Context, rule store.OwnerRule, fn func(store.Queryer) error) error {
+	return store.AsOwnerIn(ctx, r.Tx, rule, func(q store.Queryer) error {
+		return fn(recordingOwnerReads{Queryer: q, recorder: r.recorder})
 	})
 }
 

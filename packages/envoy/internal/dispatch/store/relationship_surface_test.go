@@ -21,19 +21,6 @@ func TestRepositoryGraphWorkflowPoliciesRejectHiddenRows(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			relation := pgx.Identifier{"public", name}.Sanitize()
-			if table.Class == RowSecurityBeside {
-				if name != "pull_request_link_reads" {
-					t.Fatalf("no rows are stored here to prove who reads %s", name)
-				}
-				inRolledBack(t, database, func(tx pgx.Tx) {
-					seedLinkReads(t, tx)
-					seedHiddenNeighbours(t, tx)
-					for _, problem := range linkReadProblems(t, tx) {
-						t.Error(problem)
-					}
-				})
-				return
-			}
 			if table.Class == RowSecurityServer {
 				tx := relationshipProbeTransaction(t, database)
 				relationshipSetViewer(t, tx, relationshipPolicyCase{person: "reader", open: true})

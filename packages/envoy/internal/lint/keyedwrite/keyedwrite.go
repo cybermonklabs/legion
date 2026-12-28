@@ -83,11 +83,10 @@ var Analyzer = &analysis.Analyzer{
 const SharedPool = "github.com/sjawhar/envoy/internal/dispatch/store.Pool"
 
 // PoolStatementReceivers are the types whose statement methods run SQL outside any transaction of
-// the shared pool, including its owner-authorized statement wrapper, so outside the commit step.
-// Transactions opened on another pool or connection do not join that step either.
+// the shared pool, so outside the commit step: the shared pool's own bare statements, and every
+// pool or connection handed out beside it, whose transactions the step never joins either.
 var PoolStatementReceivers = []string{
 	SharedPool,
-	"github.com/sjawhar/envoy/internal/dispatch/store.ownerStatements",
 	"github.com/sjawhar/envoy/internal/dispatch/store.RawLeasePool",
 	"github.com/jackc/pgx/v5/pgxpool.Pool",
 	"github.com/jackc/pgx/v5/pgxpool.Conn",
@@ -106,14 +105,14 @@ type Exception struct {
 	Reason string
 }
 
-const pool = "a pool statement boundary: its statement methods are judged at their call sites"
+const pool = "the pool itself: its statement methods are what the rule looks for at their call sites"
 
 const decorated = "the cut decorator under the pool: the rule reads each statement at the pool's call site, and a transaction at a cut is read-only"
 
 const rawLeasePool = "the lease pool's raw handle wraps the pgx pool it opens on demand, and its statement methods are what the rule looks for at their call sites; following into it would judge every call an interface could send there"
 
-// Stops are functions whose bodies the rule does not follow: pool boundaries judged at their
-// call sites, and work that writes none of the request's own effects.
+// Stops are the functions the rule does not follow, each with the reason what it runs is no write
+// of the request's.
 var Stops = []Exception{
 	{Function: Function{"internal/dispatch/api/server.go", "server.optionalActor"}, Reason: "the caller is resolved before the key is claimed"},
 	{Function: Function{"internal/dispatch/api/results.go", "server.readThroughPullRequests"}, Reason: "stores what GitHub says about a commit's pull requests, after the result marked its key"},
@@ -142,9 +141,6 @@ var Stops = []Exception{
 	{Function: Function{"internal/dispatch/store/pool.go", "baseConn.SendBatch"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "baseConn.BeginTx"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "baseConn.BeginRead"}, Reason: pool},
-	{Function: Function{"internal/dispatch/store/pool.go", "Pool.begin"}, Reason: pool},
-	{Function: Function{"internal/dispatch/store/owner_rules.go", "ownerStatements.Query"}, Reason: pool},
-	{Function: Function{"internal/dispatch/store/owner_rules.go", "ownerStatements.QueryRow"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "RawLeasePool.Exec"}, Reason: rawLeasePool},
 	{Function: Function{"internal/dispatch/store/pool.go", "RawLeasePool.Query"}, Reason: rawLeasePool},
 	{Function: Function{"internal/dispatch/store/pool.go", "RawLeasePool.QueryRow"}, Reason: rawLeasePool},
@@ -158,7 +154,6 @@ var Allowed = []Exception{
 	{Function: Function{"internal/dispatch/api/suggestions.go", "server.persistSuggestions"}, Reason: "records what a committed write offered, after that write marked its key"},
 	{Function: Function{"internal/dispatch/texttrees/texttrees.go", "Table.storeTrees"}, Reason: "stores the reading of a text a committed write stored, idempotent and never undoing that write"},
 	{Function: Function{"internal/dispatch/docs/conditional_edit_queue.go", "Service.releaseConditionalEdit"}, Reason: "writes the queue's own count after the edit, which no key marks"},
-	{Function: Function{"internal/dispatch/api/issue_route_status.go", "server.storeRouteRoster"}, Reason: "stores what the listener answered, and nothing of the request, in the table's one row, which only an answer sent later replaces: a repeat asks the listener again and adds no row"},
 }
 
 // WritingSQLFunctions is every SQL function the migrations of internal/dispatch/store/migrations
@@ -171,8 +166,7 @@ var WritingSQLFunctions = []string{
 	"artifact_versions_document_search", "artifact_versions_file_text", "artifact_versions_issues_search",
 	"artifact_versions_question_revisions", "artifacts_question_revisions", "asks_question_revisions",
 	"asks_search_term_queue", "attribution_database_refusal", "block_grammar_owe", "check_states_owe",
-	"check_states_owe_check_block", "check_states_owe_ci_attesters", "check_states_owe_ci_role_holders",
-	"check_states_owe_commit", "check_states_owe_external_link",
+	"check_states_owe_check_block", "check_states_owe_commit", "check_states_owe_external_link",
 	"check_states_owe_former_head", "check_states_owe_head", "check_states_owe_issue_tree",
 	"check_states_owe_project", "check_states_owe_project_approval_requirement",
 	"check_states_owe_pull_request", "check_states_owe_reparented_approval", "check_states_owe_result",
@@ -181,8 +175,7 @@ var WritingSQLFunctions = []string{
 	"comment_watermark_bump",
 	"comments_question_revisions", "comments_search_term_queue", "comments_watermark",
 	"dashboard_builds_last_live", "delivery_change_log", "delivery_change_log_pending",
-	"delivery_changes_drain", "delivery_fill_deploys", "delivery_mirror_attribution", "delivery_mirror_deploy",
-	"delivery_pull_requests_changed", "delivery_rank_advance_issue",
+	"delivery_changes_drain", "delivery_pull_requests_changed", "delivery_rank_advance_issue",
 	"delivery_rank_advance_project", "delivery_rank_issue_revision", "delivery_rank_link_revision",
 	"delivery_rank_setting_revision", "delivery_rank_visibility_revision",
 	"delivery_run_jobs_changed", "delivery_runs_changed", "delivery_session_groups_changed",
@@ -201,11 +194,10 @@ var WritingSQLFunctions = []string{
 	"issues_priority_members_recompute", "issues_search_items_queue", "issues_search_term_queue",
 	"item_blocks_owe", "legion_observations_current", "meaning_vectors_fill_batch", "meaning_vectors_repair_owner",
 	"merge_bot_index_staging_prefixes",
-	"merge_bot_mark_notice_told", "merge_bot_mirror_mark", "merge_bot_mirror_marker", "merge_bot_mirror_queue_read",
-	"merge_window_design_gate_rows", "merge_window_dispatch_rows",
+	"merge_bot_mark_notice_told", "merge_window_design_gate_rows", "merge_window_dispatch_rows",
 	"merge_window_event_rows", "merge_window_group_rows",
 	"merge_window_journal_claimed_dispatch_changes", "merge_window_journal_dispatch_changes",
-	"merge_window_mirror_queue", "merge_window_workflow_rows", "messages_search_items_queue", "messages_search_term_queue",
+	"merge_window_workflow_rows", "messages_search_items_queue", "messages_search_term_queue",
 	"priority_members_recompute", "priority_tuples_priority_members_recompute",
 	"project_access_question_revisions", "projects_question_revisions",
 	"projects_session_projects_swept", "pull_request_former_heads_close",

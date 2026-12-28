@@ -228,6 +228,23 @@ func TestModelRecordRewriteRechecksRequesterAccess(t *testing.T) {
 	}
 }
 
+func TestARewritesEventNamesItsAskerWithoutTheProjectOfTheirCredential(t *testing.T) {
+	t.Parallel()
+	rig, ask := modelRecordRig(t, false)
+	seedExec(t, rig.database, "the already queued rewrite", `insert into ask_rewrites (ask_id, run, state, asked_by, original)
+		values ($1, $2, 'rewriting', '{"kind":"user","id":"alice"}', $3)`, ask, ask,
+		json.RawMessage(`{"body":"Ship the reviewer?\nWe spin up the node.","options":[],"multiple":false}`))
+	person, project := model.BrowserActor("alice"), "RWD"
+	person.Project = &project
+	rig.served.runAskRewrite(rig.served.postContext(), askRewriteRun{askID: ask, run: ask, person: person,
+		started: time.Now(), model: rig.served.deps.RewriteDefine.config.Model})
+	rig.served.detached.Wait()
+	edits := rig.edits(ask)
+	if len(edits) != 1 || edits[0].Rewrite == nil || edits[0].Rewrite.AskedBy != (model.Actor{Kind: "user", ID: "alice"}) {
+		t.Fatalf("the rewrite's events = %+v, want one that alice asked for, with nothing of her credential", edits)
+	}
+}
+
 func TestModelRecordBackgroundWordsStayInSubjectProject(t *testing.T) {
 	t.Parallel()
 	for _, path := range []string{"rewrite", "definition"} {

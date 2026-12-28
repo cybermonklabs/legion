@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -141,7 +142,7 @@ func goingItemTextProtected(ctx context.Context, pool store.Queryer, viewer mode
 		switch {
 		case issue.claimed == nil:
 		case hides(*issue.claimed):
-			issue.claimed = nil
+			issue.claimed = &model.Actor{Kind: "system", ID: contracts.DispatchHiddenWorkflowActorID}
 		default:
 			protection.addAgent(workflowActor(*issue.claimed))
 		}

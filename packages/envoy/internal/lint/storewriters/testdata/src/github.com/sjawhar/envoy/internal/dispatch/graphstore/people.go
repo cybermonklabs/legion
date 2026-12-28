@@ -1,8 +1,8 @@
 package graphstore
 
-// QueueAuthored states who wrote a node through the statement that the writers share.
+// QueueAuthored states who wrote a node.
 func QueueAuthored(batch any) error {
-	return appendArms(batch) // allowed: no writer of WriteFunctions
+	return QueueSessionRecorded(batch) // allowed: a listed site
 }
 
 // QueueReached no longer runs a writer.
@@ -12,7 +12,5 @@ func QueueReached(batch any) error { // want `^storewriters: the register StoreW
 
 // QueueSessionRecorded states the session a delivery reached.
 func QueueSessionRecorded(batch any) error {
-	return appendArms(batch) // allowed: no writer of WriteFunctions
+	return QueueWrite(batch) // allowed: a listed site
 }
-
-func appendArms(any) error { return nil }

@@ -84,9 +84,9 @@ func TestAMarkOnAnUnseenIssueAnswersAsMissing(t *testing.T) {
 	rig := newPrivateProjectRig(t, testServerOptions{})
 	issue := rig.issue(t, privateTestProject, "An issue to pin", nil)
 	missing := privateTestProject + "-999999"
-	marks := []struct{ method, path string }{
-		{http.MethodPut, "/api/v1/me/issues/%s/state"},
-		{http.MethodPatch, "/api/v2/me/marks/issue/%s"},
+	marks := []struct{ method, path, code string }{
+		{http.MethodPut, "/api/v1/me/issues/%s/state", "NOT_FOUND"},
+		{http.MethodPatch, "/api/v2/me/marks/issue/%s", "ISSUE_NOT_FOUND"},
 	}
 	send := func(method, path, key string, pinned bool) (int, string) {
 		answer := dispatchRequest(t, rig.handler, method, fmt.Sprintf(path, key), map[string]any{"pinned": pinned}, unlistedPerson)
@@ -106,8 +106,8 @@ func TestAMarkOnAnUnseenIssueAnswersAsMissing(t *testing.T) {
 		if status, body := send(mark.method, mark.path, issue, true); status != http.StatusOK {
 			t.Fatalf("%s %s pins a public issue: %d %s", mark.method, mark.path, status, body)
 		}
-		if status, body := send(mark.method, mark.path, missing, true); status != http.StatusNotFound || !strings.Contains(body, `"ISSUE_NOT_FOUND"`) {
-			t.Errorf("%s %s on an issue that does not exist answers %d %s, want 404 ISSUE_NOT_FOUND", mark.method, mark.path, status, body)
+		if status, body := send(mark.method, mark.path, missing, true); status != http.StatusNotFound || !strings.Contains(body, `"`+mark.code+`"`) {
+			t.Errorf("%s %s on an issue that does not exist answers %d %s, want 404 %s", mark.method, mark.path, status, body, mark.code)
 		}
 	}
 	rig.makePrivate(t)

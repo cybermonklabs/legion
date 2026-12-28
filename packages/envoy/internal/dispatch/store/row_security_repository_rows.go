@@ -88,11 +88,6 @@ func stagingOf(on string) RowSecurityParent {
 // rows are about as targets.
 func configureRepositoryRows(classes RowSecurityList) {
 	for name, table := range classes {
-		if table.Class == RowSecurityBeside {
-			table.Activated = true
-			classes[name] = table
-			continue
-		}
 		if !slices.Contains(table.Parents, repositoryOf) && !slices.Contains(itemClaimTables, name) {
 			continue
 		}
@@ -227,7 +222,7 @@ var repositoryRowIndexes = []struct{ table, name, on string }{
 func RowSecurityRepositoryRowMigrations() ([]RowSecurityMigration, error) {
 	policies, opens := map[string]string{}, map[string]string{}
 	for name, table := range repositoryRowRegistry {
-		if table.Class != RowSecurityBeside && (!table.SourceRule || !table.sourceRuled()) {
+		if !table.SourceRule || !table.sourceRuled() {
 			continue
 		}
 		var err error

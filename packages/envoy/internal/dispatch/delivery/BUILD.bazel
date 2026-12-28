@@ -288,7 +288,6 @@ go_test(
         "jobs_test.go",
         "keyed_test.go",
         "late_source_lock_test.go",
-        "link_write_beside_head_test.go",
         "linear_history_test.go",
         "lock_waits_test.go",
         "main_test.go",

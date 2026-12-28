@@ -78,7 +78,7 @@ func contentCatalogKeyCase(family contentCatalogFamily) rowSecurityKeyCase {
 		MoveNotApplicable: family.reason,
 		Seed: func(t *testing.T, database *Store) {
 			seedContentProjects(t, database)
-			seedContentRows(t, database, RowSecurityClasses, tables, family.seeds)
+			seedContentRows(t, database, tables, family.seeds)
 			if slices.Contains(tables, "question_document_revisions") {
 				contentExec(t, database, `update question_document_revisions set weight = 7`)
 			}
@@ -669,12 +669,10 @@ func contentWant(t *testing.T, database *Store, statement, want string) {
 
 func seedContentCatalog(t *testing.T, database *Store, allocated []string) {
 	t.Helper()
-	seedContentRows(t, database, RowSecurityClasses, allocated, contentSeedOverrides)
+	seedContentRows(t, database, allocated, contentSeedOverrides)
 }
 
-// seedContentRows stores rows without keys. classes are the rules whose key columns the database has: a later file can add
-// some to a table.
-func seedContentRows(t *testing.T, database *Store, classes RowSecurityList, allocated []string, overrides func(string) map[string]string) {
+func seedContentRows(t *testing.T, database *Store, allocated []string, overrides func(string) map[string]string) {
 	t.Helper()
 	ctx := context.Background()
 	conn, err := database.Pool.Acquire(ctx)
@@ -698,9 +696,9 @@ func seedContentRows(t *testing.T, database *Store, classes RowSecurityList, all
 		for _, key := range table.keys {
 			add(key.parent)
 		}
-		if entry, ok := classes[name]; ok {
+		if entry, ok := RowSecurityClasses[name]; ok {
 			for _, parent := range slices.Concat(entry.Parents, entry.Targets) {
-				if !classes[parent.Table].View {
+				if !RowSecurityClasses[parent.Table].View {
 					add(parent.Table)
 				}
 			}
@@ -711,11 +709,11 @@ func seedContentRows(t *testing.T, database *Store, classes RowSecurityList, all
 		add(name)
 	}
 	for name, table := range needed {
-		entry, found := classes[name]
+		entry, found := RowSecurityClasses[name]
 		if !found || !entry.Keyed() || entry.Unkeyed {
 			continue
 		}
-		_, stripped := rowSecurityStoredProtectionUnder(t, database, classes, name)
+		_, stripped := rowSecurityStoredProtection(t, database, name)
 		table.columns = slices.DeleteFunc(table.columns, func(column seedColumn) bool { return slices.Contains(stripped, column.name) })
 	}
 	order, err := seedOrder(needed)

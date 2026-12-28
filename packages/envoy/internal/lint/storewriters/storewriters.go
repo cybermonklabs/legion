@@ -27,7 +27,7 @@ import (
 
 var Analyzer = &analysis.Analyzer{
 	Name:     "storewriters",
-	Doc:      "reports a function of a non-test file that names a writer of graphstore and the register StoreWriteCallSites does not list, a listed site that names none, a driver of the register that names no test of its package, a package that declares WriteFunctions and no register beside it, and a statement of a non-test file outside internal/dispatch/graphstore, internal/dispatch/graphstore/graphseedtest, storetest's rows for the owner functions and the code rules that writes graph_nodes or graph_tuples",
+	Doc:      "reports a function of a non-test file that names a writer of graphstore and the register StoreWriteCallSites does not list, a listed site that names none, a driver of the register that names no test of its package, a package that declares WriteFunctions and no register beside it, and a statement of a non-test file outside internal/dispatch/graphstore and internal/dispatch/graphstore/graphseedtest that writes graph_nodes or graph_tuples",
 	Run:      run,
 	Requires: []*analysis.Analyzer{sqltext.Analyzer},
 }
@@ -37,14 +37,10 @@ const (
 	graphstoreImportPath   = module + "internal/dispatch/graphstore"
 	graphstoreDirectory    = "internal/dispatch/graphstore"
 	graphseedtestDirectory = graphstoreDirectory + "/graphseedtest"
-	// storetest cannot seed through graphseedtest, which imports graphstore, since graphstore's own tests import storetest.
-	ownerFunctionRows = "internal/dispatch/store/storetest/request_calls.go"
-	// The code rules hold the statements that they are about as data, and send none.
-	codeRulesPrefix  = "internal/lint/"
-	dispatchPrefix   = "internal/dispatch/"
-	writersFunction  = "WriteFunctions"
-	registerFunction = "StoreWriteCallSites"
-	packageLevel     = "package-level declaration"
+	dispatchPrefix         = "internal/dispatch/"
+	writersFunction        = "WriteFunctions"
+	registerFunction       = "StoreWriteCallSites"
+	packageLevel           = "package-level declaration"
 )
 
 var CallSites = graphstoretest.StoreWriteCallSites()
@@ -62,7 +58,7 @@ type named struct {
 
 func run(pass *analysis.Pass) (any, error) {
 	within, ok := strings.CutPrefix(pass.Pkg.Path(), module)
-	if !ok || strings.HasPrefix(within, codeRulesPrefix) {
+	if !ok {
 		return nil, nil
 	}
 	judgeRegister(pass)
@@ -85,7 +81,7 @@ func run(pass *analysis.Pass) (any, error) {
 			}
 			found[write.site] = append(found[write.site], write.named)
 		}
-		if directory := path.Dir(site.Path); directory == graphstoreDirectory || directory == graphseedtestDirectory || site.Path == ownerFunctionRows {
+		if directory := path.Dir(site.Path); directory == graphstoreDirectory || directory == graphseedtestDirectory {
 			continue
 		}
 		statements, next := file.Statements(), 0
@@ -99,9 +95,6 @@ func run(pass *analysis.Pass) (any, error) {
 			at := token.NoPos
 			for _, statement := range statements[first:next] {
 				if name, ok := statement.Expr.(*ast.Ident); ok && pass.TypesInfo.Defs[name] != nil {
-					continue
-				}
-				if protectionMaintenanceOnly(key, statement.Text) {
 					continue
 				}
 				for _, match := range rawStoreWrite.FindAllString(statement.Text, -1) {
