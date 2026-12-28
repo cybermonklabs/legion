@@ -259,6 +259,8 @@ var IssueRecordFields = []RecordFieldDecision{
 		Reason: "the generation a person's move of the issue back to todo opened, which says the re-admission its first starts carry to its claims is of the issue's run now: a reader acts on the issue's `generation` and `status`, and on the claims' `wake`, never on the fence itself"},
 	{Field: "ReadmittedSeq", Column: ColumnWithheld,
 		Reason: "the sequence in the issue's Dispatch event log of the move back to todo that opened its generation, which names the re-admission its first starts carry to its claims, so each claim resets once for it: a reader acts on the issue's `status` and on the claims' `wake`, never on the fence itself"},
+	{Field: "ResumedGoalSpec", Column: ColumnWithheld,
+		Reason: "the daemon keeps the goal's approved spec for the goal-check timer when backlog readmission clears the design gates"},
 	{Field: "Merge", Column: ColumnWithheld,
 		Reason: "the merge snapshot the close reads the Verification checks against and the merge a next change follows; readers see production merges in productionChecks and close-wait.md"},
 	{Field: "CloseWaitSince", Column: ColumnAgents, Keys: []string{"closeWait.since"},
