@@ -272,10 +272,11 @@ func (s *Store) QueryOn(t testing.TB, name string, login telemetry.Login, statem
 	return strings.TrimSuffix(answer, "\n")
 }
 
-// StopServer stops the store's server name with SIGTERM, as a deployment stops a replica. It first
-// closes the test's idle HTTP connections: ClickHouse's graceful stop waits for every open
-// connection, up to shutdown_wait_unfinished, and an idle keep-alive one ends only at the server's
-// keep_alive_timeout, 30 seconds.
+// StopServer stops the store's server name with SIGTERM, as a deployment stops a replica. Its
+// graceful stop waits for every open connection, up to shutdown_wait_unfinished, and an idle
+// keep-alive one ends only at keep_alive_timeout, 30 seconds: the test's HTTP client holds one, and
+// so does the other replica's pool of interserver fetches. Before the signal, as before a kill,
+// each other running server drops its connection cache and the test closes its idle connections.
 func (s *Store) StopServer(t testing.TB, name string) { s.takeDown(t, name, "stop", "SIGTERM") }
 
 func (s *Store) KillServer(t testing.TB, name string) { s.takeDown(t, name, "kill", "SIGKILL") }
@@ -285,6 +286,14 @@ func (s *Store) takeDown(t testing.TB, name, action, signal string) {
 	s.acted(t, name)
 	if s.down[name] {
 		t.Fatalf("%s the store's server %s: it is down already", action, name)
+	}
+	for _, server := range s.servers {
+		if server.Name == name || s.down[server.Name] {
+			continue
+		}
+		if err := telemetry.NewClient(server.URL, Admin).Exec(t.Context(), "SYSTEM DROP CONNECTIONS CACHE"); err != nil {
+			t.Fatalf("%s the store's server %s: drop the connection cache of %s: %v", action, name, server.Name, err)
+		}
 	}
 	http.DefaultClient.CloseIdleConnections()
 	serviceReplicaRequest(t, name, "kill", signal)
