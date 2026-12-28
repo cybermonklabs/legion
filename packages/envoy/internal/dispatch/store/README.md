@@ -176,9 +176,12 @@ A run of exactly the versions a caller lists (`Store.MigrateVersions`, `cmd/disp
 The files the baseline names stay in the set, unchanged, and the edit rule holds them and the baseline as any landed file.
 `cmd/baseline` makes each cut and proves it: `baseline inventory` judges a deployed database's `schema_migrations` against the set and names the highest eligible cut, `baseline cut` builds a baseline from a replay of a commit's files through the cut, and `baseline prove` compares a database built from each baseline with one its source commit's whole set built.
 `baseline_prove_test` runs in the full suite.
-For the Bazel proof, repository loading fetches the pinned history and verifies both archives and their Go dependencies.
+For the Bazel proof, repository loading fetches the pinned history and verifies each pinned commit's archive and Go dependencies.
 An offline build action compiles the historical drivers.
 The test runs these binaries against its own PostgreSQL server.
+The pins are in `cmd/baseline/history_pins.json`: `sources` holds the source commit of each baseline and `release` the release of the newest one, each with the SHA-256 that `git -c tar.umask=0002 archive --format=tar <commit> -- packages/envoy | sha256sum` prints.
+The file's `main` is a commit of `main` whose history holds every pin, and its `depth` is one more than `git rev-list --count <oldest pin>..<main>`.
+`baseline_prove_test` lists that file, the script and the rule in its `data`, so that `ci` selects the test when one of them changes.
 The cut builds each table's indexes in the order the files built them, since the planner reads them in that order and keeps the first of two plans of equal cost, and the history proof compares that order too.
 The cut puts the baseline's `UPDATE` statements after the indexes and the constraints that build one, and before the triggers and foreign keys, so no trigger fires on them and no index is built over a row they updated; in this baseline they also come before the `NOT VALID` check constraints.
 An index whose build meets a row a HOT update left dead, in the build's own transaction or while a running transaction may still see it, gets `indcheckxmin`, and the planner then leaves it out of a statement's plans while a transaction that holds a transaction ID older than the index's `pg_index` row runs, in any database of the server; the proof fails on an index that has `indcheckxmin` in a database a baseline built and not in one the files migrated.

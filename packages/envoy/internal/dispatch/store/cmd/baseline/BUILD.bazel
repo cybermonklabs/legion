@@ -99,7 +99,12 @@ go_test_part(
         ]),
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/cmd/baseline/baseline_prove_test.tsv",
-    data = ["@baseline_history_inputs//:fixture"],
+    data = [
+        "history-fixture.sh",
+        "history_fixture.bzl",
+        "history_pins.json",
+        "@baseline_history_inputs//:fixture",
+    ],
     deadline = 240,
     env = {
         "BASELINE_HISTORY": "$(rlocationpath @baseline_history_inputs//:fixture)",
