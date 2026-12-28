@@ -157,18 +157,18 @@ func TestHealthzNamesEachGitHubReadThroughTheServersWiring(t *testing.T) {
 	if answer.status != http.StatusOK || !answer.OK {
 		t.Fatalf("/healthz with every GitHub read failed = %d %s, want 200 with ok true", answer.status, answer.body)
 	}
-	lines := testwait.Until(t, "Dispatch to log the architecture start pass's source as JSON", func() ([]string, bool) {
-		lines := process.logLines(`"msg":"dispatch architecture: start pass source"`, `"repo":"acme/arch"`)
+	lines := testwait.Until(t, "Dispatch to log the architecture read of its source as JSON", func() ([]string, bool) {
+		lines := process.logLines(`"msg":"dispatch architecture: read a source"`, `"repo":"acme/arch"`)
 		return lines, slices.ContainsFunc(lines, func(line string) bool { return json.Valid([]byte(line)) })
 	})
-	var scheduled struct {
-		PassAt   time.Time `json:"pass_at"`
-		Project  string    `json:"project"`
-		Requests int       `json:"github_requests"`
+	var read struct {
+		Project  string `json:"project"`
+		Requests int    `json:"github_requests"`
+		Stored   bool   `json:"stored"`
 	}
-	if len(lines) != 1 || json.Unmarshal([]byte(lines[0]), &scheduled) != nil ||
-		scheduled.PassAt.IsZero() || scheduled.Project != "ARCH" || scheduled.Requests != 1 {
-		t.Fatalf("Dispatch logged %v for the architecture pass; want one structured source line for ARCH with one GitHub request", lines)
+	first := lines[slices.IndexFunc(lines, func(line string) bool { return json.Valid([]byte(line)) })]
+	if json.Unmarshal([]byte(first), &read) != nil || read.Project != "ARCH" || read.Requests != 1 || read.Stored {
+		t.Fatalf("Dispatch logged %v for the architecture read; want a structured read line for ARCH with one GitHub request that stored nothing", lines)
 	}
 	names := map[githubreads.Read][]string{
 		githubreads.WebhookRedelivery:  {"/app/hook/deliveries"},

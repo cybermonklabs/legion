@@ -16,7 +16,8 @@ body: |-
   for 5 minutes; a read whose claim another process took, or whose settings a later save in
   Settings replaced, stores nothing, and a save leaves a live claim in place, so no read starts
   beside it. A Refresh marks first, waits out a read that started before it, and answers with a
-  read that started after it; a turned-off source is neither marked nor read. A read GitHub answered (the
+  read that started after it; it reads a source turned off in Settings too, as before, and no
+  other mark or claim reaches such a source. A read GitHub answered (the
   notes stored, refused, or the App's access refused) clears the owed read unless an event marked
   the source again during it; a read GitHub did not answer (a 5xx, a rate limit, a network failure,
   the 2-minute deadline) keeps the source owed and is tried again 1, 2, 4, 8, 16 and 32 minutes
@@ -27,7 +28,10 @@ body: |-
   `dispatch architecture: read a source` (with `project`, `repo`, `github_requests`, `stored` and
   `commit` or `error`), `dispatch architecture: marked each source no answer of GitHub reached for a
   day` (with `sources`) and their siblings; the `architecture-import` lease and
-  `DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START` are gone.
+  `DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START` are gone. With the lease's caller gone,
+  `store.LeasePoolSize` is 46, one fewer, and a process running `all` at the default pool sizes
+  opens up to 138 connections (`store.ConnectionsPerProcess`); envoy-infra's
+  `dispatchConnectionsPerPod` is 138 to match.
 time: 2026-12-27T19:27:14Z
 custom:
   Issue: INFRA-3663

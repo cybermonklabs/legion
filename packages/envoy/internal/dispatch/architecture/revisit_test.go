@@ -89,7 +89,9 @@ func marked(t *testing.T, database *store.Store) bool {
 // An event that ends the App's access (an installation deleted or suspended, the repository removed
 // from the installation, or a change to the repository) reads each source it reaches once, so the
 // source records that GitHub now refuses its read, rather than keep the notes of a read GitHub no
-// longer allows until its next push.
+// longer allows until its next push. A change to the repository reaches that repository's source
+// alone: a second source on the same installation, in another repository, is neither marked nor
+// read.
 func TestAnEventThatEndsAccessReadsEachSourceItReachesOnce(t *testing.T) {
 	t.Parallel()
 	installation := map[string]any{"id": float64(11), "account": map[string]any{"login": "legion"}}
@@ -98,15 +100,16 @@ func TestAnEventThatEndsAccessReadsEachSourceItReachesOnce(t *testing.T) {
 	for _, row := range []struct {
 		name, event string
 		body        map[string]any
+		second      bool
 	}{
 		{"an installation deleted", "installation", map[string]any{"action": "deleted", "installation": installation,
-			"repositories": []any{arch}}},
+			"repositories": []any{arch}}, false},
 		{"an installation suspended", "installation", map[string]any{"action": "suspend", "installation": installation,
-			"repositories": []any{arch}}},
+			"repositories": []any{arch}}, false},
 		{"the repository removed from the installation", "installation_repositories", map[string]any{"action": "removed",
-			"installation": installation, "repositories_added": []any{}, "repositories_removed": []any{arch}}},
+			"installation": installation, "repositories_added": []any{}, "repositories_removed": []any{arch}}, false},
 		{"the repository made private", "repository", map[string]any{"action": "privatized", "repository": arch,
-			"installation": map[string]any{"id": float64(11)}}},
+			"installation": map[string]any{"id": float64(11)}}, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -115,12 +118,30 @@ func TestAnEventThatEndsAccessReadsEachSourceItReachesOnce(t *testing.T) {
 			if answer := syncCore(context.Background(), importer); answer.err != nil {
 				t.Fatalf("import the source: %+v", answer)
 			}
+			if row.second {
+				if _, err := database.Pool.Exec(context.Background(), `
+					insert into architecture_sources (project_key, repo, branch, installation_id, created_by, answered_at)
+					values ('CORE', 'legion/ops', 'main', 11, '{"kind":"user","id":"alice"}', now())
+				`); err != nil {
+					t.Fatalf("add a second source on the installation: %v", err)
+				}
+			}
 			fake.installationStatus = http.StatusNotFound
 			pushes := startPushBus(t, importer, database)
 			before := countsOf(fake)
 			pushes.publishGitHub(t, row.event, "end-1", "end-1", row.body)
 			pushes.awaitHandedOver(t)
 			waitForPushWorkers(t, importer)
+			if row.second {
+				var marks int64
+				var unread bool
+				if err := database.Pool.QueryRow(context.Background(), `
+					select read_marks, last_sync_at is null from architecture_sources where project_key = 'CORE' and repo = 'legion/ops'
+				`).Scan(&marks, &unread); err != nil || marks != 0 || !unread {
+					t.Fatalf("the repository's event marked legion/ops %d times (unread %t, err %v); want no mark and no read: it reaches %s alone",
+						marks, unread, err, archRepo)
+				}
+			}
 			if made := countsOf(fake).since(before); made.installations != 1 {
 				t.Fatalf("the event made %+v GitHub calls; want 1 installation lookup, the read that records GitHub's refusal", made)
 			}

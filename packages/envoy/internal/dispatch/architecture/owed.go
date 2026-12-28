@@ -176,13 +176,13 @@ func (i *Importer) claimOwed(ctx context.Context) (*readClaim, error) {
 	return claim, nil
 }
 
-// claimForPerson writes a person's mark on an enabled source, and claims its read in the same
-// statement when no other read holds the source. A read that holds it was claimed before the mark,
-// so its head may be older than the person's call: claimForPerson waits for it to end, then claims
-// the read itself. When another read claims the source after the mark, that read's head is newer
-// than the call: claimForPerson waits for it to end and answers nil, and the caller answers with
-// what that read stored. A claim whose read stopped without giving it back is taken once it lapses.
-// Each wait ends with ctx.
+// claimForPerson writes a person's mark on the source, turned off in Settings or not, and claims
+// its read in the same statement when no other read holds the source. A read that holds it was
+// claimed before the mark, so its head may be older than the person's call: claimForPerson waits
+// for it to end, then claims the read itself. When another read claims the source after the mark,
+// that read's head is newer than the call: claimForPerson waits for it to end and answers nil, and
+// the caller answers with what that read stored. A claim whose read stopped without giving it back
+// is taken once it lapses. Each wait ends with ctx.
 func (i *Importer) claimForPerson(ctx context.Context, project, repo string) (*readClaim, error) {
 	claim := &readClaim{project: project, repo: repo, token: newClaimToken()}
 	var holder *string
@@ -193,12 +193,12 @@ func (i *Importer) claimForPerson(ctx context.Context, project, repo string) (*r
 			    read_claim = case when `+claimFree+` then $3 else read_claim end,
 			    read_claim_until = case when `+claimFree+`
 			        then now() + make_interval(secs => $4::double precision) else read_claim_until end
-			where project_key = $1 and repo = $2 and enabled
+			where project_key = $1 and repo = $2
 			returning id, read_marks, settings_saves, read_claim
 		`, project, repo, claim.token, claimFor.Seconds()).Scan(&claim.id, &claim.marks, &claim.saves, &holder)
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, fmt.Errorf("%w enabled for %s from %s", ErrNoSource, project, repo)
+		return nil, fmt.Errorf("%w for %s from %s", ErrNoSource, project, repo)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("claim the read of %s from %s: %w", project, repo, err)
@@ -218,10 +218,10 @@ func (i *Importer) claimForPerson(ctx context.Context, project, repo string) (*r
 		var lapsed bool
 		err = i.store.Pool.QueryRow(ctx, `
 			select read_claim, coalesce(read_claim_until < now(), true)
-			from architecture_sources where project_key = $1 and id = $2 and enabled
+			from architecture_sources where project_key = $1 and id = $2
 		`, project, claim.id).Scan(&current, &lapsed)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, fmt.Errorf("%w enabled for %s from %s", ErrNoSource, project, repo)
+			return nil, fmt.Errorf("%w for %s from %s", ErrNoSource, project, repo)
 		}
 		if err != nil {
 			return nil, fmt.Errorf("read the claim of %s from %s: %w", project, repo, err)
@@ -242,7 +242,7 @@ func (i *Importer) claimForPerson(ctx context.Context, project, repo string) (*r
 			err := tx.QueryRow(ctx, `
 				update architecture_sources
 				set read_claim = $3, read_claim_until = now() + make_interval(secs => $4::double precision)
-				where project_key = $1 and id = $2 and enabled and `+claimFree+`
+				where project_key = $1 and id = $2 and `+claimFree+`
 				returning read_marks, settings_saves
 			`, project, claim.id, claim.token, claimFor.Seconds()).Scan(&claim.marks, &claim.saves)
 			if errors.Is(err, pgx.ErrNoRows) {

@@ -589,13 +589,13 @@ A check that needs the bucket or sign-in asserts `files: true` or `signin: true`
 
 ### GitHub reads
 
-`github` reports four background reads, in the order below. Each runs under a lease, so one server makes the read in each period.
+`github` reports four background reads, in the order below. Each runs under a lease, so one server makes the read in each period; the architecture import instead reads under a claim of each source.
 
 - `webhook_redelivery`: the sweep that asks GitHub to redeliver the webhook deliveries that
   failed, every 2 minutes.
-- `architecture_import`: the import of the enabled architecture sources. No timer runs it: each
-  server makes one pass as it starts, which reads only a source no read has reached since it was
-  saved or since its last push (below).
+- `architecture_import`: the reads of the architecture sources whose rows say a read is owed. No
+  timer reads a source: an event marks it owed, and each `worker` server marks, as it starts and
+  each hour, a source no answer of GitHub reached for 24 hours (below).
 - `delivery_reconcile`: the read of pull-request check runs, missing details of stored pull requests,
   and pull request heads, every 5 minutes. Each hour it also reads the open pull requests of a fork's
   parent that Dispatch learned from the fork's commits, of a repository its App is installed on
@@ -649,6 +649,8 @@ server that stops after that commit leaves every source it reached owed.
 Each `worker` server also marks, as it starts and each hour, each source no answer of GitHub
 reached for 24 hours, by the database's clock; the mark asks GitHub nothing, and every server may
 make it, since it marks only a source not owed already.
+A **Refresh** marks and reads a source turned off in Settings too; no other mark reaches such a
+source, and no server's claims below take it.
 Each server claims owed sources, oldest mark first, with up to four reads at once: after a mark it
 wrote commits, and each minute. A claim holds the source for 5 minutes, and its read ends 2
 minutes after it starts. Every write of the read checks that the claim is still its own, so a read
@@ -1326,10 +1328,10 @@ The room-sync listener and sender always use `dispatch-listener <process id>` an
 | --- | ---: | ---: |
 | `api` or `api,rooms` | 81 | 3 |
 | `rooms` | 70 | 0 |
-| `worker` or `rooms,worker` | 134 | 44 |
-| `api,worker` or `all` | 139 | 47 |
+| `worker` or `rooms,worker` | 133 | 43 |
+| `api,worker` or `all` | 138 | 46 |
 
-The lease callers are three with `api`, the keyword fill's, its hold renewal's and the BM25 counts fill's, and forty-four with `worker`, among them separate callers for the merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator, six for the CI intake's three holds and their renewals, and two for the push sender's hold and its renewal.
+The lease callers are three with `api`, the keyword fill's, its hold renewal's and the BM25 counts fill's, and forty-three with `worker`, among them separate callers for the merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator, six for the CI intake's three holds and their renewals, and two for the push sender's hold and its renewal.
 
 ### Delivery-rank cutover
 

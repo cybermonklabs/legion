@@ -2,7 +2,6 @@ package architecture
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -394,28 +393,5 @@ func TestAMarkOfManySourcesAndAStoreLockTheirRowsInOneOrder(t *testing.T) {
 				t.Fatalf("the mark left %d sources owed a read; want 2", owed)
 			}
 		})
-	}
-}
-
-// A person's sync of a source turned off in Settings marks nothing and asks GitHub nothing.
-func TestAPersonsSyncOfATurnedOffSourceReadsNothing(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	fake := &fakeSource{t: t, files: validFiles()}
-	importer, database := newImporterFixture(t, fake)
-	if _, err := database.Pool.Exec(ctx, `update architecture_sources set enabled = false, read_owed_at = null`); err != nil {
-		t.Fatalf("turn the source off: %v", err)
-	}
-	installations, heads := fake.lookups()
-	if _, err := importer.Sync(ctx, "CORE", archRepo); !errors.Is(err, ErrNoSource) {
-		t.Fatalf("the sync of the turned-off source answered %v; want ErrNoSource", err)
-	}
-	if moreInstallations, moreHeads := fake.lookups(); moreInstallations != installations || moreHeads != heads {
-		t.Fatalf("the sync looked up %d installations and %d heads; want none", moreInstallations-installations, moreHeads-heads)
-	}
-	var owed bool
-	if err := database.Pool.QueryRow(ctx,
-		`select read_owed_at is not null from architecture_sources where project_key = 'CORE'`).Scan(&owed); err != nil || owed {
-		t.Fatalf("after the sync the turned-off source is owed a read: %v (err %v); want no mark", owed, err)
 	}
 }

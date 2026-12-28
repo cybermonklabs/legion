@@ -16,8 +16,9 @@
 // Settings, and a person's sync (the Refresh button or `dispatch architecture-sync`). A person's
 // sync writes its mark first. It claims the read itself when no read holds the source. It waits out
 // a read claimed before its mark, then reads, and answers with what a read claimed after its mark
-// stored. A turned-off source is neither marked nor read. Each process marks, as it starts and each
-// hour, each source no answer of GitHub reached for a day (Run). It asks GitHub nothing to do so.
+// stored. A person's sync reads a source turned off in Settings too; no other mark reaches one, and
+// no claim takes one. Each process marks, as it starts and each hour, each source no answer of
+// GitHub reached for a day (Run). It asks GitHub nothing to do so.
 //
 // Each process claims owed sources, oldest mark first, with up to four reads at once: after a mark
 // it wrote commits, and each minute. A claim holds the source for 5 minutes in the database's time,
