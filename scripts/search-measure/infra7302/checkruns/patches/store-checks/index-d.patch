@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/store/search_indexes.go
++++ b/packages/envoy/internal/dispatch/store/search_indexes.go
+@@ -430,7 +430,7 @@
+ 			}
+ 		}
+ 		swap := catalog.current == searchIndexValid && !catalog.currentDefined
+-		keepNext := swap && catalog.nextBuilt()
++		keepNext := false
+ 		for _, leftover := range catalog.leftovers(index.Name, keepNext) {
+ 			if err := s.dropSearchIndex(ctx, conn, locking, leftover); err != nil {
+ 				failedIndex = index.Name
