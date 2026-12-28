@@ -449,15 +449,24 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     return settle.promise
   }
 
-  const droppedPrompts = async (prompts: readonly TurnPrompt[]): Promise<TurnPrompt[]> => {
+  const leaveStop = (prompt: TurnPrompt): void => {
+    prompt.withdrawing = false
+    delete prompt.turnId
+  }
+
+  const droppedPrompts = async (
+    prompts: readonly TurnPrompt[],
+    deadline: number,
+  ): Promise<TurnPrompt[]> => {
     if (prompts.length === 0) return []
     for (const prompt of prompts) prompt.withdrawing = true
     await Promise.race([
       Promise.all(prompts.map((prompt) => prompt.answered)),
-      sleep(STOPPED_PROMPTS_MS),
+      sleep(Math.max(0, deadline - Date.now())),
     ])
-    for (const prompt of prompts) prompt.withdrawing = false
-    return prompts.filter((prompt) => prompt.dropped && !prompt.keeping)
+    const dropped = prompts.filter((prompt) => prompt.dropped && !prompt.keeping)
+    for (const prompt of prompts) if (!dropped.includes(prompt)) leaveStop(prompt)
+    return dropped
   }
 
   const commitWithdrawal = async (
@@ -496,11 +505,14 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       return { token: armed.token, withdrawn: [...withdrawn] }
     }
     const failed = (error: string): ModWithdrawal => {
-      for (const prompt of dropped) void keepDropped(engine, prompt)
+      for (const prompt of dropped) {
+        leaveStop(prompt)
+        void keepDropped(engine, prompt)
+      }
       return { token: armed.token, withdrawn: [], error }
     }
     try {
-      dropped = await droppedPrompts(prompts)
+      dropped = await droppedPrompts(prompts, armed.deadline)
       if (rows.length === 0) return finished()
       const text = `The person withdrew ${rows.length} ${rows.length === 1 ? "message" : "messages"} before you acted on ${them}: ${quoted.join("; ")}. Do not act on ${them} unless the person sends ${them} again.`
       const answer = await engine.append({

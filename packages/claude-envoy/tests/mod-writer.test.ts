@@ -33,12 +33,14 @@ function rig(claudeVersion: string) {
   const store = new Map<string, unknown>()
   let stopStands = false
   let refusals = 0
+  let held: Promise<void> | undefined
   let isOlder = false
   const sleepers: (() => void)[] = []
   const engine: WriterHost = {
     append: async (args: SessionAppendArgs): Promise<SessionAppendResult> => {
       const refused = args.message.content.find(({ type }) => type !== "text")
       if (refused !== undefined) throw new Error(`a ${refused.type} block is refused`)
+      await held
       if (refusals > 0) {
         refusals -= 1
         return { deny: "not now" }
@@ -89,6 +91,11 @@ function rig(claudeVersion: string) {
       }),
     older: (on: boolean) => {
       isOlder = on
+    },
+    holdAppends: () => {
+      const { promise, resolve } = Promise.withResolvers<void>()
+      held = promise
+      return resolve
     },
     refuseAppends: (count: number) => {
       refusals = count
@@ -373,4 +380,49 @@ test("a person's message and a Stop do not wait for a card's prompt that is stil
   writer.turnStarted("typed at the terminal")
   expect(await person("m1", "Not that file.")).toEqual({ as: "prompt", waits: true })
   expect(arm("typed at the terminal")).toBe(true)
+})
+
+test("a prompt that Claude Code drops only after the Stop's deadline gets its row, also where the first try is refused", async () => {
+  const { appends, arm, pass, person, refuseAppends, submits, writer } = rig(
+    MOD_TURN_PROMPT_CLAUDE_VERSION,
+  )
+  writer.turnStarted("turn")
+  await person("m1", "Not that file.")
+  arm("turn")
+  const stop = writer.turnEnded("turn", "aborted")
+  await pass()
+  expect(await stop).toEqual({ token: "turn", withdrawn: [] })
+
+  refuseAppends(1)
+  submits[0]?.answer({ drop: DROPPED })
+  await settled()
+  expect(appends).toEqual([])
+  writer.turnStarted("next")
+  await writer.turnEnded("next", "answer")
+  await settled()
+  expect(appends).toEqual([expect.stringContaining("Not that file.")])
+})
+
+test("a message that a Stop withdraws gets no row while the Stop's note is still being written", async () => {
+  const { appends, arm, holdAppends, older, pass, person, stop, writer } = rig(
+    MOD_TURN_PROMPT_CLAUDE_VERSION,
+  )
+  writer.turnStarted("turn")
+  older(true)
+  await person("m1", "An older row.")
+  older(false)
+  await person("m2", "Not that file.")
+  arm("turn")
+  const release = holdAppends()
+  stop()
+  await settled()
+  const ended = writer.turnEnded("turn", "aborted")
+  await pass()
+  release()
+  expect(await ended).toEqual({ token: "turn", withdrawn: ["m1", "m2"] })
+  await settled()
+  expect(appends).toEqual([
+    expect.stringContaining("An older row."),
+    expect.stringContaining("The person withdrew 1 message"),
+  ])
 })
