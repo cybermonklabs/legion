@@ -65,7 +65,7 @@ export async function readStallProcesses(
   const agentPid = deps.agentPid ?? process.pid;
   let entries: string[];
   try {
-    entries = await readdir(procRoot);
+    entries = [...new Set(await readdir(procRoot))];
   } catch (error) {
     return { read: false, reason: `${procRoot} could not be read: ${messageFor(error)}` };
   }
