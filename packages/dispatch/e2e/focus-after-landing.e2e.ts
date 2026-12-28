@@ -892,7 +892,6 @@ async function movedBackUnderThread(page: Page, change: ThreadChange): Promise<T
 }
 
 for (const way of ["Ask back instead", "`b` in More actions"] as const) {
-  // SLOW(>=2s): seed two questions, send one back and wait for the read that takes it away.
   test(`below 1280 px, ${way} in Blocked on you moves the view to the next question and hands the focus to its scroller`, async ({
     page,
   }) => {

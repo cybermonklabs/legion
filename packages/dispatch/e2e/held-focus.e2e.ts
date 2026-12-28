@@ -1015,6 +1015,7 @@ async function issuePageChange(page: Page) {
   return { artifact, composer, issue, row, words };
 }
 
+// SLOW(>=2s): Seed a decision, send its change with no network, then reload past the resume window before the kept change goes.
 test("Issue-page Kept Send change keeps focus through removal", async ({ page }) => {
   await page.clock.install();
   const { artifact, composer, issue, row, words } = await issuePageChange(page);
