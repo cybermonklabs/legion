@@ -125,28 +125,6 @@ const handled = grownFold<HandledWalk>(
   }
 );
 
-function handledRecord(
-  entry: unknown
-): { readonly messageId: string; readonly attempt: number } | undefined {
-  const data = customData(entry, HANDLED_ATTEMPT_ENTRY);
-  if (typeof data !== "object" || data === null) return undefined;
-  if (!("message_id" in data) || typeof data.message_id !== "string") return undefined;
-  if (!("attempt" in data) || typeof data.attempt !== "number") return undefined;
-  return { attempt: data.attempt, messageId: data.message_id };
-}
-
-const attempts = grownFold(
-  () => new Set<string>(),
-  (keys, entry) => {
-    const record = handledRecord(entry);
-    if (record !== undefined) keys.add(handledAttemptKey(record.messageId, record.attempt));
-  }
-);
-
-export function handledAttempts(entries: readonly unknown[]): Set<string> {
-  return new Set(attempts(entries));
-}
-
 export function handledMessages(entries: readonly unknown[]): ReadonlySet<string> {
   return handled(entries).messages;
 }

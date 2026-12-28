@@ -163,17 +163,15 @@ test.skipIf(skip)(
     expect(conversation(request).split("!printf hi").length - 1).toBe(1);
 
     const entries = await session.entries();
-    expect(
-      entries.filter(
-        (entry) => entry.includes("envoy-replay-delivered") && entry.includes(sent.eventID)
-      )
-    ).toHaveLength(1);
-    expect(
+    const recorded = (kind: string, id: string) =>
       entries.filter(
         (entry) =>
-          entry.includes("envoy-dispatch-handled-attempt") && entry.includes(sent.messageID)
-      )
-    ).toHaveLength(1);
+          entry.includes("envoy-host-record") &&
+          entry.includes(`"kind":"${kind}"`) &&
+          entry.includes(id)
+      );
+    expect(recorded("completion", sent.eventID)).toHaveLength(1);
+    expect(recorded("acceptance-attempt", sent.messageID)).toHaveLength(1);
   }
 );
 

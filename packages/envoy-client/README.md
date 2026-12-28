@@ -222,7 +222,8 @@ the sequence below which the session holds nothing unwritten; `snapshot` and `re
 the follow times, any ended role-topic times (`ended`) and their pending drain state (`drain`)
 across a restart. `adoptFollows` adds listener-only topics with follow time 0 while keeping known
 times; `endFollowsAt` stops later posts on a topic while keeping older owed frames alive until a
-frame stored past the end arrives and every owed frame settles (`endedFollowsDrained`);
+frame stored past the end arrives and every owed frame settles (`endedFollowsDrained`), and a host's
+`isForSubagent` still lets a later post through that a subagent follows;
 `resumeFollows` cancels an end for an actual follow while keeping the first follow time;
 `setFollowed` neither cancels an end nor drops an undrained topic. The `persist` option receives
 changed snapshots and a notification after a durable gap confirmation becomes ready, even if that
@@ -276,8 +277,8 @@ check on a client's own compiled list is `pi-envoy`'s refusal of a deployment ro
 
 ## Durable host records
 
-No plugin keeps these records yet. Each still answers a repeated frame from the delivery ledger of
-the next section.
+The Oh My Pi plugin keeps these records. The Claude Code and Codex plugins do not yet: each still
+answers a repeated frame from the delivery ledger of the next section.
 
 `@legion/envoy-client/host/records` defines the append-only record format and its indexed
 projection. `host/identity` owns repeat matching, `host/card-correlation` puts a message's names on
