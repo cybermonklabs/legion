@@ -1062,9 +1062,9 @@ type Config struct {
 	// BROKER_NATS_XKEY_SEED_FILE, BROKER_NATS_SERVICES, BROKER_NATS_K8S_AUDIENCE,
 	// BROKER_NATS_GOOGLE_AUDIENCE, BROKER_NATS_ACCOUNT, BROKER_NATS_CLICKHOUSE_ISSUER,
 	// BROKER_NATS_HOLD_READ, BROKER_NATS_HOLD_SIGNING_KEYS, BROKER_NATS_HOLD_POOL_SIZE,
-	// BROKER_NATS_LOGIN_DATABASE_URL, BROKER_NATS_LEGION_PROJECTS, BROKER_NATS_LISTENER_MACHINE_IDS,
-	// BROKER_NATS_SESSION_PROFILES, BROKER_NATS_NATIVE_SESSIONS, BROKER_NATS_NEW_SESSION_PATH,
-	// BROKER_NATS_NATIVE_INSTALL: the NATS
+	// BROKER_NATS_PATH_POOL_SIZE, BROKER_NATS_LOGIN_DATABASE_URL, BROKER_NATS_LEGION_PROJECTS,
+	// BROKER_NATS_LISTENER_MACHINE_IDS, BROKER_NATS_SESSION_PROFILES, BROKER_NATS_NATIVE_SESSIONS,
+	// BROKER_NATS_NEW_SESSION_PATH, BROKER_NATS_NATIVE_INSTALL: the NATS
 	// auth service the broker runs (internal/cipher/natscallout), which the Envoy hub sends the authorization of every
 	// connection its configuration lists no static user for, and which answers each with a NATS
 	// user of that connection's own, and the NATS writer hold it decides by. BROKER_NATS_URLS is
@@ -1212,7 +1212,8 @@ type Config struct {
 	// infra/README.md gives the rotation's steps, the read of what a key signed, and the hand repair
 	// (its step 4). BROKER_NATS_HOLD_POOL_SIZE is the connections of the hold read's own Postgres
 	// pool, which it uses rather than the broker's, so a slow hold read takes no connection a secret
-	// request waits on.
+	// request waits on. BROKER_NATS_PATH_POOL_SIZE is the same for the reads of the sessions' mail
+	// paths.
 	//
 	// BROKER_NATS_LOGIN_DATABASE_URL is the Postgres database of the login's own tables
 	// (internal/cipher/logindb): the writer hold, the sessions' mail paths and the key of the
@@ -1461,7 +1462,7 @@ type NATSCallout struct {
 	K8sAudience, GoogleAudience            string
 	HoldRead                               bool
 	HoldSigningKeys                        []ed25519.PublicKey
-	HoldPoolSize                           int
+	HoldPoolSize, PathPoolSize             int
 	Account                                string
 	ClickHouseIssuer                       string
 	SessionPaths                           NATSSessionPaths
@@ -3391,7 +3392,8 @@ func Load(getenv func(string) string) (Config, error) {
 		{"BROKER_AIRLOCK_IDLE_SECONDS", &cfg.AirlockIdleSeconds, 300, 10, 3600},
 		{"BROKER_SIGNIN_SESSION_SECONDS", &sessionSeconds, 86400, 1, 86400},
 		{"BROKER_RESULT_GRANT_TEST_SECONDS", &cfg.ResultGrantTestSeconds, 0, 1, 900},
-		{"BROKER_NATS_HOLD_POOL_SIZE", &cfg.NATS.HoldPoolSize, 2, 1, 10},
+		{"BROKER_NATS_HOLD_POOL_SIZE", &cfg.NATS.HoldPoolSize, 2, 1, 64},
+		{"BROKER_NATS_PATH_POOL_SIZE", &cfg.NATS.PathPoolSize, 8, 1, 64},
 	}
 	for _, i := range ints {
 		raw := getenv(i.name)

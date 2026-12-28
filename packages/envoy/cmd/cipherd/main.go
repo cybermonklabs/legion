@@ -439,7 +439,7 @@ func main() {
 	}
 	introspectionNow, err := introspectionClock(cfg)
 	fatal(err)
-	pathPool, err := openPool(login.Pool, "the sessions' mail paths", sessionPathPoolSize)
+	pathPool, err := openPool(login.Pool, "the sessions' mail paths", cfg.NATS.PathPoolSize)
 	fatal(err)
 	defer pathPool.Close()
 	paths := newSessionPaths(pathPool, login.Schema, cfg.NATS.SessionPaths, natsMetrics)

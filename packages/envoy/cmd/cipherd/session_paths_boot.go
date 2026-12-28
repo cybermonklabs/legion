@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-const sessionPathPoolSize = 8
-
 var nativeGrantBuild string
 
 func nativeGrant() func(session string) (natsgrant.Permissions, error) {
