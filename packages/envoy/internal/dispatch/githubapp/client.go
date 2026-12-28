@@ -1566,7 +1566,7 @@ func (c *Client) CheckSource(ctx context.Context, owner, repo string) (Source, e
 		return Source{}, fmt.Errorf("%w: its token cannot read %s/%s", ErrNoInstallation, owner, repo)
 	}
 	if status != http.StatusOK {
-		return Source{}, fmt.Errorf("GET %s: %s", ShownBody(target), StatusText(status, body))
+		return Source{}, fmt.Errorf("GET %s: %w", ShownBody(target), &StatusError{Status: status, Body: string(body)})
 	}
 	return Source{InstallationID: installation.ID, AppSlug: installation.AppSlug}, nil
 }
@@ -1788,7 +1788,7 @@ func (c *Client) Ref(ctx context.Context, token, owner, repo, branch string) (st
 		return "", fmt.Errorf("%w: %s on %s/%s", ErrNoBranch, branch, owner, repo)
 	}
 	if status != http.StatusOK {
-		return "", fmt.Errorf("GET %s: %s", ShownBody(target), StatusText(status, body))
+		return "", fmt.Errorf("GET %s: %w", ShownBody(target), &StatusError{Status: status, Body: string(body)})
 	}
 	sha := strings.TrimSpace(string(body))
 	if !commitid.Valid(sha) {
@@ -1822,7 +1822,7 @@ func (c *Client) Branch(ctx context.Context, token, owner, repo, branch string) 
 	case http.StatusNotFound, http.StatusConflict, http.StatusUnprocessableEntity:
 		return "", noBranch
 	default:
-		return "", fmt.Errorf("GET %s: %s", ShownBody(target), StatusText(status, body))
+		return "", fmt.Errorf("GET %s: %w", ShownBody(target), &StatusError{Status: status, Body: string(body)})
 	}
 	var ref struct {
 		Ref    string `json:"ref"`
@@ -1884,7 +1884,7 @@ func (c *Client) Dir(ctx context.Context, token, owner, repo, sha, dir string, k
 		return Dir{}, nil
 	}
 	if status != http.StatusOK {
-		return Dir{}, fmt.Errorf("GET %s: %s", ShownBody(target), StatusText(status, body))
+		return Dir{}, fmt.Errorf("GET %s: %w", ShownBody(target), &StatusError{Status: status, Body: string(body)})
 	}
 	var tree struct {
 		SHA       string `json:"sha"`
@@ -2019,7 +2019,7 @@ func (c *Client) blob(ctx context.Context, token, repoBase, path, sha string) ([
 		return nil, err
 	}
 	if status != http.StatusOK {
-		return nil, fmt.Errorf("GET %s (%s): %s", ShownBody(target), ShownBody(path), StatusText(status, body))
+		return nil, fmt.Errorf("GET %s (%s): %w", ShownBody(target), ShownBody(path), &StatusError{Status: status, Body: string(body)})
 	}
 	var payload struct {
 		Content  string `json:"content"`
