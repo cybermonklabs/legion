@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -491,11 +492,11 @@ func copyOfEvent(item contracts.Envelope, want bus.KeptCopyKind, sourceEventID, 
 func routedEventToRole(ctx context.Context, tx pgx.Tx, eventID int64, role string) (eventType string, routed bool, err error) {
 	err = tx.QueryRow(ctx, `
 		select type,
-			$2 = any(published_destinations) or exists (
-				select 1 from comment_fallback_copies where event_id = $1 and destination = $2
+			published_destinations && $2::text[] or exists (
+				select 1 from comment_fallback_copies where event_id = $1 and destination = any($2::text[])
 			)
 		from events where id = $1
-	`, eventID, contracts.RoleTopicPrefix+role).Scan(&eventType, &routed)
+	`, eventID, subjectnames.RoleForms(role)).Scan(&eventType, &routed)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = nil
 	}
