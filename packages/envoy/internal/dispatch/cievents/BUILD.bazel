@@ -54,6 +54,7 @@ go_test(
     srcs = [
         "apply_test.go",
         "changed_test.go",
+        "copy_shape_test.go",
         "copy_token_test.go",
         "delivery_repo_test.go",
         "helpers_test.go",
@@ -90,6 +91,7 @@ go_test(
         "//packages/envoy/cievidence",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/githubbody",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cistore",
