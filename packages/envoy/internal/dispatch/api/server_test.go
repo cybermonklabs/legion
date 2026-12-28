@@ -88,17 +88,16 @@ func (c refusalPanics) CheckContext(ctx context.Context, method string) error {
 
 func panicOnARefusalAtACut(inner store.Conn) store.Conn { return refusalPanics{Conn: inner} }
 
-// TestMain sets the package's default -parallel (apiTestParallelism), sends the default log to
+// runTests sets the package's default -parallel (apiTestParallelism), sends the default log to
 // a file (sendDefaultLoggerToFile), and runs the tests through the Dispatch harness's Main, which
 // waits for their databases to drop and drops the templates the binary made for itself (Open's,
 // the server's, stays on the server), and through testnats.Main, which removes the shared NATS
 // server used by the CI verification route tests. Each merge-window harness's origin is a copy of
 // the one built for the binary (mergewindowtest.Run). The contract rows' broker databases are each a
 // test's own (brokerstoretest.URL), dropped in that test's cleanup, so no broker harness wraps the
-// run. The servers a test starts are built under cmdtest.Run, which removes them.
-// DISPATCH_API_ISSUE_LIST_CORPORA names the issue-list corpora made before the tests
+// run. DISPATCH_API_ISSUE_LIST_CORPORA names the issue-list corpora made before the tests
 // (eagerIssueListCorpora), whose seeds then spend the target's time and not a case's.
-func TestMain(m *testing.M) {
+func runTests(m *testing.M) int {
 	PanicOnMisnamedAbsentForTest()
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
@@ -106,16 +105,14 @@ func TestMain(m *testing.M) {
 	storetest.SetDefaultDecorators(asof.Decorate, panicOnARefusalAtACut)
 	if err := sendDefaultLoggerToFile(); err != nil {
 		fmt.Fprintf(os.Stderr, "dispatch api tests: %v\n", err)
-		os.Exit(1)
+		return 1
 	}
 	filled, from, err := eagerIssueListCorpora()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "dispatch api tests: %v\n", err)
-		os.Exit(1)
+		return 1
 	}
-	code := storetest.RunEagerFrom(func() int {
-		return mergewindowtest.Run(func() int { return cmdtest.Run(func() int { return testnats.Main(m) }) })
-	}, from, filled...)
+	code := storetest.RunEagerFrom(func() int { return mergewindowtest.Run(func() int { return testnats.Main(m) }) }, from, filled...)
 	if undeclared := undeclaredContentWrites(); len(undeclared) > 0 {
 		fmt.Fprintf(os.Stderr, "FAIL: routes not declared WritesContent wrote caller content in this run (TestOnlyDeclaredRoutesWriteContent):\n\t%s\n",
 			strings.Join(undeclared, "\n\t"))
@@ -150,7 +147,12 @@ func TestMain(m *testing.M) {
 			fmt.Fprintf(os.Stderr, "\t%s\n", route)
 		}
 	}
-	os.Exit(code)
+	return code
+}
+
+// TestMain runs the tests under cmdtest.Run, which removes the servers that they built.
+func TestMain(m *testing.M) {
+	os.Exit(cmdtest.Run(func() int { return runTests(m) }))
 }
 
 func sendDefaultLoggerToFile() error {
