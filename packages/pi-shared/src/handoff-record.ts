@@ -2,10 +2,7 @@ import { execFile } from "node:child_process";
 import { posix as path } from "node:path";
 import { promisify } from "node:util";
 import { DISPATCH_KEY_PATTERN, type LegionRole, type LegionStepRole } from "@legion/contracts";
-import {
-  COMMIT_ID_PATTERN,
-  COMMIT_ID_RULE_WORDS,
-} from "@legion/contracts/dispatch-tools-constants";
+import { COMMIT_ID, COMMIT_ID_RULE_WORDS } from "@legion/contracts/commit-id";
 import { LEGION_PHASES, type LegionIssue, type LegionPhase } from "@legion/contracts/legion-api";
 import { staleGitLockNote } from "./git-lock";
 
@@ -213,7 +210,7 @@ function readPushedBranch(jj: JjRunner, bookmark: string, workspace: string): Pr
 const STANDING = ["log", "-r", "@-", "--no-graph", "-T", "commit_id"] as const;
 
 /** The words a refusal names a report's `head` in: the whole commit id, in the contracts' rule
- * for either object format (COMMIT_ID_PATTERN): a SHA-256 repository's commits are 64 digits. */
+ * for either object format (COMMIT_ID): a SHA-256 repository's commits are 64 digits. */
 const HEAD_WORDS = `its whole id of ${COMMIT_ID_RULE_WORDS}`;
 
 function reportHead(report: string): string | undefined {
@@ -225,7 +222,7 @@ function reportHead(report: string): string | undefined {
   }
   if (parsed === null || typeof parsed !== "object" || !("head" in parsed)) return undefined;
   const head = parsed.head;
-  return typeof head === "string" && COMMIT_ID_PATTERN.test(head) ? head : undefined;
+  return typeof head === "string" && COMMIT_ID.test(head) ? head : undefined;
 }
 
 export async function findPushedBranchHead(input: {
@@ -300,7 +297,7 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
     const merged =
       pullRequest?.state === "merged" &&
       pullRequest.head !== undefined &&
-      COMMIT_ID_PATTERN.test(pullRequest.head)
+      COMMIT_ID.test(pullRequest.head)
         ? pullRequest.head
         : undefined;
     const mergedHead =

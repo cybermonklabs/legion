@@ -19,12 +19,20 @@ func TestTreeWaits(t *testing.T) {
 	binary := buildLegion(t)
 	const note = "dispatch://EX-2/comment/ace2045a-ae93-4318-ae9a-e76a567631a1"
 	const sha1Head = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	heads := map[string]string{
+		"required-sha256":   strings.Repeat("a", 64),
+		"head-of-63-digits": strings.Repeat("a", 63),
+		"head-of-65-digits": strings.Repeat("a", 65),
+	}
 	for _, row := range []struct {
 		name, deps, mergeable, apps, status, want, evidence, pr string
 	}{
 		{"blocked", `["EX-3"]`, "true", "41", "queued", "recorded_prerequisites_open", "dispatch://EX-3", ""},
 		{"conflict", `[]`, "false", "41", "queued", "confirmed_merge_conflict", "https://github.com/example/project/pull/7", "https://github.com/example/project/pull/7"},
 		{"required", `[]`, "true", "41", "queued", "required_check_pending", "https://github.com/example/project/actions/runs/5/job/6", "https://github.com/example/project/pull/7"},
+		{"required-sha256", `[]`, "true", "41", "queued", "required_check_pending", "https://github.com/example/project/actions/runs/5/job/6", "https://github.com/example/project/pull/7"},
+		{"head-of-63-digits", `[]`, "true", "41", "queued", "unknown", "", "https://github.com/example/project/pull/7"},
+		{"head-of-65-digits", `[]`, "true", "41", "queued", "unknown", "", "https://github.com/example/project/pull/7"},
 		{"waiting", `[]`, "true", "41", "waiting", "required_check_pending", "", "https://github.com/example/project/pull/7"},
 		{"requested", `[]`, "true", "41", "requested", "required_check_pending", "", "https://github.com/example/project/pull/7"},
 		{"wrong-app", `[]`, "true", "42", "queued", "unknown", "", "https://github.com/example/project/pull/7"},
@@ -41,6 +49,9 @@ func TestTreeWaits(t *testing.T) {
 			head := sha1Head
 			if strings.HasPrefix(row.name, "sha256-") {
 				head = strings.Repeat("a", 64) // a pull request of a SHA-256 repository
+			}
+			if own, ok := heads[row.name]; ok {
+				head = own
 			}
 			extra := ""
 			total := "1"

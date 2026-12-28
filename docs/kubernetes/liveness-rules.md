@@ -14,9 +14,10 @@ The daemon probes a pod by reading it and consulting the worker stream's live re
 
 - `Pending` with `workspace-init` **running** → **alive**, whatever the pod's age:
   the pod is provisioning its working copy.
-  `workspace-init` waits for a repository cache that is ready and `defaultBranchOnly`, fills its
-  clone's history from the cache's bucket under `workspace.BucketFetchTimeout` or else from its
-  tar, whose verification has one `workspace.FetchTimeout`, fetches the GitHub delta under another,
+  `workspace-init` reads GitHub's object format, waits for a repository cache that is ready and
+  `defaultBranchOnly`, fills its clone's history from the cache's bucket under
+  `workspace.BucketFetchTimeout` or else from its tar, whose verification has one
+  `workspace.FetchTimeout`, fetches the GitHub delta under another, which the read shares,
   all within `workspace.FetchBudget`, builds the colocated clone and jj workspace under
   `workspace.CloneTimeout`, and checks out the issue's workspace under `workspace.CheckoutTimeout`.
   Its log (`kubectl -n legion logs <pod> -c workspace-init`) has one line for each step as the

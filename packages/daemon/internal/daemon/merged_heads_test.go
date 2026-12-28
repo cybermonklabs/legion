@@ -108,13 +108,17 @@ func TestAFailedReadOfTheMergedHeadsKeepsThePodAsAnUnreadDecline(t *testing.T) {
 func TestADeclinedCloseNamesItsCommitsAndTheMergedHeadsItsReadWasSent(t *testing.T) {
 	t.Parallel()
 	first, second, head := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
+	kept := strings.Repeat("8", 40)
 	for _, tc := range []struct {
 		name   string
 		merged bool
+		sent   []string
 		heads  string
 	}{
 		{name: "a record that names a merged head", merged: true, heads: "[" + snapshotHead + "]"},
 		{name: "a record that names none", heads: "none"},
+		{name: "a reader that says it was sent another list than the record's", merged: true, sent: []string{kept}, heads: "[" + kept + "]"},
+		{name: "a reader that says it was sent none of the record's heads", merged: true, sent: []string{}, heads: "none"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -124,7 +128,7 @@ func TestADeclinedCloseNamesItsCommitsAndTheMergedHeadsItsReadWasSent(t *testing
 			if tc.merged {
 				recordMergeSnapshot(t, rig.pool, rig.issues, rig.issue.Key, 7, snapshotHead)
 			}
-			rig.rt.ScriptWorkspaceWork(rig.issue.Key, runtime.WorkspaceWork{Head: head, Commits: []string{first, second}, Count: 25})
+			rig.rt.ScriptWorkspaceWork(rig.issue.Key, runtime.WorkspaceWork{Head: head, Commits: []string{first, second}, Count: 25, MergedHeads: tc.sent})
 
 			idlePasses(rig)
 			rig.drain(t)

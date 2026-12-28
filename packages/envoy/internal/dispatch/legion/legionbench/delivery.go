@@ -3,6 +3,8 @@ package legionbench
 import (
 	"cmp"
 	"context"
+	"encoding/binary"
+	"encoding/hex"
 	"fmt"
 	"math/rand/v2"
 	"slices"
@@ -12,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/linearhistory"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -119,7 +122,14 @@ type jobRow struct {
 }
 
 func sha(rng *rand.Rand) string {
-	return fmt.Sprintf("%016x%016x%08x", rng.Uint64(), rng.Uint64(), rng.Uint32())
+	id := make([]byte, 0, commitid.SHA1.Size())
+	for cap(id)-len(id) >= 8 {
+		id = binary.BigEndian.AppendUint64(id, rng.Uint64())
+	}
+	for len(id) < cap(id) {
+		id = binary.BigEndian.AppendUint32(id, rng.Uint32())
+	}
+	return hex.EncodeToString(id)
 }
 
 func within(rng *rand.Rand, span time.Duration) time.Duration {

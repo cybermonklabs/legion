@@ -309,20 +309,23 @@ test("lines at a commit are drawn again an hour later while their authority rema
   expect(route).toHaveBeenCalledTimes(1);
 });
 
-test("lines at a SHA-256 repository's commit, 64 hex digits, are drawn again an hour later as a SHA-1 commit's are", async () => {
+test("a link at a SHA-256 repository's commit, 64 hex digits in either case, reads as a commit, whose lines are drawn again an hour later as a SHA-1 commit's are", async () => {
   setGitHubSnippetReader("sha256-commit-lines-reader");
   const start = Date.now();
   setSystemTime(start);
-  const route = routeAnswering({ snippet: NOTES_LINES });
-  const link = parseGitHubLineLink(
-    `https://github.com/acme/widgets/blob/${"c7".repeat(32)}/notes.txt#L1-L2`
-  );
-  if (link === undefined) throw new Error("the link at a SHA-256 commit reads as no line link");
-  expect(await drawnFor(link)).toEqual(NOTES_LINES);
-  expect(route).toHaveBeenCalledTimes(1);
+  const commit = "d3086fc13819f64ed130eb6e6faeecd99fa36010867d2a58eba7a848807af612";
+  const lines = { commit, lines: ["one", "two"], path: "notes.txt" };
+  const links = [commit, commit.toUpperCase()].map((ref) => {
+    const link = parseGitHubLineLink(`https://github.com/acme/widgets/blob/${ref}/notes.txt#L1-L2`);
+    if (link === undefined) throw new Error(`the link at ${ref} reads as no line link`);
+    return link;
+  });
+  const route = routeAnswering({ snippet: lines }, { snippet: lines });
+  for (const link of links) expect(await drawnFor(link), link.blob).toEqual(lines);
+  expect(route).toHaveBeenCalledTimes(2);
   setSystemTime(start + AN_HOUR_MS);
-  expect(await drawnFor(link)).toEqual(NOTES_LINES);
-  expect(route).toHaveBeenCalledTimes(1);
+  for (const link of links) expect(await drawnFor(link), link.blob).toEqual(lines);
+  expect(route).toHaveBeenCalledTimes(2);
 });
 
 test("a link mounted after its repository was invalidated reads again rather than join the read begun before, which answers its own drawing null", async () => {

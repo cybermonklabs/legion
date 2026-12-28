@@ -3,13 +3,13 @@ package contracts
 import (
 	"encoding/json"
 	"fmt"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/commitid"
 )
 
 // GithubCIKind is the kind token, after a repository, under which every CI subject of GitHub's lane
@@ -144,8 +144,6 @@ func githubCIReceiptSubject(owner, repo string) string {
 	return GithubSubject(owner, repo, GithubCIKind+"."+GitHubCIReceiptKind)
 }
 
-var receiptHead = regexp.MustCompile(CommitIDPattern)
-
 func (r GitHubCIReceipt) validate(subject string) error {
 	owner, repo, split := strings.Cut(r.Repository.FullName, "/")
 	_, kind := githubCICopyActions[r.Kind]
@@ -157,7 +155,7 @@ func (r GitHubCIReceipt) validate(subject string) error {
 	if !split || owner == "" || repo == "" || strings.Contains(repo, "/") || !matchesTopic {
 		return fmt.Errorf("GitHub CI receipt does not name the subject's repository")
 	}
-	if !kind || !receiptHead.MatchString(r.HeadSHA) || r.DeliveryGUID == "" || r.RawSequence == 0 {
+	if !kind || !commitid.Valid(r.HeadSHA) || r.DeliveryGUID == "" || r.RawSequence == 0 {
 		return fmt.Errorf("GitHub CI receipt lacks kind, head, delivery or raw sequence")
 	}
 	if r.RawStream != "" && r.RawStream != cievidence.CopiesStream {

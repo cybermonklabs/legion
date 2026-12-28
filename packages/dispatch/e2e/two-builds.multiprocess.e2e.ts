@@ -54,6 +54,7 @@ import type { ProxiedRequest } from "./round-robin-proxy";
 import { liveWindowSeconds } from "./seed";
 import { navigateInApp } from "./sends";
 import { type Browser, expect, type Locator, type Page, type Request, test } from "./test";
+import { seedHistoricalDelivery } from "./two-builds-delivery";
 import {
   type Dist,
   distCommit,
@@ -62,7 +63,13 @@ import {
   pairVerdict,
   readDist,
 } from "./two-builds-pair";
-import { type LazyPiece, lazyPieces, type WalkRoutePath, walkRoutes } from "./two-builds-routes";
+import {
+  historicalDeliveryPieces,
+  type LazyPiece,
+  lazyPieces,
+  type WalkRoutePath,
+  walkRoutes,
+} from "./two-builds-routes";
 import { signIn } from "./users";
 
 const webDists: Record<DispatchProcess, string> = { a: webDistOf("a"), b: webDistOf("b") };
@@ -165,7 +172,7 @@ interface Seeded {
   readonly priority: string;
 }
 
-async function seedEveryRoute(): Promise<Seeded> {
+async function seedEveryRoute(dist: Dist): Promise<Seeded> {
   expect(process.env.PLAYWRIGHT_BASE_URL, "the walk needs an isolated stack").toBeUndefined();
   expect(process.env.DISPATCH_E2E_MODELS, "the walk uses the stand-in answer model").toBe("fake");
   await setModelRules([
@@ -273,6 +280,7 @@ async function seedEveryRoute(): Promise<Seeded> {
   );
   const agentArtifact = await uploadAgentPicture(session.session_id, "shot.png");
   await seedDeliverySettings();
+  if (hasChunk(dist, "PRList")) await seedHistoricalDelivery();
   return {
     agentArtifact,
     broadcast: broadcast.id,
@@ -319,6 +327,8 @@ async function pressFor(page: Page, visit: Visit): Promise<void> {
   }
 }
 
+const deliveryWindow = "from=2024-06-01T00%3A00%3A00Z&to=2024-06-02T00%3A00%3A00Z";
+
 const highlighterWorker = /^\/assets\/code-highlighting\.worker-[A-Za-z0-9_-]+\.js$/;
 
 function highlightsCode(dist: Dist): boolean {
@@ -333,6 +343,12 @@ const pipelinePageChunk = /^\/assets\/PipelinePage-[A-Za-z0-9_-]+\.js$/;
 
 const goingCardChunk = /^\/assets\/GoingCard-[A-Za-z0-9_-]+\.js$/;
 
+function hasChunk(dist: Dist, name: string): boolean {
+  return [...dist.files.keys()].some(
+    (path) => path.startsWith(`/assets/${name}-`) && path.endsWith(".js")
+  );
+}
+
 const tooltipPopupChunk = /^\/assets\/TooltipPopup-[A-Za-z0-9_-]+\.js$/;
 
 const prListChunk = /^\/assets\/PRList-[A-Za-z0-9_-]+\.js$/;
@@ -345,6 +361,7 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
   const keepsEdits = [...dist.files.keys()].some((file) => keptEditsChunk.test(file));
   const pipelinePage = [...dist.files.keys()].some((file) => pipelinePageChunk.test(file));
   const answersInBar = [...dist.files.keys()].some((file) => goingCardChunk.test(file));
+  const deliveryPage = hasChunk(dist, "DeliveryPage");
   const tooltipPopup = [...dist.files.keys()].some((file) => tooltipPopupChunk.test(file));
   const prList = [...dist.files.keys()].some((file) => prListChunk.test(file));
   return [
@@ -654,12 +671,18 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
         if (!prList) return;
         await page.getByRole("button", { exact: true, name: "List" }).click();
         await expect(page.getByRole("table", { name: "Merged pull requests" })).toBeVisible();
+        await expect(page.locator("tbody tr[data-pr-row]")).toHaveCount(2);
       },
+      loads: deliveryPage ? (prList ? ["echarts", "pr-list"] : ["echarts"]) : [],
       route: "/delivery",
-      shows: (page) => [
-        page.getByTestId("delivery-chart").locator("canvas").first().or(heading(page, "Inbox")),
-      ],
-      url: "/delivery",
+      shows: (page) =>
+        deliveryPage
+          ? [
+              heading(page, "Delivery timeline"),
+              page.getByTestId("delivery-chart").locator("canvas").first(),
+            ]
+          : [heading(page, "Inbox")],
+      url: deliveryPage ? `/delivery?${deliveryWindow}` : "/delivery",
     },
     {
       route: "*",
@@ -765,12 +788,17 @@ async function expectInboxRum(
 
 function walkOf(seed: Seeded, dist: Dist): readonly Visit[] {
   const planned = visits(seed, dist);
+  const pieces = {
+    ...lazyPieces,
+    ...(hasChunk(dist, "DeliveryPage") ? { echarts: historicalDeliveryPieces.echarts } : {}),
+    ...(hasChunk(dist, "PRList") ? { "pr-list": historicalDeliveryPieces["pr-list"] } : {}),
+  };
   expect(
     walkRoutes.filter((route) => !planned.some((visit) => visit.route === route.path)),
     "every route of e2e/two-builds-routes.ts has a visit"
   ).toEqual([]);
   expect(
-    Object.keys(lazyPieces).filter((piece) =>
+    Object.keys(pieces).filter((piece) =>
       planned.every((visit) => !visit.loads?.includes(piece as LazyPiece))
     ),
     "every lazy piece of e2e/two-builds-routes.ts has a visit that loads it"
@@ -816,7 +844,7 @@ async function walk(
   assetProcess: DispatchProcess
 ): Promise<void> {
   const dist = given.dists[pageProcess];
-  const planned = walkOf(await seedEveryRoute(), dist);
+  const planned = walkOf(await seedEveryRoute(dist), dist);
 
   const assetsFrom = `Dispatch ${assetProcess.toUpperCase()}`;
   const context = await browser.newContext();
@@ -1135,7 +1163,7 @@ async function roll(
       `UNKNOWN: ${from.dist.dir} holds no lazy file, so the roll ${direction} has nothing to load`
     );
   }
-  const planned = walkOf(await seedEveryRoute(), from.dist);
+  const planned = walkOf(await seedEveryRoute(from.dist), from.dist);
 
   const context = await browser.newContext();
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: outgoing }]);

@@ -27,11 +27,11 @@ require_dispatch_cli() {
 
 check_jj() {
   local jj=${LEGION_JJ_PATH:-jj} said
-  said=$("$jj" --version 2>/dev/null) || fail "$jj --version failed, so this run cannot tell its jj is 0.38 or later"
+  said=$("$jj" --version 2>/dev/null) || fail "$jj --version failed, so this run cannot tell its jj is 0.44 or later"
   [[ "$said" =~ ^jj\ ([0-9]+)\.([0-9]+)\.[0-9]+ ]] ||
-    fail "$jj --version printed '${said%%$'\n'*}', which names no release, so this run cannot tell its jj is 0.38 or later"
-  ((BASH_REMATCH[1] > 0 || BASH_REMATCH[2] >= 38)) ||
-    fail "$jj is jj ${BASH_REMATCH[1]}.${BASH_REMATCH[2]}, below 0.38, the oldest jj the daemon's boot starts with"
+    fail "$jj --version printed '${said%%$'\n'*}', which names no release, so this run cannot tell its jj is 0.44 or later"
+  ((BASH_REMATCH[1] > 0 || BASH_REMATCH[2] >= 44)) ||
+    fail "$jj is jj ${BASH_REMATCH[1]}.${BASH_REMATCH[2]}, below 0.44, the oldest jj the daemon's boot starts with"
 }
 
 runfile() {

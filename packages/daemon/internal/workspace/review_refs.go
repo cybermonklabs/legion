@@ -10,6 +10,8 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/sjawhar/envoy/commitid"
+
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 )
 
@@ -17,7 +19,7 @@ const reviewRefLimit = 4096
 
 const reviewPackedRefsLimit = 64 << 20
 
-func reviewNegotiationTip(gitDir string, format reviewFormat) string {
+func reviewNegotiationTip(gitDir string, format commitid.Format) string {
 	fd, err := rolefile.OpenDirectory(unix.AT_FDCWD, gitDir, gitDir)
 	if err != nil {
 		return ""
@@ -28,7 +30,7 @@ func reviewNegotiationTip(gitDir string, format reviewFormat) string {
 		return ""
 	}
 	value := strings.TrimSpace(string(data))
-	if format.valid(value) {
+	if len(value) == format.HexLength() && commitid.Valid(value) {
 		return value
 	}
 	ref, ok := strings.CutPrefix(value, "ref: ")
@@ -38,7 +40,7 @@ func reviewNegotiationTip(gitDir string, format reviewFormat) string {
 	data, err = readReviewRef(fd, ref)
 	if err == nil {
 		value = strings.TrimSpace(string(data))
-		if format.valid(value) {
+		if len(value) == format.HexLength() && commitid.Valid(value) {
 			return value
 		}
 		return ""
@@ -54,7 +56,7 @@ func reviewNegotiationTip(gitDir string, format reviewFormat) string {
 	scan := bufio.NewScanner(io.LimitReader(file, reviewPackedRefsLimit))
 	for scan.Scan() {
 		oid, name, ok := bytes.Cut(scan.Bytes(), []byte{' '})
-		if ok && string(name) == ref && format.valid(string(oid)) {
+		if ok && string(name) == ref && len(oid) == format.HexLength() && commitid.Valid(string(oid)) {
 			return string(oid)
 		}
 	}
