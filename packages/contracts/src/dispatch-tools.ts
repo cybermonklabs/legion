@@ -3801,7 +3801,9 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
       revision: conversationNodeRevision(z),
       delete: z
         .boolean()
-        .describe("With --node: delete the requirement. A session deletes only its own proposal.")
+        .describe(
+          "With --node: delete the requirement. A session deletes only its own proposal. Dispatch refuses with REQUIREMENT_HAS_CHECKS while a check serves this requirement alone."
+        )
         .optional(),
     }),
     strict: true,
@@ -3861,22 +3863,47 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
         .string({ min: 1 })
         .describe("The branches whose pull requests the check applies to.")
         .optional(),
-      subject: z.enum(CHECK_SUBJECTS).describe("What the check looks at.").optional(),
-      procedure: z.enum(CHECK_PROCEDURES).describe("What runs the check.").optional(),
+      subject: z
+        .enum(CHECK_SUBJECTS)
+        .describe("What the check looks at: the code, or the live deploy for production and graph.")
+        .optional(),
+      procedure: z
+        .enum(CHECK_PROCEDURES)
+        .describe("What decides the check: a program runs a test; a query or an agent decides one with no test.")
+        .optional(),
       program: z
         .string({ min: 1 })
-        .describe("The program that records the check's result.")
+        .describe(
+          "For a production or graph check: the program, as dispatch deploy names it, whose live deploy the check reads."
+        )
         .optional(),
       runner: z.string({ min: 1 }).describe("The test runner, such as go or bun.").optional(),
       selector: z.string({ min: 1 }).describe("The test the runner runs.").optional(),
       job: z.string({ min: 1 }).describe("The CI job that runs the test.").optional(),
-      time_limit: z.string({ min: 1 }).describe("The time limit of one run.").optional(),
+      time_limit: z
+        .string({ min: 1 })
+        .describe(
+          "How long a result of the check counts, as a Go duration such as 720h. With none, a result does not expire."
+        )
+        .optional(),
       statement: z
         .string({ min: 1 })
-        .describe("The check block's statement attribute.")
+        .describe(
+          "Only for a check in a change request of The Spec: the statement field that request gives the check. Leave it unset otherwise."
+        )
         .optional(),
-      base: z.string({ min: 1 }).describe("The check block's base attribute.").optional(),
-      removes: z.boolean().describe("The check block's removes attribute.").optional(),
+      base: z
+        .string({ min: 1 })
+        .describe(
+          "Only for a check in a change request of The Spec: the version of The Spec the change was written against. Leave it unset otherwise."
+        )
+        .optional(),
+      removes: z
+        .boolean()
+        .describe(
+          "Only for a check in a change request of The Spec: the removes field that request gives the check. Leave it unset otherwise."
+        )
+        .optional(),
       node: z
         .string({ min: 1 })
         .describe("The dispatch://check/<uuid> to change or delete.")
