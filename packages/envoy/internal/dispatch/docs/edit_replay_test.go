@@ -1,10 +1,10 @@
 package docs
 
 // The agent edit replay runs applicable edits over pmdoc's corpus and named edge-case fixtures,
-// warm and cold, writing stored results and caller answers as one JSON line per edit
-// to $AGENT_EDIT_REPLAY_OUT. The Job runs it in both trees and compares the two files
-// (scripts/edit-cost-job/verdict, replay-compare); it holds no allocation, recorder or
-// splice-decision assertion.
+// warm and cold, writing stored results and caller answers as one JSON line per edit, each test
+// to a file of its own in $AGENT_EDIT_REPLAY_DIR. The Job runs the tests in both trees and
+// compares the two trees' files (scripts/edit-cost-job/verdict, replay-compare); it holds no
+// allocation, recorder or splice-decision assertion.
 //
 // The line's columns are the ones the verdict reads (scripts/edit-cost-job/verdict/replay.go's
 // replayRow), and replayRow here is that type:
@@ -47,6 +47,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -60,9 +61,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// replayOutEnv names the file the replay writes its lines to. Unset, the replay runs and writes
-// none: the rows still assert what they assert, and the Job sets it.
-const replayOutEnv = "AGENT_EDIT_REPLAY_OUT"
+// replayDirEnv names the directory each replay test writes its lines to, in a file of its own
+// named after the test. Unset, the replay runs and writes none: the rows still assert what they
+// assert, and the Job sets it.
+const replayDirEnv = "AGENT_EDIT_REPLAY_DIR"
 
 // replaySeedPrefix and replayMintPrefix are the two id prefixes of the run: the seeded ids of a
 // shape's own document, which the compare keeps byte for byte, and the ids the edits mint, which
@@ -153,10 +155,112 @@ var replayRooms = []string{"warm", "cold"}
 
 // Replay each edit kind on each shape, warm and cold, for job.sh's byte-for-byte comparison.
 // Each run also checks its own version/outcome digests, unexpected refusals and nonempty output,
-// independently of what the other checkout reports.
+// independently of what the other checkout reports. The shapes are split over the tests below,
+// each writing a file of its own, so that each test ends well inside a test case's time cap under
+// the race detector: the corpus in replayCorpusParts runs of its files in name order, each table
+// that spends pmdoc's span budget alone, the other guarded rows, the named fixtures, and the
+// schema installs.
 //
 //nolint:paralleltest // the edits mint their block ids from pmdoc.SetBlockIDGenerator, which is the process's.
-func TestAgentEditsStoreTheBasesVersions(t *testing.T) {
+func TestAgentEditsStoreTheBasesVersionsOverCorpusPart1(t *testing.T) { replayCorpusPart(t, 1) }
+
+//nolint:paralleltest // the edits mint their block ids from pmdoc.SetBlockIDGenerator, which is the process's.
+func TestAgentEditsStoreTheBasesVersionsOverCorpusPart2(t *testing.T) { replayCorpusPart(t, 2) }
+
+//nolint:paralleltest // the edits mint their block ids from pmdoc.SetBlockIDGenerator, which is the process's.
+func TestAgentEditsStoreTheBasesVersionsOverCorpusPart3(t *testing.T) { replayCorpusPart(t, 3) }
+
+//nolint:paralleltest // the edits mint their block ids from pmdoc.SetBlockIDGenerator, which is the process's.
+func TestAgentEditsStoreTheBasesVersionsOverCorpusPart4(t *testing.T) { replayCorpusPart(t, 4) }
+
+//nolint:paralleltest // the edits mint their block ids from pmdoc.SetBlockIDGenerator, which is the process's.
+func TestAgentEditsStoreTheBasesVersionsOverCorpusPart5(t *testing.T) { replayCorpusPart(t, 5) }
+
+//nolint:paralleltest // the edits mint their block ids from pmdoc.SetBlockIDGenerator, which is the process's.
+func TestAgentEditsStoreTheBasesVersionsOverCorpusPart6(t *testing.T) { replayCorpusPart(t, 6) }
+
+//nolint:paralleltest // the edits mint their block ids from pmdoc.SetBlockIDGenerator, which is the process's.
+func TestAgentEditsStoreTheBasesVersionsOverCorpusPart7(t *testing.T) { replayCorpusPart(t, 7) }
+
+//nolint:paralleltest // the edits mint their block ids from pmdoc.SetBlockIDGenerator, which is the process's.
+func TestAgentEditsStoreTheBasesVersionsOverCorpusPart8(t *testing.T) { replayCorpusPart(t, 8) }
+
+//nolint:paralleltest // the edits mint their block ids from pmdoc.SetBlockIDGenerator, which is the process's.
+func TestAgentEditsStoreTheBasesVersionsOverATableSpendingTheWholeSpanBudget(t *testing.T) {
+	replayGuardedTable(t, replayWholeBudgetTable)
+}
+
+//nolint:paralleltest // the edits mint their block ids from pmdoc.SetBlockIDGenerator, which is the process's.
+func TestAgentEditsStoreTheBasesVersionsOverATableSpendingACellPastTheSpanBudget(t *testing.T) {
+	replayGuardedTable(t, replayOverBudgetTable)
+}
+
+//nolint:paralleltest // the edits mint their block ids from pmdoc.SetBlockIDGenerator, which is the process's.
+func TestAgentEditsStoreTheBasesVersionsOverATableWhoseGapFillTheSpanBudgetStops(t *testing.T) {
+	replayGuardedTable(t, replayGapFilledTable)
+}
+
+//nolint:paralleltest // the edits mint their block ids from pmdoc.SetBlockIDGenerator, which is the process's.
+func TestAgentEditsStoreTheBasesVersionsOverGuardedShapes(t *testing.T) {
+	replayOver(t, slices.DeleteFunc(replayGuardedShapes(), func(shape replayShape) bool {
+		return shape.name == replayWholeBudgetTable || shape.name == replayOverBudgetTable || shape.name == replayGapFilledTable
+	}))
+}
+
+//nolint:paralleltest // the edits mint their block ids from pmdoc.SetBlockIDGenerator, which is the process's.
+func TestAgentEditsStoreTheBasesVersionsOverNamedShapes(t *testing.T) {
+	replayOver(t, replayFixtureShapes())
+}
+
+//nolint:paralleltest // the edits mint their block ids from pmdoc.SetBlockIDGenerator, which is the process's.
+func TestAgentEditsStoreTheBasesVersionsAcrossSchemaInstalls(t *testing.T) {
+	run := newReplayRun(t)
+	t.Run("schema-install", func(t *testing.T) { runSchemaInstallReplay(t, run) })
+	run.requireRows(t, 0)
+}
+
+const replayCorpusParts = 8
+
+const (
+	replayWholeBudgetTable = "guarded/a-table-spending-the-whole-span-budget"
+	replayOverBudgetTable  = "guarded/a-table-spending-a-cell-past-the-span-budget"
+	replayGapFilledTable   = "guarded/a-table-whose-gap-fill-the-span-budget-stops"
+)
+
+func replayCorpusPart(t *testing.T, part int) {
+	t.Helper()
+	shapes := replayCorpusShapes(t)
+	replayOver(t, shapes[(part-1)*len(shapes)/replayCorpusParts:part*len(shapes)/replayCorpusParts])
+}
+
+func replayGuardedTable(t *testing.T, name string) {
+	t.Helper()
+	for _, shape := range replayGuardedShapes() {
+		if shape.name == name {
+			replayOver(t, []replayShape{shape})
+			return
+		}
+	}
+	t.Fatalf("no guarded row is named %s", name)
+}
+
+func replayOver(t *testing.T, shapes []replayShape) {
+	t.Helper()
+	if len(shapes) == 0 {
+		t.Fatal("the replay found no shape to edit")
+	}
+	run := newReplayRun(t)
+	for _, shape := range shapes {
+		// The subtest's name holds no slash, which the Go test runner reads as a level of its
+		// own, so one shape is named by one -run element; the row's shape column keeps the
+		// shape's own name.
+		t.Run(strings.ReplaceAll(shape.name, "/", "-"), func(t *testing.T) { run.shape(t, shape) })
+	}
+	run.requireRows(t, len(shapes))
+}
+
+func newReplayRun(t *testing.T) *replayRun {
+	t.Helper()
 	database := storetest.Open(t)
 	service := newTestServiceOn(t, database)
 	// Nothing settles under the replay: a settlement writing a version between an edit and the
@@ -164,26 +268,20 @@ func TestAgentEditsStoreTheBasesVersions(t *testing.T) {
 	service.settle = stagedAhead
 	run := &replayRun{database: database, service: service}
 	run.open(t)
-	shapes := replayShapes(t)
-	if len(shapes) == 0 {
-		t.Fatal("the replay found no shape to edit")
-	}
 	run.seedOwner(t)
-	for _, shape := range shapes {
-		// The subtest's name holds no slash, which the Go test runner reads as a level of its
-		// own, so one shape is named by one -run element; the row's shape column keeps the
-		// shape's own name.
-		t.Run(strings.ReplaceAll(shape.name, "/", "-"), func(t *testing.T) { run.shape(t, shape) })
-	}
-	t.Run("schema-install", func(t *testing.T) { runSchemaInstallReplay(t, run) })
-	if run.rows == 0 {
-		t.Fatal("the replay wrote no row: an empty run is no evidence")
-	}
-	t.Logf("the replay ran %d edits over %d shapes", run.rows, len(shapes))
+	return run
 }
 
-// replayRun is the one database, service and output file every row of the replay uses, and the
-// count of the rows it wrote.
+func (r *replayRun) requireRows(t *testing.T, shapes int) {
+	t.Helper()
+	if r.rows == 0 {
+		t.Fatal("the replay wrote no row: an empty run is no evidence")
+	}
+	t.Logf("the replay ran %d edits over %d shapes", r.rows, shapes)
+}
+
+// replayRun is the one database, service and output file every row of one replay test uses, and
+// the count of the rows it wrote.
 type replayRun struct {
 	database *store.Store
 	service  *Service
@@ -196,13 +294,15 @@ type replayRun struct {
 	minted int
 }
 
-// open opens the run's output file, where the environment names one.
+// open opens the test's own output file in the directory the environment names, where it names
+// one.
 func (r *replayRun) open(t *testing.T) {
 	t.Helper()
-	path := os.Getenv(replayOutEnv)
-	if path == "" {
+	dir := os.Getenv(replayDirEnv)
+	if dir == "" {
 		return
 	}
+	path := filepath.Join(dir, t.Name()+".jsonl")
 	file, err := os.Create(path)
 	if err != nil {
 		t.Fatalf("create the replay file %s: %v", path, err)
@@ -536,13 +636,10 @@ func errorText(err error) string {
 	return err.Error()
 }
 
-// replayShapes combines the corpus, guarded verbatim-text cases from editCostGuardedRows,
-// and the named fixtures built by replayNamedShapes.
-func replayShapes(t *testing.T) []replayShape {
-	t.Helper()
-	shapes := replayCorpusShapes(t)
-	shapes = append(shapes, replayGuardedShapes()...)
-	shapes = append(shapes, replayNamedShapes()...)
+// replayFixtureShapes combines the named fixtures built by replayNamedShapes and replayMoreShapes
+// with the answered copies of another document's ask.
+func replayFixtureShapes() []replayShape {
+	shapes := replayNamedShapes()
 	shapes = append(shapes, replayMoreShapes()...)
 	for index := range shapes {
 		if shapes[index].name == "named/answered-copy-of-another-documents-ask" {

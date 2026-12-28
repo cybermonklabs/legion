@@ -241,6 +241,53 @@ func TestTheReplayRenameScopesMintedIdsToTheirShape(t *testing.T) {
 	}
 }
 
+// The docs replay writes one file for each of its tests into a directory of each tree. The compare
+// reads a directory's files in name order and judges them as the one file their union would be:
+// it prints what the union files print, refuses the same rows under each other's names, and names
+// a changed row by its place in the union.
+func TestTheReplayJudgesADirectorysFilesAsTheirUnion(t *testing.T) {
+	t.Parallel()
+	shaped := func(rows []replayRow) []replayRow {
+		for index := range rows {
+			rows[index].Shape = "another.md"
+		}
+		return rows
+	}
+	directory := func(files map[string][]replayRow) string {
+		t.Helper()
+		dir := t.TempDir()
+		for name, rows := range files {
+			if err := os.Rename(replayFile(t, name, rows...), filepath.Join(dir, name)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return dir
+	}
+	baseFirst := replayRows("edmint-00000001", "edmint-00000002", seededCallout)
+	baseSecond := shaped(replayRows("edmint-00000001", "edmint-00000002", seededCallout))
+	headFirst := replayRows("edmint-00000007", "edmint-00000008", seededCallout)
+	headSecond := shaped(replayRows("edmint-00000005", "edmint-00000006", seededCallout))
+	var union, split strings.Builder
+	if err := replayCompare(&union, replayFile(t, "base.jsonl", slices.Concat(baseFirst, baseSecond)...), replayFile(t, "head.jsonl", slices.Concat(headFirst, headSecond)...)); err != nil {
+		t.Fatalf("the union files: %v", err)
+	}
+	base := directory(map[string][]replayRow{"TestA.jsonl": baseFirst, "TestB.jsonl": baseSecond})
+	if err := replayCompare(&split, base, directory(map[string][]replayRow{"TestA.jsonl": headFirst, "TestB.jsonl": headSecond})); err != nil || split.String() != union.String() {
+		t.Fatalf("the directories printed %q (%v), want what the union files print, %q", split.String(), err, union.String())
+	}
+	if err := replayCompare(io.Discard, base, directory(map[string][]replayRow{"TestA.jsonl": headSecond, "TestB.jsonl": headFirst})); err == nil || !strings.Contains(err.Error(), "in sequences that differ") {
+		t.Fatalf("a head directory holding each file's rows under the other's name answered %v, want its sequences refused", err)
+	}
+	changed := slices.Clone(headSecond)
+	changed[1].VersionMarkdown += "Changed.\n"
+	if err := replayCompare(io.Discard, base, directory(map[string][]replayRow{"TestA.jsonl": headFirst, "TestB.jsonl": changed})); err == nil || !strings.Contains(err.Error(), "row 4 of 4") || !strings.Contains(err.Error(), "version_markdown") {
+		t.Fatalf("a head directory whose second file changed its last row's markdown answered %v, want row 4 of 4 named in version_markdown", err)
+	}
+	if _, _, err := readReplay(t.TempDir()); err == nil {
+		t.Fatal("a directory holding no replay file was read as a replay")
+	}
+}
+
 // The generated replay's lost operations, document_blocks rows and graph_tuples rows are columns
 // the compare holds the trees to, after the same rename of minted ids as every other column and
 // whatever white space their JSON holds: a block the head names by another minted id than the one

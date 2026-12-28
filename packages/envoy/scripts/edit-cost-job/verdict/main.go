@@ -4,7 +4,7 @@
 //	verdict outcomes --mode <baseline|acceptance> --out <dir> --base-dir <dir> --head-dir <dir>
 //	verdict bench --mode <baseline|acceptance> --out <dir>
 //	verdict bench-rows
-//	verdict replay-compare <base.jsonl> <head.jsonl>
+//	verdict replay-compare <base.jsonl | base directory> <head.jsonl | head directory>
 //	verdict equality-compare --base-source <R> --head-source <candidate> <inputs.jsonl> <base.jsonl> <head.jsonl>
 //	verdict linear --head <head.txt> [--base <base.txt>]
 //
@@ -18,8 +18,9 @@
 // diagnostic, the whole benchmark in one process, is printed apart and held to no bound.
 // bench-rows prints the rows the bounds read and the later passes' rows, one "<benchmark> <row>"
 // line each, which job.sh runs each in a process of its own. replay-compare checks each replay
-// file's digests, renames the ids the edits' generator minted, and compares the two files column by
-// column. linear reads the scattered-replacement benchmarks' text output and holds each series to
+// file's digests, renames the ids the edits' generator minted, and compares the two trees' rows
+// column by column; a directory is read as the union of its .jsonl files in name order. linear
+// reads the scattered-replacement benchmarks' text output and holds each series to
 // the linear-walk bound by its medians' confidence intervals (linear.go).
 // equality-compare holds each frozen case to both trees' complete semantic output, without
 // renaming identifiers or counting the measured whole-production reference as incremental parity.
@@ -48,7 +49,7 @@ const usage = `usage:
   verdict outcomes --mode <baseline|acceptance> --out <dir> --base-dir <dir> --head-dir <dir>
   verdict bench --mode <baseline|acceptance> --out <dir>
   verdict bench-rows
-  verdict replay-compare <base.jsonl> <head.jsonl>
+  verdict replay-compare <base.jsonl | base directory> <head.jsonl | head directory>
   verdict equality-compare --base-source <R> --head-source <candidate> <inputs.jsonl> <base.jsonl> <head.jsonl>
   verdict linear --head <head.txt> [--base <base.txt>]
 `

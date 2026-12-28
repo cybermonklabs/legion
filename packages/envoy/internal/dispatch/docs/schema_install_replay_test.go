@@ -5,7 +5,7 @@ package docs
 // that cmd/dispatch gives the installer (Service.CloseDocumentSockets) runs where the schema's
 // JSON changed. Each row holds each version it stores to the whole render, under the schema the
 // process serves, of the document the edits leave, which is what the base stores: the base
-// renders each edit whole. The rows run as TestAgentEditsStoreTheBasesVersions/schema-install in
+// renders each edit whole. The rows run as TestAgentEditsStoreTheBasesVersionsAcrossSchemaInstalls/schema-install in
 // both trees and write their versions to the replay file. At the base the install-gap,
 // late-rendering and totals rows run with no hold; schema_install_hold_test.go, which only the
 // head holds, sets schemaInstallHeld so the head runs its held side of those rows in their place.

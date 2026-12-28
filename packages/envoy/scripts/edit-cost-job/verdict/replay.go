@@ -10,14 +10,15 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 )
 
-// replayRow is one line of the file TestAgentEditsStoreTheBasesVersions writes to
-// AGENT_EDIT_REPLAY_OUT, or TestGeneratedAgentEditsStoreTheBasesVersions to
+// replayRow is one line of the files the TestAgentEditsStoreTheBasesVersions tests write to
+// AGENT_EDIT_REPLAY_DIR, or of the file TestGeneratedAgentEditsStoreTheBasesVersions writes to
 // AGENT_EDIT_GENERATED_REPLAY_OUT: one edit, what it stored and what it answered. The two trees
 // write the same columns, and the compare compares them all but replayed_markdown, which it reads
 // at the head alone (internal/dispatch/docs/edit_replay_test.go,
@@ -94,9 +95,37 @@ func digestOf(bytes string) string {
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
-// readReplay reads a replay file's rows and the raw lines they came from, which the rename reads
-// for the order the ids first appear in.
+// readReplay reads a replay's rows and the raw lines they came from, which the rename reads for
+// the order the ids first appear in: one file's, or, for a directory, those of every .jsonl file
+// it holds, in name order, as one file.
 func readReplay(path string) ([]replayRow, []string, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !info.IsDir() {
+		return readReplayFile(path)
+	}
+	files, err := filepath.Glob(filepath.Join(path, "*.jsonl"))
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(files) == 0 {
+		return nil, nil, fmt.Errorf("%s holds no replay file", path)
+	}
+	var rows []replayRow
+	var raw []string
+	for _, file := range files {
+		fileRows, fileRaw, err := readReplayFile(file)
+		if err != nil {
+			return nil, nil, err
+		}
+		rows, raw = append(rows, fileRows...), append(raw, fileRaw...)
+	}
+	return rows, raw, nil
+}
+
+func readReplayFile(path string) ([]replayRow, []string, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, nil, err
@@ -400,7 +429,7 @@ func replayCompareMain(args []string) error {
 		return err
 	}
 	if set.NArg() != 2 {
-		return fmt.Errorf("%w: replay-compare takes the base's file and the head's, and got %d arguments", errUsage, set.NArg())
+		return fmt.Errorf("%w: replay-compare takes the base's file or directory and the head's, and got %d arguments", errUsage, set.NArg())
 	}
 	return replayCompare(os.Stdout, set.Arg(0), set.Arg(1))
 }
