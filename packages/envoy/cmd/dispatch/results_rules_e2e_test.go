@@ -550,32 +550,6 @@ type rulesServer struct {
 
 func startRulesServer(t *testing.T) *rulesServer {
 	t.Helper()
-	return startRulesServerOn(t, "", "")
-}
-
-const (
-	rulesBaseDispatchBinEnv = "RESULTS_RULES_BASE_DISPATCH_BIN"
-	rulesBaseListenerBinEnv = "RESULTS_RULES_BASE_LISTENER_BIN"
-)
-
-func rulesBaseBinaries(t *testing.T) (dispatch, listener string) {
-	t.Helper()
-	dispatch, listener = os.Getenv(rulesBaseDispatchBinEnv), os.Getenv(rulesBaseListenerBinEnv)
-	var unset []string
-	for name, value := range map[string]string{rulesBaseDispatchBinEnv: dispatch, rulesBaseListenerBinEnv: listener} {
-		if value == "" {
-			unset = append(unset, name)
-		}
-	}
-	if len(unset) > 0 {
-		slices.Sort(unset)
-		t.Fatalf("%s unset: each names a build of the pull request's base commit, which this test compares with", strings.Join(unset, " and "))
-	}
-	return dispatch, listener
-}
-
-func startRulesServerOn(t *testing.T, dispatchBinary, listenerBinary string) *rulesServer {
-	t.Helper()
 	if os.Getenv(storetest.DatabaseURLEnv) == "" {
 		t.Fatalf("%s names no Postgres server: these tests run envoy-dispatch on a database of their own there", storetest.DatabaseURLEnv)
 	}
@@ -590,10 +564,10 @@ func startRulesServerOn(t *testing.T, dispatchBinary, listenerBinary string) *ru
 	env["DISPATCH_TEST_HOOKS"] = "1"
 	env["DISPATCH_TEST_CI_RECONCILE_INTERVAL"] = "1s"
 	env["DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE"] = clock.DeadlineAt(testwait.GiveUpAt(t)).String()
-	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, Env: env, Binary: dispatchBinary, SigningKey: rulesSigningKey})
+	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, Env: env, SigningKey: rulesSigningKey})
 	logOutputOnFailure(t, "envoy-dispatch", process)
 	process.waitHealthy(t)
-	listener := startRulesListenerFrom(t, natsURL, listenerBinary, "results-rules")
+	listener := startRulesListener(t, natsURL)
 	publisher, err := bus.Connect([]string{natsURL})
 	if err != nil {
 		t.Fatalf("connect the publisher: %v", err)
@@ -693,21 +667,18 @@ type rulesListener struct {
 	port    int
 }
 
-func startRulesListenerFrom(t *testing.T, natsURL, binary, machineID string) *rulesListener {
+func startRulesListener(t *testing.T, natsURL string) *rulesListener {
 	t.Helper()
-	if binary == "" {
-		binary = cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-listener", Dir: "../listener"})
-	}
 	held := cmdtest.HoldPort(t)
-	cmd := exec.Command(binary)
+	cmd := exec.Command(cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-listener", Dir: "../listener"}))
 	cmd.Dir = t.TempDir()
 	cmd.Env = []string{
-		"PORT=" + strconv.Itoa(held.Port), "ENVOY_LISTEN_HOST=127.0.0.1", "ENVOY_MACHINE_ID=" + machineID,
+		"PORT=" + strconv.Itoa(held.Port), "ENVOY_LISTEN_HOST=127.0.0.1", "ENVOY_MACHINE_ID=results-rules",
 		"NATS_URLS=" + natsURL, "ENVOY_API_TOKEN=" + rulesListenerAPIToken,
 		"ENVOY_WEBHOOKS=github", "ENVOY_GITHUB_WEBHOOK_SECRET=" + rulesWebhookSecret, "ENVOY_REVIEWER_APP_ID=1",
 	}
 	held.Pass(cmd, "ENVOY_LISTEN_FD")
-	listener := &rulesListener{process: cmdtest.Start(t, "the listener "+machineID, cmd), port: held.Port}
+	listener := &rulesListener{process: cmdtest.Start(t, "the listener", cmd), port: held.Port}
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("the output of the listener:\n%s", listener.process.Output.String())

@@ -65,32 +65,6 @@ type rulesServerEvent struct {
 
 func startRulesServerEvent(t *testing.T) *rulesServerEvent {
 	t.Helper()
-	return startRulesServerOnEvent(t, "", "")
-}
-
-const (
-	rulesBaseDispatchBinEnvEvent = "RESULTS_RULES_BASE_DISPATCH_BIN"
-	rulesBaseListenerBinEnvEvent = "RESULTS_RULES_BASE_LISTENER_BIN"
-)
-
-func rulesBaseBinariesEvent(t *testing.T) (dispatch, listener string) {
-	t.Helper()
-	dispatch, listener = os.Getenv(rulesBaseDispatchBinEnvEvent), os.Getenv(rulesBaseListenerBinEnvEvent)
-	var unset []string
-	for name, value := range map[string]string{rulesBaseDispatchBinEnvEvent: dispatch, rulesBaseListenerBinEnvEvent: listener} {
-		if value == "" {
-			unset = append(unset, name)
-		}
-	}
-	if len(unset) > 0 {
-		slices.Sort(unset)
-		t.Fatalf("%s unset: each names a build of the pull request's base commit, which this test compares with", strings.Join(unset, " and "))
-	}
-	return dispatch, listener
-}
-
-func startRulesServerOnEvent(t *testing.T, dispatchBinary, listenerBinary string) *rulesServerEvent {
-	t.Helper()
 	if os.Getenv(storetest.DatabaseURLEnv) == "" {
 		t.Fatalf("%s names no Postgres server: these tests run envoy-dispatch on a database of their own there", storetest.DatabaseURLEnv)
 	}
@@ -98,32 +72,18 @@ func startRulesServerOnEvent(t *testing.T, dispatchBinary, listenerBinary string
 	github := newRulesGitHubEvent(t)
 	github.counter = githubtest.NewCounter(t, githubtest.Spec{Record: github.record, Handle: github.serve})
 	githubURL := github.counter.URL()
-	var database *store.Store
-	var databaseURL string
-	if dispatchBinary == "" {
-		database = storetest.Open(t)
-		databaseURL = database.Pool.Config().ConnString()
-	} else {
-		databaseURL = storetest.Empty(t)
-	}
+	database := storetest.Open(t)
+	databaseURL := database.Pool.Config().ConnString()
 	leases := holdBackgroundLeasesEvent(t, databaseURL)
 	_, natsURL := testnats.Start(t)
 	bustest.ProvisionURL(t, natsURL, 1)
 	env := githubAppEnv(t, githubURL)
 	env["DISPATCH_TEST_HOOKS"] = "1"
-	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{NATSURL: natsURL, Env: env, Binary: dispatchBinary, SigningKey: rulesSigningKeyEvent})
+	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{NATSURL: natsURL, Env: env, SigningKey: rulesSigningKeyEvent})
 	logOutputOnFailureEvent(t, "envoy-dispatch", process)
 	process.waitHealthy(t)
-	if database == nil {
-		opened, err := store.Open(t.Context(), databaseURL)
-		if err != nil {
-			t.Fatalf("open the database %s migrated: %v", dispatchBinary, err)
-		}
-		t.Cleanup(opened.Pool.Close)
-		database = opened
-	}
 	cieventstest.ServeForTest(t, database.Pool)
-	listener := startRulesListenerFromEvent(t, natsURL, listenerBinary, "results-rules")
+	listener := startRulesListenerFromEvent(t, natsURL, "", "results-rules")
 	publisher, err := bus.Connect([]string{natsURL})
 	if err != nil {
 		t.Fatalf("connect the publisher: %v", err)

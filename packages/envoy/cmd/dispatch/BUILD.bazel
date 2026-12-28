@@ -274,6 +274,7 @@ _LIVE_TESTS = {
     "results_rules_ambiguous_event_test": ["TestResultsRulesReadTwoRunsOfOneNameAsAmbiguousInEventMode"],
     "results_rules_ambiguous_test": ["TestResultsRulesReadTwoRunsOfOneNameAsAmbiguous"],
     "results_rules_attempts_event_test": ["TestResultsRulesRecordEachWorkflowRunAttemptInEventMode"],
+    "results_rules_attempts_test": ["TestResultsRulesRecordEachWorkflowRunAttempt"],
     "results_rules_branch_back_test": [
         "TestResultsRulesResolveThroughTheMapOfTheCommitTheBranchMovesBackTo",
         "TestResultsRulesResolveThroughTheMapOfTheCommitTheBranchMovesBackToInEventMode",
@@ -284,6 +285,8 @@ _LIVE_TESTS = {
         "TestResultsRulesRefuseAPassWithNoNegativeControl",
         "TestResultsRulesRefuseAPassWithNoNegativeControlInEventMode",
     ],
+    "results_rules_cost_event_test": ["TestResultsRulesCostNoRequestAndOneStatementInEventMode"],
+    "results_rules_cost_test": ["TestResultsRulesCostNoRequestAndOneStatement"],
     "results_rules_import_event_test": ["TestResultsRulesImportTheMapInEventMode"],
     "results_rules_import_test": ["TestResultsRulesImportTheMap"],
     "results_rules_renamed_job_event_test": ["TestResultsRulesResolveARenamedJobThroughTheMapInEventMode"],
@@ -291,6 +294,10 @@ _LIVE_TESTS = {
     "results_rules_repository_test": [
         "TestResultsRulesNameEachChecksRepository",
         "TestResultsRulesNameEachChecksRepositoryInEventMode",
+    ],
+    "results_rules_whole_read_test": [
+        "TestResultsRulesReadWholeAHeadWhoseRecordLacksASuite",
+        "TestResultsRulesRepairAMarkedAliasOfARunningHead",
     ],
     "served_addresses_test": ["TestServedAddressesLive"],
     "trusted_proxy_test": ["TestTrustedProxyLive"],
