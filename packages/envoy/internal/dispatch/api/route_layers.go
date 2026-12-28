@@ -84,6 +84,7 @@ func routeLayerTable() []routeLayer {
 		// the same intent sent again without the header would be answered the key reused.
 		{applies: routeWrites, wrap: (*server).withinGoingRunLayer, judge: (*server).judgesNothing},
 		{applies: (*apiRoute).decoded, wrap: (*server).readV2BodyLayer, judge: (*server).judgeV2Body},
+		{applies: (*apiRoute).decoded, wrap: (*server).refuseOwnerlessCommentAfterDecoder, judge: (*server).judgesNothing},
 		{applies: (*apiRoute).decoded, wrap: (*server).gateCredentialCreationStates, judge: (*server).judgeCredentialCreationStates},
 		// Just outside the authority gate, so an approve-only token's state is judged first, on the
 		// body the decoder read within its bound, as the authority gate always judged it
@@ -93,6 +94,7 @@ func routeLayerTable() []routeLayer {
 		// credential lacks the scope for is refused before the handler runs and claims no
 		// idempotency key (authorities_v2.go).
 		{applies: (*apiRoute).decoded, wrap: (*server).gateV2Authorities, judge: (*server).judgeV2Authorities},
+		{applies: routeUndecoded, wrap: (*server).checkOwnerlessCommentAtBodyRead, judge: (*server).judgesNothing},
 		{applies: everyRoute, wrap: (*server).gateCallerRuleLate, judge: (*server).judgeCallerRuleLate},
 		{applies: routeRefusesClosedOwner, wrap: (*server).refuseUploadToAClosedIssue, judge: (*server).judgeClosedOwner},
 		// Just outside the keyed layer, so an approve-only token's keyed answer of an ask that is no
@@ -112,6 +114,7 @@ func routeLayerTable() []routeLayer {
 		{applies: (*apiRoute).decoded, wrap: (*server).readV2UploadLayer, judge: (*server).judgeV2Upload},
 		{applies: routeNamesWriteRecipients, wrap: (*server).nameWriteRecipientsLayer, judge: (*server).judgesNothing},
 		{applies: routeVariesOnAsks, wrap: (*server).varyOnAsksLayer, judge: (*server).judgesNothing},
+		{applies: everyRoute, wrap: (*server).answerMessageIDAsMissing, judge: (*server).judgesNothing},
 		{applies: everyRoute, wrap: (*server).withinSeenDocument, judge: (*server).judgeStepTargets},
 		{applies: everyRoute, wrap: (*server).reportsContextEndLayer, judge: (*server).judgesNothing},
 	}
@@ -120,6 +123,8 @@ func routeLayerTable() []routeLayer {
 func everyRoute(*apiRoute) bool { return true }
 
 func routeWrites(route *apiRoute) bool { return route.Method != http.MethodGet }
+
+func routeUndecoded(route *apiRoute) bool { return !route.decoded() }
 
 func routeUsesControllerRule(route *apiRoute) bool {
 	return routeWrites(route) && route.Caller.alternative() == controllerRule
