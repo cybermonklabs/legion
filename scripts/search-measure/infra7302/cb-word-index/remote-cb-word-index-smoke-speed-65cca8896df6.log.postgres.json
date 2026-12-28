@@ -1,0 +1,21 @@
+[
+  {
+    "worker": "dispatch",
+    "pod": "legion-rt-fkn5g-lzzfn",
+    "postgres": {
+      "postgres": {
+        "restartCount": 0,
+        "state": {
+          "terminated": {
+            "containerID": "containerd://4bc80e0b61cd40c2fb59ab4850b655871a440593d19c6886329ae787755af774",
+            "exitCode": 0,
+            "finishedAt": "2026-12-27T22:05:49Z",
+            "reason": "Completed",
+            "startedAt": "2026-12-27T21:09:08Z"
+          }
+        },
+        "lastState": {}
+      }
+    }
+  }
+]

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/store/search_indexes.go
++++ b/packages/envoy/internal/dispatch/store/search_indexes.go
+@@ -201,5 +201,8 @@
+ 		if err != nil {
+ 			return built, err
+ 		}
++		if catalog.current == searchIndexValid {
++			continue
++		}
+ 		swap := catalog.current == searchIndexValid && !catalog.currentDefined
+ 		keepNext := swap && catalog.nextBuilt()

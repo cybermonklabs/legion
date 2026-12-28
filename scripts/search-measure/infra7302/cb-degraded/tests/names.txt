@@ -1,0 +1,1 @@
+TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter	reason/cause answers, records, counter and cancellation

@@ -1,0 +1,41 @@
+TestRowsAReaderMayNotReadChangeNoneOfItsAnswers	the twin walk, the keyword readers (a, h)
+TestRowsAReaderMayNotReadChangeNoneOfItsFullSearchAnswers	the twin walk, the full searches
+TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswers	the twin walk, the meaning lists
+TestRowsAReaderMayNotReadChangeNoneOfItsOtherAnswers	the twin walk, the check, the answerer, the gate, the pick and the replays (g)
+TestRowsAReaderMayNotReadChangeNoneOfItsAnswersFromTheResultsRoute	the twin walk, the keyword readers, the results route
+TestRowsAReaderMayNotReadChangeNoneOfItsAnswersWithTheWorkerStopped	the twin walk, the keyword readers, the worker stopped
+TestRowsAReaderMayNotReadChangeNoneOfItsFullSearchAnswersFromTheResultsRoute	the twin walk, the full searches, the results route
+TestRowsAReaderMayNotReadChangeNoneOfItsFullSearchAnswersWithTheWorkerStopped	the twin walk, the full searches, the worker stopped
+TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswersFromTheOtherRoutes	the twin walk, the meaning lists, the other routes
+TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswersWithTheWorkerStopped	the twin walk, the meaning lists, the worker stopped
+TestRowsAReaderMayNotReadChangeNoneOfItsOtherAnswersWithTheWorkerStopped	the twin walk, the check, the answerer, the gate, the pick and the replays, the worker stopped
+TestHiddenRowsMadeReadableAppearInTheReadersAnswers	control of the twin walks: the hidden rows, made readable, are answered
+TestHiddenRowsTakeNoPlaceInAKindsKeywordDepth	the depth fixture (b)
+TestRowsDeletedWhileReadableTakeNoPlaceInAKindsKeywordDepth	the depth fixture, rows deleted while readable (j)
+TestACrowdMadeReadableFillsAKindsKeywordDepth	control of the depth fixture: the crowd, made readable, fills the depth
+TestHiddenRowsChangeNoCountPastAKindsKeywordDepth	the depth fixture past the depth
+TestTheCountCapCountsOnlyRowsItsReaderMayRead	the cap fixture (b)
+TestTheNearCopyGateLeavesOutANearCopyInAProjectItsCreatorMayNotRead	the gate, a near copy in another project (c)
+TestACopyIntoAProjectItsCreatorMayNotReadNamesNoNearCopy	the gate, a create into a project its creator may not read
+TestAKeyedRepeatLeavesOutEachOfferItsCallerMayNoLongerRead	the replay of each keyed route (d)
+TestAKeyedRepeatOfACreateLeavesOutEachNearCopyItNamed	the replay of a create
+TestAKeyedRepeatOfARefusalLeavesOutEachNearCopyItsCallerMayNoLongerRead	the replay of a kept 409
+TestAKeyedRepeatOfAnUncheckedCreateNamesNoNearCopyItsCallerMayNoLongerRead	the replay of a create let in unchecked
+TestAKeptAnswerLessItsUnreadableNamesKeepsEveryOtherByte	the replay's other bytes
+TestRelatedTermsAreTheKeptCountsLessTheCheckedIssuesRows	the pick's counts, a project created after the migration (n)
+TestRelatedTermsReadNothingOfAProjectTheReaderMayNotRead	the pick's counts, a project the reader may not read
+TestRelatedTermsCountAListedProjectLiveAndTheSameOnceTheWalkFillsIt	the pick's counts, a listed project
+TestALongQueueNamesNoHiddenItem	the long queue (j)
+TestASearchBeforeTheVectorArmsRunNamesNoHiddenRow	main's meaning statements (a)
+TestTheRelatedChecksKeywordMatchReadsAStatusCommentAsItsReaderReadsIt	the names in a status comment: what the check matches
+TestTheRelatedCheckOffersAStatusCommentInItsReadersText	the names in a status comment: the text that the check offers (x)
+TestStoredStatusChangeCommentsConcealPrivateChildDetails	the names in a status comment: what a search of the present matches, counts and shows (x)
+TestStatusCommentSearchAtACutUsesVisibleText	the names in a status comment: a search at a past time (x)
+TestAKindReservableForItsAuthorIsNamedInEachIndexThatHoldsIt	the refusal names the word counts (u)
+TestTheServerDoesNotStartWhereAMessageCanBeReservedForItsAuthor	the refusal at the server's start (u)
+TestEachItemClausePassesAProjectRowByItsProjectAlone	the five item clauses (v)
+TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead	an existing test the check names
+TestBM25ReadRejectsPrivateCandidates	an existing test the check names
+TestBM25PrivateCrowdTakesNoCandidatePlace	an existing test the check names
+TestBM25NamedKeyChecksAccess	an existing test the check names
+TestTheOtherProjectsLegOffersNoQuestionReservedForItsAuthor	an existing test the check names
