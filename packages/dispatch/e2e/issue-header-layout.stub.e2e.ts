@@ -26,9 +26,10 @@ async function openIssue(page: Page, scene: LayoutSeed, width: number): Promise<
   await expect(header.getByRole("heading", { level: 1 })).toBeVisible();
   await expect(header.getByTestId("issue-claim")).toBeVisible();
   await expect(header.locator('[data-layout-group="labels"] > *').first()).toBeVisible();
-  await expect(page.getByRole("tablist", { name: "Issue detail" }).getByRole("tab")).toHaveCount(
-    10
-  );
+  const tabs = page.getByRole("tablist", { name: "Issue detail" });
+  await expect(tabs.getByRole("tab", { exact: true, name: "Artifacts 5" })).toBeVisible();
+  await expect(tabs.getByRole("tab", { exact: true, name: "Plan" })).toBeVisible();
+  await expect(tabs.getByRole("tab", { exact: true, name: "Steps" })).toHaveCount(0);
 }
 
 // If this test fails because it is brittle, delete it.
