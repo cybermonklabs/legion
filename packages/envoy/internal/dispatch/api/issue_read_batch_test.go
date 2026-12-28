@@ -485,6 +485,11 @@ func withoutViewerResolve(t *testing.T, statements []string) []string {
 	return slices.DeleteFunc(slices.Clone(statements), isViewerResolve)
 }
 
+// issueHandoverFactMembers are the handover facts the issue reads and listing rows serve and a write's
+// answer does not (20261227215723_issues_handover_facts; R53: the Legion daemon decides a person's
+// handover from the current row, so the row read carries them).
+var issueHandoverFactMembers = []string{"legion_label_by", "legion_label_seq", "status_seq"}
+
 func TestTheIssueRowReadAnswersTheRowAndRunsNoOtherStatement(t *testing.T) {
 	t.Parallel()
 	counter := &roundTrips{}
@@ -512,8 +517,13 @@ func TestTheIssueRowReadAnswersTheRowAndRunsNoOtherStatement(t *testing.T) {
 		}
 	}
 	for _, member := range slices.Sorted(maps.Keys(row)) {
-		if _, held := want[member]; !held {
+		if _, held := want[member]; !held && !slices.Contains(issueHandoverFactMembers, member) {
 			t.Errorf("the row read carries %s, which the issue loadIssue reads does not: %s", member, row[member])
+		}
+	}
+	for _, member := range issueHandoverFactMembers {
+		if _, held := row[member]; !held {
+			t.Errorf("the row read carries no %s; want each of a person's handover facts, which the Legion daemon decides a handover from", member)
 		}
 	}
 	for _, member := range []string{
