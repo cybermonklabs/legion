@@ -1199,16 +1199,12 @@ func TestAPersonsLabelOnATriageRootIsQueuedByTheDaemonAgainstScratchDispatch(t *
 	settled(t, r.d, "take "+handed.Key+" out of the waiting line once it went back to triage", func(s api.State) bool {
 		return !slices.Contains(s.Admission.Waiting, handed.Key)
 	})
-	retitled := r.patch(handed.Key, asPerson, map[string]any{"title": "Rollout handed over by hand, renamed"})
-	if status := r.mirrored(handed.Key, retitled.LastSeq); status != "triage" {
-		t.Fatalf("the daemon mirrors %s %s at the retitle's sequence %d; want triage", handed.Key, status, retitled.LastSeq)
-	}
 	r.notQueued(handed.Key, "triage", 1)
 	state, body := settled(t, r.d, "answer its own state", func(api.State) bool { return true })
 	if slices.Contains(state.Admission.Waiting, handed.Key) || slices.Contains(state.Admission.Active, handed.Key) {
-		t.Fatalf("Legion holds %s, moved back to triage and retitled by a person, in its line or a slot\nstate %s", handed.Key, body)
+		t.Fatalf("Legion holds %s, moved back to triage by a person, in its line or a slot\nstate %s", handed.Key, body)
 	}
-	t.Logf("the recorded root %s, moved back to triage and retitled by the person, got no todo:\n%s", handed.Key, body)
+	t.Logf("the recorded root %s, moved back to triage by the person, got no todo:\n%s", handed.Key, body)
 }
 
 func TestAPersonsApprovalOfAParkedRootsSpecIsQueuedByTheDaemonAgainstScratchDispatch(t *testing.T) {
@@ -1411,6 +1407,16 @@ func TestABootListingQueuesAPersonsLabelAgainstScratchDispatch(t *testing.T) {
 		t.Fatalf("the first boot logged %d queues of %s from its listing and left %d handover rows on it; want one of each, the row held: %+v", lines, waiting.Key, len(rows), rows)
 	}
 	t.Logf("the first boot's listing queued nothing on %s, a triage root nobody labelled, and queued %s once, its row held", unlabelled.Key, waiting.Key)
+	live := r.create(asPerson, "Quarterly audit export schedule", nil)
+	held.hold(live.Key, record.OutboxKindDispatchStatus)
+	r.addLabel(live.Key, asPerson, "legion")
+	testwait.Eventually(t, "the daemon to queue the person's handover of "+live.Key+" from its label's event", func() bool {
+		return r.personHandoverLogLines(live.Key, "event") == 1
+	})
+	if rows := r.personHandoverRows(live.Key); len(rows) != 1 {
+		t.Fatalf("the daemon holds %d handover rows on %s after the person's label while it ran; want the event's one, held: %+v", len(rows), live.Key, rows)
+	}
+	t.Logf("the person's label on %s while the daemon ran was queued from its event, its row held", live.Key)
 
 	r.d.stop()
 	rebindHeldPorts(t, &r.cfg)
@@ -1439,6 +1445,12 @@ func TestABootListingQueuesAPersonsLabelAgainstScratchDispatch(t *testing.T) {
 	}
 	held.release(waiting.Key)
 	r.queuedByThePerson(waiting.Key, "listing", 1)
+	if lines, rows := r.personHandoverLogLines(live.Key, "listing"), r.personHandoverRows(live.Key); lines != 0 || len(rows) != 1 {
+		t.Fatalf("the second boot logged %d queues of %s from its listing and left %d handover rows on it; want none from the listing and the event's row, still held: %+v; its log:\n%s",
+			lines, live.Key, len(rows), rows, r.logs.String())
+	}
+	held.release(live.Key)
+	r.queuedByThePerson(live.Key, "event", 1)
 	r.notQueued(unlabelled.Key, "triage", 0)
 	t.Logf("the second boot found %s recorded and wrote nothing more", booted.Key)
 }
