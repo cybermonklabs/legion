@@ -268,8 +268,8 @@ since the delivery's own envelope was stored) adds no copy, and the delivery sti
 earlier attempt stored stays. After the delivery's required work the listener logs
 `github body copy omitted` (`copy=left_out`) once, unless a bounded lookup finds a copy the stream
 already holds. That lookup reads the body subject only over the time of the attempt that stored the
-delivery's own envelope, widened by a minute on each side, for at most 5 seconds; a copy a later
-attempt stored, a lookup that fails and one with no time left read as no copy, and the line is
+delivery's own envelope, widened by a minute on each side, for at most 5 seconds; a copy stored
+outside that window, a lookup that fails and one with no time left read as no copy, and the line is
 logged.
 
 ### Subscription granularity

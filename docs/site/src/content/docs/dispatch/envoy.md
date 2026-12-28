@@ -115,8 +115,8 @@ work, the merge-state record included, and only with the time that work left, th
 logs `github body copy omitted` (`copy=left_out`) once, unless a bounded lookup finds a copy the
 stream already holds. That lookup reads the body subject only over the time of the attempt that
 stored the delivery's own envelope, widened by a minute on each side, for at most 5 seconds; a
-copy a later attempt stored, a lookup that fails and one with no time left read as no copy, and the
-line is logged.
+copy stored outside that window, a lookup that fails and one with no time left read as no copy, and
+the line is logged.
 
 With `ENVOY_GITHUB_CI_COPIES=on`, the webhook listener stores the full body of a continuous integration (CI) delivery in `ENVOY_CI_COPIES` for up to 12 hours.
 It copies `workflow_job`, `workflow_run`, `check_run`, `check_suite`, `merge_group`, `status` (using its state in place of the action), and a pull request's `enqueued` and `dequeued` actions.

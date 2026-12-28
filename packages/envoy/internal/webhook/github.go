@@ -829,13 +829,13 @@ var errCopyReadSkipped = fmt.Errorf("not read: the required work left less than 
 // its size. It runs in the delivery's optional step, after the required work, with ctx the
 // delivery's work deadline: its read takes at most the time left on ctx less
 // githubCopyAnswerReserve, and never more than githubCopyReadBound; with no time left it reads
-// nothing (failed is passed errCopyReadSkipped). The copy it can find is the one the attempt that
-// stored the delivery's envelope stored: that attempt stored it within its own time, from the
+// nothing (failed is passed errCopyReadSkipped). It finds a copy by its message id among those the
+// stream stored within the time of the attempt that stored the delivery's envelope, from the
 // envelope's issue time to githubHandleDeadline after, which the read widens by
-// githubCopyClockSlack on each side and reads the body subject over. A copy a later attempt stored
-// (the attempt that stored the envelope failed before its copy, and a retry stored it), a publisher
-// that cannot read the stream, a read skipped and a read that fails (passed to failed) all read as
-// no copy.
+// githubCopyClockSlack on each side and reads the body subject over. A copy stored outside that
+// window (a retry may store it there, when the attempt that stored the envelope failed before its
+// copy), a publisher that cannot read the stream, a read skipped and a read that fails (passed to
+// failed) all read as no copy.
 func copyHeld(ctx context.Context, publisher Publisher, copied contracts.Envelope, failed func(error)) bool {
 	reader, ok := publisher.(heldCopies)
 	if !ok {
