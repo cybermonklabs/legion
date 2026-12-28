@@ -268,16 +268,20 @@ func awaitSent(ctx context.Context, streams jetstream.JetStream, before []string
 	if err != nil {
 		return err
 	}
-	for sent := false; !sent; testwait.Pause(5 * time.Millisecond) {
+	var listed error
+	err = testwait.InHelper("awaitSent", fmt.Sprintf("the watch's consumer to send record %d", sequence), func() bool {
+		sent := false
 		lister := stream.ListConsumers(ctx)
 		for info := range lister.Info() {
 			sent = sent || !slices.Contains(before, info.Name) && info.Delivered.Stream >= sequence
 		}
-		if err := lister.Err(); err != nil {
-			return fmt.Errorf("wait for the watch's consumer to send record %d: %w", sequence, err)
-		}
+		listed = lister.Err()
+		return sent || listed != nil
+	})
+	if listed != nil {
+		return fmt.Errorf("wait for the watch's consumer to send record %d: %w", sequence, listed)
 	}
-	return nil
+	return err
 }
 
 type unexpectedConsumers struct{ names []string }
