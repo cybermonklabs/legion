@@ -114,6 +114,7 @@ func TestHeartbeatsThatComeTogetherAreWrittenTogether(t *testing.T) {
 		leave := testwait.Receive(t, fmt.Sprintf("wave %d to be set", wave), waves)
 		if wave == 0 {
 			r.advance(t, storeTimeout)
+			awaitInWave(t, len(instances))
 		}
 		require.Empty(t, s.writes, "a write left before its wave")
 		leave()
