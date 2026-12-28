@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/redact"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
-	"github.com/sjawhar/envoy/natsconn"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/topology"
@@ -212,7 +211,7 @@ func connect(servers, seedFile string, reader natscred.TokenReader, handler nats
 		}
 		options = append(options, nats.UserInfo(natscred.ServiceUser, token))
 	}
-	return natsconn.Connect(servers, options...)
+	return nats.Connect(servers, options...)
 }
 
 func awaitAdmission(ctx context.Context, c waitClock, servers, seedFile string, reader natscred.TokenReader, wait time.Duration, stderr io.Writer, handler nats.Option) (*nats.Conn, error) {
