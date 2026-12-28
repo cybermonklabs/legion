@@ -79,6 +79,7 @@ With `ENVOY_CI_VERIFY` off, the default, a head that other webhooks recorded can
 
 - A whole read that `pull_request_heads.ci_read_whole_sha` asked for must not leave out its mark because its writes change nothing: an earlier pass can have written the record and stopped before its mark.
   Where GitHub refused the list of workflow runs, the pass keeps the request.
+  A pass that lost the lease `ci-reconcile` to another process must not clear the request or give the head up (`duty.BeginFenced`), because the other process's pass can have read the head since.
   The stamp of a read that no request asked for does not show that the facts of the head's suites were recorded.
 
 - GitHub counts no `304` against the primary rate limit, so a repeated read sends the `ETag` of the last answer that the client kept, unless it is `githubapp.Unconditional`.
