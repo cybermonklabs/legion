@@ -73,6 +73,57 @@ func TestAMissingBucketDoesNotHideAnotherFailureFromHealthz(t *testing.T) {
 	}
 }
 
+func TestAMissingBucketFindingNamesTheDeploymentsRepair(t *testing.T) {
+	t.Parallel()
+	for value, want := range map[string]string{
+		"":        "with `--break-glass` until the auth service's cutover, by the runbook at packages/envoy/infra/README.md#envoy-infra-buckets",
+		"create":  "make it with plain `envoy-infra buckets create`, by the runbook at packages/envoy/infra/README.md#envoy-infra-buckets",
+		"restore": "follow Recovery of the hub in the hub's manual, packages/envoy/infra/docs/nats-hub.md#recovery-of-the-hub",
+	} {
+		t.Run("repair "+value, func(t *testing.T) {
+			t.Parallel()
+			repair, err := bus.ParseCopiedBucketRepair(value)
+			if err != nil {
+				t.Fatalf("parse %q: %v", value, err)
+			}
+			missing := &missingBuckets{repair: repair}
+			missing.observe(bucketReads{missing: []string{bus.RoleClaimBucket, bus.KnownSessionBucket}})
+
+			var starting atomic.Pointer[listenerDeps]
+			recorder := httptest.NewRecorder()
+			healthzHandler(&starting, missing, nil, nil).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+			var waiting struct {
+				Error string `json:"error"`
+			}
+			if err := json.Unmarshal(recorder.Body.Bytes(), &waiting); err != nil {
+				t.Fatalf("read /healthz %q: %v", recorder.Body.String(), err)
+			}
+			findings := map[string]string{
+				"/healthz of a start":            waiting.Error,
+				"/healthz of a running listener": missingBucketHealth(missing.finding([]string{bus.RoleClaimBucket})).body.Error,
+			}
+
+			logs := &cmdtest.LockedBuffer{}
+			missing.report(logging.NewWithWriter("test-machine", logs))
+			for line := range strings.Lines(logs.String()) {
+				var entry struct{ Level, Bucket, Action string }
+				if err := json.Unmarshal([]byte(line), &entry); err != nil {
+					t.Fatalf("read the log line %q: %v", line, err)
+				}
+				findings["the "+entry.Level+" of "+entry.Bucket] = entry.Action
+			}
+			if len(findings) != 4 {
+				t.Fatalf("the findings are %v, want both answers of /healthz and one log line for each of the two buckets", findings)
+			}
+			for where, finding := range findings {
+				if !strings.Contains(finding, want) {
+					t.Errorf("%s names the repair %q, want %q", where, finding, want)
+				}
+			}
+		})
+	}
+}
+
 type pingStreamGone struct{ kvCache }
 
 func (pingStreamGone) WatchErr() error { return nil }

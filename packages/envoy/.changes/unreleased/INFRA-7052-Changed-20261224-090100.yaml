@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  `ENVOY_CI_EVENTS` now discards a new message when full, keeps a 72-hour duplicate window equal to
+  its 72-hour age, and takes a byte limit of 284,772 MiB, twice the CI lane's 72-hour population at
+  ten times today's demand (130,565,347 messages and 149,302,142,710 bytes, from the CI census
+  model), so that load fills at most half of it. A delivery GitHub sends again within 72 hours is
+  stored once, and a full stream refuses only CI publications. `envoy-infra topology list --json`
+  prints the new limit and a `fileStore` that counts it.
+time: 2026-12-24T09:01:00Z
+custom:
+  Issue: INFRA-7052

@@ -626,7 +626,7 @@ GROUPS = [
         "TestAFirstExpiredSweepCopiesTheLastForwardWithoutReadingPastIt",
         "TestAFixedModeReconnectCreatesNoDurableUntilItReadsTheMarker",
         "TestAFreshSessionKeyHoldingAStreamInfoAnswerIsRefusedForThatSessionAlone",
-        "TestAFullCILaneDropsItsOldestMessageAndKeepsOneCopyOfADelivery",
+        "TestAFullCILaneRefusesANewDeliveryAndKeepsTheStoredOnes",
         "TestAHandoffResendWhoseEarlierAttemptIsStillInProcessIsAnsweredDuplicate",
         "TestAHandoverEndsAtAWalkTheGrantRefusesWhileItsHolderReadFailed",
         "TestAHandoverOfAClaimedRoleRetriesAHolderResolutionThatFailed",

@@ -242,7 +242,7 @@ The three share one module, which pins their dependency versions, and one image;
 - The notification stream's four end readers (`NextStoredMessage`, `FirstStoredMessageSince`, `LastStoredMessage` and `LastStoredSequence`) answer `nats.ErrMsgNotFound` or zero only when the leader lists no message the read requested, and a listed message they cannot read twice is `bus.ErrUnreadableSubject`, which callers in the listener, Dispatch's outbox and the session reaper treat as an unfinished read.
   `StoredSubjects`, which lists the subjects a lane holds, follows the same rule: an answer that is not the leader's, or that lists fewer subjects than it counts, is an error, so a subject missing from its list held nothing at or below the stream sequence that the answer names.
   A shared read filter must not erase a role or session the caller already knows: the caller carries that identity to the single persistent-miss ERROR and count boundary.
-  Identity belongs in the ERROR, never in metric labels; listener writer values remain bounded to `listener_session` and `listener_role`, and caller identity cannot change another service's configured writer.
+  Identity belongs in the ERROR, never in metric labels; the listener's stored-message reads keep the two writer values `listener_session` and `listener_role`, each guarded writer has one value of its own, and caller identity cannot change another service's configured writer.
 
 - A task subagent has an exact private agent subject on its parent's consumer, not a separate login.
   For a direct send, the listener checks the parent's credential and the child's exact registered subject.
@@ -276,6 +276,16 @@ The three share one module, which pins their dependency versions, and one image;
   A role message goes only to the holder, never to the role topic's followers, and the holder's own echo is dropped.
   Each claim carries a holder epoch that only a change of holder raises and that never goes down or repeats for its role; Envoy carries it so that Dispatch and the daemon can check a former holder's effects against it, and each listed Envoy route refuses an older stated epoch as `superseded`.
   An answer carries a claim's epoch only where it names that claim's holder, so an edge listener tells no epoch of a holder it hides.
+
+- A role claim closes publication admission at the bus update boundary before returning from its bounded write.
+  If the close precedes admission, no later callback can publish; if admission precedes the close, an unanswered write may still take effect.
+  A known nonwrite stays a failed attempt even while a guard reread is unfinished and cannot adopt another attempt's grant.
+  Recovery outside genuine compare-and-swap conflicts requires this attempt's own grant; conflicts keep their separate retry and revision rules.
+  Primary permanent refusals keep their status and no retry advice; recovery and cleanup errors remain diagnostic and do not choose the status or machine-readable code.
+  An uncertain role-topic removal fences a current topic-present interest row even when a successful role reread finds no holder or another session.
+  The fence rewrites the row unchanged at a newer revision and adds no absent topic.
+  If compensation instead observes absence, one counter-silent ownership recheck within the remaining cleanup budget permits restoration only for a clean same-session holder.
+  This is bounded compensation, not an atomic rollback across the role and interest buckets.
 
 - A session's state comes from its last registration alone.
   An `unresponsive` session keeps its claims, and messages wait for it.
@@ -384,7 +394,7 @@ The three share one module, which pins their dependency versions, and one image;
   So a change that adds an input of the filter through which the counts are read, a rule that hides a row of a project from some of its readers, or a writer of `search_items` adds in the same pull request what keeps the counts exact: for the input or the rule, a queue row for each item it changes or a live read of it by whatever reads the counts; for the writer, the lock, or a queue row for the worker instead.
   The code-rule analyzer `internal/lint/searchitemswriters` holds the writers of `search_items` to the lock and keeps them out of every route's path.
 
-- A service on the hub serves only while `bus.HubGate` passes the build of the server each of its connections is on against `natsversion`'s hub rule, which names the nats-server builds that carry the fix of nats-server's `LoadLastSeq` fault and the services it checks ahead of a minimum.
+- Catch-up, fan-out and the role service each serve only while `bus.HubGate` passes the build of the server each of their connections is on against `natsversion`'s hub rule, which names the nats-server builds that carry the fix of nats-server's `LoadLastSeq` fault and the services it checks ahead of a minimum; until that rule names a build, it passes every hub.
   nats.go keeps no `git_commit`, so the bus's dialer keeps the first INFO line of every socket it dials, and a connection the bus did not dial cannot be checked.
   The rule lives in `natsversion`, a root package, so the daemon's module can read it too.
 

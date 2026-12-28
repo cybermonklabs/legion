@@ -106,7 +106,7 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 		}
 		_, err = kvCall(ctx, s.logger, s.nextRewatch(), func() (uint64, error) {
 			if rev == 0 {
-				return kv.CreateWithin(ctx, key, buf)
+				return s.create(ctx, kv, key, buf, recordWriter)
 			}
 			return kv.UpdateWithin(ctx, key, buf, rev)
 		})
@@ -119,12 +119,48 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 			return spent(attempt+1, err)
 		case kvErrorLasts(err):
 			return err
-		case bus.IsCASConflict(err):
+		case bus.IsCASConflict(err), errors.Is(err, bus.ErrSubjectExists):
 			retryErr = errors.New("cistore: record exceeded CAS budget")
 		default:
 			retryErr = err
 		}
 	}
+}
+
+const (
+	ciStream          = "KV_" + bus.CIStateBucket
+	recordWriter      = "ci_record"
+	readRequestWriter = "ci_read_request"
+	pendingJobsWriter = "ci_pending_jobs"
+)
+
+// StoreUnreadableSeries names the envoy_unreadable_subject_total series of a Store's guarded
+// writes and reads (WithUnreadableSubjects), which Open also exports at 0.
+func StoreUnreadableSeries() []bus.UnreadableSeries {
+	return []bus.UnreadableSeries{{Stream: ciStream, Writer: recordWriter}, {Stream: ciStream, Writer: readRequestWriter}, {Stream: ciStream, Writer: pendingJobsWriter}}
+}
+
+// WriterUnreadableSeries names the envoy_unreadable_subject_total series of a Writer's guarded
+// writes and reads (WithWriterUnreadableSubjects), which OpenWriter also exports at 0.
+func WriterUnreadableSeries() []bus.UnreadableSeries {
+	return []bus.UnreadableSeries{{Stream: ciStream, Writer: recordWriter}, {Stream: ciStream, Writer: pendingJobsWriter}}
+}
+
+type guardRequests interface {
+	RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error)
+}
+
+func (s *Store) subjectGuard(kv bus.KeyValue) bus.JetStreamAPI {
+	if s.guardRequests != nil {
+		return bus.JetStreamAPI{Requests: s.guardRequests, Unreadable: s.unreadable}
+	}
+	return bus.JetStreamAPI{Requests: bus.ConnRequester{Conn: kv.Conn()}, Unreadable: s.unreadable}
+}
+
+func (s *Store) create(ctx context.Context, kv bus.KeyValue, key string, value []byte, writer string) (uint64, error) {
+	return bus.CreateIfAbsent(ctx, s.subjectGuard(kv), "KV_"+kv.Bucket(), "$KV."+kv.Bucket()+"."+key, writer, func(ctx context.Context, expected uint64) (uint64, error) {
+		return kv.UpdateWithin(ctx, key, value, expected)
+	})
 }
 
 func (s *Store) reconnected(ctx context.Context, deadline time.Time, lost error) bool {
@@ -344,5 +380,5 @@ var lastingKVErrors = []error{
 	nats.ErrAuthorization, nats.ErrAuthExpired, nats.ErrPermissionViolation,
 	nats.ErrBucketNotFound,
 	nats.ErrJetStreamNotEnabled, nats.ErrJetStreamNotEnabledForAccount,
-	nats.ErrMaxPayload, bus.ErrRefused,
+	nats.ErrMaxPayload, bus.ErrRefused, bus.ErrUnreadableSubject,
 }

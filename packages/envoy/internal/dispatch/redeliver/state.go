@@ -115,21 +115,76 @@ func readState[T any](kv bus.KeyValue, key, what string) (T, uint64, error) {
 	return value, entry.Revision(), nil
 }
 
-func writeState(kv bus.KeyValue, key string, value any, revision uint64) (uint64, error) {
+func readConfirmed[T any](s *Sweeper, key, what string) (T, uint64, error) {
+	value, revision, err := readState[T](s.state, key, what)
+	if err != nil || revision != 0 {
+		return value, revision, err
+	}
+	stream, subject := s.guarded(key)
+	read, err := bus.ReadSubject(context.Background(), s.subjectGuard(), stream, subject, stateWriter)
+	switch {
+	case err != nil:
+		return value, 0, fmt.Errorf("read the redelivery %s: %w", what, bucketErr(err))
+	case read.Listed && !read.Marker:
+		value, revision, err = readState[T](s.state, key, what)
+		if err == nil && revision == 0 {
+			err = fmt.Errorf("read the redelivery %s: the stream's leader holds it at sequence %d, which the read found absent", what, read.Seq)
+		}
+		return value, revision, err
+	}
+	return value, 0, nil
+}
+
+func (s *Sweeper) writeState(key string, value any, revision uint64) (uint64, error) {
 	data, err := json.Marshal(value)
 	if err != nil {
 		return 0, err
 	}
-	if revision == 0 {
-		return kv.Create(key, data)
+	if revision != 0 {
+		return s.state.Update(key, data, revision)
 	}
-	return kv.Update(key, data, revision)
+	stream, subject := s.guarded(key)
+	created, err := bus.CreateIfAbsent(context.Background(), s.subjectGuard(), stream, subject, stateWriter, func(_ context.Context, expected uint64) (uint64, error) {
+		return s.state.Update(key, data, expected)
+	})
+	if errors.Is(err, bus.ErrSubjectExists) {
+		return 0, fmt.Errorf("%w: %w", err, nats.ErrKeyExists)
+	}
+	return created, err
+}
+
+const (
+	stateStream = "KV_" + bus.WebhookRedeliveryBucket
+	stateWriter = "webhook_redelivery"
+)
+
+// UnreadableSeries names the envoy_unreadable_subject_total series of the sweep's guarded writes
+// and reads (Sweeper.Unreadable), which the sweep also exports at 0 when it opens its bucket.
+func UnreadableSeries() []bus.UnreadableSeries {
+	return []bus.UnreadableSeries{{Stream: stateStream, Writer: stateWriter}}
+}
+
+func (s *Sweeper) guarded(key string) (stream, subject string) {
+	bucket := s.state.Bucket()
+	return "KV_" + bucket, "$KV." + bucket + "." + key
+}
+
+type guardRequests interface {
+	RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error)
+}
+
+func (s *Sweeper) subjectGuard() bus.JetStreamAPI {
+	if s.guardRequests != nil {
+		return bus.JetStreamAPI{Requests: s.guardRequests, Unreadable: s.Unreadable}
+	}
+	return bus.JetStreamAPI{Requests: bus.ConnRequester{Conn: s.state.Conn()}, Unreadable: s.Unreadable}
 }
 
 func (s *Sweeper) openState(ctx context.Context) error {
 	if s.state.Opened() {
 		return nil
 	}
+	bus.JetStreamAPI{Unreadable: s.Unreadable}.RegisterUnreadableSeries(UnreadableSeries()...)
 	state, err := s.Open(ctx)
 	if err != nil {
 		return err
@@ -139,23 +194,23 @@ func (s *Sweeper) openState(ctx context.Context) error {
 }
 
 func (s *Sweeper) readCursor() (cursorRecord, uint64, error) {
-	return readState[cursorRecord](s.state, s.key(cursorKey), "cursor")
+	return readConfirmed[cursorRecord](s, s.key(cursorKey), "cursor")
 }
 
 func (s *Sweeper) writeCursor(at time.Time, revision uint64) {
-	if _, err := writeState(s.state, s.key(cursorKey), cursorRecord{At: at, Indexed: true}, revision); err != nil && !bus.IsCASConflict(err) {
+	if _, err := s.writeState(s.key(cursorKey), cursorRecord{At: at, Indexed: true}, revision); err != nil && !bus.IsCASConflict(err) {
 		s.Logger.Warn("webhook redelivery cursor not written", "error", bucketErr(err))
 	}
 }
 
 func (s *Sweeper) readRecord(guid string) (record, uint64, error) {
-	return readState[record](s.state, s.recordKey(guid), "record of "+githubapp.ShownBody(guid))
+	return readConfirmed[record](s, s.recordKey(guid), "record of "+githubapp.ShownBody(guid))
 }
 
 func (s *Sweeper) recordKey(guid string) string { return s.key(recordPrefix + guid) }
 
 func (s *Sweeper) putRecord(guid string, next record, revision uint64) (uint64, bool, error) {
-	written, err := writeState(s.state, s.recordKey(guid), next, revision)
+	written, err := s.writeState(s.recordKey(guid), next, revision)
 	switch {
 	case err == nil:
 		return written, true, nil

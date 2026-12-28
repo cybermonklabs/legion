@@ -100,7 +100,7 @@ func ParseSessionMaxAge(raw string) (time.Duration, error) {
 	}
 	maxAge, err := time.ParseDuration(value)
 	if err != nil || maxAge <= 0 {
-		return 0, fmt.Errorf("invalid %s %q: want a positive Go duration such as 90m, or unset to leave the bucket's own maximum age", SessionMaxAgeEnvVar, value)
+		return 0, fmt.Errorf("invalid %s %q: want a positive Go duration such as 90m, or no value", SessionMaxAgeEnvVar, value)
 	}
 	return maxAge, nil
 }

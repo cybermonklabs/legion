@@ -63,12 +63,21 @@ func TestAListenerStartsAndServesWithTheKnownSessionBucketMissing(t *testing.T) 
 			run := id.New()
 			registration := consumerRegistrationIn(t, "ses_optional_"+run, "epoch-1", "/work/optional", "notifications.team.optional-"+run)
 
-			listener := startListenerProcess(t, binary, uri, "optional-bucket")
+			listener := startListenerProcess(t, binary, uri, "optional-bucket", bus.CopiedBucketRepairEnvVar+"=restore")
 			t.Cleanup(func() {
 				if t.Failed() {
 					t.Logf("the listener's output:\n%s", listener.Output.String())
 				}
 			})
+			namesTheRecovery := func() {
+				t.Helper()
+				_, health := callListener(t, listener.port, http.MethodGet, "/healthz", "")
+				for what, text := range map[string]string{"/healthz": health, "the log": listener.Output.String()} {
+					if !strings.Contains(text, "nats-hub.md#recovery-of-the-hub") || strings.Contains(text, "buckets create") {
+						t.Errorf("with %s=restore, %s does not name the recovery alone as the repair:\n%s", bus.CopiedBucketRepairEnvVar, what, text)
+					}
+				}
+			}
 
 			if !row.serves {
 				listener.WaitForOutput(t, missingBucketLine)
@@ -81,6 +90,7 @@ func TestAListenerStartsAndServesWithTheKnownSessionBucketMissing(t *testing.T) 
 				if n := countLogLines(listener.Output.String(), "ERROR", missingBucketLine); n == 0 {
 					t.Fatalf("control: no ERROR %q line for %s, so the count below says nothing", missingBucketLine, row.bucket)
 				}
+				namesTheRecovery()
 				return
 			}
 
@@ -127,6 +137,7 @@ func TestAListenerStartsAndServesWithTheKnownSessionBucketMissing(t *testing.T) 
 			if n := countLogLinesWhere(output, "WARN", "self-health probe failed", outsideReconnect); n != 0 {
 				t.Errorf("%d WARN lines %q outside a NATS reconnect, want 0", n, "self-health probe failed")
 			}
+			namesTheRecovery()
 		})
 	}
 }

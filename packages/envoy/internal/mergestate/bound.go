@@ -10,6 +10,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 type Connection interface {
@@ -20,10 +21,17 @@ type Connection interface {
 type Bound struct {
 	Client Connection
 	Log    *slog.Logger
+	// Unreadable is the process's envoy_unreadable_subject_total counter
+	// (bus.RegisterUnreadableSubjects), which a record's create counts on (KV.Create), under the
+	// writer merge_state. A process that opens the bucket names that series (UnreadableSeries) when
+	// it registers the counter, so it reads 0 from the process's start; the bucket's first open
+	// exports it at 0 too. Nil counts nothing.
+	Unreadable *metrics.Counter
 
-	mu   sync.Mutex
-	conn *nats.Conn
-	kv   KV
+	mu            sync.Mutex
+	conn          *nats.Conn
+	kv            KV
+	guardRequests guardRequests
 }
 
 func (b *Bound) bucket() (KV, error) {
@@ -34,11 +42,12 @@ func (b *Bound) bucket() (KV, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.conn != conn {
+		bus.JetStreamAPI{Unreadable: b.Unreadable}.RegisterUnreadableSeries(UnreadableSeries()...)
 		kv, err := bus.OpenKeyValue(context.Background(), conn, js, bus.MergeStateBucket)
 		if err != nil {
 			return KV{}, err
 		}
-		b.conn, b.kv = conn, KV{KV: kv, JS: js, Log: b.log()}
+		b.conn, b.kv = conn, KV{KV: kv, JS: js, Log: b.log(), unreadable: b.Unreadable, guardRequests: b.guardRequests}
 	}
 	return b.kv, nil
 }

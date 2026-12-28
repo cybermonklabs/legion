@@ -250,6 +250,11 @@ var (
 	ErrUnexpectedConsumer = errors.New("consumer names: the consumer is not as its family creates it")
 )
 
+// ErrWriteUnknown is a store's answer to a record's first write, at revision 0, when it refused the
+// write and a read after the refusal finds no record. The write did not land, and no other writer
+// is known to have won, so it never matches ErrConflict; the writer reads the record again.
+var ErrWriteUnknown = errors.New("consumer names: the store refused the record's first write, and holds no record after it")
+
 func IsSelectionStateLost(err error) bool {
 	return errors.Is(err, ErrNoStore) || errors.Is(err, ErrNoSentinel) || errors.Is(err, ErrMalformedSentinel) ||
 		errors.Is(err, ErrRecordDeleted) || errors.Is(err, ErrMalformedRecord)

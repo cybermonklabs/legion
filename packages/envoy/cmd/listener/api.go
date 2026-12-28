@@ -171,6 +171,11 @@ func writeJSONError(w http.ResponseWriter, status int, message string, expected 
 	writeJSON(w, status, listenerwire.APIError{Error: message, Expected: expected})
 }
 
+func writeRoleClaimNotWritten(w http.ResponseWriter, message string) {
+	w.Header().Set("Retry-After", "1")
+	writeJSON(w, http.StatusServiceUnavailable, listenerwire.APIError{Error: message, Code: listenerwire.CodeRoleClaimNotWritten})
+}
+
 const (
 	listRefillingCode       = "refilling"
 	listRefillingMessage    = "envoy: the agent list is refilling; try again in a moment"
@@ -225,7 +230,7 @@ func writeBusUnavailable(w http.ResponseWriter, err error) int {
 		writeJSONError(w, http.StatusForbidden, fmt.Sprintf("%s: %s", listenerwire.PublishDeniedPrefix, err))
 		return http.StatusForbidden
 	}
-	stored, full, inProcess := mayHaveStored(err), errors.Is(err, bus.ErrStreamFull), earlierAttemptInProcess(err)
+	stored, full, inProcess := mayHaveStored(err), errors.Is(err, bus.ErrStoreFull), earlierAttemptInProcess(err)
 	prefix := busUnansweredPrefix
 	switch {
 	case full:
@@ -2230,9 +2235,7 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 						named = named && namedErr == nil
 					}
 				}
-				message := takeoverRefusalText(err, named)
-				w.Header().Set("Retry-After", "1")
-				writeJSON(w, http.StatusServiceUnavailable, listenerwire.APIError{Error: message, Code: listenerwire.CodeRoleClaimNotWritten})
+				writeRoleClaimNotWritten(w, takeoverRefusalText(err, named))
 				return
 			}
 			var stale *store.ErrRoleClaimRevisionMismatch
@@ -2288,6 +2291,27 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 					answer = roleHeldElsewhere(held.Role)
 				}
 				writeJSON(w, http.StatusConflict, answer)
+				return
+			}
+			if errors.Is(err, bus.ErrPublishDenied) {
+				writeJSONError(w, http.StatusForbidden, fmt.Sprintf("%s: %s", listenerwire.PublishDeniedPrefix, err))
+				return
+			}
+			if errors.Is(err, bus.ErrRefused) {
+				status := http.StatusBadRequest
+				if errors.Is(err, bus.ErrTooLarge) {
+					status = http.StatusRequestEntityTooLarge
+				}
+				writeJSONError(w, status, err.Error())
+				return
+			}
+			var notApplied *bus.GuardedWriteNotAppliedError
+			if errors.As(err, &notApplied) || errors.Is(err, bus.ErrUnreadableSubject) || errors.Is(err, bus.ErrNoLeaderAnswer) || errors.Is(err, bus.ErrWriteUnknown) {
+				prefix := busUnansweredPrefix
+				if errors.Is(err, bus.ErrStoreFull) {
+					prefix = streamFullPrefix
+				}
+				writeRoleClaimNotWritten(w, fmt.Sprintf("%s: %s", prefix, err))
 				return
 			}
 			if err != nil {

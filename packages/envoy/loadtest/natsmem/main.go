@@ -51,6 +51,9 @@ func parseFlags(args []string, stderr io.Writer) (Config, string, error) {
 	natsURL := flags.String("nats", "", "the cluster's client URLs, comma-separated")
 	monitors := flags.String("monitor", "", "each server's monitoring endpoint (http_port), comma-separated")
 	profiles := flags.String("profile", "", "each server's profiling endpoint (prof_port), comma-separated in -monitor's order; none reads /varz mem alone")
+	server := flags.String("server", "", "a nats-server binary: the rig starts three servers of it on loopback, reads each one's /varz and heap profile, and stops them at its end; give no -nats, -monitor or -profile with it")
+	serverDir := flags.String("server-dir", "", "the directory under which -server's servers store, each run in a new directory it removes at its end; empty for the system's temporary directory")
+	stepList := flags.String("steps", strings.Join(steps, ","), "the steps to run after the idle read, comma-separated: "+strings.Join(steps, ", "))
 	out := flags.String("out", "", "the file the JSON result is written to; standard output when empty")
 	prefix := flags.String("prefix", "NATSMEM", "the start of every stream's and bucket's name")
 	replicas := flags.Int("replicas", 3, "the copies of every stream, bucket and consumer")
@@ -113,10 +116,13 @@ func parseFlags(args []string, stderr io.Writer) (Config, string, error) {
 		}
 	}
 	return Config{
-		NATSURL:  *natsURL,
-		Servers:  servers,
-		Prefix:   *prefix,
-		Replicas: *replicas,
+		NATSURL:      *natsURL,
+		Servers:      servers,
+		ServerBinary: *server,
+		ServerDir:    *serverDir,
+		Steps:        list(*stepList),
+		Prefix:       *prefix,
+		Replicas:     *replicas,
 		PerID: PerIDConfig{
 			Count:        *perIDCount,
 			Scale:        *perIDScale,

@@ -2,9 +2,13 @@ package store
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"testing"
 	"testing/fstest"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -34,12 +38,10 @@ func TestBrokerMigratesTransactionalAndConcurrentStepsInOrder(t *testing.T) {
 	}
 }
 
-// The runner parses no migration at a boot (pgmigrate.LoadBuilt): a statement Postgres cannot read
-// fails when its turn comes, as one it refuses does, with the batch before it committed.
 func TestBrokerKeepsTheCommittedBatchWhenAConcurrentBuildFails(t *testing.T) {
-	for _, row := range []struct{ name, statement string }{
-		{"a missing column", "create index concurrently if not exists missing_column_index on concurrent_items (missing);"},
-		{"a statement that does not parse", "create index concurrently if not exists unparsed_index on concurrent_items (id) where;"},
+	for _, row := range []struct{ name, statement, code string }{
+		{"a missing column", "create index concurrently if not exists missing_column_index on concurrent_items (missing);", "42703"},
+		{"a statement that does not parse", "create index concurrently if not exists unparsed_index on concurrent_items (id) where;", "42601"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			s := emptySchemaStore(t)
@@ -49,8 +51,13 @@ func TestBrokerKeepsTheCommittedBatchWhenAConcurrentBuildFails(t *testing.T) {
 				"migrations/0002_index.up.sql": {Data: []byte("-- pgmigrate:non-transactional\n" + row.statement)},
 				"migrations/0003_last.up.sql":  {Data: []byte(`insert into concurrent_items values (17);`)},
 			}
-			if err := s.migrate(ctx, set); err == nil {
+			err := s.migrate(ctx, set)
+			if err == nil {
 				t.Fatal("the build succeeded")
+			}
+			var pgErr *pgconn.PgError
+			if !strings.Contains(err.Error(), "apply migration 2:") || !errors.As(err, &pgErr) || pgErr.Code != row.code {
+				t.Fatalf("migrate = %v, want apply migration 2 with SQLSTATE %s", err, row.code)
 			}
 			var first, later bool
 			var versions int

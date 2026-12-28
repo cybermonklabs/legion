@@ -37,7 +37,7 @@ func CreateOnly(ctx context.Context, conn Requester, store topology.Store) ([]Ch
 	}
 	var changes []Change
 	if !found {
-		err := makeStream(ctx, conn, store.Config())
+		err := makeStream(ctx, conn, store.CreateConfig())
 		switch {
 		case err == nil:
 			changes = append(changes, Change{Stream: name})
@@ -52,7 +52,7 @@ func CreateOnly(ctx context.Context, conn Requester, store topology.Store) ([]Ch
 	var differences []Difference
 	replicas := store.Config().Replicas
 	if found {
-		compared, err := compareStream(store, held)
+		compared, err := compareStream(store, held, nil)
 		if err != nil {
 			return nil, nil, fmt.Errorf("read %s: %w", named(name, ""), err)
 		}

@@ -1120,6 +1120,23 @@ func TestCatchupsRecordCapturesPassTheFamilyTable(t *testing.T) {
 	}
 }
 
+// At each step the verifier refuses a catch-up storage row that writes a session's mailbox, a
+// family whose one writer is fan-out, though natslayout.Declared takes the row, whose call lies in
+// the mailbox stream's own capture. Without the row it refuses nothing of that family.
+func TestCatchupWritesNoMailboxOfFanouts(t *testing.T) {
+	const call, family = "notifications.envoy.mailbox.session.s1", "notifications.envoy.mailbox.session.>"
+	for _, step := range []natslayout.Step{firstHold, containment} {
+		t.Run(string(step), func(t *testing.T) {
+			check := func(calls ...natslayout.CatchupStorageCall) []Refusal {
+				l := declared(t, step, natslayout.Inputs{CatchupStorageCalls: calls})
+				return Check(InputFor(l, kindGrants(t, l)))
+			}
+			requireNoRefusal(t, check(), RuleClassification)
+			requireRefusal(t, check(natslayout.CatchupStorageCall{Call: call, Target: "ENVOY_MAILBOXES", Response: topology.ResponseSingleton}), RuleClassification, family)
+		})
+	}
+}
+
 func TestARefusalNamesItsRuleFirst(t *testing.T) {
 	r := Refusal{Rule: RuleWakeCrossing, Account: natslayout.FanoutAccount, Subject: bus.LegionWakeTopic, Detail: "fixture"}
 	require.True(t, strings.HasPrefix(r.Error(), string(RuleWakeCrossing)+":"), r.Error())

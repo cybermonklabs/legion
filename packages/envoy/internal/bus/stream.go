@@ -167,6 +167,33 @@ func CopiedBuckets() []string {
 	return []string{InterestBucket, RoleClaimBucket, SessionBucket, KnownSessionBucket, CIStateBucket}
 }
 
+// CopiedBucketRepairEnvVar is how a deployment says which repair a finding of a missing copied
+// bucket (CopiedBuckets) names, the listener's and `envoy-infra topology apply`'s: neither can read
+// whether its hub has a static user that can run `envoy-infra buckets create`.
+const CopiedBucketRepairEnvVar = "ENVOY_COPIED_BUCKET_REPAIR"
+
+type CopiedBucketRepair string
+
+func ParseCopiedBucketRepair(value string) (CopiedBucketRepair, error) {
+	switch repair := CopiedBucketRepair(value); repair {
+	case "", "create", "restore":
+		return repair, nil
+	default:
+		return "", fmt.Errorf("invalid %s %q: want create, restore or no value", CopiedBucketRepairEnvVar, value)
+	}
+}
+
+func (r CopiedBucketRepair) String() string {
+	switch r {
+	case "create":
+		return "make it with plain `envoy-infra buckets create`, by the runbook at packages/envoy/infra/README.md#envoy-infra-buckets"
+	case "restore":
+		return "follow Recovery of the hub in the hub's manual, packages/envoy/infra/docs/nats-hub.md#recovery-of-the-hub: no plain create makes a copied bucket on this hub, and a person decides on the recovery first"
+	default:
+		return "make it with `envoy-infra buckets create`, with `--break-glass` until the auth service's cutover, by the runbook at packages/envoy/infra/README.md#envoy-infra-buckets"
+	}
+}
+
 // The ages the copied buckets are created with: the session registry's record lifetime, which
 // ENVOY_SESSION_MAX_AGE changes on a running bucket (session.BucketMaxAge: session.GoneHorizon, an
 // hour, plus an hour, written out here since this package cannot import that one); a known
@@ -178,9 +205,10 @@ const (
 	CIStateBucketMaxAge      = 7 * 24 * time.Hour
 )
 
-// CopiedBucketConfig is the configuration a copied bucket (CopiedBuckets) is created with, at
-// replicas copies: file storage, and the age above where it has one. It answers false for any
-// other bucket.
+// CopiedBucketConfig is a copied bucket's configuration (CopiedBuckets) at replicas copies, with
+// no byte limit and no topology stamps: file storage, and the age above where it has one. Test
+// fixtures make copied buckets with it; `envoy-infra buckets create` makes each from its topology
+// row. It answers false for any other bucket.
 func CopiedBucketConfig(bucket string, replicas int) (nats.KeyValueConfig, bool) {
 	config := nats.KeyValueConfig{Bucket: bucket, Replicas: replicas, Storage: nats.FileStorage}
 	switch bucket {

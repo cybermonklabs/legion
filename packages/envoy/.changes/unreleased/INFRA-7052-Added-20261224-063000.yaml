@@ -1,0 +1,20 @@
+kind: Added
+body: |-
+  The topology table declares every Envoy stream and bucket on the hub, each with its owner, its
+  writer and write rule, its backup mark and the source of its byte limit. It adds the rows of
+  ENVOY_NOTIFICATIONS, with ClickHouse's `clickhouse-notifications` durable at the configuration
+  the listener gives it, and of ENVOY_CONTROL, which captures `notifications.envoy.control.>` for 48
+  hours with deletes and purges denied. ENVOY_CONTROL's byte limit waits for inputs that INFRA-8632
+  and INFRA-8633 owe, so `envoy-infra topology apply` does not make it: it prints a line that names
+  the row and what it waits for, and `--fixture-capacity` gives it a byte limit on a fixture hub.
+  `apply` stamps each store with the table's version and the digest of its inputs, the session
+  bucket's age from `ENVOY_SESSION_MAX_AGE`. It keeps each store's `envoy_stream_id`, its
+  `envoy_recovery.` records and `dispatch.stream-generation`, gives `ENVOY_NOTIFICATIONS`,
+  `KV_envoy_presence` and `KV_envoy_session_positions` a fresh `envoy_stream_id` where it makes them
+  or where they hold none, and makes a consumer of more than one copy only once its stream's
+  replicas are assigned and current. `check` reports the captures and fast batches that only the
+  held streams update sets, and a store whose byte limit is owed, as owed, and exits 0 when every
+  difference is owed.
+time: 2026-12-24T06:30:00Z
+custom:
+  Issue: INFRA-7052

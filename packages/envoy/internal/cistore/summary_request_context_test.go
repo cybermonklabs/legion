@@ -23,7 +23,7 @@ import (
 func TestAReadRequestWriteEndsWithTheSummaryLoopsContext(t *testing.T) {
 	t.Parallel()
 	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
-	r := newRequestContextRig(t, false, "create", readKey(h.owner, h.repo, h.number, h.sha))
+	r := newRequestContextRig(t, false, "update", readKey(h.owner, h.repo, h.number, h.sha))
 	r.record(h.check("deploy", 9701, "in_progress", "", "2026-09-07T03:00:00Z"))
 	st := cachedAsStored(t, r.store, h)
 	cancel, done := r.start()
@@ -200,8 +200,8 @@ type heldWriteJS struct {
 	hold *heldWrite
 }
 
-func (j *heldWriteJS) Create(ctx context.Context, key string, value []byte, opts ...jetstream.KVCreateOpt) (uint64, error) {
-	return holdWrite(ctx, j.hold, "create", key, func() (uint64, error) { return j.KeyValue.Create(ctx, key, value, opts...) })
+func (j *heldWriteJS) Update(ctx context.Context, key string, value []byte, last uint64) (uint64, error) {
+	return holdWrite(ctx, j.hold, "update", key, func() (uint64, error) { return j.KeyValue.Update(ctx, key, value, last) })
 }
 
 func (j *heldWriteJS) Put(ctx context.Context, key string, value []byte) (uint64, error) {

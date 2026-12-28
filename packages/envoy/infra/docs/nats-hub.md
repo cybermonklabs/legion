@@ -1120,9 +1120,9 @@ Every listener that reaches it answers 503 to each write and names the missing b
 meanwhile as 503 `waiting`, since its start serves no route, so its health check fails.
 
 The steps below are for a `gcp:NatsHub` that its clients still use. A deployment that has moved
-its clients to [the clustered hub](#the-clustered-hub-gcpclusterednatshub) creates a missing bucket
-on that hub, as [the module README](../README.md#envoy-infra-buckets) says, and runs none of these
-steps against its former VM.
+its clients to [the clustered hub](#the-clustered-hub-gcpclusterednatshub) repairs a missing bucket
+on that hub instead, by [the repair its listener names](buckets.md#missing-buckets-and-replica-counts),
+and runs none of these steps against its former VM.
 
 Once `pulumi up` has brought the hub up, run `envoy-infra buckets create --nats
 nats://<h>.<tailnetDnsName>:4222` at the deployment's copies, as a user of the hub whose
@@ -1297,6 +1297,40 @@ fault run at its pushed head, rebased on the module move, with the hooks ported,
 the minimum in a later push. Once the minimum is set, a hub upgrade to any later NATS release
 passes with no release of the services, and a rollback below the minimum is refused unless it is
 to a listed patched build.
+
+## Recovery of the hub
+
+A listener keeps a copy of five key-value buckets. When the hub has lost one, the listener and
+`envoy-infra topology apply` and `check` report it missing, and none of them makes it again.
+
+On a hub whose only static user is the auth service's, no plain command makes it again either.
+`envoy-infra buckets create`, and the restore in [its runbook](buckets.md#first-deployment-replacement-and-restore),
+connect with the seed of a static user, and this hub has none for them. An empty bucket would not
+bring back what was lost: a listener told its callers that each write in the lost bucket landed, and
+the empty bucket holds none of them.
+
+**So a person decides on the recovery before anything makes the bucket.** This release has no command
+for that recovery. The decision depends on what the bucket held:
+
+| Bucket | What it holds |
+| --- | --- |
+| `envoy_interests` | the topics that each session follows |
+| `envoy_roles` | which session holds each role |
+| `envoy_sessions` | the registered sessions |
+| `envoy_known_sessions` | a record of each session for 30 days |
+| `envoy_ci_state` | the CI state of commits, for a week; a listener without the GitHub route does not need it |
+
+Until then, only the missing bucket is affected:
+
+- `apply` applies every other row of the table and exits 1.
+- A running listener answers 503 to each write that needs the bucket, and to each read that needs it
+  once its own copy is two minutes old. It goes on serving every other route. Leave it running: a
+  listener that starts waits for the bucket and answers 503 on every `/v1` route and webhook.
+- Without `envoy_known_sessions`, a listener starts and serves. It neither writes nor answers a
+  session's 30-day record.
+
+`/healthz` names each missing bucket. [Missing buckets](buckets.md#missing-buckets-and-replica-counts)
+lists what else shows it.
 
 ## What a first Google Cloud deployment proves
 
@@ -2421,10 +2455,8 @@ duration longer than a few scrapes. A stream whose every server is down has no s
 which the pod-down alert covers.
 
 A key-value bucket a listener copies that is missing has no series either, while the pods serve:
-no listener creates one, so every write that needs it answers 503 until
-the operator creates it ([`envoy-infra buckets`](../README.md#envoy-infra-buckets), with
-`--break-glass` until the auth service's cutover, as
-[its runbook line](../README.md#until-the-cutover-create---break-glass) says).
+no listener creates one, so every write that needs it answers 503 until the bucket is there again,
+by [the repair the listener names](buckets.md#missing-buckets-and-replica-counts).
 Alert on each bucket's absence, with a `for` of a few scrapes and the pod-down alert's silence
 while a pod is down:
 

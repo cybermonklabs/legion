@@ -137,8 +137,8 @@ func liveHubArgs(keys liveHubKeys) *gcp.ClusteredNatsHubArgs {
 	args := clusteredArgs()
 	args.ServiceName = "envoy-nats-client"
 	args.StorageClassName = pulumi.StringRef("premium-rwo")
-	args.DiskSizeGb = pulumi.IntRef(12)
-	args.MaxFileStoreGb = pulumi.IntRef(8)
+	args.DiskSizeGb = pulumi.IntRef(2547)
+	args.MaxFileStoreGb = pulumi.IntRef(tableStoreGiB)
 	args.PriorityClassName = pulumi.StringRef("envoy-critical")
 	args.Users = []gcp.NATSUserArgs{
 		{Name: "live-operator", NKey: keys.operatorKey, Permissions: &gcp.PermissionsArgs{

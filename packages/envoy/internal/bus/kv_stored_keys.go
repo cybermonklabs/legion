@@ -24,6 +24,9 @@ type subjectsPage struct {
 	Total   int                    `json:"total"`
 	State   *jetstream.StreamState `json:"state,omitempty"`
 	Cluster *jetstream.ClusterInfo `json:"cluster,omitempty"`
+	Config  struct {
+		Replicas int `json:"num_replicas"`
+	} `json:"config"`
 }
 
 // HeldEntries reads live values in stored-key order. It reads a key from the

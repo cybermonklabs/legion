@@ -53,6 +53,7 @@ go_test(
         "claim_takeover_test.go",
         "e2e_test.go",
         "empty_suite_test.go",
+        "expect_empty_writes_test.go",
         "expiry_test.go",
         "export_test.go",
         "failed_checks_running_test.go",
@@ -110,6 +111,7 @@ go_test(
         "write_close_test.go",
         "write_loss_recovery_test.go",
         "writer_test.go",
+        "wrong_last_sequence_zero_test.go",
     ],
     data = [
         "//packages/contracts:files_fixtures_checks_settlement_any",  # keep
