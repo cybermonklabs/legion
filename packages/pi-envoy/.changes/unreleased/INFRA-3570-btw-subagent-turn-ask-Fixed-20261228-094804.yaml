@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  In a Legion claim session, pi-envoy now asks the Legion daemon before a Dispatch BTW runs its side turn, and before it relays an Envoy message to a task subagent. A held BTW is never refused: the session keeps it and asks again every 10 seconds, up to six asks. When the daemon lets it start, the side turn runs and its answer is posted to Dispatch; when the daemon still holds it after the sixth ask, the BTW is shown as a card that starts no turn, and Dispatch shows it unanswered. A held message for a task subagent is refused as `startup_deferral` and comes again. A session with no Legion claim asks nothing.
+time: 2026-12-28T09:48:04Z
+custom:
+    Issue: INFRA-3570

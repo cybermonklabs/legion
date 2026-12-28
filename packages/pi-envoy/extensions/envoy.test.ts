@@ -109,6 +109,7 @@ import {
 import { CONTROLLER_START_TAG } from "@legion/pi-shared/startup-turn";
 import { testAgentRoster } from "@legion/pi-shared/test/host-registry";
 import { shellQuote } from "@legion/pi-shared/test/test-paths";
+import { publishTurnAsk, withdrawTurnAsk } from "@legion/pi-shared/turn-ask-gate";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { captureEnvironment, restoreEnvironment } from "@legion/test-fixtures/environment";
@@ -23404,6 +23405,189 @@ describe("envoy OMP extension", () => {
     } finally {
       await child.handlers.get("session_shutdown")?.({}, child.context);
       await host.parent.handlers.get("session_shutdown")?.({}, host.parent.context);
+      fixture.remove();
+    }
+  });
+
+  test("a topic event for a task subagent asks the parent claim's turn ask first: a held one is refused as startup_deferral and reaches no subagent, and the next delivery reaches it once", async () => {
+    const fixture = transcriptFixture();
+    globalThis.fetch = standInFetch(async (input, init) =>
+      responseWithRegistration(input, init, {})
+    );
+    const host = await subagentProcess("subagent-turn-ask", "ses_parent", fixture.transcript);
+    const child = await host.boot(
+      "ses_child",
+      fixture.transcript("2026-09-23T00-00-00-000Z_ses_parent/Scout.jsonl")
+    );
+    let allow = false;
+    const asks: string[] = [];
+    const forgets: string[] = [];
+    publishTurnAsk({
+      session: "ses_parent",
+      askTurn: async (ask) => {
+        asks.push(ask);
+        return allow;
+      },
+      forgetTurn: async (ask) => {
+        forgets.push(ask);
+      },
+    });
+    const topic = "notifications.team.held-child";
+    const replies = (ack: string): string[] =>
+      natsState.published
+        .filter(({ subject }) => subject === ack)
+        .map(({ data }) => new TextDecoder().decode(data));
+    const publish = async (delivered: number): Promise<string[]> => {
+      const relay = natsState.controls.get("notifications.envoy.deliver.ses_parent");
+      if (relay === undefined) throw new Error("parent has no relay");
+      const ack = `_INBOX.held-child.${delivered}`;
+      relay.push(
+        JSON.stringify({
+          event_id: "held-child",
+          source: "github",
+          source_event_id: "held-child",
+          topic,
+          dedupe_key: "github.held-child",
+          issued_at: 1,
+          payload_summary: "held-child",
+          trace_id: "trace-held-child",
+        }),
+        ack,
+        {
+          [RelayHeader.subject]: topic,
+          [RelayHeader.streamSeq]: "1",
+          [RelayHeader.streamID]: TEST_STREAM_ID,
+          [RelayHeader.delivered]: String(delivered),
+          [RelayHeader.storedAt]: new Date().toISOString(),
+        }
+      );
+      await until(`the answer to delivery ${delivered}`, () =>
+        replies(ack).some((reply) => reply === "done" || reply === "nak")
+      );
+      return replies(ack);
+    };
+    try {
+      const subscribe = child.tools.find((entry) => entry.name === "envoy_subscribe");
+      if (subscribe === undefined) throw new Error("tool not registered: subscribe");
+      const subscribed = await subscribe.execute(
+        "",
+        { topics: [topic] },
+        undefined,
+        undefined,
+        child.context
+      );
+      expect(subscribed.isError).toBeFalsy();
+
+      expect(await publish(1)).toEqual(["received", "refused:startup_deferral", "nak"]);
+      expect(child.messages.join("\n")).not.toContain("held-child");
+      allow = true;
+      expect((await publish(2)).at(-1)).toBe("done");
+      expect(child.messages.filter((message) => message.includes("held-child"))).toHaveLength(1);
+      expect(asks).toEqual([
+        `subagent:frame:${TEST_STREAM_ID}:1`,
+        `subagent:frame:${TEST_STREAM_ID}:1`,
+      ]);
+      expect(forgets).toEqual([]);
+    } finally {
+      withdrawTurnAsk("ses_parent");
+      await child.handlers.get("session_shutdown")?.({}, child.context);
+      await host.parent.handlers.get("session_shutdown")?.({}, host.parent.context);
+      fixture.remove();
+    }
+  });
+
+  test("a direct reply to a task subagent asks the parent claim's turn ask first: a held one is refused as startup_deferral and never written, and the next delivery is written once", async () => {
+    const fixture = transcriptFixture();
+    const standIn = rowFetch();
+    const alias = "subagent~c2VzX3BhcmVudA~ses_child";
+    const topic = `notifications.agent.${alias}`;
+    let writes = 0;
+    let allow = false;
+    const asks: string[] = [];
+    const forgets: string[] = [];
+    globalThis.fetch = standInFetch(async (input, init) => {
+      const result = await standIn(input, init);
+      if (new URL(input.toString()).pathname !== "/v1/interests/subscribe") return result;
+      return response({ ...(await result.json()), subagent_direct: true });
+    });
+    publishTurnAsk({
+      session: "ses_parent",
+      askTurn: async (ask) => {
+        asks.push(ask);
+        return allow;
+      },
+      forgetTurn: async (ask) => {
+        forgets.push(ask);
+      },
+    });
+    try {
+      const host = await subagentProcess("direct-turn-ask", "ses_parent", fixture.transcript);
+      const child = await host.boot(
+        "ses_child",
+        fixture.transcript("2026-09-23T00-00-00-000Z_ses_parent/Scout.jsonl"),
+        () => {
+          writes++;
+        }
+      );
+      try {
+        const whoami = child.tools.find((tool) => tool.name === "envoy_whoami");
+        const identity = await whoami?.execute("whoami", {}, undefined, undefined, child.context);
+        expect(identity?.details.sessionID).toBe(alias);
+        const relay = natsState.controls.get("notifications.envoy.deliver.ses_parent");
+        if (relay === undefined) throw new Error("no parent relay");
+        const send = (delivered: number): string => {
+          const inbox = `_INBOX.direct-held.${delivered}`;
+          relay.push(
+            JSON.stringify({
+              event_id: "evt-direct-held",
+              source: "agent",
+              source_session: "ses_peer",
+              topic,
+              payload: "a direct reply the daemon holds",
+              issued_at: 1,
+            }),
+            inbox,
+            {
+              [RelayHeader.subject]: topic,
+              [RelayHeader.streamSeq]: "21",
+              [RelayHeader.streamID]: TEST_STREAM_ID,
+              [RelayHeader.delivered]: String(delivered),
+              [RelayHeader.storedAt]: new Date().toISOString(),
+            }
+          );
+          return inbox;
+        };
+        const replies = (inbox: string): string[] =>
+          natsState.published
+            .filter(({ subject }) => subject === inbox)
+            .map(({ data }) => new TextDecoder().decode(data));
+        const held = send(1);
+        await until("the held direct reply's nak", () => replies(held).includes("nak"));
+        expect(replies(held)).toEqual(["received", "refused:startup_deferral", "nak"]);
+        expect(writes).toBe(0);
+        allow = true;
+        const allowed = send(2);
+        await until("the allowed direct reply's write", () => writes === 1);
+        await child.handlers.get("message_end")?.(
+          {
+            message: {
+              role: "custom",
+              customType: "envoy-message",
+              details: { subagentDelivery: `${TEST_STREAM_ID}:21` },
+            },
+          },
+          child.context
+        );
+        await until("the allowed direct reply's done", () => replies(allowed).includes("done"));
+        expect(writes).toBe(1);
+        expect(asks).toEqual(["subagent:evt-direct-held", "subagent:evt-direct-held"]);
+        expect(forgets).toEqual([]);
+      } finally {
+        await child.handlers.get("session_shutdown")?.({}, child.context);
+        await host.parent.handlers.get("session_shutdown")?.({}, host.parent.context);
+      }
+    } finally {
+      withdrawTurnAsk("ses_parent");
       fixture.remove();
     }
   });

@@ -289,7 +289,12 @@ import {
   subagentSessionCheck,
 } from "@legion/pi-shared/subagent-session";
 import { toolFailure, toolSuccess } from "@legion/pi-shared/tool-result";
-import { type AskedTurn, createTurnAsker, TURN_ASK_REFUSAL } from "@legion/pi-shared/turn-ask";
+import {
+  type AskedTurn,
+  createTurnAsker,
+  TURN_ASK_REASK_MS,
+  TURN_ASK_REFUSAL,
+} from "@legion/pi-shared/turn-ask";
 import { turnAskFor } from "@legion/pi-shared/turn-ask-gate";
 import type { UserInputBuiltinCommand } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/send-user-input-handler";
 import { logger as hostLogger, postmortem, procmgr, VERSION } from "@oh-my-pi/pi-utils";
@@ -542,6 +547,11 @@ const LATE_BTW_NOTE =
   "This BTW was asked while this session was not taking messages. It is shown for your " +
   "information only: it runs no side turn and needs no answer. Dispatch shows whether it was " +
   "answered.";
+const HELD_BTW_NOTE =
+  "This BTW was asked while the Legion daemon held this session's turns for a pod replacement. " +
+  "It is shown for your information only: it runs no side turn and needs no answer. Dispatch " +
+  "shows it unanswered.";
+const BTW_TURN_ASKS = 6;
 const CONTROLLER_UNMATCHED_REQUEST =
   "The message was not sent: it does not match the request Dispatch stored for this controller.";
 const PENDING_SHELL_MAX_AGE_MS = 60_000;
@@ -3790,9 +3800,11 @@ function showLateBtw(
       readonly identity: DedupeIdentity | undefined;
       readonly claim: RelayDeliveryClaim;
       readonly cardSession: () => string;
+      readonly note: string;
     }
 ): void {
-  const { noteBtw, unwritten, vars, held, relayed, rendered, identity, claim, cardSession } = scope;
+  const { noteBtw, unwritten, vars, held, relayed, rendered, identity, claim, cardSession, note } =
+    scope;
   if (vars.shuttingDown) {
     held.release();
     relayed.nak("shutdown");
@@ -3801,7 +3813,7 @@ function showLateBtw(
   noteBtw(identity?.event_id);
   unwritten.sendCard(
     cardSession(),
-    `${storedText(rendered.content, relayed.storedAt)}\n${LATE_BTW_NOTE}`,
+    `${storedText(rendered.content, relayed.storedAt)}\n${note}`,
     "inert",
     identity,
     claim,
@@ -3811,7 +3823,8 @@ function showLateBtw(
 
 function startBtwSideTurn(
   scope: Pick<DispatchReplyPart, "postDispatchReply"> &
-    Pick<MessageTakenPart, "recordTake"> & {
+    Pick<MessageTakenPart, "recordTake"> &
+    Pick<CardsPart, "askToStart" | "turnNotStarted"> & {
       readonly vars: EnvoyExtensionState;
       readonly logger: EnvoyExtensionSetup["logger"];
       readonly held: DeliveryClaim;
@@ -3822,11 +3835,15 @@ function startBtwSideTurn(
       readonly offWorker: (work: () => Promise<void>) => void;
       readonly refuse: (delivery: DispatchDelivery, error: string) => Promise<void>;
       readonly taken: () => Promise<void>;
+      readonly ask: string;
+      readonly showHeld: () => void;
     }
 ): void {
   const {
     postDispatchReply,
     recordTake,
+    askToStart,
+    turnNotStarted,
     vars,
     logger,
     held,
@@ -3837,12 +3854,27 @@ function startBtwSideTurn(
     offWorker,
     refuse,
     taken,
+    ask,
+    showHeld,
   } = scope;
   const answer = sideTurn(vars.activeSessionContext);
   if (answer === undefined) {
     offWorker(() => refuse(delivery, "This OMP host does not support BTW delivery"));
   } else {
     offWorker(async () => {
+      let asked: AskedTurn | "held" | undefined;
+      for (let asks = 1; ; asks++) {
+        const asking = askToStart(session, ask);
+        asked = asking === undefined ? undefined : await asking;
+        if (asked !== "held" || asks >= BTW_TURN_ASKS || vars.shuttingDown) break;
+        const reask = Promise.withResolvers<void>();
+        setTimeout(reask.resolve, TURN_ASK_REASK_MS);
+        await reask.promise;
+      }
+      if (asked === "held") {
+        showHeld();
+        return;
+      }
       try {
         const reply = await answer({ prompt: delivery.body });
         await postDispatchReply(delivery, { body: reply.replyText }, session);
@@ -3859,6 +3891,8 @@ function startBtwSideTurn(
           return;
         }
         await refuse(delivery, messageFor(error));
+      } finally {
+        turnNotStarted(asked);
       }
     });
   }
@@ -4478,6 +4512,7 @@ function installDelivery(
           identity,
           claim,
           cardSession,
+          note: LATE_BTW_NOTE,
         });
       } else if (rendered.delivery?.mode === "btw") {
         noteBtw(identity?.event_id);
@@ -4490,6 +4525,8 @@ function installDelivery(
         startBtwSideTurn({
           postDispatchReply,
           recordTake,
+          askToStart,
+          turnNotStarted,
           vars,
           logger,
           held,
@@ -4500,6 +4537,20 @@ function installDelivery(
           offWorker,
           refuse,
           taken,
+          ask: `btw:${frameTurnAsk(identity, relayed)}`,
+          showHeld: () =>
+            showLateBtw({
+              noteBtw,
+              unwritten,
+              vars,
+              held,
+              relayed,
+              rendered,
+              identity,
+              claim,
+              cardSession,
+              note: HELD_BTW_NOTE,
+            }),
         });
       } else if (
         cut !== undefined &&
@@ -4954,6 +5005,7 @@ function installDelivery(
           rendered.envelope.role === undefined
         ) {
           frame.release();
+          let asked: AskedTurn | "held" | undefined;
           try {
             if (route.target === undefined && route.agentID !== undefined) {
               const parentSessionFile = vars.activeSessionContext?.sessionManager.getSessionFile();
@@ -4964,7 +5016,18 @@ function installDelivery(
                 }
               }
             }
+            const directIdentity = ClaimIdentitySchema.safeParse(rendered.envelope);
+            const asking = askToStart(
+              owner.sessionID,
+              `subagent:${frameTurnAsk(directIdentity.success ? directIdentity.data : undefined, frame)}`
+            );
+            asked = asking === undefined ? undefined : await asking;
+            if (asked === "held") {
+              frame.nak(TURN_ASK_REFUSAL);
+              return;
+            }
             if (!relayOpen(owner)) {
+              turnNotStarted(asked);
               frame.nak(closedRelayRefusal());
               return;
             }
@@ -4974,6 +5037,7 @@ function installDelivery(
             }
             await target.deliver(frame, rendered);
           } catch (error) {
+            turnNotStarted(asked);
             if (frame.delivered === 1) {
               logger.warn("envoy: a task subagent could not take its direct Envoy message", {
                 subject,
@@ -5008,18 +5072,29 @@ function installDelivery(
         }
         let pending: Promise<void>[] | undefined;
         if (!reachesPrivateStreamSubject("", frame.subject)) {
-          for (const target of subagentTargets) {
+          const reached = [...subagentTargets].filter(
+            (target) =>
+              target.open() &&
+              [...target.topics].some(([topic, since]) => since <= sinceLimit && reaches(topic))
+          );
+          const asking =
+            reached.length === 0
+              ? undefined
+              : askToStart(owner.sessionID, `subagent:${frameTurnAsk(undefined, frame)}`);
+          const asked = asking === undefined ? undefined : await asking;
+          if (asked === "held") {
+            frame.nak(TURN_ASK_REFUSAL);
+            return;
+          }
+          for (const target of reached) {
             if (!target.open()) continue;
-            for (const [topic, since] of target.topics) {
-              if (since > sinceLimit || !reaches(topic)) continue;
-              const writing = target.deliver(frame);
-              if (writing !== undefined) {
-                pending ??= [];
-                pending.push(writing);
-              }
-              break;
+            const writing = target.deliver(frame);
+            if (writing !== undefined) {
+              pending ??= [];
+              pending.push(writing);
             }
           }
+          if (pending === undefined) turnNotStarted(asked);
         }
         const childrenSettled = pending === undefined ? undefined : Promise.allSettled(pending);
         if (!forParent) {

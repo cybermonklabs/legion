@@ -1,8 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import type { TurnAskGate } from "@legion/pi-shared/turn-ask";
+import { TURN_ASK_REASK_MS, type TurnAskGate } from "@legion/pi-shared/turn-ask";
 import { publishTurnAsk } from "@legion/pi-shared/turn-ask-gate";
 import { bootConsumer, peer, SESSION } from "../test/consumer-delivery-session";
-import { onPassClock, useExtensionHarness } from "../test/extension-harness";
+import {
+  onPassClock,
+  targetedDispatchEnvelope,
+  useExtensionHarness,
+} from "../test/extension-harness";
 import { inRow } from "../test/listener-stand-in";
 
 useExtensionHarness();
@@ -214,6 +218,83 @@ describe("the turn ask before a card starts a turn", () => {
       expect(notices[0]?.options).toEqual({ deliverAs: "steer", triggerTurn: false });
       expect(notices[0]?.details).toMatchObject({ handOver: "inert" });
       expect(model.forgets).toEqual(["evt-fails", "evt-fails", "evt-fails"]);
+    })
+  );
+});
+
+const btwAsks = (model: Daemon): string[] => model.asks.filter((ask) => ask.startsWith("btw:"));
+
+const settledReplies = (session: Session, inbox: string): string[] =>
+  session.replies(inbox).filter((reply) => reply !== "progress");
+
+describe("the turn ask before a BTW's side turn", () => {
+  test(
+    "a BTW the daemon holds is asked again in the process, never refused, and answered once the daemon lets it start",
+    inRow(async () => {
+      let sideTurns = 0;
+      const session = await bootConsumer("turn-ask-btw-released", {
+        runEphemeralTurn: async () => {
+          sideTurns += 1;
+          return { replyText: "the answer" };
+        },
+      });
+      const model = daemon(async (ask, count) => !ask.startsWith("btw:") || count > 2);
+      publishTurnAsk(model.gate);
+      await onPassClock(async (clock) => {
+        const btw = session.relay(1, targetedDispatchEnvelope("btw", "btw-held"));
+        for (const count of [1, 2]) {
+          await clock.hold(`ask ${count} of the BTW`, () => btwAsks(model).length === count);
+          expect(settledReplies(session, btw)).toEqual(["received"]);
+          expect(sideTurns).toBe(0);
+          await clock.advance(TURN_ASK_REASK_MS);
+        }
+        await clock.hold("the BTW's done", () => session.replies(btw).includes("done"));
+        expect(settledReplies(session, btw)).toEqual(["received", "done"]);
+      });
+      expect(sideTurns).toBe(1);
+      expect(session.dispatchReplies).toHaveLength(1);
+      expect(session.cards("dispatch-btw-held")).toHaveLength(0);
+      expect(btwAsks(model)).toEqual([
+        "btw:dispatch-btw-held",
+        "btw:dispatch-btw-held",
+        "btw:dispatch-btw-held",
+      ]);
+      expect(model.forgets).toEqual(["btw:dispatch-btw-held"]);
+    })
+  );
+
+  test(
+    "a BTW the daemon still holds after six asks is shown with no turn and runs no side turn, and its frame is answered done",
+    inRow(async () => {
+      let sideTurns = 0;
+      const session = await bootConsumer("turn-ask-btw-held", {
+        runEphemeralTurn: async () => {
+          sideTurns += 1;
+          return { replyText: "too early" };
+        },
+      });
+      const model = daemon(async (ask) => !ask.startsWith("btw:"));
+      publishTurnAsk(model.gate);
+      await onPassClock(async (clock) => {
+        const btw = session.relay(1, targetedDispatchEnvelope("btw", "btw-never"));
+        for (const count of [1, 2, 3, 4, 5]) {
+          await clock.hold(`ask ${count} of the BTW`, () => btwAsks(model).length === count);
+          expect(settledReplies(session, btw)).toEqual(["received"]);
+          await clock.advance(TURN_ASK_REASK_MS);
+        }
+        await clock.hold("the BTW's done", () => session.replies(btw).includes("done"));
+        expect(settledReplies(session, btw)).toEqual(["received", "done"]);
+        expect(session.replies(btw)).toContain("progress");
+      });
+      expect(btwAsks(model)).toHaveLength(6);
+      const cards = session.cards("dispatch-btw-never");
+      expect(cards).toHaveLength(1);
+      expect(cards[0]?.content).toContain("held this session's turns for a pod replacement");
+      expect(cards[0]?.options).toEqual({ deliverAs: "steer", triggerTurn: false });
+      expect(cards[0]?.details).toMatchObject({ handOver: "inert" });
+      expect(sideTurns).toBe(0);
+      expect(session.dispatchReplies).toHaveLength(0);
+      expect(model.forgets).toEqual([]);
     })
   );
 });
