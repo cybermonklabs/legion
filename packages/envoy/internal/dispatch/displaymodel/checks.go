@@ -110,8 +110,8 @@ type CheckResult struct {
 // written: the repository, owner/repo, whose heads and branches the check applies to, and ""
 // where the block names none. CI describes the selected run of `ci_check`, if any; an agent result
 // for a verified absent job is a recorded result, not a derived CI result. Text is the block's
-// words with each link's text and no link target: every word that writes a URL with a scheme
-// is dropped, and each dispatch:// address stays as written; TextTree is the block's own
+// words with each link's text and no link target: a URL written with a scheme keeps its host and
+// path without the scheme, and each dispatch:// address stays as written; TextTree is the block's own
 // content whole, links and references kept, as the reader is shown it, present only for a
 // caller that sent `Dispatch-Trees: 1`. Subject is what the check reads, its `subject` as stored:
 // code, production or graph, and "" where the block names none, which reads as code. Program is

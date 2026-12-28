@@ -14,25 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
-var lineIssueKeys = []string{"resk-", "acme-", "rescq-"}
-
-var lineOwnHosts = []string{"dispatch.example"}
-
-func requireNoPrivateReference(t *testing.T, line string) {
-	t.Helper()
-	lowered := strings.ToLower(line)
-	for _, reference := range append(slices.Clone(lineIssueKeys), lineOwnHosts...) {
-		if strings.Contains(lowered, reference) {
-			t.Fatalf("the pull-request line carries a private reference (%s): %q", reference, line)
-		}
-	}
-	if strings.Contains(line, "://") {
-		t.Fatalf("the pull-request line carries a link: %q", line)
-	}
-}
-
 // If this test fails because it is brittle, delete it.
-func TestThePullRequestLineDropsPrivateReferencesFromTheReading(t *testing.T) {
+func TestThePullRequestLineKeepsPlainWordsOfTheReading(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "RESK", "Line", "A spec\n")
@@ -44,41 +27,45 @@ func TestThePullRequestLineDropsPrivateReferencesFromTheReading(t *testing.T) {
 		name     string
 		observed string
 		want     string
-		control  bool
 	}{
 		{
-			name:     "an issue key opening the reading",
-			observed: "RESK-1's open-items v14 lists every row.",
-			want:     "… open-items v14 lists every row.",
+			name:     "an issue key stays",
+			observed: "RESK-1's open-items v14 lists every row; (ACME-12) too.",
+			want:     "RESK-1's open-items v14 lists every row; (ACME-12) too.",
 		},
 		{
-			name:     "an issue key in the middle of the reading",
-			observed: "All 40 cases passed (ACME-12) on the second run.",
-			want:     "All 40 cases passed … on the second run.",
+			name:     "a dispatch:// reference stays",
+			observed: "Matched dispatch://RESK-1/spec line by line.",
+			want:     "Matched dispatch://RESK-1/spec line by line.",
 		},
 		{
-			name:     "a dispatch:// reference",
+			name:     "a dispatch:// reference to a block drops for its #",
 			observed: "Matched dispatch://RESK-1/spec#b-r1 line by line.",
 			want:     "Matched … line by line.",
 		},
 		{
-			name:     "a dashboard URL",
+			name:     "a dashboard URL stays",
 			observed: "Read https://dispatch.example/issues/RESK-1/spec twice.",
-			want:     "Read … twice.",
+			want:     "Read https://dispatch.example/issues/RESK-1/spec twice.",
 		},
 		{
-			name:     "an issue key in lower case inside a branch name",
-			observed: "The branch fix/resk-1-lines builds clean.",
-			want:     "The branch … builds clean.",
+			name:     "a mention drops, so the line notifies nobody",
+			observed: "Asked @alice and @acme/reviewers to look.",
+			want:     "Asked … and … to look.",
+		},
+		{
+			name:     "a reference to a pull request drops, so the line links none",
+			observed: "Fixed by #12 and acme/widgets#13 today.",
+			want:     "Fixed by … and … today.",
 		},
 		{
 			name:     "the cut comes after the drop",
-			observed: "RESK-1 ACME-2 ACME-3 RESK-4 " + long,
+			observed: "@alice #12 *bold* depends_on " + long,
 			want:     "… The rig drove the command against a local Dispatch and the refusal named the…",
 		},
 		{
-			name:     "a reading of nothing but issue keys and links",
-			observed: "RESK-1 dispatch://RESK-1/spec ACME-2",
+			name:     "a reading of nothing but mentions and references",
+			observed: "@alice #12 dispatch://RESK-1/spec#b-r1",
 			want:     "The reading holds only words this line leaves out.",
 		},
 		{
@@ -97,9 +84,9 @@ func TestThePullRequestLineDropsPrivateReferencesFromTheReading(t *testing.T) {
 			want:     "curl dispatch.internal.example/api/v1 answered 200.",
 		},
 		{
-			name:     "this Dispatch's own host written without a scheme",
+			name:     "this Dispatch's own host stays",
 			observed: "Opened dispatch.example/projects/RESK/documents/notes again.",
-			want:     "Opened … again.",
+			want:     "Opened dispatch.example/projects/RESK/documents/notes again.",
 		},
 		{
 			name:     "a host ending in .internal stays",
@@ -142,21 +129,14 @@ func TestThePullRequestLineDropsPrivateReferencesFromTheReading(t *testing.T) {
 			want:     "… and … stay.",
 		},
 		{
-			name:     "a cut that would leave an issue key keeps nothing, and says so",
-			observed: strings.Repeat("/", 73) + "ACME-12xyz tail words",
-			want:     "The reading holds only words this line leaves out.",
-		},
-		{
-			name:     "a cut inside a word that names no project",
+			name:     "a cut inside a word",
 			observed: strings.Repeat("/", 73) + "abcdefgh tail words",
 			want:     strings.Repeat("/", 73) + "abcdefg…",
-			control:  true,
 		},
 		{
 			name:     "the word internal and a path under internal/ stay",
 			observed: "The .internal suffix and internal/dispatch/api stay.",
 			want:     "The .internal suffix and internal/dispatch/api stay.",
-			control:  true,
 		},
 		{
 			name:     "an issue key behind an inline link or an HTML tag",
@@ -192,18 +172,11 @@ func TestThePullRequestLineDropsPrivateReferencesFromTheReading(t *testing.T) {
 			name:     "plain words and plain punctuation stay",
 			observed: "Plain words, f(x), a/b; it's \"quoted\": done? yes!",
 			want:     "Plain words, f(x), a/b; it's \"quoted\": done? yes!",
-			control:  true,
 		},
 		{
 			name:     "a word that holds + stays, so a diff count keeps its additions",
 			observed: "Diff: one file, +5 -9, a+b.",
 			want:     "Diff: one file, +5 -9, a+b.",
-			control:  true,
-		},
-		{
-			name:     "an issue key beside a + still drops",
-			observed: "+ACME-12 and ACME-12+ ran, ACME-1+2 too.",
-			want:     "… and … ran, … too.",
 		},
 		{
 			name:     "an issue key with an invisible character that is no format character",
@@ -219,19 +192,16 @@ func TestThePullRequestLineDropsPrivateReferencesFromTheReading(t *testing.T) {
 			name:     "a public host written without a scheme stays",
 			observed: "github.com/acme/widgets/pull/7 merged cleanly.",
 			want:     "github.com/acme/widgets/pull/7 merged cleanly.",
-			control:  true,
 		},
 		{
 			name:     "hyphenated words whose first part names no project stay",
 			observed: "UTF-8 output, SHA-256 digests, x86-64 builds and TEST-1 all match.",
 			want:     "UTF-8 output, SHA-256 digests, x86-64 builds and TEST-1 all match.",
-			control:  true,
 		},
 		{
 			name:     "a project's name followed by a version stays",
 			observed: "kernel-6.8 and KERNEL-6.8 both boot.",
 			want:     "kernel-6.8 and KERNEL-6.8 both boot.",
-			control:  true,
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -242,39 +212,6 @@ func TestThePullRequestLineDropsPrivateReferencesFromTheReading(t *testing.T) {
 			line := decodeBody[recordedResult](t, recorded).Line
 			want := "- Check k1 (before_merge): pass at " + headCommit + ", recorded by implementer. " + row.want
 			if line != want {
-				t.Fatalf("line = %q, want %q", line, want)
-			}
-			if !row.control {
-				requireNoPrivateReference(t, line)
-			}
-		})
-	}
-}
-
-// If this test fails because it is brittle, delete it.
-func TestAResultLineDropsAWordHoldingAServedOrFormerHost(t *testing.T) {
-	t.Parallel()
-	handler, _, _ := newTestServer(t, testServerOptions{
-		servedOrigins: []string{"https://b.example.test"}, formerOrigins: []string{"https://old.example.test"},
-	})
-	issue := createInteractionIssue(t, handler, "RESK", "Line", "A spec\n")
-	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", twoChecks)
-
-	for _, row := range []struct{ name, observed, want string }{
-		{"the canonical address's host", "Opened dispatch.example/runs/7 again.", "Opened … again."},
-		{"a served address's host", "Opened b.example.test/runs/7 again.", "Opened … again."},
-		{"a served address's host in upper case", "Opened B.EXAMPLE.TEST/runs/7 again.", "Opened … again."},
-		{"a former address's host", "Opened old.example.test/runs/7 again.", "Opened … again."},
-		{"a former address's host in mixed case", "Opened Old.Example.Test/runs/7 again.", "Opened … again."},
-		{"a host that is no address of this Dispatch", "Opened other.example.test/runs/7 again.", "Opened other.example.test/runs/7 again."},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			recorded := recordResult(t, handler, issue.Key, resultBody("k1", "pass", headCommit, map[string]any{"observed": row.observed}))
-			if recorded.Code != http.StatusCreated {
-				t.Fatalf("record a result: status=%d body=%s", recorded.Code, recorded.Body.String())
-			}
-			line := decodeBody[recordedResult](t, recorded).Line
-			if want := "- Check k1 (before_merge): pass at " + headCommit + ", recorded by implementer. " + row.want; line != want {
 				t.Fatalf("line = %q, want %q", line, want)
 			}
 		})
@@ -301,7 +238,6 @@ func TestThePullRequestLineCarriesNoRunAndNoNegativeControl(t *testing.T) {
 	if want := "- Check k1 (before_merge): pass at " + headCommit + ", recorded by implementer. ok"; line != want {
 		t.Fatalf("line = %q, want %q", line, want)
 	}
-	requireNoPrivateReference(t, line)
 }
 
 type resultDryRun struct {
@@ -328,11 +264,10 @@ func TestAResultsDryRunAnswersTheLineAndRecordsNothing(t *testing.T) {
 		t.Fatalf("dry-run a result: status=%d body=%s, want 200", dry.Code, dry.Body.String())
 	}
 	line := decodeBody[resultDryRun](t, dry).Line
-	want := "- Check k1 (before_merge): pass at " + headCommit + ", recorded by implementer. … open-items v14 lists every row."
+	want := "- Check k1 (before_merge): pass at " + headCommit + ", recorded by implementer. RESK-1's open-items v14 lists every row."
 	if line != want {
 		t.Fatalf("the dry run's line = %q, want %q", line, want)
 	}
-	requireNoPrivateReference(t, line)
 	if results := checkOf(t, readResults(t, handler, issue.Key), "k1").Results; len(results) != 0 {
 		t.Fatalf("the dry run recorded %+v, want nothing", results)
 	}
@@ -368,32 +303,32 @@ func TestAResultsDryRunAnswersTheLineAndRecordsNothing(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-func TestTheCIPullRequestLineDropsIssueKeysFromTheChecksWords(t *testing.T) {
+func TestTheCIPullRequestLineKeepsPlainWordsOfTheChecksWords(t *testing.T) {
 	t.Parallel()
 	handler, database, rig, _ := resultsGitHubCI(t)
 	issue := issueInRepository(t, handler, "RESCQ", "acme/widgets", "CI line")
 	words := "logs.example-tailnet.ts.net/runs shows " + issue.Key + "'s build passing at the head."
+	written := "https://" + words + " @alice"
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
-		":::check{#c1 "+ciCheckKept+"}\n"+words+"\n:::\n")
+		":::check{#c1 "+ciCheckKept+"}\n"+written+"\n:::\n")
 	writeHead(t, database, "acme/widgets", 7, headCommit, "open", issue.Key)
 	deliverCIRuns(t, rig, "acme/widgets", headCommit, []map[string]any{completedRun(31, ciCheckRun, "success")})
 
 	check := checkOf(t, readResults(t, handler, issue.Key), "c1")
-	if check.Text != words {
-		t.Fatalf("c1's text = %q, want its words whole, %q", check.Text, words)
+	if want := words + " @alice"; check.Text != want {
+		t.Fatalf("c1's text = %q, want its words with no URL scheme, %q", check.Text, want)
 	}
 	if check.CI == nil {
 		t.Fatalf("c1 carries no ci")
 	}
-	want := "- Check c1 (before_merge): pass at " + headCommit + ", from CI run " + ciCheckRun + ". logs.example-tailnet.ts.net/runs shows … build passing at the head."
+	want := "- Check c1 (before_merge): pass at " + headCommit + ", from CI run " + ciCheckRun + ". " + words + " …"
 	if check.CI.Line != want {
 		t.Fatalf("c1's pull-request line = %q, want %q", check.CI.Line, want)
 	}
-	requireNoPrivateReference(t, check.CI.Line)
 }
 
 // If this test fails because it is brittle, delete it.
-func TestTheCIPullRequestLineDropsIssueKeysFromTheRunName(t *testing.T) {
+func TestTheCIPullRequestLineNamesARunWithAnIssueKeyInIt(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "RESCQ", "CI run name", "A spec\n")
@@ -408,8 +343,8 @@ func TestTheCIPullRequestLineDropsIssueKeysFromTheRunName(t *testing.T) {
 
 	read := readResults(t, handler, issue.Key)
 	for _, want := range []struct{ check, line string }{
-		{"c1", "- Check c1 (before_merge): the CI run the check names has no result (no_head)"},
-		{"c2", "- Check c2 (before_merge): the CI run the check names has no result (no_head)"},
+		{"c1", "- Check c1 (before_merge): CI run e2e " + issue.Key + " has no result (no_head)"},
+		{"c2", "- Check c2 (before_merge): CI run " + issue.Key + " has no result (no_head)"},
 		{"c3", "- Check c3 (before_merge): the CI run the check names has no result (no_head)"},
 		{"c4", "- Check c4 (before_merge): the CI run the check names has no result (no_head)"},
 		{"c5", "- Check c5 (before_merge): CI run e2e build has no result (no_head)"},
@@ -423,7 +358,6 @@ func TestTheCIPullRequestLineDropsIssueKeysFromTheRunName(t *testing.T) {
 		if check.CI.Line != want.line {
 			t.Errorf("%s's pull-request line = %q, want %q", want.check, check.CI.Line, want.line)
 		}
-		requireNoPrivateReference(t, check.CI.Line)
 	}
 }
 
@@ -454,27 +388,26 @@ func TestTheCIVerdictLineNamesTheRunOnlyWhenItKeepsEveryWordOfIt(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestTheLineStopsJudgingOnceItsKeptTextPassesTheCut(t *testing.T) {
 	t.Parallel()
-	words := lineWordsFor([]string{"ACME"}, testOrigins)
-	lineOf := func(body string, budget int) string { return words.cut(words.keepThrough(body, budget)) }
+	words := plainLineWords
+	lineOf := func(body string, budget int) string { return lineCut(words.keepThrough(body, budget)) }
 	for _, row := range []struct{ name, body string }{
 		{
-			name: "private words just past the cut",
-			body: strings.Repeat("abcd ", 17) + "ACME-12 dispatch.example/x efgh",
+			name: "dropped words just past the cut",
+			body: strings.Repeat("abcd ", 17) + "@alice depends_on efgh",
 		},
 		{
 			name: "dropped words before the cut, so later words move in",
-			body: "ACME-1 dispatch://ACME-2/spec dispatch.example. ab " + strings.Repeat("abcd ", 20) + "ACME-3",
+			body: "@alice #12 depends_on ab " + strings.Repeat("abcd ", 20) + "#13",
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			whole := words.cut(words.keep(row.body))
+			whole := lineCut(wholeTextKept(words.drops, row.body))
 			if got := lineOf(row.body, checkResultReadingRunes); got != whole {
 				t.Fatalf("the line from the shortened reading = %q, want the whole reading's %q", got, whole)
 			}
 			if early := lineOf(row.body, checkResultReadingRunes-2); early == whole {
 				t.Fatalf("a stop one word too early gave the whole reading's line %q: the comparison cannot fail", early)
 			}
-			requireNoPrivateReference(t, whole)
 		})
 	}
 }
@@ -504,7 +437,7 @@ const unicodePlanes = (unicode.MaxRune + 1) >> 16
 // If this test fails because it is brittle, delete it.
 func TestEveryRuneOutsidePlainWordsDropsAKeyFormingWord(t *testing.T) {
 	t.Parallel()
-	words := lineWordsFor([]string{"ACME"}, testOrigins)
+	words := plainLineWords
 	widened := words
 	widened.punctuation += "\u200b"
 	var rule, control [unicodePlanes][]string
@@ -574,7 +507,7 @@ func TestALineKeepsAPublicHostWithNoSchemeAsTheParseLeavesIt(t *testing.T) {
 			{"recorded", "unparsed", recordedLine(host.text), recordedPrefix + host.text},
 			{"recorded", "parsed", recordedLine(check.Text), recordedPrefix + host.parsed},
 			{"CI", "parsed", check.CI.Line, ciPrefix + host.parsed},
-			{"CI", "unparsed", ciVerdictLine(raw, ciCheckRun, "pass", headCommit, lineWordsFor(nil, testOrigins)), ciPrefix + host.text},
+			{"CI", "unparsed", ciVerdictLine(raw, ciCheckRun, "pass", headCommit, plainLineWords), ciPrefix + host.text},
 		} {
 			t.Logf("%s | %s line | %s -> %q", host.name, pairing.line, pairing.parse, pairing.got)
 			if pairing.got != pairing.want {
@@ -591,7 +524,7 @@ var earlyStopTokens = []string{
 	strings.Repeat("q", 75) + "ACME-12xyz", "ACME-12xyz",
 	"ACME-12", "acme-3", "(ACME-4)", "dispatch://x/y", "https://dispatch.example/a", "dispatch.example",
 	"vm-1.c.proj-1.internal", "vm.internal.", "box.example-tailnet.ts.net", "a->b", "Vec<u8>", "[ACME](#)-12",
-	"ACME<!--", "-->-12", "**ACME**-12", "ACME\u034f-12", "ACME&#45;12", "\xff\xfe", "\xff",
+	"ACME<!--", "-->-12", "**ACME**-12", "ACME\u034f-12", "ACME&#45;12", "@alice", "#12", "\xff\xfe", "\xff",
 	"…",
 }
 
@@ -635,7 +568,7 @@ const earlyStopShards = 250
 // If this test fails because it is brittle, delete it.
 func TestTheEarlyStopPrintsWhatWholeTextJudgingPrints(t *testing.T) {
 	t.Parallel()
-	words := lineWordsFor([]string{"ACME", "RESK"}, testOrigins)
+	words := plainLineWords
 	for _, separator := range earlyStopSeparators {
 		if separator == "" || strings.ContainsFunc(separator, func(r rune) bool { return !unicode.IsSpace(r) }) {
 			t.Fatalf("the separator %q is not blanks alone, so a body's words need not be its tokens", separator)
@@ -678,7 +611,7 @@ func TestTheEarlyStopPrintsWhatWholeTextJudgingPrints(t *testing.T) {
 				for range min(perShard, earlyStopBodies-shard*perShard) {
 					body := earlyStopBody(r)
 					wholeKept := wholeTextKept(judged, body)
-					whole := words.cut(wholeKept)
+					whole := lineCut(wholeKept)
 					stoppedKept := words.keepThrough(body, checkResultReadingRunes)
 					if stoppedKept != wholeKept {
 						stopped.Add(1)
@@ -686,12 +619,12 @@ func TestTheEarlyStopPrintsWhatWholeTextJudgingPrints(t *testing.T) {
 					if utf8.RuneCountInString(wholeKept) > checkResultReadingRunes {
 						cut.Add(1)
 					}
-					if got := words.cut(stoppedKept); got != whole {
+					if got := lineCut(stoppedKept); got != whole {
 						if mismatches.Add(1) <= 3 {
 							t.Errorf("for %q the early stop prints %q, judging the whole text prints %q", body, got, whole)
 						}
 					}
-					if words.cut(words.keepThrough(body, checkResultReadingRunes-1)) != whole {
+					if lineCut(words.keepThrough(body, checkResultReadingRunes-1)) != whole {
 						controlMismatches.Add(1)
 					}
 				}
@@ -711,12 +644,11 @@ func TestTheEarlyStopPrintsWhatWholeTextJudgingPrints(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestTheCILineEndsAtTheRunWhenTheCutKeepsNothing(t *testing.T) {
 	t.Parallel()
-	words := lineWordsFor([]string{"ACME"}, testOrigins)
+	words := plainLineWords
 	prefix := "- Check c1 (before_merge): pass at " + headCommit + ", from CI run " + ciCheckRun + "."
 	for _, row := range []struct{ name, text, want string }{
-		{"a cut that would leave an issue key", strings.Repeat("/", 73) + "ACME-12xyz tail words", prefix},
-		{"only dropped words", "ACME-12 dispatch-* depends_on", prefix},
-		{"a cut inside a word that names no project", strings.Repeat("/", 73) + "abcdefgh tail words",
+		{"only dropped words", "@alice dispatch-* depends_on", prefix},
+		{"a cut inside a word", strings.Repeat("/", 73) + "abcdefgh tail words",
 			prefix + " " + strings.Repeat("/", 73) + "abcdefg…"},
 	} {
 		check := displaymodel.CheckBlock{BlockID: "c1", When: "before_merge", Text: row.text}
@@ -729,7 +661,7 @@ func TestTheCILineEndsAtTheRunWhenTheCutKeepsNothing(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestResultLinesMarkDroppedWordRuns(t *testing.T) {
 	t.Parallel()
-	words := lineWordsFor([]string{"ACME"}, testOrigins)
+	words := plainLineWords
 	for _, row := range []struct{ name, reading, want string }{
 		{
 			"separate dropped runs",
@@ -747,7 +679,7 @@ func TestResultLinesMarkDroppedWordRuns(t *testing.T) {
 			strings.Repeat("a", 70) + " title, …",
 		},
 		{
-			"a mark survives re-keeping the cut",
+			"a mark before the cut stays",
 			"dispatch-* " + strings.Repeat("a", 70) + " title, paths",
 			"… " + strings.Repeat("a", 70) + " title,…",
 		},
@@ -762,9 +694,9 @@ func TestResultLinesMarkDroppedWordRuns(t *testing.T) {
 			"… " + strings.Repeat("a", 78) + "…",
 		},
 		{
-			"an issue key drops and a host below .internal. stays",
+			"an issue key and a host below .internal. stay",
 			"ACME-12 ran on dispatch.internal.example and passed.",
-			"… ran on dispatch.internal.example and passed.",
+			"ACME-12 ran on dispatch.internal.example and passed.",
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -791,9 +723,6 @@ func TestResultLinesMarkDroppedWordRuns(t *testing.T) {
 			ci := ciVerdictLine(ciCheck, "checks", "pass", headCommit, words)
 			if ci != ciWant {
 				t.Errorf("CI line = %q, want %q", ci, ciWant)
-			}
-			for _, line := range []string{recorded, ci} {
-				requireNoPrivateReference(t, line)
 			}
 		})
 	}

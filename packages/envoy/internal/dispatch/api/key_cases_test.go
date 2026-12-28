@@ -10,8 +10,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // If this test fails because it is brittle, delete it.
@@ -26,7 +24,6 @@ func TestEveryRouteThatReadsAKeyReadsTheKeyCasesByOneRule(t *testing.T) {
 		IssueKey   bool     `json:"issue_key"`
 		ProjectKey bool     `json:"project_key"`
 		AsWord     []string `json:"as_word"`
-		ResultWord bool     `json:"result_word"`
 	}
 	if err := json.Unmarshal(raw, &cases); err != nil || len(cases) == 0 {
 		t.Fatalf("read %d key cases: %v", len(cases), err)
@@ -34,7 +31,6 @@ func TestEveryRouteThatReadsAKeyReadsTheKeyCasesByOneRule(t *testing.T) {
 	handler, database := newTestHandlerWithStore(t)
 	const project = "KEYCASE"
 	createSuggestionProject(t, handler, project)
-	words := lineWordsFor([]string{"INFRA", "CORE"}, text.Origins{})
 	titleKeys := `select coalesce((select array_agg(m[1] order by n)
 	                 from regexp_matches($1::text, '` + duplicateTitleKeyPattern + `', 'g') with ordinality r(m, n)), '{}'),
 	              ` + duplicateNamesAnotherIssue("$1::text") + `
@@ -118,10 +114,6 @@ func TestEveryRouteThatReadsAKeyReadsTheKeyCasesByOneRule(t *testing.T) {
 			if namesAnother != (len(c.AsWord) > 0) {
 				t.Errorf("duplicateNamesAnotherIssue of the title %q against a candidate titled for ZZ-9 = %t, want %t, as_word being %q",
 					c.Input, namesAnother, len(c.AsWord) > 0, c.AsWord)
-			}
-
-			if dropped := words.keep(c.Input) != c.Input; dropped != c.ResultWord {
-				t.Errorf("a result line keeps %q of %q: it drops the input %t, want result_word %t", words.keep(c.Input), c.Input, dropped, c.ResultWord)
 			}
 		})
 	}

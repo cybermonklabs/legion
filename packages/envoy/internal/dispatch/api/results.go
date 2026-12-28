@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"math"
 	"net/http"
 	"regexp"
 	"slices"
@@ -16,7 +15,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"golang.org/x/text/unicode/norm"
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/githubrate"
@@ -108,7 +106,6 @@ type resultRequest struct {
 	actor          model.Actor
 	check          resolvedCheck
 	repo           *string
-	words          lineWords
 	waitedForIndex bool
 }
 
@@ -142,7 +139,7 @@ func (s *server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 	s.storeDisplayTrees(r.Context(), written.result.ID, written.result.Observed)
 	notice, notTaken := s.answerRole(request.issueKey, request.input.Role, written.role, written.result.Session)
 	WriteJSON(w, http.StatusCreated, checkResultRecorded{
-		Line:         checkResultLine(written.check, written.result, request.words),
+		Line:         checkResultLine(written.check, written.result, plainLineWords),
 		Result:       written.result,
 		RoleNotice:   notice,
 		RoleNotTaken: notTaken,
@@ -228,7 +225,7 @@ func (s *server) dryRunCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 	}
 	WriteJSON(w, http.StatusOK, checkResultDryRun{Line: checkResultLine(request.check, displaymodel.CheckResult{
 		Role: role.role, Observed: request.input.Observed, CommitSHA: request.input.Commit, Verdict: request.input.Verdict,
-	}, request.words)})
+	}, plainLineWords)})
 }
 
 func (s *server) refreshResultPreview(ctx context.Context, request *resultRequest) error {
@@ -295,11 +292,6 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 		repo: checkRepo, waitedForIndex: waitedForIndex,
 	}
 	request.check.checkResolution, err = s.resolveResultRequestCommit(r.Context(), &request, check.checkResolution)
-	if err != nil {
-		return refused(err)
-	}
-
-	request.words, err = s.readLineWords(r.Context(), pool)
 	if err != nil {
 		return refused(err)
 	}
@@ -1061,43 +1053,40 @@ func blockWords(node *pmdoc.Node) string {
 			return true
 		}
 		for _, word := range strings.Fields(child.Text) {
-			if holdsURL(word) {
-				continue
+			if word = withoutURLSchemes(word); word != "" {
+				words = append(words, word)
 			}
-			words = append(words, word)
 		}
 		return true
 	})
 	return strings.Join(words, " ")
 }
 
-func holdsURL(word string) bool {
-	if !holdsLink(word) {
-		return false
-	}
+var urlScheme = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://`)
+
+func withoutURLSchemes(word string) string {
 	const scheme = "dispatch://"
 	if strings.Trim(word, "\"'()[]{}<>`,.;!?") == scheme {
-		return false
+		return word
 	}
+	var kept strings.Builder
 	at := 0
 	for _, span := range text.DispatchSpans(word) {
-		if holdsLink(word[at:span[0]]) || holdsLink(word[span[0]+len(scheme):span[1]]) {
-			return true
-		}
+		address := span[0] + len(scheme)
+		kept.WriteString(urlScheme.ReplaceAllString(word[at:span[0]], ""))
+		kept.WriteString(word[span[0]:address])
+		kept.WriteString(urlScheme.ReplaceAllString(word[address:span[1]], ""))
 		at = span[1]
 	}
-	return holdsLink(word[at:])
-}
-
-func holdsLink(word string) bool {
-	return strings.Contains(word, "://")
+	kept.WriteString(urlScheme.ReplaceAllString(word[at:], ""))
+	return kept.String()
 }
 
 type lineWords struct {
-	issueKey    *regexp.Regexp
-	hosts       []string
 	punctuation string
 }
+
+var plainLineWords = lineWords{punctuation: plainPunctuation}
 
 const plainPunctuation = `.,;:!?'"-+()/`
 
@@ -1112,53 +1101,11 @@ func plainWord(word, punctuation string) bool {
 	return true
 }
 
-func (s *server) readLineWords(ctx context.Context, q queryer) (lineWords, error) {
-	rows, err := q.Query(ctx, `select key from projects`)
-	if err != nil {
-		return lineWords{}, err
-	}
-	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return lineWords{}, err
-	}
-	return lineWordsFor(keys, s.deps.Origins), nil
-}
-
-func lineWordsFor(keys []string, origins text.Origins) lineWords {
-	words := lineWords{punctuation: plainPunctuation, hosts: origins.Hosts()}
-	if len(keys) == 0 {
-		return words
-	}
-	quoted := make([]string, len(keys))
-	for index, key := range keys {
-		quoted[index] = regexp.QuoteMeta(key)
-	}
-	words.issueKey = regexp.MustCompile(`(?i)(?:^|[^\p{L}\p{N}])(?:` + strings.Join(quoted, "|") +
-		`)-` + text.IssueNumberShape + `(?:$|[^\p{L}\p{N}.]|\.(?:$|[^0-9]))`)
-	return words
-}
-
 func (w lineWords) drops(word string) bool {
-	return !plainWord(word, w.punctuation) || w.holds(word) || w.holds(norm.NFKC.String(word))
-}
-
-func (w lineWords) holds(word string) bool {
-	return holdsLink(word) || w.holdsHost(word) || (w.issueKey != nil && w.issueKey.MatchString(word))
-}
-
-func (w lineWords) holdsHost(word string) bool {
-	if len(w.hosts) == 0 {
-		return false
-	}
-	lower := strings.ToLower(word)
-	return slices.ContainsFunc(w.hosts, func(host string) bool { return host != "" && strings.Contains(lower, host) })
+	return !plainWord(word, w.punctuation)
 }
 
 const lineMark = "…"
-
-func (w lineWords) keep(text string) string {
-	return w.keepThrough(text, math.MaxInt)
-}
 
 func (w lineWords) keepThrough(text string, budget int) string {
 	var kept strings.Builder
@@ -1208,14 +1155,14 @@ func checkResultLine(check resolvedCheck, result displaymodel.CheckResult, words
 	if strings.TrimSpace(result.Observed) == "" {
 		return line + " The role recorded no reading."
 	}
-	tail := words.cut(words.keepThrough(result.Observed, checkResultReadingRunes))
+	tail := lineCut(words.keepThrough(result.Observed, checkResultReadingRunes))
 	if tail == "" {
 		return line + " The reading holds only words this line leaves out."
 	}
 	return line + " " + tail
 }
 
-func (w lineWords) cut(kept string) string {
+func lineCut(kept string) string {
 	head, cut := text.HeadWords(kept, checkResultReadingRunes)
 	if !cut {
 		if head == "" || head == lineMark {
@@ -1225,10 +1172,6 @@ func (w lineWords) cut(kept string) string {
 	}
 	if head == lineMark {
 		head = text.HeadRunes(kept, checkResultReadingRunes)
-	}
-	head = w.keep(head)
-	if head == "" || head == lineMark {
-		return ""
 	}
 	if !strings.HasSuffix(head, lineMark) {
 		return head + lineMark

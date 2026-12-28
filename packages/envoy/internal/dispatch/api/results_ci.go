@@ -109,19 +109,6 @@ func (g *ciGate) noteAbsent(check string, ciOK bool) {
 	g.ciOKAbsent[check] = ciOK && (!seen || prior)
 }
 
-func (s *server) readLineWordsAndCIServing(ctx context.Context) (lineWords, bool, error) {
-	if !s.deps.StagedCI {
-		words, err := s.readLineWords(ctx, s.deps.Store.Pool)
-		return words, true, err
-	}
-	var keys []string
-	var event bool
-	if err := s.deps.Store.Pool.QueryRow(ctx, `select array(select key from projects), `+cievents.ServingSelect).Scan(&keys, &event); err != nil {
-		return lineWords{}, false, fmt.Errorf("read the CI serving mode: %w", err)
-	}
-	return lineWordsFor(keys, s.deps.Origins), event, nil
-}
-
 func (d Deps) eventCIServing(ctx context.Context) (bool, error) {
 	if !d.StagedCI {
 		return true, nil
@@ -209,9 +196,10 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 			}
 		}
 	}
-	words, event, err := s.readLineWordsAndCIServing(ctx)
+	words := plainLineWords
+	event, err := s.deps.eventCIServing(ctx)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("read the CI serving mode: %w", err)
 	}
 	if windowEvent, ok := mergebot.WindowCIServingOf(ctx); gate != nil && ok && windowEvent != event {
 		return nil, errors.New("the CI serving mode changed after the merge window read the head")
@@ -1152,7 +1140,7 @@ func ciRunOfLine(name string, words lineWords) string {
 
 func ciVerdictLine(check displaymodel.CheckBlock, name, verdict, sha string, words lineWords) string {
 	line := fmt.Sprintf("- Check %s (%s): %s at %s, from %s.", check.BlockID, check.When, verdict, sha, ciRunOfLine(name, words))
-	tail := words.cut(words.keepThrough(check.Text, checkResultReadingRunes))
+	tail := lineCut(words.keepThrough(check.Text, checkResultReadingRunes))
 	if tail == "" {
 		return line
 	}
