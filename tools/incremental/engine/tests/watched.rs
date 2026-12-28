@@ -201,6 +201,7 @@ fn each_record_says_what_is_never_compared() {
     for unit in ["one", "runs_nothing"] {
         let never = project.records(unit)[0]["never_compared"].to_string();
         assert!(never.contains("permission bits other than execute"), "{unit}: {never}");
+        assert!(never.contains("an edit of an output while its own unit runs"), "{unit}: {never}");
         assert_eq!(never.contains("random numbers"), unit == "one", "only the recorder speaks of those: {never}");
     }
 }

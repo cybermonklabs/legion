@@ -5,6 +5,7 @@ mod common;
 
 use common::*;
 use incremental::Result;
+use incremental::clock::settle;
 use incremental::drive::{End, drive, rerun};
 use incremental::engine::Engine;
 use incremental::message::{
@@ -753,6 +754,7 @@ fn a_unit_that_a_check_runs_beside_what_it_needs() {
                 _ => asked.push(Asked::Alone(Question::Output("a".to_owned(), "text".to_owned()))),
             }
             self.events.push_back(Event::Done(id));
+            settle(&[self.scratch.path(&format!("{name}.out"))]);
             Ok(Some(Event::Ran(with_path(done(&name, asked), "text", &format!("{name}.out")))))
         }
         fn restart(&mut self) -> Result<()> {
@@ -1661,6 +1663,7 @@ fn a_warm_process_that_shares_what_it_read_at_its_start_without_the_answer() {
                 let mut ran = done(name, Vec::new());
                 ran.shared.push("process 1".to_owned());
                 scratch.write(&format!("{name}.out"), &warm);
+                settle(&[scratch.path(&format!("{name}.out"))]);
                 with_path(ran, "text", &format!("{name}.out"))
             };
             engine.hear(Event::Ran(shares("a"))).unwrap();
@@ -1679,6 +1682,41 @@ fn a_warm_process_that_shares_what_it_read_at_its_start_without_the_answer() {
             let records = scratch.store().records("b").to_vec();
             let Complete::No(why) = &records[0].complete else { panic!("{what}: {:?}", records[0].complete) };
             assert!(why.contains(r#"{"file":"conf"} is shared without the answer"#), "{what}: {why}");
+        }
+    }
+}
+
+/// The unit wrote its output and its `ran` line, which got its time when it came. Before the engine takes that line, somebody
+/// edits the output. The control edits it after the engine took the line.
+#[test]
+fn an_output_that_changed_after_its_unit_ended_and_before_the_engine_took_the_line() {
+    for (what, early) in [("edited before the engine takes the line", true), ("control: edited after it", false)] {
+        let scratch = Scratch::new();
+        let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), |name| done(name, Vec::new()));
+        {
+            let mut engine = scratch.engine(&mut plugin);
+            engine.hold(&[unit("u")]).unwrap();
+            scratch.write("out", "made");
+            let mut ran = with_path(done("u", Vec::new()), "text", "out");
+            settle(&[scratch.path("out")]);
+            ran.said_at = Some(engine.clock().take(ran.outputs.values()));
+            later();
+            if early {
+                scratch.write("out", "edited");
+            }
+            engine.hear(Event::Ran(ran)).unwrap();
+            if !early {
+                scratch.write("out", "edited");
+            }
+            engine.finish_all().unwrap();
+        }
+        later();
+        let ends = scratch.drive(&mut plugin);
+        let (end, out) = (&ends["u"], scratch.read("out"));
+        if early {
+            assert!(matches!(end, End::Ran(..)), "{what}: {end:?}, out is {out:?}");
+        } else {
+            assert_eq!((end, out.as_str()), (&RESTORED, "made"), "{what}");
         }
     }
 }

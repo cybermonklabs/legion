@@ -2,7 +2,7 @@
 
 use incremental::drive::{End, Now, drive, rerun, status};
 use incremental::engine::Engine;
-use incremental::kit::{change_what_the_plug_in_read, in_another_place};
+use incremental::kit::{change_what_the_plug_in_read, in_another_place, unwaited};
 use incremental::message::{Answer, Observer, Question, Why};
 use incremental::plugin::{Plugin, Program};
 use incremental::start::{PLUG_IN, Plain, Start, Watch, never_compared, recorder};
@@ -170,6 +170,7 @@ fn run(options: &Options) -> Result<bool> {
     let mut plugin = start(options, &world, &mut store)?;
     let mut engine = Engine::new(world, store, Some(&mut plugin), options.maker.clone())?;
     let ends = drive(&mut engine, &options.units, options.jobs)?;
+    tell_clocks(&engine);
     drop(engine);
     plugin.end()?;
     report(&ends);
@@ -288,14 +289,23 @@ fn check(options: &Options) -> Result<bool> {
         let one = json!({"unit": one.unit, "kept": one.kept, "now": one.now, "failed": one.failed, "new": one.new});
         println!("{one}");
     }
+    let (looked, unwaited) = unwaited(&mut engine, &options.units)?;
+    for (unit, why) in &unwaited {
+        println!("{}", json!({"unit": unit, "unwaited": why}));
+    }
+    tell_clocks(&engine);
     drop(engine);
     plugin.end()?;
-    if answers + units == 0 {
-        return Err(Error::new("nothing was checked: the store has no kept answer, and no unit that holds ran again"));
+    if answers + units + looked == 0 {
+        return Err(Error::new(
+            "nothing was checked: the store has no kept answer and no record, and no unit that holds ran again",
+        ));
     }
     eprintln!("{answers} kept answers were asked again, and {} differ", differences.len());
     eprintln!("{units} units that hold ran again, and {} gave something else", reruns.len());
-    Ok(differences.is_empty() && reruns.is_empty())
+    let what = "say that the plug-in did not wait for the clock after their last write before it said that they ended";
+    eprintln!("{looked} units have a record, and the newest records of {} of them {what}", unwaited.len());
+    Ok(differences.is_empty() && reruns.is_empty() && unwaited.is_empty())
 }
 
 fn show(options: &Options) -> Result<()> {
@@ -362,14 +372,28 @@ fn because(why: &Why) -> String {
 
 fn serve(options: &Options) -> Result<()> {
     let (world, mut store, _lock) = enter(options)?;
-    let (from, to) = (std::io::stdin().lock(), std::io::stdout().lock());
+    let (from, to) = (std::io::stdin(), std::io::stdout().lock());
     if options.plugin.is_empty() {
-        return host::serve(&mut Engine::new(world, store, None, options.maker.clone())?, from, to);
+        let mut engine = Engine::new(world, store, None, options.maker.clone())?;
+        let served = host::serve(&mut engine, from, to);
+        tell_clocks(&engine);
+        return served;
     }
     let mut plugin = start(options, &world, &mut store)?;
     let plugged: &mut dyn Plugin = &mut plugin;
-    host::serve(&mut Engine::new(world, store, Some(plugged), options.maker.clone())?, from, to)?;
+    let mut engine = Engine::new(world, store, Some(plugged), options.maker.clone())?;
+    let served = host::serve(&mut engine, from, to);
+    tell_clocks(&engine);
+    drop(engine);
+    served?;
     plugin.end()
+}
+
+/// Says once for each file system that held an output and whose clock does not serve that nothing there can be kept.
+fn tell_clocks(engine: &Engine) {
+    for why in engine.clocks() {
+        eprintln!("nothing here can be kept: {why}");
+    }
 }
 
 fn withdraw(options: &Options) -> Result<()> {

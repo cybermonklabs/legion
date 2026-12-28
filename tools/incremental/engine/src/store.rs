@@ -344,11 +344,14 @@ impl Store {
     }
 
     fn scratch(&self) -> Result<PathBuf> {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let number = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path = self.dir.join("scratch").join(format!("{}-{number}", *ENGINE));
+        let path = scratch_in(&self.clock_dir());
         remove(&path)?;
         Ok(path)
+    }
+
+    /// Where the store writes what it has not finished, and where [`moment_in`] can learn the time of its file system.
+    pub fn clock_dir(&self) -> PathBuf {
+        self.dir.join("scratch")
     }
 
     /// Waits until the file system gives another time than now, and gives that. What changed before has an earlier time.
@@ -367,11 +370,8 @@ impl Store {
 
     /// The time that the file system gives to a file that is written now.
     pub fn moment(&self) -> Result<SystemTime> {
-        let path = self.scratch()?;
-        fs::write(&path, b"now").on(path.display())?;
-        let time = fs::metadata(&path).and_then(|there| there.modified()).on(path.display())?;
-        remove(&path)?;
-        Ok(time)
+        let dir = self.clock_dir();
+        moment_in(&dir).on(dir.display())
     }
 
     /// The withdrawals as they are now. Only those that came since the last look are read, because none ever changes.
@@ -754,6 +754,23 @@ pub fn remove(path: &Path) -> Result<()> {
         Err(error) if error.kind() != ErrorKind::NotFound => Err(error).on(path.display()),
         _ => Ok(()),
     }
+}
+
+/// A path in this directory that no other one gets, in this process or another engine.
+fn scratch_in(dir: &Path) -> PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let number = NEXT.fetch_add(1, Ordering::Relaxed);
+    dir.join(format!("{}-{number}", *ENGINE))
+}
+
+/// The time that the file system of this directory gives to a file that is written now. What was written before has the same
+/// time or an earlier one, and what is written after it has the same time or a later one.
+pub fn moment_in(dir: &Path) -> io::Result<SystemTime> {
+    let path = scratch_in(dir);
+    fs::write(&path, b"now")?;
+    let time = fs::metadata(&path).and_then(|there| there.modified());
+    fs::remove_file(&path)?;
+    time
 }
 
 /// [`Store::write_whole`] with the directory of the notes of halves of a store.

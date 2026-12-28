@@ -2,6 +2,7 @@
 #![allow(missing_docs, dead_code)]
 
 use incremental::Result;
+use incremental::clock::{Clock, settle};
 use incremental::drive::{End, drive};
 use incremental::engine::Engine;
 use incremental::message::{
@@ -98,6 +99,8 @@ pub struct Closures<'a> {
     pub ended: Cell<u64>,
     /// The places that it names.
     pub places: BTreeMap<String, String>,
+    /// Where it takes the times of the file systems of the outputs when a unit ended, which the engine gives.
+    clock: Option<Clock>,
     events: VecDeque<Event>,
 }
 
@@ -120,6 +123,7 @@ impl<'a> Closures<'a> {
             started: RefCell::default(),
             ended: Cell::new(0),
             places: BTreeMap::new(),
+            clock: None,
             events: VecDeque::new(),
         }
     }
@@ -183,6 +187,11 @@ impl Plugin for Closures<'_> {
         let shares: Vec<Asked> = self.shared.iter().map(got).collect();
         for unit in units {
             let mut ran = (self.run)(&unit.unit);
+            // As a plug-in does: it waits until the clock moved after the unit's writes, and the line comes.
+            if let Some(clock) = &self.clock {
+                settle(&clock.paths(ran.outputs.values()));
+                ran.said_at = Some(clock.take(ran.outputs.values()));
+            }
             if !self.shared.is_empty() {
                 ran.shared.push(shared.clone());
             }
@@ -197,6 +206,10 @@ impl Plugin for Closures<'_> {
 
     fn event(&mut self, _: Option<Instant>) -> Result<Option<Event>> {
         Ok(self.events.pop_front())
+    }
+
+    fn clock(&mut self, clock: &Clock) {
+        self.clock = Some(clock.clone());
     }
 
     fn restart(&mut self) -> Result<()> {
@@ -281,6 +294,7 @@ pub fn done(unit: &str, asked: Vec<Asked>) -> Ran {
         complete: Complete::Yes,
         observed_by: Some(Observer::PlugIn),
         took_ms: 1,
+        said_at: None,
     }
 }
 

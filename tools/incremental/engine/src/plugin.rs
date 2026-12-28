@@ -1,5 +1,6 @@
 //! A plug-in, and the program that is one.
 
+use crate::clock::Clock;
 use crate::message::{
     Answer, Asked, Asker, Complete, Do, Full, Given, Handed, Named, Observer, Output, Part, Question, Ran, Reply,
     Request, SPEAKS,
@@ -7,11 +8,13 @@ use crate::message::{
 use crate::start::{ACCEPTED, PLUG_IN, Plain, Start, Started};
 use crate::world::Stamps;
 use crate::{Error, On, Result};
+use serde::de::DeserializeOwned;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 /// What the engine asks of a language. [`Program`] asks a program; a test or a tool in Rust can answer by itself.
@@ -41,6 +44,9 @@ pub trait Plugin {
     fn event(&mut self, until: Option<Instant>) -> Result<Option<Event>>;
     /// Ends all that runs. The plug-in is then as new.
     fn restart(&mut self) -> Result<()>;
+    /// Where it takes the times of the file systems of the outputs when a `ran` line comes ([`Ran::said_at`]). One that
+    /// takes none leaves that to the engine, which takes them when it hears of the end.
+    fn clock(&mut self, _clock: &Clock) {}
 }
 
 /// What a plug-in says of the units that run.
@@ -101,6 +107,7 @@ impl Names {
             complete: ran.complete,
             observed_by: ran.observed_by,
             took_ms: ran.took_ms,
+            said_at: ran.said_at,
         })
     }
 
@@ -144,6 +151,8 @@ pub struct Program {
     askers: bool,
     places: BTreeMap<String, String>,
     ended: u64,
+    /// Where the thread that reads its lines takes the times of each `ran` line.
+    clock: Arc<Mutex<Option<Clock>>>,
 }
 
 impl Program {
@@ -155,7 +164,8 @@ impl Program {
 
     /// The same, started in this way.
     pub fn start_with(mut starter: Box<dyn Start>, command: Vec<OsString>, root: PathBuf) -> Result<Self> {
-        let (process, to, from) = spawn(&mut *starter, &command, &root)?;
+        let clock = Arc::new(Mutex::new(None));
+        let (process, to, from) = spawn(&mut *starter, &command, &root, &clock)?;
         let name = command[0].display().to_string();
         let mut plugin = Self {
             command,
@@ -174,6 +184,7 @@ impl Program {
             askers: false,
             places: BTreeMap::new(),
             ended: 0,
+            clock,
         };
         plugin.greet()?;
         Ok(plugin)
@@ -419,7 +430,7 @@ impl Plugin for Program {
 
     fn restart(&mut self) -> Result<()> {
         self.process.kill();
-        let (process, to, from) = spawn(&mut *self.starter, &self.command, &self.root)?;
+        let (process, to, from) = spawn(&mut *self.starter, &self.command, &self.root, &self.clock)?;
         (self.process, self.to, self.from) = (process, Some(to), from);
         (self.events, self.open, self.said) = (VecDeque::new(), HashMap::new(), Names::default());
         let before = (self.name.clone(), self.version.clone(), self.places.clone());
@@ -430,36 +441,58 @@ impl Plugin for Program {
             Err(self.wrong("it is another version than when it started first, or its places are elsewhere"))
         }
     }
+
+    fn clock(&mut self, clock: &Clock) {
+        *self.clock.lock().unwrap_or_else(PoisonError::into_inner) = Some(clock.clone());
+    }
 }
 
 /// A program that runs, what goes to it, and what it says.
 type Running = (Box<dyn Started>, BufWriter<Box<dyn Write>>, Receiver<Result<Reply>>);
 
-fn spawn(starter: &mut dyn Start, command: &[OsString], root: &Path) -> Result<Running> {
+fn spawn(
+    starter: &mut dyn Start,
+    command: &[OsString],
+    root: &Path,
+    clock: &Arc<Mutex<Option<Clock>>>,
+) -> Result<Running> {
     let [program, ..] = command else {
         return Err(Error::new("no plug-in is given: put its command after --"));
     };
     let mut process = starter.start(command, root).on(format_args!("the plug-in {}", program.display()))?;
     let (to, from) = process.pipes().ok_or_else(|| Error::new("the plug-in has no input or no output"))?;
+    let ran: fn(&mut Reply) -> Option<&mut Ran<Named>> =
+        |reply| if let Reply::Ran(ran) = reply { Some(ran) } else { None };
+    Ok((process, BufWriter::new(to), read_lines(from, Arc::clone(clock), ran)))
+}
+
+/// Reads the lines of a program in a thread of its own, each as a message. A `ran` line gets the times of the file systems
+/// of its outputs when it comes ([`Ran::said_at`]), and not when the engine takes it: an output can change in between.
+pub(crate) fn read_lines<T: DeserializeOwned + Send + 'static>(
+    from: impl Read + Send + 'static,
+    clock: Arc<Mutex<Option<Clock>>>,
+    ran: fn(&mut T) -> Option<&mut Ran<Named>>,
+) -> Receiver<Result<T>> {
     let (say, said) = channel();
     std::thread::spawn(move || {
-        for reply in replies(from) {
-            if say.send(reply).is_err() {
+        for line in BufReader::new(from).split(b'\n') {
+            let mut one = line.on("its output").and_then(|line| {
+                serde_json::from_slice(&line).map_err(|error| {
+                    let start = String::from_utf8_lossy(&line[..line.len().min(200)]).into_owned();
+                    Error::new(format!("this line is no reply ({error}): {start}"))
+                })
+            });
+            if let Ok(Some(ran)) = one.as_mut().map(ran)
+                && let Some(clock) = clock.lock().unwrap_or_else(PoisonError::into_inner).as_ref()
+            {
+                ran.said_at = Some(clock.take(ran.outputs.values()));
+            }
+            if say.send(one).is_err() {
                 return;
             }
         }
     });
-    Ok((process, BufWriter::new(to), said))
-}
-
-fn replies(from: impl Read) -> impl Iterator<Item = Result<Reply>> {
-    BufReader::new(from).split(b'\n').map(|line| {
-        let line = line.on("its output")?;
-        serde_json::from_slice(&line).map_err(|error| {
-            let start = String::from_utf8_lossy(&line[..line.len().min(200)]).into_owned();
-            Error::new(format!("this line is no reply ({error}): {start}"))
-        })
-    })
+    said
 }
 
 impl Drop for Program {
@@ -467,5 +500,37 @@ impl Drop for Program {
         if self.to.is_some() {
             self.process.kill();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::place::Places;
+    use std::os::unix::net::UnixStream;
+
+    /// A unit wrote its output and its `ran` line. The line waits for the engine, which is busy, and somebody edits the output
+    /// in that time. The edit has the time of the line or a later one; what the unit wrote before the plug-in waited has none.
+    #[test]
+    fn a_ran_line_has_the_time_when_it_came() {
+        let dir = std::env::temp_dir().join(format!("incremental-lines-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("store")).unwrap();
+        let out = dir.join("out");
+        std::fs::write(&out, "made").unwrap();
+        crate::clock::settle(std::slice::from_ref(&out));
+        let (mut to, from) = UnixStream::pair().unwrap();
+        let ran: fn(&mut Reply) -> Option<&mut Ran<Named>> =
+            |reply| if let Reply::Ran(ran) = reply { Some(ran) } else { None };
+        let clock = Clock::new(dir.join("store"), Places::new(dir.clone()));
+        let lines = read_lines(from, Arc::new(Mutex::new(Some(clock))), ran);
+        writeln!(to, r#"{{"ran": {{"unit": "u", "ended": "done", "outputs": {{"o": {{"path": "out"}}}}}}}}"#).unwrap();
+        let Ok(Reply::Ran(said)) = lines.recv().unwrap() else { panic!("no ran line") };
+        let said = said.said_at.expect("the times when it came");
+        let before = said.changed(&out);
+        std::fs::write(&out, "edited").unwrap();
+        let after = said.changed(&out);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(before, None);
+        assert!(after.is_some());
     }
 }

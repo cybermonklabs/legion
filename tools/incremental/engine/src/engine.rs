@@ -1,5 +1,6 @@
 //! What both ways to run the engine share: which units hold, and the records of what ran.
 
+use crate::clock::Clock;
 use crate::decide::{Decision, Entry, Failure, decide, holds};
 use crate::facts::{Facts, Map, Note, NoteNo, Notes, QuestionNo, Set};
 use crate::message::{
@@ -63,6 +64,8 @@ pub struct Engine<'a> {
     pending_at: Option<Moment>,
     states: Vec<State>,
     part: usize,
+    /// Each file system whose clock does not tell a unit's writes from a later change, with why: nothing there is kept.
+    clocks: BTreeMap<u64, String>,
 }
 
 /// A unit about which a decision was made.
@@ -237,13 +240,14 @@ impl<'a> Engine<'a> {
     pub fn new(
         mut world: World,
         mut store: Store,
-        plugin: Option<&'a mut dyn Plugin>,
+        mut plugin: Option<&'a mut dyn Plugin>,
         mut maker: Maker,
     ) -> Result<Self> {
-        if let Some(plugin) = &plugin {
+        if let Some(plugin) = &mut plugin {
             maker.plugin = plugin.name().to_owned();
             maker.version = plugin.version().to_owned();
             world.name_places(plugin.places())?;
+            plugin.clock(&Clock::new(store.clock_dir(), world.places().clone()));
         }
         let today = Today::open(&mut store, &maker)?;
         world.remember(store.stamps()?);
@@ -271,6 +275,7 @@ impl<'a> Engine<'a> {
             pending_at: None,
             states: Vec::new(),
             part: PART,
+            clocks: BTreeMap::new(),
         })
     }
 
@@ -390,6 +395,16 @@ impl<'a> Engine<'a> {
     /// Says whether units run now that this engine did not start. Nobody hears when one of them ends.
     pub fn others_run(&mut self, others_run: bool) {
         self.today.others_run = others_run;
+    }
+
+    /// Where the times of the file systems of outputs can be had ([`crate::clock`]).
+    pub fn clock(&self) -> Clock {
+        Clock::new(self.store.clock_dir(), self.world.places().clone())
+    }
+
+    /// Why nothing can be kept that units wrote on some file system, once for each such file system that held an output.
+    pub fn clocks(&self) -> impl Iterator<Item = &String> {
+        self.clocks.values()
     }
 
     /// The paths of all outputs of units that are settled.
@@ -1101,6 +1116,8 @@ impl<'a> Engine<'a> {
         }
         let mut outputs = BTreeMap::new();
         if ran.ended == Ended::Done {
+            // Where nobody took the times when the line came, the plug-in is in this process and says it now.
+            let said = ran.said_at.take().unwrap_or_else(|| self.clock().take(ran.outputs.values()));
             let mut search = self.world.places().search();
             for (name, output) in &ran.outputs {
                 match self.keep(output, &mut search)? {
@@ -1109,6 +1126,19 @@ impl<'a> Engine<'a> {
                         ran.ended = Ended::Failed;
                         ran.word = Some(why);
                     }
+                }
+            }
+            // What changed after the line came is no part of what the unit made, though the store took it.
+            let changed = |(name, output): (&String, &Output)| match output {
+                Output::Path(path) => Some((name.clone(), said.changed(&self.world.places().at(path)?)?)),
+                Output::Text(_) => None,
+            };
+            if let Some((name, doubt)) = ran.outputs.iter().find_map(changed) {
+                if let Some((device, why)) = &doubt.clock {
+                    self.clocks.entry(*device).or_insert_with(|| why.clone());
+                }
+                if !matches!(ran.complete, Complete::No(_)) {
+                    ran.complete = Complete::No(format!("its output {name} {}", doubt.why));
                 }
             }
             for place in search.found() {

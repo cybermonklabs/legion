@@ -10,12 +10,16 @@ use incremental::message::{
     Answer, Asked, Asker, Before, Complete, Ended, Full, Given, Observer, Question, Unit, Verdict, Why,
 };
 use incremental::plugin::{Event, Plugin, Program};
-use incremental::store::{Maker, Withdrawal};
+use incremental::store::{Maker, Store, Withdrawal};
 use incremental::world::{Moment, World};
 use serde_json::{Value, json};
 use std::cell::Cell;
 use std::ffi::OsString;
 use std::fs;
+use std::io::{BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// The plug-in of `tests/programs/plugin.rs`, which behaves like this and can have so many requests open.
@@ -290,7 +294,7 @@ fn a_host_that_holds_the_order_itself() {
         let mut engine = Engine::new(World::new(scratch.path("")), scratch.store(), None, Maker::default()).unwrap();
         let said: String = lines.iter().map(|line| format!("{line}\n")).collect();
         let mut heard = Vec::new();
-        incremental::host::serve(&mut engine, said.as_bytes(), &mut heard).unwrap();
+        incremental::host::serve(&mut engine, std::io::Cursor::new(said.into_bytes()), &mut heard).unwrap();
         String::from_utf8(heard)
             .unwrap()
             .lines()
@@ -301,6 +305,8 @@ fn a_host_that_holds_the_order_itself() {
     let names = json!({"names": [{"own": ["k", "v"]}]});
     let hold = json!({"hold": {"units": [{"unit": "u"}]}});
     scratch.write("out", "made");
+    // A host that says that a unit ended waits until the clock moved after the unit's writes.
+    std::thread::sleep(2 * TICK);
     let ran = json!({"ran": {"unit": "u", "ended": "done", "outputs": {"o": {"path": "out"}}, "shared": ["s"], "complete": true, "observed_by": "plug-in"}});
     let shared = json!({"shared": {"name": "s", "asked": [[0, "1"]]}});
     let first = host(&[names.clone(), found("1"), hold.clone(), ran, shared, json!("done")]);
@@ -318,6 +324,118 @@ fn a_host_that_holds_the_order_itself() {
     assert_eq!(changed[0]["verdict"]["verdict"]["run"]["changed"]["question"], json!({"own": ["k", "v"]}));
     let unsaid = host(&[names, hold]);
     assert_eq!(unsaid[0]["verdict"]["verdict"]["run"]["changed"]["question"], json!({"may_keep": "u"}));
+}
+
+/// The longest tick of a kernel's clock.
+const TICK: Duration = Duration::from_millis(10);
+
+/// What the engine tells a host. It waits in its first flush until `open` says so, and tells `waits` that it waits there.
+struct Gate {
+    heard: Arc<Mutex<Vec<u8>>>,
+    waits: Option<Sender<()>>,
+    open: Receiver<()>,
+}
+
+impl Write for Gate {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.heard.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        if let Some(waits) = self.waits.take() {
+            waits.send(()).unwrap();
+            self.open.recv().unwrap();
+        }
+        Ok(())
+    }
+}
+
+/// A host says that `u` ran while the engine is still busy with its answer to `hold`. Before the engine takes that line,
+/// somebody edits the output. The control edits it after the engine took the line, which puts it back the next time.
+#[test]
+fn an_output_that_changed_after_the_host_said_that_its_unit_ended_and_before_the_engine_took_the_line() {
+    for (what, early) in [("edited before the engine takes the line", true), ("control: edited after it", false)] {
+        let scratch = Scratch::new();
+        let found = json!({"found": {"asker": null, "facts": [[{"may_keep": "u"}, "yes"], [0, "1"]]}});
+        let (names, hold) = (json!({"names": [{"own": ["k", "v"]}]}), json!({"hold": {"units": [{"unit": "u"}]}}));
+        let ran = json!({"ran": {"unit": "u", "ended": "done", "outputs": {"o": {"path": "out"}}, "shared": ["s"], "complete": true, "observed_by": "plug-in"}});
+        let shared = json!({"shared": {"name": "s", "asked": [[0, "1"]]}});
+        let (root, store) = (scratch.path(""), scratch.store_dir());
+        let (mut host, from) = UnixStream::pair().unwrap();
+        let ((waits, waiting), (open, gate)) = (channel(), channel());
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let to = Gate { heard: Arc::clone(&heard), waits: Some(waits), open: gate };
+        let engine = std::thread::spawn(move || {
+            let mut engine =
+                Engine::new(World::new(root), Store::open(&store).unwrap(), None, Maker::default()).unwrap();
+            incremental::host::serve(&mut engine, BufReader::new(from), to).map_err(|error| error.to_string())
+        });
+        for line in [&names, &found, &hold] {
+            writeln!(host, "{line}").unwrap();
+        }
+        waiting.recv().unwrap();
+        // The engine said to run `u`, and waits for the host to hear it. The unit runs, and the host waits for the clock.
+        scratch.write("out", "made");
+        std::thread::sleep(2 * TICK);
+        for line in [&ran, &shared, &json!("done")] {
+            writeln!(host, "{line}").unwrap();
+        }
+        // Long enough for a thread that reads the lines to have this one.
+        std::thread::sleep(20 * TICK);
+        if early {
+            scratch.write("out", "edited");
+        }
+        open.send(()).unwrap();
+        host.shutdown(std::net::Shutdown::Write).unwrap();
+        engine.join().unwrap().unwrap();
+        if !early {
+            scratch.write("out", "edited");
+        }
+        let said = String::from_utf8(heard.lock().unwrap().clone()).unwrap();
+        assert!(said.contains(r#"{"run":"no_record"}"#), "{what}: {said}");
+        let mut engine = scratch.engine_of_host();
+        let lines: String = [names, found, hold].iter().map(|line| format!("{line}\n")).collect();
+        let mut again = Vec::new();
+        incremental::host::serve(&mut engine, std::io::Cursor::new(lines.into_bytes()), &mut again).unwrap();
+        let again: Value = serde_json::from_str(String::from_utf8(again).unwrap().lines().next().unwrap()).unwrap();
+        let verdict = &again["verdict"]["verdict"];
+        if early {
+            assert!(verdict["run"].is_object() || verdict["run"].is_string(), "{what}: {again}");
+        } else {
+            assert!(verdict["restore"].is_object(), "{what}: {again}");
+        }
+    }
+}
+
+/// A plug-in that says that a unit ended right after it wrote its output leaves records that say so, and the check lists their
+/// units. One that waits for the clock leaves none.
+#[test]
+fn a_check_finds_a_plug_in_that_does_not_wait_for_the_clock() {
+    for (how, waits) in [("hasty", false), ("copy", true)] {
+        let scratch = Scratch::new();
+        let units: Vec<String> = (0..8).map(|n| format!("u{n}={how}:in{n}")).collect();
+        for n in 0..8 {
+            scratch.write(&format!("in{n}"), "text");
+        }
+        let engine = |command: &str| {
+            let mut engine = std::process::Command::new(env!("CARGO_BIN_EXE_incremental-engine"));
+            engine.args([command, "--store"]).arg(scratch.store_dir()).arg("--root").arg(scratch.path(""));
+            engine.args(["--", env!("CARGO_BIN_EXE_marked-plugin")]).args(&units).output().unwrap()
+        };
+        assert!(engine("run").status.success());
+        let checked = engine("check");
+        let said = String::from_utf8_lossy(&checked.stdout).into_owned();
+        let found = said.lines().filter(|line| line.contains(r#""unwaited""#)).count();
+        let told = String::from_utf8_lossy(&checked.stderr).into_owned();
+        if waits {
+            assert_eq!((found, checked.status.code()), (0, Some(0)), "{how}: {said} {told}");
+        } else {
+            // A tick of the clock can come between the write and the line, so not each unit is found.
+            assert!(found > 0 && checked.status.code() == Some(1), "{how}: {said} {told}");
+        }
+        assert!(told.contains("8 units have a record"), "{how}: {told}");
+    }
 }
 
 #[test]

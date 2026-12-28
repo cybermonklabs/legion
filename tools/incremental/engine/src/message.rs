@@ -6,6 +6,7 @@
 //! Wherever a message has a [`Named`] question, it is the question itself or its number. Only `names` lines give numbers:
 //! from 0 on, over all `names` lines of one side since the plug-in started. Each side has its own numbers.
 
+use crate::clock::Said;
 use crate::place::Below;
 use serde::de::{self, Deserializer, Visitor};
 use serde::{Deserialize, Serialize, Serializer};
@@ -485,6 +486,11 @@ pub struct Ran<Q = Question> {
     /// How long it took.
     #[serde(default)]
     pub took_ms: u64,
+    /// The time of each file system of its outputs when the engine got this line ([`crate::clock`]). The plug-in waited until
+    /// the clock moved after the unit's last write, so an output with this time or a later one changed after the unit ended.
+    /// The engine sets it, or takes it when it hears of the end where nobody did.
+    #[serde(skip)]
+    pub said_at: Option<Said>,
 }
 
 /// An output of a unit.
