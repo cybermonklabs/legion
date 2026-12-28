@@ -915,25 +915,31 @@ func TestCreateRequestWithUnknownSecretNameIs400UnknownSecret(t *testing.T) {
 		}
 	}
 	enrollmentID, sessionKey := ts.newSessionEnrollment(t, "session-"+t.Name(), "sjawhar")
-	ask := func(name string) (int, []byte) {
+	ask := func(names ...string) (int, []byte) {
 		t.Helper()
-		compact := signAgentSecretRequest(t, sessionKey, ts.URL, "need it", name)
+		compact := signAgentSecretRequest(t, sessionKey, ts.URL, "need it", names...)
 		return ts.session(t, sessionKey, enrollmentID, http.MethodPost, "/v1/requests",
 			map[string]any{"request": compact, "session_id": nil})
 	}
 	answers := map[string]answerRead{}
-	for _, name := range []string{"NOT_A_REAL_SECRET", "github.leg_ion", "DELETED_KEY", "UNOWNED_KEY"} {
-		status, body := ask(name)
+	for _, names := range [][]string{{"NOT_A_REAL_SECRET"}, {"github.leg_ion"}, {"DELETED_KEY"}, {"UNOWNED_KEY"}, {"run", "WORKER_TOKEN"}} {
+		status, body := ask(names...)
 		if status != http.StatusBadRequest {
-			t.Fatalf("POST /v1/requests (%s) = %d, want 400: %s", name, status, body)
+			t.Fatalf("POST /v1/requests (%v) = %d, want 400: %s", names, status, body)
 		}
 		werr := decode[wireError](t, body)
 		if werr.Code != "UNKNOWN_SECRET" {
-			t.Fatalf("POST /v1/requests (%s): code = %q, want UNKNOWN_SECRET", name, werr.Code)
+			t.Fatalf("POST /v1/requests (%v): code = %q, want UNKNOWN_SECRET", names, werr.Code)
 		}
-		answers[name] = answerOf(t, status, body)
+		refused := names[0] + ": "
+		if !strings.HasPrefix(werr.Error, refused) || strings.Contains(werr.Error, "WORKER_TOKEN") {
+			t.Errorf("POST /v1/requests (%v): error = %q, want it to begin %q and name no served secret", names, werr.Error, refused)
+		}
+		answer := answerOf(t, status, body)
+		answer.body = strings.Replace(answer.body, refused, "", 1)
+		answers[names[0]] = answer
 	}
-	requireSameAnswers(t, "a request", answers)
+	requireSameAnswers(t, "a request, its own name left out", answers)
 
 	deleted.DeletedAt = nil
 	for name, repaired := range map[string]memory.Secret{"DELETED_KEY": deleted, "UNOWNED_KEY": policytest.Secret("UNOWNED_KEY", testApprover, policy.TierAgent, "v1")} {
