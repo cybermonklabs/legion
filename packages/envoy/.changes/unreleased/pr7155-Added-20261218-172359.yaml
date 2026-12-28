@@ -1,26 +1,7 @@
 kind: Added
 body: |-
-  Dispatch's server writes each request's access line as one JSON object with a `severity`
-  (`logging.NewCloudHandler`), so Cloud Logging stores it as a structured entry at INFO rather than
-  at ERROR. A saved log search for the old text form, such as `msg="dispatch: request"` or
-  `elapsed_ms=`, finds no new lines: search for `jsonPayload.message="dispatch: request"` and the
-  other `jsonPayload` fields instead. A writer of its own puts the line on stderr off the request's
-  path: a log pipe that blocks holds no request on its access line, while the server's other lines
-  on stderr are still written synchronously.
-  `envoy_dispatch_access_lines_total` counts each line written, dropped, failed or abandoned at
-  shutdown, each outcome served at 0 from the first scrape.
-  `/metrics` gains the series a ten-times load needs: the age of the oldest event the outbox still
-  owes, horizon lag, transaction ids, WAL bytes and transaction-id age, committed events by type,
-  outbox send time by destination and events published, the time from a GitHub webhook to its pull
-  request's head row and to its check-state marks, the room round trip, rooms, sockets, editors,
-  resident room bytes, the largest room append queue, room-sync sends, the oldest head owed a CI
-  read, and the size of each table and index of the schema, which each process with the `worker`
-  role reads at its start and then once a day, and again a minute after a read that could not size
-  each of them. `DISPATCH_TEST_DB_SIZE_RETRY`,
-  gated by `DISPATCH_TEST_HOOKS=1`, shortens only failed or incomplete size-read retries in tests.
-  The load test's readers of the access line, `loadgen accesslog`, `server-latency`, `route-cost`
-  and `open-docs` and the scripts of `loadtest/job`, take the JSON form beside the text form of an
-  older build.
+  The site has a page on the server's metrics. It says how to combine a series across processes,
+  when a series has no sample, and what each delivery time measures.
 time: 2026-12-18T17:23:59Z
 custom:
   Issue: pr7155

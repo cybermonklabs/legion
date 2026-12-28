@@ -42,6 +42,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -472,7 +473,7 @@ func roleHTTPRoutes(t *testing.T) []roleRoute {
 	var routes []roleRoute
 	for _, version := range []int{1, 2} {
 		var body bytes.Buffer
-		if err := api.WriteRouteIndex(&body, version); err != nil {
+		if err := app.WriteRouteIndex(&body, version); err != nil {
 			t.Fatal(err)
 		}
 		var index struct{ Routes, Items []roleRoute }
@@ -2458,6 +2459,13 @@ func (r *workerAloneRig) seedLegacyReview() {
 	}
 }
 
+func (r *workerAloneRig) checkTableSizes() {
+	r.waitFor("/metrics to serve the size of a table and of an index", func() bool {
+		served := scrapeSizes(r.t, r.ctx, r.p)
+		return served.tables["issues"] > 0 && len(served.indexes) > 0
+	})
+}
+
 func (r *workerAloneRig) publishCICopy() {
 	r.t.Helper()
 	r.waitFor("the CI intake's durable", func() bool {
@@ -2496,19 +2504,6 @@ func (r *workerAloneRig) waitWebhookTime(event, projection string) {
 	r.t.Helper()
 	sample := fmt.Sprintf("%s_count{event=%q,projection=%q}", delivery.WebhookProjectionMetric, event, projection)
 	r.waitFor("/metrics to serve "+sample, func() bool { return metricSample(r.t, scrapeMetrics(r.t, r.p), sample) > 0 })
-}
-
-func (r *workerAloneRig) checkTableSizes() {
-	r.waitFor("/metrics to serve the size of a table and of an index", func() bool {
-		served := scrapeSizes(r.t, r.ctx, r.p)
-		return served.tables["issues"] > 0 && len(served.indexes) > 0
-	})
-}
-
-func (r *workerAloneRig) checkHorizonObserver() {
-	r.waitFor("/metrics to serve the lag of the event horizon", func() bool {
-		return strings.Contains(scrapeMetrics(r.t, r.p), "\nenvoy_dispatch_horizon_lag_seconds ")
-	})
 }
 
 func (r *workerAloneRig) seedPrivateProject() {
@@ -3327,6 +3322,12 @@ func (r *workerAloneRig) publishDelivery() {
 	publishMergedPullRequests(r.t, r.js, "worker-alone", 9, 1, 0)
 	publishEnvelope(r.t, r.js, "github", contracts.GithubJobSubject("acme", "deploy", "500", "completed"), "alone-job",
 		`{"kind":"job","repo":"acme/deploy","run_id":"500","job_id":"9001","name":"production","status":"completed","conclusion":"success"}`)
+}
+
+func (r *workerAloneRig) checkHorizonObserver() {
+	r.waitFor("/metrics to serve the lag of the event horizon", func() bool {
+		return strings.Contains(scrapeMetrics(r.t, r.p), "\nenvoy_dispatch_horizon_lag_seconds ")
+	})
 }
 
 func (r *workerAloneRig) checkDeliveryIntakes() {

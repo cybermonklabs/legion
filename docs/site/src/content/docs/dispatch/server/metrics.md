@@ -6,7 +6,7 @@ title: Server metrics
 Each Dispatch server process exports the instruments it registers on `/metrics`.
 Use that build's `/metrics` output for its registered names, help text, labels and bucket bounds, emitted from the instruments' registrations by [`metrics.Registry`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/metrics/metrics.go).
 No label holds an issue key, a session id or a person.
-The [access writer reference](/legion/dispatch/server/access-log/#access-writer) defines `envoy_dispatch_access_lines_total`, its outcome values and shutdown bounds.
+The [access log page](/legion/dispatch/server/access-log/#access-writer) says which lost access lines `envoy_dispatch_access_lines_total` cannot show.
 
 ### Combining replicas
 

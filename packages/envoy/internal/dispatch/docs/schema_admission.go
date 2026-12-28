@@ -186,7 +186,7 @@ func (a *schemaAdmissions) editors() int64 {
 	defer a.mu.Unlock()
 	var editors int64
 	for admission := range a.sockets {
-		if admission.editor && !admission.revoked {
+		if admission.editor && !admission.end.refusesMessage() {
 			editors++
 		}
 	}

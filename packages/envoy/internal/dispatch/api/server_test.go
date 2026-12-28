@@ -220,8 +220,6 @@ type testServerOptions struct {
 	githubOAuth              *githuboauth.Client
 	settle                   time.Duration
 	deferBlockIndexBlocks    int
-	issueSettleBudget        time.Duration
-	shutdownDrainDeadline    clock.Deadline
 	documentClock            clock.Clock
 	oidc                     ServiceTokenVerifier
 	admins                   []string
@@ -262,6 +260,7 @@ type testServerOptions struct {
 	liveSocketPingClock          clock.Clock
 	goingStreamPollClock         clock.Clock
 	bodyDrainClock               clock.Clock
+	horizonClock                 clock.Clock
 	liveKinds                    map[string]liveKind
 	dashboardEntry               string
 	rewriteDefine                *RewriteDefine
@@ -284,7 +283,6 @@ type testServerOptions struct {
 	afterIssueLoad               func(ctx context.Context, key string)
 	relatedBound                 time.Duration
 	metrics                      *metrics.Registry
-	horizonClock                 clock.Clock
 	documentRoomIdle             time.Duration
 	shares                       *accesslog.Shares
 	issueCreateScope             bool
@@ -479,7 +477,6 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	documentService := docs.New(docs.Deps{
 		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Clock: options.documentClock, Identity: socketIdentity,
 		Origins: origins, Logger: cmp.Or(options.documentLogger, logs), DeferBlockIndexBlocks: options.deferBlockIndexBlocks,
-		IssueSettleBudget: options.issueSettleBudget, ShutdownDrainDeadline: options.shutdownDrainDeadline,
 		ShutdownLeavesOwedSettlements: leaveOwed,
 		NoCompactionQueue:             options.noCompactionQueue, Metrics: options.metrics, RoomIdleTimeout: options.documentRoomIdle,
 		SafeDeleteHooks: safeDeleteHooks, TestHooks: options.documentTestHooks,

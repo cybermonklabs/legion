@@ -31,8 +31,6 @@
 // The four timing fields and github_calls are on every line write emits, immediately after bytes
 // and before the optional fields, and read zero when nothing was counted; a member's line (Member)
 // carries none.
-// The priorities production check (packages/dispatch/e2e/acceptance/priorities-production.sh)
-// reads user_agent, status, elapsed_ms and bytes as adjacent fields; nothing goes between them.
 // With Dispatch's test hooks enabled, a request's line also carries request_started_at: the UTC
 // wall-clock time at entry to the server's root handler, independent of the clock for elapsed_ms.
 //

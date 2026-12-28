@@ -171,9 +171,8 @@ func TestTheAccessLogReaderReadsEveryShapeOfLine(t *testing.T) {
 }
 
 // TestTheAccessLogReaderReadsBothFormsAlike reads the lines TestTheRequestLineShapesForTheJudge
-// prints in each form of the request line, the text form of an older build
-// (issue-list-new-shapes.txt) and today's JSON (issue-list-new-shapes-json.txt): each shape reads
-// the same but for the moment it was printed.
+// prints in each form of the request line, text (issue-list-new-shapes.txt) and JSON
+// (issue-list-new-shapes-json.txt): each shape reads the same but for the moment it was printed.
 func TestTheAccessLogReaderReadsBothFormsAlike(t *testing.T) {
 	text, object := readFixture(t, "issue-list-new-shapes.txt"), readFixture(t, "issue-list-new-shapes-json.txt")
 	for i := range text {
