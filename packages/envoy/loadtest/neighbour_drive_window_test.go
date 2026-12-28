@@ -6,6 +6,7 @@ import (
 	"io"
 	"log"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -86,6 +87,56 @@ func TestTheNeighbourDriveRefusesAWindowOutsideTheHour(t *testing.T) {
 	}
 	if err := runNeighbourDrive(args("-start-minute", "45", "-minutes", "15")); err == nil || strings.Contains(err.Error(), "minute") {
 		t.Errorf("minutes 45 to 59 were refused by their flags: %v", err)
+	}
+}
+
+// TestTheNeighbourDriveReadsWhatTheLoadDoesToTheServer: a session that waits for its client counts in
+// each minute's mean, and the fixed computation is timed before the load and in the minutes named.
+func TestTheNeighbourDriveReadsWhatTheLoadDoesToTheServer(t *testing.T) {
+	name := neighbourTestNames(t)
+	profile := neighbourTestProfile(name)
+	_, admin, _ := seedNeighbourTestDatabases(t, profile, name)
+	stalled, err := pgx.Connect(t.Context(), admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := stalled.Query(t.Context(), "select repeat('x', 1000000) from generate_series(1, 200)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = stalled.PgConn().Conn().Close()
+		rows.Close()
+	})
+	f, err := driveNeighbours(t.Context(), neighbourDriveOptions{
+		dsn: admin, profile: profile, only: []string{name("legion_infra")}, startMinute: 44, minutes: 3, warmup: neighbourTestMinute,
+		duration: 6 * neighbourTestMinute, minute: neighbourTestMinute, conns: 4, inFlight: neighbourTestNoDrop, seed: 7,
+		logger: log.New(io.Discard, "", 0), speedMinutes: []int{45, 49},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for m, n := range f.SendingSessions {
+		if inside := m >= 44 && m < 47; inside && n < 1 || !inside && n != 0 {
+			t.Errorf("minute %d has %g sessions that wait for their client, want the stalled one in minutes 44 to 46 alone (%s)", m, n, f.LoadNote)
+		}
+	}
+	var minutes []int
+	for _, s := range f.ServerSpeed {
+		if s.Seconds <= 0 {
+			t.Errorf("the computation took %g s", s.Seconds)
+		}
+		if s.Minute != nil {
+			minutes = append(minutes, *s.Minute)
+		}
+	}
+	if len(f.ServerSpeed) != neighbourIdleSpeeds+1 || !slices.Equal(minutes, []int{45}) {
+		t.Errorf("the computation ran %d times, in minutes %v; want %d before the load and one in minute 45", len(f.ServerSpeed), minutes, neighbourIdleSpeeds)
+	}
+	md := &markdown{}
+	renderNeighbourLoad(md, f)
+	if post := md.String(); !strings.Contains(post, "| minute 45 |") || !strings.Contains(post, "| before the load |") {
+		t.Errorf("the post does not hold the computation's times:\n%s", post)
 	}
 }
 

@@ -360,7 +360,7 @@ create table issue_plans (issue text not null, generation bigint not null, versi
 create table holds (issue text not null, generation bigint not null, primary key (issue, generation));
 create table starts (id bigint primary key, issue text not null, kind text not null, task text not null, record jsonb, expires_at timestamptz not null, wait jsonb, active boolean not null,
   moved boolean not null default false, known boolean not null default true,
-  ranked boolean not null default false, rank text not null default '', constraint starts_ranked check (ranked or rank = ''), constraint starts_moved check (not moved or id > 1));
+  ranked boolean not null default false, rank text not null default '', revoked_at timestamptz, constraint starts_ranked check (ranked or rank = ''), constraint starts_moved check (not moved or id > 1));
 create index starts_kind on starts (kind);
 create index starts_wait on starts ((wait ->> 'id')) where (wait is not null);
 create table logs (id bigint primary key, note text not null, spare text not null);
@@ -411,6 +411,7 @@ create table duties (id bigint primary key, data jsonb, branch text not null, bl
 		"select count(*) from issue_plans p join issues i on i.key = p.issue and i.generation = p.generation":                            900,
 		"select count(*) from holds join issues on key = issue":                                                                          450,
 		"select count(*) - (select count(*) from issues) from holds join issues on key = issue and issues.generation = holds.generation": 0,
+		"select count(*) from starts where revoked_at <= now()":                                                                          0,
 		"select count(*) from starts join issues on key = issue where expires_at > now()":                                                600,
 		"select count(*) from starts where octet_length(kind) > 100 or pg_column_size(record) > 100":                                     0,
 		"select count(*) from beats where octet_length(task) > 100":                                                                      0,

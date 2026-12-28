@@ -216,19 +216,20 @@ go_library(
         "mix_target_pool.go",
         "mix_targets.go",
         "neighbour.go",
+        "neighbour_added.go",
         "neighbour_compare.go",
         "neighbour_cpu.go",
         "neighbour_drive.go",
         "neighbour_fill.go",
-        "neighbour_fit.go",
         "neighbour_lists.go",
+        "neighbour_load.go",
         "neighbour_params.go",
         "neighbour_post.go",
         "neighbour_profile.go",
         "neighbour_schema.go",
-        "neighbour_second.go",
         "neighbour_seed.go",
         "neighbour_series.go",
+        "neighbour_set.go",
         "neighbour_tier.go",
         "neighbour_trial.go",
         "neighbour_writes.go",
@@ -2221,12 +2222,11 @@ go_test(
 # gazelle:exclude mix_line_test.go
 # gazelle:exclude neighbour_compare_test.go
 # gazelle:exclude neighbour_cpu_test.go
-# gazelle:exclude neighbour_fit_test.go
 # gazelle:exclude neighbour_params_test.go
 # gazelle:exclude neighbour_profile_fixture_test.go
 # gazelle:exclude neighbour_profile_test.go
 # gazelle:exclude neighbour_series_test.go
-# gazelle:exclude neighbour_trial_test.go
+# gazelle:exclude neighbour_set_test.go
 # gazelle:exclude prewarm_rate_test.go
 # gazelle:exclude prewarm_test.go
 # gazelle:exclude shapeprice_test.go
@@ -2246,12 +2246,11 @@ go_test(
         "mix_line_test.go",
         "neighbour_compare_test.go",
         "neighbour_cpu_test.go",
-        "neighbour_fit_test.go",
         "neighbour_params_test.go",
         "neighbour_profile_fixture_test.go",
         "neighbour_profile_test.go",
         "neighbour_series_test.go",
-        "neighbour_trial_test.go",
+        "neighbour_set_test.go",
         "prewarm_rate_test.go",
         "prewarm_test.go",
         "shape_fixture_test.go",
@@ -2347,6 +2346,29 @@ go_test(
         "catalog_fixture_test.go",
         "neighbour_drive_fixture_test.go",
         "neighbour_drive_window_test.go",
+        "neighbour_seed_fixture_test.go",
+        "shape_fixture_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    tools = ["git"],
+    deps = [
+        "//packages/envoy/internal/fixtureenv",
+        "//packages/envoy/internal/testpg/testdb",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# gazelle:exclude neighbour_added_test.go
+# keep
+go_test(
+    name = "loadtest_shape_drive_added_test",
+    size = "small",
+    srcs = [
+        "catalog_fixture_test.go",
+        "neighbour_added_test.go",
+        "neighbour_drive_fixture_test.go",
+        "neighbour_profile_fixture_test.go",
         "neighbour_seed_fixture_test.go",
         "shape_fixture_test.go",
     ],

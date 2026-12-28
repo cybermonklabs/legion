@@ -1446,14 +1446,14 @@ neighbour_conns_opt() {
 
 cmd_calibrate() {
   local up_flags=" $UP_VALUE_FLAGS " part delete_after tier warmup
-  parse "${up_flags/ mix / } instance-part delete-after tier tool-configmap tool-key scratch-sql-image neighbour-profile neighbour-schema profile-wait warmup neighbour-conns alone-minutes" \
+  parse "${up_flags/ mix / } instance-part delete-after tier tool-configmap tool-key scratch-sql-image neighbour-profile neighbour-schema profile-wait warmup neighbour-conns" \
     "$UP_BOOLEAN_FLAGS keep-instance" "$@"
   positional 0 "no positional arguments"
   part=${OPT[instance-part]:-} delete_after=${OPT[delete-after]:-} tier=${OPT[tier]:-}
   scratch_target_opts calibrate
   scratch_tool_opts calibrate
   [ -n "${OPT[neighbour-profile]:-}" ] ||
-    die "calibrate: --neighbour-profile FILE is required: the profile loadgen neighbour-profile wrote, which loadgen neighbour-seed makes the neighbour databases from and the trial runs"
+    die "calibrate: --neighbour-profile FILE is required: the profile loadgen neighbour-profile wrote, which loadgen neighbour-seed makes the neighbour databases from and the first trial runs"
   neighbour_seed_files
   [ -n "$tier" ] || die "calibrate: --tier TIER is required: the tier of production's series the load is measured on,$CALIBRATE_TIERS"
   [[ $CALIBRATE_TIERS == *" $tier "* ]] ||
@@ -1463,16 +1463,15 @@ cmd_calibrate() {
   [ -n "$delete_after" ] ||
     die "calibrate: --delete-after <time> is required: when the deployment's sweeper deletes the instance (UTC YYYY-MM-DDTHH:MM:SSZ, at most $SCRATCH_DELETE_AFTER_MAX_HOURS hours ahead)"
   [ -n "${OPT[profile-wait]:-}" ] ||
-    die "calibrate: --profile-wait D is required: the longest the run waits after its trial for the profile the issue pod makes again with that trial's factors"
+    die "calibrate: --profile-wait D is required: the longest each pause after a trial waits for the profile, or the stop, that the issue pod hands in"
   valid duration "${OPT[profile-wait]}" || die "calibrate: --profile-wait '${OPT[profile-wait]}' is not a whole number of s, m or h"
   CALIBRATE_PROFILE_WAIT_S=$(duration_seconds "${OPT[profile-wait]}")
   warmup=${OPT[warmup]:-${SHAPE_WARMUP_MIN_SECONDS}s}
   valid duration "$warmup" || die "calibrate: --warmup '$warmup' is not a whole number of s, m or h: each drive's warm-up before its measured minutes"
   CALIBRATE_WARMUP_S=$(duration_seconds "$warmup")
-  calibrate_minutes
-  CALIBRATE_TRIAL_DURATION_S=$((CALIBRATE_WARMUP_S + FULL_MINUTE_SECONDS + 60 * CALIBRATE_TRIAL_MINUTES + NEIGHBOUR_AFTER_SECONDS))
+  calibrate_trial_window "--neighbour-profile '${OPT[neighbour-profile]}'" "${OPT[neighbour-profile]}"
   CALIBRATE_DURATION_S=$((CALIBRATE_WARMUP_S + FULL_MINUTE_SECONDS + 3600 + NEIGHBOUR_AFTER_SECONDS))
-  CALIBRATE_WHOLE_SHA256="" CALIBRATE_STOP=null
+  CALIBRATE_TRIAL_PROFILES=() CALIBRATE_WHOLE_SHA256="" CALIBRATE_STOP=/dev/null
   neighbour_conns_opt
   calibrate_disk
   CALIBRATE_SHAPE=(--tier "$tier" --edition ENTERPRISE --zonal --storage-type PD_SSD --storage-gb "$CALIBRATE_STORAGE_GB" --flag track_io_timing=on)
@@ -1487,21 +1486,30 @@ cmd_calibrate() {
   calibrate_run "$part" "$delete_after" "$tier"
 }
 
-calibrate_minutes() {
-  local window f=${OPT[neighbour-profile]}
-  window=$(jq -r '.trial_window | "\(.start_minute) \(.minutes)"' "$f" 2>/dev/null) && [[ $window =~ ^([0-9]|[1-5][0-9])\ ([1-9]|[1-5][0-9]|60)$ ]] ||
-    die "calibrate: --neighbour-profile '$f' names no trial_window, the minutes of the hour that the trial runs: make it again with loadgen neighbour-profile"
+calibrate_profile_text() {
+  case $1 in
+    *.gz) gzip -dc -- "$1" ;;
+    *) cat -- "$1" ;;
+  esac
+}
+
+calibrate_window_of() {
+  local window
+  window=$(calibrate_profile_text "$1" 2>/dev/null | jq -r '.trial_window | "\(.start_minute) \(.minutes)"' 2>/dev/null) && [[ $window =~ ^([0-9]|[1-5][0-9])\ ([1-9]|[1-5][0-9]|60)$ ]] ||
+    return 1
+  printf '%s\n' "$window"
+}
+
+calibrate_trial_window() {
+  local what=$1 file=$2 window
+  window=$(calibrate_window_of "$file") ||
+    die "calibrate: $what names no trial_window, the minutes of the hour that the trial runs: make it again with loadgen neighbour-profile"
   read -r CALIBRATE_TRIAL_START CALIBRATE_TRIAL_MINUTES <<<"$window"
-  CALIBRATE_ALONE_MINUTES=${OPT[alone-minutes]:-0} CALIBRATE_ALONE=()
-  [[ $CALIBRATE_ALONE_MINUTES =~ ^(0|[1-9][0-9]?)$ ]] && ((CALIBRATE_ALONE_MINUTES <= CALIBRATE_TRIAL_MINUTES)) ||
-    die "calibrate: --alone-minutes '${OPT[alone-minutes]:-}' is not a whole number from 1 to the trial's $CALIBRATE_TRIAL_MINUTES minutes: how long each large database runs alone after the trial"
-  ((CALIBRATE_ALONE_MINUTES > 0)) || return 0
-  mapfile -t CALIBRATE_ALONE < <(jq -r '.trial_window.distances // {} | keys[]' "$f")
-  ((${#CALIBRATE_ALONE[@]} > 0)) || die "calibrate: --alone-minutes is given, but --neighbour-profile '$f' names no large database in trial_window.distances"
+  CALIBRATE_TRIAL_DURATION_S=$((CALIBRATE_WARMUP_S + FULL_MINUTE_SECONDS + 60 * CALIBRATE_TRIAL_MINUTES + NEIGHBOUR_AFTER_SECONDS))
 }
 
 calibrate_disk() {
-  CALIBRATE_RELATIONS_BYTES=$(jq -r '[.databases[]?.relations[]?.bytes // 0] | add // 0' "${OPT[neighbour-profile]}") &&
+  CALIBRATE_RELATIONS_BYTES=$(calibrate_profile_text "${OPT[neighbour-profile]}" | jq -r '[.databases[]?.relations[]?.bytes // 0] | add // 0') &&
     [[ $CALIBRATE_RELATIONS_BYTES =~ ^[0-9]+$ ]] ||
     die "calibrate: --neighbour-profile '${OPT[neighbour-profile]}' is no profile loadgen neighbour-profile wrote: its relations' bytes do not read as a whole number"
   ((CALIBRATE_RELATIONS_BYTES > 0)) ||
@@ -1510,7 +1518,7 @@ calibrate_disk() {
 }
 
 calibrate_run() {
-  local part=$1 delete_after=$2 tier=$3 name started files=()
+  local part=$1 delete_after=$2 tier=$3 name started
   SCRATCH_STEPS='[]'
   started=$(utc_ms)
   scratch_sql_run create "$part" "$delete_after" "${CALIBRATE_SHAPE[@]}"
@@ -1526,19 +1534,9 @@ calibrate_run() {
   calibrate_statements
   runner_exec mkdir -p "$CALIBRATE_DIR" || die "calibrate: mkdir $CALIBRATE_DIR in the runner failed"
   neighbour_seed "$name" postgres "$CALIBRATE_DIR"
-  calibrate_drive trial "$CALIBRATE_DIR/neighbour-profile.json" neighbour-trial.json "$CALIBRATE_WARMUP_S" "$CALIBRATE_TRIAL_DURATION_S" "-start-minute $CALIBRATE_TRIAL_START -minutes $CALIBRATE_TRIAL_MINUTES"
   runner_put "$RUN_DIR/instance.json" "$CALIBRATE_DIR/instance.json"
-  note "calibrate: writing instance.json, neighbour-seed.json and neighbour-trial.json to the Job's log (loadgen job-files)"
-  step_job_files calibrate instance.json neighbour-seed.json neighbour-trial.json
-  if ((${#CALIBRATE_ALONE[@]} > 0)); then
-    calibrate_idle
-    calibrate_alone
-    mapfile -t files < <(printf 'neighbour-alone-%s.json\n' "${CALIBRATE_ALONE[@]}")
-    note "calibrate: writing neighbour-idle.json and ${files[*]} to the Job's log (loadgen job-files)"
-    step_job_files calibrate neighbour-idle.json "${files[@]}"
-  fi
-  calibrate_profile_wait "$name" "$tier"
-  calibrate_drive whole "$CALIBRATE_DIR/profile.json" neighbour.json "$CALIBRATE_WARMUP_S" "$CALIBRATE_DURATION_S"
+  calibrate_trials "$name" "$tier"
+  calibrate_drive whole "$CALIBRATE_PROFILE" neighbour.json "$CALIBRATE_DURATION_S"
   calibrate_ship "$name" "$tier" neighbour.json
   down_run
   RUN_TAKEN=""
@@ -1557,84 +1555,91 @@ calibrate_statements() {
   scratch_step pg-stat-statements "$started"
 }
 
-calibrate_idle() {
-  local started from start end left nap file=$RUN_DIR/neighbour-idle.json
-  started=$(utc_ms) from=$(now)
-  # A CPU sample can cover parts of two minutes, so the minute has none with load on either side.
-  start=$(((from + CALIBRATE_IDLE_SETTLE_S + 59) / 60 * 60))
-  end=$((start + 60 + CALIBRATE_IDLE_SETTLE_S))
-  left=$((end - from))
-  note "calibrate: no load until $(hold_at "$end"): the minute from $(hold_at "$start") is the instance's idle minute (neighbour-idle.json)"
-  while ((left > 0)); do
-    nap=$((left < SHAPE_PAUSE_POLL_SECONDS ? left : SHAPE_PAUSE_POLL_SECONDS))
-    sleep "$nap"
-    left=$((left - nap))
-  done
-  # shellcheck disable=SC2016
-  jq --arg s "$(sha256_of "${OPT[neighbour-profile]}")" --arg ws "$(hold_at "$start")" --arg we "$(hold_at $((start + 60)))" \
-    '{profile_sha256: $s, hour, multiple, idle: true, window_start: $ws, window_end: $we, start_minute: 0, minutes: 1}' "${OPT[neighbour-profile]}" >"$file" ||
-    die "calibrate: writing $file failed"
-  runner_put "$file" "$CALIBRATE_DIR/neighbour-idle.json"
-  scratch_step idle-minute "$started"
-}
-
-calibrate_alone() {
-  local db duration=$((CALIBRATE_ALONE_WARMUP_S + FULL_MINUTE_SECONDS + 60 * CALIBRATE_ALONE_MINUTES + NEIGHBOUR_AFTER_SECONDS))
-  for db in "${CALIBRATE_ALONE[@]}"; do
-    calibrate_drive "alone-$db" "$CALIBRATE_DIR/neighbour-profile.json" "neighbour-alone-$db.json" "$CALIBRATE_ALONE_WARMUP_S" "$duration" \
-      "-databases $db -start-minute $CALIBRATE_TRIAL_START -minutes $CALIBRATE_ALONE_MINUTES"
+calibrate_trials() {
+  local name=$1 tier=$2 n=1 kind=trial file=${OPT[neighbour-profile]} ran files=(instance.json neighbour-seed.json)
+  CALIBRATE_PROFILE=$CALIBRATE_DIR/neighbour-profile.json
+  while [ -z "$CALIBRATE_WHOLE_SHA256" ]; do
+    ran=$(calibrate_profile_text "$file" | sha256sum | cut -d' ' -f1)
+    CALIBRATE_TRIAL_PROFILES+=("$ran")
+    calibrate_drive "$kind" "$CALIBRATE_PROFILE" "neighbour-$kind.json" "$CALIBRATE_TRIAL_DURATION_S" "-start-minute $CALIBRATE_TRIAL_START -minutes $CALIBRATE_TRIAL_MINUTES"
+    files+=("neighbour-$kind.json")
+    note "calibrate: writing ${files[*]} to the Job's log (loadgen job-files)"
+    step_job_files calibrate "${files[@]}"
+    n=$((n + 1)) kind=trial-$n files=()
+    file=$RUN_DIR/neighbour-profile-$n.json CALIBRATE_PROFILE=$CALIBRATE_DIR/neighbour-profile-$n.json
+    calibrate_profile_wait "$name" "$tier" "$file" "$ran"
   done
 }
 
 calibrate_drive() {
-  local kind=$1 profile=$2 out=$3 warmup=$4 duration=$5 minutes=${6:-} job=calibrate-$1 started rc
-  note "calibrate: driving the neighbour load ($kind) alone on the instance (loadgen neighbour-drive${minutes:+ $minutes} -full-minute -warmup ${warmup}s -duration ${duration}s -conns $REPLAY_NEIGHBOUR_CONNS) into $out"
+  local kind=$1 profile=$2 out=$3 duration=$4 minutes=${5:-} job=calibrate-$1 started rc
+  note "calibrate: driving the neighbour load ($kind) alone on the instance (loadgen neighbour-drive${minutes:+ $minutes} -full-minute -warmup ${CALIBRATE_WARMUP_S}s -duration ${duration}s -conns $REPLAY_NEIGHBOUR_CONNS) into $out"
   started=$(utc_ms)
   # shellcheck disable=SC2016
   runner_start "$job" sh -c "$(printf '# %s\nDSN_DBNAME=postgres\n%s\n/work/loadgen neighbour-drive -dsn-file "$f" -profile %s%s -full-minute -warmup %ss -duration %ss -conns %s -out %s\n' \
-    "$job" "$COPY_DSN_ENV_PREFIX" "$profile" "${minutes:+ $minutes}" "$warmup" "$duration" "$REPLAY_NEIGHBOUR_CONNS" "$CALIBRATE_DIR/$out")" sh
+    "$job" "$COPY_DSN_ENV_PREFIX" "$profile" "${minutes:+ $minutes}" "$CALIBRATE_WARMUP_S" "$duration" "$REPLAY_NEIGHBOUR_CONNS" "$CALIBRATE_DIR/$out")" sh
   rc=$(runner_wait "$job" $((duration + RUNNER_RUN_SLACK_SECONDS)))
   [ "$rc" = 0 ] || die "calibrate: loadgen neighbour-drive ($kind) ended with $rc; see $RUN_DIR/logs/$job.log"
   scratch_step "drive-$kind" "$started"
 }
 
+# calibrate_refused FILE RAN_SHA256: prints why the run cannot take the handed-in FILE, and fails where it can.
+calibrate_refused() {
+  local file=$1 ran=$2 from
+  jq -e 'type == "object"' "$file" >/dev/null 2>&1 || { echo "it does not read as a JSON object"; return; }
+  [ -z "$(jq -r '.stop // ""' "$file")" ] || return 1
+  [ "$(sha256_of "$file")" != "$ran" ] || return 1
+  from=$(jq -r '(.setting.trials[-1].profile_sha256)? // ""' "$file")
+  [ "$from" = "$ran" ] ||
+    { echo "it is not made from this run's last trial: the last trial of its setting ran the profile ${from:-none}, not $ran, which this run's last trial ran"; return; }
+  jq -e '(.databases | length) > 0' "$file" >/dev/null || { echo "it is no profile: it holds no database"; return; }
+  calibrate_window_of "$file" >/dev/null || { echo "it names no trial_window, the minutes of the hour that the trial runs: make it again with loadgen neighbour-profile"; return; }
+  return 1
+}
+
 calibrate_profile_wait() {
-  local name=$1 tier=$2 started start left=$CALIBRATE_PROFILE_WAIT_S nap got want ended stop file=$RUN_DIR/calibrate-profile.json
+  local name=$1 tier=$2 file=$3 ran=$4 handed=$CALIBRATE_DIR/profile.json started start left=$CALIBRATE_PROFILE_WAIT_S nap sha why ended stop
   started=$(utc_ms) start=$(hold_at "$(now)")
+  runner_exec rm -f -- "$handed" || die "calibrate: removing an earlier $handed from the runner failed"
   printf 'calibrate %s\n' "$start" >"$RUN_DIR/calibrate-paused" || die "calibrate: writing $RUN_DIR/calibrate-paused failed"
   runner_put "$RUN_DIR/calibrate-paused" "$CALIBRATE_DIR/paused"
-  note "calibrate: paused after the trial at $start, for at most ${OPT[profile-wait]}, until the profile made again with its factors, or a stop, is in the runner: kubectl -n $NS cp <file> $RUNNER_POD:$CALIBRATE_DIR/profile.json.part -c runner, then kubectl -n $NS exec $RUNNER_POD -c runner -- mv $CALIBRATE_DIR/profile.json.part $CALIBRATE_DIR/profile.json"
-  until kube_read exec "$RUNNER_POD" -c runner -- test -e "$CALIBRATE_DIR/profile.json" 2>/dev/null; do
-    ((left > 0)) ||
-      die "calibrate: no profile made again with the trial's factors reached $CALIBRATE_DIR/profile.json within ${OPT[profile-wait]}, so the hour did not run"
-    if ended=$(runner_ended); then die "calibrate: the runner pod $RUNNER_POD ended ($ended) while it waited for the profile, so the hour did not run"; fi
-    nap=$((left < SHAPE_PAUSE_POLL_SECONDS ? left : SHAPE_PAUSE_POLL_SECONDS))
-    sleep "$nap"
-    left=$((left - nap))
+  note "calibrate: paused after the trial at $start, for at most ${OPT[profile-wait]}, until a profile, which holds the reads set for each minute, or a stop is in the runner: the profile that the trial ran (sha256 $ran), handed in again, starts the hour, and another one made from that trial runs the trial again: kubectl -n $NS cp <file> $RUNNER_POD:$handed.part -c runner, then kubectl -n $NS exec $RUNNER_POD -c runner -- mv $handed.part $handed"
+  while :; do
+    until kube_read exec "$RUNNER_POD" -c runner -- test -e "$handed" 2>/dev/null; do
+      ((left > 0)) || die "calibrate: no profile and no stop that the run can take reached $handed within ${OPT[profile-wait]}, so the hour did not run"
+      if ended=$(runner_ended); then die "calibrate: the runner pod $RUNNER_POD ended ($ended) while it waited for the profile, so the hour did not run"; fi
+      nap=$((left < SHAPE_PAUSE_POLL_SECONDS ? left : SHAPE_PAUSE_POLL_SECONDS))
+      sleep "$nap"
+      left=$((left - nap))
+    done
+    runner_exec mv -- "$handed" "$CALIBRATE_PROFILE" || die "calibrate: moving $handed to $CALIBRATE_PROFILE in the runner failed"
+    kube_read exec "$RUNNER_POD" -c runner -- cat "$CALIBRATE_PROFILE" >"$file" || die "calibrate: reading $CALIBRATE_PROFILE from the runner failed"
+    why=$(calibrate_refused "$file" "$ran") || break
+    note "calibrate: $handed is not taken, and the run waits for another: $why"
   done
-  kube_read exec "$RUNNER_POD" -c runner -- cat "$CALIBRATE_DIR/profile.json" >"$file" || die "calibrate: reading $CALIBRATE_DIR/profile.json from the runner failed"
-  stop=$(jq -r '.stop // ""' "$file") || die "calibrate: $CALIBRATE_DIR/profile.json does not read as JSON"
+  stop=$(jq -r '.stop // ""' "$file")
   if [ -n "$stop" ]; then
     scratch_step profile-wait "$started"
     calibrate_stop "$name" "$tier" "$file" "$stop"
   fi
-  want=$(sha256_of "${OPT[neighbour-profile]}")
-  got=$(jq -r '.trial.profile_sha256 // ""' "$file")
-  [ "$got" = "$want" ] ||
-    die "calibrate: $CALIBRATE_DIR/profile.json is not made from this trial: its trial ran the profile ${got:-none}, not --neighbour-profile's $want, which this one ran"
-  jq -e '(.databases | length) > 0' "$file" >/dev/null || die "calibrate: $CALIBRATE_DIR/profile.json is no profile: it holds no database"
+  sha=$(sha256_of "$file")
+  if [ "$sha" = "$ran" ]; then
+    CALIBRATE_WHOLE_SHA256=$sha
+    note "calibrate: the profile that the trial ran is handed in again (sha256 $sha), so the hour runs on it"
+  else
+    calibrate_trial_window "$handed" "$file"
+    note "calibrate: another profile made from the trial is handed in (sha256 $sha), so the trial runs again on it"
+  fi
   runner_exec rm -f -- "$CALIBRATE_DIR/paused" || die "calibrate: removing $CALIBRATE_DIR/paused from the runner failed"
-  CALIBRATE_WHOLE_SHA256=$(sha256_of "$file")
-  note "calibrate: the profile made again with the trial's factors is in the runner (sha256 $CALIBRATE_WHOLE_SHA256)"
   scratch_step profile-wait "$started"
 }
 
 calibrate_stop() {
   local line
   # shellcheck disable=SC2016
-  jq -r 'def r: (. // 0) * 1000 | round / 1000; .trial.databases[]? | "\(.name): reads'"'"' factor \(.factor | r), work target \(.work_target_s_per_s | r) s/s, measured \(.work_s_per_s | r), its writes \(.writes_work_s_per_s | r), CPU \(.cpu_s_per_s | r) s/s, \(.call_blocks.run_per_call | r) blocks a call beside production'"'"'s \(.call_blocks.production_per_call | r)"' "$3" |
+  jq -r 'def r: (. // 0) * 1000 | round / 1000; .setting.databases[]? | "\(.name): its reads cost \(.reads_cost | r) times the multiple of production'"'"'s, their number is \(.reads_calls | r) times it, and its CPU is \(.cpu_of_target | r) of its target"' "$3" |
     while IFS= read -r line; do note "calibrate: $line"; done
-  CALIBRATE_STOP=$(jq -c '{reason: .stop, trial: (.trial // null)}' "$3") || die "calibrate: reading the stop in $CALIBRATE_DIR/profile.json failed"
+  CALIBRATE_STOP=$3
   calibrate_ship "$1" "$2"
   die "calibrate: the calibration stops before its hour: $4"
 }
@@ -1644,11 +1649,13 @@ calibrate_ship() {
   shift 2
   # shellcheck disable=SC2016
   jq -n --arg i "$name" --arg t "$tier" --argjson b "$CALIBRATE_RELATIONS_BYTES" --argjson g "$CALIBRATE_STORAGE_GB" --argjson tio "$SCRATCH_TRACK_IO" \
-    --argjson w "$CALIBRATE_WARMUP_S" --argjson ts "$CALIBRATE_TRIAL_START" --argjson tm "$CALIBRATE_TRIAL_MINUTES" --argjson am "$CALIBRATE_ALONE_MINUTES" --argjson td "$CALIBRATE_TRIAL_DURATION_S" --argjson d "$CALIBRATE_DURATION_S" \
-    --argjson c "$REPLAY_NEIGHBOUR_CONNS" --argjson pw "$CALIBRATE_PROFILE_WAIT_S" --argjson stop "$CALIBRATE_STOP" \
-    --arg ps "$(sha256_of "${OPT[neighbour-profile]}")" --arg ws "$CALIBRATE_WHOLE_SHA256" --argjson steps "$SCRATCH_STEPS" \
-    '{instance: $i, tier: $t, relations_bytes: $b, storage_gb: $g, track_io_flag: $tio, warmup_s: $w, trial_start_minute: $ts, trial_minutes: $tm, alone_minutes: $am, trial_duration_s: $td, duration_s: $d, conns: $c,
-      profile_wait_s: $pw, trial_profile_sha256: $ps, whole_profile_sha256: (if $ws == "" then null else $ws end), stop: $stop, steps: $steps}' >"$RUN_DIR/calibrate.json" ||
+    --argjson w "$CALIBRATE_WARMUP_S" --argjson ts "$CALIBRATE_TRIAL_START" --argjson tm "$CALIBRATE_TRIAL_MINUTES" --argjson td "$CALIBRATE_TRIAL_DURATION_S" --argjson d "$CALIBRATE_DURATION_S" \
+    --argjson c "$REPLAY_NEIGHBOUR_CONNS" --argjson pw "$CALIBRATE_PROFILE_WAIT_S" --slurpfile stop "$CALIBRATE_STOP" \
+    --arg ws "$CALIBRATE_WHOLE_SHA256" --argjson steps "$SCRATCH_STEPS" \
+    '{instance: $i, tier: $t, relations_bytes: $b, storage_gb: $g, track_io_flag: $tio, warmup_s: $w, trial_start_minute: $ts, trial_minutes: $tm, trial_duration_s: $td, duration_s: $d, conns: $c,
+      profile_wait_s: $pw, trial_profiles_sha256: $ARGS.positional, whole_profile_sha256: (if $ws == "" then null else $ws end),
+      stop: (if $stop == [] then null else {reason: $stop[0].stop, setting: $stop[0].setting} end), steps: $steps}' \
+    --args "${CALIBRATE_TRIAL_PROFILES[@]}" >"$RUN_DIR/calibrate.json" ||
     die "calibrate: writing $RUN_DIR/calibrate.json failed"
   runner_put "$RUN_DIR/calibrate.json" "$CALIBRATE_DIR/calibrate.json"
   note "calibrate: writing ${*:+$* and }calibrate.json to the Job's log (loadgen job-files)"

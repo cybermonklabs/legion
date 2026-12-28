@@ -176,6 +176,13 @@ func (m neighbourMinutes) times(by neighbourMinutes) neighbourMinutes {
 	return m
 }
 
+func (m neighbourMinutes) plus(with neighbourMinutes) neighbourMinutes {
+	for i := range m {
+		m[i] += with[i]
+	}
+	return m
+}
+
 func (m neighbourMinutes) scaled(f float64) neighbourMinutes {
 	for i := range m {
 		m[i] *= f
@@ -213,16 +220,9 @@ func neighbourDatabaseRunOf(db neighbourDatabase, inst neighbourInstance) neighb
 	return d
 }
 
-// workTarget is the work, in seconds a second, that the database's load is made for in each minute:
-// production's at the multiple, moved between the minutes as its reads are.
+// workTarget is production's work at the multiple, in seconds a second.
 func (d neighbourDatabase) workTarget() neighbourMinutes {
-	work := d.Target.workMs().scaled(1.0 / 60e3)
-	if d.ReadsScale != nil {
-		for m := range work {
-			work[m] *= d.ReadsScale[m]
-		}
-	}
-	return work
+	return d.Target.workMs().scaled(1.0 / 60e3)
 }
 
 type neighbourProfile struct {
@@ -234,7 +234,7 @@ type neighbourProfile struct {
 	Sources     []neighbourSourceShare `json:"sources"`
 	WritesRule  string                 `json:"writes_rule"`
 	TrialWindow neighbourTrialWindow   `json:"trial_window"`
-	Trial       *neighbourTrial        `json:"trial,omitempty"`
+	Setting     *neighbourSetting      `json:"setting,omitempty"`
 	Sizes       neighbourSizesSource   `json:"sizes"`
 	Databases   []neighbourDatabase    `json:"databases"`
 	Excluded    []neighbourExcluded    `json:"excluded"`
@@ -300,7 +300,6 @@ type neighbourDatabase struct {
 	ReplayedSeries  bool                    `json:"replayed_series"`
 	OwnMixWorkShare float64                 `json:"own_mix_work_share"`
 	Target          neighbourDatabaseTarget `json:"target"`
-	ReadsScale      *neighbourMinutes       `json:"reads_scale,omitempty"`
 	IdleSeries      *neighbourIdleSeries    `json:"idle_series,omitempty"`
 	Mix             *neighbourMixScale      `json:"mix,omitempty"`
 	Statements      []neighbourStatement    `json:"statements,omitempty"`
@@ -359,16 +358,25 @@ func (t neighbourDatabaseTarget) workMs() neighbourMinutes {
 }
 
 type neighbourStatement struct {
-	Hash       string           `json:"hash"`
-	Text       string           `json:"text"`
-	Origin     string           `json:"origin"`
-	Calls      neighbourMinutes `json:"calls"`
+	Hash   string           `json:"hash"`
+	Text   string           `json:"text"`
+	Origin string           `json:"origin"`
+	Calls  neighbourMinutes `json:"calls"`
+	// ProductionCalls is what production itself makes of Calls: the series' calls at the multiple, before
+	// the mix's factor and the trials' setting. Production's records name no call of a borrowed
+	// mix, so there it is the calls that bring the lender's mix to the borrower's work.
+	ProductionCalls *neighbourMinutes `json:"production_calls,omitempty"`
+	// Serialize has the calls above ProductionCalls run on the server without sending their rows. It is for
+	// a read whose rows, sent as often as Calls, are more than the server's network carries. Every other
+	// call is sent as production sends it, since Postgres plans a read inside an explain at each call.
+	Serialize  bool             `json:"serialize,omitempty"`
 	BaseCalls  neighbourMinutes `json:"base_calls"`
 	MeanExecMs float64          `json:"mean_exec_ms"`
 	MeanBlocks float64          `json:"mean_blocks"`
 	MeanRows   float64          `json:"mean_rows,omitempty"`
 	Share      float64          `json:"share"`
-	// ListValues is the length of the statement's list in the trial that set its database's factor.
+	// ListValues is the length of the statement's list in the newest trial that ran it, which the hour's
+	// calls keep.
 	ListValues     int               `json:"list_values,omitempty"`
 	MeasuredCalls  *neighbourMinutes `json:"measured_calls,omitempty"`
 	MeasuredExecMs *neighbourMinutes `json:"measured_exec_ms,omitempty"`

@@ -36,47 +36,86 @@ type neighbourCPUFile struct {
 	ProfileSHA256       string                 `json:"profile_sha256"`
 	Hour                time.Time              `json:"hour"`
 	Multiple            float64                `json:"multiple"`
-	Trial               *neighbourTrial        `json:"trial,omitempty"`
+	Setting             *neighbourSetting      `json:"setting,omitempty"`
 	WindowStart         time.Time              `json:"window_start"`
 	WindowEnd           time.Time              `json:"window_end"`
 	StartMinute         int                    `json:"start_minute"`
 	Only                []string               `json:"only,omitempty"`
-	Idle                bool                   `json:"idle,omitempty"`
 	Minutes             int                    `json:"minutes"`
 	CPUSecondsPerSecond neighbourMinutes       `json:"cpu_s_per_s"`
 	VCPUs               int                    `json:"vcpus"`
 	SentShare           neighbourMinutes       `json:"sent_share"`
 	MeasuredCPU         neighbourMinutes       `json:"measured_cpu_s_per_s"`
 	ShareSource         string                 `json:"share_source"`
+	Load                neighbourCPUGroup      `json:"load"`
 	Groups              []neighbourCPUGroup    `json:"groups"`
 	Databases           []neighbourCPUDatabase `json:"databases"`
 	Sources             []neighbourSourceShare `json:"sources"`
 	Meets               bool                   `json:"meets"`
 	Misses              []string               `json:"misses,omitempty"`
-	SlowMinutes         []neighbourSlowMinute  `json:"slow_minutes,omitempty"`
+	NeedsRuling         []string               `json:"needs_ruling,omitempty"`
 	Tier                *neighbourTier         `json:"tier,omitempty"`
 	OwnWorkTier         *neighbourTier         `json:"own_work_tier,omitempty"`
 }
 
 type neighbourCPUDatabase struct {
-	Name              string               `json:"name"`
-	TestDatabase      string               `json:"test_database"`
-	Group             string               `json:"group"`
-	WorkUs            neighbourMinutes     `json:"work_us"`
-	WorkTarget        neighbourMinutes     `json:"work_target_s_per_s"`
-	ReadsServerMs     neighbourMinutes     `json:"reads_server_ms"`
-	WritesServerMs    neighbourMinutes     `json:"writes_server_ms"`
-	CallsScheduled    neighbourMinutes     `json:"calls_scheduled_per_s"`
-	CallsSent         neighbourMinutes     `json:"calls_sent_per_s"`
-	ListValues        map[string]int       `json:"list_values,omitempty"`
-	CPU               neighbourMinutes     `json:"cpu_s_per_s"`
-	CPUTarget         neighbourMinutes     `json:"cpu_target_s_per_s"`
-	Disk              neighbourMinutes     `json:"disk_per_s"`
-	BufferCache       neighbourMinutes     `json:"buffer_cache_per_s"`
-	DiskTarget        neighbourMinutes     `json:"disk_target_per_s"`
-	BufferCacheTarget neighbourMinutes     `json:"buffer_cache_target_per_s"`
-	CallBlocks        *neighbourCallBlocks `json:"call_blocks,omitempty"`
+	Name              string                   `json:"name"`
+	TestDatabase      string                   `json:"test_database"`
+	Group             string                   `json:"group"`
+	WorkUs            neighbourMinutes         `json:"work_us"`
+	WorkTarget        neighbourMinutes         `json:"work_target_s_per_s"`
+	Statements        []neighbourStatementCost `json:"statements,omitempty"`
+	CPU               neighbourMinutes         `json:"cpu_s_per_s"`
+	CPUTarget         neighbourMinutes         `json:"cpu_target_s_per_s"`
+	Disk              neighbourMinutes         `json:"disk_per_s"`
+	BufferCache       neighbourMinutes         `json:"buffer_cache_per_s"`
+	DiskTarget        neighbourMinutes         `json:"disk_target_per_s"`
+	BufferCacheTarget neighbourMinutes         `json:"buffer_cache_target_per_s"`
+	CallBlocks        *neighbourCallBlocks     `json:"call_blocks,omitempty"`
 	neighbourWorkCost
+}
+
+// neighbourStatementCost is what the server took for a statement's calls, by its own figures, in the
+// minutes in which the tables were in memory. MeanMs is of the calls whose rows are sent and AddedMeanMs of
+// those whose are not, their planning included; a statement with no call in those minutes takes its time in
+// the warm-up.
+type neighbourStatementCost struct {
+	Hash        string            `json:"hash"`
+	Writes      bool              `json:"writes,omitempty"`
+	Unnamed     bool              `json:"unnamed,omitempty"`
+	Calls       neighbourMinutes  `json:"calls"`
+	MeanMs      float64           `json:"mean_ms"`
+	AddedCalls  *neighbourMinutes `json:"added_calls,omitempty"`
+	AddedMeanMs float64           `json:"added_mean_ms,omitempty"`
+	// Blocks is what a call whose rows are sent touched, AddedBlocks what one of the others did, and
+	// ProductionBlocks what a call touches in production.
+	Blocks           float64 `json:"blocks,omitempty"`
+	AddedBlocks      float64 `json:"added_blocks,omitempty"`
+	ProductionBlocks float64 `json:"production_blocks,omitempty"`
+	ListValues       int     `json:"list_values,omitempty"`
+}
+
+func neighbourStatementCostOf(s neighbourStatementRun, first, n int) (neighbourStatementCost, bool) {
+	c := neighbourStatementCost{Hash: s.Hash, ListValues: s.ListValues, ProductionBlocks: s.ProductionBlocks, Writes: s.Origin == neighbourOriginWrites, Unnamed: s.Origin == neighbourOriginUnnamed}
+	var ms, addedMs float64
+	var added neighbourMinutes
+	for m := first; m < first+n; m++ {
+		if s.ServerCalls != nil && s.ServerMeanMs != nil {
+			c.Calls[m] = s.ServerCalls[m]
+			ms += s.ServerCalls[m] * s.ServerMeanMs[m]
+		}
+		added[m] = s.AddedCalls[m]
+		addedMs += s.AddedCalls[m] * (s.AddedMeanMs[m] + s.AddedPlanMeanMs[m])
+	}
+	c.MeanMs = ratio(ms, c.Calls.sum())
+	if added.sum() > 0 {
+		c.AddedCalls, c.AddedMeanMs = &added, addedMs/added.sum()
+	}
+	if c.MeanMs == 0 && c.AddedMeanMs == 0 {
+		c.MeanMs, c.AddedMeanMs = s.WarmupMeanMs, s.WarmupAddedMeanMs+s.WarmupAddedPlanMeanMs
+	}
+	c.Blocks, c.AddedBlocks = s.ServerMeanBlocks, s.AddedMeanBlocks
+	return c, c.MeanMs > 0 || c.AddedMeanMs > 0
 }
 
 // neighbourWorkCost is what the work over the window cost: production's CPU for each second of its
@@ -139,48 +178,45 @@ the issue pod), the run's instance in each selected minute of neighbour.json's m
 (cpu/usage_time), its vCPUs (cpu/reserved_cores), its Query Insights work per database (execution −
 I/O − lock, the profile's measure) and each database's blocks read by source (blocks_read_count).
 It writes each database's work in each minute (µs at the run's multiple: databases, work_us) and,
-from neighbour.json's own server figures, the time its reads took there and the time its writes and
-unnamed calls took (reads_server_ms, writes_server_ms: server_calls times server_mean_ms), the calls the run sent of it a
-second, its writes too (calls_sent_per_s, of calls_scheduled_per_s), and,
+from neighbour.json's own server figures, the calls of each of its statements in each minute and the mean
+time of one, those whose rows are sent apart from those whose are not (statements), and,
 for each group and each database, its test databases' CPU in each minute (their share of the work
 times the instance's CPU) and block accesses by source beside the targets neighbour.json carries
 from the profile (cpu_s_per_s, disk_per_s and buffer_cache_per_s beside cpu_target_s_per_s,
 disk_target_per_s and buffer_cache_target_per_s), every group's CPU together
 (measured_cpu_s_per_s), each source's share of every neighbour database's work at the multiple
-(sources: source, work_share, databases), and the calibration's verdict: each group's CPU at
-least its target and at most 10% above it over the measured window (cpu_hour_of_target), in the minute its
+(sources: source, work_share, databases), and the calibration's verdict: the CPU of every neighbour
+database together (load) at least its target and at most 10% above it over the measured window (cpu_hour_of_target), in the minute its
 target is at its p95 (the nearest rank of the selected target minutes; cpu_p95_minute, its start in the
 measured window cpu_p95_minute_at and in the replayed hour cpu_p95_replayed_at, cpu_p95_of_target)
 and in the minute its selected target is highest (cpu_peak_minute, cpu_peak_minute_at,
 cpu_peak_replayed_at, cpu_peak_of_target), each beside the target in that minute; and each database's
 blocks for each call within 25% of production's (call_blocks). A database's blocks for each call are
-those of its read statements that ran, ours (run_per_call: server_mean_blocks) and production's
+those of its read statements that ran, ours (run_per_call: server_mean_blocks, and added_mean_blocks of
+the calls run inside an explain, weighted by each form's calls) and production's
 (production_per_call: production_mean_blocks), each statement weighted in both by the calls the run
 sent of it (calls), so that the two differ by what a call reads and never by the mix. A statement
 whose blocks production's series or the run's server do not give stays out of both, and
 left_out_work_share is the share of the work of the statements that ran which that leaves out; a
 database whose every statement stays out is a miss, its blocks not known. Each group's block accesses
-beside their target (blocks_hour_of_target) are posted and not judged: a read's factor (below)
-changes how many calls run. meets is true only where every group and database holds, and each miss is
-named. A miss is reported and the command
+beside their target (blocks_hour_of_target), and each group's own CPU, are posted and not judged.
+meets is true only where the load and every database hold, and each miss is named. needs_ruling names, for the whole hour, what INFRA-7170's architect rules on before a run uses the
+load: broker, or a database of `+fmt.Sprint(neighbourRuledWorkShare)+` or more of the work, over `+fmt.Sprintf("%.0f%%", 100*neighbourOwnTargetApart)+` from its own target over the hour, and a
+minute of all together over `+fmt.Sprintf("%.0f%%", 100*neighbourMinuteShortMost)+` below its target. A miss is reported and the command
 ends 0. Where Query Insights holds no series of the run's instance, the work and shares come from
-neighbour.json's pg_stat_statements minutes of the neighbour databases alone, and the file says so.
+neighbour.json's own server figures of the neighbour databases alone, and the file says so.
 Beside the JSON it writes the comparison with production's figures, to post: -out's name with .md
 in place of .json. It gives the calibration's verdict with both judged minutes and their starts,
-each source's share of the work, each database's blocks for each call, each database's reads' factor
-where the profile carries a trial's, which are the reason that its reads run at another number of
-calls than the multiple of production's, and for
+each source's share of the work, each database's blocks for each call, how the profile's reads were set
+from trials, and for
 each database its mix's source and why and the share of its work its own statements cover, its
 relations' sizes beside their measured sizes, its mix's statements' calls and mean time in each
 minute beside the profile's calls and production's mean time, and in each minute its mix's factor, each write
 operation's statements and tuples beside production's at the multiple, and its CPU and block
 accesses beside its targets.
-A run of part of the hour on a profile that carries no trial's factors is a trial, the calibration's
-first run: its figures are what neighbour-profile -trial sets the factors from, it is judged against
-no target, and meets is false. So is a run of some databases alone.
-cluster.sh calibrate's neighbour-idle.json, a run with idle true and no database, is its minute with
-no load: the file holds the instance's CPU in that minute (cpu_s_per_s, minute 0) and its vCPUs, no
-comparison is written, and a minute that Cloud Monitoring does not hold yet is refused.
+A run of part of the hour on a profile whose reads no trial set is judged against no target, and meets is
+false. So is a run of some databases alone. neighbour-profile -trials sets the reads from this file of
+a run of part of the hour.
 A run of the whole hour posts the neighbours' instance tier (tier: tier, vcpus, memory_mib, why,
 next_run_vcpus where no run decides it yet, and the runs it read), `+neighbourTierRule+`; this
 run and each of -tier-runs must measure the whole hour on an instance of that many vCPUs.
@@ -213,7 +249,7 @@ shape-price prices the neighbours' own instance at tier.`)
 	if err != nil {
 		return err
 	}
-	if !run.WindowEnd.After(run.WindowStart) || len(run.Groups) == 0 && !run.Idle {
+	if !run.WindowEnd.After(run.WindowStart) || len(run.Groups) == 0 {
 		return fmt.Errorf("-neighbour %s holds no measured hour or no group", *neighbourPath)
 	}
 	if err := checkNeighbourWindow(run.StartMinute, run.Minutes); err != nil {
@@ -261,15 +297,11 @@ shape-price prices the neighbours' own instance at tier.`)
 		return err
 	}
 	logger := newLogger("neighbour-cpu")
-	if f.Idle {
-		logger.Printf("the minute with no load from %s: %.3f CPU s/s on %d vCPUs; wrote %s", f.WindowStart.Format(time.RFC3339), f.CPUSecondsPerSecond[f.StartMinute], f.VCPUs, *out)
-		return nil
-	}
 	post := strings.TrimSuffix(*out, ".json") + ".md"
 	if err := os.WriteFile(post, []byte(renderNeighbourComparison(run, f)), 0o644); err != nil {
 		return err
 	}
-	for _, g := range f.Groups {
+	for _, g := range append([]neighbourCPUGroup{f.Load}, f.Groups...) {
 		logger.Printf("%s: CPU %.2f of its target over %s, %.2f in its target's p95 minute (%d) and %.2f in its highest (%d); blocks %.2f of their target, not judged",
 			g.Name, g.CPUHourOfTarget, neighbourWindowSpan(f.StartMinute, f.Minutes), g.CPUP95OfTarget, g.CPUP95Minute, g.CPUPeakOfTarget, g.CPUPeakMinute, g.BlocksHourOfTarget)
 	}
@@ -283,6 +315,9 @@ shape-price prices the neighbours' own instance at tier.`)
 	}
 	for _, miss := range f.Misses {
 		logger.Printf("miss: %s", miss)
+	}
+	for _, r := range f.NeedsRuling {
+		logger.Printf("for INFRA-7170's architect to rule on before a run uses this load: %s", r)
 	}
 	if f.Tier != nil {
 		logger.Printf("tier: %s; by own work: %s", f.Tier.Why, f.OwnWorkTier.Why)
@@ -332,8 +367,8 @@ func readNeighbourCPU(ctx context.Context, api string, tokens oauth2.TokenSource
 		return neighbourCPUFile{}, fmt.Errorf("the measured window starts at %s, not on a full clock minute, and Cloud Monitoring reads the CPU of full clock minutes: give neighbour-drive -full-minute", ws.Format(time.RFC3339Nano))
 	}
 	databaseID := cloudsqlDatabaseID(project, instance)
-	f := neighbourCPUFile{ProfileSHA256: run.ProfileSHA256, Hour: run.Hour, Multiple: run.Multiple, Trial: run.Trial,
-		WindowStart: ws, WindowEnd: we, StartMinute: first, Minutes: n, Only: run.Only, Idle: run.Idle}
+	f := neighbourCPUFile{ProfileSHA256: run.ProfileSHA256, Hour: run.Hour, Multiple: run.Multiple, Setting: run.Setting,
+		WindowStart: ws, WindowEnd: we, StartMinute: first, Minutes: n, Only: run.Only}
 	index := func(at time.Time) (int, bool) {
 		m, ok := minuteIndex(ws, at)
 		return first + m, ok && m < n
@@ -374,11 +409,6 @@ func readNeighbourCPU(ctx context.Context, api string, tokens oauth2.TokenSource
 			f.VCPUs = max(f.VCPUs, int(math.Round(p.Value)))
 		}
 	}
-	if f.Idle {
-		f.Misses = []string{"a minute with no load, which shows what the instance alone costs and is judged against no target"}
-		return f, nil
-	}
-
 	statement := map[string]*neighbourMinutes{}
 	var total neighbourMinutes
 	for metric, sign := range map[string]float64{"aggregate/execution_time": 1, "aggregate/io_time": -1, "aggregate/lock_time": -1} {
@@ -469,25 +499,27 @@ func readNeighbourCPU(ctx context.Context, api string, tokens oauth2.TokenSource
 		if s := statement[d.TestDatabase]; s != nil {
 			w.WorkUs = *s
 		}
-		w.ReadsServerMs, w.WritesServerMs = neighbourServerMs(d, first, n)
-		for _, s := range d.Statements {
-			for m := first; m < first+n; m++ {
-				w.CallsScheduled[m] += float64(s.Scheduled[m]) / 60
-				w.CallsSent[m] += float64(s.Sent[m]) / 60
-			}
-			if s.ListValues > 0 {
-				if w.ListValues == nil {
-					w.ListValues = map[string]int{}
-				}
-				w.ListValues[s.Hash] = s.ListValues
-			}
-		}
 		w.CPU, w.Disk, w.BufferCache = readingOf(d.TestDatabase)
 		w.neighbourWorkCost = neighbourWorkCostOf(w.WorkUs.scaled(1.0/60e6), w.WorkTarget, w.CPU, w.CPUTarget, first, n)
 		f.Databases = append(f.Databases, w)
 	}
+	from, minutes := first, n
+	if shares, err := f.diskShares(); err == nil {
+		if at, held := neighbourInMemory(first, shares); held > 0 {
+			from, minutes = at, held
+		}
+	}
+	for i, d := range run.Databases {
+		for _, s := range d.Statements {
+			if c, ok := neighbourStatementCostOf(s, from, minutes); ok {
+				f.Databases[i].Statements = append(f.Databases[i].Statements, c)
+			}
+		}
+	}
 	f.spareBorrowers(run)
 	f.Sources = run.Sources
+	f.Load.Name = neighbourLoadName
+	var allWork, allWorkTarget neighbourMinutes
 	for _, target := range run.Groups {
 		g := neighbourCPUGroup{Name: target.Name, CPUTarget: target.CPUTarget, DiskTarget: target.DiskTarget, BufferCacheTarget: target.BufferCacheTarget}
 		var work, workTarget neighbourMinutes
@@ -510,13 +542,23 @@ func readNeighbourCPU(ctx context.Context, api string, tokens oauth2.TokenSource
 			}
 		}
 		g.neighbourWorkCost = neighbourWorkCostOf(work, workTarget, g.CPU, g.CPUTarget, first, n)
-		for m := first; m < first+n; m++ {
+		for m := range f.MeasuredCPU {
 			f.MeasuredCPU[m] += g.CPU[m]
+			f.Load.CPUTarget[m] += g.CPUTarget[m]
+			f.Load.Disk[m] += g.Disk[m]
+			f.Load.BufferCache[m] += g.BufferCache[m]
+			f.Load.DiskTarget[m] += g.DiskTarget[m]
+			f.Load.BufferCacheTarget[m] += g.BufferCacheTarget[m]
+			allWork[m] += work[m]
+			allWorkTarget[m] += workTarget[m]
 		}
-		f.Misses = append(f.Misses, judgeNeighbourCPUGroup(&g, ws, run.Hour, first, n)...)
+		f.Load.TestDatabases = append(f.Load.TestDatabases, g.TestDatabases...)
+		judgeNeighbourCPUGroup(&g, ws, run.Hour, first, n)
 		f.Groups = append(f.Groups, g)
 	}
-	f.SlowMinutes = neighbourSlowMinutes(run, f.CPUSecondsPerSecond)
+	f.Load.CPU = f.MeasuredCPU
+	f.Load.neighbourWorkCost = neighbourWorkCostOf(allWork, allWorkTarget, f.Load.CPU, f.Load.CPUTarget, first, n)
+	f.Misses = append(f.Misses, judgeNeighbourCPUGroup(&f.Load, ws, run.Hour, first, n)...)
 	least := first
 	for _, row := range run.ScheduleMinutes {
 		if row.Minute >= first && row.Minute < first+n {
@@ -546,11 +588,54 @@ func readNeighbourCPU(ctx context.Context, api string, tokens oauth2.TokenSource
 	if first != 0 || n != 60 {
 		return f, nil
 	}
+	if len(f.Only) == 0 {
+		f.NeedsRuling = f.forRuling()
+	}
 	runs := append(slices.Clone(earlier), neighbourTierRun{VCPUs: f.VCPUs, WindowStart: ws, MeasuredCPU: f.MeasuredCPU})
 	cpuTarget, ownTarget := neighbourGroupsTotal(run.Groups)
 	tier, ownTier := neighbourTierOf(cpuTarget, runs), neighbourTierOf(ownTarget, runs)
 	f.Tier, f.OwnWorkTier = &tier, &ownTier
 	return f, nil
+}
+
+const (
+	neighbourLoadName        = "every neighbour database"
+	neighbourOwnTargetApart  = 0.25
+	neighbourMinuteShortMost = 0.1
+)
+
+// forRuling names what the spec has INFRA-7170's architect rule on before a run uses the load of a
+// calibration's hour, whether or not the load meets its limits.
+func (f neighbourCPUFile) forRuling() []string {
+	var out []string
+	var work float64
+	for _, d := range f.Databases {
+		work += d.WorkTarget.sum()
+	}
+	for _, s := range f.Sources {
+		if s.Source == neighbourSourceBorrowed && s.WorkShare > neighbourBorrowedMost {
+			out = append(out, fmt.Sprintf("databases that run another's statements hold %s of the work, above %s", neighbourPercent(s.WorkShare), neighbourPercent(neighbourBorrowedMost)))
+		}
+	}
+	for _, d := range f.Databases {
+		target := d.CPUTarget.sum()
+		if d.Group != neighbourGroupBroker && ratio(d.WorkTarget.sum(), work) < neighbourRuledWorkShare || target == 0 {
+			continue
+		}
+		if of := d.CPU.sum() / target; math.Abs(of-1) > neighbourOwnTargetApart {
+			out = append(out, fmt.Sprintf("%s's CPU over the hour is %.3f of its own target, over %.0f%% from it", d.Name, of, 100*neighbourOwnTargetApart))
+		}
+	}
+	var short []string
+	for m, target := range f.Load.CPUTarget {
+		if of := ratio(f.Load.CPU[m], target); target > 0 && of < 1-neighbourMinuteShortMost {
+			short = append(short, fmt.Sprintf("%d (%.3f)", m, of))
+		}
+	}
+	if len(short) > 0 {
+		out = append(out, fmt.Sprintf("the CPU of every neighbour database together is over %.0f%% below its target in minutes %s", 100*neighbourMinuteShortMost, strings.Join(short, ", ")))
+	}
+	return out
 }
 
 func judgeNeighbourCPUGroup(g *neighbourCPUGroup, windowStart, hour time.Time, first, n int) []string {
@@ -604,8 +689,9 @@ func neighbourServerMs(d neighbourDatabaseRun, first, n int) (reads, writes neig
 		if s.Origin == neighbourOriginWrites || s.Origin == neighbourOriginUnnamed {
 			into = &writes
 		}
+		calls, mean := s.answered()
 		for m := first; m < first+n; m++ {
-			into[m] += s.ServerCalls[m] * s.ServerMeanMs[m]
+			into[m] += calls[m] * mean[m]
 		}
 	}
 	return reads, writes

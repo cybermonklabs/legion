@@ -1322,7 +1322,7 @@
 #   cluster.sh calibrate --namespace NS --instance-part PART --delete-after TIME --tier TIER
 #                  --instance-prefix P --tool-configmap NAME --tool-key KEY [--scratch-sql-image REF]
 #                  --prod-address IP --neighbour-profile FILE --neighbour-schema FILE --profile-wait D
-#                  [--warmup D] [--neighbour-conns N] [--alone-minutes N] [--keep-instance]
+#                  [--warmup D] [--neighbour-conns N] [--keep-instance]
 #                  <up's flags but the database's and --mix>
 #       The neighbour load's calibration alone on a scratch instance of its own, as one Job (run-job),
 #       each step timed in calibrate.json: the tool's create from PART at --tier, one of production's
@@ -1341,32 +1341,31 @@
 #       and -minutes), -warmup --warmup (default 30m), -full-minute, -duration that warm-up, the
 #       minute the window may wait for, its minutes and 2 min, -conns --neighbour-conns (default
 #       64), into neighbour-trial.json, which job-files ships at once with
-#       instance.json and neighbour-seed.json; with --alone-minutes N, one full clock minute with no
-#       load, and none in the minute before it or after it, whose start and end neighbour-idle.json
-#       holds in the form of a run with no database, and then each database of the profile's
-#       trial_window.distances, the large ones, alone (neighbour-drive -databases) on the trial's
-#       profile for N minutes of its window from its first, after a warm-up of 1 min, into
-#       neighbour-alone-<database>.json: job-files ships these too, and a trial that sets a reads'
-#       factor above 1.6 needs them; then the pause: the runner's
+#       instance.json and neighbour-seed.json; then a pause: the runner's
 #       /work/steps/calibrate/paused holds one line, "calibrate <UTC time>", and every 10 s the run
 #       looks for /work/steps/calibrate/profile.json, for at most --profile-wait D (a whole number of
-#       s, m or h): the profile the issue pod makes again with loadgen neighbour-profile -trial, from
-#       the trial's neighbour-cpu.json (with -idle and -alone, those of the idle minute and of the runs
-#       alone), with one factor for each database's reads, and copies in
-#       (kubectl cp to profile.json.part, then kubectl exec mv to profile.json, so the run never reads
-#       half a file). No file by then stops the run, and so does one whose trial.profile_sha256 is not
-#       --neighbour-profile's sha256, the profile the trial ran, or that holds no database. A file
-#       that holds stop, a reason, ends the calibration there with no hour: loadgen neighbour-profile
-#       -trial writes one at each outcome in which no hour may run (its -h), and
-#       {"stop": "<reason>"} written by hand is one. The run prints the reason and each database's figures where the file
-#       holds them, records both in calibrate.json's stop, ships it and exits 1. Else the hour, loadgen
-#       neighbour-drive on the profile made again with the same warm-up and connections, -full-minute,
-#       -duration that warm-up, a minute, the hour and 2 min, into neighbour.json, judged on its own
-#       minutes; loadgen
+#       s, m or h), which the issue pod copies in (kubectl cp to profile.json.part, then kubectl exec
+#       mv to profile.json, so the run never reads half a file). A file there before the pause is
+#       removed. A file that the run cannot take is named with why, and the run waits on for another
+#       in what is left of --profile-wait. None that it can take by then stops the run. The
+#       file is a profile, which holds the reads set for each minute, or a stop. The profile that the
+#       trial ran, handed in again (the same sha256), starts the hour. Another one runs the trial
+#       again: the last of its setting.trials, the trials its reads were set from, must name the
+#       profile that this run's last trial ran (profile_sha256), and it must hold a database and a
+#       trial_window; the trial runs on it over that trial_window, into
+#       neighbour-trial-2.json (then -3, ...), which job-files ships at once, and the run pauses again,
+#       each pause for at most --profile-wait. The run takes each file handed in out of the way, to
+#       neighbour-profile-2.json (then -3, ...) beside it, so the next pause waits for a new
+#       profile.json. A stop is {"stop": "<reason>", "setting": <a profile's setting>}, or a reason
+#       alone, and ends the calibration there with no hour: the run prints the reason and, for each of
+#       setting.databases, its reads_cost, reads_calls and cpu_of_target, records reason and setting in
+#       calibrate.json's stop, ships it and exits 1. The hour is loadgen neighbour-drive on the last
+#       trial's profile with the same warm-up and connections, -full-minute, -duration that warm-up, a
+#       minute, the hour and 2 min, into neighbour.json, judged on its own minutes; loadgen
 #       job-files of neighbour.json and calibrate.json (the instance's name, --tier, the relations' bytes and the
-#       disk sized from them, the track_io_timing flag as the tool answered it, the warm-up, the
-#       trial's first minute and minutes, --alone-minutes, each drive's duration, the connections, --profile-wait, the sha256 of the
-#       profile the trial ran and of the hour's, null where no hour ran, stop, null but at a stop, and
+#       disk sized from them, the track_io_timing flag as the tool answered it, the warm-up, the last
+#       trial's first minute, minutes and duration, the hour's duration, the connections, --profile-wait, the
+#       sha256 of the profile each trial ran, in order, and of the hour's, null where no hour ran, stop, null but at a stop, and
 #       each step's start and end); down; and the tool's delete of the instance unless --keep-instance,
 #       which names its delete command. Any exit after the create runs down and that delete. calibrate
 #       takes no other SHAPE flag and no --dispatch-env: it starts no Dispatch.
@@ -2206,7 +2205,7 @@ SWAP_SCALE_UP_S="" SWAP_SERVERS_STOPPED_S="" SWAP_BACK_START_S="" SWAP_BACK_END_
 SWAP_START_LINE="" SWAP_END_LINE="" SWAP_FAIL_LINE="" SWAP_PODS_SEEN='[]' SWAP_DEF="" SWAP_NEXT=null SWAP_OLD=null SWAP_SQL_POD=""
 CALIBRATE_TIERS=" db-custom-32-212992 db-custom-48-319488 db-custom-64-425984 db-custom-96-638976 "
 CALIBRATE_DIR=/work/steps/calibrate
-CALIBRATE_TRIAL_START="" CALIBRATE_TRIAL_MINUTES="" CALIBRATE_ALONE_MINUTES="" CALIBRATE_ALONE_WARMUP_S=60 CALIBRATE_IDLE_SETTLE_S=60
+CALIBRATE_TRIAL_START="" CALIBRATE_TRIAL_MINUTES=""
 BASELINE_DOCUMENTS_DEFAULT=130089
 BASELINE_COMMENTS_DEFAULT=268870
 BASELINE_ASKS_DEFAULT=13293

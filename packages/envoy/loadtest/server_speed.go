@@ -50,25 +50,32 @@ func serverSpeedCommand(args []string, out io.Writer) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
+	speed, err := timeServer(ctx, dsn, *times)
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(out).Encode(speed)
+}
+
+func timeServer(ctx context.Context, dsn string, times int) (speed serverSpeed, err error) {
 	conn, err := pgx.Connect(ctx, dsn)
 	if err != nil {
-		return fmt.Errorf("connect to the instance: %w", err)
+		return speed, fmt.Errorf("connect to the instance: %w", err)
 	}
-	defer func() { _ = conn.Close(ctx) }()
+	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
 	if _, err := conn.Exec(ctx, "set jit = off"); err != nil {
-		return fmt.Errorf("turn the compiler off for the computation: %w", err)
+		return speed, fmt.Errorf("turn the compiler off for the computation: %w", err)
 	}
-	var speed serverSpeed
-	for range *times {
+	for range times {
 		var rows int64
 		started := time.Now()
 		if err := conn.QueryRow(ctx, serverSpeedSQL).Scan(&rows); err != nil {
-			return fmt.Errorf("run the computation: %w", err)
+			return speed, fmt.Errorf("run the computation: %w", err)
 		}
 		if rows != serverSpeedRows {
-			return fmt.Errorf("the computation counted %d, not %d", rows, serverSpeedRows)
+			return speed, fmt.Errorf("the computation counted %d, not %d", rows, serverSpeedRows)
 		}
 		speed.At, speed.Seconds = append(speed.At, started.UTC()), append(speed.Seconds, time.Since(started).Seconds())
 	}
-	return json.NewEncoder(out).Encode(speed)
+	return speed, nil
 }

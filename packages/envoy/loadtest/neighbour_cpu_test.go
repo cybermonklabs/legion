@@ -146,16 +146,15 @@ func runNeighbourCPUAgainst(t *testing.T, api string, extra ...string) (neighbou
 	return f, err
 }
 
-// TestNeighbourCPUJudgesEachGroupByMinuteAgainstItsTargets: each group's CPU in each minute is its
-// test databases' share of the instance's work times its CPU seconds a second; a group at its CPU
-// target or up to 10% above it over the hour and in the minutes its target is at its p95 and at
-// its highest holds; the daemons, at 6 s/s in their target's highest minute, whose target is 4.5,
-// miss it, and legion_infra, whose reads touch 130 blocks a call beside production's 100, misses its
+// TestNeighbourCPUJudgesTheSumByMinuteAgainstItsTarget: each group's CPU in each minute is its
+// test databases' share of the instance's work times its CPU seconds a second, and the two together
+// are judged: 8 s/s in their target's highest minute, whose target is 6.5, misses it, while broker
+// and the daemons are posted alone and miss nothing of their own; legion_infra, whose reads touch 130 blocks a call beside production's 100, misses its
 // own line, each named, while the blocks the daemons never read against a target miss nothing; the
 // command still ends 0; each database's work, its reads' and its writes' server time and the
 // instance's vCPUs are written; and the groups' CPU together, 4 s/s and 8 in minute 7, holds on the
 // 32 vCPUs the target of 4 and 6.5 asks for, which is the tier.
-func TestNeighbourCPUJudgesEachGroupByMinuteAgainstItsTargets(t *testing.T) {
+func TestNeighbourCPUJudgesTheSumByMinuteAgainstItsTarget(t *testing.T) {
 	srv := httptest.NewServer(neighbourCPUTestFake(true, 32))
 	t.Cleanup(srv.Close)
 	f, err := runNeighbourCPUAgainst(t, srv.URL)
@@ -179,10 +178,12 @@ func TestNeighbourCPUJudgesEachGroupByMinuteAgainstItsTargets(t *testing.T) {
 		{"every group's CPU in minute 7", f.MeasuredCPU[7], 8},
 		{"broker's work in minute 3", f.Databases[0].WorkUs[3], 1e6},
 		{"legion_infra's work in minute 3", f.Databases[1].WorkUs[3], 2e6},
-		{"legion_infra's reads' server time in minute 3", f.Databases[1].ReadsServerMs[3], 450},
-		{"legion_infra's writes' server time in minute 3", f.Databases[1].WritesServerMs[3], 150},
-		{"legion_infra's calls sent a second in minute 3, its writes too", f.Databases[1].CallsSent[3], (590.0 + 98) / 60},
-		{"its calls scheduled then", f.Databases[1].CallsScheduled[3], (590.0 + 98) / 60},
+		{"the CPU of both over the hour", f.Load.CPUHourOfTarget, 244.0 / 242.5},
+		{"the CPU of both at their target's highest minute", f.Load.CPUPeakOfTarget, 8 / 6.5},
+		{"the blocks of both over the hour", f.Load.BlocksHourOfTarget, 1100.0 / 1120},
+		{"the calls of legion_infra's read in minute 3 by the server", f.Databases[1].Statements[0].Calls[3], 45},
+		{"the time of one", f.Databases[1].Statements[0].MeanMs, 10},
+		{"the time of its insert", f.Databases[1].Statements[1].MeanMs, 3},
 	} {
 		if !nearRel(c.got, c.want) {
 			t.Errorf("%s is %g, want %g", c.what, c.got, c.want)
@@ -192,61 +193,14 @@ func TestNeighbourCPUJudgesEachGroupByMinuteAgainstItsTargets(t *testing.T) {
 		t.Errorf("verdicts: broker %t %t, daemons %t %t with blocks %g of their target; want broker within both, the daemons only over the hour, and their blocks at 0",
 			broker.CPUHourWithin, broker.CPUPeakWithin, daemons.CPUHourWithin, daemons.CPUPeakWithin, daemons.BlocksHourOfTarget)
 	}
-	if f.Meets || len(f.Misses) != 2 || !strings.Contains(f.Misses[0], "highest minute") || !strings.Contains(f.Misses[1], "legion_infra") || !strings.Contains(f.Misses[1], "1.300") {
-		t.Errorf("meets %t with misses %q, want false with the daemons' highest minute and legion_infra's blocks for each call at 1.3 of production's named", f.Meets, f.Misses)
+	if reads, inserts := f.Databases[1].Statements[0], f.Databases[1].Statements[1]; reads.Writes || !inserts.Writes {
+		t.Errorf("legion_infra's statements are writes %t and %t, want its insert alone", reads.Writes, inserts.Writes)
+	}
+	if f.Meets || len(f.Misses) != 2 || !strings.Contains(f.Misses[0], neighbourLoadName) || !strings.Contains(f.Misses[0], "highest minute") || !strings.Contains(f.Misses[1], "legion_infra") || !strings.Contains(f.Misses[1], "1.300") {
+		t.Errorf("meets %t with misses %q, want false with the highest minute of both together and legion_infra's blocks for each call at 1.3 of production's named", f.Meets, f.Misses)
 	}
 	if f.VCPUs != 32 || f.Tier == nil || f.Tier.Tier != "db-custom-32-212992" || f.Tier.MemoryMiB != 212992 || f.OwnWorkTier == nil || len(f.Tier.Runs) != 1 {
 		t.Errorf("the run on %d vCPUs posts tier %+v and own work tier %+v, want db-custom-32-212992 from its one run", f.VCPUs, f.Tier, f.OwnWorkTier)
-	}
-}
-
-// TestNeighbourCPUReadsTheIdleMinute: a run file of a minute with no load, which names no database,
-// gives the whole instance's CPU in that minute, and is neither judged nor compared with production. A
-// minute that Cloud Monitoring does not hold yet, or holds in part since no sample ends after it, is
-// refused and writes no file.
-func TestNeighbourCPUReadsTheIdleMinute(t *testing.T) {
-	for _, c := range []struct {
-		what    string
-		handler http.HandlerFunc
-		held    bool
-	}{
-		{"held", neighbourCPUTestFake(false, 32), true},
-		{"not held yet", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, `{}`) }, false},
-		{"held in part", func(w http.ResponseWriter, r *http.Request) {
-			if from, _ := time.Parse(time.RFC3339, r.URL.Query().Get("interval.startTime")); from.After(neighbourCPUTestWindow) {
-				fmt.Fprint(w, `{}`)
-				return
-			}
-			neighbourCPUTestFake(false, 32)(w, r)
-		}, false},
-	} {
-		srv := httptest.NewServer(c.handler)
-		t.Cleanup(srv.Close)
-		at := neighbourCPUTestWindow
-		path := neighbourTestFile(t, "neighbour-idle.json", fmt.Sprintf(`{"profile_sha256": "sha", "hour": %q, "multiple": 10, "idle": true, "window_start": %q, "window_end": %q, "start_minute": 0, "minutes": 1}`,
-			storedTestHour.Format(time.RFC3339), at.Format(time.RFC3339), at.Add(time.Minute).Format(time.RFC3339)))
-		out := filepath.Join(filepath.Dir(path), "idle-cpu.json")
-		err := neighbourCPUCommand([]string{"-neighbour", path, "-project", cloudsqlTestProject, "-instance", "example-scratch-calibration", "-api", srv.URL, "-out", out}, cloudsqlTestTokens)
-		if !c.held {
-			if _, statErr := os.Stat(out); err == nil || !strings.Contains(err.Error(), neighbourCPUUsageMetric) || statErr == nil {
-				t.Errorf("an idle minute %s answered %v (%v), want a refusal naming the CPU metric and no file", c.what, err, statErr)
-			}
-			continue
-		}
-		if err != nil {
-			t.Errorf("neighbour-cpu of an idle minute: %v", err)
-			continue
-		}
-		f, _, err := readStepFile[neighbourCPUFile](out, "idle minute", "a "+neighbourCPUFileName, false)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !f.Idle || !near(f.CPUSecondsPerSecond[0], 10) || f.CPUSecondsPerSecond[1] != 0 || f.Minutes != 1 || f.VCPUs != 32 || f.ProfileSHA256 != "sha" || f.Meets || !f.WindowStart.Equal(at) {
-			t.Errorf("the idle minute's file is %+v, want 10 CPU s/s in its one minute, never a pass", f)
-		}
-		if _, err := os.Stat(strings.TrimSuffix(out, ".json") + ".md"); err == nil {
-			t.Error("an idle minute wrote a comparison with production's figures")
-		}
 	}
 }
 
@@ -291,43 +245,6 @@ func TestNeighbourCPUJudgesAWindowRunInItsOwnMinutes(t *testing.T) {
 	}
 	if _, err := runNeighbourCPUAgainst(t, srv.URL, "-tier-runs", out); err == nil || !strings.Contains(err.Error(), "40") || !strings.Contains(err.Error(), "54") {
 		t.Errorf("a window run as a tier run: %v, want a refusal naming its minutes", err)
-	}
-}
-
-// TestNeighbourCPUNamesAMinuteInWhichTheServerWasSlow: a minute in which the median statement took over
-// twice its own time of the other minutes is named with its CPU, in the file and in the comparison. A
-// minute whose calls cost more because a heavy statement was called more is not, nor is one in which
-// one statement of three was slow or in which they all took 1.9 times as long.
-func TestNeighbourCPUNamesAMinuteInWhichTheServerWasSlow(t *testing.T) {
-	srv := httptest.NewServer(neighbourCPUTestFake(true, 32))
-	t.Cleanup(srv.Close)
-	path := neighbourCPUTestRun(t, func(run *neighbourFile) {
-		for i, ms := range []float64{1, 5, 400} {
-			calls, mean := everyNeighbourMinute(60), everyNeighbourMinute(ms)
-			mean[7], mean[20] = 2.2*ms, 1.9*ms
-			if i == 1 {
-				mean[30] = 9 * ms
-			}
-			if i == 2 {
-				calls[40] = 6000
-			}
-			s := &run.Databases[min(i, 1)].Statements[max(0, i-1)]
-			s.ServerCalls, s.ServerMeanMs = &calls, &mean
-		}
-	})
-	if err := neighbourCPUCommand([]string{"-neighbour", path, "-project", cloudsqlTestProject, "-instance", "example-scratch-calibration", "-api", srv.URL}, cloudsqlTestTokens); err != nil {
-		t.Fatalf("neighbour-cpu: %v", err)
-	}
-	f, _, err := readStepFile[neighbourCPUFile](filepath.Join(filepath.Dir(path), neighbourCPUFileName), "run", "a "+neighbourCPUFileName, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(f.SlowMinutes) != 1 || f.SlowMinutes[0].Minute != 7 || !nearRel(f.SlowMinutes[0].OfOthers, 2.2) || f.SlowMinutes[0].Statements != 3 || !nearRel(f.SlowMinutes[0].CPU, f.CPUSecondsPerSecond[7]) {
-		t.Errorf("the slow minutes are %+v, want minute 7 alone, at 2.2 times over 3 statements and its CPU of %g", f.SlowMinutes, f.CPUSecondsPerSecond[7])
-	}
-	md, err := os.ReadFile(filepath.Join(filepath.Dir(path), "neighbour-cpu.md"))
-	if err != nil || !strings.Contains(string(md), "2.2 times its own time of the other minutes in minute 7") {
-		t.Errorf("the comparison does not name the slow minute (%v):\n%s", err, md)
 	}
 }
 
@@ -477,22 +394,52 @@ func TestADatabaseOfBorrowedStatementsIsNotJudgedByItsLendersBlocks(t *testing.T
 	}
 }
 
-// TestATrialIsNeverCalledAPass: the first minutes of the load on a profile that carries no trial's
-// factors meet every line, and the file and its post still call them a trial and no pass; the same
-// minutes on a profile that carries them, as a shape's run does, are judged.
+// TestALoadThatMeetsItsLimitsCanStillNeedARuling: over the hour, broker or a database of a tenth of the
+// work is over a quarter from its own target, or a minute of all together is over a tenth short; each
+// is named beside the verdict, and none is where each is at its edge or the database is small.
+func TestALoadThatMeetsItsLimitsCanStillNeedARuling(t *testing.T) {
+	database := func(name, group string, work, cpu float64) neighbourCPUDatabase {
+		return neighbourCPUDatabase{Name: name, Group: group, WorkTarget: everyNeighbourMinute(work), CPUTarget: everyNeighbourMinute(work), CPU: everyNeighbourMinute(work * cpu)}
+	}
+	for _, c := range []struct {
+		what   string
+		broker float64
+		large  float64
+		small  float64
+		minute float64
+		want   []string
+	}{
+		{"each at its edge", 1.25, 0.75, 3, 0.9, nil},
+		{"broker, small as it is, a third short", 0.66, 1, 1, 1, []string{"broker's CPU over the hour is 0.660"}},
+		{"a large database over a quarter above", 1, 1.26, 1, 1, []string{"legion_large's CPU over the hour is 1.260"}},
+		{"a minute 11% short", 1, 1, 1, 0.89, []string{"minutes 12 (0.890)"}},
+	} {
+		f := neighbourCPUFile{Load: neighbourCPUGroup{CPU: everyNeighbourMinute(10), CPUTarget: everyNeighbourMinute(10)}, Databases: []neighbourCPUDatabase{
+			database("broker", neighbourGroupBroker, 0.05, c.broker), database("legion_large", neighbourGroupDaemons, 0.9, c.large), database("legion_small", neighbourGroupDaemons, 0.05, c.small)}}
+		f.Load.CPU[12] = 10 * c.minute
+		got := f.forRuling()
+		if len(got) != len(c.want) || len(got) > 0 && !strings.Contains(got[0], c.want[0]) {
+			t.Errorf("%s: %q, want %q", c.what, got, c.want)
+		}
+	}
+}
+
+// TestATrialIsNeverCalledAPass: the first minutes of the load on a profile whose reads no trial
+// set meet every line, and the file and its post still call them a trial and no pass; the same
+// minutes on a profile whose reads trials set, as a shape's run does, are judged.
 func TestATrialIsNeverCalledAPass(t *testing.T) {
 	srv := httptest.NewServer(neighbourCPUTestFake(true, 32))
 	t.Cleanup(srv.Close)
 	for _, c := range []struct {
-		what  string
-		trial *neighbourTrial
-		meets bool
+		what    string
+		setting *neighbourSetting
+		meets   bool
 	}{
-		{"a profile with no trial's factors", nil, false},
-		{"a profile that carries them", &neighbourTrial{Databases: []neighbourTrialDatabase{{Name: "broker", Factor: 1.312}}}, true},
+		{"a profile whose reads no trial set", nil, false},
+		{"one whose reads trials set", &neighbourSetting{}, true},
 	} {
 		path := neighbourCPUTestRun(t, func(run *neighbourFile) {
-			run.Trial, run.Minutes, run.WindowEnd = c.trial, 5, run.WindowStart.Add(5*time.Minute)
+			run.Setting, run.Minutes, run.WindowEnd = c.setting, 5, run.WindowStart.Add(5*time.Minute)
 			run.Databases[1].Statements[0].ServerMeanBlocks = 100
 		})
 		if err := neighbourCPUCommand([]string{"-neighbour", path, "-project", cloudsqlTestProject, "-instance", "example-scratch-calibration", "-api", srv.URL}, cloudsqlTestTokens); err != nil {
@@ -658,15 +605,15 @@ func neighbourPostSection(t *testing.T, md, name string) string {
 // each minute its factor, its CPU and block accesses beside its targets and each write
 // operation's statements and tuples beside production's at the multiple; and once, each source's
 // share of every neighbour database's work, each database's blocks for each call beside production's,
-// and one sentence that the reads run at another number of calls than ten times production's, with
-// each database's factor in it. The JSON holds each database's CPU and blocks beside
+// and how trials set the reads. The JSON holds each database's CPU and blocks beside
 // its targets and the sources' shares. An -out that is no .json is refused.
 func TestNeighbourCPUPostsTheComparisonBesideProductionsFigures(t *testing.T) {
 	srv := httptest.NewServer(neighbourCPUTestFake(true, 32))
 	t.Cleanup(srv.Close)
 	path := neighbourCPUTestRun(t, func(run *neighbourFile) {
-		run.Trial = &neighbourTrial{File: "trial-cpu.json", FactorStartMinute: 3, FactorMinutes: 7, Aim: 1.05, Databases: []neighbourTrialDatabase{
-			{Name: "broker", Factor: 0.9124}, {Name: "legion_infra", Factor: 1.7, Ruling: "dispatch://EX-1/comment/7"}}}
+		run.Setting = &neighbourSetting{Aim: 1.05, WorkOfProduction: 1.4, Beyond: []neighbourBeyond{{Text: "the work is above its limit", Ruling: "dispatch://EX-1/comment/7"}}, NoTrial: []string{"broker's b2"},
+			Trials:    []neighbourTrial{{File: "trial-cpu.json", ProfileSHA256: "first", Readings: []neighbourTrialMinute{{Minute: 3, CPU: 20, Load: 10}, {Minute: 4, CPU: 22, Load: 11}}}},
+			Databases: []neighbourSetDatabase{{Name: "broker", ReadsCost: 0.9124, ReadsCalls: 0.95, Minutes: everyNeighbourMinute(0.9)}, {Name: "legion_infra", ReadsCost: 1.7, ReadsCalls: 2.1, Minutes: everyNeighbourMinute(2)}}}
 	})
 	if err := neighbourCPUCommand([]string{"-neighbour", path, "-project", cloudsqlTestProject, "-instance", "example-scratch-calibration", "-api", srv.URL}, cloudsqlTestTokens); err != nil {
 		t.Fatalf("neighbour-cpu: %v", err)
@@ -699,10 +646,13 @@ func TestNeighbourCPUPostsTheComparisonBesideProductionsFigures(t *testing.T) {
 	for _, c := range []struct{ what, in, want string }{
 		{"each source's share of the work", md, "| own | 60.0% | broker, legion_infra |"},
 		{"the daemons' judged minutes, their starts and their CPU there", md,
-			"| daemons | 1.008 (holds) | 0: 2026-12-22T16:00:00Z (replayed 2026-11-30T22:00:00Z) | 1.000 (holds) | 7: 2026-12-22T16:07:00Z (replayed 2026-11-30T22:07:00Z) | 1.333 (misses) | 0.000 |"},
+			"| daemons | 1.008 | 0: 2026-12-22T16:00:00Z (replayed 2026-11-30T22:00:00Z) | 1.000 | 7: 2026-12-22T16:07:00Z (replayed 2026-11-30T22:07:00Z) | 1.333 | 0.000 |"},
+		{"the verdict on both together", md, "| every neighbour database | 1.006 (holds) | 0: 2026-12-22T16:00:00Z (replayed 2026-11-30T22:00:00Z) | 1.000 (holds) | 7: 2026-12-22T16:07:00Z (replayed 2026-11-30T22:07:00Z) | 1.231 (misses) | 0.982 |"},
 		{"legion_infra's blocks for each call", md, "| legion_infra | 130.0 | 100.0 | 1.300 (misses) | - | 0.0% |"},
-		{"the minutes the factors come from", md, "minutes 3 to 9"},
-		{"the ruling on legion_infra's factor", md, "dispatch://EX-1/comment/7"},
+		{"the trial that set the reads", md, "| trial-cpu.json (sha256 ) | first | minutes 3 to 4 | 21.00 | 10.50 | 2.000 |"},
+		{"what legion_infra's reads cost and how often they run", md, "| legion_infra | 0.0% | 1.70 | 2.10 | 2.00 to 2.00 |"},
+		{"the statement that no trial ran", md, "broker's b2"},
+		{"the ruling on a limit passed", md, "the work is above its limit, which dispatch://EX-1/comment/7 allows"},
 		{"the mix's source and why", section, "its own statements hold 0.737 of its work"},
 		{"its own statements' cover of its work", section, "73.7%"},
 		{"claims' size beside its measured size", section, "| claims | table | 2097152 | 3145728 | 40 | 12.5 |"},
@@ -713,13 +663,8 @@ func TestNeighbourCPUPostsTheComparisonBesideProductionsFigures(t *testing.T) {
 			t.Errorf("the comparison lacks %s, %q:\n%s", c.what, c.want, c.in)
 		}
 	}
-	if !slices.ContainsFunc(strings.Split(md, ". "), func(sentence string) bool {
-		return strings.Contains(sentence, "another number of calls than 10 times production's") && strings.Contains(sentence, "broker 0.912") && strings.Contains(sentence, "legion_infra 1.700")
-	}) {
-		t.Errorf("no one sentence of the comparison says that the reads run at another number of calls than ten times production's, with each database's factor:\n%s", md[:min(len(md), 3000)])
-	}
 	if strings.Contains(section, "S1 calls ×10") {
-		t.Errorf("the comparison heads the calls its profile schedules, a factor in them, as ten times production's:\n%s", section)
+		t.Errorf("the comparison heads the calls its profile schedules, as trials set them, as ten times production's:\n%s", section)
 	}
 	found := false
 	for _, row := range neighbourPostMinuteRows(section) {
@@ -861,5 +806,104 @@ func TestNeighbourCPUJudgesOnlySelectedTargetPercentilesAndSums(t *testing.T) {
 		!g.CPUP95MinuteAt.Equal(neighbourCPUTestWindow.Add(14*time.Minute)) ||
 		!g.CPUP95ReplayedAt.Equal(storedTestHour.Add(59*time.Minute)) || g.CPUHourOfTarget != 1 || g.BlocksHourOfTarget != 1 {
 		t.Errorf("selected window: %+v, misses %v; want minute 59 at window minute 14 and both sums at target", g, misses)
+	}
+}
+
+// TestTheReadersOfARunCountItsAddedReads: a read of 100 plain calls of 4 ms and 90 blocks and 60 added ones
+// of 9 ms and 130 blocks a minute, which touch 65 in the last 15 minutes, is 160
+// calls to each reader of the run's own server figures. The same run with the added calls left out is the
+// control: every reader then gives the plain calls' figures.
+func TestTheReadersOfARunCountItsAddedReads(t *testing.T) {
+	type figures struct {
+		readsMs, writesMs, execUs, blocks, ofFirstQuarter, all float64
+		post                                                   string
+	}
+	for _, c := range []struct {
+		what  string
+		added bool
+		want  figures
+	}{
+		{"with its added calls", true, figures{readsMs: 940, writesMs: 80, execUs: 1.02e6, blocks: 98.90625, ofFirstQuarter: 0.80625 / 1.05, all: 79.925, post: "| 3 | 170 | 160 | 8.000 | 5.875 |"}},
+		{"with them left out", false, figures{readsMs: 400, writesMs: 80, execUs: 480e3, blocks: 90, ofFirstQuarter: 1, all: (90*6000 + 4*2400) / 8400.0, post: "| 3 | 170 | 100 | 8.000 | 4.000 |"}},
+	} {
+		t.Run(c.what, func(t *testing.T) {
+			plain, mean, blocks, writes, writesMean := everyNeighbourMinute(100), everyNeighbourMinute(4), everyNeighbourMinute(9000), everyNeighbourMinute(40), everyNeighbourMinute(2)
+			read := neighbourStatementRun{Hash: "s1", Origin: neighbourSourceOwn, Share: 1, ProductionBlocks: 100, ProfileCalls: everyNeighbourMinute(170), ProductionMeanMs: everyNeighbourMinute(8),
+				ServerCalls: &plain, ServerMeanMs: &mean, ServerBlocks: &blocks, ServerMeanBlocks: 90}
+			sent := int64(100)
+			if c.added {
+				sent, read.AddedCalls, read.AddedMeanMs, read.AddedBlocks = 160, everyNeighbourMinute(60), everyNeighbourMinute(9), everyNeighbourMinute(7800)
+				for m := 45; m < 60; m++ {
+					read.AddedBlocks[m] = 3900
+				}
+			}
+			write := neighbourStatementRun{Hash: "INSERT claims", Origin: neighbourOriginWrites, ServerCalls: &writes, ServerMeanMs: &writesMean, ServerMeanBlocks: 4}
+			for m := range read.Sent {
+				read.Scheduled[m], read.Sent[m], write.Scheduled[m], write.Sent[m] = sent, sent, 40, 40
+			}
+			run := neighbourFile{ServerStatements: true, Multiple: 10, Sources: []neighbourSourceShare{{Source: neighbourSourceBorrowed, WorkShare: 0.01}},
+				Databases: []neighbourDatabaseRun{{Name: "legion_infra", TestDatabase: "loadtest_neighbour_legion_infra", Source: neighbourSourceBorrowed + ":legion_vlx", Statements: []neighbourStatementRun{read, write}}}}
+			d := run.Databases[0]
+
+			var got figures
+			reads, writesMs := neighbourServerMs(d, 0, 60)
+			exec, total := neighbourServerExec(run)
+			got.readsMs, got.writesMs, got.execUs = reads[3], writesMs[3], exec[d.TestDatabase][3]
+			if total[3] != got.execUs {
+				t.Errorf("the databases together took %g µs in minute 3, want the one's %g", total[3], got.execUs)
+			}
+			f := neighbourCPUFile{Databases: []neighbourCPUDatabase{{Name: d.Name, CallBlocks: neighbourCallBlocksOf(d)}}}
+			f.spareBorrowers(run)
+			b := f.Databases[0].CallBlocks
+			got.blocks, got.ofFirstQuarter, got.all = b.Run, b.Drift, b.AllPerCall
+			for _, v := range []struct {
+				what      string
+				got, want float64
+			}{{"its reads' server time", got.readsMs, c.want.readsMs}, {"its writes' server time", got.writesMs, c.want.writesMs}, {"its work without Query Insights", got.execUs, c.want.execUs},
+				{"the blocks of a read", got.blocks, c.want.blocks}, {"the last quarter's blocks over the first's", got.ofFirstQuarter, c.want.ofFirstQuarter}, {"the blocks of any call", got.all, c.want.all}} {
+				if !nearRel(v.got, v.want) {
+					t.Errorf("%s: %g, want %g", v.what, v.got, v.want)
+				}
+			}
+			if section := neighbourPostSection(t, renderNeighbourComparison(run, f), "legion_infra"); !strings.Contains(section, c.want.post) {
+				t.Errorf("the post lacks minute 3's calls and mean time, %q:\n%s", c.want.post, section)
+			}
+		})
+	}
+	added := neighbourStatementRun{Origin: neighbourSourceOwn, Share: 1, Scheduled: [60]int64{3: 50}, Sent: [60]int64{3: 50}, ProductionBlocks: 100, ServerCalls: &neighbourMinutes{}, ServerMeanMs: &neighbourMinutes{},
+		AddedCalls: neighbourMinutes{3: 50}, AddedBlocks: neighbourMinutes{3: 5500}}
+	if b := neighbourCallBlocksOf(neighbourDatabaseRun{Statements: []neighbourStatementRun{added}}); b == nil || b.Calls != 50 || !nearRel(b.Run, 110) || b.LeftOutWorkShare != 0 {
+		t.Errorf("a read whose every call was an added one gives %+v, want its 50 calls of 110 blocks", b)
+	}
+}
+
+// TestTheAddedReadsCountOnceInADatabasesWork: Query Insights counts the read inside an explain, so a
+// database's work from there takes nothing from the run's record; without its series, the work comes from the
+// record, both forms of it.
+func TestTheAddedReadsCountOnceInADatabasesWork(t *testing.T) {
+	for _, c := range []struct {
+		insights bool
+		workUs   float64
+	}{{true, 1e6}, {false, 300e3 + 200e3}} {
+		srv := httptest.NewServer(neighbourCPUTestFake(c.insights, 32))
+		t.Cleanup(srv.Close)
+		path := neighbourCPUTestRun(t, func(run *neighbourFile) {
+			b1 := &run.Databases[0].Statements[0]
+			b1.AddedCalls, b1.AddedMeanMs, b1.AddedPlanMeanMs = everyNeighbourMinute(20), everyNeighbourMinute(10), everyNeighbourMinute(2)
+		})
+		if err := neighbourCPUCommand([]string{"-neighbour", path, "-project", cloudsqlTestProject, "-instance", "example-scratch-calibration", "-api", srv.URL}, cloudsqlTestTokens); err != nil {
+			t.Fatalf("neighbour-cpu: %v", err)
+		}
+		f, _, err := readStepFile[neighbourCPUFile](filepath.Join(filepath.Dir(path), neighbourCPUFileName), "CPU file", "a "+neighbourCPUFileName, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := f.Databases[0]
+		if !nearRel(got.WorkUs[3], c.workUs) {
+			t.Errorf("with Query Insights %t, broker's work in minute 3 is %g µs, want %g", c.insights, got.WorkUs[3], c.workUs)
+		}
+		if b1 := got.Statements[0]; b1.AddedCalls == nil || !nearRel(b1.AddedCalls[3], 20) || !nearRel(b1.AddedMeanMs, 12) || b1.MeanMs == b1.AddedMeanMs {
+			t.Errorf("with Query Insights %t, b1's calls cost %+v, want its 20 added ones at 12 ms with their planning, apart from the others", c.insights, b1)
+		}
 	}
 }

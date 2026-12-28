@@ -597,7 +597,7 @@ const (
 )
 
 // timeAhead names a time that most rows have not reached: a row past it is one a statement deletes.
-var timeAhead = regexp.MustCompile(`(^|_)(expires|expiry|until|deadline)(_|$)`)
+var timeAhead = regexp.MustCompile(`(^|_)(expires|expiry|until|deadline|revoked)(_|$)`)
 
 // daemonKeys has each row that names an issue name one of issues, at its generation, where the schema
 // holds no foreign key that says so: a statement that joins the two finds no row otherwise.
