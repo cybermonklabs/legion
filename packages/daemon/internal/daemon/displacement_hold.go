@@ -37,6 +37,9 @@ func (s *supervision) displacementHolds(ctx context.Context, d runtime.Displacem
 		if why == "" && len(held) > 0 {
 			why = s.siblingWorks(ctx, d)
 		}
+		if why == "" {
+			why = s.heldSiblingsStream(ctx, held)
+		}
 	}
 	if why == "" && d.Stands != nil {
 		if err := d.Stands(ctx); err != nil {
@@ -245,6 +248,70 @@ func (s *supervision) releaseSiblings(ctx context.Context, held []heldSibling) {
 				"claim", h.token, "operation", h.hold.Operation, "error", err)
 		}
 	}
+}
+
+func (s *supervision) heldSiblingsStream(ctx context.Context, held []heldSibling) string {
+	now := s.supervisor.deps.Clock.Now()
+	var streaming, silent []string
+	for _, h := range held {
+		conn, connected := s.supervisor.deps.Conns.Conn(h.token)
+		if !connected {
+			s.heard(h.token)
+			continue
+		}
+		asking, cancel := context.WithTimeout(ctx, s.supervisor.deps.Timeouts.RPC)
+		state, err := conn.GetState(asking)
+		cancel()
+		if err == nil {
+			s.heard(h.token)
+			if state.IsStreaming {
+				streaming = append(streaming, string(h.token))
+			}
+			continue
+		}
+		if quiet := s.silentFor(h.token, now); quiet >= supervise.TurnAskBound {
+			s.log.Warn("supervise: another role's agent in the pod a launch displaces has not said whether it is in a turn for the bound; the launch no longer waits on it",
+				"claim", h.token, "silent", quiet, "bound", supervise.TurnAskBound, "error", err)
+			continue
+		}
+		s.log.Info("supervise: another role's agent in the pod a launch displaces did not say whether it is in a turn; the launch waits",
+			"claim", h.token, "error", err)
+		silent = append(silent, string(h.token))
+	}
+	var named []string
+	if len(streaming) > 0 {
+		named = append(named, strings.Join(streaming, ", ")+" says its agent is in a turn the daemon has not seen begin")
+	}
+	if len(silent) > 0 {
+		named = append(named, strings.Join(silent, ", ")+" cannot say whether its agent is in a turn")
+	}
+	return strings.Join(named, "; ")
+}
+
+type siblingSilence struct {
+	first, last time.Time
+}
+
+func (s *supervision) silentFor(token claim.Token, now time.Time) time.Duration {
+	gap := max(supervise.TurnAskBound, 2*s.supervisor.deps.Timeouts.Probe)
+	s.silencesMu.Lock()
+	defer s.silencesMu.Unlock()
+	if s.silences == nil {
+		s.silences = map[claim.Token]siblingSilence{}
+	}
+	seen, ok := s.silences[token]
+	if !ok || now.Sub(seen.last) > gap {
+		seen.first = now
+	}
+	seen.last = now
+	s.silences[token] = seen
+	return now.Sub(seen.first)
+}
+
+func (s *supervision) heard(token claim.Token) {
+	s.silencesMu.Lock()
+	defer s.silencesMu.Unlock()
+	delete(s.silences, token)
 }
 
 func (s *supervision) forgetOwnTry(ctx context.Context, d runtime.Displacement) {
