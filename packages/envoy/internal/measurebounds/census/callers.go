@@ -31,7 +31,6 @@ var requestHelpers = []helper{
 	{pkg: busPackage, name: "BoundedOnConnection", label: "BoundedOnConnection"},
 	{pkg: busPackage, name: "RequestOnConnection", label: "RequestOnConnection"},
 	{pkg: busPackage, name: "RequestOnConnectionWithoutWait", label: "RequestOnConnectionWithoutWait"},
-	{pkg: busPackage, name: "requestOnConnectionOnce", label: "requestOnConnectionOnce"},
 	{pkg: busPackage, name: "RequestConfirmedOnConn", label: "RequestConfirmedOnConn"},
 	{pkg: busPackage, name: "RequestConfirmedMsgOnConn", label: "RequestConfirmedMsgOnConn"},
 	{pkg: busPackage, recv: "Rooms", name: "Request", label: "Rooms.Request"},
@@ -79,6 +78,7 @@ var leftAlone = []struct{ pkg, function, reason string }{
 	{"internal/bus", "Client.KeptRoleForLaneSubjects", ownRead},
 	{"loadtest/...", "*", "a load test, which builds its JetStream contexts outside JetStreamOn: no listener's or relay's request"},
 	{"internal/testnats/cmd/refillrig", "*", "a test rig, which builds its JetStream contexts outside JetStreamOn: no listener's or relay's request"},
+	{"internal/intake/...", "*", "the intake receiver's stores, which cmd/intake-receiver alone reaches, on a JetStream context it builds outside JetStreamOn with MaxWait 7 s, each call also within the start's 10 s or a webhook route's bound: no listener's or relay's request"},
 	{"testnatsstream", "*", "a test fixture, which provisions the stream for a test and closes its client before it returns: no listener's or relay's request"},
 }
 
