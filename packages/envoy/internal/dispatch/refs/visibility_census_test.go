@@ -61,9 +61,7 @@ func TestEveryNodeKindAnswersAVisibilityPredicate(t *testing.T) {
 	t.Run("reads", func(t *testing.T) {
 		for _, family := range families {
 			t.Run(family.name, func(t *testing.T) {
-				// Not parallel: as a parallel subtest of this parallel test, a family waits for a slot
-				// behind every test of the binary still queued, and the reads group then waits again for
-				// its own slot; both waits count as this case's time, and the reads take about a second.
+				// Not parallel: run in parallel, each family queues for a slot behind the binary's other tests, and that queue counts as this case's time.
 				reads := family.record(t, database)
 				for _, read := range reads {
 					checkGraphRead(t, read, declared)

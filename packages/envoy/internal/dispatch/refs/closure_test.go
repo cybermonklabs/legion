@@ -977,9 +977,7 @@ func TestTheReferencesReadAnswersMainsDepthOneMembers(t *testing.T) {
 		const seeds, chunk = 200, 10
 		for first := 0; first < seeds; first += chunk {
 			t.Run(fmt.Sprintf("seeds %d to %d", first+1, first+chunk), func(t *testing.T) {
-				// Not parallel: as a parallel subtest of this parallel test, a chunk waits for a slot
-				// behind every test of the binary still queued, and the group then waits again for its
-				// own slot; both waits count as this case's time, and the twenty chunks take about 12 s.
+				// Not parallel: run in parallel, each chunk queues for a slot behind the binary's other tests, and that queue counts as this case's time.
 				database := storetest.Open(t)
 				graphs := loadRandomGraphs(t, database, first, first+chunk)
 				requireTheCutAgrees(t, database, graphs[0].issue)
