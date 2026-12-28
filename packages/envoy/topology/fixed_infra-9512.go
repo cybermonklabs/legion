@@ -29,6 +29,9 @@ const sessionMarksMaxBytes = 240 << 20
 // live, which an end does. Purges and roll-ups are refused, so a write to one key removes no other. It has
 // no backup: after a loss it starts empty under a new identity, and the owners write their marks again.
 func SessionMarks(identity string, owners ...string) (Store, error) {
+	if _, err := native.EncodeComplete(native.Complete{Store: identity}); err != nil {
+		return Store{}, fmt.Errorf("topology: the store of marks under identity %q: %w", identity, err)
+	}
 	marks := bucketStream(&nats.KeyValueConfig{
 		Bucket:   SessionMarksBucket,
 		History:  1,

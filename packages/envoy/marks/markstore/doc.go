@@ -13,15 +13,13 @@
 // # Following the marks
 //
 // Fan-out asks Since for each mark written after a number that it keeps itself, so no other process can
-// take one from it. An owner may read its own keys alone, and reads them through a fixed reader that the
-// former process of the owner can still pull from: it reads all of them again in each pass (Owner).
+// take one from it.
 //
 // # A value that cannot be read
 //
 // A server that cannot read one stored value answers as if there were no more, and a reader stops there.
-// So neither form takes a key that it did not get for a missing one: Since compares with the leader's
-// list of keys, and Owner with the number of values that still wait in its reader. A first write needs
-// that proof, since the store takes a write at revision 0 also over a value that it cannot read. While
-// OwnMarks.Unread is not 0, an owner freezes no agent, writes no key that did not come, and starts each
-// agent whose mark did not come.
+// So a key that did not come is missing only where the leader's list of keys does not hold it: Read, Since
+// and MarksOf compare with that list, and a listed key that does not come is unreadable (Value). A first
+// write needs this proof too, since the store takes a write at revision 0 also over a value that it cannot
+// read.
 package markstore

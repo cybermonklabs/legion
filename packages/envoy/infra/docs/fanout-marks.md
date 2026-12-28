@@ -5,6 +5,7 @@
 An owner, the runtime that runs agents, keeps a mark on the session of each agent that it suspends.
 While a mark stands, the session keeps its roles and its list of topics, and no other session can take a role from it.
 Two commands do for an owner what it does not do itself.
+Both take an operator's token (`--token-file`), or the nkey seed of a static user (`--seed-file`).
 
 ## End marks
 
@@ -19,7 +20,9 @@ If the owner still runs and still holds an agent as suspended, it starts the age
 
 For each session the command prints the mark that it read and writes the end on the condition that the mark is still that one.
 Then it reads the mark back and prints what the store holds.
-Where a mark has changed in between, it writes nothing for that session, goes on with the next, and exits 1 at the end: run it again.
+Where a mark has changed before the write, it writes nothing for that session.
+Where the owner has set the next mark before it is read back, that mark stands.
+In both cases the command goes on with the next session and exits 1 at the end: run it again.
 
 ## Close the wait for an owner that is gone
 
@@ -33,6 +36,8 @@ An owner that is down for good would hold them back without end.
 This command writes the owner's `complete` key: from then on, a session of this owner without a mark is one that is not suspended.
 
 An owner that comes back writes its own key once its marks are right, so do not use the command for one that is only restarting.
+After a loss the store holds no key of any owner, and a wrong name looks the same, so the command warns where it finds none of this owner.
+The name has to be one of `ENVOY_MARK_OWNERS`.
 The command prints each mark of the owner that still stands.
 Those go on counting, and `marks end` ends them.
 

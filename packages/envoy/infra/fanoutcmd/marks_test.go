@@ -4,6 +4,8 @@ package fanoutcmd_test
 
 import (
 	"bytes"
+	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -19,6 +21,8 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/marks"
 	"github.com/sjawhar/envoy/marks/markstore"
+	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -41,6 +45,14 @@ func startHub(t *testing.T) hub {
 	require.NoError(t, os.WriteFile(h.seedFile, seed, 0o600))
 	conn, err := testnats.ConnectSeed(t, h.url, string(seed), nats.ReconnectBufSize(-1))
 	require.NoError(t, err)
+	makeStore(t, conn)
+	h.store, err = markstore.New(conn, "fanoutcmd_test", nil)
+	require.NoError(t, err)
+	return h
+}
+
+func makeStore(t *testing.T, conn *nats.Conn) {
+	t.Helper()
 	js, err := conn.JetStream()
 	require.NoError(t, err)
 	row, err := topology.SessionMarks("the-store")
@@ -48,9 +60,6 @@ func startHub(t *testing.T) hub {
 	row.Stream.Replicas = 1
 	_, err = js.AddStream(row.Stream)
 	require.NoError(t, err)
-	h.store, err = markstore.New(conn, "fanoutcmd_test", nil)
-	require.NoError(t, err)
-	return h
 }
 
 func (h hub) run(t *testing.T, args ...string) (code int, stdout, stderr string) {
@@ -110,6 +119,94 @@ func TestMarksEndEndsEachMarkAlsoAfterOneThatFails(t *testing.T) {
 	}
 	standing, _ := h.standing(t, "alpha", "ses_d")
 	require.Equal(t, marks.Stands, standing, "a session that the call does not name")
+}
+
+// The agent is suspended again right after the command has written the end.
+func TestMarksEndFailsWhereItReadsAnotherMarkBack(t *testing.T) {
+	h := startHub(t)
+	h.mark(t, "alpha", "ses_a", "11111111111111111111111111111111")
+	relay := testnats.StartPublishRewriteRelayOn(t, h.url, "$JS.API.STREAM.MSG.GET."+stream, func(request []byte) ([]byte, error) {
+		if standing, _ := h.standing(t, "alpha", "ses_a"); standing == marks.Ended {
+			h.mark(t, "alpha", "ses_a", "22222222222222222222222222222222")
+		}
+		return request, nil
+	})
+	command := h
+	command.url = relay.URL()
+
+	code, stdout, stderr := command.run(t, "end", "alpha", "ses_a")
+	require.Equal(t, 1, code, stdout)
+	require.Contains(t, stdout, "the store holds: mark.alpha.ses_a, stands since")
+	require.Contains(t, stderr, "does not read back as it was written")
+}
+
+// An operator's user takes its replies on its own prefix alone.
+func TestMarksCommandsTakeAnOperatorsTokenAsItIs(t *testing.T) {
+	const token = "a-token"
+	_, url := testnats.StartConfig(t, fmt.Sprintf(`authorization { users: [
+		{ user: "admin", password: "admin" },
+		{ user: %q, password: %q, permissions: { publish: ">", subscribe: %q } },
+	] }`, natscred.ServiceUser, token, natsgrant.OperatorInbox+".>"), []string{"-js"}, false)
+	conn := testnats.Connect(t, url, nats.UserInfo("admin", "admin"), nats.ReconnectBufSize(-1))
+	makeStore(t, conn)
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	require.NoError(t, os.WriteFile(tokenFile, []byte(token), 0o600))
+
+	var stdout, stderr bytes.Buffer
+	ctx, cancel := context.WithTimeout(testwait.Context(t), 5*time.Second)
+	defer cancel()
+	code := fanoutcmd.Command(ctx, []string{"marks", "complete", "--owner-is-gone", "--servers", url, "--token-file", tokenFile, "alpha"}, &stdout, &stderr)
+	require.Equal(t, 0, code, stderr.String())
+	require.Contains(t, stdout.String(), "the store holds: complete.alpha names this store")
+}
+
+func TestMarksEndGoesOnAfterARequestWithoutAnAnswer(t *testing.T) {
+	t.Parallel()
+	h := startHub(t)
+	h.mark(t, "alpha", "ses_a", "11111111111111111111111111111111")
+	h.mark(t, "alpha", "ses_b", "22222222222222222222222222222222")
+	relay := testnats.StartUnansweredRelayOn(t, h.url, "$JS.API.STREAM.INFO."+stream)
+	relay.Arm(1)
+	command := h
+	command.url = relay.URL()
+
+	code, stdout, stderr := command.run(t, "end", "alpha", "ses_a", "ses_b")
+	require.Equal(t, 1, code)
+	require.Contains(t, stderr, "ses_a")
+	require.Contains(t, stdout, "the store holds: mark.alpha.ses_b, ended at ")
+}
+
+func TestMarksCompleteReadsNoOtherOwnersMarks(t *testing.T) {
+	h := startHub(t)
+	h.mark(t, "alpha", "ses_a", "11111111111111111111111111111111")
+	relay := testnats.StartUnansweredRelayOn(t, h.url, "$JS.API.STREAM.MSG.GET."+stream)
+	command := h
+	command.url = relay.URL()
+	reads := func() int {
+		before := relay.Sent()
+		code, stdout, stderr := command.run(t, "complete", "--owner-is-gone", "alpha")
+		require.Equal(t, 0, code, stderr)
+		require.Contains(t, stdout, "goes on counting: mark.alpha.ses_a, stands since")
+		return relay.Sent() - before
+	}
+	reads()
+	alone := reads()
+	require.Positive(t, alone)
+	for i := range 10 {
+		h.mark(t, "beta", fmt.Sprintf("ses_%d", i), "22222222222222222222222222222222")
+	}
+	require.Equal(t, alone, reads())
+}
+
+func TestMarksCompleteWarnsOfAnOwnerThatTheStoreDoesNotKnow(t *testing.T) {
+	h := startHub(t)
+	h.mark(t, "alpha", "ses_a", "11111111111111111111111111111111")
+	code, _, stderr := h.run(t, "complete", "--owner-is-gone", "alpha")
+	require.Equal(t, 0, code)
+	require.Empty(t, stderr)
+	code, _, stderr = h.run(t, "complete", "--owner-is-gone", "alhpa")
+	require.Equal(t, 0, code, "after a loss the store holds no key of any owner")
+	require.Contains(t, stderr, "holds no key of alhpa")
 }
 
 func TestMarksEndRefusesASessionWithoutAMark(t *testing.T) {

@@ -12,6 +12,12 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
+// storedRecordBytes is what nats-server's file store keeps for one message whose subject, header block
+// and data have these lengths (fileStoreMsgSizeRaw, nats-server v2.15.4).
+func storedRecordBytes(subject, header, data int) int {
+	return 22 + subject + 4 + header + data + 8
+}
+
 func TestTenTimesTodaysMarksFillAtMostHalfOfTheStore(t *testing.T) {
 	store, err := topology.SessionMarks("identity")
 	require.NoError(t, err)
@@ -19,8 +25,8 @@ func TestTenTimesTodaysMarksFillAtMostHalfOfTheStore(t *testing.T) {
 	subject := func(kind string, session int) int {
 		return len("$KV."+topology.SessionMarksBucket+"."+kind+".") + native.MarkOwnerMaxBytes + session
 	}
-	mark := topology.StoredRecordBytes(subject(native.MarkKindMark, 1+native.NativeSessionIDMaxBytes), len(header), native.MarkMaxBytes)
-	complete := topology.StoredRecordBytes(subject(native.MarkKindComplete, 0), len(header), native.CompleteMaxBytes)
+	mark := storedRecordBytes(subject(native.MarkKindMark, 1+native.NativeSessionIDMaxBytes), len(header), native.MarkMaxBytes)
+	complete := storedRecordBytes(subject(native.MarkKindComplete, 0), len(header), native.CompleteMaxBytes)
 	const owners = 100
 	require.LessOrEqual(t, int64(topology.SessionMarksMaxKeys*mark+owners*complete), store.Stream.MaxBytes/2)
 }
@@ -65,4 +71,6 @@ func TestEachOwnerReadsItsOwnKeysAlone(t *testing.T) {
 	require.Error(t, err)
 	_, err = topology.SessionMarks("identity", "alpha", "*")
 	require.Error(t, err)
+	_, err = topology.SessionMarks("no\nidentity")
+	require.Error(t, err, "no owner could name this store in its complete key")
 }

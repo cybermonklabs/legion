@@ -261,6 +261,9 @@ func TestTheStoreOnThreeServers(t *testing.T) {
 		_, err = r.js.Publish("$KV."+native.MarksBucket+"."+completeKey(t), []byte(`{"store":7}`))
 		require.NoError(t, err)
 		require.Contains(t, counted(), `writer="counting"} 3`)
+		_, err = counting.Since(ctx, markstore.Position{})
+		require.NoError(t, err)
+		require.Contains(t, string(registry.Text("envoy_unreadable_subject_total")), `writer="counting"} 4`)
 		_, err = r.store.End(ctx, r.read(t, "ses_a"), native.MarkEndOperator, time.Now())
 		require.NoError(t, err)
 		standing, mark := r.standing(t, "ses_a")
@@ -281,15 +284,33 @@ func TestTheStoreOnThreeServers(t *testing.T) {
 		require.Equal(t, marks.Absent, standing)
 	})
 
+	t.Run("a reading of another connection ends no mark of a new store", func(t *testing.T) {
+		ctx := testwait.Context(t)
+		r.make(t, "identity-a", 0)
+		former := over(t, testnats.Connect(t, cluster.URL(), nats.ReconnectBufSize(-1)))
+		revision := r.set(t, "ses_a", first)
+		held, err := former.Read(ctx, owner, "ses_a")
+		require.NoError(t, err)
+		r.make(t, "identity-b", 0)
+		latter := over(t, testnats.Connect(t, cluster.URL(), nats.ReconnectBufSize(-1)))
+		require.Equal(t, revision, r.set(t, "ses_a", second), "the new store counts from 1 again")
+		_, err = latter.End(ctx, held, native.MarkEndResumed, time.Now())
+		require.ErrorIs(t, err, markstore.ErrReconnected)
+		standing, mark := r.read(t, "ses_a").Judge(owners)
+		require.Equal(t, marks.Stands, standing)
+		require.Equal(t, second, mark.ID)
+	})
+
 	t.Run("a key that the store lists and does not return is no missing mark", func(t *testing.T) {
 		r.make(t, "identity-a", 0)
 		r.complete(t)
 		key, err := native.MarkKey(owner, "ses_a")
 		require.NoError(t, err)
 		unreadable := "$KV." + native.MarksBucket + "." + key
+		unreadableComplete := "$KV." + native.MarksBucket + "." + completeKey(t)
 		relay := testnats.StartPublishRewriteRelayOn(t, cluster.URLs()[0], "$JS.API.STREAM.MSG.GET."+stream, func(data []byte) ([]byte, error) {
 			var request map[string]any
-			if err := json.Unmarshal(data, &request); err != nil || request["last_by_subj"] != unreadable {
+			if err := json.Unmarshal(data, &request); err != nil || request["last_by_subj"] != unreadable && request["last_by_subj"] != unreadableComplete {
 				return data, err
 			}
 			return []byte(`{"last_by_subj":"$KV.` + native.MarksBucket + `.nothing"}`), nil
@@ -298,14 +319,29 @@ func TestTheStoreOnThreeServers(t *testing.T) {
 		ctx := testwait.Context(t)
 		empty, err := behind.Read(ctx, owner, "ses_a")
 		require.NoError(t, err)
-		standing, _ := empty.Judge(owners)
+		standing, _ := empty.Judge(nil)
 		require.Equal(t, marks.Absent, standing)
 
 		r.set(t, "ses_a", first)
-		_, err = behind.Read(ctx, owner, "ses_a")
+		hidden, err := behind.Read(ctx, owner, "ses_a")
+		require.NoError(t, err)
+		standing, _ = hidden.Judge(nil)
+		require.Equal(t, marks.Unknown, standing)
+		_, err = behind.End(ctx, hidden, native.MarkEndOperator, time.Now())
 		require.ErrorIs(t, err, bus.ErrUnreadableSubject)
-		_, err = behind.Set(ctx, empty, standsAs(second))
-		require.ErrorIs(t, err, bus.ErrUnreadableSubject, "a first write does not pass over it")
+		for _, at := range []markstore.Reading{empty, hidden} {
+			_, err = behind.Set(ctx, at, standsAs(second))
+			require.ErrorIs(t, err, bus.ErrUnreadableSubject, "a first write does not pass over it")
+		}
+
+		r.set(t, "ses_b", second)
+		beside, err := behind.Read(ctx, owner, "ses_b")
+		require.NoError(t, err)
+		require.False(t, beside.IsComplete())
+		_, err = behind.SetComplete(ctx, beside)
+		require.ErrorIs(t, err, bus.ErrUnreadableSubject)
+		_, err = behind.End(ctx, beside, native.MarkEndOperator, time.Now())
+		require.NoError(t, err, "an end needs no complete key")
 		standing, mark := r.standing(t, "ses_a")
 		require.Equal(t, marks.Stands, standing)
 		require.Equal(t, first, mark.ID)
@@ -316,7 +352,5 @@ func TestNewRefusesAConnectionThatSendsAgain(t *testing.T) {
 	_, url := testnats.Start(t)
 	conn := testnats.Connect(t, url)
 	_, err := markstore.New(conn, "markstore_test", nil)
-	require.ErrorContains(t, err, "ReconnectBufSize")
-	_, err = markstore.NewOwner(conn, owner)
 	require.ErrorContains(t, err, "ReconnectBufSize")
 }
