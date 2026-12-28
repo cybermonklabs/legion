@@ -1,0 +1,24 @@
+kind: Added
+body: |-
+  The CI repair now counts each GitHub request before it sends it, per installation, in the
+  new table `ci_repair_calls`, and sends only the requests the count admits. An installation may
+  have 1,500 requests in the current minute and the 62 before it, unless `ci_repair_allowances`
+  holds another value, at most 2,000; the App's own requests, installation lookups and token
+  mints, are counted under key 0, at most 600. A request the count cannot take is not sent: a
+  database that does not answer, a count lock not taken within 2 seconds, a commit that answers an
+  error, a hold read that fails, a database clock more than 5 seconds from the host's, a hop to
+  another origin. Each admitted request dials its own connection, writes within 30 seconds of its
+  count and is never sent again. The count ships closed: `envoy-dispatch ci-repair open` opens its
+  fence once every live server process runs a build that counts, and the count admits requests
+  62 minutes later; `ci-repair close` closes it, and a live process of an older build closes it at
+  the next request. A refusal under an installation's key (a rate limit, a hold, its allowance)
+  stops that installation for the rest of the pass, with the cursor pinned before its receipt;
+  any other refusal stops the pass, with the cursor at the last receipt read, so the next pass
+  reads the refused receipt first. Each pass logs `dispatch ci loss recovery: pass`, a
+  `dispatch ci loss recovery: budget` line for each key and a `dispatch ci loss recovery: stopped`
+  line for each stop, and the server exports `envoy_dispatch_ci_repair_calls_total`,
+  `envoy_dispatch_ci_repair_refusals_total`, `envoy_dispatch_ci_repair_stops_total` and
+  `envoy_dispatch_ci_repair_pass_seconds`. `dispatch_reader` reads the three new tables.
+time: 2026-12-28T23:40:15Z
+custom:
+  Issue: INFRA-3663
