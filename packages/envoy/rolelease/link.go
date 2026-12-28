@@ -33,8 +33,9 @@ func LinksOf(session string) string { return linkPrefix + session + ".*" }
 func (l Link) Over(now time.Time) bool { return now.Sub(l.At) >= linkAge }
 
 // Chain follows the links from a session to every one that it replaced, directly or through another,
-// each once. It ends where the principal changes. links reads the links of one session. If one read
-// fails, there is no chain: a part of it would look like the whole.
+// each once. It takes every link of the session itself, and behind each of them it ends where the
+// principal changes. links reads the links of one session. If one read fails, there is no chain: a part
+// of it would look like the whole.
 func Chain(session string, now time.Time, links func(session string) ([]Link, error)) ([]Link, error) {
 	var chain []Link
 	named := map[string]bool{session: true}

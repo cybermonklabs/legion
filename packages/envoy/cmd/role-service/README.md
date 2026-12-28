@@ -83,7 +83,9 @@ Move in this order, so that each program finds what it uses:
    The release whose listener promises more raises the value (`rolerules.RoleRules`, which lists what each value promises), with the label in `docker/Dockerfile` and in `image_targets.bzl`.
 
 3. The role service.
-   Make its stores first: it is not ready before it has opened each.
+   Make its stores first, and with them the record of each group, which names the listener ("Which side serves a role").
+   The service is not ready before it has opened each store.
+   It is ready without a group's record, but then each send to a role of that group hears `unavailable`.
    Wait until `/readyz` answers 200.
 
 4. The programs that send to it.
@@ -128,13 +130,20 @@ It hands no send to a listener then: only the stores say which side serves a rol
 The roles are in two groups, the small one, whose record lists its roles, and the rest.
 Each group's record (`roles.Group`) names a side:
 
-- `listener`: this service passes a send on to a listener, and each call hears `unavailable`, so that its caller asks the listener.
+- `listener`: this service passes a send on to a listener, and each call about a role hears `unavailable`, so that its caller asks the listener.
 
-- `moving`, or no record: neither side takes anything, and each call and send hears `unavailable`.
+- `moving`, or no record: neither side takes anything, and each send and each call about a role hears `unavailable`.
 
 - `service`: this service serves the group.
 
 A replica may use the answer for 10 seconds, and an act ends 30 seconds after that read.
+
+Two calls are about no single role.
+`successors` gets its answer whatever the records say.
+`holders` lists the roles of the groups that this service serves, and hears `unavailable` while one of the two records is missing.
+
+Outside a hold, the grants of this repository let only the service's own login `role-storage` write a group's record or delete a key of the role stores, and the service writes such a record only to put back a spoiled value.
+So the step that makes the stores, and whoever moves a group or deletes a key, needs a login that has these rights.
 
 Write a group's record with `nats kv create` or `nats kv update`, which name the revision that they replace.
 The service takes a record that `nats kv put` wrote for one that the hub was made to store, and puts the last good one back.
