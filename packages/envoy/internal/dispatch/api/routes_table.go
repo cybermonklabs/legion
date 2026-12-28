@@ -378,12 +378,19 @@ func threadPageDescription(entries, filters string) string {
 }
 
 // routes is every route of the server: the operations of modules that the composition holds, and
-// each row of package api's table whose route no operation serves.
+// each row of package api's table whose route no operation serves. An operation that serves a row's
+// route holds the row's reference (apiRoute.replaces).
 func (s *server) routes() []apiRoute {
 	operations := composedOperations(s.deps.Routes)
-	served := operationsByName(operations)
+	served := make(map[string]int, len(operations))
+	for index, operation := range operations {
+		served[operation.Method+" "+operation.Pattern] = index
+	}
 	table := slices.DeleteFunc(s.tableRoutes(), func(row apiRoute) bool {
-		_, moved := served[row.Method+" "+row.Pattern]
+		index, moved := served[row.Method+" "+row.Pattern]
+		if moved {
+			operations[index].replaces = row.ref
+		}
 		return moved
 	})
 	routes := append(table, operations...)

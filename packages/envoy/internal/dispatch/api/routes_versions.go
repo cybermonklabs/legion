@@ -410,7 +410,10 @@ type apiRoute struct {
 	storesNothing       bool
 	columns             bool
 	ref                 RouteRef
-	handlerKey          HandlerKey
+	// replaces is the reference of the row of package api whose route a module's operation serves,
+	// and zero where it serves no row's.
+	replaces   RouteRef
+	handlerKey HandlerKey
 	// hooks are the lookups that a module's binding gives the layers of its operation; a row has
 	// none, and the layers read package api's own.
 	hooks routing.Hooks

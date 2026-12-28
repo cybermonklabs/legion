@@ -18,8 +18,8 @@ const (
 // RouteRef names one declaration of package api by its registry and its place there, since a row's
 // method and pattern exist only once a server builds it, and a module's operation by its module and
 // its own reference. It is comparable, so a going tool row names its route by the value its route
-// file's declaration answered, and the table resolves it to the route served at the row's version
-// when the server builds.
+// file's declaration answered, or by refOf where a module serves it, and the table resolves it to
+// the route served at the row's version when the server builds.
 type RouteRef struct {
 	module    string
 	row       bool
