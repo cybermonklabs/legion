@@ -6,8 +6,14 @@ body: |-
   listener sent any of them. `natsgrant.ConsumerRepairs` is gone, and the NATS account layout no
   longer declares the bucket or crosses those calls into `CLIENTS`. The change reaches both the
   hub's rendered listener users and the broker's NATS auth grants: a `gcp:NatsHub` with a
-  `listener` or `listenerMachineId` user replaces its VM once, with NATS down, and a clustered hub
-  reloads its users. A listener keeps the grant it connected with until it reconnects.
+  `listener` or `listenerMachineId` user replaces its VM once, with NATS down. A
+  `gcp:ClusteredNatsHub` with such a user rolls its pods once, since that user's protected-consumer
+  denies change, and with them the hub's `deny-render` digest. As for any change of a deny, move
+  the auth service first, then that hub's pin, or else restart its pods once the auth service has
+  rolled out: on a stack with a callout, `envoy-infra barrier-read`, which the writer hold's
+  command runs before an apply that captures a stream barrier subject, refuses a hub pod that
+  started before the auth service's rollout ended. A listener that the auth service admitted keeps
+  the grant it connected with until it reconnects.
 time: 2026-12-27T20:58:48Z
 custom:
     Issue: INFRA-8447
