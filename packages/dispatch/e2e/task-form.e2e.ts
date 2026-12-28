@@ -465,27 +465,56 @@ function controlRow(row: readonly (typeof controls)[number][], pages: TaskFormPa
   });
 }
 
-const rows: ((pages: TaskFormPages) => void)[] = [
-  ...entries.map((entry) => (pages: TaskFormPages) => readingsRow(entry, pages)),
-  ...controlRows.map((row) => (pages: TaskFormPages) => controlRow(row, pages)),
+const rows = [
+  ...entries.map((entry) => ({
+    name: entry.name,
+    row: (pages: TaskFormPages) => readingsRow(entry, pages),
+  })),
+  ...controlRows.map((row) => ({
+    name: row.map(({ entry }) => entry.name).join("+"),
+    row: (pages: TaskFormPages) => controlRow(row, pages),
+  })),
 ];
+const independentReadings: Readonly<Record<string, true>> = {
+  "task-eof-both-nl": true,
+  "task-eof-tab-nl": true,
+  "task-form-blank-empty-first-item-checked": true,
+  "task-form-blank-empty-ordered-first-item-checked": true,
+};
 for (let group = 0; group < GROUPS; group++) {
-  test.describe(() => {
-    test.describe.configure({ mode: "default" });
-    test.use({
-      // biome-ignore lint/correctness/noEmptyPattern: the override takes no fixture.
-      freshDatabase: async ({}, use) => {
-        await use(undefined);
-      },
+  const parts: (typeof rows)[] = [];
+  for (const [index, row] of rows.entries()) {
+    if (index % GROUPS !== group) continue;
+    const previous = parts.at(-1);
+    if (
+      previous === undefined ||
+      previous.length === 2 ||
+      independentReadings[row.name] ||
+      previous.some(({ name }) => independentReadings[name])
+    ) {
+      parts.push([row]);
+    } else {
+      previous.push(row);
+    }
+  }
+  for (const part of parts) {
+    test.describe(() => {
+      test.describe.configure({ mode: "default" });
+      test.use({
+        // biome-ignore lint/correctness/noEmptyPattern: the override takes no fixture.
+        freshDatabase: async ({}, use) => {
+          await use(undefined);
+        },
+      });
+      const pages = taskFormPages();
+      test.beforeAll(async () => {
+        await resetDatabase();
+        await createProject({ key: "FORM", name: "Task forms" });
+      });
+      test.afterAll(() => pages.close());
+      for (const { row } of part) row(pages);
     });
-    const pages = taskFormPages();
-    test.beforeAll(async () => {
-      await resetDatabase();
-      await createProject({ key: "FORM", name: "Task forms" });
-    });
-    test.afterAll(() => pages.close());
-    for (const [index, row] of rows.entries()) if (index % GROUPS === group) row(pages);
-  });
+  }
 }
 
 // SLOW(>=2s): opens a live editor and waits for a persisted edit.

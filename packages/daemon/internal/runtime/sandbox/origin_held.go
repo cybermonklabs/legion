@@ -2,18 +2,40 @@ package sandbox
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
+
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-func (r *Runtime) leaveOutOriginHeld(ctx context.Context, issue string, mergedHeads []string, work runtime.WorkspaceWork, read func(heads []string) (runtime.WorkspaceWork, error)) runtime.WorkspaceWork {
+func (r *Runtime) readLeavingOut(ctx context.Context, issue, pod string, mergedHeads []string, firstRead bool, read func(heads []string) (runtime.WorkspaceWork, error)) (runtime.WorkspaceWork, error) {
+	work, err := read(mergedHeads)
+	if firstRead && asksOnceMore(ctx, err, mergedHeads) {
+		mergedHeads = r.withoutSHA256Heads(issue, pod, mergedHeads, err)
+		work, err = read(mergedHeads)
+	}
+	if err == nil {
+		work.MergedHeads = mergedHeads
+	}
+	return work, err
+}
+
+func (r *Runtime) withoutSHA256Heads(issue, pod string, mergedHeads []string, refusal error) []string {
+	kept := slices.DeleteFunc(slices.Clone(mergedHeads), isSHA256)
+	r.log.Info("sandbox runtime: the pod's reader refused a SHA-256 merged head, as a reader made before SHA-256 merged heads does; it is asked once more with the other merged heads alone",
+		"issue", issue, "pod", pod, "mergedHeads", mergedHeads, "mergedHeadsKept", kept, "err", refusal)
+	return kept
+}
+
+func (r *Runtime) leaveOutOriginHeld(ctx context.Context, issue string, work runtime.WorkspaceWork, read func(heads []string) (runtime.WorkspaceWork, error)) runtime.WorkspaceWork {
 	if r.originTips == nil || (len(work.Commits) == 0 && !work.Changed) {
 		return work
 	}
@@ -31,7 +53,7 @@ func (r *Runtime) leaveOutOriginHeld(ctx context.Context, issue string, mergedHe
 	if len(tips) == 0 {
 		return work
 	}
-	heads := slices.Clone(mergedHeads)
+	heads := slices.Clone(work.MergedHeads)
 	var held []string
 	for {
 		var found []string
@@ -96,27 +118,36 @@ func originHoldsWhole(work runtime.WorkspaceWork, tips map[string]bool) bool {
 	return true
 }
 
-// refusedMergedHeadWidth says whether a failed read again is a reader's refusal of a 64-digit
-// merged head it carried: a shim or launcher built before 64-digit merged heads answers its own
-// validator's text, "workspace-work mergedHeads <i>, <head>, is not a commit id" (shimwire, from
-// 2026-12-06 to this release). Any other failure, a timeout or another refusal, is not one.
-func refusedMergedHeadWidth(err error, heads []string) bool {
-	if err == nil || !slices.ContainsFunc(heads, func(head string) bool { return len(head) == 64 }) {
-		return false
-	}
-	text := err.Error()
-	return strings.Contains(text, "workspace-work mergedHeads ") && strings.Contains(text, "is not a commit id")
+func isSHA256(head string) bool {
+	sha256, known := commitid.SHA256()
+	format, valid := commitid.FormatOf(head)
+	return known && valid && format == sha256
 }
 
-// olderSideHeadRefusal is the text a reader built before 64-digit commit ids answers an ordinary
-// read with when a side head of the workspace has 64 digits (workspace ownSideHeads, at
-// legion-v34.1.0 work.go:78 and :92).
-var olderSideHeadRefusal = regexp.MustCompile(`jj answered "[0-9a-f]{64}( [0-9a-f]+)?" for a side head('s evolution)?, not a commit id`)
+func asksOnceMore(ctx context.Context, err error, heads []string) bool {
+	ended := ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, runtime.ErrNoAnswer)
+	return !ended && refusedMergedHeadWidth(err, heads)
+}
 
-// refusedSideHeadWidth says whether an ordinary read was refused for a 64-digit side head; the
-// reader's all-head read reads no side head and can still answer.
+func refusedMergedHeadWidth(err error, heads []string) bool {
+	refused := slices.IndexFunc(heads, isSHA256)
+	if err == nil || refused < 0 {
+		return false
+	}
+	text, refusal := err.Error(), fmt.Sprintf(" mergedHeads %d, %q, is not a commit id", refused, heads[refused])
+	return strings.Contains(text, shimwire.TypeWorkspaceWork+refusal) || strings.Contains(text, shimwire.TypeReadUnpushed+refusal)
+}
+
+var olderSideHeadRefusal = func() *regexp.Regexp {
+	format, known := commitid.SHA256()
+	if !known {
+		return nil
+	}
+	return regexp.MustCompile(fmt.Sprintf(`jj answered "[0-9a-f]{%d}( [0-9a-f]+)?" for a side head('s evolution)?, not a commit id`, format.HexLength()))
+}()
+
 func refusedSideHeadWidth(refusal string) bool {
-	return olderSideHeadRefusal.MatchString(refusal)
+	return olderSideHeadRefusal != nil && olderSideHeadRefusal.MatchString(refusal)
 }
 
 func (r *Runtime) readOrigin(ctx context.Context, repo ghrepo.Repository) (map[string]bool, error) {

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -33,23 +34,24 @@ type verifiedHistory struct {
 }
 
 func (v verifiedHistory) check() error {
-	hexOf := func(text string, size int) bool {
-		return len(text) == 2*size && strings.Trim(text, "0123456789abcdef") == ""
+	hexOf := func(text string, digits int) bool {
+		return len(text) == digits && strings.Trim(text, "0123456789abcdef") == ""
 	}
-	if v.HashSize != 20 && v.HashSize != 32 {
+	format, ok := commitid.FormatOfSize(v.HashSize)
+	if !ok {
 		return fmt.Errorf("it names the hash size %d", v.HashSize)
 	}
-	if digest, ok := strings.CutPrefix(v.Digest, "sha256:"); !ok || !hexOf(digest, 32) {
+	if digest, ok := strings.CutPrefix(v.Digest, "sha256:"); !ok || !hexOf(digest, 64) {
 		return fmt.Errorf("it names the digest %q", v.Digest)
 	}
 	for _, tip := range v.Tips {
-		if !hexOf(tip, v.HashSize) {
+		if !hexOf(tip, format.HexLength()) {
 			return fmt.Errorf("it names the tip %q", tip)
 		}
 	}
 	for _, pack := range v.Packs {
 		name, sum, ok := strings.Cut(pack, " ")
-		if !ok || !strings.HasSuffix(name, ".pack") || !workspace.CacheEntry(name, false) || !hexOf(sum, v.HashSize) {
+		if !ok || !strings.HasSuffix(name, ".pack") || !workspace.CacheEntry(name, false) || !hexOf(sum, format.HexLength()) {
 			return fmt.Errorf("it names the pack %q", pack)
 		}
 	}
@@ -273,9 +275,9 @@ func refNames(gitDir string) ([]string, error) {
 }
 
 func (c *cache) streamedRepository(ctx context.Context, hashSize int) (string, string, error) {
-	format := "sha1"
-	if hashSize == 32 {
-		format = "sha256"
+	format, ok := commitid.FormatOfSize(hashSize)
+	if !ok {
+		return "", "", fmt.Errorf("no object format names its objects in %d bytes", hashSize)
 	}
 	dir, err := os.MkdirTemp(c.opts.Root, historyCheckPrefix)
 	if err != nil {
@@ -284,7 +286,7 @@ func (c *cache) streamedRepository(ctx context.Context, hashSize int) (string, s
 	gitDir := filepath.Join(dir, "repo.git")
 	err = os.Mkdir(gitDir, 0o755)
 	if err == nil {
-		_, err = workspace.CacheGit(ctx, c.opts.Run, gitDir, "init", "--bare", "--quiet", "--object-format="+format)
+		_, err = workspace.CacheGit(ctx, c.opts.Run, gitDir, "init", "--bare", "--quiet", "--object-format="+format.Name())
 	}
 	if err == nil {
 		err = c.walk(func(name string, entry fs.DirEntry, _ fs.FileInfo) error {

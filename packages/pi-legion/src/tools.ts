@@ -5,10 +5,7 @@ import {
   tokenAgent,
   zodSchemaApi,
 } from "@legion/contracts";
-import {
-  COMMIT_ID_PATTERN,
-  COMMIT_ID_RULE_WORDS,
-} from "@legion/contracts/dispatch-tools-constants";
+import { COMMIT_ID, COMMIT_ID_RULE_WORDS } from "@legion/contracts/commit-id";
 import {
   LEGION_PHASES,
   type LegionClaimRequest,
@@ -1385,7 +1382,7 @@ export function createLegionTool(deps: {
               );
             }
             const head = requiredString(parameters, operation, "head");
-            if (!COMMIT_ID_PATTERN.test(head)) {
+            if (!COMMIT_ID.test(head)) {
               throw new Error(
                 `${operation}'s head is the pull request's whole head commit: ${COMMIT_ID_RULE_WORDS}`
               );

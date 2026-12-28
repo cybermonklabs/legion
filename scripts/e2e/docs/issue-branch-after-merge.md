@@ -13,14 +13,14 @@ LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable
   [LEGION_E2E_NATS_BIN=<nats-server>] bash scripts/e2e/issue-branch-after-merge.sh     # → "issue branch after merge e2e: PASS in <n>s", exit 0
 ```
 
-It runs on any Linux host with `go`, `git`, `jj` 0.38 or later (the daemon's boot refuses to start without it, and the workspaces are jj's), `awk`, `bun` (after `bun install` at the checkout's root) and `python3` (for [`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy)) — no Docker, no cluster, no GitHub, no deployed Dispatch.
+It runs on any Linux host with `go`, `git`, `jj` 0.44 or later (the daemon's boot refuses to start without it, and the workspaces are jj's), `awk`, `bun` (after `bun install` at the checkout's root) and `python3` (for [`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy)) — no Docker, no cluster, no GitHub, no deployed Dispatch.
 `LEGION_TEST_PG_DSN` is required and names the PostgreSQL the daemon migrates and runs on;
 the driver also creates Dispatch's own database on the same server and drops it on exit, so the DSN's role must be allowed to create and drop databases, and the server must offer the `pgvector` extension Dispatch's migrations create.
 That server must be this machine's: the DSN's host must be loopback, and `prerequisites` refuses one that is not with exit 2, before the driver is built and before the broker starts.
 The script starts no database, and the broker is the run's own.
 One run in a Legion worker pod took 222 s: 96 s building the driver, and 124 s in the driver, 4 s of them the three arms and the rest building and starting Dispatch and booting the daemon.
 The four checks are [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh)'s;
-before them the script refuses a host with no `bun`, no `node_modules`, no `git` or a `jj` below 0.38 (`check_jj`), and exports `LEGION_E2E_REPO_ROOT`, the checkout the driver builds Dispatch from and runs the plugin's code out of.
+before them the script refuses a host with no `bun`, no `node_modules`, no `git` or a `jj` below 0.44 (`check_jj`), and exports `LEGION_E2E_REPO_ROOT`, the checkout the driver builds Dispatch from and runs the plugin's code out of.
 
 | check | what it holds |
 | :--- | :--- |

@@ -1,18 +1,17 @@
 package buildversion
 
 import (
-	"regexp"
 	"runtime/debug"
+
+	"github.com/sjawhar/envoy/commitid"
 )
 
 var tag string
 
 var commit string
 
-var fullCommit = regexp.MustCompile(`^[0-9a-f]{40}$`)
-
 func ConnectionBuild() string {
-	if fullCommit.MatchString(commit) {
+	if commitid.Valid(commit) {
 		return "legion@" + commit
 	}
 	info, ok := debug.ReadBuildInfo()
@@ -28,7 +27,7 @@ func ConnectionBuild() string {
 			modified = s.Value
 		}
 	}
-	if modified != "false" || !fullCommit.MatchString(revision) {
+	if modified != "false" || !commitid.Valid(revision) {
 		return ""
 	}
 	return "legion@" + revision

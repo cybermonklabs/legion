@@ -405,20 +405,6 @@ func TestReportDefectAnswersEachCase(t *testing.T) {
 		})
 	}
 
-	t.Run("a head of a SHA-256 repository is recorded", func(t *testing.T) {
-		t.Parallel()
-		h, _, _ := statusHarness(t)
-		acceptPhase(t, h, statusRoot, phase.Retro)
-		implementer := newLiveClaim(t, h, statusRoot, claim.RoleImplementer)
-		sha256Head := strings.Repeat("c7", 32)
-		if answer := answeredDefect(t, reportDefectAs(h, implementer.grant(t), statusRoot, defectText, sha256Head, "")); answer.State != "recorded" {
-			t.Fatalf("answer = %+v, want recorded", answer)
-		}
-		if rows := defectRows(t, h, statusRoot); len(rows) != 1 || rows[0].head != sha256Head {
-			t.Fatalf("defects = %+v, want the one defect at %s", rows, sha256Head)
-		}
-	})
-
 	t.Run("a closed issue is refused DEFECT_ISSUE_CLOSED", func(t *testing.T) {
 		t.Parallel()
 		h, _, _ := statusHarness(t)
@@ -443,6 +429,41 @@ func TestReportDefectAnswersEachCase(t *testing.T) {
 			t.Fatalf("defects = %+v, want none", rows)
 		}
 	})
+}
+
+func TestReportDefectTakesASHA256Head(t *testing.T) {
+	t.Parallel()
+	head := strings.Repeat("4d2f6a0c8e1b3d5f", 4)
+	for _, tc := range []struct {
+		name, head string
+		recorded   bool
+	}{
+		{name: "a head of 64 digits is recorded", head: head, recorded: true},
+		{name: "a head of 63 digits is refused", head: head[:63]},
+		{name: "a head of 65 digits is refused", head: head + "0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h, _, _ := statusHarness(t)
+			acceptPhase(t, h, statusRoot, phase.Retro)
+			implementer := newLiveClaim(t, h, statusRoot, claim.RoleImplementer)
+			recorder := reportDefectAs(h, implementer.grant(t), statusRoot, defectText, tc.head, "")
+			rows := defectRows(t, h, statusRoot)
+			if !tc.recorded {
+				refused(t, recorder, http.StatusBadRequest, "DEFECT_HEAD_REQUIRED")
+				if len(rows) != 0 {
+					t.Fatalf("defects = %+v, want none", rows)
+				}
+				return
+			}
+			if answer := answeredDefect(t, recorder); answer.State != "recorded" {
+				t.Fatalf("answer = %+v, want recorded", answer)
+			}
+			if len(rows) != 1 || rows[0].head != tc.head || rows[0].kind != "defect" {
+				t.Fatalf("defects = %+v, want the one defect at %s", rows, tc.head)
+			}
+		})
+	}
 }
 
 func TestWithdrawDefectAnswersEachCase(t *testing.T) {

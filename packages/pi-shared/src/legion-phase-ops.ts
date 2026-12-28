@@ -4,11 +4,8 @@ import {
   type SchemaApi,
   zodSchemaApi,
 } from "@legion/contracts";
+import { COMMIT_ID, COMMIT_ID_RULE_WORDS } from "@legion/contracts/commit-id";
 import { daemonContract, type PluginManifest } from "@legion/contracts/daemon-contract";
-import {
-  COMMIT_ID_PATTERN,
-  COMMIT_ID_RULE_WORDS,
-} from "@legion/contracts/dispatch-tools-constants";
 import {
   LEGION_PHASE_BACKWARD_TARGETS,
   LEGION_PLAN_RATING_LEAST,
@@ -89,7 +86,7 @@ const checkOpening = rfc3339String(
 const DEFECT_HEAD_REFUSAL = `report_defect's head is the whole commit id the pull request's head stood at when you saw the defect: ${COMMIT_ID_RULE_WORDS}`;
 
 const defectHead = requiredString("report_defect", "head").refine(
-  (value) => value.trim() === "" || COMMIT_ID_PATTERN.test(value),
+  (value) => value.trim() === "" || COMMIT_ID.test(value),
   { error: DEFECT_HEAD_REFUSAL }
 );
 
@@ -227,8 +224,8 @@ export const PhaseOpArguments = z.discriminatedUnion(
         .strictObject({
           repo: z.string().regex(/^[^/\s]+\/[^/\s]+$/),
           number: z.number().int().positive(),
-          head: z.string().regex(COMMIT_ID_PATTERN),
-          merge_commit: z.string().regex(COMMIT_ID_PATTERN),
+          head: z.string().regex(COMMIT_ID),
+          merge_commit: z.string().regex(COMMIT_ID),
         })
         .optional(),
     })
@@ -278,7 +275,7 @@ export const PhaseOpArguments = z.discriminatedUnion(
         error: "submit_review's event is approve, request_changes or comment",
       }),
       body: z.string({ error: "submit_review's body is text" }).optional(),
-      head: z.string().regex(COMMIT_ID_PATTERN).optional(),
+      head: z.string().regex(COMMIT_ID).optional(),
       comments: z.array(reviewComment, { error: REVIEW_COMMENT_REFUSAL }).optional(),
       pull_request: reviewedPullRequest.optional(),
     }).refine((args) => !legionReviewBodyMissing(args.event, args.body), {
@@ -730,7 +727,7 @@ export async function executePhaseOp(
       // biome-ignore lint/complexity/useLiteralKeys: claude-envoy disallows dot access on ProcessEnv.
       const head =
         pullRequest === undefined ? (runtime.env ?? process.env)["LEGION_REVIEW_HEAD"] : args.head;
-      if (pullRequest === undefined && (head === undefined || !COMMIT_ID_PATTERN.test(head))) {
+      if (pullRequest === undefined && (head === undefined || !COMMIT_ID.test(head))) {
         throw new Error(
           `submit_review requires LEGION_REVIEW_HEAD, the whole commit your review pane read (${COMMIT_ID_RULE_WORDS}). Use the review pane that supplies legion review-read.`
         );

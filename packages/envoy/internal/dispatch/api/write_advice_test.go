@@ -281,6 +281,7 @@ func TestWriteAdviceExcludesMergeTrainRecordsFromCadenceCount(t *testing.T) {
 	createAdviceProject(t, handler, "RECORDS")
 	actor := adviceSessionActor("session-records")
 	record := "Accepted for the merge train: theorem-labs/agent-infra#13897 at 0123456789abcdef0123456789abcdef01234567"
+	sha256Record := "Accepted for the merge train: theorem-labs/agent-infra#13897 at 6EF19B41225C5369F1C104D45D8D85EFA9B057B53B14B4B9B939DD74DECC5321"
 	newPost := func(t *testing.T) func(string) *int {
 		t.Helper()
 		issue := createAdviceIssue(t, handler, "RECORDS", "Count comments", nil)
@@ -317,14 +318,16 @@ func TestWriteAdviceExcludesMergeTrainRecordsFromCadenceCount(t *testing.T) {
 
 	t.Run("record itself has no count", func(t *testing.T) {
 		post := newPost(t)
-		if got := post(record + "\nDetails."); got != nil {
-			t.Fatalf("record: count = %d, want absent", *got)
+		for _, record := range []string{record, sha256Record} {
+			if got := post(record + "\nDetails."); got != nil {
+				t.Fatalf("record %q: count = %d, want absent", record, *got)
+			}
 		}
 	})
 	t.Run("eleven records then an ordinary comment", func(t *testing.T) {
 		post := newPost(t)
-		for range 11 {
-			post(record)
+		for i := range 11 {
+			post([]string{record, sha256Record}[i%2])
 		}
 		if got := post("A seed run completed."); got == nil {
 			t.Fatal("ordinary comment after records: count absent, want 1")

@@ -1,3 +1,4 @@
+import { COMMIT_ID } from "@legion/contracts/commit-id";
 import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
 import {
   AGENT_LIVE_PATH,
@@ -144,7 +145,6 @@ export function text(value: unknown, pattern: RegExp): string | undefined {
 export const loginPattern = /^[A-Za-z0-9][A-Za-z0-9._+@-]{0,254}$/;
 const buildPattern = /^(?:\/assets\/index-[A-Za-z0-9_.-]+\.js|[0-9]{10,16})$/;
 export const assetPattern = /^\/assets\/index-[A-Za-z0-9_.-]+\.js$/;
-export const commitPattern = /^[0-9a-f]{40}$/;
 export const issuePattern = /^[A-Z][A-Z0-9]*-[1-9][0-9]*$/;
 export const uuidPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const timingIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
@@ -476,7 +476,7 @@ export interface FleetAnnouncement {
 export function projectFleet(raw: unknown): FleetAnnouncement | undefined {
   const { entry, fields } = unwrapLog(raw);
   if (fields?.msg !== FLEET) return;
-  const commit = text(fields.commit, commitPattern);
+  const commit = text(fields.commit, COMMIT_ID);
   const at = timestamp(fields.time) ?? timestamp(entry?.timestamp);
   if (commit && at !== undefined) return { commit, at };
 }

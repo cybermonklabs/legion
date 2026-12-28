@@ -383,6 +383,25 @@ func TestASynchronizeEnvelopeRecordsItsBeforeAsAFormerHead(t *testing.T) {
 	})
 }
 
+func TestASynchronizeAtASHA256HeadKeepsItsBefore(t *testing.T) {
+	t.Parallel()
+	const (
+		before = "4a6c0d2b9e8f71356b0a2c4e6f8d1a3b5c7e9f0a2b4c6d8e0f1a3b5c7d9e1f23"
+		head   = "5b7d1e3c0f9a82467c1b3d5f7a9e2b4c6d8f0a1b3c5d7e9f1a2b4c6d8e0f2a34"
+		number = 120
+	)
+	rig := newFormerHeadsRig(t, 420)
+	rig.deliver(deliveryRepo, number, opened(before, formerHeadsAt(0)))
+	rig.deliver(deliveryRepo, number, pushed(before, head, formerHeadsAt(10)))
+	row := rig.lifetime(deliveryRepo, number)
+	if row.state != "open" || row.head != head || row.headBefore == nil || *row.headBefore != before {
+		t.Fatalf("#%d = %s at %s with head_before_sha %v, want open at %s with head_before_sha %s", number, row.state, row.head, row.headBefore, head, before)
+	}
+	if got, want := rig.formerHeads(deliveryRepo, number), []string{formerAt(before, formerHeadsAt(10))}; !slices.Equal(got, want) {
+		t.Fatalf("#%d keeps the former heads %v, want %v", number, got, want)
+	}
+}
+
 const formerHeadsFixtures = "testdata/former-heads"
 
 const githubEnvelopes = "../../../../contracts/fixtures/github-envelopes"

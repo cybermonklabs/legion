@@ -1,0 +1,24 @@
+kind: Changed
+body: |-
+  Dispatch reads a full commit id of either object format through `commitid` where it read only a
+  40-digit one: the merge-train record line of a comment, the Legion facts' release commit and the
+  build version's commit; `merge-bot-check` reads the history of main in either format. The merge
+  window's conflict worker answers a question whose commits are of the other format than its clone,
+  once the clone holds objects, with an error that names both formats. `merge-bot-check`'s
+  required-set read hashes `ci.yaml` in the repository's own object format, SHA-1 or SHA-256, taken
+  from the id it is compared with, and refuses an id of neither.
+  The daemon release gate reads a deployment repository of either object format: its
+  `--deployment-ref`, the commit GitHub answers, the project manifest's revision and the VM hub's
+  files.
+  Test tracing records actual batch completions.
+  The new issue page's header and Dashboard share the outline's coverage read, while today's tabs
+  keep the plain read without statement trees.
+  Script-runner tests require their declared pinned extractor to be executable and distinguish
+  archive-pin refusals from bootstrap failures.
+  Spec Change tests observe margin reads before rejecting every additional edit read.
+  Two-build asset walks choose their Delivery visit from the chunks that each page build emits.
+  Delivery charts retain their seeded window; only an emitted PR-list chunk adds its two-row
+  fixture and List interaction. Task-form tests use row-complete selection units.
+time: 2026-12-18T22:25:00Z
+custom:
+  Issue: INFRA-9239

@@ -5,8 +5,6 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"crypto/sha1"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -119,9 +117,7 @@ func StreamCache(ctx context.Context, run Runner, stream CacheStream, gitDir str
 		return StreamReport{}, err
 	}
 	if !exists {
-		if _, err := RunChecked(ctx, run, slices.Concat(isolatedGit, []string{"init", "--bare", "--quiet", gitDir}), isolatedGitConfig, filepath.Dir(gitDir)); err != nil {
-			return StreamReport{}, err
-		}
+		return StreamReport{}, fmt.Errorf("the git directory %s the repository cache is to fill is not there: its caller makes it, in the object format of the repository it clones", gitDir)
 	}
 	var report StreamReport
 	if err := report.fromCache(ctx, run, stream, gitDir); err != nil {
@@ -353,10 +349,10 @@ func cacheInListedFormat(ctx context.Context, run Runner, request FetchRequest, 
 		return false, err
 	}
 	current := strings.TrimSpace(named.Stdout)
-	if current == format {
+	if current == format.Name() {
 		return true, nil
 	}
-	return false, removeForeignCache(gitDir, request.Repo.String(), fmt.Sprintf("its object format is %s, and GitHub's is %s", current, format), request.Log)
+	return false, removeForeignCache(gitDir, request.Repo.String(), fmt.Sprintf("its object format is %s, and GitHub's is %s", current, format.Name()), request.Log)
 }
 
 func fetchDefaultBranch(ctx context.Context, run Runner, request FetchRequest, gitDir string, listing remoteListing, held *fetchCredential, deadline time.Time, sweep bool) (string, error) {
@@ -422,7 +418,7 @@ func parseRemoteListing(stdout string) (remoteListing, error) {
 			continue
 		}
 		if !commitid.Valid(id) {
-			return remoteListing{}, fmt.Errorf("git ls-remote listed %s at %q, which is no whole commit id", ref, id)
+			return remoteListing{}, fmt.Errorf("git ls-remote listed %s at %q, which is no object id of a format Legion works", ref, id)
 		}
 		if ref == "HEAD" {
 			listing.HeadID = id
@@ -433,25 +429,14 @@ func parseRemoteListing(stdout string) (remoteListing, error) {
 	return listing, nil
 }
 
-func (l remoteListing) Format() (string, bool) {
-	id := l.HeadID
-	for _, ref := range l.Refs {
-		if id != "" {
-			break
-		}
-		id = ref
+func (l remoteListing) Format() (commitid.Format, bool) {
+	if l.HeadID != "" {
+		return commitid.FormatOf(l.HeadID)
 	}
-	return objectFormatOf(id)
-}
-
-func objectFormatOf(id string) (string, bool) {
-	switch len(id) {
-	case 40:
-		return "sha1", true
-	case 64:
-		return "sha256", true
+	for _, id := range l.Refs {
+		return commitid.FormatOf(id)
 	}
-	return "", false
+	return commitid.Format{}, false
 }
 
 func (l remoteListing) objectFormatArgs() []string {
@@ -459,7 +444,15 @@ func (l remoteListing) objectFormatArgs() []string {
 	if !ok {
 		return nil
 	}
-	return []string{"--object-format=" + format}
+	return []string{"--object-format=" + format.Name()}
+}
+
+func (l remoteListing) objectHashArgs() []string {
+	format, ok := l.Format()
+	if !ok || format == commitid.SHA1 {
+		return nil
+	}
+	return []string{"--object-hash", format.Name()}
 }
 
 func followHead(ctx context.Context, run Runner, request FetchRequest, gitDir string, fetched map[string]string, held *fetchCredential, deadline time.Time) error {
@@ -737,14 +730,12 @@ func ObjectHash(ctx context.Context, run Runner, gitDir string) (func() hash.Has
 	if err != nil {
 		return nil, err
 	}
-	switch format := strings.TrimSpace(named.Stdout); format {
-	case "sha1":
-		return sha1.New, nil
-	case "sha256":
-		return sha256.New, nil
-	default:
-		return nil, fmt.Errorf("the repository at %s names its objects with %q, which this fetch does not know", gitDir, format)
+	name := strings.TrimSpace(named.Stdout)
+	format, ok := commitid.FormatNamed(name)
+	if !ok {
+		return nil, fmt.Errorf("the repository at %s names its objects with %q, which this fetch does not know", gitDir, name)
 	}
+	return format.Hash(), nil
 }
 
 func packChecksums(pack, index string, hash func() hash.Hash) error {

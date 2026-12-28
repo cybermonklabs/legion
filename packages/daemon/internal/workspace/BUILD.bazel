@@ -171,6 +171,7 @@ go_test(
         "//packages/daemon/internal/vwsclient/vwsv1",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/commitid",
         "//packages/envoy/testexec",
         "//packages/envoy/tlstimeout",
         "//packages/envoy/tlstimeout/tlstimeouttest",

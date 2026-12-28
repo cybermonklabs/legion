@@ -176,7 +176,7 @@ func TestAReadOfTheParentThatFailsRefusesNothing(t *testing.T) {
 		fetches           bool
 		setup             func(t *testing.T, p *parentReadProbe, result *setupResult)
 	}{
-		{name: "the clone is SHA-256", consequence: parentReadAsAtMain, words: []string{"sha256"}, format: "sha256"},
+		{name: "the clone of a fork with a public parent is SHA-256", consequence: parentReadAsAtMain, words: []string{"sha256"}, format: "sha256"},
 		{
 			name: "no token for the lookup", consequence: parentReadAsAtMain, words: []string{"token"},
 			setup: func(t *testing.T, p *parentReadProbe, result *setupResult) {
@@ -322,8 +322,8 @@ func TestAReadOfTheParentThatFailsRefusesNothing(t *testing.T) {
 			} else {
 				err = p.guard().Push(bound(t), p.req)
 			}
-			if format == "sha256" && len(p.calls(t, "curl")) != 0 {
-				t.Error("the SHA-256 clone ran the lookup")
+			if format == "sha256" && (len(p.calls(t, "curl")) == 0 || len(p.parentGitCalls(t, "ls-remote")) != 0) {
+				t.Error("the SHA-256 clone did not look its public parent up, or read the parent after the lookup")
 			}
 			if setup.tokenRead != "" {
 				if _, err := os.Stat(setup.tokenRead); err != nil {
@@ -378,6 +378,29 @@ func TestADestinationWithNoPublicParentReadsAsAtMain(t *testing.T) {
 			for _, dir := range []string{p.tmp, p.processTmp} {
 				if left := scratchDirs(t, dir); len(left) != 0 {
 					t.Errorf("scratch directories left = %v, want none", left)
+				}
+			}
+		})
+	}
+}
+
+func TestAPushFromASHA256CloneWithNoParentWritesNoParentFailure(t *testing.T) {
+	t.Parallel()
+	for _, capture := range []string{"not-a-fork.http", "fork-of-a-private-parent.http", "fork-of-an-internal-parent.http"} {
+		t.Run(capture, func(t *testing.T) {
+			p := newParentReadProbe(t, "sha256")
+			if capture == "not-a-fork.http" {
+				p.req.URL = forkLibraryURL
+			}
+			p.stubCurl(t, readForkCapture(t, capture), "")
+			p.wantParentReadOutcome(t, p.guard().Push(bound(t), p.req), parentReadAsAtMain)
+			if p.stderr.Len() != 0 {
+				t.Errorf("stderr = %q, want nothing", p.stderr.String())
+			}
+			for _, call := range p.calls(t, "git") {
+				if slices.Contains(call.Argv, "init") || slices.Contains(call.Argv, "fetch") ||
+					(slices.Contains(call.Argv, "ls-remote") && !slices.Contains(call.Argv, p.req.URL)) {
+					t.Errorf("unexpected Git call with no public parent: %q", call.Argv)
 				}
 			}
 		})

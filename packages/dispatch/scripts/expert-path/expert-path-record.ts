@@ -1,3 +1,4 @@
+import { COMMIT_ID_HEX } from "@legion/contracts/commit-id";
 import { PRESS_LIMIT_MS } from "../../web/src/lib/timing-contract";
 import { ROUTES, stamp, TimingError, timestamp, type Window } from "./expert-path-inputs";
 import {
@@ -539,7 +540,7 @@ const HEADER =
 const DASH = "—";
 const DEPLOYMENT_PREFIX = "- Server build ";
 const DEPLOYMENT_LINE = new RegExp(
-  String.raw`^${DEPLOYMENT_PREFIX}([0-9a-f]{40}), browser asset ([^\s:]+): `
+  String.raw`^${DEPLOYMENT_PREFIX}(${COMMIT_ID_HEX}), browser asset ([^\s:]+): `
 );
 
 export function deploymentLines(

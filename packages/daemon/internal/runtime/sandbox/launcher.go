@@ -272,21 +272,23 @@ func (r *Runtime) PodWorkspaceWork(ctx context.Context, issue string, mergedHead
 }
 
 func (r *Runtime) launcherWorkspaceWork(ctx context.Context, issue, pod string, mergedHeads []string) (runtime.WorkspaceWork, error) {
-	work, err := r.launcherWorkspaceRead(ctx, issue, pod, mergedHeads)
+	work, err := r.launcherWorkspaceRead(ctx, issue, pod, mergedHeads, true)
 	if err != nil {
 		return work, err
 	}
-	return r.leaveOutOriginHeld(ctx, issue, mergedHeads, work, func(heads []string) (runtime.WorkspaceWork, error) {
-		return r.launcherWorkspaceRead(ctx, issue, pod, heads)
+	return r.leaveOutOriginHeld(ctx, issue, work, func(heads []string) (runtime.WorkspaceWork, error) {
+		return r.launcherWorkspaceRead(ctx, issue, pod, heads, false)
 	}), nil
 }
 
-func (r *Runtime) launcherWorkspaceRead(ctx context.Context, issue, pod string, mergedHeads []string) (runtime.WorkspaceWork, error) {
+func (r *Runtime) launcherWorkspaceRead(ctx context.Context, issue, pod string, mergedHeads []string, firstRead bool) (runtime.WorkspaceWork, error) {
 	session, silent := r.launchers.podLaunchers(issue, pod)
 	if session == nil {
 		return runtime.WorkspaceWork{PodUID: pod}, noLauncherRead(issue, pod, silent, nil, nil)
 	}
-	return r.launcherRead(ctx, issue, pod, session, false, mergedHeads)
+	return r.readLeavingOut(ctx, issue, pod, mergedHeads, firstRead, func(heads []string) (runtime.WorkspaceWork, error) {
+		return r.launcherRead(ctx, issue, pod, session, false, heads)
+	})
 }
 
 func noLauncherRead(issue, pod string, silent []claim.Token, shims []string, unasked []claim.Token) error {

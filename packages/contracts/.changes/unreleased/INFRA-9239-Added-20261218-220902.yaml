@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  `@legion/contracts/commit-id` holds the object formats Legion works, SHA-256 and SHA-1, and the
+  form of a commit id derived from them: `COMMIT_ID_FORMATS` (each format's name, length and empty
+  tree), `COMMIT_ID_HEX` (an id inside a text, the 64-digit form first), `COMMIT_ID` (a whole id),
+  `COMMIT_ID_PREFIX_HEX` (an id or a prefix of one, 7 to 64 digits) and `COMMIT_ID_RULE_WORDS`
+  (the form in words). The package's root re-exports them, and `dispatch-tools-constants`'
+  `COMMIT_ID_PATTERN` and `COMMIT_ID_RULE_WORDS` are these values. `bun run gen:go` writes the same
+  values into the Go package `packages/envoy/commitid`, and no longer writes `CommitIDPattern` or
+  `CommitIDRule` into Envoy's internal contracts package.
+time: 2026-12-18T22:09:02Z
+custom:
+  Issue: INFRA-9239

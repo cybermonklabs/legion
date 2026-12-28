@@ -144,7 +144,7 @@ printf 'Bundle: %s\n' "$bundle"
 ```
 
 Run the proof and every control on the proof host with that `LIVE_RIG_PREBUILT` bundle.
-The host needs amd64 Linux, Go, Git, jj 0.38 or later, Bun, npm, jq, awk, tar, Python 3 and tmux.
+The host needs amd64 Linux, Go, Git, jj 0.44 or later, Bun, npm, jq, awk, tar, Python 3 and tmux.
 `lib/build-tmux.sh` builds tmux under `TMPDIR` when it is absent.
 `LEGION_TEST_PG_DSN` names loopback PostgreSQL.
 `LEGION_OMP_PATH` defaults to `/opt/omp/bin/omp`.

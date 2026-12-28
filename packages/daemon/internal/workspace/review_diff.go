@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strconv"
 
+	"github.com/sjawhar/envoy/commitid"
+
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
 
@@ -28,7 +30,7 @@ func ReadReviewPullDiff(ctx context.Context, start procgroup.Starter, git, dir, 
 	if !ok {
 		return ReviewDiff{}, fmt.Errorf("review needs full base and head commit IDs of one object format, got %q and %q", base, head)
 	}
-	if previous != "" && !format.valid(previous) {
+	if previousFormat, ok := commitid.FormatOf(previous); previous != "" && (!ok || previousFormat != format) {
 		return ReviewDiff{}, fmt.Errorf("review needs a full previous commit ID of the head's object format, got %q", previous)
 	}
 	store, err := openReviewRead(ctx, start, git, dir, format)
@@ -183,7 +185,7 @@ func (store *reviewObjectStore) parseTree(oid string, tree []byte) (map[string]r
 		if store.entries++; store.entries > store.limits.treeEntries {
 			return nil, reviewTooLarge("the tree entries this read parses", int64(store.limits.treeEntries), "entries")
 		}
-		name, mode, objectID, rest, err := nextReviewEntry(tree, store.format)
+		name, mode, objectID, rest, err := nextReviewEntry(store.format, tree)
 		if err != nil {
 			return nil, fmt.Errorf("review tree %s: %w", oid, err)
 		}

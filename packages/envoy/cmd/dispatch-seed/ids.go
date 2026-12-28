@@ -4,9 +4,11 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"fmt"
 	"math/rand/v2"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -39,6 +41,10 @@ func uuidFor(space string, n int) string {
 	text[23] = '-'
 	hex.Encode(text[24:36], sum[10:16])
 	return string(text)
+}
+
+func seedCommit(n int64) string {
+	return fmt.Sprintf("%0*x", commitid.SHA1.HexLength(), n)
 }
 
 const seedSpan = 365 * 24 * time.Hour

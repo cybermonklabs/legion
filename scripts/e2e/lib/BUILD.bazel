@@ -413,6 +413,7 @@ tool_harness_test(
         ":daemon_go_job_client_fakes",
     ],
     tools = [
+        "dispatch_script_shells",
         "jq",
         "tar",
     ],
@@ -431,6 +432,7 @@ tool_harness_test(
         "report-port.sh",
     ],
     tools = [
+        "dispatch_script_shells",
         "jq",
         "tar",
     ],

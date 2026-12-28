@@ -313,7 +313,11 @@ test("the implementer of a SHA-256 repository whose branch went after its pull r
       pullRequest: { ...MERGED, head: SHA256_STANDING },
     })
   ).resolves.toEqual({ commit: SHA256_STANDING, report });
-  expect(calls).toHaveLength(3);
+  expect(calls).toEqual([
+    READ_STANDING,
+    ["log", "-r", `${REMOTE} & ${SHA256_STANDING}::`, "--no-graph", "-T", "commit_id"],
+    READ_BRANCH,
+  ]);
 });
 
 test("every other completion sends the commit the workspace stands on, and any report it is given for the daemon to judge", async () => {
@@ -802,6 +806,7 @@ test("an implementer whose branch is not on origin and whose pull request has no
     { ...MERGED, state: "closed" },
     { repo: MERGED.repo, number: MERGED.number, state: "merged" },
     { ...MERGED, head: STANDING.toUpperCase() },
+    { ...MERGED, head: SHA256_STANDING.toUpperCase() },
     { ...MERGED, head: "HEAD; true" },
   ];
   for (const pullRequest of cases) {

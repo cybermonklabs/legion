@@ -86,6 +86,10 @@ generators, and `bun run generate` (part of `dev` and `build`) runs them under t
   first on `PATH`: `legion`, `legiond`, `envoy-dispatch`, `envoy-broker`, `agent-secrets` and
   `agent-secrets-helper`.
   Bazel runs `cipher-refgen` separately; the broker generator installs the pages it wrote.
+- **Required conditions.** Configuration-reference metadata uses `yes`, `no` or `when <condition>`
+  for each key's `required` value (`RequiredBy` in the daemon's key table).
+  The shared reference validator refuses other forms; write the condition in its source metadata,
+  not in generated Markdown.
 - **Output.** It writes its pages, with frontmatter like any other page, under
   `<content dir>/<section>/reference/`. That directory is emptied before the generators run and is
   ignored by git. The sidebar shows it as the section's **Reference** group.

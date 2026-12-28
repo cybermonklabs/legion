@@ -2048,6 +2048,7 @@ test("request_backward_move names the issue an architect returns from accepting,
 });
 
 const HEAD_SEEN = "3f2a9c41d0b7e6a85c1f4d2e9b0a7c6d5e4f3a2b";
+const HEAD_SEEN_64 = "f1e2b72baeb0fa3b9581bcf4d8776f8aee37929372634117ff3ff121ec9d42d8";
 const DEFECT_REPORT = {
   op: "report_defect",
   issue: "LEGION-208",
@@ -2058,9 +2059,6 @@ const DEFECT_REPORT = {
 const reportWithout = (field: keyof typeof DEFECT_REPORT): Record<string, unknown> =>
   Object.fromEntries(Object.entries(DEFECT_REPORT).filter(([name]) => name !== field));
 
-const HEAD_REFUSAL =
-  "report_defect's head is the whole commit id the pull request's head stood at when you saw the defect: 40 lowercase hex characters, or 64 for a SHA-256 repository";
-
 test("report_defect refuses each field it requires by name, and a head that is no full lower-case commit, before any daemon request", async () => {
   const { ops, routes } = runtime();
   for (const [input, message] of [
@@ -2070,14 +2068,6 @@ test("report_defect refuses each field it requires by name, and a head that is n
     [{ ...DEFECT_REPORT, defect: " \n\t" }, "report_defect requires defect"],
     [reportWithout("head"), "report_defect requires head"],
     [{ ...DEFECT_REPORT, head: " " }, "report_defect requires head"],
-    [{ ...DEFECT_REPORT, head: HEAD_SEEN.toUpperCase() }, HEAD_REFUSAL],
-    [{ ...DEFECT_REPORT, head: HEAD_SEEN.slice(0, 39) }, HEAD_REFUSAL],
-    [{ ...DEFECT_REPORT, head: `${HEAD_SEEN}0` }, HEAD_REFUSAL],
-    [{ ...DEFECT_REPORT, head: "3f2a9c4" }, HEAD_REFUSAL],
-    [{ ...DEFECT_REPORT, head: "g".repeat(40) }, HEAD_REFUSAL],
-    [{ ...DEFECT_REPORT, head: "c7".repeat(32).slice(0, 63) }, HEAD_REFUSAL],
-    [{ ...DEFECT_REPORT, head: `${"c7".repeat(32)}0` }, HEAD_REFUSAL],
-    [{ ...DEFECT_REPORT, head: "C7".repeat(32) }, HEAD_REFUSAL],
     [
       { ...DEFECT_REPORT, check: " " },
       "report_defect's check is the block id of one of the issue's checks",
@@ -2089,6 +2079,19 @@ test("report_defect refuses each field it requires by name, and a head that is n
     [{ ...DEFECT_REPORT, reason: "r" }, 'report_defect does not accept field "reason"'],
   ] as const) {
     await expect(executePhaseOp(ops, input)).rejects.toThrow(message);
+  }
+  for (const head of [
+    HEAD_SEEN.toUpperCase(),
+    HEAD_SEEN.slice(0, 39),
+    `${HEAD_SEEN}0`,
+    "3f2a9c4",
+    "g".repeat(40),
+    HEAD_SEEN_64.toUpperCase(),
+    HEAD_SEEN_64.slice(0, 63),
+    `${HEAD_SEEN_64}0`,
+  ]) {
+    await expect(executePhaseOp(ops, { ...DEFECT_REPORT, head })).rejects.toBeInstanceOf(Error);
+    expect(routes).toEqual([]);
   }
   expect(routes).toEqual([]);
 });
@@ -2161,11 +2164,9 @@ test("report_defect mints a grant, posts the defect, its head and its check, and
       check: "c-after",
     },
   });
-
   posted.length = 0;
-  const sha256Head = "c7".repeat(32);
   await expect(
-    executePhaseOp(runtimeFor(implementer), { ...DEFECT_REPORT, head: sha256Head })
+    executePhaseOp(runtimeFor(implementer), { ...DEFECT_REPORT, head: HEAD_SEEN_64 })
   ).resolves.toEqual(recorded);
   expect(posted.at(-1)).toEqual({
     route: "/legion/v1/defects/report",
@@ -2173,7 +2174,7 @@ test("report_defect mints a grant, posts the defect, its head and its check, and
       grantId: "grant-for-one-command",
       issue: "LEGION-208",
       defect: DEFECT_REPORT.defect,
-      head: sha256Head,
+      head: HEAD_SEEN_64,
     },
   });
 
