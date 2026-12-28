@@ -452,7 +452,7 @@ func TestAStandInIsAlwaysMade(t *testing.T) {
 	}
 }
 
-func TestApprovalReplyBusFrameOmitsApprovalFollowers(t *testing.T) {
+func TestTheFrameOfAReplyOnAnApprovalIsItsStoredEventAlone(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	broker := events.NewBroker()

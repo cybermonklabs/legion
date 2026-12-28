@@ -293,30 +293,77 @@ const followersStatement = `
 		order by since, session_id
 	`
 
-var followerActorsStatement = `
-		select f.ask_id::text, f.session_id, ` + asof.FollowerActorSQL("f") + `
-		from ask_followers f
-		where f.ask_id = any($1::uuid[])`
+const (
+	followEntryOpened  = "ask.opened"
+	followEntryRemoved = "ask.follower_removed"
+)
 
-// QueueFollowerActors reads into actors, by the ask's id and the session's, the actor that began each follow of the asks
-// askIDs. A follow that has ended has no entry. Planning the statement takes longer than running it, and the ids do not
-// change its plan, so a caller sets plan_cache_mode to force_generic_plan before it in the batch.
-func QueueFollowerActors(b *pgx.Batch, askIDs []string, actors map[string]map[string]model.Actor) {
-	b.Queue(followerActorsStatement, askIDs).Query(func(rows pgx.Rows) error {
-		defer rows.Close()
-		for rows.Next() {
-			var askID, sessionID string
-			var actor model.Actor
-			if err := rows.Scan(&askID, &sessionID, &actor); err != nil {
-				return fmt.Errorf("scan the actor of a follow: %w", err)
-			}
-			if actors[askID] == nil {
-				actors[askID] = map[string]model.Actor{}
-			}
-			actors[askID][sessionID] = actor
+// FollowEntry is an entry that made a session follow an ask or ended its follow, with the event that recorded it and the
+// actor that wrote it.
+type FollowEntry struct {
+	Event int64
+	Type  string
+	At    time.Time
+	By    model.Actor
+}
+
+var followEntriesStatement = `
+	select entry.ask_id, entry.session_id, entry.id, entry.type, entry.created_at, entry.by
+	from (` + asof.AskFollowEntries(`$1::uuid[]`) + `) entry
+	order by entry.id`
+
+// FollowEntries reads each session's entries on the asks, oldest first, by the ask's id and then the session's.
+func FollowEntries(ctx context.Context, q store.Queryer, askIDs []string) (map[string]map[string][]FollowEntry, error) {
+	rows, err := q.Query(ctx, followEntriesStatement, askIDs)
+	if err != nil {
+		return nil, fmt.Errorf("read what made the followers of the asks follow them: %w", err)
+	}
+	entries := map[string]map[string][]FollowEntry{}
+	var askID, sessionID string
+	var entry FollowEntry
+	if _, err := pgx.ForEachRow(rows, []any{&askID, &sessionID, &entry.Event, &entry.Type, &entry.At, &entry.By}, func() error {
+		if entries[askID] == nil {
+			entries[askID] = map[string][]FollowEntry{}
 		}
-		return rows.Err()
-	})
+		entries[askID][sessionID] = append(entries[askID][sessionID], entry)
+		entry.By = model.Actor{}
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read what made the followers of the asks follow them: %w", err)
+	}
+	return entries, nil
+}
+
+// FollowAt is the part of a session's entries on an ask that its follow at the event through rests on: those after it last
+// left.
+func FollowAt(entries []FollowEntry, through int64) []FollowEntry {
+	entries = entriesThrough(entries, through)
+	left := -1
+	for index, entry := range entries {
+		if entry.Type == followEntryRemoved {
+			left = index
+		}
+	}
+	return entries[left+1:]
+}
+
+// NamedAt is the part of a session's entries on an ask that the list of its followers in the event through rests on: those
+// of its follow at that event and, since the list always names who asked, the ask itself.
+func NamedAt(entries []FollowEntry, through int64) []FollowEntry {
+	follow := FollowAt(entries, through)
+	if entries = entriesThrough(entries, through); len(follow) < len(entries) && entries[0].Type == followEntryOpened {
+		return append([]FollowEntry{entries[0]}, follow...)
+	}
+	return follow
+}
+
+func entriesThrough(entries []FollowEntry, through int64) []FollowEntry {
+	for index, entry := range entries {
+		if entry.Event > through {
+			return entries[:index]
+		}
+	}
+	return entries
 }
 
 func scanFollowers(rows pgx.Rows, askID string) ([]model.AskFollower, error) {

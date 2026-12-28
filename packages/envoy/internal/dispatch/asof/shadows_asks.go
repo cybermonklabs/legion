@@ -174,34 +174,48 @@ func AskFollowersAt(ids, cut string) string {
 		where f.since is not null`
 }
 
+// AskFollowEntries is the select of every entry that made a session follow one of the asks that the uuid array ids names,
+// or, an ask.follower_removed, that ended its follow: the ask, the session, the entry's event, type and time, and by, the
+// actor that wrote it. It holds the ask itself, its handing back, the first event of each comment on it, and each change
+// of its followers.
+func AskFollowEntries(ids string) string {
+	return followEntries(ids+`::text[]`, `c.ask_id = any(`+ids+`)`, Through)
+}
+
 func followsAt(ids, commentOfThem, cut string) string {
 	return `
 		select v.ask_id, v.session_id, min(v.created_at) filter (where v.follows and v.id > v.left_at) as since
 		from (
-			select w.ask_id, w.session_id, w.follows, w.id, w.created_at,
-				coalesce(max(w.id) filter (where not w.follows) over (partition by w.ask_id, w.session_id), 0) as left_at
+			select w.ask_id, w.session_id, w.type <> 'ask.follower_removed' as follows, w.id, w.created_at,
+				coalesce(max(w.id) filter (where w.type = 'ask.follower_removed') over (partition by w.ask_id, w.session_id), 0) as left_at
+			from (` + followEntries(ids, commentOfThem, cut) + `) w
+		) v
+		group by v.ask_id, v.session_id
+	`
+}
+
+func followEntries(ids, commentOfThem, cut string) string {
+	return `select w.ask_id, w.session_id, w.id, w.type, w.created_at, w.by
 			from (
 				select ev.payload->>'id' as ask_id,
 					case when ev.type = 'ask.opened' then ev.payload->'author'->>'id' else ev.actor->>'id' end as session_id,
-					true as follows, ev.id, ev.created_at
+					ev.id, ev.type, ev.created_at,
+					case when ev.type = 'ask.opened' then ev.payload->'author' else ev.actor end as by
 				from (` + askEvents(ids) + `) ev
 				where ev.created_at <= ` + cut + `
 					and (ev.type = 'ask.opened' and ev.payload->'author'->>'kind' = 'session'
 						or ev.type = 'ask.handed_back' and ev.actor->>'kind' = 'session')
 				union all
-				select c.ask_id::text, e.payload->'author'->>'id', true, e.id, e.created_at
+				select c.ask_id::text, e.payload->'author'->>'id', e.id, 'comment.created', e.created_at, e.payload->'author'
 				from (select c.id::text as id, c.ask_id from public.comments c where ` + commentOfThem + ` offset 0) c
 				join (` + commentCreations(`array(select c.id::text from public.comments c where `+commentOfThem+`)`, cut) + `) e on e.payload->>'id' = c.id
 				where e.payload->'author'->>'kind' = 'session'
 				union all
-				select ev.payload->>'ask_id', ev.payload->>'session_id', ev.type = 'ask.follower_added', ev.id, ev.created_at
+				select ev.payload->>'ask_id', ev.payload->>'session_id', ev.id, ev.type, ev.created_at, ev.actor
 				from (` + ownEvents("dispatch_ask_follower_event_keys", ids, askFollowerList) + `) ev
 				where ev.created_at <= ` + cut + `
 			) w
-			where coalesce(w.session_id, '') <> ''
-		) v
-		group by v.ask_id, v.session_id
-	`
+			where coalesce(w.session_id, '') <> ''`
 }
 
 var askFollowerTypes = []string{"ask.follower_added", "ask.follower_removed"}
@@ -217,64 +231,4 @@ func commentCreations(ids, cut string) string {
 	return `select distinct on (ce.payload->>'id') ce.id, ce.created_at, ce.payload
 					from (` + ownEvents(commentStates.keys, ids, commentCreatedList) + `) ce` + bound + `
 					order by ce.payload->>'id', ce.id`
-}
-
-// FollowerActorSQL reads the actor that began the follower's active membership interval.
-func FollowerActorSQL(follower string) string {
-	return FollowerActorAtSQL(follower, "9223372036854775807")
-}
-
-// FollowerActorAtSQL bounds membership provenance to the event whose copy is being read. It finds the events of the
-// ask, of its follows and of its comments by the functions that search their indexes for a request, each in one call
-// for the follower's ask.
-func FollowerActorAtSQL(follower, through string) string {
-	followed := `events e
-			where e.id = any(array(select found.id from public.dispatch_ask_follower_event_keys(` + itemID(follower+".ask_id") + `) found))
-			  and e.id <= ` + through
-	return `coalesce((select (
-		select joined.actor
-		from (
-			select e.id, e.actor, case e.type when 'ask.opened' then e.payload->'author'->>'id' else e.actor->>'id' end as session_id
-			from events e
-			where e.id = any(array(select found.id from public.dispatch_ask_state_event_keys(` + itemID(follower+".ask_id") + `) found))
-			  and e.id <= ` + through + `
-			  and (e.type = 'ask.opened' and e.payload->'author'->>'kind' = 'session'
-			       or e.type = 'ask.handed_back' and e.actor->>'kind' = 'session')
-			union all
-			select e.id, e.actor, e.payload->>'session_id'
-			from ` + followed + ` and e.type = 'ask.follower_added'
-			union all
-			select created.id, created.actor, created.payload->'author'->>'id'
-			from (
-				select distinct on (e.payload->>'id') e.id, e.actor, e.payload
-				from events e
-				where e.id = any(array(select found.id from public.dispatch_comment_state_event_keys(
-					array(select c.id::text from comments c where c.ask_id = ` + follower + `.ask_id)) found))
-				  and e.id <= ` + through + ` and e.type in ` + commentCreatedList + `
-				order by e.payload->>'id', e.id
-			) created
-			where created.payload->'author'->>'kind' = 'session'
-		) joined
-		where joined.session_id = ` + follower + `.session_id
-		  and joined.id > (
-			select coalesce(max(e.id), 0) from ` + followed + ` and e.type = 'ask.follower_removed'
-			  and e.payload->>'session_id' = ` + follower + `.session_id
-		  )
-		order by joined.id limit 1
-	) where exists (select 1 from asks a where a.id = ` + follower + `.ask_id and a.kind = 'approval')), '{}'::jsonb)`
-}
-
-// ApprovalFollowerActorsSQL reads the original requester and event-bounded follower actors of copied recipients.
-func ApprovalFollowerActorsSQL(event string) string {
-	return `coalesce((
-		select jsonb_object_agg(f.session_id,
-			case when a.author->>'kind' = 'session' and a.author->>'id' = f.session_id then a.author
-			     else ` + FollowerActorAtSQL("f", "f.event_id") + ` end)
-		from (select case when ` + event + `.payload->>'ask_id' ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (` + event + `.payload->>'ask_id')::uuid end as ask_id offset 0) target
-		join asks a on a.id = target.ask_id and a.kind = 'approval'
-		cross join lateral (
-			select a.id as ask_id, recipient.session_id, ` + event + `.id as event_id
-			from jsonb_array_elements_text(` + event + `.payload->'ask_sessions') recipient(session_id)
-		) f
-	), '{}'::jsonb)`
 }
