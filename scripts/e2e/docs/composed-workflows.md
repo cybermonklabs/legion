@@ -250,7 +250,7 @@ Run each negative case separately with `--control NAME` and a fresh evidence dir
 | `v87-omit-default-migration` | The entire embedded default-plan migration is absent. If a later migration fails before boot, `v87-whole-migration-omission.json` records that first error without claiming the missing-plan test ran. |
 | `v87-widen-no-way-back` | `20261202073007_answer_questions_holds_decision.up.sql` writes one column more, with the fixed list unchanged, so the early way back's schema comparison finds one unexpected definition. |
 | `v87-lost-review-claim` | The earlier reviewing claim's exact token is missing from the project census. |
-| `v87-lose-issue-record` | The record check finds that the migrations lost an admitted issue deleted after the before read. This checks the record outside the v-in-flight cases. |
+| `v87-lose-issue-record` | The record check finds that the migrations lost an admitted issue deleted after the before read. |
 | `v87-missing-review-entry` | The earlier reviewer's actual report is refused at the missing persisted entry. |
 | `v87-ended-pause` | The earlier controller ended the original pause before the candidate boot. |
 | `v87-repeat-launch` | Once the paused boot stops, its own runtime, the one its daemon launched through, takes each Spawn and Resume of the first boot again. The two-boot launch check, which every run makes on the paused boot's runtime record, then finds a claim that launches two times. |
