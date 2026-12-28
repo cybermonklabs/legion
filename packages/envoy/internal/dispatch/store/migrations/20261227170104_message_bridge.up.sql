@@ -415,14 +415,10 @@ $$;
 create trigger write_comment_attempt_of_message after insert or update on message_deliveries
   for each row execute function write_comment_attempt_of_message();
 
--- The release before opens a new attempt for a Retry in another mode only beside one that names a
--- session, and takes over one that names none. It never sends an attempt of this release, so an
--- attempt on a session names that session on the message side before anybody tried it.
 create function write_message_attempt_of_comment() returns trigger language plpgsql as $$
 declare
   v_saved text;
   v_reply uuid;
-  v_session text := coalesce(new.session_id, case when new.target like 'session:%' then pg_catalog.substr(new.target, 9) end, '');
 begin
   if pg_catalog.current_setting('dispatch.mirroring', true) = 'on'
      or not exists (select from public.messages m where m.id = new.comment_id and m.target = new.target) then
@@ -436,12 +432,12 @@ begin
     insert into public.message_deliveries (message_id, attempt, delivery, session_id, envelope_id, state, error, reply_id, created_at,
                                            claimed_at, duplicate, requested_by, accepted_at, accepted_as, urgency, connected_only,
                                            withdrawn_at, command_outcome, command_outcome_at)
-    values (new.comment_id, new.attempt, new.delivery, v_session, new.envelope_id, new.state, new.error, v_reply,
+    values (new.comment_id, new.attempt, new.delivery, coalesce(new.session_id, ''), new.envelope_id, new.state, new.error, v_reply,
             new.created_at, new.claimed_at, new.duplicate, new.requested_by, new.accepted_at, new.accepted_as, new.urgency,
             new.connected_only, new.withdrawn_at, new.command_outcome, new.command_outcome_at);
   else
     update public.message_deliveries m set
-      delivery = new.delivery, session_id = v_session, envelope_id = new.envelope_id, state = new.state,
+      delivery = new.delivery, session_id = coalesce(new.session_id, ''), envelope_id = new.envelope_id, state = new.state,
       error = new.error, reply_id = coalesce(m.reply_id, v_reply), claimed_at = new.claimed_at, duplicate = new.duplicate,
       requested_by = new.requested_by, accepted_at = new.accepted_at, accepted_as = new.accepted_as, urgency = new.urgency,
       connected_only = new.connected_only, withdrawn_at = new.withdrawn_at, command_outcome = new.command_outcome,
