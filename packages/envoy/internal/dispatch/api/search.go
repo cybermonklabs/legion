@@ -1523,6 +1523,18 @@ func searchQueryTooComplex(err error) bool {
 		s.Is(pgerrcode.ProgramLimitExceeded) && s.PgError().Message == "tsquery is too complex"
 }
 
+func (s *server) searchRefusal(err error) error {
+	if !errors.Is(err, errSearchTimedOut) {
+		return err
+	}
+	bound := s.statementBound()
+	var ended *endedSearchStatement
+	if errors.As(err, &ended) {
+		bound = ended.bound
+	}
+	return errorf(apicode.SearchTimeout, searchTimeoutMessage, store.StatementTimeout(bound))
+}
+
 func (s *server) searchAnswer(r *http.Request, origin searchorigin.Origin, parameters searchParameters) (displaymodel.SearchResponse, error) {
 	ctx := r.Context()
 	engine, err := readSearchEngine(asof.WithoutCut(ctx), s.deps.Store.Pool, parameters.text)
@@ -1531,20 +1543,12 @@ func (s *server) searchAnswer(r *http.Request, origin searchorigin.Origin, param
 			"q holds more operators before one word than Postgres's query parser can hold; one dash excludes a word, and two cancel")
 	}
 	if err != nil {
-		return displaymodel.SearchResponse{}, err
+		return displaymodel.SearchResponse{}, s.searchRefusal(searchFailed(ctx, searchEndedAt(err, store.RoleStatementTimeout)))
 	}
 	parameters.engine = &engine
 	response, err := s.runSearch(ctx, origin, parameters)
-	if errors.Is(err, errSearchTimedOut) {
-		bound := s.statementBound()
-		var ended *endedSearchStatement
-		if errors.As(err, &ended) {
-			bound = ended.bound
-		}
-		return displaymodel.SearchResponse{}, errorf(apicode.SearchTimeout, searchTimeoutMessage, store.StatementTimeout(bound))
-	}
 	if err != nil {
-		return displaymodel.SearchResponse{}, err
+		return displaymodel.SearchResponse{}, s.searchRefusal(err)
 	}
 	trace := searchTraceOf(ctx)
 	response.Query.Operators = engine.operators()

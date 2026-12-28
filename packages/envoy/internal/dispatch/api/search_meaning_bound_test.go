@@ -468,6 +468,31 @@ func TestSearchReportsAKeywordStatementTheServerEnded(t *testing.T) {
 	}
 }
 
+// The read of a search's words, which runs before the search and touches no table, reports the
+// server's end of it as every other statement of a search does: 503 SEARCH_TIMEOUT, naming the bound
+// in force on it, the role's. A ts_debug of the test's own stands before Postgres's on the server's
+// search_path and ends that read as a statement timeout does.
+func TestSearchReportsTheReadOfItsWordsTheServerEnded(t *testing.T) {
+	t.Parallel()
+	base := storetest.Open(t)
+	seedExec(t, base, "end each read of a search's words", `
+		create schema ended_words;
+		create function ended_words.ts_debug(config regconfig, document text, out alias text, out description text, out token text,
+			out dictionaries regdictionary[], out dictionary regdictionary, out lexemes text[]) returns setof record language plpgsql as $$
+		begin
+			raise exception 'canceling statement due to statement timeout' using errcode = 'query_canceled';
+		end $$`)
+	ended := storetest.Reopened(t, base, func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams["search_path"] = "ended_words, pg_catalog, public"
+	})
+	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: ended})
+	issue := createInteractionIssue(t, handler, "WORDS", "Quillmotor gearbox maintenance", "Routine upkeep notes.")
+	for _, path := range []string{"/api/v1/search", "/api/v1/search/results"} {
+		answer := searchBeforeTheBinaryDeadline(t, handler, aliceSearch(context.Background(), path, "q=quillmotor"))
+		requireSearchTimedOut(t, answer, store.RoleStatementTimeout, issue.Key)
+	}
+}
+
 // A search whose client has left is not a timeout of the server's, whatever Postgres answered its
 // statement with: the route answers it as a request its client closed, never 503
 // SEARCH_TIMEOUT. Postgres ends a statement with SQLSTATE 57014 for its bound and for the
