@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
@@ -60,7 +61,7 @@ func newAssetRouter(t *testing.T, pool *store.Pool, distDir string, assets route
 	if err != nil {
 		t.Fatalf("build app context for %s: %v", distDir, err)
 	}
-	handler, background := routes.New(ctx)
+	handler, background := routes.New(ctx, roles.All)
 	t.Cleanup(background.Wait)
 	return handler
 }
@@ -101,7 +102,7 @@ func TestEveryAssetOfBothBuildsAnswersFromEitherProcess(t *testing.T) {
 	}
 	firstDist, secondDist := writeDist(t, firstFiles), writeDist(t, secondFiles)
 	for _, dist := range []string{firstDist, secondDist} {
-		if _, err := Publish(ctx, pool, dist, ""); err != nil {
+		if _, err := Publish(ctx, pool, dist); err != nil {
 			t.Fatalf("publish %s: %v", dist, err)
 		}
 	}
@@ -200,7 +201,7 @@ func TestEverySourceMapOfBothBuildsAnswersFromEitherProcess(t *testing.T) {
 		"source-maps/index-b2.js.map": maps["index-b2.js.map"],
 	})
 	for _, dist := range []string{firstDist, secondDist} {
-		if _, err := Publish(ctx, pool, dist, ""); err != nil {
+		if _, err := Publish(ctx, pool, dist); err != nil {
 			t.Fatalf("publish %s: %v", dist, err)
 		}
 	}

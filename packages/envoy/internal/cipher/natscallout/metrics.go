@@ -6,12 +6,6 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// Metrics counts the service's decisions: broker_nats_callout_decisions_total by credential kind,
-// outcome and reason, which is the production census of the services the hub admits (its
-// kind="service" series), and broker_nats_callout_seconds, how long each decision took from the
-// request's arrival; broker_nats_callout_dropped_total, the requests it answered not at all, by
-// reason (drops); and broker_nats_callout_hold_unknown, whether the last reading of the NATS writer
-// hold's row was unknown (HoldView), which alerts while every client but the operator is refused.
 type Metrics struct {
 	decisions   *metrics.Counter
 	seconds     *metrics.Histogram
@@ -19,7 +13,6 @@ type Metrics struct {
 	holdUnknown *metrics.Gauge
 }
 
-// NewMetrics registers the service's metrics on registry.
 func NewMetrics(registry *metrics.Registry) *Metrics {
 	return &Metrics{
 		decisions: registry.NewCounter("broker_nats_callout_decisions_total",
@@ -40,7 +33,6 @@ func NewMetrics(registry *metrics.Registry) *Metrics {
 	}
 }
 
-// dropped counts n drops for reason, one of the drop reason labels (dropLabels).
 func (m *Metrics) dropped(reason string, n int64) {
 	if m == nil {
 		return
@@ -48,7 +40,6 @@ func (m *Metrics) dropped(reason string, n int64) {
 	m.drops.Add(n, [2]string{"reason", reason})
 }
 
-// holdReading records whether the last reading of the writer hold's row was unknown.
 func (m *Metrics) holdReading(unknown bool) {
 	if m == nil {
 		return
@@ -60,9 +51,6 @@ func (m *Metrics) holdReading(unknown bool) {
 	m.holdUnknown.Set(value)
 }
 
-// record counts one answer to a request whose credential is kind, refused by refused when it is
-// not nil, which took took from the request's arrival. The reason label is the refusal's own
-// (Refusal.Label), one fixed word per kind of refusal, never read out of its text.
 func (m *Metrics) record(kind string, refused *Refusal, took time.Duration) {
 	if m == nil {
 		return

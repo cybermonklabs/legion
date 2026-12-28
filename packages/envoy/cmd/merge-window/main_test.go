@@ -48,3 +48,16 @@ func TestWorkerReportsThePortItActuallyServes(t *testing.T) {
 	process.Terminate(t)
 	process.WaitExit(t, "SIGTERM")
 }
+
+// A plain-http origin carries each request's fetch token in the clear, so the worker refuses one
+// whose host is not loopback before it listens.
+func TestWorkerRefusesAPlainHTTPOriginOffLoopback(t *testing.T) {
+	t.Setenv("MERGE_WINDOW_LISTEN", "127.0.0.1:0")
+	t.Setenv("MERGE_WINDOW_GIT_DIR", t.TempDir())
+	for _, origin := range []string{"http://github.com", "http://10.0.0.7:8080"} {
+		t.Setenv("MERGE_WINDOW_ORIGIN", origin)
+		if err := run(); err == nil || !strings.Contains(err.Error(), "loopback") {
+			t.Fatalf("origin %s: %v, want a refusal naming loopback", origin, err)
+		}
+	}
+}

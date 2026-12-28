@@ -56,15 +56,11 @@ func init() {
 	})
 }
 
-// completionPhases names the field's fourteen values at its arrival. It deliberately does not
-// read phase.All: a phase a later release adds must arrive at its own entry.
 var completionPhases = valuesFrom(completionPhaseContract,
 	phase.Admitted, phase.AwaitingPerson, phase.AwaitingChildren, phase.Planning,
 	phase.Implementing, phase.Testing, phase.Reviewing, phase.Step, phase.Accepting,
 	phase.Retro, phase.Merging, phase.Verifying, phase.Done, phase.Held)
 
-// withoutCompletionMetadata removes both completion metadata fields, including an explicit false
-// descriptor. It changes only its value copy, never the state the source supplied.
 func withoutCompletionMetadata(issue Issue) (Issue, bool) {
 	moved := issue.CompletionPhase != "" || issue.CompletionRetroReport != nil
 	issue.CompletionPhase = ""

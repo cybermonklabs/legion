@@ -10,12 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// forEachFileStore runs check on a server of its own with the project CORE and an issue holding a
-// spec, once with every upload's bytes in its row and once beside a file store, which is how
-// production serves uploads. putUploadedFile refuses a file upload before its object is written
 // (refuseUploadBeforeItsObject) only where a store stands, and its comment says that check makes
-// the refusals storeArtifact's transaction makes, since nothing deletes an object and one a
-// refused upload left would be named by no row.
 func forEachFileStore(t *testing.T, check func(t *testing.T, handler http.Handler, database *store.Store, issueKey string, memory *filestest.Memory)) {
 	t.Helper()
 	for _, withStore := range []bool{false, true} {
@@ -38,12 +33,6 @@ func forEachFileStore(t *testing.T, check func(t *testing.T, handler http.Handle
 	}
 }
 
-// A file upload under the name of a retired document is refused as the upload route's words say,
-// 409 DOCUMENT_RETIRED ("An upload under the name or slug of a retired document, which takes no
-// new text, is 409 DOCUMENT_RETIRED and writes nothing", POST /api/v1/issues/{key}/artifacts in
-// api/routes_table.go), whether its bytes go to a row or to a file store, and the refused upload
-// leaves no object in the store. storeArtifact's transaction reads the retirement before the
-// kind, so with no store the upload answers DOCUMENT_RETIRED; the check before the object must too.
 func TestAFileUploadUnderARetiredDocumentsNameIsRefusedAsRetiredWithOrWithoutAFileStore(t *testing.T) {
 	t.Parallel()
 	forEachFileStore(t, func(t *testing.T, handler http.Handler, database *store.Store, issueKey string, memory *filestest.Memory) {
@@ -62,10 +51,7 @@ func TestAFileUploadUnderARetiredDocumentsNameIsRefusedAsRetiredWithOrWithoutAFi
 	})
 }
 
-// A file named decisions.md on an issue is refused 409 DECISIONS_ARE_NODES, as a document of that
-// name is (decisionsAreNodes in storeArtifact's transaction), and beside a file store it is refused
 // before its object is written (refuseUploadBeforeItsObject), so no object is left that no row
-// names.
 func TestAFileNamedDecisionsMdOnAnIssueIsRefusedBeforeItsObjectIsWritten(t *testing.T) {
 	t.Parallel()
 	forEachFileStore(t, func(t *testing.T, handler http.Handler, _ *store.Store, issueKey string, memory *filestest.Memory) {

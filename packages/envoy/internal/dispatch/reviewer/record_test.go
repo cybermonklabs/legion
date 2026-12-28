@@ -237,7 +237,7 @@ func TestBuildRecordReadsEachThread(t *testing.T) {
 	if record.Document == nil || record.Document.Name != "notes" || !record.Document.Holds || record.Document.Quote != "the quiet one" || record.IssueKey != "PRJ-1" {
 		t.Errorf("a reply's document = %+v on issue %q, want the notes its thread quotes", record.Document, record.IssueKey)
 	}
-	if !strings.Contains(record.input(extra{}), "The east region is the quiet one.") {
+	if !strings.Contains(record.message(extra{}), "The east region is the quiet one.") {
 		t.Error("a reply's input does not show the quoted place")
 	}
 
@@ -301,7 +301,7 @@ func TestBlockQuestionReadsTheDecisionBlocksMarkdown(t *testing.T) {
 		"unparseable":    {KindDecisionBlock, unreadable, "flip", "the row's question"},
 	} {
 		text := Text{Kind: test.kind, Body: "the row's question"}
-		blockQuestion(&text, test.markdown, test.blockID)
+		blockQuestion(&text, Document{Markdown: test.markdown, BlockID: test.blockID})
 		if text.Body != test.want {
 			t.Errorf("%s: the record's question is %q, want %q", name, text.Body, test.want)
 		}

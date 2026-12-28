@@ -1,14 +1,16 @@
 import {
   DELIVERY_DUPLICATE_WINDOW_HOURS,
-  EnvelopeSchema,
+  ENVELOPE_URGENCIES,
   EXPECTS_REPLY_VALUES,
   type ExpectsReply,
   type SchemaApi,
   type SchemaNode,
+  SESSION_LIVE_WINDOW_MS,
+  SHORT_TOPIC_NAMESPACES,
   SLACK_POST_TEXT_MAX,
   type ToolArgumentsShape,
-  zodSchemaApi,
 } from "@legion/contracts";
+import { lazySchema } from "@legion/contracts/lazy-schema";
 import { z } from "zod";
 import { STORED_TOPIC_KINDS } from "./stream-topics";
 import { formatZodIssues, ToolInputError } from "./tool-input-errors";
@@ -21,159 +23,128 @@ import {
   type SessionState,
   UNRESPONSIVE_RULE,
 } from "./transport";
-
-// The rule itself lives beside the states it is about (`transport.ts`), so the tool
-// descriptions, the send and publish confirmations and a refusal's message all say it in one
-// wording.
+import { realZodSchemaApi } from "./zod-schema-api";
 
 const SESSION_STATE_GUIDE =
-  "A session is live, unresponsive or gone, by how long ago it last registered: live within 5 " +
-  "minutes, unresponsive after that and within an hour, gone past the hour or with no record at " +
-  `all. ${UNRESPONSIVE_RULE} A session named with no state is live. A send answered with state ` +
-  "stopped means that session is not running: the message is stored for it and reaches it if " +
-  `it runs again within ${DELIVERY_DUPLICATE_WINDOW_HOURS} hours, and nothing of its claims changes. ` +
-  "A send answered with state no_receiver means that session runs but takes no message into its " +
-  "conversation now, as a Claude Code terminal with no mod does: the message is stored for it and " +
-  `reaches it if it takes messages within ${DELIVERY_DUPLICATE_WINDOW_HOURS} hours.`;
+  `By default, a session is \`live\` for ${SESSION_LIVE_WINDOW_MS / 60_000} minutes after \`last_seen\`, its last registration. ` +
+  "It is then `unresponsive` through one hour after `last_seen`. " +
+  `It is \`gone\` after more than an hour or if it has no registration. ${UNRESPONSIVE_RULE}`;
 
 const DELIVERY_CONTRACT =
-  "Delivery is at-least-once, possibly out of order across topics; use id for dedupe and at for freshness.";
+  "Ignore repeated deliveries only when they share a known `id`. Use `at` for freshness, not to order deliveries across topics.";
 
 const PUBLISH_COUNTS =
-  "The answer counts who gets it: recipients is every session other than you that the message " +
-  `goes to, one that is stopped and gets it when it runs again within ${DELIVERY_DUPLICATE_WINDOW_HOURS} hours included, and ` +
-  "recipients_connected is how many of those are running now. A listener that counts neither " +
-  "sends neither, and a role topic names its holder instead.";
+  "`recipients` counts other subscribed sessions, including stopped sessions. " +
+  "`recipients_connected` counts recipients with live registrations, not checked connections. Missing counts mean unknown, not zero.";
 
-/**
- * The sentence `stored`, with the kinds of topic it names (`kinds`), and what a stored message
- * does: it reaches each subscribed session once from its durable consumer.
- */
 const storedDelivery = (stored: string, kinds: readonly string[]): string =>
-  `${stored} (${kinds.join(", ")}; a role message reaches its holder as a stored copy on the ` +
-  "holder's agent topic), and reaches each subscribed session once from the durable consumer its " +
-  "listener relays to it, also one that was away or restarted. A 200 means the stream stored " +
-  "the message for each subscribed session's consumer, not that any recipient has read it.";
+  `${stored} (${kinds.join(", ")}). A session subscribed when a message is published can receive it ` +
+  "after it returns or restarts. Storage does not confirm that anyone read the message.";
 
-/** What a subscription reaches, in envoy_subscribe's text: every kind of topic the stream stores. */
 export const STORED_DELIVERY = storedDelivery(
-  "Every notification topic is stored",
+  "Envoy stores messages on these notification topics",
   STORED_TOPIC_KINDS
 );
 
-// The listener's publish route refuses these topics by name (`publishHandler`): the agent topics,
-// Dispatch's and GitHub's lanes, which no NATS grant can refuse an HTTP caller of a listener whose
-// own user holds one, every Legion wake subject, and the
-// listener's own lanes (`bus.ListenerOwnLaneOf`). So the publish tool lists none of them as stored.
 const PUBLISH_REFUSED_KINDS: readonly string[] = ["agent", "dispatch", "github"];
 
-/** What a publish reaches, in envoy_publish's text: the topics it refuses, and every other kind
- *  of topic the stream stores. */
 export const PUBLISHED_DELIVERY =
-  "The listener refuses a publish to each of these topics by name, and stores nothing: an agent " +
-  "topic, since envoy_send sends to one session; a topic under notifications.dispatch., since " +
-  "only Dispatch publishes on Dispatch's lane; a topic under notifications.github., since only " +
-  "the listener that receives GitHub's webhook publishes on GitHub's lane; " +
-  "notifications.legion.wake and each project's notifications.legion.<project>.wake, since only " +
-  "the listener reports a Legion pod wake; and a topic " +
-  "under notifications.envoy.kept., notifications.envoy.resume. or notifications.envoy.takeover., " +
-  `since those lanes are the listener's own. ${storedDelivery(
-    "Every other topic the stream captures is stored",
+  "Use `envoy_send` to message a session directly. " +
+  "Envoy refuses publishes under `notifications.agent.`, `notifications.dispatch.`, `notifications.github.` and `notifications.ci.`. " +
+  "It also refuses `notifications.legion.wake`, `notifications.legion.<project>.wake` and `notifications.legion.<project>.reports`. " +
+  "It refuses the `notifications.envoy.kept.`, `notifications.envoy.resume.`, `notifications.envoy.takeover.`, " +
+  "`notifications.envoy.brokerwake.` and `notifications.envoy.notice.` prefixes. " +
+  "It refuses a role topic that holds `*` or `>`, because a role topic names one role. " +
+  `${storedDelivery(
+    "Envoy stores messages on the other topics it captures",
     STORED_TOPIC_KINDS.filter((kind) => !PUBLISH_REFUSED_KINDS.includes(kind))
   )}`;
 
-// The listener's 503 under `MESSAGE_NOT_SENT_PREFIX` (`@legion/contracts`): the bus refused the
-// message before anything went out, because the deployed stream does not capture its topic for
-// now (a hub move's quiesce). It is temporary, and the transport throws the listener's own text.
 export const NOT_SENT_GUIDE =
-  "An error that says the message was not sent means nothing was stored, so the same message may " +
-  "be sent again later.";
+  "Retry later if the error says the message was not sent and does not report an uncertain earlier attempt. " +
+  "An earlier attempt can store the message even if the last attempt did not send it.";
 
 const TOPIC_GUIDE =
-  "Topic guide (all are under notifications.): agent.<session_id> (subscribe: own inbox); role.<role> " +
-  "(publish-to; holders claim via envoy_role_set). > matches one or more trailing tokens and does not " +
-  "match the base subject. Envoy registers the concrete base when you subscribe to <subject>.>, so " +
-  "the recommended default remains github.<owner>.<repo>.pr.<n>.>. <owner> and <repo> are one token " +
-  "each, with every dot in the name written _ (sjawhar/.github is github.sjawhar._github; " +
-  "acme/site.io is github.acme.site_io), and a topic spelled with the dot receives nothing. " +
-  "Default PR subscription: " +
-  "github.<owner>.<repo>.pr.<n>.> (it receives the quiet PR family): pr.<n> (lifecycle: " +
-  "opened/synchronize/closed/dequeued; closed carries merged, merge_commit_sha, merged_by, head_sha; " +
-  "dequeued carries reason, GitHub's word for why the PR left the merge queue, and auto_merge_enabled " +
-  "and auto_merge_disabled carry GitHub's reason too), " +
-  "pr.<n>.comment, pr.<n>.review, pr.<n>.mention, pr.<n>.checks (one settlement event per commit whose checks settle, the head or not, naming its sha: " +
-  "passed/failed/cancelled/skipped check runs with failing names and URLs, check_runs, each check's latest run as " +
-  "{name, id, conclusion, app_id} with conclusion GitHub's own word for that run where one is recorded (for example " +
-  "success, skipped, neutral or timed_out; a skipped check ran nothing on that commit) and app_id the id of the " +
-  "GitHub App that posted it where one is recorded, and statuses, each commit status as " +
-  "{context, state, created_at} with state success, failure or error and created_at the time GitHub created it, " +
-  "left out when none is recorded; for each context keep the entry with the later created_at, and keep a context " +
-  'that a settlement leaves out as it was; re-fires with superseded_settlement: "true" ' +
-  "when new runs appear, or a commit status is new or changes state, for the same commit). Other GitHub: issue.<n>, issue.<n>.comment, " +
-  "issue.<n>.mention, mention, push.branch.<name>, push.tag.<name>, workflow.<file>.<action> (only " +
-  "runs without an associated PR); slack.<team>.<channel>.message|mention and " +
-  "slack.<team>.<channel>.thread.<ts>.message|mention; ghostwispr.<session>.<kind>; " +
-  "whatsapp.<phone>.<jid>.<kind>; envoy.exceptions.<original-topic>.";
+  "\n\nTopic guide\n" +
+  `- Start with \`notifications.\` or a literal namespace (${SHORT_TOPIC_NAMESPACES.join(", ")}). ` +
+  "Envoy adds the missing prefix. Use `*` for one token and `>` for one or more trailing tokens. " +
+  "Use a literal first token. Patterns that reach private topics you cannot read may stay local without a warning. " +
+  "A trailing `>` does not match the base. Envoy adds `<subject>` for a literal `<subject>.>`.\n" +
+  "- Team: subscribe to `notifications.team.<name>.>` before the publish. " +
+  "Use `agent.<session_id>` only for your own inbox. To receive `notifications.role.<role>` messages, claim the role with `envoy_role_set`.\n" +
+  "- GitHub: replace dots with `_` in owner, repository, branch, tag and workflow file names. " +
+  "For example, use `github.acme.site_io` for `acme/site.io`.\n" +
+  "- Pull request: subscribe to `github.<owner>.<repo>.pr.<n>.>`. " +
+  "The base topic carries lifecycle events, such as `opened`, `synchronize`, `closed` and `dequeued`. " +
+  "Read `merged`, `merge_commit_sha`, `merged_by` and `head_sha` on `closed`. " +
+  "Read `reason` on `dequeued`, `auto_merge_enabled` or `auto_merge_disabled`. " +
+  "The other topics end in `.comment`, `.review`, `.mention`, `.checks` or `.merge_state`.\n" +
+  "- Checks: wait for `.checks` with the commit's `sha`. For the same `sha`, an event with " +
+  '`superseded_settlement: "true"` updates an earlier settlement. ' +
+  "Read failing check names and URLs in the event and each latest run in `check_runs`. " +
+  "A `skipped` run did not run on that commit. For each `statuses` context, keep the latest `created_at`. " +
+  "Keep a context when the next settlement omits it. " +
+  "Read `references/check-settlement.md` in the Envoy skill for the check and status fields.\n" +
+  "- Merge conflicts: subscribe to the pull request family above. Envoy sends `.merge_state` to your inbox once per conflicting head. " +
+  "Read `head_sha` and `base_ref` to identify the conflict.\n" +
+  "- Other GitHub topics end in `issue.<n>`, `issue.<n>.comment`, `issue.<n>.mention`, `mention`, " +
+  "`push.branch.<name>`, `push.tag.<name>` or `workflow.<file>.<action>`. Pull-request runs normally appear in checks instead. " +
+  "`ci-results.yaml` and `ci-results-push.yaml` also get workflow events for pull-request runs. " +
+  "If the listener publishes raw CI copies, use `github.<owner>.<repo>.ci.>` or `github.<owner>.<repo>.ci.<event>.<token>`. " +
+  "The last token is the action, or the state for a `status` event. A repository-wide wildcard alone does not receive raw CI copies.\n" +
+  "- Dispatch: use `dispatch.issue.<PROJECT>.<KEY>.>` for issue events, `dispatch.document.<PROJECT>.<slug>.>` " +
+  "for document events and `dispatch.project.<PROJECT>.>` for project events. " +
+  "`dispatch.record.<PROJECT>.<KEY>.>` carries `plan.recorded` and `step.recorded`, not issue events. " +
+  "Only the Legion controller displays these quiet deliveries. Read `GET /api/v2/issues/<KEY>/steps` for the run state.\n" +
+  "- Other topics: `slack.<team>.<channel>.message|mention`, " +
+  "`slack.<team>.<channel>.thread.<ts>.message|mention`, `ghostwispr.<session>.<kind>`, " +
+  "`whatsapp.<phone>.<jid>.<kind>` and `envoy.exceptions.<original-topic>`. " +
+  "Replace the dot in a Slack thread timestamp with `_` in the topic only.";
 
 export type { SchemaApi, ToolArgumentsShape } from "@legion/contracts";
 
-const URGENCY_VALUES = EnvelopeSchema.shape.urgency.unwrap().options as unknown as readonly [
-  "low",
-  "med",
-  "high",
-  "blocking",
-];
-
-/** What each reply mode asks of the recipient, keyed by every value of EXPECTS_REPLY_VALUES. */
 const EXPECTS_REPLY_MEANINGS: Readonly<Record<`${ExpectsReply}`, string>> = {
   false: "no reply wanted",
-  optional: "a reply is welcome; nothing waits on it",
-  required: "the sender waits on the answer",
+  optional: "reply if useful, but nothing waits",
+  required: "the sender waits for an answer",
 };
 
-/** Each value of EXPECTS_REPLY_VALUES as JSON, then its meaning: `false (no reply wanted), ...`. */
 const EXPECTS_REPLY_GUIDE = EXPECTS_REPLY_VALUES.map(
   (value) => `${JSON.stringify(value)} (${EXPECTS_REPLY_MEANINGS[`${value}`]})`
 ).join(", ");
 
-/** Message metadata arguments shared by envoy_send and envoy_publish, built on the host's Zod. */
 export function messageMetadataShape<Element extends SchemaNode<Element>>(
   schema: SchemaApi<Element>
 ): ToolArgumentsShape {
-  // Every described Envoy tool field describes last: Oh My Pi's `pi.zod` facade drops a
-  // description attached before `.optional()` on an enum or on a field widened to `unknown` (as
-  // `expects_reply` is there, `zodSchemaApi`'s `literal`), and a model reading the tool's schema
-  // would see no value it may send.
   return {
     in_reply_to: schema.string().optional(),
     supersedes: schema.string().optional(),
     urgency: schema
-      .enum(URGENCY_VALUES)
+      .enum(ENVELOPE_URGENCIES)
       .optional()
       .describe(
-        "low | med | high | blocking: how soon the recipient should act, shown on its card. It does not deliver the message sooner or ahead of others."
+        "How soon the recipient should act: low, med, high or blocking. This does not change delivery order or speed."
       ),
     expects_reply: schema
       .literal(EXPECTS_REPLY_VALUES)
       .optional()
-      .describe(`One of these JSON values: ${EXPECTS_REPLY_GUIDE}.`),
+      .describe(`Choose one JSON value: ${EXPECTS_REPLY_GUIDE}.`),
     expires_at: schema.number({ int: true }).optional(),
   };
 }
 
-export const MessageMetadataSchema = z.object(
-  messageMetadataShape(zodSchemaApi(z)) as z.ZodRawShape
+export const MessageMetadataSchema = /* @__PURE__ */ lazySchema("MessageMetadataSchema", () =>
+  z.object(messageMetadataShape(realZodSchemaApi) as z.ZodRawShape)
 );
 
 export type MessageMetadataArguments = {
   readonly in_reply_to?: string;
   readonly supersedes?: string;
-  readonly urgency?: (typeof URGENCY_VALUES)[number];
+  readonly urgency?: (typeof ENVELOPE_URGENCIES)[number];
   readonly expects_reply?: ExpectsReply;
   readonly expires_at?: number;
 };
 
-/** Converts validated tool-wire metadata into the Envoy client's camel-case input. */
 export function toMessageMetadata(args: MessageMetadataArguments): MessageMetadataInput {
   return {
     ...(args.in_reply_to === undefined ? {} : { inReplyTo: args.in_reply_to }),
@@ -206,11 +177,6 @@ export const EnvoyToolOperation = {
 
 export type EnvoyToolOperation = (typeof EnvoyToolOperation)[keyof typeof EnvoyToolOperation];
 
-/**
- * What each operation's arguments parse to. The shapes above validate on the host's Zod and
- * come back untyped, so this is the typed view a host reads after `parse`; keep it in step
- * with the builders.
- */
 export interface ToolArgumentsByOperation {
   readonly subscribe: { readonly topics: readonly string[] };
   readonly unsubscribe: { readonly topics?: readonly string[] };
@@ -249,81 +215,117 @@ export type ToolSpec = {
 export const envoyToolSpecs = [
   {
     name: "envoy_subscribe",
-    description: `Subscribe this session to Envoy notification topics. If no stream subject captures a notifications. topic yet, the listener returns a warning for it. The warning tells if the listener registered the topic. You receive nothing on that topic until a stream subject captures it. To receive what agents publish, subscribe to a notifications.team.<name> topic. ${STORED_DELIVERY} ${TOPIC_GUIDE}`,
+    description:
+      "Subscribe this session to Envoy topics. Read warnings and refusals. A registered topic receives nothing until a stream captures it. " +
+      "On a returned `registrationError`, the session retries registration for topics it still follows. A project refusal removes only the refused topics. " +
+      "If registration throws in an Oh My Pi task subagent, the tool drops its new follows. " +
+      "A thrown error does not confirm a follow. " +
+      "A local follow is not proof of registration. " +
+      `${STORED_DELIVERY} ${DELIVERY_CONTRACT}${TOPIC_GUIDE}`,
     arguments: (schema) => ({
-      topics: schema.array(schema.string()).describe("NATS-style topic patterns to subscribe to."),
+      topics: schema.array(schema.string()).describe("Topic patterns. See the topic guide."),
     }),
     operation: EnvoyToolOperation.subscribe,
   },
   {
     name: "envoy_unsubscribe",
     description:
-      "Unsubscribe this session from Envoy topics, or remove all current subscriptions if topics are omitted. A subscription another plugin holds for this session's role stays, and the result lists it as kept.",
+      "Remove subscriptions from this session. Use the same topic forms as `envoy_subscribe`. " +
+      "Omit `topics` to remove all subscriptions you can remove. The result lists subscriptions held by another plugin as `kept`.",
     arguments: (schema) => ({ topics: schema.array(schema.string()).optional() }),
     operation: EnvoyToolOperation.unsubscribe,
   },
   {
     name: "envoy_list",
-    description:
-      "List the current Envoy topic subscriptions for this session so you can confirm the exact topic shapes that are active.",
+    description: "List this session's Envoy topic subscriptions and where each came from.",
     arguments: () => ({}),
     operation: EnvoyToolOperation.listInterests,
   },
   {
     name: "envoy_inbox",
-    description: "List this Pi session's 50 most recent rendered Envoy deliveries, newest first.",
+    description: "Read up to 50 recent Envoy deliveries for this session, newest first.",
     arguments: () => ({}),
     operation: EnvoyToolOperation.inbox,
   },
   {
     name: "envoy_send",
-    description: `Send an Envoy agent-to-agent message directly to another session by session ID. The confirmation names the recipient's state. A message to an unresponsive session is stored and reaches it when it answers again, so an unresponsive recipient is not a failed send and no reason to send to someone else instead. ${SESSION_STATE_GUIDE} ${DELIVERY_CONTRACT} A send that is not confirmed delivered errs naming its idempotency_key; send the same message again with that idempotency_key within ${DELIVERY_DUPLICATE_WINDOW_HOURS} hours, and Envoy drops it as a repeat if the first copy arrived. ${NOT_SENT_GUIDE}`,
+    description:
+      "Send a direct message to one Envoy session. Check `recipient` in the result. " +
+      `Envoy queues the message for up to ${DELIVERY_DUPLICATE_WINDOW_HOURS} hours if \`state\` is ` +
+      "`stopped` (no receiving connection found) or `no_receiver` (the session advertises no way to receive messages in its conversation). " +
+      "Wait for the recipient to accept messages instead of resending or choosing another recipient. " +
+      "Do not redirect a stored send just because the recipient is unresponsive. " +
+      "A queue result does not justify replacing a session or taking its claims. Check its registry state. " +
+      "If `state` is `no_receiver`, the result has no `recipient_state`. " +
+      "Otherwise the tool uses `live` if an older listener omits `recipient_state`. " +
+      "If the send returns an error that leaves storage uncertain, follow the retry instructions in that error. A key in the error is not always safe to reuse. " +
+      `${NOT_SENT_GUIDE} ${SESSION_STATE_GUIDE}`,
     arguments: (schema) => ({
       session_id: schema
         .string()
-        .describe("Target session ID; find it with envoy_sessions or envoy_whoami."),
+        .describe(
+          "Recipient's Envoy address. Use `session_id` from the delivery's `reply_with` call, or find a session with `envoy_sessions`."
+        ),
       ...messageArguments(schema),
       idempotency_key: schema
         .string()
         .optional()
         .describe(
-          "Only to send again a message whose envoy_send was not confirmed delivered: the idempotency_key that error named. Omit it for a new message."
+          "Reuse the error's key only if it says it is safe. Retry with the same recipient and message " +
+            `within ${DELIVERY_DUPLICATE_WINDOW_HOURS} hours. If Envoy cannot recognize a repeat, check with the recipient first. Omit for a new message.`
         ),
     }),
     operation: EnvoyToolOperation.send,
   },
   {
     name: "envoy_publish",
-    description: `Publish an Envoy message to a notifications. topic. ${PUBLISHED_DELIVERY} A role or built-in topic is delivered as its guide says. A role message has three possible answers. First, a live session holds the role, and the stream stores the forward for that holder's consumer. Its 200 says the stream stored it. It does not say that the holder read it. It names the holder and the state the listener resolved the holder in. Second, no live session holds the role: nobody claims it, or its holder is unresponsive or gone. The listener then keeps the message for one hour. This is a success. The result says that the listener kept the message, and its kept_until is the time that hour ends. For a holder that is not live, the result also names that holder and its state. The next session to hold the role live before kept_until gets the message. That can be the same holder when it answers again. If no session takes the message by kept_until, Envoy drops it. If the publish named your session as its source, Envoy then sends your session a message that names the dropped message, unless it dropped it more than an hour late. Third, the listener keeps nothing and errs, which tells you to reach the agent some other way: the holder refuses the message, the forward is not stored within four seconds, or no live session holds the role and the publish names no session of yours as its source, so nothing could tell you that a kept copy expired. A team topic (such as notifications.team.deploy-squad.all) is stored like every other, so a session subscribed to it that was away still receives it when it returns, and one that subscribes after you publish does not. A notifications. topic no stream subject captures is refused by name: nothing would store it. ${NOT_SENT_GUIDE} ${PUBLISH_COUNTS} ${SESSION_STATE_GUIDE} ${DELIVERY_CONTRACT}`,
+    description:
+      "Publish to a full `notifications.` topic. Use `notifications.team.<name>.all` for a team's subscribers. " +
+      "Use `notifications.role.<role>` for a role holder.\n" +
+      `- Team or other stored topic: reach sessions subscribed when you publish. ${PUBLISH_COUNTS}\n` +
+      "- Role: Envoy can store a copy for a live holder without naming that holder to you. " +
+      "If the sender holds the role, Envoy skips delivery. If no live holder exists, Envoy can hand the message to Legion instead of keeping it.\n" +
+      "- `kept` means Envoy stored the message for the role. The next live holder can receive it before `kept_until`, " +
+      "normally one hour after storage. A named sending session can get an expiry notice. " +
+      "Without a sending session, Envoy normally refuses to keep it.\n" +
+      "- If storage is uncertain, check whether the message arrived before publishing again. " +
+      "If Envoy confirms nothing was stored or handed off, use another authorized route if needed. " +
+      "Each new publish uses a new key. Envoy refuses topics it confirms are uncaptured.\n" +
+      `${PUBLISHED_DELIVERY} ${NOT_SENT_GUIDE}\n\n${SESSION_STATE_GUIDE}`,
     arguments: (schema) => ({ topic: schema.string(), ...messageArguments(schema) }),
     operation: EnvoyToolOperation.publish,
   },
   {
     name: "envoy_role_set",
     description:
-      "Set the current session as the holder of a named role. Messages published to notifications.role.<role> route to this session. Moving to a different role is refused while another plugin holds subscriptions that last only as long as this session keeps its current role.",
+      "Claim a named role for this session. Envoy routes `notifications.role.<role>` messages to the holder. " +
+      "Envoy refuses a role change if another plugin holds subscriptions that depend on the current role.",
     arguments: (schema) => ({ role: schema.string() }),
     operation: EnvoyToolOperation.setRole,
   },
   {
     name: "envoy_role_get",
-    description: `Get the holder of a named Envoy role, with its holder_state and the holder's last_seen. A holder that is only unresponsive still holds the role: nothing a lookup does releases its claim, and only a gone holder leaves the role unheld. ${SESSION_STATE_GUIDE}`,
+    description:
+      "Find a role's holder. Read `holder_state` and `last_seen` when Envoy returns them. " +
+      "A refusal may name a holder that is not live. Envoy can report `unclaimed` if you cannot see the holder. " +
+      "A lookup never releases a claim. " +
+      SESSION_STATE_GUIDE,
     arguments: (schema) => ({ role: schema.string() }),
     operation: EnvoyToolOperation.getRole,
   },
   {
     name: "envoy_whoami",
     description:
-      "Returns this session's Envoy identity: session ID, machine ID, port, and directory. session_id is the address a reply reaches. Where a host runs a task subagent inside its parent's process, such a subagent registers no Envoy session of its own, so its session_id is the parent session that spawned it and the result says so.",
+      "Get this session's address, machine and directory. Share a nonempty `session_id` for replies. Task subagents should follow `subagent.note` in the result.",
     arguments: () => ({}),
     operation: EnvoyToolOperation.whoami,
   },
   {
     name: "envoy_sessions",
     description:
-      "List the Envoy sessions that are live or unresponsive; a gone session is listed by neither. " +
-      "Filter by optional machine, directory, or title. Each row carries its state and its " +
-      `last_seen, the epoch milliseconds of its last registration. ${SESSION_STATE_GUIDE}`,
+      "List live or unresponsive Envoy sessions. Filter by `machine`, `dir` or `title`, or omit the filters. " +
+      "The list omits gone sessions. `last_seen` is in Unix milliseconds. " +
+      SESSION_STATE_GUIDE,
     arguments: (schema) => ({
       machine: schema.string().optional(),
       dir: schema.string().optional(),
@@ -334,71 +336,39 @@ export const envoyToolSpecs = [
   {
     name: "slack_post",
     description:
-      "Post as the Legion Slack app. With thread_ts, the call replies in that thread. Without thread_ts, it posts a new message in the channel. The secrets broker grants this session the bot token (LEGION_SLACK_BOT_TOKEN). The session never holds the token. channel is the Slack channel id (a mention's channel_id). thread_ts is the thread's root ts. For a mention, use its thread_ts, or its own ts when it has none. Answers the new message's ts. A refusal carries Slack's own error code (such as not_in_channel when the app is not in that channel). Broker refusals carry the broker's state (waiting for approval, denied). Sent once and never retried. After 'Slack did not answer', the message may already be posted, so do not post it again.",
+      "Post as the Legion Slack app. This tool and its bot token serve Legion's controller and worker pods. " +
+      "In other sessions, use the Slack tool and secret your deployment's instructions name. " +
+      "The tool requests the app's bot token from the secrets broker. The session never receives the token. " +
+      "Slack returns the new message's `ts`. A Slack refusal includes its error code. " +
+      "If Slack returns `not_in_channel`, get the app added to the channel before you retry. " +
+      "If Envoy reports a credential refusal, nothing was posted. Read the reason and the broker's state, such as waiting for approval or denied. " +
+      "Envoy makes one post attempt. If Slack does not answer, it may have posted the message. Check the channel or thread instead of retrying.",
     arguments: (schema) => ({
-      channel: schema.string({ min: 1 }).describe("Slack channel id, such as C0123ABCD."),
+      channel: schema
+        .string({ min: 1 })
+        .describe("Slack channel ID, such as `C0123ABCD`. Use `channel_id` from a mention."),
       thread_ts: schema
         .string({ min: 1 })
         .optional()
         .describe(
-          "The thread's root ts to reply in that thread. Leave it out to post a new message in the channel."
+          "Reply to the thread's root `ts`. For a mention, use its original `thread_ts` or, if absent, its `ts`. Omit for a new post."
         ),
       text: schema
         .string({ min: 1, max: SLACK_POST_TEXT_MAX })
-        .describe(`The message, in Slack mrkdwn, at most ${SLACK_POST_TEXT_MAX} characters.`),
+        .describe(`Message in Slack mrkdwn, up to ${SLACK_POST_TEXT_MAX} characters.`),
     }),
     operation: EnvoyToolOperation.slackPost,
   },
 ] as const satisfies readonly ToolSpec[];
 
-/**
- * When a stopped session was last seen, from `last_seen` (unix milliseconds), as a UTC instant to
- * the second: `2026-11-02T09:15:00Z`. An instant rather than "4 minutes ago", so the line means
- * the same whenever it is read again, in a transcript a day later included, and a test pins it
- * without a clock.
- */
 function lastSeenText(lastSeen: number): string {
   return `${new Date(lastSeen).toISOString().slice(0, 19)}Z`;
 }
 
-/**
- * What a send says when the listener already held it under this target and idempotency key: the
- * resend stored nothing, so one copy is there and no second one.
- */
 const STORED_ONCE =
   "an earlier attempt under the same idempotency_key was already stored, so this one stored no " +
   "second copy";
 
-/**
- * The envoy_send confirmation line both hosts show the model.
- *
- * A stopped target (`state`, what the listener's connection check found) is queued: Envoy stored
- * the message on that session's topic and it arrives if the session runs again within the
- * stream's {@link DELIVERY_DUPLICATE_WINDOW_HOURS} hours. The queued line says `queued`, never
- * `sent`, because nothing read the message and a model told "sent" waits for an answer that is
- * not coming.
- *
- * A `no_receiver` target is queued too, for the same reason: the session runs, but it advertises
- * no delivery mode, as a Claude Code terminal does while no mod is connected to it, so nothing
- * takes the message into its conversation now. The message is stored, and it reaches the session
- * if the session takes messages within the same hours. The listener names no registry state for
- * it, so the line names none: `live` would say the message reaches it.
- *
- * A connected target is sent to, and the line names its registry state and, for one that stopped
- * answering, since when (`lastSeen`, the listener's record of its last registration): a send to
- * an unresponsive session is stored for it, not a delivery that failed, and how long it has been
- * silent is what an agent judges the wait by.
- *
- * A `duplicate` answer is a resend of a message the listener already stored under the same
- * idempotency key. It stored nothing this time. A current listener answers the stored copy, whose
- * event id is the first send's, but an older one answers the event id it minted for the resend,
- * which names no stored copy, and the answer does not say which listener wrote it, so the line
- * leaves the id out; the target's state still chooses the verb, because a queued target's one
- * stored copy is waiting rather than delivered.
- *
- * `confirmed` is false only for a listener too old to echo the recipient, which is also too old
- * to answer a state, so the unconfirmed note belongs to the connected line alone.
- */
 export function sendConfirmationText(
   result: {
     readonly envelope: { readonly event_id: string };
@@ -432,29 +402,15 @@ export function sendConfirmationText(
   return `sent ${result.envelope.event_id} to ${result.recipient} (${state})${result.confirmed ? "" : " (recipient unconfirmed by listener)"}`;
 }
 
-/**
- * How the line for a taken key says to deliver the message after all, for each tool that can get
- * one: `envoy_send` mints a new idempotency_key when the call names none (its idempotency_key is
- * only for a send that was not confirmed), and `envoy_publish` takes none and mints one for every
- * publish.
- */
 const KEY_TAKEN_AGAIN = {
   envoy_send: "send it again without an idempotency_key; Envoy gives it a new one",
   envoy_publish: "publish it again; Envoy gives every publish a new idempotency_key",
 } as const;
 
-/**
- * The line both hosts show the model for a send or a publish whose idempotency key another
- * sender's message already holds ({@link KeyTakenResult}): nothing was delivered for this caller,
- * and the line names that message's event id so the model does not read the key as its own, and
- * says how `tool` delivers the message after all.
- */
 export function keyTakenText(result: KeyTakenResult, tool: keyof typeof KEY_TAKEN_AGAIN): string {
   return `not delivered: another sender's message (${result.keyTaken.eventId}) already holds this idempotency_key, so Envoy stored nothing for you; ${KEY_TAKEN_AGAIN[tool]}`;
 }
 
-/** The fields of a key-taken result both hosts hand the model beside {@link keyTakenText}, under
- *  the listener's own snake_case names. */
 export function keyTakenDetails(result: KeyTakenResult) {
   return {
     event_id: result.keyTaken.eventId,
@@ -464,31 +420,6 @@ export function keyTakenDetails(result: KeyTakenResult) {
   } as const;
 }
 
-/**
- * The envoy_publish confirmation line both hosts show the model.
- *
- * A publish to a topic the stream captures is stored once and read by each subscribed session's
- * own consumer, so its answer counts the sessions other than the sender the topic is for
- * (`recipients`) and how many of those run now (`recipientsConnected`), and the line says both. A
- * count of zero is the answer that matters most — nobody subscribes, so the message reaches
- * nobody — and the line names the topic. A listener that cannot count (one whose NATS user cannot
- * read the known-session bucket, or whose copy of the known-session or interest bucket cannot be
- * served: its first read not complete, or past its stale bound) sends no count, which reads as the
- * plain line every release wrote before the counts existed, and one whose copy of the session
- * registry cannot be served sends `recipients` alone, which the line gives without the running
- * count.
- *
- * A role publish carries no count: it names its holder and the state the listener resolved the
- * holder in. A kept answer says until when Envoy keeps the message for the role, and why no live
- * session holds the role: nobody claims it, or its holder is not live, which the line names with
- * its state and, for an unresponsive one, with the rule that such a session is not dead.
- * `senderNamed` is whether the publish named the sending session as its source: only then does the
- * listener send that session a message when no session takes the copy in its hour, unless it drops
- * the copy more than an hour late, so only then does the line promise one. It is required, so a
- * host that leaves it out fails to compile rather than promise a message that never comes. A
- * listener of an earlier release names no time and sends no such message, so its kept answer
- * reads as kept with no time.
- */
 export function publishConfirmationText(
   result: {
     readonly envelope: { readonly event_id: string; readonly topic: string };
@@ -507,8 +438,6 @@ export function publishConfirmationText(
     return `${published}; no other session subscribes to ${result.envelope.topic}, so no other session gets it`;
   }
   if (result.recipients !== undefined) {
-    // One recipient takes the singular: "to 1 other session (1 running now)". A model reading
-    // "1 other sessions" reads a bug in the sender before it reads the count.
     const sessions =
       result.recipients === 1 ? "1 other session" : `${result.recipients} other sessions`;
     const running =
@@ -518,9 +447,6 @@ export function publishConfirmationText(
     return `${published} to ${sessions}${running}`;
   }
   const sentences = [`${published}.`];
-  // A kept answer is a success of its own: no live session holds the role, so the listener holds
-  // the message on the role's kept lane and no holder received it. A holder that is not live is
-  // named as one, never as the session that took the message.
   if (result.kept === true) {
     const lapsed = result.keptReason === "holder_lapsed";
     const holder = result.holder === undefined ? "" : ` ${result.holder}`;
@@ -540,7 +466,6 @@ export function publishConfirmationText(
         "If none does, Envoy drops it and sends you a message that names it, unless it drops it more than an hour late."
       );
     }
-    // Last, so that "before then" above can only mean kept_until, never a time the rule names.
     if (lapsed && result.holderState === "unresponsive") sentences.push(UNRESPONSIVE_RULE);
   } else if (result.holder !== undefined) {
     const state = result.holderState === undefined ? "" : ` (${result.holderState})`;
@@ -549,9 +474,6 @@ export function publishConfirmationText(
   return sentences.join(" ");
 }
 
-/** The fields of a publish answer both hosts hand the model beside its confirmation line
- *  (`publishConfirmationText`), under the listener's own snake_case names, each one only when the
- *  answer carries it. Each host adds its own fields around them. */
 export function publishResultDetails(
   result: Pick<
     PublishResult,
@@ -579,37 +501,23 @@ export function publishResultDetails(
   };
 }
 
-/**
- * The sessions an `envoy_sessions` call's `machine` argument names, which both hosts filter for
- * themselves: the listener's `/v1/sessions` takes no machine. A session answers for two machines:
- * `host`, where its process runs, and `machine_id`, the listener it registered through. A filter
- * naming either one is that machine's filter, so a hub's id (`envoy-hub`, `gke`) lists the
- * sessions registered through it. No filter — the argument absent or empty — lists them all.
- */
 export function sessionsOnMachine(
   sessions: readonly SessionInfo[],
   machine: string | undefined
 ): readonly SessionInfo[] {
   if (machine === undefined || machine === "") return sessions;
-  return sessions.filter((session) => session.host === machine || session.machine_id === machine);
+  return sessions.filter(
+    (session) =>
+      session.host === machine ||
+      session.machine_id === machine ||
+      session.machine_label === machine
+  );
 }
 
-// The specs are frozen module constants, so each operation's schema is built once and shared;
-// parsing never mutates it.
 const envoyToolSchemas = new Map<EnvoyToolOperation, z.ZodType>();
 
-/**
- * The idempotency key envoy_send takes: the transport's `crypto.randomUUID()`. The listener stores
- * a send once per target and key only for a key of this shape (`MINTED_DEDUPE_KEY_PATTERN`), so a
- * resend under any other key would be a second delivery.
- */
 const SEND_IDEMPOTENCY_KEY = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-/**
- * Validates an Envoy tool call on real zod in one pass and returns its typed arguments,
- * or throws a `ToolInputError` naming every problem. Hosts register the tools with
- * lenient argument validation, so this is the single place a bad call is refused.
- */
 export function parseEnvoyToolArguments<Operation extends EnvoyToolOperation>(
   operation: Operation,
   parameters: Record<string, unknown>
@@ -618,7 +526,7 @@ export function parseEnvoyToolArguments<Operation extends EnvoyToolOperation>(
   if (spec === undefined) throw new Error(`missing Envoy tool specification for ${operation}`);
   let schema = envoyToolSchemas.get(operation);
   if (schema === undefined) {
-    schema = z.object(spec.arguments(zodSchemaApi(z)) as z.ZodRawShape).strict();
+    schema = z.object(spec.arguments(realZodSchemaApi) as z.ZodRawShape).strict();
     envoyToolSchemas.set(operation, schema);
   }
   const parsed = schema.safeParse(parameters, { reportInput: true });

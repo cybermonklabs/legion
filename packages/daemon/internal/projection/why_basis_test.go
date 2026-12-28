@@ -9,14 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The design gate's sentence of `why` says that the root waits for a person's approval of each
-// gated step's document, which is untrue of a step on an ancestor's approval (dispatch://INFRA-3320,
-// R1 and R2). Where the root of a shut tree holds such a step, each step the tree is gated on is
-// named with its own state: a step open on an ancestor's approval names that approval and no
-// person's approval of the root's document, and a step that waits on the ancestor's approval
-// request names that request. A Verification document the root registered under a deployment that
-// gates the spec alone is one of those steps (record.TreeSteps), whichever of the two stands on a
-// basis. A tree whose root holds neither reads the table's sentence, as before.
 func TestTheDesignGateWhyGivesAStepOnAnAncestorsApprovalItsOwnWords(t *testing.T) {
 	basis := record.GateBasis{Issue: "LEGION-90", ArtifactID: "artifact-90", Version: 5, Approval: record.EventMark{Seq: 40, At: projectedAt},
 		Approver: "user:alice", RegisteredAt: projectedAt}

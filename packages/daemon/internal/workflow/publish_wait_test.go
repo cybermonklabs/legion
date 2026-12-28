@@ -8,12 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// D11 says close-wait.md carries a version at each change of what the close waits for. The row
-// that writes it renders the record when it runs, so one waiting row stands for every change
-// before it runs — but only where that row is due. A row waiting on a backoff is due later, and a
-// change that commits under it reached Dispatch only when that backoff came up: a reader saw a
-// wait the record no longer held, for as long as the backoff lasted. So every change of the wait
-// makes the row that writes it due at once (publishWait, record.Store.ExpediteOutbox).
 func TestEachChangeOfTheWaitIsDueAtOnce(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
@@ -24,15 +18,11 @@ func TestEachChangeOfTheWaitIsDueAtOnce(t *testing.T) {
 	if len(rows) != 1 {
 		t.Fatalf("the close_wait_publish rows after the merge = %+v, want the entry's one", rows)
 	}
-	// The row waits on the backoff a failed attempt leaves, as the executor's own failure writes
-	// it (daemon's outbox backoff): it is due two minutes out.
 	backoff := rig.now.Add(2 * time.Minute)
 	if _, err := rig.pool.Exec(t.Context(), "update outbox set next_at = $2 where id = $1", rows[0].id, backoff); err != nil {
 		t.Fatalf("stand the publish row on its backoff: %v", err)
 	}
 
-	// A change of what the close waits for: the first read of the checks, which stores a wait
-	// naming the check and the production assessment in place of the unread one the entry stored.
 	rig.read(waitRoot, answerOf(waitRoot, nil, failing("c-after", waitRootMerge)))
 
 	after := issueOutboxOf(t, rig.pool, waitRoot, string(record.OutboxKindCloseWaitPublish))
@@ -45,11 +35,6 @@ func TestEachChangeOfTheWaitIsDueAtOnce(t *testing.T) {
 	}
 }
 
-// The same rule where the change is a withdrawal, whose version close-wait.md must show before
-// the withdrawal is taken out of the stored wait (ClearWaitShown). The close still waits for
-// a check with no result, so the withdrawal writes a new wait that holds it as withdrawn, and the
-// row on its backoff is made due: the withdrawal's version reaches Dispatch at once, not when the
-// backoff runs out.
 func TestAWithdrawalsVersionIsDueAtOnce(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
@@ -80,12 +65,6 @@ func TestAWithdrawalsVersionIsDueAtOnce(t *testing.T) {
 	}
 }
 
-// A close on the checks writes its version through the row that waits too. The status write of
-// done waits behind every older publish row of its issue (record's outboxInOrder), so a second row
-// queued beside one on its backoff let the closed version out at once while the older row's
-// backoff held the done write: Dispatch showed the issue open after its close until the backoff
-// ran out. So the close makes the waiting row due and queues no second (publishWait), and that
-// row stays older than the done write, so the closed version is written while the issue is open.
 func TestACloseMakesTheWaitingRowDueAndQueuesNoSecond(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
@@ -100,7 +79,6 @@ func TestACloseMakesTheWaitingRowDueAndQueuesNoSecond(t *testing.T) {
 	}
 	rig.dueAt(rows[0].id, rig.now.Add(2*time.Minute))
 
-	// The withdrawal of the one defect leaves the close waiting for nothing: the issue closes.
 	rig.withdraw(waitRoot, defect, "same as the merged fix")
 
 	rig.stands(waitRoot, phase.Done, "done")

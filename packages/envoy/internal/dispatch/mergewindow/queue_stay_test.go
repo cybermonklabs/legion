@@ -12,27 +12,21 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 )
 
-// queuedTitle is the title of a head whose pull request n is in the merge queue.
 func queuedTitle(n int) string { return fmt.Sprintf("In the merge queue: #%d lands", n) }
 
 const mergeGroupTitle = "Merge group: the queued pull requests land"
 
-// stay is a pair (newPair) with P queued by a read of GitHub's queue and its head given the
-// queued success, and Q approved at its head: Q is ready, ranks above P and conflicts with it, so
-// P judged out of the queue is held by Q. run is P's published run.
 type stay struct {
 	*pair
 	run mergewindowtest.PostedCheckRun
 }
 
-// newStay builds a stay. With alias, pull request #3, of a P3 issue, is opened at P's own head,
-// approved and settled there, so P's check is the check of two pull requests.
 func newStay(t *testing.T, alias bool) *stay {
 	t.Helper()
 	x := newPair(t)
 	h := x.h
 	if alias {
-		h.Issue("ACME-3", "ACME", 3, "A")
+		h.Issue("ACME-3", "ACME", 3, "0040")
 		h.Open(3, "ACME-3", x.p, "b3", "main")
 		h.Approve(3, x.p)
 		h.Settle(3, x.p)
@@ -52,7 +46,6 @@ func newStay(t *testing.T, alias bool) *stay {
 	return s
 }
 
-// failQueueRead runs a complete reconcile pass whose read of the merge queue GitHub refuses.
 func (s *stay) failQueueRead(t *testing.T) {
 	t.Helper()
 	s.h.GitHub.FailQueueReads(1)
@@ -61,7 +54,6 @@ func (s *stay) failQueueRead(t *testing.T) {
 	}
 }
 
-// published is the run merge_window_verdicts holds for head, and whether it holds one.
 func published(t *testing.T, h *mergewindowtest.Harness, head string) (conclusion, title string, id int64, ok bool) {
 	t.Helper()
 	err := h.Store.Pool.QueryRow(t.Context(), `select conclusion, title, check_run_id from merge_window_verdicts where repo = $1 and head_sha = $2`,
@@ -75,9 +67,6 @@ func published(t *testing.T, h *mergewindowtest.Harness, head string) (conclusio
 	return conclusion, title, id, true
 }
 
-// requireKept fails the test unless the writes since the last read are exactly one patch of P's
-// published run plus extra, and that run is still published at P's head with its conclusion and
-// title.
 func (s *stay) requireKept(t *testing.T, step string, extra ...write) {
 	t.Helper()
 	got := s.w.require(t, step, append([]write{patch(s.p)}, extra...)...)
@@ -91,13 +80,6 @@ func (s *stay) requireKept(t *testing.T, step string, extra ...write) {
 	}
 }
 
-// A queued request's check stays successful for its stay, and Dispatch posts no new success while
-// a fact is unread. A read of the queue that fails, or answers an entry with no pull request, says
-// nothing of whether P left the queue: where the last read found P queued at this very head, and
-// no queue move is recorded since, P's head keeps the run published at it, with no new run of
-// either conclusion, until a read says where P is. Nothing else is kept: a pending move, another
-// head, a retarget, and a head with no run published are judged as any pull request whose queue
-// place is unread.
 func TestAQueuedRequestKeepsItsPublishedSuccessWhileTheQueueIsUnread(t *testing.T) {
 	requireDatabaseInCI(t)
 	t.Run("a failed queue read", func(t *testing.T) {
@@ -115,13 +97,11 @@ func TestAQueuedRequestKeepsItsPublishedSuccessWhileTheQueueIsUnread(t *testing.
 		s.h.Pass()
 		s.requireKept(t, "after a read whose entry names no pull request", s.qPatchedNotJudged())
 	})
-	// Another request's queue move asks for a refresh, and the refresh's read of the queue fails:
-	// every queued row's queue place is then unread, P's too, though no move of P is recorded.
 	t.Run("a refresh another request's move asked for fails", func(t *testing.T) {
 		t.Parallel()
 		s := newStay(t, false)
 		other := s.h.Commit(s.base, "r adds a file", map[string]string{"r.txt": "r\n"})
-		s.h.Issue("ACME-3", "ACME", 3, "A")
+		s.h.Issue("ACME-3", "ACME", 3, "0040")
 		s.h.Open(3, "ACME-3", other, "b3", "main")
 		s.h.GitHub.FailQueueReads(1)
 		if err := s.h.TryQueue(3, true); err == nil {
@@ -142,7 +122,7 @@ func TestAQueuedRequestKeepsItsPublishedSuccessWhileTheQueueIsUnread(t *testing.
 		x := newPair(t)
 		h := x.h
 		lower := h.Commit(x.base, "lower layer", map[string]string{"lower.txt": "lower\n"})
-		h.Issue("ACME-3", "ACME", 3, "Z")
+		h.Issue("ACME-3", "ACME", 3, "0049")
 		h.Open(3, "ACME-3", lower, "b3", "main")
 		h.Stack(3, 7, "main")
 		x.p = h.Commit(lower, "p edits s", map[string]string{"s.txt": "p\n"})
@@ -176,7 +156,6 @@ func TestAQueuedRequestKeepsItsPublishedSuccessWhileTheQueueIsUnread(t *testing.
 		if !found {
 			t.Fatal("the published check did not explain the unread queue place")
 		}
-		// The signed base-edit event can arrive after another event carrying the new base.
 		h.Deliver(map[string]any{
 			"kind": "pr", "action": "ready_for_review", "number": "1", "head_sha": x.p,
 			"head_ref": "b1", "base_ref": "main", "head_repo": mergewindowtest.Repo,
@@ -213,7 +192,6 @@ func TestAQueuedRequestKeepsItsPublishedSuccessWhileTheQueueIsUnread(t *testing.
 		s.h.Pass()
 		s.w.require(t, "after a read that finds P out of the queue", create(s.p, "failure", "Held by #2"), create(s.q, "success", freeTitle(2)))
 	})
-	// A head no success was published at keeps nothing, and gets no new run of either conclusion.
 	t.Run("no success published at the head", func(t *testing.T) {
 		t.Parallel()
 		x := newPair(t)
@@ -227,14 +205,12 @@ func TestAQueuedRequestKeepsItsPublishedSuccessWhileTheQueueIsUnread(t *testing.
 			t.Fatal("a run was published at P's head")
 		}
 	})
-	// P's queue place is P's only basis of readiness, and it is unread: P holds nothing, and R,
-	// which P held while P's place was read, is not judged rather than held or free.
 	t.Run("the kept success lends no readiness", func(t *testing.T) {
 		t.Parallel()
 		x := newPair(t)
 		h := x.h
 		r := h.Commit(x.base, "r edits s", map[string]string{"s.txt": "r\n"})
-		h.Issue("ACME-3", "ACME", 3, "A")
+		h.Issue("ACME-3", "ACME", 3, "0040")
 		h.Open(3, "ACME-3", r, "b3", "main")
 		h.Approve(3, r)
 		h.Settle(3, r)
@@ -259,9 +235,6 @@ func TestAQueuedRequestKeepsItsPublishedSuccessWhileTheQueueIsUnread(t *testing.
 			}
 		}
 	})
-	// A patch of the kept run that GitHub refuses never turns into a new run while the queue is
-	// unread: a refusal keeps the run and patches it again, and a run GitHub says is gone leaves the
-	// head with none. Q's patch, a failure's, posts before P's, so GitHub refuses both.
 	for _, status := range []int{http.StatusForbidden, http.StatusNotFound} {
 		t.Run("a refused patch: "+http.StatusText(status), func(t *testing.T) {
 			t.Parallel()
@@ -286,13 +259,10 @@ func TestAQueuedRequestKeepsItsPublishedSuccessWhileTheQueueIsUnread(t *testing.
 			s.requireKept(t, "the next pass", s.qPatchedNotJudged())
 		})
 	}
-	// Controls: each history is one the kept success must not reach.
 	t.Run("control: a signed dequeue after the failed read", func(t *testing.T) {
 		t.Parallel()
 		s := newStay(t, false)
 		s.failQueueRead(t)
-		// The dequeue is recorded as a queue move; the refresh it asks for waits out the failed
-		// read's delay, so the move stays unanswered.
 		s.h.Dequeue(1)
 		s.h.Pass()
 		s.w.require(t, "after the dequeue", create(s.p, "failure", "Held by #2"), s.qPatchedNotJudged())

@@ -1,10 +1,4 @@
 "use strict";
-/** Playwright 1.64.1 observation only. Never rewrite source, transforms or cache entries.
- * Export proxies are installed before consumers bind the bundled, getter-only exports.
- * registerHooks is installed OUTSIDE Playwright's short-circuiting transform before its graph.
- * Starts are persisted before work: neither a killed worker nor an unfinished import is a zero.
- * The application's own call runs exactly once and keeps its result, error and exit; an observer
- * failure is caught, kept as a gap, and the reader refuses that invocation as unknown. */
 const { AsyncLocalStorage } = require("node:async_hooks");
 const childProcess = require("node:child_process");
 const { createHash, randomUUID } = require("node:crypto");
@@ -51,9 +45,6 @@ let reporterFiles = new Set();
 function now() {
   return process.hrtime.bigint().toString();
 }
-/** Cumulative counters: user/system CPU microseconds of the whole process (every thread), and the
- * main thread's event-loop idle/active milliseconds. Until that loop starts Node reports zeros,
- * so the loop is recorded as unknown (null) rather than as zero. */
 function resources() {
   const atNs = now();
   const cpu = process.cpuUsage();
@@ -78,7 +69,6 @@ function failure(what, error) {
   const reason = `observer failure: ${what}: ${detail}`;
   if (!gaps.includes(reason)) gaps.push(reason);
 }
-/** Runs observer-only work. Its failure becomes a gap and `fallback`, never the caller's error. */
 function observing(what, work, fallback) {
   try {
     return work();
@@ -121,8 +111,6 @@ function write(kind, item) {
   state.ledgerFd ??= fs.openSync(ledgerFile(`${process.pid}.jsonl`), "a");
   fs.appendFileSync(state.ledgerFd, `${JSON.stringify({ kind, item })}\n`);
 }
-/** The id of this process's identity at this moment. A worker's indexes are null until Playwright
- *  assigns them, so a change of index defines a new context rather than rewriting an old one. */
 function processContext() {
   const index = (name) =>
     state.role === "worker" && process.env[name] !== undefined ? Number(process.env[name]) : null;
@@ -270,8 +258,6 @@ function begin(role, mode) {
   if (typeof registerHooks === "function") {
     Module.registerHooks = function (...args) {
       const result = Reflect.apply(registerHooks, this, args);
-      // installTransformIfNeeded registers Playwright's hook within the config call.
-      // Register ours after it returns, also covering a CommonJS config's require().
       if (storage.getStore()?.phase === "config") observing("hook installation", installHooks);
       return result;
     };
@@ -343,16 +329,12 @@ function writeBlock() {
     })}\n`
   );
 }
-/** Fallible cleanup first, then the terminal completion and output, so no failure after them can
- *  leave evidence that reads as complete. */
 function finishRunner() {
   observing("worker ledgers", collectLedgers);
   observing("timing directory cleanup", () => fs.rmSync(state.directory, { recursive: true }));
   observe("process-end", { counts, hooks, loads: firstLoads.size, gaps: [...gaps] });
   observing("output", writeBlock);
 }
-/** The ledger is closed before its completion is appended in a write of its own. When that final
- *  write fails, a marker the runner reads keeps the ledger from passing as complete. */
 function finishWorker() {
   const end = observing("process completion", () => ({
     ctx: processContext(),
@@ -394,8 +376,6 @@ function beginSpan(phase, testFile, bucket) {
     bucket,
     billable: bucket !== "row" && (!parent || parent.bucket === "row"),
     testFile: path.resolve(testFile),
-    // Only resource snapshots are outside the timestamps. Start persistence, load-hook
-    // observations and cache hashing still run within the measured interval.
     entryResources: resources(),
     entryNs: now(),
     call,
@@ -550,7 +530,6 @@ function observeCacheRead(file, ...args) {
   return result;
 }
 function facade(target, overrides) {
-  // A fresh target avoids violating Proxy invariants of non-configurable getter exports.
   return new Proxy(
     {},
     {
@@ -632,7 +611,6 @@ const lifecycleRoles = {
   reporter: { phase: "reporter-import", bucket: "setup", wrap: wrapReporter },
   external: { phase: "external-import", bucket: "setup", wrap: (value) => value },
 };
-/** One file's role, or undefined where membership cannot tell setup from teardown. */
 function lifecycleRole(file) {
   const setup = setupFiles.has(file);
   const teardown = teardownFiles.has(file);
@@ -647,8 +625,6 @@ function instrumentWorker(runner) {
     const file = observing("row location", () => testArgs[0].location.file);
     return measured("row", file, "row", runTest, this, testArgs);
   };
-  // These hooks use independent timeout slots, excluded from result.duration.
-  // Their loads are outside the row, not a fabricated row-time zero.
   for (const key of ["_runBeforeAllHooksForSuite", "_runAfterAllHooksForSuite"]) {
     const fn = runner[key];
     runner[key] = function (...hookArgs) {
@@ -681,7 +657,6 @@ function wrapCommon(target) {
           for (const [file, entry] of args[0].compilationCache?.memoryCache ?? []) {
             if (typeof entry.codePath !== "string") continue;
             transferredCachePaths.add(entry.codePath);
-            // Record membership without reading/warming an entry before Playwright uses it.
             persist("observation", {
               event: "cache-transfer",
               atNs: now(),
@@ -717,7 +692,6 @@ function wrapCommon(target) {
         if (!role) {
           const reason = `ambiguous lifecycle roles: ${file} is configured for both global setup and global teardown`;
           if (!gaps.includes(reason)) gaps.push(reason);
-          // Membership cannot identify this call's role. Keep application execution unwrapped.
           return Reflect.apply(transform.requireOrImport, this, [file, ...args]);
         }
         return measured(
@@ -743,7 +717,6 @@ function wrapCommon(target) {
   proxies.set(wrapped, wrapped);
   return wrapped;
 }
-/** The resolved file of a Playwright bootstrap/common candidate, never of other dependencies. */
 function bootstrapFile(request, parent) {
   if (
     typeof request !== "string" ||
@@ -758,7 +731,6 @@ function bootstrapFile(request, parent) {
   try {
     return Module._resolveFilename(request, parent);
   } catch {
-    // The application's own load below reports its own resolution failure.
     return undefined;
   }
 }

@@ -10,30 +10,14 @@ export interface SessionTitleEnvironment {
   readonly TMUX_PANE?: string | undefined
 }
 
-/**
- * The title registered for the session's current id. Every registration calls it, so the short
- * id in it follows a `/clear` handoff.
- */
 export type SessionTitle = (sessionId: string) => string
 
-/** What `tmux -u -S <socket> display-message -p` prints for `pane` and `format`; undefined when
- *  tmux cannot say. */
 export type TmuxQuery = (
   socket: string,
   pane: string,
   format: string,
 ) => Promise<string | undefined>
 
-// `automatic-rename` is the window option, which tmux expands as a format variable (1 or 0). A
-// window left on it is named after the running command, `claude` in every pane, which tells
-// sessions apart no better than nothing, so only a window with it off lends its name. A window
-// index is never used: with `renumber-windows` on, tmux moves it after the title is worked out.
-// A pane of grouped sessions answers with whichever session of the group tmux picks, so the
-// group's name stands in for it, which tmux keeps even after the sessions are renamed or end.
-// `pid` is the server's: a pane id names a pane only on the server that gave it out, and a server
-// started again on the same socket gives out the same ids. `pane_pid` is the pane's first process:
-// tmux hands a popup, `run-shell` job or hook a `TMUX_PANE` left over from wherever the server was
-// started, so a pane is this session's only when its process is one of this session's ancestors.
 const TMUX_PANE_FORMAT = [
   "#{session_name}",
   "#{window_name}",
@@ -43,32 +27,19 @@ const TMUX_PANE_FORMAT = [
   "#{pane_pid}",
 ].join("\t")
 
-/** Bounds the one tmux call the server makes as it starts. A timer bounds it, not a synchronous
- *  spawn's `timeout`: Bun 1.3.14's `spawnSync` and `execFileSync` can let a child that outlives the
- *  timeout run to its end, holding the server's start as long as tmux hangs. */
 const TMUX_TIMEOUT_MS = 1_000
 const SHORT_ID_LENGTH = 8
 
-/** A terminal control sequence (a colour code: ESC [ parameters final byte). Built from the ESC
- *  code, since a control character in a regular expression literal is a lint error. */
 const CSI_SEQUENCE = new RegExp(`${String.fromCharCode(0x1b)}\\[[0-?]*[ -/]*[@-~]`, "gu")
 
-// Bidirectional overrides and isolates would reorder the short id after the name on the Agents
-// page. Other format characters stay: a zero-width joiner holds an emoji sequence together.
 function oneLine(value: string): string {
-  return (
-    value
-      // A colour code goes whole; any other escape loses only its ESC, below.
-      .replace(CSI_SEQUENCE, "")
-      .replace(/[\u202a-\u202e\u2066-\u2069]/gu, "")
-      .replace(/[\s\p{Cc}]+/gu, " ")
-      .trim()
-  )
+  return value
+    .replace(CSI_SEQUENCE, "")
+    .replace(/[\u202a-\u202e\u2066-\u2069]/gu, "")
+    .replace(/[\s\p{Cc}]+/gu, " ")
+    .trim()
 }
 
-/** Whether `value` holds a character that shows: not whitespace, a control, format, surrogate or
- *  unassigned code point, a combining mark with nothing to sit on, an ignorable code point, or
- *  the blank braille pattern. A private-use glyph (a patched font's icon) counts. */
 function visible(value: string): boolean {
   return (
     value.replace(
@@ -78,27 +49,22 @@ function visible(value: string): boolean {
   )
 }
 
-/**
- * `tmux -u -S <socket> display-message -p -t <pane> <format>`; undefined when tmux is missing, slow
- * or refuses, or prints nothing: a running tmux server answers a pane it does not have with an
- * empty line and exit status 0 (tmux 3.7b), not an error. `-u`, because the format's fields are
- * tab-separated, and tmux prints a tab as `_` to a client that has neither `TMUX` nor a UTF-8
- * locale in its environment; the daemon's `utf8Argv` passes it for the same reason.
- */
 export function queryTmux(
   socket: string,
   pane: string,
   format: string,
+  timeoutMs = TMUX_TIMEOUT_MS,
 ): Promise<string | undefined> {
-  return runTmux(socket, ["display-message", "-p", "-t", pane, format])
+  return runTmux(socket, ["display-message", "-p", "-t", pane, format], undefined, timeoutMs)
 }
 
 async function runTmux(
   socket: string,
   args: readonly string[],
   signal?: AbortSignal,
+  timeoutMs = TMUX_TIMEOUT_MS,
 ): Promise<string | undefined> {
-  return runCommand(["tmux", "-u", "-S", socket, ...args], signal)
+  return runCommand(["tmux", "-u", "-S", socket, ...args], signal, timeoutMs)
 }
 
 async function runCommand(
@@ -110,7 +76,6 @@ async function runCommand(
   let child: Bun.Subprocess<"ignore", "pipe", "ignore">
   try {
     child = Bun.spawn(argv, {
-      // Bun's implicit environment retains startup values instead of later process.env changes.
       env: process.env,
       stdin: "ignore",
       stdout: "pipe",
@@ -122,8 +87,6 @@ async function runCommand(
   const reader = child.stdout.getReader()
   const expired = Promise.withResolvers<undefined>()
   const cancel = (): void => {
-    // SIGKILL ends a child that ignores SIGTERM. A descendant can still hold its pipe open.
-    // Cancel the read as well, so neither the caller nor this process waits for that descendant.
     child.kill("SIGKILL")
     reader.cancel().catch(() => undefined)
     expired.resolve(undefined)
@@ -147,13 +110,6 @@ async function runCommand(
   }
 }
 
-/**
- * The tmux name of `pane` on the server at `socket` whose process is `serverPid`: `session:window`
- * for a window whose `automatic-rename` is off, else the tmux session's name. Undefined when tmux
- * cannot say, when another server now answers on that socket, when `ownPane` refuses the pane's
- * first process (the pane is not this session's), and for a session named only by digits (plain
- * `tmux` names its first one `0`) in a window nobody named, since that says nothing on any machine.
- */
 export async function tmuxPaneTitle(
   socket: string,
   serverPid: string,
@@ -167,8 +123,6 @@ export async function tmuxPaneTitle(
     fields.map(oneLine)
   if (pid !== serverPid || !ownPane(panePid)) return undefined
   const session = group === "" ? name : group
-  // A tmux too old to expand a format prints it as it was sent; a name with nothing that shows
-  // would be a blank label.
   if (!visible(session) || session.startsWith("#{")) return undefined
   if (visible(window) && (automaticRename === "0" || automaticRename === "off")) {
     return `${session}:${window}`
@@ -180,9 +134,7 @@ const PANE_INPUT_FORMAT =
   "#{pid}\t#{pane_id}\t#{pane_pid}\t#{pane_in_mode}\t#{pane_current_command}"
 
 export interface TmuxPaneInput {
-  /** Check the same server, pane ancestry, mode and foreground that a write requires. */
   verify(): Promise<void>
-  /** Run readiness once, then recheck foreground identity before committing the write. */
   key(
     key: "Escape" | "Enter",
     transaction: {
@@ -200,7 +152,6 @@ interface ForegroundProcess {
   readonly command: string
 }
 
-/** OS reads are supplied together, so a fixture exercises the same parser as a live pane. */
 interface ForegroundSources {
   readonly platform?: NodeJS.Platform
   readonly parentPid?: () => number
@@ -210,8 +161,6 @@ interface ForegroundSources {
     signal: AbortSignal | undefined,
     timeoutMs: number,
   ) => Promise<string | undefined>
-  /** The bound both ps calls share; a fixture sets a wider one so a loaded runner cannot use it
-   * up before the second call starts. */
   readonly timeoutMs?: number
 }
 
@@ -219,13 +168,11 @@ function positivePid(value: string | undefined): value is string {
   return value !== undefined && /^[1-9]\d*$/u.test(value) && Number.isSafeInteger(Number(value))
 }
 
-/** Keep one row's spelling, including literal quotes. Extra rows are not one process. */
 function processRow(value: string | undefined): string | undefined {
   const row = value?.replace(/\r?\n$/u, "")
   return row === undefined || /[\r\n]/u.test(row) || row.trim() === "" ? undefined : row
 }
 
-/** tmux names the foreground group leader, which can be bunx rather than native Claude. */
 async function claudeForeground(
   sources: ForegroundSources,
   signal?: AbortSignal,
@@ -280,6 +227,7 @@ export function tmuxPaneInput(
   sources: {
     readonly ownPane?: (pid: string) => boolean
     readonly foreground?: ForegroundSources
+    readonly tmuxTimeoutMs?: () => number
   } = {},
 ): TmuxPaneInput | undefined {
   const { socket, serverPid } = tmuxServer(configuredValue(environment.TMUX))
@@ -301,6 +249,7 @@ export function tmuxPaneInput(
       socket,
       ["display-message", "-p", "-t", pane, PANE_INPUT_FORMAT],
       signal,
+      sources.tmuxTimeoutMs?.(),
     )
     const [pid, id, panePid, mode, command] = answer?.trimEnd().split("\t") ?? []
     if (
@@ -334,7 +283,6 @@ export function tmuxPaneInput(
       const { pid, process } = await inspect(signal)
       if (signal?.aborted || !(await ready()) || signal?.aborted) return false
       const finalProcess = await foreground(signal)
-      // No awaited work may separate this last turn/deadline check from the queued tmux write.
       if (signal?.aborted || !current()) return false
       if (
         finalProcess === undefined ||
@@ -346,8 +294,6 @@ export function tmuxPaneInput(
       }
       const { command } = process
       beforeWrite()
-      // Run the last identity, mode and foreground checks on the server, in the same tmux
-      // command queue as send-keys. Only the fixed key and checked format fields go into it.
       const guard = `#{&&:#{==:#{pid},${serverPid}},#{&&:#{==:#{pane_id},${pane}},#{&&:#{==:#{pane_pid},${pid}},#{&&:#{==:#{pane_in_mode},0},#{==:#{pane_current_command},${command}}}}}}`
       const result = await runTmux(
         socket,
@@ -360,6 +306,7 @@ export function tmuxPaneInput(
           `send-keys -t ${pane} ${key} ; display-message -p -t ${pane} sent`,
         ],
         signal,
+        sources.tmuxTimeoutMs?.(),
       )
       if (result?.trim() !== "sent") throw new Error("tmux did not write to the verified pane")
       return true
@@ -367,8 +314,6 @@ export function tmuxPaneInput(
   }
 }
 
-/** A name the user gave the session (`claude -n`, `--name`, `/rename`), as recorded for
- *  `sessionId`; undefined when that session has none. */
 export type ChosenTitle = (sessionId: string) => string | undefined
 
 export interface SessionTitleSources {
@@ -377,18 +322,6 @@ export interface SessionTitleSources {
   readonly chosen?: ChosenTitle
 }
 
-/**
- * The title this session registers with the Envoy listener, which Dispatch's Agents page shows in
- * place of the session id: `ENVOY_SESSION_TITLE`; else the name the user gave the session, alone,
- * since a name a person chose needs nothing to tell it apart; else a name and the current id's
- * first eight characters, the name being the pane's tmux name inside tmux (`TMUX` and
- * `TMUX_PANE`, asked of the server `TMUX` names, for a pane whose first process `ownPane`
- * accepts, by default one of this process's ancestors) and the project directory's name
- * otherwise. The short id keeps two sessions that share a tmux window or session apart. The tmux
- * name is worked out once, as the server starts, which is the one thing the returned promise waits
- * for: a tmux rename after that shows on the next start. `chosen` is asked on every call instead,
- * so a name the user chose after the server started reaches the listener on the next registration.
- */
 export async function sessionTitle(
   environment: SessionTitleEnvironment,
   directory: string,
@@ -400,12 +333,9 @@ export async function sessionTitle(
     chosen = () => undefined,
   } = sources
   const explicit = oneLine(configuredValue(environment.ENVOY_SESSION_TITLE) ?? "")
-  // A title with nothing that shows once cleaned (a zero-width space, a colour code alone) would
-  // be a blank row.
   if (visible(explicit)) return () => explicit
   const { serverPid, socket } = tmuxServer(configuredValue(environment.TMUX))
   const pane = configuredValue(environment.TMUX_PANE)?.trim()
-  // A directory name holds whatever the filesystem allows, newlines and overrides among them.
   const directoryName = oneLine(basename(directory) || directory)
   const name =
     (socket === "" || serverPid === "" || pane === undefined

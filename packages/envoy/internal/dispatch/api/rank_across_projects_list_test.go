@@ -1,8 +1,5 @@
 package api
 
-// The list cases of TestRankAcrossProjects (rank_across_projects_test.go): the routes that read the
-// one board order, and an incremental read of a run a move rewrote after a lock wait.
-
 import (
 	"context"
 	"encoding/json"
@@ -15,12 +12,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// A move between equal neighbours that waited for an owner lock rewrites its run after a read the
-// test took while it waited: each list route's incremental read from that moment lists the moved
-// issue and the run in the one order.
 func testCrossRankUpdatedSince(t *testing.T) {
 	r := newCrossRankRig(t, nil)
 	a, b, c := r.issue("AA", "M", 1), r.issue("BB", "M", 2), r.issue("CC", "M", 3)
@@ -53,19 +48,18 @@ func testCrossRankUpdatedSince(t *testing.T) {
 	r.events(before, moved)
 }
 
-// crossRankListed is the keys of a list answer: an array, or a page of items.
-func crossRankListed(t *testing.T, response *httptest.ResponseRecorder) ([]model.IssueSummary, int) {
+func crossRankListed(t *testing.T, response *httptest.ResponseRecorder) ([]displaymodel.IssueSummary, int) {
 	t.Helper()
 	if response.Code != http.StatusOK {
 		t.Fatalf("list: %d %s", response.Code, response.Body)
 	}
 	var page struct {
-		Items  []model.IssueSummary `json:"items"`
-		Issues []model.IssueSummary `json:"issues"`
-		Total  int                  `json:"total"`
+		Items  []displaymodel.IssueSummary `json:"items"`
+		Issues []displaymodel.IssueSummary `json:"issues"`
+		Total  int                         `json:"total"`
 	}
 	if err := json.Unmarshal(response.Body.Bytes(), &page); err != nil {
-		var rows []model.IssueSummary
+		var rows []displaymodel.IssueSummary
 		if err := json.Unmarshal(response.Body.Bytes(), &rows); err != nil {
 			t.Fatalf("decode list: %v: %s", err, response.Body)
 		}
@@ -77,7 +71,7 @@ func crossRankListed(t *testing.T, response *httptest.ResponseRecorder) ([]model
 	return page.Issues, page.Total
 }
 
-func crossRankRowKeys(rows []model.IssueSummary) []string {
+func crossRankRowKeys(rows []displaymodel.IssueSummary) []string {
 	keys := make([]string, len(rows))
 	for i, row := range rows {
 		keys[i] = row.Key
@@ -85,10 +79,9 @@ func crossRankRowKeys(rows []model.IssueSummary) []string {
 	return keys
 }
 
-// oneOrder sorts rows in the one board order: rank as bytes, created_at, key as bytes.
-func oneOrder(rows []model.IssueSummary) []model.IssueSummary {
+func oneOrder(rows []displaymodel.IssueSummary) []displaymodel.IssueSummary {
 	sorted := slices.Clone(rows)
-	slices.SortStableFunc(sorted, func(a, b model.IssueSummary) int {
+	slices.SortStableFunc(sorted, func(a, b displaymodel.IssueSummary) int {
 		if order := strings.Compare(a.Rank, b.Rank); order != 0 {
 			return order
 		}
@@ -100,10 +93,9 @@ func oneOrder(rows []model.IssueSummary) []model.IssueSummary {
 	return sorted
 }
 
-// pages reads target page by page with limit 2 and answers the joined rows and the total.
-func crossRankPages(t *testing.T, h http.Handler, target string) []model.IssueSummary {
+func crossRankPages(t *testing.T, h http.Handler, target string) []displaymodel.IssueSummary {
 	t.Helper()
-	var joined []model.IssueSummary
+	var joined []displaymodel.IssueSummary
 	for offset := 0; ; offset += 2 {
 		separator := "?"
 		if strings.Contains(target, "?") {
@@ -120,20 +112,14 @@ func crossRankPages(t *testing.T, h http.Handler, target string) []model.IssueSu
 	}
 }
 
-// (j) Each filter of each list route lists the filtered issues in the one order with the order
-// rank, page by page across page boundaries; v1 at a cut lists the order of the cut; v2 refuses
-// as_of; each route's default order stays status first; an empty page and the last page hold.
 func testCrossRankLists(t *testing.T) {
 	handler, database, settle := newIssueAtCutServer(t)
 	r := &crossRankRig{t: t, h: handler, db: database, projects: map[string]bool{}}
 	parent := r.issue("AA", "C", 1)
-	// The fixture sets ranks with SQL, which appends no event; a write after it puts the rank in
-	// an event, which the list at a cut reads.
 	if response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+parent, map[string]any{"title": "Parent of the list"}, "alice"); response.Code != http.StatusOK {
 		t.Fatalf("fixture %s: %d %s", parent, response.Code, response.Body)
 	}
 	createTestPriority(t, handler, map[string]any{"id": "rank-list-goal", "title": "Rank list goal"}, "alice")
-	// fixture is each issue of the list, with what each filter reads of it as the fixture wrote it.
 	type listed struct {
 		key, project, status, label string
 		priority, advances, pinned  bool
@@ -175,9 +161,6 @@ func testCrossRankLists(t *testing.T) {
 		fixture = append(fixture, listed{key, row.project, row.status, row.label, i%3 == 0, i%2 == 0, i%4 == 0})
 	}
 	closedWindow := url.QueryEscape("2026-01-01T00:00:00Z")
-	// Each filter's expected issues are the fixture's that the filter takes, as the fixture wrote
-	// them, in the one order read from the table (r.snapshot), so no route's statement decides
-	// what the order rank must list.
 	takes := func(filter string, issue listed) bool {
 		switch {
 		case filter == "":
@@ -268,8 +251,6 @@ func testCrossRankLists(t *testing.T) {
 		if len(empty) != 0 || total != len(keys)+1 {
 			t.Fatalf("%s empty page: %d rows of %d", version, len(empty), total)
 		}
-		// A page named by its offset alone takes the default page bound and starts at that row of
-		// the one order.
 		whole := crossRankRowKeys(crossRankPages(t, handler, "/api/"+version+"/issues?"+orderKey+"=rank"))
 		offsetOnly, offsetTotal := crossRankListed(t, dispatchRequest(t, handler, http.MethodGet, "/api/"+version+"/issues?"+orderKey+"=rank&offset=3", nil, "alice"))
 		if got := crossRankRowKeys(offsetOnly); !slices.Equal(got, whole[3:]) || offsetTotal != len(whole) {
@@ -301,11 +282,9 @@ func testCrossRankLists(t *testing.T) {
 	}
 }
 
-// statusFirst sorts rows as each route's default order does: the lifecycle status, then the
-// one order.
-func statusFirst(rows []model.IssueSummary) []model.IssueSummary {
+func statusFirst(rows []displaymodel.IssueSummary) []displaymodel.IssueSummary {
 	sorted := oneOrder(rows)
-	slices.SortStableFunc(sorted, func(a, b model.IssueSummary) int {
+	slices.SortStableFunc(sorted, func(a, b displaymodel.IssueSummary) int {
 		return slices.Index(model.IssueStatuses, a.Status) - slices.Index(model.IssueStatuses, b.Status)
 	})
 	return sorted

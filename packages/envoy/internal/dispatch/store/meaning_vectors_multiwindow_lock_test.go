@@ -2,15 +2,13 @@ package store
 
 import (
 	"context"
-	"errors"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A multi-window embed transaction can take rows in the opposite order to an owner sync.
 func TestMeaningVectorOwnerSyncDoesNotDeadlockMultiWindowWriter(t *testing.T) {
 	t.Parallel()
 	for _, control := range []bool{false, true} {
@@ -131,9 +129,8 @@ func TestMeaningVectorOwnerSyncDoesNotDeadlockMultiWindowWriter(t *testing.T) {
 			}
 			writeErr := testwait.Receive(t, "second embedding update", writerDone)
 			writerReceived = true
-			var ownerPG, writerPG *pgconn.PgError
-			ownerDeadlocked := errors.As(ownerErr, &ownerPG) && ownerPG.Code == "40P01"
-			writerDeadlocked := errors.As(writeErr, &writerPG) && writerPG.Code == "40P01"
+			ownerDeadlocked := ReadSQLState(ownerErr).Is(pgerrcode.DeadlockDetected)
+			writerDeadlocked := ReadSQLState(writeErr).Is(pgerrcode.DeadlockDetected)
 			if !ownerDeadlocked && !writerDeadlocked {
 				t.Fatalf("control did not deadlock: owner=%v writer=%v", ownerErr, writeErr)
 			}
@@ -210,9 +207,8 @@ func TestMeaningVectorRepairDoesNotDeadlockMultiWindowWriter(t *testing.T) {
 		}
 		return false
 	})
-	var pgErr *pgconn.PgError
-	if !errors.As(probeErr, &pgErr) || pgErr.Code != "55P03" {
-		t.Fatalf("locked-source control returned %v, want 55P03", probeErr)
+	if !ReadSQLState(probeErr).Is(pgerrcode.LockNotAvailable) {
+		t.Fatalf("locked-source control returned %v, want SQLSTATE %s", probeErr, pgerrcode.LockNotAvailable)
 	}
 	if err := probe.Rollback(ctx); err != nil {
 		t.Fatal(err)

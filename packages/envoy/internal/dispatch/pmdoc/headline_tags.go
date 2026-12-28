@@ -269,15 +269,19 @@ func (reader *headlineTagReader) tagEnd(at int) int {
 
 // commentCloser is where the first `-->` at or after from starts, or -1 when none does. A search
 // that finds none moves uncommented back to from, and a search from uncommented or past it reads
-// nothing.
+// nothing. Each search adds to ScanWork the bytes it reaches, through its match or to the end.
 func (reader *headlineTagReader) commentCloser(from int) int {
 	if from >= reader.uncommented {
 		return -1
 	}
 	closer := indexFrom(reader.source, "-->", from)
+	found := -1
 	if closer < 0 {
 		reader.uncommented = from
+	} else {
+		found = closer - from
 	}
+	scanWork.Add(indexWork(len(reader.source)-from, found, len("-->")))
 	return closer
 }
 

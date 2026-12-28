@@ -1,6 +1,12 @@
 -- 0009_project_artifacts.up.sql
+-- replaces: 0009_project_artifacts.up.sql sha256:d518e82f7a8e38dec26be79b4f7b3785f207cfd2225f6d704ab0f9a104a1ba25
 -- Artifact references are derived from source text. Invalid targets are removed
 -- during migration and re-derived when their source is next written.
+--
+-- The migration reports how many malformed `refs` rows it deletes if it deletes any. Its explicit
+-- precheck raises before a migration record or schema change if an existing artifact has no owning
+-- issue, which aborts server boot. On success it backfills each artifact's `project_key` and adds
+-- its stored generated `ref_key`.
 do $$
 declare
   bad record;

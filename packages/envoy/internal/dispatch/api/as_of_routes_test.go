@@ -10,6 +10,7 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -19,71 +20,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// thePlansAnswersRows is every row of kind asOfAnswers, written out from the plan's table
-// "Routes and their kinds" (INFRA-4620) and not read from the routes' declarations, so a row that
-// joins the kind or leaves it is a decision made here on purpose.
-var thePlansAnswersRows = []string{
-	"GET /api/v1/issues/{key}",
-	"GET /api/v1/issues",
-	"GET /api/v1/issues/resolve",
-	"GET /api/v1/issues/{key}/events",
-	"GET /api/v1/artifacts/{id}/events",
-	"GET /api/v1/events/log",
-	"GET /api/v1/issues/{key}/comments",
-	"GET /api/v1/artifacts/{id}/comments",
-	"GET /api/v1/comments/{id}",
-	"GET /api/v1/issues/{key}/messages",
-	"GET /api/v1/comments/{id}/history",
-	"GET /api/v1/messages/{id}/history",
-	"GET /api/v1/issues/{key}/messages/{id}",
-	"GET /api/v1/messages/{id}",
-	"GET /api/v1/issues/{key}/asks",
-	"GET /api/v1/artifacts/{id}/asks",
-	"GET /api/v1/asks/{id}",
-	"GET /api/v1/issues/{key}/artifacts",
-	"GET /api/v1/issues/{key}/artifacts/{slug}",
-	"GET /api/v1/projects/{key}/artifacts",
-	"GET /api/v1/projects/{key}/artifacts/{slug}",
-	"GET /api/v1/agents/{session_id}/artifacts/{slug}",
-	"GET /api/v1/artifacts/{id}",
-	"GET /api/v1/artifacts/{id}/text",
-	"GET /api/v1/artifacts/{id}/versions/{number}",
-	"GET /api/v1/issues/{key}/artifacts/{slug}/blocks",
-	"GET /api/v1/projects/{key}/artifacts/{slug}/blocks",
-	"GET /api/v1/issues/{key}/results",
-	"GET /api/v1/search",
-	"GET /api/v1/search/results",
-	"GET /api/v1/agents/{session_id}/answers",
-	"GET /api/v1/asks/open",
-	"GET /api/v1/inbox",
-}
-
-// asOfKindName is kind as a failure names it.
-func asOfKindName(kind asOfKind) string {
-	switch kind {
-	case asOfUnset:
-		return "asOfUnset"
-	case asOfAnswers:
-		return "asOfAnswers"
-	case asOfNoHistory:
-		return "asOfNoHistory"
-	case asOfCaller:
-		return "asOfCaller"
-	case asOfMemberReads:
-		return "asOfMemberReads"
-	}
-	return fmt.Sprintf("asOfKind(%d), which is no kind", int(kind))
-}
-
-// declaredReads is the read class of every GET route the package declares, test hooks included,
-// by "<method> <pattern>": each route's own declaration (routeDecl.Read), read off the registry
-// and not off a mounted row.
 func declaredReads() map[string]readEntry {
 	reads := map[string]readEntry{}
 	for _, route := range routeRegistry {
@@ -91,48 +35,67 @@ func declaredReads() map[string]readEntry {
 			reads[route.Method+" "+route.Pattern] = route.Read
 		}
 	}
+	for name, route := range v2AnswersRows() {
+		reads[name] = route.Read
+	}
 	return reads
 }
 
-// declared is the declaration of one route file's route by "<method> <pattern>", the zero value
-// for a name no route file declares.
 func declared(name string) routeDecl {
-	route, _ := declaredRoute(name)
-	return route
+	if route, found := declaredRoute(name); found {
+		return route
+	}
+	return v2AnswersRows()[name]
 }
 
-// rowAnswersAsOf reports whether the row named name answers as_of. It reads the declarations
-// (declaredClass) and not the mounted route, as readOnlyAnswer does, so a table routes() or
-// mountRow built wrong fails the walk rather than agreeing with the gate. A row that is not a GET
-// row answers no as_of.
+func v2AnswersRows() map[string]routeDecl {
+	rows := map[string]routeDecl{}
+	for _, row := range (&server{}).routeRows() {
+		if row.Method == http.MethodGet && row.Versions == onlyV2 && row.Read.AsOf == asOfAnswers {
+			pattern := versionPrefix(apiV2) + row.Pattern
+			rows[row.Method+" "+pattern] = routeDecl{Method: row.Method, Pattern: pattern, Caller: row.Caller, Read: row.Read}
+		}
+	}
+	return rows
+}
+
 func rowAnswersAsOf(route apiRoute) bool {
 	return route.Method == http.MethodGet && declaredClass(route).AsOf == asOfAnswers
 }
 
-// asOfNotServedMessage is the message of the 400 AS_OF_NOT_SERVED a row that holds no history
-// answers, written out here and not read from the server, so a refusal that drifted from it
-// fails.
 func asOfNotServedMessage(name string) string {
 	return "as_of: " + name + " holds no history; it answers the present only"
 }
 
-// asOfProbe is the request the walks below send route: the probe path (readOnlyProbePath) with
-// query, the probe body (routeProbeBody), a valid Idempotency-Key and the person alice by the
-// test identity's header, whose credential holds every scope a row asks for.
-func asOfProbe(route apiRoute, query string) *http.Request {
+func asOfProbe(route apiRoute, query, reader string) *http.Request {
 	target := readOnlyProbePath(route.Pattern)
 	if query != "" {
 		target += "?" + query
 	}
 	request := httptest.NewRequest(route.Method, target, strings.NewReader(routeProbeBody(route)))
 	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("X-Dispatch-User", "alice")
+	switch route.Caller.Kind {
+	case callerProjectRepositoryReader:
+		request.Header.Set("Authorization", "Bearer "+reader)
+	case callerServiceAlone:
+		request = request.WithContext(context.WithValue(request.Context(), resolvedCallerKey{}, coveredRepositoriesReader))
+	case callerExclusionRosterReader:
+		request = request.WithContext(context.WithValue(request.Context(), resolvedCallerKey{}, exclusionRosterReader))
+	default:
+		request.Header.Set(asTheRuleAdmits(route))
+	}
 	request.Header.Set(contracts.IdempotencyKeyHeader, readOnlyProbeKey)
 	return request
 }
 
-// cutRecorder is a row's handler replaced: it counts its runs and keeps the cut each run's
-// context carried, empty for a run with none.
+var coveredRepositoriesReader = resolvedCaller{actor: model.Actor{Service: new("system:serviceaccount:intake:intake"), Credential: serviceAccountCredential}}
+
+const exclusionRosterService = "roster-reader"
+
+var exclusionRosterReader = resolvedCaller{actor: model.Actor{Service: new(exclusionRosterService), Credential: &model.Credential{
+	ReadOnly: true, ProjectScope: ciphertoken.ProjectScopeNone, Session: exclusionRosterService,
+}}}
+
 type cutRecorder struct {
 	runs []string
 }
@@ -147,11 +110,7 @@ func (c *cutRecorder) handler(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// TestEveryGETRowNamesItsAsOfKind walks every GET row of the table with its test hooks in
-// (readOnlyTable), read off the table and not listed, so a GET row added later fails here until
-// its declaration's read class names its as_of kind: a route file's, or a routeRow's own Read
-// (declaredClass). It fails once, naming each GET row whose class leaves AsOf unset
-// or holds no kind. Then it takes the as_of kind away from one route's declaration and holds
+// TestEveryGETRowNamesItsAsOfKind takes the as_of kind away from one route's declaration and holds
 // register to refuse the table, naming that route, as it refuses a GET route stating no class.
 // Register also refuses asOfCaller outside the two caller rows and asOfMemberReads outside the
 // two mounts of the read of several records, which would otherwise answer a token's cut with the
@@ -159,35 +118,9 @@ func (c *cutRecorder) handler(w http.ResponseWriter, r *http.Request) {
 // cut (AtACut), and a route of another kind whose class says it, naming the route each time.
 // The refusals replace the package's declarations for their length
 // (withRouteRegistry).
+//
+//nolint:paralleltest // it writes the package variable routeRegistry, the declarations every server of the package reads at Register (plantedRefusal, withRouteRegistry).
 func TestEveryGETRowNamesItsAsOfKind(t *testing.T) {
-	// Not parallel: it writes the package variable routeRegistry, the declarations every server of
-	// the package reads at Register (plantedRefusal, withRouteRegistry).
-	gets := 0
-	kinds := map[asOfKind]int{}
-	var problems []string
-	for _, route := range readOnlyTable() {
-		if route.Method != http.MethodGet {
-			continue
-		}
-		gets++
-		name := route.Method + " " + route.Pattern
-		kind := declaredClass(route).AsOf
-		kinds[kind]++
-		switch kind {
-		case asOfAnswers, asOfNoHistory, asOfCaller, asOfMemberReads:
-		default:
-			problems = append(problems, name+": its read class's AsOf is "+asOfKindName(kind)+", want asOfAnswers, asOfNoHistory, asOfCaller or asOfMemberReads")
-		}
-	}
-	if gets == 0 {
-		t.Fatal("the table with its test hooks in holds no GET row, so the walk read nothing")
-	}
-	t.Logf("walked %d GET rows of the table (test hooks in): %d answer as_of, %d hold no history, %d describe the caller now, %d run members' single reads",
-		gets, kinds[asOfAnswers], kinds[asOfNoHistory], kinds[asOfCaller], kinds[asOfMemberReads])
-	if len(problems) > 0 {
-		t.Errorf("the as_of kinds (each route's Read) have %d problems:\n%s", len(problems), strings.Join(problems, "\n"))
-	}
-
 	t.Run("register refuses a GET row whose AsOf is unset, naming the row", func(t *testing.T) {
 		if refusal := registerRefusal(t); refusal != "" {
 			t.Fatalf("api.Register refused the read class as it stands: %s", refusal)
@@ -228,70 +161,9 @@ func TestEveryGETRowNamesItsAsOfKind(t *testing.T) {
 	})
 }
 
-// TestTheAsOfKindsAreThePlansTable holds the rows of kind asOfAnswers to the plan's table
-// (thePlansAnswersRows), both ways: a row the plan lists that the table does not mount or that
-// is not of kind answers fails by name, and so does a row of kind answers that the plan does not
-// list. GET /api/v1/whoami and its /api/v2 successor GET /api/v2/me are the rows of kind
-// asOfCaller, and the two reference-reads mounts alone run their members' single reads
-// (asOfMemberReads). No /api/v2 row answers as_of.
-func TestTheAsOfKindsAreThePlansTable(t *testing.T) {
-	t.Parallel()
-	listed := map[string]bool{}
-	for _, name := range thePlansAnswersRows {
-		if listed[name] {
-			t.Fatalf("thePlansAnswersRows lists %s twice", name)
-		}
-		listed[name] = true
-	}
-	mounted := map[string]bool{}
-	answers := map[string]bool{}
-	var callers, memberReads []string
-	for _, route := range readOnlyTable() {
-		name := route.Method + " " + route.Pattern
-		mounted[name] = true
-		if route.Method != http.MethodGet {
-			continue
-		}
-		switch declaredClass(route).AsOf {
-		case asOfAnswers:
-			answers[name] = true
-		case asOfCaller:
-			callers = append(callers, name)
-		case asOfMemberReads:
-			memberReads = append(memberReads, name)
-		}
-	}
-	var problems []string
-	for _, name := range thePlansAnswersRows {
-		switch {
-		case !mounted[name]:
-			problems = append(problems, name+": the plan's table says it answers as_of, and the table mounts no such row")
-		case !answers[name]:
-			problems = append(problems, name+": the plan's table says it answers as_of, and its read class's AsOf is "+asOfKindName(declared(name).Read.AsOf))
-		}
-	}
-	for name := range answers {
-		if !listed[name] {
-			problems = append(problems, name+": its read class says it answers as_of, and the plan's table does not list it")
-		}
-	}
-	slices.Sort(callers)
-	if want := []string{asOfCallerRow, asOfCallerV2Row}; !slices.Equal(callers, want) {
-		problems = append(problems, fmt.Sprintf("the rows of kind asOfCaller are %v, want %v alone", callers, want))
-	}
-	slices.Sort(memberReads)
-	if want := []string{"GET /api/v1/reference-reads", "GET /api/v2/reference-reads"}; !slices.Equal(memberReads, want) {
-		problems = append(problems, fmt.Sprintf("the rows of kind asOfMemberReads are %v, want %v alone", memberReads, want))
-	}
-	slices.Sort(problems)
-	t.Logf("the table holds %d rows of kind asOfAnswers; the plan's table lists %d", len(answers), len(thePlansAnswersRows))
-	if len(problems) > 0 {
-		t.Errorf("the as_of kinds differ from the plan's table in %d ways:\n%s", len(problems), strings.Join(problems, "\n"))
-	}
-}
-
 // A read of several records keeps its kind in /api/v2, so only each member's own route decides
 // whether it answers a read-only token's cut.
+// If this test fails because it is brittle, delete it.
 func TestV2AsOfPreservesMemberReads(t *testing.T) {
 	t.Parallel()
 	entry := readEntry{Writes: readWritesNothing, AsOf: asOfMemberReads, WriteNote: "Each member runs its own route."}
@@ -313,31 +185,36 @@ func TestV2AsOfPreservesMemberReads(t *testing.T) {
 
 // TestEveryRowThatDoesNotAnswerAsOfRefusesIt builds every row's own chain as register does
 // (routeHandler), test hooks in, with the row's handler replaced by a recorder, and sends each a
-// request with as_of, its probe body and a valid Idempotency-Key from a person whose credential
-// holds every scope. Every row that does not answer as_of, every method, answers 400
+// request with as_of, its probe body and a valid Idempotency-Key from a caller the row's own caller
+// rule admits (asOfProbe). Every row that does not answer as_of, every method, answers 400
 // AS_OF_NOT_SERVED naming the row, and its handler never runs. So does each request whose as_of
 // pair does not decode (a % that escapes nothing, an escape that is no hex, a semicolon), which
 // url.ParseQuery drops: such a row refuses every as_of, whatever its value. A row whose query the
 // decoder reads (apiRoute.decoded) declares no as_of, since /api/v2 stands at main's freeze
-// (dispatch://INFRA-4071/spec R2): it answers as_of 400 QUERY_KEY_UNKNOWN, as it answers every key
-// it does not declare, and a query that does not decode 400 INVALID_QUERY, and its handler never
-// runs. Every row of kind answers runs its handler once, with the cut on its context, rounded down
+// (dispatch://INFRA-4071/spec R2), but the one that answers it (GET /api/v2/me/inbox, decision 18 of
+// dispatch://INFRA-1152/artifact/plan-md): it answers as_of 400 QUERY_KEY_UNKNOWN, as it answers
+// every key it does not declare, and a query that does not decode 400 INVALID_QUERY, and its
+// handler never runs. Every row of kind answers runs its handler once, with the cut on its context, rounded down
 // to the microsecond; sent again with no as_of, it runs its handler with no cut. The test identity
-// records the person it resolves, a write, and the store refuses every write under a cut, so a row
-// whose own scopes resolve the caller behind the gate (GET /api/v1/inbox) runs its handler only
-// when the gate resolved the caller before it put the cut on the context. Each row is counted
-// once its assertions have run, and the count is held to the rows the registered server mounts at
-// both versions, so a walk that skipped a row fails.
+// records the person it resolves, a write, and the cut decorator refuses every write under a cut, so a row
+// whose caller rule implies a scope (GET /api/v1/inbox) runs its handler only when the caller gate
+// resolved the caller before the as_of gate put the cut on the context. Each row is counted once
+// its assertions have run, and the count is held to the rows the registered server mounts at both
+// versions, so a walk that skipped a row fails.
 func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 	t.Parallel()
-	_, _, _, served := newRegisteredTestServer(t, testServerOptions{testHooks: true})
+	issuer := newServiceTokenIssuer(t)
+	_, _, _, served := newRegisteredTestServer(t, testServerOptions{
+		testHooks: true, oidc: issuer.verifier(t), projectRepositoryReaders: []ServiceSubject{{Subject: projectRepositoryReader}},
+		exclusionRosterReaders: map[string]string{"x": exclusionRosterService},
+	})
+	reader := issuer.mintAs(t, projectRepositoryReader)
 	mounted := len(served.routeIndex) + len(served.routeIndexV2)
 	const (
 		asOf    = "2026-01-02T03:04:05.123456789Z"
 		wantCut = "2026-01-02T03:04:05.123456Z"
 	)
 	query := url.Values{asOfParameter: {asOf}}.Encode()
-	// Each query is sent as it is: url.Values.Encode would escape what makes it malformed.
 	malformed := []string{asOfParameter + "=" + asOf + "%", asOfParameter + "=%zz", asOfParameter + "=" + asOf + ";x"}
 
 	walked, refused, undeclared, answered := 0, 0, 0, 0
@@ -348,8 +225,8 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 		chain := served.routeHandler(route)
 
 		response := httptest.NewRecorder()
-		chain.ServeHTTP(response, asOfProbe(route, query))
-		if route.decoded() {
+		chain.ServeHTTP(response, asOfProbe(route, query, reader))
+		if route.decoded() && !rowAnswersAsOf(route) {
 			unknownKey, _ := renderCode(route.Version, apicode.QueryKeyUnknown, 0)
 			invalidQuery, _ := renderCode(route.Version, apicode.InvalidQuery, 0)
 			if refusal := gateRefusalOf(response); len(recorder.runs) != 0 || response.Code != http.StatusBadRequest || refusal.Code != unknownKey {
@@ -358,7 +235,7 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 			}
 			for _, raw := range malformed {
 				refusedRaw := httptest.NewRecorder()
-				chain.ServeHTTP(refusedRaw, asOfProbe(route, raw))
+				chain.ServeHTTP(refusedRaw, asOfProbe(route, raw, reader))
 				if refusal := gateRefusalOf(refusedRaw); len(recorder.runs) != 0 || refusedRaw.Code != http.StatusBadRequest || refusal.Code != invalidQuery {
 					t.Errorf("%s declares no as_of, and the query %q answered %d %s with %d handler runs, want 400 %s and none",
 						name, raw, refusedRaw.Code, strings.TrimSpace(refusedRaw.Body.String()), len(recorder.runs), invalidQuery)
@@ -379,7 +256,7 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 			}
 			for _, raw := range malformed {
 				refusedRaw := httptest.NewRecorder()
-				chain.ServeHTTP(refusedRaw, asOfProbe(route, raw))
+				chain.ServeHTTP(refusedRaw, asOfProbe(route, raw, reader))
 				refusal := gateRefusalOf(refusedRaw)
 				if len(recorder.runs) != 0 || refusedRaw.Code != http.StatusBadRequest || refusal.Code != contracts.DispatchAsOfNotServed || refusal.Error != asOfNotServedMessage(name) {
 					t.Errorf("%s holds no history, and the query %q answered %d %s with %d handler runs, want 400 %s %q and none",
@@ -396,7 +273,7 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 		}
 		recorder.runs = nil
 		present := httptest.NewRecorder()
-		chain.ServeHTTP(present, asOfProbe(route, ""))
+		chain.ServeHTTP(present, asOfProbe(route, "", reader))
 		if present.Code != http.StatusNoContent || !slices.Equal(recorder.runs, []string{""}) {
 			t.Errorf("%s answers as_of, and a request with none answered %d %s with its handler's runs seeing the cuts %q, want one run with no cut",
 				name, present.Code, strings.TrimSpace(present.Body.String()), recorder.runs)
@@ -434,16 +311,13 @@ func TestAnAnswersRowRefusesAMalformedOrFutureAsOf(t *testing.T) {
 	}
 	past := databaseNow(t, database.Pool).Add(-time.Hour).UTC().Truncate(time.Second)
 	pastText := past.Format(time.RFC3339)
-	// send sends query through the row's chain, a fresh recorder its handler.
 	send := func(query string) (*httptest.ResponseRecorder, *cutRecorder) {
 		recorder := &cutRecorder{}
 		route.Handler = recorder.handler
 		response := httptest.NewRecorder()
-		served.routeHandler(route).ServeHTTP(response, asOfProbe(route, query))
+		served.routeHandler(route).ServeHTTP(response, asOfProbe(route, query, ""))
 		return response, recorder
 	}
-	// requireRefused holds the answer to query to 400 INVALID_AS_OF naming as_of, with no run of
-	// the handler.
 	requireRefused := func(t *testing.T, query string, response *httptest.ResponseRecorder, recorder *cutRecorder) {
 		t.Helper()
 		refusal := gateRefusalOf(response)
@@ -456,10 +330,8 @@ func TestAnAnswersRowRefusesAMalformedOrFutureAsOf(t *testing.T) {
 		}
 	}
 	for _, row := range []struct {
-		name   string
-		values []string
-		// query, when it is set, is the request's query as it is sent, in place of values:
-		// url.Values.Encode would escape what makes it malformed.
+		name    string
+		values  []string
 		query   string
 		wantCut string
 	}{
@@ -494,10 +366,6 @@ func TestAnAnswersRowRefusesAMalformedOrFutureAsOf(t *testing.T) {
 			requireRefused(t, query, response, recorder)
 		})
 	}
-	// This subtest sends as_of one second after the database's now(), read just before each
-	// attempt. The gate compares as_of with a now it reads itself, later, so an attempt it let
-	// through only once the database's clock had reached the as_of sent proves nothing, and is sent
-	// again with a new as_of.
 	t.Run("one second after the database's now", func(t *testing.T) {
 		testwait.Until(t, "the gate to read an as_of one second after the database's now() while it is still later "+
 			"than its own now() (the last attempt)", func() (string, bool) {

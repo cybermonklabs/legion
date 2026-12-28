@@ -6,9 +6,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// The reasoning nodes of the backlink fixture (writeBacklinkReasoning): a pre-mortem lens on the
-// issue, its finding and its risk, a lens on the spec it triggered, a lens on that finding, a lens
-// on a comment's block, a constraint under the issue, and a lens on the issue the store holds gone.
 const (
 	backlinkLens         = "11111111-1111-4111-8111-111111111111"
 	backlinkDocumentLens = "11111111-1111-4111-8111-111111111112"
@@ -22,14 +19,6 @@ const (
 	backlinkResult       = "55555555-5555-4555-8555-555555555551"
 )
 
-// writeBacklinkReasoning writes what stands on the fixture's nodes and under its lens, as rows of
-// the store, which the view's tuple arms answer from the tuples alone: the lens backlinkLens
-// (written already, with its authored_by and its has_kind) on CORE-1; its finding, with its own
-// authored_by, and its risk, which a check of the spec - its first block, here - prevents; a lens
-// on the spec that the first lens triggered; a lens on the finding; a lens on a current block of a
-// comment, which counts on the block and on the comment that holds it; and a constraint under
-// CORE-1. Beside them are two rows no reading may count: a lens on CORE-1 the store holds gone, and
-// a part_of of the constraint to CORE-2 that a later tuple retracts.
 func writeBacklinkReasoning(t *testing.T, tx pgx.Tx, spec, specBlock, commentBlock string) {
 	t.Helper()
 	for _, node := range []struct{ kind, id, supertag, state string }{

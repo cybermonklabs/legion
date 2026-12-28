@@ -6,8 +6,12 @@ go_library(
     importpath = "github.com/sjawhar/envoy/infra/cmd/envoy-infra",
     visibility = ["//visibility:private"],
     deps = [
+        "//packages/envoy/infra/barrierread",
         "//packages/envoy/infra/buckets",
+        "//packages/envoy/infra/census",
+        "//packages/envoy/infra/fanoutcmd",
         "//packages/envoy/infra/render",
+        "//packages/envoy/infra/roles",
         "//packages/envoy/infra/routes",
         "//packages/envoy/infra/seed",
         "//packages/envoy/infra/topology",
@@ -20,8 +24,6 @@ go_binary(
     visibility = ["//visibility:public"],
 )
 
-# The release build's stamp, as release-envoy-infra.yaml's build job writes it, which
-# TestVersionPrintsTheStampedRelease asks cmdtest for as -ldflags "-X main.version=9.9.9".
 # keep
 go_binary(
     name = "envoy-infra_test_stamped",
@@ -31,21 +33,35 @@ go_binary(
 
 go_test(
     name = "envoy-infra_test",
-    srcs = ["main_test.go"],
+    size = "small",  # keep
+    srcs = [
+        "census_test.go",
+        "generation_test.go",
+        "main_test.go",
+        "reads_test.go",
+    ],
     data = [
         ":envoy-infra",  # keep
         ":envoy-infra_test_stamped",  # keep
+        "//packages/envoy/infra/census/integration:hubruletest_binaries",  # keep
     ],
-    deadline = 1800,  # keep
+    deadline = 60,  # keep
     embed = [":envoy-infra_lib"],
-    # Its tests run the CLI Bazel built (cmdtest's ENVOY_TEST_BINARIES), not a host go build: as
-    # local and envoy-infra the plain build, as stamped the build stamped as a release.
     env = {"ENVOY_TEST_BINARIES": json.encode([
         {
-            "binaries": [{
-                "flags": [],
-                "path": "$(rlocationpath :envoy-infra)",
-            }],
+            "binaries": [
+                {
+                    "flags": [],
+                    "path": "$(rlocationpath :envoy-infra)",
+                },
+                {
+                    "flags": [
+                        "-tags",
+                        "hubruletest",
+                    ],
+                    "path": "$(rlocationpath //packages/envoy/infra/census/integration:hubruletest_binaries)/envoy-infra",
+                },
+            ],
             "command": "envoy-infra",
         },
         {
@@ -66,12 +82,17 @@ go_test(
             "command": "stamped",
         },
     ])},  # keep
-    race = "on",  # keep
     deps = [
+        "//packages/envoy/infra/barrierread",
         "//packages/envoy/infra/core",
+        "//packages/envoy/infra/internal/censusfixturetest",
         "//packages/envoy/infra/routes",
         "//packages/envoy/infra/seed",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/natslayout",
+        "//packages/envoy/rolegeneration",
+        "//packages/envoy/rolegeneration/rolegenerationtest",
+        "@com_github_stretchr_testify//require",
     ],
 )

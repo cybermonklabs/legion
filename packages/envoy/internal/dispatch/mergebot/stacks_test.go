@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
 func TestMergeBotStackSettingParses(t *testing.T) {
@@ -40,6 +41,39 @@ func TestMergeBotStackSettingParses(t *testing.T) {
 	}
 }
 
+func TestMergeBotStacksCheckWithoutRepos(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, raw, refusal string
+	}{
+		{name: "blank", raw: " "},
+		{name: "normalized names", raw: " Acme/Widgets , acme/gadgets "},
+		{name: "no membership prerequisite", raw: "acme/other"},
+		{name: "duplicate normalized name", raw: "acme/widgets,ACME/Widgets",
+			refusal: `entry "ACME/Widgets": acme/widgets is named twice`},
+		{name: "not owner/name after a valid entry", raw: "acme/widgets,widgets",
+			refusal: `entry "widgets": widgets is not a GitHub owner/name`},
+		{name: "three name parts", raw: "a/b/c",
+			refusal: `entry "a/b/c": a/b/c is not a GitHub owner/name`},
+		{name: "empty entry", raw: "acme/widgets,",
+			refusal: `entry "": want owner/name`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			err := mergebot.CheckStacks(row.raw)
+			if row.refusal != "" {
+				if err == nil || err.Error() != row.refusal {
+					t.Fatalf("CheckStacks(%q) = %v; want the refusal %q", row.raw, err, row.refusal)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("CheckStacks(%q) = %v; want no refusal", row.raw, err)
+			}
+		})
+	}
+}
+
 // Until a repository's stack route is proven (Stacks, from DISPATCH_MERGE_BOT_STACKS), land mode
 // leaves every layer of a GitHub stack out with the reason stack_not_proven, its bottom included,
 // and the plain pull request goes as before. Once the repository is proven, land takes the stack's
@@ -65,21 +99,67 @@ func TestMergeBotStackLeavesEveryLayerOutInLandModeUntilItsRepositoryIsProven(t 
 			prs := append(githubStack(1, 3), plainPulls(4, 1)...)
 			in := windowPass(t, prs)
 			in.Mode, in.StacksProven = tc.mode, tc.proven
-			requireGroup(t, mergebot.Build(in), tc.members, rows(prs, mergebot.LeftOutStackNotProven, tc.out...))
+			requireGroup(t, mergebot.Build(in), tc.members, readyUnprovenRows(prs, tc.out...))
 		})
 	}
 }
 
-// In land mode the gate takes every layer of an unproven repository's stack, a layer that is not
-// ready included: each layer's row is stack_not_proven, so no row says the stack waits for a fact
-// it could meet. A bot that judges a layer's readiness before the gate fails.
-func TestMergeBotStackLeavesAnUnreadyLayerOutAsNotProven(t *testing.T) {
+// A failing check is recorded even when the unproven stack would be left out either way.
+func TestMergeBotReadyRecordsChecksForAnUnprovenStack(t *testing.T) {
 	t.Parallel()
 	prs := append(githubStack(1, 3), plainPulls(4, 1)...)
 	prs[1].SuccessfulChecks = slices.DeleteFunc(slices.Clone(prs[1].SuccessfulChecks), func(c string) bool { return c == mergebot.CIOKCheck })
+	prs[1].FailedChecks = []string{mergebot.CIOKCheck}
 	in := windowPass(t, prs)
 	in.Mode = mergebot.ModeLand
-	requireGroup(t, mergebot.Build(in), []int{4}, rows(prs, mergebot.LeftOutStackNotProven, 1, 2, 3))
+	want := readyUnprovenRows(prs, 1, 2, 3)
+	want[1].Check = "ci-ok"
+	want[1].OwnReadiness = "ci_ok_not_passed"
+	requireGroup(t, mergebot.Build(in), []int{4}, want)
+}
+
+func TestMergeBotReadyKeepsAChangeToAnUnprovenLayersOwnReadiness(t *testing.T) {
+	t.Parallel()
+	in := windowPass(t, githubStack(1, 2))
+	in.Mode = mergebot.ModeLand
+	ready := mergebot.Build(in)
+	in.Results[2] = mergebot.IssueResults{Read: true, DesignGateNotOpen: true}
+	blocked := mergebot.Build(in)
+	if mergebot.SameGroup(ready, blocked) {
+		t.Fatal("the two groups omit the same stack, but must record #2's new readiness")
+	}
+}
+
+func TestMergeBotReadyRecordsAStackLayerThatLeftStaging(t *testing.T) {
+	t.Parallel()
+	prs := append(githubStack(1, 2), plainPulls(3, 1)...)
+	in := windowPass(t, prs)
+	in.Excluded = map[int][]string{2: {prs[1].Head}}
+	requireGroup(t, mergebot.Build(in), []int{1, 3}, rows(prs, mergebot.LeftOutLeftStaging, 2))
+
+	in.Mode = mergebot.ModeLand
+	want := readyUnprovenRows(prs, 1, 2)
+	want[1].OwnReadiness = "left_staging"
+	requireGroup(t, mergebot.Build(in), []int{3}, want)
+}
+
+func readyUnprovenRows(prs []mergewindow.PullRequest, numbers ...int) []mergebot.LeftOut {
+	want := rows(prs, mergebot.LeftOutStackNotProven, numbers...)
+	for i := range want {
+		want[i].OwnReadiness = "ready"
+	}
+	return want
+}
+
+func TestMergeBotReadyRecordsAStackLayerWhoseStackIsNotRead(t *testing.T) {
+	t.Parallel()
+	prs := githubStack(1, 2)
+	prs[0].Stack = &mergewindow.StackPlace{Number: 9, Trunk: botBranch}
+	in := windowPass(t, prs)
+	in.Mode = mergebot.ModeLand
+	want := readyUnprovenRows(prs, 1, 2)
+	want[1].OwnReadiness, want[1].Fact = string(mergebot.LeftOutFactNotRead), mergebot.LeftOutFactStack
+	requireGroup(t, mergebot.Build(in), nil, want)
 }
 
 // The bot builds its land group with the repository's place in Stacks: a land-mode bot whose Stacks
@@ -112,7 +192,7 @@ func TestMergeBotStackSettingReachesTheLandGroup(t *testing.T) {
 			if !mergebot.RecordGroupForTest(t.Context(), bot, botRepo) || len(s.groups) != 1 {
 				t.Fatalf("the bot recorded %d groups; want one", len(s.groups))
 			}
-			requireGroup(t, s.groups[0], tc.members, rows(prs, mergebot.LeftOutStackNotProven, tc.out...))
+			requireGroup(t, s.groups[0], tc.members, readyUnprovenRows(prs, tc.out...))
 		})
 	}
 }

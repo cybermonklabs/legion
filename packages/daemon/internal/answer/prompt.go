@@ -16,26 +16,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/websearch"
 )
 
-// markOpening opens the mark of every question (questionMark).
 const markOpening = "[Legion question "
 
-// questionMark is the line that opens each prompt an answer sends, naming its question's id, so a
-// later run of the same question finds in the session what the earlier ones left of it (the
-// restart read, restart.go): `[Legion question "<id>"]`, the id Go-quoted, so the line holds no
-// line break of the id's and no two ids give one line. Oh My Pi keeps a prompt as the session's
-// user message, whose text then opens with this line and a line break; no asker's text can come
-// first, since the engine's own text opens every prompt.
 func questionMark(id string) string { return markOpening + strconv.Quote(id) + "]" }
 
-// promptText is the prompt of an answer whose session does not show the question's prompt: its
-// first run, or a run of a question answered again whose earlier runs the session does not show
-// (Oh My Pi ended before its session held them, a compaction that summarised them, or a database
-// store's publish not confirmed at a kill). It holds the question's mark (questionMark), the loop's
-// system prompt (systemPrompt), what changed on the issue since the agent stopped, and the
-// question with who asked and where. Oh My Pi keeps it in the agent's session as the question's
-// user message. Where the daemon recorded tool calls of an earlier run of the question
-// (Request.Earlier), it also gives each of them with what Legion recorded of it
-// (recordedCallsText), before the question, so no recorded write is made again unseen.
 func promptText(req Request, bounds config.AnswerBounds) string {
 	var b strings.Builder
 	b.WriteString(questionMark(req.Question.ID))
@@ -55,14 +39,6 @@ func promptText(req Request, bounds config.AnswerBounds) string {
 	return b.String()
 }
 
-// continuationText is the prompt of a run that goes on with an answer whose earlier run the
-// session shows was cut off before any reply in form (the restart read): the question's mark, so a
-// later run finds it as the same question's; that Legion stopped before the reply reached the
-// asker, and that the model is to finish the turn it was in and reply, not answer the message from
-// the start again, which the conversation above holds with the rules the first prompt gave; while
-// the project is paused, that its tools refuse every write; and every tool call the daemon
-// recorded of the earlier runs (Request.Earlier), with what Legion recorded of it
-// (recordedCallsText).
 func continuationText(req Request) string {
 	var b strings.Builder
 	b.WriteString(questionMark(req.Question.ID))
@@ -81,26 +57,11 @@ func continuationText(req Request) string {
 	return b.String()
 }
 
-// recordedCallsIntro opens the list of what the daemon recorded of an earlier run's tool calls
-// (recordedCallsText): that the list is every call of the three tools that record their calls
-// (gh, dispatch and web_search) Legion made for this message, and that a call of those tools made
-// while answering it, after its prompt, that the list does not hold did not run, since each of
-// those tools records a call before it runs it and runs no call whose start it could not record
-// (StartAnswerToolCall). It speaks of no other tool, `reply` included, which no tool records, and
-// of nothing the agent did before the question's prompt.
 const recordedCallsIntro = "Here is every gh, dispatch and web_search call that Legion recorded while you answered this message, in the order you made them, with what Legion recorded of each. " +
 	"A gh, dispatch or web_search call that you made while answering this message, after its prompt, and that this list does not hold did not run: Legion records each such call before it runs it."
 
-// recordedOutputChars is the most of a recorded call's output the restart prompt gives
-// (recordedCallsText), in characters: an output past it is cut, with a note saying so.
 const recordedOutputChars = 4000
 
-// recordedCallsText is one line for each record, in seq order: the call's seq, its tool, its
-// arguments as the tool ran them (argsArray), then the result the daemon recorded for it, cut to
-// recordedOutputChars (recordedOutput) and fenced (fenced), or, where it recorded none, that its
-// outcome is unknown. A call recorded with no exit did not run only where its tool refused it
-// before it started (store.AnswerToolCall.RefusedBeforeRun); any other may have run, such as one
-// the daemon stopped during, whose result says what is known of it.
 func recordedCallsText(records []store.AnswerToolCall) string {
 	records = slices.Clone(records)
 	slices.SortStableFunc(records, func(a, b store.AnswerToolCall) int { return cmp.Compare(a.Seq, b.Seq) })
@@ -127,9 +88,6 @@ func recordedCallsText(records []store.AnswerToolCall) string {
 	return b.String()
 }
 
-// recordedOutput is a recorded call's result as the restart prompt gives it: fenced (fenced), cut
-// to its first recordedOutputChars characters where it is longer, with a note after the fence
-// that Legion cut it, how much it held, and that a read can be made again to see the rest.
 func recordedOutput(result string) string {
 	runes := []rune(result)
 	if len(runes) <= recordedOutputChars {
@@ -139,8 +97,6 @@ func recordedOutput(result string) string {
 		"If the call is a read, make it again to see the rest.)", recordedOutputChars, len(runes))
 }
 
-// argsArray is args as a JSON array of strings, with no character escaped for HTML: the `<` of a
-// body's Legion footer or mark stays `<`, as the tools wrote it, and is not escaped to `\u003c`.
 func argsArray(args []string) string {
 	var b strings.Builder
 	encoder := json.NewEncoder(&b)
@@ -149,15 +105,8 @@ func argsArray(args []string) string {
 	return strings.TrimSuffix(b.String(), "\n")
 }
 
-// closingTag finds the closing tags of the `result` family in a text, in any case and spacing a
-// reader of markup takes as closing (`</result>`, `</RESULT >`, `</ result>`, `</result\n>`,
-// `</result-2 x>`), naming each tag in its first group.
 var closingTag = regexp.MustCompile(`(?i)<\s*/\s*(result[-\w]*)[^>]*>`)
 
-// fenced is text between a `<result>` line and a `</result>` line. A recorded result can hold what
-// an outside party wrote, such as a pull request's body that gh printed, so the fence's tag is the
-// first of `result`, `result-1`, `result-2`, ... that no closing tag in the text names, in any form
-// closingTag finds, in one scan of the text: no text of a result closes its own fence.
 func fenced(text string) string {
 	closed := map[string]bool{}
 	for _, match := range closingTag.FindAllStringSubmatch(text, -1) {
@@ -170,23 +119,6 @@ func fenced(text string) string {
 	return "<" + tag + ">\n" + text + "\n</" + tag + ">"
 }
 
-// systemPrompt is the loop's short system prompt, under the question's mark at the head of the
-// prompt promptText writes: who the agent is and that it answers while it is not running, from its
-// own conversation above; when it replies and when it calls a tool; where the daemon posts the
-// reply, and that the agent posts no copy of it; its tools (reply, and those the request offers:
-// gh, with the sentence on where gh runs and what every call names that the gh tool's description
-// and its refusals carry too, ghtool.Usage.Checkout; dispatch, named with the session it runs as,
-// and when the agent can use it to write; web_search, with the sources its reply names), the
-// Legion footer and the loop's mark the tools put on what they post, the bounds of each tool's
-// calls and of the model calls, and, while the project is paused as the answer starts
-// (Request.Paused), that its tools run their reads and refuse every write; then the work it
-// declines, and how it replies.
-//
-// It has the model reply as soon as it can answer, on whichever call that is, having made first
-// each write the message asks for, and make a tool call only to do what the message asks for or
-// for what the reply needs and the conversation does not hold: never one to try a tool, to wait or
-// to pass a turn, and `--help` only before a command the message asks for. The bounds are limits,
-// not targets: the model replies as soon as it can.
 func systemPrompt(req Request, bounds config.AnswerBounds) string {
 	names := []string{"`" + replyTool + "`"}
 	for _, t := range req.offeredTools() {
@@ -204,7 +136,7 @@ func systemPrompt(req Request, bounds config.AnswerBounds) string {
 	b.WriteString("The daemon posts your reply where the message reached you:\n" +
 		"- In the same comment thread.\n" +
 		"- On the same ask.\n" +
-		"- As the reply to the Dispatch message.\n" +
+		"- As the reply to the Dispatch direct post.\n" +
 		"- To the Envoy session that asked.\n\n" +
 		"Never post your answer or a copy of it with any tool, including `gh`.\n\n")
 	fmt.Fprintf(&b, "Your tools now: %s. ", strings.Join(names, ", "))
@@ -213,8 +145,8 @@ func systemPrompt(req Request, bounds config.AnswerBounds) string {
 	if req.Dispatch != nil {
 		fmt.Fprintf(&b, "The `dispatch` tool is Dispatch's own command line, run as your own session, %s. "+
 			"Use it to read any issue. Its description lists the commands it runs, and it refuses every other command. "+
-			"Every comment or message that you post with it carries the loop's mark, which the tool adds. "+
-			"Never use `comment`, `message` or `send-to-agent` to post your answer or a copy of it. "+
+			"Every comment that you post with it carries the loop's mark, which the tool adds. "+
+			"Never use `comment` to post your answer or a copy of it. "+
 			"Use a `dispatch` write only if the message explicitly asks you to:\n"+
 			"- Post other content somewhere else, such as on another issue, in another thread, or to another agent.\n"+
 			"- Resolve a comment.\n\n", req.Agent.Session)
@@ -257,45 +189,12 @@ func systemPrompt(req Request, bounds config.AnswerBounds) string {
 	return b.String()
 }
 
-// form is a reply in the form.
 type form struct {
 	kind  Kind
 	text  string
 	needs string
 }
 
-// replySchema is the JSON schema of the reply tool's arguments: one object of the form's three
-// properties, kind, text and needs, each with the description the model reads, which names the
-// kinds this message offers (none only for a message that may ask nothing) and what text and needs
-// hold for each, and no check of any of it: no type but the object's own, no enum, no required
-// property and no bar on other properties. Oh My Pi checks a call's arguments against its tool's
-// schema before it hands the call to the engine (host_tool_call), and answers a call they fail with
-// an error of its own and calls the model again, so a reply call that failed a check of the schema
-// would never reach run.reply, and on the answer's last allowed model call the answer would run on
-// to the model_calls bound. With none but the object's own type, every reply call whose arguments
-// Oh My Pi can read as a JSON object reaches run.reply and parseReply judges its form; on the last
-// allowed model call run.reply ends the answer as Malformed and leaves the call pending, so Oh My
-// Pi starts no other model call. Oh My Pi refuses itself a call whose arguments it cannot read as
-// a JSON object: no JSON, whatever the schema, and JSON of any other type, such as `[]` or
-// `"answered"`, for the object's type; run.refusedReply reads that refusal.
-//
-// Oh My Pi sends a tool strict only where it can make the tool's schema strict, which takes every
-// property typed: it makes each property the schema does not require nullable and required, and
-// bars other properties, itself (packages/ai/src/utils/schema at the pin). So the reply, whose
-// properties have no type, is never strict, and no provider constrains the reply's generation to
-// the form; gh, dispatch and web_search can be (ghSchema, dispatchSchema, webSearchSchema), and
-// the API and the endpoint decide whether they are (providers/openai-tool-strict.ts and
-// providers/anthropic-tool-schema.ts at the pin). On the Anthropic Messages API Oh My Pi asks
-// strict only of its own built-in tools python, edit, find and yield, so no loop tool is strict
-// there. On the Codex Responses API it asks strict of every host tool, so gh, dispatch and
-// web_search are strict there. On OpenAI's Responses API and on chat completions
-// (openai-completions) it asks strict only at an endpoint it holds to support it, OpenAI's, Azure
-// OpenAI's, Cerebras's, Together's, OpenRouter's and DeepSeek's, unless a route's compat says
-// otherwise (supportsStrictMode, packages/catalog/src/compat/resolve.ts), so no loop tool is
-// strict at any other, such as a gateway's; at those gh, dispatch and web_search are strict, but
-// for chat completions at Cerebras's, or where a route's compat sets toolStrictMode all_strict,
-// it sends every tool strict or none, and since the reply cannot be, none: gh, dispatch and
-// web_search go without strict there too.
 func replySchema(mayAskNothing bool) json.RawMessage {
 	var schema replyArgsSchema
 	schema.Type = "object"
@@ -311,9 +210,6 @@ func replySchema(mayAskNothing bool) json.RawMessage {
 	return encoded
 }
 
-// replyArgsSchema is the shape of the reply form (replySchema). Its fields are structs rather than
-// maps so the form is declared in one fixed order, kind, text, needs, and it is one Go value
-// marshalled once, so no text is joined into JSON by hand.
 type replyArgsSchema struct {
 	Type       string `json:"type"`
 	Properties struct {
@@ -323,20 +219,15 @@ type replyArgsSchema struct {
 	} `json:"properties"`
 }
 
-// described is a property of a schema that checks nothing, with the description the model reads.
 type described struct {
 	Description string `json:"description"`
 }
 
-// describedString is a string property of a schema with the description the model reads.
 type describedString struct {
 	Type        string `json:"type"`
 	Description string `json:"description"`
 }
 
-// parseReply reads a reply call's arguments by the form's rules: one JSON object whose kind is one
-// the request offers, whose text is not empty but for none, and whose needs is not empty for
-// not_answered and needs_work.
 func parseReply(value json.RawMessage, mayAskNothing bool) (form, error) {
 	var reply struct {
 		Kind  *string `json:"kind"`

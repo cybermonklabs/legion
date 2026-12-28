@@ -12,15 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-// An nkey seed has no place in either component's inputs: each of them reaches a refusal's %q, a
-// registered name, tag or alias, a resource's inputs, which a preview prints, or the rendered
-// container definitions. So a seed (bus.HoldsSeed: any type, any spelling) is refused where it
-// enters, naming the input by its path and never the value, as core and host:Listener refuse it:
-// the component's name and every plain string input as the component resolves its inputs
-// (seededPlainInput), and every Input once it resolves (refuseSeedInputs), so no child is
-// registered with it. The secret ARNs are Inputs; an authorization's nkeys are plain inputs, and
-// core refuses any nkey that is not a user public key without quoting it besides.
-
 var (
 	inputType            = reflect.TypeFor[pulumi.Input]()
 	stringInputType      = reflect.TypeFor[pulumi.StringInput]()
@@ -28,7 +19,6 @@ var (
 	stringArrayInputType = reflect.TypeFor[pulumi.StringArrayInput]()
 )
 
-// refuseSeededName refuses a component name that holds an nkey seed: it reaches every child's name.
 func refuseSeededName(typ, name string) error {
 	if bus.HoldsSeed(name) {
 		return fmt.Errorf("%s: %w", typ, core.SeedRefusal("the component's name"))
@@ -36,9 +26,6 @@ func refuseSeededName(typ, name string) error {
 	return nil
 }
 
-// seededPlainInput refuses the first plain string of args, a component's args struct, that holds
-// an nkey seed, naming it by its schema path: fields by their pulumi names, slice elements and map
-// values by index and key, and a map key by its map. Input fields are refuseSeedInputs'.
 func seededPlainInput(args any) error {
 	if path, ok := seedPath("", reflect.ValueOf(args)); ok {
 		return core.SeedRefusal(path)
@@ -94,16 +81,10 @@ func seedPath(path string, v reflect.Value) (string, bool) {
 	panic(fmt.Sprintf("seedPath: an input of kind %s at %s, which no rule covers", v.Kind(), path))
 }
 
-// refuseSeedInputs replaces each Input field of args, a pointer to a component's args struct, with
-// one that fails once it resolves to a value holding an nkey seed, naming the field by its path
-// (fields by their pulumi names, slice elements by index) and never the value, so no child is
-// registered with it. It descends into object inputs and lists of them, copying each so the
-// caller's args are left as they were. component prefixes the refusal.
 func refuseSeedInputs(args any, component string) {
 	refuseSeedFields(reflect.ValueOf(args).Elem(), "", component)
 }
 
-// refuseSeedFields is refuseSeedInputs over v, an addressable struct at path.
 func refuseSeedFields(v reflect.Value, path, component string) {
 	for i := range v.NumField() {
 		name, _, _ := strings.Cut(v.Type().Field(i).Tag.Get("pulumi"), ",")
@@ -114,7 +95,6 @@ func refuseSeedFields(v reflect.Value, path, component string) {
 	}
 }
 
-// refuseSeedField is refuseSeedInputs over f, a settable field at input.
 func refuseSeedField(f reflect.Value, input, component string) {
 	refused := func(path string) error { return fmt.Errorf("%s: %w", component, core.SeedRefusal(path)) }
 	switch {
@@ -163,13 +143,11 @@ func refuseSeedField(f reflect.Value, input, component string) {
 	case f.Kind() == reflect.Struct:
 		refuseSeedFields(f, input, component)
 	case plainSeedKind(f.Type()):
-		// seededPlainInput's.
 	default:
 		panic(fmt.Sprintf("refuseSeedInputs: input %s is a %s, which no rule covers", input, f.Type()))
 	}
 }
 
-// plainSeedKind reports whether t is a plain input type seededPlainInput checks and holds no Input.
 func plainSeedKind(t reflect.Type) bool {
 	switch t.Kind() {
 	case reflect.String, reflect.Bool, reflect.Int, reflect.Float64:
@@ -182,7 +160,6 @@ func plainSeedKind(t reflect.Type) bool {
 	return false
 }
 
-// refuseSeedString is in, failing with refused once it resolves to a value holding a seed.
 func refuseSeedString(in pulumi.StringInput, refused func() error) pulumi.StringOutput {
 	return in.ToStringOutput().ApplyT(func(s string) (string, error) {
 		if bus.HoldsSeed(s) {

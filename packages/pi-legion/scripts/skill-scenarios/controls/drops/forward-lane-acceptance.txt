@@ -1,1 +1,0 @@
-, unless it names a job held back without its label, which has no pass standing until the implementer adds the label

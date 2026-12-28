@@ -16,8 +16,8 @@
 --
 -- This creates a new table and its index. It neither rewrites nor refuses any existing row. Nothing
 -- in this release writes here, so every session stays untied, and is relayed to no viewer that is
--- not open, until the later slice ties it. The census answers 0, and rollback is an image rollback
--- alone.
+-- not open, until the later slice ties it. Rollback is an image rollback alone.
+-- replaces: 20261121130000_session_owners.up.sql sha256:88f0e441e4f6ce3fdb5a26d2ffe06cedd0c8598b2a0c44808a6824fc7fe90cc8
 --
 -- The login is the person's canonical one (model.CanonicalLogin), which folds ASCII letters alone,
 -- so the table checks no lower(): Postgres's lower() folds other letters too.

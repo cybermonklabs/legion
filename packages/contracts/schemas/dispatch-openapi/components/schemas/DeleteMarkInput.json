@@ -1,0 +1,15 @@
+{
+  "properties": {
+    "action": {
+      "enum": [
+        "mark",
+        "clear"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "action"
+  ],
+  "type": "object"
+}

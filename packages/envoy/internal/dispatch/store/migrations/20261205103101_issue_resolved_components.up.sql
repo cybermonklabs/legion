@@ -1,3 +1,5 @@
+-- replaces: 20261205103101_issue_resolved_components.up.sql sha256:70fee2fefc35862a7cc48fd1ac2dc677d2b1182945a8be94f6204a4b076eaa23
+-- replaces: 20261205103101_issue_resolved_components.up.sql sha256:25fec744c897fd85ba7b85eff017eb16afc85360b8a83b0850ea8bfc5abb089d
 -- 20261205103101_issue_resolved_components.up.sql — the deferred constraint triggers on
 -- `issue_components` that keep 20261205103100's `issue_resolved` equal to its component owners.
 --
@@ -12,9 +14,8 @@
 -- row in place for an edit to `explicit` or `none` (an upsert on `issue_key`), so only an edit that
 -- adds the issue's row or takes it away, to or from `inherit`, recomputes the subtree.
 --
--- Locks and pre-deploy census: every statement here is a `set`, `create function` or
--- `create trigger`, so the pre-deploy census exempts this migration from
--- `pgmigrate.CensusTableLimit` (catalog-only: no row of any existing table is read or rewritten).
+-- Locks: every statement here is a `set`, `create function` or `create trigger`;
+-- no existing row is read or rewritten.
 -- `create constraint trigger` takes SHARE ROW EXCLUSIVE on `issue_components` (waits for writers
 -- only, never for readers), under a 500ms `lock_timeout` shorter than `deadlock_timeout`, and this
 -- migration locks no other existing table. It is a migration of its own, apart from the triggers
@@ -22,6 +23,11 @@
 -- the other's, behind a writer that writes them in the other order and waits on it. Between the
 -- two migrations a write of `issue_components` fires no trigger, so the fill (20261205103102) waits
 -- for every transaction older than its progress row, which this migration's commit precedes.
+--
+-- Projection, reader cutover, census comparison and rollback:
+-- 20261205103100_issue_resolved.up.sql. Fill operation:
+-- 20261205103102_issue_resolved_fill.up.sql.
+
 set local lock_timeout = '500ms';
 
 create or replace function issue_components_issue_resolved() returns trigger language plpgsql as $$

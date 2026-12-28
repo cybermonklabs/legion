@@ -1,11 +1,16 @@
 package asof
 
-import "strings"
+import (
+	"strings"
+	"time"
+)
 
 // shadow is the definition of one table at a cut. Definition gives a statement that answers
 // every column of Table, by name and type, as the table stood at the cut whose timestamptz
 // literal it is given. Inside a definition every base table has its schema (public.events), so
-// no shadow reads another shadow of the same WITH list by its name.
+// no shadow reads another shadow of the same WITH list by its name. Definition writes that
+// literal as it is given, or not at all, since shadowList calls no Definition: it writes each
+// shadow from its template (shadowTemplates), made once from Definition's text.
 type shadow struct {
 	Table      string
 	Definition func(cut string) string
@@ -29,7 +34,6 @@ var shadows = [...]shadow{
 	{Table: "issue_components", Definition: issueComponentsShadow},
 	{Table: "priority_tuples", Definition: priorityTuplesShadow},
 	{Table: "projects", Definition: projectsShadow},
-	{Table: "project_rank_orders", Definition: projectRankOrdersShadow},
 	{Table: "asks", Definition: asksShadow},
 	{Table: "ask_followers", Definition: askFollowersShadow},
 	{Table: "comments", Definition: commentsShadow},
@@ -67,6 +71,40 @@ func ShadowedTables() []string {
 		tables[index] = shadows[index].Table
 	}
 	return tables
+}
+
+const cutSentinel = "\x00cut\x00"
+
+type shadowTemplate struct {
+	parts  []string
+	length int
+}
+
+var shadowTemplates = func() (templates [len(shadows)]shadowTemplate) {
+	for index := range shadows {
+		templates[index] = templateOf(shadows[index])
+	}
+	return templates
+}()
+
+func templateOf(s shadow) shadowTemplate {
+	parts := strings.Split(s.Definition(cutSentinel), cutSentinel)
+	for _, part := range parts {
+		if strings.IndexByte(part, 0) >= 0 {
+			panic("asof: the shadow of " + s.Table + " writes its cut in a form other than the literal it is given")
+		}
+	}
+	first := CutAt(time.Time{}).Literal()
+	if strings.Join(parts, first) != s.Definition(first) {
+		panic("asof: the shadow of " + s.Table + " at " + first + " is not its template at that cut")
+	}
+	parts[0] = s.Table + " as not materialized (" + parts[0]
+	parts[len(parts)-1] += ")"
+	template := shadowTemplate{parts: parts}
+	for _, part := range parts {
+		template.length += len(part)
+	}
+	return template
 }
 
 // createdByTheCut is the shadow of an append-only table: each row whose insert began at or before
@@ -295,7 +333,19 @@ func Shadows(cut Cut, tables ...string) string {
 // its place in shadows.
 func shadowList(cut Cut, named *[len(shadows)]bool) string {
 	literal := cut.Literal()
+	length := 0
+	for index := range shadows {
+		if !named[index] {
+			continue
+		}
+		if length > 0 {
+			length += len(",\n")
+		}
+		template := &shadowTemplates[index]
+		length += template.length + (len(template.parts)-1)*len(literal)
+	}
 	var list strings.Builder
+	list.Grow(length)
 	for index := range shadows {
 		if !named[index] {
 			continue
@@ -303,10 +353,12 @@ func shadowList(cut Cut, named *[len(shadows)]bool) string {
 		if list.Len() > 0 {
 			list.WriteString(",\n")
 		}
-		list.WriteString(shadows[index].Table)
-		list.WriteString(" as not materialized (")
-		list.WriteString(shadows[index].Definition(literal))
-		list.WriteString(")")
+		parts := shadowTemplates[index].parts
+		list.WriteString(parts[0])
+		for _, part := range parts[1:] {
+			list.WriteString(literal)
+			list.WriteString(part)
+		}
 	}
 	return list.String()
 }
@@ -348,11 +400,6 @@ func equalFoldASCII(word, name string) bool {
 // machinery, which decides how a read runs. The relation inventory test of the shadows admits
 // these tables with no shadow.
 var MachineryTables = map[string]string{
-	"embeddings_project_key_backfill": "It records how far the fill of embeddings.project_key went. " +
-		"That progress selects the statement of a meaning search, at the present and at a cut " +
-		"(api/search.go, meaningStatementFor and meaningStatementAtACut), and whether the present's issue arm " +
-		"reads the issue vectors the fill has not labelled (api/search.go, searchLabelFillDone). " +
-		"It holds no Dispatch content.",
 	"issue_task_progress_rules": "It holds, for each issue, the version and the rule its present stored task count was read by. " +
 		"That stamp validates the reading rule of the present cached count, at the present and at a cut " +
 		"(docs.TaskProgressDrift, which api's tasksAtTheCutStatement reads), where the shadows of artifacts and artifact_versions " +
@@ -369,11 +416,14 @@ var MachineryTables = map[string]string{
 		"it stands now. It holds no Dispatch content.",
 }
 
-// CutReadTables are the tables that a past-time read reads with no shadow, under a predicate of
-// its own that holds the read to the cut. Each value is that predicate. The relation inventory
-// test of the shadows admits these tables with no shadow; each read of one of them at a cut
-// must apply its predicate.
+// CutReadTables records why a read at a cut may use a table with no shadow. Content must
+// still be restricted to the cut. Access predicates use present grants so an earlier cut
+// cannot restore the right to read content.
 var CutReadTables = map[string]string{
+	"access_group_members": "Only current group membership, for project authorization at the cut.",
+	"artifact_version_forms": "Only the form rows of the versions that the artifact_versions shadow gives at the cut, each read by its version's id: " +
+		"a version's form row is written in the statement that writes the version, and a later write that turns a version into a delta " +
+		"changes no version's text.",
 	"ask_block_texts": "Only the texts of the parts that a meaning hit covers, of an ask whose text did not change after the cut.",
 	"ask_blocks": "Only the node and the id of the part that a reply names, which the reply's own row names: " +
 		"an answer leaves out the part ids of every ask (reason P, api's leaveOutAskParts), " +
@@ -382,8 +432,8 @@ var CutReadTables = map[string]string{
 	"comment_blocks": "Only the node and the id of the block that a reply names, which the reply's own row names, " +
 		"and the blocks of a comment deleted at any time, whose blocks read removed with no text as the comment reads deleted at the cut: " +
 		"the block index rewrites a comment's blocks with no event, so an answer leaves out the text of every other block that a reply names, and whether it is removed.",
-	"comment_mentions": "Only the mentions of a comment that the comments shadow gives at the cut: " +
-		"the transaction that creates a comment writes its mentions, and no write changes them after it.",
+	"comment_mentions": "Only the mentions of a comment that the comments shadow gives at the cut, " +
+		"where added_at is null (written with the comment) or at or before the cut (added by an edit at or before it).",
 	"message_blocks": "Only the node and the id of the block that a reply names, which the reply's own row names, " +
 		"and the blocks of a message deleted at any time, whose blocks read removed with no text as the message reads deleted at the cut: " +
 		"the block index rewrites a message's blocks with no event, so an answer leaves out the text of every other block that a reply names, and whether it is removed.",
@@ -391,15 +441,18 @@ var CutReadTables = map[string]string{
 		"the transaction that stores a direct Send writes its key, and no write changes or deletes it after it.",
 	"document_blocks": "Only the nodes of a document whose newest version at the cut is its present newest version: " +
 		"a search at a cut leaves out the href of an ask hit whose typed block is in a document that changed after the cut.",
-	"document_block_texts": "Only the rows of the document's version at the cut, " +
-		"for a version that document_indexed_versions holds.",
-	"document_indexed_versions": "Only the rows of the document's version at the cut.",
+	"document_block_texts": "Only the newest text of each block at or before the document's version at the cut, " +
+		"where document_indexed_versions holds that version.",
+	"document_indexed_versions": "Only whether the document's version at the cut is indexed.",
 	"document_search":           "Only the documents whose newest version at the cut is their present newest version.",
 	"embeddings": "Only the windows of items that did not change after the cut, " +
 		"embedded at or before the cut.",
 	"graph_nodes": "Only a node's visibility, through the predicate refs.VisibleKind and refs.VisibleEnd bind: " +
 		"which nodes the acting person may see is read as it stands now, so an answer at a cut gives no node " +
 		"that person may not see today. The node and tuple store keeps no history of a node's visibility.",
+	"item_person_mentions": "Only current naming evidence, to decide which logins a limited member can see in the answer at a cut.",
+	"people":               "Only current membership status, for project authorization at the cut.",
+	"project_access":       "Only current project grants, for project authorization at the cut.",
 	"post_body_history": "Only the body that the first comment.edited, comment.deleted, message.edited or message.deleted event " +
 		"of the post after the cut replaced, for an event at or after the time schema_migrations records for 20261110224508: " +
 		"the row of the post, in edited_at and id order, after as many rows as the post has such events at the cut at or after that time. " +
@@ -411,4 +464,9 @@ var CutReadTables = map[string]string{
 		"as the version of the highest event_seq of those that started at or before the cut, the same version " +
 		"(api's searchAsOfVersionThen).",
 	"search_text_versions_spec": "Only through store.TextVersions.SQL(), for the rows of search_text_versions it names.",
+	"text_trees": "Only the tree of a text the read shapes, keyed by that text's sum, in the display mode it reads it in, " +
+		"at the display-tree version this build reads (api's displayTreeReader.storedTrees, through texttrees.Table.ReadKeys): " +
+		"a tree is a function of its text alone and no write changes the tree of a sum, so a tree is as true to the cut as its text, " +
+		"and an answer that leaves out a text it read as it stands now leaves out its tree with it (the block a reply names, " +
+		"api's replyBlocksAtTheCut).",
 }

@@ -26,13 +26,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -113,7 +115,7 @@ func (s *memorySessionStore) RevokeSessions(_ context.Context, login string) err
 }
 
 // memoryPeopleStore is auth.PeopleStore in memory. A sign-in under another subject than the one it
-// holds for the address ends the address's sessions in sessions, as store.PgPeopleStore does; a
+// holds for the address ends the address's sessions in sessions, as peoplestore.PgPeopleStore does; a
 // store with no sessions refuses such a sign-in. now stands in for the database's clock: it dates
 // each sign-in and confirmation, and Membership answers a confirmation's age by it. With no
 // clock provided, confirmations stay at one fixed moment.
@@ -323,7 +325,7 @@ func (r *signInRig) build(t *testing.T) {
 		t.Fatalf("build context: %v", err)
 	}
 	standInEventLog(ctx, 0)
-	handler, background := New(ctx)
+	handler, background := New(ctx, roles.All)
 	cleanupRouterBackground(t, background)
 	r.ctx, r.handler = ctx, handler
 }
@@ -350,7 +352,7 @@ func (r *signInRig) process(t *testing.T, keys auth.SigningKeys) http.Handler {
 	if err != nil {
 		t.Fatalf("build another process's context: %v", err)
 	}
-	handler, background := New(ctx)
+	handler, background := New(ctx, roles.All)
 	cleanupRouterBackground(t, background)
 	return handler
 }
@@ -405,6 +407,28 @@ func (r *signInRig) startOn(t *testing.T, handler http.Handler, keys auth.Signin
 		t.Fatalf("signed state %#v, want the authorization URL's state %q and nonce %q", signed, query.Get("state"), query.Get("nonce"))
 	}
 	return location, cookie
+}
+
+func TestAuthStartDrawsAStateAndANonceOfTwentyFourBytesEach(t *testing.T) {
+	t.Parallel()
+	rig := newSignInRig(t, "")
+	started := time.Now()
+	_, cookie := rig.start(t, "http://dispatch.test/auth/start")
+	signed, ok := verifyOAuthState(rig.ctx.SigningKey, cookie.Value, started)
+	if !ok {
+		t.Fatal("could not verify the signed state cookie")
+	}
+	for _, part := range []struct {
+		name, value string
+	}{{"state", signed.State}, {"nonce", signed.Nonce}} {
+		decoded, err := base64.RawURLEncoding.DecodeString(part.value)
+		if err != nil || len(decoded) != 24 {
+			t.Errorf("%s decodes to %d bytes (err %v), want 24 bytes of base64url", part.name, len(decoded), err)
+		}
+	}
+	if signed.State == signed.Nonce {
+		t.Error("state and nonce are equal, want separate draws")
+	}
 }
 
 // callbackOn delivers the issuer's redirect, code and state, to handler from a browser holding
@@ -491,19 +515,33 @@ func TestSignInNamesThePersonByTheirUsernameNotTheEmailClaim(t *testing.T) {
 
 // Someone the pool vouches for but who is not in the group is told so in the browser and named in
 // the log; they get neither a session nor a recorded sign-in.
+//
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
 func TestSignInRefusesSomeoneOutsideTheGroupWithPageAndLog(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
 	var logs logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logs, nil))
 
 	rig := newSignInRig(t, "")
-	response := rig.signIn(t, personClaims("other-group"))
+	const next = "/issues/CORE-1/asks/00000000-0000-4000-8000-000000000001?source=push%26email"
+	rig.issuer.SignInAs(personClaims("other-group"))
+	authURL, stateCookie := rig.start(t, "http://dispatch.test/auth/start?next="+url.QueryEscape(next))
+	code, state := rig.issuer.Authorize(t, authURL.String())
+	response := callbackOn(rig.handler, code, state, stateCookie)
 	if response.Code != http.StatusForbidden || !strings.HasPrefix(response.Header().Get("Content-Type"), "text/html") {
 		t.Fatalf("callback: status %d Content-Type %q, want 403 text/html", response.Code, response.Header().Get("Content-Type"))
 	}
 	body := response.Body.String()
-	if !strings.Contains(body, rigEmail+" is not in the group that may use Dispatch") || !strings.Contains(body, `href="/auth/start"`) {
-		t.Errorf("refusal page does not name the person and offer another sign-in: %s", body)
+	if !strings.Contains(body, rigEmail+" is not in the group that may use Dispatch") {
+		t.Errorf("refusal page does not name the person: %s", body)
+	}
+	_, afterAnchor, foundAnchor := strings.Cut(body, `<a href="`)
+	href, _, foundLabel := strings.Cut(afterAnchor, `">Sign in with a different account</a>`)
+	if !foundAnchor || !foundLabel {
+		t.Fatalf("refusal page has no retry link: %s", body)
+	}
+	retry, err := url.Parse(href)
+	if err != nil || retry.Path != "/auth/start" || retry.Query().Get("next") != next {
+		t.Fatalf("retry link = %q, want /auth/start with next=%q; parse error %v", href, next, err)
 	}
 	if sessionCookie(response) != nil {
 		t.Error("someone outside the group received a session cookie")
@@ -513,6 +551,14 @@ func TestSignInRefusesSomeoneOutsideTheGroupWithPageAndLog(t *testing.T) {
 	}
 	if logged := logs.String(); !strings.Contains(logged, "sign-in refused") || !strings.Contains(logged, rigEmail) {
 		t.Errorf("refusal was not logged with the person: %q", logged)
+	}
+
+	rig.issuer.SignInAs(personClaims(rigGroup))
+	authURL, stateCookie = rig.start(t, "http://dispatch.test"+href)
+	code, state = rig.issuer.Authorize(t, authURL.String())
+	allowed := callbackOn(rig.handler, code, state, stateCookie)
+	if allowed.Code != http.StatusFound || allowed.Header().Get("Location") != next {
+		t.Errorf("retry callback: status %d Location %q, want 302 to %q", allowed.Code, allowed.Header().Get("Location"), next)
 	}
 }
 
@@ -545,7 +591,7 @@ func TestSignInAgainstAnUndiscoveredIssuerAnswers503(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build the undiscovered process's context: %v", err)
 	}
-	undiscovered, background := New(ctx)
+	undiscovered, background := New(ctx, roles.All)
 	cleanupRouterBackground(t, background)
 
 	response := httptest.NewRecorder()
@@ -727,9 +773,9 @@ func TestDomainSignInAdmitsAVerifiedAccountOfTheDomain(t *testing.T) {
 // An account outside the domain, one whose email Google has not verified, and one with no email
 // each reach Dispatch's refusal page with their reason; none gets a session or a recorded sign-in,
 // and each refusal is logged with the email and hd.
+//
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault, through captureRouterLogs).
 func TestDomainSignInRefusesWithItsReasonOnThePageAndInTheLog(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault, through
-	// captureRouterLogs).
 	for _, tc := range []struct {
 		name   string
 		change func(claims map[string]any)
@@ -754,7 +800,7 @@ func TestDomainSignInRefusesWithItsReasonOnThePageAndInTheLog(t *testing.T) {
 			if response.Code != http.StatusForbidden || !strings.HasPrefix(response.Header().Get("Content-Type"), "text/html") {
 				t.Fatalf("callback: status %d Content-Type %q, want 403 text/html", response.Code, response.Header().Get("Content-Type"))
 			}
-			if body := response.Body.String(); !strings.Contains(body, tc.page) || !strings.Contains(body, `href="/auth/start"`) {
+			if body := response.Body.String(); !strings.Contains(body, tc.page) || !strings.Contains(body, `href="/auth/start?next=%2Fissues%2FCORE-1"`) {
 				t.Errorf("refusal page does not say %q and offer another sign-in: %s", tc.page, body)
 			}
 			if sessionCookie(response) != nil {
@@ -994,7 +1040,7 @@ func newTestRouterWith(t testing.TB, configure func(*AppContextOptions)) (http.H
 		t.Fatalf("build context: %v", err)
 	}
 	standInEventLog(ctx, 0)
-	handler, background := New(ctx)
+	handler, background := New(ctx, roles.All)
 	cleanupRouterBackground(t, background)
 	return handler, ctx
 }
@@ -1045,6 +1091,35 @@ func TestGitHubProxyServesPeopleOnlyAndOnlyReads(t *testing.T) {
 	}
 	if response := serve(http.MethodPost, "/api/github/graphql", "sami@d.example"); response.Code != http.StatusNotFound {
 		t.Errorf("POST /api/github/graphql: status %d, want 404 (the GraphQL proxy is gone)", response.Code)
+	}
+}
+
+// TestTheGitHubProxyRefusesARestrictedMember: the GitHub proxy answers a restricted member 403
+// RESTRICTED_MEMBER before it asks GitHub anything, and a full member on the same router is
+// served as before: with no App configured, 503.
+func TestTheGitHubProxyRefusesARestrictedMember(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	handler := storeRouter(t, database)
+	if _, err := database.Pool.Exec(t.Context(), `insert into people (email, member_kind) values ('outside@example.com', 'restricted'), ('inside@example.com', 'full')`); err != nil {
+		t.Fatalf("seed a restricted and a full member: %v", err)
+	}
+	read := func(person string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodGet, "http://dispatch.test/api/github/rest/repos/acme/web/pulls/1", nil)
+		request.Header.Set("X-Dispatch-User", person)
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		return response
+	}
+	var refusal struct {
+		Code string `json:"code"`
+	}
+	restricted := read("outside@example.com")
+	if err := json.Unmarshal(restricted.Body.Bytes(), &refusal); err != nil || restricted.Code != http.StatusForbidden || refusal.Code != "RESTRICTED_MEMBER" {
+		t.Errorf("a restricted member's GitHub read: status %d body %s, want 403 RESTRICTED_MEMBER", restricted.Code, restricted.Body.String())
+	}
+	if full := read("inside@example.com"); full.Code != http.StatusServiceUnavailable {
+		t.Errorf("a full member's GitHub read with no App: status %d body %s, want 503", full.Code, full.Body.String())
 	}
 }
 
@@ -1289,26 +1364,6 @@ func TestStaticHandlerServesSpaShellForUnknownRoute(t *testing.T) {
 	}
 	if response.Body.String() != "<!doctype html>" {
 		t.Fatalf("unknown route body: got %q, want dashboard shell", response.Body.String())
-	}
-}
-
-func TestStaticHandlerServesIndexAtRoot(t *testing.T) {
-	t.Parallel()
-	webDist := t.TempDir()
-	if err := os.WriteFile(filepath.Join(webDist, "index.html"), []byte("<!doctype html>"), 0o600); err != nil {
-		t.Fatalf("write dashboard index: %v", err)
-	}
-	handler, context := newTestRouter(t)
-	context.WebDistDir = webDist
-
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/", nil))
-
-	if response.Code != http.StatusOK {
-		t.Fatalf("root status: got %d, want %d; body=%s", response.Code, http.StatusOK, response.Body.String())
-	}
-	if response.Body.String() != "<!doctype html>" {
-		t.Fatalf("root body: got %q, want dashboard shell", response.Body.String())
 	}
 }
 
@@ -1596,6 +1651,7 @@ func TestStaticHandlerCacheControl(t *testing.T) {
 	for name, body := range map[string]string{
 		"index.html":              "<!doctype html>",
 		"favicon.svg":             "<svg/>",
+		"manifest.webmanifest":    `{"name":"Dispatch"}`,
 		"THIRD_PARTY_NOTICES.txt": "notices",
 		"assets/index-abc123.js":  "console.log(1)",
 		"assets/index-abc123.css": "body{}",
@@ -1623,6 +1679,7 @@ func TestStaticHandlerCacheControl(t *testing.T) {
 		{path: "/assets/index-abc123.css", status: http.StatusOK, cacheControl: assetCacheControl},
 		{path: "/assets/index-missing.js", status: http.StatusNotFound, cacheControl: ""},
 		{path: "/favicon.svg", status: http.StatusOK, cacheControl: ""},
+		{path: "/manifest.webmanifest", status: http.StatusOK, contentType: "application/manifest+json"},
 		{path: "/THIRD_PARTY_NOTICES.txt", status: http.StatusOK, cacheControl: "", contentType: "text/plain; charset=utf-8"},
 		{path: "/assets/agent-abc123.png", status: http.StatusOK, cacheControl: assetCacheControl, contentType: "image/png"},
 		{path: "/assets/inter-abc.woff2", status: http.StatusOK, cacheControl: assetCacheControl, contentType: "font/woff2"},
@@ -2307,7 +2364,7 @@ func TestAMethodAKnownPathDoesNotServeIsJSONNoRoute(t *testing.T) {
 	t.Parallel()
 	handler, _ := newTestRouter(t)
 	for _, method := range []string{http.MethodPost, http.MethodPatch, http.MethodDelete} {
-		path := "/api/v1/delivery/runs/7"
+		path := "/api/v1/projects/ACME/legion/board"
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, httptest.NewRequest(method, path, strings.NewReader(`{}`)))
 		if response.Code != http.StatusNotFound {
@@ -2483,7 +2540,7 @@ func cookieRouter(t *testing.T, serverURL string) (http.Handler, *http.Cookie, *
 	if err != nil {
 		t.Fatalf("parse session cookie: %v", err)
 	}
-	handler, background := New(ctx)
+	handler, background := New(ctx, roles.All)
 	cleanupRouterBackground(t, background)
 	return handler, cookie, people
 }
@@ -2568,7 +2625,7 @@ func TestIAPAuthenticatedUnsafeRequestsRequireSameOrigin(t *testing.T) {
 		People:     people,
 		Sessions:   &memorySessionStore{generations: map[string]int64{}},
 		Identity: identity.IAPIdentity{
-			Verifier: oidc.NewIAPVerifierOn(audience, oidc.NewKeysAt(keys.URL()+"/keys"), fake),
+			Verifier: oidc.NewIAPVerifierOn(audience, oidc.NewKeysAt(keys.URL()+"/keys", oidc.WithWaitArm(testwait.BoundArm(t))), fake),
 			Rule:     identity.DomainRule{Domain: "d.example"},
 			People:   people,
 		},
@@ -2580,7 +2637,7 @@ func TestIAPAuthenticatedUnsafeRequestsRequireSameOrigin(t *testing.T) {
 		t.Fatalf("build context: %v", err)
 	}
 	standInEventLog(ctx, 0)
-	handler, background := New(ctx)
+	handler, background := New(ctx, roles.All)
 	cleanupRouterBackground(t, background)
 	now := fake.Now()
 	assertion := keys.Mint(t, signing, map[string]any{

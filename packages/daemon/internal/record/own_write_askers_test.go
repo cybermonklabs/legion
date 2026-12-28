@@ -13,19 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The store keeps one write for each issue and reading (RecordOwnWriteAsker), and a row that stands
-// is answered as it stands and never written over, whatever asks after it: a second write of
-// another status or another asker, the same write under another operation, and the daemon's own
-// write of the same status under another writer all leave it, and the call answers it and that it
-// recorded nothing. The row holds no time, so nothing it holds can expire. Two writes are the same
-// write (OwnWriteAsker.SameWrite) where a caller asked both for the same status at the same reading
-// whatever their operations, and, for the daemon's own write, which no caller asked for, only under
-// one operation. TakeOwnWriteAsker, a real event of the issue at a sequence, deletes every row of the
-// issue below that sequence and answers the one of the highest reading, and leaves the issue's rows
-// at or above it and every row of another issue; taken again it answers none. DropOwnWriteAsker
-// deletes the one row of its reading and operation, and leaves a row of the reading under another
-// operation. A write at no reading, or with no operation, is refused.
 func TestOwnWriteAskersAreTakenByTheFirstFactPastTheirReading(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -110,11 +99,8 @@ func TestOwnWriteAskersAreTakenByTheFirstFactPastTheirReading(t *testing.T) {
 	})
 }
 
-// OwnWriteAskersBelow is every row of one issue at a reading below a sequence, lowest reading
-// first, each with the sequence its write landed at where it is known, and none of another issue
-// or at or above the sequence. OwnWriteAskerIssues is each issue that holds a row of a write a
-// caller asked for: an issue whose rows are all the daemon's own is not one.
 func TestOwnWriteAskersBelowASequenceAndTheIssuesThatHoldThem(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -146,13 +132,8 @@ func TestOwnWriteAskersBelowASequenceAndTheIssuesThatHoldThem(t *testing.T) {
 	})
 }
 
-// A write's record answers the row that holds its reading once its insert has ended, never a row
-// deleted while the insert waited: here one transaction replaces the reading's row, deleting it and
-// recording another write at that reading, while a third write's record waits on it. Once it
-// commits, the record answers the replacement, and that it recorded nothing. One statement that
-// inserts, or else reads the row that stood when it began, reads the deleted row here, since the
-// replacement commits after that read begins.
 func TestARecordOfAnOwnWriteAnswersTheRowThatReplacedTheOneItWaitedOn(t *testing.T) {
+	t.Parallel()
 	ctx := testwait.Context(t)
 	st := migratedStore(t)
 	records := NewStore()
@@ -200,8 +181,6 @@ func TestARecordOfAnOwnWriteAnswersTheRowThatReplacedTheOneItWaitedOn(t *testing
 	}
 }
 
-// dropBeforeRead is a transaction whose first read (a select) runs only after drop, a delete in a
-// transaction of its own that commits: so the row an insert of it yielded to is gone by that read.
 type dropBeforeRead struct {
 	pgx.Tx
 	drop    func()
@@ -216,12 +195,8 @@ func (tx *dropBeforeRead) QueryRow(ctx context.Context, sql string, args ...any)
 	return tx.Tx.QueryRow(ctx, sql, args...)
 }
 
-// A write's record whose insert yields to a row at its reading, and whose read of that row then
-// finds none, records its own row: the row was deleted between the insert and the read, so no row
-// holds the reading any more, and the insert is made again. Here the row is dropped, in a
-// transaction of its own that commits, just before the record reads it. A record that answered
-// that empty read, as the zero row or as an error, would record nothing.
 func TestARecordWhoseRowIsDeletedBeforeItsReadRecordsItsOwn(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

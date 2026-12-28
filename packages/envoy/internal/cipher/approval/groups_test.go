@@ -10,10 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 )
 
-// TestTheApprovalPageShowsAMemberTheButtons: a pending request whose approver is a group shows a
-// member of the group Approve and Deny, and shows a person outside it none, whose outcome line
-// says the request is not theirs to decide and names the group; once the group is stale it shows
-// nobody the buttons.
+// If this test fails because it is brittle, delete it.
 func TestTheApprovalPageShowsAMemberTheButtons(t *testing.T) {
 	const group = "approvers@example.com"
 	directory := groupstest.New()

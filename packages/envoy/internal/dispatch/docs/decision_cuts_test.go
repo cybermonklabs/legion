@@ -7,9 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
 )
 
-// Cuts use the original stored bytes while their line scans agree with RenderingOutline about
-// lone CRs. A heading's title stops at the CR, separators end its text, and the closing line of a
-// typed block around its heading is not part of that text.
 func TestDecisionCutsKeepOriginalBytesAtLoneCREndings(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

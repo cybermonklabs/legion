@@ -10,12 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-// The read of the issues' plans takes a step word that joins steps that run together with `+` as
-// each of its steps, each by its own role, in the word's order, which is what the fallback
-// timeline reads the order of a task's phases from (Issue.phaseLine). The plan here joins the
-// reviewer to the tester. The fault it catches is the word read whole, `reviewer+tester` as one
-// role (its control: readPlans with the word uncut, under which the steps read implementer,
-// reviewer+tester and acceptance).
 func TestTheReadOfAPlanTakesAJoinedStepWordAsItsSteps(t *testing.T) {
 	database := corpus(t)
 	ctx := t.Context()
@@ -25,7 +19,7 @@ func TestTheReadOfAPlanTakesAJoinedStepWordAsItsSteps(t *testing.T) {
 	}
 	defer tx.Rollback(ctx)
 	generation, source := int64(1), workflowstore.PlanSourceDefault
-	if _, err := workflowstore.PutPlan(ctx, tx, workflowstore.PlanWrite{ID: uuid.NewString(), Issue: "INFRA-2", Generation: &generation,
+	if _, _, err := workflowstore.PutPlan(ctx, tx, workflowstore.PlanWrite{ID: uuid.NewString(), Issue: "INFRA-2", Generation: &generation,
 		Source: &source, Tasks: []workflowstore.PlanTask{{ID: "default", Steps: []string{"implementer", "reviewer+tester", "acceptance:owner"}}}},
 		model.Actor{Kind: "session", ID: "legion-daemon:INFRA"}, after(0)); err != nil {
 		t.Fatalf("write the plan of INFRA-2: %v", err)

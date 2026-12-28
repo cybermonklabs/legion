@@ -1,3 +1,4 @@
+-- replaces: 20261206010000_priority_tuples_priority_members_exclusive.up.sql sha256:d60b0c518b211e23b19d02bcb8df98e487c5f063bba1b42e8ed341eac1257285
 -- 20261206010000_priority_tuples_priority_members_exclusive.up.sql — the immediate twin of
 -- `priority_tuples_priority_members` (20261203101733), whose recompute takes
 -- `priority_members_lock` exclusive, and `priority_members_mark_exclusive`, the function of every
@@ -18,16 +19,18 @@
 -- release before serves between two migrations, lets a commit raise a shared hold to exclusive or
 -- hold a session's title row while it waits for the lock. Until 20261206010100 defines
 -- `priority_members_lock_shared`, nothing reads the setting this twin writes. Why each rule is
--- needed is written once, in cmd/dispatch/README.md, "Database migrations", the paragraphs of
--- 20261206010100 to 20261206010103, of 20261206010000 and of the lock of priority_members.
+-- needed is owned by the lock commentary in
+-- 20261206010101_priority_members_fields_trigger.up.sql.
 --
--- Locks and pre-deploy census: every statement here is a `set`, `create function` or
--- `create trigger`, so the pre-deploy census exempts this migration from
--- `pgmigrate.CensusTableLimit` (catalog-only: no row of any existing table is read or rewritten).
+-- Locks: each statement is a `set`, `create function` or `create trigger`.
+-- No row of any existing table is read or rewritten.
 -- `create trigger` takes SHARE ROW EXCLUSIVE on `priority_tuples` (waits for writers only, never
 -- for readers), under a 500ms `lock_timeout` shorter than `deadlock_timeout`, and this migration
 -- locks no other existing table: a priority write locks `priority_tuples` and then `issues`, and an
 -- issue write `issues` and then `priority_tuples` (20261203101733 gives the rule).
+--
+-- replaces: 20261206010000_priority_tuples_priority_members_exclusive.up.sql sha256:bd6bbac3b07b91632de211e70cdccb90f02b4099c8d00514cc6425b4c02b88e9
+
 set local lock_timeout = '500ms';
 
 create or replace function priority_members_mark_exclusive() returns trigger language plpgsql as $$

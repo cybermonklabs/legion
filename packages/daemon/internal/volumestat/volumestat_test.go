@@ -6,11 +6,6 @@ import (
 	"testing"
 )
 
-// Read is one statfs on Linux and a refusal naming the platform anywhere else, so this case reads
-// whichever twin the binary was built with. On Linux it reads a real filesystem, the test's own
-// temporary directory, and holds the reading to what statfs can answer: a volume of some size,
-// with neither the used nor the available bytes more than it holds. repocache's
-// TestTheCacheReadsItsVolume holds the figures themselves to what `stat -f` prints.
 func TestReadAnswersOneReadingOfTheFilesystemItIsGiven(t *testing.T) {
 	dir := t.TempDir()
 	reading, err := Read(dir)

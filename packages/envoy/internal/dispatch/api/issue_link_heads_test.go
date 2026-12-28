@@ -10,14 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// An issue write that adds or removes a link to a pull request's URL leaves that pull request's
-// head row unread, so the delivery reconcile's next pass reads it once and the link reaches the
-// pull request's attribution, whose first source it is (delivery.Attributor.LeaveLinkedHeadsUnread).
-// No GitHub event reports a link, and the reconcile reads no open row a read has stamped. A write
-// that keeps the link, and one that leaves the links alone, leaves the row read.
-//
-// The negative control is the patch without that write: the row stays read after the link is
-// added.
 func TestAnIssueLinkChangeLeavesThePullRequestsHeadUnread(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

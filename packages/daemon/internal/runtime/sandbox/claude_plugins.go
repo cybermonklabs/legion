@@ -1,14 +1,5 @@
 package sandbox
 
-// claudePluginSelector runs in the worker after install and setup. Its positional
-// words are root, current marker, legacy marker, current argc, current argv, legacy
-// argv. Only an absent current marker permits legacy selection; a damaged path or
-// unreadable marker fails before the bridge. No manifest content is interpreted.
-//
-// The directory walk distinguishes absence from an inaccessible path, including
-// dangling or looping symlinks. Regular-file checks precede opens so FIFOs cannot
-// block the launch. All selection uses shell builtins, leaves stdout to the bridge,
-// and ends in exec so the shim's child is the bridge, not a persistent shell.
 const claudePluginSelector = `set -eu
 root=$1
 current=$2

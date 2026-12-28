@@ -26,11 +26,6 @@ func mustTestKey(t *testing.T) *ecdsa.PrivateKey {
 	return key
 }
 
-// decodeCompactJWSRaw splits a compact JWS on "." and base64url-decodes the header and payload
-// into generic maps, exactly as a golden-claims test must: no library re-verification, just the
-// wire bytes a broker (or an attacker) would see. It reports errors rather than failing a test
-// directly so it is safe to call from an HTTP handler goroutine (fakeBroker in client_test.go),
-// where testing.T.Fatal is not.
 func decodeCompactJWSRaw(compact string) (header, payload map[string]any, err error) {
 	parts := strings.Split(compact, ".")
 	if len(parts) != 3 {
@@ -56,8 +51,6 @@ func decodeCompactJWSRaw(compact string) (header, payload map[string]any, err er
 	return header, payload, nil
 }
 
-// decodeCompactJWS is decodeCompactJWSRaw for the main test goroutine, where failing the test
-// outright on a malformed JWS is the right behavior.
 func decodeCompactJWS(t *testing.T, compact string) (header, payload map[string]any) {
 	t.Helper()
 	header, payload, err := decodeCompactJWSRaw(compact)
@@ -76,9 +69,6 @@ func sortedKeys(m map[string]any) []string {
 	return out
 }
 
-// thumbprintOfJWKForTest recomputes RFC 7638 over a JWK decoded from a generic map (as a broker
-// would receive it), so TestSignRequestObjectIssuerIsTheKeysThumbprint never trusts jws.go's own
-// notion of "thumbprint" — it recomputes independently from the raw wire header.
 func thumbprintOfJWKForTest(m map[string]any) (string, error) {
 	raw, err := json.Marshal(m)
 	if err != nil {
@@ -114,9 +104,6 @@ func TestSignRequestObjectHeaderAndClaims(t *testing.T) {
 		t.Fatalf("header has no embedded jwk: %+v", header)
 	}
 
-	// No person approves the daemon's token login, so login_hint is absent; reason is always empty
-	// and so, mirroring envoy's omitempty requestClaims, is absent too — pinning that no extra or
-	// misnamed claim leaks onto the login's request object.
 	want := []string{"aud", "authorization_details", "exp", "iat", "iss", "jti"}
 	if got := sortedKeys(payload); !reflect.DeepEqual(got, want) {
 		t.Fatalf("payload claim names = %v, want %v", got, want)
@@ -158,8 +145,6 @@ func TestSignRequestObjectHeaderAndClaims(t *testing.T) {
 	}
 }
 
-// TestSignRequestObjectIssuerIsTheKeysThumbprint pins that iss is exactly the embedded key's
-// RFC 7638 thumbprint (the value a broker recomputes and compares), not an arbitrary identifier.
 func TestSignRequestObjectIssuerIsTheKeysThumbprint(t *testing.T) {
 	key := mustTestKey(t)
 	compact, err := signRequestObject(key, "https://secrets.test", "host", time.Now())
@@ -180,9 +165,6 @@ func TestSignRequestObjectIssuerIsTheKeysThumbprint(t *testing.T) {
 	}
 }
 
-// TestSignLauncherProofHeaderAndClaims pins the launcher proof's wire shape: typ
-// "agent-secrets-proof+jwt", claim names exactly jti/iat/htm/htu/lid (eid never present — a
-// launcher proof always authenticates directly by lid, never through an enrollment).
 func TestSignLauncherProofHeaderAndClaims(t *testing.T) {
 	key := mustTestKey(t)
 	now := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)

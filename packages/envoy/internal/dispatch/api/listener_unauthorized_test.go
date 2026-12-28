@@ -9,13 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// A listener that refuses Dispatch's credential (a bad or rotated token) answers 401 to every
-// request. That is the listener's answer, not a take-over: no successor will accept the same
-// token a few seconds later, so the send settles failed on its first try instead of retrying the
-// registry read for the whole take-over window. Dispatch here presents its identity token, which
-// its client reads once more and presents again after a 401, as the kubelet may have rotated it
-// (envoy.Client.do): one try, two requests. The take-over wait asks the registry again, so the two
-// requests are the whole of what the send did, and no clock is read.
 func TestAListenerRefusingTheTokenSettlesTheSendAtOnce(t *testing.T) {
 	t.Parallel()
 	listener := startTakeOverListener(t)

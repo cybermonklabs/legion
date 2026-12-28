@@ -18,44 +18,31 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// The reasons a role started in a kept pod is not told an overlay entry, as told words them.
 const (
 	addedSinceReason = "no mount of the pod holds it, while the configuration mounts it"
 	unseenReason     = "the daemon cannot see it and the pod's record does not hold it"
 )
 
-// noItemReason is the reason an entry the held test answers absent is left out: the volume of the
-// kept pod that holds the path projects nothing there.
 func noItemReason(volume string) string { return "volume " + volume + " projects no item at it" }
 
-// heldCase is one entry a kept pod's template is asked about: the answer the held test gives it
-// (overlayHolding), and what told then decides with a record of the pod holding the entry
-// (recorded) and without one (unrecorded), each "" where the entry is told and the reason it is
-// left out otherwise.
 type heldCase struct {
 	file                 string
 	want                 overlayAnswer
 	recorded, unrecorded string
 }
 
-// heldAt is an entry the kept pod surely holds under its volume: told with a record or without.
 func heldAt(file, volume string) heldCase {
 	return heldCase{file: file, want: overlayAnswer{hold: overlayHeld, volume: volume}}
 }
 
-// absentAt is an entry the kept pod's volume surely does not hold: left out with a record or without.
 func absentAt(file, volume string) heldCase {
 	return heldCase{file, overlayAnswer{hold: overlayAbsent, volume: volume}, noItemReason(volume), noItemReason(volume)}
 }
 
-// unseenAt is an entry under a mount of the kept pod whose template cannot say whether the file is
-// there: told only where the pod's record holds it.
 func unseenAt(file, volume string) heldCase {
 	return heldCase{file, overlayAnswer{hold: overlayUnseen, volume: volume}, "", unseenReason}
 }
 
-// keptIssuePod is a kept issue pod's template: its one container, named as an issue role's
-// (podContainer), mounting mounts, over volumes.
 func keptIssuePod(mounts []corev1.VolumeMount, volumes ...corev1.Volume) corev1.PodSpec {
 	return corev1.PodSpec{
 		Containers: []corev1.Container{{Name: podContainer(claim.RoleTester), VolumeMounts: mounts}},
@@ -63,8 +50,6 @@ func keptIssuePod(mounts []corev1.VolumeMount, volumes ...corev1.Volume) corev1.
 	}
 }
 
-// checkHeld asks r's held test about c.file in pod, read as a role reads it (roleMounts), and
-// checks both the answer and what a role is told of the entry with a record and without.
 func checkHeld(t *testing.T, row string, r *Runtime, pod corev1.PodSpec, c heldCase) {
 	t.Helper()
 	seen, ok := roleMounts(pod, claim.RoleTester)
@@ -78,8 +63,6 @@ func checkHeld(t *testing.T, row string, r *Runtime, pod corev1.PodSpec, c heldC
 	checkTold(t, row, c.file, got, c.recorded, c.unrecorded)
 }
 
-// checkTold checks what a role is told of the entry file the held test answered answer for, with a
-// record of the pod holding it (recorded) and without one (unrecorded), "" meaning told.
 func checkTold(t *testing.T, row, file string, answer overlayAnswer, recorded, unrecorded string) {
 	t.Helper()
 	for _, c := range []struct {
@@ -93,7 +76,6 @@ func checkTold(t *testing.T, row, file string, answer overlayAnswer, recorded, u
 	}
 }
 
-// toldName names what told decided: "told", or "left out" with its reason.
 func toldName(told bool, why string) string {
 	if told && why == "" {
 		return "told"
@@ -104,7 +86,6 @@ func toldName(told bool, why string) string {
 	return "left out, " + why
 }
 
-// describeAnswer names every field of the held test's answer.
 func describeAnswer(a overlayAnswer) string {
 	hold := map[overlayHold]string{
 		overlayHeld: "held", overlayAbsent: "absent", overlayUnseen: "unseen",
@@ -170,10 +151,6 @@ func fileMount(volume, at, subPath string) corev1.VolumeMount {
 	return corev1.VolumeMount{Name: volume, MountPath: at, SubPath: subPath, ReadOnly: true}
 }
 
-// acmeConfiguration is the operator's runtime.kubernetes.pod the rows are read under: a ConfigMap
-// directory at /etc/acme, which mounts every entry of the rows but the image's file, and the
-// overlays directory at /etc/acme/overlays, whose configured items list new.yml, which no kept
-// template of the rows lists.
 func acmeConfiguration() Pod {
 	return Pod{
 		Volumes: []corev1.Volume{
@@ -184,13 +161,6 @@ func acmeConfiguration() Pod {
 	}
 }
 
-// A kept pod's held test reads the pod's own stored template, and nothing else, to say whether the
-// pod holds a file at an overlay entry: the deepest mount at or above the entry, as the kernel
-// resolves the path, decides, and the volume that mount names answers by its kind, its items, its
-// optional flag and the shape of the mount. The configuration is read only to tell a file of the
-// image from an entry mounted since the pod was made; no configured volume, item or subPath, and
-// no object the API server holds, moves an answer. Each row checks the answer and what a role
-// started in the pod is told of the entry, with a record of the pod holding it and without one.
 func TestAKeptPodsHeldTestReadsItsOwnTemplate(t *testing.T) {
 	t.Parallel()
 	r := runtimeWithOptions(t, func(o *Options) { o.Pod = acmeConfiguration() })
@@ -240,8 +210,6 @@ func TestAKeptPodsHeldTestReadsItsOwnTemplate(t *testing.T) {
 			absentAt("/etc/acme/overlays/roles", "overlays"),
 			absentAt("/etc/acme/secrets/other.yml", "secret-overlays"),
 		}},
-		// The configured overlays volume lists new.yml (acmeConfiguration); the kept template's
-		// does not, and the template is what the pod holds.
 		{"k5-directory-no-item", []corev1.VolumeMount{dirMount("overlays", "/etc/acme/overlays")}, []corev1.Volume{
 			configMapVolume("overlays", "acme-2", false, item("tester.yml", "tester.yml")),
 		}, []heldCase{absentAt("/etc/acme/overlays/new.yml", "overlays")}},
@@ -463,9 +431,6 @@ func TestAKeptPodsHeldTestReadsItsOwnTemplate(t *testing.T) {
 		})
 	}
 
-	// An optional ConfigMap's key may be missing from the object, and the held test reads no
-	// object: the answer is the same unseen whether the ConfigMap holds the key or not, and the
-	// runtime asks the API server for no ConfigMap to give it.
 	optionalKey := func(t *testing.T, row string, data map[string]string) {
 		object := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "acme-1", Namespace: testNamespace}, Data: data}
 		g := newRig(t, []k8sruntime.Object{object}, withOptions(func(o *Options) { o.Pod = acmeConfiguration() }))
@@ -486,19 +451,14 @@ func TestAKeptPodsHeldTestReadsItsOwnTemplate(t *testing.T) {
 		optionalKey(t, "k6-optional-key-absent", map[string]string{"other.yml": "acme: true\n"})
 	})
 
-	// Every kind of volume a Kubernetes library declares answers by the list in volumeHolds' doc
-	// under a directory mount above the entry, built with nothing set but its kind. A kind the map
-	// lacks — one a later library adds — fails here by name, so the list in volumeHolds' doc is
-	// read for it before it reaches a kept pod, and the code answers such a kind unseen meanwhile,
-	// as it answers a volume of no kind at all.
 	t.Run("every-volume-source", func(t *testing.T) {
 		want := map[string]overlayHold{
-			"HostPath":              overlayUnseen, // a hostPath of no type set
+			"HostPath":              overlayUnseen,
 			"EmptyDir":              overlayUnseen,
 			"GCEPersistentDisk":     overlayUnseen,
 			"AWSElasticBlockStore":  overlayUnseen,
 			"GitRepo":               overlayUnseen,
-			"Secret":                overlayUnseen, // no items
+			"Secret":                overlayUnseen,
 			"NFS":                   overlayUnseen,
 			"ISCSI":                 overlayUnseen,
 			"Glusterfs":             overlayUnseen,
@@ -508,15 +468,15 @@ func TestAKeptPodsHeldTestReadsItsOwnTemplate(t *testing.T) {
 			"Cinder":                overlayUnseen,
 			"CephFS":                overlayUnseen,
 			"Flocker":               overlayUnseen,
-			"DownwardAPI":           overlayUnseen, // no item at the path
+			"DownwardAPI":           overlayUnseen,
 			"FC":                    overlayUnseen,
 			"AzureFile":             overlayUnseen,
-			"ConfigMap":             overlayUnseen, // no items
+			"ConfigMap":             overlayUnseen,
 			"VsphereVolume":         overlayUnseen,
 			"Quobyte":               overlayUnseen,
 			"AzureDisk":             overlayUnseen,
 			"PhotonPersistentDisk":  overlayUnseen,
-			"Projected":             overlayAbsent, // no source writes the path
+			"Projected":             overlayAbsent,
 			"PortworxVolume":        overlayUnseen,
 			"ScaleIO":               overlayUnseen,
 			"StorageOS":             overlayUnseen,
@@ -551,9 +511,6 @@ func TestAKeptPodsHeldTestReadsItsOwnTemplate(t *testing.T) {
 		checkHeld(t, "every-volume-source of no kind", r, keptIssuePod(mounts, corev1.Volume{Name: "volume"}), unseenAt(file, "volume"))
 	})
 
-	// The configured volume of the same name may list other items, fill from another ConfigMap and
-	// mount by another subPath; the kept pod holds what its template mounts, so the answer stays
-	// held.
 	t.Run("changed-configuration", func(t *testing.T) {
 		changed := runtimeWithOptions(t, func(o *Options) {
 			o.Pod = Pod{
@@ -578,9 +535,6 @@ func TestAKeptPodsHeldTestReadsItsOwnTemplate(t *testing.T) {
 		checkHeld(t, "changed-configuration k5", changed, pod, heldAt("/etc/acme/directory/roles/role.yml", "directory"))
 	})
 
-	// The deepest mount at or above the entry decides, in whichever order the container lists its
-	// mounts; a mount below the entry, or one whose path only begins with the entry's, does not
-	// count; and a mount under HomeMountsDir is read at the home path a role sees it at.
 	t.Run("deepest-mount", func(t *testing.T) {
 		outer := dirMount("outer", "/etc/acme/outer")
 		inner := fileMount("inner", "/etc/acme/outer/role.yml", "role.yml")
@@ -605,11 +559,6 @@ func TestAKeptPodsHeldTestReadsItsOwnTemplate(t *testing.T) {
 		checkHeld(t, "deepest-mount under HomeMountsDir", r, home, heldAt(ompAgentDir+"/models.yml", "operator-config"))
 	})
 
-	// A kept issue pod's template as a deployment stored it, its names made neutral: every
-	// overlay it mounts by subPath under /etc/legion-operator is held, and so are the two the
-	// home holds in the role's view and the transcript store's token. An overlay the
-	// configuration mounts since, which the template does not, is an entry mounted since the pod
-	// was made, told only from a record.
 	t.Run("captured-infra-template", func(t *testing.T) {
 		raw, err := os.ReadFile(filepath.Join("testdata", "kept-template.json"))
 		if err != nil {
@@ -647,8 +596,6 @@ func TestAKeptPodsHeldTestReadsItsOwnTemplate(t *testing.T) {
 		}
 	})
 
-	// told's table over every answer the held test gives, with a record of the pod holding the
-	// entry and without one.
 	t.Run("told-rule", func(t *testing.T) {
 		for _, tc := range []struct {
 			name                 string
@@ -665,10 +612,6 @@ func TestAKeptPodsHeldTestReadsItsOwnTemplate(t *testing.T) {
 		}
 	})
 
-	// An arm's file under a ConfigMap volume that lists no items is one the template cannot show.
-	// A launch that keeps the pod tells it where the pod's record lists it among the arms' files,
-	// the files the pod was made to hold, and carries the arm; it leaves the file out of a pod
-	// with no record, naming the key the operator wrote it under, and carries no arm.
 	t.Run("arm-file-no-items", func(t *testing.T) {
 		const (
 			armFile = "/etc/acme/arm.yml"

@@ -1,15 +1,9 @@
-// How many kept role copies ended telling no one: envoy_role_kept_expired_unaccounted_total.
-
 package main
 
 import "testing"
 
-// hourExpiredUnaccounted is the harness's name for the listener's
-// envoy_role_kept_expired_unaccounted_total (unaccountedRig).
 const hourExpiredUnaccounted = "test_role_kept_expired_unaccounted"
 
-// unaccountedRig is an hourRig whose listeners count the copies that end telling no one on
-// hourExpiredUnaccounted, as main.go registers envoy_role_kept_expired_unaccounted_total.
 func unaccountedRig(t *testing.T) *hourRig {
 	t.Helper()
 	rig := newHourRig(t)
@@ -20,17 +14,10 @@ func unaccountedRig(t *testing.T) *hourRig {
 	return rig
 }
 
-// The counter counts one for each kept copy whose end tells no one, a copy the listener kept that
-// names no source session, whether the walk drops it at the end of its hour or inside it for a
-// delivery mode the role's live holder does not take, and nothing for a copy whose end its sender
-// or Dispatch is told of, or an outbox copy. Each row ends its copies on a rig of its own, since
-// the counter has no label to tell lanes apart. A no-increment row passes for a counter that never
-// counts, so the +1 rows are the ones a listener that ends the copy without counting it fails.
 func TestAKeptCopyThatEndsTellingNoOneIsCounted(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name string
-		// line is the line of the end: the drop line at the hour, or the delivery mode line.
 		line string
 		drop func(rig *hourRig, role string, untold bool) []laneCopy
 	}{

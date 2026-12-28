@@ -3,8 +3,8 @@
   "architect": {
     "legion": [
       "legion-fast-feedback",
+      "legion-goal-check",
       "legion-plan-review",
-      "legion-pr-state",
       "legion-stalled-work"
     ],
     "superpowers": [
@@ -28,7 +28,7 @@
     "compound-engineering": ["ce-doc-review"]
   },
   "implementer": {
-    "legion": ["legion-fast-feedback", "legion-pr-state", "legion-retro"],
+    "legion": ["legion-fast-feedback", "legion-retro"],
     "superpowers": [
       "dispatching-parallel-agents",
       "executing-plans",
@@ -42,7 +42,7 @@
     "compound-engineering": ["ce-simplify-code"]
   },
   "tester": {
-    "legion": ["legion-fast-feedback", "legion-pr-state"],
+    "legion": ["legion-fast-feedback"],
     "superpowers": [
       "systematic-debugging",
       "test-driven-development",
@@ -51,12 +51,12 @@
     "compound-engineering": ["ce-dogfood"]
   },
   "reviewer": {
-    "legion": ["legion-pr-state"],
+    "legion": [],
     "superpowers": ["requesting-code-review", "verification-before-completion", "writing-skills"],
     "compound-engineering": []
   },
   "merger": {
-    "legion": ["legion-pr-state"],
+    "legion": [],
     "superpowers": ["verification-before-completion"],
     "compound-engineering": []
   },

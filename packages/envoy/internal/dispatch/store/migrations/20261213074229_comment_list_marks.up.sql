@@ -1,4 +1,6 @@
 -- 20261213074229_comment_list_marks.up.sql
+-- replaces: 20261213074229_comment_list_marks.up.sql sha256:fb60de8785ce74bb87c05b0b24bf54233ab143c64ac2a89b23f231b58b8114f2
+-- replaces: 20261213074229_comment_list_marks.up.sql sha256:17dec6245a16056c8707b5f221b9258e70176a7068856eb7a375e3c687bc06b1
 --
 -- A comment list's watermark (20261106020619) says that its list changed, not which comments did,
 -- so every read after a change builds the whole list again: on an issue of three thousand
@@ -27,6 +29,12 @@
 -- checks a session for a deadlock once, deadlock_timeout (1 s by default) after it starts to
 -- wait. Half a second makes this migration give up first instead, with 55P03, applying nothing;
 -- the write commits, and the runner tries the migration again.
+--
+-- PostgreSQL does not disable the five marking and guard triggers (ENABLE ALWAYS below) on a
+-- logical replication subscriber: its apply worker writes under session_replication_role =
+-- replica, so they fire on the rows it applies, beside the watermarks and marks the publisher
+-- sends with them. An operator who subscribes a database to this one disables the five triggers
+-- on the subscriber before it applies changes.
 set local lock_timeout = '500ms';
 
 create table comment_list_marks (

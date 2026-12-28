@@ -1,7 +1,5 @@
 package workspace
 
-//ci:reads packages/contracts/fixtures/daemon-api/task-dirs.json TestTheTaskDirFixture reads the task directory answers checked by both plugins
-
 import (
 	"flag"
 	"path/filepath"
@@ -21,8 +19,6 @@ type taskDirCase struct {
 	Refused   bool   `json:"refused,omitempty"`
 }
 
-// TestTheTaskDirFixture keeps the plugins' directory derivation tied to TaskDir,
-// which derives task working copies from the issue's own working copy.
 func TestTheTaskDirFixture(t *testing.T) {
 	t.Parallel()
 	const workspace = "/state/workspaces/acme/widgets/widgets-42"

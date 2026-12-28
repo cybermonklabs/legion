@@ -15,11 +15,12 @@ the image carries the client and no credential for it ([Worker image](worker-ima
 Three answers tell a role which deployment it is in, and they are the gate for everything below:
 
 ```sh
-kubectl -n <namespace> auth can-i create jobs      # may this role start a workload at all
-kubectl -n <namespace> auth can-i create services  # may it give one a name on the network
-kubectl -n <namespace> auth can-i get services     # `kubectl apply` reads the live object before it creates one
+KUBECONFIG=/dev/null kubectl -n <namespace> auth can-i create jobs      # may this role start a workload at all
+KUBECONFIG=/dev/null kubectl -n <namespace> auth can-i create services  # may it give one a name on the network
+KUBECONFIG=/dev/null kubectl -n <namespace> auth can-i get services     # `kubectl apply` reads the live object before it creates one
 ```
 
+`KUBECONFIG=/dev/null` makes `kubectl` use the pod's own cluster and credential, whatever kubeconfig the pod has.
 The third is not a duplicate of the second.
 The sequence writes its Service with `kubectl apply`, which is client-side by default and reads the object it is about to create before it creates it, so a role that may create a Service but not read one gets `Error from server (Forbidden): error
 when retrieving current configuration of: … cannot get resource "services"` and never reaches the create.
@@ -29,7 +30,7 @@ this section publishes no second form for that case, and no deployment answering
 — in this one, before dispatch://INFRA-206's declarations were applied, both Service answers were `no`.
 
 None of the three is the answer a role with no credential gets.
-The image ships no kubeconfig and sets no `KUBECONFIG`, so without a projected token `kubectl` builds no in-cluster configuration at all:
+Without a projected token, `kubectl` builds no in-cluster configuration at all:
 it falls back to `localhost:8080` and **exits 1**, its last line `The
 connection to the server localhost:8080 was refused - did you specify the right host or port?` (measured from a role container with the in-cluster environment removed).
 That is as conclusive as `no` — nothing in this section applies, and a tool the work needs on the issue's own files arrives the way it already does, below.
@@ -43,7 +44,7 @@ Measured on 2026-10-25 with a Service step the namespace's admission refused
 — the trap deleted the Job within six seconds of its submission, while its pod was still `Pending`, and nothing of it was left.
 A role whose shell went away before the trap ran removes it with the recovery line under the sequence.
 
-`<namespace>` is the namespace the workload runs in, and each command names it because a pod's `kubectl` has no kubeconfig and takes its default namespace from the pod instead:
+`<namespace>` is the namespace the workload runs in, and each command names it because in-cluster `kubectl` takes its default namespace from the pod:
 `POD_NAMESPACE` when that is set, else the `namespace` file the projected credential carries (`/var/run/secrets/kubernetes.io/serviceaccount/namespace`), else `default`.
 Without `-n`, the gate answers for whatever namespace the pod's projection names, which a role cannot see from this page and cannot assume is the workload's.
 In a pod projected as this deployment projects one, that file names the workload's namespace, so the form without `-n` answers as `-n <namespace>` does, which is why it reads as working;
@@ -83,7 +84,7 @@ the last is enforced by nothing, which is why it is marked where it stands:
   It is why the check is the step after the wait rather than the last.
   A role that sees it compares the labels on **the workload's** pod, which the sequence's trap prints before it deletes anything (`--show-labels`;
   a pod of this namespace — a role may not read its own, in the namespace Legion's pods run in), with the deployment's declaration
-  — not the Service's endpoints, which this identity may not read (`kubectl auth
+  — not the Service's endpoints, which this identity may not read (`KUBECONFIG=/dev/null kubectl auth
   can-i get endpoints` answers `no`).
   The label's name is in that declaration, with the compute class, the storage class and the namespace; a role reads it there rather than here.
 
@@ -123,6 +124,7 @@ The three lines in angle brackets are the only ones a role fills in: the issue k
 sequence=$(mktemp "${TMPDIR:-/tmp}/sequence.XXXXXX")              # not the checkout: see above
 cat > "$sequence" <<'SEQUENCE'
 set -euo pipefail
+export KUBECONFIG=/dev/null                    # the pod's own cluster
 echo "sequence: process $$; a deliberate stop is: kill -TERM -- -$$"
 workload=""                                    # the Job's create sets it; the trap reads it
 run=$(python3 -c 'import secrets; print(secrets.token_hex(4))')
@@ -198,10 +200,14 @@ spec:
             - { name: POSTGRES_PASSWORD, value: "$password" }
           resources:
             requests: { cpu: "4", memory: 8Gi }      # the largest container asks at least 4 CPU
-          volumeMounts: [{ name: data, mountPath: /var/lib/postgresql }]
+          volumeMounts:
+            - { name: data, mountPath: /var/lib/postgresql }
+            - { name: shm, mountPath: /dev/shm }
       volumes:
         - name: data
           emptyDir: {}                    # dies with the pod, by design
+        - name: shm
+          emptyDir: { medium: Memory, sizeLimit: 1Gi }
 YAML
 created=$(kubectl create -o jsonpath='{.metadata.name} {.metadata.uid}' -f "$dir/job.yaml")
 workload=${created% *} uid=${created#* }       # the name it was given, and what the Service must name
@@ -288,7 +294,7 @@ No run measured that case, and none rules it out.
 The trap's own listing shows such a Job only if the server stored it before that listing, and prints `No resources found` if later, so an empty listing there does not show that no such Job exists;
 the block's closing comment names this case among those the trap can miss.
 Such a Job would run until the 3600 s deadline it and its pod carry, holding the four processors it requested.
-So after every run whose trap printed `cleanup: no Job name was read`, list `kubectl get jobs -l sequence-run=<the printed value>` once more after the sequence has ended, and remove any Job it lists with `kubectl delete job -l sequence-run=<the printed value> --cascade=foreground`, the recovery that removed a Job a `SIGKILL` left before its name was printed, measured on 2026-10-25.
+So after every run whose trap printed `cleanup: no Job name was read`, list `KUBECONFIG=/dev/null kubectl get jobs -l sequence-run=<the printed value>` once more after the sequence has ended, and remove any Job it lists with `KUBECONFIG=/dev/null kubectl delete job -l sequence-run=<the printed value> --cascade=foreground`, the recovery that removed a Job a `SIGKILL` left before its name was printed, measured on 2026-10-25.
 No wait was measured either: how long after its client is gone the server can still store a create is not known, so an empty listing shows only that no such Job was stored by the time the listing ran.
 Another run's Job carries a value drawn for that run, so neither command touches it.
 No Service exists on that path: the sequence applies its Service only once it has read the name.
@@ -329,17 +335,17 @@ The Job's two deadlines bound what such a run leaves, and a role that stopped th
 — or that ran the sequence in its tool's foreground and saw the call time out — removes it with the name the sequence printed once its Job was created:
 
 ```sh
-kubectl delete job <the printed workload name> --cascade=foreground
-kubectl wait --for=delete service/<the printed workload name> --timeout=60s
+KUBECONFIG=/dev/null kubectl delete job <the printed workload name> --cascade=foreground
+KUBECONFIG=/dev/null kubectl wait --for=delete service/<the printed workload name> --timeout=60s
 ```
 
-A role that lost the name lists the Jobs with `kubectl get jobs`.
+A role that lost the name lists the Jobs with `KUBECONFIG=/dev/null kubectl get jobs`.
 Its issue's start with its issue key, and so do its sibling roles', so it deletes only the one it started.
 A run can leave a Job with no name printed:
 a `SIGKILL` or the role's pod going away before the name printed;
 a label delete that failed, printing `cleanup: the Job's delete failed`;
 and a stop or failed connection whose create the server stored only after the trap's label delete had listed the Jobs (above).
-Each printed its label first, and `kubectl delete job -l sequence-run=<the printed value> --cascade=foreground` removes that Job once the server has stored it, as it removed the one a `SIGKILL` left on 2026-10-25; it had no Service yet.
+Each printed its label first, and `KUBECONFIG=/dev/null kubectl delete job -l sequence-run=<the printed value> --cascade=foreground` removes that Job once the server has stored it, as it removed the one a `SIGKILL` left on 2026-10-25; it had no Service yet.
 
 That check is `python3`, which the image carries, because **the role container had no client for any of these servers** when it was written ([Worker image](worker-image.md#worker-image)), a role may not `exec` into the workload's pod, and installing one in its own pod is the withheld `operator-setup` capability.
 The first of those three reasons has since changed, and only the first:
@@ -372,7 +378,7 @@ When the minute runs out, the check prints the class of its last attempt alone, 
 Speaking the protocol is a client library onto the issue's own disk, the way every other tool that works from the checkout arrives (below), run from the checkout against that same address, or, on a digest that carries them, one of the image's five clients
 — never a binary a role installs into its pod itself.
 The trap's listing asks for the Service by name as well as the Job and its pod, because the grant that admits a Service also lets this identity get, list and watch one, so the listing is what shows the Service went with its Job.
-The Service's endpoints are still out of reach (`kubectl auth can-i get endpoints` answers `no`, and so does the same question of `endpointslices`), which is why the bullet above compares the workload pod's labels rather than the Service's endpoints.
+The Service's endpoints are still out of reach (`KUBECONFIG=/dev/null kubectl auth can-i get endpoints` answers `no`, and so does the same question of `endpointslices`), which is why the bullet above compares the workload pod's labels rather than the Service's endpoints.
 
 **What of this has been run, where, and when.**
 This section is written from commands executed in the deployment it describes, and that deployment's grants change under it:

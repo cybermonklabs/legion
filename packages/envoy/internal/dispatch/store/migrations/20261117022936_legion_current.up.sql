@@ -40,10 +40,11 @@
 -- observations reads the same newest rows from this table as from the history.
 --
 -- A new table and a trigger on one 20261103170923 created in this same release, which no earlier
--- release names: nothing existing is refused or rewritten, and the census answers 0. The foreign
+-- release names: nothing existing is refused or rewritten. The foreign
 -- key holds projects in SHARE ROW EXCLUSIVE until the migration commits, the fill included. The
 -- identifier is the UTC moment this was written, as `migrationid` requires of every migration past
 -- the numbered series.
+-- replaces: 20261117022936_legion_current.up.sql sha256:3200ab27c6e18479c511c2b22b95e8c9572ee64eb7617a2243b304091b2eac7b
 create table legion_current (
   project text not null references projects(key) on delete cascade,
   issue_key text not null,

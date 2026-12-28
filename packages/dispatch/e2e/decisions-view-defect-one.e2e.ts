@@ -3,15 +3,6 @@
 import { answerAsk, createIssue, createProject, listIssueAsks } from "./api";
 import { expect, test } from "./test";
 
-// The first defect of the Decisions view, a view that shows nothing: the release before read an
-// issue's decisions from a separate decisions document alone, so an issue whose one decision is an
-// answered ask of its spec showed nothing. The row seeds that issue through routes the release
-// before serves too - the issue's create with its spec, the settlement that opens the spec's ask,
-// and a person's answer - and writes no decisions document, so it runs unchanged against that
-// release's server (`DISPATCH_E2E_SERVER_BIN`, `e2e/run-server.sh`), where it fails with the
-// defect's words. It finds the row by what both pages draw: the question as the row's heading and
-// the person's answer in its words.
-
 const QUESTION = "Which transport do the services speak?";
 const ANSWER = "Plain HTTP for every service.";
 const DEFECT_ONE =
@@ -29,7 +20,6 @@ test("the Decisions view lists the answered ask of an issue that holds no decisi
       "- REST: Plain HTTP\n- gRPC: Streaming\n:::\n",
     title: "One transport",
   });
-  // The settlement opens the ask its spec holds, and the person answers it.
   let askId = "";
   await expect
     .poll(

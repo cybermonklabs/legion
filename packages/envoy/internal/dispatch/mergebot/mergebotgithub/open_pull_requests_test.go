@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// listClient is a client of App app whose repository acme/widgets GitHub answers with handle,
-// past the token mint.
 func listClient(t *testing.T, app int64, handle http.HandlerFunc) *githubapp.Client {
 	t.Helper()
 	base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
@@ -44,15 +42,11 @@ func listClient(t *testing.T, app int64, handle http.HandlerFunc) *githubapp.Cli
 	return c
 }
 
-// listQuery is the query and variables of one GraphQL request.
 type listQuery struct {
 	Query     string         `json:"query"`
 	Variables map[string]any `json:"variables"`
 }
 
-// The start sweep's list of open pull requests is every page GitHub answers, each pull request by
-// its number and head. A page GitHub answers with an error, or a cursor that does not advance,
-// gives no list, since a sweep over part of the open pull requests would call itself done.
 func TestOpenPullRequestsListsEveryPage(t *testing.T) {
 	pages := []string{
 		`{"data":{"repository":{"pullRequests":{"nodes":[{"number":3,"headRefOid":"head-3"},{"number":5,"headRefOid":"head-5"}],"pageInfo":{"hasNextPage":true,"endCursor":"c1"}}}}}`,
@@ -106,24 +100,15 @@ func TestOpenPullRequestsListsEveryPage(t *testing.T) {
 	}
 }
 
-// checkRunNode is a check run as GitHub's GraphQL answers it, its conclusion in upper case.
 func checkRunNode(id int64, name, conclusion string) map[string]any {
 	return map[string]any{"databaseId": id, "name": name, "conclusion": conclusion}
 }
 
-// checkSuiteNode is a check suite of App app at commit oid, holding runs, with more runs past them
-// where more.
 func checkSuiteNode(app int64, oid string, more bool, runs ...map[string]any) map[string]any {
 	return map[string]any{"app": map[string]any{"databaseId": app}, "commit": map[string]any{"oid": oid},
 		"checkRuns": map[string]any{"pageInfo": map[string]any{"hasNextPage": more}, "nodes": runs}}
 }
 
-// The list carries, for each open pull request, the merge-bot check of the bot's App at its head,
-// a page of 100 pull requests a query: 250 open pull requests cost 3 queries and no read of one
-// head's check runs, and a page boundary drops none of them. Of each head's runs only a run of the
-// check's name whose suite the answer names as the App's, at that head, counts, the newest by id,
-// its conclusion in lower case as REST spells it. A head whose last commit is not its head, or
-// whose suites or runs run past the page, has no read, so the sweep reads it alone.
 func TestOpenPullRequestsReadsEachHeadsMergeBotCheckOnItsPage(t *testing.T) {
 	const app, open = 42, 250
 	nodes := make([]map[string]any, open)
@@ -212,5 +197,48 @@ func TestOpenPullRequestsReadsEachHeadsMergeBotCheckOnItsPage(t *testing.T) {
 	defer mu.Unlock()
 	if !slices.Equal(queries, []string{"", "after-100", "after-200"}) || len(others) != 0 {
 		t.Errorf("the list sent the queries after %q and the other reads %v; want 3 queries, one a page, and nothing else", queries, others)
+	}
+}
+
+func TestOpenPullRequestsReadsTheWriterAppsRuns(t *testing.T) {
+	const writer = 5341240
+	for _, row := range []struct {
+		name  string
+		reads int64
+	}{
+		{"beside the reads' own App", 42},
+		{"beside a client with no App id", 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var asked []any
+			reads := mergebotgithub.New(listClient(t, row.reads, func(w http.ResponseWriter, r *http.Request) {
+				var body listQuery
+				if r.URL.Path != "/graphql" || json.NewDecoder(r.Body).Decode(&body) != nil {
+					t.Errorf("unexpected %s %s", r.Method, r.URL)
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				mu.Lock()
+				asked = append(asked, body.Variables["app"])
+				mu.Unlock()
+				suites := []map[string]any{
+					checkSuiteNode(42, "head-3", false, checkRunNode(21, "merge-bot", "FAILURE")),
+					checkSuiteNode(writer, "head-3", false, checkRunNode(20, "merge-bot", "SUCCESS")),
+				}
+				commits := map[string]any{"nodes": []any{map[string]any{"commit": map[string]any{"oid": "head-3",
+					"checkSuites": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": suites}}}}}
+				answer, _ := json.Marshal(map[string]any{"data": map[string]any{"repository": map[string]any{"pullRequests": map[string]any{
+					"nodes": []any{map[string]any{"number": 3, "headRefOid": "head-3", "commits": commits}}, "pageInfo": map[string]any{"hasNextPage": false, "endCursor": "c1"}}}}})
+				_, _ = w.Write(answer)
+			})).WithWriterApp(writer, "legion-implementer")
+			got, err := reads.OpenPullRequests(t.Context(), repo)
+			mu.Lock()
+			defer mu.Unlock()
+			want := []mergebot.HeadCheck{{Number: 3, Head: "head-3", Check: "success", Read: true}}
+			if err != nil || !slices.Equal(got, want) || !slices.Equal(asked, []any{float64(writer)}) {
+				t.Fatalf("the list read by App %d with writer App %d = %v, %v, asking for the suites of Apps %v; want %v, asking for App %d's", row.reads, writer, got, err, asked, want, writer)
+			}
+		})
 	}
 }

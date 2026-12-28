@@ -6,9 +6,6 @@ import (
 	"testing"
 )
 
-// nulPlaces is one document for each place a caller's markdown can carry a U+0000: text, a code
-// span, a heading, a fence's info string and its body, a link's href, a typed block's title
-// attribute, the character alone, indented code and a table cell. Each holds exactly one.
 var nulPlaces = map[string]string{
 	"text":                  "a\x00b\n",
 	"a code span":           "`a\x00b`\n",
@@ -22,14 +19,6 @@ var nulPlaces = map[string]string{
 	"a table cell":          "| a\x00b |\n| --- |\n| c |\n",
 }
 
-// Every reader of a caller's markdown reads a U+0000 as U+FFFD, as CommonMark requires of a reader
-// and the browser editor's parser does, wherever the character stands (nulPlaces): goldmark keeps
-// it as it is, so before this a write holding one was accepted into a tree holding a character the
-// markdown it is stored as does not carry, since the rendering writes U+FFFD (withNulsWritten).
-// The tree a read served and the bytes the version carried disagreed, and the write that left them
-// so was refused nowhere. The readers below share one entry (parseMarkdown), which ParseRendering
-// and ParseWithSourceStarts reach as well, and each tree's own rendering is written back with the
-// replacement in it.
 func TestEveryReaderReadsNulAsReplacement(t *testing.T) {
 	t.Parallel()
 	for place, markdown := range nulPlaces {
@@ -45,11 +34,6 @@ func TestEveryReaderReadsNulAsReplacement(t *testing.T) {
 	}
 }
 
-// ParseWithSourceStarts answers offsets into the markdown its caller wrote, not into the source
-// the parse read, where each U+0000 stands as the three bytes of the U+FFFD it is read as
-// (startsInMarkdown). itemblocks.Split cuts the caller's body at these offsets, so an offset left
-// two bytes late for each U+0000 before it would cut a block's text mid-paragraph and hash the
-// wrong bytes.
 func TestParseWithSourceStartsCountsTheCallersBytes(t *testing.T) {
 	t.Parallel()
 	markdown := "\x00\x00\x00\n\nshort\nline two of para long\n\n# heading long\n"
@@ -74,12 +58,6 @@ func TestParseWithSourceStartsCountsTheCallersBytes(t *testing.T) {
 	}
 }
 
-// RenderingOutline answers offsets into the markdown its caller wrote too, as
-// ParseWithSourceStarts does: a heading's and a typed block's offsets after a U+0000 are not two
-// bytes late for each one before them, so a caller cutting the markdown at them cuts whole lines,
-// each heading's line starts where it does and its `#` stands where it does, past the list item's
-// indentation for one the list holds, each heading still names the typed block that holds it, and
-// where the list holding a heading ends counts each U+0000 in that list as the one byte it is.
 func TestRenderingOutlineCountsTheCallersBytes(t *testing.T) {
 	const callout = ":::callout{#c kind=\"note\" title=\"\"}\n\x00 in the callout.\n\n## B\n:::"
 	const list = "- \x00 item.\n\n  ## D\n\n- Other \x00."
@@ -103,9 +81,6 @@ func TestRenderingOutlineCountsTheCallersBytes(t *testing.T) {
 	}
 }
 
-// ParseInline reads the character the same way, for the places a textblock's inline markdown can
-// hold it: a leading heading marker, a fence or a table row is text there, and no block opens, so
-// the other places of nulPlaces are no inline markdown.
 func TestParseInlineReadsNulAsReplacement(t *testing.T) {
 	t.Parallel()
 	for _, place := range []string{"text", "a code span", "a link's href", "the character alone"} {
@@ -120,9 +95,6 @@ func TestParseInlineReadsNulAsReplacement(t *testing.T) {
 	}
 }
 
-// assertNulRead reports whether doc, read from markdown holding one U+0000, holds the U+FFFD it is
-// read as and no U+0000 of its own, in its text or in an attribute, and whether its rendering
-// carries the replacement too, so that the tree and the markdown it is stored as agree.
 func assertNulRead(t *testing.T, doc *Node, markdown string) {
 	t.Helper()
 	data, err := doc.JSON()
