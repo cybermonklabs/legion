@@ -4,9 +4,7 @@ Shared HTTP transport, tool contract, inbound delivery renderer, and consumer de
 hosts. pi-envoy and claude-envoy consume these modules rather than maintaining host-specific
 envelope parsers.
 
-This package has no release of its own, so nothing renders its changelog entries: each stays
-readable as the fragment file that holds it, under `.changes/unreleased/`. `CHANGELOG.md` is the
-history before that and stops where the fragments begin.
+This package has no release of its own, so it takes no changelog entries. `CHANGELOG.md` is history.
 
 ## Session answers
 
@@ -64,11 +62,19 @@ For the whole local suite, run `bun run test`.
 In Bazel, `//packages/envoy-client:bun_test_dispatch_io` covers the raw Dispatch
 API over HTTP and the subprocess cases of `dispatch-bin.test.ts`,
 `dispatch-delivery-rank.test.ts` and `dispatch-next-issue.test.ts`.
-Other targets start `bin/dispatch.ts` too: `:bun_test_dispatch_proxy`
+`:bun_test_dispatch_config_cli` and `:bun_test_dispatch_config_shapes` each run one
+config subprocess file under its own 60-second limit, so neither file's process starts
+count against the other's deadline or against `:bun_test_dispatch_io`'s.
+These three targets start the declared `dispatch_cli_bundle` (`test/dispatch-entry.ts`),
+which Bazel builds once from `bin/dispatch.ts`, with the same Bun executable in each child.
+One case of `dispatch-delivery-rank.test.ts` starts the source entry, as
+`bun packages/envoy-client/bin/dispatch.ts` runs from a checkout. Apart from that case,
+no child transpiles the client's sources again.
+Other targets start `bin/dispatch.ts`: `:bun_test_dispatch_proxy`
 (`dispatch-job-result.test.ts`), `:bun_test_dispatch_subcommands`
 (`results-reading-one-line.test.ts`), the three `entry_` parts of
-`:bun_test_dispatch_cli`, the targets of `dispatch-proxy-process.test.ts`, the two
-config targets below, and 15 stack lanes: the three `:bun_test_ci_report*` targets,
+`:bun_test_dispatch_cli`, the targets of `dispatch-proxy-process.test.ts`, and
+15 stack lanes: the three `:bun_test_ci_report*` targets,
 the three `:bun_test_ci_results*` targets, `:bun_test_ci_result_refusal_log`, and the
 eight lanes whose test runs the CLI through `test/dispatch-cli-live.ts`
 (`comment_mention`, `design_gate_advice`, `followers`, `issue_blocker`,
@@ -77,11 +83,6 @@ eight lanes whose test runs the CLI through `test/dispatch-cli-live.ts`
 `_RUNTIME_READS` names each test file and test helper in this package that starts
 it under Bazel. Targets in other packages take the CLI through the public
 `:dispatch_cli` filegroup.
-`:bun_test_dispatch_config_cli` and `:bun_test_dispatch_config_shapes` each run one
-config subprocess file under its own 60-second limit, so neither file's process starts
-count against the other's deadline or against `:bun_test_dispatch_io`'s.
-The config-shapes target runs the declared `dispatch_cli_bundle` with the same Bun
-executable in each child; config CLI and binary tests still run the source entry.
 `:bun_test_dispatch_subcommands` runs focused command cases such as artifact uploads
 and historical reads.
 `:bun_test_device_login` runs the device sign-in and cross-process credential refresh tests.
