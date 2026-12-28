@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/dispatch/api/comment_list_rows.go
++++ b/packages/envoy/internal/dispatch/api/comment_list_rows.go
+@@ -375,9 +375,6 @@
+ 			return nil, fmt.Errorf("encode the list answer: %w", err)
+ 		}
+ 	}
+-	if err := hideAgents(ctx, s.deps.Store.Pool, encoded); err != nil {
+-		return nil, fmt.Errorf("encode the list answer: %w", err)
+-	}
+ 	rebuilt := make(map[*commentListRow]*commentListRow, len(again))
+ 	for index, row := range again {
+ 		if block := encoded[index]; !bytes.Equal(row.encoded[row.blockAt:row.blockEnd], block) {

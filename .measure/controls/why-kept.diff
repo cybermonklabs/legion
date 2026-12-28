@@ -1,0 +1,29 @@
+--- a/packages/envoy/internal/dispatch/api/comment_list_rows.go
++++ b/packages/envoy/internal/dispatch/api/comment_list_rows.go
+@@ -375,9 +375,6 @@
+ 			return nil, fmt.Errorf("encode the list answer: %w", err)
+ 		}
+ 	}
+-	if err := hideAgents(ctx, s.deps.Store.Pool, encoded); err != nil {
+-		return nil, fmt.Errorf("encode the list answer: %w", err)
+-	}
+ 	rebuilt := make(map[*commentListRow]*commentListRow, len(again))
+ 	for index, row := range again {
+ 		if block := encoded[index]; !bytes.Equal(row.encoded[row.blockAt:row.blockEnd], block) {
+--- a/packages/envoy/internal/dispatch/api/session_actor_privacy_test.go
++++ b/packages/envoy/internal/dispatch/api/session_actor_privacy_test.go
+@@ -282,6 +282,14 @@
+ 		}
+ 	}
+ 	body, deleted := read()
++	var marks string
++	if err := rig.database.Pool.QueryRow(t.Context(), `select coalesce(jsonb_agg(jsonb_build_object('comment', m.comment_id, 'seq', m.seq, 'xmin', m.xmin::text) order by m.seq), '[]')::text
++		from comment_list_marks m where m.issue_key = $1`, issue).Scan(&marks); err != nil {
++		t.Fatal(err)
++	}
++	was, is := keptRowOf(before, reply), keptRowOf(deleted, reply)
++	t.Fatalf("WHY quoted=%s reply=%s other=%s\nwatermark before=%d after=%d, marks=%s\nsame list=%t, reply row kept=%t, bound to its reader=%t\nrow before=%s\nrow after=%s\nanswer=%s",
++		quoted, reply, other, before.watermark, deleted.watermark, marks, before == deleted, was == is, was.readerBound != nil, was.encoded, is.encoded, body)
+ 	requireRedacted("after the delete", body, deleted)
+ 
+ 	// Only the block of a row that did not change itself is read again and compared with the kept one.
