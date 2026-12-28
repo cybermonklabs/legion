@@ -19,9 +19,10 @@ describe("inboundUnavailableWithTopics", () => {
   test("forwards newSession to the wrapped tracker", () => {
     const told: InboundOutage[] = []
     const restored: InboundOutage[] = []
-    const tracker = inboundUnavailableWithTopics((outage) => told.push(outage), {
-      restored: (outage) => restored.push(outage),
-    })
+    const tracker = inboundUnavailableWithTopics(
+      (outage) => told.push(outage),
+      { restored: (outage) => restored.push(outage) },
+    )
     tracker.newSession()
     expect(told).toEqual([])
     expect(restored).toEqual([])
@@ -30,9 +31,10 @@ describe("inboundUnavailableWithTopics", () => {
   test("passes github_withheld to restored when superseded by a deeper outage", () => {
     const told: InboundOutage[] = []
     const restored: InboundOutage[] = []
-    const tracker = inboundUnavailableWithTopics((outage) => told.push(outage), {
-      restored: (outage) => restored.push(outage),
-    })
+    const tracker = inboundUnavailableWithTopics(
+      (outage) => told.push(outage),
+      { restored: (outage) => restored.push(outage) },
+    )
 
     tracker.refused(repositoriesUnknownError())
     expect(told).toHaveLength(1)
@@ -52,9 +54,10 @@ describe("inboundUnavailableWithTopics", () => {
   test("does not duplicate github_withheld in restored when it is already the deepest", () => {
     const told: InboundOutage[] = []
     const restored: InboundOutage[] = []
-    const tracker = inboundUnavailableWithTopics((outage) => told.push(outage), {
-      restored: (outage) => restored.push(outage),
-    })
+    const tracker = inboundUnavailableWithTopics(
+      (outage) => told.push(outage),
+      { restored: (outage) => restored.push(outage) },
+    )
 
     tracker.refused(repositoriesUnknownError())
 
@@ -67,9 +70,10 @@ describe("inboundUnavailableWithTopics", () => {
   test("second cycle after recovery produces a separate restored call", () => {
     const told: InboundOutage[] = []
     const restored: InboundOutage[] = []
-    const tracker = inboundUnavailableWithTopics((outage) => told.push(outage), {
-      restored: (outage) => restored.push(outage),
-    })
+    const tracker = inboundUnavailableWithTopics(
+      (outage) => told.push(outage),
+      { restored: (outage) => restored.push(outage) },
+    )
 
     tracker.refused(repositoriesUnknownError())
     tracker.refused(new Error("refused completely"))
@@ -85,9 +89,10 @@ describe("inboundUnavailableWithTopics", () => {
   test("newSession clears tracked withheld so the wrapper does not add a duplicate on accepted", () => {
     const told: InboundOutage[] = []
     const restored: InboundOutage[] = []
-    const tracker = inboundUnavailableWithTopics((outage) => told.push(outage), {
-      restored: (outage) => restored.push(outage),
-    })
+    const tracker = inboundUnavailableWithTopics(
+      (outage) => told.push(outage),
+      { restored: (outage) => restored.push(outage) },
+    )
 
     tracker.refused(repositoriesUnknownError())
     tracker.refused(new Error("refused completely"))
@@ -101,9 +106,10 @@ describe("inboundUnavailableWithTopics", () => {
   test("deeper outage first, then github_withheld: both appear in restored", () => {
     const told: InboundOutage[] = []
     const restored: InboundOutage[] = []
-    const tracker = inboundUnavailableWithTopics((outage) => told.push(outage), {
-      restored: (outage) => restored.push(outage),
-    })
+    const tracker = inboundUnavailableWithTopics(
+      (outage) => told.push(outage),
+      { restored: (outage) => restored.push(outage) },
+    )
 
     tracker.refused(new Error("connection refused"))
     expect(told).toHaveLength(1)
@@ -121,7 +127,10 @@ describe("inboundUnavailableWithTopics", () => {
 
   test("red control: tell does not fire for github_withheld when a deeper outage is current", () => {
     const toldKinds: string[] = []
-    const tracker = inboundUnavailableWithTopics((outage) => toldKinds.push(outage.kind), {})
+    const tracker = inboundUnavailableWithTopics(
+      (outage) => toldKinds.push(outage.kind),
+      {},
+    )
 
     tracker.refused(new Error("connection refused"))
     expect(toldKinds).toEqual(["refused"])
@@ -136,6 +145,7 @@ describe("inboundUnavailableWithTopics", () => {
 })
 
 describe("episode counter: late rejection does not clear the new episode's flag", () => {
+
   test("delayed failure from episode 0 does not reset episode 1's flag", async () => {
     let githubWithheldNoticed = false
     let githubWithheldEpisode = 0
@@ -208,6 +218,7 @@ describe("episode counter: late rejection does not clear the new episode's flag"
 })
 
 describe("late Claude episode rejection through real callbacks", () => {
+
   test("refused→accepted→refused cycle: late rejection from first episode does not clear the second", async () => {
     let githubWithheldNoticed = false
     let githubWithheldEpisode = 0
