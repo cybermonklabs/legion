@@ -101,7 +101,7 @@ var (
 )
 
 var roundTripRoutes = []roundTripRoute{
-	{http.MethodGet, singleAskRoute, "", true, []readStage{slices.Concat(readStage{"askRowStatement"}, askCountsStage, singleAskThreadStage), readReplySides}},
+	{http.MethodGet, singleAskRoute, "", true, []readStage{slices.Concat(readStage{"askRowStatement", "localSettingSQL"}, askCountsStage, readStage{"localSettingSQL"}, singleAskThreadStage), readReplySides}},
 	{http.MethodGet, v2AskRoute, "", true, []readStage{slices.Concat(readStage{"askV2RowsQuery(by id)"}, askDetailsStage, readStage{"inboxsql.AskRewrites"})}},
 	{http.MethodGet, v2AskRoute, "include=thread", true, []readStage{slices.Concat(readStage{"askV2RowsQuery(by id)"}, askDetailsStage, singleAskThreadStage), readReplySides}},
 	{http.MethodGet, issueAsksRoute, "", true, []readStage{{"readerIssueAsksQueryAll"}, askListDetailsStage}},
@@ -325,6 +325,7 @@ func roundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 	_, _ = delivery.ResolveSessionTitles(t.Context(), probe, ids)
 	add("resolveSessionTitlesQuery", probe.sql)
 	add("access.VisibleProjectsSQL", access.VisibleProjectsSQL)
+	add("localSettingSQL", localSettingSQL)
 
 	byID := askV2Read{order: "a.id", conditions: []string{"a.id = $1"}, arguments: []any{missingReadID}, scopeFor: &model.Actor{}}
 	sql, _ := askV2RowsQuery(byID, nil)
@@ -557,7 +558,7 @@ func (r roundTripRoute) atCut() (status int, code string, stages []readStage) {
 		for _, statement := range stage {
 			switch statement {
 			case "store.SaveStatementTimeout", "store.StatementTimeoutConfig", "refs.QueueAskBacklinkCounts",
-				"store.RestoreStatementTimeout", "refs.AskPartRowsStatement", "inboxsql.AskRewrites":
+				"store.RestoreStatementTimeout", "refs.AskPartRowsStatement", "inboxsql.AskRewrites", "localSettingSQL":
 				continue
 			case "askEditsAndRewriteStatement":
 				statement = "inboxsql.AskEdits"

@@ -189,6 +189,16 @@ func queueAskCountsAndParts(ctx context.Context, b *pgx.Batch, who model.Actor, 
 	}
 }
 
+func queueOneAskCountsAndParts(ctx context.Context, b *pgx.Batch, who model.Actor, askID string) func([]*model.Ask) error {
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		return queueAskCountsAndParts(ctx, b, who, []string{askID})
+	}
+	queueLocalSetting(b, "plan_cache_mode", "force_generic_plan")
+	apply := queueAskCountsAndParts(ctx, b, who, []string{askID})
+	queueLocalSetting(b, "plan_cache_mode", "auto")
+	return apply
+}
+
 func queueAskListDetails(ctx context.Context, b *pgx.Batch, who model.Actor, ids []string, threads *listedAskThreadRows, trees bool) func([]*model.Ask) error {
 	details := queueAskDetailsByID(ctx, b, who, ids)
 	_, atCut := asof.CutFrom(ctx)

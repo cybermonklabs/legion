@@ -19,7 +19,7 @@ func (d decorator) SendBatchInOneTrip(ctx context.Context, batch *pgx.Batch) pgx
 	if err != nil {
 		return errBatchResults{err: err}
 	}
-	return &ownReadResults{BatchResults: d.inner.SendTxBatchInOneTrip(ctx, tx, bound), ctx: ctx, tx: tx}
+	return &ownReadResults{BatchResults: d.inner.SendTxBatchUnnamed(ctx, tx, bound), ctx: ctx, tx: tx}
 }
 
 func (d decorator) SendTxBatchInOneTrip(ctx context.Context, tx pgx.Tx, batch *pgx.Batch) pgx.BatchResults {
@@ -34,7 +34,11 @@ func (d decorator) SendTxBatchInOneTrip(ctx context.Context, tx pgx.Tx, batch *p
 	if err != nil {
 		return errBatchResults{err: err}
 	}
-	return d.inner.SendTxBatchInOneTrip(ctx, t.Tx, bound)
+	return d.inner.SendTxBatchUnnamed(ctx, t.Tx, bound)
+}
+
+func (d decorator) SendTxBatchUnnamed(ctx context.Context, tx pgx.Tx, batch *pgx.Batch) pgx.BatchResults {
+	return d.inner.SendTxBatchUnnamed(ctx, tx, batch)
 }
 
 func bindOneTrip(batch *pgx.Batch, cut Cut) (*pgx.Batch, error) {

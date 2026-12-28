@@ -156,42 +156,31 @@ func TestSendBatchInOneTripSendsOneExchange(t *testing.T) {
 			t.Fatalf("callbacks = %v, want [2 3]", calls)
 		}
 	}
-	for _, name := range []string{"new connection", "after discard all and DeallocateAll", "warm"} {
-		t.Run(name, func(t *testing.T) {
-			if name == "after discard all and DeallocateAll" {
-				conn, err := pool.Acquire(ctx)
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer conn.Release()
-				if _, err := conn.Exec(ctx, "select $1::int", 1); err != nil {
-					t.Fatal(err)
-				}
-				if _, err := conn.Exec(ctx, "discard all"); err != nil {
-					t.Fatal(err)
-				}
-				if err := conn.Conn().DeallocateAll(ctx); err != nil {
-					t.Fatal(err)
-				}
-				conn.Release()
-			}
-			before := at()
-			zero := 0
-			readThree(t, pool.SendBatchInOneTrip, &zero)
-			if name == "new connection" {
-				trips := sent.RoundTrips()[before:]
-				if len(trips) != 3 || trips[0].Kind != storetest.RoundTripStartup || len(trips[1].Statements) != 1 ||
-					trips[1].Statements[0].SQL != store.RecordDefaultStatementTimeoutQuery || trips[2].Connection != trips[0].Connection {
-					t.Fatalf("first call: got %+v, want startup, the connect hook's record of the default statement_timeout, then one exchange on that connection", trips)
-				}
-				before += 2
-			}
-			trip := checkTrips(t, before, []string{first, second, third})[0]
-			if trip.Kind != storetest.RoundTripSync || !slices.Equal(trip.Prepared, []string{first, second, third}) || trip.Closes != 0 {
-				t.Fatalf("want one extended exchange with a Parse for each statement: %+v", trip)
-			}
-		})
-	}
+	t.Run("a batch at a cut leaves no prepared statement", func(t *testing.T) {
+		if _, err := pool.Exec(ctx, "select 1", pgx.QueryExecModeSimpleProtocol); err != nil {
+			t.Fatal(err)
+		}
+		before, none := at(), 0
+		readThree(t, func(_ context.Context, batch *pgx.Batch) pgx.BatchResults {
+			return pool.SendBatchInOneTrip(atCut, batch)
+		}, &none)
+		trip := checkTrips(t, before, []string{"begin read only"}, []string{first, second, third}, []string{"rollback"})[1]
+		if trip.Kind != storetest.RoundTripSync || !slices.Equal(trip.Prepared, []string{first, second, third}) || trip.Closes != 0 {
+			t.Fatalf("want one extended exchange with a Parse for each statement: %+v", trip)
+		}
+	})
+	t.Run("a connection prepares the texts of a batch once", func(t *testing.T) {
+		before, three := at(), 3
+		readThree(t, pool.SendBatchInOneTrip, &three)
+		if prepared := checkTrips(t, before, nil, []string{first, second, third})[0].Prepared; !slices.Equal(prepared, []string{first, second, third}) {
+			t.Fatalf("the first batch prepared %q, want its three texts", prepared)
+		}
+		before = at()
+		readThree(t, pool.SendBatchInOneTrip, &three)
+		if warm := checkTrips(t, before, []string{first, second, third})[0]; len(warm.Prepared) != 0 {
+			t.Fatalf("the second batch prepared %q again", warm.Prepared)
+		}
+	})
 	t.Run("rows and callbacks agree with SendBatch", func(t *testing.T) {
 		readThree(t, database.Pool.SendBatch, nil)
 	})
@@ -268,20 +257,11 @@ func TestSendBatchInOneTripSendsOneExchange(t *testing.T) {
 			!want.local.Equal(time.Date(2026, 11, 11, 5, 30, 12, 345678000, time.UTC)) || want.zone != "Asia/Kathmandu" {
 			t.Fatalf("plain cached binary control lost a scalar value: %+v", want)
 		}
-		for _, tc := range []struct {
-			name string
-			ctx  context.Context
-			held bool
-		}{
-			{"pooled present", ctx, false},
-			{"pooled cut", atCut, false},
-			{"held present", ctx, true},
-			{"held cut", atCut, true},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
+		for _, held := range []bool{false, true} {
+			t.Run(fmt.Sprintf("held at the cut %t", held), func(t *testing.T) {
 				send := pool.SendBatchInOneTrip
-				if tc.held {
-					tx, err := pool.BeginTx(tc.ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+				if held {
+					tx, err := pool.BeginTx(atCut, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 					if err != nil {
 						t.Fatalf("begin the held scalar transaction: %v", err)
 					}
@@ -293,7 +273,7 @@ func TestSendBatchInOneTripSendsOneExchange(t *testing.T) {
 				before := at()
 				var batch pgx.Batch
 				batch.Queue(scalarSQL)
-				results := send(tc.ctx, &batch)
+				results := send(atCut, &batch)
 				defer func() { _ = results.Close() }()
 				got, err := scan(results.QueryRow())
 				if err != nil {
@@ -305,10 +285,10 @@ func TestSendBatchInOneTripSendsOneExchange(t *testing.T) {
 					!got.local.Equal(want.local) || got.zone != want.zone {
 					t.Fatalf("one-trip scalar values differ from cached binary control: got %+v, want %+v", got, want)
 				}
-				if tc.ctx == atCut && !tc.held {
-					checkTrips(t, before, []string{"begin read only"}, []string{scalarSQL}, []string{"rollback"})
-				} else {
+				if held {
 					checkTrips(t, before, []string{scalarSQL})
+				} else {
+					checkTrips(t, before, []string{"begin read only"}, []string{scalarSQL}, []string{"rollback"})
 				}
 			})
 		}
@@ -333,12 +313,12 @@ func TestSendBatchInOneTripSendsOneExchange(t *testing.T) {
 			t.Error("ran a callback after a failed statement")
 			return nil
 		})
-		results := pool.SendBatchInOneTrip(ctx, &batch)
+		results := pool.SendBatchInOneTrip(atCut, &batch)
 		err := results.Close()
 		if !store.ReadSQLState(err).Is(pgerrcode.DivisionByZero) || results.Close() != err {
 			t.Fatalf("Close = %v, want stable SQLSTATE %s", err, pgerrcode.DivisionByZero)
 		}
-		trip := checkTrips(t, before, []string{first, fail})[0]
+		trip := checkTrips(t, before, []string{"begin read only"}, []string{first, fail}, []string{"rollback"})[1]
 		if !trip.Statements[1].Failed || !store.SQLStateOf(trip.Statements[1].Code).Is(pgerrcode.DivisionByZero) {
 			t.Fatalf("recorder did not see the failure: %+v", trip.Statements[1])
 		}
@@ -354,34 +334,13 @@ func TestSendBatchInOneTripSendsOneExchange(t *testing.T) {
 			_, err := results.Exec()
 			return err
 		}
-		results := pool.SendBatchInOneTrip(ctx, &batch)
+		results := pool.SendBatchInOneTrip(atCut, &batch)
 		defer func() { _ = results.Close() }()
 		if _, err := results.Query(); err != nil {
 			t.Fatal(err)
 		}
 		if err := results.Close(); !store.ReadSQLState(err).Is(pgerrcode.DivisionByZero) {
 			t.Fatalf("Close = %v, want SQLSTATE %s", err, pgerrcode.DivisionByZero)
-		}
-	})
-	t.Run("batch holds the tracked connection through callbacks", func(t *testing.T) {
-		tracked := poolguard.WithTransactionTracking(ctx)
-		var batch pgx.Batch
-		batch.Queue(first, 1).QueryRow(func(row pgx.Row) error {
-			var one int
-			if err := row.Scan(&one); err != nil {
-				return err
-			}
-			nested, cancel := context.WithCancel(tracked)
-			cancel()
-			if err := pool.QueryRow(nested, "select 1").Scan(&one); !errors.Is(err, poolguard.ErrNestedAcquire) {
-				return fmt.Errorf("nested query = %v, want %w", err, poolguard.ErrNestedAcquire)
-			}
-			return nil
-		})
-		mustClose(t, pool.SendBatchInOneTrip(tracked, &batch))
-		var one int
-		if err := pool.QueryRow(tracked, "select 1").Scan(&one); err != nil || one != 1 {
-			t.Fatalf("query after Close = %d, %v; want 1, nil", one, err)
 		}
 	})
 	t.Run("one read only transaction at a cut", func(t *testing.T) {
@@ -434,6 +393,51 @@ func TestSendBatchInOneTripSendsOneExchange(t *testing.T) {
 				mustClose(t, tc.send(tc.ctx, &batch))
 				checkTrips(t, before, tc.want...)
 			})
+		}
+	})
+	t.Run("a warm batch is one exchange on both sides of the argument limit", func(t *testing.T) {
+		const textLength = "select length($1::text)"
+		for _, held := range []bool{false, true} {
+			for _, size := range []int{store.LargeArgumentBytesForTest, store.LargeArgumentBytesForTest + 1} {
+				t.Run(fmt.Sprintf("held %t, %d bytes", held, size), func(t *testing.T) {
+					send := func(text string) {
+						t.Helper()
+						var batch pgx.Batch
+						batch.Queue(first, 1)
+						batch.Queue(textLength, text).QueryRow(func(row pgx.Row) error {
+							var got int
+							if err := row.Scan(&got); err != nil {
+								return err
+							}
+							if got != len(text) {
+								return fmt.Errorf("got a text of %d characters, want %d", got, len(text))
+							}
+							return nil
+						})
+						if !held {
+							mustClose(t, pool.SendBatchInOneTrip(ctx, &batch))
+							return
+						}
+						tx, err := pool.Begin(ctx)
+						if err != nil {
+							t.Fatal(err)
+						}
+						defer func() { _ = tx.Rollback(ctx) }()
+						mustClose(t, pool.SendTxBatchInOneTrip(ctx, tx, &batch))
+					}
+					send("warm")
+					before := at()
+					send(strings.Repeat("x", size))
+					want := [][]string{{first, textLength}}
+					if held {
+						want = [][]string{{"begin"}, {first, textLength}, {"rollback"}}
+					}
+					trip := checkTrips(t, before, want...)[len(want)/2]
+					if unnamed := len(trip.Prepared) != 0; unnamed != (size > store.LargeArgumentBytesForTest) {
+						t.Fatalf("the batch prepared %q in its exchange, want that past the limit only", trip.Prepared)
+					}
+				})
+			}
 		}
 	})
 	t.Run("pgx options and other transactions refused before sending anything", func(t *testing.T) {
@@ -491,6 +495,9 @@ func TestSendBatchInOneTripSendsOneExchange(t *testing.T) {
 		var initial string
 		if err := tx.QueryRow(ctx, bodySQL, comment).Scan(&initial); err != nil || initial != "present body" {
 			t.Fatalf("establish the snapshot: got %q (%v)", initial, err)
+		}
+		if _, err := tx.Exec(ctx, first, 1); err != nil {
+			t.Fatal(err)
 		}
 		if _, err := database.Pool.Exec(ctx, "update comments set body = 'new body' where id = $1", comment); err != nil {
 			t.Fatal(err)
@@ -578,6 +585,11 @@ func TestSendBatchInOneTripSendsOneExchange(t *testing.T) {
 		}
 	})
 	t.Run("db calls and tracer data", func(t *testing.T) {
+		tx, err := pool.Begin(atCut)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
 		before := at()
 		recorder = oneTripTrace{}
 		logged := &logtest.Buffer{}
@@ -593,7 +605,7 @@ func TestSendBatchInOneTripSendsOneExchange(t *testing.T) {
 				return row.Scan(&got)
 			})
 			batch.Queue("select $1::int", 17)
-			mustClose(t, pool.SendBatchInOneTrip(r.Context(), &batch))
+			mustClose(t, pool.SendTxBatchInOneTrip(r.Context(), tx, &batch))
 		}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(ctx, http.MethodGet, "/read", nil))
 		sqls := []string{first, "select $1::text", "select $1::int"}
 		checkTrips(t, before, sqls)

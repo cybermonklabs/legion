@@ -4,19 +4,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
-
-	"github.com/sjawhar/envoy/poolguard"
 )
 
-// SendBatchInOneTrip sends the batch in one exchange without preparing named statements. Parameters
-// use their Go types' text encodings, as in pgx.QueryExecModeExec, and a statement whose arguments
-// lead with an option of pgx's is refused. Close the results to finish the batch and release its
-// connection.
+// SendBatchInOneTrip sends the batch in one exchange once its connection has prepared the batch's
+// texts, whatever the size of its arguments, and in one exchange under a cut too. A statement whose
+// arguments lead with an option of pgx's is refused. Close the results to finish the batch and
+// release its connection.
 func (p *Pool) SendBatchInOneTrip(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
 	if err := p.guard(ctx); err != nil {
 		return errBatchResults{err: err}
@@ -28,23 +27,20 @@ func (p *Pool) SendBatchInOneTrip(ctx context.Context, batch *pgx.Batch) pgx.Bat
 }
 
 func (c baseConn) SendBatchInOneTrip(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
-	if batch.Len() == 0 {
-		return &oneTripResults{}
+	if !queuesLargeArguments(batch) {
+		return c.SendBatch(ctx, batch)
 	}
 	pooled, err := c.p.pgxFor(ctx).Acquire(ctx)
 	if err != nil {
 		return errBatchResults{err: err}
 	}
-	release := poolguard.Hold(ctx)
-	return startOneTrip(ctx, batch, c.p.batchTracer, pooled.Conn(), func() {
-		pooled.Release()
-		release()
-	})
+	return sendUnnamed(ctx, batch, c.p.batchTracer, pooled.Conn(), pooled.Release)
 }
 
-// SendTxBatchInOneTrip sends the batch on a transaction opened on this pool without ending it. The
-// decorator that wrapped the transaction unwraps it. A transaction that is still another's wrapper
-// is refused: the connection under it would send what the wrapper never saw.
+// SendTxBatchInOneTrip sends the batch as SendBatchInOneTrip does, on a transaction opened on this
+// pool, without ending it. The decorator that wrapped the transaction unwraps it. A transaction that
+// is still another's wrapper is refused: the connection under it would send what the wrapper never
+// saw.
 func (p *Pool) SendTxBatchInOneTrip(ctx context.Context, tx pgx.Tx, batch *pgx.Batch) pgx.BatchResults {
 	if err := refuseOneTripOptions(batch); err != nil {
 		return errBatchResults{err: err}
@@ -53,19 +49,42 @@ func (p *Pool) SendTxBatchInOneTrip(ctx context.Context, tx pgx.Tx, batch *pgx.B
 }
 
 func (c baseConn) SendTxBatchInOneTrip(ctx context.Context, tx pgx.Tx, batch *pgx.Batch) pgx.BatchResults {
-	if tracked, ok := tx.(*trackedTx); ok {
-		tx = tracked.Tx
+	if queuesLargeArguments(batch) {
+		return c.SendTxBatchUnnamed(ctx, tx, batch)
 	}
-	if _, plain := tx.(*pgxpool.Tx); !plain {
-		return errBatchResults{err: fmt.Errorf("store: a %T sends no one-trip batch", tx)}
+	tx, err := pooledTx(tx)
+	if err != nil {
+		return errBatchResults{err: err}
+	}
+	return tx.SendBatch(ctx, batch)
+}
+
+func (c baseConn) SendTxBatchUnnamed(ctx context.Context, tx pgx.Tx, batch *pgx.Batch) pgx.BatchResults {
+	tx, err := pooledTx(tx)
+	if err != nil {
+		return errBatchResults{err: err}
 	}
 	if err := tx.SendBatch(ctx, &pgx.Batch{}).Close(); err != nil {
 		return errBatchResults{err: err}
 	}
 	if batch.Len() == 0 {
-		return &oneTripResults{}
+		return &unnamedResults{}
 	}
-	return startOneTrip(ctx, batch, c.p.batchTracer, tx.Conn(), nil)
+	return sendUnnamed(ctx, batch, c.p.batchTracer, tx.Conn(), nil)
+}
+
+func pooledTx(tx pgx.Tx) (pgx.Tx, error) {
+	if tracked, ok := tx.(*trackedTx); ok {
+		tx = tracked.Tx
+	}
+	if _, plain := tx.(*pgxpool.Tx); !plain {
+		return nil, fmt.Errorf("store: a %T sends no one-trip batch", tx)
+	}
+	return tx, nil
+}
+
+func queuesLargeArguments(batch *pgx.Batch) bool {
+	return slices.ContainsFunc(batch.QueuedQueries, func(queued *pgx.QueuedQuery) bool { return largeArguments(queued.Arguments) })
 }
 
 func refuseOneTripOptions(batch *pgx.Batch) error {
@@ -81,8 +100,8 @@ func refuseOneTripOptions(batch *pgx.Batch) error {
 	return nil
 }
 
-func startOneTrip(ctx context.Context, batch *pgx.Batch, tracer pgx.BatchTracer, conn *pgx.Conn, release func()) pgx.BatchResults {
-	results := &oneTripResults{ctx: ctx, conn: conn, release: release, tracer: tracer, queued: batch.QueuedQueries}
+func sendUnnamed(ctx context.Context, batch *pgx.Batch, tracer pgx.BatchTracer, conn *pgx.Conn, release func()) pgx.BatchResults {
+	results := &unnamedResults{ctx: ctx, conn: conn, release: release, tracer: tracer, queued: batch.QueuedQueries}
 	if tracer != nil {
 		queries := make([]pgx.QueuedQuery, batch.Len())
 		traced := &pgx.Batch{QueuedQueries: make([]*pgx.QueuedQuery, batch.Len())}
@@ -106,7 +125,7 @@ func startOneTrip(ctx context.Context, batch *pgx.Batch, tracer pgx.BatchTracer,
 	return results
 }
 
-type oneTripResults struct {
+type unnamedResults struct {
 	ctx     context.Context
 	conn    *pgx.Conn
 	release func()
@@ -114,12 +133,12 @@ type oneTripResults struct {
 	multi   *pgconn.MultiResultReader
 	queued  []*pgx.QueuedQuery
 	next    int
-	rows    *oneTripRows
+	rows    *unnamedRows
 	err     error
 	closed  bool
 }
 
-func (r *oneTripResults) result(started time.Time) (*pgx.QueuedQuery, *pgconn.ResultReader, error) {
+func (r *unnamedResults) result(started time.Time) (*pgx.QueuedQuery, *pgconn.ResultReader, error) {
 	if r.err != nil {
 		return nil, nil, r.err
 	}
@@ -146,7 +165,7 @@ func (r *oneTripResults) result(started time.Time) (*pgx.QueuedQuery, *pgconn.Re
 	return nil, nil, r.err
 }
 
-func (r *oneTripResults) Exec() (pgconn.CommandTag, error) {
+func (r *unnamedResults) Exec() (pgconn.CommandTag, error) {
 	started := time.Now()
 	queued, reader, err := r.result(started)
 	if err != nil {
@@ -158,23 +177,23 @@ func (r *oneTripResults) Exec() (pgconn.CommandTag, error) {
 	return tag, err
 }
 
-func (r *oneTripResults) Query() (pgx.Rows, error) {
+func (r *unnamedResults) Query() (pgx.Rows, error) {
 	started := time.Now()
 	queued, reader, err := r.result(started)
 	if err != nil {
 		rows, _ := pgx.FailedBatchResults(&pgx.Batch{}, err).Query()
 		return rows, err
 	}
-	r.rows = &oneTripRows{Rows: pgx.RowsFromResultReader(r.conn.TypeMap(), reader), results: r, queued: queued, started: started}
+	r.rows = &unnamedRows{Rows: pgx.RowsFromResultReader(r.conn.TypeMap(), reader), results: r, queued: queued, started: started}
 	return r.rows, nil
 }
 
-func (r *oneTripResults) QueryRow() pgx.Row {
+func (r *unnamedResults) QueryRow() pgx.Row {
 	rows, _ := r.Query()
 	return batchRow{rows: rows}
 }
 
-func (r *oneTripResults) Close() error {
+func (r *unnamedResults) Close() error {
 	if r.closed {
 		return r.err
 	}
@@ -204,7 +223,7 @@ func (r *oneTripResults) Close() error {
 	return r.err
 }
 
-func (r *oneTripResults) closeRows() {
+func (r *unnamedResults) closeRows() {
 	if r.rows == nil {
 		return
 	}
@@ -215,9 +234,9 @@ func (r *oneTripResults) closeRows() {
 	r.rows = nil
 }
 
-func (r *oneTripResults) Tx() pgx.Tx { return nil }
+func (r *unnamedResults) Tx() pgx.Tx { return nil }
 
-func (r *oneTripResults) trace(queued *pgx.QueuedQuery, started time.Time, tag pgconn.CommandTag, err error) {
+func (r *unnamedResults) trace(queued *pgx.QueuedQuery, started time.Time, tag pgconn.CommandTag, err error) {
 	if r.tracer != nil {
 		r.tracer.TraceBatchQuery(r.ctx, r.conn, pgx.TraceBatchQueryData{
 			SQL: queued.SQL, Args: queued.Arguments, CommandTag: tag, Err: err, ReadStartTime: started,
@@ -225,17 +244,17 @@ func (r *oneTripResults) trace(queued *pgx.QueuedQuery, started time.Time, tag p
 	}
 }
 
-type oneTripRows struct {
+type unnamedRows struct {
 	pgx.Rows
-	results *oneTripResults
+	results *unnamedResults
 	queued  *pgx.QueuedQuery
 	started time.Time
 	closed  bool
 }
 
-func (r *oneTripRows) Conn() *pgx.Conn { return r.results.conn }
+func (r *unnamedRows) Conn() *pgx.Conn { return r.results.conn }
 
-func (r *oneTripRows) Close() {
+func (r *unnamedRows) Close() {
 	if r.closed {
 		return
 	}
@@ -244,7 +263,7 @@ func (r *oneTripRows) Close() {
 	r.results.trace(r.queued, r.started, r.CommandTag(), r.Err())
 }
 
-func (r *oneTripRows) Next() bool {
+func (r *unnamedRows) Next() bool {
 	if r.Rows.Next() {
 		return true
 	}
@@ -252,7 +271,7 @@ func (r *oneTripRows) Next() bool {
 	return false
 }
 
-func (r *oneTripRows) Scan(dest ...any) error {
+func (r *unnamedRows) Scan(dest ...any) error {
 	if err := r.Rows.Scan(dest...); err != nil {
 		r.Close()
 		return err
@@ -260,7 +279,7 @@ func (r *oneTripRows) Scan(dest ...any) error {
 	return nil
 }
 
-func (r *oneTripRows) Values() ([]any, error) {
+func (r *unnamedRows) Values() ([]any, error) {
 	values, err := r.Rows.Values()
 	if err != nil {
 		r.Close()

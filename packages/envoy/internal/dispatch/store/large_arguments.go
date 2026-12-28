@@ -71,13 +71,17 @@ func (argumentReleaser) TraceRelease(_ *pgxpool.Pool, data pgxpool.TraceReleaseD
 	}
 }
 
-func markLargeArguments(conn *pgx.Conn, args []any) {
+func largeArguments(args []any) bool {
 	size := 0
 	for _, arg := range args {
 		counted, _ := knownArgumentBytes(arg, 0)
 		size += counted
 	}
-	if size <= largeArgumentBytes {
+	return size > largeArgumentBytes
+}
+
+func markLargeArguments(conn *pgx.Conn, args []any) {
+	if !largeArguments(args) {
 		return
 	}
 	slots := min(len(args), keptArgumentSlots)

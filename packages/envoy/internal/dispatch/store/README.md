@@ -450,8 +450,10 @@ A statement of `Query`, `QueryRow` or `Exec`, and a batch of `SendBatch` or `Sen
 That costs two round trips more for each such statement: the begin and the rollback.
 A statement that `Bind` changes holds the cut in its text, so the decorator sends it with `pgx.QueryExecModeCacheDescribe`, and it leaves no prepared statement on its connection.
 pgx sends a batch in the mode of its connection's configuration, and has no mode for one batch, so the decorator sends the statements of a batch under a cut one at a time, in order: one round trip for each statement, where pgx sends a batch in one.
-A one-trip batch (`SendBatchInOneTrip`, `SendTxBatchInOneTrip`) stays one: the store encodes it itself and describes no statement, so the decorator binds the whole batch and sends it in one round trip.
-That encoder leaves no argument on the connection, so a large argument costs no round trip more at a cut than at the present.
+A one-trip batch (`SendBatchInOneTrip`, `SendTxBatchInOneTrip`) stays one: the decorator binds the whole batch, and the store encodes it itself and sends each statement unnamed (`Conn.SendTxBatchUnnamed`), in one round trip that prepares nothing.
+That encoder leaves no argument on the connection, so a large argument costs no round trip more.
+With no cut a one-trip batch goes as `SendBatch` sends it, so a connection prepares each text once, in a round trip of its own, and PostgreSQL parses it no more there.
+A batch that holds a statement with large arguments (`largeArguments`) goes unnamed at the present too, because pgx keeps the arguments of a prepared statement on its connection, and the overwrite that takes them off when the connection is released is a round trip that the read waits for.
 The first error of a statement stops the batch, and `Close` runs the callbacks of the statements not read yet, as pgx does.
 Under a cut the pool refuses each connection that it hands out and each copy, because a connection sends statements that nothing binds, and a copy writes: the pool asks its decorators first (`Conn.CheckContext`), and the cut decorator answers `asof.RefusedAtCutError`.
 `Acquire`, `AcquireFunc`, `Listener`, `Dedicated`, `CopyFrom`, `BeginTx` with a begin query of the caller's own (`pgx.TxOptions.BeginQuery`, which sets its own access mode), `SendTxBatchInOneTrip` on a transaction opened with no cut, and a transaction's `CopyFrom` and `Prepare` return that error, a transaction's `Conn` and `LargeObjects` panic with it, and `AcquireAllIdle` takes no connection.
