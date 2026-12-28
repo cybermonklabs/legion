@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 var historicalTreeFixtures = filepath.Join("..", "..", "..", "..", "contracts", "fixtures", "historical-tree")
@@ -73,7 +74,7 @@ var historicalUnplaced = []string{"parent", "rank", "placement_seq", "author", "
 
 func historicalBlockNodes(t *testing.T, version docs.LegacyVersion, slug string, first int) ([]displaymodel.HistoricalTreeNode, []string) {
 	t.Helper()
-	view, err := docs.BuildLegacySourceView(version)
+	view, err := docs.BuildLegacySourceView(pmdoc.CurrentSchemaContext(), version)
 	if err != nil {
 		t.Fatalf("build the source view of version %d of %s: %v", version.Number, version.ArtifactID, err)
 	}
