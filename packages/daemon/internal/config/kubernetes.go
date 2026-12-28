@@ -140,7 +140,13 @@ type MicroVMConfig struct {
 	DefaultMemory int
 	StorageClass  string
 	KeepVolume    bool
+	BlockWork     *BlockWorkConfig
 	Metadata      *MetadataConfig
+}
+
+type BlockWorkConfig struct {
+	Image, WorkerImage string
+	Issues             []string
 }
 
 type MetadataConfig struct {
@@ -761,7 +767,37 @@ func readSandbox(value *yaml.Node, storageClass string) (SandboxConfig, error) {
 			return SandboxConfig{}, err
 		}
 	}
+	if err := checkBlockWorkSelection(settled); err != nil {
+		return SandboxConfig{}, err
+	}
 	return settled, nil
+}
+
+func checkBlockWorkSelection(sandbox SandboxConfig) error {
+	if sandbox.MicroVM == nil || sandbox.MicroVM.BlockWork == nil {
+		return nil
+	}
+	const key = microVMKey + ".block_work"
+	if sandbox.MicroVM.KeepVolume {
+		return fmt.Errorf("%s requires %s.keep_volume to be false: a Block workspace belongs to its Pod", key, microVMKey)
+	}
+	issues := sandbox.MicroVM.BlockWork.Issues
+	for index, issue := range issues {
+		if !sandbox.runsInMicroVM(issue) {
+			return fmt.Errorf("%s names an issue whose pod runs in gVisor: a Block workspace requires a microVM", entryNamed(key+".issues", index, issue))
+		}
+	}
+	if sandbox.Virtual != nil {
+		if len(issues) == 0 && len(sandbox.Virtual.Repositories) != 0 {
+			return fmt.Errorf("%s selects every microVM issue, which includes the issues of %s.repositories: name the selected issues in %s.issues", key, virtualKey, key)
+		}
+		for index, issue := range sandbox.Virtual.Issues {
+			if len(issues) == 0 || slices.Contains(issues, issue) {
+				return fmt.Errorf("%s selects %s, which already uses a virtual workspace", key, entryNamed(virtualKey+".issues", index, issue))
+			}
+		}
+	}
+	return nil
 }
 
 func readIssueKeys(value *yaml.Node, key string) ([]string, error) {
@@ -993,6 +1029,41 @@ func readMicroVM(value *yaml.Node, storageClass string) (*MicroVMConfig, error) 
 		if keep.Tag != "!!bool" || keep.Decode(&block.KeepVolume) != nil {
 			return nil, fmt.Errorf("%s.keep_volume must be true or false", microVMKey)
 		}
+	}
+	if work := fields["block_work"]; work != nil {
+		const key = microVMKey + ".block_work"
+		if work.Kind != yaml.MappingNode {
+			return nil, fmt.Errorf("%s must be a mapping", key)
+		}
+		members, err := describedMembers(work, key, key)
+		if err != nil {
+			return nil, err
+		}
+		image, err := requiredString(members["image"], key+".image", ": a workdisk image pinned by digest")
+		if err != nil {
+			return nil, err
+		}
+		if !imageDigestRef.MatchString(image) {
+			return nil, fmt.Errorf("%s.image must be pinned by digest (@sha256:…)", key)
+		}
+		worker, err := optionalString(members["worker_image"], key+".worker_image")
+		if err != nil {
+			return nil, err
+		}
+		if worker != "" && !imageDigestRef.MatchString(worker) {
+			return nil, fmt.Errorf("%s.worker_image must be pinned by digest (@sha256:…)", key)
+		}
+		var issues []string
+		if selection := members["issues"]; selection != nil {
+			issues, err = readIssueKeys(selection, key+".issues")
+			if err != nil {
+				return nil, err
+			}
+			if len(issues) == 0 {
+				return nil, fmt.Errorf("%s.issues must be omitted or name at least one issue", key)
+			}
+		}
+		block.BlockWork = &BlockWorkConfig{Image: image, WorkerImage: worker, Issues: issues}
 	}
 	if block.Metadata, err = readMetadata(fields["metadata"]); err != nil {
 		return nil, err
