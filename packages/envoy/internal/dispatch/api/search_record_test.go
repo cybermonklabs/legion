@@ -673,23 +673,6 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 			trace.start(step).end(searchOutcomeTimedOut)
 		}
 	}
-	dropped := searchColdDrops{Count: math.MaxInt}
-	for index := range 10 {
-		dropped.Sample = append(dropped.Sample, [2]string{"message_block", projects[index]})
-	}
-	sampleJSON, err := json.Marshal(dropped)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Logf("the full cold-budget drop sample takes %d JSON bytes", len(sampleJSON))
-	trace.steps = append(trace.steps, searchStep{Name: searchStepColdDropped, Dropped: &dropped})
-	widest := slices.MaxFunc([]meaningFilteredOutcome{meaningFilteredComplete, meaningFilteredRowBound, meaningFilteredTimedOut, meaningFilteredIndexesMissing},
-		func(a, b meaningFilteredOutcome) int { return len(a.String()) - len(b.String()) })
-	passes := []searchStep{
-		{Name: searchStepFilteredPass, US: math.MaxInt64, Outcome: widest.String(), Path: "document"},
-		{Name: searchStepFilteredPass, US: math.MaxInt64, Outcome: widest.String(), Path: "comment"},
-	}
-	trace.steps = append(trace.steps, passes...)
 	trace.noteShape(searchShapeMeaningAsOfScoped)
 	trace.noteVectorSet(embed.BedrockModel)
 	trace.settle(context.Background(), answered, nil)
@@ -714,17 +697,6 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 		!slices.Equal(exactRecord.Filters.Projects, projects[:10]) || exactRecord.Filters.Author != author || len(exactRecord.Filters.Kinds) != 4 {
 		t.Errorf("the exact worst record holds %d results, the caller kind %s and the filters %+v, want every field of the worst case",
 			len(exactRecord.ResultIDs), exactRecord.CallerKind, exactRecord.Filters)
-	}
-	dropAt := slices.IndexFunc(exactRecord.Steps, func(step searchStep) bool { return step.Name == searchStepColdDropped })
-	if dropAt < 0 || exactRecord.Steps[dropAt].Dropped == nil || exactRecord.Steps[dropAt].Dropped.Count != math.MaxInt ||
-		!slices.Equal(exactRecord.Steps[dropAt].Dropped.Sample, dropped.Sample) {
-		t.Fatalf("the exact worst record did not retain all 10 dropped meaning items: %+v", exactRecord.Steps)
-	}
-	sameStep := func(a, b searchStep) bool {
-		return a.Name == b.Name && a.US == b.US && a.Outcome == b.Outcome && a.Path == b.Path && a.Calls == nil && b.Calls == nil && a.Dropped == nil && b.Dropped == nil
-	}
-	if kept := slices.DeleteFunc(slices.Clone(exactRecord.Steps), func(step searchStep) bool { return step.Name != searchStepFilteredPass }); !slices.EqualFunc(kept, passes, sameStep) {
-		t.Fatalf("the exact worst record kept the filtered_pass steps %+v, want %+v", kept, passes)
 	}
 	if at := slices.IndexFunc(exactRecord.Steps, func(step searchStep) bool { return step.Name == searchStepEmbed }); at < 0 || len(exactRecord.Steps[at].Calls) != len(worstCalls) {
 		t.Errorf("the exact worst record lists the steps %+v, want an embed step with its %d calls", exactRecord.Steps, len(worstCalls))

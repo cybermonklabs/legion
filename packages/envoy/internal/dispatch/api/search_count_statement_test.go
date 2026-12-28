@@ -54,10 +54,10 @@ func presentPageStatement(parameters searchParameters, meaning bool) string {
 	case until:
 		return statements.meaningJoinedUntil
 	case several:
-		statement, _ := meaningStatementForSeveral(&statements.searchMeaningForms, parameters.filtered())
+		statement, _ := meaningStatementForSeveral(statements, parameters.filtered())
 		return statement
 	}
-	statement, _ := meaningStatementFor(&statements.searchMeaningForms, parameters.project, parameters.filtered())
+	statement, _ := meaningStatementFor(statements, parameters.project, parameters.filtered())
 	return statement
 }
 

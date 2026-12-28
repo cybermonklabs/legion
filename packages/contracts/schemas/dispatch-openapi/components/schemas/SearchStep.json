@@ -6,9 +6,6 @@
       },
       "type": "array"
     },
-    "dropped": {
-      "$ref": "#/components/schemas/SearchColdDrops"
-    },
     "name": {
       "type": "string"
     },

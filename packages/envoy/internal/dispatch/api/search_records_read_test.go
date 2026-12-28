@@ -433,20 +433,15 @@ func TestAReaderSeesAListedRecordsWordsAndOnlyTheItemsTheyMaySee(t *testing.T) {
 		t.Fatalf("bob deletes his comment: %d %s", removed.Code, removed.Body.String())
 	}
 
-	seedExec(t, database, "the graphs that alice's search left out", `update search_records set steps = steps ||
-		'[{"name": "cold_dropped", "us": 0, "outcome": "", "dropped": {"count": 2, "sample": [["issue", "HIDDEN"], ["issue", "SEEN"]]}}]'
-		where id = $1::uuid`, search)
-
 	shown := []string{"id", "kind", "owner", "rank", "ref", "title"}
 	openedShown := append([]string{"opened_at"}, shown...)
 	slices.Sort(openedShown)
 	for _, reader := range []struct {
-		login   string
-		sees    []string
-		leftOut [][2]string
+		login string
+		sees  []string
 	}{
-		{"bob", []string{seenHit}, [][2]string{{"issue", "SEEN"}}},
-		{"alice", []string{seenHit, hiddenHit, privateHit}, [][2]string{{"issue", "HIDDEN"}, {"issue", "SEEN"}}},
+		{"bob", []string{seenHit}},
+		{"alice", []string{seenHit, hiddenHit, privateHit}},
 	} {
 		t.Run(reader.login, func(t *testing.T) {
 			var record *searchRecordAnswer
@@ -464,9 +459,6 @@ func TestAReaderSeesAListedRecordsWordsAndOnlyTheItemsTheyMaySee(t *testing.T) {
 			if record.Words != "marrowquill" || record.CallerKind != "user" || record.CallerID != "alice" || record.Client != client {
 				t.Errorf("%s reads the search's words, caller and client as %q, %s %q, %q; want marrowquill, user alice, %q",
 					reader.login, record.Words, record.CallerKind, record.CallerID, record.Client, client)
-			}
-			if step := record.Steps[len(record.Steps)-1]; step.Dropped == nil || step.Dropped.Count != 2 || !slices.Equal(step.Dropped.Sample, reader.leftOut) {
-				t.Errorf("%s reads the graphs left out as %+v, want a count of 2 and the sample %v", reader.login, step.Dropped, reader.leftOut)
 			}
 			byRank := map[int]string{}
 			for hit, at := range rank {

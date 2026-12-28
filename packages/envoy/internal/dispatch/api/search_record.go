@@ -6,7 +6,6 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
-	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -17,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -38,8 +36,6 @@ const (
 	searchStepPostMarks       = "post_marks"
 	searchStepAsksAtCut       = "asks_at_cut"
 	searchStepDisplay         = "display"
-	searchStepColdDropped     = "cold_dropped"
-	searchStepFilteredPass    = "filtered_pass"
 )
 
 const (
@@ -47,11 +43,6 @@ const (
 	searchOutcomeFailed   = "failed"
 	searchOutcomeTimedOut = "timed_out"
 	searchOutcomeCanceled = "canceled"
-)
-
-const (
-	searchOutcomeRowBound       = "row_bound"
-	searchOutcomeIndexesMissing = "indexes_missing"
 )
 
 var SearchRecordStatuses = []string{searchOutcomeOK, searchOutcomeFailed, searchOutcomeTimedOut, searchOutcomeCanceled}
@@ -69,6 +60,8 @@ var SearchRecordFallbackReasons = []string{
 }
 
 const (
+	searchDegradedMeaningPartial = "meaning_partial"
+
 	searchCauseGraphMissing = "graph_missing"
 	searchCauseGraphCold    = "graph_cold"
 	searchCauseReachFailed  = "reach_failed"
@@ -79,7 +72,7 @@ const (
 
 var SearchRecordDegradedReasons = []string{
 	contracts.SearchDegradedEmbedderUnavailable, contracts.SearchDegradedMeaningTimeout,
-	contracts.SearchDegradedIndexesBuilding, contracts.SearchDegradedMeaningPartial,
+	contracts.SearchDegradedIndexesBuilding, searchDegradedMeaningPartial,
 }
 
 var SearchRecordDegradedCauses = []string{
@@ -118,11 +111,6 @@ func registerSearchDegraded(registry *metrics.Registry) *metrics.Counter {
 		{contracts.SearchDegradedEmbedderUnavailable, searchFallbackNoEmbedder},
 		{contracts.SearchDegradedMeaningTimeout, ""},
 		{contracts.SearchDegradedIndexesBuilding, ""},
-		{contracts.SearchDegradedMeaningPartial, searchCauseGraphMissing},
-		{contracts.SearchDegradedMeaningPartial, searchCauseGraphCold},
-		{contracts.SearchDegradedMeaningPartial, searchCauseReachFailed},
-		{contracts.SearchDegradedMeaningPartial, searchCauseGraphHeld},
-		{contracts.SearchDegradedMeaningPartial, searchCauseFilterBudget},
 	} {
 		counter.Declare(searchDegradedLabels(mark[0], mark[1])...)
 	}
@@ -143,7 +131,6 @@ type searchStep struct {
 	Outcome string            `json:"outcome"`
 	Path    string            `json:"path,omitempty"`
 	Calls   []searchEmbedCall `json:"calls,omitempty"`
-	Dropped *searchColdDrops  `json:"dropped,omitempty"`
 }
 
 type searchEmbedCall struct {
@@ -166,27 +153,6 @@ func searchEmbedCallsOf(calls []embed.Call) []searchEmbedCall {
 		}
 	}
 	return listed
-}
-
-type searchColdDrops struct {
-	Count  int         `json:"count"`
-	Sample [][2]string `json:"sample"`
-}
-
-func (d *searchColdDrops) add(kind, project string) {
-	d.Count++
-	if len(d.Sample) < searchRecordProjectKeys {
-		if d.Sample == nil {
-			d.Sample = make([][2]string, 0, searchRecordProjectKeys)
-		}
-		d.Sample = append(d.Sample, [2]string{kind, project})
-	}
-}
-
-func (d *searchColdDrops) keepReadable(viewer model.Viewer) {
-	if d != nil {
-		d.Sample = slices.DeleteFunc(d.Sample, func(slice [2]string) bool { return !viewerReads(viewer, slice[1]) })
-	}
 }
 
 type searchRecordFilters struct {
@@ -237,7 +203,6 @@ type searchTrace struct {
 	statement               searchStepClock
 	shape                   string
 	fallback                string
-	noted, notedCause       string
 	degraded, degradedCause string
 	ownLine                 bool
 	embedder                string
@@ -424,21 +389,8 @@ func (t *searchTrace) noteMeaningTimeout() {
 	}
 }
 
-func (t *searchTrace) noteDegraded(reason, cause string) {
-	if t == nil {
-		return
-	}
-	if reason == t.noted && t.notedCause != "" &&
-		slices.Index(SearchRecordDegradedCauses, t.notedCause) <= slices.Index(SearchRecordDegradedCauses, cause) {
-		return
-	}
-	t.noted, t.notedCause = reason, cause
-}
-
 func (t *searchTrace) degradedCauseOf(reason string) string {
 	switch {
-	case reason == t.noted:
-		return t.notedCause
 	case reason != contracts.SearchDegradedEmbedderUnavailable:
 		return ""
 	case t.fallback == searchFallbackNoEmbedder || t.fallback == searchFallbackEmbedTimeout ||

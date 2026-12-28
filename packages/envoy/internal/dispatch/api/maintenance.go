@@ -93,9 +93,7 @@ const DeliveryResumeLease = "delivery-resume"
 // until they are in place. It removes request keys past contracts.IdempotencyKeyTTL (sweepRequestKeys)
 // and spent DPoP proofs past their acceptance window (dpopreplay.DPoPProofs.Sweep). It finishes
 // expired answer runs with no terminal event, states runs past their TTL gone, and removes
-// their rows (sweepGoingRequests). It repairs up to 100 queued meaning-vector owners, and marks the
-// document and comment windows that repeat another window of their owner (store.MarkMeaningVectorRepeats).
-// It deletes the vector copies that an earlier release left unreadable (store.SweepStaleMeaningVectorCopies).
+// their rows (sweepGoingRequests). It repairs up to 100 queued meaning-vector owners.
 // It then removes up to searchRecordSweepLimit of the oldest searches past searchRecordRetention
 // with their opened hits (sweepSearchRecords), and folds write counts older than two hours and
 // drops expired counts, at most store.EmbeddingsWriteCountsSweepLimit rows a pass
@@ -157,18 +155,6 @@ func maintenancePass(ctx context.Context, pool *store.Pool) {
 		} else if count > 0 {
 			slog.Info("dispatch: meaning vector owners repaired", "count", count)
 		}
-	}
-	marked, err := store.MarkMeaningVectorRepeats(ctx, pool)
-	if err := sweepPassError(ctx, err); err != nil {
-		slog.Warn("dispatch: meaning vector repeat pass failed; a later pass resumes it", "error", err)
-	} else if marked > 0 {
-		slog.Info("dispatch: meaning vector repeats marked", "owners", marked)
-	}
-	deleted, _, err := store.SweepStaleMeaningVectorCopies(ctx, pool)
-	if err := sweepPassError(ctx, err); err != nil {
-		slog.Warn("dispatch: stale meaning vector copy sweep failed; a later pass resumes it", "error", err)
-	} else if deleted > 0 {
-		slog.Info("dispatch: stale meaning vector copies deleted", "count", deleted)
 	}
 	if err := sweepPassError(ctx, sweepSearchRecords(ctx, pool)); err != nil {
 		slog.Warn("dispatch: search record sweep failed", "error", err)

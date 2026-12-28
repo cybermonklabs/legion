@@ -8,20 +8,15 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -83,21 +78,14 @@ func requireSearchDegradedCountChange(t *testing.T, registry *metrics.Registry, 
 	}
 }
 
-func TestADegradedAnswerNamesTheFirstCauseOfItsReasonInOrder(t *testing.T) {
+func TestADegradedAnswerNamesTheCauseOfItsReason(t *testing.T) {
 	t.Parallel()
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{})
 	for _, row := range []struct {
 		name, shape, fallback, answered, reason, cause string
-		noted                                          [][2]string
 	}{
 		{name: "an unmarked answer", shape: "meaning-every"},
-		{name: "one missing graph", noted: [][2]string{{"meaning_partial", "graph_missing"}}, answered: "meaning_partial", reason: "meaning_partial", cause: "graph_missing"},
-		{name: "a held graph, then a cold one", noted: [][2]string{{"meaning_partial", "graph_held"}, {"meaning_partial", "graph_cold"}}, answered: "meaning_partial", reason: "meaning_partial", cause: "graph_cold"},
-		{name: "a cold graph, then a held one", noted: [][2]string{{"meaning_partial", "graph_cold"}, {"meaning_partial", "graph_held"}}, answered: "meaning_partial", reason: "meaning_partial", cause: "graph_cold"},
-		{name: "a short walk, a failed reach, then a missing graph", noted: [][2]string{{"meaning_partial", "filter_budget"}, {"meaning_partial", "reach_failed"}, {"meaning_partial", "graph_missing"}}, answered: "meaning_partial", reason: "meaning_partial", cause: "graph_missing"},
-		{name: "a short walk alone", noted: [][2]string{{"meaning_partial", "filter_budget"}}, answered: "meaning_partial", reason: "meaning_partial", cause: "filter_budget"},
-		{name: "a cold graph, then a meaning timeout", noted: [][2]string{{"meaning_partial", "graph_cold"}}, answered: "meaning_timeout", reason: "meaning_timeout"},
-		{name: "a cold graph noted on an unmarked answer", noted: [][2]string{{"meaning_partial", "graph_cold"}}},
+		{name: "a meaning timeout", answered: "meaning_timeout", reason: "meaning_timeout"},
 		{name: "every meaning slot held", shape: "keyword-busy", answered: "embedder_unavailable", reason: "embedder_unavailable", cause: "slots_busy"},
 		{name: "no query embedding", shape: "keyword-degraded", fallback: "embed_failed", answered: "embedder_unavailable", reason: "embedder_unavailable", cause: "embed_failed"},
 		{name: "no embedder", shape: "keyword-degraded", fallback: "no_embedder", answered: "embedder_unavailable", reason: "embedder_unavailable", cause: "no_embedder"},
@@ -112,9 +100,6 @@ func TestADegradedAnswerNamesTheFirstCauseOfItsReasonInOrder(t *testing.T) {
 			trace.take(directSearchOrigin(), searchParameters{text: "lighthouse " + row.name, limit: searchDefaultLimit})
 			trace.noteShape(row.shape)
 			trace.noteEmbedding(0, row.fallback)
-			for _, noted := range row.noted {
-				trace.noteDegraded(noted[0], noted[1])
-			}
 			trace.settle(t.Context(), displaymodel.SearchResponse{Degraded: row.answered}, nil)
 			served.storeSearchRecord(t.Context(), trace)
 			served.detached.Wait()
@@ -172,25 +157,11 @@ func TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter(t *testing.T) {
 		{"embedding canceled", "embedder_unavailable", "embed_cancelled"},
 		{"meaning timeout", "meaning_timeout", ""},
 		{"indexes building", "indexes_building", ""},
-		{"missing document graph", "meaning_partial", "graph_missing"},
-		{"cold document graph", "meaning_partial", "graph_cold"},
-		{"cold issue share", "meaning_partial", "graph_cold"},
-		{"reach fails", "meaning_partial", "reach_failed"},
-		{"held comment graph", "meaning_partial", "graph_held"},
-		{"filter budget", "meaning_partial", "filter_budget"},
-		{"cold document and held comment", "meaning_partial", "graph_cold"},
 		{"unmarked", "", ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			filled := walkTwinBaseFilled(t)
-			if row.cause == searchCauseFilterBudget {
-				filled = filteredBaseFilled(t)
-			}
-			database := storetest.OpenFilled(t, filled)
-			markMeaningVectorGraphsResident(t, database)
 			registry, fake := metrics.New(), clocktest.New(time.Now())
-			options := walkTwinServerOptions(t, database, nil)
-			options.metrics, options.clock = registry, fake
+			options := testServerOptions{embedder: hiddenRowsEmbedder{}, metrics: registry, clock: fake}
 			entered := make(chan struct{}, 1)
 			switch row.name {
 			case "no embedder":
@@ -200,8 +171,11 @@ func TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter(t *testing.T) {
 			case "embedding timeout", "embedding canceled":
 				options.embedder = &scriptedEmbedder{queries: map[string]func(context.Context) ([][]float32, error){"meridian": embeddingSignals(entered)}}
 			}
-			handler, _, _, served := newRegisteredTestServer(t, options)
-			served.meaningArmsInline = true
+			handler, database, _, served := newRegisteredTestServer(t, options)
+			createInteractionIssue(t, handler, "HOME", "Meridian ledger", "")
+			awaitBackgroundWrites(t, served)
+			processAllPending(t, database, hiddenRowsEmbedder{})
+			drainSearchItems(t, t.Context(), database)
 			parameters := searchParameters{text: "meridian", limit: searchMaxLimit, viewer: everyProjectViewer, clock: clocktest.Held()}
 			ctx, cancel := context.WithCancel(withHeldViewer(t.Context(), parameters.viewer))
 			defer cancel()
@@ -220,7 +194,7 @@ func TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter(t *testing.T) {
 					}
 				})
 			}
-			var drive, finish func()
+			var drive func()
 			switch row.name {
 			case "slots busy":
 				holdEverySlot(t, served)
@@ -236,48 +210,12 @@ func TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter(t *testing.T) {
 					cancel()
 				}
 			case "meaning timeout":
-				served.searchBound = armsBoundForTest
+				served.searchBound = 2 * time.Second
 				served.searchFallbackBudget = pastTheRun
-				served.beforeMeaningItem = func(context.Context, meaningItemSeen) []string {
-					return []string{`select pg_sleep(60)`}
-				}
+				holdMeaningStatements(t, database)
 			case "indexes building":
 				seedExec(t, database, "drop a search index", `drop index public.search_items_kind_written_at`)
 				served.searchReadSettled.Store(nil)
-			case "missing document graph":
-				seedExec(t, database, "drop HOME's document graph", `drop index public.`+store.MeaningGraphName("meaning_vectors_p_home", "document"))
-			case "cold document graph", "cold document and held comment":
-				seedExec(t, database, "forget HOME's document graph", `delete from public.meaning_vectors_residency where graph_oid = to_regclass($1)`, "public."+store.MeaningGraphName("meaning_vectors_p_home", "document"))
-			case "cold issue share":
-				seedExec(t, database, "forget HOME's issue graph", `delete from public.meaning_vectors_residency where graph_oid = to_regclass($1)`, "public."+store.MeaningGraphName("meaning_vectors_p_home", "issue"))
-				served.meaningColdBudget = -1
-				served.beforeMeaningItem = func(_ context.Context, item meaningItemSeen) []string {
-					if item.cold {
-						return []string{fmt.Sprintf("select pg_sleep(%.3f)", (item.share + time.Second).Seconds())}
-					}
-					return nil
-				}
-			case "reach fails":
-				seedExec(t, database, "make the reach unavailable", `alter table public.meaning_vectors_residency rename to unavailable_residency`)
-			case "filter budget":
-				parameters.text, parameters.author = filteredQuery, filteredAuthor
-				served.meaningGraphTuning = func(kind store.MeaningGraphKind) store.MeaningGraphKind {
-					kind.L, kind.OneProjectDepth, kind.D = filteredDepth, filteredDepth, filteredMergeDepth
-					return kind
-				}
-				served.meaningFilteredTuning = func(graph string, budget meaningFilteredBudget) meaningFilteredBudget {
-					budget.allowance, budget.passRows, budget.exactWindows = searchStatementBound, filteredAmpleRows, filteredAmpleRows
-					if graph == "comment" {
-						budget.exactWindows = 1
-					}
-					return budget
-				}
-			}
-			if strings.HasPrefix(row.cause, "embed_") || row.cause == "no_embedder" {
-				served.meaningArmsInline = false
-			}
-			if row.name == "held comment graph" || row.name == "cold document and held comment" {
-				drive, finish = holdDegradedGraphSwap(t, served, database, "public."+store.MeaningGraphName("meaning_vectors_p_home", "comment"), answered)
 			}
 			before := searchDegradedCounts(t, registry)
 			go func() {
@@ -288,9 +226,6 @@ func TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter(t *testing.T) {
 				drive()
 			}
 			got := testwait.Receive(t, "the search's return", answered)
-			if finish != nil {
-				finish()
-			}
 			served.detached.Wait()
 			stored := oneSearchRecord(t, database, "words = $1", parameters.text)
 			record := searchRecordThroughAPI(t, handler, stored.ID)
@@ -325,65 +260,6 @@ func TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter(t *testing.T) {
 	}
 }
 
-func holdDegradedGraphSwap[A any](t *testing.T, served *server, database *store.Store, graph string, answered <-chan A) (drive, finish func()) {
-	t.Helper()
-	ctx := t.Context()
-	var original uint32
-	if err := database.Pool.QueryRow(ctx, `select to_regclass($1)::oid`, graph).Scan(&original); err != nil {
-		t.Fatal(err)
-	}
-	older, err := ownConnection(t, database).BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
-	if err != nil {
-		t.Fatal(err)
-	}
-	testcleanup.Add(t, func() { _ = older.Rollback(context.Background()) })
-	if _, err := older.Exec(ctx, `select 1`); err != nil {
-		t.Fatal(err)
-	}
-	rebuild := startRebuild(t, database, `reindex index concurrently `+graph)
-	testwait.Until(t, "the rebuild to await the older snapshot", func() (string, bool) {
-		var phase string
-		if err := database.Pool.QueryRow(ctx, `select coalesce((select phase from pg_stat_progress_create_index where pid = $1), '')`, rebuild.pid).Scan(&phase); err != nil {
-			t.Fatal(err)
-		}
-		return phase, phase == "waiting for old snapshots"
-	})
-	taken, proceed := make(chan struct{}), make(chan struct{})
-	var once sync.Once
-	release := sync.OnceFunc(func() { close(proceed) })
-	testcleanup.Add(t, release)
-	served.beforeMeaningItem = func(context.Context, meaningItemSeen) []string {
-		once.Do(func() { close(taken) })
-		<-proceed
-		return nil
-	}
-	return func() {
-			testwait.UntilBeforeAnswer(t, "the search's first item", "the search", answered, func() (struct{}, bool) {
-				select {
-				case <-taken:
-					return struct{}{}, true
-				default:
-					return struct{}{}, false
-				}
-			})
-			if err := older.Commit(ctx); err != nil {
-				t.Fatal(err)
-			}
-			testwait.Until(t, "the rebuilt graph to replace the read graph", func() (uint32, bool) {
-				var now uint32
-				if err := database.Pool.QueryRow(ctx, `select to_regclass($1)::oid`, graph).Scan(&now); err != nil {
-					t.Fatal(err)
-				}
-				return now, now != original
-			})
-			release()
-		}, func() {
-			if err := rebuild.wait(t, "the rebuild to finish after the search"); err != nil {
-				t.Fatal(err)
-			}
-		}
-}
-
 func TestASearchRecordRefusesADegradedReasonOrCauseOutsideItsLists(t *testing.T) {
 	t.Parallel()
 	_, database, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -400,8 +276,8 @@ func TestASearchRecordRefusesADegradedReasonOrCauseOutsideItsLists(t *testing.T)
 		t.Run(row.name, func(t *testing.T) {
 			trace := newSearchTrace()
 			trace.take(directSearchOrigin(), searchParameters{text: "lighthouse " + row.name, limit: searchDefaultLimit})
-			trace.noteDegraded(row.reason, row.cause)
 			trace.settle(t.Context(), displaymodel.SearchResponse{Degraded: row.reason}, nil)
+			trace.degradedCause = row.cause
 			err := served.insertSearchRecord(t.Context(), trace, "marks-test")
 			var refusal *pgconn.PgError
 			switch {

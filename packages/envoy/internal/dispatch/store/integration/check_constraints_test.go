@@ -477,9 +477,6 @@ var checkKinds = map[string]checkClass{
 	"write_suggestions.write_suggestions_source_kind_check":                           onlySQL("persistSuggestions writes rows only for the issue and ask callers; no Go enum decides the stored kinds"),
 
 	"merge_window_file_bootstrap_budget.merge_window_file_bootstrap_budget_singleton_check": singleton,
-	"meaning_vectors_residency_epochs.meaning_vectors_residency_epochs_singleton_check":     singleton,
-	"meaning_vectors_stale_sweep.meaning_vectors_stale_sweep_check":                         rowInvariant,
-	"meaning_vectors_stale_sweep.meaning_vectors_stale_sweep_singleton_check":               singleton,
 	"related_checks.related_checks_cross_project_dropped_check":                             rowInvariant,
 }
 

@@ -673,33 +673,6 @@ func presentMeaningArguments(t testing.TB, ctx context.Context, database *store.
 	return presentSearchArguments(t, ctx, database, parameters, searchMeaningQueryArguments(ctx, parameters, vector, identity))
 }
 
-func presentQueueArguments(t testing.TB, ctx context.Context, served *server, database *store.Store, parameters searchParameters, statement string, vector []float32, identity string) []any {
-	t.Helper()
-	arguments := presentSearchArguments(t, ctx, database, parameters, searchMeaningQueryArguments(ctx, parameters, vector, identity))
-	tx, err := database.Pool.BeginTx(ctx, presentSearchTx)
-	if err != nil {
-		t.Fatalf("begin the meaning queue's transaction: %v", err)
-	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	if _, err := tx.Exec(ctx, strings.Join(searchScanSettings(searchMeaningScan, searchStatementBound), "; ")); err != nil {
-		t.Fatalf("set the meaning scan's settings: %v", err)
-	}
-	filled, err := store.ReadMeaningVectorsFillDone(ctx, tx)
-	if err != nil {
-		t.Fatalf("read whether the meaning vector fill is done: %v", err)
-	}
-	arms := meaningQueueArms(parameters, served.deps.MeaningVectors != nil && filled)
-	if len(arms) == 0 {
-		return arguments
-	}
-	queue := served.newMeaningQueue(parameters, arms, meaningVectorReadProjects(parameters),
-		parameters.boundClock().Now().Add(searchStatementBound), identity, nil)
-	if err := queue.join(ctx, tx, vector); err != nil {
-		t.Fatalf("run the meaning queue of %q: %v", parameters.text, err)
-	}
-	return searchMeaningUnreadBound(statement, meaningPageBindings(arguments, queue))
-}
-
 func mainAt4975Arguments(arguments []any, meaning bool) []any {
 	arguments = searchArgumentsWithoutOrigins(arguments)
 	opener := 8
