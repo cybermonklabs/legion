@@ -3177,7 +3177,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     },
     observe(event) {
       observeTurnEvent({ vars, event })
-      if (event.kind === "turn-start") displayPendingGap()
+      if (event.kind === "turn-start" || event.kind === "turn-complete") displayPendingGap()
     },
     gapDisplayed() {
       vars.relay?.delivery.gapDisplayed()
