@@ -298,6 +298,14 @@ It works on Linux with an x86-64 processor.
   The time that is left is the engine's own comparing.
   It also says how long the plug-in took to start and to answer each request, with the number of questions.
   Measure with nothing changed: run twice, and take the second run.
+  `paths_looked_at_again` counts the looks at a path that the run had looked at before: with nothing changed it is 0.
+
+## An edit while a run goes on
+
+`incremental-engine run` looks at each path once while no unit runs, and that look serves each later decision of the run until the run itself can change a file: a unit starts, or the engine puts an output back in its place.
+An edit that somebody makes after the look counts in the next run: this run may keep a unit on what it saw, and the next run runs it.
+A file whose times changed and whose bytes, kind, permissions and target did not, as when another environment hard-links it from a shared cache, has not changed.
+`status`, `check` and `host` look anew for each decision.
 
 ## If something else holds the order
 

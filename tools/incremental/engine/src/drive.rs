@@ -34,6 +34,8 @@ impl End {
 /// Settles these units and all that they need, or all units where `wanted` is empty. Up to `jobs` requests to run units
 /// are open at the same time.
 pub fn drive(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTreeMap<String, End>> {
+    // This starts every unit itself, so the engine knows when one may write.
+    engine.share_looks();
     let ends = settle(engine, wanted, jobs)?;
     match wanted.iter().find(|unit| !ends.contains_key(*unit)) {
         None => Ok(ends),

@@ -507,7 +507,17 @@ impl<'a> Engine<'a> {
         let mut is_last = false;
         loop {
             self.turn += 1;
-            let at = self.store.tick().map(Moment::now)?;
+            // While no unit runs, the looks of an earlier turn serve this one, and so does that turn's moment, which is before
+            // all of them: what someone else changes after a look counts in the next run (contract, draft 29).
+            let keeps = self.open.is_empty() && !self.today.others_run;
+            let at = match self.world.looks_moment().filter(|_| keeps) {
+                Some(at) => at,
+                None => {
+                    self.world.moved();
+                    let at = self.store.tick().map(Moment::now)?;
+                    if keeps { self.world.begin_looks(at) } else { at }
+                }
+            };
             // What was settled before this tick has its outputs in their places, and nobody who reads them started yet.
             for one in self.settled.values_mut() {
                 one.at.get_or_insert(at);
@@ -577,6 +587,22 @@ impl<'a> Engine<'a> {
                 return Ok(verdicts);
             }
         }
+    }
+
+    /// Keeps looks in [`Engine::hold`] from now on: the engine starts every unit itself, so it knows when one may write.
+    pub fn share_looks(&self) {
+        self.world.share_looks();
+    }
+
+    /// How many looks, while looks are shared, were at a path that had been looked at before ([`World::looked_again`]).
+    /// With nothing changed, none.
+    pub fn looked_again(&self) -> usize {
+        self.world.looked_again()
+    }
+
+    /// How many paths, while looks are shared, were looked at, each once ([`World::paths_looked_at`]).
+    pub fn paths_looked_at(&self) -> usize {
+        self.world.paths_looked_at()
     }
 
     /// The first question of this record that is among these.
@@ -815,7 +841,10 @@ impl<'a> Engine<'a> {
         let mut seen = Map::default();
         let (today, from) = self.sources();
         let made = today.made(&from);
-        let mut is_same = |key| today.since(&from, key, at, made, &mut seen) == Since::Same;
+        // This record is for a later run: what it rests on is looked at anew where the kept look is older than the request.
+        let fresh = today.asked_at();
+        let mut is_same =
+            |key| from.world.anew_since(fresh, || today.since(&from, key, at, made, &mut seen)) == Since::Same;
         // The two answers to a question were found one after the other. They belong together only if nothing changed.
         // Where the asker was spared, both are as the record has them already.
         let belong = |(question, is_spared): &(QuestionNo, bool)| {
@@ -984,6 +1013,8 @@ impl<'a> Engine<'a> {
             if let Kept::Path(path, content) = kept
                 && !self.world.has(path, content)
             {
+                // The engine writes here: no look from before serves a later decision.
+                self.world.moved();
                 let at = self.world.places().at(path).filter(|_| self.world.places().is_below(path));
                 if !at.map_or(Ok(false), |at| self.store.restore(content, &at))? {
                     return Ok(Verdict::Run(Why::OutputLost(name.clone())));
@@ -1006,6 +1037,8 @@ impl<'a> Engine<'a> {
 
     /// Asks the plug-in to run these units. Gives the number of the request.
     pub fn start(&mut self, units: Vec<(String, Why)>) -> Result<u64> {
+        // The units can write anything: no look from before serves a later decision, nor what they read ([`Engine::hold`]).
+        self.world.moved();
         let id = self.next;
         self.next += 1;
         let names = units.iter().map(|(unit, _)| unit.clone()).collect();
