@@ -103,6 +103,7 @@ Every census hold read sends `X-Envoy-Hold-Snapshot: 1` on `GET /v1/nats-hold` a
 The broker must support verified snapshots before census reads can succeed: during a mixed fleet, a read reaching an older broker gives `hold_unreadable`, and a broker-only upgrade does not repair an older census client that never requests or checks the marker.
 The broker reader must be listed in `BROKER_NATS_HOLD_READERS`, and its token must use `BROKER_GOOGLE_OIDC_AUDIENCE`.
 The broker URL must be `https`, or `http` on a loopback host, and the command follows no redirect, since it sends the minted token there.
+A request over `http`, to the broker or for a credential, uses no proxy, whatever the environment sets: the census sends one only to a loopback host.
 An operator census applies the same transport rule to its explicit kubeconfig cluster for `TokenRequest`, refuses `insecure-skip-tls-verify` off loopback before any mint, and follows no redirect.
 The loopback HTTP and insecure-TLS exceptions require a direct connection: an explicit `proxy-url` is refused before minting.
 Certificate-verified HTTPS cluster endpoints retain proxy support.
