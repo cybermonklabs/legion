@@ -452,9 +452,7 @@
 // (idle_in_transaction_session_timeout, which every connection of store.Open and store.ConnConfig
 // sends). The transaction rolls back and its locks go free. The next statement on the session fails
 // with SQLSTATE 25P03, a 5xx for the request, which can be sent again under its Idempotency-Key. A
-// session that waits for a lock runs a statement and is not idle. A request that edits a document in
-// many places sends a small statement about once a second while it computes the edits, so its session
-// is not idle either, and a server that freezes over them still loses it.
+// session that waits for a lock runs a statement and is not idle.
 //
 // A transaction that waits for work outside Postgres ends that work by a limit of its own, and may
 // then sit idle for that limit plus the 15 seconds (store.AllowIdle, store.AllowIdleDuring): 60
@@ -464,6 +462,10 @@
 // for a compaction's read. The commands census --store and stored-order compute over what they read,
 // and issue-records writes it out, so they have 5 minutes too. Neither they nor a compaction's read
 // hold a lock that a write waits for.
+//
+// The edits of a document have no limit on their computing. Once a request has computed them for a
+// second, its session may sit idle for 75 seconds, and the request says so again about once a second.
+// A server that freezes over such a request holds the document's lock for up to those 75 seconds.
 // Some transactions have a limit of their own in place of the 15 seconds: the streamed list of issues
 // (130 seconds, a setting), a batch of the search items worker (30 seconds), a write under a lease's
 // fence and the two passes over the text of versions (10 seconds each) and the task progress worker
@@ -471,7 +473,7 @@
 //
 // So a frozen process or a cut link still holds up a write for about 15 seconds for each of its
 // sessions that stands ahead in the lock's queue, and for up to 85 seconds for a session that froze
-// while it waited for other work. A batch of the search items worker that froze holds the lock of the
+// while it waited for other work or computed edits. A batch of the search items worker that froze holds the lock of the
 // search items for about 30 seconds, which the fills of the search counts and a search's own drain
 // wait for. A lock that a session holds outside a transaction, such as a document room's, has no
 // limit.

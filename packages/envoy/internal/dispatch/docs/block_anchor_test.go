@@ -26,7 +26,7 @@ func TestAPreconditionRefusedForARemovedBlockNamesTheWayBack(t *testing.T) {
 		{Scope: "block", BlockID: gone, Expected: "sha256:stale"},
 	}}
 	ops := []model.EditOp{{Op: "replace", Find: "Intro, as another session reworded it.", With: "again"}}
-	err = adviseRemovedPreconditionBlock(start, ops, refused)
+	err = adviseRemovedPreconditionBlock(start, ops, refused, notInTransaction)
 	if !strings.Contains(err.Error(), "took a fresh id") ||
 		!strings.Contains(err.Error(), "now has the id "+strconv.Quote(current)) {
 		t.Fatalf("the refusal = %q, want the way back and the current id %q", err, current)
@@ -40,7 +40,7 @@ func TestAPreconditionRefusedForARemovedBlockNamesTheWayBack(t *testing.T) {
 		[]model.EditOp{{Op: "replace", Find: "Same words.", With: "again"}},
 		&ErrPreconditionFailed{Mismatches: []model.EditPreconditionMismatch{
 			{Scope: "block", BlockID: gone, Expected: "sha256:stale"},
-		}})
+		}}, notInTransaction)
 	if strings.Contains(err.Error(), "now has the id") {
 		t.Fatalf("the refusal = %q, want no id named where two blocks hold the text", err)
 	}
@@ -48,8 +48,13 @@ func TestAPreconditionRefusedForARemovedBlockNamesTheWayBack(t *testing.T) {
 	unchanged := &ErrPreconditionFailed{Mismatches: []model.EditPreconditionMismatch{
 		{Scope: "block", BlockID: current, Expected: "sha256:stale", Current: &token},
 	}}
-	if err := adviseRemovedPreconditionBlock(start, ops, unchanged); strings.Contains(err.Error(), "fresh id") {
+	if err := adviseRemovedPreconditionBlock(start, ops, unchanged, notInTransaction); strings.Contains(err.Error(), "fresh id") {
 		t.Fatalf("a changed block's refusal = %q, want no advice about a removed one", err)
+	}
+	lost := errors.New("the session is gone")
+	unadvised := &ErrPreconditionFailed{Mismatches: refused.Mismatches}
+	if err := adviseRemovedPreconditionBlock(start, ops, unadvised, func() error { return lost }); !errors.Is(err, lost) {
+		t.Fatalf("the refusal of a write that lost its session = %v, want %v", err, lost)
 	}
 }
 

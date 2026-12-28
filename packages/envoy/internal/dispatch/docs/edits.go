@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -617,7 +618,7 @@ func unguardedReason(blocks []model.EditBlockPrecondition) string {
 		"so read the document again before you remove it", strings.Join(ids, ", "))
 }
 
-func adviseRemovedPreconditionBlock(tree *batchTree, ops []model.EditOp, err error) error {
+func adviseRemovedPreconditionBlock(tree *batchTree, ops []model.EditOp, err error, working stillWorking) error {
 	var failed *ErrPreconditionFailed
 	if !errors.As(err, &failed) || failed.Advice != "" {
 		return err
@@ -632,6 +633,9 @@ func adviseRemovedPreconditionBlock(tree *batchTree, ops []model.EditOp, err err
 	failed.Advice = " A block the document no longer holds took a fresh id when another session" +
 		" changed it: read the document's blocks again, and name each block by its text."
 	for _, op := range ops {
+		if lost := working(); lost != nil {
+			return lost
+		}
 		current, named := blockHoldingText(tree, op.Find)
 		if !named {
 			continue
@@ -1036,10 +1040,12 @@ type batchRemoval struct {
 
 type operationValidator func(*batchTree, model.EditOp) error
 
-// stillWorking is called between two steps of work that computes inside a write's transaction. It sends a small statement
-// once stillWorkingEvery has passed since the last one: Postgres ends a session that sits idle in a transaction
-// (store.IdleTransactionTimeout), and cannot tell a server that computes from a frozen one. Once a statement failed, every
-// call answers its error, so no caller goes on without the transaction.
+// stillWorking is called between two steps of work that computes inside a write's transaction. Postgres ends a session that
+// sits idle in a transaction (store.IdleTransactionTimeout), and cannot tell a server that computes from a frozen one. So once
+// stillWorkingEvery has passed since the last call that did, it lets the transaction sit idle as a document's load does, from
+// then to its end: each later step has that time, also one that calls nothing. The computing has no limit of its own and may
+// outlast its session, because it writes to a copy that is stored only by the commit. Once a statement failed, every call
+// answers its error, so no caller goes on without the transaction.
 type stillWorking func() error
 
 const stillWorkingEvery = time.Second
@@ -1060,7 +1066,7 @@ func (s *Service) stillWorkingIn(ctx context.Context) stillWorking {
 		if lost != nil || time.Since(said) < stillWorkingEvery {
 			return lost
 		}
-		if _, err := tx.Exec(ctx, `select 1`); err != nil {
+		if err := store.AllowIdle(ctx, tx, coldReadTimeout); err != nil {
 			lost = fmt.Errorf("keep the session of a write that computes: %w", err)
 		}
 		said = time.Now()
@@ -1597,6 +1603,9 @@ func (e *ErrInsertDoesNotFit) tryPlacementRetries(start *batchTree, ops []model.
 		}
 		batch, err := runBatch(newBatchTree(start.node), retry, nil, before, blockReadBacks{}, working)
 		if err != nil {
+			return nil, err
+		}
+		if err := working(); err != nil {
 			return nil, err
 		}
 		if batch, err = settleBatchTree(batch); err != nil {

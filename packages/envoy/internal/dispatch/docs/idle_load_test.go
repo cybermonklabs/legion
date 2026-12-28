@@ -134,7 +134,7 @@ func requireIdleBound(ctx context.Context, want string) error {
 		return err
 	}
 	if bound != want {
-		return fmt.Errorf("the write's transaction may now sit idle for %s, want the %s it began with", bound, want)
+		return fmt.Errorf("the write's transaction may now sit idle for %s, want %s", bound, want)
 	}
 	return nil
 }
@@ -323,14 +323,15 @@ func TestALoadPastItsLimitIsServiceUnavailableAndFailsNoRoom(t *testing.T) {
 
 func TestAWriteThatComputesPastTheIdleLimitKeepsItsSession(t *testing.T) {
 	t.Parallel()
-	const bound, step = 3 * time.Second, 900 * time.Millisecond
+	const bound = 3 * time.Second
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	for _, guard := range []struct {
-		name string
-		by   func(t *testing.T, service *Service, artifactID string) *model.EditPrecondition
+		name  string
+		steps int
+		by    func(t *testing.T, service *Service, artifactID string) *model.EditPrecondition
 	}{
-		{"with no precondition", func(*testing.T, *Service, string) *model.EditPrecondition { return nil }},
-		{"with block preconditions, which run the edits a second time", func(t *testing.T, service *Service, artifactID string) *model.EditPrecondition {
+		{"with no precondition", 6, func(*testing.T, *Service, string) *model.EditPrecondition { return nil }},
+		{"with block preconditions, which run the edits a second time", 9, func(t *testing.T, service *Service, artifactID string) *model.EditPrecondition {
 			blocks, err := service.Blocks(context.Background(), artifactID)
 			if err != nil {
 				t.Fatalf("read the blocks' tokens: %v", err)
@@ -346,8 +347,14 @@ func TestAWriteThatComputesPastTheIdleLimitKeepsItsSession(t *testing.T) {
 			t.Parallel()
 			service, artifactID := newImpatientDocument(t, bound, "Alpha paragraph.\n\nBravo paragraph.\n\nCharlie paragraph.\n")
 			precondition := guard.by(t, service, artifactID)
+			steps := 0
 			service.whileComputing = func() {
-				testwait.Span(t, step, "the span is the computing between two edits")
+				switch steps++; steps {
+				case 1:
+					testwait.Span(t, stillWorkingEvery, "the write says that it still computes only once this time has passed")
+				case 2:
+					testwait.Span(t, bound+time.Second, "the span is one step that computes for longer than the session's usual limit")
+				}
 			}
 			if err := joinedWrite(service, func(ctx context.Context) error {
 				_, err := service.ApplyOps(ctx, artifactID, []model.EditOp{
@@ -355,9 +362,12 @@ func TestAWriteThatComputesPastTheIdleLimitKeepsItsSession(t *testing.T) {
 					{Op: "replace", Find: "Bravo", With: "Echo"},
 					{Op: "replace", Find: "Charlie", With: "Foxtrot"},
 				}, alice, precondition)
-				return errors.Join(err, requireIdleBound(ctx, "3s"))
+				return errors.Join(err, requireIdleBound(ctx, "75s"))
 			}); err != nil {
-				t.Fatalf("an edit that computed for longer than %s: %v, want it stored", bound, err)
+				t.Fatalf("an edit with one step that computed for longer than %s: %v, want it stored", bound, err)
+			}
+			if steps < guard.steps {
+				t.Errorf("the write said %d times that it still computes, want at least %d: before each edit of each run, and before its result", steps, guard.steps)
 			}
 			waitForDocumentText(t, service, artifactID, "Delta paragraph.\n\nEcho paragraph.\n\nFoxtrot paragraph.\n")
 		})
@@ -370,14 +380,15 @@ func TestAWriteThatFreezesBetweenTwoEditsLosesItsSession(t *testing.T) {
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	const text = "Alpha paragraph.\n\n::::decision{#d1}\nBravo paragraph.\n\n:::reading{#r1}\nThe agent reads it as Friday.\n:::\n::::\n"
 	for _, frozen := range []struct {
-		name string
-		ops  []model.EditOp
+		name  string
+		steps int
+		ops   []model.EditOp
 	}{
-		{"in the edits themselves", []model.EditOp{
+		{"in the edits themselves", 2, []model.EditOp{
 			{Op: "replace", Find: "Alpha", With: "Delta"},
 			{Op: "replace", Find: "Bravo", With: "Echo"},
 		}},
-		{"in the retry of an insert that does not fit", []model.EditOp{
+		{"in the retry of an insert that does not fit", 4, []model.EditOp{
 			{Op: "insert", After: "block:r1", Markdown: "Echo paragraph."},
 		}},
 	} {
@@ -388,13 +399,13 @@ func TestAWriteThatFreezesBetweenTwoEditsLosesItsSession(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			steps := 0
 			err = joinedWrite(service, func(ctx context.Context) error {
 				tx, _ := txFromContext(ctx)
 				var backend int
 				if err := tx.QueryRow(ctx, `select pg_backend_pid()`).Scan(&backend); err != nil {
 					return err
 				}
-				steps := 0
 				service.whileComputing = func() {
 					if steps++; steps != 2 {
 						return
@@ -415,6 +426,9 @@ func TestAWriteThatFreezesBetweenTwoEditsLosesItsSession(t *testing.T) {
 			var refusal *ErrInsertDoesNotFit
 			if errors.As(err, &refusal) {
 				t.Errorf("the write that lost its session answers %v, want no refusal of its edits", refusal)
+			}
+			if steps < frozen.steps {
+				t.Errorf("the write said %d times that it still computes, want at least %d: in each run of its edits, and after the retries", steps, frozen.steps)
 			}
 			waitForDocumentText(t, service, artifactID, before)
 		})
