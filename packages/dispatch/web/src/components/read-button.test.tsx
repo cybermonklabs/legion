@@ -19,6 +19,7 @@ import { emulateChromiumFocusFixup } from "../features/issue-page/chromium-focus
 import { ACTION_BOUND_MS, pressOfWrite, pressSaved, pressWriteOut } from "./focus-place";
 import { heldPress } from "./held-press";
 import { PageError } from "./PageError";
+import { QueryError } from "./QueryError";
 import { type ButtonRead, useReadButton } from "./read-button";
 
 const IDLE: ButtonRead = { fetchStatus: "idle" };
@@ -318,11 +319,13 @@ interface Errors {
 }
 
 /** Draws `count` errors under each other, presses the Retry of `pressed` while the network is away and
- *  every read waits for it, brings the network back, and names what has the focus after `then`. */
+ *  every read waits for it, brings the network back, and names what has the focus after `then`.
+ *  `plain`: an error that took no page's place, whose read is the query itself. */
 async function focusAmongErrors(
   count: number,
   pressed: number,
-  then: (errors: Errors) => Promise<void>
+  then: (errors: Errors) => Promise<void>,
+  plain = false
 ): Promise<string> {
   jest.useFakeTimers();
   const stop = emulateChromiumFocusFixup();
@@ -342,11 +345,10 @@ async function focusAmongErrors(
       queryKey: ["part", at],
     });
     const page = usePageRead(["part", at], query);
-    return page.replaced ? (
-      <PageError message={`Could not load part ${at}.`} reads={[page]} />
-    ) : (
-      <p>{query.data}</p>
-    );
+    if (!page.replaced) return <p>{query.data}</p>;
+    const message = `Could not load part ${at}.`;
+    if (!plain) return <PageError message={message} reads={[page]} />;
+    return <QueryError message={message} onRetry={() => void query.refetch()} reads={[query]} />;
   }
   function Parts(): ReactNode {
     const [gone, setGone] = useState<readonly number[]>([]);
@@ -429,6 +431,16 @@ test("a Retry that has the focus from the Retry beside it keeps it when its read
     await errors.answer(0);
   };
   expect(await focusAmongErrors(2, 1, answersLater)).toBe("Row");
+});
+
+test("errors beside a page, whose reads are plain queries, hand the focus on from one Retry to the next too", async () => {
+  const answerUpwards = async ({ answer }: Errors) => {
+    for (const at of [2, 1, 0]) {
+      await answer(at);
+      await tick(300, 100);
+    }
+  };
+  expect(await focusAmongErrors(3, 2, answerUpwards, true)).toBe("Row");
 });
 
 test("Enter on the busy Retry between two hops does not stop the chain", async () => {

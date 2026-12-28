@@ -20,8 +20,6 @@ export function handoffBodyQuery(id: string) {
 }
 
 export interface HandoffBodyState {
-  /** Why the last read failed, where it got no answer that names the handoff. */
-  readonly error?: unknown;
   readonly failures: number;
   readonly reading: boolean;
 }
@@ -132,6 +130,11 @@ export class HandoffBodyLoader {
   subscribe(listener: () => void): () => void {
     this.#listeners.add(listener);
     return () => this.#listeners.delete(listener);
+  }
+
+  /** Why the last read of `id` failed, where it got no answer that names the handoff. */
+  errorOf(id: string): unknown {
+    return this.#failed.get(id)?.error;
   }
 
   state(id: string): HandoffBodyState {
@@ -250,7 +253,7 @@ export class HandoffBodyLoader {
       const held = this.#states.get(id) ?? IDLE;
       if (held.failures === failures && held.reading === reading) continue;
       if (failures === 0 && !reading) this.#states.delete(id);
-      else this.#states.set(id, { error: this.#failed.get(id)?.error, failures, reading });
+      else this.#states.set(id, { failures, reading });
     }
     for (const listener of [...this.#listeners]) listener();
   }
