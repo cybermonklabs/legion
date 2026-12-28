@@ -100,7 +100,8 @@ type NodeParent struct {
 // BlockPin is a block reference pinned to a version of its document (`#b-<id>@v<N>`): the
 // pinned reference, the block's whole text at that version, and how the block stands now. State
 // is "unchanged" when its current text equals Text, "changed" when it differs, and "removed"
-// when no current version holds the block; RemovedVersion is then the version that deleted it.
+// when no current version holds the block. RemovedVersion is the recorded removal version, when
+// one exists. A block addressed by the saved version's display tree has no recorded removal.
 // The tree of Text stands on the read shape that shows it (api's blockPinRead), as GraphNode's
 // does.
 type BlockPin struct {

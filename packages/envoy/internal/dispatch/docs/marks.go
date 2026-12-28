@@ -1,13 +1,11 @@
 package docs
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
-	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
@@ -77,45 +75,47 @@ func (m MarkSpec) pmMark() pmdoc.Mark {
 	return pmdoc.Mark{Type: string(m.Kind), Attrs: pmdoc.MarkAttrs{Core: core}}
 }
 
-// A Yjs snapshot is a stream of varints. Its decoder accepts a suffix, but no varint can contain ten continuation bytes.
-const quoteParagraphSnapshotSeparator = "\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff"
+var errQuoteSourceChanged = fmt.Errorf("%w: the document changed. Select the text again to quote it", ErrAnchorOrphaned)
 
-func (s *Service) VerifyQuoteSnapshot(ctx context.Context, artifactID string, encoded []byte) error {
+func (s *Service) joinQuoteSource(ctx context.Context, artifactID string) (*crdt.Doc, error) {
 	ctx = commentMarkOperation(ctx)
-	stale := fmt.Errorf("%w: the document changed. Select the text again to quote it", ErrAnchorOrphaned)
-	legacy, metadata, hasSelection := bytes.Cut(encoded, []byte(quoteParagraphSnapshotSeparator))
-	expected, err := crdt.DecodeSnapshot(legacy)
-	if err != nil {
-		return stale
-	}
-	var selection struct {
-		Version int `json:"version"`
-		pmdoc.QuoteParagraphSelection
-	}
-	if hasSelection && (!utf8.Valid(metadata) || json.Unmarshal(metadata, &selection) != nil || selection.Version != 1) {
-		return stale
-	}
 	if err := s.JoinWrite(ctx, artifactID); err != nil {
-		return err
+		return nil, err
 	}
-	doc, err := s.joinRead(ctx, artifactID)
+	return s.joinRead(ctx, artifactID)
+}
+
+// VerifyQuoteSnapshot preserves whole-document equality for older kept drafts.
+func (s *Service) VerifyQuoteSnapshot(ctx context.Context, artifactID string, encoded []byte) error {
+	expected, err := crdt.DecodeSnapshot(encoded)
+	if err != nil || len(crdt.EncodeSnapshot(expected)) != len(encoded) {
+		return errQuoteSourceChanged
+	}
+	doc, err := s.joinQuoteSource(ctx, artifactID)
 	if err != nil {
 		return err
-	}
-	if hasSelection {
-		current, err := s.readForkTree(doc)
-		if err != nil {
-			return err
-		}
-		if err := current.VerifyQuoteParagraphs(selection.QuoteParagraphSelection); err != nil {
-			return stale
-		}
-		return nil
 	}
 	if !crdt.EqualSnapshots(expected, crdt.CaptureSnapshot(doc)) {
-		return stale
+		return errQuoteSourceChanged
 	}
 	return nil
+}
+
+// VerifyQuoteSourceRange checks the selected fragment without writing a document mark.
+func (s *Service) VerifyQuoteSourceRange(ctx context.Context, artifactID string, start, end pmdoc.QuoteSourcePoint, digest string, tableCells bool) error {
+	doc, err := s.joinQuoteSource(ctx, artifactID)
+	if err != nil {
+		return err
+	}
+	current, err := s.readForkTree(doc)
+	if err != nil {
+		return err
+	}
+	err = current.VerifyQuoteSourceRange(start, end, digest, tableCells)
+	if errors.Is(err, pmdoc.ErrTargetNotFound) {
+		return errQuoteSourceChanged
+	}
+	return err
 }
 
 type Anchored struct {

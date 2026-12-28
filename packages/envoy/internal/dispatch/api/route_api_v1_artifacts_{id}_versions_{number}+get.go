@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
 var _ = declareRoute(routeDecl{
@@ -36,6 +37,9 @@ var _ = declareRoute(routeDecl{
 		"Markdown with Content-Type: text/markdown; charset=utf-8, not JSON. The download name gets .md if it " +
 		"has neither .md nor .markdown, ignoring case. A download gives the stored Markdown, as does a JSON " +
 		"read without ?blocks=true.\n\n" +
+		"Dispatch-Trees: version-blocks on that JSON read gives markdown_tree block IDs for reading and linking " +
+		"to the saved version. The tree preserves IDs stored in the version and supplies addresses scoped to " +
+		"the version for eligible blocks without one.\n\n" +
 		"Use exactly ?blocks=true on a document JSON read to include its typed blocks. Each block gives the " +
 		"opening line's id, type, attributes, token and from and to byte offsets in the returned markdown. " +
 		"The response member blocks holds the list. " +
@@ -54,4 +58,5 @@ var _ = declareRoute(routeDecl{
 		Opaque:             "a file version answers that file's bytes under its own content type, or text/plain; charset=utf-8 where that type is a JavaScript type, named by Content-Disposition (serveFileVersion); with download=true a document version answers its Markdown as text/markdown; only a document version read without that parameter carries the JSON above",
 		OpaqueContentTypes: []string{"application/octet-stream", "text/markdown"},
 	},
+	AbsentFields: []asof.AbsentField{},
 })

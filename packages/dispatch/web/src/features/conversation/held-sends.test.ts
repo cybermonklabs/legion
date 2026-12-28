@@ -113,8 +113,18 @@ function retryHeld(store: HeldSends, mutationKey: MutationKey): void {
 for (const anchor of [
   { artifact: "project-file", block_range: { block_id: "third", from: 2, to: 8, quote: "ledger" }, quote: "ledger" },
   { artifact: "project-file", source_snapshot: "snapshot-at-selection", quote: "first paragraph\nnext paragraph" },
+  {
+    artifact: "project-file",
+    quote: "head\nnext paragraph",
+    source_range: {
+      start: { block_id: "head", offset: 0 },
+      end: { block_id: "next", offset: 14 },
+      sha256: "1a4a2265f3b749c8bfbb8da95ed78587c882436ed9ae690a969a03d41c051281",
+    },
+  },
 ] as const) {
-  const name = "block_range" in anchor ? "range" : "snapshot";
+  const name =
+    "block_range" in anchor ? "range" : "source_range" in anchor ? "source range" : "snapshot";
   const owner = { artifactId: anchor.artifact, kind: "artifact", project: "CORE" } as const;
   const draft = { body: `> ${anchor.quote}\n\nMy ${name} reply`, replacement: "" };
 
@@ -132,6 +142,8 @@ for (const anchor of [
       expect(held.get(key)?.request).toMatchObject({ anchor, draft, owner, sendKey: "send-1" });
       expect(held.get(key)?.status).toBe("refused");
       expect(send).toHaveBeenCalledTimes(1);
+      const { quote: _draftQuote, ...expected } = anchor;
+      expect(send.mock.calls[0]?.[1]?.anchor).toEqual(expected);
       expect(held.discard(key)).toBe(true);
       expect(tab.kept("send-1")).toBeUndefined();
     } finally {

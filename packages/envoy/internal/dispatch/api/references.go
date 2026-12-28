@@ -544,13 +544,19 @@ func holdQuestionMapTo(viewer model.Viewer, kind string, scope refs.ScopeMeta, m
 }
 
 func (s *server) readSourceQuestionMap(ctx context.Context, who model.Actor, kind, id string) (refs.ScopeMeta, refs.QuestionMapMeta, error) {
+	hooks := s.questionMapHooks
+	var (
+		scope   refs.ScopeMeta
+		mapMeta refs.QuestionMapMeta
+	)
+	first := &pgx.Batch{}
 	if kind == "artifact" {
 		parsed, err := uuid.Parse(id)
 		if err != nil {
 			return refs.ScopeMeta{}, refs.QuestionMapMeta{}, nil
 		}
-		scope := refs.ScopeMeta{Document: parsed.String()}
-		mapMeta, err := refs.QuestionMap(ctx, s.deps.Store.Pool, who, scope.Document, s.questionBlocksCache)
+		scope.Document = parsed.String()
+		mapMeta, err = refs.QuestionMap(ctx, s.deps.Store.Pool, who, scope.Document, s.questionBlocksCache)
 		if err != nil {
 			return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
 		}
@@ -565,24 +571,45 @@ func (s *server) readSourceQuestionMap(ctx context.Context, who model.Actor, kin
 			scope, mapMeta = holdQuestionMapTo(viewer, kind, scope, mapMeta)
 			return scope, mapMeta, nil
 		}
-		if hooks := s.questionMapHooks; hooks != nil && hooks.beforeCopySnapshot != nil {
+		if hooks != nil && hooks.beforeCopySnapshot != nil {
 			hooks.beforeCopySnapshot()
 		}
+		refs.QueueQuestionMap(ctx, first, who, scope.Document, s.questionBlocksCache, &mapMeta)
+	} else if !refs.QueueScopeOf(first, who, kind, id, &scope) && scope.Document == "" {
+		return scope, refs.QuestionMapMeta{}, nil
 	}
-	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	snapshot, err := s.deps.Store.Pool.ReadSnapshot(ctx, first)
 	if err != nil {
 		return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	ctx, viewer, err := snapshotViewerOf(ctx, tx)
+	defer snapshot.Rollback(ctx)
+	ctx, viewer, err := snapshotViewerOf(ctx, snapshot)
 	if err != nil {
 		return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
 	}
-	scope, mapMeta, err := s.sourceQuestionMapIn(ctx, tx, viewer, who, kind, id)
-	if err != nil {
+	if kind != "artifact" {
+		if scope.Document == "" {
+			return scope, refs.QuestionMapMeta{}, nil
+		}
+		if hooks != nil && hooks.afterScope != nil {
+			hooks.afterScope()
+		}
+		if mapMeta, err = refs.QuestionMap(ctx, snapshot, who, scope.Document, s.questionBlocksCache); err != nil {
+			return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
+		}
+	}
+	last := &pgx.Batch{}
+	if mapMeta.HasPendingCopies() {
+		if hooks != nil && hooks.beforeCopy != nil {
+			hooks.beforeCopy()
+		}
+		refs.QueueQuestionMapCopies(last, who, &mapMeta)
+	}
+	if err := snapshot.Commit(ctx, last); err != nil {
 		return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
 	}
-	return scope, mapMeta, tx.Commit(ctx)
+	scope, mapMeta = holdQuestionMapTo(viewer, kind, scope, mapMeta)
+	return scope, mapMeta, nil
 }
 
 func (s *server) sourceQuestionMapIn(ctx context.Context, q store.Queryer, viewer model.Viewer, who model.Actor, kind, id string) (refs.ScopeMeta, refs.QuestionMapMeta, error) {
@@ -675,6 +702,12 @@ func (s *server) blockReferenceNode(ctx context.Context, who model.Actor, query 
 		}
 	}
 	if ref.Pin != 0 {
+		if pmdoc.IsSavedBlockAddress(ref.Block) && fitsIntegerColumn(ref.Pin) {
+			node, held, err := savedVersionBlockNode(ctx, pool, who, document, query.ID, ref)
+			if err != nil || held {
+				return node, err
+			}
+		}
 		node, current, err := refs.Node(ctx, pool, who, "block", query.ID, true)
 		if err != nil {
 			return model.GraphNode{}, err
@@ -686,6 +719,51 @@ func (s *server) blockReferenceNode(ctx context.Context, who model.Actor, query 
 		return node, err
 	}
 	return s.movedBlockNode(ctx, who, query.ID, ref, document)
+}
+
+func savedVersionBlockNode(ctx context.Context, q store.Queryer, who model.Actor, document model.GraphNode, nodeID string, ref text.Ref) (model.GraphNode, bool, error) {
+	stored, err := versions.Text(ctx, q, document.ID, ref.Pin)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return model.GraphNode{}, false, nil
+	}
+	if err != nil {
+		return model.GraphNode{}, false, err
+	}
+	if stored.File || stored.Admit() != nil {
+		return model.GraphNode{}, false, nil
+	}
+	blockText, held := pmdoc.SavedVersionBlockText(stored.Text, ref.Block)
+	if !held {
+		return model.GraphNode{}, false, nil
+	}
+	var visible bool
+	if err := q.QueryRow(ctx, `select `+refs.VisibleKind("block", "$1", "$2"),
+		nodeID, refs.VisibilityArg(who)).Scan(&visible); err != nil {
+		return model.GraphNode{}, false, fmt.Errorf("read whether the reader may see block %s: %w", nodeID, err)
+	}
+	if !visible {
+		return model.GraphNode{}, false, errorf(apicode.NotFound, "no block %q in %s at version %d", ref.Block, document.Ref, ref.Pin)
+	}
+	refAt := refs.BlockRef(document.Ref, ref.Block)
+	return model.GraphNode{
+		Kind:     "block",
+		ID:       nodeID,
+		BlockID:  ref.Block,
+		Document: document.Ref,
+		IssueKey: document.IssueKey,
+		Project:  document.Project,
+		Ref:      refAt,
+		Parent: &model.NodeParent{
+			Kind: "artifact", ID: document.ID, Ref: document.Ref,
+			NamedDocument: model.NamedDocumentOf(model.TextScope{Named: true, Document: document.ID}),
+		},
+		Pin: &model.BlockPin{
+			Version: ref.Pin,
+			Ref:     refAt + "@v" + strconv.Itoa(ref.Pin),
+			Text:    blockText,
+			State:   "removed",
+		},
+	}, true, nil
 }
 
 func (s *server) blockWithText(ctx context.Context, who model.Actor, address string) (model.GraphNode, bool, error) {

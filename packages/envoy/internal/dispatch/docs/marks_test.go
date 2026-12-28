@@ -86,6 +86,40 @@ func TestMarkQuoteJoinsTheCallerTransaction(t *testing.T) {
 	}
 }
 
+func TestLegacyQuoteSnapshotRequiresTheOriginalWholeDocument(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	seedServiceText(t, service, artifactID, "First\n\nSecond\n")
+	var encoded []byte
+	if err := joinedWrite(service, func(ctx context.Context) error {
+		doc, err := service.joinRead(ctx, artifactID)
+		if err != nil {
+			return err
+		}
+		encoded = crdt.EncodeSnapshot(crdt.CaptureSnapshot(doc))
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	verify := func(data []byte) error {
+		return joinedWrite(service, func(ctx context.Context) error {
+			return service.VerifyQuoteSnapshot(ctx, artifactID, data)
+		})
+	}
+	if err := verify(append(slices.Clone(encoded), 0xff)); !errors.Is(err, ErrAnchorOrphaned) {
+		t.Fatalf("snapshot with trailing data returned %v, want stale source", err)
+	}
+	if err := verify(encoded); err != nil {
+		t.Fatalf("ordinary snapshot of the unchanged source: %v", err)
+	}
+	if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: "Second", With: "Updated"}}, model.Actor{Kind: "user", ID: "alice"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := verify(encoded); !errors.Is(err, ErrAnchorOrphaned) {
+		t.Fatalf("snapshot of the changed document returned %v, want stale source", err)
+	}
+}
+
 type armedMarkWait struct {
 	d    time.Duration
 	fire chan time.Time

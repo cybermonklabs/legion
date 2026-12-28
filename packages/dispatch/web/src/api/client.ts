@@ -1119,12 +1119,13 @@ export class DispatchApiClient {
     trees = true
   ): Promise<Response> {
     const build = runningBuild();
+    const headers = new Headers(init.headers);
+    if (trees && !headers.has("Dispatch-Trees")) headers.set("Dispatch-Trees", "1");
     const sent = {
       credentials: "same-origin",
       ...init,
       headers: [
-        ...new Headers(init.headers),
-        ...(trees ? [["Dispatch-Trees", "1"] as [string, string]] : []),
+        ...headers,
         ...(build === "" ? [] : [[DISPATCH_WEB_BUILD_HEADER, build] as [string, string]]),
         [
           DISPATCH_WEB_CAPABILITIES_HEADER,
@@ -2124,16 +2125,22 @@ export class DispatchApiClient {
   }
 
   async getArtifactVersion(id: string, version: number): Promise<ArtifactVersionContent> {
+    const path = routeUrl("/api/v1/artifacts/{id}/versions/{number}", { id, number: String(version) });
     const response = await this.response(
-      routeUrl("/api/v1/artifacts/{id}/versions/{number}", { id, number: String(version) }),
-      {},
+      path,
+      { headers: { "Dispatch-Trees": "version-blocks" } },
       null
     );
     const mime = response.headers.get("Content-Type") ?? "application/octet-stream";
     const [disposition = ""] = (response.headers.get("Content-Disposition") ?? "").split(";");
 
     if (mime.includes("application/json") && disposition.trim().toLowerCase() !== "attachment") {
-      return (await response.json()) as ArtifactVersionText;
+      const answer = (await response.json()) as ArtifactVersionText;
+      if (answer.markdown !== "" && answer.markdown_tree === undefined) {
+        const legacy = await this.response(path, {}, null);
+        return (await legacy.json()) as ArtifactVersionText;
+      }
+      return answer;
     }
 
     return { blob: await response.blob(), mime, version };

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"log/slog"
 	"strings"
@@ -23,8 +24,8 @@ func (s *server) resolveAnchor(ctx context.Context, tx pgx.Tx, owner owner, inpu
 	if input == nil {
 		return nil, "", nil, nil
 	}
-	if input.SourceSnapshot != nil {
-		return nil, "", nil, s.verifyQuoteSnapshot(ctx, tx, owner, input, kind)
+	if input.SourceRange != nil || input.SourceSnapshot != nil {
+		return nil, "", nil, s.verifyQuoteSource(ctx, tx, owner, input, kind)
 	}
 	artifactRef := strings.TrimSpace(input.Artifact)
 	if artifactRef == "" {
@@ -107,9 +108,29 @@ func (s *server) resolveAnchor(ctx context.Context, tx pgx.Tx, owner owner, inpu
 	return &anchor, artifact.Name, nil, nil
 }
 
-func (s *server) verifyQuoteSnapshot(ctx context.Context, tx pgx.Tx, owner owner, input *model.AnchorInput, kind docs.MarkKind) error {
-	if input.Quote != nil || input.MarkID != nil || input.Occurrence != nil || input.BlockRange != nil || kind != docs.MarkComment || owner.ArtifactID == nil {
-		return errorf(apicode.InvalidAnchor, "anchor source_snapshot requires a project document comment without a mark")
+func (s *server) verifyQuoteSource(ctx context.Context, tx pgx.Tx, owner owner, input *model.AnchorInput, kind docs.MarkKind) error {
+	if input.Quote != nil || input.MarkID != nil || input.Occurrence != nil || input.BlockRange != nil ||
+		(input.SourceRange != nil && input.SourceSnapshot != nil) || kind != docs.MarkComment || owner.ArtifactID == nil {
+		return errorf(apicode.InvalidAnchor, "use one source_range or source_snapshot for a project document comment without a mark")
+	}
+	var start, end pmdoc.QuoteSourcePoint
+	var snapshot []byte
+	if selected := input.SourceRange; selected != nil {
+		if !validSourcePoint(selected.Start) || !validSourcePoint(selected.End) ||
+			len(selected.SHA256) != 64 || strings.ToLower(selected.SHA256) != selected.SHA256 {
+			return errorf(apicode.InvalidAnchor, "anchor source_range requires two block IDs with offsets and a lowercase SHA-256 digest")
+		}
+		if _, err := hex.DecodeString(selected.SHA256); err != nil {
+			return errorf(apicode.InvalidAnchor, "anchor source_range requires a lowercase SHA-256 digest")
+		}
+		start = pmdoc.QuoteSourcePoint{BlockID: selected.Start.BlockID, Offset: *selected.Start.Offset}
+		end = pmdoc.QuoteSourcePoint{BlockID: selected.End.BlockID, Offset: *selected.End.Offset}
+	} else {
+		data, err := base64.StdEncoding.DecodeString(*input.SourceSnapshot)
+		if err != nil || len(data) == 0 {
+			return errorf(apicode.InvalidAnchor, "anchor source_snapshot requires a base64-encoded snapshot")
+		}
+		snapshot = data
 	}
 	artifactRef := strings.TrimSpace(input.Artifact)
 	if artifactRef == "" {
@@ -123,13 +144,16 @@ func (s *server) verifyQuoteSnapshot(ctx context.Context, tx pgx.Tx, owner owner
 		return errorf(apicode.NotDocument, "anchors require a document artifact")
 	}
 	if artifact.SessionID != nil {
-		return errorf(apicode.InvalidAnchor, "anchor source_snapshot requires a project document comment without a mark")
+		return errorf(apicode.InvalidAnchor, "quote source requires a project document")
 	}
-	snapshot, err := base64.StdEncoding.DecodeString(*input.SourceSnapshot)
-	if err != nil || len(snapshot) == 0 {
-		return errorf(apicode.InvalidAnchor, "anchor source_snapshot requires a base64-encoded snapshot")
+	if selected := input.SourceRange; selected != nil {
+		return s.deps.Docs.VerifyQuoteSourceRange(ctx, artifact.ID, start, end, selected.SHA256, selected.TableCells)
 	}
 	return s.deps.Docs.VerifyQuoteSnapshot(ctx, artifact.ID, snapshot)
+}
+
+func validSourcePoint(point model.AnchorSourcePoint) bool {
+	return strings.TrimSpace(point.BlockID) != "" && point.Offset != nil && *point.Offset >= 0
 }
 
 func (s *server) loadAnchorArtifact(ctx context.Context, tx pgx.Tx, owner owner, artifactRef string) (model.Artifact, error) {

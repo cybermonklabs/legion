@@ -2,7 +2,10 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -96,6 +99,90 @@ func TestBlockRangeAnchorChecksTheIntendedBlockAndOffsets(t *testing.T) {
 	if len(comments) != 1 || comments[0].ID != comment.ID {
 		t.Fatalf("saved comments = %+v, want only the identified quote", comments)
 	}
+}
+
+func TestProjectQuoteSourceRangeAcrossAPIVersions(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	project := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+		"key": "TEST", "name": "Quote source project",
+	}, "alice")
+	if project.Code != http.StatusCreated {
+		t.Fatalf("project: %d %s", project.Code, project.Body.String())
+	}
+	upload := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects/TEST/artifacts", map[string]any{
+		"name": "selected passage.md", "content": "## 📒 ledger\n\nmirror follows\n\nDistant paragraph.\n",
+	}, "alice")
+	if upload.Code != http.StatusCreated {
+		t.Fatalf("upload: %d %s", upload.Code, upload.Body.String())
+	}
+	artifact := decodeBody[model.Artifact](t, upload)
+	blocks := decodeBody[[]model.ArtifactBlock](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifact.ID+"/blocks", nil, "alice"))
+	if len(blocks) != 3 || blocks[0].ID == "" || blocks[1].ID == "" {
+		t.Fatalf("expected three named blocks, got %+v", blocks)
+	}
+	first, last := blocks[0].ID, blocks[1].ID
+	point := func(id string, offset int) map[string]any { return map[string]any{"block_id": id, "offset": offset} }
+	encoding := fmt.Sprintf(`[[%q,3],[%q,6],[[0,"heading",%q,"",["2"],null],[1,"text","","ledger",null,null],[0,"paragraph",%q,"",null,null],[1,"text","","mirror",null,null]]]`+"\n", first, last, first, last)
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(encoding)))
+	edit := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifact.ID+"/edits", map[string]any{
+		"ops": []model.EditOp{{Op: "replace", Find: "Distant paragraph.", With: "A longer distant paragraph."}},
+	}, "alice")
+	if edit.Code != http.StatusOK {
+		t.Fatalf("distant edit: %d %s", edit.Code, edit.Body.String())
+	}
+	body := "> ## ledger\n>\n> mirror\n\nMy reply."
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			path := "/api/" + version + "/artifacts/" + artifact.ID + "/comments"
+			for _, row := range []struct {
+				name      string
+				rangeData map[string]any
+				extra     map[string]any
+				status    int
+			}{
+				{"forged extent", map[string]any{"start": point(first, 2), "end": point(last, 6), "sha256": digest}, nil, http.StatusConflict},
+				{"malformed digest", map[string]any{"start": point(first, 3), "end": point(last, 6), "sha256": "not a digest"}, nil, http.StatusBadRequest},
+				{"missing offset", map[string]any{"start": map[string]any{"block_id": first}, "end": point(last, 6), "sha256": digest}, nil, http.StatusBadRequest},
+				{"ambiguous forms", map[string]any{"start": point(first, 3), "end": point(last, 6), "sha256": digest}, map[string]any{"source_snapshot": "AAA="}, http.StatusBadRequest},
+				{"unchanged", map[string]any{"start": point(first, 3), "end": point(last, 6), "sha256": digest}, nil, http.StatusCreated},
+			} {
+				t.Run(row.name, func(t *testing.T) {
+					anchor := map[string]any{"artifact": artifact.ID, "source_range": row.rangeData}
+					for key, value := range row.extra {
+						anchor[key] = value
+					}
+					response := dispatchRequest(t, handler, http.MethodPost, path, map[string]any{"body": body, "anchor": anchor}, "alice")
+					if response.Code != row.status {
+						t.Fatalf("comment: got %d, want %d: %s", response.Code, row.status, response.Body.String())
+					}
+					if row.status == http.StatusCreated {
+						comment := decodeBody[model.Comment](t, response)
+						if comment.Body != body || comment.Anchor != nil {
+							t.Errorf("comment got body %q, anchor %+v", comment.Body, comment.Anchor)
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestQuoteSourceRangeIsDocumentedInBothAPIVersions(t *testing.T) {
+	t.Parallel()
+	eachOpenAPIVersion(t, func(t *testing.T, version apiVersion) {
+		_, doc := readOpenAPI(t, version)
+		var anchor struct {
+			Properties map[string]json.RawMessage `json:"properties"`
+		}
+		if err := json.Unmarshal(doc.Components.Schemas["AnchorInput"], &anchor); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(anchor.Properties["source_range"]), "/AnchorSourceRange") ||
+			!strings.Contains(string(anchor.Properties["source_snapshot"]), `"type": "string"`) {
+			t.Errorf("AnchorInput properties = %s", doc.Components.Schemas["AnchorInput"])
+		}
+	})
 }
 
 func TestMarkAnchorVerifiesBrowserMark(t *testing.T) {

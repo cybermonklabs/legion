@@ -24,9 +24,17 @@ const (
 	DisplayLatest DisplayMode = iota
 	DisplayVersion
 	DisplayBody
+	DisplayVersionAddresses
 )
 
 func ReadForDisplay(markdown string, mode DisplayMode) *Node {
+	if mode == DisplayVersionAddresses {
+		tree := ReadForDisplay(markdown, DisplayVersion)
+		savedBlockAddresses(tree, func(node *Node, id string) {
+			node.Attrs.BlockID = Some(id)
+		})
+		return tree
+	}
 	return displayModeSteps(readForDisplay(markdown, mode, unvisitedDisplay{}), mode)
 }
 

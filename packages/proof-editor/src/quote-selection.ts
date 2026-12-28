@@ -10,7 +10,8 @@ export function documentQuoteRange(editor: HTMLElement): Range | undefined {
   if (
     startHost?.closest(".ProseMirror") !== editor ||
     endHost?.closest(".ProseMirror") !== editor ||
-    startHost.closest("[contenteditable]") !== endHost.closest("[contenteditable]") ||
+    startHost.closest("[contenteditable]") !== editor ||
+    endHost.closest("[contenteditable]") !== editor ||
     range.toString().trim() === ""
   ) {
     return undefined;

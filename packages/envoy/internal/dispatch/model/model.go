@@ -425,21 +425,34 @@ func DeletedPostMark(at *time.Time, by []byte) (*time.Time, *Actor, error) {
 	return &deleted, &actor, nil
 }
 
-// AnchorInput selects document text by quote or identifies a browser-owned mark.
+// AnchorInput selects or verifies document text or identifies a browser-owned mark.
 type AnchorInput struct {
-	Artifact       string            `json:"artifact" required:"true"`
-	Quote          *string           `json:"quote,omitempty"`
-	Occurrence     *int              `json:"occurrence,omitempty"`
-	MarkID         *string           `json:"mark_id,omitempty"`
-	BlockRange     *AnchorBlockRange `json:"block_range,omitempty"`
-	SourceSnapshot *string           `json:"source_snapshot,omitempty" description:"Base64-encoded Yjs snapshot of the live source for a project document comment without a mark."`
+	Artifact       string             `json:"artifact" required:"true"`
+	Quote          *string            `json:"quote,omitempty"`
+	Occurrence     *int               `json:"occurrence,omitempty"`
+	MarkID         *string            `json:"mark_id,omitempty"`
+	BlockRange     *AnchorBlockRange  `json:"block_range,omitempty"`
+	SourceRange    *AnchorSourceRange `json:"source_range,omitempty" description:"Exact range of live source for a project document comment without a mark. Use this or source_snapshot alone. Stale source returns 409 ANCHOR_ORPHANED."`
+	SourceSnapshot *string            `json:"source_snapshot,omitempty" description:"Base64-encoded Yjs snapshot for a project document comment without a mark. Retained for older drafts. The entire live document must still match."`
 }
 
 type AnchorBlockRange struct {
 	BlockID string `json:"block_id" required:"true"`
-	From    int    `json:"from" required:"true" minimum:"0" description:"Start offset in UTF-16 units from the start of the block's editor content."`
-	To      int    `json:"to" required:"true" minimum:"1" description:"Exclusive end offset in UTF-16 units from the start of the block's editor content."`
+	From    int    `json:"from" required:"true" minimum:"0" description:"Start offset from the block's first content position. A text character occupies its UTF-16 width and an inline leaf occupies one position."`
+	To      int    `json:"to" required:"true" minimum:"1" description:"Exclusive end offset in the same units as from."`
 	Quote   string `json:"quote" required:"true"`
+}
+
+type AnchorSourceRange struct {
+	Start      AnchorSourcePoint `json:"start" required:"true"`
+	End        AnchorSourcePoint `json:"end" required:"true"`
+	SHA256     string            `json:"sha256" required:"true" pattern:"^[0-9a-f]{64}$" description:"Lowercase SHA-256 hex digest of the endpoints and selected ProseMirror fragment, including block identity and visible formatting."`
+	TableCells bool              `json:"table_cells,omitempty" description:"Start and end name opposite table cell corners in document order. Both offsets must be zero. Only the cells in the rectangle are checked."`
+}
+
+type AnchorSourcePoint struct {
+	BlockID string `json:"block_id" required:"true" minLength:"1"`
+	Offset  *int   `json:"offset" required:"true" minimum:"0" description:"Position from the first content position of the named textblock. Text occupies its UTF-16 width and inline leaves occupy one position. For a block leaf use 0 before it and 1 after it."`
 }
 
 //carry:part projects_model.go

@@ -40,6 +40,10 @@ const BODY = exclusions(
   ],
   ["anchor.source_snapshot", "encoded document state at selection"],
   [
+    "anchor.source_range.start.block_id anchor.source_range.start.offset anchor.source_range.end.block_id anchor.source_range.end.offset anchor.source_range.sha256 anchor.source_range.table_cells",
+    "selected document positions and fingerprint",
+  ],
+  [
     "branch commit default_repository end_commit external external_links.[].kind external_links.[].url program repo repos.[] screenshots.[] start_commit url",
     "references to code, deployments or attachments",
   ],

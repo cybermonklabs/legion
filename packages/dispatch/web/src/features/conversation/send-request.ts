@@ -85,6 +85,7 @@ export function sameAnchor(a: ComposerAnchor | undefined, b: ComposerAnchor | un
     (a.mark_id !== undefined ||
       (a.quote === b.quote &&
         a.occurrence === b.occurrence &&
+        a.source_range?.sha256 === b.source_range?.sha256 &&
         a.source_snapshot === b.source_snapshot &&
         a.block_range?.block_id === b.block_range?.block_id &&
         a.block_range?.from === b.block_range?.from &&
@@ -313,6 +314,14 @@ export function requestFor(
   return { ...next, sendKey: newSendKey() };
 }
 
+function anchorInput(anchor: ComposerAnchor): AnchorInput {
+  const { artifact, block_range, mark_id, occurrence, quote, source_range, source_snapshot } = anchor;
+  if (block_range !== undefined) return { artifact, block_range };
+  if (source_range !== undefined) return { artifact, source_range };
+  if (source_snapshot !== undefined) return { artifact, source_snapshot };
+  return mark_id === undefined ? { artifact, occurrence, quote } : { artifact, mark_id };
+}
+
 function attempt(
   sent: SentRequest & { readonly owner: Exclude<ComposerOwner, { kind: "session" }> },
   bounds: WriteBounds
@@ -325,13 +334,7 @@ function attempt(
       ? statement === undefined
         ? undefined
         : { artifact: statement.artifact, quote: statement.quote }
-      : anchor.block_range !== undefined
-        ? { artifact: anchor.artifact, block_range: anchor.block_range }
-        : anchor.source_snapshot !== undefined
-          ? { artifact: anchor.artifact, source_snapshot: anchor.source_snapshot }
-          : anchor.mark_id === undefined
-            ? { artifact: anchor.artifact, occurrence: anchor.occurrence, quote: anchor.quote }
-            : { artifact: anchor.artifact, mark_id: anchor.mark_id };
+      : anchorInput(anchor);
   if (kind === "ask") {
     const input = {
       anchor: selection,

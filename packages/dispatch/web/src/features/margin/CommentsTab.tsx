@@ -133,7 +133,9 @@ export function MarginComposerSlot({
         stoppedAside={stoppedAside}
         takeAutoFocus={takeAutoFocus}
         onKindChange={
-          composer.anchor === undefined || composer.anchor.source_snapshot !== undefined
+          composer.anchor === undefined ||
+          composer.anchor.source_range !== undefined ||
+          composer.anchor.source_snapshot !== undefined
             ? undefined
             : (kind) => onKindChange(artifact, kind)
         }
@@ -161,7 +163,7 @@ export function MarginKeptDrafts({
         <DraftOffer
           body={away.draft.body}
           drop={{ label: "Discard my draft", press: () => onDiscard(away) }}
-          key={`${away.anchor.mark_id ?? ""}:${away.anchor.occurrence ?? ""}:${away.anchor.block_range?.block_id ?? ""}:${away.anchor.block_range?.from ?? ""}:${away.anchor.quote}`}
+          key={`${away.anchor.mark_id ?? ""}:${away.anchor.occurrence ?? ""}:${away.anchor.block_range?.block_id ?? ""}:${away.anchor.block_range?.from ?? ""}:${away.anchor.source_range?.sha256 ?? away.anchor.source_snapshot ?? ""}:${away.anchor.quote}`}
           lead={`You wrote this draft${away.kind === undefined || away.kind === "comment" ? "" : ` as ${KIND_WORDS[away.kind]},`} for the words “${away.anchor.quote}”. It is kept here, and offered in the next compose you open on this document:`}
           replacement={away.draft.replacement}
         />

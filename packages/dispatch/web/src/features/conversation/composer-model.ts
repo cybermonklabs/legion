@@ -1,3 +1,4 @@
+import type { AnchorSourceRange } from "@legion/contracts/dispatch-api";
 import type { BlockQuoteRange } from "@legion/proof-editor/display";
 import type { QueryKey } from "@tanstack/react-query";
 
@@ -30,6 +31,7 @@ export type ComposerAnchor =
       readonly occurrence?: never;
       readonly placement?: RecordMarkPlacement;
       readonly quote: string;
+      readonly source_range?: never;
       readonly source_snapshot?: never;
     }
   | {
@@ -39,6 +41,7 @@ export type ComposerAnchor =
       readonly occurrence: number;
       readonly placement?: never;
       readonly quote: string;
+      readonly source_range?: never;
       readonly source_snapshot?: never;
     }
   | {
@@ -48,6 +51,7 @@ export type ComposerAnchor =
       readonly occurrence?: never;
       readonly placement?: never;
       readonly quote: string;
+      readonly source_range?: never;
       readonly source_snapshot?: never;
     }
   | {
@@ -57,7 +61,18 @@ export type ComposerAnchor =
       readonly occurrence?: never;
       readonly placement?: never;
       readonly quote: string;
+      readonly source_range?: never;
       readonly source_snapshot: string;
+    }
+  | {
+      readonly artifact: string;
+      readonly block_range?: never;
+      readonly mark_id?: never;
+      readonly occurrence?: never;
+      readonly placement?: never;
+      readonly quote: string;
+      readonly source_range: AnchorSourceRange;
+      readonly source_snapshot?: never;
     };
 
 export interface AnchorRefusal {

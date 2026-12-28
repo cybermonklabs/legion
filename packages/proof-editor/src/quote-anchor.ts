@@ -71,28 +71,42 @@ export interface BlockQuoteRange {
   readonly quote: string;
 }
 
+interface QuoteEdge {
+  readonly node: ProseMirrorNode;
+  readonly offset: number;
+  readonly position: number;
+}
+
+export function quoteEdges(doc: ProseMirrorNode, from: number, to: number) {
+  let start: QuoteEdge | undefined;
+  let end: QuoteEdge | undefined;
+  if (from < 0 || from >= to || to > doc.content.size) return { start, end };
+  doc.nodesBetween(from, to, (node, position) => {
+    if (!node.isBlock || (!node.isTextblock && !node.isLeaf)) return;
+    const inner = node.isLeaf ? position : position + 1;
+    const first = Math.max(from, inner);
+    const last = Math.min(to, inner + (node.isLeaf ? node.nodeSize : node.content.size));
+    if (first >= last) return false;
+    start ??= { node, offset: first - inner, position: first };
+    end = { node, offset: last - inner, position: last };
+    return false;
+  });
+  return { start, end };
+}
+
 export function blockQuoteRange(
   doc: ProseMirrorNode,
   from: number,
-  to: number,
-  selectedContent?: { from: number; to: number }
+  to: number
 ): BlockQuoteRange | undefined {
-  let start = doc.resolve(from);
-  let end = doc.resolve(to);
-  if ((!start.sameParent(end) || !start.parent.isTextblock) && selectedContent !== undefined) {
-    const first = doc.resolve(selectedContent.from);
-    const last = doc.resolve(selectedContent.to);
-    if (!first.sameParent(last) || !first.parent.isTextblock) return undefined;
-    // A DOM selection can start or end between blocks even when its quoted content is in one.
-    start = doc.resolve(Math.max(from, first.start()));
-    end = doc.resolve(Math.min(to, last.end()));
-  }
-  if (!start.sameParent(end) || !start.parent.isTextblock || start.pos >= end.pos) return undefined;
-  const id = blockIdOf(start.parent);
+  const { start, end } = quoteEdges(doc, from, to);
+  if (start === undefined || end === undefined || !start.node.isTextblock ||
+    start.position - start.offset !== end.position - end.offset) return undefined;
+  const comment = doc.type.schema.marks.proofComment;
+  if (comment === undefined || !start.node.type.allowsMarkType(comment)) return undefined;
+  const id = blockIdOf(start.node);
   if (id === null) return undefined;
-  const quote = start.parent
-    .textBetween(start.parentOffset, end.parentOffset, "", " ")
-    .replaceAll("\u0000", "\uFFFD");
+  const quote = start.node.textBetween(start.offset, end.offset, "", " ").replaceAll("\u0000", "\uFFFD");
   if (quote.trim() === "") return undefined;
-  return { block_id: id, from: start.parentOffset, to: end.parentOffset, quote };
+  return { block_id: id, from: start.offset, to: end.offset, quote };
 }

@@ -1,9 +1,9 @@
-import { blockQuoteRange, documentQuoteRange } from "@legion/proof-editor/display";
+import { blockQuoteRange } from "@legion/proof-editor/display";
 import { type RefObject, useCallback, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 
 import type { Artifact } from "../../api/types";
-import { issueComposerKey } from "../conversation/composer-model";
+import { type ComposerAnchor, issueComposerKey } from "../conversation/composer-model";
 import { useIssuePageChoice } from "../issue-page/choice";
 import { useMargin } from "../margin/margin-context";
 import { withBlock } from "../refs/block-reference";
@@ -29,13 +29,15 @@ export function useDocumentQuoteReply(
   const margin = useMargin();
   const current = useRef({ artifact, choice, liveEditor, margin, navigate, page, refuse, version });
   current.current = { artifact, choice, liveEditor, margin, navigate, page, refuse, version };
-  return useCallback((view, selection) => {
+  return useCallback((view, { range: selection, table }) => {
     const { artifact, choice, margin, navigate, page, refuse, version } = current.current;
     if (artifact === undefined) return;
-    const { blocks, firstContentNode, lastContentNode } = readSelectionMarkdown(
-      selection,
-      view.dom
-    );
+    const reads =
+      table === undefined
+        ? [readSelectionMarkdown(selection, view.dom)]
+        : table.ranges.map(({ dom }) => readSelectionMarkdown(dom, dom.commonAncestorContainer));
+    const blocks = reads.flatMap((part) => part.blocks);
+    const firstContentNode = reads.find((part) => part.firstContentNode !== undefined)?.firstContentNode;
     if (blocks.length === 0) return;
     const route = documentRoute(artifact, version);
     refuse(undefined);
@@ -45,21 +47,12 @@ export function useDocumentQuoteReply(
         ? {
             from: view.posAtDOM(selection.startContainer, selection.startOffset),
             to: view.posAtDOM(selection.endContainer, selection.endOffset),
-            content:
-              firstContentNode === undefined || lastContentNode === undefined
-                ? undefined
-                : { from: view.posAtDOM(firstContentNode, 0), to: view.posAtDOM(lastContentNode, 0) },
           }
         : undefined;
     const range =
-      liveSelection === undefined
+      liveSelection === undefined || table !== undefined
         ? undefined
-        : blockQuoteRange(
-            view.state.doc,
-            liveSelection.from,
-            liveSelection.to,
-            liveSelection.content
-          );
+        : blockQuoteRange(view.state.doc, liveSelection.from, liveSelection.to);
     const start = firstContentNode ?? selection.startContainer;
     const element = start instanceof Element ? start : start.parentElement;
     const host = element?.closest(`[data-proof-block-type]${BLOCK_ID_SELECTOR}`);
@@ -74,31 +67,29 @@ export function useDocumentQuoteReply(
       quoteInto(issueComposerKey(key, choice === "outline"), quoteBlocks);
       void navigate(buildIssuePath({ key, kind: "conversation" }));
     } else if (route.kind === "document") {
-      let sourceSnapshot: { snapshot: string; quote: string } | undefined;
-      if (range === undefined && liveSelection !== undefined) {
+      let anchor: ComposerAnchor | undefined;
+      if (range !== undefined) {
+        anchor = { artifact: artifact.id, block_range: range, quote: range.quote };
+      } else if (liveSelection !== undefined) {
         const editor = current.current.liveEditor?.current;
-        const snapshot =
+        const source =
           editor?.view === view
-            ? editor.quoteSourceSnapshot(
-                liveSelection.from,
-                liveSelection.to,
-                liveSelection.content
-              )
+            ? editor.quoteSourceRange(liveSelection.from, liveSelection.to, table)
             : undefined;
-        if (snapshot === undefined) {
+        if (source === undefined) {
           refuse("Wait for the live document to load, then select the text again to quote it.");
           return;
         }
-        sourceSnapshot = { snapshot, quote: selection.toString() };
+        anchor = {
+          artifact: artifact.id,
+          quote: table?.ranges.map(({ dom }) => dom.toString()).join("\n") ?? selection.toString(),
+          source_range: source,
+        };
       }
       const composed =
-        range === undefined
-          ? margin.composeForDocument(artifact.id, quoteBlocks, sourceSnapshot)
-          : margin.composeForMark({
-              anchor: { artifact: artifact.id, block_range: range, quote: range.quote },
-              kind: "comment",
-              quoteBlocks,
-            });
+        anchor === undefined
+          ? margin.composeForDocument(artifact.id, quoteBlocks)
+          : margin.composeForMark({ anchor, kind: "comment", quoteBlocks });
       void composed.catch(() => {});
       if (!page) void navigate(buildProjectPath(route));
     }
@@ -111,8 +102,10 @@ export function documentQuoteKey(
   quote: DocumentQuoteReply
 ): KeyBinding {
   const selected = () => {
-    const view = editor()?.view;
+    const handle = editor();
+    const view = handle?.view;
     if (view === undefined || view.dom.closest("[hidden]") !== null) return undefined;
+    if (view.editable && view.hasFocus()) return undefined;
     const active = view.dom.ownerDocument.activeElement;
     if (
       active instanceof HTMLSelectElement ||
@@ -120,15 +113,15 @@ export function documentQuoteKey(
     ) {
       return undefined;
     }
-    const range = documentQuoteRange(view.dom);
-    if (range !== undefined) return { range, view };
+    const selection = handle?.quoteSelection();
+    if (selection !== undefined) return { selection, view };
   };
   return {
     ...quoteReplyKey(
       "Quote selected document words in a reply",
       () => {
         const selection = selected();
-        if (selection !== undefined) quote(selection.view, selection.range);
+        if (selection !== undefined) quote(selection.view, selection.selection);
       },
       () => selected() !== undefined
     ),

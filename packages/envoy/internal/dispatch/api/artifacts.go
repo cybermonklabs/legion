@@ -195,9 +195,6 @@ func (s *server) uploadArtifact(w http.ResponseWriter, r *http.Request) {
 	s.uploadArtifactFor(w, r, artifactTarget{IssueKey: &issueKey})
 }
 
-// issueUploadRoute is the upload to an issue, which refuseUploadToAClosedIssue guards.
-const issueUploadRoute = http.MethodPost + " /api/v1/issues/{key}/artifacts"
-
 // refuseUploadToAClosedIssue answers an upload to an issue that is closed, or missing, with the
 // answers. A request whose run withinGoingRun refused and left to its key (goingRunRefused) goes on
 func (s *server) refuseUploadToAClosedIssue(handler http.HandlerFunc) http.HandlerFunc {
@@ -1535,7 +1532,14 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 		hash := sha256.Sum256([]byte(markdown))
 		sha := hex.EncodeToString(hash[:])
 		version.SHA256 = &sha
-		reader := s.readVersionDisplayTrees(r.Context(), wantsDisplayTrees(r))
+		reader := s.readVersionDisplayTrees(ctx, wantsDisplayTrees(r))
+		if r.Header.Get(displayTreesHeader) == "version-blocks" {
+			mode := pmdoc.DisplayVersion
+			if !options.blocks && stored.Admit() == nil {
+				mode = pmdoc.DisplayVersionAddresses
+			}
+			reader = s.readDisplayTreesIn(ctx, mode, true)
+		}
 		answer := artifactVersionText{Markdown: markdown, Version: version, Blocks: blocks}
 		reader.text(&answer.MarkdownTree, markdown)
 		reader.resolve()

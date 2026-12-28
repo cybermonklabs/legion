@@ -154,11 +154,7 @@ interface MarginContextValue {
   blockPlacements: ReadonlyMap<string, MarkPlacement>;
   cancelCompose(artifact: string, seq: number): void;
   clearBlockFilter(): void;
-  composeForDocument(
-    artifact: string,
-    quoteBlocks: readonly string[],
-    source?: { snapshot: string; quote: string }
-  ): Promise<void>;
+  composeForDocument(artifact: string, quoteBlocks: readonly string[]): Promise<void>;
   composeForMark(request: MarkComposeRequest): Promise<void>;
   composes: ReadonlyMap<string, DocumentCompose>;
   documentBridge: DocumentBridge | undefined;
@@ -473,20 +469,8 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
     [compose]
   );
   const composeForDocument = useCallback(
-    (
-      artifact: string,
-      quoteBlocks: readonly string[],
-      source?: { snapshot: string; quote: string }
-    ) =>
-      compose({
-        artifact,
-        anchor:
-          source === undefined
-            ? undefined
-            : { artifact, quote: source.quote, source_snapshot: source.snapshot },
-        kind: "comment",
-        quoteBlocks,
-      }),
+    (artifact: string, quoteBlocks: readonly string[]) =>
+      compose({ artifact, anchor: undefined, kind: "comment", quoteBlocks }),
     [compose]
   );
   const cancelCompose = useCallback(

@@ -10,7 +10,7 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/artifacts/{id}/versions/{number}", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightPath,
-		Read:  declaredRead("GET /api/v1/artifacts/{id}/versions/{number}"),
+		Read:  s.declaredRead("GET /api/v1/artifacts/{id}/versions/{number}"),
 		Description: "One version of a document, a file or an image, of any owner. A document version answers as JSON" +
 			"; a file or an image version answers " +
 			"its bytes under its own content type, or text/plain; charset=utf-8 where that type is a JavaScript type, " +
@@ -26,7 +26,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"the markdown of the same answer: the version as this build renders it. With include=blocks, " +
 			"task-identities=true also adds block_id to plan_task blocks only: the graph address plus @ and " +
 			"the first version of the task's uninterrupted run up to the requested version. 404 VERSION_NOT_FOUND for a number " +
-			"that names no version of it, 404 ARTIFACT_NOT_FOUND.",
+			"that names no version of it, 404 ARTIFACT_NOT_FOUND. Dispatch-Trees: version-blocks on an ordinary " +
+			"document JSON read gives markdown_tree block IDs for reading and linking to the saved version. " +
+			"The tree preserves stored IDs and supplies addresses scoped to the version for eligible blocks without one.",
 		Handler:  s.getArtifactVersionV2,
 		Resource: "versions", Kind: kindBytes, Key: "{number}",
 		Query: artifactVersionV2Query{},

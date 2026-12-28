@@ -8,7 +8,7 @@ import type { MarkAction, SelectionBarActionKind } from "./dispatch-marks";
 import { createAskMark, removeAskMark } from "./dispatch-marks";
 import { createFrameRead } from "./frame-read";
 import { coordsOutsideFolds } from "./outliner-folds";
-import { documentQuoteRange } from "./quote-selection";
+import { type DocumentQuoteSelection, documentQuoteSelection } from "./quote-table-selection";
 import { placementOf } from "./record-mark-retype";
 
 const actionBarKey = new PluginKey("dispatch-action-bar");
@@ -19,7 +19,7 @@ export interface ActionBarOptions {
   by: string;
   onMarkAction?: (action: MarkAction) => void | Promise<void>;
   onDefine?: () => void;
-  onQuoteReply?: (view: EditorView, selection: Range) => void;
+  onQuoteReply?: (view: EditorView, selection: DocumentQuoteSelection) => void;
 }
 
 type BarActionKind = SelectionBarActionKind | "define";
@@ -247,11 +247,10 @@ class ActionBarController {
     const access = accessOf(view);
     const range =
       this.quoteButton !== undefined &&
-      !view.editable &&
       (view.dom.ownerDocument.getSelection()?.isCollapsed ?? true)
         ? null
         : getSelectionRange(view);
-    const quote = this.quoteButton === undefined ? undefined : documentQuoteRange(view.dom);
+    const quote = this.quoteButton === undefined ? undefined : documentQuoteSelection(view)?.range;
     const offersMarks = range !== null && offersActions(view, range, this.defines);
     for (const button of this.editButtons) button.hidden = !offersMarks || access !== "edit";
     if (this.commentButton) this.commentButton.hidden = !offersMarks || access === "read";
@@ -434,10 +433,10 @@ class ActionBarController {
     const quote = this.options.onQuoteReply;
     if (quote !== undefined) {
       this.quoteButton = makeButton("Quote reply", () => {
-        const range = documentQuoteRange(this.view.dom);
-        if (range === undefined) return;
+        const selection = documentQuoteSelection(this.view);
+        if (selection === undefined) return;
         this.hideBar();
-        quote(this.view, range);
+        quote(this.view, selection);
       });
       this.quoteButton.setAttribute("aria-keyshortcuts", "q");
       const shortcut = document.createElement("kbd");

@@ -1,3 +1,4 @@
+import type { AnchorSourceRange } from "@legion/contracts/dispatch-api";
 import {
   defaultValueCtx,
   Editor,
@@ -68,7 +69,7 @@ import remarkParse from "remark-parse";
 import { unified } from "unified";
 import { yCursorPluginKey, ySyncPluginKey } from "y-prosemirror";
 import type { Awareness } from "y-protocols/awareness";
-import * as Y from "yjs";
+import type * as Y from "yjs";
 import { relaxAskContentCheck } from "./ask-content";
 import { brokenAskInputGuards, keepUnselectedAskBlocks } from "./ask-content-plugin";
 import { authoredTrackerPlugin } from "./authored-tracker";
@@ -161,6 +162,12 @@ import {
   readThePage,
 } from "./progressive-build";
 import { proofMarkHandler } from "./proof-mark-writer";
+import { quoteSourceRange } from "./quote-source-range";
+import {
+  type DocumentQuoteSelection,
+  documentQuoteSelection,
+  type QuoteTableSelection,
+} from "./quote-table-selection";
 import { recordMarkHistoryPlugin } from "./record-mark-history";
 import type { RemarkOutcome, RetypeOutcome } from "./record-mark-retype";
 import {
@@ -306,7 +313,7 @@ export interface CreateProofEditorOptions {
   undo?: "shared" | "local";
   onMarkAction?: (action: MarkAction) => void | Promise<void>;
   onDefine?: () => void;
-  onQuoteReply?: (view: EditorView, selection: Range) => void;
+  onQuoteReply?: (view: EditorView, selection: DocumentQuoteSelection) => void;
   onMarkClick?: (markId: string) => void;
   onMarkHover?: (markId: string | null) => void;
   heatMapMode?: HeatMapMode;
@@ -360,128 +367,10 @@ export interface ProofEditorHandle extends TypedBlockCommands {
   removePendingPicture(address: string): RetryPlace | undefined;
   insertPendingPicture(place: RetryPlace, picture: PendingPicture): boolean;
   blockIdAtSelection(): string | null;
-  quoteSourceSnapshot(
-    from: number,
-    to: number,
-    selectedContent?: { from: number; to: number }
-  ): string | undefined;
+  quoteSelection(): DocumentQuoteSelection | undefined;
+  quoteSourceRange(from: number, to: number, table?: QuoteTableSelection): AnchorSourceRange | undefined;
   reveal(): void;
   destroy(): Promise<void>;
-}
-
-const quoteParagraphSnapshotSeparator = "\xff".repeat(10);
-const quoteMarkKinds: Record<string, "formatting" | "record"> = {
-  dispatchAsk: "record",
-  emphasis: "formatting",
-  inlineCode: "formatting",
-  link: "formatting",
-  proofApproved: "record",
-  proofAuthored: "record",
-  proofComment: "record",
-  proofFlagged: "record",
-  proofSuggestion: "record",
-  strike_through: "formatting",
-  strong: "formatting",
-};
-
-interface QuoteParagraphRun {
-  text: string;
-  marks: string;
-  href: string;
-  title: string;
-}
-
-function quoteParagraphRuns(
-  block: ProseMirrorNode,
-  from: number,
-  to: number
-): QuoteParagraphRun[] | undefined {
-  const runs: QuoteParagraphRun[] = [];
-  const content = block.content.cut(from, to);
-  for (let index = 0; index < content.childCount; index++) {
-    const node = content.child(index);
-    if (node.text === undefined) return undefined;
-    const marks: string[] = [];
-    for (const { type } of node.marks) {
-      switch (quoteMarkKinds[type.name]) {
-        case "formatting":
-          marks.push(type.name);
-          break;
-        case "record":
-          break;
-        default:
-          return undefined;
-      }
-    }
-    const link = node.marks.find((mark) => mark.type.name === "link");
-    const run = {
-      text: node.text.replaceAll("\u0000", "\uFFFD"),
-      marks: marks.sort().join(" "),
-      href: typeof link?.attrs.href === "string" ? link.attrs.href : "",
-      title: typeof link?.attrs.title === "string" ? link.attrs.title : "",
-    };
-    const previous = runs.at(-1);
-    if (
-      previous !== undefined &&
-      previous.marks === run.marks &&
-      previous.href === run.href &&
-      previous.title === run.title
-    ) {
-      previous.text += run.text;
-    } else {
-      runs.push(run);
-    }
-  }
-  return runs;
-}
-
-function quoteParagraphSelection(
-  doc: ProseMirrorNode,
-  from: number,
-  to: number,
-  selectedContent?: { from: number; to: number }
-) {
-  const first = doc.resolve(selectedContent?.from ?? from);
-  const last = doc.resolve(selectedContent?.to ?? to);
-  const depth = first.depth;
-  if (
-    depth === 0 ||
-    last.depth !== depth ||
-    first.parent.type.name !== "paragraph" ||
-    last.parent.type.name !== "paragraph" ||
-    first.start(depth - 1) !== last.start(depth - 1) ||
-    from < first.before() ||
-    from >= first.end() ||
-    to <= last.start() ||
-    to > last.after()
-  ) {
-    return undefined;
-  }
-  const parent = first.node(depth - 1);
-  const start = first.index(depth - 1);
-  const end = last.index(depth - 1);
-  if (start >= end) return undefined;
-
-  const blockquotes: string[] = [];
-  for (let level = 1; level < depth; level++) {
-    const block = first.node(level);
-    const id = blockIdOf(block);
-    if (block.type.name !== "blockquote" || id === null) return undefined;
-    blockquotes.push(id);
-  }
-  const paragraphs = [];
-  for (let index = start; index <= end; index++) {
-    const block = parent.child(index);
-    const id = blockIdOf(block);
-    if (block.type.name !== "paragraph" || id === null) return undefined;
-    const startOffset = index === start ? Math.max(0, from - first.start()) : 0;
-    const endOffset =
-      index === end ? Math.min(to - last.start(), block.content.size) : block.content.size;
-    const runs = quoteParagraphRuns(block, startOffset, endOffset);
-    if (runs === undefined) return undefined;
-    paragraphs.push({ block_id: id, from: startOffset, to: endOffset, runs });
-  }
-  return { version: 1, blockquotes, paragraphs };
 }
 
 function installCollabCursorsWhenReady(
@@ -965,20 +854,16 @@ async function theConstruction(
       }
       return null;
     },
-    quoteSourceSnapshot(from, to, selectedContent) {
-      const sync: { doc: Y.Doc; snapshot?: unknown; prevSnapshot?: unknown } | undefined =
+    quoteSelection() {
+      return documentQuoteSelection(view);
+    },
+    quoteSourceRange(from, to, table) {
+      const sync: { snapshot?: unknown; prevSnapshot?: unknown } | undefined =
         ySyncPluginKey.getState(view.state);
-      if (sync === undefined || sync.snapshot != null || sync.prevSnapshot != null) return undefined;
-      let bytes = "";
-      for (const byte of Y.encodeSnapshot(Y.snapshot(sync.doc))) bytes += String.fromCharCode(byte);
-      const selected = quoteParagraphSelection(view.state.doc, from, to, selectedContent);
-      if (selected !== undefined) {
-        bytes += quoteParagraphSnapshotSeparator;
-        for (const byte of new TextEncoder().encode(JSON.stringify(selected))) {
-          bytes += String.fromCharCode(byte);
-        }
+      if (!alive || sync === undefined || sync.snapshot != null || sync.prevSnapshot != null) {
+        return undefined;
       }
-      return btoa(bytes);
+      return quoteSourceRange(view.state.doc, from, to, table);
     },
     reveal(): void {
       if (holdsRoot(root, claim)) show(root);

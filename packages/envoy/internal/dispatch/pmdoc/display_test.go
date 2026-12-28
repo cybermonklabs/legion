@@ -6,8 +6,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 type displayFixture struct {
@@ -161,6 +164,47 @@ func TestReadForDisplayShowsADocumentPastTheElementLimitAsItsText(t *testing.T) 
 		if block.Type != "paragraph" || len(block.Children) != 1 || block.Children[0].Text != want {
 			t.Errorf("block %d is %s holding %d nodes, want one paragraph of the part's own text", index, block.Type, len(block.Children))
 		}
+	}
+}
+
+func TestReadBodyPartyReferencesPastDocumentWeightLimit(t *testing.T) {
+	t.Parallel()
+	const citations = "> Earlier note to dispatch://role/quoted\n" +
+		"continued to dispatch://role/lazy\n\n" +
+		"```text\ndispatch://role/fenced\n```\n\n" +
+		"An inline citation is `dispatch://role/inline`.[^source]\n\n" +
+		"[^source]: dispatch://role/footnote\n\n"
+	paragraph := strings.TrimSpace(strings.Repeat("a  \n", 6_000))
+	longReply := citations + strings.Join([]string{paragraph, paragraph, paragraph}, "\n\n")
+	for _, test := range []struct {
+		name string
+		tail string
+		want []string
+	}{
+		{name: "authored role after the weight limit", tail: "\n\nPlease ask dispatch://role/reviewer.\n", want: []string{"role:reviewer"}},
+		{name: "quoted code and footnote citations alone"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			body := longReply + test.tail
+			if _, err := Parse(body); !errors.Is(err, ErrTooManyElements) {
+				t.Fatalf("the fixture must exceed the document weight limit, got %v", err)
+			}
+			var got []string
+			for _, ref := range ReadBodyPartyReferences(body, text.Origins{}) {
+				got = append(got, ref.Kind+":"+ref.ID)
+			}
+			if !slices.Equal(got, test.want) {
+				t.Fatalf("body recipients = %v, want %v", got, test.want)
+			}
+		})
+	}
+}
+
+func TestReadBodyPartyReferencesDiscardsIncompleteParse(t *testing.T) {
+	t.Parallel()
+	body := "Please ask dispatch://role/reviewer.\n\n" + strings.Repeat("# a\n\n", nodeGuard*MaxDocumentElements+1)
+	if got := ReadBodyPartyReferences(body, text.Origins{}); len(got) != 0 {
+		t.Fatalf("a parse stopped by the node limit nominated recipients: %+v", got)
 	}
 }
 

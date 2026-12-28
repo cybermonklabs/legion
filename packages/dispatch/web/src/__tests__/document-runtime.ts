@@ -8,7 +8,7 @@ import type {
   ReferenceInsertion,
   RetryPlace,
 } from "@legion/proof-editor";
-import { createDisplaySchema, type Schema } from "@legion/proof-editor/display";
+import { createDisplaySchema, documentQuoteRange, type Schema } from "@legion/proof-editor/display";
 import { Awareness, Y } from "@legion/proof-editor/testing";
 import type {
   ConnectionCallbacks,
@@ -191,13 +191,12 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
       blockIdAtSelection() {
         return editor.selectedBlock;
       },
-      quoteSourceSnapshot(): string | undefined {
-        if (editor.destroyed) return undefined;
-        let bytes = "";
-        for (const byte of Y.encodeSnapshot(Y.snapshot(options.ydoc))) {
-          bytes += String.fromCharCode(byte);
-        }
-        return btoa(bytes);
+      quoteSelection() {
+        const range = documentQuoteRange(root);
+        return range === undefined ? undefined : { range, table: undefined };
+      },
+      quoteSourceRange(): undefined {
+        return undefined;
       },
       commentOnSelection() {
         editor.commented += 1;
@@ -286,12 +285,13 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
           return editor.access === "edit";
         },
         hasFocus: () => root.ownerDocument.activeElement === root,
+        posAtDOM: () => 0,
         props: editor.viewProps,
         setProps(next: Record<string, unknown>) {
           Object.assign(editor.viewProps, next);
         },
         state: {
-          doc: { descendants() {} },
+          doc: { content: { size: 0 }, descendants() {} },
           schema: viewSchema,
           selection: {
             get empty() {
@@ -300,7 +300,7 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
           },
         },
       },
-    } satisfies Pick<EditorHandle, "quoteSourceSnapshot"> & Record<string, unknown>;
+    } satisfies Pick<EditorHandle, "quoteSelection" | "quoteSourceRange"> & Record<string, unknown>;
     const handle = fake as unknown as EditorHandle;
     installTypedBlocks(
       handle.view,

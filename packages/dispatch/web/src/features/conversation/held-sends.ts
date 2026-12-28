@@ -266,7 +266,8 @@ const keptEditSave = shape.record({
   ifMatch: shape.string,
 }) satisfies Shape<KeptEditSave>;
 
-export const keptAnchor = shape.either(
+const keptSourcePoint = shape.record({ block_id: shape.string, offset: shape.number });
+const keptAnchorShape = shape.either(
   shape.record({
     artifact: shape.string,
     mark_id: shape.string,
@@ -291,8 +292,23 @@ export const keptAnchor = shape.either(
     }),
     quote: shape.string,
   }),
-  shape.record({ artifact: shape.string, quote: shape.string, source_snapshot: shape.string })
+  shape.record({ artifact: shape.string, quote: shape.string, source_snapshot: shape.string }),
+  shape.record({
+    artifact: shape.string,
+    quote: shape.string,
+    source_range: shape.record({
+      end: keptSourcePoint,
+      sha256: shape.string,
+      start: keptSourcePoint,
+      table_cells: shape.optional(shape.boolean),
+    }),
+  })
 ) satisfies Shape<ComposerAnchor>;
+
+const anchorFields = ["block_range", "mark_id", "occurrence", "source_range", "source_snapshot"] as const;
+export const keptAnchor: Shape<ComposerAnchor> = (value): value is ComposerAnchor =>
+  keptAnchorShape(value) &&
+  anchorFields.filter((field) => Reflect.get(value, field) !== undefined).length === 1;
 
 export const keptKind = shape.oneOf("ask", "comment", "suggestion");
 

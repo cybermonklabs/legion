@@ -17,7 +17,8 @@ func ReadBodyReferences(markdown string, origins text.Origins) []text.Located {
 }
 
 // ReadBodyPartyReferences infers recipients only from prose whose source the Markdown read owns.
-// A parse refusal supplies no body recipients. Explicit targets are handled by the caller.
+// A completed bounded parse supplies source positions even when its tree weighs more than an editor
+// document may store. Explicit targets are handled by the caller.
 func ReadBodyPartyReferences(markdown string, origins text.Origins) []text.Located {
 	references := ReadBodyReferences(markdown, origins)
 	if !slices.ContainsFunc(references, func(ref text.Located) bool {
@@ -46,8 +47,8 @@ func ReadBodyPartyReferences(markdown string, origins text.Origins) []text.Locat
 func bodyPartyRanges(markdown string) []textRange {
 	unmarked, _ := text.WithoutLeadingMark(markdown)
 	body := []byte(nulAsReplacement(LineFeeds(unmarked)))
-	root, _, err := displayRoot(body, false, NewWriteBudget())
-	if err != nil {
+	root, count, _, err := displayReader.read(body, false, NewWriteBudget(), 0)
+	if err != nil || count.passed() {
 		return nil
 	}
 	var ranges []textRange

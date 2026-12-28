@@ -1427,11 +1427,15 @@ test("a live project quote keeps selected words across paragraphs and links to t
   await form.getByRole("button", { name: "Send", exact: true }).click();
   const response = await sent;
   expect(response.status()).toBe(201);
-  expect(await response.json()).toMatchObject({
+  const stored = await response.json();
+  expect(stored).toMatchObject({
     anchor: null,
     body: `${quote}What determines the order?`,
+    id: expect.any(String),
   });
-  const link = page.getByRole("link", { name: "Source document", exact: true });
+  const link = page
+    .getByTestId(`margin-comment-${stored.id}`)
+    .getByRole("link", { name: "Source document", exact: true });
   await expect(link).toHaveAttribute("href", `${path}#b-${block}`);
   const href = await link.getAttribute("href");
   if (href === null) throw new Error("Expected the live source address");

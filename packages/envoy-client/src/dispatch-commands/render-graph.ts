@@ -193,7 +193,9 @@ export function blockLines(
       ? `Unchanged since ${unit} ${pin.version}.`
       : pin.state === "changed"
         ? `Changed since ${unit} ${pin.version}; last changed in ${unit} ${node.changed_version}.`
-        : `Removed in ${unit} ${pin.removed_version}.`;
+        : pin.removed_version === undefined
+          ? "Only available in the saved version."
+          : `Removed in ${unit} ${pin.removed_version}.`;
   return [
     ...head,
     `Pinned to ${unit}: ${pin.version}`,
