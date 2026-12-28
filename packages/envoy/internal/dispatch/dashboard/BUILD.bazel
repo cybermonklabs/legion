@@ -18,6 +18,7 @@ go_library(
 go_test(
     name = "dashboard_test",
     srcs = [
+        "dashboard_hooks_test.go",
         "dashboard_refusal_test.go",
         "dashboard_test.go",
         "lock_waits_test.go",
