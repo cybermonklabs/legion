@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  `@legion/contracts/envoy-native` declares a session's heartbeat to Envoy's read service and its answer
+  (`src/envoy-native-heartbeat.ts`), each with a decoder and an encoder: a process sends its presence, or
+  that it ends, and the answer says that the presence stands or has ended, or why the heartbeat is
+  refused. The subject is `sessionServiceSubject(ENVOY_HEARTBEAT_VERB, sid, ctx)`. A decoder keeps a
+  refusal code that it does not know. `ENVOY_READ_SERVICE_KEY` and `ReadServiceRecord` are the record
+  that the service will keep of itself beside the presences: since when it writes them without a break,
+  and on which record that rests.
+  No service answers the heartbeat or writes that record yet.
+time: 2026-12-27T23:30:00Z
+custom:
+  Issue: INFRA-8632
