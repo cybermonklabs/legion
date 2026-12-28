@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# reads_build_tags cipher_no_aws,cipher_no_gcp,cipher_no_memory,cipher_no_onepassword
+
 go_library(
     name = "backends",
     srcs = [

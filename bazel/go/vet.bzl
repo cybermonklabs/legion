@@ -26,6 +26,7 @@ on a binary, such as the daemon's pre-push fixture, are vetted when Bazel builds
 
 load("@rules_go//go:def.bzl", "go_context", "go_rule", "go_test_nogo_rule", "new_go_info")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("//bazel/go:go_tags.bzl", "TEST_TAGS")
 load("//bazel/tools:defs.bzl", "with_tools_test")
 
 VET_ANALYZERS = [
@@ -82,6 +83,7 @@ def vet_twin(name, attrs):
         return
     nogo_test_findings(
         name = name + "_vet",
+        read_tags = TEST_TAGS.get(native.package_name(), ["*"]),
         tags = ["manual"],
         testonly = True,
         **{attr: attrs[attr] for attr in _TWIN_ATTRS if attr in attrs}
@@ -89,6 +91,7 @@ def vet_twin(name, attrs):
 
 _PLATFORMS = "//command_line_option:platforms"
 _TAGS = "@rules_go//go/config:tags"
+_ORIGINAL_TAGS = "@rules_go//go/private/rules:original_tags"
 _RACE = "@rules_go//go/config:race"
 
 _PLATFORM_LABELS = {
@@ -99,17 +102,25 @@ def _variants_impl(settings, attr):
     configurations = {}
     for platform, tag_sets in attr.variants.items():
         for tags in tag_sets:
+            effective_tags = sorted(tags.split(",")) if tags else []
+            original_tags = settings[_ORIGINAL_TAGS]
+            if effective_tags and not settings[_TAGS] and not original_tags:
+                # Match a tagged Go target from the untagged configuration, so that each package that no tag of the set
+                # can change has one build for all sets. rules_go restores these tags on edges such as generated
+                # sources and runfiles.
+                original_tags = json.encode(settings[_TAGS])
             configurations[platform + ":" + tags] = {
                 _PLATFORMS: settings[_PLATFORMS] if platform == "host" else [_PLATFORM_LABELS[platform]],
                 _RACE: False,
-                _TAGS: sorted(tags.split(",")) if tags else [],
+                _TAGS: effective_tags,
+                _ORIGINAL_TAGS: original_tags,
             }
     return configurations
 
 _variants = transition(
     implementation = _variants_impl,
-    inputs = [_PLATFORMS],
-    outputs = [_PLATFORMS, _RACE, _TAGS],
+    inputs = [_PLATFORMS, _TAGS, _ORIGINAL_TAGS],
+    outputs = [_PLATFORMS, _RACE, _TAGS, _ORIGINAL_TAGS],
 )
 
 _VetInputs = provider(fields = ["findings"])

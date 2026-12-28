@@ -94,6 +94,7 @@ load(
 )
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/control:defs.bzl", "control_sources")
+load("//bazel/go:go_tags.bzl", "LIBRARY_TAGS")
 load("//bazel/go:gofmt.bzl", "daemon_source_checks")
 load("//bazel/go:services.bzl", "JOB_URLS", "SERVICES", "external_job_env_inherit", "service_data")
 load("//bazel/go:srcs.bzl", "go_srcs")
@@ -340,7 +341,8 @@ def _cgo_cdeps(name, kwargs):
 
 def go_library(name, srcs = [], embedsrcs = [], **kwargs):
     all_files()
-    _go_library(name = name, **(_cgo_cdeps(name, kwargs) | _control_selects(name, srcs, embedsrcs)))
+    read_tags = LIBRARY_TAGS.get(native.package_name(), ["*"])
+    _go_library(name = name, read_tags = read_tags, **(_cgo_cdeps(name, kwargs) | _control_selects(name, srcs, embedsrcs)))
 
 def go_binary(**kwargs):
     all_files()
