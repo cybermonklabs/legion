@@ -1,0 +1,13 @@
+# nats-layout-clickhouse-durable-carries-delete: each of ClickHouse's durable crossings also carries the delete of the durable's stream, an operation beyond the crossing's declared ones.
+# package: ./infra/core/
+# must fail: TestEachImportCarriesOnlyItsDeclaredOperation
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -315,6 +315,7 @@
+ 	for _, durable := range []struct{ stream, name string }{{bus.Stream, bus.ClickHouseDurable}, {topology.CIEventsStream, topology.ClickHouseCIDurable}} {
+ 		consumer := durable.stream + "." + durable.name
+ 		b.service(holder(durable.stream), ClickHouseAccount, jsAPI+"CONSUMER.INFO."+consumer, Response{})
++		b.service(holder(durable.stream), ClickHouseAccount, jsAPI+"STREAM.DELETE."+durable.stream, Response{})
+ 		b.service(holder(durable.stream), ClickHouseAccount, jsAPI+"CONSUMER.MSG.NEXT."+consumer, streamedResponse)
+ 		b.service(holder(durable.stream), ClickHouseAccount, jsAck+consumer+".>", Response{})
+ 	}

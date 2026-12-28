@@ -38,6 +38,8 @@ func githubBodyObject(event string, body map[string]any) EnvelopeGithubBodyOmitt
 			Sender:      nestedString(body, "sender", "login"),
 			HeadSubject: truncateWithEllipsis(FirstNonEmptyLine(nestedString(body, "head_commit", "message")), maxEnvelopeTextRunes),
 		}
+	case "repository_ruleset":
+		return EnvelopeGithubBodyOmitted{ObjectID: nestedNumberString(body, "repository_ruleset", "id")}
 	}
 	return EnvelopeGithubBodyOmitted{}
 }

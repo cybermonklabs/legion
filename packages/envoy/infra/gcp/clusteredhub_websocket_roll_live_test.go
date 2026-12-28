@@ -399,6 +399,7 @@ func TestClusteredNatsHubWebsocketSequentialRollDurability(t *testing.T) {
 	args := websocketArgs(t, keys, adminKey, fallbackKey)
 	machineID := clusteredHubListenerLiveMachineID
 	args.Users = append(args.Users, gcp.NATSUserArgs{Name: "roll-listener", NKey: listenerKey, ListenerMachineID: &machineID})
+	args.ProtectedConsumers.ListenerMachineIDs = append(args.ProtectedConsumers.ListenerMachineIDs, machineID)
 	render := renderClusteredHubArgs(t, liveHubKeys{}, args)
 	ws := websocketConfig(t, render)
 	require.Equal(t, "nats.internal.example:443", ws["advertise"])
@@ -422,7 +423,7 @@ func TestClusteredNatsHubWebsocketSequentialRollDurability(t *testing.T) {
 	require.NoError(t, err)
 	var publisherReconnects atomic.Int64
 	admin, err := natsgo.Connect(cluster.URL(), adminAuth, natsgo.Name("roll-publisher"),
-		natsgo.MaxReconnects(-1), natsgo.ReconnectWait(100*time.Millisecond),
+		natsgo.MaxReconnects(-1), natsgo.ReconnectWait(100*time.Millisecond), natsgo.Timeout(testwait.UntilGiveUp(t)),
 		natsgo.ReconnectHandler(func(*natsgo.Conn) { publisherReconnects.Add(1) }))
 	require.NoError(t, err)
 	t.Cleanup(admin.Close)
@@ -471,6 +472,7 @@ func TestClusteredNatsHubWebsocketSequentialRollDurability(t *testing.T) {
 	for i, server := range cluster.Servers {
 		service, err := natscallout.Start(t.Context(), natscallout.Settings{URLs: []string{server.URL()},
 			SeedFile: filepath.Join(seedDir, "service.seed"), IssuerSeedFile: filepath.Join(seedDir, "issuer.seed"),
+			Protected:    websocketProtectedConsumers(t, args),
 			XKeySeedFile: filepath.Join(seedDir, "xkey.seed")}, deps)
 		require.NoError(t, err, "start auth service %d", i)
 		t.Cleanup(service.Close)
@@ -492,8 +494,8 @@ func TestClusteredNatsHubWebsocketSequentialRollDurability(t *testing.T) {
 			natsgo.UserJWT(func() (string, error) { return "-", nil }, func(nonce []byte) ([]byte, error) {
 				p, err := cipherclient.ConnectionProof(session.key, session.token, string(nonce))
 				return []byte(p), err
-			}), natsgo.Token(session.token), natsgo.MaxReconnects(-1), natsgo.ReconnectWait(100*time.Millisecond),
-			natsgo.DisconnectErrHandler(func(*natsgo.Conn, error) { session.disconnected() }),
+			}), natsgo.Token(session.token), natsgo.MaxReconnects(-1), natsgo.ReconnectWait(100*time.Millisecond), natsgo.Timeout(testwait.UntilGiveUp(t)),
+			natsgo.IgnoreAuthErrorAbort(), natsgo.DisconnectErrHandler(func(*natsgo.Conn, error) { session.disconnected() }),
 			natsgo.ReconnectHandler(func(*natsgo.Conn) { session.reconnected() }))
 		require.NoError(t, err)
 		session.conn = conn
