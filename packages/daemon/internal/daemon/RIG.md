@@ -2,7 +2,7 @@
 
 The daemon's live proofs run on one rig: the whole daemon, as `localruntime_live_test.go` boots it, among the real parts production runs around it.
 This note is how a proof uses the rig.
-The rig is `rig_live_test.go`, `rig_nats_live_test.go`, `rig_runtime_live_test.go`, `rig_model_test.go` and `rig_notices_test.go`, each behind the `e2e` build tag, with `rig_children_test.go`, which carries no tag, so its test runs in the package's ordinary `go test` and checks the child lookup the tagged rig uses.
+The rig is `rig_live_test.go`, `rig_nats_live_test.go`, `rig_runtime_live_test.go`, `rig_model_test.go` and `rig_notices_test.go`, each behind the `e2e` build tag, with `rig_children_test.go`, which carries no tag and holds the child lookup the tagged rig uses, and `rig_children_linux_test.go`, whose test of that lookup runs in the package's ordinary `go test` on Linux.
 `packages/daemon/internal/testenvoy` starts the listener, `scripts/e2e/lib/live-rig.sh` makes the run around a driver, and `scripts/e2e/live-rig-smoke.sh` runs the rig's own proof, `rig_smoke_live_test.go`, which drives each part the rig carries once.
 
 ## What the rig is
