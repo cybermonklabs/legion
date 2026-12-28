@@ -363,6 +363,11 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 			if err := readAs(t, tx, role, reports); err != nil {
 				t.Errorf("%s as a member of dispatch_reader: %v", reports, err)
 			}
+			const repairBudget = "select c.installation_id, c.minute, c.calls, a.installation_id, a.calls, a.set_at, a.reason, " +
+				"o.id, o.opened_at, o.opened_by, o.builds from public.ci_repair_calls c, public.ci_repair_allowances a, public.ci_repair_open o limit 1"
+			if err := readAs(t, tx, role, repairBudget); err != nil {
+				t.Errorf("%s as a member of dispatch_reader: %v", repairBudget, err)
+			}
 			const binding = "select binding_id from public.workflow_run_launches limit 1"
 			if err := readAs(t, tx, role, binding); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
 				t.Errorf("%s as a member of dispatch_reader: %v, want permission denied", binding, err)

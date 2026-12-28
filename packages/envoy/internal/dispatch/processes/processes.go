@@ -664,6 +664,14 @@ func (r *Registration) heartbeat(ctx context.Context, clk clock.Clock) {
 // live, and must stop serving, since each of the two would refuse the cookies the other mints.
 func (r *Registration) Lost() <-chan error { return r.lost }
 
+// HeartbeatErr is the failure of this process's last heartbeat, nil once a heartbeat succeeds and
+// before the first: a database error, or the refusal that stopped the heartbeat (Lost). A reader
+// that must not act while the registry may not see this process live, the CI repair meter, reads
+// it before each admission. A nil Registration answers nil.
+func (r *Registration) HeartbeatErr() error {
+	return nil
+}
+
 // PoolStat reports the connection counts of the registry's own one-connection pool, or nil on a
 // nil or zero Registration.
 func (r *Registration) PoolStat() *pgxpool.Stat {

@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "budget.go",
         "githubreads.go",
+        "stops.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/githubreads",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -19,6 +20,7 @@ go_test(
     srcs = [
         "budget_test.go",
         "githubreads_test.go",
+        "stops_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/githubreads/githubreads_test.tsv",
     embed = [":githubreads"],
