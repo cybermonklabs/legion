@@ -1052,8 +1052,11 @@ Any other shape (`^(.*)$`, `^(A)|(B)$`, a bare name) is refused as a usage error
 An `EXPECTED_SKIPS` line of the package whose test the pattern leaves out is not held, and every other line of the package is, a line whose test the package no longer has among them, which reads UNKNOWN in the report whose pattern takes it.
 
 It prints `SKIP PACKAGE TEST` for each skip that `EXPECTED_SKIPS` does not name, then `database_skips=N`.
-The tests `EXPECTED_SKIPS` names skip by their own design in every CI run, which sets the database variables and none of what those tests need (a corpus, a seeded database, a built Lean model, the timing lane's `DISPATCH_BENCH_TIMING`), and are not counted; each line gives its reason, and a line without one is refused.
-`api-no-database-skips.sh`, the `check` of the API's no-database target, reads the same table off this script's text.
+The tests `EXPECTED_SKIPS` names skip by their own design in every CI run, which sets the database variables and none of what those tests need (a corpus, a seeded database, a built Lean model, the timing lane's `DISPATCH_BENCH_TIMING`), and are not counted.
+Each of its lines is a JSON array of an import path, a test name and the reason the test skips, so a name is read exactly, whatever spaces and quotes it holds; a line of any other form is refused by name.
+The table is one single-quoted shell word, so a line writes an apostrophe `\u0027`.
+Where another target runs the test, the reason names that target by its label: `tools/inventory` takes the skip for no gap only where the target a line names ended the test in the same run.
+`api-no-database-skips.sh`, the `check` of the API's no-database target, `scripts/e2e/lib/daemon-go-job-envoy.py` and `tools/inventory/evidence.py` read the same table off this script's text.
 A report that is missing, empty or no test2json stream, one that holds no test of the package that passed or failed (its tests all skipped, or its `TestMain` returned before it ran them), and an `EXPECTED_SKIPS` line the report must hold and does not, print `database_skips=UNKNOWN`, name what could not be read, and exit 1.
 A failed test fails the count.
 It exits 0 only when tests ran, none skipped but the expected ones and none failed.
@@ -2429,7 +2432,8 @@ runs on its own shard, and the remaining shards exclude those tests.
 In `//packages/envoy/cmd/dispatch`, `dispatch_twobuild_previous_test` pairs this tree with
 the pinned previous release and includes the protocol-0 refusal rows against the pinned
 first-rollout build and the step rows against the pinned rollback floor. It,
-`dispatch_twobuild_same_test` (this tree beside its own build) and `dispatch_basebuild_test`
+`dispatch_twobuild_same_test` (this tree beside its own build), `dispatch_previous_schema_test`
+(the pinned previous release alone on this tree's schema) and `dispatch_basebuild_test`
 (`TestNoReadReachesTheDecisionsDocument` beside the pinned base release, which `--base-build` links
 as `$TMPDIR/base-dispatch`) hold every build, run in the sandbox with a Postgres server of their
 own, and are cacheable.
