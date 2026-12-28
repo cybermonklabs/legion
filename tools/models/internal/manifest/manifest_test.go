@@ -3,6 +3,7 @@ package manifest
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -22,6 +23,7 @@ type fixture struct {
 	t           *testing.T
 	root        string
 	model, data fields
+	named       []string
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -41,6 +43,75 @@ func newFixture(t *testing.T) *fixture {
 	f.write(fixtureMain, fixtureSource)
 	f.write(fixturePatch, "--- a/"+fixtureMain+"\n+++ b/"+fixtureMain+"\n@@ -1,3 +1,3 @@\n module fixture {\n-  invariant mutex = true\n+  invariant mutex = false\n   val bothEntered = false\n")
 	return f
+}
+
+func TestALoadOfNamedModelsChecksThoseAlone(t *testing.T) {
+	f := newFixture(t)
+	broken := maps.Clone(f.model)
+	broken["id"] = "broken"
+	broken["faults"] = []fields{{"name": "no-guard", "patch": fixtureDir + "/stale.patch", "violates": "mutex"}}
+	f.write(fixtureDir+"/stale.patch", "--- a/"+fixtureMain+"\n+++ b/"+fixtureMain+"\n@@ -1,1 +1,1 @@\n-no such line\n+another\n")
+	f.data["models"] = []fields{f.model, broken}
+	f.save()
+	for name, tc := range map[string]struct {
+		named []string
+		kept  []string
+	}{
+		"every model":           {nil, nil},
+		"the broken one":        {[]string{"broken"}, nil},
+		"both":                  {[]string{"broken", "fixture"}, nil},
+		"the sound one":         {[]string{"fixture"}, []string{"fixture"}},
+		"one that is not there": {[]string{"absent"}, []string{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			catalog, err := Load(t.Context(), f.root, tc.named...)
+			if tc.kept == nil {
+				if err == nil || !strings.Contains(err.Error(), "patch does not apply") {
+					t.Fatalf("got %v, want the refusal of the stale patch", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			kept := []string{}
+			for _, m := range catalog.Models() {
+				kept = append(kept, m.ID)
+			}
+			if !slices.Equal(kept, tc.kept) {
+				t.Fatalf("the catalog holds %q, want %q", kept, tc.kept)
+			}
+		})
+	}
+	f.data["models"] = []fields{f.model, broken, broken}
+	f.save()
+	if _, err := Load(t.Context(), f.root, "fixture"); err == nil || !strings.Contains(err.Error(), "models[2] (broken).id: duplicate name") {
+		t.Fatalf("got %v, want the refusal of an ID that two other models have", err)
+	}
+}
+
+func TestAnImportFromAnotherModelIsFollowed(t *testing.T) {
+	const shared, further = "tests/models/other/shared.qnt", "tests/models/third/further.qnt"
+	for name, named := range map[string][]string{"every model": nil, "the named one": {"fixture"}} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.named = named
+			f.write(fixtureDir+"/uses.qnt", "module uses {\n  import shared.* from \"../other/shared\"\n}\n")
+			f.write(shared, "module shared {}\n")
+			f.refused("inputs", "no inputs entry names "+shared)
+
+			f.model["inputs"] = []fields{{"path": shared, "depth": "ci", "use": "quint-test"}}
+			f.valid(1)
+
+			f.write(shared, "module shared {\n  import further.* from \"../third/further\"\n}\n")
+			f.refused("inputs", "no inputs entry names "+further)
+
+			if err := os.Remove(filepath.Join(f.root, shared)); err != nil {
+				t.Fatal(err)
+			}
+			f.refused("inputs[0].path", "does not exist")
+		})
+	}
 }
 
 func (f *fixture) write(path, data string) {
@@ -66,7 +137,7 @@ func (f *fixture) save() {
 func (f *fixture) load() Manifest {
 	f.t.Helper()
 	f.save()
-	m, err := Load(f.t.Context(), f.root)
+	m, err := Load(f.t.Context(), f.root, f.named...)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -83,7 +154,7 @@ func (f *fixture) valid(count int) {
 func (f *fixture) refused(field, reason string, model ...string) {
 	f.t.Helper()
 	f.save()
-	_, err := Load(f.t.Context(), f.root)
+	_, err := Load(f.t.Context(), f.root, f.named...)
 	var refusal *Error
 	if !errors.As(err, &refusal) {
 		f.t.Fatalf("expected a manifest refusal, got %v", err)
@@ -195,9 +266,9 @@ func ciPartFixture(t *testing.T) (*fixture, []fields) {
 	f.model["faults"] = f.model["faults"].([]fields)[1:]
 	legs := []fields{
 		{"name": "scripted", "part": "scripted"},
-		{"name": "hold-one", "part": "hold"},
+		{"name": "samples-one", "part": "witness"},
 		{"name": "witness-one", "part": "witness", "members": []string{"bothEntered"}},
-		{"name": "hold-two", "part": "hold"},
+		{"name": "samples-two", "part": "witness"},
 		{"name": "witness-two", "part": "witness"},
 		{"name": "controls", "part": "faults", "members": []string{"proved-fault"}},
 		{"name": "proof", "part": "inductive"},
@@ -224,22 +295,32 @@ func TestCIPartsRequireEachWitnessAndFaultOnce(t *testing.T) {
 }
 
 func TestCIPartsDivideInterleavedSamples(t *testing.T) {
-	f, _ := ciPartFixture(t)
+	f, parts := ciPartFixture(t)
 	legs := f.load().Models()[0].Depths["ci"].Legs
 	for i, want := range []struct {
 		part           Part
 		shard, samples uint64
 		seed           string
 	}{
-		{PartHold, 0, 5001, "0x0"},
-		{PartWitness, 0, 5001, "0x0"},
-		{PartHold, 1, 5000, "0x10000000000"},
-		{PartWitness, 1, 5000, "0x10000000000"},
+		{PartWitness, 0, 2501, "0x0"},
+		{PartWitness, 1, 2500, "0x10000000000"},
+		{PartWitness, 2, 2500, "0x20000000000"},
+		{PartWitness, 3, 2500, "0x30000000000"},
 	} {
 		got := legs[i+1]
-		if got.Part != want.part || got.Shard != want.shard || got.Shards != 2 || got.Samples != want.samples || got.Seed != want.seed {
-			t.Errorf("leg %s=%+v, want %+v with two shards", got.Name, got, want)
+		if got.Part != want.part || got.Shard != want.shard || got.Shards != 4 || got.Samples != want.samples || got.Seed != want.seed {
+			t.Errorf("leg %s=%+v, want %+v with four shards", got.Name, got, want)
 		}
+	}
+	f.depth("ci")["simulate"].(fields)["sharded_samples"] = 12000
+	ci := f.load().Models()[0].Depths["ci"]
+	for i, seed := range []string{"0x0", "0x10000000000", "0x20000000000", "0x30000000000"} {
+		if leg := ci.Legs[i+1]; leg.Samples != 3000 || leg.Seed != seed {
+			t.Errorf("leg %s=%+v, want 3000 samples from %s", leg.Name, leg, seed)
+		}
+	}
+	if ci.Simulate.Samples != "10001" {
+		t.Errorf("sharded_samples changed the depth's samples to %s", ci.Simulate.Samples)
 	}
 	var total uint64
 	for i, expected := range []uint64{4, 3, 3} {
@@ -252,6 +333,13 @@ func TestCIPartsDivideInterleavedSamples(t *testing.T) {
 	if total != 10 {
 		t.Fatalf("shards covered %d samples, want 10", total)
 	}
+	f.depth("ci")["simulate"].(fields)["sharded_samples"] = 0
+	f.refused("depths.ci.simulate.sharded_samples", "expected a positive integer")
+	f.depth("ci")["simulate"].(fields)["sharded_samples"] = 3
+	f.refused("depths.ci.legs", "more sample shards than samples")
+	f.depth("ci")["simulate"].(fields)["sharded_samples"] = 12000
+	f.depth("ci")["legs"] = parts[:1]
+	f.refused("depths.ci.simulate.sharded_samples", "no part shards the samples")
 }
 
 func TestCIPartsRejectUnsupportedOrIncompletePlans(t *testing.T) {
@@ -276,8 +364,11 @@ func TestCIPartsRejectUnsupportedOrIncompletePlans(t *testing.T) {
 		{"duplicated scripted", "[1].part", "scripted must run exactly once", func(_ *fixture, legs []fields) {
 			legs[1]["part"] = "scripted"
 		}},
-		{"members on hold", "[1].members", "only inductive, witness and faults parts name members", func(_ *fixture, legs []fields) {
-			legs[1]["members"] = []string{"mutex"}
+		{"members on scripted", "[0].members", "only inductive, witness and faults parts name members", func(_ *fixture, legs []fields) {
+			legs[0]["members"] = []string{"mutex"}
+		}},
+		{"holds simulated beside the witnesses", "[1].part", "no CI checks for part hold", func(_ *fixture, legs []fields) {
+			legs[1]["part"] = "hold"
 		}},
 		{"missing scripted", "", "no part runs scripted", func(f *fixture, legs []fields) {
 			f.depth("ci")["legs"] = legs[1:]

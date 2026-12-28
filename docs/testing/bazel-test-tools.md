@@ -23,7 +23,7 @@ Tool activation is per target; each part runs only the tools it names.
 A browser or shell suite can call `with_tools_test` itself.
 `tool_harness_test(name, src, tools)` runs a shell harness as `harness_test` does, under the tools wrapper.
 `bazel/sh/harness.sh` copies the main runfiles tree into the test's temporary directory unless the target sets `LEGION_HARNESS_READONLY_RUNFILES=yes`.
-Only use that setting when the harness needs no writes to its input tree and can read Bazel's links in place, as `//:check_private_names` does.
+Only use that setting when the harness needs no writes to its input tree and can read Bazel's links in place, as `//:check_private_names_rest` does.
 With `checkout = True` and the tag `no-sandbox`, a harness runs from the checkout under `bazel/sh/checkout.sh`, as `step_test` and `tool_step_test` do.
 With `services`, `with_tools_test` runs through a private `<name>_run` executable.
 The service test starts the servers; when a deadline is set, the public test also bounds startup and cleanup.
@@ -71,7 +71,9 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
 
   The NATS configuration reloader and the Dispatch document comparison each build from one module.
   `pinned_go_module_proxy` (`bazel/go/module_proxy.bzl`) acquires and verifies just that module's `go.mod` and `go.sum` dependencies during Bazel repository loading.
-  A sandboxed action unpacks the resulting archive with the pinned `tar`; the build reads only that proxy.
+  The build reads only the proxy extracted by the sandboxed action.
+  That action runs the pinned GNU tar binary without the package's shell wrapper and keys on `host-runtime.json`, the Debian repository's record of the libraries resolved on the Bazel client.
+  The execution image supplies the dynamic loader and shared libraries.
 
 - `go_module_graph` is `go` with the offline tree `@go_module_proxy_graph//:proxy` as its module source.
   It includes `go mod download all` at the root, in the worker image's workspace and in each module, plus what `go mod tidy -diff` and `go work sync` fetch over `//bazel/go:workspace_import_skeleton`.
@@ -89,6 +91,7 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   The wrapper sets `GOCACHEPROG` to `seedcache` (`bazel/go/internal/seedcache`) with the seed's path, so go reads the seed's entries where Bazel left them and writes its new ones under `$GOCACHE/seedcache`; `GOCACHEPROG` is split by go's `cmd/internal/quoted.Split` rules, so a path holding both quote characters is refused.
   It returns the seed's files through a link under `GOCACHE`, as go moves a cached file outside `GOCACHE` that `go build -o` exports, and it keeps a new entry only when its body's SHA-256 is its output ID.
   go never changes the modification time of a path a `GOCACHEPROG` returns, so Bazel's files keep their bytes and times.
+  A build action that runs go on this repository's sources reads a seed of the other modules' packages the same way, through `seedcache exec` (`go_module_seed`, `bazel/go/module_seed.bzl`).
   The standard-library listing in `tools/moves/internal/transform` keeps this `GOCACHEPROG`, which the wrapper also names in `SEEDCACHE_GOCACHEPROG`, a name without the `LEGION_` prefix because legion-carry's tests remove those variables from go's environment; it strips any other, and runs `go list` again without it on a failure.
   The seed saves only what matches its cache keys: a test still compiles `runtime/cgo`, because that package's key holds the C compiler's path, which is in the test's runfiles, and `CGO_CFLAGS`, to which the models runner adds a define per model build.
 
@@ -142,7 +145,11 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
 
 - `postgresql_server` declares the checksum-pinned PostgreSQL 18 server tree of `//bazel/postgres` (`bazel/postgres/extensions.bzl`: PostgreSQL 18.7 with pgvector and pg_textsearch merged in), for a test that starts its own server, as the launcher's `TestPGDisk` tests do.
   The wrapper puts the tree's `bin/` first on `PATH` and sets `PGBIN` to it, and the tree is in the test's data, so its files are inputs of the test's key.
-  It and `postgresql` each set `PGBIN`, so a target names one of them: `tool_attributes` refuses a target that names both.
+  It, `postgresql` and `dispatch_script_postgres` each set `PGBIN`, so a target names one of them: `tool_attributes` refuses a target that names two.
+
+- `dispatch_script_postgres` declares two server trees of `//bazel/postgres` for `aws_natslive_test`, which runs the bootstrap, the backup and the restore of `aws:Dispatch` as rendered.
+  `PGBIN` names PostgreSQL 17 with pgvector and `pg_textsearch`, whose control files are trusted, because the test's master login, like Aurora's, is no superuser.
+  `PGBIN16` names PostgreSQL 16, the server that the bootstrap must stop at.
 
 - `source_tree` declares no file: the wrapper copies the target's declared files out of the runfiles' main tree, links dereferenced, into `$TEST_TMPDIR/checkout` and names it `LEGION_TEST_CHECKOUT`, which `testcheckout.Find` and `bazel/sh/checkout.sh` read in place of the live checkout, so a go command builds, lists or vets there what the target declares and nothing else.
 
@@ -154,6 +161,9 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
 
 - `model_tools` sets `QUINT_HOME` to the runfiles directory containing the pinned Quint evaluator and Apalache.
   The `model_quint_home` target exposes `apalache/lib/apalache.jar` under Apalache's versioned directory as a Bazel symlink to the declared archive member, so the model checker reads it without a second copy.
+
+The session topic analyzer reads the generated agent prefix from `packages/envoy/internal/contracts/topicprefix`.
+Keep the prefix separate so changes to listener wire types do not invalidate every target that runs the analyzer.
 
 The wrapper resolves `LEGION_TOOL_PATH`, `LEGION_TOOL_FILES` and `LEGION_TOOL_DIRS` from runfiles and puts the declared tools' directories first on `PATH`.
 `with_tools_test` drops each tool-provided variable from the target's `env_inherit` so the caller's value cannot replace the declared runfile.

@@ -50,7 +50,6 @@ func writeLayoutCaptureConfig(t testing.TB, f layoutCaptureFile) string {
 			"session_store": "postgres", "session_dsn_secret": "SESSION_DSN", "setup": []any{"/bin/sh", "-ceu", setupScript},
 			"resources": map[string]any{"issue": kindSmallResources}, "pod": f.Broker.trustedBy(map[string]any{"env": f.PodEnv}),
 			"agent_secrets": f.Broker.agentSecrets(),
-			"idle_release":  map[string]int{"idle_minutes": 120, "backstop_minutes": 180},
 		}},
 	}
 	var body bytes.Buffer

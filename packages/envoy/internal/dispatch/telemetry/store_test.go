@@ -3,7 +3,6 @@ package telemetry_test
 import (
 	"context"
 	"errors"
-	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -22,12 +21,7 @@ import (
 var sharedStore telemetrytest.SharedStore
 
 func TestMain(m *testing.M) {
-	status := testwait.Run(m)
-	if err := sharedStore.Close(); err != nil {
-		fmt.Fprintln(os.Stderr, "remove the shared event store:", err)
-		status = 1
-	}
-	os.Exit(status)
+	os.Exit(testwait.Run(m))
 }
 
 func migratedStore(t *testing.T) *telemetrytest.Store {
@@ -54,6 +48,15 @@ func migratedStoreWith(t *testing.T, options telemetrytest.Options) *telemetryte
 	store.Migrate(t)
 	store.GrantReaders(t)
 	return store
+}
+
+func migrateThrough(t *testing.T, store *telemetrytest.Store, version int) []int {
+	t.Helper()
+	applied, err := telemetry.MigrateBefore(t.Context(), store.Client(telemetrytest.Schema), version+1)
+	if err != nil {
+		t.Fatalf("apply the migrations through %d: %v", version, err)
+	}
+	return applied
 }
 
 func TestStoreFixtureResetsTheDatabaseAndStreams(t *testing.T) {

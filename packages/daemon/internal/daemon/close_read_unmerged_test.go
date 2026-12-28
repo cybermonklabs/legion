@@ -141,7 +141,12 @@ func TestTheCloseReadNamesEachPassedHeadNoMergedHeadHolds(t *testing.T) {
 	})
 }
 
-func TestTheCloseReadCountsSquashCommitsOnlyOnTheDefaultBranch(t *testing.T) {
+// TestTheCloseReadCountsTheSquashCommitOfAMergeIntoAnyBase: a squash merge's commit is outside the
+// pull request's history, so a task that passed at that commit is delivered work only if the read
+// counts the merge commit as well as the final head. A merge counts whatever base it went into, as
+// TestAnOwnMergeIntoAnyBranchHoldsItsHeadAndEndsItsReason has it: a merge into release holds both
+// its head and its squash commit, and still not a commit it does not hold.
+func TestTheCloseReadCountsTheSquashCommitOfAMergeIntoAnyBase(t *testing.T) {
 	t.Parallel()
 	repo := githubtest.GitRepository(t, "acme", "widgets", "main")
 	authored := repo.Commit(t, "work", map[string]string{"work.txt": "work\n"}, "Authored work")
@@ -188,11 +193,11 @@ func TestTheCloseReadCountsSquashCommitsOnlyOnTheDefaultBranch(t *testing.T) {
 		{name: "linked merge on main", branch: "work", base: "main", head: authored, merge: protectedMerge,
 			passed: mainPasses, want: []unmergedHeadEvidence{unmergedPass}},
 		{name: "linked merge on release", branch: "release-work", base: "release", head: releaseHead, merge: releaseMerge,
-			passed: releasePasses, want: releasePasses},
+			passed: append(slices.Clone(releasePasses), unmergedPass), want: []unmergedHeadEvidence{unmergedPass}},
 		{name: "linked merge on main recorded without a base", branch: "work", head: authored, merge: protectedMerge,
 			passed: mainPasses, want: []unmergedHeadEvidence{unmergedPass}},
-		{name: "GitHub cannot compare the merge commit", branch: "work", base: "main", head: authored, merge: strings.Repeat("d", 40),
-			passed: []unmergedHeadEvidence{authoredPass}, failure: "compare"},
+		{name: "GitHub cannot compare a passed head with the merge commit", branch: "work", base: "main", head: authored,
+			merge: strings.Repeat("d", 40), passed: []unmergedHeadEvidence{unmergedPass}, failure: "compare"},
 		{name: "GitHub supplies the missing secondary merge commit", branch: "work", base: "main", head: unmerged,
 			linkedNumber: 13, passed: mainPasses, want: []unmergedHeadEvidence{unmergedPass}},
 		{name: "GitHub confirms the merge shared by two stale records", branch: "work", base: "main", head: unmerged,
@@ -909,10 +914,115 @@ func TestTheCloseChecksTheCarriedHeadAgainstTheNextChangeMerge(t *testing.T) {
 	}
 }
 
+// TestAHeadlessMergeNeverCountsItsStaleTip: GitHub's merge event can omit the pull request's final
+// head, and the tip Legion last recorded may be one the branch no longer holds. The merge records no
+// head then, and the close read counts only the final head GitHub confirms for that merge. A reason
+// at the stale tip stays open when GitHub confirms another final head, and the read stays unread
+// when GitHub names none.
+func TestAHeadlessMergeNeverCountsItsStaleTip(t *testing.T) {
+	t.Parallel()
+	repo := githubtest.GitRepository(t, "acme", "widgets", "main")
+	repo.Commit(t, "main", map[string]string{"README": "widgets\n"}, "Initial state")
+	stale := repo.Commit(t, "old-tip", map[string]string{"old.txt": "old work\n"}, "The tip Legion recorded, which the branch no longer holds")
+	final := repo.Commit(t, "task", map[string]string{"task": "work\n"}, "The final head")
+	squashed := repo.Commit(t, "main", map[string]string{"task": "work\n"}, "Squash the final head")
+	for _, tc := range []struct {
+		name, finalHead, failure string
+	}{
+		{name: "GitHub confirms another final head", finalHead: final},
+		{name: "GitHub names no final head", failure: "final head"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			pool, records := isolatedOutboxPool(t), record.NewStore()
+			entered := time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC)
+			mergedAt := entered.Add(time.Minute)
+			now := mergedAt
+			issue := waitingIssue(t, entered, record.StoredWait{})
+			issue.Generation, issue.NextChange, issue.NextChanges = 3, 3, 1
+			issue.Phase, issue.Status, issue.DispatchStatus = phase.Merging, "retro", "retro"
+			issue.HandedOver = true
+			putOutboxIssue(t, pool, records, issue)
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				if _, err := records.PutDefect(ctx, tx, record.Defect{Issue: issue.Key, Generation: issue.Generation - 1,
+					Kind: record.DefectKindUnmergedHead, Head: stale, UnmergedTask: "t", Text: "Task t passed at " + stale,
+					ReportedAt: entered.Add(-time.Hour), CarriedBy: issue.Generation}); err != nil {
+					return err
+				}
+				// Legion's last record of the pull request names the stale tip.
+				return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen,
+					Issue: issue.Key, Repo: issue.Repo, Number: 71, Branch: claim.IssueBranch(issue.Key),
+					Base: "main", HeadSHA: stale, Failing: []string{}})
+			}); err != nil {
+				t.Fatal(err)
+			}
+			api := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
+				if req.Method == http.MethodGet && req.URL.Path == "/repos/acme/widgets/pulls/71" {
+					pull := githubPullRequest{Number: 71, State: "closed", Merged: true, MergeCommitSHA: squashed, MergedAt: mergedAt}
+					pull.Head.Ref, pull.Head.SHA, pull.Base.Ref = claim.IssueBranch(issue.Key), tc.finalHead, "main"
+					if err := json.NewEncoder(w).Encode(pull); err != nil {
+						t.Error(err)
+					}
+					return
+				}
+				if !repo.Handler(w, req) {
+					githubtest.Unexpected(t, w, req)
+				}
+			}})
+			clock := func() time.Time { return now }
+			engine := workflow.New(records, workflow.Config{Project: issue.Project, Repositories: testRepositories, Clock: clock}, quietLogger(), workflowtest.Core)
+			admission := admit.New(records, engine, 2, issue.Project, quietLogger())
+			admission.UseClock(clock)
+			handlers := []intake.Handler{engine, admission}
+
+			applyFact(t, pool, "github", "headless-merge", intake.PullRequestMerged{
+				Repo: issue.Repo, Number: 71, MergeSHA: squashed, MergedAt: mergedAt,
+			}, handlers...)
+			merged := storedIssueOf(t, ctx, pool, records, issue.Key)
+			if merged.Phase != phase.Verifying || merged.Merge.Number != 71 || merged.Merge.SHA != squashed {
+				t.Fatalf("after the merge %s is in %s with merge %+v, want verifying on #71 at %s", issue.Key, merged.Phase, merged.Merge, squashed)
+			}
+			if merged.Merge.Head != "" || merged.Merge.HeadConfirmed {
+				t.Errorf("the headless merge recorded final head %q (confirmed %t), want none: %s is a tip Legion recorded before the merge",
+					merged.Merge.Head, merged.Merge.HeadConfirmed, stale)
+			}
+
+			now = now.Add(time.Minute)
+			runner := &outbox{log: quietLogger(), pool: pool, records: records, tokens: roleTokens{}, githubAPI: api,
+				dispatch: &closeReadBoard{outboxDispatch: &outboxDispatch{}, results: dispatch.IssueResults{Issue: issue.Key}},
+				handlers: handlers, now: clock}
+			err := runner.execute(ctx, mustOutboxRow(t, issue.Key, record.CloseRead{Generation: issue.Generation}, now))
+			switch {
+			case tc.failure == "" && err != nil:
+				t.Fatal(err)
+			case tc.failure != "" && (err == nil || !strings.Contains(err.Error(), tc.failure)):
+				t.Errorf("the read returned %v, want it unread: GitHub named no final head", err)
+			}
+			got := storedIssueOf(t, ctx, pool, records, issue.Key)
+			if got.Phase == phase.Done || got.ClosedOnChecksAt != nil {
+				t.Fatalf("the read counted the stale tip %s as merged: %s is %s with close marker %v, want it waiting",
+					stale, issue.Key, got.Phase, got.ClosedOnChecksAt)
+			}
+			var open int
+			if err := pool.QueryRow(ctx, `select count(*) from defects where issue = $1 and kind = 'unmerged_head' and head = $2
+				and withdrawn_at is null and unmerged_head_proved_at is null`, issue.Key, stale).Scan(&open); err != nil {
+				t.Fatal(err)
+			}
+			if open != 1 {
+				t.Errorf("%s has %d open reasons for the stale tip %s, want 1: no merge holds it", issue.Key, open, stale)
+			}
+			if tc.finalHead != "" && (got.Merge.Head != final || !got.Merge.HeadConfirmed) {
+				t.Errorf("after the read the merge = %+v, want final head %s confirmed by GitHub", got.Merge, final)
+			}
+		})
+	}
+}
+
 func TestAHeadThatIsNotAGitHubCommitIsNotComparedForClose(t *testing.T) {
 	t.Parallel()
 	runner := &outbox{}
-	_, _, err := runner.readUnmergedHeads(t.Context(), record.Issue{Key: "LEGION-208", Repo: "acme/widgets"},
+	_, _, _, err := runner.readUnmergedHeads(t.Context(), record.Issue{Key: "LEGION-208", Repo: "acme/widgets"},
 		closeHeads{candidates: []record.UnmergedHead{{Task: "t", Head: "main~1"}},
 			merges: []closeMerge{{Merge: record.Merge{Number: 12, SHA: strings.Repeat("c", 40)}}}})
 	if err == nil || !strings.Contains(err.Error(), "the recorded head is not a GitHub commit ID") {
