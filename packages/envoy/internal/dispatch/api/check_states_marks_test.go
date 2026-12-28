@@ -991,6 +991,9 @@ func TestEveryCIRecordWriteMarksTheIssueInLegacyMode(t *testing.T) {
 		if attributed != 1 || links != 1 {
 			t.Fatalf("the verify of the former head left %d marks of %s and %d of %s, want 1 each", attributed, rig.issue, links, linked)
 		}
+		if all := [2]int{dueMarksHeld(t, rig.database, rig.issue), dueMarksHeld(t, rig.database, linked)}; all != [2]int{attributed, links} {
+			t.Fatalf("the verify of the former head left %d due marks of %s and %d of %s in all, want the %d and %d it made", all[0], rig.issue, all[1], linked, attributed, links)
+		}
 		if asked := standIn.askedAbout(eachHeadH1); asked != 0 {
 			t.Fatalf("the verify of the former head asked GitHub %d times about it, want none", asked)
 		}
