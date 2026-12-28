@@ -42,9 +42,11 @@ func TestTheDaemonServesTheWorkerStreamOnItsTLSAPIPort(t *testing.T) {
 	}()
 	t.Cleanup(func() {
 		cancel()
+		stopping, stopped := testwait.TeardownContext(t)
+		defer stopped()
 		select {
 		case <-done:
-		case <-time.After(testwait.Bounded(t, testwait.DefaultSpan, 30*time.Second)):
+		case <-stopping.Done():
 			t.Error("the daemon did not stop after the test ended it")
 		}
 	})

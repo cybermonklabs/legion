@@ -56,7 +56,7 @@ func runOwnedOmpProof(t *testing.T, proof func(string)) {
 		t.Fatal(err)
 	}
 	args := []string{"-test.run=^" + regexp.QuoteMeta(t.Name()) + "$", "-test.v"}
-	remaining := testwait.Bounded(t, ompProofSpan, testwait.Margin)
+	remaining := testwait.Bounded(t, ompProofSpan, testwait.Margin())
 	if remaining <= 0 {
 		t.Fatal("the proof deadline expired before the supervisor started")
 	}

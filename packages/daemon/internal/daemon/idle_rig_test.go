@@ -646,7 +646,7 @@ func (r *idleWakeRig) awaitBoundedHealthz(done chan error) {
 func (r *idleWakeRig) observeStage(what string, read func(context.Context) (bool, string)) {
 	r.t.Helper()
 	r.t.Logf("image drift: waiting for %s", what)
-	bound := testwait.Bounded(r.t, r.options.StageBound, testwait.Margin)
+	bound := testwait.Bounded(r.t, r.options.StageBound, testwait.Margin())
 	ctx, cancel := context.WithTimeout(r.t.Context(), bound)
 	defer cancel()
 	var last string
@@ -753,7 +753,7 @@ func (r *idleWakeRig) stopDaemon() {
 	}
 	stop()
 	if r.options.StageBound != 0 {
-		bound := testwait.Bounded(r.t, r.options.StageBound, testwait.Margin)
+		bound := testwait.Bounded(r.t, r.options.StageBound, testwait.Margin())
 		if err := testwait.ReceiveWithin(r.t, bound, "image drift: daemon stop", r.diagnose(), done); err != nil {
 			r.t.Errorf("run: %v", err)
 		}

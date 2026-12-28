@@ -218,7 +218,7 @@ func waitBound(t *testing.T) time.Duration {
 }
 
 func cleanupBound(t *testing.T) time.Duration {
-	return testwait.Bounded(t, testwait.DefaultSpan, 10*time.Second)
+	return testwait.Bounded(t, testwait.DefaultSpan, testwait.Margin()/3)
 }
 
 func (g *gatedProc) through(t *testing.T, which string) {
