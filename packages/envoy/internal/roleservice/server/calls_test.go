@@ -44,7 +44,7 @@ func inMemory(url string, side roleservice.Side) *Shifts {
 	world.Serve(roleservice.Groups{Small: roleservice.Group{Side: side}, Rest: roleservice.Group{Side: side}})
 	return &Shifts{
 		Calls: dial, Stores: dial, Left: leaves(time.Hour),
-		Open: func(context.Context, *nats.Conn, *nats.Conn, marks.Owners, *roleservice.Signals, *slog.Logger) (roleservice.Stores, func(), error) {
+		Open: func(context.Context, *nats.Conn, *nats.Conn, *rolestore.SeenLeases, marks.Owners, *roleservice.Signals, *slog.Logger) (roleservice.Stores, func(), error) {
 			return world.Stores(), func() {}, nil
 		},
 	}
@@ -394,7 +394,7 @@ func fill(t *testing.T, s *service, role string, messages int) {
 	t.Helper()
 	logger := slog.New(slog.DiscardHandler)
 	signals := roleservice.NewSignals(metrics.New())
-	stores, end, err := rolestore.Open(testwait.Context(t), s.admin, s.admin, nil, signals, logger)
+	stores, end, err := rolestore.Open(testwait.Context(t), s.admin, s.admin, rolestore.NewSeenLeases(time.Now), nil, signals, logger)
 	require.NoError(t, err)
 	defer end()
 	engine := roleservice.New(stores, roleservice.Options{Now: time.Now, Logger: logger, Signals: signals})

@@ -393,6 +393,8 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - In the role service, what nobody can know now is unknown, and unknown refuses nothing, grants nothing and ends nothing.
   Only the leader of a stream can say that a record is absent; a record that cannot be read, a lost answer and a server that lags say nothing.
+  A leader can also name an older lease than the newest.
+  So each process remembers what it has seen of each lease, over all its connections (`rolestore.SeenLeases`), and an older one is unknown.
   Which side serves a role is such a thing too: a service without its stores hands no send to a listener, and a new process takes no request before it has opened them.
 
 - Each act of the role service writes its records in an order that a crash can cut anywhere: the link to a replaced session before the lease, the copy of a message before its outcome, and the notice of an end before the outcome and the delete.

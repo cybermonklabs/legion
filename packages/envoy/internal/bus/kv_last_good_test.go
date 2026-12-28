@@ -89,12 +89,12 @@ func TestLastGoodPassesOverWhatTheServerStored(t *testing.T) {
 				store()
 			}
 			stored := last()
-			got, newest, err := kv.LastGood(testwait.Context(t), key, func(value []byte) bool { return string(value[:min(4, len(value))]) == "good" })
+			got, spoiled, err := kv.LastGood(testwait.Context(t), key, func(value []byte) bool { return string(value[:min(4, len(value))]) == "good" })
 			if got.Kind != c.kind || string(got.Value) != c.value || !errors.Is(err, c.err) {
 				t.Errorf("LastGood = %+v, %v, want kind %d, value %q and error %v", got, err, c.kind, c.value, c.err)
 			}
-			if err == nil && len(c.stored) > 0 && newest != stored {
-				t.Errorf("LastGood says that the newest revision is %d, want %d", newest, stored)
+			if newest := append([]uint64{got.Revision}, spoiled...); err == nil && len(c.stored) > 0 && newest[len(spoiled)] != stored {
+				t.Errorf("LastGood names %d as the last good revision and %d as spoiled, want %d at the end", got.Revision, spoiled, stored)
 			}
 			if after := last(); after != stored {
 				t.Errorf("LastGood wrote: the stream went from %d to %d", stored, after)

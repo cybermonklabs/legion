@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -124,7 +125,7 @@ func (r *rig) open(t *testing.T, client *nats.Conn) roleservice.Stores {
 
 func (r *rig) openWith(t *testing.T, client *nats.Conn, signals *roleservice.Signals, logger *slog.Logger) roleservice.Stores {
 	t.Helper()
-	stores, end, err := rolestore.Open(testwait.Context(t), client, r.conn, marks.Owners{storetest.MarkOwner: {}}, signals, logger)
+	stores, end, err := rolestore.Open(testwait.Context(t), client, r.conn, rolestore.NewSeenLeases(time.Now), marks.Owners{storetest.MarkOwner: {}}, signals, logger)
 	if err != nil {
 		t.Fatal(err)
 	}

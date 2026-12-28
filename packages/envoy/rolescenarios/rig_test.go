@@ -44,12 +44,16 @@ type rig struct {
 }
 
 type replica struct {
-	r      *rig
-	series *metrics.Registry
-	engine *roleservice.Engine
-	pushes *nats.Conn
-	calls  *nats.Conn
-	down   atomic.Bool
+	r       *rig
+	series  *metrics.Registry
+	signals *roleservice.Signals
+	seen    *rolestore.SeenLeases
+	change  []func(roleservice.Stores) roleservice.Stores
+	engine  *roleservice.Engine
+	pushes  *nats.Conn
+	end     func()
+	calls   *nats.Conn
+	down    atomic.Bool
 }
 
 func newRig(t *testing.T, change ...func(roleservice.Stores) roleservice.Stores) *rig {
@@ -88,19 +92,32 @@ func newRig(t *testing.T, change ...func(roleservice.Stores) roleservice.Stores)
 
 func (r *rig) replica(change ...func(roleservice.Stores) roleservice.Stores) *replica {
 	r.t.Helper()
-	conn, pushes := testnats.Connect(r.t, r.cluster.URL(), nats.ReconnectBufSize(-1)), testnats.Connect(r.t, r.cluster.URL(), nats.ReconnectBufSize(-1))
 	series := metrics.New()
-	signals := roleservice.NewSignals(series, owner)
-	stores, end, err := rolestore.Open(testwait.Context(r.t), conn, pushes, marks.Owners{owner: {}}, signals, slog.New(slog.DiscardHandler))
-	if err != nil {
-		r.t.Fatal(err)
+	p := &replica{r: r, series: series, signals: roleservice.NewSignals(series, owner), seen: rolestore.NewSeenLeases(r.clock.Now), change: change}
+	p.opens(r.cluster.URL())
+	r.t.Cleanup(func() { p.end() })
+	return p
+}
+
+// opens gives the replica stores on connections of their own, in place of those that it had.
+func (p *replica) opens(url string) {
+	t := p.r.t
+	t.Helper()
+	if p.end != nil {
+		p.end()
 	}
-	r.t.Cleanup(end)
-	stores = r.clock.on(stores)
-	for _, c := range change {
+	conn, logger := testnats.Connect(t, url, nats.ReconnectBufSize(-1)), slog.New(slog.DiscardHandler)
+	p.pushes = testnats.Connect(t, url, nats.ReconnectBufSize(-1))
+	stores, end, err := rolestore.Open(testwait.Context(t), conn, p.pushes, p.seen, marks.Owners{owner: {}}, p.signals, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.end = end
+	stores = p.r.clock.on(stores)
+	for _, c := range p.change {
 		stores = c(stores)
 	}
-	return &replica{r: r, series: series, pushes: pushes, engine: roleservice.New(stores, roleservice.Options{Now: r.clock.Now, Logger: slog.New(slog.DiscardHandler), Signals: signals})}
+	p.engine = roleservice.New(stores, roleservice.Options{Now: p.r.clock.Now, Logger: logger, Signals: p.signals})
 }
 
 func (p *replica) start() {

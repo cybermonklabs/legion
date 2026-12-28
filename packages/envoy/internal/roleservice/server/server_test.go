@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/roleservice"
+	"github.com/sjawhar/envoy/internal/rolestore"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -137,6 +138,11 @@ func TestASendThatRunsWhileTheNextShiftFollowsIsAnswered(t *testing.T) {
 	dials := make(chan *nats.Conn, 64)
 	shifts := inMemory(url, roleservice.SideListener)
 	shifts.Left = leaves(4 * time.Second)
+	open, memories := shifts.Open, make(chan *rolestore.SeenLeases, 64)
+	shifts.Open = func(ctx context.Context, conn, calls *nats.Conn, seen *rolestore.SeenLeases, owners marks.Owners, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error) {
+		memories <- seen
+		return open(ctx, conn, calls, seen, owners, signals, logger)
+	}
 	shifts.Calls = func() (*nats.Conn, error) {
 		conn, err := nats.Connect(url, nats.NoReconnect())
 		if err == nil {
@@ -162,6 +168,9 @@ func TestASendThatRunsWhileTheNextShiftFollowsIsAnswered(t *testing.T) {
 	release()
 	require.Equal(t, native.RoleSendOutcomeDelivered, testwait.Receive(t, "the running send's answer", running).Outcome)
 	testwait.Eventually(t, "the first connection to be closed", first.IsClosed)
+	seen := testwait.Receive(t, "what the first shift has seen of the leases", memories)
+	require.NotNil(t, seen)
+	require.Same(t, seen, testwait.Receive(t, "what the next shift has seen of them", memories), "a change of connections forgets nothing")
 	stop()
 	require.NoError(t, testwait.Receive(t, "the service to stop", ended))
 }

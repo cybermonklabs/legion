@@ -3,6 +3,7 @@ package rolestore_test
 import (
 	"bytes"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -266,9 +267,9 @@ func readerWritesNothing(t *testing.T, r *rig) {
 		t.Fatal(err)
 	}
 	hasVersion := func(value []byte) bool { return bytes.Contains(value, []byte(`"v":`)) }
-	got, newest, err := kv.LastGood(testwait.Context(t), bus.RoleGroupSmall, hasVersion)
-	if err != nil || !bytes.Equal(got.Value, good) || newest != last {
-		t.Errorf("the reader has %+v at %d (%v), want %q at %d", got, newest, err, good, last)
+	got, spoiled, err := kv.LastGood(testwait.Context(t), bus.RoleGroupSmall, hasVersion)
+	if err != nil || !bytes.Equal(got.Value, good) || !slices.Equal(spoiled, []uint64{last}) {
+		t.Errorf("the reader has %+v before %d (%v), want %q before %d", got, spoiled, err, good, last)
 	}
 	if after := r.last(t, groupsStream); after != last {
 		t.Errorf("the reader wrote: the stream went from %d to %d", last, after)

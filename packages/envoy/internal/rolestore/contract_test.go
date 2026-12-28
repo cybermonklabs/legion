@@ -131,7 +131,18 @@ func TestStoreContract(t *testing.T) {
 	t.Run("held", func(t *testing.T) {
 		storetest.TestHeld(t, func(t *testing.T) storetest.HeldRig {
 			stores := open(t, leasesStream)
-			return storetest.HeldRig{Leases: stores.Leases, Held: stores.Held, Lose: func() { r.lose(t, leasesStream) }}
+			notes := func(lost time.Time) {
+				group := roleservice.Group{Side: roleservice.SideService, LeasesLostAt: lost}
+				r.serve(t, roleservice.Groups{Small: group, Rest: group})
+				if _, err := stores.Groups.Read(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			notes(time.Time{})
+			return storetest.HeldRig{Leases: stores.Leases, Held: stores.Held, Lose: func() {
+				r.lose(t, leasesStream)
+				notes(time.Now().UTC().Truncate(time.Millisecond))
+			}}
 		})
 	})
 }
