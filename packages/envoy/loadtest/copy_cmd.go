@@ -47,6 +47,7 @@ type copyOptions struct {
 	SkipMigrate      bool
 	Probe            copyTargetProbe
 	StopAfterSteps   int
+	TitleCheckAccept []string
 }
 
 func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*copyRecord, error) {
@@ -485,6 +486,7 @@ type copyCLIConfig struct {
 	serverURL         string
 	tokenFile         string
 	serviceUser       string
+	titleCheckAccept  string
 }
 
 func copyTargetFlags(fs *flag.FlagSet, cfg *copyCLIConfig, target string) {
@@ -513,7 +515,10 @@ func newCopyFlagSet(cfg *copyCLIConfig) *flag.FlagSet {
                    replace text in -private-projects. Print the source's snapshot time, the
                    start of the copy's build, each kind's count in the source and the copy
                    beside its floor, and the multiple. Write copy.json and a
-                   census-<recovery point>.md under -out.
+                   census-<recovery point>.md under -out. Before the time shift, sample the
+                   source's session titles and origin directories; after it, count them in every
+                   column, and stop before the first replica at a column holding one, unless
+                   -title-check-accept names it.
   -probe-projects  Create the probe projects through Dispatch and record expected counts in copy.json.
   -rank            Rank the largest issues through Dispatch and update copy.json. The copy's
                    ranking (-rank-side copy) ends the copy's build: it records the time the copy
@@ -560,6 +565,7 @@ copy.json records the copy's identity, source, multiple and its rule, size and p
 	fs.StringVar(&cfg.serverURL, "server", "", "Dispatch server base URL (required for -probe-projects and -rank)")
 	fs.StringVar(&cfg.tokenFile, "token-file", "", "optional file holding the service bearer token for -server")
 	fs.StringVar(&cfg.serviceUser, "service-user", copyDefaultServiceUser, "the person -server is read and written as when -token-file is empty: the X-Dispatch-User header's value, or the person signed in with "+signin.IssuerEnv+" set")
+	fs.StringVar(&cfg.titleCheckAccept, "title-check-accept", "", "comma-separated table.column or schema.table.column entries, each a column the title check named, holding a person's own public text, that the copy then goes on past; no pattern is taken")
 	return fs
 }
 
@@ -676,6 +682,9 @@ func parseCopyCLI(args []string) (copyTarget, copyOptions, error) {
 		return nil, copyOptions{}, err
 	}
 	opts.PrivateProjects = priv
+	if opts.TitleCheckAccept, err = parseTitleCheckAccept(cfg.titleCheckAccept); err != nil {
+		return nil, copyOptions{}, err
+	}
 
 	if strings.TrimSpace(cfg.recoveryPoint) != "" {
 		rp, err := time.Parse(time.RFC3339, strings.TrimSpace(cfg.recoveryPoint))

@@ -4456,10 +4456,18 @@ run_cluster copy --namespace "$ns" --private-projects ACME,BETA --recovery-point
 run_cluster copy --namespace "$ns" --multiple 0 --private-projects ACME,BETA --recovery-point "$copy_recovery" --build-start "$copy_build_start"
 { ((RC != 0)) && grep -qF -- "--multiple '0' is not a whole number >= 1" "$tmp/out"; } ||
   fail "copy took --multiple 0: $(cat "$tmp/out")"
+runner_starts=$(cat "$fake/runner-starts" 2>/dev/null || true)
+for accept in '*' session_titles session_titles.title, 'session_titles.title;id' a.b.c.d; do
+  run_cluster copy --namespace "$ns" "${copy_args[@]}" --title-check-accept "$accept"
+  { ((RC != 0)) && grep -qF -- "--title-check-accept '$accept' is not a comma-separated list of table.column or schema.table.column" "$tmp/out"; } ||
+    fail "copy took --title-check-accept '$accept': $(cat "$tmp/out")"
+done
+[ "$(cat "$fake/runner-starts" 2>/dev/null || true)" = "$runner_starts" ] ||
+  fail "a refused --title-check-accept started a runner step: $(cat "$fake/runner-starts")"
 [ ! -s "$fake/guard-runs" ] || fail "a refused copy ran a target guard"
 
 rm -f "$fake/applied.yaml"
-run_cluster copy --namespace "$ns" "${copy_args[@]}"
+run_cluster copy --namespace "$ns" "${copy_args[@]}" --title-check-accept session_titles.title,loadtest_restore.source.record
 ((RC == 0)) || fail "copy exited $RC: $(cat "$tmp/out")"
 
 [ "$(grep -c -- 'copy -check-target -target cloudsql' "$fake/guard-runs")" = 2 ] ||
@@ -4487,6 +4495,10 @@ grep -qE 'delete deployment dispatch-rank service dispatch-rank dispatch-rank-pp
   fail "copy's runner jobs did not run in order: $(grep -oE '^copy-[a-z-]+ sh -c' "$fake/runner-starts" | awk '{print $1}' | paste -sd, -)"
 grep -qE "/work/loadgen copy -target cloudsql .* -multiple 10 -private-projects ACME,BETA -out /work/copy -copy-id $run -recovery-point $copy_recovery -build-start $copy_build_start( |$)" "$fake/runner-starts" ||
   fail "the multiply call lacks -multiple 10 -private-projects ACME,BETA -out /work/copy -copy-id $run -recovery-point and -build-start: $(grep -- /work/loadgen "$fake/runner-starts")"
+grep -qE "/work/loadgen copy -target cloudsql .* -build-start $copy_build_start -title-check-accept session_titles\.title,loadtest_restore\.source\.record( |$)" "$fake/runner-starts" ||
+  fail "the multiply call does not carry -title-check-accept session_titles.title,loadtest_restore.source.record after -build-start: $(grep -- /work/loadgen "$fake/runner-starts")"
+[ "$(grep -c -- '-title-check-accept' "$fake/runner-starts")" = 1 ] ||
+  fail "a call other than the multiply carries -title-check-accept: $(grep -- -title-check-accept "$fake/runner-starts")"
 grep -qxF 'cluster.sh: copy: multiplying the copy (-multiple 10, private projects: 2)' "$tmp/out" ||
   fail "copy did not log how many private projects the multiply scrubs: $(grep -F 'multiplying the copy' "$tmp/out")"
 ! grep -qE 'ACME|BETA' "$tmp/out" || fail "copy printed a private project's key to its log: $(grep -E 'ACME|BETA' "$tmp/out")"
@@ -4506,7 +4518,7 @@ grep -qE 'scale deployment dispatch --replicas 1' "$fake/kubectl.log" || fail "c
   fail "a recorded command line holds the database's password"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down of the copy run exited $RC: $(cat "$tmp/out")"
-pass "cluster.sh copy runs its steps in order on the fakes -- the guards on dispatch and dispatch_rank, the ranking copy made, the source's ranking through dispatch-rank, the ranking copy dropped, the multiply, the probe projects and seed-finish through the copy's Dispatch, and the copy's ranking -- each loadgen copy call's flags are right, a missing or malformed flag is refused by name before any step, and no command line holds the database's password"
+pass "cluster.sh copy runs its steps in order on the fakes -- the guards on dispatch and dispatch_rank, the ranking copy made, the source's ranking through dispatch-rank, the ranking copy dropped, the multiply, the probe projects and seed-finish through the copy's Dispatch, and the copy's ranking -- each loadgen copy call's flags are right, --title-check-accept reaching the multiply's alone, a missing or malformed flag, --title-check-accept's among them, is refused by name before any step, and no command line holds the database's password"
 }
 
 part_copy_broker() {

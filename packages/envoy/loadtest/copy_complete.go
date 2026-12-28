@@ -102,8 +102,11 @@ func checkCopyComplete(ctx context.Context, database *store.Store, copyID string
 	if missing != nil {
 		return copyIncompleteError(copyID, *missing)
 	}
+	if err := checkCopyScratchGone(ctx, database.Pool); err != nil {
+		return fmt.Errorf("copy %q is not complete: %w", copyID, err)
+	}
 	if logger != nil {
-		logger.Printf("copy %s is complete: every step of public.loadtest_copy_progress is recorded", copyID)
+		logger.Printf("copy %s is complete: every step of public.loadtest_copy_progress is recorded, and the schema %s is gone", copyID, copyScratchSchema)
 	}
 	return nil
 }
