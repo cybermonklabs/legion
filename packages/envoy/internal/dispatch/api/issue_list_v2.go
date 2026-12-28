@@ -1344,7 +1344,7 @@ func readPageSummaries(ctx context.Context, q queryer, viewer []byte, moved bool
 		moved, false, "", "",
 		(*time.Time)(nil),
 		viewer,
-		"", false, (*string)(nil), false, []string(nil), false,
+		"", false, (*string)(nil), false, (*string)(nil), false,
 		pageKeys,
 		len(pageKeys), 0,
 	}
