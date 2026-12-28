@@ -326,10 +326,19 @@ func eventSessions(event model.Event) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
+		sessions := followers.Sessions
 		if followers.SessionID != "" {
-			return append(followers.Sessions, followers.SessionID), nil
+			sessions = append(sessions, followers.SessionID)
 		}
-		return followers.Sessions, nil
+		raw, _ := event.Payload.(json.RawMessage)
+		files, err := changedFilesOfAgents(raw)
+		if err != nil {
+			return nil, err
+		}
+		for _, file := range files {
+			sessions = append(sessions, file.id)
+		}
+		return sessions, nil
 	}
 }
 
@@ -499,6 +508,11 @@ func projectEventFields(event *model.Event, payload json.RawMessage, reader even
 			}
 		}
 	}
+	blanked, err := reader.hideChangedFiles(event, fields)
+	if err != nil {
+		return nil, err
+	}
+	changed = changed || blanked
 	projected, err := projection.Apply(payload, fields, event.Project, reader.sees, reader.seesUnknownReplySource, reader.readsReference)
 	if err != nil || projected != nil || !changed {
 		return projected, err

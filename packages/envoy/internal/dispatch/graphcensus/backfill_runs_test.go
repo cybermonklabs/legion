@@ -76,11 +76,19 @@ func runFrameValues(t *testing.T, database *store.Store, run string) int64 {
 	return values
 }
 
+func addProject(t *testing.T, database *store.Store, key string) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(), `insert into projects (key, name, default_assignee) values ($1, $1, 'alice')`, key); err != nil {
+		t.Fatalf("add project %s: %v", key, err)
+	}
+}
+
 func TestTheBackfillMendsWhatAnOlderPodWroteOfARun(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	carol := model.Actor{Kind: "user", ID: "Carol"}
+	addProject(t, database, "CORE")
 
 	recorded := olderPodRun(t, database, alice, "CORE", "who answers this?", "Half an ", "answer.")
 	framed := olderPodRun(t, database, alice, "", "and this one?", "One ")
@@ -192,24 +200,27 @@ func requireTheCensusAfterTheBackfill(t *testing.T, database *store.Store, kinds
 func TestTheBackfillGivesEveryRunRecordedBeforeThisReleaseItsNode(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
+	addProject(t, database, "CORE")
 
 	carol, dave := "Carol", "dave"
 	type run struct {
-		name       string
-		author     model.Actor
-		project    string
-		frames     []string
-		authoredBy string
+		name          string
+		author        model.Actor
+		project       string
+		frames        []string
+		authoredBy    string
+		statesProject string
 	}
 	runs := []run{
-		{"a person's cookie", model.Actor{Kind: "user", ID: "Alice"}, "CORE", []string{"Half an ", "answer."}, "person:alice"},
+		{"a person's cookie", model.Actor{Kind: "user", ID: "Alice"}, "CORE", []string{"Half an ", "answer."}, "person:alice", "CORE"},
 		{"a session proved its owner's", model.Actor{Kind: "session", ID: "sess-carol", Owner: &carol,
-			Act: &model.ActorAct{Session: "sess-carol"}}, "", []string{"One."}, "session:sess-carol"},
+			Act: &model.ActorAct{Session: "sess-carol"}}, "", []string{"One."}, "session:sess-carol", ""},
 		{"a personal token", model.Actor{Kind: "session", Owner: &dave,
-			Act: &model.ActorAct{Session: "claimed-in-a-body", TokenID: "tok-1"}}, "", nil, "person:dave"},
+			Act: &model.ActorAct{Session: "claimed-in-a-body", TokenID: "tok-1"}}, "", nil, "person:dave", ""},
 		{"a person whose act names a session the server proved", model.Actor{Kind: "user", ID: "erin",
-			Act: &model.ActorAct{Session: "sess-erin"}}, "", []string{"Two."}, "person:erin"},
-		{"nobody", model.Actor{}, "", []string{"Three."}, ""},
+			Act: &model.ActorAct{Session: "sess-erin"}}, "", []string{"Two."}, "person:erin", ""},
+		{"nobody", model.Actor{}, "", []string{"Three."}, "", ""},
+		{"a person under a project that is not there", model.Actor{Kind: "user", ID: "dave"}, "ABSENT", nil, "person:dave", ""},
 	}
 	ids := make([]string, len(runs))
 	for index, written := range runs {
@@ -234,11 +245,11 @@ func TestTheBackfillGivesEveryRunRecordedBeforeThisReleaseItsNode(t *testing.T) 
 		if err := database.Pool.QueryRow(ctx, `select ends_at from going_requests where id = $1::uuid`, id).Scan(&endsAt); err != nil {
 			t.Fatalf("read the ends_at of the run of %s: %v", written.name, err)
 		}
-		if node.Visibility != graphstore.VisibilityAuthor || node.State != graphstore.StateLive || node.Project != written.project ||
+		if node.Visibility != graphstore.VisibilityAuthor || node.State != graphstore.StateLive || node.Project != written.statesProject ||
 			node.Attributes.(graphstore.InteractionAttributes).EndsAt != endsAt.UTC().Format(time.RFC3339Nano) ||
 			node.Attributes.(graphstore.InteractionAttributes).Words != "What does "+written.name+" ask?" {
 			t.Errorf("the run of %s reads node %+v, want it reserved for its author, live, in %q, ending %s", written.name, node,
-				written.project, endsAt.UTC().Format(time.RFC3339Nano))
+				written.statesProject, endsAt.UTC().Format(time.RFC3339Nano))
 		}
 		authors, err := graphstore.CurrentOut(ctx, database.Pool, graphstore.KindInteraction, id, []string{graphstore.TupleAuthoredBy})
 		if err != nil {
@@ -295,9 +306,9 @@ func TestTheBackfillGivesEveryRunRecordedBeforeThisReleaseItsNode(t *testing.T) 
 	}
 
 	requireTheCensusAfterTheBackfill(t, database, []checkedKind{
-		{graphstore.KindInteraction, 5, 5},
+		{graphstore.KindInteraction, 6, 6},
 		{"frame", 5, 4},
-		{graphstore.KindInteraction + "_visibility_state", 5, 5},
+		{graphstore.KindInteraction + "_visibility_state", 6, 6},
 		{graphstore.KindPerson, 4, 4},
 		{graphstore.KindSession, 1, 1},
 	})

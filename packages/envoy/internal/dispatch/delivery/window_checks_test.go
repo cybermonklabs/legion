@@ -480,9 +480,11 @@ func (w *eventWindowTest) receipt(sha string, rawSeq uint64) {
 	w.apply(e, rawSeq+1, w.at.Add(time.Duration(rawSeq+1)*time.Second))
 }
 
+// head reads the CI record under the rules of the routes that judge checks, which the window's route does not declare.
 func (w *eventWindowTest) head() cievents.Head {
 	w.t.Helper()
-	h, err := (cievents.StoreReader{Queryer: w.reader}).Read(w.readCtx, "acme/widgets", w.sha)
+	ctx := store.WithOwnerRules(w.readCtx, w.t.Name(), []store.OwnerRule{store.OwnerReadsCILaneEvidence, store.OwnerReadsCIReceiptGaps})
+	h, err := (cievents.StoreReader{Queryer: w.reader}).Read(ctx, "acme/widgets", w.sha)
 	if err != nil {
 		w.t.Fatal(err)
 	}

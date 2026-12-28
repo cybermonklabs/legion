@@ -1621,7 +1621,7 @@ describe("the dispatch CLI", () => {
     );
     expect(emptyText.code, emptyText.stdout).toBe(0);
     expect(emptyText.stdout).toBe(
-      `No read of a CI-results run of ACME at ${SPEC_COMMIT} is recorded.\n`
+      `Dispatch shows you no read of a CI-results run of ACME at ${SPEC_COMMIT}.\n`
     );
     const emptyJson = await run(
       ["results", "--project", "ACME", "--commit", SPEC_COMMIT, "--reads", "--json"],

@@ -36,6 +36,10 @@ const (
 // SourceGoingRequests identifies a short answer, whose one-hour sweep leaves other sources alone.
 const SourceGoingRequests = "going_requests"
 
+// RunProjectSQL is the project that a going_requests row's node states: the row's own, but none
+// where the row's stored keys put it in no project or in another.
+const RunProjectSQL = `case when project_key = project or (project_key is null and owner is null) then project else '' end`
+
 // InteractionSourceAgentRun identifies a command-bar run, with one node per going_runs row.
 const InteractionSourceAgentRun = "going_runs"
 
@@ -351,10 +355,7 @@ func WriteRun(ctx context.Context, tx pgx.Tx, id string) (RunWritten, error) {
 	var run Interaction
 	var author []byte
 	err := tx.QueryRow(ctx, `
-		select id::text, author,
-		       case when project_key = project or (project_key is null and owner is null)
-		            then project else '' end,
-		       words, created_at, ends_at
+		select id::text, author, `+RunProjectSQL+`, words, created_at, ends_at
 		from going_requests
 		where id = $1::uuid
 		for no key update

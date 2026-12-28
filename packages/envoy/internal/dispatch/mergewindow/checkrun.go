@@ -2,10 +2,12 @@ package mergewindow
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -261,9 +263,30 @@ func rankWords(r DeliveryRank, place func(deliveryrank.Base) (string, bool)) str
 	}
 	source := r.Ranked.Effective
 	if at, named := place(source); named {
-		return words + fmt.Sprintf(", inheriting the rank of %s at %s, which waits on it through blocked_by", source.Issue, at)
+		return words + fmt.Sprintf(lenderNamed, source.Issue, at)
 	}
-	return words + ", inheriting a higher rank from an unfinished issue that waits on it through blocked_by"
+	return words + lenderUnnamed
+}
+
+// lenderNamed and lenderUnnamed are the words of a rank inherited from an issue, with the issue and
+// its place and without them; lenderAtBoardRank matches the first in a line.
+const (
+	lenderNamed   = ", inheriting the rank of %s at %s, which waits on it through blocked_by"
+	lenderUnnamed = ", inheriting a higher rank from an unfinished issue that waits on it through blocked_by"
+)
+
+var lenderAtBoardRank = regexp.MustCompile(`, inheriting the rank of ([^ ]+) at board rank [^,]+, which waits on it through blocked_by`)
+
+// WithoutHiddenLenders is line for a reader who sees the projects of sees: a rank inherited from an
+// issue of another project stands in it as one inherited from a private project's issue does.
+func WithoutHiddenLenders(line string, sees func(project string) bool) string {
+	return lenderAtBoardRank.ReplaceAllStringFunc(line, func(named string) string {
+		project, ok := contracts.IssueProject(lenderAtBoardRank.FindStringSubmatch(named)[1])
+		if !ok || sees(project) {
+			return named
+		}
+		return lenderUnnamed
+	})
 }
 
 // effectiveRankText is pull request i's rank as a line prints it: its own (rankText), then each
@@ -379,8 +402,9 @@ func (w *window) line(i int, v PullRequestVerdict, tops []int) string {
 	return name + ": no ready pull request of higher delivery rank conflicts with it." + notes
 }
 
-// named is each other pull request that line names for the same arguments. It is nil where the line
-// holds the words of a read that failed, since those can name any pull request.
+// named is each other pull request that line names or counts for the same arguments. It is nil where
+// the line holds the words of a read that failed, since those can name any pull request. An issue
+// that lends its rank is in no number: WithoutHiddenLenders takes it out of the line.
 func (w *window) named(i int, v PullRequestVerdict, tops []int) []int {
 	if v.Kind == NotJudged || v.Kind == GivesWay {
 		return nil
@@ -393,18 +417,21 @@ func (w *window) named(i int, v PullRequestVerdict, tops []int) []int {
 		}
 	}
 	ranked(i, w.sources[i].judged)
-	if v.Kind != Queued {
+	if v.Kind != Queued && !slices.Contains(tops, v.Number) {
 		named = append(named, tops...)
 	}
 	switch v.Kind {
 	case Held:
 		for _, h := range v.Holders {
 			q := w.byNumber(h.Number)
-			named = append(named, h.Number, h.Layer)
+			named = append(named, h.Number)
+			if w.headOfNumber(h.Layer) != w.prs[i].Head {
+				named = append(named, h.Layer)
+			}
 			ranked(q, w.sources[q].holds)
 		}
 	case WaitsForCap:
-		named = append(named, v.Wait.Taken...)
+		named = append(append(named, v.Wait.Taken...), v.Wait.counted...)
 	case WaitsForLayer:
 		named = append(named, v.LowerLayer)
 	}

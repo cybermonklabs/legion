@@ -89,6 +89,16 @@ func backlinkExclusionCases(toKind string) [][]string {
 	return cases
 }
 
+// countedByATest is BacklinkCounts for a test that counts as a request. Requests send two counts: of the links to an
+// issue, and of those to a question without AskBacklinkExclusions. No request sends the others, so their statements stay
+// out of the package's index check, which still judges these two and every statement of a route.
+func countedByATest(ctx context.Context, q BatchQueryer, who model.Actor, toKind string, ids, excluded []string) (map[string]int, error) {
+	if !(toKind == "issue" && len(excluded) == 0 || toKind == "ask" && slices.Equal(excluded, AskBacklinkExclusions)) {
+		ctx, _ = storetest.WithOwnRequestStatements(ctx)
+	}
+	return BacklinkCounts(ctx, q, who, toKind, ids, excluded)
+}
+
 func TestBacklinkCountsReadArmByArmAgreeWithTheView(t *testing.T) {
 	t.Parallel()
 	fixture := newBacklinkFixture(t)

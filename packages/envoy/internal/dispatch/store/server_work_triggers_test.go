@@ -51,8 +51,9 @@ func TestARequestsWriteKeepsTheServerWorkItsTriggersDo(t *testing.T) {
 				`insert into issue_external_links (issue_key, url, kind) values ('KEYCASE-2', 'https://github.com/example/one/pull/71', 'url')`,
 				`delete from check_states_owed`,
 			},
-			write: `insert into pull_request_heads (repo, number, head_sha, state, issue_key)
-				values ('example/one', 71, repeat('a', 40), 'open', 'KEYCASE-1')`,
+			// A head whose words are unread is left to full members, and this request is a limited member's.
+			write: `insert into pull_request_heads (repo, number, head_sha, state, issue_key, item_own_claimed, item_words_unread)
+				values ('example/one', 71, repeat('a', 40), 'open', 'KEYCASE-1', true, false)`,
 			read:   `select coalesce(string_agg(issue_key, ',' order by issue_key), '') from check_states_owed`,
 			before: "", after: "KEYCASE-1,KEYCASE-2",
 		},

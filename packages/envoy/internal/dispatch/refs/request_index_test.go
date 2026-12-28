@@ -411,25 +411,8 @@ func TestEdgeReadsKeepTheKeysOfTheNodeTheyRead(t *testing.T) {
 	t.Parallel()
 	request := storetest.Request(t, storetest.Open(t))
 	viewer := store.WithViewer(t.Context(), store.Viewer{Person: "alice", Open: true})
-	lost := func(queries []Query, allowed func(storetest.IndexFault) bool) {
-		ctx, sent := storetest.WithOwnRequestStatements(viewer)
-		for _, query := range queries {
-			if _, err := readEdgeRows(ctx, request.Pool, model.BrowserActor("alice"), query); err != nil {
-				t.Fatalf("read the edges %s of the %s: %v", query.Direction, query.Kind, err)
-			}
-		}
-		for _, fault := range sent.LostIndexes(t) {
-			if fault.Function == "" && !allowed(fault) {
-				t.Errorf("the reads %+v: %s", queries, fault)
-			}
-		}
-	}
-	// An anchor has no plain column. The two arms over anchors answer only the rows that name no node, which
-	// the request finds by node_kind.
-	lost([]Query{{Direction: "in", Kind: "artifact", ID: "CORE-1/spec"}}, func(fault storetest.IndexFault) bool {
-		return slices.Contains([]string{"asks", "comments"}, fault.Table) && slices.Contains(fault.Without, "anchor")
-	})
-	lost([]Query{
+	queries := []Query{
+		{Direction: "in", Kind: "artifact", ID: "CORE-1/spec"},
 		{Direction: "in", Kind: "ask", ID: uuid.NewString()},
 		{Direction: "in", Kind: "comment", ID: uuid.NewString()},
 		{Direction: "in", Kind: "message", ID: uuid.NewString()},
@@ -439,7 +422,114 @@ func TestEdgeReadsKeepTheKeysOfTheNodeTheyRead(t *testing.T) {
 		{Direction: "out", Kind: "comment", ID: uuid.NewString()},
 		{Direction: "out", Kind: "message", ID: uuid.NewString()},
 		{Direction: "out", Kind: "component", ID: "CORE/api"},
-	}, func(storetest.IndexFault) bool { return false })
+	}
+	ctx, sent := storetest.WithOwnRequestStatements(viewer)
+	for _, query := range queries {
+		if _, err := readEdgeRows(ctx, request.Pool, model.BrowserActor("alice"), query); err != nil {
+			t.Fatalf("read the edges %s of the %s: %v", query.Direction, query.Kind, err)
+		}
+	}
+	for _, fault := range sent.LostIndexes(t) {
+		if fault.Function == "" {
+			t.Errorf("the reads %+v: %s", queries, fault)
+		}
+	}
+}
+
+// readByTheViewAlone is read, the statement of a node's edges, with edges left to graph_edges.
+func readByTheViewAlone(t *testing.T, read recordedStatement, edges []plainKeyEdge) recordedStatement {
+	t.Helper()
+	view := recordedStatement{sql: strings.Replace(read.sql, outsideTheView(edges), "", 1), args: read.args}
+	if view.sql == read.sql {
+		t.Fatal("the read leaves no edge out of the view")
+	}
+	for _, edge := range edges {
+		before := view.sql
+		view.sql = strings.Replace(view.sql, edge.rows, `select null, null, null::timestamptz, null::bigint, null where false`, 1)
+		if view.sql == before {
+			t.Fatalf("the read has no arm of its own for the %s of a %s", edge.kind, edge.fromKind)
+		}
+	}
+	return view
+}
+
+// A request for a document's edges reads only the questions and comments anchored to it, where the view reads every one
+// that names no node. The owner-run function that finds them gives the request no row that its policy hides.
+func TestADocumentsEdgesReadOnlyTheRowsAnchoredToIt(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	tx, err := storetest.Open(t).Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	const others = 20000
+	for _, statement := range []string{
+		`set local statement_timeout = 0`,
+		`set local session_replication_role = replica`,
+		`insert into projects (key, name, default_assignee, visibility) values ('ANCH', 'Open', 'alice', 'public'), ('HUSH', 'Hidden', 'carol', 'private')`,
+		`insert into issues (key, project_key, number, title, created_by, rank) select key || '-1', key, 1, 'An issue', '{"kind":"user","id":"alice"}', 'U' from projects`,
+		`insert into artifacts (id, issue_key, project_key, subject_project, slug, ref_key, name, kind, created_by)
+			select md5('document' || n)::uuid, 'ANCH-1', 'ANCH', 'ANCH', 'd' || n, 'ANCH-1/d' || n, 'd', 'doc', '{"kind":"user","id":"alice"}' from generate_series(1, 2000) n`,
+		`insert into comments (issue_key, project_key, author, body, anchor)
+			select 'ANCH-1', 'ANCH', '{"kind":"user","id":"alice"}'::jsonb, 'A comment', jsonb_build_object('artifact_id', md5('document' || n % 2000 + 1)::uuid) from generate_series(1, 20000) n
+			union all select 'ANCH-1', 'ANCH', '{"kind":"user","id":"alice"}', 'On no document', null
+			union all select 'HUSH-1', 'HUSH', '{"kind":"user","id":"carol"}', 'Hidden', jsonb_build_object('artifact_id', md5('document8')::uuid)`,
+		`insert into asks (issue_key, project_key, author, question, anchor)
+			select 'ANCH-1', 'ANCH', '{"kind":"user","id":"alice"}'::jsonb, 'A question?', jsonb_build_object('artifact_id', md5('document' || n % 2000 + 1)::uuid) from generate_series(1, 20000) n
+			union all select 'HUSH-1', 'HUSH', '{"kind":"user","id":"carol"}', 'Hidden?', jsonb_build_object('artifact_id', md5('document8')::uuid)`,
+		`analyze artifacts, asks, comments`,
+	} {
+		if _, err := tx.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	query := Query{Direction: "in", Kind: "artifact", ID: "ANCH-1/d8"}
+	read := edgesStatement(t, tx, query)
+	view := readByTheViewAlone(t, read, plainKeyEdges(query, "$1"))
+	answers := func(reader string, wanted int) {
+		t.Helper()
+		got, _ := edgeStatementRows(t, tx, read)
+		want, _ := edgeStatementRows(t, tx, view)
+		if !slices.Equal(got, want) {
+			t.Errorf("%s reads %d edges that are not the view's %d: %s", reader, len(got), len(want), edgeRowsDifference(got, want))
+		}
+		if len(got) != wanted {
+			t.Errorf("%s reads %d edges, want %d", reader, len(got), wanted)
+		}
+	}
+	answers("the owner", 22)
+
+	if err := store.SetViewer(ctx, tx, store.Viewer{Sees: []string{"ANCH"}, Person: "alice", Open: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `set local role dispatch_app`); err != nil {
+		t.Fatal(err)
+	}
+	answers("a request", 20)
+
+	rowsRead := func(name string, statement recordedStatement) float64 {
+		t.Helper()
+		var raw []byte
+		if err := tx.QueryRow(ctx, `explain (analyze, buffers, format json) `+statement.sql, statement.args...).Scan(&raw); err != nil {
+			t.Fatalf("explain the read by %s: %v", name, err)
+		}
+		nodes := explaintest.Nodes(t, explaintest.OnePlan(t, raw))
+		var most float64
+		for _, node := range nodes {
+			if node.Relation == "asks" || node.Relation == "comments" {
+				most = max(most, node.Loops*(node.Rows+node.RowsRemovedByFilter+node.RowsRemovedByIndexRecheck))
+			}
+		}
+		t.Logf("by %s: at most %.0f rows of a table, %.0f shared buffers", name, most, nodes[0].SharedHitBlocks+nodes[0].SharedReadBlocks)
+		return most
+	}
+	if most := rowsRead("the anchors", read); most > 100 {
+		t.Errorf("a request for a document's edges reads %.0f questions or comments, want at most 100", most)
+	}
+	if most := rowsRead("the view", view); most < others {
+		t.Errorf("the control reads %.0f questions or comments, want the %d that name no node", most, others)
+	}
 }
 
 // Each read of a node's edges answers the rows that the same statement answers where graph_edges alone
@@ -474,16 +564,8 @@ func TestPlainKeyEdgesAnswerWhatTheViewAnswers(t *testing.T) {
 				continue
 			}
 			read := edgesStatement(t, tx, query)
-			view := recordedStatement{sql: strings.Replace(read.sql, outsideTheView(edges), "", 1), args: read.args}
-			if view.sql == read.sql {
-				t.Fatalf("the read %s of the %s leaves no edge out of the view", query.Direction, query.Kind)
-			}
+			view := readByTheViewAlone(t, read, edges)
 			for _, edge := range edges {
-				before := view.sql
-				view.sql = strings.Replace(view.sql, edge.rows, `select null, null, null::timestamptz, null::bigint, null where false`, 1)
-				if view.sql == before {
-					t.Fatalf("the read %s of the %s reads no %s by its plain key", query.Direction, query.Kind, edge.kind)
-				}
 				var count int
 				if err := tx.QueryRow(ctx, `select count(*) from (`+edge.rows+`) edge`, query.ID).Scan(&count); err != nil {
 					t.Fatal(err)
@@ -500,8 +582,8 @@ func TestPlainKeyEdgesAnswerWhatTheViewAnswers(t *testing.T) {
 				t.Errorf("%s: the read %s of the %s %s answered other dependency kinds than the view", rowsState, query.Direction, query.Kind, query.ID)
 			}
 		}
-		if len(found) != 25 {
-			t.Errorf("%s: the reads served %d kinds of edges, want 25: %v", rowsState, len(found), found)
+		if len(found) != 27 {
+			t.Errorf("%s: the reads served %d kinds of edges, want 27: %v", rowsState, len(found), found)
 		}
 		for edge, count := range found {
 			if count == 0 {

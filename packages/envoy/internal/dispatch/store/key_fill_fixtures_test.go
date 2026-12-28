@@ -214,7 +214,7 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 		}}}
 		fixture.sources = 3
 
-	case "check_states", "check_state_sets":
+	case "check_states", "check_state_sets", "outbox_role_undelivered_notes":
 		fixture.sources = 2
 	case "check_results":
 		fixture.row = map[string]string{"id": keyFillID(fill.progress, "n")}

@@ -54,7 +54,8 @@ func TestEventReferencesUseTheSameProjectionOnListsReplayAndLive(t *testing.T) {
 		return openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/live?web_build=reference-test", header).
 			servedBy(rig.database).read()
 	}
-	after := eventHead(t, rig.database)
+	// An issue's list counts in the issue's own sequence, the log in the ids of every event.
+	after, issueAfter := eventHead(t, rig.database), int64(issueLastSeq(t, rig.database, issue))
 	inside, outside := dial(true), dial(false)
 	subscribeEvents(t, inside, "events", nil)
 	subscribeEvents(t, outside, "events", nil)
@@ -170,7 +171,11 @@ func TestEventReferencesUseTheSameProjectionOnListsReplayAndLive(t *testing.T) {
 		}
 		assert(readSocket(client), authorized, false)
 		for _, base := range []string{"/api/v1/events/log", "/api/v2/events", "/api/v1/issues/" + issue + "/events", "/api/v2/issues/" + issue + "/events"} {
-			path := fmt.Sprintf("%s?after=%d&limit=%d", base, after, maxEventPage)
+			ofIssue, position := strings.Contains(base, "/issues/"), after
+			if ofIssue {
+				position = issueAfter
+			}
+			path := fmt.Sprintf("%s?after=%d&limit=%d", base, position, maxEventPage)
 			var response *httptest.ResponseRecorder
 			if authorized {
 				response = rig.asPerson(t, http.MethodGet, path, nil)
@@ -184,7 +189,7 @@ func TestEventReferencesUseTheSameProjectionOnListsReplayAndLive(t *testing.T) {
 			} else {
 				rows = decodeBody[struct{ Items []json.RawMessage }](t, response).Items
 			}
-			assert(rows, authorized, strings.Contains(base, "/issues/"))
+			assert(rows, authorized, ofIssue)
 		}
 	}
 }
@@ -277,7 +282,7 @@ func TestUnknownReferencesKeepReadableItemsAcrossAnUnrelatedPrivateProject(t *te
 	public := createProjectDocument(t, rig.handler, brokerTestProject, "Public reference", "# Public\n")
 	ownFile, otherFile, hiddenFile := uuid.NewString(), uuid.NewString(), uuid.NewString()
 	for _, file := range []struct{ id, author, project string }{
-		{ownFile, "alice", ""}, {otherFile, "bob", ""}, {hiddenFile, "carol", privateTestProject},
+		{ownFile, "dana", ""}, {otherFile, "bob", ""}, {hiddenFile, "carol", privateTestProject},
 	} {
 		actor := model.Actor{Kind: "user", ID: file.author}
 		if file.project != "" {
@@ -303,7 +308,7 @@ func TestUnknownReferencesKeepReadableItemsAcrossAnUnrelatedPrivateProject(t *te
 	event, err := rig.deps.Events.Append(t.Context(), tx, issueOwner(issue).event("message.created", model.Actor{Kind: "user", ID: "alice"}, map[string]any{
 		"body": "Guess PRIV-1", "references_changed": []model.ChangedReference{
 			{Kind: "ask", ID: publicAsk, ArtifactID: &public.ID},
-			{Kind: "artifact", ID: ownFile, Ref: "dispatch://agent/session-alice/artifact/reference-alice", Project: new("")},
+			{Kind: "artifact", ID: ownFile, Ref: "dispatch://agent/session-dana/artifact/reference-dana", Project: new("")},
 			{Kind: "artifact", ID: otherFile, Ref: "dispatch://agent/session-bob/artifact/reference-bob", Project: new("")},
 			{Kind: "artifact", ID: hiddenFile, Ref: "dispatch://agent/session-carol/artifact/reference-carol", Project: new("")},
 		},
@@ -355,9 +360,10 @@ func TestUnknownReferencesKeepReadableItemsAcrossAnUnrelatedPrivateProject(t *te
 			t.Fatalf("full member references = %+v", named)
 		}
 	}
-	seedMember(t, rig.database, rig.deps, "alice", "restricted", brokerTestProject)
+	// alice owns the private project, so even as a limited member she reads its file.
+	seedMember(t, rig.database, rig.deps, "dana", "restricted", brokerTestProject)
 	for _, version := range []string{"v1", "v2"} {
-		named := read(version, "alice")
+		named := read(version, "dana")
 		if !namesReference(named, "ask", publicAsk) || !namesReference(named, "artifact", ownFile) || namesReference(named, "artifact", otherFile) || namesReference(named, "artifact", hiddenFile) {
 			t.Fatalf("limited member references = %+v", named)
 		}

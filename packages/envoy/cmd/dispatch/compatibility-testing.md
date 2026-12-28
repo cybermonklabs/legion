@@ -14,9 +14,10 @@ See [Two builds at once](../../../../docs/site/src/content/docs/dispatch/server/
 
 ## A server of the previous release on this release's schema
 
-The tests whose names begin with `TestAServerOfTheReleaseBeforeKeepsItsAnswers` run the previous release while this release's migrations are applied one at a time.
-After each step they send every request in `twobuild_rollout_tables_test.go`.
-`TestTheMergeBotOfTheReleaseBeforeRunsOnThisSchema` runs that release's own work on GitHub's events after the last step.
+The tests whose names begin with `TestAServerOfTheReleaseBeforeKeepsItsAnswers` run the previous release on this release's schema.
+Its first name and `Part2` to `Part8` apply this release's migrations one at a time, and after each step they send every request in `twobuild_rollout_tables_test.go`.
+`InItsOwnWork` runs that release's own work on GitHub's events after the last step.
+The others hold what it refuses, what it hides once something is private, and its open transactions.
 
 A migration that changes the rights or policies of `dispatch_app` on another table fails the last part, which names the table.
 Add a request that reaches the table to `rolloutUses`, or say in `rolloutReasons` why no request of the previous release names it.

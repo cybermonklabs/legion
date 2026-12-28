@@ -216,6 +216,44 @@ func TestASourceWithoutARowStaysUnfilled(t *testing.T) {
 	contentWant(t, database, `select coalesce(string_agg(id, ' '), '') from agent_sessions where id in ('s-none', 's-old')`, "s-old")
 }
 
+// TestAMessageStaysUnfilledUntilItsUndeliveredNoteHasKeys: a note takes its keys from an event, which a run cannot name.
+func TestAMessageStaysUnfilledUntilItsUndeliveredNoteHasKeys(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	event := seedLiveNote(t, database)
+	const summary = "9d000000-0000-4000-8000-000000000061"
+	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(t.Context(), `set local session_replication_role = replica`); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(t.Context(), `update outbox_role_undelivered_notes set project_key = null, target_project_keys = null,
+			copied_project_keys = null where event_id = $1`, event); err != nil {
+			return err
+		}
+		_, err := tx.Exec(t.Context(), `insert into messages (id, issue_key, author, body, undelivered_role, undelivered_event_ids)
+			values ($1, 'HOME-1', '{"kind":"system","id":"dispatch"}', 'one undelivered', 'reviewer', array[$2::bigint])`, summary, event)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	fill := func() displaymodel.SearchProtection {
+		t.Helper()
+		got, err := database.FillSources(t.Context(), []displaymodel.SearchProtection{oldSource("messages", summary)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got[0]
+	}
+
+	if got := fill(); !got.Unfilled {
+		t.Errorf("beside a note without keys the message answers %+v, want it unfilled", got)
+	}
+	changeRow(t, database, `update outbox_role_undelivered_notes set reason = reason where event_id = $1`, event)
+	if got := fill(); got.Unfilled || !slices.Contains(got.TargetProjectKeys, "SOURCE") {
+		t.Errorf("beside a note with keys the message answers %+v, want the note's project SOURCE among its targets", got)
+	}
+}
+
 // TestFillingNoSourceSendsNoStatement: a run names its sources without keys alone, so where every row has its keys it
 // names none. The store has no pool, so a statement would end the test.
 func TestFillingNoSourceSendsNoStatement(t *testing.T) {

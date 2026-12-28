@@ -218,6 +218,8 @@ func (c *CIResults) judge(ctx context.Context, project string, key specresults.R
 		return nil, refusedAs(apicode.RepositoryNotTheProjects,
 			"%s, the repository GitHub names run %d by, is not the default repository of project %s", run.Repository, key.RunID, project), nil
 	case len(projects) > 1:
+		// The policy of spec_check_run_reads takes the projects that a reader must see from the start of this sentence, up to
+		// the colon.
 		return nil, refusedAs(apicode.RepositoryNotTheProjects,
 			"%s, the repository GitHub names run %d by, is the default repository of the projects %s: a run's results are recorded for the one project whose default repository the run's repository is, so Dispatch records them for none of these until one of them defaults to another repository",
 			run.Repository, key.RunID, strings.Join(projects, ", ")), nil

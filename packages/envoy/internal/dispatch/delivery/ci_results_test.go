@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -981,6 +982,19 @@ func TestARunOfARepositoryTwoProjectsDefaultToIsRefusedNamingBoth(t *testing.T) 
 			for _, each := range []string{ciResultsProject, "CIRT"} {
 				if results, err := specresults.Results(t.Context(), rig.pool, each, ciResultsHead, ""); err != nil || len(results) != 0 {
 					t.Fatalf("%s's results = %d, %v; want none", each, len(results), err)
+				}
+			}
+			if _, err := rig.pool.Exec(t.Context(), `update projects set visibility = 'private', owner = 'alice' where key = $1`, other); err != nil {
+				t.Fatal(err)
+			}
+			requests := storetest.Request(t, &store.Store{Pool: rig.pool}).Pool
+			for _, reader := range []struct {
+				sees []string
+				want int
+			}{{[]string{project}, 0}, {[]string{project, other}, 1}} {
+				viewer := store.Viewer{Person: "reader@example.com", Sees: reader.sees, Open: true}
+				if reads, err := specresults.ReadsAt(store.WithViewer(t.Context(), viewer), requests, project, ciResultsHead); err != nil || len(reads) != reader.want {
+					t.Errorf("with %s private, a reader of %v reads %+v (%v), want %d refusals that name both", other, reader.sees, reads, err, reader.want)
 				}
 			}
 		})

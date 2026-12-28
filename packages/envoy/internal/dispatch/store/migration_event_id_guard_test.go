@@ -11,15 +11,17 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// runTimeSQLRead is each statement of a migration that runs SQL made at run time and that review read in the guard's
-// place: its migration, the words that name it, and why that SQL draws no event id.
 var runTimeSQLRead = []struct{ migration, names, reason string }{
 	{"20261225193617_search_items_candidates.up.sql", "create function public.dispatch_search_items(",
 		"runs the SELECT of dispatch_search_items_statement, made of string constants that the guard reads and index names from a closed list"},
 	{"20261225193617_search_items_candidates.up.sql", "create function public.dispatch_search_condition_words(",
 		"runs that SELECT for one fixed mode, inside a constant SELECT of two of its columns"},
+	{"20261226131600_graph_view_login_access.up.sql", "pg_get_viewdef('public.graph_edges'::regclass, true)",
+		"creates the view graph_edges again from its own definition, which the guard reads where a migration creates it, and a constant condition"},
 	{"20261227064953_text_tree_partition_access.up.sql", "do $partitions$",
 		"puts the regclass names of the partitions of text_trees, and a quoted comment, into row security, policy, revoke and comment statements"},
+	{"20261227084500_block_pointer_schema_targets.up.sql", "do $kept_reader$",
+		"creates dispatch_kept_ask_counts_v1 again from its own definition, which the guard reads where a migration creates it, with one constant for another"},
 	{"20261227150000_search_builtin_candidates.up.sql", "create function public.dispatch_search_builtin_candidates(",
 		"runs that SELECT for one fixed mode, inside a constant SELECT that scores its rows and calls no sequence function"},
 }
@@ -37,8 +39,7 @@ func runTimeSQLReadAs(path string, finding eventidtest.Finding) string {
 // migration and the line of the call, or of the statement that holds it (a routine's body, an
 // EXECUTE the parser reads), with that statement's text. A sequence call that draws no event id
 // (eventidtest.Finding.Safe: store.LatestEventID's pg_catalog.currval read, a nextval or setval of
-// one plain literal naming another sequence) is no offence. Run-time SQL that runTimeSQLRead names is
-// none either, and listed holds the names of each such statement.
+// one plain literal naming another sequence) is no offence.
 func migrationEventIDOffences(path, sql string) (offences, listed []string) {
 	analysis, err := eventidtest.Analyze(sql)
 	if err != nil {

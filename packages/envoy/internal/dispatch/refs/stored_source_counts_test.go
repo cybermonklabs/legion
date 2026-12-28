@@ -257,7 +257,7 @@ func (w *storedCountWorld) count(ctx context.Context, person string, c storedCou
 	ctx = store.WithViewer(ctx, store.Viewer{
 		Sees: viewer.Sees, EveryProject: viewer.EveryProject, Person: viewer.Person, Session: viewer.Session, HeldTo: viewer.HeldTo, Open: viewer.Open,
 	})
-	counts, err := BacklinkCounts(ctx, w.request.Pool, who, c.targetKind, []string{c.target}, nil)
+	counts, err := countedByATest(ctx, w.request.Pool, who, c.targetKind, []string{c.target}, nil)
 	if err != nil {
 		w.t.Fatalf("%s counts %s: %v", person, c, err)
 	}

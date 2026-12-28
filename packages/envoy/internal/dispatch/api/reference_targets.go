@@ -41,7 +41,7 @@ func (s *server) getReferenceTargets(w http.ResponseWriter, r *http.Request) {
 	}
 	trees.resolve()
 	etag := referenceTargetsETag(targets)
-	if answerNotModified(w, r, etag) {
+	if s.bodyNotModified(w, r, etag) {
 		return
 	}
 	WriteJSON(w, http.StatusOK, displaymodel.ReferenceTargets{Targets: targets})

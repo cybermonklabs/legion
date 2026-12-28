@@ -1,7 +1,9 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/url"
 	"strings"
 	"testing"
@@ -28,6 +30,11 @@ func deliveryReader(t *testing.T, served *server) model.Actor {
 	return reader
 }
 
+func deliveryReaderContext(t *testing.T, served *server) context.Context {
+	t.Helper()
+	return served.requestContext(socketReaderContext(t.Context(), deliveryReader(t, served)))
+}
+
 func readDeliveryBody(t *testing.T, database *store.Store, kind, query string) json.RawMessage {
 	t.Helper()
 	values, err := url.ParseQuery(query)
@@ -52,7 +59,7 @@ func readDeliveryBody(t *testing.T, database *store.Store, kind, query string) j
 	}
 	served := directServer(Deps{Store: database})
 	hub := newDeliveryHub(served, t.Context(), now)
-	ctx := served.requestContext(socketReaderContext(t.Context(), deliveryReader(t, served)))
+	ctx := deliveryReaderContext(t, served)
 	var read deliveryViewRead
 	body, err := spec.classes().read(hub, ctx, spec, now.Now(), &read)
 	if err != nil {
@@ -133,7 +140,7 @@ func TestEveryLiveViewReadsBesideAHiddenProject(t *testing.T) {
 			if refusal != nil {
 				t.Fatalf("the view is refused: %+v", refusal)
 			}
-			spec.forReader(reader, nil)
+			spec.forReader(reader)
 			read, err := hub.read(&hubGeneration{ctx: lifetime}, &deliveryView{spec: spec}, spec, 0)
 			if err != nil {
 				t.Fatalf("each read of the view fails: %v", err)
@@ -146,5 +153,48 @@ func TestEveryLiveViewReadsBesideAHiddenProject(t *testing.T) {
 				t.Errorf("the view names the hidden issue %s: %s", f.hidden, body)
 			}
 		})
+	}
+}
+
+// TestAReadThatLostItsReaderShowsNothing runs reads of a reader's rows under a context that carries none. The control is
+// the same read for alice.
+func TestAReadThatLostItsReaderShowsNothing(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := newTestServer(t, testServerOptions{})
+	seedHubSettings(t, database)
+	issue := createPlainIssue(t, handler, "OPEN")
+	served := directServer(deps)
+	settings, err := delivery.GetSettings(t.Context(), database.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	for what, read := range map[string]func(context.Context) error{
+		"the rows of the timeline": func(ctx context.Context) error {
+			_, err := served.readDeliveryPopulation(ctx, settings, now.Add(-time.Hour), now, nil, true)
+			return err
+		},
+		"the rows of the pipeline": func(ctx context.Context) error {
+			_, err := served.readPipelinePopulation(ctx, settings, now)
+			return err
+		},
+		"the delivery settings": func(ctx context.Context) error {
+			_, err := served.projectDeliverySettings(ctx, settings)
+			return err
+		},
+		"an issue with its pull request": func(ctx context.Context) error {
+			_, err := served.readIssue(ctx, model.Actor{}, issue, false, everyIssueReadPart)
+			return err
+		},
+	} {
+		if err := read(t.Context()); !errors.Is(err, errNoRequestViewer) {
+			t.Errorf("%s, read for nobody, answers %v, want %v", what, err, errNoRequestViewer)
+		}
+		if err := read(deliveryReaderContext(t, served)); err != nil {
+			t.Errorf("read %s for alice: %v", what, err)
+		}
+	}
+	if !hidesPriorities(t.Context()) || hidesPriorities(deliveryReaderContext(t, served)) {
+		t.Error("an issue's priorities are shown to nobody, or hidden from alice")
 	}
 }

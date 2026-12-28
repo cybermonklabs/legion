@@ -22,8 +22,11 @@ func hideDeliveryFreshness(views ...*delivery.DeliveryFreshnessView) {
 // projectDeliverySettings leaves the configured names as they were typed: the settings page saves the
 // whole form that it read, so a name without its hidden key would replace the stored one.
 func (s *server) projectDeliverySettings(ctx context.Context, settings delivery.DeliverySettings) (delivery.DeliverySettings, error) {
-	viewer, held := viewerFrom(ctx)
-	if !held || viewerSeesEveryRow(viewer) {
+	viewer, err := s.requestViewer(ctx)
+	if err != nil {
+		return delivery.DeliverySettings{}, err
+	}
+	if viewerSeesEveryRow(viewer) {
 		return settings, nil
 	}
 	every, err := seesEveryProject(ctx, s.deps.Store.Pool, viewer)
