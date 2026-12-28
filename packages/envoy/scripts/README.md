@@ -1155,8 +1155,9 @@ Each binary's output reaches the log as it comes, and a binary that ends with no
 An empty flag value is refused.
 Without the flag, `GO_TEST_TIMEOUT` sets the timeout, defaulting to `10m` if unset or empty.
 Under a Bazel target's deadline (`LEGION_DEADLINE_END`, from `bazel/sh/deadline.sh`), each test binary's timeout is held to what the deadline leaves at that binary's own start, less 60 s for a goroutine dump, so a hung test prints every goroutine's stack before the deadline's TERM, which prints nothing; go test starts each binary through a launcher (`-exec`) that takes the cap, a timeout of 0 takes it too, a binary that starts with 60 s or less left fails at once, and the timeout must be whole hours, minutes and seconds.
-Three targets run prebuilt tests against the version the workspace links, each test in its own process: `forced_order_linked_test` those of `internal/bus` and `consumernames`, `forced_order_listener_test` those of `cmd/listener`, and `forced_order_dispatch_test` those of `cmd/dispatch` and `internal/dispatch/legion`.
-The last two share one build (`forced_order_dispatch_binaries`), since both link Dispatch's server; the first reads none of Dispatch, so an edit there leaves its result cached.
+Four targets run prebuilt tests against the version the workspace links, each test in its own process: `forced_order_linked_test` those of `internal/bus` and `consumernames`, `forced_order_dispatch_test` those of `cmd/dispatch`, `forced_order_legion_test` those of `internal/dispatch/legion`, and `forced_order_listener_test` those of `cmd/listener`.
+Each of the last three has a build of its own (`forced_order_dispatch_binaries`, `forced_order_legion_binaries`, `forced_order_listener_binaries`), which reads only the sources its package's tests link, so an edit outside them leaves the build and its test's result cached.
+`forced_order_linked_test` reads none of Dispatch.
 The Legion package's three regressions hold `stream.signal` to check that the intake rig's `quiet` and `judgedOrWaiting`, and the window read of `TestAProjectPastTheCapDuringAGoodReadThatGoesQuietIsReadWithinTheMinute`, wait for an acknowledged message that the durable has not counted.
 They run on the linked server alone and need `DISPATCH_TEST_DATABASE_URL`, which the target's own Postgres service gives them (`services = ["postgres"]`).
 The listener target's row holds `dedupe.reset`.
@@ -2292,7 +2293,7 @@ The install runs no lifecycle hook; the later commands generate and build their 
 ```bash
 packages/envoy/scripts/build-dispatch-build.sh --previous-release --out "$TMPDIR/dispatch-previous" [--receipt <file>]
 packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> [--web-only] --out <dir> [--receipt <file>]
-packages/envoy/scripts/build-dispatch-build.sh --commit <sha> --archive <tar> [--node-modules <tar>] [--web-only] --out <dir> [--receipt <file>]
+packages/envoy/scripts/build-dispatch-build.sh --commit <sha> --archive <tar> [--node-modules <tar>] [--web-only | --cli-only | --server-only] --out <dir> [--receipt <file>]
 packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --repo <git-dir> --web-only --out <dir> [--receipt <file>]
 packages/envoy/scripts/build-dispatch-build.sh (--commit <sha|tag> | --previous-release) --resolve
 packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve-tag
@@ -2320,6 +2321,9 @@ the commit, and `COMMIT`, the full sha, written last.
 Point `DISPATCH_PREVIOUS_BUILD` at `<dir>` to run the two-build test.
 
 `--web-only` builds only `web/` and `COMMIT`, without `go`, the server binary, the CLI bundle, or the server floor-release check.
+`--cli-only` builds only `dispatch.js` and `COMMIT`, and `--server-only` only `envoy-dispatch`, the commit's test data and `COMMIT`.
+Both need `--archive`, so neither makes the server floor-release check.
+`--server-only` runs the install and `gen:go` too, since the server compiles the Go files that `gen:go` writes.
 `COMMIT` marks completion only for the requested mode: web-only can reuse a full build's web output, but a full request refuses web-only output as nonempty and incomplete.
 
 `--repo <git-dir>` needs `--web-only`: it reads `--commit` from that repository instead of this
@@ -2404,8 +2408,9 @@ The Go two-build tests read their builds as Bazel outputs. Each `dispatch_releas
 repository fetches one pinned commit, archives its tree, installs its locked Bun dependencies
 without lifecycle scripts, adds the cyclic bin links, and downloads the Go modules the commit
 pins. `dispatch_release_build` takes the two archives and the files in the Go proxy as declared
-inputs, then runs `build-dispatch-build.sh` with no registry or Git access. The action cache holds
-the compiled results. Within a CI runner, Bazel's `--repo_contents_cache` reuses the fetched
+inputs, then runs `build-dispatch-build.sh` with no registry or Git access, once for each of the
+server, the web app and the command bundle, and lays the three out in one directory. The action
+cache holds the compiled results. Within a CI runner, Bazel's `--repo_contents_cache` reuses the fetched
 files in another output base when the pin, floor, tools and fetch rule match. The release targets
 include `//packages/envoy/scripts:dispatch_previous_release`, `:dispatch_first_rollout_release`,
 `:dispatch_include_parent_release`, `:dispatch_retry_rollback_release`, `:dispatch_rank_first_release`,

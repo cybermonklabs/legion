@@ -34,12 +34,16 @@ cd "$work/src"
 def _memory_2000(_os, _inputs):
     return {"cpu": 2, "memory": 2000}
 
-def _memory_4000(_os, _inputs):
-    return {"cpu": 2, "memory": 4000}
+def _memory_3000(_os, _inputs):
+    return {"cpu": 2, "memory": 3000}
+
+def _memory_3500(_os, _inputs):
+    return {"cpu": 2, "memory": 3500}
 
 _MEMORY = {
     2000: _memory_2000,
-    4000: _memory_4000,
+    3000: _memory_3000,
+    3500: _memory_3500,
 }
 
 def _binaries(ctx):
