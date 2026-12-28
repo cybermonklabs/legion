@@ -89,11 +89,12 @@ type Profile struct {
 	// ReplacesSourceName is set.
 	LoginAlias bool `json:"loginAlias,omitempty"`
 	// ReplacesSourceName, written replacesSource and only on a login alias, makes the alias take
-	// its source's name: the source is served by the alias's name and no longer by its own
-	// (Profiles.ReplacesSource). The release still reads the source's stored value and mints it
-	// under the source's own name, so a Slack login keeps its one refresh chain, which is keyed by
-	// that name (secrets.SlackLogin). It renames a person's login for every caller without moving
-	// its stored secret.
+	// its source's name: the source is no longer served by its own name, only by the names of its
+	// profiles (Profiles.ReplacesSource), and a request of that name is refused with the profiles to
+	// ask for (ErrServedOnlyAsProfiles). The release still reads the source's stored value and
+	// mints it under the source's own name, so a Slack login keeps its one refresh chain, which is
+	// keyed by that name (secrets.SlackLogin). It renames a person's login for every caller
+	// without moving its stored secret.
 	ReplacesSourceName bool `json:"replacesSource,omitempty"`
 	// Proxy is the profile's proxy block of kind dpop, the one block a kinds file still serves (a
 	// capability the broker mints for a grant of its own and holds), and nil for every other
@@ -1002,9 +1003,6 @@ func (p Profiles) ReplacesSource(source string) bool {
 	})
 }
 
-// proxiesSource reports whether a profile of another name that is no login alias uses source: a
-// profile behind a kind, through which alone source is served (ReplacesSource). A login alias is
-// served directly, so it cannot stand beside such a profile (aliasFault).
 func (p Profiles) proxiesSource(source string) bool {
 	return slices.ContainsFunc(p.Of(source), func(name string) bool {
 		return !p.Lookup(name).LoginAlias

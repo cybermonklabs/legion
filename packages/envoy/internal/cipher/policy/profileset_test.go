@@ -306,12 +306,13 @@ func TestLoginAliasServesExactlyItsSourcesAudience(t *testing.T) {
 	}
 }
 
-// TestALoginAliasThatReplacesItsSourceServesItByTheAliasNameAlone: an alias written with
+// TestALoginAliasThatReplacesItsSourceServesItAndNotTheSourcesName: an alias written with
 // replacesSource serves its source's login by the alias's name and no longer by the source's own:
 // the alias is served as an alias that leaves its source served is (the same stored value, owner,
-// tier and requesters, behind no kind), every requester is decided the same under both, and the
-// source's own name is served to nobody.
-func TestALoginAliasThatReplacesItsSourceServesItByTheAliasNameAlone(t *testing.T) {
+// tier and requesters, behind no kind), every requester is decided the same under both, and a
+// request of the source's own name is refused to every requester as a name served only through its
+// profiles, naming the alias to ask for.
+func TestALoginAliasThatReplacesItsSourceServesItAndNotTheSourcesName(t *testing.T) {
 	requesters := []struct {
 		name      string
 		requester policy.Requester
@@ -341,8 +342,8 @@ func TestALoginAliasThatReplacesItsSourceServesItByTheAliasNameAlone(t *testing.
 				if (aliasErr == nil) != (keptErr == nil) || !reflect.DeepEqual(alias, keptAlias) {
 					t.Errorf("for %s the replacing alias is decided %+v, %v and the alias that keeps its source %+v, %v; want the same decision", r.name, alias, aliasErr, keptAlias, keptErr)
 				}
-				if decision, err := set.Evaluate("LOGIN", r.requester); err == nil {
-					t.Errorf("for %s the replaced source's own name is decided %+v; want it served to nobody", r.name, decision)
+				if decision, err := set.Evaluate("LOGIN", r.requester); !errors.Is(err, policy.ErrServedOnlyAsProfiles) || err.Error() != "LOGIN is served only through its profiles: ask for OWNER_LOGIN" {
+					t.Errorf("for %s the replaced source's own name is decided %+v, %v; want it refused as served only through OWNER_LOGIN", r.name, decision, err)
 				}
 			}
 		})
@@ -363,12 +364,46 @@ func TestTwoLoginAliasesOfOneSourceOneReplacingServeBothAndNotTheSource(t *testi
 	if own, served := set.Secrets["LOGIN"]; served {
 		t.Fatalf("the source is served by its own name as %+v; want only its two aliases", own)
 	}
+	if _, err := set.Evaluate("LOGIN", policy.Requester{Operator: appOwner}); !errors.Is(err, policy.ErrServedOnlyAsProfiles) || err.Error() != "LOGIN is served only through its profiles: ask for OWNER_LOGIN or SECOND_LOGIN" {
+		t.Fatalf("Evaluate(LOGIN) = %v; want it refused as served only through both aliases", err)
+	}
 	for _, alias := range []string{`"loginAlias":true`, `"loginAlias":true,"replacesSource":true`} {
 		t.Run(alias, func(t *testing.T) {
 			cur, _ := profiled(t, []memory.Secret{source},
 				`{"name":"OWNER_LOGIN","source":"LOGIN",`+alias+`}`,
 				`{"name":"SCOPED_LOGIN","source":"LOGIN",`+apiProxy+`}`)
 			refusedProfile(t, cur.Get(), "OWNER_LOGIN", policy.ReasonProfileBlockMismatch)
+		})
+	}
+}
+
+// TestAReplacingLoginAliasRefusedForItsNameKeepsItsSourcesNameUnserved: a login alias written with
+// replacesSource that a reload refuses for its name, here once a GitHub App of that name is
+// stored, still takes its source's name: the reload serves the source by its own name to nobody,
+// as it does while the alias is served.
+func TestAReplacingLoginAliasRefusedForItsNameKeepsItsSourcesNameUnserved(t *testing.T) {
+	for _, secretType := range []string{policy.TypeSlackLogin, policy.TypeGoogleLogin} {
+		t.Run(secretType, func(t *testing.T) {
+			source := policytest.TypeSecret("LOGIN", appOwner, policy.TierAgent, secretType, policytest.TypeValue(secretType))
+			cur, store := profiled(t, []memory.Secret{source}, `{"name":"github.ada","source":"LOGIN","loginAlias":true,"replacesSource":true}`)
+			servedProfile(t, cur.Get(), "github.ada")
+			if _, served := cur.Get().Secrets["LOGIN"]; served {
+				t.Fatalf("the source is served by its own name before the reload; want the alias alone to serve it")
+			}
+			app := policytest.TypeSecret("github.ada", appOwner, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp))
+			app.Tags[policy.TagGitHubOwners] = "acme"
+			store.Put(app)
+			if err := cur.Refresh(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			set := cur.Get()
+			refusedProfile(t, set, "github.ada", policy.ReasonGitHubAppByName)
+			if own, served := set.Secrets["LOGIN"]; served {
+				t.Fatalf("after the reload refused the replacing alias, the source is served by its own name as %+v; want it served to nobody", own)
+			}
+			if decision, err := set.Evaluate("LOGIN", policy.Requester{Operator: appOwner}); err == nil {
+				t.Fatalf("after the reload refused the replacing alias, Evaluate(LOGIN) for the owner = %+v; want a refusal", decision)
+			}
 		})
 	}
 }

@@ -35,7 +35,8 @@ func profileKey(name string) string { return profileKeyPrefix + name }
 //     a profile holds that name, and otherwise only through them, unless every such profile is a
 //     login alias that leaves its source's name (Profile.LoginAlias, ReplacesSource): such an
 //     alias leaves its source served by its own name, and one written with replacesSource
-//     (Profile.ReplacesSourceName) takes that name from it;
+//     (Profile.ReplacesSourceName) takes that name from it, and keeps it while the load refuses
+//     the alias, withheld for its name (withWords) as for any other fault;
 //   - each served dotted github-app or github-app-kms secret (ActsAsGitHubApp) whose first label is
 //     github (accessWordKind) and that does not carry proxy-narrowed=true gets five access-word
 //     profiles (withWords, AccessWords) with its github-owners accounts, the word's permissions
@@ -126,6 +127,12 @@ func (p Profiles) apply(set *Set, prefix string, uppercaseOff bool) *Set {
 		if derived.Lookup(source) == nil && derived.ReplacesSource(source) {
 			delete(served, source)
 			delete(versions, source)
+		}
+	}
+	for _, profile := range p.list {
+		if _, withheld := rejected[profileKey(profile.Name)]; withheld && profile.ReplacesSourceName && derived.Lookup(profile.Source) == nil {
+			delete(served, profile.Source)
+			delete(versions, profile.Source)
 		}
 	}
 	for name, secret := range set.Secrets {
@@ -643,8 +650,8 @@ func (p Profiles) ProxyFaults(profile *Profile, source *Secret) []ProfileFault {
 // tags were not read, which leaves out each fault a tag decides. The alias is a second name of a
 // person's own login, and the load hands it the release of its source's stored value. So its
 // source must be a stored secret, not another profile's name, and no profile of another name that
-// is no alias may serve it through a kind in its own name's place (proxiesSource); an alias
-// written with replacesSource takes that name itself (ReplacesSource). The source must also be a
+// is no login alias may use it (proxiesSource); an alias written with replacesSource takes its
+// source's name itself (ReplacesSource). The source must also be a
 // slack-login or google-login secret, owned by a person, and behind no kind and not narrowed. An
 // alias is never held behind the proxy (proxied), so it must not reach a credential that only the
 // proxy may put into a call. The source's requesters tag decides nothing here. serve copies the
@@ -657,7 +664,7 @@ func (p Profiles) aliasFault(profile *Profile, source *Secret) string {
 	case p.Lookup(profile.Source) != nil:
 		return fmt.Sprintf("a login alias is a second name of a stored secret, and %s is a profile's name", profile.Source)
 	case p.proxiesSource(profile.Source):
-		return fmt.Sprintf("a login alias is served directly, and a profile of another name serves %s through a kind in that name's place", profile.Source)
+		return fmt.Sprintf("a login alias shares its source with other login aliases alone, and a profile of another name that is no login alias uses %s", profile.Source)
 	case source == nil:
 		return ""
 	case source.Type() != TypeSlackLogin && source.Type() != TypeGoogleLogin:

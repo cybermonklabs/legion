@@ -249,11 +249,13 @@ func TestSlackLoginAliasKeepsTheExistingGrantAndRefreshChain(t *testing.T) {
 // through its rename: served by its own name, then beside an alias of a new name, then by the
 // alias alone (replacesSource). The provider refreshes the login once, under the source's name,
 // and every later release under either name reads that one chain. Once the alias replaces its
-// source, the old name is unknown to a new request and its grant releases nothing. The flag is an
-// edit of the alias's entry, so it ends the alias's earlier grant as any edit of a profile does,
-// and the owner's next request of the alias is granted at once for the session. The alias is
-// denied to another identity, and the broker still holds one chain, keyed by the source's name.
+// source, a new request of the old name is refused as a name served only through the alias, and
+// the old name's grant releases nothing. The flag is an edit of the alias's entry, so it ends the
+// alias's earlier grant as any edit of a profile does, and the owner's next request of the alias
+// is granted at once for the session. The alias is denied to another identity, and the broker
+// still holds one chain, keyed by the source's name.
 func TestSlackLoginAliasThatReplacesItsSourceKeepsTheOneRefreshChain(t *testing.T) {
+	t.Parallel()
 	m, ownerEnrollment, ownerKey, _ := newFixture(t)
 	const seed = `{"client_id":"fixture-client","token_url":"https://slack.com/api/oauth.v2.user.access","resource":"https://mcp.slack.com","refresh_token":"xoxe-1-fixture-seed"}`
 	source := policytest.Secret(directSlackName, fixtureOperator, policy.TierAgent, seed)
@@ -317,8 +319,9 @@ func TestSlackLoginAliasThatReplacesItsSourceKeepsTheOneRefreshChain(t *testing.
 	release("the old name's grant beside the alias", directSlackName, direct.GrantID)
 
 	roll(`{"name":"OWNER_SLACK_LOGIN","source":"SLACK_LOGIN","loginAlias":true,"replacesSource":true}`)
-	if old, err := ask(ownerEnrollment, ownerKey, directSlackName); !errors.Is(err, policy.ErrUnknownSecret) || old.GrantID != nil {
-		t.Fatalf("the old name once the alias replaces it: grant=%t error=%v, want unknown name", old.GrantID != nil, err)
+	old, err := ask(ownerEnrollment, ownerKey, directSlackName)
+	if want := directSlackName + " is served only through its profiles: ask for " + aliasedSlackName; !errors.Is(err, policy.ErrServedOnlyAsProfiles) || err.Error() != want || old.GrantID != nil {
+		t.Fatalf("the old name once the alias replaces it: grant=%t error=%v, want the refusal %q", old.GrantID != nil, err, want)
 	}
 	if got, err := m.Values(ctx, *direct.GrantID, ownerEnrollment, ReleaseCall{}); err == nil {
 		t.Fatalf("the old name's grant once the alias replaces it released %d values; want no release", len(got.Values))
