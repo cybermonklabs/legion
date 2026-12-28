@@ -150,6 +150,7 @@ func TestV2RouteTour(t *testing.T) {
 		tour := newRouteTour(t)
 		steps := tourSteps()
 		contract := newTourContract(t)
+		answered := make(map[string]bool)
 		for _, step := range steps {
 			t.Run(step.name(), func(t *testing.T) {
 				route := tour.stepRoute(t, step)
@@ -159,8 +160,25 @@ func TestV2RouteTour(t *testing.T) {
 					t.Fatalf("answered %d %s, want %d", response.Code, response.Body.String(), step.Status)
 				}
 				contract.hold(t, route, response)
+				answered[route.Method+" "+route.Pattern] = true
 			})
 		}
+		t.Run("coverage", func(t *testing.T) {
+			eligible := 0
+			for _, route := range servedAt(apiV2, (&server{}).routes()) {
+				if route.OfINFRA979 {
+					continue
+				}
+				eligible++
+				if !answered[route.Method+" "+route.Pattern] {
+					t.Errorf("no recorded answer for %s %s", route.Method, route.Pattern)
+				}
+			}
+			if eligible == 0 {
+				t.Fatal("no mounted /api/v2 routes to check")
+			}
+			t.Logf("mounted operations in scope: %d, operations with recorded answers: %d", eligible, len(answered))
+		})
 	})
 
 	t.Run("unknown-keys", func(t *testing.T) {
