@@ -29,7 +29,7 @@ func TestAKeywordSearchOpensItsSnapshotWithBeginKeywordRead(t *testing.T) {
 	createInteractionIssue(t, handler, "KBEGIN", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
 	query := url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}}
 	parameters := searchParametersOf(t, served, query)
-	response := serveSearchRoute(handler, newDispatchRequest(t, http.MethodGet, "/api/v1/search?"+query.Encode(), nil, "alice"))
+	response := serveSearchRoute(t, handler, newDispatchRequest(t, http.MethodGet, "/api/v1/search?"+query.Encode(), nil, "alice"))
 	begins := trace.routeBegins(t, "the keyword statement", searchStatementUnknown(parameters, response), parameters.keywordStatement())
 	want := trace.methodBegin(t, "beginKeywordRead", func(ctx context.Context) (pgx.Tx, error) {
 		return served.beginKeywordRead(ctx, parameters, served.statementBound())
@@ -51,7 +51,7 @@ func TestAMeaningSearchOpensItsSnapshotWithBeginMeaningRead(t *testing.T) {
 	createInteractionIssue(t, handler, "MBEGIN", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
 	query := url.Values{"q": {"lighthouse"}}
 	parameters := searchParametersOf(t, served, query)
-	response := serveSearchRoute(handler, newDispatchRequest(t, http.MethodGet, "/api/v1/search?"+query.Encode(), nil, "alice"))
+	response := serveSearchRoute(t, handler, newDispatchRequest(t, http.MethodGet, "/api/v1/search?"+query.Encode(), nil, "alice"))
 	meaning, _ := meaningStatementFor(parameters.statements(), parameters.project, parameters.filtered())
 	begins := trace.routeBegins(t, "the meaning statement", searchStatementUnknown(parameters, response), meaning)
 	want := trace.methodBegin(t, "beginMeaningRead", func(ctx context.Context) (pgx.Tx, error) {
@@ -76,7 +76,7 @@ func TestARelatedCheckOpensItsMeaningSnapshotsWithBeginMeaningScan(t *testing.T)
 	createSuggestionProject(t, handler, "RBEGIN")
 	createSearchIssue(t, handler, "RBEGIN", "Harbour crane rota drifts", "The crane rota slips by one shift each month.")
 	testwait.Returns(t, "the read workers of the issue's writes", served.readWorkers.Wait)
-	response := serveSearchRoute(handler, newDispatchRequest(t, http.MethodPost, "/api/v1/projects/RBEGIN/related", map[string]any{
+	response := serveSearchRoute(t, handler, newDispatchRequest(t, http.MethodPost, "/api/v1/projects/RBEGIN/related", map[string]any{
 		"title": "Harbour crane rota", "text": "The crane rota slips.",
 	}, "alice"))
 	testwait.Returns(t, "the check's read workers", served.readWorkers.Wait)
@@ -277,7 +277,7 @@ func endsOrSetsATransaction(sql string) bool {
 
 func (s *searchBeginTrace) methodBegin(t *testing.T, method string, begin func(context.Context) (pgx.Tx, error)) string {
 	t.Helper()
-	ctx := context.WithValue(t.Context(), methodSearchRead{}, true)
+	ctx := context.WithValue(testwait.Context(t), methodSearchRead{}, true)
 	from := len(s.statements())
 	tx, err := begin(ctx)
 	if err != nil {
@@ -309,13 +309,13 @@ func requireTheMethodsBegin(t *testing.T, route, name string, begins []string, m
 	}
 }
 
-func serveSearchRoute(handler http.Handler, request *http.Request) *httptest.ResponseRecorder {
-	return serveSearch(handler, request.WithContext(context.WithValue(request.Context(), routeSearchRead{}, true)))
+func serveSearchRoute(t *testing.T, handler http.Handler, request *http.Request) *httptest.ResponseRecorder {
+	return serveSearch(handler, request.WithContext(context.WithValue(testwait.Context(t), routeSearchRead{}, true)))
 }
 
 func searchParametersOf(t *testing.T, served *server, query url.Values) searchParameters {
 	t.Helper()
-	read, err := served.searchRead(t.Context())
+	read, err := served.searchRead(testwait.Context(t))
 	if err != nil {
 		t.Fatalf("read the search's ranker and missing indexes: %v", err)
 	}
