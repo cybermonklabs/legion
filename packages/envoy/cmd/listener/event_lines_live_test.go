@@ -318,9 +318,6 @@ func TestTheListenerWritesOneLineForEachEvent(t *testing.T) {
 				t.Errorf("UNKNOWN: the server's audit advisories leave out direct gets, so no recorded answer can stand behind the DIRECT.GET line %v", line)
 			}
 		}
-		// A line's answer is audited before the line, or at most apiAuditAfterLine after it when the
-		// server's goroutine stalls between sending the answer and stamping its audit; the window and
-		// the server order it rests on are those of apiAnswerWindow and apiAuditAfterLine.
 		match := r.apiErrors.match(t, errorsGot)
 		t.Logf("the largest lag from an error answer's audit to its line: %s; the largest lead of a line over its answer's audit: %s; answers no line claimed, by family and code: %v",
 			match.lag, match.lead, match.unclaimed)
@@ -329,12 +326,12 @@ func TestTheListenerWritesOneLineForEachEvent(t *testing.T) {
 				continue
 			}
 			if len(missing.kvNearby) > 0 {
-				t.Errorf("no error answer of its family and code is left for the line %v. The STREAM.INFO answers on %v in its window, %s before it to %s after it, are nats.go's binds of KV buckets, which the comparison leaves out: if the line reports a KV stream's info, the comparison must take them; else it is a line with no answer of its own",
-					missing.line, missing.kvNearby, apiAnswerWindow, apiAuditAfterLine)
+				t.Errorf("no error answer of its family and code is left for the line %v. The STREAM.INFO answers on %v in its window, %s, are nats.go's binds of KV buckets, which the comparison leaves out: if the line reports a KV stream's info, the comparison must take them; else it is a line with no answer of its own",
+					missing.line, missing.kvNearby, apiAnswerWindowText())
 				continue
 			}
-			t.Errorf("no error answer of its family and code that the server's audit shows it sent the listener's connections from %s before to %s after it is left for the line %v: a line with no answer of its own",
-				apiAnswerWindow, apiAuditAfterLine, missing.line)
+			t.Errorf("no error answer of its family and code that the server's audit shows it sent the listener's connections in the line's window, %s, is left for the line %v: a line with no answer of its own",
+				apiAnswerWindowText(), missing.line)
 		}
 	})
 

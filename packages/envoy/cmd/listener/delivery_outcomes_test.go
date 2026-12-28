@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -1985,7 +1986,7 @@ func (r *floorRig) reply(frame *relayFrame, replies ...string) {
 	r.relays.framesMu.Lock()
 	defer r.relays.framesMu.Unlock()
 	for _, reply := range replies {
-		r.relays.replyCountedLocked(relayReceipt{sessionID: r.run.sessionID, relay: frame.relay, identity: frame.identity, delivered: frame.delivered}, reply, false, "")
+		r.relays.replyCountedLocked(frame.receiptOf(false), reply, false, "")
 	}
 }
 
@@ -3031,11 +3032,8 @@ func TestEachDeliveryOutcomeWritesOneLine(t *testing.T) {
 			o.received(message, true)
 			o.received(message, false)
 		}, []map[string]any{sessionLine("received")}},
-		outcomeDone: {func(o *deliveryOutcomes) { o.done(roleMessage) }, []map[string]any{roleLine("done")}},
-		outcomeNak: {func(o *deliveryOutcomes) {
-			o.nak(message)
-			o.nakOf(session)
-		}, []map[string]any{sessionLine("nak"), {"messages": float64(1), "recipient_kind": "session", "recipient": session, "outcome": "nak"}}},
+		outcomeDone:    {func(o *deliveryOutcomes) { o.done(roleMessage) }, []map[string]any{roleLine("done")}},
+		outcomeNak:     {func(o *deliveryOutcomes) { o.nak(message) }, []map[string]any{sessionLine("nak")}},
 		outcomeRefused: {func(o *deliveryOutcomes) { o.refused(message, refusalTooLarge) }, []map[string]any{sessionLine("refused")}},
 		outcomeExpired: {func(o *deliveryOutcomes) {
 			o.expired(session, expirySessionGone, 3)
@@ -3136,5 +3134,63 @@ func TestALateReplyToAnEarlierCopyWritesThatCopysDeliveryCount(t *testing.T) {
 	want := []string{"7 received at delivery 1", "8 nak at delivery 1", "8 received at delivery 1", "8 done at delivery 1"}
 	if !slices.Equal(got, want) {
 		t.Errorf("the replies to the first copies wrote %q, want %q", got, want)
+	}
+}
+
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
+func TestANakOfACompletedMessagesReplayNamesTheMessage(t *testing.T) {
+	lines := eventlinetest.Install(t, eventline.Listener, "replay-nak-lines", time.Hour)
+	rig := newFloorRig(presenceStart.Add(-time.Hour))
+	relays := rig.relays
+	relays.replyPrefix = "replay.nak."
+	relays.logger = logging.NewWithWriter("test", io.Discard)
+	relays.frames = map[string]*relayFrame{}
+	const seq, subject = 9, "notifications.agent.ses_floor"
+	for index, reply := range []string{bus.RelayReplyDone, bus.RelayReplyNak, bus.RelayReplyDone} {
+		delivered := uint64(index + 1)
+		token := fmt.Sprintf("copy-%d", delivered)
+		frame := &relayFrame{run: rig.run, acker: &countingAcker{}, streamID: floorStream, streamSeq: seq, subject: subject, role: "reviewer", delivered: delivered, relay: rig.run.relay}
+		relays.framesMu.Lock()
+		relays.frameRecordedLocked(frame, bus.SessionMessage{Subject: subject, StreamSeq: seq, Delivered: delivered, StoredAt: presenceStoredAt(seq)})
+		relays.frames[token] = frame
+		relays.framesMu.Unlock()
+		relays.framePublished(frame)
+		relays.onReply(&natsgo.Msg{Subject: relays.replyPrefix + rig.run.sessionID + "." + token, Data: []byte(reply)})
+	}
+
+	var got []string
+	for _, entry := range lines.Entries(t) {
+		if entry["event"] == "envoy.delivery" && entry["outcome"] != "sent" && entry["outcome"] != "redelivered" {
+			got = append(got, fmt.Sprintf("%v of %v %v at delivery %v for %v %v", entry["outcome"], entry["subject_family"], entry["stream_seq"],
+				entry["delivery_count"], entry["recipient_kind"], entry["recipient"]))
+		}
+	}
+	want := []string{"received of agent 9 at delivery 1 for role reviewer", "done of agent 9 at delivery 1 for role reviewer",
+		"nak of agent 9 at delivery 2 for role reviewer"}
+	if !slices.Equal(got, want) {
+		t.Errorf("the replies to a message's first copy and to its replays wrote %q, want %q", got, want)
+	}
+}
+
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
+func TestARefusedCopyOfAnotherSessionsFormIsTheSessionsOutcome(t *testing.T) {
+	lines := eventlinetest.Install(t, eventline.Listener, "another-sessions-form", time.Hour)
+	rig := startOutcomeRig(t)
+	const sessionID, other = "ses_outcome_form_line", "ses_outcome_form_line_other"
+	startSessionStandIn(t, rig.url, sessionID, answerDone)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", "notifications.dispatch.>"))
+	item := listenerTestEnvelope(contracts.RoleSubject("INFRA", "reviewer"), "another-sessions-form-"+id.New())
+	if _, err := rig.harness.client.JS().Publish(formSubject(t, "INFRA", other), marshalListenerEnvelope(t, item)); err != nil {
+		t.Fatalf("store the role message on another session's form: %v", err)
+	}
+	awaitCounts(t, rig.met, outcomeCounts{refusalSeries(withheldAnotherSessionForm): 1})
+	var got []string
+	for _, entry := range lines.Entries(t) {
+		if entry["event"] == "envoy.delivery" {
+			got = append(got, fmt.Sprintf("%v for %v %v", entry["outcome"], entry["recipient_kind"], entry["recipient"]))
+		}
+	}
+	if want := []string{"refused for session " + sessionID}; !slices.Equal(got, want) {
+		t.Errorf("the refused copy wrote %q, want %q", got, want)
 	}
 }

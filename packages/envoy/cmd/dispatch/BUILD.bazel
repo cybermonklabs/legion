@@ -56,6 +56,16 @@ _EVENT_LINES_PARTS = {
 }
 
 # keep
+_MIGRATION_PARTS = {
+    "dispatch_ask_person_migration_test": "TestTheAskWaitsOnPersonMigrationOverTheReleaseBeforeLeavesTheFilesSchema",
+    "dispatch_deferred_indexes_test": "TestDispatchServesWhileCoveringIndexesWaitForAnOldSnapshot",
+    "dispatch_migrate_assets_wait_test": "TestMigrateWaitWaitsForTheAssetsAfterTheDDLThenExitsZero",
+    "dispatch_migrate_empty_test": "TestMigrateAppliesEveryEmbeddedMigrationAndEveryPassThenExitsZero",
+    "dispatch_plan_role_migration_test": "TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema",
+    "dispatch_plan_task_migration_test": "TestThePlanTaskBumpInstallsFromTheStore",
+}
+
+# keep
 _HELD_LINES = {
     "main.eventMarkIntervalBuild": "100ms",
     "main.holdLinesBuild": "on",
@@ -594,10 +604,11 @@ _DISPATCH_TEST_PARTS = [
             shared = True,
         ),
     ),
+] + [
     dict(
-        cases = ["TestMigrateAppliesEveryEmbeddedMigrationAndEveryPassThenExitsZero"],
+        cases = [case],
         rule = dict(
-            name = "dispatch_migrate_empty_test",
+            name = name,
             size = "small",
             timeout = "short",
             of = "dispatch_test",
@@ -610,92 +621,8 @@ _DISPATCH_TEST_PARTS = [
             services = ["postgres"],
             shared = True,
         ),
-    ),
-    dict(
-        cases = ["TestMigrateWaitWaitsForTheAssetsAfterTheDDLThenExitsZero"],
-        rule = dict(
-            name = "dispatch_migrate_assets_wait_test",
-            size = "small",
-            timeout = "short",
-            of = "dispatch_test",
-            deadline = 60,
-            env = {
-                "DISPATCH_TEST_LAZY_TEMPLATES": "1",
-                "DUCKDB": "$(rlocationpath //bazel/tools:duckdb)",
-                "ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES),
-            },
-            services = ["postgres"],
-            shared = True,
-        ),
-    ),
-    dict(
-        cases = ["TestDispatchServesWhileCoveringIndexesWaitForAnOldSnapshot"],
-        rule = dict(
-            name = "dispatch_deferred_indexes_test",
-            size = "small",
-            timeout = "short",
-            of = "dispatch_test",
-            deadline = 60,
-            env = {
-                "DISPATCH_TEST_LAZY_TEMPLATES": "1",
-                "DUCKDB": "$(rlocationpath //bazel/tools:duckdb)",
-                "ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES),
-            },
-            services = ["postgres"],
-            shared = True,
-        ),
-    ),
-    dict(
-        cases = ["TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema"],
-        rule = dict(
-            name = "dispatch_plan_role_migration_test",
-            size = "small",
-            timeout = "short",
-            of = "dispatch_test",
-            deadline = 60,
-            env = {
-                "DISPATCH_TEST_LAZY_TEMPLATES": "1",
-                "DUCKDB": "$(rlocationpath //bazel/tools:duckdb)",
-                "ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES),
-            },
-            services = ["postgres"],
-            shared = True,
-        ),
-    ),
-    dict(
-        cases = ["TestTheAskWaitsOnPersonMigrationOverTheReleaseBeforeLeavesTheFilesSchema"],
-        rule = dict(
-            name = "dispatch_ask_person_migration_test",
-            size = "small",
-            timeout = "short",
-            of = "dispatch_test",
-            deadline = 60,
-            env = {
-                "DISPATCH_TEST_LAZY_TEMPLATES": "1",
-                "DUCKDB": "$(rlocationpath //bazel/tools:duckdb)",
-                "ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES),
-            },
-            services = ["postgres"],
-            shared = True,
-        ),
-    ),
-    dict(
-        cases = ["TestThePlanTaskBumpInstallsFromTheStore"],
-        rule = dict(
-            name = "dispatch_plan_task_migration_test",
-            size = "small",
-            timeout = "short",
-            of = "dispatch_test",
-            deadline = 60,
-            env = {
-                "DISPATCH_TEST_LAZY_TEMPLATES": "1",
-                "DUCKDB": "$(rlocationpath //bazel/tools:duckdb)",
-                "ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES),
-            },
-            services = ["postgres"],
-            shared = True,
-        ),
-    ),
+    )
+    for name, case in _MIGRATION_PARTS.items()
 ] + [
     dict(
         cases = [case],

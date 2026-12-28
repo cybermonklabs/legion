@@ -116,19 +116,25 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		delivery := r.Header.Get("X-GitHub-Delivery")
 		event := r.Header.Get("X-GitHub-Event")
 		signature := r.Header.Get("X-Hub-Signature-256")
+		signed := verify.Github(secret, body, signature)
+		line := &webhookLine{ResponseWriter: w, route: eventline.RouteGitHub, event: event, hook: r.Header.Get("X-GitHub-Hook-ID"), bodyBytes: len(body)}
+		var payload map[string]any
+		var malformed error
+		if signed {
+			w = line
+			defer line.write()
+			malformed = json.Unmarshal(body, &payload)
+			line.action, _ = payload["action"].(string)
+		}
 		if delivery == "" || event == "" {
 			http.Error(w, "missing github headers", http.StatusBadRequest)
 			return
 		}
-		if !verify.Github(secret, body, signature) {
+		if !signed {
 			http.Error(w, "invalid signature", http.StatusUnauthorized)
 			return
 		}
-		line := &webhookLine{ResponseWriter: w, route: eventline.RouteGitHub, event: event, hook: r.Header.Get("X-GitHub-Hook-ID"), bodyBytes: len(body)}
-		w = line
-		defer line.write()
-		var payload map[string]any
-		if err := json.Unmarshal(body, &payload); err != nil {
+		if malformed != nil {
 			http.Error(w, "invalid json", http.StatusBadRequest)
 			return
 		}
@@ -136,8 +142,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		targetID := r.Header.Get("X-GitHub-Hook-Installation-Target-ID")
 		objectID, changeKey, digest, members := githubDeliveryIdentity(event, payload, body)
 		repository, _ := githubIdentityValue(payload, "repository", "full_name")
-		action, _ := payload["action"].(string)
-		line.action = action
+		action := line.action
 		headSHA, parent := githubDeliveryContext(event, payload)
 		log.Printf("github delivery identity delivery=%q event=%q action=%q repository=%q object_id=%q change_key=%q target_id=%q payload_digest=%q member_digests=%q head_sha=%q parent=%q",
 			delivery, event, githubLogBodyField(action), githubLogBodyField(repository),

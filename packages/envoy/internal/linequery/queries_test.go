@@ -120,13 +120,19 @@ func storedMessagesCases() []queryCase {
 
 var (
 	holderAdded = control{"add the holder's consumer of a forward to a role, so the forward counts twice",
-		[]edit{{"WHEN m.session IS NOT NULL AND m.by_own_agent_subject AND m.seq IN", "WHEN false AND m.seq IN"}}}
+		[]edit{{"WHEN is_own_subject(m.subject, m.session) AND m.seq IN", "WHEN false AND m.seq IN"}}}
+	holderByFilter = control{"know the holder by its consumer's own filter, so one that a followed topic covers counts beside the role", []edit{{
+		"WHEN is_own_subject(m.subject, m.session) AND m.seq IN",
+		"WHEN EXISTS (SELECT 1 FROM consumers c WHERE c.name = m.name AND list_contains(c.filters, 'notifications.dispatch.agent.*.' || m.session)) AND m.seq IN",
+	}}}
 	linesInWindow = control{"apply the window to the lines as well, so a delivery after the window's end drops", []edit{{
 		"FROM entries\n    WHERE payload->>'event' IN ('envoy.delivery', 'envoy.durable_ack')",
 		"FROM entries, window_bounds\n    WHERE written_at >= window_start AND written_at < window_end AND payload->>'event' IN ('envoy.delivery', 'envoy.durable_ack')",
 	}}}
 	storedWindow = noWindow("s.time >= window_start AND s.time < window_end")
 )
+
+var followsDispatch = []string{"notifications.dispatch.>", "notifications.agent.session-h", "notifications.agent.*.session-h"}
 
 func recipientsRow(family, kind string, messages, recipients int) string {
 	return fmt.Sprintf(`{"part":"recipients","family":%q,"recipient_kind":%q,"messages":%d,"recipients":%d,"consumer":null,"reason":null}`,
@@ -144,7 +150,8 @@ func recipientsCases() []queryCase {
 		in.Stream, in.Consumers = rows, consumers
 		return in
 	}
-	holder := []string{"notifications.issue.p.>", "notifications.agent.session-h", "notifications.agent.*.session-h"}
+	holder := []string{"notifications.issue.p.>", "notifications.agent.session-h", "notifications.agent.*.session-h", "notifications.dispatch.agent.*.session-h",
+		"notifications.github._._.merge_state.session-h.>", "notifications.envoy.brokerwake.session-h", "notifications.envoy.notice.*.session-h"}
 	return []queryCase{
 		{
 			name: "a message's recipients are the distinct recipients of its delivery and acknowledgement lines, by kind",
@@ -290,8 +297,46 @@ func recipientsCases() []queryCase {
 			controls: []control{
 				holderAdded,
 				{"leave out every session consumer of a sequence that has a role line, so the second consumer drops",
-					[]edit{{"m.session IS NOT NULL AND m.by_own_agent_subject AND m.seq IN", "m.session IS NOT NULL AND m.seq IN"}}},
+					[]edit{{"WHEN is_own_subject(m.subject, m.session) AND m.seq IN", "WHEN m.session IS NOT NULL AND m.seq IN"}}},
 			},
+		},
+		{
+			name: "a role's message stored on one of its holder's four per-session forms leaves out the holder's consumer",
+			in: with(window(
+				listenerA.delivery(1, "10:42:01", 22, "dispatch", "role", "reviewer", "received"),
+				listenerA.delivery(2, "10:42:01", 23, "github", "role", "reviewer", "received"),
+				listenerA.delivery(3, "10:42:01", 24, "envoy_other", "role", "reviewer", "received"),
+				listenerA.delivery(4, "10:42:01", 25, "envoy_other", "role", "reviewer", "received"),
+			), []linequery.StoredMessage{
+				stored(22, "10:42:00", "notifications.dispatch.agent.P.session-h", "dispatch", 40),
+				stored(23, "10:42:00", "notifications.github._._.merge_state.session-h.o.r.7", "github", 40),
+				stored(24, "10:42:00", "notifications.envoy.brokerwake.session-h", "envoy_other", 40),
+				stored(25, "10:42:00", "notifications.envoy.notice.P.session-h", "envoy_other", 40),
+			}, consumer("10:42:30", "s-session-h", 0, holder, nil)),
+			want: []string{
+				histogramRow("dispatch", 0, 1),
+				histogramRow("envoy_other", 0, 2),
+				histogramRow("github", 0, 1),
+				leftOutRow("s-session-h", "role_holder", 4),
+				recipientsRow("dispatch", "role", 1, 1),
+				recipientsRow("envoy_other", "role", 2, 2),
+				recipientsRow("github", "role", 1, 1),
+			},
+			controls: []control{
+				{"add the holder's consumer of Dispatch's form", []edit{{"    OR subject_matches(subject, 'notifications.dispatch.agent.*.' || session)\n", ""}}},
+				{"add the holder's consumer of the merge-state form", []edit{{"    OR subject_matches(subject, 'notifications.github._._.merge_state.' || session || '.>')\n", ""}}},
+				{"add the holder's consumer of the broker's wake", []edit{{"    OR subject_matches(subject, 'notifications.envoy.brokerwake.' || session)\n", ""}}},
+				{"add the holder's consumer of the listener's notice", []edit{{"\n    OR subject_matches(subject, 'notifications.envoy.notice.*.' || session);", ";"}}},
+			},
+		},
+		{
+			name: "a role's message on its holder's own form leaves out the holder's consumer where a followed topic's filter covers the form",
+			in: with(window(
+				listenerA.delivery(1, "10:43:01", 26, "dispatch", "role", "reviewer", "received"),
+			), []linequery.StoredMessage{stored(26, "10:43:00", "notifications.dispatch.agent.P.session-h", "dispatch", 40)},
+				consumer("10:43:30", "s-session-h", 0, followsDispatch, nil)),
+			want:     []string{histogramRow("dispatch", 0, 1), leftOutRow("s-session-h", "role_holder", 1), recipientsRow("dispatch", "role", 1, 1)},
+			controls: []control{holderByFilter},
 		},
 		{
 			name: "the window holds the messages stored in it, with every kept line of each, a line after the window's end among them",
@@ -353,6 +398,15 @@ func fanoutBytesCases() []queryCase {
 				holderAdded,
 				{"count a role recipient as a session recipient", []edit{{"WHERE recipient_kind = 'session'", "WHERE recipient_kind IN ('session', 'role')"}}},
 			},
+		},
+		{
+			name: "a role's message on its holder's own form is no session copy where the holder's filter on a followed topic covers the form",
+			in: with(window(
+				listenerA.delivery(1, "10:43:01", 26, "dispatch", "role", "reviewer", "received"),
+			), []linequery.StoredMessage{stored(26, "10:43:00", "notifications.dispatch.agent.P.session-h", "dispatch", 40)},
+				consumer("10:43:30", "s-session-h", 0, followsDispatch, nil)),
+			want:     []string{`{"family":"dispatch","messages":1,"data_bytes":40,"session_recipients":0,"bytes_times_recipients":0}`},
+			controls: []control{holderByFilter},
 		},
 		{
 			name: "the window holds the messages stored in it, with every kept line of each",

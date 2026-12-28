@@ -379,8 +379,6 @@ type serverStop struct {
 	took   time.Duration
 }
 
-// stopInTurn stops servers one at a time, joining a shutdown that an earlier stop left unfinished,
-// and reports whether every one of them is down. A server still not down at end fails t.
 func stopInTurn(t testing.TB, servers []*Server, end time.Time, bounded bool, cutoff string, live bool) bool {
 	t.Helper()
 	pending := slices.DeleteFunc(slices.Clone(servers), (*Server).down)
@@ -709,7 +707,6 @@ func (s *Server) down() bool {
 	return s.srv == nil && s.unfinished() == nil
 }
 
-// unfinished is the shutdown begun and not completed, or nil. The caller holds s.mu.
 func (s *Server) unfinished() <-chan struct{} {
 	if s.srv != nil || s.shutdown == nil {
 		return nil
@@ -728,8 +725,6 @@ func (s *Server) beginShutdown(lameDuck bool) <-chan struct{} {
 	return s.beginOrJoin(lameDuck)
 }
 
-// beginOrJoin begins the running instance's shutdown, or answers the one already begun and not
-// completed: nil means the server is down. The caller holds s.mu.
 func (s *Server) beginOrJoin(lameDuck bool) <-chan struct{} {
 	if s.srv == nil {
 		return s.unfinished()

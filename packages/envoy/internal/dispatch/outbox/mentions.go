@@ -1027,9 +1027,7 @@ func payloadHasMentions(payload any) bool {
 
 // holdFallbackCopy records the fallback row of the copy of the comment at destination, decided by
 // the attempts under key of kind, unless the destination has one already (publishFallbackCopies).
-// It commits before the batch that holds the copy back can mark the event published. The insert
-// that writes the row of a role's topic is the batch's first hold of that role route as a row, and
-// writes the route's role-send line (writeRoleSend), whatever ends the row later.
+// It commits before the batch that holds the copy back can mark the event published.
 //
 // Its insert runs inside the statement gate the batches of one scan share (lanes.statement): the
 // scan's batches read and write on one tracked context, so a statement run beside another's would

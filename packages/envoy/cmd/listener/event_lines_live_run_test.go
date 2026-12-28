@@ -207,8 +207,6 @@ func newLinesRun(t *testing.T) *linesRun {
 	return r
 }
 
-// apiErrorKind is the family and code an envoy.jetstream_api_error line names, the family read from
-// the request's $JS.API subject.
 type apiErrorKind struct {
 	family string
 	code   int
@@ -220,8 +218,6 @@ type apiErrorAnswer struct {
 	at              time.Time
 }
 
-// apiErrorAnswers holds each error answer of the JetStream API that the server's audit advisories
-// report, so the run can match each of the listener's API-error lines to an answer the server sent.
 type apiErrorAnswers struct {
 	conn    *natsgo.Conn
 	mu      sync.Mutex
@@ -231,26 +227,14 @@ type apiErrorAnswers struct {
 
 const apiAuditClient = "lines-api-audit"
 
-// apiAnswerWindow is how long before its line a line's error answer may be audited. In 22 runs of
-// this test in a shared pod on 2026-12-27 the largest lag of a matched line was 0.66 ms to 41.7 ms a
-// run, so 1 s is 24 times the largest lag measured. nats.go's bind of a KV bucket sends STREAM.INFO
-// on its KV_ stream and keeps the answer, so those answers have no line; match leaves them out of
-// the STREAM.INFO pool. An extra line of a family and code that the server also answers without a
-// line within the window can claim such an answer, and is not seen. Two things show there was none
-// to claim: with the KV_ answers out, the run at 7def8395 that logged every answer and line held no
-// answer without a line, in any family and code; and a control that doubles the lines of
-// CONSUMER.INFO 10014, STREAM.INFO 10059 or STREAM.MSG.GET 10037 leaves over as many as it adds,
-// which shows it for that kind inside those lines' windows. Each run logs apiErrorMatch.unclaimed.
 const apiAnswerWindow = time.Second
 
-// apiAuditAfterLine is how long after its line a line's error answer may be audited. nats-server
-// v2.15.4's sendAPIErrResponse sends the answer and only then stamps its audit with time.Now()
-// (server/jetstream_api.go:1208-1213, :6038-6043), so a stall of that goroutine between the two lets
-// the listener receive the answer and write its line first. In the run at 7def8395 on 2026-12-27
-// that logged every answer and line, the 110 lines trailed their audits by 0.206 ms at least and
-// 0.355 ms at the median, so a stall of a millisecond reaches past the line; 50 ms covers a stall on
-// a loaded runner.
 const apiAuditAfterLine = 50 * time.Millisecond
+
+func apiAnswerWindowText() string {
+	return fmt.Sprintf("from %s before the line, many times the longest lag measured, to %s after it, since the server stamps an answer's audit only once it has sent the answer and a stall between the two lets the line come first",
+		apiAnswerWindow, apiAuditAfterLine)
+}
 
 func watchAPIErrors(t *testing.T, uri string) *apiErrorAnswers {
 	t.Helper()
@@ -291,8 +275,6 @@ func watchAPIErrors(t *testing.T, uri string) *apiErrorAnswers {
 	return w
 }
 
-// apiFamilies names each request family of the JetStream API, by its subject's tokens after $JS.API.,
-// as the call sites name it; the longest match names a subject's family.
 var apiFamilies = map[string]string{
 	"INFO":                    "INFO",
 	"STREAM.CREATE":           "STREAM.CREATE",
@@ -322,11 +304,6 @@ func apiFamily(subject string) string {
 	return subject
 }
 
-// settle waits for the audit advisories of the answers made before it is called. The server's API
-// workers run in parallel and each queues an answer's audit right after the answer, so the audit of
-// the watcher's own $JS.API.INFO, which the server takes only once its queue of other requests is
-// empty, comes after them unless a worker paused between an answer and its audit for longer than
-// the time from that answer to this call.
 func (w *apiErrorAnswers) settle(t *testing.T) {
 	t.Helper()
 	w.mu.Lock()
@@ -342,15 +319,11 @@ func (w *apiErrorAnswers) settle(t *testing.T) {
 	})
 }
 
-// isListenerClient reports whether client is the name of one of the listener's connections: its edge
-// connection names its instance (edge_nats.go), and its bus connections name their roles.
 func isListenerClient(client string) bool {
 	return strings.HasPrefix(client, "envoy-listener ") ||
 		slices.Contains([]string{"envoy-session-consumers", "envoy-role-lane", "envoy-relay-sockets"}, client)
 }
 
-// durableInfo counts the answers of no such consumer to the listener's reads of its own durable, and
-// names the clients every such answer went to.
 func (w *apiErrorAnswers) durableInfo(durable string) (int, []string) {
 	subject := "$JS.API.CONSUMER.INFO." + bus.Stream + "." + durable
 	w.mu.Lock()
@@ -369,33 +342,17 @@ func (w *apiErrorAnswers) durableInfo(durable string) (int, []string) {
 	return n, clients
 }
 
-// unansweredLine is an API-error line that no recorded answer is left for, with the streams of the
-// left-out STREAM.INFO answers on KV_ streams that lay within its window.
 type unansweredLine struct {
 	line     map[string]any
 	kvNearby []string
 }
 
-// apiErrorMatch is how the listener's API-error lines pair with the error answers it was sent.
 type apiErrorMatch struct {
-	// left holds the lines no answer is left for.
-	left []unansweredLine
-	// lag is the longest a matched line was written after its answer's audit, and lead the longest
-	// before it. Where no line is left over, a lead over 0 is a line that needed apiAuditAfterLine;
-	// an extra line can also lead, by taking a later line's answer.
+	left      []unansweredLine
 	lag, lead time.Duration
-	// unclaimed counts the answers of each family and code that no line claimed, KV_ stream answers
-	// left out. It is no fault: nats.go handles some answers inside itself, and they reach no call
-	// site. An answer sent after the listener's output was read counts too.
 	unclaimed map[apiErrorKind]int
 }
 
-// match pairs each API-error line with a distinct error answer of its family and code that the
-// server's audit shows it sent a listener connection within the line's window, from apiAnswerWindow
-// before the line to apiAuditAfterLine after it, taking the earliest such answer still free. Lines
-// taken in time order and each given the earliest answer still in its window find a pairing whenever
-// one exists. A STREAM.INFO answer on a KV_ stream is left out (apiAnswerWindow), so a line of one
-// is left over, naming the stream.
 func (w *apiErrorAnswers) match(t *testing.T, lines []map[string]any) apiErrorMatch {
 	t.Helper()
 	type kvAnswer struct {
@@ -524,8 +481,6 @@ func (r *linesRun) readConsumerList(t *testing.T) (linesRead, error) {
 	return read, nil
 }
 
-// selectRead makes one complete read its minute's read for the queries, as the measurement reads
-// the consumer list once a minute: a later read in that minute does not take its place.
 func (r *linesRun) selectRead(t *testing.T) linesRead {
 	t.Helper()
 	read, err := r.readConsumerList(t)
@@ -542,8 +497,6 @@ func (r *linesRun) selectRead(t *testing.T) linesRead {
 	return read
 }
 
-// minuteReads is the queries' consumer list: for each UTC minute, its selected read, else its
-// latest complete read.
 func (r *linesRun) minuteReads() []linequery.Consumer {
 	r.readsMu.Lock()
 	defer r.readsMu.Unlock()

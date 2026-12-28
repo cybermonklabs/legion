@@ -31,11 +31,7 @@ import (
 
 // Entry is one line or record that a program wrote to standard error, as the copy keeps it.
 type Entry struct {
-	// Line is the JSON object the program wrote. Its `time` (RFC 3339) is the entry's own
-	// timestamp, and its `severity`, or its `level` where it has none, the entry's severity; the
-	// whole object is the entry's jsonPayload.
-	Line string
-	// Received is when Logging received the entry; the zero time is the line's own time.
+	Line     string
 	Received time.Time
 }
 
@@ -89,15 +85,12 @@ type NativeRead struct {
 // Input is what a query file reads: the window's bounds and the files of the copy and the reads.
 type Input struct {
 	WindowStart, WindowEnd time.Time
-	// Entries are the copy's entries, in the order the copy holds them.
-	Entries []Entry
-	// EntriesPerFile splits Entries into files of the copy of this many entries each, in order;
-	// 0 writes them all to one file.
-	EntriesPerFile int
-	Stream         []StoredMessage
-	Consumers      []Consumer
-	Registry       []RegistryEntry
-	NativeReads    []NativeRead
+	Entries                []Entry
+	EntriesPerFile         int
+	Stream                 []StoredMessage
+	Consumers              []Consumer
+	Registry               []RegistryEntry
+	NativeReads            []NativeRead
 }
 
 // Query is the text of the file name of packages/envoy/docs/queries, a query file or the

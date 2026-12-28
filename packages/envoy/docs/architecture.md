@@ -1332,7 +1332,7 @@ Before the start, and in a program that never starts one (`envoy-infra`, `envoy-
 The listener, Dispatch, the daemon and the intake receiver each write their lines, and the listener its census records, through one queue, so a slow standard error never holds a delivery or an acknowledgement.
 A write waits for no output, so a line written under a lock or in an ordered or timed step holds none of them up: the `Log` gives each line its number and its time in one step when the program makes it, before the queue, and each census record takes its number from the process's record sequence (`metrics.ProcessIdentity.Issue`) and its time when the listener makes it, also before the queue; the `Log` puts each, with a copy of each of its strings, in a queue of at most 4096 entries and 4 MiB of those strings, and one goroutine writes the queue to standard error in the order the entries came.
 An entry that finds the queue full, by its count of entries or by their bytes, because standard error takes nothing, is lost, and its number is a gap in its sequence.
-Dispatch, the intake receiver and the daemon stop their `Log` right before each exit after its start (`eventline.StopWindow.StopLog`), and the listener right before the exit of its ordered stop (`eventline.StopBy`): the stop ends the marks and writes what is queued until a deadline, and returns by that deadline, so a clean stop loses no line unless standard error takes nothing until then.
+Dispatch, the intake receiver and the daemon stop their `Log` right before each exit after its start but those listed below (`eventline.StopWindow.StopLog`), and the listener right before the exit of its ordered stop (`eventline.StopBy`): the stop ends the marks and writes what is queued until a deadline, and returns by that deadline, so a clean stop loses no line unless standard error takes nothing until then.
 A line written after the stop is still numbered, queued and written in its turn.
 A stop's first cause sets its deadline (`eventline.StopWindow`): a stop that no signal of a runtime's kill began, a failure or another exit, ends the write 5 seconds after that stop began (`Begin`), and a signal that a runtime's kill follows ends it half a second before that kill (`Watch`).
 A stop that begins after such a signal waits for the signal's kill to be in the window before it opens it (`Begin`), so the signal stays the first cause however near the two came.
@@ -1342,7 +1342,8 @@ The intake receiver stops it in `run`: its kill after a signal is Cloud Run's, 1
 The daemon stops it in `legiond start` (`internal/app`'s `start`, where `legion start` hands over): its kill after a SIGTERM is its pod's 30-second grace after the SIGTERM, stamped as the SIGTERM arrives, since `app.Main` watches its signal context before any command runs (`killAfterSIGTERM`, `stopGrace`); `daemon.Run` begins the window first as it halts (`Begin`), which a SIGTERM's kill then keeps, so its stop that no SIGTERM began, a SIGINT, a failed serve or another exit, ends the write 5 seconds after its stop starts.
 No program writes the queue past its runtime's kill.
 The listener stops it on its ordered shutdown (`shutdownListener`) with `eventline.StopBy` at the stop's own deadline, `stopBudget` after the stop began, so the drain takes only what the stop's steps leave of that budget; every other exit after its start, a failed start among them, goes through `exitListener` (and `fatalListener`), which exits at once and writes nothing still queued, so those lines and records are lost, as for a killed process ("Process and stopping records", below).
-Beside the listener's exits through `exitListener`, only a kill, an unrecovered panic, or a listener's SIGTERM or SIGINT before it installs its signal handler skips the stop and can lose the lines still queued; each such lifetime of a listener reads as a killed process's.
+Beside the listener's exits through `exitListener`, these skip the stop and can lose the lines still queued: a kill, an unrecovered panic, a listener's SIGTERM or SIGINT before it installs its signal handler, a SIGTERM or SIGINT to one of Dispatch's subcommands, which handles neither, and the daemon's exit once it finds that another daemon took its project's hold or a newer leader epoch (`projectHold.check` and `deposed`, `packages/daemon/internal/daemon/project_lock.go`), which exits at once so that two daemons never run one project.
+Each such lifetime of a listener reads as a killed process's.
 
 The listener's own delivery lines (`Logger.DeliveryLog`) stay as they are, and so does its role-send line `listener publish role send`, which names the holder, not the caller.
 They are operator lines at its decision points, some at debug level, with no stamp and no line sequence, and no count reads them.
@@ -1394,20 +1395,25 @@ The listener writes an `envoy.delivery` line for each outcome that `envoy_sessio
 
 - `expired` with `reason` `kept_hour` (`keptRoleDroppedReport`) and `dead_letter` (`reportKeptCopyEnd`), in `role_keep.go`: one role line for the kept copy, at its stored sequence, with `delivery_count` 0.
 
-An outcome of a role message, a role subject or a role mark as `readRoleFrame` reads it, is the role recipient's, named by the role; every other outcome is the session's, named by its session id.
-A `nak` that the relay holds no identity for writes the many-messages form with `messages` 1, and a `done` with no identity counts nothing and writes nothing.
+An outcome of a role message, a role subject or a role mark as `roleframe.Read` reads it, is the role recipient's, named by the role; every other outcome is the session's, named by its session id.
+So is the refusal of a copy of another session's per-session subject (`another_session_form`), whatever the copy holds, since the relay judges it by its subject alone.
+A `nak` names the message of the copy it answers, from the relay's frame, also where the relay holds no identity for it, as for the replay of a message already completed; a `received` or `done` of such a copy counts nothing and writes nothing.
 What the outcome counter does not count writes no line: a relay's move, the presence backlog, the receipts after a hand-over and the open receipts.
 
 ### Answers on service durables
 
 The listener, Dispatch and the daemon write `envoy.durable_ack` for the answers on the service durables listed below.
 The line's `stream_seq` is the message's sequence in the durable's own stream: `ENVOY_NOTIFICATIONS` for every durable but Dispatch's CI lanes `dispatch-ci` and `dispatch-ci-receipts`, which read the CI copies and receipts streams.
-A give-up writes one `give_up` line and no `ack` or `term` line, whether the program acknowledges the message to the server, as Dispatch does, or terms it, as the daemon does.
+A give-up writes one `give_up` line and no `ack` or `term` line, whether the program acknowledges the message to the server, as Dispatch and the listener do, or terms it, as the daemon does.
 Each program builds the line with `eventline.NewDurableAck` from the delivery's metadata, in nats.go's form or in jetstream's: its stream sequence and delivery count, both 0 where the metadata did not parse.
 
 - The listener, on its own durable, `listener-<machineID>` (`bus.ListenerDurable`): `jetStreamDeliveryHandler`'s acknowledgements and `finalize` and `finalizeAfter` (`cmd/listener/delivery.go`) write `ack` and `nak`, each only where the client sent the answer (`deliveryMessage.answered`).
   The listener answers that durable only with `Ack` and `NakWithDelay`, so it writes no `term` and no `give_up`: a nak at the last delivery is a `nak`.
   An answer on a session's consumer (`takeOverFrame`) writes none.
+  On `listener-ci-repairs` (`bus.ListenerCIRepairsDurable`), whose messages are Dispatch's repair answers, `ciRepairs.pull` (`cmd/listener/ci_repairs.go`) writes one line for each answer the client sent, by what `fold` made of the message.
+  A failed write of the CI record writes `nak`.
+  An acknowledgement of a message the listener should fold and never will writes `give_up` and no `ack`: one that is no envelope, an envelope with no repair message, a body that does not decode, or an answer a record's bounds refused (`bus.ErrTooLarge`).
+  Every other acknowledgement writes `ack`: of an answer folded, and of a message that holds nothing for the listener to fold, which is a lane control, a replay, an answer with no body, one that names nothing the record keeps, or one of a kind the listener does not fold.
 
 - Dispatch, on `delivery-events` and `delivery-jobs`, the delivery intake's durables (`internal/dispatch/delivery`), and on `legion-state-events`, the legion intake's (`internal/dispatch/legion`), each line only once NATS took the answer.
   Every acknowledgement writes `ack` (`intakeDelivery.acknowledge`), and every hand-back, with a delay or without, writes `nak` (`publishHandBack`).
@@ -1501,11 +1507,12 @@ Each role send has one `envoy.role_send` line, written once where the send enter
 
 - `send`: the send route (`sendHandler`), where a send marked with a role goes to a target that does not hold that role, before the route answers it as the role's (`answerRoleSend`).
 
-- `core_lane`: the role lane of core NATS (`roleTopicDelivery`).
+- `core_lane`: the role lane of core NATS (`writeCoreLaneRoleSend`), before the listener ends a message whose subject is malformed or holds a wildcard (`endsUnlessConcrete`).
 
 - `outbox`: Dispatch's outbox (`internal/dispatch/outbox`), for each role route it works out for an event.
 
 The line names the role, the caller class and the caller.
+On the publish route and the core lane, the role is the one that the message's topic names; a topic that is malformed or holds a wildcard names none, and the line holds the topic's text after `notifications.role.`.
 The listener takes the class from the credential (`roleSendCaller`): a Legion daemon's broker token is `daemon` and any other broker token `session`, each naming its session; Dispatch's verified principal is `dispatch` and any other verified principal `service`, each naming itself; the shared token is `shared_token`; any other credential is `other`; and a send on the core lane, which proves no caller, is `core_unverified`.
 Where the class is `shared_token`, `core_unverified` or `other`, the caller is the envelope's unverified source session.
 A request that the route refuses before it reads a topic, such as an unreadable body or a wrong method, is no role send, and neither is a marked send to the role's holder, which goes on as an ordinary send.
@@ -1793,7 +1800,8 @@ A session's consumer, one whose metadata holds `envoy.session_id` or whose name 
 
 A durable that writes no line, ClickHouse's reader among them, counts its eligible messages from the stream read and its filters in the consumer list: it is a recipient of a message its filters match only where some consumer-list read of the window shows its delivered stream sequence at or above that message's sequence.
 So a durable that nothing reads is left out: the retention durable, `keep-to-max-age-g<gen>`, by its name, and any other durable whose reads never show that sequence, as one whose reader runs at no replica.
-For a message with a role line, the holder's own session consumer, matched by its own agent subject, is left out, since the forward is stored on that subject and the role line counts its delivery; any other consumer that matches the forward and has no line for it is still a recipient.
+A message with a role line is stored on one of its holder's own subjects, its agent subjects and its four per-session forms (`bus.SessionOwnSubjects`), and the role line counts its delivery, so the consumer of the session that owns that subject is left out, whichever of its filters matches: a filter on a followed topic that covers a form stands in for the form's own (`joinedSessionFilters`).
+Any other consumer that matches the message and has no line for it is still a recipient.
 The file reports each consumer left out for a message on a `left_out` row of its own, with its reason (`retention_durable`, `never_delivered` or `role_holder`) and the number of messages it is left out for.
 
 The sender counts as any other recipient: a session's own consumer, whose filter holds every topic of its row, delivers its own message on a topic it follows, and that delivery is work.

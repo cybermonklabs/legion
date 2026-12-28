@@ -976,7 +976,7 @@ func main() {
 	logger.Info("listener role publish compatibility", slog.Bool("keep_role_without_source_session", keepRoleWithoutSourceSession))
 	legionKeys, err := legionKeyPolicyFrom(os.Getenv)
 	if err != nil {
-		log.Fatal(err)
+		fatalListener(err)
 	}
 	logger.Info("listener legion key policy", slog.String("legion_key_policy", string(legionKeys)))
 	apiToken := os.Getenv("ENVOY_API_TOKEN")
@@ -1204,7 +1204,7 @@ func main() {
 	if webhookCfg.GitHub == nil {
 		configured, err := ghrename.Parse(os.Getenv("ENVOY_GITHUB_REPOSITORY_RENAMES"))
 		if err != nil {
-			log.Fatalf("ENVOY_GITHUB_REPOSITORY_RENAMES: %v", err)
+			fatalListener(fmt.Errorf("ENVOY_GITHUB_REPOSITORY_RENAMES: %w", err))
 		}
 		renames = configured
 	}
@@ -1296,7 +1296,7 @@ func main() {
 	if copiesEnabled {
 		epoch := &ciCopyEpoch{logger: logger}
 		if err := epoch.bind(starting, client.Conn); err != nil {
-			log.Fatalf("open the CI copy stream identity: %v", err)
+			fatalListener(fmt.Errorf("open the CI copy stream identity: %w", err))
 		}
 		client.AddReconnectHook(epoch.bind)
 		openWebhooks(webhookGate, hooks, publisher, ciLane, ciStore, mergeStateObserver, func(ctx context.Context, subject string) (bool, error) {

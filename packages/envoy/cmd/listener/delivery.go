@@ -216,15 +216,12 @@ func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) nats.MsgHandler
 	durable := bus.ListenerDurable(cfg.machineID)
 	return func(msg *nats.Msg) {
 		metadata, _ := msg.Metadata()
+		message := deliveryMessage{data: msg.Data, mode: durableDelivery, subject: msg.Subject, msg: msg, durable: durable, metadata: metadata}
 		if isLegionHandoffSubject(msg.Subject) {
-			if msg.Ack() == nil {
-				eventline.NewDurableAck(durable, msg.Subject, metadata, eventline.AckAck).Write()
-			}
+			message.finalize(false)
 			return
 		}
-		message := deliveryMessage{data: msg.Data, mode: durableDelivery, subject: msg.Subject, msg: msg, durable: durable}
 		if metadata != nil {
-			message.metadata = metadata
 			message.heldForConsumer = cfg.deferredUnplaceable.release(metadata.Sequence.Stream)
 		}
 		if durableLaneRefused(cfg, message) {
@@ -236,7 +233,7 @@ func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) nats.MsgHandler
 			for range skipped {
 				cfg.messagesDelivered.Inc([2]string{"delivery_status", "skipped"})
 			}
-			message.answered(eventline.AckAck, msg.Ack())
+			message.finalize(false)
 			return
 		case durableHoldForConsumer:
 			message.consumerCopy = true
@@ -392,6 +389,9 @@ func listenerDeliveryHandler(cfg listenerDeliveryHandlerConfig) func(deliveryMes
 		}
 		cfg.messagesReceived.Inc([2]string{"source", item.Source}, [2]string{"topic_prefix", metrics.TopicPrefix(item.Topic)})
 		cfg.logger.Info("listener received", slog.String("source", item.Source), slog.String("source_session", item.SourceSession), slog.String("topic", item.Topic), slog.String("event_id", item.EventID), slog.String("payload_summary", item.PayloadSummary))
+		if message.mode == coreDelivery {
+			writeCoreLaneRoleSend(item)
+		}
 		if (message.mode == coreDelivery || strings.HasPrefix(item.Topic, contracts.RoleTopicPrefix)) && endsUnlessConcrete(cfg, message.subject, item) {
 			message.finalize(false)
 			return
@@ -413,6 +413,14 @@ func listenerDeliveryHandler(cfg listenerDeliveryHandlerConfig) func(deliveryMes
 			fanoutDelivery(cfg, message, item)
 		}
 	}
+}
+
+func writeCoreLaneRoleSend(item contracts.Envelope) {
+	lane, isRole := strings.CutPrefix(item.Topic, contracts.RoleTopicPrefix)
+	if !isRole || strings.HasPrefix(item.DedupeKey, roleForwardDedupePrefix) {
+		return
+	}
+	eventline.NewRoleSend(eventline.ViaCoreLane, cmp.Or(store.RoleClaimKeyOf(lane), lane), eventline.CallerCoreUnverified, item.SourceSession).Write()
 }
 
 func endsUnlessConcrete(cfg listenerDeliveryHandlerConfig, subject string, item contracts.Envelope) bool {
@@ -506,10 +514,7 @@ func roleTopicDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessag
 		return
 	}
 	if lane, ok := strings.CutPrefix(item.Topic, contracts.RoleTopicPrefix); ok {
-		role, _ := cfg.registry.ReadRole(lane, roles.Valid)
-		if message.mode == coreDelivery {
-			eventline.NewRoleSend(eventline.ViaCoreLane, cmp.Or(role, lane), eventline.CallerCoreUnverified, item.SourceSession).Write()
-		}
+		cfg.registry.ReadRole(lane, roles.Valid)
 	}
 	if forward, ok := resolveRoleForward(cfg, item, message.subject); ok {
 		cfg.roleForwards.enqueue(forward)

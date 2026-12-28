@@ -15,6 +15,8 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -505,28 +507,32 @@ func TestPrivateRelayUsesRegistrationFromAnotherReplica(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestAPrivateProjectsRoleMessageThatNamesNoProjectItselfReachesOnlyAHolderWithThatProject(t *testing.T) {
-	t.Parallel()
-	const role, sender = "lead-reviewer", "ses_priv_role_sender"
+	const role = "lead-reviewer"
+	eventLines := eventlinetest.Install(t, eventline.Listener, "private-role-messages", time.Hour)
 	with, without := []string{"INFRA", "PRIV"}, []string{"INFRA"}
-	for _, row := range []struct {
+	for index, row := range []struct {
 		name                    string
 		projects                []string
 		subject                 string
 		topic, key              string
 		reaches, withheld, ends bool
+		sentTo                  []string
 	}{
-		{name: "a holder without the project", projects: without, subject: "PRIV." + role, withheld: true},
-		{name: "a holder with the project (control)", projects: with, subject: "PRIV." + role, reaches: true},
-		{name: "a holder without the project, on a literal *", projects: without, subject: "PRIV.*", ends: true},
-		{name: "a holder without the project, on a literal >", projects: without, subject: "PRIV.>", ends: true},
-		{name: "a holder with the project, on a literal *", projects: with, subject: "PRIV.*", ends: true},
+		{name: "a holder without the project", projects: without, subject: "PRIV." + role, withheld: true, sentTo: []string{role}},
+		{name: "a holder with the project (control)", projects: with, subject: "PRIV." + role, reaches: true, sentTo: []string{role}},
+		{name: "a holder without the project, on a literal *", projects: without, subject: "PRIV.*", ends: true, sentTo: []string{role}},
+		{name: "a holder without the project, on a literal >", projects: without, subject: "PRIV.>", ends: true, sentTo: []string{role}},
+		{name: "a holder with the project, on a literal *", projects: with, subject: "PRIV.*", ends: true, sentTo: []string{role}},
+		{name: "a literal * that the message's topic repeats", projects: with, subject: "PRIV.*", topic: contracts.RoleTopicPrefix + "PRIV.*", ends: true, sentTo: []string{"PRIV.*"}},
 		{name: "a literal * under the holder's own agent topic", projects: without, subject: "PRIV.*", topic: contracts.LegacyAgentSubject(privIntruder), ends: true},
 		{name: "a literal > under an event's topic", projects: without, subject: "PRIV.>", topic: privEvent, ends: true},
 		{name: "a literal * under a forward's dedupe key", projects: without, subject: "PRIV.*", key: roleForwardDedupePrefix + "forged", ends: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
+			sender := fmt.Sprintf("ses_priv_role_sender_%d", index)
 			rig := newPrivateRig(t)
 			token := rig.personToken(privIntruder, row.projects...)
 			standIn := startSessionStandIn(t, rig.url, privIntruder, answerDone)
@@ -575,6 +581,15 @@ func TestAPrivateProjectsRoleMessageThatNamesNoProjectItselfReachesOnlyAHolderWi
 				"source": item.Source, "source_session": sender, "subject": contracts.RoleTopicPrefix + row.subject}), skipped()-before
 			if wantLines := map[bool]int{true: 1}[row.ends]; len(lines) != wantLines || ended != int64(wantLines) {
 				t.Errorf("the lane wrote %d lines of an ended message and counted %d, want %d", len(lines), ended, wantLines)
+			}
+			var sentTo []string
+			for _, entry := range eventLines.Entries(t) {
+				if entry["event"] == "envoy.role_send" && entry["path"] == "core_lane" && entry["caller"] == sender {
+					sentTo = append(sentTo, fmt.Sprint(entry["role"]))
+				}
+			}
+			if wantSends := append(slices.Clone(row.sentTo), role); !slices.Equal(sentTo, wantSends) {
+				t.Errorf("the lane's envoy.role_send lines name the roles %v, want %v", sentTo, wantSends)
 			}
 		})
 	}

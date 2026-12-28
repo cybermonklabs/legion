@@ -160,8 +160,6 @@ func (o *deliveryOutcomes) done(d countedDelivery) { o.one(d, eventline.Delivery
 
 func (o *deliveryOutcomes) nak(d countedDelivery) { o.one(d, eventline.DeliveryNak) }
 
-func (o *deliveryOutcomes) nakOf(session string) { o.many(session, 1, eventline.DeliveryNak) }
-
 func (o *deliveryOutcomes) refused(d countedDelivery, reason string) {
 	o.one(d, eventline.DeliveryRefused)
 	if o != nil {

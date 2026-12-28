@@ -15,6 +15,9 @@ body: |-
   the acknowledgement of a message it will never apply (parked as poison or undecodable, or refused
   for its subject), and `ack` for every other acknowledgement (of a message applied, parked for a
   missing handler, which a later build replays, or refused as a duplicate, and of a held message).
+  The listener writes it on `listener-ci-repairs` by the same rule: `give_up` for a repair answer
+  that does not decode or that a record's bounds refused, `nak` where the record's write failed,
+  and `ack` for every other.
   Each line is one JSON object in Cloud Logging's form and carries the process's stamp: `program`,
   `replica`, `lifetime_id`, `lifetime_start` and `line`, the next number of a sequence every line
   of the process takes. Every 60 seconds each program writes an `envoy.mark` line with the last

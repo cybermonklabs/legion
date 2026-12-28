@@ -28,6 +28,16 @@ CREATE OR REPLACE TEMP MACRO subject_matches(subject, filter) AS
         )
     );
 
+-- A session's own subjects, as bus.SessionOwnSubjects lists them. A consumer whose filter on a
+-- followed topic holds one of them has no filter of its own for it.
+CREATE OR REPLACE TEMP MACRO is_own_subject(subject, session) AS
+    subject_matches(subject, 'notifications.agent.' || session)
+    OR subject_matches(subject, 'notifications.agent.*.' || session)
+    OR subject_matches(subject, 'notifications.dispatch.agent.*.' || session)
+    OR subject_matches(subject, 'notifications.github._._.merge_state.' || session || '.>')
+    OR subject_matches(subject, 'notifications.envoy.brokerwake.' || session)
+    OR subject_matches(subject, 'notifications.envoy.notice.*.' || session);
+
 WITH
 window_bounds AS (
     SELECT
@@ -95,18 +105,17 @@ furthest AS (
 ),
 
 matched AS (
-    SELECT
+    SELECT DISTINCT
         s.seq,
+        s.subject,
         c.name,
         c.session,
-        c.logical,
-        bool_or(f.filter IN ('notifications.agent.' || c.session, 'notifications.agent.*.' || c.session)) AS by_own_agent_subject
+        c.logical
     FROM stored s
     JOIN consumers c
         ON date_trunc('minute', c.read_time) = date_trunc('minute', s.time) AND c.created <= s.time,
         unnest(CASE WHEN len(c.filters) = 0 THEN ['>'] ELSE c.filters END) AS f(filter)
     WHERE subject_matches(s.subject, f.filter)
-    GROUP BY s.seq, c.name, c.session, c.logical
 ),
 
 judged AS (
@@ -117,7 +126,7 @@ judged AS (
         m.logical,
         CASE
             WHEN m.name LIKE 'keep-to-max-age-g%' THEN 'retention_durable'
-            WHEN m.session IS NOT NULL AND m.by_own_agent_subject AND m.seq IN (
+            WHEN is_own_subject(m.subject, m.session) AND m.seq IN (
                 SELECT seq FROM line_recipients WHERE recipient_kind = 'role'
             ) THEN 'role_holder'
             WHEN m.session IS NULL AND f.delivered < m.seq THEN 'never_delivered'
