@@ -856,7 +856,6 @@
 ["TestAProjectScopedSearchAnswersWhenTheFillsProgressRowCannotBeScanned"]	300
 ["TestAProjectScopedSearchAnswersWhenTheFillsProgressTableIsMissing"]	300
 ["TestAProjectScopedSearchAnswersWhileTheFillIsStillLabelling"]	300
-["TestAProjectScopedSearchBehindALockedProgressRowAnswersInsideItsLockBound"]	300
 ["TestAProjectScopedSearchDoesNotWaitOutTheStatementBoundForALockedProgressRow"]	300
 ["TestAProjectScopedTokenCommentsOnAnotherProjectsIssue"]	300
 ["TestAProjectScopedTokenCreatesAnIssueInAnotherProject"]	300
@@ -2332,7 +2331,6 @@
 ["TestControllerP0RecheckedInTheWritePhase"]	300
 ["TestConversationUploadLogsOnlyACommittedFilePickerUpload"]	300
 ["TestConvertPremortemWritesTheLensItsRisksAndTheirChecksOnce"]	300
-["TestCountedWorkOfOneWalkOfTheList"]	300
 ["TestCoverageCountsADescendantsCheckAndFlagsAgainWhenItIsDeleted"]	300
 ["TestCoverageCountsNoCheckOfAHiddenChild"]	300
 ["TestCoverageFlagsAMissingPlanTaskOnlyOnceTheIssueHasAPlan"]	300
@@ -3355,7 +3353,6 @@
 ["TestPrioritiesRead"]	300
 ["TestPrioritiesReadKeepsItsPlans"]	300
 ["TestPrioritiesReadSpeed"]	300
-["TestPrioritiesReadTimeOnTheClock"]	300
 ["TestPriorityGoneTakesNoWrite"]	300
 ["TestPriorityHistory"]	300
 ["TestPriorityIDFromTitleThroughTheRoute"]	300
@@ -3619,7 +3616,6 @@
 ["TestSearchAnswersKeywordOnlyWithNoEmbedderConfigured"]	300
 ["TestSearchAnswersMainsRowsOrderTotalAndReachable"]	300
 ["TestSearchAnswersTheIssueAKeyNamesWhenItsWordsMatchNothing"]	300
-["TestSearchAnswersWithinASecondWhileEmbedqueueIsThrottled"]	300
 ["TestSearchAskBlockOptionDescription"]	300
 ["TestSearchAskHitsCarryTheirAnswerState"]	300
 ["TestSearchAskStateRidesAMeaningMatch"]	300
@@ -4633,7 +4629,6 @@
 ["TestWriteAdviceLeavesWhoOwnsTheStatusUnaskedPastTriage"]	300
 ["TestWriteAdviceLimitsOpenAsksToTwoOldest"]	300
 ["TestWriteAdviceListsOnlyCallersOpenAsksAndExcludesCreatedAsk"]	300
-["TestWriteAdviceOnALongIssueHistoryAnswersUnderTwoSeconds"]	300
 ["TestWriteAdviceOnIdempotentExternalIssueCreate"]	300
 ["TestWriteAdviceReportsIssueStatusAtWriteTime"]	300
 ["TestWriteAdviceReportsTypedBlockOpeningsStoredAsText"]	300

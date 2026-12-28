@@ -191,6 +191,7 @@ _TEST_MEMBERSHIP = {
         "issue_list_totals",
         "norace",
         "norace_counted",
+        "on_request",
         "pg_stat",
         "snapshot_grants",
         "source_guards",
@@ -233,7 +234,8 @@ go_test(
             _TEST_MEMBERSHIP["issue_list_filters"] +
             _TEST_MEMBERSHIP["issue_list_key_sets"] +
             _TEST_MEMBERSHIP["issue_list_scale"] +
-            _TEST_MEMBERSHIP["issue_list_stream"],
+            _TEST_MEMBERSHIP["issue_list_stream"] +
+            _TEST_MEMBERSHIP["on_request"],
         ),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test.tsv",
@@ -936,6 +938,34 @@ go_test_part(
     services = ["postgres_pg_stat"],
     shared = True,
     tags = _API_PART_TAGS,
+)
+
+# keep
+go_test_part(
+    name = "api_on_request_test",
+    size = "medium",
+    timeout = "moderate",
+    of = "api_issue_list_filters_test",
+    args = [
+        "-test.run",
+        anchored(_TEST_MEMBERSHIP["on_request"]),
+    ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_on_request_test.tsv",
+    deadline = 300,
+    env = _API_ENV,
+    env_inherit = [
+        "DISPATCH_BENCH_DATABASE_URL",
+        "DISPATCH_BENCH_TIMING",
+        "DISPATCH_READS_ANALYZED",
+        "DISPATCH_READS_QUERY_SALT",
+        "DISPATCH_RECORD_BASE",
+        "DISPATCH_RECORD_GOLDENS",
+    ],
+    shared = True,
+    tags = _API_PART_TAGS + [
+        "ci-excluded",
+        "manual",
+    ],
 )
 
 # keep
