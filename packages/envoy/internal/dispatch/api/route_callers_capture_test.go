@@ -1,9 +1,10 @@
+//go:build testhooks
+
 package api
 
 import (
 	"bytes"
 	"cmp"
-	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -24,10 +25,8 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var captureCallerAnswers = flag.Bool("capture-caller-answers", false,
@@ -54,22 +53,6 @@ var callerUnkeyedMounts = []string{"POST /api/v1/comments/{id}/reply", "POST /ap
 var callerIssueCreateMounts = []string{"POST /api/v1/issues", "POST /api/v2/issues"}
 
 var callerPersonDecisionMounts = []string{"POST /api/v1/asks/{id}/answer", "POST /api/v1/asks/{id}/decline", "PUT /api/v1/asks/{id}/asked-of"}
-
-var callerDaemonMounts = []string{
-	"PUT /api/v1/issues/{key}/attestations/{generation}/{task}/{attester}/{place}",
-	"PUT /api/v1/issues/{key}/plans/{id}",
-	"PUT /api/v1/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}",
-	"PUT /api/v1/issues/{key}/role-holders",
-	"PUT /api/v1/issues/{key}/steps/{id}/experiment",
-	"PUT /api/v1/issues/{key}/steps/{id}/rating",
-	"PUT /api/v2/issues/{key}/attestations/{generation}/{task}/{attester}/{place}",
-	"PUT /api/v2/issues/{key}/plans/{id}",
-	"PUT /api/v2/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}",
-	"PUT /api/v2/issues/{key}/role-holder-session-set",
-	"PUT /api/v2/issues/{key}/role-holder-set",
-	"PUT /api/v2/issues/{key}/steps/{id}/experiment",
-	"PUT /api/v2/issues/{key}/steps/{id}/rating",
-}
 
 type callerSend struct {
 	method, target string
@@ -342,15 +325,6 @@ func callerNarrowed(t *testing.T, w *callerWorld, kind string) ciphertoken.Intro
 	return answer
 }
 
-type callerMount struct {
-	method, pattern string
-	route           apiRoute
-	socket          bool
-	hook            bool
-}
-
-func (mount callerMount) name() string { return mount.method + " " + mount.pattern }
-
 func (mount callerMount) writes() bool {
 	return !mount.socket && (mount.method != http.MethodGet || mount.route.Read.Writes != readWritesNothing)
 }
@@ -395,45 +369,6 @@ func (mount callerMount) pathValues(target string) map[string]string {
 		}
 	}
 	return named
-}
-
-type callerDocumentService struct{ docs.API }
-
-func (callerDocumentService) ServeHTTP(http.ResponseWriter, *http.Request) {}
-func (callerDocumentService) RefuseHiddenDocument(http.ResponseWriter)     {}
-
-var (
-	_ documentSocket = (*docs.Service)(nil)
-	_ documentSocket = callerDocumentService{}
-)
-
-func callerMounts(t *testing.T) []callerMount {
-	t.Helper()
-	lifetime, end := context.WithCancel(context.Background())
-	defer end()
-	mux := &routing.RecordingMux{}
-	served := register(mux, lifetime, Deps{Docs: callerDocumentService{}})
-	deployed := map[string]bool{}
-	for _, route := range served.routes() {
-		deployed[route.Method+" "+route.Pattern] = true
-	}
-	var mounts []callerMount
-	for _, route := range readOnlyTable() {
-		mount := callerMount{method: route.Method, pattern: route.Pattern, route: route}
-		mount.hook = !deployed[mount.name()]
-		mounts = append(mounts, mount)
-	}
-	for _, mounted := range mux.Mounts {
-		if deployed[mounted.Pattern] {
-			continue
-		}
-		method, path, _ := strings.Cut(mounted.Pattern, " ")
-		mounts = append(mounts, callerMount{method: method, pattern: path, socket: true})
-	}
-	if sockets := len(mounts) - len(readOnlyTable()); sockets != 2 {
-		t.Fatalf("register mounted %d mounts beside the route table's rows, want the two sockets: %v", sockets, mux.Mounts)
-	}
-	return mounts
 }
 
 type callerRuleCheck struct {

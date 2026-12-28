@@ -67,9 +67,7 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 		return fmt.Errorf("open database: %w", err)
 	}
 	defer database.Pool.Close()
-	if boot.MigrateTestRetryBudget != 0 {
-		database.SetLockingRetryBudgetForTest(boot.MigrateTestRetryBudget)
-	}
+	applyMigrateRetryBudget(database, boot)
 	if err := database.Migrate(ctx); err != nil {
 		return fmt.Errorf("migrate database: %w", explainMigrateError(err))
 	}

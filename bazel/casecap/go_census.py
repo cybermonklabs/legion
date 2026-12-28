@@ -1,6 +1,6 @@
 import re
 
-from bazel_patterns import bazel_args, flag_value, path_of, values
+from bazel_patterns import bazel_args, built_gotags, flag_value, path_of, values
 from casecap.graph import env_of
 
 
@@ -77,7 +77,7 @@ def go_request(graph, label, chain, architecture):
     return {
         "Label": label,
         "Files": list(dict.fromkeys(map(path_of, go_inputs(graph, executable)))),
-        "Tags": list(graph.values(executable, "gotags")),
+        "Tags": list(built_gotags(graph.values(executable, "gotags"))),
         "Arch": architecture,
         "Run": flag_value(args, "-test.run") or "",
         "Skip": flag_value(args, "-test.skip") or "",
