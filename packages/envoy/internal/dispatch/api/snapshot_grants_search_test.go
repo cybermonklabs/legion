@@ -340,7 +340,8 @@ func TestARelatedAskCarriesTheStateOfTheSnapshotThatFoundIt(t *testing.T) {
 		"Which zeppelin hangar holds the airships?", "North", "South")
 	var actErr error
 	hook.act = func() {
-		answered := rig.asPerson(t, http.MethodPost, "/api/v1/asks/"+ask+"/answer", map[string]any{"text": "The north one."})
+		answered := rig.asPerson(t, http.MethodPost, "/api/v1/asks/"+ask+"/answer",
+			map[string]any{"text": "The north one.", "expected_edited_at": nil})
 		if answered.Code != http.StatusOK {
 			actErr = fmt.Errorf("answer the ask: %d %s", answered.Code, answered.Body.String())
 			return

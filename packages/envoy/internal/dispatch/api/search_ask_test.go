@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -128,6 +129,19 @@ func answerSearchAsk(t testing.TB, handler http.Handler, askID string, body map[
 	return *answered.Answer
 }
 
+// retractSearchAsk resolves an ask as the removal of its block from its document does, which leaves
+// an answered ask its answers.
+func retractSearchAsk(t *testing.T, database *store.Store, id string) {
+	t.Helper()
+	retraction := model.AskResolution{
+		Kind: "retracted", Reason: "removed from the document in version 3",
+		Actor: model.Actor{Kind: "system", ID: "document-settlement"}, At: time.Now().UTC(),
+	}
+	retracted := asks.Recorded(asks.StateResolved, nil, &retraction)
+	retracted.Who, retracted.At, retracted.Event = retraction.Actor, retraction.At, graphstore.NoEvent
+	settleAskAsTheCatchUp(t, database, id, retracted)
+}
+
 // If this test fails because it is brittle, delete it.
 func TestSearchAskHitsCarryTheirAnswerState(t *testing.T) {
 	t.Parallel()
@@ -169,13 +183,7 @@ func TestSearchAskHitsCarryTheirAnswerState(t *testing.T) {
 	legacyAnswer := answerSearchAsk(t, handler, legacy, map[string]any{
 		"selected": []string{"Silver"}, "text": "Silver, thinly.",
 	})
-	retraction := model.AskResolution{
-		Kind: "retracted", Reason: "removed from the document in version 3",
-		Actor: model.Actor{Kind: "system", ID: "document-settlement"}, At: time.Now().UTC(),
-	}
-	retracted := asks.Recorded(asks.StateResolved, nil, &retraction)
-	retracted.Who, retracted.At, retracted.Event = retraction.Actor, retraction.At, graphstore.NoEvent
-	settleAskAsTheCatchUp(t, database, legacy, retracted)
+	retractSearchAsk(t, database, legacy)
 
 	open := createSearchAsk(t, handler, issue.Key, "Wind the orrery weekly?", "Yes", "No")
 
@@ -283,8 +291,7 @@ func TestAPageWithAResolvedAskReadsOnOneConnection(t *testing.T) {
 	w := newSearchAtCutWorld(t, "ONEASK", "Orrery restoration", "Gear notes.")
 	id := createSearchAsk(t, w.handler, w.issue, "Which orrery metal?", "Brass")
 	answerSearchAsk(t, w.handler, id, map[string]any{"text": "Keep the brass."})
-	asOfWrite(t, w.handler, http.MethodPost, "/api/v1/asks/"+id+"/resolve",
-		map[string]any{"kind": "resolved", "reason": "The metal is settled."}, "alice")
+	retractSearchAsk(t, w.database, id)
 	cut := w.cut(t)
 	single := storetest.SingleConnection(t, w.database)
 	for _, row := range []struct {
