@@ -246,11 +246,13 @@ def live_proofs():
         name = "owner_source_archive",
         archive = "@dispatch_owner_source//:source.tar",
         recipe = owner_recipe,
+        tags = ["manual"],
     )
     dispatch_release_archive(
         name = "owner_node_modules_archive",
         archive = "@dispatch_owner_source//:node_modules.tar",
         recipe = owner_recipe,
+        tags = ["manual"],
     )
     owner_archive = ":owner_source_archive"
     owner_install = ":owner_node_modules_archive"
