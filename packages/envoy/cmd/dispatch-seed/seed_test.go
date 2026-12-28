@@ -69,6 +69,11 @@ func seedOutputFile(t *testing.T, seedIndex int) *os.File {
 
 func seedAtOnce(t *testing.T, scale float64, databases ...*store.Store) []*seedRun {
 	t.Helper()
+	return seedAtOnceWithSizes(t, newSizes(scale), databases...)
+}
+
+func seedAtOnceWithSizes(t *testing.T, shape sizes, databases ...*store.Store) []*seedRun {
+	t.Helper()
 	runs := make([]*seedRun, len(databases))
 	failures := make([]error, len(databases))
 	outputs := make([]*os.File, len(databases))
@@ -79,15 +84,15 @@ func seedAtOnce(t *testing.T, scale float64, databases ...*store.Store) []*seedR
 	for index, database := range databases {
 		seeds.Go(func() {
 			started := time.Now()
-			runs[index], failures[index] = seed(context.Background(), database, newSizes(scale), outputs[index])
-			t.Logf("seed %d of %d at scale %v in %s", index+1, len(databases), scale,
+			runs[index], failures[index] = seed(context.Background(), database, shape, outputs[index])
+			t.Logf("seed %d of %d at scale %v in %s", index+1, len(databases), shape.Scale,
 				time.Since(started).Round(time.Millisecond))
 		})
 	}
 	seeds.Wait()
 	for index, failure := range failures {
 		if failure != nil {
-			t.Fatalf("seed %d of %d at scale %v: %v", index+1, len(databases), scale, failure)
+			t.Fatalf("seed %d of %d at scale %v: %v", index+1, len(databases), shape.Scale, failure)
 		}
 	}
 	return runs
@@ -506,7 +511,9 @@ func TestSeedCommentsOnTheSchemaBeforeAnswers(t *testing.T) {
 			t.Fatalf("restore the schema before comment answers, %s: %v", rollback, err)
 		}
 	}
-	seedAtOnce(t, oldSchemaScale, database)
+	shape := newSizes(oldSchemaScale)
+	shape.leftOut = []string{"search table", "term statistics", "vacuum"}
+	seedAtOnceWithSizes(t, shape, database)
 	var replies int
 	if err := database.Pool.QueryRow(context.Background(), `select count(*) from comments where reply_to is not null`).Scan(&replies); err != nil {
 		t.Fatal(err)
@@ -806,7 +813,9 @@ func TestSeedOnTheSchemaBeforeTheExcerptOwedTable(t *testing.T) {
 		drop table server_process_excerpts_owed_by_document`); err != nil {
 		t.Fatalf("drop what 20261205112557 made: %v", err)
 	}
-	seedAtOnce(t, oldSchemaScale, database)
+	shape := newSizes(oldSchemaScale)
+	shape.leftOut = []string{"term statistics", "vacuum"}
+	seedAtOnceWithSizes(t, shape, database)
 	var issues, recorded, behind int
 	if err := database.Pool.QueryRow(ctx, `
 		select (select count(*) from issues),

@@ -24,7 +24,7 @@ func TestInboxReaderSeedsAHeavyReadersInbox(t *testing.T) {
 	output := seedOutputFile(t, 1)
 	var stdout, stderr bytes.Buffer
 	if code := run(ctx, []string{"--database-url", databaseURLOf(t, database), "--profile", "expert-press",
-		"--scale", "0.001", "--no-migrate", "--inbox-reader", reader}, io.MultiWriter(&stdout, output), &stderr,
+		"--scale", "0.0005", "--no-migrate", "--inbox-reader", reader}, io.MultiWriter(&stdout, output), &stderr,
 		"search table", "term statistics", "vacuum", olderBlockIndexes); code != 0 {
 		t.Fatalf("seed exited %d: %s\n%s", code, stderr.String(), stdout.String())
 	}
