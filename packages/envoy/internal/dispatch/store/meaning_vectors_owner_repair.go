@@ -17,17 +17,24 @@ const meaningVectorOwnerRepairWindows = 100
 
 const meaningVectorOwnerRepairStatementBound = 5 * time.Second
 
-var meaningVectorOwnerRepairBounds = fmt.Sprintf(`set local lock_timeout = '100ms'; set local statement_timeout = '%dms'`,
-	meaningVectorOwnerRepairStatementBound.Milliseconds())
+var meaningVectorOwnerRepairBounds = meaningVectorOwnerRepairBoundsOf(meaningVectorOwnerRepairStatementBound)
+
+func meaningVectorOwnerRepairBoundsOf(statement time.Duration) string {
+	return fmt.Sprintf(`set local lock_timeout = '100ms'; set local statement_timeout = '%dms'`, statement.Milliseconds())
+}
 
 var ErrMeaningVectorOwnerRepairStatisticsUnavailable = errors.New("meaning vector owner repair transaction statistics unavailable")
 
 func RepairMeaningVectorOwners(ctx context.Context, pool *Pool, limit int) (int, error) {
+	return repairMeaningVectorOwnersWithin(ctx, pool, limit, meaningVectorOwnerRepairStatementBound)
+}
+
+func repairMeaningVectorOwnersWithin(ctx context.Context, pool *Pool, limit int, statement time.Duration) (int, error) {
 	if limit <= 0 {
 		return 0, nil
 	}
 	limit = min(limit, MeaningVectorOwnerRepairBatch)
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 2*statement)
 	defer cancel()
 
 	if err := observeMeaningVectorOwnerRepairs(ctx, pool, limit); err != nil {
@@ -36,10 +43,10 @@ func RepairMeaningVectorOwners(ctx context.Context, pool *Pool, limit int) (int,
 	var skipped []int64
 	repaired := 0
 	for repaired+len(skipped) < limit {
-		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < meaningVectorOwnerRepairStatementBound {
+		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < statement {
 			break
 		}
-		done, blockedID, err := repairOneMeaningVectorOwner(ctx, pool, skipped)
+		done, blockedID, err := repairOneMeaningVectorOwner(ctx, pool, statement, skipped)
 		if err != nil {
 			return repaired, err
 		}
@@ -55,13 +62,13 @@ func RepairMeaningVectorOwners(ctx context.Context, pool *Pool, limit int) (int,
 	return repaired, nil
 }
 
-func repairOneMeaningVectorOwner(ctx context.Context, pool *Pool, skipped []int64) (done bool, blockedID int64, err error) {
+func repairOneMeaningVectorOwner(ctx context.Context, pool *Pool, statement time.Duration, skipped []int64) (done bool, blockedID int64, err error) {
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return false, 0, fmt.Errorf("begin meaning vector owner repair: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, meaningVectorOwnerRepairBounds); err != nil {
+	if _, err := tx.Exec(ctx, meaningVectorOwnerRepairBoundsOf(statement)); err != nil {
 		return false, 0, fmt.Errorf("bound meaning vector owner repair: %w", err)
 	}
 	var tracking bool
@@ -111,11 +118,11 @@ func repairOneMeaningVectorOwner(ctx context.Context, pool *Pool, skipped []int6
 		if ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 			return false, id, nil
 		}
-		return skipFailedMeaningVectorRepair(ctx, id, kind, owner, overdue, err)
+		return skipFailedMeaningVectorRepair(ctx, pool, tx, id, kind, owner, overdue, err)
 	}
 	var finished bool
 	if err := tx.QueryRow(ctx, `select public.meaning_vectors_owner_copied($1, $2)`, kind, owner).Scan(&finished); err != nil {
-		return skipFailedMeaningVectorRepair(ctx, id, kind, owner, overdue, err)
+		return skipFailedMeaningVectorRepair(ctx, pool, tx, id, kind, owner, overdue, err)
 	}
 	step := `update public.meaning_vectors_owner_repairs set order_at = clock_timestamp() where id = $1`
 	if finished {
@@ -167,7 +174,7 @@ const meaningVectorRepairFailedLine = "dispatch: a meaning vector owner repair f
 var meaningVectorRepairFailingLine = fmt.Sprintf("dispatch: a meaning vector owner repair queued over %d minutes ago still fails; its owner's windows stay uncopied, and its project's meaning arms do not find them, until it succeeds",
 	int(MeaningVectorRepairStallBound/time.Minute))
 
-func skipFailedMeaningVectorRepair(ctx context.Context, id int64, kind, owner string, overdue bool, err error) (bool, int64, error) {
+func skipFailedMeaningVectorRepair(ctx context.Context, pool *Pool, tx pgx.Tx, id int64, kind, owner string, overdue bool, err error) (bool, int64, error) {
 	if ctx.Err() != nil {
 		return false, 0, fmt.Errorf("repair meaning vector owner %s/%s: %w", kind, owner, err)
 	}
@@ -176,7 +183,24 @@ func skipFailedMeaningVectorRepair(ctx context.Context, id int64, kind, owner st
 		line, log = meaningVectorRepairFailingLine, slog.Warn
 	}
 	log(line, "repair", id, "kind", kind, "owner", owner, "error", err)
+	if err := tx.Rollback(ctx); err != nil {
+		return false, 0, fmt.Errorf("roll back failed meaning vector owner repair %d: %w", id, err)
+	}
+	if err := moveMeaningVectorRepairBehind(ctx, pool, id); err != nil {
+		return false, 0, fmt.Errorf("move failed meaning vector owner repair %d behind the queue: %w", id, err)
+	}
 	return false, id, nil
+}
+
+func moveMeaningVectorRepairBehind(ctx context.Context, pool *Pool, id int64) error {
+	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, meaningVectorOwnerRepairBounds); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `update public.meaning_vectors_owner_repairs set order_at = clock_timestamp()
+			where id = (select id from public.meaning_vectors_owner_repairs where id = $1 for update skip locked)`, id)
+		return err
+	})
 }
 
 func warnStalledMeaningVectorRepair(ctx context.Context, tx pgx.Tx, oldest *time.Time, pid *int32, preparedGID *string) error {

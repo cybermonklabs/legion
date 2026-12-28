@@ -26,7 +26,7 @@ const (
 // Each owner lock that waits, the machine-login approvals' lock, a write phase's lock wait
 // (WriteBatch.QueueLockWait), the search items lock, the BM25 counts fill's row lock, the
 // snippet cache's publication lock, a pending GitHub link's row lock,
-// the stale meaning vector sweep's progress row and owner locks, and a meaning graph build's
+// the stale meaning vector sweep's progress row, and a meaning graph build's
 // session lock wait for their holder past the role's default statement_timeout and give their
 // transaction back the bound in force before (lockOwnersAt, ExecLockWait): the owner's writer - a
 // block-index pass over a large document among them - holds its lock through its whole
@@ -83,9 +83,6 @@ func TestTheOwnerLocksWaitPastTheRolesDefault(t *testing.T) {
 	bm25FillRows := func(ctx context.Context, tx pgx.Tx) error {
 		return lockBM25CountsFillRows(ctx, tx, []string{"message"}, []string{"lock-wait"})
 	}
-	staleSweepOwners := func(ctx context.Context, tx pgx.Tx) error {
-		return lockStaleSweepOwners(ctx, tx, []string{"issue"}, []string{"FLT-1"})
-	}
 	graphBuildsHeld := func(ctx context.Context, tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, MeaningGraphBuildsKey)
 		return err
@@ -119,7 +116,6 @@ func TestTheOwnerLocksWaitPastTheRolesDefault(t *testing.T) {
 		{name: "the snippet cache's publication (lockSnippetCachePublication)", hold: lockSnippetCachePublication, wait: lockSnippetCachePublication},
 		{name: "a pending GitHub link's row (lockPendingLink)", hold: pendingLink, wait: pendingLink},
 		{name: "the stale meaning vector sweep's progress row (lockStaleSweepProgress)", hold: lockStaleSweepProgress, wait: lockStaleSweepProgress},
-		{name: "the stale meaning vector sweep's owners (lockStaleSweepOwners)", hold: staleSweepOwners, wait: staleSweepOwners},
 		{name: "a meaning graph build's session lock (readyMeaningGraphBuildSession)", hold: graphBuildsHeld, wait: graphBuildSession},
 	} {
 		t.Run(row.name, func(t *testing.T) {

@@ -568,7 +568,7 @@ func (set SearchIndexSet) Has(name string) bool {
 // MissingSearchIndexes reads, in one statement of the catalog, which of searchIndexesOfThePresent
 // are not on search_items valid, ready and live, which is when a search of the present can read
 // them: none where every one is built (the zero set), and every one where search_items is not
-// there. A search of the present reads around the ones it answers (api's searchIndexesMissing). It
+// there. A search of the present reads the same set (SearchRead) and reads around its indexes. It
 // leaves out the filtered count pass's indexes, which no search of the present reads, so a missing
 // one marks no search indexes_building (FilteredPassIndexesCurrentSQL).
 func (s *Store) MissingSearchIndexes(ctx context.Context) (SearchIndexSet, error) {
