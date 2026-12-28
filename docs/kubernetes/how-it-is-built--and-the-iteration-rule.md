@@ -37,7 +37,8 @@ The versions in the selected `bazel/images/worker_notice_sources.bzl` and `.omp-
 If the Dockerfile uses the named notice context, the action stages it from the selected checkout with Bazel's repository cache.
 For a test image, the action verifies the selected checkout's Bazel pin against the official release if it differs from the workflow's pin.
 A self-contained Dockerfile collects its notice sources during its build.
-For tools listed in `bazel/images/worker_notice_sources.bzl`, update the notice version and any changed source digests when the Dockerfile pin changes. The image build rejects a version that differs from the notice sources.
+For tools listed in `bazel/images/worker_notice_sources.bzl`, update the notice version and any changed source digests when the Dockerfile pin changes.
+The image build rejects a version that differs from the notice sources.
 The protected job in `worker-image.yaml` runs after Pi Envoy and Pi Legion publication and any required Claude Envoy content scan.
 For a new worker image, it verifies the local archive's digest and attests that digest before tagging.
 Claude Envoy or Codex Envoy publication failures do not stop the worker.

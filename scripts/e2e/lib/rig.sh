@@ -63,7 +63,6 @@ until_true() {
       return 1
     }
   fi
-  if [ -n "${until_true_deadline:-}" ]; then limit=$((until_true_deadline - SECONDS)); fi
   note "waiting up to ${limit}s for $what"
   while :; do
     if ((SECONDS - began >= limit)); then
