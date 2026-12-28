@@ -2,7 +2,10 @@
 package main
 
 import (
+	"context"
 	"log/slog"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -10,6 +13,9 @@ import (
 )
 
 func (startup *startupState) openOutboxPools() *store.Pool {
+	if !startup.runner.allows(jobOutboxPublisher) {
+		return nil
+	}
 	database := startup.database
 	if err := database.Pool.OpenRelay(); err != nil {
 		slog.Error("dispatch: open the delivery relay's pool", "error", err)
@@ -24,8 +30,11 @@ func (startup *startupState) openOutboxPools() *store.Pool {
 }
 
 func (startup *startupState) startOutbox(outboxPool *store.Pool) {
-	ctx, natsClient, database := startup.ctx, startup.natsClient, startup.database
-	broker, met := startup.broker, startup.met
+	if outboxPool == nil {
+		return
+	}
+	ctx, replyPath, database := startup.ctx, startup.replyPath, startup.database
+	broker, met, runner := startup.broker, startup.met, &startup.runner
 	outboxPublishFailures := met.NewCounter(
 		"envoy_dispatch_outbox_publish_failures_total",
 		"Destinations of an outbox publish attempt that were not reached, by reason: denied (the server refused the send under the connection's own publish permissions), refused (NATS refuses it however often it is retried), holder (a fallback copy whose role forward its holder's resolution held pending, with nothing sent), unanswered (NATS took the forward and the stream did not acknowledge the copy it stored, which is the whole of a forward's answer) or failed (every other failure)",
@@ -34,33 +43,41 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 		"envoy_dispatch_outbox_role_forwards_held_total",
 		"Role forwards of an event or an expired copy that the holder's resolution held pending with nothing sent, by the holder's state: unresponsive (the holder is past the live window), undated (nothing dates the holder) or unresolved (the role claim or the holder's session could not be read)",
 	)
-	deps := startup.roleHolderDeps(&store.Store{Pool: outboxPool})
-	deps.Broker, deps.Listen = broker, database.Pool.Listener
+	outboxWindows := met.NewCounter(
+		"envoy_dispatch_outbox_windows_total",
+		"Runs of one lane's topic publishes the outbox handed to a JetStream fast batch, by outcome: batch (the batch covered the run whole), stopped (the batch stopped or went unanswered part-way, some of it sent) or one_at_a_time (none of it sent: the stream or its server takes no fast batch, or a refusal came before the first send)",
+	)
+	deps := outbox.Deps{Store: &store.Store{Pool: outboxPool}, Broker: broker}
+	deps.Listen = func(ctx context.Context) (*pgx.Conn, error) {
+		return database.Pool.Dedicated(ctx, store.OutboxListenerApplicationName)
+	}
 	deps.Intents, deps.IntentStore = startup.background.RelayIntent, database
-	if natsClient != nil {
-		deps.Publisher = natsClient
-		deps.KeptLanes = natsClient
+	if replyPath != nil {
+		holders := roles.NewBuckets(replyPath, startup.boot.RoleHolderWindows)
+		deps.Publisher, deps.KeptLanes, deps.LaneWindow = replyPath, replyPath, startup.outboxLaneWindow
+		deps.RoleClaims, deps.Sessions = holders, holders
+		deps.WatchControllerClaims = func(ctx context.Context, wake func(project string)) error {
+			return roles.WatchControllerClaims(ctx, startup.natsClient, wake)
+		}
 		deps.PostIssueMessage = startup.background.PostSystemMessage
 		deps.PublishFailures = outboxPublishFailures
 		deps.RoleForwardsHeld = outboxRoleForwardsHeld
 		deps.Metrics = met
+		deps.Windows = outboxWindows
 	}
 	running := outbox.New(deps)
-	if natsClient != nil {
+	if replyPath != nil {
 		startup.outboxPublisher = running
 	}
-	stopped := make(chan struct{})
-	startup.outboxStopped = stopped
 	serving := startup.serving
-	go func() {
-		defer close(stopped)
+	startup.outboxStopped = runner.startTrackedJob(jobOutboxPublisher, func() {
 		select {
 		case <-ctx.Done():
 			return
 		case <-serving:
 		}
 		running.Run(ctx)
-	}()
+	})
 }
 
 func (startup *startupState) roleHolderDeps(database *store.Store) outbox.Deps {
