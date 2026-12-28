@@ -309,20 +309,31 @@ func (w *workflowRuntime) heldStopNotices(ctx context.Context, recorded record.I
 	}), nil
 }
 
+type listedReplay struct {
+	events []intake.IssueHint
+	listed intake.IssueHint
+}
+
 func (w *workflowRuntime) replayListedStops(ctx context.Context, events []intake.IssueHint, listed intake.IssueHint) {
-	queue := w.taskIssues
-	if queue == nil {
+	if w.taskIssues == nil {
 		return
 	}
+	w.log.Info("workflow: a listing takes no issue whose event log holds a stop notice after its record that the listing would pass; the issue worker applies each event at its own sequence",
+		"issue", listed.Issue, "listed", listed.Revision, "events", len(events))
+	w.offerListedEvents(ctx, events, listed)
+}
+
+func (w *workflowRuntime) offerListedEvents(ctx context.Context, events []intake.IssueHint, listed intake.IssueHint) {
+	queue := w.taskIssues
 	var offer func(int)
 	offer = func(i int) {
 		applied := func(err error) {
 			switch {
 			case err != nil:
 				if w.life == nil || w.life.Err() == nil {
-					w.log.Warn("could not replay an event a listing left to the issue worker; the listing reads the issue again",
+					w.log.Warn("could not replay an event a listing left to the issue worker; the issue worker reads that event again",
 						"issue", events[i].Issue, "event", events[i].Event, "seq", events[i].Revision, "error", err)
-					queue.deferRead(listed)
+					queue.deferReplay(events[i:], listed)
 				}
 			case i+1 < len(events):
 				offer(i + 1)
@@ -334,8 +345,6 @@ func (w *workflowRuntime) replayListedStops(ctx context.Context, events []intake
 			queue.deferRead(listed)
 		}
 	}
-	w.log.Info("workflow: a listing takes no issue whose event log holds a stop notice after its record that the listing would pass; the issue worker applies each event at its own sequence",
-		"issue", listed.Issue, "listed", listed.Revision, "events", len(events))
 	offer(0)
 }
 

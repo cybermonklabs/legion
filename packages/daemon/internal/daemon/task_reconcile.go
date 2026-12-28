@@ -62,6 +62,7 @@ type taskIssueQueue struct {
 	roster            chan struct{}
 	retryRoster       bool
 	retryReads        map[string]int64
+	retryReplays      []listedReplay
 
 	// The notice composition offers delivery only while this exact parent task owns the remedy.
 	offerClosedChildCheckNotice func(context.Context, pgx.Tx, string, record.ClosedChildCheckNotice) error
@@ -1523,13 +1524,13 @@ func (q *taskIssueQueue) runRoster(ctx context.Context) {
 func (q *taskIssueQueue) owesRetry() bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	return q.retryRoster || len(q.retryReads) != 0
+	return q.retryRoster || len(q.retryReads) != 0 || len(q.retryReplays) != 0
 }
 
 func (q *taskIssueQueue) retry(ctx context.Context) {
 	q.mu.Lock()
-	roster, reads := q.retryRoster, q.retryReads
-	q.retryRoster, q.retryReads = false, nil
+	roster, reads, replays := q.retryRoster, q.retryReads, q.retryReplays
+	q.retryRoster, q.retryReads, q.retryReplays = false, nil, nil
 	q.mu.Unlock()
 	if roster {
 		q.requestRoster()
@@ -1539,6 +1540,9 @@ func (q *taskIssueQueue) retry(ctx context.Context) {
 		if !q.offer(ctx, hint, q.retryAfter(ctx, hint)) && ctx.Err() == nil {
 			q.deferRead(hint)
 		}
+	}
+	for _, replay := range replays {
+		q.work.offerListedEvents(ctx, replay.events, replay.listed)
 	}
 }
 
@@ -1557,6 +1561,13 @@ func (q *taskIssueQueue) deferRead(hint intake.IssueHint) {
 		q.retryReads = make(map[string]int64)
 	}
 	q.retryReads[hint.Issue] = max(q.retryReads[hint.Issue], hint.Revision)
+	q.mu.Unlock()
+	wake(q.work.issueReconcileWake)
+}
+
+func (q *taskIssueQueue) deferReplay(events []intake.IssueHint, listed intake.IssueHint) {
+	q.mu.Lock()
+	q.retryReplays = append(q.retryReplays, listedReplay{events: events, listed: listed})
 	q.mu.Unlock()
 	wake(q.work.issueReconcileWake)
 }
