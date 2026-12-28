@@ -62,23 +62,48 @@ class CacheReuseTest(unittest.TestCase):
         self.assertEqual(self.report(writer, reader)["observed_unread_key_share_interval"], [0.0, 0.0])
         self.assertEqual(self.report(writer, reader)["decision"], "PASS")
 
+    def test_a_read_between_uploads_does_not_count_for_the_second_upload(self):
+        first = self.trace("first", [[0, "size", A, 100], [1, "put", A, None]])
+        reader = self.trace("reader", [[2, "read", A, 100]], run="github:2")
+        second = self.trace("second", [[3, "put", A, None]], run="github:3")
+        result = self.report(first, reader, second, expected=[["github:1", "1:ci"], ["github:2", "1:ci"], ["github:3", "1:ci"]])
+        self.assertEqual(result["cohort_cas_uploads"], 2)
+        self.assertEqual(result["cohort_cas_distinct_keys"], 1)
+        self.assertEqual(result["logical_size_known_bytes"], 200)
+        self.assertEqual(result["readership"]["read"]["keys"], 1)
+        self.assertEqual(result["readership"]["unread"]["keys"], 0)
+        self.assertEqual(result["readership"]["read"]["uploads"], 1)
+        self.assertEqual(result["readership"]["unread"]["uploads"], 1)
+        self.assertEqual(result["observed_unread_key_share_interval"], [0.0, 0.0])
+        self.assertEqual(result["readership"]["read"]["known_bytes"], 100)
+        self.assertEqual(result["readership"]["unread"]["known_bytes"], 100)
+        self.assertEqual(result["observed_unread_known_logical_byte_share_interval"], [0.5, 0.5])
+        self.assertEqual(result["decision"], "FAIL")
+
+        later = self.trace("later", [[4, "read", A, 100]], run="github:4")
+        result = self.report(first, reader, second, later)
+        self.assertEqual(result["readership"]["read"]["uploads"], 2)
+        self.assertEqual(result["observed_unread_known_logical_byte_share_interval"], [0.0, 0.0])
+        self.assertEqual(result["decision"], "PASS")
+
     def test_unknown_sizes_repeated_writes_and_late_reads(self):
         writer = self.trace("writer", [[0, "size", A, 100], [0, "size", B, 100], [0, "size", C, 200],
                                        [1, "put", A, None], [1, "put", A, None], [1, "put", B, None],
-                                       [1, "put", C, None], [1, "put", D, None], [1, "put", E, None],
+                                       [1, "put", C, None], [1, "put", D, None], [1, "put", D, None], [1, "put", E, None],
                                        [5, "read", B, 100], [1, "ac_put", OTHER, None]])
         reader = self.trace("reader", [[3, "read", A, 100], [7, "get", C, None], [8, "read", D, None],
                                        [2 + 7 * DAY, "read", B, 100], [6, "read", OTHER, 20]], run="github:2")
         result = self.report(writer, reader)
-        self.assertEqual(result["cohort_cas_uploads"], 6)
+        self.assertEqual(result["cohort_cas_uploads"], 7)
         self.assertEqual(result["cohort_cas_distinct_keys"], 5)
         self.assertEqual(result["logical_size_unknown_keys"], 2)
+        self.assertEqual(result["logical_size_unknown_uploads"], 3)
         self.assertEqual(result["observed_unread_key_share_interval"], [0.4, 0.8])
-        self.assertEqual(result["observed_unread_known_logical_byte_share_interval"], [0.25, 0.75])
+        self.assertEqual(result["observed_unread_known_logical_byte_share_interval"], [0.2, 0.6])
         self.assertEqual(result["observed_all_logical_byte_share_interval"], [None, None])
         cap = 4 * 1024**2
         self.assertEqual(result["sensitivity_unread_logical_byte_share_if_unknown_keys_at_most_4_mib"],
-                         [100 / (400 + cap), (300 + 2 * cap) / (400 + 2 * cap)])
+                         [100 / (500 + 2 * cap), (300 + 3 * cap) / (500 + 3 * cap)])
         self.assertEqual(result["decision"], "UNKNOWN")
 
     def test_same_second_or_backend_only_read_remains_possible(self):

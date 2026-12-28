@@ -276,11 +276,17 @@ tool_harness_test(
         "test_target_cache_test",
     ],
     data = [
+        ".github/actions/setup-bazel/cache-access.py",
+        ".github/actions/setup-bazel/remote-cache.sh",
         ".github/scripts/test-target.py",
         ".github/scripts/test_target_cache_test.py",
+        ".github/workflows/test-target-run.yaml",
     ],
     tags = ["block-network"],
-    tools = ["git"],
+    tools = [
+        "git",
+        "pyyaml",
+    ],
 )
 
 # keep

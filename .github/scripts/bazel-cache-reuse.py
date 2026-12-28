@@ -81,47 +81,55 @@ def report(db, start, through, counts, coverage_complete):
     if invalid:
         raise ValueError(f"conflicting logical sizes for {invalid[0]}")
     rows = db.execute("""
-        WITH writes AS (
-          SELECT key, min(at) AS first_write, count(*) AS uploads
-          FROM events WHERE op='put' AND at>=:start AND at<:end GROUP BY key
-        ), sizes AS (
+        WITH sizes AS (
           SELECT key, max(bytes) AS bytes FROM events WHERE bytes IS NOT NULL GROUP BY key
         ), reuse AS (
-          SELECT w.key, w.uploads, s.bytes, CASE WHEN EXISTS (
+          SELECT w.key, s.bytes, CASE WHEN EXISTS (
             SELECT 1 FROM events AS r WHERE r.key=w.key AND r.op='read'
-              AND r.at>w.first_write AND r.at<=w.first_write+:followup AND r.bytes=s.bytes
+              AND r.at>w.at AND r.at<=w.at+:followup AND r.bytes=s.bytes AND r.run<>w.run
               AND NOT EXISTS (SELECT 1 FROM events AS p WHERE p.key=w.key AND p.op='put'
                 AND p.at<=r.at AND p.run=r.run)
           ) THEN 'read' WHEN EXISTS (
             SELECT 1 FROM events AS r WHERE r.key=w.key AND r.op IN ('read','get')
-              AND r.at>=w.first_write AND r.at<=w.first_write+:followup
-              AND EXISTS (SELECT 1 FROM events AS p WHERE p.key=w.key AND p.op='put'
-                AND p.at=w.first_write AND p.run<>r.run)
+              AND r.at>=w.at AND r.at<=w.at+:followup AND r.run<>w.run
           ) THEN 'possible' ELSE 'unread' END AS readership
-          FROM writes AS w LEFT JOIN sizes AS s ON s.key=w.key
+          FROM events AS w LEFT JOIN sizes AS s ON s.key=w.key
+          WHERE w.op='put' AND w.at>=:start AND w.at<:end
+        ), key_readership AS (
+          SELECT CASE WHEN max(readership='read') THEN 'read'
+                      WHEN max(readership='possible') THEN 'possible'
+                      ELSE 'unread' END AS readership, max(bytes) AS bytes
+          FROM reuse GROUP BY key
+        ), key_counts AS (
+          SELECT readership, count(*) AS keys, count(*)-count(bytes) AS unknown_sizes
+          FROM key_readership GROUP BY readership
         )
-        SELECT readership, count(*), sum(uploads), coalesce(sum(bytes),0), count(*)-count(bytes)
-        FROM reuse GROUP BY readership
+        SELECT r.readership, coalesce(k.keys,0), count(*), coalesce(sum(r.bytes),0),
+               coalesce(k.unknown_sizes,0), count(*)-count(r.bytes)
+        FROM reuse AS r LEFT JOIN key_counts AS k ON k.readership=r.readership
+        GROUP BY r.readership, k.keys, k.unknown_sizes
     """, {"start": start, "end": end, "followup": LOOKAHEAD}).fetchall()
-    groups = {kind: {"keys": keys, "uploads": uploads, "known_bytes": total, "unknown_size_keys": unknown}
-              for kind, keys, uploads, total, unknown in rows}
+    groups = {kind: {"keys": keys, "uploads": uploads, "known_bytes": total,
+                     "unknown_size_keys": unknown_keys, "unknown_size_uploads": unknown_uploads}
+              for kind, keys, uploads, total, unknown_keys, unknown_uploads in rows}
 
     def group(kind, field):
         return groups.get(kind, {}).get(field, 0)
 
-    keys = sum(row[1] for row in rows)
-    known = sum(row[3] for row in rows)
-    unknown = sum(row[4] for row in rows)
+    keys = sum(data["keys"] for data in groups.values())
+    known = sum(data["known_bytes"] for data in groups.values())
+    unknown_keys = sum(data["unknown_size_keys"] for data in groups.values())
+    unknown_uploads = sum(data["unknown_size_uploads"] for data in groups.values())
     unread = group("unread", "known_bytes")
     maybe_unread = unread + group("possible", "known_bytes")
-    min_extra = 4 * 1024**2 * (unknown - group("unread", "unknown_size_keys"))
-    max_extra = 4 * 1024**2 * (unknown - group("read", "unknown_size_keys"))
+    min_extra = 4 * 1024**2 * (unknown_uploads - group("unread", "unknown_size_uploads"))
+    max_extra = 4 * 1024**2 * (unknown_uploads - group("read", "unknown_size_uploads"))
     known_interval = [fraction(unread, known), fraction(maybe_unread, known)]
     coverage = (coverage_complete and counts["expected_jobs"] > 0
                 and not any(counts[key] for key in ("missing_files", "missing_jobs", "partial_files", "unexpected_jobs")))
     mature = coverage and through >= end + LOOKAHEAD
     decision = "UNKNOWN"
-    if mature and known and not unknown:
+    if mature and known and not unknown_uploads:
         if known_interval[1] < 0.2:
             decision = "PASS"
         elif known_interval[0] >= 0.2:
@@ -144,18 +152,19 @@ def report(db, start, through, counts, coverage_complete):
         "coverage": dict(counts),
         "observed_event_counts": dict(db.execute("SELECT op,count(*) FROM events GROUP BY op")),
         "cohort_ac_uploads": db.execute("SELECT count(*) FROM events WHERE op='ac_put' AND at>=? AND at<?", (start,end)).fetchone()[0],
-        "cohort_cas_uploads": sum(row[2] for row in rows),
+        "cohort_cas_uploads": sum(data["uploads"] for data in groups.values()),
         "cohort_cas_distinct_keys": keys,
         "largest_writers_by_known_logical_bytes": [
             {"run": run, "uploads": uploads, "known_bytes": size, "unknown_size_uploads": missing}
             for run, uploads, size, missing in largest
         ],
         "logical_size_known_bytes": known,
-        "logical_size_unknown_keys": unknown,
+        "logical_size_unknown_keys": unknown_keys,
+        "logical_size_unknown_uploads": unknown_uploads,
         "readership": groups,
         "observed_unread_key_share_interval": [fraction(group("unread", "keys"), keys), fraction(keys-group("read", "keys"), keys)],
         "observed_unread_known_logical_byte_share_interval": known_interval,
-        "observed_all_logical_byte_share_interval": known_interval if not unknown else [None, None],
+        "observed_all_logical_byte_share_interval": known_interval if not unknown_uploads else [None, None],
         "sensitivity_unread_logical_byte_share_if_unknown_keys_at_most_4_mib": [fraction(unread, known+min_extra), fraction(maybe_unread+max_extra, known+max_extra)],
     }
 
