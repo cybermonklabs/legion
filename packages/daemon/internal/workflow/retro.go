@@ -825,7 +825,7 @@ func (e *Engine) closeAfterRetros(ctx context.Context, tx pgx.Tx, root record.Is
 	if err != nil {
 		return intake.Result{}, err
 	}
-	spared, err := record.SparedThroughLinger(ctx, tx, root)
+	spared, err := e.store.SparedThroughLinger(ctx, tx, root)
 	if err != nil {
 		return intake.Result{}, err
 	}

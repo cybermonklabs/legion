@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
 // LingerRetroAgents answers, by issue, the agent of each open retro of a tree that lingers (the
@@ -28,7 +29,10 @@ func LingerRetroAgents(open []RunRetro) map[string][]claim.Token {
 // (ProductionCheck.CanRunIn). A linger of issue's tree keeps these claims: workflow's beginLinger
 // spares them, and the grant route mints for them when the work of issue has ended. An open check
 // that cannot run in issue, as one of an earlier run, keeps no worker.
-func LingerCheckWorkers(ctx context.Context, store Store, tx pgx.Tx, issue Issue) ([]claim.Token, error) {
+func LingerCheckWorkers(ctx context.Context, store Store, tx pgx.Tx, issue Issue, held bool) ([]claim.Token, error) {
+	if held && issue.Phase != phase.Done {
+		return nil, nil
+	}
 	checks, err := store.OpenProductionChecksOfIssue(ctx, tx, issue.Key)
 	if err != nil {
 		return nil, err
@@ -49,6 +53,10 @@ func LingerCheckWorkers(ctx context.Context, store Store, tx pgx.Tx, issue Issue
 	return workers, nil
 }
 
+func LingerHolds(root Issue) bool {
+	return root.Lingers() && root.StoppedBy != "" && root.Status != DoneStatus
+}
+
 func SpareThroughLinger(ctx context.Context, tx pgx.Tx, root Issue, keys []string) error {
 	for _, key := range keys {
 		if _, err := tx.Exec(ctx, `insert into linger_spared (issue, root, generation) values ($1, $2, $3) on conflict do nothing`,
@@ -59,7 +67,7 @@ func SpareThroughLinger(ctx context.Context, tx pgx.Tx, root Issue, keys []strin
 	return nil
 }
 
-func SparedThroughLinger(ctx context.Context, tx pgx.Tx, root Issue) (map[string]bool, error) {
+func (s *Postgres) SparedThroughLinger(ctx context.Context, tx pgx.Tx, root Issue) (map[string]bool, error) {
 	rows, err := tx.Query(ctx, `select issue from linger_spared where root = $1 and generation = $2`, root.Key, int64(root.Generation))
 	if err != nil {
 		return nil, fmt.Errorf("read the members the linger of %s at generation %d leaves running: %w", root.Key, root.Generation, err)

@@ -171,6 +171,12 @@ func claimWorkEnded(ctx context.Context, records record.Store, tx pgx.Tx, c supe
 			c.Issue, issue.Phase, issue.Status, c.Token)
 	case root != nil && root.Lingers() && (root.Status == record.DoneStatus || root.DispatchStatus == record.DoneStatus):
 		ended = fmt.Sprintf("the root %s of %s closed done, so the work of %s ended and no grant is minted for it", c.Tree, c.Issue, c.Token)
+	case !rooted && root != nil && record.LingerHolds(*root):
+		spared, err := records.SparedThroughLinger(ctx, tx, *root)
+		if err != nil || spared[issue.Key] && issue.StoppedBy == "" {
+			return "", err
+		}
+		ended = fmt.Sprintf("the stop of the root %s left the tree of %s, so the work of %s ended and no grant is minted for it", c.Tree, c.Issue, c.Token)
 	default:
 		return "", nil
 	}
@@ -179,14 +185,14 @@ func claimWorkEnded(ctx context.Context, records record.Store, tx pgx.Tx, c supe
 			return "", err
 		}
 	}
-	spared, err := lingerKeeps(ctx, records, tx, *issue, c.Token)
+	spared, err := lingerKeeps(ctx, records, tx, *issue, !rooted && root != nil && record.LingerHolds(*root), c.Token)
 	if err != nil || spared {
 		return "", err
 	}
 	return ended, nil
 }
 
-func lingerKeeps(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, token claim.Token) (bool, error) {
+func lingerKeeps(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, held bool, token claim.Token) (bool, error) {
 	retros, err := records.OpenRetrosOfTree(ctx, tx, issue.Tree)
 	if err != nil {
 		return false, err
@@ -197,7 +203,7 @@ func lingerKeeps(ctx context.Context, records record.Store, tx pgx.Tx, issue rec
 	if issue.StoppedBy != "" {
 		return false, nil
 	}
-	workers, err := record.LingerCheckWorkers(ctx, records, tx, issue)
+	workers, err := record.LingerCheckWorkers(ctx, records, tx, issue, held)
 	return err == nil && slices.Contains(workers, token), err
 }
 

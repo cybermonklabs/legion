@@ -24,6 +24,7 @@ type lingerRecords struct {
 	retros   []record.RunRetro
 	checks   map[string][]record.ProductionCheck
 	operator bool
+	spared   map[string]bool
 }
 
 func (f *lingerRecords) TreeLifecycle(context.Context, pgx.Tx, string, string) (treelifecycle.Lifecycle, bool, error) {
@@ -162,4 +163,8 @@ func TestAGrantGoesOnlyToTheClaimsALingerKeepsAtTheRootAndAtEachMember(t *testin
 			}
 		})
 	}
+}
+
+func (f *lingerRecords) SparedThroughLinger(context.Context, pgx.Tx, record.Issue) (map[string]bool, error) {
+	return f.spared, nil
 }
