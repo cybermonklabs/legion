@@ -9,6 +9,7 @@
 package eventstoretest
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -141,9 +142,11 @@ func (f ServerFiles) NativePort() int { return eventstore.NativePort + f.Offset 
 // test, so no row was an hour old while it ran. Every table of the store is replicated, and a
 // replicated table selects no merge while its queue holds max_replicated_merges_in_queue merges
 // and mutations (StorageReplicatedMergeTree::mergeSelectingTask), so with 0 no row expires while
-// the test counts, backs up and restores rows. No check of the test needs a merge: the only
-// ReplacingMergeTree table the stores fill is legion_schema_versions, which the row counts leave
-// out and the test reads with FINAL.
+// the test counts, backs up and restores rows. No check of the test needs a merge: after the
+// restore it compares the rows each replica of the destination counts in each table, and in each
+// first snapshot, with the rows it counted on the source and those it wrote since, not with a
+// number of keys, and it reads legion_schema_versions, which those counts leave out, with FINAL,
+// which replaces rows as it reads them.
 const noMerges = "<merge_tree><max_replicated_merges_in_queue>0</max_replicated_merges_in_queue></merge_tree>"
 
 // WithoutMerges is f with noMerges, for a server the test starts from the built stores.
@@ -268,10 +271,17 @@ func KeeperPortsFree() error {
 }
 
 // InQuorum reports whether the ensemble this run started under root holds KeeperHosts and has a
-// quorum: each address answers envi as the Keeper whose working directory is KeeperDir(id) under
-// root (KeeperCommand), and a member answers mntr as its leader or a follower, as
-// eventstore.KeeperWaitCommand asks, without the host's shell tools. A Keeper of another run at an
-// address is an error, so a run never takes another ensemble's quorum for its own.
+// quorum: a member answers mntr as its leader or a follower, as eventstore.KeeperWaitCommand asks,
+// without the host's shell tools, and each address answers envi as the Keeper whose working
+// directory is KeeperDir(id) under root (KeeperCommand). A Keeper of another run at an address is an
+// error, so a run never takes another ensemble's quorum for its own.
+//
+// envi goes on a connection made before mntr's and is answered after mntr is, so the Keeper that
+// answers it held the address while mntr was answered: it accepted that connection there and still
+// ran, and a Keeper opens its listener once, at its start, without SO_REUSEPORT, and closes it only
+// in its shutdown, which closes each Keeper connection right after (ClickHouse
+// programs/keeper/Keeper.cpp: socketBindListen, createServer, the shutdown's server.stop() and
+// KeeperTCPHandler::closeAllConnections). Neither caller stops a Keeper while it waits.
 func InQuorum(ctx context.Context, root string) (bool, error) {
 	addresses := make([]string, len(KeeperHosts))
 	for i, host := range KeeperHosts {
@@ -288,19 +298,22 @@ func inQuorumAt(ctx context.Context, root string, addresses []string) (bool, err
 		if err != nil {
 			return false, err
 		}
-		envi, err := fourLetters(ctx, address, "envi")
+		held, err := dialKeeper(ctx, address)
 		if err != nil {
 			return false, nil
 		}
-		dir := keeperDir.FindSubmatch(envi)
-		if dir == nil {
+		mntr, mntrErr := fourLetters(ctx, address, "mntr")
+		envi, err := ask(ctx, held, "envi")
+		if err != nil || !bytes.Contains(envi, []byte("\nuser.dir=")) {
 			return false, nil
 		}
-		if got := filepath.Clean(string(dir[1])); got != want {
-			return false, fmt.Errorf("the Keeper at %s runs from %s, not from %s, where this run started it: a Keeper of another run holds the address", address, got, want)
+		// envi writes user.dir, the working directory with a slash after it, and then user.tmp
+		// (ClickHouse src/Coordination/FourLetterCommand.cpp, EnviCommand::run), so the line is
+		// matched whole, a newline in the directory's name included.
+		if !bytes.Contains(envi, []byte("\nuser.dir="+want+"/\nuser.tmp=")) {
+			return false, fmt.Errorf("the Keeper at %s does not run from %s, where this run started it, and answers envi with %q: a Keeper of another run holds the address", address, want, envi)
 		}
-		mntr, err := fourLetters(ctx, address, "mntr")
-		if err == nil && inQuorum.Match(mntr) {
+		if mntrErr == nil && inQuorum.Match(mntr) {
 			quorum = true
 		}
 	}
@@ -309,11 +322,20 @@ func inQuorumAt(ctx context.Context, root string, addresses []string) (bool, err
 
 // fourLetters sends Keeper's four-letter command to address and returns its answer, within ctx.
 func fourLetters(ctx context.Context, address, command string) ([]byte, error) {
-	dialer := net.Dialer{Timeout: 5 * time.Second}
-	conn, err := dialer.DialContext(ctx, "tcp", address)
+	conn, err := dialKeeper(ctx, address)
 	if err != nil {
 		return nil, err
 	}
+	return ask(ctx, conn, command)
+}
+
+func dialKeeper(ctx context.Context, address string) (net.Conn, error) {
+	dialer := net.Dialer{Timeout: 5 * time.Second}
+	return dialer.DialContext(ctx, "tcp", address)
+}
+
+// ask sends Keeper's four-letter command on conn and returns its answer, within ctx. It closes conn.
+func ask(ctx context.Context, conn net.Conn, command string) ([]byte, error) {
 	defer conn.Close()
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
@@ -334,10 +356,7 @@ func fourLetters(ctx context.Context, address, command string) ([]byte, error) {
 	return answer, err
 }
 
-var (
-	inQuorum  = regexp.MustCompile(`(?m)^zk_server_state[[:space:]]+(leader|follower)$`)
-	keeperDir = regexp.MustCompile(`(?m)^user\.dir=(.+)$`)
-)
+var inQuorum = regexp.MustCompile(`(?m)^zk_server_state[[:space:]]+(leader|follower)$`)
 
 func holderOf(dir, host string) int {
 	text, err := os.ReadFile(filepath.Join(dir, host))

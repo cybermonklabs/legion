@@ -59,12 +59,18 @@ func TestExtractWritesNothingOutsideItsRoot(t *testing.T) {
 			{Name: "alias", Typeflag: tar.TypeSymlink, Linkname: "."},
 			{Name: "source", Typeflag: tar.TypeSymlink, Linkname: "alias/.."},
 		}, outside},
+		"a link written through another link under a name that leads elsewhere": {[]tar.Header{
+			{Name: "sub/alias", Typeflag: tar.TypeSymlink, Linkname: "."},
+			{Name: "sub/source", Typeflag: tar.TypeReg, Mode: 0o644},
+			{Name: "sub/alias/../source", Typeflag: tar.TypeSymlink, Linkname: ".."},
+		}, outside},
 		"a link to no file": {[]tar.Header{{Name: "source/data/gone", Typeflag: tar.TypeSymlink, Linkname: "store"}}, "leads to no file"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			// Each archive holds AppliedFile, so only the check a case names can refuse it.
 			var archive bytes.Buffer
 			writer := tar.NewWriter(&archive)
-			for _, header := range c.entries {
+			for _, header := range append([]tar.Header{{Name: eventstoretest.AppliedFile, Typeflag: tar.TypeReg, Mode: 0o644}}, c.entries...) {
 				require.NoError(t, writer.WriteHeader(&header))
 			}
 			require.NoError(t, writer.Close())

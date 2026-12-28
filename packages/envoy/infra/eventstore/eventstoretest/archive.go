@@ -93,7 +93,6 @@ func Extract(r io.Reader, root string) error {
 	defer dir.Close()
 	archive := tar.NewReader(r)
 	var dirs []*tar.Header
-	var links []string
 	for {
 		header, err := archive.Next()
 		if errors.Is(err, io.EOF) {
@@ -124,7 +123,6 @@ func Extract(r io.Reader, root string) error {
 			if err := dir.Symlink(header.Linkname, name); err != nil {
 				return err
 			}
-			links = append(links, name)
 			continue
 		case tar.TypeReg:
 			file, err := dir.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
@@ -158,20 +156,32 @@ func Extract(r io.Reader, root string) error {
 			return err
 		}
 	}
-	// Each link's target passed alone, but a link may lead through another (a -> ., b -> a/..), so
-	// each link is followed through the written tree, by the path a server's files take.
+	// Each link's target passed alone, but a link may lead through another (a -> ., b -> a/..), and
+	// a member's name may reach the place os.Root wrote it through a link (a/../b with a -> .), so
+	// the check follows every link the written tree holds, found by walking it rather than by the
+	// archive's names, by the path a server's files take.
 	base, err := filepath.EvalSymlinks(root)
 	if err != nil {
 		return err
 	}
-	for _, name := range links {
-		target, err := filepath.EvalSymlinks(filepath.Join(root, name))
+	if err := filepath.WalkDir(base, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.Type()&fs.ModeSymlink == 0 {
+			return err
+		}
+		name, err := filepath.Rel(base, path)
+		if err != nil {
+			return err
+		}
+		target, err := filepath.EvalSymlinks(path)
 		if err != nil {
 			return fmt.Errorf("the stores' archive holds a link %q that leads to no file it holds: %w", filepath.ToSlash(name), err)
 		}
 		if rel, err := filepath.Rel(base, target); err != nil || !filepath.IsLocal(rel) {
 			return fmt.Errorf("the stores' archive holds a link %q to %s, which is not under its root", filepath.ToSlash(name), target)
 		}
+		return nil
+	}); err != nil {
+		return err
 	}
 	if _, err := dir.Stat(AppliedFile); err != nil {
 		return fmt.Errorf("the stores' archive holds no %s: %w", AppliedFile, err)

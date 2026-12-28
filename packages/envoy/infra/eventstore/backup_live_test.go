@@ -78,8 +78,11 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 	source.ready(t)
 	source.exec(t, "default", "", eventstoretest.CreateDatabase)
 	caughtUp(t, source)
+	quorumCtx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
 	testwait.Until(t, "the ensemble this test started to hold the Keeper addresses and join its quorum", func() (struct{}, bool) {
-		quorum, err := eventstoretest.InQuorum(t.Context(), stores)
+		require.NoError(t, quorumCtx.Err(), "a member of the ensemble joins its quorum within two minutes")
+		quorum, err := eventstoretest.InQuorum(quorumCtx, stores)
 		require.NoError(t, err)
 		return struct{}{}, quorum
 	})
