@@ -263,7 +263,8 @@ The Job copies a step's `step-<n>.log` and `step-<n>.stderr.log` to the bucket o
 When the Job stops sooner, as when Go's output does not parse or Go cannot list a package's tests, it copies them as it exits, so each step it began leaves both logs there.
 `step-<n>.log` holds each `go test -json` event on a line of its own.
 The test container's standard output, which the cluster's log store keeps, holds the same events in batches: one JSON array per line, holding the events of at most about one second or 15,000 bytes.
-A batch of one event can be longer. A line that `go test` printed that is not a JSON object is a string in the array.
+A batch of one event can be longer.
+A line that `go test` printed that is not a JSON object is a string in the array.
 To read a pod's events back from the log store, unpack the arrays in the JSON that `gcloud logging read --format=json` prints:
 
 ```sh
