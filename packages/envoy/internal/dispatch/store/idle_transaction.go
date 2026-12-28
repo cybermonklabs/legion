@@ -86,7 +86,7 @@ func ReportDeadline(ctx context.Context, logger *slog.Logger, limit time.Duratio
 
 // EndedSession is a session that Postgres ended for sitting idle in a transaction.
 type EndedSession struct {
-	// Pool is the session's pool, by its name in Pool.Stats or the one given to Pool.ConfigNamed.
+	// Pool is the session's pool, by its name in PoolTable or the one given to Pool.ConfigNamed.
 	Pool string
 	// PID is the backend's process id, by which Postgres's own log names the session.
 	PID uint32

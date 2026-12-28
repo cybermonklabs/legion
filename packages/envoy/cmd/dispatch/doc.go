@@ -470,11 +470,13 @@
 // document room's, has no limit.
 //
 // A process that goes on logs "dispatch: Postgres ended a session that sat idle in a transaction
-// past its limit" with the pool (store.Pool.Stats), the backend's process id and the place in the
-// code. Postgres's own log names the same id beside "terminating connection due to
-// idle-in-transaction timeout". A process that stays frozen logs and counts nothing, so its sessions
-// show in Postgres's log alone. Work that its own limit ends logs "dispatch: work that a transaction
-// waits for reached its own limit" with the work, the limit and the place.
+// past its limit" with the pool, the backend's process id and the place in the code. The log takes the
+// pool's name from store.PoolTable, and the pool label of /metrics is another one for some pools: the
+// log's shared, lease and delivery relay are requests, leases and relay there (store.Pool.Stats).
+// Postgres's own log names the same id beside "terminating connection due to idle-in-transaction
+// timeout". A process that stays frozen logs and counts nothing, so its sessions show in Postgres's
+// log alone. Work that its own limit ends logs "dispatch: work that a transaction waits for reached
+// its own limit" with the work, the limit and the place.
 //
 // # Default statement timeout
 //
