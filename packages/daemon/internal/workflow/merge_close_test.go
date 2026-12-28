@@ -374,6 +374,7 @@ func TestNothingMovesAWaitingMergedRoot(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := seedMergedRoot(t, record.Issue{Key: "LEGION-209", Phase: phase.Implementing, Status: "in_progress"})
+			before := noticeRows(t, rig.pool)
 			rig.apply("moved", tc.fact)
 			assertPhase(t, rig.pool, phase.Verifying)
 			if got := superviseRequests(t, rig.pool, "start"); len(got) != 0 {
@@ -382,8 +383,8 @@ func TestNothingMovesAWaitingMergedRoot(t *testing.T) {
 			if got := messageBodies(t, rig.pool); len(got) != 0 {
 				t.Fatalf("Dispatch messages = %q, want none: nothing moved", got)
 			}
-			if got := architectNotices(t, rig.pool); len(got) != 0 {
-				t.Fatalf("architect notices = %+v, want none", got)
+			if got := noticeRows(t, rig.pool); !sameNotices(got, before) {
+				t.Fatalf("notices after %s = %+v, want the notices queued before the fact: %+v", tc.name, got, before)
 			}
 		})
 	}

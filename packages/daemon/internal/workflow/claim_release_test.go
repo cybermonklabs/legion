@@ -29,6 +29,7 @@ func TestLeaveQueuesTheClaimRelease(t *testing.T) {
 		operator bool
 		leave    func(ctx context.Context, tx pgx.Tx, engine *Engine, root, child record.Issue) error
 		releases []string
+		finished []string
 		kinds    map[string]int
 	}{
 		{
@@ -76,14 +77,16 @@ func TestLeaveQueuesTheClaimRelease(t *testing.T) {
 			leave: func(ctx context.Context, tx pgx.Tx, engine *Engine, root, _ record.Issue) error {
 				return engine.leave(ctx, tx, root, "done", "a test")
 			},
-			kinds: parkedTree,
+			finished: []string{"LEGION-208/default"},
+			kinds:    map[string]int{"supervise": 12, "issue_suspend": 2, "linger_close": 1, "notice": 1},
 		},
 		{
 			name: "a child closed as done",
 			leave: func(ctx context.Context, tx pgx.Tx, engine *Engine, _, child record.Issue) error {
 				return engine.leave(ctx, tx, child, "done", "a test")
 			},
-			kinds: parkedChild,
+			finished: []string{"LEGION-209/default"},
+			kinds:    map[string]int{"supervise": 6, "issue_suspend": 1, "notice": 2},
 		},
 		{
 			name:    "a root whose tree already lingers",
@@ -133,6 +136,9 @@ func TestLeaveQueuesTheClaimRelease(t *testing.T) {
 
 			if got := claimReleases(t, pool); !sameStrings(got, tc.releases) {
 				t.Fatalf("claim_release rows = %v, want %v", got, tc.releases)
+			}
+			if got := finishedTaskKeys(t, pool); !sameStrings(got, tc.finished) {
+				t.Fatalf("task-finished rows identify %v, want %v", got, tc.finished)
 			}
 			if got := queuedKinds(t, pool); !sameCounts(got, tc.kinds) {
 				t.Fatalf("queued rows = %v, want %v", got, tc.kinds)
@@ -206,6 +212,20 @@ func claimReleases(t *testing.T, pool *pgxpool.Pool) []string {
 		t.Fatalf("iterate claim releases: %v", err)
 	}
 	return issues
+}
+
+func finishedTaskKeys(t *testing.T, pool *pgxpool.Pool) []string {
+	t.Helper()
+	rows, err := pool.Query(t.Context(), `select issue || '/' || coalesce(payload->'taskFinished'->>'task', '')
+		from outbox where kind = 'notice' and payload->>'kind' = 'task-finished' order by id`)
+	if err != nil {
+		t.Fatalf("read task-finished rows: %v", err)
+	}
+	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read task-finished issue and task keys: %v", err)
+	}
+	return keys
 }
 
 func queuedKinds(t *testing.T, pool *pgxpool.Pool) map[string]int {

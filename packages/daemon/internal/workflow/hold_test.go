@@ -83,6 +83,7 @@ func TestAFinishedRolesFailedClaimIsNoticedAndHoldsNothing(t *testing.T) {
 			ctx := context.Background()
 			seedAt(t, pool, tc.root, tc.root.Phase)
 			seedAt(t, pool, tc.child, tc.child.Phase)
+			wantNotices := append(noticeRows(t, pool), tc.want...)
 
 			if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "supervise", "finished-role-failed", intake.ClaimFailed{Issue: "LEGION-209", Role: tc.role}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 				t.Fatalf("ApplyFact the %s's failed claim: %v", tc.role, err)
@@ -95,8 +96,8 @@ func TestAFinishedRolesFailedClaimIsNoticedAndHoldsNothing(t *testing.T) {
 			if wantHeld := tc.child.Hold != nil; gotPhase != tc.wantPhase || (heldFrom != nil) != wantHeld {
 				t.Fatalf("after the %s's failure the child is in %s held from %v, want %s held %t", tc.role, gotPhase, heldFrom, tc.wantPhase, wantHeld)
 			}
-			if got := noticeRows(t, pool); !sameNotices(got, tc.want) {
-				t.Fatalf("notice rows = %+v, want %+v", got, tc.want)
+			if got := noticeRows(t, pool); !sameNotices(got, wantNotices) {
+				t.Fatalf("notice rows after the failed claim = %+v, want %+v", got, wantNotices)
 			}
 		})
 	}
