@@ -138,31 +138,10 @@ func callOnly(statement string) (string, bool) {
 	if match == nil {
 		return "", false
 	}
-	depth := 0
-	for arguments := match[2]; arguments != ""; {
-		quote := dollarQuote.FindString(arguments)
-		switch arguments[0] {
-		case '\'':
-			quote = "'"
-		case '(':
-			depth++
-		case ')':
-			depth--
-			if depth < 0 {
-				return "", false
-			}
-		}
-		if quote == "" {
-			arguments = arguments[1:]
-			continue
-		}
-		_, after, closed := strings.Cut(arguments[len(quote):], quote)
-		if !closed {
-			return "", false
-		}
-		arguments = after
+	arguments := pgmigrate.Tokens(match[2])
+	for arguments.Next().Kind != pgmigrate.TokenEnd {
 	}
-	return match[1], depth == 0
+	return match[1], arguments.Complete()
 }
 
 func lockFunctionCall(statement string, lockFunctions map[string]bool) bool {

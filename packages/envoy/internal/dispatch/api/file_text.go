@@ -60,7 +60,8 @@ type FileTextWakes struct {
 // While another build serves it looks again every 10 s, since a process whose heartbeat lapses
 // notifies nothing.
 //
-// It takes no lease. A lease holds a connection for the whole pass (duty.Exclusive), and a pass
+// It takes no lease of the lease pool. Such a lease holds a connection for the whole pass
+// (duty.Exclusive), and a pass
 // waits on the file store. Each batch claims its rows in one statement for a minute, holds no
 // connection while it reads a file, and writes a result only while the row still owes that version.
 func RunFileTextExtractor(ctx context.Context, database *store.Store, objects files.Store, commit string, wakes FileTextWakes) {
