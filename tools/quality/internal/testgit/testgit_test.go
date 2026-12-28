@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-func TestGuardKeepsTheDeadlinesOfTheRunAndClearsTheOtherGuardedVariables(t *testing.T) {
+func TestGuardKeepsTheRunsDeadlineAndClearsTheOtherGuardedVariables(t *testing.T) {
 	saved := map[string]*string{}
 	for _, entry := range os.Environ() {
 		key, value, _ := strings.Cut(entry, "=")
@@ -36,15 +36,14 @@ func TestGuardKeepsTheDeadlinesOfTheRunAndClearsTheOtherGuardedVariables(t *test
 		}
 	})
 	kept := map[string]string{
-		"LEGION_DEADLINE_END":       "1766246400",
-		"LEGION_ACTION_DEADLINE_MS": "1766246401000",
-		"GITHUB_ACTIONS":            "true",
-		"LEGION_TEST_PG_DSN":        "postgres://example.invalid/test",
-		"LEGION_E2E_ROOT":           "/example",
+		"LEGION_DEADLINE_END": "1766246400",
+		"GITHUB_ACTIONS":      "true",
+		"LEGION_TEST_PG_DSN":  "postgres://example.invalid/test",
+		"LEGION_E2E_ROOT":     "/example",
 	}
 	cleared := []string{
 		"LEGION_DEADLINE_ENDS",
-		"LEGION_ACTION_DEADLINE_MS_LEFT",
+		"LEGION_ACTION_DEADLINE_MS",
 		"LEGION_BASE_SHA",
 		"GIT_DIR",
 		"JJ_CONFIG",
