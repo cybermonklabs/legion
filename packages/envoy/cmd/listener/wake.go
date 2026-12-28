@@ -190,8 +190,12 @@ func (s wakeStore) route(p wakeProject) wakeRoute {
 }
 
 func (s wakeStore) unrecorded(kind string) {
+	s.countWakeLoss(kind, wakeLostUnrecorded)
+}
+
+func (s wakeStore) countWakeLoss(kind, reason string) {
 	if s.handoff != nil && kind != wakeKindReady {
-		s.handoff.wakesLost.Inc([2]string{"reason", wakeLostUnrecorded})
+		s.handoff.wakesLost.Inc([2]string{"reason", reason})
 	}
 }
 

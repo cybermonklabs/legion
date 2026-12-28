@@ -523,7 +523,7 @@ func TestEachWakeIsStoredOnItsProjectsSubjectAndTheSharedOne(t *testing.T) {
 		cfg.handoff.owedStore = nil
 		handler := jetStreamDeliveryHandler(cfg)
 		released := make(chan struct{})
-		delivered := make(chan uint64, consumerMaxDeliver)
+		delivered := make(chan uint64, 2)
 		run := startEnvelopeDeliveryThrough(t, rig.harness, func(msg *nats.Msg) {
 			meta, err := msg.Metadata()
 			if err != nil {

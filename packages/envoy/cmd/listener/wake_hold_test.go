@@ -7,16 +7,14 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A listener that stops while it holds the stream's last delivery makes one more attempt. The broker
-// must hear progress through that attempt, which can read many followed sessions, and shutdown must
-// wait for it before it stops the client the attempt publishes through.
-func TestAHeldWakesLastAttemptAnswersProgressAndShutdownWaitsForIt(t *testing.T) {
+func TestAHeldWakeAnswersProgressWhileShutdownWaitsForItsInFlightAttempt(t *testing.T) {
 	t.Parallel()
 	conn := testnats.Connect(t, testnats.URL(t))
 	t.Cleanup(conn.Close)
@@ -35,10 +33,12 @@ func TestAHeldWakesLastAttemptAnswersProgressAndShutdownWaitsForIt(t *testing.T)
 	t.Cleanup(stop)
 	holds := newWakeHolds(lifetime)
 	holds.beatEvery = 20 * time.Millisecond
+	clk := clocktest.New(time.Now())
 	inAttempt, release := make(chan struct{}), make(chan struct{})
 	cfg := listenerDeliveryHandlerConfig{
 		logger:    logging.New("test"),
 		wakeHolds: holds,
+		clock:     clk,
 		redeliver: func(deliveryMessage) {
 			close(inAttempt)
 			<-release
@@ -46,11 +46,14 @@ func TestAHeldWakesLastAttemptAnswersProgressAndShutdownWaitsForIt(t *testing.T)
 	}
 	message := deliveryMessage{
 		msg:      &natsgo.Msg{Subject: "held.source", Reply: "held.progress", Sub: bound},
-		metadata: &natsgo.MsgMetadata{NumDelivered: consumerMaxDeliver, Timestamp: time.Now()},
+		metadata: &natsgo.MsgMetadata{NumDelivered: 19, Timestamp: clk.Now()},
 	}
 	holds.hold(cfg, message, contracts.Envelope{Topic: "held.source"}, "ses_held_progress")
-	stop()
+	next := clk.Now().Add(listenerConsumerAckWait())
+	clk.AwaitArmedAt(t, "the local hold's next attempt", next)
+	clk.Set(next)
 	testwait.Receive(t, "the attempt after the hold's wait", inAttempt)
+	stop()
 	for {
 		if _, err := answers.NextMsg(10 * time.Millisecond); err != nil {
 			break
@@ -67,5 +70,14 @@ func TestAHeldWakesLastAttemptAnswersProgressAndShutdownWaitsForIt(t *testing.T)
 	close(release)
 	if !holds.wait(testwait.Context(t)) {
 		t.Error("the held wake's last attempt never ended")
+	}
+}
+
+func TestHeldWakeBackoffDoublesAndCapsAtThirtyTwoAckDeadlines(t *testing.T) {
+	t.Parallel()
+	for step, factor := range []time.Duration{1, 2, 4, 8, 16, 32, 32, 32} {
+		if got, want := heldWakeWait(uint64(step)), factor*listenerConsumerAckWait(); got != want {
+			t.Errorf("backoff after delivery %d = %s, want %s", step+20, got, want)
+		}
 	}
 }

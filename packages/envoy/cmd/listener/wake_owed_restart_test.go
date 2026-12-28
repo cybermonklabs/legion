@@ -231,6 +231,127 @@ func TestAWakeIsSettledOnlyOnceItsObligationIsRecorded(t *testing.T) {
 	}
 }
 
+func TestAHeldWakeSurvivesDeliveryTwentyAndIsPublishedOnce(t *testing.T) {
+	t.Parallel()
+	rig := newWakeCopiesRig(t)
+	h := rig.deps.handoff
+	routePrivateWakes(t, h, "ACME")
+	_, lost := watchOwedWakes(t, h)
+	const follower, topic = "ses_held_past_twenty", "notifications.team.held-past-twenty"
+	putStoppedFollower(t, rig.harness, follower, topic)
+	client := rig.harness.client
+	if err := client.JS().DeleteKeyValue(bus.OwedWakeBucket); err != nil {
+		t.Fatal(err)
+	}
+	acks := watchAcks(t, rig.url)
+	cfg := rig.cfg()
+	clk := handoffClock(t, h)
+	cfg.clock = clk
+	met := metrics.New()
+	cfg.wakeHolds.registerMetrics(met, clk)
+	progressed := make(chan *natsgo.MsgMetadata, 1)
+	handler := jetStreamDeliveryHandler(cfg)
+	run := startEnvelopeDeliveryThrough(t, rig.harness, func(msg *natsgo.Msg) {
+		meta, err := msg.Metadata()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		if meta.NumDelivered < 20 {
+			if err := msg.Nak(); err != nil {
+				t.Error(err)
+			}
+			return
+		}
+		clk.Set(meta.Timestamp.Add(5 * time.Minute))
+		handler(msg)
+		if meta.NumDelivered == 21 {
+			progressed <- meta
+		}
+	}, follower, listenerTestEnvelope(topic, "held-past-twenty"))
+	// Ask for another delivery after the listener has made its decision at twenty. The broker
+	// still enforces the durable's own delivery limit.
+	last := acks.answer(t, run.consumer, run.seq, 20)
+	if !last.waited(listenerConsumerAckWait()) {
+		t.Fatalf("delivery 20 answered %s, want a NAK delayed by one acknowledgement deadline", last)
+	}
+	acks.redeliverNow(t, last)
+	if !testwait.Holds(5*time.Second, testwait.Poll, func() bool { return len(progressed) != 0 }) {
+		t.Fatal("the durable never delivered the held wake a 21st time")
+	}
+	count := fmt.Sprintf("envoy_listener_held_wakes_past_last_attempt{durable=%q} 1\n", run.consumer)
+	age := fmt.Sprintf("envoy_listener_oldest_held_wake_past_last_attempt_age_seconds{durable=%q} 300\n", run.consumer)
+	if samples := registryBody(t, met); !strings.Contains(samples, count) || !strings.Contains(samples, age) {
+		t.Errorf("metrics on delivery 21: got %q, want %q and %q", samples, count, age)
+	}
+	if copies := followedCopiesOn(t, client, follower, topic); len(copies) != 0 {
+		t.Fatalf("stored %v before the bucket recovered, want no copies", copies)
+	}
+	if got := lost("lost_unrecorded"); got != 0 {
+		t.Fatalf("counted %d unrecorded losses before the bucket recovered", got)
+	}
+	if _, err := owedwakes.Open(testwait.Context(t), client.Conn, 1, 73*time.Hour, slog.Default()); err != nil {
+		t.Fatal(err)
+	}
+	late := acks.answer(t, run.consumer, run.seq, 21)
+	if !late.waited(2 * listenerConsumerAckWait()) {
+		t.Fatalf("delivery 21 answered %s, want a NAK delayed by two acknowledgement deadlines", late)
+	}
+	acks.redeliverNow(t, late)
+	if answer := acks.answer(t, run.consumer, run.seq, 22); !answer.acknowledged() {
+		t.Fatalf("delivery 22 after the bucket recovered: %s, want an acknowledgement", answer)
+	}
+	rig.agentOf(t, follower, "acme")
+	settleLandedSession(t, h, follower)
+	requirePrivateWakeAlone(t, "the held wake after recovery", followedCopiesOn(t, client, follower, topic),
+		followedRaised(follower, topic), owedPrivateLane)
+}
+
+func TestAnExpiredHeldWakeIsAcknowledgedAndCountedLost(t *testing.T) {
+	t.Parallel()
+	rig := newWakeCopiesRig(t)
+	h := rig.deps.handoff
+	routePrivateWakes(t, h, "ACME")
+	_, lost := watchOwedWakes(t, h)
+	const follower, topic = "ses_held_expired", "notifications.team.held-expired"
+	putStoppedFollower(t, rig.harness, follower, topic)
+	if err := rig.harness.client.JS().DeleteKeyValue(bus.OwedWakeBucket); err != nil {
+		t.Fatal(err)
+	}
+	cfg := rig.cfg()
+	clk := handoffClock(t, h)
+	cfg.clock = clk
+	acks := watchAcks(t, rig.url)
+	handler := jetStreamDeliveryHandler(cfg)
+	run := startEnvelopeDeliveryThrough(t, rig.harness, func(msg *natsgo.Msg) {
+		meta, err := msg.Metadata()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		if meta.NumDelivered < 20 {
+			if err := msg.Nak(); err != nil {
+				t.Error(err)
+			}
+			return
+		}
+		if meta.NumDelivered != 20 {
+			return
+		}
+		clk.Set(meta.Timestamp.Add(72*time.Hour - listenerConsumerAckWait()))
+		handler(msg)
+	}, follower, listenerTestEnvelope(topic, "held-expired"))
+	if got := acks.answer(t, run.consumer, run.seq, 20); !got.acknowledged() {
+		t.Fatalf("the expired source answered %s, want an acknowledgement", got)
+	}
+	if got := lost("lost_expired_unstored"); got != 1 {
+		t.Errorf("counted %d expired unstored wakes, want 1", got)
+	}
+	if got := lost("lost_unrecorded"); got != 0 {
+		t.Errorf("counted %d unrecorded wakes, want 0", got)
+	}
+}
+
 func TestAHostStartsWithoutRequestingTheOwedWakeBucket(t *testing.T) {
 	t.Parallel()
 	const machine, follower, topic = "owed-host", "ses_owed_host", "notifications.team.owed-host"
@@ -331,7 +452,7 @@ func TestAnUnstoredWakeHoldsItsSourceUntilItIsOwed(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				held := uint64(consumerMaxDeliver - wakeHeldDeliveries + 1)
+				const held = uint64(16)
 				for delivery := uint64(1); delivery < held; delivery++ {
 					answer := acks.answer(t, durable, ack.Sequence, delivery)
 					if answer.answer != "-NAK" {

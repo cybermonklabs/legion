@@ -368,7 +368,7 @@ func TestACopyLeftToItsSessionsConsumerIsHeldUntilTheConsumerTakesIt(t *testing.
 		last := func(t *testing.T, target string, taken bool) *holdRig {
 			ready := make(chan struct{})
 			rig := startHold(t, target, holdOptions{front: func(msg *natsgo.Msg, handler natsgo.MsgHandler) {
-				if meta, err := msg.Metadata(); err == nil && meta.NumDelivered < consumerMaxDeliver {
+				if meta, err := msg.Metadata(); err == nil && meta.NumDelivered < 20 {
 					if err := msg.Nak(); err != nil {
 						t.Errorf("NAK delivery %d of the copy for %s: %v", meta.NumDelivered, target, err)
 					}
@@ -384,7 +384,7 @@ func TestACopyLeftToItsSessionsConsumerIsHeldUntilTheConsumerTakesIt(t *testing.
 				rig.take(t)
 			}
 			close(ready)
-			rig.requireAcknowledged(t, consumerMaxDeliver)
+			rig.requireAcknowledged(t, 20)
 			if lines := linesIn(rig.harness.logs.String(), consumerCopyUnheldLine, map[string]any{"session_id": target, "reason": "last_delivery", "level": "WARN"}); len(lines) != 1 {
 				t.Errorf("want one WARN %q naming %s and the last delivery, got %v", consumerCopyUnheldLine, target, lines)
 			}

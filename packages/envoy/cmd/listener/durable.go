@@ -22,7 +22,7 @@ import (
 const (
 	consumerAckWait           = 60 * time.Second
 	consumerMaxAckPending     = 256
-	consumerMaxDeliver        = 20
+	listenerLastAttempt       = 20
 	consumerInactiveThreshold = 7 * 24 * time.Hour
 )
 
@@ -45,7 +45,7 @@ func applyListenerConsumerPolicy(config *nats.ConsumerConfig, subjects []string)
 	config.AckPolicy = nats.AckExplicitPolicy
 	config.AckWait = listenerConsumerAckWait()
 	config.MaxAckPending = consumerMaxAckPending
-	config.MaxDeliver = consumerMaxDeliver
+	config.MaxDeliver = -1
 	config.InactiveThreshold = consumerInactiveThreshold
 }
 

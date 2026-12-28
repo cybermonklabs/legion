@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -334,9 +333,7 @@ func TestTheFanoutRefusesALiveFollowerWhoseFollowedWakeWasNotStored(t *testing.T
 	}
 	t.Cleanup(client.Close)
 	harness := newListenerDeliveryHarnessOn(t, client)
-	lifetime, stop := context.WithCancel(t.Context())
-	t.Cleanup(stop)
-	harness.config.wakeHolds = newWakeHolds(lifetime)
+	acks := watchAcks(t, asListenerUser(t, uri))
 	run := id.New()
 	topic := "notifications.team.unstored-wake-" + run
 	live := "ses_fanout_live_" + run
@@ -361,7 +358,7 @@ func TestTheFanoutRefusesALiveFollowerWhoseFollowedWakeWasNotStored(t *testing.T
 			t.Errorf("read the delivery's metadata: %v", err)
 			return
 		}
-		if meta.NumDelivered < consumerMaxDeliver {
+		if meta.NumDelivered < 20 {
 			if err := msg.Nak(); err != nil {
 				t.Errorf("send back delivery %d: %v", meta.NumDelivered, err)
 			}
@@ -370,9 +367,9 @@ func TestTheFanoutRefusesALiveFollowerWhoseFollowedWakeWasNotStored(t *testing.T
 		handler(msg)
 		seen <- meta
 	}, live, item)
-	last := testwait.Receive(t, "the handler to take the stream's last delivery", seen)
-	if last.NumDelivered != consumerMaxDeliver {
-		t.Fatalf("the handler took delivery %d, want the stream's last delivery, %d", last.NumDelivered, consumerMaxDeliver)
+	last := testwait.Receive(t, "the handler to take delivery 20", seen)
+	if last.NumDelivered != 20 {
+		t.Fatalf("the handler took delivery %d, want delivery 20", last.NumDelivered)
 	}
 	if got := storedWakeCount(t, client); got != 0 {
 		t.Fatalf("the stream holds %d wake reports under the denied grant, want none: the follower's refusal must not rest on a stored wake", got)
@@ -392,10 +389,16 @@ func TestTheFanoutRefusesALiveFollowerWhoseFollowedWakeWasNotStored(t *testing.T
 	if !harness.config.attemptCache.Seen(bus.MsgIDKey(item), live) {
 		t.Fatal("the fan-out published the exception of " + live + " and recorded no attempt for it: every later attempt at the held message raises another")
 	}
-	stop()
-	testwait.Until(t, "the stopping listener's last attempt at the held message", func() (string, bool) {
-		lines := harness.logs.Lines("listener attempt-dedupe skip")
-		return lines, strings.Contains(lines, live)
-	})
+	answer := acks.answer(t, delivery.consumer, delivery.seq, 20)
+	if !answer.waited(listenerConsumerAckWait()) {
+		t.Fatalf("the held wake answered %s, want delayed redelivery", answer)
+	}
+	acks.redeliverNow(t, answer)
+	if next := testwait.Receive(t, "the handler to retry the held wake", seen); next.NumDelivered != 21 {
+		t.Fatalf("the handler retried delivery %d, want delivery 21", next.NumDelivered)
+	}
+	if logs := harness.logs.Lines("listener attempt-dedupe skip"); !strings.Contains(logs, live) {
+		t.Fatalf("retry did not skip the follower already refused: %s", logs)
+	}
 	requireNoException(t, delivery)
 }

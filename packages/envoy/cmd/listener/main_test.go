@@ -4749,8 +4749,8 @@ func TestTheDriftCorrectionWritesADurableOnlyWhenThePolicyChangesIt(t *testing.T
 	if err != nil {
 		t.Fatalf("consumer info: %v", err)
 	}
-	if info.Config.AckWait != consumerAckWait || info.Config.MaxDeliver != consumerMaxDeliver {
-		t.Fatalf("corrected durable: ack wait %s, max deliver %d, want %s and %d", info.Config.AckWait, info.Config.MaxDeliver, consumerAckWait, consumerMaxDeliver)
+	if info.Config.AckWait != consumerAckWait || info.Config.MaxDeliver != -1 {
+		t.Fatalf("corrected durable: ack wait %s, max deliver %d, want %s and -1", info.Config.AckWait, info.Config.MaxDeliver, consumerAckWait)
 	}
 	bind(drifted)
 	settle(creates, 0, "second start on the corrected durable")

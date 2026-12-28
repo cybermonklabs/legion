@@ -47,7 +47,7 @@ func decideConsumerCopy(cfg listenerDeliveryHandlerConfig, message deliveryMessa
 			acknowledgeConsumerCopy(cfg, message, item, sessionID, timer)
 			return
 		}
-		if metadata.NumDelivered >= consumerMaxDeliver {
+		if metadata.NumDelivered >= listenerLastAttempt {
 			cfg.logger.DeliveryLog(slog.LevelWarn, consumerCopyUnheldLine, sessionID, item.Topic, item.EventID, "last_delivery",
 				slog.String("reason", "last_delivery"), slog.Uint64("delivered", metadata.NumDelivered))
 		} else if cfg.deferredUnplaceable.holdForConsumer(metadata.Sequence.Stream) {

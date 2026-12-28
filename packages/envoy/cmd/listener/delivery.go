@@ -167,6 +167,7 @@ type deliveryMessage struct {
 	heldForConsumer bool
 	consumerCopy    bool
 	final           bool
+	wakeHolds       *wakeHolds
 }
 
 func (message deliveryMessage) storedSeq() uint64 {
@@ -180,6 +181,22 @@ func (message deliveryMessage) canRetryWake() bool {
 	return message.metadata != nil && !message.final
 }
 
+func (message deliveryMessage) wakeLossReason() string {
+	if message.final {
+		return wakeLostExpiredUnstored
+	}
+	return wakeLostUnrecorded
+}
+
+func (cfg listenerDeliveryHandlerConfig) retryDelivery(message deliveryMessage) {
+	if message.metadata != nil && message.metadata.NumDelivered >= listenerLastAttempt {
+		message.finalize(false)
+		return
+	}
+	cfg.messagesNAKed.Inc()
+	message.finalize(true)
+}
+
 // revisit tells whether an earlier delivery of this message may already have stored its wake.
 func (message deliveryMessage) revisit() bool {
 	return message.metadata != nil && message.metadata.NumDelivered > 1
@@ -190,10 +207,12 @@ func (message deliveryMessage) finalize(retry bool) {
 		return
 	}
 	if retry {
-		_ = message.msg.NakWithDelay(durableRetryDelay)
+		message.finalizeAfter(durableRetryDelay)
 		return
 	}
-	_ = message.msg.Ack()
+	if err := message.msg.Ack(); err == nil && message.wakeHolds != nil && message.metadata != nil {
+		message.wakeHolds.settled(message.metadata)
+	}
 }
 
 func (message deliveryMessage) finalizeAfter(delay time.Duration) {
@@ -210,7 +229,7 @@ func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) nats.MsgHandler
 			_ = msg.Ack()
 			return
 		}
-		message := deliveryMessage{data: msg.Data, mode: durableDelivery, msg: msg}
+		message := deliveryMessage{data: msg.Data, mode: durableDelivery, msg: msg, wakeHolds: cfg.wakeHolds}
 		if metadata, err := msg.Metadata(); err == nil {
 			message.metadata = metadata
 			message.heldForConsumer = cfg.deferredUnplaceable.release(metadata.Sequence.Stream)
@@ -221,7 +240,7 @@ func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) nats.MsgHandler
 			for range skipped {
 				cfg.messagesDelivered.Inc([2]string{"delivery_status", "skipped"})
 			}
-			_ = msg.Ack()
+			message.finalize(false)
 			return
 		case durableHoldForConsumer:
 			message.consumerCopy = true
@@ -370,6 +389,7 @@ func listenerDeliveryHandler(cfg listenerDeliveryHandlerConfig) func(deliveryMes
 	var handle func(deliveryMessage)
 	cfg.redeliver = func(message deliveryMessage) { handle(message) }
 	handle = func(message deliveryMessage) {
+		message.final = message.metadata != nil && !cfg.clk().Now().Before(cfg.wakeSourceDeadline(message))
 		var item contracts.Envelope
 		if err := decodeStoredEnvelope(message.data, &item); err != nil {
 			cfg.logger.Error("listener decode failed", slog.String("error", err.Error()))
@@ -867,8 +887,7 @@ func fanoutDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, 
 	case wakeUnstored:
 		retryUnstoredWake(cfg, message, item, "", durableRetryDelay)
 	case failed:
-		cfg.messagesNAKed.Inc()
-		message.finalize(true)
+		cfg.retryDelivery(message)
 	default:
 		message.finalize(false)
 	}

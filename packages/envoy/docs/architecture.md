@@ -719,7 +719,9 @@ It counts no receipt: a role forward counts `delivered` once the stream stored i
 
 These series count what each delivery to a session came to, from the frame the listener sends to the session's receipt, and the registrations the listener refused.
 The listener (`cmd/listener`) serves its series on `/metrics`, and the delivery probe (`cmd/envoy-probe`) serves its own on the address `ENVOY_PROBE_METRICS_ADDR` names.
-No label holds a session id, a role name or a topic: each label below, except `envoy_listener_durable_outcomes_total`'s `delivery_status`, takes its values from a fixed list in code, which holds `other` for a value outside it, and a counter with such a label serves each value of its list at 0 from the program's start.
+No label holds a session ID, a role name or a topic.
+The held-wake gauges label each observed listener durable by its JetStream consumer name.
+The other labels take their values from fixed lists in code, with `other` for values outside each list that defines it.
 A fleet reading adds the listeners' counters and each gauge the table reads by "sum", and takes the largest of each gauge it reads by "maximum".
 
 | Series | Program | Type | Labels and values | What it counts | Fleet reading |
@@ -739,6 +741,8 @@ A fleet reading adds the listeners' counters and each gauge the table reads by "
 | `envoy_session_consumer_missing_total` | listener | counter | none | each time a relay on this listener finds no consumer for its session | sum |
 | `envoy_session_consumer_restarts_total` | listener | counter | `reason`: `redeliver`, `lost`, `repair`, `other` | each recreation of a session consumer, by its reason | sum |
 | `envoy_listener_durable_outcomes_total` | listener | counter | `delivery_status` (above) | the outcome for each recipient of the machine durable's deliveries and of role sends, not a receipt | sum |
+| `envoy_listener_held_wakes_past_last_attempt` | listener | gauge | `durable`: JetStream consumer name | distinct pending sources this process has returned for retry beyond delivery 20 | per durable |
+| `envoy_listener_oldest_held_wake_past_last_attempt_age_seconds` | listener | gauge | `durable`: JetStream consumer name | time since the oldest such source was stored, or 0 when none remains | per durable |
 | `envoy_probe_last_send_timestamp_seconds` | probe | gauge | `path`: `direct`, `role` | the time of the path's last send the listener accepted | maximum |
 | `envoy_probe_oldest_unreceived_send_timestamp_seconds` | probe | gauge | `path` | the send time of the path's oldest message with no receipt, 0 when none | per path: the probe runs as one process |
 | `envoy_probe_overdue_messages_total` | probe | counter | `path` | each message with no receipt 60 s after its send, by the probe's own clock, once; served at 0 for each path from the start | sum |
@@ -2416,9 +2420,9 @@ process ending and the daemon's clean stop of its session reaching the listener:
 stood, so the message was acknowledged at once before this hold and nothing woke the role
 (dispatch://INFRA-9190). The hold counts against the cap below (64 held at once): a message that
 finds the cap reached has its wake reported at once and logs WARN `listener could not hold a copy
-for its session's consumer` with `reason` `deferral_cap`, and one first seen at the stream's 20th
-and last delivery is decided there on the consumer's read with the same WARN and `reason`
-`last_delivery`. A wake for a message a live session was about to take costs the daemon a mark on
+for its session's consumer` with `reason` `deferral_cap`.
+The listener also decides a copy first seen at or after delivery 20 on the consumer's read and logs the same warning with `reason` `last_delivery`.
+A wake for a message a live session was about to take costs the daemon a mark on
 a live claim, or, for a claim still in its release, a resume once the release has recorded it.
 A listener that restarts during a hold holds the message once more
 and then decides it. A record that names no consumer delivery, or a consumer that starts past the
@@ -2452,24 +2456,23 @@ reports no wake, and is
 acknowledged. A hand-off whose publish failed logs ERROR `listener legion hand-off failed`,
 counts `failed`, and reports no wake; so does a hand-off refused because the deployed stream does
 not capture the hand-off subject, as a read of its subjects made for the hand-off's publish
-confirms (`bus.ErrSubjectNotDeployed`). Below the stream's 20th and last delivery the
-message is sent back to be decided again; at that last delivery, after which the stream delivers
-it no more, and on a core delivery, which nothing delivers again, it ends with that ERROR line
-alone.
+confirms (`bus.ErrSubjectNotDeployed`).
+Before delivery 20 the listener sends the message back to be decided again.
+At delivery 20 the listener acknowledges it after logging the error.
+A core delivery ends with the error.
 A message no daemon took raises an agent wake on the subjects selected under [Wake subjects](#wake-subjects).
 The durable and the send route share the wake key for the same message (`agentWakeID`).
 The project comes from the offer's registry read, or from a read within `legionRegistryReadBound` (2 s) if the offer did not read the entry.
 The listener waits up to 2 s to store each copy.
 It logs `listener agent wake reported`, counts `wake_reported` and acknowledges the message after all required copies are stored or the owed record is written.
-If neither succeeds, the listener sends the message back for the same delay while more than `wakeHeldDeliveries` (5) of the stream's 20 deliveries are left, and holds the message in process over the last five.
-The last attempt counts `lost_unrecorded`, logs `listener agent wake not stored` and leaves the delivery unsettled.
+If neither succeeds, the listener retries the wake under the source's age limit described below.
 A read of the record that does not answer is neither a
 record nor the lack of one: the message is sent back for the wait, the listener logs WARN
-`listener agent record unread` once for that message, and at the last delivery it decides the
+`listener agent record unread` once for that message, and at delivery 20 it decides the
 message as for no record, the offer to the daemon first. A message to a session with no record is
 decided at once under a wait at or below zero, on a core delivery, and on a durable delivery whose
 metadata does not parse. A read that did not answer is decided at once only on the last two; under
-a wait at or below zero its message comes back with no delay until the last delivery.
+a wait at or below zero its message comes back with no delay until delivery 20.
 
 At most 64 first deliveries wait at once, for the agent wait and for a session's consumer together
 — a quarter of the durable's 256 ack-pending slots, one
@@ -2509,12 +2512,17 @@ A project copy uses `<key>:<project subject>` (`bus.ForwardMsgID`).
 The two copies are one envelope but for its topic, which names the subject that stores the copy, so both carry one event id.
 Where the stream answers that it already held the shared copy, the project copy is the copy the stream holds, read by the sequence its answer names (`STREAM.MSG.GET`, which the listener's grant holds), so the copies match also where two listeners raced to store one keyed report.
 A duplicate counts as stored.
-The listener acknowledges a source delivery only after storing every copy of a final route or writing the owed record.
-If neither succeeds, the durable's agent wake and the followed-topic wake send the message back while more than `wakeHeldDeliveries` (5) of its 20 deliveries are left.
-Over the last five the listener holds the message in process instead (`wakeHolds.hold`): it logs WARN `listener holds a message whose wake is neither stored nor owed` with the delivery it holds and the wait it takes, tells the server the delivery is in progress every third of the ack wait so nothing is redelivered, and tries the wake again after the owed retry wait — the ack wait first, then doubled each pass up to `owedRetryMax` (1 hour).
-A lasting fault therefore spends one delivery for each listener stop, not one for each attempt: a held delivery below the last is left to the server, which gives it to the next start.
-The hold ends when the wake is stored or owed, and the source is acknowledged then.
-A stop on the last delivery, and a retry at or past the source's age limit (its `Timestamp` plus the stream's maximum age, or `contracts.DeliveryDuplicateWindow` where the listener has not read the stream), make one last attempt, which counts the loss, logs the wake not stored and leaves the delivery unsettled: JetStream issues its maximum-deliveries advisory for the last delivery, and the stream drops a source past its age limit.
+The listener durable has no JetStream delivery-count limit.
+The listener still ends retries unrelated to an unstored wake at delivery 20.
+Until it stores a wake or its owed record, the listener returns the source after failures on deliveries 1 through 15.
+On deliveries 16 through 19 it retries in place and sends JetStream a progress acknowledgement every third of its acknowledgement wait.
+A process that stops during a hold leaves the source to the durable for the next start.
+Starting at delivery 20, the listener asks JetStream to retry the source after one acknowledgement wait, then doubles the delay with each delivery up to 32 waits.
+With the 60-second acknowledgement wait, the delay tops out at 32 minutes.
+The listener brings forward a retry if that delay would cross the source's cutoff.
+The cutoff is one acknowledgement wait before the source reaches the stream's maximum age, normally 72 hours.
+If an attempt at the cutoff still cannot store the wake or its owed record, the listener acknowledges the source, logs the loss and counts `lost_expired_unstored`.
+The held-wake gauges reflect sources observed by this process after delivery 20 and rebuild as the durable redelivers them after a restart.
 A followed-topic wake that is neither stored nor owed does not hold back the source message's live followers: the fan-out runs on every delivery, and a failed wake changes the settlement alone.
 Send-route reports retry within `wakeReportBudget` (5 minutes), until the route is stored or the obligation is recorded.
 When all reporter slots are taken, the reporter tries to write the owed record synchronously.
