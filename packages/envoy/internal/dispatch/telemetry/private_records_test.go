@@ -23,11 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
 
-const privateRecordsVersion = 20261226033946
-const privateRecordPublicationsVersion = 20261226230000
-const privateRecordDerivativesVersion = 20261226233000
-const timelineViewsLayeredVersion = 20261227012600
-const privateRecordLayeredViewsVersion = 20261227121631
+const privateRecordsVersion = 20261228110000
+const privateRecordDerivativesVersion = 20261228110200
 
 func TestPrivateRecordsReachTheUpgradedEventStore(t *testing.T) {
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())
@@ -452,86 +449,36 @@ func assertPrivateRecordProjection(t *testing.T, store *telemetrytest.Store, mes
 
 func TestPrivateRecordPublicDerivativesUpgrade(t *testing.T) {
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())
-	schema := store.Client(telemetrytest.Schema)
-	predecessor, err := telemetry.MigrateBefore(t.Context(), schema, privateRecordDerivativesVersion)
-	if err != nil {
-		t.Fatalf("make the schema before derived record isolation: %v", err)
-	}
-	if !slices.Contains(predecessor, privateRecordsVersion) || !slices.Contains(predecessor, privateRecordPublicationsVersion) {
-		t.Fatalf("the predecessor migrations applied %v, want [%d %d] among them", predecessor, privateRecordsVersion, privateRecordPublicationsVersion)
+	if _, err := telemetry.MigrateBefore(t.Context(), store.Client(telemetrytest.Schema), privateRecordsVersion); err != nil {
+		t.Fatalf("make the schema of the release before private records: %v", err)
 	}
 	store.GrantReaders(t)
 	store.StartReader(t)
 	seedPrivateRecordPublicDerivatives(t, store, privateRecordDerivativeCases)
-	overridden, canonical := privateRecordDerivativeCases[0], privateRecordDerivativeCases[1]
-	publishPrivateDerivatives(t, store, overridden)
 	refreshTimeline(t, store)
 	refreshSegments(t, store)
-	assertPrivateDerivativeStored(t, store, overridden, "08:50")
+	private, canonical := privateRecordDerivativeCases[0], privateRecordDerivativeCases[1]
+	assertCanonicalDerivativeAuthorized(t, store, private)
+	assertCanonicalDerivativeAuthorized(t, store, canonical)
 	clearTimelineChanges(t, store)
-	if _, err := telemetry.MigrateBefore(t.Context(), schema, timelineViewsLayeredVersion); err != nil {
-		t.Fatalf("isolate the derived records before the timeline views are layered: %v", err)
+
+	migrateThrough(t, store, privateRecordDerivativesVersion)
+	if applied := migrateThrough(t, store, privateRecordDerivativesVersion); len(applied) != 0 {
+		t.Fatalf("the repeated schema migration applied %v", applied)
 	}
 	const marked = "['TL-91','TL-92','TL-93','TL-94']"
 	if got := store.Query(t, telemetrytest.Admin, "SELECT arraySort(groupUniqArray(issue_key)) FROM events.timeline_changes WHERE project = 'TL'"); got != marked {
-		t.Errorf("the derived upgrade's backfill marked %s, want every stored timeline %s", got, marked)
+		t.Errorf("the upgrade marked %s, want every stored timeline %s", got, marked)
 	}
+	publishPrivateDerivatives(t, store, private)
 	refreshTimeline(t, store)
 	refreshSegments(t, store)
-	const stored = "SELECT issue_key, arraySort(v -> v.vid, visits), segments, arraySort(v -> v.vid, public_visits), public_segments " +
-		"FROM events.issue_timeline_rows FINAL WHERE project = 'TL' ORDER BY issue_key"
-	isolated := store.Query(t, telemetrytest.Admin, stored)
-	computed := store.Query(t, telemetrytest.Admin, "SELECT max(computed_at) FROM events.issue_timeline_rows WHERE project = 'TL'")
-
-	migrateThrough(t, store, privateRecordLayeredViewsVersion)
-	assertPrivateDerivativeAuthorized(t, store, overridden, "08:50", 40)
-	assertPrivateDerivativeStored(t, store, overridden, "08:50")
+	assertPrivateDerivativeAuthorized(t, store, private, "08:50", 40)
+	assertPrivateDerivativeStored(t, store, private, "08:50")
 	assertCanonicalDerivativeAuthorized(t, store, canonical)
 	for _, c := range privateRecordDerivativeCases {
 		assertPrivateDerivativeOutputs(t, store, c, "withheld")
 	}
-	markAllTimelineIssues(t, store)
-	refreshTimeline(t, store)
-	if got := count(t, store, "SELECT count() FROM events.issue_timeline_rows FINAL WHERE project = 'TL' AND computed_at > toDateTime64('"+computed+"', 3, 'UTC')"); got != 4 {
-		t.Fatalf("the refresh over the layered views computed %d stored timelines again, want all four", got)
-	}
-	if got := store.Query(t, telemetrytest.Admin, stored); got != isolated {
-		t.Errorf("the layered views store other rows for the same records:\n got %s\nwant %s", got, isolated)
-	}
-}
-
-func TestPrivateRecordsReachAStoreWithLayeredTimelineViews(t *testing.T) {
-	store := sharedStore.Start(t, telemetrytest.EnvOptions())
-	if _, err := telemetry.MigrateWithout(t.Context(), store.Client(telemetrytest.Schema), timelineViewsLayeredVersion,
-		privateRecordsVersion, privateRecordPublicationsVersion, privateRecordDerivativesVersion); err != nil {
-		t.Fatalf("make the schema with layered timeline views and no private records: %v", err)
-	}
-	const layered = "20261227012600\t20261227012600_timeline_views_layered.up.sql\td6ca4be660d78eba9c1b5bc9c61d0a9c4fe83e3a4d6c7b4789324b76423e225b"
-	if got := store.Query(t, telemetrytest.Admin, fmt.Sprintf("SELECT version, name, applied_checksum FROM events.legion_schema_versions FINAL WHERE version BETWEEN %d AND %d ORDER BY version",
-		privateRecordsVersion, privateRecordLayeredViewsVersion)); got != layered {
-		t.Fatalf("from its first private-record version on, the predecessor records %q, want the layered timeline views alone: %q", got, layered)
-	}
-	if got := count(t, store, "SELECT count() FROM system.tables WHERE database = 'events' AND name IN ('dispatch_record_publications', 'stage_visits_of', 'issue_intervals_of')"); got != 0 {
-		t.Fatalf("the predecessor holds %d private-record tables and views, want none", got)
-	}
-	store.GrantReaders(t)
-	store.StartReader(t)
-	c := privateRecordDerivativeCases[0]
-	seedPrivateRecordPublicDerivatives(t, store, []privateRecordDerivativeCase{c})
-	refreshTimeline(t, store)
-	assertCanonicalDerivativeAuthorized(t, store, c)
-	clearTimelineChanges(t, store)
-
-	migrateThrough(t, store, privateRecordLayeredViewsVersion)
-	if applied := migrateThrough(t, store, privateRecordLayeredViewsVersion); len(applied) != 0 {
-		t.Fatalf("the repeated schema migration applied %v", applied)
-	}
-	publishPrivateDerivatives(t, store, c)
-	refreshTimeline(t, store)
-	refreshSegments(t, store)
-	assertPrivateDerivativeAuthorized(t, store, c, "08:50", 40)
-	assertPrivateDerivativeStored(t, store, c, "08:50")
-	assertPrivateDerivativeOutputs(t, store, c, "withheld")
 }
 
 func TestPrivateRecordPublicDerivatives(t *testing.T) {

@@ -64,9 +64,6 @@ CONTAINER_PARTS = {
     "telemetry_containers_private_records_test": [
         "TestPrivateRecordsReachTheUpgradedEventStore",
     ],
-    "telemetry_containers_private_records_layered_timeline_test": [
-        "TestPrivateRecordsReachAStoreWithLayeredTimelineViews",
-    ],
     "telemetry_containers_private_record_derivatives_test": [
         "TestPrivateRecordPublicDerivatives",
     ],
@@ -474,7 +471,6 @@ _PART_BUDGETS = {
     "telemetry_containers_private_record_derivatives_migration_test": ("small", 60),
     "telemetry_containers_private_record_derivatives_subsequent_test": ("small", 60),
     "telemetry_containers_private_record_derivatives_test": ("small", 60),
-    "telemetry_containers_private_records_layered_timeline_test": ("small", 60),
     "telemetry_containers_private_records_test": ("small", 60),
     "telemetry_containers_private_rows_test": ("small", 60),
     "telemetry_containers_project_deploys_public_test": ("small", 60),
@@ -603,7 +599,6 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_private_record_derivatives_migration_test": ("clickhouse_before_private_records", 1500),
     "telemetry_containers_private_record_derivatives_subsequent_test": ("clickhouse_volume_timeline", 2500),
     "telemetry_containers_private_record_derivatives_test": ("clickhouse_volume_timeline", 2500),
-    "telemetry_containers_private_records_layered_timeline_test": ("clickhouse_before_private_records", 1500),
     "telemetry_containers_private_records_test": ("clickhouse_before_private_records", 1500),
     "telemetry_containers_private_repository_migration_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_prerequisite_edges_test": _MIGRATED_CLICKHOUSE,

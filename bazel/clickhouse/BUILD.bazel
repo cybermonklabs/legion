@@ -119,7 +119,7 @@ clickhouse_state(
 
 clickhouse_state(
     name = "state_before_private_records",
-    before = "20261226033946",
+    before = "20261228110000",
 )
 
 clickhouse_state(
