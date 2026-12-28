@@ -441,6 +441,8 @@ function sessionOf(requests: readonly Request[]): string {
   return named;
 }
 
+const silent = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
+
 export const COLD_PANE_GUARD_MS = 300_000;
 
 /**
@@ -563,7 +565,7 @@ async function stallPane(
   const topic = roleTopic(`legion-stall-stall-2-${role}`);
   const roleMessage = async (requests: readonly Request[], summary: string): Promise<void> => {
     if (connection === undefined) {
-      const opened = await connect({ servers: run.nats });
+      const opened = await connect({ servers: `nats://127.0.0.1:${silent.port}` });
       cleanup.push(() => opened.close());
       await deleteRelayCapturingStreams(opened);
       connection = opened;

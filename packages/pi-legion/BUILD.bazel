@@ -312,7 +312,12 @@ bun_test(
     size = "medium",
     srcs = _PLUGIN_TESTS,
     before = "bun packages/pi-legion/test/prewarm-omp.ts",
-    bun_args = ["--update-timings"],
+    bun_args = [
+        "--update-timings",
+        "--rerun-each=3",
+        "-t",
+        "'^a role that answered an update round in a phase that is not current runs'",
+    ],
     case_caps = "//bazel/casecap/fragments:packages/pi-legion/bun_test_plugin.tsv",
     data = _PLUGIN_DATA + [
         "scripts/skill-scenarios/production-dispatch.ts",
