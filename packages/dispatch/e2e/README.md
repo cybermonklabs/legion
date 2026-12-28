@@ -21,11 +21,15 @@ plain-HTTP proxy) unless `PLAYWRIGHT_BASE_URL` selects a deployed server, and
 `e2e/global-teardown.ts` stops them. It keeps the stacks' logs unless the run
 showed that it passed. A run of one stack writes none, since that stack's
 servers write to the run's own stderr.
-When the run has the shard reporter (`e2e/shard-reporter.ts`), the hook returns while the stacks
-start, so they boot while Playwright loads the spec files; the shard reporter's
-`preprocess`, which Playwright awaits before it starts a worker, waits for them
-and their preflight and fails the run if either fails. A run whose reporters
-leave out the shard reporter, UI mode and the test server wait for them in the hook.
+When the hook starts the stacks in a run that has the shard reporter
+(`e2e/shard-reporter.ts`), it returns while they start, so they boot while
+Playwright loads the spec files; the shard reporter's `preprocess`, which
+Playwright awaits before it starts a worker, waits for them and their preflight
+and fails the run if either fails. A layout shard starts its stacks in that
+`preprocess` instead, after it assigns the rows. A run whose reporters leave
+out the shard reporter, UI mode and the test server wait for the stacks in the
+hook. Teardown waits for a start in flight, and no stack starts once teardown
+has begun.
 The hook also makes one directory for the run under the temporary directory,
 as it returns. Bun
 keeps the compiled modules of each `dispatch` command a row starts there, in
