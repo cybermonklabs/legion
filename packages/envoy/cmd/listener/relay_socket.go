@@ -618,7 +618,7 @@ func (socket *relaySocket) write(frame any) error {
 		return err
 	}
 	if err := writeFragments(socket.conn, frame); err != nil {
-		if socket.ended.Load() {
+		if socket.ended.Load() || errors.Is(err, websocket.ErrCloseSent) {
 			return errRelaySocketEnded
 		}
 		return err
@@ -729,7 +729,7 @@ func (socket *relaySocket) ping() {
 	}
 	go func() {
 		defer socket.pinging.Store(false)
-		if err := socket.conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(socket.sockets.writeWait)); err != nil && !socket.ended.Load() {
+		if err := socket.conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(socket.sockets.writeWait)); err != nil && !errors.Is(err, websocket.ErrCloseSent) && !socket.ended.Load() {
 			socket.end(0, "")
 		}
 	}()

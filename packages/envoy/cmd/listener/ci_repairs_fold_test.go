@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -145,6 +147,48 @@ func (s *firstWriteFails) RecordHeld(ctx context.Context, observation contracts.
 		return nil, errors.New("the CI bucket did not answer")
 	}
 	return s.ciRepairsStore.RecordHeld(ctx, observation)
+}
+
+type closingStore struct {
+	ciRepairsStore
+	client *bus.Client
+	closed chan struct{}
+}
+
+func (s *closingStore) RecordHeld(context.Context, contracts.CIObservation) ([]cistore.HeldRecord, error) {
+	s.client.Close()
+	close(s.closed)
+	return nil, nil
+}
+
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
+func TestAnAnswerThatWasNotSentWritesNoLine(t *testing.T) {
+	lines := eventlinetest.Install(t, eventline.Listener, "repairs-unsent-lines", time.Hour)
+	_, uri := testnats.Start(t)
+	client := connectWebhookBus(t, uri)
+	store := &closingStore{ciRepairsStore: &failingStore{}, client: client, closed: make(chan struct{})}
+	var logs bytes.Buffer
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	done := startCIRepairs(ctx, client, store, "77", slog.New(slog.NewTextHandler(&logs, nil)))
+	testwait.Until(t, "the listener to create "+bus.ListenerCIRepairsDurable, func() (bus.CIConsumerState, bool) {
+		state, err := client.CIConsumerInfo(testwait.Context(t), bus.ListenerCIRepairsDurable)
+		return state, err == nil && state.Exists
+	})
+	if err := testnats.Connect(t, uri).Publish(contracts.GithubCIRepairSubject("example-org", "example-repo"), repairAnswer(t, nil)); err != nil {
+		t.Fatalf("publish a repair answer: %v", err)
+	}
+	testwait.Receive(t, "the fold to close its connection", store.closed)
+	cancel()
+	testwait.Receive(t, "the repairs fold to stop", done)
+	if want := "an answer was not settled"; !strings.Contains(logs.String(), want) {
+		t.Fatalf("the reader's log has no %q:\n%s", want, logs.String())
+	}
+	for _, entry := range lines.Entries(t) {
+		if entry["event"] == "envoy.durable_ack" {
+			t.Errorf("an acknowledgement that was not sent wrote the line %v", entry)
+		}
+	}
 }
 
 //nolint:paralleltest // eventlinetest.Install replaces the process's Log.
