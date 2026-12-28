@@ -28,7 +28,7 @@ begin
         return;
     end if;
     grant select (delivered_at, delivered_consumer_created, delivered_consumer_seq, delivered_epoch,
-        delivered_seq, held_jumps) on public.ci_event_positions to dispatch_reader;
+        delivered_seq) on public.ci_event_positions to dispatch_reader;
     grant select (durable_proved) on public.ci_loss_recovery to dispatch_reader;
     grant select (durable_proved) on public.ci_event_gaps to dispatch_reader;
 end
