@@ -23,6 +23,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -1780,6 +1781,7 @@ func TestMain(m *testing.M) {
 		}
 	}
 	flag.Parse()
+	bincpuDone := bincpuStart()
 	os.Exit(cmdtest.Run(func() int {
 		wait := startDispatchEarlyBuilds()
 		code := mergewindowtest.Run(func() int {
@@ -1813,6 +1815,7 @@ func TestMain(m *testing.M) {
 				}
 			}
 		}
+		bincpuDone()
 		return code
 	}))
 }
@@ -3251,4 +3254,84 @@ func awaitRegistryAdmission(t *testing.T, database *store.Store, process *dispat
 		}
 		return process.Output, rows > 0
 	})
+}
+
+type bincpuReading struct {
+	at                                 time.Time
+	hostBusy, self, children, postgres float64
+	cpus, pgProcs                      int
+}
+
+func bincpuRead() bincpuReading {
+	r := bincpuReading{at: time.Now()}
+	if stat, err := os.ReadFile("/proc/stat"); err == nil {
+		for _, line := range strings.Split(string(stat), "\n") {
+			fields := strings.Fields(line)
+			if len(fields) == 0 {
+				continue
+			}
+			if fields[0] == "cpu" {
+				var total, idle uint64
+				for i, field := range fields[1:] {
+					value, _ := strconv.ParseUint(field, 10, 64)
+					total += value
+					if i == 3 || i == 4 {
+						idle += value
+					}
+				}
+				r.hostBusy = float64(total-idle) / 100.0
+			} else if strings.HasPrefix(fields[0], "cpu") {
+				r.cpus++
+			}
+		}
+	}
+	var usage syscall.Rusage
+	if syscall.Getrusage(syscall.RUSAGE_SELF, &usage) == nil {
+		r.self = time.Duration(usage.Utime.Nano() + usage.Stime.Nano()).Seconds()
+	}
+	if syscall.Getrusage(syscall.RUSAGE_CHILDREN, &usage) == nil {
+		r.children = time.Duration(usage.Utime.Nano() + usage.Stime.Nano()).Seconds()
+	}
+	entries, _ := os.ReadDir("/proc")
+	for _, entry := range entries {
+		if _, err := strconv.Atoi(entry.Name()); err != nil {
+			continue
+		}
+		comm, err := os.ReadFile("/proc/" + entry.Name() + "/comm")
+		if err != nil || strings.TrimSpace(string(comm)) != "postgres" {
+			continue
+		}
+		stat, err := os.ReadFile("/proc/" + entry.Name() + "/stat")
+		if err != nil {
+			continue
+		}
+		text := string(stat)
+		close := strings.LastIndexByte(text, ')')
+		if close < 0 {
+			continue
+		}
+		fields := strings.Fields(text[close+1:])
+		if len(fields) < 15 {
+			continue
+		}
+		var sum uint64
+		for _, i := range []int{11, 12, 13, 14} {
+			value, _ := strconv.ParseUint(fields[i], 10, 64)
+			sum += value
+		}
+		r.postgres += float64(sum) / 100.0
+		r.pgProcs++
+	}
+	return r
+}
+
+func bincpuStart() func() {
+	start := bincpuRead()
+	return func() {
+		end := bincpuRead()
+		fmt.Fprintf(os.Stderr, "bincpu: wall=%.1fs cpus=%d host_busy=%.1fs test_process=%.1fs reaped_children=%.1fs postgres=%.1fs postgres_procs=%d..%d host_busy_at=%.2f..%.2f unix=%.3f..%.3f\n",
+			end.at.Sub(start.at).Seconds(), end.cpus, end.hostBusy-start.hostBusy, end.self-start.self,
+			end.children-start.children, end.postgres-start.postgres, start.pgProcs, end.pgProcs,
+			start.hostBusy, end.hostBusy, float64(start.at.UnixMilli())/1000, float64(end.at.UnixMilli())/1000)
+	}
 }
