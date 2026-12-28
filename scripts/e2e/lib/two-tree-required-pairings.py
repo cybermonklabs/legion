@@ -88,14 +88,15 @@ def on_boot(event, boot):
 
 def own_boot(event, build, backend):
     data = event.get("data") or {}
+    digests = build.get("digests") or {}
     return (
         event.get("serverCommit") == build.get("commit") and event.get("serverPID", 0) > 0
         and data.get("pid") == event.get("serverPID")
-        and data.get("executableSha256") == (build.get("digests") or {}).get("legion")
+        and data.get("executableSha256") == (digests.get("legiond") or digests.get("legion"))
         and str(data.get("healthContract")) == str(build.get("contract"))
         and data.get("launchHelpersCommit") == build.get("commit")
         and str(data.get("launchHelpersContract")) == str(build.get("contract"))
-        and data.get("launchHelpersSha256") == (build.get("digests") or {}).get("legion")
+        and data.get("launchHelpersSha256") == digests.get("legion")
         and packages_from(data.get("launchPackages") or {}, build, backend)
     )
 

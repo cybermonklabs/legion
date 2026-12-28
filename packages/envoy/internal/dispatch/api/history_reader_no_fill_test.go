@@ -1,13 +1,18 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -171,6 +176,189 @@ func TestVersionAPIsServeAFormerFileWithTaskIdentitiesRequested(t *testing.T) {
 		withTasks := countedGet(t, handler, path)
 		if withTasks.Code != http.StatusOK || withTasks.Body.String() != body || withTasks.Header().Get("Content-Type") != "text/plain" {
 			t.Errorf("%s should serve the former file: HTTP %d: %s", path, withTasks.Code, withTasks.Body)
+		}
+	}
+}
+
+type noFillExactRead struct{}
+
+type noFillHistoryReads struct {
+	roundTrips
+	numbers []int
+	rows    int64
+}
+
+func (r *noFillHistoryReads) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	ctx = r.roundTrips.TraceQueryStart(ctx, conn, data)
+	if ctx.Value(countedRead{}) != nil && strings.Contains(data.SQL, "artifact_version_text(") &&
+		strings.Contains(data.SQL, "v.number = any($2::int[])") && len(data.Args) == 2 {
+		if numbers, ok := data.Args[1].([]int); ok {
+			return context.WithValue(ctx, noFillExactRead{}, numbers)
+		}
+	}
+	return ctx
+}
+
+func (r *noFillHistoryReads) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	if numbers, ok := ctx.Value(noFillExactRead{}).([]int); ok {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.numbers = append(r.numbers, numbers...)
+		r.rows += data.CommandTag.RowsAffected()
+	}
+}
+
+func (r *noFillHistoryReads) takeExact() ([]int, int64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	numbers, rows := r.numbers, r.rows
+	r.numbers, r.rows = nil, 0
+	return numbers, rows
+}
+
+func noFillAssertReviewIdentity(t *testing.T, path string, reply *httptest.ResponseRecorder, want string) {
+	t.Helper()
+	if reply.Code != http.StatusOK {
+		t.Errorf("%s: expected HTTP 200 and %q: HTTP %d %s", path, want, reply.Code, reply.Body)
+		return
+	}
+	answer := decodeBody[versionBlocksAnswer](t, reply)
+	if answer.Blocks == nil || len(*answer.Blocks) != 1 || (*answer.Blocks)[0].BlockID != want {
+		t.Errorf("%s: expected one task at %q: %s", path, want, reply.Body)
+	}
+}
+
+func TestBothVersionAPIsReadFilledMixedStampHistoryByExactNumber(t *testing.T) {
+	t.Parallel()
+	const versionCount, lastUnqualified, qualified = 288, 232, 172
+	trace := &noFillHistoryReads{}
+	handler, database, _ := newTestServer(t, testServerOptions{tracer: trace})
+	issue := createArtifactIssue(t, handler)
+	plan := createIssueDocument(t, handler, issue.Key, "plan.md", noFillTask)
+	seedExec(t, database, "keep review in every version and omit stamps on even versions through 232", `
+		with added as (
+			insert into artifact_versions (artifact_id, number, markdown, renderer_version, document_token)
+			select initial.artifact_id, n, replace($3::text, 'the draft', 'draft ' || n::text),
+				case when n > $4 or n % 2 = 1 then initial.renderer_version end,
+				case when n > $4 or n % 2 = 1 then initial.document_token end
+			from artifact_versions initial cross join generate_series(2, $2::int) as generated(n)
+			where initial.artifact_id = $1 and initial.number = 1
+			returning id
+		)
+		insert into artifact_version_forms (version_id, schema_version) select id, $5::int from added
+	`, plan.ID, versionCount, noFillTask, lastUnqualified, pmdoc.SchemaVersion())
+	noFillClearMaps(t, database, plan.ID)
+	noFillCheckMissing(t, database, plan.ID, versionCount, qualified)
+	ctx := testwait.Context(t)
+	if _, err := store.FillTaskRunStarts(ctx, database.Pool); err != nil {
+		t.Fatalf("fill the mixed-stamp history: %v", err)
+	}
+	var filled, distinctBodies, stamps int
+	err := database.Pool.QueryRow(ctx, `
+		select count(*) filter (where f.task_run_starts = '{"review":1}'::jsonb), count(distinct v.markdown),
+			count(*) filter (where v.renderer_version = $2 and v.document_token is not null and f.schema_version <= $3)
+		from artifact_versions v join artifact_version_forms f on f.version_id = v.id
+		where v.artifact_id = $1`, plan.ID, pmdoc.RendererVersion, pmdoc.SchemaVersion()).Scan(&filled, &distinctBodies, &stamps)
+	if err != nil || filled != versionCount || distinctBodies != versionCount || stamps != qualified {
+		t.Fatalf("after fill: %d maps with review@1, %d distinct bodies, %d qualified stamps, want %d, %d, %d: %v",
+			filled, distinctBodies, stamps, versionCount, versionCount, qualified, err)
+	}
+
+	wantNumbers := make([]int, 0, versionCount-qualified)
+	for n := 2; n <= lastUnqualified; n += 2 {
+		wantNumbers = append(wantNumbers, n)
+	}
+	for _, path := range noFillVersionPaths(plan.ID, versionCount) {
+		reply := countedGet(t, handler, path)
+		noFillAssertReviewIdentity(t, path, reply, plan.RefKey+"#review@1")
+		statements := trace.take()
+		if noFillHistorySQL(statements) {
+			t.Errorf("%s paged through version history despite the filled maps", path)
+		}
+		numbers, rows := trace.takeExact()
+		slices.Sort(numbers)
+		if !slices.Equal(numbers, wantNumbers) || rows != int64(len(wantNumbers)) {
+			t.Errorf("%s fetched %d exact-number rows for versions %v, want %d rows for %v",
+				path, rows, numbers, len(wantNumbers), wantNumbers)
+		}
+		t.Logf("%s fetched %d exact-number history rows", path, rows)
+	}
+}
+
+func TestBothVersionAPIsRejectAgreedStartsAcrossUnstampedRemoval(t *testing.T) {
+	t.Parallel()
+	trace := &roundTrips{}
+	handler, database, _ := newTestServer(t, testServerOptions{tracer: trace})
+	issue := createArtifactIssue(t, handler)
+	plan := createIssueDocument(t, handler, issue.Key, "plan.md", noFillTask)
+	seedExec(t, database, "store a false continuation across an unstamped version without review", `
+		with added as (
+			insert into artifact_versions (artifact_id, number, markdown)
+			values ($1, 2, '# No task here'), ($1, 3, $2) returning id
+		)
+		insert into artifact_version_forms (version_id, task_run_starts)
+		select id, '{"review":1}'::jsonb from added
+	`, plan.ID, noFillTask)
+	noFillCheckIdentity(t, handler, trace, plan.ID, plan.RefKey, 3, 3, true)
+}
+
+func noFillSeedMalformedBoundary(t *testing.T, database *store.Store, document string, boundaryStarts any, boundarySchema int) {
+	t.Helper()
+	const malformed = ":::unknown\nThe plan_task history cannot be parsed.\n:::\n"
+	seedExec(t, database, "store a malformed predecessor and a new run starting at version 3", `
+		with added as (
+			insert into artifact_versions (artifact_id, number, markdown)
+			values ($1, 2, $2), ($1, 3, $3) returning id, number
+		)
+		insert into artifact_version_forms (version_id, schema_version, task_run_starts)
+		select id, case when number = 2 then nullif($5::int, 0) else $6::int end,
+			case when number = 2 then $4::jsonb else '{"review":3}'::jsonb end
+		from added
+	`, document, malformed, noFillTask, boundaryStarts, boundarySchema, pmdoc.SchemaVersion())
+}
+
+func TestBothVersionAPIsUseFilledRestartAfterMalformedMaplessBoundary(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	issue := createArtifactIssue(t, handler)
+	plan := createIssueDocument(t, handler, issue.Key, "plan.md", noFillTask)
+	noFillSeedMalformedBoundary(t, database, plan.ID, nil, 0)
+	seedExec(t, database, "continue the saved restart through version 4 without a stamp", `
+		with added as (
+			insert into artifact_versions (artifact_id, number, markdown)
+			values ($1, 4, $2) returning id
+		)
+		insert into artifact_version_forms (version_id, task_run_starts)
+		select id, '{"review":3}'::jsonb from added
+	`, plan.ID, noFillTask)
+	for _, number := range []int{3, 4} {
+		for _, path := range noFillVersionPaths(plan.ID, number) {
+			noFillAssertReviewIdentity(t, path, countedGet(t, handler, path), plan.RefKey+"#review@3")
+		}
+	}
+}
+
+func TestBothVersionAPIsPreserveMalformedBoundaryRefusals(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	issue := createArtifactIssue(t, handler)
+	for _, fixture := range []struct {
+		name   string
+		starts any
+		schema int
+		code   string
+	}{
+		{name: "empty-map", starts: `{}`, code: "DOC_SCHEMA"},
+		{name: "json-null", starts: `null`, code: "DOC_SCHEMA"},
+		{name: "newer-schema", schema: pmdoc.SchemaVersion() + 1, code: "DOC_NEWER_CONTENT"},
+	} {
+		plan := createIssueDocument(t, handler, issue.Key, fixture.name+".md", noFillTask)
+		noFillSeedMalformedBoundary(t, database, plan.ID, fixture.starts, fixture.schema)
+		for _, path := range noFillVersionPaths(plan.ID, 3) {
+			reply := countedGet(t, handler, path)
+			if got := responseCode(t, reply); reply.Code != http.StatusConflict || got != fixture.code {
+				t.Errorf("%s %s: expected 409 %s: HTTP %d %s", fixture.name, path, fixture.code, reply.Code, reply.Body)
+			}
 		}
 	}
 }
