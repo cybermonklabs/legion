@@ -29,7 +29,7 @@ alter table ci_commit_statuses add column known_status_created_at timestamptz;
 alter table ci_commit_statuses add column known_status_id bigint;
 alter table ci_receipt_debts add column status_created_at timestamptz;
 alter table ci_receipt_debts add column status_id bigint;
-alter table ci_receipt_debts add column read_attempts smallint not null default 0;
+alter table ci_receipt_debts add column read_attempts bigint not null default 0;
 alter table ci_receipt_debts add column claim_versioned boolean not null default false;
 
 create table ci_receipt_commits (stream_epoch bigint not null, seq bigint not null, primary key (stream_epoch, seq));
