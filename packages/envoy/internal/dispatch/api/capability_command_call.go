@@ -477,6 +477,8 @@ func documentOfNoIssue(ctx context.Context, q queryer, viewer model.Viewer, id s
 	return id, nil
 }
 
+var planDocumentIDQuery = `select a.id::text` + roleDocumentFrom("a", "", "$1", model.ArtifactRolePlan) + roleHolderFirst
+
 func (s *server) documentNamed(ctx context.Context, q queryer, target namedTarget) (string, error) {
 	owner, name := target.owner, target.document
 	var id string
@@ -485,7 +487,7 @@ func (s *server) documentNamed(ctx context.Context, q queryer, target namedTarge
 	case owner.IssueKey != nil && (name == primaryDocument || name == "" && target.role == primaryDocument):
 		err = q.QueryRow(ctx, `select id::text from artifacts where issue_key = $1 and is_primary`, *owner.IssueKey).Scan(&id)
 	case name == "":
-		err = q.QueryRow(ctx, `select a.id::text from artifacts a where a.issue_key = $1 and `+aliasedPlanRole, *owner.IssueKey).Scan(&id)
+		err = q.QueryRow(ctx, planDocumentIDQuery, *owner.IssueKey).Scan(&id)
 	case isDocumentID(name):
 		err = q.QueryRow(ctx, `select id::text from artifacts where `+artifactOwnerKey+` = $1 and id = $2::uuid`, owner.refPrefix(), name).Scan(&id)
 	default:

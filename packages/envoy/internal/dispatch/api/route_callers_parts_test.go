@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
-	"reflect"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -1216,11 +1214,6 @@ func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnIssueCreateScopeWrites(
 }
 
 func (part callerPart) name() string { return testName(part.test) }
-
-func testName(test func(*testing.T)) string {
-	name := runtime.FuncForPC(reflect.ValueOf(test).Pointer()).Name()
-	return name[strings.LastIndex(name, ".")+1:]
-}
 
 func (part callerPart) sends(mounts []callerMount) []callerMount {
 	var world, sent []callerMount

@@ -3503,7 +3503,14 @@ func readJSONBodyAllowingNUL(r *http.Request, value any, limit int64, tooLarge *
 		return nil, refusal
 	}
 	r.Body = http.MaxBytesReader(maxBytesDiscarder{}, r.Body, limit)
-	return decodeJSONValue(r.Body, value, tooLarge)
+	body, err := decodeJSONValue(r.Body, value, tooLarge)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkCommentAfterBody(r); err != nil {
+		return nil, err
+	}
+	return body, nil
 }
 
 func decodeJSONValue(body io.Reader, value any, tooLarge *apiError) ([]byte, error) {
@@ -3530,9 +3537,6 @@ func decodeJSONValue(body io.Reader, value any, tooLarge *apiError) ([]byte, err
 			return nil, tooLarge
 		}
 		return nil, errorf(apicode.InvalidJSON, "request body must contain one JSON value")
-	}
-	if err := checkCommentAfterBody(r); err != nil {
-		return nil, err
 	}
 	return read.Bytes(), nil
 }

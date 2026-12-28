@@ -8,7 +8,9 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -544,4 +546,9 @@ func requireStepAsCall(t *testing.T, what string, step capabilityStepForTest, ca
 			t.Errorf("%s: the step is at-call %s, and its call answered %d %s, want the code %s", what, step.Reason, call.status, call.body, want.callCode)
 		}
 	}
+}
+
+func testName(test func(*testing.T)) string {
+	name := runtime.FuncForPC(reflect.ValueOf(test).Pointer()).Name()
+	return name[strings.LastIndex(name, ".")+1:]
 }
