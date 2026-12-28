@@ -6,7 +6,8 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { useLocation } from "react-router-dom";
 import { correction, EDITED_AT, expectReadKept } from "../../__tests__/correction-feed";
-import { jump, realClock } from "../../__tests__/fake-clock";
+import { endAsAReload, signedInAsReader } from "../../__tests__/draft-matrix-fixture";
+import { jump, realClock, tick } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerRegistry, seedChunk } from "../../__tests__/registry-states";
@@ -32,7 +33,9 @@ import { agentsQuery } from "../refs/agent-registry";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { parseIssuePath } from "../refs/page-routes";
 import { refPickerFakeClockTest, settleRefPickerSearch } from "../refs/ref-picker-fixture";
-import { SEND_DEADLINE_MS } from "../writes/keyed-write";
+import { FIRST_BACKOFF_MS, SEND_DEADLINE_MS } from "../writes/keyed-write";
+import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
+import { writesOf } from "../writes/write-store";
 import {
   ALICE,
   answerBoxReads,
@@ -1856,6 +1859,42 @@ test("a stopped reply let go with the target line's control is sent under a new 
     expect(comment).toEqual({ body: "My reply to bob" });
     expect(bounds?.key).toBeDefined();
     expect(bounds?.key).not.toBe(createComment.mock.calls[0]?.[2]?.key);
+  } finally {
+    realClock();
+  }
+});
+
+test("a comment whose Retry under a new key a reload stopped says that another Retry can post it twice, and nothing of its key", async () => {
+  const answers = [
+    new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" }),
+    new ApiError(403, { code: "FORBIDDEN", error: "sign in" }, undefined, undefined, true),
+  ];
+  const createComment = stub(
+    spyOn(api, "createComment").mockImplementation((key, input, bounds) => {
+      const answer = answers.shift();
+      if (answer === undefined) return new Promise(() => {});
+      bounds.sent?.({ body: input, method: "POST", path: `/api/v1/issues/${key}/comments` });
+      return Promise.reject(answer);
+    })
+  );
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  try {
+    const { client, view } = renderPage({}, outline(), signedInAsReader(new QueryClient()));
+    await user.click(writeField());
+    await user.keyboard("Agreed{Enter}");
+    await jump(FIRST_BACKOFF_MS);
+    const [refused] = writesOf(client).rows();
+    expect(refused?.status).toBe("refused");
+    act(() => writesOf(client).retry(refused?.id ?? 0));
+    await jump(KEPT_SEND_RESUME_MS + 1);
+    expect(createComment).toHaveBeenCalledTimes(3);
+    endAsAReload(() => view.unmount());
+    renderPage({}, outline(), signedInAsReader(new QueryClient()));
+    await tick(0);
+    expect(within(composerBox()).getByRole("alert").textContent).toContain(
+      "Dispatch has not confirmed this message, so a Retry sends it anew and may deliver it a second time."
+    );
   } finally {
     realClock();
   }

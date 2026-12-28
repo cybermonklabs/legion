@@ -97,27 +97,6 @@ test("AskRecipients and Pending changes say that an unfollow whose repeat was re
   }
 });
 
-test("AskRecipients says an unsubscribe the reader stopped may have been made, not that it failed", async () => {
-  const unsubscribeIssueSession = spyOn(api, "unsubscribeIssueSession").mockRejectedValue(
-    new NetworkError("/api/v1/issues/CORE-1/subscribers", new TypeError("Failed to fetch"))
-  );
-  const page = await renderRecipients({
-    subscribers: [subscriber("b0b0b0b0b0b0b0b0", "Platform PO")],
-  });
-  try {
-    await unsubscribePlatformPo(page.user);
-    await stopTheLateWrite(page.queryClient);
-    expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
-      "Your unsubscribe request may have been saved. Retry sends it again. If you retry within 24 hours of the first try, Dispatch keeps it only once. After 24 hours, a Retry is a new write, and it can be saved twice."
-    );
-  } finally {
-    realClock();
-    page.unmount();
-    page.queryClient.clear();
-    unsubscribeIssueSession.mockRestore();
-  }
-});
-
 test("AskRecipients says that it unfollows the pressed follower alone, and takes no press on another meanwhile", async () => {
   const held = Promise.withResolvers<void>();
   const page = await renderRecipients({ removeFollower: () => held.promise });

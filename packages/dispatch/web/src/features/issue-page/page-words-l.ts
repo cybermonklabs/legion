@@ -172,6 +172,7 @@ export const COMPOSER_ANSWER_WORDS = freeze({
   },
   send_refusals: COMPOSER_WORDS.refusals,
   stopped: {
+    anew: "Dispatch has not confirmed this message, so a Retry sends it anew and may deliver it a second time.",
     expired:
       "Dispatch has not confirmed this message and no longer holds its key, so a Retry sends it anew and may deliver it a second time.",
     interrupted: {

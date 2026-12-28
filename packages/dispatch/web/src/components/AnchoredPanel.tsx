@@ -168,6 +168,7 @@ export function AnchoredPanel({
   const [inner] = useState(() => new Set<HTMLElement>());
   const classMax = useRef(Number.POSITIVE_INFINITY);
   const scrolled = useRef(false);
+  const placeNow = useRef(() => {});
   const enclosing = useContext(EnclosingPanel);
   const hold = useCallback<HoldPanel>(
     (panel) => {
@@ -262,17 +263,23 @@ export function AnchoredPanel({
       scrolled.current = true;
       place();
     };
+    placeNow.current = place;
     place();
-    const contents = new ResizeObserver(place);
-    if (panelRef.current !== null) contents.observe(panelRef.current);
     window.addEventListener("resize", place);
     window.addEventListener("scroll", placeOnScroll, true);
     return () => {
-      contents.disconnect();
       window.removeEventListener("resize", place);
       window.removeEventListener("scroll", placeOnScroll, true);
     };
   });
+
+  useLayoutEffect(() => {
+    const panel = panelRef.current;
+    if (panel === null) return;
+    const contents = new ResizeObserver(() => placeNow.current());
+    contents.observe(panel);
+    return () => contents.disconnect();
+  }, []);
 
   useEffect(() => {
     const panel = panelRef.current;

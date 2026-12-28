@@ -70,8 +70,8 @@ export function notSentRowText(label: string): string {
 export const KEYED_SEND_LATE_TEXT = stillSendingText("message", STOPPED_SEND_WORDS.made);
 
 export const SAME_ADDRESS_SEND_WORDS = {
-  expired: (noun: string) =>
-    `Its key has already expired (${KEY_HOURS} hours old or more). Sending this text again makes a new ${noun}.`,
+  anew: (noun: string) => `Sending this text again makes a new ${noun}.`,
+  expired: `Its key has already expired (${KEY_HOURS} hours old or more).`,
   lead: "Dispatch has not confirmed this earlier send:",
   recovery: {
     before: "If you close this dialog without discarding, find this send in ",

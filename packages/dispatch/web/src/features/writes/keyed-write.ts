@@ -80,9 +80,16 @@ export class SendInterruptedError extends SendStoppedError {
   }
 }
 
-export class SendExpiredError extends SendStoppedError {
+export class SendAnewError extends SendStoppedError {
+  constructor(note = secondTimeNote(STOPPED_SEND_WORDS.made)) {
+    super(`${STOPPED_SEND_WORDS.unconfirmed} ${note}`);
+    this.name = "SendAnewError";
+  }
+}
+
+export class SendExpiredError extends SendAnewError {
   constructor() {
-    super(`${STOPPED_SEND_WORDS.unconfirmed} ${expiredRetryNote(STOPPED_SEND_WORDS.made)}`);
+    super(expiredRetryNote(STOPPED_SEND_WORDS.made));
     this.name = "SendExpiredError";
   }
 }
@@ -105,7 +112,7 @@ export class WriteDiscardedError extends Error {
 }
 
 export function retriesUnderItsKey(refusal: Error | undefined): boolean {
-  return refusal instanceof SendStoppedError && !(refusal instanceof SendExpiredError);
+  return refusal instanceof SendStoppedError && !(refusal instanceof SendAnewError);
 }
 
 /** A send of a write may have reached Dispatch, and this page saw no answer to it: `under-key` where
@@ -144,6 +151,12 @@ export function endedWithoutVerdict(refusal: unknown): boolean {
   return (
     refusal instanceof SendStoppedError || (refusal instanceof Error && unseenBefore.has(refusal))
   );
+}
+
+export function unseenUnderANewKey(ending: unknown): Unseen | undefined {
+  return endedWithoutVerdict(ending) && !(ending instanceof SendInterruptedError)
+    ? "elsewhere"
+    : undefined;
 }
 
 export function refusedByDispatch(refusal: unknown): boolean {

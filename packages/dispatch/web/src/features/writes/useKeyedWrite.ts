@@ -29,12 +29,12 @@ import { type EndReadHold, holdBackReads, type ReadHold } from "../../api/query-
 import { pressOfWrite, pressWriteOut, type WritePress } from "../../components/focus-place";
 import { newSendKey } from "../../lib/send-key";
 import {
-  endedWithoutVerdict,
   refusedByDispatch,
   retriesUnderItsKey,
   SendStoppedError,
   stoppedWriteNote,
   type Unseen,
+  unseenUnderANewKey,
 } from "./keyed-write";
 import type { WritePick } from "./write-groups";
 import {
@@ -503,7 +503,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
     newest !== undefined && mutation.error instanceof SendStoppedError
       ? methodOf(newest.variables)
       : undefined;
-  const unseenBefore = endedWithoutVerdict(mutation.error) ? "elsewhere" : undefined;
+  const unseenBefore = unseenUnderANewKey(mutation.error);
   const retry = useCallback(() => {
     if (newest !== undefined && !again(newest)) makePress(newPress(newest.variables, unseenBefore));
   }, [again, makePress, newest, newPress, unseenBefore]);

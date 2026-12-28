@@ -6,10 +6,7 @@ import {
   askFollowerRequest,
   isFollowerNotFound,
   removedEvenIfGone,
-  unsubscribeArtifactRequest,
-  unsubscribeIssueRequest,
   type WriteBounds,
-  type WriteRequest,
 } from "../../api/client";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
@@ -31,14 +28,17 @@ import {
   unsubscribeFailure,
   unsubscribeQuestion,
   unsubscribeWiderTooltip,
-  unsubscribeWriteName,
 } from "../issue/unsubscribe-words";
-import { subscribersOf, unsubscribeWrite } from "../issue/unsubscribe-write";
+import {
+  type Subscribed,
+  subscribedDocument,
+  subscribedIssue,
+  useUnsubscribe,
+} from "../issue/useUnsubscribe";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { ReferenceReadsHeld } from "../refs/reference-reads-held";
 import { sessionChipClassName, sessionRemoveButtonClassName } from "../refs/SessionChip";
 import { endedWithoutVerdict, stoppedWriteNote } from "../writes/keyed-write";
-import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { useListedWrite } from "../writes/useListedWrite";
 
 const removeAskFollower = (askId: string, sessionId: string, bounds: WriteBounds): Promise<void> =>
@@ -52,36 +52,26 @@ const RECIPIENTS_NOT_LOADED = "Could not load the recipients.";
 
 type AskOwner = Pick<Ask, "artifact_id" | "issue_key">;
 
-interface OwnerSubscription {
-  id: string;
-  label: string;
-  list: () => Promise<Subscriber[]>;
-  noun: "issue" | "document";
-  remove: (sessionId: string, bounds: WriteBounds) => Promise<void>;
-  request: (sessionId: string) => WriteRequest<void>;
+interface OwnerSubscription extends Subscribed {
+  readonly list: () => Promise<Subscriber[]>;
+  readonly noun: "issue" | "document";
 }
 
 function ownerSubscription(owner: AskOwner): OwnerSubscription | undefined {
   if (owner.issue_key !== null) {
     const key = owner.issue_key;
     return {
-      id: key,
-      label: key,
+      ...subscribedIssue(key),
       list: () => api.getIssueSubscribers(key),
       noun: "issue",
-      remove: (sessionId, bounds) => api.unsubscribeIssueSession(key, sessionId, bounds),
-      request: (sessionId) => unsubscribeIssueRequest(key, sessionId),
     };
   }
   if (owner.artifact_id !== undefined && owner.artifact_id !== null) {
     const id = owner.artifact_id;
     return {
-      id,
-      label: "this document",
+      ...subscribedDocument(id, "this document"),
       list: () => api.getArtifactSubscribers(id),
       noun: "document",
-      remove: (sessionId, bounds) => api.unsubscribeArtifactSession(id, sessionId, bounds),
-      request: (sessionId) => unsubscribeArtifactRequest(id, sessionId),
     };
   }
   return undefined;
@@ -226,46 +216,22 @@ export function AskRecipients({
     subscription?.id,
   ]);
   const unsettled = unfollowUnsettled ?? unsubscribeUnsettled;
-  const rereadFollowers = (askOfPress: string) =>
-    holdUnfollowThrough(invalidateWaitingForPaused(queryClient, ["ask-thread", askOfPress]), null);
-  const unfollowPress = useKeyedWrite({
-    request: (press: { askId: string; sessionId: string }) =>
-      askFollowerRequest(press.askId, press.sessionId),
-    target: () => undefined,
+  const unfollow = useListedWrite<string>({
+    label: ({ sessionId }) => `${text.cached.sessionText(sessionId, undefined)} taken off this ask`,
+    list: askId,
+    request: (press) => askFollowerRequest(press.list, press.sessionId),
+    reread: () =>
+      holdUnfollowThrough(invalidateWaitingForPaused(queryClient, ["ask-thread", askId]), null),
+    subjectOf: followersOf,
     write: (press, bounds) =>
-      removedEvenIfGone(removeFollower(press.askId, press.sessionId, bounds), isFollowerNotFound),
-    label: (press) => `${text.cached.sessionText(press.sessionId, undefined)} taken off this ask`,
-    reread: (press) => rereadFollowers(press.askId),
-    subject: (press) => followersOf(press.askId),
+      removedEvenIfGone(removeFollower(press.list, press.sessionId, bounds), isFollowerNotFound),
   });
-  const unfollow = useListedWrite(unfollowPress, {
-    agentOf: ({ sessionId }) => sessionId,
-    reread: () => rereadFollowers(askId),
-    subject: followersOf(askId),
-  });
-  const rereadSubscribers = (id: string | undefined) =>
-    holdUnsubscribeThrough(invalidateWaitingForPaused(queryClient, ["subscribers", id]), null);
-  const unsubscribePress = useKeyedWrite({
-    ...unsubscribeWrite,
-    request: (press: { sessionId: string; subscription: OwnerSubscription }) =>
-      press.subscription.request(press.sessionId),
-    write: (press, bounds) => press.subscription.remove(press.sessionId, bounds),
-    label: (press) =>
-      unsubscribeWriteName(
-        text.cached.sessionText(
-          press.sessionId,
-          subscribers.find((row) => row.session_id === press.sessionId)?.title
-        ),
-        press.subscription.label
-      ),
-    reread: (press) => rereadSubscribers(press.subscription.id),
-    subject: (press) => subscribersOf(press.subscription.id),
-  });
-  const unsubscribe = useListedWrite(unsubscribePress, {
-    agentOf: ({ sessionId }) => sessionId,
-    reread: () => rereadSubscribers(subscription?.id),
-    subject: subscription === undefined ? undefined : subscribersOf(subscription.id),
-  });
+  const unsubscribe = useUnsubscribe(subscription, subscribers, () =>
+    holdUnsubscribeThrough(
+      invalidateWaitingForPaused(queryClient, ["subscribers", subscription?.id]),
+      null
+    )
+  );
   const unfollowHeld = useHeldThroughAnswer(unfollow.isPending);
   const unsubscribeHeld = useHeldThroughAnswer(unsubscribe.isPending);
   const unfollowing = unfollow.variables;
@@ -457,7 +423,7 @@ export function AskRecipients({
           )} They will be told.`}
           onCancel={() => setConfirming(undefined)}
           onConfirm={() => {
-            unfollow.mutate({ askId, sessionId: confirming.sessionId });
+            unfollow.mutate(confirming.sessionId);
             setConfirming(undefined);
           }}
         />
@@ -473,10 +439,7 @@ export function AskRecipients({
           )}
           onCancel={() => setConfirming(undefined)}
           onConfirm={() => {
-            unsubscribe.mutate({
-              sessionId: confirming.sessionId,
-              subscription: confirming.subscription,
-            });
+            unsubscribe.mutate(confirming.sessionId);
             setConfirming(undefined);
           }}
         />

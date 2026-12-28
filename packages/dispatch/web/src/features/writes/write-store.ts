@@ -32,9 +32,9 @@ import {
   type RetryWords,
   retriesUnderItsKey,
   SEND_DEADLINE_MS,
-  SendInterruptedError,
   SendStoppedError,
   type Unseen,
+  unseenUnderANewKey,
   WriteBoundError,
   WriteDiscardedError,
   writeUnderKey,
@@ -595,9 +595,7 @@ export class Writes {
       return;
     }
     const key = newSendKey();
-    const open = endedWithoutVerdict(refusal) && !(refusal instanceof SendInterruptedError);
-    const unseen = open ? "elsewhere" : undefined;
-    entry.write = { ...entry.write, unseen };
+    entry.write = { ...entry.write, unseen: unseenUnderANewKey(refusal) };
     const { file } = entry;
     const { login } = entry.write;
     if (file !== undefined && login !== undefined) {
@@ -1169,7 +1167,7 @@ export class Writes {
     entry.attempt = (bounds) => api.send(request, bounds);
     entry.request = request;
     const key = newSendKey();
-    const unseen = endedWithoutVerdict(refusal) ? "elsewhere" : undefined;
+    const unseen = unseenUnderANewKey(refusal);
     this.#update(entry, { ...entry.write, detail, key, retried: false, sent: false, unseen });
     return true;
   }

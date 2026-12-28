@@ -1,4 +1,3 @@
-import { isSubscriberNotFound } from "../../api/client";
 import type { KeptWrite } from "../writes/write-storage";
 import { defineWriteKind } from "../writes/write-store";
 import {
@@ -36,10 +35,8 @@ export const unsubscribeWrite = {
   kind: defineWriteKind<null>({
     adopts: adoptEarlierWrite,
     kept: (value): value is null => value === null,
-    mayHaveLanded: isSubscriberNotFound,
     name: "unsubscribe",
     refusalNote: UNSUBSCRIBE_NOT_TAKEN,
     retryWords: UNSUBSCRIBE_RETRY_WORDS,
   }),
-  target: () => undefined,
 } as const;

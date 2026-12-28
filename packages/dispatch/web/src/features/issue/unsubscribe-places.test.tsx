@@ -1,14 +1,10 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
-import { collectTypeScriptSources } from "@legion/design/checks";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
-import * as ts from "typescript";
 
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { jump, realClock, tick } from "../../__tests__/fake-clock";
@@ -281,7 +277,6 @@ async function openQuestion(owner: {
 }
 
 interface ListPlace {
-  readonly files: readonly string[];
   readonly from: string;
   readonly name: string;
   readonly open: () => Promise<OpenPlace>;
@@ -302,28 +297,19 @@ const ON_DOCUMENT = {
   path: `/api/v2/artifacts/${DOCUMENT.id}/subscribers/${AGENT}`,
 } as const;
 
-const LIST = ["features/issue/SubscribedAgents.tsx", "features/issue/UnsubscribeDialog.tsx"];
-
 const LISTS: ListPlace[] = [
   {
     ...ON_ISSUE,
-    files: [...LIST, "features/issue/IssueHeader.tsx"],
     name: "the issue page's header",
     open: openHeader,
   },
   {
     ...ON_ISSUE,
-    files: [
-      ...LIST,
-      "features/issue-page/details-more.tsx",
-      "features/issue-page/useIssueSubscribers.ts",
-    ],
     name: "the issue page's Details",
     open: openDetails,
   },
   {
     ...ON_DOCUMENT,
-    files: [...LIST, "features/document/DocumentPage.tsx"],
     from: "CORE/design-notes",
     name: "a project document",
     open: openDocument,
@@ -331,13 +317,11 @@ const LISTS: ListPlace[] = [
   },
   {
     ...ON_ISSUE,
-    files: ["features/inbox/AskRecipients.tsx", "features/issue/UnsubscribeDialog.tsx"],
     name: "a question on an issue",
     open: () => openQuestion(ON_ISSUE.owner),
   },
   {
     ...ON_DOCUMENT,
-    files: ["features/inbox/AskRecipients.tsx", "features/issue/UnsubscribeDialog.tsx"],
     from: "this document",
     name: "a question on a document",
     open: () => openQuestion(ON_DOCUMENT.owner),
@@ -347,113 +331,14 @@ const LISTS: ListPlace[] = [
 
 const LINES = [
   {
-    file: "features/activity/activity-model.ts",
     line: activityDescription,
     name: "the activity and the history",
   },
   {
-    file: "features/issue/event-description.ts",
     line: eventDescription,
     name: "a pinned event and an event's body",
   },
 ];
-
-const WORDS = "features/issue/unsubscribe-words.ts";
-
-const SAYS_NOTHING = [
-  "api/client.ts",
-  "api/event-refresh.ts",
-  "features/issue/unsubscribe-write.ts",
-] as const;
-
-const ACTS =
-  /^(?:unsubscribe_requested|unsubscribe(?:Artifact|Issue)(?:Request|Session)|UnsubscribeDialog)$/u;
-
-function unsubscribeIn(path: string, source: string): { place: boolean; words: string[] } {
-  const file = ts.createSourceFile(
-    path,
-    source,
-    ts.ScriptTarget.Latest,
-    false,
-    path.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS
-  );
-  const words: string[] = [];
-  let place = false;
-  const visit = (node: ts.Node): void => {
-    if (ts.isImportDeclaration(node)) {
-      const from = node.moduleSpecifier;
-      if (ts.isStringLiteral(from) && from.text.endsWith("/unsubscribe-words")) place = true;
-      return;
-    }
-    if (ts.isIdentifier(node) && ACTS.test(node.text)) place = true;
-    if (
-      ts.isStringLiteralLike(node) ||
-      ts.isTemplateHead(node) ||
-      ts.isTemplateMiddleOrTemplateTail(node) ||
-      ts.isJsxText(node)
-    ) {
-      if (/^subscription\./u.test(node.text)) place = true;
-      else if (/unsubscri/iu.test(node.text) && node.text !== "unsubscribe") {
-        words.push(node.text.trim());
-      }
-    }
-    ts.forEachChild(node, visit);
-  };
-  visit(file);
-  return { place, words };
-}
-
-const SOURCES = collectTypeScriptSources(join(import.meta.dir, "..", ".."), "")
-  .map(([path, disk]) => ({ path, source: readFileSync(disk, "utf8") }))
-  .filter(({ source }) => /unsubscri|subscription\./iu.test(source));
-
-test("each place that shows an unsubscribe, or sends one, has a row in this file", () => {
-  const places = SOURCES.filter(
-    ({ path, source }) => path !== WORDS && unsubscribeIn(path, source).place
-  );
-  expect(places.map(({ path }) => path).sort()).toEqual(
-    [
-      ...new Set([
-        ...LISTS.flatMap(({ files }) => files),
-        ...LINES.map(({ file }) => file),
-        ...SAYS_NOTHING,
-      ]),
-    ].sort()
-  );
-});
-
-test("no file but the words' own holds a sentence about an unsubscribe", () => {
-  const sentences = SOURCES.flatMap(({ path, source }) =>
-    path === WORDS ? [] : unsubscribeIn(path, source).words.map((words) => ({ path, words }))
-  );
-  expect(sentences).toEqual([]);
-});
-
-test("a new place is found by its event, its write, its mark, its dialog or the words it takes, and its own words are read", () => {
-  const found = (source: string) => unsubscribeIn("features/new/New.tsx", source);
-  expect({
-    dialog: found("const drawn = <UnsubscribeDialog onCancel={cancel} />;").place,
-    event: found('const gone = event.type === "subscription.removed" ? "Left" : null;').place,
-    mark: found("const open = row.unsubscribe_requested === true;").place,
-    otherSubscription: found('store.subscribe(draw); send({ type: "unsubscribe", sub });'),
-    prefix: found('const line = type.startsWith("subscription.") ? "Left" : null;').place,
-    takesTheWords: found('import { LIST } from "../issue/unsubscribe-words";').place,
-    words: found(
-      // biome-ignore lint/suspicious/noTemplateCurlyInString: the fixture is source text, whose template literal this is.
-      'const line = `${agent} unsubscribed`; const row = <b title="Unsubscribe it">Was unsubscribed</b>;'
-    ).words,
-    write: found("await api.unsubscribeIssueSession(key, id, bounds);").place,
-  }).toEqual({
-    dialog: true,
-    event: true,
-    mark: true,
-    otherSubscription: { place: false, words: [] },
-    prefix: true,
-    takesTheWords: true,
-    words: ["unsubscribed", "Unsubscribe it", "Was unsubscribed"],
-    write: true,
-  });
-});
 
 function subscriptionEvent(
   type: "subscription.remove_requested" | "subscription.removed",

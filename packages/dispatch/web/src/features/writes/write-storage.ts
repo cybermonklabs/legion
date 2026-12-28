@@ -11,6 +11,7 @@ import {
 import {
   keySpent,
   leftOpenBy,
+  SendAnewError,
   SendExpiredError,
   SendInterruptedError,
   SendStoppedError,
@@ -171,13 +172,13 @@ function rebuiltRefusal(
   now: number,
   unseen: Unseen | undefined
 ): Error {
-  const spent = keySpent(carried, key, now) || (carried === null && unseen === "elsewhere");
   switch (kept.kind) {
     case "interrupted":
-      if (spent) return new SendExpiredError();
-      return carried === null ? new SendInterruptedError() : stoppedErrorFor(carried);
     case "stopped":
-      return spent ? new SendExpiredError() : stoppedErrorFor(carried);
+      if (keySpent(carried, key, now)) return new SendExpiredError();
+      if (carried !== null) return stoppedErrorFor(carried);
+      if (unseen === "elsewhere") return new SendAnewError();
+      return kept.kind === "interrupted" ? new SendInterruptedError() : new SendStoppedError();
     case "api":
       return new ApiError(kept.status, { code: kept.code ?? undefined, error: kept.message });
     case "error":

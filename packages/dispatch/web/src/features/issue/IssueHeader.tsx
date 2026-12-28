@@ -8,7 +8,6 @@ import {
   apiErrorCodeIn,
   apiErrorMessage,
   issuePatchRequest,
-  unsubscribeIssueRequest,
 } from "../../api/client";
 import { mergeIssue } from "../../api/issue-cache";
 import { userStateQuery } from "../../api/queries";
@@ -67,7 +66,6 @@ import { buildDispatchReference } from "../refs/routes";
 import { useKeymap } from "../shell/keymap";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
-import { useListedWrite } from "../writes/useListedWrite";
 import { ApprovalSteps } from "./ApprovalSteps";
 import { AssigneeControl } from "./AssigneeControl";
 import { DueDateControl } from "./DueDateControl";
@@ -88,10 +86,10 @@ import {
   UnresponsiveRouteMarker,
 } from "./RouteReach";
 import { SubscribedAgents } from "./SubscribedAgents";
-import { unsubscribeFailure, unsubscribeWriteName } from "./unsubscribe-words";
-import { subscribersOf, unsubscribeWrite } from "./unsubscribe-write";
+import { unsubscribeFailure } from "./unsubscribe-words";
 import { type IssueUpdateInput, useIssueDrafts } from "./useIssueDrafts";
 import type { IssuePriorityWrite } from "./useIssuePriority";
+import { subscribedIssue, useUnsubscribe } from "./useUnsubscribe";
 
 const titleRefusals = new Set(["CAP_EXCEEDED", "ISSUE_CLOSED"]);
 
@@ -141,28 +139,7 @@ export function IssueHeader({
   });
   const subscriberList = subscribers.isError ? [] : (subscribers.data ?? []);
   const subscribersCounted = !subscribers.isError && subscribers.data !== undefined;
-  const rereadSubscribers = () =>
-    readWithinBound(queryClient.invalidateQueries({ queryKey: ["subscribers", issue.key] }));
-  const unsubscribePress = useKeyedWrite({
-    ...unsubscribeWrite,
-    request: (sessionId: string) => unsubscribeIssueRequest(issue.key, sessionId),
-    write: (sessionId, bounds) => api.unsubscribeIssueSession(issue.key, sessionId, bounds),
-    label: (sessionId) =>
-      unsubscribeWriteName(
-        agentText.sessionText(
-          sessionId,
-          subscriberList.find((row) => row.session_id === sessionId)?.title
-        ),
-        issue.key
-      ),
-    reread: rereadSubscribers,
-    subject: () => subscribersOf(issue.key),
-  });
-  const unsubscribe = useListedWrite(unsubscribePress, {
-    agentOf: (sessionId) => sessionId,
-    reread: rereadSubscribers,
-    subject: subscribersOf(issue.key),
-  });
+  const unsubscribe = useUnsubscribe(subscribedIssue(issue.key), subscriberList);
   const releaseClaim = useKeyedWrite({
     method: "DELETE",
     write: (_variables, bounds) => api.releaseIssueClaim(issue.key, bounds),
@@ -705,7 +682,7 @@ export function IssueHeader({
           <>
             {subscribersOpen ? (
               <SubscribedAgents
-                onUnsubscribe={(sessionId) => unsubscribe.mutate(sessionId)}
+                onUnsubscribe={unsubscribe.mutate}
                 ownerLabel={issue.key}
                 subscribers={subscriberList}
                 unsubscribing={unsubscribe.isPending ? unsubscribe.variables : undefined}
