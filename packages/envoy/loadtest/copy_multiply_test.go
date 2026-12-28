@@ -7,16 +7,19 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // TestCopyShiftsTimesSoAgesAreKept copies a clone whose recovery point is three days old and finds
 // every time moved forward by the time from the recovery point to the copy's start, so an issue's
 // and a comment's age at the copy's start is its age at the recovery point, in the source and in
-// its replica. A time the copy's own server wrote after the recovery point stays (OwnTimes), and
-// the origin of an actor beside it is scrubbed all the same: a row that keeps its times can still
-// name a private directory. No table of the schema marked OwnTimes holds an actor, so the test
-// gives two of them a column of one.
+// its replica. So is the time of each row of the four tables with no primary key, whose replicas the
+// copy writes from its snapshot of their rows before the shift. A time the copy's own server wrote
+// after the recovery point stays (OwnTimes), and the origin of an actor beside it is scrubbed all the
+// same: a row that keeps its times can still name a private directory. No table of the schema marked
+// OwnTimes holds an actor, so the test gives two of them a column of one.
 func TestCopyShiftsTimesSoAgesAreKept(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -28,6 +31,19 @@ func TestCopyShiftsTimesSoAgesAreKept(t *testing.T) {
 	}
 	if err := database.Pool.QueryRow(ctx, `select created_at from comments where issue_key = 'AGE-1'`).Scan(&commentBefore); err != nil {
 		t.Fatal(err)
+	}
+	first := time.Now().Add(-240 * time.Hour).UTC().Truncate(time.Microsecond)
+	unkeyed := map[string]string{
+		"session_projects":         `insert into session_projects (session_id, project_key, first_at) values ('ses-age', 'AGE', $1)`,
+		"session_reached_projects": `insert into session_reached_projects (session_id, project_key, first_at) values ('ses-age', 'AGE', $1)`,
+		"session_owners":           `insert into session_owners (session_id, login, first_at) values ('ses-age', 'alice', $1)`,
+		"doc_ask_block_authors": `insert into doc_ask_block_authors (artifact_id, block_id, actor, recorded_at)
+			select id, 'b-age', '{"kind":"user","id":"alice"}', $1 from artifacts where issue_key = 'AGE-1' limit 1`,
+	}
+	for table, insert := range unkeyed {
+		if tag, err := database.Pool.Exec(ctx, insert, first); err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("seed a row of %s: %v, %d rows", table, err, tag.RowsAffected())
+		}
 	}
 	recovery := time.Now().Add(-72 * time.Hour).UTC()
 	stored, embedded := recovery.Add(-time.Hour).Truncate(time.Microsecond), recovery.Add(71*time.Hour).Truncate(time.Microsecond)
@@ -77,6 +93,29 @@ func TestCopyShiftsTimesSoAgesAreKept(t *testing.T) {
 	}
 	if d := time.Duration(rec.TimeShiftSeconds*float64(time.Second)) - shift; d.Abs() > time.Millisecond {
 		t.Errorf("copy.json time_shift_seconds = %f, want %f", rec.TimeShiftSeconds, shift.Seconds())
+	}
+	for table, read := range map[string]string{
+		"session_projects":         `select first_at from session_projects where session_id like 'ses-age%'`,
+		"session_reached_projects": `select first_at from session_reached_projects where session_id like 'ses-age%'`,
+		"session_owners":           `select first_at from session_owners where session_id like 'ses-age%'`,
+		"doc_ask_block_authors":    `select recorded_at from doc_ask_block_authors where block_id = 'b-age'`,
+	} {
+		rows, err := database.Pool.Query(ctx, read)
+		if err != nil {
+			t.Fatal(err)
+		}
+		times, err := pgx.CollectRows(rows, pgx.RowTo[time.Time])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(times) != 2 {
+			t.Errorf("%s holds %d rows of the seeded one after the copy at multiple 2, want the source's and its replica's", table, len(times))
+		}
+		for _, at := range times {
+			if d := at.Sub(first) - shift; d.Abs() > time.Millisecond {
+				t.Errorf("a row of %s, source or replica, moved %s, want the shift %s", table, at.Sub(first), shift)
+			}
+		}
 	}
 	for _, key := range []string{"AGE-1", "AGE-2"} {
 		var issueAfter, commentAfter time.Time
