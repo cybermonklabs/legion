@@ -254,7 +254,7 @@ func TestResultGrantSendsTheRunsTokenToNoPlainHTTPBrokerOffLoopback(t *testing.T
 	for _, c := range []struct {
 		address string
 		exit    int
-	}{{"http://broker.example.test", exitUsageError}, {" http://broker.example.test\n", exitUsageError}, {broker.URL, 0}} {
+	}{{"http://broker.example.test", exitUsageError}, {"http://broker.example.test\n/", exitUsageError}, {broker.URL, 0}, {" " + broker.URL + "\n", 0}} {
 		var reached []string
 		network := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			reached = append(reached, r.Method+" "+r.URL.String())

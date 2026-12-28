@@ -144,7 +144,7 @@ func requireTrustedBrokerURL(base cipheraddr.Address) error {
 	}
 	u, err := url.Parse(base.Raw())
 	if err != nil {
-		return nil
+		return usageErr{errors.New("AGENT_SECRETS_URL cannot be read as a URL: it must be https, or http only when the broker's host is loopback")}
 	}
 	if u.Scheme == "https" || (u.Scheme == "http" && isLoopbackHost(u.Hostname())) {
 		return nil

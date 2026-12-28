@@ -52,9 +52,6 @@ func loadConfig(getenv func(string) string) (config, error) {
 		Person:       strings.TrimSpace(getenv(cipherclient.PersonVar)),
 		Session:      cipherclient.TradeSession(getenv, ""),
 	}
-	if cipherclient.ProxiedLocalhost(cfg.URL.Raw()) {
-		return config{}, fmt.Errorf("%s %w", cipherclient.BrokerURLVar, cipherclient.ErrProxiedLocalhost)
-	}
 	cfg.SignIns = cipherclient.SignIns(getenv)
 	identity, err := cipherclient.MachineIdentity(getenv)
 	if err != nil {
@@ -189,6 +186,9 @@ func main() {
 func serve(cfg config) error {
 	if strings.TrimSpace(cfg.URL.Raw()) == "" {
 		return errors.New("AGENT_SECRETS_URL is required (the secrets broker, e.g. https://secrets.internal.example)")
+	}
+	if cipherclient.ProxiedLocalhost(cfg.URL.Raw()) {
+		return fmt.Errorf("%s %w", cipherclient.BrokerURLVar, cipherclient.ErrProxiedLocalhost)
 	}
 	hostname, err := os.Hostname()
 	if err != nil {
