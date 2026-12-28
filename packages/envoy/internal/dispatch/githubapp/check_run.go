@@ -343,7 +343,7 @@ func answersStatusContext(body []byte) bool {
 		return false
 	}
 	found := answer.Data.Repository.Object.Status.Context
-	return len(found) > 0 && string(found) != "null"
+	return len(found) > 0
 }
 
 func (c *Client) rawCIRead(ctx context.Context, token, path string, limit int64) ([]byte, int, error) {
