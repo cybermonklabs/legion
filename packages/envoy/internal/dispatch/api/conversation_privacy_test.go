@@ -14,6 +14,7 @@ func TestAReplyThatQuotesAPrivateMessageIsHiddenOutsideItsProject(t *testing.T) 
 	listener := newRoleRouteListener(t)
 	rig := newPrivateProjectRig(t, testServerOptions{envoyURL: listener.server.URL})
 	const recipient = "quote-recipient"
+	listener.holdTo(recipient, privateTestProject)
 	const sourceWords = "The private launch password is violet."
 	const answerWords = "Keep the quoted launch plan private."
 	seedExec(t, rig.database, "the recipient's public home", `insert into agent_sessions (id, project_key, placed_by_broker, person) values ($1, $2, true, 'alice')`, recipient, brokerTestProject)

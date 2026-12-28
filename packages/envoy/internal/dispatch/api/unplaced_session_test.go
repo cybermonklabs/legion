@@ -28,6 +28,7 @@ func TestAnAcceptFollowsTheReceivingSessionsProject(t *testing.T) {
 		project := ""
 		if placed {
 			project = privateTestProject
+			listener.holdTo(receiver, project)
 			requireTaken(t, "the session uses its own token", rig.send(t, receiverToken, http.MethodGet, "/api/v1/whoami", nil), http.StatusOK)
 			if held := countRows(t, rig.database, `select count(*) from agent_sessions where id = $1 and project_key = $2`, receiver, project); held != 1 {
 				t.Fatalf("its own token did not place the session in %s", project)

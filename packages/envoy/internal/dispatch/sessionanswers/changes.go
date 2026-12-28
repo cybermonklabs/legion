@@ -354,15 +354,14 @@ func Changes(ctx context.Context, pool *store.Pool, reader Reader, session strin
 	upTo = max(upTo, after.ID)
 	var change Change
 	err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		var err error
-		if err = checkCursor(ctx, tx, after, upTo, since); err != nil {
+		viewer, read, err := reader(ctx, tx, session)
+		if err != nil {
+			return err
+		}
+		if err := checkCursor(ctx, tx, viewer, after, upTo, since); err != nil {
 			return err
 		}
 		if change.Next, err = PositionAt(ctx, tx, upTo); err != nil {
-			return err
-		}
-		viewer, read, err := reader(ctx, tx, session)
-		if err != nil {
 			return err
 		}
 		touched, err := readTouched(ctx, tx, read, after, upTo, since)
@@ -400,14 +399,16 @@ func Changes(ctx context.Context, pool *store.Pool, reader Reader, session strin
 const maxAfterEvents = 250
 
 // checkCursor refuses after where the log no longer holds it, or where more than maxAfterEvents
-// events follow it up to upTo (ErrCursorStale).
-func checkCursor(ctx context.Context, tx pgx.Tx, after Position, upTo int64, since time.Time) error {
+// events follow it up to upTo (ErrCursorStale). A viewer who may not read its event is refused too: they have lost
+// its project, and only the whole list drops what they last read of it. An event that has no keys yet is hidden from
+// a viewer of every project as well, who lost nothing, so the table's owner reads it for them.
+func checkCursor(ctx context.Context, tx pgx.Tx, viewer model.Viewer, after Position, upTo int64, since time.Time) error {
 	var createdAt, next *time.Time
 	var following int64
 	if err := tx.QueryRow(ctx, cursorCheckQuery, after.ID, upTo, maxAfterEvents+1).Scan(&createdAt, &next, &following); err != nil {
 		return fmt.Errorf("read the cursor's event: %w", err)
 	}
-	if after.ID > 0 && createdAt == nil {
+	if after.ID > 0 && createdAt == nil && (viewer.EveryProject || viewer.SeesEveryRow()) {
 		if err := store.AsOwnerIn(ctx, tx, store.OwnerChecksAnswersCursor, func(owner store.Queryer) error {
 			return owner.QueryRow(ctx, `select (select e.created_at from events e where e.id = $1)`, after.ID).Scan(&createdAt)
 		}); err != nil {
