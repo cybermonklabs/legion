@@ -299,6 +299,10 @@ func (reader eventReader) sees(project string) bool {
 	return project == "" && reader.viewer.Open || slices.Contains(reader.viewer.Sees, project)
 }
 
+func (reader eventReader) seesAgent(session string) bool {
+	return reader.sessions[session] || reader.viewer.Open && !reader.hides(contracts.DispatchWorkflowActor{Kind: "session", ID: session})
+}
+
 func (reader eventReader) hidesActorOf(event *model.Event) bool {
 	if reader.hides(workflowActor(event.Actor)) {
 		return true
@@ -384,7 +388,7 @@ func projectEventFields(event *model.Event, payload json.RawMessage, reader even
 		}
 		if event.Type == model.StepRecordedEventType {
 			var session string
-			if json.Unmarshal(fields["session"], &session) == nil && session != "" && !reader.sessions[session] {
+			if json.Unmarshal(fields["session"], &session) == nil && session != "" && !reader.seesAgent(session) {
 				fields["session"] = json.RawMessage(`""`)
 				changed = true
 			}
@@ -418,7 +422,7 @@ func projectEventFields(event *model.Event, payload json.RawMessage, reader even
 			if err := json.Unmarshal(raw, &session); err != nil {
 				return nil, err
 			}
-			if session != nil && !reader.sessions[*session] {
+			if session != nil && !reader.seesAgent(*session) {
 				fields[field] = json.RawMessage("null")
 				changed = true
 			}
@@ -434,7 +438,7 @@ func projectEventFields(event *model.Event, payload json.RawMessage, reader even
 			if err := json.Unmarshal(raw, &holders); err != nil {
 				return nil, err
 			}
-			if seen := seenRoleHolders(holders, reader.sessions); len(seen) != len(holders) {
+			if seen := seenRoleHolders(holders, reader.seesAgent); len(seen) != len(holders) {
 				fields[field], _ = json.Marshal(seen)
 				changed = true
 			}

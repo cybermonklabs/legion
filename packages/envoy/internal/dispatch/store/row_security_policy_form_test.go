@@ -11,13 +11,19 @@ import (
 )
 
 // projectRule is one text of the policies that compare a row with the reader's projects, the policies that hold it, the
-// protection columns that it names, and those of them that no table of these policies leaves null.
+// columns that it names, and those of them that no table of these policies leaves null.
 type projectRule struct {
 	installed string
 	policies  []string
 	columns   []RowSecurityColumn
 	required  []string
 	plain     string
+}
+
+// table is the table of the rule's first policy.
+func (r projectRule) table() string {
+	name, _, _ := strings.Cut(r.policies[0], " ")
+	return name
 }
 
 // projectRulesOf reads every installed rule of the request role that compares a row with the reader's projects, and
@@ -54,6 +60,23 @@ func projectRulesOf(t *testing.T, database *Store) []projectRule {
 			t.Fatalf("the registry holds no policy %s of %s", name, table)
 		}
 		rule.columns, rule.plain = metadata.Columns, plainRule(t, metadata.Policies[at].Using, metadata.Columns)
+		var protection []string
+		for _, column := range metadata.Columns {
+			protection = append(protection, column.Name)
+		}
+		others, err := database.Pool.Query(t.Context(), `select a.attname::text, format_type(a.atttypid, null) from pg_policy p
+			join pg_depend d on d.classid = 'pg_policy'::regclass and d.objid = p.oid and d.refclassid = 'pg_class'::regclass and d.refobjid = p.polrelid
+			join pg_attribute a on a.attrelid = p.polrelid and a.attnum = d.refobjsubid and a.attnum > 0
+			where p.polrelid = ('public.' || $1::text)::regclass and p.polname::text = $2::text and a.attname::text <> all($3::text[])
+			group by a.attnum, a.attname, a.atttypid order by a.attnum`, table, name, protection)
+		if err != nil {
+			t.Fatal(err)
+		}
+		named, err := pgx.CollectRows(others, pgx.RowToStructByPos[RowSecurityColumn])
+		if err != nil {
+			t.Fatal(err)
+		}
+		rule.columns = slices.Concat(rule.columns, named)
 		if err := database.Pool.QueryRow(t.Context(), `select array(select a.attname::text from unnest($1::text[]) policy
 			join pg_attribute a on a.attrelid = ('public.' || split_part(policy, ' ', 1))::regclass and a.attnotnull
 			group by a.attname having count(*) = cardinality($1))`, rule.policies).Scan(&rule.required); err != nil {
@@ -82,8 +105,11 @@ func namesAProject(column RowSecurityColumn) bool {
 	return column.Type == "text" && (strings.HasSuffix(column.Name, "project_key") || slices.Contains([]string{"key", "project", "subject_project"}, column.Name))
 }
 
-// protectionValues are the values of one protection column, as SQL literals. SEEN and OTHER are projects, and GONE and
-// the marker for every project are names that no project has.
+// formRun is a run of project SEEN, which the rule of a post reads.
+const formRun = "0a000000-0000-4000-8000-000000000001"
+
+// protectionValues are the values of one column that a rule names, as SQL literals. SEEN and OTHER are projects, and GONE
+// and the marker for every project are names that no project has.
 func protectionValues(t *testing.T, column RowSecurityColumn) []string {
 	t.Helper()
 	switch {
@@ -101,6 +127,10 @@ func protectionValues(t *testing.T, column RowSecurityColumn) []string {
 		return []string{"null", "''", "'SEEN'", "'OTHER'", "'*'", "'GONE'"}
 	case namesAProject(column):
 		return []string{"null", "'SEEN'", "'OTHER'", "'GONE'"}
+	case column.Name == "name":
+		return []string{"'item'", "'step'"}
+	case column.Name == "request_id":
+		return []string{"'" + formRun + "'", "'0a000000-0000-4000-8000-0000000000ff'"}
 	}
 	t.Fatalf("no values for the protection column %s %s", column.Name, column.Type)
 	return nil
@@ -136,9 +166,11 @@ type ruleReading struct {
 	Example                                  *string
 }
 
-func readRuleBesidePlain(ctx context.Context, tx pgx.Tx, rows, known, rule, plain string) (reading ruleReading, err error) {
+// readRuleBesidePlain names the rows as table, because PostgreSQL writes a column inside a subquery of an installed rule
+// with the name of its table.
+func readRuleBesidePlain(ctx context.Context, tx pgx.Tx, table, rows, known, rule, plain string) (reading ruleReading, err error) {
 	err = tx.QueryRow(ctx, `with held as materialized (`+rows+`), judged as (
-			select held, `+known+` as known, coalesce((`+rule+`), false) as admits, coalesce((`+plain+`), false) as plain from held)
+			select `+table+` as held, `+known+` as known, coalesce((`+rule+`), false) as admits, coalesce((`+plain+`), false) as plain from held as `+table+`)
 		select count(*), count(*) filter (where plain),
 			count(*) filter (where admits and not plain and known), count(*) filter (where plain and not admits and known),
 			count(*) filter (where admits and not plain and not known), count(*) filter (where plain and not admits and not known),
@@ -202,6 +234,7 @@ func openPolicyFormStore(t *testing.T) *Store {
 	t.Helper()
 	database := openTestStore(t)
 	changeRow(t, database, `insert into projects (key, name, default_assignee) values ('SEEN', 'Seen', 'alice@example.com'), ('OTHER', 'Other', 'alice@example.com')`)
+	changeRow(t, database, `insert into going_requests (id, author, project, words, ends_at) values ($1, '{"kind":"user","id":"writer"}', 'SEEN', 'words', now())`, formRun)
 	return database
 }
 
@@ -222,7 +255,7 @@ func TestEveryPolicyAdmitsTheRowsOfThePlainComparison(t *testing.T) {
 			asFormReader(t, database, reader, func(tx pgx.Tx) {
 				for _, rule := range rules {
 					rows, known := protectedRows(t, rule)
-					reading, err := readRuleBesidePlain(t.Context(), tx, rows, known, rule.installed, rule.plain)
+					reading, err := readRuleBesidePlain(t.Context(), tx, rule.table(), rows, known, rule.installed, rule.plain)
 					if err != nil {
 						t.Fatalf("%v: %v", rule.policies, err)
 					}
@@ -277,7 +310,7 @@ func TestThePlainComparisonFindsAWrongForm(t *testing.T) {
 			}
 			asFormReader(t, database, readers[control.reader], func(tx pgx.Tx) {
 				for name, tried := range map[string]string{"the rule": rule, "the control": wrong} {
-					reading, err := readRuleBesidePlain(t.Context(), tx, rows, known, tried, plain)
+					reading, err := readRuleBesidePlain(t.Context(), tx, "events", rows, known, tried, plain)
 					if err != nil {
 						t.Fatalf("%s: %v", name, err)
 					}
@@ -313,12 +346,32 @@ const countedReader = `
 	end $$`
 
 // TestEveryPolicyAsksForItsReaderOnceAStatement counts what each rule asks while it judges thousands of rows: at most
-// once for each place in its text.
+// once for each place in its text and in the functions that it calls. The rule of a post reads the post's run, so it asks
+// what the rule of the runs asks too.
 func TestEveryPolicyAsksForItsReaderOnceAStatement(t *testing.T) {
 	t.Parallel()
 	database := openPolicyFormStore(t)
 	const bare = `"project_key" = any(public.dispatch_viewer_projects())`
 	rules := append(projectRulesOf(t, database), projectRule{installed: bare, policies: []string{"control"}, columns: []RowSecurityColumn{{"project_key", "text"}}})
+	runs := ""
+	for _, rule := range rules {
+		if slices.Contains(rule.policies, "going_requests dispatch_row_security") {
+			runs = rule.installed
+		}
+	}
+	asking := map[string]string{}
+	var name, body string
+	functions, err := database.Pool.Query(t.Context(), `select proname::text, prosrc from pg_proc where pronamespace = 'public'::regnamespace
+		and prosrc ~ 'dispatch_(viewer_projects|viewer_open|privacy_active)\(' and prorettype <> 'trigger'::regtype`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pgx.ForEachRow(functions, []any{&name, &body}, func() error {
+		asking[name] = body
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	for _, reader := range formReaders() {
 		if reader.name != "a full member with everything public" && reader.name != "a full member outside a private project" && reader.name != "a limited member outside a private project" {
 			continue
@@ -327,11 +380,18 @@ func TestEveryPolicyAsksForItsReaderOnceAStatement(t *testing.T) {
 		t.Run(reader.name, func(t *testing.T) {
 			for _, rule := range rules {
 				asFormReader(t, database, reader, func(tx pgx.Tx) {
+					places := rule.installed
+					if rule.table() == "going_request_posts" {
+						places += runs
+					}
+					for name, body := range asking {
+						places += strings.Repeat(body, strings.Count(rule.installed, name+"("))
+					}
 					rows, _ := protectedRows(t, rule)
 					var judged, admitted int
 					if err := tx.QueryRow(t.Context(), `with kinds as materialized (`+rows+`), held as materialized (
 							select kinds.* from kinds cross join generate_series(1, 3000 / (select count(*)::integer from kinds) + 1))
-						select count(*), count(*) filter (where `+rule.installed+`) from held`).Scan(&judged, &admitted); err != nil {
+						select count(*), count(*) filter (where `+rule.installed+`) from held as `+rule.table()).Scan(&judged, &admitted); err != nil {
 						t.Fatalf("%v: %v", rule.policies, err)
 					}
 					if _, err := tx.Exec(t.Context(), "reset role"); err != nil {
@@ -347,7 +407,7 @@ func TestEveryPolicyAsksForItsReaderOnceAStatement(t *testing.T) {
 							t.Fatal(err)
 						}
 						asked[function] = calls
-						again = again || calls > strings.Count(rule.installed, function+"(")
+						again = again || calls > strings.Count(places, function+"(")
 					}
 					if again != (rule.installed == bare) || judged < 3000 || admitted == 0 {
 						t.Errorf("%v judges %d rows, admits %d and asks %v", rule.policies, judged, admitted, asked)

@@ -88,7 +88,8 @@ func TestAFilledMessagePassesLateCopiedProtectionThroughItsCanonicalEdges(t *tes
 		"ask_block_refs", "block_refs", "broadcasts", "comment_block_refs", "delivery_intents", "embedding_window_states", "embeddings",
 		"events", "going_events", "going_request_posts", "going_request_sources", "graph_nodes", "graph_tuples", "item_person_mentions",
 		"kept_delivery_expiries", "message_block_refs", "message_block_state", "message_blocks", "message_deliveries", "message_send_request_keys",
-		"messages", "post_body_history", "refs", "request_keys", "search_items", "user_agent_thread_dismissed", "user_threads", "workflow_tuples", "write_suggestions",
+		"messages", "post_body_history", "refs", "request_keys", "search_items", "search_text_versions", "user_agent_thread_dismissed", "user_threads",
+		"workflow_tuples", "write_suggestions",
 	}
 	var canonical []string
 	for name, table := range RowSecurityClasses {
@@ -143,11 +144,14 @@ func TestAFilledMessagePassesLateCopiedProtectionThroughItsCanonicalEdges(t *tes
 		{"search_items", "current search", `insert into search_items (kind, id, written_at, node_kind, node_id, text, search)
 			values ('message', $1, now(), 'message', $1, 'filled summary', ''::tsvector)`,
 			`where kind = 'message' and id = '` + closureMessage + `'`, `{"subject_project":"ALPHA","target_project_keys":["ALPHA"]}`, `{"subject_project":"ALPHA","target_project_keys":["ALPHA","BETA"]}`, []any{closureMessage}},
+		{"search_text_versions", "text version", `insert into search_text_versions (kind, id, project_key, event_id, event_seq, started_at, body, body_from, search)
+			values ('message', $1, 'ALPHA', 1, 1, now(), 'filled summary', 'row', ''::tsvector)`,
+			`where kind = 'message' and id = '` + closureMessage + `'`, `{"subject_project":"ALPHA","target_project_keys":["ALPHA"]}`, `{"subject_project":"ALPHA","target_project_keys":["ALPHA","BETA"]}`, []any{closureMessage}},
 		{"user_agent_thread_dismissed", "dismissal", `insert into user_agent_thread_dismissed (login, message_id, dismissed_at) values ('erin', $1::uuid, now())`,
 			`where message_id = '` + closureMessage + `' and login = 'erin'`, alpha, widened, []any{closureMessage}},
 		{"user_threads", "thread", `insert into user_threads (login, thread_id, kind, project_key, read_through)
 			values ('erin', $1::uuid, 'message', 'ALPHA', now()) on conflict (login, thread_id) do update set read_through = excluded.read_through`,
-			`where thread_id = '` + closureMessage + `' and login = 'erin'`, `{"subject_project":"ALPHA"}`, `{"subject_project":"ALPHA"}`, []any{closureMessage}},
+			`where thread_id = '` + closureMessage + `' and login = 'erin'`, `{"subject_project":"ALPHA","target_project_keys":["ALPHA"]}`, `{"subject_project":"ALPHA","target_project_keys":["ALPHA","BETA"]}`, []any{closureMessage}},
 		{"message_deliveries", "captured delivery", `insert into message_deliveries (message_id, attempt, delivery, session_id, state) values ($1::uuid, 1, 'btw', 'recipient', 'sent')`,
 			`where message_id = '` + closureMessage + `' and attempt = 1`, alpha, alpha, []any{closureMessage}},
 		{"delivery_intents", "captured intent", `insert into delivery_intents (post_kind, post_id, target, attempt, addressee, dedupe_id, reason, delivery)
@@ -266,7 +270,7 @@ func TestAFilledMessagePassesLateCopiedProtectionThroughItsCanonicalEdges(t *tes
 		t.Fatal(err)
 	}
 	wantUpdated := slices.DeleteFunc(append(slices.Clone(names), "going_requests"), func(name string) bool {
-		return slices.Contains([]string{"delivery_intents", "events", "message_deliveries", "post_body_history", "request_keys", "user_threads"}, name)
+		return slices.Contains([]string{"delivery_intents", "events", "message_deliveries", "post_body_history", "request_keys"}, name)
 	})
 	slices.Sort(wantUpdated)
 	slices.Sort(updated)

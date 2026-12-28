@@ -147,6 +147,23 @@ func TestNoNumberOfSilentEntriesStopsTheStepThatPlacesSessions(t *testing.T) {
 	}
 }
 
+func TestASessionIsPlacedWhereOnlyTheFirstRunOfAConnectionOutlastsItsLimit(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	seedContentProjects(t, database)
+	fillClock(t, database)
+	changeRow(t, database, `insert into agent_sessions (id, target_project_keys) values ('cold', '{SEEDB}')`)
+	plantEntries(t, database, "cold", "SEEDB")
+	slowFirstRun(t, database, "agent_sessions", "true")
+	if err := database.PlaceSessions(testwait.Context(t), []string{"cold"}, nil); err != nil {
+		t.Fatalf("the step gave up, want a later try on the same connection to finish: %v", err)
+	}
+	requireSlowFirstRun(t, database)
+	if held, want := readSessionRow(t, database, "cold"), "SEEDB broker - {SEEDB}"; held != want {
+		t.Errorf("the session holds %q, want %q", held, want)
+	}
+}
+
 // TestAUseThatPlacesASessionWinsOverItsOldEntries: the use commits after the statement has read the session as unplaced.
 func TestAUseThatPlacesASessionWinsOverItsOldEntries(t *testing.T) {
 	t.Parallel()
@@ -166,6 +183,9 @@ func TestAUseThatPlacesASessionWinsOverItsOldEntries(t *testing.T) {
 	placed := make(chan error, 1)
 	go func() {
 		placed <- pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `set local transaction_timeout = '1min'`); err != nil {
+				return err
+			}
 			_, err := placeSessionsIn(ctx, tx, []sessionPlace{{Session: "used"}}, sessionPageEntries)
 			return err
 		})

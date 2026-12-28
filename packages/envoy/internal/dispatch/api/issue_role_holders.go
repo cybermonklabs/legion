@@ -58,15 +58,15 @@ func (answer issueRoleHolders) sessions() []string {
 }
 
 func (answer issueRoleHolders) seenBy(seen map[string]bool) issueRoleHolders {
-	answer.Holders = seenRoleHolders(answer.Holders, seen)
+	answer.Holders = seenRoleHolders(answer.Holders, func(session string) bool { return seen[session] })
 	return answer
 }
 
-func seenRoleHolders(holders []issueRoleHolderRecord, seen map[string]bool) []issueRoleHolderRecord {
-	if !slices.ContainsFunc(holders, func(holder issueRoleHolderRecord) bool { return !seen[holder.Session] }) {
+func seenRoleHolders(holders []issueRoleHolderRecord, sees func(session string) bool) []issueRoleHolderRecord {
+	if !slices.ContainsFunc(holders, func(holder issueRoleHolderRecord) bool { return !sees(holder.Session) }) {
 		return holders
 	}
-	return slices.DeleteFunc(slices.Clone(holders), func(holder issueRoleHolderRecord) bool { return !seen[holder.Session] })
+	return slices.DeleteFunc(slices.Clone(holders), func(holder issueRoleHolderRecord) bool { return !sees(holder.Session) })
 }
 
 type issueRoleHoldersInput struct {
