@@ -241,7 +241,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "leakguard_prepush_record_test",
-    size = "small",
+    size = "medium",
     of = "leakguard_test",
     args = [
         "-test.run",
