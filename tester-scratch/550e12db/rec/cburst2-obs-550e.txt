@@ -1,0 +1,23 @@
+For the head 550e12db2a5890e72cad3802b81809693c1c57f5, against Verification v50 and spec v38, 2026-12-28. This record replaces pass ce9fa547, whose "25 of 25" is no longer the whole count at this head. It merges main f18c28cb into 99443bc7, and main's #7004 in it rewrites the database pool that the outbox reads and records through, so the test ran at this head.
+
+PASSED: TestACommitOfManyEventsInOneLaneReachesTheBusWithinASecond, with NATS's files in memory, the tester's own run on the deployment's remote route: real Postgres, a real NATS server with a file store, and the proxy's round trip of 10 ms. The limits are 1 s for T(200) and 750 ms for T(200)-T(50).
+- Alone, 20 of 20 rounds: T(1) median 30, 29 to 32 ms; T(50) median 72, 69 to 77 ms; T(200) median 222, 217 to 242 ms; T(200)-T(50) at most 170 ms.
+- In the group of the outbox's 78 named cases, right after its database template is built, 5 of 5 rounds, with -race: T(200) median 226, 225 to 232 ms; T(200)-T(50) at most 159 ms. All 78 passed each time.
+- The commits of 50 and of 200 went as fast batches, with every event stored once and in order.
+gs://theorem-build-io/out/legion/20261228T091946Z-550e12db2a58-4ea8/artifacts.tar.gz, sha256 a5bb4c3083ae55d2aa244bf7b9e03a69da00f3ff2a97a62a752965c536e29406.
+
+WHERE THE FILES LAY, AND WHY: TEST_TMPDIR and TMPDIR name a directory on a memory file system (tmpfs), so NATS's file store writes there and not to the machine's disk. Nothing else changes. The architect agreed to this on condition that the experiment below shows the disk to be the cause, and that the control still fails in memory; it does (see the control).
+
+WITH NATS'S FILES ON THE MACHINE'S DISK the test fails now and then. At this head 49 of 51 rounds passed. The two that failed:
+- 06:07Z (result 1be03714, retracted): T(1) = 956 ms, T(50) = 68 ms, T(200) = 1316 ms, T(200)-T(50) = 1249 ms. gs://theorem-build-io/out/legion/20261228T060317Z-550e12db2a58-ff7b/artifacts.tar.gz. No probe ran beside it.
+- 09:03Z: T(1) = 244 ms, T(50) = 301 ms, T(200) = 1329 ms, T(200)-T(50) = 1028 ms. Disk syncs of 440 and 199 ms fell inside T(200); no CPU throttling, no database statement over 150 ms, and no pause over 100 ms of the probe's own process did. gs://theorem-build-io/out/legion/20261228T084733Z-c9d0cb42d735-34cd/artifacts.tar.gz.
+The rounds that passed: 25 beside 99443bc7 (T(200) at most 307 ms, gs://theorem-build-io/out/legion/20261228T061144Z-550e12db2a58-1065/artifacts.tar.gz) and 24 beside c9d0cb42 (T(200) at most 724 ms). c9d0cb42, a trial merge of this head with main 83fb6b35 and #14688, failed one of its 25 there as well (T(200) = 1370 ms); 99443bc7 failed none of its 25.
+
+THE EXPERIMENT, at c9d0cb42, one binary, NATS's files on the disk and in memory in turn on one machine. The reading was fixed before any number: the disk is the cause if, under a disk load, the disk rounds lose time or fail and the memory rounds do not.
+- The disk as it was: on disk 1 of 20 failed, T(200) median 470 ms, at most 1045 ms. In memory 0 of 20 failed, median 212 ms, at most 275 ms.
+- Under a disk load made by the tester (four writers of 256 MB with a sync each): on disk 2 of 20 failed, median 307 ms, at most 962 ms. In memory 0 of 20 failed, median 228 ms, at most 261 ms.
+- A first round on disk, to build the database template, failed too: T(200) = 1534 ms.
+- The machine's disk was slow before the load as well, so the load is not what set the two sides apart. The place of the files is.
+gs://theorem-build-io/out/legion/20261228T091811Z-c9d0cb42d735-30c0/artifacts.tar.gz, sha256 08b1e12a82fefbf50e144bd30be8430106498c7ee45b87186c52b48b6e3cb278.
+
+WHAT FOLLOWS: a slow disk under NATS can take a commit of 200 past 1 s in this test, shown at c9d0cb42 and inferred from it at this head. It was not measured without this change: main has no such test, and one publish at a time takes over 4 s here on any disk, as the control does. This check judges the 1 s limit and the round trips, here with NATS's files in memory. The whole path on real disks is c-burst-load's, after the merge.

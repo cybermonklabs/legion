@@ -1,0 +1,2 @@
+Ran again at this head, in memory as the observation did. The lane's window set to 1 in the test's fixture (a Go overlay; nothing else changes): the test fails on both limits, 3 of 3 rounds. T(200) = 4.45, 4.56, 4.49 s, want at most 1 s. T(200)-T(50) = 3.33, 3.43, 3.37 s, want less than 750 ms. So the fast store does not hide one round trip per event.
+Archive: that of the observation's first run.

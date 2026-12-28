@@ -26,10 +26,11 @@ def sync():
 threading.Thread(target=sleep,daemon=True).start(); sync()
 PY
 T='TestACommitOfManyEventsInOneLaneReachesTheBusWithinASecond'
+cpu() { cat /sys/fs/cgroup/cpu.stat 2>/dev/null | awk '/^nr_throttled|^throttled_usec/{printf "%s ",$2}'; }
 one() { # name kind pattern index
-  local d=$F; [ $1 = old ] && d=/work/tmp/old; local f=$P/$2-$4-$1.txt a; a=$(date -u +%T.%3N)
+  local d=$F; [ $1 = old ] && d=/work/tmp/old; local f=$P/$2-$4-$1.txt a b; a=$(date -u +%T.%3N); b=$(cpu)
   (cd $d/$D/$K && /work/tmp/bin/$1 -test.count=1 -test.v -test.timeout 900s -test.run "^($3)\$" > $f 2>&1); local c=$?
-  echo "$2 $4 $1 exit=$c at=$a $(grep -oE 'T\(1\)=.*T\(200\)-T\(50\)=[^ ]+' $f | tail -1) load=$(cut -d' ' -f1 /proc/loadavg) failed=$(grep -cE '^--- FAIL' $f)"; }
+  echo "$2 $4 $1 exit=$c at=$a $(grep -oE 'T\(1\)=.*T\(200\)-T\(50\)=[^ ]+' $f | tail -1) load=$(cut -d' ' -f1 /proc/loadavg) throttled(n,usec)=[$b-> $(cpu)] failed=$(grep -cE '^--- FAIL' $f)"; }
 echo "== alone"; for i in $(seq 1 $A); do if [ $((i%2)) = 1 ]; then o="new old"; else o="old new"; fi; for x in $o; do one $x alone "$T" $i; done; done
 echo "== group, template built anew each time"
 for i in $(seq 1 $B); do if [ $((i%2)) = 1 ]; then o="new old"; else o="old new"; fi; for x in $o; do
