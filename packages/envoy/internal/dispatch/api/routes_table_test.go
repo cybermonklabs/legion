@@ -242,7 +242,7 @@ func routeProbePath(pattern string) string {
 
 func asTheRuleAdmits(route apiRoute) (header, value string) {
 	switch route.Caller.Kind {
-	case callerBearer, callerLegionDaemon, callerRoleHolderDaemon:
+	case callerBearer, callerLegionDaemon, callerRoleHolderDaemon, callerIssuePlan:
 		return "Authorization", "Bearer agent-token"
 	}
 	return "X-Dispatch-User", "alice"
