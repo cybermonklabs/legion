@@ -15,6 +15,8 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
@@ -143,6 +145,31 @@ func TestASubscriptionEndingMidScanDisarmsTheIdleWaitAndReleasesItsContext(t *te
 				t.Fatalf("Err after the end = %q, want %q", recorded, test.stopped)
 			}
 		})
+	}
+}
+
+// A scan's stop of its watcher deletes the watcher's consumer with a CONSUMER.DELETE (nats.go's
+// Stop), so an answer of that delete that carries a server's error code writes that answer's line
+// where the stop returns it (scanFirstDelivery). A ScanStops owner waits for the stop, so the line
+// is written once Wait returns.
+//
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
+func TestAScanStopsDeleteAnsweredWithACodeWritesItsLine(t *testing.T) {
+	uri := testnats.URL(t)
+	_, kv := bucket(t, uri)
+	held := failingStopKV{heldWatchKV: holdWatch(kv), stopErr: natsgo.ErrConsumerNotFound}
+	close(held.release)
+	logger, _ := jsonLogger(t)
+	lines := eventlinetest.Install(t, eventline.Listener, "replica-a", time.Hour)
+	var stops kvwatch.ScanStops
+	_, err := kvwatch.ScanExistingKeys(stops.Context(testwait.Context(t)), held.handle(), ">", "test scan", time.Minute, logger,
+		func(kvwatch.Entry) error { return nil })
+	stops.Wait()
+	if err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+	if got, want := deleteLines(t, lines, "scanFirstDelivery"), []float64{10014}; !slices.Equal(got, want) {
+		t.Fatalf("the scan's stop of its watcher wrote CONSUMER.DELETE lines with the codes %v, want %v", got, want)
 	}
 }
 

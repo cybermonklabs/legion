@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsversion"
@@ -709,6 +710,7 @@ func (s *SessionConsumers) listConsumerPage(ctx context.Context, offset int) (co
 		return consumerListPage{}, err
 	}
 	if page.Error != nil {
+		eventline.APIErrorCode("SessionConsumers.listConsumerPage", "CONSUMER.LIST", int(page.Error.ErrorCode))
 		return consumerListPage{}, fmt.Errorf("bus: list the consumers of %s: %w", Stream, page.Error)
 	}
 	return page, nil
@@ -1456,6 +1458,7 @@ func (c *Client) upsertConsumer(ctx context.Context, name string, config jetstre
 		return nil, err
 	}
 	if response.Error != nil {
+		eventline.APIErrorCode("Client.upsertConsumer", "CONSUMER.CREATE", int(response.Error.ErrorCode))
 		return nil, response.Error
 	}
 	return &response.ConsumerInfo, nil
@@ -1467,6 +1470,7 @@ func (c *Client) consumerInfo(ctx context.Context, name string) (*jetstream.Cons
 		return nil, err
 	}
 	if response.Error != nil {
+		eventline.APIErrorCode("Client.consumerInfo", "CONSUMER.INFO", int(response.Error.ErrorCode))
 		return nil, response.Error
 	}
 	return &response.ConsumerInfo, nil
@@ -1503,6 +1507,7 @@ func (s *SessionConsumers) delete(ctx context.Context, name string) (bool, error
 		return false, fmt.Errorf("%w: %s: %w", errDeleteUnanswered, name, err)
 	}
 	if response.Error != nil {
+		eventline.APIErrorCode("SessionConsumers.delete", "CONSUMER.DELETE", int(response.Error.ErrorCode))
 		if response.Error.ErrorCode == jetstream.JSErrCodeConsumerNotFound {
 			return false, nil
 		}

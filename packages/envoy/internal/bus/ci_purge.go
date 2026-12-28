@@ -13,6 +13,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/natscred"
 )
 
@@ -111,6 +112,7 @@ func (o *CIPurgeOperator) InspectCIPurge(ctx context.Context, cutoff uint64) (CI
 	}
 	readCtx, cancel := o.request(ctx)
 	consumer, err := o.js.ConsumerInfo(cievidence.CopiesStream, cievidence.CopiesDurable, nats.Context(readCtx))
+	eventline.APIError("CIPurgeOperator.InspectCIPurge", "CONSUMER.INFO", err)
 	cancel()
 	if err != nil {
 		return CIPurgePlan{}, fmt.Errorf("read dispatch-ci consumer: %w", o.failed(err))
@@ -165,6 +167,7 @@ func (o *CIPurgeOperator) streamInfo(ctx context.Context) (ciPurgeStream, error)
 		return ciPurgeStream{}, fmt.Errorf("read stream: %w", err)
 	}
 	if response.Error != nil {
+		eventline.APIErrorCode("CIPurgeOperator.streamInfo", "STREAM.INFO", int(response.Error.ErrorCode))
 		return ciPurgeStream{}, fmt.Errorf("read stream: %w", response.Error)
 	}
 	if response.Now.IsZero() {
@@ -201,6 +204,7 @@ func (o *CIPurgeOperator) nextCIPurgeMessage(ctx context.Context, seq uint64) (c
 		return ciPurgeMessage{}, false, err
 	}
 	if response.Error != nil {
+		eventline.APIErrorCode("CIPurgeOperator.nextCIPurgeMessage", "STREAM.MSG.GET", int(response.Error.ErrorCode))
 		if response.Error.ErrorCode == jetstream.JSErrCodeMessageNotFound {
 			return ciPurgeMessage{}, false, nil
 		}
@@ -216,7 +220,9 @@ func (o *CIPurgeOperator) nextCIPurgeMessage(ctx context.Context, seq uint64) (c
 func (o *CIPurgeOperator) PurgeCIThrough(ctx context.Context, cutoff uint64) error {
 	purgeCtx, cancel := o.request(ctx)
 	defer cancel()
-	if err := o.js.PurgeStream(cievidence.CopiesStream, &nats.StreamPurgeRequest{Sequence: cutoff}, nats.Context(purgeCtx)); err != nil {
+	err := o.js.PurgeStream(cievidence.CopiesStream, &nats.StreamPurgeRequest{Sequence: cutoff}, nats.Context(purgeCtx))
+	eventline.APIError("CIPurgeOperator.PurgeCIThrough", "STREAM.PURGE", err)
+	if err != nil {
 		return o.failed(err)
 	}
 	return nil
@@ -225,6 +231,7 @@ func (o *CIPurgeOperator) PurgeCIThrough(ctx context.Context, cutoff uint64) err
 func (o *CIPurgeOperator) CheckCIPurgePlan(ctx context.Context, plan CIPurgePlan) error {
 	readCtx, cancel := o.request(ctx)
 	info, err := o.js.StreamInfo(cievidence.CopiesStream, nats.Context(readCtx))
+	eventline.APIError("CIPurgeOperator.CheckCIPurgePlan", "STREAM.INFO", err)
 	cancel()
 	if err != nil {
 		return fmt.Errorf("recheck stream: %w", o.failed(err))
@@ -234,6 +241,7 @@ func (o *CIPurgeOperator) CheckCIPurgePlan(ctx context.Context, plan CIPurgePlan
 	}
 	readCtx, cancel = o.request(ctx)
 	consumer, err := o.js.ConsumerInfo(cievidence.CopiesStream, cievidence.CopiesDurable, nats.Context(readCtx))
+	eventline.APIError("CIPurgeOperator.CheckCIPurgePlan", "CONSUMER.INFO", err)
 	cancel()
 	if err != nil {
 		return fmt.Errorf("recheck dispatch-ci consumer: %w", o.failed(err))

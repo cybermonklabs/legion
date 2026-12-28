@@ -11,6 +11,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
@@ -70,6 +71,7 @@ func ScanWritesSince(ctx context.Context, kv bus.KeyValue, keys, what string, fr
 
 func drainScan(ctx context.Context, kv bus.KeyValue, patterns []string, filtered bool, what string, idle time.Duration, idleClock clock.Clock, log *slog.Logger, visitLive func(Entry) error, opts []ScanOption) (KeyScan, error) {
 	state, err := kv.ReadStreamState(ctx)
+	eventline.APIError("drainScan", "STREAM.INFO", err)
 	if err != nil {
 		return KeyScan{}, fmt.Errorf("%s: read the bucket's stream state: %w", what, err)
 	}
@@ -164,7 +166,9 @@ func scanFirstDelivery(ctx context.Context, watcher jetstream.KeyWatcher, cancel
 				defer close(stopped)
 				defer stops.done()
 				defer cancel()
-				if err := watcher.Stop(); err != nil && ctx.Err() == nil {
+				err := watcher.Stop()
+				eventline.APIError("scanFirstDelivery", "CONSUMER.DELETE", err)
+				if err != nil && ctx.Err() == nil {
 					log.Warn("could not stop the "+what+" watch of the bucket", slog.String("error", err.Error()))
 				}
 			}()
