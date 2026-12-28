@@ -60,6 +60,7 @@ bun_test(
     srcs = ["dispatch-access-consumers.test.ts"],
     bun_args = ["scripts/e2e/lib/dispatch-access-consumers.test.ts"],
     data = glob(["live-conversation*.ts"]) + [
+        "dispatch-log-line.ts",
         "dispatch-request-line.ts",
         "live-socket.ts",
         "tsconfig.json",
