@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -135,11 +136,31 @@ func knownPosition(last int64) func() (int64, error) {
 	return func() (int64, error) { return last, nil }
 }
 
+// highestEventID is the last id that a read of the events shows, a hidden parent's event of a child among them, whose
+// parent that read conceals. highestSourceSeq leaves that event out, since the references show nothing of it.
 func (s *server) highestEventID(ctx context.Context) func() (int64, error) {
 	return func() (int64, error) {
 		var highest int64
 		if err := s.deps.Store.Pool.QueryRow(ctx, `select coalesce(max(id), 0) from events`).Scan(&highest); err != nil {
 			return 0, fmt.Errorf("read the highest event id: %w", err)
+		}
+		return highest, nil
+	}
+}
+
+func (s *server) highestSourceSeq(ctx context.Context) func() (int64, error) {
+	return func() (int64, error) {
+		viewer, err := s.requestViewer(ctx)
+		if err != nil {
+			return 0, err
+		}
+		if access.SeesEveryRow(viewer) {
+			return s.highestEventID(ctx)()
+		}
+		var highest int64
+		if err := s.deps.Store.Pool.QueryRow(ctx, `select coalesce((select e.id from events e where `+access.EventIssueClause("e", "$1")+`
+			order by e.id desc limit 1), 0)`, access.VisibilityArgument(viewer)).Scan(&highest); err != nil {
+			return 0, fmt.Errorf("read the highest source sequence: %w", err)
 		}
 		return highest, nil
 	}
@@ -428,7 +449,7 @@ func (s *server) listReferencesV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	positions, err := integerPositions(query.After, query.Before, sourceSeqPosition.Field, s.highestEventID(r.Context()))
+	positions, err := integerPositions(query.After, query.Before, sourceSeqPosition.Field, s.highestSourceSeq(r.Context()))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
