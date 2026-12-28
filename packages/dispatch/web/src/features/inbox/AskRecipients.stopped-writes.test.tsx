@@ -5,6 +5,8 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import type { UserEvent } from "@testing-library/user-event";
 
 import { onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
+import { reloadKeepingWrites } from "../../__tests__/kept-sends-harness";
+import { signedInClient } from "../../__tests__/reloaded-write";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import {
@@ -17,7 +19,8 @@ import {
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
-import { renderRecipients, subscriber } from "./ask-recipients-fixture";
+import { writesOf } from "../writes/write-store";
+import { followers, renderRecipients, subscriber } from "./ask-recipients-fixture";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -145,6 +148,35 @@ test.each(["Unfollow", "Unsubscribe"] as const)(
   }
 );
 
+test("AskRecipients goes with its last agent though an older unfollow was refused, since it draws the newest press alone", async () => {
+  const [first, second] = followers;
+  if (first === undefined || second === undefined) throw new Error("the fixture has two followers");
+  const refused = Promise.withResolvers<void>();
+  const page = await renderRecipients({
+    removeFollower: (_askId, sessionId) =>
+      sessionId === first.session_id ? refused.promise : Promise.resolve(),
+  });
+  const recipients = () => screen.queryByRole("region", { name: "Recipients" });
+  try {
+    await unfollowFirst(page.user, true);
+    await act(async () =>
+      refused.reject(new ApiError(409, { code: "NOT_REMOVABLE", error: "refused" }))
+    );
+    page.rerender({ followers: [second] });
+    expect(screen.getByRole("alert")).toHaveTextContent("Could not unfollow.");
+    realClock();
+
+    await unfollowFirst(page.user, true);
+    await tick(1_000);
+    page.rerender({ followers: [] });
+    expect(recipients()).not.toBeInTheDocument();
+  } finally {
+    realClock();
+    page.unmount();
+    page.queryClient.clear();
+  }
+});
+
 test("AskRecipients says that it unfollows the pressed follower alone, and takes no press on another meanwhile", async () => {
   const held = Promise.withResolvers<void>();
   const page = await renderRecipients({ removeFollower: () => held.promise });
@@ -181,6 +213,39 @@ test("AskRecipients takes an unfollow answered FOLLOWER_NOT_FOUND as the unfollo
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   } finally {
     page.unmount();
+  }
+});
+
+test("AskRecipients and Pending changes take a Retry answered FOLLOWER_NOT_FOUND as the unfollow done, also after a reload", async () => {
+  const refusedWith = (code: string, status: number) => async () =>
+    Response.json({ code, error: "refused" }, { status });
+  const network = globalThis.fetch;
+  let answer = refusedWith("SESSION_SCOPE", 403);
+  const answered = (input: string | URL | Request, init?: RequestInit): Promise<Response> =>
+    init?.method === "DELETE" ? answer() : network(input, init);
+  const fetched = spyOn(globalThis, "fetch").mockImplementation(answered as typeof fetch);
+  const open = () =>
+    renderRecipients({
+      client: signedInClient(),
+      removeFollower: (askId, sessionId, bounds) => api.removeAskFollower(askId, sessionId, bounds),
+    });
+  let page = await open();
+  try {
+    await unfollowFirst(page.user, false);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not unfollow.");
+
+    reloadKeepingWrites(() => page.unmount());
+    page = await open();
+    act(() => writesOf(page.queryClient).resume("alice"));
+    expect(screen.getByRole("alert")).toHaveTextContent("Could not unfollow.");
+
+    answer = refusedWith("FOLLOWER_NOT_FOUND", 404);
+    act(() => within(screen.getByRole("alert")).getByRole("button", { name: "Retry" }).click());
+    await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+    expect(writesOf(page.queryClient).rows()).toEqual([]);
+  } finally {
+    page.unmount();
+    fetched.mockRestore();
   }
 });
 

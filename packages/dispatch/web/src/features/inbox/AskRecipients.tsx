@@ -1,13 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useContext, useState } from "react";
 
-import {
-  api,
-  askFollowerRequest,
-  isFollowerNotFound,
-  removedEvenIfGone,
-  type WriteBounds,
-} from "../../api/client";
+import { api, askFollowerRequest, type WriteBounds } from "../../api/client";
 import { useReadBound } from "../../api/read-bound";
 import type { Ask, AskFollower, IssueDetails, Subscriber } from "../../api/types";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
@@ -39,6 +33,7 @@ import { ReferenceReadsHeld } from "../refs/reference-reads-held";
 import { sessionChipClassName, sessionRemoveButtonClassName } from "../refs/SessionChip";
 import { endedWithoutVerdict, stoppedWriteNote } from "../writes/keyed-write";
 import { useListedWrite } from "../writes/useListedWrite";
+import { unfollowWrite } from "./unfollow-write";
 
 const removeAskFollower = (askId: string, sessionId: string, bounds: WriteBounds): Promise<void> =>
   api.removeAskFollower(askId, sessionId, bounds);
@@ -221,14 +216,14 @@ export function AskRecipients({
   ]);
   const unsettled = unfollowUnsettled ?? unsubscribeUnsettled;
   const unfollow = useListedWrite<string>({
+    ...unfollowWrite,
     holdThrough: (read) => holdUnfollowThrough(read, null),
     label: ({ sessionId }) => `${text.cached.sessionText(sessionId, undefined)} taken off this ask`,
     list: askId,
     readOf: (ask) => ["ask-thread", ask],
     request: (press) => askFollowerRequest(press.list, press.sessionId),
     subjectOf: followersOf,
-    write: (press, bounds) =>
-      removedEvenIfGone(removeFollower(press.list, press.sessionId, bounds), isFollowerNotFound),
+    write: (press, bounds) => removeFollower(press.list, press.sessionId, bounds),
   });
   const unsubscribe = useUnsubscribe(subscription, subscribers, (read) =>
     holdUnsubscribeThrough(read, null)

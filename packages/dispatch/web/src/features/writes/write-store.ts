@@ -6,6 +6,7 @@ import {
   ApiError,
   api,
   goesUnderKey,
+  removedEvenIfGone,
   type WriteBounds,
   type WriteMethod,
   type WriteRequest,
@@ -163,6 +164,7 @@ export interface WriteKind<D, K = D> {
     late: boolean
   ) => void;
   readonly mayHaveLanded?: (refusal: Error) => boolean;
+  readonly alreadyDone?: (refusal: unknown) => boolean;
   readonly retryWords?: RetryWords;
   readonly refusalNote?: string;
 }
@@ -1093,8 +1095,13 @@ export class Writes {
             }
           }, SEND_DEADLINE_MS)
         : undefined;
+    const alreadyDone = kinds.get(entry.write.kind)?.alreadyDone;
+    const attempt: Attempt<unknown> = (bounds) =>
+      alreadyDone === undefined
+        ? entry.attempt(bounds)
+        : removedEvenIfGone(entry.attempt(bounds), alreadyDone);
     const decided = (): Promise<void> =>
-      writeUnderKey(entry.attempt, entry.write.key, {
+      writeUnderKey(attempt, entry.write.key, {
         carried: this.#carried.get(entry.write.key) ?? null,
         login: entry.write.login,
         leftOpen: (unseen) => {
