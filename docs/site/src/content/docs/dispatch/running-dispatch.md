@@ -1539,7 +1539,15 @@ What the release passes leave, and how each one fails:
   later with no version also has no stored count, so the pass records a receipt in
   `release_pass_receipts` for this build, as the decisions step's first phase does.
 - The decisions step's first phase records a receipt in `release_pass_receipts`, keyed by the pass
-  and this build: the stamped commit, or the executable's hash in a build that was not stamped.
+  and this build. The build is the name the build claims for itself: the stamped commit; in a build
+  that was not stamped, the Go build ID in the first note of the executable's ELF
+  `.note.go.buildid` section (`go tool buildid` prints it), when that ID has the four 20-character
+  chunks a default `go build` or Bazel link derives from the linked bytes and is not rules_go's
+  all-zero placeholder; and otherwise the executable's SHA-256, as for an executable that is not
+  ELF, keeps its build ID elsewhere, holds that placeholder, or was linked with `-buildid=redacted`.
+  Two builds stamped with one commit share their receipts, and so do two unstamped builds linked
+  with one hand-set `-buildid` of that shape, and a binary and its `strip`ped copy, which keep one
+  build ID.
   It records the receipt even when nothing was owed. Readiness reads this build's receipt, not
   whether the earlier version has written more asks since; the serving server's decisions loop
   takes those asks once its gate opens. An image rollback leaves the receipts in place, and the

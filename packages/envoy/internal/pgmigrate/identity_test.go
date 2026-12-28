@@ -322,3 +322,28 @@ func TestCheckVersionsSaysNotOKForEachFaultAloneAndForNothingChecked(t *testing.
 		}
 	})
 }
+
+func TestContainsFoldFindsWhatEveryWindowsEqualFoldFinds(t *testing.T) {
+	t.Parallel()
+	naive := func(s, substr string) bool {
+		for i := 0; i+len(substr) <= len(s); i++ {
+			if strings.EqualFold(s[i:i+len(substr)], substr) {
+				return true
+			}
+		}
+		return false
+	}
+	texts := []string{
+		"", "r", "replaces", "replaces:", "-- REPLACES: x", "-- RePlAcEs:", "xxreplaces:", "replaces;",
+		"-- \u017feplaces:", "-- pgmigrate:statement-timeout 20m", "-- PGMIGRATE:STATEMENT-TIMEOUT 20m",
+		"-- pgmigrate:\u017ftatement-timeout 20m", "-- pgmigrate:statement-timeou", "\u212a\u017f\xffreplaces:",
+		"select 'p\xc3\xa9gmigrate:statement-timeout'", "\xff\xfereplaces:\xff",
+	}
+	for _, substr := range []string{replacesMarker, statementTimeoutMarker, "s", "k", "\u017f", "\u212a", "Ss", ":"} {
+		for _, text := range texts {
+			if got, want := containsFold(text, substr), naive(text, substr); got != want {
+				t.Errorf("containsFold(%q, %q) = %t, want %t as every window's strings.EqualFold answers", text, substr, got, want)
+			}
+		}
+	}
+}

@@ -149,12 +149,43 @@ func readReplaces(name string, version int, sql string) ([]Identity, error) {
 }
 
 func containsFold(s, substr string) bool {
-	for i := 0; i+len(substr) <= len(s); i++ {
+	if substr == "" {
+		return true
+	}
+	ascii := isASCII(substr)
+	lower, upper := asciiLower(substr[0]), asciiUpper(substr[0])
+	for i := range len(s) - len(substr) + 1 {
+		if ascii && s[i] != lower && s[i] != upper {
+			continue
+		}
 		if strings.EqualFold(s[i:i+len(substr)], substr) {
 			return true
 		}
 	}
 	return false
+}
+
+func isASCII(s string) bool {
+	for i := range len(s) {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
+}
+
+func asciiLower(c byte) byte {
+	if 'A' <= c && c <= 'Z' {
+		return c + 'a' - 'A'
+	}
+	return c
+}
+
+func asciiUpper(c byte) byte {
+	if 'a' <= c && c <= 'z' {
+		return c - ('a' - 'A')
+	}
+	return c
 }
 
 func hasPrefixFold(s, prefix string) bool {
