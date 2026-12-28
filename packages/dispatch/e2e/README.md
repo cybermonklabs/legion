@@ -667,7 +667,7 @@ DISPATCH_E2E_BINARY_B=<dir>/envoy-dispatch DISPATCH_E2E_WEB_DIST_B=<dir>/web \
 ```
 
 B then runs that envoy-dispatch and serves that web dist (both paths absolute or from `packages/envoy`).
-That build must be `legion-envoy-v51.5.9` or later, the rollback floor, and `build-dispatch-build.sh` builds no earlier release.
+That build must be `legion-envoy-v51.5.9` or later, because every earlier release reads tables that this tree's migrations drop.
 It serves on the port the harness holds for it, as A does, and signs cookies with the run's shared key, so no run names a port for B and the run's global setup checks it like any other B.
 `e2e/cross-build.multiprocess.e2e.ts` splits each browser context, its page from one build and its API, sockets and `/auth` from the other.
 It refuses a `DISPATCH_E2E_WEB_DIST_B` other than A's dist without `DISPATCH_E2E_BINARY_B`, since it reads a page of B only from the build beside that binary.
