@@ -776,7 +776,7 @@ func (w *workflowRuntime) takeTaskReadmission(ctx context.Context, m *supervise.
 // issue, which for an outside team's task is the team's. The turn runs on the claim's machine; the offer does not
 // wait, and when the reconcile engine has no room for it, the read waits for the reconcile loop's retry.
 func (w *workflowRuntime) taskStartTurn(source string) func() {
-	return func() { w.taskIssues.wakeOutsideIssue(source) }
+	return func() { w.taskIssues.deferRead(intake.IssueHint{Issue: source}) }
 }
 
 func taskRecoveryNoticeMatches(c supervise.Claim, ended store.SavedTaskLaunch, notice string) bool {
