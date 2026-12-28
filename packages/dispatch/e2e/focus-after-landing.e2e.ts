@@ -328,9 +328,7 @@ async function pickP3OnTheBoard(page: Page, others: number) {
   const picked = priorityIn("P0");
   await expect(lane("P3").getByRole("article"), "the lanes are drawn").toHaveCount(others);
   return {
-    card: lane("P3")
-      .getByRole("article")
-      .filter({ has: priorityIn("P3") }),
+    link: lane("P3").getByRole("link", { exact: true, name: `${key} Card ${others + 1}` }),
     pick: async () => {
       await picked.focus();
       await page.keyboard.press("Enter");
@@ -376,7 +374,7 @@ for (const [goes, keys, control] of [
     }
     await expect(board.priority, "the lane it joins draws the card").toHaveCount(1);
     await expectHandoff(
-      control === "link" ? board.card.getByRole("link").first() : board.priority,
+      control === "link" ? board.link : board.priority,
       `the moved card's ${control}`
     );
   });
