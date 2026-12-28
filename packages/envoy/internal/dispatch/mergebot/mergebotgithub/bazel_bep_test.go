@@ -325,3 +325,43 @@ func TestStagingBazelPeerEvidence(t *testing.T) {
 		})
 	}
 }
+
+func TestStagingCanonicalBazelSummary(t *testing.T) {
+	const merge = "2222222222222222222222222222222222222222"
+	mergeBuild := strings.Replace(failedBuildBEP, "\n", "\n"+`{"id":{"buildMetadata":{}},"buildMetadata":{"metadata":{"COMMIT_SHA":"`+merge+`"}}}`+"\n", 1)
+	const missingTest = `{"version":1,"producer":"github-actions","run_id":"acme/widgets/100/1/ci","head_sha":"1111111111111111111111111111111111111111","command":"test","termination":"exited","exit_code":3,"event_file":"missing","tests_judged":null}`
+	const legacyBuild = `{"version":1,"producer":"github-actions","run_id":"acme/widgets/100/1/ci","head_sha":"1111111111111111111111111111111111111111","command":"build","termination":"exited","exit_code":1,"event_file":"complete","tests_judged":0}`
+	const testOnly = `{"version":1,"producer":"github-actions","run_id":"acme/widgets/100/1/ci","head_sha":"1111111111111111111111111111111111111111","command":"test","termination":"exited","exit_code":3,"event_file":"complete","tests_judged":1}`
+	for _, tc := range []struct {
+		name, stream, summary, label string
+		unknown                      bool
+	}{
+		{"promoted build beside test record", failedBuildBEP, missingTest, "//:required", true},
+		{"tested merge commit", mergeBuild, strings.Replace(missingTest, head, merge, 1), "//:required", true},
+		{"wrong tested commit", mergeBuild, missingTest, "//:required", false},
+		{"test beside build record", oneJobTestBEP, legacyBuild, "//pkg:x_test", true},
+		{"legacy build record", failedBuildBEP, legacyBuild, "//:required", false},
+		{"test only", oneJobTestBEP, testOnly, "//pkg:x_test", false},
+		{"other version", failedBuildBEP, strings.Replace(missingTest, `"version":1`, `"version":2`, 1), "//:required", false},
+		{"other attempt", failedBuildBEP, strings.Replace(missingTest, "/100/1/ci", "/100/2/ci", 1), "//:required", false},
+		{"other head", failedBuildBEP, strings.Replace(missingTest, head, strings.Repeat("2", 40), 1), "//:required", false},
+		{"other producer", failedBuildBEP, strings.Replace(missingTest, "github-actions", "local", 1), "//:required", false},
+		{"not started", failedBuildBEP, strings.Replace(missingTest, `"exited"`, `"not_started"`, 1), "//:required", false},
+		{"truncated", failedBuildBEP, strings.TrimSuffix(missingTest, "}"), "//:required", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			archive := stagingZip(t, "bep.json", []byte(tc.stream),
+				stagingZipMember{"ci-failed-targets.json", []byte(tc.summary)},
+				stagingZipMember{"oom-kills.json", []byte(`{"vmstat":{"before":4,"after":4}}`)})
+			failures := oneJobBEPFailures(t, archive)
+			file := failures.Jobs[0].Evidence.File
+			if file == nil || len(file.Targets) != 1 || file.Targets[0].Label != tc.label || (file.Infrastructure != "") != tc.unknown {
+				t.Fatalf("want %s, unknown=%v, got %+v", tc.label, tc.unknown, file)
+			}
+			cause := failures.StagingCause(nil, nil)
+			if (cause.Unknown != "") != tc.unknown || len(cause.Targets) != 1 || cause.Targets[0].Label != tc.label {
+				t.Fatalf("want %s, unknown=%v, got %+v", tc.label, tc.unknown, cause)
+			}
+		})
+	}
+}

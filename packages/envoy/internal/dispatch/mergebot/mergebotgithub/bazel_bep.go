@@ -17,9 +17,39 @@ import (
 
 const bepZipLimit = 128 << 20
 
+// The recorder can move a build to bep.json and write the test summary
+// before it writes the build summary. Only a record for this job and attempt
+// can establish that a different command ran. Never take labels from it.
+func recordedBazelPeer(archive *zip.Reader, runID, head, command string) bool {
+	var summary struct {
+		Version     int
+		Producer    string
+		RunID       string `json:"run_id"`
+		HeadSHA     string `json:"head_sha"`
+		Command     string
+		Termination string
+	}
+	err := delivery.VisitArtifactEntry(archive, "ci-failed-targets.json", FailedTargetsLimit, func(input io.Reader) error {
+		data, err := io.ReadAll(input)
+		if err != nil {
+			return err
+		}
+		return json.Unmarshal(data, &summary)
+	})
+	if err != nil || summary.Version != 1 || summary.Producer != "github-actions" ||
+		summary.RunID != runID || head == "" || summary.HeadSHA != head {
+		return false
+	}
+	switch summary.Termination {
+	case "exited", "interrupted", "timed_out":
+		return command == "build" && summary.Command == "test" || command == "test" && summary.Command == "build"
+	}
+	return false
+}
+
 // FailedTargetsFromArchive keeps each complete invocation's diagnostics.
 // Neither stream supplies the input graph needed to name or clear a member.
-func FailedTargetsFromArchive(archive *zip.Reader) (*mergebot.FailedTargetsFile, error) {
+func FailedTargetsFromArchive(archive *zip.Reader, runID, head string) (*mergebot.FailedTargetsFile, error) {
 	has := func(name string) bool {
 		return slices.ContainsFunc(archive.File, func(f *zip.File) bool { return f.Name == name })
 	}
@@ -45,11 +75,17 @@ func FailedTargetsFromArchive(archive *zip.Reader) (*mergebot.FailedTargetsFile,
 		if err != nil || stream.File == nil {
 			return nil, err
 		}
+		// On a pull request the recorder and Bazel name the tested merge
+		// commit, while the Actions job can name the pull request head.
+		if stream.HeadSHA != "" {
+			head = stream.HeadSHA
+		}
 		// Without any trace of a peer the archive is indistinguishable
 		// from a historical single invocation.
 		if has("ci-failed-targets-build.json") || has("ci-failed-targets-build.part") ||
 			stream.Command == "test" && has("build-exec.binpb.zst") ||
-			stream.Command == "build" && has("test-exec.binpb.zst") {
+			stream.Command == "build" && has("test-exec.binpb.zst") ||
+			recordedBazelPeer(archive, runID, head, stream.Command) {
 			stream.File.Infrastructure = "the other Bazel event stream is missing"
 		}
 		return stream.File, nil
@@ -96,14 +132,15 @@ func FailedTargetsFromArchive(archive *zip.Reader) (*mergebot.FailedTargetsFile,
 	return first, nil
 }
 
-func (r Reads) readBEPFailure(ctx context.Context, owner, repo string, run int64, attempt int, a delivery.FetchedArtifact) (*mergebot.FailedTargetsFile, error) {
+func (r Reads) readBEPFailure(ctx context.Context, owner, repo string, run int64, attempt int, head string, a delivery.FetchedArtifact) (*mergebot.FailedTargetsFile, error) {
 	if a.ID <= 0 || a.RunID != 0 && a.RunID != run {
 		return nil, fmt.Errorf("%w: no unique %s belonging to run %d", delivery.ErrArtifactNotFound, runner.BazelBEPArtifact, run)
 	}
 	var file *mergebot.FailedTargetsFile
 	if err := delivery.VisitArtifactArchive(ctx, r.clock, r.client, owner, repo, a, bepZipLimit, func(archive *zip.Reader) error {
 		var err error
-		file, err = FailedTargetsFromArchive(archive)
+		runID := fmt.Sprintf("%s/%s/%d/%d/%s", owner, repo, run, attempt, mergebot.CICheck)
+		file, err = FailedTargetsFromArchive(archive, runID, head)
 		if err != nil || file == nil {
 			return err
 		}

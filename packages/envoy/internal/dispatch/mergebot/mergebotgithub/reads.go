@@ -209,7 +209,7 @@ func (r Reads) FailedTargets(ctx context.Context, repo string, run mergebot.Grou
 		return names, nil
 	}, func(artifact string) (mergebot.FailedTargetEvidence, error) {
 		if artifact == runner.BazelBEPArtifact {
-			file, err := r.readBEPFailure(ctx, owner, name, run.ID, max(run.Attempt, 1), byName[artifact])
+			file, err := r.readBEPFailure(ctx, owner, name, run.ID, max(run.Attempt, 1), jobs[0].HeadSHA, byName[artifact])
 			if unusableArtifact(err) {
 				return mergebot.FailedTargetEvidence{}, nil
 			}
@@ -228,7 +228,7 @@ func (r Reads) FailedTargets(ctx context.Context, repo string, run mergebot.Grou
 	if !ok {
 		return failures, nil
 	}
-	file, err := r.readBEPFailure(ctx, owner, name, run.ID, max(run.Attempt, 1), artifact)
+	file, err := r.readBEPFailure(ctx, owner, name, run.ID, max(run.Attempt, 1), jobs[0].HeadSHA, artifact)
 	if err != nil {
 		// This job already has an unknown cause. Losing an optional diagnostic
 		// must not prevent recording it. Respect cancellation of the caller.

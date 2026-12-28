@@ -27,7 +27,8 @@ type bazelFailedTargetEvent struct {
 		Success       bool
 		FailureDetail json.RawMessage
 	}
-	Aborted *struct{}
+	Aborted       *struct{}
+	BuildMetadata json.RawMessage
 }
 
 type configuredBazelTest struct {
@@ -56,6 +57,7 @@ func FailedTargetsFromBEP(r io.Reader) (*FailedTargetsFile, error) {
 // still report an interrupted command or a failure without target labels.
 type BazelFailureStream struct {
 	Command  string
+	HeadSHA  string
 	Started  time.Time
 	ExitCode int
 	File     *FailedTargetsFile
@@ -63,17 +65,23 @@ type BazelFailureStream struct {
 
 // ReadBazelFailureStream collects the invocation and its diagnostics in one pass.
 func ReadBazelFailureStream(r io.Reader) (BazelFailureStream, error) {
-	var started time.Time
+	var stream BazelFailureStream
 	tests := map[configuredBazelTest]bazelTestEvidence{}
 	var failedBuilds map[string]FailedTarget
 	var buildFailure bool
 	run, err := runner.ScanBazelBEP[bazelFailedTargetEvent](r, func(event *bazelFailedTargetEvent) error {
 		if start := event.Started; start != nil {
-			if json.Unmarshal(start.StartTime, &started) != nil || started.IsZero() {
+			if json.Unmarshal(start.StartTime, &stream.Started) != nil || stream.Started.IsZero() {
 				millis, err := strconv.ParseInt(strings.Trim(string(start.StartTimeMillis), `"`), 10, 64)
 				if err == nil && millis > 0 {
-					started = time.UnixMilli(millis)
+					stream.Started = time.UnixMilli(millis)
 				}
+			}
+		}
+		if event.BuildMetadata != nil {
+			var data struct{ Metadata map[string]string }
+			if json.Unmarshal(event.BuildMetadata, &data) == nil && data.Metadata["COMMIT_SHA"] != "" {
+				stream.HeadSHA = data.Metadata["COMMIT_SHA"]
 			}
 		}
 		if id := event.ID.Summary; id != nil && event.Summary != nil {
@@ -118,7 +126,7 @@ func ReadBazelFailureStream(r io.Reader) (BazelFailureStream, error) {
 	if !run.Complete {
 		return BazelFailureStream{}, runner.ErrIncompleteBazelBEP
 	}
-	stream := BazelFailureStream{Command: run.Command, Started: started, ExitCode: run.ExitCode}
+	stream.Command, stream.ExitCode = run.Command, run.ExitCode
 	file := &FailedTargetsFile{Version: FailedTargetsVersion, TargetsOnly: true}
 	failedToBuild := run.ExitCode == 1 && buildFailure
 	if failedToBuild && (run.Command == "build" || run.Command == "test") {
