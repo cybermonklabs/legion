@@ -8,6 +8,7 @@ import { RelayHeader } from "@legion/envoy-client/relay-frame";
 import { CONTROLLER_START_TAG } from "@legion/pi-shared/startup-turn";
 import {
   deleteRelayCapturingStreams,
+  natsConnection,
   newestMessage,
   ompNatsGuard,
   ownMessages,
@@ -45,6 +46,7 @@ import {
   WAKE_ONE,
   WAKE_TEXT,
 } from "../test/controller-start-omp-support";
+import { hasJetStream } from "../test/nats-jetstream";
 
 const { skip, setup, onActions } = ompNatsGuard();
 const natsUrl = process.env.LEGION_TEST_NATS_URL;
@@ -74,7 +76,7 @@ test.skipIf(natsUrl === undefined && !onActions)(
   "a relay frame is answered by the session that takes it, and refused by its own cause when none does",
   async () => {
     useRowGuard(RELAY_ROW_GUARD_MS);
-    const connection = await connect({ servers: natsUrl ?? "" });
+    const connection = await natsConnection(connect, natsUrl ?? "", "the relay frames");
     cleanup.push(() => connection.close());
     await deleteRelayCapturingStreams(connection);
     const codec = StringCodec();
@@ -131,7 +133,7 @@ await connection.close();`,
     };
 
     const listens = async (sid: string, answer: (frame: Msg) => void): Promise<void> => {
-      const session = await connect({ servers: natsUrl ?? "" });
+      const session = await natsConnection(connect, natsUrl ?? "", `the session ${sid}`);
       cleanup.push(() => session.close());
       const frames = session.subscribe(deliverSubject(sid));
       void (async () => {
@@ -195,20 +197,7 @@ await connection.close();`,
 
 const jetStreamUrl =
   process.env.LEGION_TEST_NATS_URLS?.split(",")[0] ||
-  (natsUrl !== undefined && (await runsJetStream(natsUrl)) ? natsUrl : undefined);
-
-async function runsJetStream(url: string): Promise<boolean> {
-  const probe = await connect({ servers: url });
-  try {
-    await probe.jetstreamManager();
-    return true;
-  } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "503") return false;
-    throw error;
-  } finally {
-    await probe.close();
-  }
-}
+  (natsUrl !== undefined && (await hasJetStream(natsUrl)) ? natsUrl : undefined);
 
 const jetStream = hostGate({
   reason:
@@ -239,7 +228,7 @@ const OWN_STREAM_ROW_GUARD_MS = 5_000;
 jetStream.describe("JetStream relay streams", () => {
   test("two cases that delete the same stream on the relay subjects at once both go on, and none is left", async () => {
     useRowGuard(OWN_STREAM_ROW_GUARD_MS);
-    const connection = await connect({ servers: jetStreamUrl ?? "" });
+    const connection = await natsConnection(connect, jetStreamUrl ?? "", "the relay streams");
     cleanup.push(() => connection.close());
     const manager = await connection.jetstreamManager();
     const stream = ownRelayStream(manager, "TWO_CALLS");
@@ -298,7 +287,7 @@ jetStream.describe("JetStream relay streams", () => {
 
   test("a stream on the relay subjects made again after its delete fails the call, naming it", async () => {
     useRowGuard(OWN_STREAM_ROW_GUARD_MS);
-    const connection = await connect({ servers: jetStreamUrl ?? "" });
+    const connection = await natsConnection(connect, jetStreamUrl ?? "", "the relay streams");
     cleanup.push(() => connection.close());
     const manager = await connection.jetstreamManager();
     const stream = ownRelayStream(manager, "REMADE");

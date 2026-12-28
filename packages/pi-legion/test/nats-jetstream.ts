@@ -1,7 +1,8 @@
+import { natsConnection } from "@legion/pi-shared/test/omp-harness";
 import { connect } from "nats";
 
 export async function hasJetStream(url: string): Promise<boolean> {
-  const probe = await connect({ servers: url });
+  const probe = await natsConnection(connect, url, "the JetStream probe");
   try {
     await probe.jetstreamManager();
     return true;

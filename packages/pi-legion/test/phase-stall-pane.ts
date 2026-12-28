@@ -13,6 +13,7 @@ import {
   type LegionPane,
   type LegionPaneOptions,
   type LegionPaneProgress,
+  natsConnection,
   ompNatsGuard,
   type PaneStep,
   type RelayConnection,
@@ -563,7 +564,11 @@ async function stallPane(
   const topic = roleTopic(`legion-stall-stall-2-${role}`);
   const roleMessage = async (requests: readonly Request[], summary: string): Promise<void> => {
     if (connection === undefined) {
-      const opened = await connect({ servers: run.nats });
+      const opened = await natsConnection(
+        connect,
+        run.nats,
+        `the role message ${JSON.stringify(summary)}`
+      );
       cleanup.push(() => opened.close());
       await deleteRelayCapturingStreams(opened);
       connection = opened;
