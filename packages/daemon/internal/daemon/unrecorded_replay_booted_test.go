@@ -470,7 +470,6 @@ func (b *replayBoot) start(tune func(*overrides)) time.Time {
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = b.gh.url
 	o.controllerTicks = make(chan time.Time)
-	o.entrySweep = time.Hour
 	o.outboxSweep = 100 * time.Millisecond
 	o.holdOutbox = func(row record.OutboxRow) bool {
 		b.mu.Lock()

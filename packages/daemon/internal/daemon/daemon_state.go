@@ -126,17 +126,13 @@ type source struct {
 	experiments     []config.Experiment
 	settings        api.Settings
 	noPluginInstall func(c supervise.Claim) bool
-	architectStalls architectStallReader
 	flowReasons     func(context.Context, pgx.Tx, time.Time) (map[string][]string, error)
 	flowVersion     func() [2]uint64
 	stateRun        string
 }
 
-type architectStallReader interface{}
-
 func stateSource(cfg config.Config, st *store.Store, records record.Store, startedAt time.Time, s *supervision, p plan,
-	architectStalls architectStallReader, catchUps *catchUpPacing,
-	stateRun string,
+	catchUps *catchUpPacing, stateRun string,
 ) *source {
 	return &source{
 		store:           st,
@@ -160,7 +156,6 @@ func stateSource(cfg config.Config, st *store.Store, records record.Store, start
 		experiments:     cfg.ExperimentsDeclared(),
 		settings:        api.SettingsOf(cfg),
 		noPluginInstall: noPluginInstall(cfg),
-		architectStalls: architectStalls,
 		stateRun:        stateRun,
 		dispatchSession: dispatch.DaemonSession(cfg.Project),
 		dispatchTokens:  dispatchTokensOf(cfg, s.runtime),

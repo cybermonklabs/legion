@@ -38,8 +38,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
-	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 var updateStateFixtures = flag.Bool("update", false, "rewrite the daemon-api state fixtures this package writes")
@@ -190,14 +188,11 @@ func (s *seeding) served(c composition) []byte {
 		supervising.cacheStatuses = func() []sandbox.CacheStatus { return c.caches }
 	}
 	records := projectRecords{Store: s.records, project: cfg.Project}
-	engineCfg := engineConfig(cfg, "", nil)
-	engineCfg.Clock = clock.Now
-	admission := workflowAdmission(records, workflow.New(records, engineCfg, log, workflowtest.Core), cfg, clock.Now, log)
 	stateRun := ""
 	if cfg.DispatchURL != "" {
 		stateRun = stateTestRun
 	}
-	view := stateSource(cfg, s.st, records, c.startedAt, supervising, p, admission, nil, stateRun)
+	view := stateSource(cfg, s.st, records, c.startedAt, supervising, p, nil, stateRun)
 	view.wakes = func() []supervise.WaitingWake { return c.wakes }
 	if c.dispatchTokens != nil {
 		if !cfg.DispatchTokenBroker {

@@ -42,8 +42,7 @@ type controllerKeeper struct {
 	sameProfile            uint64
 }
 
-// The fifth argument is the retired controller turn bound, which nothing reads; daemon_api.go still passes it.
-func newControllerKeeper(ctx context.Context, sup *supervisor, project string, retryFirst, _ time.Duration, log *slog.Logger) *controllerKeeper {
+func newControllerKeeper(ctx context.Context, sup *supervisor, project string, retryFirst time.Duration, log *slog.Logger) *controllerKeeper {
 	return &controllerKeeper{supervisor: sup, project: project, ctx: ctx, log: log, now: time.Now, retryFirst: retryFirst}
 }
 
