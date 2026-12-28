@@ -1101,8 +1101,12 @@ func plainWord(word, punctuation string) bool {
 	return true
 }
 
+// githubReference finds a link that GitHub reads as it reads #12: in a pull request, after a word
+// such as Fixes, it closes the issue at the merge.
+var githubReference = regexp.MustCompile(`(?i)(?:https?://|www\.)(?:www\.)?github\.com(?::[0-9]+)?/[^/]+/[^/]+/(?:issues|pull)/[0-9]`)
+
 func (w lineWords) drops(word string) bool {
-	return !plainWord(word, w.punctuation)
+	return !plainWord(word, w.punctuation) || githubReference.MatchString(word)
 }
 
 const lineMark = "…"

@@ -54,9 +54,19 @@ func TestThePullRequestLineKeepsPlainWordsOfTheReading(t *testing.T) {
 			want:     "Asked … and … to look.",
 		},
 		{
-			name:     "a reference to a pull request drops, so the line links none",
+			name:     "a reference by # to an issue or a pull request drops",
 			observed: "Fixed by #12 and acme/widgets#13 today.",
 			want:     "Fixed by … and … today.",
+		},
+		{
+			name:     "a link to a GitHub issue or pull request drops, so the link closes none",
+			observed: "Fixes https://github.com/acme/widgets/issues/7 and (http://www.GitHub.com/acme/widgets/pull/8/files) now.",
+			want:     "Fixes … and … now.",
+		},
+		{
+			name:     "another link to GitHub stays",
+			observed: "Read https://github.com/acme/widgets/actions/runs/31 twice.",
+			want:     "Read https://github.com/acme/widgets/actions/runs/31 twice.",
 		},
 		{
 			name:     "the cut comes after the drop",
