@@ -429,7 +429,10 @@ type AgentStart struct {
 
 type AgentEnd struct{}
 
-const PromptStatusCompleted = "completed"
+const (
+	PromptStatusCompleted = "completed"
+	PromptStatusAborted   = "aborted"
+)
 
 type PromptResult struct {
 	ID           string       `json:"id"`
