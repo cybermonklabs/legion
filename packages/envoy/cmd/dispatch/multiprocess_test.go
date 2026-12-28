@@ -815,7 +815,7 @@ func (p *dispatchProcess) natsReading(ctx context.Context) (string, bool) {
 		return "no nats field in /healthz", false
 	}
 	if report.OutboxInbox == nil {
-		return fmt.Sprintf("nats=%t, no outbox connection", *report.NATS), *report.NATS
+		return fmt.Sprintf("nats=%t, no outbox_inbox field in /healthz", *report.NATS), false
 	}
 	return fmt.Sprintf("nats=%t outbox_inbox=%s", *report.NATS, *report.OutboxInbox), *report.NATS && *report.OutboxInbox == "confirmed"
 }
