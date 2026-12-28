@@ -1,7 +1,7 @@
 kind: Added
 body: |-
-  The alert rule `envoy_suspended_role_mail_waits`, with the owner `marks`, fires once a role message has
-  waited an hour at a suspended agent. `alerts/README.md` says where to look first.
+  The alert rule `envoy_suspended_role_mail_waits`, with the owner `marks`, fires once a role message that
+  a suspended agent may read has waited an hour. `alerts/README.md` says where to look first.
 time: 2026-12-28T07:01:00Z
 custom:
   Issue: INFRA-8535

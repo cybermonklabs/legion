@@ -84,10 +84,15 @@ func (e *Engine) passGroups(ctx context.Context) error {
 }
 
 type mailSight struct {
-	unreadable int
-	first      time.Time
-	suspended  bool
-	seen       time.Time
+	unreadable             int
+	first, suspended, live time.Time
+}
+
+func earliest(a, b time.Time) time.Time {
+	if a.IsZero() || b.Before(a) {
+		return b
+	}
+	return a
 }
 
 func (e *Engine) passMail(ctx context.Context) error {
@@ -121,18 +126,15 @@ func (e *Engine) passMail(ctx context.Context) error {
 	}
 	unreadable, now := 0, e.now()
 	var oldest, suspended, live time.Duration
+	age := func(first time.Time) time.Duration {
+		if first.IsZero() {
+			return 0
+		}
+		return now.Sub(first)
+	}
 	for _, sight := range sights {
 		unreadable += sight.unreadable
-		if !sight.seen.IsZero() {
-			live = max(live, now.Sub(sight.seen))
-		}
-		if sight.first.IsZero() {
-			continue
-		}
-		oldest = max(oldest, now.Sub(sight.first))
-		if sight.suspended {
-			suspended = max(suspended, now.Sub(sight.first))
-		}
+		oldest, suspended, live = max(oldest, age(sight.first)), max(suspended, age(sight.suspended)), max(live, age(sight.live))
 	}
 	e.signals.unreadable.Set(float64(unreadable))
 	e.signals.oldest.Set(oldest.Seconds())
@@ -161,21 +163,20 @@ func (e *Engine) passMailbox(ctx context.Context, group Group, role rolelease.Ro
 	if err != nil || len(mail) == 0 {
 		return sight, errors.Join(expired, err)
 	}
-	sight.first = box.Copies[0].First
 	for _, c := range box.Copies {
-		if c.First.Before(sight.first) {
-			sight.first = c.First
-		}
+		sight.first = earliest(sight.first, c.First)
 	}
 	f, err := e.read(ctx, group, role, false)
 	if err != nil {
 		return sight, errors.Join(expired, err)
 	}
 	held, public := f.Held(), e.public(ctx)
-	sight.suspended = held.Suspended == rolelease.Yes
 	for i, c := range box.Copies {
-		if (sight.seen.IsZero() || c.First.Before(sight.seen)) && held.LiveSees(mail[i].Mentions, public) == rolelease.Yes {
-			sight.seen = c.First
+		if held.Suspended == rolelease.Yes && held.Wakes(mail[i].Mentions, public) {
+			sight.suspended = earliest(sight.suspended, c.First)
+		}
+		if held.LiveSees(mail[i].Mentions, public) == rolelease.Yes {
+			sight.live = earliest(sight.live, c.First)
 		}
 	}
 	return sight, errors.Join(expired, e.nudge(ctx, f.Facts, mail))

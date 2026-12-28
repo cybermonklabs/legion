@@ -45,7 +45,7 @@ func NewSignals(registry *metrics.Registry, owners ...string) *Signals {
 		oldest: registry.NewFloatGauge("envoy_role_service_oldest_unread_seconds",
 			"Age of the oldest unread role message in the last minute pass, 0 for none"),
 		suspended: registry.NewFloatGauge("envoy_role_service_suspended_oldest_unread_seconds",
-			"Age of the oldest unread role message of a suspended agent in the last minute pass, 0 for none"),
+			"Age of the oldest unread role message that a suspended agent may see, as far as anybody can say, in the last minute pass, 0 for none"),
 		live: registry.NewFloatGauge("envoy_role_service_live_oldest_unread_seconds",
 			"Age of the oldest unread role message that a live holder may see in the last minute pass, 0 for none"),
 		clock: registry.NewFloatGauge("envoy_role_service_clock_difference_seconds",

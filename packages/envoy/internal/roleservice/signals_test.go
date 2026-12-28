@@ -88,6 +88,37 @@ func TestTheSignalOfMailThatALiveHolderLeaves(t *testing.T) {
 	hours(3)
 }
 
+func TestTheSignalOfMailThatASuspendedAgentMayRead(t *testing.T) {
+	s := newPassScene(t)
+	s.world.Private("OTHER", rolelease.No)
+	suspendedAgent(s)
+	unplaced, err := rolelease.DecodeCopy([]byte(s.recordOf("reviewer", "unplaced")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	unplaced.Placed = false
+	record, err := rolelease.EncodeCopy(unplaced)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.storesAs(acme("reviewer").Mailbox()+"."+rolelease.CopyID(storedSender, "unplaced", acme("reviewer")), string(record))
+	s.stores("reviewer", "hidden", "OTHER")
+	hours := func(want float64) {
+		t.Helper()
+		s.pass()
+		s.wants(suspendedSeries, want*3600)
+		s.world.Pass(time.Hour)
+	}
+	hours(0)
+	s.stores("reviewer", "of a public project", "OPEN")
+	hours(0)
+	hours(1)
+	s.world.Private("OPEN", rolelease.Unknown)
+	hours(2)
+	s.world.Private("OPEN", rolelease.No)
+	hours(0)
+}
+
 func TestTheSignalsOfAHolder(t *testing.T) {
 	s := newPassScene(t)
 	a := agent("ses_a")

@@ -56,9 +56,7 @@ func (f Facts) HasNewGap() bool { return f.Now.Sub(f.Lease.GapAt) < gapPush }
 // be dropped as a repeat.
 func NudgeFor(f Facts, mail []Unread, public Public, key []byte) *Nudge {
 	held := f.Held()
-	i := slices.IndexFunc(mail, func(u Unread) bool {
-		return u.Placed && (held.Holder == nil || holderSees(u.Mentions, *held.Holder, public) != No)
-	})
+	i := slices.IndexFunc(mail, func(u Unread) bool { return held.Wakes(u.Mentions, public) })
 	if i < 0 && !f.HasNewGap() {
 		return nil
 	}
