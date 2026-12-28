@@ -515,6 +515,7 @@ func TestStepFInteriorReceiptBehindCursorIsRecoveredAfterRestart(t *testing.T) {
 		t.Errorf("first pass must consume its one-read budget in raw sequence order: got %v", got)
 	}
 	stop()
+	time.Sleep(150 * time.Millisecond)
 	tail = r.receipt(late)
 	_, stop = r.start()
 	defer stop()
