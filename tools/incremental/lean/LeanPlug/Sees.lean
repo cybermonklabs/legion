@@ -439,15 +439,18 @@ def computed (a : Answerer) (q : Question) : BaseIO Lake.Usage.Answer := do
     return .ofDigest <| Lean.ModuleUsage.Answer.mixOutside ((Question.closureAnswer q entry).getD .absent) a.outside?
   (private% Lake.Build.Usage.Answer Lake.Usage.Answerer.compute) a q
 
-/-- `computed` for the engine, with what `b` holds besides, and what people read of it: the modules that give it. Lake's own
-text also says what kind of declaration that is, for which it reads all declarations of that module. A question whose name has two
-kinds of declarer has no answer (`Answerer.ambiguousDeclarer?`), and neither has one whose item holds a reference. -/
+/-- `computed` for the engine, with what `b` holds besides, and what people read of it: the modules that give it, and for
+`closureLoads` the names whose declarers Lean compares. Lake's own text also says what kind of declaration that is, for which it
+reads all declarations of that module. A question whose name has two kinds of declarer has no answer
+(`Answerer.ambiguousDeclarer?`), and neither has one whose item holds a reference. -/
 def answerFor (a : Answerer) (b : Beyond) (q : Question) : BaseIO (Option Digest × String) := do
   let ans ← computed a q
   if let some why := ans.ambiguous? then return (none, why)
   let digest ← b.beside a q ans.digest
   if digest == unvouchedDigest then return (none, "an item under it holds a reference")
-  let more := (b.names q).flatMap fun (n, rows) => rows.map fun (m, _) => s!", and {n} from the code of {m}"
+  let compared ← if q.kind == .closureLoads then b.of a q else pure #[]
+  let more := compared.map (fun (n, _) => s!", and Lean compares who declares {n}") ++
+    (b.names q).flatMap fun (n, rows) => rows.map fun (m, _) => s!", and {n} from the code of {m}"
   return (some digest, ans.provider?.elim ans.text toString ++ (more.toList.eraseDups.take 3).foldl (· ++ ·) "")
 
 end LeanPlug

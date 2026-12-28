@@ -144,6 +144,7 @@ A file or directory that a compile makes for itself under a random name is no in
 - `test/run_edits.py` builds the made-up project `test/garden` after each edit of `test/edits.py` in three ways: with the engine, with `lake build`, and from nothing.
   It compares every file, every message and how the build ended.
   It fails where the engine compiled a module that Lake kept, unless Lake kept it wrongly: those it lists apart.
+  Three edits may do so all the same (`NEEDLESS`): a module that prints the imports of another compiles for a new name there too, since Lean's question covers both.
 - `test/by_hand.py` asks the plug-in without an engine, as the engine's own tests ask of every language.
 - `test/controls.py` shows that `test/by_hand.py` can fail: each fault of `test/programs/planted.lean` must fail the check that is there for it.
 - `test/toolchain.py` writes to files of a copy of the toolchain, before and during a build, and builds with it beside `lake build`.

@@ -155,6 +155,11 @@ def verdict(ours, our_errors, theirs, their_errors, our_modules=None):
     return compare(ours, theirs) or ("equal" if their_errors is None else "fails the same")
 
 
+# Lean asks about the header of a module as a whole, with its imports and the names of all that it declares. So a module that
+# prints the imports of another compiles for a new name there too. Lake keeps it if only the code of the other is loaded.
+NEEDLESS = {edit: {"Garden.Veil.Imports"} for edit in ("private-name", "private-seen", "private-other")}
+
+
 def wrongly_kept(row):
     """The modules that Lake kept in this edit, and that fail from nothing or have other files or messages then. To compile one
     of them is right."""
@@ -297,7 +302,9 @@ def main():
     print(f"{len(rows)} edits, the engine's result is another one for: {wrong}")
     print(f"kept by Lake, with another result than from nothing: { {row['edit']: sorted(kept) for row in rows if (kept := wrongly_kept(row))} }")
     print(f"compiled by the engine and kept by Lake: {more}")
-    return 1 if wrong or more else 0
+    needless = {edit: left for edit, modules in more.items() if (left := set(modules) - NEEDLESS.get(edit, set()))}
+    print(f"and not known to be: {needless}")
+    return 1 if wrong or needless else 0
 
 
 if __name__ == "__main__":
