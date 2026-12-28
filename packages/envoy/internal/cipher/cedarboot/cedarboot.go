@@ -121,7 +121,7 @@ func ReadEvidence(ctx context.Context, st *store.Store, cfg config.GateInputs) (
 			if subject != "" && launcherService != "" {
 				switch kind {
 				case "pod":
-					r.Service, _ = enroll.PodService(cfg.ServicesByAccount, cfg.ServiceEnrollers, launcherService, subject)
+					r.Service, _ = enroll.PodService(cfg.ServicesByAccount, cfg.ServiceEnrollers[launcherService], launcherService, subject)
 				case "session":
 					if cfg.ServiceBindings.MachineService(subject) == launcherService {
 						r.Service = launcherService

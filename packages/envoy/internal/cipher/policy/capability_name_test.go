@@ -170,7 +170,7 @@ func TestARowUnderACapabilitysNameServesNobody(t *testing.T) {
 			current := storeBroker(t, r, file)
 			m := r.machineOf(current)
 			m.Minted = []requests.MintedKind{{Name: results, Word: oauthwire.AirlockResultsWord,
-				Grants: oauthstore.New(r.st.Pool).ResultGrants(), EntryDigest: resultsDigest}}
+				Grants: oauthstore.New(r.st.Pool).ResultGrants(), Entry: func(*policy.Set) (string, bool) { return resultsDigest, true }}}
 			requireCapability := func(when string) {
 				t.Helper()
 				set := current.Get()

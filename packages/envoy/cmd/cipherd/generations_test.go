@@ -505,7 +505,7 @@ func TestOnlyACandidateOfTheSameStoreSettingsSharesTheStore(t *testing.T) {
 	}
 }
 
-type askedProjects struct{ projectaccess.Access }
+type askedProjects struct{ *projectaccess.Client }
 
 func TestOnlyAPolicyThatChecksProjectsAsksDispatch(t *testing.T) {
 	t.Parallel()

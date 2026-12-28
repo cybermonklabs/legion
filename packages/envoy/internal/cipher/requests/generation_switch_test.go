@@ -462,8 +462,16 @@ func TestDispatchIsAskedAsTheCapturedPolicySays(t *testing.T) {
 // overtakingAccess is a client of Dispatch that runs during once, before it answers the next
 // question of a person's member kind, which a create asks once it has captured its policy.
 type overtakingAccess struct {
-	projectaccess.Access
+	inner  projectaccess.Access
 	during func()
+}
+
+func (a *overtakingAccess) Access(ctx context.Context, project, person string) (projectaccess.Answer, error) {
+	return a.inner.Access(ctx, project, person)
+}
+
+func (a *overtakingAccess) States(ctx context.Context, projects []string) (map[string]projectaccess.Answer, error) {
+	return a.inner.States(ctx, projects)
 }
 
 func (a *overtakingAccess) MemberKind(ctx context.Context, person string) (string, error) {
@@ -471,7 +479,7 @@ func (a *overtakingAccess) MemberKind(ctx context.Context, person string) (strin
 		a.during = nil
 		during()
 	}
-	return a.Access.MemberKind(ctx, person)
+	return a.inner.MemberKind(ctx, person)
 }
 
 // TestACreateOnlyTheOldPolicyRefusesIsGranted: the served policy refuses a request before it reads
@@ -509,7 +517,7 @@ func TestACreateOnlyTheOldPolicyRefusesIsGranted(t *testing.T) {
 			if request, err := ask(); !errors.Is(err, row.refusal) {
 				t.Fatalf("Create before the activation = %+v, %v; want %v", request, err, row.refusal)
 			}
-			overtaking := &overtakingAccess{Access: m.Projects}
+			overtaking := &overtakingAccess{inner: m.Projects}
 			if row.during {
 				m.Projects = overtaking
 				overtaking.during = func() {

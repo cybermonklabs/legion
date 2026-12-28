@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 )
 
@@ -139,7 +140,7 @@ func TestHeldApproverDecisionIsRefused(t *testing.T) {
 func (r *rig) activateChecking(t *testing.T, checks bool) {
 	t.Helper()
 	current := r.machine.Policy
-	loader := policytest.Loader(r.machine.Secrets)
+	loader := policytest.Loader(r.machine.Secrets.(*memory.Store))
 	loader.Configuration = *current.Get().Configuration()
 	loader.Configuration.ProjectChecks = checks
 	loader.Profiles = policytest.Profiles(t, policytest.NextGeneration(t, current, policytest.ProfilesFile()))

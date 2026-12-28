@@ -678,7 +678,15 @@ func newPolicyRig(t *testing.T, o policyRigOptions) *policyRig {
 	// the field stands where its store already stood (a converted store does not read the field).
 	wantConverted := (!o.convertLater && !o.withoutPolicyStore) || conversionIn(t, st)
 	reloads := clocktest.New(time.Now())
-	current, err := policy.NewCurrentOn(ctx, loader, reloadInterval, reloads)
+	// boot is a broker's policy on l over this store. A generation above the head's is activated first, since no load
+	// raises it.
+	boot := func(l policy.Loader) (*policy.Current, error) {
+		if err := policytest.ActivateLoader(ctx, l, st, reloads); err != nil {
+			return nil, err
+		}
+		return policy.NewCurrentOn(ctx, l, reloadInterval, reloads)
+	}
+	current, err := boot(loader)
 	if o.refused != nil {
 		if err == nil {
 			t.Fatalf("the rig's first load succeeded where the scenario wants it refused:\n%s", logged)
@@ -687,7 +695,7 @@ func newPolicyRig(t *testing.T, o policyRigOptions) *policyRig {
 		return nil
 	}
 	if err != nil {
-		t.Fatalf("policy.NewCurrentOn: %v", err)
+		t.Fatalf("the rig's first load: %v", err)
 	}
 
 	reqMachine := &requests.Machine{
@@ -825,7 +833,7 @@ func newPolicyRig(t *testing.T, o policyRigOptions) *policyRig {
 		t.Fatalf("the rig's first load committed no revision:\n%s", logged)
 	}
 	r.requireSide(t, "the rig's first load", wantConverted)
-	// A conversion commits only at a raised profiles generation (store.CommitPolicyRevision), and a
+	// A conversion commits only at a raised profiles generation (store.ActivatePolicy), and a
 	// Current reads its profiles file, so its generation, once at boot: no Current crosses a
 	// conversion it did not boot into. convert therefore boots the next generation's Current, with
 	// the policy source and Converted, over this store, and puts it in the same request machine,
@@ -840,7 +848,7 @@ func newPolicyRig(t *testing.T, o policyRigOptions) *policyRig {
 		next.Profiles = policytest.Profiles(t, optIn(policytest.NextGeneration(t, current, file)))
 		r.source = sourceOf(next)
 		next.Policies, next.Converted = r.source, r.source.Converted
-		converted, err := policy.NewCurrentOn(ctx, next, reloadInterval, reloads)
+		converted, err := boot(next)
 		if err != nil {
 			t.Fatalf("the converting build's first load: %v\n%s", err, logged)
 		}
@@ -988,15 +996,6 @@ func startPolicyProxy(t *testing.T, machine *requests.Machine, decider requestDe
 	if err != nil {
 		t.Fatalf("write the authority's files: %v", err)
 	}
-	ca, err := proxy.NewAuthority(certFile, keyFile, proxy.AuthorityOptions{})
-	if err != nil {
-		t.Fatalf("proxy.NewAuthority: %v", err)
-	}
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("bind the proxy port: %v", err)
-	}
-	machine.AirlockProxyURL, machine.ProxyRoots = "http://"+listener.Addr().String(), ca.ReleaseRoots
 	addresses := map[string]string{
 		gitHubAPIHost:        gitHubAPIAddress,
 		"uploads.github.com": gitHubAPIAddress,
@@ -1007,6 +1006,20 @@ func startPolicyProxy(t *testing.T, machine *requests.Machine, decider requestDe
 			addresses[host] = otherAddress
 		}
 	}
+	// An authority signs for one policy generation, and only for the hosts it is given. This proxy has one for the
+	// generation the rig starts at and one for the next, which convert puts behind the same proxy.
+	mounted, hosts := proxy.MountedPair{CertFile: certFile, KeyFile: keyFile}, slices.Sorted(maps.Keys(addresses))
+	generation := machine.Policy.Get().Head.ProfileGeneration
+	ca, err := proxy.NewAuthorities(map[int64]proxy.MountedPair{generation: mounted, generation + 1: mounted},
+		proxy.AuthorityOptions{}, map[int64][]string{generation: hosts, generation + 1: hosts})
+	if err != nil {
+		t.Fatalf("proxy.NewAuthorities: %v", err)
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("bind the proxy port: %v", err)
+	}
+	machine.AirlockProxyURL, machine.ProxyRoots = "http://"+listener.Addr().String(), ca.ReleaseRoots
 	var dpopKey *ecdsa.PrivateKey
 	if o.capability != nil {
 		if dpopKey, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader); err != nil {
