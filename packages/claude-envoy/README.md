@@ -561,6 +561,8 @@ and does not register.
   because it reads the calling session's local identity. Direct messages remain writes.
   [Envoy tool approvals](codex/README.md#envoy-tool-approvals) explains how to allow them for
   selected sessions and what a refusal under `approval_policy = "never"` means.
+  A Legion worker has nobody to ask, so the configuration Legion writes for it approves the Envoy
+  tools its role uses (`docs/deployment.md`, "Implementer on Codex").
   The `dispatch` command itself takes host
   `codex` from `CODEX_THREAD_ID`, for a shell that can reach Dispatch.
   Since the tool runs outside the sandbox with no approval, it runs only the subcommands that
