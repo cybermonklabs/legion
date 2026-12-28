@@ -3,11 +3,7 @@ import { type ReactNode, type Ref, type RefObject, useLayoutEffect, useRef, useS
 import type { BarActionProps } from "../../components/BarAction";
 import { PLUS_GLYPH } from "../../components/bar-look";
 import { barActionOrMoreIn, controlPadding } from "../../components/control-names";
-import {
-  ACTION_BOUND_MS,
-  ARM_ON_PRESS,
-  landWhole,
-} from "../../components/focus-place";
+import { ACTION_BOUND_MS, ARM_ON_PRESS, landWhole } from "../../components/focus-place";
 import { surfaceMutedHoverBg } from "../../theme/classes";
 import {
   borderDefault,

@@ -3634,7 +3634,9 @@ test("the issue page goes when Dispatch refuses the issue's whole read and the p
     await act(() => queryClient.fetchQuery(issueQuery("CORE-1", true)));
 
     getIssue.mockImplementation(async (_key, query) => {
-      throw query?.versions === undefined ? new ApiError(404, { error: "Issue not found" }) : noAnswer();
+      throw query?.versions === undefined
+        ? new ApiError(404, { error: "Issue not found" })
+        : noAnswer();
     });
     await act(() =>
       queryClient.fetchQuery({ ...issueQuery("CORE-1", true), staleTime: 0 }).catch(() => undefined)

@@ -20,7 +20,9 @@ import { useDialog } from "../features/shell/useDialog";
 import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
 import { CONTROL } from "./control-names";
 import {
+  ACTION_BOUND_MS,
   ARM_ON_PRESS,
+  FOCUS_ENDS_WITH_PRESS,
   actionWriteBegins,
   armHandOff,
   armHeldControl,
@@ -1084,6 +1086,129 @@ test.each<[string, string, Refocus]>([
     expect(landed).toBe(expected);
   }
 );
+
+const ACTS_AFTER_A_SAVE: Record<string, readonly [string, (main: HTMLElement) => void]> = {
+  "does nothing": ["Retry", () => undefined],
+  "moves the focus and comes back": [
+    "the page",
+    (main) => {
+      const [edit, share] = main.querySelectorAll("button");
+      share?.focus();
+      edit?.focus();
+    },
+  ],
+  "presses beside every control": ["the page", (main) => fireEvent.pointerDown(main)],
+  "looks at another window and comes back": [
+    "Retry",
+    (main) => {
+      window.dispatchEvent(new Event("blur"));
+      const [edit] = main.querySelectorAll("button");
+      edit?.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+    },
+  ],
+  "waits longer than a press can last": [
+    "the page",
+    () => jest.advanceTimersByTime(ACTION_BOUND_MS),
+  ],
+  "goes to another page": ["the page", () => window.history.pushState(null, "", "/another")],
+};
+
+test.each(Object.keys(ACTS_AFTER_A_SAVE))(
+  "once a press has ended with its write, a reader who %s and whose page an error then replaces",
+  async (act) => {
+    jest.useFakeTimers();
+    const address = window.location.href;
+    const [expected, does] = ACTS_AFTER_A_SAVE[act] ?? [];
+    try {
+      const landed = await inMain(["Edit", "Share"], async (main) => {
+        const [edit] = main.querySelectorAll("button");
+        if (edit === undefined) throw new Error("the page draws a button");
+        edit.focus();
+        armHandOff(edit);
+        const answered = pressWriteOut(pressOfWrite());
+        answered();
+        await tick(1_000);
+        expect(pressArmed()).toBe(false);
+        does?.(main);
+        lose(edit, () => edit.remove());
+        takeFocusOfReplaced(buttonIn(main, "Retry"));
+        return landing();
+      });
+      expect(landed).toBe(expected as string);
+    } finally {
+      window.history.replaceState(null, "", address);
+      realClock();
+    }
+  }
+);
+
+test("once a press has ended with its write, a control that somebody else takes away leaves the focus on the page, also when an error replaces the page later", async () => {
+  jest.useFakeTimers();
+  try {
+    const landed = await inMain(["Edit", "Share"], async (main) => {
+      const [edit] = main.querySelectorAll("button");
+      if (edit === undefined) throw new Error("the page draws a button");
+      edit.focus();
+      armHandOff(edit);
+      pressWriteOut(pressOfWrite())();
+      await tick(1_000);
+      lose(edit, () => edit.remove());
+      await tick(1_000);
+      const taken = landing();
+      takeFocusOfReplaced(buttonIn(main, "Retry"));
+      return { replaced: landing(), taken };
+    });
+    expect(landed).toEqual({ replaced: "the page", taken: "the page" });
+  } finally {
+    realClock();
+  }
+});
+
+test("where a site keeps the focus to its own press, an error after the press leaves the focus on the page", async () => {
+  jest.useFakeTimers();
+  try {
+    const landed = await inMain(["Edit"], async (main) => {
+      const [edit] = main.querySelectorAll("button");
+      if (edit === undefined) throw new Error("the page draws a button");
+      const inbox = document.createElement("section");
+      for (const [name, value] of Object.entries(FOCUS_ENDS_WITH_PRESS)) {
+        inbox.setAttribute(name, value);
+      }
+      edit.replaceWith(inbox);
+      inbox.append(edit);
+      edit.focus();
+      armHandOff(edit);
+      pressWriteOut(pressOfWrite())();
+      await tick(1_000);
+      lose(edit, () => edit.remove());
+      takeFocusOfReplaced(buttonIn(main, "Retry"));
+      return landing();
+    });
+    expect(landed).toBe("the page");
+  } finally {
+    realClock();
+  }
+});
+
+test("a press that ends with no write leaves nothing for an error that replaces its page", async () => {
+  jest.useFakeTimers();
+  try {
+    const landed = await inMain(["Edit"], async (main) => {
+      const [edit] = main.querySelectorAll("button");
+      if (edit === undefined) throw new Error("the page draws a button");
+      edit.focus();
+      armHandOff(edit);
+      await tick(1_000);
+      expect(pressArmed()).toBe(false);
+      lose(edit, () => edit.remove());
+      takeFocusOfReplaced(buttonIn(main, "Retry"));
+      return landing();
+    });
+    expect(landed).toBe("the page");
+  } finally {
+    realClock();
+  }
+});
 
 const HELD_READ = ["issues"] as const;
 
