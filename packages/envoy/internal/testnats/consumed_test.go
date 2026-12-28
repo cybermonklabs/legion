@@ -152,8 +152,7 @@ func fetchAndAck(sub *natsgo.Subscription, ctx natsgo.ContextOpt, n int) error {
 }
 
 // A durable that filters for every subject fails the wait at once with NewestMatched's refusal,
-// not with the wait's give-up after reading the refusal again and again. A read of the durable
-// after the one NewestMatched refuses fails the test at once.
+// not with the wait's give-up after reading the refusal again and again.
 func TestAwaitConsumedFailsAtOnceOnADurableThatFiltersForEverySubject(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
@@ -171,7 +170,7 @@ func TestAwaitConsumedFailsAtOnceOnADurableThatFiltersForEverySubject(t *testing
 	}
 	const what = "the durable that filters for every subject to acknowledge"
 	failed := make(chan string, 1)
-	recorder := fatalRecorder{TB: t, failed: failed}
+	recorder := fatalRecorder{T: t, failed: failed}
 	reads := &answeredOnce{JetStreamContext: js, t: recorder}
 	done := make(chan struct{})
 	go func() {
@@ -190,7 +189,7 @@ func TestAwaitConsumedFailsAtOnceOnADurableThatFiltersForEverySubject(t *testing
 }
 
 type fatalRecorder struct {
-	testing.TB
+	*testing.T
 	failed chan<- string
 }
 
@@ -207,7 +206,7 @@ type answeredOnce struct {
 
 func (r *answeredOnce) ConsumerInfo(stream, durable string, opts ...natsgo.JSOpt) (*natsgo.ConsumerInfo, error) {
 	if r.answered {
-		r.t.Fatalf("the wait read %s on %s again after a read that answered, which NewestMatched refuses", durable, stream)
+		r.t.Fatalf("the wait read %s on %s again after a read that answered", durable, stream)
 	}
 	info, err := r.JetStreamContext.ConsumerInfo(stream, durable, opts...)
 	r.answered = err == nil
