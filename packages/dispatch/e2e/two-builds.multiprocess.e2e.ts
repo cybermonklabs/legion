@@ -351,8 +351,12 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
     {
       after: async (page) => {
         if (!tooltipPopup) return;
-        const tag = page.locator(`[data-inbox-row="${seed.inheritedAsk}"] [data-inbox-priority]`);
-        const words = `P1, from ${seed.issue}`;
+        const row = page.locator(`[data-inbox-row="${seed.inheritedAsk}"]`);
+        await expect(row).toBeVisible();
+        const compact = (await row.locator('[data-row-layout="compact"]').count()) > 0;
+        const column = row.locator("[data-inbox-priority]");
+        const tag = compact ? column.locator('[data-list-form="compact"]') : column;
+        const words = compact ? `P1 · from ${seed.issue}` : `P1, from ${seed.issue}`;
         await expect(tag).toHaveAccessibleName(words);
         await tag.hover();
         await expect(page.getByRole("tooltip").filter({ hasText: words })).toBeVisible();

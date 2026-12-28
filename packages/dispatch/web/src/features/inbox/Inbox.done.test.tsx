@@ -238,8 +238,18 @@ test("Done draws dismissed threads and answered asks with the Inbox's short row,
   }
 });
 
-test("Answered by keeps the answers an agent made through the reader's approve token, under its chip", async () => {
+test("Answered by keeps the answers an agent made through the reader's approve token and marks the applied choice", async () => {
   const restoreViewport = besideTheColumn();
+  const user = userEvent.setup();
+  async function expectAnsweredBy(label: RegExp) {
+    await user.click(screen.getByRole("button", { name: /^Filter.*1$/ }));
+    const panel = await screen.findByRole("dialog", { name: "Filter" });
+    await user.click(await within(panel).findByRole("button", { name: "Filter by answered by" }));
+    const choices = await screen.findByRole("listbox", { name: "Answered by options" });
+    expect(
+      within(choices).getByRole("option", { name: label, selected: true })
+    ).toBeInTheDocument();
+  }
   doneReads({
     answers: () =>
       answersPage([
@@ -260,19 +270,20 @@ test("Answered by keeps the answers an agent made through the reader's approve t
     dismissed: [replyRow("c1", { dismissed_at: "2026-10-08T03:00:00Z" })],
   });
   restores.push(spyOn(api, "listAgents").mockResolvedValue([]));
-  const { unmount } = renderInbox("/?show=done&answered_by=agent");
   try {
-    await waitFor(() => expect(rowIds()).toEqual(["ask-token"]));
-    expect(screen.getAllByText("Answered by: an agent").length).toBeGreaterThan(0);
+    for (const [answerer, ids, choice] of [
+      ["agent", ["ask-token"], /^An agent\b/i],
+      ["you", ["ask-1", "ask-plain"], /^You\b/i],
+    ] as const) {
+      const { unmount } = renderInbox(`/?show=done&answered_by=${answerer}`);
+      try {
+        await waitFor(() => expect(rowIds()).toEqual(ids));
+        await expectAnsweredBy(choice);
+      } finally {
+        unmount();
+      }
+    }
   } finally {
-    unmount();
-  }
-  const you = renderInbox("/?show=done&answered_by=you");
-  try {
-    await waitFor(() => expect(rowIds()).toEqual(["ask-1", "ask-plain"]));
-    expect(screen.getAllByText("Answered by: you").length).toBeGreaterThan(0);
-  } finally {
-    you.unmount();
     restoreViewport();
   }
 });

@@ -1,3 +1,4 @@
+import { Urgency } from "@legion/design/forms";
 import { type HTMLAttributes, type ReactNode, useContext } from "react";
 
 import type { Ask, AskUrgency } from "../../api/types";
@@ -119,9 +120,22 @@ export function UrgencyNotch({
 }
 
 export function UrgencyWord({
+  compactRow = false,
   urgency,
   ...attributes
-}: HTMLAttributes<HTMLSpanElement> & { urgency: AskUrgency }): ReactNode {
+}: HTMLAttributes<HTMLSpanElement> & { compactRow?: boolean; urgency: AskUrgency }): ReactNode {
+  if (compactRow) {
+    return (
+      <Urgency
+        dataAttributes={{
+          "data-inbox-urgency": urgency,
+          "data-list-part": "urgency",
+          "data-list-form": "word",
+        }}
+        value={urgency === "med" ? "medium" : urgency}
+      />
+    );
+  }
   return (
     <span
       className="shrink-0 font-semibold"

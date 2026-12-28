@@ -439,6 +439,35 @@ function rowFrame(scope: Locator, id: string): Locator {
   return scope.locator(`[data-list-part="inbox-row-frame"][data-inbox-row="${id}"]`);
 }
 
+async function expectCompactPriority(row: Locator, seeded: Seeded, side: Side): Promise<void> {
+  const column = row.locator(
+    '[data-row-layout="compact"] > [data-row-part="line-one"] > [data-row-part="priority"]'
+  );
+  const mark = listForm(column, "priority", "compact");
+  const label = side === "own" ? "P1" : "P0";
+  await expect(mark).toHaveCount(1);
+  await expect(mark).toHaveText(label);
+  await expect(column).toHaveAttribute("data-inbox-priority", label);
+  const bars = mark.locator("svg");
+  await expect(bars).toHaveAttribute("aria-hidden", "true");
+  await expect(bars.locator("rect")).toHaveCount(3);
+  if (side === "own") {
+    await expect(mark).toHaveAccessibleName("");
+    await expectExposed(mark, ["- text: P1"]);
+    return;
+  }
+  const name = `P0 · from ${seeded.parent.key}`;
+  await expect(mark).toHaveRole("img");
+  await expect(mark).toHaveAccessibleName(name);
+  await expect(mark).toHaveAttribute("tabindex", "0");
+}
+
+function compactUrgencyColumn(row: Locator): Locator {
+  return row.locator(
+    '[data-row-layout="compact"] > [data-row-part="line-one"] > [data-row-part="priority"] + [data-row-part="urgency"]'
+  );
+}
+
 // SLOW(>=2s): seeds two claimed issues with asks and threads, then reads the Issues tab.
 test("Issues tab draws the status, priority, holder, labels and both ages of an own and an inherited row from the list parts @phone", async ({
   browser,
@@ -516,7 +545,7 @@ test("Board cards draw own and inherited priority, the holder and the labels fro
 });
 
 // SLOW(>=2s): seeds two claimed issues with asks and threads, then reads the Inbox page's list.
-test("Inbox short ask rows draw the priority tag, the urgency badge and one compact native time @phone", async ({
+test("Inbox short ask rows draw compact priority bars, the urgency word and one compact native time @phone", async ({
   browser,
 }) => {
   const seeded = await seedMatrix();
@@ -528,14 +557,21 @@ test("Inbox short ask rows draw the priority tag, the urgency badge and one comp
     for (const side of SIDES) {
       const ask = seeded.asks[side];
       const row = rowFrame(list, ask.id);
-      await expectPriorityTag(row, seeded, side);
-      await expectExposed(listForm(row, "urgency", "badge"), ["- text: High"]);
+      await expectCompactPriority(row, seeded, side);
+      const urgency = listForm(compactUrgencyColumn(row), "urgency", "word");
+      await expect(urgency).toHaveCount(1);
+      await expect(urgency).toHaveAttribute("data-inbox-urgency", "high");
+      await expectExposed(urgency, ["- text: High"]);
       await expect(row.locator("time")).toHaveCount(1);
       await expectAge(
-        listForm(row, "age", "compact"),
+        listForm(
+          row.locator("[data-inbox-row-context] > [data-row-part=preview] + [data-row-part=age]"),
+          "age",
+          "compact"
+        ),
         ask.created_at,
         expectedAgeWords(ask.created_at, seeded.clock, "compact"),
-        false
+        true
       );
     }
   } finally {
@@ -553,10 +589,10 @@ test("the Inbox priority tooltip dismisses without moving focus from its tag", a
     const page = await readerPage(alice, seeded.clock);
     await page.goto("/");
     const row = rowFrame(inboxListFrame(page), seeded.asks.inherits.id);
-    const tag = listForm(row, "priority", "tag");
-    const words = inheritedWords(seeded);
+    const words = `P0 · from ${seeded.parent.key}`;
+    const tag = row.getByRole("img", { name: words, exact: true });
     const tooltip = page.getByRole("tooltip").filter({ hasText: words });
-    await expect(tag).toHaveAccessibleName(words);
+    await expect(tag).toBeVisible();
     await page.keyboard.press("Tab");
     await tag.focus();
     await expect(tooltip).toBeVisible();
@@ -587,7 +623,7 @@ test("the Inbox priority tooltip dismisses without moving focus from its tag", a
 });
 
 // SLOW(>=2s): seeds two claimed issues with asks and threads, then reads the Inbox page's list.
-test("Inbox short thread rows draw the priority tag and one relative native time @phone", async ({
+test("Inbox short thread rows draw compact priority bars and one relative native time @phone", async ({
   browser,
 }) => {
   const seeded = await seedMatrix();
@@ -599,13 +635,19 @@ test("Inbox short thread rows draw the priority tag and one relative native time
     for (const side of SIDES) {
       const { reply, root } = seeded.threads[side];
       const row = rowFrame(list, replyRowId(root.id));
-      await expectPriorityTag(row, seeded, side);
-      await expect(listForm(row, "urgency", "badge")).toHaveCount(0);
+      await expectCompactPriority(row, seeded, side);
+      const urgency = compactUrgencyColumn(row);
+      await expect(urgency).toHaveCount(1);
+      await expect(urgency.locator('[data-list-part="urgency"]')).toHaveCount(0);
       await expect(row.locator("time")).toHaveCount(1);
       await expectAge(
-        listForm(row, "age", "relative"),
+        listForm(
+          row.locator("[data-inbox-row-context] > [data-row-part=preview] + [data-row-part=age]"),
+          "age",
+          "relative"
+        ),
         reply.created_at,
-        expectedAgeWords(reply.created_at, seeded.clock, "long"),
+        expectedAgeWords(reply.created_at, seeded.clock, "compact"),
         true
       );
     }

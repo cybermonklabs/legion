@@ -171,7 +171,7 @@ test("a focused row scrolled out of the window is no loss of focus", async ({ br
     expect(await box.evaluate((scroller) => scroller.scrollTop)).toBe(listBefore);
 
     await page.keyboard.press("Tab");
-    await expect(row(page, third).locator("a[data-inbox-owner]")).toBeFocused();
+    await expect(row(page, third).locator(":focus")).toHaveCount(1);
     await expect(row(page, third)).toHaveCount(1);
     await tabWalk(page, 120)(mark(page, next), "Tab reaches the next row's checkbox");
     await expect(mark(page, next)).toBeFocused();

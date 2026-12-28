@@ -25,6 +25,10 @@ export function layDismissedRows(boxTestId: string, pageScroll: boolean): () => 
     const row = this.closest("[data-inbox-row][data-index]");
     if (row !== null) {
       const top = Number(row.getAttribute("data-index")) * DISMISSED_STRIDE_PX;
+      if (this.matches('button[role="checkbox"]') && this.closest('[data-row-part="selection"]')) {
+        const inset = (DISMISSED_ROW_PX - 40) / 2 + 2 + (pageScroll ? 0 : 10);
+        return new DOMRect(16, top - scrollTop + inset, 16, 16);
+      }
       return new DOMRect(0, top - scrollTop, 800, DISMISSED_ROW_PX);
     }
     if (this === listIn(box)) return new DOMRect(0, -scrollTop, 800, 0);

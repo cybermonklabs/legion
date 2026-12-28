@@ -623,7 +623,8 @@ for (const coarse of [false, true]) {
       await expect(host).toHaveText("Opened: none. Linked: none. Marked: 0.");
       await expect(selection).toHaveCSS("opacity", "1");
       if (coarse) {
-        await selection.locator("label").tap();
+        const mark = await box(firstMark);
+        await page.touchscreen.tap(mark.x + mark.width + 4, mark.y + mark.height / 2);
       } else {
         await first.focus();
         await page.keyboard.press("Tab");

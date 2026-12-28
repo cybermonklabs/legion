@@ -1,3 +1,4 @@
+import { PressButton } from "@legion/design/ui/button";
 import { type ReactNode, useRef } from "react";
 import { flushSync } from "react-dom";
 
@@ -71,19 +72,23 @@ export function PhoneInboxBar({
           </button>
         </>
       )}
-      <button
-        {...options}
-        aria-label="Inbox options"
-        aria-description={
-          narrowingCount === 0
-            ? undefined
-            : `${narrowingCount} active ${narrowingCount === 1 ? "filter" : "filters"}`
-        }
-        className={phoneControl}
-        type="button"
-      >
-        {badged(<PhoneShape shape="options" />, narrowingCount)}
-      </button>
+      <span className="flex size-11 shrink-0 items-center justify-center [&>button]:aspect-square [&>button]:border-0 [&>button]:h-auto! [&>button]:min-w-0! [&>button]:after:content-none!">
+        <PressButton
+          {...options}
+          aria-label="Inbox options"
+          aria-description={
+            narrowingCount === 0
+              ? undefined
+              : `${narrowingCount} active ${narrowingCount === 1 ? "filter" : "filters"}`
+          }
+          square
+          variant="ghost"
+        >
+          <span className="flex text-xl">
+            {badged(<PhoneShape shape="options" />, narrowingCount)}
+          </span>
+        </PressButton>
+      </span>
       {main == null ? null : <span className="flex shrink-0">{main}</span>}
     </header>
   );

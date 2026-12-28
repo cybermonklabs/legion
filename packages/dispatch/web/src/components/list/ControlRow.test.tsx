@@ -1719,6 +1719,7 @@ function PhoneRow({
   names: readonly string[];
 }) {
   const [on, setOn] = useState(names);
+  const [done, setDone] = useState(false);
   const [markAll, setMarkAll] = useState(true);
   const [filterOpen, setFilterOpen] = useState(false);
   const [viewOpen, setViewOpen] = useState(false);
@@ -1757,7 +1758,7 @@ function PhoneRow({
     >
       {(place) =>
         place === "lead" ? (
-          <button aria-pressed={false} type="button">
+          <button aria-pressed={done} onClick={() => setDone((was) => !was)} type="button">
             Done
           </button>
         ) : (
@@ -1829,6 +1830,14 @@ test("on a phone the row draws the page's bar in its first line's place, and its
     expect(screen.queryByRole("button", { name: "Clear filters" })).toBeNull();
     expect(screen.queryByRole("button", { name: "More" })).toBeNull();
     expect(panel.contains(document.activeElement)).toBe(true);
+    const done = within(panel).getByRole("button", { name: "Done" });
+    expect(done).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(done).toHaveAttribute("aria-pressed", "true");
+    expect(done).toHaveFocus();
+    await user.keyboard(" ");
+    expect(done).toHaveAttribute("aria-pressed", "false");
+    expect(done).toHaveFocus();
 
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("dialog", { name: "Options" })).toBeNull();

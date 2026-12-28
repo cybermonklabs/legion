@@ -7,6 +7,7 @@ import { CONTROL, type ControlSize, controlPadding, controlSidePadding } from ".
 import { useTooltips } from "./tooltips";
 
 export interface SearchBoxProps {
+  readonly "aria-keyshortcuts"?: string;
   readonly className?: string;
   readonly combobox?: {
     readonly activeId?: string;
@@ -31,6 +32,7 @@ export interface SearchBoxProps {
 export const SEARCH_HINT_ROOM = "pr-8";
 
 export function SearchBox({
+  "aria-keyshortcuts": keyShortcuts,
   className,
   combobox,
   "data-testid": testId,
@@ -70,7 +72,7 @@ export function SearchBox({
   const title = !tooltips || value === "" ? cap : cap === undefined ? value : `${value}\n${cap}`;
   const box = (
     <input
-      aria-keyshortcuts={hint}
+      aria-keyshortcuts={keyShortcuts ?? hint}
       aria-label={label}
       className={boxClass}
       data-control={CONTROL.searchBox}

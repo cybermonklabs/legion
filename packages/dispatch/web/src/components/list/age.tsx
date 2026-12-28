@@ -1,3 +1,4 @@
+import { Time } from "@legion/design/forms";
 import { type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
 
 import { usePageWords, useTooltips } from "../tooltips";
@@ -72,9 +73,51 @@ const SHORT_FORM_UNDER = {
   },
 } as const;
 
+type AgeForm = "compact" | "relative";
+
+function ageAttributes(form: AgeForm) {
+  return { "data-list-part": "age", "data-list-form": form } as const;
+}
+
+interface CompactRowTimeOptions {
+  dataAttributes: Readonly<Record<`data-${string}`, string>>;
+  tabIndex: number;
+}
+
+function CompactRowTime({
+  at,
+  className,
+  elementTiming,
+  form,
+  options,
+  words,
+}: {
+  at: string;
+  className: string | undefined;
+  elementTiming: string | undefined;
+  form: AgeForm;
+  options: CompactRowTimeOptions;
+  words: string;
+}): ReactNode {
+  return (
+    <Time
+      className={className}
+      tabIndex={options.tabIndex}
+      {...{ elementtiming: elementTiming }}
+      value={{
+        dataAttributes: { ...options.dataAttributes, ...ageAttributes(form) },
+        dateTime: at,
+        full: timeTitle(new Date(at)),
+        relative: words,
+      }}
+    />
+  );
+}
+
 export interface TimestampProps {
   at: string;
   className?: string;
+  compactRow?: CompactRowTimeOptions;
   elementTiming?: string | undefined;
   exact?: boolean;
   now?: number;
@@ -84,6 +127,7 @@ export interface TimestampProps {
 export function Timestamp({
   at,
   className,
+  compactRow,
   elementTiming,
   exact = false,
   now,
@@ -92,8 +136,23 @@ export function Timestamp({
   const tooltips = useTooltips();
   const page = usePageWords();
   const date = new Date(at);
-  const readWords = () => wordsAt(date, now ?? Date.now(), shortUnder !== undefined);
+  const readWords = () =>
+    compactRow === undefined
+      ? wordsAt(date, now ?? Date.now(), shortUnder !== undefined)
+      : compactAgeWords(at, now ?? Date.now());
   const words = useSyncExternalStore(now === undefined ? subscribe : noTick, readWords, readWords);
+  if (compactRow !== undefined) {
+    return (
+      <CompactRowTime
+        at={at}
+        className={className}
+        elementTiming={elementTiming}
+        form="relative"
+        options={compactRow}
+        words={words}
+      />
+    );
+  }
   const shownClassName =
     page === null
       ? className
@@ -103,8 +162,7 @@ export function Timestamp({
     return (
       <time
         className={shownClassName}
-        data-list-part="age"
-        data-list-form="relative"
+        {...ageAttributes("relative")}
         {...{ elementtiming: elementTiming }}
         {...page?.authorText}
       >
@@ -116,8 +174,7 @@ export function Timestamp({
   return (
     <time
       className={shownClassName}
-      data-list-part="age"
-      data-list-form="relative"
+      {...ageAttributes("relative")}
       dateTime={at}
       {...{ elementtiming: elementTiming }}
       title={tooltips ? timeTitle(date) : undefined}
@@ -143,23 +200,37 @@ export function Timestamp({
 export function CompactAge({
   at,
   className,
+  compactRow,
   elementTiming,
   words,
 }: {
   at: string;
   className?: string;
+  compactRow?: CompactRowTimeOptions;
   elementTiming?: string;
-  words?: string;
+  words?: string | undefined;
 }): ReactNode {
+  const label = words ?? compactAgeWords(at);
+  if (compactRow !== undefined) {
+    return (
+      <CompactRowTime
+        at={at}
+        className={className}
+        elementTiming={elementTiming}
+        form="compact"
+        options={compactRow}
+        words={label}
+      />
+    );
+  }
   return (
     <time
       className={className}
-      data-list-part="age"
-      data-list-form="compact"
+      {...ageAttributes("compact")}
       dateTime={at}
       {...{ elementtiming: elementTiming }}
     >
-      {words ?? compactAgeWords(at)}
+      {label}
     </time>
   );
 }

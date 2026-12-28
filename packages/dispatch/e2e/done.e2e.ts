@@ -88,7 +88,7 @@ const agreeOf = (item: Locator) => item.locator("button[data-done-agree]");
 const changeOf = (item: Locator) => item.locator("button[data-done-change]");
 const reasonOf = (item: Locator) => item.locator("[data-done-unchangeable]");
 const actLineOf = (item: Locator) => item.locator("[data-done-act-line]");
-const actedOf = (item: Locator) => item.locator("[data-inbox-row-head] > time");
+const ACTED_TIME = "[data-inbox-row-context] time";
 
 function answerCard(page: Page, askId: string): Locator {
   return inboxPane(page).locator(`[data-answer-card="${askId}"]`);
@@ -154,7 +154,7 @@ async function listPlace(page: Page): Promise<{ order: string[]; scroll: number 
 }
 
 async function actedBefore(page: Page, askId: string, what: string): Promise<string> {
-  const at = await actedOf(row(page, askId)).getAttribute("datetime");
+  const at = await row(page, askId).locator(ACTED_TIME).getAttribute("datetime");
   if (at === null) throw new Error(`${what}: the row draws no time of the reader's last act`);
   return at;
 }
@@ -167,7 +167,7 @@ async function expectPlaceKept(
   what: string
 ): Promise<void> {
   await expect(
-    actedOf(row(page, askId)),
+    row(page, askId).locator(ACTED_TIME),
     `${what}: after a save the list draws the answers read that holds it`
   ).not.toHaveAttribute("datetime", acted);
   await expect

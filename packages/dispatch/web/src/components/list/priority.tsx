@@ -252,8 +252,16 @@ export function UrgentSquare(): ReactNode {
   );
 }
 
-export function PriorityBars({ priority }: { priority: IssuePriority | null }): ReactNode {
+export function PriorityBars({
+  compactRow = false,
+  priority,
+}: {
+  compactRow?: boolean;
+  priority: IssuePriority | null;
+}): ReactNode {
   const filled = priority === null ? 0 : 3 - priority;
+  const active = compactRow ? "fill-current" : "fill-page-ink";
+  const inactive = compactRow ? "fill-border-strong" : "fill-page-hair";
   return (
     <svg aria-hidden="true" className="size-4 shrink-0" viewBox="0 0 14 14">
       {[
@@ -262,7 +270,7 @@ export function PriorityBars({ priority }: { priority: IssuePriority | null }): 
         { height: 11, x: 10, y: 2 },
       ].map((bar, index) => (
         <rect
-          className={index < filled ? "fill-page-ink" : "fill-page-hair"}
+          className={index < filled ? active : inactive}
           height={bar.height}
           key={bar.x}
           rx="1"
@@ -306,15 +314,41 @@ function PrioritySource({
   );
 }
 
+function CompactPriorityTag({ from, level }: { from: string | null; level: IssuePriority }) {
+  const name = from === null ? undefined : `P${level} · from ${from}`;
+  const face = (
+    <span
+      aria-label={name}
+      className="inline-flex min-w-0 items-center gap-1 text-text-muted"
+      data-design-focus={name === undefined ? undefined : ""}
+      data-list-part="priority"
+      data-list-form="compact"
+      role={name === undefined ? undefined : "img"}
+      tabIndex={name === undefined ? undefined : 0}
+    >
+      <PriorityBars compactRow priority={level} />
+      <span className="shrink-0 whitespace-nowrap">P{level}</span>
+    </span>
+  );
+  return (
+    <span className="inline-flex min-w-0 max-w-full items-center gap-1 text-xs tabular-nums">
+      {name === undefined ? face : <DeferredTooltip label={name}>{face}</DeferredTooltip>}
+    </span>
+  );
+}
+
 export function PriorityTag({
+  compactRow = false,
   priority,
   tooltip = false,
 }: {
+  compactRow?: boolean;
   priority: PriorityView;
   tooltip?: boolean;
 }): ReactNode {
   const { from, level } = priority;
   if (level === null) return null;
+  if (compactRow) return <CompactPriorityTag from={from} level={level} />;
   const words = from === null ? undefined : inheritedPriorityWords(level, from);
   const opensTooltip = tooltip && words !== undefined;
   const tag = (

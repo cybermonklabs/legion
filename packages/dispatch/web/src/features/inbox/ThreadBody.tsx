@@ -100,7 +100,6 @@ function ThreadQuote({ thread }: { thread: MyReplyRow }): ReactNode {
       className={`mt-2 border-l-2 pl-2 text-sm ${quoteAccentBorder} ${quoteBodyText}`}
       data-inbox-thread-quote=""
     >
-      {}
       {quote}
     </blockquote>
   );
@@ -232,7 +231,7 @@ function ThreadTurns({
   useEffect(() => {
     if (openAt === undefined) return;
     const unreadFrom = firstUnread.current;
-    if (unreadFrom !== null) placeInView(unreadFrom, { block: "start" });
+    if (unreadFrom !== null) placeInView(unreadFrom, { block: "start", nearestBox: true });
   }, [openAt]);
   const firstUnreadId = [...(root === undefined ? [] : [root]), ...shown].find((turn) =>
     unread.has(turn.id)
@@ -591,7 +590,6 @@ function AskThreadBody({
   }
   return (
     <div className="mt-2" data-inbox-thread={thread.thread_id} ref={markNewest}>
-      {}
       <AskCard
         ask={read.data.ask}
         initialThread={read.data}
@@ -707,7 +705,6 @@ function AgentThreadBody({
                     </p>
                   </>
                 ) : null}
-                {}
                 <AgentMessageComposer
                   agent={agent}
                   hold={hold}
@@ -732,7 +729,6 @@ function AgentThreadBody({
           unread={unreadWrites(thread, turns)}
         />
       </QuotableText>
-      {}
       {agent === undefined && !live.isPending ? (
         <p className={`mt-2 text-xs ${textMutedOnCanvas}`} data-testid="agent-session-ended">
           {ENDED_SESSION_LINE}

@@ -723,7 +723,7 @@ test("below the split width a short row's checkbox marks the row without opening
     await user.keyboard("{Escape}");
     await screen.findByText("2 selected");
     for (const id of ["ask-a", "ask-b"]) {
-      expect((within(shortRow(id)).getByRole("checkbox") as HTMLInputElement).checked).toBe(true);
+      expect(within(shortRow(id)).getByRole("checkbox")).toBeChecked();
     }
   } finally {
     unmount();
@@ -753,17 +753,16 @@ test("below the split width with a row open and a row marked, Clear selection on
       const view = await screen.findByTestId("inbox-reading-view");
       expect(view.getAttribute("data-inbox-reading-row")).toBe("ask-b");
       const mark = within(view).getByTestId("inbox-pane-scroller");
-      expect(
-        (within(shortRow("ask-b")).getByRole("checkbox", { hidden: true }) as HTMLInputElement)
-          .checked
-      ).toBe(marked === "ask-b");
+      const rowMark = hiddenRowMark("ask-b");
+      if (marked === "ask-b") expect(rowMark).toBeChecked();
+      else expect(rowMark).not.toBeChecked();
 
       await user.click(screen.getByRole("button", { name: "Clear selection" }));
       await waitFor(() =>
         expect(screen.queryByRole("toolbar", { name: "Selected rows" })).toBeNull()
       );
       await waitFor(() => expect(mark).toHaveFocus());
-      expect(within(shortRow("ask-b")).getByRole("checkbox", { hidden: true })).not.toBeChecked();
+      expect(hiddenRowMark("ask-b")).not.toBeChecked();
       expect(view.isConnected).toBe(true);
 
       await user.click(within(view).getByRole("button", { name: "Back to the Inbox list" }));
@@ -806,6 +805,10 @@ function viewRow(): string | undefined {
 
 function viewMark(): HTMLElement {
   return within(screen.getByTestId("inbox-reading-view")).getByTestId("inbox-pane-scroller");
+}
+
+function hiddenRowMark(id: string): HTMLElement {
+  return within(shortRow(id)).getByLabelText(/^Select /, { selector: 'button[role="checkbox"]' });
 }
 
 function serveHeldSnoozes(rows: readonly InboxRow[]) {
@@ -1188,7 +1191,7 @@ test("at 390 px, with the bar's Snooze of the open row out, an x on the view's s
     const mark = await snoozeOpenRow(user);
     await user.click(mark);
     await user.keyboard("x");
-    expect(within(shortRow("ask-b")).getByRole("checkbox", { hidden: true })).not.toBeChecked();
+    expect(hiddenRowMark("ask-b")).not.toBeChecked();
     await afterFrameAndTasks();
     expect(placeOf(document.activeElement)).toBe(placeOf(mark));
     expect(screen.getByRole("toolbar", { name: "Selected rows" })).toBeInTheDocument();
@@ -1727,7 +1730,6 @@ test("below the split width the reading view's scroller answers x, j, k and Ente
     act(() => scroller.focus());
     return scroller;
   };
-  const rowMark = (id: string) => within(shortRow(id)).getByRole("checkbox", { hidden: true });
 
   try {
     await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b", "ask-c"]));
@@ -1744,13 +1746,13 @@ test("below the split width the reading view's scroller answers x, j, k and Ente
     fromScroller();
     await user.keyboard("x");
     expect(screen.getByRole("toolbar", { name: "Selected rows" })).toHaveTextContent("1 selected");
-    expect(rowMark("ask-b")).toBeChecked();
+    expect(hiddenRowMark("ask-b")).toBeChecked();
     fromScroller();
     await user.keyboard("x");
     await waitFor(() =>
       expect(screen.queryByRole("toolbar", { name: "Selected rows" })).toBeNull()
     );
-    expect(rowMark("ask-b")).not.toBeChecked();
+    expect(hiddenRowMark("ask-b")).not.toBeChecked();
 
     fromScroller();
     await user.keyboard("j");
@@ -2758,7 +2760,9 @@ test("below the split width clearing the agent filter beside the column keeps a 
 
     act(() => width.setWidth(1440));
     await screen.findByTestId("inbox-pane");
-    await user.click(screen.getByRole("button", { name: /^Remove Asks from .+ filter$/ }));
+    await user.click(screen.getByRole("button", { name: /^Filter.*1$/ }));
+    const panel = await screen.findByRole("dialog", { name: "Filter" });
+    await user.click(within(panel).getByRole("button", { name: /^Remove Asks from .+ filter$/ }));
     await waitFor(() => expect(params().get("agent")).toBeNull());
     expect(params().get("item")).toBe("ask-a");
 
@@ -2979,7 +2983,7 @@ describe("the selection bar's hand-off over the Inbox reading view at 390 px, by
       async (user, held) => {
         act(() => held.mark.focus());
         await user.keyboard("x");
-        expect(within(shortRow("ask-b")).getByRole("checkbox", { hidden: true })).not.toBeChecked();
+        expect(hiddenRowMark("ask-b")).not.toBeChecked();
       },
     ],
     [

@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useId, useRef } from "react";
+import { type ComponentType, type ReactNode, useEffect, useId, useRef } from "react";
 
 import { inputMethodKey } from "../hooks/inputMethodKey";
 import { selectedCardBg, textMutedOnCanvas } from "../theme/classes";
@@ -33,6 +33,7 @@ export interface DisplayMenuProps {
   readonly open: boolean;
   readonly openOnArrow?: boolean;
   readonly optionClassName?: string;
+  readonly renderPanel?: ComponentType<Omit<DisplayMenuProps, "renderPanel">>;
   readonly role?: "menuitem";
   readonly sections: readonly DisplayMenuSection[];
   readonly size?: ControlSize;
@@ -111,7 +112,11 @@ function Choice({
   );
 }
 
-export function DisplayMenu({
+export function DisplayMenu({ renderPanel: Panel, ...props }: DisplayMenuProps): ReactNode {
+  return Panel === undefined ? <RadioDisplayMenu {...props} /> : <Panel {...props} />;
+}
+
+function RadioDisplayMenu({
   appearance,
   closeOnChoice = false,
   label,
