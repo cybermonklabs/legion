@@ -414,8 +414,9 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 }
 
 func refusalContext(r *http.Request) context.Context {
+	// Only the server's own work has a refusal and no request.
 	if r == nil {
-		return context.Background()
+		return withHeldViewer(context.Background(), *model.ServerViewer)
 	}
 	return r.Context()
 }

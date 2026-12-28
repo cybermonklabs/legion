@@ -58,6 +58,7 @@ func (r *IssueAskRepair) add(other IssueAskRepair) {
 
 // RunIssueAskRepair repairs issue asks as the server's own work until ctx ends.
 func RunIssueAskRepair(ctx context.Context, deps Deps, leases duty.Leases, retry time.Duration) {
+	ctx = withHeldViewer(ctx, *model.ServerViewer)
 	s := &server{deps: deps.systemWork()}
 	var markedSince *time.Time
 	var unrepaired []string
