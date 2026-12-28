@@ -894,14 +894,17 @@ func cutReadsCaseOwnChanges(t *testing.T, database *store.Store, c cutReadsCase)
 
 // cutReadsFewFilled is the template of newCutReadsCorpus's corpus of cutReadsCounts without its tie
 // group, with the nodes of a reader who may see few (cutReadsFewItems): each case of that reader
-// copies it, so the nodes and their deferred triggers are written once.
+// copies it, so the nodes and their deferred triggers are written once. Like its corpus, it is a
+// Snapshot template (snapshotSets' cut_reads), which api_cut_reads_test's server holds.
 func cutReadsFewFilled(t *testing.T) storetest.Filled {
 	corpus := cutReadsCorpusFilled(t, cutReadsCounts, cutReadsCorpusOptions{})
 	return storetest.Filled{Key: corpus.Key + ", with the nodes of a reader who may see few (cutReadsFewFilled)", From: &corpus,
 		Fill: func(_ context.Context, database *store.Store) error {
 			cutReadsFewItems(t, database, true)
 			return nil
-		}}
+		},
+		Snapshot: corpus.Snapshot,
+	}
 }
 
 func cutReadsSchedule(t *testing.T, database *store.Store, keepMessage string, visit func(c cutReadsCase) bool) {

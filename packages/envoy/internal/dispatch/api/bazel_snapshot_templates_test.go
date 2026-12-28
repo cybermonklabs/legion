@@ -15,13 +15,15 @@ import (
 const snapshotBuildEnv = "DISPATCH_TEST_BAZEL_SNAPSHOT_BUILD"
 
 // snapshotSets is each archive's Snapshot templates, by the name its postgres_filled_snapshot target
-// gives snapshotBuildEnv. Each Filled of a set sets Snapshot, and the target whose service restores
-// the archive runs the tests that read them.
+// gives snapshotBuildEnv, in the order the builder makes them: a template that copies another's
+// (its From) comes after it. Each Filled of a set sets Snapshot, and the target whose service
+// restores the archive runs the tests that read them.
 var snapshotSets = map[string]func(t *testing.T) []storetest.Filled{
 	// //bazel/postgres:cut_reads_snapshot, for api_cut_reads_test: the corpus of cutReadsCounts
-	// with no option (cutReadsCorpusFilled).
+	// with no option (cutReadsCorpusFilled), then the copy of it with the nodes of a reader who may
+	// see few (cutReadsFewFilled).
 	"cut_reads": func(t *testing.T) []storetest.Filled {
-		return []storetest.Filled{cutReadsCorpusFilled(t, cutReadsCounts, cutReadsCorpusOptions{})}
+		return []storetest.Filled{cutReadsCorpusFilled(t, cutReadsCounts, cutReadsCorpusOptions{}), cutReadsFewFilled(t)}
 	},
 }
 

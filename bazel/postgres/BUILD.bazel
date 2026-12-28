@@ -230,7 +230,7 @@ postgres_server(
     visibility = ["//visibility:public"],
 )
 
-# The corpus template of the search at a cut, which api_cut_reads_test's two cases clone, filled
+# The corpus templates of the search at a cut, which api_cut_reads_test's two cases clone, filled
 # once for each build of the API package's tests: the non-race test binary of that package runs its
 # builder (TestBuildBazelSnapshotTemplates), which builder_env points at its set "cut_reads". Its
 # cases count the blocks each read takes, and those follow the pages' layout, which a copy of the
