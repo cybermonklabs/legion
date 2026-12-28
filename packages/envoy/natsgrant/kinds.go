@@ -27,6 +27,7 @@ const (
 	KindConsumerAge       = "consumer-age"
 	KindConsumerDrill     = "consumer-drill"
 	KindCaptureRead       = natscred.CaptureReadUser
+	KindRoleService       = natscred.RoleServiceUser
 	KindClickHouse        = natscred.ClickHouseUser
 	KindFanout            = "fanout"
 	KindCatchupStore      = "catchup-store"
