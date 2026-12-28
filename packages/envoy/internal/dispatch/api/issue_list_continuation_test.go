@@ -1906,7 +1906,11 @@ func presentingBrokerToken(rig *brokerTokenRig, caller *brokerCaller, token stri
 func nextTargetOf(t testing.TB, resp *httptest.ResponseRecorder) (string, continuation.Token) {
 	t.Helper()
 	link, token := nextLinkOf(t, resp)
-	return strings.TrimSuffix(strings.TrimPrefix(link, "<"), `>; rel="next"`), token
+	return linkTarget(link), token
+}
+
+func linkTarget(link string) string {
+	return strings.TrimSuffix(strings.TrimPrefix(link, "<"), `>; rel="next"`)
 }
 
 func hasNextLink(resp *httptest.ResponseRecorder) bool {
@@ -3327,5 +3331,164 @@ func TestEveryContinuedPageCarriesItsItemsTreesUnderTheHeader(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			requireDisplayTree(t, handler, test.target, "items.0.components.reason", "items.0.components_reason_tree")
 		})
+	}
+}
+
+func TestEachPageOfAContinuedIssueListCarriesItsBillingOwners(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	keys := createRoutedIssues(t, handler, "LEG", 5)
+	seedPeople(t, database, "assigned@example.test", "default@example.test")
+	putDefaultAssignee(t, handler, "LEG", "default@example.test")
+	owners := map[string]string{}
+	for index, key := range keys {
+		var assignee any
+		owners[key] = `"default@example.test"`
+		if index%2 == 0 {
+			assignee, owners[key] = "assigned@example.test", `"assigned@example.test"`
+		}
+		wantStatus(t, "assign "+key, dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key,
+			map[string]any{"assignee": assignee}, "alice"), http.StatusOK)
+	}
+	alice := signedInAs(handler, "alice")
+	ownersOf := func(walk continuedWalk) map[string]string {
+		read := map[string]string{}
+		for _, resp := range walk.responses {
+			var page struct {
+				Items []struct {
+					Key   string          `json:"key"`
+					Owner json.RawMessage `json:"billing_owner_email"`
+				} `json:"items"`
+			}
+			if err := json.Unmarshal(resp.Body.Bytes(), &page); err != nil {
+				t.Fatalf("decode a page: %v (%s)", err, resp.Body.String())
+			}
+			for _, item := range page.Items {
+				read[item.Key] = string(item.Owner)
+			}
+		}
+		return read
+	}
+	for _, list := range continuedStepsLists {
+		first := withQuery(list, "limit=2&continuation=true&include=billing_owner_email")
+		walk := walkContinuedList(t, alice, first, nil)
+		if walked := walk.keys(); !slices.Equal(slices.Sorted(slices.Values(walked)), slices.Sorted(slices.Values(keys))) {
+			t.Errorf("%s walks the issues %v, want each of %v once", first, walked, keys)
+		}
+		if read := ownersOf(walk); len(walk.responses) != 3 || !maps.Equal(read, owners) {
+			t.Errorf("%s answers %d pages with the billing owners %v, want 3 pages with %v", first, len(walk.responses), read, owners)
+		}
+		bare := withQuery(list, "limit=2&continuation=true")
+		bareWalk := walkContinuedList(t, alice, bare, nil)
+		if walked := bareWalk.keys(); !slices.Equal(slices.Sorted(slices.Values(walked)), slices.Sorted(slices.Values(keys))) {
+			t.Errorf("%s walks the issues %v, want each of %v once", bare, walked, keys)
+		}
+		for key, owner := range ownersOf(bareWalk) {
+			if owner != "" {
+				t.Errorf("%s gives %s the billing owner %s, want no member", bare, key, owner)
+			}
+		}
+		later, _ := nextTargetOf(t, alice(t, first))
+		dropped := strings.Replace(later, "include=billing_owner_email&", "", 1)
+		requireListRefusal(t, dropped, alice(t, dropped), http.StatusBadRequest, apicode.PageTokenFilters)
+	}
+	for _, list := range []string{"/api/v2/projects/LEG/issues", "/api/v2/issues?project=LEG", "/api/v2/issues?project=LEG&route_status=unknown"} {
+		target := withQuery(list, "limit=2&changed_after=0&include=billing_owner_email")
+		var walk continuedWalk
+		for range len(keys) {
+			resp := alice(t, target)
+			if resp.Code != http.StatusOK {
+				t.Fatalf("%s answers %d %s, want 200", target, resp.Code, resp.Body.String())
+			}
+			walk.responses = append(walk.responses, resp)
+			if !hasNextLink(resp) {
+				break
+			}
+			links := resp.Header().Values("Link")
+			target = linkTarget(links[slices.IndexFunc(links, func(link string) bool { return strings.Contains(link, `rel="next"`) })])
+		}
+		if read := ownersOf(walk); len(walk.responses) < 2 || !maps.Equal(read, owners) {
+			t.Errorf("%s and the pages behind its links answer %d pages with the billing owners %v, want 2 or more with %v", list, len(walk.responses), read, owners)
+		}
+	}
+}
+
+func TestALaterPageOfAProjectMadePrivateGivesItsReaderNoBillingOwner(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	seedPeople(t, rig.database, "assigned@example.test")
+	for range 3 {
+		rig.issue(t, privateTestProject, "Billed issue", map[string]any{"assignee": "assigned@example.test"})
+	}
+	ownersOf := func(target string, resp *httptest.ResponseRecorder) []string {
+		requireTaken(t, target, resp, http.StatusOK)
+		var owners []string
+		for _, item := range decodeBody[page[struct {
+			Owner json.RawMessage `json:"billing_owner_email"`
+		}]](t, resp).Items {
+			owners = append(owners, string(item.Owner))
+		}
+		return owners
+	}
+	read := func(target string) *httptest.ResponseRecorder { return rig.asPerson(t, http.MethodGet, target, nil) }
+	var later []string
+	for _, list := range []string{"/api/v2/projects/" + privateTestProject + "/issues", "/api/v2/issues?project=" + privateTestProject} {
+		first := withQuery(list, "limit=1&continuation=true&include=billing_owner_email")
+		resp := read(first)
+		if owners := ownersOf(first, resp); !slices.Equal(owners, []string{`"assigned@example.test"`}) {
+			t.Fatalf("control: %s of the public project gives the billing owners %v, want the assignee", first, owners)
+		}
+		next, _ := nextTargetOf(t, resp)
+		later = append(later, next)
+	}
+	rig.makePrivate(t)
+	for _, target := range later {
+		for pages := 2; target != ""; pages++ {
+			resp := read(target)
+			if owners := ownersOf(target, resp); !slices.Equal(owners, []string{"null"}) {
+				t.Errorf("page %d, %s, of the project made private gives its member the billing owners %v, want null", pages, target, owners)
+			}
+			if !hasNextLink(resp) {
+				if pages != 3 {
+					t.Errorf("%s is page %d and the last, want 3 pages", target, pages)
+				}
+				break
+			}
+			target, _ = nextTargetOf(t, resp)
+		}
+	}
+}
+
+func TestAPageWhoseBillingOwnersCannotBeReadLinksNoNextPage(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	createRoutedIssues(t, handler, "LEG", 5)
+	alice := signedInAs(handler, "alice")
+	var bare, included []string
+	for _, list := range continuedStepsLists {
+		first := withQuery(list, "limit=2&continuation=true")
+		later, _ := nextTargetOf(t, alice(t, first))
+		firstOwners := first + "&include=billing_owner_email"
+		laterOwners, _ := nextTargetOf(t, alice(t, firstOwners))
+		bare, included = append(bare, first, later), append(included, firstOwners, laterOwners)
+	}
+	for _, list := range []string{"/api/v2/projects/LEG/issues", "/api/v2/issues?project=LEG", "/api/v2/issues?project=LEG&route_status=unknown"} {
+		changed := withQuery(list, "limit=2&changed_after=0")
+		bare, included = append(bare, changed), append(included, changed+"&include=billing_owner_email")
+	}
+	if _, err := database.Pool.Exec(t.Context(), `alter table projects rename column default_assignee to default_assignee_away`); err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range bare {
+		if resp := alice(t, target); resp.Code != http.StatusOK || !hasNextLink(resp) {
+			t.Errorf(`control: %s, without include=billing_owner_email, answers %d %s, want 200 with a rel="next"`, target, resp.Code, resp.Body.String())
+		}
+	}
+	for _, target := range included {
+		resp := alice(t, target)
+		if resp.Code != http.StatusInternalServerError {
+			t.Errorf("%s answers %d %s where its billing owners cannot be read, want 500", target, resp.Code, resp.Body.String())
+		}
+		requireNoNextLink(t, target, resp)
 	}
 }
