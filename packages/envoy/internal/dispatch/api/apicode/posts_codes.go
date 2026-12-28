@@ -101,7 +101,10 @@ var (
 )
 
 var (
-	DeliveryNotFound = v2Only("DELIVERY_NOT_FOUND", http.StatusNotFound)
+	DeliveryNotFound             = v2Only("DELIVERY_NOT_FOUND", http.StatusNotFound)
+	NoticeDaemonRequired         = v2Only("NOTICE_DAEMON_REQUIRED", http.StatusForbidden)
+	NoticeArtifactRefusalInvalid = v2Only("NOTICE_ARTIFACT_REFUSAL_INVALID", http.StatusBadRequest)
+	NoticeRenderFailed           = v2Only("NOTICE_RENDER_FAILED", http.StatusInternalServerError)
 )
 
 var (
@@ -117,10 +120,4 @@ var (
 	// outbox walks up (threadreach.MaxDepth), which /api/v1 answers under the comment's code at
 	// 409 and /api/v2 under its own.
 	ThreadRootless = renamed("INVALID_COMMENT", http.StatusConflict, "THREAD_ROOTLESS")
-)
-
-var (
-	NoticeDaemonRequired         = v2Only("NOTICE_DAEMON_REQUIRED", http.StatusForbidden)
-	NoticeArtifactRefusalInvalid = v2Only("NOTICE_ARTIFACT_REFUSAL_INVALID", http.StatusBadRequest)
-	NoticeRenderFailed           = v2Only("NOTICE_RENDER_FAILED", http.StatusInternalServerError)
 )
