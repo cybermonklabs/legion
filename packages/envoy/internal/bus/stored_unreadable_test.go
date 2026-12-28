@@ -484,6 +484,8 @@ func TestAStoredReadJudgesATryByTheClockItsFlushReads(t *testing.T) {
 	})
 }
 
+const unansweredReadDeadline = 20 * time.Second
+
 func TestAStoredReadAsksAgainWhenItsRequestGoesUnanswered(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -513,8 +515,11 @@ func TestAStoredReadAsksAgainWhenItsRequestGoesUnanswered(t *testing.T) {
 				t.Fatalf("store on %s: %v", subject, err)
 			}
 			relay.Arm(1)
+			ctx, cancel := fake.WithTimeout(testwait.Context(t), unansweredReadDeadline)
+			defer cancel()
+			started := time.Now()
 			answered := make(chan error, 1)
-			go func() { answered <- row.read(testwait.Context(t), client, subject) }()
+			go func() { answered <- row.read(ctx, client, subject) }()
 			testwait.UntilBeforeAnswer(t, "the relay to drop the read's first request", "the read", answered, func() (int, bool) {
 				sent := relay.Sent()
 				return sent, sent == 1
@@ -522,7 +527,7 @@ func TestAStoredReadAsksAgainWhenItsRequestGoesUnanswered(t *testing.T) {
 			fake.Advance(bus.LeaderReadTry)
 			err = testwait.Receive(t, "the read's answer, from the request asked again once its first try had ended", answered)
 			if err != nil {
-				t.Fatalf("the read whose first %s went unanswered answered %v; want the leader's answer to the request asked again", row.name, err)
+				t.Fatalf("the read whose first %s went unanswered answered %v after %s; want the leader's answer to the request asked again, well inside the caller's %s", row.name, err, time.Since(started).Round(time.Millisecond), unansweredReadDeadline)
 			}
 			if sent := relay.Sent(); sent != 2 {
 				t.Fatalf("the read sent %d of %s; want 2: the one that went unanswered and the one asked again", sent, row.name)
