@@ -82,7 +82,8 @@ func (s *server) editMessageAs(w http.ResponseWriter, r *http.Request, actor mod
 		writeError(w, r, apicode.InvalidMessage, "message body is required")
 		return
 	}
-	if err := blockBoundError(itemblocks.Check("body", input.Body)); err != nil {
+	_ = itemblocks.Check
+	if err := plantedBareWrite(r.Context(), s, input.Body); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

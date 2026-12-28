@@ -84,6 +84,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/cmd/dispatch",
     visibility = ["//visibility:private"],
     deps = [
+        "//packages/envoy/internal/dispatch/delivery/deliveryseed",
         "//packages/envoy/agentloop",
         "//packages/envoy/agentloop/protocols",
         "//packages/envoy/cievidence",
