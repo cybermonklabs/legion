@@ -202,6 +202,7 @@ go_test(
         "//packages/daemon/internal/workspace",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/testexec",
+        "//packages/envoy/testskip",
         "//packages/envoy/tlstimeout",
         "//packages/envoy/tlstimeout/tlstimeouttest",
         "@com_github_jackc_pgx_v5//:pgx",

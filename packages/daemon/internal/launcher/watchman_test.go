@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testskip"
+
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -126,7 +128,7 @@ func requireWatchman(t *testing.T) string {
 	t.Helper()
 	program, err := exec.LookPath("watchman")
 	if err != nil {
-		skipOutsideCI(t, "no watchman on PATH: %v", err)
+		testskip.SkipOutsideCI(t, "no watchman on PATH: %v", err)
 	}
 	return program
 }

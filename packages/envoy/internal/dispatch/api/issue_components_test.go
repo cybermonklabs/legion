@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/testskip"
 )
 
 func componentTreeFiles() map[string]string {
@@ -506,7 +506,7 @@ func TestAComponentsEditThatKeepsItsRowRecomputesNoSubtree(t *testing.T) {
 	testcleanup.Add(t, func() { conn.Close(context.Background()) })
 	if _, err := conn.Exec(ctx, `set track_functions = 'pl'`); err != nil {
 		if store.ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
-			testdb.SkipOutsideCI(t, "the test database's login, %s, may not set track_functions: %v", conn.Config().User, err)
+			testskip.SkipOutsideCI(t, "the test database's login, %s, may not set track_functions: %v", conn.Config().User, err)
 		}
 		t.Fatalf("count the calls of plpgsql functions: %v", err)
 	}

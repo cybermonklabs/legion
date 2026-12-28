@@ -38,7 +38,7 @@ go_test(
     services = ["postgres"],  # keep
     deps = [
         "//packages/envoy/internal/pgmigrate",
-        "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/testskip",
     ],
 )

@@ -1,0 +1,5 @@
+kind: Changed
+body: "Daemon tests call SkipOutsideCI from packages/envoy/testskip in place of testdb's SkipOutsideCI and the launcher's skipOutsideCI, which are removed."
+time: 2026-12-27T00:00:00Z
+custom:
+  Issue: INFRA-8489

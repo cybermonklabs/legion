@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testpool"
+	"github.com/sjawhar/envoy/testskip"
 )
 
 const pglistenTestParallelism = 4
@@ -147,7 +148,7 @@ func emptyDatabase(t *testing.T) *testDatabase {
 	t.Helper()
 	server := os.Getenv("DISPATCH_TEST_DATABASE_URL")
 	if server == "" {
-		testdb.SkipOutsideCI(t, "DISPATCH_TEST_DATABASE_URL must be set to run the Postgres listener's tests")
+		testskip.SkipOutsideCI(t, "DISPATCH_TEST_DATABASE_URL must be set to run the Postgres listener's tests")
 	}
 	pool, err := testpool.NewPool(context.Background(), testdb.DatabaseOn(t, server, "", "pglisten"))
 	if err != nil {

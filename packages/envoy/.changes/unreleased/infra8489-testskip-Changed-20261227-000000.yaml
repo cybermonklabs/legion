@@ -1,0 +1,5 @@
+kind: Changed
+body: "SkipOutsideCI moves from internal/testpg/testdb to the new public packages/envoy/testskip, its callers import it there, and the testnats socket-queue check calls it in place of its own CI-fatal, local-skip branch."
+time: 2026-12-27T00:00:00Z
+custom:
+  Issue: INFRA-8489

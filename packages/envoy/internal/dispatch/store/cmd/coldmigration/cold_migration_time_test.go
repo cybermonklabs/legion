@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/testskip"
 )
 
 // databaseURLEnv names the server the target's postgres service starts (bazel/go/services.bzl).
@@ -28,7 +28,7 @@ const coldMigrationBound = 900_000
 func TestAColdMigrationOfTheWholeSetStaysUnderTheBound(t *testing.T) {
 	server := os.Getenv(databaseURLEnv)
 	if server == "" {
-		testdb.SkipOutsideCI(t, "set %s to the server to migrate on, as the target's postgres service does", databaseURLEnv)
+		testskip.SkipOutsideCI(t, "set %s to the server to migrate on, as the target's postgres service does", databaseURLEnv)
 	}
 	var stdout, stderr bytes.Buffer
 	code := run([]string{urlFlag, server, "--bound", strconv.Itoa(coldMigrationBound)}, &stdout, &stderr)

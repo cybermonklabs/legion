@@ -16,6 +16,7 @@ The setting is the database's, and a clone does not copy its template's, so each
 
 In Envoy, `internal/testpg`'s `URL` makes a test's database on the server that `DISPATCH_TEST_DATABASE_URL` names, and fails the test where the variable is unset.
 A test that already holds a server's URL makes its database with `internal/testpg/testdb`'s `DatabaseOn`.
+A caller that cannot run on the current machine calls `packages/envoy/testskip`'s `SkipOutsideCI` directly: it skips locally and fails under `GITHUB_ACTIONS=true`, without importing unrelated database helpers.
 
 A test that needs the schema takes a clone of a template its package migrated once, rather than running the migrations itself:
 `packages/daemon/internal/testpg`'s `Clone` answers the clone's URL, `ClonePool` an open `pgxpool` on it and `CloneStore` the opened store, each dropped when the test ends, and the package's `TestMain` is `testpg.Main("<prefix>", m.Run)`, which drops the template when the run ends and composes with the `TestMain` a package already has (`testpg.Main(prefix, func() int { return testnats.Main(m) })`).

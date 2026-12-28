@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/testskip"
 )
 
 func requireBuiltinRanker(t *testing.T, database *store.Store) store.SearchRead {
@@ -25,7 +25,7 @@ func requireBuiltinRanker(t *testing.T, database *store.Store) store.SearchRead 
 		t.Fatalf("read how the database ranks: %v", err)
 	}
 	if !how.Builtin {
-		testdb.SkipOutsideCI(t, "the database of DISPATCH_TEST_DATABASE_URL ranks with BM25, and this test needs a server without pg_textsearch")
+		testskip.SkipOutsideCI(t, "the database of DISPATCH_TEST_DATABASE_URL ranks with BM25, and this test needs a server without pg_textsearch")
 	}
 	return how
 }

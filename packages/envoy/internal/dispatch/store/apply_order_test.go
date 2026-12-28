@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testskip"
 )
 
 type applyOrderPair struct {
@@ -410,7 +411,7 @@ func applyOrderDifference(t *testing.T, ctx context.Context, deployed, fresh *St
 	t.Helper()
 	evidence, err := readApplyOrderDifference(ctx, deployed, fresh, varying)
 	if _, missing := errors.AsType[*exec.Error](err); missing {
-		testdb.SkipOutsideCI(t, "pg_dump is not on PATH, and the schema comparisons dump each schema with it: install PostgreSQL 18's client (postgresql-client-18)")
+		testskip.SkipOutsideCI(t, "pg_dump is not on PATH, and the schema comparisons dump each schema with it: install PostgreSQL 18's client (postgresql-client-18)")
 	}
 	if err != nil {
 		t.Fatal(err)
@@ -2049,7 +2050,7 @@ func changeBaseMigrations(t *testing.T) (fs.FS, string) {
 	rel, root := os.Getenv("DISPATCH_MIGRATION_BASE_STATE"), cmp.Or(os.Getenv("RUNFILES_DIR"), os.Getenv("TEST_SRCDIR"))
 	switch {
 	case rel == "":
-		testdb.SkipOutsideCI(t, "DISPATCH_MIGRATION_BASE_STATE is unset: %s", noBase)
+		testskip.SkipOutsideCI(t, "DISPATCH_MIGRATION_BASE_STATE is unset: %s", noBase)
 	case !filepath.IsLocal(filepath.FromSlash(rel)):
 		t.Fatalf("DISPATCH_MIGRATION_BASE_STATE must name a relative path inside the test's runfiles, got %q", rel)
 	case root == "":
@@ -2063,7 +2064,7 @@ func changeBaseMigrations(t *testing.T) (fs.FS, string) {
 	switch state := strings.TrimSpace(string(text)); state {
 	case "base":
 	case "none", "unset":
-		testdb.SkipOutsideCI(t, "@dispatch_migrations_base's state is %s: %s", state, noBase)
+		testskip.SkipOutsideCI(t, "@dispatch_migrations_base's state is %s: %s", state, noBase)
 	default:
 		t.Fatalf("@dispatch_migrations_base's state is %q, none of base, none and unset", state)
 	}
@@ -2169,7 +2170,7 @@ func TestTheApplyOrderTestLeavesOutTheBookkeeping(t *testing.T) {
 	}
 	program, err := exec.LookPath("pg_dump")
 	if err != nil {
-		testdb.SkipOutsideCI(t, "pg_dump is not on PATH, and this test dumps each schema with it: install PostgreSQL 18's client (postgresql-client-18)")
+		testskip.SkipOutsideCI(t, "pg_dump is not on PATH, and this test dumps each schema with it: install PostgreSQL 18's client (postgresql-client-18)")
 	}
 	unrestricted := func(store *Store) string {
 		dump, err := exec.Command(program, "--schema-only", "--dbname="+store.Pool.Config().ConnString()).Output()
@@ -2737,7 +2738,7 @@ func (c cancelAfterReplayRowDescription) TraceQueryEnd(ctx context.Context, _ *p
 func TestTheApplyOrderTestKeepsCompletedRowEvidenceAfterCancellation(t *testing.T) {
 	t.Parallel()
 	if _, err := exec.LookPath("pg_dump"); err != nil {
-		testdb.SkipOutsideCI(t, "pg_dump is not on PATH")
+		testskip.SkipOutsideCI(t, "pg_dump is not on PATH")
 	}
 	deployed := openEmptyTestStore(t)
 	ctx, cancel := context.WithCancel(t.Context())
@@ -2768,7 +2769,7 @@ func TestTheApplyOrderTestKeepsCompletedRowEvidenceAfterCancellation(t *testing.
 func TestTheApplyOrderTestCancelsSchemaDump(t *testing.T) {
 	t.Parallel()
 	if _, err := exec.LookPath("pg_dump"); err != nil {
-		testdb.SkipOutsideCI(t, "pg_dump is not on PATH")
+		testskip.SkipOutsideCI(t, "pg_dump is not on PATH")
 	}
 	store := openEmptyTestStore(t)
 	ctx, cancel := context.WithCancel(t.Context())
