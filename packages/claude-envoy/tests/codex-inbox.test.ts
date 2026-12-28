@@ -17,7 +17,7 @@ import {
   takeInbox,
   takenBy,
 } from "../src/codex/codex-inbox"
-import { queuedTakesDirectory } from "../src/taken-messages"
+import { codexFixtureCommand, FIXTURE_CODEX_THREAD } from "./codex-launch-fixture"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const root = temporaryDirectory("codex-inbox")
@@ -164,9 +164,28 @@ describe("the Codex inbox", () => {
     expect(inboxDeliveries(state, SESSION).queued("yes", madeInTheRun, 0)).toBeUndefined()
   })
 
-  test("the records of main's plugin name a row by their position and order, never by words alone", () => {
+  test("a digest-indexed receipt identifies only the original client ID, even after restart", () => {
     const state = pluginState()
-    const queued = queuedTakesDirectory(state, "thread/1")
+    const directory = join(inbox(state), "sent")
+    const digest = new Bun.CryptoHasher("sha256").update("yes").digest("hex")
+    const clientId = Bun.randomUUIDv7()
+    const take = { sessionId: SESSION, messageId: "original" }
+    mkdirSync(directory, { recursive: true })
+    writeFileSync(join(directory, `${digest}.json`), JSON.stringify({
+      sent: [{ dispatchMessageId: "guessed" }, { clientId, dispatchMessageId: "original", take }],
+    }))
+    const reader = inboxDeliveries(state, SESSION)
+    expect(reader.queued("yes", Bun.randomUUIDv7(), 10)).toBeUndefined()
+    expect(reader.queued("yes", clientId, 20)).toEqual({ dispatchMessageId: "original", take })
+    expect(reader.queued("yes", clientId, 30)).toBe(QUEUED_UNDER_REUSED_ID)
+    expect(inboxDeliveries(state, SESSION).queued("yes", clientId, 20)).toEqual({
+      dispatchMessageId: "original", take,
+    })
+  })
+
+  test("old records without client IDs never credit a later hand-run queue with identical text", () => {
+    const state = pluginState()
+    const queued = join(state, "turns", "thread%2F1.queued")
     mkdirSync(queued, { recursive: true })
     for (const [order, afterByte, messageId] of [
       [0, 200, "send-1"],
@@ -187,19 +206,13 @@ describe("the Codex inbox", () => {
     const handRun = v7()
     expect(deliveries.queued("Words W", handRun, 100)).toBeUndefined()
     expect(deliveries.queued("Other words", v7(), 260)).toBeUndefined()
-    const take = (messageId: string) => ({
-      dispatchMessageId: messageId,
-      take: { messageId, sessionId: "thread/1" },
-    })
-    const sendOne = v7()
-    expect(deliveries.queued("Words W", sendOne, 300)).toEqual(take("send-1"))
-    expect(deliveries.queued("  Words W  ", v7(), 400)).toEqual(take("send-2"))
+    expect(deliveries.queued("Words W", v7(), 300)).toBeUndefined()
+    expect(deliveries.queued("  Words W  ", v7(), 400)).toBeUndefined()
     expect(deliveries.queued("Words W", v7(), 500)).toBeUndefined()
     expect(deliveries.queued("Words W", handRun, 100)).toBeUndefined()
-    expect(deliveries.queued("Words W", sendOne, 300)).toEqual(take("send-1"))
     const typed = inboxDeliveries(state, "thread/1")
     expect(typed.queued("Words W", "8b73ada1-99dd-4315-9f41-a8da79cae2a5", 300)).toBeUndefined()
-    expect(typed.queued("Words W", v7(), 400)).toEqual(take("send-2"))
+    expect(typed.queued("Words W", v7(), 400)).toBeUndefined()
     writeFileSync(join(queued, "malformed.json"), JSON.stringify({ argument: "Words W" }))
     expect(inboxDeliveries(state, "thread/1").queued("Words W", v7(), 300)).toBeUndefined()
   })
@@ -336,28 +349,30 @@ describe("a SessionStart context", () => {
           })),
           count: questions.length,
           opened_since: false,
-          session_id: "s-1",
+          session_id: FIXTURE_CODEX_THREAD,
           waiting_on_agent: 0,
           waiting_on_human: questions.length,
         }),
     })
     const run = async (hook: string, args: string[], input: object): Promise<string> => {
-      const child = Bun.spawn(
+      const launch = codexFixtureCommand(
+        home,
         [process.execPath, join(import.meta.dir, "..", "hooks", hook), ...args],
         {
-          env: {
-            ...NO_TRANSPILER_CACHE,
-            DISPATCH_TOKEN: fixtureSecret("dsp"),
-            DISPATCH_URL: `http://127.0.0.1:${dispatch.port}`,
-            HOME: home,
-            PATH: process.env["PATH"] ?? "",
-            PLUGIN_DATA: pluginData,
-          },
+          ...NO_TRANSPILER_CACHE,
+          DISPATCH_TOKEN: fixtureSecret("dsp"),
+          DISPATCH_URL: `http://127.0.0.1:${dispatch.port}`,
+          HOME: home,
+          PATH: process.env["PATH"] ?? "",
+          PLUGIN_DATA: pluginData,
+        },
+      )
+      const child = Bun.spawn([launch.command, ...launch.args], {
+          env: launch.env,
           stderr: "pipe",
           stdin: new TextEncoder().encode(JSON.stringify(input)),
           stdout: "pipe",
-        },
-      )
+      })
       const [output] = await Promise.all([
         new Response(child.stdout).text(),
         new Response(child.stderr).text(),
@@ -371,26 +386,26 @@ describe("a SessionStart context", () => {
       const start = (
         await run("codex-hook.ts", ["session-start"], {
           cwd: home,
-          session_id: "s-1",
+          session_id: FIXTURE_CODEX_THREAD,
           transcript_path: rollout,
         })
       ).trim()
       expect(Buffer.byteLength(start)).toBeLessThanOrEqual(HOOK_CONTEXT_MAX_BYTES)
-      const session = codexInboxDirectory(pluginData, "s-1")
-      expect(inboxDeliveries(pluginData, "s-1").context(start, 0)).toBeUndefined()
-      expect(inboxDeliveries(pluginData, "s-1").context(start, 100)).toBe("start")
+      const session = codexInboxDirectory(pluginData, FIXTURE_CODEX_THREAD)
+      expect(inboxDeliveries(pluginData, FIXTURE_CODEX_THREAD).context(start, 0)).toBeUndefined()
+      expect(inboxDeliveries(pluginData, FIXTURE_CODEX_THREAD).context(start, 100)).toBe("start")
       const prompt = JSON.parse(
         await run("codex-tool-hook.ts", [], {
           hook_event_name: "UserPromptSubmit",
           prompt: "next",
-          session_id: "s-1",
+          session_id: FIXTURE_CODEX_THREAD,
           transcript_path: rollout,
         }),
       )
       expect(prompt.hookSpecificOutput.hookEventName).toBe("UserPromptSubmit")
       const rest: string = prompt.hookSpecificOutput.additionalContext
       expect(Buffer.byteLength(rest)).toBeLessThanOrEqual(HOOK_CONTEXT_MAX_BYTES)
-      expect(inboxDeliveries(pluginData, "s-1").context(rest, 100)).toMatchObject([{ start: true }])
+      expect(inboxDeliveries(pluginData, FIXTURE_CODEX_THREAD).context(rest, 100)).toMatchObject([{ start: true }])
       for (const question of questions) expect(`${start}\n${rest}`).toContain(question)
       expect(waitingLines(session)).toBe(0)
     } finally {

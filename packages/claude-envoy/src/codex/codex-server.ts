@@ -13,6 +13,7 @@ import {
   codexThreadAdmitted,
   nearestCodexLaunch,
 } from "@legion/envoy-client/codex-dispatch"
+import { type CodexServerEntry, codexPluginDataDirectory } from "@legion/envoy-client/codex-election"
 import { commandAt, MULTI_WORD_COMMANDS } from "@legion/envoy-client/dispatch-command"
 import {
   type ActiveDispatchConfig,
@@ -30,6 +31,8 @@ import {
 import { writeSessionTitle } from "@legion/envoy-client/dispatch-session-state"
 import { messageFor } from "@legion/envoy-client/errors"
 import {
+  codexWorkerAdmitted,
+  codexWorkerLaunch,
   type SessionConfigFile,
   sessionConfigFile,
   sessionDispatchSettings,
@@ -90,7 +93,7 @@ import {
   retryManagedCodexAdmission,
 } from "../legion/codex-phase-news"
 import { attachCodexEnvoyRole, readCodexThreadMarker } from "../legion/codex-role-binding"
-import { SessionIdentity } from "../session-identity"
+import { processExists, SessionIdentity } from "../session-identity"
 import { sessionTitle } from "../session-title"
 import { gatedStderr } from "../stop-gates"
 import type { TranscriptFollower } from "../transcript-follower"
@@ -116,7 +119,6 @@ import {
 } from "./codex-inbox"
 import {
   acceptingCodexOwner,
-  type CodexServerEntry,
   codexServersDirectory,
   currentOwner,
   hasSeparateStandby,
@@ -132,7 +134,7 @@ import {
   type CodexSessionRecord,
   codexEndedFile,
   codexHome,
-  codexPluginDataDirectory,
+  codexProcessId,
   codexProcessStartedAt,
   codexSessionRecordFile,
   publishSharedCodexRegistration,
@@ -713,7 +715,8 @@ export async function runCodexEnvoyServer({
 
 async function serveCodex(shutdownStandbyStartMs: number): Promise<void> {
   const launch = nearestCodexLaunch(process.env)?.launch
-  const codexPid = launch?.pid ?? process.ppid
+  const worker = launch === undefined && codexWorkerLaunch(process.env)
+  const codexPid = launch?.pid ?? (worker ? codexProcessId() : process.ppid)
   const stopping = new AbortController()
   onStop(() => stopping.abort())
   const stopped = (): boolean => stopping.signal.aborted
@@ -766,7 +769,9 @@ async function serveCodex(shutdownStandbyStartMs: number): Promise<void> {
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools }))
   server.setRequestHandler(CallToolRequestSchema, async (request, { signal }) => {
     const thread = callingThread(request.params._meta)
-    if (!codexThreadAdmitted(nearestCodexLaunch(process.env)?.launch, thread)) {
+    if (worker
+      ? !(await codexWorkerAdmitted(process.env, thread))
+      : !codexThreadAdmitted(nearestCodexLaunch(process.env)?.launch, thread)) {
       return { content: [{ type: "text" as const, text: CODEX_REFUSAL }], isError: true }
     }
     if (request.params.name === "dispatch") {
@@ -806,7 +811,7 @@ async function serveCodex(shutdownStandbyStartMs: number): Promise<void> {
 
   try {
     await server.connect(new StdioServerTransport())
-    if (launch === undefined) {
+    if (launch === undefined && !worker) {
       if (!stopped()) {
         const disconnected = Promise.withResolvers<void>()
         stopping.signal.addEventListener("abort", () => disconnected.resolve(), { once: true })
@@ -967,7 +972,9 @@ export async function runCodexEnvoyStandby(
 
 async function standBy(codexPid: number, appServerStart: string, fromHook: boolean): Promise<void> {
   if (!Number.isSafeInteger(codexPid) || codexPid <= 1) return
-  if (codexLaunchForPid(codexPid, process.env) === undefined) return
+  const launch = codexLaunchForPid(codexPid, process.env)
+  const managed = launch !== undefined || codexWorkerLaunch(process.env)
+  if (!managed && processExists(codexPid)) return
 
   const warn = (text: string): void => void process.stderr.write(`envoy-channel: ${text}\n`)
   const options = await codexRuntimeOptions(
@@ -984,7 +991,9 @@ async function standBy(codexPid: number, appServerStart: string, fromHook: boole
   let lifetime: ReturnType<typeof setInterval> | undefined
   let leftToOwner = false
   try {
-    if (!appServerRuns(codexPid, appServerStart)) return
+    // A late standby cannot read the launcher's process after exit. Only the
+    // instance-specific cleanup in finally is still possible in that case.
+    if (!managed || !appServerRuns(codexPid, appServerStart)) return
     if (fromHook) {
       await delay(RECORD_POLL_MS)
       if (stopping.signal.aborted) return
@@ -1029,8 +1038,13 @@ async function standBy(codexPid: number, appServerStart: string, fromHook: boole
         checking = false
       }
     }
+    // Older launchers accept only admitted thread inboxes. When the launcher
+    // supports process registration, even a hook child must confirm before election.
+    if (launch?.standbyRegistration) {
+      await codexRelayCall(launch, "inbox", { standbyPid: process.pid }, stopping.signal)
+    }
     lifetime = setInterval(() => void checkLifetime(), STANDBY_LIFETIME_POLL_MS)
-    const owner = await waitForOwnership(
+    let owner = await waitForOwnership(
       serversDirectory,
       process.pid,
       processStarted(process.pid) ?? null,
@@ -1043,7 +1057,13 @@ async function standBy(codexPid: number, appServerStart: string, fromHook: boole
       undefined,
       true,
     )
-    if (owner === undefined || stopping.signal.aborted) return
+    if (stopping.signal.aborted) {
+      if (!entry || !appServerRuns(codexPid, appServerStart)) return
+      owner = await currentOwner(serversDirectory)
+      if (owner?.pid !== entry.pid || owner.seq !== entry.seq || owner.started !== entry.started)
+        return
+    }
+    if (owner === undefined) return
     waiting = false
     await runSharedCodexOwner(serversDirectory, owner, options, stopping.signal, appServerStart)
   } finally {
@@ -1134,7 +1154,7 @@ async function runSharedCodexOwner(
     if (shutdown && creatingStandby !== undefined) {
       await creatingStandby.catch(() => {})
     }
-    if ((standbyFor !== undefined && !idleExit) || standby?.published === true) return
+    if (standby?.published === true) return
     creatingStandby ??= (async () => {
       if (await hasSeparateStandby(serversDirectory, owner)) {
         standbyBackoff.ended(serversDirectory)
@@ -1192,14 +1212,29 @@ async function runSharedCodexOwner(
   const findShutdownStandby = async (): Promise<boolean> => {
     await markCodexServerStopping(serversDirectory, owner)
     if ((!signal.aborted && !idleExit) || !appServerRuns(codexPid, started)) return false
-    if (standbyFor !== undefined && !idleExit)
-      return await hasStandbyServer(serversDirectory, owner)
+    if (standbyFor !== undefined && (await hasStandbyServer(serversDirectory, owner))) return true
     if (await hasSeparateStandby(serversDirectory, owner)) return true
 
     const { live } = await readSharedCodexState(stateDirectory, codexPid, started)
     if (live.size === 0) return false
     const deadline = Date.now() + shutdownStandbyStartMs
     await provisionStandby(true)
+    const launch = codexLaunchForPid(codexPid, process.env)
+    const successor = standby?.child
+    let bound = !launch?.standbyRegistration
+    if (launch?.standbyRegistration && successor?.pid !== undefined) {
+      try {
+        await codexRelayCall(
+          launch,
+          "inbox",
+          { standbyPid: successor.pid },
+          AbortSignal.timeout(Math.max(1, deadline - Date.now())),
+        )
+        bound = true
+      } catch (error) {
+        warn(`could not register the Codex Envoy standby: ${messageFor(error)}`)
+      }
+    }
     while (Date.now() < deadline) {
       if (await hasSeparateStandby(serversDirectory, owner)) {
         standbyBackoff.ended(serversDirectory)
@@ -1216,7 +1251,8 @@ async function runSharedCodexOwner(
     )
     return (
       appServerRuns(codexPid, started) &&
-      (standby !== undefined || (await hasStandbyServer(serversDirectory, owner)))
+      ((bound && successor !== undefined && standby?.child === successor) ||
+        (await hasStandbyServer(serversDirectory, owner)))
     )
   }
   const stopThreads = (): void => {
@@ -1243,10 +1279,16 @@ async function runSharedCodexOwner(
   const backoff = new ThreadStartBackoff()
   let cleanupBackoff: ThreadStartBackoff | undefined
   let cleanup: Promise<void> | undefined
+  const readState = () =>
+    readSharedCodexState(stateDirectory, codexPid, started).catch((error: unknown) => {
+      if (!signal.aborted) warn(`could not read Codex thread records: ${messageFor(error)}`)
+      return undefined
+    })
   signal.addEventListener("abort", stopThreads, { once: true })
   try {
     while (!signal.aborted) {
       const launch = codexLaunchForPid(codexPid, process.env)
+      const worker = launch === undefined && codexWorkerLaunch(process.env)
       if (standbyFor === undefined && launch !== undefined) {
         await seedSharedCodexResume({
           stateDirectory,
@@ -1259,25 +1301,22 @@ async function runSharedCodexOwner(
             warn(`could not record the resumed Codex thread: ${messageFor(error)}`)
         })
       }
-      const state = await readSharedCodexState(stateDirectory, codexPid, started).catch(
-        (error: unknown) => {
-          warn(`could not read Codex thread records: ${messageFor(error)}`)
-          return undefined
-        },
-      )
+      const state = await readState()
       if (signal.aborted) break
       if (state !== undefined) {
         for (const [thread, slot] of threads) {
           if (
             state.live.get(thread)?.generation !== slot.generation ||
-            codexThreadAdmission(launch, thread) === "refused"
+            (worker
+              ? !(await codexWorkerAdmitted(process.env, thread))
+              : codexThreadAdmission(launch, thread) === "refused")
           )
             slot.runtime.stop()
         }
         backoff.forgetChanged(state.live)
         for (const [thread, record] of state.live) {
           if (threads.has(thread)) continue
-          if (!codexThreadAdmitted(launch, thread)) continue
+          if (worker ? !(await codexWorkerAdmitted(process.env, thread)) : !codexThreadAdmitted(launch, thread)) continue
           if (!backoff.mayStart(thread)) continue
           const startedAt = performance.now()
           const runtime = startCodexThreadRuntime(record, options)
@@ -1332,15 +1371,17 @@ async function runSharedCodexOwner(
           if (!signal.aborted) warn(`could not collect ended Codex records: ${messageFor(error)}`)
         })
         if (standbyFor !== undefined && state.live.size === 0 && threads.size === 0) {
-          idleExit = true
+          // Keep the elected owner and its retry backoff until the listener
+          // has acknowledged the last instance-specific deletion.
           await cleanup
-          await readSharedCodexState(stateDirectory, codexPid, started)
-            .then(collect)
-            .catch((error: unknown) => {
-              if (!signal.aborted)
-                warn(`could not collect ended Codex records: ${messageFor(error)}`)
+          const remaining = await readState()
+          if (remaining?.endedRegistrations.length === 0) {
+            await collect(remaining).catch((error: unknown) => {
+              if (!signal.aborted) warn(`could not collect ended Codex records: ${messageFor(error)}`)
             })
-          return
+            idleExit = true
+            return
+          }
         }
       }
       await delay(RECORD_POLL_MS, undefined, { signal }).catch((error: unknown) => {
@@ -1378,7 +1419,10 @@ export async function cleanEndedSharedRegistrations(
           cwd: record.cwd,
           session: () => record.session_id,
         })
-        if (!envoy.enabled) return
+        if (!envoy.enabled) {
+          backoff.failed(file, clientInstanceID, startedAt)
+          return
+        }
         const client = createEnvoyClient({
           baseUrl: envoy.url,
           credential: envoy.credential,
@@ -1430,13 +1474,16 @@ function startCodexThreadRuntime(
     stopped.resolve()
   }
   const generation = bound.generation
+  const worker = codexWorkerLaunch(process.env) && codexLaunchForPid(codexPid, process.env) === undefined
   const launchForThread = () => {
     const launch = codexLaunchForPid(codexPid, process.env)
     return codexThreadAdmitted(launch, record.session_id) ? launch : undefined
   }
   const requireActive = async (): Promise<void> => {
     stopping.signal.throwIfAborted()
-    if (launchForThread() === undefined) throw new Error(CODEX_REFUSAL)
+    if (worker
+      ? record.codex_home !== process.env["CODEX_HOME"] || !(await codexWorkerAdmitted(process.env, record.session_id))
+      : launchForThread() === undefined) throw new Error(CODEX_REFUSAL)
     if (generation === undefined) return
     const file = sharedCodexRecordFile(stateDirectory, codexPid, bound.session_id)
     if (!(await sharedCodexRecordActive(file, generation))) {
@@ -1447,7 +1494,7 @@ function startCodexThreadRuntime(
   }
 
   const run = async (): Promise<void> => {
-    const marker = process.env["LEGION_CODEX_THREAD_FILE"]
+    const marker = worker ? process.env["LEGION_CODEX_THREAD_FILE"] : undefined
     const inbox = codexInboxDirectory(stateDirectory, bound.session_id)
     if (marker === undefined) await discardWaiting(inbox)
     let recordEnded = false
@@ -1611,10 +1658,11 @@ function startCodexThreadRuntime(
       if (follower === undefined && transcript !== null) {
         follow(target.session_id, transcript)
       }
-      const launch = launchForThread()
-      if (launch === undefined) throw new Error(CODEX_REFUSAL)
+      await requireActive()
+      const host = managed === undefined ? launchForThread() : command()
+      if (host === undefined) throw new Error(CODEX_REFUSAL)
       await takes.queue(
-        managed === undefined ? launch : command(),
+        host,
         target.session_id,
         registered === null ? item : managedItem(registered),
         transcript,
@@ -1638,8 +1686,9 @@ function startCodexThreadRuntime(
     }
     const codexDelivery = createCodexDelivery({
       inboxDirectory: (sessionId) => codexInboxDirectory(stateDirectory, sessionId),
-      admission: () =>
-        codexThreadAdmission(codexLaunchForPid(codexPid, process.env), record.session_id),
+      ...(!worker && {
+        admission: () => codexThreadAdmission(codexLaunchForPid(codexPid, process.env), record.session_id),
+      }),
       managedHookTaken:
         managedSession === bound.session_id
           ? async (sessionId, inbox, entry) =>
@@ -1718,12 +1767,17 @@ function startCodexThreadRuntime(
       warn,
     })
     const launch = launchForThread()
-    if (launch === undefined) throw new Error(CODEX_REFUSAL)
+    if (worker) {
+      if (phaseRole === undefined) throw new Error(CODEX_REFUSAL)
+      await requireActive()
+    } else if (launch === undefined) throw new Error(CODEX_REFUSAL)
     delivery = codexDelivery
-    await codexRelayCall(launch, "inbox", {
-      thread: record.session_id,
-      directory: codexInboxDirectory(stateDirectory, record.session_id),
-    })
+    if (launch !== undefined) {
+      await codexRelayCall(launch, "inbox", {
+        thread: record.session_id,
+        directory: codexInboxDirectory(stateDirectory, record.session_id),
+      })
+    }
     const deliver = codexDelivery.deliver
     if (recordEnded) codexDelivery.sessionEnded()
 
@@ -1824,6 +1878,20 @@ function startCodexThreadRuntime(
       })
       const codexStarted = codexProcessStartedAt(bound, codexPid)
       stream = startCodexAgentStream({
+        ...(launch !== undefined && {
+          approvalRelay: {
+            directory: launch.directory,
+            async requireActive() {
+              await requireActive()
+              const owner = await currentOwner(codexServersDirectory(stateDirectory, codexPid))
+              if (owner?.pid !== process.pid || owner.started !== processStarted(process.pid)) {
+                throw new Error("This channel no longer owns the Codex session")
+              }
+            },
+            signal: stopping.signal,
+            transcript: () => record.transcript_path,
+          },
+        }),
         connection,
         liveView: dialled.liveView,
         sessionId: id.id,

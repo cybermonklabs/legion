@@ -2,6 +2,7 @@ import { afterEach } from "bun:test"
 import { chmodSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { legacyAgentSubject } from "@legion/contracts"
+import { setCodexThreadAdmission } from "@legion/envoy-client/codex-dispatch"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
@@ -35,6 +36,7 @@ import {
 } from "../src/codex/codex-session-record"
 import { afterKill, runStops, type Stop, stopEach, throwFirst } from "./cleanup-sequence"
 import { appServerStandIn } from "./codex-app-server-stand-in"
+import { codexFixtureRelay, codexShellFixture } from "./codex-launch-fixture"
 import { FakeNatsServer } from "./fake-nats-server"
 import { type Collected, collected } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
@@ -114,6 +116,7 @@ async function startSharedAppServer(
     readonly standby?: boolean
     readonly legacy?: boolean
     readonly beforeDeregister?: (session: string) => Promise<void>
+    readonly failFirstDeregister?: boolean
     readonly preload?: string
     readonly endingCatchUps?: number
   } = {},
@@ -163,6 +166,8 @@ async function startSharedAppServer(
           session,
         })
         await options.beforeDeregister?.(session)
+        if (options.failFirstDeregister && deregistrations.length === 1)
+          return new Response(null, { status: 503 })
         return new Response(null, { status: 200 })
       }
       return Response.json({ error: "not found" }, { status: 404 })
@@ -178,7 +183,10 @@ async function startSharedAppServer(
       renameSync(join(call, "args.part"), join(call, "args"));`),
   )
   chmodSync(codex, 0o755)
+  const shell = codexShellFixture(makeSocketDirectory())
+  stops.push(codexFixtureRelay(shell.directory, codex))
   const env = {
+    ...shell.env,
     PATH: process.env["PATH"] ?? "",
     HOME: root,
     TMPDIR: makeSocketDirectory(),
@@ -213,7 +221,7 @@ async function startSharedAppServer(
         held("delete")
         return new AbortController().signal
       })
-      if (process.argv.includes("--codex-standby"))
+      if (process.argv.includes("--codex-standby") && ${!options.failFirstDeregister})
         spyOn(performance, "now").mockReturnValue(0).mockImplementationOnce(() => {
           held("standby")
           return 0
@@ -230,12 +238,14 @@ async function startSharedAppServer(
   )
   const app = Bun.spawn(
     [
-      "sh",
+      shell.command,
       "-c",
-      options.standby === true
-        ? 'read -r started; "$2" --preload "$5" "$3" --codex-standby "$$" "$started" & read -r _; wait'
-        : // biome-ignore lint/suspicious/noTemplateCurlyInString: `${4:+…}` is the shell's parameter expansion, not a template.
-          'exec 3<&0; i=0; while [ "$i" -lt "$1" ]; do "$2" --preload "$5" ${4:+--preload "$4"} "$3" --host codex <&3 & i=$((i + 1)); done; wait',
+      shell.script(
+        options.standby === true
+          ? 'read -r started; "$2" --preload "$5" "$3" --codex-standby "$$" "$started" & read -r _; wait'
+          : // biome-ignore lint/suspicious/noTemplateCurlyInString: `${4:+…}` is the shell's parameter expansion, not a template.
+            'exec 3<&0; i=0; while [ "$i" -lt "$1" ]; do "$2" --preload "$5" ${4:+--preload "$4"} "$3" --host codex <&3 & i=$((i + 1)); done; wait',
+      ),
       options.legacy === true ? "codex-exec" : "app-server",
       String(servers),
       process.execPath,
@@ -321,6 +331,7 @@ async function startSharedAppServer(
   ): Promise<void> => {
     const cwd = join(root, directory)
     mkdirSync(cwd, { recursive: true })
+    setCodexThreadAdmission(shell.directory, thread, true)
     const generation = crypto.randomUUID()
     generations.set(thread, generation)
     const value = {

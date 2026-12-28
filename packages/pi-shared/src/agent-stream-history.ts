@@ -400,17 +400,18 @@ export class TranscriptRows {
   readonly #bySlot = new Map<string, TranscriptRow>();
   #unsorted = false;
 
-  add(key: string, at: number, position: number): void {
+  add(key: string, at: number, position: number, tie?: string): TranscriptRow {
     const held = this.#bySlot.get(key);
     if (held !== undefined) {
       held.position = position;
-      return;
+      return held;
     }
-    const row: TranscriptRow = { at, key, position };
+    const row: TranscriptRow = { at, key, position, ...(tie !== undefined && { historyTie: tie }) };
     const last = this.#rows.at(-1);
     if (last !== undefined && compareHistory(last, row) > 0) this.#unsorted = true;
     this.#rows.push(row);
     this.#bySlot.set(key, row);
+    return row;
   }
 
   move(key: string, at: number): void {
@@ -423,10 +424,6 @@ export class TranscriptRows {
     this.#rows.splice(firstAtOrAfter(this.#rows, row), 1);
     row.at = at;
     this.#rows.splice(firstAtOrAfter(this.#rows, row), 0, row);
-  }
-
-  row(key: string): TranscriptRow | undefined {
-    return this.#bySlot.get(key);
   }
 
   page(boundary: HistoryBoundary, held: { has(key: string): boolean }): TranscriptRow[] {

@@ -10,6 +10,7 @@ import {
   agentStreamControlSubject,
   IDEMPOTENCY_KEY_COMMITTED,
 } from "@legion/contracts"
+import { codexPluginDataDirectory } from "@legion/envoy-client/codex-election"
 import type {
   DeliveryReplyArgs,
   DispatchDelivery,
@@ -44,7 +45,6 @@ import {
 import { callingThread } from "../src/codex/codex-server"
 import {
   codexHome,
-  codexPluginDataDirectory,
   codexProcessId,
   codexProcessStartedAt,
   codexSessionRecordFile,

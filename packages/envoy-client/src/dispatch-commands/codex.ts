@@ -1,10 +1,11 @@
 import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { homedir, tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import {
   CODEX_PROCESS_MARKER,
   CODEX_SQLITE_HOME,
   CODEX_THREAD_ID,
+  type CodexLaunch,
   captureCodexLaunch,
   codexConfigArgs,
   codexFilteredCatalog,
@@ -121,8 +122,12 @@ export async function launchDispatchCodex(
       if (performance.now() >= until) throw new Error("codex app-server did not open its socket");
       await Bun.sleep(20);
     }
+    let verifiedPid: number | undefined;
+    const home = resolve(io.cwd, env.CODEX_HOME || join(env.HOME || homedir(), ".codex"));
     const relay = await codexRelay({
       backend,
+      appServer: () => verifiedPid,
+      pluginData: join(home, "plugins", "data", "codex-envoy-legion-plugins"),
       directory,
       catalog: catalogFile,
       cwd: io.cwd,
@@ -130,10 +135,19 @@ export async function launchDispatchCodex(
       resumeThread: verb === "resume" ? thread : undefined,
     });
     closeRelay = relay.close;
-    const serverPid = findCodexAppServer(app.pid, catalogFile, backend);
+    let serverPid = findCodexAppServer(app.pid, catalogFile, backend);
+    const identifyBy = Math.min(until, performance.now() + 500);
+    while (serverPid === undefined && app.exitCode === null && performance.now() < identifyBy) {
+      await Bun.sleep(20);
+      serverPid = findCodexAppServer(app.pid, catalogFile, backend);
+    }
     if (serverPid === undefined)
       throw new Error("the Codex app server's process could not be identified");
-    const launch = captureCodexLaunch(serverPid, marker, directory);
+    verifiedPid = serverPid;
+    const launch: CodexLaunch = {
+      ...captureCodexLaunch(serverPid, marker, directory),
+      standbyRegistration: true,
+    };
     const launches = codexLaunchDirectory(env);
     mkdirSync(launches, { mode: 0o700, recursive: true });
     const record = join(launches, `${launch.pid}.json`);

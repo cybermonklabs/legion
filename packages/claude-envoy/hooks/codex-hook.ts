@@ -3,13 +3,20 @@ import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import {
   CODEX_REFUSAL,
+  type CodexLaunch,
+  codexRelayCall,
   codexThreadAdmitted,
   nearestCodexLaunch,
 } from "@legion/envoy-client/codex-dispatch"
 import { formatOpenAsksSummary } from "@legion/envoy-client/dispatch-execute"
 import { commandTimeoutMs } from "@legion/envoy-client/envoy-config"
 import { messageFor } from "@legion/envoy-client/errors"
-import { sessionConfigFile, sessionDispatchSettings } from "@legion/envoy-client/session-settings"
+import {
+  codexWorkerAdmitted,
+  codexWorkerLaunch,
+  sessionConfigFile,
+  sessionDispatchSettings,
+} from "@legion/envoy-client/session-settings"
 import { z } from "zod"
 import { version as codexPackageVersion } from "../codex/package.json" with { type: "json" }
 import { pluginDataDirectory } from "../src/claude-session"
@@ -116,13 +123,13 @@ async function sessionEnd(raw: unknown): Promise<void> {
 async function sessionStart(raw: unknown): Promise<void> {
   const input = SessionStartInput.parse(raw)
   const launch = nearestCodexLaunch(process.env)?.launch
-  if (!codexThreadAdmitted(launch, input.session_id)) {
+  if (launch === undefined ? !codexWorkerLaunch(process.env) : !codexThreadAdmitted(launch, input.session_id)) {
     process.stdout.write(`${CODEX_REFUSAL}\n`)
     return
   }
   const written: string[] = []
   try {
-    await startSession(input, launch?.marker, (text) => {
+    await startSession(input, launch, (text) => {
       written.push(text)
     })
   } finally {
@@ -148,9 +155,10 @@ async function sessionStart(raw: unknown): Promise<void> {
 
 async function startSession(
   input: z.infer<typeof SessionStartInput>,
-  launchMarker: string | undefined,
+  launch: CodexLaunch | undefined,
   write: (text: string) => void,
 ): Promise<void> {
+  const launchMarker = launch?.marker
   const deadline = hookDeadline(SESSION_START_HOOK_TIMEOUT_MS)
   const pluginData = pluginDataDirectory(process.env, "codex")
   if (pluginData === undefined) {
@@ -236,6 +244,15 @@ async function startSession(
                 `envoy: could not start the Codex Envoy standby — ${messageFor(error)}\n`,
               )
             })
+            // The hook is the only process that can prove this ancestry before
+            // it exits. An elected child alone cannot prove who started it.
+            if (launch?.standbyRegistration && child.pid !== undefined) {
+              await codexRelayCall(launch, "inbox", {
+                thread: input.session_id,
+                directory: codexInboxDirectory(pluginData, input.session_id),
+                standbyPid: child.pid,
+              }, AbortSignal.timeout(Math.max(1, timeLeft(deadline))))
+            }
           }
         } else {
           await rm(codexEndedFile(pluginData, pid, input.session_id), { force: true })
@@ -248,6 +265,7 @@ async function startSession(
     }
   }
 
+  if (launchMarker === undefined && !(await codexWorkerAdmitted(process.env, input.session_id))) return
   const chosen = sessionConfigFile("codex", process.env)
   let commandKept = false
   const { dispatch, warnings } = await sessionDispatchSettings(chosen, process.env, {

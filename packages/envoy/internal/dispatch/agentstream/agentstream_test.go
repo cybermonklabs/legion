@@ -92,6 +92,27 @@ func TestAReplayIsAnsweredUnderTheSessionsOwnGrant(t *testing.T) {
 		t.Fatalf("the replay asked on reply subject %q, which the session's grant entry %q does not admit", reply, bus.SessionReplies(sessionID))
 	}
 
+	decision := agentstream.ApprovalDecision{
+		RequestID: "stdin", TurnID: "turn", Decision: "deny",
+		Actor: agentstream.ApprovalActor{Kind: "person", Name: "alice"},
+	}
+	if _, err := agentstream.NewNATS(dispatch).Decide(ctx, sessionID, decision); err != nil {
+		t.Fatalf("relay the decision to the session: %v", err)
+	}
+	responder.mu.Lock()
+	request, reply = responder.request, responder.reply
+	responder.mu.Unlock()
+	var received struct {
+		Type      string `json:"type"`
+		SessionID string `json:"sessionId"`
+		agentstream.ApprovalDecision
+	}
+	if err := json.Unmarshal([]byte(request), &received); err != nil || received.SessionID != sessionID ||
+		received.Type != "tool-approval" || received.ApprovalDecision != decision ||
+		!bus.SubjectContains(bus.SessionReplies(sessionID), reply) {
+		t.Fatalf("wrong decision or recipient: %q on %q: %v", request, reply, err)
+	}
+
 	before := responder.replies.Load()
 	oldCtx, oldCancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
 	defer oldCancel()

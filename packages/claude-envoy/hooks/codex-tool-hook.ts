@@ -1,4 +1,5 @@
 import { codexThreadAdmitted, nearestCodexLaunch } from "@legion/envoy-client/codex-dispatch"
+import { codexWorkerAdmitted } from "@legion/envoy-client/session-settings"
 import { pluginDataDirectory } from "../src/claude-session"
 import {
   type CodexInboxItem,
@@ -54,9 +55,16 @@ async function postToolUse(text: string): Promise<void> {
     : undefined
   const pluginData = pluginDataDirectory(process.env, "codex")
   if (typeof sessionId !== "string" || sessionId === "" || !pluginData) return
-  if (!codexThreadAdmitted(nearestCodexLaunch(process.env)?.launch, sessionId)) return
+  // A spawned agent's call carries the root's session_id as well as its own agent_id.
+  // Only a tool call from the root may take messages from that inbox.
+  if ("agent_id" in input && typeof input.agent_id === "string" && input.agent_id !== "") return
+  const launch = nearestCodexLaunch(process.env)?.launch
+  if (launch === undefined
+    ? !(await codexWorkerAdmitted(process.env, sessionId))
+    : !codexThreadAdmitted(launch, sessionId)) return
   const turnId = "turn_id" in input && typeof input.turn_id === "string" ? input.turn_id : undefined
-  const parent = await managedParent(sessionId)
+  const parent = launch === undefined ? await managedParent(sessionId) : undefined
+  if (launch === undefined && parent === undefined) return
   const inbox = codexInboxDirectory(pluginData, sessionId)
   const reservation = crypto.randomUUID()
   const taken = await takeInbox(

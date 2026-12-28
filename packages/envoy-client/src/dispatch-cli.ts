@@ -342,6 +342,16 @@ export async function runDispatchCli(
     };
     return resolvedHost.name;
   };
+  if (
+    env.CODEX_THREAD_ID === undefined &&
+    (env.LEGION_CODEX_THREAD_FILE !== undefined || env.LEGION_CODEX_PANE_RECEIPT !== undefined)
+  ) {
+    const hosted = hostSessionDirectory(ledgerHost(), env);
+    if ("problem" in hosted) {
+      print(hosted.problem);
+      return USAGE;
+    }
+  }
   const codexRefusal = codexCliRefusal(ledgerHost(), rawEnv, io.codexAncestor);
   if (codexRefusal !== undefined) {
     print(codexRefusal);

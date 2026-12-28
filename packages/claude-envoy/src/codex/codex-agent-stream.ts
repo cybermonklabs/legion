@@ -1,9 +1,11 @@
 import type { FileHandle } from "node:fs/promises"
 import {
+  AGENT_STREAM_PROTOCOL,
   AGENT_STREAM_TOOL_LIMITS,
   type AgentStreamControlMessage,
   type AgentStreamHistoryPage,
   type AgentStreamPlan,
+  type AgentStreamToolApproval,
   agentStreamFramesSubject,
   agentStreamPlanDone,
   agentStreamSubagentPinned,
@@ -15,6 +17,7 @@ import { controlSubscription } from "../control-subscription"
 import { lineBytes } from "../file-lines"
 import { dated } from "../record-times"
 import { fileBody, withOpenedFile } from "../transcript-follower"
+import { type CodexApprovalRelay, type CodexApprovals, followCodexApprovals } from "./codex-approvals"
 import type {
   CodexRollout,
   CodexRowSource,
@@ -72,6 +75,7 @@ export interface CodexAgentStreamOptions {
   readonly admitted?: (session: string) => Promise<void>
   readonly liveView?: boolean
   readonly codexStarted?: number
+  readonly approvalRelay?: CodexApprovalRelay
 }
 
 const RUNNING_COMMANDS = 64
@@ -102,6 +106,7 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
   const warn =
     options.warn ?? ((text: string): void => void process.stderr.write(`envoy-channel: ${text}\n`))
   let session = options.sessionId
+  let approvals: CodexApprovals | undefined
   const control = controlSubscription({
     connection: options.connection,
     session: () => session,
@@ -109,6 +114,14 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     ...(options.liveView === undefined ? {} : { liveView: options.liveView }),
     warn,
     answer: answerControl,
+    ...(options.approvalRelay !== undefined && {
+      approval: async (decision) => approvals?.decide(decision) ?? "unavailable",
+      interrupt: async (request) => approvals?.interrupt(request) ?? {
+        v: AGENT_STREAM_PROTOCOL,
+        outcome: "cannot_stop",
+        reason: "The managed Codex session is not ready.",
+      },
+    }),
     history: async (request, forSession) => {
       const page = await publisher.answerHistory(forSession, request.before)
       return page === undefined ? undefined : JSON.stringify(page)
@@ -127,7 +140,7 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
   const publisher: AgentStreamPublisher = new AgentStreamPublisher({
     answerCursor: (sessionID, body) => answerCursor(sessionID, body),
     dispatchCards: true,
-    describeTools: codexToolDescriber(subagents),
+    describeTools: codexToolDescriber(subagents, options.approvalRelay !== undefined),
     imageData: (_sessionID, locator) => imageData(locator),
     now,
     publish: (subject, payload) => control.publish(subject, payload),
@@ -146,6 +159,8 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     if (paths !== undefined) context = { ...context, paths }
   }
   const toolNames = new Map<string, string>()
+  const provisional = new Set<string>()
+  let openingApprovals: Map<string, AgentStreamToolApproval> | undefined
   const calls = new Map<string, Drawn<ToolCallEvent>>()
   const items = new Map<string, Taken<CodexToolItemEvent>>()
   const running = new Map<string, Drawn<ToolResultEvent> & { readonly toolName: string }>()
@@ -155,6 +170,7 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     { readonly update: CodexPlanUpdate; readonly source: CodexRowSource["plan"] }
   >()
   let turnStartedAt: number | undefined
+  let activeTurn: string | undefined
   const listing = new Map<string, Listed>()
   let held:
     | {
@@ -169,6 +185,37 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
   const at = (wanted: number): number => {
     allocated = Math.max(wanted, allocated + 1)
     return allocated
+  }
+  const showApproval = (approval: AgentStreamToolApproval): void => {
+    publisher.setToolApproval(approval)
+    if (openingApprovals !== undefined) {
+      if (approval.state === "pending") openingApprovals.set(approval.id, approval)
+      else openingApprovals.delete(approval.id)
+      return
+    }
+    const { toolCallId, toolName, input } = approval
+    if (
+      approval.state !== "pending" ||
+      toolNames.has(toolCallId) ||
+      publisher.placeOf(`m:${toolCallId}`) !== undefined
+    ) return
+    // Code-mode calls first enter the rollout at item_completed. Show the native
+    // item now, but only register a history source when the rollout supplies it.
+    const place = at(now())
+    const call = codexRow({
+      kind: "tool-call",
+      id: toolCallId,
+      callId: toolCallId,
+      name: toolName,
+      arguments: JSON.stringify(input),
+      at: place,
+    }, place, context)
+    if (publisher.record(framesSubject(), call.message, false)) provisional.add(toolCallId)
+  }
+  const followApprovals = (): void => {
+    if (options.approvalRelay !== undefined) {
+      approvals = followCodexApprovals(options.approvalRelay, session, showApproval, warn)
+    }
   }
   const startedNow = (children: readonly string[]): (string | undefined)[] =>
     children.map((id) => {
@@ -255,7 +302,7 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
         ? JSON.stringify(publisher.replay(forSession, request.frames))
         : undefined
     const arming = !publisher.watched
-    publisher.noteViewer()
+    publisher.noteViewer(request.approvals === true)
     if (arming) publisher.publishState(agentStreamFramesSubject(forSession))
     return answer
   }
@@ -332,10 +379,12 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     const cursor = readCodexCursor(body)
     return cursor === undefined ? Promise.resolve(undefined) : childPage(sessionID, cursor)
   }
+  if (options.approvalRelay?.transcript() === null) followApprovals()
   control.start()
   publishSettings()
 
   const nested = ({ event, read }: Taken<CodexCallItemEvent>): void => {
+    provisional.delete(event.id)
     draw(
       codexRow({ item: event, kind: "item-call" }, at(event.at), context),
       sourceOf(read, context, { id: event.id, kind: "item-call" }),
@@ -422,6 +471,7 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
   }
 
   const apply = ({ event, read }: Taken): void => {
+    approvals?.event(event)
     switch (event.kind) {
       case "paths":
         learn(event.values)
@@ -436,6 +486,10 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
         }
         return
       case "turn-started": {
+        if (approvals !== undefined) {
+          activeTurn = event.turnId
+          publisher.setTurn(framesSubject(), { running: true, turnId: activeTurn, stoppable: true })
+        }
         turnStartedAt = dated(event.at) ?? turnStartedAt
         if (plan !== undefined && agentStreamPlanDone(plan.plan)) {
           publisher.setPlan(framesSubject(), { entries: [] })
@@ -445,6 +499,11 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
         return
       }
       case "turn-ended": {
+        if (approvals !== undefined && activeTurn !== undefined) {
+          if (event.turnId !== undefined && event.turnId !== activeTurn) return
+          activeTurn = undefined
+          publisher.setTurn(framesSubject(), { running: false, stoppable: true })
+        }
         calls.clear()
         items.clear()
         updates.clear()
@@ -460,6 +519,9 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
           codexRow(event, place, context),
           sourceOf(read, context, { id: event.id, kind: "tool-call" }),
         )
+        if (provisional.delete(event.callId)) {
+          publisher.supersede(framesSubject(), `m:${event.id}`, `m:${event.callId}`)
+        }
         const written = codexUpdatedPlan(event)
         if (written === undefined) return
         const previous = plan
@@ -555,6 +617,11 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
   }
 
   const forget = (): boolean => {
+    approvals?.stop()
+    approvals = undefined
+    activeTurn = undefined
+    provisional.clear()
+    openingApprovals = undefined
     toolNames.clear()
     calls.clear()
     items.clear()
@@ -598,8 +665,13 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
       if (event.kind === "turn-started") opening = []
     },
     caughtUp() {
-      if (control.stopped || earlier === undefined) return
-      publisher.turnEnded(framesSubject(), earlier)
+      if (control.stopped) return
+      if (earlier !== undefined) publisher.turnEnded(framesSubject(), earlier)
+      if (openingApprovals !== undefined) {
+        const pending = openingApprovals
+        openingApprovals = undefined
+        for (const approval of pending.values()) showApproval(approval)
+      }
     },
     childEnded(thread) {
       return subagents.ended(thread)
@@ -615,6 +687,8 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
       publisher.resetConversation()
       rollout = next
       publisher.attachHistory(session, next)
+      if (options.approvalRelay !== undefined) openingApprovals = new Map()
+      followApprovals()
     },
     rebind(next) {
       if (control.stopped || next === session) return
@@ -622,12 +696,14 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
       publisher.reset()
       forget()
       publishSettings()
+      if (options.approvalRelay?.transcript() === null) followApprovals()
       control.moved()
     },
     useConnection(next) {
       control.useConnection(next)
     },
     stop() {
+      approvals?.stop()
       control.stop()
     },
   }

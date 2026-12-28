@@ -1,5 +1,10 @@
-import { mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import {
+  AGENT_STREAM_INTERRUPT_ANSWER_MS,
+  parseAgentStreamApprovalDecision,
+  parseAgentStreamInterrupt,
+} from "@legion/contracts";
 import {
   CODEX_CATALOG,
   CODEX_MESSAGE_FEATURE,
@@ -11,10 +16,13 @@ import {
   type CodexObject,
   type CodexRpc,
   codexConfigurationAdmitted,
+  codexControlOwner,
   codexObject,
   codexResumeEndedFile,
+  codexStandbyIdentity,
   setCodexThreadAdmission,
 } from "../codex-dispatch";
+import { codexApprovals } from "./codex-approvals";
 
 const RELOADS = ["thread/start", "thread/resume", "thread/fork"];
 const RPC_TIMEOUT_MS = 15_000;
@@ -53,6 +61,7 @@ interface PendingRequest {
 interface HeldMessage {
   readonly text: string;
   readonly messageId: string;
+  readonly afterStop: string | undefined;
   readonly finish: (response: Response) => void;
   submission?: string;
   reported: boolean;
@@ -61,12 +70,16 @@ interface HeldMessage {
 interface LoadedThread {
   readonly cwd: string;
   readonly admitted: boolean;
+  readonly foreground: Map<string, string>;
+  stoppedTurn?: string;
   status: string;
   attached: boolean;
 }
 
 interface CodexRelayOptions {
   readonly backend: string;
+  readonly appServer: () => number | undefined;
+  readonly pluginData: string;
   readonly directory: string;
   readonly catalog: string;
   readonly marker: string;
@@ -85,6 +98,7 @@ export async function codexRelay(options: CodexRelayOptions) {
   const reloading = new Set<string>();
   const messages = new Map<string, HeldMessage[]>();
   const inboxes = new Map<string, string>();
+  const standbys = new Map<number, string>();
   const flushing = new Map<string, Promise<void>>();
   const resumedRecord = join(options.directory, CODEX_RESUMED_THREAD_FILE);
   let mayPublishResume = true;
@@ -92,6 +106,30 @@ export async function codexRelay(options: CodexRelayOptions) {
   let initialising: Promise<CodexObject> | undefined;
   let next = 0;
   let stopped = false;
+
+  const interrupts = new Map<string, {
+    turn: string;
+    answer: Promise<number>;
+    finish: (status: number) => void;
+  }>();
+
+  const approvals = codexApprovals(
+    (raw) => backend.send(raw),
+    (sessionId, approval, stdinDenial) => {
+      try {
+        appendFileSync(
+          join(options.directory, `${sessionId}.approvals.jsonl`),
+          `${JSON.stringify({ sessionId, approval, stdinDenial })}\n`,
+          { mode: 0o600 }
+        );
+      } catch (error) {
+        console.error(`dispatch codex: could not record a native approval: ${String(error)}`);
+      }
+    }
+  );
+  const acceptsApprovals = (id: string): boolean =>
+    threads.get(id)?.attached === true && threads.get(id)?.admitted === true &&
+    !reloading.has(id) && !refused.has(id) && !stopped;
 
   const request = (method: string, params?: CodexObject): Promise<CodexObject> => {
     if (stopped) return Promise.reject(dead);
@@ -116,6 +154,45 @@ export async function codexRelay(options: CodexRelayOptions) {
     if (packet.error !== undefined)
       throw new Error(String(codexObject(packet.error)?.message ?? method));
     return codexObject(packet.result) ?? {};
+  };
+
+  const settleCommands = async (
+    threadId: string,
+    commands: ReadonlyMap<string, string>,
+    current: () => boolean
+  ): Promise<number> => {
+    if (commands.size === 0) return 204;
+    const running = async () => {
+      const remaining = new Set<string>();
+      const cursors = new Set<string>();
+      let cursor: string | undefined;
+      do {
+        if (!current()) throw dead;
+        const page = await call("thread/backgroundTerminals/list", { threadId, cursor });
+        if (!Array.isArray(page.data)) throw new Error("Codex did not list terminals");
+        for (const row of page.data) {
+          const terminal = codexObject(row);
+          if (typeof terminal?.processId !== "string") throw new Error("Missing terminal ID");
+          if (!commands.has(terminal.processId)) continue;
+          if (commands.get(terminal.processId) !== terminal.itemId)
+            throw new Error("Codex terminal changed owners");
+          remaining.add(terminal.processId);
+        }
+        if (page.nextCursor == null) break;
+        if (typeof page.nextCursor !== "string" || cursors.has(page.nextCursor))
+          throw new Error("Invalid Codex terminal cursor");
+        cursor = page.nextCursor;
+        cursors.add(cursor);
+      } while (cursor);
+      return remaining;
+    };
+    const active = await running();
+    for (const processId of active) {
+      if (!current()) return 503;
+      const result = await call("thread/backgroundTerminals/terminate", { threadId, processId });
+      if (typeof result.terminated !== "boolean") return 503;
+    }
+    return active.size === 0 || (await running()).size === 0 ? 204 : 503;
   };
 
   const deny = (thread: string): void => {
@@ -184,6 +261,21 @@ export async function codexRelay(options: CodexRelayOptions) {
         const index = entries.indexOf(entry);
         if (index >= 0) entries.splice(index, 1);
         if (!entry.reported) entry.finish(new Response(String(error), { status: 503 }));
+        return;
+      }
+      // Codex pauses its queue on interrupt. Only a fresh Send after a
+      // confirmed Stop can start its own submission from that paused queue.
+      const canStart = () => entry.afterStop !== undefined && entry.afterStop === thread.stoppedTurn &&
+        threads.get(id) === thread && acceptsApprovals(id) && thread.status === "idle" &&
+        entries[0] === entry;
+      if (canStart()) {
+        const listed = await call("thread/queue/list", { threadId: id });
+        const only = Array.isArray(listed.data) && listed.data.length === 1
+          ? codexObject(listed.data[0]) : undefined;
+        if (canStart() && listed.nextCursor === null && only?.id === entry.submission &&
+            only?.clientUserMessageId === entry.messageId) {
+          await call("thread/queue/start", { threadId: id, queuedSubmissionId: entry.submission });
+        }
       }
     })()
       .catch(() => undefined)
@@ -220,6 +312,7 @@ export async function codexRelay(options: CodexRelayOptions) {
     threads.set(id, {
       cwd,
       admitted: allowed,
+      foreground: new Map(),
       status: typeof status === "string" ? status : "unknown",
       attached: true,
     });
@@ -251,6 +344,12 @@ export async function codexRelay(options: CodexRelayOptions) {
     if (thread === undefined) return;
     if (packet.method === "item/started") {
       const item = codexObject(params?.item);
+      if (item?.type === "commandExecution" && item.source === "unifiedExecStartup" &&
+          item.status === "inProgress" && typeof item.id === "string" &&
+          typeof item.processId === "string" && typeof params?.turnId === "string" &&
+          params.turnId === approvals.activeTurn(id)) {
+        thread.foreground.set(item.processId, item.id);
+      }
       if (item?.type === "subAgentActivity" && item.kind === "started") {
         reportThread({ id: item.agentThreadId }, thread.admitted && !refused.has(id), thread.cwd);
       }
@@ -261,12 +360,33 @@ export async function codexRelay(options: CodexRelayOptions) {
       thread.status = "notLoaded";
       thread.attached = false;
     } else if (packet.method === "turn/started") {
+      delete thread.stoppedTurn;
+      const previous = interrupts.get(id);
+      const turnId = codexObject(params?.turn)?.id;
+      if (previous && previous.turn !== turnId) previous.finish(503);
+      if (approvals.activeTurn(id) !== turnId) thread.foreground.clear();
       thread.status = "active";
+    } else if (packet.method === "turn/completed") {
+      const turn = codexObject(params?.turn);
+      const stop = interrupts.get(id);
+      if (stop && turn?.id === stop.turn && approvals.activeTurn(id) === stop.turn) {
+        if (turn.status !== "interrupted") stop.finish(409);
+        else {
+          const current = () => interrupts.get(id) === stop && threads.get(id) === thread &&
+            acceptsApprovals(id);
+          void settleCommands(id, new Map(thread.foreground), current)
+            .then(stop.finish, () => stop.finish(503));
+        }
+      }
+      if (turn?.id === approvals.activeTurn(id)) thread.foreground.clear();
     } else if (packet.method === "item/completed") {
       const item = codexObject(params?.item);
+      if (item?.type === "commandExecution" && params?.turnId === approvals.activeTurn(id) &&
+          typeof item.processId === "string" && thread.foreground.get(item.processId) === item.id)
+        thread.foreground.delete(item.processId);
       if (item?.type === "userMessage") {
         const entries = messages.get(id) ?? [];
-        const index = entries.findIndex(({ messageId }) => messageId === item.id);
+        const index = entries.findIndex(({ messageId }) => messageId === item.clientId);
         if (index !== -1) entries.splice(index, 1);
       }
     }
@@ -276,6 +396,8 @@ export async function codexRelay(options: CodexRelayOptions) {
   const disconnect = (): void => {
     if (stopped) return;
     stopped = true;
+    for (const stop of interrupts.values()) stop.finish(503);
+    approvals.disconnect();
     opened.reject(dead);
     for (const entry of pending.values()) {
       clearTimeout(entry.timeout);
@@ -306,6 +428,8 @@ export async function codexRelay(options: CodexRelayOptions) {
         return;
       }
       notify(packet);
+      const thread = codexObject(packet.params)?.threadId;
+      approvals.observe(packet, typeof thread === "string" && acceptsApprovals(thread));
       terminal?.send(String(data));
     } catch {
       disconnect();
@@ -420,16 +544,91 @@ export async function codexRelay(options: CodexRelayOptions) {
     async fetch(req, server) {
       const path = new URL(req.url).pathname;
       if (path === "/" && terminal === undefined && server.upgrade(req)) return undefined;
-      if (req.method !== "POST" || !["/queue", "/side-question", "/inbox"].includes(path))
+      if (req.method !== "POST" || !["/queue", "/side-question", "/inbox", "/approval"].includes(path))
         return new Response(null, { status: 404 });
       server.timeout(req, 0);
       const body = codexObject(await req.json().catch(() => null));
       const id = body?.thread;
+      // Lineage belongs to the app server. It can be proven during resume
+      // while no thread is admitted yet. This operation publishes no inbox.
+      if (path === "/inbox" && body?.standbyPid !== undefined) {
+        const pid = body.standbyPid;
+        const parent = options.appServer();
+        if (stopped || !parent || typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 1)
+          return new Response(null, { status: 409 });
+        if ((id !== undefined || body.directory !== undefined) &&
+            (typeof id !== "string" || !CODEX_THREAD_ID.test(id) ||
+             body.directory !== join(options.pluginData, "codex-inbox", id)))
+          return new Response(null, { status: 409 });
+        const identity = await codexStandbyIdentity(parent, pid, options.pluginData, standbys);
+        if (!identity) return new Response(null, { status: 409 });
+        standbys.set(pid, identity);
+        return new Response(null, { status: 204 });
+      }
       if (typeof id !== "string" || !CODEX_THREAD_ID.test(id) || stopped)
         return new Response(CODEX_REFUSAL, { status: 409 });
       const thread = threads.get(id);
       if (thread?.admitted !== true || refused.has(id))
         return new Response(CODEX_REFUSAL, { status: 409 });
+      if (path === "/approval") {
+        const appServer = options.appServer();
+        const pid = body?.pid;
+        const nonce = body?.nonce;
+        if (!appServer || !acceptsApprovals(id) || typeof pid !== "number" ||
+            !Number.isSafeInteger(pid) || pid <= 1 || typeof nonce !== "string" ||
+            !/^[a-f0-9]{24}$/.test(nonce)) return new Response(null, { status: 409 });
+        const unix = join(options.directory, `r-${nonce}`);
+        const inbox = inboxes.get(id);
+        if (!inbox) return new Response(null, { status: 409 });
+        const owner = await codexControlOwner(appServer, pid, unix, inbox, standbys.get(pid));
+        // Older plugins translate 409 into "nothing to stop", even during a
+        // live turn. A standby that never registered has no control rights.
+        if (!owner) return new Response(null, { status: owner === null ? 403 : 409 });
+        let control: CodexObject | undefined;
+        try {
+          const result = await fetch("http://localhost/decision", {
+            unix,
+            redirect: "error",
+            signal: AbortSignal.timeout(AGENT_STREAM_INTERRUPT_ANSWER_MS),
+          });
+          if (result.ok) control = codexObject(await result.json());
+        } catch {
+          return new Response(null, { status: 503 });
+        }
+        if (!control || control.sessionId !== id ||
+            await codexControlOwner(appServer, pid, unix, inbox, standbys.get(pid)) !== owner ||
+            !acceptsApprovals(id) || inboxes.get(id) !== inbox)
+          return new Response(null, { status: 409 });
+        if (control.type === "interrupt") {
+          const stop = parseAgentStreamInterrupt(control);
+          if (!stop) return new Response(null, { status: 409 });
+          const pending = interrupts.get(id);
+          if (pending) {
+            return new Response(null, {
+              status: pending.turn === stop.turnId ? await pending.answer : 409,
+            });
+          }
+          if (approvals.activeTurn(id) !== stop.turnId) return new Response(null, { status: 409 });
+          const answered = Promise.withResolvers<number>();
+          const finish = (status: number) => {
+            if (interrupts.get(id)?.finish !== finish) return;
+            if (status === 204) thread.stoppedTurn = stop.turnId;
+            interrupts.delete(id);
+            clearTimeout(timer);
+            answered.resolve(status);
+          };
+          const timer = setTimeout(() => finish(503), AGENT_STREAM_INTERRUPT_ANSWER_MS);
+          interrupts.set(id, { turn: stop.turnId, answer: answered.promise, finish });
+          // The RPC result only acknowledges the request. Wait for Codex's
+          // interrupted completion on this connection before saying it stopped.
+          void call("turn/interrupt", { threadId: id, turnId: stop.turnId }).catch(() => finish(503));
+          return new Response(null, { status: await answered.promise });
+        }
+        const decision = parseAgentStreamApprovalDecision(control, id);
+        if (decision === null || approvals.browser(id, decision) !== "submitted")
+          return new Response(null, { status: 409 });
+        return new Response(null, { status: 204 });
+      }
       if (path === "/inbox") {
         const directory = body?.directory;
         if (
@@ -440,13 +639,17 @@ export async function codexRelay(options: CodexRelayOptions) {
         ) {
           return new Response(null, { status: 400 });
         }
+        if (directory !== join(options.pluginData, "codex-inbox", id)) {
+          return new Response(null, { status: 409 });
+        }
         inboxes.set(id, directory);
         return new Response(null, { status: 204 });
       }
       if (path === "/side-question") {
         if (
           !reloading.has(id) &&
-          (await codexConfigurationAdmitted(call, thread.cwd, options.catalog))
+          (await codexConfigurationAdmitted(call, thread.cwd, options.catalog)) &&
+          threads.get(id) === thread && !reloading.has(id) && !refused.has(id) && !stopped
         ) {
           return new Response(null, { status: 204 });
         }
@@ -464,6 +667,7 @@ export async function codexRelay(options: CodexRelayOptions) {
       const entry: HeldMessage = {
         text: body.text,
         messageId: body.messageId,
+        afterStop: thread.stoppedTurn,
         finish: result.resolve,
         reported: false,
       };
@@ -490,7 +694,7 @@ export async function codexRelay(options: CodexRelayOptions) {
         if (packet === undefined) return;
         const { method, id } = packet;
         if (typeof method !== "string") {
-          if (id !== undefined) backend.send(String(raw));
+          if (id !== undefined) approvals.terminal(packet);
           return;
         }
         const accountChange =

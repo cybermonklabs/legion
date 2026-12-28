@@ -48,12 +48,14 @@ var (
 )
 
 type event struct {
-	daemon     []byte
-	delivery   *delivery
-	stop       *stopRequest
-	turnWatch  *inboxWatch
-	inputWatch *inboxWatch
-	unwatch    *inboxWatch
+	daemon        []byte
+	delivery      *delivery
+	stop          *stopRequest
+	turnWatch     *inboxWatch
+	approvalWatch *inboxWatch
+	approval      *approvalEvent
+	inputWatch    *inboxWatch
+	unwatch       *inboxWatch
 }
 
 type delivery struct {
@@ -97,6 +99,7 @@ type bridge struct {
 	pendingStop     *turnStop
 	interrupts      uint64
 	turnWatches     watchSet
+	approvals       approvalSession
 	inputs          inputWatches
 	reports         *turnReports
 	promptRun       string
@@ -136,6 +139,10 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 
 	cmd := exec.Command(cfg.Argv[0], cfg.Argv[1:]...)
 	cmd.Env = append(slices.Clone(cfg.Env), InboxVariable+"="+inbox.path, InboxStopVariable+"="+inbox.path)
+	if entry := approvalEntry(cfg.Argv); entry != "" {
+		b.approvals.peer.entry = entry
+		cmd.Env = append(cmd.Env, inboxApprovalVariable+"="+inbox.path)
+	}
 	cmd.Stderr = logOut
 	setParentDeathSignal(cmd)
 	stdin, err := cmd.StdinPipe()
@@ -159,6 +166,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 		return 1, fmt.Errorf("start %s: %w", cfg.Argv[0], err)
 	}
 	_ = childStdout.Close()
+	b.approvals.peer.parent = cmd.Process.Pid
 	b.log.Printf("started %s (pid %d) for session %s", cfg.Argv[0], cmd.Process.Pid, cfg.SessionID)
 	b.toClaude = newOutput("Claude Code", stdin, stop, b.log)
 	stalled := make(chan struct{})
@@ -203,6 +211,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 			claudeDone = true
 		}
 		if claudeDone {
+			b.finishApprovals(resultLine{})
 			answerAll(b.taking, errClaudeExited)
 			answerAll(b.queue, errClaudeExited)
 			b.taking, b.queue = nil, nil
@@ -260,6 +269,8 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 			b.fromClaude(line)
 		case <-b.stopBound():
 			b.answerStop("not_taken", nil, nil)
+		case <-b.approvals.expires:
+			b.revokeSurface()
 		case <-initialize:
 			b.initializeBound = nil
 			b.log.Printf("no response to initialize within %v; releasing held input", initializeTimeout)
@@ -292,13 +303,19 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 				b.openTurnWatch(ev.turnWatch)
 			case ev.inputWatch != nil:
 				b.openInputWatch(ev.inputWatch)
+			case ev.approvalWatch != nil:
+				b.openApprovalWatch(ev.approvalWatch)
+			case ev.approval != nil:
+				b.approvalControl(ev.approval.watch, ev.approval.command)
 			case ev.unwatch != nil:
 				b.closeWatch(ev.unwatch)
 			}
 		case <-done:
 			done, stopping = nil, true
+			b.revokeSurface()
 		case <-inputGone:
 			inputGone, stopping = nil, true
+			b.revokeSurface()
 			b.toClaude.close(func() { _ = stdin.Close() })
 		case <-claudeExit:
 			claudeExit, b.claudeExited = nil, true
@@ -489,6 +506,10 @@ func (b *bridge) fromClaude(line []byte) {
 		NumTurns         json.RawMessage `json:"num_turns"`
 		ParentToolUseID  string          `json:"parent_tool_use_id"`
 		RequestID        string          `json:"request_id"`
+		Request          json.RawMessage `json:"request"`
+		SessionID        string          `json:"session_id"`
+		ToolResultMeta   json.RawMessage `json:"tool_result_meta"`
+		Denials          json.RawMessage `json:"permission_denials"`
 		IsError          bool            `json:"is_error"`
 		Errors           []string        `json:"errors"`
 		CommandUUID      string          `json:"command_uuid"`
@@ -511,6 +532,8 @@ func (b *bridge) fromClaude(line []byte) {
 	case "user":
 		if head.IsReplay {
 			b.echoed(decoded[string](head.UUID))
+		} else if head.SessionID == "" || head.SessionID == b.cfg.SessionID {
+			b.approvalResults(head.Message, head.ToolResultMeta)
 		}
 	case "system":
 		if head.Subtype == "init" {
@@ -519,9 +542,13 @@ func (b *bridge) fromClaude(line []byte) {
 	case "command_lifecycle":
 		b.commandLifecycle(head.CommandUUID, head.State)
 	case "control_request":
-		b.log.Printf("refusing Claude Code's control request %s: the bridge serves none", head.RequestID)
-		b.writeClaude(map[string]any{"type": "control_response", "response": map[string]string{
-			"subtype": "error", "request_id": head.RequestID, "error": "the Legion Claude Code bridge serves no control request"}})
+		if head.SessionID != "" && head.SessionID != b.cfg.SessionID || !b.requestApproval(head.RequestID, head.Request) {
+			b.refuseControl(head.RequestID)
+		}
+	case "control_cancel_request":
+		if head.SessionID == "" || head.SessionID == b.cfg.SessionID {
+			b.settleApproval(head.RequestID, "cancelled", "")
+		}
 	case "control_response":
 		b.controlResponse(head.Response.RequestID, head.Response.Subtype)
 	case "result":
@@ -534,6 +561,7 @@ func (b *bridge) fromClaude(line []byte) {
 			users:          decoded[[]string](head.UserMessageUUIDs),
 			numTurns:       decoded[int](head.NumTurns),
 			user:           decoded[string](head.UserMessageUUID),
+			denials:        head.Denials,
 		})
 	}
 }
@@ -547,6 +575,7 @@ type resultLine struct {
 	users          []string
 	user           string
 	numTurns       int
+	denials        json.RawMessage
 }
 
 func (res resultLine) takes(uuid string) bool {
@@ -744,6 +773,7 @@ func (b *bridge) showFailure(res resultLine) (failure, refusal string) {
 }
 
 func (b *bridge) finishStep(res resultLine, reported bool) {
+	b.finishApprovals(res)
 	stepped := b.stepping()
 	b.native = nativeStep{}
 	b.foreignTurn = false
@@ -803,6 +833,7 @@ func (b *bridge) finishStep(res resultLine, reported bool) {
 	}
 	b.answerStop(stopOutcome, withdrawn, nil)
 	b.turn = ""
+	b.approvals.seen, b.approvals.pending = nil, nil
 	b.publishTurn()
 	if len(b.queue) > 0 {
 		b.sendQueued()

@@ -16,6 +16,7 @@ import {
   type AgentStreamSettings,
   type AgentStreamSettingsReported,
   type AgentStreamSettingsUnreported,
+  type AgentStreamToolApproval,
   type AgentStreamTurnFrame,
   agentStreamFramesSubject,
   capAgentStreamText,
@@ -161,6 +162,7 @@ interface PageIndex {
   readonly messages: readonly unknown[];
   readonly walk: TranscriptWalk;
   readonly rows: TranscriptRows;
+  readonly results: Map<string, TranscriptRow>;
   read: number;
 }
 
@@ -272,6 +274,12 @@ export class AgentStreamPublisher {
   readonly #answerer: HistoryAnswerer;
   readonly #adapterSecret = randomBytes(32);
   readonly #history = new Map<string, RingEntry>();
+  readonly #approvals = new Map<
+    string,
+    Map<string, { callKey: string | undefined; requests: AgentStreamToolApproval[] }>
+  >();
+  #approvalSubject: string | undefined;
+  #approvalsUntil = 0;
   #historySource: AttachedHistory | undefined;
   #historyEvicted = false;
   #order = new ConversationOrder();
@@ -283,6 +291,7 @@ export class AgentStreamPublisher {
   #conversation: AgentStreamConversationFrame | undefined;
   readonly #settled = new Set<string>();
   readonly #publishedAt = new Map<string, number>();
+  readonly #latestResult = new Map<string, string>();
   readonly #resultsOutsideRing = new Set<string>();
   #seq: number;
   #cleared: ConversationCleared | undefined;
@@ -313,7 +322,23 @@ export class AgentStreamPublisher {
         ? undefined
         : frameDescriber(deps.describeTools, (locator) =>
             imageCursor(this.#adapterSecret, locator, 0)
-          )
+          ),
+      (entry, callId) => {
+        const groups = this.#approvals.get(callId);
+        if (!groups) return undefined;
+        if (entry.turnId !== undefined) return groups.get(entry.turnId)?.requests;
+        for (const group of groups.values()) {
+          if (group.callKey === entry.key) return group.requests;
+          if (groups.size === 1 && group.callKey === undefined) {
+            return group.requests;
+          }
+          if (entry.message.role === "toolResult" && group.callKey !== undefined) {
+            const call = this.#history.get(group.callKey);
+            if (call && call.at <= entry.at && groups.size === 1) return group.requests;
+          }
+        }
+        return undefined;
+      }
     );
     this.#answerer = {
       answerCursor: deps.answerCursor,
@@ -324,7 +349,12 @@ export class AgentStreamPublisher {
     };
   }
 
-  noteViewer(): void {
+  get approvalSurfaceReady(): boolean {
+    return this.watched && this.#deps.now() < this.#approvalsUntil;
+  }
+
+  noteViewer(approvals = false): void {
+    if (approvals) this.#approvalsUntil = this.#deps.now() + AGENT_STREAM_WATCH_TTL_MS;
     if (this.#pendingOrder === undefined) {
       this.#arm();
       return;
@@ -434,6 +464,9 @@ export class AgentStreamPublisher {
 
   resetConversation(): void {
     this.#forgetConversation();
+    this.#approvals.clear();
+    this.#approvalSubject = undefined;
+    this.#approvalsUntil = 0;
     this.#historySource = undefined;
     this.#historyEvicted = false;
     this.#conversation = undefined;
@@ -477,6 +510,7 @@ export class AgentStreamPublisher {
     this.#history.clear();
     this.#settled.clear();
     this.#publishedAt.clear();
+    this.#latestResult.clear();
     this.#resultsOutsideRing.clear();
     this.#order.reset();
     this.#pendingOrder = undefined;
@@ -738,6 +772,7 @@ export class AgentStreamPublisher {
     source?: "journal" | "update" | AgentStreamPosition,
     written = true
   ): boolean {
+    this.#approvalSubject = subject;
     if (this.#pageIndex !== undefined && !this.watched) this.#pageIndex = undefined;
     const kept = this.#record(subject, raw, streaming, dispatchMessageId, source, written);
     const ending = streaming ? undefined : this.#deps.failedReply?.(raw);
@@ -838,15 +873,62 @@ export class AgentStreamPublisher {
     this.#showAgain(subject, previous, position.at);
   }
 
+  setToolApproval(approval: AgentStreamToolApproval, callKey?: string): string | undefined {
+    const { id, toolCallId, turnId } = approval;
+    let groups = this.#approvals.get(toolCallId);
+    if (!groups) {
+      groups = new Map();
+      this.#approvals.set(toolCallId, groups);
+    }
+    let group = groups.get(turnId);
+    if (!group) {
+      group = { callKey, requests: [] };
+      groups.set(turnId, group);
+    }
+    const { requests } = group;
+    const index = requests.findIndex((item) => item.id === id);
+    const prior = requests[index];
+    if (prior !== undefined) {
+      if ((prior.state !== "pending" && prior.state !== "unknown") || approval.state === "pending") {
+        return group.callKey;
+      }
+      requests[index] = approval;
+    } else {
+      requests.push(approval);
+    }
+    const subject = this.#historySource?.framesSubject ?? this.#approvalSubject;
+    if (subject === undefined) return group.callKey;
+    let call: RingEntry | undefined;
+    for (const row of this.#history.values()) {
+      if (row.message.role !== "assistant" || (group.callKey && row.key !== group.callKey)) continue;
+      if (row.turnId !== undefined && row.turnId !== turnId) continue;
+      if (toolCallIds(row.message.host.content).includes(toolCallId)) call = row;
+    }
+    if (call) {
+      group.callKey = call.key;
+      this.#showAgain(subject, call);
+    }
+    const result = this.#currentResult(toolCallId);
+    if ((result && (result.turnId === turnId || (result.turnId === undefined && groups.size === 1))) ||
+      (!result && groups.size === 1 && this.#resultsOutsideRing.has(toolCallId))) {
+      this.redrawResult(subject, toolCallId);
+    }
+    return group.callKey;
+  }
+
+  #currentResult(toolCallId: string): RingEntry | undefined {
+    const key = this.#latestResult.get(toolCallId);
+    return key === undefined ? undefined : this.#history.get(key);
+  }
+
   redrawResult(subject: string, toolCallId: string): void {
-    const key = `t:${toolCallId}`;
-    const previous = this.#history.get(key);
+    const previous = this.#currentResult(toolCallId);
     if (previous !== undefined) {
       this.#showAgain(subject, previous);
       return;
     }
     const history = this.#attachedHistory(subject);
-    if (history === undefined || !this.#resultsOutsideRing.has(key)) return;
+    if (history === undefined || !this.#resultsOutsideRing.has(toolCallId)) return;
     if (!this.watched) {
       history.unwatchedThrough = ++this.#seq;
       return;
@@ -857,7 +939,7 @@ export class AgentStreamPublisher {
           frame === undefined ||
           this.#attachedHistory(subject) !== history ||
           !this.watched ||
-          this.#history.has(key)
+          this.#currentResult(toolCallId) !== undefined
         ) {
           return;
         }
@@ -894,7 +976,9 @@ export class AgentStreamPublisher {
         previous.message.role !== "assistant" ||
         previous.at > through ||
         (before !== undefined && previous.at <= before) ||
-        toolCallIds(previous.message.host.content).every((id) => this.#history.has(`t:${id}`))
+        toolCallIds(previous.message.host.content).every(
+          (id) => (this.#currentResult(id)?.at ?? -Infinity) >= previous.at
+        )
       ) {
         continue;
       }
@@ -903,7 +987,10 @@ export class AgentStreamPublisher {
   }
 
   #ringSettling(): CallSettling {
-    return { answered: (id) => this.#history.has(`t:${id}`), through: this.#turnEndedThrough };
+    return {
+      answered: (id, at) => (this.#currentResult(id)?.at ?? -Infinity) >= at,
+      through: this.#turnEndedThrough,
+    };
   }
 
   #showAgain(subject: string, previous: RingEntry, at = previous.at): void {
@@ -915,6 +1002,11 @@ export class AgentStreamPublisher {
   supersede(subject: string, key: string, superseded: string): void {
     const previous = this.#history.get(key);
     if (previous === undefined || key === superseded || !this.#history.has(superseded)) return;
+    for (const groups of this.#approvals.values()) {
+      for (const group of groups.values()) {
+        if (group.callKey === superseded) group.callKey = key;
+      }
+    }
     this.#forget(superseded);
     const entry: RingEntry = {
       ...previous,
@@ -928,6 +1020,8 @@ export class AgentStreamPublisher {
   #forget(key: string): void {
     const held = this.#history.get(key);
     if (held !== undefined) this.#pageIndex?.rows.move(key, held.at);
+    const callId = held?.message.toolCallId;
+    if (callId !== undefined && this.#latestResult.get(callId) === key) this.#latestResult.delete(callId);
     this.#history.delete(key);
     this.#settled.delete(key);
     this.#publishedAt.delete(key);
@@ -1186,7 +1280,7 @@ export class AgentStreamPublisher {
       this.#history.get(key)?.at ?? first ?? position?.at ?? order.next(message.timestamp, key);
     order.count({ at, key });
     if (first === undefined) walked.set(key, at);
-    return { at, key, raw };
+    return { at, key, raw, ...(slot.historyTie !== undefined && { historyTie: slot.historyTie }) };
   }
 
   #restoreSlots<M>(
@@ -1337,13 +1431,23 @@ export class AgentStreamPublisher {
       committed: committed || previous?.committed === true,
       dispatchMessageId: dispatchMessageId ?? previous?.dispatchMessageId,
       key,
+      ...(slot.historyTie !== undefined && { historyTie: slot.historyTie }),
       message: kept,
       seq: this.#seq,
       streaming: stillStreaming,
       written,
+      ...(previous?.turnId !== undefined
+        ? { turnId: previous.turnId }
+        : restoredAt === undefined && this.#turn?.running
+          ? { turnId: this.#turn.turnId }
+          : {}),
       ...(previous?.supersedes !== undefined && { supersedes: previous.supersedes }),
     };
     this.#history.set(key, entry);
+    if (kept.role === "toolResult" && kept.toolCallId !== undefined &&
+        (this.#currentResult(kept.toolCallId)?.at ?? -Infinity) <= at) {
+      this.#latestResult.set(kept.toolCallId, key);
+    }
     if (!stillStreaming) this.#settled.add(key);
     this.#evict();
     return { entry, moved };
@@ -1514,6 +1618,7 @@ export class AgentStreamPublisher {
         history,
         messages,
         read: 0,
+        results: new Map(),
         rows: new TranscriptRows(),
         walk: transcriptWalk(Number.POSITIVE_INFINITY, this.#order.first),
       };
@@ -1524,7 +1629,13 @@ export class AgentStreamPublisher {
       const position = index.read;
       const raw = messages[position];
       const entry = raw === undefined ? undefined : this.#placeNext(index.walk, raw, positionOf);
-      if (entry !== undefined) index.rows.add(entry.key, entry.at, position);
+      if (entry !== undefined) {
+        const row = index.rows.add(entry.key, entry.at, position, entry.historyTie);
+        if (entry.key.startsWith("t:")) {
+          const callId = entry.key.slice(entry.key.indexOf(":", 2) + 1);
+          index.results.set(callId, row);
+        }
+      }
       index.read = position + 1;
       if (!slice.spent) continue;
       await slice.next();
@@ -1547,7 +1658,8 @@ export class AgentStreamPublisher {
     );
     if (selection === undefined) return undefined;
     const settling: CallSettling = {
-      answered: (id) => this.#history.has(`t:${id}`) || index.rows.row(`t:${id}`) !== undefined,
+      answered: (id, at) =>
+        (this.#currentResult(id)?.at ?? -Infinity) >= at || (index.results.get(id)?.at ?? -Infinity) >= at,
       through: this.#turnEndedThrough,
     };
     return transcript.withMessageBodies((materialize) =>
@@ -1565,8 +1677,9 @@ export class AgentStreamPublisher {
 
   #noteOutsideRing(key: string): void {
     if (!key.startsWith("t:")) return;
-    this.#resultsOutsideRing.delete(key);
-    rememberBounded(this.#resultsOutsideRing, key, RESULTS_OUTSIDE_RING_MAX);
+    const callId = key.slice(key.indexOf(":", 2) + 1);
+    this.#resultsOutsideRing.delete(callId);
+    rememberBounded(this.#resultsOutsideRing, callId, RESULTS_OUTSIDE_RING_MAX);
   }
 
   async #transcriptFrame<M, Body>(
@@ -1602,11 +1715,12 @@ export class AgentStreamPublisher {
     transcript: AgentStreamHistoryRead<M, Body>,
     toolCallId: string
   ): Promise<AgentStreamFrame | undefined> {
-    const key = `t:${toolCallId}`;
-    if (this.#history.has(key)) return undefined;
+    if (this.#currentResult(toolCallId) !== undefined) return undefined;
     const messages = transcript.messages;
     const index = await this.#indexed(history, messages, transcript.positionOf);
-    const row = index?.rows.row(key);
+    // A live redraw can carry a later timestamp than the stored result.
+    // Restore the last journal occurrence at its own position.
+    const row = index?.results.get(toolCallId);
     const raw = row === undefined ? undefined : messages[row.position];
     if (row === undefined || raw === undefined) return undefined;
     return transcript.withMessageBodies((materialize) =>

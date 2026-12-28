@@ -734,8 +734,8 @@ export function deliveryCases(rig: Rig): Case[] {
                 changes: [
                   {
                     source: channelSource,
-                    find: "if (!codexThreadAdmitted(nearestCodexLaunch(process.env)?.launch, thread)) {",
-                    replace: "if (false) {",
+                    find: "!codexThreadAdmitted(nearestCodexLaunch(process.env)?.launch, thread)",
+                    replace: "false",
                   },
                 ],
               }
@@ -821,8 +821,13 @@ export function deliveryCases(rig: Rig): Case[] {
               changes: [
                 {
                   source: "packages/claude-envoy/hooks/codex-hook.ts",
-                  find: "if (!codexThreadAdmitted(launch, input.session_id)) {",
+                  find: "if (launch === undefined ? !codexWorkerLaunch(process.env) : !codexThreadAdmitted(launch, input.session_id)) {",
                   replace: "if (false) {",
+                },
+                {
+                  source: "packages/claude-envoy/hooks/codex-hook.ts",
+                  find: "if (launchMarker === undefined && !(await codexWorkerAdmitted(process.env, input.session_id))) return",
+                  replace: "",
                 },
               ],
             },
@@ -1456,7 +1461,12 @@ export function deliveryCases(rig: Rig): Case[] {
                 changes: [
                   {
                     source: "packages/claude-envoy/hooks/codex-tool-hook.ts",
-                    find: "if (!codexThreadAdmitted(nearestCodexLaunch(process.env)?.launch, sessionId)) return",
+                    find: "!(await codexWorkerAdmitted(process.env, sessionId))",
+                    replace: "false",
+                  },
+                  {
+                    source: "packages/claude-envoy/hooks/codex-tool-hook.ts",
+                    find: "if (launch === undefined && parent === undefined) return",
                     replace: "",
                   },
                 ],
@@ -2102,9 +2112,9 @@ export function deliveryCases(rig: Rig): Case[] {
                 },
                 {
                   source: channelSource,
-                  find: "if (!codexThreadAdmitted(launch, thread)) continue",
+                  find: "!codexThreadAdmitted(launch, thread)) continue",
                   replace:
-                    "if (standbyFor === undefined && !codexThreadAdmitted(launch, thread)) continue",
+                    "(standbyFor === undefined && !codexThreadAdmitted(launch, thread))) continue",
                 },
                 {
                   source: channelSource,

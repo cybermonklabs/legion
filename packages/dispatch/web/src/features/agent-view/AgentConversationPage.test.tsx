@@ -534,6 +534,72 @@ function withdrawnRead(id: string, body: string, sessionId = SESSION): AgentConv
   };
 }
 
+test("the tool row shows the native input and waits for the native verdict after a browser denial", async () => {
+  const user = userEvent.setup();
+  const request = {
+    id: "request",
+    turnId: "turn",
+    toolCallId: "call",
+    toolName: "Bash",
+    input: { command: "cat report" },
+    acceptsReason: true,
+    state: "pending",
+  } as const;
+  const view = renderLiveView({
+    agentState: {},
+    messages: [],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    replay: [{
+      kind: "message",
+      message: {
+        at: 10, id: "tool-row", role: "assistant", streaming: false,
+        parts: [{
+          type: "tool-call", argsText: "untrusted arguments", toolCallId: "call",
+          toolName: "Bash", kind: "execute", approvals: [request],
+        }],
+      },
+      seq: 1,
+      v: 1,
+    }],
+  });
+  act(() => {
+    view.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "sami" });
+  });
+  const answer = answerRoute<(session: string, body: unknown) => Promise<{ outcome: string }>>(
+    "POST", "/api/v1/agents/*/tool-approvals"
+  ).mockResolvedValue({ outcome: "submitted" });
+  const input = await screen.findByTestId("agent-approval-input");
+  expect(JSON.parse(input.textContent ?? "")).toEqual({ command: "cat report" });
+  await user.type(screen.getByRole("textbox", { name: /Reason for denial/ }), "Use the copy");
+  await user.click(screen.getByRole("button", { name: "Deny" }));
+  await screen.findByText(/Waiting for the tool/);
+  expect(answer.mock.calls[0]?.slice(0, 2)).toEqual([
+    SESSION,
+    { turn_id: "turn", request_id: "request", decision: "deny", reason: "Use the copy" },
+  ]);
+  expect(screen.queryByTestId("agent-approval-outcome")).toBeNull();
+  view.frame({
+    kind: "tool-result",
+    result: {
+      at: 20, toolCallId: "call", toolName: "Bash", output: "done", isError: false,
+      approvals: [{ ...request, state: "approved", decider: { kind: "terminal" } }],
+    },
+    seq: 2,
+    v: 1,
+  });
+  expect(await screen.findByTestId("agent-approval-outcome")).toHaveTextContent("Approved in the terminal");
+  expect(screen.queryByRole("button", { name: "Deny" })).toBeNull();
+
+  const interrupt = mockInterrupt().mockResolvedValue(STOPPED);
+  view.frame({ ...RUNNING_TURN, seq: 3 });
+  await user.click(await screen.findByRole("button", { name: "Stop" }));
+  await waitFor(
+    () => expect(interrupt).toHaveBeenCalledWith(SESSION, { turn_id: RUNNING_TURN.turnId }, keyedAttempt),
+    { timeout: 3000 }
+  );
+  expect(await screen.findByTestId("agent-stop-outcome")).toHaveTextContent("The turn stopped.");
+});
+
 describe("Stop", () => {
   test("1: a replay with no turn frame explains why there is no Stop", async () => {
     openStopView({ replay: [taggedTurn("history", "Earlier conversation")] });
@@ -1256,7 +1322,11 @@ describe("Stop", () => {
       act(() => stop.focus());
       await user.keyboard("{Enter}");
       await screen.findByRole("button", { name: "Stopping…" });
-      if (endsFirst) view.frame(IDLE_TURN);
+      if (endsFirst) {
+        view.frame(IDLE_TURN);
+        expect(screen.getByText("Stopping…")).toBeVisible();
+        expect(screen.queryByText("The turn stopped.")).not.toBeInTheDocument();
+      }
       await act(async () => answer.resolve(STOPPED));
       expect(await screen.findByTestId("agent-stop-outcome")).toHaveTextContent(
         "The turn stopped."
@@ -5693,7 +5763,7 @@ test("the live view connects, goes live on the session's answer, and reconnects 
   const first = sockets.latest();
   act(() => first.open());
   expect(first.subscribed("agent").view).toEqual({
-    frames: AGENT_STREAM_STATE_FRAMES,
+    frames: [...AGENT_STREAM_STATE_FRAMES, "tool-approvals"],
     kind: "agent",
     session_id: SESSION,
   });
@@ -6240,8 +6310,8 @@ test("two agent views share the tab's socket", async () => {
   const socket = sockets.latest();
   act(() => socket.open());
   expect(socket.subscribes().map((frame) => frame.view)).toEqual([
-    { frames: AGENT_STREAM_STATE_FRAMES, kind: "agent", session_id: SESSION },
-    { frames: AGENT_STREAM_STATE_FRAMES, kind: "agent", session_id: REVIEWER },
+    { frames: [...AGENT_STREAM_STATE_FRAMES, "tool-approvals"], kind: "agent", session_id: SESSION },
+    { frames: [...AGENT_STREAM_STATE_FRAMES, "tool-approvals"], kind: "agent", session_id: REVIEWER },
   ]);
   expect(agentSubscription(socket, SESSION)).not.toBe(agentSubscription(socket, REVIEWER));
 

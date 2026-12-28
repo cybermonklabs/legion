@@ -82,6 +82,13 @@ func (c *stopClock) fire(timer stopTimer) bool {
 
 func TestMain(m *testing.M) {
 	if os.Getenv(fakeClaudeEnv) == "1" {
+		if os.Getenv(approvalChildEnv) == "1" {
+			if err := approvalChild(); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			os.Exit(0)
+		}
 		os.Exit(fakeClaude())
 	}
 	os.Exit(testwait.Run(m))

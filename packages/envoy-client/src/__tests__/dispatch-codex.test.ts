@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import {
   existsSync,
   mkdtempSync,
@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ORIGINAL_THREAD, QUEUED_MESSAGE_ID } from "../../test/codex-launch-server-fixture";
+import * as processes from "../codex-dispatch";
 import { findCodexAppServer } from "../codex-dispatch";
 import { runDispatchCli } from "../dispatch-cli";
 
@@ -104,11 +105,24 @@ function eventsFrom(calls: string) {
     .map((line) => JSON.parse(line));
 }
 
+test("a transient listener lookup miss still requires a verified Codex owner", async () => {
+  const lookup = spyOn(processes, "findCodexAppServer").mockReturnValueOnce(undefined);
+  try {
+    const answer = await runFixture(["codex", "resume", ORIGINAL_THREAD], signedIn);
+    expect(answer.code, answer.output).toBe(0);
+    expect(lookup).toHaveBeenCalledTimes(2);
+    expect(eventsFrom(answer.calls)).toContainEqual({ standbyRegistration: true });
+  } finally {
+    lookup.mockRestore();
+  }
+}, 15_000);
+
 test("the relay is the only backend client and filters thread settings and account changes", async () => {
   const answer = await runFixture(["codex", "resume", ORIGINAL_THREAD], signedIn);
   expect(answer.code, answer.output).toBe(0);
   const events = eventsFrom(answer.calls);
   expect(events.filter((event) => event === "backend connection")).toHaveLength(1);
+  expect(events).toContainEqual({ standbyRegistration: true });
   expect(events.find((event) => event.terminal)).toEqual({
     terminal: ["resume", ORIGINAL_THREAD],
     hasMarker: false,
@@ -416,4 +430,19 @@ test("the relay queues a version-seven submission and takes it back before a ref
     threadId: ORIGINAL_THREAD,
     queuedSubmissionId: "submission",
   });
+}, 15_000);
+
+test("native consumption retires the submitted client ID even when the item ID differs", async () => {
+  const answer = await runFixture(["codex"], {
+    ...signedIn,
+    env: { CODEX_TEST_SCENARIO: "consumed" },
+  });
+  expect(answer.code, answer.output).toBe(0);
+  const events = eventsFrom(answer.calls);
+  const methods = events.map(({ method }) => method);
+  expect(methods).toContain("thread/queue/add");
+  expect(methods).toContain("fixture/completed");
+  expect(methods).toContain("thread/resume");
+  expect(events.find((event) => event.inbox)).toMatchObject({ stored: 204, refused: 409 });
+  expect(methods).not.toContain("thread/queue/delete");
 }, 15_000);

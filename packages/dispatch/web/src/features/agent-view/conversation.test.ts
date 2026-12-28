@@ -18,6 +18,7 @@ import stop from "../../../../../contracts/fixtures/agent-stream-stop.json";
 import {
   type AgentConversation,
   type AgentStreamContextFrame,
+  type AgentToolArtifact,
   applyFrame,
   applyFrames,
   applyRenderableFrame,
@@ -1390,6 +1391,82 @@ describe("a tool call as the thread hands it to its renderers", () => {
     }
     return undefined;
   };
+
+  test("reusing a model ID keeps earlier output off a pending call and preserves both results across pages", () => {
+    const toolCallId = "reused";
+    const old = call(1, "first", 10, { toolCallId });
+    const next = call(3, "next", 30, { toolCallId, status: "pending" });
+    const result = (seq: number, output: string) => ({
+      kind: "tool-result",
+      result: { at: seq * 10, isError: false, output, toolCallId, toolName: "read" },
+      seq,
+      v: 1,
+    });
+    const first = result(2, "first output");
+    const second = result(4, "second output");
+    const displayed = (state: Parameters<typeof toThreadMessages>[0]) =>
+      toThreadMessages(state).flatMap((message) => typeof message.content === "string" ? [] :
+        message.content.flatMap((part) => part.type === "tool-call"
+          ? [[message.id, part.toolCallId, (part.artifact as AgentToolArtifact).output]]
+          : []));
+    const pending = applyFrames(EMPTY_CONVERSATION, [old, first, next]);
+    expect(displayed(pending)).toEqual([
+      ["first", "reused", "first output"],
+      ["next", "reused", undefined],
+    ]);
+    const current = applyFrames(EMPTY_CONVERSATION, [second, next]);
+    const split = mergeHistory(mergeHistory(current, [first]), [old]);
+    for (const state of [
+      applyFrames(pending, [second]),
+      mergeReplay(EMPTY_CONVERSATION, [old, first, next, second]),
+      split,
+      applyFrames(split, [first]),
+    ]) {
+      expect(displayed(state)).toEqual([
+        ["first", "reused", "first output"],
+        ["next", "reused", "second output"],
+      ]);
+    }
+  });
+
+  test("native decisions replace pending controls only at their own call", () => {
+    const request = {
+      id: "stdin",
+      input: { chars: "yes" },
+      state: "pending",
+      toolCallId: "a-call",
+      toolName: "write_stdin",
+      turnId: "turn",
+    };
+    const before = applyFrames(EMPTY_CONVERSATION, [
+      call(1, "a", 10, { approvals: [request] }),
+      call(2, "b", 11, { approvals: [request] }),
+    ]);
+    expect(artifactOf(before, "a-call")).toMatchObject({ approvals: [request] });
+    expect(artifactOf(before, "b-call")).not.toHaveProperty("approvals");
+    const denied = { ...request, state: "denied" as const };
+    const after = applyFrames(before, [{
+      kind: "tool-result",
+      result: {
+        at: 20, isError: true, output: "not allowed", toolCallId: "a-call", toolName: "read",
+        approvals: [denied],
+      },
+      seq: 3,
+      v: 1,
+    }]);
+    expect(artifactOf(after, "a-call")).toMatchObject({ approvals: [denied] });
+    const unrelated = applyFrames(before, [{
+      kind: "tool-result",
+      result: {
+        at: 20, isError: true, output: "other turn", toolCallId: "a-call", toolName: "read",
+        approvals: [{ ...denied, turnId: "other" }],
+      },
+      seq: 3,
+      v: 1,
+    }]);
+    expect(artifactOf(unrelated, "a-call")).toMatchObject({ approvals: [request] });
+    expect(artifactOf(unrelated, "a-call")).not.toHaveProperty("output");
+  });
 
   test("its args are one frozen empty object, and its artifact holds the part's and the result's fields", () => {
     const view = { kind: "read", path: "a.txt" } as const;

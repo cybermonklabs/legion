@@ -566,6 +566,18 @@ export function interruptRequest(
   );
 }
 
+export function toolApprovalRequest(
+  sessionID: string,
+  input: Body<"/api/v1/agents/{session_id}/tool-approvals", "post">
+) {
+  return writeRequest(
+    "post",
+    "/api/v1/agents/{session_id}/tool-approvals",
+    { session_id: sessionID },
+    input
+  );
+}
+
 export function answerAskRequest(id: string, input: Body<"/api/v1/asks/{id}/answer", "post">) {
   return writeRequest("post", "/api/v1/asks/{id}/answer", { id }, input);
 }

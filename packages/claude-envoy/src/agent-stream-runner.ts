@@ -1,4 +1,5 @@
 import {
+  AGENT_STREAM_HISTORY_PROBE,
   AGENT_STREAM_LIMITS,
   AGENT_STREAM_PROTOCOL,
   AGENT_STREAM_WATCH_INTERVAL_MS,
@@ -6,6 +7,7 @@ import {
   type AgentStreamControlMessage,
   type AgentStreamInterrupt,
   type AgentStreamInterruptAnswer,
+  type AgentStreamToolApproval,
   agentStreamFramesSubject,
   parseAgentStreamInterruptAnswer,
 } from "@legion/contracts"
@@ -20,6 +22,12 @@ import {
   isEngineAttachment,
 } from "./agent-stream-claude"
 import type { ChannelConnection } from "./channel-topics"
+import {
+  type BridgeApprovals,
+  bridgeApprovals,
+  type ClaudeToolApprovals,
+  claudeApprovalJournal,
+} from "./claude-bridge-approvals"
 import {
   AGENT_STREAM_HELD_ROW_MS,
   AGENT_STREAM_SEEN_ROWS_MAX,
@@ -78,6 +86,8 @@ export interface AgentStreamOptions {
   readonly isPane?: boolean
   readonly paneCards?: Pick<PaneCardInbox, "take" | "senderOf" | "reported">
   readonly turnStop?: ClaudeStop
+  readonly bridgeApprovalSocket?: string
+  readonly toolApprovals?: ClaudeToolApprovals
   readonly now?: () => number
   readonly heldRowMs?: number
   readonly warn: (text: string) => void
@@ -90,6 +100,7 @@ export interface AgentStreamOptions {
 
 export interface AgentStreamRunner {
   readonly stop: () => void
+  readonly disconnected: () => void
   readonly refresh: () => void
   readonly pickedEffort: (effort: ModEffort) => void
   readonly useConnection: (connection: ChannelConnection) => void
@@ -126,6 +137,10 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
   let turn: BridgeTurn | undefined
   let lastTurnId: string | undefined
   let discardedTurnId: string | undefined
+  let bridge: BridgeApprovals | undefined
+  let approvals: ClaudeToolApprovals | undefined
+  let unwatchApprovals: (() => void) | undefined
+  let approvalHistory: Promise<void> | undefined
   const seenRows = new Set<string>()
 
   const readTwice = (uuid: string): boolean => {
@@ -144,10 +159,19 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     warn,
     answer: answerControl,
     history: async (request, forSession) => {
+      if (request.before !== AGENT_STREAM_HISTORY_PROBE && approvalHistory !== undefined) {
+        await approvalHistory
+      }
       const page = await publisher.answerHistory(forSession, request.before)
       return page === undefined ? undefined : JSON.stringify(page)
     },
     interrupt: answerInterrupt,
+    approval: async (decision) => {
+      if (control.stopped || connection.isClosed() || !publisher.approvalSurfaceReady) {
+        return "unavailable"
+      }
+      return approvals === undefined ? "unavailable" : approvals.decide(decision)
+    },
   })
   const publisher: AgentStreamPublisher = new AgentStreamPublisher({
     answerCursor: async (sessionID, body) => records?.answerCursor(sessionID, body),
@@ -229,7 +253,44 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     )
   }
 
+  function watchApprovalConnection(on: ChannelConnection): void {
+    if (bridge === undefined) return
+    const closed = (): void => {
+      if (connection === on) bridge?.surface(false)
+    }
+    void on.closed().then(closed, closed)
+  }
+
+  function attachApprovals(): void {
+    unwatchApprovals?.()
+    unwatchApprovals = undefined
+    approvals = undefined
+    bridge = undefined
+    approvalHistory = undefined
+    if (options.liveView === false || runtimeSession === undefined) return
+    const nativeSession = runtimeSession
+    const report = (approval: AgentStreamToolApproval): void => {
+      if (!control.stopped && nativeSession === runtimeSession) publisher.setToolApproval(approval)
+    }
+    const journal =
+      options.transcript === undefined
+        ? undefined
+        : claudeApprovalJournal(options.transcript.configDir, nativeSession, report, warn)
+    approvalHistory = journal?.ready
+    if (options.bridgeApprovalSocket !== undefined) {
+      bridge = bridgeApprovals(options.bridgeApprovalSocket, nativeSession, warn)
+      watchApprovalConnection(connection)
+    }
+    approvals = bridge ?? options.toolApprovals
+    const savedByBridge = bridge !== undefined
+    unwatchApprovals = approvals?.watch((approval) => {
+      if (journal === undefined) report(approval)
+      else journal.receive(approval, savedByBridge)
+    })
+  }
+
   function attachTranscript(changed = false): void {
+    attachApprovals()
     restoredKeys = undefined
     restoring = undefined
     nativeTranscript = undefined
@@ -265,6 +326,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     const done: Promise<void> = reader
       .read()
       .then(async (read) => {
+        if (approvalHistory !== undefined) await approvalHistory
         if (read === undefined || !current()) return
         const priorTo = placement.restoreCut(read)
         const applied = await publisher.restoreHistory(read, priorTo, current)
@@ -583,7 +645,8 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       wantsReplay && arming
         ? JSON.stringify(publisher.replay(forSession, request.frames))
         : undefined
-    publisher.noteViewer()
+    publisher.noteViewer(request.approvals === true)
+    if (request.approvals === true) bridge?.surface(publisher.approvalSurfaceReady)
     viewerAttached = true
     const reader = nativeTranscript
     const attempt = restoreTranscript()
@@ -727,15 +790,21 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       stream.pickedEffort(effort)
       publishSettings()
     },
+    disconnected(): void {
+      bridge?.surface(false)
+    },
     stop(): void {
       control.stop()
+      unwatchApprovals?.()
       stopTranscript()
       unwatchTurn?.()
     },
     useConnection(next: ChannelConnection): void {
       reannounce = true
       if (connection !== next) {
+        bridge?.surface(false)
         connection = next
+        watchApprovalConnection(next)
         restoring = undefined
       }
       control.useConnection(next)

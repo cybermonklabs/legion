@@ -6,6 +6,8 @@ A thread with a transcript registers when its trusted session-start hook runs an
 Messages routed to it through Dispatch arrive in its conversation.
 It ships the Dispatch skills.
 
+In a Legion worker, the daemon starts the app server instead. Its startup hook can record a rollout before the daemon finishes registering the thread. The worker must present the broker's current thread and generation binding before the parent can register, receive a message or call a tool. A plain `codex` process has neither this binding nor an admitted `dispatch codex` launch.
+
 The tool runs only the explicitly allowed Dispatch subcommands, as the thread Codex names in `_meta.threadId`.
 Envoy tools also require `_meta.threadId`.
 Unknown commands, `codex`, `proxy`, `login`, `api --method` and `result --project` are refused before a child starts.
@@ -32,6 +34,12 @@ The Dispatch tool works before hook trust in an admitted thread.
 Codex asks again for each new plugin version.
 An already running plugin server retains its tools when Codex replaces its installed files, and the new hooks run after you restart and trust them.
 
+The local relay checks the elected owner before requesting a decision and again before forwarding it to Codex. The launcher selects the `codex-envoy-legion-plugins` data directory in its Codex home. A sibling cannot substitute another plugin's inbox and elect itself there.
+
+The launcher records whether its relay supports standby registration. When it does, a standby must register before it can take ownership, even during a resume. The relay checks its process, parent and channel bundle while the parent is alive. This lets the same process continue from its retained copy when Codex removes the installed version. A retiring standby must still hold the election to register a successor. Each thread still needs admission before it can receive a decision.
+
+An older launcher can still deliver messages to an admitted thread after a standby takes over. If either the launcher or the plugin lacks standby registration, use the terminal for approvals and interruptions after takeover. Update both and restart the session to use those controls in Dispatch.
+
 ```bash
 codex plugin marketplace add cybermonklabs/legion
 codex plugin add codex-envoy@legion-plugins
@@ -50,11 +58,12 @@ npx --package @sjawhar/codex-envoy dispatch login --device --person <address>
 The SessionStart answers hook leaves messages marked `targeted: true` out of its reference list
 until this session has taken them, including on resume before their frames arrive.
 During a turn, the PostToolUse hook takes a staged message only in an admitted thread and records the take after its output flushes to Codex.
+A sub-agent's PostToolUse carries its own `agent_id` alongside the root's `session_id` and takes nothing from the root's inbox.
 The relay holds other messages until the thread is loaded, idle and admitted, then submits them over its connection to the session's app server.
 It takes untaken submissions back before a cold resume or fork.
 If the thread is refused, the relay holds its messages and removes staged messages from the hook's inbox.
 The app server's private SQLite directory keeps its pending messages out of a plain Codex resume.
-The plugin records a queue take from the transcript using the submission's version-7 UUID, so two messages with the same words retain distinct receipts.
+The plugin matches the native `userMessage.clientId` to the client ID it submitted, never to the item's own ID or the line's words. An older digest-indexed record counts only if it carries that exact client ID; a timestamp or byte offset is not a receipt.
 The inbox's `taken/` rename is only a reservation.
 Before each queue, the server gives the line a version-7 client id of its own and keeps the fitted text, with the message's take and its original recipient, under that id in the thread's inbox, `codex-inbox/<encoded-thread>/sent/<client id>.json`.
 A row of the same words typed at the terminal, or queued by hand with `codex queue`, takes nothing.

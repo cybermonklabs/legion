@@ -55,6 +55,8 @@ The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so
   A publisher caps a diff only through `capAgentStreamDiff`, and leaves a subagent out only as `agentStreamSubagentToEvict` picks it (`capAgentStreamSubagents`), so every runtime leaves out the same lines and the same children.
   The roster of a session's subagents, and every state of its work, is pi-shared's (`AgentWork`); contracts holds only the caps and the eviction rule every runtime shares.
 
+- Approval controls belong to an individual native request. A viewer advertises them in the optional `frames` list so an older relay ignores the capability. A control receipt confirms submission at most. The host reports the native outcome on the call and result, including in replay and history.
+
 - A role's claim token comes only from `roleToken` (`src/legion-roles.ts`), which matches the daemon's `claim.NewToken` byte for byte.
 
 ## Import rules

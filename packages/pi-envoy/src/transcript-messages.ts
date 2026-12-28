@@ -590,6 +590,22 @@ function customEventOrigin(message: Record<string, unknown>): string | undefined
 function customMessageContent(message: Record<string, unknown>): ConversationContent {
   const { customType } = message;
   if (customType === SYSTEM_PROMPT_CHANGE) return "The system prompt changed.";
+  // Goal runtime prompts are private instructions, not the person's command.
+  // Keep the event in transcript order without echoing the steering text.
+  if (
+    message.display === false &&
+    (customType === "goal-continuation" || customType === "goal-mode-context")
+  ) {
+    const first = Array.isArray(message.content) ? fields(message.content[0])?.text : message.content;
+    if (typeof first === "string") {
+      if (customType === "goal-continuation" && first.startsWith("<!-- Hidden continuation steer.")) {
+        return "Continuing the active goal.";
+      }
+      if (customType === "goal-mode-context" && first.startsWith("<goal_context>")) {
+        return "Goal mode is active.";
+      }
+    }
+  }
   if (customType === "additional-tools") {
     const tools = fields(message.details)?.tools;
     if (!Array.isArray(tools)) return undefined;

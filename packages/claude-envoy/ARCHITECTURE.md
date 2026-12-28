@@ -104,7 +104,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 
 - The MCP server serves no Dispatch tool: the model reaches Dispatch only through the `dispatch` command, built from the same `@legion/envoy-client` CLI as pi-envoy's.
 
-- No permission relay: no reply path here authenticates its sender, so one would let an unauthenticated Envoy payload approve tool use.
+- A chat reply can never decide a tool request. Only Dispatch publishes on the session's control subject. The handler requires the session, turn and request to match the waiting native prompt. A submitted decision does not establish the runtime's outcome.
 
 - `.omp-plugin/plugin.json` declares an empty `mcpServers`, so Oh My Pi starts no server from this plugin: the server needs Claude Code's session identity, and Oh My Pi gets Envoy from pi-envoy.
 

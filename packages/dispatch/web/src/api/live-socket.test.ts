@@ -145,7 +145,7 @@ function merged(sub: string, seq = "41"): DeliveryLiveDelta {
 const SESSION_A = "11111111-1111-4111-8111-111111111111";
 const SESSION_B = "22222222-2222-4222-8222-222222222222";
 const subscribedAgentView = (session_id: string) => ({
-  frames: AGENT_STREAM_STATE_FRAMES,
+  frames: [...AGENT_STREAM_STATE_FRAMES, "tool-approvals"],
   kind: "agent" as const,
   session_id,
 });

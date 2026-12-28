@@ -119,7 +119,7 @@ for await (const line of input) {
     )
     await expect(
       askSideQuestion(
-        { executable: codex, codexHome: root, env: { PATH: process.env.PATH } },
+        { executable: codex, codexHome: root, env: { PATH: process.env["PATH"] } },
         "thread-1",
         "which?",
         async () => join(root, "models.json"),

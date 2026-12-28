@@ -819,11 +819,11 @@ func (s *failingSource) Subscribe(sessionID string, deliver func(agentstream.Fra
 	return s.Memory.Subscribe(sessionID, deliver)
 }
 
-func (s *failingSource) Watch(sessionID string) error {
+func (s *failingSource) Watch(sessionID string, approvals bool) error {
 	if s.watch != nil {
 		return s.watch
 	}
-	return s.Memory.Watch(sessionID)
+	return s.Memory.Watch(sessionID, approvals)
 }
 
 func TestAnAgentViewWhoseRelayFailsEndsAsDropped(t *testing.T) {

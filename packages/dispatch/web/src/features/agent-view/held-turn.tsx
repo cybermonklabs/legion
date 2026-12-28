@@ -74,6 +74,7 @@ function heldParts(
 }
 
 function heldSessionPart(
+  turn: string,
   part: Content[number],
   width: number | null,
   names: ReferenceNameLookup | undefined,
@@ -86,7 +87,7 @@ function heldSessionPart(
     case "reasoning":
       return heldReasoning(drawn.text, width, names);
     case "tool-call":
-      return heldCall(drawn, runs);
+      return heldCall(turn, drawn, runs);
     default:
       return null;
   }
@@ -175,7 +176,7 @@ function HeldAssistantTurn({ box, turn }: { box: HeldBox; turn: string }): React
   const running = useAuiState((state) => state.message.status?.type === "running");
   const names = useCachedReferenceNames(!running);
   const runs = useHeldRuns();
-  const held = heldParts(content, (part) => heldSessionPart(part, width, names, runs));
+  const held = heldParts(content, (part) => heldSessionPart(turn, part, width, names, runs));
   const modelLine = model !== undefined && !continued ? XS_LINE_PX : 0;
   return (
     <AssistantFrame

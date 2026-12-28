@@ -426,6 +426,7 @@ export interface ChannelSessionOptions {
   readonly followSession?: () => Promise<void>
   readonly reportOutagesTo?: (outage: RelayOutage) => void
   readonly adopted?: (previous: string, next: string) => void
+  readonly disconnected?: () => void
   readonly reopen?: ReopenConnection
   readonly startSignal?: AbortSignal
   readonly userAgent?: string
@@ -2238,6 +2239,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     void (async () => {
       try {
         for await (const status of watched.status()) {
+          if (status.type === "disconnect" && watched === connection) options.disconnected?.()
           if (status.type !== "reconnect") continue
           renewRelayEpoch()
         }
@@ -2601,6 +2603,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
   const stateDirectory = pluginStateDirectory()
   const inboxSocket = configuredValue(process.env[INBOX_VARIABLE])
   const stopSocket = process.env[INBOX_STOP_VARIABLE]
+  const approvalSocket = process.env["LEGION_CLAUDE_INBOX_APPROVALS"]
   const bundlePath = process.argv[1] ?? ""
   const inbox = inboxSocket === undefined ? undefined : createInboxNotifier(inboxSocket)
   const claudeRuntimeId = claudeSessionId({
@@ -2898,6 +2901,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
         ...(dialled.reportOutagesTo === undefined
           ? {}
           : { reportOutagesTo: dialled.reportOutagesTo }),
+        disconnected: () => agentStream?.disconnected(),
         adopted: (previous, next) => {
           agentStream?.sessionAdopted(previous, next)
         },
@@ -2924,6 +2928,10 @@ export async function runEnvoyChannelServer(): Promise<void> {
           link,
           sessionId: identity.id,
           ...(live.turnStop === undefined ? {} : { turnStop: live.turnStop }),
+          ...(inboxSocket !== undefined && inboxSocket === approvalSocket
+            ? { bridgeApprovalSocket: inboxSocket }
+            : {}),
+          ...(inboxSocket === undefined && { toolApprovals: claude.toolApprovals }),
           transcript: {
             configDir:
               configuredValue(process.env["CLAUDE_CONFIG_DIR"]) ?? join(homedir(), ".claude"),

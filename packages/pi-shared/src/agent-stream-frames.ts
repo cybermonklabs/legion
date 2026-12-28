@@ -8,6 +8,7 @@ import {
   type AgentStreamDeliveredMessage,
   type AgentStreamFrame,
   type AgentStreamPart,
+  type AgentStreamToolApproval,
   agentStreamPiCardId,
   blockPlaceholder,
   capAgentStreamText,
@@ -38,6 +39,7 @@ export interface HostMessage {
   readonly content?: unknown;
   readonly timestamp?: unknown;
   readonly toolCallId?: unknown;
+  readonly toolResultIndex?: unknown;
   readonly toolName?: unknown;
   readonly isError?: unknown;
   readonly model?: unknown;
@@ -87,6 +89,7 @@ export interface RingEntry extends OrderedHistoryEntry {
   readonly message: ReadableMessage;
   readonly dispatchMessageId: string | undefined;
   readonly written: boolean;
+  readonly turnId?: string;
   readonly supersedes?: readonly string[];
 }
 
@@ -159,7 +162,9 @@ function streamedCard(host: HostMessage): boolean {
 
 export function keyFor(message: ReadableMessage): string | null {
   if (message.role === "toolResult") {
-    return message.toolCallId === undefined ? null : `t:${message.toolCallId}`;
+    // A model can reuse a call ID in a later turn. The native result's
+    // timestamp is stable on redraw, even if journal ordering moves its slot.
+    return message.toolCallId === undefined ? null : `t:${message.timestamp}:${message.toolCallId}`;
   }
   const id = stringField(message.host, "streamId");
   if ((message.role === "user" || message.role === "assistant") && id !== undefined) {
@@ -187,12 +192,22 @@ export interface Slot {
   readonly key: string;
   readonly message: ReadableMessage;
   readonly place?: number;
+  readonly historyTie?: string;
 }
 
 export function readSlot(raw: unknown, place: number | undefined): Slot | null {
   const message = readMessage(raw, place);
   const key = message === null ? null : keyFor(message);
-  return message === null || key === null ? null : { key, message };
+  if (message === null || key === null) return null;
+  const index = message.host.toolResultIndex;
+  if (message.role !== "toolResult" || typeof index !== "number" || !Number.isInteger(index) ||
+      index < 0 || index > 0xffff_ffff) {
+    return { key, message };
+  }
+  // Several results share one journal position. Retain native block order
+  // across a cursor boundary, with the per-occurrence hash breaking ties.
+  const tie = String(index).padStart(10, "0") + historyTie({ at: message.timestamp, key }).slice(10);
+  return { key, message, historyTie: tie };
 }
 
 export function agentStreamKey(raw: unknown): string | null {
@@ -384,6 +399,7 @@ function renderArguments(value: unknown): string {
 
 function conversationParts(
   content: unknown,
+  approvals: (callId: string) => readonly AgentStreamToolApproval[] | undefined,
   describe?: (call: AgentStreamHostCall) => AgentStreamToolCallFields
 ): AgentStreamPart[] {
   const { partChars, toolChars } = AGENT_STREAM_LIMITS;
@@ -401,12 +417,14 @@ function conversationParts(
       parts.push({ text: capAgentStreamText(part.thinking, partChars), type: "reasoning" });
     } else if (part.type === "toolCall" && typeof part.id === "string") {
       const toolName = typeof part.name === "string" ? part.name : "tool";
+      const requests = approvals(part.id);
       parts.push({
         argsText: capAgentStreamText(renderArguments(part.arguments), toolChars),
         toolCallId: part.id,
         toolName,
         type: "tool-call",
         ...describe?.({ arguments: part.arguments, id: part.id, name: toolName, part: raw }),
+        ...(requests === undefined ? {} : { approvals: requests }),
       });
     } else if (typeof part.type === "string") {
       parts.push({ text: blockPlaceholder(part.type), type: "text" });
@@ -426,7 +444,7 @@ export function toolCallIds(content: unknown): string[] {
 
 export interface CallSettling {
   readonly through: number | undefined;
-  readonly answered: (toolCallId: string) => boolean;
+  readonly answered: (toolCallId: string, callAt: number) => boolean;
 }
 
 function fenced(text: string): string {
@@ -578,12 +596,16 @@ export type FrameOf = (
   settling: CallSettling
 ) => Extract<AgentStreamFrame, { kind: "message" | "tool-result" }> | undefined;
 
-export function frameMaker(describe: FrameDescriber | undefined): FrameOf {
+export function frameMaker(
+  describe: FrameDescriber | undefined,
+  approvals: (entry: RingEntry, callId: string) => readonly AgentStreamToolApproval[] | undefined = () => undefined
+): FrameOf {
   return (entry, cleared, replayFrameBytes, hasHistory, settling) => {
     const conversationSeq = entry.seq === AGENT_STREAM_TRANSCRIPT_SEQ ? undefined : cleared?.seq;
     const superseding = entry.supersedes === undefined ? {} : { supersedes: entry.supersedes };
     const { dispatchMessageId, message } = entry;
     if (message.role === "toolResult" && message.toolCallId !== undefined) {
+      const requests = approvals(entry, message.toolCallId);
       const content = message.host.content;
       return {
         kind: "tool-result",
@@ -594,6 +616,7 @@ export function frameMaker(describe: FrameDescriber | undefined): FrameOf {
           toolCallId: message.toolCallId,
           toolName: message.toolName ?? "tool",
           ...describe?.result(message.host, content),
+          ...(requests === undefined ? {} : { approvals: requests }),
         },
         seq: entry.seq,
         ...(conversationSeq !== undefined && { conversationSeq }),
@@ -670,10 +693,11 @@ export function frameMaker(describe: FrameDescriber | undefined): FrameOf {
     const reached = settling.through !== undefined && entry.at <= settling.through;
     const parts = conversationParts(
       content,
+      (callId) => approvals(entry, callId),
       describe === undefined
         ? undefined
         : (call) => {
-            const turnEnded = reached && !settling.answered(call.id);
+            const turnEnded = reached && !settling.answered(call.id, entry.at);
             const fields = describe.call(call, message.host, entry.streaming, turnEnded);
             const status = settledCallStatus(fields.status, turnEnded);
             return status === undefined || status === fields.status

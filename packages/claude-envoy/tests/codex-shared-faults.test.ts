@@ -60,6 +60,7 @@ import { callSharedCodexTool, serveSharedCodexTools } from "../src/codex/codex-t
 import { waitFor } from "./channel-session-harness"
 import { runStops, type Stop, stopEach, throwFirst } from "./cleanup-sequence"
 import { appServerStandIn } from "./codex-app-server-stand-in"
+import { codexFixtureRelay, simulatedCodexLaunch } from "./codex-launch-fixture"
 import { FakeNatsServer } from "./fake-nats-server"
 import { isolatePaneEnvironment, standInPodBroker } from "./pane-environment"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
@@ -529,6 +530,8 @@ describe("a shared owner's standby startup failures", () => {
         renameSync(line + ".part", line + ".json");`),
     )
     chmodSync(codex, 0o755)
+    const sibling = crypto.randomUUID()
+    stops.push(codexFixtureRelay(directory, codex))
     const releaseFile = join(directory, "release-standby")
     const record = {
       codex_executable: codex,
@@ -625,6 +628,7 @@ describe("a shared owner's standby startup failures", () => {
       bundle,
       `
         import { spyOn } from "bun:test"
+        ${simulatedCodexLaunch(directory, process.pid, [thread, sibling])}
         import { AsyncLocalStorage } from "node:async_hooks"
         import { ChildProcess } from "node:child_process"
         import { once } from "node:events"
@@ -905,7 +909,6 @@ describe("a shared owner's standby startup failures", () => {
           .filter((name) => name.endsWith(".json"))
           .map((name) => JSON.parse(readFileSync(join(queuedDirectory, name), "utf8")) as unknown),
       endWithLoadedSibling: async () => {
-        const sibling = "loaded-sibling"
         await writeSharedCodexRecord(sharedCodexRecordFile(stateDirectory, process.pid, sibling), {
           ...record,
           session_id: sibling,
@@ -1298,6 +1301,7 @@ describe("a standby still waiting for ownership when Codex stops the app server"
       preload,
       `
         import { spyOn } from "bun:test"
+        ${simulatedCodexLaunch(directory, app.pid, [thread])}
         import * as records from ${JSON.stringify(resolve(import.meta.dir, "../src/codex/codex-session-record.ts"))}
         import * as reads from ${JSON.stringify(resolve(import.meta.dir, "../src/codex/codex-process-reads.ts"))}
         const read = records.readSharedCodexState
@@ -1559,6 +1563,7 @@ describe("cleanup of ended shared registrations", () => {
     const backoff = new ThreadStartBackoff()
     return {
       threadFile,
+      config,
       collect: async () => {
         const state = await readSharedCodexState(stateDirectory, pid, started)
         await reclaimEndedSharedCodexRecords(stateDirectory, pid, started, state, {
@@ -1586,6 +1591,27 @@ describe("cleanup of ended shared registrations", () => {
       warnings,
     }
   }
+
+  test("a disabled listener keeps its registration without reading settings on every scan", async () => {
+    const run = await cleanupFixture("cleanup-disabled")
+    const instance = "b".repeat(32)
+    const file = await run.leave(instance)
+    const enabled = readFileSync(run.config)
+    writeFileSync(run.config, JSON.stringify({ envoy: { enabled: false } }))
+    for (let now = 0; now < 1_000; now += 250) {
+      run.time(now)
+      await run.scan()
+    }
+    expect(existsSync(file)).toBe(true)
+    expect(run.attempts).toEqual([])
+    expect(run.settingsReads()).toBe(1)
+    writeFileSync(run.config, enabled)
+    run.recover()
+    run.time(1_000)
+    await run.scan()
+    expect(run.attempts).toEqual([{ instance, time: 1_000 }])
+    expect(existsSync(file)).toBe(false)
+  })
 
   test("a failed DELETE retains cleanup evidence and the ended record until a successful retry", async () => {
     const run = await cleanupFixture("cleanup-before-collection")

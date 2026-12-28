@@ -8,6 +8,7 @@ import type {
   AgentStreamSettingsReported,
   AgentStreamStartedChild,
   AgentStreamSubagent,
+  AgentStreamToolApproval,
   AgentStreamToolCallView,
   AgentStreamToolKind,
   AgentStreamToolResult,
@@ -40,15 +41,19 @@ type TranscriptFrame = Extract<AgentStreamFrame, { kind: "message" | "tool-resul
 export function transcriptKey(frame: TranscriptFrame): string {
   return frame.kind === "message"
     ? messageRecordKey(frame.message.id)
-    : resultRecordKey(frame.result.toolCallId);
+    : resultRecordKey(resultSlot(frame.result));
 }
 
 export function messageRecordKey(id: string): string {
   return `m:${id}`;
 }
 
-export function resultRecordKey(toolCallId: string): string {
-  return `t:${toolCallId}`;
+function resultSlot(result: AgentStreamToolResult): string {
+  return `${result.at}:${result.toolCallId}`;
+}
+
+export function resultRecordKey(slot: string): string {
+  return `t:${slot}`;
 }
 
 export function readTranscriptKey(
@@ -169,12 +174,13 @@ export function applyRenderableFrame(
   const cleared = state.applied.conversation ?? 0;
   if (frame.kind === "tool-result") {
     if (frame.seq <= cleared) return state;
-    const key = resultRecordKey(frame.result.toolCallId);
+    const slot = resultSlot(frame.result);
+    const key = resultRecordKey(slot);
     if ((state.applied[key] ?? 0) >= frame.seq) return state;
     return {
       ...state,
       applied: { ...state.applied, [key]: frame.seq },
-      results: { ...state.results, [frame.result.toolCallId]: frame.result },
+      results: { ...state.results, [slot]: frame.result },
     };
   }
   if (frame.kind === "commands") {
@@ -344,7 +350,7 @@ export function mergeHistory(
     const read = readRenderableFrame(frame);
     if (
       (read?.kind === "message" && !known.has(read.message.id)) ||
-      (read?.kind === "tool-result" && !Object.hasOwn(state.results, read.result.toolCallId))
+      (read?.kind === "tool-result" && !Object.hasOwn(state.results, resultSlot(read.result)))
     ) {
       older = applyRenderableFrame(older, read);
     }
@@ -407,6 +413,7 @@ export interface AgentToolArtifact {
   readonly endedAt?: number;
   readonly view?: AgentStreamToolCallView;
   readonly resultView?: AgentStreamToolResultView;
+  readonly approvals?: readonly AgentStreamToolApproval[];
   readonly output?: string;
   readonly isError: boolean;
   readonly images?: readonly AgentStreamImage[];
@@ -450,9 +457,15 @@ function toolArtifact(
 ): AgentToolArtifact {
   const status = callStatus(part, result, turnEnded);
   const byName = part.kind === undefined && part.toolName === "ask";
+  const approvals = part.approvals
+    ?.filter((request) => request.toolCallId === part.toolCallId)
+    .map((request) => result?.approvals?.find((item) =>
+      item.id === request.id && item.turnId === request.turnId && item.toolCallId === request.toolCallId
+    ) ?? request);
   return {
     isError: result?.isError ?? false,
     status,
+    ...(approvals?.length && { approvals }),
     ...(part.kind === undefined ? {} : { kind: part.kind }),
     ...(part.title === undefined ? {} : { title: part.title }),
     ...(part.startedAt === undefined ? {} : { startedAt: part.startedAt }),
@@ -691,6 +704,29 @@ function convertMessage(
   };
 }
 
+// Walk in transcript order, not network arrival order. A result belongs to the
+// last preceding call with that ID, never to a later call awaiting its result.
+function resultsByCall(messages: readonly AgentStreamMessage[], results: AgentConversation["results"]) {
+  const ordered = Object.values(results).sort((a, b) => a.at - b.at);
+  const owners = new Map<string, ToolCallPart>();
+  const matches = new Map<ToolCallPart, AgentStreamToolResult>();
+  let position = 0;
+  for (const result of ordered) {
+    while (position < messages.length) {
+      const message = messages[position];
+      if (!message || message.at > result.at) break;
+      position++;
+      if (message.role !== "assistant") continue;
+      for (const part of message.parts) {
+        if (part.type === "tool-call") owners.set(part.toolCallId, part);
+      }
+    }
+    const owner = owners.get(result.toolCallId);
+    if (owner !== undefined) matches.set(owner, result);
+  }
+  return matches;
+}
+
 export function toThreadMessages(
   state: Pick<AgentConversation, "messages" | "results" | "turn"> & {
     readonly subagents?: Pick<AgentStreamSubagentsFrame, "subagents">;
@@ -699,9 +735,19 @@ export function toThreadMessages(
   const noTurnRuns = state.turn?.running === false;
   const later = laterTurns(state.messages);
   const slot = state.subagents?.subagents;
+  const matched = resultsByCall(state.messages, state.results);
   return state.messages.flatMap<StreamMessage>((message, index) => {
     const calls = message.parts.filter((part): part is ToolCallPart => part.type === "tool-call");
-    const results = calls.map((call) => state.results[call.toolCallId]);
+    const results = calls.map((call) => {
+      const result = matched.get(call);
+      if (result?.approvals && !call.approvals?.some((request) =>
+        result.approvals?.some((item) =>
+          request.toolCallId === call.toolCallId && item.toolCallId === request.toolCallId &&
+          item.turnId === request.turnId && item.id === request.id
+        )
+      )) return undefined;
+      return result;
+    });
     const ended = calls.length > 0 && (noTurnRuns || later[index] === true);
     const kept = CONVERTED.get(message);
     const keeps =

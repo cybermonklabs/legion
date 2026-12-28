@@ -37,6 +37,7 @@ import {
   normalizeSubscriptionTopic,
   type OpenAsk,
   type OpenAsksResponse,
+  parseAgentStreamApprovalDecision,
   parseAgentStreamControlMessage,
   parseAgentStreamHistoryRequest,
   parseAgentStreamInterrupt,
@@ -338,6 +339,7 @@ import type { OmpLiveLeft } from "../src/omp-live-binding";
 import { TASK_SUBAGENT_LIFECYCLE } from "../src/omp-live-frames";
 import { OmpLiveRuns } from "../src/omp-live-runs";
 import { watchChildSession } from "../src/omp-session-file";
+import { OmpToolApprovals } from "../src/omp-tool-approvals";
 import { entryTime } from "../src/omp-turn-rules";
 import { opensAsk } from "../src/opens-ask";
 import { registrationProofStore } from "../src/registration-proof";
@@ -1104,6 +1106,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     sessionID = context.sessionManager.getSessionId();
     liveFacts.served(context.agent, sessionID);
     if (previousSessionID !== sessionID) {
+      toolApprovals.end();
       const previous = agentStreams.get(previousSessionID);
       if (previous !== undefined) agentStreamTools.get(previous)?.stop();
       undoPendingFollows();
@@ -3855,9 +3858,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const ring = agentStreamOf(session);
     const subject = agentStreamFramesSubject(session);
     if (replace) {
+      if (sessionOpen(session)) toolApprovals.end();
       ring.resetConversation();
       ring.replaceConversation(subject, undefined, undefined, false);
     }
+    toolApprovals.restore(session, ring, branch, historyStart);
     const entries = known?.entries ?? manager.getEntries();
     agentStreamUserOrigins
       .get(ring)
@@ -4380,6 +4385,24 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   };
 
   let agentStreamTurn: AgentStreamTurn | undefined;
+  const toolApprovals = new OmpToolApprovals(pi, {
+    currentTurn: (session) =>
+      !shuttingDown &&
+      inbound &&
+      connection?.liveView !== false &&
+      sessionOpen(session) &&
+      agentStreamTurn?.session === session &&
+      activeSessionContext?.isIdle?.() !== true &&
+      (agentStreamTurn.stop === undefined || agentStreamTurn.stop.failure !== undefined)
+        ? agentStreamTurn.id
+        : undefined,
+    isOpen: (session) => sessionOpen(session),
+    publisher: (session) => agentStreams.get(session),
+    warn: (error) =>
+      logger.warn("envoy: could not mirror an Oh My Pi tool approval", {
+        error: messageFor(error),
+      }),
+  });
 
   const publishAgentStreamTurn = (session: string, turnId?: string): void => {
     if (shuttingDown || session === "" || connection?.liveView === false) return;
@@ -4457,6 +4480,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       turn.stop.phase = "ended";
       return;
     }
+    toolApprovals.end();
     agentStreamTurn = undefined;
     if (turn.stop?.timer !== undefined) clearTimeout(turn.stop.timer);
     if (shuttingDown) return;
@@ -4623,6 +4647,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     stop.withdrawn.push(...withdrawal.keys());
     try {
       const pending = abort.call(context);
+      if (agentStreamTurn === turn) toolApprovals.stop();
       finishStopWithdrawal(turn, withdrawal, true);
       const ended = stop.phase === "ended";
       stop.phase = "waiting";
@@ -4698,6 +4723,25 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         try {
           const parsed: unknown = JSON.parse(codec.decode(message.data));
           if (typeof parsed !== "object" || parsed === null) continue;
+          const decision = parseAgentStreamApprovalDecision(parsed, session);
+          if (decision !== null) {
+            const reply = message.reply;
+            if (reply === undefined || reply === "" || transport.isClosed()) continue;
+            const outcome =
+              !shuttingDown &&
+              connection === transport &&
+              agentStreamControl === subscription &&
+              agentStreamControlSession === session &&
+              sessionOpen(session) &&
+              agentStreams.get(session)?.approvalSurfaceReady
+                ? toolApprovals.submit(decision)
+                : "unavailable";
+            transport.publish(
+              reply,
+              codec.encode(JSON.stringify({ v: AGENT_STREAM_PROTOCOL, outcome }))
+            );
+            continue;
+          }
           const interrupt = parseAgentStreamInterrupt(parsed);
           if (interrupt !== null) {
             if (
@@ -4767,7 +4811,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               ? JSON.stringify(ring.replay(session, request.frames))
               : undefined;
           const arming = !ring.watched;
-          ring.noteViewer();
+          ring.noteViewer(request.approvals === true);
           agentStreamViewerAttached = true;
           const subject = agentStreamFramesSubject(session);
           if (arming) ring.publishState(subject);
@@ -7100,6 +7144,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
     if (context.agent?.kind !== "main") return undefined;
     writeToolCallTitle(context);
+    toolApprovals.prepare(event, context);
     return undefined;
   });
 

@@ -1,4 +1,9 @@
 import { randomUUID } from "node:crypto"
+import {
+  AGENT_STREAM_INTERRUPT_ANSWER_MS,
+  type AgentStreamToolApproval,
+  readAgentStreamApprovals,
+} from "@legion/contracts"
 import { messageFor } from "@legion/envoy-client/errors"
 import { rememberBounded } from "@legion/pi-shared/bounded-set"
 import {
@@ -16,6 +21,7 @@ import {
   type ModWithdrawal,
   RECOVERY_MARKER_PREFIX,
 } from "../hooks/mod-protocol"
+import type { ClaudeToolApprovals } from "./claude-bridge-approvals"
 import { claudeCommandOutput, claudeEchoedCommandLine } from "./claude-rows"
 import type { ModLink } from "./mod-link"
 import type { TmuxPaneInput } from "./session-title"
@@ -31,6 +37,7 @@ export type ModStopEvent =
 export interface ModStopSession {
   connected(): boolean
   stopState(timeoutMs?: number): Promise<ModSessionState>
+  pendingApproval?(turnId: string): string | null | undefined
   armStop(args: ModCallArguments["session.withdraw"], timeoutMs: number): Promise<boolean>
   cancelStop(token: string, timeoutMs: number): Promise<ModWithdrawal | undefined>
   watchStopEvents(report: (event: ModStopEvent) => void): () => void
@@ -51,6 +58,7 @@ const CLAIMED_ROWS_MAX = 64
 const MODEL_CONFIG_KEY = "model"
 
 export interface ModSession extends ModStopSession {
+  readonly toolApprovals: ClaudeToolApprovals
   refreshStopState(): void
   observe(event: ModEvent): void
   runsCommandRow(row: string): boolean
@@ -105,6 +113,52 @@ function resultOutput(result: ModCallResults["command.run"]): string | undefined
 
 export function modSession(options: ModSessionOptions): ModSession {
   const { link, warn } = options
+  let nativeSession: string | undefined
+  let managedPane = false
+  let activeTurn: string | undefined
+  let pending: Extract<AgentStreamToolApproval, { state: "pending" | "cancelled" | "unknown" }> | undefined
+  let reportApproval: ((approval: AgentStreamToolApproval) => void) | undefined
+
+  function endApproval(state: "cancelled" | "unknown"): void {
+    if (!pending) return
+    const request = pending
+    pending = undefined
+    reportApproval?.({ ...request, state })
+  }
+
+  const toolApprovals: ClaudeToolApprovals = {
+    watch(report) {
+      reportApproval = report
+      return () => {
+        if (reportApproval === report) {
+          reportApproval = undefined
+          pending = undefined
+        }
+      }
+    },
+    async decide(decision) {
+      if (
+        nativeSession === undefined ||
+        decision.reason !== undefined ||
+        activeTurn !== decision.turnId ||
+        pending?.id !== decision.requestId ||
+        pending.turnId !== decision.turnId
+      ) return "refused"
+      if (!link.connected()) return "unavailable"
+      try {
+        const result = await link.request(
+          "tool.approval",
+          { sessionId: nativeSession, decision },
+          { timeoutMs: AGENT_STREAM_INTERRUPT_ANSWER_MS },
+        )
+        return result === "submitted" || result === "refused" ? result : "unavailable"
+      } catch (error) {
+        warn(`the Claude Code permission dialog did not answer — ${messageFor(error)}`)
+        return "unavailable"
+      }
+    },
+  }
+
   let turnRevision = 0
   let lastStopEvent: ModStopEvent | undefined
   const stopListeners = new Set<(event: ModStopEvent) => void>()
@@ -283,6 +337,11 @@ export function modSession(options: ModSessionOptions): ModSession {
   return {
     connected: () => link.connected(),
     stopState,
+    toolApprovals,
+    pendingApproval(turnId) {
+      if (pending?.turnId === turnId && activeTurn === turnId) return pending.id
+      return managedPane ? null : undefined
+    },
     async armStop(args, timeoutMs) {
       const result = await link.request("session.withdraw", args, { timeoutMs })
       return result.armed
@@ -317,6 +376,31 @@ export function modSession(options: ModSessionOptions): ModSession {
       )
     },
     observe(event) {
+      if (event.kind === "tool-approval") {
+        if (event.sessionId !== nativeSession) return
+        const approval = readAgentStreamApprovals([event.approval])?.[0]
+        if (!approval) return
+        if (approval.state === "pending") {
+          if (approval.turnId !== activeTurn) return
+          pending = approval
+        } else if (pending?.id === approval.id) {
+          pending = undefined
+        }
+        reportApproval?.(approval)
+        return
+      }
+      if (event.kind === "hello" || event.kind === "session-id" || event.kind === "session-end") {
+        if (event.kind === "hello") managedPane = event.managedPane === true
+        endApproval("unknown")
+        nativeSession = event.kind === "session-end" ? undefined : event.sessionId
+        activeTurn = undefined
+      } else if (event.kind === "turn-start") {
+        if (activeTurn !== event.turnId) endApproval("unknown")
+        activeTurn = event.turnId
+      } else if (event.kind === "turn-complete" && activeTurn === event.turnId) {
+        endApproval(event.stopReason === "aborted" ? "cancelled" : "unknown")
+        activeTurn = undefined
+      }
       if (event.kind === "hello" || event.kind === "turn-start" || event.kind === "turn-complete") {
         reportStopEvent(event)
       }

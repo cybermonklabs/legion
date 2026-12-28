@@ -41,9 +41,16 @@
 ["TestAnEnvoyDeliveryDuringAClaudeStartedTurnFollowsIt"]	300
 ["TestAnInboxLineOfAnUnknownKindIsRefused"]	300
 ["TestAnUnreadOutputProbeFailureNeverReportsAnEmptyPipe"]	300
+["TestBridgeApprovalCancellationAndUnconfirmedOutcomeHaveNoDecider"]	300
+["TestBridgeApprovalWatchBindsTheMCPProcessAndRejectsAnotherInboxClient"]	300
+["TestBridgeDenialRequiresNativeConfirmationAndPersistsOnlyConfirmedReason"]	300
 ["TestBridgeInputGraceUsesTheDeadlineWhenArmed"]	300
 ["TestBridgeKillGraceUsesTheDeadlineWhenArmed"]	300
+["TestBridgeOnlyCreditsTheDecisionClaudeConfirmed"]	300
+["TestBridgePermissionResponseIsOnceForTheOriginalNativeInput"]	300
+["TestBridgeRejectsUnknownRequestsAndExpiredOrReplacedViewers"]	300
 ["TestBridgeStopBoundsUseTheProgramDeadline"]	300
+["TestBridgeStopsBeforeResponseAndRefusesUnavailableSurfaces"]	300
 ["TestClaudeOutputKeepsItsLineFraming"]	300
 ["TestConfigure"]	300
 ["TestDeliveriesQueuedInATurnAreAnsweredAsEachIsTaken"]	300

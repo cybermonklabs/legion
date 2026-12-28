@@ -19,8 +19,8 @@ export type RunKind = (typeof RUN_KINDS)[number];
 
 export type RunMember = `call:${string}` | `turn:${string}`;
 
-export function callMember(toolCallId: string): RunMember {
-  return `call:${toolCallId}`;
+export function callMember(turn: string, toolCallId: string): RunMember {
+  return `call:${turn.length}:${turn}${toolCallId}`;
 }
 
 export function turnMember(key: string): RunMember {
@@ -74,7 +74,7 @@ function startedBy(artifact: AgentToolArtifact): number {
 }
 
 function runKind(artifact: AgentToolArtifact): RunKind | undefined {
-  if (artifact.question !== undefined) return undefined;
+  if (artifact.question !== undefined || artifact.approvals !== undefined) return undefined;
   const kind = RUN_KINDS.find((each) => each === artifact.kind);
   return kind === "subagent" && startedBy(artifact) === 0 ? undefined : kind;
 }
@@ -155,8 +155,9 @@ export function threadRuns(
         continue;
       }
       const artifact = (part.artifact ?? {}) as AgentToolArtifact;
+      const member = callMember(key, part.toolCallId ?? "");
       for (const child of artifact.children ?? []) {
-        if (!starters.has(child.id)) starters.set(child.id, callMember(part.toolCallId ?? ""));
+        if (!starters.has(child.id)) starters.set(child.id, member);
       }
       const kind = runKind(artifact);
       if (kind === undefined) {
@@ -180,7 +181,7 @@ export function threadRuns(
         };
       }
       const run: OpenRun = current;
-      run.members.push(callMember(part.toolCallId ?? ""));
+      run.members.push(member);
       run.calls += 1;
       run.statuses.push(artifact.status);
       if (kind === "subagent") {

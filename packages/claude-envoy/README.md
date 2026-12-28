@@ -88,6 +88,10 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   `AskUserQuestion` call (`PreToolUse`), `dist/session-hook.js no-native-ask` (20 s `timeout`)
   denies the call when Dispatch is on in the session, so the agent asks a person with
   `dispatch ask`; Legion's own launches also pass `--disallowed-tools AskUserQuestion`.
+- To start a managed pane with the pinned Claude Code 2.1.311 Linux x64 binary, run
+  `bun "$plugin/dist/claude-pane.js" /path/to/claude`
+  with `plugin` set to the installed Claude Envoy directory. Add `--resume <session-id>`
+  to resume a session. A plain `claude` launch does not install the pane callbacks.
 - The answers hook leaves a message with `targeted: true` out until this session has taken it.
   It filters the structured list after its read, including cached lists and detached refresh
   outcomes; it never edits rendered words.
@@ -522,6 +526,8 @@ and does not register.
   seconds later. One that arrives during a turn waits in the plugin's inbox, and the
   `PostToolUse` hook (`hooks/codex-tool-hook.ts`) hands it to the model in the turn's next
   request; one no tool call took is queued when the turn ends (`src/codex/codex-delivery.ts`).
+  A sub-agent's tool call carries the root's `session_id` with a separate `agent_id`.
+  The hook leaves those messages for the admitted root's own tool calls.
   A person's Send or Aside is accepted on Dispatch and arrives as their own words; a `/` message
   is answered that it was not run.
   Whether a turn runs is what the session's rollout last said. The plugin reads the rollout
@@ -899,9 +905,9 @@ Code's plugin cache with no `node_modules`: Claude Code never runs an install sc
 installs dependencies only when a supported lockfile sits beside `package.json` in the tarball,
 which this one does not ship (the monorepo's lockfile lives at the repository root). So the
 package declares no runtime dependency at all — every one of them is a `devDependency`, as
-`@sjawhar/pi-envoy`'s are — and the four executables ship as built single-file Bun
-bundles,
-`dist/envoy-channel.js`, `dist/session-hook.js`, `dist/session-title-hook.js` and
+`@sjawhar/pi-envoy`'s are — and the executables ship as single-file Bun bundles:
+`dist/envoy-channel.js`, `dist/claude-pane.js`, `dist/mod-dialog.js`,
+`dist/session-hook.js`, `dist/session-title-hook.js`, the two Codex hooks, and
 `dist/dispatch.js` (the `dispatch` command, built from `@legion/envoy-client`'s
 `bin/dispatch.ts`), with every dependency inlined (`@legion/contracts`,
 `@legion/envoy-client`, `@modelcontextprotocol/sdk`, `nats`, `zod` and theirs; the package version

@@ -485,16 +485,6 @@ export function codexHome(env: Readonly<Record<string, string | undefined>>): st
   return set !== undefined && set !== "" ? set : join(env["HOME"] || homedir(), ".codex")
 }
 
-export function codexPluginDataDirectory(pluginRoot: string): string | undefined {
-  const version = pluginRoot
-  const plugin = dirname(version)
-  const marketplace = dirname(plugin)
-  const cache = dirname(marketplace)
-  const plugins = dirname(cache)
-  if (basename(cache) !== "cache" || basename(plugins) !== "plugins") return undefined
-  return join(plugins, "data", `${basename(plugin)}-${basename(marketplace)}`)
-}
-
 const MAX_ANCESTORS = 16
 
 export function codexProcessId(

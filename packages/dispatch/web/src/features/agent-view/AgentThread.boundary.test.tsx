@@ -55,6 +55,7 @@ import {
   applyFrames,
   type CallChild,
   EMPTY_CONVERSATION,
+  mergeHistory,
   mergeReplay,
   toThreadMessages,
 } from "./conversation";
@@ -2876,6 +2877,41 @@ const READS = [
   turnFrame(4, "a30", 30, [callPart("r3", { kind: "read" }), callPart("e1", { kind: "edit" })]),
   resultFrame(5, "r3", "three"),
 ];
+
+test.each(["live", "replay", "earlier page"])(
+  "a grouped repeated native ID opens both distinct outputs in the %s view",
+  async (mode) => {
+    const user = userEvent.setup();
+    const id = "w13_reused_call";
+    const first = [
+      turnFrame(1, "first", 10, [callPart(id, { kind: "execute", title: "First" })]),
+      resultFrame(2, id, "PIN-OUTPUT-1", { at: 11 }),
+    ];
+    const last = [
+      turnFrame(3, "second", 20, [callPart(id, { kind: "execute", title: "Second" })]),
+      resultFrame(4, id, "PIN-OUTPUT-2", { at: 21 }),
+    ];
+    const state = mode === "live"
+      ? applyFrames(EMPTY_CONVERSATION, [...first, ...last])
+      : mode === "replay"
+        ? mergeReplay(EMPTY_CONVERSATION, [...first, ...last])
+        : mergeHistory(mergeReplay(EMPTY_CONVERSATION, last), first);
+    render(<Harness messages={toThreadMessages(state)} />);
+    const group = screen.getByRole("button", { name: "Ran 2 commands" });
+    expect(group.getAttribute("aria-controls")?.split(" ")).toHaveLength(2);
+    await user.click(group);
+    const calls = screen.getAllByTestId("agent-tool-call");
+    expect(calls).toHaveLength(2);
+    for (const [index, call] of calls.entries()) {
+      expect(call).toHaveAttribute("data-tool-call-id", id);
+      expect(call.closest("[hidden]")).toBeNull();
+      const header = within(call).getByTestId("agent-tool-header");
+      await user.click(within(header).getByRole("button"));
+      const terminal = within(call).getByTestId("agent-terminal");
+      expect(terminal.querySelector("pre > code")?.textContent).toBe(`PIN-OUTPUT-${index + 1}`);
+    }
+  }
+);
 
 test("consecutive calls of one kind fold into one line across the turns that hold them, every turn keeping its element and its place", async () => {
   const user = userEvent.setup();

@@ -86,6 +86,9 @@ var (
 	InterruptTurnInvalid    = Condition{"interrupt turn id missing, empty or over its length limit"}
 	InterruptUnanswered     = Condition{"session absent, silent or returned an invalid stop answer"}
 	InterruptUnavailable    = Condition{"agent stream relay unavailable or control request failed"}
+	ToolApprovalSession     = Condition{"tool approval session id is not a uuid"}
+	ToolApprovalInvalid     = Condition{"native tool decision, reason or request identifiers are invalid"}
+	ToolApprovalUnanswered  = Condition{"session absent, silent or returned an invalid decision receipt"}
 	// RequestKeyMalformed is the {key} of GET /api/v2/request-keys/{key}/received that is no
 	// Idempotency-Key: not 1 to IdempotencyKeyMax letters, digits, '.', '_', ':' or '-'.
 	RequestKeyMalformed = Condition{"request key malformed"}

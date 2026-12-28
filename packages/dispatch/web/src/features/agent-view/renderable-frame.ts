@@ -11,6 +11,7 @@ import {
   AGENT_STREAM_TRUNCATION_SUFFIX,
   isAgentStreamTurnFrame,
   isTypableCommandName,
+  readAgentStreamApprovals,
   readAgentStreamEventKind,
 } from "@legion/contracts/agent-stream";
 import {
@@ -96,6 +97,7 @@ function finiteNumber(value: unknown): number | undefined {
 }
 
 const CALL_FIELDS: FieldReaders = [
+  ["approvals", readAgentStreamApprovals],
   ["kind", readAgentStreamToolKind],
   ["startedAt", finiteNumber],
   ["status", readAgentStreamToolStatus],
@@ -118,6 +120,7 @@ const MESSAGE_FIELDS: FieldReaders = [
 ];
 
 const RESULT_FIELDS: FieldReaders = [
+  ["approvals", readAgentStreamApprovals],
   ["endedAt", finiteNumber],
   ["images", readAgentStreamImages],
   ["imagesOmitted", readAgentStreamOmitted],

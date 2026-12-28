@@ -47,7 +47,7 @@ export function buildAdapterPage(
   ended: boolean
 ): { readonly page: AgentStreamHistoryPage; readonly start: number } {
   const entries: (RingEntry | undefined)[] = [];
-  const answered = new Set<string>();
+  const answered = new Map<string, number>();
   let newest: number | undefined;
   for (const raw of messages) {
     const read = readMessage(raw, newest === undefined ? 0 : newest + 1);
@@ -64,7 +64,9 @@ export function buildAdapterPage(
       continue;
     }
     newest = message.timestamp;
-    if (message.role === "toolResult") answered.add(key);
+    if (message.role === "toolResult" && message.toolCallId !== undefined) {
+      answered.set(message.toolCallId, message.timestamp);
+    }
     entries.push({
       at: message.timestamp,
       committed: true,
@@ -77,7 +79,7 @@ export function buildAdapterPage(
     });
   }
   const settling: CallSettling = {
-    answered: (id) => answered.has(`t:${id}`),
+    answered: (id, callAt) => (answered.get(id) ?? -Infinity) >= callAt,
     through: ended ? Number.POSITIVE_INFINITY : undefined,
   };
   const frames: AgentStreamFrame[] = [];

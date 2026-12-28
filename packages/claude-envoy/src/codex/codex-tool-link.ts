@@ -1,10 +1,11 @@
 import { mkdtemp, readFile, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import type { CodexServerEntry } from "@legion/envoy-client/codex-election"
 import { messageFor } from "@legion/envoy-client/errors"
 import { z } from "zod"
 import { writeAtomicStateFile } from "../session-state"
-import { type CodexServerEntry, currentOwner } from "./codex-owner"
+import { currentOwner } from "./codex-owner"
 import { threadIdShape } from "./codex-thread-id"
 
 const ToolCall = z.object({

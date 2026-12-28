@@ -9,6 +9,7 @@ import {
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { z } from "zod";
+import { codexPluginDataDirectory, electedCodexOwner } from "./codex-election";
 import { hasErrnoCode } from "./errors";
 
 export const CODEX_REFUSAL = "Start Codex with `dispatch codex` to use Dispatch.";
@@ -34,6 +35,7 @@ const Launch = z.object({
   inode: z.string(),
   marker: z.string().regex(CODEX_THREAD_ID),
   directory: z.string(),
+  standbyRegistration: z.literal(true).optional(),
 });
 
 export type CodexLaunch = z.infer<typeof Launch>;
@@ -95,6 +97,135 @@ function listeningSocketDescriptor(path: string): string | undefined {
   return descriptor;
 }
 
+function holdsListener(pid: number, descriptor: string): boolean {
+  const directory = `/proc/${pid}/fd`;
+  return readdirSync(directory).some((fd) => {
+    try {
+      return readlinkSync(join(directory, fd)) === descriptor;
+    } catch (error) {
+      if (!procEntryGone(error)) throw error;
+      return false;
+    }
+  });
+}
+
+function channelEntry(pid: number, args: string[]): string | undefined {
+  const path = args[1];
+  if (!path?.endsWith("/dist/envoy-channel.js")) return undefined;
+  return realpathSync(isAbsolute(path) ? path : join(`/proc/${pid}/cwd`, path));
+}
+
+function channelData(entry: string): string | undefined {
+  const root = dirname(dirname(entry));
+  return basename(dirname(root)) === "runtime"
+    ? dirname(dirname(root))
+    : codexPluginDataDirectory(root);
+}
+
+// A SessionStart child keeps the absolute cache path in argv after moving
+// into its runtime copy. The installer can then remove that cache version.
+function standbyKey(live: CodexProcessIdentity, args: string[], data: string): string {
+  return JSON.stringify([live.start, live.device, live.inode, args, data]);
+}
+
+// Check lineage before a detached standby loses its parent. Neither an
+// election entry nor possession of the launch marker proves this relationship.
+export async function codexStandbyIdentity(
+  appServer: number,
+  pid: number,
+  pluginData: string,
+  standbys: ReadonlyMap<number, string>
+): Promise<string | undefined> {
+  try {
+    const child = identity(pid);
+    const data = realpathSync(pluginData);
+    const next = readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0");
+    const key = standbyKey(child, next, data);
+    if (standbys.get(pid) === key) return key;
+    const owner = identity(child.parent);
+    if (owner.executable !== "bun" || child.device !== owner.device || child.inode !== owner.inode)
+      return undefined;
+    const args = readFileSync(`/proc/${child.parent}/cmdline`, "utf8").split("\0");
+    const hook = args.length === 6 && args[1] === "--no-env-file" &&
+      args[2] === "--config=/dev/null" && args[3]?.endsWith("/dist/codex-hook.js") &&
+      args[4] === "session-start";
+    let bundle: string | undefined;
+    if (owner.parent === appServer) {
+      if (hook && args[3]) bundle = realpathSync(join(dirname(args[3]), "envoy-channel.js"));
+      else if (args.length === 5 && args[2] === "--host" && args[3] === "codex")
+        bundle = channelEntry(child.parent, args);
+    } else {
+      // An idle standby can be retiring when the next prompt arrives. Only
+      // the previously bound, still elected standby may supply its successor.
+      if (standbys.get(child.parent) !== standbyKey(owner, args, data)) return undefined;
+      const elected = await electedCodexOwner(join(data, "codex-servers", String(appServer)), liveServer);
+      if (!elected?.standby || elected.pid !== child.parent || elected.started !== owner.start)
+        return undefined;
+      bundle = realpathSync(`/proc/${child.parent}/cwd/dist/envoy-channel.js`);
+    }
+    if (!bundle || (hook ? next.length !== 7 || next[5] !== "--from-hook" : next.length !== 6) ||
+        next[2] !== "--codex-standby" ||
+        next[3] !== String(appServer) || next[4] !== identity(appServer).start ||
+        channelData(bundle) !== data || channelEntry(pid, next) !== bundle ||
+        identity(child.parent).start !== owner.start || identity(pid).start !== child.start) return undefined;
+    return key;
+  } catch {
+    return undefined;
+  }
+}
+
+function liveServer(entry: { pid: number; started: string | null }): boolean {
+  try {
+    const processInfo = identity(entry.pid);
+    return entry.started === null || entry.started === processInfo.start;
+  } catch (error) {
+    if (procEntryGone(error)) return false;
+    throw error;
+  }
+}
+
+// A launch marker and a request ID both appear on disk. Neither authenticates
+// the caller. Read the instruction back from the channel subprocess itself.
+// Only a string authorizes readback. Null identifies an elected standby
+// without a launcher registration so older plugins can report unavailability.
+export async function codexControlOwner(
+  appServer: number,
+  pid: number,
+  socket: string,
+  inbox: string,
+  standby?: string
+): Promise<string | null | undefined> {
+  try {
+    const live = identity(pid);
+    if (live.executable !== "bun") return undefined;
+    const args = readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0");
+    const data = realpathSync(dirname(dirname(inbox)));
+    const direct = live.parent === appServer;
+    if (direct) {
+      const entry = channelEntry(pid, args);
+      if (args.length !== 5 || args[2] !== "--host" || args[3] !== "codex" ||
+          !entry || channelData(entry) !== data) return undefined;
+    } else if (args[2] !== "--codex-standby" ||
+               args[3] !== String(appServer) || args[4] !== identity(appServer).start) {
+      return undefined;
+    }
+    const owner = await electedCodexOwner(join(data, "codex-servers", String(appServer)), liveServer);
+    if (owner?.pid !== pid || owner.started !== live.start || Boolean(owner.standby) === direct)
+      return undefined;
+    const path = realpathSync(socket);
+    const file = statSync(path, { bigint: true });
+    if (!file.isSocket() || Number(file.uid) !== process.getuid?.()) return undefined;
+    const descriptor = listeningSocketDescriptor(path);
+    if (!descriptor || !holdsListener(pid, descriptor) || identity(pid).start !== live.start) return undefined;
+    if (!direct && standby !== standbyKey(live, args, data)) {
+      return standby === undefined ? null : undefined;
+    }
+    return `${owner.seq}:${live.start}:${file.dev}:${file.ino}:${descriptor}`;
+  } catch {
+    return undefined;
+  }
+}
+
 export function findCodexAppServer(
   pid: number,
   catalog: string,
@@ -112,16 +243,7 @@ export function findCodexAppServer(
   let owner: number | undefined;
   for (const candidate of descendants) {
     try {
-      const directory = `/proc/${candidate}/fd`;
-      const holdsListener = readdirSync(directory).some((fd) => {
-        try {
-          return readlinkSync(join(directory, fd)) === descriptor;
-        } catch (error) {
-          if (!procEntryGone(error)) throw error;
-          return false;
-        }
-      });
-      if (holdsListener) {
+      if (holdsListener(candidate, descriptor)) {
         const args = readFileSync(`/proc/${candidate}/cmdline`, "utf8").split("\0");
         const live = identity(candidate);
         if (
@@ -304,7 +426,7 @@ export async function codexConfigurationAdmitted(
     ] as const;
     for (const [key, value] of expected) {
       if (value === null) {
-        if (layers.some((layer) => configValue(codexObject(layer)?.config, key) !== undefined))
+        if (layers.some((layer) => configValue(codexObject(layer)?.["config"], key) !== undefined))
           return false;
         continue;
       }
@@ -315,12 +437,12 @@ export async function codexConfigurationAdmitted(
         !layers.some(
           (layer) =>
             configValue(layer, "name.type") === "sessionFlags" &&
-            configValue(codexObject(layer)?.config, key) === value
+            configValue(codexObject(layer)?.["config"], key) === value
         )
       )
         return false;
       for (const layer of layers) {
-        const setting = configValue(codexObject(layer)?.config, key);
+        const setting = configValue(codexObject(layer)?.["config"], key);
         if (
           setting !== undefined &&
           (configValue(layer, "name.type") !== "sessionFlags" || setting !== value)
@@ -330,9 +452,9 @@ export async function codexConfigurationAdmitted(
     }
     if (requirements === null) return true;
     const policy = codexObject(requirements);
-    if (!policy || policy.sqliteHome != null || policy.sqlite_home != null) return false;
+    if (!policy || policy["sqliteHome"] != null || policy["sqlite_home"] != null) return false;
     const requiredFeature = configValue(policy, "featureRequirements.send_message_to_user_async");
-    const requiredCatalog = policy.modelCatalogJson ?? policy.model_catalog_json;
+    const requiredCatalog = policy["modelCatalogJson"] ?? policy["model_catalog_json"];
     const requiredQuestion = configValue(policy, CODEX_QUESTION);
     return requiredFeature == null && requiredCatalog == null && requiredQuestion == null;
   } catch {

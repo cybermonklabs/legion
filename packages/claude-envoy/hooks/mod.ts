@@ -32,6 +32,7 @@ import {
   MOD_INSTANCE_HEADER,
   MOD_MIN_CLAUDE_VERSION,
   MOD_PLUGIN_NAME,
+  MOD_ROUTE_DIALOG,
   MOD_ROUTE_EVENTS,
   MOD_ROUTE_HEALTH,
   MOD_ROUTE_REQUESTS,
@@ -41,6 +42,8 @@ import {
   type ModAppendDoor,
   type ModAppendMessage,
   type ModAppendOrigin,
+  type ModApprovalEvent,
+  type ModDialogCommand,
   type ModEffort,
   type ModEvent,
   type ModEventsBody,
@@ -82,6 +85,7 @@ interface ModHost extends WriterHost {
   readonly runtimeDirectory: () => Promise<string | undefined>
   readonly configDirectory: () => Promise<string | undefined>
   readonly homeDirectory: () => Promise<string | undefined>
+  readonly managedPane?: () => Promise<boolean>
   readonly readPrompt: () => Promise<PromptBox>
   readonly fillPrompt: (box: PromptBox) => Promise<PromptFilled>
   readonly runCommand: (args: CommandRunArgs) => Promise<CommandRunResult>
@@ -168,6 +172,7 @@ function createLink(): SessionLink {
   let finished = false
   let started = false
   let isInteractive = false
+  let managedPane = false
   let composer: ArmedComposer | undefined
   let admittedCommand: ArmedComposer | undefined
   let submitting: string | undefined
@@ -457,6 +462,30 @@ function createLink(): SessionLink {
     return { text: reason }
   }
 
+  const watchDialogs = async (): Promise<void> => {
+    const watch = JSON.stringify({ kind: "watch" } satisfies ModDialogCommand)
+    while (!finished) {
+      const text = await fetch(MOD_ROUTE_DIALOG, watch)
+      // A standalone Claude has no installed controller. Its ordinary mod
+      // socket returns 404, leaving every decision in the local terminal.
+      if (text === undefined) return
+      const events = JSON.parse(text) as ModApprovalEvent[]
+      for (const event of events) {
+        if (event.sessionId === currentSessionId) send(event)
+      }
+    }
+  }
+
+  const respond = async (
+    command: Exclude<ModDialogCommand, { kind: "watch" }>,
+  ): Promise<"submitted" | "refused" | "unavailable"> => {
+    if (!isInteractive || command.sessionId !== currentSessionId) return "refused"
+    const text = await fetch(MOD_ROUTE_DIALOG, JSON.stringify(command))
+    if (text === undefined) return "unavailable"
+    const result: unknown = JSON.parse(text)
+    return result === "submitted" || result === "refused" ? result : "unavailable"
+  }
+
   const invoke = async (engine: ModHost, request: ModRequest): Promise<ModResultValue> => {
     switch (request.call) {
       case "session.message": {
@@ -483,9 +512,29 @@ function createLink(): SessionLink {
           ...(turnId === undefined ? {} : { turnId }),
         }
       }
-      case "session.withdraw":
+      case "tool.approval":
+        if (writer.turn() !== request.args.decision.turnId) return "refused"
+        return await respond({ kind: "decide", ...request.args })
+      case "session.withdraw": {
         if (personWrites.size > 0) await Promise.allSettled(personWrites)
-        return { armed: isInteractive && writer.withdraw(request.args) }
+        if (managedPane && request.args.requestId === undefined) return { armed: false }
+        if (!isInteractive || !writer.withdraw(request.args)) return { armed: false }
+        const { requestId, turnId, token, deadline } = request.args
+        if (requestId === undefined) return { armed: true }
+        if (currentSessionId !== undefined) {
+          const ack = await respond({
+            kind: "stop",
+            sessionId: currentSessionId,
+            requestId,
+            turnId,
+            deadline,
+          })
+          if (ack === "submitted") return { armed: true }
+          if (ack === "unavailable") throw new Error("the permission dialog did not answer Stop")
+        }
+        await writer.cancelWithdrawal(token)
+        return { armed: false }
+      }
       case "session.withdraw-cancel":
         return await writer.cancelWithdrawal(request.args.token)
       case "composer.prepare":
@@ -639,9 +688,14 @@ function createLink(): SessionLink {
         return
       }
       socketPath = resolved.path
-      send({ kind: "hello", sessionId, claudeVersion: version.version, interactive })
+      managedPane = interactive && (await engine.managedPane?.()) === true
+      send({
+        kind: "hello", sessionId, claudeVersion: version.version, interactive,
+        ...(managedPane && { managedPane: true as const }),
+      })
       void sendModel(engine).catch(() => undefined)
       void flush().catch(() => undefined)
+      if (interactive && version.version === "2.1.311") void watchDialogs()
       void pump().catch(() => undefined)
     } catch {
       finished = true
@@ -804,6 +858,7 @@ export function register(on: On): void {
         runtimeDirectory: () => $.env.get("XDG_RUNTIME_DIR"),
         configDirectory: () => $.env.get("CLAUDE_CONFIG_DIR"),
         homeDirectory: () => $.env.get("HOME"),
+        managedPane: async () => (await $.env.get("LEGION_CLAUDE_MANAGED_PANE")) === "1",
         append: (args) => $.session.append(args),
         submit: (args) => $.prompt.submit(args),
         readPrompt: () => $.prompt.read(),

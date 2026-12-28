@@ -27,7 +27,8 @@ type Source interface {
 	Replay(ctx context.Context, sessionID string, frames []string) (Frame, error)
 	History(ctx context.Context, sessionID, before string) (Frame, error)
 	Interrupt(send, reply context.Context, sessionID, turnID string) (Frame, error)
-	Watch(sessionID string) error
+	Decide(ctx context.Context, sessionID string, decision ApprovalDecision) (Frame, error)
+	Watch(sessionID string, approvals bool) error
 	Disconnected() <-chan struct{}
 }
 
@@ -181,6 +182,32 @@ func (n *NATS) controlReply(ctx context.Context, sessionID string, body []byte, 
 	}
 }
 
+type ApprovalActor struct {
+	Kind string `json:"kind"`
+	Name string `json:"name"`
+}
+
+type ApprovalDecision struct {
+	RequestID string        `json:"requestId"`
+	TurnID    string        `json:"turnId"`
+	Decision  string        `json:"decision"`
+	Reason    string        `json:"reason,omitempty"`
+	Actor     ApprovalActor `json:"actor"`
+}
+
+func (n *NATS) Decide(ctx context.Context, sessionID string, decision ApprovalDecision) (Frame, error) {
+	body, err := json.Marshal(struct {
+		Version   int    `json:"v"`
+		Type      string `json:"type"`
+		SessionID string `json:"sessionId"`
+		ApprovalDecision
+	}{contracts.AgentStreamProtocol, "tool-approval", sessionID, decision})
+	if err != nil {
+		return nil, fmt.Errorf("encode agent stream decision: %w", err)
+	}
+	return n.controlReply(ctx, sessionID, body, true)
+}
+
 func (n *NATS) Interrupt(send, reply context.Context, sessionID, turnID string) (Frame, error) {
 	body, err := json.Marshal(struct {
 		Version int    `json:"v"`
@@ -244,8 +271,12 @@ func (n *NATS) requestControl(send, receive context.Context, sessionID string, b
 	}
 }
 
-func (n *NATS) Watch(sessionID string) error {
-	if err := n.conn.Publish(contracts.AgentStreamControlSubject(sessionID), []byte(controlWatch)); err != nil {
+func (n *NATS) Watch(sessionID string, approvals bool) error {
+	body := controlWatch
+	if approvals {
+		body = `{"v":1,"type":"watch","approvals":true}`
+	}
+	if err := n.conn.Publish(contracts.AgentStreamControlSubject(sessionID), []byte(body)); err != nil {
 		return fmt.Errorf("publish agent stream watch: %w", err)
 	}
 	return nil

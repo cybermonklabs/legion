@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The live view can show a native tool request with its original input and the decision the runtime confirms. A chat message cannot approve a tool.
+time: 2026-12-27T07:03:44Z
+custom:
+    Issue: LINUX-2501

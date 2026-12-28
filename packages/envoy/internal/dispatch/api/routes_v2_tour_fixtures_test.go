@@ -97,6 +97,7 @@ func newRouteTour(t *testing.T) *routeTour {
 	agentStream := agentstream.NewMemory()
 	statements := &statementCounter{}
 	agentStream.SetInterrupt(interruptTestSession, agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`))
+	agentStream.SetApprovalReply(interruptTestSession, agentstream.Frame(`{"v":1,"outcome":"refused"}`))
 	principals := &onePrincipalIdentity{login: tourPrincipalLogin, principal: tourPrincipal}
 	serviceTokens := newServiceTokenIssuer(t)
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{

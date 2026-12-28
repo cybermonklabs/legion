@@ -243,7 +243,11 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
         return {
           type: "subscribe",
           sub: sub.id,
-          view: { frames: AGENT_STREAM_STATE_FRAMES, kind: "agent", session_id: sub.sessionId },
+          view: {
+            frames: [...AGENT_STREAM_STATE_FRAMES, "tool-approvals"],
+            kind: "agent",
+            session_id: sub.sessionId,
+          },
         };
     }
   };

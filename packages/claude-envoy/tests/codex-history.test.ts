@@ -1,7 +1,6 @@
 import { beforeAll, describe, expect, test } from "bun:test"
 import {
   appendFile,
-  mkdir,
   open,
   readFile,
   rename,
@@ -26,7 +25,6 @@ import { until } from "@legion/test-fixtures/wait"
 import { followRollout } from "../src/codex/codex-history"
 import { codexInboxDirectory, inboxDeliveries, recordQueued } from "../src/codex/codex-inbox"
 import { type CodexTranscriptEvent, transcriptReader } from "../src/codex/codex-transcript"
-import { queuedTakesDirectory } from "../src/taken-messages"
 import { historyRequest, replayRequest, settle } from "./agent-stream-harness"
 import {
   AFTER_KINDS,
@@ -276,6 +274,41 @@ function turnLine(seconds: number, type: string, payload: object): string {
     payload,
   })
 }
+
+test("paging a real rollout keeps both outputs of a reused model call ID", async () => {
+  const directory = directories()
+  const path = join(directory, "rollout.jsonl")
+  const turns = [1, 2].flatMap((number) => [
+    turnLine(10 * number, "event_msg", { type: "task_started", turn_id: `turn-${number}` }),
+    turnLine(10 * number + 1, "response_item", {
+      type: "function_call", name: "exec_command", id: `fc_${number}`, call_id: "w13_reused_call",
+      arguments: JSON.stringify({ cmd: `printf PIN-OUTPUT-${number}` }),
+    }),
+    turnLine(10 * number + 2, "response_item", {
+      type: "function_call_output", id: `fco_${number}`, call_id: "w13_reused_call",
+      output: `PIN-OUTPUT-${number}`,
+    }),
+    turnLine(10 * number + 3, "event_msg", { type: "task_complete", turn_id: `turn-${number}` }),
+  ])
+  await writeFile(path, rollout([...turns, ...padding(450)]))
+  const host = viewer()
+  try {
+    await host.watch()
+    await host.follow(path, directory)
+    const replay = await host.ask<AgentStreamReplay>(replayRequest)
+    const pages = await host.pages(replay.earlier)
+    expect(pages.length).toBeGreaterThan(0)
+    for (const frames of [rows(host.frames()), older(pages)]) {
+      const results = frames.flatMap((frame) =>
+        frame.kind === "tool-result" ? [[frame.result.toolCallId, frame.result.output]] : [],
+      )
+      expect(results).toEqual([["w13_reused_call", "PIN-OUTPUT-1"], ["w13_reused_call", "PIN-OUTPUT-2"]])
+    }
+    expect(host.warnings).toEqual([])
+  } finally {
+    await host.stop()
+  }
+})
 
 function unansweredTurn(aborted: boolean): string[] {
   return [
@@ -870,23 +903,18 @@ function userLine(seconds: number, id: string, words: string, clientId: string):
 test("names a row of a new file that took the rollout's path as a restart names it, not by the answer given at its byte before", async () => {
   const state = directories()
   const path = join(state, "rollout.jsonl")
-  const queued = queuedTakesDirectory(state, SESSION)
-  await mkdir(queued, { recursive: true })
-  await writeFile(
-    join(queued, "record.json"),
-    JSON.stringify({
-      afterByte: 0,
-      argument: "Words W",
-      order: 0,
-      take: { messageId: "send-w", sessionId: SESSION },
-    }),
-  )
+  const clientId = "01a1d759-f248-7b21-8c3d-4e5f60718293"
+  recordQueued(codexInboxDirectory(state, SESSION), clientId, "Words W", {
+    content: "Words W",
+    dispatchMessageId: "send-w",
+    take: { messageId: "send-w", sessionId: SESSION },
+  })
   const typed = "8b73ada1-99dd-4315-9f41-a8da79cae2a5"
   await writeFile(
     path,
     rollout([1, 2, 3].map((index) => userLine(index, `typed-${index}`, `Typed ${index}`, typed))),
   )
-  const fresh = [userLine(4, "queued", "Words W", "01a1d759-f248-7b21-8c3d-4e5f60718293")]
+  const fresh = [userLine(4, "queued", "Words W", clientId)]
   const events: CodexTranscriptEvent[] = []
   const follower = followRollout({
     onEvent: (event) => events.push(event),

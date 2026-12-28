@@ -2,15 +2,9 @@ import { createHash, randomBytes } from "node:crypto"
 import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { lstat, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
-import { comparableLines } from "@legion/contracts/dispatch-text-rules"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
 import { writeAtomicStateFile } from "../session-state"
-import {
-  type QueuedTake,
-  queuedTakesDirectory,
-  readQueuedTakes,
-  type TakenMessage,
-} from "../taken-messages"
+import type { TakenMessage } from "../taken-messages"
 import { record } from "./codex-json"
 import { codexSpillDirectory, readSpilledFile, type SpilledEndingAt } from "./codex-spill"
 
@@ -422,24 +416,6 @@ export function inboxDeliveries(
   running: (pid: number, started: string) => boolean = () => false,
 ): CodexDeliveries {
   const directory = codexInboxDirectory(stateDirectory, sessionId)
-  const queuedTakes = queuedTakesDirectory(stateDirectory, sessionId)
-  let earlier: { key: string; record: QueuedTake }[] | undefined
-  let lastRow = -1
-  const named = new Map<number, TakenMessage>()
-  const earlierRelease = (text: string, start: number): TakenMessage | undefined => {
-    if (start <= lastRow) return named.get(start)
-    lastRow = start
-    earlier ??= (readQueuedTakes(queuedTakes) ?? []).map((record) => ({
-      key: comparableLines(record.argument).join("\n"),
-      record,
-    }))
-    const key = comparableLines(text).join("\n")
-    const index = earlier.findIndex((entry) => entry.record.afterByte <= start && entry.key === key)
-    const [taken] = index < 0 ? [] : earlier.splice(index, 1)
-    if (taken === undefined) return undefined
-    named.set(start, taken.record.take)
-    return taken.record.take
-  }
   const takenItems = new Map<string, CodexInboxItem | undefined>()
   const takenRun = (text: string): readonly CodexInboxItem[] | undefined => {
     let names: string[]
@@ -512,13 +488,23 @@ export function inboxDeliveries(
       return named
     },
     queued(text, clientId, start) {
-      const take = earlierRelease(text, start)
       if (clientId === undefined || uuidV7Time(clientId) === undefined) return undefined
-      const fields = record(readRecord(join(directory, "sent", `${clientId}.json`)))
-      if (fields === undefined) {
-        return take === undefined ? undefined : { dispatchMessageId: take.messageId, take }
+      const digest = digestOf(text)
+      let fields = record(readRecord(join(directory, "sent", `${clientId}.json`)))
+      if (fields !== undefined) {
+        if (fields["digest"] !== digest) return QUEUED_UNDER_REUSED_ID
+      } else {
+        // Older plugins indexed by digest. Only an exact client ID is a receipt.
+        const sent = record(readRecord(join(directory, "sent", `${digest}.json`)))?.["sent"]
+        if (!Array.isArray(sent)) return undefined
+        for (const entry of sent) {
+          const candidate = record(entry)
+          if (candidate?.["clientId"] !== clientId) continue
+          if (fields !== undefined) return QUEUED_UNDER_REUSED_ID
+          fields = candidate
+        }
+        if (fields === undefined) return undefined
       }
-      if (fields["digest"] !== digestOf(text)) return QUEUED_UNDER_REUSED_ID
       if ((sentRows.get(clientId) ?? start) !== start) return QUEUED_UNDER_REUSED_ID
       sentRows.set(clientId, start)
       const eventId = fields["eventId"]

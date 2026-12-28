@@ -1,28 +1,21 @@
 import { readFileSync } from "node:fs"
-import { access, link, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises"
+import { access, link, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
+import {
+  type CodexServerEntry,
+  electedCodexOwner,
+  entryName,
+  numbered,
+  readEntries,
+  serverOf,
+} from "@legion/envoy-client/codex-election"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
-import { procStarted } from "../session-identity"
+import { processReads, procStarted } from "../session-identity"
 import { processStarted, processStartedLater } from "./codex-process-reads"
-
-export interface CodexServerEntry {
-  readonly seq: number
-  readonly pid: number
-  readonly started: string | null
-  readonly standby?: true
-}
 
 export function codexServersDirectory(stateDirectory: string, codexPid: number): string {
   return join(stateDirectory, "codex-servers", String(codexPid))
-}
-
-const ENTRY_NAME = /^(\d+)\.json$/
-
-const TEMPORARY_NAME = /^\.\d+\.\d+\.tmp$/
-
-function entryName(entry: { readonly seq: number }): string {
-  return `${entry.seq}.json`
 }
 
 export async function registerServer(
@@ -94,11 +87,11 @@ const reading = new Map<number, symbol>()
 const SYSTEM_PROBE: ProcessProbe = {
   signal: (pid) => process.kill(pid, 0),
   started: (pid) => {
-    const known = startedOf.get(pid) ?? procStarted(pid)
-    if (known !== undefined) {
-      startedOf.set(pid, known)
-      return known
-    }
+    // A PID can be reused between two successful signal probes. Read its
+    // current start just as the relay does. Only the ps fallback is asynchronous.
+    if (processReads.hasProc) return procStarted(pid)
+    const known = startedOf.get(pid)
+    if (known !== undefined) return known
     if (!reading.has(pid)) {
       const token = Symbol(String(pid))
       reading.set(pid, token)
@@ -117,6 +110,7 @@ export function deadlineProbe(psTimeoutMs: () => number): ProcessProbe {
   return {
     signal: (pid) => process.kill(pid, 0),
     started: (pid) => {
+      if (processReads.hasProc) return procStarted(pid)
       const known = read.get(pid) ?? processStarted(pid, psTimeoutMs())
       if (known !== undefined) read.set(pid, known)
       return known
@@ -145,108 +139,12 @@ export function serverAlive(
   return entry.started === null || now === undefined || now === entry.started
 }
 
-function numbered(names: readonly string[]): { seq: number; name: string }[] {
-  return names.flatMap((name) => {
-    const match = ENTRY_NAME.exec(name)
-    return match === null ? [] : [{ name, seq: Number(match[1]) }]
-  })
-}
-
-function serverOf(text: string): Pick<CodexServerEntry, "pid" | "started" | "standby"> | undefined {
-  let parsed: { pid?: unknown; started?: unknown; standby?: unknown } | undefined
-  try {
-    parsed = JSON.parse(text) as { pid?: unknown; started?: unknown; standby?: unknown }
-  } catch {
-    return undefined
-  }
-  if (typeof parsed?.pid !== "number") return undefined
-  const server = {
-    pid: parsed.pid,
-    started: typeof parsed.started === "string" ? parsed.started : null,
-  }
-  return parsed.standby === true ? { ...server, standby: true } : server
-}
-
-const UNREADABLE_ENTRY_MS = 5_000
-
-async function readEntries(
-  directory: string,
-  probe: ProcessProbe,
-  now: () => number = Date.now,
-  mutation = false,
-): Promise<
-  | { entries: CodexServerEntry[]; publishing: boolean; held: ReadonlyMap<number, string> }
-  | undefined
-> {
-  let names: string[]
-  try {
-    names = await readdir(directory)
-  } catch (error) {
-    if (hasErrnoCode(error, "ENOENT")) return { entries: [], publishing: false, held: new Map() }
-    throw error
-  }
-  let publishing = false
-  for (const name of names.filter((each) => TEMPORARY_NAME.test(each))) {
-    let text: string
-    try {
-      text = await readFile(join(directory, name), "utf8")
-    } catch (error) {
-      if (mutation && !hasErrnoCode(error, "ENOENT")) throw error
-      publishing = true
-      break
-    }
-    const server = serverOf(text)
-    if (server !== undefined && serverAlive(server, probe)) {
-      publishing = true
-      break
-    }
-  }
-  const entries: CodexServerEntry[] = []
-  const held = new Map<number, string>()
-  for (const { name, seq } of numbered(names)) {
-    let text: string
-    try {
-      text = await readFile(join(directory, name), "utf8")
-    } catch (error) {
-      if (mutation && !hasErrnoCode(error, "ENOENT")) throw error
-      continue
-    }
-    const server = serverOf(text)
-    if (server === undefined) {
-      if (mutation && publishing) return undefined
-      const written = await stat(join(directory, name)).then(
-        (info) => info.mtimeMs,
-        () => undefined,
-      )
-      if (written === undefined) continue
-      if (now() - written <= UNREADABLE_ENTRY_MS) return undefined
-      held.set(seq, text)
-      continue
-    }
-    held.set(seq, text)
-    entries.push({ ...server, seq })
-  }
-  return { entries, publishing, held }
-}
-
 export async function currentOwner(
   directory: string,
   probe: ProcessProbe = SYSTEM_PROBE,
   mutation = false,
 ): Promise<CodexServerEntry | undefined> {
-  const seen = await readEntries(directory, probe, Date.now, mutation)
-  if (seen === undefined) return undefined
-  const live = seen.entries.filter((entry) => serverAlive(entry, probe))
-  live.sort((a, b) => a.seq - b.seq)
-  const owner = live[0]
-  if (owner === undefined || !seen.publishing) return owner
-  for (let seq = 1; seq < owner.seq; seq++) {
-    const text = seen.held.get(seq)
-    if (text === undefined) return undefined
-    const now = await readFile(join(directory, entryName({ seq })), "utf8").catch(() => undefined)
-    if (now !== text) return undefined
-  }
-  return owner
+  return electedCodexOwner(directory, (entry) => serverAlive(entry, probe), mutation)
 }
 
 export function waitForOwnership(
@@ -266,7 +164,7 @@ export function waitForOwnership(
     let failing = false
     const look = async (): Promise<void> => {
       if (signal.aborted) return done(undefined)
-      const seen = await readEntries(directory, probe)
+      const seen = await readEntries(directory, (entry) => serverAlive(entry, probe))
       const had = self
       if (
         seen !== undefined &&
@@ -340,7 +238,7 @@ export async function hasStandbyServer(
   self: CodexServerEntry,
   probe: ProcessProbe = SYSTEM_PROBE,
 ): Promise<boolean> {
-  const seen = await readEntries(directory, probe)
+  const seen = await readEntries(directory, (entry) => serverAlive(entry, probe))
   return seen?.entries.some((entry) => entry.pid !== self.pid && serverAlive(entry, probe)) ?? false
 }
 
@@ -349,7 +247,7 @@ export async function hasSeparateStandby(
   self: CodexServerEntry,
   probe: ProcessProbe = SYSTEM_PROBE,
 ): Promise<boolean> {
-  const seen = await readEntries(directory, probe)
+  const seen = await readEntries(directory, (entry) => serverAlive(entry, probe))
   return (
     seen?.entries.some(
       (entry) => entry.standby === true && entry.pid !== self.pid && serverAlive(entry, probe),
