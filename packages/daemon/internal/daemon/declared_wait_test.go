@@ -109,7 +109,7 @@ func TestADeclaredWaitOfALiveClaimSendsItsTimeTaskToTheRunningSession(t *testing
 		t.Fatal(err)
 	}
 	declared := r.clock.Now().UTC().Add(-time.Minute)
-	r.applyFact("api", "wait-declared:live-wait", intake.WaitDeclared{Run: run.Ref, Claim: implementer.Token, Session: implementer.Session,
+	r.applyFact("api", "wait-declared:live-wait", intake.WaitDeclared{Run: run.Ref, Claim: implementer.Token, Generation: implementer.Generation, Session: implementer.Session,
 		ID: "live-wait", WaitingOn: waitingOn, At: declared, WakeAt: declared.Add(time.Minute), TakenEntry: run.Entry.Entry})
 
 	prompt := promptWithin(t, sh, 10*time.Second)
