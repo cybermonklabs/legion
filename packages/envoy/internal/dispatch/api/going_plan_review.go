@@ -37,6 +37,7 @@ func (s *server) signedGoingPerson(w http.ResponseWriter, r *http.Request) (stri
 		s.writeHandlerError(w, r, err)
 		return "", model.Actor{}, goingGrant{}, false
 	}
+	s.protectGoingWrite(r, id, person, grant)
 	return id, person, grant, true
 }
 
@@ -117,6 +118,10 @@ func (s *server) authorizeStoredGoingPlan(w http.ResponseWriter, r *http.Request
 			return false
 		}
 	}
+	if err := protectGoingPlan(r, &plan); err != nil {
+		s.writeHandlerError(w, r, err)
+		return false
+	}
 	return true
 }
 
@@ -135,7 +140,7 @@ func (s *server) reviewGoingPlan(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.GoingPlanReviewInput, "send the displayed plan and version with an approve or reject decision")
 		return
 	}
-	plan, err := s.keepGoingReview(r.Context(), id, person, signIn, input)
+	plan, err := s.keepGoingReview(s.withGoingSignIn(r.Context(), signIn), id, person, signIn, input)
 	var refused goingplan.Refusal
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
@@ -146,6 +151,10 @@ func (s *server) reviewGoingPlan(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 	default:
 		s.goingRunEvents.NotifyRunChanged(id)
+		if err := protectGoingPlan(r, plan); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 		WriteJSON(w, http.StatusOK, plan)
 	}
 }
@@ -317,7 +326,21 @@ func (s *server) holdGoingAuthority(ctx context.Context, tx pgx.Tx, id string, p
 	return s.confirmGoingSignInOn(ctx, tx, grant)
 }
 
+func (s *server) withGoingSignIn(ctx context.Context, grant goingGrant) context.Context {
+	if grant.kind != goingGrantIAP {
+		return ctx
+	}
+	return store.WithBeforeCommit(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		return s.confirmGoingSignInOn(ctx, tx, grant)
+	})
+}
+
 func (s *server) confirmGoingSignInOn(ctx context.Context, q queryer, grant goingGrant) error {
+	if grant.kind == goingGrantIAP && grant.assertion != "" {
+		if err := s.checkGoingReaderOn(ctx, q, grant); err != nil {
+			return errorf(apicode.GoingPlanChanged, "your proxy sign-in ended")
+		}
+	}
 	if grant.kind == goingGrantSignIn {
 		if err := s.goingSignInStands(ctx, q, grant, true, currentGoingMembership); err != nil {
 			return errorf(apicode.GoingPlanChanged, "your sign-in ended")

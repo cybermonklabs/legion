@@ -279,6 +279,9 @@ func (s *server) callGoingRun(w http.ResponseWriter, r *http.Request) (string, m
 	if !ok {
 		return "", model.Actor{}, false
 	}
+	if r.Method == http.MethodPut {
+		s.protectGoingWrite(r, id, caller, grant)
+	}
 	return id, caller, true
 }
 
@@ -319,15 +322,23 @@ func (s *server) stopMyGoingRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := goingrun.WithRecordLogger(r.Context(), nil, s.deps.BuildCommit)
+	changed := false
 	err = goingrun.StopChecked(ctx, s.deps.Store.Pool, id, model.CanonicalLogin(caller.ID), goingStoppedByPerson, func(ctx context.Context, tx pgx.Tx) error {
 		if err := checkGoingInputs(ctx, tx, caller, id, true); err != nil {
 			return err
 		}
-		return s.holdGoingReader(ctx, tx, grant)
+		if err := s.holdGoingReader(ctx, tx, grant); err != nil {
+			return err
+		}
+		changed = true
+		return nil
 	})
 	if err != nil {
 		s.writeGoingReadError(w, r, err)
 		return
+	}
+	if out := goingResponseOf(r); out != nil {
+		out.stopped = changed
 	}
 	s.goingRunEvents.NotifyRunChanged(id)
 	s.writeGoingRun(w, r, id, caller)
@@ -382,6 +393,9 @@ func (s *server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 				}
 				after = frame.Sequence
 			}
+			if len(frames) > 0 {
+				return stream.Flush()
+			}
 			return nil
 		})
 		if err != nil {
@@ -392,9 +406,6 @@ func (s *server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 			return false
 		}
 		if len(frames) > 0 {
-			if err := stream.Flush(); err != nil {
-				return false
-			}
 			idle.Reset(goingRunStreamIdle)
 		}
 		if len(frames) == goingrun.FrameBatch {

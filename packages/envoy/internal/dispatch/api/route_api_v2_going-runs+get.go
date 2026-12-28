@@ -1,11 +1,13 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -40,21 +42,8 @@ func (s *server) listGoingRuns(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := v2Query[pageQuery](r)
-	var sourced bool
-	read := func(reader pgx.Tx, hold bool) ([]goingrun.HistoryEntry, int, error) {
-		return goingrun.History(ctx, reader, model.CanonicalLogin(actor.ID), query.Limit, query.Offset, func(id string) (bool, error) {
-			sourced = true
-			if !hold {
-				return true, nil
-			}
-			err := checkGoingInputs(ctx, reader, actor, id, true)
-			if errors.Is(err, pgx.ErrNoRows) {
-				return false, nil
-			}
-			return err == nil, err
-		})
-	}
-	items, total, err := read(tx, false)
+	login := model.CanonicalLogin(actor.ID)
+	ids, err := goingrun.HistoryIDs(ctx, tx, login)
 	if closeErr := tx.Rollback(ctx); err == nil {
 		err = closeErr
 	}
@@ -67,16 +56,80 @@ func (s *server) listGoingRuns(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	defer current.Rollback(ctx)
-	if sourced {
-		items, total, err = read(current, true)
+	defer finishGoingRead(r, current)
+	visible, err := holdGoingHistory(ctx, current, actor, ids)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
 	}
+	items, total, err := goingrun.History(ctx, current, login, query.Limit, query.Offset, func(id string) (bool, error) { return visible[id], nil })
 	if err == nil {
-		err = s.holdGoingReader(ctx, current, grant)
+		err = s.releaseGoingReader(r, current, grant)
 	}
 	if err != nil {
 		s.writeGoingReadError(w, r, err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, newPage(items, total, query))
+}
+
+func holdGoingHistory(ctx context.Context, tx pgx.Tx, actor model.Actor, ids []string) (map[string]bool, error) {
+	visible := make(map[string]bool, len(ids))
+	if len(ids) == 0 {
+		return visible, nil
+	}
+	if _, err := tx.Exec(ctx, `select id from going_runs where id = any($1::text[]::uuid[]) order by id for share`, ids); err != nil {
+		return nil, err
+	}
+	rows, err := tx.Query(ctx, `select run_id::text, tool, path from going_run_sources where run_id = any($1::text[]::uuid[])`, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	byRun := map[string][]releasedWorkerSource{}
+	counts := map[string]int{}
+	for rows.Next() {
+		var id string
+		var src releasedWorkerSource
+		if err := rows.Scan(&id, &src.tool, &src.path); err != nil {
+			return nil, err
+		}
+		if src.tool != agentwire.ReadRoster {
+			counts[id]++
+		}
+		byRun[id] = append(byRun[id], src)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	var all goingTargets
+	for _, id := range ids {
+		if counts[id] > goingSourceLimit {
+			continue
+		}
+		if err := all.add(byRun[id]); err != nil {
+			continue
+		}
+		visible[id] = true
+	}
+	if len(byRun) > 0 {
+		if err := all.hold(ctx, tx, model.CanonicalLogin(actor.ID)); err != nil {
+			return nil, err
+		}
+	}
+	for id, sources := range byRun {
+		if !visible[id] {
+			continue
+		}
+		err := checkWorkerSourceSet(ctx, tx, resolvedCaller{actor: actor}, sources, "", false)
+		var denied *agentwire.Error
+		if errors.As(err, &denied) && denied.Code == agentwire.CodeCallRefused {
+			visible[id] = false
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return visible, nil
 }

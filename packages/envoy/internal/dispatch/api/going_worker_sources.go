@@ -160,6 +160,10 @@ func (s *server) goingReaderGrant(r *http.Request) (goingGrant, error) {
 
 func (s *server) writeGoingReadError(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.Is(err, pgx.ErrNoRows) {
+		if out := goingResponseOf(r); out != nil && out.stopped {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		writeGoingRunNotFound(w, r)
 	} else {
 		s.writeHandlerError(w, r, err)
@@ -208,15 +212,15 @@ func (s *server) releaseGoingReplay(r *http.Request, caller model.Actor, id stri
 	if send == nil {
 		return s.checkGoingReader(ctx, grant)
 	}
+	if out := goingResponseOf(r); out != nil && out.before != nil {
+		return send()
+	}
 	current, err := s.deps.Store.Pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
-	defer current.Rollback(ctx)
-	if err := checkGoingInputs(ctx, current, caller, id, true); err != nil {
-		return err
-	}
-	if err := s.holdGoingReader(ctx, current, grant); err != nil {
+	defer finishGoingRead(r, current)
+	if err := s.holdGoingRun(r, current, caller, id, grant); err != nil {
 		return err
 	}
 	return send()
@@ -264,16 +268,16 @@ func (s *server) checkGoingReaderOn(ctx context.Context, q queryer, grant goingG
 	return err
 }
 
-func checkGoingInputs(ctx context.Context, tx pgx.Tx, caller model.Actor, id string, hold bool) error {
+func checkGoingInputs(ctx context.Context, tx pgx.Tx, caller model.Actor, id string, hold bool, extra ...releasedWorkerSource) error {
 	var refusal *agentwire.Error
-	err := checkReleasedWorkerSources(ctx, tx, resolvedCaller{actor: caller}, id, "", hold)
+	err := checkReleasedWorkerSources(ctx, tx, resolvedCaller{actor: caller}, id, "", hold, extra...)
 	if errors.As(err, &refusal) && refusal.Code == agentwire.CodeCallRefused {
 		return pgx.ErrNoRows
 	}
 	return err
 }
 
-func checkReleasedWorkerSources(ctx context.Context, tx pgx.Tx, caller resolvedCaller, run, savedIssue string, hold bool) error {
+func checkReleasedWorkerSources(ctx context.Context, tx pgx.Tx, caller resolvedCaller, run, savedIssue string, hold bool, extra ...releasedWorkerSource) error {
 	read := func(sql string, args ...any) ([]releasedWorkerSource, error) {
 		rows, err := tx.Query(ctx, sql, args...)
 		if err != nil {
@@ -306,7 +310,7 @@ func checkReleasedWorkerSources(ctx context.Context, tx pgx.Tx, caller resolvedC
 		}
 		after = page[len(page)-1].path
 	}
-	return checkWorkerSourceSet(ctx, tx, caller, sources, savedIssue, hold)
+	return checkWorkerSourceSet(ctx, tx, caller, append(sources, extra...), savedIssue, hold)
 }
 
 func checkWorkerSourcePaths(ctx context.Context, tx pgx.Tx, caller resolvedCaller, tool string, paths []string) error {
@@ -317,12 +321,16 @@ func checkWorkerSourcePaths(ctx context.Context, tx pgx.Tx, caller resolvedCalle
 	return checkWorkerSourceSet(ctx, tx, caller, sources, "", true)
 }
 
-func checkWorkerSourceSet(ctx context.Context, tx pgx.Tx, caller resolvedCaller, sources []releasedWorkerSource, savedIssue string, hold bool) error {
-	var issues, projects, people, sessions, asks []string
-	var needsFullMember bool
-	if savedIssue != "" {
-		issues = append(issues, savedIssue)
-	}
+type goingTargets struct {
+	issues, projects, people, sessions, asks []string
+	needsFullMember                          bool
+}
+
+func (targets *goingTargets) hold(ctx context.Context, tx pgx.Tx, login string) error {
+	return lockGoingSources(ctx, tx, login, targets.issues, targets.projects, targets.sessions, targets.asks)
+}
+
+func (targets *goingTargets) add(sources []releasedWorkerSource) error {
 	for _, source := range sources {
 		switch source.tool {
 		case agentwire.ReadRoster:
@@ -331,43 +339,43 @@ func checkWorkerSourceSet(ctx context.Context, tx pgx.Tx, caller resolvedCaller,
 			}
 			if encoded, ok := strings.CutPrefix(source.path, "/api/v1/agents/"); ok {
 				if session, err := url.PathUnescape(encoded); err == nil && session != "" {
-					sessions = append(sessions, session)
+					targets.sessions = append(targets.sessions, session)
 					continue
 				}
 			}
 			if issue, ok := strings.CutPrefix(source.path, "/api/v2/issues/"); ok && text.IsIssueKey(issue) {
-				issues = append(issues, issue)
+				targets.issues = append(targets.issues, issue)
 				continue
 			}
 		case "dispatch_whoami", "dispatch_limits":
 			continue
 		case "dispatch_priorities":
-			needsFullMember = true
+			targets.needsFullMember = true
 			continue
 		case "dispatch_read", "dispatch_doc_read":
 			path, _, _ := strings.Cut(source.path, "?")
 			if issue, ok := strings.CutPrefix(path, "/api/v2/issues/"); ok && text.IsIssueKey(issue) {
-				issues = append(issues, issue)
+				targets.issues = append(targets.issues, issue)
 				continue
 			}
 		case agentwire.KindPeopleCandidates:
 			path, _, _ := strings.Cut(source.path, "?")
 			if encoded, ok := strings.CutPrefix(path, "/api/v1/people/"); ok {
 				if email, err := url.PathUnescape(encoded); err == nil && email != "" {
-					people = append(people, email)
+					targets.people = append(targets.people, email)
 					continue
 				}
 			}
 		case agentwire.KindPlan, agentwire.ReadProgress, agentwire.ReadArchitecture:
 			if id, ok := strings.CutPrefix(source.path, "/api/v2/asks/"); ok && source.tool == agentwire.KindPlan {
 				if _, valid := postgresUUID(id); valid {
-					asks = append(asks, id)
+					targets.asks = append(targets.asks, id)
 					continue
 				}
 			}
 			if issue, ok := strings.CutPrefix(source.path, "/api/v2/issues/"); ok &&
 				source.tool != agentwire.ReadArchitecture && text.IsIssueKey(issue) {
-				issues = append(issues, issue)
+				targets.issues = append(targets.issues, issue)
 				continue
 			}
 			suffix := "/issues"
@@ -377,19 +385,31 @@ func checkWorkerSourceSet(ctx context.Context, tx pgx.Tx, caller resolvedCaller,
 			remainder, isProject := strings.CutPrefix(source.path, "/api/v2/projects/")
 			project, hasSuffix := strings.CutSuffix(remainder, suffix)
 			if isProject && hasSuffix && projectKeyPattern.MatchString(project) {
-				projects = append(projects, project)
+				targets.projects = append(targets.projects, project)
 				continue
 			}
 		}
 		return goingAgentRefusal(agentwire.CodeCallRefused, "a released source has no supported read target")
 	}
+	return nil
+}
+
+func checkWorkerSourceSet(ctx context.Context, tx pgx.Tx, caller resolvedCaller, sources []releasedWorkerSource, savedIssue string, hold bool) error {
+	var targets goingTargets
+	if savedIssue != "" {
+		targets.issues = append(targets.issues, savedIssue)
+	}
+	if err := targets.add(sources); err != nil {
+		return err
+	}
+	issues, projects, people, sessions, asks := targets.issues, targets.projects, targets.people, targets.sessions, targets.asks
 	actor := goingReadCaller(caller).actor
 	if hold {
-		if err := lockGoingSources(ctx, tx, model.CanonicalLogin(actor.ID), issues, projects, sessions, asks); err != nil {
+		if err := targets.hold(ctx, tx, model.CanonicalLogin(actor.ID)); err != nil {
 			return err
 		}
 	}
-	if needsFullMember {
+	if targets.needsFullMember {
 		var memberKind string
 		readKind := func(row pgx.Row) error {
 			if err := row.Scan(&memberKind); !errors.Is(err, pgx.ErrNoRows) {

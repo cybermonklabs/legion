@@ -148,7 +148,7 @@ type commandSnapshotClose struct {
 }
 
 func (p *commandSnapshotClose) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if p.watch.Load() && strings.Contains(data.SQL, "from going_run_sources") {
+	if p.watch.Load() && (strings.Contains(data.SQL, "from going_run_sources") || strings.Contains(data.SQL, "select r.id::text from going_runs r where r.author_login")) {
 		p.saw.Store(true)
 	}
 	if p.saw.Load() && data.SQL == "rollback" && p.watch.CompareAndSwap(true, false) {

@@ -199,14 +199,24 @@ type HistoryEntry struct {
 	CreatedAt    time.Time `json:"created_at"`
 }
 
+const historyWindow = `r.author_login = $1 and r.state is not null and (
+	r.created_at > now() - make_interval(secs => $2)
+	or exists (select from going_runs recent where recent.author_login = $1
+		and recent.conversation_id = r.conversation_id
+		and recent.created_at > now() - make_interval(secs => $2)))`
+
+func HistoryIDs(ctx context.Context, tx pgx.Tx, login string) ([]string, error) {
+	rows, err := tx.Query(ctx, `select r.id::text from going_runs r where `+historyWindow, login, kept.Seconds())
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
 // History pages only visible turns. A withdrawn turn must not change the total
 // or displace a readable turn at the requested offset.
 func History(ctx context.Context, tx pgx.Tx, login string, limit, offset int, readable func(string) (bool, error)) ([]HistoryEntry, int, error) {
-	type candidate struct {
-		HistoryEntry
-		sources bool
-	}
-	var after *candidate
+	var after *HistoryEntry
 	items := make([]HistoryEntry, 0, limit)
 	total := 0
 	const batch = 128
@@ -216,38 +226,27 @@ func History(ctx context.Context, tx pgx.Tx, login string, limit, offset int, re
 			cursorTime, cursorID = after.CreatedAt, after.ID
 		}
 		rows, err := tx.Query(ctx, `
-			select r.id::text, coalesce(r.conversation_id, r.id)::text, left(r.words,200), r.state, r.created_at,
-				exists(select from going_run_sources s where s.run_id = r.id)
-			from going_runs r where r.author_login = $1 and r.state is not null
+			select r.id::text, coalesce(r.conversation_id, r.id)::text, left(r.words,200), r.state, r.created_at
+			from going_runs r where `+historyWindow+`
 				and ($3::timestamptz is null or (r.created_at,r.id) < ($3,$4::uuid))
-				and (r.created_at > now() - make_interval(secs => $2)
-					or exists (select from going_runs recent where recent.author_login = $1
-						and recent.conversation_id = r.conversation_id
-						and recent.created_at > now() - make_interval(secs => $2)))
 			order by r.created_at desc, r.id desc limit $5`, login, kept.Seconds(), cursorTime, cursorID, batch)
 		if err != nil {
 			return nil, 0, err
 		}
-		page, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (candidate, error) {
-			var c candidate
-			err := row.Scan(&c.ID, &c.Conversation, &c.Words, &c.State, &c.CreatedAt, &c.sources)
-			return c, err
-		})
+		page, err := pgx.CollectRows(rows, pgx.RowToStructByPos[HistoryEntry])
 		if err != nil {
 			return nil, 0, err
 		}
 		for _, c := range page {
-			if c.sources {
-				ok, err := readable(c.ID)
-				if err != nil {
-					return nil, 0, err
-				}
-				if !ok {
-					continue
-				}
+			ok, err := readable(c.ID)
+			if err != nil {
+				return nil, 0, err
+			}
+			if !ok {
+				continue
 			}
 			if total >= offset && len(items) < limit {
-				items = append(items, c.HistoryEntry)
+				items = append(items, c)
 			}
 			total++
 		}
@@ -261,6 +260,11 @@ func History(ctx context.Context, tx pgx.Tx, login string, limit, offset int, re
 // Read returns a run only to its owner, while its conversation is still in the retention window.
 func Read(ctx context.Context, q store.Queryer, id, login string) (Run, error) {
 	return scanRun(q.QueryRow(ctx, `select `+runColumns+` from going_runs r where `+visibleRun, id, login, kept.Seconds()))
+}
+
+func HoldForRead(ctx context.Context, tx pgx.Tx, id, login string) error {
+	var one int
+	return tx.QueryRow(ctx, `select 1 from going_runs r where `+visibleRun+` for share`, id, login, kept.Seconds()).Scan(&one)
 }
 
 // ReadContext returns saved hints for the model-input resolver, not for a run response.

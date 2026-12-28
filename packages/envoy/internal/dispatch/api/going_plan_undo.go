@@ -105,6 +105,7 @@ func storedGoingReversalVisible(ctx context.Context, reader *planBackend, run st
 			return false, err
 		}
 	}
+	protectGoingReversal(ctx, keys)
 	return true, nil
 }
 
@@ -188,7 +189,7 @@ func (s *server) reverseGoingRun(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	undone, err := s.undoGoingEffects(r.Context(), id, person, signIn)
+	undone, err := s.undoGoingEffects(s.withGoingSignIn(r.Context(), signIn), id, person, signIn)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		writeGoingRunNotFound(w, r)
@@ -265,6 +266,7 @@ func (s *server) undoGoingEffects(ctx context.Context, id string, person model.A
 					return out, err
 				}
 				if stillVisible {
+					protectGoingReversal(ctx, keys[start:end])
 					lines = append(lines, line)
 				}
 			}

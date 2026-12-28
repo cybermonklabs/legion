@@ -1,5 +1,5 @@
 import { Button } from "@legion/design/ui";
-import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
 
@@ -286,15 +286,21 @@ export default function CommandPanel({ input, login }: { input?: CommandInput; l
   const [wide, setWide] = useState(false);
   const client = useQueryClient();
   const historyKey = ["going-history", login];
-  const history = useInfiniteQuery({
+  const pageCount = useRef(1);
+  const history = useQuery({
     enabled: open,
     queryKey: historyKey,
-    initialPageParam: 0,
-    queryFn: ({ pageParam, signal }) => api.get(runs, {}, { offset: pageParam }, { signal }),
-    getNextPageParam: (page) => {
-      const count = page.items?.length ?? 0;
-      const next = page.offset + count;
-      return count && next < page.total ? next : undefined;
+    queryFn: async ({ signal }) => {
+      const pages = [];
+      let offset = 0;
+      for (;;) {
+        const page = await api.get(runs, {}, { offset }, { signal });
+        pages.push(page);
+        const count = page.items?.length ?? 0;
+        offset = page.offset + count;
+        const hasMore = count > 0 && offset < page.total;
+        if (!hasMore || pages.length >= pageCount.current) return { pages, hasMore };
+      }
     },
     gcTime: 0,
     retry: false,
@@ -349,8 +355,11 @@ export default function CommandPanel({ input, login }: { input?: CommandInput; l
             </option>
           )))}
         </select>
-        {history.hasNextPage && (
-          <Button pending={history.isFetchingNextPage} onClick={() => void history.fetchNextPage()} type="button" variant="secondary-compact">
+        {!historyDenied && history.data?.hasMore && (
+          <Button pending={history.isFetching} onClick={() => {
+            pageCount.current = (history.data?.pages.length ?? 0) + 1;
+            void history.refetch();
+          }} type="button" variant="secondary-compact">
             Older
           </Button>
         )}

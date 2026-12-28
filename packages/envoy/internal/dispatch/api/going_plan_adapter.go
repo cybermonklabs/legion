@@ -163,7 +163,7 @@ func (s *server) sendGoingRunWithPlan(w http.ResponseWriter, r *http.Request, id
 	run, err := goingrun.Read(ctx, pool, id, login)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
-		writeGoingRunNotFound(w, r)
+		s.writeGoingReadError(w, r, err)
 		return
 	case err != nil:
 		s.writeHandlerError(w, r, err)
@@ -187,6 +187,10 @@ func (s *server) sendGoingRunWithPlan(w http.ResponseWriter, r *http.Request, id
 			s.writeHandlerError(w, r, err)
 			return
 		}
+	}
+	if err := protectGoingPlan(r, plan); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
 	}
 	undoable := false
 	if plan != nil && goingrun.Ended(run.State) {

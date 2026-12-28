@@ -417,3 +417,34 @@ for (const status of [401, 403, 404, 503, "offline"] as const) {
     }
   });
 }
+
+test("Older revalidates the earlier History titles and accounts for shifted offsets", async () => {
+  const user = userEvent.setup();
+  const client = signedInClient();
+  let withdrawn = false;
+  const title = "Withdrawn sailing time";
+  answerRequests(http.get("/api/v2/going-runs", ({ request }) => {
+    const offset = Number(new URL(request.url).searchParams.get("offset"));
+    const turns = [title, "Still visible", "Older visible"].slice(withdrawn ? 1 : 0);
+    const items = turns.slice(offset, offset + 1).map((words) => ({ id: words, words }));
+    return Response.json({ items, total: turns.length, offset, limit: 1 });
+  }));
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}><CommandPanel login="alice" /></QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    await screen.findByRole("option", { name: title });
+    withdrawn = true;
+    await user.click(screen.getByRole("button", { name: "Older" }));
+    await screen.findByRole("option", { name: "Older visible" });
+    expect(screen.queryByRole("option", { name: title })).toBeNull();
+    expect(screen.getByRole("option", { name: "Still visible" })).toBeDefined();
+    expect(JSON.stringify(client.getQueryData(["going-history", "alice"]))).not.toContain(title);
+    expect(screen.queryByRole("button", { name: "Older" })).toBeNull();
+  } finally {
+    view.unmount();
+    client.clear();
+  }
+});

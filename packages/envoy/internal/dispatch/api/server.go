@@ -1652,6 +1652,9 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 		// one clock.
 		served = timedAnswersReads(s.deps.AnswersLatency, served)
 	}
+	if strings.HasPrefix(route.Pattern, "/api/v2/going-runs") && route.Kind != kindStream && route.Method != http.MethodPost {
+		served = s.serveGoingResponse(served)
+	}
 	served = accesslog.HandlerFuncOn(route.Pattern, served, s.clock(), s.deps.Logger, s.deps.Shares)
 	// Just outside the access-log line, so the request's time on authentication is observed as
 	// its line is written, once, however many layers inside resolved its caller (timeAuth).
