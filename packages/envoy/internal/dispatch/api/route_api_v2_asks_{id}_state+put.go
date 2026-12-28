@@ -72,5 +72,6 @@ var routePutAsksIdState = declareRow(func(s *server) routeRow {
 			reasonMissingRefusal,
 			specFormBrokenRefusal,
 		),
+		DecisionBlockExempt: "an answer's text and a resolution's reason are left alone, as POST /api/v1/asks/{id}/answer and /resolve leave them",
 	}
 })

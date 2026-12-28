@@ -42,4 +42,6 @@ var routePatchV1AsksId = declareRoute(routeDecl{
 	WritesContent: true,
 	ID:            &idRoute{Kind: "ask", NotFound: apicode.NotFound},
 	Shape:         routeShape{Status: http.StatusOK, Response: shapedAsk{}, Request: editAskInput{}},
+
+	DecisionBlockExempt: askEditExemption,
 })

@@ -269,6 +269,7 @@ type routeRow struct {
 	AbsentFields           []asof.AbsentField
 	Freshness              Freshness
 	Deadline               Deadline
+	DecisionBlockExempt    string
 	GoingExempt            string
 }
 

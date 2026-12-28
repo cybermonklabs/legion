@@ -1,3 +1,15 @@
-load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/go:defs.bzl", "go_library")
 
-all_files()
+go_library(
+    name = "topicprefix",
+    srcs = ["agent_generated.go"],
+    importpath = "github.com/sjawhar/envoy/internal/contracts/topicprefix",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+# keep
+filegroup(
+    name = "reads_contracts",
+    srcs = ["agent_generated.go"],
+    visibility = ["//packages/contracts:__pkg__"],
+)
