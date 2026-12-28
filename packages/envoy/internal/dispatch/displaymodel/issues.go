@@ -40,6 +40,7 @@ type IssueSummary struct {
 	PrimaryArtifactID    string              `json:"primary_artifact_id"`
 	OpenAsks             int                 `json:"open_asks"`
 	Progress             model.IssueProgress `json:"progress"`
+	BillingOwnerEmail    **string            `json:"billing_owner_email,omitempty" nullable:"true"`
 	ComponentsReasonTree DisplayTree         `json:"components_reason_tree,omitempty"`
 }
 
