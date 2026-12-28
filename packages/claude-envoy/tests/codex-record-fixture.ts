@@ -1,6 +1,7 @@
 import { afterEach } from "bun:test"
 import { generateKeyPairSync } from "node:crypto"
 import {
+  appendFileSync,
   closeSync,
   existsSync,
   fstatSync,
@@ -28,6 +29,7 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { readStandinBody } from "@legion/test-fixtures/standin-body"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import { completeLines } from "@legion/test-fixtures/transcript-lines"
 import { type Truthy, until } from "@legion/test-fixtures/wait"
 import { codexInboxDirectory } from "../src/codex/codex-inbox"
 import { processStarted } from "../src/codex/codex-process-reads"
@@ -35,8 +37,8 @@ import { codexSessionRecordFile, writeCodexSessionRecord } from "../src/codex/co
 import { codexHostRecordsFile } from "../src/codex/codex-thread-id"
 import { confirmCodexHookTake, readCodexPhaseNews } from "../src/legion/codex-phase-news"
 import { codexRoleBindingPath } from "../src/legion/codex-role-binding"
+import { sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
 import { runStops, type Stop } from "./cleanup-sequence"
-import { neverEnds } from "./codex-role-fixture"
 import {
   ISSUE_MESSAGE_TOPIC,
   issueMessageFrame,
@@ -67,6 +69,7 @@ export interface RolloutRow {
 
 export interface Rollout {
   readonly path: string
+  readonly thread: string
   append(...rows: readonly RolloutRow[]): void
   here(): HistoryBase
   close(): void
@@ -118,6 +121,7 @@ export function writeRollout(home: string, of: RolloutStart): Rollout {
   })
   return {
     path,
+    thread: of.thread,
     append,
     here: () => ({
       thread_id: of.suffix ?? of.thread,
@@ -125,6 +129,13 @@ export function writeRollout(home: string, of: RolloutStart): Rollout {
       end_byte_offset: fstatSync(file).size,
     }),
     close: () => closeSync(file),
+  }
+}
+
+export function codexWrites(transcript: string, ...rows: readonly RolloutRow[]): void {
+  const timestamp = new Date().toISOString()
+  for (const { type, payload } of rows) {
+    appendFileSync(transcript, `${JSON.stringify({ timestamp, type, payload })}\n`)
   }
 }
 
@@ -242,6 +253,7 @@ export const NO_ANSWER: QueueExit = {
 }
 
 export interface QueueRun {
+  readonly thread: string | undefined
   readonly message: string
   readonly clientId: string
   readonly pid: number
@@ -253,11 +265,13 @@ export interface RelayedFrame {
   readonly payload: string
   readonly storedAt?: string
   readonly seq?: number
+  readonly delivered?: number
 }
 
 export interface PersonOptions {
   readonly attempt?: number
   readonly post?: boolean
+  readonly mode?: "steer" | "btw"
 }
 
 export interface RecordedAttempt {
@@ -285,6 +299,7 @@ export interface RecordFaults {
 }
 
 export interface CodexFixtureRegistration {
+  readonly instance: string
   readonly topics: readonly string[]
   readonly delivery: DeliveryRequest
 }
@@ -315,20 +330,35 @@ export function codexConversations() {
 
   return (
     thread: string,
-    options: { readonly follows?: readonly string[]; readonly managed?: boolean } = {},
+    options: {
+      readonly follows?: readonly string[]
+      readonly managed?: boolean
+      readonly podSession?: string
+    } = {},
   ) => {
     const root = makeDirectory()
     const home = join(root, "codex-home")
     const state = join(root, "plugin-data")
     const queue = join(root, "queue")
     for (const directory of [home, state, queue]) mkdirSync(directory)
-    const inbox = codexInboxDirectory(state, thread)
+    let running: { readonly thread: string; readonly path: string | null } = { thread, path: null }
+    const session = (): string => options.podSession ?? running.thread
+    const inbox = (): string => codexInboxDirectory(state, running.thread)
+    const podEnv: Readonly<Record<string, string>> =
+      options.podSession === undefined
+        ? {}
+        : {
+            AGENT_SESSION_OMP_ID: options.podSession,
+            CODEX_ENVOY_POD_REGISTRATION_PID: String(process.pid),
+          }
 
     const hub = new FakeNatsServer(options.managed === true ? { nonce: crypto.randomUUID() } : {})
     const dispatch = new RecordedDispatch()
     const holds = new Map<DispatchStep, (request: HeldRequest) => void>()
     const registrations: CodexFixtureRegistration[] = []
     const confirmedGaps: EnvoyGapKey[] = []
+    const releases: string[] = []
+    const roleClaims: { readonly role: string; readonly session_id: string }[] = []
     let gap: EnvoyGapKey | undefined
     let firstRegistration = 0
     let refusesRegistrations = false
@@ -350,14 +380,26 @@ export function codexConversations() {
         }
         const read = await readStandinBody(request)
         if (read.refusal !== undefined) return read.refusal
-        const interest = { session_id: thread, machine_id: "test", dir: root }
+        const interest = { session_id: session(), machine_id: "test", dir: root }
+        if (request.method === "DELETE" || pathname === "/v1/interests/unsubscribe") {
+          releases.push(`${request.method} ${pathname}`)
+        }
+        if (options.podSession !== undefined && pathname.startsWith("/v1/roles/")) {
+          if (request.method === "GET") {
+            const role = decodeURIComponent(pathname.slice("/v1/roles/".length))
+            return Response.json({ role, holder: session(), last_seen: 1 })
+          }
+          roleClaims.push(read.body as { role: string; session_id: string })
+          return Response.json({ ...interest, topics: [] })
+        }
         if (pathname === "/v1/interests/subscribe") {
           if (refusesRegistrations) {
             return Response.json({ error: "the listener takes no session" }, { status: 409 })
           }
           const delivery = read.body["delivery"] as DeliveryRequest
           const topics = read.body["topics"] as string[]
-          registrations.push({ topics, delivery })
+          const instance = read.body["client_instance_id"] as string
+          registrations.push({ instance, topics, delivery })
           const confirmed = delivery.confirmed_gap
           if (
             gap !== undefined &&
@@ -371,12 +413,12 @@ export function codexConversations() {
             ...interest,
             topics: read.body["topics"],
             delivery: {
-              ...consumerDelivery(thread),
+              ...consumerDelivery(session()),
               ...(gap === undefined ? {} : { gap: true, gap_key: gap }),
             },
           })
         }
-        if (pathname === `/v1/interests/${thread}`) {
+        if (pathname === `/v1/interests/${session()}`) {
           return Response.json({ ...interest, topics: options.follows ?? [] })
         }
         const respond = async (): Promise<Response> =>
@@ -441,6 +483,7 @@ exit "$(cat "$call/exit")"
         const message = words.find((word) => word.startsWith("--message="))
         if (message === undefined) throw new Error(`codex ran with ${JSON.stringify(words)}`)
         runs.push({
+          thread: words[words.indexOf("--thread") + 1],
           message: message.slice("--message=".length),
           clientId: Bun.randomUUIDv7(),
           pid: Number(readFileSync(join(call, "pid"), "utf8")),
@@ -465,7 +508,7 @@ exit "$(cat "$call/exit")"
       }
     }
 
-    const subscribed = (): boolean => hub.openSubscribers(deliverSubject(thread)).length > 0
+    const subscribed = (): boolean => hub.openSubscribers(deliverSubject(session())).length > 0
     const takesNoMail = (): boolean =>
       stderr?.text().includes("durable delivery is disconnected") === true
     const waitsForRecords = (): boolean =>
@@ -491,21 +534,27 @@ exit "$(cat "$call/exit")"
       await server?.exited
     })
 
-    const start = async (
-      transcript: Rollout,
-      launch: { readonly env?: Readonly<Record<string, string>>; readonly preload?: string } = {},
-    ): Promise<void> => {
+    const record = async (transcript: Rollout): Promise<void> => {
       const started = processStarted(process.pid)
       if (started === undefined) throw new Error("this process's start cannot be read")
+      running = transcript
       await writeCodexSessionRecord(codexSessionRecordFile(state, process.pid), {
         codex_executable: codex,
         codex_home: home,
         codex_started: started,
         cwd: root,
-        session_id: thread,
+        session_id: transcript.thread,
         source: "startup",
         transcript_path: transcript.path,
       })
+      await writeSessionHandoff(sessionHandoffFile(state, process.pid), transcript.thread)
+    }
+
+    const start = async (
+      transcript: Rollout,
+      launch: { readonly env?: Readonly<Record<string, string>>; readonly preload?: string } = {},
+    ): Promise<void> => {
+      await record(transcript)
       const before = registrations.length
       firstRegistration = before
       const child = Bun.spawn(
@@ -531,6 +580,7 @@ exit "$(cat "$call/exit")"
             ...(options.managed === true ? {} : { DISPATCH_TOKEN: fixtureSecret("codex") }),
             DISPATCH_STATE_DIR: join(root, "dispatch-state"),
             ...NO_TRANSPILER_CACHE,
+            ...podEnv,
             ...launch.env,
           },
           stdin: "pipe",
@@ -552,7 +602,7 @@ exit "$(cat "$call/exit")"
     const send = (frame: RelayedFrame): { answers(): string[] } => {
       sequence += 1
       const reply = `_INBOX.record-${sequence}`
-      hub.deliverRelay(thread, { seq: sequence, ...frame, reply })
+      hub.deliverRelay(session(), { seq: sequence, ...frame, reply })
       return {
         answers: () =>
           hub.published.filter(({ subject }) => subject === reply).map(({ payload }) => payload),
@@ -598,16 +648,21 @@ exit "$(cat "$call/exit")"
       }
     }
 
+    const holdStep = (step: DispatchStep): Promise<HeldRequest> => {
+      const { promise, resolve } = Promise.withResolvers<HeldRequest>()
+      holds.set(step, resolve)
+      return promise
+    }
+
     const killAt = async (
       frame: RelayedFrame,
       step: DispatchStep,
       at: KillAt,
       faults: RecordFaults,
     ): Promise<void> => {
-      const arrival = Promise.withResolvers<HeldRequest>()
-      holds.set(step, arrival.resolve)
+      const arrival = holdStep(step)
       send(frame)
-      const request = await arrival.promise
+      const request = await arrival
       if (at === "with its answer lost") await request.store()
       if (at === "before the record") {
         faults.refuseAppends()
@@ -628,7 +683,7 @@ exit "$(cat "$call/exit")"
     }
 
     const waiting = (): number => {
-      const directory = join(inbox, "waiting")
+      const directory = join(inbox(), "waiting")
       return existsSync(directory) ? readdirSync(directory).length : 0
     }
 
@@ -667,9 +722,16 @@ exit "$(cat "$call/exit")"
           PATH: process.env["PATH"] ?? "",
           PLUGIN_DATA: state,
           ...NO_TRANSPILER_CACHE,
+          ...podEnv,
           ...env,
         },
-        stdin: new TextEncoder().encode(JSON.stringify({ session_id: thread, turn_id: TURN })),
+        stdin: new TextEncoder().encode(
+          JSON.stringify({
+            session_id: running.thread,
+            turn_id: TURN,
+            transcript_path: running.path,
+          }),
+        ),
         stdout: "pipe",
         stderr: "inherit",
       })
@@ -684,7 +746,7 @@ exit "$(cat "$call/exit")"
         sessionID: thread,
         claimToken: MANAGED_ROLE,
         generation: 1,
-        retryLockedUntil: neverEnds,
+        retryLockedUntil: new AbortController().signal,
       }
       for (const take of (await readCodexPhaseNews(source, true)).hooks) {
         if (!(await confirmCodexHookTake(source, take))) throw new Error("no such hook take")
@@ -692,9 +754,7 @@ exit "$(cat "$call/exit")"
     }
 
     const completions = () =>
-      readFileSync(codexHostRecordsFile(state, thread), "utf8")
-        .split("\n")
-        .filter((line) => line !== "")
+      completeLines(readFileSync(codexHostRecordsFile(state, session()), "utf8"))
         .map((line) => JSON.parse(line))
         .filter(({ kind }) => kind === "completion")
         .map(({ payload }) => payload)
@@ -713,6 +773,8 @@ exit "$(cat "$call/exit")"
       state,
       registrations,
       confirmedGaps,
+      releases,
+      roleClaims,
       firstRegistration: () => registrations[firstRegistration],
       reportGap: (loss: EnvoyGapKey): void => {
         gap = loss
@@ -722,6 +784,8 @@ exit "$(cat "$call/exit")"
         stops.push(rollout.close)
         return rollout
       },
+      record,
+      holdStep,
       start,
       kill,
       end,
@@ -750,17 +814,17 @@ exit "$(cat "$call/exit")"
         refusesRegistrations = false
         await waitUntil("the end of the outage to wait as well", () => waiting() === before + 2)
       },
-      unstage: (): void => rmSync(join(inbox, "waiting"), { recursive: true }),
+      unstage: (): void => rmSync(join(inbox(), "waiting"), { recursive: true }),
       until: waitUntil,
-      mail: (eventId: string, words: string): RelayedFrame => {
-        const subject = legacyAgentSubject(thread)
+      mail: (eventId: string, words: string, topic?: string): RelayedFrame => {
+        const subject = legacyAgentSubject(session())
         return {
           subject,
           payload: JSON.stringify({
             event_id: eventId,
             source: "agent",
             source_session: "ses_peer",
-            topic: subject,
+            topic: topic ?? subject,
             dedupe_key: `delivery-${eventId}`,
             issued_at: 1_760_000_000_000,
             payload_summary: words,
@@ -772,19 +836,26 @@ exit "$(cat "$call/exit")"
         payload: issueMessageFrame({ eventId, messageId: crypto.randomUUID(), body: words }),
       }),
       person: (messageId: string, words: string, options: PersonOptions = {}): RelayedFrame => {
-        const { attempt = 1, post = false } = options
+        const { attempt = 1, post = false, mode = "steer" } = options
         const payload = (body: string): string => {
           const eventId = attempt === 1 ? `event-${messageId}` : `event-${messageId}-${attempt}`
-          const frame = { session: thread, eventId, body, attempt }
+          const frame = {
+            session: session(),
+            eventId,
+            body,
+            isCut: body !== words,
+            attempt,
+            mode,
+          }
           return post
             ? personPostFrame({ ...frame, postId: messageId })
             : personSendFrame({ ...frame, messageId })
         }
         dispatch.stores(payload(words))
-        return { subject: legacyAgentSubject(thread), payload: payload(words.slice(0, 4_000)) }
+        return { subject: legacyAgentSubject(session()), payload: payload(words.slice(0, 4_000)) }
       },
       card: ({ payload, subject }: RelayedFrame): string =>
-        renderInbound(payload, thread, subject).content,
+        renderInbound(payload, session(), subject).content,
     }
   }
 }

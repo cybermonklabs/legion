@@ -183,7 +183,7 @@ A fact passes through one pipeline:
 ### The pure cores and their runner
 
 - `internal/core` holds the pure cores, the workflow core (`core/workflow`) and the composed step (`core/daemon`): a step reads no clock, database, network or random source and starts no goroutine, and the packages under `internal/core` import no other package of this repository, so tests can exercise each step as a function of its state and event.
-  Test files are outside that rule, and so is the test helper `core/agentsession/leancopy/leanlink`, whose `leancopy` build imports `internal/testwait`.
+  Test files are outside that rule, and so is the test helper `core/agentsession/leancopy/leanlink`, which imports `internal/testwait`.
 
 - `internal/corerun` is the one runner of the cores and holds no core's rules: it applies each event under its subject's lock, commits the next state with the effects in one transaction and delivers the obligation points, through the one `corerun.Core` interface a core's adapter implements.
 
@@ -295,8 +295,10 @@ A fact passes through one pipeline:
 
 - The Claude bridge reports a sent person's input as withdrawn only when exact lifecycle evidence says it was cancelled before starting.
   Otherwise a Stop returns outcome-not-known without listing it as withdrawn.
-  A waiting line that repeats an input (`repeats`) is withdrawn only where Claude Code never got that input or confirmed that it dropped it.
-  A Stop that finds a delivery of a message open, because its step ended without saying whether Claude Code took it, calls no line of that message withdrawn, and lists the message in its answer (`notKnown`).
+  A line that repeats an input (`repeats`) is a later copy of the same message.
+  It takes the place of a copy that still waits, or that went to Claude Code and has no answer yet: that copy's own line then ends as `repeat_pending`, so Claude Code gets the message once.
+  A later copy of a message that Claude Code confirmed and did not drop is refused as `repeat_pending` and never queued, so the plugin gives it back and finds the message's line in the transcript when it comes again.
+  A Stop withdraws a message only where Claude Code never got a copy of it or confirmed that it dropped each one, and its answer names the first input of each withdrawn message (`withdrawnInputs`).
   Stable input UUIDs prevent a repeated tuple from creating another synthetic turn, and capability-negotiated inbox replies are correlated by request id so an unsettled repeat cannot block later mail.
 
 - A fresh clone checks that every object its refs reach is there, or takes the repository cache's check of exactly the history it received in place of its own.

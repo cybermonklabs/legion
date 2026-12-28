@@ -478,11 +478,18 @@ function acceptResponse(
 interface StoredSend {
   readonly body: string;
   readonly isTaken: boolean;
+  readonly failure?: string;
 }
+
+const FAILED_SEND: StoredSend = {
+  body: DIRECT_MESSAGE_BODY,
+  isTaken: false,
+  failure: "no session took the message",
+};
 
 function storedMessage(
   id: string,
-  { body, isTaken }: StoredSend,
+  { body, isTaken, failure }: StoredSend,
   isAnswered: boolean,
   sessionID = "ses_delivery"
 ): unknown {
@@ -503,6 +510,7 @@ function storedMessage(
             accepted_at: "2026-09-30T00:00:00Z",
             state: "sent",
           }),
+          ...(failure !== undefined && { state: "failed", error: failure }),
           reply_id: isAnswered ? "77777777-7777-4777-8777-777777777777" : null,
           session_id: sessionID,
         },
@@ -3438,7 +3446,7 @@ describe("envoy OMP extension", () => {
     expect(repliesFor("done")).toEqual(["card", "first", "second"]);
   });
 
-  test("a Send whose attempt cannot be saved while the Send before it is still accepting waits for the store, and shows after it", async () => {
+  test("a Send whose attempt cannot be saved while the Send before it is still accepting holds both until the store answers, and they show in their order", async () => {
     const acceptingFirst = Promise.withResolvers<void>();
     const releaseFirst = Promise.withResolvers<void>();
     const secondUnsaved = Promise.withResolvers<void>();
@@ -3488,23 +3496,26 @@ describe("envoy OMP extension", () => {
     });
     process.on("unhandledRejection", noteUnhandled);
     try {
-      agent.push(directDispatchEnvelope("steer", "first-held-accept"), `${inbox}first`);
-      await settled("the first Send's accept request", acceptingFirst.promise);
-      agent.push(
-        directDispatchEnvelope("steer", "second-unsaved", { messageID: NEXT_MESSAGE_ID }),
-        `${inbox}second`
-      );
-      await settled("the second Send's attempt to fail its save", secondUnsaved.promise);
-      releaseFirst.resolve();
-      await settled("the first Send to be handed to the host", delivered(1));
-      await settle();
-      expect(unhandled).toEqual([]);
-      expect(sends.map((send) => send.content)).toEqual([bodies.get(DIRECT_MESSAGE_ID)]);
-      expect(repliesFor("nak")).toEqual([]);
+      await onPassClock(async (clock) => {
+        agent.push(directDispatchEnvelope("steer", "first-held-accept"), `${inbox}first`);
+        await clock.waitOn("the first Send's accept request", acceptingFirst.promise);
+        agent.push(
+          directDispatchEnvelope("steer", "second-unsaved", { messageID: NEXT_MESSAGE_ID }),
+          `${inbox}second`
+        );
+        await clock.waitOn("the second Send's attempt to fail its save", secondUnsaved.promise);
+        releaseFirst.resolve();
+        await clock.steps(60_000, 250);
+        expect(unhandled).toEqual([]);
+        expect(sends).toEqual([]);
+        expect(fixture.deliveries).toEqual([]);
+        expect(new Set(repliesFor("progress"))).toEqual(new Set(["first", "second"]));
+        expect([...repliesFor("nak"), ...repliesFor("done")]).toEqual([]);
 
-      append.mockRestore();
-      await settled("the second Send to be handed to the host", delivered(2));
-      await settle();
+        append.mockRestore();
+        await clock.stepping("both Sends to be handed to the host", delivered(2), 60_000, 250);
+        await clock.steps(60_000, 250);
+      });
       expect(unhandled).toEqual([]);
       expect(sends.map((send) => send.content)).toEqual([...bodies.values()]);
       expect(accepts.map((accept) => accept.path)).toEqual(
@@ -6868,7 +6879,7 @@ describe("envoy OMP extension", () => {
     const client = join(dir, "agent-secrets");
     writeFileSync(
       client,
-      '#!/bin/sh\nwhile [ "$1" != "--" ]; do shift; done\nshift\nLEGION_SLACK_BOT_TOKEN=xoxb-granted exec "$@"\n'
+      '#!/bin/sh\nvariable=$(echo "$1" | cut -d= -f2)\nwhile [ "$1" != "--" ]; do shift; done\nshift\nexec env "$variable=xoxb-granted" "$@"\n'
     );
     chmodSync(client, 0o755);
     const posts: { authorization: string | null; body: unknown }[] = [];
@@ -6885,6 +6896,8 @@ describe("envoy OMP extension", () => {
     });
     process.env.PATH = `${dir}${delimiter}${process.env.PATH ?? ""}`;
     process.env.SLACK_POST_API_URL = `http://127.0.0.1:${slack.port}/api`;
+    const secretName = process.env.SLACK_POST_SECRET_NAME;
+    process.env.SLACK_POST_SECRET_NAME = "ACME_SLACK_BOT_TOKEN";
     globalThis.fetch = standInFetch(async (input, init) =>
       responseWithRegistration(input, init, {})
     );
@@ -6902,6 +6915,8 @@ describe("envoy OMP extension", () => {
       stop() {
         slack.stop(true);
         delete process.env.SLACK_POST_API_URL;
+        if (secretName === undefined) delete process.env.SLACK_POST_SECRET_NAME;
+        else process.env.SLACK_POST_SECRET_NAME = secretName;
         rmSync(dir, { recursive: true, force: true });
       },
     };
@@ -9708,6 +9723,47 @@ describe("envoy OMP extension", () => {
       }
     );
   }
+
+  // If this test fails because it is brittle, delete it.
+  test("a controller process shows a person's edited request with its new text and its edit time", async () => {
+    const editedAt = "2026-09-30T01:00:00Z";
+    const { agent, delivered, fixture } = await bootDirectSession("controller-edited-request", {
+      dispatch: (url) =>
+        url.pathname === `/api/v1/comments/${DIRECT_MESSAGE_ID}`
+          ? response({
+              comment: {
+                id: DIRECT_MESSAGE_ID,
+                body: "Raise ACME-7 to P0.",
+                author: { id: "alice", kind: "user" },
+                edited_at: editedAt,
+                deleted_at: null,
+                deliveries: [
+                  {
+                    attempt: 1,
+                    delivery: "aside",
+                    session_id: "ses_delivery",
+                    target: "session:ses_delivery",
+                  },
+                ],
+              },
+              replies: [],
+            })
+          : undefined,
+    });
+    envoyPluginInterface().roleClaim.controllerProcess = true;
+
+    agent.push(
+      commentEnvelope("aside", "controller-edited-request", {
+        body: "Raise ACME-7 to P1.",
+        issueKey: "ACME-7",
+      })
+    );
+    await delivered(1);
+
+    expect(fixture.messages.map((message) => decode(message))).toMatchObject([
+      { envoy: { dispatch: { payload: { body: "Raise ACME-7 to P0.", edited_at: editedAt } } } },
+    ]);
+  });
 
   for (const controller of [true, false]) {
     test(
@@ -16321,11 +16377,10 @@ describe("envoy OMP extension", () => {
     });
   });
 
-  test("a BTW reply still running on Dispatch gets no replacement error reply", async () => {
+  test("a BTW reply still running on Dispatch is sent again, with no replacement error reply", async () => {
     process.env.DISPATCH_URL = "http://dispatch.test";
     process.env.DISPATCH_TOKEN = DISPATCH_TOKEN;
     const replies: Array<{ key: string; body: Record<string, unknown> }> = [];
-    const warnedKeys: string[] = [];
     globalThis.fetch = keyedLayer(async (input: string | URL | Request, init?: RequestInit) => {
       const path = new URL(input.toString()).pathname;
       if (path === "/v1/interests/subscribe") {
@@ -16340,14 +16395,11 @@ describe("envoy OMP extension", () => {
       if (path.endsWith("/reply")) {
         const key = new Headers(init?.headers).get("Idempotency-Key") ?? "";
         replies.push({ key, body: JSON.parse(init?.body?.toString() ?? "{}") });
-        return keyInFlight();
+        return key === replies[0]?.key ? keyInFlight() : response({});
       }
       return response({});
     }) as typeof fetch;
-    const stopSink = logger.registerLogSink((entry) => {
-      const key = (entry.context as { key?: unknown } | undefined)?.key;
-      if (entry.level === "warn" && typeof key === "string") warnedKeys.push(key);
-    });
+    const keys = () => new Set(replies.map(({ key }) => key));
     try {
       const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?btw-reply-running");
       const fixture = createPi();
@@ -16363,16 +16415,20 @@ describe("envoy OMP extension", () => {
       agent.push(targetedCommentEnvelope("btw", "btw-reply-running"));
       await turnsUntil("the BTW reply to reach Dispatch", () => replies.length > 0);
       jest.advanceTimersByTime(DISPATCH_IN_PROCESS_DEADLINE_MS);
-      await turnsUntil("the running reply to be logged", () => warnedKeys.length > 0);
+      const second = () => jest.advanceTimersByTime(1_000);
+      await turnsUntil("the same reply under a new key", () => keys().size > 1, { each: second });
+      for (let seconds = 120; seconds > 0; seconds -= 1) {
+        second();
+        await turn();
+      }
 
-      expect(new Set(replies.map(({ key }) => key))).toEqual(new Set(warnedKeys));
-      expect(warnedKeys).toHaveLength(1);
-      expect(replies.every(({ body }) => body.error === undefined)).toBe(true);
+      expect(keys().size).toBe(2);
+      expect(new Set(replies.map(({ body }) => JSON.stringify(body))).size).toBe(1);
+      expect(replies[0]?.body).toMatchObject({ attempt: 1, body: "Comment reply." });
       jest.useRealTimers();
       await fixture.handlers.get("session_shutdown")?.({}, context);
     } finally {
       jest.useRealTimers();
-      stopSink();
     }
   });
 
@@ -16669,10 +16725,14 @@ describe("envoy OMP extension", () => {
         const superseded = { code: "ACCEPT_SUPERSEDED", error: "a later attempt superseded it" };
         const { agent, delivered, fixture } = await bootDirectSession(slug, {
           accept: () => ({ code: superseded.code, status: 409 }),
-          dispatch: (url) =>
-            url.pathname.endsWith("/state")
-              ? Response.json(superseded, { status: 409 })
-              : undefined,
+          storedBefore: { body: DIRECT_MESSAGE_BODY, isTaken: false },
+          dispatch: (url) => {
+            if (url.pathname.endsWith("/state")) return Response.json(superseded, { status: 409 });
+            if (url.pathname !== `/api/v1/comments/${DIRECT_MESSAGE_ID}`) return undefined;
+            const deliveries = [1, 2].map((attempt) => storedAttempt(attempt, "steer"));
+            const comment = { id: DIRECT_MESSAGE_ID, body: DIRECT_MESSAGE_BODY, deliveries };
+            return Response.json({ comment, replies: [] });
+          },
         });
 
         for (const attempt of [1, 2]) {
@@ -16805,14 +16865,15 @@ describe("envoy OMP extension", () => {
       });
     }
 
-    for (const [name, code] of [
-      ["another frame already took it", "ACCEPT_ALREADY_ACCEPTED"],
-      ["a later attempt superseded it", "ACCEPT_SUPERSEDED"],
+    for (const [name, code, isTaken] of [
+      ["another frame already took it", "ACCEPT_ALREADY_ACCEPTED", true],
+      ["a later attempt superseded it", "ACCEPT_SUPERSEDED", false],
     ] as const) {
       test(`stays a card when ${name}`, async () => {
         const { accepts, agent, delivered, fixture, posts, recordedWhenDelivered } =
           await bootDirectSession(`direct-accept-refused-${name}`, {
             accept: () => ({ code, status: 409 }),
+            storedBefore: { body: DIRECT_MESSAGE_BODY, isTaken },
           });
 
         agent.push(directDispatchEnvelope("steer", `direct-accept-refused-${name}`));
@@ -16975,6 +17036,7 @@ describe("envoy OMP extension", () => {
         "direct-forged-failed",
         {
           accept: () => ({ code: "ACCEPT_FAILED", status: 409 }),
+          storedBefore: FAILED_SEND,
         }
       );
 
@@ -19508,6 +19570,7 @@ describe("envoy OMP extension", () => {
                 await move.fire?.();
                 return { code: "ACCEPT_FAILED", status: 409 };
               },
+              storedBefore: FAILED_SEND,
             }
           );
           move.fire = () => moveHost(fixture, "ses_after_card");
@@ -22624,7 +22687,12 @@ describe("envoy OMP extension", () => {
       forgetShownPictures("ses_delivery");
       const { accepts, agent, fixture } = await bootDirectSession("live-context-start", {
         accept: () => ({ accepted: true }),
-        dispatch: pictureRoutes(earlySlug),
+        dispatch: (url) => {
+          const id = url.pathname.split("/").at(-1) ?? "";
+          return id === handledBefore || id === handledAfter
+            ? Response.json(storedMessage(id, { body: DIRECT_MESSAGE_BODY, isTaken: true }, false))
+            : pictureRoutes(earlySlug)(url);
+        },
         entries: file,
       });
 

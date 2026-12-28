@@ -1,9 +1,15 @@
 import { expect, test } from "bun:test"
-import { mkdirSync, rmSync, writeFileSync } from "node:fs"
+import { createHash } from "node:crypto"
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { codexInboxDirectory, inboxContext, recordQueued } from "../src/codex/codex-inbox"
+import {
+  type CodexInboxItem,
+  codexInboxDirectory,
+  inboxContext,
+  recordQueued,
+} from "../src/codex/codex-inbox"
 import { replayStateFile, writeReplayState } from "../src/replay-state"
-import { recordTakenMessage } from "../src/taken-messages"
+import { recordTakenMessage, type TakenMessage } from "../src/taken-messages"
 import { userTurnStateFile } from "../src/user-turn-state"
 import { codexConversations, hookContextRow, inputRows, typedRows } from "./codex-record-fixture"
 import { ISSUE_MESSAGE_TOPIC } from "./dispatch-frames"
@@ -19,6 +25,19 @@ const OLD_TOPIC = "notifications.team.old.all"
 const ROLLBACK_TOPIC = "notifications.team.rollback.all"
 
 const RESUME = { stream_id: "stream-1", seq: 7 }
+
+function recordOldRun(
+  directory: string,
+  text: string,
+  item: CodexInboxItem,
+  take: TakenMessage,
+  at: number,
+): void {
+  recordQueued(directory, text, item, at)
+  const file = join(directory, "sent", `${createHash("sha256").update(text).digest("hex")}.json`)
+  const { sent } = JSON.parse(readFileSync(file, "utf8")) as { readonly sent: readonly object[] }
+  writeFileSync(file, JSON.stringify({ sent: sent.with(-1, { ...sent.at(-1), take }) }))
+}
 
 test("Codex takes over shown legacy cards and exact takes but not an unshown attempt or another source's event id", async () => {
   const run = open(THREAD, { follows: [ISSUE_MESSAGE_TOPIC] })
@@ -55,15 +74,11 @@ test("Codex takes over shown legacy cards and exact takes but not an unshown att
   const queuedAt = Date.now() - 2_000
   const clientId = Bun.randomUUIDv7("hex", queuedAt + 50)
   const words = "The words whose queue run survived."
-  recordQueued(
+  recordOldRun(
     codexInboxDirectory(run.state, THREAD),
     words,
-    {
-      content: words,
-      eventId: `event-${ATTRIBUTED}`,
-      dispatchMessageId: ATTRIBUTED,
-      take: { sessionId: THREAD, messageId: ATTRIBUTED },
-    },
+    { content: words, eventId: `event-${ATTRIBUTED}`, dispatchMessageId: ATTRIBUTED },
+    { sessionId: THREAD, messageId: ATTRIBUTED },
     queuedAt,
   )
   journal.append(...inputRows(words, clientId, queuedAt + 100))
@@ -98,14 +113,11 @@ test("Codex takes over a direct post that an earlier release queued, and one tha
   )
   const queuedAt = Date.now() - 2_000
   const words = "The queued post."
-  recordQueued(
+  recordOldRun(
     codexInboxDirectory(run.state, THREAD),
     words,
-    {
-      content: words,
-      dispatchMessageId: ATTRIBUTED,
-      take: { sessionId: THREAD, messageId: ATTRIBUTED },
-    },
+    { content: words, dispatchMessageId: ATTRIBUTED },
+    { sessionId: THREAD, messageId: ATTRIBUTED },
     queuedAt,
   )
   journal.append(...inputRows(words, Bun.randomUUIDv7("hex", queuedAt + 50), queuedAt + 100))
@@ -172,7 +184,7 @@ test.each([
       [own, TAKEN, { cardDispatchMessageId: TAKEN }],
     ] as const) {
       const take = { sessionId: THREAD, messageId }
-      recordQueued(inbox, content, { content, ...item, take }, queuedAt)
+      recordOldRun(inbox, content, { content, ...item }, take, queuedAt)
       journal.append(...inputRows(content, Bun.randomUUIDv7("hex", queuedAt + 50), queuedAt + 100))
     }
 
@@ -185,6 +197,27 @@ test.each([
     expect(await run.fates(frames)).toEqual({ event: "queued", post: "done", ownByTopic: "done" })
   },
 )
+
+test("a pod's session takes over a message that today's release queued to its thread", async () => {
+  const podSession = "019c0000-1234-7000-8000-000000000001"
+  const run = open(THREAD, { podSession })
+  const journal = run.rollout({ made: 1 })
+  const words = "The words of the pod's queue run."
+  const frames = { queued: run.person(ATTRIBUTED, words) }
+  mkdirSync(join(run.state, "turns"))
+  writeFileSync(
+    userTurnStateFile(run.state, podSession),
+    JSON.stringify({ handled: [`${ATTRIBUTED}#1`], commands: [], rows: [] }),
+  )
+  const queuedAt = Date.now() - 2_000
+  const take = { sessionId: podSession, messageId: ATTRIBUTED }
+  const item = { content: words, dispatchMessageId: ATTRIBUTED }
+  recordOldRun(codexInboxDirectory(run.state, THREAD), words, item, take, queuedAt)
+  journal.append(...inputRows(words, Bun.randomUUIDv7("hex", queuedAt + 50), queuedAt + 100))
+
+  await run.start(journal)
+  expect(await run.fates(frames)).toEqual({ queued: "done" })
+})
 
 test("Codex retains its takeover's follows and relay position when the old list is deleted", async () => {
   const run = open(THREAD)

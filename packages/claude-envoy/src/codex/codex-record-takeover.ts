@@ -14,10 +14,12 @@ export interface CodexTakeoverOptions {
 
 async function earlierRuns(
   binding: Binding,
+  threads: readonly string[],
   stateDirectory: string,
 ): Promise<readonly CodexQueueRun[]> {
   const { sessionId } = binding
-  const runs = await legacyQueueRuns(codexInboxDirectory(stateDirectory, sessionId))
+  const inboxes = threads.map((thread) => codexInboxDirectory(stateDirectory, thread))
+  const runs = (await Promise.all(inboxes.map(legacyQueueRuns))).flat()
   const { handled } = await readUserTurnState(userTurnStateFile(stateDirectory, sessionId))
   return runs
     .filter((run) => run.sessionId === undefined || run.sessionId === sessionId)
@@ -46,7 +48,9 @@ export async function takeOverCodexRecords(
 ): Promise<HostRead<RecordView>> {
   const { binding, records, stateDirectory } = options
   try {
-    const runs = await earlierRuns(binding, stateDirectory)
+    const threads = await records.nameThread()
+    if (threads.kind !== "found") return threads
+    const runs = await earlierRuns(binding, threads.value, stateDirectory)
     const opened = await takeOverClaudeRecords({
       ...options,
       records: { ...records, listLegacyRows: () => records.listLegacyRows(runs) },

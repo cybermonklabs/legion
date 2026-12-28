@@ -503,10 +503,27 @@ describe("a replay notice", () => {
     expect(handed).toEqual([]);
   });
 
+  test("held during a turn is handed once at the turn's end, which hands no waiting card again", () => {
+    const { frames, state, notices, handed } = harness();
+    frames.sendCard("s1", "card", "aside", frameOf(1), notingClaim().claim);
+    state.settled = false;
+    frames.sendNotice("retention gap");
+    frames.handNotices();
+    expect(notices).toEqual([]);
+
+    state.settled = true;
+    frames.handNotices();
+    frames.handNotices();
+    expect(notices).toEqual(["retention gap"]);
+
+    frames.handBackWithdrawn();
+    expect(handed).toHaveLength(1);
+  });
+
   test("sent while the host is settled is handed at once", () => {
     const { frames, notices } = harness();
 
-    frames.sendNotice("retention gap");
+    expect(frames.sendNotice("retention gap")).toBe(true);
 
     expect(notices).toEqual(["retention gap"]);
     frames.handBackWithdrawn();
@@ -590,7 +607,7 @@ describe("a replay notice", () => {
   test("the host refused at once is held and recorded", () => {
     const { frames, state, notices, noticeRecords } = harness();
     state.refuseHand = true;
-    frames.sendNotice("retention gap");
+    expect(frames.sendNotice("retention gap")).toBe(true);
     expect(noticeRecords).toEqual([
       { session: "s1", id: expect.any(String), content: "retention gap" },
     ]);
@@ -606,7 +623,7 @@ describe("a replay notice", () => {
     const { frames, state, notices, noticeRecords, recordFailures } = harness();
     state.settled = false;
     state.refuseRecord = true;
-    frames.sendNotice("retention gap");
+    expect(frames.sendNotice("retention gap")).toBe(false);
     expect(recordFailures).toEqual(["the session file refused the record"]);
 
     state.settled = true;

@@ -33,14 +33,15 @@ type InboxDelivery struct {
 }
 
 type InboxAnswer struct {
-	ID           string             `json:"id"`
-	OK           bool               `json:"ok"`
-	Error        string             `json:"error,omitempty"`
-	Code         string             `json:"code,omitempty"`
-	Outcome      string             `json:"outcome,omitempty"`
-	Withdrawn    *[]string          `json:"withdrawn,omitempty"`
-	NotKnown     *[]string          `json:"notKnown,omitempty"`
-	Capabilities *InboxCapabilities `json:"capabilities,omitempty"`
+	ID        string    `json:"id"`
+	OK        bool      `json:"ok"`
+	Error     string    `json:"error,omitempty"`
+	Code      string    `json:"code,omitempty"`
+	Outcome   string    `json:"outcome,omitempty"`
+	Withdrawn *[]string `json:"withdrawn,omitempty"`
+	// WithdrawnInputs has the first InputUUID of each withdrawn message, which tells its attempts apart.
+	WithdrawnInputs *[]string          `json:"withdrawnInputs,omitempty"`
+	Capabilities    *InboxCapabilities `json:"capabilities,omitempty"`
 }
 
 // InboxCapabilities answers a capabilities line.

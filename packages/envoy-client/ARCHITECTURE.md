@@ -35,6 +35,13 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   One caller asks the store for all of them, so the store is not asked once per message.
   A row that changed or is gone is an answer of the store, so it holds only its own message.
 
+- One function, `sendDispatchAnswer` (`src/host/dispatch-answer.ts`), sends the answer to a side question and the outcome of a command on every host with records.
+  While Dispatch does not answer, or does not accept the session's sign-in, it sends the same text again until the session ends, and the message's frame stays open.
+  Dispatch's `reply` routes answer a repeat for the same attempt with the first reply that they stored, so sending again posts nothing twice there.
+  Where Dispatch refuses the answer for good, the agent gets a notice with the text before the host records the outcome, so a kill between the two can show a second notice but never none.
+  The notice that an answer waits for the sign-in goes out beside the tries, since a session can take it only after a long turn, or not at all, and the answer must still go.
+  A host keeps no retry and no notice of its own for these answers: once the outcome is on record, a repeat of the frame sends nothing.
+
 - Handled identities stay for the conversation's lifetime without count eviction.
   One function, `repeats` (`src/host/identity.ts`), decides everywhere whether a copy is a message that the host already holds: against the records, a delivery in work, a line whose record a crash lost, a line of an earlier release, and Claude Code's inbox.
   It compares the names of the two copies (`namesOf`), and an index only finds candidates for it.

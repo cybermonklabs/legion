@@ -800,6 +800,69 @@ describe("a handled message stays handled while its conversation lasts", () => {
       expect(host.shown("Which branch is this?")).toHaveLength(1);
     })
   );
+
+  test.each([
+    [
+      "a session's message",
+      (words: string) => sessionMail("answered", { payload_summary: words }),
+      { shown: 1, asked: 0, told: 0 },
+    ],
+    ["a person's message", (body: string) => personMail({ body }), { shown: 1, asked: 0, told: 0 }],
+    [
+      "a person's direct post",
+      (body: string) => personMail({ body, post: true }),
+      { shown: 1, asked: 0, told: 0 },
+    ],
+    [
+      "a side question",
+      (body: string) => personMail({ body, mode: "btw" }),
+      { shown: 0, asked: 1, told: 1 },
+    ],
+  ] as const)(
+    "%s that was answered does nothing when it comes again, also after a restart",
+    async (kind, mail, once) =>
+      await inRow(async () => {
+        const words = "Is the build green?";
+        const raw = mail(words);
+        const label = `answered-${kind.replaceAll(/\W/g, "-")}`;
+        const dispatch = new RecordedDispatch();
+        let asked = 0;
+        const options: RecordedHostOptions = {
+          dispatch,
+          runEphemeralTurn: async () => {
+            asked += 1;
+            return { replyText: "main" };
+          },
+        };
+        const effects = async (into: ConfirmedJournal) => {
+          await settle();
+          const rows = into.rows.filter(({ type }) => type.endsWith("message"));
+          const shown = rows.filter((row) => names(row, words)).length;
+          return { rows: rows.length, shown, asked, told: dispatch.replies.length };
+        };
+        const journal = new ConfirmedJournal();
+        const host = await bootRecordedHost(label, journal, options);
+        const storedAt = Date.now();
+        const inbox = host.relay(1, raw, { storedAt });
+        await settlement(host, inbox);
+        expect(host.settled(inbox)).toEqual(["done"]);
+        const first = await effects(journal);
+        expect(first).toMatchObject(once);
+
+        const again = host.relay(1, raw, { delivered: 2, storedAt });
+        await settlement(host, again);
+        expect(host.settled(again)).toEqual(["done"]);
+        expect(await effects(journal)).toEqual(first);
+
+        const kept = journal.reopened();
+        await host.kill();
+        const restarted = await bootRecordedHost(`${label}-again`, kept, options);
+        const last = restarted.relay(1, raw, { delivered: 3, storedAt });
+        await settlement(restarted, last);
+        expect(restarted.settled(last)).toEqual(["done"]);
+        expect(await effects(kept)).toEqual(first);
+      })()
+  );
 });
 
 describe("a person's shell command runs at most once", () => {

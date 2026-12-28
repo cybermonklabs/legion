@@ -1,4 +1,4 @@
-import { TradeRetryingError } from "@legion/cipher-client/token-errors";
+import { isFinalRefusal, TradeRetryingError } from "@legion/cipher-client/token-errors";
 import type {
   AcceptedMessageDelivery,
   AcceptSuggestionResponse,
@@ -216,6 +216,20 @@ export interface AcceptedCommentDelivery {
   readonly session_id: string | null;
   readonly accepted_as?: string;
   readonly accepted_at?: string;
+}
+
+export interface DirectReplyInput {
+  readonly actor: Actor;
+  readonly attempt: number;
+  readonly body: string;
+}
+
+export interface DirectReplyRead {
+  readonly id: string;
+  readonly body: string;
+  readonly reply_to: string | null;
+  readonly answers?: string | null;
+  readonly duplicate?: boolean;
 }
 
 export type RouteAnswer =
@@ -516,6 +530,16 @@ export function refusedForGood(error: unknown): boolean {
     error.status !== 401 &&
     !outage(error.status)
   );
+}
+
+export function signInNotAccepted(error: unknown): boolean {
+  const last = error instanceof DispatchWriteUnsettledError ? error.last : error;
+  if (last instanceof AirlockRefusedError || last instanceof AirlockTunnelRefusedError) {
+    return last.status !== 0 && !outage(last.status);
+  }
+  return last instanceof DispatchServiceError
+    ? last.status === 401 || !(last.fromDispatch || outage(last.status))
+    : isFinalRefusal(last);
 }
 
 export class DispatchUnreachableError extends Error {
@@ -2161,6 +2185,20 @@ export class DispatchClient {
       ["api", "v1", "agents", sessionId, "messages"],
       WRITE_ROWS.agentMessage,
       input
+    );
+  }
+
+  async directReply(
+    id: string,
+    input: DirectReplyInput,
+    options: { readonly followUp?: boolean } = {}
+  ): Promise<WithWriteRecipients<DirectReplyRead>> {
+    return this.#write(
+      "POST",
+      ["api", "v1", "comments", id, "direct-replies"],
+      WRITE_ROWS.directReply,
+      input,
+      { query: options.followUp === true ? { follow_up: "true" } : undefined }
     );
   }
 

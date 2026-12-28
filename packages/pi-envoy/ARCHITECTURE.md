@@ -63,7 +63,8 @@ claude-envoy is the same design for Claude Code.
   Between that save and the start, the plugin also writes `envoy-dispatch-command-receipt`, the one entry by which a release without these records sees that the command was started, so a return to it neither runs the command nor shows it as a card.
   This build decides nothing by its own mark.
 
-- An answer that Dispatch did not take and did not refuse for good stays owed: a Stop's notice is sent again at a later heartbeat, and the frame of a refusal or of a side question goes back to the stream and comes again.
+- A Stop's notice that Dispatch did not take and did not refuse for good stays owed, and is sent again at a later heartbeat.
+  The answer to a side question, a refusal of a message and a command's outcome are sent again by `sendDispatchAnswer` (`packages/envoy-client/ARCHITECTURE.md`) until the relay closes, and then the frame goes back to the stream.
 
 - A role's topics stay registered after the role ends until the posts stored before that end have come.
   The end is saved after the claim that causes it, so a process can die between the two: a start therefore ends, at the time of the last claim, each role topic that the saved position still follows and that no role holds, or the first registration would drop the topic with the posts it was owed.
