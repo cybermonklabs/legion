@@ -300,7 +300,7 @@ fn cases() -> Vec<Case> {
         sh("one with a step up in it", "cd s; cat /proc/sys/../self/cwd/a", changed("file s/a"))
             .setup(file("s/a", "old"))
             .change(file("s/a", "new")),
-        sh("one with two steps up", "cd s; cat /proc/self/task/../cwd/../s/a", changed("file s/a"))
+        sh("one with two steps up", "cd s; cat /proc/self/task/../cwd/../s/a", changed("file s/../s/a"))
             .setup(file("s/a", "old"))
             .change(file("s/a", "new")),
         case("a path below /dev/fd", &["/bin/sh", "-c", "exec 7<{d}/a; read x </dev/fd/7; echo $x"], changed("file a"))

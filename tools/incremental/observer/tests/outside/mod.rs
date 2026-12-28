@@ -222,6 +222,8 @@ fn shared_listener(port: u16) -> String {
         let socket = libc::socket(libc::AF_INET, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0);
         let one = 1;
         libc::setsockopt(socket, libc::SOL_SOCKET, libc::SO_REUSEPORT, (&raw const one).cast(), 4);
+        // A server that only stopped listening still has its port.
+        libc::setsockopt(socket, libc::SOL_SOCKET, libc::SO_REUSEADDR, (&raw const one).cast(), 4);
         let mut at: libc::sockaddr_in = std::mem::zeroed();
         at.sin_family = libc::AF_INET as _;
         at.sin_port = port.to_be();

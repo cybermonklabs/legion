@@ -152,7 +152,9 @@ fn main() {
             "apart" => {
                 let (say, said) = std::sync::mpsc::channel();
                 std::thread::spawn(move || {
-                    assert_eq!(unsafe { libc::unshare(libc::CLONE_FILES) }, 0);
+                    // Not `unshare`: a container can refuse that one. It closes nothing, since no descriptor has this number.
+                    let (none, own) = (libc::c_int::MAX, libc::CLOSE_RANGE_UNSHARE);
+                    assert_eq!(unsafe { libc::syscall(libc::SYS_close_range, none, none, own) }, 0);
                     let file = std::fs::File::open(&what).expect("a file");
                     say.send(()).expect("somebody waits");
                     loop {
