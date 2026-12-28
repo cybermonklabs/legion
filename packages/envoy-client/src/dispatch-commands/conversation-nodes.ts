@@ -1,0 +1,235 @@
+import { flagName } from "../dispatch-command";
+import {
+  type ConversationNodeInput,
+  type ConversationNodesWritten,
+  DispatchServiceError,
+} from "../dispatch-http";
+import {
+  type CommandContext,
+  type DispatchToolResult,
+  defined,
+  optionalBoolean,
+  optionalString,
+  optionalStringArray,
+  type ToolArguments,
+} from "./context";
+import { refusalWithCode } from "./failures";
+import { withWriteRecipients } from "./results";
+
+type Kind = "requirement" | "check";
+type Operation = ConversationNodeInput["ops"][number];
+
+const UUID = "[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}";
+const ITEM_ADDRESS = new RegExp(
+  `^dispatch://([A-Z][A-Z0-9]{1,9}-[1-9][0-9]*)/(ask|comment|message)/(${UUID})$`
+);
+const NOT_FIELDS: Readonly<Record<string, true>> = {
+  issue: true,
+  node: true,
+  under: true,
+  text: true,
+  serves: true,
+  revision: true,
+  delete: true,
+};
+const STORED_ADDRESS = new RegExp(`^dispatch://([a-z]+)/(${UUID})$`);
+
+const SOURCES = {
+  requirement:
+    "dispatch://KEY/ask/<id>, dispatch://KEY/comment/<id>, dispatch://KEY/message/<id> or dispatch://constraint/<uuid>",
+  check:
+    "dispatch://KEY/ask/<id>, dispatch://KEY/comment/<id>, dispatch://KEY/message/<id>, dispatch://constraint/<uuid> or dispatch://requirement/<uuid>",
+} as const;
+
+const NEXT_STEP: Readonly<Record<string, string>> = {
+  NODE_NEEDS_SOURCE:
+    "ask the person with dispatch ask, and write the node --under their answer once they reply",
+  NEGATIVE_CONTROL_REQUIRED:
+    "give --negative-control: the change to the code or data that must make the check fail",
+  NODE_CHANGED:
+    "the node changed since you wrote it: read the change in the issue's Tree tab, then send again with --revision set to the revision this refusal names",
+  NODE_GONE: "the node is deleted: write a new one",
+  DELETE_NOT_PERMITTED: "a session deletes only its own proposal: ask a person to delete it",
+  ISSUE_CLOSED:
+    "the issue is done or canceled and takes no requirement or check: write them on an open issue",
+};
+
+function storedAddress(ref: string, kinds: readonly string[]): string | undefined {
+  const match = STORED_ADDRESS.exec(ref.trim());
+  const kind = match?.[1];
+  const id = match?.[2];
+  return kind !== undefined && id !== undefined && kinds.includes(kind)
+    ? `dispatch://${kind}/${id.toLowerCase()}`
+    : undefined;
+}
+
+function sourceAddress(ref: string, kind: Kind): string | undefined {
+  const item = ITEM_ADDRESS.exec(ref.trim());
+  if (item !== null) return `dispatch://${item[1]}/${item[2]}/${item[3]?.toLowerCase()}`;
+  return storedAddress(ref, kind === "check" ? ["constraint", "requirement"] : ["constraint"]);
+}
+
+function fieldsOf(args: ToolArguments): Record<string, string> | undefined {
+  const fields = Object.entries(args).flatMap(([name, value]) =>
+    Object.hasOwn(NOT_FIELDS, name) || value === undefined ? [] : [[name, String(value)] as const]
+  );
+  return fields.length === 0 ? undefined : Object.fromEntries(fields);
+}
+
+function addressProblems(args: ToolArguments, kind: Kind): string[] {
+  const problems: string[] = [];
+  const node = optionalString(args, "node");
+  if (node !== undefined && storedAddress(node, [kind]) === undefined) {
+    problems.push(`--node must be a dispatch://${kind}/<uuid>, got ${JSON.stringify(node)}`);
+  }
+  const under = optionalString(args, "under");
+  if (under !== undefined && sourceAddress(under, kind) === undefined) {
+    problems.push(`--under must be one of ${SOURCES[kind]}, got ${JSON.stringify(under)}`);
+  }
+  for (const served of optionalStringArray(args, "serves") ?? []) {
+    if (storedAddress(served, ["requirement"]) === undefined) {
+      problems.push(`--serves must be a dispatch://requirement/<uuid>, got ${JSON.stringify(served)}`);
+    }
+  }
+  return problems;
+}
+
+export function conversationNodeProblems(args: ToolArguments, kind: Kind): string[] {
+  const problems = addressProblems(args, kind);
+  if (problems.length > 0) return problems;
+  const node = optionalString(args, "node");
+  const under = optionalString(args, "under");
+  const serves = (optionalStringArray(args, "serves") ?? []).map((served) =>
+    storedAddress(served, ["requirement"])
+  );
+  const parent = under === undefined ? undefined : sourceAddress(under, kind);
+  if (parent?.startsWith("dispatch://requirement/") && !serves.includes(parent)) {
+    if (node === undefined || serves.length > 0) {
+      problems.push(`--serves must name ${parent}, the requirement --under names`);
+    }
+  }
+  if (new Set(serves).size !== serves.length) problems.push("--serves names a requirement twice");
+  const edits = ["under", "text", "serves", ...Object.keys(fieldsOf(args) ?? {})].filter(
+    (name) => args[name] !== undefined
+  );
+  if (node === undefined) {
+    if (optionalBoolean(args, "delete") !== undefined || optionalString(args, "revision")) {
+      problems.push("--delete and --revision go with --node");
+    }
+    if (optionalString(args, "text") === undefined) problems.push("--text is required to create");
+    if (kind === "requirement" && under === undefined) {
+      problems.push("--under is required to create: name the source the requirement stands under");
+    }
+    if (kind === "check" && serves.length === 0) {
+      problems.push("--serves is required to create: name each requirement the check proves");
+    }
+    const when = optionalString(args, "when") ?? "before_merge";
+    if (kind === "check" && when === "before_merge" && args.negative_control === undefined) {
+      problems.push(
+        "--negative-control is required for a before_merge check: name the change that must make the check fail"
+      );
+    }
+    return problems;
+  }
+  if (optionalBoolean(args, "delete") === true) {
+    if (edits.length > 0) {
+      problems.push(
+        `--delete takes no edit: drop ${edits.map((name) => `--${flagName(name)}`).join(", ")}`
+      );
+    }
+  } else if (edits.length === 0) {
+    problems.push("--node needs an edit (--text, --under or a field) or --delete");
+  }
+  return problems;
+}
+
+export function conversationOperations(args: ToolArguments, kind: Kind): Operation[] {
+  const node = optionalString(args, "node");
+  const underArg = optionalString(args, "under");
+  const under = underArg === undefined ? undefined : sourceAddress(underArg, kind);
+  const text = optionalString(args, "text");
+  const serves = optionalStringArray(args, "serves")?.map(
+    (served) => storedAddress(served, ["requirement"]) ?? served
+  );
+  const fields = fieldsOf(args);
+  if (node === undefined) {
+    return [
+      {
+        op: "create",
+        kind,
+        ...defined("text", text),
+        ...defined("under", under),
+        ...defined("serves", serves),
+        ...defined("fields", fields),
+      },
+    ];
+  }
+  const address = storedAddress(node, [kind]) ?? node;
+  const ops: Operation[] = [];
+  if (optionalBoolean(args, "delete") === true) {
+    ops.push({ op: "delete", node: address });
+  } else {
+    if (serves !== undefined || fields !== undefined) {
+      ops.push({
+        op: "set",
+        node: address,
+        ...defined("serves", serves),
+        ...defined("fields", fields),
+      });
+    }
+    if (under !== undefined) ops.push({ op: "move", node: address, under });
+    if (text !== undefined) ops.push({ op: "text", node: address, text });
+  }
+  const revision = optionalString(args, "revision")?.trim();
+  const [first, ...rest] = ops;
+  return first === undefined || revision === undefined ? ops : [{ ...first, revision }, ...rest];
+}
+
+function stateLine(state: string, issue: string): string {
+  return state === "proposed"
+    ? `State: proposed. It waits for a person to accept it in the Tree tab of ${issue}.`
+    : `State: ${state}.`;
+}
+
+async function writeConversationNode(
+  context: CommandContext,
+  kind: Kind
+): Promise<DispatchToolResult> {
+  const { args, actor, client, issue } = context;
+  const issueKey = issue();
+  let written: ConversationNodesWritten;
+  try {
+    written = await client.applyConversationNodes(issueKey, {
+      actor,
+      ops: conversationOperations(args, kind),
+    });
+  } catch (error) {
+    const step =
+      error instanceof DispatchServiceError && error.fromDispatch ? NEXT_STEP[error.code] : undefined;
+    throw refusalWithCode(error, step ?? "");
+  }
+  const node = written.nodes.at(-1);
+  if (node === undefined) throw new Error(`Dispatch answered no ${kind} for the write`);
+  return withWriteRecipients(
+    {
+      text: [node.address, stateLine(node.state, issueKey), `Revision: ${node.revision}`].join(
+        "\n"
+      ),
+      details: {
+        issue: issueKey,
+        node: node.address,
+        state: node.state,
+        revision: node.revision,
+      },
+    },
+    written
+  );
+}
+
+export function requirementCommand(context: CommandContext): Promise<DispatchToolResult> {
+  return writeConversationNode(context, "requirement");
+}
+
+export function checkCommand(context: CommandContext): Promise<DispatchToolResult> {
+  return writeConversationNode(context, "check");
+}
