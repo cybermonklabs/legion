@@ -123,7 +123,7 @@ func rewriteGo(path string, src []byte) ([]byte, error) {
 	for _, group := range f.Comments {
 		if keep[group] || readGoGroup(path, group) || slices.ContainsFunc(group.List, func(c *ast.Comment) bool {
 			text := commentText(c.Text)
-			return license(text)
+			return license(text) || readGateCitation(path, c.Text)
 		}) {
 			continue
 		}
@@ -131,7 +131,7 @@ func rewriteGo(path string, src []byte) ([]byte, error) {
 			continue
 		}
 		for _, c := range group.List {
-			if goDirective(c.Text) || readGateCitation(path, c.Text) || strings.HasPrefix(c.Text, "//carry:part ") {
+			if goDirective(c.Text) || strings.HasPrefix(c.Text, "//carry:part ") {
 				continue
 			}
 			start := fset.PositionFor(c.Pos(), false).Offset
