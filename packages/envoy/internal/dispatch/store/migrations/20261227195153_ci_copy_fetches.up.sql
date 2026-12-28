@@ -20,3 +20,17 @@ create table ci_copy_fetches (
     fetched_at timestamptz not null default now(),
     primary key (stream_epoch, stream_seq)
 );
+
+-- The read role dispatch_reader reads only the columns a migration grants it
+-- (20261224052013_dispatch_reader_columns.up.sql). None of these columns holds a credential, a key,
+-- a token or its hash, so each is granted here. This migration is numbered after that one, so in a
+-- fresh database its grant comes after that migration's revoke.
+do $$
+begin
+  if not exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+    return;
+  end if;
+  grant select (delivery_guid, fetched_at, kind, published_at, stream_epoch, stream_seq)
+    on public.ci_copy_fetches to dispatch_reader;
+end
+$$;
