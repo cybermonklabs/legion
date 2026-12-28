@@ -194,6 +194,10 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 	if err != nil {
 		return judgeInputJSON{}, err
 	}
+	peak, peakFound, err := readStepFile[productionPeak](filepath.Join(step, productionPeakFile), "production's peak", "loadgen production-peak's file", true)
+	if err != nil {
+		return judgeInputJSON{}, err
+	}
 	vectors, err := readCopyVectors(step)
 	if err != nil {
 		return judgeInputJSON{}, err
@@ -275,6 +279,9 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 	}
 	if hubStoreFound {
 		j.HubStore = &hubStore
+	}
+	if peakFound {
+		j.ProductionPeak = &peak
 	}
 	j.BusStream = busStream
 	j.CILane = ciLane

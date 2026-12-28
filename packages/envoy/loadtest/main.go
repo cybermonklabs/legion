@@ -80,6 +80,7 @@ var loadgenCommands = []struct {
 	{"judge", "Judge a run and write report.json and REPORT.md", runJudge},
 	{"effects", "Check write, numbering, cycle and frame-order invariants", runEffects},
 	{"prod-latency", "Compare production p95 from metrics and request logs", runProdLatency},
+	{"production-peak", "Read production's busiest hour and the listener's peak live sessions over the day before a dump's snapshot", runProductionPeak},
 	{"pg-statements", "Record Postgres statement deltas and lock waits", runPGStatements},
 	{"pg-size", "Record the database size before or after a step", runPGSize},
 	{"background", "Count the owed work of each background loop R20 covers, and raise each re-mark loop at a run's start", runBackground},

@@ -80,6 +80,7 @@ type judgeInput struct {
 	Copy                  *copyFacts
 	Merges                *mergesRecord
 	Load                  *loadFacts
+	ProductionPeak        *productionPeak
 	Floors                string
 	ArtifactsLargestBytes *int64
 	Layout                *stepLayout
@@ -948,6 +949,7 @@ type judgeInputJSON struct {
 	Copy                  *copyFacts               `json:"copy,omitempty"`
 	Merges                *mergesRecord            `json:"merges,omitempty"`
 	Load                  *loadFacts               `json:"load,omitempty"`
+	ProductionPeak        *productionPeak          `json:"production_peak,omitempty"`
 	ArtifactsLargestBytes *int64                   `json:"artifacts_largest_bytes,omitempty"`
 	Layout                *stepLayout              `json:"layout,omitempty"`
 	Background            reportBackground         `json:"background"`
@@ -1013,6 +1015,7 @@ func readJudgeInput(step string) (judgeInput, reportRun, error) {
 		Copy:                  j.Copy,
 		Merges:                j.Merges,
 		Load:                  j.Load,
+		ProductionPeak:        j.ProductionPeak,
 		ArtifactsLargestBytes: j.ArtifactsLargestBytes,
 		Layout:                j.Layout,
 		Background:            j.Background,

@@ -814,3 +814,78 @@ func TestTheReportSetsProductionAtTheSnapshotBesideTheCopy(t *testing.T) {
 		}
 	}
 }
+
+// TestTheReportSetsProductionsBusiestHourBesideTheRun: with production-peak.json in the step,
+// REPORT.md's line after production at the snapshot gives production's busiest hour, its source and
+// its requests a second, the run's own rate, summary.json's sent requests over the 1800 s window,
+// and its multiple of production's; then the listener's peak and mean live sessions with their
+// definition, beside the sessions that wrote an event at the snapshot, and the run's listener's
+// live sessions at the window's end with their multiple. report.json's production.peak holds the
+// same and no measure comes of it. A step with no production-peak.json says production's rate was
+// not given.
+func TestTheReportSetsProductionsBusiestHourBesideTheRun(t *testing.T) {
+	t.Parallel()
+	busiest := time.Date(2026, 11, 30, 15, 0, 0, 0, time.UTC)
+	judged := func(t *testing.T, peak *productionPeak) (reportPeak, string, []measure) {
+		t.Helper()
+		dir := judgeInputFixture(t)
+		b, err := os.ReadFile(filepath.Join(dir, summaryFileName))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var sum summary
+		if err := json.Unmarshal(b, &sum); err != nil {
+			t.Fatal(err)
+		}
+		entry := issueReadPlanned
+		entry.Offered, entry.Sent = 6_000_000, 5_940_000
+		sum.Mix.Entries = []mixEntryRecord{entry}
+		sum.Sessions.ActiveAtWindowEnd = new(int64(22_890))
+		writeJudgeStepJSON(t, dir, summaryFileName, sum)
+		snapshot := time.Date(2026, 12, 1, 4, 37, 0, 0, time.UTC)
+		writeJudgeStepJSON(t, dir, copyRecordFile, copyRecord{Schema: copySchema, Multiple: 10,
+			Source: copySource{Kind: copySourceDump, SnapshotTime: snapshot, BuildStartedAt: snapshot.Add(time.Hour)},
+			Census: copyCensus{LiveSessions: &copyLiveSessions{Clone: copyLiveSessionCount{From: snapshot.Add(-24 * time.Hour), To: snapshot, Count: 1234}}}})
+		if peak != nil {
+			writeJudgeStepJSON(t, dir, productionPeakFile, peak)
+		}
+		readAssembledInput(t, dir)
+		rep, md, _ := judgeStep(t, dir)
+		var line string
+		for l := range strings.SplitSeq(md, "\n") {
+			if strings.HasPrefix(l, "Production's busiest hour") {
+				line = l
+			}
+		}
+		return rep.Production.Peak, line, rep.Measures
+	}
+
+	got, line, measures := judged(t, &productionPeak{Schema: productionPeakSchema, Source: productionSourcePrometheus,
+		Busiest:  productionBusiestHour{Hour: busiest, Requests: 1_036_800, PerSecond: 288, PickedBy: "the requests of each hour by Dispatch's request counter"},
+		Sessions: productionListenerSessions{Query: mixTestSessionsQuery, Definition: listenerSessionsDefinition, Points: 1440, Peak: 1650, PeakAt: busiest, Mean: 121.0625}})
+	want := reportPeak{Hour: new(busiest), Source: productionSourcePrometheus, PickedBy: "the requests of each hour by Dispatch's request counter",
+		Requests: new(int64(1_036_800)), PerSecond: new(288.0), RunPerSecond: new(3300.0), RunWindowSeconds: new(1800.0), RateMultiple: new(11.0),
+		ListenerPeak: new(1650.0), ListenerMean: new(121.0625), ListenerDefinition: listenerSessionsDefinition, RunSessions: new(int64(22_890)), SessionsMultiple: new(14.0)}
+	if !reflect.DeepEqual(got, want) {
+		gotJSON, _ := json.Marshal(got)
+		wantJSON, _ := json.Marshal(want)
+		t.Errorf("report.json's production.peak is\n%s\nwant\n%s", gotJSON, wantJSON)
+	}
+	if want := "Production's busiest hour, reported and deciding nothing: 2026-11-30T15:00Z of the 24 hours before the snapshot, 288.0 requests a second" +
+		" (source prometheus: the requests of each hour by Dispatch's request counter); the run sent 3300.0 a second over its 1800 s window, 11× that." +
+		" The listener's peak live sessions over those hours: 1650 (mean 121.1), the listener's gauge of connected sessions, which counts sessions that only poll," +
+		" beside the 1234 that wrote an event in the 24 hours before the snapshot; the run's listener held 22890 at the window's end" +
+		" (summary.json sessions.active_at_window_end), 14× that."; line != want {
+		t.Errorf("REPORT.md's busiest-hour line is\n%s\nwant\n%s", line, want)
+	}
+	for _, m := range measures {
+		if strings.HasPrefix(m.ID, "production") {
+			t.Errorf("production's busiest hour gives the measure %+v, want none", m)
+		}
+	}
+
+	got, line, _ = judged(t, nil)
+	if want := "Production's busiest hour: not given; the step holds no production-peak.json (loadgen production-peak, cluster.sh --production-peak)."; line != want || got.PerSecond != nil {
+		t.Errorf("a step with no %s gives REPORT.md's line %q and report.json's %+v, want %q and no number", productionPeakFile, line, got, want)
+	}
+}

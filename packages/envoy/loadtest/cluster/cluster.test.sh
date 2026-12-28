@@ -4840,7 +4840,10 @@ pass "at its bound (--tree-fill-wait, or a default the copy's 24 hours have spen
 
 part_replay_mix() {
 local bad flags cmd problems="" case_hour case_duration case_flags expected f schedule_bad=$tmp/schedule-bad
+local peak_file=$tmp/production-peak.json peak_bad=$tmp/production-peak-bad.json
 mkdir -p "$schedule_bad"
+printf '%s\n' '{"schema":1,"busiest":{"hour":"2026-11-30T15:00:00Z","requests":1038600,"per_second":288.5},"sessions":{"peak":1650,"mean":1200}}' >"$peak_file"
+printf '%s\n' '{"schema":1,"busiest":{"hour":"2026-11-30T15:00:00Z","requests":1038600},"sessions":{"peak":1650}}' >"$peak_bad"
 printf '{not json\n' >"$schedule_bad/not-json.json"
 for f in 'schema-2|.schema = 2' 'counts-1|.counts = [1]' 'factors-1|.factors = [1]' 'total-0|.total = 0'; do
   jq "${f#*|}" "$replay_schedule_file" >"$schedule_bad/${f%%|*}.json"
@@ -4860,6 +4863,8 @@ for cmd in replay-mix tenfold; do
     "peak|1m|--schedule $replay_schedule_file --schedule-start-minute -1|--schedule-start-minute '-1' is not an integer from 0 to 59" \
     "peak|61s|--schedule $replay_schedule_file --schedule-start-minute 59|--duration '61s' from --schedule-start-minute 59 crosses the end of --schedule '$replay_schedule_file' at source minute 60" \
     "day|1m|--schedule $replay_schedule_file|--mix-hour day cannot be used with --schedule" \
+    "peak|1m|--production-peak $tmp/no-production-peak.json|--production-peak '$tmp/no-production-peak.json' is not a readable file" \
+    "peak|1m|--production-peak $peak_bad|--production-peak '$peak_bad' is not loadgen production-peak's file" \
     "21|1m|--schedule $replay_schedule_file|--mix-hour 21 differs from --schedule '$replay_schedule_file' hour 22"; do
     IFS='|' read -r case_hour case_duration case_flags expected <<<"$bad"
     reset_fake
@@ -4878,18 +4883,20 @@ for cmd in replay-mix tenfold; do
   done
 done
 [ -z "$problems" ] || fail "${problems%$'\n'}"
-pass "replay-mix and tenfold refuse, before any kubectl or runner call, a missing or malformed --schedule, a start minute without one or outside 0 to 59, a window past the hour's end, --mix-hour day and a numeric --mix-hour other than the schedule's"
+pass "replay-mix and tenfold refuse, before any kubectl or runner call, a missing or malformed --schedule, a start minute without one or outside 0 to 59, a window past the hour's end, --mix-hour day, a numeric --mix-hour other than the schedule's, and a missing --production-peak or one with no busiest hour's rate"
 replay_mix_setup "$tmp/root-replay-mix"
 mkdir -p "$tmp/mix-mount/..data"
 cp "$replay_mix_file" "$tmp/mix-mount/..data/${replay_mix_file##*/}"
 ln -sfn "..data/${replay_mix_file##*/}" "$tmp/mix-mount/${replay_mix_file##*/}"
 LOADTEST_CLUSTER_COMMIT=cccccccccccccccccccccccccccccccccccccccc run_cluster replay-mix --namespace "$ns" smoke --mix "$tmp/mix-mount/${replay_mix_file##*/}" "${embed_args[@]}" \
-  --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m --probe both
+  --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m --probe both --production-peak "$peak_file"
 ((RC == 0)) || fail "replay-mix exited $RC: $(cat "$tmp/out")"
 runner_mix=$fake/runner/work/steps/smoke/${replay_mix_file##*/}
 if ! { [ -f "$runner_mix" ] && [ ! -L "$runner_mix" ] && cmp -s "$runner_mix" "$replay_mix_file"; }; then
   fail "replay-mix put the mix into the runner as $(ls -l "$runner_mix" 2>&1), not as the file its ConfigMap link names"
 fi
+cmp -s "$fake/runner/work/steps/smoke/production-peak.json" "$peak_file" ||
+  fail "replay-mix did not put --production-peak's file into the step as production-peak.json: $(ls -l "$fake/runner/work/steps/smoke/production-peak.json" 2>&1)"
 grep -q 'name: DISPATCH_FINAL_METRICS_LOG' "$fake/applied.yaml" || fail "the copy's Dispatch does not carry DISPATCH_FINAL_METRICS_LOG"
 grep -q 'name: dispatch-pods' "$fake/applied.yaml" || fail "replay-mix did not apply the headless Service dispatch-pods"
 grep -q -- 'logs dispatch-5d9c -c envoy-dispatch -f' "$fake/kubectl.log" || fail "replay-mix did not follow the Dispatch pod's log"
@@ -5447,7 +5454,7 @@ local mountdir; mountdir=$(jq -r '.spec.template.spec.containers[0].volumeMounts
 [ "$mountdir" = /etc/loadtest-run-job ] || fail "run-job mounted files outside /etc/loadtest-run-job: $mountdir"
 jq -e --arg p "$mountdir/mix/${mixfile##*/}" '.spec.template.spec.containers[0].args | index("--mix") as $i | .[$i + 1] == $p' <<<"$job" >/dev/null ||
   fail "the Job's --mix arg does not keep the base name in its mounted path: $(jq -c '.spec.template.spec.containers[0].args' <<<"$job")"
-local problems="" file_flags=(mix schedule reuse-copy identity-sample broker-sample embed-sample legion-sample file-store-sample webhook-rates background-base github-fake-graphql-costs)
+local problems="" file_flags=(mix schedule reuse-copy identity-sample broker-sample embed-sample legion-sample file-store-sample webhook-rates background-base production-peak github-fake-graphql-costs)
 [ "$(jq -r '.data.schedule' <<<"$cm")" = "$(cat "$replay_schedule_file")" ] ||
   problems+="the ConfigMap does not carry the schedule's bytes"$'\n'
 jq -e --arg p "$mountdir/schedule/${replay_schedule_file##*/}" '.spec.template.spec.containers[0].args | index("--schedule") as $i | .[$i + 1] == $p' <<<"$job" >/dev/null ||
