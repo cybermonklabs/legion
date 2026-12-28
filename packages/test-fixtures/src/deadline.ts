@@ -29,10 +29,7 @@ function offsetFromPerformance(): number | undefined {
 let clockOffset = jest.isFakeTimers() ? undefined : offsetFromPerformance();
 
 function monotonicNow(): number {
-  const uptime = uptimeMs();
-  if (uptime === undefined) return wallNow();
-  clockOffset ??= wallNow() - uptime;
-  return clockOffset + uptime;
+  return Date.now();
 }
 
 export interface Runner {

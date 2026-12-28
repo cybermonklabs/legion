@@ -1,3 +1,6 @@
+import { until as plantUntil } from "@legion/test-fixtures/wait";
+import { jest as plantJest } from "bun:test";
+import { turnsUntil as plantTurnsUntil } from "@legion/test-fixtures/fake-clock";
 import { beforeEach, expect, setDefaultTimeout, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import {
@@ -43,6 +46,44 @@ import {
 
 fileLimit(60_000);
 setDefaultTimeout(60_000);
+
+const plantRealm = require("node:vm").runInNewContext("() => Date.now()") as () => number;
+const plantEnd = process.env.LEGION_DEADLINE_END;
+function plantAt(what: string): void {
+  const now = plantRealm();
+  const left = plantEnd === undefined ? "unset" : `${(Number(plantEnd) - now / 1000).toFixed(1)} s`;
+  console.error(`PLANT ${what} at ${new Date(now).toISOString()}; LEGION_DEADLINE_END=${plantEnd ?? "unset"}, left ${left}`);
+}
+async function plantWait(name: string): Promise<void> {
+  plantAncestry();
+  plantAt(`${name} wait starts`);
+  try {
+    await plantUntil(`a planted fact that never holds (${name})`, () => false);
+  } finally {
+    plantAt(`${name} wait ended`);
+  }
+}
+// Each ancestor of this Bun process, with its start in epoch seconds (/proc/<pid>/stat field 22 over
+// CLK_TCK 100, from /proc/stat's btime), so a run shows what ran before runner.sh read the clock.
+function plantAncestry(): void {
+  const fs = require("node:fs");
+  const btime = Number(/^btime (\d+)$/m.exec(fs.readFileSync("/proc/stat", "utf8"))?.[1]);
+  let pid = process.pid;
+  while (pid > 1) {
+    let stat: string;
+    try {
+      stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+    } catch {
+      break;
+    }
+    const rest = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+    const start = btime + Number(rest[19]) / 100;
+    const command = fs.readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0").join(" ").slice(0, 140);
+    const left = plantEnd === undefined ? "" : `, ${(Number(plantEnd) - start).toFixed(2)} s before LEGION_DEADLINE_END`;
+    console.error(`PLANT ancestor ${pid} started ${start.toFixed(2)}${left}: ${command}`);
+    pid = Number(rest[1]);
+  }
+}
 beforeEach(() => useRowGuard(60_000));
 
 const works = {
@@ -185,6 +226,19 @@ function flagsFor(out: string, ...matched: string[]) {
   for (const text of matched) expect(terms.some((term) => term.text === text)).toBe(true);
   return terms.map((term) => matched.includes(term.text));
 }
+
+test("PLANT P3: a fake-clock row, ten minutes advanced, whose wait never holds", async () => {
+  plantJest.useFakeTimers();
+  plantJest.advanceTimersByTime(600_000);
+  useRowGuard(60_000);
+  plantAt("P3 wait starts");
+  try {
+    await plantTurnsUntil("a planted fact that never holds (P3)", () => false);
+  } finally {
+    plantAt("P3 wait ended");
+    plantJest.useRealTimers();
+  }
+});
 
 test("a native module is inspected completely and finds another run after 64 MiB", () => {
   const run = runIn(works.large, {});
