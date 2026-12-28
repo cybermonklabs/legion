@@ -120,22 +120,25 @@ func withPayload(t *testing.T, frame []byte, payload string) []byte {
 	return []byte(payloadJSON(t, item))
 }
 
-func TestTheEdgeRequiresBothProjectsOfAChildEvent(t *testing.T) {
+func TestTheEdgeRequiresBothProjectsOfAnEvent(t *testing.T) {
 	t.Parallel()
-	for _, kind := range []string{"child.status", "child.added", "child.removed"} {
+	for kind, field := range map[string]string{
+		"child.status": "child_key", "child.added": "child_key", "child.removed": "child_key",
+		"result.recorded": "issue", "result.retracted": "issue",
+	} {
 		t.Run(kind, func(t *testing.T) {
 			subject := contracts.DispatchIssueSubject("PRIV", "PRIV-1", kind)
 			for _, row := range []struct {
-				name, child string
-				projects    []string
-				want        frameVerdict
+				name, second string
+				projects     []string
+				want         frameVerdict
 			}{
-				{"only parent", "OTHER-2", []string{"PRIV"}, frameDrops(withheldProjectNotHeld)},
+				{"only the event's own", "OTHER-2", []string{"PRIV"}, frameDrops(withheldProjectNotHeld)},
 				{"both", "OTHER-2", []string{"PRIV", "OTHER"}, framePasses()},
 				{"same project", "PRIV-2", []string{"PRIV"}, framePasses()},
-				{"unreadable child", "not-an-issue", []string{"PRIV", "OTHER"}, frameDrops(withheldDispatchProjectUnread)},
+				{"unreadable second", "not-an-issue", []string{"PRIV", "OTHER"}, frameDrops(withheldDispatchProjectUnread)},
 			} {
-				payload := map[string]string{"child_key": row.child}
+				payload := map[string]string{field: row.second}
 				if kind == "child.status" {
 					payload["from"], payload["to"] = "todo", "in_progress"
 				}

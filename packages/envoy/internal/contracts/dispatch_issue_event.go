@@ -29,10 +29,6 @@ func DispatchPayloadSummary(owner, kind, detail string) string {
 
 func IsDispatchIssueEvent(kind string) bool { return strings.HasPrefix(kind, "issue.") }
 
-func isDispatchResultEvent(kind string) bool {
-	return kind == "result.recorded" || kind == "result.retracted"
-}
-
 const (
 	dispatchPlanRecorded    = "plan.recorded"
 	dispatchArtifactVersion = "artifact.version"
@@ -110,7 +106,7 @@ const DispatchHiddenWorkflowActorID = "dispatch"
 type DispatchEventProjection string
 
 func ProjectableDispatchEvent(kind string) DispatchEventProjection {
-	if IsDispatchIssueEvent(kind) || isDispatchResultEvent(kind) || DispatchWorkflowActorScoped(kind) ||
+	if IsDispatchIssueEvent(kind) || DispatchWorkflowActorScoped(kind) ||
 		strings.HasPrefix(kind, "ask.") || strings.HasPrefix(kind, "artifact.") ||
 		strings.HasPrefix(kind, "comment.") || strings.HasPrefix(kind, "suggestion.") ||
 		strings.HasPrefix(kind, "message.") || kind == "references.published" {
@@ -221,13 +217,6 @@ func EncodeInStoredOrder(stored []byte, members map[string]json.RawMessage) (jso
 func (projection DispatchEventProjection) redactDetails(payload map[string]json.RawMessage, hides func(DispatchWorkflowActor) bool, sees func(string) bool, seesUnknownReplySource func() bool) (bool, error) {
 	if IsDispatchIssueEvent(string(projection)) {
 		return redactDispatchIssueEvent(string(projection), payload, sees)
-	}
-	if isDispatchResultEvent(string(projection)) {
-		if !hiddenDispatchIssueKey(payload["issue"], sees) {
-			return false, nil
-		}
-		delete(payload, "issue")
-		return true, nil
 	}
 	if projection == dispatchPlanRecorded {
 		return projectDispatchPlanEvent(payload, sees)
