@@ -105,8 +105,8 @@ func plantConsumerUnconfirmed(t *testing.T) {
 }
 
 func plantDeleteRepairReadFailed(t *testing.T) {
-	c := newCauseCase(t, causeRigConfig{})
 	s := newCauseSession(t, "repair-read", "notifications.team.causes")
+	c := newHeldPullCase(t, s)
 	c.keep(t, s)
 	c.holdBetweenPulls(t, s)
 	sessions := &causeReadFault{}

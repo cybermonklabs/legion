@@ -399,7 +399,7 @@ func callerHookedDocuments(t *testing.T, served *server, deps *Deps, database *s
 	t.Helper()
 	service := docs.New(docs.Deps{
 		Store: database, Events: deps.Events, Settle: 20 * time.Millisecond, Origins: text.ServerOrigins(testServerURL, nil, nil),
-		Logger: callerQuiet, TestHooks: true,
+		Logger: callerQuiet, TestHooks: docs.TestHooks{Enabled: true},
 	})
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})

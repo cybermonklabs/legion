@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +15,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -166,30 +169,6 @@ func (c *causeRouteClock) WithDeadline(ctx context.Context, at time.Time) (conte
 		observation.mu.Unlock()
 	}
 	return c.heldBounds.WithDeadline(ctx, at)
-}
-
-func (o *causeDeadlineObservation) require(t *testing.T, sessionID, what string, want causeWant, ends time.Time, budget time.Duration) {
-	t.Helper()
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	if !o.initialSeen {
-		if want.path == causeFull || want.path == causeUnchanged {
-			t.Errorf("%s recorded no initial registration deadline (session %s)", what, sessionID)
-		}
-	} else if !o.initial.Equal(ends) {
-		t.Errorf("%s armed its initial registration deadline at %s, want the registration's end at %s: the route clock's moment plus the %s registration budget (session %s)",
-			what, o.initial.Format(time.RFC3339Nano), ends.Format(time.RFC3339Nano), budget, sessionID)
-	}
-	if want.path == causeFull && want.status == http.StatusOK && len(o.confirms) != 1 {
-		t.Errorf("%s recorded %d consumer confirm deadlines, want exactly one for a full-path consumer registration (session %s)",
-			what, len(o.confirms), sessionID)
-	}
-	for _, asked := range o.confirms {
-		if !asked.Equal(ends) {
-			t.Errorf("%s armed its consumer confirm's deadline at %s, want the registration's end at %s: the route clock's moment plus the %s registration budget (session %s)",
-				what, asked.Format(time.RFC3339Nano), ends.Format(time.RFC3339Nano), budget, sessionID)
-		}
-	}
 }
 
 func newCauseRig(t *testing.T, url string, owns bool, cfg causeRigConfig) *causeRig {

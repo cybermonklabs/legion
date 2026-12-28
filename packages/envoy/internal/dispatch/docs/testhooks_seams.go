@@ -15,6 +15,13 @@ func (s *Service) AfterSettleLockForTest(hook func(room string)) {
 	s.settleSeams.afterSettleLock = hook
 }
 
+// BeforeSettleStartForTest sets the hook every settlement runs as it starts, before it compares
+// the room's generation and before it takes any lock (beforeSettleStart). It is set before the
+// service settles anything, since a settlement reads it unlocked.
+func (s *Service) BeforeSettleStartForTest(hook func(room string)) {
+	s.settleSeams.beforeSettleStart = hook
+}
+
 // ResumeOwedSettlementsForTest runs one pass of the settlement resumption
 // (resumeOwedSettlements): it arms the settlement of at most settlementResumeBatch documents whose
 // pending-settlement row is at least age old, those no pass has tried first, as
