@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Per-session subject classification reuses the native merge-state parser and session-id
+  validation. Native builders share project/session and repository-token validation while
+  preserving merge-state case and authority ASCII lowercasing.
+time: 2026-12-26T08:20:00Z
+custom:
+    Issue: INFRA-9529

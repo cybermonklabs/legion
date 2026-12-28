@@ -232,16 +232,17 @@ func requireNoSensitiveLabel(t *testing.T, registry *metrics.Registry, profiles 
 }
 
 // TestTheMeterCountsARepeatedGetOfOneURL: broker_airlock_github_calls_total counts each call
-// GitHub answered once, and a GITHUB_READ REST GET as a repeat when a GITHUB_READ REST GET of the
-// same grant that GitHub answered already sent its exact URL, its escaped path and raw query byte
-// for byte, from the same pod in the same UTC hour. Two grants that hold one token each read one
-// URL twice: two repeats in four calls, and the repeats are GitHub's 304s, which the callers get as
-// each grant's own stored 200. Two URLs, a query in another order and an escaped path are each a
-// first GET. So is the first GET of a new hour, whose predecessor's identities are gone at that
-// hour's end, unless GitHub answers it 304: a 304 is a repeat whatever hour stored the body it
-// revalidates. So is the first GET on another pod. A remint keeps the grant's identity and moves
-// its installation label to the new value generation's. A POST and a HEAD, and a GET of another
-// profile, are never repeats, and mark no identity for a GET after them.
+// GitHub answered once, and a GITHUB_READ REST GET as a repeat when GitHub already answered a
+// GITHUB_READ REST GET of the same grant for its exact URL, its escaped path and raw query byte for
+// byte, on the same pod in the same UTC hour, the hour each answer arrived in. Two grants that hold
+// one token each read one URL twice: two repeats in four calls, and the repeats are GitHub's 304s,
+// which the callers get as each grant's own stored 200. Two URLs, a query in another order and an
+// escaped path are each a first GET. So is the first GET answered in a new hour, whose
+// predecessor's identities are gone at that hour's end, unless GitHub answers it 304: a 304 is a
+// repeat whatever hour stored the body it revalidates. So is the first GET on another pod. A remint
+// keeps the grant's identity and moves its installation label to the new value generation's. A POST
+// and a HEAD, and a GET of another profile, are never repeats, and mark no identity for a GET after
+// them.
 //
 // The negative controls: count every GET as a repeat (githubCalls.count), and "two URLs" fails;
 // drop the 304 rule from githubCalls.count, and "a revalidation at an hour's start" fails.

@@ -1,3 +1,4 @@
+import "../../cipher-client/test/no-outside-services-preload";
 import {
   afterAll,
   afterEach,
