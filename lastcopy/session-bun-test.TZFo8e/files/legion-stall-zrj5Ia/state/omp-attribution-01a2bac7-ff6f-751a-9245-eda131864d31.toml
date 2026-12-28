@@ -1,0 +1,22 @@
+[templates]
+commit_trailers = '"Omp-Session: 01a2bac7-ff6f-751a-9245-eda131864d31\nLegion-Role: implementer"'
+revert_description = '''
+concat(
+  'Revert "' ++ description.first_line() ++ '"' ++ "\n",
+  "\n",
+  "This reverts commit " ++ commit_id ++ ".\n",
+  "\n",
+  "Omp-Session: 01a2bac7-ff6f-751a-9245-eda131864d31\n",
+  "Legion-Role: implementer\n",
+)
+'''
+duplicate_description = '''
+concat(
+  description,
+  if(description && (trailers.any(|t| t.key() == "Legion-Role") || author.email() == "legion-test@example.invalid"), concat(
+    if(!trailers, "\n"),
+    if(!trailers.any(|t| t.key() == "Omp-Session" && t.value() == "01a2bac7-ff6f-751a-9245-eda131864d31"), "Omp-Session: 01a2bac7-ff6f-751a-9245-eda131864d31\n"),
+    if(!trailers.any(|t| t.key() == "Legion-Role" && t.value() == "implementer"), "Legion-Role: implementer\n"),
+  )),
+)
+'''

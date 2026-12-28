@@ -1,0 +1,14 @@
+providers:
+  standin:
+    baseUrl: http://127.60.147.119:37093/anthropic
+    auth: apiKey
+    api: anthropic-messages
+    apiKey: standin-key
+    models:
+      - id: standin-model
+        name: Stand-in standin-model
+        reasoning: false
+        input: [text]
+        contextWindow: 200000
+        maxTokens: 8000
+        cost: {input: 0, output: 0, cacheRead: 0, cacheWrite: 0}

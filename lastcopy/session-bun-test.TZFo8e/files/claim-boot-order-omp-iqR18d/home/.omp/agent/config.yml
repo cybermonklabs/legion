@@ -1,0 +1,13 @@
+enabledModels:
+  - standin/*
+disabledProviders: [amazon-bedrock, bedrock-mantle, google, google-vertex, ollama, llama.cpp, lm-studio]
+modelRoles:
+  default: standin/standin-model
+  smol: standin/standin-model
+  slow: standin/standin-model
+  plan: standin/standin-model
+  task: standin/standin-model
+  commit: standin/standin-model
+  tiny: standin/standin-model
+  vision: standin/standin-model
+  advisor: standin/standin-model
