@@ -1006,7 +1006,7 @@ func (r *eventReads) readAtTheCut(t *testing.T, handler http.Handler, database *
 	return took
 }
 
-func requireNoMoreWork(t *testing.T, targets []string, read func(target string) eventRowsRead, lengthen func()) {
+func requireNoMoreWork(t *testing.T, targets []string, spare float64, read func(target string) eventRowsRead, lengthen func()) {
 	t.Helper()
 	lengthen()
 	before := map[string]eventRowsRead{}
@@ -1016,7 +1016,7 @@ func requireNoMoreWork(t *testing.T, targets []string, read func(target string) 
 	lengthen()
 	for _, target := range targets {
 		after := read(target)
-		if after.rows > before[target].rows {
+		if after.rows > before[target].rows+spare {
 			t.Errorf("GET %s as of the cut read %.0f rows of events, and %.0f once the log had thousands more that it is not built from:\n%s\nbefore:\n%s",
 				target, before[target].rows, after.rows, strings.Join(after.scans, "\n"), strings.Join(before[target].scans, "\n"))
 		}
@@ -1101,7 +1101,7 @@ func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testi
 			t.Fatal(err)
 		}
 	}
-	requireNoMoreWork(t, targets, read, lengthen)
+	requireNoMoreWork(t, targets, 0, read, lengthen)
 }
 
 const askedQuestions = `
@@ -1125,10 +1125,12 @@ const askedQuestions = `
 	where $5 or e.n = 1`
 
 // TestTheOpenAsksAtACutBuildNoAskOfAnotherScope: the open asks of a project and of an agent at a
-// cut read no more rows of events once another agent has a thousand more asks open at the cut in
-// another project, and a thousand more, there and in the project read, that opened after since and
-// closed hours before the cut. Of those the read asks only if there is one. The first count is of a
-// log that already holds as many of each.
+// cut build none of the thousand more asks of another agent that are open at the cut in another
+// project, nor of the thousand more, there and in the project read, that opened after since and
+// closed hours before the cut. Of those the read asks only if there is one. A read that builds an
+// ask reads a row of events for it, so one that builds a group of them reads a thousand more. The
+// planner can read the 40 asks of the scope once more on a longer log, so the count may rise by
+// less than half a group. The first count is of a log that already holds as many of each.
 func TestTheOpenAsksAtACutBuildNoAskOfAnotherScope(t *testing.T) {
 	t.Parallel()
 	recorder := &eventReads{}
@@ -1173,11 +1175,12 @@ func TestTheOpenAsksAtACutBuildNoAskOfAnotherScope(t *testing.T) {
 		}
 		return took
 	}
-	requireNoMoreWork(t, slices.Sorted(maps.Keys(want)), read, func() {
+	const group = 1000
+	requireNoMoreWork(t, slices.Sorted(maps.Keys(want)), group/2, read, func() {
 		t.Helper()
-		ask("BUSY", 1000, since.Add(time.Hour), "another-agent", true)
-		ask("OTHER", 1000, since.Add(time.Hour), "another-agent", true)
-		ask("OTHER", 1000, since.Add(time.Hour), "another-agent", false)
+		ask("BUSY", group, since.Add(time.Hour), "another-agent", true)
+		ask("OTHER", group, since.Add(time.Hour), "another-agent", true)
+		ask("OTHER", group, since.Add(time.Hour), "another-agent", false)
 		if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `vacuum (analyze)`); err != nil {
 			t.Fatal(err)
 		}
