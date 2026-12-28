@@ -297,7 +297,7 @@ const answerStart = `case when bool_or(answer_after is null or lease_through is 
 // whose lease has not lapsed and those that hold none included.
 const lapsedClaims = `select repo, head_sha, kind, object_id, context, attempt, stream_epoch, claimed_through, ` + answerStart + `
 	from ci_receipt_debts
-	where raw_stream = $1 and claimed_through > 0 and claimed_through > answered_through
+	where raw_stream = $1 and claimed_through > 0 and claimed_through > answered_through and lease_through = claimed_through and claimed_at < clock_timestamp() - $2::bigint * interval '1 microsecond'
 	group by repo, head_sha, kind, object_id, context, attempt, stream_epoch, claimed_through
 	having bool_or(lease_through = claimed_through and claimed_at < clock_timestamp() - $2::bigint * interval '1 microsecond')
 	order by min(claimed_at) filter (where lease_through = claimed_through), repo, head_sha, kind, object_id, context, attempt,
