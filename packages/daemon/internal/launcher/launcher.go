@@ -898,7 +898,7 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		return abandon(err)
 	}
 	if command.ResumeSession != "" {
-		file, err := sessionByID(ctx, env, command.ResumeSession, clientURL, m.cfg.resumeLookup)
+		file, err := sessionByID(ctx, env, command.ResumeSession, clientURL, m.cfg.resumeLookup, m.stderr)
 		if err != nil {
 			return abandon(err)
 		}
@@ -1483,15 +1483,15 @@ func sessionWritten(parent context.Context, sessions sessionDial, file string) (
 	return written, conn, nil
 }
 
-func sessionByID(ctx context.Context, env []string, id, clientURL string, lookup resumeLookup) (string, error) {
+func sessionByID(ctx context.Context, env []string, id, clientURL string, lookup resumeLookup, log io.Writer) (string, error) {
 	sessions, err := newSessionDial(env, clientURL, lookup)
 	if err != nil {
 		return "", fmt.Errorf("resume session %s: %w: %v", id, shimwire.SessionStoreUnreachable, err)
 	}
 	var file string
-	var found bool
+	var found, unlisted bool
 	conn, err := sessions.dial(ctx, func(ctx context.Context, conn *ompsessions.Conn) (err error) {
-		file, found, err = ompsessions.FindByID(ctx, conn, id)
+		file, found, unlisted, err = ompsessions.FindByID(ctx, conn, id)
 		return err
 	})
 	if err != nil {
@@ -1500,6 +1500,9 @@ func sessionByID(ctx context.Context, env []string, id, clientURL string, lookup
 	closeSessions(conn)
 	if !found {
 		return "", fmt.Errorf("resume session %s: %w", id, shimwire.SessionGone)
+	}
+	if unlisted && log != nil {
+		fmt.Fprintf(log, "legion launcher: warning: resume session %s: the id table leads to no file of the session, which was found by its name: %s\n", id, file)
 	}
 	return file, nil
 }

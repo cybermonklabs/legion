@@ -1021,7 +1021,10 @@ It needs a ClickHouse server that reads `$RIG_DIR/clickhouse/config.d` (linked i
 `config.d` once `$RIG_DIR/clickhouse/ready` exists), serves its native port on 127.0.0.1:9000 and
 stops at `$RIG_DIR/done`, so it runs as a build Job with ClickHouse beside it; `calloutd`,
 `clickhouserig` (`internal/testnats/cmd/`), `nats-server` and `redpanda-connect` come from `RIG_*`
-variables. Each line is PASS, FAIL or UNKNOWN, and the last counts them.
+variables, each required. `RIG_NATS_SERVER` names the nats-server `packages/envoy` links, built
+with `GOWORK=off go -C packages/envoy build -o <out> github.com/nats-io/nats-server/v2`, never a
+box's own, which may be the stock release. Each line is PASS, FAIL or UNKNOWN, and the last counts
+them.
 `clickhouse-identity-rig.test.sh` holds the store judge and the arguments to recorded files.
 
 ## backend-count.sh
@@ -1064,7 +1067,7 @@ packages/envoy/scripts/database-skips.sh --report REPORT.json [-run=PATTERN] [-s
 `--report` names the report, and `--package` names its package by the import path the report gives it (`github.com/sjawhar/envoy/<dir>`); both are required, and events of any other package are not read.
 `database-skips-check.sh` converts a Bazel test's own log with `//bazel/go:test2json` and checks the report in the sandbox, with the pinned jq (`:pinned_jq`, in the check's data) first on `PATH`, as `backend-count-check.sh` does.
 `required-cases-check.sh`, the check of the API's issue-list targets, puts the same pinned jq first on `PATH`, refuses a run whose case record does not hold each test that `-test.run` names exactly once, and no other, then runs `database-skips-check.sh`.
-To read a local run, write its report with `go test -json ./internal/dispatch/api/ >REPORT.json` and name the package with `--package`.
+To read a local run, write its report with `go test -tags testhooks -json ./internal/dispatch/api/ >REPORT.json` and name the package with `--package`.
 Such a run of the API package names its scale tests as skips unless `DISPATCH_ISSUE_LIST_SCALE_TESTS=1` is set, and the tests of `test_membership/on_request` (below) as skips unless their variables are set; give the same names to `-skip`, as `api_test` does, to leave them out.
 `-run=PATTERN` and `-skip=PATTERN` say which tests the run that wrote the report took, as a Bazel target's `-test.run` and `-test.skip` do, each in one shape only, `^(Name|Name|…)$`, each alternative a whole test name: `Test`, `Fuzz` or `Example`, then no whitespace and no regex metacharacter, the rule the test groups list tests by.
 Any other shape (`^(.*)$`, `^(A)|(B)$`, a bare name) is refused as a usage error.
@@ -1075,8 +1078,8 @@ The tests `EXPECTED_SKIPS` names skip by their own design in each target that do
 Each of its lines is a JSON array of an import path, a test name and the reason the test skips, so a name is read exactly, whatever spaces and quotes it holds; a line of any other form is refused by name.
 The table is one single-quoted shell word, so a line writes an apostrophe `\u0027`.
 Where another target runs the test, the reason names that target by its label: `tools/inventory` takes the skip for no gap only where the target a line names ended the test in the same run.
-A test that skips in every CI run of a target can instead leave that target by name: `api_test` and `api_norace_test` leave out the tests of `internal/dispatch/api/test_membership/on_request` (the timing lane's `DISPATCH_BENCH_TIMING` rows, the `DISPATCH_APPEND_COST` measurement, the `DISPATCH_SEARCH_WORKERS_MEASURE` measurement, `TestSearchReadsOnCorpus` and the `DISPATCH_RECORD_GOLDENS` recorder), so no CI shard of them reports their skips.
-`go test -run` with a test's variable set still runs it as before. `api_on_request_test`, tagged `manual`, runs the group in Bazel with the variables passed through, under the small, short, 60 s budget; only the timing rows can pass there (`bazel test --test_env=DISPATCH_BENCH_TIMING=1 //packages/envoy/internal/dispatch/api:api_on_request_test`), since the append-cost measurement runs for many minutes, past the target's 60 s deadline, as it was past the 300 s of `api_norace_test`, so run it with `go test` and `DISPATCH_APPEND_COST=1`; the search workers' measurement loads the database for a minute, past the target's 60 s deadline and the 60 s default case cap it also had in `api_test`, so run it with `go test` and `DISPATCH_SEARCH_WORKERS_MEASURE=1`; the corpus comparison needs `scripts/search-reads-compare.sh` and a corpus copy; and the recorder records only in a checkout of its base commit.
+A test that skips in every CI run of a target can instead leave that target by name: `api_test` and `api_norace_test` leave out the tests of `internal/dispatch/api/test_membership/on_request` (the timing lane's `DISPATCH_BENCH_TIMING` rows, the `DISPATCH_APPEND_COST` measurement, the `DISPATCH_SEARCH_WORKERS_MEASURE` measurement, `TestSearchReadsOnCorpus`, the `DISPATCH_RECORD_GOLDENS` recorder, the two `DISPATCH_PRIORITIES_HEAVY` measurements and the two tests of the priorities seed, `DISPATCH_PRIORITIES_CORPUS_URL` and `DISPATCH_PRIORITIES_ANSWER_FILE`), so no CI shard of them reports their skips.
+`go test -run` with a test's variable set still runs it as before. `api_on_request_test`, tagged `manual`, runs the group in Bazel with the variables passed through, under the small, short, 60 s budget; only the timing rows can pass there (`bazel test --test_env=DISPATCH_BENCH_TIMING=1 //packages/envoy/internal/dispatch/api:api_on_request_test`), since the append-cost measurement runs for many minutes, past the target's 60 s deadline, as it was past the 300 s of `api_norace_test`, so run it with `go test` and `DISPATCH_APPEND_COST=1`; the search workers' measurement loads the database for a minute, past the target's 60 s deadline and the 60 s default case cap it also had in `api_test`, so run it with `go test` and `DISPATCH_SEARCH_WORKERS_MEASURE=1`; the corpus comparison needs `scripts/search-reads-compare.sh` and a corpus copy; the recorder records only in a checkout of its base commit; the two `DISPATCH_PRIORITIES_HEAVY` measurements each build a database of ten times the issues or the members, past the target's 60 s deadline, so run them with `go test` and `DISPATCH_PRIORITIES_HEAVY=1`; and the two tests of the priorities seed need a database to fill and a file of answers from outside the test, so run each with `go test` and its variable.
 `api-no-database-skips.sh`, the `check` of the API's no-database target, `scripts/e2e/lib/daemon-go-job-envoy.py` and `tools/inventory/evidence.py` read the same table off this script's text.
 A report that is missing, empty or no test2json stream, one that holds no test of the package that passed or failed (its tests all skipped, or its `TestMain` returned before it ran them), and an `EXPECTED_SKIPS` line the report must hold and does not, print `database_skips=UNKNOWN`, name what could not be read, and exit 1.
 A failed test fails the count.
@@ -1115,8 +1118,8 @@ directory, is refused.
 Replacements whose targets are module versions remain in the copied workspace.
 The workspace and sum copies are writable inside the build, even when Bazel stages the original files read-only.
 `-prepare <dir>` requires an empty existing directory and refuses it before writing if it already holds files or links.
-A module whose `go.mod` replaces nats-server is refused because the hooked copy would take
-the replacement's place. It reads go's JSON with `jq`. Nothing else of nats-server
+A nats-server that `go.mod` replaces with a module version, as Envoy's does with its fork, is
+hooked as that version. It reads go's JSON with `jq`. Nothing else of nats-server
 changes, the repository's own files are never written, and no other build sees a hook.
 The hold points are `write.preIO`, `write.preRename` (2.15.4: 2.10.29 writes `o.dat` in
 place), `flush.encoded`, `store.create`, `api.worker`, `client.publish`, `meta.apply`,
@@ -1145,7 +1148,8 @@ it.
 
 `-C` names the module, relative to the caller's directory, as `go -C` does (`packages/envoy` by
 default), and the packages are relative to it; an empty `-C` is refused. `-server` is the
-nats-server version, by default the one the build links; 2.15.4 (the clustered hub's) and
+nats-server version, by default the one the build links, and a version that it names is hooked
+as nats-io released it, also where the build replaces nats-server; 2.15.4 (the clustered hub's) and
 2.10.29 are hooked, and any other version is refused, so a module
 that moves to a new nats-server fails here until its hooks are ported; an empty value
 is refused too. `-drop <point>` removes the hook calls that pass that point, exactly,
