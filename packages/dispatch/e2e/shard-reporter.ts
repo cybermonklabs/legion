@@ -8,6 +8,7 @@ import {
   browserStacksReady,
   prepareBrowserStacks,
   prepareLayoutAfterSharding,
+  stacksAwaitedInPreprocess,
 } from "./global-setup";
 import { named, rowId, shownRow } from "./leg-rows";
 import {
@@ -156,7 +157,9 @@ export default class ShardReporter implements Reporter {
       readonly listsEveryCase?: boolean;
       readonly weightsFile?: string;
     } = {}
-  ) {}
+  ) {
+    stacksAwaitedInPreprocess();
+  }
 
   printsToStdio(): boolean {
     return false;

@@ -5,9 +5,10 @@ import { stacksVariable } from "./harness-ports";
 import { runPassed } from "./run-outcome";
 
 export default async function globalTeardown(): Promise<void> {
-  // A run whose spec files fail to load reaches here while its stacks may still be starting.
-  await browserStacksSettled();
+  // The cross-build supervisor owns and stops a supervised stack.
   if (!process.env[supervisedStackVariable]) {
+    // A run whose spec files fail to load reaches here while its stacks may still be starting.
+    await browserStacksSettled();
     const { stopStacks } = await import("./harness-pool");
     await stopStacks(!runPassed() || process.env.DISPATCH_E2E_KEEP_LOGS === "1");
   }

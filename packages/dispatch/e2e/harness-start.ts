@@ -255,15 +255,16 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
       );
       keeperDir = dir;
       reapIfAbandoned(directoryKey(dir), { commands: [["rm", "-rf", "--", dir]] });
-      // Each keeper holds its own port in its own files, so they start together.
-      const holding = await Promise.allSettled(
-        toHold.map((listener) => keepPort(listener, dir, supervisor, environment, who))
+      // Each keeper holds its own port in its own files, so they start together. The first
+      // failure goes to the cleanup below, which stops the keepers still waiting.
+      const holding = toHold.map((listener) =>
+        keepPort(listener, dir, supervisor, environment, who)
       );
+      for (const each of holding) each.catch(() => {});
+      const held = await Promise.all(holding);
       for (const [index, listener] of toHold.entries()) {
-        const held = holding[index];
-        if (held.status === "rejected") throw held.reason;
-        kept.set(listener, held.value);
-        env[harnessVariables[listener.key]] = String(held.value.port);
+        kept.set(listener, held[index]);
+        env[harnessVariables[listener.key]] = String(held[index].port);
       }
     }
     const groups: HarnessListener[][] = [];

@@ -21,12 +21,19 @@ plain-HTTP proxy) unless `PLAYWRIGHT_BASE_URL` selects a deployed server, and
 `e2e/global-teardown.ts` stops them. It keeps the stacks' logs unless the run
 showed that it passed. A run of one stack writes none, since that stack's
 servers write to the run's own stderr.
+When the run uses the configured reporters, the hook returns while the stacks
+start, so they boot while Playwright loads the spec files; the shard reporter's
+`preprocess`, which Playwright awaits before it starts a worker, waits for them
+and their preflight and fails the run if either fails. A run with another
+`--reporter`, and UI mode, wait in the hook as before.
 The hook also makes one directory for the run under the temporary directory,
-once its preflight has passed, or as it returns for servers you started. Bun
+as it returns. Bun
 keeps the compiled modules of each `dispatch` command a row starts there, in
 place of each row's own HOME, and the directory and its variable go when the
 run ends (`e2e/cli-transpiler-cache.ts`). A run of the stubbed layer alone
 makes none.
+Every run loads the built `@legion/contracts` without Playwright transforming
+it (`build.external` in `e2e/playwright.config.ts`).
 
 Playwright runs under Node, which reads `@legion/contracts` from that package's
 built `dist/`, and a fresh checkout has no `dist/`: `bun install` makes none.
@@ -683,8 +690,8 @@ B then runs that envoy-dispatch and serves that web dist (both paths absolute or
 That build must be `legion-envoy-v30.11.0` or later, which `build-dispatch-build.sh` refuses to go below: it writes the default assignee every project needs since migration `20261111210103`, it serves on the port the harness holds for it, as A does, and signs cookies with the run's shared key, so no run names a port for B and the run's global setup checks it like any other B.
 `e2e/cross-build.multiprocess.e2e.ts` splits each browser context, its page from one build and its API, sockets and `/auth` from the other.
 It refuses a `DISPATCH_E2E_WEB_DIST_B` other than A's dist without `DISPATCH_E2E_BINARY_B`, since it reads a page of B only from the build beside that binary.
-The Bazel release comparisons preload the compiled Chromium network shim and load
-the built contracts without transforming them again. Playwright loads while the
+The Bazel release comparisons preload the compiled Chromium network shim.
+Playwright loads while the
 launcher starts a private stack, then checks that stack before the first test.
 The launcher stops the stack if startup fails or when Playwright exits.
 After startup, the pool logs unexpected service exits.

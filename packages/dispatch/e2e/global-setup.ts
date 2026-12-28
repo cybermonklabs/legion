@@ -215,6 +215,26 @@ export async function prepareBrowserStacks(config: FullConfig): Promise<void> {
 
 let stacksStarting: Promise<void> | undefined;
 
+let preprocessWaits = false;
+
+// UI mode and the test server run global setup apart from the run's reporters, and hand the
+// workers the environment that setup left when it returned.
+const setupRunsAlone = process.argv.some(
+  (arg) =>
+    /^--ui(?:-host|-port)?(?:=|$)/.test(arg) ||
+    arg === "test-server" ||
+    arg === "run-test-mcp-server"
+);
+
+/**
+ * The shard reporter calls this when Playwright makes it, before global setup. Its `preprocess`,
+ * which Playwright awaits after loading the specs and before it starts a worker, then waits for
+ * the stacks, so global setup need not.
+ */
+export function stacksAwaitedInPreprocess(): void {
+  preprocessWaits = true;
+}
+
 /** Waits for the stacks `globalSetup` started, and throws what made their start fail. */
 export async function browserStacksReady(): Promise<void> {
   await stacksStarting;
@@ -237,11 +257,14 @@ export default async function globalSetup(config: FullConfig): Promise<(() => vo
   });
   if (stub.onlyStub) return;
   if (!prepareLayoutAfterSharding) {
-    // Playwright loads the spec files after this hook returns, so the stacks boot while it loads.
-    // The shard reporter's `preprocess`, which Playwright awaits after loading and before it
-    // starts a worker, waits for them (e2e/shard-reporter.ts).
-    stacksStarting = prepareBrowserStacks(config);
-    stacksStarting.catch(() => {});
+    if (preprocessWaits && !setupRunsAlone) {
+      // Playwright loads the spec files after this hook returns, so the stacks boot while it
+      // loads, and the shard reporter's `preprocess` waits for them.
+      stacksStarting = prepareBrowserStacks(config);
+      stacksStarting.catch(() => {});
+    } else {
+      await prepareBrowserStacks(config);
+    }
   }
   return openCliTranspilerCache();
 }
