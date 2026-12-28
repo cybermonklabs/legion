@@ -59,7 +59,7 @@ func requireUnknownHoleOfTL2(t *testing.T, store *telemetrytest.Store, when stri
 
 func TestLaterMigrationsKeepTheStoredRowsAndTypeNewOnes(t *testing.T) {
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())
-	laterMigrations(t, store)
+	later := laterMigrations(t, store)
 	store.GrantReaders(t)
 	store.StartReader(t)
 	exec := func(statements ...string) {
@@ -92,7 +92,14 @@ func TestLaterMigrationsKeepTheStoredRowsAndTypeNewOnes(t *testing.T) {
 		}
 	}
 
-	store.MigrateSchema(t)
+	applied := store.MigrateSchema(t)
+	lacked := make([]int, len(later))
+	for index, migration := range later {
+		lacked[index] = migration.Version
+	}
+	if !slices.Equal(applied, lacked) {
+		t.Errorf("the runner applied the versions %v, want each that the prepared store lacks, in order: %v", applied, lacked)
+	}
 
 	after := storedRows(t, store)
 	for table, rows := range before {

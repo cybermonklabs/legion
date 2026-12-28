@@ -71,7 +71,7 @@ func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
 	}
 	applied = "applied=" + applied
 	if len(pending) == 0 || !first.logged(eventStoreAppliedLine, applied) {
-		t.Fatalf("step 1: want the first boot to apply each version the store lacks, and at least one; the store had %v and records new versions %v; Dispatch logged:\n%s", prepared, pending, first.Output)
+		t.Fatalf("step 1: want the first boot to apply at least one version and to log what it applied; the store had %v and records new versions %v; Dispatch logged:\n%s", prepared, pending, first.Output)
 	}
 	if after := store.Query(t, telemetrytest.Admin, versionsQuery+prior); after != before {
 		t.Errorf("step 1: the first boot changed the existing version records from\n%s\nto\n%s", before, after)
