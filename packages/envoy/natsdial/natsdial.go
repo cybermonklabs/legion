@@ -1,59 +1,36 @@
-// Package natsdial opens the NATS connection of Envoy's native session library: a pass of dials,
-// each one nats.Connect over every server URL the caller names and every address each host
-// resolves to, under one bound on the caller's clock; a dial is made again within the pass's budget
-// after a failure that dialling again can cure, and the pass fails with an error that names NATS,
-// and the servers by their count alone. Like natsconn and natsurl, it is a public package, so a
-// caller in another module, which Go's internal rule keeps out of this module's internal packages,
-// can dial with it too.
+// Package natsdial opens the NATS connection of Envoy's native session library. Connect is one dial
+// over every server that the caller names and every address that each host resolves to, under one
+// bound on the caller's clock. Whether and when to dial again is the caller's choice. Like natsconn
+// and natsurl, it is a public package, so that a program in another module can dial with it too.
 //
-// # One bound per dial
+// # One bound
 //
-// nats.go resolves a server's host with net.LookupHost, which takes no deadline, unless
-// SkipHostLookup is set. It divides its default dialer's Timeout over the resolved addresses,
-// then sets a fresh wall-clock deadline for each server's NATS or websocket handshake.
-// No one deadline covers the lookup, addresses and handshakes together.
+// nats.go bounds no dial as a whole: it looks a host up without a deadline, divides a wall-clock
+// timeout over the host's addresses, and gives each server's handshake a deadline of its own. So this
+// package looks the hosts up and dials their addresses itself, under one context armed on
+// Options.Clock. The sockets ignore the deadlines that nats.go sets during a handshake, and the
+// context's end closes them. A dial that passes its bound fails with ErrBound, and the end of the
+// caller's context ends it at once.
 //
-// With SkipHostLookup set, nats.go hands this package's CustomDialer the URL's host and port.
-// Every lookup and address's dial runs under one context armed on Options.Clock. During the
-// handshake, the socket ignores nats.go's wall-clock deadlines: the context's end closes every
-// socket the dial handed nats.go, interrupts the handshake and returns ErrBound.
-// A lookup or dial that ignores its context can outlive Connect, so a connection it returns
-// after abandonment is closed rather than handed to nats.go.
+// A lookup or an address's dial that ignores its context can outlive Connect. A connection that it
+// still brings is closed.
 //
-// A server's early close still interrupts the handshake immediately. nats.go then tries the next
-// server, not the next resolved address of the same host. When a later server succeeds, only
-// its socket remains open; nats.go does not close sockets whose websocket handshake failed.
-//
-// # The pass
-//
-// Connect is one pass: it dials, and after a failure that dialling again can cure (curable) it
-// waits Plan.RedialWait on the clock and dials again, all of it inside Plan.PassBudget, measured on
-// the clock from the pass's start. A dial starts only while budget is left, and its bound is the
-// lower of Plan.DialBound and the budget left. A failure dialling again cannot cure, and the end of
-// the caller's context, end the pass at once, and so does a failure after which no budget would be
-// left once the wait was over.
+// A server that closes early fails at once, and the dial goes on with the next server, not with the
+// next address of the same host. Once a server connects, its socket alone is open.
 //
 // # The error
 //
-// A pass that connects no server fails with "could not connect to NATS at the server: <class>", or
-// "the N servers" for a list of N: the class is natsconn.ConnectionClass's of the last failure, or
-// ErrBound's own words for a dial that passed its bound. No part of a URL prints, since a URL can
-// carry a credential and its host can be a piece of one (natsconn.ConnectionClass). The failure
-// stays beneath the words for errors.Is and errors.As (natsconn.ConnectionError). nats.go reports a
-// dial whose every server refused the TCP connection as nats.ErrNoServers alone (connect), so the
-// pass joins it with the last error this package's dialer saw, the refusal, which names the class
-// and decides that dialling again can cure it.
+// A dial that connects no server fails with "could not connect to NATS at the server: <class>", or "at
+// the N servers" for a list of N. The class is natsconn.ConnectionClass's of the failure, or ErrBound's
+// own words. No part of a URL prints, since a URL can carry a credential and its host can be a piece of
+// one. The failure stays beneath the words for errors.Is and errors.As. Where the last server refused
+// the TCP connection, nats.go says nats.ErrNoServers alone, so the refusal is joined to it.
 //
 // # Reconnects
 //
-// The connection Connect returns does not reconnect by itself: AllowReconnect is off, as
-// nats.NoReconnect sets it, before the caller's options apply, so a connection that loses its
-// server closes, and its owner recovers on its own period. A caller option that sets
-// nats.Options.AllowReconnect has nats.go reconnect it instead (nats.go has no stock option that
-// sets it, and a nats.Option is a func(*nats.Options) error); each reconnect then runs its lookup,
-// TCP dial, TLS, websocket and NATS handshake through this package's dialer under one DialBound of
-// its own on Options.Clock, ignoring nats.go's wall-clock handshake deadlines just as on the
-// initial dial.
+// The connection does not reconnect by itself, unless an option of the caller sets
+// nats.Options.AllowReconnect. Each try of a reconnect is then bounded as the dial was, by a bound of
+// its own from its start.
 package natsdial
 
 import (
@@ -61,10 +38,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"math"
 	"net"
-	"syscall"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -73,42 +48,6 @@ import (
 	"github.com/sjawhar/envoy/natsconn"
 	"github.com/sjawhar/envoy/natsurl"
 )
-
-// Plan is how long a pass may dial: the bound of each dial, the budget of the whole pass, and the
-// wait between a failed dial and the next.
-type Plan struct {
-	// DialBound bounds one dial: every lookup, every TCP dial and the NATS handshake of every
-	// server it tries, together. It must be positive.
-	DialBound time.Duration
-	// PassBudget bounds the whole pass, every dial and every wait in it, from the pass's start. It
-	// must be at least DialBound, so a pass's first dial has its whole bound.
-	PassBudget time.Duration
-	// RedialWait is the wait after a dial whose failure dialling again can cure, before the next
-	// dial. It must be positive: a server that refuses at once would otherwise be dialled as fast as
-	// it refuses for the whole budget. A wait at least as long as PassBudget makes a pass of one dial.
-	RedialWait time.Duration
-}
-
-func (p Plan) check() error {
-	switch {
-	case p.DialBound <= 0:
-		return fmt.Errorf("natsdial: the plan's DialBound is %s; it must be positive", p.DialBound)
-	case p.PassBudget < p.DialBound:
-		return fmt.Errorf("natsdial: the plan's PassBudget is %s, less than its DialBound of %s", p.PassBudget, p.DialBound)
-	case p.RedialWait <= 0:
-		return fmt.Errorf("natsdial: the plan's RedialWait is %s; it must be positive", p.RedialWait)
-	}
-	return nil
-}
-
-// Clock is the part of the module's clock package a pass reads and waits on, with that
-// interface's signatures, so its Real and a test's clocktest.Fake both fit: Now reads the pass's
-// budget, Sleep waits between two dials, and WithTimeout arms each dial's bound.
-type Clock interface {
-	Now() time.Time
-	Sleep(ctx context.Context, d time.Duration) error
-	WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc)
-}
 
 // Resolver looks a server's host up, as *net.Resolver does. It must end its lookup once ctx ends:
 // ctx carries the dial's bound.
@@ -122,14 +61,14 @@ type Dialer interface {
 	DialContext(ctx context.Context, network, address string) (net.Conn, error)
 }
 
-// Options are what a pass dials with. Each zero value is the real one: the wall clock
+// Options are what Connect dials with. Each zero value is the real one: the wall clock
 // (clock.Real), net.DefaultResolver and a zero net.Dialer.
 type Options struct {
-	Clock    Clock
+	Clock    clock.Timeouts
 	Resolver Resolver
 	Dialer   Dialer
 	// NATS are the caller's options for the connection, applied after nats.NoReconnect and before
-	// the options a dial's bound needs, which replace what they set: the dialer
+	// the options that the bound needs, which replace what they set: the dialer
 	// (nats.SetCustomDialer; a caller's own dialer goes in Dialer), nats.SkipHostLookup, the
 	// servers, RetryOnFailedConnect off, and nats.Timeout, set to the longest Duration: nats.go arms
 	// each handshake deadline Timeout ahead on the wall clock and puts 2s in place of a zero Timeout,
@@ -137,17 +76,17 @@ type Options struct {
 	NATS []nats.Option
 }
 
-// ErrBound is the failure of a dial that did not connect within its bound: this package's words,
-// which the pass's error prints whole, and a failure dialling again can cure.
+// ErrBound is the failure of a dial that did not connect within its bound. Connect's error prints
+// these words whole.
 var ErrBound = errors.New("the dial did not connect within its bound")
 
-// Connect dials servers, NATS server URLs, as plan says (the package's doc), and returns the first
-// connection that connects, with opts.NATS applied to it. It refuses a plan whose bounds it cannot
-// keep, a list with no server in it, and a URL nats.go would read other than as written
-// (natsurl.CheckEntries), by its position, before it dials.
-func Connect(ctx context.Context, servers []string, plan Plan, opts Options) (*nats.Conn, error) {
-	if err := plan.check(); err != nil {
-		return nil, err
+// Connect dials servers, NATS server URLs, once and returns the first connection that connects, with
+// opts.NATS applied to it. The bound covers every lookup, every address and every server's handshake
+// together. Connect refuses a bound that is not positive, a list with no server in it, and a URL
+// nats.go would read other than as written (natsurl.CheckEntries), by its position, before it dials.
+func Connect(ctx context.Context, servers []string, bound time.Duration, opts Options) (*nats.Conn, error) {
+	if bound <= 0 {
+		return nil, fmt.Errorf("natsdial: the dial's bound is %s; it must be positive", bound)
 	}
 	dialled, position, why := natsurl.CheckEntries(servers)
 	if why != "" {
@@ -166,122 +105,30 @@ func Connect(ctx context.Context, servers []string, plan Plan, opts Options) (*n
 			return nil, fmt.Errorf("natsdial: a NATS option failed: %w", natsconn.ConnectionError(err))
 		}
 	}
+	a := &attempt{
+		clock: cmp.Or[clock.Timeouts](opts.Clock, clock.Real()), bound: bound, randomize: !options.NoRandomize,
+		resolver: cmp.Or[Resolver](opts.Resolver, net.DefaultResolver), dialer: cmp.Or[Dialer](opts.Dialer, &net.Dialer{}),
+	}
 	options.Url = ""
 	options.Servers = dialled
 	options.SkipHostLookup = true
 	options.RetryOnFailedConnect = false
 	options.Timeout = math.MaxInt64
-	p := &pass{plan: plan, options: options, dialer: opts.Dialer,
-		clock:    cmp.Or[Clock](opts.Clock, clock.Real()),
-		resolver: cmp.Or[Resolver](opts.Resolver, net.DefaultResolver),
-	}
-	if p.dialer == nil {
-		p.dialer = &net.Dialer{}
-	}
-	return p.run(ctx)
-}
-
-type pass struct {
-	plan     Plan
-	options  nats.Options
-	clock    Clock
-	resolver Resolver
-	dialer   Dialer
-}
-
-func (p *pass) run(ctx context.Context) (*nats.Conn, error) {
-	end := p.clock.Now().Add(p.plan.PassBudget)
-	for {
-		if err := ctx.Err(); err != nil {
-			return nil, p.failure(err)
-		}
-		conn, err := p.dial(ctx, min(p.plan.DialBound, end.Sub(p.clock.Now())))
-		if err == nil {
-			return conn, nil
-		}
-		if ctx.Err() != nil {
-			return nil, p.failure(ctx.Err())
-		}
-		if !curable(err) || end.Sub(p.clock.Now()) <= p.plan.RedialWait {
-			return nil, p.failure(err)
-		}
-		if waited := p.clock.Sleep(ctx, p.plan.RedialWait); waited != nil {
-			return nil, p.failure(waited)
-		}
-		if end.Sub(p.clock.Now()) <= 0 {
-			return nil, p.failure(err)
-		}
-	}
-}
-
-type connected struct {
-	conn *nats.Conn
-	err  error
-}
-
-func (p *pass) dial(ctx context.Context, bound time.Duration) (*nats.Conn, error) {
-	bounded, cancel := p.clock.WithTimeout(ctx, bound)
-	defer cancel()
-	a := &attempt{ctx: bounded, resolver: p.resolver, dialer: p.dialer, randomize: !p.options.NoRandomize, clock: p.clock, bound: p.plan.DialBound}
-	options := p.options
 	options.CustomDialer = a
-	done := make(chan connected, 1)
-	go func() {
-		conn, err := a.connect(options)
-		done <- connected{conn: conn, err: err}
-	}()
-	select {
-	case result := <-done:
-		if result.err != nil {
-			a.abandon()
-			return nil, a.explained(result.err)
-		}
-		a.keep()
-		return result.conn, nil
-	case <-bounded.Done():
-		a.abandon()
-		go closeLate(done)
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		return nil, ErrBound
+	conn, err := a.within(ctx, options)
+	if err != nil {
+		return nil, failure(len(dialled), err)
 	}
+	return conn, nil
 }
 
-func closeLate(done <-chan connected) {
-	if result := <-done; result.conn != nil {
-		result.conn.Close()
-	}
-}
-
-func (p *pass) failure(err error) error {
+func failure(servers int, err error) error {
 	at := "the server"
-	if n := len(p.options.Servers); n > 1 {
-		at = fmt.Sprintf("the %d servers", n)
+	if servers > 1 {
+		at = fmt.Sprintf("the %d servers", servers)
 	}
 	if !errors.Is(err, ErrBound) {
 		err = natsconn.ConnectionError(err)
 	}
 	return fmt.Errorf("could not connect to NATS at %s: %w", at, err)
-}
-
-func curable(err error) bool {
-	if errors.Is(err, ErrBound) {
-		return true
-	}
-	if errors.Is(err, nats.ErrTLS) {
-		return false
-	}
-	var dns *net.DNSError
-	var errno syscall.Errno
-	var timeout interface{ Timeout() bool }
-	switch {
-	case errors.As(err, &dns), errors.As(err, &errno):
-		return true
-	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
-		return true
-	case errors.As(err, &timeout) && timeout.Timeout():
-		return true
-	}
-	return false
 }

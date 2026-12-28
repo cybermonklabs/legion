@@ -32,7 +32,7 @@ import (
 
 var start = time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
 
-var hourly = natsdial.Plan{DialBound: time.Hour, PassBudget: time.Hour, RedialWait: time.Hour}
+const bound = time.Hour
 
 var refused = &net.OpError{Op: "dial", Net: "tcp", Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}
 
@@ -41,10 +41,10 @@ type answer struct {
 	err  error
 }
 
-func connect(ctx context.Context, servers []string, plan natsdial.Plan, opts natsdial.Options) <-chan answer {
+func connect(ctx context.Context, servers []string, opts natsdial.Options) <-chan answer {
 	answers := make(chan answer, 1)
 	go func() {
-		conn, err := natsdial.Connect(ctx, servers, plan, opts)
+		conn, err := natsdial.Connect(ctx, servers, bound, opts)
 		answers <- answer{conn: conn, err: err}
 	}()
 	return answers
@@ -107,7 +107,6 @@ type dialAnswer struct {
 type heldDialer struct {
 	calls     chan dialCall
 	ignoreEnd bool
-	count     atomic.Int32
 }
 
 func newHeldDialer(ignoreEnd bool) *heldDialer {
@@ -115,7 +114,6 @@ func newHeldDialer(ignoreEnd bool) *heldDialer {
 }
 
 func (d *heldDialer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
-	d.count.Add(1)
 	call := dialCall{ctx: ctx, address: address, answer: make(chan dialAnswer, 1)}
 	d.calls <- call
 	if d.ignoreEnd {
@@ -128,16 +126,6 @@ func (d *heldDialer) DialContext(ctx context.Context, network, address string) (
 	case <-ctx.Done():
 		return nil, &net.OpError{Op: "dial", Net: network, Err: ctx.Err()}
 	}
-}
-
-type countingDialer struct {
-	count atomic.Int32
-}
-
-func (d *countingDialer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
-	d.count.Add(1)
-	var dialer net.Dialer
-	return dialer.DialContext(ctx, network, address)
 }
 
 type addresses []string
@@ -403,14 +391,14 @@ func TestDialDeadlineFollowsTheInjectedClockDuringHandshakes(t *testing.T) {
 			url := strings.Replace(server.url, "nats://", scheme+"://", 1)
 			reading := make(chan struct{})
 			socket := &deadlines{}
-			answers := connect(t.Context(), []string{url}, hourly, natsdial.Options{Clock: fake, Dialer: readingDialer{reading: reading, deadlines: socket}})
+			answers := connect(t.Context(), []string{url}, natsdial.Options{Clock: fake, Dialer: readingDialer{reading: reading, deadlines: socket}})
 			testwait.Receive(t, "the silent server's connection", server.accepted)
-			fake.AwaitArmedAt(t, "the handshake's bound", start.Add(hourly.DialBound))
+			fake.AwaitArmedAt(t, "the handshake's bound", start.Add(bound))
 			testwait.Receive(t, "the handshake's first read, once nats.go has set its deadlines", reading)
 			if set := socket.list(); len(set) != 0 {
 				t.Errorf("deadlines reached the socket during the handshake: %v; want none, so that only the injected clock ends it", set)
 			}
-			fake.Advance(hourly.DialBound)
+			fake.Advance(bound)
 			wantFailure(t, failed(t, "Connect at the injected handshake bound", answers), 1, natsdial.ErrBound)
 			if err := testwait.Receive(t, "the bounded handshake's socket close", server.ended); !errors.Is(err, io.EOF) {
 				t.Errorf("the server read ended with %v, want EOF", err)
@@ -450,7 +438,7 @@ func TestCell15ASupersededWebsocketClosesWithoutClosingTheSelectedConnection(t *
 	selected := fmt.Sprintf("ws://%s:%d", host, ports[0])
 	testnats.StartConfig(t, fmt.Sprintf("websocket { listen: %q, no_tls: true }\n", net.JoinHostPort(host, fmt.Sprint(ports[0]))), nil, true)
 	dialer := newRecordingDialer(2)
-	answers := connect(t.Context(), []string{"ws://" + listener.Addr().String(), selected}, hourly,
+	answers := connect(t.Context(), []string{"ws://" + listener.Addr().String(), selected},
 		natsdial.Options{Clock: clocktest.New(start), Dialer: dialer, NATS: []nats.Option{nats.DontRandomize()}})
 	first := testwait.Receive(t, "the rejected websocket's socket", rejected)
 	t.Cleanup(func() { _ = first.Close() })
@@ -487,7 +475,7 @@ func TestAServerThatClosesAfterItsInfoFailsTheDialAtOnce(t *testing.T) {
 	server, _ := startEarlyCloser(t)
 	fake := clocktest.New(start)
 	err := failed(t, "Connect's answer to a server that closed after its INFO",
-		connect(t.Context(), []string{server}, hourly, natsdial.Options{Clock: fake}))
+		connect(t.Context(), []string{server}, natsdial.Options{Clock: fake}))
 	wantFailure(t, err, 1, io.EOF)
 	if armed := fake.Armed(); len(armed) != 0 {
 		t.Errorf("deadlines still armed once Connect answered: %v", armed)
@@ -502,7 +490,7 @@ func TestAnEarlyCloseMovesTheDialOnToTheNextServer(t *testing.T) {
 	_, live := testnats.StartConfig(t, "", nil, true)
 	fake := clocktest.New(start)
 	conn := connected(t, "Connect's answer past a server that closed after its INFO",
-		connect(t.Context(), []string{closer, live}, hourly, natsdial.Options{Clock: fake, NATS: []nats.Option{nats.DontRandomize()}}))
+		connect(t.Context(), []string{closer, live}, natsdial.Options{Clock: fake, NATS: []nats.Option{nats.DontRandomize()}}))
 	testwait.Receive(t, "the early closer's close of the dial's first connection", closed)
 	if got := conn.ConnectedUrl(); got != live {
 		t.Errorf("the connection reached %q, want the second server, %q", got, live)
@@ -527,17 +515,17 @@ func TestOneBoundCoversTheLookupEveryAddressAndEveryServer(t *testing.T) {
 		t.Parallel()
 		resolver := newHeldResolver()
 		fake := clocktest.New(start)
-		answers := connect(t.Context(), []string{"nats://a.natsdial.test:4222", "nats://b.natsdial.test:4222"}, hourly,
+		answers := connect(t.Context(), []string{"nats://a.natsdial.test:4222", "nats://b.natsdial.test:4222"},
 			natsdial.Options{Clock: fake, Resolver: resolver, Dialer: newHeldDialer(false), NATS: []nats.Option{nats.DontRandomize()}})
 		first := testwait.Receive(t, "the lookup of the first server's host", resolver.calls)
-		fake.AwaitArmedAt(t, "the dial's bound", start.Add(hourly.DialBound))
+		fake.AwaitArmedAt(t, "the dial's bound", start.Add(bound))
 		fake.Advance(firstStep)
 		first.answer <- &net.DNSError{Err: "server misbehaving", Name: first.host, IsTemporary: true}
 		second := testwait.Receive(t, "the lookup of the second server's host", resolver.calls)
 		if second.host == first.host {
 			t.Fatalf("the dial looked %q up twice, want the second server's host next", second.host)
 		}
-		fake.Advance(hourly.DialBound - firstStep - time.Nanosecond)
+		fake.Advance(bound - firstStep - time.Nanosecond)
 		if err := second.ctx.Err(); err != nil {
 			t.Fatalf("the second server's lookup ended a nanosecond before the bound: %v", err)
 		}
@@ -552,17 +540,17 @@ func TestOneBoundCoversTheLookupEveryAddressAndEveryServer(t *testing.T) {
 		t.Parallel()
 		dialer := newHeldDialer(false)
 		fake := clocktest.New(start)
-		answers := connect(t.Context(), []string{"nats://nats.natsdial.test:4222"}, hourly,
+		answers := connect(t.Context(), []string{"nats://nats.natsdial.test:4222"},
 			natsdial.Options{Clock: fake, Resolver: addresses{"192.0.2.1", "192.0.2.2"}, Dialer: dialer})
 		first := testwait.Receive(t, "the dial of the host's first address", dialer.calls)
-		fake.AwaitArmedAt(t, "the dial's bound", start.Add(hourly.DialBound))
+		fake.AwaitArmedAt(t, "the dial's bound", start.Add(bound))
 		fake.Advance(firstStep)
 		first.answer <- dialAnswer{err: refused}
 		second := testwait.Receive(t, "the dial of the host's second address", dialer.calls)
 		if second.address == first.address {
 			t.Fatalf("the dial dialled %q twice, want the host's other address next", second.address)
 		}
-		fake.Advance(hourly.DialBound - firstStep - time.Nanosecond)
+		fake.Advance(bound - firstStep - time.Nanosecond)
 		if err := second.ctx.Err(); err != nil {
 			t.Fatalf("the second address's dial ended a nanosecond before the bound: %v", err)
 		}
@@ -577,14 +565,14 @@ func TestOneBoundCoversTheLookupEveryAddressAndEveryServer(t *testing.T) {
 		t.Parallel()
 		first, second := startSilentServer(t), startSilentServer(t)
 		fake := clocktest.New(start)
-		answers := connect(t.Context(), []string{first.url, second.url}, hourly,
+		answers := connect(t.Context(), []string{first.url, second.url},
 			natsdial.Options{Clock: fake, NATS: []nats.Option{nats.DontRandomize()}})
 		conn := testwait.Receive(t, "the first server's connection", first.accepted)
-		fake.AwaitArmedAt(t, "the dial's bound", start.Add(hourly.DialBound))
+		fake.AwaitArmedAt(t, "the dial's bound", start.Add(bound))
 		fake.Advance(firstStep)
 		_ = conn.Close()
 		testwait.Receive(t, "the second server's connection", second.accepted)
-		fake.Advance(hourly.DialBound - firstStep - time.Nanosecond)
+		fake.Advance(bound - firstStep - time.Nanosecond)
 		select {
 		case err := <-second.ended:
 			t.Fatalf("the second server's connection ended a nanosecond before the bound: %v", err)
@@ -598,57 +586,12 @@ func TestOneBoundCoversTheLookupEveryAddressAndEveryServer(t *testing.T) {
 	})
 }
 
-// A pass dials a server that refuses again and again, waiting RedialWait on the clock between two
-// dials, while its budget leaves room for a dial: with a bound of 4 min, a wait of 3 min and a
-// budget of 10 min it dials at 0, 3, 6 and 9 min, each dial's bound the lower of 4 min and the
-// budget left, so the last one's ends with the budget at 10 min and not 4 min past its start, at 13.
-// After the fourth refusal 1 min is left, too little for the wait, so the pass ends with no fifth
-// dial and fails naming NATS and the refusal, which stays beneath its error. Each dial is held
-// until the test has read its bound, then refused.
-func TestAPassRedialsWithinItsBudget(t *testing.T) {
-	t.Parallel()
-	dialer := newHeldDialer(false)
-	fake := clocktest.New(start)
-	plan := natsdial.Plan{DialBound: 4 * time.Minute, PassBudget: 10 * time.Minute, RedialWait: 3 * time.Minute}
-	answers := connect(t.Context(), []string{"nats://192.0.2.1:4222"}, plan, natsdial.Options{Clock: fake, Dialer: dialer})
-	bounds := []time.Duration{4 * time.Minute, 7 * time.Minute, 10 * time.Minute, 10 * time.Minute}
-	for i, bound := range bounds {
-		call := testwait.Receive(t, fmt.Sprintf("dial %d", i+1), dialer.calls)
-		armed := fake.AwaitArmedAt(t, fmt.Sprintf("dial %d's bound", i+1), start.Add(bound))
-		if len(armed) != 1 {
-			t.Fatalf("dial %d: armed %v, want its bound alone, at %v", i+1, armed, start.Add(bound))
-		}
-		call.answer <- dialAnswer{err: refused}
-		if i == len(bounds)-1 {
-			break
-		}
-		fake.AwaitArmedAt(t, fmt.Sprintf("the wait after dial %d", i+1), start.Add(time.Duration(i+1)*plan.RedialWait))
-		fake.Advance(plan.RedialWait)
-	}
-	err := failed(t, "Connect's answer once its budget leaves no room for another dial", answers)
-	wantFailure(t, err, 1, syscall.ECONNREFUSED)
-	if got := dialer.count.Load(); got != int32(len(bounds)) {
-		t.Errorf("the pass dialled %d times, want %d", got, len(bounds))
-	}
-}
-
-// A refusal of the credential ends the pass after its one dial: the server's authorization
-// violation is a failure dialling again cannot cure, so the pass neither waits nor dials again
-// (its wait would hold Connect for good, since the clock never moves), and its error relays the
-// server's refusal under NATS's name, with nats.ErrAuthorization beneath it. The wrong password
-// reaches the server through the caller's nats.UserInfo, so the caller's options are applied.
-func TestARefusedCredentialEndsThePassAfterOneDial(t *testing.T) {
+func TestARefusedCredentialIsNamedInTheError(t *testing.T) {
 	t.Parallel()
 	_, server := testnats.StartConfig(t, "authorization {\n  user: natsdial\n  password: right\n}\n", nil, false)
-	dialer := &countingDialer{}
-	fake := clocktest.New(start)
-	plan := natsdial.Plan{DialBound: time.Hour, PassBudget: time.Hour, RedialWait: time.Minute}
 	err := failed(t, "Connect's answer to a refused credential",
-		connect(t.Context(), []string{server}, plan, natsdial.Options{Clock: fake, Dialer: dialer, NATS: []nats.Option{nats.UserInfo("natsdial", "wrong")}}))
+		connect(t.Context(), []string{server}, natsdial.Options{Clock: clocktest.New(start), NATS: []nats.Option{nats.UserInfo("natsdial", "wrong")}}))
 	wantFailure(t, err, 1, nats.ErrAuthorization)
-	if got := dialer.count.Load(); got != 1 {
-		t.Errorf("the pass dialled %d times, want 1", got)
-	}
 }
 
 // A connection that a dial makes after it was abandoned is closed, never handed on: the dialer
@@ -658,10 +601,10 @@ func TestAConnectionMadeAfterTheBoundIsClosed(t *testing.T) {
 	t.Parallel()
 	dialer := newHeldDialer(true)
 	fake := clocktest.New(start)
-	answers := connect(t.Context(), []string{"nats://192.0.2.1:4222"}, hourly, natsdial.Options{Clock: fake, Dialer: dialer})
+	answers := connect(t.Context(), []string{"nats://192.0.2.1:4222"}, natsdial.Options{Clock: fake, Dialer: dialer})
 	call := testwait.Receive(t, "the dial", dialer.calls)
-	fake.AwaitArmedAt(t, "the dial's bound", start.Add(hourly.DialBound))
-	fake.Advance(hourly.DialBound)
+	fake.AwaitArmedAt(t, "the dial's bound", start.Add(bound))
+	fake.Advance(bound)
 	wantFailure(t, failed(t, "Connect's answer at the bound", answers), 1, natsdial.ErrBound)
 	client, server := net.Pipe()
 	t.Cleanup(func() { _ = server.Close() })
@@ -670,41 +613,17 @@ func TestAConnectionMadeAfterTheBoundIsClosed(t *testing.T) {
 	testwait.Receive(t, "the close of the connection the dial made after its bound", late.closed)
 }
 
-// The end of the caller's context ends the pass at once, during a dial or during the wait between
-// two, with the fake clock never moved: the error names NATS and context.Canceled stays beneath it.
-func TestTheCallersContextEndsThePassAtOnce(t *testing.T) {
+func TestTheCallersContextEndsTheDialAtOnce(t *testing.T) {
 	t.Parallel()
-
-	t.Run("during a dial", func(t *testing.T) {
-		t.Parallel()
-		dialer := newHeldDialer(false)
-		ctx, cancel := context.WithCancel(t.Context())
-		answers := connect(ctx, []string{"nats://192.0.2.1:4222"}, hourly, natsdial.Options{Clock: clocktest.New(start), Dialer: dialer})
-		call := testwait.Receive(t, "the dial", dialer.calls)
-		cancel()
-		err := failed(t, "Connect's answer once its context ended", answers)
-		wantFailure(t, err, 1, context.Canceled)
-		if call.ctx.Err() == nil {
-			t.Error("the dial in flight was not cancelled with the pass")
-		}
-	})
-
-	t.Run("during the wait", func(t *testing.T) {
-		t.Parallel()
-		dialer := newHeldDialer(false)
-		fake := clocktest.New(start)
-		plan := natsdial.Plan{DialBound: time.Hour, PassBudget: time.Hour, RedialWait: time.Minute}
-		ctx, cancel := context.WithCancel(t.Context())
-		answers := connect(ctx, []string{"nats://192.0.2.1:4222"}, plan, natsdial.Options{Clock: fake, Dialer: dialer})
-		testwait.Receive(t, "the dial", dialer.calls).answer <- dialAnswer{err: refused}
-		fake.AwaitArmedAt(t, "the wait after the refused dial", start.Add(plan.RedialWait))
-		cancel()
-		err := failed(t, "Connect's answer once its context ended", answers)
-		wantFailure(t, err, 1, context.Canceled)
-		if got := dialer.count.Load(); got != 1 {
-			t.Errorf("the pass dialled %d times, want 1", got)
-		}
-	})
+	dialer := newHeldDialer(false)
+	ctx, cancel := context.WithCancel(t.Context())
+	answers := connect(ctx, []string{"nats://192.0.2.1:4222"}, natsdial.Options{Clock: clocktest.New(start), Dialer: dialer})
+	call := testwait.Receive(t, "the address's dial", dialer.calls)
+	cancel()
+	wantFailure(t, failed(t, "Connect's answer once its context ended", answers), 1, context.Canceled)
+	if call.ctx.Err() == nil {
+		t.Error("the address's dial goes on after the caller's context has ended")
+	}
 }
 
 // A dial that reaches a NATS server returns the connection connected, with the caller's option
@@ -715,7 +634,7 @@ func TestConnectReturnsAConnectionWithTheCallersOptions(t *testing.T) {
 	_, server := testnats.StartConfig(t, "", nil, true)
 	fake := clocktest.New(start)
 	conn := connected(t, "Connect's answer from a live server",
-		connect(t.Context(), []string{server}, hourly, natsdial.Options{Clock: fake, NATS: []nats.Option{nats.Name("natsdial-test")}}))
+		connect(t.Context(), []string{server}, natsdial.Options{Clock: fake, NATS: []nats.Option{nats.Name("natsdial-test")}}))
 	if !conn.IsConnected() {
 		t.Errorf("the connection's status is %v, want connected", conn.Status())
 	}
@@ -741,7 +660,7 @@ func TestACallerOptionThatAllowsReconnectsKeepsTheDialerDialling(t *testing.T) {
 		return nil
 	}
 	conn := connected(t, "Connect's answer from a live server",
-		connect(t.Context(), []string{server}, hourly, natsdial.Options{Clock: clocktest.New(start), NATS: []nats.Option{allowReconnect}}))
+		connect(t.Context(), []string{server}, natsdial.Options{Clock: clocktest.New(start), NATS: []nats.Option{allowReconnect}}))
 	if !conn.Opts.AllowReconnect {
 		t.Fatal("the connection does not reconnect, though the caller's option allowed it")
 	}
@@ -776,7 +695,7 @@ func TestReconnectHandshakeDeadlineFollowsTheInjectedClock(t *testing.T) {
 			socket := &deadlines{}
 			dialer := &redirectDialer{reading: make(chan struct{}), deadlines: socket}
 			errs := make(chan error, 16)
-			conn := connected(t, "the initial connection", connect(t.Context(), []string{url}, hourly,
+			conn := connected(t, "the initial connection", connect(t.Context(), []string{url},
 				natsdial.Options{Clock: fake, Dialer: dialer, NATS: []nats.Option{
 					func(o *nats.Options) error { o.AllowReconnect = true; return nil },
 					nats.ReconnectWait(time.Hour), nats.ReconnectJitter(0, 0),
@@ -793,8 +712,8 @@ func TestReconnectHandshakeDeadlineFollowsTheInjectedClock(t *testing.T) {
 			if set := socket.list(); len(set) != 0 {
 				t.Errorf("deadlines reached the reconnect's socket during its handshake: %v; want none, so that only the injected clock ends it", set)
 			}
-			fake.AwaitArmedAt(t, "the reconnect handshake bound", start.Add(hourly.DialBound))
-			fake.Advance(hourly.DialBound)
+			fake.AwaitArmedAt(t, "the reconnect handshake bound", start.Add(bound))
+			fake.Advance(bound)
 			if err := testwait.Receive(t, "the reconnect's injected bound error", errs); !errors.Is(err, natsdial.ErrBound) {
 				t.Fatalf("reconnect returned %v, want ErrBound", err)
 			}
@@ -820,7 +739,7 @@ func TestConnectedCallbackForceReconnectThroughConnectFollowsInjectedClock(t *te
 			target := strings.TrimPrefix(silent.url, "nats://")
 			errs := make(chan error, 16)
 			callbackDone := make(chan error, 1)
-			conn := connected(t, "Connect with a ForceReconnect ConnectedCB", connect(t.Context(), []string{url}, hourly,
+			conn := connected(t, "Connect with a ForceReconnect ConnectedCB", connect(t.Context(), []string{url},
 				natsdial.Options{Clock: fake, Dialer: dialer, NATS: []nats.Option{
 					func(o *nats.Options) error { o.AllowReconnect = true; return nil },
 					nats.ReconnectWait(time.Hour), nats.ReconnectJitter(0, 0),
@@ -839,8 +758,8 @@ func TestConnectedCallbackForceReconnectThroughConnectFollowsInjectedClock(t *te
 			if set := socket.list(); len(set) != 0 {
 				t.Errorf("deadlines reached the callback reconnect's socket during its handshake: %v; want none, so that only the injected clock ends it", set)
 			}
-			fake.AwaitArmedAt(t, "the callback reconnect handshake bound", start.Add(hourly.DialBound))
-			fake.Advance(hourly.DialBound)
+			fake.AwaitArmedAt(t, "the callback reconnect handshake bound", start.Add(bound))
+			fake.Advance(bound)
 			if err := testwait.Receive(t, "the callback reconnect's injected bound error", errs); !errors.Is(err, natsdial.ErrBound) {
 				t.Fatalf("callback reconnect returned %v, want ErrBound", err)
 			}
@@ -851,8 +770,6 @@ func TestConnectedCallbackForceReconnectThroughConnectFollowsInjectedClock(t *te
 	}
 }
 
-// The pass's error names NATS and how many servers it dialled, and no part of any URL: each URL
-// here holds a credential in its userinfo, and its host and port are no less a part of it.
 func TestTheErrorNamesNATSAndTheServersByTheirCountAlone(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -865,7 +782,7 @@ func TestTheErrorNamesNATSAndTheServersByTheirCountAlone(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			dialer := newHeldDialer(false)
-			answers := connect(t.Context(), tc.servers, hourly, natsdial.Options{Clock: clocktest.New(start), Dialer: dialer})
+			answers := connect(t.Context(), tc.servers, natsdial.Options{Clock: clocktest.New(start), Dialer: dialer})
 			for range tc.servers {
 				call := testwait.Receive(t, "a server's dial", dialer.calls)
 				if !strings.HasPrefix(call.address, "127.0.0.1:") {
@@ -884,28 +801,25 @@ func TestTheErrorNamesNATSAndTheServersByTheirCountAlone(t *testing.T) {
 	}
 }
 
-// Connect refuses, before it dials, a plan whose bounds it cannot keep and a server list it cannot
-// dial, naming a URL by its position alone.
-func TestConnectRefusesAPlanOrAListItCannotDial(t *testing.T) {
+func TestConnectRefusesABoundOrAListItCannotDial(t *testing.T) {
 	t.Parallel()
 	servers := []string{"nats://192.0.2.1:4222"}
 	for _, tc := range []struct {
 		name    string
-		plan    natsdial.Plan
+		bound   time.Duration
 		servers []string
 		want    string
 	}{
-		{"no dial bound", natsdial.Plan{PassBudget: time.Hour, RedialWait: time.Minute}, servers, "DialBound"},
-		{"a budget shorter than a dial's bound", natsdial.Plan{DialBound: time.Hour, PassBudget: time.Minute, RedialWait: time.Minute}, servers, "PassBudget"},
-		{"no wait between dials", natsdial.Plan{DialBound: time.Hour, PassBudget: time.Hour}, servers, "RedialWait"},
-		{"no server", hourly, nil, "no NATS server URL"},
-		{"blank servers", hourly, []string{"", " "}, "no NATS server URL"},
-		{"a URL nats.go reads other than as written", hourly, []string{"nats://user:pa/ss@192.0.2.1:4222"}, "NATS server URL 1 of 1 cannot be read"},
+		{"no bound", 0, servers, "bound is 0s"},
+		{"a bound below zero", -time.Second, servers, "bound is -1s"},
+		{"no server", bound, nil, "no NATS server URL"},
+		{"blank servers", bound, []string{"", " "}, "no NATS server URL"},
+		{"a URL nats.go reads other than as written", bound, []string{"nats://user:pa/ss@192.0.2.1:4222"}, "NATS server URL 1 of 1 cannot be read"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			dialer := newHeldDialer(false)
-			conn, err := natsdial.Connect(t.Context(), tc.servers, tc.plan, natsdial.Options{Clock: clocktest.New(start), Dialer: dialer})
+			conn, err := natsdial.Connect(t.Context(), tc.servers, tc.bound, natsdial.Options{Clock: clocktest.New(start), Dialer: dialer})
 			if err == nil {
 				conn.Close()
 				t.Fatal("Connect connected, want it to refuse")
@@ -916,7 +830,7 @@ func TestConnectRefusesAPlanOrAListItCannotDial(t *testing.T) {
 			if strings.Contains(err.Error(), "pa/ss") || strings.Contains(err.Error(), "user") {
 				t.Errorf("Connect's refusal %q holds a part of a URL", err)
 			}
-			if got := dialer.count.Load(); got != 0 {
+			if got := len(dialer.calls); got != 0 {
 				t.Errorf("Connect dialled %d times before it refused, want 0", got)
 			}
 		})

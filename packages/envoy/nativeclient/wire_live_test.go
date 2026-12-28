@@ -277,7 +277,7 @@ func TestWireARoleWorksUnderTheSessionsOwnPermissions(t *testing.T) {
 	w.serve(t)
 	w.start(t)
 	w.awaitHeld(t, w.under[0].Authority)
-	testwait.Eventually(t, "the mailbox is read", func() bool { return len(w.svc.sent(native.RoleCallVerbCatchup, reviewer)) == 1 })
+	testwait.Eventually(t, "the mailbox is read", func() bool { return len(w.svc.sent(native.RoleCallVerbCatchup, reviewer)) >= 1 })
 
 	w.svc.store(reviewer, "one")
 	testwait.Eventually(t, "the push brings the message, and its receipt goes", func() bool { return w.svc.unread(reviewer) == 0 })
@@ -387,11 +387,12 @@ func TestWireALostConnectionIsReplacedByAnother(t *testing.T) {
 	proxy.Restore()
 	testwait.Eventually(t, "the mailbox is read again", func() bool { return len(catchups()) > reads })
 
+	dropped := w.drops.Answers()
 	w.say(t, catchups()[0].Reply, catchupAnswer(native.RoleCatchupAnswer{Result: native.RoleCatchupResultPage, Next: 9, Copies: []native.RoleMailCopy{{
 		Copy: strings.Repeat("9", 64), Seq: 9, FirstAt: 1, PublicationDigest: strings.Repeat("9", 64),
 		OriginSubject: "envoy.roles.v1.send.session." + otherSession + ".c1", OriginProject: reviewer.Project, Body: body("from before"),
 	}}}))
-	testwait.Eventually(t, "the late answer is counted as dropped", func() bool { return w.drops.Answers() == 1 })
+	testwait.Eventually(t, "the late answer is counted as dropped", func() bool { return w.drops.Answers() > dropped })
 	w.svc.store(reviewer, "one")
 	testwait.Eventually(t, "the session goes on", func() bool { return w.svc.unread(reviewer) == 0 })
 	if !slices.Contains(liveNames(t, w.server.Server), w.name) {

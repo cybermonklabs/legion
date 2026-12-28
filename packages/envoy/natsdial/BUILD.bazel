@@ -22,7 +22,7 @@ go_test(
     name = "natsdial_test",
     size = "small",
     srcs = [
-        "curable_test.go",
+        "attempt_test.go",
         "natsdial_test.go",
     ],
     deadline = 60,  # keep

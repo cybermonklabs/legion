@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -18,11 +19,13 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 	_ "unsafe"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
@@ -633,6 +636,96 @@ no_auth_user: "anyone"
 			liveWantNoURL(t, err, uri)
 		})
 	}
+}
+
+type liveHub struct {
+	lookUp func() []string
+	reach  func(address string) (net.Conn, error)
+}
+
+func (h liveHub) LookupHost(context.Context, string) ([]string, error) { return h.lookUp(), nil }
+
+func (h liveHub) DialContext(_ context.Context, _, address string) (net.Conn, error) {
+	return h.reach(address)
+}
+
+func liveSimulated(t *testing.T, c *clocktest.Fake, uri string, hub liveHub) <-chan error {
+	dial := nativeclient.NATS(nativeclient.NATSConfig{Servers: []string{uri}, Session: mySession, Name: "host", Clock: c, Resolver: hub, Dialer: hub})
+	ended := make(chan error, 1)
+	go func() {
+		_, err := dial(t.Context(), rights("full"), nativeclient.Events{})
+		ended <- err
+	}()
+	synctest.Wait()
+	return ended
+}
+
+func liveWantFailed(t *testing.T, when, uri string, ended <-chan error) {
+	t.Helper()
+	select {
+	case err := <-ended:
+		if err == nil || !strings.Contains(err.Error(), "NATS") {
+			t.Fatalf("the dial ends %s with %v, want an error that names NATS", when, err)
+		}
+		liveWantNoURL(t, err, uri)
+	default:
+		t.Fatalf("the dial still runs %s, want its end", when)
+	}
+}
+
+func TestNATSALookupAndTwoAddressesThatHangEndAtOneLimit(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		const uri = "nats://someone:secret@hub.example:4222"
+		limit := nativeclient.DefaultTimes().Dial
+		hang := limit * 2 / 5
+		c := clocktest.New(time.Now())
+		late, far := net.Pipe()
+		defer far.Close()
+		var reached []string
+		ended := liveSimulated(t, c, uri, liveHub{
+			lookUp: func() []string {
+				_ = c.Sleep(t.Context(), hang)
+				return []string{"192.0.2.1", "192.0.2.2"}
+			},
+			reach: func(address string) (net.Conn, error) {
+				reached = append(reached, address)
+				first := len(reached) == 1
+				_ = c.Sleep(t.Context(), hang)
+				if first {
+					return nil, &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ETIMEDOUT}
+				}
+				return late, nil
+			},
+		})
+		for _, d := range []time.Duration{hang, hang, limit - 2*hang - 1} {
+			c.Advance(d)
+			synctest.Wait()
+		}
+		if len(reached) != 2 || len(ended) != 0 {
+			t.Fatalf("just before its limit the dial has reached %q and ended %d times, want both addresses and no end", reached, len(ended))
+		}
+		c.Advance(1)
+		synctest.Wait()
+		liveWantFailed(t, fmt.Sprintf("%s after its start", limit), uri, ended)
+		c.Advance(hang)
+		synctest.Wait()
+		_ = far.SetReadDeadline(time.Now())
+		if _, err := far.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+			t.Errorf("a connection that comes after the limit stays open: its other end reads %v, want io.EOF", err)
+		}
+	})
+}
+
+func TestNATSAServerThatClosesEarlyFailsTheDialAtOnce(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		const uri = "nats://someone:secret@192.0.2.1:4222"
+		near, far := net.Pipe()
+		_ = far.Close()
+		ended := liveSimulated(t, clocktest.New(time.Now()), uri, liveHub{reach: func(string) (net.Conn, error) { return near, nil }})
+		liveWantFailed(t, "while its clock stands", uri, ended)
+	})
 }
 
 // NATS tells the connection, and not the request, that the rights do not allow its subject.

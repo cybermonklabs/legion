@@ -30,9 +30,6 @@ type NATSConfig struct {
 	// Name is the host's name for the connections. The server lists each one by it, with this program's
 	// build behind it where the program names one.
 	Name string
-	// Plan bounds a dial. The zero Plan makes one try within DefaultTimes().Dial, since a Session dials
-	// again by itself.
-	Plan natsdial.Plan
 	// Resolver, Dialer and Clock are those of natsdial.Options, the real ones where they are nil.
 	Resolver natsdial.Resolver
 	Dialer   natsdial.Dialer
@@ -52,6 +49,9 @@ func (d *NATSDrops) Frames() uint64 { return d.frames.Load() }
 
 // NATS dials the connections of a session to NATS, under the options of each one's Rights.
 //
+// A dial is one try over all the servers, since a Session dials again by itself. It has
+// DefaultTimes().Dial to connect, or the time that its context leaves where that is shorter.
+//
 // A connection never reconnects. It has ended when it breaks, and also when a holder of the nats.Conn
 // forces a reconnect, since its subscriptions then missed what came meanwhile. Where that happens before
 // the dial has the server's word for the subscriptions, the dial fails, and its error alone says so.
@@ -70,8 +70,6 @@ func NATS(c NATSConfig) Dial {
 	if build := buildversion.ConnectionBuild(); build != "" {
 		name += " " + build
 	}
-	once := DefaultTimes().Dial
-	c.Plan = cmp.Or(c.Plan, natsdial.Plan{DialBound: once, PassBudget: once, RedialWait: once})
 	if c.Drops == nil {
 		c.Drops = new(NATSDrops)
 	}
@@ -84,7 +82,7 @@ func NATS(c NATSConfig) Dial {
 		if err != nil {
 			return nil, fmt.Errorf("nativeclient: %w", err)
 		}
-		conn, err := natsdial.Connect(ctx, c.Servers, c.Plan, natsdial.Options{
+		conn, err := natsdial.Connect(ctx, c.Servers, DefaultTimes().Dial, natsdial.Options{
 			Clock: c.Clock, Resolver: c.Resolver, Dialer: c.Dialer,
 			NATS: slices.Concat(
 				[]nats.Option{
