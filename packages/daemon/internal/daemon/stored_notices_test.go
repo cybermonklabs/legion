@@ -407,6 +407,36 @@ func TestTheDaemonEndsAnExpiredOrARefusedNotice(t *testing.T) {
 				c.owes(reason, record.KeptApproval{}, c.answer, c.changes)
 			})
 		}
+		t.Run("a catch-up, "+reason+" once the answer to its send ended it and nobody was told since", func(t *testing.T) {
+			t.Parallel()
+			c := newPublishedCatchUp(t)
+			c.unread()
+			c.ends(reason)
+			c.owes(reason, c.approval, c.answer, c.changes)
+		})
+		t.Run("a catch-up, "+reason+" once the answer to its send ended it and a later one told what it named", func(t *testing.T) {
+			t.Parallel()
+			c := newPublishedCatchUp(t)
+			c.unread()
+			later := c.next()
+			later.told()
+			later.settled()
+			c.ends(reason)
+			c.owesNothing()
+		})
+		t.Run("a catch-up, "+reason+" once the answer to its send ended it and while a later one is on its way", func(t *testing.T) {
+			t.Parallel()
+			c := newPublishedCatchUp(t)
+			c.unread()
+			later := c.next()
+			c.ends(reason)
+			if rows := catchUpRows(t, c.pool, "INFRA-12"); len(rows) != 1 || rows[0].ID != later.row.ID {
+				t.Errorf("the outbox holds %d catch-ups, want row %d alone, which names what the first one named", len(rows), later.row.ID)
+			}
+			later.told()
+			later.settled()
+			c.owesNothing()
+		})
 		t.Run("a catch-up, "+reason+" once its root went on to its next change", func(t *testing.T) {
 			t.Parallel()
 			c := newPublishedCatchUp(t)
@@ -474,21 +504,36 @@ func newPublishedCatchUp(t *testing.T) *publishedCatchUp {
 		}
 		return c.runner.engine.CatchUpTheTreesOwed(ctx, tx, []string{"INFRA-12"}, c.clock)
 	})
-	rows := catchUpRows(t, c.pool, "INFRA-12")
+	c.queued()
+	c.run(c.connect(), c.handler())
+	return c
+}
+
+func (c *publishedCatchUp) queued() {
+	c.t.Helper()
+	rows := catchUpRows(c.t, c.pool, "INFRA-12")
 	if len(rows) != 1 {
-		t.Fatalf("the engine queued %d catch-ups, want one", len(rows))
+		c.t.Fatalf("the engine queued %d catch-ups, want one", len(rows))
 	}
 	c.row = rows[0]
 	payload, err := record.DecodeOutboxPayload(c.row)
 	if err != nil {
-		t.Fatalf("decode the queued catch-up: %v", err)
+		c.t.Fatalf("decode the queued catch-up: %v", err)
 	}
 	c.notice = payload.(record.Notice)
 	if named := c.notice.CatchUp.Kept; named == nil || len(named.Decisions) != 2 || named.KeptApproval != c.approval {
-		t.Fatalf("the queued catch-up names %+v, want the decisions %+v and %+v and the approval %+v", named, c.answer, c.changes, c.approval)
+		c.t.Fatalf("the queued catch-up names %+v, want the decisions %+v and %+v and the approval %+v", named, c.answer, c.changes, c.approval)
 	}
-	c.run(c.connect(), c.handler())
-	return c
+}
+
+func (c *publishedCatchUp) next() *publishedCatchUp {
+	c.t.Helper()
+	c.write("queue the next catch-up", func(ctx context.Context, tx pgx.Tx) error {
+		return c.runner.engine.CatchUpTheTreesOwed(ctx, tx, []string{"INFRA-12"}, c.clock)
+	})
+	next := *c
+	next.queued()
+	return &next
 }
 
 func (c *publishedCatchUp) gates(steps ...record.DesignStep) {
@@ -524,8 +569,36 @@ func (c *publishedCatchUp) settled() {
 	if err := c.runner.settleTold(c.t.Context(), c.row, c.notice); err != nil {
 		c.t.Fatalf("settle the published catch-up: %v", err)
 	}
+	c.finished()
+}
+
+func (c *publishedCatchUp) unread() {
+	c.t.Helper()
+	root := treeSnapshot{project: "infra", root: record.Issue{Key: "INFRA-12", Tree: "INFRA-12"}}
+	if err := c.runner.noticeAnswered(c.t.Context(), c.row, c.notice, root, storedArchitect(c.t, "INFRA-12"), record.OutboxKey(c.row.ID),
+		notify.Published{Kept: true}, nil); err != nil {
+		c.t.Fatalf("end the catch-up by the answer that it is stored: %v", err)
+	}
+	c.finished()
+}
+
+func (c *publishedCatchUp) finished() {
+	c.t.Helper()
 	if _, err := c.pool.Exec(c.t.Context(), "delete from outbox where id = $1", c.row.ID); err != nil {
-		c.t.Fatalf("remove the delivered row: %v", err)
+		c.t.Fatalf("remove the finished row: %v", err)
+	}
+}
+
+func (c *publishedCatchUp) owesNothing() {
+	c.t.Helper()
+	if queued := catchUpRows(c.t, c.pool, "INFRA-12"); len(queued) != 0 {
+		c.t.Errorf("the outbox holds %d catch-ups, want none", len(queued))
+	}
+	if owed := keptDecisions(c.t, c.pool, c.runner.records, "INFRA-12"); len(owed) != 0 {
+		c.t.Errorf("the decisions owed are %+v, want none: a later catch-up told them", owed)
+	}
+	if row, kept := readKeptApproval(c.t, c.pool, "INFRA-12"); kept {
+		c.t.Errorf("the approval owed is %+v, want none: a later catch-up told it", row)
 	}
 }
 
