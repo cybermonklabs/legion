@@ -130,11 +130,12 @@ SERVICES = {
         },
         data = [],
     ),
-    "clickhouse_claims": struct(
-        label = "//bazel/clickhouse:server_claims",
+    "clickhouse_claims_migrated": struct(
+        label = "//bazel/clickhouse:server_claims_migrated",
         env = {
-            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_claims.native}",
-            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_claims.http}",
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_claims_migrated.native}",
+            "TELEMETRY_CLICKHOUSE_STATE": "migrated",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_claims_migrated.http}",
         },
         data = [],
     ),
@@ -147,12 +148,12 @@ SERVICES = {
         },
         data = [],
     ),
-    "clickhouse_migrated_in_memory": struct(
-        label = "//bazel/clickhouse:server_migrated_in_memory",
+    "clickhouse_change_base": struct(
+        label = "//bazel/clickhouse:server_change_base",
         env = {
-            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_migrated_in_memory.native}",
-            "TELEMETRY_CLICKHOUSE_STATE": "migrated",
-            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_migrated_in_memory.http}",
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_change_base.native}",
+            "TELEMETRY_CLICKHOUSE_STATE": "the change's base",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_change_base.http}",
         },
         data = [],
     ),
@@ -207,6 +208,15 @@ SERVICES = {
             "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_before_unknown_intervals.native}",
             "TELEMETRY_CLICKHOUSE_STATE": "before 20261222150227",
             "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_before_unknown_intervals.http}",
+        },
+        data = [],
+    ),
+    "clickhouse_volume_old_rows": struct(
+        label = "//bazel/clickhouse:server_volume_old_rows",
+        env = {
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_volume_old_rows.native}",
+            "TELEMETRY_CLICKHOUSE_STATE": "before 20261222123001",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_volume_old_rows.http}",
         },
         data = [],
     ),
@@ -314,9 +324,21 @@ def service_data(services, data):
                 data.append(label)
     return data
 
-def service_test_tags(tags):
+CLICKHOUSE_TEST_TAG = "resources:clickhouse_test:"
+
+def clickhouse_test_tags(services):
+    """The tag that takes one of the machine's clickhouse_test for each ClickHouse server services
+    start, so that Bazel starts no more of them at once than .bazelrc gives the machine."""
+    servers = 0
+    for service in services:
+        label = SERVICES[service].label
+        if label.startswith("//bazel/clickhouse:"):
+            servers += 2 if label == "//bazel/clickhouse:replicas" else 1
+    return [CLICKHOUSE_TEST_TAG + str(servers)] if servers else []
+
+def service_test_tags(tags, services):
     """The tags of an owner's service_test: test_tags' tags of the target, less the sandbox exits,
-    which the owner runs without.
+    which the owner runs without, and clickhouse_test_tags of the services it starts.
 
     A sandbox exit says the target's tests read what no input of its key holds (the checkout, the
     host's tools), and linux-sandbox mounts the host's files read-only, so the owner's sandbox does
@@ -337,7 +359,7 @@ def service_test_tags(tags):
     checkout. For example, it can build a binary with the host's Go or run Claude Code under the
     runner's HOME. Once those reads are declared inputs, the test drops no-sandbox and runs in
     the sandbox."""
-    kept = without(tags, SANDBOX_EXITS + ["block-network"])
+    kept = without(tags, SANDBOX_EXITS + ["block-network"]) + clickhouse_test_tags(services)
     if "no-sandbox" in tags:
         return kept + ([] if "external" in kept else ["external"]) + ["no-sandbox"]
     if _REQUIRES_DOCKER in tags:

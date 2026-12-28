@@ -584,9 +584,18 @@ const (
 func TestTheReferencePageListsEveryColumn(t *testing.T) {
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())
 	store.MigrateSchema(t)
+	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "CREATE VIEW events.reference_control AS SELECT {n:UInt8} AS n"); err != nil {
+		t.Fatalf("control: make a view of a parameter no sample stands for: %v", err)
+	}
 	columns, problems := storeColumns(t, store)
-	for _, problem := range problems {
-		t.Error(problem)
+	// The view's parameter has no sample, so the read reports it, and reads none of its columns, so
+	// the page check would not see it: both must be problems, or the view goes unchecked.
+	want := []string{
+		"events.reference_control takes n of type UInt8, for which no sample value stands, so no test reads it",
+		"the check read no column of events.reference_control",
+	}
+	if !slices.Equal(problems, want) {
+		t.Errorf("the read of the store's columns has the problems:\n%s\nwant those of the control view alone:\n%s", strings.Join(problems, "\n"), strings.Join(want, "\n"))
 	}
 	page, err := os.ReadFile("REFERENCE.md")
 	if err != nil {
@@ -594,20 +603,6 @@ func TestTheReferencePageListsEveryColumn(t *testing.T) {
 	}
 	for _, problem := range referenceProblems(columns, string(page)) {
 		t.Error(problem)
-	}
-	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "CREATE VIEW events.reference_control AS SELECT {n:UInt8} AS n"); err != nil {
-		t.Fatalf("control: make a view of a parameter no sample stands for: %v", err)
-	}
-	// The view's parameter has no sample, so the read reports it, and reads none of its columns, so
-	// the page check would not see it: both must be problems, or the view goes unchecked.
-	_, problems = storeColumns(t, store)
-	for _, want := range []string{"events.reference_control takes n of type UInt8", "the check read no column of events.reference_control"} {
-		if !slices.ContainsFunc(problems, func(problem string) bool { return strings.Contains(problem, want) }) {
-			t.Errorf("control: the column read's problems %q lack %q, so the test would leave the view unchecked", problems, want)
-		}
-	}
-	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "DROP VIEW events.reference_control"); err != nil {
-		t.Fatalf("control: drop events.reference_control: %v", err)
 	}
 }
 

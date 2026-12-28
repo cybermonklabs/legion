@@ -28,7 +28,7 @@ _EVENT_STORE_PARTS = [
     (
         "event_store_boot_test",
         "TestDispatchAppliesTheEventStoreAtBoot",
-        "clickhouse_migrated_in_memory",
+        "clickhouse_change_base",
         {"tags": [
             "cpu:4",
             "exclusive-if-local",

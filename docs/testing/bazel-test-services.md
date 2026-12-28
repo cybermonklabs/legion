@@ -87,10 +87,17 @@ A statement that finds no space there fails with exception 243 (`NOT_ENOUGH_SPAC
 The room also has to hold what the test's largest insert reserves: before ClickHouse writes a block, it reserves free space in the store's filesystem for the block at its uncompressed size, and then about as much again for a projection that holds all the inserted columns.
 Where less is free, it refuses the insert (`Cannot reserve ..., not enough space`), however little the files would take.
 `clickhouse_volume_timeline` has the largest room, 512 MiB, and also serves the two tests that fill `events.github_deliveries` with one insert: with its projection that insert reserves up to 398 MiB, and the files of those tests take about 25 MiB.
+`clickhouse_claims_migrated` needs about 38 of its 48 MiB: its test's files take up to 20.5 MiB, and one insert reserves 17.16 MiB beside them, so 32 MiB refuse that insert.
 Where less than 4 MiB of `/dev/shm` is free at a server's end, the launcher's line in the test's log says so, with what that server used of its room.
 These files are memory, so the target's `resources:memory` tag has to cover the room beside the server's own limit.
 The health check follows the test directory's restore marker to the memory-backed data directory.
 An earlier marker cannot authorize a new restore; after falling back to disk, the launcher removes the old memory-backed marker link.
+
+A ClickHouse server uses more than one processor at once, and on a crowded machine its reads run past the product's limit of 5 s.
+So a target that starts one takes a `clickhouse_test`, a resource of the machine that runs Bazel: `clickhouse_test_tags` in `bazel/go/services.bzl` adds the tag from the target's `services`.
+`.bazelrc` gives a machine half as many as it has processors, and `bazel/full-suite.sh` counts the processors of its container.
+On a runner that `.github/actions/setup-bazel` sets up, the number is at least four.
+`--local_test_jobs` turns this limit off, because Bazel then reads no `resources:` tag of a test.
 
 Envoy's `tests3` accepts `TESTS3_WEED` as the runfiles path of `//bazel/seaweedfs:weed`, with that label in `data`.
 It also accepts the endpoint and supporting variables supplied by the `seaweedfs` service.
@@ -110,15 +117,17 @@ They restore nothing else outside `events`, so a check of what a migration makes
 `state_change_base` holds the migrations whose versions the change's base has (`@envoy_migrations_base`), or all but the newest where the change adds none or the run names no base.
 Its build fails where the base holds no schema file at all, as after a move of the directory.
 The `state_before_*` targets apply only the migrations older than their cutoff, and `state_ci_wait_volume` also loads the historical CI rows before taking the backup.
-`clickhouse_migrated`, `clickhouse_volume_migrated` and `clickhouse_volume_timeline` use `//bazel/clickhouse:state_migrated`.
-`clickhouse_migrated_in_memory` uses `state_change_base`: despite its name, its store always lacks at least one migration.
-`clickhouse_before_starting_state`, `clickhouse_before_unknown_intervals` and `clickhouse_volume_before_check_attempts` each use the cutoff fixture of their name.
-`clickhouse_claims` caps the server at 3.2 GiB of memory, the services with `volume` in their name at 1.6 GiB, and the others at 819 MiB.
+`clickhouse_migrated`, `clickhouse_volume_migrated`, `clickhouse_volume_timeline` and `clickhouse_claims_migrated` use `//bazel/clickhouse:state_migrated`.
+`clickhouse_change_base` uses `state_change_base`, so its store always lacks at least one migration.
+`clickhouse_before_starting_state`, `clickhouse_before_unknown_intervals` and `clickhouse_volume_before_check_attempts` each use the cutoff fixture of their name, and `clickhouse_volume_old_rows` uses `state_before_named_repository`, which holds no rows yet.
+`clickhouse_claims_migrated` caps the server at 3.2 GiB of memory, the services with `volume` in their name at 1.6 GiB, and the others at 819 MiB.
 Each service that restores a state sets `TELEMETRY_CLICKHOUSE_STATE` so the first `telemetrytest.Start` keeps the restored store and `Migrate` skips migrations already applied.
 A later `Start` in the same binary, for example under `-test.count` or in a second top-level test, clears the store, and the test applies the migrations that it needs again, unless it sets `KeepSchema`.
 The two tests of the later migrations fail at a later `Start` instead, because they need the prepared store: repeat them with `--runs_per_test`.
 So a test saves that time only where it is the first of its target to start the store, or where the tests of the target share one store.
-The `clickhouse` service starts empty and each test applies its migrations.
+A target of `CONTAINER_PARTS` in `packages/envoy/internal/dispatch/telemetry/BUILD.bazel` gets `clickhouse_migrated` unless its row in `_CLICKHOUSE_SERVICE` names another service.
+The `clickhouse` and `clickhouse_volume` services start empty, and each test on them applies the migrations that it needs.
+Name one of them only for a test of the migration run itself, of rows written before a migration where no prepared state ends before it, of what a migration makes outside `events`, or of a store with no schema.
 The test of one migration applies the migrations up to that one and no later one, with `migrateThrough` in `telemetry/store_test.go`, so that its time does not grow with each new migration.
 Two tests apply all of them on purpose, because each asks what the newest public views show of a row stored earlier: `TestLegionReaderReadsNoCICopyOfAPrivateRepository` and `TestAResultStoredBeforeCheckAttemptsReachesNoPublicView`.
 `TestLaterMigrationsKeepTheStoredRowsAndTypeNewOnes` guards what those tests do not see: it takes a store with rows through the newest migrations, counts every table's rows before and after them, and reads the fields of what arrives after them.

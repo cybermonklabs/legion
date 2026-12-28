@@ -1,0 +1,122 @@
+rules_itest 0.0.61 fails a test that has passed when a service exits by itself just before the stop
+signals it. StopWithSignal returns at once when its kill finds no process, after the first signal and
+after the SIGKILL that follows shutdown_timeout. The goroutine that waits for the service may not
+have stored its process state yet, and svcinit then reads the user time of a nil state and panics.
+With this patch, both of those returns wait until the state is stored. Upstream has no fix.
+MODULE.bazel applies it after rules_itest-processstate-race.patch, whose setProcessState it needs;
+drop it with the first release that carries a fix. //bazel/patches:rules_itest_runner_test runs its
+test.
+
+diff --git a/runner/BUILD.bazel b/runner/BUILD.bazel
+index 57842b6..25b80b0 100644
+--- a/runner/BUILD.bazel
++++ b/runner/BUILD.bazel
+@@ -22,5 +22,6 @@ go_test(
+     name = "runner_test",
+     srcs = ["runner_test.go"],
+     embed = [":runner"],
++    visibility = ["//visibility:public"],
+     deps = ["//svclib"],
+ )
+diff --git a/runner/runner_test.go b/runner/runner_test.go
+index 2a0b9b3..dc685e1 100644
+--- a/runner/runner_test.go
++++ b/runner/runner_test.go
+@@ -4,7 +4,10 @@ import (
+ 	"context"
+ 	"os"
+ 	"os/exec"
++	"sync"
++	"syscall"
+ 	"testing"
++	"time"
+ 
+ 	"rules_itest/svclib"
+ )
+@@ -33,3 +36,59 @@ func TestStartAllSkipsAlreadyRunningServices(t *testing.T) {
+ 		t.Fatalf("StartAll() returned an error for an already-running service: %v", err)
+ 	}
+ }
++
++func TestStoppingAServiceThatIsGoneReturnsItsProcessState(t *testing.T) {
++	for _, tc := range []struct {
++		name            string
++		goneBefore      bool
++		shutdownTimeout string
++	}{
++		{"before the stop's first signal", true, "1h"},
++		{"before the SIGKILL that follows the timeout", false, "300ms"},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			cmd := exec.Command("sleep", "3600")
++			setPgid(cmd)
++			if err := cmd.Start(); err != nil {
++				t.Fatal(err)
++			}
++			reaped, record := make(chan struct{}), make(chan struct{})
++			service := &ServiceInstance{
++				VersionedServiceSpec: svclib.VersionedServiceSpec{
++					ServiceSpec: svclib.ServiceSpec{Type: "service", Label: "//:gone", ShutdownTimeout: tc.shutdownTimeout},
++				},
++				cmd: cmd,
++			}
++			service.waitErrFn = sync.OnceValue(func() error {
++				err := cmd.Wait()
++				close(reaped)
++				<-record
++				service.setProcessState(cmd.ProcessState)
++				return err
++			})
++			go service.waitErrFn()
++			if tc.goneBefore {
++				if err := killGroup(cmd, syscall.SIGKILL); err != nil {
++					t.Fatal(err)
++				}
++				<-reaped
++			}
++
++			stopped := make(chan error, 1)
++			go func() { stopped <- service.StopWithSignal(syscall.SIGTERM) }()
++			<-reaped
++			select {
++			case err := <-stopped:
++				t.Fatalf("StopWithSignal returned %v before the end of the service was recorded; its process state is %v", err, service.ProcessState())
++			case <-time.After(time.Second):
++			}
++			close(record)
++			if err := <-stopped; err != nil {
++				t.Fatalf("StopWithSignal of a service that is gone: %v", err)
++			}
++			if service.ProcessState() == nil {
++				t.Fatal("the stopped service has no process state")
++			}
++		})
++	}
++}
+diff --git a/runner/service_instance.go b/runner/service_instance.go
+index 2898355..3dc667a 100644
+--- a/runner/service_instance.go
++++ b/runner/service_instance.go
+@@ -241,6 +241,7 @@ func (s *ServiceInstance) StopWithSignal(signal syscall.Signal) error {
+ 
+ 	err := killGroup(s.cmd, signal)
+ 	if isGone(err) {
++		s.waitErrFn()
+ 		return nil
+ 	}
+ 
+@@ -284,10 +285,11 @@ func (s *ServiceInstance) StopWithSignal(signal syscall.Signal) error {
+ 				log.Printf("WARNING: %s did not exit within %s, sending SIGKILL. If you are trying to collect coverage, you will most likely miss stats, try increasing the default shutdown timeout flag (--@rules_itest//:shutdown_timeout) or the service `shutdown_timeout` attribute.\n", s.Colorize(s.Label), shutdownTimeout)
+ 
+ 				err := killGroup(s.cmd, syscall.SIGKILL)
++				if isGone(err) {
++					s.waitErrFn()
++					return nil
++				}
+ 				if err != nil {
+-					if isGone(err) {
+-						err = nil
+-					}
+ 					return err
+ 				}
+ 

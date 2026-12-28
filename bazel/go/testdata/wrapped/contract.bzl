@@ -2,6 +2,7 @@
 
 load("@bazel_skylib//lib:unittest.bzl", "asserts", "unittest")
 load("//bazel/go:defs.bzl", "go_test", "go_test_part", "shared_deadline_refusal")
+load("//bazel/go:services.bzl", "service_test_tags")
 load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 load("//bazel/sh:defs.bzl", "docker_refusal", "test_tags")
 load("//bazel/tools:defs.bzl", "tools_refusal")
@@ -50,6 +51,12 @@ def _declaration_test_impl(ctx):
         (["no-remote-exec"], False),
     ]:
         asserts.equals(env, local_only, "no-remote-exec" in test_tags(tags), "test_tags %r" % tags)
+    for services, reserved in [
+        (["postgres", "nats"], []),
+        (["postgres", "clickhouse_migrated"], ["resources:clickhouse_test:1"]),
+        (["clickhouse_replicas"], ["resources:clickhouse_test:2"]),
+    ]:
+        asserts.equals(env, reserved, [tag for tag in service_test_tags([], services) if tag.startswith("resources:")], "service_test_tags of %r" % services)
     return unittest.end(env)
 
 _declaration_test = unittest.make(_declaration_test_impl)

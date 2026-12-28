@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Three telemetry tests that went past their 60 seconds on a busy machine do less work.
+  The test of the claims memory and the test that legion_reader reads no CI copy of a private repository start on a ClickHouse test service that restores a prepared store, where each applied every migration itself.
+  The test of the reference page reads the store's columns once, not twice.
+time: 2026-12-28T07:10:00Z
+custom:
+  Issue: INFRA-9932

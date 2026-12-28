@@ -27,8 +27,8 @@ reject() {
   fi
 }
 
-check '6000000 100000' 246960619520 $'--local_resources=cpu=60.000\n--local_resources=memory=157798'
-check '150000 100000' 8589934592 $'--local_resources=cpu=1.500\n--local_resources=memory=5488'
+check '6000000 100000' 246960619520 $'--local_resources=cpu=60.000\n--local_resources=memory=157798\n--local_resources=clickhouse_test=30.000'
+check '150000 100000' 8589934592 $'--local_resources=cpu=1.500\n--local_resources=memory=5488\n--local_resources=clickhouse_test=0.750'
 reject 'max 100000' 8589934592
 reject '150000 100000' max
 reject '150000 0' 8589934592

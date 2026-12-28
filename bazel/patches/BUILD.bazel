@@ -1,3 +1,12 @@
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 
 all_files()
+
+sh_test(
+    name = "rules_itest_runner_test",
+    size = "small",
+    srcs = ["rules_itest_runner.test.sh"],
+    args = ["$(rlocationpath @rules_itest//runner:runner_test)"],
+    data = ["@rules_itest//runner:runner_test"],
+)

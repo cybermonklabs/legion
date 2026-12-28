@@ -16,6 +16,8 @@ esac
 
 cp -- "$(dirname -- "${BASH_SOURCE[0]}")/downloader.cfg" "$config"
 
+clickhouse_tests=$(($(nproc) > 8 ? $(nproc) / 2 : 4))
+
 # Use the same repository cache and downloader configuration in both worktrees.
 {
   # Historical base worktrees define only build:ci and test:ci. Bazel-diff runs queries there.
@@ -33,5 +35,6 @@ cp -- "$(dirname -- "${BASH_SOURCE[0]}")/downloader.cfg" "$config"
   echo "common --repo_contents_cache=/tmp/legion-bazel/repository-cache/contents"
   echo "common --downloader_config=$config"
   echo "common --jobs=64"
+  echo "build --local_resources=clickhouse_test=$clickhouse_tests"
 } > "$HOME/.bazelrc"
 echo "$config"
