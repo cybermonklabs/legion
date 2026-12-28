@@ -62,11 +62,13 @@ export type LauncherRequest = z.infer<typeof LauncherRequestSchema>;
  * the conversation shows the message is no proof of this: the launcher then still owes the message
  * a turn, and does not write it into the conversation a second time.
  *
- * When a person stopped the turn that had the message, the plugin keeps the message for the next
- * turn and does not ask for one. A program can end a turn that is stopped very early without ever
- * showing its message. Then only the answer stopped tells the plugin that the turn was for this
- * message. The launcher saves that a person stopped the turn, so the answer is the same after a
- * restart. A message that comes only after the stop gets a turn as always.
+ * When a person stopped the turn, the launcher starts no turn for a message of that turn: it
+ * answers stopped, and the plugin keeps the message for the next turn. A program can end a turn
+ * that is stopped very early without ever showing its message. Then only the answer stopped tells
+ * the plugin that the turn was for this message. The launcher saves that a person stopped the turn,
+ * and for which messages it answered busy before that stop, so the answer is the same after a
+ * restart. A message that comes only after the stop gets a turn as always, also when the stopped
+ * turn has not ended yet.
  */
 export const LauncherTurnRequestSchema = /* @__PURE__ */ lazySchema("LauncherTurnRequestSchema", () =>
   z.object({
@@ -235,8 +237,9 @@ export type LauncherProof = z.infer<typeof LauncherProofSchema>;
  * Another turn runs, and nothing was written. The plugin looks again whether that turn still runs,
  * and gives the message to it in its own way. When that turn has ended in the meantime, or ends
  * without a proof that the model read the message, the plugin sends turn again, with existing when
- * the conversation shows the message. When a person stopped that turn, the plugin does not ask
- * again: it keeps the message for the next turn.
+ * the conversation shows the message. It asks again also when a person stopped that turn. When the
+ * launcher had answered busy for this message before the stop, it now answers stopped. Otherwise it
+ * starts a turn.
  */
 export const LauncherTurnBusySchema = /* @__PURE__ */ lazySchema("LauncherTurnBusySchema", () =>
   z.object({
@@ -264,9 +267,11 @@ export type LauncherTurnRefused = z.infer<typeof LauncherTurnRefusedSchema>;
  * Why the launcher starts no turn. At not-open, the conversation is not open yet, and the plugin
  * asks again. At other-conversation, the agent has left the conversation, and the plugin reads the
  * new one from conversation. At closing, the agent is being ended: the plugin does not confirm the
- * message, and Envoy keeps it. At stopped, a person stopped the turn that was started for this
- * message, or that ran when it was asked for, before a model read the message, and no turn has
- * started since: the plugin does not confirm the message, and keeps it for the next turn.
+ * message, and Envoy keeps it. At stopped, no turn has started since a person's stop, and one of
+ * two things is true. The person stopped the turn that was started for this message before the
+ * conversation showed it. Or the person stopped a turn before a model read this message in it, and
+ * the launcher had answered busy for the message before that stop. The plugin does not confirm the
+ * message, and keeps it for the next turn.
  */
 export const LauncherRefusalSchema = /* @__PURE__ */ lazySchema("LauncherRefusalSchema", () =>
   z.enum(["not-open","other-conversation","closing","stopped"])
@@ -322,8 +327,8 @@ export type LauncherEndedTurn = z.infer<typeof LauncherEndedTurnSchema>;
 /**
  * How a turn ended: it completed, a person stopped it, it failed with an error, or it was
  * interrupted. It was interrupted when the daemon cancelled it, or when the program or the launcher
- * ended and no stop was saved. After stopped, the plugin keeps a message of that turn for the next
- * turn. After each other reason, it asks for a turn for a message that no model read.
+ * ended and no stop was saved. After each reason, the plugin asks for a turn for a message that no
+ * model read. After stopped, the launcher's answer decides: stopped, or a new turn.
  */
 export const LauncherEndReasonSchema = /* @__PURE__ */ lazySchema("LauncherEndReasonSchema", () =>
   z.enum(["completed","stopped","failed","interrupted"])
@@ -534,11 +539,12 @@ export type LauncherSavedRequest = z.infer<typeof LauncherSavedRequestSchema>;
 
 /**
  * A saved report. The dispatch command sends it to Dispatch. After it, the launcher runs dispatch
- * resend with the file: at each end of a turn, before it passes start-task on, when an agent ends,
- * when the launcher starts, and before the disk goes. While there is no final answer, it tries
- * again after a growing delay, also when the agent is idle. That command sends only a report, only
- * to the report endpoint, and only for the attempt, launch and binding_id in the file. The launcher
- * gives it the right to send for that attempt, whatever the agent, or a new one, works on now.
+ * resend with the file: at each end of a turn and before that end goes to the daemon, before it
+ * passes start-task on, when an agent ends, when the launcher starts, and before the disk goes.
+ * While there is no final answer, it tries again after a growing delay, also when the agent is
+ * idle. That command sends only a report, only to the report endpoint, and only for the attempt,
+ * launch and binding_id in the file. The launcher gives it the right to send for that attempt,
+ * whatever the agent, or a new one, works on now.
  */
 export const LauncherSavedReportSchema = /* @__PURE__ */ lazySchema("LauncherSavedReportSchema", () =>
   z.object({
@@ -570,8 +576,8 @@ export type LauncherSavedReport = z.infer<typeof LauncherSavedReportSchema>;
 
 /**
  * A saved wait. Only the launcher sends it, to the daemon: after declare-wait, after each
- * interruption, when the launcher starts and when an agent ends. The daemon confirms the wait only
- * when it has Dispatch's answer.
+ * interruption, at each end of a turn and before that end goes to the daemon, when the launcher
+ * starts and when an agent ends. The daemon confirms the wait only when it has Dispatch's answer.
  */
 export const LauncherSavedWaitSchema = /* @__PURE__ */ lazySchema("LauncherSavedWaitSchema", () =>
   z.object({
