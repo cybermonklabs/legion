@@ -379,6 +379,43 @@ func (w *window) line(i int, v PullRequestVerdict, tops []int) string {
 	return name + ": no ready pull request of higher delivery rank conflicts with it." + notes
 }
 
+func (w *window) named(i int, v PullRequestVerdict, tops []int) []int {
+	if v.Kind == NotJudged || v.Kind == GivesWay {
+		return nil
+	}
+	named, known := []int{}, true
+	ranked := func(i int, ranks []int) {
+		known = known && w.prs[i].Rank.Known
+		for _, lender := range ranks[1:] {
+			named = append(named, w.prs[lender].Number)
+		}
+	}
+	ranked(i, w.sources[i].judged)
+	if v.Kind != Queued && !slices.Contains(tops, v.Number) {
+		named = append(named, tops...)
+	}
+	switch v.Kind {
+	case Held:
+		for _, h := range v.Holders {
+			q := w.byNumber(h.Number)
+			named = append(named, h.Number)
+			if w.headOfNumber(h.Layer) != w.prs[i].Head {
+				named = append(named, h.Layer)
+			}
+			ranked(q, w.sources[q].holds)
+		}
+	case WaitsForCap:
+		named = append(append(named, v.Wait.Taken...), v.Wait.counted...)
+	case WaitsForLayer:
+		named = append(named, v.LowerLayer)
+	}
+	if !known {
+		return nil
+	}
+	slices.Sort(named)
+	return slices.DeleteFunc(slices.Compact(named), func(number int) bool { return number == v.Number })
+}
+
 // heldSentence is the sentences of one holder h in a held line of p.
 func (w *window) heldSentence(p PullRequest, h Holder) string {
 	files := "files git does not name"
