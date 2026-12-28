@@ -142,6 +142,43 @@ func TestLeanGoCheckCompilesAgainstLakeOutput(t *testing.T) {
 	})
 }
 
+func TestADeclaredGoTestBinaryComparesWithTheBuiltLeanProgram(t *testing.T) {
+	for _, linked := range []bool{false, true} {
+		t.Run(fmt.Sprintf("linked=%t", linked), func(t *testing.T) {
+			r, m, out := leanFixture(t)
+			m.Lean.Cgo = linked
+			m.Properties = []manifest.Property{{Name: "agrees", GoTest: "comparison"}}
+			m.Stages = []string{"go-tests"}
+			m.GoTests = []manifest.GoTest{{Name: "comparison", Module: "mod", Package: "./checks", Run: "^TestComparison$"}}
+			file(t, r.Root, "mod/go.mod", "module example.com\ngo 1.27.3\n")
+			file(t, r.Root, "mod/checks/checks_test.go", "package checks\n")
+			runfiles := t.TempDir()
+			t.Setenv("TEST_SRCDIR", runfiles)
+			t.Setenv("MODELS_GO_TEST_BINARY", `{"model":"airlock","module":"mod","package":"./checks","import_path":"example.com/checks","binary":"_main/checks.test","test2json":"_main/test2json"}`)
+			var declared []string
+			r.Capture = func(_ context.Context, c checker.Command) checker.Output {
+				if c.Args[0] == "lake" {
+					return lakeOutput(t, c)
+				}
+				if c.Args[0] != filepath.Join(runfiles, "_main/test2json") {
+					return checker.Output{Code: 1, Text: "no Go toolchain"}
+				}
+				info, err := os.Stat(c.Env["MODEL_EXE"])
+				if err != nil || !info.Mode().IsRegular() {
+					t.Errorf("the declared binary got MODEL_EXE=%q: %v", c.Env["MODEL_EXE"], err)
+				}
+				declared = append(declared, c.Args[len(c.Args)-1])
+				return checker.Output{Text: goEvents("TestComparison", "pass")}
+			}
+			status := map[bool]int{false: 0, true: 1}[linked]
+			run(t, r, []selection.Model{m}, Options{Depth: "ci"}, status)
+			if want := []string{"-test.run=^TestComparison$"}; linked && declared != nil || !linked && !slices.Equal(declared, want) {
+				t.Fatalf("the declared binary ran with %q:\n%s", declared, out)
+			}
+		})
+	}
+}
+
 func TestAFailedCgoHandOffFailsEveryEntryOfItsTree(t *testing.T) {
 	r, m, out, _ := linkedLeanFixture(t)
 	capture := r.Capture

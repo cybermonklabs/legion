@@ -404,7 +404,7 @@ func searchPresentPageAndTail(seen int, rerank bool) string {
     -- Rebuild a document's index text from the current name, slug and body already in the page.
     -- Posts use the caller-visible text. search_items.written_at is the issue's creation
     -- time, which no write of the issue moves. The queue is asked about this row alone, through
-    -- search_items_queue_item (20261225185500), so a long queue does not reach this read.
+    -- search_items_queue_item (20261228193601), so a long queue does not reach this read.
   left join lateral (
     select regexp_replace(left(case r.kind
       when 'issue' then coalesce((select si.text from search_items si
