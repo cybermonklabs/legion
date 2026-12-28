@@ -57,6 +57,9 @@ const (
 	callerSignInApprove
 	callerReportSession
 	callerReportDaemon
+	callerIssuePlan
+	callerTaskExecutionDaemon
+	callerTaskRelease
 )
 
 type callerKindFacts struct {
@@ -229,8 +232,51 @@ func (kind callerKind) facts() callerKindFacts {
 	case callerReportDaemon:
 		return callerKindFacts{name: "callerReportDaemon", auth: "bearer", code: apicode.RunReportForbidden, browserLate: true, path: "key",
 			message: reportDaemonRefusal, lateGate: (*server).gateRunReport}
+	case callerIssuePlan:
+		return callerKindFacts{name: "callerIssuePlan", auth: "any", code: apicode.StepWriter, path: "key", record: true,
+			refuse: (*server).refuseNotTheDaemon, refuses: refusesAPerson, lateGate: (*server).gateIssuePlan}
+	case callerTaskExecutionDaemon:
+		return callerKindFacts{name: "callerTaskExecutionDaemon", auth: "bearer", code: apicode.RunReportForbidden, browserLate: true,
+			message:  "only the proven daemon of the team that took the task records its launch execution",
+			lateGate: (*server).gateTaskCustodyWriter}
+	case callerTaskRelease:
+		return callerKindFacts{name: "callerTaskRelease", auth: "any", code: apicode.RunReportForbidden, path: "key",
+			message:  "only a signed-in person or the issue's own proven daemon can release task custody",
+			lateGate: (*server).gateTaskCustodyWriter}
 	}
 	return callerKindFacts{}
+}
+
+func (s *server) gateTaskCustodyWriter(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
+	rule := route.Caller
+	return func(w http.ResponseWriter, r *http.Request) {
+		caller, human, ok := s.admittedCaller(w, r)
+		if !ok {
+			return
+		}
+		if rule.Kind == callerTaskRelease && human && caller.Kind == "user" {
+			next(w, r)
+			return
+		}
+		if !credentialProvesSession(caller) {
+			s.refuseCaller(w, r, rule)
+			return
+		}
+		writer, err := s.requestWriter(r, nil)
+		if err != nil {
+			s.writeAuthenticationError(w, r, err)
+			return
+		}
+		project := writer.callerProject
+		if rule.Kind == callerTaskRelease {
+			project = legionProjectOf(r.PathValue(rule.Kind.facts().path))
+		}
+		if project == "" || !writer.provesReportSession() || !writer.provesProjectDaemon(project) {
+			s.refuseCaller(w, r, rule)
+			return
+		}
+		next(w, r)
+	}
 }
 
 func (facts callerKindFacts) lacks() string {

@@ -1390,6 +1390,9 @@ func planHeld(sent planRecordInput, stored workflowstore.Plan) planRecordInput {
 	if sent.Source != nil {
 		held.Source = &stored.Source
 	}
+	if sent.PlanGroup != "" {
+		held.PlanGroup = stored.Group
+	}
 	var document workflowstore.PlanDocument
 	if stored.Document != nil {
 		document = *stored.Document

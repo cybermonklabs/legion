@@ -2,10 +2,14 @@ package workflowstore
 
 import (
 	"context"
+	"errors"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -63,25 +67,27 @@ type RunLaunch struct {
 	Run, Session, BindingID string
 	Number, Start           int64
 	Retired                 bool
+	AgentKey                string
+	Placement               *report.Placement
 }
 
 const launchColumns = `run_id::text, session, binding_id::text, launch, start_no, retired`
 
 func scanRunLaunch(row pgx.Row) (RunLaunch, error) {
 	var launch RunLaunch
-	err := row.Scan(&launch.Run, &launch.Session, &launch.BindingID, &launch.Number, &launch.Start, &launch.Retired)
+	err := row.Scan(&launch.Run, &launch.Session, &launch.BindingID, &launch.Number, &launch.Start, &launch.Retired, &launch.Placement)
 	return launch, err
 }
 
 func ReadRunLaunch(ctx context.Context, q store.Queryer, issue, run string, number int64) (RunLaunch, error) {
 	return scanRunLaunch(q.QueryRow(ctx, `
-		select `+launchColumns+` from workflow_run_launches where issue_key = $1 and run_id = $2 and launch = $3
+		select `+launchColumns+`, placement from workflow_run_launches where issue_key = $1 and run_id = $2 and launch = $3
 	`, issue, run, number))
 }
 
 func (run ReportRun) LatestLaunch(ctx context.Context, q store.Queryer) (RunLaunch, error) {
 	return scanRunLaunch(q.QueryRow(ctx, `
-		select `+launchColumns+` from workflow_run_launches
+		select `+launchColumns+`, placement from workflow_run_launches
 		where issue_key = $1 and task = $2 and kind = $3 and place = $4
 		order by start_no desc, launch desc limit 1
 	`, run.Issue, run.Task, run.Kind, run.Place))
@@ -127,22 +133,22 @@ func RunLaunchSealed(ctx context.Context, q store.Queryer, issue, run string, la
 
 const runReportRows = `
 	select r.id::text, r.issue_key, r.run_id::text, r.launch, l.session, r.summary, r.verdict,
-	       r.commit_id, coalesce(h.body, ''), r.return_to, r.failed_tasks, r.rating, r.rating_reason,
-	       coalesce(h.id::text, ''), coalesce(h.version, 0), r.state, r.reason
+	       r.commit_id, coalesce(h.body, r.historical_body, ''), r.return_to, r.failed_tasks, r.rating, r.rating_reason,
+	       coalesce(h.id::text, ''), coalesce(h.version, 0), r.state, r.reason, r.result_pull_request
 	from workflow_run_reports r
 	join workflow_run_launches l using (issue_key, run_id, launch)
 	left join handoffs h on h.id = r.handoff_id
 	where r.issue_key = $1 and r.run_id = $2
 `
 
-const standingRunReportRows = runReportRows + ` and r.state <> 'returned'`
+const standingRunReportRows = runReportRows + ` and r.state in ('accepted', 'applied')`
 
 func scanRunReport(row pgx.Row) (report.Receipt, error) {
 	var receipt report.Receipt
 	var launch int64
 	err := row.Scan(&receipt.ID, &receipt.Issue, &receipt.Run, &launch, &receipt.Session, &receipt.Summary,
 		&receipt.Verdict, &receipt.Commit, &receipt.Body, &receipt.ReturnTo, &receipt.FailedTasks, &receipt.Rating, &receipt.RatingReason,
-		&receipt.HandoffID, &receipt.HandoffVersion, &receipt.Status, &receipt.Reason)
+		&receipt.HandoffID, &receipt.HandoffVersion, &receipt.Status, &receipt.Reason, &receipt.PullRequest)
 	receipt.Launch = uint64(launch)
 	return receipt, err
 }
@@ -152,7 +158,7 @@ func ReadRunReport(ctx context.Context, q store.Queryer, issue, run, receipt str
 }
 
 func LatestRunReport(ctx context.Context, q store.Queryer, issue, run string) (report.Receipt, error) {
-	return scanRunReport(q.QueryRow(ctx, runReportRows+` order by r.seq desc limit 1`, issue, run))
+	return scanRunReport(q.QueryRow(ctx, runReportRows+` order by (r.state = 'historical'), r.seq desc limit 1`, issue, run))
 }
 
 func StandingRunReport(ctx context.Context, q store.Queryer, issue, run string) (report.Receipt, error) {
@@ -162,7 +168,7 @@ func StandingRunReport(ctx context.Context, q store.Queryer, issue, run string) 
 func StandingRunReportState(ctx context.Context, q store.Queryer, issue, run string) (string, error) {
 	var state string
 	err := q.QueryRow(ctx, `select state from workflow_run_reports
-		where issue_key = $1 and run_id = $2 and state <> 'returned'`, issue, run).Scan(&state)
+		where issue_key = $1 and run_id = $2 and state in ('accepted', 'applied')`, issue, run).Scan(&state)
 	return state, err
 }
 
@@ -172,19 +178,223 @@ func ReportBySubmission(ctx context.Context, q store.Queryer, issue, run string,
 	`, issue, run, launch, afterReceipt))
 }
 
+// TaskReport is a submission against one exact saved launch. The issue lock
+// must stay held from classification through recording the receipt.
+type TaskReport struct {
+	workflow   *TaskWorkflow
+	attempt    *TaskAttempt
+	launch     RunLaunch
+	historical bool
+}
+
+// ErrTaskReportInput describes an invalid submission on a proven task launch.
+var ErrTaskReportInput = errors.New("invalid task report")
+
+// ErrTaskReportHeld means the launch already holds an accepted or applied report.
+var ErrTaskReportHeld = errors.New("the run already holds a report that has not been returned")
+
+// ReportTarget distinguishes a current result from late evidence. The caller
+// still proves the bound session and any required current architect authority.
+func (w *TaskWorkflow) ReportTarget(launch RunLaunch) (TaskReport, error) {
+	a := w.Attempt(launch.Run)
+	if a == nil || launch.Session == "" || launch.Placement == nil {
+		return TaskReport{}, ErrTaskStale
+	}
+	slot := w.Slot(a.TaskKey)
+	historical := launch.Retired || !w.Open || slot != nil && (slot.ClosedAt != nil || slot.Cancelled)
+	if !historical && (!a.Current || a.LatestLaunch() == nil || a.LatestLaunch().Number != launch.Number) {
+		return TaskReport{}, ErrTaskStale
+	}
+	return TaskReport{workflow: w, attempt: a, launch: launch, historical: historical}, nil
+}
+
+// Historical reports never enter the selected attempt's standing result.
+func (target TaskReport) Historical() bool { return target.historical }
+
+// Definition is the task definition fixed at take, not the newest plan text.
+func (target TaskReport) Definition() *report.AttemptPlanTask { return &target.attempt.Definition }
+
+// Slug identifies the task in a report event, even after the attempt stopped.
+func (target TaskReport) Slug() string { return target.attempt.Task }
+
+type taskOutcome struct {
+	decision report.TaskDecision
+	serial   int64
+	failed   []string
+}
+
+// TaskReportOutcome holds a validated result for the same launch and receipt.
+type TaskReportOutcome struct {
+	target  TaskReport
+	outcome taskOutcome
+}
+
+// Historical reports cannot change the attempt's standing result.
+func (d TaskReportOutcome) Historical() bool { return d.target.Historical() }
+
+// Role is the saved report author's task role.
+func (d TaskReportOutcome) Role() string { return d.target.Definition().Role }
+
+// Slug names the task for a report wake.
+func (d TaskReportOutcome) Slug() string { return d.target.Slug() }
+
+// Decide validates the bound report and determines its task outcome. A late
+// wrong-commit submission is stale; a current non-testing checker can correct
+// bad input without replacing an existing receipt.
+func (target TaskReport) Decide(facts report.Facts) (TaskReportOutcome, error) {
+	w, a, task := target.workflow, target.attempt, (*PlanTask)(target.Definition())
+	placement := target.launch.Placement
+	if refused := report.ValidateRating(task.Role == "retro", facts); refused != nil {
+		return TaskReportOutcome{}, refusal(ErrTaskReportInput, "%s", refused.Message)
+	}
+	if strings.TrimSpace(facts.Summary) == "" {
+		return TaskReportOutcome{}, refusal(ErrTaskReportInput, "summary is required")
+	}
+	if (facts.Body != "") != (report.HandoffPhase(task.Role) != "") {
+		return TaskReportOutcome{}, refusal(ErrTaskReportInput, "the task report's handoff body does not match its role")
+	}
+	if facts.Body != "" {
+		if refused := report.ValidateBody(facts.Body); refused != nil {
+			return TaskReportOutcome{}, refusal(ErrTaskReportInput, "%s", refused.Message)
+		}
+	}
+	if facts.ReturnTo != nil || facts.Verdict != "" && facts.Verdict != "pass" && facts.Verdict != "fail" {
+		return TaskReportOutcome{}, refusal(ErrTaskReportInput, "a task report has a pass or fail verdict and no positional return")
+	}
+	if facts.Commit != "" && !commitid.Valid(facts.Commit) || task.ProducesWork() && facts.Commit == "" {
+		return TaskReportOutcome{}, refusal(ErrTaskReportInput, "the task requires an exact commit")
+	}
+	if task.Checking() && !task.ProducesWork() && placement.Revision != "" && facts.Commit != "" && facts.Commit != placement.Revision {
+		if !target.historical && !task.Testing() && a.Report == nil && w.InputsCurrent(a) {
+			return TaskReportOutcome{}, refusal(ErrTaskReportInput, "the check report must name the commit bound to this launch")
+		}
+		return TaskReportOutcome{}, ErrTaskStale
+	}
+	if task.Checking() && !task.Testing() && facts.Verdict == "" {
+		return TaskReportOutcome{}, refusal(ErrTaskReportInput, "a review or acceptance task requires its verdict")
+	}
+	decision, serial := report.TaskPass, int64(0)
+	if task.Testing() {
+		decision, serial = w.testingReportDecision(placement, facts)
+	} else if facts.Verdict == "fail" {
+		decision = report.TaskFail
+	}
+	outcome, err := w.taskOutcome(a, facts, decision, serial)
+	return TaskReportOutcome{target: target, outcome: outcome}, err
+}
+
+func (w *TaskWorkflow) taskOutcome(a *TaskAttempt, facts report.Facts, decision report.TaskDecision, serial int64) (taskOutcome, error) {
+	outcome := taskOutcome{decision: decision, serial: serial}
+	switch decision {
+	case report.TaskPass:
+		if !w.InputsCurrent(a) && !slices.ContainsFunc(w.FailureRounds, func(r TaskFailureRound) bool {
+			return slices.Contains(r.Members, a.ID)
+		}) {
+			outcome.decision = report.TaskStale
+		}
+	case report.TaskFail:
+		var valid bool
+		outcome.failed, valid = w.taskFailureTargets(a, facts.FailedTasks)
+		if !valid {
+			return taskOutcome{}, refusal(ErrTaskReportInput, "the failing task must name the attested tasks it failed")
+		}
+	}
+	return outcome, nil
+}
+
+// RecordCurrent updates standing, opens any owed failure round, and settles
+// applicable producer CI for the accepted receipt already written in this transaction.
+func (d TaskReportOutcome) RecordCurrent(ctx context.Context, tx pgx.Tx, receipt report.Receipt) error {
+	if d.Historical() {
+		return ErrTaskStale
+	}
+	w, a := d.target.workflow, d.target.attempt
+	if err := w.recordTaskDecision(ctx, tx, a, receipt, d.outcome); err != nil {
+		return err
+	}
+	return w.SettleProducerCI(ctx, tx, a)
+}
+
+// RecordHistory keeps authored evidence without changing the workflow's decisions.
+func (d TaskReportOutcome) RecordHistory(ctx context.Context, tx pgx.Tx, r report.Receipt, afterReceipt string) (report.Receipt, error) {
+	if !d.Historical() {
+		return report.Receipt{}, ErrTaskStale
+	}
+	if existing := d.target.attempt.Report; existing != nil && existing.Launch == r.Launch {
+		return report.Receipt{}, ErrTaskReportHeld
+	}
+	r.Status = report.Historical
+	err := tx.QueryRow(ctx, `
+		insert into workflow_run_reports (issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks, state, historical_body, result_pull_request, after_receipt, rating, rating_reason)
+		values ($1, $2, $3, $4, $5, $6, coalesce($7::text[], '{}'), 'historical', $8, $9, nullif($10::text, '')::uuid, $11, $12) returning id::text
+	`, r.Issue, r.Run, int64(r.Launch), r.Summary, r.Verdict, r.Commit, r.FailedTasks, r.Body, r.PullRequest, afterReceipt, r.Rating, r.RatingReason).Scan(&r.ID)
+	if err != nil {
+		return report.Receipt{}, err
+	}
+	return r, nil
+}
+
 func InsertRunReport(ctx context.Context, tx pgx.Tx, receipt report.Receipt, afterReceipt string) (string, error) {
 	var id string
 	err := tx.QueryRow(ctx, `
-		insert into workflow_run_reports
-		    (issue_key, run_id, launch, summary, verdict, commit_id, return_to, failed_tasks, handoff_id, after_receipt, rating, rating_reason)
-		values ($1, $2, $3, $4, $5, $6, $7, coalesce($8::text[], '{}'), nullif($9::text, '')::uuid, nullif($10::text, '')::uuid, $11, $12)
+		insert into workflow_run_reports (issue_key, run_id, launch, summary, verdict, commit_id, return_to, failed_tasks, handoff_id, result_pull_request, after_receipt, rating, rating_reason)
+		values ($1, $2, $3, $4, $5, $6, $7, coalesce($8::text[], '{}'), nullif($9::text, '')::uuid, $10, nullif($11::text, '')::uuid, $12, $13)
 		returning id::text
 	`, receipt.Issue, receipt.Run, int64(receipt.Launch), receipt.Summary, receipt.Verdict, receipt.Commit,
-		receipt.ReturnTo, receipt.FailedTasks, receipt.HandoffID, afterReceipt, receipt.Rating, receipt.RatingReason).Scan(&id)
+		receipt.ReturnTo, receipt.FailedTasks, receipt.HandoffID, receipt.PullRequest, afterReceipt, receipt.Rating, receipt.RatingReason).Scan(&id)
 	return id, err
 }
 
-func SetRunReportDisposition(ctx context.Context, tx pgx.Tx, receipt report.Receipt, state, reason string) error {
+// SetRunReportDisposition changes an accepted receipt after the caller checks
+// its authority. A task receipt may be applied, but never returned as a step.
+func SetRunReportDisposition(ctx context.Context, tx pgx.Tx, receipt report.Receipt, launch RunLaunch, state, reason string) error {
+	if launch.Placement != nil && (state != report.Applied || launch.Retired) {
+		return ErrTaskStale
+	}
 	_, err := tx.Exec(ctx, `update workflow_run_reports set state = $2, reason = $3 where id = $1`, receipt.ID, state, reason)
 	return err
+}
+
+// RecordTaskCarry checks the standing receipt again under the issue lock, then
+// records proof for the exact attributed pull request, protected base and head.
+// A close stops new work without discarding a pass whose inputs still stand.
+// Only a newly recorded carry for an already merged head wakes its dependents.
+func (w *TaskWorkflow) RecordTaskCarry(ctx context.Context, tx pgx.Tx, receipt, repository string, number int, base, head string) (string, error) {
+	var slot *TaskSlot
+	for i := range w.Attempts {
+		a := &w.Attempts[i]
+		if a.PassStands && a.Report.ID == receipt {
+			pull := ResultPullRequest(a)
+			if pull != nil && pull.Number == number && strings.EqualFold(pull.Repository, repository) {
+				slot = w.Slot(a.TaskKey)
+			}
+			break
+		}
+	}
+	if slot == nil {
+		return "", nil
+	}
+	var merged bool
+	err := tx.QueryRow(ctx, `
+		with eligible as (
+			select p.issue_key, lower(p.repo) as repository, p.number, p.base_ref, p.head_sha, p.state
+			from pull_request_heads p
+			join merge_window_repositories b on b.repo = lower(p.repo) and b.default_branch = p.base_ref
+			where p.issue_key = $1 and lower(p.repo) = lower($3) and p.number = $4
+			  and p.attribution_complete and p.head_sha = $6 and p.state in ('open', 'merged')
+		), recorded as (
+			insert into workflow_task_carried_heads (issue_key, receipt_id, repository, pull_request, base_ref, base_sha, head_sha)
+			select e.issue_key, $2, e.repository, e.number, e.base_ref, $5, e.head_sha from eligible e
+			on conflict do nothing
+			returning pull_request
+		)
+		select e.state = 'merged' from eligible e join recorded r on r.pull_request = e.number`,
+		w.Issue, receipt, repository, number, base, head).Scan(&merged)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && !merged {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return slot.ID, TaskReadinessChanged(ctx, tx, w.Plan, []string{slot.ID})
 }

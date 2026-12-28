@@ -1,0 +1,107 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "admission": {
+      "$ref": "#/components/schemas/WorkflowAdmissionFacts"
+    },
+    "attempts": {
+      "items": {
+        "$ref": "#/components/schemas/TaskAttempt"
+      },
+      "type": "array"
+    },
+    "checks": {
+      "items": {
+        "$ref": "#/components/schemas/TaskCheckSet"
+      },
+      "type": "array"
+    },
+    "children": {
+      "items": {
+        "$ref": "#/components/schemas/WorkflowChildSnapshot"
+      },
+      "type": "array"
+    },
+    "ci_failures": {
+      "items": {
+        "$ref": "#/components/schemas/TaskCIFailure"
+      },
+      "type": "array"
+    },
+    "defects": {
+      "items": {
+        "$ref": "#/components/schemas/TaskDefect"
+      },
+      "type": "array"
+    },
+    "failure_rounds": {
+      "items": {
+        "$ref": "#/components/schemas/TaskFailureRound"
+      },
+      "type": "array"
+    },
+    "issue": {
+      "type": "string"
+    },
+    "labeled": {
+      "type": "boolean"
+    },
+    "open": {
+      "type": "boolean"
+    },
+    "parent": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/WorkflowParentTask"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "plan": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/PlanRecord"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "project": {
+      "type": "string"
+    },
+    "pull_requests": {
+      "items": {
+        "$ref": "#/components/schemas/TaskPull"
+      },
+      "type": "array"
+    },
+    "repository": {
+      "type": "string"
+    },
+    "revision": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "status": {
+      "type": "string"
+    },
+    "tasks": {
+      "items": {
+        "$ref": "#/components/schemas/TaskSlot"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "status",
+    "labeled",
+    "parent",
+    "children",
+    "admission",
+    "plan"
+  ],
+  "type": "object"
+}
