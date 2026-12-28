@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  With `ENVOY_GITHUB_BODIES=on`, a pull request, review or push delivery's own envelopes (its `pr`,
+  `review`, `mention` and `push` topics) carry a cut `github_body`: the fields Dispatch's merge
+  window decodes, the action and the fields that check the delivery's identity, and of a push's
+  commits only their `added`, `removed` and `modified` lists. It leaves out a pull request's and a
+  review's `html_url` and a push's `compare`. The delivery's copy on
+  `notifications.github.<owner>.<repo>.body` carries the whole projection, which now also keeps the
+  fields ctx-memory reads: the repository's and the installation's `id`, a pull request's `id`,
+  `url`, author `id` and `type` and assignees' `login`, and a review author's `id` and `type`. A
+  copy past the hub's limit goes as the `github_body_omitted` marker while the own envelopes keep
+  their cut body. A reader of more than the cut fields reads the copy.
+time: 2026-12-28T22:17:52Z
+custom:
+    Issue: INFRA-3663

@@ -297,11 +297,15 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 					input.BodyProjection = string(body)
 				} else {
 					projection, err := githubbody.Project(event, body)
+					var slim string
+					if err == nil {
+						slim, err = githubbody.ProjectSlim(event, body)
+					}
 					if err != nil {
 						failures.deliveryFailed(w, githubPublishAction, fmt.Errorf("project GitHub body: %w", err), failedOn{delivery: delivery, event: event})
 						return
 					}
-					input.BodyProjection = projection
+					input.BodyProjection, input.SlimBody = projection, slim
 				}
 			}
 		}
@@ -374,11 +378,13 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		}
 		// The body copy is the delivery's last record, after the CI copy's and the CI lane's, so a
 		// reader that takes it has every other record of the delivery before it. It is the envelope
-		// the stream holds for the delivery on the body subject, its body or omitted marker included,
-		// so a retry's copy repeats the attempt that stored the delivery and not its own; an original
-		// stored with no body has no copy. Its write is required work: a write that fails for any
-		// cause but its size fails the delivery, and GitHub's redelivery can store the copy, which is
-		// its readers' one source of the body. A copy past the hub's limit now (the limit fell since
+		// the stream holds for the delivery on the body subject, under its identity, so a retry's copy
+		// repeats the attempt that stored the delivery and not its own: where that envelope carries
+		// the cut body, the copy carries the whole one (a marker where it is past the hub's limit);
+		// where it carries the marker, the copy repeats it; an original stored with no body has no
+		// copy. Its write is required work: a write that fails for any cause but its size fails the
+		// delivery, and GitHub's redelivery can store the copy, which is its readers' one source of
+		// the whole body. A copy the hub refuses for its size even as the marker (the limit fell since
 		// the attempt that stored the delivery) no redelivery can store: it is left out, and the
 		// delivery goes. What its refusal leads to (leftOut) is the delivery's optional step, which
 		// runs after the required work.
@@ -387,12 +393,23 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		if bodyCopy != nil && (original.GithubBody != "" || original.GithubBodyOmitted != nil) {
 			held := original
 			held.Topic = bodyCopy.Topic
+			if held.GithubBody != "" {
+				held.GithubBody = bodyCopy.GithubBody
+				held = carried.prepare(answer, publisher, held)
+			}
 			stored := false
-			line := publishedLine(held.DedupeKey, carried.fields(held))
-			err := publisher.PublishEachWithin(answer, held, func(topic string, duplicate, resent bool) {
-				stored = stored || topic == held.Topic && !duplicate
-				line(topic, duplicate, resent)
-			})
+			send := func(copied contracts.Envelope) error {
+				line := publishedLine(copied.DedupeKey, carried.fields(copied))
+				return publisher.PublishEachWithin(answer, copied, func(topic string, duplicate, resent bool) {
+					stored = stored || topic == copied.Topic && !duplicate
+					line(topic, duplicate, resent)
+				})
+			}
+			err := send(held)
+			if errors.Is(err, bus.ErrTooLarge) && held.GithubBody != "" {
+				held = carried.omit(held, err.Error())
+				err = send(held)
+			}
 			switch {
 			case errors.Is(err, bus.ErrTooLarge):
 				leftOut, leftCopy = err, held
