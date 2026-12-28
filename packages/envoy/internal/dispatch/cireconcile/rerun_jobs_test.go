@@ -607,6 +607,53 @@ func TestARerunSettlesOnceGitHubListsItsJobsAgain(t *testing.T) {
 	}
 }
 
+func TestARerunReadKeepsItsRetryBudgetAcrossARateLimit(t *testing.T) {
+	t.Parallel()
+	for _, hold := range []time.Duration{90 * time.Second, 2 * time.Hour} {
+		t.Run(hold.String(), func(t *testing.T) {
+			t.Parallel()
+			h := newHarnessBeforeTheListener(t, verdictAppID)
+			settlements := h.rerunHarnessSettled(false, rerunFirst())
+			for range rerunJobsTries - 1 {
+				h.github.failNext(rerunJobsPath)
+			}
+			h.rerunListed(rerunFailedJobs("success"))
+			h.rerunDelivered(rerunFailedJobs("success"))
+			h.wantRerunHeld(settlements, 2*time.Minute)
+			if listed := h.github.countPath(rerunJobsPath); listed != rerunJobsTries-1 {
+				t.Fatalf("GitHub was asked for the run's jobs %d times before the limit, want %d", listed, rerunJobsTries-1)
+			}
+			h.github.answerOnce(rerunJobsPath, func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Retry-After", fmt.Sprintf("%d", hold/time.Second))
+				w.WriteHeader(http.StatusTooManyRequests)
+			})
+			h.wantRerunHeld(settlements, 3*time.Minute)
+			requests := h.readRequests()
+			if listed := h.github.countPath(rerunJobsPath); len(requests) != 1 || listed != rerunJobsTries {
+				t.Fatalf("%d read requests wait after %d reads of the list, want 1 request after %d reads", len(requests), listed, rerunJobsTries)
+			}
+			if _, err := h.pool.Exec(h.ctx, `update github_rate_limits set until = now() - interval '1 second'`); err != nil {
+				t.Fatalf("end the rate limit: %v", err)
+			}
+			h.github.failNext(rerunJobsPath)
+			advance := h.clockAt(h.ciClock.Now())
+			advance(hold + ReadRequestInterval)
+			h.verifyPass()
+			if listed := h.github.countPath(rerunJobsPath); listed != rerunJobsTries+1 {
+				t.Fatalf("GitHub was asked for the run's jobs %d times after the limit, want %d", listed, rerunJobsTries+1)
+			}
+			for _, pending := range h.readRequests() {
+				if pending.Revision == requests[0].Revision {
+					t.Fatalf("read request %d stayed pending after its final failed job list", pending.Revision)
+				}
+			}
+			if !strings.Contains(h.logs.String(), "did not read the jobs of a head's re-run") {
+				t.Fatal("the final failed job list was not logged as passed over")
+			}
+		})
+	}
+}
+
 func TestAJobListThatFailsForGoodIsReadForSixHoursAtMost(t *testing.T) {
 	t.Parallel()
 	eachVerification(t, func(t *testing.T, h *harness, settlements *nats.Subscription) {
