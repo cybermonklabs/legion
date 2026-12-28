@@ -13,7 +13,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -582,33 +581,6 @@ func (r *rig) registered(assertion string, token claim.Token) (session string) {
 	}
 	r.note("the listener lists %s's session: %s", token, row.raw)
 	return session
-}
-
-func rigChildRunning(pid int, path string) int {
-	want, err := filepath.Abs(path)
-	if err == nil {
-		want, err = filepath.EvalSymlinks(want)
-	}
-	if err != nil {
-		return 0
-	}
-	lists, _ := filepath.Glob(filepath.Join("/proc", strconv.Itoa(pid), "task", "*", "children"))
-	for _, list := range lists {
-		children, err := os.ReadFile(list)
-		if err != nil {
-			continue
-		}
-		for _, field := range strings.Fields(string(children)) {
-			child, err := strconv.Atoi(field)
-			if err != nil {
-				continue
-			}
-			if exe, err := os.Readlink(filepath.Join("/proc", field, "exe")); err == nil && exe == want {
-				return child
-			}
-		}
-	}
-	return 0
 }
 
 func rigCards(path, text string) []string {

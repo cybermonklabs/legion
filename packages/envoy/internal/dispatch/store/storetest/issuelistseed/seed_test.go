@@ -604,26 +604,26 @@ func TestTheScaleProfileHoldsOneProjectOfItsSize(t *testing.T) {
 	}
 }
 
-// Scale's seed fills issue_resolved and priority_members in batches with their triggers off
-// (layout.fillDerived). It leaves every row of every table as the triggers do (storetest.EveryRow,
-// which reads a timestamp or a transaction id the seed left against the others it left, and any
-// other value as itself), and every trigger in the state it had.
+// Scale's seed fills issue_resolved, priority_members and session_titles in batches with their
+// triggers off (layout.fillDerived). It leaves every row of every table as the triggers do
+// (storetest.EveryRow, which reads a timestamp or a transaction id the seed left against the others
+// it left, and any other value as itself), and every trigger in the state it had.
 func TestAScaleSeedInBatchesLeavesWhatItsTriggersWrite(t *testing.T) {
 	t.Parallel()
 	const scaleIssues = 2*derivedBatch + derivedBatch/2
-	seedInBatchesLeavesWhatItsTriggersWrite(t, Scale(scaleIssues), func() *layout { return scaleLayout(scaleIssues) }, scaleIssues)
+	seedInBatchesLeavesWhatItsTriggersWrite(t, Scale(scaleIssues), func() *layout { return scaleLayout(scaleIssues) }, scaleIssues, true)
 }
 
 // AccessTree's seed fills the same tables in batches, as Scale's does, and leaves the same.
 func TestAnAccessTreeSeedInBatchesLeavesWhatItsTriggersWrite(t *testing.T) {
 	t.Parallel()
-	seedInBatchesLeavesWhatItsTriggersWrite(t, AccessTree, accessTreeLayout, 939)
+	seedInBatchesLeavesWhatItsTriggersWrite(t, AccessTree, accessTreeLayout, 939, false)
 }
 
-func seedInBatchesLeavesWhatItsTriggersWrite(t *testing.T, profile Profile, newLayout func() *layout, issues int) {
+func seedInBatchesLeavesWhatItsTriggersWrite(t *testing.T, profile Profile, newLayout func() *layout, issues int, titled bool) {
 	type written struct {
-		rows              []string
-		resolved, members int
+		rows                      []string
+		resolved, members, titles int
 	}
 	write := func(inBatches bool) written {
 		l := newLayout()
@@ -648,11 +648,13 @@ func seedInBatchesLeavesWhatItsTriggersWrite(t *testing.T, profile Profile, newL
 			rows:     storetest.EveryRow(t, database, seeded),
 			resolved: number(t, database, "the rows of issue_resolved", `select count(*) from issue_resolved`),
 			members:  number(t, database, "the rows of priority_members", `select count(*) from priority_members`),
+			titles:   number(t, database, "the rows of session_titles", `select count(*) from session_titles`),
 		}
 	}
 	batched, triggered := write(true), write(false)
-	if triggered.resolved != issues || triggered.members == 0 {
-		t.Fatalf("the triggers wrote %d rows of issue_resolved and %d of priority_members, want %d and some", triggered.resolved, triggered.members, issues)
+	if triggered.resolved != issues || triggered.members == 0 || (titled && triggered.titles == 0) {
+		t.Fatalf("the triggers wrote %d rows of issue_resolved, %d of priority_members and %d of session_titles, want %d, some and, for %s, some",
+			triggered.resolved, triggered.members, triggered.titles, issues, profile)
 	}
 	if !slices.Equal(batched.rows, triggered.rows) {
 		t.Errorf("the seed in batches and the seed through the triggers differ: %d lines and %d, first in batches alone %q, first through the triggers alone %q",
