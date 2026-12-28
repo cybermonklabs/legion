@@ -219,20 +219,19 @@ func TestARoomsAppendWaitsForTheRoomsLockPastTheRolesDefault(t *testing.T) {
 
 // A waiting room lock (lockRoom with wait true: withRoomLock writers and a failed room's eviction
 // through passRoomLock or writeCompaction) waits for its holder past the role's default
-// statement_timeout, and the connection's later statements run under the bound it had before. Here a
-// second transaction holds the room's advisory lock until withRoomLock queues behind it. The batch
-// of the wait then reads the statement_timeout the wait ran under (lockWaitBounds), which must be
-// none, where the role's default is in force around it. Once the lock is let go withRoomLock answers
-// nil, and its callback reads the role's default on its connection.
+// statement_timeout, and the connection's later statements run under the bound it had before. Here
+// the role's default is storetest.LockWaitRoleDefault on the test's database, a second transaction
+// holds the room's advisory lock for storetest.LockWaitPastTheDefault past the moment withRoomLock
+// queues behind it, and once the lock is let go withRoomLock answers nil and its callback reads
+// LockWaitRoleDefault on its connection.
+//
+//nolint:paralleltest // every statement runs under the 200 ms role default atRoleDefault sets (storetest.SetRoleDefault), a wall-clock bound parallel tests' load could push a statement around the wait past.
 func TestAWaitingRoomLockWaitsPastTheRolesDefault(t *testing.T) {
-	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
-	bounds := &lockWaitBounds{lock: `select pg_advisory_lock(hashtext($1))`}
-	traced := storetest.TracedStore(t, database, bounds)
-	requireSessionTimeouts(t, traced.Pool, "a session of the room lock's pool", store.RoleStatementTimeout)
-	persistence := NewPgVersioned(traced)
+	slow := atRoleDefault(t, database, storetest.LockWaitRoleDefault)
+	persistence := NewPgVersioned(slow)
 
 	holder, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -258,15 +257,16 @@ func TestAWaitingRoomLockWaitsPastTheRolesDefault(t *testing.T) {
 	if waiting := storetest.WaitForLockWaiters(t, holder, 1); waiting != 1 {
 		t.Fatalf("%d backends wait behind the transaction that holds the room's lock, want lockRoom's", waiting)
 	}
+	storetest.HoldPastTheDefault(t)
 	if err := holder.Commit(ctx); err != nil {
 		t.Fatalf("let the room's lock go: %v", err)
 	}
 	if err := testwait.Receive(t, "lockRoom to answer once the room's lock was let go", waited); err != nil {
-		t.Fatalf("lockRoom answered %v after waiting for the room's lock, want nil", err)
+		t.Fatalf("lockRoom answered %v after waiting %s past the role's default of %s, want nil: its waiting lock lifts the session's default statement_timeout",
+			err, storetest.LockWaitPastTheDefault, storetest.LockWaitRoleDefault)
 	}
-	bounds.requireNone(t, "lockRoom's wait for the room's lock")
-	if inside != store.RoleStatementTimeout {
-		t.Fatalf("statement_timeout = %s on lockRoom's connection after the wait, want the %s in force before it back", inside, store.RoleStatementTimeout)
+	if inside != storetest.LockWaitRoleDefault {
+		t.Fatalf("statement_timeout = %s on lockRoom's connection after the wait, want the %s in force before it back", inside, storetest.LockWaitRoleDefault)
 	}
 }
 
@@ -571,6 +571,23 @@ func readsBehind(t *testing.T, database *store.Store, holder pgx.Tx, pid uint32,
 		return reading{Queued: queued}, len(queued) > 0
 	})
 	return read.Queued
+}
+
+func atRoleDefault(t *testing.T, database *store.Store, d time.Duration) *store.Store {
+	t.Helper()
+	storetest.SetRoleDefault(t, database, d)
+	reopened := storetest.Reopened(t, database, func(*pgxpool.Config) {})
+	ctx := context.Background()
+	var milliseconds int64
+	if err := storetest.WithoutStatementTimeout(ctx, reopened.Pool, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `select reset_val::bigint from pg_settings where name = 'statement_timeout'`).Scan(&milliseconds)
+	}); err != nil {
+		t.Fatalf("read the session's default statement_timeout outside that bound: %v", err)
+	}
+	if started := time.Duration(milliseconds) * time.Millisecond; started != d {
+		t.Fatalf("a connection opened after the role's default was set starts at statement_timeout %s, want %s, or this test reads nothing", started, d)
+	}
+	return reopened
 }
 
 func blockIndexServiceAtTheGiveUp(t *testing.T, database, traced *store.Store) *Service {
