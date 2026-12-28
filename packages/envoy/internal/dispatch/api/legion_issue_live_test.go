@@ -770,22 +770,22 @@ func TestALiveLegionViewIsReadForOneCredentialAlone(t *testing.T) {
 	for name, row := range map[string]struct {
 		view   func(heldLegionIssue) DeliveryLiveView
 		secret func(heldLegionIssue) string
-		seen   bool
+		change string
 	}{
 		"a visible issue": {
 			func(w heldLegionIssue) DeliveryLiveView { return legionIssueSubscription(w.held) },
 			func(w heldLegionIssue) string { return w.ask },
-			true,
+			`"working 7"`,
 		},
 		"a hidden issue": {
 			func(w heldLegionIssue) DeliveryLiveView { return legionIssueSubscription(w.blocker) },
 			func(w heldLegionIssue) string { return `"planning"` },
-			false,
+			"",
 		},
 		"the board": {
 			func(heldLegionIssue) DeliveryLiveView { return legionView("SEEN") },
 			func(w heldLegionIssue) string { return `"priority_from":"` + w.blocker + `"` },
-			true,
+			`"roles":["architect"]`,
 		},
 	} {
 		for _, first := range []string{"browser", "token"} {
@@ -824,8 +824,8 @@ func TestALiveLegionViewIsReadForOneCredentialAlone(t *testing.T) {
 					if strings.Contains(sent, row.secret(world)) {
 						t.Errorf("the token, which does not see HIDE, is sent %s", sent)
 					}
-					if row.seen && !strings.Contains(sent, `"working 7"`) {
-						t.Errorf("the token is sent %s, which lacks the last change of an issue it sees", sent)
+					if !strings.Contains(sent, row.change) {
+						t.Errorf("the token is sent %s, which lacks %s, a change of an issue it sees", sent, row.change)
 					}
 					if sent := sentTo(conns["browser"]); !strings.Contains(sent, row.secret(world)) {
 						t.Errorf("the browser, which sees HIDE since the grant, is sent %s, want it to hold %s", sent, row.secret(world))
