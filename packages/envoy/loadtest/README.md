@@ -5080,7 +5080,7 @@ mode, which the script's header describes in full:
   It checks the title-mutation control, rejects the one-sided timestamp change and restores equal clock inputs.
   These clock requirements apply only to the issue-list proof.
   `TestTheSharedV1ReadsAnswerTheBaseBytes` keeps its ordinary local head build, writes and real-time cut;
-  its only proof input is `DISPATCH_BASE_SERVER`, naming an ordinary base build.
+  its only proof input is `DISPATCH_BASE_SERVER`, naming an ordinary base build with `-tags testhooks`.
 
   The full comparison retains trees/no-trees, identity/gzip, present/cut, filters, roster partitions and refused rows.
   Decoded bodies are compared without rewriting any byte.
