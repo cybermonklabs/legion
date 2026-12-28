@@ -64,6 +64,11 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   A reading that holds such an exported pointer to a value a goroutine still writes must be a snapshot its caller takes, copied while it holds that value's lock.
   The reading stops at 4 KiB as the line prints it, with a mark that says it was cut there.
 
+- A read inside an Envoy wait runs under `packages/envoy/internal/testwait`'s `ReadingContext`, made once before the wait, and returns its error into the reading rather than failing the test.
+  `Context` ends at the moment the wait gives up, and the wait reads once more after that moment to print its last reading, so a read under `Context` fails in the very reading the give-up prints; `ReadingContext` ends `CleanupShare` later, still inside the binary's own alarm.
+  A reading inside `InHelper`, which has no test, takes `MainReadingContext` and cancels it once the wait returns.
+  A package keeps no copy of its own.
+
 - A fifo that the code under test must replace without opening it for writing is planted with the daemon module's `internal/testfifo`.
   `Plant(t, path, perm)` makes the fifo and holds a reader on it until the test ends, so an open of it for writing returns at once rather than waiting for a reader, and `OpenedForWriting` answers what that reader was shown: POLLHUP once a writer opened and closed the fifo, POLLIN for bytes it wrote, a writer that holds it open, and nothing otherwise, with no clock.
   `Plant` first proves, on a scratch fifo of its own, that a held reader sees a writer's open and nothing before it, and fails the test by name on a kernel where it does not.
@@ -129,8 +134,7 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   Each build is made once per test process and shared by every test that asks for the same one, in a directory `cmdtest.Main` makes and removes, so a package that builds a command runs its tests through it: `func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }`, or `cmdtest.Run` around another harness's `Main`.
   Under Bazel a target hands its tests the commands it declares through `ENVOY_TEST_BINARIES`: one `{command, binaries}` object or an array of them, each command once.
   A configured manifest refuses a command or flags it does not name, and an `Env` or overlay, and never runs the host go, so the target stays in the sandbox and Bazel can reuse its result.
-  A `go build` that produces no binary, such as a compile check of a generated module, is not a build of this kind, and neither is one that takes no `testing.TB`: `infra/internal/pulumitest/pulumitest.go` builds the test binary's own plugin once per binary, under a `sync.Once` and removed by its `Main`, and returns an error rather than failing a test.
-  Both still run go through `testgo.Output`.
+  A `go build` that produces no binary, such as a compile check of a generated module, is not a build of this kind, but it still runs go through `testgo.Output`.
 
 - A Bun or Node test or test helper that starts go takes `goOutput`, `goOutputSync` or `goSpawnSync` from `@legion/test-fixtures/go-command`: go's standard error reaches the test's output as go writes it, stdout stays separate, and a failure names the command and carries both streams.
   `goOutput` returns a promise and runs under Node as well as Bun, because Playwright loads the Dispatch e2e harness under Node; `goOutputSync` needs Bun and takes stdin and an environment for a caller that cannot wait on a promise.
