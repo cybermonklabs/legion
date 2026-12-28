@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  A CI repair read whose process stopped after GitHub answered no longer costs a second GitHub
+  read of the object once the claim's 30-minute lease lapses. The read now stores the answer to
+  publish in the new table `ci_repair_outbox`, in the transaction that ends the claim's lease, and
+  only then publishes it; the row is deleted once the broker has stored the answer. Each pass first
+  publishes the answers the outbox still holds, under the message ids they were stored with, which
+  the notification stream's 72-hour duplicate window keeps to one copy, and logs
+  `dispatch ci loss recovery: published a stored answer`. Rolling back past this release, run the
+  migration's down file first: it gives each stored answer's claim back its lease, so the release
+  before reads that object again, and drops the table.
+time: 2026-12-28T08:05:00Z
+custom:
+  Issue: INFRA-3663

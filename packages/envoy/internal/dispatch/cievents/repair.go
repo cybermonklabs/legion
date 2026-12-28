@@ -75,8 +75,8 @@ type RepairStep struct {
 	// turnTaken, set by a test alone, runs in each installation's permit when a request past the first
 	// CIRepairReadWorkers has waited its turn, before the check of the recorded holds.
 	turnTaken func()
-	// stopBeforePublish, set by a test alone, is asked after GitHub answered a read and before the
-	// read's answer is published: where it answers true, the read ends there.
+	// stopBeforePublish, set by a test alone, is asked after a read's answer is stored in
+	// ci_repair_outbox and before its publish: where it answers true, the read ends there.
 	stopBeforePublish func() bool
 }
 
@@ -170,6 +170,9 @@ func (s *RepairStep) Run(ctx context.Context, deadline time.Time) {
 	s.unsettled.retire(start)
 	ctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
+	if err := s.publishOutbox(ctx); err != nil {
+		s.log().Error("dispatch ci loss recovery: publish stored answers", "error", err)
+	}
 	if err := s.releaseLapsedClaims(ctx); err != nil {
 		s.log().Error("dispatch ci loss recovery: release lapsed claims", "error", err)
 	}

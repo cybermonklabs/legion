@@ -17,6 +17,7 @@ go_library(
         "repair.go",
         "repair_budget.go",
         "repair_loss.go",
+        "repair_outbox.go",
         "repair_readers.go",
         "repair_receipts.go",
         "runs.go",

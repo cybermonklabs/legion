@@ -2434,6 +2434,13 @@ func TestAnAnswerWhoseProcessStoppedBeforeItsPublishIsNotReadAgain(t *testing.T)
 			" and the broker holds %d answers; want none sent, one read and the answer in the broker",
 			got-first, reads, rig.storedAnswers(acme.name))
 	}
+	var rows int
+	if err := rig.pool.QueryRow(ctx, `select count(*) from ci_repair_outbox`).Scan(&rows); err != nil {
+		t.Fatal(err)
+	}
+	if rows != 0 {
+		t.Errorf("after the publish %d answers stay in ci_repair_outbox, want none", rows)
+	}
 	if settled := rig.applyStoredAnswer(acme.name); settled != 1 {
 		t.Errorf("the published answer, applied, settled %d receipts, want acme's one", settled)
 	}

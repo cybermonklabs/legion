@@ -214,33 +214,23 @@ func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, inte
 	if a.Status == http.StatusOK && !a.TooLarge && !receiptAnswerMatches(o.Kind, o.ID, o.Attempt, o.Name, o.HeadSHA, a.Body) {
 		return true, fmt.Errorf("unreadable: GitHub answer does not contain the receipted object")
 	}
-	if s.stopBeforePublish != nil && s.stopBeforePublish() {
-		return true, nil
+	owner, repo, _ := strings.Cut(o.Repo, "/")
+	subject := contracts.GithubCIRepairSubject(owner, repo)
+	inputs, err := s.Publisher.Prepare(answer, lanerepair.Fields{Reason: contracts.RepairOverdue, Need: receiptNeed})
+	var ids []string
+	if err == nil {
+		ids, err = s.storeAnswers(ctx, d, claimedTo, subject, inputs)
 	}
-	_, err = s.Publisher.PublishRead(ctx, answer, lanerepair.Fields{Reason: contracts.RepairOverdue, Need: receiptNeed})
-	if err == nil && s.stopAfterStore != nil && s.stopAfterStore() {
+	if err == nil && s.stopBeforePublish != nil && s.stopBeforePublish() {
 		return true, nil
 	}
 	if err == nil {
-		s.endLease(ctx, d, claimedTo)
+		err = s.publishStored(ctx, subject, ids, inputs)
 	}
 	if a.Status != http.StatusOK || a.TooLarge {
 		return true, errors.Join(err, fmt.Errorf("%s: GitHub object HTTP %d", unreadReceiptResult(a.Status, nil), a.Status))
 	}
 	return true, err
-}
-
-// endLease ends the lease of the claim d's read took through boundary through, once the broker has
-// stored the read's answer: claimed_at becomes 'infinity', which no lapse reaches, so the claim
-// stays for as long as its receipts are kept. A claim with no time is one an older release took.
-func (s *RepairStep) endLease(ctx context.Context, d receiptDebt, through int64) {
-	o := d.object
-	end, cancel := context.WithTimeout(context.WithoutCancel(ctx), receiptReleaseTimeout)
-	defer cancel()
-	if err := s.endClaimLease(end, o, d.epoch, through); err != nil {
-		s.log().Warn("dispatch ci loss recovery: a handled read's claim keeps its lease and is read again once it lapses",
-			"kind", o.Kind, "repo", o.Repo, "object_id", o.ID, "error", err)
-	}
 }
 
 func (s *RepairStep) endClaimLease(ctx context.Context, o lanerepair.Object, epoch, through int64) error {
