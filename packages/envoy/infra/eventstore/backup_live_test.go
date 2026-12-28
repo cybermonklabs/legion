@@ -87,16 +87,26 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 	for id := 1; id <= eventstore.KeeperReplicas; id++ {
 		startKeeper(t, binary, filepath.Join(stores, eventstoretest.KeeperDir(id)), id)
 	}
-	// The production wait has two minutes from the Keepers' start, as at main.
+	// The production wait starts with the Keepers and has two minutes, as at main, while the
+	// independent source starts beside it.
 	quorumCtx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
+	type waited struct {
+		out []byte
+		err error
+	}
+	keeperWaited := make(chan waited, 1)
+	go func() {
+		keeperWait := eventstore.KeeperWaitCommand(eventstoretest.KeeperHosts)
+		out, err := exec.CommandContext(quorumCtx, keeperWait[0], keeperWait[1:]...).CombinedOutput()
+		keeperWaited <- waited{out, err}
+	}()
 	source := launchServer(t, binary, filepath.Join(stores, eventstoretest.SourceDir), onStores(eventstoretest.SourceFiles(backup, backupUsers)))
 	source.ready(t)
 	source.exec(t, "default", "", eventstoretest.CreateDatabase)
 	caughtUp(t, source)
-	keeperWait := eventstore.KeeperWaitCommand(eventstoretest.KeeperHosts)
-	out, err := exec.CommandContext(quorumCtx, keeperWait[0], keeperWait[1:]...).CombinedOutput()
-	require.NoError(t, err, "a member of the ensemble joins its quorum: %s", out)
+	keeperWait := <-keeperWaited
+	require.NoError(t, keeperWait.err, "a member of the ensemble joins its quorum: %s", keeperWait.out)
 	// The store's wait takes the answer of any Keeper at the addresses; each must also be the Keeper
 	// this test started there, not one of another run.
 	testwait.Until(t, "each Keeper address to answer as the Keeper this test started there", func() (struct{}, bool) {
@@ -143,7 +153,7 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 			require.Equal(t, rows, whole[table][id], "the source holds whole snapshot %s of %s, which its build stored", id, table)
 		}
 	}
-	require.Equal(t, slices.Sorted(maps.Keys(built.Snapshots)), slices.Sorted(maps.Keys(whole)), "the build stored a first snapshot in each table of snapshots")
+	require.Equal(t, slices.Sorted(maps.Keys(built.Snapshots)), slices.Sorted(maps.Keys(whole)), "the build recorded whole snapshots of each table of snapshots, and of no other table")
 	snapshots := source.snapshots(t)
 	want := source.counts(t)
 	maps.Copy(want, source.snapshotRows(t, snapshots))
