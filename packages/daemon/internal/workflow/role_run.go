@@ -1,12 +1,9 @@
 package workflow
 
 import (
-	"slices"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 func StopActs(id int64, stop record.SuperviseRequest, lastStart int64, root *record.Issue) bool {
@@ -36,21 +33,6 @@ func lastStartRow(run record.RoleRun) int64 {
 		return 0
 	}
 	return run.Claim.LastStartRow
-}
-
-func StartFor(run record.RoleRun, root record.Issue, generation uint64, current phase.Phase) bool {
-	if stopHolds(run) {
-		return false
-	}
-	stop := ActingStop(run, root)
-	if queuedStartActs(run, stop, current) {
-		return false
-	}
-	held := run.Claim
-	if stop != 0 || held == nil || held.Tree != root.Key {
-		return true
-	}
-	return !slices.Contains(supervise.LiveStates(), held.State)
 }
 
 func queuedStartActs(run record.RoleRun, stop int64, current phase.Phase) bool {
