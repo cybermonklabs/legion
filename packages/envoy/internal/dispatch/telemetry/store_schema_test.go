@@ -230,14 +230,8 @@ func TestTheMigrationsApplyBeforeTheCIStreamExists(t *testing.T) {
 // of rows would miss a version applied twice.
 func TestTwoRunnersApplyEachVersionOnceUnderTheKey(t *testing.T) {
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())
-	var key sync.Mutex
-	held := func(ctx context.Context, fn func(context.Context) error) error {
-		key.Lock()
-		defer key.Unlock()
-		return fn(ctx)
-	}
 	since := store.Query(t, telemetrytest.Admin, "SELECT now64(6)")
-	versions := runTwo(t, store.Client(telemetrytest.Schema), held)
+	versions := runTwo(t, store.Client(telemetrytest.Schema))
 	if inserts := versionInserts(t, store, since); inserts != versions {
 		t.Errorf("two runners under the key made %d inserts of a version for %d versions, want one each", inserts, versions)
 	}
@@ -263,16 +257,22 @@ func versionInserts(t *testing.T, store *telemetrytest.Store, since string) int 
 	return count(t, store, "SELECT count() FROM system.query_log WHERE type = 'QueryFinish' AND query_kind = 'Insert' AND has(tables, 'events.legion_schema_versions') AND event_time_microseconds >= toDateTime64('"+since+"', 6)")
 }
 
-// runTwo runs two runners at once with lock and answers how many versions the set holds, failing
-// t on either runner's error.
-func runTwo(t *testing.T, client *telemetry.Client, lock telemetry.Lock) int {
+// runTwo runs two runners at once, each under the one key, and answers how many versions the set
+// holds, failing t on either runner's error.
+func runTwo(t *testing.T, client *telemetry.Client) int {
 	t.Helper()
+	var key sync.Mutex
+	held := func(ctx context.Context, fn func(context.Context) error) error {
+		key.Lock()
+		defer key.Unlock()
+		return fn(ctx)
+	}
 	var wait sync.WaitGroup
 	results := make([][]int, 2)
 	errs := make([]error, 2)
 	for runner := range 2 {
 		wait.Go(func() {
-			results[runner], errs[runner] = telemetry.Migrate(t.Context(), client, lock)
+			results[runner], errs[runner] = telemetry.Migrate(t.Context(), client, held)
 		})
 	}
 	wait.Wait()

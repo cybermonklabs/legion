@@ -1,8 +1,9 @@
 kind: Fixed
 body: |-
   The test that two migration runners apply each ClickHouse migration once no longer fails by chance
-  with ClickHouse error 517. Its second half let two runners collide on purpose, with no lock, and
-  checked no product code. It is gone.
+  with ClickHouse error 517. Its second half, which let two runners collide with no lock, is gone. The
+  test of the newest migrations now sends each of their files twice, so it still fails on a file that
+  cannot run again after one of its statements failed.
 time: 2026-12-28T04:59:00Z
 custom:
   Issue: INFRA-9932
