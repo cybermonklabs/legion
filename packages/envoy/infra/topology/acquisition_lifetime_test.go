@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"fmt"
 	"io"
+	"runtime"
 	"testing"
 	"time"
 
@@ -33,6 +34,14 @@ func (l *heldRefusalLog) Write(p []byte) (int, error) {
 	return l.Buffer.Write(p)
 }
 
+func startClusterInMemory(t *testing.T, config string) *testnats.Cluster {
+	t.Helper()
+	if runtime.GOOS == "linux" {
+		t.Setenv("TEST_TMPDIR", "/dev/shm")
+	}
+	return testnats.StartClusterConfig(t, 3, config)
+}
+
 func TestTopologyRefusedRequestReturnsDuringOtherServerReconnect(t *testing.T) {
 	const refusedSubject = "$JS.API.STREAM.INFO.ENVOY_MEASURE"
 	token := rand.Text()
@@ -44,7 +53,7 @@ func TestTopologyRefusedRequestReturnsDuringOtherServerReconnect(t *testing.T) {
 }
 no_auth_user: "admin"
 `, rand.Text(), token, refusedSubject)
-	cluster := testnats.StartClusterConfig(t, 3, config)
+	cluster := startClusterInMemory(t, config)
 	first := testnats.StartProxy(t, cluster.Servers[0].URL())
 	second := testnats.StartHandshakeHold(t, cluster.Servers[0].URL())
 	second.Hold()

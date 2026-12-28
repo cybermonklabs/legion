@@ -49,7 +49,7 @@ func TestTopologyTerminalCloseClassifiesQueuedPermissionsBeforeGrantDecision(t *
 }
 no_auth_user: "admin"
 `, rand.Text(), token, gateSubject, refusedSubject)
-			cluster := testnats.StartClusterConfig(t, 3, config)
+			cluster := startClusterInMemory(t, config)
 			first := testnats.StartProxy(t, cluster.Servers[0].URL())
 			ctx, cancel := context.WithCancel(testwait.Context(t))
 			defer cancel()
