@@ -4,9 +4,11 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -47,9 +49,10 @@ var decodeCapRefusals = map[string][]tourRefusal{
 	},
 }
 
-//nolint:paralleltest // each step's document holds about a million CRDT items, in its room and in the write's fork.
+const decodeCapGroups = 2
+
+//nolint:paralleltest // its rows run in decodeCapGroups groups beside each other, and each row's document holds about a million CRDT items, in its room and in the write's fork.
 func TestAV2WritePastTheDecodeCapAnswersTheRefusalItsRowDeclares(t *testing.T) {
-	tour := newRouteTour(t)
 	contract := newTourContract(t)
 	first := map[string]tourStep{}
 	for _, step := range tourSteps() {
@@ -57,9 +60,20 @@ func TestAV2WritePastTheDecodeCapAnswersTheRefusalItsRowDeclares(t *testing.T) {
 			first[step.route()] = step
 		}
 	}
-	tour.walkRefusals(t, "decodeCapRefusals", decodeCapRefusals, first, tour.stepRoute, func(t *testing.T, tour *routeTour, route apiRoute, request tourRequest, refusal tourRefusal) {
-		contract.holdRefusalAnswer(t, route, sendHeld(t, tour, route, request), refusal.Code)
-	})
+	walked := slices.Sorted(maps.Keys(decodeCapRefusals))
+	for group := range decodeCapGroups {
+		t.Run(fmt.Sprintf("group %d of %d", group+1, decodeCapGroups), func(t *testing.T) {
+			t.Parallel()
+			tour := newRouteTour(t)
+			walk := map[string][]tourRefusal{}
+			for index := group; index < len(walked); index += decodeCapGroups {
+				walk[walked[index]] = decodeCapRefusals[walked[index]]
+			}
+			tour.walkRefusals(t, "decodeCapRefusals", walk, first, tour.stepRoute, func(t *testing.T, tour *routeTour, route apiRoute, request tourRequest, refusal tourRefusal) {
+				contract.holdRefusalAnswer(t, route, sendHeld(t, tour, route, request), refusal.Code)
+			})
+		})
+	}
 }
 
 const (
