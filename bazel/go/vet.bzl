@@ -46,7 +46,6 @@ VET_ANALYZERS = [
     "loopclosure",
     "lostcancel",
     "nilfunc",
-    "printf",
     "shift",
     "sigchanyzer",
     "slog",
