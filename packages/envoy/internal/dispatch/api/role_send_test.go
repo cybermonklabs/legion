@@ -563,8 +563,8 @@ func TestAListenersReceiptTimeoutIsKeptForARolesPost(t *testing.T) {
 	}{
 		{"the last answer is a refusal", func(_ *testing.T, _ *store.Store, refuses *atomic.Bool, _ string) { refuses.Store(true) }},
 		{"the limit ends it", func(t *testing.T, database *store.Store, _ *atomic.Bool, post string) {
-			if _, err := database.Pool.Exec(t.Context(), `update delivery_intents set created_at = now() - interval '25 hours' where post_id = $1`, post); err != nil {
-				t.Fatalf("put the post's commit back: %v", err)
+			if _, err := database.Pool.Exec(t.Context(), `update delivery_intents set first_tried_at = now() - interval '73 hours' where post_id = $1`, post); err != nil {
+				t.Fatalf("put the post's first try back: %v", err)
 			}
 		}},
 	} {

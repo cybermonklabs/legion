@@ -42,6 +42,7 @@ func throughRoleService(event model.Event, role string, forward *roleForward) *r
 
 func (f *roleForward) sendThroughRoleService(ctx context.Context, deps Deps, item contracts.Envelope) <-chan error {
 	send := f.service
+	send.answered.Store(nil)
 	item.MentionDedupeKeys = f.settledKeys
 	publicationID := item.DedupeKey
 	if f.keepAttempt > 1 {
@@ -139,30 +140,38 @@ func endedForGood(err error) (rolesend.Answer, bool) {
 	return ended.answer, true
 }
 
-func endRefusedSends(ctx context.Context, deps Deps, holder uuid.UUID, event *batchEvent) {
+// endUntakenSends records the end of each copy for a role that the role service refused, or that ended
+// for its age, with the comment that tells of it.
+func endUntakenSends(ctx context.Context, deps Deps, holder uuid.UUID, event *batchEvent) {
 	for _, send := range event.sends {
 		var ended roleSendEnded
-		if send.state != refused || !errors.As(send.err, &ended) {
+		if send.state != refused || !errors.As(send.err, &ended) && !errors.Is(send.err, errPastRoleLimit) {
 			continue
 		}
-		if err := deps.lanes.statement(func() error { return endRefusedSend(ctx, deps, holder, event.event, send.dest, ended) }); err != nil {
-			send.state, send.err = failed, fmt.Errorf("record that the role service refused the copy (%w): %w", ended, err)
+		if err := deps.lanes.statement(func() error { return endUntakenSend(ctx, deps, holder, event.event, send.dest, send.err) }); err != nil {
+			send.state, send.err = failed, fmt.Errorf("record the end of the role's copy (%w): %w", send.err, err)
 		}
 	}
 }
 
-func endRefusedSend(ctx context.Context, deps Deps, holder uuid.UUID, event model.Event, dest destination, ended roleSendEnded) error {
+func endUntakenSend(ctx context.Context, deps Deps, holder uuid.UUID, event model.Event, dest destination, end error) error {
 	return inHolderTransaction(ctx, deps, holder, func(tx pgx.Tx) (holderWrite, error) {
-		commit, err := deps.QueueUndelivered(ctx, tx, rolesend.End{
-			Role: dest.role, Known: rolesend.TellAnswer("", ended.answer), EventID: event.ID,
-		})
+		first, doubt, reason, err := readRoleTries(ctx, tx, event.ID, dest.role)
+		if err != nil {
+			return holderWrite{}, fmt.Errorf("read the tries of the role's copy: %w", err)
+		}
+		known := rolesend.TellCopyPastLimit(doubt, reason)
+		if ended, ok := errors.AsType[roleSendEnded](end); ok {
+			known = rolesend.TellCopyAnswer(doubt, ended.answer)
+		}
+		commit, err := deps.QueueUndelivered(ctx, tx, rolesend.End{Role: dest.role, Known: known, EventID: event.ID, FirstTried: first})
 		if err != nil {
 			return holderWrite{}, err
 		}
 		_, err = tx.Exec(ctx, `
 			update events set refused_destinations = coalesce(refused_destinations, '{}'::jsonb) || jsonb_build_object($2::text, $3::text)
 			where id = $1
-		`, event.ID, dest.subject, ended.Error())
+		`, event.ID, dest.subject, end.Error())
 		return holderWrite{commitComment: commit}, err
 	})
 }

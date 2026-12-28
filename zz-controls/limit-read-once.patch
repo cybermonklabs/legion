@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/outbox/role_tries.go
++++ b/packages/envoy/internal/dispatch/outbox/role_tries.go
+@@ -99,7 +99,7 @@
+ // pastRoleLimit is whether a copy first tried triedFor seconds ago when it was read, on the database's
+ // clock, has reached its limit now that since has passed.
+ func pastRoleLimit(triedFor float64, since time.Duration) bool {
+-	return time.Duration(triedFor*float64(time.Second))+since >= model.RoleEventMaxTryAge
++	return time.Duration(triedFor*float64(time.Second))+0*since >= model.RoleEventMaxTryAge
+ }
+ 
+ func (e *batchEvent) pastRoleLimit(role string, now time.Time) bool {

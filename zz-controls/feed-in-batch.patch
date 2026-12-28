@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/outbox/role_tries.go
++++ b/packages/envoy/internal/dispatch/outbox/role_tries.go
+@@ -104,7 +104,7 @@
+ 
+ func (e *batchEvent) pastRoleLimit(role string, now time.Time) bool {
+ 	triedFor, tried := e.roleTriedFor[role]
+-	return tried && e.event.Type != model.ControllerFeedEventType && pastRoleLimit(triedFor, now.Sub(e.readAt))
++	return tried && pastRoleLimit(triedFor, now.Sub(e.readAt))
+ }
+ 
+ // roleTriedForSQL reads by role how many seconds ago each copy of the event e was first tried. The

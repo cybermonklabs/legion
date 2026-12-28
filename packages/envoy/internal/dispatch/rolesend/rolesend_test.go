@@ -150,6 +150,17 @@ func TestARoleSendsDecisionFollowsItsAnswer(t *testing.T) {
 			rolesend.Account{Failure: expiredNotice, Arrival: rolesend.NotDelivered, Why: expiredNotice}},
 		{"an expiry notice with an unconfirmed forward", rolesend.TellExpiry(true),
 			rolesend.Account{Failure: forward, Arrival: rolesend.MayHaveArrived, Why: "Envoy did not confirm it, so it may have arrived"}},
+		{"an event's copy past its limit", rolesend.TellCopyPastLimit(false, "forbidden_caller"),
+			rolesend.Account{Arrival: rolesend.NotDelivered, Why: "Envoy did not let Dispatch send to this role (`forbidden_caller`)"}},
+		{"an event's copy past its limit, with no reason", rolesend.TellCopyPastLimit(false, ""),
+			rolesend.Account{Arrival: rolesend.NotDelivered, Why: "no session took it within 72 hours of its first try (`hold_expired`)"}},
+		{"an event's copy past its limit, with a doubt", rolesend.TellCopyPastLimit(true, "forbidden_caller"),
+			rolesend.Account{Arrival: rolesend.MayHaveArrived, Why: "Envoy did not confirm whether a copy arrived (`maybe_stored`)"}},
+		{"an event's copy refused after a doubt", rolesend.TellCopyAnswer(true, rolesend.Answer{Outcome: rolesend.Refused, Reason: "key_taken"}),
+			rolesend.Account{Arrival: rolesend.MayHaveArrived,
+				Why: "Envoy already holds another message under its id (`key_taken`), and Envoy did not confirm whether a copy arrived"}},
+		{"an event's copy that Envoy ended after a doubt", rolesend.TellCopyAnswer(true, rolesend.Answer{Outcome: rolesend.EndedByEnvoy, Reason: "recipient_refused"}),
+			rolesend.TellAnswer("", rolesend.Answer{Outcome: rolesend.EndedByEnvoy, Reason: "recipient_refused"})},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
