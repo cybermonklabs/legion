@@ -5,9 +5,11 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -181,14 +183,16 @@ func TestAStandingHandoverRecordReplacesAMarkedOne(t *testing.T) {
 		name      string
 		held      TakeoverRecord
 		moves     int
+		lost      bool
 		err       error
 		claimedAt int64
 	}{
-		{"a marked record", marked, 0, nil, 2},
-		{"a marked record that ended", ended, 0, nil, 2},
-		{"a marked record that a pass writes again in between", marked, 1, nil, 2},
-		{"a marked record that passes write again each time", marked, standingRecordAttempts, ErrTakeoverRecordMoved, 1},
-		{"another claim's record", record(1), 0, nil, 1},
+		{"a marked record", marked, 0, false, nil, 2},
+		{"a marked record that ended", ended, 0, false, nil, 2},
+		{"a marked record, the first write without an answer", marked, 0, true, nil, 2},
+		{"a marked record that a pass writes again in between", marked, 1, false, nil, 2},
+		{"a marked record that passes write again each time", marked, standingRecordAttempts, false, ErrTakeoverRecordMoved, 1},
+		{"another claim's record", record(1), 0, false, nil, 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -213,12 +217,24 @@ func TestAStandingHandoverRecordReplacesAMarkedOne(t *testing.T) {
 				_, err = direct.WriteTakeoverRecordAt(ctx, StoredTakeoverRecord{Subject: subject, Sequence: held.Sequence}, row.held)
 				return data, err
 			})
-			client, err := ConnectOwningStream([]string{relay.URL()}, WithReplicas(1))
+			if row.lost {
+				relay = testnats.StartUnansweredRelayOn(t, uri, subject)
+				relay.Arm(1)
+			}
+			acks := clocktest.New(time.Now())
+			client, err := ConnectOwningStream([]string{relay.URL()}, WithReplicas(1), WithPublishAcknowledgementClock(acks))
 			if err != nil {
 				t.Fatalf("connect through the relay: %v", err)
 			}
 			t.Cleanup(client.Close)
-			if err := client.WriteStandingHandoverRecord(ctx, subject, record(2)); !errors.Is(err, row.err) || (err == nil) != (row.err == nil) {
+			answered := make(chan error, 1)
+			go func() { answered <- client.WriteStandingHandoverRecord(ctx, subject, record(2)) }()
+			if row.lost {
+				acks.AwaitArmed(t, "the wait for the first write's answer", 1)
+				testwait.Eventually(t, "the relay to drop the first write", func() bool { return relay.Sent() == 1 })
+				acks.Advance(publishAcknowledgementTimeout)
+			}
+			if err := testwait.Receive(t, "the standing claim's write to return", answered); !errors.Is(err, row.err) || (err == nil) != (row.err == nil) {
 				t.Fatalf("write the standing claim's record: %v, want %v", err, row.err)
 			}
 			records, err := direct.TakeoverRecords(ctx, role)

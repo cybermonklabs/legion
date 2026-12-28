@@ -174,7 +174,7 @@ func (c *Client) writeFirstHandoverRecord(ctx context.Context, subject string, r
 	}
 	if errors.Is(err, ErrUnacknowledged) {
 		if _, readErr := c.LastStoredMessage(ctx, subject); readErr == nil {
-			return false, nil
+			return true, nil
 		}
 	}
 	return false, fmt.Errorf("bus: write the handover record %s: %w", subject, err)

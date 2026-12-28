@@ -1,9 +1,9 @@
 kind: Fixed
 body: |-
-  A claim of a role whose `previous_session_id` names a session of a private project that the caller's token
+  A claim of a role that names in `previous_session_id` a session of a private project that the caller's token
   does not name is answered as one that names a session with no known-session record: the handover is pending,
-  and the claimant gets the same notice. No message of the named session is handed over, whatever either
-  session registers as later.
+  the claimant gets the same notice, and no message of that session is handed over. A claim of the principal
+  that the session registered as still hands its messages over.
 time: 2026-12-28T16:50:00Z
 custom:
   Issue: INFRA-7328

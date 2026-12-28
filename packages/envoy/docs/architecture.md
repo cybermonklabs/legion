@@ -2372,8 +2372,11 @@ session's record says, or whose session the listener holds an entry of and no re
 one for a session with no record, and its handover record carries a mark
 (`bus.TakeoverRecord.NotShown`, `passNotShown`). Its passes send the pending message, copy
 nothing whatever the two sessions register as later, and neither log nor count a held handover. A
-later claim whose handover stands replaces a marked record. A listener of an earlier build reads no
-mark, drops it when its pass writes the record again, and copies nothing while the principals differ. A pending pass sends the claimant one
+later claim whose handover stands reads the record that its subject already holds and replaces a
+marked one (`bus.Client.WriteStandingHandoverRecord`); where that read fails, or passes write the
+record again each time, it is answered `503` as for a record that did not store. A listener of an
+earlier build reads no mark, drops it when its pass writes the record again, and copies nothing while
+the principals differ. A pending pass sends the claimant one
 message from Envoy on its own agent subject under one dedupe key for each pair of sessions, so the
 stream keeps one copy for its duplicate window (`handoverPendingNotice`), saying the handover is
 pending, that the messages wait until both records name one principal, and when the handover
@@ -2394,7 +2397,8 @@ stands, writes no handover record, is answered `200` with a warning that no mess
 session is handed over, and is logged at INFO with the role and both sessions; the replaced
 session's consumer keeps its messages for that session. A refused or pending claim that took the
 role from the session it names still moves that role's own unread messages to the role's holder,
-as every takeover does, since they were sent to the role, and its warning says so. What
+as every takeover does, since they were sent to the role, and its warning says so, but for a
+replaced session that the private rule hides from the caller. What
 the listener could not read is no refusal: a known-session leader that did not answer, and a
 claimant whose own registration is not recorded with its principal yet, answer the
 claim `503` with `Retry-After: 1`, the claim standing, and the client's next claim judges it
