@@ -167,8 +167,17 @@ func TestTheRolesHoldWhatTheMigrationGives(t *testing.T) {
 	if err := system.Pool.QueryRow(ctx, `select coalesce(array_agg(c.relname::text order by c.relname), '{}') from pg_catalog.pg_class c where c.relnamespace = 'public'::regnamespace and not exists (select from pg_catalog.pg_depend d where d.classid = 'pg_catalog.pg_class'::regclass and d.objid = c.oid and d.deptype = 'e') and case when c.relkind in ('r', 'p', 'v') then not (has_table_privilege($1, c.oid, 'SELECT') and has_table_privilege($1, c.oid, 'INSERT') and has_table_privilege($1, c.oid, 'UPDATE') and has_table_privilege($1, c.oid, 'DELETE')) when c.relkind = 'S' then not has_sequence_privilege($1, c.oid, 'USAGE') else false end`, RequestRole).Scan(&without); err != nil {
 		t.Fatal(err)
 	}
-	if len(without) > 0 {
-		t.Fatalf("request role lacks table or sequence privileges: %v", without)
+	closed := []string{"pull_request_item_claim_marks", "pull_request_item_heads", "pull_request_items"}
+	if !slices.Equal(without, closed) {
+		t.Fatalf("request role lacks a table or sequence privilege on %v, want %v, which only functions of the owner reach", without, closed)
+	}
+	var opened []string
+	if err := system.Pool.QueryRow(ctx, `select coalesce(array_agg(name order by name), '{}') from unnest($2::text[]) name
+		where has_table_privilege($1, 'public.' || name, 'SELECT, INSERT, UPDATE, DELETE')`, RequestRole, closed).Scan(&opened); err != nil {
+		t.Fatal(err)
+	}
+	if len(opened) > 0 {
+		t.Fatalf("request role holds a privilege on %v, want none", opened)
 	}
 	var creates bool
 	if err := system.Pool.QueryRow(ctx, `select has_schema_privilege($1, 'public', 'CREATE') or has_schema_privilege($2, 'public', 'CREATE')`, RequestRole, LimitedReaderRole).Scan(&creates); err != nil {

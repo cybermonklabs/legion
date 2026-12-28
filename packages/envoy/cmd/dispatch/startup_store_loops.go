@@ -40,6 +40,7 @@ func (startup *startupState) startStoreLoops() {
 			},
 		}).Run(poolguard.WithTransactionTracking(ctx))
 	})
+	runner.startJob(jobItemClaimMarks, func() { api.RunItemClaimMarks(ctx, database, wakes.itemClaimMarks) })
 	runner.startJob(jobMeaningVectorsFill, func() {
 		api.RunMeaningVectorsFill(ctx, database, leases.jobs[jobMeaningVectorsFill], boot.MeaningVectorsFillPacing, boot.LeaseInterval)
 	})

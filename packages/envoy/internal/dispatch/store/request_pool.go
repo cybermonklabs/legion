@@ -16,8 +16,9 @@ import (
 )
 
 type requestPart struct {
-	system *Pool
-	form   settingsForm
+	system     *Pool
+	form       settingsForm
+	itemClaims bool
 }
 
 // OpenRequestPool opens a pool whose connections run as RequestRole and whose SQL requires a viewer.
@@ -59,6 +60,7 @@ func openRequestPool(ctx context.Context, system *Pool, form settingsForm, size 
 	config.MaxConns = size
 	config.MinConns = min(config.MinConns, size)
 	config.MinIdleConns = min(config.MinIdleConns, size)
+	notesItemClaimMarks(config.ConnConfig)
 	pgdsn.SetRuntimeParam(config.ConnConfig.RuntimeParams, "standard_conforming_strings", "on")
 	if form == asRequestRole {
 		pgdsn.SetRuntimeParam(config.ConnConfig.RuntimeParams, "role", RequestRole)
@@ -83,9 +85,14 @@ func openRequestPool(ctx context.Context, system *Pool, form settingsForm, size 
 			return nil, err
 		}
 	}
+	itemClaims, err := itemClaimMarksInstalled(ctx, system)
+	if err != nil {
+		opened.Close()
+		return nil, err
+	}
 	request := (&Pool{
 		pool: opened, roles: system.roles, poolSizes: system.poolSizes, baseAppName: system.baseAppName,
-		request: &requestPart{system: system, form: form},
+		request: &requestPart{system: system, form: form, itemClaims: itemClaims},
 	}).under(system.decorators)
 	if err := system.adopt(request); err != nil {
 		opened.Close()
@@ -215,7 +222,12 @@ func beginOn(ctx context.Context, pool *pgxpool.Pool, options pgx.TxOptions, set
 	if settings != nil {
 		options.BeginQuery = settings.beginQuery(options)
 	}
-	return pool.BeginTx(ctx, options)
+	tx, err := pool.BeginTx(ctx, options)
+	if err != nil {
+		return nil, err
+	}
+	takeItemClaimWriter(tx.Conn())
+	return tx, nil
 }
 
 // CallersStatements excludes SQL that the store adds for viewer installation and owner-role switching.
@@ -235,8 +247,7 @@ func (p *Pool) sendViewed(ctx context.Context, settings *viewerSettings, queued 
 	if observe != nil {
 		added = append(added, &pgx.QueuedQuery{SQL: requestViewerStateSQL})
 	}
-	batch := &pgx.Batch{QueuedQueries: append(added, queued...)}
-	results := p.pool.SendBatch(ctx, batch)
+	results := p.sendBatchThenSettle(ctx, &pgx.Batch{QueuedQueries: append(added, queued...)})
 	if _, err := results.Exec(); err != nil {
 		_ = results.Close()
 		return nil, err
@@ -271,7 +282,22 @@ func (p *Pool) startViewed(ctx context.Context, settings *viewerSettings, sql st
 	if err != nil {
 		return nil, nil, err
 	}
-	return txStatement{ctx: ctx, tx: tx, sql: sql, args: args}, func(failed error) error { return endStatement(ctx, tx, failed) }, nil
+	commit := p.itemClaimCommit()
+	return txStatement{ctx: ctx, tx: tx, sql: sql, args: args}, func(failed error) error {
+		if failed != nil {
+			return endStatement(ctx, tx, failed)
+		}
+		if commit != nil {
+			commit.capture(tx.Conn())
+		}
+		if err := endStatement(ctx, tx, nil); err != nil {
+			return err
+		}
+		if commit != nil {
+			commit.committed(ctx)
+		}
+		return nil
+	}, nil
 }
 
 func beginStatement(ctx context.Context, pool *pgxpool.Pool, options pgx.TxOptions, settings *viewerSettings, sql string) (pgx.Tx, error) {
