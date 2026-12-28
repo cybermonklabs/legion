@@ -111,7 +111,7 @@ func routeFromPolicy(facts routing.OperationFacts) apiRoute {
 	method, pattern, p, answers := facts.Huma.Method, facts.Huma.Path, facts.Policy, facts.Answers
 	row := routeRow{
 		Method: method, Pattern: pattern, Caller: p.Caller, Sight: p.Sight, VariesOnAsks: p.VariesOnAsks,
-		Versions: p.Versions, OfINFRA979: p.Undecoded, Resource: p.Resource, Kind: p.Kind,
+		Versions: p.Versions, OfINFRA979: !facts.Decoded(), Resource: p.Resource, Kind: p.Kind,
 		Key: p.Key, TimeFields: p.TimeFields, Position: p.Position, CrossProject: p.CrossProject,
 		Query: facts.Query, Body: facts.Body, Refusals: p.Refusals, List: p.List,
 		AdminsReach: p.AdminsReach, AccessAccountsReach: p.AccessAccountsReach, PrivacyStoresReach: p.PrivacyStoresReach,

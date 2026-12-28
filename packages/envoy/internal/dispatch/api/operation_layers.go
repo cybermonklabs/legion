@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"reflect"
+	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -88,6 +89,19 @@ func operationsByName(routes []apiRoute) map[string]apiRoute {
 		}
 	}
 	return operations
+}
+
+// operationDefaultRefusals is defaultRefusals over the module of each operation of composed.
+func operationDefaultRefusals(composed []Route) []string {
+	var refused []string
+	for _, route := range composed {
+		if route.binding != nil {
+			facts := route.binding.Facts()
+			refused = append(refused, defaultRefusals(facts.Module, facts.Defaults)...)
+		}
+	}
+	slices.Sort(refused)
+	return slices.Compact(refused)
 }
 
 // statedPolicyFaults names each operation of composed whose own policy states the approve policy or

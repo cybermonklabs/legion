@@ -6,6 +6,7 @@ import (
 	"io"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -88,10 +89,12 @@ func operationRoute(binding routing.Binding, version apiVersion) (apiRoute, bool
 	facts.Huma = registered
 	route := routeFromPolicy(facts)
 	route.Description = registered.Description
+	route.GoingExempt, route.DecisionBlockExempt = facts.GoingExempt, facts.DecisionBlockExempt
 	route.ref = RouteRef{module: facts.Module, operation: facts.Ref}
 	route.hooks = binding.Hooks()
 	if version == apiV1 {
-		route.Successor = successor{Method: facts.Ref.Method, Pattern: facts.Ref.Path}
+		next, _ := binding.Facts().Registration(int(apiV2))
+		route.Successor = successor{Method: next.Method, Pattern: strings.TrimPrefix(next.Path, versionPrefix(apiV2))}
 	}
 	return route, true
 }
@@ -111,10 +114,12 @@ func composedOperations(composed []Route) []apiRoute {
 }
 
 // StampRoutes gives each route of routes, everything a server with deps serves, what the
-// declarations of the others decide for it (stampRoutes), and answers why it could not.
+// declarations of the others decide for it (stampRoutes). It answers why it could not, and each
+// policy field that an operation or its module's defaults state and may not.
 func StampRoutes(deps Deps, routes []Route) []string {
 	stamped := composedRoutes(routes, nil)
-	faults := stampRoutes(stamped, deps.routeRegistries().sortedDeclarations())
+	faults := slices.Concat(operationDefaultRefusals(routes), statedPolicyFaults(routes),
+		stampRoutes(stamped, deps.routeRegistries().sortedDeclarations()))
 	for index := range routes {
 		routes[index].route = stamped[index]
 	}

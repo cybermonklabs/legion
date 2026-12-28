@@ -11,6 +11,8 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 )
 
 // ComposedRoute is one route of the composed list, with the module of the line that composed it.
@@ -31,15 +33,14 @@ type Composition struct {
 	// is one.
 	Faults []string
 
-	deps    api.Deps
-	modules []Module
-	built   []Built
+	deps  api.Deps
+	built []Built
 }
 
 // MountAPI composes the module list and mounts what it composed on mux: package api's table, whose
 // route indexes and going catalogue read the composed routes, and whose rows that share a /api/v1
-// route's core read that route's class through the composition. It refuses to mount routes the
-// composition cannot serve (Build).
+// route's core read that route's class through the composition, and each module's operations, on
+// Huma. It refuses to mount routes the composition cannot serve (Build).
 func MountAPI(mux api.RouteMux, lifetime context.Context, deps api.Deps) api.Background {
 	return MountModules(modules)(mux, lifetime, deps)
 }
@@ -52,7 +53,8 @@ func MountModules(modules []Module) func(api.RouteMux, context.Context, api.Deps
 }
 
 // Mount mounts the composed routes on mux and answers the server's background work, with each
-// module's loops in it. It panics on a composition that has a fault, naming each.
+// module's loops in it. It panics on a composition that has a fault, naming each, and on an
+// operation that Huma cannot serve behind the server's layers (routing.Compose).
 func (c Composition) Mount(mux api.RouteMux, lifetime context.Context) api.Background {
 	if len(c.Faults) > 0 {
 		panic("app.MountAPI: the composed routes cannot be served: " + strings.Join(c.Faults, "; "))
@@ -65,10 +67,16 @@ func (c Composition) Mount(mux api.RouteMux, lifetime context.Context) api.Backg
 	}
 	deps.Reads = func(name string) api.Read { return reads[name] }
 	background := api.Register(mux, lifetime, deps)
-	for index, line := range c.built {
-		if len(line.Operations) > 0 {
-			panic("app.MountAPI: module " + c.modules[index].Name + " has operations, which its routes would list and nothing would answer")
+	if set := deps.ProcessRoles; set == 0 || set.Has(roles.API) {
+		var operations []routing.Binding
+		for _, line := range c.built {
+			operations = append(operations, line.Operations...)
 		}
+		if err := mountOperations(mux, background, deps.TestHooksEnabled, operations); err != nil {
+			panic("app.MountAPI: an operation cannot be served: " + err.Error())
+		}
+	}
+	for _, line := range c.built {
 		if line.Background != nil {
 			line.Background(&background)
 		}
@@ -83,7 +91,7 @@ func (c Composition) Mount(mux api.RouteMux, lifetime context.Context) api.Backg
 // policy leaves its read class or its write scope undecided, and a /api/v1 declaration whose
 // approve or delegation policy names a /api/v2 route that no module serves.
 func Build(modules []Module, deps api.Deps) Composition {
-	composition := Composition{deps: deps, modules: modules}
+	composition := Composition{deps: deps}
 	for _, module := range modules {
 		composition.built = append(composition.built, module.Build(deps))
 	}
@@ -135,6 +143,9 @@ func Build(modules []Module, deps api.Deps) Composition {
 			compose(module.Name, route)
 		}
 		for _, binding := range composition.built[index].Operations {
+			if binding.Facts().Policy.TestHook && !deps.TestHooksEnabled {
+				continue
+			}
 			for _, route := range api.OperationRoutes(binding) {
 				compose(module.Name, route)
 			}
