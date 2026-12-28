@@ -117,7 +117,7 @@ func (s *server) readPriorityReferences(r *http.Request, rows []displaymodel.Pri
 	err := errNoAdmittedCaller
 	if ok {
 		trees := s.readDisplayTrees(r.Context(), true)
-		if answers, err = s.referenceTargets(r.Context(), actor, actor.Recorded(), distinct, trees); err == nil {
+		if answers, err = s.referenceTargets(r.Context(), actor, actor.Reader(), distinct, trees); err == nil {
 			trees.resolve()
 		}
 	}
