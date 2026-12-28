@@ -344,14 +344,15 @@ The [embedding queue package](https://github.com/cybermonklabs/legion/tree/main/
 
 Coverage reconciliation checks source rows, including writes made with triggers disabled or under `session_replication_role = replica`.
 After such writes, the report can count too many or too few items until the next recount ends.
-Each server starts a recount as soon as it serves and logs completion as `coverage counts recounted`; later writes made with triggers disabled wait for the periodic recount.
+Once search upkeep is active, the report reads its counts, and each server that runs the `worker` role recounts them about once a day, the first time after a random part of a day, and logs `upkeep recounted`.
+Until then the report reads the older counts, which each such server recounts as soon as it serves and then about every ten minutes, and logs `coverage counts recounted`.
 The [embedding queue package](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/internal/dispatch/embedqueue) documents the reconciliation schedule, bounds and diagnostics.
 
 The report's statement runs in a read-only transaction under a `statement_timeout` of 10 s:
 past it the statement does not finish, so its counts are unknown, not zero, and the route answers `503 SEARCH_COVERAGE_TIMEOUT` in words that say so, to be asked again later.
 The bound is the database's own so that it ends the statement while its caller still waits (the coverage probe gives up at 30 s), which then gets that answer rather than a cut connection and a `500`;
 and it holds where the caller's own cancel cannot arrive: pgx answers a caller's context that ends mid-statement by sending Postgres a CancelRequest, which needs a connection of its own, and a saturated server may refuse one.
-Embedding repair logs coverage when the report is available, and a report failure at WARN.
+Embedding repair logs coverage when the report is available, counts that are not filled yet at INFO, and any other report failure at WARN.
 A report failure alone does not repeat completed repair work.
 The [embedding queue package](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/internal/dispatch/embedqueue) defines repair reporting.
 The `backfill-embeddings` subcommand, which did the pass's first job by hand, is gone, with its checkpoint table (0119).
@@ -361,10 +362,11 @@ Each process registers its embedder's identity in `server_processes` (`embedder_
 When no live process carries it, the identity of the earliest-started live process that carries one becomes active (a compare-and-set, logged at INFO with both identities);
 with none, the identity of the process that looks, and with no row yet, the first process to look records its own.
 A process's embedding queue, and so its coverage pass, starts only once the process has registered, so two processes that start at once with different embedders agree on one identity.
-When an embedder is configured, the boot goroutine logs `dispatch: starting embedding queue` immediately before launching the queue.
+In a process that runs `worker`, when an embedder is configured, the boot goroutine logs `dispatch: starting embedding queue` immediately before launching the queue.
 Its order against `dispatch: registered this server process` is therefore observable even if the queue goroutine runs later.
 A process that looked before it registered would be in no live row, so two of them starting at once with different embedders, while no live process carried an identity, would each find its own active and drop the other's vectors.
 Background embedding and identity repair act only for the active embedder identity.
+A process that holds the embedding queue's hold looks at the active identity once a second and ends the hold once its own identity is no longer active, so a live process of the active identity takes the hold and embeds.
 A process with another identity defers that background work, but still embeds search queries with its own identity.
 It finds only vectors of that identity, so it can answer by keyword alone with no degradation for the identity mismatch; missing keyword indexes can still mark it `indexes_building` (`runSearch`).
 Its coverage report also uses its own identity.
