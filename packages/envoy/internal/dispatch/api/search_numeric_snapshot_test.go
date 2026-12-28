@@ -213,17 +213,27 @@ func (w *numericSnapshotWorld) read(t *testing.T, arm numericSnapshotArm, route,
 	return answer
 }
 
-func (w *numericSnapshotWorld) requireBranch(t *testing.T, arm numericSnapshotArm, events []statementTraceEvent) {
-	t.Helper()
-	meaningStarts, keywordStarts := 0, 0
+// statementStarts counts the times a search began sql: its runs, or, at a cut, where asof.Pipeline
+// prepares each statement before it runs, its prepares, since the bound can end a prepare before
+// its run starts.
+func statementStarts(events []statementTraceEvent, sql string) int {
+	prepares, runs := 0, 0
 	for _, event := range events {
-		if !event.ended && event.sql == w.meaning {
-			meaningStarts++
-		}
-		if !event.ended && event.sql == w.keyword {
-			keywordStarts++
+		switch {
+		case event.ended || event.sql != sql:
+		case event.prepare:
+			prepares++
+		default:
+			runs++
 		}
 	}
+	return max(prepares, runs)
+}
+
+
+func (w *numericSnapshotWorld) requireBranch(t *testing.T, arm numericSnapshotArm, events []statementTraceEvent) {
+	t.Helper()
+	meaningStarts, keywordStarts := statementStarts(events, w.meaning), statementStarts(events, w.keyword)
 	wantMeaning, wantKeyword := 1, 0
 	if arm.keywords || arm.embedderError {
 		wantMeaning, wantKeyword = 0, 1
