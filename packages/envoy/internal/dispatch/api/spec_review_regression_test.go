@@ -199,3 +199,71 @@ func TestOldAnnouncementsRemainInTheMarkDecision(t *testing.T) {
 		t.Fatalf("lost the earlier agreement: rows=%d err=%v", n, err)
 	}
 }
+
+func crossingSpecIssues(t *testing.T) (settleRig, settleRig, string) {
+	t.Helper()
+	parent := guardedSpecRig(t)
+	createDuplicateTestProject(t, parent.handler, "CHD")
+	child := parent
+	created := requireCreatedIssue(t, parent.asAlice(http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": "CHD", "parent": parent.issue.Key, "title": "Check an unmarked parent's requirement",
+	}))
+	child.issue.Key = created.Key
+	child.issue.PrimaryArtifactID = ""
+	node := createConversationNode(t, parent, parent.asAlice, requirementFrom(conversationSource(t, parent, true))).Nodes[0]
+	createConversationNode(t, child, child.asAlice, map[string]any{
+		"op": "create", "kind": "check", "under": conversationSource(t, child, true), "text": "Count rows above",
+		"serves": []string{node.Address}, "fields": map[string]any{"negative_control": "Add a row"},
+	})
+	return parent, child, node.Address
+}
+
+func checkCrossingRevision(t *testing.T, parent, child settleRig, before int64, digest, want string) {
+	t.Helper()
+	live := currentSpecification(t, child)
+	ancestor := currentSpecification(t, parent)
+	if len(ancestor.Requirements) != 1 || ancestor.Requirements[0].Text != want ||
+		len(live.Checks) != 1 || len(live.Checks[0].Targets) != 1 || live.Checks[0].Targets[0].Text != want {
+		t.Fatalf("legacy writer did not update both visible answers: %+v %+v", ancestor, live)
+	}
+	saved := takeSpecSnapshot(t, child)
+	if live.Revision <= before || saved.Revision != live.Revision || saved.Digest != digest ||
+		live.Digest != digest || !strings.Contains(string(saved.Payload), want) {
+		t.Fatalf("marked child reused a revision after legacy ancestor write: before=%d live=%d saved=%d, want %q", before, live.Revision, saved.Revision, want)
+	}
+	read := "/api/v2/issues/" + child.issue.Key + "/requirements?revision="
+	for revision, text := range map[int64]string{before: "Retain ten rows after reload", saved.Revision: want} {
+		res := child.asAlice(http.MethodGet, read+strconv.FormatInt(revision, 10), nil)
+		if res.Code != http.StatusOK || !strings.Contains(res.Body.String(), text) {
+			t.Errorf("stored child answer at %d: %d %s", revision, res.Code, res.Body)
+		}
+	}
+}
+
+func TestALegacyAppendToAnUnmarkedParentAdvancesTheMarkedChild(t *testing.T) {
+	t.Parallel()
+	parent, child, address := crossingSpecIssues(t)
+	announceSpecWriter(t, child, "new")
+	addSpecWriter(t, child, "new", true)
+	markAs(t, child, child.asAlice, http.StatusOK, `"requirements_as_nodes":true`)
+	before := takeSpecSnapshot(t, child)
+	id := strings.TrimPrefix(address, "dispatch://requirement/")
+	ctx := t.Context()
+	tx, err := parent.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, oldSpecAppend, id, "Rolled back ancestor edit"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if after := takeSpecSnapshot(t, child); after.Revision != before.Revision || string(after.Payload) != string(before.Payload) {
+		t.Fatal("aborted edit changed the child's snapshot")
+	}
+	const text = "Changed through an unmarked ancestor"
+	seedExec(t, parent.database, "append a legacy value on the unmarked ancestor", oldSpecAppend, id, text)
+	checkCrossingRevision(t, parent, child, before.Revision, before.Digest, text)
+}
