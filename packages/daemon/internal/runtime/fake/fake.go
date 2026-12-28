@@ -559,8 +559,16 @@ func (r *Runtime) launchInto(ctx context.Context, spec runtime.SpawnSpec, loc ru
 	defer r.turn.Unlock()
 	r.mu.Lock()
 	pod, live := r.podNow(loc.Sandbox.PodUID)
-	if !live {
+	switch {
+	case !live:
 		pod = r.buildIn(pod)
+	case r.decided[pod]:
+		// A pod a round or a launch decided to replace stands until the next launch into its
+		// Sandbox, which evicts it and starts in the pod built in its place, asking no round
+		// (the sandbox runtime's launch, relaunch.go's forced replacement of a decided pod).
+		delete(r.decided, pod)
+		r.roundTook[pod] = true
+		pod, live = r.buildIn(pod), false
 	}
 	ends := r.RoundPodEnds
 	r.mu.Unlock()
