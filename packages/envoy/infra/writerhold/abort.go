@@ -180,7 +180,7 @@ func abortReleasedNoJournal(ctx context.Context, records *holdrecord.Client, row
 	if err := records.DeleteCohort(ctx, o.holdID); err != nil {
 		return err
 	}
-	fmt.Fprintf(stdout, "aborted hold %s, whose row reads released (gen %d) and which has no journal: its cohort record is deleted\n", o.holdID, row.Gen)
+	fmt.Fprintf(stdout, "aborted hold %s, whose row reads released (gen %d) and which has no journal: no cohort record of it is left\n", o.holdID, row.Gen)
 	return nil
 }
 

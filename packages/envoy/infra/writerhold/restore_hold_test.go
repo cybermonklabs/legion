@@ -10,30 +10,33 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// `hold restore --hold <id>` of an id with neither a journal nor a cohort record, after a released
-// log entry, which the broker would take under any id, is refused before anything is written: no
-// hold of that id left anything to end, so its id on the row would be a typo's, and the operator
-// would be told to end a hold that is not there. `hold restore` with no --hold then restores the
-// row. The control is a restore that writes the bogus id into the row and prints "hold
-// <id> was lost in prepare: its cohort record is still in the broker's database".
-func TestHoldRestoreOfAnIdNoHoldLeftIsRefused(t *testing.T) {
+// `hold restore --hold <id>` of a mistyped id, one with neither a journal nor a cohort record that
+// the log's latest entry does not name, never writes that id into the row, where it would send the
+// operator to end a hold that is not there. After a released entry, which the broker would take
+// under any id, the row comes back with no hold id and the output says so. After a prepare entry
+// the restore is refused, naming the prepared hold, and writes nothing. The control is a restore
+// that sends the id it was given: the row then carries the mistyped id.
+func TestHoldRestoreOfAMistypedIdKeepsItOffTheRow(t *testing.T) {
 	h := newHeldStack(t)
-	bogus := newHoldID()
+	mistyped := newHoldID()
 	h.deleteRow()
 
-	code, stdout, stderr := h.run(actionRestore, "--hold", bogus, "--reason", "a mistyped hold id")
-	require.Equal(t, 1, code, "restore of an id no hold left: %s%s", stdout, stderr)
-	require.Contains(t, stderr, "no journal and no cohort record")
-	require.Contains(t, stderr, "with no --hold")
-	require.NotContains(t, stdout, "cohort record is still")
-	_, err := h.s.Records.Row(context.Background())
-	require.Error(t, err, "the refused restore wrote a row")
-
-	code, _, stderr = h.run(actionRestore, "--reason", "the row with no hold id")
-	require.Zero(t, code, "restore with no --hold: %s", stderr)
+	code, stdout, stderr := h.run(actionRestore, "--hold", mistyped, "--reason", "a mistyped hold id after a released entry")
+	require.Zero(t, code, "restore of a mistyped id after a released entry: %s", stderr)
+	require.Contains(t, stdout, "no hold of that id is left to end")
+	require.NotContains(t, stdout, "hold abort")
 	row := h.row()
 	require.Equal(t, natsgrant.OperatorPhaseReleased, row.Phase)
 	require.Empty(t, row.HoldID)
+
+	id := h.s.Prepare(t, holdrecord.WorkflowBucketsRestore)
+	h.deleteRow()
+	code, stdout, stderr = h.run(actionRestore, "--hold", mistyped, "--reason", "a mistyped hold id after a prepare entry")
+	require.Equal(t, 1, code, "restore of a mistyped id after a prepare entry: %s%s", stdout, stderr)
+	require.Contains(t, stderr, "a prepare row of hold "+id)
+	require.Contains(t, stderr, "hold restore --hold "+id)
+	_, err := h.s.Records.Row(context.Background())
+	require.Error(t, err, "the refused restore wrote a row")
 }
 
 // After an abort from prepare, which deleted the hold's cohort record and left its journal open, a

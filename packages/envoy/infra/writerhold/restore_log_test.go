@@ -2,6 +2,7 @@ package writerhold
 
 import (
 	"context"
+	"net/http"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -79,22 +80,23 @@ func TestHoldAHoldAbortedFromPrepareIsRestoredReleased(t *testing.T) {
 	require.True(t, h.listenerAdmitted(), "a writer was refused under the restored released row")
 }
 
-// A row lost in prepare before the hold's journal was written (startHold moved the row and the
-// cohort was written, and the journal insert did not land) leaves the hold's cohort and no journal.
-// `hold restore --hold` reads no journal for it, so the hold has not ended, and restores the row
-// released with the hold's id, which the route stores after the prepare entry of that id (another
-// id or none is 409 hold_mismatch). `hold abort` on that row, with no journal to
-// admit it, deletes the cohort alone and writes no entry (holdrecord's ReleasedNoJournalAbort), and
-// the row stays released. The control is a restore and an abort that each read the journal first:
-// the restore fails, so no row comes back, and the abort fails, so the cohort stays for good.
+// A row lost in prepare before the hold's journal was written, since `hold prepare` moved the row
+// and its journal write did not land, leaves neither a journal nor a cohort record of the hold, and
+// `hold restore --hold` still brings it back: the route refuses released with no hold id after the
+// prepare entry, naming the hold, and the restore sends its id. `hold abort` on that row, with no
+// journal to admit it, writes no entry (holdrecord's ReleasedNoJournalAbort), and the row stays
+// released. The control is a restore that refuses an id with neither record: a restore with no
+// --hold is refused too, so no row comes back, and every client but the operator stays refused.
 func TestHoldARowLostInPrepareBeforeItsJournalIsRestoredAndAborted(t *testing.T) {
 	h := newHeldStack(t)
 	ctx := context.Background()
-	id := newHoldID()
-	_, err := h.s.Records.MoveRow(ctx, h.row().Gen, natsgrant.OperatorPhasePrepare, id, "startHold's move; its journal insert did not land")
-	require.NoError(t, err)
-	_, err = h.s.Records.PutRecord(ctx, id, "cohort", "cohort", 0, []byte(`{"boundary":1}`))
-	require.NoError(t, err, "the prepare's cohort record")
+	h.brokerFails(func(req *http.Request, _ []byte) bool {
+		return req.Method == http.MethodPut && req.URL.Path == "/v1/nats-hold/records"
+	})
+	code, _, stderr := h.run(actionPrepare, "--workflow", string(holdrecord.WorkflowBucketsRestore), "--reason", "a prepare whose journal write fails")
+	require.NotZero(t, code, "hold prepare whose journal write failed")
+	id := h.row().HoldID
+	require.Contains(t, stderr, "hold "+id+" is prepared, and its journal was not written")
 	journaled, err := hasJournal(ctx, h.s.Records, id)
 	require.NoError(t, err)
 	require.False(t, journaled, "the hold has a journal")
@@ -105,14 +107,13 @@ func TestHoldARowLostInPrepareBeforeItsJournalIsRestoredAndAborted(t *testing.T)
 	row := h.row()
 	require.Equal(t, natsgrant.OperatorPhaseReleased, row.Phase)
 	require.Equal(t, id, row.HoldID)
+	require.Contains(t, stdout, "it has no journal")
 	require.Contains(t, stdout, "hold abort --hold "+id)
+	require.True(t, h.listenerAdmitted(), "a writer was refused under the restored released row")
 
 	code, stdout, stderr = h.run(actionAbort, "--hold", id, "--reason", "end the hold that never wrote a journal")
-	require.Zero(t, code, "hold abort of the released row with a cohort and no journal: %s", stderr)
+	require.Zero(t, code, "hold abort of the released row with no journal: %s", stderr)
 	require.Contains(t, stdout, "no journal")
-	cohort, err := h.s.Records.Records(ctx, id, "cohort")
-	require.NoError(t, err)
-	require.Empty(t, cohort, "the abort left the hold's cohort record")
 	require.Equal(t, natsgrant.OperatorPhaseReleased, h.row().Phase)
 	journaled, err = hasJournal(ctx, h.s.Records, id)
 	require.NoError(t, err)

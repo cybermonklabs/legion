@@ -396,11 +396,15 @@ decides, not the journal.
   that has not ended (a row lost in `prepare`, before `hold set`'s move, after an abort from
   `prepare`, or before the hold's journal was written), and the output says whether the hold's
   cohort record is still there, and names the next step, `hold abort`; with no hold id for a hold
-  that has ended, or with no `--hold`. An id with neither a journal nor a cohort record is refused
-  before anything is written, since the broker would take it after a `released` entry and no hold
-  of it is left to end: restore with no `--hold`. After a `prepare` entry the broker stores
-  `released` only with that entry's hold id (409 `hold_mismatch` otherwise), and the refusal names
-  the hold the route's 409 names, with the `--hold` that restores it.
+  that has ended, or with no `--hold`. After a `prepare` entry the broker stores `released` only
+  with that entry's hold id (409 `hold_mismatch` otherwise), and the refusal names the hold the
+  route's 409 names, with the `--hold` that restores it.
+- An id with neither a journal nor a cohort record is a hold whose journal was never written
+  (`hold prepare` moved the row, and its journal write did not land) or a mistyped id, and the log
+  tells them apart. `hold restore` sends `released` with no hold id first, and again with the id
+  only when the broker's 409 names it. A mistyped id is refused after a `prepare` entry, naming the
+  prepared hold; after an entry that takes `released` the row comes back with no hold id, and the
+  output says that no hold of that id is left to end.
 - `--bootstrap` writes the first row, and only into an empty log.
 - A restore the broker refuses 409 `clock_skew` (this machine's clock and the broker's differ by
   more than the allowance, or the row would be signed before the latest row the broker accepted)
