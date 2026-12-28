@@ -293,8 +293,6 @@ type Handover struct {
 
 	Seq int64
 
-	// TodoMoveSeq is the move that opened the todo the issue stands at by Seq, proven from its own
-	// event log (TodoPeriodOpenedUpTo), or 0 where the log proves none.
 	TodoMoveSeq int64
 
 	RepositoryRead        *ghbranch.Repository

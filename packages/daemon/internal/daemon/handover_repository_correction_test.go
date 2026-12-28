@@ -93,15 +93,12 @@ func (r *handOverCorrectionRig) complete(shown dispatch.Issue, events []json.Raw
 	return client
 }
 
-// handOverCorrectionLog is the child's Dispatch event log: its creation at todo, then the person's
-// edit that labels it for Legion, at the record's cursor 4.
 func handOverCorrectionLog() []json.RawMessage {
 	return append(createdAtTodoLog(handOverCorrectionChild, handOverCorrectionRoot, 1),
 		issueEvent(handOverCorrectionChild, 4, "issue.updated", dispatch.Actor{Kind: "user", ID: "a-person"},
 			map[string]any{"key": handOverCorrectionChild, "status": "todo", "labels": []string{"legion"}, "changed": []string{"labels"}}))
 }
 
-// written applies the event of the hand-over's own write of todo, which proves the move at its sequence.
 func (r *handOverCorrectionRig) written(seq int64, resolved string) {
 	r.t.Helper()
 	if _, err := intake.ApplyFact(context.Background(), r.pool, "dispatch", "handover-event", intake.DispatchIssue{

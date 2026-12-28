@@ -1755,8 +1755,6 @@ func (r *outbox) consumeHandover(ctx context.Context, row record.OutboxRow, payl
 	return err
 }
 
-// handoverFact is the hand-over the outbox's read of the child shows: the move back to todo the
-// child's own event log proves, and the repository read the prepare step adds.
 func (r *outbox) handoverFact(ctx context.Context, issue string, payload record.StatusWrite, read dispatch.Issue) (intake.Handover, error) {
 	fact := intake.Handover{Issue: issue, Tree: payload.HandOverTree, Generation: payload.HandOverLinger,
 		ResolvedRepo: read.ResolvedRepo, Seq: read.LastSeq}
@@ -1775,11 +1773,6 @@ func (r *outbox) handoverFact(ctx context.Context, issue string, payload record.
 	return fact, nil
 }
 
-// handoverTodoMove proves from the child's own event log the move that opened the todo it stands at
-// by the hand-over's read. A record can hold no move (record.Issue.TodoMoveSeq 0): a child created at
-// todo, a legacy record, or a child first seen by a listing. A stop notice the record has not applied
-// before the read leaves the proof to the issue reconcile, which applies the notice and the move in
-// their order. A log Dispatch does not answer leaves the proof to the issue reconcile too.
 func (r *outbox) handoverTodoMove(ctx context.Context, issue string, read int64) (int64, error) {
 	if read <= 0 {
 		return 0, nil
