@@ -86,6 +86,11 @@ const (
 	ClaimRegistration = "session_registration"
 	// ClaimBindingID is the actor binding that minted the token.
 	ClaimBindingID = "binding_id"
+	// ClaimLegionOwner is the owner of a session whose name a project's Legion daemon holds. It is
+	// a key of its own beside ClaimOwner, an actor's: a reader refuses ClaimOwner without a binding
+	// generation as malformed, and a broker of an earlier release, which ignores a key that it does
+	// not know, would answer 500 for every token that held this owner under that key.
+	ClaimLegionOwner = "legion_owner"
 )
 
 // Claims are a token session's claims: every claim the broker writes into the OAuth library's
@@ -193,6 +198,10 @@ type Claims struct {
 	Registration string `json:"session_registration,omitempty"`
 	// BindingID is the id of the actor binding that minted the token, "" for every other token.
 	BindingID string `json:"binding_id,omitempty"`
+	// LegionOwner is legion-<project token> for a session whose name a project's Legion daemon
+	// holds, as the token's trade read it from that daemon's exchange entry, and "" for every other
+	// (Authority).
+	LegionOwner string `json:"legion_owner,omitempty"`
 }
 
 // Actor is RFC 8693 Section 4.1's act claim: the party acting for the subject of a delegation, as
@@ -313,6 +322,7 @@ func (c Claims) WriteExtra(extra map[string]any) {
 	putString(extra, ClaimPersonSignInID, c.PersonSignInID, false)
 	putString(extra, ClaimRegistration, c.Registration, false)
 	putString(extra, ClaimBindingID, c.BindingID, false)
+	putString(extra, ClaimLegionOwner, c.LegionOwner, false)
 }
 
 // putString sets key to value when value is set or always holds, and deletes it otherwise.
@@ -424,6 +434,7 @@ func ReadClaims(extra map[string]any) (Claims, error) {
 	readString(extra, ClaimPersonSignInID, &c.PersonSignInID, &bad)
 	readString(extra, ClaimRegistration, &c.Registration, &bad)
 	readString(extra, ClaimBindingID, &c.BindingID, &bad)
+	readString(extra, ClaimLegionOwner, &c.LegionOwner, &bad)
 	if len(bad.Claims) > 0 {
 		return c, &bad
 	}

@@ -1,3 +1,4 @@
+import { decodeSignInAuthority, type TokenAnswer } from "@legion/contracts/envoy-native";
 import { holdSecret, holdUrlUserinfo, scrub } from "@legion/contracts/held-secrets";
 import { isHttpUrl, urlForText } from "@legion/contracts/log-text";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
@@ -79,6 +80,15 @@ export interface BrokerToken {
   readonly path: string;
   readonly pathProblem: string;
   readonly listDiffers: string;
+  /** What this token may do. A renewed token brings its own, so take it, and whatever is computed
+   *  from it, from one token. It is null where the answer named none, as an auth service of an earlier
+   *  release does, or one outside the form: such a token serves everything but a send to a role. */
+  readonly authority: TokenAnswer | null;
+}
+
+interface RawAnswer {
+  text: string;
+  body: unknown;
 }
 
 export interface ProxyPlaceholder {
@@ -579,7 +589,7 @@ export class BrokerTokenClient {
       const { endpoint, answered, raw } = await this.#grant(subject, signal, {
         [FORM_REQUESTED_TOKEN_TYPE]: TOKEN_TYPE_PROXY_PLACEHOLDER,
       });
-      return this.#readPlaceholder(endpoint, answered, raw);
+      return this.#readPlaceholder(endpoint, answered, raw.body);
     };
     const once = async (): Promise<ProxyPlaceholder> => {
       this.#gated();
@@ -619,7 +629,7 @@ export class BrokerTokenClient {
     signal: AbortSignal | undefined,
     asked: Readonly<Record<string, string>>,
     progress?: TradeProgress
-  ): Promise<{ endpoint: string; answered: TokenEndpointResponse; raw: unknown }> {
+  ): Promise<{ endpoint: string; answered: TokenEndpointResponse; raw: RawAnswer }> {
     this.#gated();
     holdSecret(subject.token, heldUntil(subject.token));
     const form: Record<string, string> = {
@@ -648,7 +658,7 @@ export class BrokerTokenClient {
         actor.tokenType === SUBJECT_TOKEN_TYPE_GOOGLE ? ACTOR_TOKEN_TYPE_MACHINE : actor.tokenType;
     }
     const endpoint = this.#brokerUrl + TOKEN_PATH;
-    const raw: { body: unknown } = { body: undefined };
+    const raw: RawAnswer = { text: "", body: undefined };
     const config = new Configuration(
       { issuer: this.#brokerUrl, token_endpoint: endpoint },
       EXCHANGE_CLIENT_ID,
@@ -677,14 +687,14 @@ export class BrokerTokenClient {
       }
       throw failed;
     }
-    return { endpoint: urlForText(endpoint, BROKER_URL_SETTING), answered, raw: raw.body };
+    return { endpoint: urlForText(endpoint, BROKER_URL_SETTING), answered, raw };
   }
 
   async #send(
     url: string,
     options: CustomFetchOptions,
     signal: AbortSignal | undefined,
-    raw: { body: unknown },
+    raw: RawAnswer,
     progress: TradeProgress | undefined
   ): Promise<Response> {
     const followed: SendProgress | undefined =
@@ -714,16 +724,20 @@ export class BrokerTokenClient {
       options,
       signal
     );
-    raw.body = await answer
+    raw.text = await answer
       .clone()
-      .json()
-      .catch(() => undefined);
+      .text()
+      .catch(() => "");
+    raw.body = parsed(raw.text);
     return answer;
   }
 
-  #read(endpoint: string, answered: TokenEndpointResponse, raw: unknown): BrokerToken {
+  #read(endpoint: string, answered: TokenEndpointResponse, raw: RawAnswer): BrokerToken {
+    const { body } = raw;
     const written =
-      typeof raw === "object" && raw !== null && "token_type" in raw ? raw.token_type : undefined;
+      typeof body === "object" && body !== null && "token_type" in body
+        ? body.token_type
+        : undefined;
     const tokenType = typeof written === "string" ? written : "";
     if (tokenType.toLowerCase() !== TOKEN_TYPE_DPOP.toLowerCase()) {
       throw new BrokerTradeFailedError(
@@ -791,6 +805,7 @@ export class BrokerTokenClient {
       path: told("envoy_path"),
       pathProblem: told("envoy_path_problem"),
       listDiffers: told("envoy_list_differs"),
+      authority: decodeSignInAuthority(raw.text) ?? null,
     };
   }
 
@@ -868,6 +883,14 @@ export class BrokerTokenClient {
       read[name] = { hosts: hosts as string[] };
     }
     return { placeholder, proxyPassword, proxyUrl, caCertificate, names: read };
+  }
+}
+
+function parsed(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
   }
 }
 

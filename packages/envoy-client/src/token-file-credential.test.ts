@@ -292,9 +292,12 @@ interface FileConnection {
   readonly until: (what: string, done: () => boolean) => Promise<void>;
 }
 
-function onFileConnection(run: (rig: FileConnection) => Promise<void>): () => Promise<void> {
+function onFileConnection(
+  run: (rig: FileConnection) => Promise<void>,
+  guardMs?: number
+): () => Promise<void> {
   return () => {
-    useRowGuard(FILE_REDIAL_GUARD_MS);
+    if (guardMs !== undefined) useRowGuard(guardMs);
     return withTokenFile(async (env, replace) => {
       const redialTimer = natsUtilTimer("delay");
       const credential = sessionNatsCredential(env, "session-one");
@@ -382,7 +385,7 @@ test(
     expect(hub.answered.map((answer) => answer.token)).toEqual([1, 2]);
     expect(warnings).toEqual([expect.stringContaining("CIPHER_TOKEN_FILE")]);
     expect(warnings[0]).not.toContain(env.CIPHER_TOKEN_FILE ?? "");
-  }),
+  }, FILE_REDIAL_GUARD_MS),
   FILE_REDIAL_GUARD_MS
 );
 
@@ -422,8 +425,7 @@ test(
     await until("the keeper's warning of the next token", () => warnings.length > 1);
     expect(credential.listDiffers()).toBe("projects identity");
     expect(warnings[1]).toBe(warnings[0]);
-  }),
-  FILE_REDIAL_GUARD_MS
+  })
 );
 
 test("a first dial refused with a file's token of another list fails naming the parts that differ", () =>

@@ -118,6 +118,7 @@ export class TokenFileClient {
       path,
       pathProblem,
       listDiffers,
+      authority: null,
     };
   }
 }

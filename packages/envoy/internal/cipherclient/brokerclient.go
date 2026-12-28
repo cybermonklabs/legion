@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/redirects"
 	"github.com/sjawhar/envoy/internal/serverwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const (
@@ -74,7 +75,29 @@ type Token struct {
 	Path                string
 	PathProblem         string
 	ListDiffers         string
+	authority           json.RawMessage
 	renewsAt            time.Time
+}
+
+// ErrNoAuthority is that the auth service answered a token without its authority, as one of a release
+// before the member does, so its session cannot compute the subject of a role send.
+var ErrNoAuthority = errors.New("the auth service named no authority for this token")
+
+// Authority is what the token may do, as the answer of its trade stated it. A renewed token brings its
+// own, so a caller takes the authority and whatever it computes from it from one Token. An answer with
+// no authority, or with one outside the form, still gives a token that serves everything else.
+//
+// It reads the members' values and not the one text of native.DecodeTokenAnswer, since a JSON writer
+// may escape a character such as & in an object that stands inside another.
+func (t *Token) Authority() (native.TokenAnswer, error) {
+	if t.authority == nil {
+		return native.TokenAnswer{}, ErrNoAuthority
+	}
+	var authority native.TokenAnswer
+	if err := json.Unmarshal(t.authority, &authority); err != nil {
+		return native.TokenAnswer{}, err
+	}
+	return authority, nil
 }
 
 type ApproveRequest struct {
@@ -687,12 +710,13 @@ type tokenAnswer struct {
 		ExpiresAt       json.RawMessage `json:"expires_at"`
 		VerificationURI string          `json:"verification_uri"`
 	} `json:"approve_request"`
-	Path             string `json:"envoy_path"`
-	PathProblem      string `json:"envoy_path_problem"`
-	ListDiffers      string `json:"envoy_list_differs"`
-	Error            string `json:"error"`
-	ErrorDescription string `json:"error_description"`
-	Code             string `json:"code"`
+	Path             string          `json:"envoy_path"`
+	PathProblem      string          `json:"envoy_path_problem"`
+	ListDiffers      string          `json:"envoy_list_differs"`
+	Authority        json.RawMessage `json:"authority"`
+	Error            string          `json:"error"`
+	ErrorDescription string          `json:"error_description"`
+	Code             string          `json:"code"`
 }
 
 func (c *Client) post(ctx context.Context, form url.Values) (*Token, error) {
@@ -936,6 +960,7 @@ func (c *Client) read(shown string, answer tokenAnswer) (*Token, error) {
 		Path:         answer.Path,
 		PathProblem:  answer.PathProblem,
 		ListDiffers:  answer.ListDiffers,
+		authority:    answer.Authority,
 	}
 	if answer.CredentialExpiresAt != "" {
 		expires, err := time.Parse(time.RFC3339, answer.CredentialExpiresAt)

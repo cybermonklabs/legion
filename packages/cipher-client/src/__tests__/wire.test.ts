@@ -42,6 +42,7 @@ const TOKEN_FIELD_NAMES = {
   path: "envoy_path",
   pathProblem: "envoy_path_problem",
   listDiffers: "envoy_list_differs",
+  authority: "authority",
 } as const satisfies Record<keyof BrokerToken, string>;
 
 interface CorpusToken {
@@ -316,11 +317,12 @@ function tokenAsCorpus(token: BrokerToken): Record<string, unknown> {
       if (value === null) continue;
       read[name] = (value as Date).toISOString().replace(/\.\d{3}Z$/, "Z");
     } else if (
-      (name === "scope" ||
+      ((name === "scope" ||
         name === "envoy_path" ||
         name === "envoy_path_problem" ||
         name === "envoy_list_differs") &&
-      value === ""
+        value === "") ||
+      (name === "authority" && value === null)
     ) {
     } else if (name === "approve_request") {
       const request = token.approveRequest;

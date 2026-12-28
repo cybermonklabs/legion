@@ -820,7 +820,7 @@ describe("a broker-token session's first dials refused by its hub", () => {
         await connection?.close();
         hub.stop();
       }
-    }, 30_000);
+    });
   }
 
   async function roundsRefused(servers: readonly string[], rounds: number) {
