@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -27,6 +28,7 @@ type takeoverWire struct {
 type takeoverReads struct {
 	previous, records, walks, walkBounds, readBacks int
 	consumers, consumerLists, claims, all           int
+	formLists, formReads                            int
 	heads                                           map[string]int
 	nexts                                           []nextRead
 }
@@ -87,16 +89,30 @@ func (w *takeoverWire) countAfter(publishMark func() error) takeoverReads {
 			reads.claims++
 			continue
 		}
-		if msg.Subject != "$JS.API.STREAM.MSG.GET."+bus.Stream {
+		info := msg.Subject == "$JS.API.STREAM.INFO."+bus.Stream && len(msg.Data) != 0
+		if !info && msg.Subject != "$JS.API.STREAM.MSG.GET."+bus.Stream {
 			continue
 		}
 		var read struct {
-			Seq  uint64 `json:"seq"`
-			Next string `json:"next_by_subj"`
-			Last string `json:"last_by_subj"`
+			Seq      uint64 `json:"seq"`
+			Next     string `json:"next_by_subj"`
+			Last     string `json:"last_by_subj"`
+			Subjects string `json:"subjects_filter"`
 		}
 		if err := json.Unmarshal(msg.Data, &read); err != nil {
 			w.t.Fatalf("decode a stored-message read %q: %v", msg.Data, err)
+		}
+		named := read.Next + read.Last + read.Subjects
+		if slices.ContainsFunc(formLanes[:], func(lane string) bool { return named == lane+">" }) {
+			reads.formLists++
+			continue
+		}
+		if slices.ContainsFunc(formLanes[:], func(lane string) bool { return strings.HasPrefix(named, lane) }) {
+			reads.formReads++
+			continue
+		}
+		if info {
+			continue
 		}
 		if read.Next != "" {
 			reads.nexts = append(reads.nexts, nextRead{seq: read.Seq, filter: read.Next})
@@ -302,6 +318,9 @@ func TestASweepPassReadsNoPreviousHolderOfARecordPastItsLife(t *testing.T) {
 		t.Logf("API requests of the pass at %d young records: %+v", records, reads)
 		if reads.previous < 2*records {
 			t.Fatalf("the pass read %d previous holders' subjects, want at least %d: the forward and the end of each", reads.previous, 2*records)
+		}
+		if reads.formLists != len(formLanes) || reads.formReads != 0 {
+			t.Errorf("the pass listed the forms' lanes %d times and read %d forms, want each of the %d lanes listed once and no form read, since none holds a message", reads.formLists, reads.formReads, len(formLanes))
 		}
 		copies := 0
 		for _, role := range names {

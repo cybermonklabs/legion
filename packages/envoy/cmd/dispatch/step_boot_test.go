@@ -507,152 +507,40 @@ func TestAStepOffServerMigratesFillsAndPublishesBeforeItListens(t *testing.T) {
 	})
 }
 
-const taskRunStartsEndedLine = `msg="dispatch: no stored document version owes its task run starts"`
-
-func taskRunStartsOwed(t *testing.T, db *store.Store) bool {
-	t.Helper()
-	owed, err := store.TaskRunStartsOwed(testwait.Context(t), db.Pool)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return owed
-}
-
-func TestAStepOnServerIsReadyAndMigrateEndsWhileTheTaskRunStartsFillIsOwed(t *testing.T) {
+func TestAStepOnServerIsReadyAndMigrateEndsWithTaskRunStartsOwed(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
-	seedReleaseFill(t, db, 1)
 	env := stepEnvironment(t, db)
-	env["DISPATCH_TEST_HOOKS"], env["DISPATCH_TEST_BOOT_REPAIR_RETRY"] = "1", "100ms"
-	ctx := testwait.Context(t)
-	hold, err := db.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = hold.Rollback(context.Background()) }()
-	if _, err := hold.Exec(ctx, `select from task_run_starts_fill for update`); err != nil {
-		t.Fatalf("hold the task run starts fill's position: %v", err)
-	}
-
 	releaseResult(t, env, 0, "", "migrate")
-	if !taskRunStartsOwed(t, db) {
-		t.Fatal("migrate filled the task run starts: the fill is no release pass, and migrate ends with it owed")
-	}
-	p := stepProcess(t, db, env)
-	waitReadyz(t, p)
-	if !taskRunStartsOwed(t, db) {
-		t.Fatal("the task run starts fill ended while its position was held")
-	}
-	if err := hold.Rollback(ctx); err != nil {
-		t.Fatal(err)
-	}
-	p.WaitForOutput(t, taskRunStartsEndedLine)
-	if taskRunStartsOwed(t, db) {
-		t.Error("the serving process logged the fill's end with a version still owed")
-	}
-	if got := migrateRead[string](t, db, `
-		select f.task_run_starts::text from artifact_versions v join artifact_version_forms f on f.version_id = v.id
-		where v.artifact_id = '00000000-0000-0000-0000-000000000001' and v.number = 1`); got != `{}` {
-		t.Errorf("the seeded version holds %s once the background fill ended, want an empty value", got)
-	}
-}
-
-func TestAStepOffServerFillsTaskRunStartsInTheBackground(t *testing.T) {
-	t.Parallel()
-	db := storetest.Open(t)
+	migrateSQL(t, db, `delete from release_pass_receipts where pass <> all($1::text[])`, []string{
+		readiness.PassIssueLastEventFill, readiness.PassVersionCountsFill, readiness.PassDecisionsPhase1, readiness.PassParentStatusRepair,
+	})
 	seedReleaseFill(t, db, 1)
 	const doc = "00000000-0000-0000-0000-000000000001"
 	const task = ":::plan_task{#review steps=\"tester\"}\nReview the draft.\n:::\n"
-	const changed = ":::plan_task{#review steps=\"tester\"}\nReview the revised draft.\n:::\n"
 	migrateSQL(t, db, `update artifact_versions set markdown = $2 where artifact_id = $1 and number = 1`, doc, task)
-	migrateSQL(t, db, `
-		insert into artifact_versions (artifact_id, number, markdown)
-		values ($1, 2, $2), ($1, 3, 'No tasks.'), ($1, 4, $2), ($1, 6, $2)`, doc, changed)
+	migrateSQL(t, db, `insert into artifact_versions (artifact_id, number, markdown) values ($1, 2, $2)`, doc, task)
+	const stored = `
+		select jsonb_object_agg(v.number, f.task_run_starts)::text
+		from artifact_versions v left join artifact_version_forms f on f.version_id = v.id
+		where v.artifact_id = $1`
+	const none = `{"1": null, "2": null}`
 
-	env := stepEnvironment(t, db)
-	delete(env, "DISPATCH_MIGRATE_STEP")
 	p := stepProcess(t, db, env)
-	waitReadyz(t, p)
-	p.WaitForOutput(t, taskRunStartsEndedLine)
-	got := migrateRead[string](t, db, `
-		select jsonb_object_agg(v.number, to_jsonb(f)->'task_run_starts')::text
-		from artifact_versions v left join artifact_version_forms f on f.version_id = v.id
-		where v.artifact_id = $1`, doc)
-	const want = `{"1": {"review": 1}, "2": {"review": 1}, "3": {}, "4": {"review": 4}, "6": {"review": 6}}`
-	if got != want {
-		t.Errorf("step-off Dispatch's background fill stored task run starts %s, want %s", got, want)
+	p.WaitForOutput(t, p.listeningLine())
+	readyz := testwait.Until(t, "/readyz to answer ready or to name a release pass", func() (readyzObservation, bool) {
+		got := readReadyz(t, p.url(""), 2*time.Second)
+		return got, got.Ready || slices.ContainsFunc(got.Missing, func(missing string) bool { return strings.HasPrefix(missing, "pass ") })
+	})
+	if !readyz.Ready {
+		t.Errorf("/readyz with task run starts owed = %+v, want ready", readyz)
 	}
-}
-
-func seedUnreadableTaskVersions(t *testing.T, db *store.Store) (string, string) {
-	t.Helper()
-	seedReleaseFill(t, db, 2)
-	const doc = "00000000-0000-0000-0000-000000000001"
-	const otherDoc = "00000000-0000-0000-0000-000000000002"
-	const task = ":::plan_task{#review steps=\"tester\"}\nReview the draft.\n:::\n"
-	const unreadable = task + "\n:::unknown\nHistorical content.\n:::\n"
-	migrateSQL(t, db, `update artifact_versions set markdown = $2 where artifact_id in ($1, $3)`, doc, task, otherDoc)
-	migrateSQL(t, db, `
-		insert into artifact_versions (artifact_id, number, markdown)
-		values ($1, 2, $2), ($1, 3, $3), ($1, 4, $2), ($1, 5, $3), ($1, 6, $2)`, doc, task, unreadable)
-	migrateSQL(t, db, `
-		insert into artifact_version_forms (version_id, schema_version)
-		select id, 23 from artifact_versions where artifact_id = $1 and number in (3, 5)`, doc)
-	return doc, otherDoc
-}
-
-func TestAStepOffServerFillsPastUnreadableTaskVersions(t *testing.T) {
-	t.Parallel()
-	db := storetest.Open(t)
-	doc, otherDoc := seedUnreadableTaskVersions(t, db)
-	const taskless = "00000000-0000-0000-0000-000000000003"
-	const malformed = ":::unknown\nHistorical content.\n:::\n"
-	const example = "```markdown\n:::plan_task{#example steps=\"tester\"}\nAn example.\n:::\n```\n"
-	migrateSQL(t, db, `update artifact_versions set markdown = $2 where artifact_id = $1 and number = 3`, doc, malformed)
-	migrateSQL(t, db, `
-		insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by)
-		values ($1, 'REL-1', 'REL', 'taskless', 'Taskless', 'doc', false, '{"kind":"session","id":"old"}')`, taskless)
-	migrateSQL(t, db, `
-		insert into artifact_versions (artifact_id, number, markdown)
-		values ($1, 1, $2), ($1, 2, $3)`, taskless, malformed, example)
-
-	env := stepEnvironment(t, db)
-	delete(env, "DISPATCH_MIGRATE_STEP")
-	p := stepProcess(t, db, env)
-	waitReadyz(t, p)
-	p.WaitForOutput(t, taskRunStartsEndedLine)
-
-	got := migrateRead[string](t, db, `
-		select jsonb_object_agg(v.number, f.task_run_starts is not null)::text
-		from artifact_versions v left join artifact_version_forms f on f.version_id = v.id
-		where v.artifact_id = $1`, doc)
-	const want = `{"1": true, "2": true, "3": false, "4": true, "5": false, "6": true}`
-	if got != want {
-		t.Errorf("stored starts by version = %s, want %s", got, want)
+	if got := migrateRead[string](t, db, stored, doc); got != none {
+		t.Errorf("task run starts by version once the server is ready = %s, want none stored", got)
 	}
-	if !migrateRead[bool](t, db, `
-		select f.task_run_starts ->> 'review' = '1'
-		from artifact_versions v join artifact_version_forms f on f.version_id = v.id
-		where v.artifact_id = $1 and v.number = 1`, otherDoc) {
-		t.Error("Dispatch did not fill the other document")
-	}
-	if got := migrateRead[string](t, db, `
-		select jsonb_agg(f.task_run_starts order by v.number)::text
-		from artifact_versions v left join artifact_version_forms f on f.version_id = v.id
-		where v.artifact_id = $1`, taskless); got != `[{}, {}]` {
-		t.Errorf("taskless history starts = %s, want two empty maps", got)
-	}
-	var reported []string
-	for _, line := range strings.Split(p.Output.String(), "\n") {
-		if strings.Contains(line, "ERROR") && strings.Contains(line, doc) {
-			reported = append(reported, line)
-		}
-		if strings.Contains(line, "ERROR") && strings.Contains(line, taskless) {
-			t.Errorf("unrelated taskless history was reported: %s", line)
-		}
-	}
-	if len(reported) != 1 || !strings.Contains(reported[0], "version=3") {
-		t.Errorf("want one ERROR naming the document and first unreadable version 3, got %q", reported)
+	releaseResult(t, env, 0, "", "migrate")
+	if got := migrateRead[string](t, db, stored, doc); got != none {
+		t.Errorf("task run starts by version after migrate = %s, want none stored", got)
 	}
 }
 
