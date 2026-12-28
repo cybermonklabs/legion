@@ -828,9 +828,9 @@ func (r *verdictTimeRecord) checkLabelWrites(day, end time.Time, pulls map[int]*
 }
 
 type placedLabel struct {
-	labeled, app, exact, unnamed bool
-	second, at                   time.Time
-	decidedAfter                 time.Time
+	labeled, app, unnamed bool
+	second, writtenBy     time.Time
+	decidedAfter          time.Time
 }
 
 func (l placedLabel) event() string {
@@ -841,9 +841,6 @@ func (l placedLabel) event() string {
 }
 
 func (l placedLabel) when() string {
-	if l.exact {
-		return l.at.Format(time.RFC3339Nano)
-	}
 	return l.second.Format(time.RFC3339)
 }
 
@@ -858,10 +855,8 @@ func (l placedLabel) side(t time.Time) int {
 	switch {
 	case !l.decidedAfter.IsZero() && !t.Before(l.decidedAfter):
 		return -1
-	case l.exact && l.at.Before(t):
+	case !l.writtenBy.IsZero() && l.writtenBy.Before(t):
 		return -1
-	case l.exact:
-		return 1
 	case !l.second.Add(time.Second).After(t):
 		return -1
 	case !l.second.Before(t):
@@ -899,71 +894,78 @@ func (r *verdictTimeRecord) placedLabels(p *dayPull, branch []repoActivity, own 
 		}
 		events[i].upto = upto
 	}
+	type slot struct {
+		action string
+		second int64
+	}
+	journal := map[slot][]int{}
+	for j, w := range r.LabelWrites {
+		if w.Number == p.Number && w.Outcome == "written" {
+			journal[slot{w.Action, w.WrittenAt.Unix()}] = append(journal[slot{w.Action, w.WrittenAt.Unix()}], j)
+		}
+	}
 	used := map[int]bool{}
 	for k := range labels {
-		l, action, match := &labels[k], "remove", -1
+		l, action := &labels[k], "remove"
 		if l.labeled {
 			action = "add"
 		}
-		for j, w := range r.LabelWrites {
-			if !l.app || l.unnamed || used[j] || w.Number != p.Number || w.Action != action || w.Outcome != "written" ||
-				!w.WrittenAt.Truncate(time.Second).Equal(l.second.Truncate(time.Second)) {
-				continue
-			}
-			if match >= 0 {
-				match = -1
-				break
-			}
-			match = j
+		if !l.app || l.unnamed {
+			continue
 		}
-		if match >= 0 {
-			used[match], l.at, l.exact = true, r.LabelWrites[match].WrittenAt, true
+		var open []int
+		for _, j := range journal[slot{action, l.second.Unix()}] {
+			if !used[j] {
+				open = append(open, j)
+			}
+		}
+		if len(open) == 1 {
+			used[open[0]], l.writtenBy = true, r.LabelWrites[open[0]].WrittenAt
 		}
 	}
+	first := make([]time.Time, len(labels)+1)
 	decisions := map[int64][]journalRow{}
 	for _, row := range own {
 		decisions[row.DecidedAt.UnixNano()] = append(decisions[row.DecidedAt.UnixNano()], row)
 	}
 	for _, rows := range decisions {
-		at := *rows[0].DecidedAt
-		for k := range labels[:followedBy(events, rows)] {
-			if l := &labels[k]; l.decidedAfter.IsZero() || at.Before(l.decidedAfter) {
-				l.decidedAfter = at
-			}
+		at, n := *rows[0].DecidedAt, followedBy(events, rows)
+		if n > 0 && (first[n].IsZero() || at.Before(first[n])) {
+			first[n] = at
 		}
 	}
-	contradicted := make([]bool, len(labels))
-	for i, l := range labels {
-		contradicted[i] = l.exact && !l.decidedAfter.IsZero() && !l.at.Before(l.decidedAfter)
-		for _, later := range labels[i+1:] {
-			contradicted[i] = contradicted[i] || l.exact && later.exact && later.at.Before(l.at)
+	var after time.Time
+	for k := len(labels) - 1; k >= 0; k-- {
+		if f := first[k+1]; !f.IsZero() && (after.IsZero() || f.Before(after)) {
+			after = f
 		}
-	}
-	for i := range labels {
-		labels[i].exact = labels[i].exact && !contradicted[i]
+		labels[k].decidedAfter = after
 	}
 	return labels
 }
 
 func followedBy(events []anyLabel, rows []journalRow) int {
 	var sets [][]int
+	var ends []int
 	for _, row := range rows {
 		var set []int
-		for i, e := range events {
-			if _, ok := joinGap(e.source, row); ok && e.timed {
+		from, _ := slices.BinarySearchFunc(events, row.EventAt.Add(-verdictJoinSlack), func(e anyLabel, t time.Time) int { return e.source.at.Compare(t) })
+		for i := from; i < len(events) && !events[i].source.at.After(row.EventAt.Add(verdictJoinSlack)); i++ {
+			if _, ok := joinGap(events[i].source, row); ok && events[i].timed {
 				set = append(set, i)
 			}
 		}
 		if len(set) > 0 {
-			sets = append(sets, set)
+			sets, ends = append(sets, set), append(ends, set...)
 		}
 	}
 	if len(sets) == 0 {
 		return 0
 	}
-	for below := 1; below <= len(events); below++ {
-		if distinct(sets, below) {
-			return events[below-1].upto
+	slices.Sort(ends)
+	for _, i := range slices.Compact(ends) {
+		if distinct(sets, i+1) {
+			return events[i].upto
 		}
 	}
 	n := 0
