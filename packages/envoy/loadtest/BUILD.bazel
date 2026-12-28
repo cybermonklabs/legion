@@ -326,6 +326,7 @@ go_library(
         "server_speed.go",
         "sessions.go",
         "shapeprice.go",
+        "shapes_disk_reads.go",
         "shapes_report.go",
         "sizing.go",
         "sql_proxy.go",

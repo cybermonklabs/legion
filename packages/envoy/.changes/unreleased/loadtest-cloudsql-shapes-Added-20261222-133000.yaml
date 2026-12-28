@@ -235,6 +235,8 @@ body: |-
   in a dry run, and `loadgen shapes-report` voids a run that connected any other way (`sql_proxy`).
   A campaign, a dry run too, starts a run only where every line of the namespace's ResourceQuota has room for it, as
   `shape --print-requests` adds it up from the manifests that the run applies; `-room-reserve` keeps a part of each line for others.
+  `loadgen shapes-report` posts each shared run's disk reads by minute with those the other databases left out, beside the disk's
+  limits (`disk_reads`), and lets no verdict rest on them.
 time: 2026-12-22T13:30:00Z
 custom:
   Issue: INFRA-9502

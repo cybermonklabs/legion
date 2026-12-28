@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -2424,6 +2425,61 @@ func TestShapesReportShowsEachRunsNeighbourLoadAndPrewarmSteps(t *testing.T) {
 		run.Prewarm[0].ReadyToBackWithinLimitS == nil || *run.Prewarm[0].ReadyToBackWithinLimitS != back || run.Prewarm[0].GraphsStillCold != 1 ||
 		run.Prewarm[1].Step != "stop-2" || run.Prewarm[1].RestartToReadyS != 90 {
 		t.Fatalf("prewarm = %+v, want the restart step (ready 45 s after it, back within the limit 240 s later, one graph still cold) and stop-2, and no arm record or rate file", run.Prewarm)
+	}
+}
+
+// A neighbour load whose tables lie in memory reads less from the disk than production's databases do at the multiple. The
+// report adds what they left out to the disk's own reads, minute by minute, beside the disk's limits, and lets no verdict
+// rest on it: minute 1 of a passing run is past the limit on operations only with them, minute 2's load read more than its
+// target and adds nothing, and minute 3 has no reading of the disk.
+func TestShapesReportAddsTheDiskReadsTheNeighboursLeftOut(t *testing.T) {
+	start := at(t, "2026-12-01T16:00:00Z")
+	points := func(values ...float64) (out []cloudsqlGaugePoint) {
+		for i, v := range values {
+			out = append(out, cloudsqlGaugePoint{At: start.Add(time.Duration(i+1) * time.Minute), Value: v})
+		}
+		return out
+	}
+	r := shared("a", 3000, passingLines())
+	load := neighbourCPUGroup{Name: neighbourLoadName, CPUHourOfTarget: 1.04, CPUHourWithin: true, CPUP95Within: true, CPUPeakWithin: true}
+	for i, v := range [][2]float64{{100, 1100}, {100, 1100}, {500, 300}, {0, 9000}} {
+		load.Disk[10+i], load.DiskTarget[10+i] = v[0], v[1]
+	}
+	rep := report{Schema: reportSchema, Measures: withJudgeTimes(t, r), Readings: &reportReadings{DiskLimits: diskLimits{ReadIOPS: 60000, ReadMiBps: 1000},
+		Limiting: []limitingMinute{}, Series: []readingSeries{
+			{ID: measureDiskReadIOPS, Unit: unitReadsPerSecond, Points: points(20000, 59500, 30000)},
+			{ID: measureDiskReadBytes, Unit: unitBytesPerSecond, Points: points(200*mibBytes, 300*mibBytes, 250*mibBytes)}}}}
+	r.files = map[string]any{reportFile: rep, neighbourCPUFileName: neighbourCPUFile{WindowStart: start, StartMinute: 10, Minutes: 4, Load: load}}
+	unread := shared("b", 4000, passingLines())
+	unread.files = map[string]any{neighbourCPUFileName: neighbourCPUFile{WindowStart: start, Load: load}}
+	root := t.TempDir()
+	sum, _ := runShapesReportIn(t, root, nil, r, unread, testRun{shape: "c", c: shapeAlone, regional: 5000, measures: passingLines()})
+	run := shapeNamed(t, sum, "a").Runs[0]
+	if run.DiskReads == nil || len(run.DiskReads.Minutes) != 3 || run.DiskReads.MinutesOver != 1 || !run.Passes {
+		t.Fatalf("disk_reads = %+v, passes %t, want the three minutes that hold a reading, one of them past a limit, in a run that still passes", run.DiskReads, run.Passes)
+	}
+	for i, want := range []struct{ operations, bytes, ofLimit float64 }{
+		{21000, 200*mibBytes + 1000*8192, 0.35}, {60500, 300*mibBytes + 1000*8192, 60500.0 / 60000}, {30000, 250 * mibBytes, 0.5},
+	} {
+		m := run.DiskReads.Minutes[i]
+		if !m.Minute.Equal(start.Add(time.Duration(i)*time.Minute)) || m.WithMissingIOPS != want.operations || m.WithMissingBytes != want.bytes || math.Abs(m.IOPSOfLimit-want.ofLimit) > 1e-9 {
+			t.Errorf("minute %d = %+v, want %.0f operations and %.0f bytes a second, %.3f of the limit on operations", i, m, want.operations, want.bytes, want.ofLimit)
+		}
+	}
+	if d := shapeNamed(t, sum, "b").Runs[0].DiskReads; d == nil || d.Unread == "" {
+		t.Errorf("disk_reads of a shared run whose report holds no readings = %+v, want why it was not read", d)
+	}
+	if d := shapeNamed(t, sum, "c").Runs[0].DiskReads; d != nil {
+		t.Errorf("disk_reads of a run with no neighbour load = %+v, want none", d)
+	}
+	md, err := os.ReadFile(filepath.Join(root, "out", shapesReportMarkdownFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range []string{"| 3 | 1 | 2026-12-01T16:01:00Z | 60500 of 60000 (1.01) | 308 of 1000 (0.31) |", "| 16:02 | 30000 | 30000 | 0.50 | 250.0 | 250.0 | 0.25 | 500 of 300 |"} {
+		if !strings.Contains(string(md), v) {
+			t.Errorf("%s does not post %q:\n%s", shapesReportMarkdownFile, v, md)
+		}
 	}
 }
 

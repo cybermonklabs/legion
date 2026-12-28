@@ -762,6 +762,7 @@ type shapeRun struct {
 	IndexUpkeep        *shapeUpkeepHour        `json:"index_upkeep,omitempty"`
 	Readings           map[string]float64      `json:"readings"`
 	Neighbour          []shapeNeighbourReached `json:"neighbour,omitempty"`
+	DiskReads          *shapeDiskReads         `json:"disk_reads,omitempty"`
 	Prewarm            []shapePrewarmRow       `json:"prewarm,omitempty"`
 	Schedule           *mixScheduleRecord      `json:"schedule"`
 	MixSHA256          string                  `json:"mix_sha256,omitempty"`
@@ -772,6 +773,7 @@ type shapeRun struct {
 	ForLost            string                  `json:"for_lost,omitempty"`
 	env                map[string]string
 	owesLost           bool
+	neighbourCPU       *neighbourCPUFile
 }
 
 const (
@@ -1216,6 +1218,9 @@ func judgeShapeRun(arg shapeRunArg, opts judgeOptions) (shapeRun, shapePrice, er
 		return run, price, where(err)
 	}
 	run.IndexUpkeep = upkeepInHour(settings.IndexUpkeep, rep.Run.Window)
+	if run.neighbourCPU != nil {
+		run.DiskReads = shapeDiskReadsOf(rep.Readings, *run.neighbourCPU)
+	}
 	load, neighbours, err := readWrittenFile[neighbourFile](filepath.Join(arg.Dir, shapeNeighbourFile), "a neighbour-drive output")
 	if err != nil {
 		return run, price, where(err)
@@ -1454,6 +1459,7 @@ func readRunRows(dir string, run *shapeRun) error {
 	var groups []neighbourCPUGroup
 	if read {
 		groups = append([]neighbourCPUGroup{cpu.Load}, cpu.Groups...)
+		run.neighbourCPU = &cpu
 	}
 	for i, g := range groups {
 		run.Neighbour = append(run.Neighbour, shapeNeighbourReached{Group: g.Name, Judged: i == 0, CPUHourOfTarget: g.CPUHourOfTarget, CPUHourWithin: g.CPUHourWithin,
@@ -2946,6 +2952,7 @@ func renderShapesMarkdown(sum shapesSummary) string {
 			}
 		}
 	}
+	writeShapeDiskReads(&b, sum.Shapes)
 	b.WriteString("\n## Prewarm steps\n\n| Shape | Run | Step | Restart to first connection, s | Then back within the search limit, s | Graphs still cold |\n| --- | --- | --- | ---: | ---: | ---: |\n")
 	for _, s := range sum.Shapes {
 		for _, r := range s.Runs {
@@ -3241,7 +3248,8 @@ copies_stopped, copies_held_check, limits, taken, take_again, recall_missed, cam
 -rehearsal, rehearsal; each shape's layout, its
 price_record, its first run's price.json as written, its cpu_p95, the highest of its counted
 runs, its state (pending, late, passed, failed, stopped or held), and each run's counted, its
-neighbour load reached against its targets, its prewarm steps, its schedule, summary.json's
+neighbour load reached against its targets, its disk's reads by minute with those the neighbours
+left out (disk_reads, which changes no verdict), its prewarm steps, its schedule, summary.json's
 mix.schedule as written (null where the replay wrote none), its mix_sha256, and its index_upkeep)
 and SHAPES.md,
 which a rehearsal's report opens with a line saying so, whose row for
