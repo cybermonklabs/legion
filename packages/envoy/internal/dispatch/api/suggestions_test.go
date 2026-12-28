@@ -555,7 +555,7 @@ func seedWriteSuggestion(
 	if suggestedIssueKey != "" {
 		issueKey = suggestedIssueKey
 	}
-	if _, err := srv.deps.Store.Pool.Exec(context.Background(), `
+	if _, err := srv.deps.System.Pool.Exec(context.Background(), `
 		insert into write_suggestions
 			(source_kind, source_issue_key, source_ask_id, actor_kind, actor_id, role, rank,
 			 suggested_kind, suggested_id, suggested_issue_key)
@@ -565,7 +565,7 @@ func seedWriteSuggestion(
 	}
 	waitUntil(t, "the database's clock to read past the seeded suggestion's created_at", func() bool {
 		var past bool
-		if err := srv.deps.Store.Pool.QueryRow(context.Background(),
+		if err := srv.deps.System.Pool.QueryRow(context.Background(),
 			`select clock_timestamp() > (select max(created_at) from write_suggestions)`).Scan(&past); err != nil {
 			t.Fatalf("read the database's clock against the seeded suggestion: %v", err)
 		}
@@ -581,7 +581,7 @@ type suggestionOutcomeRow struct {
 func readSuggestionOutcome(t *testing.T, srv *server, sourceIssueKey, suggestedID string) suggestionOutcomeRow {
 	t.Helper()
 	var row suggestionOutcomeRow
-	if err := srv.deps.Store.Pool.QueryRow(context.Background(), `
+	if err := srv.deps.System.Pool.QueryRow(context.Background(), `
 		select outcome, coalesce(outcome_detail, '') from write_suggestions
 		 where source_issue_key = $1 and suggested_id = $2
 	`, sourceIssueKey, suggestedID).Scan(&row.Outcome, &row.Detail); err != nil {

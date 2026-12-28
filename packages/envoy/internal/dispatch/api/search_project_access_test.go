@@ -418,7 +418,7 @@ func TestSearchRefusesAnUnresolvedViewer(t *testing.T) {
 		t.Fatalf("resolve the restricted reader with no projects: viewer=%+v error=%v", viewer, err)
 	}
 	parameters.viewer = viewer
-	found, err := f.served.runKeywordSearch(withRequestViewer(ctx, model.BrowserActor("nobody@example.com")), parameters, searchStatementBound)
+	found, err := f.served.runKeywordSearch(withRequestViewer(f.served.requestContext(ctx), model.BrowserActor("nobody@example.com")), parameters, searchStatementBound)
 	if err != nil || found.Total != 0 {
 		t.Errorf("resolved reader of no projects: answer=%+v error=%v", found, err)
 	}

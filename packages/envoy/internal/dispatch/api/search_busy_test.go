@@ -373,7 +373,8 @@ func TestRelatedCheckHoldsNoSlotWhileItsTermsWait(t *testing.T) {
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		answered <- srv.relatedMeaningStage(withHeldViewer(t.Context(), everyProjectViewer), nil, "SLOT", "astrolabe", everyProjectViewer, pick, nil, false)
+		ctx := withRequestViewer(srv.requestContext(t.Context()), model.BrowserActor("alice"))
+		answered <- srv.relatedMeaningStage(ctx, nil, "SLOT", "astrolabe", everyProjectViewer, pick, nil, false)
 	}()
 	releaseAll := sync.OnceFunc(func() { close(e.release) })
 	testcleanup.Add(t, func() { <-stopped })
@@ -446,7 +447,7 @@ func TestDecisionBlockChecksLeaveASlotForSearch(t *testing.T) {
 	finished := make(chan struct{})
 	go func() {
 		defer close(finished)
-		checked <- srv.decisionBlockChecks(withRequestViewer(t.Context(), model.BrowserActor("alice")), model.Artifact{ID: document.ID, Project: "FANO"}, blocks,
+		checked <- srv.decisionBlockChecks(withRequestViewer(srv.requestContext(t.Context()), model.BrowserActor("alice")), model.Artifact{ID: document.ID, Project: "FANO"}, blocks,
 			model.Actor{Kind: "user", ID: "alice"}, func(ctx context.Context) (model.Viewer, error) {
 				return srv.viewerOf(ctx, model.BrowserActor("alice"))
 			})
@@ -550,7 +551,7 @@ func TestRelatedLegQueuedBehindLaterQuestionsSaysItWaitedForASlot(t *testing.T) 
 	if err := places.Acquire(t.Context(), 2); err != nil {
 		t.Fatalf("hold two internal places for the earlier questions: %v", err)
 	}
-	meaning, endMeaning := context.WithCancel(withHeldViewer(t.Context(), everyProjectViewer))
+	meaning, endMeaning := context.WithCancel(withRequestViewer(srv.requestContext(t.Context()), model.BrowserActor("alice")))
 	defer endMeaning()
 	stageRead, legRead := concurrentReads(t, meaning)
 	var running sync.WaitGroup
@@ -601,7 +602,7 @@ func TestRelatedLegCutInItsReadSaysItsReadDidNotAnswer(t *testing.T) {
 		<-ctx.Done()
 		return ctx.Err()
 	}
-	meaning, endMeaning := context.WithCancel(withHeldViewer(t.Context(), everyProjectViewer))
+	meaning, endMeaning := context.WithCancel(withRequestViewer(srv.requestContext(t.Context()), model.BrowserActor("alice")))
 	defer endMeaning()
 	stageRead, legRead := concurrentReads(t, meaning)
 

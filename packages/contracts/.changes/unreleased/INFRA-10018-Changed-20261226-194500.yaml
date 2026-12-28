@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The OpenAPI documents for `GET /api/v1/issues`, `GET /api/v2/issues`, `GET /api/v1/issues/resolve`,
+  `PATCH /api/v1/issues/{key}` and `PATCH /api/v2/issues/{key}` now match row-secured issue reads
+  (removing `RESTRICTED_MEMBER` from global issue lists) and hidden/missing `needs_remove` no-op
+  semantics.
+  `IDEMPOTENCY_KEY_HEADER` says when a repeat gets a stored refusal's status and code without its text.
+time: 2026-12-26T19:45:00Z
+custom:
+    Issue: INFRA-10018

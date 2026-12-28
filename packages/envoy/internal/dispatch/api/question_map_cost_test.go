@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -166,6 +168,19 @@ func withoutViewerResolves(t *testing.T, statements []string, resolves int) []st
 	return slices.DeleteFunc(slices.Clone(statements), isViewerResolve)
 }
 
+func callersStatements(trips, batched []string) []string {
+	statements := slices.DeleteFunc(slices.Clone(trips), func(trip string) bool { return strings.HasPrefix(trip, "batch of ") })
+	sent := &pgx.Batch{}
+	for _, statement := range batched {
+		sent.Queue(statement)
+	}
+	callers, _ := store.CallersStatements(sent)
+	for _, statement := range callers {
+		statements = append(statements, statement.SQL)
+	}
+	return statements
+}
+
 type sentQuestionMapServer struct {
 	handler  http.Handler
 	database *store.Store
@@ -189,7 +204,7 @@ func (s sentQuestionMapServer) read(t *testing.T, login, kind, id string, resolv
 	before := len(s.sent.Statements())
 	s.counter.take()
 	response := countedQuestionMapRead(s.handler, login, kind, id)
-	traced := withoutViewerResolves(t, s.counter.take(), resolves)
+	traced := withoutViewerResolves(t, callersStatements(s.counter.takeBatched()), resolves)
 	if blind := s.sent.Blind(); len(blind) != 0 {
 		t.Fatalf("the recorder could not read %q, so a statement of the read may be missing", blind)
 	}

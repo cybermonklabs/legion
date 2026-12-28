@@ -1,10 +1,15 @@
 package api
 
-import "net/http"
+import (
+	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/issues", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
+		OwnerRules: []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerReadsIssueInheritance},
+		Method:     http.MethodGet, Pattern: "/issues", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightFiltered,
 		Read:  declaredRead("GET /api/v1/issues"),
 		Description: "List the issues, filtered. project=<key>, repeatable, keeps those projects' " +

@@ -125,7 +125,7 @@ func repairActor(id string) model.Actor {
 
 func closeWithoutWithdrawing(t *testing.T, f repairFixture, issue string, actor *model.Actor, closedAt time.Time) {
 	t.Helper()
-	ctx := poolguard.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(store.WithSystemWork(context.Background()))
 	if _, err := f.database.Pool.Exec(ctx, `update issues set status = 'done', closed_at = $2, updated_at = now() where key = $1`, issue, closedAt); err != nil {
 		t.Fatalf("close %s: %v", issue, err)
 	}
@@ -137,7 +137,7 @@ func closeWithoutWithdrawing(t *testing.T, f repairFixture, issue string, actor 
 
 func reopenWithoutRestoring(t *testing.T, f repairFixture, issue, status string, actor model.Actor) {
 	t.Helper()
-	ctx := poolguard.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(store.WithSystemWork(context.Background()))
 	if _, err := f.database.Pool.Exec(ctx, `update issues set status = $2, closed_at = null, updated_at = now() where key = $1`, issue, status); err != nil {
 		t.Fatalf("reopen %s: %v", issue, err)
 	}
@@ -147,7 +147,7 @@ func reopenWithoutRestoring(t *testing.T, f repairFixture, issue, status string,
 
 func awaitIssueRoomsClosed(t *testing.T, f repairFixture, issue string) {
 	t.Helper()
-	rows, err := f.database.Pool.Query(poolguard.WithTransactionTracking(context.Background()),
+	rows, err := f.database.Pool.Query(poolguard.WithTransactionTracking(store.WithSystemWork(context.Background())),
 		`select id::text from artifacts where issue_key = $1 and kind = 'doc'`, issue)
 	if err != nil {
 		t.Fatalf("list the documents of %s: %v", issue, err)
@@ -164,7 +164,7 @@ func awaitIssueRoomsClosed(t *testing.T, f repairFixture, issue string) {
 
 func appendIssueEvent(t *testing.T, f repairFixture, issue, eventType, status string, actor model.Actor) {
 	t.Helper()
-	ctx := poolguard.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(store.WithSystemWork(context.Background()))
 	tx, err := f.database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the %s event: %v", eventType, err)

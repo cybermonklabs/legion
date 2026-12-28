@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgerrcode"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -64,7 +65,7 @@ func TestARowRefusedForGoodDropsTheSettlesMarksAndSaysSo(t *testing.T) {
 		t.Fatal("the head's write marked nothing, want the issue owed")
 	}
 
-	ran, failed, owed := rig.settler.settle(poolguard.WithTransactionTracking(t.Context()), rig.issue)
+	ran, failed, owed := rig.settler.settle(poolguard.WithTransactionTracking(store.WithSystemWork(t.Context())), rig.issue)
 	if !ran || failed || owed {
 		t.Fatalf("the refused settle answered ran=%v failed=%v owed=%v, want ran, no failure and nothing owed", ran, failed, owed)
 	}
@@ -77,7 +78,7 @@ func TestARowRefusedForGoodDropsTheSettlesMarksAndSaysSo(t *testing.T) {
 	if holdsPublishedSet(t, rig.database, rig.issue, ciJobRepository, refusedHead) {
 		t.Fatal("the refused settle stored a set of checks, want nothing stored")
 	}
-	rig.settler.pass(poolguard.WithTransactionTracking(t.Context()))
+	rig.settler.pass(poolguard.WithTransactionTracking(store.WithSystemWork(t.Context())))
 	if left := marksOf(t, rig.database, rig.issue); left != 0 {
 		t.Fatalf("%d marks of %s are left after the next pass, want none", left, rig.issue)
 	}
@@ -90,7 +91,7 @@ func TestARowRefusedForGoodDropsTheSettlesMarksAndSaysSo(t *testing.T) {
 			rig.owe(t, issue)
 		}
 	}
-	more, err := rig.settler.settleRound(poolguard.WithTransactionTracking(t.Context()), rig.issue)
+	more, err := rig.settler.settleRound(poolguard.WithTransactionTracking(store.WithSystemWork(t.Context())), rig.issue)
 	rig.settler.hooks.afterMarks = nil
 	if err != nil || !more {
 		t.Fatalf("the refused round answered more=%v, %v; want the mark written after its read left due", more, err)
@@ -129,7 +130,7 @@ func TestOnlyARefusalForGoodDropsTheMarks(t *testing.T) {
 				t.Fatal("the head's write marked nothing, want the issue owed")
 			}
 
-			ran, failed, owed := rig.settler.settle(poolguard.WithTransactionTracking(t.Context()), bare)
+			ran, failed, owed := rig.settler.settle(poolguard.WithTransactionTracking(store.WithSystemWork(t.Context())), bare)
 			left := marksOf(t, rig.database, bare)
 			switch {
 			case !ran || owed:
@@ -148,7 +149,7 @@ func TestOnlyARefusalForGoodDropsTheMarks(t *testing.T) {
 
 func TestARefusedIssueHoldingUnpublishedStatesIsTriedOnce(t *testing.T) {
 	t.Parallel()
-	ctx := poolguard.WithTransactionTracking(t.Context())
+	ctx := poolguard.WithTransactionTracking(store.WithSystemWork(t.Context()))
 	rig := newCheckStatesRig(t, checkStatesTwoChecks)
 	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
 	settleOwed(t, rig)
@@ -201,7 +202,7 @@ func TestARefusedIssueHoldingUnpublishedStatesIsTriedOnce(t *testing.T) {
 
 func TestASettleThatStoresReleasesARefusedIssue(t *testing.T) {
 	t.Parallel()
-	ctx := poolguard.WithTransactionTracking(t.Context())
+	ctx := poolguard.WithTransactionTracking(store.WithSystemWork(t.Context()))
 	rig := newCheckStatesRig(t, checkStatesTwoChecks)
 	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
 	settleOwed(t, rig)

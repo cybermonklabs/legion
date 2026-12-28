@@ -403,7 +403,7 @@ with probe as (
   select l.lexeme, quote_literal(l.lexeme)::tsquery as tq from unnest($2::text[]) l(lexeme)
 )
 select p.lexeme from probe p
- where exists (select 1 from issues i where i.search @@ p.tq and i.project_key = $1 and i.key <> $3)
+ where exists (select 1 from dispatch_issue_search_keys(p.tq, $1, 2) matched(key) where matched.key <> $3)
     or exists (select 1
                  from (select v.artifact_id from document_search v where v.search @@ p.tq offset 0) v
                  join artifacts a on a.id = v.artifact_id

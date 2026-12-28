@@ -187,7 +187,6 @@ func (shown *Observation) FilterRelationships(ctx context.Context, visible func(
 		}
 		if hidden(p.priorityFrom) {
 			p.body["priority_from"] = json.RawMessage("null")
-			p.body["resolved_priority"] = p.body["priority"]
 			changed = true
 		}
 		kept := slices.DeleteFunc(p.blockers, hidden)

@@ -185,7 +185,8 @@ func TestStatusCommentSearchRanksVisibleTextWithAndWithoutCountIndex(t *testing.
 			p.missingIndexes = form.missing
 			for _, term := range []string{"moved", "issue", "moved -triage", "triage"} {
 				p.text = term
-				response, err := rig.served.runKeywordSearch(withHeldViewer(t.Context(), p.viewer), p, searchStatementBound)
+				ctx := withHeldViewer(rig.served.requestContext(t.Context()), p.viewer)
+				response, err := rig.served.runKeywordSearch(ctx, p, searchStatementBound)
 				if err != nil {
 					t.Fatalf("search for %q: %v", term, err)
 				}
