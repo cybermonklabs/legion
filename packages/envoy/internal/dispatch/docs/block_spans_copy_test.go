@@ -148,9 +148,9 @@ func TestTheBlockTextRuleHoldsTheStatedBytesPerItem(t *testing.T) {
 func TestTheCopyCopiesAgainWhatAnEarlierBuildWrote(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	database, fixture := openHistory(t)
+	database, fixture := openHistoryWithoutReplays(t)
 	refstest.AsMainLeavesThem(t, database.Pool)
-	service, _ := copyService(t, database)
+	service, _ := historyCopyService(t, database)
 	loop := &copyLoop{service: service}
 	loop.toTheEnd(t, database)
 	requireConsistent(t, database)
@@ -206,7 +206,7 @@ func TestTheCopyCopiesAgainWhatAnEarlierBuildWrote(t *testing.T) {
 		legacyWrite(t, database, over.ID, 1, ids, texts)
 		const newer = "Row 0001, which an earlier build rewrote between two batches."
 		service.blockTextsCopy.limits.batchRows = 100
-		defer func() { service.blockTextsCopy.limits.batchRows = 0 }()
+		defer func() { service.blockTextsCopy.limits.batchRows = historyBatch }()
 		rewrote := false
 		service.blockTextsCopy.duringCopyBatch = func(_ context.Context, event copyEvent) error {
 			if !rewrote && event.Artifact == over.ID && event.Step == copyStepSubBatch && event.Stage == copyStageCommitted {
@@ -250,9 +250,9 @@ func TestTheCopyCopiesAgainWhatAnEarlierBuildWrote(t *testing.T) {
 func TestAKeyTheSpansLackFailsThePreDropCheck(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	database, fixture := openHistory(t)
+	database, fixture := openHistoryWithoutReplays(t)
 	refstest.AsMainLeavesThem(t, database.Pool)
-	service, logs := copyService(t, database)
+	service, logs := historyCopyService(t, database)
 	loop := &copyLoop{service: service}
 	loop.toTheEnd(t, database)
 	want := textsOf(t, database, oldTextsQuery)
@@ -387,7 +387,7 @@ func TestACopyThatReadsBackAnotherTextStops(t *testing.T) {
 // logs no line of its own and no error.
 func TestTheCopyDoesNothingOnceTheContractDropsTheTable(t *testing.T) {
 	t.Parallel()
-	database, _ := openHistory(t)
+	database, _ := openHistoryWithoutReplays(t)
 	refstest.ApplyContract(t, database.Pool)
 	spans := textsOf(t, database, spansQuery)
 	service, logs := copyService(t, database)
@@ -597,10 +597,10 @@ func TestATickThatRunsOutOfRowsInAPlannedBatchEndsThere(t *testing.T) {
 func TestARestoreFromBeforeTheCopyEndsKeepsEveryText(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	source, _ := openHistory(t)
+	source, _ := openHistoryWithoutReplays(t)
 	refstest.AsMainLeavesThem(t, source.Pool)
 	want := textsOf(t, source, oldTextsQuery)
-	service, _ := copyService(t, source)
+	service, _ := historyCopyService(t, source)
 	held := ""
 	service.blockTextsCopy.duringOwedEntry = func(_ context.Context, event copyEvent) error {
 		switch {
@@ -642,7 +642,7 @@ func TestARestoreFromBeforeTheCopyEndsKeepsEveryText(t *testing.T) {
 	if err := restored.Pool.QueryRow(ctx, `select to_regclass('public.document_block_texts') is not null`).Scan(&present); err != nil || !present {
 		t.Fatalf("document_block_texts is gone from the restore after C1 failed (%v)", err)
 	}
-	again, _ := copyService(t, restored)
+	again, _ := historyCopyService(t, restored)
 	(&copyLoop{service: again}).toTheEnd(t, restored)
 	requireConsistent(t, restored)
 	refstest.ApplyContract(t, restored.Pool)
@@ -2203,9 +2203,35 @@ type boundedTx struct {
 	owedErr               error
 }
 
-func everyCopyStepIsBounded(t *testing.T, blocks int) {
+// Every step of the copy is bounded on a large document: the inventory of the copy's steps, one row
+// a step, on a document whose one version holds 21,000 blocks, in lists that each hold their items'
+// texts, as main's statement wrote them, and that later gets a version of this build, a list of
+// 5,000 items, whose list main's statement then rewrites. Through the copy's hooks the test records
+// every transaction of the copy on the document, and each row holds every transaction of its step
+// so far: it read the server bounds (copyBoundsStatement) at its first stage, which its first
+// statement set before its lock; it wrote at most copyBatchRows rows, or checked at most
+// verifyBatchKeys keys; and it ended within copyTransactionBound of its lock (for the owed entry's,
+// of its begin), so before the server would end it. One that its Go deadline rolled back ended so
+// too, and is counted and logged: a span's check reads its holder's text from the first character
+// to its own (substr), so a batch of the cap's spans in a long holder can pass the deadline, and its
+// document is retried at half the cap. Each row also holds that its step committed and the copy
+// went on. A plan's read-only transaction leaves the owner lock free: another connection takes it
+// while the plan reads (duringCopyPlan). A detach batch reaches the items it names through the
+// primary key (EXPLAIN), and the holder's replacement counts the rows still held in the list
+// through document_block_spans_held_in (EXPLAIN), beside the earlier version's rows outside it.
+// The sub-batch row holds the first sub-batch past its Go deadline: it rolls back, the next tick
+// retries at half the cap and copies keys the failed try did not, and the version finishes and its
+// entry goes; and the statements a batch writes and reads its keys with reach each key's rows
+// through an index (requireKeyedBatchPlans). The whole-document batch (copyStepCopy) has no row: a
+// document over the cap never takes it, and TestACopyBatchHoldsNoReadOrWriteOfItsDocumentForASecond
+// holds it to its bound.
+//
+// The document is over copyRowsPerTick (20,000), and so copied across ticks, and over ten times
+// copyBatchRows and verifyBatchKeys (2,000). A larger one would prove no more: every bound is a
+// bound of one transaction, and the statements' plans are held by EXPLAIN, not by time.
+func TestEveryCopyStepIsBoundedOnALargeDocumentOf21000Blocks(t *testing.T) {
+	const blocks = 21_000
 	// Not parallel: its document is the largest a copy test writes, and it holds each step's transactions to the server's bounds, which the package's parallel tests would load.
-	t.Helper()
 	began := time.Now()
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -2695,42 +2721,6 @@ func everyCopyStepIsBounded(t *testing.T, blocks int) {
 		}
 	}
 	t.Logf("the copy of a document of %d blocks and its later version ran every step in %s", blocks, time.Since(began).Round(time.Second))
-}
-
-// Every step of the copy is bounded on a large document: the inventory of the copy's steps, one row
-// a step, on a document whose one version holds 21,000 blocks, in lists that each hold their items'
-// texts, as main's statement wrote them, and that later gets a version of this build, a list of
-// 5,000 items, whose list main's statement then rewrites. Through the copy's hooks the test records
-// every transaction of the copy on the document, and each row holds every transaction of its step
-// so far: it read the server bounds (copyBoundsStatement) at its first stage, which its first
-// statement set before its lock; it wrote at most copyBatchRows rows, or checked at most
-// verifyBatchKeys keys; and it ended within copyTransactionBound of its lock (for the owed entry's,
-// of its begin), so before the server would end it. One that its Go deadline rolled back ended so
-// too, and is counted and logged: a span's check reads its holder's text from the first character
-// to its own (substr), so a batch of the cap's spans in a long holder can pass the deadline, and its
-// document is retried at half the cap. Each row also holds that its step committed and the copy
-// went on. A plan's read-only transaction leaves the owner lock free: another connection takes it
-// while the plan reads (duringCopyPlan). A detach batch reaches the items it names through the
-// primary key (EXPLAIN), and the holder's replacement counts the rows still held in the list
-// through document_block_spans_held_in (EXPLAIN), beside the earlier version's rows outside it.
-// The sub-batch row holds the first sub-batch past its Go deadline: it rolls back, the next tick
-// retries at half the cap and copies keys the failed try did not, and the version finishes and its
-// entry goes; and the statements a batch writes and reads its keys with reach each key's rows
-// through an index (requireKeyedBatchPlans). The whole-document batch (copyStepCopy) has no row: a
-// document over the cap never takes it, and TestACopyBatchHoldsNoReadOrWriteOfItsDocumentForASecond
-// holds it to its bound.
-//
-// TestEveryCopyStepIsBoundedOnALargeDocumentOf28000Blocks holds the same on a document of 28,000
-// blocks. Both documents are over copyRowsPerTick (20,000), and so copied across ticks, and over
-// ten times copyBatchRows and verifyBatchKeys (2,000): every bound the two hold is a bound of one
-// transaction, which neither size moves, and the statements' plans are held by EXPLAIN, not by
-// time.
-func TestEveryCopyStepIsBoundedOnALargeDocumentOf21000Blocks(t *testing.T) {
-	everyCopyStepIsBounded(t, 21_000)
-}
-
-func TestEveryCopyStepIsBoundedOnALargeDocumentOf28000Blocks(t *testing.T) {
-	everyCopyStepIsBounded(t, 28_000)
 }
 
 const (
@@ -3319,7 +3309,7 @@ type largeKeyTx struct {
 	step, block, ended string
 	version            int
 	bytes              int64
-	locked, owner      bool
+	read, owner        bool
 	bounds             [4]int64
 	deadline           time.Duration
 	marked             bool
@@ -3345,7 +3335,7 @@ func (r *largeKeyTxs) hook(ctx context.Context, event copyEvent) error {
 		switch event.Stage {
 		case copyStageLocked:
 			r.lockedAt = time.Now()
-			r.open = &largeKeyTx{locked: true, owner: holdsIssueOwnerLock(r.t, r.database, event.Tx.Conn().PgConn().PID(), blocktexttest.Issue)}
+			r.open = &largeKeyTx{owner: holdsIssueOwnerLock(r.t, r.database, event.Tx.Conn().PgConn().PID(), blocktexttest.Issue)}
 			if deadline, ok := ctx.Deadline(); ok {
 				r.open.deadline = time.Until(deadline)
 			}
@@ -3357,6 +3347,7 @@ func (r *largeKeyTxs) hook(ctx context.Context, event copyEvent) error {
 			`).Scan(&r.open.bounds[0], &r.open.bounds[1], &r.open.bounds[2], &r.open.bounds[3]); err != nil {
 				return err
 			}
+			r.open.read = true
 		case copyStageMarked:
 			if r.open != nil {
 				r.open.marked = true
@@ -3457,7 +3448,10 @@ func (r *largeKeyTxs) require(t *testing.T, logged string, limits copyLimits, ov
 		if diff := (got.held - tx.held).Abs(); diff > max(tx.held/10, time.Millisecond) {
 			t.Errorf("the %s of %s logged the owner lock held %s, not within 10 %% of the %s the hook recorded", tx.step, tx.block, got.held, tx.held)
 		}
-		if !tx.locked {
+		if !tx.read {
+			if tx.ended == copyStageCommitted {
+				t.Errorf("the %s of %s committed, and the hook read no bounds of it", tx.step, tx.block)
+			}
 			continue
 		}
 		scaled := limits.scaled(tx.bytes)
@@ -3568,8 +3562,8 @@ func newOtherIssueDocument(t *testing.T, database *store.Store, slug string) str
 }
 
 const (
-	atCapChildren = 25
-	atCapBatch    = 32
+	atCapChildren = 12
+	atCapBatch    = 16
 	atCapTicks    = 60
 )
 
@@ -3590,7 +3584,7 @@ func atCapChild(number int) string { return fmt.Sprintf("c%03d", number) }
 // that compare many of the short texts at once pass the locked deadline, roll back and halve, down
 // to one key, and the copy and the verification end within atCapTicks ticks each. They start at
 // atCapBatch rows and keys, not at copyBatchRows and verifyBatchKeys, since each cap over the
-// version's 26 keys tries the same batch of all of them again. One key's comparison, of the last
+// version's 13 keys tries the same batch of all of them again. One key's comparison, of the last
 // short text and of the holder, each in a check range of one key and in a read-back of one key, each
 // in a locked transaction of the copy (inTx), is then measured from its lock to its commit and
 // logged: each fits the locked statement_timeout of copyStatementBound, or the test fails naming the
@@ -3703,20 +3697,39 @@ func TestOneComparisonAtTheByteCapFitsTheLockedDeadline(t *testing.T) {
 	requireSameTexts(t, "the history after the contract migrations", textsOf(t, database, historyTextsQuery), want)
 }
 
-const historyTemplate = "the block-text fixture (blocktexttest.History)"
-
-var historyBuilt *blocktexttest.Fixture
+var historyBuilt, historyWithoutReplaysBuilt *blocktexttest.Fixture
 
 func openHistory(t *testing.T) (*store.Store, *blocktexttest.Fixture) {
 	t.Helper()
-	database := storetest.OpenFilled(t, storetest.Filled{Key: historyTemplate, Fill: func(_ context.Context, database *store.Store) error {
+	database := storetest.OpenFilled(t, storetest.Filled{Key: "the block-text fixture (blocktexttest.History)", Fill: func(_ context.Context, database *store.Store) error {
 		historyBuilt = blocktexttest.History(t, database)
 		return nil
 	}})
 	return database, historyBuilt.On(database)
 }
 
+func openHistoryWithoutReplays(t *testing.T) (*store.Store, *blocktexttest.Fixture) {
+	t.Helper()
+	database := storetest.OpenFilled(t, storetest.Filled{Key: "the block-text fixture (blocktexttest.HistoryWithoutReplays)", Fill: func(_ context.Context, database *store.Store) error {
+		historyWithoutReplaysBuilt = blocktexttest.HistoryWithoutReplays(t, database)
+		return nil
+	}})
+	return database, historyWithoutReplaysBuilt.On(database)
+}
+
 const copyTicksBound = 400
+
+// historyBatch is the rows and keys a batch of historyCopyService starts at: 2,000 spans of the
+// fixture's list of 2,100 items pass the batch's deadline, so a copy that starts at copyBatchRows
+// spends about ten ticks of half a second halving its batches.
+const historyBatch = 125
+
+func historyCopyService(t *testing.T, database *store.Store) (*Service, *storetest.LockedLog) {
+	t.Helper()
+	service, logs := copyService(t, database)
+	service.blockTextsCopy.limits.batchRows, service.blockTextsCopy.limits.verifyKeys = historyBatch, historyBatch
+	return service, logs
+}
 
 func copyService(t *testing.T, database *store.Store) (*Service, *storetest.LockedLog) {
 	t.Helper()

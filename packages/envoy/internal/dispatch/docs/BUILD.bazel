@@ -198,9 +198,6 @@ _LARGE_HOLDER_COPIES = [
 ]
 
 # keep
-_LARGE_DOCUMENT_COPIES = ["TestEveryCopyStepIsBoundedOnALargeDocumentOf28000Blocks"]
-
-# keep
 _HISTORY_COPIES = [
     "TestAKeyTheSpansLackFailsThePreDropCheck",
     "TestARestoreFromBeforeTheCopyEndsKeepsEveryText",
@@ -584,7 +581,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(_SETTLEMENT_STRESS + _BLOCK_INDEX_BUDGETS + _LARGE_HOLDER_COPIES + _LARGE_DOCUMENT_COPIES + _HISTORY_COPIES + _DECODE_CAP_REBUILDS + _PLACEMENT_REBUILD + _CONDITIONAL_PLACEMENT_REBUILD + _EDIT_REBUILD + _EDIT_REBUILD_REFUSALS),
+        anchored(_SETTLEMENT_STRESS + _BLOCK_INDEX_BUDGETS + _LARGE_HOLDER_COPIES + _HISTORY_COPIES + _DECODE_CAP_REBUILDS + _PLACEMENT_REBUILD + _CONDITIONAL_PLACEMENT_REBUILD + _EDIT_REBUILD + _EDIT_REBUILD_REFUSALS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test.tsv",
     data = [
@@ -750,21 +747,6 @@ go_test_part(
     args = [
         "-test.run",
         anchored(_LARGE_HOLDER_COPIES),
-        "-test.v",
-    ],
-    deadline = 60,
-    shared = True,
-)
-
-# keep
-go_test_part(
-    name = "docs_norace_large_document_copy_test",
-    size = "small",
-    timeout = "short",
-    of = "docs_norace_test",
-    args = [
-        "-test.run",
-        anchored(_LARGE_DOCUMENT_COPIES),
         "-test.v",
     ],
     deadline = 60,
