@@ -107,7 +107,7 @@ test.skipIf(skip)(
         turns: () => pane.turns(),
       },
       pane.owedAnswers(),
-      { 2: { turnEnd: [OWES_NOTHING] }, 4: { turnEnd: [OWES_NOTHING] } }
+      { 2: { turnEnd: OWES_NOTHING }, 4: { turnEnd: OWES_NOTHING } }
     );
     await expectRemindedOfNothing(pane);
   },
@@ -156,8 +156,8 @@ test.skipIf(skip)(
     expect(pane.completions()).toHaveLength(1);
     expect(pane.owedAnswers()).toEqual([OWES_NOTHING, OWES_NOTHING]);
     expectOwedAnswers(pane, pane.owedAnswers(), {
-      2: { turnEnd: [OWES_NOTHING] },
-      5: { turnEnd: [OWES_NOTHING] },
+      2: { turnEnd: OWES_NOTHING },
+      5: { turnEnd: OWES_NOTHING },
     });
     await expectRemindedOfNothing(pane);
   },
@@ -192,9 +192,9 @@ test.skipIf(skip)(
     expect(pane.completions()).toHaveLength(1);
     expect(pane.owedAnswers()).toEqual([OWES_NOTHING, OWES_NOTHING, OWES_NOTHING]);
     expectOwedAnswers(pane, pane.owedAnswers(), {
-      2: { turnEnd: [OWES_NOTHING] },
-      3: { turnEnd: [OWES_NOTHING] },
-      4: { turnEnd: [OWES_NOTHING] },
+      2: { turnEnd: OWES_NOTHING },
+      3: { turnEnd: OWES_NOTHING },
+      4: { turnEnd: OWES_NOTHING },
     });
     await expectRemindedOfNothing(pane);
   },
@@ -240,8 +240,8 @@ test.skipIf(skip)(
     );
     expect(pane.owedAnswers()).toEqual([OWES_NOTHING, OWES_NOTHING]);
     expectOwedAnswers(pane, pane.owedAnswers(), {
-      1: { turnEnd: [OWES_NOTHING] },
-      4: { turnEnd: [OWES_NOTHING] },
+      1: { turnEnd: OWES_NOTHING },
+      4: { turnEnd: OWES_NOTHING },
     });
     await expectRemindedOfNothing(pane);
   },
@@ -314,7 +314,7 @@ test.skipIf(skip)(
     expect(pane.owedAnswers()).toEqual([OWES_NOTHING, OWES_NOTHING]);
     expectOwedAnswers(pane, pane.owedAnswers(), {
       0: { firstTimerRead: OWES_NOTHING },
-      1: { turnEnd: [OWES_NOTHING] },
+      1: { turnEnd: OWES_NOTHING },
     });
     await expectRemindedOfNothing(pane);
     expect(lastActivityReport(pane)).toMatchObject({
@@ -357,8 +357,8 @@ test.skipIf(skip)(
     expect(userText(turns[1] as Request).split("repeats at the end of every turn")).toHaveLength(3);
     expectOwedAnswers(pane, pane.owedAnswers(), {
       0: { firstTimerRead: owed },
-      1: { turnEnd: [], firstTimerRead: owed },
-      3: { turnEnd: [OWES_NOTHING] },
+      1: { turnEnd: "reported, no read", firstTimerRead: owed },
+      3: { turnEnd: OWES_NOTHING },
     });
     expect(pane.completions()).toHaveLength(1);
     expect(record.phase).toBe("testing");
