@@ -64,6 +64,10 @@ const tables = [
   "events",
   "session_titles",
   "issue_sessions",
+  "agent_activity",
+  "agent_roster",
+  "agent_roster_state",
+  "user_agent_unread",
   "issue_facts",
   "issue_facts_cursor",
   "issue_facts_computed",
@@ -111,7 +115,6 @@ const tables = [
   "embeddings",
   "embedding_issue_sources",
   "embedding_window_states",
-  // Deleting embeddings can append write counts; the next reset pass empties this table.
   "embeddings_write_counts",
   "meaning_vectors_owner_repairs",
   "reference_excerpt_backoff",
@@ -211,8 +214,6 @@ const tablesIfPresent = [
   "refs_one_source_owed",
   // kept for one release: one-source-ref-repair
   "refs_one_source_seed_owed",
-  // No foreign key reaches the merge-bot's repository-keyed state from the roots above.
-  // It is optional here too, since an older server schema has none of these tables.
   "merge_bot_groups",
   "merge_bot_judgements",
   "merge_bot_outcome_claims",
@@ -290,6 +291,7 @@ const keptFillRecord =
   "the record that a one-time fill is done or still owed, which its migration inserts: without it the fill stops for good and its readers stay on their slow path (internal/dispatch/api/leased_fill.go)";
 const keptRetiredFill =
   "the record of a one-time fill this build neither runs nor reads: the build before it reads the record, so the reset leaves it as its migration or that build wrote it";
+const keptFillOwed = "holds a fill still owed, which the fill deletes when it ends";
 const keptCoverageCounts =
   "the search coverage counts (migration 20261124011834): the reset's own deletes fire their triggers, which write the minus deltas the next fold adds to the counts, so the counts come out equal to the emptied tables; a delete of either would leave the counts holding the rows this reset removed";
 const keptWordCounts =
@@ -347,6 +349,8 @@ const kept: Readonly<Record<string, string>> = {
   document_search_backfill: keptRetiredFill,
   issue_sessions_fill: keptRetiredFill,
   session_titles_backfill: keptRetiredFill,
+  agent_activity_fill: keptFillOwed,
+  user_agent_unread_fill: keptFillOwed,
   session_projects_filled: "marks a fill done",
   search_coverage_filled: keptRetiredFill,
   parent_status_fix: "records a boot fix",

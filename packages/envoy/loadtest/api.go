@@ -295,7 +295,10 @@ func (a *api) callRawRequest(ctx context.Context, method, path string, w who, co
 		req.Header.Set(contracts.IdempotencyKeyHeader, headers.idempotencyKey)
 	}
 	if headers.trees {
-		req.Header.Set("Dispatch-Trees", "1")
+		req.Header.Set(dispatchTreesHeader, "1")
+		if _, _, tag, scheduled := requestAgentParts(req.UserAgent()); scheduled && tag == "" {
+			req.Header.Set("User-Agent", taggedAgent(req.UserAgent(), treesAgent))
+		}
 	}
 	client := a.client
 	if headers.form != nil {

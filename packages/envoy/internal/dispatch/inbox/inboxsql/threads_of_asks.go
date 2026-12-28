@@ -14,7 +14,8 @@ const CommentColumns = `id::text, issue_key, artifact_id::text, author, body, an
 // CommentThreadColumns is CommentColumns without the ::text casts, qualified to the comments
 // alias `c`. A recursive walk joins c.reply_to to the visited row's id, so those columns have
 // to stay uuid inside the CTE; and a recursive union cannot take c.* because comments.search
-// is a tsvector, which has no hash operator.
+// is a tsvector, which has no hash operator. A page of a /api/v2 comment list reads its rows with
+// them and orders them by the uuid id, as the list's index does (api's commentPageQuery).
 const CommentThreadColumns = `c.id, c.issue_key, c.artifact_id, c.author, c.body, c.anchor, c.reply_to,
 		c.ask_id, c.turn, c.resolved, c.resolved_by, c.resolved_at, c.edited_at, c.suggestion, c.created_at, c.replies_to_block,
 		c.answers, c.deleted_at, c.deleted_by`
