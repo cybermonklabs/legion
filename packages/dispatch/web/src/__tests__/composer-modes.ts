@@ -1,13 +1,14 @@
 /**
  * The composers' slash table: what each composer that writes a post stores and sends for a typed
- * body, `/btw x`, `/aside x` or `x`, with and without a mention. A leading `/btw` or `/aside` picks
- * the delivery mode of a post that mentions someone, and the token leaves the stored body; a plain
- * body is a Send, or an Aside where the session takes no Send, and the box then says so. A plain
- * reply goes in the mode of the newest delivery in its thread. A post with no mention makes no
- * attempt, so its body is stored as typed, the token with it. A direct post and the compose dialog's
- * posts always mention their recipient, so only the conversation composer has rows without a
- * mention. The box for several recipients has no rows: its Delivery mode control picks the mode, and
- * a command in front of its text is text.
+ * body, `/btw x`, `/aside x`, `/steer x` or `x`, with and without a mention. A leading `/btw` or
+ * `/aside` picks the delivery mode of a post that mentions someone, and the token leaves the stored
+ * body; any other body, one that starts with another word after a slash too, is stored as typed and
+ * is a Send, or an Aside where the session takes no Send, and the box then says so. A plain reply
+ * goes in the mode of the newest delivery in its thread. A post with no mention makes no attempt, so
+ * its body is stored as typed, the token with it. A direct post and the compose dialog's posts
+ * always mention their recipient, so only the conversation composer has rows without a mention. The
+ * box for several recipients has no rows: its Delivery mode control picks the mode, and a command in
+ * front of its text is text.
  *
  * It is the composers' browser rows' and unit rows' one table, kept here rather than in `e2e/`
  * since `web/tsconfig.test.json` refuses a unit test's import of a browser-test source (TS6307).
@@ -50,19 +51,21 @@ export const COMPOSER_SESSION_MODES: Readonly<Record<string, readonly string[]>>
   [FIRST]: ["aside", "btw", "steer"],
 };
 
-/** The three bodies typed in composer to a post that mentions mentions. */
+/** The four bodies typed in composer to a post that mentions mentions. */
 function slashRows(composer: Composer, mentions: readonly string[]): ComposerModeRow[] {
   const row = { composer, mentions, noticed: false };
   if (mentions.length === 0) {
     return [
       { ...row, body: "/btw x", storedBody: "/btw x", mode: "none" },
       { ...row, body: "/aside x", storedBody: "/aside x", mode: "none" },
+      { ...row, body: "/steer x", storedBody: "/steer x", mode: "none" },
       { ...row, body: "x", storedBody: "x", mode: "none" },
     ];
   }
   return [
     { ...row, body: "/btw x", storedBody: "x", mode: "btw" },
     { ...row, body: "/aside x", storedBody: "x", mode: "aside" },
+    { ...row, body: "/steer x", storedBody: "/steer x", mode: "steer" },
     { ...row, body: "x", storedBody: "x", mode: "steer" },
   ];
 }
