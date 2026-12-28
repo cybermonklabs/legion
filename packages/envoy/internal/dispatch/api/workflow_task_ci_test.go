@@ -38,7 +38,10 @@ func TestTaskCIFailuresShareTheActiveJoinFix(t *testing.T) {
 		for _, check := range checks {
 			head.states = append(head.states, checkStateAt{check: check, state: "no", reason: "fail", ciCase: "failure", version: 1})
 		}
-		if _, err := settler.publish(t.Context(), rig.issue.Key, nil, 0, checkStatesComputed{artifact: &rig.issue.Document, heads: []headStates{head}}); err != nil {
+		// Publish the issue's owed pull-scope marks with the states, as publishAt does: a
+		// publication that leaves a mark owed keeps producer CI intake waiting (c988f7e0).
+		scope := taskSettlementFixture{taskWorkflowRig: rig}.scopeMarks(t)
+		if _, err := settler.publish(t.Context(), rig.issue.Key, nil, 0, checkStatesComputed{artifact: &rig.issue.Document, pullScopeOwed: scope, heads: []headStates{head}}); err != nil {
 			t.Fatal(err)
 		}
 	}

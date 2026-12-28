@@ -408,8 +408,9 @@ func TestCanMoveBackDistinguishesEarlierPlacesFromRepeatedRoles(t *testing.T) {
 		{phase.Testing, phase.Implementing, true},
 		{phase.Merging, phase.Retro, true},
 		{phase.Step, phase.Step, true},
-		{phase.Testing, phase.Testing, false},
-		{phase.Reviewing, phase.Reviewing, false},
+		{phase.Testing, phase.Testing, true},
+		{phase.Reviewing, phase.Reviewing, true},
+		{phase.Accepting, phase.Accepting, false},
 		{phase.Testing, phase.Merging, false},
 	} {
 		if got := CanMoveBack(move.from, move.to); got != move.want {
@@ -423,8 +424,8 @@ func TestBackwardHookPhasePairsMatchTheHistoricalLines(t *testing.T) {
 	expected := map[phase.Phase][]phase.Phase{
 		phase.Planning:     {phase.Implementing, phase.Testing, phase.Reviewing, phase.Accepting, phase.Step},
 		phase.Implementing: {phase.Planning, phase.Implementing, phase.Step},
-		phase.Testing:      {phase.Planning, phase.Implementing, phase.Reviewing, phase.Accepting, phase.Step},
-		phase.Reviewing:    {phase.Planning, phase.Implementing, phase.Testing, phase.Accepting, phase.Step},
+		phase.Testing:      {phase.Planning, phase.Implementing, phase.Testing, phase.Reviewing, phase.Accepting, phase.Step},
+		phase.Reviewing:    {phase.Planning, phase.Implementing, phase.Testing, phase.Reviewing, phase.Accepting, phase.Step},
 		phase.Accepting:    {phase.Planning, phase.Implementing, phase.Testing, phase.Reviewing, phase.Step},
 		phase.Step:         {phase.Planning, phase.Implementing, phase.Testing, phase.Reviewing, phase.Accepting, phase.Step},
 		phase.Retro:        {phase.Planning, phase.Implementing, phase.Testing, phase.Reviewing, phase.Accepting, phase.Step},

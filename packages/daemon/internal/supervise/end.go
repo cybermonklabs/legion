@@ -256,8 +256,27 @@ func (m *Machine) LiftStop(ctx context.Context) error {
 	}
 	m.log.Info("supervise: a new task lifts the stop of this claim", "lastStartRow", m.claim.LastStartRow,
 		"stoppedStartRow", m.claim.StoppedStartRow)
-	m.claim.StoppedStartRow = 0
+	if err := m.liftStop(ctx); err != nil {
+		return err
+	}
 	return m.persist(ctx)
+}
+
+// liftStop lifts the claim's stop mark (StopHolds) for a start written after the stop. The store keeps the greater
+// of its stored mark and a claim write's, so that a save from a snapshot older than a stop does not lower it; the
+// lift is therefore its own write (Deps.LiftStop), made before the mark leaves the claim.
+func (m *Machine) liftStop(ctx context.Context) error {
+	mark := m.claim.StoppedStartRow
+	if mark == 0 {
+		return nil
+	}
+	if m.deps.LiftStop != nil {
+		if err := m.deps.LiftStop(ctx, m.claim.Token, mark); err != nil {
+			return fmt.Errorf("lift the stop mark %d of %s: %w", mark, m.claim.Token, err)
+		}
+	}
+	m.claim.StoppedStartRow = 0
+	return nil
 }
 
 // askedStopKind is the end a stop asked by by makes: a person's or the controller's stop marks the claim
@@ -353,8 +372,6 @@ func freshSessionOf(m *Machine, ctx context.Context, ev Event) error {
 			return err
 		}
 	}
-	session := reviveSession{replacementReason: why, newCodexHome: true}
-	return m.revive(ctx, "fresh session", exemptWake(ev) && m.keptPlace.IsZero(), true, nil, StartWork{}, session, func() {
-		m.claim.StoppedStartRow = 0
-	})
+	session := reviveSession{replacementReason: why, newCodexHome: true, liftsStop: true}
+	return m.revive(ctx, "fresh session", exemptWake(ev) && m.keptPlace.IsZero(), true, nil, StartWork{}, session, nil)
 }

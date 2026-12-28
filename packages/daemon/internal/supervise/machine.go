@@ -461,6 +461,11 @@ type Deps struct {
 	// as Claim.StoppedStartRow, so a start row queued before the stop does not start the stopped claim (R36).
 	// Nil reads no row: the mark then holds back only rows up to the claim's own last start row.
 	StopRow func(ctx context.Context) (int64, error)
+	// LiftStop lowers the stored stop mark to 0 for a start written after the stop (Machine.liftStop). A claim
+	// write keeps the greater of the stored mark and its own, so that a save from a snapshot older than a stop
+	// does not lower it; the lift is this write of its own, which lowers a stored mark no newer than mark. Nil
+	// writes nothing beyond the claim write.
+	LiftStop func(ctx context.Context, token claim.Token, mark int64) error
 }
 
 func (d Deps) check() error {

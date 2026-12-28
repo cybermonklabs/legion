@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/rand/v2"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -347,6 +348,12 @@ type backlogMoveRead struct {
 	under string
 }
 
+// backlogMoveAlias is the alias of each read of events that backlogMoveLateral makes, as EXPLAIN
+// names it: e, or e_<n> where the statement holds the lateral more than once. The listing also
+// reads events for the close evidence of each listed issue's blockers (store.IssueBlockerDeliveryJoin,
+// R51 and spec.md:729), on purpose and by other aliases; those reads are no read of the move.
+var backlogMoveAlias = regexp.MustCompile(`^e(_[0-9]+)?$`)
+
 func backlogMoveReads(t testing.TB, plan json.RawMessage) []backlogMoveRead {
 	t.Helper()
 	var root analyzedNode
@@ -356,7 +363,7 @@ func backlogMoveReads(t testing.TB, plan json.RawMessage) []backlogMoveRead {
 	var reads []backlogMoveRead
 	var visit func(node analyzedNode, under string)
 	visit = func(node analyzedNode, under string) {
-		if node.RelationName == "events" {
+		if node.RelationName == "events" && backlogMoveAlias.MatchString(node.Alias) {
 			reads = append(reads, backlogMoveRead{node: node, under: under})
 		}
 		if node.NodeType != "Result" {

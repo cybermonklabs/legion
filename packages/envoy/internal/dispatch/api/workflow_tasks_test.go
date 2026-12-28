@@ -694,7 +694,7 @@ func TestTaskRetakeRefusesStaleActionsButKeepsLateEvidence(t *testing.T) {
 	binding := rig.confirm(t, attempt, team, worker)
 	closed := decodeBody[report.TaskRelease](t, wantStatus(t, "close the original task", rig.call(t, http.MethodPost,
 		"/tasks/work/release/close", rig.daemon, report.TaskCloseInput{TeamRun: team, Attempt: attempt}), http.StatusOK))
-	open := report.TaskOpenInput{TeamRun: team, ReleaseID: closed.ReleaseID, Ended: []report.LaunchEnd{{Attempt: attempt, Number: 1}}}
+	open := report.TaskOpenInput{TeamRun: team, ReleaseID: closed.ReleaseID, Ended: []report.LaunchEnd{{Attempt: attempt, Number: 1, BindingID: binding}}}
 	wantStatus(t, "release the first team's task", rig.call(t, http.MethodPost, "/tasks/work/release/open", rig.daemon, open), http.StatusOK)
 	next := rig.take(t, "work", uuid.NewString())
 	revision := rig.launchRevision(t, next)

@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -22,11 +23,13 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
@@ -1391,6 +1394,26 @@ func expectStaticEnvironmentReservations(t testing.TB, what string, carried, res
 	}
 }
 
+func reviewAndTaskRepositorySpecs(t *testing.T) []runtime.SpawnSpec {
+	t.Helper()
+	const head = "0123456789abcdef0123456789abcdef01234567"
+	reviewer := testSpec(t, otherToken, claim.RoleReviewer, testTree)
+	reviewer.ReviewHead, reviewer.ReviewBaseRef, reviewer.ReviewTask = head, "release", new(true)
+	reviewer.ReviewComparison = `{"repository":"acme/review","repository_id":47,"pull_request":9,"state":"unavailable"}`
+	checkout := workerSpec(t)
+	checkout.ReviewHead, checkout.ReviewCheckoutOnly = head, true
+	outside := workerSpec(t)
+	outside.TaskScope, outside.TaskPodUID = true, "team-pod-uid"
+	outside.TaskRepositoryCredential = &runtime.TaskGitHubRole{App: "review", Profile: "tester"}
+	return []runtime.SpawnSpec{reviewer, checkout, outside}
+}
+
+func taskRepositoryCredential(_ context.Context, role appauth.RepositoryLeaseRole, _ ghrepo.Repository) (ghconfig.Bundle, error) {
+	return ghconfig.Bundle{Default: "acme", Dirs: map[string]ghconfig.Rendered{
+		"acme": ghconfig.Render("ghs_task_source", string(role.App), staticCredentialExpiry),
+	}}, nil
+}
+
 func TestRuntimeOwnedIsWhatTheWorkerContainerIsToldByTheRuntime(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1406,6 +1429,7 @@ func TestRuntimeOwnedIsWhatTheWorkerContainerIsToldByTheRuntime(t *testing.T) {
 			opts.AgentSecrets = tc.agentSecrets
 			opts.TestPostgres = true
 			opts.Pod.Env = map[string]string{"PI_CONFIG_FILES": "/etc/legion-operator/overlay.yml"}
+			opts.GitHubRepositoryCredential = taskRepositoryCredential
 			r, err := configure(opts)
 			if err != nil {
 				t.Fatal(err)
@@ -1415,9 +1439,7 @@ func TestRuntimeOwnedIsWhatTheWorkerContainerIsToldByTheRuntime(t *testing.T) {
 			resuming := stamping
 			resuming.Generation, resuming.BootToken, resuming.ResumeSessionFile = 2, "boot-g2", resumeSession
 			told := map[string]bool{}
-			reviewer := testSpec(t, otherToken, claim.RoleReviewer, testTree)
-			reviewer.ReviewHead = "0123456789abcdef0123456789abcdef01234567"
-			for _, spec := range []runtime.SpawnSpec{stamping, resuming, reviewer, claudeWorkerSpec(t), controllerSpec(t)} {
+			for _, spec := range append([]runtime.SpawnSpec{stamping, resuming, claudeWorkerSpec(t), controllerSpec(t)}, reviewAndTaskRepositorySpecs(t)...) {
 				spec.Env, spec.Secrets = nil, nil
 				env := envOf(workerOf(t, r, spec))
 				for name := range env {
@@ -1996,6 +2018,7 @@ func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 	opts.TestPostgres = true
 	opts.Pod.Env = map[string]string{"PI_CONFIG_FILES": "/etc/legion-operator/overlay.yml"}
 	opts.Sandbox = virtualSandbox(testVirtual())
+	opts.GitHubRepositoryCredential = taskRepositoryCredential
 	for name, agentSecrets := range map[string]*AgentSecrets{
 		"the exchange identity on":  exchangeEnrolled(),
 		"the exchange identity off": rootEnrolled(),
@@ -2040,10 +2063,10 @@ func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 				stamping.Env, stamping.Secrets = nil, nil
 				stamping.IssueTrailer = stamping.Issue
 				carry(podOf(t, r, stamping), workerOf(t, r, stamping))
-				reviewer := testSpec(t, otherToken, claim.RoleReviewer, testTree)
-				reviewer.Env, reviewer.Secrets = nil, nil
-				reviewer.ReviewHead = "0123456789abcdef0123456789abcdef01234567"
-				carry(podOf(t, r, reviewer), workerOf(t, r, reviewer))
+				for _, spec := range reviewAndTaskRepositorySpecs(t) {
+					spec.Env, spec.Secrets = nil, nil
+					carry(podOf(t, r, spec), workerOf(t, r, spec))
+				}
 				probe := r.probeManifest("legion-probe", ImageProbe{Contract: 5}, time.Time{}).Spec.PodTemplate.Spec
 				carry(probe, containerNamed(t, probe, probeContainer))
 				// A warm pod carries the pool's own volumes, its pool token and its store token,

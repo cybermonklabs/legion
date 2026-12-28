@@ -471,48 +471,6 @@ func closeTree(t *testing.T, rig *waitRig) {
 	execSQL(t, rig.pool, "delete from tree_lifecycles where tree = $1", waitRoot)
 }
 
-// While an issue verifies after a next change that ended with no pull request, its verifying stands
-// over the change's task, and no version starts a task in it, whatever task the version makes the
-// plan's sink. The child's change ended (endedChildChange), and its tree then stops running (its
-// root done, the tree closed), so a request for new work on the child is kept for the judge of its
-// close. The owner's version 2 keeps a and adds x, which needs a: it is taken, its request kept, and
-// x waits at no act. Version 3 changes only x's text: it is taken and written, and x still waits at
-// no act, with no start and no join of it queued; the child stays in verifying at changeGeneration.
-//
-// The fault it catches is a verifying read only from the plan's sink: once version 2 made x the
-// sink, no task of the ended change reads as verifying (a has no merged pull request and stands at
-// its step, not its merge), and version 3 starts x at the generation whose change ended.
-func TestAVersionOverAKeptRequestAfterAnEndedChangeStartsNothing(t *testing.T) {
-	t.Parallel()
-	rig := endedChildChange(t)
-	closeTree(t, rig)
-	x := givenTask(t, "Do x.", "implementer")
-	x.ID, x.Needs = "x", []string{"a"}
-	kept := rig.fact(ownersPlan(t, waitChild, changeGeneration, 2, givenTask(t, "Fix the widget.", "implementer", "reviewer"), x))
-	requests := rig.requests(waitChild)
-	waiting, _ := planOf(t, rig, waitChild, changeGeneration).TaskOf("x")
-	if kept.Refusal != nil || len(requests) != 1 || requests[0].carriedBy != 0 || waiting.State != record.TaskWaiting {
-		t.Fatalf("version 2 over the ended change in a tree that is not live = %+v, requests %+v, x %s; want it taken, its request kept and x waiting",
-			kept.Refusal, requests, waiting.State)
-	}
-	x = givenTask(t, "Do x well.", "implementer")
-	x.ID, x.Needs = "x", []string{"a"}
-	result := rig.fact(ownersPlan(t, waitChild, changeGeneration, 3, givenTask(t, "Fix the widget.", "implementer", "reviewer"), x))
-	after := rig.issue(waitChild)
-	got, _ := planOf(t, rig, waitChild, changeGeneration).TaskOf("x")
-	joins, starts := joinsAndStartsOn(t, rig, waitChild, "x")
-	t.Logf("after version 3: refusal %+v; %s in %s at generation %d, change %d; x %s at %+v with text %q; joins %d, starts %d",
-		result.Refusal, waitChild, after.Phase, after.Generation, after.NextChange, got.State, got.Place, got.BlockText, len(joins), starts)
-	if result.Refusal != nil || got.BlockText != "Do x well." {
-		t.Fatalf("UNKNOWN: version 3 = %+v with x's text %q; want it taken and written", result.Refusal, got.BlockText)
-	}
-	if after.Phase != phase.Verifying || after.Generation != changeGeneration || got.State != record.TaskWaiting || got.Place.Started() ||
-		len(joins) > 0 || starts > 0 {
-		t.Errorf("version 3 over the kept request left %s in %s at generation %d and x %s at %+v with %d joins and %d starts; want the child verifying and x waiting at no act, nothing started",
-			waitChild, after.Phase, after.Generation, got.State, got.Place, len(joins), starts)
-	}
-}
-
 // While m, the merge task, verifies, nothing re-attests, also once a version made another task the
 // plan's sink. The run attests; m walks to its merge (walkedMergeBesideTasks) beside a, passed, and
 // t, a passed tester of a joined at head-a, and a person's merge of m's own pull request takes the

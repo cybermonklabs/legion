@@ -1977,10 +1977,7 @@ func spawn(m *Machine, ctx context.Context, ev Event) error {
 	}
 	requested := exemptWake(ev) || !m.claim.ProjectReleased()
 	admitted := m.takingReadmission(spawn.Readmission)
-	return m.revive(ctx, "spawn", exemptWake(ev), requested, spawn.Place, start, reviveSession{}, func() {
-		if spawn.Exempt {
-			m.claim.StoppedStartRow = 0
-		}
+	return m.revive(ctx, "spawn", exemptWake(ev), requested, spawn.Place, start, reviveSession{liftsStop: spawn.Exempt}, func() {
 		if admitted != nil {
 			admitted()
 		}
@@ -2157,6 +2154,13 @@ func retry(m *Machine, ctx context.Context, ev Event) error {
 	leftSession, refusedRun, lastRefusal := m.claim.Session, m.claim.RefusedRun(), m.claim.LastRefusal()
 	asked, direct := ev.(RequestAskedRetry)
 	session.newCodexHome = fresh && direct && (asked.By == AskedByOperator || asked.By == AskedByController)
+	retried, isRetry := ev.(RequestRetry)
+	rowless := isRetry && retried.Row == 0
+	session.liftsStop = direct || rowless
+	if rowless && m.claim.StoppedStartRow != 0 {
+		m.log.Info("supervise: a retry asked after the stop lifts the stop of this claim",
+			"lastStartRow", m.claim.LastStartRow, "stoppedStartRow", m.claim.StoppedStartRow)
+	}
 	return m.revive(ctx, "retry", exemptWake(ev), true, nil, start, session, func() {
 		if fresh {
 			m.log.Info("supervise: retrying in a new session", "why", why, "session", leftSession,
@@ -2174,14 +2178,8 @@ func retry(m *Machine, ctx context.Context, ev Event) error {
 		switch ev := ev.(type) {
 		case RequestAskedRetry:
 			m.clearLaunchFailures()
-			m.claim.StoppedStartRow = 0
 		case RequestRetry:
 			m.takeReadmission(ev.Readmission)
-			if ev.Row == 0 && m.claim.StoppedStartRow != 0 {
-				m.log.Info("supervise: a retry asked after the stop lifts the stop of this claim",
-					"lastStartRow", m.claim.LastStartRow, "stoppedStartRow", m.claim.StoppedStartRow)
-				m.claim.StoppedStartRow = 0
-			}
 		}
 	})
 }

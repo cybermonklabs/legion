@@ -234,6 +234,7 @@ go_test(
         "table_test.go",
         "takeback_restart_test.go",
         "task_confirmed_test.go",
+        "task_readmission_test.go",
         "task_text_test.go",
         "toolstep_test.go",
         "turnlog_test.go",

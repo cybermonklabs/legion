@@ -111,7 +111,7 @@ func newAcceptedTaskWaits(t *testing.T, ids ...string) *acceptedTaskWaits {
 	o.holdOutbox = walk.held.holds
 	o.outboxSweep = 100 * time.Millisecond
 	walk.d = startDaemon(t, cfg, o)
-	walk.pool = mounted.store.Pool()
+	walk.pool = observerPool(t, mounted.store.Pool())
 	recordOutboxWrites(t, walk.pool)
 	setDispatchStatus(t, board.base, walk.issue, "todo")
 	for _, id := range ids {

@@ -1048,6 +1048,21 @@ func (s *Store) ClaimByBootTokenHash(ctx context.Context, hash []byte) (supervis
 	return s.claimWhere(ctx, "c.boot_token_hash = $1", hash)
 }
 
+// LiftClaimStop lowers the claim's stop mark to 0 for a start written after the stop (supervise.Deps.LiftStop). A
+// claim write keeps the greater of the stored mark and its own where the workflow records a stop the machine has
+// not read (custody's upsertClaim), so a lift is this write of its own. It lowers only a stored mark no newer than
+// mark, the one the lift read: a stop recorded after it still holds.
+func (s *Store) LiftClaimStop(ctx context.Context, token claim.Token, mark int64) error {
+	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `update claims set stopped_start_row = 0
+			where token = $1 and stopped_start_row <> 0 and stopped_start_row <= greatest($2::bigint, 0)`,
+			string(token), mark); err != nil {
+			return fmt.Errorf("lift stop mark %d of claim %s: %w", mark, token, err)
+		}
+		return nil
+	})
+}
+
 func (s *Store) ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error) {
 	c, found, err := s.claimWhere(ctx, "c.token = $1", string(token))
 	if err != nil {
