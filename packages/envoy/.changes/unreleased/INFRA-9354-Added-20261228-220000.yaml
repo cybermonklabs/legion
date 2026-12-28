@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  The `gcp:Dispatch` component's new input `roleDelivery` renders the setting where it is `service`. It
+  does not render `ENVOY_MACHINE_ID`. An image from before this release refuses the variable in `config
+  check` and in the migrate Job, so deploy the image first.
+time: 2026-12-28T22:00:00Z
+custom:
+  Issue: INFRA-9354
