@@ -203,9 +203,4 @@ exports_files(
     visibility = ["//:__pkg__"],
 )
 
-exports_files(
-    ["ARCHITECTURE.md"],
-    visibility = ["//scripts:__pkg__"],
-)
-
 all_files()
