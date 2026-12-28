@@ -11,6 +11,10 @@ var SchemaFiles = schemaFiles
 // (later_migrations_test.go).
 var EmbeddedSchema = embeddedSchema
 
+// Apply sends one migration's file and records its version, as the runner does for a version that
+// the store has not recorded (later_migrations_test.go).
+var Apply = apply
+
 // DropViewerFilter makes every statement of a Reader keep the rows of every viewer until t ends:
 // the control of the board's read as a limited member, which must then find a hidden project's
 // numbers (dispatch_reads_test.go).

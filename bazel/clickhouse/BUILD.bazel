@@ -108,6 +108,11 @@ clickhouse_state(
 )
 
 clickhouse_state(
+    name = "state_stored_migrations",
+    migrations = "stored-migrations.txt",
+)
+
+clickhouse_state(
     name = "state_before_unknown_intervals",
     before = "20261222150227",
 )
@@ -199,6 +204,7 @@ clickhouse_state(
         ("server_volume_ci_wait_volume", "1717986918", "", ":state_ci_wait_volume", ""),
         ("server_volume_github_use", "1717986918", "", ":state_github_use_volume", ""),
         ("server_before_starting_state", "858993459", "", ":state_before_starting_state", "24"),
+        ("server_stored_migrations", "858993459", "", ":state_stored_migrations", "24"),
         ("server_before_unknown_intervals", "858993459", "", ":state_before_unknown_intervals", "24"),
         ("server_volume_before_check_attempts", "1717986918", "", ":state_before_check_attempts", "24"),
         ("replica_1", "858993459", "clickhouse-1", "", ""),

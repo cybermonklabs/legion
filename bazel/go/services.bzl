@@ -201,6 +201,15 @@ SERVICES = {
         },
         data = [],
     ),
+    "clickhouse_stored_migrations": struct(
+        label = "//bazel/clickhouse:server_stored_migrations",
+        env = {
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_stored_migrations.native}",
+            "TELEMETRY_CLICKHOUSE_STATE": "stored-migrations.txt",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_stored_migrations.http}",
+        },
+        data = [],
+    ),
     "clickhouse_before_unknown_intervals": struct(
         label = "//bazel/clickhouse:server_before_unknown_intervals",
         env = {

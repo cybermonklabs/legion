@@ -35,8 +35,6 @@ const eventStoreCIReadDeadline = 3 * time.Minute
 
 const eventStoreQuietAfter = 10 * time.Second
 
-const eventStoreFirstPendingVersion = "20261224013000"
-
 func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
 	options := telemetrytest.EnvOptions()
 	options.WithoutCI = true
@@ -55,15 +53,13 @@ func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
 	}
 
 	prepared := recordedVersions(t, store)
+	if len(prepared) == 0 {
+		t.Fatal("step 1: the built store has no version records")
+	}
 	const versionsQuery = "SELECT version, checksum, applied_at FROM events.legion_schema_versions FINAL"
-	const prior = " WHERE version < " + eventStoreFirstPendingVersion + " ORDER BY version"
+	held := "(" + strings.Join(prepared, ", ") + ")"
+	prior := " WHERE version IN " + held + " ORDER BY version"
 	before := store.Query(t, telemetrytest.Admin, versionsQuery+prior)
-	if before == "" {
-		t.Fatal("step 1: the built store has no version records before " + eventStoreFirstPendingVersion)
-	}
-	if pending := store.Query(t, telemetrytest.Admin, "SELECT count() FROM events.legion_schema_versions FINAL WHERE version >= "+eventStoreFirstPendingVersion); pending != "0" {
-		t.Fatalf("step 1: the built store already records %s versions at or after %s", pending, eventStoreFirstPendingVersion)
-	}
 	began := store.Query(t, telemetrytest.Admin, "SELECT now64(3, 'UTC')")
 	first := boot(settings)
 	first.awaitLog(t, eventStoreAppliedLine)
@@ -74,13 +70,13 @@ func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
 		applied = strconv.Quote(applied)
 	}
 	applied = "applied=" + applied
-	if len(pending) == 0 || pending[0] != eventStoreFirstPendingVersion || !first.logged(eventStoreAppliedLine, applied) {
-		t.Fatalf("step 1: want the first boot to apply versions starting at %s; the store had %v and records new versions %v; Dispatch logged:\n%s", eventStoreFirstPendingVersion, prepared, pending, first.Output)
+	if len(pending) == 0 || !first.logged(eventStoreAppliedLine, applied) {
+		t.Fatalf("step 1: want the first boot to apply each version the store lacks, and at least one (else take the newest name out of bazel/clickhouse/stored-migrations.txt); the store had %v and records new versions %v; Dispatch logged:\n%s", prepared, pending, first.Output)
 	}
 	if after := store.Query(t, telemetrytest.Admin, versionsQuery+prior); after != before {
 		t.Errorf("step 1: the first boot changed the existing version records from\n%s\nto\n%s", before, after)
 	}
-	if early := store.Query(t, telemetrytest.Admin, "SELECT count() FROM events.legion_schema_versions FINAL WHERE version >= "+eventStoreFirstPendingVersion+" AND applied_at < toDateTime64('"+began+"', 3, 'UTC')"); early != "0" {
+	if early := store.Query(t, telemetrytest.Admin, "SELECT count() FROM events.legion_schema_versions FINAL WHERE version NOT IN "+held+" AND applied_at < toDateTime64('"+began+"', 3, 'UTC')"); early != "0" {
 		t.Errorf("step 1: %s of the pending versions record an applied_at before the boot began at %s", early, began)
 	}
 	if early := store.Query(t, telemetrytest.Admin, "SELECT count() FROM events.legion_schema_versions FINAL WHERE applied_at < toDateTime64('"+began+"', 3, 'UTC')"); early != strconv.Itoa(len(prepared)) {

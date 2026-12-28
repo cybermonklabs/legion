@@ -1,0 +1,50 @@
+# The files of packages/envoy/internal/dispatch/telemetry/schema that the clickhouse_stored_migrations
+# service holds when a test starts. Two tests apply the files that are not named here:
+# - TestLaterMigrationsKeepTheStoredRowsAndTypeNewOnes (telemetry_containers_later_migrations_test)
+# - TestEachLaterMigrationRunsAgainOverWhatItMade (telemetry_containers_migrations_run_again_test)
+# When the whole target of either takes more than 20 s on a calm machine, name every file but the
+# newest here. Neither test covers a file that is named. The newest stays out, because both tests and
+# TestDispatchAppliesTheEventStoreAtBoot (event_store_boot_test) need one that the store lacks.
+20261217065554_events_store.up.sql
+20261219034609_github_rate.up.sql
+20261219041748_github_use_views.up.sql
+20261221052310_github_use_visible_window.up.sql
+20261221064029_github_use_one_instant.up.sql
+20261222025923_code_repositories.up.sql
+20261222030000_issue_timeline.up.sql
+20261222030200_tree_facts.up.sql
+20261222055928_issue_facts_repair_bodies.up.sql
+20261222061837_issue_pull_requests_every_credit.up.sql
+20261222063453_stage_visit_versions.up.sql
+20261222063651_versions_prompts_blockers.up.sql
+20261222070702_acceptance_edges.up.sql
+20261222073103_project_deploys.up.sql
+20261222075634_prerequisite_edges.up.sql
+20261222101353_github_repository_ids.up.sql
+20261222110830_repository_ci.up.sql
+20261222123001_github_deliveries_named_repository.up.sql
+20261222131609_reader_query_condition_cache.up.sql
+20261222150030_dispatch_reads.up.sql
+20261222150031_github_deliveries_by_kind_time.up.sql
+20261222150032_review_rounds.up.sql
+20261222150033_issue_ci_wait.up.sql
+20261222150034_handoff_waits.up.sql
+20261222150106_design_gate_stepless.up.sql
+20261222150227_state_unknown_intervals.up.sql
+20261222150341_check_attempts.up.sql
+20261222163556_stage_visit_segments.up.sql
+20261222201500_issue_state_spans_linear.up.sql
+20261223050000_stored_timeline_readers.up.sql
+20261223060000_stored_ci_segments.up.sql
+20261223065720_tree_facts_stored.up.sql
+20261223092457_github_deliveries_parsed_fields.up.sql
+20261223110000_blocker_waits_stored.up.sql
+20261223150000_document_versions_linear.up.sql
+20261223233000_repository_ci_queue_time.up.sql
+20261224013000_issue_lives_starting_state.up.sql
+20261224025000_result_recording_project.up.sql
+20261224090000_github_rate_whole_minutes.up.sql
+20261224105000_timeline_claims_linear.up.sql
+20261224180000_stored_visit_segment_rows.up.sql
+20261225071000_stage_stats_window.up.sql
+20261225073000_timeline_refresh_batch.up.sql

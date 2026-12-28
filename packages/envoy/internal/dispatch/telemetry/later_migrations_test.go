@@ -1,17 +1,40 @@
 package telemetry_test
 
 import (
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-const (
-	laterMigrationsStart        = startingStateVersion
-	ciJobsBeforeLaterMigrations = "70" + unreadCIJobFields + "\n71" + completedCIJobFields
-)
+const ciJobsBeforeLaterMigrations = "70" + unreadCIJobFields + "\n71" + completedCIJobFields
+
+// laterMigrations is the migrations that the target's prepared store does not hold, in version order:
+// those that bazel/clickhouse/stored-migrations.txt does not name. One older than the newest stored
+// migration is later too: the runner applies whatever a store has not recorded.
+func laterMigrations(t *testing.T, store *telemetrytest.Store) []pgmigrate.Migration {
+	t.Helper()
+	migrations, err := telemetry.EmbeddedSchema()
+	if err != nil {
+		t.Fatal(err)
+	}
+	versions := strings.Fields(store.Query(t, telemetrytest.Admin, "SELECT version FROM events.legion_schema_versions FINAL"))
+	later := slices.DeleteFunc(slices.Clone(migrations), func(migration pgmigrate.Migration) bool {
+		return slices.Contains(versions, strconv.Itoa(migration.Version))
+	})
+	if len(later) == len(migrations) {
+		t.Fatal("the store holds no migration: this test needs its target's prepared store, which only the first test of a process gets, so repeat it with --runs_per_test and not with -test.count")
+	}
+	if len(later) == 0 {
+		t.Fatal("the prepared store holds every migration, so this test applies none: take the newest name out of bazel/clickhouse/stored-migrations.txt")
+	}
+	t.Logf("this test applies the %d migrations that bazel/clickhouse/stored-migrations.txt does not name: when its whole target takes more than 20 s on a calm machine, add all but the newest to that file, which ends this test of them (docs/testing/bazel-test-services.md)", len(later))
+	return later
+}
 
 func storedRows(t *testing.T, store *telemetrytest.Store) map[string]int {
 	t.Helper()
@@ -35,11 +58,7 @@ func requireUnknownHoleOfTL2(t *testing.T, store *telemetrytest.Store, when stri
 
 func TestLaterMigrationsKeepTheStoredRowsAndTypeNewOnes(t *testing.T) {
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())
-	if _, err := telemetry.MigrateBefore(t.Context(), store.Client(telemetrytest.Schema), laterMigrationsStart); err != nil {
-		t.Fatalf("apply the migrations before %d: %v", laterMigrationsStart, err)
-	}
-	t.Logf("this test applies every migration from %d on: when its whole target takes more than 20 s on a calm machine, move laterMigrationsStart to a prepared state with a later cutoff (docs/testing/bazel-test-services.md), "+
-		"once no open pull request holds a migration below it, since no test would apply that file over stored rows", laterMigrationsStart)
+	laterMigrations(t, store)
 	store.GrantReaders(t)
 	store.StartReader(t)
 	exec := func(statements ...string) {
@@ -81,6 +100,9 @@ func TestLaterMigrationsKeepTheStoredRowsAndTypeNewOnes(t *testing.T) {
 		}
 	}
 	requireUnknownHoleOfTL2(t, store, "after the later migrations", "events.issue_timeline", "events.issue_intervals")
+	exec("SYSTEM START VIEW events." + timelineRefresh)
+	refreshIssue(t, store, "TL", "TL-2")
+	requireUnknownHoleOfTL2(t, store, "after the later migrations and a refresh", "events.issue_timeline")
 
 	insertBusIn(t, store, ciJobDelivery(t, 72, "completed"))
 	want := ciJobsBeforeLaterMigrations + "\n72" + completedCIJobFields
@@ -99,32 +121,19 @@ func TestLaterMigrationsKeepTheStoredRowsAndTypeNewOnes(t *testing.T) {
 }
 
 // TestEachLaterMigrationRunsAgainOverWhatItMade: the runner records a version after the last
-// statement of its file, so after a statement that failed it sends the whole file again. The store
-// holds no row: a second send can repair what the first did wrong to rows, so
+// statement of its file, so after a statement that failed it sends the whole file again. The test
+// stores no event rows: a second send can repair what the first did wrong to rows, so
 // TestLaterMigrationsKeepTheStoredRowsAndTypeNewOnes, which reads them, sends each file once.
 func TestEachLaterMigrationRunsAgainOverWhatItMade(t *testing.T) {
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())
 	schema := store.Client(telemetrytest.Schema)
-	migrations, err := telemetry.EmbeddedSchema()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, migration := range migrations {
-		if migration.Version < laterMigrationsStart {
-			continue
-		}
-		if _, err := telemetry.MigrateBefore(t.Context(), schema, migration.Version+1); err != nil {
-			t.Fatalf("apply %s: %v", migration.Name, err)
-		}
-		statements, err := telemetry.Statements(migration.SQL)
-		if err != nil {
+	for _, migration := range laterMigrations(t, store) {
+		if err := telemetry.Apply(t.Context(), schema, migration); err != nil {
 			t.Fatal(err)
 		}
-		for index, statement := range statements {
-			if err := schema.Exec(t.Context(), statement); err != nil {
-				t.Fatalf("%s, statement %d of %d, sent again over what the file made: %v\n"+
-					"write it so that it can run again (IF NOT EXISTS, OR REPLACE): after one failed statement the runner sends the whole file again", migration.Name, index+1, len(statements), err)
-			}
+		if err := telemetry.Apply(t.Context(), schema, migration); err != nil {
+			t.Fatalf("sent again over what the file made: %v\n"+
+				"write it so that it can run again (IF NOT EXISTS, OR REPLACE): after one failed statement the runner sends the whole file again", err)
 		}
 	}
 }

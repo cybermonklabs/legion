@@ -34,6 +34,7 @@ func run() error {
 	fixtureConfig := flag.String("fixture-config", "", "telemetrytest/clickhouse/legion.xml")
 	fixtureUsers := flag.String("fixture-users", "", "telemetrytest/clickhouse/users.xml")
 	before := flag.Int("before", 0, "apply the migrations older than this version; 0 applies all")
+	named := flag.String("migrations", "", "a file that names the migrations to apply, one file name on a line; a line that starts with # is a comment")
 	fill := flag.String("fill", "", "a file of statements the admin login runs after the migrations")
 	out := flag.String("out", "", "the directory that receives the fixture backup")
 	restore := flag.String("restore", "", "restore this fixture into a new running server")
@@ -60,6 +61,18 @@ func run() error {
 			return err
 		}
 		*path = absolute
+	}
+	var names []string
+	if *named != "" {
+		text, err := os.ReadFile(*named)
+		if err != nil {
+			return err
+		}
+		for line := range strings.Lines(string(text)) {
+			if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "#") {
+				names = append(names, line)
+			}
+		}
 	}
 	if *fill != "" {
 		absolute, err := filepath.Abs(*fill)
@@ -108,9 +121,14 @@ func run() error {
 			return err
 		}
 		schema := telemetry.NewClient(migrationURL, telemetrytest.Schema)
-		if *before > 0 {
+		switch {
+		case *named != "":
+			if _, err = telemetry.MigrateNamed(ctx, schema, names); err != nil {
+				err = fmt.Errorf("%s: %w", *named, err)
+			}
+		case *before > 0:
 			_, err = telemetry.MigrateBefore(ctx, schema, *before)
-		} else {
+		default:
 			_, err = telemetry.Migrate(ctx, schema, func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) })
 		}
 		if err != nil {

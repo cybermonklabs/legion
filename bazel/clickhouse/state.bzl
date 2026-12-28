@@ -4,6 +4,8 @@ def _resources(_os, _inputs_size):
 def _clickhouse_state_impl(ctx):
     if ctx.attr.before and not ctx.attr.before.isdigit():
         fail("%s: before is a migration version, all digits, not %r" % (ctx.label, ctx.attr.before))
+    if ctx.attr.before and ctx.file.migrations:
+        fail("%s: give before or migrations, not both" % ctx.label)
     out = ctx.actions.declare_directory(ctx.label.name)
     args = ctx.actions.args()
     args.add("-launcher", ctx.file._launcher)
@@ -14,6 +16,8 @@ def _clickhouse_state_impl(ctx):
     args.add("-fixture-users", ctx.file._fixture_users)
     if ctx.attr.before:
         args.add("-before", ctx.attr.before)
+    if ctx.file.migrations:
+        args.add("-migrations", ctx.file.migrations)
     if ctx.file.fill:
         args.add("-fill", ctx.file.fill)
     args.add("-out", out.path)
@@ -26,7 +30,7 @@ def _clickhouse_state_impl(ctx):
             ctx.file._users,
             ctx.file._fixture_config,
             ctx.file._fixture_users,
-        ] + ([ctx.file.fill] if ctx.file.fill else []),
+        ] + [file for file in [ctx.file.fill, ctx.file.migrations] if file],
         tools = [ctx.file._clickhouse],
         outputs = [out],
         env = {"PATH": "/usr/bin:/bin"},
@@ -42,6 +46,7 @@ clickhouse_state = rule(
     attrs = {
         "before": attr.string(),
         "fill": attr.label(allow_single_file = True),
+        "migrations": attr.label(allow_single_file = True),
         "_clickhouse": attr.label(default = "//bazel/clickhouse:clickhouse", allow_single_file = True, cfg = "exec"),
         "_config": attr.label(default = "//bazel/clickhouse:config.xml", allow_single_file = True),
         "_fixture_config": attr.label(default = "//packages/envoy/internal/dispatch/telemetry/telemetrytest:clickhouse/legion.xml", allow_single_file = True),
