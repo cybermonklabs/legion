@@ -677,9 +677,18 @@ func (c *Client) Interest(ctx context.Context, sessionID string) (listenerwire.I
 
 const refusalBodyLimit = 64 << 10
 
+// CodeStreamRefused is the code of the 409 a send, a publish or a store write gets from a listener
+// that tells the stream's refusal apart, the only listener that answers it, when the message bus
+// stream refuses the message itself, however often it is sent: a message or headers past the
+// stream's maxima, a message too large for the store, a sealed stream, with no send of it that may
+// have stored it. A store write gets it for a sealed bucket, headers past the stream's maximum or
+// the store's refusal; a value past its bucket's largest value is that listener's 413 instead
+// (bus.ErrTooLarge). A caller reads the refusal by this code, never by the error's words.
+const CodeStreamRefused = "stream_refused"
+
 // Unsubscribe removes topics from a session's persisted interests and
 // returns the topics the listener actually removed. A 409 stream_refused
-// (listenerwire.CodeStreamRefused: the stream refuses the write however often it is sent) is the
+// (CodeStreamRefused: the stream refuses the write however often it is sent) is the
 // listener's refusal, its words alone, as Send reads it (listenerResponseError), never
 // ErrUnavailable: asking again only repeats it until an operator changes the stream.
 func (c *Client) Unsubscribe(ctx context.Context, sessionID string, topics []string) ([]string, error) {
@@ -708,7 +717,7 @@ func (c *Client) Unsubscribe(ctx context.Context, sessionID string, topics []str
 		var refused listenerwire.APIError
 		if response.StatusCode == http.StatusConflict &&
 			json.NewDecoder(io.LimitReader(response.Body, refusalBodyLimit)).Decode(&refused) == nil &&
-			refused.Code == listenerwire.CodeStreamRefused && refused.Error != "" {
+			refused.Code == CodeStreamRefused && refused.Error != "" {
 			return nil, listenerRefusal(response, refused.Error)
 		}
 		return nil, unavailableStatus(response.StatusCode,

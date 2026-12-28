@@ -28,7 +28,7 @@ func TestSendReadsAStreamRefusalAsTheListenersRefusal(t *testing.T) {
 				}
 				sends.Add(1)
 				w.WriteHeader(status)
-				_ = json.NewEncoder(w).Encode(listenerwire.APIError{Code: listenerwire.CodeStreamRefused, Error: streamRefusedReason})
+				_ = json.NewEncoder(w).Encode(listenerwire.APIError{Code: CodeStreamRefused, Error: streamRefusedReason})
 			}))
 			defer listener.Close()
 			_, err := New(listener.URL, sendIdentity(t)).Send(context.Background(), SendInput{TargetSession: "s1", Message: "sealed", IdempotencyKey: "sealed:send"})
@@ -54,7 +54,7 @@ func TestUnsubscribeReadsAStreamRefusalAsTheListenersRefusal(t *testing.T) {
 				}
 				sends.Add(1)
 				w.WriteHeader(status)
-				_ = json.NewEncoder(w).Encode(listenerwire.APIError{Code: listenerwire.CodeStreamRefused, Error: streamRefusedReason})
+				_ = json.NewEncoder(w).Encode(listenerwire.APIError{Code: CodeStreamRefused, Error: streamRefusedReason})
 			}))
 			defer listener.Close()
 			_, err := New(listener.URL).Unsubscribe(context.Background(), "s1", []string{"notifications.team.sealed"})
