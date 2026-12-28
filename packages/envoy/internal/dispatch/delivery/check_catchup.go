@@ -776,7 +776,7 @@ func (r *Reconcile) listCheckRuns(ctx context.Context, owner, repo string, setti
 	if request.listedThrough != nil {
 		start = *request.listedThrough
 	}
-	if pending := request.pendingUntil; pending != nil && pending.After(start) && pending.Before(until) {
+	if pending := request.pendingUntil; pending != nil && pending.Before(start) && pending.Before(until) {
 		if err := listing.walk(ctx, start, *pending); err != nil {
 			return err
 		}
