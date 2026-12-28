@@ -34,12 +34,15 @@ go_test(
     embed = [":joblogrefusals"],
     services = ["postgres"],  # keep
     deps = [
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/testwait",
     ],
 )

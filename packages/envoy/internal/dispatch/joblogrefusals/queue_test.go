@@ -16,11 +16,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // fields answers each line the reader wrote whose msg is msg, as its JSON fields.
@@ -335,5 +338,129 @@ func TestAPassMakesTheCallsTheBodyCounts(t *testing.T) {
 	var unread int
 	if err := pool.QueryRow(t.Context(), `select count(*) from ci_job_logs_owed where result is null`).Scan(&unread); err != nil || unread != 1 {
 		t.Errorf("%d rows without a result (%v), want job 95's alone", unread, err)
+	}
+}
+
+// A job's log reads clean only where its refusal receipt is "0 whole" and the log holds no record;
+// completeness is the receipt's, never the scan's. A receipt that counts more refusals than the
+// log's records, one that says lost or unknown, and a receipt step that gave no receipt (missing)
+// each read marks_lost, which the census reads as unknown, with the records the log holds written.
+// A job with no receipt step (no script of it marks) is read by its log alone. Mutant m-RULE1 (the
+// claim does not carry the receipt to the scan): job 122's "1 whole" with no record reads clean;
+// fails.
+func TestALogReadsCleanOnlyWhereItsReceiptCountsNoRefusal(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	if _, err := pool.Exec(t.Context(), `insert into ci_job_logs_owed (job_id, repo, run_id, run_attempt, download, receipt) values
+		(121, 'example/widgets', 131, 1, true, '0 whole'),
+		(122, 'example/widgets', 132, 1, true, '1 whole'),
+		(123, 'example/widgets', 133, 1, true, '0 lost'),
+		(124, 'example/widgets', 134, 1, true, 'unknown'),
+		(125, 'example/widgets', 135, 1, true, 'missing'),
+		(126, 'example/widgets', 136, 1, true, '2 whole'),
+		(127, 'example/widgets', 137, 1, true, '1 whole'),
+		(128, 'example/widgets', 138, 1, true, null)`); err != nil {
+		t.Fatal(err)
+	}
+	const refused = "2026-12-28T03:00:01.0000000Z gh: API rate limit exceeded for installation ID 7. (HTTP 403)\n"
+	github := &countedLogs{text: map[int64]string{126: refused, 127: refused}}
+	var written bytes.Buffer
+	reader := &Reader{DB: pool, GitHub: github, Log: slog.New(slog.NewJSONHandler(&written, nil))}
+	reader.Pass(t.Context())
+	results := map[int64]string{}
+	rows, err := pool.Query(t.Context(), `select job_id, coalesce(result, '') from ci_job_logs_owed where job_id between 121 and 128`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var job int64
+		var result string
+		if err := rows.Scan(&job, &result); err != nil {
+			t.Fatal(err)
+		}
+		results[job] = result
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	want := map[int64]string{121: ResultClean, 122: ResultMarksLost, 123: ResultMarksLost, 124: ResultMarksLost,
+		125: ResultMarksLost, 126: ResultMarksLost, 127: ResultRefused, 128: ResultClean}
+	if !maps.Equal(results, want) {
+		t.Errorf("results %v, want %v", results, want)
+	}
+	var refusals, unread []string
+	for _, line := range fields(t, &written, RefusalMsg) {
+		refusals = append(refusals, fmt.Sprintf("%v", line["job_id"]))
+	}
+	for _, line := range fields(t, &written, UnreadMsg) {
+		unread = append(unread, fmt.Sprintf("%v %v", line["job_id"], line["result"]))
+	}
+	slices.Sort(refusals)
+	slices.Sort(unread)
+	if want := []string{"126", "127"}; !slices.Equal(refusals, want) {
+		t.Errorf("refusal lines of the jobs %q, want %q", refusals, want)
+	}
+	if want := []string{"122 marks_lost", "123 marks_lost", "124 marks_lost", "125 marks_lost", "126 marks_lost"}; !slices.Equal(unread, want) {
+		t.Errorf("unread lines %q, want %q", unread, want)
+	}
+}
+
+// A claim whose worker stopped before the finish is taken again at its expiry with no notice: the
+// worker's loop (duty.RunWoken), woken by nothing after its first pass, holds its one timer at the
+// earliest live claim's expiry (claimed_at plus Lease), and the pass at that time takes the row and
+// reads it. Mutant m-M2 (Pass returns no time for a live claim): the loop rests after its first
+// pass, and job 131 waits for a notice that never comes; fails.
+func TestAClaimItsWorkerLeftIsTakenAgainAtItsExpiryWithNoNotice(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	start := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	claimed := start.Add(-time.Minute)
+	if _, err := pool.Exec(t.Context(), `insert into ci_job_logs_owed (job_id, repo, run_id, run_attempt, download, owed_at, claimed_at)
+		values (131, 'example/widgets', 141, 1, true, $1::timestamptz - interval '5 minutes', $1::timestamptz)`, claimed); err != nil {
+		t.Fatal(err)
+	}
+	fake := clocktest.New(start)
+	github := &countedLogs{}
+	reader := &Reader{DB: pool, GitHub: github, Log: slog.New(slog.NewJSONHandler(io.Discard, nil)), Now: fake.Now}
+	type wait struct {
+		at time.Time
+		ok bool
+	}
+	waits := make(chan wait)
+	ctx, stop := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		duty.RunWoken(ctx, duty.WokenLoop{MinGap: PassGap, Clock: fake, Pass: reader.Pass, Waiting: func(at time.Time, ok bool) {
+			select {
+			case waits <- wait{at, ok}:
+			case <-ctx.Done():
+			}
+		}})
+	}()
+	t.Cleanup(func() {
+		stop()
+		testwait.ReceiveInCleanup(t, "the reader's loop to return", done)
+	})
+	expiry := claimed.Add(Lease)
+	first := testwait.Receive(t, "the reader's loop to wait after its first pass", waits)
+	if !first.ok || !first.at.Equal(expiry) {
+		t.Fatalf("after its first pass the loop waits for %s (timer %v), want its timer at job 131's claim's expiry %s", first.at, first.ok, expiry)
+	}
+	if len(github.asked) != 0 {
+		t.Fatalf("the first pass asked for the logs of %v during job 131's live claim, want none", github.asked)
+	}
+	fake.AwaitArmedAt(t, "the reader's loop's timer", expiry)
+	fake.Set(expiry)
+	second := testwait.Receive(t, "the reader's loop to wait after the pass at the claim's expiry", waits)
+	if !slices.Equal(github.asked, []int64{131}) {
+		t.Errorf("the pass at the expiry asked for the logs of %v, want job 131's", github.asked)
+	}
+	var result string
+	if err := pool.QueryRow(t.Context(), `select coalesce(result, '') from ci_job_logs_owed where job_id = 131`).Scan(&result); err != nil || result != ResultClean {
+		t.Errorf("job 131's result is %q (%v), want %s", result, err, ResultClean)
+	}
+	if second.ok {
+		t.Errorf("with no row left the loop armed its timer for %s, want it at rest", second.at)
 	}
 }

@@ -128,10 +128,14 @@ func receiptJob(t *testing.T, id int64, conclusion string, delivery uint64, step
 // delivery with no GitHub call, decides which logs are downloaded: a failed job always; any job
 // whose receipt counts a refusal, says lost or says unknown; no other passing or cancelled job. A job
 // cancelled after a step ran with no receipt (a job past its timeout arrives cancelled) is owed an
-// unread line with no download. A receipt GitHub did not expand, or a receipt step that did not run,
-// is no receipt. Each row carries the receipt and the job's start and end. Mutants: m-R6a (the
-// receipt not read: job 7303 not owed; fails); m-R6b (a cancelled job with no receipt downloaded:
-// job 7307 download true; fails); m-R6c ("0 whole" suppressing a failed job: 7302 not owed; fails).
+// unread line with no download. A receipt step whose name GitHub did not expand, or that did not
+// run, gave no receipt where one was expected: its row carries the receipt "missing", which the
+// reader reads as unknown, downloaded where the job failed and an unread line with no download
+// where it passed or was cancelled. Each row carries the receipt and the job's start and end.
+// Mutants: m-R6a (the receipt not read: job 7303 not owed; fails); m-R6b (a cancelled job with no
+// receipt downloaded: job 7307 download true; fails); m-R6c ("0 whole" suppressing a failed job:
+// 7302 not owed; fails); m-RULE1c (a receipt step that gave no receipt read as no receipt step: job
+// 7316 carries no receipt and 7311 is not owed; fails).
 func TestAJobsReceiptDecidesWhetherItsLogIsDownloaded(t *testing.T) {
 	t.Parallel()
 	pool, _ := testPool(t)
@@ -153,7 +157,8 @@ func TestAJobsReceiptDecidesWhetherItsLogIsDownloaded(t *testing.T) {
 		receiptJob(t, 7312, "cancelled", 12, work, [2]string{unexpanded, ""}),
 		completedJobDelivery(t, 7313, "cancelled", []map[string]any{{"name": "Set up job", "conclusion": "skipped"}}, 13),
 		receiptJob(t, 7314, "success", 14, [2]string{"github-rate-refusals 3 whole", "skipped"}),
-		receiptJob(t, 7315, "timed_out", 15, ran("github-rate-refusals 0 whole")))
+		receiptJob(t, 7315, "timed_out", 15, ran("github-rate-refusals 0 whole")),
+		receiptJob(t, 7316, "failure", 16, [2]string{unexpanded, "success"}))
 	rows, err := pool.Query(t.Context(), `select job_id, download, coalesce(receipt, ''), job_started_at, job_completed_at
 		from ci_job_logs_owed where repo = $1`, testRepo)
 	if err != nil {
@@ -185,10 +190,85 @@ func TestAJobsReceiptDecidesWhetherItsLogIsDownloaded(t *testing.T) {
 		7307: "false ",
 		7308: "true 1 whole",
 		7310: "true unknown",
-		7312: "false ",
+		7311: "false missing",
+		7312: "false missing",
+		7314: "false missing",
 		7315: "true 0 whole",
+		7316: "true missing",
 	}
 	if !maps.Equal(got, want) {
 		t.Errorf("owed rows %v, want %v", got, want)
+	}
+}
+
+// A later delivery of a job's completion that carries a usable receipt upgrades the job's row of
+// no receipt: the row is owed a download with that receipt, its claim and result cleared, and the
+// reader is notified, so the receipt decides the job's hours (the reader's rule: clean only where
+// it is "0 whole" and the log holds no record). A row already owed a download keeps its result.
+// Mutant m-RULE2 (on conflict do nothing): job 7501 keeps its result no_receipt; fails.
+func TestALaterReceiptUpgradesARowOfNoReceipt(t *testing.T) {
+	t.Parallel()
+	pool, _ := testPool(t)
+	const unexpanded = "github-rate-refusals ${{ steps.github_rate_refusals.outputs.receipt || 'unknown' }}"
+	work := [2]string{"Run the tests", "cancelled"}
+	applyOwed(t, pool,
+		receiptJob(t, 7501, "cancelled", 1, work, [2]string{unexpanded, ""}),
+		receiptJob(t, 7502, "cancelled", 2, work),
+		receiptJob(t, 7503, "failure", 3))
+	if _, err := pool.Exec(t.Context(), `update ci_job_logs_owed set claimed_at = now(), done_at = now(),
+		result = case when download then 'clean' else 'no_receipt' end where job_id in (7501, 7503)`); err != nil {
+		t.Fatal(err)
+	}
+	listener, err := pool.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Release()
+	if _, err := listener.Exec(t.Context(), `listen `+JobLogOwedChannel); err != nil {
+		t.Fatal(err)
+	}
+	applyOwed(t, pool,
+		receiptJob(t, 7501, "cancelled", 4, work, [2]string{"github-rate-refusals 1 whole", "success"}),
+		receiptJob(t, 7502, "cancelled", 5, work, [2]string{"github-rate-refusals 0 whole", "success"}),
+		receiptJob(t, 7503, "failure", 6, [2]string{"github-rate-refusals 2 whole", "success"}))
+	rows, err := pool.Query(t.Context(), `select job_id, download, coalesce(receipt, ''), coalesce(result, ''), claimed_at is null
+		from ci_job_logs_owed where repo = $1`, testRepo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	got := map[int64]string{}
+	for rows.Next() {
+		var job int64
+		var download, unclaimed bool
+		var receipt, result string
+		if err := rows.Scan(&job, &download, &receipt, &result, &unclaimed); err != nil {
+			t.Fatal(err)
+		}
+		got[job] = fmt.Sprintf("%v %q %q %v", download, receipt, result, unclaimed)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	want := map[int64]string{
+		7501: `true "1 whole" "" true`,
+		7502: `true "0 whole" "" true`,
+		7503: `true "" "clean" false`,
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("rows %v, want %v", got, want)
+	}
+	notices := 0
+	for {
+		wait, cancel := context.WithTimeout(t.Context(), time.Second)
+		_, err := listener.Conn().WaitForNotification(wait)
+		cancel()
+		if err != nil {
+			break
+		}
+		notices++
+	}
+	if notices != 2 {
+		t.Errorf("%d notices on %s, want 2 (jobs 7501 and 7502)", notices, JobLogOwedChannel)
 	}
 }

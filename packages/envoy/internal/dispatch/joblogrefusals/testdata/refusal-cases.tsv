@@ -13,6 +13,7 @@ permission_sentence_whatever_the_headers	403	0	60	Resource not accessible by int
 permission_sentence_quoting_rate_words	403	-	-	Resource not accessible by integration	##[error]Resource not accessible by integration (the step's retry reads API rate limit exceeded as a limit)	none	none
 admin_rights	403	-	-	Must have admin rights to Repository.	gh: Must have admin rights to Repository. (HTTP 403)	none	none
 too_many_requests_429	429	-	-	Too Many Requests	gh: Too Many Requests (HTTP 429)	unclassified	unclassified
+bare_http_403_at_line_end	403	-	-	-	Error: the release read failed: HTTP 403	unclassified	skip
 too_many_requests_429_with_retry_after	429	-	30	Too Many Requests	gh: Too Many Requests (HTTP 429)	unclassified	secondary
 secondary_words_429	429	-	-	You have exceeded a secondary rate limit. Please wait a few minutes before you try again.	gh: You have exceeded a secondary rate limit. Please wait a few minutes before you try again. (HTTP 429)	secondary	secondary
 rate_words_on_a_500	500	-	-	API rate limit exceeded for installation ID 4242.	gh: API rate limit exceeded for installation ID 4242. (HTTP 500)	none	none

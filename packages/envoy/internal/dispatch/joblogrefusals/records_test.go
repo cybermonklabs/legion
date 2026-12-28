@@ -242,3 +242,41 @@ func TestAMarkWithNoIdentityIsARecordTheCensusCountsApart(t *testing.T) {
 		t.Errorf("records %q, want %q", got, want)
 	}
 }
+
+// Prints are joined into one answer only within one request ID: two blocks of one step, each a 403
+// whose x-github-request-id header names its own ID before gh's words, the second's annotation
+// repeating the first's words, are two answers and two records, each with its block's ID. A join
+// by words or by an echo never crosses two different IDs. Mutant m-RULE4 (the echo join with no
+// guard on the IDs): the annotation joins the first block, one record of AB:1:2:3; fails.
+func TestPrintsOfTwoRequestIDsAreNeverOneRecord(t *testing.T) {
+	records, err := Scan(strings.NewReader(strings.Join(slices.Concat(runStep("bash .github/scripts/read-runs.sh"), stamped("03:00:01",
+		"HTTP/2 403", "x-github-request-id: AB:1:2:3", "gh: Forbidden (HTTP 403)",
+		"HTTP/2 403", "x-github-request-id: CD:1:2:3", "##[error]gh: Forbidden (HTTP 403)")), "\n") + "\n"))
+	if err != nil {
+		t.Fatalf("Scan answered %v", err)
+	}
+	var got []string
+	for _, r := range records {
+		got = append(got, r.Class+" "+r.Request)
+	}
+	if want := []string{"unclassified AB:1:2:3", "unclassified CD:1:2:3"}; !slices.Equal(got, want) {
+		t.Errorf("records %q, want %q", got, want)
+	}
+}
+
+// A record whose print names GitHub's request ID is told by that ID (identity request) though no
+// other print shares it, as the live control's failed-refusal job expects of its one printed line.
+// Mutant m-M4a (identity request only where two prints share an ID): the record is identity line;
+// fails.
+func TestARecordWhosePrintNamesItsRequestIsToldByIt(t *testing.T) {
+	const id = "1440:6B63A:1C5BBB2:51AE5D4:6B284D83"
+	got, err := recordsOf(t, slices.Concat(runStep("bash .github/scripts/read-runs.sh"), stamped("03:00:01",
+		"gh: API rate limit exceeded for installation ID 4242424242. If you reach out to GitHub Support for help, please include the request ID "+
+			id+" and timestamp 2026-12-28 03:00:01 UTC. (HTTP 403)"))...)
+	if err != nil {
+		t.Fatalf("Scan answered %v", err)
+	}
+	if want := []string{"primary installation:4242424242 " + id + " request"}; !slices.Equal(got, want) {
+		t.Errorf("records %q, want %q", got, want)
+	}
+}
