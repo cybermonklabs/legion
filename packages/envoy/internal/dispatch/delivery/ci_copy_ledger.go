@@ -74,7 +74,7 @@ func judgeCopyFetches(ctx context.Context, tx pgx.Tx, epoch int64, floor uint64)
 		where p.stream_epoch = $1
 			and not exists (select 1 from applied_deliveries a where a.delivery_id = p.delivery_guid and a.effect = 'ci_' || p.kind
 				and not exists (select 1 from ci_event_held h where h.delivery_id = a.delivery_id and h.effect = a.effect))
-			and not exists (select 1 from ci_event_parked x where x.stream_epoch = p.stream_epoch and x.stream_seq = p.stream_seq)
+			and true
 		order by p.stream_seq`, epoch, int64(floor))
 	if err != nil {
 		return nil, err
