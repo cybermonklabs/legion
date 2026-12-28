@@ -40,6 +40,10 @@ struct Plug {
     root: PathBuf,
     style: Style,
     out: Mutex<Out>,
+    /// Its only memory of the project: where the definition of each unit was. `find` reads that file at each use and lists
+    /// the units again where it no longer holds the unit; every answer reads the project as it is then. So all answers of
+    /// a request are of the project after the edits before it, whatever the order of the questions, and nothing is brought
+    /// up to date at "the units of the project" only (one look for each request, contract draft 23).
     paths: Mutex<HashMap<String, String>>,
 }
 
