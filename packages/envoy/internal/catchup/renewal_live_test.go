@@ -249,7 +249,7 @@ func TestARenewalEndsWhatTheOldLoginsTookBeforeItClosesThem(t *testing.T) {
 				take()
 			}
 			r.advance(t, overlap)
-			s.awaitOneReplica(t)
+			s.awaitReplicas(t, 1)
 			release()
 			if heldInTheClient {
 				take()
@@ -264,49 +264,6 @@ func TestARenewalEndsWhatTheOldLoginsTookBeforeItClosesThem(t *testing.T) {
 			s.requireStands(t, session, 5)
 		})
 	}
-}
-
-//nolint:paralleltest // it reads every goroutine of the process (awaitInWave), and a heartbeat of another test would count as one of its own.
-func TestAnOldLoginThatLeavesSendsTheWritesThatWaitForTheirWave(t *testing.T) {
-	s := startHeldStore(t)
-	r := runReplicaOn(t, s.url, clocktest.New(time.Now()))
-	r.awaitReady(t, http.StatusOK)
-	r.awaitAtRest(t)
-	r.share(t)
-	session := signIn(t, s.url, sessionA)
-	r.step(t, r.untilRenewal())
-	r.awaitOverlap(t)
-
-	waves := r.waits.holdWaves()
-	const heartbeats = 32
-	var answered []<-chan asked
-	for i := range heartbeats {
-		answered = append(answered, session.begin(t, fmt.Sprint(i)))
-	}
-	r.awaitUnderWay(t, heartbeats)
-	awaitInWave(t, heartbeats)
-	leave := testwait.Receive(t, "the wave to be set", waves)
-	require.Empty(t, s.writes, "a write left before its wave")
-
-	confirmed := 0
-	confirmSent := func() int {
-		for ; len(s.writes) > 0; confirmed++ {
-			confirm(t, <-s.writes)
-		}
-		return confirmed
-	}
-	r.advance(t, overlap)
-	testwait.Until(t, "the old logins to close", func() (int, bool) {
-		confirmSent()
-		return r.closed(), r.closed() == 2
-	})
-	require.Empty(t, r.logs.Lines("closed a login with heartbeats unanswered"))
-	require.Positive(t, confirmed, "the old login sent nothing before it left")
-	require.Less(t, confirmed, heartbeats, "the new login did not wait for the wave")
-
-	leave()
-	testwait.Until(t, "the new login's writes", func() (int, bool) { return confirmSent(), confirmed == heartbeats })
-	requireAllStand(t, answered)
 }
 
 func TestARenewalWaitsForATokenThatOutlastsTheLogin(t *testing.T) {

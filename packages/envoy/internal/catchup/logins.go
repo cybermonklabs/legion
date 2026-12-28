@@ -67,7 +67,6 @@ type logins struct {
 	watching sync.WaitGroup
 	ending   sync.WaitGroup
 	underWay sync.WaitGroup
-	leaving  chan struct{}
 
 	mu          sync.Mutex
 	own, shared *nats.Subscription
@@ -133,7 +132,7 @@ func unlessEnded(ctx context.Context, signIn func() (*logins, error)) (*logins, 
 func renewBefore() time.Duration { return renewLatest + rand.N(renewEarliest-renewLatest+1) }
 
 func (s *Service) newLogins(ctx context.Context) (_ *logins, err error) {
-	p := &logins{renewBefore: renewBefore(), leaving: make(chan struct{}), dropped: map[*nats.Subscription]int{}}
+	p := &logins{renewBefore: renewBefore(), dropped: map[*nats.Subscription]int{}}
 	defer func() {
 		if err != nil {
 			p.close()
@@ -333,7 +332,6 @@ func (s *Service) renew(ctx context.Context, old *logins) error {
 
 func (s *Service) leave(ctx context.Context, p *logins) error {
 	defer p.close()
-	close(p.leaving)
 	p.answer.RemoveStatusListener(p.changed)
 	p.watching.Wait()
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), StopLimit)

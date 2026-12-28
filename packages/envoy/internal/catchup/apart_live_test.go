@@ -573,7 +573,7 @@ func TestAnOldLoginSendsNoSessionAwayWhileTheNextTakesEveryHeartbeat(t *testing.
 	r.awaitOverlap(t)
 	require.Equal(t, apart, r.service.Queues())
 	r.advance(t, overlap)
-	s.awaitOneReplica(t)
+	s.awaitReplicas(t, 1)
 	r.advance(t, storeTimeout-overlap)
 	r.awaitOutcomes(t, "unavailable", 1)
 	r.awaitClosed(t, 2)

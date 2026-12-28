@@ -374,7 +374,7 @@ func callOf(method any) string {
 func inWave() (waiting int) {
 	for _, trace := range goroutinetest.Traces() {
 		header, frames, _ := strings.Cut(trace, "\n")
-		if strings.Contains(header, "[select") && strings.HasPrefix(frames, callOf(catchup.Serve)) {
+		if strings.Contains(header, "[chan receive") && strings.HasPrefix(frames, callOf(catchup.Serve)) {
 			waiting++
 		}
 	}

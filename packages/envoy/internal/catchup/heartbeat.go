@@ -60,10 +60,7 @@ func (s *Service) serve(p *logins, msg *nats.Msg) (outcome string) {
 		return outcomeNoPlace
 	}
 	defer func() { <-s.places }()
-	select {
-	case <-s.nextWave():
-	case <-p.leaving:
-	}
+	<-s.nextWave()
 	answer := native.HeartbeatAnswer{RequestID: request.RequestID, Presence: native.HeartbeatPresenceStands}
 	if request.Presence == nil {
 		answer.Presence = native.HeartbeatPresenceEnded
