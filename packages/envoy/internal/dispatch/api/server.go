@@ -1648,6 +1648,7 @@ func (s *server) startRefusals(routes []apiRoute) []string {
 	refuse("api.Register: the route table holds a row with no request and response shape: ", shapelessRoutes(routes))
 	refuse("api.Register: the route table holds a route whose id the prefix layer cannot decide: ", undecidedIDRoutes(routes))
 	refuse("api.Register: the route table holds a route whose request declarations the decoder cannot read: ", undecodableRoutes(routes))
+	refuse("api.Register: the route table holds a route that states a SeenTarget the server derives from its path or IDs: ", derivedTargetStated(routes))
 	return refused
 }
 
@@ -2587,8 +2588,7 @@ func (s *server) serviceTokenActor(r *http.Request, token string) (model.Actor, 
 			"service-account token rejected (%s)", reason)
 	}
 	accesslog.NoteToken(r.Context(), accesslog.KindService, serviceCaller(issuer, claims.Subject), extra.tokenID())
-	lists := s.serviceSubjectLists()
-	if !servesServiceToken(r.Context(), lists[:], issuer, claims.Subject) {
+	if !servesServiceToken(mountedServiceList(r.Context()), s.serviceSubjectLists(), issuer, claims.Subject) {
 		return model.Actor{}, false, errServiceTokenOffItsRoute
 	}
 	// A credential that holds no scope, not the absence of one: a pod's projected token proves a
@@ -2598,6 +2598,14 @@ func (s *server) serviceTokenActor(r *http.Request, token string) (model.Actor, 
 		credential = &model.Credential{ServiceAccount: true, ServiceAccountIssuer: issuer}
 	}
 	return model.Actor{Service: &claims.Subject, Credential: credential}, false, nil
+}
+
+func mountedServiceList(ctx context.Context) serviceList {
+	route, mounted := mountedRoute(ctx)
+	if !mounted {
+		return serviceListNone
+	}
+	return route.Caller.Kind.facts().services
 }
 
 // serviceCaller is the caller the access-log line names for a verified service-account token: its

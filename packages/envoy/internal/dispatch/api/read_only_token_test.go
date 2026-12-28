@@ -477,6 +477,24 @@ func TestRegisterRefusesARouteThatIsNotClassed(t *testing.T) {
 	})
 }
 
+// TestRegisterRefusesARouteThatStatesATargetTheServerDerives: a route that states the ask, thread
+// or mark target the server derives from its path or IDs (seenTarget) is refused at start, naming
+// the route, and so is one that states the ask's target with no IDs to answer a missing ask by.
+func TestRegisterRefusesARouteThatStatesATargetTheServerDerives(t *testing.T) {
+	t.Parallel()
+	for _, change := range []routeChange{
+		{"GET /api/v1/asks/{id}", func(route *routeDecl) { route.SeenTarget = SeenAsk }},
+		{"PUT /api/v1/me/threads/{id}/read", func(route *routeDecl) { route.SeenTarget = SeenThread }},
+		{"GET /api/v1/limits", func(route *routeDecl) { route.SeenTarget = SeenAsk }},
+		{"GET /api/v1/limits", func(route *routeDecl) { route.SeenTarget = SeenMarkedAsk }},
+	} {
+		refusal := plantedRefusal(t, change)
+		if !strings.Contains(refusal, "states a SeenTarget the server derives") || !strings.Contains(refusal, change.route) {
+			t.Errorf("api.Register refused %q, want a refusal of a stated SeenTarget naming %s", refusal, change.route)
+		}
+	}
+}
+
 func TestAReadOnlyTokenIsRefusedBeforeTheIdempotencyKey(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)

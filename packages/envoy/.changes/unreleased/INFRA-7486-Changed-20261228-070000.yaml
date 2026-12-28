@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+  No layer of an API route's request chain that admits, hides or refuses a request chooses by the
+  route's name any more. The hidden-target layer holds a comment create to the issue it states
+  (`SeenTarget`), and every other route to what its path or IDs name: a thread's read mark, an ask
+  by its id or a mark. The server refuses at start a route that states a target it derives. The
+  service-token admission reads the service-account setting from the route's caller kind in place
+  of four lists of route names, and the privacy stores' reach is held to the privacy-state routes
+  whose caller kind is the privacy store's. The four `/agents/{session_id}/artifacts` routes, two
+  reads and two writes, state the session whose project they belong to (`ProjectOf`), and a
+  refused past-time answer takes its error's version from the route the request is mounted on. The
+  access log still chooses by the route's pattern which query keys its line records and which
+  answers name their line to a browser. No answer, OpenAPI document or route index changes.
+time: 2026-12-28T07:00:00Z
+custom:
+    Issue: INFRA-7486

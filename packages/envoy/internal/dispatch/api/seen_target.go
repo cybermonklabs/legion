@@ -6,7 +6,6 @@ import (
 	"maps"
 	"net/http"
 	"slices"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -89,15 +88,41 @@ func scanSeen(row pgx.Row, what string) (bool, bool, error) {
 	return true, sees, nil
 }
 
+func (route apiRoute) seenTarget() SeenTarget {
+	switch {
+	case route.SeenTarget != SeenNothing:
+		return route.SeenTarget
+	case holdsSegments(route.Pattern, "/me/threads/{id}"):
+		return SeenThread
+	case route.IDs != nil && route.IDs.Kind == "ask":
+		return SeenAsk
+	case holdsSegments(route.Pattern, "/marks/{kind}/{id}"):
+		return SeenMarkedAsk
+	}
+	return SeenNothing
+}
+
+func derivedTargetStated(routes []apiRoute) []string {
+	var refused []string
+	for _, route := range routes {
+		if route.SeenTarget != SeenNothing && route.SeenTarget != SeenCommentIssue {
+			refused = append(refused, route.Method+" "+route.Pattern)
+		}
+	}
+	return refused
+}
+
 // withinSeenTarget holds it to, and what the route answers a request for one its caller does not
 func (s *server) seenTargetOf(route apiRoute, handler http.HandlerFunc) (seenResolver, http.HandlerFunc) {
-	switch {
-	case route.Method == http.MethodPost && strings.HasSuffix(route.Pattern, "/issues/{key}/comments"):
+	switch route.seenTarget() {
+	case SeenCommentIssue:
 		return seenIssue, func(w http.ResponseWriter, r *http.Request) { handler(w, markPathKeyHidden(r)) }
-	case route.IDs != nil && route.IDs.Kind == "ask", holdsSegments(route.Pattern, "/me/threads/{id}"):
-		return seenAsk, markedByID(handler, missingAskAnswer(route))
-	case holdsSegments(route.Pattern, "/marks/{kind}/{id}"):
-		return seenMarkedAsk, markedByID(handler, missingAskAnswer(route))
+	case SeenThread:
+		return seenAsk, markedByID(handler, noContentAnswer)
+	case SeenAsk:
+		return seenAsk, markedByID(handler, missingAskAnswer(*route.IDs))
+	case SeenMarkedAsk:
+		return seenMarkedAsk, markedByID(handler, missingMarkAnswer)
 	}
 	return nil, nil
 }
@@ -120,23 +145,25 @@ func markedByID(handler, missing http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-func missingAskAnswer(route apiRoute) http.HandlerFunc {
-	switch {
-	case route.IDs != nil && route.IDs.NoNotFound, holdsSegments(route.Pattern, "/me/threads/{id}"):
-		return func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }
-	case holdsSegments(route.Pattern, "/marks/{kind}/{id}"):
-		return func(w http.ResponseWriter, r *http.Request) {
-			code := apicode.AskNotFound
-			if r.PathValue("kind") == "thread" {
-				code = apicode.ThreadNotFound
-			}
-			writeError(w, r, code, askNotFoundV2(r.PathValue("id")).message)
-		}
+func missingAskAnswer(ids idRoute) http.HandlerFunc {
+	if ids.NoNotFound {
+		return noContentAnswer
 	}
-	code := route.IDs.NotFound
 	return func(w http.ResponseWriter, r *http.Request) {
-		writeError(w, r, code, askNotFoundV2(r.PathValue("id")).message)
+		writeError(w, r, ids.NotFound, askNotFoundV2(r.PathValue("id")).message)
 	}
+}
+
+func noContentAnswer(w http.ResponseWriter, _ *http.Request) {
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func missingMarkAnswer(w http.ResponseWriter, r *http.Request) {
+	code := apicode.AskNotFound
+	if r.PathValue("kind") == "thread" {
+		code = apicode.ThreadNotFound
+	}
+	writeError(w, r, code, askNotFoundV2(r.PathValue("id")).message)
 }
 
 type hiddenKey struct{}
