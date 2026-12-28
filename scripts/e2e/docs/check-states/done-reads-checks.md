@@ -63,8 +63,8 @@ Apply each of the following changes to production code alone in a separate scrat
 Reuse the unchanged driver and fixtures.
 The listed assertion must fail; a setup failure or a failure only in another row is not evidence.
 
-- `failing-check` / `failing-check-refusal`: In `readCloseChecks`, omit the assignment of `closeChecksRefusal` to `read.refusal`.
-  P's close returns 200, not 409.
+- `failing-check` / `failing-check-refusal`: In `readCloseChecks`, set `read.refusal` to nil right after `closeChecksRefusal` assigns it.
+  P's close returns 503 `ISSUE_CHECKS_CHANGED`, not 409, because the decision over the stored facts still refuses it on each of the three attempts.
 
 - `no-merge` / `no-merge-accepted`: In `closeCheckBasisOf`, skip the early return when `hasMergedCloseHead` is false.
   The issue with only an open pull request is refused despite having no merge.
@@ -73,15 +73,15 @@ The listed assertion must fail; a setup failure or a failure only in another row
   A close with all passes is refused.
 
 - `after-merge` / `after-merge-refusal`: In `closeChecksRefusal`, skip checks whose `When` is not `before_merge` when selecting non-passing checks.
-  The close with `k9` missing is accepted.
+  The close with `k9` missing returns 503 `ISSUE_CHECKS_CHANGED`, not 409.
 
-- `open-pr` / `open-pr-refusal`: When an open pull request exists, pass its commit as `at` to `readIssueChecks` from `readCloseChecks` instead of leaving `at` empty.
+- `open-pr` / `open-pr-refusal`: When an open pull request exists, pass its commit as `at` to `discoverIssueChecksView` from `readCloseChecks` instead of `noCommitNamed`.
   With no open pull request, keep the normal comparison.
   The refusal wrongly lists `k6` from the open head, instead of only `k1`.
 
 - `no-state` / `no-state-unreadable-refusal`: In `closeChecksRefusal` alone, count a job-named check whose effective reason is `read_failed` as passing.
   Leave the public results read unchanged.
-  The unreadable-only close is accepted.
+  The unreadable-only close returns 503 `ISSUE_CHECKS_CHANGED`, not `ISSUE_CHECKS_UNREADABLE`.
 
 - `no-state` / `no-state-unreadable-refusal`:
   Return the ordinary 409 `ISSUE_CHECKS_NOT_PASSING` instead of the 503 for the case where all non-passing checks failed their reads.

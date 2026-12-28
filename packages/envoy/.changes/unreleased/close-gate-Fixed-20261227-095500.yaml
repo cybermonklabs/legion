@@ -2,14 +2,18 @@ kind: Fixed
 body: |-
   Dispatch closes an issue with a merged pull request only when its checks pass twice:
   in the read the close makes, and again when the same decision runs over one database
-  snapshot of every fact it read, including links, repository and parent the close would
-  change. Check results, retractions, the document version and deploys are read by
-  statements of their own. Commit ancestry, CI runs and default branches are taken as
-  the read learned them, and those it lacks are read from GitHub before the transaction,
-  never in it. An answer held only by the request, after a failed store or another
-  request's held fetch, can refuse a close but never permit one. A check that does not
-  pass in the snapshot makes the close read again; after three attempts it returns
-  ISSUE_CHECKS_CHANGED.
+  snapshot of the stored facts it read, including links, repository and parent the close
+  would change. Check results, retractions, the document version and deploys are read
+  by statements of their own. Commit ancestry, default branches and CI runs are taken
+  as the read took them, an unknown answer included; those it lacks are read through
+  the read's own sources before the transaction, never in it. A pull request head or
+  merge known only to the request, after a failed store or another request's held
+  fetch, can refuse a close but never permit one. A check that does not pass in the
+  snapshot, or check results that changed after the read, make the close read again;
+  after three attempts it returns ISSUE_CHECKS_CHANGED. A dry run gives the close's
+  answer. A status change confirms a refusal against the stored facts as the PATCH
+  does, and when it closes several issues it changes no status while any of them is
+  refused.
 time: 2026-12-27T09:55:00Z
 custom:
   Issue: INFRA-8661
