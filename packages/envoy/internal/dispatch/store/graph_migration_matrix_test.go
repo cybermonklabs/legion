@@ -160,6 +160,20 @@ var preFoundationMatrixRows = []string{
 	"20261220122548_window_file_failures.up.sql",
 	"20261221015408_backlink_counts_graph_nodes_triggers.up.sql",
 	"20261221015409_backlink_counts_graph_tuples_triggers.up.sql",
+	"20261224052013_dispatch_reader_columns.up.sql",
+	"20261224180034_drop_ci_receipt_coverage_alarmed.up.sql",
+	"20261224210442_workflow_run_reports.up.sql",
+	"20261225072844_duty_lease_generations.up.sql",
+	"20261225110123_ci_attester_check_states.up.sql",
+	"20261225111033_pull_request_heads_commit_keys.up.sql",
+	"20261225113000_ci_check_map_heads_owe_read_via.up.sql",
+	"20261225134546_search_builtin_ranking.up.sql",
+	"20261225135946_issues_key_has_project_prefix.up.sql",
+	"20261226015608_dispatch_reader_task_run_starts.up.sql",
+	"20261226082000_comment_list_mark_scope_owners.up.sql",
+	"20261227104800_dispatch_reader_run_report_columns.up.sql",
+	"20261227194016_graph_nodes_unlike_absent.up.sql",
+	"20261228150503_architecture_sources_failed_tree.up.sql",
 }
 
 func graphMatrixRowRequired(file string) (bool, error) {

@@ -1,0 +1,7 @@
+{
+  "basis": "-- pgmigrate:non-transactional as its first line, then one create index concurrently if not exists graph_nodes_unlike_absent on graph_nodes (kind, id) where …: graph_nodes is the touch and the index build's target.",
+  "mode": "nontransactional",
+  "allowed": ["graph_nodes"],
+  "required": ["graph_nodes"],
+  "target": "graph_nodes"
+}

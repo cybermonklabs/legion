@@ -24,9 +24,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const graphProtocolFoundation = 20261224201607
-const graphProtocolFoundationFile = "20261224201607_graph_transaction_protocol.up.sql"
-const graphProtocolArrivalsFile = "20261224201635_graph_transaction_arrivals.up.sql"
+const graphProtocolFoundation = 20261228173258
+const graphProtocolFoundationFile = "20261228173258_graph_transaction_protocol.up.sql"
+const graphProtocolArrivalsFile = "20261228173300_graph_transaction_arrivals.up.sql"
 
 const (
 	graphDirectFixture       = "99990101000000_direct.up.sql"

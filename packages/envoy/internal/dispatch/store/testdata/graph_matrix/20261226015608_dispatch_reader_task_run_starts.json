@@ -1,0 +1,4 @@
+{
+  "basis": "One DO block: it reads pg_catalog.pg_roles and pg_catalog.pg_attribute, then runs grant select (…) on artifact_version_forms, issue_folds, issues_never_appended and pull_request_heads. A grant is no touch, so no table is touched or first-locked.",
+  "mode": "transactional"
+}

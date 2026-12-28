@@ -1,0 +1,4 @@
+{
+  "basis": "One DO block that runs create role dispatch_reader where it is absent; revoke all on all tables and all sequences in schema public, five alter default privileges … revoke all and grant usage on schema public; then one DO block of grant select (…) on each table that stands. A role, a revoke and a grant are no touch, so no table is touched or first-locked.",
+  "mode": "transactional"
+}

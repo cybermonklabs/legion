@@ -1,0 +1,7 @@
+{
+  "basis": "One statement, alter table ci_event_positions drop column receipt_coverage_alarmed: ci_event_positions is the touch, outside a DO block, and the first lock takes it.",
+  "mode": "transactional",
+  "allowed": ["ci_event_positions"],
+  "required": ["ci_event_positions"],
+  "first": ["ci_event_positions"]
+}

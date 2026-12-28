@@ -1,0 +1,4 @@
+{
+  "basis": "One DO block: it reads pg_catalog.pg_roles and pg_catalog.pg_attribute, then runs grant select (…) on duty_lease_generations, pull_request_heads, search_builtin_ranking, workflow_run_launch_seals, workflow_run_launches and workflow_run_reports. A grant is no touch, so no table is touched or first-locked.",
+  "mode": "transactional"
+}

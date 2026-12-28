@@ -25,7 +25,7 @@ var graphMigrationArms = []struct {
 	files     []string
 	following string
 }{
-	{"protocol zero schema and arrivals", []string{"20261224201607_graph_transaction_protocol.up.sql", "20261224201635_graph_transaction_arrivals.up.sql"}, "99990101000000_graph_lock_following.up.sql"},
+	{"protocol zero schema and arrivals", []string{"20261228173258_graph_transaction_protocol.up.sql", "20261228173300_graph_transaction_arrivals.up.sql"}, "99990101000000_graph_lock_following.up.sql"},
 }
 
 func graphMigrationPartition(t *testing.T, source []pgmigrate.Migration, files []string) (prefix, added fstest.MapFS) {

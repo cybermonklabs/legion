@@ -30,6 +30,8 @@ var heldTables = []string{"artifact_versions", "server_processes"}
 
 var heldTableModes = []string{"ShareLock", "ShareRowExclusiveLock", "AccessExclusiveLock"}
 
+var waitsOnHeldTables = []string{graphProtocolArrivalsFile}
+
 var previousReleaseLocks = []struct{ table, mode, lockMode string }{
 	{"artifact_versions", "access share", "AccessShareLock"},
 	{"artifact_versions", "row exclusive", "RowExclusiveLock"},
@@ -101,8 +103,13 @@ func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrite
 	t.Run("Migrate applies them beside the held locks", func(t *testing.T) {
 		holders := holdThePreviousReleasesLocks(t, store)
 		before := recordedVersions(t, store)
+		set := migrationsThrough(t, latestVersion)
+		for _, name := range waitsOnHeldTables {
+			delete(set, "migrations/"+name)
+			delete(set, "migrations/"+strings.TrimSuffix(name, ".up.sql")+".down.sql")
+		}
 		start := time.Now()
-		err := store.Migrate(ctx)
+		err := store.migrate(ctx, set)
 		took := time.Since(start)
 		if err != nil {
 			t.Fatalf("Migrate beside the held locks returned after %s: %v", took.Round(time.Millisecond), err)
@@ -114,8 +121,15 @@ func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrite
 				applied = append(applied, migration.Name)
 			}
 		}
-		if !slices.Equal(applied, versionFormMigrations) {
-			t.Errorf("Migrate applied %v, want the version form migrations, %v", applied, versionFormMigrations)
+		var want []string
+		for _, migration := range shippedMigrations(t) {
+			if slices.Contains(versionFormMigrations, migration.Name) ||
+				migration.Version >= readerGrantVersion && !slices.Contains(waitsOnHeldTables, migration.Name) {
+				want = append(want, migration.Name)
+			}
+		}
+		if !slices.Equal(applied, want) {
+			t.Errorf("Migrate applied %v, want the pending version form and cutover-era migrations, %v", applied, want)
 		}
 		for _, problem := range heldLockProblems(t, store, holders) {
 			t.Errorf("after Migrate: %s", problem)
@@ -346,7 +360,7 @@ func previousReleaseStore(t *testing.T, first int) *Store {
 		}
 	}
 	base := slices.DeleteFunc(slices.Clone(shipped), func(migration pgmigrate.Migration) bool {
-		return slices.Contains(versionFormMigrations, migration.Name)
+		return slices.Contains(versionFormMigrations, migration.Name) || migration.Version >= readerGrantVersion
 	})
 	store := openMigratedTestStore(t, below)
 	applyAbove(t, store, base, below, latestVersion)

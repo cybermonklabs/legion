@@ -836,7 +836,7 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			`select public.graph_tx_seal()`,
 		},
 	},
-	"handoffs.phase":        {meets: "handoffs_phase_check", literal: "'implement'"},
+	"handoffs.phase": {meets: "handoffs_phase_check", literal: "'implement'"},
 	"issue_links": {
 		meets: "issue_links_check, an issue blocked by another",
 		rows: []map[string]string{

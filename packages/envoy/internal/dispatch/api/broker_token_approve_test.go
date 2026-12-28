@@ -213,14 +213,12 @@ var credentialCreationRows = map[string][]string{
 	"PUT /api/v2/credential-requests/{id}/state":      {"approved", "denied"},
 }
 
-func TestEveryRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken(t *testing.T) {
-	t.Parallel()
+func everyRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken(t *testing.T, routes []apiRoute) {
 	broker, rig := newCredentialRelayRig(t)
 	caller := newBrokerCaller(t)
 	const token = "confirmed-box-with-approve"
 	rig.broker.Says(token, signInApproveAnswer(caller.jkt))
 	existing := mintPersonalToken(t, rig.handler, brokerTestPerson, "existing", []string{model.ScopePerson})
-	routes := rig.served.routes()
 	tokens := func(t *testing.T) string {
 		t.Helper()
 		var snapshot string

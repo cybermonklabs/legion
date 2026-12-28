@@ -1,0 +1,7 @@
+{
+  "basis": "One statement, alter table architecture_sources add column … of four columns: architecture_sources is the touch, outside a DO block, and the first lock takes it. Then one DO block that reads pg_catalog.pg_roles and runs grant select (…) on architecture_sources, which is no touch.",
+  "mode": "transactional",
+  "allowed": ["architecture_sources"],
+  "required": ["architecture_sources"],
+  "first": ["architecture_sources"]
+}

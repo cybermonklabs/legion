@@ -458,7 +458,7 @@ type Precondition func(ctx context.Context, tx pgx.Tx) (bool, error)
 // ctx ending ends the wait with ctx's error.
 //
 // The insert that writes the row is a graph arrival (migration
-// 20261224201635_graph_transaction_arrivals): it only tries the graph arrival gate, which a
+// 20261228173300_graph_transaction_arrivals): it only tries the graph arrival gate, which a
 // dashboard publish holds through its asset write, and is refused at once with arrivalGateBusy
 // where the gate is held, so a try never waits for the gate under registryLock, which every
 // heartbeat takes. Register waits on that refusal as on a key set's, between tries, within the

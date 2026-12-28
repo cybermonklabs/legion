@@ -333,7 +333,7 @@ const kept: Readonly<Record<string, string>> = {
   owner_lock_legacy_mark:
     "kept for one release by migration 20261221082654_owner_lock_gate_retired for in-flight last-release owner_lock calls; after retirement, the server's owner-lock statements and protocol-0 refusal functions do not use this marker",
   graph_legacy_arrivals:
-    "written by the boot arrival triggers of dashboard_builds and server_processes, both kept (migration 20261224201635_graph_transaction_arrivals)",
+    "written by the boot arrival triggers of dashboard_builds and server_processes, both kept (migration 20261228173300_graph_transaction_arrivals)",
   duty_holds:
     "a live process's leases, keyed by no row a scenario writes: a renewal that finds no row drops the hold (internal/dispatch/duty/hold.go)",
   duty_lease_generations:

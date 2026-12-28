@@ -28,6 +28,7 @@ public.graph_nodes_pkey	RowExclusiveLock	true
 public.graph_nodes_project	RowExclusiveLock	true
 public.graph_nodes_proposed	RowExclusiveLock	true
 public.graph_nodes_supertag	RowExclusiveLock	true
+public.graph_nodes_unlike_absent	RowExclusiveLock	true
 public.graph_relation_heads	RowExclusiveLock	true
 public.graph_transactions	AccessShareLock	true
 public.graph_transactions	RowExclusiveLock	true

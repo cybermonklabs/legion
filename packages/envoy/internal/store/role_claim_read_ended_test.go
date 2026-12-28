@@ -115,7 +115,7 @@ func TestALeaderReadOfARoleClaimThatItsCallersContextEndedIsAnsweredWithThatEnd(
 		t.Run(read.name, func(t *testing.T) {
 			t.Parallel()
 			testwait.Bubble(t, func(t testing.TB) {
-				conn, err := natsgo.Connect(natsgo.DefaultURL, natsgo.InProcessServer(emptyKeyList{bucket: bus.RoleClaimBucket}), natsgo.NoReconnect(), natsgo.Name(t.Name()))
+				conn, err := natsgo.Connect(natsgo.DefaultURL, natsgo.InProcessServer(emptyKeyList(bus.RoleClaimBucket)), natsgo.NoReconnect(), natsgo.Name(t.Name()))
 				if err != nil {
 					t.Fatalf("connect to the stand-in of bucket %s: %v", bus.RoleClaimBucket, err)
 				}

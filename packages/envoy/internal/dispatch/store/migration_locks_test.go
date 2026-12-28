@@ -182,8 +182,8 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261207080201_drop_issues_in_flight": {
 			"issues": {"ShareUpdateExclusiveLock"},
 		},
-		"20261224201607_graph_transaction_protocol": {},
-		"20261224201635_graph_transaction_arrivals": {
+		"20261228173258_graph_transaction_protocol": {},
+		"20261228173300_graph_transaction_arrivals": {
 			"dashboard_builds": {"AccessExclusiveLock", "ShareRowExclusiveLock"},
 			"server_processes": {"AccessExclusiveLock", "ShareRowExclusiveLock"},
 		},

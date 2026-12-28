@@ -64,52 +64,54 @@ func clusteredHubSelector(release string) map[string]string {
 	}
 }
 
+// ClusteredNatsHubArgs are the inputs of gcp:ClusteredNatsHub.
+//
+// AccountLayout is the account layout step the hub's auth.conf declares, as natslayout.ParseStep
+// reads it: unset or "", the single-account text with no step tag; first-hold or containment, that
+// step's accounts block, its callout account and its server tag, which need AuthCallout. Any other
+// value is refused. A change of step rolls the pods, since the step's tag sits in the callout lines
+// the pod template's annotation hashes. AccountLayoutEdgeMachines are the machine ids of the edge
+// listeners whose inbox prefixes the step's delivery exports name; refused without AccountLayout.
+//
+// HeldRender is the held render (core.Authorization.Held): the static writers with no stop path,
+// the session user, each daemon user and each permissions user whose publish allow overlaps the
+// JetStream API or the acknowledgements, hold their held grants for a hold's length. Unset or
+// false, it is the release render, which gives each such grant back. Either change rolls the pods,
+// since only the held render's pod template carries core.HeldRenderAnnotation.
 type ClusteredNatsHubArgs struct {
-	Kubeconfig             pulumi.StringInput         `pulumi:"kubeconfig" provider:"secret"`
-	Namespace              string                     `pulumi:"namespace"`
-	Name                   string                     `pulumi:"name"`
-	ServiceName            string                     `pulumi:"serviceName"`
-	NatsImage              string                     `pulumi:"natsImage"`
-	ReloaderImage          string                     `pulumi:"reloaderImage"`
-	ExporterImage          string                     `pulumi:"exporterImage"`
-	NatsReplicas           *int                       `pulumi:"natsReplicas,optional"`
-	StreamMaxBytes         *int                       `pulumi:"streamMaxBytes,optional"`
-	NotificationsRetention *string                    `pulumi:"notificationsRetention,optional"`
-	MaxFileStoreGb         *int                       `pulumi:"maxFileStoreGb,optional"`
-	DiskSizeGb             *int                       `pulumi:"diskSizeGb,optional"`
-	StorageClassName       *string                    `pulumi:"storageClassName,optional"`
-	NatsCpu                *string                    `pulumi:"natsCpu,optional"`
-	NatsMemory             *string                    `pulumi:"natsMemory,optional"`
-	PriorityClassName      *string                    `pulumi:"priorityClassName,optional"`
-	ClientNamespaces       []string                   `pulumi:"clientNamespaces"`
-	MonitorNamespaces      []string                   `pulumi:"monitorNamespaces,optional"`
-	MetricsNamespaces      []string                   `pulumi:"metricsNamespaces,optional"`
-	Users                  []NATSUserArgs             `pulumi:"users,optional"`
-	SessionUser            *SessionUserArgs           `pulumi:"sessionUser,optional"`
-	AuthCallout            *nats.AuthCalloutArgs      `pulumi:"authCallout,optional"`
-	Websocket              *ClusteredHubWebsocketArgs `pulumi:"websocket,optional"`
-	PrivateProjects        bool                       `pulumi:"privateProjects,optional"`
-	// The account layout step the hub's auth.conf declares, as natslayout.ParseStep reads it:
-	// unset or "", the single-account text with no step tag; first-hold or
-	// containment, that step's accounts block, its callout account and its server tag, which need
-	// authCallout. Any other value is refused. A change of step rolls the pods, since the step's
-	// tag sits in the callout lines the pod template's annotation hashes.
-	AccountLayout string `pulumi:"accountLayout,optional"`
-	// The machine ids of the edge listeners whose inbox prefixes the layout step's delivery exports
-	// name; refused without accountLayout.
-	AccountLayoutEdgeMachines []string `pulumi:"accountLayoutEdgeMachines,optional"`
-	// The held render (core.Authorization.Held): the static writers with no stop path, the session
-	// user, each daemon user and each permissions user whose publish allow overlaps the JetStream
-	// API or the acknowledgements, hold their held grants for a hold's length. Unset or false, the
-	// release render, which gives each such grant back. Either change rolls the pods, since only
-	// the held render's pod template carries core.HeldRenderAnnotation.
-	HeldRender         bool                                `pulumi:"heldRender,optional"`
-	RouteAuthorization *ClusteredHubRouteAuthorizationArgs `pulumi:"routeAuthorization,optional"`
-	Listener           *ClusteredHubListenerArgs           `pulumi:"listener,optional"`
-	Tailnet            *ClusteredHubTailnetArgs            `pulumi:"tailnet,optional"`
-	TailnetAuthKey     pulumi.StringInput                  `pulumi:"tailnetAuthKey,optional" provider:"secret"`
-	TailnetIdentity    *TailnetIdentityArgs                `pulumi:"tailnetIdentity,optional"`
-	ProtectedConsumers *ProtectedConsumersArgs             `pulumi:"protectedConsumers,optional"`
+	Kubeconfig                pulumi.StringInput                  `pulumi:"kubeconfig" provider:"secret"`
+	Namespace                 string                              `pulumi:"namespace"`
+	Name                      string                              `pulumi:"name"`
+	ServiceName               string                              `pulumi:"serviceName"`
+	NatsImage                 string                              `pulumi:"natsImage"`
+	ReloaderImage             string                              `pulumi:"reloaderImage"`
+	ExporterImage             string                              `pulumi:"exporterImage"`
+	NatsReplicas              *int                                `pulumi:"natsReplicas,optional"`
+	StreamMaxBytes            *int                                `pulumi:"streamMaxBytes,optional"`
+	NotificationsRetention    *string                             `pulumi:"notificationsRetention,optional"`
+	MaxFileStoreGb            *int                                `pulumi:"maxFileStoreGb,optional"`
+	DiskSizeGb                *int                                `pulumi:"diskSizeGb,optional"`
+	StorageClassName          *string                             `pulumi:"storageClassName,optional"`
+	NatsCpu                   *string                             `pulumi:"natsCpu,optional"`
+	NatsMemory                *string                             `pulumi:"natsMemory,optional"`
+	PriorityClassName         *string                             `pulumi:"priorityClassName,optional"`
+	ClientNamespaces          []string                            `pulumi:"clientNamespaces"`
+	MonitorNamespaces         []string                            `pulumi:"monitorNamespaces,optional"`
+	MetricsNamespaces         []string                            `pulumi:"metricsNamespaces,optional"`
+	Users                     []NATSUserArgs                      `pulumi:"users,optional"`
+	SessionUser               *SessionUserArgs                    `pulumi:"sessionUser,optional"`
+	AuthCallout               *nats.AuthCalloutArgs               `pulumi:"authCallout,optional"`
+	Websocket                 *ClusteredHubWebsocketArgs          `pulumi:"websocket,optional"`
+	PrivateProjects           bool                                `pulumi:"privateProjects,optional"`
+	AccountLayout             string                              `pulumi:"accountLayout,optional"`
+	AccountLayoutEdgeMachines []string                            `pulumi:"accountLayoutEdgeMachines,optional"`
+	HeldRender                bool                                `pulumi:"heldRender,optional"`
+	RouteAuthorization        *ClusteredHubRouteAuthorizationArgs `pulumi:"routeAuthorization,optional"`
+	Listener                  *ClusteredHubListenerArgs           `pulumi:"listener,optional"`
+	Tailnet                   *ClusteredHubTailnetArgs            `pulumi:"tailnet,optional"`
+	TailnetAuthKey            pulumi.StringInput                  `pulumi:"tailnetAuthKey,optional" provider:"secret"`
+	TailnetIdentity           *TailnetIdentityArgs                `pulumi:"tailnetIdentity,optional"`
+	ProtectedConsumers        *ProtectedConsumersArgs             `pulumi:"protectedConsumers,optional"`
 
 	StaticPublishDeny []string `pulumi:"staticPublishDeny,optional"`
 }
@@ -192,15 +194,12 @@ type clusteredHubSettings struct {
 	monitorNamespaces            []string
 	metricsNamespaces            []string
 	authConf                     string
-	// podAnnotations are the hub pods' annotations its authorization calls for
-	// (core.PodTemplateAnnotations): the session user's key, the callout lines' digest, the deny
-	// digest and the held render's annotation, each of which rolls the pods when it changes.
-	podAnnotations  map[string]string
-	privateProjects bool
-	websocket       *ClusteredHubWebsocketArgs
-	route           *clusteredHubRoute
-	tailnet         *clusteredHubTailnet
-	listener        *clusteredHubListener
+	podAnnotations               map[string]string
+	privateProjects              bool
+	websocket                    *ClusteredHubWebsocketArgs
+	route                        *clusteredHubRoute
+	tailnet                      *clusteredHubTailnet
+	listener                     *clusteredHubListener
 }
 
 type clusteredHubSize struct {
