@@ -1,0 +1,1 @@
+# MODULE.bazel loads base.bzl and moves.bzl from this package. Nothing reads the repositories they declare.
