@@ -1,0 +1,35 @@
+--- a/packages/envoy/internal/dispatch/api/related_terms.go
++++ b/packages/envoy/internal/dispatch/api/related_terms.go
+@@ -435,11 +435,6 @@
+ 
+ var relatedTermReadOptions = pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
+ 
+-func relatedTermPickedOf(lexemes string) string {
+-	const picked = `array_to_tsvector($1::text[])`
+-	return `tsvector_to_array(ts_delete(` + picked + `, tsvector_to_array(ts_delete(` + picked + `, ` + lexemes + `))))`
+-}
+-
+ var relatedTermSetSQL = `
+ with kept as materialized (
+   select not coalesce(p.listed, false) as answers,
+@@ -464,15 +459,16 @@
+   select 'ask', k.id::text from asks k
+    where k.artifact_id = $4::uuid or coalesce(k.block_artifact_id, (k.anchor->>'artifact_id')::uuid) = $4::uuid
+ ),
+-owned as materialized (
+-  select ` + relatedTermPickedOf("tsvector_to_array(s.search)") + ` as held
++owned (lexeme) as (
++  select u.lexeme
+     from held h join search_items s on s.kind = h.kind and s.id = h.id
+-   where s.project_key = $2 and ` + relatedTermRowOwn + `
++   cross join lateral unnest(tsvector_to_array(s.search)) u (lexeme)
++   where s.project_key = $2 and u.lexeme = any($1::text[]) and ` + relatedTermRowOwn + `
+ ),
+ changed (lexeme, delta) as (
+   select w.word, w.items from search_word_counts w where w.project_key = $2 and w.word = any($1::text[])
+   union all
+-  select u.lexeme, -1 from owned r cross join lateral unnest(r.held) u (lexeme)
++  select o.lexeme, -1 from owned o
+ )
+ select null::text, case when k.answers then k.items end from kept k
+ union all
