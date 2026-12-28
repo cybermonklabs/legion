@@ -1,14 +1,18 @@
 # shellcheck shell=bash disable=SC2154 # work, evidence, root, base_path, build_procs, gh_bin, d_dir, d_state, d_port and the helpers named on the page are the driver's
 
-workflow_listener_port='' workflow_dispatch_port=''
+workflow_listener_port='' workflow_dispatch_port='' workflow_home='' workflow_tag=v36
+
+workflow_dir() { printf '%s\n' "${workflow_home:-$work/workflow}"; }
 
 workflow_build() {
-  local commit=$1 src=$work/workflow/src bin=$work/workflow/bin log=$evidence/logs/workflow-build.log
-  [ ! -f "$work/workflow/built" ] || return 0
-  [ ! -f "$work/workflow/build.failed" ] || fail "$(cat "$work/workflow/build.failed")"
+  local commit=$1 w src bin log
+  w=$(workflow_dir)
+  src=$w/src bin=$w/bin log=$evidence/logs/${workflow_home:+${workflow_tag}_}workflow-build.log
+  [ ! -f "$w/built" ] || return 0
+  [ ! -f "$w/build.failed" ] || fail "$(cat "$w/build.failed")"
   mkdir -p "$src" "$bin"
   command -v bun >/dev/null || fail 'the workflow services need bun on PATH, which runs the fake secrets broker'
-  workflow_build_failed() { printf '%s\n' "$1" >"$work/workflow/build.failed"; fail "$1"; }
+  workflow_build_failed() { printf '%s\n' "$1" >"$(workflow_dir)/build.failed"; fail "$1"; }
   note "building the workflow services of $commit: Dispatch, the Envoy listener, NATS, the fake secrets broker and the GitHub fixture"
   git -C "$root" archive "$commit" | tar -x -C "$src" || workflow_build_failed "git archive $commit | tar -x for the workflow services failed"
   (cd "$src" && bun install --frozen-lockfile --ignore-scripts) >>"$log" 2>&1 ||
@@ -26,8 +30,8 @@ workflow_build() {
     --arg fixture "$(sha "$root/scripts/e2e/lib/v36-github-fixture.go.txt")" --arg broker "$(sha "$src/packages/dispatch/e2e/fake-broker.ts")" \
     '{commit: $commit, binaries: {"envoy-dispatch": $dispatch, listener: $listener, natsd: $natsd, fixturebuckets: $buckets,
       "v36-github-fixture": $github}, sources: {"scripts/e2e/lib/v36-github-fixture.go.txt": $fixture,
-      "packages/dispatch/e2e/fake-broker.ts": $broker}}' >"$work/workflow/build.json"
-  touch "$work/workflow/built"
+      "packages/dispatch/e2e/fake-broker.ts": $broker}}' >"$w/build.json"
+  touch "$w/built"
 }
 
 workflow_record() {
@@ -37,7 +41,8 @@ workflow_record() {
 }
 
 workflow_up() {
-  local commit=$1 w=$work/workflow bin src nats broker head git_dir run_path code
+  local commit=$1 w bin src nats broker head git_dir run_path code t=$workflow_tag
+  w=$(workflow_dir)
   [ ! -f "$w/up.json" ] || return 0
   workflow_build "$commit"
   bin=$w/bin src=$w/src
@@ -53,26 +58,26 @@ workflow_up() {
     printf 'v36-forward-repair-broker-subject\n' >"$w/broker-identity"
     { printf 'Authorization: Bearer '; cat "$w/envoy-token"; printf '\n'; } >"$w/envoy-auth-header"
   )
-  start_process v36_natsd env -i PATH="$base_path" LEGION_E2E_RUN="$work" \
+  start_process "${t}_natsd" env -i PATH="$base_path" LEGION_E2E_RUN="$work" \
     "$bin/natsd" -envoy-stream -a 127.0.0.1 -p -1 -m -1 -sd "$w/nats-store"
-  workflow_record v36_natsd
-  await_start v36_natsd "$v36_natsd_pid" 120 "natsd to provision the notification stream" \
-    grep -q 'provisioned ENVOY_NOTIFICATIONS' "$evidence/logs/v36_natsd.log"
-  nats=$(report_port "$evidence/logs/v36_natsd.log" 'Listening for client connections on [^ ]*:') ||
-    fail "natsd logged no client port; see $evidence/logs/v36_natsd.log"
-  provision_fixture_buckets "$bin/fixturebuckets" "nats://127.0.0.1:$nats" "$evidence/logs/v36_fixturebuckets.log"
-  start_held v36_listener workflow_listener_port ENVOY_LISTEN_FD --setting ENVOY_API_TOKEN="$(cat "$w/envoy-token")" \
+  workflow_record "${t}_natsd"
+  await_start "${t}_natsd" "$(daemon_pid "${t}_natsd")" 120 "natsd to provision the notification stream" \
+    grep -q 'provisioned ENVOY_NOTIFICATIONS' "$evidence/logs/${t}_natsd.log"
+  nats=$(report_port "$evidence/logs/${t}_natsd.log" 'Listening for client connections on [^ ]*:') ||
+    fail "natsd logged no client port; see $evidence/logs/${t}_natsd.log"
+  provision_fixture_buckets "$bin/fixturebuckets" "nats://127.0.0.1:$nats" "$evidence/logs/${t}_fixturebuckets.log"
+  start_held "${t}_listener" workflow_listener_port ENVOY_LISTEN_FD --setting ENVOY_API_TOKEN="$(cat "$w/envoy-token")" \
     --env PATH="$base_path" --env LEGION_E2E_RUN="$work" --env ENVOY_LISTEN_HOST=127.0.0.1 \
     --env ENVOY_MACHINE_ID=v36-forward-repair --env NATS_URLS="nats://127.0.0.1:$nats" --env 'PORT={port}' -- "$bin/listener"
-  workflow_record v36_listener
-  await_start v36_listener "$v36_listener_pid" 120 "the Envoy listener to answer /v1/sessions" \
+  workflow_record "${t}_listener"
+  await_start "${t}_listener" "$(daemon_pid "${t}_listener")" 120 "the Envoy listener to answer /v1/sessions" \
     curl -fsS --max-time 2 -H @"$w/envoy-auth-header" "http://127.0.0.1:$workflow_listener_port/v1/sessions"
-  start_process v36_broker env -i PATH="$(dirname "$(command -v bun)"):$base_path" HOME="$w/broker-home" LEGION_E2E_RUN="$work" \
+  start_process "${t}_broker" env -i PATH="$(dirname "$(command -v bun)"):$base_path" HOME="$w/broker-home" LEGION_E2E_RUN="$work" \
     FAKE_BROKER_PORT='' bun "$src/packages/dispatch/e2e/fake-broker.ts"
-  workflow_record v36_broker
-  await_start v36_broker "$v36_broker_pid" 120 "the fake secrets broker to report its port" \
-    report_port "$evidence/logs/v36_broker.log" 'fake broker listener on 127\.0\.0\.1:'
-  broker=$(report_port "$evidence/logs/v36_broker.log" 'fake broker listener on 127\.0\.0\.1:')
+  workflow_record "${t}_broker"
+  await_start "${t}_broker" "$(daemon_pid "${t}_broker")" 120 "the fake secrets broker to report its port" \
+    report_port "$evidence/logs/${t}_broker.log" 'fake broker listener on 127\.0\.0\.1:'
+  broker=$(report_port "$evidence/logs/${t}_broker.log" 'fake broker listener on 127\.0\.0\.1:')
   # shellcheck disable=SC2016 # the expansions are the sh's own, of its two arguments
   env -i PATH="$run_path" HOME="$w/seed" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null \
     GIT_AUTHOR_NAME=fixture GIT_AUTHOR_EMAIL=fixture@example.invalid GIT_COMMITTER_NAME=fixture GIT_COMMITTER_EMAIL=fixture@example.invalid \
@@ -82,17 +87,17 @@ workflow_up() {
       printf "# widgets\n" >"$2/README.md"
       git -C "$2" add -A
       git -C "$2" commit -q -m "seed the fixture repository"
-      git -C "$2" push -q "$1" main' sh "$w/git/acme/widgets" "$w/seed/widgets" >>"$evidence/logs/workflow-seed.log" 2>&1 ||
-    fail "could not seed the fixture repository; see $evidence/logs/workflow-seed.log"
+      git -C "$2" push -q "$1" main' sh "$w/git/acme/widgets" "$w/seed/widgets" >>"$evidence/logs/${workflow_home:+${t}_}workflow-seed.log" 2>&1 ||
+    fail "could not seed the fixture repository; see $evidence/logs/${workflow_home:+${t}_}workflow-seed.log"
   head=$(git -C "$w/git/acme/widgets" rev-parse main)
-  start_process v36_github env -i PATH="$run_path" LEGION_E2E_RUN="$work" "$bin/v36-github-fixture" -git-root "$w/git" \
-    -repo acme/widgets -head "$head" -ca "$w/github-ca.pem" -log "$evidence/logs/v36_github-requests.log"
-  workflow_record v36_github
-  await_start v36_github "$v36_github_pid" 60 "the GitHub fixture to report its proxy" jq -e .proxy "$evidence/logs/v36_github.log"
-  create_db v36_dispatch
+  start_process "${t}_github" env -i PATH="$run_path" LEGION_E2E_RUN="$work" "$bin/v36-github-fixture" -git-root "$w/git" \
+    -repo acme/widgets -head "$head" -ca "$w/github-ca.pem" -log "$evidence/logs/${t}_github-requests.log"
+  workflow_record "${t}_github"
+  await_start "${t}_github" "$(daemon_pid "${t}_github")" 60 "the GitHub fixture to report its proxy" jq -e .proxy "$evidence/logs/${t}_github.log"
+  create_db "${t}_dispatch"
   cd "$src/packages/envoy" || fail "no directory $src/packages/envoy"
-  start_held v36_dispatch workflow_dispatch_port DISPATCH_LISTEN_FD \
-    --setting DATABASE_URL="$(dsn_of v36_dispatch)" --setting DISPATCH_AGENT_TOKEN="$(cat "$w/dispatch-token")" \
+  start_held "${t}_dispatch" workflow_dispatch_port DISPATCH_LISTEN_FD \
+    --setting DATABASE_URL="$(dsn_of "${t}_dispatch")" --setting DISPATCH_AGENT_TOKEN="$(cat "$w/dispatch-token")" \
     --setting ENVOY_TOKEN="$(cat "$w/envoy-token")" \
     --env PATH="$base_path" --env HOME="$w/dispatch-home" --env XDG_CONFIG_HOME="$w/dispatch-home/.config" --env LEGION_E2E_RUN="$work" \
     --env DISPATCH_IDENTITY=header:X-Dispatch-User --env DISPATCH_IDENTITY_HEADER_TRUSTED=1 \
@@ -102,24 +107,25 @@ workflow_up() {
     --env DISPATCH_AGENT_SECRETS_URL="http://127.0.0.1:$broker" \
     --env DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE="$src/packages/dispatch/e2e/fake-broker-account-token" -- "$bin/envoy-dispatch"
   cd "$work" || fail "no directory $work"
-  workflow_record v36_dispatch
-  await_start v36_dispatch "$v36_dispatch_pid" 1800 "Dispatch to migrate its database and serve" \
+  workflow_record "${t}_dispatch"
+  await_start "${t}_dispatch" "$(daemon_pid "${t}_dispatch")" 1800 "Dispatch to migrate its database and serve" \
     curl -fsS --max-time 2 "http://127.0.0.1:$workflow_dispatch_port/api/v1"
   jq -n --argjson nats "$nats" --argjson listener "$workflow_listener_port" --argjson broker "$broker" \
     --argjson dispatch "$workflow_dispatch_port" --arg head "$head" --arg gitPath "$git_dir" \
-    --arg proxy "$(jq -r .proxy "$evidence/logs/v36_github.log")" --arg ca "$w/github-ca.pem" \
+    --arg proxy "$(jq -r .proxy "$evidence/logs/${t}_github.log")" --arg ca "$w/github-ca.pem" --arg database "${t}_dispatch" \
     '{nats: $nats, listener: $listener, broker: $broker, dispatch: $dispatch, repositoryHead: $head, gitPath: $gitPath,
-      githubProxy: $proxy, githubCA: $ca, dispatchDatabase: "v36_dispatch"}' >"$w/up.json"
+      githubProxy: $proxy, githubCA: $ca, dispatchDatabase: $database}' >"$w/up.json"
   code=$(workflow_person POST /api/v1/projects '{"key":"PROOF","name":"Proof"}' "$w/project.json")
   [ "$code" = 201 ] || fail "Dispatch answered POST /api/v1/projects for PROOF $code: $(head -c 300 "$w/project.json")"
   code=$(workflow_person PUT /api/v1/projects/PROOF/default-repository '{"repo":"acme/widgets"}' "$w/repository.json")
   [ "$code" = 200 ] || fail "Dispatch answered PUT /api/v1/projects/PROOF/default-repository $code: $(head -c 300 "$w/repository.json")"
 }
 
-workflow_value() { jq -r ".$1" "$work/workflow/up.json"; }
+workflow_value() { jq -r ".$1" "$(workflow_dir)/up.json"; }
 
 workflow_project() {
-  local key=$1 out=$work/workflow/project-$1.json code
+  local key=$1 out code
+  out=$(workflow_dir)/project-$1.json
   [ ! -f "$out.done" ] || return 0
   code=$(workflow_person POST /api/v1/projects "$(jq -cn --arg k "$key" '{key: $k, name: $k}')" "$out")
   driven "Dispatch POST /api/v1/projects {key: $key, name: $key} as the person -> $code"
@@ -138,7 +144,8 @@ workflow_person() {
 }
 
 workflow_daemon_yaml() {
-  local port=$1 d=$2 project=${3:-PROOF} w=$work/workflow expires role
+  local port=$1 d=$2 project=${3:-PROOF} w expires role
+  w=$(workflow_dir)
   expires=$(date -u -d '+12 hour' +%Y-%m-%dT%H:%M:%SZ)
   for role in implement review; do
     jq -cn --arg token "ghs_${role}_fixture" --arg expires "$expires" \
@@ -167,7 +174,7 @@ workflow_daemon_env() {
     "NO_PROXY=127.0.0.0/8,localhost,::1" "no_proxy=127.0.0.0/8,localhost,::1" \
     "SSL_CERT_FILE=$(workflow_value githubCA)" "GIT_SSL_CAINFO=$(workflow_value githubCA)" \
     "AGENT_SECRETS_URL=http://127.0.0.1:$(workflow_value broker)" "AGENT_SECRETS_MACHINE_IDENTITY=kubernetes" \
-    "AGENT_SECRETS_MACHINE_TOKEN_FILE=$work/workflow/broker-identity"
+    "AGENT_SECRETS_MACHINE_TOKEN_FILE=$(workflow_dir)/broker-identity"
 }
 
 workflow_grant() {
@@ -485,7 +492,7 @@ wfp_publish() {
   out=$wfp_dir/publish-$key.json
   code=$(jq -cn --arg t "notifications.role.$token" --arg m "$text" --arg k "$key" \
     '{topic: $t, message: $m, payload: "null", dedupe_key: $k, source_session: "v36-forward-repair", handoff: false, keep: true}' |
-    curl -sS --max-time 60 -o "$out" -w '%{http_code}' -H @"$work/workflow/envoy-auth-header" -H 'Content-Type: application/json' \
+    curl -sS --max-time 60 -o "$out" -w '%{http_code}' -H @"$(workflow_dir)/envoy-auth-header" -H 'Content-Type: application/json' \
       --data-binary @- "http://127.0.0.1:$(workflow_value listener)/v1/messages/publish") || code=000
   driven "Envoy listener POST /v1/messages/publish {topic: notifications.role.$token, message: <fixture text>, dedupe_key: $key, keep: true} -> $code"
   [ "$code" = 200 ] || [ "$code" = 202 ] || fail "the Envoy listener answered the publish to $token $code: $(head -c 300 "$out")"
@@ -824,7 +831,7 @@ wfp_lease_lease() {
   workflow_gate "$issue" "$wfp_daemon"
   poll "$launch_seconds" wfp_notice_queued "$db" "$issue" || fail "the gate of $issue queued no notice row within $launch_seconds s"
   wfp_before lease "$db"
-  listener=$(wfp_service_pid v36_listener)
+  listener=$(wfp_service_pid "${workflow_tag}_listener")
   if [ -z "$listener" ] || ! alive "$listener"; then fail "no live Envoy listener of this run to hold"; fi
   wfp_hold_process "$listener" "the Envoy listener"
   poll "$launch_seconds" wfp_notice_leased "$db" "$issue" ||
@@ -931,8 +938,8 @@ wfp_manifest() {
   jq -n --arg fixture "$wfp_name" --arg project "$wfp_project" --arg dumpFile "$(basename "$dump")" \
     --arg dumpSha "$(sha "$dump")" --argjson bytes "$(stat -c %s "$dump")" --slurpfile build "$wfp_bin/build.json" \
     --rawfile commands "$command_log" --slurpfile readback "$wfp_dir/store.json" --argjson rows "$rows" \
-    --arg writtenAt "$(now)" --arg db "v36_fx_${wfp_name//-/_}" --arg state "${d_state[$wfp_daemon]}" --slurpfile up "$work/workflow/up.json" \
-    --slurpfile services "$work/workflow/build.json" '
+    --arg writtenAt "$(now)" --arg db "v36_fx_${wfp_name//-/_}" --arg state "${d_state[$wfp_daemon]}" --slurpfile up "$(workflow_dir)/up.json" \
+    --slurpfile services "$(workflow_dir)/build.json" '
     $readback[0] as $readback |
     {format: "v36-forward-repair/1", fixture: $fixture, project: $project, written_at: $writtenAt,
      database_when_dumped: $db,
