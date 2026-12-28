@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -318,9 +319,9 @@ func TestEachRawCIReaderAnswersGitHubsBodyAndStatus(t *testing.T) {
 // A raw CI read GitHub refuses with a rate limit is that *RateLimitError and no answer: 403 with
 // no requests remaining, 403 with GitHub's secondary-limit wording and a Retry-After, 429, and a
 // 429 whose body is cut off before its declared length. The repair tells a refusal from an answer
-// by it, releases the read's claim and stops the installation's reads for the pass. The controls:
-// a reader that answered the refusal's status as GitHub's answer returns no error, and a client
-// that returned the cut-off body's read error returns no limit.
+// by it, and publishes no answer for a refusal. The controls: a reader that answered the
+// refusal's status as GitHub's answer returns no error, and a client that returned the cut-off
+// body's read error returns no limit.
 func TestARawCIReadGitHubRefusesWithARateLimitIsTheLimit(t *testing.T) {
 	refusals := []struct {
 		name   string
@@ -413,10 +414,9 @@ func TestStatusContextJSONAsksForOneContextInOneGraphQLRequest(t *testing.T) {
 // one is the answer: the query that spends the installation's last GraphQL point is answered 200
 // with its data and no requests remaining, and the client records the wait for the next query. A
 // 200 whose errors entry says the budget is spent, a 200 with no data, and a 200 that names no
-// status of the context, each with no requests remaining, stay the limit, so the repair asks again
-// once the wait has passed. The controls: a reader that returned every GraphQL limit as an error
-// drops the answer GitHub gave, and one that kept any 200 with no limit wording keeps the empty
-// ones.
+// status of the context, each with no requests remaining, stay the limit. The controls: a reader
+// that returned every GraphQL limit as an error drops the answer GitHub gave, and one that kept
+// any 200 with no limit wording keeps the empty ones.
 func TestAStatusQueryAnsweredWithItsDataAndAWaitIsTheAnswer(t *testing.T) {
 	data := `{"data":{"repository":{"object":{"status":{"context":{"context":"ci/marked","state":"SUCCESS","description":"ok","targetUrl":null,"createdAt":"2026-12-18T10:00:00Z"}}}}}}`
 	for _, row := range []struct {
@@ -522,6 +522,69 @@ func TestAStatusQueryGitHubRefusesWithARateLimitIsTheLimit(t *testing.T) {
 				t.Errorf("the client recorded the waits %v, want %d", recorded, want)
 			}
 		})
+	}
+}
+
+// A status query refusal GitHub cut off after its errors entries is held where the same refusal
+// served whole is held. A 429 whose errors entry says the installation's points are spent holds
+// that installation's GraphQL points, cut off or not, and not the App's queries and the
+// installation's other calls, which a secondary limit holds. The controls: a 403 with no points
+// remaining holds the installation's points, and a 429 whose errors entry names a secondary limit
+// holds the App's queries and the installation, whole and cut off alike.
+func TestACutOffStatusQueryRefusalIsHeldWhereTheWholeRefusalIsHeld(t *testing.T) {
+	const spent = `{"data":null,"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded for installation"}]`
+	const secondary = `{"data":null,"errors":[{"type":"RATE_LIMITED","message":"You have exceeded a secondary rate limit."}]`
+	reset := strconv.FormatInt(time.Now().Add(time.Minute).Unix(), 10)
+	for _, row := range []struct {
+		name   string
+		status int
+		header map[string]string
+		errors string
+		want   []string
+	}{
+		{"a 429 whose errors say the points are spent", http.StatusTooManyRequests, map[string]string{"Retry-After": "30"}, spent,
+			[]string{GraphQLInstallationScope(7)}},
+		{"a 403 with no points remaining", http.StatusForbidden, map[string]string{"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": reset}, spent,
+			[]string{GraphQLInstallationScope(7)}},
+		{"a 429 whose errors name a secondary limit", http.StatusTooManyRequests, map[string]string{"Retry-After": "30"}, secondary,
+			[]string{GraphQLScope, InstallationScope(7)}},
+	} {
+		for _, cut := range []bool{false, true} {
+			name := row.name + ", whole"
+			if cut {
+				name = row.name + ", cut off"
+			}
+			t.Run(name, func(t *testing.T) {
+				body := row.errors + "}"
+				if cut {
+					body = row.errors
+				}
+				base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, _ *http.Request) {
+					for key, value := range row.header {
+						w.Header().Set(key, value)
+					}
+					if cut {
+						w.Header().Set("Content-Length", strconv.Itoa(len(body)+100))
+					}
+					w.WriteHeader(row.status)
+					fmt.Fprint(w, body)
+				}})
+				_, pemText := githubtest.Key(t)
+				limits := &holdingLimits{}
+				client, err := New(&auth.AppConfig{ClientID: "Iv1.status", PEM: pemText}, base, WithLimits(limits))
+				if err != nil {
+					t.Fatal(err)
+				}
+				client.RegisterInstallationToken("installation-token", 7, time.Now().Add(time.Hour))
+				answer, status, err := client.StatusContextJSON(t.Context(), "installation-token", "acme", "web", checkRunCommit, "ci/marked")
+				if limited, ok := AsRateLimit(err); !ok || limited.Held || answer != nil {
+					t.Fatalf("StatusContextJSON = %d %q, %v; want no answer and GitHub's rate limit", status, answer, err)
+				}
+				if recorded := limits.recordedScopes(); !slices.Equal(recorded, row.want) {
+					t.Errorf("the client held %v, want %v", recorded, row.want)
+				}
+			})
+		}
 	}
 }
 
