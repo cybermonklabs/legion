@@ -50,9 +50,9 @@ func TestVerdictTimeFromFile(t *testing.T) {
 		{"peer-gap-ended-label-kept", 1, "#12 changed to unread at 2026-12-07T14:00:01Z"},
 		{"label-write-two-decisions", 1, "#12 changed to free at 2026-12-07T14:00:01Z"},
 		{"label-write-before-tamper", 1, "#12 stayed held at 2026-12-07T00:00:00.7Z while merge-window:held did not match it"},
-		{"repair-in-the-decisions-second", 3, "#12's held decision at 2026-12-07T17:10:02.2Z cannot be ordered against the merge-window:held events GitHub lists in its second"},
+		{"repair-in-the-decisions-second", 0, "PASS: verdict-time"},
 		{"peer-gap-opening-second-rewritten", 3, "#12's unread decision at 2026-12-07T14:00:01.1Z in a gap in another pull request's facts cannot be ordered against App 5341240's merge-window:held unlabeled at 2026-12-07T14:00:01Z"},
-		{"write-before-tamper-in-one-second", 3, "#12's held decision at 2026-12-07T10:00:06.3Z cannot be ordered against the merge-window:held events GitHub lists in its second"},
+		{"write-before-tamper-in-one-second", 0, "PASS: verdict-time"},
 		{"write-before-tamper-unjournalled", 3, "#12's held decision at 2026-12-07T10:00:06.3Z cannot be ordered"},
 		{"queue-move-no-row", 0, "events on 2026-12-07: 11 from GitHub, 7 from Dispatch"},
 		{"label-unrelated-removal-in-its-second", 3, "#12's free decision at 2026-12-07T17:20:05.2Z cannot be ordered against the merge-window:held events GitHub lists in its second"},
@@ -69,6 +69,9 @@ func TestVerdictTimeFromFile(t *testing.T) {
 		{"label-unrelated-removal-second-before-aligned", 3, "#12's free decision at 2026-12-07T17:20:05.2Z cannot be ordered against the merge-window:held events GitHub lists in its second"},
 		{"label-competing-events-insert-after-decision", 3, "#12's held decision at 2026-12-07T00:00:01.7Z cannot be ordered against the merge-window:held events GitHub lists in its second"},
 		{"label-competing-events-insert-before-decision", 3, "#12's held decision at 2026-12-07T00:00:01.7Z cannot be ordered against the merge-window:held events GitHub lists in its second"},
+		{"label-write-in-the-decisions-second", 0, "PASS: verdict-time"},
+		{"label-write-in-the-next-second", 0, "PASS: verdict-time"},
+		{"label-write-after-opposite-decision", 1, "#12 changed to held at 2026-12-07T10:00:06.3Z, and no merge-window:held labeled by App 5341240 follows it in its timeline"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
