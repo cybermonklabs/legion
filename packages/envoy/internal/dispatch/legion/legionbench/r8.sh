@@ -81,9 +81,8 @@ pg_log=$work/pglog/postgres.json
 cd "$source_dir/packages/envoy"
 go build -o "$work/bin/legionbench" ./internal/dispatch/legion/legionbench/cmd
 go test -c -tags farm -o "$work/bin/legionbench.test" ./internal/dispatch/legion/legionbench
-nats_version=$(awk '$1 == "github.com/nats-io/nats-server/v2" { print $2; exit }' go.mod)
-if [ -z "$nats_version" ]; then
-  echo "FAIL r8 packages/envoy/go.mod requires no github.com/nats-io/nats-server/v2, so no NATS server is built"
+if ! nats_version=$(GOWORK=off go list -m -f '{{.Version}}' github.com/nats-io/nats-server/v2) || [ -z "$nats_version" ]; then
+  echo "FAIL r8 the module containing packages/envoy requires no readable github.com/nats-io/nats-server/v2 version, so no NATS server is built"
   exit 1
 fi
 go build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd
