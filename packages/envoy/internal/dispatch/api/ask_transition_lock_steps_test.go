@@ -33,14 +33,6 @@ func TestEveryAskTransitionAndKeepTakesTheStoreLockOrder(t *testing.T) {
 
 const settledRowStatement = "update asks set state = $2,"
 
-func (r *storeWriterRig) askRowWrittenStep() storeStep {
-	return storeStep{
-		name: "the ask's row written", order: projectionStep,
-		hold: holdTableWrites(r, "asks"), at: settledRowStatement,
-		takes: []tableLock{{"asks", rowExclusiveMode}},
-	}
-}
-
 func runOwnerLockStep(issue *string) storeStep {
 	return storeStep{
 		name: "the owner lock", order: ownerStep,
@@ -91,16 +83,6 @@ func (r *storeWriterRig) plainIssueWithAsk(t *testing.T) string {
 		t.Fatalf("settle the documents of %s: %v", issue, err)
 	}
 	return issue
-}
-
-func (r *storeWriterRig) patchIssueSteps(issue *string) []storeStep {
-	return []storeStep{runOwnerLockStep(issue), r.askRowWrittenStep(), r.eventAppendStep(), r.plainTupleAppendStep()}
-}
-
-func (r *storeWriterRig) plainTupleAppendStep() storeStep {
-	step := r.tupleAppendStep()
-	step.at = plainTupleAppendStatement
-	return step
 }
 
 func (r *storeWriterRig) issueCloseWithdrawing() storeWriter {

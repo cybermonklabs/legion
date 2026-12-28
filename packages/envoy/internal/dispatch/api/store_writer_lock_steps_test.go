@@ -1500,3 +1500,39 @@ func statusOrError(response *httptest.ResponseRecorder, want int) error {
 	}
 	return nil
 }
+
+func (r *storeWriterRig) askRowWrittenStep() storeStep {
+	return storeStep{
+		name: "the ask's row written", order: projectionStep,
+		hold: holdTableWrites(r, "asks"), at: settledRowStatement,
+		takes: []tableLock{{"asks", rowExclusiveMode}},
+	}
+}
+
+func (r *storeWriterRig) patchIssueSteps(issue *string) []storeStep {
+	return []storeStep{runOwnerLockStep(issue), r.askRowWrittenStep(), r.eventAppendStep(), r.plainTupleAppendStep()}
+}
+
+func (r *storeWriterRig) plainTupleAppendStep() storeStep {
+	step := r.tupleAppendStep()
+	step.at = plainTupleAppendStatement
+	return step
+}
+
+func (r *storeWriterRig) objectNodeSteps(object, table, insert string) []storeStep {
+	node := object + "'s node"
+	return []storeStep{
+		{
+			name: node, order: nodeStep,
+			hold: holdTableWrites(r, "graph_nodes"), at: nodeWriteStatement,
+			takes: []tableLock{{"graph_nodes", rowExclusiveMode}},
+		},
+		{
+			name: object + "'s row", order: projectionStep, names: node,
+			hold: holdTableWrites(r, table), at: insert,
+			takes: []tableLock{{table, rowExclusiveMode}},
+		},
+		r.eventAppendStep(),
+		r.tupleAppendStep(),
+	}
+}

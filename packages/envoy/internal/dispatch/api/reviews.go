@@ -478,17 +478,10 @@ func (s *server) requestArtifactApproval(w http.ResponseWriter, r *http.Request)
 func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input approvalRequestInput, readBack askReadBack) (
 	status int, answer approvalRequestResponse, answered bool,
 ) {
-	var summary string
-	if input.Summary != nil {
-		if err := validateAskInputLength(*input.Summary, "summary"); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		summary = strings.TrimSpace(pmdoc.LineFeeds(*input.Summary))
-		if summary == "" {
-			writeError(w, r, apicode.SummaryInput, "summary is blank; say what the human is approving, or omit it")
-			return
-		}
+	summary, err := approvalSummaryOf(input.Summary)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
 	}
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
@@ -578,31 +571,9 @@ func (s *server) holdRequestedDocuments(
 	if err != nil {
 		return refused(err)
 	}
-	if documentPlays(artifact, model.ArtifactRolePlan) {
-		return refused(errorf(apicode.PlanApprovedByReview,
-			"a plan is approved by its plan review, not by a person: record it with dispatch plan-approve (POST %s/artifacts/{id}/plan-reviews)",
-			versionPrefix(requestAPIVersion(r))))
-	}
-	if withVerification && !isSpecDocument(artifact) {
-		return refused(errorf(apicode.NotSpecDocument,
-			"include_verification asks for the issue's spec and its Verification document together, and this document is not the issue's spec: request approval of it alone"))
-	}
-	version, err := settledVersionNumber(ctx, tx, artifact.ID)
+	documents, err := s.approvalRequestDocuments(ctx, tx, artifact, withVerification, requestAPIVersion(r))
 	if err != nil {
 		return refused(err)
-	}
-	if version == 0 {
-		return refused(errorf(apicode.NoVersion, "the document has no settled version to approve yet"))
-	}
-	documents := []model.AskApprovalDocument{
-		{ArtifactID: artifact.ID, Name: artifact.Name, Version: version, RequestedVersion: version},
-	}
-	if withVerification {
-		verification, err := s.verificationDocumentFor(ctx, tx, *artifact.IssueKey)
-		if err != nil {
-			return refused(err)
-		}
-		documents = append(documents, verification)
 	}
 	if err := refuseLongSummary(documents, summary); err != nil {
 		return refused(err)
@@ -623,6 +594,50 @@ func (s *server) holdRequestedDocuments(
 	requested.Approved, err = docs.NamedDocumentsApproved(ctx, tx, documents, artifact.ID,
 		artifact.Approval != nil && artifact.Approval.State == "approved" && artifact.Approval.Kind == docs.ReviewKindPerson)
 	return requested, artifact, err
+}
+
+func approvalSummaryOf(sent *string) (string, error) {
+	if sent == nil {
+		return "", nil
+	}
+	if err := validateAskInputLength(*sent, "summary"); err != nil {
+		return "", err
+	}
+	summary := strings.TrimSpace(pmdoc.LineFeeds(*sent))
+	if summary == "" {
+		return "", errorf(apicode.SummaryInput, "summary is blank; say what the human is approving, or omit it")
+	}
+	return summary, nil
+}
+
+func (s *server) approvalRequestDocuments(ctx context.Context, q queryer, artifact model.Artifact, includeVerification bool, version apiVersion) ([]model.AskApprovalDocument, error) {
+	if documentPlays(artifact, model.ArtifactRolePlan) {
+		return nil, errorf(apicode.PlanApprovedByReview,
+			"a plan is approved by its plan review, not by a person: record it with dispatch plan-approve (POST %s/artifacts/{id}/plan-reviews)",
+			versionPrefix(version))
+	}
+	if includeVerification && !isSpecDocument(artifact) {
+		return nil, errorf(apicode.NotSpecDocument,
+			"include_verification asks for the issue's spec and its Verification document together, and this document is not the issue's spec: request approval of it alone")
+	}
+	settled, err := settledVersionNumber(ctx, q, artifact.ID)
+	if err != nil {
+		return nil, err
+	}
+	if settled == 0 {
+		return nil, errorf(apicode.NoVersion, "the document has no settled version to approve yet")
+	}
+	documents := []model.AskApprovalDocument{
+		{ArtifactID: artifact.ID, Name: artifact.Name, Version: settled, RequestedVersion: settled},
+	}
+	if includeVerification {
+		verification, err := s.verificationDocumentFor(ctx, q, *artifact.IssueKey)
+		if err != nil {
+			return nil, err
+		}
+		documents = append(documents, verification)
+	}
+	return documents, nil
 }
 
 func approvalAfterRequest(approval model.ArtifactApproval, ask model.Ask) model.ArtifactApproval {
@@ -721,37 +736,16 @@ func (s *server) recordPlanReview(w http.ResponseWriter, r *http.Request, input 
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if !documentPlays(artifact, model.ArtifactRolePlan) {
-		writeError(w, r, apicode.NotPlanDocument,
-			"only an issue's plan document (plan.md) is approved by a plan review")
-		return
-	}
-	if artifact.Kind != "doc" {
-		stored := "a file"
-		if artifact.Kind == "image" {
-			stored = "an image"
-		}
-		writeError(w, r, apicode.NotPlanDocument, fmt.Sprintf(
-			"%s (%s) is %s, not a document: a plan review approves a version of a document; upload its Markdown under %s to make it one",
-			artifact.Name, artifact.Slug, stored, artifact.Name))
+	if err := planReviewDocumentRefusal(artifact); err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if err := s.requireOpenOwner(r.Context(), tx, ownerForArtifact(artifact)); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	latest, err := settledVersionNumber(r.Context(), tx, artifact.ID)
-	if err != nil {
+	if err := planReviewVersionRefusal(r.Context(), tx, artifact.ID, input.Version); err != nil {
 		s.writeHandlerError(w, r, err)
-		return
-	}
-	if latest == 0 {
-		writeError(w, r, apicode.NoVersion, "the document has no settled version to review yet")
-		return
-	}
-	if input.Version < 1 || input.Version > latest {
-		writeError(w, r, apicode.InvalidReview,
-			fmt.Sprintf("version must name a settled version of the plan, between 1 and %d", latest))
 		return
 	}
 	var review model.ArtifactReview
@@ -771,4 +765,34 @@ func (s *server) recordPlanReview(w http.ResponseWriter, r *http.Request, input 
 	}
 	s.publish(r.Context(), *reviewEvent)
 	WriteJSON(w, http.StatusCreated, review)
+}
+
+func planReviewDocumentRefusal(artifact model.Artifact) error {
+	if !documentPlays(artifact, model.ArtifactRolePlan) {
+		return errorf(apicode.NotPlanDocument, "only an issue's plan document (plan.md) is approved by a plan review")
+	}
+	if artifact.Kind != "doc" {
+		stored := "a file"
+		if artifact.Kind == "image" {
+			stored = "an image"
+		}
+		return errorf(apicode.NotPlanDocument,
+			"%s (%s) is %s, not a document: a plan review approves a version of a document; upload its Markdown under %s to make it one",
+			artifact.Name, artifact.Slug, stored, artifact.Name)
+	}
+	return nil
+}
+
+func planReviewVersionRefusal(ctx context.Context, q queryer, artifactID string, version int) error {
+	latest, err := settledVersionNumber(ctx, q, artifactID)
+	if err != nil {
+		return err
+	}
+	if latest == 0 {
+		return errorf(apicode.NoVersion, "the document has no settled version to review yet")
+	}
+	if version < 1 || version > latest {
+		return errorf(apicode.InvalidReview, "version must name a settled version of the plan, between 1 and %d", latest)
+	}
+	return nil
 }

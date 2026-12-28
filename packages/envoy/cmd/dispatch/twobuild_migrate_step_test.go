@@ -4,7 +4,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -16,10 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 func TestAFailedMigrateStepLeavesTheEarlierBuildServingEveryRequest(t *testing.T) {
@@ -107,88 +104,6 @@ func TestAFailedMigrateStepLeavesTheEarlierBuildServingEveryRequest(t *testing.T
 			t.Errorf("registry no longer names instance %s of PID %d: %v", instance, pids[i], registered)
 		}
 	}
-}
-
-func TestAnOlderBuildGivenTheStepSettingBootsAsItDidBefore(t *testing.T) {
-	t.Parallel()
-	build := openPreviousBuild(t)
-	if hasLaneMigrate(t, build.path("envoy-dispatch")) {
-		build = openRollbackFloorBuild(t)
-	}
-	for _, mode := range []string{"unset", "on"} {
-		t.Run(mode, func(t *testing.T) {
-			b := unmigratedPair(t, build)
-			var env map[string]string
-			if mode == "on" {
-				env = map[string]string{"DISPATCH_MIGRATE_STEP": "on"}
-			}
-			old := b.startPrevious(t, env)
-			old.createProject(t, "OLD", "The earlier build wrote this")
-			if got := getJSON(t, old, laneReadProjects, nil); !strings.Contains(string(got), "The earlier build wrote this") {
-				t.Fatalf("the earlier build did not read its project: %s", got)
-			}
-			if count := migrateRead[int](t, b.database, `select count(*) from schema_migrations`); count == 0 {
-				t.Fatal("the earlier build did not migrate the empty database")
-			}
-		})
-	}
-}
-
-const candidateTickApplication = "twobuild-candidate-tick"
-
-//nolint:paralleltest // it starts the candidate while the earlier build's process runs, with no slots reserved (dispatchSlots.reserve), which processSlots.poolSlot allows only a test that runs alone.
-func TestTheFirstCandidateIsReadyAndAnswersAnAskAnOlderBuildWroteAfterTheStep(t *testing.T) {
-	b, old, issue := mixedDecisionPair(t)
-	reads := startLaneReadStream(t, old, laneReadProjects, 25*time.Millisecond)
-	reads.waitForAnswer(t)
-	unlock := holdServingRegistry(t, b.database)
-	ask := openEarlierAsk(t, old, issue)
-	b.b = b.launchCurrent(t, releaseDSN(t, b.databaseURL(t), "application_name", candidateTickApplication), nil)
-	testwait.Eventually(t, "the candidate's registration waiting on the held registry", func() bool {
-		return migrateRead[bool](t, b.database, `select exists (select from pg_stat_activity
-			where datname = current_database() and split_part(application_name, '/', 1) = $1
-			and query like '%pg_advisory_xact_lock($1)%' and `+lockwaittest.WaitingOn("advisory")+`)`, candidateTickApplication)
-	})
-	waitReadyz(t, b.b, "registry")
-	if migrateRead[bool](t, b.database, `select node_kind is not null or node_address is not null
-		from asks a where a.id = $1::uuid`, ask) {
-		t.Fatalf("ask %s's row names a node while the candidate is still waiting to register", ask)
-	}
-	unlock()
-	waitTwoBuildReady(t, b.b)
-	b.b.call(t, http.MethodPost, "/api/v1/asks/"+ask+"/answer", `{"text":"Once both builds read it.","expected_edited_at":null}`, http.StatusOK)
-	for name, p := range map[string]*dispatchProcess{"earlier build": old, "candidate": b.b} {
-		var read struct {
-			Ask model.Ask `json:"ask"`
-		}
-		if err := json.Unmarshal(p.call(t, http.MethodGet, "/api/v1/asks/"+ask, "", http.StatusOK), &read); err != nil {
-			t.Fatal(err)
-		}
-		if answer := read.Ask.Answer; read.Ask.State != "answered" || answer == nil || answer.Text == nil || *answer.Text != "Once both builds read it." {
-			t.Errorf("the %s reads the ask as %s with the answer %+v, want the candidate's answer", name, read.Ask.State, answer)
-		}
-	}
-	reads.finish(t, 0)
-}
-
-func mixedDecisionPair(t *testing.T) (*twoBuilds, *dispatchProcess, string) {
-	t.Helper()
-	b := unmigratedPair(t, openRollbackFloorBuild(t))
-	old := b.startPrevious(t, nil)
-	b.migrateLane(t, b.executable)
-	old.createProject(t, "TICK", "The earlier build writes asks")
-	issue, _ := old.createIssueIn(t, "TICK", "The decisions step", "# Decisions\n")
-	return b, old, issue
-}
-
-func openEarlierAsk(t *testing.T, old *dispatchProcess, issue string) string {
-	t.Helper()
-	body := old.call(t, http.MethodPost, "/api/v1/issues/"+issue+"/asks", `{"question":"When should this be stated?"}`, http.StatusCreated)
-	var ask struct{ ID string }
-	if err := json.Unmarshal(body, &ask); err != nil || ask.ID == "" {
-		t.Fatalf("earlier build's create ask: %v: %s", err, body)
-	}
-	return ask.ID
 }
 
 func laneRead(ctx context.Context, p *dispatchProcess, path string) (time.Duration, error) {

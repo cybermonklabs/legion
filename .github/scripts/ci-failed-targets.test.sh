@@ -46,7 +46,7 @@ def test_attempt(label, uri, **coordinate):
 
 class FailedTargets(unittest.TestCase):
     def record(self, command, termination, exit_code, events=(), tail=b'', missing=False, reports=None,
-               stopped_at=None, earlier=None, producer='fixture', archived=None, report_index=None):
+               stopped_at=None, earlier=None, producer='fixture', archived=None, report_index=None, archive_links=None):
         with tempfile.TemporaryDirectory() as directory:
             bep = Path(directory) / 'bep.json'
             out = Path(directory) / 'failed-targets.json'
@@ -55,6 +55,10 @@ class FailedTargets(unittest.TestCase):
                 file = Path(directory) / name
                 file.parent.mkdir(parents=True, exist_ok=True)
                 file.write_text(content)
+            for name, target in (archive_links or {}).items():
+                link = Path(directory) / name
+                link.parent.mkdir(parents=True, exist_ok=True)
+                link.symlink_to(Path(directory) / target)
             if report_index is not None:
                 index.write_bytes(report_index if isinstance(report_index, bytes) else json.dumps(report_index).encode())
             if reports is not None:
@@ -250,9 +254,9 @@ class FailedTargets(unittest.TestCase):
         self.assertEqual(attempt['xml_path'], 'saved-retry.xml')
         self.assertEqual(attempt['outputs']['test.xml'], 'file:///renamed.xml')
 
-    def hosted_attempts(self, events, archived, index=None):
+    def hosted_attempts(self, events, archived, index=None, *, archive_links=None):
         result = self.record('test', 'exited', 0, [start('test'), *events, finish('SUCCESS', 0)],
-                             producer='github-actions', archived=archived, report_index=index)
+                             producer='github-actions', archived=archived, report_index=index, archive_links=archive_links)
         self.assertEqual(result['event_file'], 'complete')
         return [(row['label'], row['attempt'], row['case_evidence'], row['xml_path']) for row in result['test_attempts']]
 
@@ -313,6 +317,33 @@ class FailedTargets(unittest.TestCase):
             ('//demo:mixed', 1, 'reported_cases', path) for path in paths
         ])
 
+    def test_a_hosted_report_path_shared_by_two_attempts_is_ambiguous(self):
+        uri = cas_uri(XML)
+        retry = test_attempt('//demo:x', uri, attempt=2)
+        nested = test_attempt('//demo:x/run-1-shard-1-attempt-2', uri)
+        path = 'test-reports/demo/x/run-1-shard-1-attempt-2/test.xml'
+        archive = {path: XML}
+        self.assertEqual(self.hosted_attempts([retry], archive), [
+            ('//demo:x', 2, 'reported_cases', path),
+        ])
+        self.assertEqual(self.hosted_attempts([nested], archive), [
+            ('//demo:x/run-1-shard-1-attempt-2', 1, 'reported_cases', path),
+        ])
+        self.assertEqual(self.hosted_attempts([retry, nested], archive), [
+            ('//demo:x', 2, 'missing_xml', None),
+            ('//demo:x/run-1-shard-1-attempt-2', 1, 'missing_xml', None),
+        ])
+
+    def test_a_hosted_report_at_a_symlink_is_unreadable(self):
+        events = [test_attempt('//demo:linked', cas_uri(XML))]
+        path = 'test-reports/demo/linked/test.xml'
+        self.assertEqual(self.hosted_attempts(events, {path: XML}), [
+            ('//demo:linked', 1, 'reported_cases', path),
+        ])
+        self.assertEqual(self.hosted_attempts(events, {'report.xml': XML}, archive_links={path: 'report.xml'}), [
+            ('//demo:linked', 1, 'unreadable_xml', None),
+        ])
+
     def test_mutable_sources_require_both_an_indexed_file_and_the_right_attempt(self):
         base = 'file:///runner/bazel-out/opt/testlogs/demo'
         first_uri = f'{base}/owned/test_attempts/attempt_1.xml'
@@ -342,6 +373,21 @@ class FailedTargets(unittest.TestCase):
                                               archive, {first_uri: second}), [
             ('//demo:owned', 1, 'missing_xml', None),
             ('//demo:owned', 2, 'missing_xml', None),
+        ])
+
+    def test_a_mutable_final_xml_belongs_only_to_the_final_attempt(self):
+        uri = 'file:///runner/bazel-out/opt/testlogs/demo/local/test.xml'
+        first = 'test-reports/demo/local/test.xml'
+        final = 'test-reports/demo/local/run-1-shard-1-attempt-2/test.xml'
+        events = [test_attempt('//demo:local', uri), test_attempt('//demo:local', uri, attempt=2)]
+        archive = {first: XML, final: OTHER_XML}
+        self.assertEqual(self.hosted_attempts(events, archive, {uri: final}), [
+            ('//demo:local', 1, 'missing_xml', None),
+            ('//demo:local', 2, 'reported_cases', final),
+        ])
+        self.assertEqual(self.hosted_attempts(events, archive, {uri: first}), [
+            ('//demo:local', 1, 'missing_xml', None),
+            ('//demo:local', 2, 'missing_xml', None),
         ])
 
     def test_a_stopped_run_can_still_read_a_local_final_report_with_shard_and_run(self):
