@@ -3258,3 +3258,103 @@ for (const outcome of ["taken", "stored", "failed"] as const) {
     }
   })
 }
+
+test("a resolved receipt positively acknowledges the relayed frame exactly once", async () => {
+  const nats = new FakeNats()
+  const receipts: PromiseWithResolvers<void>[] = []
+  const delivered: string[] = []
+  const stateDirectory = scratchState()
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity("ses_claude", "/tmp"), stateDirectory, {
+      connection: nats,
+      notifier: {
+        notification(notification) {
+          delivered.push(String(notification.eventId))
+          const receipt = Promise.withResolvers<void>()
+          receipts.push(receipt)
+          return Promise.resolve({ taken: "taken" as const, receipt: receipt.promise })
+        },
+      },
+    }),
+  )
+
+  try {
+    relayed(nats, 1, listenerSend("receipt-ok"))
+    await waitFor(async () => receipts.length === 1, "the notification to produce a receipt")
+    expect(nats.repliesOn("_INBOX.1")).toEqual(["received"])
+    receipts[0]!.resolve()
+    await waitFor(async () => nats.repliesOn("_INBOX.1").includes("done"), "the frame's done")
+    expect(nats.repliesOn("_INBOX.1")).toEqual(["received", "done"])
+    expect(delivered).toEqual(["evt-receipt-ok"])
+  } finally {
+    await session.shutdown()
+  }
+})
+
+test("a rejected receipt releases the claim and negatively acknowledges without settling", async () => {
+  const nats = new FakeNats()
+  const receipts: PromiseWithResolvers<void>[] = []
+  const delivered: string[] = []
+  const stateDirectory = scratchState()
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity("ses_claude", "/tmp"), stateDirectory, {
+      connection: nats,
+      notifier: {
+        notification(notification) {
+          delivered.push(String(notification.eventId))
+          const receipt = Promise.withResolvers<void>()
+          receipts.push(receipt)
+          return Promise.resolve({ taken: "taken" as const, receipt: receipt.promise })
+        },
+      },
+    }),
+  )
+
+  try {
+    relayed(nats, 1, listenerSend("receipt-fail"))
+    await waitFor(async () => receipts.length === 1, "the notification to produce a receipt")
+    expect(nats.repliesOn("_INBOX.1")).toEqual(["received"])
+    receipts[0]!.reject(new Error("transcript row never appeared"))
+    await waitFor(async () => nats.repliesOn("_INBOX.1").includes("nak"), "the frame's nak")
+    expect(nats.repliesOn("_INBOX.1")).toEqual(["received", "refused:other", "nak"])
+    expect(delivered).toEqual(["evt-receipt-fail"])
+  } finally {
+    await session.shutdown()
+  }
+})
+
+test("redelivery after a rejected receipt reaches the notifier under the same identity", async () => {
+  const nats = new FakeNats()
+  const receipts: PromiseWithResolvers<void>[] = []
+  const delivered: string[] = []
+  const stateDirectory = scratchState()
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity("ses_claude", "/tmp"), stateDirectory, {
+      connection: nats,
+      notifier: {
+        notification(notification) {
+          delivered.push(String(notification.eventId))
+          const receipt = Promise.withResolvers<void>()
+          receipts.push(receipt)
+          return Promise.resolve({ taken: "taken" as const, receipt: receipt.promise })
+        },
+      },
+    }),
+  )
+
+  try {
+    relayed(nats, 1, listenerSend("receipt-retry"))
+    await waitFor(async () => receipts.length === 1, "the first notification's receipt")
+    receipts[0]!.reject(new Error("transcript row never appeared"))
+    await waitFor(async () => nats.repliesOn("_INBOX.1").includes("nak"), "the first frame's nak")
+
+    relayed(nats, 2, listenerSend("receipt-retry"), "ses_claude", 2)
+    await waitFor(async () => receipts.length === 2, "the redelivery's receipt")
+    receipts[1]!.resolve()
+    expect(await nats.settled("_INBOX.2")).toBe("done")
+    expect(nats.repliesOn("_INBOX.1")).toEqual(["received", "refused:other", "nak"])
+    expect(delivered).toEqual(["evt-receipt-retry", "evt-receipt-retry"])
+  } finally {
+    await session.shutdown()
+  }
+})

@@ -82,6 +82,10 @@ each process after its SIGTERM before it kills it, and DEV_STACK_READINESS_REQUE
 answer. Each is a whole number of seconds from 1 to 9999, written without a leading zero; any
 other value, an empty one among them, is refused with exit 2 before anything is created or
 started.
+
+DEV_STACK_LOG_DIR (the work directory's logs/ unless set) is the directory each process writes
+its log in while it runs, created if missing; the run's tokens, keys and secrets stay in the work
+directory.
 EOF
 }
 
@@ -260,7 +264,7 @@ PYTHON3_BIN="$(host_tool python3)" || exit 1
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/dev-stack.XXXXXX")"
 RUN_SUFFIX="$(printf '%s' "${WORK_DIR##*.}" | tr '[:upper:]' '[:lower:]')"
 BIN_DIR="$WORK_DIR/bin"
-LOG_DIR="$WORK_DIR/logs"
+LOG_DIR="${DEV_STACK_LOG_DIR:-$WORK_DIR/logs}"
 mkdir -p "$BIN_DIR" "$LOG_DIR" "$WORK_DIR/keys" "$WORK_DIR/dispatch-home"
 
 ISSUER_LOG="$LOG_DIR/dev-oidc-issuer.log"

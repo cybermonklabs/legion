@@ -27,9 +27,14 @@ const CREDENTIAL_VARIABLES = [
   "AGENT_SECRETS_MACHINE_IDENTITY",
 ];
 
-function expectRefusalNaming(stdout: string, command: string, variables: readonly string[]) {
-  expect(cliRefusals(stdout), stdout).toEqual([{ line: stdout.trimEnd(), command }]);
-  for (const variable of variables) expect(stdout).toContain(variable);
+function expectRefusalNaming(
+  { stdout, stderr }: { readonly stdout: string; readonly stderr: string },
+  command: string,
+  variables: readonly string[]
+) {
+  expect(stdout).toBe("");
+  expect(cliRefusals(stderr), stderr).toEqual([{ line: stderr.trimEnd(), command }]);
+  for (const variable of variables) expect(stderr).toContain(variable);
 }
 
 function stringMember(body: string, name: string): string {
@@ -396,7 +401,7 @@ describe("with no host, on a device sign-in", () => {
         for (const session of [undefined, "   "]) {
           const ran = await run(call, { DISPATCH_SESSION_ID: session });
           expect(ran.code, ran.stdout).toBe(2);
-          expectRefusalNaming(ran.stdout, name, ["DISPATCH_SESSION_ID"]);
+          expectRefusalNaming(ran, name, ["DISPATCH_SESSION_ID"]);
           expect(ran.sent).toEqual([]);
           expect(ran.trades).toEqual([]);
         }
@@ -488,7 +493,8 @@ describe("with no host, on a device sign-in", () => {
   test("a command that runs only under a host still refuses with no host, and sends nothing", async () => {
     const ran = await run(["comment", "--issue", "DSP-1", "--body", "hi"]);
     expect(ran.code).toBe(2);
-    expect(ran.stdout).toStartWith("dispatch: DISPATCH_HOST is not set.");
+    expect(ran.stdout).toBe("");
+    expect(ran.stderr).toStartWith("dispatch: DISPATCH_HOST is not set.");
     expect(ran.sent).toEqual([]);
     expect(ran.trades).toEqual([]);
   });
@@ -506,8 +512,8 @@ describe("control: with no host and no credential", () => {
     ]) {
       const ran = await run(argv, unset);
       expect(ran.code, ran.stdout).toBe(2);
-      expectRefusalNaming(ran.stdout, name, CREDENTIAL_VARIABLES);
-      expect(ran.stdout).not.toContain("DISPATCH_HOST");
+      expectRefusalNaming(ran, name, CREDENTIAL_VARIABLES);
+      expect(ran.stderr).not.toContain("DISPATCH_HOST");
       expect(ran.sent).toEqual([]);
       expect(ran.trades).toEqual([]);
     }

@@ -109,7 +109,8 @@ func SourcePublicationID(msgID, sourceStreamID string, sourceSeq uint64) (Public
 }
 
 func StatedSender(body []byte) string {
-	raw, present := statedEnvelopeFields(body)["sender"]
+	fields, _ := ReadEnvelope(body)
+	raw, present := fields["sender"]
 	if !present {
 		return ""
 	}

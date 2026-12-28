@@ -69,7 +69,7 @@ interface AwaitedRow {
   readonly stamp: RowStamp
 }
 
-type RecordedWrite = Exclude<ModCallResults["session.message"], { readonly deny: string }>
+export type RecordedWrite = Exclude<ModCallResults["session.message"], { readonly deny: string }>
 
 function recordedWrite(value: unknown): RecordedWrite | undefined {
   if (typeof value !== "object" || value === null) return undefined
@@ -132,6 +132,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
   let noting: PromiseWithResolvers<void> | undefined
   let pointing: Promise<void> | undefined
   const writing = new Map<string, Promise<void>>()
+  const writtenEvents = new Set<string>()
 
   const claudeAtLeast = (minimum: string): boolean =>
     modVersionAtLeast(options.claudeVersion() ?? "", minimum)
@@ -422,9 +423,17 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       async () => {
         let written: ModCallResults["session.message"]
         try {
-          const recorded = recordedWrite(
+          let recorded = recordedWrite(
             await engine.storeGet(recordKey(eventId)).catch(() => undefined),
           )
+          if (
+            recorded !== undefined &&
+            args.serverVerifiedAbsent === true &&
+            !writtenEvents.has(eventId)
+          ) {
+            await engine.storeDelete(recordKey(eventId)).catch(() => undefined)
+            recorded = undefined
+          }
           const waits = [...turnPrompts].some((prompt) => prompt.eventId === eventId)
           written =
             recorded ?? (waits ? { as: "prompt", waits: true } : await writeMessage(engine, args))
@@ -433,6 +442,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
             written.deny === undefined &&
             !(written.as === "prompt" && written.waits)
           ) {
+            writtenEvents.add(eventId)
             await remember(engine, eventId, written)
           }
         } catch (error) {

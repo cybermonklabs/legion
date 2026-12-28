@@ -63,6 +63,21 @@ tool_harness_test(
     tools = ["bun"],
 )
 
+tool_harness_test(
+    name = "proof_sdk_offline_bad_archive_test",
+    size = "small",
+    src = "proof-sdk-offline.test.sh",
+    data = [
+        "ci-fault-proxy.py",
+        "proof-sdk-offline.sh",
+    ],
+    tags = ["block-network"],
+    tools = [
+        "tar",
+        "zstd",
+    ],
+)
+
 harness_test(
     name = "tmpdir_test",
     size = "small",

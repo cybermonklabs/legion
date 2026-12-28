@@ -28,7 +28,8 @@ for locale in en_US.utf8 en_US.UTF8 en_US.UTF-8 C.utf8 C.UTF8 C.UTF-8; do
   done
 done
 data=$TEST_TMPDIR/pg-$PORT
-locale_bin="$(dirname "$0")/bin"
+# initdb asks for the locales from inside its data directory, so a relative directory would give the machine's.
+locale_bin=$(cd -- "$(dirname -- "$0")" && pwd)/bin
 if [ ! -x "$locale_bin/locale" ]; then
   echo "pg_server.sh: cannot enumerate the pinned locales" >&2
   exit 1
@@ -61,18 +62,34 @@ timing() {
 }
 
 rm -rf -- "$data" "$data.started" "$data.timed"
-printf 'ci\n' >"$data.pwfile"
 began=$(now_us)
-if ! "$bin/initdb" -D "$data" -U postgres --pwfile="$data.pwfile" --auth-local=trust \
-  --auth-host=scram-sha-256 -c dynamic_shared_memory_type=mmap \
-  -E UTF8 --locale=en_US.utf8 --no-sync --no-instructions >>"$log" 2>&1; then
-  echo "pg_server.sh: initdb failed; its output is above, or in ${log##*/}" >&2
-  if [ "$log" != /dev/stderr ]; then
-    tail -n 20 -- "$log" >&2
+if [ -n "${PG_SNAPSHOT_ARCHIVE:-}" ]; then
+  mkdir -m 0700 -- "$data"
+  "$runfiles/${PG_SNAPSHOT_TAR:?pg_server.sh: PG_SNAPSHOT_TAR is unset}" -xf "$runfiles/$PG_SNAPSHOT_ARCHIVE" \
+    --no-same-owner -C "$data"
+  timing snapshot_restore "$began"
+  # PostgreSQL would start, and then refuse each clone of the template.
+  made_with=$(cat -- "$data/made-with-libc")
+  here=$(LC_ALL=C getconf GNU_LIBC_VERSION)
+  if [ "$made_with" != "$here" ]; then
+    echo "pg_server.sh: the prepared database was made with $made_with, but this machine has $here, so PostgreSQL refuses to clone it: build the archive and run its tests on machines with one version (bazel/remote/README.md)" >&2
+    exit 1
   fi
-  exit 1
+  # Every copy has the archive's system identifier, so testdb's connection slots go by the directory too.
+  set -- -c "legion_test.snapshot_data_directory=$data" "$@"
+else
+  printf 'ci\n' >"$data.pwfile"
+  if ! "$bin/initdb" -D "$data" -U postgres --pwfile="$data.pwfile" --auth-local=trust \
+    --auth-host=scram-sha-256 -c dynamic_shared_memory_type=mmap \
+    -E UTF8 --locale=en_US.utf8 --no-sync --no-instructions >>"$log" 2>&1; then
+    echo "pg_server.sh: initdb failed; its output is above, or in ${log##*/}" >&2
+    if [ "$log" != /dev/stderr ]; then
+      tail -n 20 -- "$log" >&2
+    fi
+    exit 1
+  fi
+  timing initdb "$began"
 fi
-timing initdb "$began"
 
 if [ -n "${INIT_SQL:-}" ]; then
   if ! "$bin/postgres" --single -D "$data" -c exit_on_error=on -c fsync=off template1 \

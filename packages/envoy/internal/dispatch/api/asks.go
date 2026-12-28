@@ -827,10 +827,24 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	clock, args := `statement_timestamp()`, []any{sessionID, since, project, credential}
+	scope := inboxsql.InboxAskVisible(inboxViewer) + `
+				and (($1 <> '' and a.author->>'kind' = 'session' and a.author->>'id' = $1)
+				or ($3 <> '' and ` + inboxsql.AskOwnerProject + ` = $3))`
+	ofScope := `
+			left join issues i on i.key = a.issue_key
+			left join artifacts ar on ar.id = a.artifact_id
+			where ` + scope
+	clock, source, args := `statement_timestamp()`, `asks a`, []any{sessionID, since, project, credential}
+	anySince := `exists (select 1 from mine where $2::timestamptz is not null and created_at >= $2)`
 	cut, atCut := asof.CutFrom(r.Context())
 	if atCut {
 		clock, args = `$5::timestamptz`, append(args, cut.Time())
+		built := func(candidates string) string {
+			return `(` + candidates + `) candidate
+			cross join lateral (select one.* from asks one where one.id = candidate.id offset 0) a`
+		}
+		source = built(asof.OpenAskCandidates(clock, scope))
+		anySince = `exists (select 1 from ` + built(asof.AskCandidatesSince(clock, `$2::timestamptz`, scope)) + ofScope + `)`
 	}
 	var asOf time.Time
 	var openedSince bool
@@ -839,12 +853,7 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 		with recursive ask_visibility as materialized (select `+access.ResolveArgumentSQL("$4")+` as arg), mine as (
 			select a.id, a.issue_key, a.artifact_id, a.question, a.kind, a.urgency, a.state, a.created_at,
 				a.approval, a.asked_of, a.handed_back_reply_id, a.node_kind
-			from asks a
-			left join issues i on i.key = a.issue_key
-			left join artifacts ar on ar.id = a.artifact_id
-			where `+inboxsql.InboxAskVisible(inboxViewer)+`
-				and (($1 <> '' and a.author->>'kind' = 'session' and a.author->>'id' = $1)
-				or ($3 <> '' and `+inboxsql.AskOwnerProject+` = $3))
+			from `+source+ofScope+`
 		), subjects as (
 			-- The issues of the scope's asks that are open as the listing below tests it, by their
 			-- row and their node (askOpenOf), which the priority walk climbs from once for the
@@ -886,7 +895,7 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 		)
 		select
 			`+clock+`,
-			exists (select 1 from mine where $2::timestamptz is not null and created_at >= $2),
+			`+anySince+`,
 			coalesce((select jsonb_agg(to_jsonb(active) order by resolved_priority asc nulls last, created_at asc, id) from active), '[]'::jsonb)
 	`, args...).Scan(&asOf, &openedSince, &rawAsks)
 	if err != nil {

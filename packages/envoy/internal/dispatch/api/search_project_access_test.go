@@ -56,7 +56,10 @@ func seedProjectAccessWithAnswerer(t *testing.T, vault bool, custom Answerer) pr
 	if custom != nil {
 		answering = custom
 	}
-	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, answerer: answering})
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{
+		embedder: embedder, answerer: answering, slotWait: pastTheRun, relatedBound: meaningVerdictBound(t),
+	})
+	served.searchBound = pastTheRun
 	database.TextVersionsReachMargin = asOfReachMargin
 	fixture := projectAccessFixture{handler: handler, database: database, served: served, answerer: answerer,
 		items: map[string][]string{}}
@@ -941,7 +944,7 @@ func TestTheOtherProjectsLegOffersNoQuestionReservedForItsAuthor(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{projectAccessWord: queryVector()}}
-	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{embedder: embedder})
+	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{embedder: embedder, relatedBound: meaningVerdictBound(t)})
 	createInteractionIssue(t, handler, "HOME", "Home notes", "Notes on the home.")
 	side := createInteractionIssue(t, handler, "SIDE", "Side notes", "Notes on the side.")
 	shared := createSearchAsk(t, handler, side.Key, "Where is the "+projectAccessWord+" kept?", "North shed", "South shed")

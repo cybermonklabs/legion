@@ -6,6 +6,7 @@ set +x
 
 pg_dsn=${LEGION_TEST_PG_DSN:-${DATABASE_URL:-}}
 evidence=${NATS_CALLOUT_SESSIONS_EVIDENCE_DIR:-}
+outputs=${TEST_UNDECLARED_OUTPUTS_DIR:-}
 control=${NATS_CALLOUT_SESSIONS_CONTROL:-}
 hosts=plugins
 stack_args=()
@@ -169,8 +170,17 @@ fi
 mkdir -p "$evidence/answers"
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/nats-callout-sessions.XXXXXX")
 work=$scratch
-mkdir -p "$work/logs"
-echo "nats-callout-sessions: evidence in $evidence (hosts: $hosts${control:+, control: $control})"
+private_logs=$work/private-logs
+if [ -n "$outputs" ]; then
+  mkdir -p "$outputs/client-logs"
+  ln -s "$outputs/client-logs" "$work/logs"
+  for label in omp claude "${codex_labels[@]}"; do
+    ln -s "logs/$label.out" "$work/$label.out"
+  done
+else
+  mkdir -p "$work/logs"
+fi
+echo "nats-callout-sessions: evidence in $evidence${outputs:+, logs in $outputs} (hosts: $hosts${control:+, control: $control})"
 
 stack_pid=""
 scenario_pids=()
@@ -201,9 +211,16 @@ teardown() {
     kill -TERM "$stack_pid"
     wait "$stack_pid" 2>/dev/null
   fi
-  cp -R "$work/logs" "$evidence/client-logs" 2>/dev/null
-  for out in "$work"/*.out; do
-    [ -f "$out" ] && cp "$out" "$evidence/client-logs/"
+  if [ -z "$outputs" ]; then
+    cp -R "$work/logs" "$evidence/client-logs" 2>/dev/null
+    for out in "$work"/*.out; do
+      [ -f "$out" ] && cp "$out" "$evidence/client-logs/"
+    done
+  else
+    mkdir -p "$evidence/client-logs"
+  fi
+  for log in "$private_logs"/*.log; do
+    [ -f "$log" ] && cp "$log" "$evidence/client-logs/"
   done
   if [ -n "${claude_home:-}" ] && declare -F claude_transcript >/dev/null; then
     file=$(claude_transcript) && transcripts+=("$file")
@@ -218,7 +235,7 @@ teardown() {
     done
   fi
   codex_clean
-  [ -z "${DEV_STACK_DIR:-}" ] || cp -R "$DEV_STACK_DIR/logs" "$evidence/stack-logs" 2>/dev/null
+  [ -n "$outputs" ] || [ -z "${DEV_STACK_DIR:-}" ] || cp -R "$DEV_STACK_DIR/logs" "$evidence/stack-logs" 2>/dev/null
   case $scratch in
     "${TMPDIR:-/tmp}"/nats-callout-sessions.*) rm -rf -- "$scratch" ;;
   esac
@@ -245,7 +262,7 @@ host_bin=$(host_tools "$work/host-bin" "${host_names[@]}") ||
 PATH=$host_bin:$PATH
 
 if [ "$hosts" = real ]; then
-  mkdir -p "$work/bin" "$work/real" "$work/bun-cache"
+  mkdir -p "$work/bin" "$work/real" "$work/bun-cache" "$private_logs"
   (umask 077 && tr -d '[:space:]' <"$model_key_file" >"$work/model-key")
   [ -s "$work/model-key" ] || refuse "LEGION_E2E_MODEL_KEY_FILE ($model_key_file) holds no key"
   model_key_preflight "$model_base_url" "$work/model-key" "$work/model-header" \
@@ -254,8 +271,8 @@ if [ "$hosts" = real ]; then
   [ -s "$work/codex-model-key" ] || refuse "LEGION_E2E_CODEX_KEY_FILE ($codex_key_file) holds no key"
   responses_key_preflight "$codex_base_url" "$work/codex-model-key" "$work/codex-model-header" \
     "LEGION_E2E_CODEX_KEY_FILE ($codex_key_file)" "$codex_model"
-  (cd "$root/packages/daemon" && go build -o "$work/bin/legion" ./cmd/legion) >"$work/logs/build-legion.log" 2>&1 ||
-    refuse "legion did not build; see $work/logs/build-legion.log"
+  (cd "$root/packages/daemon" && go build -o "$work/bin/legion" ./cmd/legion) >"$private_logs/build-legion.log" 2>&1 ||
+    refuse "legion did not build; see $evidence/client-logs/build-legion.log"
   tarball=$(bash "$root/scripts/e2e/lib/pack-plugin.sh" pi-envoy "$work/pack" 2>"$work/logs/pack-pi-envoy.log") ||
     refuse "pi-envoy did not pack; see $work/logs/pack-pi-envoy.log"
   mkdir -p "$work/pi-envoy"
@@ -270,8 +287,8 @@ if [ "$hosts" = real ]; then
   cp "$claude_pin/package.json" "$claude_pin/package-lock.json" "$work/claude-code/" ||
     refuse "could not copy the Claude Code pin out of $claude_pin"
   (cd "$work/claude-code" && npm ci --ignore-scripts --omit=dev --no-audit --no-fund --cache "$work/npm-cache") \
-    >"$work/logs/npm-claude-code.log" 2>&1 ||
-    refuse "installing the Claude Code $claude_version that $claude_pin pins failed; see $work/logs/npm-claude-code.log"
+    >"$private_logs/npm-claude-code.log" 2>&1 ||
+    refuse "installing the Claude Code $claude_version that $claude_pin pins failed; see $evidence/client-logs/npm-claude-code.log"
   claude_bin=$work/claude-code/node_modules/@anthropic-ai/claude-code-linux-x64/claude
   [ -x "$claude_bin" ] || refuse "the install left no executable at $claude_bin"
   claude_reported=$("$claude_bin" --version) || refuse "the installed Claude Code does not run"
@@ -294,8 +311,9 @@ wait_for() {
 stack_log=$evidence/dev-stack.log
 echo "nats-callout-sessions: starting dev-stack.sh --callout (log $stack_log)"
 stack_tmp=$(mktemp -d /tmp/ncs-stack.XXXXXX)
-LEGION_TEST_PG_DSN=$pg_dsn TMPDIR=$stack_tmp bash "$root/packages/envoy/scripts/dev-stack.sh" --callout "${stack_args[@]}" \
-  >"$stack_log" 2>&1 &
+stack_logs=${outputs:+$outputs/stack-logs}
+LEGION_TEST_PG_DSN=$pg_dsn TMPDIR=$stack_tmp DEV_STACK_LOG_DIR=$stack_logs \
+  bash "$root/packages/envoy/scripts/dev-stack.sh" --callout "${stack_args[@]}" >"$stack_log" 2>&1 &
 stack_pid=$!
 stack_ready() {
   rig_banner_complete "$stack_log" "${DEV_STACK_BANNER[@]}" && return 0
@@ -312,6 +330,7 @@ for required in AGENT_SECRETS_URL ENVOY_URL ENVOY_TOKEN NATS_URLS DEV_STACK_DIR 
   DEV_STACK_NATS_MONITOR_URL; do
   [ -n "${!required:-}" ] || refuse "dev-stack.sh exported no $required"
 done
+stack_logs=${stack_logs:-$DEV_STACK_DIR/logs}
 command -v natsprobe >/dev/null || refuse "natsprobe is not among the stack's binaries"
 
 run=$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')
@@ -628,15 +647,15 @@ message_each() {
 restart() {
   local what=$1 signal=$2 before reconnects
   before=$(grep -c "^dev-stack: $what restarted " "$stack_log" || true)
-  reconnects=$(grep -c 'nats reconnected' "$DEV_STACK_DIR/logs/listener.log" 2>/dev/null || true)
+  reconnects=$(grep -c 'nats reconnected' "$stack_logs/listener.log" 2>/dev/null || true)
   # shellcheck disable=SC2153 # DEV_STACK_PID is the banner's, read above by name
   kill "-$signal" "$DEV_STACK_PID"
   restarted() { [ "$(grep -c "^dev-stack: $what restarted " "$stack_log" || true)" -gt "$before" ]; }
   wait_for 60 restarted || refuse "dev-stack.sh did not restart $what on SIG$signal; see $stack_log"
   echo "   $(grep "^dev-stack: $what restarted " "$stack_log" | tail -n 1)"
   if [ "$what" = natsd ]; then
-    reconnected() { [ "$(grep -c 'nats reconnected' "$DEV_STACK_DIR/logs/listener.log" 2>/dev/null || true)" -gt "${reconnects:-0}" ]; }
-    wait_for 60 reconnected || refuse "the listener did not reconnect to the restarted natsd within 60 s; see $DEV_STACK_DIR/logs/listener.log"
+    reconnected() { [ "$(grep -c 'nats reconnected' "$stack_logs/listener.log" 2>/dev/null || true)" -gt "${reconnects:-0}" ]; }
+    wait_for 60 reconnected || refuse "the listener did not reconnect to the restarted natsd within 60 s; see $stack_logs/listener.log"
   fi
 }
 

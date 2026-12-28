@@ -3,7 +3,7 @@ import { request as httpRequest } from "node:http";
 
 import type { ServerWebSocket, WebSocketHandler } from "bun";
 
-type Message = ArrayBuffer | string | Uint8Array;
+type Message = ArrayBuffer | string | Uint8Array<ArrayBuffer>;
 
 /**
  *  before it upgraded the browser's side (`openUpstream`), which `relayWebSocket` takes over. */

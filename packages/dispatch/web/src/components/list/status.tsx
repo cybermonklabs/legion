@@ -192,19 +192,19 @@ export function StatusBadge({ status }: { status: string }): ReactNode {
   );
 }
 
-export function StatusDot({ status, testId }: { status: string; testId?: string }): ReactNode {
+export function StatusMark({ status, testId }: { status: string; testId?: string }): ReactNode {
   const words = statusText(status);
   return (
     <>
       <span
         aria-hidden="true"
-        className={`size-2 shrink-0 rounded-full bg-current ${statusTone(status)}`}
-        data-list-form="dot"
-        data-list-part="status"
+        className={`inline-flex shrink-0 ${statusTone(status)}`}
         data-status={status}
         data-testid={testId}
         title={words}
-      />
+      >
+        <StatusGlyph decorative status={status} testId={false} />
+      </span>
       <span className="sr-only">{words}</span>
     </>
   );

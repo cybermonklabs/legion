@@ -67,7 +67,7 @@ func taggedNames(dir, tag string) ([]string, bool, error) {
 		if err != nil {
 			return nil, true, err
 		}
-		if constraint != tag {
+		if constraint != tag && constraint != tag+" && testhooks" {
 			if slices.Contains(strings.Fields(notTagChar.ReplaceAllString(constraint, " ")), tag) {
 				return nil, true, fmt.Errorf("%s: //go:build %s mentions %s in an unsupported shape", path, constraint, tag)
 			}
@@ -81,7 +81,7 @@ func taggedNames(dir, tag string) ([]string, bool, error) {
 		names = append(names, found...)
 	}
 	if hasTests && (!hasTagged || len(names) == 0) {
-		return nil, true, fmt.Errorf("%s: no tests constrained by //go:build %s alone", dir, tag)
+		return nil, true, fmt.Errorf("%s: no tests constrained by //go:build %s alone or with testhooks", dir, tag)
 	}
 	slices.Sort(names)
 	return slices.Compact(names), hasTests, nil

@@ -46,6 +46,11 @@ statement per batch (`outbox/lookups.go`), and `settleEvent` records an event wi
 `blocked`, due `mentionPendingDelay` after the record at the latest (`next_attempt_at` alone, no
 attempt counted), the outcome an event held back by an earlier one gets. The rule is unchanged.
 
+**Note 2026-12-27 (INFRA-9354):** `destinations.leftToMention` and `loadMentionDeliveries` are gone.
+Each mention is a delivery intent, and the predicate is `decidePostIntentCopy`
+(`outbox/intents_copy.go`), asked of each copy behind the mention's intent on its session's chain.
+The wait is bounded by the intent's own age (`model.IntentMaxRetryAge`). The rule is unchanged.
+
 ## Evidence
 
 - In `outbox/publisher.go`, `attempt.leftToMention` is the one predicate. It reads
