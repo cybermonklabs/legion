@@ -102,7 +102,7 @@ func dispatchBrokerAndAppArgs(t *testing.T) *gcp.DispatchArgs {
 }
 
 const (
-	inClusterNatsURL       = "nats://envoy-hub.envoy.svc.cluster.local:4222"
+	inClusterNatsURL       = "nats://example-hub.envoy.svc.cluster.local:4222"
 	dispatchNatsReplicas   = 3
 	dispatchStreamMaxBytes = 64 << 20
 	dispatchSocks5Proxy    = "example-dispatch-tailnet.dispatch.svc.cluster.local:1055"
