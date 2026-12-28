@@ -906,6 +906,7 @@ func TestAnArchitectsProviderErrorThatCannotClearSendsItsTaskAgainOnTheLadderUnt
 		{"the operator's stop", func(c claim.Token) Event { return RequestStop{Claim: c, By: AskedByOperator, Asked: true} }},
 		{"the close of its tree", func(c claim.Token) Event { return RequestTreeClose{Claim: c} }},
 		{"the close of its issue", func(c claim.Token) Event { return RequestIssueClose{Claim: c} }},
+		{"the operator's close of its tree", func(c claim.Token) Event { return RequestOperatorClose{Claim: c} }},
 	} {
 		t.Run(stop.name+" ends the retries", func(t *testing.T) {
 			h := workingClaimOf(t, rootClaim())

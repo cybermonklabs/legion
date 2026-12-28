@@ -1169,3 +1169,45 @@ func TestAnArchitectThatReachesTheLimitAWorkerFailsAtIsHandedOnOncePerCrossing(t
 		})
 	}
 }
+
+func TestAStopInTheHourAnArchitectWaitsOutAfterItsFailedLaunchesEndsItsLaunches(t *testing.T) {
+	t.Parallel()
+	for _, stop := range []struct {
+		name    string
+		request func(*harness) Event
+	}{
+		{"the workflow's end of its session", func(h *harness) Event { return RequestEnd{Claim: h.token, CutsTurn: true} }},
+		{"the daemon's stop", func(h *harness) Event { return RequestStop{Claim: h.token, By: AskedByDaemon} }},
+		{"the operator's stop", func(h *harness) Event { return RequestStop{Claim: h.token, By: AskedByOperator, Asked: true} }},
+		{"the operator's close of its tree", func(h *harness) Event { return RequestOperatorClose{Claim: h.token} }},
+		{"the close of its tree", func(h *harness) Event { return RequestTreeClose{Claim: h.token} }},
+		{"the close of its issue", func(h *harness) Event { return RequestIssueClose{Claim: h.token} }},
+	} {
+		t.Run(stop.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarnessOf(t, rootClaim())
+			limit := testLimits().LaunchFailures
+			failed := make([]fake.SpawnResult, limit)
+			for i := range failed {
+				failed[i] = fake.SpawnResult{Err: errors.New("the pod was never scheduled")}
+			}
+			h.rt.ScriptSpawn(failed...)
+			_ = h.handle(RequestSpawn{Claim: h.token})
+			for step := 0; step < 30 && len(h.calls("Spawn")) < limit; step++ {
+				h.advance(time.Minute)
+			}
+			if c := h.claim(); c.State != StateLaunching || c.FailureCause != "" || c.Budgets.LaunchFailures != limit {
+				t.Fatalf("premise: the architect is %s (%q) with %d failed launches, want it launching, waiting out the hour after %d: "+
+					"R49, architects do not exhaust while the issue runs", c.State, c.FailureCause, c.Budgets.LaunchFailures, limit)
+			}
+
+			h.must(stop.request(h))
+
+			h.wantState(StateQueued)
+			h.advance(2 * time.Hour)
+			h.wantCalls("Spawn", limit)
+			h.wantCalls("Resume", 0)
+			h.wantState(StateQueued)
+		})
+	}
+}
