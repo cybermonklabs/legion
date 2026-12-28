@@ -519,6 +519,7 @@ var (
 	AnswerNotKept = statusFromCall(contracts.IdempotencyAnswerNotKept)
 )
 
+// The codes of the identity layer.
 var (
 	NoIdentity        = both("NO_IDENTITY", http.StatusUnauthorized)
 	SigninUnavailable = both("SIGNIN_UNAVAILABLE", http.StatusServiceUnavailable)
@@ -684,6 +685,7 @@ var (
 	OutageNotReady = v2Only("OUTAGE_NOT_READY", http.StatusServiceUnavailable)
 )
 
+// The codes of the secrets broker's refusals under /api/v2.
 var (
 	// AgentSecretsRefusalUndeclared is a refusal the broker answered a call with under a code, or
 	// at a status, that the call does not declare: a code a broker newer than this Dispatch added

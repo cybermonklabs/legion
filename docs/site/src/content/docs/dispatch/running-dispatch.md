@@ -1124,7 +1124,7 @@ first; Dispatch checks the first for you.
   database while it lasts. The exceptions are the three stop-the-world migrations that the
   Migrations section names.
 
-Timer loops, including the [HNSW freeze](#hnsw-heap-freezing), the legacy CI reconcile and the delivery resume, record each pass in `duty_passes` under a named session-level advisory lease.
+Leased timer loops, including the [HNSW freeze](#hnsw-heap-freezing), the legacy CI reconcile and the delivery resume, record each pass in `duty_passes` under a named session-level advisory lease.
 Each loop runs once per period across the servers.
 A server whose roles run the legacy CI loops also reserves the legacy CI verify loop's own lease, even when it is serving the event-fed CI record and runs neither legacy loop.
 Each server reserves a connection by name at boot for each lease caller of its roles, a caller of a loop its configuration leaves idle included, and Dispatch refuses to serve unless the reservations match the callers its roles declare.
