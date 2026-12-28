@@ -819,18 +819,9 @@ func (w *driveWorld) driveStoredText(t *testing.T, route apiRoute, targets []str
 	return readings
 }
 
-func referenceTargetsIn(t *testing.T, response *httptest.ResponseRecorder) []displaymodel.ReferenceTarget {
-	t.Helper()
-	answer := decodeBody[struct {
-		Targets []displaymodel.ReferenceTarget `json:"targets"`
-		Items   []displaymodel.ReferenceTarget `json:"items"`
-	}](t, response)
-	return append(answer.Targets, answer.Items...)
-}
-
 func readPlainTargetNames(t *testing.T, read string, response *httptest.ResponseRecorder, namedPlain map[string]bool) {
 	t.Helper()
-	for _, target := range referenceTargetsIn(t, response) {
+	for _, target := range referenceTargetMembers(t, response) {
 		why, plain := targetNamesWithoutATree[target.Kind]
 		if !plain || target.Gone {
 			continue

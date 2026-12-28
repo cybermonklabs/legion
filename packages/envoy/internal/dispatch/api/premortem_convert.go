@@ -172,9 +172,9 @@ func markdownHeading(line string) (int, string) {
 }
 
 func parsePremortem(markdown string) (premortem, error) {
-	unmarked, _ := text.WithoutLeadingMark(markdown)
-	normalized := strings.ReplaceAll(unmarked, "\r\n", "\n")
-	lines := strings.Split(normalized, "\n")
+	normalized := strings.ReplaceAll(markdown, "\r\n", "\n")
+	unmarked, _ := text.WithoutLeadingMark(normalized)
+	lines := strings.Split(unmarked, "\n")
 	code, opens := text.CodeBlockLines(normalized)
 	var headings []documentHeading
 	for index, line := range lines {
@@ -286,7 +286,8 @@ func listItemText(lines []string, code, opens []bool, label string) (string, boo
 		if marker == "" {
 			continue
 		}
-		item := strings.TrimLeft(line[len(marker):], " \t")
+		textAt, content := blankRun(line, len(marker)-1, len(marker)-1)
+		item := line[textAt:]
 		var rest string
 		switch {
 		case strings.HasPrefix(item, "**"+label+"**"):
@@ -301,12 +302,14 @@ func listItemText(lines []string, code, opens []bool, label string) (string, boo
 			at := index + 1 + offset
 			level, _ := markdownHeading(next)
 			prose, item := !code[at], premortemListItem.MatchString(next)
-			if prose && (level > 0 || blankText(next)) || item && (prose || opens[at]) {
+			_, indent := blankRun(next, 0, 0)
+			outside := indent < content && !blankText(next) && (code[at] || code[at-1])
+			if outside || prose && (level > 0 || blankText(next)) || item && (prose || opens[at]) {
 				break
 			}
 			text = append(text, strings.TrimSpace(next))
 		}
-		return strings.Join(text, "\n"), true
+		return strings.TrimRight(strings.Join(text, "\n"), "\n"), true
 	}
 	return "", false
 }

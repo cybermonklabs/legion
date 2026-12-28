@@ -406,7 +406,7 @@ func storeCatchUpAsks(t *testing.T, database *store.Store, count int) {
 		select 'CORE-1', '{"kind":"user","id":"alice"}', 'Which ' || n || '?',
 		       jsonb_build_array(jsonb_build_object('label', $2::text)), $3
 		from generate_series(1, $1::int) n
-	`, count, `[^a\"b]:     CORE-1`, refsGrammarWritten); err != nil {
+	`, count, `[^a\"b]: ~~~ CORE-1`, refsGrammarWritten); err != nil {
 		t.Fatalf("write %d catch-up asks: %v", count, err)
 	}
 	if _, err := database.Pool.Exec(ctx, `update refs_one_source_seed_cursor set done_at = now()`); err != nil {

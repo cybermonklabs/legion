@@ -58,8 +58,8 @@ import (
 // its code can move its edges, and it is parsed as any other ask is.
 // kept for one release: one-source-ref-repair
 const (
-	OneSourceCodeMarker             = "'`|(^|\\n)\\ufeff?([ \\t>*+.)0-9-]|\\[\\^[^]\\n]*\\]:)*( {4}|\\t|~~~)'"
-	OneSourceJSONCodeMarker         = "'`|(\"|\\\\n)\\ufeff?([ >*+.)0-9-]|\\\\t|\\[\\^([^]\"\\\\]|\\\\.)*\\]:)*( {4}|\\\\t|~~~)'"
+	OneSourceCodeMarker             = "'`|(^|\\n)\\ufeff?([ \\t>*+.)0-9-]|\\[\\^([^]\\\\\\n]|\\\\[^\\n])*\\]:)*( {4}|\\t|~~~)'"
+	OneSourceJSONCodeMarker         = "'`|(\"|\\\\n)\\ufeff?([ >*+.)0-9-]|\\\\t|\\[\\^([^]\"\\\\]|\\\\.|\\\\\\\\\\])*\\]:)*( {4}|\\\\t|~~~)'"
 	previousOneSourceJSONCodeMarker = "'`|(\"|\\\\n)\\ufeff?([ >*+.)0-9-]|\\\\t|\\[\\^[^]\"]*\\]:)*( {4}|\\\\t|~~~)'"
 	OneSourceAskOpener              = "strpos(%[1]s, ':::') > 0 and (strpos(%[1]s, 'selected=') > 0 or strpos(%[1]s, 'answer=') > 0)"
 )

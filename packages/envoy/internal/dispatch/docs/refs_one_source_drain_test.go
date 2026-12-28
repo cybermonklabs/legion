@@ -381,9 +381,9 @@ func TestTheFormsDutyCatchesAnEscapedFootnoteAnswerAfterTheSeedFinished(t *testi
 			('CORE-3', 'CORE', 3, 'Three', '{"kind":"user","id":"alice"}', 'W'),
 			('CORE-4', 'CORE', 4, 'Four', '{"kind":"user","id":"alice"}', 'X'),
 			('CORE-5', 'CORE', 5, 'Five', '{"kind":"user","id":"alice"}', 'Y')`)
-	body := `[^a\"b]:     CORE-2` + "\n\nProse CORE-3.\n\n" +
-		`[^a""b]:     dispatch://CORE-4` + "\n\n" +
-		`[^a"b]:     https://dispatch.example/issues/CORE-5` + "\n"
+	body := `[^a\"b]: ~~~ CORE-2` + "\n\nProse CORE-3.\n\n" +
+		`[^a""b]: ~~~ dispatch://CORE-4` + "\n\n" +
+		`[^a"b]: ~~~ https://dispatch.example/issues/CORE-5` + "\n"
 	var ask string
 	if err := database.Pool.QueryRow(ctx, `
 		insert into asks (issue_key, author, question, options, answer, state, created_at)
@@ -622,10 +622,10 @@ func TestTheAskCatchUpConvergesOptionsAndAnswersAcrossSeedStatesAndBuilds(t *tes
 				            jsonb_build_object('label', $3::text)
 				        ), $4)
 				returning id::text
-			`, `[^a\"b]:     CORE-2`, `[^a"b]:    CORE-6`, `[^a""b]:     dispatch://CORE-4`, refsGrammarWritten).Scan(&optionAsk); err != nil {
+			`, `[^a\"b]: ~~~ CORE-2`, `[^a"b]:    CORE-6`, `[^a""b]: ~~~ dispatch://CORE-4`, refsGrammarWritten).Scan(&optionAsk); err != nil {
 				t.Fatalf("insert option ask: %v", err)
 			}
-			answerText := `[^a\\\"b]:     CORE-2` + "\n\n" + `[^a"b]:     https://dispatch.example/issues/CORE-5` + "\n"
+			answerText := `[^a\\\"b]: ~~~ CORE-2` + "\n\n" + `[^a"b]: ~~~ https://dispatch.example/issues/CORE-5` + "\n"
 			if err := database.Pool.QueryRow(ctx, `
 				insert into asks (issue_key, author, question, options, answer, state, created_at)
 				values ('CORE-1', '{"kind":"user","id":"alice"}', 'Answer prose CORE-3?', '[]'::jsonb,

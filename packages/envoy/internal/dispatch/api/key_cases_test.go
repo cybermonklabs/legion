@@ -40,7 +40,7 @@ func TestEveryRouteThatReadsAKeyReadsTheKeyCasesByOneRule(t *testing.T) {
 	createSuggestionProject(t, handler, project)
 	words := lineWordsFor([]string{"INFRA", "CORE"}, text.Origins{})
 	titleKeys := `select coalesce((select array_agg(m[1] order by n)
-	                 from regexp_matches($1::text, '` + duplicateTitleKeyPattern + `', 'g') with ordinality r(m, n)), '{}'),
+	                 from ` + duplicateTitleKeys("$1::text") + ` with ordinality r(m, n)), '{}'),
 	              ` + duplicateNamesAnotherIssue("$1::text") + `
 	         from (select 'ZZ-9 is another issue'::text as title, 'ZZ-9'::text as key) i`
 	verification := newBrokerTokenRig(t)
@@ -126,7 +126,7 @@ func TestEveryRouteThatReadsAKeyReadsTheKeyCasesByOneRule(t *testing.T) {
 				t.Fatalf("read the title rule's keys of %q: %v", c.Input, err)
 			}
 			if !slices.Equal(found, c.AsWord) {
-				t.Errorf("duplicateTitleKeyPattern finds %q in the title %q, want as_word %q", found, c.Input, c.AsWord)
+				t.Errorf("duplicateTitleKeys finds %q in the title %q, want as_word %q", found, c.Input, c.AsWord)
 			}
 			if namesAnother != (len(c.AsWord) > 0) {
 				t.Errorf("duplicateNamesAnotherIssue of the title %q against a candidate titled for ZZ-9 = %t, want %t, as_word being %q",

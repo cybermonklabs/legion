@@ -396,13 +396,16 @@ export function typedBlockIdAttribute(id: string): string {
 
 const TYPED_OPENER = /^(:{3,})([A-Za-z0-9_-]+)\{.*\}$/s;
 
+export function typedBlockOpening(line: string): { colons: number; type: string } | undefined {
+  const [, colons, type] = TYPED_OPENER.exec(line) ?? [];
+  return colons === undefined || type === undefined ? undefined : { colons: colons.length, type };
+}
+
 export function typedBlockOpeners(markdown: string): { type: string; opener: string }[] {
   const lines = markdown.split("\n").map((line) => line.replace(/\r$/, ""));
   const typedOpener = (text: string) => {
-    const [, colons, type] = TYPED_OPENER.exec(text) ?? [];
-    return colons === undefined || type === undefined
-      ? undefined
-      : { colons: colons.length, name: "ask", type };
+    const opening = typedBlockOpening(text);
+    return opening === undefined ? undefined : { ...opening, name: "ask" };
   };
   return readAskBlocks(lines, {
     frontMatter: true,

@@ -12,6 +12,7 @@
   {"input": "_INFRA-1_", "issue_key": false, "project_key": false, "in_prose": ["INFRA-1"], "as_word": [], "spec_word": [], "result_word": true, "written": []},
   {"input": "legion/INFRA-1", "issue_key": false, "project_key": false, "in_prose": [], "as_word": ["INFRA-1"], "spec_word": ["INFRA-1"], "result_word": true, "written": []},
   {"input": "INFRA-1.5", "issue_key": false, "project_key": false, "in_prose": [], "as_word": ["INFRA-1"], "spec_word": ["INFRA-1"], "result_word": false, "written": []},
+  {"input": "跟进INFRA-12的修复", "issue_key": false, "project_key": false, "in_prose": [], "as_word": ["INFRA-12"], "spec_word": ["INFRA-12"], "result_word": false, "written": []},
   {"input": "INFRA-1x", "issue_key": false, "project_key": false, "in_prose": [], "as_word": [], "spec_word": [], "result_word": false, "written": []},
   {"input": "INFRA-", "issue_key": false, "project_key": false, "in_prose": [], "as_word": [], "spec_word": [], "result_word": false, "written": []},
   {"input": "INFRA-1234567890", "issue_key": true, "project_key": false, "in_prose": ["INFRA-1234567890"], "as_word": ["INFRA-1234567890"], "spec_word": ["INFRA-1234567890"], "result_word": true, "written": []},

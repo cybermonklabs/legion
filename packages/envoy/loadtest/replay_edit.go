@@ -323,17 +323,17 @@ func scanMarkdown(text string) *mdDoc {
 	d := &mdDoc{text: text, masks: map[int][]bool{}}
 	var rendered strings.Builder
 	code, _ := dispatchtext.CodeBlockLines(text)
-	inFront := false
+	lines := strings.Split(text, "\n")
+	bounds := func(line string) bool { return strings.TrimSpace(line) == "---" }
+	inFront := bounds(lines[0]) && slices.ContainsFunc(lines[1:], bounds)
 	directive, start := 0, 0
-	for i, line := range strings.Split(text, "\n") {
+	for i, line := range lines {
 		l := mdLine{start: start, text: line}
 		start += len(line) + 1
 		trimmed := strings.TrimSpace(line)
 		switch {
-		case i == 0 && trimmed == "---":
-			inFront = true
 		case inFront:
-			inFront = trimmed != "---"
+			inFront = i == 0 || !bounds(line)
 		case code[i]:
 			rendered.WriteString(line + " ")
 		case strings.HasPrefix(trimmed, ":::"):

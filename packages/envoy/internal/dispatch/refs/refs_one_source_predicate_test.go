@@ -65,6 +65,7 @@ var containerPrefixes = []struct{ first, rest string }{
 	{"- ", "  "}, {"* ", "  "}, {"+ ", "  "}, {"1. ", "   "}, {"10) ", "    "}, {"1.\t", "\t"},
 	{`[^a"b]: `, "    "}, {`[^a""b]: `, "    "}, {`[^a\b]: `, "    "},
 	{`[^a\"b]: `, "    "}, {`[^a\\\"b]: `, "    "}, {"[^a\b\"b]: ", "    "}, {"[^a\f\"b]: ", "    "},
+	{`[^a\]b]: `, "    "}, {`[^a\]]:`, "    "},
 	{"  - ", "    "}, {"[^n]: ", "    "}, {"> - ", ">   "}, {"- > ", "  > "},
 }
 
@@ -77,6 +78,7 @@ var codeTemplates = [][]string{
 	{"Prose.", "", "    %s"}, {"Prose.", "", "\t%s"}, {"Prose.", "", "  \t%s"}, {"Prose.", "", "        %s"},
 	{"# Title", "    %s"}, {"***", "    %s"},
 	{"    %s"}, {"\t%s"}, {"     %s"}, {"~~~", "%s"}, {"```", "%s"},
+	{":::note{#n}", "    %s", ":::"}, {"<b>", "", "    %s"}, {"<div>", "```", "%s", "", "    %s"}, {"| a |", "| - |", "- 2. ~~~", "     %s"},
 	{"Prose", "    %s"}, {"Prose with    %s"}, {"%s in prose"},
 }
 
@@ -115,7 +117,7 @@ func predicateCorpus() []string {
 		"`", "``", "```", "~~~", "#", "# ", "CORE-1", "#q1", "AB-9", "word", "x", "(", "*", "_", "|",
 		"dispatch://CORE-2", "&#32;",
 		`[^a"b]: `, `[^a""b]: `, `[^a\b]: `, `[^a\"b]: `, `[^a\\\"b]: `,
-		"[^a\b\"b]: ", "[^a\f\"b]: ",
+		"[^a\b\"b]: ", "[^a\f\"b]: ", `[^a\]b]: `, "\n:::note{#n}\n", "\n:::\n", "\n<b>\n", "\n<div>\n", "| a |\n| - |\n",
 	}
 	random := rand.New(rand.NewPCG(7366, 2))
 	for range 4000 {
@@ -278,7 +280,7 @@ func TestTheSeedsParseOwesExactlyTheTextsWhoseEdgesTheCodeRuleMoves(t *testing.T
 		"```\nmake test\n```\nThen CORE-2.\n",
 		"Run `xCORE-1` now.\n",
 		"[^a\"b]:    CORE-1\n",
-		"[^a\"b]:     dispatch://CORE-1\n",
+		"[^a\"b]: ~~~ dispatch://CORE-1\n",
 	} {
 		if moved, err := OneSourceCodeRuleMoves(body, testOrigins); err != nil || moved {
 			t.Fatalf("the seed's parse owes %q (%v), whose code holds no bare candidate", body, err)

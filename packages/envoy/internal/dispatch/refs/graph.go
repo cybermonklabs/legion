@@ -856,8 +856,9 @@ func ExcerptedNodes(ctx context.Context, q store.Queryer, who model.Actor, targe
 //
 // Project is the key of the project the target's node belongs to (model.GraphNode.Project), and
 // on a Gone entry its post's; "" for a node of no project, such as a file of an agent's
-// conversation. TargetNames applies the node rule alone: whether the reader may see that project
-// is the project rule's (access), which a caller that answers across projects asks of it.
+// conversation. Whether the reader may see that project is the project rule's (access), which a
+// caller that answers across projects asks of it; TargetNames asks only about a project that a
+// generated status comment names, which its seesStatusProject hides from Name, and nil hides none.
 //
 // Piece is that Name starts inside the target's text rather than at its start, so a U+FEFF it
 // starts with is its first character and no byte order mark.
@@ -956,8 +957,10 @@ type TargetNode struct {
 // kind is read in one statement whatever the number of targets, so a batch costs a statement per
 // kind, not per target.
 //
-// It applies the node rule alone: whether who may see the project a node belongs to is the
-// project rule's (access), which a caller that reads across projects asks beside it.
+// Whether who may see the project a node belongs to is the project rule's (access), which a caller
+// that reads across projects asks beside it. The one project this read asks about is one that a
+// generated status comment names: seesStatusProject hides it before the name is cut, and nil hides
+// none.
 func TargetNodes(ctx context.Context, q store.Queryer, who model.Actor, targets []Target, origins text.Origins, seesStatusProject func(string) bool) (map[Target]TargetNode, error) {
 	nodes, err := resolveTargets(ctx, q, who, false, targets)
 	if err != nil {

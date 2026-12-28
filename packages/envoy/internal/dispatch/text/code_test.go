@@ -136,7 +136,7 @@ func codeTexts(body string) []string {
 	return texts
 }
 
-func TestCodeRangesReadUnclosedInlineHTMLInLinearTime(t *testing.T) {
+func TestCodeRangesReadWhatStaysOpenInLinearTime(t *testing.T) {
 	const size = 1 << 20
 	for _, test := range []struct{ name, unit, tail string }{
 		{"comments", "<!-- ", "\n\n-->"},
@@ -145,6 +145,7 @@ func TestCodeRangesReadUnclosedInlineHTMLInLinearTime(t *testing.T) {
 		{"declarations", "<!a ", "\n\nb>"},
 		{"declarations on quoted lines", "> <!a\n", "\nb>"},
 		{"open tags", "<a b='", "\n\n'>"},
+		{"footnotes above blank lines", "[^a]: ", strings.Repeat("\n", size)},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			body := strings.Repeat(test.unit, size/len(test.unit)) + test.tail

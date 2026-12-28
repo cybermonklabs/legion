@@ -183,5 +183,97 @@
     "code": [
       "```"
     ]
+  },
+  {
+    "name": "an indented block after a list marker and a tab",
+    "body": "-\t  `y`\n\n`z`",
+    "code": [
+      "-\t  `y`\n",
+      "`z`"
+    ]
+  },
+  {
+    "name": "an indented block whose tab crosses a list item's content column",
+    "body": "- x\n\n\t  `y`\n\n`z`",
+    "code": [
+      "\t  `y`\n",
+      "`z`"
+    ]
+  },
+  {
+    "name": "an indented block after an empty list item and a blank line",
+    "body": "-\n\n    `y`\n\n`z`",
+    "code": [
+      "    `y`\n",
+      "`z`"
+    ]
+  },
+  {
+    "name": "a line that continues a paragraph past an empty list marker in a quote",
+    "body": "x\n> -\n    a `y` b",
+    "code": [
+      "`y`"
+    ]
+  },
+  {
+    "name": "a fence after a list marker numbered 2 that interrupts no paragraph",
+    "body": "x\n- 2. ~~~\n     `y`",
+    "code": [
+      "`y`"
+    ]
+  },
+  {
+    "name": "a line that continues a paragraph under an open front matter",
+    "body": "---\n> x\n    a `y` b",
+    "code": [
+      "`y`"
+    ]
+  },
+  {
+    "name": "a fence line inside a front matter",
+    "body": "---\n~~~\n---\na `y` b",
+    "code": [
+      "`y`"
+    ]
+  },
+  {
+    "name": "a fenced block after a footnote marker and two tabs",
+    "body": "[^a]:\t\t~~~\n    x\n    ~~~\n`z`",
+    "code": [
+      "[^a]:\t\t~~~\n    x\n    ~~~\n",
+      "`z`"
+    ]
+  },
+  {
+    "name": "a fenced block in a list item in a footnote",
+    "body": "[^a]: - ~~~\n      x\n      ~~~\n`z`",
+    "code": [
+      "[^a]: - ~~~\n      x\n      ~~~\n",
+      "`z`"
+    ]
+  },
+  {
+    "name": "an indented block after a typed block's opener",
+    "body": ":::note{#n}\n    `y`\n:::\n`z`",
+    "code": [
+      "    `y`\n",
+      "`z`"
+    ]
+  },
+  {
+    "name": "a fenced block that the closing colons of its typed block end",
+    "body": ":::note{#n}\n~~~\nx\n:::\n`z`",
+    "code": [
+      "~~~\nx\n",
+      "`z`"
+    ]
+  },
+  {
+    "name": "a code span in each of two cells of a table",
+    "body": "| h | i |\n|---|---|\n| `y` | x `z` |\n",
+    "code": [
+      "`y`",
+      "`z`"
+    ]
   }
 ]

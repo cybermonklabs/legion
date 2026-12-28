@@ -458,7 +458,7 @@ func TestAReferenceToAStatusCommentConcealsAPrivateIssue(t *testing.T) {
 				request.Header.Set(displayTreesHeader, "1")
 				response := rig.serve(request)
 				requireTaken(t, "read "+path, response, http.StatusOK)
-				targets := referenceTargetsIn(t, response)
+				targets := referenceTargetMembers(t, response)
 				if len(targets) != 2 || targets[0].Gone || targets[1].Gone || targets[0].NameTree == nil || targets[1].TextTree == nil {
 					t.Fatalf("%s names the comment and its block without their trees: %s", path, response.Body)
 				}

@@ -104,13 +104,13 @@ func seedCorpus(t *testing.T, tx pgx.Tx) (want, parsedOnly, onlyOld []string) {
 	escapedOption := id("escaped footnote option", `
 		insert into asks (issue_key, author, question, options)
 		values ('CORE-1', '{"kind":"user","id":"alice"}', 'Which?', jsonb_build_array(jsonb_build_object('label', $1::text))) returning id::text`,
-		`[^a\"b]:     CORE-1`)
+		`[^a\"b]: ~~~ CORE-1`)
 	escapedAnswer := id("escaped footnote free-text answer", `
 		insert into asks (issue_key, author, question, answer, state)
 		values ('CORE-1', '{"kind":"user","id":"alice"}', 'Which?',
 		        jsonb_build_object('user', 'alice', 'selected', '[]'::jsonb, 'text', $1::text, 'at', '2026-12-26T00:00:00Z'),
 		        'answered') returning id::text`,
-		`[^a""b]:     CORE-1`)
+		`[^a""b]: ~~~ CORE-1`)
 	footnoteProse := id("footnote prose option", `
 		insert into asks (issue_key, author, question, options)
 		values ('CORE-1', '{"kind":"user","id":"alice"}', 'Which?', jsonb_build_array(jsonb_build_object('label', $1::text))) returning id::text`,
@@ -404,17 +404,17 @@ func TestTheAskCatchUpPassOwesExactlyNewlyAdmittedMovedAsks(t *testing.T) {
 	escapedOption := insertID("escaped option", `
 		insert into asks (issue_key, author, question, options)
 		values ('CORE-1', '{"kind":"user","id":"alice"}', 'Which?', jsonb_build_array(jsonb_build_object('label', $1::text))) returning id::text`,
-		`[^a\"b]:     CORE-1`)
+		`[^a\"b]: ~~~ CORE-1`)
 	escapedAnswer := insertID("escaped free-text answer", `
 		insert into asks (issue_key, author, question, answer, state)
 		values ('CORE-1', '{"kind":"user","id":"alice"}', 'Which?',
 		        jsonb_build_object('user', 'alice', 'selected', '[]'::jsonb, 'text', $1::text, 'at', '2026-12-26T00:00:00Z'),
 		        'answered') returning id::text`,
-		`[^a""b]:     CORE-1`)
+		`[^a""b]: ~~~ CORE-1`)
 	escapedControl := insertID("escaped control option", `
 		insert into asks (issue_key, author, question, options)
 		values ('CORE-1', '{"kind":"user","id":"alice"}', 'Which?', jsonb_build_array(jsonb_build_object('label', $1::text))) returning id::text`,
-		"[^a\b\"b]:     CORE-1")
+		"[^a\b\"b]: ~~~ CORE-1")
 	insertID("footnote prose option", `
 		insert into asks (issue_key, author, question, options)
 		values ('CORE-1', '{"kind":"user","id":"alice"}', 'Which?', jsonb_build_array(jsonb_build_object('label', $1::text))) returning id::text`,
@@ -424,18 +424,18 @@ func TestTheAskCatchUpPassOwesExactlyNewlyAdmittedMovedAsks(t *testing.T) {
 		values ('CORE-1', '{"kind":"user","id":"alice"}', 'Which?',
 		        jsonb_build_object('user', 'alice', 'selected', '[]'::jsonb, 'text', $1::text, 'at', '2026-12-26T00:00:00Z'),
 		        'answered') returning id::text`,
-		`[^a"b]:     dispatch://CORE-1`)
+		`[^a"b]: ~~~ dispatch://CORE-1`)
 	insertID("already admitted option", `
 		insert into asks (issue_key, author, question, options)
 		values ('CORE-1', '{"kind":"user","id":"alice"}', 'Which?', jsonb_build_array(jsonb_build_object('label', E'Go\n\n\tCORE-1'))) returning id::text`)
 	insertID("document-held ask", `
 		insert into asks (issue_key, author, question, options, block_id, block_artifact_id)
 		values ('CORE-1', '{"kind":"user","id":"alice"}', 'Held?', jsonb_build_array(jsonb_build_object('label', $1::text)), 'q1', $2::uuid) returning id::text`,
-		`[^a"b]:     CORE-1`, doc)
+		`[^a"b]: ~~~ CORE-1`, doc)
 	insertID("question already has code", `
 		insert into asks (issue_key, author, question, options)
 		values ('CORE-1', '{"kind":"user","id":"alice"}', 'Run `+"`CORE-1`"+`?', jsonb_build_array(jsonb_build_object('label', $1::text))) returning id::text`,
-		`[^a"b]:     CORE-1`)
+		`[^a"b]: ~~~ CORE-1`)
 	insertID("plain ask", `
 		insert into asks (issue_key, author, question)
 		values ('CORE-1', '{"kind":"user","id":"alice"}', 'Plain CORE-1?') returning id::text`)
