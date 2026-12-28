@@ -97,9 +97,10 @@ func afterPrefix(expr, prefix string) string {
 // native.ParseDispatchAgentSubject accepts, and null for every other subject. deliveryaudit's
 // comments.sql, a script psql runs, holds its text for d.subject.
 func dispatchFormSessionSQL(expr string) string {
-	session := `substring(` + expr + ` from '^` + regexp.QuoteMeta(native.DispatchAgentPrefix) +
-		`(?:` + regexp.QuoteMeta(contracts.NoProject) + `|` + projectKey + `)\.(` + native.SessionIDShape + `)$')`
-	return `(case when octet_length(` + session + `) <= ` + strconv.Itoa(native.NativeSessionIDMaxBytes) + ` then ` + session + ` end)`
+	session := `split_part(` + expr + `, '.', -1)`
+	return `(case when ` + expr + ` ~ '^` + regexp.QuoteMeta(native.DispatchAgentPrefix) +
+		`(?:` + regexp.QuoteMeta(contracts.NoProject) + `|` + projectKey + `)\.` + native.SessionIDShape + `$' and octet_length(` +
+		session + `) <= ` + strconv.Itoa(native.NativeSessionIDMaxBytes) + ` then ` + session + ` end)`
 }
 
 // AgentSessionSQL is AgentSession as an SQL expression over the subject expr: the session, or null

@@ -164,7 +164,7 @@ readings as (
                        then split_part(d.name, '.', 2)
                    else d.name
                end
-               when starts_with(d.subject, 'notifications.dispatch.agent.') then 'session:' || (case when octet_length(substring(d.subject from '^notifications\.dispatch\.agent\.(?:_|[A-Z][A-Z0-9]{1,9})\.([-/_=A-Za-z0-9]+)$')) <= 1905 then substring(d.subject from '^notifications\.dispatch\.agent\.(?:_|[A-Z][A-Z0-9]{1,9})\.([-/_=A-Za-z0-9]+)$') end)
+               when starts_with(d.subject, 'notifications.dispatch.agent.') then 'session:' || (case when d.subject ~ '^notifications\.dispatch\.agent\.(?:_|[A-Z][A-Z0-9]{1,9})\.[-/_=A-Za-z0-9]+$' and octet_length(split_part(d.subject, '.', -1)) <= 1905 then split_part(d.subject, '.', -1) end)
            end as target
     from destinations d
 ),
