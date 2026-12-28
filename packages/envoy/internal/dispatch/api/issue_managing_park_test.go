@@ -130,6 +130,79 @@ func TestManagingParentResumeRefusals(t *testing.T) {
 	}
 }
 
+func TestR35PersonOrControllerStopFencesAnIntermediateStatus(t *testing.T) {
+	t.Parallel()
+	patch := childStatusRoute{method: http.MethodPatch, version: "v2"}
+	for _, project := range managementProjects {
+		t.Run(project.name, func(t *testing.T) {
+			rig := provenSessionsRigOn(t, project.serving)
+			parent := rig.issue(t, []string{"legion"}, "", "in_progress")
+			rig.publishRoles(t, parent, architectOf(childStatusArchitect))
+			architect := rig.provenSession(t, childStatusArchitect)
+			controller := rig.provenSession(t, childStatusController)
+			for _, stop := range []string{"person", "controller"} {
+				t.Run(stop, func(t *testing.T) {
+					child := rig.issue(t, nil, parent, "in_progress")
+					if stop == "person" {
+						setChildStatusAsPerson(t, rig, child, "backlog")
+					} else {
+						requireTaken(t, "the controller stops the child", patch.write(t, rig, controller, child, "backlog", false), http.StatusOK)
+					}
+					(ruleRig{database: rig.database}).requireIssue(t, child, "backlog", parent)
+					before := childStatusSnapshotOf(t, rig, child, parent)
+					move := patch.write(t, rig, architect, child, "in_progress", false)
+					resume := patch.write(t, rig, architect, child, "todo", false)
+					if move.Code != http.StatusForbidden || resume.Code != http.StatusForbidden {
+						t.Errorf("the %s stop: intermediate HTTP %d %s, resume HTTP %d %s", stop, move.Code, move.Body.String(), resume.Code, resume.Body.String())
+					} else {
+						requireChildStatusRefusal(t, move, "STATUS_WRITE_NOT_PERMITTED", "")
+						requireChildStatusRefusal(t, resume, "STATUS_WRITE_NOT_PERMITTED", "")
+					}
+					requireChildStatusUnchanged(t, rig, before, child, parent)
+				})
+			}
+		})
+	}
+}
+
+func TestR35UnlistedIntermediateStatusKeepsOtherWritersRights(t *testing.T) {
+	t.Parallel()
+	rig := provenSessionsRigOn(t, unlistedProject.serving)
+	patch := childStatusRoute{method: http.MethodPatch, version: "v2"}
+	const childArchitect = "ses-architect-of-the-parked-child"
+	for _, writer := range []struct {
+		name, session, parentArchitect, statusRole string
+	}{
+		{name: "child architect", session: childArchitect, parentArchitect: childStatusArchitect},
+		{name: "project controller", session: childStatusController, parentArchitect: childStatusArchitect},
+		{name: "controller who also manages the child", session: childStatusController, parentArchitect: childStatusController, statusRole: "controller"},
+	} {
+		t.Run(writer.name, func(t *testing.T) {
+			parent := rig.issue(t, []string{"legion"}, "", "in_progress")
+			rig.publishRoles(t, parent, architectOf(writer.parentArchitect))
+			child := rig.issue(t, nil, parent, "in_progress")
+			rig.publishRoles(t, child, architectOf(childArchitect))
+			setChildStatusAsPerson(t, rig, child, "backlog")
+			(ruleRig{database: rig.database}).requireIssue(t, child, "backlog", parent)
+			before := issueLastSeq(t, rig.database, child)
+			as := rig.provenSession(t, writer.session)
+			requireTaken(t, "the writer moves the parked child to in_progress", patch.write(t, rig, as, child, "in_progress", false), http.StatusOK)
+			(ruleRig{database: rig.database}).requireIssue(t, child, "in_progress", parent)
+			var statusRole string
+			var marked bool
+			if err := rig.database.Pool.QueryRow(t.Context(), `select coalesce(payload->>'status_role', ''), payload ? 'status_rights'
+				from events where issue_key = $1 and seq > $2 and type = 'issue.updated'
+				and payload->'changed' ? 'status' and payload->>'status' = 'in_progress'
+				order by seq desc limit 1`, child, before).Scan(&statusRole, &marked); err != nil {
+				t.Fatalf("read the committed status event for %s: %v", child, err)
+			}
+			if statusRole != writer.statusRole || marked {
+				t.Errorf("status event role = %q, status_rights present = %t, want role %q and no status_rights", statusRole, marked, writer.statusRole)
+			}
+		})
+	}
+}
+
 func TestManagingParentResumeRetriesCommitOneMove(t *testing.T) {
 	t.Parallel()
 	rig := provenSessionsRigOn(t, testServerOptions{})

@@ -156,7 +156,10 @@ func (s *server) authorizeManagementWrite(ctx context.Context, q queryer, writer
 	active := slices.Contains(model.IssueStatusesInFlight, step.statusBefore)
 	daemon := writer.provesProjectDaemon(step.project)
 	managingPark := status == "backlog" && child && active && before.architect && after.architect && writer.actor.Proven && !daemon
-	resume := childBefore && changesStatus && status == "todo" && slices.Contains(model.IssueStatusesParked, step.statusBefore)
+	parkedChild := childBefore && changesStatus && slices.Contains(model.IssueStatusesParked, step.statusBefore)
+	resume := parkedChild && status == "todo"
+	managingStart := provenSessions && parkedChild && before.architect && writer.actor.Proven &&
+		!daemon && slices.Contains(model.IssueStatusesInFlight, status)
 	repeatPark := repeatsBacklog && childBefore
 	listedProtected := listed && (child || (status == "backlog" && managed)) && !managingPark
 	statusProtected := listedProtected || resume || repeatPark ||
@@ -164,7 +167,7 @@ func (s *server) authorizeManagementWrite(ctx context.Context, q queryer, writer
 	parentProtected := proven && changesParent && before.managed
 	reopensClosedChild := step.parentBefore != nil && step.statusBefore == "done"
 	reopenGate := listed && reopensClosedChild
-	if !statusProtected && !parentProtected && !managingPark {
+	if !statusProtected && !parentProtected && !managingPark && !managingStart {
 		if listed && attribute && !reopensClosedChild {
 			authorization.controller, err = readStatusController(ctx, q, writer, step.project)
 		}
@@ -219,7 +222,7 @@ func (s *server) authorizeManagementWrite(ctx context.Context, q queryer, writer
 		if !attribute {
 			return authorization, requireRunnableChild(ctx, q, step.key)
 		}
-	case statusProtected && !reopenGate:
+	case (statusProtected || managingStart) && !reopenGate:
 		if err := refuseAgentStatus(ctx, q, step, status, before, after, session); err != nil {
 			return statusAuthorization{}, err
 		}
