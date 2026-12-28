@@ -2118,3 +2118,5 @@ func containerStartedAt() (time.Time, error) {
 	}
 	return time.Time{}, errors.New("/proc/stat has no btime")
 }
+
+func presentJSON(raw json.RawMessage) bool { return len(raw) > 0 && string(raw) != "null" }

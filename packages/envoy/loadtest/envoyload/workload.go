@@ -485,6 +485,17 @@ type workloadEventLine struct {
 	Value any       `json:"value"`
 }
 
+const (
+	processStartRow   = "process_start"
+	processSampleRow  = "process_sample"
+	consumersRow      = "consumers"
+	serviceReadersRow = "profile_service_readers"
+	roleReleaseRow    = "profile_role_release"
+	loadErrorRow      = "load_error"
+
+	serviceReadersDrained = "drained"
+)
+
 func (w *loadWorkload) cutAt(at time.Time) time.Time {
 	end := at.Add(cmp.Or(w.oc.FinalizationBound, DefaultFinalizationBound))
 	w.endsAt.Store(&end)
@@ -9230,4 +9241,11 @@ func (w *loadWorkload) recreateDurable(ctx context.Context, machineID string) er
 		return fmt.Errorf("reader case: create the binding durable %s again: %w", name, err)
 	}
 	return nil
+}
+
+func deref[T any](p *T) (value T) {
+	if p != nil {
+		value = *p
+	}
+	return value
 }

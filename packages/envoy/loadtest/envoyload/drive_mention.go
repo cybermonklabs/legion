@@ -254,38 +254,3 @@ func (w *loadWorkload) createDriveDatabase(ctx context.Context) (dsn string, dro
 		return statement(ctx, "drop database "+identifier+" with (force)")
 	}, nil
 }
-
-func mentionProgramIssues(at string, d jvDrive, builds []BuildSpec) []string {
-	var issues issueList
-	programs, programsErr := driveReadAs[[]DriveProgram](d, "programs")
-	copies, copiesErr := driveReadAs[[]DriveMessage](d, "stored_mention")
-	if err := errors.Join(programsErr, copiesErr); err != nil {
-		issues.addf("%s holds a read of another form: %v", at, err)
-		return issues
-	}
-	for _, name := range driveStarts[mentionDrive] {
-		i := slices.IndexFunc(programs, func(p DriveProgram) bool { return p.Program == name })
-		if i < 0 || programs[i].InstanceID == "" || programs[i].Build == "" {
-			issues.addf("%s names no %s that it acted on, with its build", at, name)
-			continue
-		}
-		program := programs[i]
-		for _, build := range builds {
-			if own := build.revision(); build.Drive == mentionDrive && build.Program == name && (!program.Own || program.Build != own) {
-				issues.addf("%s acted on %s %s at %s, not on one of its own at %s, which its run gives it", at, name, program.InstanceID, program.Build, own)
-			}
-		}
-		if name != programDispatch {
-			continue
-		}
-		if program.Build != d.Build {
-			issues.addf("%s names build %s, and the Dispatch it acted on ran at %s", at, d.Build, program.Build)
-		}
-		for _, copy := range copies {
-			if copy.Path != mentionSend {
-				issues.addf("%s's session received the mention as %q, not by Dispatch's own send of it (%s)", at, copy.Path, mentionSend)
-			}
-		}
-	}
-	return issues
-}

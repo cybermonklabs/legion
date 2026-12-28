@@ -2191,3 +2191,14 @@ func scheduleSessionID(n int) string {
 const scheduleRolePrefix = "load-role-"
 
 func scheduleRoleID(n int) string { return scheduleRolePrefix + strconv.Itoa(n) }
+
+type evidenceList []EventEvidence
+
+func (l evidenceList) read(kind string, out any) error {
+	for _, evidence := range l {
+		if evidence.Kind == kind {
+			return json.Unmarshal([]byte(evidence.Detail), out)
+		}
+	}
+	return fmt.Errorf("no %s evidence", kind)
+}

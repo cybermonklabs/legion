@@ -1644,8 +1644,6 @@ func relDiff(a, b float64) float64 {
 
 func ratioOf(a, b int64) float64 { return relDiff(float64(a), float64(b)) }
 
-func presentJSON(raw json.RawMessage) bool { return len(raw) > 0 && string(raw) != "null" }
-
 func registerSideAJudges(r *judgeRegistry) {
 	r.addCheck("h-v-job", "", judgeJob)
 	r.addCheck("h-v-profiles", "", judgeProfiles)
@@ -2741,17 +2739,6 @@ func effectIssues(v *judgeView, history []timingPhaseHistory) []string {
 		}
 	}
 	return issues
-}
-
-type evidenceList []EventEvidence
-
-func (l evidenceList) read(kind string, out any) error {
-	for _, evidence := range l {
-		if evidence.Kind == kind {
-			return json.Unmarshal([]byte(evidence.Detail), out)
-		}
-	}
-	return fmt.Errorf("no %s evidence", kind)
 }
 
 func recipientsIssues(name string, event jvEvent, frames []FrameTranscript, changed map[string]string) []string {
@@ -5016,13 +5003,6 @@ func webhookReplayIssues(at string, d jvDrive) []string {
 		issues.addf("%s's delivery exception was not stored", at)
 	}
 	return issues
-}
-
-func deref[T any](p *T) (value T) {
-	if p != nil {
-		value = *p
-	}
-	return value
 }
 
 const githubBusiestMinuteComponent = "github/busiest_minute"

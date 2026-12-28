@@ -10,25 +10,12 @@ import (
 	"maps"
 	"reflect"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
 	"golang.org/x/sync/errgroup"
 
-	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
-)
-
-const (
-	processStartRow   = "process_start"
-	processSampleRow  = "process_sample"
-	consumersRow      = "consumers"
-	serviceReadersRow = "profile_service_readers"
-	roleReleaseRow    = "profile_role_release"
-	loadErrorRow      = "load_error"
-
-	serviceReadersDrained = "drained"
 )
 
 const objectReads = 8
@@ -231,10 +218,6 @@ func (r *eventRows) sight(info *jetstream.ConsumerInfo, seen consumerSighting) {
 	}
 	key := serviceConsumerKey{info.Name, info.Created}
 	r.sightings[key] = append(r.sightings[key], seen)
-}
-
-func isSessionConsumer(info *jetstream.ConsumerInfo) bool {
-	return strings.HasPrefix(info.Name, consumernames.SessionFixedPrefix) || info.Config.Metadata[consumernames.SessionIDMetadataKey] != ""
 }
 
 func (in *JudgeInput) eventRowIssues(ctx context.Context, v *judgeView) []string {

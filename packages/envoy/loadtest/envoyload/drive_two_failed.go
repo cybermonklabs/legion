@@ -129,37 +129,6 @@ func overlapIssue(unanswered, refused FailedRequest, wait time.Duration) string 
 	return ""
 }
 
-func failedRequestIssues(at string, d jvDrive, wait time.Duration) []string {
-	var issues issueList
-	requests, err := driveReadAs[[]FailedRequest](d, "requests")
-	if err != nil {
-		issues.addf("%s holds a read of another form: %v", at, err)
-		return issues
-	}
-	outcome := func(want string) int {
-		return slices.IndexFunc(requests, func(r FailedRequest) bool { return r.Outcome == want })
-	}
-	i, j := outcome(requestUnanswered), outcome(requestRefused)
-	if len(requests) != 2 || i < 0 || j < 0 {
-		issues.addf("%s holds %d requests, not one that got no answer and one that NATS refused", at, len(requests))
-		return issues
-	}
-	unanswered, refused := requests[i], requests[j]
-	if unanswered.Subject == "" || refused.Subject == "" || unanswered.Subject == refused.Subject {
-		issues.addf("%s's two requests are on %q and %q, not on two subjects", at, unanswered.Subject, refused.Subject)
-	}
-	if why := overlapIssue(unanswered, refused, wait); why != "" {
-		issues.addf("%s's two requests did not fail at the same time: %s", at, why)
-	}
-	if text := unanswered.answer(); unanswered.Status < http.StatusBadRequest || text == "" {
-		issues.addf("%s's unanswered request was answered %d %q, not with an error", at, unanswered.Status, text)
-	}
-	if text := refused.answer(); !slices.Equal(deniedSubjects(text), []string{refused.Subject}) {
-		issues.addf("%s's refused request does not name the refusal of its own subject %s alone, in its %s answer: %d %q", at, refused.Subject, refused.AnswerFrom, refused.Status, text)
-	}
-	return issues
-}
-
 type relayedRead struct {
 	connection int
 	at         time.Time

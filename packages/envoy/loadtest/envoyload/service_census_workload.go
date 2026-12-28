@@ -3,10 +3,12 @@ package envoyload
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
@@ -70,6 +72,10 @@ func (w *loadWorkload) observeConsumer(readAt time.Time, info *jetstream.Consume
 		return
 	}
 	w.ledger.ObserveServiceConsumer(readAt, info)
+}
+
+func isSessionConsumer(info *jetstream.ConsumerInfo) bool {
+	return strings.HasPrefix(info.Name, consumernames.SessionFixedPrefix) || info.Config.Metadata[consumernames.SessionIDMetadataKey] != ""
 }
 
 type serviceConsumerPhase struct {
