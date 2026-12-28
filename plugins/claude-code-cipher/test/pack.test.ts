@@ -1,11 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import {
-  existsSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-} from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 
@@ -26,30 +20,26 @@ describe("the packed @sjawhar/claude-code-cipher", () => {
   beforeAll(() => {
     const dest = path.join(scratch, "out");
     Bun.spawnSync(["mkdir", "-p", dest]);
-    const pack = Bun.spawnSync(
-      ["bun", "pm", "pack", "--destination", dest],
-      { cwd: PACKAGE_ROOT, stderr: "pipe" }
-    );
+    const pack = Bun.spawnSync(["bun", "pm", "pack", "--destination", dest], {
+      cwd: PACKAGE_ROOT,
+      stderr: "pipe",
+    });
     if (pack.exitCode !== 0) {
       console.error("pack stderr:", pack.stderr.toString());
     }
     expect(pack.exitCode).toBe(0);
-    tarball = readdirSync(dest)
-      .filter((f) => f.endsWith(".tgz"))
-      .map((f) => path.join(dest, f))[0]!;
+    tarball =
+      readdirSync(dest)
+        .filter((f) => f.endsWith(".tgz"))
+        .map((f) => path.join(dest, f))[0] ?? "";
     expect(tarball).toBeTruthy();
 
-    listing = Bun.spawnSync(["tar", "tvzf", tarball])
-      .stdout.toString()
-      .split("\n")
-      .filter(Boolean);
+    listing = Bun.spawnSync(["tar", "tvzf", tarball]).stdout.toString().split("\n").filter(Boolean);
 
     unpacked = path.join(scratch, "plugin");
     Bun.spawnSync(["mkdir", "-p", unpacked]);
     expect(
-      Bun.spawnSync([
-        "tar", "xzf", tarball, "-C", unpacked, "--strip-components=1",
-      ]).exitCode
+      Bun.spawnSync(["tar", "xzf", tarball, "-C", unpacked, "--strip-components=1"]).exitCode
     ).toBe(0);
   }, 60_000);
 
@@ -61,23 +51,14 @@ describe("the packed @sjawhar/claude-code-cipher", () => {
   });
 
   test("skills/agent-secrets matches the canonical source", () => {
-    const packed = readFileSync(
-      path.join(unpacked, "skills", "agent-secrets", "SKILL.md"),
-      "utf8"
-    );
-    const canonical = readFileSync(
-      path.join(SKILLS, "agent-secrets", "SKILL.md"),
-      "utf8"
-    );
+    const packed = readFileSync(path.join(unpacked, "skills", "agent-secrets", "SKILL.md"), "utf8");
+    const canonical = readFileSync(path.join(SKILLS, "agent-secrets", "SKILL.md"), "utf8");
     expect(packed).toEqual(canonical);
   });
 
   test("the tarball contains .claude-plugin/plugin.json with name 'cipher'", () => {
     const pluginJson = JSON.parse(
-      readFileSync(
-        path.join(unpacked, ".claude-plugin", "plugin.json"),
-        "utf8"
-      )
+      readFileSync(path.join(unpacked, ".claude-plugin", "plugin.json"), "utf8")
     );
     expect(pluginJson.name).toBe("cipher");
   });

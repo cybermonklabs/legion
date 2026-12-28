@@ -5,7 +5,9 @@
   "description": "Cipher for Oh My Pi: the agent-secrets skill",
   "type": "module",
   "omp": {
-    "skills": ["dist/skills"]
+    "skills": [
+      "dist/skills"
+    ]
   },
   "files": [
     "dist/skills",

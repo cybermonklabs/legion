@@ -126,6 +126,7 @@
       "packages/pi-legion/agents/",
       "skills/",
       "scripts/third-party-notices.ts",
+      "scripts/plugin-skills.ts",
       "patches/"
     ],
     "paths": [
@@ -137,6 +138,7 @@
       "packages/pi-legion/agents/",
       "skills/",
       "scripts/third-party-notices.ts",
+      "scripts/plugin-skills.ts",
       "patches/"
     ]
   },
@@ -201,6 +203,7 @@
       "packages/envoy/consumernames/",
       "packages/envoy/consumernames/pgstore/",
       "packages/envoy/dispatchbody/",
+      "packages/envoy/eventline/",
       "packages/envoy/fileerr/",
       "packages/envoy/githubrate/",
       "packages/envoy/githubrateevents/",
@@ -213,6 +216,8 @@
       "packages/envoy/internal/cipher/record/",
       "packages/envoy/internal/cipher/wire/",
       "packages/envoy/internal/cipherclient/",
+      "packages/envoy/internal/buildversion/",
+      "packages/envoy/internal/bus/",
       "packages/envoy/internal/contracts/",
       "packages/envoy/internal/ctxlock/",
       "packages/envoy/internal/dispatch/blockwire/",
@@ -238,10 +243,12 @@
       "packages/envoy/internal/weborigin/",
       "packages/envoy/listenerwire/",
       "packages/envoy/listenerwire/native/",
+      "packages/envoy/legiontasks/",
       "packages/envoy/listenfd/",
       "packages/envoy/migrationid/",
       "packages/envoy/natsconn/",
       "packages/envoy/natscred/",
+      "packages/envoy/natsgrant/",
       "packages/envoy/natsurl/",
       "packages/envoy/natsversion/",
       "packages/envoy/pgdsn/",
@@ -253,6 +260,7 @@
       "packages/envoy/subjectforms/",
       "packages/envoy/tlsalert/",
       "packages/envoy/tlstimeout/",
+      "packages/envoy/topology/",
       "packages/envoy/go.mod",
       "packages/envoy/go.sum",
       "packages/envoy/infra/go.mod",
