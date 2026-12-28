@@ -1,10 +1,10 @@
-import { expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { runWithPrivateStack } from "./cross-build-driver";
+import { runListing, runWithPrivateStack } from "./cross-build-driver";
 
 const protocol = fileURLToPath(new URL("./cross-build-channel.ts", import.meta.url));
 const driver = fileURLToPath(new URL("./cross-build-driver.ts", import.meta.url));
@@ -151,3 +151,72 @@ test("a failing stack interrupts and reaps the waiting browser command", async (
     await rm(temporary, { recursive: true, force: true });
   }
 });
+
+// Bun 1.4.4 reports a signal above 31 by its number, and node:child_process reports one as exit 0.
+const signalingClient = `
+  const { receivePrivateStack } = await import(process.argv[1]);
+  await receivePrivateStack([]);
+  process.kill(process.pid, Number(process.argv[2]));
+  // Holds the process open until the signal ends it, so it never exits 0 on its own.
+  setInterval(() => {}, 1_000);
+`;
+
+describe.if(process.platform === "linux")("a real-time signal", () => {
+  test.each([
+    [36, 164],
+    [64, 192],
+  ])(
+    "a browser command that accepts its stack and then signal %d ends fails with %d",
+    async (signal, expectedStatus) => {
+      let stopped: boolean | undefined;
+      const status = await runWithPrivateStack(
+        ["node", "--input-type=module", "-e", signalingClient, protocol, String(signal)],
+        async () => ({ index: 0, env: { DATABASE_URL: "the private database" } }),
+        async (keepLogs) => {
+          stopped = keepLogs;
+        }
+      );
+      expect({ status, stopped }).toEqual({ status: expectedStatus, stopped: true });
+    },
+    30_000
+  );
+
+  test.each([
+    ["kill -36 $$", 164],
+    ["kill -64 $$", 192],
+  ])(
+    "a listing that `%s` ends fails with %d",
+    async (script, expectedStatus) => {
+      expect(await runListing(["sh", "-c", script])).toBe(expectedStatus);
+    },
+    30_000
+  );
+});
+
+test(
+  "a browser command that accepts its stack and then SIGTERM ends fails with 143",
+  async () => {
+    let stopped: boolean | undefined;
+    const status = await runWithPrivateStack(
+      ["node", "--input-type=module", "-e", signalingClient, protocol, "15"],
+      async () => ({ index: 0, env: { DATABASE_URL: "the private database" } }),
+      async (keepLogs) => {
+        stopped = keepLogs;
+      }
+    );
+    expect({ status, stopped }).toEqual({ status: 143, stopped: true });
+  },
+  30_000
+);
+
+test.each([
+  ["kill -TERM $$", 143],
+  ["exit 3", 3],
+  ["exit 0", 0],
+])(
+  "a listing that `%s` ends gives %d",
+  async (script, expectedStatus) => {
+    expect(await runListing(["sh", "-c", script])).toBe(expectedStatus);
+  },
+  30_000
+);

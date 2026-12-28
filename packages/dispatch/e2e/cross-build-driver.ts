@@ -155,6 +155,12 @@ export async function runWithPrivateStack(
   return externalSignal === undefined ? status : 128 + constants.signals[externalSignal];
 }
 
+export async function runListing([program, ...args]: readonly string[]): Promise<number> {
+  const listing = spawn(program, args, { stdio: "inherit" });
+  const [code] = (await once(listing, "exit")) as [number | null];
+  return code ?? 1;
+}
+
 if (import.meta.main) {
   const mode = process.env[supervisedStackVariable];
   if (mode !== "web" && mode !== "binary") {
@@ -211,9 +217,7 @@ if (import.meta.main) {
     ...process.argv.slice(2),
   ];
   if (command.includes("--list")) {
-    const listing = spawn(command[0], command.slice(1), { stdio: "inherit" });
-    const [code] = (await once(listing, "exit")) as [number | null];
-    process.exitCode = code ?? 1;
+    process.exitCode = await runListing(command);
   } else {
     // Bazel's Bun runner removes its TMPDIR at exit, possibly before the reaper reads its list.
     void reaperStarted("/tmp");
