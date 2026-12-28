@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/oidc"
 )
 
 type Registry struct {
@@ -120,12 +121,19 @@ func (r *Registry) ReadSubject(subject string) Subject {
 	return Subject{Kind: SubjectOther}
 }
 
-func (r *Registry) ProjectsForAccount(account string) ([]string, bool) {
+// ProjectsForAccount is the projects that the exchange maps account to, while its entry names
+// issuer: the same account name in another cluster is another ServiceAccount.
+func (r *Registry) ProjectsForAccount(account, issuer string) ([]string, bool) {
 	for _, p := range r.providers {
-		if principal := p.Principal(account); principal != "" {
-			if _, projects, ok := r.policy.MappedProjects(principal); ok {
-				return projects, true
-			}
+		principal := p.Principal(account)
+		if principal == "" {
+			continue
+		}
+		if listing, listed := r.policy.Listed(principal); !listed || !oidc.NamesIssuer(listing.Issuers, issuer) {
+			continue
+		}
+		if _, projects, ok := r.policy.MappedProjects(principal); ok {
+			return projects, true
 		}
 	}
 	return nil, false
