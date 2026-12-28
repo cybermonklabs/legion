@@ -2,8 +2,8 @@
 # Each forbidden package has two lines, name$ and name/: a bare name also matches longer ones
 # (access matches accesslog), and a longer entry beside a shorter one lets imports through.
 # The shared rule covers every folder of internal/dispatch, a new one too, but those that its
-# ! lines except: whole, those of each subject with a rule and those above every subject;
-# alone, each other folder that imports a subject.
+# ! lines except: whole, those of each subject with a rule and those above every subject (github's
+# rule, which denies only api, counts as none here); alone, each other folder that imports a subject.
 # A package of no subject that imports subjects is denied by its exact path alone: its
 # subpackages can belong to no subject and import none, and a lower subject may import those.
 # list-mode lax: a rule allows what it does not deny, so an allow line is an exception to its
