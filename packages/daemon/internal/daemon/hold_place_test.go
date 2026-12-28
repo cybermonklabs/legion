@@ -61,9 +61,12 @@ func TestTheBootCatchUpHoldKeepsItsRootsPlaceOnTheRuntime(t *testing.T) {
 		if err := openTreeTx(ctx, tx, "CAPTURE", "CAPTURE-1"); err != nil {
 			return err
 		}
-		return recordtest.WriteIssue(ctx, tx, records, record.Issue{Key: "CAPTURE-2", Tree: "CAPTURE-2", Project: "CAPTURE", Title: "root that never ran",
+		if err := recordtest.WriteIssue(ctx, tx, records, record.Issue{Key: "CAPTURE-2", Tree: "CAPTURE-2", Project: "CAPTURE", Title: "root that never ran",
 			Phase: phase.Admitted, Generation: 1, Status: "todo", DispatchStatus: "todo", Rank: "B", HandedOver: true,
-			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
+			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}); err != nil {
+			return err
+		}
+		return records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: "CAPTURE-2", Project: "CAPTURE", Eligible: record.Carry(true)})
 
 	})
 	if want := []string{"CAPTURE-1", "CAPTURE-2"}; !reflect.DeepEqual(waitingLine(t, pool), want) {
