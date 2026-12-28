@@ -51,6 +51,7 @@ func testCrossRankScalePlan(t *testing.T) {
 		       case when g % 10 = 0 then 'role:infra' end
 		from generate_series(1, $1::int) g
 		join unnest($3::text[]) with ordinality as p(key, n) on p.n = (g - 1) % $2 + 1`,
+		`insert into issue_resolved (issue_key, repo_too_deep) select key, false from issues`,
 	} {
 		args := []any{}
 		if strings.Contains(statement, "$1") {
