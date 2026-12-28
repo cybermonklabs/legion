@@ -115,7 +115,7 @@ func (r *edgeRules) dispatch() {
 	case !scope.direct || !scope.ownSubject():
 		r.refuse(withheldDispatchProjectUnread)
 	default:
-		if project := scope.agentSubjectProject(); project != "" {
+		if project, scoped := scope.agentSubjectProject(); scoped {
 			r.add(session.ExpiryAccessRule{Project: project, Reason: withheldDispatchProjectUnread})
 		}
 	}
@@ -143,7 +143,7 @@ func (r *edgeRules) subject() {
 			r.refuse(withheldProjectNotHeld)
 			return
 		}
-		if project := scope.agentSubjectProject(); project != "" {
+		if project, scoped := scope.agentSubjectProject(); scoped {
 			r.need(project)
 		}
 		r.ownSubject()

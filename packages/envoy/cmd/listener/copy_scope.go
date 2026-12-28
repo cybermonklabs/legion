@@ -104,13 +104,10 @@ func (s copyScope) ownSubject() bool {
 	return (s.session == s.reader && strings.HasPrefix(s.subject, contracts.AgentTopicPrefix)) || s.ownDispatchForm()
 }
 
-func (s copyScope) agentSubjectProject() string {
+func (s copyScope) agentSubjectProject() (project string, scoped bool) {
 	rest, agent := strings.CutPrefix(s.subject, contracts.AgentTopicPrefix)
-	project, _, scoped := strings.Cut(rest, ".")
-	if !agent || !scoped {
-		return ""
-	}
-	return project
+	project, _, scoped = strings.Cut(rest, ".")
+	return project, agent && scoped
 }
 
 func (s copyScope) ownTopicProject() (project string, own bool) {
