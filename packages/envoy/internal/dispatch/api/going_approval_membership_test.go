@@ -34,7 +34,7 @@ func newRenewableCommandWitness(t *testing.T) (commandWitness, *oidctest.Issuer)
 	key := documentSocketSigningKey(t)
 	issuer.Publish(key)
 	issuer.EnableCodeFlow(key, "dispatch-client", "dispatch-secret", commandApproverRedirect)
-	issuer.SignInAs(map[string]any{
+	issuer.SignInByDefault(map[string]any{
 		"sub": commandApproverSubject, "email": commandWitnessAlice, "email_verified": true, "hd": domain,
 	})
 	flow := oidc.NewCodeFlow(issuer.URL(), "dispatch-client", "dispatch-secret", domain, oidc.WithWaitArm(testwait.BoundArm(t)))
