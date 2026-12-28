@@ -10,12 +10,12 @@ diff --git a/tests/models/stall-notice-envoy/interest_clocks_checks.qnt b/tests/
      MAX_JUMP = 1, STOP_BOUND = 13,
    ) as M from "./interest_clocks"
    action init = M::init
-@@ -48,7 +48,7 @@
- module interest_clocks_after_tlc {
+@@ -73,7 +73,7 @@
+ module interest_clocks_after_stop_tlc {
    import interest_clocks(
      DESIGN = "after", LISTENERS = Set(1), LOFFSETS = Set(0), ROFFSETS = Set(66),
--    HOLD = true, SCAN_BOUNDED = true, MAX_NOW = 20, MAX_TOGGLES = 2, MAX_WEBHOOKS = 1, MAX_STOPS = 2,
-+    HOLD = true, SCAN_BOUNDED = false, MAX_NOW = 20, MAX_TOGGLES = 2, MAX_WEBHOOKS = 1, MAX_STOPS = 2,
+-    HOLD = true, SCAN_BOUNDED = true, MAX_NOW = 20, MAX_TOGGLES = 1, MAX_WEBHOOKS = 0, MAX_STOPS = 1,
++    HOLD = true, SCAN_BOUNDED = false, MAX_NOW = 20, MAX_TOGGLES = 1, MAX_WEBHOOKS = 0, MAX_STOPS = 1,
      MAX_JUMP = 1, STOP_BOUND = 13,
    ) as M from "./interest_clocks"
-   action init = M::init
+   action init = M::initWith(Map(1 -> 0), 66, Map(1 -> 0))

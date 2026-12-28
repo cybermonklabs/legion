@@ -143,6 +143,15 @@ module interest_clocks {
 
   pure def live(r: Reader, t: int): bool = r.changeAt != NONE and t - r.changeAt < STOP
 
+  /// The values time has made stale say nothing more, so the model forgets them (each comparison
+  /// against them gives the same answer as against NONE): an attributed change STOP or more ago, and
+  /// a captured lease of main already past.
+  pure def expire(r: Reader, n: int, t: int): Reader = {
+    ...r,
+    changeAt: if (r.changeAt != NONE and t - r.changeAt >= STOP) NONE else r.changeAt,
+    mainCaptured: if (r.mainCaptured <= n) NONE else r.mainCaptured,
+  }
+
   /// before: Record.interestLive at 986bf66a, the stored deadline plus the reader's grace.
   pure def interestLive(until: int, t: int): bool = until == UNSET or t < until + GRACE
 
@@ -199,7 +208,7 @@ module interest_clocks {
   /// A listener stops for good, abandoning a scan it is in.
   action stop(l: int): bool = all {
     not(lst.get(l).stopped), env.stops < MAX_STOPS,
-    lst' = lst.set(l, { ...lst.get(l), stopped: true, phase: "idle" }),
+    lst' = lst.set(l, { ...idleScan, stopped: true }),
     env' = { ...env, stops: env.stops + 1 },
     now' = now, rec' = rec, hb' = hb, rd' = rd, wh' = wh, g' = g,
   }
@@ -217,8 +226,13 @@ module interest_clocks {
       not(rec.get("C").inflight) or n - rec.get("C").claimAt <= ANSWER,
       now' = n,
       // after: the reader looks at the heartbeat on each pass.
-      rd' = if (DESIGN == "after") look(rd, hb, n + env.roff) else rd,
-      env' = env, rec' = rec, hb' = hb, lst' = lst, wh' = wh, g' = g,
+      rd' = if (DESIGN == "after") expire(look(rd, hb, n + env.roff), n, n + env.roff) else expire(rd, n, n + env.roff),
+      rec' = rec.keys().mapBy(x => {
+        val r = rec.get(x)
+        { ...r, ladder: if (r.ladder <= n + env.roff) NONE else r.ladder }
+      }),
+      g' = { ...g, mainUntil: g.mainUntil.keys().mapBy(x => if (g.mainUntil.get(x) <= n) NONE else g.mainUntil.get(x)) },
+      env' = env, hb' = hb, lst' = lst, wh' = wh,
     }
   }
 
@@ -372,7 +386,7 @@ module interest_clocks {
       rec' = if (DESIGN == "before" and t.kept and t.until != UNSET and not(interestLive(t.until, lt)))
           rec.set("T", noEntry) else rec,
       hb' = if (DESIGN == "after") hb + 1 else hb,
-      lst' = lst.set(l, { ...s, phase: "idle", next: if (now < s.start + SCAN) s.start + SCAN else now }),
+      lst' = lst.set(l, { ...idleScan, scanned: s.scanned, next: if (now < s.start + SCAN) s.start + SCAN else now }),
       g' = { ...g,
         lastDone: now,
         reachedC: g.reachedC or (env.session and s.posEpoch == env.epoch and s.wroteC),
@@ -383,8 +397,10 @@ module interest_clocks {
 
   // ----- webhooks (head push, close, base push), in listener 1 -----
 
+  /// A close writes interest and owes a read as a head push does, in both designs, so the model
+  /// takes the kind "head" for both.
   action whStart = {
-    nondet kind = Set("head", "close", "base").oneOf()
+    nondet kind = Set("head", "base").oneOf()
     val c = rec.get("C")
     all {
       wh.phase == "idle", env.webhooks < MAX_WEBHOOKS,
@@ -452,7 +468,7 @@ module interest_clocks {
     val t = now + env.roff
     all {
       c.inflight,
-      rec' = rec.set("C", { ...c, rev: bump(c), inflight: false, claimUntil: NONE,
+      rec' = rec.set("C", { ...c, rev: bump(c), inflight: false, claimUntil: NONE, claimAt: NONE, fresh: false,
         owed: if (c.fresh and final) false else c.owed,
         ladder: if (c.fresh and not(final)) t + LADDER else if (c.fresh) NONE else c.ladder }),
       now' = now, env' = env, hb' = hb, lst' = lst, rd' = rd, wh' = wh, g' = g,
@@ -485,7 +501,7 @@ module interest_clocks {
           until: if (DESIGN == "before") (if (base.until == UNSET or base.until < rd.captured) rd.captured else base.until)
                  else base.until })
         .set("T", if (tr.kept) { ...tr, rev: bump(tr), resolved: true } else tr),
-      rd' = { ...rd, resolving: false },
+      rd' = { ...rd, resolving: false, captured: UNSET, mainCaptured: NONE },
       g' = { ...g,
         mainUntil: g.mainUntil.set("C",
           if (g.mainUntil.get("C") < rd.mainCaptured) rd.mainCaptured else g.mainUntil.get("C")),

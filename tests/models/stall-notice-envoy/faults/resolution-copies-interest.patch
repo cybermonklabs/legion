@@ -1,12 +1,12 @@
 diff --git a/tests/models/stall-notice-envoy/interest_clocks.qnt b/tests/models/stall-notice-envoy/interest_clocks.qnt
 --- a/tests/models/stall-notice-envoy/interest_clocks.qnt
 +++ b/tests/models/stall-notice-envoy/interest_clocks.qnt
-@@ -483,7 +483,7 @@
+@@ -499,7 +499,7 @@
        rec' = rec
          .set("C", { ...owe(base), rev: bump(base),
            until: if (DESIGN == "before") (if (base.until == UNSET or base.until < rd.captured) rd.captured else base.until)
 -                 else base.until })
 +                 else base.until, interest: if (DESIGN == "after") "subscribed" else base.interest })
          .set("T", if (tr.kept) { ...tr, rev: bump(tr), resolved: true } else tr),
-       rd' = { ...rd, resolving: false },
+       rd' = { ...rd, resolving: false, captured: UNSET, mainCaptured: NONE },
        g' = { ...g,

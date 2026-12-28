@@ -279,6 +279,37 @@ The projection reuses A for the two completed earlier chunks and B for the final
 not combine claim-clock interleavings with delivery scenarios. `TestMergeStateClaimClockAgreesWithTheModel`
 replays its seven states against the production scheduler with eleven distinct pull requests.
 
+## Interest writers and clocks
+
+`interest_clocks.qnt` checks who writes a record's read interest and on whose clock Dispatch judges a read due.
+It holds one topic record and one canonical record, every writer of interest, and a clock for each process: real time plus a fixed offset for each listener and for Dispatch.
+Time moves in five-second steps.
+A ghost of main 15f332bf runs on the same schedule with one clock: a 90-second lease that each scan check with a session renews, that each webhook sets or ends, and that topic resolution copies.
+
+`DESIGN = "before"` is #14785 at 986bf66a: a deadline the scan renews at half life and departs, the head, close and base-push webhooks set, and topic resolution copies, judged with a one-minute grace and a claim-time clamp.
+`DESIGN = "after"` is the design that replaces it.
+Only the scan writes interest, `subscribed` or `ended`, from the sessions it reads at each record's write, and only on change.
+Webhooks and Dispatch's reader owe reads and write no interest; a webhook that finds no session holds its read until the next scan.
+Each scan ends with one heartbeat write.
+Dispatch judges the listeners stopped once 65 seconds of its own clock have passed since its last look before the heartbeat revision changed.
+
+| Property | Holds when | The design before |
+| --- | --- | --- |
+| `departureEndsReads` | After a scan's check of a record finds no session, no GitHub call for that record starts until a session joins. | Fails: the red team's counterexamples 1 to 3 (D1, D2). |
+| `claimsStopAfterTheListeners` | No GitHub call starts the stated bound or later after the listeners' last completed scan: 11 minutes before, 65 seconds after. | Fails: counterexample 4 (D3). |
+| `subscribedReadsStayDue` | While a listener scans on time, an owed read of a record a completed scan checked with its session is due. | Fails: counterexample 5 (D4), in `stall-notice-envoy-interest-before-grace`. |
+| `callsWithinMainInterest` | Each GitHub call starts while main's interest on the same schedule allows it. | Fails: counterexample 4 and the departure races. |
+
+`interest_clocks_before_test.qnt` replays each counterexample of the red-team report as a named run that ends with the property false.
+`interest_clocks_after_test.qnt` runs the same schedules on the design after, each ending with every property true.
+The manifest checks the design after in two entries, each with the simulator over two listeners for 120 seconds.
+`stall-notice-envoy-interest` has TLC enumerate one listener that never stops, sessions that join, leave and join again, one webhook and topic resolution, for 80 seconds, and catch three planted faults of the departure.
+`stall-notice-envoy-interest-stop` has TLC enumerate one listener that may stop and one session that stays, for 100 seconds, and catch four planted faults of the stopped-listener bound.
+Each TLC instance starts the listener's first scan at time 0, since a later first scan only shifts a trace in time.
+It checks the design before as `stall-notice-envoy-interest-before` and `stall-notice-envoy-interest-before-grace`, whose properties the simulator must find violated.
+
+The model takes a scan's sessions read and its record write as one step, for the design after and for main alike.
+
 ## Model and replay
 
 `stall_notice_envoy.qnt` models owed reads, in-flight answers, confirmation, per-session inboxes,

@@ -103,9 +103,10 @@ with_tools_test(
     ],
 )
 
-# The read interest's writers and clocks: the round-D design (stall-notice-envoy-interest) and
-# the design at #14785's 986bf66a it replaces (stall-notice-envoy-interest-before and its grace
-# boundary, stall-notice-envoy-interest-before-grace).
+# The read interest's writers and clocks: the round-D design (stall-notice-envoy-interest, and
+# stall-notice-envoy-interest-stop for a listener that stops) and the design at #14785's 986bf66a
+# it replaces (stall-notice-envoy-interest-before and its grace boundary,
+# stall-notice-envoy-interest-before-grace).
 # keep
 [
     with_tools_test(
@@ -142,6 +143,7 @@ with_tools_test(
         "stall-notice-envoy-interest",
         "stall-notice-envoy-interest-before",
         "stall-notice-envoy-interest-before-grace",
+        "stall-notice-envoy-interest-stop",
     ]
 ]
 

@@ -705,7 +705,7 @@
     {
       "id": "stall-notice-envoy-interest",
       "kind": "quint",
-      "protocol": "The merge-state read interest of the round-D design: only the listener's scan writes a record's interest (subscribed or ended), and only on change; webhooks and Dispatch's reader owe reads and write none; each scan ends with one heartbeat write, and Dispatch judges the listeners stopped after 65 seconds of its own clock with no heartbeat change. Every process has its own clock.",
+      "protocol": "The merge-state read interest of the round-D design: only the listener's scan writes a record's interest (subscribed or ended), and only on change; webhooks and Dispatch's reader owe reads and write none; each scan ends with one heartbeat write, and Dispatch judges the listeners stopped after 65 seconds of its own clock with no heartbeat change. Every process has its own clock. TLC checks departures, webhooks and topic resolution with no listener stop; stall-notice-envoy-interest-stop checks a listener that stops.",
       "owner": "INFRA-3663",
       "dir": "tests/models/stall-notice-envoy",
       "code": [
@@ -725,29 +725,13 @@
         { "name": "callsWithinMainInterest", "kind": "hold" },
         { "name": "readWhileSubscribed", "kind": "witness" },
         { "name": "departureObserved", "kind": "witness" },
-        { "name": "heldWebhookRead", "kind": "witness" },
-        { "name": "stoppedListenersRefused", "kind": "witness" }
+        { "name": "heldWebhookRead", "kind": "witness" }
       ],
       "faults": [
         {
           "name": "webhook-without-hold",
           "patch": "tests/models/stall-notice-envoy/faults/webhook-without-hold.patch",
           "violates": "callsWithinMainInterest"
-        },
-        {
-          "name": "unbounded-scan",
-          "patch": "tests/models/stall-notice-envoy/faults/unbounded-scan.patch",
-          "violates": "callsWithinMainInterest"
-        },
-        {
-          "name": "change-dated-at-the-look",
-          "patch": "tests/models/stall-notice-envoy/faults/change-dated-at-the-look.patch",
-          "violates": "claimsStopAfterTheListeners"
-        },
-        {
-          "name": "stop-bound-past-the-lease",
-          "patch": "tests/models/stall-notice-envoy/faults/stop-bound-past-the-lease.patch",
-          "violates": "claimsStopAfterTheListeners"
         },
         {
           "name": "resolution-copies-interest",
@@ -758,11 +742,6 @@
           "name": "webhook-writes-interest",
           "patch": "tests/models/stall-notice-envoy/faults/webhook-writes-interest.patch",
           "violates": "departureEndsReads"
-        },
-        {
-          "name": "stop-bound-inside-the-scan-gap",
-          "patch": "tests/models/stall-notice-envoy/faults/stop-bound-inside-the-scan-gap.patch",
-          "violates": "subscribedReadsStayDue"
         }
       ],
       "depths": {
@@ -791,6 +770,90 @@
           "exhaustive": {
             "workers": 4,
             "heap": "12G",
+            "module": "interest_clocks_after_tlc",
+            "timeout": "8m",
+            "timeouts": {
+              "fault": "4m",
+              "transpile": "2m"
+            }
+          }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "stall-notice-envoy-interest-stop",
+      "kind": "quint",
+      "protocol": "The merge-state read interest of the round-D design when a listener stops: Dispatch judges the listeners stopped after 65 seconds of its own clock with no heartbeat change, so its GitHub calls stop within 65 seconds of the last completed scan, an on-time listener never looks stopped, and every call stays inside main's 90-second lease. TLC checks one listener that may stop, one session that stays, the reader's claims and topic resolution; stall-notice-envoy-interest checks departures and webhooks.",
+      "owner": "INFRA-3663",
+      "dir": "tests/models/stall-notice-envoy",
+      "code": [
+        "packages/envoy/internal/mergestate",
+        "packages/envoy/cmd/listener/merge_state.go",
+        "packages/envoy/cmd/dispatch/merge_state.go"
+      ],
+      "quint": {
+        "main": "interest_clocks_checks.qnt",
+        "module": "interest_clocks_after",
+        "tests": []
+      },
+      "properties": [
+        { "name": "departureEndsReads", "kind": "hold" },
+        { "name": "claimsStopAfterTheListeners", "kind": "hold" },
+        { "name": "subscribedReadsStayDue", "kind": "hold" },
+        { "name": "callsWithinMainInterest", "kind": "hold" },
+        { "name": "readWhileSubscribed", "kind": "witness" },
+        { "name": "stoppedListenersRefused", "kind": "witness" }
+      ],
+      "faults": [
+        {
+          "name": "unbounded-scan",
+          "patch": "tests/models/stall-notice-envoy/faults/unbounded-scan.patch",
+          "violates": "callsWithinMainInterest"
+        },
+        {
+          "name": "change-dated-at-the-look",
+          "patch": "tests/models/stall-notice-envoy/faults/change-dated-at-the-look.patch",
+          "violates": "claimsStopAfterTheListeners"
+        },
+        {
+          "name": "stop-bound-past-the-lease",
+          "patch": "tests/models/stall-notice-envoy/faults/stop-bound-past-the-lease.patch",
+          "violates": "claimsStopAfterTheListeners"
+        },
+        {
+          "name": "stop-bound-inside-the-scan-gap",
+          "patch": "tests/models/stall-notice-envoy/faults/stop-bound-inside-the-scan-gap.patch",
+          "violates": "subscribedReadsStayDue"
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "5m",
+          "simulate": {
+            "seed": "0x3663",
+            "samples": 2000,
+            "steps": 80
+          },
+          "exhaustive": {
+            "workers": 4,
+            "heap": "6G",
+            "module": "interest_clocks_after_stop_tlc",
+            "timeout": "3m",
+            "timeouts": {
+              "transpile": "2m"
+            }
+          }
+        },
+        "deep": {
+          "simulate": {
+            "samples": 100000,
+            "steps": 120
+          },
+          "exhaustive": {
+            "workers": 4,
+            "heap": "12G",
+            "module": "interest_clocks_after_stop_tlc",
             "timeout": "8m",
             "timeouts": {
               "fault": "4m",
@@ -817,9 +880,9 @@
         "tests": ["interest_clocks_before_test.qnt"]
       },
       "properties": [
-        { "name": "departureEndsReads", "kind": "hold", "stage": "simulate" },
-        { "name": "claimsStopAfterTheListeners", "kind": "hold", "stage": "simulate" },
-        { "name": "callsWithinMainInterest", "kind": "hold", "stage": "simulate" }
+        { "name": "departureEndsReads", "kind": "violate", "stage": "simulate" },
+        { "name": "claimsStopAfterTheListeners", "kind": "violate", "stage": "simulate" },
+        { "name": "callsWithinMainInterest", "kind": "violate", "stage": "simulate" }
       ],
       "faults": [],
       "depths": {
@@ -857,7 +920,7 @@
         "tests": []
       },
       "properties": [
-        { "name": "subscribedReadsStayDue", "kind": "hold", "stage": "simulate" }
+        { "name": "subscribedReadsStayDue", "kind": "violate", "stage": "simulate" }
       ],
       "faults": [],
       "depths": {

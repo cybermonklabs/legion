@@ -41,17 +41,21 @@ module interest_clocks_after {
   val stoppedListenersRefused = M::stoppedListenersRefused
 }
 
-/// The design after for TLC, which enumerates every interleaving of one listener, one reader clock
-/// (5 min 30 s ahead of real time; the design reads only differences of it) and 100 seconds. Two
-/// listeners are left to the simulator: each scan check reads the sessions at its write, so a second
-/// listener adds heartbeats and checks of the same kind, and its state doubles the state space.
+/// The design after for TLC, part one: departures. TLC enumerates every interleaving of one
+/// listener with sessions that join, leave and join again, one webhook, the reader's claims, answers
+/// and topic resolution, for 80 seconds from the listener's first scan, with the reader's clock 5 min
+/// 30 s ahead of real time (the design reads only differences of it) and no listener stop; part two
+/// (interest_clocks_after_stop_tlc) stops the listener. The first scan is at time 0, since a later
+/// first scan only shifts a trace in time. Two listeners are left to the simulator: each scan check
+/// reads the sessions at its write, so a second listener adds heartbeats and checks of the same
+/// kind, and its state multiplies the state space.
 module interest_clocks_after_tlc {
   import interest_clocks(
     DESIGN = "after", LISTENERS = Set(1), LOFFSETS = Set(0), ROFFSETS = Set(66),
-    HOLD = true, SCAN_BOUNDED = true, MAX_NOW = 20, MAX_TOGGLES = 2, MAX_WEBHOOKS = 1, MAX_STOPS = 2,
+    HOLD = true, SCAN_BOUNDED = true, MAX_NOW = 16, MAX_TOGGLES = 3, MAX_WEBHOOKS = 1, MAX_STOPS = 0,
     MAX_JUMP = 1, STOP_BOUND = 13,
   ) as M from "./interest_clocks"
-  action init = M::init
+  action init = M::initWith(Map(1 -> 0), 66, Map(1 -> 0))
   action step = M::step
   val departureEndsReads = M::departureEndsReads
   val claimsStopAfterTheListeners = M::claimsStopAfterTheListeners
@@ -60,6 +64,25 @@ module interest_clocks_after_tlc {
   val readWhileSubscribed = M::readWhileSubscribed
   val departureObserved = M::departureObserved
   val heldWebhookRead = M::heldWebhookRead
+}
+
+/// The design after for TLC, part two: a listener that stops. TLC enumerates every interleaving of
+/// one listener that may stop for good, one session that joins and stays, the reader's claims,
+/// answers and topic resolution, for 100 seconds from the listener's first scan, with the reader's
+/// clock 5 min 30 s ahead of real time. No webhook: part one checks them.
+module interest_clocks_after_stop_tlc {
+  import interest_clocks(
+    DESIGN = "after", LISTENERS = Set(1), LOFFSETS = Set(0), ROFFSETS = Set(66),
+    HOLD = true, SCAN_BOUNDED = true, MAX_NOW = 20, MAX_TOGGLES = 1, MAX_WEBHOOKS = 0, MAX_STOPS = 1,
+    MAX_JUMP = 1, STOP_BOUND = 13,
+  ) as M from "./interest_clocks"
+  action init = M::initWith(Map(1 -> 0), 66, Map(1 -> 0))
+  action step = M::step
+  val departureEndsReads = M::departureEndsReads
+  val claimsStopAfterTheListeners = M::claimsStopAfterTheListeners
+  val subscribedReadsStayDue = M::subscribedReadsStayDue
+  val callsWithinMainInterest = M::callsWithinMainInterest
+  val readWhileSubscribed = M::readWhileSubscribed
   val stoppedListenersRefused = M::stoppedListenersRefused
 }
 

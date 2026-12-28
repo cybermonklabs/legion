@@ -1025,6 +1025,7 @@
 //packages/envoy/internal/mergestate:formal_model_stall_notice_envoy_interest	medium	moderate	300
 //packages/envoy/internal/mergestate:formal_model_stall_notice_envoy_interest_before	medium	moderate	300
 //packages/envoy/internal/mergestate:formal_model_stall_notice_envoy_interest_before_grace	medium	moderate	300
+//packages/envoy/internal/mergestate:formal_model_stall_notice_envoy_interest_stop	medium	moderate	300
 //packages/envoy/internal/mergestate:formal_model_stall_notice_envoy_quint	medium	moderate	300
 //packages/envoy/internal/mergestate:mergestate_test	medium	moderate	-
 //packages/envoy/internal/oidc:oidc_test	small	short	60
