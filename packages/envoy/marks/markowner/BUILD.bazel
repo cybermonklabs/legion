@@ -21,6 +21,7 @@ go_test(
     srcs = ["loop_test.go"],
     deps = [
         ":markowner",
+        "//packages/envoy/internal/bus",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/marks",
         "//packages/envoy/marks/markstore",

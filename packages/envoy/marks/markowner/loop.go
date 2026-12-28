@@ -161,12 +161,13 @@ func (l *Loop) pass(ctx context.Context) error {
 	}
 	sessions, err := l.records.Sessions(ctx)
 	failures = append(failures, err)
+	unanswered := silence{}
 	for _, session := range sessions {
 		for _, kind := range agentKinds {
 			if kind == native.MarkKindMark && l.hasJustWritten(session) {
 				continue
 			}
-			failures = append(failures, l.alone(ctx, func() error { return l.looks(ctx, kind, session, nil) }))
+			failures = append(failures, l.looksUnlessSilent(ctx, unanswered, kind, session, nil))
 		}
 	}
 	return errors.Join(append(failures, l.keys.Restart(ctx))...)
@@ -248,10 +249,34 @@ func (l *Loop) looksAgain(ctx context.Context) error {
 	}
 	l.mu.Unlock()
 	var failures []error
+	unanswered := silence{}
 	for key, found := range due {
-		failures = append(failures, l.alone(ctx, func() error { return l.looks(ctx, key.Kind, key.Session, &found) }))
+		failures = append(failures, l.looksUnlessSilent(ctx, unanswered, key.Kind, key.Session, &found))
 	}
 	return errors.Join(failures...)
+}
+
+// silence counts, for each kind of key, the looks in a row that nobody answered.
+type silence map[string]int
+
+// looksUnlessSilent looks at a key, unless the last two looks at a key of this kind had no answer: each takes until its
+// deadline, and every other act waits for it. The next pass tries again.
+func (l *Loop) looksUnlessSilent(ctx context.Context, unanswered silence, kind, session string, before *marks.Found) error {
+	if unanswered[kind] >= 2 {
+		return nil
+	}
+	return l.alone(ctx, func() error {
+		look, err := l.keys.Look(ctx, kind, session)
+		if outage := (*markstore.Outage)(nil); errors.As(err, &outage) {
+			unanswered[kind]++
+		} else {
+			unanswered[kind] = 0
+		}
+		if err != nil {
+			return err
+		}
+		return l.judges(ctx, look, before)
+	})
 }
 
 func (l *Loop) looks(ctx context.Context, kind, session string, before *marks.Found) error {

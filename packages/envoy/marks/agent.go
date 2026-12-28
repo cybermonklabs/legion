@@ -74,8 +74,8 @@ func (s *AgentState) UnmarshalText(text []byte) error {
 
 // Agent is what an owner's record holds of one agent. MarkID is the id of its mark, and IsMarkOver says that
 // the owner has seen this mark ended. SuspendedAt is the time of its first mark in this suspend, which each later
-// one keeps. An agent that runs with a mark that is not over is owed its end. Mail and
-// Roles are the answers "nothing waits" to this mark that the owner has kept, and on which it froze the agent.
+// one keeps. An agent that runs with a mark that is not over is owed its end. Mail and Roles are the answers
+// "nothing waits" to this mark that the owner has kept, and on which it froze the agent.
 // The record can hold it as JSON: the zero Agent, of an agent that was never suspended, is {"state":"running"}.
 type Agent struct {
 	State       AgentState `json:"state"`

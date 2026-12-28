@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/marks"
 	"github.com/sjawhar/envoy/marks/markowner"
@@ -38,6 +39,7 @@ type hub struct {
 	news     map[string]chan markstore.Look
 	isDeaf   bool
 	isDown   bool
+	silent   func(native.MarkKeyName) bool
 	delay    time.Duration
 	restarts time.Duration
 	writes   []string
@@ -57,16 +59,20 @@ func (h *hub) Store(context.Context) (string, error) {
 }
 
 func (h *hub) Look(_ context.Context, kind, session string) (markstore.Look, error) {
+	key := keyOf(kind, session)
 	h.mu.Lock()
-	delay := h.delay
+	delay, isSilent := h.delay, h.silent != nil && h.silent(key)
 	h.mu.Unlock()
+	if isSilent {
+		time.Sleep(bus.RequestTimeout)
+		return markstore.Look{}, &markstore.Outage{Op: "look", Err: errDown}
+	}
 	time.Sleep(delay)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.isDown {
 		return markstore.Look{}, errDown
 	}
-	key := keyOf(kind, session)
 	found := h.values[key]
 	if next := h.next[key]; len(next) > 0 {
 		found, h.next[key] = next[0], next[1:]
@@ -167,6 +173,7 @@ func (r *record) Sessions(context.Context) (sessions []string, _ error) {
 			sessions = append(sessions, name)
 		}
 	}
+	slices.Sort(sessions)
 	return sessions, nil
 }
 
@@ -622,5 +629,63 @@ func TestAPassSaysWhatFailedInIt(t *testing.T) {
 		require.Equal(r, 2, r.passes)
 		require.ErrorIs(r, errors.Join(r.failures...), errDown)
 		require.Equal(r, marks.AgentSuspended, r.record.get().State, "a look that nobody answers says nothing")
+	})
+}
+
+// asleep gives the record count agents that sleep, named b0, b1 and so on, with their marks and answers.
+func (r *rig) asleep(count int) {
+	r.Helper()
+	r.freezes()
+	one := r.record.get()
+	r.hub.mu.Lock()
+	defer r.hub.mu.Unlock()
+	r.record.mu.Lock()
+	defer r.record.mu.Unlock()
+	for i := range count {
+		name := fmt.Sprintf("b%d", i)
+		r.record.agents[name] = one
+		for _, kind := range []string{native.MarkKindMark, native.MarkKindMail, native.MarkKindRoles} {
+			r.values[keyOf(kind, name)] = r.values[keyOf(kind, session)]
+		}
+	}
+}
+
+func TestAStoreThatIsSilentHoldsNoWakeBack(t *testing.T) {
+	begins(t, nil, func(r *rig) {
+		r.asleep(100)
+		r.hub.mu.Lock()
+		r.silent = func(key native.MarkKeyName) bool { return key.Kind == native.MarkKindRoles }
+		r.hub.mu.Unlock()
+		passes := r.passes
+		r.after(markowner.PassEvery)
+		waits, err := native.EncodeAnswer(native.Answer{ID: r.mark().ID, State: native.AnswerStateWaits, Since: time.Now()})
+		require.NoError(r, err)
+		for i := range 10 {
+			key := keyOf(native.MarkKindMail, fmt.Sprintf("b%d", i))
+			_, err := r.put(markstore.Look{Key: key, Found: r.values[key]}, waits, "mail")
+			require.NoError(r, err)
+		}
+		r.after(2*bus.RequestTimeout + time.Second)
+		r.record.mu.Lock()
+		for i := range 10 {
+			require.Equal(r, marks.AgentStarting, r.record.agents[fmt.Sprintf("b%d", i)].State)
+		}
+		r.record.mu.Unlock()
+		r.after(2 * markowner.PassEvery)
+		require.GreaterOrEqual(r, r.passes, passes+3)
+	})
+}
+
+func TestAKeyThatIsSilentHoldsNoOtherLookBack(t *testing.T) {
+	begins(t, nil, func(r *rig) {
+		r.asleep(3)
+		r.hub.mu.Lock()
+		r.silent = func(key native.MarkKeyName) bool { return key == keyOf(native.MarkKindRoles, session) }
+		delete(r.values, keyOf(native.MarkKindRoles, "b2"))
+		r.hub.mu.Unlock()
+		r.after(2 * markowner.PassEvery)
+		r.record.mu.Lock()
+		defer r.record.mu.Unlock()
+		require.Equal(r, marks.AgentStarting, r.record.agents["b2"].State)
 	})
 }
