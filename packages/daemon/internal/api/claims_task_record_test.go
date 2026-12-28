@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -79,6 +80,27 @@ func TestClaimTaskIsTheResumeTaskOfALevelPhaseWorkerWithNoTask(t *testing.T) {
 	if got := tester.task(t); got != (taskAnswer{}) {
 		t.Fatalf("the tester of an issue in reviewing was answered %+v, want no task", got)
 	}
+}
+
+// The same level tester with no import or task launch binding it is answered no resume task: the
+// completion route refuses its completion HANDOFF_NO_RUN and the owed route says it owes nothing,
+// so a resume task would ask for work no route takes (R34, spec.md:277). Its control is the test
+// above, whose tester the import binds. Its fault: claim_task.go's binding check taken out, under
+// which this tester is answered its phase's resume task.
+func TestClaimTaskIsNoResumeTaskForALevelPhaseWorkerNothingBinds(t *testing.T) {
+	t.Parallel()
+	h, _, _ := newEntryHarness(t)
+	seedIssueAt(t, h, "LEGION-208", phase.Testing)
+	seedEntry(t, h, "LEGION-208", claim.RoleTester, 1)
+	tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
+	takeTask(t, h, tester.token, "outbox:entry-1", "test LEGION-208", 1, 1)
+	tester.betweenTurns(t)
+	tester.owesNothing(t)
+
+	if got := tester.task(t); got != (taskAnswer{}) {
+		t.Fatalf("the level tester nothing binds was answered %+v, want no task", got)
+	}
+	refused(t, h.complete(completionOf(t, tester, "test", headSHA, 1)), http.StatusConflict, "HANDOFF_NO_RUN")
 }
 
 func ownerStepReasons(t *testing.T, h *harness) []string {

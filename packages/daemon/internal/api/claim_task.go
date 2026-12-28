@@ -236,6 +236,21 @@ func (s *server) claimTask(w http.ResponseWriter, r *http.Request) {
 		answer(taskRuleNoTask, run, "", ClaimTaskResponse{})
 		return
 	}
+	if !architect {
+		bound, err := s.phaseCompletionBound(r.Context(), c, position)
+		if err != nil {
+			if ended() {
+				return
+			}
+			s.logRequestFailure(r, err, "api: the binding of a claim could not be read for its task", "claim", req.ClaimToken)
+			s.refuse(w, r, http.StatusInternalServerError, "read the binding of the claim: "+err.Error())
+			return
+		}
+		if !bound {
+			answer(taskRuleNoTask, run, "", ClaimTaskResponse{})
+			return
+		}
+	}
 	var task, head string
 	rule := taskRuleResume
 	if architect {

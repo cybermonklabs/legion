@@ -101,6 +101,7 @@ func TestClaimTaskWritesOneEntryNamingEveryFieldForEachAnswer(t *testing.T) {
 		seedIssueAt(t, h, "LEGION-208", phase.Testing)
 		seedEntry(t, h, "LEGION-208", claim.RoleTester, 1)
 		tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
+		importBinds(t, h, "LEGION-208", tester)
 		takeTask(t, h, tester.token, "outbox:entry-1", "test LEGION-208", 1, 1)
 		tester.betweenTurns(t)
 		wantEntry(t, answeredOnce(t, tester), tester, "D4", "")
@@ -171,6 +172,7 @@ func TestClaimTaskEntryNamesTheHeadOfTheReportBefore(t *testing.T) {
 		reportedStep(t, h, key, claim.RoleImplementer, 1, implementedHead)
 		seedEntry(t, h, key, claim.RoleTester, 1)
 		tester := newLiveClaim(t, h, key, claim.RoleTester)
+		importBinds(t, h, key, tester)
 		takeTask(t, h, tester.token, "outbox:entry-1", "test "+key, 1, 1)
 		tester.betweenTurns(t)
 		if got := tester.task(t); !strings.Contains(got.Task, " Handoff commit: "+implementedHead+".") {
