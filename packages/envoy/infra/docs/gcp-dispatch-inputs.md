@@ -569,9 +569,19 @@ runs two by default, since with one pod every node drain,
 upgrade or scale-down that moves it takes Dispatch off the tailnet until its replacement is ready.
 Raise `replicas` above 1 only on an envoy image that meets "Running more than one process" in
 `docs/site/src/content/docs/dispatch/server/processes.md` (below). Raise `listenerReplicas` above 1 only on an envoy
-image whose listener holds a delivery lease: there a standby pod is ready and serves `/v1` and the
-webhooks while only the lease holder delivers, a stopping holder hands the lease over in about a
-second, and a killed holder's lease is taken over in about six.
+image whose listener does all of this:
+
+- It holds a delivery lease. A standby pod is then ready and serves `/v1` and the webhooks while
+  only the lease holder delivers, a stopping holder hands the lease over in about a second, and a
+  killed holder's lease is taken over in about six.
+- Its session relays and its consumer deletes end with the pod's delivery term
+  (cybermonklabs/legion#6206).
+- Its relay restart keeps the session's consumer (cybermonklabs/legion#14818), and a restart that
+  still deletes the consumer stores the session's floor first.
+
+This repository's listener does the first alone, so keep one replica per machine id. A pod that
+stops while it restarts a relay can leave that session without messages until its next registration
+(`packages/envoy/cmd/listener/README.md`, "Two builds of the listener").
 
 `preStopSeconds` and `terminationGracePeriodSeconds`, 5 and 35 by default, are the app pod's pre-stop wait and its termination grace period ([The pods](gcp-dispatch-operations.md#the-pods)).
 A load balancer that takes longer than 5 seconds to stop sending requests to a stopping pod needs a longer wait, and a grace period raised with it.
@@ -665,15 +675,15 @@ have them dial themselves. Point it at the hub's own Service, such as
 `natsInCluster`: with no proxy the pods resolve the URL with their cluster's own DNS, which answers
 no tailnet name unless the cluster forwards it to Tailscale's. The hub must also admit the
 namespace the pods run in to its client port before that apply (for `gcp:ClusteredNatsHub`, list
-it in `clientNamespaces`): otherwise `envoy-listener` exits on its failed first connect and its
-rollout stalls, while `envoy-dispatch` goes ready and serves without the bus. Unset, the SOCKS5
+it in `clientNamespaces`): otherwise `envoy-listener`
+stalls, while `envoy-dispatch` goes ready and serves without the bus. Unset, the SOCKS5
 path renders exactly as it always did, for a deployment whose NATS hub is outside this cluster.
 
 `natsReplicas` renders `ENVOY_NATS_REPLICAS` on both the app's `envoy-dispatch` and the listener's `envoy-listener`.
 It is the number of copies JetStream keeps of the listener's streams and buckets and of Dispatch's webhook redelivery bucket.
 It is not `replicas`, the app Deployment's pod count: more than one copy needs a clustered NATS hub.
 Set no more copies than the hub has servers (`gcp:ClusteredNatsHub` runs three).
-JetStream refuses a stream with more copies than that, so `envoy-listener` exits at start, naming `ENVOY_NATS_REPLICAS`, rather than keeping fewer.
+JetStream refuses a stream with more copies than that.
 
 `streamMaxBytes` renders `ENVOY_STREAM_MAX_BYTES` on the dispatch-listener alone because Dispatch's server no longer owns the notification stream.
 The listener never lowers a deployed limit, so listeners with different limits leave the largest.

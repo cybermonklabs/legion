@@ -1227,6 +1227,10 @@
                             }
                           },
                           {
+                            "name": "ENVOY_NO_SESSION_CONSUMER_GRANT",
+                            "value": "true"
+                          },
+                          {
                             "name": "ENVOY_OIDC_ISSUER",
                             "value": "https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/example-dispatch"
                           },
@@ -4835,6 +4839,10 @@
                             }
                           },
                           {
+                            "name": "ENVOY_NO_SESSION_CONSUMER_GRANT",
+                            "value": "true"
+                          },
+                          {
                             "name": "ENVOY_OIDC_ISSUER",
                             "value": "https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/example-dispatch"
                           },
@@ -7861,17 +7869,13 @@
                           "exec": {
                             "command": [
                               "curl",
-                              "-sS",
-                              "-o",
-                              "/dev/null",
-                              "--max-time",
-                              "8",
-                              "http://127.0.0.1:9020/livez"
+                              "-fsS",
+                              "http://127.0.0.1:9020/healthz"
                             ]
                           },
-                          "failureThreshold": 3,
-                          "periodSeconds": 10,
-                          "timeoutSeconds": 9
+                          "failureThreshold": 2,
+                          "periodSeconds": 5,
+                          "timeoutSeconds": 6
                         },
                         "resources": {
                           "limits": {
@@ -7894,14 +7898,18 @@
                         "startupProbe": {
                           "exec": {
                             "command": [
-                              "/bin/sh",
-                              "-c",
-                              "curl -fsS --max-time 5 http://127.0.0.1:9020/metrics | grep -q '^envoy_active_interests '"
+                              "curl",
+                              "-sS",
+                              "-o",
+                              "/dev/null",
+                              "--max-time",
+                              "8",
+                              "http://127.0.0.1:9020/livez"
                             ]
                           },
-                          "failureThreshold": 60,
-                          "periodSeconds": 10,
-                          "timeoutSeconds": 6
+                          "failureThreshold": 24,
+                          "periodSeconds": 5,
+                          "timeoutSeconds": 9
                         },
                         "volumeMounts": [
                           {
@@ -10273,17 +10281,13 @@
                           "exec": {
                             "command": [
                               "curl",
-                              "-sS",
-                              "-o",
-                              "/dev/null",
-                              "--max-time",
-                              "8",
-                              "http://127.0.0.1:9020/livez"
+                              "-fsS",
+                              "http://127.0.0.1:9020/healthz"
                             ]
                           },
-                          "failureThreshold": 3,
-                          "periodSeconds": 10,
-                          "timeoutSeconds": 9
+                          "failureThreshold": 2,
+                          "periodSeconds": 5,
+                          "timeoutSeconds": 6
                         },
                         "resources": {
                           "limits": {
@@ -10306,14 +10310,18 @@
                         "startupProbe": {
                           "exec": {
                             "command": [
-                              "/bin/sh",
-                              "-c",
-                              "curl -fsS --max-time 5 http://127.0.0.1:9020/metrics | grep -q '^envoy_active_interests '"
+                              "curl",
+                              "-sS",
+                              "-o",
+                              "/dev/null",
+                              "--max-time",
+                              "8",
+                              "http://127.0.0.1:9020/livez"
                             ]
                           },
-                          "failureThreshold": 60,
-                          "periodSeconds": 10,
-                          "timeoutSeconds": 6
+                          "failureThreshold": 24,
+                          "periodSeconds": 5,
+                          "timeoutSeconds": 9
                         },
                         "volumeMounts": [
                           {
@@ -13014,6 +13022,10 @@
                                 "name": "example-dispatch-listener"
                               }
                             }
+                          },
+                          {
+                            "name": "ENVOY_NO_SESSION_CONSUMER_GRANT",
+                            "value": "true"
                           },
                           {
                             "name": "ENVOY_OIDC_ISSUER",
