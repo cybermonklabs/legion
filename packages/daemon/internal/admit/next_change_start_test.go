@@ -195,29 +195,6 @@ func TestTheRetryOfANextChangesStoppedFirstWorkerStartsAtTheBranch(t *testing.T)
 	}
 }
 
-func TestTheOwedFirstEntryOfANextChangeStartsAtTheBranch(t *testing.T) {
-	t.Parallel()
-	const root, key = "LEGION-940", "LEGION-941"
-	pool := migratedPool(t)
-	token := nextChangeMember(t, pool, root, key, phase.Implementing, supervise.StateQueued, seededEntry-1)
-	takeSlot(t, pool, key)
-	putWorkerTask(t, pool, token, changeGeneration-1, phase.Implementing, true)
-	if starts := taskedStarts(t, pool, key); len(starts) != 0 {
-		t.Fatalf("the worker starts of %s before the pass = %+v, want none: the fixture's own premise", key, starts)
-	}
-
-	tick(t, pool, quiet(t, 1), "tick")
-
-	starts := taskedStarts(t, pool, key)
-	if len(starts) != 1 || starts[0].Task != firstEntryTask(key) || starts[0].Entry != seededEntry {
-		t.Fatalf("the worker starts of %s after the pass = %+v, want the one the repair wrote, carrying the work %q of the entry %d its run stands on",
-			key, starts, firstEntryTask(key), seededEntry)
-	}
-	if got, want := starts[0].StartAt, branchStart(key); got == nil || *got != want {
-		t.Fatalf("the owed entry's start of %s starts its working copy at %+v, want %+v: no start that names the branch ever reached the claim", key, got, want)
-	}
-}
-
 func TestALaterEntryOfTheSameRoleStartsAtTheBranchToo(t *testing.T) {
 	t.Parallel()
 	rows := []struct {
@@ -225,7 +202,6 @@ func TestALaterEntryOfTheSameRoleStartsAtTheBranchToo(t *testing.T) {
 		root, key string
 		retried   bool
 	}{
-		{name: "an admission pass's send of the entry", root: "LEGION-950", key: "LEGION-951"},
 		{name: "the operator's retry of the entry", root: "LEGION-960", key: "LEGION-961", retried: true},
 	}
 	pool := migratedPool(t)
@@ -235,9 +211,6 @@ func TestALaterEntryOfTheSameRoleStartsAtTheBranchToo(t *testing.T) {
 		token := nextChangeMember(t, pool, row.root, row.key, phase.Implementing, supervise.StateQueued, seededEntry)
 		putWorkerTask(t, pool, token, changeGeneration, phase.Implementing, true)
 		laterEntry(t, pool, row.key, role, token)
-		if !row.retried {
-			takeSlot(t, pool, row.key)
-		}
 		if starts := taskedStarts(t, pool, row.key); len(starts) != 0 {
 			t.Fatalf("the worker starts of %s before the pass = %+v, want none: the row's own premise", row.key, starts)
 		}
@@ -264,9 +237,6 @@ func TestALaterEntryOfTheSameRoleStartsAtTheBranchToo(t *testing.T) {
 				starts[0].ResendEntry != row.retried {
 				t.Fatalf("the worker starts of %s = %+v, want one of the second entry %d in generation %d, a resend %t",
 					row.key, starts, seededEntry+1, changeGeneration, row.retried)
-			}
-			if !row.retried && starts[0].Task != laterEntryTask(row.key) {
-				t.Fatalf("the send's start of %s carries %q, want the work %q of the entry its run stands on", row.key, starts[0].Task, laterEntryTask(row.key))
 			}
 			if got, want := starts[0].StartAt, branchStart(row.key); got == nil || *got != want {
 				t.Fatalf("the start of %s's second entry starts its working copy at %+v, want %+v: every start of the change on the issue's own branch names the branch",

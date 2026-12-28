@@ -30,6 +30,21 @@ func (carriedEverywhere) JoinedTree(context.Context, string, string, []workflows
 	return "", nil
 }
 
+// confirmAuthor confirms attempt's first launch as confirm does, and names worker as the launch's
+// agent. A native launch always names its agent: the daemon's taskAgentKey falls back to a key of
+// the task itself. IndependentOf credits a check of a producer's work only when the producer's
+// launch names an agent other than the check's, so a producer confirmed without one can never get
+// an independent pass.
+func (rig taskWorkflowRig) confirmAuthor(t *testing.T, attempt, team string, worker tourCaller) string {
+	t.Helper()
+	binding := uuid.NewString()
+	wantStatus(t, "confirm launch "+attempt+" as its author", rig.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1", rig.daemon, map[string]any{
+		"team_run": team, "session": worker.Token, "agent_key": worker.Token, "binding_id": binding,
+		"readiness_revision": rig.launchRevision(t, attempt),
+	}), http.StatusOK)
+	return binding
+}
+
 // TestTaskCarryRefusesADecidingReportThatChangedAfterTheDecision decides a joined delivery whose
 // review passed at the pull request's head, so the review's receipt decides the merge but is not
 // carried. Between the decision and its write, the review's pass changes at the same head: a
@@ -49,7 +64,7 @@ func TestTaskCarryRefusesADecidingReportThatChangedAfterTheDecision(t *testing.T
 			base := h.Origin.SHA("main")
 			joined := f.take(t, "join", f.team)
 			joiner := f.worker(t, "session-joiner")
-			joinReceipt := f.reportFor(t, joined, f.confirm(t, joined, f.team, joiner), joiner, report.Facts{
+			joinReceipt := f.reportFor(t, joined, f.confirmAuthor(t, joined, f.team, joiner), joiner, report.Facts{
 				Summary: "Joined work", Commit: lifecycleNextHead,
 				PullRequest: &report.ResultPullRequest{Repository: repo, Number: settlementPull},
 			})

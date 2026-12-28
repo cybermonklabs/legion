@@ -68,6 +68,9 @@ func guardRemovedTasks(ctx context.Context, tx pgx.Tx, issue string, previous, s
 	reasons map[string]string, verified map[string]workflowstore.TaskArchive,
 ) error {
 	if !previous.TaskForm() {
+		if len(verified) != 0 {
+			return errorf(apicode.PlanInput, "task archives require an existing plan of tasks")
+		}
 		return nil
 	}
 	kept := make(map[string]bool, len(selected.Tasks))
@@ -78,6 +81,11 @@ func guardRemovedTasks(ctx context.Context, tx pgx.Tx, issue string, previous, s
 	for _, task := range previous.Tasks {
 		if !kept[task.TaskKey()] {
 			removed[task.TaskKey()] = task.ID
+		}
+	}
+	for key := range verified {
+		if _, dropping := removed[key]; !dropping {
+			return errorf(apicode.PlanInput, "archive for %s does not name a task this plan removes", key)
 		}
 	}
 	if len(removed) == 0 {
@@ -96,30 +104,51 @@ func guardTaskArchives(ctx context.Context, tx pgx.Tx, issue string, removed, re
 		if !dropping || slot.Cancelled {
 			continue
 		}
-		var attempt *workflowstore.TaskAttempt
+		var reported *workflowstore.TaskAttempt
 		for i := len(workflow.Attempts) - 1; i >= 0; i-- {
 			a := &workflow.Attempts[i]
 			if a.TaskKey == slot.Key && workflowstore.PlanTask(a.Definition).ProducesWork() && a.Report != nil && a.Report.Commit != "" {
-				attempt = a
-				break
-			}
-		}
-		if attempt == nil || attempt.Delivered {
-			continue
-		}
-		if reasons[id] == "" {
-			return errorf(apicode.PlanInput, "task %s still holds unmerged work at %s and needs an explicit disposition: transfer it or cancel it with its verified remote archive", id, attempt.Report.Commit)
-		}
-		var repository string
-		for _, launch := range attempt.Launches {
-			if uint64(launch.Number) == attempt.Report.Launch && launch.Placement != nil {
-				repository = launch.Placement.Repository
+				reported = a
 				break
 			}
 		}
 		archive, ok := verified[slot.Key]
-		if !ok || !strings.EqualFold(archive.Repository, repository) || archive.Commit != attempt.Report.Commit {
-			return errorf(apicode.PlanInput, "task %s still holds unmerged work at %s and needs its verified remote archive", id, attempt.Report.Commit)
+		if reported != nil && !reported.Delivered {
+			if reasons[id] == "" {
+				return errorf(apicode.PlanInput, "task %s still holds unmerged work at %s and needs an explicit disposition: transfer it or cancel it with its verified remote archive", id, reported.Report.Commit)
+			}
+			var repository string
+			for _, launch := range reported.Launches {
+				if uint64(launch.Number) == reported.Report.Launch && launch.Placement != nil {
+					repository = launch.Placement.Repository
+					break
+				}
+			}
+			if !ok || !strings.EqualFold(archive.Repository, repository) || archive.Commit != reported.Report.Commit {
+				return errorf(apicode.PlanInput, "task %s still holds unmerged work at %s and needs its verified remote archive", id, reported.Report.Commit)
+			}
+		}
+		if !ok {
+			continue
+		}
+		// A prior report does not account for work a newer attempt has pushed.
+		var launch *workflowstore.AttemptLaunch
+		if producer := workflow.Attempt(slot.Attempt); producer != nil && producer.TaskKey == slot.Key &&
+			workflowstore.PlanTask(producer.Definition).ProducesWork() && producer.Report == nil {
+			launch = producer.LatestLaunch()
+		}
+		switch {
+		case launch != nil && launch.Session != "" && launch.Placement != nil:
+			if reasons[id] == "" {
+				return errorf(apicode.PlanInput, "task %s needs a cancellation disposition to record its verified remote archive", id)
+			}
+			if !strings.EqualFold(archive.Repository, launch.Placement.Repository) {
+				return errorf(apicode.PlanInput, "task %s's archive does not match the confirmed launch repository", id)
+			}
+		case reported == nil:
+			return errorf(apicode.PlanInput, "task %s has no confirmed producing launch for its archive", id)
+		case reported.Delivered:
+			continue
 		}
 		if _, err := tx.Exec(ctx, `update workflow_task_slots set archive = $3 where issue_key = $1 and task_key = $2`, issue, slot.Key, archive); err != nil {
 			return err

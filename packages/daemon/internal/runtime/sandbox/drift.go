@@ -269,12 +269,15 @@ func (r *Runtime) drift(ctx context.Context, name, podUID string, roles []claim.
 	var drifted runtime.DriftReasons
 	shape := r.storedShapeKey(u, pod)
 	annotations, _, _ := unstructured.NestedStringMap(u.Object, "spec", "podTemplate", "metadata", "annotations")
+	s, err := decodeSandbox(u)
+	if err != nil {
+		return nil, fmt.Errorf("sandbox runtime: pod drift %s: %w", of, err)
+	}
 	if annotations[podShapeAnnotation] != r.podShapes[shape] {
-		s, err := decodeSandbox(u)
-		if err != nil {
-			return nil, fmt.Errorf("sandbox runtime: pod drift %s: %w", of, err)
-		}
 		drifted = r.shapeDrift(s, shape)
+	}
+	if len(s.Spec.VolumeClaimTemplates) > 0 && !ownsKeptVolume(s) {
+		drifted = append(drifted, runtime.DriftReason{Kind: runtime.DriftSupersededDisk, Text: "the issue Sandbox still has the disk template of its previous release"})
 	}
 	built := builtRoles(pod.Spec)
 	lacking := lackedRoles(built, roles)

@@ -65,6 +65,10 @@ type Admission struct {
 	unsettled   PassReport
 	owedTimer   OwedPassTimer
 
+	answeredReadFailures map[string]int
+	answeredReadArmed    bool
+	answeredReadAfter    func(time.Duration, func())
+
 	waitsLogged map[string][]string
 	waitsPass   uint64
 
@@ -201,8 +205,7 @@ func (a *Admission) ReadTaskAdmission(ctx context.Context, keys []string) contex
 }
 
 func knownTaskAdmission(ctx context.Context, issue record.Issue) (taskAdmissionRead, bool) {
-	readings, _ := ctx.Value(taskAdmissionReadKey{}).(map[string]taskAdmissionRead)
-	read, found := readings[issue.Key]
+	read, found := taskAdmissionReadOf(ctx, issue.Key)
 	return read, found && (read.err != nil || read.revision >= issue.LastDispatchSeq)
 }
 
@@ -309,7 +312,7 @@ func New(store record.Store, engine *workflow.Engine, cap int, project string, l
 	}
 	return &Admission{store: store, engine: engine, cap: cap, project: project, log: log, now: time.Now,
 		pending: make(map[string]heldSummary), unclassifiedLogged: make(map[string]uint64),
-		waitsLogged: make(map[string][]string)}
+		waitsLogged: make(map[string][]string), answeredReadAfter: afterFunc}
 }
 
 func (a *Admission) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
@@ -2393,7 +2396,8 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				read, known := knownTaskAdmission(ctx, issue)
 				if !known {
 					if candidate.Kind == record.LineAnswered {
-						a.fact.owes = true
+						_, stale := taskAdmissionReadOf(ctx, issue.Key)
+						a.oweAnsweredRead(ctx, issue.Key, stale)
 						moves.pass(candidate, place, record.PassedHeldKey)
 						waits.stop(line[at : at+1])
 						continue
@@ -2407,6 +2411,9 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 					break
 				}
 				current := read.facts
+				if read.err == nil || dispatch.Missing(read.err) {
+					a.answeredReadServed(issue.Key)
+				}
 				switch {
 				case dispatch.NoRouteAtV2(read.err):
 					current.BlockedBy = blockers.LineWaitsOn(rows, candidate)
@@ -2416,7 +2423,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 					if !dispatch.Missing(read.err) {
 						a.log.Warn("could not read current admission", "issue", issue.Key, "error", read.err)
 						if candidate.Kind == record.LineAnswered {
-							a.fact.owes = true
+							a.oweAnsweredRead(ctx, issue.Key, true)
 						} else {
 							a.readTaskAfterCommit(ctx, issue.Key)
 						}

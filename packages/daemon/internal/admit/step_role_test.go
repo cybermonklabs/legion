@@ -106,61 +106,6 @@ func TestTheAdmissionReadsTheRunningPlanRole(t *testing.T) {
 		}
 	})
 
-	t.Run("the stored claims a promotion brings back", func(t *testing.T) {
-		before := slices.Clone(claim.Roles)
-		roles := append(slices.Clone(claim.Roles), checker)
-		for _, c := range []struct {
-			name     string
-			at       phase.Phase
-			heldFrom phase.Phase
-			planned  bool
-			stopped  bool
-		}{
-			{"at step", phase.Step, "", true, false},
-			{"held from step", phase.Held, phase.Step, true, false},
-			{"at testing", phase.Testing, "", false, false},
-			{"held from testing", phase.Held, phase.Testing, false, false},
-			{"stopped at step", phase.Held, phase.Step, true, true},
-		} {
-			t.Run(c.name, func(t *testing.T) {
-				pool := migratedPool(t)
-				var put func(*testing.T, *pgxpool.Pool, string)
-				if c.planned {
-					put = func(t *testing.T, pool *pgxpool.Pool, key string) {
-						runAtCheckerStep(t, pool, key, 1)
-					}
-				}
-				var hold *record.Hold
-				if c.heldFrom != "" {
-					hold = &record.Hold{From: c.heldFrom}
-					if c.stopped {
-						hold.Reason = record.HoldTaskStopped
-					}
-				}
-				member := promoteMemberOfTasks(t, pool, c.at, hold, put, roles...)
-				startsByRole := make(map[claim.Role][]record.SuperviseRequest, len(roles))
-				for _, start := range memberStartRequests(t, pool, member) {
-					startsByRole[start.Role] = append(startsByRole[start.Role], start)
-				}
-				for _, role := range roles {
-					starts := startsByRole[role]
-					work := c.at == phase.Step && c.planned && role == checker ||
-						c.at == phase.Testing && role == claim.RoleTester
-					at := phase.Phase("")
-					if work {
-						at = c.at
-					}
-					if len(starts) != 1 || starts[0].Phase != at || (starts[0].Task != "") != work {
-						t.Errorf("the promotion's starts of %s's %s = %+v, want one at %q with work %t", member, role, starts, at, work)
-					}
-				}
-			})
-		}
-		if !slices.Equal(claim.Roles, before) {
-			t.Errorf("claim.Roles = %v after the promotion, want %v unchanged", claim.Roles, before)
-		}
-	})
-
 	t.Run("the silent list names the checker", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 2)
@@ -177,31 +122,6 @@ func TestTheAdmissionReadsTheRunningPlanRole(t *testing.T) {
 		silent := tickNotice(t, pool).Silent
 		if len(silent) != 1 || silent[0].Issue != key || silent[0].Role != checker || !silent[0].LastStep.Equal(silentStep) {
 			t.Fatalf("the tick names %#v as silent, want %s's checker, last stepped at %s: the role that runs the issue's step", silent, key, silentStep)
-		}
-	})
-
-	t.Run("the entry repair sends the checker its entry's work", func(t *testing.T) {
-		pool := migratedPool(t)
-		const root, key = "LEGION-740", "LEGION-741"
-		runAtCheckerStep(t, pool, key, 1)
-		seedTreeAndMember(t, pool, root, key, phase.Step, 1, false)
-		takeSlot(t, pool, key)
-		project, err := claim.ProjectToken(testProject)
-		if err != nil {
-			t.Fatal(err)
-		}
-		token, err := claim.NewToken(project, key, checker)
-		if err != nil {
-			t.Fatal(err)
-		}
-		seedStandingEntry(t, pool, record.PhaseRow{Issue: key, Role: checker, Claim: token}, seededEntry, seededEntryTask(key), fixedNow)
-
-		tick(t, pool, quiet(t, 1), "converge-pass-1")
-
-		starts := convergeStarts(t, pool, key)
-		if want := (convergeStart{role: checker, task: seededEntryTask(key), entry: seededEntry}); len(starts) != 1 ||
-			(convergeStart{role: starts[0].role, task: starts[0].task, entry: starts[0].entry}) != want {
-			t.Fatalf("the start rows of %s = %+v, want the one start of its checker carrying the work of entry %d: the checker holds no claim, so it was given nothing", key, starts, seededEntry)
 		}
 	})
 

@@ -316,7 +316,7 @@ func (w *TaskWorkflow) reviewReadyForSuccessor(a *TaskAttempt) bool {
 		return launch.Placement.PullRequest == 0
 	}
 	for _, pull := range pulls {
-		if pull.GitHubReadiness == nil {
+		if pull.GitHubReadiness == nil || w.joinCarriesReview(a, pull) {
 			continue
 		}
 		if !w.pullHoldsReport(pull, a.Report) {
@@ -330,6 +330,37 @@ func (w *TaskWorkflow) reviewReadyForSuccessor(a *TaskAttempt) bool {
 		}
 	}
 	return true
+}
+
+// joinCarriesReview reports whether the review a made on pull reaches the merge through a joined
+// pull request instead of through pull. That is so when pull belongs only to joined inputs and
+// never merges itself (it has no MergeProducer), and the pull request of a separately merging task
+// that joins an input a attests holds a's report. The joined pull request's own readiness and
+// checks gate that merge, so a forward merge into pull, or its close before the joined merge, does
+// not hold a's successor.
+func (w *TaskWorkflow) joinCarriesReview(a *TaskAttempt, pull *TaskPull) bool {
+	if w.MergeProducer(pull.Repository, pull.Number) != nil {
+		return false
+	}
+	for i := range w.Attempts {
+		source := &w.Attempts[i]
+		joined := w.ReportedPull(source)
+		if joined == nil || joined == pull || w.MergeProducer(joined.Repository, joined.Number) != source ||
+			!w.pullHoldsReport(joined, a.Report) {
+			continue
+		}
+		contributors := w.MergeContributors(source)
+		for _, edge := range a.Inputs {
+			input := w.Attempt(edge.Attempt)
+			if !edge.Attests || input == nil || input.ID == source.ID {
+				continue
+			}
+			if joinedInput := contributors[input.TaskKey]; joinedInput != nil && joinedInput.ID == input.ID {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 type ReviewCheckReadiness = report.ReviewCheckReadiness

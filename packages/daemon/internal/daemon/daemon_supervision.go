@@ -251,6 +251,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		NoPluginInstall:     noPluginInstall(cfg),
 		ProjectReleaseHolds: p.release.held,
 		PaneDataDirs:        paneDataDirs(rt, cfg),
+		StopRow:             outboxStopRow(st),
 	}
 	recorder := registryRecorder(cfg, p, st, log)
 	restoreRegistry := func(ctx context.Context) {
@@ -264,6 +265,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	sup.deps.Registered = recorder.Registered
 	if pauses != nil {
 		sup.deps.Paused, sup.deps.PausedController = pauses.service.Paused, pauses.service.ControllerPaused
+		sup.deps.PauseLaunchOwed = pauses.launchOwed
 		pauses.supervisor = sup
 	}
 	stopping, beginStop := context.WithCancel(background)
@@ -474,4 +476,17 @@ func (s *supervision) start(starting context.Context, settle func() error) error
 		s.relaunchUnfinished(unfinished, deaths, reconciled)
 	}
 	return nil
+}
+
+// outboxStopRow reads, for a person's or the controller's stop, the last id the outbox's sequence handed out,
+// written or still in a transaction: a start row at or below it was queued before the stop and does not start
+// the stopped claim (supervise.Deps.StopRow, spec R36).
+func outboxStopRow(st *store.Store) func(context.Context) (int64, error) {
+	return func(ctx context.Context) (int64, error) {
+		return store.ReadOnly(ctx, st.Pool(), "read the outbox's last row id for a stop", func(ctx context.Context, tx pgx.Tx) (int64, error) {
+			var row int64
+			err := tx.QueryRow(ctx, `select coalesce(pg_sequence_last_value(pg_get_serial_sequence('outbox', 'id')::regclass), 0)`).Scan(&row)
+			return row, err
+		})
+	}
 }

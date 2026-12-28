@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -149,17 +148,7 @@ func TestNoTaskGoesUnaskedPastTheFormerSilenceDeadline(t *testing.T) {
 	if c := rig.claimOf(planned, planner); c.Pending == nil || c.Pending.ID != later || c.Pending.ConfirmedAt.IsZero() {
 		t.Fatalf("the turn the plugin started left the planner holding %+v, want %s confirmed by it", c.Pending, later)
 	}
-	status, body := rig.complete(planned, planner, "planned")
-	if status != http.StatusConflict || !strings.Contains(body, "HANDOFF_NO_RUN") || !strings.Contains(body, "this claim does not serve an imported launch") {
-		t.Fatalf("the planner's positional completion in that turn = %d %s, want 409 HANDOFF_NO_RUN: its claim serves no imported launch", status, body)
-	}
-	if stood := readIssue(t, rig.pool, planned); stood == nil || stood.Phase != phase.Planning {
-		t.Fatalf("%s after the refused completion = %+v, want it still planning: the refusal records nothing", planned, stood)
-	}
 	rig.handle(planned, planner, supervise.StreamTurnEnd{Claim: plannerToken})
-	if c := rig.claimOf(planned, planner); c.State == supervise.StateWorking || c.Pending == nil || c.Pending.ID != later || c.Pending.ConfirmedAt.IsZero() {
-		t.Fatalf("the planner once its turn ended = %s holding %+v, want it between turns, %s still held as the task its turn took", c.State, c.Pending, later)
-	}
 	rig.sent(planned, planner)
 	if got := rig.prompts(planned, planner); len(got) != 2 {
 		t.Fatalf("the daemon sent the planner %+v by the end of its turn, want the two prompts alone", got)

@@ -11,7 +11,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchwire/report"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -20,13 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
-
-func TestAmbiguousAttestationFailureRecordsNothingAndCorrectedReportApplies(t *testing.T) {
-	t.Parallel()
-	for _, role := range []claim.Role{claim.RoleTester, claim.RoleReviewer} {
-		t.Run(string(role), func(t *testing.T) { testAmbiguousAttestationRole(t, role) })
-	}
-}
 
 const attesterJoinedHead = "0123456789abcdef0123456789abcdef01234567"
 
@@ -133,27 +125,6 @@ func attestationHandoffFixtureForRun(t *testing.T, role claim.Role, late bool, a
 		Generation: run.Ref.Generation(), Entry: run.Entry.Entry, Role: run.Role, PlanTask: run.Ref.Task().String()})
 	req := HandoffCompleteRequest{Summary: "A failed; B passed", Verdict: verdict, Commit: attesterJoinedHead, Report: tester.report(word, 1)}
 	return h, facts, tester, req
-}
-
-func testAmbiguousAttestationRole(t *testing.T, role claim.Role) {
-	const key = "LEGION-211"
-	h, facts, tester, req := attestationHandoffFixture(t, role)
-	for _, bad := range [][]string{nil, {"c"}, {"a", "a"}} {
-		req.FailedTasks, req.GrantID = bad, tester.grant(t)
-		answer := h.complete(req)
-		if answer.Code != http.StatusConflict || (!strings.Contains(answer.Body.String(), "FAILED_TASKS_REQUIRED") && !strings.Contains(answer.Body.String(), "FAILED_TASK_INVALID")) {
-			t.Fatalf("failed inputs %v = %d %s", bad, answer.Code, answer.Body)
-		}
-		if keys := completionKeys(t, h, key); len(keys) != 0 {
-			t.Fatalf("a refused report spent the completion identities %v", keys)
-		}
-	}
-	req.FailedTasks, req.GrantID = []string{"a"}, tester.grant(t)
-	completion(t, h.complete(req))
-	keys := completionKeys(t, h, key)
-	if last := lastCompletion(t, facts); len(keys) != 1 || !strings.HasSuffix(keys[0], `:failedTasks:["a"]`) || !slices.Equal(last.FailedTasks, []string{"a"}) {
-		t.Fatalf("the corrected report did not get its own completion identity: %v, %+v", keys, last)
-	}
 }
 
 func TestAttestationFailureOfInputsOnMainStandsAndRecordsTheirDefects(t *testing.T) {

@@ -567,6 +567,7 @@ type SpawnSpec struct {
 	PrepareTaskPodStart      func(context.Context, Locator) error `json:"-"`
 	CheckProcessStart        func(context.Context) error          `json:"-"`
 	OrderProcessStart        OrderProcessStart                    `json:"-"`
+	WaitForPodRound          bool
 
 	TaskScope          bool
 	Claim              claim.Token

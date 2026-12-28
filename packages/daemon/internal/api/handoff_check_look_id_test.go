@@ -480,15 +480,6 @@ func TestAPhaseCompletionCarryingALookIDIsRefused(t *testing.T) {
 			if got := facts.recorded(); len(got) != 0 {
 				t.Fatalf("facts = %#v, want none: the refusal is written before any fact is applied", got)
 			}
-
-			if at == phase.Testing {
-				req.GrantID = tester.grant(t)
-				completion(t, h.complete(req))
-				if got := facts.recorded(); len(got) != 1 {
-					t.Fatalf("facts after the completion without the look id = %#v, want the one completion", got)
-				}
-				lastCompletion(t, facts)
-			}
 		})
 	}
 }

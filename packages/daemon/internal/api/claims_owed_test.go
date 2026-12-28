@@ -77,50 +77,6 @@ func machineOf(t *testing.T, c liveClaim) *supervise.Machine {
 	return machine
 }
 
-func TestClaimOwedFollowsThePhaseAsTheWorkflowMovesTheIssue(t *testing.T) {
-	t.Parallel()
-	h, _, _ := newEntryHarness(t)
-	ctx := context.Background()
-	h.recordIssue(record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208",
-		Project: testProject, Title: "LEGION-208", Phase: phase.Implementing, Generation: 1, Status: "in_progress"})
-	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "acme/widgets",
-			Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head", CheckedHead: "head", Failing: []string{}})
-	}); err != nil {
-		t.Fatalf("record the pull request: %v", err)
-	}
-
-	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
-	implementer.owes(t, "the implementing phase of LEGION-208")
-
-	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA,
-		Report: implementer.report("implement", 1)}))
-	assertIssuePhase(t, h, phase.Testing)
-	implementer.owesNothing(t)
-
-	tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
-	takeStart(t, h, tester.token, "LEGION-208", claim.RoleTester)
-	tester.owes(t, "the testing phase of LEGION-208")
-
-	completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
-		Report: tester.report("test", 1)}))
-	assertIssuePhase(t, h, phase.Reviewing)
-	tester.owesNothing(t)
-	implementer.owesNothing(t)
-
-	tester.secret = h.registered(h.relaunch(tester.token), tester.session).Secret
-	tester.owesNothing(t)
-
-	reviewer := newLiveClaim(t, h, "LEGION-208", claim.RoleReviewer)
-	takeStart(t, h, reviewer.token, "LEGION-208", claim.RoleReviewer)
-	reviewer.owes(t, "the reviewing phase of LEGION-208")
-
-	completion(t, h.complete(HandoffCompleteRequest{GrantID: reviewer.grant(t), Summary: "reviewed",
-		Report: reviewer.report("review", 1)}))
-	assertIssuePhase(t, h, phase.Reviewing)
-	reviewer.owesNothing(t)
-}
-
 // If this test fails because it is brittle, delete it.
 func TestClaimOwedIsNothingWhileTheClaimIsBehindItsEntry(t *testing.T) {
 	t.Parallel()

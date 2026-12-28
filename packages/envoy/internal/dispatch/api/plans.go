@@ -469,9 +469,9 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 		ProductionCheckRole: input.ProductionCheckRole,
 		CancelAll:           len(tasks) == 0 && len(reasons) != 0,
 	}, actor, time.Now())
-	var cancelledWorkers []taskNoticeMessage
+	var cancelledWorkers, obsoletePulls []taskNoticeMessage
 	if err == nil && len(reasons) != 0 && len(set) != 0 {
-		cancelledWorkers, err = readPlanCancellationNotices(ctx, tx, key, previous, reasons)
+		cancelledWorkers, obsoletePulls, err = readPlanCancellationNotices(ctx, tx, key, previous, reasons)
 	}
 	var selected *workflowstore.Plan
 	if err == nil && len(set) != 0 {
@@ -501,7 +501,7 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 			writeError(w, r, apicode.PlanInput, "task dispositions require a newly selected plan version")
 			return
 		}
-		s.commitPlanDisposition(w, r, tx, dispositionWrite, actor, set, record, selected, waiting, cancelledWorkers, eligibility)
+		s.commitPlanDisposition(w, r, tx, dispositionWrite, actor, set, record, selected, waiting, cancelledWorkers, obsoletePulls, eligibility)
 		return
 	}
 	if len(waiting) != 0 && selected != nil && selected.ID == written.ID {
@@ -551,7 +551,7 @@ func (s *server) answerPlanDispositionReplay(w http.ResponseWriter, r *http.Requ
 }
 
 func (s *server) commitPlanDisposition(w http.ResponseWriter, r *http.Request, tx pgx.Tx, sent *planDispositionWrite,
-	actor model.Actor, set []string, record model.PlanRecord, selected *workflowstore.Plan, waiting removedTaskWaits, cancelledWorkers []taskNoticeMessage,
+	actor model.Actor, set []string, record model.PlanRecord, selected *workflowstore.Plan, waiting removedTaskWaits, cancelledWorkers, obsoletePulls []taskNoticeMessage,
 	eligibility []model.Event,
 ) {
 	ctx, ledger := s.deps.Docs.Join(r.Context(), tx)
@@ -567,6 +567,11 @@ func (s *server) commitPlanDisposition(w http.ResponseWriter, r *http.Request, t
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	architectEvents, err := appendTaskNoticeMessages(ctx, tx, s.deps.Events, &sent.issue, event.ID, obsoletePulls)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	notices, err := s.queueRemovedPlanTaskNotices(ctx, tx, ledger, selected, waiting)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -574,7 +579,9 @@ func (s *server) commitPlanDisposition(w http.ResponseWriter, r *http.Request, t
 	}
 	var committed []model.Event
 	if err := ledger.CommitReading(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		committed = append(append([]model.Event{event}, workerEvents...), appendedEvents(notices...)...)
+		committed = append([]model.Event{event}, workerEvents...)
+		committed = append(committed, architectEvents...)
+		committed = append(committed, appendedEvents(notices...)...)
 		committed = append(committed, eligibility...)
 		ids := make([]int64, 0, len(committed))
 		for _, written := range committed {

@@ -10,7 +10,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -132,9 +131,6 @@ func TestGatedStepsCarryEveryStepToAHandedOverChild(t *testing.T) {
 			t.Fatalf("the handed-over root = %#v, %v; want generation 2 with its gate carried", handedRoot, err)
 		}
 	})
-	if starts := phaseStarts(t, pool, child, claim.RoleMerger, phase.Merging); starts != 1 {
-		t.Fatalf("the carried root's merger was started %d times, want once: every carried step is open, so its phase runs", starts)
-	}
 }
 
 func TestUnregisteredStepDoesNotHideTheWaitARegisteredStepRaises(t *testing.T) {

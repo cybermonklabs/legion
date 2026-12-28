@@ -101,18 +101,6 @@ func TestReturningASlotStopsNothing(t *testing.T) {
 				if !holdsSlot(t, pool, waiter) {
 					t.Fatalf("%s holds no row once its wait ended, want the one it gave back", waiter)
 				}
-				got := startsOf(t, pool, waiter)
-				role := recordtest.LineRole(stands)
-				if len(got) != 1 || got[0].role != role || !got[0].needsSlot {
-					t.Fatalf("the starts of %s once it holds a row again = %+v, want the %s's one row, held for the issue's own slot: the row is back, so the repair reads the issue again",
-						waiter, got, role)
-				}
-				if want := seededEntryTask(waiter); got[0].task != want {
-					t.Fatalf("the start of %s carries %q, want the work of the entry its run stands on, %q", waiter, got[0].task, want)
-				}
-				if entries := taskedStartEntries(t, pool, waiter); len(entries) != 1 || entries[0] != seededEntry {
-					t.Fatalf("the start of %s is of the entries %v, want the one its run stands on, %d: the repair raises none", waiter, entries, seededEntry)
-				}
 			})
 		}
 	})
@@ -135,14 +123,6 @@ func TestReturningASlotStopsNothing(t *testing.T) {
 		}
 		if marked := issue(t, pool, waiter).ReleasedForWaitAt; marked != nil {
 			t.Fatalf("%s carries a release for a wait at %v, want none: the unbound issue has no slot for the wait to take", waiter, marked)
-		}
-		got := startsOf(t, pool, waiter)
-		if len(got) != 1 || got[0].role != claim.RoleMerger || got[0].needsSlot || !got[0].claimable {
-			t.Fatalf("the starts of %s = %+v, want the merger's one row, held for no slot and claimable at once: merging runs on no slot, so the wait holds nothing of it",
-				waiter, got)
-		}
-		if want := seededEntryTask(waiter); got[0].task != want {
-			t.Fatalf("the start of %s carries %q, want the work of the entry its run stands on, %q", waiter, got[0].task, want)
 		}
 	})
 

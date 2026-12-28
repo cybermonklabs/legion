@@ -799,6 +799,8 @@ and asks. The daemon leaves the workflow when it receives the close from Dispatc
 At the close, Legion may open the [retro after a close](#the-retro-after-a-close).
 After a verified close, Legion retains failures that Dispatch records for the root's next admission.
 A retraction removes the failure from that admission.
+For a closed child, Legion tells only the architect of the parent that owns the remedy.
+The controller gets no copy and no alert.
 
 **New work on a closed issue.**
 A `todo` on a closed issue runs its tree again as a new generation, from its architect.

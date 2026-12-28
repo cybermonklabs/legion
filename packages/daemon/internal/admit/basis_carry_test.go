@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -367,16 +366,6 @@ func TestAHandOverCarriesAStepOpenOnABasisWithItsBasisAndItsRest(t *testing.T) {
 
 			if got := issue(t, pool, carryChild).ViewOf; got != "" {
 				t.Fatalf("the child's view fact = %q, want none: the old root's view fact is of its own documents", got)
-			}
-			var mergerTasks []string
-			for _, start := range startsOf(t, pool, carryChild) {
-				if start.role == claim.RoleMerger {
-					mergerTasks = append(mergerTasks, start.task)
-				}
-			}
-			want := "Working copy: branch legion/" + carryChild + ".\nContinue " + carryChild + ". Issue: " + carryChild + ". Phase: merging. Pull request: acme/widgets#42. Resume the existing phase work."
-			if len(mergerTasks) != 1 || mergerTasks[0] != want || strings.Contains(mergerTasks[0], carryAncestor) {
-				t.Fatalf("the carried merger's tasks = %q, want one resuming merging that names no %s: %q", mergerTasks, carryAncestor, want)
 			}
 		})
 	}

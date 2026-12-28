@@ -188,11 +188,11 @@ func TestTheOwningArchitectsBacklogThenRerunChildRestartsTheChild(t *testing.T) 
 		t.Fatalf("Dispatch writes = %#v, want %#v: the architect's own backlog is no write of the daemon", statuses.writes, want)
 	}
 	rerun := recordedChild(t, h, statusChild)
-	if rerun == nil || rerun.Phase != phase.Planning || rerun.Status != "in_progress" || rerun.LastDispatchSeq != 6 || rerun.Generation != 2 {
-		t.Fatalf("the child's record once rerun_child answered = %#v, want its next run (generation 2) planning, in_progress as planning's status, at its write's sequence 6", rerun)
+	if rerun == nil || rerun.Phase != phase.Admitted || rerun.Status != "todo" || rerun.LastDispatchSeq != 6 || rerun.Generation != 2 {
+		t.Fatalf("the child's record once rerun_child answered = %#v, want its next run (generation 2) admitted and todo until its task-admission read, at its write's sequence 6", rerun)
 	}
-	if got := superviseRows(t, h, "start", claim.RolePlanner); got != planners+1 {
-		t.Fatalf("planner start rows = %d, want the rerun to start the planner once more than the %d before it", got, planners)
+	if got := superviseRows(t, h, "start", claim.RolePlanner); got != planners {
+		t.Fatalf("planner start rows = %d, want the %d before the rerun: admission starts no positional planner", got, planners)
 	}
 
 	assertEchoChangesNothing(t, h, handlers, statusEcho(6, "todo"))

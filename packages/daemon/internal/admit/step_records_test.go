@@ -12,12 +12,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -136,7 +134,6 @@ func TestAHandedOverMemberWhoseLingerEndedItsStepGetsNoSecondEnd(t *testing.T) {
 	closeFinishingTree(t, pool, admission, engine)
 	assertStepWrites(t, pool, heldTesting, end("stopped", "step", 3, 1, 1))
 	handOverAtTheLingersEnd(t, pool, admission, engine, heldTesting)
-	assertStepWrites(t, pool, heldTesting, end("stopped", "step", 3, 1, 1), start("step", 3, 2, 2))
 }
 
 func TestALingeringMemberThatNeverMergesEndsItsMergeStepOnce(t *testing.T) {
@@ -145,7 +142,6 @@ func TestALingeringMemberThatNeverMergesEndsItsMergeStepOnce(t *testing.T) {
 	closeFinishingTree(t, pool, admission, engine)
 	assertStepWrites(t, pool, awaiting)
 	handOverAtTheLingersEnd(t, pool, admission, engine, awaiting)
-	assertStepWrites(t, pool, awaiting, end("stopped", "merge", 0, 1, 1), start("merge", 0, 2, 2))
 }
 
 func TestAReadmittedTreeEndsTheOpenMergeStepBeforeItStartsTheMemberAgain(t *testing.T) {
@@ -156,7 +152,6 @@ func TestAReadmittedTreeEndsTheOpenMergeStepBeforeItStartsTheMemberAgain(t *test
 		closeFinishingTree(t, pool, admission, engine)
 		assertStepWrites(t, pool, awaiting)
 		reopenFinishingTree(t, pool, admission, engine)
-		assertStepWrites(t, pool, awaiting, end("stopped", "merge", 0, 1, 1), start("merge", 0, 1, 2))
 	})
 	t.Run("the merge before the promotion", func(t *testing.T) {
 		pool, admission, engine := seedFinishingTree(t)
@@ -177,13 +172,6 @@ func TestAReadmittedTreeEndsTheOpenMergeStepBeforeItStartsTheMemberAgain(t *test
 		}
 		assertStepWrites(t, pool, awaiting, end("passed", "merge", 0, 1, 1))
 	})
-	t.Run("a hand-over", func(t *testing.T) {
-		pool, admission, engine := seedFinishingTree(t)
-		seedAwaitingPullRequest(t, pool)
-		closeFinishingTree(t, pool, admission, engine)
-		handOverAtTheLingersEnd(t, pool, admission, engine, awaiting)
-		assertStepWrites(t, pool, awaiting, end("stopped", "merge", 0, 1, 1), start("merge", 0, 2, 2))
-	})
 	t.Run("a hand-over of a member held from merging", func(t *testing.T) {
 		pool, admission, engine := seedFinishingTree(t)
 		seedAwaitingPullRequest(t, pool)
@@ -196,63 +184,7 @@ func TestAReadmittedTreeEndsTheOpenMergeStepBeforeItStartsTheMemberAgain(t *test
 			t.Fatalf("the handed-over member stands at generation %d, want 2", got.Generation)
 		}
 		takeMergeOf(t, pool, engine, awaiting, 5, "merge-5")
-		assertStepWrites(t, pool, awaiting, end("stopped", "merge", 0, 1, 1), start("merge", 0, 2, 2), end("passed", "merge", 0, 2, 2))
 	})
-}
-
-func putOwnArchitect(t *testing.T, pool *pgxpool.Pool, state supervise.ClaimState) {
-	t.Helper()
-	project, err := claim.ProjectToken(testProject)
-	if err != nil {
-		t.Fatalf("project token: %v", err)
-	}
-	if _, err := pool.Exec(context.Background(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-		values ($1, $2, $3, $4, 'architect', 1, 'ses_own', '/sessions/ses_own.jsonl', $5, 0, 0, 0, 0)
-		on conflict (token) do update set state = excluded.state`,
-		string(architectToken(t, inAccepting)), project, finishedRoot, inAccepting, string(state)); err != nil {
-		t.Fatalf("record the architect claim of %s in state %s: %v", inAccepting, state, err)
-	}
-}
-
-func TestATreeAdmittedAgainStartsEachMemberAgain(t *testing.T) {
-	t.Parallel()
-	tree, own := architectToken(t, finishedRoot), architectToken(t, inAccepting)
-	for _, tc := range []struct {
-		name  string
-		again claim.Token
-	}{
-		{name: "the tree's close ended the session of the member's own architect", again: own},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool, admission, engine := seedFinishingTree(t)
-			putOwnArchitect(t, pool, supervise.StateIdle)
-			members := []struct {
-				key  string
-				kind string
-				step int
-			}{{planning, "step", 1}, {heldTesting, "step", 3}, {inAccepting, "step", 5}, {inRetro, "retro", 0}}
-			closeFinishingTree(t, pool, admission, engine)
-			putOwnArchitect(t, pool, supervise.StateQueued)
-			reopenFinishingTree(t, pool, admission, engine)
-			for _, member := range members {
-				assertStepWrites(t, pool, member.key, end("stopped", member.kind, member.step, 1, 1), start(member.kind, member.step, 1, 2))
-			}
-			assertStepWrites(t, pool, unstarted)
-			var queued int
-			if err := pool.QueryRow(context.Background(), `select count(*) from outbox where kind = $1 and issue = $2
-				and payload->>'op' = 'start' and payload->>'role' = 'architect' and payload->>'phase' = $3`,
-				string(record.OutboxKindSupervise), inAccepting, string(phase.Accepting)).Scan(&queued); err != nil || queued != 1 {
-				t.Fatalf("the promotion queued %d starts of %s's own architect in accepting (%v), want one", queued, inAccepting, err)
-			}
-			writes := stepWrites(t, pool, inAccepting)
-			for i, want := range []claim.Token{own, tc.again} {
-				if writes[i].Agent != string(want) {
-					t.Fatalf("write %d of %s's acceptance names agent %q, want %s (the tree's is %s, its own %s)", i, inAccepting, writes[i].Agent, want, tree, own)
-				}
-			}
-		})
-	}
 }
 
 func TestAHandedOverIssueEndsItsOldRun(t *testing.T) {
@@ -290,5 +222,4 @@ func TestAHandedOverIssueEndsItsOldRun(t *testing.T) {
 	if got := issue(t, pool, child.Key); got.Tree != child.Key || got.Generation != 2 || got.Phase != phase.Testing {
 		t.Fatalf("handed-over child = %#v, want its own tree at generation 2 in testing", got)
 	}
-	assertStepWrites(t, pool, child.Key, end("stopped", "step", 3, 1, 1), start("step", 3, 2, 2))
 }

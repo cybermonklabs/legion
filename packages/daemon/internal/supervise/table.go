@@ -1920,6 +1920,11 @@ func noTurn(m *Machine, ctx context.Context, _ Event) error {
 
 func spawn(m *Machine, ctx context.Context, ev Event) error {
 	spawn, start := ev.(RequestSpawn), m.claim.Start
+	if !spawn.Exempt {
+		if err := m.stopHeldStart("spawn"); err != nil {
+			return err
+		}
+	}
 	if !spawn.Unfinished {
 		start = spawn.Start
 		if err := m.startHolds(ctx, start); err != nil {
@@ -1932,7 +1937,15 @@ func spawn(m *Machine, ctx context.Context, ev Event) error {
 		}
 	}
 	requested := exemptWake(ev) || !m.claim.ProjectReleased()
-	return m.revive(ctx, "spawn", exemptWake(ev), requested, spawn.Place, start, reviveSession{}, m.takingReadmission(spawn.Readmission))
+	admitted := m.takingReadmission(spawn.Readmission)
+	return m.revive(ctx, "spawn", exemptWake(ev), requested, spawn.Place, start, reviveSession{}, func() {
+		if spawn.Exempt {
+			m.claim.StoppedStartRow = 0
+		}
+		if admitted != nil {
+			admitted()
+		}
+	})
 }
 
 func register(m *Machine, ctx context.Context, ev Event) error {
@@ -2082,6 +2095,9 @@ func retry(m *Machine, ctx context.Context, ev Event) error {
 	var start StartWork
 	if r, ok := ev.(RequestRetry); ok {
 		start = r.Start
+		if err := m.stopHeldStart("retry"); err != nil {
+			return err
+		}
 	}
 	if err := m.startHolds(ctx, start); err != nil {
 		return err
@@ -2117,6 +2133,7 @@ func retry(m *Machine, ctx context.Context, ev Event) error {
 		switch ev := ev.(type) {
 		case RequestAskedRetry:
 			m.clearLaunchFailures()
+			m.claim.StoppedStartRow = 0
 		case RequestRetry:
 			m.takeReadmission(ev.Readmission)
 		}
@@ -2139,12 +2156,16 @@ func stop(m *Machine, ctx context.Context, ev Event) error {
 	if err := askedBy(m, "stop", by); err != nil {
 		return err
 	}
+	kind, err := m.askedStopKind(ctx, by)
+	if err != nil {
+		return err
+	}
 	if m.claim.ProjectReleased() {
 		m.log.Info("supervise: the project release's end already stopped the claim's session; the stop ends it as stopped and reaches no runtime",
 			"by", string(by))
-		return m.ended(ctx, stopEnd, stopMade)
+		return m.ended(ctx, kind, stopMade)
 	}
-	return m.end(ctx, stopEnd)
+	return m.end(ctx, kind)
 }
 
 func treeClose(m *Machine, ctx context.Context, ev Event) error {

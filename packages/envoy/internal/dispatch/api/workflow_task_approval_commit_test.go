@@ -111,6 +111,13 @@ func TestAnOrdinaryNewHeadSendsTheDeliveryBackAndItsChecksRunAgain(t *testing.T)
 			return merge
 		}},
 		{"case9_merge_of_main_that_changes_b_go", false, func(t *testing.T, r *approvalCommitRig) string {
+			// The reported commit already holds the rig's main, so main moves first: a merge must
+			// bring main's new commit in to be a merge of main (R27). A second parent that the
+			// branch already holds, beside an edit of its own, is an ordinary commit to the conflict
+			// worker (addsBaseAncestry), and its pass would rightly go stale.
+			main := r.h.Origin.Commit(t, r.worktree, r.base, "main moves before the merge", map[string]string{"main_moved.txt": "moved\n"})
+			r.h.Exec(`update merge_window_repositories set base_sha = $1 where repo = $2`, main, mergewindowtest.Repo)
+			r.base = main
 			tree := r.git(t, "merge-tree", "--write-tree", r.base, r.reported)
 			changed := r.tree(t, tree, "b.go", "package b\n\nconst Changed = true\n")
 			merge := r.git(t, "commit-tree", changed, "-p", r.reported, "-p", r.base, "-m", "Merge main, and change b.go")

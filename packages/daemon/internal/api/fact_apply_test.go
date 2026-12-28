@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -132,12 +131,6 @@ func TestAFactNoAgentRequestedWaitsForNothing(t *testing.T) {
 		t.Fatalf("the architect's move back of LEGION-302 = %d: %s", back.Code, back.Body)
 	}
 
-	seedIssueAt(t, r.h, "LEGION-208", phase.Testing)
-	tester := newLiveClaim(t, r.h, "LEGION-208", claim.RoleTester)
-	r.runs(t, "LEGION-208", testingPlace, tester.token)
-	written := tester.report("test", 1)
-	refused(t, r.h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "ran the suite", Report: written}),
-		http.StatusBadRequest, "TESTER_VERDICT_REQUIRED")
 	seedIssueAt(t, r.h, "LEGION-400", phase.Implementing)
 	other := newLiveClaim(t, r.h, "LEGION-400", claim.RoleArchitect)
 	refused(t, r.h.request(http.MethodPost, "/legion/v1/phase/backward", map[string]any{

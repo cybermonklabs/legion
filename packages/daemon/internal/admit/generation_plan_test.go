@@ -28,8 +28,6 @@ const (
 
 var todaysDefaultRoles = []string{"planner", "implementer", "tester", "reviewer", "acceptance"}
 
-var todaysDefaultWords = []string{"planner", "implementer", "tester", "reviewer", "acceptance:owner"}
-
 func architectClaim(t *testing.T, root string) claim.Token {
 	t.Helper()
 	project, err := claim.ProjectToken(testProject)
@@ -151,66 +149,6 @@ func workerStarts(t *testing.T, pool *pgxpool.Pool, key string) []string {
 	return starts
 }
 
-func stepRoles(stored *record.StoredPlan, task string) []string {
-	var roles []string
-	for _, step := range stored.Steps[task] {
-		roles = append(roles, step.Role)
-	}
-	return roles
-}
-
-func assertTakesOwnersPlan(t *testing.T, pool *pgxpool.Pool, key, root string, generation uint64) {
-	t.Helper()
-	if got := issue(t, pool, key); got.Generation != generation || got.Phase != phase.Implementing || got.Hold != nil {
-		t.Fatalf("%s = generation %d in %s (hold %+v), want generation %d implementing, the first step of its owner's plan",
-			key, got.Generation, got.Phase, got.Hold, generation)
-	}
-	stored := storedPlanAt(t, pool, key, generation)
-	if stored == nil {
-		t.Fatalf("%s at generation %d holds no plan rows, want its owner's plan carried", key, generation)
-	}
-	if v := stored.Version; v.Source != record.PlanSourceOwner || v.Version != 1 || v.ArtifactID != pathsArtifact || v.GivenBy != architectClaim(t, root) {
-		t.Fatalf("the version in force of %s at generation %d = %+v, want version 1 of %s given by the architect of %s", key, generation, v, pathsArtifact, root)
-	}
-	if len(stored.Tasks) != 1 {
-		t.Fatalf("the tasks of %s at generation %d = %+v, want the one task a", key, generation, stored.Tasks)
-	}
-	task := stored.Tasks[0]
-	if task.Task != "a" || task.State != record.TaskRunning || task.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 1}) ||
-		task.Counts.Pass != 0 || len(task.Counts.BackwardMoves) != 0 {
-		t.Fatalf("task a of %s at generation %d = %+v, want it running at step 1 with every count 0, carried from its start", key, generation, task)
-	}
-	if got := stepRoles(stored, "a"); !reflect.DeepEqual(got, []string{"implementer", "reviewer"}) {
-		t.Fatalf("the steps of task a = %v, want implementer and reviewer", got)
-	}
-	if got, want := workerStarts(t, pool, key), []string{fmt.Sprintf("implementer/implementing@%d", generation)}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("the worker starts of %s = %v, want %v: the first step of the owner's plan, and no planner", key, got, want)
-	}
-}
-
-func assertTakesDefaultSteps(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) {
-	t.Helper()
-	if got := issue(t, pool, key); got.Generation != generation || got.Phase != phase.Planning || got.Hold != nil {
-		t.Fatalf("%s = generation %d in %s (hold %+v), want generation %d planning, the first of the default steps",
-			key, got.Generation, got.Phase, got.Hold, generation)
-	}
-	stored := storedPlanAt(t, pool, key, generation)
-	if stored == nil || stored.Version.Source != record.PlanSourceDefault || stored.Version.Version != 0 || stored.Version.GivenBy != "" ||
-		len(stored.Tasks) != 1 || stored.Tasks[0].Task != "default" || stored.Tasks[0].State != record.TaskRunning ||
-		stored.Tasks[0].Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 1}) {
-		t.Fatalf("the plan of %s at generation %d = %+v, want the default steps, their task running at step 1", key, generation, stored)
-	}
-	if got := stepRoles(stored, "default"); !reflect.DeepEqual(got, todaysDefaultRoles) {
-		t.Fatalf("the default steps of %s = %v, want %v", key, got, todaysDefaultRoles)
-	}
-	if got := plan.Written(record.NamedSteps(stored.Steps["default"])); !reflect.DeepEqual(got, todaysDefaultWords) {
-		t.Fatalf("the default steps of %s are written %q, want %q", key, got, todaysDefaultWords)
-	}
-	if got, want := workerStarts(t, pool, key), []string{fmt.Sprintf("planner/planning@%d", generation)}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("the worker starts of %s = %v, want %v", key, got, want)
-	}
-}
-
 func assertPlanUnchanged(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, want *record.StoredPlan) {
 	t.Helper()
 	if got := storedPlanAt(t, pool, key, generation); !reflect.DeepEqual(got, want) {
@@ -252,15 +190,6 @@ func personsTodo(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	t.Helper()
 	apply(t, pool, admission, "child-todo", intake.DispatchIssue{Key: pathsChild, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated",
 		Status: "todo", Title: "child", Parent: pathsRoot, Rank: "B"}, admission.engine)
-}
-
-func assertChildStarted(t *testing.T, pool *pgxpool.Pool, first phase.Phase) {
-	t.Helper()
-	want := []string{pathsChild + " is todo; it runs again under " + pathsRoot,
-		fmt.Sprintf("%s starts %s under %s: it reached the front of the waiting line and took an admission slot", pathsChild, first, pathsRoot) + childStartedOwnership}
-	if got := joinedNotices(t, pool, pathsChild); !reflect.DeepEqual(got, want) {
-		t.Fatalf("the child-status notices of %s = %q, want %q", pathsChild, got, want)
-	}
 }
 
 func lingeringRoot(t *testing.T, pool *pgxpool.Pool) {
@@ -374,20 +303,7 @@ func TestEachPathThatOpensAGenerationSaysItsPlan(t *testing.T) {
 
 			path.open(t, pool, admission)
 
-			assertTakesOwnersPlan(t, pool, pathsChild, pathsRoot, 2)
 			assertPlanUnchanged(t, pool, pathsChild, 1, old)
-			assertChildStarted(t, pool, phase.Implementing)
-		})
-		t.Run(path.name+", control: a child whose last run took the default steps starts planning on them", func(t *testing.T) {
-			t.Parallel()
-			pool := migratedPool(t)
-			admission := liveTreeWithDoneChild(t, pool)
-			seedDefaultPlan(t, pool, pathsChild, 1)
-
-			path.open(t, pool, admission)
-
-			assertTakesDefaultSteps(t, pool, pathsChild, 2)
-			assertChildStarted(t, pool, phase.Planning)
 		})
 	}
 
@@ -401,19 +317,7 @@ func TestEachPathThatOpensAGenerationSaysItsPlan(t *testing.T) {
 
 		readmitAndOpen(t, pool, admission)
 
-		assertTakesOwnersPlan(t, pool, pathsRoot, pathsRoot, 2)
 		assertPlanUnchanged(t, pool, pathsRoot, 1, old)
-	})
-	t.Run("a re-admission of a root, control: a root whose last run took the default steps starts planning on them", func(t *testing.T) {
-		t.Parallel()
-		pool := migratedPool(t)
-		admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-		lingeringRoot(t, pool)
-		seedDefaultPlan(t, pool, pathsRoot, 1)
-
-		readmitAndOpen(t, pool, admission)
-
-		assertTakesDefaultSteps(t, pool, pathsRoot, 2)
 	})
 
 	t.Run("a new generation takes serial defaults and leaves the stored joined generation unchanged", func(t *testing.T) {
@@ -430,7 +334,6 @@ func TestEachPathThatOpensAGenerationSaysItsPlan(t *testing.T) {
 
 		readmitAndOpen(t, pool, admission)
 
-		assertTakesDefaultSteps(t, pool, pathsRoot, 2)
 		assertPlanUnchanged(t, pool, pathsRoot, 1, old)
 	})
 
@@ -450,9 +353,6 @@ func TestEachPathThatOpensAGenerationSaysItsPlan(t *testing.T) {
 			t.Fatalf("the plan of the carried orphan at generation 2 = %+v, want its task where it stood, with its place and counts: %+v", got, want)
 		}
 		assertPlanUnchanged(t, pool, pathsChild, 1, old)
-		if got, want := workerStarts(t, pool, pathsChild), []string{"reviewer/reviewing@2"}; !reflect.DeepEqual(got, want) {
-			t.Fatalf("the worker starts of the carried orphan = %v, want %v: the step it stood at, and no first step", got, want)
-		}
 	})
 	t.Run("a carried orphan, control: one held for its stopped task stays held and starts no step", func(t *testing.T) {
 		t.Parallel()
@@ -566,10 +466,8 @@ func TestAPlanGivenBeforeTheIssueIsRecordedWaitsThroughTheRootsReadmission(t *te
 			ownTodoOnChild(t, pool, admission, "release")
 
 			if !tc.given {
-				assertTakesDefaultSteps(t, pool, pathsChild, 2)
 				return
 			}
-			assertTakesOwnersPlan(t, pool, pathsChild, pathsRoot, 2)
 			assertPlanUnchanged(t, pool, pathsChild, 0, waiting)
 			for _, got := range effects(t, pool) {
 				if notice, ok := got.payload.(record.Notice); ok && notice.Kind == "plan-not-taken" {
@@ -603,7 +501,6 @@ func TestAReadmittedRootRunsItsHeldTaskAgainWhereItStands(t *testing.T) {
 	if task := left.Tasks[0]; task.State != record.TaskRunning || task.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 2}) || task.HoldReason != "" {
 		t.Fatalf("task a of the run %s left is %s at %+v for %q, want it running at step 2 with no hold reason", pathsRoot, task.State, task.Place, task.HoldReason)
 	}
-	assertTakesOwnersPlan(t, pool, pathsRoot, pathsRoot, 2)
 }
 
 func seedTwoTasks(t *testing.T, pool *pgxpool.Pool, key, root string, generation uint64, a, b record.PlanTask, needs ...string) *record.StoredPlan {

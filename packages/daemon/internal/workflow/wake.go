@@ -65,6 +65,12 @@ func (e *Engine) sessionWake(ctx context.Context, tx pgx.Tx, held supervise.Clai
 		!claim.IsTreeRoot(held.Issue, held.Tree) {
 		return false, nil
 	}
+	if held.StopHolds() {
+		kind, detail := wakeOfReport(fact)
+		e.logOnCommit(ctx, "wake: a message to the root architect a person or the controller stopped starts nothing; the stop holds until an asked retry or a new start",
+			"issue", held.Issue, "architect", held.Token, "kind", kind, "detail", detail)
+		return true, nil
+	}
 	root, err := e.store.Issue(ctx, tx, held.Issue)
 	if err != nil || root == nil {
 		return false, err

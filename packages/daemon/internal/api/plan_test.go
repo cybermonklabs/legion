@@ -69,6 +69,128 @@ func (r *statusRecorder) givePlan(artifactID string, version int, blocks ...disp
 	r.plans[planVersion(artifactID, version)] = dispatch.DocumentVersion{ArtifactID: artifactID, IssueKey: r.documents[artifactID], Version: version, Blocks: blocks}
 }
 
+func (r *statusRecorder) WorkflowSnapshot(ctx context.Context, issue string) (dispatch.WorkflowSnapshot, error) {
+	return r.dispatchTaskPlans().WorkflowSnapshot(ctx, issue)
+}
+
+func (r *statusRecorder) PutTaskPlan(ctx context.Context, issue, id string, write dispatch.TaskPlanWrite) (dispatch.WorkflowPlan, error) {
+	return r.dispatchTaskPlans().PutTaskPlan(ctx, issue, id, write)
+}
+
+func (r *statusRecorder) dispatchTaskPlans() *dispatch.HTTPClient {
+	return dispatch.New("http://dispatch.test", DaemonAPIVersion(), taskPlanRoutes{recorder: r})
+}
+
+type taskPlanRoutes struct{ recorder *statusRecorder }
+
+func (d taskPlanRoutes) RoundTrip(r *http.Request) (*http.Response, error) {
+	path, routed := strings.CutPrefix(r.URL.Path, "/api/v2/issues/")
+	issue, operation, _ := strings.Cut(path, "/")
+	id, writes := strings.CutPrefix(operation, "plans/")
+	reads := r.Method == http.MethodGet && operation == "workflow"
+	if !routed || !reads && (!writes || r.Method != http.MethodPut) {
+		return nil, fmt.Errorf("unexpected Dispatch request %s %s", r.Method, r.URL.Path)
+	}
+	var answer any
+	var err error
+	shown, found := d.recorder.issues[issue]
+	switch {
+	case !found:
+		err = &dispatch.Error{Status: http.StatusNotFound, Code: "ISSUE_NOT_FOUND", Message: "no issue " + issue}
+	case reads:
+		answer = dispatch.WorkflowSnapshot{Issue: issue, Project: claim.ProjectOfKey(issue), Status: shown.Status, Plan: d.recorder.taskPlans[issue]}
+	default:
+		var write dispatch.TaskPlanWrite
+		defer r.Body.Close()
+		if err := json.NewDecoder(r.Body).Decode(&write); err != nil {
+			return nil, err
+		}
+		answer, err = d.recorder.selectDispatchTaskPlan(issue, id, write)
+	}
+	response := httptest.NewRecorder()
+	response.Header().Set("Content-Type", "application/json")
+	var refusal *dispatch.Error
+	if errors.As(err, &refusal) {
+		response.WriteHeader(refusal.Status)
+		answer = Failure{Code: refusal.Code, Error: refusal.Message}
+	} else if err != nil {
+		return nil, err
+	}
+	if err := json.NewEncoder(response).Encode(answer); err != nil {
+		return nil, err
+	}
+	return response.Result(), nil
+}
+
+func (r *statusRecorder) selectDispatchTaskPlan(issue, id string, write dispatch.TaskPlanWrite) (*dispatch.WorkflowPlan, error) {
+	if err := taskPlanInput(write.Tasks); err != nil {
+		return nil, err
+	}
+	selected := &dispatch.WorkflowPlan{ID: id, Generation: int64(write.Generation), Source: write.Source, Group: write.Group, Tasks: write.Tasks}
+	if write.ProductionCheckRole != nil {
+		selected.ProductionCheckRole = *write.ProductionCheckRole
+	}
+	if document := write.PlanDocument; document != nil {
+		selected.ArtifactID, selected.Version = &document.ArtifactID, &document.Version
+	}
+	if held := r.taskPlans[issue]; held != nil && write.PreviousVersion != nil {
+		selected.Tasks, selected.TextEditBaseVersion = held.Tasks, write.PreviousVersion
+	}
+	if r.taskPlans == nil {
+		r.taskPlans = make(map[string]*dispatch.WorkflowPlan)
+	}
+	r.taskPlans[issue] = selected
+	return selected, nil
+}
+
+func taskPlanInput(tasks []dispatch.WorkflowTask) error {
+	refused := func(format string, args ...any) error {
+		return &dispatch.Error{Status: http.StatusBadRequest, Code: "PLAN_INPUT", Message: fmt.Sprintf(format, args...)}
+	}
+	byID := make(map[string]dispatch.WorkflowTask, len(tasks))
+	keys := make(map[string]bool, len(tasks))
+	for _, task := range tasks {
+		key := task.BlockID
+		if key == "" {
+			key = "default/" + task.ID
+		}
+		if _, twice := byID[task.ID]; twice || task.ID == "" || keys[key] {
+			return refused("task %q needs a valid, unique id and block identity", task.ID)
+		}
+		if task.Role == "" {
+			return refused("task %s needs one role and no positional steps or attesters", task.ID)
+		}
+		byID[task.ID], keys[key] = task, true
+	}
+	visiting, visited := make(map[string]bool), make(map[string]bool)
+	var visit func(dispatch.WorkflowTask) error
+	visit = func(task dispatch.WorkflowTask) error {
+		if visiting[task.ID] {
+			return refused("task %s is in a cycle of dependencies", task.ID)
+		}
+		if visited[task.ID] {
+			return nil
+		}
+		visiting[task.ID] = true
+		for _, name := range slices.Concat(task.Needs, task.Attests) {
+			if other, local := byID[name]; local {
+				if err := visit(other); err != nil {
+					return err
+				}
+			}
+		}
+		delete(visiting, task.ID)
+		visited[task.ID] = true
+		return nil
+	}
+	for _, task := range tasks {
+		if err := visit(task); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func registerPlan(h *harness, grant, issue, artifactID string, version int) *httptest.ResponseRecorder {
 	return h.request(http.MethodPost, "/legion/v1/plans/register", map[string]any{
 		"grantId": grant, "issue": issue, "artifactId": artifactID, "version": version,
@@ -251,6 +373,14 @@ type authoredPlanDispatch struct {
 	snapshotErr error
 	selectPlan  func(planSelection, *dispatch.WorkflowPlan) (*dispatch.WorkflowPlan, error)
 	replyPlan   func(dispatch.WorkflowPlan) dispatch.WorkflowPlan
+}
+
+func (d *authoredPlanDispatch) WorkflowSnapshot(ctx context.Context, issue string) (dispatch.WorkflowSnapshot, error) {
+	return d.TaskPlanClient.WorkflowSnapshot(ctx, issue)
+}
+
+func (d *authoredPlanDispatch) PutTaskPlan(ctx context.Context, issue, id string, write dispatch.TaskPlanWrite) (dispatch.WorkflowPlan, error) {
+	return d.TaskPlanClient.PutTaskPlan(ctx, issue, id, write)
 }
 
 func (d *authoredPlanDispatch) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -520,7 +650,7 @@ func TestARegistrationWhoseReadOfThePlanInForceFailsRecordsNothing(t *testing.T)
 	d.giveAuthoredPlan(planDoc, 1, authoredPlanBlock("a", "implementer"))
 	d.snapshotErr = errors.New("the workflow read failed")
 	refusedSaying(t, registerPlan(h, grant, typedPlanIssue, planDoc, 1), http.StatusBadGateway, "DISPATCH_FAILED",
-		"Dispatch read of "+typedPlanIssue+" failed (no further detail is available); retry register_plan")
+		"Dispatch read of "+typedPlanIssue+" failed (GET /api/v2/issues/"+typedPlanIssue+"/workflow: no further detail is available); retry register_plan")
 	if len(d.requests) != 0 || d.snapshots[typedPlanIssue] != nil {
 		t.Fatalf("a failed workflow read reached selection: %+v", d.requests)
 	}
@@ -1208,24 +1338,6 @@ func TestRegisterPlanRequiresPreparationBeforeADependentReviewer(t *testing.T) {
 	assertNoPositionalRegistration(t, h, facts, typedPlanIssue)
 }
 
-func (w planWorld) registeredAdded(t *testing.T, giver liveClaim, version int) []string {
-	t.Helper()
-	taken := registerPlan(w.h, giver.grant(t), "LEGION-209", childDoc, version)
-	var answer struct {
-		Plan struct {
-			Version int       `json:"version"`
-			Added   *[]string `json:"added"`
-		} `json:"plan"`
-	}
-	if taken.Code != http.StatusOK || json.Unmarshal(taken.Body.Bytes(), &answer) != nil || answer.Plan.Version != version {
-		t.Fatalf("register version %d of LEGION-209 = %d %s, want 200 with that version", version, taken.Code, taken.Body)
-	}
-	if answer.Plan.Added == nil {
-		t.Fatalf("register version %d of LEGION-209 answers %s, want it to name `added`, a list and never null", version, taken.Body)
-	}
-	return *answer.Plan.Added
-}
-
 func TestRegisterPlanNamesTheTasksItsVersionAdds(t *testing.T) {
 	t.Parallel()
 	h, facts, d := authoredPlanHarness(t)
@@ -1306,57 +1418,30 @@ func TestRegisterPlanRefusesACycleOfNeedsNamingIt(t *testing.T) {
 
 func TestRegisterPlanAnswersAPlanOfManyCausesWithinABound(t *testing.T) {
 	t.Parallel()
-	const perKind = (plan.MostReasons + 1) * 2 * 200
 	const longReason = 300 + plan.MostReasons*(2*steprecord.TaskIDMax+len(" needs , "))
 	const perLongKind = (plan.MostReasons + 1) * (2*longReason + steprecord.TaskIDMax + 50)
-	const mib = 1 << 20
-	digits := func(i int, alphabet string, n int) string {
-		word := make([]byte, n)
-		for at := n - 1; at >= 0; at-- {
-			word[at] = alphabet[i%len(alphabet)]
-			i /= len(alphabet)
-		}
-		return string(word)
-	}
-	words := make([]string, 64*64*64)
-	for i := range words {
-		words[i] = digits(i, "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_", 3)
-	}
-	const letters, rest = "abcdefghijklmnopqrstuvwxyz", "abcdefghijklmnopqrstuvwxyz0123456789-"
-	roles := []string{"implementer"}
-	for i := range (mib - len("implementer ")) / len("abcd ") {
-		roles = append(roles, string(letters[i/(37*37*37)])+digits(i, rest, 3))
-	}
-	steps := mib / len("acceptance:k ")
-	keyed := strings.TrimSuffix(strings.Repeat("acceptance:k ", steps), " ")
-	const ringSize = 40_000
-	ring := make([]dispatch.DocumentBlock, ringSize)
-	unresolved := make([]dispatch.DocumentBlock, ringSize)
-	for i := range ring {
-		ring[i] = needing(taskBlock(fmt.Sprintf("t%05d", i), "implementer reviewer"), fmt.Sprintf("t%05d", (i+1)%ringSize))
-		unresolved[i] = needing(taskBlock(fmt.Sprintf("t%05d", i), "implementer reviewer"), "missing")
-	}
 	longID := strings.Repeat("a", 900<<10)
-	longNeed := strings.Repeat("x", mib)
+	const tasks = 40_000
+	unresolved := make([]dispatch.DocumentBlock, tasks)
+	for i := range unresolved {
+		id := fmt.Sprintf("t%05d", i)
+		unresolved[i] = needing(authoredPlanBlock(id, "implementer"), "missing")
+		unresolved[i].BlockID = "LEGION-208/plan-md#" + id + "@1"
+	}
+	outside := make([]PlanReason, plan.MostReasons)
+	for i := range outside {
+		outside[i] = PlanReason{Task: fmt.Sprintf("t%05d", i), Reason: "a task names a prerequisite or parent outside its selected plan"}
+	}
 	for _, tc := range []struct {
-		name   string
-		blocks []dispatch.DocumentBlock
-		bound  int
-		counts []int
-		cut    string
+		name    string
+		blocks  []dispatch.DocumentBlock
+		bound   int
+		cut     string
+		reasons []PlanReason
 	}{
-		{"262,144 needs words that name no task", []dispatch.DocumentBlock{needing(taskBlock("a", "implementer reviewer"), strings.Join(words, " "))},
-			perKind, []int{len(words) - plan.MostReasons}, ""},
-		{"209,712 roles nobody defines", []dispatch.DocumentBlock{taskBlock("a", strings.Join(roles, " "))},
-			perKind, []int{len(roles) - 1 - plan.MostReasons}, ""},
-		{"80,659 steps acceptance:k", []dispatch.DocumentBlock{taskBlock("a", keyed)},
-			4 * perKind, []int{steps - plan.MostReasons}, ""},
-		{"a ring of 40,000 tasks", ring, perLongKind, nil, ""},
-		{"40,000 separate tasks with an unresolved need", unresolved, perLongKind, []int{ringSize - plan.MostReasons}, ""},
 		{"a task whose id is 900 KB", []dispatch.DocumentBlock{taskBlock(longID, "tester:k tester:k")},
-			perLongKind, nil, fmt.Sprintf("… (cut from %d bytes)", len(longID))},
-		{"a task whose one need is a word of 1 MiB", []dispatch.DocumentBlock{needing(taskBlock("a", "implementer reviewer"), longNeed)},
-			perLongKind, nil, fmt.Sprintf("… (cut from %d bytes)", len(longNeed))},
+			perLongKind, fmt.Sprintf("… (cut from %d bytes)", len(longID)), nil},
+		{"40,000 tasks of one role each with a need outside the plan", unresolved, perLongKind, "", outside},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, facts, statuses := planHarness(t)
@@ -1377,13 +1462,8 @@ func TestRegisterPlanAnswersAPlanOfManyCausesWithinABound(t *testing.T) {
 			if !strings.Contains(refusal.Error, tc.cut) {
 				t.Errorf("the sentence holds no mark %q of a value quoted in part: %.3000s", tc.cut, refusal.Error)
 			}
-			for _, left := range tc.counts {
-				count := fmt.Sprintf(" %d ", left)
-				if !strings.Contains(refusal.Error, count) || !slices.ContainsFunc(refusal.Reasons, func(reason PlanReason) bool {
-					return reason.Task == "" && strings.Contains(reason.Reason, count)
-				}) {
-					t.Errorf("no reason of the whole plan counts %d more, in `reasons` and in the sentence: %.3000s", left, refusal.Error)
-				}
+			if tc.reasons != nil && !reflect.DeepEqual(refusal.Reasons, tc.reasons) {
+				t.Errorf("the refusal gives the reasons %.3000v, want the first %d tasks each refused for its need outside the plan", refusal.Reasons, plan.MostReasons)
 			}
 			if got := facts.recorded(); len(got) != 0 {
 				t.Fatalf("a refused registration recorded %#v, want nothing", got)

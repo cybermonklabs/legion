@@ -57,7 +57,7 @@ func newChildResultJoin(t *testing.T) childResultJoin {
 	joined := r.take(t, r.parent, "join")
 	joiner := r.parent.worker(t, "session-joiner")
 	r.joinReceipt = decodeBody[report.Receipt](t, wantStatus(t, "the parent's join reports its delivery",
-		r.parent.submit(t, joined, r.parent.confirm(t, joined, r.team, joiner), joiner, report.Facts{
+		r.parent.submit(t, joined, r.parent.confirmAuthor(t, joined, r.team, joiner), joiner, report.Facts{
 			Summary: "Joined the child's result", Commit: lifecycleNextHead,
 			PullRequest: &report.ResultPullRequest{Repository: r.repo, Number: settlementPull},
 		}), http.StatusOK)).ID

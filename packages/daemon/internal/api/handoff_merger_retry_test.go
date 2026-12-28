@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -17,26 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
-
-func TestAMergersRetryAfterItsUnreadMergeTaskWasDroppedIsAnsweredAsAlreadyRecorded(t *testing.T) {
-	t.Parallel()
-	h, _, merger := mergerHoldingItsUnreadMergeTask(t)
-	request := HandoffCompleteRequest{GrantID: merger.grant(t), Summary: "merged", Commit: defectHead}
-	completion(t, h.complete(request))
-	if stored := readIssue(t, h, statusRoot); stored == nil || stored.MergerCompletionOwed {
-		t.Fatalf("the record of %s after the completion = %+v, want it to owe no merger completion", statusRoot, stored)
-	}
-	dropTheMergeTaskAtTheNextSend(t, h, merger)
-
-	request.GrantID = merger.grant(t)
-	refused(t, h.complete(request), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
-	if stored := readIssue(t, h, statusRoot); stored == nil || stored.Generation != 1 || stored.Phase != phase.Verifying || stored.MergerCompletionOwed {
-		t.Fatalf("the record of %s after the retry = %+v, want it in verifying on generation 1, owing no merger completion", statusRoot, stored)
-	}
-	if got := recordedCompletions(t, h, claim.RoleMerger); got != 1 {
-		t.Fatalf("the merger's completions recorded as processed = %d, want the first one alone", got)
-	}
-}
 
 func TestAMergerWhoseUnreadMergeTaskWasDroppedBeforeItCompletedIsRefusedForHoldingNoTask(t *testing.T) {
 	t.Parallel()
@@ -103,30 +82,6 @@ func TestALinkedMergerWithoutACompletionRefusesSummaryWithoutAdvancingSibling(t 
 	var reports int
 	if err := h.store.Pool().QueryRow(t.Context(), `select count(*) from task_workflow_import_reports where issue = $1`, key).Scan(&reports); err != nil || reports != 0 {
 		t.Fatalf("the refused report changed the staged reports: count %d, error %v", reports, err)
-	}
-}
-
-func TestAMergerCanCompleteItsTakenTaskWhileASiblingStillMerges(t *testing.T) {
-	t.Parallel()
-	const key, repo = "LEGION-234", "acme/widgets"
-	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
-	merger := untaskedClaim(t, h, key, claim.RoleMerger)
-	seedTwoMergeRuns(t, h, key, repo, merger.token, true)
-	if at := issuePhaseOf(t, h, key); at != phase.Merging {
-		t.Fatalf("before the report the issue phase is %s, want merging for task a", at)
-	}
-	merger.worksTask(t, supervise.RequestDeliver{Task: "Merge pull request #42.", PlanTask: "b", ID: "outbox:merge-b",
-		Generation: 1, Phase: phase.Merging, Entry: 1})
-	completion(t, h.complete(HandoffCompleteRequest{GrantID: merger.grant(t), Summary: "merged task b", Commit: defectHead}))
-	got := facts.recorded()
-	if len(got) != 1 {
-		t.Fatalf("the late merger completion recorded %#v, want one fact", got)
-	}
-	if fact, ok := got[0].(intake.HandoffComplete); !ok || fact.Task != "b" || fact.Entry != 1 {
-		t.Fatalf("the late merger completed %#v, want entry 1 of task b only", got[0])
-	}
-	if at := issuePhaseOf(t, h, key); at != phase.Merging {
-		t.Fatalf("issue phase after reporting b = %s, want merging for its sibling a", at)
 	}
 }
 

@@ -355,7 +355,6 @@
 ["TestARowOfNoStepBecomesTheRowOfTheRolesStep"]	300
 ["TestARunNamesItsStepsCommits"]	300
 ["TestARunOfATaskAnEarlierReleaseRemovedIsNoWorkOfTheTaskGivenAgain"]	300
-["TestARunOnNoStepOfItsWalkEndsAtTheNextSettle"]	300
 ["TestARunWithNoPlanRowsWalksTodaysDefaultSteps"]	300
 ["TestARunWithNoPullRequestNamesNone"]	300
 ["TestARunningTasksParentIsReadFromTheFactAndAStaleReadIsRefused"]	300
@@ -846,7 +845,6 @@
 ["TestTheReturnFromChildrenStartsNoTaskOfAnotherRoleThatHoldsNoStart"]	300
 ["TestTheReturnFromChildrenStartsNoTaskThatHoldsNoStart"]	300
 ["TestTheReturnFromChildrenWritesTheStatusOfWhereItsTasksStandOnce"]	300
-["TestTheReviewedHeadMigrationGivesEachStoredReviewerTaskTheRoundsSentences"]	300
 ["TestTheRolesOwnClaimTheRowNamesCompletesItsStep"]	300
 ["TestTheRootArchitectEntryIsRaisedWithItsTaskAndTheMomentItWasRaised"]	300
 ["TestTheRootSummaryNamesItsTreeThenItsPairsAndItsMembers"]	300

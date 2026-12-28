@@ -441,6 +441,29 @@ func TaskClaimHeld(ctx context.Context, pool *Pool, token claim.Token) (bool, er
 	})
 }
 
+// TaskClaimsHeld reads which of tokens hold task custody, as HasTaskClaim reads one.
+func (s *Store) TaskClaimsHeld(ctx context.Context, tokens []claim.Token) (map[claim.Token]bool, error) {
+	names := make([]string, len(tokens))
+	for i, token := range tokens {
+		names[i] = string(token)
+	}
+	return ReadOnly(ctx, s.pool, "read the claims’ task custody", func(ctx context.Context, tx pgx.Tx) (map[claim.Token]bool, error) {
+		rows, err := tx.Query(ctx, `select distinct claim_token from task_agent_launches where claim_token = any($1::text[])`, names)
+		if err != nil {
+			return nil, err
+		}
+		held, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return nil, err
+		}
+		custody := make(map[claim.Token]bool, len(held))
+		for _, token := range held {
+			custody[claim.Token(token)] = true
+		}
+		return custody, nil
+	})
+}
+
 func (s *Store) AdmitTaskClaim(ctx context.Context, c supervise.Claim) error {
 	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := upsertClaimAndWork(ctx, tx, c)

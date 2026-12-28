@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -202,8 +204,20 @@ func TestTaskCarryKeepsAStoppedPassWhenItsInputsStillStand(t *testing.T) {
 	input := finish("work", "session-implementer", 0, "", "{}")
 	receipt := finish("join", "session-joiner", settlementPull, "pass", "")
 	finish("review", "session-reviewer", settlementPull, "pass", "{}")
+	// The work's report is a joined input of the delivery, so the decision reads GitHub's compare,
+	// commits and trees for it (JoinedComponentPreserved and the protected merge candidate). The
+	// harness's GitHub fake answers a compare with commits alone and no merge base, so those reads
+	// go to Git in a clone of the origin, as in the other joined-delivery tests.
+	work := h.Origin.Clone(t)
+	transport := &joinedContentGitTransport{dir: work, env: h.Origin.Environment(), compared: make(map[[2]string]int)}
 	deps := f.served.deps
-	deps.GitHub = h.GitHubClient()
+	deps.GitHub = h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: transport}))
+	owner, name, _ := strings.Cut(repo, "/")
+	token, _, err := deps.GitHub.RepositoryContentsToken(t.Context(), owner, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport.contentsToken = token
 	gate := NewGateReader(deps, h.Evaluator.Worker)
 	active, err := gate.ResultsAt(t.Context(), f.issue.Key, reported, repo, h.Origin.SHA("main"), settlementPull)
 	if err != nil || !active.Read || !active.AcceptanceRequired || !active.AcceptancePassed || len(active.Failing) != 0 {
@@ -219,7 +233,6 @@ func TestTaskCarryKeepsAStoppedPassWhenItsInputsStillStand(t *testing.T) {
 		t.Fatalf("expected the stopped producer's exact report and input to still stand: %+v", got)
 	}
 
-	work := h.Origin.Clone(t)
 	base := h.Origin.Commit(t, work, h.Origin.SHA("main"), "advance main", map[string]string{"base.txt": "base work\n"})
 	h.Origin.Git(t, work, "checkout", "--quiet", "--detach", reported)
 	h.Origin.Git(t, work, "merge", "--quiet", "--no-ff", "--no-edit", base)

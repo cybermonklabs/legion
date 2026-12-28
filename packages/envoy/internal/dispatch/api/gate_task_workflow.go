@@ -258,6 +258,8 @@ func (g *GateReader) settleJoinedTaskMergesOnce(ctx context.Context, issue strin
 				if err := g.settleLandedJoinedTask(ctx, w, pull, source); err != nil {
 					return err
 				}
+			} else if err := g.settleMergedJoinedInputs(ctx, w, pull); err != nil {
+				return err
 			}
 			continue
 		}
@@ -274,6 +276,75 @@ func (g *GateReader) settleJoinedTaskMergesOnce(ctx context.Context, issue strin
 		}
 	}
 	return nil
+}
+
+// settleMergedJoinedInputs proves, after the protected merge, the joined inputs that the merged
+// pull request does not hold yet (workflowstore.TaskWorkflow.UnheldJoinedInputs). It reads each
+// input's passed commit against the merged head, from the review base of that input's launch, with
+// the joined read the gate uses (joinedHeadContains), so it needs no forward-merge read. Only when
+// the merged head contains every one of them does it record their carry at the merge, under the
+// locks of the decision's owners, and the delivery stands. An input the merged head lacks leaves the
+// delivery held and records nothing.
+func (g *GateReader) settleMergedJoinedInputs(ctx context.Context, prior *workflowstore.TaskWorkflow, pull *workflowstore.TaskPull) error {
+	source := prior.MergeProducer(pull.Repository, pull.Number)
+	proofs := prior.UnheldJoinedInputs(source, pull)
+	if len(proofs) == 0 {
+		return nil
+	}
+	receipts := make([]string, len(proofs))
+	for i, proof := range proofs {
+		holds, err := g.joinedHeadContains(ctx, pull.Repository, proof.Base, pull.Head, proof.Commit)
+		if err != nil || !holds {
+			return err
+		}
+		receipts[i] = proof.Receipt
+	}
+	tx, err := g.s.begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	held, err := lockMergeEvidence(ctx, tx, prior.Issue, prior.EvidenceBasis(pull.Repository, pull.Number, receipts))
+	if err != nil {
+		return err
+	}
+	current := held.Pull(pull.Repository, pull.Number)
+	if again := held.UnheldJoinedInputs(held.MergeProducer(pull.Repository, pull.Number), current); !slices.Equal(again, proofs) {
+		return errReportStale
+	}
+	var eligible, recorded int
+	err = tx.QueryRow(ctx, `
+		with eligible as (
+			select distinct r.issue_key, r.id as receipt_id, lower(p.repo) as repository, p.number as pull_request,
+			       p.base_ref, p.head_sha, p.merge_commit_sha
+			from workflow_run_reports r
+			join workflow_task_attempts a on a.issue_key = r.issue_key and a.id = r.run_id
+			join workflow_task_slots s on s.issue_key = a.issue_key and s.task_key = a.task_key
+			  and coalesce(s.attempt, s.result_attempt) = a.id
+			join pull_request_heads p on p.issue_key = r.issue_key and lower(p.repo) = lower($3) and p.number = $4
+			where r.issue_key = $1 and r.id = any($2::text[]::uuid[]) and r.state in ('accepted', 'applied')
+			  and r.task_decision = 'pass' and not s.cancelled and p.attribution_complete and p.state = 'merged'
+			  and p.base_ref = $5 and p.head_sha = $6 and p.merge_commit_sha = $7
+		), recorded as (
+			insert into workflow_task_carried_heads (issue_key, receipt_id, repository, pull_request, base_ref, base_sha, head_sha)
+			select e.issue_key, e.receipt_id, e.repository, e.pull_request, e.base_ref, e.merge_commit_sha, e.head_sha
+			from eligible e
+			where (select count(*) from eligible) = cardinality($2::text[])
+			on conflict (issue_key, repository, pull_request, base_ref, head_sha, receipt_id, base_sha) do nothing
+			returning receipt_id
+		)
+		select (select count(*) from eligible), (select count(*) from recorded)`,
+		held.Issue, receipts, current.Repository, current.Number, current.Base, current.Head, current.Merge).Scan(&eligible, &recorded)
+	if err != nil {
+		return err
+	}
+	if eligible != len(receipts) {
+		return errReportStale
+	}
+	if recorded == 0 {
+		return tx.Commit(ctx)
+	}
+	return g.publishTaskCarry(ctx, tx, held, source.Task)
 }
 
 func (g *GateReader) recordTaskCarry(ctx context.Context, issue, repo string, number int, base, head string, evidence taskGateResult, admit bool) error {

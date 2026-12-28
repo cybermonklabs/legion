@@ -1100,12 +1100,40 @@ func TestConvertedMergeQueueRemovalUsesOnlyTheCurrentDispatchSession(t *testing.
 	}
 }
 
-func checkConvertedMergeQueueRemoval(t *testing.T, live bool) {
+const (
+	convertedMergeAttempt        = "6e6cd52f-3cbd-4bb4-a30e-9fb20739acba"
+	convertedMergeNumber         = 321
+	convertedMergeEarlierSession = "ses-original-merger"
+)
+
+// convertedMerge is a task-imported issue in merging: Dispatch imported its merge run's merger
+// attempt (convertedMergeAttempt), pinned to one open pull request, and the outbox, the workflow and
+// the supervisor here deliver its merge-queue removal. With live, the imported merger's claim has a
+// live process whose session is convertedMergeEarlierSession.
+type convertedMerge struct {
+	key             string
+	head, staleHead string
+	oldToken        claim.Token
+	provider        *pgxpool.Pool
+	client          *dispatch.HTTPClient
+	st              *store.Store
+	pool            *store.Pool
+	records         record.Store
+	workers         *issueRig
+	out             *outbox
+	received        chan listenerwire.SendRequest
+	rolePublishes   *holderPublisher
+	observed        *dequeueLaunchClient
+	work            *workflowRuntime
+	view            dispatch.WorkflowSnapshot
+	attempt         dispatch.WorkflowAttempt
+	slot            dispatch.WorkflowTaskSlot
+}
+
+func newConvertedMerge(t *testing.T, live bool) *convertedMerge {
 	t.Helper()
 	ctx := t.Context()
-	const attemptID = "6e6cd52f-3cbd-4bb4-a30e-9fb20739acba"
-	const number = 321
-	const earlierSession, replacementSession = "ses-original-merger", "ses-replacement-merger"
+	const attemptID, number, earlierSession = convertedMergeAttempt, convertedMergeNumber, convertedMergeEarlierSession
 	head, staleHead := dequeueHead(number), dequeueHead(number+1)
 	board := startScratchDispatchOn(t, scratchDispatchOptions{})
 	key := createScratchDispatchIssue(t, board.base, "legion")
@@ -1222,6 +1250,20 @@ func checkConvertedMergeQueueRemoval(t *testing.T, live bool) {
 	if slot.Attempt != attemptID || !slot.LaunchReady {
 		t.Fatalf("selected merge task = %+v, want the original attempt to be launch-ready", slot)
 	}
+	return &convertedMerge{key: key, head: head, staleHead: staleHead, oldToken: oldToken, provider: provider, client: client,
+		st: st, pool: pool, records: records, workers: workers, out: out, received: received, rolePublishes: rolePublishes,
+		observed: observed, work: work, view: view, attempt: a, slot: slot}
+}
+
+func checkConvertedMergeQueueRemoval(t *testing.T, live bool) {
+	t.Helper()
+	ctx := t.Context()
+	const attemptID, number, earlierSession = convertedMergeAttempt, convertedMergeNumber, convertedMergeEarlierSession
+	const replacementSession = "ses-replacement-merger"
+	c := newConvertedMerge(t, live)
+	key, head, staleHead, oldToken, provider, client := c.key, c.head, c.staleHead, c.oldToken, c.provider, c.client
+	st, pool, records, workers, out, received := c.st, c.pool, c.records, c.workers, c.out, c.received
+	rolePublishes, observed, work, view, a, slot := c.rolePublishes, c.observed, c.work, c.view, c.attempt, c.slot
 	if !live {
 		attribute := func(issue *string) {
 			t.Helper()
