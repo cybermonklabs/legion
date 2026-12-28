@@ -102,28 +102,28 @@ func (k *keptServers) asWorker(statement string, args ...any) {
 
 func (k *keptServers) read(handler http.Handler, target, login string) []byte {
 	k.t.Helper()
-	return k.readEach([]keptRead{{handler, target}}, login)[0]
+	return k.readEach([]keptRead{{handler, target, login}})[0]
 }
 
 type keptRead struct {
-	handler http.Handler
-	target  string
+	handler       http.Handler
+	target, login string
 }
 
-func (k *keptServers) readEach(reads []keptRead, login string) [][]byte {
+func (k *keptServers) readEach(reads []keptRead) [][]byte {
 	k.t.Helper()
 	responses := make([]*httptest.ResponseRecorder, len(reads))
 	var group sync.WaitGroup
 	for index, read := range reads {
 		group.Go(func() {
-			responses[index] = dispatchRequest(k.t, read.handler, http.MethodGet, read.target, nil, login)
+			responses[index] = dispatchRequest(k.t, read.handler, http.MethodGet, read.target, nil, read.login)
 		})
 	}
-	testwait.Returns(k.t, "the reads as "+login, group.Wait)
+	testwait.Returns(k.t, "the reads", group.Wait)
 	bodies := make([][]byte, len(reads))
 	for index, response := range responses {
 		if response.Code != http.StatusOK {
-			k.t.Fatalf("GET %s as %s: status=%d body=%s", reads[index].target, login, response.Code, response.Body.String())
+			k.t.Fatalf("GET %s as %s: status=%d body=%s", reads[index].target, reads[index].login, response.Code, response.Body.String())
 		}
 		bodies[index] = response.Body.Bytes()
 	}
@@ -162,28 +162,35 @@ func (k *keptServers) requireAsLive(asks, lists []string, when string) {
 	}
 	targets = append(targets, lists...)
 	servers := append(slices.Clone(k.handlers), started)
-	for _, login := range []string{"alice", "bob"} {
-		var probe int64
-		if err := k.database.Pool.QueryRow(k.t.Context(), `insert into backlink_pending (kind, key) values ('everything', '') returning id`).Scan(&probe); err != nil {
-			k.t.Fatal(err)
+	logins := []string{"alice", "bob"}
+	var probe int64
+	if err := k.database.Pool.QueryRow(k.t.Context(), `insert into backlink_pending (kind, key) values ('everything', '') returning id`).Scan(&probe); err != nil {
+		k.t.Fatal(err)
+	}
+	var live []keptRead
+	for _, login := range logins {
+		for _, target := range targets {
+			live = append(live, keptRead{started, target, login})
 		}
-		live := make([]keptRead, len(targets))
-		for index, target := range targets {
-			live[index] = keptRead{started, target}
-		}
-		answered := k.readEach(live, login)
-		k.asWorker(`delete from backlink_pending where id = $1`, probe)
-		var kept []keptRead
+	}
+	answered := k.readEach(live)
+	k.asWorker(`delete from backlink_pending where id = $1`, probe)
+	var kept []keptRead
+	for _, login := range logins {
 		for _, handler := range servers {
 			for _, target := range targets {
-				kept = append(kept, keptRead{handler, target})
+				kept = append(kept, keptRead{handler, target, login})
 			}
 		}
+	}
+	keptBodies := k.readEach(kept)
+	for at, login := range logins {
+		liveBodies := answered[at*len(targets) : (at+1)*len(targets)]
 		var differs []string
-		for index, body := range k.readEach(kept, login) {
+		for index, body := range keptBodies[at*len(servers)*len(targets) : (at+1)*len(servers)*len(targets)] {
 			server, target := index/len(targets), index%len(targets)
-			if !bytes.Equal(body, answered[target]) {
-				differs = append(differs, fmt.Sprintf("server %d's GET %s answers\n\t%s\nwhere the live read answers\n\t%s", server+1, targets[target], body, answered[target]))
+			if !bytes.Equal(body, liveBodies[target]) {
+				differs = append(differs, fmt.Sprintf("server %d's GET %s answers\n\t%s\nwhere the live read answers\n\t%s", server+1, targets[target], body, liveBodies[target]))
 			}
 		}
 		if len(differs) > 0 {
@@ -194,7 +201,7 @@ func (k *keptServers) requireAsLive(asks, lists []string, when string) {
 			k.t.Fatal(err)
 		}
 		for index, ask := range asks {
-			if count := askReadCount(k.t, answered[index]); count == nil || *count != counted[ask] {
+			if count := askReadCount(k.t, liveBodies[index]); count == nil || *count != counted[ask] {
 				k.t.Fatalf("%s, GET /api/v1/asks/%s as %s counts %v, want the live statement's %d", when, ask, login, count, counted[ask])
 			}
 		}
