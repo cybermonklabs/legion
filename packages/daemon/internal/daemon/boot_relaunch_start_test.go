@@ -2,88 +2,96 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"testing"
-	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
-	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testpg"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
-	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+// TestABootWritesNoStartForALaunchItsOwnRelaunchTakesUp says a boot starts each task worker it owes
+// exactly once. The previous daemon stopped inside the start of the tester's next task launch: the
+// claim is written launching at a new generation and launch 2 is bound to that generation, but the
+// runtime made no process. The boot's relaunch releases that launch to queued and starts nothing of
+// its own; the boot's reconcile pass then starts it once, on the same task launch and binding, and a
+// later pass starts nothing more. A tester whose process ended before the boot, left queued, gets the
+// one start of its next launch from the same boot.
 func TestABootWritesNoStartForALaunchItsOwnRelaunchTakesUp(t *testing.T) {
 	t.Parallel()
-	ctx := pg.Worker(context.Background(), pg.ClassSupervise)
-	pool := isolatedOutboxPool(t)
-	st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
-	if err != nil {
-		t.Fatalf("open the store: %v", err)
+	unfinished := newTaskReadyRig(t)
+	dead := unfinished.m.Claim().Generation
+	unfinished.die(false)
+	stopping, stopDaemon := context.WithCancel(unfinished.ctx)
+	defer stopDaemon()
+	hooked := 0
+	stopInTheStart := func(ctx context.Context) error {
+		hooked++
+		stopDaemon()
+		return ctx.Err()
 	}
-	t.Cleanup(st.Close)
-	planning := func(key string) record.Issue {
-		return record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
-			Tree: key, Title: key, Phase: phase.Planning, Generation: 1, Status: "in_progress", HandedOver: true, Rank: key}
+	unfinished.issue.rt.OnResume, unfinished.issue.rt.OnSpawn = stopInTheStart, stopInTheStart
+	err := unfinished.w.launchSelectedTask(stopping, unfinished.snapshot, unfinished.slot)
+	testwait.Returns(t, "the tester's machine's decisions in flight to end", unfinished.m.Wait)
+	unfinished.issue.rt.OnResume, unfinished.issue.rt.OnSpawn = nil, nil
+	// The injection first: a stop that never landed in the runtime call leaves no unfinished launch,
+	// and every check below would read a plain come-back as a clean pass.
+	if hooked != 1 || !errors.Is(err, context.Canceled) {
+		t.Fatalf("the daemon's stop in the tester's next start ran %d times and ended %v, want one stop inside the runtime call", hooked, err)
 	}
-	unfinished, stopped := "LEGION-1", "LEGION-2"
-	relaunched := mustClaimToken(t, unfinished, claim.RolePlanner)
-	seedWorkflowTreeIn(t, st, "legion", planning(unfinished), supervise.Claim{
-		Token: relaunched, Project: "legion", Tree: unfinished, Issue: unfinished, Role: claim.RolePlanner, Generation: 1,
-		State: supervise.StateLaunching, PluginContract: api.DaemonAPIVersion(),
-		BootTokenHash: supervise.HashBootToken("the previous daemon's launch"), ServingGeneration: 1,
-	})
-	seedWorkflowTreeIn(t, st, "legion", planning(stopped), supervise.Claim{
-		Token: mustClaimToken(t, stopped, claim.RolePlanner), Project: "legion", Tree: stopped, Issue: stopped, Role: claim.RolePlanner,
-		Generation: 1, State: supervise.StateQueued, PluginContract: api.DaemonAPIVersion(), Session: "ses_stopped",
-	})
-
-	sup := newSupervisor(ctx, st, "legion", "LEGION", t.TempDir(), quietLogger())
-	sup.deps = supervise.Deps{
-		Runtime: fake.NewRuntime(), Conns: fake.NewConns(), Store: st, Specs: outboxSpecs{}, Clock: &hourClock{}, Log: quietLogger(),
-		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
-		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
-		PluginContract: api.DaemonAPIVersion(),
-		RefreshGate:    supervise.NewRefreshGate(0),
-		Worker:         func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) },
-	}
-	t.Cleanup(sup.stop)
-	stored, err := sup.LiveClaims(ctx)
-	if err != nil {
-		t.Fatalf("read the live claims: %v", err)
-	}
-	restored, err := sup.restore(ctx, stored)
-	if err != nil || len(restored) != 1 || restored[0] != relaunched {
-		t.Fatalf("restore = %v, %v; want the planner's launch of %s restored as unfinished", restored, err, unfinished)
-	}
-	machine, _ := sup.Machine(relaunched)
-	s := &supervision{log: quietLogger(), supervisor: sup}
-	if outcome := s.releaseUnfinishedClaim(ctx, relaunched, machine); outcome != releaseQueued {
-		t.Fatalf("the boot's release of the unfinished launch ended %v, want it released to queued for the boot's relaunch", outcome)
-	}
-	if state, _ := storedState(t, pool, relaunched); state != string(supervise.StateQueued) {
-		t.Fatalf("the store holds the released claim %s, want it queued as the boot's fact reads it before the relaunch", state)
+	left, held := unfinished.persisted(), unfinished.latest()
+	if left.State != supervise.StateLaunching || left.Locator != nil || left.Generation <= dead || len(left.BootTokenHash) == 0 ||
+		held.Launch != 2 || held.ProcessGeneration != left.Generation || held.ProcessLocator != nil || held.Session != "" || held.EndedAt != nil {
+		t.Fatalf("the stopped start left the claim %s at generation %d with locator %v and launch %+v, "+
+			"want a launching claim past generation %d with no process and launch 2 bound to it", left.State, left.Generation, left.Locator, held, dead)
 	}
 
-	w := &workflowRuntime{}
-	w.outboxWake.Store(&outbox{supervisor: sup})
-	records := record.NewStore()
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, BootRelaunches: w.bootRelaunches}, quietLogger(), workflowtest.Core)
-	if _, err := intake.ApplyFact(ctx, pool, "daemon", "boot:LEGION:2", intake.DaemonBooted{Boot: 2}, engine); err != nil {
-		t.Fatalf("apply the boot: %v", err)
+	unfinished.restart()
+	if c := unfinished.m.Claim(); !c.UnfinishedLaunch() {
+		t.Fatalf("the boot restored the tester %s with locator %v, want the launch the previous daemon did not finish", c.State, c.Locator)
+	}
+	starts := unfinished.starts()
+	unfinished.relaunchAtBoot(unfinished.worker)
+	if state, _ := storedState(t, unfinished.st.Pool(), unfinished.worker); state != string(supervise.StateQueued) || unfinished.starts() != starts {
+		t.Fatalf("after the boot's relaunch the store holds the claim %s after %d starts, want it released to queued and no start of the boot's own",
+			state, unfinished.starts()-starts)
+	}
+	if released := unfinished.latest(); released.TaskLaunch != held.TaskLaunch || released.ProcessGeneration != 0 || released.ProcessLocator != nil || released.EndedAt != nil {
+		t.Fatalf("the boot's relaunch left launch %+v, want launch %+v unbound and open for its one start", released, held.TaskLaunch)
+	}
+	unfinished.pass("the boot's reconcile pass")
+	started, after := unfinished.latest(), unfinished.persisted()
+	if got := unfinished.starts(); got != starts+1 {
+		t.Fatalf("the boot made %d starts for the tester of %s, whose launch its own relaunch takes up; want its one start", got-starts, custodyTestIssue)
+	}
+	if started.TaskLaunch != held.TaskLaunch || started.BindingID != held.BindingID || started.ProcessGeneration != after.Generation ||
+		after.Generation <= left.Generation || started.ProcessLocator == nil || after.Locator == nil {
+		t.Fatalf("the boot's start left launch %+v and the claim at generation %d with locator %v, "+
+			"want launch %+v under the same binding bound to the started process", started, after.Generation, after.Locator, held.TaskLaunch)
+	}
+	unfinished.pass("the reconcile pass after the boot's start")
+	if got, latest := unfinished.starts(), unfinished.latest(); got != starts+1 || latest.TaskLaunch != held.TaskLaunch {
+		t.Errorf("the next pass left %d starts in all for the tester of %s and launch %+v, want the boot's one start of launch %+v",
+			got-starts, custodyTestIssue, latest.TaskLaunch, held.TaskLaunch)
 	}
 
-	if got := deliverableStarts(t, pool, unfinished); got != 0 {
-		t.Errorf("the boot wrote %d start rows for the planner of %s, whose launch its own relaunch takes up; want none", got, unfinished)
+	stopped := newTaskReadyRig(t)
+	stopped.die(false)
+	stopped.restart()
+	if c := stopped.m.Claim(); c.UnfinishedLaunch() || c.State != supervise.StateQueued {
+		t.Fatalf("the boot restored the stopped tester %s with locator %v, want it queued", c.State, c.Locator)
 	}
-	if got := deliverableStarts(t, pool, stopped); got != 1 {
-		t.Errorf("the boot wrote %d start rows for the planner of %s, which a stop left queued; want the one start of its phase", got, stopped)
+	before, stoppedStarts := stopped.latest(), stopped.starts()
+	stopped.relaunchAtBoot()
+	stopped.pass("the boot's reconcile pass")
+	stopped.pass("the reconcile pass after the boot's start")
+	if got := stopped.starts(); got != stoppedStarts+1 {
+		t.Errorf("the boot made %d starts for the tester of %s, which a stop left queued; want the one start of its next launch", got-stoppedStarts, custodyTestIssue)
+	}
+	if l, c := stopped.latest(), stopped.persisted(); l.Launch != before.Launch+1 || l.ProcessGeneration != c.Generation || l.ProcessLocator == nil || c.Locator == nil {
+		t.Errorf("the boot's start of the stopped tester left launch %+v and the claim at generation %d with locator %v, want launch %d bound to the started process",
+			l, c.Generation, c.Locator, before.Launch+1)
 	}
 }
 
@@ -94,4 +102,16 @@ func storedState(t *testing.T, pool *store.Pool, token claim.Token) (string, str
 		t.Fatalf("read the stored claim %s: %v", token, err)
 	}
 	return state, session
+}
+
+// relaunchAtBoot runs the supervisor's side of a boot over the rig's restored worker: the boot's
+// relaunch of the launches the previous daemon left unfinished, as supervision.start hands them to
+// launchUnfinished. It fails if the boot refused a relaunch.
+func (f *taskReadyRig) relaunchAtBoot(unfinished ...claim.Token) {
+	f.t.Helper()
+	s := &supervision{log: quietLogger(), supervisor: f.issue.sup, runtime: f.issue.rt}
+	if refused := s.launchUnfinished(f.ctx, waitingLaunches(unfinished)); len(refused) != 0 {
+		f.t.Fatalf("the boot refused to relaunch %v", refused)
+	}
+	testwait.Returns(f.t, "the tester's machine's decisions in flight to end", f.m.Wait)
 }
