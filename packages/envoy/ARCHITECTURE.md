@@ -129,6 +129,8 @@ The three share one module, which pins their dependency versions, and one image;
   Where it reads a source without a lock, it relies on the source's change to stamp the row again, and the generator refuses a source whose keys can change where nothing does that.
   A Going request takes no lock on its posts: none stands at its insert, and a post whose keys change updates its request.
   A stamp reads a source only for a row that names one, because PostgreSQL would otherwise plan the read of a null again for each row.
+  The stamp of a link starts with a short way (`store/row_security_stamp_plain.go`): a new row takes its sources' project at once where they all hold that one project, and no owner, second project or marker.
+  Every other row goes the full way, which finds the locks of the short way held in the same order.
   The conditions that a propagation adds so that an index finds its rows (`lookupHints`) follow from the edge's own condition, or a row would keep its old keys; they search a block's id, which is its owner's, `#` and the block, as a range in byte order.
   A row that finds its source by a value alone, such as a commit or a pull request's number, can be stored while another transaction stores the source.
   Both take an advisory lock on the value first, so the later of the two sees the other's row (`store/row_security_value_locks.go`).
@@ -404,6 +406,7 @@ The three share one module, which pins their dependency versions, and one image;
   A pull request is claimed by each issue that links it and by each existing issue that its own words name, whichever issue attribution chose.
   Where no own word names an issue, or those words are not read yet, the reader must also be a full member to whom the repository is not closed.
   A repository is closed to a reader when a project that they cannot see names it and no project that they see holds it as its default repository, a source or an issue's repository.
+  In the GitHub proxy and forward-merge any live link of a visible project opens it, a link to a pull request included.
   The closed repositories come from the live links, read as the owner once for each statement, so a changed link needs no rewrite of the rows.
   Each row stores its target projects and two flags of the rule; a null flag means that the row is not filled, and full members alone read it.
   A viewer given as SQL expressions brings its own two repository lists, and the renderer refuses one without them: the functions that read the transaction's settings answer an empty list there, which would admit a hidden row.
@@ -411,6 +414,11 @@ The three share one module, which pins their dependency versions, and one image;
 - Whether a check's pass stands is judged on deploys, CI and pull requests that its reader may not read, because a member could otherwise not close an issue of their own.
   The owner reads those facts only in a repository that is open to the reader: for a full member one that is not closed to them, for a limited member one that a project they see holds.
   No field of a row that the reader may not read leaves the judgement, and any other repository counts only the rows that they may read.
+
+- Recording a result or posting a deploy asks GitHub about a commit or a linked pull request that the caller chose, so the caller is judged before each question (`askGitHub`, `internal/dispatch/api/github_item_question.go`).
+  The rule of the stored rows decides which repositories are closed: by the proxy's rule the caller's own link would open one.
+  An item hidden from the caller is asked under an id that nobody has, because only GitHub knows how it answers a missing one while it cannot be read.
+  The configured recorder of a deploy is not judged.
 
 - For a role under row security PostgreSQL leaves the key out of the detail of a unique violation and shows no statistics in `pg_stats`.
   So a write that has to name a taken key reads it in its own statement, and the server reads statistics as the tables' owner.

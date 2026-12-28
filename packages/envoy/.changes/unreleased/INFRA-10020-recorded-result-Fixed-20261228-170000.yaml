@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The refusal of a result at an unknown commit no longer tells the caller whether a linked pull request that is hidden from them is open or merged. It reads as for a pull request that does not exist, and a repository that is closed to the caller reads as one that the App is not installed on.
+  `POST /api/v1/issues/{key}/results`, its dry run and `POST /deploys` refuse the head commit of such a pull request as an unknown commit. The configured recorder of a deploy is exempt.
+  Until Dispatch has read a newly linked pull request, a caller who does not see every project gets these answers for it too.
+time: 2026-12-28T17:00:00Z
+custom:
+  Issue: INFRA-10020

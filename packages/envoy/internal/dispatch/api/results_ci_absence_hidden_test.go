@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -74,7 +75,17 @@ func TestAJobThatItsReporterMayNotReadIsNotAbsent(t *testing.T) {
 				f, github := newLegacyItemConsumerFixture(t)
 				github.set(itemConsumerRepo, sha, run)
 				github.record.unmarked("acme", "widgets", 7101, sha, ciMapUnit, 17101, "completed", "success")
-				github.record.settleRecord("acme", "widgets", 7101, sha)
+				// The rig's listener claims without verifying, and the settlement of such a claim proves no absence.
+				settled := github.record.state("acme", "widgets", 7101, sha)
+				settled.SettledHash = settled.Hash()
+				if !verifiedCIRecord(&settled) {
+					t.Fatalf("the listener's record is not whole: %+v", settled)
+				}
+				value, err := json.Marshal(settled)
+				if err != nil {
+					t.Fatal(err)
+				}
+				github.record.put("acme", "widgets", 7101, sha, string(value))
 				return f
 			}},
 	} {
