@@ -1,0 +1,18 @@
+# nats-mark-read-leader-get-dropped: the containment cut crosses no stored-message get of the marks bucket into CLIENTS, so Dispatch's claim leader read gets no responder.
+# package: ./natslayout/
+# must fail: TestCLIENTSReadsTheSessionMarksAtContainment/stored-message-get
+# must fail: TestTheMarkStoresHaveNoOrdinaryCLIENTSImportsAtContainment/envoy_session_marks
+# package: ./infra/core/
+# must fail: TestDispatchAndTheListenersReadTheSessionMarksThroughCLIENTS/containment
+# must fail: TestEachStepRendersItsGolden/containment
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -251,7 +251,7 @@
+ 		for _, read := range natsgrant.DispatchControlReads() {
+ 			b.service(holder(topology.ControlStream), ClientsAccount, read, Response{})
+ 		}
+-		for _, read := range natsgrant.SessionMarkReads() {
++		for _, read := range natsgrant.SessionMarkReads()[1:] {
+ 			response := Response{}
+ 			if strings.HasPrefix(read, jsAPI+"DIRECT.GET.") {
+ 				response = singleResponse

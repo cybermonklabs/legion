@@ -251,6 +251,13 @@ func declare(step Step, in Inputs) (Layout, error) {
 		for _, read := range natsgrant.DispatchControlReads() {
 			b.service(holder(topology.ControlStream), ClientsAccount, read, Response{})
 		}
+		for _, read := range natsgrant.SessionMarkReads() {
+			response := Response{}
+			if strings.HasPrefix(read, jsAPI+"DIRECT.GET.") {
+				response = singleResponse
+			}
+			b.service(holder(kvStream+native.MarksBucket), ClientsAccount, read, response)
+		}
 	}
 	for _, family := range clientsFamilies() {
 		b.service(holder(bus.Stream), ClientsAccount, family, Response{})
