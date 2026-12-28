@@ -1,0 +1,5 @@
+kind: Fixed
+body: "The command bar files an issue for `file:` only when the latest words start with it, or the words that answered the bar's own question did, so \"no, do not file it\" files nothing. A claim of an issue the same plan reopens, and a new issue under it, wait for the reopen row and are no longer refused. A release asked beside a label is asked again, and left out with a note when the model is unsure; a value left out for one of several issues is named in a note; and in a blocker clause `this` is the page's issue."
+time: 2026-12-28T23:50:44Z
+custom:
+  Issue: INFRA-1588
