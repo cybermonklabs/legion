@@ -3964,6 +3964,7 @@ func TestAnUnsuccessfulVerificationAtACurrentHeadPublishesTheRecordState(t *test
 		verifyRead(t, reconciler, standIn, eachHeadH1, reads)
 		rig.awaitSettlement(t, 70, 2)
 		rig.awaitSettled(t, 70, eachHeadH1)
+		rig.awaitRecordProcessed(t, 70, eachHeadH1)
 		if marks := dueMarksHeld(t, rig.database, rig.issue); marks != 2 {
 			t.Fatalf("the verified failure left %d marks of %s, want 2: the rerun's and the settlement's", marks, rig.issue)
 		}

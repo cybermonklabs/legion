@@ -1568,6 +1568,9 @@ func storeCalls(stream string) []string {
 	} {
 		calls = append(calls, strings.Replace(call, "*", stream, 1))
 	}
+	for _, call := range []string{natsserver.JSApiServerStreamMoveT, natsserver.JSApiServerStreamCancelMoveT} {
+		calls = append(calls, fmt.Sprintf(call, "*", stream))
+	}
 	return calls
 }
 
@@ -1598,14 +1601,17 @@ func importsReaching(t *testing.T, l Layout, account, stream string, own ...stri
 
 // An import whose stream token is a wildcard names no stream, so only its overlap with a call of the
 // stream finds it (storeCalls: each call that nats-server v2.15.4 registers with a stream token in
-// jetstream_api.go's pairs and infopairs, the direct gets, a consumer's next and reset requests, and
-// the acknowledgement, flow-control and snapshot subjects). The subjects here are literals.
+// jetstream_api.go's pairs and infopairs, the move of an account's stream and its cancel, the direct
+// gets, a consumer's next and reset requests, and the acknowledgement, flow-control and snapshot
+// subjects). The subjects here are literals.
 func TestImportsReachingFindsAWildcardImport(t *testing.T) {
 	t.Parallel()
 	for _, subject := range []string{
 		"$JS.API.STREAM.LEADER.STEPDOWN.*", "$JS.API.STREAM.PEER.REMOVE.*", "$JS.API.STREAM.PEER.EVACUATE.*",
 		"$JS.API.CONSUMER.LEADER.STEPDOWN.*.>", "$JS.API.CONSUMER.PEER.REMOVE.*.*", "$JS.API.CONSUMER.PEER.EVACUATE.*.*",
 		"$JS.API.CONSUMER.PEER.REMOVE.KV_envoy_session_marks.c1", "$JS.API.CONSUMER.PEER.EVACUATE.KV_envoy_session_marks.c1",
+		"$JS.API.ACCOUNT.STREAM.MOVE.*.*", "$JS.API.ACCOUNT.STREAM.CANCEL_MOVE.*.*",
+		"$JS.API.ACCOUNT.STREAM.MOVE.STORE.KV_envoy_session_marks", "$JS.API.ACCOUNT.STREAM.CANCEL_MOVE.STORE.KV_envoy_session_marks",
 	} {
 		want := []ServiceImport{{Subject: subject, From: "STORE"}}
 		services, streams := importsReaching(t, Layout{Accounts: []Account{{Name: "CLIENTS", ServiceImports: want}}}, "CLIENTS", "KV_envoy_session_marks")

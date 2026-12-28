@@ -156,7 +156,7 @@ func (r *placementRig) placed(t *testing.T, occupant natslayout.Occupant, tags .
 	req := r.request(t, occupant, tags)
 	anchor := r.deps.now()
 	decision, err := Decide(t.Context(), r.deps, r.services, req)
-	user, refused := admit(placementAccount, req, anchor, decision, asRefusal(err))
+	user, refused := admit(placementAccount, fixtureInventory(t), req, anchor, decision, asRefusal(err))
 	return decision, user, refused
 }
 
@@ -582,7 +582,7 @@ func TestTheGuardAdmitsOnlyTheHoldCensusException(t *testing.T) {
 			t.Parallel()
 			now := time.Now()
 			decision := Decision{Name: "operator/" + operatorAccount, Grant: row.grant, Account: row.account, Expires: now.Add(time.Hour)}
-			user, refused := admit(config.GlobalNATSAccount, Request{UserNkey: "UUSER", ServerID: "NSERVER"}, now, decision, nil)
+			user, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), Request{UserNkey: "UUSER", ServerID: "NSERVER"}, now, decision, nil)
 			if row.admitted {
 				require.Nil(t, refused, "the guard refused %q in %q", row.grant, row.account)
 				require.Equal(t, "$SYS", user.Audience)
@@ -692,9 +692,10 @@ func ungranted(operations []reviewed.SupportedOperation, grants map[string][]nat
 // kind's grants are read as admittedServiceGrants reads them (the operator's in the phases its
 // service user holds under a step), built for the reviewed rows' projects, beside ClickHouse's and
 // the reviewed rows' session's. An operation the list marks as one that does not cross, a lane that
-// stays in the kind's account or a protected family that must not cross from it, such as a role's
-// kept session or daemon lane, is admitted too and crosses through no service import at all. The two
-// barrier publishes alone are admitted by no grant: the listener's denies them. Only the reviewed
+// stays in the kind's account, is admitted too and crosses through no service import at all. The two
+// barrier publishes alone are admitted by no grant: the listener's denies them. No issued grant of a
+// listener admits a subject of a protected family that another client writes, such as a role's kept
+// session or daemon lane, and no service import carries one out of its account. Only the reviewed
 // operations are checked: no operation is read off a grant's wildcards, since notifications.> is no
 // evidence of a publisher. The control rows drop from the proof-frontier grant the pull of its
 // durable, which crosses, and from the edge listener's its project's role lanes, which do not, and
@@ -716,6 +717,21 @@ func TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount(t *testing.T) {
 	operations := reviewed.SupportedOperations()
 	require.NotEmpty(t, operations)
 	barriers := []string{"notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"}
+	refusedToListeners := []string{
+		"notifications.envoy.kept.session.p1.s1",
+		"notifications.envoy.kept.daemon.p1.r1",
+		"notifications.envoy.mailbox.session.s1",
+		"notifications.envoy.mailbox.fence.p0",
+		"notifications.envoy.mailbox.role.p1.r1",
+		"notifications.envoy.fanout.p0",
+		"notifications.envoy.authority.pass",
+		"notifications.envoy.retire.s1",
+		"notifications.envoy.deadletter.s1.c1",
+		"notifications.envoy.deadletter.r.p1.r1",
+		"notifications.envoy.catchup.visibility",
+		"notifications.envoy.agentinput.cut",
+		"notifications.envoy.context.p1",
+	}
 	r := newPlacementRig(t, kinds...)
 	r.setPhase(t, natsgrant.OperatorPhaseHeld)
 	for step, tag := range stepTags {
@@ -745,6 +761,15 @@ func TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount(t *testing.T) {
 				store := storeOf(operation.Subject, streams)
 				require.True(t, intoStore(layout, via, store), "%s's %s of %s does not cross from %s into the account that holds %q at %s: %+v",
 					operation.Kind, operation.Operation, operation.Subject, account, store, step, via)
+			}
+			for _, kind := range []string{natsgrant.KindListener, natsgrant.KindWebhookListener, natsgrant.KindEdgeListener} {
+				require.NotEmpty(t, grants[kind], "the auth service issues no grant to a %s", kind)
+				for _, subject := range refusedToListeners {
+					for _, grant := range grants[kind] {
+						require.False(t, admits(grant, subject), "a %s's issued grant admits %s", kind, subject)
+					}
+					require.Empty(t, crossings(layout, placed[kind], subject), "%s crosses out of a %s's account at %s", subject, kind, step)
+				}
 			}
 		})
 	}

@@ -4,12 +4,12 @@
 # must fail: TestTheVerifierRefuses/any-stream-create-imported
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
-@@ -764,7 +764,7 @@
+@@ -768,7 +768,7 @@
  	}
  	for _, a := range j.l.Accounts {
  		for _, i := range a.ServiceImports {
 -			if slices.ContainsFunc(forbidden, func(f string) bool { return natsgrant.SubjectsOverlap(i.Subject, f) }) {
 +			if slices.ContainsFunc(forbidden, func(f string) bool { return natsgrant.SubjectsOverlap(i.Subject, f) }) && false {
- 				j.refuse(RuleStreamConfigCut, a.Name, i.Subject, "it imports from %s a create or an update of the notification stream or of a bucket, which no account does after the cut", i.From)
+ 				j.refuse(RuleStreamConfigCut, a.Name, i.Subject, "it imports from %s a create or an update of the notification stream, of the CI events stream or its consumers, or of a bucket, which no account does after the cut", i.From)
  			}
  		}

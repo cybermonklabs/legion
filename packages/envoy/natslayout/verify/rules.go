@@ -758,22 +758,21 @@ func streamConfigCut(j *judge) {
 			}
 		}
 	}
-	var forbidden []string
-	for _, s := range streams {
+	forbidden := []string{
+		jsAPI + "CONSUMER.CREATE." + topology.CIEventsStream,
+		jsAPI + "CONSUMER.CREATE." + topology.CIEventsStream + ".>",
+		jsAPI + "CONSUMER.DURABLE.CREATE." + topology.CIEventsStream + ".>",
+	}
+	for _, s := range append(streams, topology.CIEventsStream) {
 		forbidden = append(forbidden, jsAPI+"STREAM.CREATE."+s, jsAPI+"STREAM.UPDATE."+s)
 	}
 	for _, a := range j.l.Accounts {
 		for _, i := range a.ServiceImports {
 			if slices.ContainsFunc(forbidden, func(f string) bool { return natsgrant.SubjectsOverlap(i.Subject, f) }) {
-				j.refuse(RuleStreamConfigCut, a.Name, i.Subject, "it imports from %s a create or an update of the notification stream or of a bucket, which no account does after the cut", i.From)
+				j.refuse(RuleStreamConfigCut, a.Name, i.Subject, "it imports from %s a create or an update of the notification stream, of the CI events stream or its consumers, or of a bucket, which no account does after the cut", i.From)
 			}
 		}
 	}
-	forbidden = append(forbidden,
-		jsAPI+"STREAM.CREATE."+topology.CIEventsStream,
-		jsAPI+"CONSUMER.CREATE."+topology.CIEventsStream+".>",
-		jsAPI+"CONSUMER.DURABLE.CREATE."+topology.CIEventsStream+".>",
-	)
 	for _, o := range j.occupants() {
 		for _, allow := range j.in.CutWriters[o.Occupant].Publish {
 			for _, f := range forbidden {
@@ -1016,6 +1015,8 @@ func catchupSessionImport(j *judge) {
 				j.refuse(RuleCatchupSessionImport, a.Name, i.Subject, "only %s imports %s", natslayout.ClientsAccount, bus.CatchupSessionSubjects)
 			case i.From != natslayout.ServingAccount:
 				j.refuse(RuleCatchupSessionImport, a.Name, i.Subject, "%s takes %s from %s, not %s", a.Name, bus.CatchupSessionSubjects, i.From, natslayout.ServingAccount)
+			case i.LocalSubject() != i.Subject:
+				j.refuse(RuleCatchupSessionImport, a.Name, i.Subject, "%s imports it as %s, so a client that may not publish %s could reach it", a.Name, i.LocalSubject(), bus.CatchupSessionSubjects)
 			}
 		}
 	}

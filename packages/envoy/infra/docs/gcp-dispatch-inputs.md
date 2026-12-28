@@ -588,7 +588,7 @@ Unset, neither variable renders and nothing is checked, and `clusterOnly` refuse
 Production's values, from its instance (`max_connections` 800, 3 reserved for a superuser, and each database's backends) and the configuration of each process that connects, each at the most connections it is configured to open:
 the other databases keep 165, four Legion daemons at a pool of 32 each, the secrets broker's 33 during its roll (two replicas and a surge pod, each at 10 pooled connections and one `LISTEN`) and 1 for its lock watch, and 3 of `cloudsqladmin`.
 The app runs 2 replicas rolled with a `maxSurge` of 1, so 5 pods hold connections at one time, and `roles.server` is 5 times `dispatchConnectionsPerPod`: raise it with that constant.
-This account assumes `migrateStep` off: with it on, the migrate Job is a sixth process, `roles.server` is 6 times `dispatchConnectionsPerPod`, 828 in this build, the account and the `maxConnections` that covers it each grow by one `dispatchConnectionsPerPod`, and the app pods and the migrate Job render `DISPATCH_CONNECTION_PROCESSES=6`.
+This account assumes `migrateStep` off: with it on, the migrate Job is a sixth process, `roles.server` is 6 times `dispatchConnectionsPerPod`, 822 in this build, the account and the `maxConnections` that covers it each grow by one `dispatchConnectionsPerPod`, and the app pods and the migrate Job render `DISPATCH_CONNECTION_PROCESSES=6`.
 The other Dispatch processes in this baseline are the migration runner's lock watch (1), `versions` (1) and the operator's read login (2), which are 4 together, and two Jobs, each while it is declared: `backfill-files`, during a file move or restore, and `backfill-graph-store`, during the graph-store backfill.
 Each migrates the database before it runs, as `keyword-versions-restore` does below, so its shared pool of 51 (`store.sharedPoolSize`) and two GitHub GraphQL lanes of 4 (`store.githubGraphQLLanePoolSize`), which open only if it calls GitHub's GraphQL API, one detached migration connection and one lock watch total at most 61, though `backfill-files`'s loop holds about 2 of the pool, and nothing stops the deployment from declaring both in one apply.
 
@@ -613,7 +613,7 @@ connectionBudget:
   maxConnections: 880
   otherDatabases: 165
   roles:
-    server: 690 # 5 × dispatchConnectionsPerPod
+    server: 685 # 5 × dispatchConnectionsPerPod
   otherProcesses:
     - { kind: migration-lock-watch, count: 1, connections: 1 }
     - { kind: versions, count: 1, connections: 1 }
@@ -627,6 +627,7 @@ or lowers the app's pools once `DISPATCH_POOL_SIZE_*` makes them settings, to th
 or keeps the daemons' pools within the 165, or each Job out of a roll and the two Jobs out of one apply.
 
 Once the account fits, the app pods render `roles.server` as `DISPATCH_CONNECTION_BUDGET`, and `DISPATCH_CONNECTION_PROCESSES=5`.
+Keep the previous release's higher `roles.server` (690 for `legion-envoy-v45.3.0`, or 828 with `migrateStep`) until you no longer need to roll back to it: the component accepts a larger `roles.server` that fits `maxConnections`, while an older build refuses to start below its own budget.
 
 ### NATS routing, replicas and consumers
 
@@ -1015,13 +1016,29 @@ issuer URL that is not https or holds a user, a query or a fragment. Dispatch re
 to boot holding one of the pair alone, so the component renders both or neither, and an
 `oidcIssuer` with no `oidcAudience` is refused. The secrets broker's judge needs this: it reads
 Dispatch with its own pod's token. Turning it on with one issuer URL opens Dispatch to every
-workload that can get a token for that audience under that issuer — while no subject list names an
-entry, such a caller reaches every one of Dispatch's `authAny` routes as a service actor, the writes
-among them (an issue's create and status, a message), and that actor holds no scope, so the
-audience is the whole of the bound. Beside named entries, Dispatch admits a token only as an entry
-of a subject list, so with none listed it admits no token of them. Pick an audience no other workload of the cluster asks the
-kubelet for, and leave `oidcAudience` unset where no caller needs it, which is how Dispatch
-behaves today: neither variable renders and no token is verified.
+workload that can get a token for that audience under that issuer. Such a caller is a service actor
+that names no person, holds no scope and proves no session, so it reaches every route whose caller
+rule admits a credential that names no person: `callerNone` and `callerSignedIn`, which admit every
+caller that resolves, the writes among them (an issue's status, a message); `callerIssueCreator`,
+an issue's create, which admits every caller with `DISPATCH_ISSUE_CREATE_SCOPE` off, and with it on
+only a credential that holds `person` or `issue-create`, which such a token never holds;
+`callerUnscoped`, which refuses only a credential that names one project; `callerBearer`, which
+refuses only a person at a browser; `callerAuthor`, since a workload names an author;
+`callerOwnSession`, `callerFollower` and `callerSubscriptionRemover`, for the session its body
+names; `callerLegionDaemon`, `callerRoleHolderDaemon` and `callerStepWriter`, the writes of an
+issue's records, when its body names the daemon session of the issue's project,
+`legion-daemon:<project>`;
+`callerServiceAlone`, the read of the covered repositories; and `callerProjectRepositoryReader`,
+`callerAccessAccount` and `callerSessionMoveConsumer`, where an entry of
+`DISPATCH_PROJECT_REPOSITORY_READERS`, `DISPATCH_ACCESS_ACCOUNTS` or
+`DISPATCH_SESSION_MOVE_CONSUMERS` names its subject and issuer. While no subject list names an entry,
+Dispatch checks the subject against no list, so the audience is the whole of the bound; while a
+list names any, Dispatch answers every subject no list names 401 on every route, and a listed one
+401 on every route but those its list is for. Beside named entries, Dispatch admits a token only
+as an entry of a subject list, so with none listed it admits no token of them.
+Pick an audience no other workload of the cluster asks the kubelet for, and leave `oidcAudience`
+unset where no caller needs it, which is the default: neither variable renders and no token is
+verified.
 
 `sessionMoveConsumers` lists the service accounts that may call `POST /api/v2/session-moves/consume`
 and `POST /api/v2/session-moves/assign`. Each entry has the form

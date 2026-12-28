@@ -1,11 +1,13 @@
 package verify
 
 import (
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats-server/v2/server"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -61,11 +63,11 @@ func kindGrants(t *testing.T, l natslayout.Layout) Grants {
 		var grant natsgrant.Permissions
 		switch p.Kind {
 		case natsgrant.KindDispatch:
-			grant = natsgrant.Dispatch(testMachine)
+			grant = natsgrant.FamilyDeny(natsgrant.Dispatch(testMachine), natsgrant.FamilyGrantListener)
 		case natsgrant.KindListener:
-			grant = natsgrant.Listener(testMachine)
+			grant = natsgrant.FamilyDeny(natsgrant.Listener(testMachine), natsgrant.FamilyGrantListener)
 		case natsgrant.KindWebhookListener:
-			grant = natsgrant.WebhookListener(testMachine)
+			grant = natsgrant.FamilyDeny(natsgrant.WebhookListener(testMachine), natsgrant.FamilyGrantListener)
 		case natsgrant.KindIntakeReceiver:
 			grant = natsgrant.IntakeReceiver()
 		case natsgrant.KindDaemon:
@@ -757,6 +759,9 @@ func verifierRows() []verifierRow {
 		{"relay-of-part-of-an-import", containment, func(t *testing.T, in *Input) {
 			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.RoleAccount, "notifications.envoy.mailbox.role.p1.r1", "")
 		}, RuleServiceRelay, "notifications.envoy.mailbox.role.p1.r1", false},
+		{"relay-by-a-wider-export", containment, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.RoleAccount, "notifications.envoy.mailbox.>", "")
+		}, RuleServiceRelay, "notifications.envoy.mailbox.>", false},
 		{"relay-of-a-jetstream-call", containment, func(t *testing.T, in *Input) {
 			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.RoleAccount, "$JS.API.INFO", "")
 		}, RuleServiceRelay, "$JS.API.INFO", false},
@@ -921,7 +926,7 @@ func verifierRows() []verifierRow {
 		{"two-imports-one-under-a-placeholder", firstHold, func(t *testing.T, in *Input) {
 			importService(t, &in.Layout, natslayout.FanoutAccount, natslayout.ServingAccount, "plain.one.read", "")
 			importService(t, &in.Layout, natslayout.FanoutAccount, natslayout.ServingAccount, "ordinary.*", "plain.$1.read")
-		}, RuleImportMapping, "plain.$1.read", false},
+		}, RuleNamePlaceholder, "plain.$1.read", false},
 		{"static-users-written-into-another-callout-account", firstHold, func(_ *testing.T, in *Input) {
 			in.Layout.CalloutAccount = natslayout.FanoutAccount
 			in.Grants[wideStatic] = wideGrant(bus.CatchupSessionSubjects)
@@ -952,9 +957,27 @@ func verifierRows() []verifierRow {
 		{"bucket-update-imported", containment, func(t *testing.T, in *Input) {
 			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, "$JS.API.STREAM.UPDATE.KV_envoy_consumer_repairs", "")
 		}, RuleStreamConfigCut, "$JS.API.STREAM.UPDATE.KV_envoy_consumer_repairs", false},
+		{"bucket-update-imported-under-another-name", containment, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.ServingAccount, natslayout.StoreAccount, "$JS.API.STREAM.UPDATE.KV_envoy_consumer_repairs", "elsewhere.update")
+		}, RuleStreamConfigCut, "$JS.API.STREAM.UPDATE.KV_envoy_consumer_repairs", false},
 		{"any-stream-create-imported", containment, func(t *testing.T, in *Input) {
 			importService(t, &in.Layout, natslayout.ServingAccount, natslayout.JetStreamAccount, "$JS.API.STREAM.CREATE.*", "")
 		}, RuleStreamConfigCut, "$JS.API.STREAM.CREATE.*", false},
+		{"ci-stream-create-imported", containment, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, "$JS.API.STREAM.CREATE.ENVOY_CI_EVENTS", "")
+		}, RuleStreamConfigCut, "$JS.API.STREAM.CREATE.ENVOY_CI_EVENTS", false},
+		{"ci-stream-update-imported", containment, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, "$JS.API.STREAM.UPDATE.ENVOY_CI_EVENTS", "")
+		}, RuleStreamConfigCut, "$JS.API.STREAM.UPDATE.ENVOY_CI_EVENTS", false},
+		{"ci-consumer-create-imported", containment, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.>", "")
+		}, RuleStreamConfigCut, "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.>", false},
+		{"ci-nameless-consumer-create-imported", containment, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS", "")
+		}, RuleStreamConfigCut, "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS", false},
+		{"ci-durable-create-imported", containment, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_CI_EVENTS.*", "")
+		}, RuleStreamConfigCut, "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_CI_EVENTS.*", false},
 		{"creator-denied-a-capture-beside-its-stream", containment, func(_ *testing.T, in *Input) {
 			place(&in.Layout, legacyOccupant, natslayout.LegacyAccount)
 			in.Grants[legacyOccupant] = natsgrant.Permissions{Publish: []string{"$JS.API.CONSUMER.CREATE.KV_envoy_interests.*.>", "$KV.>"}, PublishDeny: []string{"$KV.envoy_sessions.>"}}
@@ -971,6 +994,9 @@ func verifierRows() []verifierRow {
 			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.ServingAccount, "envoy.catchup.v1.>", "")
 			serviceExport(t, &in.Layout, natslayout.ServingAccount, "envoy.catchup.v1.>").Response.Threshold = time.Second
 		}, RuleCatchupLiveExport, "envoy.catchup.v1.>", false},
+		{"session-export-longer-threshold", firstHold, func(t *testing.T, in *Input) {
+			serviceExport(t, &in.Layout, natslayout.ServingAccount, bus.CatchupSessionSubjects).Response.Threshold = 2 * natslayout.CatchupSessionResponseThreshold
+		}, RuleCatchupLiveExport, bus.CatchupSessionSubjects, false},
 		{"stream-mapped-onto-a-live-subject", firstHold, func(t *testing.T, in *Input) {
 			importStream(t, &in.Layout, natslayout.ClientsAccount, natslayout.CatchupStoreAccount, "ordinary.x", natslayout.MapTo("envoy.catchup.v1.ses_a.live.x"))
 		}, RuleCatchupLiveExport, "envoy.catchup.v1.ses_a.live.x", false},
@@ -1017,7 +1043,7 @@ func verifierRows() []verifierRow {
 		}, RuleControlDirectGet, controlKeyGets, false},
 		{"control-direct-get-in-static-dispatch", firstHold, func(t *testing.T, in *Input) {
 			static := natslayout.Occupant{Kind: natslayout.KindStatic, User: "example-dispatch"}
-			grant := natsgrant.Dispatch(testMachine)
+			grant := natsgrant.FamilyDeny(natsgrant.Dispatch(testMachine), natsgrant.FamilyGrantListener)
 			grant.Publish = append(grant.Publish, controlKeyGets)
 			in.Grants[static] = grant
 			in.StaticKinds = map[string]string{static.User: natsgrant.KindDispatch}
@@ -1075,7 +1101,7 @@ func verifierRows() []verifierRow {
 			}, RuleControlDirectGet, get.subject, false},
 			verifierRow{"control-direct-get-" + get.label + "-in-static-dispatch", firstHold, func(t *testing.T, in *Input) {
 				static := natslayout.Occupant{Kind: natslayout.KindStatic, User: "example-dispatch"}
-				grant := natsgrant.Dispatch(testMachine)
+				grant := natsgrant.FamilyDeny(natsgrant.Dispatch(testMachine), natsgrant.FamilyGrantListener)
 				grant.Publish = append(grant.Publish, get.subject)
 				in.Grants[static] = grant
 				in.StaticKinds = map[string]string{static.User: natsgrant.KindDispatch}
@@ -1137,11 +1163,24 @@ func catchupSessionRows() []verifierRow {
 			{"stream-onto-the-local-name", at.step, func(t *testing.T, in *Input) {
 				importStream(t, &in.Layout, fanout, serving, "elsewhere.*.session.>", natslayout.MapTo(bus.CatchupSessionSubjects))
 			}, RuleCatchupSessionImport, bus.CatchupSessionSubjects, false},
+			{"into-clients-under-an-alias", at.step, into(natslayout.ClientsAccount, natslayout.CatchupStoreAccount, bus.CatchupSessionSubjects, "elsewhere.*.session.>"), RuleCatchupSessionImport, bus.CatchupSessionSubjects, false},
+			{"from-serving-under-another-name", at.step, func(t *testing.T, in *Input) {
+				dropServiceImport(t, &in.Layout, natslayout.ClientsAccount, bus.CatchupSessionSubjects)
+				importService(t, &in.Layout, natslayout.ClientsAccount, serving, bus.CatchupSessionSubjects, "alternate.*.>")
+			}, RuleCatchupSessionImport, bus.CatchupSessionSubjects, false},
+			{"into-clients-onto-the-local-name", at.step, into(natslayout.ClientsAccount, natslayout.CatchupStoreAccount, "elsewhere.*.session.>", bus.CatchupSessionSubjects), RuleCatchupSessionImport, "elsewhere.*.session.>", false},
 			{"wider-import", at.step, into(fanout, serving, "envoy.catchup.v1.>", ""), RuleCatchupSessionImport, "envoy.catchup.v1.>", false},
 			{"import-of-one-session", at.step, into(fanout, serving, oneSession, ""), RuleCatchupSessionImport, oneSession, false},
-			{"import-under-a-numbered-placeholder", at.step, into(fanout, serving, "ordinary.*", "envoy.catchup.v1.ses_a.$1.read"), RuleImportMapping, "envoy.catchup.v1.ses_a.$1.read", false},
-			{"import-under-a-function-placeholder", at.step, into(fanout, serving, "ordinary.*", "envoy.catchup.v1.ses_a.{{wildcard(1)}}.read"), RuleImportMapping, "envoy.catchup.v1.ses_a.{{wildcard(1)}}.read", false},
-			{"import-under-an-unsupported-function", at.step, into(fanout, serving, "ordinary.*", "envoy.catchup.v1.ses_a.{{partition(3,1)}}.read"), RuleImportMapping, "envoy.catchup.v1.ses_a.{{partition(3,1)}}.read", false},
+			{"import-under-a-numbered-placeholder", at.step, into(fanout, serving, "ordinary.*", "envoy.catchup.v1.ses_a.$1.read"), RuleNamePlaceholder, "envoy.catchup.v1.ses_a.$1.read", false},
+			{"import-under-a-function-placeholder", at.step, into(fanout, serving, "ordinary.*", "envoy.catchup.v1.ses_a.{{wildcard(1)}}.read"), RuleNamePlaceholder, "envoy.catchup.v1.ses_a.{{wildcard(1)}}.read", false},
+			{"import-under-an-unsupported-function", at.step, into(fanout, serving, "ordinary.*", "envoy.catchup.v1.ses_a.{{partition(3,1)}}.read"), RuleNamePlaceholder, "envoy.catchup.v1.ses_a.{{partition(3,1)}}.read", false},
+			{"import-of-a-placeholder", at.step, into(fanout, serving, "envoy.catchup.v1.*.$1.>", "elsewhere.*.*.>"), RuleNamePlaceholder, "envoy.catchup.v1.*.$1.>", false},
+			{"stream-under-a-placeholder-prefix", at.step, func(t *testing.T, in *Input) {
+				importStream(t, &in.Layout, fanout, serving, "ordinary.*", natslayout.WithPrefix("envoy.catchup.v1.ses_a.$1"))
+			}, RuleNamePlaceholder, "envoy.catchup.v1.ses_a.$1", false},
+			{"stream-onto-a-name-filled-at-delivery", at.step, func(t *testing.T, in *Input) {
+				importStream(t, &in.Layout, fanout, serving, "ordinary.*", natslayout.MapTo("envoy.catchup.v1.ses_a.$01.read"))
+			}, RuleImportMapping, "envoy.catchup.v1.ses_a.$01.read", false},
 			{"stream-under-a-prefix", at.step, func(t *testing.T, in *Input) {
 				importStream(t, &in.Layout, fanout, serving, bus.CatchupSessionSubjects, natslayout.WithPrefix("elsewhere"))
 			}, RuleCatchupSessionImport, "elsewhere." + bus.CatchupSessionSubjects, false},
@@ -1290,6 +1329,13 @@ func TestEffectiveImportSubjectMatchesTheServersTransform(t *testing.T) {
 		{"ordinary.*.>", natslayout.MapTo("notifications.envoy.{{partition(3,1)}}.session.>"), "", true},
 		{"ordinary.*.>", natslayout.MapTo("notifications.envoy.$1.session"), "", true},
 		{"ordinary.x", natslayout.MapTo("notifications.envoy.$1"), "", true},
+		{"ordinary.*", natslayout.MapTo("notifications.envoy.$0"), "", true},
+		{"ordinary.*", natslayout.MapTo("notifications.envoy.$01"), "", true},
+		{"ordinary.*", natslayout.MapTo("notifications.envoy.$+1"), "", true},
+		{"ordinary.*", natslayout.MapTo("notifications.envoy.$1.x{{wildcard(1)}}"), "", true},
+		{"ordinary.*", natslayout.MapTo("notifications.envoy.$1.$1x"), "", true},
+		{"ordinary.*", natslayout.MapTo("notifications.envoy.$1.{{wildcard(0)}}"), "", true},
+		{"*.*.*.*.*.*.*.*.*.*", natslayout.MapTo("a.$1.$2.$3.$4.$5.$6.$7.$8.$9.$10"), "", true},
 	} {
 		got, err := EffectiveImportSubject(natslayout.StreamImport{Subject: c.subject, From: natslayout.ClientsAccount, Local: c.local})
 		if c.refused {
@@ -1298,5 +1344,82 @@ func TestEffectiveImportSubjectMatchesTheServersTransform(t *testing.T) {
 		}
 		require.NoError(t, err, "%s onto %+v", c.subject, c.local)
 		require.Equal(t, c.want, got, "%s onto %+v", c.subject, c.local)
+	}
+}
+
+func TestPlaceholderFindsEachTokenTheServerDoesNotReadAsWritten(t *testing.T) {
+	for _, token := range []string{"$1", "$12", "$1x", "$0", "$01", "$+1", "$-1", "{{wildcard(1)}}", "{{ Wildcard( 1 ) }}", "x{{wildcard(1)}}", "{{partition(3,1)}}", "{{account-hash()}}"} {
+		require.Equal(t, token, Placeholder(token))
+		require.Equal(t, token, Placeholder("a."+token+".>"))
+	}
+	for _, name := range []string{"", "$", "$JS.API.>", "$KV.envoy_roles.>", "$O.b.C.>", "$x1", "a$1", "$+", "a.{x}.*.>"} {
+		require.Empty(t, Placeholder(name), "the first placeholder of %q", name)
+	}
+	for _, token := range []string{"$1", "$0", "$01", "$+1", "$-1", "$x1", "a$1", "$+", "$"} {
+		_, err := server.NewSubjectTransformStrict("ordinary.*", "a."+token)
+		require.Equal(t, err == nil, Placeholder(token) != "", "%s: whether nats-server fills it in: %v", token, err)
+	}
+}
+
+type nameField struct {
+	path string
+	set  func(name string)
+}
+
+// nameFields is each string field that v's type can hold, with v changed to hold one of each: each
+// slice one member, each pointer a value. It fails on a field it cannot set, so a new shape of
+// field in the layout's types needs a case here and in NamePlaceholders.
+func nameFields(t *testing.T, path string, v reflect.Value) []nameField {
+	t.Helper()
+	switch v.Kind() {
+	case reflect.String:
+		require.True(t, v.CanSet(), "%s is not settable", path)
+		return []nameField{{path, v.SetString}}
+	case reflect.Int, reflect.Int64:
+		return nil
+	case reflect.Pointer:
+		v.Set(reflect.New(v.Type().Elem()))
+		return nameFields(t, path, v.Elem())
+	case reflect.Slice:
+		v.Set(reflect.MakeSlice(v.Type(), 1, 1))
+		return nameFields(t, path+"[0]", v.Index(0))
+	case reflect.Struct:
+		if local, ok := v.Addr().Interface().(*natslayout.Local); ok {
+			return []nameField{{path + ".Prefix", func(name string) { *local = natslayout.WithPrefix(name) }}}
+		}
+		var fields []nameField
+		for k := range v.NumField() {
+			fields = append(fields, nameFields(t, path+"."+v.Type().Field(k).Name, v.Field(k))...)
+		}
+		return fields
+	default:
+		require.Fail(t, "a field of a kind this walk does not know", "%s is a %s", path, v.Kind())
+		return nil
+	}
+}
+
+// Each string field that natslayout.Layout can hold, whatever its place in the layout's types,
+// refuses the layout when its name holds a placeholder, naming the field, and draws no other rule's
+// refusal of a name read as written. A stream import's prefix is one of them. Its mapping's
+// destination is not: a placeholder there is legitimate, and EffectiveImportSubject judges it.
+func TestAPlaceholderInAnyNameOfALayoutIsRefused(t *testing.T) {
+	var l natslayout.Layout
+	fields := nameFields(t, "", reflect.ValueOf(&l).Elem())
+	require.Greater(t, len(fields), 30)
+	for _, f := range fields {
+		f.set("plain")
+	}
+	require.Empty(t, NamePlaceholders(l))
+	for _, f := range fields {
+		for _, token := range []string{"$1", "$1x", "$0", "$01", "$-1", "x{{wildcard(1)}}", "{{account-hash()}}"} {
+			name := "a." + token + ".b"
+			f.set(name)
+			refusals := Check(Input{Layout: l})
+			require.Len(t, refusals, 1, "%s holding %s", f.path, name)
+			require.Equal(t, RuleNamePlaceholder, refusals[0].Rule, "%s holding %s", f.path, name)
+			require.Equal(t, name, refusals[0].Subject, "%s holding %s", f.path, name)
+			require.True(t, strings.HasPrefix(refusals[0].Detail, strings.TrimPrefix(f.path, ".")+" holds "), "%s holding %s: %s", f.path, name, refusals[0].Detail)
+		}
+		f.set("plain")
 	}
 }

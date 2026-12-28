@@ -1256,10 +1256,12 @@ func startCalloutCluster(t *testing.T, render func(keys testnats.CalloutKeys, st
 	c := &calloutCluster{cluster: startCluster(t, func(string) string { return render(keys, staticKey) }), staticSeed: staticSeed, staticKey: staticKey}
 	dir := t.TempDir()
 	require.NoError(t, keys.WriteSeeds(dir))
+	protected, err := natsgrant.NewProtectedConsumers([]string{"EXAMPLE"}, []string{"example-listener"})
+	require.NoError(t, err)
 	service, err := natscallout.StartDeciding(t.Context(), natscallout.Settings{
 		URLs:     []string{c.members[0].url()},
 		SeedFile: filepath.Join(dir, "service.seed"), IssuerSeedFile: filepath.Join(dir, "issuer.seed"), XKeySeedFile: filepath.Join(dir, "xkey.seed"),
-		Services: listedServices(t),
+		Services: listedServices(t), Protected: protected,
 	}, deps, natscallout.Decide)
 	require.NoError(t, err)
 	t.Cleanup(service.Close)

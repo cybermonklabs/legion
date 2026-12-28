@@ -1,6 +1,7 @@
 package core_test
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
+	"github.com/sjawhar/envoy/natslayout/verify"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -284,4 +286,41 @@ func layoutStreamImport(t *testing.T, l *natslayout.Layout, to, from, subject st
 	exporter.StreamExports = append(exporter.StreamExports, natslayout.StreamExport{Subject: subject, To: []string{to}})
 	importer := layoutAccount(t, l, to)
 	importer.StreamImports = append(importer.StreamImports, natslayout.StreamImport{Subject: subject, From: from, Local: local})
+}
+
+func layoutServiceImport(t *testing.T, l *natslayout.Layout, to, from, subject, alias string) {
+	t.Helper()
+	exporter := layoutAccount(t, l, from)
+	if i := slices.IndexFunc(exporter.ServiceExports, func(e natslayout.ServiceExport) bool { return e.Subject == subject }); i >= 0 {
+		exporter.ServiceExports[i].To = append(exporter.ServiceExports[i].To, to)
+	} else {
+		exporter.ServiceExports = append(exporter.ServiceExports, natslayout.ServiceExport{Subject: subject, To: []string{to}})
+	}
+	importer := layoutAccount(t, l, to)
+	importer.ServiceImports = append(importer.ServiceImports, natslayout.ServiceImport{Subject: subject, From: from, Alias: alias})
+}
+
+func deliveryInputsOf(l natslayout.Layout) core.DeliveryInputs {
+	return core.DeliveryInputsOf(verify.InputFor(l, nil))
+}
+
+func requireDeliveryFault(t *testing.T, err error, rule verify.Rule, clause, account, subject string) {
+	t.Helper()
+	require.Error(t, err, "the render's check passed")
+	var joined interface{ Unwrap() []error }
+	require.True(t, errors.As(err, &joined), "the render's check returned %T, which joins no refusals: %v", err, err)
+	var faults []core.DeliveryFault
+	for _, member := range joined.Unwrap() {
+		var fault core.DeliveryFault
+		if errors.As(member, &fault) {
+			faults = append(faults, fault)
+		}
+	}
+	i := slices.IndexFunc(faults, func(f core.DeliveryFault) bool {
+		return f.Clause == clause && f.Refusal.Rule == rule && f.Refusal.Account == account && f.Refusal.Subject == subject
+	})
+	require.GreaterOrEqual(t, i, 0, "no %s refusal of clause %s on %s in %s among %+v", rule, clause, subject, account, faults)
+	var refusal verify.Refusal
+	require.True(t, errors.As(faults[i], &refusal), "%v unwraps to no verify.Refusal", faults[i])
+	require.Equal(t, faults[i].Refusal, refusal)
 }

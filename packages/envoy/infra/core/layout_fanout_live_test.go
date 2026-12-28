@@ -402,9 +402,9 @@ var fixtureReaders = []natslayout.Reader{
 	{Stream: kvStream(native.PositionsBucket), Durable: "fanout-positions-0"},
 }
 
-// Fan-out's readers' resets cross into FANOUT alone: with fixture reader names and one stored
-// message in each reader's stream, a FANOUT client's pull of each reader delivers that message and
-// its info names the reader. The role account's reset of the reader draws the server's
+// Fan-out's readers' resets cross into FANOUT alone: with fixture reader names and two stored
+// messages in each reader's stream, a FANOUT client's pull of each reader delivers the first alone
+// and its info names the reader. The role account's reset of the reader draws the server's
 // no-responders status and leaves the message delivered (role-reset); FANOUT's reset succeeds and
 // takes the delivery back (fanout-reset). FANOUT's create of the reader with a description draws
 // no responders and leaves the reader with none, and the store side's same create sets it
@@ -430,6 +430,7 @@ func TestFanoutsReaderResetsCrossIntoFanoutAlone(t *testing.T) {
 		require.NoError(t, err)
 		readers[r.Durable] = consumer
 		storeOn(t, side.Conn, keys+"k1", "stored")
+		storeOn(t, side.Conn, keys+"k2", "left for a second pull")
 	}
 	f, c := static(t, s.url, fanout.name, fanout.seed), static(t, s.url, clients.name, clients.seed)
 	for _, r := range fixtureReaders {
@@ -441,10 +442,10 @@ func TestFanoutsReaderResetsCrossIntoFanoutAlone(t *testing.T) {
 			return got
 		}
 		t.Run(r.Durable, func(t *testing.T) {
-			pulled := answered(t, f.Conn, "$JS.API.CONSUMER.MSG.NEXT."+consumer, []byte(`{"batch":1,"no_wait":true}`))
-			require.Len(t, pulled, 1, "FANOUT's pull of %s", consumer)
-			require.Equal(t, "stored", string(pulled[0].Data), "FANOUT's pull of %s", consumer)
-			require.EqualValues(t, 1, info(t).Delivered.Stream, "FANOUT's pull of %s delivered nothing", consumer)
+			pulled := requireAPIAnswer(t, f.Conn, "$JS.API.CONSUMER.MSG.NEXT."+consumer, pullUntilDelivered(t))
+			requireDeliveredBy(t, r.Stream, r.Durable, pulled)
+			require.Equal(t, "stored", string(pulled.Data), "FANOUT's pull of %s", consumer)
+			require.EqualValues(t, 1, info(t).Delivered.Stream, "FANOUT's one pull of %s reached it more than once", consumer)
 			var named struct {
 				Name string `json:"name"`
 			}
