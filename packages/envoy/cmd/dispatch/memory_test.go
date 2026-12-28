@@ -385,13 +385,14 @@ func TestAWriteCannotGrowADocumentPastWhatOneUploadMayHold(t *testing.T) {
 			t.Parallel()
 			memory := newMemoryHarness(t)
 			insert := map[string]any{"op": "insert", "after": shape.after, "markdown": shape.chunk}
-			server := memory.start(t)
+			// Only the cold writes below are measured, so a writer at Go's default GOGC grows the document.
+			server := memory.startWriter(t)
 			issue := server.createIssue(t, "Growth by "+shape.name, shape.spec)
 			refused := false
 			for index := range shape.inserts {
 				var answer response
-				peak := server.peakAboveIdle(t, func() { answer = server.edit(t, issue.PrimaryArtifactID, insert) })
-				t.Logf("insert %d: %d, %d MiB above idle with what earlier inserts left: %.200s", index+1, answer.status, peak>>20, answer.body)
+				server.unindexed(t, func() { answer = server.edit(t, issue.PrimaryArtifactID, insert) })
+				t.Logf("insert %d: %d: %.200s", index+1, answer.status, answer.body)
 				switch {
 				case answer.status == http.StatusOK && !refused:
 				case refusedWithAdvice(answer):
