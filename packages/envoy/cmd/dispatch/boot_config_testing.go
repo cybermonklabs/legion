@@ -1,8 +1,10 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -58,6 +60,10 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		{"DISPATCH_TEST_BOOT_REPAIR_RETRY", &boot.BootRepairRetry},
 		{"DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY", &boot.SearchFillStandbyRetry},
 		{"DISPATCH_TEST_SEARCH_INDEX_RETRY", &boot.SearchIndexRetry},
+		{"DISPATCH_TEST_INDEX_BUILD_RETRY", &boot.IndexBuildRetry},
+		{"DISPATCH_TEST_INDEX_BUILD_OVERDUE", &boot.IndexBuildOverdue},
+		{"DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY", &boot.IndexBuildOverdueEvery},
+		{"DISPATCH_TEST_SMALL_INDEX_BUILD_BUDGET", &boot.SmallIndexBuildBudget},
 		{"DISPATCH_TEST_HTTP_DRAIN", &boot.HTTPDrain},
 		{"DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT", &boot.ShutdownProbe},
 		{"DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT", &boot.SearchFillReleaseTimeout},
@@ -112,6 +118,52 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 			strings.TrimSpace(env.get("DISPATCH_TEST_SEARCH_INDEX_RETRY")), api.SearchIndexBuildRetry))
 	}
 	problems.invalid("DISPATCH_TEST_SEARCH_INDEX_BACKGROUND", testHookBool(env, "DISPATCH_TEST_SEARCH_INDEX_BACKGROUND", boot.TestHooksEnabled, &boot.SearchIndexBackground))
+	var largeTableBytes int
+	problems.invalid("DISPATCH_TEST_LARGE_TABLE_BYTES", testHookCount(env, "DISPATCH_TEST_LARGE_TABLE_BYTES", boot.TestHooksEnabled, &largeTableBytes))
+	boot.LargeTableBytes = int64(largeTableBytes)
+	if raw := strings.TrimSpace(env.get("DISPATCH_TEST_MIGRATIONS")); raw != "" {
+		if !boot.TestHooksEnabled {
+			problems.invalid("DISPATCH_TEST_MIGRATIONS", fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_MIGRATIONS"))
+		} else if info, err := os.Stat(raw); err != nil || !info.IsDir() {
+			if err == nil {
+				err = errors.New("not a directory")
+			}
+			problems.invalid("DISPATCH_TEST_MIGRATIONS", fmt.Errorf("DISPATCH_TEST_MIGRATIONS=%q (expected a directory of migrations): %w", raw, err))
+		} else {
+			boot.ExtraMigrations = raw
+		}
+	}
+	problems.invalid("DISPATCH_TEST_INDEX_BUILD_JOB_OFF", testHookBool(env, "DISPATCH_TEST_INDEX_BUILD_JOB_OFF", boot.TestHooksEnabled, &boot.IndexBuildJobOff))
+	if raw := strings.TrimSpace(env.get("DISPATCH_TEST_RETIRED_INDEXES")); raw != "" {
+		if !boot.TestHooksEnabled {
+			problems.invalid("DISPATCH_TEST_RETIRED_INDEXES", fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_RETIRED_INDEXES"))
+		} else {
+			entries := strings.Split(raw, ",")
+			for i, entry := range entries {
+				entries[i] = strings.TrimSpace(entry)
+			}
+			if err := store.CheckRetiredIndexes(entries...); err != nil {
+				problems.invalid("DISPATCH_TEST_RETIRED_INDEXES", fmt.Errorf("DISPATCH_TEST_RETIRED_INDEXES=%q (expected schema.table.index): %w", raw, err))
+			} else {
+				boot.RetiredIndexes = entries
+			}
+		}
+	}
+	for _, bound := range []struct {
+		name        string
+		value, most time.Duration
+		what        string
+	}{
+		{"DISPATCH_TEST_INDEX_BUILD_RETRY", boot.IndexBuildRetry, api.OwedIndexBuildRetry, "a deployment's pause between two rounds of the owed index build"},
+		{"DISPATCH_TEST_INDEX_BUILD_OVERDUE", boot.IndexBuildOverdue, api.IndexBuildOverdueAfter, "the age past which a deployment's overdue check reports an owed index"},
+		{"DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY", boot.IndexBuildOverdueEvery, api.IndexBuildOverdueEvery, "a deployment's interval between two reads of the overdue check"},
+		{"DISPATCH_TEST_SMALL_INDEX_BUILD_BUDGET", boot.SmallIndexBuildBudget, store.SmallIndexBuildBudget, "a deployment's budget for the small index builds of one migration run"},
+	} {
+		if bound.value > bound.most {
+			problems.invalid(bound.name, fmt.Errorf("%s=%q (expected at most %s, %s: a test shortens it, never lengthens it)",
+				bound.name, strings.TrimSpace(env.get(bound.name)), bound.most, bound.what))
+		}
+	}
 	problems.invalid(blockIndexWakeSetting, testHookBool(env, blockIndexWakeSetting, boot.TestHooksEnabled, &boot.BlockIndexTestWake))
 	if boot.HTTPDrain > httpDrainBeforeDocuments {
 		problems.invalid("DISPATCH_TEST_HTTP_DRAIN", fmt.Errorf("DISPATCH_TEST_HTTP_DRAIN=%q (expected at most %s, a deployment's drain: what the %s stop grace leaves after the document service's %s budget and a 5s reserve)",
@@ -200,6 +252,21 @@ func testHookDeadline(env settingValues, name string, testHooksEnabled bool, tar
 		return fmt.Errorf("%s=%q (expected an RFC 3339 moment, or none for no end)", name, raw)
 	}
 	*target = deadline
+	return nil
+}
+
+func testHookCount(env settingValues, name string, testHooksEnabled bool, target *int) error {
+	if strings.TrimSpace(env.get(name)) == "" {
+		return nil
+	}
+	if !testHooksEnabled {
+		return fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with %s", name)
+	}
+	value, err := positiveSetting(env, name)
+	if err != nil {
+		return err
+	}
+	*target = value
 	return nil
 }
 

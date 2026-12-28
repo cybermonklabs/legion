@@ -50,9 +50,8 @@
 // not cover each file an older one covers with the same pinned record. All are directive lines, so
 // the statement rule (below) holds them byte for byte once the baseline lands.
 //
-// [PlanRun] decides a run over the versions it selects: those through a target, exactly the
-// versions a caller lists, or every version but those a serving start defers (dispatch's
-// Store.MigrateForServing). Where the version table records no version, the newest baseline the run
+// [PlanRun] decides a run over the versions it selects: those through a target, or exactly the
+// versions a caller lists. Where the version table records no version, the newest baseline the run
 // selects with every version it records runs: its statements, the record of each file it covers,
 // each older baseline and its own, in one transaction ([Locking.ExecBaseline], [RecordBaseline]),
 // then each selected file it does not cover in version order. Every other table never runs a
@@ -235,8 +234,10 @@
 // libpg_query's reading refuses that it lists.
 // Dispatch commits an unmarked migration and its version together. For a marked migration,
 // it holds the migration key's session advisory lock on an owned connection through the
-// statement and separate version insert, then closes it. Both admitted statements are idempotent,
-// so a successful statement whose version record failed can safely run again.
+// statement and separate version insert, then closes it; a marked build that it records as owed
+// instead (internal/dispatch/store/background-index-builds.md) has its version recorded
+// with no statement, and a background job builds the index after that. Both admitted statements
+// are idempotent, so a successful statement whose version record failed can safely run again.
 // The broker also applies marked statements outside a transaction. It commits each contiguous
 // transactional batch before the next concurrent statement, then records that statement's version
 // in a separate transaction. A set with no marked file keeps one all-or-nothing transaction.
@@ -282,11 +283,6 @@
 // transactions or attempts. The concurrent operations do not block plain reads or writes on
 // the table, but can make vacuum, ANALYZE, other builds and DDL wait.
 //
-// [Locking.ExecNonTransactionalWaiting] keeps this bound for leftover drops, but runs the
-// optional CREATE without lock_timeout and reports its holders while it waits.
-// It is for a build that does not gate serving: keeping it alive avoids starting over with
-// a different set of older snapshots.
-//
 // Before the transactional statements, [Exec] first takes SHARE UPDATE EXCLUSIVE on each
 // eligible existing table that the migration may lock against autovacuum. It locks the tables
 // in sorted name order and normally includes their descendants. A table touched only by
@@ -307,8 +303,21 @@
 // times out if a non-cancellable holder outlasts it. A migration's own SET LOCAL lock_timeout
 // changes the bound for its statements, not the first lock.
 //
-// [RetryLockTimeouts] tries again only on a lock timeout. [Locking.ForRun] shares one
-// [LockTimeoutRetryBudget] across the run's steps. Dispatch's creation of the extension
+// [RetryLockTimeouts] tries again only on a lock timeout, but under the give-way opt-in
+// ([Locking.GiveWayTo]), where it also tries again an attempt's deadlock, a transactional
+// migration's and its first lock's included, while a session of that application_name stands in
+// the current database, holding the advisory key [Locking.GiveWayKey] or a relation lock or
+// neither, since a session frees the key before it closes, or with a process that has ended
+// ([GiveWayDeadlockError]). The first reads no text of Postgres's, so it holds under any
+// lc_messages. The second is the one route that depends on lc_messages: an ended process holds no
+// lock and is no session to read, so the runner reads its pid from the error's detail, and only an
+// English detail names one it can read. The lock watch's readings cannot stand in for it: the
+// watch first reads a concurrent build's or drop's wait after IndexBuildLockTimeout / 25, 12 s,
+// and Postgres ends a deadlock after deadlock_timeout, 1 s by default. A transactional attempt's
+// deadlock aborts its transaction, so the runner reads it on a connection it dials as the lock
+// watch does.
+// [Locking.ForRun] shares one [LockTimeoutRetryBudget] across the run's steps.
+// Dispatch's creation of the extension
 // pg_textsearch, before those steps, has a budget of its own: a boot goes on without the
 // extension, so a creation that waits spends none of the retries that a migration needs. Each
 // timed-out attempt, including its diagnosis, and each pause spends its elapsed time; a
@@ -325,11 +334,16 @@
 // on a committed relation ([cancelWaitQuery]). A relation created by the attempt is
 // not visible to the watch and does not count. Other waits retain their own bounds,
 // including a concurrent build's waits for older snapshots and a concurrent drop's waits.
-// The watch never cancels another session. It cancels only a wait that began before the
-// later of the start of the last reading the watch answered with a row and its connection's
-// backend start: the watch sends one reading at a time, each after both, and the runner
-// sends its next statement only after the watch has stopped, so a reading the stop ended
-// never chooses a later statement's wait, however late Postgres runs it. A wait that began
+// The watch never cancels another session, but under the give-way opt-in: with
+// [Locking.GiveWayTo] set, each reading, from the first, cancels each session of that
+// application_name that holds the advisory key [Locking.GiveWayKey], that pg_blocking_pids names
+// as blocking the runner's wait for a relation lock and that holds or waits for a lock on that
+// relation, and logs it at WARN. A session that carries the name and does not hold the key is left
+// alone. The cut cancels
+// only a wait that began before the later of the start of the last reading the watch answered
+// with a row and its connection's backend start: the watch sends one reading at a time, each after
+// both, and the runner sends its next statement only after the watch has stopped, so a reading
+// the stop ended never chooses a later statement's wait, however late Postgres runs it. A wait that began
 // after both is cut one or two readings later. These comparisons rest on the server's clock not
 // stepping back: statement_timestamp(), backend_start and waitstart are wall-clock times, and a
 // step back can give a later wait an earlier waitstart. The reading checks the wait again just
@@ -351,7 +365,9 @@
 // finish only where its row can still change the error: after a 55P03, whose error reports
 // and diagnoses the wait the watch read last, which may be a later lock of the same
 // statement; or after a 57014 that may be the cut's, before any row has said the backend
-// was signalled. After any other end it ends that reading at once.
+// was signalled. After any other end it ends that reading at once, but under [Locking.GiveWayTo],
+// where the stop waits for the reading in flight whatever the end, so a cancel of a session that
+// gives way that the reading made is logged.
 // A watch cancellation returns [LockTimeoutError] with RunDeadline, spends the attempt's
 // time and ends the retries. A statement timeout without a watch cancellation is not
 // retried. The budget is not a whole-boot deadline: successful attempts spend none,

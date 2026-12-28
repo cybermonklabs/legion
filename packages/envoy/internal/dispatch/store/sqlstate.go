@@ -61,6 +61,14 @@ func (s SQLState) SystemError() bool {
 	return pgerrcode.IsSystemError(s.code) || strings.HasPrefix(s.code, pgerrcode.SystemError[:2])
 }
 
+func (s SQLState) SyntaxErrorOrAccessRuleViolation() bool {
+	return pgerrcode.IsSyntaxErrororAccessRuleViolation(s.code) || strings.HasPrefix(s.code, pgerrcode.SyntaxErrorOrAccessRuleViolation[:2])
+}
+
+func (s SQLState) ProgramLimitExceeded() bool {
+	return pgerrcode.IsProgramLimitExceeded(s.code) || strings.HasPrefix(s.code, pgerrcode.ProgramLimitExceeded[:2])
+}
+
 type Cancellation int
 
 const (

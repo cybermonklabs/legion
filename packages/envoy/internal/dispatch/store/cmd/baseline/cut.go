@@ -392,9 +392,9 @@ func clusterInKeyOrder(ctx context.Context, databaseURL string) error {
 		join pg_index x on x.indrelid = c.oid and x.indisprimary
 		join pg_class i on i.oid = x.indexrelid
 		where c.relkind = 'r' and n.nspname <> 'information_schema' and n.nspname !~ '^pg_'
-			and not (n.nspname = 'public' and c.relname = 'schema_migrations')
+			and not (n.nspname = 'public' and c.relname = any($1))
 			and not exists (select from pg_depend e where e.classid = 'pg_class'::regclass and e.objid = c.oid and e.deptype = 'e')
-		order by 1`)
+		order by 1`, runnerTables)
 	if err != nil {
 		return fmt.Errorf("list the keyed tables: %w", err)
 	}
