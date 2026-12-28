@@ -31,7 +31,11 @@ type pendingEvent struct {
 	failure      error
 	failureLog   string
 	record       *recordIssue
+<<<<<<< refs/keep/c14688
+	asksUnfollow bool
+=======
 	mayBeSent    bool
+>>>>>>> refs/keep/j1e
 }
 
 type recordIssue struct {
@@ -209,10 +213,13 @@ func readRows(ctx context.Context, deps Deps, holder uuid.UUID, inFlight []strin
 			} else if err := json.Unmarshal(payload, &item.event.Payload); err != nil {
 				item.failure = fmt.Errorf("decode event payload: %w", err)
 				item.failureLog = "dispatch outbox: decode event payload"
-			} else if refused != nil {
-				if err := json.Unmarshal(refused, &item.refused); err != nil {
-					item.failure = fmt.Errorf("decode event refused destinations: %w", err)
-					item.failureLog = "dispatch outbox: decode event refused destinations"
+			} else {
+				item.event, item.asksUnfollow = asPublished(item.event)
+				if refused != nil {
+					if err := json.Unmarshal(refused, &item.refused); err != nil {
+						item.failure = fmt.Errorf("decode event refused destinations: %w", err)
+						item.failureLog = "dispatch outbox: decode event refused destinations"
+					}
 				}
 			}
 		}
