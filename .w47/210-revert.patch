@@ -1,0 +1,57 @@
+diff --git a/packages/dispatch/web/src/features/inbox/Inbox.tsx b/packages/dispatch/web/src/features/inbox/Inbox.tsx
+index ca7bd5cd173..d8dae881867 100644
+--- a/packages/dispatch/web/src/features/inbox/Inbox.tsx
++++ b/packages/dispatch/web/src/features/inbox/Inbox.tsx
+@@ -208,12 +208,7 @@ import { GROUP_PAGE, groupItems } from "./InboxGroups";
+ import { useInboxOpenTiming } from "./inbox-open-timing";
+ import { buildInboxPath, type InboxRoute, useInboxRoute } from "./inbox-route";
+ import { EMPTY_ATTRIBUTE, LIST_ATTRIBUTE, ROW_ATTRIBUTE, ROW_SELECTOR } from "./inbox-row";
+-import {
+-  cancelGatheredRowRead,
+-  cancelLeftRowRead,
+-  dropStaleRowRead,
+-  startInboxRowRead,
+-} from "./inbox-row-reads";
++import { cancelGatheredRowRead, cancelLeftRowRead, startInboxRowRead } from "./inbox-row-reads";
+ import { matchesInboxSearch } from "./inbox-search";
+ import { changeEndAfterKeep } from "./keep-start";
+ import {
+@@ -2347,10 +2342,7 @@ function InboxBody({
+       cancelLeftRowRead(queryClient, byId.get(left), byId.get(id));
+     }
+     const shown = id === paneSelection.id || id === paneSelection.paneId;
+-    if (!shown) {
+-      dropStaleRowRead(queryClient, byId.get(id));
+-      cancelGatheredRowRead(queryClient, byId.get(id));
+-    }
++    if (!shown) cancelGatheredRowRead(queryClient, byId.get(id));
+     const timing = startOpenTiming(id, event);
+     if (shown) return;
+     const row = byId.get(id);
+diff --git a/packages/dispatch/web/src/features/inbox/inbox-row-reads.ts b/packages/dispatch/web/src/features/inbox/inbox-row-reads.ts
+index 7d4e734c1dd..f13a786d959 100644
+--- a/packages/dispatch/web/src/features/inbox/inbox-row-reads.ts
++++ b/packages/dispatch/web/src/features/inbox/inbox-row-reads.ts
+@@ -182,22 +182,6 @@ function rowReadKey(row: InboxListRow | undefined): QueryKey | undefined {
+     : inboxCommentQuery(thread.thread_id).queryKey;
+ }
+ 
+-export function dropStaleRowRead(client: QueryClient, row: InboxListRow | undefined): void {
+-  if (row?.kind !== "thread" || row.thread.kind === "agent" || row.thread.kind === "ask") return;
+-  const queryKey = rowReadKey(row);
+-  if (queryKey === undefined) return;
+-  const query = client.getQueryCache().find({ exact: true, queryKey });
+-  if (
+-    query === undefined ||
+-    !query.state.isInvalidated ||
+-    query.state.fetchStatus !== "idle" ||
+-    query.getObserversCount() > 0
+-  ) {
+-    return;
+-  }
+-  client.getQueryCache().remove(query);
+-}
+-
+ export function cancelGatheredRowRead(client: QueryClient, row: InboxListRow | undefined): void {
+   const queryKey = rowReadKey(row);
+   if (queryKey === undefined) return;

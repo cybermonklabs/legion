@@ -1,0 +1,24 @@
+diff --git a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+index a9255fb54ff..d0bb2f886d7 100644
+--- a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
++++ b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+@@ -302,16 +302,12 @@ function useDocumentAtBlock({
+     enabled: issueKey !== null,
+   });
+   const artifactQuery = useQuery({ ...artifactQueryOptions(artifactId), enabled: settled });
+-  const textQuery = useQuery({
+-    ...liveTextQueryOptions(artifactId),
+-    enabled: settled && !roomFree,
+-  });
++  const textQuery = useQuery({ ...liveTextQueryOptions(artifactId), enabled: settled });
+ 
+   const artifact = artifactQuery.data;
+   const [unavailable, setUnavailable] = useState<string | undefined>(undefined);
+-  const failed =
+-    !roomFree && (artifactQuery.isError || textQuery.isError || unavailable === artifactId);
+-  const showsDocument = roomFree || (!failed && artifact !== undefined);
++  const failed = artifactQuery.isError || textQuery.isError || unavailable === artifactId;
++  const showsDocument = !failed && artifact !== undefined;
+ 
+   useLayoutEffect(() => {
+     setSectionBar(undefined);

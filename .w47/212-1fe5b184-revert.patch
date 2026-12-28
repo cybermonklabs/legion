@@ -1,0 +1,130 @@
+diff --git a/packages/dispatch/web/src/features/inbox/inbox-row-reads.ts b/packages/dispatch/web/src/features/inbox/inbox-row-reads.ts
+index 7d4e734c1dd..58160cd199c 100644
+--- a/packages/dispatch/web/src/features/inbox/inbox-row-reads.ts
++++ b/packages/dispatch/web/src/features/inbox/inbox-row-reads.ts
+@@ -11,19 +11,9 @@ import type { RefObject } from "react";
+ 
+ import { api } from "../../api/client";
+ import { agentMessagesQuery, askThreadQuery, issueQuery } from "../../api/queries";
+-import type {
+-  Actor,
+-  Ask,
+-  AskRead,
+-  CommentRead,
+-  MessageRead,
+-  MyReplyAgentRow,
+-  MyReplyThreadRow,
+-} from "../../api/types";
++import type { Ask, AskRead } from "../../api/types";
+ import type { InboxPressRoute } from "../../lib/browser-timings";
+-import { startAgentStatesRead } from "../refs/agent-registry";
+ import { cancelGatheredFetch, commentQuery, messageQuery } from "../refs/reference-target";
+-import { isSessionActor } from "../refs/SessionName";
+ import { type AskDecisionBlock, isDecisionAsk } from "./ask-decision";
+ import { decisionReadinessQuery } from "./decision-readiness";
+ import {
+@@ -42,54 +32,10 @@ export function useInboxAskRead(threadId: string) {
+   return { open, thread };
+ }
+ 
+-interface Byline {
+-  readonly author: Actor;
+-  readonly deleted_by: Actor | null;
+-}
+-
+-function postSessions(
+-  posts: readonly Byline[],
+-  heads: readonly (Actor | undefined)[] = []
+-): readonly string[] {
+-  const sessions = new Set<string>();
+-  for (const actor of [...heads, ...posts.flatMap((post) => [post.author, post.deleted_by])]) {
+-    if (actor !== undefined && actor !== null && isSessionActor(actor)) sessions.add(actor.id);
+-  }
+-  return [...sessions];
+-}
+-
+-const commentSessions = (read: CommentRead) =>
+-  postSessions([read.comment, ...(read.replies ?? [])]);
+-
+-const messageSessions = (read: MessageRead) =>
+-  postSessions([read.message, ...(read.replies ?? [])]);
+-
+-const askSessions = ({
+-  ask,
+-  replies,
+-}: Pick<AskRead, "ask"> & { readonly replies?: AskRead["replies"] }) =>
+-  postSessions(replies ?? [], [ask.author, ask.resolution?.actor]);
+-
+-const threadRowSessions = (thread: MyReplyThreadRow | MyReplyAgentRow) =>
+-  thread.kind === "agent"
+-    ? [thread.session.id]
+-    : postSessions(
+-        [],
+-        [thread.root_author, thread.deleted_by, thread.reply.author, thread.reply.deleted_by]
+-      );
+-
+-function namingSessions<T>(client: QueryClient, answer: T, sessions: readonly string[]): T {
+-  startAgentStatesRead(client, { sessions });
+-  return answer;
+-}
+-
+ export const inboxCommentQuery = (threadId: string, read: InboxOpenReader = untimedRead) =>
+   queryOptions({
+     ...commentQuery(threadId),
+-    queryFn: ({ client, signal }) =>
+-      read((press) => api.getComment(threadId, press, signal)).then((answer) =>
+-        namingSessions(client, answer, commentSessions(answer))
+-      ),
++    queryFn: ({ signal }) => read((press) => api.getComment(threadId, press, signal)),
+   });
+ 
+ export const inboxMessageQuery = (
+@@ -99,10 +45,7 @@ export const inboxMessageQuery = (
+ ) =>
+   queryOptions({
+     ...messageQuery(issueKey, threadId),
+-    queryFn: ({ client, signal }) =>
+-      read((press) => api.getMessage(issueKey, threadId, press, signal)).then((answer) =>
+-        namingSessions(client, answer, messageSessions(answer))
+-      ),
++    queryFn: ({ signal }) => read((press) => api.getMessage(issueKey, threadId, press, signal)),
+   });
+ 
+ const inboxAskQuery = (
+@@ -112,10 +55,10 @@ const inboxAskQuery = (
+ ) =>
+   queryOptions({
+     ...askThreadQuery(threadId),
+-    queryFn: ({ client, signal }) =>
++    queryFn: ({ signal }) =>
+       read((press) => api.getAsk(threadId, press, signal)).then((answer) => {
+         answered?.(answer);
+-        return namingSessions(client, answer, askSessions(answer));
++        return answer;
+       }),
+   });
+ 
+@@ -257,7 +200,6 @@ export function startInboxRowRead(
+ ): void {
+   if (row === undefined) return;
+   if (row.kind === "ask") {
+-    startAgentStatesRead(client, { sessions: askSessions({ ask: row.ask, ...row.ask.thread }) });
+     if (isDecisionAsk(row.ask)) startDecisionDocumentReads(client, row.ask, open);
+     return;
+   }
+@@ -289,9 +231,6 @@ export function startInboxRowRead(
+   if (row.kind === "answered") {
+     const { id, thread: dismissed } = row.answered;
+     startAskRead(id, dismissed !== undefined);
+-    if (dismissed !== undefined) {
+-      startAgentStatesRead(client, { sessions: threadRowSessions(inboxThreadRow(dismissed)) });
+-    }
+     return;
+   }
+   const thread = inboxThreadRow(row.thread);
+@@ -309,5 +248,4 @@ export function startInboxRowRead(
+   } else if (thread.issue !== undefined || thread.document !== undefined) {
+     start(DISPATCH_TIMING_GET_ROUTES.comment, (read) => inboxCommentQuery(thread.thread_id, read));
+   }
+-  startAgentStatesRead(client, { sessions: threadRowSessions(thread) });
+ }

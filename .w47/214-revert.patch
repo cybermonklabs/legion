@@ -1,0 +1,134 @@
+diff --git a/packages/dispatch/web/src/lib/browser-timings.ts b/packages/dispatch/web/src/lib/browser-timings.ts
+index 3729964b21a..92586169c7a 100644
+--- a/packages/dispatch/web/src/lib/browser-timings.ts
++++ b/packages/dispatch/web/src/lib/browser-timings.ts
+@@ -181,7 +181,9 @@ function releaseInboxPaints(press: NamedPress): void {
+ 
+ function makeRoomForNamedDraw(): void {
+   const oldest = namedDraws.size === PRESS_LIMIT ? namedDraws.values().next().value : undefined;
+-  if (oldest !== undefined) dropNamedPress(oldest.press);
++  if (oldest === undefined) return;
++  oldest.cancel();
++  dropNamedPress(oldest.press);
+ }
+ 
+ function watched(press: NamedPress): boolean {
+@@ -473,9 +475,6 @@ function markWriteOverBound(press: NamedWritePress): void {
+ }
+ 
+ export function dropNamedPress(press: NamedPress): void {
+-  if (press.name === TIMING_MARK.inboxOpen) {
+-    for (const draw of namedDraws) if (draw.press === press) draw.cancel();
+-  }
+   endRun(press);
+   press.result?.cancel();
+   press.cancelBound?.();
+@@ -580,7 +579,7 @@ export function drawInboxOpenResult(
+     root,
+     selector,
+     (draw, estimateAt, record) => {
+-      if (estimated ? !press.marked : current()) {
++      if (current()) {
+         const answered = drawnFromAnswer();
+         const request = answered ? press.request : undefined;
+         const requestStart = answered ? press.answeredRequestStart : undefined;
+@@ -622,26 +621,9 @@ export function drawInboxOpenResult(
+       watchScroll: true,
+     }
+   );
+-  const ends = () => {
+-    cancel(true);
+-  };
+-  const watcher = { cancel: ends, leaveView: ends, press };
++  const watcher = { cancel, leaveView: cancel, press };
+   namedDraws.add(watcher);
+-  return () => {
+-    const { markOverBound } = press;
+-    if (
+-      !cancel() ||
+-      press.cancelBound !== undefined ||
+-      markOverBound === undefined ||
+-      press.marked ||
+-      !isCurrent() ||
+-      !stillHere(press.visit) ||
+-      watched(press)
+-    ) {
+-      return;
+-    }
+-    armBound(press, markOverBound);
+-  };
++  return cancel;
+ }
+ 
+ function measuredFields({ attempts, fields }: PressAnswer): MeasuredRequest {
+diff --git a/packages/dispatch/web/src/lib/inbox-open-watch.ts b/packages/dispatch/web/src/lib/inbox-open-watch.ts
+index 07da4404c71..08033a3bf0f 100644
+--- a/packages/dispatch/web/src/lib/inbox-open-watch.ts
++++ b/packages/dispatch/web/src/lib/inbox-open-watch.ts
+@@ -566,7 +566,7 @@ export function waitForInboxOpen(
+       readonly held?: InboxPaintHold;
+     };
+   }
+-): (ends?: boolean) => boolean {
++): () => boolean {
+   let frameBound: Draw | undefined;
+   let painted = false;
+   const insertions = inboxOpen.held?.insertions ?? new WeakMap<Node, number>();
+@@ -702,7 +702,6 @@ export function waitForInboxOpen(
+   const bound = twoFrameBound(since);
+   const sample = () => {
+     if (!isCurrent()) {
+-      if (endAtEstimate()) return;
+       if (finish() && untilBound(started) === 0) inboxOpen.overBound();
+       return;
+     }
+@@ -731,7 +730,7 @@ export function waitForInboxOpen(
+         attempt(() => {
+           decided = true;
+           if (!isCurrent()) {
+-            if (!endAtEstimate()) finish();
++            finish();
+             return;
+           }
+           decided = false;
+@@ -756,15 +755,13 @@ export function waitForInboxOpen(
+           decided = true;
+         });
+         if (!decided && isCurrent()) {
+-          attempt(() => {
+-            if (endAtEstimate()) return;
+-            const left = untilBound(started);
+-            if (left > 0) {
+-              waitNative(Math.min(FIRST_SCREEN_ELEMENT_WAIT_MS, left));
+-            } else if (finish()) {
+-              inboxOpen.overBound();
+-            }
+-          });
++          let missed: InboxOpenWatchRecord | undefined;
++          if (!open.drawing) {
++            attempt(() => {
++              missed = missedPaint(open);
++            });
++          }
++          attempt(() => output(draw, missed));
+         }
+         rethrow();
+       }, wait);
+@@ -794,9 +791,7 @@ export function waitForInboxOpen(
+     },
+     watchScroll,
+   });
+-  let timeout = setTimeout(() => {
+-    if (finish()) inboxOpen.overBound();
+-  }, untilBound(started));
++  let timeout = setTimeout(finish, untilBound(started));
+   noteLayoutChange(open);
+   open.journal.layoutFrom = draws.layoutChanges;
+   root.addEventListener("load", loaded, true);
+@@ -808,5 +803,5 @@ export function waitForInboxOpen(
+   sampleColumns?.();
+   queueMicrotask(() => sampleColumns?.());
+   for (const entry of inboxOpen.held?.entries ?? []) drawn(entry);
+-  return (ends = false) => endAtEstimate(ends) || finish();
++  return finish;
+ }

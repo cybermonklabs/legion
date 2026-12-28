@@ -1,0 +1,31 @@
+diff --git a/packages/dispatch/web/src/features/inbox/early-decision.tsx b/packages/dispatch/web/src/features/inbox/early-decision.tsx
+index 6a779a33014..0b0d900f01b 100644
+--- a/packages/dispatch/web/src/features/inbox/early-decision.tsx
++++ b/packages/dispatch/web/src/features/inbox/early-decision.tsx
+@@ -506,7 +506,7 @@ export function useEarlyForm({
+ }
+ 
+ export function useFooterOnPlaced(footers: DecisionFooters, item: string) {
+-  const { currentFooter, setKept, setPlacedBlock } = footers;
++  const { currentFooter, setPlacedBlock } = footers;
+   const onPlaced = useMemo(
+     () =>
+       currentFooter === undefined
+@@ -518,16 +518,8 @@ export function useFooterOnPlaced(footers: DecisionFooters, item: string) {
+                 ? current
+                 : { block, item }
+             );
+-            setKept((current) =>
+-              current.footers.get(item) === currentFooter
+-                ? current
+-                : {
+-                    artifactId: current.artifactId,
+-                    footers: new Map(current.footers).set(item, currentFooter),
+-                  }
+-            );
+           },
+-    [currentFooter, item, setKept, setPlacedBlock]
++    [currentFooter, item, setPlacedBlock]
+   );
+   return onPlaced;
+ }
