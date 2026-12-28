@@ -45,7 +45,7 @@ const namedColumnReader = `create role dispatch_reader nologin nosuperuser nobyp
 func TestGraphViewMigrationKeepsNamedReaderAccess(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	database := openContentReaderGrantStore(t)
+	database := openContentReaderGrantStore(t, 20261225163050)
 	if _, err := database.Pool.Exec(ctx, namedColumnReader); err != nil {
 		t.Fatal(err)
 	}
