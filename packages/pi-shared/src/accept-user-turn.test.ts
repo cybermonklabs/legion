@@ -710,7 +710,9 @@ describe("a person's direct post", () => {
       [personSends("Ship it?"), "message_id", USER_TURN_ACCEPT_TIMEOUT_MS.message],
       [personPosts("Ship it?"), "comment_id", USER_TURN_ACCEPT_TIMEOUT_MS.comment],
     ] as const) {
-      for (let lostAt = 0; lostAt < limitMs - 1_000; lostAt += 250) {
+      const lostTimes = [limitMs - 2_000 - 4 * travelMs];
+      for (let lostAt = 0; lostAt < limitMs - 1_000; lostAt += 250) lostTimes.push(lostAt);
+      for (const lostAt of lostTimes) {
         let at = 0;
         let prefer: string | undefined;
         let acceptedAt = 0;
@@ -727,7 +729,7 @@ describe("a person's direct post", () => {
             at < acceptedAt
               ? Response.json(
                   { code: IDEMPOTENCY_KEY_IN_FLIGHT, error: "still running" },
-                  { status: 409 }
+                  { status: 409, headers: { "Retry-After": "1" } }
                 )
               : Response.json({ body: "Ship it.", delivery: "steer", [id]: MESSAGE, attempt: 1 });
           response.headers.set(

@@ -3807,10 +3807,15 @@ export class DispatchClient {
             scheduled = pausesMs[paced - 1];
             latest = Math.min(started + withinMs, lastAsk);
           }
+          let retryAfter = last.heard?.retryAfterMs ?? 0;
           if (write.saysWait && scheduled !== undefined) {
-            scheduled = Math.min(scheduled, Math.max(LAST_ASKS_PAUSE_MIN_MS, this.#msLeft() / 2));
+            const lastPause = Math.max(LAST_ASKS_PAUSE_MIN_MS, this.#msLeft() / 2);
+            scheduled = Math.min(scheduled, lastPause);
+            if (last.event === "in-flight") {
+              retryAfter = Math.min(retryAfter, lastPause);
+            }
           }
-          const wait = Math.max(scheduled ?? 0, last.heard?.retryAfterMs ?? 0);
+          const wait = Math.max(scheduled ?? 0, retryAfter);
           const again = scheduled !== undefined && now + wait <= latest;
           if (!again) {
             event = "exhausted";

@@ -1225,7 +1225,7 @@ A call that stores nothing with a body under a megabyte, such as a conversion, a
 Without evidence of a running write, no ask starts more than 55 s after the client was made.
 
 A caller's named `deadlineMs` or `signal` still ends the wait.
-In-process delivery replies name a minute of their own (`DISPATCH_IN_PROCESS_DEADLINE_MS`), and takes of a person's post a deadline of their own (`USER_TURN_ACCEPT_TIMEOUT_MS` in `@legion/pi-shared/accept-user-turn`: 10 s for a message, 18.75 s for a comment, which leaves time for the no-route waits), rather than holding an agent's turn or delivery queue for a whole server run.
+In-process delivery replies name a minute of their own (`DISPATCH_IN_PROCESS_DEADLINE_MS`), and takes of a person's post a deadline of their own (`USER_TURN_ACCEPT_TIMEOUT_MS` in `@legion/contracts`: 10 s for a message, 18.75 s for a comment, which leaves time for the no-route waits), rather than holding an agent's turn or delivery queue for a whole server run.
 At a deadline a write in the run wait throws `DispatchWriteUnsettledError` with `running` set, naming its key and saying it is still running on Dispatch, or may be after silence alone.
 The same request under that key collects the outcome once Dispatch's run ends.
 Callers post no replacement error reply over a reply that may still be running.

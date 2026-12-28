@@ -1410,29 +1410,24 @@ func startRefusedDirectSendRecords(t *testing.T) (relay *relayRig, tries *clockt
 
 func TestARelayTriesARefusedDirectSendsRecordsUntilTheirTimeIsOver(t *testing.T) {
 	t.Parallel()
-	const handledFor, originFor = 18750 * time.Millisecond, time.Minute
+	const originFor = time.Minute
 	_, tries, originEnded := startRefusedDirectSendRecords(t)
-	start, pause := tries.Now(), directSendRecordPause
-	awaitNextPause := func(records int) {
-		t.Helper()
-		pause = min(2*pause, time.Second)
-		tries.AwaitArmedCountAt(t, fmt.Sprintf("the pause of %s after another refused try", pause), tries.Now().Add(pause), records)
-	}
-	for range 2 {
-		tries.Advance(pause)
-		awaitNextPause(2)
-	}
-	tries.Set(start.Add(handledFor - time.Nanosecond))
-	awaitNextPause(2)
-	origins := []time.Time{tries.Now().Add(pause), start.Add(originFor)}
-
-	tries.Set(start.Add(handledFor))
-	tries.AwaitArmedWhere(t, fmt.Sprintf("the origin's next try and its end alone, %v, once the first handling's time is over", origins), func(armed []time.Time) bool {
-		return slices.EqualFunc(armed, origins, time.Time.Equal)
+	handlingEnd := tries.Now().Add(contracts.UserTurnAcceptLongest)
+	originEnd := tries.Now().Add(originFor)
+	tries.Set(handlingEnd.Add(-time.Nanosecond))
+	tries.AwaitArmedWhere(t, "both records' retries just before the host's acceptance window ends", func(armed []time.Time) bool {
+		return len(armed) == 4 && slices.ContainsFunc(armed, handlingEnd.Equal) && slices.ContainsFunc(armed, originEnd.Equal)
 	})
-	tries.Set(start.Add(originFor - time.Nanosecond))
-	awaitNextPause(1)
-	tries.Set(start.Add(originFor))
+
+	tries.Set(handlingEnd)
+	tries.AwaitArmedWhere(t, "only the origin still retrying after the host's window", func(armed []time.Time) bool {
+		return len(armed) == 2 && slices.ContainsFunc(armed, originEnd.Equal)
+	})
+	tries.Set(originEnd.Add(-time.Nanosecond))
+	tries.AwaitArmedWhere(t, "the origin still retrying just before its minute ends", func(armed []time.Time) bool {
+		return len(armed) == 2 && slices.ContainsFunc(armed, originEnd.Equal)
+	})
+	tries.Set(originEnd)
 	testwait.Receive(t, "the origin's tries to end with its time", originEnded)
 	if left := tries.Armed(); len(left) != 0 {
 		t.Fatalf("a direct Send's records are still tried once their time is over, next at %v", left)
