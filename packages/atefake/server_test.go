@@ -117,6 +117,11 @@ func fixture(t *testing.T, cfg Config, dial ...grpc.DialOption) (*Server, ateapi
 	s, err := New(cfg)
 	must(t, err)
 	t.Cleanup(func() { must(t, s.Close()) })
+	return s, ateapi.NewControlClient(serve(t, s, dial...))
+}
+
+func serve(t *testing.T, s *Server, dial ...grpc.DialOption) *grpc.ClientConn {
+	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	must(t, err)
 	g := grpc.NewServer()
@@ -126,7 +131,7 @@ func fixture(t *testing.T, cfg Config, dial ...grpc.DialOption) (*Server, ateapi
 	conn, err := grpc.NewClient(l.Addr().String(), append([]grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}, dial...)...)
 	must(t, err)
 	t.Cleanup(func() { must(t, conn.Close()) })
-	return s, ateapi.NewControlClient(conn)
+	return conn
 }
 
 func selectorOf(labels map[string]string) *ateapi.Selector {

@@ -141,7 +141,7 @@ func New(cfg Config) (*Server, error) {
 }
 
 func (s *Server) Register(g *grpc.Server) {
-	g.RegisterService(withUnknownFieldCheck(&ateapi.Control_ServiceDesc), s)
+	ateapi.RegisterControlServer(g, s)
 	registerAdmin(g, s)
 }
 
@@ -226,12 +226,13 @@ func (s *Server) template(ref *ateapi.ObjectRef) (Template, error) {
 
 func (s *Server) CreateActor(ctx context.Context, r *ateapi.CreateActorRequest) (*ateapi.Actor, error) {
 	in := r.GetActor()
-	if in != nil {
-		scrubResourceMetadataForCreate(in.Metadata)
-		in.Status = nil
-		defaults.Apply(in)
-	}
-	if err := checkRequest(ctx, apivalidation.Validate_CreateActorRequest, r); err != nil {
+	if err := checkRequest(ctx, apivalidation.Validate_CreateActorRequest, r, func() {
+		if in != nil {
+			scrubResourceMetadataForCreate(in.Metadata)
+			in.Status = nil
+			defaults.Apply(in)
+		}
+	}); err != nil {
 		return nil, err
 	}
 	return call(ctx, s, "CreateActor", nil, func() (*ateapi.Actor, error) {
@@ -265,7 +266,7 @@ func (s *Server) CreateActor(ctx context.Context, r *ateapi.CreateActorRequest) 
 }
 
 func (s *Server) GetActor(ctx context.Context, r *ateapi.GetActorRequest) (*ateapi.Actor, error) {
-	if err := checkRequest(ctx, apivalidation.Validate_GetActorRequest, r); err != nil {
+	if err := checkRequest(ctx, apivalidation.Validate_GetActorRequest, r, nil); err != nil {
 		return nil, err
 	}
 	return call(ctx, s, "GetActor", nil, func() (*ateapi.Actor, error) {
@@ -278,7 +279,7 @@ func (s *Server) GetActor(ctx context.Context, r *ateapi.GetActorRequest) (*atea
 }
 
 func (s *Server) ListActors(ctx context.Context, r *ateapi.ListActorsRequest) (*ateapi.ListActorsResponse, error) {
-	if err := checkRequest(ctx, apivalidation.Validate_ListActorsRequest, r); err != nil {
+	if err := checkRequest(ctx, apivalidation.Validate_ListActorsRequest, r, nil); err != nil {
 		return nil, err
 	}
 	return call(ctx, s, "ListActors", nil, func() (*ateapi.ListActorsResponse, error) {
@@ -303,11 +304,12 @@ func (s *Server) ListActors(ctx context.Context, r *ateapi.ListActorsRequest) (*
 
 func (s *Server) UpdateActor(ctx context.Context, r *ateapi.UpdateActorRequest) (*ateapi.Actor, error) {
 	in := r.GetActor()
-	if in != nil {
-		scrubResourceMetadataForUpdate(in.Metadata)
-		in.Status = nil
-	}
-	if err := checkRequest(ctx, apivalidation.Validate_UpdateActorRequest, r); err != nil {
+	if err := checkRequest(ctx, apivalidation.Validate_UpdateActorRequest, r, func() {
+		if in != nil {
+			scrubResourceMetadataForUpdate(in.Metadata)
+			in.Status = nil
+		}
+	}); err != nil {
 		return nil, err
 	}
 	return call(ctx, s, "UpdateActor", nil, func() (*ateapi.Actor, error) {

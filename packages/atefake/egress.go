@@ -19,7 +19,7 @@ func (a *localActor) requirePolicy() error {
 }
 
 func (s *Server) GetActorEgressPolicy(ctx context.Context, r *ateapi.GetActorEgressPolicyRequest) (*ateapi.EgressPolicy, error) {
-	if err := checkRequest(ctx, apivalidation.Validate_GetActorEgressPolicyRequest, r); err != nil {
+	if err := checkRequest(ctx, apivalidation.Validate_GetActorEgressPolicyRequest, r, nil); err != nil {
 		return nil, err
 	}
 	return call(ctx, s, "GetActorEgressPolicy", nil, func() (*ateapi.EgressPolicy, error) {
@@ -71,11 +71,12 @@ func (s *Server) writePolicy(ctx context.Context, ref *ateapi.ObjectRef, p *atea
 }
 
 func (s *Server) CreateActorEgressPolicy(ctx context.Context, r *ateapi.CreateActorEgressPolicyRequest) (*ateapi.EgressPolicy, error) {
-	if p := r.GetEgressPolicy(); p != nil {
-		scrubResourceMetadataForCreate(p.Metadata)
-		defaults.Apply(p)
-	}
-	if err := checkRequest(ctx, apivalidation.Validate_CreateActorEgressPolicyRequest, r); err != nil {
+	if err := checkRequest(ctx, apivalidation.Validate_CreateActorEgressPolicyRequest, r, func() {
+		if p := r.GetEgressPolicy(); p != nil {
+			scrubResourceMetadataForCreate(p.Metadata)
+			defaults.Apply(p)
+		}
+	}); err != nil {
 		return nil, err
 	}
 	return call(ctx, s, "CreateActorEgressPolicy", nil, func() (*ateapi.EgressPolicy, error) {
@@ -84,10 +85,11 @@ func (s *Server) CreateActorEgressPolicy(ctx context.Context, r *ateapi.CreateAc
 }
 
 func (s *Server) UpdateActorEgressPolicy(ctx context.Context, r *ateapi.UpdateActorEgressPolicyRequest) (*ateapi.EgressPolicy, error) {
-	if p := r.GetEgressPolicy(); p != nil {
-		scrubResourceMetadataForUpdate(p.Metadata)
-	}
-	if err := checkRequest(ctx, apivalidation.Validate_UpdateActorEgressPolicyRequest, r); err != nil {
+	if err := checkRequest(ctx, apivalidation.Validate_UpdateActorEgressPolicyRequest, r, func() {
+		if p := r.GetEgressPolicy(); p != nil {
+			scrubResourceMetadataForUpdate(p.Metadata)
+		}
+	}); err != nil {
 		return nil, err
 	}
 	return call(ctx, s, "UpdateActorEgressPolicy", nil, func() (*ateapi.EgressPolicy, error) {
@@ -96,7 +98,7 @@ func (s *Server) UpdateActorEgressPolicy(ctx context.Context, r *ateapi.UpdateAc
 }
 
 func (s *Server) DeleteActorEgressPolicy(ctx context.Context, r *ateapi.DeleteActorEgressPolicyRequest) (*ateapi.EgressPolicy, error) {
-	if err := checkRequest(ctx, apivalidation.Validate_DeleteActorEgressPolicyRequest, r); err != nil {
+	if err := checkRequest(ctx, apivalidation.Validate_DeleteActorEgressPolicyRequest, r, nil); err != nil {
 		return nil, err
 	}
 	return call(ctx, s, "DeleteActorEgressPolicy", nil, func() (*ateapi.EgressPolicy, error) {
