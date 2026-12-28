@@ -180,7 +180,9 @@ export class Bench {
         answer(word);
       },
       tell: ({ role }, notice) => {
-        const of = notice.kind === "lost" ? ` to ${notice.holder ?? "nobody known"}` : "";
+        let of = "";
+        if (notice.kind === "lost") of = ` to ${notice.holder ?? "nobody known"}`;
+        if (notice.kind === "newer") of = ` ${notice.format}`;
         this.said.push(`${role} ${notice.kind}${of}`);
       },
       tellSession: ({ kind }) => this.said.push(kind),

@@ -61,7 +61,7 @@ describe("each shared row is read as the Go library reads it", () => {
   for (const row of envelopes.formats.filter((row) => !isBytes(row))) {
     test(row.name, () => {
       const read = readRoleCopy(REVIEWER, copy({ body: bodyOf(row) }));
-      if (row.status === "unsupported") expect(read).toBe("newer");
+      if (row.status === "unsupported") expect(read).toEqual({ newer: row.format as number });
       else if (row.status === "malformed") expect(read).toEqual({ never: { kind: "unreadable" } });
       else {
         const { known } = read as { known: Record<string, unknown> };
@@ -100,7 +100,7 @@ describe("each shared row is read as the Go library reads it", () => {
 });
 
 test("R9: one in a higher format is newer, whatever else it holds", () => {
-  expect(readRoleCopy(REVIEWER, copy({ body: '{"format":2,"later":true}' }))).toBe("newer");
+  expect(readRoleCopy(REVIEWER, copy({ body: '{"format":2,"later":true}' }))).toEqual({ newer: 2 });
 });
 
 test("R10: a body in a known format that does not parse is refused as unreadable", () => {

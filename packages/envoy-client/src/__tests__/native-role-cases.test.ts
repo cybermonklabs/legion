@@ -162,7 +162,7 @@ describe("reading", () => {
     await bench.run(1);
     bench.service.push("reviewer");
     await bench.run(1);
-    expect(bench.hears()).toEqual(["reviewer held", "reviewer newer", ...again(["m1", "m3"])]);
+    expect(bench.hears()).toEqual(["reviewer held", "reviewer newer 2", ...again(["m1", "m3"])]);
     expect([bench.service.waiting(), bench.service.refused]).toEqual([1, []]);
   });
 
@@ -1194,6 +1194,24 @@ describe("the connection", () => {
     bench.answer("m2", "not-now");
     await bench.run(10);
     expect(bench.hears()).toEqual(["m1", "m2"]);
+  });
+  test("P13", async () => {
+    const late = newBench();
+    late.service.heartbeatsWait = 1_000;
+    for (let n = 0; n < 100; n += 1) late.service.plan("heartbeat", { answer: { lateBy: 29_000 } });
+    late.start();
+    await late.run(10 * MINUTE);
+    expect(Math.max(...waits(late.askedAt("heartbeat")))).toBeLessThanOrEqual(40);
+
+    const named = newBench();
+    named.service.heartbeatsWait = MINUTE * 1_000;
+    named.start();
+    await named.run(1);
+    named.service.heartbeatsWait = undefined;
+    await named.run(MINUTE);
+    const [pause = 0] = waits(named.askedAt("heartbeat"));
+    expect(pause).toBeGreaterThanOrEqual(30);
+    expect(pause).toBeLessThanOrEqual(40);
   });
 });
 

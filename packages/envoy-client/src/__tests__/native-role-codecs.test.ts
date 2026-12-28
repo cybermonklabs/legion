@@ -190,7 +190,7 @@ const SWAPS: Record<string, readonly [swap: () => unknown, path: () => unknown, 
         origin_project: "ACME",
         body: envelopeText("m1"),
       }),
-    "newer",
+    { newer: 9 },
   ],
 };
 

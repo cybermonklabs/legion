@@ -213,7 +213,7 @@ describe("a role from its claim to a receipt", () => {
   test("R9 and R10: a newer message is told once, and a broken one is refused with its reason", () => {
     const reason = { kind: "malformed" };
     const rig = new Rig(({ seq }) =>
-      seq === 1n ? "newer" : seq === 2n ? { never: reason } : KNOWN
+      seq === 1n ? { newer: 2 } : seq === 2n ? { never: reason } : KNOWN
     );
     rig.start().answer("claim", HELD);
     rig.since();

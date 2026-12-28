@@ -113,7 +113,7 @@ class Row {
       (mail) => this.#reading.get(mail.copy) ?? KNOWN
     );
     this.state = taken.state;
-    this.newer.push(...taken.newer.map((mail) => mail.copy));
+    this.newer.push(...taken.newer.map(({ mail }) => mail.copy));
     this.sent.push(...taken.refusals.map((end) => `refuse ${end.copy} ${end.reason.kind}`));
     return this;
   }
@@ -212,7 +212,7 @@ describe("what the host gets", () => {
   });
 
   test("R9: a message in a newer format is told once and holds up nothing", () => {
-    const row = new Row().store("m1", "m2", "m3").readsAs("m2", "newer").run();
+    const row = new Row().store("m1", "m2", "m3").readsAs("m2", { newer: 2 }).run();
     expect(row.since()).toEqual(["m1", "m3"]);
     row.push();
     expect(row.newer).toEqual(["m2"]);

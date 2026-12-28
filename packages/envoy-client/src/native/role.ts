@@ -360,7 +360,7 @@ class Step {
     if (answer.result === "page") {
       const { state, newer } = takePage(mail, after, answer, inputs.read);
       this.#set({ mail: state });
-      for (const mail of newer) this.#tell({ kind: "newer", mail });
+      for (const told of newer) this.#tell({ kind: "newer", ...told });
       return;
     }
     if (answer.result === "not_allowed") {

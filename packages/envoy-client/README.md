@@ -362,7 +362,7 @@ Two rules are the host's:
 | Word | Meaning |
 | --- | --- |
 | `held`, `pending`, `lost`, `not-allowed` | Whether the session has the role. `pending` means that another process of the session still counts as live. `lost` names the holder where the service says it |
-| `newer` | A message waits that only a newer release can read. It stays in the mailbox |
+| `newer` | A message waits whose `format` only a newer release can read. It stays in the mailbox |
 | `silent`, `answers` | The role has had no definite answer for two minutes, and has one again |
 
 `tellSession` does the same for the heartbeat: `presence-silent`, `presence-answers`, and `presence-refused` with the service's code.

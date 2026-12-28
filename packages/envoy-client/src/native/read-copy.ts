@@ -20,7 +20,7 @@ export function readRoleCopy({ role, project }: RoleName, mail: RoleMailCopy): C
   try {
     return { known: decodeEnvelope(mail.body) };
   } catch (error) {
-    if (error instanceof UnsupportedEnvelopeFormatError) return "newer";
+    if (error instanceof UnsupportedEnvelopeFormatError) return { newer: error.format };
     return { never: { kind: "unreadable" } };
   }
 }

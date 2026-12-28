@@ -10,7 +10,12 @@ type RoleMailPage = Extract<RoleCatchupAnswer, { readonly result: "page" }>;
 export type CopyReading =
   | { readonly known: Envelope }
   | { readonly never: RefusalReason }
-  | "newer";
+  | { readonly newer: number };
+
+export interface NewerCopy {
+  readonly mail: RoleMailCopy;
+  readonly format: number;
+}
 
 export type Ending = { readonly copy: string; readonly seq: bigint } & (
   | { readonly kind: "receipt" }
@@ -128,7 +133,7 @@ export function takePage(
 ): {
   readonly state: HandOver;
   readonly refusals: readonly Extract<Ending, { kind: "refuse" }>[];
-  readonly newer: readonly RoleMailCopy[];
+  readonly newer: readonly NewerCopy[];
 } {
   if (state.owed && after !== 0n) {
     return { state: { ...state, reading: false }, refusals: [], newer: [] };
@@ -145,12 +150,12 @@ export function takePage(
     if (item.kind === "copy" && place.kind !== "gone") inWork.add(item.mail.copy);
   }
   const refusals: Extract<Ending, { kind: "refuse" }>[] = [];
-  const newer: RoleMailCopy[] = [];
+  const newer: NewerCopy[] = [];
   for (const mail of page.copies) {
     if (inWork.has(mail.copy)) continue;
     const reading = read(mail);
-    if (reading === "newer") {
-      if (!state.toldNewer.has(mail.copy)) newer.push(mail);
+    if ("newer" in reading) {
+      if (!state.toldNewer.has(mail.copy)) newer.push({ mail, format: reading.newer });
     } else if ("known" in reading) {
       put(row, { kind: "copy", mail, envelope: reading.known }, state.paused);
     } else refusals.push({ kind: "refuse", copy: mail.copy, seq: mail.seq, reason: reading.never });
@@ -161,7 +166,7 @@ export function takePage(
       ...state,
       row,
       endings: [...state.endings, ...refusals],
-      toldNewer: new Set([...state.toldNewer, ...newer.map((mail) => mail.copy)]),
+      toldNewer: new Set([...state.toldNewer, ...newer.map(({ mail }) => mail.copy)]),
       reading: false,
       next: end,
       owed: false,

@@ -17,7 +17,7 @@ export type HoldNotice =
 
 export type RoleNotice =
   | HoldNotice
-  | { readonly kind: "newer"; readonly mail: RoleMailCopy }
+  | { readonly kind: "newer"; readonly mail: RoleMailCopy; readonly format: number }
   | { readonly kind: "silent"; readonly since: number }
   | { readonly kind: "answers" };
 
