@@ -51,7 +51,7 @@ interface AwaitedRow {
   readonly stamp: RowStamp
 }
 
-type RecordedWrite = Exclude<ModCallResults["session.message"], { readonly deny: string }>
+export type RecordedWrite = Exclude<ModCallResults["session.message"], { readonly deny: string }>
 
 function recordedWrite(value: unknown): RecordedWrite | undefined {
   if (typeof value !== "object" || value === null) return undefined
@@ -68,6 +68,19 @@ export interface MessageWriterOptions {
   readonly send: (event: ModEvent) => void
   readonly sleep: (ms: number) => Promise<void>
   readonly sessionId: () => string | undefined
+  /**
+   * Checks whether a transcript row with the given UUID exists on disk.
+   * writeOnce calls this to detect a stale cache entry whose row was never
+   * durably written (kill between in-memory accept and JSONL flush).
+   */
+  readonly reconcileDurableRow?: (uuid: string) => Promise<boolean>
+  /**
+   * Searches the transcript for a durable row belonging to the given eventId.
+   * writeOnce calls this when the store has no cached result, to skip a
+   * duplicate insertion after restart when the cache was evicted but the row
+   * survived from a prior delivery.
+   */
+  readonly findDurableWrite?: (eventId: string) => Promise<RecordedWrite | undefined>
 }
 
 export interface MessageWriter {
@@ -302,9 +315,24 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       async () => {
         let written: ModCallResults["session.message"]
         try {
-          const recorded = recordedWrite(
+          let recorded = recordedWrite(
             await engine.storeGet(recordKey(eventId)).catch(() => undefined),
           )
+          if (
+            recorded !== undefined &&
+            recorded.as === "row" &&
+            recorded.uuid !== undefined &&
+            options.reconcileDurableRow !== undefined
+          ) {
+            const durable = await options.reconcileDurableRow(recorded.uuid)
+            if (!durable) {
+              await engine.storeDelete(recordKey(eventId)).catch(() => undefined)
+              recorded = undefined
+            }
+          }
+          if (recorded === undefined && options.findDurableWrite !== undefined) {
+            recorded = (await options.findDurableWrite(eventId)) ?? undefined
+          }
           written = recorded ?? (await writeMessage(engine, args))
           if (recorded === undefined && written.deny === undefined) {
             await remember(engine, eventId, written)

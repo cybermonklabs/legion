@@ -62,7 +62,7 @@ export interface ModSession extends ModStopSession {
     readonly content: readonly ModContentBlock[]
     readonly eventId?: string
     readonly dispatchMessageId?: string
-  }): Promise<void>
+  }): Promise<{ readonly as: "row"; readonly uuid: string } | { readonly as: "prompt" }>
   /** Hands the session a status line, which the mod appends as a row and starts no turn for. */
   showStatus(text: string): Promise<void>
   deliver(input: {
@@ -342,6 +342,7 @@ export function modSession(options: ModSessionOptions): ModSession {
         eventId,
       )
       if (answer.deny !== undefined) throw new Error(`the session refused the card: ${answer.deny}`)
+      return answer.as === "row" ? { as: "row" as const, uuid: answer.uuid } : { as: "prompt" as const }
     },
     async showStatus(text) {
       const answer = await written({ kind: "status", text }, [{ type: "text", text }], undefined)
