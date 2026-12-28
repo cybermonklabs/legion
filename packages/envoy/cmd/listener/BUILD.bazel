@@ -718,6 +718,7 @@ go_test(
         "expiry_read_ahead_test.go",
         "expiry_search_test.go",
         "expiry_skip_test.go",
+        "expiry_tester_test.go",
         "expiry_unread_test.go",
         "expiry_walk_test.go",
         "fanout_left_out_test.go",
