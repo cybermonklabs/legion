@@ -330,6 +330,20 @@ tool_harness_test(
 )
 
 harness_test(
+    name = "daemon_go_job_bazel_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "scripts/e2e/lib",
+        "daemon_go_job_bazel_test",
+    ],
+    data = [
+        "daemon-go-job-bazel.py",
+        "daemon_go_job_bazel_test.py",
+    ],
+)
+
+harness_test(
     name = "daemon_go_job_test_selection_test",
     size = "small",
     src = "//bazel/sh:python-unittest.sh",
