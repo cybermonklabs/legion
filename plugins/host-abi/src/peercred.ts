@@ -4,20 +4,6 @@ export interface PeerCredentials {
   readonly gid: number;
 }
 
-// Platform constants for peer credential retrieval.
-//
-// Linux: getsockopt(SOL_SOCKET=1, SO_PEERCRED=17)
-//        -> struct ucred { pid_t pid, uid_t uid, gid_t gid } (12 bytes)
-//
-// macOS: getsockopt(SOL_LOCAL=0, LOCAL_PEERPID=2) -> pid_t (4 bytes)
-//        getsockopt(SOL_LOCAL=0, LOCAL_PEERCRED=1) -> struct xucred (76 bytes)
-//        xucred layout (from XNU bsd/sys/ucred.h, libc #[repr(C)]):
-//          offset  0: u_int    cr_version   (4 bytes)
-//          offset  4: uid_t    cr_uid       (4 bytes)
-//          offset  8: short    cr_ngroups   (2 bytes)
-//          offset 10: (2 bytes padding for gid_t alignment)
-//          offset 12: gid_t    cr_groups[16] (64 bytes)
-//          total: 76 bytes
 const LINUX_SOL_SOCKET = 1;
 const LINUX_SO_PEERCRED = 17;
 const DARWIN_SOL_LOCAL = 0;
@@ -32,7 +18,6 @@ type GetsockoptFn = (
   optlen: Uint8Array,
 ) => number;
 
-// Lazy-loaded getsockopt binding.
 let cachedFn: GetsockoptFn | null | undefined;
 
 function loadGetsockopt(): GetsockoptFn | null {
@@ -59,10 +44,6 @@ function loadGetsockopt(): GetsockoptFn | null {
   }
 }
 
-/**
- * Parse Linux struct ucred from a 12-byte buffer.
- * Layout: { pid_t pid (4), uid_t uid (4), gid_t gid (4) }
- */
 export function parseLinuxUcred(buf: ArrayBuffer): PeerCredentials | undefined {
   if (buf.byteLength < 12) return undefined;
   const arr = new Int32Array(buf, 0, 3);
@@ -71,35 +52,18 @@ export function parseLinuxUcred(buf: ArrayBuffer): PeerCredentials | undefined {
   return { pid, uid: arr[1]!, gid: arr[2]! };
 }
 
-/**
- * Parse macOS struct xucred from a 76-byte buffer, combined with a PID.
- * Layout (from XNU bsd/sys/ucred.h, Rust libc #[repr(C)]):
- *   offset  0: u_int    cr_version   (4 bytes)
- *   offset  4: uid_t    cr_uid       (4 bytes)
- *   offset  8: short    cr_ngroups   (2 bytes)
- *   offset 10: (2 bytes padding for gid_t alignment)
- *   offset 12: gid_t    cr_groups[16] (64 bytes)
- *   total: 76 bytes
- */
 export function parseDarwinXucred(
   credBuf: ArrayBuffer,
   pid: number,
 ): PeerCredentials | undefined {
   if (credBuf.byteLength < 76) return undefined;
   const view = new DataView(credBuf);
-  const uid = view.getUint32(4, true); // cr_uid at offset 4
+  const uid = view.getUint32(4, true);
   const ngroups = view.getInt16(8, true);
-  const gid = ngroups > 0 ? view.getUint32(12, true) : 0; // cr_groups[0] at offset 12
+  const gid = ngroups > 0 ? view.getUint32(12, true) : 0;
   return { pid, uid, gid };
 }
 
-/**
- * Read the peer credentials of a Unix socket connection.
- *
- * Linux: SO_PEERCRED returns PID, UID, GID in one call.
- * macOS: LOCAL_PEERPID returns PID, LOCAL_PEERCRED returns UID/GID (two calls).
- * Other platforms: returns undefined.
- */
 export function getPeerCredentials(fd: number): PeerCredentials | undefined {
   const fn = loadGetsockopt();
   if (fn === null) return undefined;
@@ -113,7 +77,6 @@ export function getPeerCredentials(fd: number): PeerCredentials | undefined {
   }
 
   if (process.platform === "darwin") {
-    // Read PID via LOCAL_PEERPID (single pid_t, 4 bytes)
     const pidBuf = new Int32Array(1);
     const pidLen = new Uint32Array([4]);
     const pidRc = fn(fd, DARWIN_SOL_LOCAL, DARWIN_LOCAL_PEERPID, new Uint8Array(pidBuf.buffer), new Uint8Array(pidLen.buffer));
@@ -121,7 +84,6 @@ export function getPeerCredentials(fd: number): PeerCredentials | undefined {
     const pid = pidBuf[0]!;
     if (pid <= 0) return undefined;
 
-    // Read UID/GID via LOCAL_PEERCRED (struct xucred, 76 bytes)
     const credBuf = new ArrayBuffer(76);
     const credLen = new Uint32Array([76]);
     const credRc = fn(fd, DARWIN_SOL_LOCAL, DARWIN_LOCAL_PEERCRED, new Uint8Array(credBuf), new Uint8Array(credLen.buffer));

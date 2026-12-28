@@ -84,17 +84,14 @@ describe("host-abi server and client", () => {
     });
     const client = new HostAbiClient({ socketPath: server.socketPath });
 
-    // Connection to A works
     const connA = await client.connect(SESSION_A);
     const resultA = await connA.call("ping");
     expect(resultA).toBe("pong");
 
-    // Connection to B works
     const connB = await client.connect(SESSION_B);
     const resultB = await connB.call("ping");
     expect(resultB).toBe("pong");
 
-    // A's connection still only serves A's context
     const echoA = await connA.call("echo", { from: "A" });
     expect(echoA).toEqual({ from: "A" });
 
@@ -159,8 +156,6 @@ describe("host-abi server and client", () => {
   });
 
   test("session ID is the credential: unknown ID is refused", async () => {
-    // In production, each child process knows only its own session ID.
-    // A process that guesses a wrong ID gets UNKNOWN_SESSION.
     const client = new HostAbiClient({ socketPath: server.socketPath });
     try {
       await client.call("ping", "session-that-nobody-registered");
@@ -179,11 +174,9 @@ describe("host-abi server and client", () => {
     });
     const client = new HostAbiClient({ socketPath: server.socketPath });
 
-    // First connection
     const first = await client.call("ping", SESSION_B);
     expect(first).toBe("pong");
 
-    // Reconnect (new connection, same session)
     const second = await client.call("ping", SESSION_B);
     expect(second).toBe("pong");
 
@@ -191,14 +184,12 @@ describe("host-abi server and client", () => {
   });
 
   test("call without binding is refused with NOT_CONNECTED", async () => {
-    // Open a raw connection without binding
     const { promise, resolve, reject } = Promise.withResolvers<Socket>();
     const sock = createConnection(server.socketPath, () => resolve(sock));
     sock.once("error", reject);
     const rawSock = await promise;
     rawSock.removeListener("error", reject);
 
-    // Send a call without a prior bind
     const { promise: respPromise, resolve: respResolve } = Promise.withResolvers<string>();
     let buf = "";
     rawSock.on("data", (chunk) => {
@@ -214,7 +205,6 @@ describe("host-abi server and client", () => {
   });
 
   test("malformed JSON returns INVALID_REQUEST", async () => {
-    // Send bytes that are not valid JSON to exercise the parse-error path.
     const { promise, resolve, reject } = Promise.withResolvers<Socket>();
     const sock = createConnection(server.socketPath, () => resolve(sock));
     sock.once("error", reject);

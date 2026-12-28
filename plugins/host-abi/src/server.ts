@@ -72,7 +72,6 @@ function isCallRequest(msg: unknown): msg is CallRequest {
   );
 }
 
-/** Extract the fd from a node:net Socket's internal _handle. */
 function socketFd(socket: Socket): number {
   const sock: unknown = socket;
   if (
@@ -100,15 +99,10 @@ export async function startHostAbiServer(
     options.socketDir ?? (await mkdtemp(join(tmpdir(), "host-abi-")));
   const socketPath = join(socketDir, "host-abi.sock");
 
-  // Per-connection state: peer credentials (from kernel) and bound session.
   const peerCreds = new WeakMap<Socket, PeerCredentials | null>();
   const bindings = new WeakMap<Socket, BoundConnection>();
 
   function handleConnection(socket: Socket): void {
-    // Read peer credentials immediately but do NOT send any response yet.
-    // The credential is stored and checked when the client sends
-    // its bind message. This avoids a race where the response arrives
-    // before the client has a pending resolver.
     const fd = socketFd(socket);
     if (fd < 0) {
       peerCreds.set(socket, null);
@@ -147,7 +141,6 @@ export async function startHostAbiServer(
     }
 
     if (isBindRequest(msg)) {
-      // Check peer credentials (kernel-verified).
       const creds = peerCreds.get(socket);
       if (creds === null || creds === undefined) {
         respond(socket, {
@@ -158,9 +151,6 @@ export async function startHostAbiServer(
         return;
       }
 
-      // PID ancestry check: Linux via SO_PEERCRED, macOS via LOCAL_PEERPID.
-      // On unsupported platforms getPeerCredentials returns undefined and
-      // the connection is refused above.
       if (!isDescendantOf(creds.pid, hostPid)) {
         respond(socket, {
           ok: false,

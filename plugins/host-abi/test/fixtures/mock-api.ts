@@ -1,14 +1,3 @@
-/**
- * Minimal mock Anthropic API server for offline Claude Code plugin testing.
- *
- * Returns canned responses to /v1/messages after a configurable delay,
- * giving plugins enough time to start, handshake, and write results.
- *
- * Usage: bun run test/fixtures/mock-api.ts
- * Env:   MOCK_API_DELAY_MS – response delay in ms (default: 3000)
- *
- * Writes the port number to stdout on the first line.
- */
 
 const delayMs = Number(process.env["MOCK_API_DELAY_MS"] ?? "3000");
 
@@ -34,7 +23,6 @@ const server = Bun.serve({
         { headers: { "content-type": "application/json" } },
       );
     }
-    // Catch-all for bootstrap, orgs, etc.
     return new Response("{}", {
       status: 200,
       headers: { "content-type": "application/json" },

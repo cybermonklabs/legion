@@ -1,16 +1,3 @@
-/**
- * Fixture: drives the Codex app-server via JSON-RPC on stdio.
- *
- * Sends initialize, then thread/start to trigger MCP server loading.
- * Collects JSON-RPC responses and writes the results to stdout as JSON.
- *
- * Env:
- *   CODEX_BIN – path to the Codex binary
- *   CODEX_HOME – Codex home directory (config.toml with MCP servers)
- *   CODEX_DRIVER_TIMEOUT_MS – total timeout (default: 15000)
- *
- * Stdout: JSON with { codexPid, threadId, responses, error? }
- */
 import { existsSync } from "node:fs";
 
 const codexBin = process.env["CODEX_BIN"];
@@ -48,7 +35,6 @@ const proc = Bun.spawn([codexBin, "app-server", "--stdio"], {
 const codexPid = proc.pid;
 const responses: Record<string, unknown> = {};
 
-// Read stdout line by line.
 const decoder = new TextDecoder();
 let stdoutBuf = "";
 
@@ -65,12 +51,10 @@ function processStdout(chunk: string): void {
         responses[String(msg.id)] = msg;
       }
     } catch {
-      // Ignore non-JSON lines
     }
   }
 }
 
-// Start reading stdout in background.
 const stdoutReader = proc.stdout.getReader();
 const readLoop = (async () => {
   while (true) {
@@ -100,7 +84,6 @@ async function waitForResponse(
 }
 
 try {
-  // 1. Initialize
   send({
     jsonrpc: "2.0",
     id: 1,
@@ -123,7 +106,6 @@ try {
     throw new Error("initialize timed out");
   }
 
-  // 2. Start a thread (triggers MCP server loading)
   send({
     jsonrpc: "2.0",
     id: 2,
@@ -133,17 +115,11 @@ try {
 
   const threadResp = await waitForResponse(2, 5000);
 
-  // 3. Wait for MCP servers to start and do their work.
-  // Real delay required: the app-server spawns MCP server child processes
-  // asynchronously after thread/start, with no completion signal exposed
-  // over the JSON-RPC protocol. The MCP servers need time to start, bind
-  // sockets, and write result files.
   const { promise: waitPromise, resolve: waitResolve } =
     Promise.withResolvers<void>();
   setTimeout(waitResolve, 5000);
   await waitPromise;
 
-  // 4. Output results
   process.stdout.write(
     JSON.stringify({
       codexPid,

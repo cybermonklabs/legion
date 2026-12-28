@@ -1,6 +1,5 @@
 export const HOST_ABI_MAJOR = 1;
 
-/** Conventional filename for the pointer file written by the host-abi server. */
 export const HOST_ABI_POINTER_FILENAME = "host-abi.pointer";
 
 export type HostAbiErrorCode =

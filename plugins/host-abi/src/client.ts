@@ -8,11 +8,6 @@ export interface HostAbiClientOptions {
   readonly major?: number;
 }
 
-/**
- * A single bound connection to the host-abi server.
- * Each connection is bound to exactly one session at connect time.
- * Callers are verified by kernel SO_PEERCRED -- no PID header needed.
- */
 export class HostAbiConnection {
   private readonly socket: Socket;
   private readonly pending: Array<{
@@ -92,11 +87,6 @@ export class HostAbiConnection {
   }
 }
 
-/**
- * Client factory for the host-abi server. Creates connections that are
- * each bound to a session. The kernel identifies the caller via
- * SO_PEERCRED on the Unix socket -- no PID header is used.
- */
 export class HostAbiClient {
   private readonly socketPath: string | undefined;
   private readonly pointerFile: string | undefined;
@@ -125,10 +115,6 @@ export class HostAbiClient {
     );
   }
 
-  /**
-   * Open a connection and bind it to `session`. After this call returns,
-   * the connection is ready for `call()` invocations.
-   */
   async connect(session: string): Promise<HostAbiConnection> {
     const socketPath = await this.resolve();
     const { promise, resolve, reject } = Promise.withResolvers<Socket>();
@@ -146,9 +132,6 @@ export class HostAbiClient {
     return conn;
   }
 
-  /**
-   * Convenience: open a connection, make one call, close it.
-   */
   async call(
     method: string,
     session: string,

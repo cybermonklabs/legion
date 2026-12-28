@@ -1,25 +1,3 @@
-/**
- * Fixture: a real Codex 0.171.0 binary running as a foreign host process.
- *
- * Purpose: provides a live Codex PID for cross-host refusal tests.
- * The binary stays alive using `app-server --stdio`, which reads from stdin
- * indefinitely. The PID is from a genuinely running Codex process.
- *
- * The fixture starts a host-abi server bound to this live Codex PID.
- * When the test runner spawns children, they are NOT descendants of the
- * Codex PID, so their connections must be refused with UNAUTHORIZED_CALLER.
- *
- * Protocol:
- *   - Writes JSON to stdout: { hostPid, socketPath, threads, version, binary }
- *   - Stays alive reading stdin; closes on stdin EOF
- *
- * Env:
- *   CODEX_BIN – path to Codex binary
- *   HOST_ABI_DIR – socket directory
- *   HOST_ABI_THREADS – comma-separated thread names (default: thread-1,thread-2)
- *
- * Exit: non-zero if CODEX_BIN is missing or version doesn't match.
- */
 import { spawnSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
@@ -44,7 +22,6 @@ const threads = threadList
   .map((s) => s.trim())
   .filter(Boolean);
 
-// Verify the binary version without keeping it alive.
 const versionResult = spawnSync(codexBin, ["--version"], {
   env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin", HOME: "/tmp" },
   timeout: 5000,
@@ -58,9 +35,6 @@ if (versionResult.status !== 0) {
 }
 const version = versionResult.stdout.trim();
 
-// Start the Codex binary as a live process.
-// app-server --stdio reads from stdin indefinitely, keeping the process alive.
-// CODEX_HOME is set to an isolated temp dir so it doesn't load any real config.
 const codexHome = join(socketDir, ".codex-home");
 mkdirSync(codexHome, { recursive: true });
 const hostProc = Bun.spawn([codexBin, "app-server", "--stdio"], {
@@ -77,7 +51,6 @@ const hostProc = Bun.spawn([codexBin, "app-server", "--stdio"], {
 
 const hostPid = hostProc.pid;
 
-// Verify the process is alive.
 try {
   process.kill(hostPid, 0);
 } catch {
@@ -87,13 +60,11 @@ try {
   process.exit(1);
 }
 
-// Set up Codex-style directory structure: shared parent with sibling subdirs.
 const envoyDataDir = join(socketDir, "envoy-data");
 const dispatchDataDir = join(socketDir, "dispatch-data");
 mkdirSync(envoyDataDir, { recursive: true });
 mkdirSync(dispatchDataDir, { recursive: true });
 
-// Start the host-abi server with the Codex process's PID.
 const server = await startHostAbiServer({
   hostPid,
   socketDir: envoyDataDir,
@@ -128,7 +99,6 @@ process.stdout.write(
   }) + "\n",
 );
 
-// Keep alive until stdin closes.
 const { promise, resolve } = Promise.withResolvers<void>();
 process.stdin.on("end", async () => {
   await server.stop();

@@ -7,7 +7,6 @@ import { discoverSocketPath } from "./discover";
 import { HOST_ABI_MAJOR, HOST_ABI_POINTER_FILENAME } from "./types";
 
 describe("discoverSocketPath", () => {
-  // Save and restore env vars
   const savedEnv: Record<string, string | undefined> = {};
   const envKeys = ["HOST_ABI_SOCKET", "HOST_ABI_POINTER_FILE", "CLAUDE_PLUGIN_DATA", "PLUGIN_DATA"];
 
@@ -42,22 +41,18 @@ describe("discoverSocketPath", () => {
   });
 
   describe("two simultaneous hosts (Claude Code sessions)", () => {
-    // Simulates two separate Claude Code sessions, each with its own
-    // CLAUDE_PLUGIN_DATA directory and its own host-abi server.
     let serverA: HostAbiServer;
     let serverB: HostAbiServer;
     let dataDirA: string;
     let dataDirB: string;
 
     beforeAll(async () => {
-      // Each Claude Code session gets its own data directory
       const parent = mkdtempSync(join(tmpdir(), "discover-claude-"));
       dataDirA = join(parent, "session-A");
       dataDirB = join(parent, "session-B");
       mkdirSync(dataDirA);
       mkdirSync(dataDirB);
 
-      // Each session starts its own host-abi server
       serverA = await startHostAbiServer({
         hostPid: process.pid,
         socketDir: mkdtempSync(join(tmpdir(), "discover-sockA-")),
@@ -118,8 +113,6 @@ describe("discoverSocketPath", () => {
   });
 
   describe("Codex sibling directory walk", () => {
-    // On Codex, each plugin gets its own subdirectory under a shared parent.
-    // The dispatch plugin walks siblings to find the envoy's pointer file.
     let server: HostAbiServer;
     let pluginParent: string;
     let envoyDataDir: string;
@@ -148,7 +141,6 @@ describe("discoverSocketPath", () => {
     test("dispatch plugin discovers envoy's socket via sibling walk", async () => {
       delete process.env["HOST_ABI_SOCKET"];
       delete process.env["HOST_ABI_POINTER_FILE"];
-      // Dispatch's data dir doesn't have the pointer, but its sibling (envoy) does
       const result = await discoverSocketPath(dispatchDataDir);
       expect(result).toBe(server.socketPath);
     });
@@ -157,7 +149,6 @@ describe("discoverSocketPath", () => {
       delete process.env["HOST_ABI_SOCKET"];
       delete process.env["HOST_ABI_POINTER_FILE"];
 
-      // Second Codex instance has its own parent directory
       const parent2 = mkdtempSync(join(tmpdir(), "discover-codex2-"));
       const envoy2Dir = join(parent2, "codex-envoy-data");
       const dispatch2Dir = join(parent2, "codex-dispatch-data");
@@ -170,15 +161,12 @@ describe("discoverSocketPath", () => {
         pointerFile: join(envoy2Dir, HOST_ABI_POINTER_FILENAME),
       });
 
-      // Instance 1's dispatch finds instance 1's socket
       const result1 = await discoverSocketPath(dispatchDataDir);
       expect(result1).toBe(server.socketPath);
 
-      // Instance 2's dispatch finds instance 2's socket
       const result2 = await discoverSocketPath(dispatch2Dir);
       expect(result2).toBe(server2.socketPath);
 
-      // They are different sockets
       expect(result1).not.toBe(result2);
 
       await server2.stop();

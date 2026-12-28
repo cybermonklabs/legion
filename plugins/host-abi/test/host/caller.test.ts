@@ -10,7 +10,6 @@ import { HOST_ABI_MAJOR } from "../../src/types";
 
 const FIXTURE = join(import.meta.dir, "..", "fixtures", "client-call.ts");
 
-/** Read the first line from a ReadableStream without consuming the rest. */
 async function readFirstLine(stream: ReadableStream<Uint8Array>): Promise<string> {
   const reader = stream.getReader();
   let text = "";
@@ -60,15 +59,12 @@ describe("caller validation (SO_PEERCRED)", () => {
   });
 
   describe("unauthorized caller (real foreign host)", () => {
-    // Start a real foreign host process so the host PID is genuine.
-    // Our test process and its children are NOT descendants of the foreign host.
     let server: HostAbiServer;
     let foreignHost: Subprocess;
     const socketDir = mkdtempSync(join(tmpdir(), "host-abi-caller-unauth-"));
     const PARENT_FIXTURE = join(import.meta.dir, "..", "fixtures", "parent-host.ts");
 
     beforeAll(async () => {
-      // Start a real host process whose PID we will use.
       foreignHost = Bun.spawn(["bun", "run", PARENT_FIXTURE], {
         env: {
           ...process.env,
@@ -82,8 +78,6 @@ describe("caller validation (SO_PEERCRED)", () => {
       const infoText = await readFirstLine(foreignHost.stdout as ReadableStream<Uint8Array>);
       const info = JSON.parse(infoText) as { hostPid: number };
 
-      // Now create our own server using the foreign host's real PID.
-      // Our test process (and its children) are NOT descendants of this PID.
       server = await startHostAbiServer({
         hostPid: info.hostPid,
         socketDir,
@@ -104,7 +98,6 @@ describe("caller validation (SO_PEERCRED)", () => {
     });
 
     test("child process outside the host tree is refused by kernel peer check", async () => {
-      // The child's real PID (from SO_PEERCRED) is not a descendant of the foreign host
       const result = await callFromChild(server.socketPath, SESSION);
       expect(result.ok).toBe(false);
       expect(result.code).toBe("UNAUTHORIZED_CALLER");
@@ -127,9 +120,6 @@ describe("caller validation (SO_PEERCRED)", () => {
     });
 
     test("SO_PEERCRED reports the real PID, not the caller's claim", async () => {
-      // With SO_PEERCRED, the kernel reads the real PID of the connecting process.
-      // The error must name the actual peer PID (a real, live PID),
-      // proving the kernel read it.
       const result = await callFromChild(server.socketPath, SESSION);
       expect(result.ok).toBe(false);
       expect(result.code).toBe("UNAUTHORIZED_CALLER");
@@ -227,20 +217,15 @@ describe("caller validation (SO_PEERCRED)", () => {
     test("reconnect to same session works (new connection, same credential)", async () => {
       const client = new HostAbiClient({ socketPath: server.socketPath });
 
-      // First connection
       const first = await client.call("ping", SESSION_B);
       expect(first).toBe("pong-" + SESSION_B);
 
-      // Reconnect
       const second = await client.call("ping", SESSION_B);
       expect(second).toBe("pong-" + SESSION_B);
     });
   });
 
   describe("two distinct Claude host processes (real PIDs)", () => {
-    // Two real parent processes, each with its own host PID.
-    // Each parent starts a host-abi server with hostPid = its own PID.
-    // Each parent's child is a genuine descendant only of that parent.
     const HOST_FIXTURE = join(import.meta.dir, "..", "fixtures", "host-with-child.ts");
     const dirA = mkdtempSync(join(tmpdir(), "host-abi-realA-"));
     const dirB = mkdtempSync(join(tmpdir(), "host-abi-realB-"));
@@ -273,13 +258,8 @@ describe("caller validation (SO_PEERCRED)", () => {
     });
 
     test("child of host A is refused by host B's real server", async () => {
-      // Start host B first so we have its socket path.
-      // Host B starts and writes its socket, then exits.
-      // We need B running while A's child tries to connect.
-      // Use parent-host.ts (stays alive) for B, then run A's child against B's socket.
       const PARENT_FIXTURE = join(import.meta.dir, "..", "fixtures", "parent-host.ts");
 
-      // Start host B as a long-lived process
       const hostB = Bun.spawn(["bun", "run", PARENT_FIXTURE], {
         env: {
           ...process.env,
@@ -295,8 +275,6 @@ describe("caller validation (SO_PEERCRED)", () => {
       expect(bInfo.hostPid).toBeGreaterThan(0);
 
       try {
-        // Now run host A, whose child tries to connect to B's socket.
-        // A's child is a descendant of A (not B), so B's server must refuse it.
         const result = await runHost({
           HOST_ABI_DIR: mkdtempSync(join(tmpdir(), "host-abi-realA2-")),
           HOST_ABI_SESSION: "session-A",
@@ -304,12 +282,10 @@ describe("caller validation (SO_PEERCRED)", () => {
           HOST_ABI_CALL_SESSION: "session-B",
         });
 
-        // Verify the PIDs are genuinely different process trees
         expect(result.hostPid).not.toBe(bInfo.hostPid);
         expect(result.childResult.ok).toBe(false);
         expect(result.childResult.code).toBe("UNAUTHORIZED_CALLER");
       } finally {
-        // Stop host B
         const stdinB = hostB.stdin;
         if (typeof stdinB === "object" && stdinB !== null && "end" in stdinB) stdinB.end();
         await hostB.exited;
@@ -334,21 +310,14 @@ describe("caller validation (SO_PEERCRED)", () => {
         HOST_ABI_DIR: mkdtempSync(join(tmpdir(), "host-abi-prov-")),
         HOST_ABI_SESSION: "session-provenance",
       });
-      // The child PID must be a real process that existed
       expect(result.childPid).toBeGreaterThan(0);
-      // The host PID must be different from the child PID (separate process)
       expect(result.hostPid).not.toBe(result.childPid);
-      // Both must be different from the test runner PID
       expect(result.hostPid).not.toBe(process.pid);
-      // The call succeeded, proving SO_PEERCRED accepted the real PID ancestry
       expect(result.childResult.ok).toBe(true);
     });
   });
 
   describe("Codex app server: one process, multiple threads", () => {
-    // On Codex, one app server process (the host) serves all threads.
-    // The app server starts the host-abi server with its own PID.
-    // Any process descended from the app server can bind any registered thread.
     let server: HostAbiServer;
     const socketDir = mkdtempSync(join(tmpdir(), "host-abi-codex-"));
     const THREAD_1 = "thread-codex-001";
@@ -375,8 +344,6 @@ describe("caller validation (SO_PEERCRED)", () => {
     });
 
     test("same child process can bind different threads", async () => {
-      // On Codex, dispatch plugin processes are children of the app server
-      // and can legitimately serve any thread.
       const r1 = await callFromChild(server.socketPath, THREAD_1);
       expect(r1.ok).toBe(true);
       expect(r1.result).toBe("pong-" + THREAD_1);
@@ -425,9 +392,6 @@ describe("caller validation (SO_PEERCRED)", () => {
     });
 
     test("process outside app server is refused (real foreign host)", async () => {
-      // Start a real foreign host process -- NOT a fake PID.
-      // The foreign host has its own real PID. Our child (spawned from
-      // this test process) is NOT a descendant of the foreign host.
       const PARENT_FIXTURE = join(import.meta.dir, "..", "fixtures", "parent-host.ts");
       const foreignDir = mkdtempSync(join(tmpdir(), "host-abi-foreign-codex-"));
 
@@ -447,9 +411,6 @@ describe("caller validation (SO_PEERCRED)", () => {
       expect(info.hostPid).not.toBe(process.pid);
 
       try {
-        // Our child is a descendant of process.pid (the test runner),
-        // not of info.hostPid (the foreign host). SO_PEERCRED reports
-        // the real child PID, and ancestry check fails.
         const result = await callFromChild(info.socketPath, THREAD_1);
         expect(result.ok).toBe(false);
         expect(result.code).toBe("UNAUTHORIZED_CALLER");

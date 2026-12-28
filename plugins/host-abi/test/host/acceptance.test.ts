@@ -1,28 +1,3 @@
-/**
- * Real-host acceptance tests for host-abi.
- *
- * These tests verify pinned Claude Code (2.1.311) and Codex (0.171.0)
- * binaries and exercise the full acceptance scenario:
- *
- * 1. Build inputs: pin files, binary versions, fixture scripts
- * 2. Actual child process paths and pinned versions
- * 3. One registration, named session routing and discovery
- * 4. Wrong host and unrelated caller refusal (using real binary PIDs)
- * 5. Same app-server multiple threads permitted
- * 6. Unknown session and wrong majors refusal
- * 7. Missing fixture is fatal
- *
- * All tests use loopback scripted models only: no API calls are made.
- *
- * Claude Code tests use --plugin-dir to have the host spawn MCP server
- * fixture plugins as genuine child processes, verifying PID ancestry.
- *
- * Codex tests use app-server --stdio with MCP servers configured via
- * config.toml. The app-server spawns MCP servers as genuine child
- * processes after initialize + thread/start handshake.
- *
- * Both hosts prove discovery via pointer file walk (not HOST_ABI_SOCKET env).
- */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { Subprocess } from "bun";
 import {
@@ -41,10 +16,8 @@ import { getPeerCredentials } from "../../src/peercred";
 import { startHostAbiServer, type HostAbiServer } from "../../src/server";
 import { HOST_ABI_MAJOR, HOST_ABI_POINTER_FILENAME } from "../../src/types";
 
-/** Project root: two levels above plugins/host-abi */
 const PROJECT_ROOT = resolve(import.meta.dir, "..", "..", "..", "..");
 
-/** Fixture directory */
 const FIXTURES = join(import.meta.dir, "..", "fixtures");
 
 const CLIENT_FIXTURE = join(FIXTURES, "client-call.ts");
@@ -55,20 +28,14 @@ const CODEX_DRIVER_FIXTURE = join(FIXTURES, "codex-driver.ts");
 const ENVOY_PLUGIN_DIR = join(FIXTURES, "envoy-plugin");
 const DISPATCH_PLUGIN_DIR = join(FIXTURES, "dispatch-plugin");
 
-// Resolve pinned binary paths.
-// Priority: CLAUDE_BIN / CODEX_BIN (local override) > LEGION_TEST_CLAUDE / LEGION_TEST_CODEX
-// (Bazel runner env from tools = ["claude", "codex"]) > PATH lookup.
 const CLAUDE_BIN = resolveClaudeBin();
 const CODEX_BIN = resolveCodexBin();
 
 function resolveClaudeBin(): string {
-  // Local override takes priority.
   const local = process.env["CLAUDE_BIN"];
   if (local && existsSync(local)) return local;
-  // Bazel runner env from tools = ["claude"].
   const runner = process.env["LEGION_TEST_CLAUDE"];
   if (runner && existsSync(runner)) return runner;
-  // PATH lookup.
   const which = Bun.spawnSync(["which", "claude"]);
   if (which.exitCode === 0) return which.stdout.toString().trim();
   throw new Error(
@@ -88,7 +55,6 @@ function resolveCodexBin(): string {
   );
 }
 
-/** Read the first line from a ReadableStream without consuming the rest. */
 async function readFirstLine(
   stream: ReadableStream<Uint8Array>,
 ): Promise<string> {
@@ -108,9 +74,6 @@ async function readFirstLine(
   return text;
 }
 
-// -------------------------------------------------------------------------
-// Shared types for plugin data
-// -------------------------------------------------------------------------
 
 interface EnvoyInfo {
   pid: number;
@@ -137,9 +100,6 @@ interface DispatchResult {
   callCode?: string;
 }
 
-// -------------------------------------------------------------------------
-// 1. Build-input verification
-// -------------------------------------------------------------------------
 
 describe("build inputs", () => {
   test("Claude Code pin file exists and declares 2.1.311", () => {
@@ -203,8 +163,6 @@ describe("build inputs", () => {
   });
 
   test("getPeerCredentials works on this platform", async () => {
-    // Exercise the real peercred decoder against a live Unix socket pair.
-    // On Linux this uses SO_PEERCRED; on macOS it uses LOCAL_PEERPID/LOCAL_PEERCRED.
     const sockDir = mkdtempSync(join(tmpdir(), "peercred-test-"));
     const sockPath = join(sockDir, "test.sock");
 
@@ -217,8 +175,6 @@ describe("build inputs", () => {
     const clientSock = createConnection(sockPath);
     const serverConn = await connPromise;
 
-    // Extract the native fd from the server-side socket.
-    // Node's internal _handle.fd is the raw file descriptor.
     const handle: unknown = (serverConn as unknown as Record<string, unknown>)[
       "_handle"
     ];
@@ -232,13 +188,11 @@ describe("build inputs", () => {
 
     if (serverFd !== undefined) {
       const creds = getPeerCredentials(serverFd);
-      // On a supported platform, creds should contain our own PID and UID.
       if (creds !== undefined) {
         expect(creds.pid).toBe(process.pid);
         expect(creds.uid).toBe(process.getuid!());
         expect(typeof creds.gid).toBe("number");
       }
-      // On an unsupported platform, creds is undefined -- acceptable.
     }
 
     clientSock.end();
@@ -247,9 +201,6 @@ describe("build inputs", () => {
   });
 });
 
-// -------------------------------------------------------------------------
-// 7. Missing fixture is fatal
-// -------------------------------------------------------------------------
 
 describe("missing fixture is fatal", () => {
   test("missing Claude binary causes startup failure", async () => {
@@ -283,21 +234,12 @@ describe("missing fixture is fatal", () => {
   });
 });
 
-// -------------------------------------------------------------------------
-// 2–3. Real Claude Code host-spawned plugins
-//
-// Claude Code loads the envoy and dispatch fixture plugins via --plugin-dir.
-// Both MCP servers are genuine child processes of the Claude Code binary.
-// A mock Anthropic API provides a canned response with delay so the plugins
-// have time to handshake before the host exits.
-// -------------------------------------------------------------------------
 
 describe("real Claude Code host-spawned plugins (two sessions)", () => {
   let mockApiProc: Subprocess;
   let claudeHome: string;
 
   beforeAll(async () => {
-    // Start mock Anthropic API server with delay.
     mockApiProc = Bun.spawn(["bun", "run", MOCK_API_FIXTURE], {
       env: { ...process.env, MOCK_API_DELAY_MS: "4000" },
       stdout: "pipe",
@@ -307,10 +249,8 @@ describe("real Claude Code host-spawned plugins (two sessions)", () => {
       mockApiProc.stdout as ReadableStream<Uint8Array>,
     );
 
-    // Create isolated home directory for this Claude Code instance.
     claudeHome = mkdtempSync(join(tmpdir(), "accept-claude-host-"));
 
-    // Launch Claude Code with both fixture plugins.
     const claudeProc = Bun.spawn(
       [
         CLAUDE_BIN,
@@ -337,7 +277,6 @@ describe("real Claude Code host-spawned plugins (two sessions)", () => {
       },
     );
 
-    // Wait for Claude Code to finish (the mock API delay gives plugins time).
     await claudeProc.exited;
   }, 30_000);
 
@@ -440,13 +379,6 @@ describe("real Claude Code host-spawned plugins (two sessions)", () => {
   });
 });
 
-// -------------------------------------------------------------------------
-// 5. Real Codex app-server host-spawned plugins (two threads)
-//
-// Codex 0.171.0 app-server loads MCP servers from config.toml after
-// initialize + thread/start handshake. Both envoy and dispatch fixture
-// plugins are genuine children of the Codex app-server process.
-// -------------------------------------------------------------------------
 
 describe("real Codex app-server host-spawned plugins (two threads)", () => {
   let codexHome: string;
@@ -455,10 +387,8 @@ describe("real Codex app-server host-spawned plugins (two threads)", () => {
   let codexPid: number;
 
   beforeAll(async () => {
-    // Create isolated Codex home with MCP servers configured.
     codexHome = mkdtempSync(join(tmpdir(), "accept-codex-host-"));
 
-    // Write config.toml with both MCP servers.
     const envoyMcpPath = join(ENVOY_PLUGIN_DIR, "envoy-mcp.ts");
     const dispatchMcpPath = join(DISPATCH_PLUGIN_DIR, "dispatch-mcp.ts");
     const envoyDataDir = join(codexHome, "envoy-data");
@@ -483,7 +413,6 @@ describe("real Codex app-server host-spawned plugins (two threads)", () => {
     ].join("\n");
     writeFileSync(join(codexHome, "config.toml"), configToml);
 
-    // Launch the Codex driver which initializes app-server and starts a thread.
     const driverProc = Bun.spawn(["bun", "run", CODEX_DRIVER_FIXTURE], {
       env: {
         ...process.env,
@@ -501,7 +430,6 @@ describe("real Codex app-server host-spawned plugins (two threads)", () => {
     const driverResult = JSON.parse(driverOutput.trim());
     codexPid = driverResult.codexPid;
 
-    // Read plugin data files.
     const envoyPath = join(envoyDataDir, "envoy-info.json");
     if (existsSync(envoyPath)) {
       envoyInfo = JSON.parse(readFileSync(envoyPath, "utf8"));
@@ -512,7 +440,6 @@ describe("real Codex app-server host-spawned plugins (two threads)", () => {
     }
   }, 30_000);
 
-  // --- Host-spawned plugin verification ---
 
   test("envoy plugin was spawned by Codex app-server", () => {
     expect(envoyInfo).toBeDefined();
@@ -533,7 +460,6 @@ describe("real Codex app-server host-spawned plugins (two threads)", () => {
     expect(envoyInfo!.ppid).toBe(codexPid);
   });
 
-  // --- Thread binding and routing ---
 
   test("envoy registered both threads", () => {
     expect(envoyInfo).toBeDefined();
@@ -548,7 +474,6 @@ describe("real Codex app-server host-spawned plugins (two threads)", () => {
     expect(dispatchResult!.session).toBe("thread-1");
   });
 
-  // --- Pointer file discovery without env ---
 
   test("dispatch discovered socket via pointer file walk (not env)", () => {
     expect(dispatchResult).toBeDefined();
@@ -557,25 +482,18 @@ describe("real Codex app-server host-spawned plugins (two threads)", () => {
     expect(dispatchResult!.discoveredSocket).toContain("envoy-data");
   });
 
-  // --- Isolated homes ---
 
   test("Codex home is isolated from other test instances", () => {
-    // Verify the codexHome is a unique temp directory.
     expect(codexHome).toContain("accept-codex-host-");
     expect(existsSync(join(codexHome, "config.toml"))).toBe(true);
   });
 
-  // --- Wrong parent (using server started by Codex but calling from test) ---
 
   test("test runner child is refused by Codex-hosted server (wrong parent)", async () => {
     if (!envoyInfo) {
       expect.unreachable("envoy info required");
       return;
     }
-    // The server was started with hostPid = Codex app-server PID.
-    // Our test runner is NOT a descendant of that PID.
-    // The socket file may be gone after app-server exit, so start a fresh
-    // server with the Codex PID as hostPid to test the refusal.
     const freshDir = mkdtempSync(join(tmpdir(), "accept-codex-wrongparent-"));
     const server = await startHostAbiServer({
       hostPid: codexPid,
@@ -588,7 +506,6 @@ describe("real Codex app-server host-spawned plugins (two threads)", () => {
       capabilities: [],
     });
 
-    // Our child is NOT a descendant of codexPid.
     const result = await callFromChild(server.socketPath, "thread-1");
     expect(result.ok).toBe(false);
     expect(result.code).toBe("UNAUTHORIZED_CALLER");
@@ -596,7 +513,6 @@ describe("real Codex app-server host-spawned plugins (two threads)", () => {
     await server.stop();
   });
 
-  // --- Incompatible major ---
 
   test("wrong major is refused on Codex-hosted server", async () => {
     const freshDir = mkdtempSync(join(tmpdir(), "accept-codex-major-"));
@@ -620,14 +536,12 @@ describe("real Codex app-server host-spawned plugins (two threads)", () => {
     await server.stop();
   });
 
-  // --- Missing sibling (dispatch without envoy) ---
 
   test("dispatch fails when envoy sibling is missing", async () => {
     const isolatedHome = mkdtempSync(join(tmpdir(), "accept-codex-nosib-"));
     const noSibDataDir = join(isolatedHome, "dispatch-only-data");
     mkdirSync(noSibDataDir, { recursive: true });
 
-    // Run dispatch plugin directly with no envoy sibling.
     const dispatchMcpPath = join(DISPATCH_PLUGIN_DIR, "dispatch-mcp.ts");
     const proc = Bun.spawn(["bun", "run", dispatchMcpPath], {
       env: {
@@ -641,7 +555,6 @@ describe("real Codex app-server host-spawned plugins (two threads)", () => {
       stderr: "pipe",
     });
 
-    // Send MCP initialize to keep it running, then wait for it to write results.
     proc.stdin.write(
       JSON.stringify({
         jsonrpc: "2.0",
@@ -655,13 +568,10 @@ describe("real Codex app-server host-spawned plugins (two threads)", () => {
       }) + "\n",
     );
     proc.stdin.flush();
-    // Poll for the result file: dispatch-mcp.ts writes dispatch-result.json
-    // when done. This is an integration test against a real external process
-    // with no programmatic completion signal other than the file it creates.
     const resultPath = join(noSibDataDir, "dispatch-result.json");
     const deadline = Date.now() + 10_000;
     while (!existsSync(resultPath) && Date.now() < deadline) {
-      await Bun.sleep(100); // real-clock poll: external process has no event to await
+      await Bun.sleep(100);
     }
 
     proc.kill();
@@ -675,7 +585,6 @@ describe("real Codex app-server host-spawned plugins (two threads)", () => {
     expect(result.callError).toContain("not discovered");
   });
 
-  // --- Same app-server multiple threads ---
 
   test("same process can serve two threads concurrently", async () => {
     const freshDir = mkdtempSync(join(tmpdir(), "accept-codex-threads-"));
@@ -712,7 +621,6 @@ describe("real Codex app-server host-spawned plugins (two threads)", () => {
     await server.stop();
   });
 
-  // --- Unknown session on Codex-hosted server ---
 
   test("unknown thread is refused", async () => {
     const freshDir = mkdtempSync(join(tmpdir(), "accept-codex-unknown-"));
@@ -737,10 +645,8 @@ describe("real Codex app-server host-spawned plugins (two threads)", () => {
     await server.stop();
   });
 
-  // --- Codex sibling discovery (in-process verification) ---
 
   test("dispatch discovers socket via Codex sibling walk without env", async () => {
-    // Set up Codex-style sibling directory layout.
     const parentDir = mkdtempSync(join(tmpdir(), "accept-codex-sib-"));
     const envoyDir = join(parentDir, "envoy-data");
     const dispatchDir = join(parentDir, "dispatch-data");
@@ -759,7 +665,6 @@ describe("real Codex app-server host-spawned plugins (two threads)", () => {
       capabilities: [],
     });
 
-    // Clear env to force file-based discovery.
     const savedSocket = process.env["HOST_ABI_SOCKET"];
     const savedPointer = process.env["HOST_ABI_POINTER_FILE"];
     delete process.env["HOST_ABI_SOCKET"];
@@ -778,13 +683,6 @@ describe("real Codex app-server host-spawned plugins (two threads)", () => {
   });
 });
 
-// -------------------------------------------------------------------------
-// 4. Wrong host / unrelated caller refusal (real binary PIDs)
-//
-// Starts the REAL Claude Code and Codex binaries as foreign host processes.
-// Their PIDs are used as hostPid for servers that refuse connections from
-// processes outside their tree (our test children are NOT their descendants).
-// -------------------------------------------------------------------------
 
 describe("wrong host and unrelated caller refusal (real binaries)", () => {
   let claudeHost: Subprocess;
@@ -796,7 +694,6 @@ describe("wrong host and unrelated caller refusal (real binaries)", () => {
   const codexDir = mkdtempSync(join(tmpdir(), "accept-wrong-codex-"));
 
   beforeAll(async () => {
-    // Start Claude Code host (a real binary with a real PID)
     claudeHost = Bun.spawn(["bun", "run", CLAUDE_HOST_FIXTURE], {
       env: {
         ...process.env,
@@ -813,7 +710,6 @@ describe("wrong host and unrelated caller refusal (real binaries)", () => {
     );
     claudeInfo = JSON.parse(claudeLine);
 
-    // Start Codex host (a real binary with a real PID)
     codexHost = Bun.spawn(["bun", "run", CODEX_HOST_FIXTURE], {
       env: {
         ...process.env,
@@ -842,14 +738,12 @@ describe("wrong host and unrelated caller refusal (real binaries)", () => {
   test("Claude Code host has genuine PID from live binary", () => {
     expect(claudeInfo.hostPid).toBeGreaterThan(0);
     expect(claudeInfo.version).toContain("2.1.311");
-    // Verify the host process is still alive (not a dead PID from --help).
     expect(() => process.kill(claudeInfo.hostPid, 0)).not.toThrow();
   });
 
   test("Codex host has genuine PID from live binary", () => {
     expect(codexInfo.hostPid).toBeGreaterThan(0);
     expect(codexInfo.version).toContain("0.171.0");
-    // Verify the host process is still alive.
     expect(() => process.kill(codexInfo.hostPid, 0)).not.toThrow();
   });
 
@@ -907,9 +801,6 @@ describe("wrong host and unrelated caller refusal (real binaries)", () => {
   });
 });
 
-// -------------------------------------------------------------------------
-// Helpers
-// -------------------------------------------------------------------------
 
 async function callFromChild(
   socketPath: string,
