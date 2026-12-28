@@ -585,23 +585,6 @@ go_test_part(
 
 # keep
 go_test_part(
-    name = "api_round_trips_at_a_cut_test",
-    size = "medium",
-    timeout = "moderate",
-    of = "api_issue_list_filters_test",
-    args = [
-        "-test.run",
-        anchored(_TEST_MEMBERSHIP["round_trips_at_a_cut"]),
-    ],
-    check = "//packages/envoy/scripts:database_skips_check",  # keep
-    deadline = 300,
-    services = ["postgres"],
-    shared = True,
-    tags = _API_PART_TAGS,
-)
-
-# keep
-go_test_part(
     name = "api_cut_bounds_test",
     size = "medium",
     timeout = "moderate",
@@ -722,6 +705,23 @@ go_test_part(
     deadline = 60,
     env = _API_ENV,
     shared_inner = True,
+    tags = _API_PART_TAGS,
+)
+
+# keep
+go_test_part(
+    name = "api_round_trips_at_a_cut_test",
+    size = "medium",
+    timeout = "moderate",
+    of = "api_issue_list_filters_test",
+    args = [
+        "-test.run",
+        anchored(_TEST_MEMBERSHIP["round_trips_at_a_cut"]),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    deadline = 300,
+    services = ["postgres"],
+    shared = True,
     tags = _API_PART_TAGS,
 )
 
