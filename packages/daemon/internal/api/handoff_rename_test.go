@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/credential"
@@ -40,7 +42,7 @@ var transferStates = []struct {
 	{name: "no pair configured", served: []string{"sjawhar/legion"}, serving: "sjawhar/legion"},
 }
 
-func newTransferHandoffHarness(t *testing.T, api string, renames ghrepo.Renames, served []string) (*harness, *factRecorder) {
+func newTransferHandoffHarness(t *testing.T, api string, renames ghrepo.Renames, served []string) (*harness, *factRecorder, ReportCompleter) {
 	t.Helper()
 	h := newHarness(t)
 	facts := &factRecorder{}
@@ -53,7 +55,7 @@ func newTransferHandoffHarness(t *testing.T, api string, renames ghrepo.Renames,
 	serving := func(recorded ghrepo.Repository) ghrepo.Repository {
 		return renames.Serving(recorded, serves)
 	}
-	h.handler = NewServer("127.0.0.1", 8437, Options{
+	opts := Options{
 		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
 		Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: record.NewStore(),
@@ -61,8 +63,9 @@ func newTransferHandoffHarness(t *testing.T, api string, renames ghrepo.Renames,
 		Tokens: handoffTokens{}, GitHubAPI: api,
 		Served: serves, RepositoryRenames: renames,
 		Serving: serving,
-	}).Handler
-	return h, facts
+	}
+	h.handler = NewServer("127.0.0.1", 8437, opts).Handler
+	return h, facts, NewReportCompleter(opts)
 }
 
 type transferGitHub struct {
@@ -102,17 +105,18 @@ func TestHandoffCompleteOfAnImplementerOnATransferredRepositoryListsTheHeadOfThe
 		t.Run(tc.name, func(t *testing.T) {
 			owner := ghrepo.MustParse(tc.serving).Owner()
 			github := newTransferGitHub(t, owner)
-			h, facts := newTransferHandoffHarness(t, github.url, tc.renames, tc.served)
+			h, facts, consume := newTransferHandoffHarness(t, github.url, tc.renames, tc.served)
 			seedIssueOn(t, h, "LEGION-208", phase.Implementing, "sjawhar/legion")
 			implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
 			written := implementer.report("implement", 2)
+			launch := portALaunch(t, h, implementer)
 
-			recorder := h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented",
-				Commit: headSHA, Report: written})
+			status, reason, err := consume(t.Context(), launch, portAReceipt(launch, "8f1b3d5e-6a7c-4e9d-b2f4-5a7c9e1b3d0b",
+				HandoffCompleteRequest{Summary: "implemented", Commit: headSHA, Report: written}))
 
-			if recorder.Code != http.StatusOK {
-				t.Fatalf("the implementer's completion of a tree recorded as sjawhar/legion = %d %s; want 200 off %s",
-					recorder.Code, recorder.Body, tc.serving)
+			if status != report.Applied || reason != "" || err != nil {
+				t.Fatalf("the implementer's report of a tree recorded as sjawhar/legion = %q, %q, %v; want applied off %s",
+					status, reason, err, tc.serving)
 			}
 			want := []string{"GET /repos/" + tc.serving + "/pulls head=" + owner + ":legion/LEGION-208 Bearer implement-token-for-" + owner}
 			if got := github.requests(); !slices.Equal(got, want) {
@@ -132,8 +136,8 @@ func TestHandoffCompleteOfAnImplementerOnATransferredRepositoryListsTheHeadOfThe
 			if opened != 1 {
 				t.Fatalf("the completion recorded %d pull requests read from GitHub, want the one open on the branch", opened)
 			}
-			t.Logf("a record naming sjawhar/legion: the request addressed /repos/%s/pulls, it carried head=%s:legion/LEGION-208, its token was minted for %s, and the route answered %d",
-				tc.serving, owner, owner, recorder.Code)
+			t.Logf("a record naming sjawhar/legion: the request addressed /repos/%s/pulls, it carried head=%s:legion/LEGION-208, its token was minted for %s, and the consumer answered %s",
+				tc.serving, owner, owner, status)
 		})
 	}
 }

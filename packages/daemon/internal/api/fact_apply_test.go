@@ -55,6 +55,9 @@ func newAwaitRig(t *testing.T) *awaitRig {
 		Handlers: []intake.Handler{r.facts}, Dispatch: r.statuses, PluginRelaunchable: true,
 		Releaser: h.runtime, Trees: h.store, Tokens: handoffTokens{}, GitHubAPI: newHandoffGitHub(t).url,
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		ConfirmReportedMerge: func(context.Context, record.PullRequest, string, string) (bool, error) {
+			return true, nil
+		},
 		AwaitStream: func(_ context.Context, token claim.Token) {
 			r.mu.Lock()
 			defer r.mu.Unlock()
@@ -165,12 +168,10 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 			"which no agent's request made, through the intake's own handling (intake.GiveUps)"},
 		"POST /legion/v1/intake/discard": {none: controller + "; " + noFact},
 		"POST /legion/v1/handoff/complete": {waits: func(t *testing.T, r *awaitRig) []agentRequest {
-			seedIssueAt(t, r.h, "LEGION-208", phase.Testing)
-			tester := newLiveClaim(t, r.h, "LEGION-208", claim.RoleTester)
-			r.runs(t, "LEGION-208", testingPlace, tester.token)
-			written := tester.report("test", 1)
-			return []agentRequest{{tester.token, func() *httptest.ResponseRecorder {
-				return r.h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", Report: written})
+			seedIssueAt(t, r.h, "LEGION-208", phase.Implementing)
+			merger := unreadMergeTaskHeldAtTheMerge(t, r.h, 1)
+			return []agentRequest{{merger.token, func() *httptest.ResponseRecorder {
+				return r.h.complete(mergeReport(t, merger, "acme/widgets", 42, theMergeCommit))
 			}}}
 		}},
 		"POST /legion/v1/phase/backward": {waits: func(t *testing.T, r *awaitRig) []agentRequest {

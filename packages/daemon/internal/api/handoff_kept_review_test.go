@@ -27,15 +27,25 @@ func (keptReviewHolds) Apply(_ context.Context, _ pgx.Tx, fact intake.Fact) (int
 
 func TestHandoffCompleteNamesAKeptReviewThatHeldBackItsPullRequest(t *testing.T) {
 	t.Parallel()
-	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard, func(o *Options) { o.Handlers = append([]intake.Handler{keptReviewHolds{}}, o.Handlers...) })
+	var consume ReportCompleter
+	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard, func(o *Options) {
+		o.Handlers = append([]intake.Handler{keptReviewHolds{}}, o.Handlers...)
+		consume = NewReportCompleter(*o)
+	})
 	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
 	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
+	launch := portALaunch(t, h, implementer)
 
-	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA,
-		Report: implementer.report("implement", 1)}), http.StatusInternalServerError, "FACT_APPLY_FAILED")
+	status, reason, err := consume(t.Context(), launch, portAReceipt(launch, "5d7f9b1c-4e6a-4c8b-a0d2-3f5b7d9f1c09",
+		HandoffCompleteRequest{Summary: "implemented", Commit: headSHA, Report: implementer.report("implement", 1)}))
+	var problem *completionProblem
+	if status != "" || reason != "" || !errors.As(err, &problem) || !problem.tryAgain ||
+		problem.refusal.Status != http.StatusInternalServerError || problem.refusal.Code != "FACT_APPLY_FAILED" {
+		t.Fatalf("the report = %q, %q, %v; want a retrying 500 FACT_APPLY_FAILED", status, reason, err)
+	}
 	for _, want := range []string{"github/review-901", "acme/widgets#42", "GitHub answered 502 Bad Gateway", "this completion changed nothing"} {
-		if !strings.Contains(message, want) {
-			t.Fatalf("the refusal is %q, want it to name %q", message, want)
+		if !strings.Contains(problem.refusal.Message, want) {
+			t.Fatalf("the refusal is %q, want it to name %q", problem.refusal.Message, want)
 		}
 	}
 	if at, row, pr := handoffRecord(t, h, "LEGION-208"); at != phase.Implementing || row != nil || pr != nil {

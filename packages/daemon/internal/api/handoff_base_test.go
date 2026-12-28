@@ -5,13 +5,13 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
@@ -112,13 +112,14 @@ func seedTasksOfBases(t *testing.T, h *harness, key, completing string) {
 	}
 }
 
-func completeImplementing(t *testing.T, h *harness, key string) func() *httptest.ResponseRecorder {
+func completeImplementing(t *testing.T, h *harness, key string, consume ReportCompleter) func(id string) (string, string, error) {
 	t.Helper()
 	implementer := newLiveClaim(t, h, key, claim.RoleImplementer)
 	written := implementer.report("implement", 1)
-	return func() *httptest.ResponseRecorder {
+	launch := portALaunch(t, h, implementer)
+	return func(id string) (string, string, error) {
 		t.Helper()
-		return h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA, Report: written})
+		return consume(t.Context(), launch, portAReceipt(launch, id, HandoffCompleteRequest{Summary: "implemented", Commit: headSHA, Report: written}))
 	}
 }
 
@@ -134,14 +135,18 @@ func TestACompletionOnAPullRequestAgainstAnotherBaseIsAccepted(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			github, served := newBaseGitHub(t)
-			h, facts := newHandoffHarness(t, served, nil, nil)
+			var consume ReportCompleter
+			h, facts := newHandoffHarnessWith(t, served, nil, nil, func(o *Options) { consume = NewReportCompleter(*o) })
 			seedTasksOfBases(t, h, tc.key, tc.task)
 			seedIssueAt(t, h, tc.key, phase.Implementing)
 			const base = "legion/LEGION-300"
-			complete := completeImplementing(t, h, tc.key)
+			complete := completeImplementing(t, h, tc.key, consume)
 
 			github.opens(tc.branch, openPull{number: tc.number, base: base, head: pushedSHA})
-			message := refused(t, complete(), http.StatusConflict, "HANDOFF_NO_PULL_REQUEST")
+			status, message, err := complete("0f7d2c1e-8a4b-4c3d-9e2f-1a6b7c8d9e01")
+			if status != report.Returned || err != nil {
+				t.Fatalf("the wrong-head report = %q, %q, %v; want it returned", status, message, err)
+			}
 			if !strings.Contains(message, "at head "+pushedSHA+", not at this completion's commit "+headSHA) {
 				t.Fatalf("wrong-head refusal = %q, want both heads", message)
 			}
@@ -150,7 +155,9 @@ func TestACompletionOnAPullRequestAgainstAnotherBaseIsAccepted(t *testing.T) {
 			}
 
 			github.opens(tc.branch, openPull{number: tc.number, base: base})
-			completion(t, complete())
+			if status, reason, err := complete("6c2e9a4b-3d5f-4a7e-b1c0-2d8e4f6a8b03"); status != report.Applied || reason != "" || err != nil {
+				t.Fatalf("the report at the pull request's head = %q, %q, %v; want applied", status, reason, err)
+			}
 			if fact := lastCompletion(t, facts); fact.Task != tc.task || fact.Role != claim.RoleImplementer || fact.GitHubUnread {
 				t.Fatalf("the completion applied %+v, want the implementer's completion of task %s with GitHub read", fact, tc.task)
 			}
@@ -169,13 +176,16 @@ func TestACompletionOnAPullRequestAgainstAnotherBaseIsAccepted(t *testing.T) {
 func TestACompletionPrefersAPullRequestAgainstTheDefaultBranch(t *testing.T) {
 	t.Parallel()
 	const key, branch = "LEGION-219", "legion/LEGION-219.c"
-	h, facts := newHandoffHarness(t, branchGitHub(t, branch,
+	var consume ReportCompleter
+	h, facts := newHandoffHarnessWith(t, branchGitHub(t, branch,
 		branchOpenPull{number: 19, base: "main"},
-		branchOpenPull{number: 18, base: "legion/LEGION-219.b"}), nil, nil)
+		branchOpenPull{number: 18, base: "legion/LEGION-219.b"}), nil, nil, func(o *Options) { consume = NewReportCompleter(*o) })
 	seedTasksOfBases(t, h, key, "c")
 	seedIssueAt(t, h, key, phase.Implementing)
 
-	completion(t, completeImplementing(t, h, key)())
+	if status, reason, err := completeImplementing(t, h, key, consume)("9b4d6f8a-1c3e-4a5b-8d7f-0e2a4c6e8a05"); status != report.Applied || reason != "" || err != nil {
+		t.Fatalf("the implementer's report = %q, %q, %v; want applied", status, reason, err)
+	}
 	if fact := lastCompletion(t, facts); fact.Task != "c" || fact.Role != claim.RoleImplementer || fact.GitHubUnread {
 		t.Fatalf("the completion applied %+v, want the implementer's completion of task c with GitHub read", fact)
 	}

@@ -23,55 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-func TestAMergersRetryAfterTheNextChangeStartedIsRefusedNamingBothGenerations(t *testing.T) {
-	t.Parallel()
-	h, handlers, merger := mergerHoldingItsUnreadMergeTask(t)
-	request := HandoffCompleteRequest{GrantID: merger.grant(t), Summary: "merged", Commit: defectHead}
-	completion(t, h.complete(request))
-	if stored := readIssue(t, h, statusRoot); stored == nil || stored.MergerCompletionOwed || stored.Generation != 1 {
-		t.Fatalf("the record of %s after the completion = %+v, want generation 1 owing no merger completion", statusRoot, stored)
-	}
-	dropTheMergeTaskAtTheNextSend(t, h, merger)
-	startTheNextChange(t, h, handlers)
-	if stored := readIssue(t, h, statusRoot); stored == nil || stored.Generation != 2 || stored.NextChange != 2 {
-		t.Fatalf("the record of %s after its next change's start = %+v, want the change open as generation 2", statusRoot, stored)
-	}
-
-	request.GrantID = merger.grant(t)
-	message := refused(t, h.complete(request), http.StatusConflict, "HANDOFF_NO_RUN")
-	for _, want := range []string{"generation 1", "generation 2", "nothing was recorded"} {
-		if !strings.Contains(message, want) {
-			t.Fatalf("the refusal = %q, want it to say %q", message, want)
-		}
-	}
-	if stored := readIssue(t, h, statusRoot); stored == nil || stored.Generation != 2 || stored.MergerCompletionOwed {
-		t.Fatalf("the record of %s after the refusal = %+v, want it still on generation 2, owing no merger completion", statusRoot, stored)
-	}
-	if got := recordedCompletions(t, h, claim.RoleMerger); got != 1 {
-		t.Fatalf("the merger's completions recorded as processed = %d, want the first one alone", got)
-	}
-}
-
-func TestAMergerWhoseUnreadMergeTaskWasDroppedBeforeItCompletedIsRefusedForHoldingNoTask(t *testing.T) {
-	t.Parallel()
-	h, _, merger := mergerHoldingItsUnreadMergeTask(t)
-	dropTheMergeTaskAtTheNextSend(t, h, merger)
-
-	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: merger.grant(t), Summary: "merged", Commit: defectHead}),
-		http.StatusConflict, "HANDOFF_NO_RUN")
-	for _, want := range []string{"this claim holds no task at all, and LEGION-208 is on generation 1 in verifying", "nothing was recorded"} {
-		if !strings.Contains(message, want) {
-			t.Fatalf("the refusal = %q, want it to say %q", message, want)
-		}
-	}
-	if stored := readIssue(t, h, statusRoot); stored == nil || !stored.MergerCompletionOwed {
-		t.Fatalf("the record of %s after the refusal = %+v, want it still to owe the merger's completion", statusRoot, stored)
-	}
-	if got := recordedCompletions(t, h, claim.RoleMerger); got != 0 {
-		t.Fatalf("the refused completion was recorded as processed %d times, want none", got)
-	}
-}
-
 func TestAMergersMergeReportSentAgainAfterItsUnreadMergeTaskWasDroppedIsAnsweredAsReceived(t *testing.T) {
 	t.Parallel()
 	h, _, merger, asked := mergerReportingItsMerge(t)
@@ -192,8 +143,10 @@ func TestAnEarlierTaskMergeReportsDoNotChangeTheNextRun(t *testing.T) {
 			if issue := readIssue(t, h, key); issue == nil || issue.Generation != 1 || issue.Phase != phase.Merging {
 				t.Fatalf("after task b merged the issue is %+v; want task a still merging in generation 1", issue)
 			}
+			var wantConfirmations int32
 			if tc.saved {
-				completion(t, h.complete(HandoffCompleteRequest{GrantID: merger.grant(t), Summary: "merged b", Commit: defectHead}))
+				completion(t, h.complete(mergeReport(t, merger, repo, 42, theMergeCommit)))
+				wantConfirmations = 1
 			}
 
 			records := record.NewStore()
@@ -287,18 +240,10 @@ func TestAnEarlierTaskMergeReportsDoNotChangeTheNextRun(t *testing.T) {
 					t.Fatalf("the earlier report changed b's receipt to %d/%d; want %d/%d", gen, entry, wantGeneration, wantEntry)
 				}
 			}
-			message := refused(t, h.complete(HandoffCompleteRequest{GrantID: merger.grant(t), Summary: "merged b", Commit: defectHead}),
-				http.StatusConflict, "HANDOFF_NO_RUN")
-			for _, word := range []string{"generation 1", "generation 2", "nothing was recorded"} {
-				if !strings.Contains(message, word) {
-					t.Fatalf("the earlier completion was refused with %q; want it to name %q", message, word)
-				}
-			}
-			unchanged()
 			refused(t, h.complete(mergeReport(t, merger, repo, 42, theMergeCommit)), http.StatusConflict, "MERGE_REPORT_NOT_CURRENT")
 			unchanged()
-			if got := confirmations.Load(); got != 0 {
-				t.Fatalf("the earlier report asked GitHub %d times; want no read after the next change", got)
+			if got := confirmations.Load(); got != wantConfirmations {
+				t.Fatalf("GitHub was asked to confirm %d merge reports; want %d: the earlier report asked nothing after the next change", got, wantConfirmations)
 			}
 		})
 	}
@@ -440,12 +385,6 @@ func seedTwoMergeRuns(t *testing.T, h *harness, key, repo string, token claim.To
 	}); err != nil {
 		t.Fatal(err)
 	}
-}
-
-func mergerHoldingItsUnreadMergeTask(t *testing.T) (*harness, []intake.Handler, liveClaim) {
-	t.Helper()
-	h, handlers, _ := statusHarness(t)
-	return h, handlers, unreadMergeTaskHeld(t, h, handlers, 1)
 }
 
 var theMergeCommit = strings.Repeat("c", 40)

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -628,83 +629,113 @@ func TestHandoffCompleteWithReadyNotABooleanIsRefused(t *testing.T) {
 	}
 }
 
+// The completion route no longer reads an implementer's pull request; the
+// positional report consumer does, at the report's exact head. A report
+// whose read fails waits for evidence and is held by nothing.
 func TestAHeldCompletionWaitsForAPullRequestAtItsOwnHead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		opened string
-		want   phase.Phase
 	}{
-		{"a pull request opened at another head", pushedSHA, phase.Implementing},
-		{"a pull request opened at the held commit", headSHA, phase.Testing},
+		{"a pull request opened at another head", pushedSHA},
+		{"a pull request opened at the held commit", headSHA},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			github := newHandoffGitHub(t)
 			github.set(func(g *handoffGitHub) { g.fail["pulls"] = http.StatusBadGateway })
-			h := newWorkflowHandoffHarness(t, github, io.Discard)
+			var completeLegacy ReportCompleter
+			h := newWorkflowHandoffHarness(t, github, io.Discard, func(o *Options) { completeLegacy = NewReportCompleter(*o) })
 			seedIssueAt(t, h, "LEGION-208", phase.Implementing)
 			implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
-			complete := func(commit string, version int) *httptest.ResponseRecorder {
-				t.Helper()
-				return h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: commit,
-					Report: implementer.report("implement", version)})
+			launch := portBLaunch(t, h, implementer)
+			receipt := func(id, commit string, version int) report.Receipt {
+				return portBReceipt(launch, id, "5b0e7c1a-8f2d-4c3e-9a61-2d7f0b4e8c13", version, HandoffCompleteRequest{
+					Summary: "implemented", Commit: commit, Report: implementer.report("implement", version)})
 			}
+			first := receipt("0c6f2b8e-3d1a-4e57-b9c4-71a5e0d2f836", headSHA, 1)
 
-			completion(t, complete(headSHA, 1))
-			if at, row, pr := handoffRecord(t, h, "LEGION-208"); at != phase.Implementing || row == nil || row.HandoffCommit != headSHA || pr != nil {
-				t.Fatalf("after the completion GitHub failed the read for, LEGION-208 is in %s with implementer row %+v and pull request %+v, want implementing with the completion at %s held and no pull request",
-					at, row, pr, headSHA)
-			}
-
-			applyEntryFact(t, h, handoffEngine(), "opened", intake.PullRequestOpened{Repo: "acme/widgets", Number: 42, Branch: "legion/LEGION-208", Base: "main",
-				HeadSHA: tc.opened, UpdatedAt: time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)})
-			at, row, pr := handoffRecord(t, h, "LEGION-208")
-			if at != tc.want || row == nil || row.HandoffCommit != headSHA || pr == nil || pr.State != record.PullRequestOpen || pr.HeadSHA != tc.opened {
-				t.Fatalf("after #42 opened at %s, LEGION-208 is in %s with implementer row %+v and pull request %+v, want %s with the completion at %s and #42 open at %s",
-					tc.opened, at, row, pr, tc.want, headSHA, tc.opened)
-			}
-			if tc.want != phase.Implementing {
-				return
+			status, reason, err := completeLegacy(t.Context(), launch, first)
+			portBWaitsForEvidence(t, h, first.ID, status, reason, err)
+			if at, row, pr := handoffRecord(t, h, "LEGION-208"); at != phase.Implementing || row != nil && row.HandoffCommit != "" || pr != nil {
+				t.Fatalf("after the report GitHub failed the read for, LEGION-208 is in %s with implementer row %+v and pull request %+v, want implementing with nothing recorded",
+					at, row, pr)
 			}
 
 			github.set(func(g *handoffGitHub) {
 				delete(g.fail, "pulls")
-				g.pullHead = pushedSHA
+				g.pullHead = tc.opened
 			})
-			refused(t, complete(headSHA, 1), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
-			if at, row, _ := handoffRecord(t, h, "LEGION-208"); at != phase.Implementing || row == nil || row.HandoffCommit != headSHA || row.HandoffVersion != 1 {
-				t.Fatalf("after the repeat LEGION-208 is in %s with implementer row %+v, want implementing with version 1 at %s still the completion held", at, row, headSHA)
+			status, reason, err = completeLegacy(t.Context(), launch, first)
+			if tc.opened == headSHA {
+				if status != report.Applied || reason != "" || err != nil {
+					t.Fatalf("the report at %s once #42 is open there = %q, %q, %v; want applied", headSHA, status, reason, err)
+				}
+				if at, row, pr := handoffRecord(t, h, "LEGION-208"); at != phase.Testing || row == nil || row.HandoffCommit != headSHA ||
+					pr == nil || pr.State != record.PullRequestOpen || pr.HeadSHA != headSHA {
+					t.Fatalf("after the report at %s on #42 open there, LEGION-208 is in %s with implementer row %+v and pull request %+v, want testing at %s on #42 open at %s",
+						headSHA, at, row, pr, headSHA, headSHA)
+				}
+				return
+			}
+			if status != report.Returned || err != nil || !strings.Contains(reason, "#42") ||
+				!strings.Contains(reason, "at head "+pushedSHA) || !strings.Contains(reason, "commit "+headSHA) {
+				t.Fatalf("the report at %s while #42 is open at %s = %q, %q, %v; want it returned naming #42 and both heads", headSHA, pushedSHA, status, reason, err)
+			}
+			if at, row, pr := handoffRecord(t, h, "LEGION-208"); at != phase.Implementing || row != nil && row.HandoffCommit != "" || pr != nil {
+				t.Fatalf("after the returned report at %s, LEGION-208 is in %s with implementer row %+v and pull request %+v, want implementing with nothing recorded",
+					headSHA, at, row, pr)
 			}
 
-			completion(t, complete(pushedSHA, 2))
-			if at, row, pr := handoffRecord(t, h, "LEGION-208"); at != phase.Testing || row == nil || row.HandoffCommit != pushedSHA || row.HandoffVersion != 2 || pr == nil || pr.HeadSHA != pushedSHA {
-				t.Fatalf("after the completion at %s, LEGION-208 is in %s with implementer row %+v and pull request %+v, want testing at %s, the second record the daemon wrote (version 2), on #42 at %s",
+			second := receipt("9e41d7a3-5c08-4b2f-8e6d-3a9c1f70b254", pushedSHA, 2)
+			if status, reason, err := completeLegacy(t.Context(), launch, second); status != report.Applied || reason != "" || err != nil {
+				t.Fatalf("the report at %s, #42's head, = %q, %q, %v; want applied", pushedSHA, status, reason, err)
+			}
+			if at, row, pr := handoffRecord(t, h, "LEGION-208"); at != phase.Testing || row == nil || row.HandoffCommit != pushedSHA || row.HandoffVersion != 2 ||
+				pr == nil || pr.State != record.PullRequestOpen || pr.HeadSHA != pushedSHA {
+				t.Fatalf("after the report at %s, LEGION-208 is in %s with implementer row %+v and pull request %+v, want testing at %s, the report's version 2, on #42 open at %s",
 					pushedSHA, at, row, pr, pushedSHA, pushedSHA)
 			}
 		})
 	}
 }
 
+// The completion route no longer reads an implementer's pull request, so no
+// completion is held for the recorded pull request to reach its commit. The
+// positional report consumer's report waits for evidence instead.
 func TestAnUnreadCompletionWaitsForTheRecordedPullRequestToReachItsCommit(t *testing.T) {
 	t.Parallel()
 	github := newHandoffGitHub(t)
 	github.set(func(g *handoffGitHub) { g.fail["pulls"] = http.StatusBadGateway })
-	h := newWorkflowHandoffHarness(t, github, io.Discard)
+	var completeLegacy ReportCompleter
+	h := newWorkflowHandoffHarness(t, github, io.Discard, func(o *Options) { completeLegacy = NewReportCompleter(*o) })
 	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
 	seedPullRequest(t, h, "LEGION-208", pushedSHA)
 	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
+	launch := portBLaunch(t, h, implementer)
+	receipt := portBReceipt(launch, "2d8a5f61-7b3c-4e09-a1d4-6c2e9f8b0a37", "8c3d1e5f-0a2b-4d6c-9e7f-1b3a5c7d9e02", 1,
+		HandoffCompleteRequest{Summary: "implemented", Commit: headSHA, Report: implementer.report("implement", 1)})
 
-	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA,
-		Report: implementer.report("implement", 1)}))
-	if at, row, pr := handoffRecord(t, h, "LEGION-208"); at != phase.Implementing || row == nil || row.HandoffCommit != headSHA || pr == nil || pr.HeadSHA != pushedSHA {
-		t.Fatalf("after the completion at %s GitHub failed the read for, LEGION-208 is in %s with implementer row %+v and pull request %+v, want implementing with the completion held and #42 still at %s",
+	status, reason, err := completeLegacy(t.Context(), launch, receipt)
+	portBWaitsForEvidence(t, h, receipt.ID, status, reason, err)
+	if at, row, pr := handoffRecord(t, h, "LEGION-208"); at != phase.Implementing || row != nil && row.HandoffCommit != "" || pr == nil || pr.HeadSHA != pushedSHA {
+		t.Fatalf("after the report at %s GitHub failed the read for, LEGION-208 is in %s with implementer row %+v and pull request %+v, want implementing with nothing recorded and #42 still at %s",
 			headSHA, at, row, pr, pushedSHA)
 	}
 
 	applyEntryFact(t, h, handoffEngine(), "synchronize", intake.PullRequestSynchronized{Repo: "acme/widgets", Number: 42, Branch: "legion/LEGION-208",
 		Base: "main", Before: pushedSHA, HeadSHA: headSHA, UpdatedAt: time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)})
+	if at, row, pr := handoffRecord(t, h, "LEGION-208"); at != phase.Implementing || row != nil && row.HandoffCommit != "" || pr == nil || pr.HeadSHA != headSHA {
+		t.Fatalf("after #42 moved to %s with no completion held, LEGION-208 is in %s with implementer row %+v and pull request %+v, want implementing with nothing recorded and #42 at %s",
+			headSHA, at, row, pr, headSHA)
+	}
+
+	github.set(func(g *handoffGitHub) { delete(g.fail, "pulls") })
+	if status, reason, err := completeLegacy(t.Context(), launch, receipt); status != report.Applied || reason != "" || err != nil {
+		t.Fatalf("the report at %s once GitHub serves #42 there = %q, %q, %v; want applied", headSHA, status, reason, err)
+	}
 	if at, row, pr := handoffRecord(t, h, "LEGION-208"); at != phase.Testing || row == nil || row.HandoffCommit != headSHA || pr == nil || pr.HeadSHA != headSHA {
-		t.Fatalf("after #42 moved to %s, LEGION-208 is in %s with implementer row %+v and pull request %+v, want testing at %s on #42 at %s",
+		t.Fatalf("after the report at %s, LEGION-208 is in %s with implementer row %+v and pull request %+v, want testing at %s on #42 at %s",
 			headSHA, at, row, pr, headSHA, headSHA)
 	}
 }

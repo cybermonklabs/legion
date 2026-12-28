@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
@@ -75,7 +76,8 @@ func TestEachReadByBranchTakesEveryOpenPullRequestOnIt(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			branch := claim.IssueBranch(tc.key)
-			h, facts := newHandoffHarness(t, branchGitHub(t, branch, tc.listed...), nil, nil)
+			var consume ReportCompleter
+			h, facts := newHandoffHarnessWith(t, branchGitHub(t, branch, tc.listed...), nil, nil, func(o *Options) { consume = NewReportCompleter(*o) })
 			seedIssueAt(t, h, tc.key, phase.Implementing)
 			seedTaskPlan(t, h, tc.key, taskStanding{task: "a", state: record.TaskRunning, place: 1})
 			if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -95,7 +97,11 @@ func TestEachReadByBranchTakesEveryOpenPullRequestOnIt(t *testing.T) {
 
 			implementer := newLiveClaim(t, h, tc.key, claim.RoleImplementer)
 			written := implementer.report("implement", 1)
-			completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA, Report: written}))
+			launch := portALaunch(t, h, implementer)
+			receipt := portAReceipt(launch, "3e5a7c9b-2d4f-4b6a-9c8e-1f3a5c7e9b07", HandoffCompleteRequest{Summary: "implemented", Commit: headSHA, Report: written})
+			if status, reason, err := consume(t.Context(), launch, receipt); status != report.Applied || reason != "" || err != nil {
+				t.Fatalf("the implementer's report = %q, %q, %v; want applied", status, reason, err)
+			}
 
 			applied := facts.recorded()
 			var opened []intake.PullRequestOpened

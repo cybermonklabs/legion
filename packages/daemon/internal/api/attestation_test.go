@@ -354,10 +354,16 @@ func TestAttestationReadsGitHubUnderItsOwnKind(t *testing.T) {
 	calls := &attestationKinds{}
 	githubrest.SetTransport(calls)
 	t.Cleanup(func() { githubrest.SetTransport(nil) })
-	h, _, tester, req := attestationHandoffFixture(t, claim.RoleTester, func(o *Options) { o.Tokens = calls })
+	var completeLegacy ReportCompleter
+	h, _, tester, req := attestationHandoffFixture(t, claim.RoleTester, func(o *Options) {
+		o.Tokens = calls
+		completeLegacy = NewReportCompleter(*o)
+	})
 	req.Verdict, req.FailedTasks = "pass", nil
-	req.Commit, req.GrantID = "a-head-that-needs-compare", tester.grant(t)
-	_ = h.complete(req)
+	req.Commit = "a-head-that-needs-compare"
+	launch := giveLegacyHandoffLaunch(t, h, tester, entryRunOf(t, h, tester.issue, claim.RoleTester))
+	_, _, _ = completeLegacy(t.Context(), launch, portBReceipt(launch, "6f1d9b3a-4c2e-4a87-b5d0-8e3f7a1c2b94",
+		"1e7c4a9d-2b5f-4d08-a3e6-9c0b7f5d1a28", 1, req))
 	calls.mu.Lock()
 	defer calls.mu.Unlock()
 	minted := false
@@ -383,67 +389,6 @@ func TestAttestationReadsGitHubUnderItsOwnKind(t *testing.T) {
 	}
 }
 
-func TestAttestationReadNamesTheRunsEntryWhileTheClaimServesTheEntryBefore(t *testing.T) {
-	t.Parallel()
-	const key = "LEGION-211"
-	h, facts, tester, req := attestationHandoffFixture(t, claim.RoleTester, nil)
-	records := record.NewStore()
-	ctx := context.Background()
-	machine := machineOf(t, tester)
-	if err := machine.Handle(ctx, supervise.StreamTurnEnd{Claim: tester.token}); err != nil {
-		t.Fatalf("end the turn of entry 1's task: %v", err)
-	}
-	var run record.Run
-	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		branch, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, key, 1, "c"))
-		if err != nil {
-			return err
-		}
-		if err := records.PutPullRequest(ctx, tx, record.PullRequest{Issue: key, Repo: "acme/widgets", Number: 50, Branch: branch,
-			HeadSHA: attesterJoinedHead, State: record.PullRequestOpen, Failing: []string{}}); err != nil {
-			return err
-		}
-		open, err := records.OpenRuns(ctx, tx, []string{key})
-		if err != nil {
-			return err
-		}
-		for _, r := range open {
-			if r.Ref.Task().String() == "c" {
-				if _, _, err := records.EndRun(ctx, tx, r.Ref, ""); err != nil {
-					return err
-				}
-			}
-		}
-		started := time.Now()
-		run, err = records.StartRun(ctx, tx, storedTaskID(t, tx, records, key, 1, "c"), record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.RunStart{
-			Claim: tester.token, StartedAt: started, Entry: record.RunEntry{Entry: 2, Task: "Attest the work of A and B again."},
-			Record: func(ref record.StepRef) record.StepRecord {
-				return record.StepRecord{ID: workflow.StepID(key, ref.Generation(), ref.Place(), ref.Starts()),
-					Task: ref.Task().String(), Step: ref.Position(), Kind: ref.Kind(), Role: string(claim.RoleTester),
-					Agent: string(tester.token), Generation: ref.Generation(), StartedAt: &started}
-			},
-		})
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: tester.token}); err != nil {
-		t.Fatalf("start a turn of the agent's own: %v", err)
-	}
-	if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: tester.token, ID: "outbox:" + run.Kept.ID, Task: run.Entry.Task, Phase: phase.Testing,
-		Generation: run.Ref.Generation(), Entry: run.Entry.Entry, Role: run.Role, PlanTask: "c"}); err != nil {
-		t.Fatalf("queue entry 2's task: %v", err)
-	}
-	if serving, entry := tester.claimNow(t).ServingAt(1, phase.Testing, claim.RoleTester); serving != 1 || entry != 1 {
-		t.Fatalf("the claim serves run %d entry %d, want run 1 entry 1: the case is not INFRA-9239's", serving, entry)
-	}
-	req.Verdict, req.FailedTasks, req.GrantID = "pass", nil, tester.grant(t)
-	completion(t, h.complete(req))
-	if last := lastCompletion(t, facts); last.Entry != 1 || last.AttestationRead == nil || last.AttestationRead.Entry != 2 {
-		t.Fatalf("the completion carries entry %d and the read %+v, want the claim's entry 1 and a read of the run's entry 2", last.Entry, last.AttestationRead)
-	}
-}
-
 func TestAttestationCompletionRechecksTheSharedRead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -455,10 +400,12 @@ func TestAttestationCompletionRechecksTheSharedRead(t *testing.T) {
 		{name: "an_input_passed_at_another_head_after_the_read", holdA: true, stale: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			var completeLegacy ReportCompleter
 			h, facts, attester, req := attestationHandoffFixture(t, claim.RoleTester, func(o *Options) {
 				if tc.stale {
 					o.Completions = passInputAfterAttestationRead{CompletionRunner: o.Completions, pool: o.Pool}
 				}
+				completeLegacy = NewReportCompleter(*o)
 			})
 			records := record.NewStore()
 			if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -478,15 +425,21 @@ func TestAttestationCompletionRechecksTheSharedRead(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			req.Summary, req.FailedTasks, req.GrantID = "A failed", []string{"a"}, attester.grant(t)
-			answer := h.complete(req)
+			req.Summary, req.FailedTasks = "A failed", []string{"a"}
+			launch := giveLegacyHandoffLaunch(t, h, attester, entryRunOf(t, h, attester.issue, claim.RoleTester))
+			receipt := portBReceipt(launch, "3a7e2c5d-9b1f-4e06-8d4a-5f2c0e9b7a13", "b4d2f8e1-6a3c-4b95-9e07-2c5a8d1f3e60", 1, req)
+			status, reason, err := completeLegacy(t.Context(), launch, receipt)
 			if tc.stale {
-				refused(t, answer, http.StatusConflict, "ATTESTATION_STALE_READ")
+				if status != report.Returned || err != nil || !strings.Contains(reason, "ancestry read") {
+					t.Fatalf("the report whose input passed at another head after the read = %q, %q, %v; want it returned for its stale ancestry read", status, reason, err)
+				}
 			} else {
-				completion(t, answer)
+				if status != report.Applied || reason != "" || err != nil {
+					t.Fatalf("the attesting report = %q, %q, %v; want applied", status, reason, err)
+				}
 				proof := lastCompletion(t, facts).AttestationRead
 				if proof == nil || len(proof.Inputs) != 2 || proof.Inputs["a"] != "source-a" || proof.Inputs["b"] != "source-b" {
-					t.Fatalf("report proof = %+v, want both heads the route read", proof)
+					t.Fatalf("report proof = %+v, want both heads the consumer read", proof)
 				}
 			}
 			var evidence []record.Attestation
@@ -498,8 +451,8 @@ func TestAttestationCompletionRechecksTheSharedRead(t *testing.T) {
 				t.Fatal(err)
 			}
 			if tc.stale {
-				if keys := completionKeys(t, h, attester.issue); len(keys) != 0 || len(evidence) != 0 {
-					t.Fatalf("the stale report left completion keys %v or evidence %+v", keys, evidence)
+				if taken := portBReportTaken(t, h, receipt.ID); taken || len(evidence) != 0 {
+					t.Fatalf("the stale report was taken (%t) or left evidence %+v", taken, evidence)
 				}
 				return
 			}
