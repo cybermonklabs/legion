@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -95,12 +96,16 @@ func newReadinessGate(metrics http.Handler) *readinessGate {
 		registeredHandler: make(chan http.Handler), pollDone: make(chan struct{}),
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /livez", livez)
-	mux.HandleFunc("GET /readyz", g.startingReadyz)
-	mux.Handle("GET /metrics", metrics)
+	g.mountProbes(mux, metrics)
 	mux.HandleFunc("/", routes.RefuseWhileStarting)
 	g.starting = refuseContentSniffing(mux)
 	return g
+}
+
+func (g *readinessGate) mountProbes(mux routing.Mux, metrics http.Handler) {
+	livezPath.HandleFunc(mux, livez)
+	readyzPath.HandleFunc(mux, g.startingReadyz)
+	metricsPath.Handle(mux, metrics)
 }
 
 func (g *readinessGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
