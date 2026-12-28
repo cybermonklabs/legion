@@ -76,9 +76,9 @@ func zzArgs(sql string, bound *string, cut Cut, args []any) []any {
 
 func ZZOpenAskCandidates(cut string) string {
 	if ZZOn(ZZAsksRow) {
-		return `(select p.id from public.asks p where p.created_at <= ` + cut + ` and (p.state = 'open'
-			or ($2::timestamptz is not null and p.created_at >= $2)
-			or coalesce(greatest((p.answer->>'at')::timestamptz, (p.resolution->>'at')::timestamptz), 'infinity') > ` + cut + `))`
+		return `(select p.id from public.asks p where p.created_at <= ` + cut + ` + interval '1 hour' and (p.state = 'open'
+			or ($2::timestamptz is not null and p.created_at >= $2 - interval '1 hour')
+			or coalesce(greatest((p.answer->>'at')::timestamptz, (p.resolution->>'at')::timestamptz), 'infinity') > ` + cut + ` - interval '1 hour'))`
 	}
 	return `(select p.id from public.asks p where p.state = 'open' or p.node_kind is not null
 		or ($2::timestamptz is not null and p.created_at >= $2)

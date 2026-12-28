@@ -1,8 +1,10 @@
 package api
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/url"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -148,7 +150,23 @@ func zzKeptPlans(w *zzWorld, r *zzReader, name, plans string, keys []string) {
 	w.stage(name + " kept plans measured")
 }
 
-func TestZZSearch(t *testing.T) {
+func TestZZSearchNow(t *testing.T) {
+	zzNow = true
+	counts := zzCountsNow
+	counts.asks, counts.askAnswers, counts.askEdits, counts.askResolutions = 22_000, 15_600, 7_900, 5_000
+	counts.messages, counts.messageAnswers = 51_200, 7_600
+	counts.issueWindows, counts.askWindows, counts.messageWindows = 30_000, 37_500, 102_000
+	zzSearches(t, counts)
+}
+
+func TestZZSearch(t *testing.T) { zzSearches(t, asOfProductionCounts) }
+
+func zzSearches(t *testing.T, counts asOfSyntheticCounts) {
+	out, err := os.Create(os.Getenv("ZZ_OUT") + ".plans.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = out.Close() }()
 	database := storetest.Open(t)
 	w := &zzWorld{t: t, database: database, started: time.Now()}
 	database.TextVersionsReachMargin = asOfReachMargin
@@ -157,7 +175,7 @@ func TestZZSearch(t *testing.T) {
 		_ = conn.Conn().Close(t.Context())
 		conn.Release()
 	}
-	for _, step := range zzBuildSearchCorpus(t, database, asOfProductionCounts.scaled(zzScale(t)), "4GB", 0) {
+	for _, step := range zzBuildSearchCorpus(t, database, counts.scaled(zzScale(t)), "4GB", 0) {
 		fmt.Println("ZZSTEP " + step)
 	}
 	seedPeople(t, database, "alice")
@@ -195,26 +213,40 @@ func TestZZSearch(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Release()
+	w.timing = true
 	at := w.times[0].at
-	for number, query := range queries {
-		target := "/api/v1/search/results?q=" + url.QueryEscape(query)
-		var past, now []float64
-		var held string
-		for range 3 {
-			took, answer := w.ask(serve, target, at)
-			past, held = append(past, float64(took.Microseconds())/1000), answer
-			took, _ = w.ask(serve, target, time.Time{})
-			now = append(now, float64(took.Microseconds())/1000)
-		}
-		capture.take()
-		w.ask(record, target, at)
-		statements := capture.take()
-		fmt.Printf("ZZSEARCH %d of %d words: past %.0f ms, now %.0f ms, %d bytes, %d statements\n", number, len(strings.Fields(query)), zzMedian(past), zzMedian(now), len(held), len(statements))
-		for _, plan := range w.explain(conn.Conn(), statements) {
-			if plan.planning+plan.execution < 5 {
-				continue
+	fmt.Printf("ZZCORPUS %s\n", w.texts(`select format('%s issues, %s asks, %s comments, %s messages, %s text versions, %s windows', (select count(*) from public.issues), (select count(*) from public.asks),
+		(select count(*) from public.comments), (select count(*) from public.messages), (select count(*) from public.search_text_versions), (select count(*) from public.embeddings))`)[0])
+	for _, kind := range []string{"", "issue", "document", "comment", "ask", "message"} {
+		for number, query := range queries {
+			if kind != "" && number > 3 {
+				break
 			}
-			fmt.Printf("ZZPART %d planning %.0f execution %.0f ms buffers %.0f rows of events %.0f | %.110s ... %.70s\n", number, plan.planning, plan.execution, plan.buffers, plan.eventRows, plan.text, plan.text[max(0, len(plan.text)-70):])
+			target := "/api/v1/search?limit=50&q=" + url.QueryEscape(query)
+			name := "every kind"
+			if kind != "" {
+				target, name = target+"&kind="+kind, kind
+			}
+			var past, now []float64
+			var held string
+			for range 3 {
+				took, answer := w.ask(serve, target, at)
+				past, held = append(past, float64(took.Microseconds())/1000), answer
+				took, _ = w.ask(serve, target, time.Time{})
+				now = append(now, float64(took.Microseconds())/1000)
+			}
+			capture.take()
+			w.ask(record, target, at)
+			statements := capture.take()
+			fmt.Printf("ZZSEARCH %-10s %d of %d words: past %.0f ms, now %.0f ms, %d bytes, %d statements\n", name, number, len(strings.Fields(query)), zzMedian(past), zzMedian(now), len(held), len(statements))
+			for _, plan := range w.explain(conn.Conn(), statements) {
+				if plan.planning+plan.execution < 20 {
+					continue
+				}
+				fmt.Printf("ZZPART %-10s %d planning %.0f execution %.0f ms buffers %.0f rows of events %.0f | %.90s ... %.60s\n", name, number, plan.planning, plan.execution, plan.buffers, plan.eventRows, plan.text, plan.text[max(0, len(plan.text)-60):])
+				line, _ := json.Marshal(map[string]any{"variant": name, "at": "recent", "route": fmt.Sprint(number), "plan": json.RawMessage(plan.raw), "sql": plan.text})
+				fmt.Fprintln(out, string(line))
+			}
 		}
 	}
 	w.stage("searches measured")

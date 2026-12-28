@@ -118,6 +118,7 @@ type zzWorld struct {
 	session  string
 	times    []zzTimes
 	started  time.Time
+	timing   bool
 }
 
 func (w *zzWorld) stage(name string) {
@@ -364,7 +365,7 @@ func (w *zzWorld) explain(conn *pgx.Conn, statements []zzStatement) []zzPlan {
 			continue
 		}
 		var text []byte
-		if err := conn.QueryRow(w.t.Context(), "explain (analyze, buffers, timing off, summary, format json) "+statement.sql, append([]any{pgx.QueryExecModeCacheDescribe}, statement.args...)...).Scan(&text); err != nil {
+		if err := conn.QueryRow(w.t.Context(), fmt.Sprintf("explain (analyze, buffers, timing %t, summary, format json) ", w.timing)+statement.sql, append([]any{pgx.QueryExecModeCacheDescribe}, statement.args...)...).Scan(&text); err != nil {
 			fmt.Printf("ZZSKIP %.120s: %.200s\n", strings.Join(strings.Fields(statement.sql), " "), err)
 			continue
 		}
