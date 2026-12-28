@@ -73,7 +73,7 @@ _DOWNLOADS = "_ci_tools_downloads"
 
 _ARCHIVES = (".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar.zst", ".tzst", ".zip", ".whl")
 
-_URL_SOURCES = ("github-release", "pypi", "pulumi-releases", "helm-releases", "nodejs-dist")
+_URL_SOURCES = ("github-release", "pypi", "pulumi-releases", "helm-releases", "nodejs-dist", "docker-static")
 
 def _base_name(url):
     return url.rpartition("/")[2]

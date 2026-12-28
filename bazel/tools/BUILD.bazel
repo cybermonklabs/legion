@@ -49,6 +49,10 @@ go_sdk_tool(
 
 go_stdlib_cache(
     name = "go_stdlib_cache",
+    packages = [
+        "encoding/json",
+        "testing",
+    ],
     source_program = "//tools/moves/internal/splittest:testdata/split.go",
     visibility = ["//tools/moves:__subpackages__"],
 )
@@ -96,6 +100,14 @@ go_module_command(
     srcs = ["//tools:pinned_go_licenses"],
     package = "github.com/google/go-licenses/v2",
     proxy = "@go_module_proxy_go_licenses//:proxy",
+    visibility = ["//visibility:public"],
+)
+
+go_module_command(
+    name = "go-jsonschema",
+    srcs = ["//tools:pinned_go_jsonschema"],
+    package = "github.com/atombender/go-jsonschema",
+    proxy = "@go_jsonschema_proxy//:proxy",
     visibility = ["//visibility:public"],
 )
 
@@ -253,6 +265,12 @@ linux_tool(
     name = "crane",
     repository = "crane",
     target = "crane",
+)
+
+linux_tool(
+    name = "docker",
+    repository = "docker",
+    target = "docker",
 )
 
 linux_tool(

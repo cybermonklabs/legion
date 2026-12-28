@@ -51,12 +51,14 @@ const (
 // ReferencesAccessRead is one read a references access world sends: its name, which says the read,
 // its route, the node it reads and its reader, and pairs it with the read of the same name a world
 // of the other database sends; the request; whether it is the backlinks read of an issue; whether
-// the second reader may read the node it reads; and the status the first reader's read of it
-// answers on the full seed, where she may read every row, so that a read that addresses no node
-// fails at once rather than answering every reader alike. A read by Windows is every window of one
-// row of its list, which Send answers as one body.
+// the second reader may read the node it reads; and, of a read the first reader sends, the status
+// it answers on the full seed, where she may read every row, so that a read that addresses no node
+// fails at once rather than answering every reader alike. Of names the node or the issue it reads,
+// each of which needs a read of the first reader. A read by Windows is every window of one row of
+// its list, which Send answers as one body.
 type ReferencesAccessRead struct {
 	Name              string
+	Of                string
 	Method            string
 	Path              string
 	Login             string
@@ -87,11 +89,16 @@ func (r ReferencesAccessRead) Send(t testing.TB, client Client) (status int, bod
 			return status, body
 		}
 		var window struct {
-			Items []json.RawMessage `json:"items"`
-			Total int               `json:"total"`
+			Items  []json.RawMessage `json:"items"`
+			Limit  int               `json:"limit"`
+			Offset int               `json:"offset"`
+			Total  int               `json:"total"`
 		}
 		if err := json.Unmarshal(body, &window); err != nil {
 			t.Fatalf("%s: decode the window at %d: %v: %s", r.Name, offset, err, body)
+		}
+		if window.Limit != 1 || window.Offset != offset {
+			t.Fatalf("%s: the window at %d answers limit %d and offset %d", r.Name, offset, window.Limit, window.Offset)
 		}
 		if offset == 0 {
 			total = window.Total
@@ -171,16 +178,11 @@ func SeedReferencesAccess(t testing.TB, client Client, database ReferencesAccess
 // SeedReferencesAccessWithout writes c-access's seed without the rows the second reader may not
 // read: the same writes in the same order less each write of such a row, P a private project with
 // no rows, a readable text word for word, a parent in P left unset, and a readable lens that stands
-// on a result of P stored with no place, by store, which its test passes as graphstore.Write. full
-// is the full seed's world, which a read of a node this database does not hold takes its address
-// from.
-func SeedReferencesAccessWithout(
-	t testing.TB, client Client, database ReferencesAccessDatabase, full *ReferencesAccessWorld,
-	store func(context.Context, pgx.Tx, []graphstore.Node, []graphstore.Tuple) error,
-) *ReferencesAccessWorld {
+// on a result of P stored with no place. full is the full seed's world, which a read of a node this
+// database does not hold takes its address from.
+func SeedReferencesAccessWithout(t testing.TB, client Client, database ReferencesAccessDatabase, full *ReferencesAccessWorld) *ReferencesAccessWorld {
 	t.Helper()
 	s := newReferencesAccessSeeder(t, client, database, referencesAccessSeed, full)
-	s.store = store
 	s.seedAccess()
 	return s.finish()
 }
@@ -210,7 +212,6 @@ type referencesAccessSeeder struct {
 	database ReferencesAccessDatabase
 	world    *ReferencesAccessWorld
 	without  bool
-	store    func(context.Context, pgx.Tx, []graphstore.Node, []graphstore.Tuple) error
 }
 
 func newReferencesAccessSeeder(t testing.TB, client Client, database ReferencesAccessDatabase, seed string, full *ReferencesAccessWorld) *referencesAccessSeeder {
@@ -376,9 +377,6 @@ func (s *referencesAccessSeeder) seedAuthorHalf() {
 	s.linkingComment("comment that links the reserved items", "reserved constraint", "reserved lens")
 }
 
-// reservedItems writes on X a constraint and a lens with a finding that the first reader reserves, X's
-// requirement pointing at that constraint, and an open lens that names that lens as what triggered it.
-// Without the reserved items, the requirement points at nothing and the open lens names nothing.
 func (s *referencesAccessSeeder) reservedItems() {
 	s.t.Helper()
 	s.constraint("reserved constraint", "X", map[string]any{
@@ -397,9 +395,6 @@ func (s *referencesAccessSeeder) reservedItems() {
 	s.lens("triggered lens", false, "X", triggered)
 }
 
-// lensOnHiddenResult writes a lens of X, with a finding, on the result P recorded against X's check.
-// Without the result no route can place the lens, so its node and its finding's are stored as the
-// full seed holds them, less the lens's place.
 func (s *referencesAccessSeeder) lensOnHiddenResult() {
 	s.t.Helper()
 	const label = "lens on the result"
@@ -427,7 +422,7 @@ func (s *referencesAccessSeeder) lensOnHiddenResult() {
 		}
 		tx := s.begin("store the lens with no place")
 		defer tx.Rollback(s.t.Context())
-		if err := s.store(s.t.Context(), tx, nodes, tuples); err != nil {
+		if err := graphstore.Write(s.t.Context(), tx, nodes, tuples); err != nil {
 			s.t.Fatalf("store the lens with no place: %v", err)
 		}
 		s.commit(tx, "store the lens with no place")
@@ -627,8 +622,6 @@ func (s *referencesAccessSeeder) document(label string, hidden bool, issue, name
 	})
 }
 
-// cites records the row at label as one the second reader's reads of an issue owe, where it is
-// readable and its text links to that issue.
 func (s *referencesAccessSeeder) cites(label string, hidden bool, text string) {
 	for _, issue := range []string{"X", "Y"} {
 		key, held := s.world.keys[issue]
@@ -847,7 +840,11 @@ type referencesAccessNode struct {
 
 // Reads are the reads c-access sends a database of this world's seed, each addressed to the node
 // its label names as this database holds it, or, for a node only the full seed holds, at the
-// address the full seed's database holds it at, which names no row here.
+// address the full seed's database holds it at, which names no row here. The second reader sends
+// every form of each. The first sends one form for each node and issue, which shows that the seed
+// holds it and that a comparison can fail. The third, whose whole read the route refuses before it
+// looks for a node, sends every backlinks read, the whole reads of one readable and one hidden
+// node, and one page.
 func (w *ReferencesAccessWorld) Reads() []ReferencesAccessRead {
 	var reads []ReferencesAccessRead
 	trees := []http.Header{nil, {referencesAccessTreeHeader: {"1"}}}
@@ -874,11 +871,21 @@ func (w *ReferencesAccessWorld) Reads() []ReferencesAccessRead {
 			for _, direction := range []string{"to", "from"} {
 				for _, header := range trees {
 					for _, reader := range readers {
+						switch reader {
+						case ReferencesAccessFirstReader:
+							if version != "v1" || direction != "to" || header != nil {
+								continue
+							}
+						case ReferencesAccessThirdReader:
+							if node.label != "X" && node.label != "P3" {
+								continue
+							}
+						}
 						reads = append(reads, ReferencesAccessRead{
 							Name: fmt.Sprintf("GET /api/%s/references %s=%s as %s%s%s",
 								version, direction, node.label, reader, treesName(header), w.pairName()),
-							Method: http.MethodGet, Path: "/api/" + version + "/references?" + direction + "=" + url.QueryEscape(address),
-							Login: reader, Header: header, Readable: node.readable, FirstReaderStatus: w.firstReaderStatus(node.label, direction),
+							Of: "node " + node.label, Method: http.MethodGet, Path: "/api/" + version + "/references?" + direction + "=" + url.QueryEscape(address),
+							Login: reader, Header: header, Readable: node.readable, FirstReaderStatus: firstReaderStatus(node.label),
 						})
 					}
 				}
@@ -888,11 +895,14 @@ func (w *ReferencesAccessWorld) Reads() []ReferencesAccessRead {
 	if w.seed == referencesAccessSeed {
 		for offset := 0; offset <= w.full.windows; offset++ {
 			for _, header := range trees {
-				for _, reader := range readers {
+				for _, reader := range []string{ReferencesAccessSecondReader, ReferencesAccessThirdReader} {
+					if reader == ReferencesAccessThirdReader && (offset > 0 || header != nil) {
+						continue
+					}
 					reads = append(reads, ReferencesAccessRead{
-						Name:   fmt.Sprintf("GET /api/v2/references to=X limit=1 offset=%d as %s%s", offset, reader, treesName(header)),
-						Method: http.MethodGet, Path: fmt.Sprintf("/api/v2/references?limit=1&offset=%d&to=%s", offset, url.QueryEscape(w.readAddress("X"))),
-						Login: reader, Header: header, Readable: true, FirstReaderStatus: http.StatusOK,
+						Name: fmt.Sprintf("GET /api/v2/references to=X limit=1 offset=%d as %s%s", offset, reader, treesName(header)),
+						Of:   "node X", Method: http.MethodGet, Path: fmt.Sprintf("/api/v2/references?limit=1&offset=%d&to=%s", offset, url.QueryEscape(w.readAddress("X"))),
+						Login: reader, Header: header, Readable: true,
 					})
 				}
 			}
@@ -919,8 +929,12 @@ func (w *ReferencesAccessWorld) Reads() []ReferencesAccessRead {
 		for _, route := range routes {
 			for _, header := range trees {
 				for _, reader := range readers {
+					if reader == ReferencesAccessFirstReader && (route.path != v1 || header != nil) {
+						continue
+					}
 					reads = append(reads, ReferencesAccessRead{
 						Name:   fmt.Sprintf("%s of %s as %s%s%s", route.name, issue, reader, treesName(header), w.pairName()),
+						Of:     "issue " + issue,
 						Method: http.MethodGet, Path: route.path, Login: reader, Header: header, Backlinks: true, Readable: true, Windows: route.windows, FirstReaderStatus: http.StatusOK,
 					})
 				}
@@ -930,19 +944,10 @@ func (w *ReferencesAccessWorld) Reads() []ReferencesAccessRead {
 	return reads
 }
 
-// firstReaderStatus is the status the first reader's whole read of the node at label, in
-// direction, answers on the full seed: 200, but 404 for an address no reader's read takes there. A
-// revision past the comment's current one, a block id the comment does not hold and a block of
-// the deleted comment name no block. An outbound read resolves no result node, since only an
-// inbound read asks the loaders for results (refs.WithResultNodes).
-func (w *ReferencesAccessWorld) firstReaderStatus(label, direction string) int {
+func firstReaderStatus(label string) int {
 	switch label {
 	case "comment of P block, pinned past its revision", "comment of P, a block it does not hold", "deleted comment of P block":
 		return http.StatusNotFound
-	case "result on the child of X", "result on X":
-		if direction == "from" {
-			return http.StatusNotFound
-		}
 	}
 	return http.StatusOK
 }
@@ -998,9 +1003,10 @@ var (
 // a server assigned replaced by the label of the seed row that holds it, from the full seed's
 // labels and this world's own. Times and source_seq values use only the exact stored local
 // inventory frozen by PrepareReferencesAccessScalars; a value no label names is marked
-// UNLABELLED. Each list the backlinks read orders by an id a server assigned (links, linked_from
-// and members, and the items of a page of its rows) is sorted again by node kind and label; every
-// other order stays as answered.
+// UNLABELLED. Each list the backlinks read orders by an id a server assigned is sorted again by
+// label: links, linked_from and the items of a page of its rows within each run of one node kind,
+// and members across kinds, since the read orders them by an id or an address. Every other order
+// stays as answered.
 func (w *ReferencesAccessWorld) Normalize(status int, body []byte) []byte {
 	labels := maps.Clone(w.full.values)
 	maps.Copy(labels, w.values)
@@ -1017,8 +1023,14 @@ func (w *ReferencesAccessWorld) Normalize(status int, body []byte) []byte {
 			lists = append(slices.Clone(lists), "items")
 		}
 		for _, name := range lists {
-			if rows, ok := object[name].([]any); ok {
-				slices.SortStableFunc(rows, func(a, b any) int { return strings.Compare(listedKey(a), listedKey(b)) })
+			rows, _ := object[name].([]any)
+			for len(rows) > 0 {
+				run := 1
+				for run < len(rows) && (name == "members" || listedKind(rows[run]) == listedKind(rows[0])) {
+					run++
+				}
+				slices.SortStableFunc(rows[:run], func(a, b any) int { return strings.Compare(listedKey(a), listedKey(b)) })
+				rows = rows[run:]
 			}
 		}
 	}
@@ -1027,6 +1039,11 @@ func (w *ReferencesAccessWorld) Normalize(status int, body []byte) []byte {
 		return []byte(strconv.Itoa(status) + " " + err.Error())
 	}
 	return []byte(strconv.Itoa(status) + " " + string(encoded))
+}
+
+func listedKind(row any) string {
+	kind, _, _ := strings.Cut(listedKey(row), "\x00")
+	return kind
 }
 
 func listedKey(row any) string {
