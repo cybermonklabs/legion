@@ -255,6 +255,15 @@ func TestAWebhookLineWritesItsEventActionAndHookInAFixedForm(t *testing.T) {
 	}
 }
 
+func TestASlackLineNamesAMentionAndCallsEveryOtherEventAMessage(t *testing.T) {
+	t.Parallel()
+	for eventType, want := range map[string]string{"app_mention": "mention", "message": "message", "reaction_added": "message", "": "message"} {
+		if got := SlackKind(eventType); got != want {
+			t.Errorf("SlackKind(%q) = %q, want %q", eventType, got, want)
+		}
+	}
+}
+
 // Each typed value is written as the line keys name it, so a query reads the same word the
 // program meant.
 func TestEachValueIsTheContractsName(t *testing.T) {
