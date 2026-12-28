@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -627,6 +628,12 @@ func (r *runRig) queries(keep func(runQuery) bool) []runQuery {
 	return slices.DeleteFunc(slices.Clone(r.asked), func(q runQuery) bool { return !keep(q) })
 }
 
+func (r *runRig) holds() (taken, ended []runQuery) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.taken), slices.Clone(r.ended)
+}
+
 func (r *runRig) note(list *[]runQuery, q runQuery) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -797,8 +804,8 @@ func TestFailingLookupsHideNoOtherInstallation(t *testing.T) {
 					least := 12
 					if takes == 0 {
 						least = 100
-						if len(r.taken) != 1 {
-							t.Errorf("the hold was taken %d times, want once while the healthy installation answers", len(r.taken))
+						if taken, _ := r.holds(); len(taken) != 1 {
+							t.Errorf("the hold was taken %d times, want once while the healthy installation answers", len(taken))
 						}
 					}
 					if len(asked) < least || asked[0].start > 6*time.Minute {
@@ -814,7 +821,7 @@ func (q runQuery) names(p PullRequest) bool { return slices.Contains(q.pulls, p)
 
 type unwritableBucket struct {
 	*loadBucket
-	scans int
+	scans atomic.Int64
 }
 
 func (b *unwritableBucket) Update(string, []byte, uint64) (uint64, error) {
@@ -822,7 +829,7 @@ func (b *unwritableBucket) Update(string, []byte, uint64) (uint64, error) {
 }
 
 func (b *unwritableBucket) Scan(ctx context.Context, filter string, visit func(string, []byte) error) error {
-	b.scans++
+	b.scans.Add(1)
 	return b.loadBucket.Scan(ctx, filter, visit)
 }
 
@@ -845,12 +852,13 @@ func TestAReaderThatCannotWriteWaits(t *testing.T) {
 				if sent := r.queries(func(runQuery) bool { return true }); len(sent) != 0 {
 					t.Errorf("%d queries were sent with no claim written", len(sent))
 				}
-				if len(r.ended) != 1 {
-					t.Fatalf("the hold was given up %d times in 90 s, want once after %d failures", len(r.ended), brokenMost)
+				_, ended := r.holds()
+				if len(ended) != 1 {
+					t.Fatalf("the hold was given up %d times in 90 s, want once after %d failures", len(ended), brokenMost)
 				}
-				requireBetween(t, "the hold's end", r.ended[0].start, (brokenMost-1)*PassInterval, brokenMost*PassInterval+QueryTimeout+lookLate)
-				if bucket.scans > 2*brokenMost {
-					t.Errorf("the bucket was listed %d times before the hold was given up", bucket.scans)
+				requireBetween(t, "the hold's end", ended[0].start, (brokenMost-1)*PassInterval, brokenMost*PassInterval+QueryTimeout+lookLate)
+				if scans := bucket.scans.Load(); scans > 2*brokenMost {
+					t.Errorf("the bucket was listed %d times before the hold was given up", scans)
 				}
 			})
 		})
@@ -922,8 +930,9 @@ func TestAReaderThatIsCutOffGivesTheHoldUp(t *testing.T) {
 				go r.run(ctx, 0, cut)
 				go r.run(ctx, 1, nil)
 				_ = loadWait(ctx, 6*time.Minute)
+				taken, _ := r.holds()
 				if well := r.queries(func(q runQuery) bool { return q.reader == 1 }); len(well) == 0 {
-					t.Errorf("the healthy process sent no query in 6 minutes; the hold was taken at %+v", r.taken)
+					t.Errorf("the healthy process sent no query in 6 minutes; the hold was taken at %+v", taken)
 				}
 			})
 			for _, processes := range []int{1, 2} {
@@ -933,11 +942,12 @@ func TestAReaderThatIsCutOffGivesTheHoldUp(t *testing.T) {
 						go r.run(ctx, reader, cut)
 					}
 					_ = loadWait(ctx, 30*time.Minute)
-					if len(r.ended) < 2 {
-						t.Fatalf("%d processes that are cut off gave the hold up %d times in 30 minutes", processes, len(r.ended))
+					taken, ended := r.holds()
+					if len(ended) < 2 {
+						t.Fatalf("%d processes that are cut off gave the hold up %d times in 30 minutes", processes, len(ended))
 					}
-					for _, end := range r.ended {
-						for _, take := range r.taken {
+					for _, end := range ended {
+						for _, take := range taken {
 							if take.reader == end.reader && take.start >= end.start && take.start < end.start+time.Minute {
 								t.Errorf("of %d processes, process %d took the hold again %s after it gave it up", processes, take.reader, take.start-end.start)
 							}
