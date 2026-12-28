@@ -89,10 +89,11 @@ The `start-unbound-launcher` arms remove a launcher Secret instead; no added rol
 ## The update round's eviction
 
 - `pod-round` lets the issue pod's update round end the pod.
-  The driver binds the implementer's launcher Secret to another pod UID, has the operator stop the implementer and then retry it, and waits for the start to wait for the pod's update round.
+  The driver binds the implementer's launcher Secret to another pod UID, has the operator start the tester, and waits for the start to wait for the pod's update round.
   The round marks the Sandbox with `legion.dev/round-displaced-pod`, and the next try of the start evicts the pod with a UID precondition.
   The driver's gate holds that eviction, recreates the pod, and lets the eviction go: the newer pod must stay for two minutes, and no eviction or suspension may end it unless it names the newer pod.
   `pod-round-idle` lets the eviction go at once: the judged pod must go under the daemon's eviction, which the API server answers 2xx.
+  Both arms then need the tester to run in the issue's one new pod.
   The control `pod-round-no-precondition` (`--control pod-round-no-precondition`) plants `controls/pod-round-no-precondition.patch`, which sends the eviction with no UID precondition: the released eviction must take the newer pod, and the run must fail at that step.
   The run says `UNKNOWN` when no round's eviction reaches the gate within 15 minutes, or when the pod goes before it.
 

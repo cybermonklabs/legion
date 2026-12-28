@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -18,8 +17,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const (
@@ -160,49 +157,6 @@ func (p *podLife) unbindLauncherByAnnotation(s *upgradeStep, pod upgradePod) str
 	return name
 }
 
-func (p *podLife) retryClaim(s *upgradeStep, token claim.Token) <-chan string {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.d.base+"/legion/v1/operator/claims/"+string(token)+"/retry", http.NoBody)
-	if err != nil {
-		cancel()
-		s.fail("build the retry of %s: %v", token, err)
-	}
-	req.Header.Set("Authorization", "Bearer "+testOperatorToken)
-	answered := make(chan string, 1)
-	client := p.d.client
-	go func() {
-		defer cancel()
-		resp, err := client.Do(req)
-		if err != nil {
-			answered <- "no answer: " + err.Error()
-			return
-		}
-		defer resp.Body.Close()
-		text, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-		answered <- fmt.Sprintf("%d %s", resp.StatusCode, text)
-	}()
-	s.note("at %s the operator retries the stopped claim %s", time.Now().UTC().Format(time.RFC3339Nano), token)
-	return answered
-}
-
-func (p *podLife) restartImplementerOverItsPod(s *upgradeStep) <-chan string {
-	r := p.upgradeRun
-	status, answer := p.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(r.implementer)+"/stop", nil, true)
-	if status >= 300 {
-		s.fail("UNKNOWN: the operator's stop of %s answered %d %.512s", r.implementer, status, answer)
-	}
-	s.note("at %s the operator stopped %s: %d", time.Now().UTC().Format(time.RFC3339Nano), r.implementer, status)
-	if !testwait.Holds(3*time.Minute, 2*time.Second, func() bool {
-		return operatorClaimOf(r.listed(r.implementer)).State == string(supervise.StateFailed)
-	}) {
-		s.fail("UNKNOWN: %s did not read failed within 3m0s of the operator's stop, so no start can be asked of it: %s", r.implementer, upgradeClaimLine(r.listed(r.implementer)))
-	}
-	if p.uidGone(s, r.pod1) {
-		s.fail("UNKNOWN: pod %s went with the operator's stop of %s, before any start", r.pod1.UID, r.implementer)
-	}
-	return p.retryClaim(s, r.implementer)
-}
-
 func (p *podLife) roundEviction(s *upgradeStep, held bool) {
 	r := p.upgradeRun
 	judged := r.pod1
@@ -221,14 +175,13 @@ func (p *podLife) roundEviction(s *upgradeStep, held bool) {
 		return !time.Now().Before(quiet), "observing"
 	})
 	s.note("pod %s of Sandbox %s (%s) kept running for 20s with its launcher Secret %s bound to another pod", judged.UID, judged.Sandbox, sandbox, secret)
-	answered := p.restartImplementerOverItsPod(s)
+	answered := p.spawnSibling(s)
 	asked := time.Now().UTC()
-	implementer := func(line map[string]any) bool { return line["claim"] == string(r.implementer) }
+	anyClaim := func(map[string]any) bool { return true }
 	var (
 		caught   podLifeCaught
 		markedAt time.Time
 		waited   []string
-		answer   string
 	)
 	deadline := time.After(podLifeRoundWindow)
 	tick := time.NewTicker(2 * time.Second)
@@ -236,17 +189,20 @@ func (p *podLife) roundEviction(s *upgradeStep, held bool) {
 	for caught.At.IsZero() {
 		select {
 		case caught = <-rule.caught:
-		case answer = <-answered:
-			answered = nil
 		case <-deadline:
-			s.fail("UNKNOWN: no eviction of pod %s reached the driver's gate within %s of the retry at %s: the round's mark %q (seen at %v); the start's round waits %v; the retry's answer %q; suspensions %+v; recorded acts %s; %s",
+			answer := "none yet"
+			select {
+			case answer = <-answered:
+			default:
+			}
+			s.fail("UNKNOWN: no eviction of pod %s, nor a suspension that names it, reached the driver's gate within %s of the start at %s: the round's mark %q (seen at %v); the round waits %v; the start's answer %q; suspensions %+v; recorded acts %s; %s",
 				judged.UID, podLifeRoundWindow, asked.Format(time.RFC3339Nano), p.roundMark(judged.Sandbox), markedAt, waited, answer,
 				p.gate.suspensionsSince(planted), podLifeActLine(p.issueActs(s)), upgradeClaimLine(r.listed(r.implementer)))
 		case <-tick.C:
 			if waited == nil {
-				waited = p.loggedSince(s, podLifeRoundWaitLine, planted, implementer)
+				waited = p.loggedSince(s, podLifeRoundWaitLine, planted, anyClaim)
 				if waited != nil {
-					s.note("the start of %s waits for its pod's update round: %v", r.implementer, waited)
+					s.note("a start waits for the pod's update round: %v", waited)
 				}
 			}
 			if markedAt.IsZero() && p.roundMark(judged.Sandbox) == judged.UID {
@@ -261,7 +217,7 @@ func (p *podLife) roundEviction(s *upgradeStep, held bool) {
 	}
 	mark := p.roundMark(judged.Sandbox)
 	if waited == nil {
-		waited = p.loggedSince(s, podLifeRoundWaitLine, planted, implementer)
+		waited = p.loggedSince(s, podLifeRoundWaitLine, planted, anyClaim)
 	}
 	if mark != judged.UID || waited == nil {
 		close(rule.release)
@@ -271,7 +227,7 @@ func (p *podLife) roundEviction(s *upgradeStep, held bool) {
 	s.note("the driver holds the round's eviction of pod %s, caught at %s, whose precondition names pod %q: %s", judged.Name, caught.At.Format(time.RFC3339Nano), caught.Displaced, caught.Body)
 	if !held {
 		close(rule.release)
-		p.roundEvictsTheJudgedPod(s, w, judged, caught)
+		p.roundEvictsTheJudgedPod(s, w, judged, caught, answered)
 		return
 	}
 	newer := p.recreatePod(s, judged)
@@ -300,10 +256,11 @@ func (p *podLife) roundEviction(s *upgradeStep, held bool) {
 	s.note("the newer pod %s stood through the window; the gate's evictions since the hold %+v; the daemon's audited evictions %+v; Sandbox patches %+v; pod deletes %+v; %s",
 		newer.UID, p.gate.evictionsSince(caught.At.Add(-time.Second)), tally.actsOn("pods/eviction", judged.Name, "create"),
 		tally.actsOn("sandboxes", judged.Sandbox, "patch"), tally.actsOn("pods", judged.Name, "delete"), upgradeClaimLine(r.listed(r.implementer)))
+	p.siblingRunsInANewPod(s, answered)
 	p.noRead(s, w)
 }
 
-func (p *podLife) roundEvictsTheJudgedPod(s *upgradeStep, w podLifeWindow, judged upgradePod, caught podLifeCaught) {
+func (p *podLife) roundEvictsTheJudgedPod(s *upgradeStep, w podLifeWindow, judged upgradePod, caught podLifeCaught, answered <-chan string) {
 	s.await(3*time.Minute, "the round's write "+caught.Path+" to end pod "+judged.UID, func() (bool, string) {
 		return p.uidGone(s, judged), fmt.Sprintf("suspensions and evictions %+v", p.gate.endingsSince(caught.At.Add(-time.Second)))
 	})
@@ -325,7 +282,7 @@ func (p *podLife) roundEvictsTheJudgedPod(s *upgradeStep, w podLifeWindow, judge
 		}
 		s.note("the round ended pod %s by a suspension of Sandbox %s that names it, caught at %s; the daemon's audited patches %+v", judged.UID, judged.Sandbox,
 			caught.At.Format(time.RFC3339Nano), evicted)
-		p.roundRunsInANewPod(s, judged)
+		p.siblingRunsInANewPod(s, answered)
 		p.noRead(s, w)
 		return
 	}
@@ -341,22 +298,8 @@ func (p *podLife) roundEvictsTheJudgedPod(s *upgradeStep, w podLifeWindow, judge
 	}
 	s.note("the round's eviction of pod %s, precondition %s, was answered %d at %s; the daemon's audited evictions %+v", judged.Name, answered[0].Displaced,
 		answered[0].Status, answered[0].At.Format(time.RFC3339Nano), evicted)
-	p.roundRunsInANewPod(s, judged)
+	p.siblingRunsInANewPod(s, answered)
 	p.noRead(s, w)
-}
-
-func (p *podLife) roundRunsInANewPod(s *upgradeStep, judged upgradePod) {
-	r := p.upgradeRun
-	var running string
-	if testwait.Holds(5*time.Minute, 2*time.Second, func() bool {
-		held := operatorClaimOf(r.listed(r.implementer))
-		running = upgradeClaimLine(r.listed(r.implementer))
-		return held.Locator != nil && held.Locator.Sandbox != nil && held.Locator.Sandbox.PodUID != judged.UID
-	}) {
-		s.note("%s runs in a new pod: %s", r.implementer, running)
-	} else {
-		s.note("%s did not run in a new pod within 5m0s of the eviction: %s", r.implementer, running)
-	}
 }
 
 func TestThePodLifecycleGateCatchesEitherEndingOfTheJudgedPod(t *testing.T) {
