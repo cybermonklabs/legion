@@ -381,15 +381,17 @@ func TestAWriteThatFreezesBetweenTwoEditsLosesItsSession(t *testing.T) {
 	const text = "Alpha paragraph.\n\n::::decision{#d1}\nBravo paragraph.\n\n:::reading{#r1}\nThe agent reads it as Friday.\n:::\n::::\n"
 	for _, frozen := range []struct {
 		name  string
+		at    int
 		steps int
 		ops   []model.EditOp
 	}{
-		{"in the edits themselves", 2, []model.EditOp{
+		{"in the edits themselves", 2, 2, []model.EditOp{
 			{Op: "replace", Find: "Alpha", With: "Delta"},
 			{Op: "replace", Find: "Bravo", With: "Echo"},
 		}},
-		{"in the retry of an insert that does not fit", 4, []model.EditOp{
+		{"in the retry of an insert that does not fit", 3, 5, []model.EditOp{
 			{Op: "insert", After: "block:r1", Markdown: "Echo paragraph."},
+			{Op: "replace", Find: "Alpha", With: "Delta"},
 		}},
 	} {
 		t.Run(frozen.name, func(t *testing.T) {
@@ -407,7 +409,7 @@ func TestAWriteThatFreezesBetweenTwoEditsLosesItsSession(t *testing.T) {
 					return err
 				}
 				service.whileComputing = func() {
-					if steps++; steps != 2 {
+					if steps++; steps != frozen.at {
 						return
 					}
 					testwait.Until(t, "Postgres to end the frozen write's session", func() (bool, bool) {
@@ -428,7 +430,7 @@ func TestAWriteThatFreezesBetweenTwoEditsLosesItsSession(t *testing.T) {
 				t.Errorf("the write that lost its session answers %v, want no refusal of its edits", refusal)
 			}
 			if steps < frozen.steps {
-				t.Errorf("the write said %d times that it still computes, want at least %d: in each run of its edits, and after the retries", steps, frozen.steps)
+				t.Errorf("the write said %d times that it still computes, want at least %d: before each edit of each run, and after the retries", steps, frozen.steps)
 			}
 			waitForDocumentText(t, service, artifactID, before)
 		})

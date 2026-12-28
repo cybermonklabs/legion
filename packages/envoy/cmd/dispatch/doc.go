@@ -463,9 +463,12 @@
 // and issue-records writes it out, so they have 5 minutes too. Neither they nor a compaction's read
 // hold a lock that a write waits for.
 //
-// The edits of a document have no limit on their computing. Once a request has computed them for a
-// second, its session may sit idle for 75 seconds, and the request says so again about once a second.
-// A server that freezes over such a request holds the document's lock for up to those 75 seconds.
+// The edits of a document have no limit on their computing. Between two steps, a request that began
+// its edits more than a second ago, waits included, lets its session sit idle for 75 seconds, up to
+// its commit. A first step that computes for longer than 15 seconds still loses its session. A
+// server that freezes over such a request holds the locks of the document and of its issue for up to
+// those 75 seconds.
+//
 // Some transactions have a limit of their own in place of the 15 seconds: the streamed list of issues
 // (130 seconds, a setting), a batch of the search items worker (30 seconds), a write under a lease's
 // fence and the two passes over the text of versions (10 seconds each) and the task progress worker
@@ -473,10 +476,10 @@
 //
 // So a frozen process or a cut link still holds up a write for about 15 seconds for each of its
 // sessions that stands ahead in the lock's queue, and for up to 85 seconds for a session that froze
-// while it waited for other work or computed edits. A batch of the search items worker that froze holds the lock of the
-// search items for about 30 seconds, which the fills of the search counts and a search's own drain
-// wait for. A lock that a session holds outside a transaction, such as a document room's, has no
-// limit.
+// while it waited for other work or computed edits. A batch of the search items worker that froze
+// holds the lock of the search items for about 30 seconds, which the fills of the search counts and
+// a search's own drain wait for. A lock that a session holds outside a transaction, such as a
+// document room's, has no limit.
 //
 // A process that goes on logs "dispatch: Postgres ended a session that sat idle in a transaction
 // past its limit" with the pool, the backend's process id and the place in the code. The log takes the

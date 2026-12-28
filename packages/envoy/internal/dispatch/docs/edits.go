@@ -1042,10 +1042,10 @@ type operationValidator func(*batchTree, model.EditOp) error
 
 // stillWorking is called between two steps of work that computes inside a write's transaction. Postgres ends a session that
 // sits idle in a transaction (store.IdleTransactionTimeout), and cannot tell a server that computes from a frozen one. So once
-// stillWorkingEvery has passed since the last call that did, it lets the transaction sit idle as a document's load does, from
-// then to its end: each later step has that time, also one that calls nothing. The computing has no limit of its own and may
-// outlast its session, because it writes to a copy that is stored only by the commit. Once a statement failed, every call
-// answers its error, so no caller goes on without the transaction.
+// stillWorkingEvery has passed since the write began its edits or since it last did so, it lets the transaction sit idle as a
+// document's load does, from then to its end: each later step has that time, also one that calls nothing. The computing has no
+// limit of its own and may outlast its session, because it writes to a copy that is stored only by the commit. Once a statement
+// failed, every call answers its error, so no caller goes on without the transaction.
 type stillWorking func() error
 
 const stillWorkingEvery = time.Second
