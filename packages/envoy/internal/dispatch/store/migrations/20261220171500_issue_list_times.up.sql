@@ -19,7 +19,8 @@
 -- closed_at again at the moment that statement runs, which fires the trigger once more. An update
 -- that changes the key deletes the row of the old key first, so the issue keeps exactly one row
 -- whichever runs first of this trigger and the foreign key's on update cascade. The foreign key's
--- on delete cascade removes the row with its issue.
+-- on delete cascade removes the row with its issue. The function names the table's schema, since
+-- a trigger function runs under its caller's search_path.
 --
 -- create trigger takes SHARE ROW EXCLUSIVE on issues, which holds every write of an issue back
 -- until this migration's transaction commits, so the fill below reads issues with no write between
@@ -33,9 +34,9 @@ create table issue_list_times (
 create function issues_issue_list_times() returns trigger language plpgsql as $$
 begin
   if tg_op = 'UPDATE' and old.key is distinct from new.key then
-    delete from issue_list_times where key = old.key;
+    delete from public.issue_list_times where key = old.key;
   end if;
-  insert into issue_list_times as t (key, updated_at, closed_at) values (new.key, new.updated_at, new.closed_at)
+  insert into public.issue_list_times as t (key, updated_at, closed_at) values (new.key, new.updated_at, new.closed_at)
   on conflict (key) do update set updated_at = excluded.updated_at, closed_at = excluded.closed_at
     where t.updated_at is distinct from excluded.updated_at or t.closed_at is distinct from excluded.closed_at;
   return null;
