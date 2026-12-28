@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { AGENT_STREAM_LIMITS } from "@legion/contracts";
-import { dispatchLogLine } from "./dispatch-log-line";
+import { dispatchRequestLine, requestNumber } from "./dispatch-request-line";
 import type { ConversationPage, StoredSend } from "./live-conversation-browser";
 import { type Check, checkPhase, type Report, unreportedFailures } from "./live-conversation-check";
 import { type NativeSenderOptions, nativeSenderOrigin } from "./live-conversation-native-sender";
@@ -109,15 +109,14 @@ export function paneDelivery(
     0
   );
   if (dispatch === undefined) return { deliveryId, bridgeDeliveries, transcriptRows: carriers };
-  const prefix = `/api/v1/messages/${encodeURIComponent(deliveryId)}/deliveries/`;
+  const path = `/api/v1/messages/${encodeURIComponent(deliveryId)}/deliveries/`;
   const accepts = dispatch.split("\n").flatMap((line): [number, number][] => {
-    const fields = dispatchLogLine(line)?.fields;
-    const path = fields?.path;
-    if (fields?.method !== "POST" || typeof path !== "string" || !path.startsWith(prefix))
-      return [];
-    const attempt = /^(\d+)\/accept$/.exec(path.slice(prefix.length))?.[1];
-    const status = Number(fields.status);
-    return attempt === undefined || !Number.isInteger(status) ? [] : [[Number(attempt), status]];
+    const request = dispatchRequestLine(line);
+    const at = request?.method === "POST" ? request.path : undefined;
+    if (typeof at !== "string" || !at.startsWith(path)) return [];
+    const attempt = /^(\d+)\/accept$/.exec(at.slice(path.length))?.[1];
+    const status = requestNumber(request?.status);
+    return attempt === undefined || status === undefined ? [] : [[Number(attempt), status]];
   });
   return { deliveryId, bridgeDeliveries, accepts, transcriptRows: carriers };
 }

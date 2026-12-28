@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -31,7 +32,6 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/yuin/goldmark"
 
-	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/testnatsstream"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -466,55 +466,48 @@ func TestTheDaemonClientNamesItselfToScratchDispatch(t *testing.T) {
 	}
 
 	path := "/api/v2/issues/" + issue
-	var line dispatchlog.Line
+	var line string
 	if !testwait.Holds(testwait.Remaining(t), 20*time.Millisecond, func() bool {
-		var found bool
-		line, found = accessLogLine(served.String(), http.MethodGet, path)
-		return found
+		line = accessLogLine(served.String(), http.MethodGet, path)
+		return line != ""
 	}) {
 		t.Fatalf("Dispatch logged no access line for GET %s:\n%s", path, served.String())
 	}
-	if err := checkScratchDispatchUserAgent(line); err != nil {
-		t.Fatal(err)
+	if got := textLogValue(line, "user_agent"); got != "legion-daemon/(devel)" {
+		t.Fatalf("the access line's user_agent = %q, want legion-daemon/(devel):\n%s", got, line)
 	}
 }
 
-func accessLogLine(output, method, path string) (dispatchlog.Line, bool) {
-	for _, line := range dispatchlog.ServerLines(output) {
-		gotMethod, _ := line.Field("method")
-		gotPath, _ := line.Field("path")
-		if line.Message == "dispatch: request" && gotMethod == method && gotPath == path {
-			return line, true
+func accessLogLine(output, method, path string) string {
+	for line := range strings.Lines(output) {
+		if strings.Contains(line, `msg="dispatch: request"`) && textLogValue(line, "method") == method && textLogValue(line, "path") == path {
+			return strings.TrimRight(line, "\n")
 		}
 	}
-	return dispatchlog.Line{}, false
+	return ""
 }
 
-func checkScratchDispatchUserAgent(line dispatchlog.Line) error {
-	if got, _ := line.Field("user_agent"); got != "legion-daemon/(devel)" {
-		return fmt.Errorf("the access line's user_agent = %q, want legion-daemon/(devel):\n%s", got, line.Raw)
+func textLogValue(line, key string) string {
+	at := strings.Index(line, " "+key+"=")
+	if at < 0 {
+		return ""
 	}
-	return nil
-}
-
-func scratchDispatchListening(output, addr string) bool {
-	for _, line := range dispatchlog.ServerLinesEitherForm(output) {
-		if got, _ := line.Field("addr"); line.Message == "dispatch: listening" && got == addr {
-			return true
+	rest := strings.TrimRight(line[at+len(key)+2:], "\n")
+	if strings.HasPrefix(rest, `"`) {
+		quoted, err := strconv.QuotedPrefix(rest)
+		if err != nil {
+			return ""
 		}
+		value, err := strconv.Unquote(quoted)
+		if err != nil {
+			return ""
+		}
+		return value
 	}
-	return false
-}
-
-func scratchDispatchReady(output, addr, base string) bool {
-	if !scratchDispatchListening(output, addr) {
-		return false
+	if end := strings.IndexByte(rest, ' '); end >= 0 {
+		return rest[:end]
 	}
-	if response, err := pollClient.Get(base + "/api/v1"); err == nil {
-		response.Body.Close()
-		return response.StatusCode == http.StatusOK
-	}
-	return false
+	return rest
 }
 
 func TestRoleHoldersLandInScratchDispatch(t *testing.T) {
@@ -847,7 +840,7 @@ func (d *scratchDispatch) start() {
 	if err := syscall.Listen(fd, syscall.SOMAXCONN); err != nil {
 		t.Fatalf("listen on scratch Dispatch's port %d: %v", d.port, err)
 	}
-	listening := fmt.Sprintf("127.0.0.1:%d", d.port)
+	listening := fmt.Sprintf(`msg="dispatch: listening" addr=127.0.0.1:%d`, d.port)
 	command := exec.Command(d.binary)
 	command.Dir = d.dir
 	for _, entry := range os.Environ() {
@@ -894,7 +887,16 @@ func (d *scratchDispatch) start() {
 			t.Fatalf("scratch Dispatch exited before it was ready (%v):\n%s", err, output.String())
 		default:
 		}
-		return scratchDispatchReady(output.String(), listening, d.base)
+		if !strings.Contains(output.String(), listening) {
+			return false
+		}
+		if response, err := pollClient.Get(d.base + "/api/v1"); err == nil {
+			response.Body.Close()
+			if response.StatusCode == http.StatusOK {
+				return true
+			}
+		}
+		return false
 	}) {
 		t.Fatalf("scratch Dispatch did not become ready:\n%s", output.String())
 	}

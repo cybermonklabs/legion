@@ -160,7 +160,7 @@ func TestHealthzNamesEachGitHubReadThroughTheServersWiring(t *testing.T) {
 		t.Fatalf("/healthz with every GitHub read failed = %d %s, want 200 with ok true", answer.status, answer.body)
 	}
 	lines := testwait.Until(t, "Dispatch to log the scheduled architecture source as JSON", func() ([]dispatchlog.Line, bool) {
-		lines := process.logLines(logLine("dispatch architecture: scheduled source", "repo", "acme/arch"))
+		lines := process.linesMatching(logLine("dispatch architecture: scheduled source", "repo", "acme/arch"))
 		return lines, slices.ContainsFunc(lines, func(line dispatchlog.Line) bool { return json.Valid([]byte(line.Raw)) })
 	})
 	var scheduled struct {

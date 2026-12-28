@@ -377,8 +377,6 @@ The script sends them itself, one at a time, 200 of each form in turn, each with
 1,000 ms by curl's clock.
 It then reads their lines back from the deployment's container logs with `gcloud logging read`,
 again every 30 s for at most 10 minutes until the log holds every line the probe sent.
-Each read of the container logs takes a line in either form, slog's text line, as this build writes it, or the JSON line of `logging.NewCloudHandler`:
-each term of its filter names both, such as `(textPayload:"user_agent=priority-list-production/<probe id>/" OR jsonPayload.user_agent:"priority-list-production/<probe id>/")`, and a JSON entry is read by its fields.
 A form's p90 is the value at rank ceil(0.9 n) of its lines' `elapsed_ms` in ascending order, and
 the form passes at 200 ms or under.
 Before it sends a read, the fleet must have served a commit carrying `MERGE_SHA` for three hours:
@@ -388,8 +386,8 @@ GitHub's compare (`identical` or `ahead`).
 probe.
 The server writes a line once, when every live server process serves one build
 (`packages/envoy/internal/dispatch/startup/started.go`):
-its message is `dispatch: every live server process serves one build; announced it`, in slog's text line or in a JSON line.
-The look reads the newest such line, in either form, of the deployment's container logs over the 7 days before now.
+`msg="dispatch: every live server process serves one build; announced it"`.
+The look reads the newest such line of the deployment's container logs over the 7 days before now.
 Where that line's `commit` field names the fleet's commit, a look's three hours start at the
 moment the fleet began to serve it: `FLEET_SINCE` is the time of that log entry, a fraction of a
 second counted as a whole one.
@@ -464,7 +462,7 @@ forms, as the p90 of the access log's `elapsed_ms`: for the full read over three
 own reads of `GET /api/v1/priorities`, and for the summary over a probe of 200 reads of
 `GET /api/v1/priorities?summary=true` that the script sends itself.
 It reads the lines of the route in those three hours back from the deployment's container logs
-with `gcloud logging read`, and keeps those whose `method` is `GET` and `status` is `200` and whose `user_agent`
+with `gcloud logging read`, and keeps those of `method=GET` and `status=200` whose `user_agent`
 does not start with `priorities-production/`, a probe's.
 A line carries no query string, so its `bytes`, the bytes sent after compression, tell the two
 forms apart: a line at or above 2,048 bytes is the full read, and one below it a summary
@@ -484,10 +482,10 @@ Before it reads the log, `/healthz`'s `fleet_commit`, the commit every live serv
 must carry `MERGE_SHA` by GitHub's compare (`identical` or `ahead`), and the three hours from
 `FLEET_SINCE` must have passed.
 `FLEET_SINCE` is the start of a look's three hours, as it is for the look above.
-The server writes the line `dispatch: every live server process serves one build; announced it` once,
+The server writes `msg="dispatch: every live server process serves one build; announced it"` once,
 when every live server process serves one build
 (`packages/envoy/internal/dispatch/startup/started.go`), and the look reads the newest such line of
-the deployment's container logs over the 7 days before now, in either form (`"message":"…"` in a JSON line).
+the deployment's container logs over the 7 days before now.
 Where that line's `commit` field names the fleet's commit, a look's three hours start at the
 moment the fleet began to serve it: `FLEET_SINCE` is the time of that log entry, a fraction of a
 second counted as a whole one.
@@ -540,7 +538,7 @@ answered a status other than 200, or a stopped probe holds 21 or more lines over
 look cannot measure (an input unset or malformed, no answer from `/healthz`, a first answer of the
 probe that is not 200 or does not hold the summary's two counts, a log read that failed, an
 announcement of the fleet's commit whose entry holds no time as Logging writes one, a line of the
-route without its `user_agent`, `status`, `elapsed_ms` and `bytes`, no line of the probe in the log
+route without its `status`, `elapsed_ms` and `bytes`, no line of the probe in the log
 after 10 minutes, a probe id of another build, or under `WINDOW_START` a full read that neither
 fails nor waits, since the summary is not read); and 3 for a look that waits (a fleet that does
 not carry the merge or serves no one commit, a compare GitHub does not answer, three hours still to
@@ -556,7 +554,7 @@ DISPATCH_URL=https://dispatch.internal.example DISPATCH_TOKEN_FILE=<file holding
 ```
 
 `e2e/acceptance/model-aid-timing.sh` reads in production how soon Rewrite and Define showed people their words, by build, for each aid a file of `e2e/acceptance/model-aid-timing.d/` names (`<aid>.env`: the aid's value in the page's RUM action and in the server's run record, the run record's outcome of a run whose words were stored, and how many shown presses make an after window ready, 10 for Rewrite and 5 for Define).
-Its mode `visible` reads the page's RUM action `dispatch.model-aid` with `pup rum events` in the RUM environment `RUM_ENV`, split by its `web_build`; its mode `server` reads the run records, the lines of Dispatch's container logs whose message is `dispatch: model aid run`, in either form, slog's text line or a JSON line, with `gcloud logging read` in `LOGGING_PROJECT`, split by their `build`.
+Its mode `visible` reads the page's RUM action `dispatch.model-aid` with `pup rum events` in the RUM environment `RUM_ENV`, split by its `web_build`; its mode `server` reads the run records, the lines `msg="dispatch: model aid run"` of Dispatch's container logs, with `gcloud logging read` in `LOGGING_PROJECT`, split by their `build`.
 `AFTER_BUILD` names the after window's builds and `BEFORE_BUILD` the before window's, each one build or several split by commas, and `BEFORE_BUILD` may be `none`; each read covers the last `DAYS` days (30 unless set), and `AID` reads one aid alone.
 For each aid and window it prints one line with the count of each outcome, the failed share and the p50 and p90 of each time, a p90 being the value at rank ceil(0.9 n), the largest where there are fewer than 10 values, and the line says so; a failed or abandoned press enters no time.
 It exits 0 when every after window it read is ready, 3 when one is not, with when to read again, and 2 with `UNKNOWN` and what it could not read when an input is unset, a read fails or the RUM answer is cut short.
@@ -902,9 +900,11 @@ that cannot measure with exit 2; `stamp` and `epoch`, a time as a look prints on
 `p90`; `fleet_commit`, the commit `/healthz` says the fleet serves; `carries`, GitHub's compare of
 `MERGE_SHA` with a commit; `container_log`, the `gcloud logging read` of Dispatch's container logs
 with the flags and terms it is given, through which `access_log` reads; `access_log`, the
-`gcloud logging read` of the access log's lines in both forms; `request_numbers`, the status and the elapsed time
-an access log line holds, in either form; `announcement`, the server's newest announcement
-of a build in those logs, in either form; `fleet_since`, the start of a look's three hours;
+`gcloud logging read` of the access log's entries, each holding its line as a JSON object
+or as a text line; `access_fields`, the members a step names
+of each of those lines, read by name in either form; `request_numbers`, the status and the elapsed
+time of such a line as numbers; `announcement`, the server's newest announcement
+of a build in those logs; `fleet_since`, the start of a look's three hours;
 `fleet_waits`, the line that ends a look still waiting for the fleet's three hours (exit 3); and
 the probe's steps: `probe_numbers`, the probe's numbers, which each look sets first;
 `probe_inputs`, an earlier look's probe given back to it; `probe_replays`, the look that reads such
@@ -917,6 +917,10 @@ that reads a probe's lines again until they are all there or the window ends; `p
 probe of forms read through it; `probe_verdicts`, each form's p90 by the server's
 clock; `probe_over`, a form whose p90 is over the bound; and `probe_waits`, when the next look
 comes where the lines decided nothing yet, with the span a lost line names.
+
+`//packages/dispatch:acceptance_access_log_test` exercises the shared access-log reader with JSON
+and text entries, quoted user agents, non-request warnings and a missing timing field.
+
 Every driver sources it, most of them directly, except those the list after "These drivers source
 none of it" names.
 `answer-attribute-removal.sh`, `answered-decisions.sh`, `decision-nodes.sh` and

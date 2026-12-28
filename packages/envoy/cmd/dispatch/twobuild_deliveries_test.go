@@ -866,7 +866,7 @@ type storedTwoBuildHold struct {
 func storedTwoBuildHoldPeriods(t *testing.T, process *dispatchProcess) []storedTwoBuildHold {
 	t.Helper()
 	var periods []storedTwoBuildHold
-	for _, line := range process.logLines(logLineStarting("dispatch outbox: ")) {
+	for _, line := range process.linesMatching(logLineStarting("dispatch outbox: ")) {
 		switch line.Message {
 		case "dispatch outbox: took the publisher hold":
 			instance, _ := line.Field("instance")

@@ -780,7 +780,7 @@ func runtimeInactive(t *testing.T) {
 			h.assert("recorder-sees-test-write", "c-staging-runtime", nil, visible, visible)
 			testwait.Until(t, "the configured window to evaluate", func() (withOutput[string], bool) {
 				pass := logLine("dispatch: merge window pass", "heads", "3")
-				return readWith("no line of "+pass.String()+" yet", h.process.Output), h.process.logged(pass)
+				return readWith("no line of "+pass.String()+" yet", h.process.Output), h.process.loggedLine(pass)
 			})
 			if mode == "print" {
 				var recorded string
