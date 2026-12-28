@@ -67,18 +67,6 @@ func (recorder contentWriteRecorder) SetAskBlockText(ctx context.Context, artifa
 	return recorder.Service.SetAskBlockText(ctx, artifactID, blockID, edit, actor, precondition)
 }
 
-func contentWritesUnder(route, document string) int {
-	recordedContentWrites.Lock()
-	defer recordedContentWrites.Unlock()
-	total := 0
-	for call, count := range recordedContentWrites.calls {
-		if call.route == route && call.document == document && call.entry != seedEntry {
-			total += count
-		}
-	}
-	return total
-}
-
 func declaredContentWriteRoutes() map[string]bool {
 	declared := map[string]bool{}
 	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
