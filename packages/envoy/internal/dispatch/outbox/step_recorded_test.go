@@ -340,9 +340,10 @@ func TestARecordRowInFlightIsNotReadTwice(t *testing.T) {
 			}
 			deps := Deps{Store: database}
 			deps.lanes = newLanes(func() {})
+			holder := holding(t, deps).instance
 			readOf := func(name string) (pendingEvent, bool, bool) {
 				t.Helper()
-				pending, stopped, excluded, err := readBatch(ctx, deps)
+				pending, stopped, excluded, err := readBatch(ctx, deps, holder)
 				if err != nil || stopped {
 					t.Fatalf("%s: stopped %v, %v", name, stopped, err)
 				}
