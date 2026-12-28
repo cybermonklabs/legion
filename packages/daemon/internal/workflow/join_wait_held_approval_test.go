@@ -108,8 +108,6 @@ func TestADismissalLeavesTheReviewDecisionWhileReturningInputs(t *testing.T) {
 			if pull == nil || pull.ReviewSeen.ID != seen || !slices.Equal(pull.DismissedReviewIDs, []int64{dismissed.ID}) {
 				t.Fatalf("the pull request recorded %+v; want the receipt of review %d and the dismissal of review %d", pull, seen, dismissed.ID)
 			}
-			// On main the late case wanted no decision; on this line the dismissed approval decides nothing and the
-			// request for changes stays.
 			if d := reviewerRowOf(t, f.pool, key, "c").Decision; d == nil || d.State != "changes_requested" || d.ReviewID != rejection.ID {
 				t.Fatalf("decision while the inputs are away = %+v; want request %d", d, rejection.ID)
 			}
@@ -349,8 +347,6 @@ func requireObservedDismissal(t *testing.T, pool *pgxpool.Pool, dismissal intake
 	}
 }
 
-// gateWait readies M's reviewer's step with a writer's approval of M's head on the reviewer's row, the way this line's
-// ported tests do: the GitHub review is observed, then the decision Dispatch keeps for it is seeded.
 func gateWait(t *testing.T) (*attestationFixture, func(string, intake.Fact) intake.Result, record.PullRequest, intake.PullRequestReview) {
 	t.Helper()
 	f := newAttestationFixture(t,
@@ -473,8 +469,6 @@ func TestADismissedSubmissionDeliveredLateDecidesNothingAtTheGate(t *testing.T) 
 	}
 }
 
-// readAtTheGate answers M's queued ancestry read with the branch at head holding found, read against sources, and
-// returns the engine's answer.
 func readAtTheGate(t *testing.T, f *attestationFixture, head string, sources, found map[string]string) intake.Result {
 	t.Helper()
 	read, queued := f.queuedRead("m")

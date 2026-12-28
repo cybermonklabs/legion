@@ -736,8 +736,6 @@ func TestAnApprovalStandsOnlyForTheHeadItNames(t *testing.T) {
 	}
 }
 
-// observeUnchanged delivers a GitHub review and checks that the observation changes no decision and no phase
-// (INFRA-3570: a GitHub review records its receipt only).
 func observeUnchanged(t *testing.T, pool *pgxpool.Pool, engine *Engine, id string, review intake.PullRequestReview) {
 	t.Helper()
 	decisions := func() map[int]*record.ReviewDecision {
@@ -760,9 +758,6 @@ func observeUnchanged(t *testing.T, pool *pgxpool.Pool, engine *Engine, id strin
 	}
 }
 
-// retainRound seeds the decision Dispatch keeps for review on the reviewer's row and lets the engine judge the round
-// on it with pullRound, as githubFake.read does. When the round ends, the review is recorded on the row as
-// continueWithRetainedReview records it. A review by an account other than the review App is a person's.
 func retainRound(t *testing.T, pool *pgxpool.Pool, engine *Engine, review intake.PullRequestReview) {
 	t.Helper()
 	row := reviewerRow(t, pool)
@@ -804,9 +799,6 @@ func retainRound(t *testing.T, pool *pgxpool.Pool, engine *Engine, review intake
 	})
 }
 
-// roundStep observes a GitHub review of the round, which decides nothing. While the round is open, an approval or a
-// request for changes that the engine would let decide the round (RefusesRound for the reviewer's claim, at the
-// recorded head) is then retained, as Dispatch keeps the reviewer's decision, and the engine judges the round on it.
 func roundStep(t *testing.T, pool *pgxpool.Pool, engine *Engine, id string, review intake.PullRequestReview) {
 	t.Helper()
 	open := issuePhase(t, pool) == phase.Reviewing
@@ -821,7 +813,6 @@ func roundStep(t *testing.T, pool *pgxpool.Pool, engine *Engine, id string, revi
 	retainRound(t, pool, engine, review)
 }
 
-// roundFacts applies facts as applyFacts does, except that a GitHub review goes through roundStep.
 func roundFacts(t *testing.T, pool *pgxpool.Pool, engine *Engine) func(string, intake.Fact) intake.Result {
 	apply := applyFacts(t, pool, engine)
 	return func(id string, fact intake.Fact) intake.Result {
@@ -1182,9 +1173,6 @@ func TestADismissalReplayCannotReassignAnOldApproval(t *testing.T) {
 	}
 }
 
-// requireDecidesNothing delivers each GitHub review and checks that it changes no decision: neither the reviewer's
-// row nor any pull request of the issue, and the issue stays in reviewing (INFRA-3570: a GitHub review records its
-// receipt only).
 func requireDecidesNothing(t *testing.T, pool *pgxpool.Pool, apply func(intake.PullRequestReview), reviews ...intake.PullRequestReview) {
 	t.Helper()
 	decisions := func() map[int]*record.ReviewDecision {
@@ -1207,8 +1195,6 @@ func requireDecidesNothing(t *testing.T, pool *pgxpool.Pool, apply func(intake.P
 	}
 }
 
-// requireReceipts checks the receipt each pull request recorded: the newest submission by submission order and the
-// dismissals.
 func requireReceipts(t *testing.T, pool *pgxpool.Pool, number int, seen int64, dismissed ...int64) {
 	t.Helper()
 	pr := storedPullRequest(t, pool, "acme/widgets", number)
@@ -1217,8 +1203,6 @@ func requireReceipts(t *testing.T, pool *pgxpool.Pool, number int, seen int64, d
 	}
 }
 
-// retainApprovalOn seeds the approval Dispatch retained where its pull request keeps it: the reviewer's row for #42,
-// the linked pull request's own decision for another number.
 func retainApprovalOn(t *testing.T, pool *pgxpool.Pool, approval intake.PullRequestReview) record.ReviewDecision {
 	t.Helper()
 	if approval.Number == 42 {
@@ -1342,8 +1326,6 @@ func TestADismissalClearsTheApprovalCopiedToALinkedPullRequest(t *testing.T) {
 	}
 }
 
-// recoverAndRequire runs the recovery that drops dismissed decisions once, then checks each pull request: the
-// retained approval of review id stays where kept, else none is left.
 func recoverAndRequire(t *testing.T, pool *pgxpool.Pool, id int64, kept bool, numbers ...int) {
 	t.Helper()
 	recoverReviewAfterDismissal(t, pool)
@@ -1907,8 +1889,6 @@ func TestARoundNoReviewDecidesTellsTheArchitect(t *testing.T) {
 	}{
 		{name: "a COMMENT, then the reviewer completes", before: []string{"commented"}, told: 1, decision: "approved", want: phase.Accepting},
 		{name: "no review at all", told: 1, decision: "approved", want: phase.Accepting},
-		// INFRA-3570: a GitHub review records its receipt only. On main this COMMENT was the reviewer's answer and told
-		// the architect a second time (told: 2); on this line it tells nothing more.
 		{name: "the reviewer completes, then its COMMENT submitted after the completion", after: []intake.PullRequestReview{{State: "commented", Author: testReviewApp, Body: "one more thought", Submitted: reviewerSubmitted(""), SubmittedAt: late}},
 			told: 1, decision: "changes_requested", want: phase.Implementing},
 		{name: "the reviewer completes, then its COMMENT submitted before the completion, delivered after", after: []intake.PullRequestReview{{State: "commented", Author: testReviewApp, Body: "one more thought", Submitted: reviewerSubmitted(""), SubmittedAt: early}},
@@ -2358,8 +2338,6 @@ func TestInTheReviewersFirstRoundOnlyItsOwnClaimDecides(t *testing.T) {
 			}
 			review := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 1, State: tc.state, CommitID: headOne, Author: testReviewApp,
 				Body: "the review", Submitted: roundSubmitted(t, pool, by, headOne), SubmittedAt: time.Date(2026, 9, 23, 0, 1, 0, 0, time.UTC)}
-			// INFRA-3570: the GitHub review records its receipt only. The engine's RefusesRound says whether the review would
-			// decide the round; roundStep retains it as Dispatch's decision only then.
 			refusal := engine.RefusesRound(review, recordedPR(t, pool, "LEGION-208"), reviewClaim)
 			roundStep(t, pool, engine, "review", review)
 			row := reviewerRow(t, pool)
@@ -2389,9 +2367,6 @@ func TestInTheReviewersFirstRoundOnlyItsOwnClaimDecides(t *testing.T) {
 func TestACommentForAnotherClaimIsNotTheReviewersAnswer(t *testing.T) {
 	t.Parallel()
 	late := time.Date(2026, 9, 23, 0, 1, 0, 0, time.UTC)
-	// INFRA-3570: a GitHub review records its receipt only. On main the reviewer's own COMMENT was its answer and told
-	// the architect again (byAnswer); on this line neither comment tells the architect anything more. The engine
-	// still tells the reviewer's comment from another claim's with byReviewer.
 	for _, tc := range []struct {
 		name  string
 		other bool

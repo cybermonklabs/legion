@@ -17,8 +17,6 @@ const (
 	convertedStopIssue   = "LEGION-1"
 )
 
-// The predecessor's `legion claims stop` of the implementer (retired with its write mark), a start
-// of it written before that stop, and a tester no stop reached, which is the control.
 var seedAClaimsStopBeforeTheConversion = []string{
 	`insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 		launch_failures, prompt_failures, prompt_retires, uncertain_streak, serving_generation, stopped_at,
@@ -38,9 +36,6 @@ type convertedStopRead struct {
 	stop int64
 }
 
-// convertedStopDaemon boots this build on a store of the release before the lossy migrations that
-// holds a `legion claims stop`, so the daemon's own boot converts it, and answers the stop row the
-// conversion wrote for the stopped claim (claims.stopped_start_row).
 func convertedStopDaemon(t *testing.T) convertedStopRead {
 	t.Helper()
 	st, dsn := storeBeforeTheLossySuspensionMigrations(t, "legion_converted_stop_read", 0)
@@ -91,8 +86,6 @@ func operatorClaimIn(t *testing.T, what string, document map[string]any, token s
 	return nil
 }
 
-// stateClaimViewsIn answers every view of the claim token in an issue view of the state answer or
-// of the issue record: its entry in the issue's claim map, and the role's worker view.
 func stateClaimViewsIn(t *testing.T, what string, issue map[string]any, token, role string) []map[string]any {
 	t.Helper()
 	var views []map[string]any

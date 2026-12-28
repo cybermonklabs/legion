@@ -238,8 +238,6 @@ func decideHeldIssue(t *testing.T, st *Store, issue, consumption string) []Perso
 	return released
 }
 
-// laterDispatchSeqForTest is the sequence of a person's Dispatch event that comes after every fact
-// the store holds for the issue, so it releases every hold captured on that issue.
 func laterDispatchSeqForTest(ctx context.Context, tx pgx.Tx, issue string) (int64, error) {
 	var seq int64
 	err := tx.QueryRow(ctx, `select greatest(coalesce((select d.applied_seq from dispatch_issues d where d.key = $1), 0),
