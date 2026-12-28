@@ -493,13 +493,15 @@ func (l *ownerStepsClientLive) hostChecks(host, issue string) {
 	})
 	var declared api.WaitView
 	l.check("control-"+host+"-slot-held-without-wait", func() {
-		if err := l.holdsNoSlot(issue); err == nil {
-			t.Fatalf("control: the check of the slot passed on %s before its tester declared a wait", issue)
-		} else {
-			l.note("control: %s holds its admission slot before the wait: %v", issue, err)
+		if stands := l.standingWait(issue); stands != nil {
+			t.Fatalf("control: the check of the kept slot would pass on %s before its tester declared a wait: the wait %+v stands", issue, stands)
 		}
+		if err := l.holdsSlot(issue); err != nil {
+			t.Fatalf("control: %s holds no admission slot before its tester declared a wait, so its keeping one through the wait says nothing: %v", issue, err)
+		}
+		l.note("control: %s holds its admission slot, and no wait of it stands, before its tester declares one", issue)
 	})
-	l.check(host+"-declared-wait-gives-slot", func() {
+	l.check(host+"-declared-wait-keeps-slot", func() {
 		outcome := tool(tester, map[string]any{"op": "declare_wait", "waiting_on": ownerStepsWaitingOn,
 			"wake_at": time.Now().UTC().Add(ownerStepsWakeAhead).Format(time.RFC3339)})
 		if !outcome.OK {
@@ -512,9 +514,9 @@ func (l *ownerStepsClientLive) hostChecks(host, issue string) {
 		}
 		declared = *answer.Wait
 		tester.endTurn()
-		l.awaitNoSlot(issue, declared)
-		l.note("%s's tester declared through the %s tool the wait %s on %q until %s: %s holds no admission slot, and the state names that wait",
-			issue, host, declared.ID, declared.WaitingOn, declared.WakeAt.Format(time.RFC3339), issue)
+		l.awaitSlotKeptThrough(issue, declared)
+		l.note("%s's tester declared through the %s tool the wait %s on %q until %s: the state names that wait, and over %s %s kept its admission slot (R58)",
+			issue, host, declared.ID, declared.WaitingOn, declared.WakeAt.Format(time.RFC3339), liveSettle, issue)
 	})
 	l.check("control-"+host+"-ci-unsettled-keeps-the-wait", func() {
 		time.Sleep(liveSettle)
@@ -524,13 +526,13 @@ func (l *ownerStepsClientLive) hostChecks(host, issue string) {
 		if stands := l.standingWait(issue); stands == nil || stands.ID != declared.ID {
 			t.Fatalf("control: the wait of %s reads %+v, want %s standing while its CI has not settled", issue, stands, declared.ID)
 		}
-		if err := l.holdsNoSlot(issue); err != nil {
-			t.Fatalf("control: %s holds an admission slot while its worker's wait stands: %v", issue, err)
+		if err := l.holdsSlot(issue); err != nil {
+			t.Fatalf("control: %s gave its admission slot back while its worker's wait stands, want the slot kept through the wait (R58): %v", issue, err)
 		}
 		if !time.Now().Before(declared.WakeAt) {
 			t.Fatalf("control: the run reached the wake time %s of %s's wait, so the case says nothing of a worker woken before it", declared.WakeAt.Format(time.RFC3339), issue)
 		}
-		l.note("control: %s's tester, whose CI has not settled, was told nothing in %s and is not woken before its wake time %s: its wait %s stands and %s holds no admission slot",
+		l.note("control: %s's tester, whose CI has not settled, was told nothing in %s and is not woken before its wake time %s: its wait %s stands and %s keeps its admission slot",
 			issue, liveSettle, declared.WakeAt.Format(time.RFC3339), declared.ID, issue)
 	})
 	l.check(host+"-ci-settles-the-wait", func() {
@@ -545,11 +547,11 @@ func (l *ownerStepsClientLive) hostChecks(host, issue string) {
 		if !ended.Ended {
 			t.Fatalf("the daemon answered the %s reminder's news report on %s's wait %s with %s, want the wait ended", host, issue, declared.ID, news.Told[0])
 		}
-		l.awaitSlot(issue)
+		l.awaitWaitEndedOnItsSlot(issue)
 		if !time.Now().Before(declared.WakeAt) {
 			t.Fatalf("the wait of %s ended at or after its wake time %s, so its end says nothing of CI", issue, declared.WakeAt.Format(time.RFC3339))
 		}
-		l.note("CI settled on %s's pull request %s#%d and its tester was told %q (key %s); the %s reminder reported that news on the wait %s, the daemon answered %s, well before the wait's time %s, and %s holds its admission slot again",
+		l.note("CI settled on %s's pull request %s#%d and its tester was told %q (key %s); the %s reminder reported that news on the wait %s, the daemon answered %s, well before the wait's time %s, and %s still holds its admission slot",
 			issue, liveRepo, number, told.Payload, told.DedupeKey, host, declared.ID, news.Told[0], declared.WakeAt.Format(time.RFC3339), issue)
 	})
 }

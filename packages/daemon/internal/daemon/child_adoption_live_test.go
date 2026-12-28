@@ -31,7 +31,7 @@ import (
 )
 
 const (
-	childAdoptionCap        = 3
+	childAdoptionCap        = 4
 	childAdoptionLinger     = 8 * time.Second
 	childAdoptionOutboxPoll = 2 * time.Second
 	childAdoptionGate       = "5b7c9e1a-3d2f-4a6b-8c0e-1f3a5b7d9e2c"
@@ -39,11 +39,11 @@ const (
 
 type childAdoptionLive struct {
 	liveProof
-	rt                  *fake.Runtime
-	built               *built
-	tree, filler, spare string
-	architect           *childAdoptionArchitect
-	seq                 int64
+	rt                         *fake.Runtime
+	built                      *built
+	tree, filler, spare, giver string
+	architect                  *childAdoptionArchitect
+	seq                        int64
 }
 
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
@@ -72,7 +72,7 @@ func newChildAdoptionLive(t *testing.T) *childAdoptionLive {
 	rt.InPod = true
 	r := &childAdoptionLive{
 		liveProof: proof, rt: rt, built: &built{},
-		tree: proof.cfg.Project + "-1", filler: proof.cfg.Project + "-2", spare: proof.cfg.Project + "-24", seq: 1,
+		tree: proof.cfg.Project + "-1", filler: proof.cfg.Project + "-2", spare: proof.cfg.Project + "-24", giver: proof.cfg.Project + "-25", seq: 1,
 	}
 	r.seedTrees()
 	proof.board.approve(childAdoptionGate, 1, 1)
@@ -110,12 +110,12 @@ func (r *childAdoptionLive) seedTrees() {
 	t := r.t
 	t.Helper()
 	ctx := context.Background()
-	trees := []string{r.tree, r.filler, r.spare}
+	trees := []string{r.tree, r.filler, r.spare, r.giver}
 	for _, key := range trees {
 		r.board.show(key, "in_progress")
 	}
 	approved := 1
-	r.write("the live tree and the two other slotted trees", func(tx pgx.Tx) error {
+	r.write("the live tree and the three other slotted trees", func(tx pgx.Tx) error {
 		for i, key := range trees {
 			if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{
 				Key: key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: key, Project: r.cfg.Project,
@@ -440,16 +440,23 @@ func (r *childAdoptionLive) queuedRootLeavesTheLine() {
 	})
 	recorded := r.inTree(c, r.tree)
 	r.note("read back: the daemon records %s in the tree of %s at generation %d, parent %s", c, recorded.Tree, recorded.Generation, *recorded.Parent)
-	held := r.waitFor(r.tree+" in awaiting_children holding no slot", r.tree, func(got api.Issue) bool {
-		return got.Phase == phase.AwaitingChildren && got.Slot == nil
-	})
-	r.note("read back: %s, with %s an open child of it, is in %s and holds no slot (dispatch://INFRA-3320 R9, R11)", r.tree, c, held.Phase)
+	held := r.waitFor(r.tree+" in awaiting_children", r.tree, func(got api.Issue) bool { return got.Phase == phase.AwaitingChildren })
+	if state := r.state(); held.Slot == nil || !slices.Contains(state.Admission.Active, r.tree) {
+		t.Fatalf("%s, with %s an open child of it, is in %s holding slot %s, admission.active %v; want it to keep its slot while it waits (R58)",
+			r.tree, c, held.Phase, slotOf(held), state.Admission.Active)
+	}
+	r.note("read back: %s, with %s an open child of it, is in %s and keeps its admission slot %s (dispatch://INFRA-3320 R9, dispatch://INFRA-3570 R58)", r.tree, c, held.Phase, slotOf(held))
+	r.waitWaiting(c)
+	r.waitsForASlot(c)
+	r.frees(r.giver, "", "the fourth slotted tree")
 	got := r.runsInTree(c)
 	state := r.state()
-	if active, want := slices.Sorted(slices.Values(state.Admission.Active)), slices.Sorted(slices.Values([]string{c, r.filler, r.spare})); !slices.Equal(active, want) {
-		t.Fatalf("admission.active is %v, want %v: %s on the slot %s gave back, beside the slots of %s and %s", state.Admission.Active, want, c, r.tree, r.filler, r.spare)
+	if active, want := slices.Sorted(slices.Values(state.Admission.Active)), slices.Sorted(slices.Values([]string{c, r.tree, r.filler, r.spare})); !slices.Equal(active, want) {
+		t.Fatalf("admission.active is %v, want %v: %s on the slot %s gave back, beside %s's kept slot and the slots of %s and %s",
+			state.Admission.Active, want, c, r.giver, r.tree, r.filler, r.spare)
 	}
-	r.note("read back: admission.active %v of cap %d: %s on the slot %s gave back, %s and %s still on theirs", state.Admission.Active, state.Admission.Cap, c, r.tree, r.filler, r.spare)
+	r.note("read back: admission.active %v of cap %d: %s on the slot %s gave back, %s, %s and %s still on theirs",
+		state.Admission.Active, state.Admission.Cap, c, r.giver, r.tree, r.filler, r.spare)
 	if got.Generation != recorded.Generation {
 		t.Fatalf("the state shows %s at generation %d and the record at %d", c, got.Generation, recorded.Generation)
 	}

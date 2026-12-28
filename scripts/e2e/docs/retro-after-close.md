@@ -16,6 +16,9 @@ LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable
 
 dispatch://INFRA-5602's live proof (A1 and A2) that an issue Legion started, closed with no retro in its last run, gets that retro after the close, as a merged issue gets its production check after its merge.
 Runs on any Linux host with `go`, `git`, `jj` 0.38 or later (the daemon's boot refuses to start without them), `awk` and `python3` (for [`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy)) — no Docker, no cluster, no agent — so a Legion pod, CI and a devbox all run it.
+A build Job runs it as the script step `script:scripts/e2e/retro-after-close.sh` ([`daemon-go-job.sh`](./daemon-go-job.md#script-steps)), where the step's `DATABASE_URL` stands for `LEGION_TEST_PG_DSN`; the step needs these tools and judges the run by these checks:
+Tools: `go`, `git`, `jj`, `awk`, `python3`.
+Cases: `prerequisites`, `broker`, `driver`, `proof`.
 The Go toolchain also builds the Envoy listener (`packages/envoy/cmd/listener`), which the driver runs beside the stand-ins.
 `LEGION_TEST_PG_DSN` is required and names the PostgreSQL the daemon migrates and runs on;
 the script starts none.
@@ -83,7 +86,7 @@ Step 7's parent is held short of its first phase by a `blocked_by` link to an op
 
 What the proof stands in for lies outside the change:
 the broker is a native `nats-server`;
-Dispatch is the board the whole-daemon drivers share (`liveDispatch`, in `internal/daemon/dispatch_board_test.go`), fronted by `linkedDispatch`, which adds the `blocked_by` links of an issue to the reads of it;
+Dispatch is the board the whole-daemon drivers share (`liveDispatch`, in `internal/daemon/dispatch_board_test.go`), which lists every issue it shows, as Dispatch's own listing does, so the daemon's boot reads each root's eligibility from it, fronted by `linkedDispatch`, which adds to the reads of an issue its `blocked_by` links, the ones of them not done as `unmet_blockers`, and `eligible` only when none is left;
 GitHub's REST API is `stepRecordsGitHub`, which holds each pull request the driver opens and merges, and every review of a pull request is the reviewer's own approval, which the daemon creates there as the review App's (`legion-review[bot]`, `githubReviews`) when the reviewer submits it;
 the daemon's notices go to the package's `noticeListener`, and the one real Envoy is the listener built from `packages/envoy/cmd/listener`, which owns the notification stream and which the root's retro agent publishes its finding through;
 and no agent runs: each claim is launched by the package's fake runtime, which provisions each claim's workspace in its own pod, so no host clone is made, and the daemon's timers never fire, so a claim the driver does not play stays launching.

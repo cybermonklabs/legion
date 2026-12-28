@@ -75,24 +75,6 @@ bun_output(
     visibility = ["//scripts:__pkg__"],
 )
 
-bun_build(
-    name = "delivery_rank_clients_bundle",
-    srcs = [
-        "tests/delivery-rank-clients.ts",
-        "tests/transpiler-cache.ts",
-    ],
-    command = [
-        "bun",
-        "build",
-        "tests/delivery-rank-clients.ts",
-        "--target=bun",
-        "--format=esm",
-        "--outfile=bundle/delivery-rank-clients.js",
-    ],
-    out_dir = "bundle",
-    visibility = ["//scripts:__pkg__"],
-)
-
 bun_script_test(
     name = "lint",
     bun_args = [

@@ -565,15 +565,6 @@ filegroup(
 )
 
 filegroup(
-    name = "reads_delivery_rank",
-    srcs = [
-        "loopback-dsn.py",
-        "loopback-dsn.sh",
-    ],
-    visibility = ["//scripts:__pkg__"],
-)
-
-filegroup(
     name = "reads_verification_results",
     srcs = [
         "held-port.py",

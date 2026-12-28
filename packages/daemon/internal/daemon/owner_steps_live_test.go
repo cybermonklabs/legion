@@ -176,19 +176,21 @@ func TestOwnerStepsLive(t *testing.T) {
 			status, strings.TrimSpace(body), changedStatus, strings.TrimSpace(changedBody), oneCall)
 	})
 	l.check("control-slot-held-without-wait", func() {
-		if err := l.holdsNoSlot(oneCall); err == nil {
-			t.Fatalf("control: the check of the slot passed on %s before its tester declared a wait", oneCall)
-		} else {
-			l.note("control: %s holds its admission slot before the wait: %v", oneCall, err)
+		if stands := l.standingWait(oneCall); stands != nil {
+			t.Fatalf("control: the check of the kept slot would pass on %s before its tester declared a wait: the wait %+v stands", oneCall, stands)
 		}
+		if err := l.holdsSlot(oneCall); err != nil {
+			t.Fatalf("control: %s holds no admission slot before its tester declared a wait, so its keeping one through the wait says nothing: %v", oneCall, err)
+		}
+		l.note("control: %s holds its admission slot, and no wait of it stands, before its tester declares one", oneCall)
 	})
-	l.check("declared-wait-gives-slot", func() {
+	l.check("declared-wait-keeps-slot", func() {
 		tester := l.worker(claim.RoleTester)
 		declared = l.declareWait(tester, ownerStepsWaitingOn, ownerStepsWakeAhead)
 		tester.endTurn()
-		l.awaitNoSlot(oneCall, declared)
-		l.note("%s's tester declared the wait %s on %q until %s: %s holds no admission slot, and the state names that wait",
-			oneCall, declared.ID, declared.WaitingOn, declared.WakeAt.Format(time.RFC3339), oneCall)
+		l.awaitSlotKeptThrough(oneCall, declared)
+		l.note("%s's tester declared the wait %s on %q until %s: the state names that wait, and over %s %s kept its admission slot (R58)",
+			oneCall, declared.ID, declared.WaitingOn, declared.WakeAt.Format(time.RFC3339), liveSettle, oneCall)
 	})
 	l.check("ci-settles-the-wait", func() {
 		l.on(oneCall)
@@ -199,11 +201,11 @@ func TestOwnerStepsLive(t *testing.T) {
 		if !news.Ended {
 			t.Fatalf("the news report of %s's wait %s answered %+v, want the wait ended", oneCall, declared.ID, news)
 		}
-		l.awaitSlot(oneCall)
+		l.awaitWaitEndedOnItsSlot(oneCall)
 		if !time.Now().Before(declared.WakeAt) {
 			t.Fatalf("the wait of %s ended at or after its wake time %s, so its end says nothing of CI", oneCall, declared.WakeAt.Format(time.RFC3339))
 		}
-		l.note("CI settled on %s's pull request and %s's tester was told %q, well before the wait's time %s; the wait ended and %s holds its admission slot again",
+		l.note("CI settled on %s's pull request and %s's tester was told %q, well before the wait's time %s; the wait ended and %s still holds its admission slot",
 			oneCall, oneCall, told.Payload, declared.WakeAt.Format(time.RFC3339), oneCall)
 	})
 	l.check("control-ci-unsettled-keeps-the-wait", func() {
@@ -219,7 +221,7 @@ func TestOwnerStepsLive(t *testing.T) {
 		tester.take()
 		standing := l.declareWait(tester, ownerStepsWaitingOn, ownerStepsWakeAhead)
 		tester.endTurn()
-		l.awaitNoSlot(unsettled, standing)
+		l.awaitSlotKeptThrough(unsettled, standing)
 		time.Sleep(liveSettle)
 		if told := l.settlementTold(tester, l.number); len(told) != 0 {
 			t.Fatalf("control: %s's tester was told %v while its CI has not settled, want nothing", unsettled, told)
@@ -227,13 +229,13 @@ func TestOwnerStepsLive(t *testing.T) {
 		if stands := l.standingWait(unsettled); stands == nil || stands.ID != standing.ID {
 			t.Fatalf("control: the wait of %s reads %+v, want %s standing while its CI has not settled", unsettled, stands, standing.ID)
 		}
-		if err := l.holdsNoSlot(unsettled); err != nil {
-			t.Fatalf("control: %s holds an admission slot while its worker's wait stands: %v", unsettled, err)
+		if err := l.holdsSlot(unsettled); err != nil {
+			t.Fatalf("control: %s gave its admission slot back while its worker's wait stands, want the slot kept through the wait (R58): %v", unsettled, err)
 		}
 		if !time.Now().Before(standing.WakeAt) {
 			t.Fatalf("control: the run reached the wake time %s of %s's wait, so the case says nothing of a worker woken before it", standing.WakeAt.Format(time.RFC3339), unsettled)
 		}
-		l.note("control: %s's tester, whose CI has not settled, was told nothing in %s and is not woken before its wake time %s: its wait %s stands and %s holds no admission slot",
+		l.note("control: %s's tester, whose CI has not settled, was told nothing in %s and is not woken before its wake time %s: its wait %s stands and %s keeps its admission slot",
 			unsettled, liveSettle, standing.WakeAt.Format(time.RFC3339), standing.ID, unsettled)
 	})
 	l.check("acceptance-wait-returns-to-testing", func() {
@@ -716,10 +718,10 @@ func (l *ownerStepsLive) waitNews(c *stepClaimant, id string) api.WaitNewsRespon
 	return answer
 }
 
-func (l *ownerStepsRig) holdsNoSlot(key string) error {
+func (l *ownerStepsRig) holdsSlot(key string) error {
 	l.t.Helper()
-	if active := l.d.state().Admission.Active; slices.Contains(active, key) {
-		return fmt.Errorf("the issues holding an admission slot are %v, and %s is among them", active, key)
+	if active := l.d.state().Admission.Active; !slices.Contains(active, key) {
+		return fmt.Errorf("the issues holding an admission slot are %v, and %s is not among them", active, key)
 	}
 	return nil
 }
@@ -734,20 +736,29 @@ func (l *ownerStepsRig) standingWait(key string) *api.WaitView {
 	return nil
 }
 
-func (l *ownerStepsRig) awaitNoSlot(key string, declared api.WaitView) {
+func (l *ownerStepsRig) awaitSlotKeptThrough(key string, declared api.WaitView) {
 	t := l.t
 	t.Helper()
-	testwait.WithinPolling(t, stepRecordsWait, 200*time.Millisecond, key+" to give its admission slot back for its worker's declared wait "+declared.ID, func() bool {
+	testwait.WithinPolling(t, stepRecordsWait, 200*time.Millisecond, "the state to name "+key+"'s declared wait "+declared.ID, func() bool {
 		stands := l.standingWait(key)
-		return l.holdsNoSlot(key) == nil && stands != nil && stands.ID == declared.ID
+		return stands != nil && stands.ID == declared.ID
 	})
+	var lost error
+	var stands *api.WaitView
+	if testwait.Holds(liveSettle, 100*time.Millisecond, func() bool {
+		lost, stands = l.holdsSlot(key), l.standingWait(key)
+		return lost != nil || stands == nil || stands.ID != declared.ID
+	}) {
+		t.Fatalf("within %s of its worker's declared wait %s, %s's slot reads %v and its wait %+v; want the wait standing on the admission slot it kept (R58)",
+			liveSettle, declared.ID, key, lost, stands)
+	}
 }
 
-func (l *ownerStepsRig) awaitSlot(key string) {
+func (l *ownerStepsRig) awaitWaitEndedOnItsSlot(key string) {
 	t := l.t
 	t.Helper()
-	testwait.WithinPolling(t, stepRecordsWait, 200*time.Millisecond, key+" to take its admission slot back once its worker's wait ended", func() bool {
-		return l.holdsNoSlot(key) != nil && l.standingWait(key) == nil
+	testwait.WithinPolling(t, stepRecordsWait, 200*time.Millisecond, key+"'s worker's wait to end on the admission slot it kept (R58)", func() bool {
+		return l.holdsSlot(key) == nil && l.standingWait(key) == nil
 	})
 }
 

@@ -396,10 +396,11 @@ func (r *parentWaitsCloseLive) heldOn(key, what string) {
 	r.t.Helper()
 	state := r.waitForState(what, func(state api.State) bool {
 		root := state.Issues[r.key]
-		return root.Phase == phase.AwaitingChildren && root.Slot == nil && slices.Equal(blockedBy(state, r.key), []string{key})
+		return root.Phase == phase.AwaitingChildren && slices.Equal(blockedBy(state, r.key), []string{key})
 	})
-	if slices.Contains(state.Admission.Active, r.key) || slices.Contains(state.Admission.Waiting, r.key) {
-		r.t.Fatalf("the parent held on %s still has an admission place: %+v", key, state.Admission)
+	if root := state.Issues[r.key]; root.Slot == nil || !slices.Contains(state.Admission.Active, r.key) || slices.Contains(state.Admission.Waiting, r.key) {
+		r.t.Fatalf("the parent held on %s holds slot %s, admission %+v; want it to keep its slot, in admission.active and not admission.waiting, while it waits (R58)",
+			key, slotOf(root), state.Admission)
 	}
 }
 
@@ -412,8 +413,8 @@ func (r *parentWaitsCloseLive) mirroredReopenHolds() {
 		!child.Behind(mirror.Seq) || mirror.Status != "todo" || mirror.Seq != reopen {
 		r.t.Fatalf("the mirror-before-record control did not establish its ordering: child %+v, mirror %+v", child, mirror)
 	}
-	if work := r.parentWork(); work.phase != phase.AwaitingChildren || work.slot != -1 {
-		r.t.Fatalf("the newer mirrored reopen did not hold the parent's persisted work before its issue event: %+v", work)
+	if work := r.parentWork(); work.phase != phase.AwaitingChildren || work.slot < 0 {
+		r.t.Fatalf("the newer mirrored reopen did not hold the parent's persisted work on its kept slot before its issue event (R58): %+v", work)
 	}
 	r.note("newer reopen in mirror before record: %s todo at %d, record still done at %d", r.child, mirror.Seq, child.LastDispatchSeq)
 	r.heldOn(r.child, "the newer mirrored reopen holds the parent before its issue event")
