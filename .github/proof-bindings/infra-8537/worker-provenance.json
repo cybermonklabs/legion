@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "source_head": "517786ed95694d52bc5d3264f1c88137fb831161",
+  "source_tree": "409f383d98402b0f7277a66486f4dd71351693dc",
+  "image": "ghcr.io/cybermonklabs/legion-worker@sha256:9980751db764abfa2d3ae3c8d68d1c44ee63f976fbb68b059a3c40c5059345e9",
+  "worker_manifest_digest": "sha256:9980751db764abfa2d3ae3c8d68d1c44ee63f976fbb68b059a3c40c5059345e9",
+  "worker_source_binding_sha256": "c018eb40dd5365c7c19c2d93ed2619acef17c5a7eec048ea3590cd0e397b8e84",
+  "workflow": {
+    "repository": "cybermonklabs/legion",
+    "path": ".github/workflows/release.yaml",
+    "name": "INFRA-8537 worker image proof preparation",
+    "sha": "670eae5c86145525f42c36098d5d4cb35f236c55",
+    "source_sha256": "0ed72c8da9f260f717c17717db5d2119ae4d9e53b46e2de4a52963778617965c",
+    "run_id": "52277081401",
+    "run_attempt": "1",
+    "run_url": "https://github.com/cybermonklabs/legion/actions/runs/52277081401/attempts/1",
+    "build_job_id": "161667874141",
+    "publish_job_id": "161676980765",
+    "build_conclusion": "success",
+    "publish_conclusion": "success"
+  },
+  "publication": {
+    "archive_manifest_digest": "sha256:9980751db764abfa2d3ae3c8d68d1c44ee63f976fbb68b059a3c40c5059345e9",
+    "build_output_digest": "sha256:9980751db764abfa2d3ae3c8d68d1c44ee63f976fbb68b059a3c40c5059345e9",
+    "registry_digest": "sha256:9980751db764abfa2d3ae3c8d68d1c44ee63f976fbb68b059a3c40c5059345e9",
+    "preserve_digests": true
+  },
+  "evidence": {
+    "build_log_sha256": "40e66d8f648e81a0cc38670c6647eb41fb277d4542cc6285e4a71bc3dd0e1610",
+    "publication_log_sha256": "ddbfc4158d29e34da8a80890b76ad4cf134b54b05422177ae26da809b4593a20"
+  },
+  "parent_review": {
+    "source_head_and_tree_verified": true,
+    "original_build_binding_verified": true,
+    "publication_evidence_verified": true
+  }
+}
