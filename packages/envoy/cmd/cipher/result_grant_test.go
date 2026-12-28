@@ -247,6 +247,26 @@ func TestTheExecFormsChildKeepsTheOIDCRequest(t *testing.T) {
 	}
 }
 
+func TestResultGrantSendsTheRunsTokenToNoPlainHTTPBrokerOffLoopback(t *testing.T) {
+	t.Parallel()
+	broker := startResultBroker(t, http.StatusOK, placeholderGrant(t))
+	for _, c := range []struct {
+		address string
+		exit    int
+	}{{"http://broker.example.test", exitUsageError}, {broker.URL, 0}} {
+		var reached []string
+		network := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			reached = append(reached, r.Method+" "+r.URL.String())
+			http.Error(w, "refused", http.StatusBadGateway)
+		}))
+		stdout, stderr, exit := runResultGrant(t, broker, "AGENT_SECRETS_URL="+c.address, "HTTP_PROXY="+network.URL)
+		network.Close()
+		if exit != c.exit || len(reached) != 0 || (exit != 0 && (stdout != "" || !strings.Contains(stderr, "must be https"))) {
+			t.Errorf("result-grant with AGENT_SECRETS_URL=%s = exit %d, stdout %q, stderr %q, and the network received %q; want exit %d and nothing received", c.address, exit, stdout, stderr, reached, c.exit)
+		}
+	}
+}
+
 func TestResultGrantRefusesADispatchURLOutsideTheGrant(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {

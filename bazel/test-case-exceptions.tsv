@@ -2922,7 +2922,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/config:config_test	go	["TestLoadRunsTheShippedHookWithoutTheKey"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestLoadWarnsOncePerProjectThatStillSetsDeploys"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestLoadingAnswersReadsNoProviderKey"]	300	-
-//packages/daemon/internal/config:config_test	go	["TestLoopbackBrokerMayBePlainHTTP"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestMaterializeInstructionsRefusesAnUnusableFile"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestMaterializeInstructionsWritesTheHeadedCopy"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestMaterializeProviderKeysHandsThePaneTheAirlockProxyAsAFile"]	300	-

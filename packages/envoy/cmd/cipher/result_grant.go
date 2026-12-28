@@ -59,6 +59,10 @@ func cmdResultGrant(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "agent-secrets result-grant: AGENT_SECRETS_URL is required")
 		return exitUsageError
 	}
+	if err := requireTrustedBrokerURL(base); err != nil {
+		fmt.Fprintf(stderr, "agent-secrets result-grant: %s\n", redact.OneLine(err.Error()))
+		return exitUsageError
+	}
 	source, err := cipherclient.MachineIdentity(os.Getenv)
 	if err != nil || source == nil {
 		fmt.Fprintln(stderr, "agent-secrets result-grant: a GitHub workflow identity is required")

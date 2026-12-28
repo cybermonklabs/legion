@@ -392,7 +392,7 @@ func pluginUserinfoPastHost(u *url.URL) string {
 	return ""
 }
 
-func IsLoopbackHost(host string) bool {
+func isLoopbackHost(host string) bool {
 	if strings.EqualFold(strings.TrimSuffix(host, "."), "localhost") {
 		return true
 	}
@@ -1542,7 +1542,7 @@ func readNFSSource(value *yaml.Node, key string) (*corev1.NFSVolumeSource, error
 	if ip := net.ParseIP(server); ip != nil && ip.To4() != nil && strings.Contains(server, ":") {
 		return nil, fmt.Errorf("%s.server %q is an IPv4 address in IPv6 form, which the kubelet mounts unbracketed and mount.nfs cannot parse: write %s", key, server, ip.To4())
 	}
-	if IsLoopbackHost(server) || isUnspecifiedHost(server) {
+	if isLoopbackHost(server) || isUnspecifiedHost(server) {
 		return nil, fmt.Errorf("%s.server %s is the node itself or no address: the node's kubelet mounts the share, so name the server's own address", key, server)
 	}
 	exportPath, err := requiredString(fields["path"], key+".path", "")
@@ -2220,12 +2220,12 @@ func checkPodReachable(cfg Config) error {
 		return err
 	}
 	if cfg.AdvertiseHost != "" {
-		if IsLoopbackHost(cfg.Bind) {
+		if isLoopbackHost(cfg.Bind) {
 			return fmt.Errorf("bind %s is loopback, where no pod reaches the worker stream, whatever advertise_host names; bind 0.0.0.0 or the daemon host's own address when runtime is kubernetes", cfg.Bind)
 		}
 		key, host, why = "advertise_host", cfg.AdvertiseHost, "name the host pods reach it at when runtime is kubernetes"
 	}
-	if IsLoopbackHost(host) || isUnspecifiedHost(host) {
+	if isLoopbackHost(host) || isUnspecifiedHost(host) {
 		return fmt.Errorf("%s %s is not an address a pod can reach, and every pod's shim dials the worker stream at tcp://%s; %s",
 			key, host, net.JoinHostPort(host, strconv.Itoa(cfg.WorkerStreamPort)), why)
 	}
@@ -2246,7 +2246,7 @@ func checkPodReachable(cfg Config) error {
 		}
 		var why string
 		switch {
-		case IsLoopbackHost(host):
+		case isLoopbackHost(host):
 			why = "names a loopback host, which in a pod is the pod itself"
 		case isUnspecifiedHost(host):
 			why = "names the unspecified address, which is no host a pod can dial"
