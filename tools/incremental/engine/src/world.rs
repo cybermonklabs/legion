@@ -5,6 +5,7 @@
 
 use crate::message::{Answer, Question};
 use crate::place::{Below, Places};
+use crate::profile::{self, Class, Span};
 use crate::start::{ACCEPTED, accepts, arguments, environment, host, variables};
 use crate::{Error, On, Result};
 use sha2::{Digest, Sha256};
@@ -293,6 +294,7 @@ impl World {
 
     /// Today's answer, or `None` where the question is not one of these.
     pub fn answer(&self, question: &Question) -> Option<Answer> {
+        let _span = Span::new(Class::Look);
         let found = match question {
             Question::File(path) => self.file(&self.place(path)),
             Question::Link(path) => link(&self.place(path)),
@@ -342,6 +344,7 @@ impl World {
     /// same now. That shows no more than that: what was not there may have come and gone, and nobody can tell. For what the
     /// kernel makes up when it is read it is all that can be known, and this then says [`Since::Same`].
     pub fn since(&self, question: &Question, moment: Moment, is_known: bool) -> Since {
+        let _span = Span::new(Class::Look);
         // Each of these is the same for as long as this process runs.
         if let Question::Variable(_)
         | Question::Variables(())
@@ -479,6 +482,7 @@ fn hex(hash: Sha256) -> String {
 
 /// The digest of a file, which is also copied to `to`. `see` sees each part of its bytes.
 pub fn copy(from: &Path, to: Option<&Path>, see: &mut dyn FnMut(&[u8])) -> io::Result<String> {
+    let _span = Span::new(Class::Hash);
     let mut from = File::open(from)?;
     let mut to = to.map(File::create).transpose()?;
     let mut hash = Sha256::new();
@@ -488,6 +492,7 @@ pub fn copy(from: &Path, to: Option<&Path>, see: &mut dyn FnMut(&[u8])) -> io::R
         if size == 0 {
             return Ok(hex(hash));
         }
+        profile::bytes(Class::Hash, size);
         hash.update(&part[..size]);
         see(&part[..size]);
         if let Some(to) = &mut to {

@@ -8,14 +8,14 @@ use incremental::plugin::{Plugin, Program};
 use incremental::start::{PLUG_IN, Plain, Start, Watch, never_compared, recorder};
 use incremental::store::{Maker, Store, Withdrawal};
 use incremental::world::World;
-use incremental::{Error, Result, host};
+use incremental::{Error, Result, host, profile};
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const USAGE: &str = "\
 usage: incremental-engine run  --store <dir> [--root <dir>] [--jobs <n>] [--by <name>=<text>]... [<watch>] [<unit>...] -- <plug-in>...
@@ -171,10 +171,19 @@ fn run(options: &Options) -> Result<bool> {
     let mut engine = Engine::new(world, store, Some(&mut plugin), options.maker.clone())?;
     let ends = drive(&mut engine, &options.units, options.jobs)?;
     tell_clocks(&engine);
+    note_counts(&engine);
     drop(engine);
     plugin.end()?;
     report(&ends);
     Ok(ends.values().all(End::is_good))
+}
+
+/// Notes what the layers did for the line of `INCREMENTAL_PROFILE`.
+fn note_counts(engine: &Engine) {
+    let counts = engine.counts();
+    profile::note("answers_from_layers", counts.kept as u64);
+    profile::note("layers_that_no_longer_held", counts.dropped as u64);
+    profile::note("questions_to_the_plug_in", counts.asked as u64);
 }
 
 fn say_status(options: &Options) -> Result<()> {
@@ -425,6 +434,7 @@ fn collect(options: &Options) -> Result<()> {
 }
 
 fn main() -> ExitCode {
+    let began = Instant::now();
     let mut given = std::env::args_os().skip(1);
     let command = given.next();
     let done = options(given).and_then(|options| match command.as_deref().and_then(|command| command.to_str()) {
@@ -437,6 +447,9 @@ fn main() -> ExitCode {
         Some("collect") => collect(&options).map(|()| true),
         _ => Err(Error::new(USAGE)),
     });
+    if profile::is_on() {
+        eprintln!("{}", profile::line(began));
+    }
     match done {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,

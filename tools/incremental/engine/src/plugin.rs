@@ -5,6 +5,7 @@ use crate::message::{
     Answer, Asked, Asker, Complete, Do, Full, Given, Handed, Named, Observer, Output, Part, Question, Ran, Reply,
     Request, SPEAKS,
 };
+use crate::profile::{self, Class, Span};
 use crate::start::{ACCEPTED, PLUG_IN, Plain, Start, Started};
 use crate::world::Stamps;
 use crate::{Error, On, Result};
@@ -165,6 +166,7 @@ impl Program {
     /// The same, started in this way.
     pub fn start_with(mut starter: Box<dyn Start>, command: Vec<OsString>, root: PathBuf) -> Result<Self> {
         let clock = Arc::new(Mutex::new(None));
+        let began = Instant::now();
         let (process, to, from) = spawn(&mut *starter, &command, &root, &clock)?;
         let name = command[0].display().to_string();
         let mut plugin = Self {
@@ -187,6 +189,7 @@ impl Program {
             clock,
         };
         plugin.greet()?;
+        profile::event("plug-in started", 0, began.elapsed());
         Ok(plugin)
     }
 
@@ -224,10 +227,12 @@ impl Program {
     }
 
     fn next(&mut self, until: Option<Instant>) -> Result<Option<Reply>> {
+        let span = Span::new(Class::Plugin);
         let said = match until {
             None => self.from.recv().map_err(|_| RecvTimeoutError::Disconnected),
             Some(until) => self.from.recv_timeout(until.saturating_duration_since(Instant::now())),
         };
+        drop(span);
         match said {
             Ok(Ok(Reply::Failed(why))) => Err(self.wrong(&why)),
             Ok(Ok(reply)) => Ok(Some(reply)),
@@ -334,11 +339,13 @@ impl Program {
             }
         }
         self.ask(request)?;
+        let began = Instant::now();
         loop {
             let Some(reply) = self.next(None)? else { continue };
             match self.take(reply)? {
                 None => {}
                 Some(Reply::Answers(answers)) if answers.len() == count => {
+                    profile::event("answer", count, began.elapsed());
                     return answers.into_iter().map(|given| self.said.given(given)).collect();
                 }
                 Some(Reply::Answers(answers)) => {
