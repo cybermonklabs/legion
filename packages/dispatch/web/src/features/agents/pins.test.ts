@@ -9,7 +9,13 @@ import { api } from "../../api/client";
 import { userAgentStateQuery } from "../../api/queries";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
 import type { DispatchEvent, UserAgentState, UserAgentStates } from "../../api/types";
-import { legacyPinnedIds, pinnedAgentSessions, useAgentPinWrite, usePinnedAgents } from "./pins";
+import {
+  legacyPinnedIds,
+  type PinWriteEnd,
+  pinnedAgentSessions,
+  useAgentPinWrite,
+  usePinnedAgents,
+} from "./pins";
 
 test("the pins are the sessions with a pinned_at, oldest pin first", () => {
   const states: UserAgentStates = {
@@ -112,7 +118,7 @@ test("a read asked before a pin press does not take the session out of the rail 
 
     act(() => readAgentStatesAgain(client));
     await waitFor(() => expect(reads.asked).toHaveLength(2));
-    let pinned: Promise<boolean> | undefined;
+    let pinned: Promise<PinWriteEnd> | undefined;
     act(() => {
       pinned = hook.result.current.pin("planner-session", true);
     });
@@ -126,7 +132,7 @@ test("a read asked before a pin press does not take the session out of the rail 
 
     await act(async () => {
       write.resolve(pinAnswer);
-      expect(await pinned).toBe(true);
+      expect(await pinned).toBe("written");
     });
     expect(hook.result.current.pinned).toEqual(["planner-session"]);
   } finally {
@@ -146,7 +152,7 @@ test("a read asked while a pin is out waits for the pin's answer", async () => {
     await waitFor(() => expect(reads.asked).toHaveLength(1));
     await act(async () => reads.asked[0]?.resolve(unpinned));
 
-    let pinned: Promise<boolean> | undefined;
+    let pinned: Promise<PinWriteEnd> | undefined;
     act(() => {
       pinned = hook.result.current.pin("planner-session", true);
     });
@@ -162,7 +168,7 @@ test("a read asked while a pin is out waits for the pin's answer", async () => {
 
     await act(async () => {
       write.resolve(pinAnswer);
-      expect(await pinned).toBe(true);
+      expect(await pinned).toBe("written");
     });
     expect(hook.result.current.pinned).toEqual(["planner-session"]);
 
@@ -207,7 +213,7 @@ test("a read held behind a pin goes on the pin's own event, and shows another se
       reads.asked[0]?.resolve({ ...unpinned, "reviewer-session": { unread_replies: 0 } })
     );
 
-    let pinned: Promise<boolean> | undefined;
+    let pinned: Promise<PinWriteEnd> | undefined;
     act(() => {
       pinned = hook.result.current.pin("planner-session", true);
     });
@@ -255,7 +261,7 @@ test("a read held behind a pin goes on the pin's own event, and shows another se
 
     await act(async () => {
       write.resolve(pinAnswer);
-      expect(await pinned).toBe(true);
+      expect(await pinned).toBe("written");
     });
     expect(hook.result.current.states).toEqual(after);
   } finally {
