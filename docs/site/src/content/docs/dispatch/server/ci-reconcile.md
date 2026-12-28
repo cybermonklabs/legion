@@ -260,6 +260,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   A row that holds another head it learned before the request may be the older one, as when that head's `synchronize` delivery was lost, so that head is read.
   A run GitHub finished then reaches the record and the head settles; one GitHub still runs leaves the record as it was, and the listener asks again after its wait.
   For each suite short in a re-run it also lists the jobs of the workflow run's latest attempt (`GET /repos/{owner}/{repo}/actions/runs/{id}/jobs?filter=latest`, 40 to a page), which names each job's attempt, and writes that attempt onto the check run of the same id; the suite then holds every run GitHub counts and the head settles.
+  The pass's own whole read of a head does the same, so a fork head's re-run settles at the pass's next read of it.
   Where GitHub does not give the list, Dispatch logs `ci reconcile did not read the jobs of a head's re-run` at WARN and writes what it read, and the listener asks again after its wait.
   An attempt that starts between the two lists has other ids, so none of the runs read is taken for its, and the head stays held.
   A read that fails is read again after the verify loop's own backoff; one no later read mends deletes the request and logs `ci verify gave up a read request`.
