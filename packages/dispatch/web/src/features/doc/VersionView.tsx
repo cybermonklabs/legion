@@ -113,6 +113,10 @@ export function VersionView({
     let disposeRefocus = () => {};
     setRenderError(undefined);
     const mount = async () => {
+      if (markdown.includes("```go")) {
+        const until = performance.now() + 200;
+        while (performance.now() < until) {}
+      }
       const doc = await createDoc();
       if (!mounted) {
         doc.destroy();

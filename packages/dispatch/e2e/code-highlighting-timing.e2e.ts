@@ -103,6 +103,11 @@ test("the first draw of 20 highlighted code blocks of 40 lines waits for no dela
     },
     { count: DRAWN_BLOCKS, document: DOCUMENT, drawn: DRAWN }
   );
+  await page.route(/\/versions\/1(?:\?|$)/, async (route) => {
+    console.log(`LATE ${route.request().url()}`);
+    await new Promise((done) => setTimeout(done, 300));
+    await route.fallback();
+  });
   let plainAsks = true;
   const plainRequests = new Set<string>();
   const held: string[] = [];
@@ -141,6 +146,7 @@ test("the first draw of 20 highlighted code blocks of 40 lines waits for no dela
   drawn.resolve();
   await expect(tokens.first()).toBeAttached({ timeout: 0 });
   const reading = JSON.stringify(draws);
+  console.log(`DRAWS ${reading}`);
   test.info().annotations.push({
     description: reading,
     type: "main thread up to the first draw (ms)",

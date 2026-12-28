@@ -399,6 +399,9 @@ function shardWeightsFile(): string | undefined {
 }
 
 export default defineConfig({
+  grep: /the first draw of 20 highlighted code blocks/,
+  repeatEach: 3,
+  retries: 0,
   build: process.env[supervisedStackVariable]
     ? { external: ["**/packages/contracts/dist/**"] }
     : undefined,
