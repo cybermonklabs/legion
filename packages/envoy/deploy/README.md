@@ -400,7 +400,7 @@ A delivery that changed a record logs `github recorded` with the status's state,
 
 ### Private projects rollout
 
-The provisioning Job's `envoy-infra topology apply` creates `envoy_private_projects`, and Dispatch binds it and writes project keys and the completion marker `synced` after its writes land.
+The provisioning Job's `envoy-infra topology apply` creates `envoy_private_projects`, and Dispatch binds it and writes the project keys, then the completion marker `synced`.
 The services may roll out in any order, but the topology service gets its grant from the auth service, so `envoy-infra topology apply` can create the private-projects row only after the auth service runs this release.
 Rerun an apply that failed on that row before the auth service update.
 The topology apply must succeed before Dispatch can write the list; if it lags, listeners act as before until their first synced listing.
@@ -434,6 +434,31 @@ If the auth service does not yet grant a listener's read, the listener fails clo
 Once the bucket exists, a rolling update of a listener reads it at once, and listener releases keep the order "Contract discipline" in `docs/kubernetes/contract-discipline.md` sets for envelope changes.
 A listener that connects as a static NATS user (`NATS_NKEY_SEED` or `NATS_NKEY_SEED_FILE`) reads no bucket, treats no project as private, and needs none of the steps.
 A Dispatch that connects as one writes no bucket and logs `dispatch: the private-projects bucket is not written` once at start.
+
+### Restoring Dispatch's database
+
+`envoy_private_projects` and Dispatch's Postgres have separate backups, so a restored database can call a project public that a person has made private since the backup.
+The first comparison after the restore makes each such project private again.
+A Dispatch that starts on the restored database makes it before it serves a request, unless it logs the third line below; one that ran through the restore makes it within 10 seconds, while NATS answers.
+Keep the bucket as it is during a restore of the database: it is the only record of those projects.
+
+Alert on these three WARN lines, and after a restore read each one:
+
+- `dispatch: restored a private project in the database` names a project that is private again, with `found`, what the restored database said of it: `public`, `no project`, or `private, without its switch`.
+  Its owner or an administrator decides whether it stays private.
+  Check its people: somebody removed after the backup may be a member again.
+  A project found as `no project` was made again empty, and an administrator owns it.
+
+- `dispatch: a private project is missing from the database, and no administrator who has signed in can own it` names a key that Dispatch keeps for a project it could not make again.
+  Until an administrator in `DISPATCH_ADMINS` signs in, any full member can create a project under that key, and then sees what Envoy still holds for the old one.
+
+- `dispatch: serving without having compared the list of private projects with the database` gives the `reason`.
+  Until the next comparison, that process shows a project as the restored database does.
+
+If the bucket was restored too, from before a project turned private, no store knows of that project: add its key to the bucket by hand with the value `private`, and Dispatch does the rest.
+
+An SQL statement alone cannot make a project public: the next comparison makes it private again.
+Make it public through Dispatch (`PUT /api/v2/projects/{key}/access`), or write its newer `cancelled` row in `project_privacy_preparations` in the same transaction.
 
 ### Listener settings
 

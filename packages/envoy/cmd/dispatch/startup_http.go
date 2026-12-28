@@ -262,6 +262,7 @@ func (state *startupState) serve() {
 	if !boot.MigrateStep {
 		state.startAnnouncer()
 	}
+	state.awaitPrivateProjects()
 	if boot.MigrateStep {
 		state.observer.Mount(mountedMethods())
 		if !state.gate.openAfterRegistration(ctx, handler) {

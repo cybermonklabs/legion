@@ -19,8 +19,9 @@ func TestThePackageHandsOutNoRawHandle(t *testing.T) {
 	require.Empty(t, leaks, "public API mentions raw types")
 	want := []string{
 		"BucketMissing", "ConnectPrivateProjects", "ConnectRooms", "ConnectsAsStaticUser", "ErrClosed", "ErrLostWithConnection", "ErrNoDeadline", "ErrNoResponders", "ErrNotRoomSubject", "ErrReconnecting", "ErrRefused", "ErrRepliesDropped", "ErrTooLarge",
-		"PrivateProjects", "PrivateProjects.Close", "PrivateProjects.Connected", "PrivateProjects.Sync",
-		"PrivateProjectsSync", "PrivateProjectsSync.Deleted", "PrivateProjectsSync.Put",
+		"PrivateProjects", "PrivateProjects.AwaitConnected", "PrivateProjects.Close", "PrivateProjects.Connected", "PrivateProjects.Sync",
+		"PrivateProjectsSync", "PrivateProjectsSync.Deleted", "PrivateProjectsSync.Put", "PrivateProjectsSync.Unexplained",
+		"ProjectPrivacy", "ProjectPrivacy.Exists", "ProjectPrivacy.NamedState", "ProjectPrivacy.Newest", "ProjectPrivacy.NewestState", "ProjectPrivacy.Private",
 		"QueueBound", "QueueBound.Bytes", "QueueBound.Messages",
 		"Replies", "Replies.Dropped", "Replies.Read",
 		"RoomDrops", "RoomDrops.Channel", "RoomDrops.Queue", "RoomDrops.Unverified",
@@ -29,6 +30,7 @@ func TestThePackageHandsOutNoRawHandle(t *testing.T) {
 		"RoomSubject", "RoomSubjectPrefix", "RoomSubscription", "RoomSubscription.Close", "RoomSubscription.Done",
 		"RoomSubscription.Dropped", "RoomSubscription.Lost", "RoomSubscription.PeakRetained", "RoomSubscription.Retained",
 		"Rooms", "Rooms.Close", "Rooms.Connected", "Rooms.ConnectionChanged", "Rooms.MaxPayload", "Rooms.Publish", "Rooms.Reply", "Rooms.Request", "Rooms.Subscribe",
+		"UnexplainedProject", "UnexplainedProject.Project", "UnexplainedProject.Read", "UnexplainedProject.Revision", "UnexplainedProject.State",
 	}
 	slices.Sort(want)
 	require.Equal(t, want, names, "review any change to the public API")

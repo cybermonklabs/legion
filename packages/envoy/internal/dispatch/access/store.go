@@ -314,7 +314,11 @@ func GiveOwnerless(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, owner
 // (api's writeAccessError), and the caller named the person.
 var errOwnerNotAllowed = fmt.Errorf("%w: the new owner is not one", ErrOwnerNotAllowed)
 
-// SetVisibility makes project key public or private. It appends project.access_changed in tx.
+// SetVisibility makes project key public or private, a person's switch, and records it as one: to
+// private it commits the project's open preparation, or a new row where none is open, and to public
+// it cancels with a newer row, so the pass over the private-projects bucket
+// (privateprojects.Writer) can tell the switch from a database that went back. It appends
+// project.access_changed in tx.
 // Who may switch it is the caller's to decide first: the project's owner or an administrator
 // (api's project_access.go). A switch from public to private records the project as one each
 // session whose stored listener list names it reached, at the transaction's commit, through the
@@ -324,6 +328,22 @@ func SetVisibility(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, visib
 	if !slices.Contains(model.ProjectVisibilities, visibility) {
 		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("%w, not %q", ErrVisibilityInput, visibility)
 	}
+	access, event, err := writeVisibility(ctx, tx, ev, key, visibility, by)
+	if err != nil {
+		return model.ProjectAccess{}, model.Event{}, err
+	}
+	if visibility == model.ProjectPrivate {
+		err = commitSwitch(ctx, tx, key, by)
+	} else {
+		err = addSwitch(ctx, tx, key, switchCancelled, by)
+	}
+	if err != nil {
+		return model.ProjectAccess{}, model.Event{}, err
+	}
+	return access, event, nil
+}
+
+func writeVisibility(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, visibility string, by model.Actor) (model.ProjectAccess, model.Event, error) {
 	if err := updateProject(ctx, tx, key, `update projects set visibility = $2 where key = $1`, visibility); err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
 	}

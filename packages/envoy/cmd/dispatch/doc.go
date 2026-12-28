@@ -16,6 +16,9 @@
 // Postgres alone determines readiness. If it answers within store.HealthProbeTimeout, the response
 // is 200 and ok is true.
 //
+// A start waits at most five seconds for the first comparison of the list of private projects with
+// the database before it serves, so a NATS outage delays a start and stops none.
+//
 // The probe uses the dedicated health pool, not the shared pool.
 //
 // If Postgres does not answer within the probe deadline, the response is 503 with db and ok false.

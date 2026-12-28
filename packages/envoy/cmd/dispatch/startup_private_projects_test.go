@@ -1,0 +1,303 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
+)
+
+const (
+	privateStartOwner  = "olga@example.com"
+	privateStartAdmin  = "ada@example.com"
+	privateStartMember = "mia@example.com"
+
+	comparedLine    = `msg="dispatch: compared the list of private projects with the database before serving"`
+	notComparedLine = `level=WARN msg="dispatch: serving without having compared the list of private projects with the database"`
+)
+
+type restoredStart struct {
+	database *store.Store
+	nats     string
+}
+
+func newRestoredStart(t *testing.T, keys ...string) restoredStart {
+	t.Helper()
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(t.Context(), `insert into people (email, member_kind) values ($1, 'full'), ($2, 'full'), ($3, 'full')`,
+		privateStartOwner, privateStartAdmin, privateStartMember); err != nil {
+		t.Fatalf("seed the people: %v", err)
+	}
+	if _, err := database.Pool.Exec(t.Context(), `insert into projects (key, name, default_assignee) values ('ONE', 'One', $1)`, privateStartOwner); err != nil {
+		t.Fatalf("seed the project: %v", err)
+	}
+	_, natsURL := testnats.Start(t)
+	bustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
+	_, js := streamCheckBus(t, natsURL)
+	if err := bustest.ProvisionPrivateProjects(js, 1); err != nil {
+		t.Fatalf("provision the private-projects bucket: %v", err)
+	}
+	bucket, err := js.KeyValue(bus.PrivateProjectsBucket)
+	if err != nil {
+		t.Fatalf("open the private-projects bucket: %v", err)
+	}
+	for _, key := range keys {
+		if _, err := bucket.Put(key, fmt.Appendf(nil, "%d committed", time.Now().UnixMicro())); err != nil {
+			t.Fatalf("put the key of %s: %v", key, err)
+		}
+	}
+	return restoredStart{database: database, nats: natsURL}
+}
+
+type firstRequest struct {
+	answered chan httpAnswer
+	failed   chan error
+}
+
+func (s restoredStart) start(t *testing.T, natsURL string) (process *dispatchProcess, first firstRequest) {
+	t.Helper()
+	process = startDispatchProcessWith(t, databaseURLOf(t, s.database), dispatchOptions{
+		NATSURL: natsURL, SkipProvision: true, Env: map[string]string{"DISPATCH_ADMINS": privateStartAdmin},
+	})
+	first = firstRequest{answered: make(chan httpAnswer, 1), failed: make(chan error, 1)}
+	go func() {
+		answer, err := process.trySend(http.MethodGet, "/api/v2/projects/ONE/access", "", asUser(privateStartMember))
+		if err != nil {
+			first.failed <- err
+			return
+		}
+		first.answered <- answer
+	}()
+	return process, first
+}
+
+func (first firstRequest) require(t *testing.T, process *dispatchProcess, status int) {
+	t.Helper()
+	select {
+	case answer := <-first.answered:
+		if answer.status != status {
+			t.Fatalf("the first answer to a full member is %d %s, want %d:\n%s", answer.status, answer.body, status, process.Output.String())
+		}
+	case err := <-first.failed:
+		t.Fatalf("the first request: %v:\n%s", err, process.Output.String())
+	case <-process.Exited:
+		t.Fatalf("Dispatch exited before it answered:\n%s", process.Output.String())
+	}
+}
+
+func (p *dispatchProcess) requireReadsAsMissing(t *testing.T, key string) {
+	t.Helper()
+	path := func(key string) string { return "/api/v2/projects/" + key + "/access" }
+	missing := p.send(t, http.MethodGet, path("NOSUCH"), "", asUser(privateStartMember))
+	answer := p.send(t, http.MethodGet, path(key), "", asUser(privateStartMember))
+	if answer.status != missing.status || answer.status != http.StatusNotFound || string(answer.body) != string(missing.body) {
+		t.Fatalf("%s reads as %d %s, want the answer for a project that does not exist, %d %s", key, answer.status, answer.body, missing.status, missing.body)
+	}
+}
+
+func (p *dispatchProcess) waited(t *testing.T, line string) time.Duration {
+	t.Helper()
+	lines := p.logLines(line)
+	if len(lines) != 1 {
+		t.Fatalf("the process logged %d lines holding %q, want one:\n%s", len(lines), line, p.Output.String())
+	}
+	for _, attribute := range logAttribute.FindAllStringSubmatch(lines[0], -1) {
+		if attribute[1] == "waited_ms" {
+			waited, err := strconv.ParseInt(attribute[2], 10, 64)
+			if err != nil {
+				t.Fatalf("read %q: %v", lines[0], err)
+			}
+			return time.Duration(waited) * time.Millisecond
+		}
+	}
+	t.Fatalf("no waited_ms on %q", lines[0])
+	return 0
+}
+
+func TestAStartComparesThePrivateProjectsFirst(t *testing.T) {
+	t.Parallel()
+	t.Run("a project made private since the backup", func(t *testing.T) {
+		t.Parallel()
+		restored := newRestoredStart(t, "ONE")
+		process, first := restored.start(t, restored.nats)
+		first.require(t, process, http.StatusNotFound)
+		process.requireReadsAsMissing(t, "ONE")
+		process.waited(t, comparedLine)
+		if at, listening := process.loggedAt(t, comparedLine), process.loggedAt(t, process.listeningLine()); listening.Before(at) {
+			t.Errorf("Dispatch listened at %s, before the comparison ended at %s", listening, at)
+		}
+	})
+	t.Run("the list's connection comes up two seconds after the rest of the start", func(t *testing.T) {
+		t.Parallel()
+		restored := newRestoredStart(t, "ONE")
+		relay := holdConnectionNamed(t, restored.nats, "dispatch-private-projects")
+		process, first := restored.start(t, relay.url)
+		testwait.Eventually(t, "Dispatch to register, the last step of its start before the wait", func() bool {
+			var registered int
+			if err := restored.database.Pool.QueryRow(t.Context(), `select count(*) from server_processes`).Scan(&registered); err != nil {
+				t.Fatalf("read the registry: %v", err)
+			}
+			return registered == 1
+		})
+		select {
+		case <-time.After(2 * time.Second):
+		case early := <-first.answered:
+			t.Fatalf("Dispatch answered %d %s before the list's connection came up", early.status, early.body)
+		}
+		relay.release()
+		first.require(t, process, http.StatusNotFound)
+		process.waited(t, comparedLine)
+	})
+	t.Run("a project created since the backup", func(t *testing.T) {
+		t.Parallel()
+		restored := newRestoredStart(t, "LOST")
+		process, first := restored.start(t, restored.nats)
+		first.require(t, process, http.StatusOK)
+		process.requireReadsAsMissing(t, "LOST")
+		created := process.send(t, http.MethodPost, "/api/v1/projects", `{"key":"LOST","name":"Mine now"}`, asUser(privateStartMember))
+		var refusal struct {
+			Code string `json:"code"`
+		}
+		if err := json.Unmarshal(created.body, &refusal); err != nil || created.status != http.StatusConflict || refusal.Code != "PROJECT_EXISTS" {
+			t.Errorf("a full member's create of LOST = %d %s, want 409 PROJECT_EXISTS", created.status, created.body)
+		}
+		if answer := process.send(t, http.MethodGet, "/api/v2/projects/LOST/access", "", asUser(privateStartAdmin)); answer.status != http.StatusOK {
+			t.Errorf("the administrator who owns LOST reads %d %s, want 200", answer.status, answer.body)
+		}
+	})
+}
+
+func TestAStartThatCannotCompareThePrivateProjectsServes(t *testing.T) {
+	t.Parallel()
+	const limit = privateProjectsWait
+	t.Run("the project's lock is held", func(t *testing.T) {
+		t.Parallel()
+		restored := newRestoredStart(t, "ONE")
+		tx, err := restored.database.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatalf("begin: %v", err)
+		}
+		t.Cleanup(func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) })
+		if err := store.LockOwner(t.Context(), tx, store.ProjectOwner("ONE")); err != nil {
+			t.Fatalf("hold the project's lock: %v", err)
+		}
+		process, first := restored.start(t, restored.nats)
+		first.require(t, process, http.StatusOK)
+		if waited := process.waited(t, notComparedLine); waited < limit {
+			t.Errorf("Dispatch waited %s for a repair that could not be stored, want %s", waited, limit)
+		}
+		if err := tx.Rollback(t.Context()); err != nil {
+			t.Fatalf("let the lock go: %v", err)
+		}
+		testwait.Eventually(t, "the project to turn private once its lock is free", func() bool {
+			return process.send(t, http.MethodGet, "/api/v2/projects/ONE/access", "", asUser(privateStartMember)).status == http.StatusNotFound
+		})
+	})
+	t.Run("NATS has no list", func(t *testing.T) {
+		t.Parallel()
+		restored := newRestoredStart(t)
+		_, js := streamCheckBus(t, restored.nats)
+		if err := js.DeleteKeyValue(bus.PrivateProjectsBucket); err != nil {
+			t.Fatalf("delete the bucket: %v", err)
+		}
+		process, first := restored.start(t, restored.nats)
+		first.require(t, process, http.StatusOK)
+		if waited := process.waited(t, notComparedLine); waited >= limit {
+			t.Errorf("Dispatch waited %s for a list NATS does not have, want less than %s", waited, limit)
+		}
+	})
+	t.Run("NATS falls silent as the list's connection comes up", func(t *testing.T) {
+		t.Parallel()
+		restored := newRestoredStart(t, "ONE")
+		proxy := testnats.StartProxy(t, restored.nats)
+		relay := holdConnectionNamed(t, proxy.URL(), "dispatch-private-projects")
+		go func() {
+			<-relay.reached
+			proxy.Freeze()
+		}()
+		process, first := restored.start(t, relay.url)
+		first.require(t, process, http.StatusOK)
+		if waited := process.waited(t, notComparedLine); waited < limit || waited > limit+time.Second {
+			t.Errorf("Dispatch waited %s for a silent NATS, want %s", waited, limit)
+		}
+	})
+}
+
+type namedConnectionHold struct {
+	url     string
+	reached <-chan struct{}
+	release func()
+}
+
+func holdConnectionNamed(t *testing.T, target, name string) namedConnectionHold {
+	t.Helper()
+	server, err := url.Parse(target)
+	if err != nil {
+		t.Fatalf("read the NATS URL %s: %v", target, err)
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	reached, released := make(chan struct{}), make(chan struct{})
+	reach, release := sync.OnceFunc(func() { close(reached) }), sync.OnceFunc(func() { close(released) })
+	t.Cleanup(func() {
+		reach()
+		release()
+		_ = listener.Close()
+	})
+	go func() {
+		for {
+			client, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go relayHeld(client, server.Host, name, reach, released)
+		}
+	}()
+	relayed := *server
+	relayed.Host = listener.Addr().String()
+	return namedConnectionHold{url: relayed.String(), reached: reached, release: release}
+}
+
+func relayHeld(client net.Conn, target, name string, reach func(), released <-chan struct{}) {
+	defer client.Close()
+	upstream, err := net.Dial("tcp", target)
+	if err != nil {
+		return
+	}
+	defer upstream.Close()
+	go func() {
+		_, _ = io.Copy(client, upstream)
+		_ = client.Close()
+	}()
+	reader := bufio.NewReader(client)
+	connect, err := reader.ReadString('\n')
+	if err != nil {
+		return
+	}
+	if strings.Contains(connect, name) {
+		reach()
+		<-released
+	}
+	if _, err := io.WriteString(upstream, connect); err == nil {
+		_, _ = io.Copy(upstream, reader)
+	}
+}
