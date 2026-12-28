@@ -10,8 +10,11 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -21,17 +24,13 @@ func projectionViewer(ctx context.Context) model.Viewer {
 	return viewerFrom(ctx)
 }
 
-func hiddenApprovalFollower(sessionID string, by model.Actor, hides func(model.Actor) bool) bool {
-	return by.Kind == "session" && by.ID == sessionID && hides(by)
-}
-
 func (s *server) projectAskThreads(ctx context.Context, viewer model.Viewer, threaded []model.Ask, threads []*askThread) error {
 	if access.SeesEveryRow(viewer) {
 		return nil
 	}
 	lists := make([]askFollowerList, len(threads))
 	for index, thread := range threads {
-		lists[index] = askFollowerList{ask: threaded[index], followers: &thread.Followers}
+		lists[index] = askFollowerList{ask: threaded[index].ID, followers: &thread.Followers}
 	}
 	return s.projectAskFollowers(ctx, viewer, lists)
 }
@@ -68,6 +67,7 @@ var (
 )
 
 type eventFollowers struct {
+	AskID           string   `json:"ask_id"`
 	SessionID       string   `json:"session_id"`
 	Sessions        []string `json:"ask_sessions"`
 	SuppressedRoute string   `json:"suppressed_route_session_id"`
@@ -98,6 +98,8 @@ type eventReader struct {
 	readsReference         func(kind, id string) bool
 	people                 map[string][]string
 	sessions               map[string]bool
+	follows                map[string]map[string][]asks.FollowEntry
+	seesEveryWriter        bool
 	pullRequests           map[stepPullRequestKey]bool
 	posts                  map[string]bool
 	resultRoles            map[string]string
@@ -120,7 +122,7 @@ func (s *server) newEventReader(ctx context.Context, viewer model.Viewer, count 
 		Sees: viewer.Sees, Person: viewer.Person, Session: viewer.Session, HeldTo: viewer.HeldTo, Open: viewer.Open,
 	})
 	people := namedPeopleFilter{ctx: ctx, q: s.deps.Store.Pool, viewer: viewer}
-	var sessions, posts, results []string
+	var sessions, posts, results, askIDs []string
 	var agents []contracts.DispatchWorkflowActor
 	var stepPullRequests []stepPullRequestKey
 	seenStepPRs := map[stepPullRequestKey]bool{}
@@ -136,6 +138,13 @@ func (s *server) newEventReader(ctx context.Context, viewer model.Viewer, count 
 			return eventReader{}, fmt.Errorf("decode event %d: %w", event.ID, err)
 		}
 		sessions = append(sessions, named...)
+		followers, err := eventFollowersOf(event)
+		if err != nil {
+			return eventReader{}, fmt.Errorf("decode event %d: %w", event.ID, err)
+		}
+		if len(followers.Sessions) != 0 && uuid.Validate(followers.AskID) == nil && !slices.Contains(askIDs, followers.AskID) {
+			askIDs = append(askIDs, followers.AskID)
+		}
 		raw, _ := event.Payload.(json.RawMessage)
 		if agents, err = appendEventAgents(agents, event, raw, named); err != nil {
 			return eventReader{}, fmt.Errorf("decode event %d: %w", event.ID, err)
@@ -156,6 +165,25 @@ func (s *server) newEventReader(ctx context.Context, viewer model.Viewer, count 
 		}
 	}
 	reader.people = people.byScope
+	if len(askIDs) != 0 {
+		if reader.seesEveryWriter, err = seesEveryWriter(withHeldViewer(ctx, viewer), s.deps.Store.Pool); err != nil {
+			return eventReader{}, err
+		}
+	}
+	if len(askIDs) != 0 && !reader.seesEveryWriter {
+		if reader.follows, err = asks.FollowEntries(ctx, s.deps.Store.Pool, askIDs); err != nil {
+			return eventReader{}, err
+		}
+		for _, bySession := range reader.follows {
+			for session, entries := range bySession {
+				for _, entry := range entries {
+					if agentsOwn(entry.By, session) {
+						agents = append(agents, workflowActor(entry.By))
+					}
+				}
+			}
+		}
+	}
 	if reader.agents, err = judgeAgents(ctx, s.deps.Store.Pool, viewer, agents); err != nil {
 		return eventReader{}, err
 	}
@@ -187,9 +215,6 @@ func appendEventAgents(agents []contracts.DispatchWorkflowActor, event model.Eve
 	agents = append(agents, workflowActor(event.Actor), agentOfAct(event.Actor))
 	for _, session := range sessions {
 		agents = append(agents, contracts.DispatchWorkflowActor{Kind: "session", ID: session})
-	}
-	for _, follower := range event.ApprovalFollowers {
-		agents = append(agents, workflowActor(follower))
 	}
 	named, err := contracts.FindDispatchAgents(payload)
 	return append(agents, named.Named()...), err
@@ -541,16 +566,24 @@ func (reader eventReader) projectFollowers(event *model.Event, fields map[string
 		changed = true
 	}
 	sessions := slices.DeleteFunc(slices.Clone(followers.Sessions), func(session string) bool {
-		return !reader.sessions[session]
+		return !reader.findsFollower(event.ID, followers.AskID, session)
 	})
 	if len(sessions) != len(followers.Sessions) {
 		fields["ask_sessions"], _ = json.Marshal(sessions)
 		changed = true
 	}
-	if len(event.ApprovalFollowers) != 0 {
-		fields["approval_followers"], _ = json.Marshal(event.ApprovalFollowers)
-	}
 	return changed, nil
+}
+
+// findsFollower is whether the reader finds the session in the event's copy of who follows the ask, by the entries that
+// the copy rests on (shownReasons holds the rule).
+func (reader eventReader) findsFollower(event int64, ask, session string) bool {
+	if !reader.sessions[session] {
+		return false
+	}
+	return reader.seesEveryWriter || session == reader.viewer.Session || slices.ContainsFunc(asks.NamedAt(reader.follows[ask][session], event), func(entry asks.FollowEntry) bool {
+		return !agentsOwn(entry.By, session) || !reader.agents.hides(workflowActor(entry.By))
+	})
 }
 
 func projectChildEventParent(event *model.Event, viewer model.Viewer) bool {
