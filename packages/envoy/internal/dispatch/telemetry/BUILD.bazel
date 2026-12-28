@@ -128,7 +128,8 @@ CONTAINER_PARTS = {
         "TestAResultStoredBeforeCheckAttemptsReachesNoPublicView",
     ],
     "telemetry_containers_timeline_volume_test": [
-        "TestTheTimelineReadsOneIssueInUnderASecondReads",
+        "TestTheTimelineReadsOneIssueInUnderASecondReadsIssueViews",
+        "TestTheTimelineReadsOneIssueInUnderASecondReadsWindowsAndPulls",
         "TestTheTimelineReadsOneIssueInUnderASecondRefreshes",
         "TestTimelineRefreshKeepsFullBatchMemoryBounded",
     ],
