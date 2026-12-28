@@ -123,8 +123,8 @@ func TestMsgIDClosureControlFirstCallerWins(t *testing.T) {
 		answered := len(fixed.front.exchanges())
 		daemonErr := daemonOutbox.run(held, fixed)
 		daemon := fixed.front.exchanges()[answered:]
-		if daemonErr != nil || len(daemon) == 0 || daemon[len(daemon)-1].credential != "dpop" || !daemon[len(daemon)-1].duplicate {
-			t.Fatalf("the daemon's run of its %s row through the enforcing listener returned %v, exchanges %+v; the control expects a DPoP publish answered as a duplicate", family, daemonErr, daemon)
+		if daemonErr != nil || len(daemon) == 0 || daemon[len(daemon)-1].credential != "dpop" || daemon[len(daemon)-1].status != http.StatusOK || !daemon[len(daemon)-1].duplicate {
+			t.Fatalf("the daemon's run of its %s row through the enforcing listener returned %v, exchanges %+v; the control expects a DPoP publish answered 200 as a duplicate", family, daemonErr, daemon)
 		}
 		// Each check below reports on its own.
 		if sent := publishes(daemon); len(sent) != 1 {
@@ -172,8 +172,8 @@ func TestMsgIDClosureRefusedCallersLeaveNoFrame(t *testing.T) {
 			t.Fatalf("the daemon's run of its %s row with the key %s: %v, want it stored", family, send.key, err)
 		}
 		daemon := fixed.front.exchanges()[seen:]
-		if len(daemon) == 0 || daemon[len(daemon)-1].credential != "dpop" || daemon[len(daemon)-1].duplicate {
-			t.Fatalf("the daemon's publish exchanges %+v, want a DPoP publish answered as no duplicate", daemon)
+		if len(daemon) == 0 || daemon[len(daemon)-1].credential != "dpop" || daemon[len(daemon)-1].status != http.StatusOK || daemon[len(daemon)-1].duplicate {
+			t.Fatalf("the daemon's publish exchanges %+v, want a DPoP publish answered 200 as no duplicate", daemon)
 		}
 		if sent := publishes(daemon); len(sent) != 1 {
 			t.Errorf("the daemon's run made %d publish requests through the listener's front, want one: %+v", len(sent), sent)
@@ -192,14 +192,14 @@ func TestMsgIDClosureRefusedCallersLeaveNoFrame(t *testing.T) {
 }
 
 // TestMsgIDClosureRestartAcksOriginalSequence: the daemon's outbox runs a row, the listener stores
-// it and its answer is lost; the outbox restarts from the same PostgreSQL row and its executor runs
-// the row again through a fresh listener process, which no earlier answer of this send reached. The
-// retry sends the first run's bytes, to its target under its key; the answer the daemon gets is a
-// duplicate, and the listener's record of that answer names the original copy, the one it read at
-// JetStream's sequence; and the retry adds no frame to the server, which keeps the original copy at
-// its sequence, unchanged, and no second copy under any key. A caller refused in between with the
-// daemon's exact inputs, not kept and kept, adds no frame, while its publishes under an ordinary key
-// still store.
+// it and answers it with success, and that answer is lost; the outbox restarts from the same
+// PostgreSQL row and its executor runs the row again through a fresh listener process, which no
+// earlier answer of this send reached. The retry sends the first run's bytes, to its target under
+// its key; the answer the daemon gets is a duplicate, and the listener's record of that answer
+// names the original copy, the one it read at JetStream's sequence; and the retry adds no frame to
+// the server, which keeps the original copy at its sequence, unchanged, and no second copy under
+// any key. A caller refused in between with the daemon's exact inputs, not kept and kept, adds no
+// frame, while its publishes under an ordinary key still store.
 //
 // Its four cases run at once: one after another they took 32.6 s of Go time on a slow build node,
 // where the part's 60 s deadline leaves its waits about 33 s, and its last case ran out of time.
@@ -221,12 +221,20 @@ func TestMsgIDClosureRestartAcksOriginalSequence(t *testing.T) {
 		if len(firstSent) != 1 {
 			t.Fatalf("the first run made %d publishes through its front, want one: %+v", len(firstSent), firstSent)
 		}
+		// The answer the front lost was the listener's success: a DPoP publish answered 200, not as a
+		// duplicate.
+		if lost := firstSent[0]; lost.credential != "dpop" || lost.status != http.StatusOK || lost.duplicate {
+			t.Fatalf("the listener answered the first run's %s publish %d %s, which the front dropped; want 200, not as a duplicate", lost.credential, lost.status, lost.body)
+		}
 		sent := firstSent[0].request
 		if got := readPublish(t, sent); got.key != send.key || got.topic != send.topic {
 			t.Fatalf("the first run sent the key %s to %s, want the row's key %s to its role's topic %s", got.key, got.topic, send.key, send.topic)
 		}
 		step := fmt.Sprintf("the daemon's first run of its %s row", family)
 		stored := r.forwardOf(t, step, r.added(t, step), sent)
+		if named := first.daemonAnswerCopy(t); named != stored.eventID {
+			t.Errorf("the first listener's record of the daemon's first run names the copy %q, want the copy it stored, %s at sequence %d", named, stored.eventID, stored.seq)
+		}
 
 		fresh := r.listener(msgidEnforce, caller)
 		if between := r.refused(t, fresh, caller, send, "between the runs"); !bytes.Equal(between, sent) {
@@ -782,15 +790,19 @@ func (r *msgidRig) forwardOf(t *testing.T, step string, frames []msgidCopy, requ
 
 // refused sends the daemon's exact inputs for send from caller through l in both shapes of the
 // publish route: not kept, as the daemon's executor sends them, and kept. Each must be answered
-// with one 403 to the caller's class, the reserved-key refusal, and add no frame to the server. It
-// returns the bytes of the request that was not kept, to compare with the daemon's own.
+// with one 403 to the caller's class, the reserved-key refusal: the answer names dedupe_key as the
+// field refused, and the listener's own record of the call is a capability refusal of that
+// caller's credential under the enforced Legion key policy, whose verdict on the key is refuse (the
+// listener writes those two fields only where it decides a daemon key, api.go's publish handler).
+// Each call adds no frame to the server. It returns the bytes of the request that was not kept, to
+// compare with the daemon's own.
 func (r *msgidRig) refused(t *testing.T, l *msgidListener, caller msgidCaller, send msgidSend, when string) []byte {
 	t.Helper()
 	other := r.caller(l, caller)
 	var notKept []byte
 	for _, keep := range []bool{false, true} {
 		step := fmt.Sprintf("the %s publish of %s with keep %t %s", caller, send.key, keep, when)
-		seen := len(l.front.exchanges())
+		seen, recorded := len(l.front.exchanges()), len(l.publishRecords())
 		var err error
 		if keep {
 			_, err = other.PublishKept(t.Context(), send.topic, send.message, send.payload, send.key)
@@ -802,8 +814,20 @@ func (r *msgidRig) refused(t *testing.T, l *msgidListener, caller msgidCaller, s
 			t.Errorf("%s returned %v with the exchanges %+v, want one 403 to that caller", step, err, got)
 		}
 		r.addedNone(t, step)
+		rec := l.recordOf(t, recorded, step)
+		if rec.Credential != caller.listenerLabel() || rec.Topic != send.topic || rec.Outcome != "capability_refused" || rec.Status != http.StatusForbidden ||
+			rec.Policy != msgidEnforce || rec.Verdict != "refuse" {
+			t.Errorf("the listener recorded %s as %+v; want the reserved-key refusal: credential %s, topic %s, outcome capability_refused, status 403, legion_key_policy %s, legion_key_verdict refuse",
+				step, rec, caller.listenerLabel(), send.topic, msgidEnforce)
+		}
 		if len(got) != 1 {
 			continue
+		}
+		var answer struct {
+			Expected []string `json:"expected"`
+		}
+		if json.Unmarshal([]byte(got[0].body), &answer) != nil || !slices.Contains(answer.Expected, "dedupe_key") {
+			t.Errorf("%s was answered %d %s; want the reserved-key refusal, which names dedupe_key in expected", step, got[0].status, got[0].body)
 		}
 		if sent := readPublish(t, got[0].request); sent.key != send.key || sent.topic != send.topic || sent.message != send.message || sent.keep == nil || *sent.keep != keep {
 			t.Errorf("%s sent %s, want the key %s to %s with the message %q and keep %t", step, got[0].request, send.key, send.topic, send.message, keep)
@@ -971,6 +995,56 @@ func readPublish(t *testing.T, body []byte) msgidPublish {
 	return msgidPublish{key: request.DedupeKey, topic: request.Topic, message: request.Message, payload: request.Payload, keep: request.Keep}
 }
 
+// msgidRecord is the listener's record line of one request to its publish route
+// (requestRecord.write, packages/envoy/cmd/listener/request_record.go).
+type msgidRecord struct {
+	Msg        string `json:"msg"`
+	Credential string `json:"credential"`
+	Topic      string `json:"topic"`
+	EventID    string `json:"event_id"`
+	Outcome    string `json:"outcome"`
+	Status     int    `json:"status"`
+	Policy     string `json:"legion_key_policy"`
+	Verdict    string `json:"legion_key_verdict"`
+}
+
+// publishRecords returns the record lines the listener has written of its publish route, in order.
+func (l *msgidListener) publishRecords() []msgidRecord {
+	var all []msgidRecord
+	for line := range strings.Lines(l.listener.Output()) {
+		var record msgidRecord
+		if json.Unmarshal([]byte(line), &record) == nil && record.Msg == "listener publish" {
+			all = append(all, record)
+		}
+	}
+	return all
+}
+
+// recordOf returns the listener's record of the one publish request step sent: the record after
+// the first before records. The listener writes the line after its answer, so the read waits for
+// it, until the test's shared give-up.
+func (l *msgidListener) recordOf(t *testing.T, before int, step string) msgidRecord {
+	t.Helper()
+	all := testwait.Until(t, "the listener's record of "+step, func() ([]msgidRecord, bool) {
+		all := l.publishRecords()
+		return all, len(all) > before
+	})
+	if len(all) != before+1 {
+		t.Errorf("the listener wrote %d records of %s, want one: %+v", len(all)-before, step, all[before:])
+	}
+	return all[before]
+}
+
+// listenerLabel is the credential the listener's records give a request of the caller:
+// credentialSharedToken for the shared bearer and credentialNone for no identity on an open
+// listener (packages/envoy/cmd/listener/apiauth.go).
+func (c msgidCaller) listenerLabel() string {
+	if c == msgidSharedBearer {
+		return "shared_token"
+	}
+	return "none"
+}
+
 // daemonAnswerCopy returns the event ID that the listener's record line of the daemon's one
 // accepted publish names. Where JetStream answers that publish as a duplicate, the listener reads
 // the stored copy at the sequence JetStream names and records that copy's event ID
@@ -981,14 +1055,8 @@ func (l *msgidListener) daemonAnswerCopy(t *testing.T) string {
 	deadline := time.Now().Add(10 * time.Second)
 	for {
 		var named []string
-		for line := range strings.Lines(l.listener.Output()) {
-			var record struct {
-				Msg        string `json:"msg"`
-				Credential string `json:"credential"`
-				Outcome    string `json:"outcome"`
-				EventID    string `json:"event_id"`
-			}
-			if json.Unmarshal([]byte(line), &record) == nil && record.Msg == "listener publish" && record.Credential == "broker" && record.Outcome == "accepted" {
+		for _, record := range l.publishRecords() {
+			if record.Credential == "broker" && record.Outcome == "accepted" {
 				named = append(named, record.EventID)
 			}
 		}
