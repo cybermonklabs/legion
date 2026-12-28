@@ -1,0 +1,360 @@
+package routing
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"reflect"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/danielgtaylor/huma/v2"
+)
+
+// File is an upload's file, as the decoder reads it from a multipart body.
+type File struct {
+	Name        string
+	ContentType string
+	Content     []byte
+}
+
+// Request is what the chain read of one request before Huma's step, which a bound handler reads
+// through In: the decoder's read, the path values, the headers the operation's handler reads, the
+// API version and the caller resolver. Huma hands the handler a context alone, so the chain puts
+// the value there (WithRequest).
+type Request struct {
+	Query      any
+	Values     map[string][]string
+	Body       any
+	Members    map[string]json.RawMessage
+	Raw        []byte
+	File       *File
+	MediaType  string
+	PathValues map[string]string
+	Headers    http.Header
+	Version    int
+	Callers    Callers
+	// ReadInput is the input reader a module declares for a request the decoder does not read.
+	ReadInput func() (any, error)
+}
+
+type requestKey struct{}
+
+func WithRequest(ctx context.Context, request *Request) context.Context {
+	return context.WithValue(ctx, requestKey{}, request)
+}
+
+func RequestOf(ctx context.Context) (*Request, bool) {
+	request, ok := ctx.Value(requestKey{}).(*Request)
+	return request, ok
+}
+
+// Callers resolves the request's caller in today's three forms. Each value is whatever api's
+// resolver gives (a handler asserts model.Actor), since routing names no model type.
+type Callers struct {
+	// Optional is the caller if the request names one, as optionalActor gives it.
+	Optional func() (any, bool, error)
+	// From is the caller checked against an actor the body supplies, as actorFrom gives it.
+	From func(supplied any) (any, error)
+	// Person is the acting person with its scope check, as actingPerson gives it.
+	Person func() (any, error)
+}
+
+// NewCallers resolves the optional caller and the acting person each at most once, when a
+// handler first asks, so each refusal comes at the point in the handler where today's comes.
+func NewCallers(optional func() (any, bool, error), from func(supplied any) (any, error), person func() (any, error)) Callers {
+	callers := Callers{From: from}
+	if optional != nil {
+		var once sync.Once
+		var caller any
+		var present bool
+		var err error
+		callers.Optional = func() (any, bool, error) {
+			once.Do(func() { caller, present, err = optional() })
+			return caller, present, err
+		}
+	}
+	if person != nil {
+		callers.Person = sync.OnceValues(person)
+	}
+	return callers
+}
+
+// In is a typed operation's input. Its one field is unexported, so Huma reads no parameter and
+// no body for it: the chain's decoder has read the request, and In reads that read.
+type In[Q, B any] struct {
+	request *Request
+}
+
+// Query is the decoder's query value; it panics where the operation declares another type, as
+// v2Query does.
+func (in *In[Q, B]) Query() Q {
+	return held[Q](in.request.Query, "query")
+}
+
+// Body is the decoder's body value, a union's arm for a union body, and the zero B where the
+// request carries none.
+func (in *In[Q, B]) Body() B {
+	return held[B](in.request.Body, "body")
+}
+
+func held[T any](value any, part string) T {
+	if value == nil {
+		var zero T
+		return zero
+	}
+	typed, ok := value.(T)
+	if !ok {
+		panic(fmt.Sprintf("the decoder read a %s of %T, and the operation declares %T", part, value, *new(T)))
+	}
+	return typed
+}
+
+func (in *In[Q, B]) Values() map[string][]string         { return in.request.Values }
+func (in *In[Q, B]) Members() map[string]json.RawMessage { return in.request.Members }
+func (in *In[Q, B]) Raw() []byte                         { return in.request.Raw }
+func (in *In[Q, B]) MediaType() string                   { return in.request.MediaType }
+func (in *In[Q, B]) Path(name string) string             { return in.request.PathValues[name] }
+func (in *In[Q, B]) Header(name string) string           { return in.request.Headers.Get(name) }
+func (in *In[Q, B]) Version() int                        { return in.request.Version }
+func (in *In[Q, B]) Callers() Callers                    { return in.request.Callers }
+func (in *In[Q, B]) ReadInput() (any, error)             { return in.request.ReadInput() }
+func (in *In[Q, B]) File() File {
+	if in.request.File == nil {
+		return File{}
+	}
+	return *in.request.File
+}
+
+// Binding is one operation with its handler, ready to register on a Huma API at each version.
+type Binding struct {
+	facts    OperationFacts
+	register func(api huma.API, registered huma.Operation)
+}
+
+// Bind binds a typed operation to its handler, which reads only its input and returns its output
+// or an error.
+func Bind[Q, B, O any](op Operation[In[Q, B], O], h func(context.Context, *In[Q, B]) (*O, error)) Binding {
+	facts := op.Facts()
+	return Binding{facts: facts, register: func(api huma.API, registered huma.Operation) {
+		huma.Register(api, registered, func(ctx context.Context, _ *In[Q, B]) (*O, error) {
+			request, ok := RequestOf(ctx)
+			if !ok {
+				return nil, fmt.Errorf("%s %s: the request reached its handler with no request value", facts.Ref.Method, facts.Ref.Path)
+			}
+			return h(ctx, &In[Q, B]{request: request})
+		})
+	}}
+}
+
+func (binding Binding) Facts() OperationFacts { return binding.facts }
+
+// Register registers the operation on api at version's path, and reports false where the
+// operation is not served at that version.
+func (binding Binding) Register(api huma.API, version int) bool {
+	registered, served := binding.facts.Registration(version)
+	if served {
+		binding.register(api, registered)
+	}
+	return served
+}
+
+// Raw is an answer that Huma writes as its bytes.
+type Raw struct {
+	Status             int
+	ContentType        string `header:"Content-Type" hidden:"true"`
+	ETag               string `header:"ETag"`
+	CacheControl       string `header:"Cache-Control"`
+	ContentDisposition string `header:"Content-Disposition"`
+	Body               []byte
+}
+
+// Stream is an answer whose body function sets its headers and status, then writes and flushes
+// each frame through the Huma context's BodyWriter.
+type Stream = huma.StreamResponse
+
+// Answer is one decoded answer of an operation: its status and headers, and its output, whose
+// body is the JSON answer decoded into the output type's Body, or a raw answer's bytes.
+type Answer[O any] struct {
+	Status int
+	Header http.Header
+	Output *O
+}
+
+// Decode decodes one answer of op: a refusal (status 400 and above) as a *Problem error; a JSON
+// answer into O's Body, refusing a member that Body's type lacks; a raw answer's bytes into a
+// Body of []byte with its content type.
+func (op Operation[I, O]) Decode(status int, header http.Header, body []byte) (Answer[O], error) {
+	answer := Answer[O]{Status: status, Header: header}
+	if status >= http.StatusBadRequest {
+		var refusal struct {
+			Code  string `json:"code"`
+			Error string `json:"error"`
+		}
+		if err := json.Unmarshal(body, &refusal); err != nil {
+			return answer, fmt.Errorf("%s %s answered %d with no refusal body: %w", op.Huma.Method, op.Huma.Path, status, err)
+		}
+		return answer, NewProblem(status, refusal.Code, refusal.Error, json.RawMessage(body), header)
+	}
+	output := new(O)
+	value := reflect.ValueOf(output).Elem()
+	if field := value.FieldByName("Status"); field.IsValid() && field.Kind() == reflect.Int {
+		field.SetInt(int64(status))
+	}
+	if field := value.FieldByName("ContentType"); field.IsValid() && field.Kind() == reflect.String {
+		field.SetString(header.Get("Content-Type"))
+	}
+	bodyField := value.FieldByName("Body")
+	switch {
+	case !bodyField.IsValid() || bodyField.Kind() == reflect.Func:
+	case bodyField.Type() == reflect.TypeFor[[]byte]():
+		bodyField.SetBytes(body)
+	default:
+		decoder := json.NewDecoder(bytes.NewReader(body))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(bodyField.Addr().Interface()); err != nil {
+			return answer, fmt.Errorf("%s %s: decode its %d answer into %s: %w", op.Huma.Method, op.Huma.Path, status, bodyField.Type(), err)
+		}
+	}
+	answer.Output = output
+	return answer, nil
+}
+
+// Call sends op to the server at base, at its /api/v2 path: the path values in the pattern's
+// order, query (a value of op's query type) and a JSON body, and decodes the answer (Decode).
+func (op Operation[I, O]) Call(ctx context.Context, client *http.Client, base string, path []string, query any, body any) (Answer[O], error) {
+	refuse := func(format string, args ...any) (Answer[O], error) {
+		return Answer[O]{}, fmt.Errorf("%s %s: %s", op.Huma.Method, op.Huma.Path, fmt.Sprintf(format, args...))
+	}
+	if reflect.TypeOf(query) != reflect.TypeOf(op.Query) {
+		return refuse("its query is a %T, and the call gave a %T", op.Query, query)
+	}
+	target, err := fillPath(op.Huma.Path, path)
+	if err != nil {
+		return refuse("%v", err)
+	}
+	values, err := encodeQuery(query)
+	if err != nil {
+		return refuse("%v", err)
+	}
+	var reader io.Reader
+	if body != nil {
+		encoded, err := json.Marshal(body)
+		if err != nil {
+			return refuse("encode its body: %v", err)
+		}
+		reader = bytes.NewReader(encoded)
+	}
+	address := strings.TrimSuffix(base, "/") + "/api/v2" + target
+	if encoded := values.Encode(); encoded != "" {
+		address += "?" + encoded
+	}
+	request, err := http.NewRequestWithContext(ctx, op.Huma.Method, address, reader)
+	if err != nil {
+		return refuse("%v", err)
+	}
+	if body != nil {
+		request.Header.Set("Content-Type", "application/json")
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		return refuse("%v", err)
+	}
+	defer response.Body.Close()
+	read, err := io.ReadAll(response.Body)
+	if err != nil {
+		return refuse("read its answer: %v", err)
+	}
+	return op.Decode(response.StatusCode, response.Header, read)
+}
+
+func fillPath(pattern string, values []string) (string, error) {
+	segments := strings.Split(pattern, "/")
+	next := 0
+	for index, segment := range segments {
+		if !strings.HasPrefix(segment, "{") || !strings.HasSuffix(segment, "}") {
+			continue
+		}
+		if next == len(values) {
+			return "", fmt.Errorf("the pattern holds more path values than the %d the call gave", len(values))
+		}
+		segments[index] = url.PathEscape(values[next])
+		next++
+	}
+	if next != len(values) {
+		return "", fmt.Errorf("the pattern holds %d path values, and the call gave %d", next, len(values))
+	}
+	return strings.Join(segments, "/"), nil
+}
+
+// encodeQuery writes a query value as the decoder reads it back (QuerySchema), leaving out each
+// key whose value is its zero.
+func encodeQuery(query any) (url.Values, error) {
+	values := url.Values{}
+	if query == nil {
+		return values, nil
+	}
+	schema, err := CompileQuery(reflect.TypeOf(query))
+	if err != nil {
+		return nil, err
+	}
+	value := reflect.ValueOf(query)
+	for _, field := range schema.Fields {
+		member := value.FieldByIndex(field.Index)
+		switch field.Kind {
+		case QueryFilterValue:
+			filter := reflect.New(member.Type())
+			filter.Elem().Set(member)
+			set, none, held := filter.Interface().(queryFilterParts).FilterParts()
+			switch {
+			case *none:
+				values.Add(field.Key, QueryNone)
+			case *set:
+				values.Add(field.Key, formatQueryScalar(held))
+			}
+		case QuerySortValue:
+			if sort := member.Interface().(QuerySort); sort.Field != "" {
+				values.Add(field.Key, map[bool]string{true: "-"}[sort.Descending]+sort.Field)
+			}
+		case QueryList:
+			var each []string
+			for index := range member.Len() {
+				each = append(each, formatQueryScalar(member.Index(index)))
+			}
+			if field.Comma && len(each) > 0 {
+				each = []string{strings.Join(each, ",")}
+			}
+			values[field.Key] = append(values[field.Key], each...)
+		default:
+			for member.Kind() == reflect.Pointer && !member.IsNil() {
+				member = member.Elem()
+			}
+			if !member.IsZero() {
+				values.Add(field.Key, formatQueryScalar(member))
+			}
+		}
+	}
+	return values, nil
+}
+
+func formatQueryScalar(value reflect.Value) string {
+	if at, ok := value.Interface().(time.Time); ok {
+		return at.Format(time.RFC3339)
+	}
+	switch value.Kind() {
+	case reflect.String:
+		return value.String()
+	case reflect.Bool:
+		return strconv.FormatBool(value.Bool())
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		return strconv.FormatInt(value.Int(), 10)
+	}
+	panic(errors.New("the query model reads no " + value.Type().String() + " value"))
+}
