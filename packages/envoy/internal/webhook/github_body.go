@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 )
@@ -34,7 +35,11 @@ func (b *deliveryBody) prepare(ctx context.Context, publisher Publisher, item co
 		b.omitted = fmt.Sprintf("an envelope of %d bytes is past the hub's max payload of %d bytes less %d bytes of headroom",
 			len(encoded), maxPayload, contracts.GithubBodyHeadroom)
 	}
-	return contracts.GithubBodyMarker(item, b.input, b.size, b.omitted)
+	item = contracts.GithubBodyMarker(item, b.input, b.size, b.omitted)
+	if strings.HasSuffix(item.Topic, "."+contracts.GithubBodyKind) {
+		item.GithubBodyOmitted.BodyOmitted = "a different reason on the body copy"
+	}
+	return item
 }
 
 func (b *deliveryBody) omit(item contracts.Envelope, why string) contracts.Envelope {
