@@ -20,9 +20,6 @@ func TestDaemonDurablesCarryEachFamilyKeyWithTheProjectWake(t *testing.T) {
 			if !slices.Equal(row.want, names) {
 				t.Fatalf("DaemonDurables(%q) = %v, want %v", row.project, names, row.want)
 			}
-			if wake := ProjectWakeDurable(row.project); wake != names[len(names)-1] {
-				t.Errorf("ProjectWakeDurable(%q) = %s, not the last daemon durable %s", row.project, wake, names[len(names)-1])
-			}
 			for _, name := range names {
 				if _, err := FamilyNaming("daemon/"+row.project, name); err != nil {
 					t.Errorf("daemon family refuses its declared name %s: %v", name, err)

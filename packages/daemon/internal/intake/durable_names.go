@@ -243,7 +243,7 @@ func (d *durableNames) open(ctx context.Context, config jetstream.ConsumerConfig
 	logical := config.Durable
 	defer d.opened(logical)()
 	req := consumernames.CreateRequest{Create: d.create(config), First: d.first, InitialSequence: config.OptStartSeq}
-	projectWake := logical == projectWakeConsumerName(d.project)
+	projectWake := logical == consumernames.ProjectWakeDurable(d.project)
 	if projectWake {
 		var limit uint64
 		req.Lower = config.OptStartSeq

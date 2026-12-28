@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout/reviewed"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -296,7 +297,7 @@ func declare(step Step, in Inputs) (Layout, error) {
 			b.service(holder(topology.ControlStream), ClientsAccount, read, Response{})
 		}
 	}
-	for _, family := range clientsFamilies() {
+	for _, family := range clientsFamilies(step) {
 		b.service(holder(bus.Stream), ClientsAccount, family, Response{})
 	}
 	for _, ci := range []struct{ stream, subjects string }{
@@ -534,11 +535,14 @@ func clientsStreamCalls(st store) []call {
 }
 
 // clientsFamilies are the notification stream's captured families that CLIENTS' writers publish
-// today, each crossing from the account that holds the stream: every subject the stream carries,
-// with its kept lane's families one by one in place of the whole lane, whose session and daemon
-// families are the role service's, and the Legion lanes one by one in place of every Legion
-// subject, which leaves each project's agent input to its daemon.
-func clientsFamilies() []string {
+// today at step, each crossing from the account that holds the stream: every subject the stream
+// carries, with its kept lane's families one by one in place of the whole lane, whose session and
+// daemon families are the role service's, and the Legion lanes one by one in place of every Legion
+// subject, which leaves each project's agent input to its daemon. A carried subject that a protected
+// family row covers crosses only while some CLIENTS operation publishes it today
+// (publishedFromClients): a protected family with no writer in CLIENTS yet crosses from no CLIENTS
+// account.
+func clientsFamilies(step Step) []string {
 	var families []string
 	for _, subject := range bus.StreamCarriedSubjects() {
 		switch subject {
@@ -555,10 +559,39 @@ func clientsFamilies() []string {
 				contracts.LegionWorkerSubject("*"),
 			)
 		default:
-			families = append(families, subject)
+			if !protectedFamily(subject) || publishedFromClients(step, subject) {
+				families = append(families, subject)
+			}
 		}
 	}
 	return families
+}
+
+// protectedFamily reports whether a row of the reviewed protected family table covers subject.
+func protectedFamily(subject string) bool {
+	return slices.ContainsFunc(reviewed.Families(), func(f reviewed.Family) bool { return subjectUnder(subject, f.Pattern) })
+}
+
+// publishedFromClients reports whether an operation that a kind placed in CLIENTS at step uses
+// today publishes a subject under family and crosses: reviewed/supported-operations.json, the
+// source the live first-hold test reads for what a CLIENTS client may store.
+func publishedFromClients(step Step, family string) bool {
+	var kinds []string
+	for _, p := range reviewed.Placements(string(step)) {
+		if p.Account == ClientsAccount {
+			kinds = append(kinds, p.Kind)
+		}
+	}
+	return slices.ContainsFunc(reviewed.SupportedOperations(), func(op reviewed.SupportedOperation) bool {
+		publish := op.Operation == reviewed.OperationStoredPublish || op.Operation == reviewed.OperationCorePublish
+		return publish && op.Crosses && op.AppliesTo(string(step)) && slices.Contains(kinds, op.Kind) && subjectUnder(op.Subject, family)
+	})
+}
+
+// subjectUnder reports whether every subject that subject matches, filter matches too.
+func subjectUnder(subject, filter string) bool {
+	meet, ok := natsgrant.SubjectsMeet(subject, filter)
+	return ok && meet == subject
 }
 
 // writerFamily is a protected family whose writer sits in FANOUT or ROLE: the writer's account,
