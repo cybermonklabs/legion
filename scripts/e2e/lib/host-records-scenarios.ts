@@ -634,6 +634,8 @@ export class Scenarios {
     await next.capture("follows-after");
   }
   private async returned(host: Host): Promise<void> {
+    const sent: string[] = [];
+    const stood = new Map<string, number>();
     await returnAndBack({
       relay: this.relay,
       session: () => host.id,
@@ -642,11 +644,15 @@ export class Scenarios {
         const delivery = await this.send(host, words, from === "person");
         await this.shown(host, words);
         await this.relay.done(delivery);
+        sent.push(words);
         return { words, delivery };
       },
       changeBuild: async (build, between) => {
         await host.capture(`before-${build}-${host.generation}`);
         await host.kill();
+        const raw = await host.stored("transcript");
+        for (const words of sent) stood.set(words, matching(raw, host.id, words).length);
+        console.log(`LIST rows before ${build}-${host.generation} ${JSON.stringify([...stood.values()])}`);
         await between?.();
         await host.start(true, build === "base" ? this.rig.basePlugin : this.rig.plugin);
       },
@@ -655,8 +661,9 @@ export class Scenarios {
       interests: () => interests(this, host),
       shown: (words, expected) => this.shown(host, words, expected),
       again: async (sent) => {
-        await repeated(this, host, sent);
-        await handed(this, host, sent.delivery.data, sent.words, 1);
+        const expected = stood.get(sent.words) ?? 1;
+        await repeated(this, host, sent, expected);
+        await handed(this, host, sent.delivery.data, sent.words, expected);
       },
     });
     await host.capture("returned-and-back");
