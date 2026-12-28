@@ -3,6 +3,7 @@ package eventidtest
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -28,6 +29,28 @@ func TestWalkReadsNestedRoutineWrites(t *testing.T) {
 		if writes != 1 {
 			t.Fatalf("visited %d deletes, want the nested routine's one delete", writes)
 		}
+	}
+}
+
+func TestWalkGivesEachStatementItsTextAndOffset(t *testing.T) {
+	t.Parallel()
+	const routine = "create function f() returns bigint language plpgsql as $$ begin return nextval('events_id_seq'); end $$"
+	const sql = "select 1;\n\n" + routine + ";\nselect\n  nextval('events_id_seq')"
+	visits := 0
+	if err := Walk(sql, Visitor{SQLNode: func(kind string, _ json.RawMessage, statement string, location int) error {
+		if kind != "CreateFunctionStmt" {
+			return nil
+		}
+		visits++
+		if want := strings.Index(sql, routine); statement != routine || location != want {
+			t.Errorf("the routine's statement is %q at %d, want %q at %d", statement, location, routine, want)
+		}
+		return nil
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if visits != 1 {
+		t.Fatalf("visited %d create function statements, want 1", visits)
 	}
 }
 
