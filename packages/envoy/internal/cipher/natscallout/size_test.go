@@ -217,6 +217,41 @@ func TestLoginSizeOfEachAnswerIsWhatTheServiceSends(t *testing.T) {
 	require.Equal(t, slices.Max(slices.Collect(maps.Values(sent))), sent[largestSubject], "another answer is the largest")
 }
 
+// TestLoginSizeMeasuresTheLongestAccountName names the hub's account by its key, which is longer than the
+// name of any account that a layout step places a client in.
+func TestLoginSizeMeasuresTheLongestAccountName(t *testing.T) {
+	t.Parallel()
+	r := newSizeRig(t, noHub, testnats.NewCalloutKeys(t), config.NATSDaemon)
+	pair, err := nkeys.CreateAccount()
+	require.NoError(t, err)
+	r.settings.Account, err = pair.PublicKey()
+	require.NoError(t, err)
+	settings := r.listing(t, 1)
+	sent := map[answerSubject]int{}
+	for _, step := range []natslayout.Step{"", "first-hold", "containment"} {
+		for _, kind := range []string{"session", "clickhouse", "daemon"} {
+			subject := answerSubject{kind: kind, step: step}
+			sent[subject] = r.sent(t, settings, subject)
+		}
+	}
+	require.Equal(t, atAnyStep(sent), atAnyStep(r.measured(t, settings)))
+}
+
+func TestLoginSizeNamesTheClient(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		subject answerSubject
+		want    string
+	}{
+		{answerSubject{kind: "session"}, "kind session"},
+		{answerSubject{kind: "session", step: "containment"}, "kind session (layout step containment)"},
+		{answerSubject{kind: "operator", user: "example-user", phase: "held"}, "kind operator (user example-user, hold phase held)"},
+		{answerSubject{kind: "operator", user: "example-user", phase: "held", step: "containment"}, "kind operator (user example-user, hold phase held, layout step containment)"},
+	} {
+		require.Equal(t, row.want, row.subject.String())
+	}
+}
+
 func TestLoginSizeLongestAcceptedListIsTheLongestThatFits(t *testing.T) {
 	t.Parallel()
 	r := newSizeRig(t, noHub, testnats.NewCalloutKeys(t), config.NATSServiceKind(largestSubject.kind))

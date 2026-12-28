@@ -175,6 +175,42 @@ func TestLoginLevelLoopLeavesAQueueWhileItsConnectionIsLost(t *testing.T) {
 	require.Zero(t, conn.NumSubscriptions())
 }
 
+// TestLoginLevelLoopCallsTheCallbacksThatItFollows holds the bus's own lines about the connection, which
+// come from the callbacks that the hub takes the place of.
+func TestLoginLevelLoopCallsTheCallbacksThatItFollows(t *testing.T) {
+	t.Parallel()
+	var called []string
+	failure := func(name string) nats.ConnErrHandler {
+		return func(_ *nats.Conn, err error) { called = append(called, fmt.Sprintf("%s: %v", name, err)) }
+	}
+	success := func(name string) nats.ConnHandler {
+		return func(*nats.Conn) { called = append(called, name) }
+	}
+	options := nats.Options{
+		DisconnectedErrCB: failure("disconnected"), ReconnectErrCB: failure("retry failed"),
+		ConnectedCB: success("connected"), ReconnectedCB: success("reconnected"),
+	}
+	require.NoError(t, newNATSHub(1).follow(&options))
+	options.ConnectedCB(nil)
+	options.DisconnectedErrCB(nil, nats.ErrStaleConnection)
+	options.ReconnectErrCB(nil, nats.ErrAuthorization)
+	options.ReconnectedCB(nil)
+	require.Equal(t, []string{
+		"connected", fmt.Sprintf("disconnected: %v", nats.ErrStaleConnection), fmt.Sprintf("retry failed: %v", nats.ErrAuthorization), "reconnected",
+	}, called)
+}
+
+// TestLoginLevelLoopWaitsForItsConnection holds the time between nats.go's word that the connection is up
+// and the dial's return of it.
+func TestLoginLevelLoopWaitsForItsConnection(t *testing.T) {
+	t.Parallel()
+	hub := newNATSHub(1)
+	hub.hear(true, false)
+	_, connected, keyRefused := hub.Connection()
+	require.False(t, connected)
+	require.False(t, keyRefused)
+}
+
 func TestLoginLevelLoopClosesAConnectionThatComesAfterItsShutdown(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.StartConfig(t, "jetstream {}\n", []string{"-js"}, true)
