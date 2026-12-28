@@ -52,7 +52,7 @@ Loss of contact settles nothing, and no timer ends the hold: a launcher and a wo
 So with no route back to this daemon, a held claim waits in its turn until the route returns, Kubernetes reports its container terminated, or an operator acts.
 While the launcher has not reached this daemon, the hold also reads the address record of the generation the claim runs: a move there no turn waits for is reported at once, as it is with the launcher connected.
 A record that cannot be read, beside a move the turn waits for, waits with that move, connected or not, and is decided when the turn ends; a record that cannot be read with no known move is reported at once.
-A Running pod whose status has no row for the role's container is read `gone` when its launcher reported the recorded generation exited, before or after it lost contact.
+A Running pod whose status has no row for the role's container is decided by its launcher's report when that launcher does not run the recorded generation (it reports the exit, another generation, or no child), and by an exit it reported before it lost contact.
 A role not in a turn is relaunched at once.
 
 An issue pod whose launcher dials a stale stream, or which runs the layout before one container, cannot run its roles as a pod created now would, and no worker of it can be asked to push first:
