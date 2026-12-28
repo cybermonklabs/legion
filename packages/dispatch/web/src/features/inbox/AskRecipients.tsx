@@ -244,6 +244,7 @@ export function AskRecipients({
     issueRows.length === 0 &&
     subscribers.length === 0 &&
     !subscribersQuery.isError &&
+    !unfollow.isError &&
     !unsubscribe.isError
   ) {
     return null;

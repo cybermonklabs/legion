@@ -61,7 +61,7 @@ test("AskRecipients says an unfollow the reader stopped may have been made, not 
   }
 });
 
-test("AskRecipients and Pending changes say that an unfollow whose repeat was refused may have been made", async () => {
+test("AskRecipients and Pending changes say that an unfollow whose repeat was refused may have been made, also once no follower is left", async () => {
   let sends = 0;
   const page = await renderRecipients({
     removeFollower: (askId, sessionId, bounds) => {
@@ -90,6 +90,12 @@ test("AskRecipients and Pending changes say that an unfollow whose repeat was re
       /^Not confirmed: .* taken off this ask — it may have been saved\. Dispatch's last answer: "not yours to unfollow"\. A Retry sends the same change again/u
     );
     pending.unmount();
+
+    page.rerender({ followers: [] });
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Dispatch has not confirmed the unfollow: it may have been made."
+    );
+    expect(within(screen.getByRole("alert")).getByRole("button", { name: "Retry" })).toBeVisible();
   } finally {
     realClock();
     page.unmount();
