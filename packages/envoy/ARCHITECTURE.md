@@ -381,7 +381,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - The daemon, another Go module, cannot import `internal/`, so a package it needs sits at this module's root, as `listenerwire` does, which every Go client of the listener's `/v1` API uses.
 
-- `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames, receipt answers, the role service's chain request and answer, and the records of a session's mark) and imports the standard library alone.
+- `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames, the role lease read, the calls of a role holder, the role service's chain request and answer, and the records of a session's mark) and imports the standard library alone.
   `presence` writes and reads presence records, and `positions` writes session positions, by a publish to the key's subject on a NATS connection and a read of its acknowledgement (`internal/kvpublish`), so a native session's account, which has no JetStream, writes through the same call.
   The listener writes one presence record before it answers a registration it accepts, and deletes a stopped process's; the role service reads them to decide whether a role's holder is alive, so a failed write is logged and counted but refuses no registration (`docs/architecture.md`, "The presence record").
   Dispatch's NATS user may read the records and write none.
