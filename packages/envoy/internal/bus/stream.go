@@ -1662,7 +1662,7 @@ func refusedSettings(err error, deployed, request *nats.StreamConfig) error {
 	if judged&judgesMsgTTL != 0 && request.Name == Stream && request.AllowMsgTTL && (deployed == nil || !deployed.AllowMsgTTL) {
 		settings = append(settings, NotificationsAllowMsgTTLEnvVar+"=true")
 	}
-	if judged&judgesMaxConsumers != 0 && deployed != nil && request.MaxConsumers != deployed.MaxConsumers {
+	if deployed != nil && request.MaxConsumers != deployed.MaxConsumers {
 		settings = append(settings, fmt.Sprintf("max_consumers %d (only nats-server %s and later can change it on an existing stream)", request.MaxConsumers, streamMaxConsumersFloor))
 	}
 	if len(settings) == 0 {
