@@ -43,7 +43,9 @@ export interface Lease {
   readonly leaving: RoleReleaseMode | undefined;
   /** How the host last let the role go, for an epoch that a late claim gives after that. */
   readonly goesBy: RoleReleaseMode;
-  readonly drop: { readonly epoch: bigint; readonly mode: RoleReleaseMode } | undefined;
+  readonly drop: bigint | undefined;
+  /** The last release that went out and has no definite answer, with the host's last word on it. */
+  readonly tried: { readonly epoch: bigint; readonly mode: RoleReleaseMode } | undefined;
   readonly force: { readonly seen: bigint | undefined } | undefined;
   readonly previous: string | undefined;
   readonly claim: DueClaim | undefined;
@@ -77,6 +79,7 @@ export function newLease(me: Lease["me"]): Lease {
     leaving: undefined,
     goesBy: "release",
     drop: undefined,
+    tried: undefined,
     force: undefined,
     previous: undefined,
     claim: undefined,
@@ -128,8 +131,7 @@ export function giveUp(lease: Lease, mode: RoleReleaseMode): Lease {
     asked: "no",
     leaving: canBeHeld ? mode : undefined,
     goesBy: mode,
-    drop: lease.drop && { ...lease.drop, mode },
-    open: lease.open?.verb === "release" ? { ...lease.open, mode } : lease.open,
+    tried: lease.tried && { ...lease.tried, mode },
     force: undefined,
     claim: undefined,
     holderBy: undefined,
@@ -147,10 +149,10 @@ export function nextCall(
   settled: boolean
 ): { readonly call?: LeaseCall; readonly at?: number } {
   if (lease.drop !== undefined) {
-    return { call: { verb: "release", ...lease.drop } };
+    return { call: release(lease, lease.drop, lease.goesBy) };
   }
   if (lease.leaving !== undefined && lease.epoch !== undefined) {
-    return settled ? { call: { verb: "release", epoch: lease.epoch, mode: lease.leaving } } : {};
+    return settled ? { call: release(lease, lease.epoch, lease.leaving) } : {};
   }
   const previous = lease.previous === undefined ? {} : { previous: lease.previous };
   if (lease.force !== undefined) {
@@ -165,9 +167,15 @@ export function nextCall(
   return { call: { verb: "claim", mode: "soft", ...previous } };
 }
 
+function release({ tried }: Lease, epoch: bigint, mode: RoleReleaseMode): LeaseCall {
+  return { verb: "release", epoch, mode: tried?.epoch === epoch ? tried.mode : mode };
+}
+
 export function sent(lease: Lease, call: LeaseCall, now: number): Lease {
   if (call.verb === "read") return { ...lease, open: call, check: false, lookedAt: now };
-  if (call.verb === "release") return { ...lease, open: call };
+  if (call.verb === "release") {
+    return { ...lease, open: call, tried: { epoch: call.epoch, mode: call.mode } };
+  }
   return {
     ...lease,
     open: call,
@@ -181,7 +189,7 @@ export function sent(lease: Lease, call: LeaseCall, now: number): Lease {
 
 /** What goes out in place of `open`, a call that got no answer. */
 export function again(open: LeaseCall, lease: Lease, now: number, settled: boolean): LeaseCall {
-  if (open.verb === "release") return open;
+  if (open.verb === "release") return release(lease, open.epoch, open.mode);
   const { call } = nextCall(lease, now, settled);
   if (call?.verb === "release") return call;
   if (open.verb === "read") return open;
@@ -214,10 +222,11 @@ export function claimAnswered(
       holderBy: undefined,
       stale: false,
       voided: false,
+      tried: undefined,
     };
     const mail = epoch !== lease.epoch || lease.stale ? "hold" : undefined;
     if (lease.leaving !== undefined) return change({ ...held, epoch }, undefined, mail);
-    if (!lease.wanted) return change({ ...lease, drop: { epoch, mode: lease.goesBy } });
+    if (!lease.wanted) return change({ ...lease, drop: epoch });
     return change({ ...held, epoch, denied: false }, { kind: "held", epoch }, mail);
   }
   if (answer.reason === "not_allowed") {
@@ -263,16 +272,12 @@ export function readAnswered(
     return change(isUnclaimed ? { ...lease, claim: renewal(lease, now) } : lease);
   }
   if (lease.leaving !== undefined) return change({ ...lease, epoch }, undefined, "hold");
-  return change(
-    claims
-      ? { ...lease, claim: renewal(lease, now) }
-      : { ...lease, drop: { epoch, mode: lease.goesBy } }
-  );
+  return change(claims ? { ...lease, claim: renewal(lease, now) } : { ...lease, drop: epoch });
 }
 
 export function released(lease: Lease, now: number): LeaseChange {
   const { open } = lease;
-  const dropped: Lease = { ...lease, open: undefined, drop: undefined };
+  const dropped: Lease = { ...lease, open: undefined, drop: undefined, tried: undefined };
   if (open?.verb !== "release" || open.epoch !== lease.epoch) return change(dropped);
   return left(dropped, now);
 }
@@ -420,10 +425,7 @@ function deny(lease: Lease, check: boolean): LeaseChange {
       claim: undefined,
       denied: true,
       check,
-      drop:
-        lease.epoch === undefined
-          ? lease.drop
-          : { epoch: lease.epoch, mode: lease.leaving ?? lease.goesBy },
+      drop: lease.epoch ?? lease.drop,
     },
     { kind: "not-allowed" },
     lost(lease)

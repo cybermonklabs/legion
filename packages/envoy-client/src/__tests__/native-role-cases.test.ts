@@ -2438,6 +2438,20 @@ describe("the end", () => {
     }
   });
 
+  test("K18: the last word holds for a release that gave way to a wish the rights do not allow", async () => {
+    const bench = await held();
+    const epoch = epochOf(bench);
+    bench.service.plan("release", { answer: { raw: UNAVAILABLE } });
+    void bench.program.mail.release(REVIEWER, "hand_back");
+    await bench.run(5);
+    bench.program.signInAgain(rightsTo("OPS"));
+    await bench.run(5);
+    bench.program.mail.want(REVIEWER);
+    await bench.run(2 * MINUTE);
+    const goes = `release reviewer hand_back ${epoch}`;
+    expect(bench.asked("release")).toEqual([goes, goes]);
+  });
+
   test("E3: a release that the service named a wait for", async () => {
     const bench = await held();
     bench.service.plan("release", { answer: { raw: UNAVAILABLE } });
