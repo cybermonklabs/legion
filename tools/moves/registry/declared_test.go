@@ -311,27 +311,19 @@ func loadTrees(t *testing.T, path, format string) *gitx.Repo {
 	if format != "sha1" && format != "sha256" {
 		t.Fatalf("unknown comparison object format %q", format)
 	}
-	pack, err := os.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		if err := pack.Close(); err != nil {
-			t.Error(err)
-		}
-	}()
 	dir := t.TempDir()
 	r := &gitx.Repo{Dir: dir, GitDir: dir}
 	if _, err := r.Run(t.Context(), nil, "init", "--bare", "--template=", "--object-format="+format); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.CommandContext(t.Context(), "git", "--git-dir="+dir, "index-pack", "--stdin")
-	cmd.Dir = dir
-	cmd.Stdin = pack
-	cmd.Env = append(slices.DeleteFunc(os.Environ(), func(s string) bool { return strings.HasPrefix(s, "GIT_") }),
-		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("read registry tree pack: %v\n%s", err, out)
+	for _, extension := range []string{".pack", ".idx"} {
+		file := strings.TrimSuffix(path, ".pack") + extension
+		if _, err := os.Stat(file); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(file, filepath.Join(dir, "objects", "pack", "pack-trees"+extension)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return r
 }

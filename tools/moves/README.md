@@ -758,7 +758,10 @@ It builds the action, pushes the two commits under the tag, and writes their pin
 The move's own map test is `TestRegistryMoves` (`tools/moves/registry/registry_test.go`).
 CI runs it as three Bazel targets, and one function, `registryTargetOf` in `tools/moves/registry/declared_test.go`, sends each map to one of them.
 Each target checks the maps sent to the label that Bazel runs it as (`TEST_TARGET`), since the three run one shared test binary.
-`//tools/moves/registry:registry_format_test` checks each map that sets `bazel_format`, whose check runs a nested Bazel, and runs the `bazel_format` fixture; it declares that Bazel's inputs and the module tree of a `module_merge`.
+`//tools/moves/registry:registry_format_test` checks each map that sets `bazel_format`, whose check runs a nested Bazel, and runs the `bazel_format` fixture.
+A build action, `//tools/moves/registry:format_report`, compares those maps with the head, since a map that folds the repository's modules takes minutes; it declares the nested Bazel's inputs and the module tree of a `module_merge`.
+Its report names each comparison's base and head, the maps it compared and each problem it found, so a map that does not regenerate fails the test and not the build.
+The test reads the report, and works out from its own comparison which maps the report must hold: it fails on each problem, and on a report of another base, head or set of maps.
 `//tools/moves/registry:registry_fold_test` checks each other `module_merge` map, and runs the fold's fixtures; it declares their module trees.
 `//tools/moves/registry:registry_test` checks every other map, and that no map `main` has merged was edited, and runs `TestRegistryTargetsTestEveryMap` and the ordinary-map fixture (`TestDeclaredRegistryReadsPatchesBaseFromThePack`); it declares none of those tools or trees.
 The six non-label-bound synthetic comparison and projection fixtures run in `//tools/moves/registry:registry_fixtures_test`, sharing the compiled test executable with its own 30-second deadline.
@@ -769,7 +772,7 @@ Only the assigned label selects the fixture's map; either other label selects no
 On a pull request, a local run or a manual run outside `main`, the test checks the whole branch head.
 For each added map, it applies that map to the head's merge-base tree with the base: `origin/main` in a native Go run, and in Bazel the commit named by `LEGION_BASE_SHA`, which CI sets to the commit the tested tree lands onto.
 It compares the generated tree with the head, excluding the map's own registry directory.
-All three run in the sandbox with no network; for a map that sets `bazel_format`, `registry_format_test` declares the inputs of the map's nested Bazel, as the end of this section says.
+All three run in the sandbox with no network; for a map that sets `bazel_format`, `format_report` declares the inputs of the map's nested Bazel, as the end of this section says.
 Run it yourself with `go -C tools test ./moves/registry -run TestRegistryMoves -count=1 -v` after `git fetch origin main`.
 In jj, resolve any conflicts and run `jj new` before the test, so the move commit is the working copy's single parent.
 CI names its mode in `REGISTRY_MODE` and the head it checks in `REGISTRY_HEAD_SHA`; in head mode the test fails where the checkout stands on another head.
@@ -782,6 +785,7 @@ The registry test checks each registry-changing commit against its own first par
 A map `main` has merged is never edited: fix one with a new move.
 Bazel uses the Go software development kit that `MODULE.bazel` selects to collect the range's registry facts and complete base and head trees for new maps.
 For each added map with `patches`, it also packs each eligible `patches_base` commit and its tree, but not its history, and records the eligible bases separately for each comparison.
+Git indexes that pack once, where Bazel makes it, and each test links the pack and its index.
 The test refuses a base that the comparison's `main` (the base, or a merged-range entry's first parent) does not reach, even when another comparison put that commit in the shared pack.
 For each added `module_merge` map, it keeps the root `go.work.sum` and the `go.sum` of each folded module at the entry's base and, where the map has `patches`, at `patches_base`, and the head's root `go.sum`.
 Bazel downloads every module version these files name into a module tree (`bazel/go/module_proxy.bzl`, mode `sums`), and the map's `go mod tidy` reads only that tree, with `GOPROXY=off` and `GOSUMDB=off`, so a fold whose tidy needs a version none of them names fails the test.
@@ -801,8 +805,8 @@ On that tree a `bazel_format` map moves a package the test adds to the `tools` m
 `//tools/moves/registry:gazelle_cache`, a build action, builds the tree's `//:gazelle` once with that sealed Bazel and keeps its disk cache, and vendors the two repositories whose fetch compiles a program: hermetic_cc_toolchain's `zig_config`, its Zig launcher, and Gazelle's `bazel_gazelle_go_repository_tools`, the Go programs that its `go_repository` runs.
 Its `VENDOR.bazel` pins both, so the nested Bazel uses them as they are, and fails where one is missing.
 Each map's nested Bazel uses the two as the head built them, also for a merged-range entry with another tree: they only help to build `//:gazelle`, and the `//:gazelle` that writes the map's files comes from the entry's own tree.
-`registry_format_test` copies that disk cache to private writable regular files, so Bazel can refresh their timestamps without changing the declared producer, and links the vendor directory without copying it.
-Its nested build reuses cached `//:gazelle` actions and compiles none of those programs.
+`format_report` and `registry_format_test` each copy that disk cache to private writable regular files, so Bazel can refresh their timestamps without changing the declared producer, and link the vendor directory without copying it.
+Their nested builds reuse cached `//:gazelle` actions and compile none of those programs.
 The fixture requires disk-cache hits when `LEGION_REGISTRY_GAZELLE_CACHE` supplies the cache; without it, the fixture still checks regeneration, map selection, repository-cache immutability and the missing-tool refusal.
 The test gives no repository contents cache: a nested build with `--repo_contents_cache` waits in a repository fetch until the test times out.
 The action's inputs are that Bazel, the tree, its repository cache and its module tree alone (`tools/moves/internal/gazellefill`), so a change to a file of the tree, such as the head's module graph or pins, or a package added to or removed from the head, runs it again, and no other change does.
