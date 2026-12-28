@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/dispatch/docs/conditional_edit_queue.go b/packages/envoy/internal/dispatch/docs/conditional_edit_queue.go
+index ed6119f4458..94cd7ad8be4 100644
+--- a/packages/envoy/internal/dispatch/docs/conditional_edit_queue.go
++++ b/packages/envoy/internal/dispatch/docs/conditional_edit_queue.go
+@@ -107,7 +107,8 @@ func (s *Service) admitConditionalEdit(ctx context.Context, artifactID string, g
+ 	if gate.full() {
+ 		return ErrPreconditionBusy
+ 	}
+-	tx, err := s.store.Pool.Begin(store.WithoutBeforeCommit(ctx))
++	// TESTER CONTROL v26-adm: the admission's transaction begins with no fence step.
++	tx, err := s.store.Pool.Begin(store.WithFenceStep(store.WithoutBeforeCommit(ctx), nil))
+ 	if err != nil {
+ 		return fmt.Errorf("begin the conditional edit queue's admission: %w", err)
+ 	}

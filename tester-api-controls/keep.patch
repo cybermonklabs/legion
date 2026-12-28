@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/api/request_keys.go b/packages/envoy/internal/dispatch/api/request_keys.go
+index 6188f2e822..adc1aee50b 100644
+--- a/packages/envoy/internal/dispatch/api/request_keys.go
++++ b/packages/envoy/internal/dispatch/api/request_keys.go
+@@ -1207,8 +1207,6 @@ func storedAnswer(answer *keyedAnswer, keepsFailure bool) bool {
+ 	switch status {
+ 	case http.StatusForbidden:
+ 		return answer.refusalCode() != apicode.IssueCreateScopeRequired.Name()
+-	case http.StatusConflict:
+-		return answer.refusalCode() != apicode.StaleEpoch.Name()
+ 	case http.StatusServiceUnavailable:
+ 		if !keepsFailure {
+ 			return answer.refusalCode() == contracts.CheckStatesUnsettled

@@ -1,0 +1,91 @@
+diff --git a/packages/envoy/internal/dispatch/api/issue_role_holders.go b/packages/envoy/internal/dispatch/api/issue_role_holders.go
+index e7c4655b0a8..1efe241544d 100644
+--- a/packages/envoy/internal/dispatch/api/issue_role_holders.go
++++ b/packages/envoy/internal/dispatch/api/issue_role_holders.go
+@@ -405,7 +405,8 @@ func putIssueRoleHoldersFrom[A any](
+ 			*expectedRevision, key))
+ 		return
+ 	}
+-	if checkUnchanged && expectedRevision == nil {
++	// TESTER CONTROL rh-delins: run the whole-set per-role delete/insert on every PUT.
++	if false && checkUnchanged && expectedRevision == nil {
+ 		same, stored, err := roleHolderSetUnchanged(r.Context(), s, key, input, writer.actor.Proven, shape)
+ 		if err != nil {
+ 			s.writeHandlerError(w, r, err)
+@@ -481,18 +482,14 @@ func putIssueRoleHoldersFrom[A any](
+ 	foldChanged := !sameRoleHolders(previous, storedV1)
+ 
+ 	if _, err := tx.Exec(r.Context(), `
+-		with cleared_sessions as (
+-			delete from issue_role_session_holders where issue_key = $1
+-		), revised as (
++		with revised as (
+ 			insert into issue_role_holder_revisions as r (issue_key, revision, xid)
+-			select $1::text, 1, pg_current_xact_id() where $4::boolean
++			select $1::text, 1, pg_current_xact_id() where $2::boolean
+ 			on conflict (issue_key) do update set revision = r.revision + 1, xid = excluded.xid
+ 				where r.xid <> excluded.xid
+ 		)
+-		delete from issue_role_holders h
+-		where h.issue_key = $1
+-			and (h.role, h.session) not in (select f.role, f.session from unnest($2::text[], $3::text[]) as f(role, session))
+-	`, issue, foldRoles, foldSessions, foldChanged); err != nil {
++		delete from issue_role_session_holders where issue_key = $1
++	`, issue, foldChanged); err != nil {
+ 		s.writeHandlerError(w, r, err)
+ 		return
+ 	}
+@@ -507,24 +504,42 @@ func putIssueRoleHoldersFrom[A any](
+ 			sessWorks[index], sessAts[index] = record.WorksStep, record.RecordedAt
+ 		}
+ 		if _, err := tx.Exec(r.Context(), `
+-			with published as (
+-				insert into issue_role_session_holders (issue_key, role, session, claim, works_step, recorded_at, daemon_proven)
+-				select $1::text, u.role, u.session, u.claim, u.works_step, u.recorded_at, $10::boolean
+-				from unnest($2::text[], $3::text[], $4::text[], $5::boolean[], $6::timestamptz[]) as u(role, session, claim, works_step, recorded_at)
+-			)
+-			insert into issue_role_holders as h (issue_key, role, session, recorded_at)
++			insert into issue_role_session_holders (issue_key, role, session, claim, works_step, recorded_at, daemon_proven)
++			select $1::text, u.role, u.session, u.claim, u.works_step, u.recorded_at, $7::boolean
++			from unnest($2::text[], $3::text[], $4::text[], $5::boolean[], $6::timestamptz[]) as u(role, session, claim, works_step, recorded_at)
++		`, issue, sessRoles, sessSessions, sessClaims, sessWorks, sessAts, writer.actor.Proven); err != nil {
++			s.writeHandlerError(w, r, err)
++			return
++		}
++	}
++	// TESTER CONTROL rh-delins: delete and insert the whole per-role set (issue_role_holders)
++	// on each PUT with ordinary revision triggers active, then read the stored revision.
++	if _, err := tx.Exec(r.Context(), `select pg_catalog.set_config('legion.role_holder_revision', 'off', true)`); err != nil {
++		s.writeHandlerError(w, r, err)
++		return
++	}
++	if _, err := tx.Exec(r.Context(), `delete from issue_role_holders where issue_key = $1`, issue); err != nil {
++		s.writeHandlerError(w, r, err)
++		return
++	}
++	if len(entries) > 0 {
++		if _, err := tx.Exec(r.Context(), `
++			insert into issue_role_holders (issue_key, role, session, recorded_at)
+ 			select $1::text, f.role, f.session, f.recorded_at
+-			from unnest($7::text[], $8::text[], $9::timestamptz[]) as f(role, session, recorded_at)
+-			on conflict (issue_key, role) do update set recorded_at = excluded.recorded_at
+-				where h.recorded_at is distinct from excluded.recorded_at
+-		`, issue, sessRoles, sessSessions, sessClaims, sessWorks, sessAts, foldRoles, foldSessions, foldAts, writer.actor.Proven); err != nil {
++			from unnest($2::text[], $3::text[], $4::timestamptz[]) as f(role, session, recorded_at)
++		`, issue, foldRoles, foldSessions, foldAts); err != nil {
+ 			s.writeHandlerError(w, r, err)
+ 			return
+ 		}
+ 	}
++	if err := tx.QueryRow(r.Context(), `
++		select coalesce((select revision from issue_role_holder_revisions where issue_key = $1), 0)
++	`, issue).Scan(&revision); err != nil {
++		s.writeHandlerError(w, r, err)
++		return
++	}
+ 	var changed []model.Event
+ 	if foldChanged {
+-		revision++
+ 		event, err := s.appendEvent(r.Context(), tx, issueOwner(issue).event("issue.role_holders_changed", writer.actor,
+ 			issueRoleHoldersChange{Key: issue, Holders: storedV1, PreviousHolders: previous}))
+ 		if err != nil {

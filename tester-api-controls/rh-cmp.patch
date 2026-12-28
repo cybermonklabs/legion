@@ -1,0 +1,15 @@
+diff --git a/packages/envoy/internal/dispatch/api/issue_role_holders.go b/packages/envoy/internal/dispatch/api/issue_role_holders.go
+index e7c4655b0a8..e782241334f 100644
+--- a/packages/envoy/internal/dispatch/api/issue_role_holders.go
++++ b/packages/envoy/internal/dispatch/api/issue_role_holders.go
+@@ -464,7 +464,9 @@ func putIssueRoleHoldersFrom[A any](
+ 		s.writeHandlerError(w, r, err)
+ 		return
+ 	}
+-	if expectedRevision != nil && *expectedRevision != revision {
++	// TESTER CONTROL rh-cmp: the expected_revision comparison is skipped where the PUT's pairs match the stored ones.
++	_, testerPairs := roleHoldersToStore(entries, before.Holders, now)
++	if expectedRevision != nil && *expectedRevision != revision && !sameRoleHolders(foldRoleHolders(before.Holders), testerPairs) {
+ 		writeError(w, r, apicode.RoleHoldersChanged, fmt.Sprintf(
+ 			"the role holders of %s are at revision %d, not at expected_revision %d, and nothing was stored. Read the set again, and send the set that replaces it with the revision that read answers.",
+ 			issue, revision, *expectedRevision))

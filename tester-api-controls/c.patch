@@ -1,0 +1,34 @@
+diff --git a/packages/envoy/internal/dispatch/legion/fence.go b/packages/envoy/internal/dispatch/legion/fence.go
+index 81c84ea113b..fd8d4fa4e43 100644
+--- a/packages/envoy/internal/dispatch/legion/fence.go
++++ b/packages/envoy/internal/dispatch/legion/fence.go
+@@ -207,19 +207,21 @@ func TransactionStep(project string, epoch int64, count func(outcome string, sta
+ 		var fence int64
+ 		batch := &pgx.Batch{}
+ 		restore := store.QueueLiftDefaultStatementTimeout(batch)
+-		batch.Queue(fenceStepGate, FenceGateNamespace, project).QueryRow(func(row pgx.Row) error {
+-			if err := row.Scan(&wrote, &isolation, &gated); err != nil {
++		// TESTER CONTROL c: the gate and the fence read in one statement, whose one snapshot is
++		// taken before the gate's wait ends.
++		batch.Queue(`
++		select state.wrote, state.isolation,
++			(case when state.wrote and state.isolation = 'read committed'
++				then pg_advisory_xact_lock_shared($1, hashtext($2::text)) end) is not null as gated,
++			coalesce((select epoch from legion_fences where project_key = $2::text), 0) as fence
++		from (select txid_current_if_assigned() is not null as wrote,
++			current_setting('transaction_isolation') as isolation) as state`, FenceGateNamespace, project).QueryRow(func(row pgx.Row) error {
++			if err := row.Scan(&wrote, &isolation, &gated, &fence); err != nil {
+ 				return fmt.Errorf("take the Legion fence's gate of %s: %w", project, err)
+ 			}
+ 			return nil
+ 		})
+ 		restore()
+-		batch.Queue(fenceStepRead, project).QueryRow(func(row pgx.Row) error {
+-			if err := row.Scan(&fence); err != nil {
+-				return fmt.Errorf("read the Legion fence of %s: %w", project, err)
+-			}
+-			return nil
+-		})
+ 		if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+ 			return fmt.Errorf("check the Legion fence of %s: %w", project, err)
+ 		}

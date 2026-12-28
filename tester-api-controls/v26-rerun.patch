@@ -1,0 +1,18 @@
+diff --git a/packages/envoy/internal/dispatch/api/request_keys.go b/packages/envoy/internal/dispatch/api/request_keys.go
+index 1c0efebb2aa..5627834da05 100644
+--- a/packages/envoy/internal/dispatch/api/request_keys.go
++++ b/packages/envoy/internal/dispatch/api/request_keys.go
+@@ -325,6 +325,13 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
+ 		} else {
+ 			run(answer, r.WithContext(runs))
+ 		}
++		// TESTER CONTROL v26-rerun: a STALE_EPOCH 409 runs the handler again.
++		if answer.finalStatus() == http.StatusConflict && strings.Contains(answer.body.String(), contracts.StaleEpochCode) {
++			if err := prepared.restoreBody(r); err == nil {
++				answer = &keyedAnswer{w: w, request: r}
++				run(answer, r.WithContext(runs))
++			}
++		}
+ 		stopRenewing()
+ 		running.Store(false)
+ 		s.settleRequestKey(detached, r, claim, answer, keepsAnswer, keepsFailure.Load())

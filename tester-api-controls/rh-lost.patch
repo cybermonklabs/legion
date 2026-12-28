@@ -1,0 +1,33 @@
+diff --git a/packages/envoy/internal/dispatch/api/issue_role_holders.go b/packages/envoy/internal/dispatch/api/issue_role_holders.go
+index e7c4655b0a8..f39dbc0c375 100644
+--- a/packages/envoy/internal/dispatch/api/issue_role_holders.go
++++ b/packages/envoy/internal/dispatch/api/issue_role_holders.go
+@@ -432,6 +432,19 @@ func putIssueRoleHoldersFrom[A any](
+ 		}
+ 	}
+ 
++	// TESTER CONTROL rh-lost: expected_revision is compared with a read taken before the issue's
++	// owner lock, and not again under it.
++	if expectedRevision != nil {
++		_, unlocked, _, err := readIssueRoleHolderSetRevised(r.Context(), s.deps.Store.Pool, key)
++		if err != nil {
++			s.writeHandlerError(w, r, err)
++			return
++		}
++		if *expectedRevision != unlocked {
++			writeError(w, r, apicode.RoleHoldersChanged, "TESTER CONTROL rh-lost: the revision read before the lock differs")
++			return
++		}
++	}
+ 	tx, err := s.begin(r.Context())
+ 	if err != nil {
+ 		s.writeHandlerError(w, r, err)
+@@ -464,7 +477,7 @@ func putIssueRoleHoldersFrom[A any](
+ 		s.writeHandlerError(w, r, err)
+ 		return
+ 	}
+-	if expectedRevision != nil && *expectedRevision != revision {
++	if false && expectedRevision != nil && *expectedRevision != revision { // TESTER CONTROL rh-lost
+ 		writeError(w, r, apicode.RoleHoldersChanged, fmt.Sprintf(
+ 			"the role holders of %s are at revision %d, not at expected_revision %d, and nothing was stored. Read the set again, and send the set that replaces it with the revision that read answers.",
+ 			issue, revision, *expectedRevision))

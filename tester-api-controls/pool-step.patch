@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/store/pool.go b/packages/envoy/internal/dispatch/store/pool.go
+index 6b9ed3983dd..a14b84f8469 100644
+--- a/packages/envoy/internal/dispatch/store/pool.go
++++ b/packages/envoy/internal/dispatch/store/pool.go
+@@ -170,7 +170,7 @@ func (c baseConn) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, e
+ 	if err != nil {
+ 		return nil, err
+ 	}
+-	fence, _ := ctx.Value(fenceStepKey{}).(BeforeCommit)
++	var fence BeforeCommit
+ 	steps := beforeCommitOf(ctx)
+ 	if !poolguard.Tracked(ctx) && fence == nil && steps == nil {
+ 		return tx, nil

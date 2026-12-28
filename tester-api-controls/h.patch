@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/dispatch/processes/processes.go b/packages/envoy/internal/dispatch/processes/processes.go
+index b5baaa04f8d..ab8f126b148 100644
+--- a/packages/envoy/internal/dispatch/processes/processes.go
++++ b/packages/envoy/internal/dispatch/processes/processes.go
+@@ -610,7 +610,8 @@ func tryRegister(ctx context.Context, pool *pgxpool.Pool, id string, instance In
+ }
+ 
+ func lockInstanceRow(ctx context.Context, tx pgx.Tx, id string) error {
+-	return store.ExecLockWait(ctx, tx, `select 1 from server_processes where instance = $1 for update`, id)
++	// TESTER CONTROL h: admission takes no lock on the process's own row.
++	return store.ExecLockWait(ctx, tx, `select 1 from server_processes where instance = $1`, id)
+ }
+ 
+ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusal error, err error) {

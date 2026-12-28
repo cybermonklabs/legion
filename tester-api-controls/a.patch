@@ -1,0 +1,16 @@
+diff --git a/packages/envoy/internal/dispatch/api/server.go b/packages/envoy/internal/dispatch/api/server.go
+index 329d6beb34c..4b36c42eb12 100644
+--- a/packages/envoy/internal/dispatch/api/server.go
++++ b/packages/envoy/internal/dispatch/api/server.go
+@@ -1750,7 +1750,10 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
+ 		handler = s.withinGoingRun(handler, keyedWrite)
+ 		handler = s.gateDelegatedWrite(route, decoder, handler)
+ 		handler = s.gateControllerRule(route, handler)
+-		handler = s.fenceDaemonWrites(route, handler)
++		// TESTER CONTROL a: PATCH /api/v1/issues/{key} left out of the fence's wrapper.
++		if !(route.Method == http.MethodPatch && route.Pattern == "/api/v1/issues/{key}") {
++			handler = s.fenceDaemonWrites(route, handler)
++		}
+ 		handler = s.withinProjectScope(route, handler)
+ 		handler = s.holdToSight(route, handler)
+ 	} else {

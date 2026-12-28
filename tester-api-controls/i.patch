@@ -1,0 +1,39 @@
+diff --git a/packages/envoy/internal/dispatch/processes/processes.go b/packages/envoy/internal/dispatch/processes/processes.go
+index b5baaa04f8d..4bfc16c35d4 100644
+--- a/packages/envoy/internal/dispatch/processes/processes.go
++++ b/packages/envoy/internal/dispatch/processes/processes.go
+@@ -633,16 +633,7 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
+ 	if !instance.MergeableReadSince.IsZero() {
+ 		mergeableReadSince = &instance.MergeableReadSince
+ 	}
+-	if _, err := tx.Exec(ctx, `
+-		insert into server_process_fence_protocols (instance, fence_protocol)
+-		values ($1, $2)
+-		on conflict (instance) do nothing`,
+-		id, FenceProtocol); err != nil {
+-		return nil, err
+-	}
+-	if instance.AfterFenceRow != nil {
+-		instance.AfterFenceRow()
+-	}
++	// TESTER CONTROL i: the marker insert and AfterFenceRow moved below the server_processes statement.
+ 	if _, err := tx.Exec(ctx, `
+ 		with registered as (
+ 			insert into server_processes (instance, commit, dashboard_build, signing_keys,
+@@ -676,6 +667,16 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
+ 		store.OwnerLockProtocol, LegionStateIntake, KeywordSpecVectors, VersionForms, mergeableReadSince, RankLockOrder, instance.GoingRunShape); err != nil {
+ 		return nil, err
+ 	}
++	if _, err := tx.Exec(ctx, `
++		insert into server_process_fence_protocols (instance, fence_protocol)
++		values ($1, $2)
++		on conflict (instance) do nothing`,
++		id, FenceProtocol); err != nil {
++		return nil, err
++	}
++	if instance.AfterFenceRow != nil {
++		instance.AfterFenceRow()
++	}
+ 	return nil, nil
+ }
+ 

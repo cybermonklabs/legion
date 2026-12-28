@@ -1,0 +1,17 @@
+diff --git a/packages/envoy/internal/dispatch/api/legion_fence.go b/packages/envoy/internal/dispatch/api/legion_fence.go
+index ee482ec5cab..e2d35a1987f 100644
+--- a/packages/envoy/internal/dispatch/api/legion_fence.go
++++ b/packages/envoy/internal/dispatch/api/legion_fence.go
+@@ -164,8 +164,10 @@ func (s *server) fenceDaemonWrites(route apiRoute, handler http.HandlerFunc) htt
+ 			s.writeHandlerError(w, r, refusal)
+ 			return
+ 		}
+-		fenced := r.WithContext(withFencedWrite(store.WithFenceStep(r.Context(),
+-			legion.TransactionStep(project, epoch, judgedTransaction, s.afterFenceGate)), project, epoch))
++		// TESTER CONTROL b: the fence's step off the request's context (only the first check stays).
++		_ = store.WithFenceStep
++		_ = legion.TransactionStep(project, epoch, judgedTransaction, s.afterFenceGate)
++		fenced := r.WithContext(withFencedWrite(r.Context(), project, epoch))
+ 		if s.afterFenceCheck != nil {
+ 			s.afterFenceCheck()
+ 		}

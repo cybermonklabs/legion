@@ -1,0 +1,17 @@
+diff --git a/packages/envoy/internal/dispatch/api/project_gated_steps.go b/packages/envoy/internal/dispatch/api/project_gated_steps.go
+index 917593d926a..e24eeab7fdf 100644
+--- a/packages/envoy/internal/dispatch/api/project_gated_steps.go
++++ b/packages/envoy/internal/dispatch/api/project_gated_steps.go
+@@ -55,6 +55,12 @@ func (s *server) putProjectGatedSteps(w http.ResponseWriter, r *http.Request) {
+ 
+ 	project := model.Project{Key: r.PathValue("key")}
+ 
++	// TESTER CONTROL p-bare: a statement on the store's pool, outside a transaction, before the handler's commit.
++	if _, err := s.deps.Store.Pool.Exec(r.Context(), `update projects set name = name || ' tester' where key = $1`, project.Key); err != nil {
++		s.writeHandlerError(w, r, err)
++		return
++	}
++
+ 	tx, err := s.begin(r.Context())
+ 	if err != nil {
+ 		s.writeHandlerError(w, r, err)

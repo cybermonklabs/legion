@@ -1,0 +1,32 @@
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20261202231036_issue_role_holder_revisions.up.sql b/packages/envoy/internal/dispatch/store/migrations/20261202231036_issue_role_holder_revisions.up.sql
+index 31b307b3be0..dd6b8016f7e 100644
+--- a/packages/envoy/internal/dispatch/store/migrations/20261202231036_issue_role_holder_revisions.up.sql
++++ b/packages/envoy/internal/dispatch/store/migrations/20261202231036_issue_role_holder_revisions.up.sql
+@@ -87,10 +87,4 @@ begin
+   return null;
+ end $$;
+ 
+-create trigger issue_role_holders_revise_insert after insert on public.issue_role_holders
+-  for each row execute function public.issue_role_holders_revise();
+-create trigger issue_role_holders_revise_delete after delete on public.issue_role_holders
+-  for each row execute function public.issue_role_holders_revise();
+-create trigger issue_role_holders_revise_update after update of role, session on public.issue_role_holders
+-  for each row when (old.role is distinct from new.role or old.session is distinct from new.session)
+-  execute function public.issue_role_holders_revise();
++-- TESTER CONTROL rh-trigger: the revision triggers on issue_role_holders dropped.
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20261222211500_issue_role_session_holder_revisions.up.sql b/packages/envoy/internal/dispatch/store/migrations/20261222211500_issue_role_session_holder_revisions.up.sql
+index 66e57f1b281..9bef260721f 100644
+--- a/packages/envoy/internal/dispatch/store/migrations/20261222211500_issue_role_session_holder_revisions.up.sql
++++ b/packages/envoy/internal/dispatch/store/migrations/20261222211500_issue_role_session_holder_revisions.up.sql
+@@ -26,10 +26,4 @@ set local lock_timeout = '500ms';
+ 
+ lock table public.issue_role_session_holders in share row exclusive mode;
+ 
+-create trigger issue_role_session_holders_revise_insert after insert on public.issue_role_session_holders
+-  for each row execute function public.issue_role_holders_revise();
+-create trigger issue_role_session_holders_revise_delete after delete on public.issue_role_session_holders
+-  for each row execute function public.issue_role_holders_revise();
+-create trigger issue_role_session_holders_revise_update after update of role, session on public.issue_role_session_holders
+-  for each row when (old.role is distinct from new.role or old.session is distinct from new.session)
+-  execute function public.issue_role_holders_revise();
++-- TESTER CONTROL rh-trigger: the revision triggers on issue_role_session_holders dropped.

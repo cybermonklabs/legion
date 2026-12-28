@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/legion/fence.go b/packages/envoy/internal/dispatch/legion/fence.go
+index 81c84ea113b..6d3bc40d908 100644
+--- a/packages/envoy/internal/dispatch/legion/fence.go
++++ b/packages/envoy/internal/dispatch/legion/fence.go
+@@ -276,7 +276,7 @@ func (h RaiseHooks) setupFailed(err error) {
+ const (
+ 	raiseLockTimeout = `select set_config('lock_timeout', $1, true)`
+ 	raiseActivation  = `select pg_advisory_xact_lock_shared($1, $2)`
+-	raiseGate        = `select pg_advisory_xact_lock($1, hashtext($2::text))`
++	raiseGate        = `select $1::int4, hashtext($2::text)` // TESTER CONTROL g: the raise takes no gate
+ 	raiseWrite       = `
+ 		insert into legion_fences (project_key, epoch, raised_at, raised_by) values ($1, $2, clock_timestamp(), $3)
+ 		on conflict (project_key) do update
