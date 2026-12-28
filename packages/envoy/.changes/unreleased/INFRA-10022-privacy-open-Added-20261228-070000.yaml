@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  `envoy-dispatch privacy-open --before <RFC 3339 time>` prints, one line for each kind, what is still
+  open from before that time: transactions, requests that can still run, repairs of stored access keys,
+  pull requests whose words Dispatch has not read, and row rules, key checks or key fills that are not
+  complete. It exits 0 only where nothing is open. A project is hidden at once when it turns private;
+  what is open from before can leave one of its rows readable until it is done. The command reads the
+  database `DATABASE_URL` names as the owner of its tables and writes nothing.
+time: 2026-12-28T07:00:00Z
+custom:
+  Issue: INFRA-10022

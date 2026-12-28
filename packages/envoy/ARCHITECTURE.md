@@ -301,6 +301,13 @@ The three share one module, which pins their dependency versions, and one image;
   Each pass of `EnsureMeaningVectorPartitions` first takes away the partition of such a project, also one that a stopped move left detached, and then makes the missing partitions of the others.
   `DropMeaningVectorPartition` does the same for one project, and `MeaningVectorNamesHoldKey` says whether a name still holds the key.
 
+- A project is hidden at the click, but a request or a transaction from before the click can still leave a row readable that belongs to it, until a repair has put the row's keys right.
+  `store.OpenFromBefore` names by kind what is still open from before a moment, and `envoy-dispatch privacy-open` prints it; no write waits for it.
+  A request decides at its start whether anything is private, so the function adds the longest run of a write to the moment: 11 minutes, `contracts.IdempotencyRunLimit` and `contracts.IdempotencyLease`.
+  It looks for open transactions first and reads every kind with a time in one later statement, because a mark carries the start of the transaction that wrote it: whatever commits between the two shows in the second.
+  It answers only a login that row security hides no mark from, and it counts a transaction whose start that login cannot read, so it runs as the owner of the tables.
+  A dump by the dump login, an autovacuum and a concurrent index build leave no mark and can run for hours, so it counts none of them.
+
 - The operators' read-only login (`dispatch_reader`) reads which row stands in which public issue, and when, and not which agent wrote it, because an agent of a private project can write in a public one.
   Each column in which an agent or the key of another project can stand is closed to it, whether or not the row at hand names a hidden one.
   A few such columns stay, because the operators or the login's own rules need them; there the whole row goes where it names a hidden one, so a public issue under a private parent is missing.

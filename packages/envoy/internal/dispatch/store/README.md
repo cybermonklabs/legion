@@ -843,6 +843,7 @@ It drains marks while the key fill is paused and after all fills end.
 With no private project, no latest privacy preparation in `preparing` or `committed`, and no limited member, each step uses the key fill's duty and WAL pace.
 Otherwise it drains without the pace.
 `KeyFillsDone` also answers false while any mark exists; `CheckRowSecurityKeys` does not ask for marks, so an open one keeps no project from turning private.
+`OpenFromBefore` counts the marks that are still open from before a moment.
 Until the mark is worked off, an agent's links carry the project that it left in their stored keys.
 The read login's rule asks for the agent's present project as well, so it reads none of the links once that project is private (`TestTheReadLoginReadsNoLinkOfAnAgentThatLeftForAPrivateProject`).
 
