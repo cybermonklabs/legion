@@ -57,8 +57,9 @@ func seedProjectAccessWithAnswerer(t *testing.T, vault bool, custom Answerer) pr
 		answering = custom
 	}
 	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{
-		embedder: embedder, answerer: answering, slotWait: pastTheRun, cutStatementBound: pastTheRun,
+		embedder: embedder, answerer: answering, slotWait: pastTheRun, relatedBound: meaningVerdictBound(t),
 	})
+	served.searchBound = pastTheRun
 	database.TextVersionsReachMargin = asOfReachMargin
 	fixture := projectAccessFixture{handler: handler, database: database, served: served, answerer: answerer,
 		items: map[string][]string{}}
