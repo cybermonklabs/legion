@@ -485,6 +485,25 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 					return workflow.queueGatewayClassBoot(attempt, marks)
 				}, bootTimeoutOf(probing), func(error) bool { return true }))
 		}
+		if err == nil && o.holdCatchUp != nil {
+			o.holdCatchUp(probing)
+		}
+		if err == nil {
+			bound := o.catchUpAttemptBound
+			if bound == 0 {
+				bound = catchUpAttemptBound
+			}
+			err = bootprobe.Run(probing, "catch up the roots that run or wait on a person", readinessRetry, log,
+				readinessAttempt(workflow.catchUpAttempt(probing), bound, dispatch.Unreachable))
+		}
+		if err == nil {
+			bound := o.catchUpAttemptBound
+			if bound == 0 {
+				bound = catchUpAttemptBound
+			}
+			err = bootprobe.Run(probing, "catch up the check states the daemon missed", readinessRetry, log,
+				readinessAttempt(workflow.checkStatesAttempt(probing), bound, dispatch.Unreachable))
+		}
 		if err != nil {
 			workflow.stopGatewayClassMarks()
 			s.stop()
@@ -532,8 +551,18 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	defer halting()
 	failed := make(chan error, 1)
 	lived := make(chan error, 1)
+	var settle func() error
+	if workflow != nil {
+		settle = func() error {
+			settling := pg.Track(ctx, pg.ClassBoot)
+			restoring, cancelRestoring := plan.heldCatchUpsRestore(settling)
+			err := workflow.catchUps.restore(restoring, workflow.records, cfg.Project)
+			cancelRestoring()
+			return err
+		}
+	}
 	go func() {
-		err := s.start(starting, nil)
+		err := s.start(starting, settle)
 		switch {
 		case ctx.Err() != nil:
 			log.Info("legion daemon stopped its boot short", "project", cfg.Project, "boot", bootID, "error", err)
