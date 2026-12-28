@@ -26,6 +26,7 @@ import (
 func TestVerdictTimeFromFile(t *testing.T) {
 	t.Parallel()
 	names := verdictFixtureNames(t)
+	baseline := readFixture[verdictSourceManifest](t, "verdict-time", "source-manifest")
 	if len(names) < 65 {
 		t.Fatalf("read %d verdict-time recordings, want at least 65", len(names))
 	}
@@ -40,7 +41,7 @@ func TestVerdictTimeFromFile(t *testing.T) {
 			}
 			count, loss := compareLabelReference(t, name, record, checkerLabelDecisions(record, true))
 			checked, precisionLoss = checked+count, precisionLoss+loss
-			want := referenceVerdictTimeExit(record)
+			want := referenceVerdictTimeExit(record, baseline.Events)
 			path := filepath.Join(t.TempDir(), "record.json")
 			if err := os.WriteFile(path, data, 0600); err != nil {
 				t.Fatal(err)
@@ -66,6 +67,46 @@ func withoutVerdictLabelWriter(record verdictTimeRecord) verdictTimeRecord {
 	record.LabelsAbsent = true
 	record.LabelWriter = &labelWriter{State: "open"}
 	return record
+}
+
+func TestVerdictTimeSourceControls(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []fixtureCase{
+		{"pass", 0, "events on 2026-12-07: 11 from GitHub, 7 from Dispatch"},
+		{"free-to-unread", 0, ""},
+		{"p95-31s", 1, "95th percentile decision time 31s"},
+		{"no-event", 3, "no event on 2026-12-07"},
+		{"undecided", 1, "no decision for github approved of #12"},
+		{"missing-row", 1, "no journal row for github push of #12"},
+		{"missing-retarget", 1, "no journal row for github base_ref_changed of #12"},
+		{"missing-overnight-group", 1, "no journal row for dispatch group_ended of #12"},
+		{"rank-on-github-clock", 1, "dispatch rank row of #12"},
+		{"unreadable-source", 3, "issue events of #12"},
+		{"fork-push-missing", 1, "no journal row for github push of #14 at h14b (2026-12-07T13:00:00Z)"},
+		{"missing-changes-requested", 1, "no journal row for github changes_requested of #14"},
+		{"missing-plan-write", 1, "no journal row for dispatch result of #12 at h12b (2026-12-07T16:45:00.5Z)"},
+		{"missing-step-write", 1, "no journal row for dispatch result of #12 at h12b (2026-12-07T15:30:00.25Z)"},
+		{"plan-write-decided", 0, "events on 2026-12-07: 11 from GitHub, 7 from Dispatch"},
+		{"workflow-route-unreadable", 3, "workflow changes unread"},
+		{"workflow-clock-gap", 0, ""},
+		{"workflow-result-on-github-clock", 1, "dispatch result row of #12"},
+		{"queue-move-no-row", 0, "events on 2026-12-07: 11 from GitHub, 7 from Dispatch"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			record := withoutVerdictLabelWriter(readFixture[verdictTimeRecord](t, "verdict-time", tc.name))
+			data, err := json.Marshal(record)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(t.TempDir(), "record.json")
+			if err := os.WriteFile(path, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			var stdout, stderr bytes.Buffer
+			got := run(t.Context(), []string{"verdict-time", "--from-file", path}, &stdout, &stderr)
+			checkResult(t, tc, got, stdout.String()+stderr.String())
+		})
+	}
 }
 
 // TestVerdictTimeRejectsAMissingManifestEvent supplies an independent capture

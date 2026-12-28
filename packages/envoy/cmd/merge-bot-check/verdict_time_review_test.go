@@ -16,6 +16,7 @@ func TestVerdictTimeReviewReplays(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	baseline := readFixture[verdictSourceManifest](t, "verdict-time", "source-manifest")
 	checked, cases, precisionLoss := 0, 0, 0
 	for _, entry := range entries {
 		name, ok := strings.CutSuffix(entry.Name(), ".patch.json")
@@ -33,7 +34,7 @@ func TestVerdictTimeReviewReplays(t *testing.T) {
 				t.Fatal("no verdict decisions in the replay")
 			}
 			checked, cases, precisionLoss = checked+count, cases+1, precisionLoss+loss
-			want := referenceVerdictTimeExit(record)
+			want := referenceVerdictTimeExit(record, baseline.Events)
 			path := filepath.Join(t.TempDir(), "record.json")
 			if err := os.WriteFile(path, data, 0600); err != nil {
 				t.Fatal(err)

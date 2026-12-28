@@ -2,6 +2,7 @@ package main
 
 import (
 	"slices"
+	"strconv"
 	"time"
 )
 
@@ -238,7 +239,7 @@ func referenceOneDecision(p dayPull, row journalRow, rows []journalRow, manifest
 	return answer
 }
 
-func referenceVerdictTimeExit(record verdictTimeRecord) int {
+func referenceVerdictTimeExit(record verdictTimeRecord, baseline []verdictManifestEvent) int {
 	day, err := time.Parse(time.DateOnly, record.Day)
 	if err != nil {
 		return 3
@@ -253,7 +254,7 @@ func referenceVerdictTimeExit(record verdictTimeRecord) int {
 			return 3
 		}
 	}
-	sourceExit, compareLabels := referenceSourceExit(record, day, end)
+	sourceExit, compareLabels := referenceSourceExit(record, baseline, day, end)
 	if !active || !compareLabels || sourceExit == 1 {
 		return sourceExit
 	}
@@ -276,22 +277,16 @@ func referenceVerdictTimeExit(record verdictTimeRecord) int {
 	return exit
 }
 
-func referenceSourceExit(record verdictTimeRecord, day, end time.Time) (int, bool) {
-	if len(record.ReadErrors) > 0 || len(record.unread()) > 0 || len(record.rulesetFaults(day)) > 0 {
+func referenceSourceExit(record verdictTimeRecord, baseline []verdictManifestEvent, day, end time.Time) (int, bool) {
+	if len(record.ReadErrors) > 0 || record.WorkflowChanges == nil {
 		return 3, false
 	}
-	pulls := make(map[int]*dayPull, len(record.PullRequests))
-	pushes := make(map[int][]repoActivity, len(record.PullRequests))
-	for i := range record.PullRequests {
-		p := &record.PullRequests[i]
-		pulls[p.Number] = p
-		pushes[p.Number] = p.pushes(record.activityOf(*p))
+	for _, pull := range record.PullRequests {
+		if pull.IssueEvents == nil {
+			return 3, false
+		}
 	}
-	dispatched, err := record.dispatchEvents(day, end, pulls, pushes)
-	if err != nil {
-		return 3, false
-	}
-	events := append(record.githubEvents(day, end, pushes), dispatched...)
+	events := referenceReplayEvents(record, baseline, day, end)
 	if len(events) == 0 {
 		return 3, false
 	}
@@ -337,6 +332,90 @@ func referenceSourceExit(record verdictTimeRecord, day, end time.Time) (int, boo
 		return 1, true
 	}
 	return 0, true
+}
+
+func referenceReplayEvents(record verdictTimeRecord, baseline []verdictManifestEvent, day, end time.Time) []sourceEvent {
+	var events []sourceEvent
+	add := func(event sourceEvent) {
+		if !event.at.Before(day) && event.at.Before(end) {
+			events = append(events, event)
+		}
+	}
+	for _, entry := range baseline {
+		if len(record.PullRequests) == 0 {
+			break
+		}
+		event := sourceEvent{source: entry.Source, kind: entry.Kind, sourceID: entry.SourceID,
+			number: entry.Number, head: entry.Head, at: entry.At}
+		switch entry.Kind {
+		case "push", "main_push", "check_run", "design_gate", "result":
+			for _, write := range record.WorkflowChanges {
+				if entry.SourceID == write.Node {
+					event.lag = 2 * time.Second
+				}
+			}
+			add(event)
+		case "rank":
+			for _, update := range record.Events {
+				if strconv.FormatInt(update.ID, 10) == entry.SourceID {
+					event.at = update.CreatedAt
+					add(event)
+				}
+			}
+		}
+	}
+	for _, pull := range record.PullRequests {
+		for _, issue := range pull.IssueEvents {
+			switch issue.Event {
+			case "base_ref_changed", "convert_to_draft", "ready_for_review", "labeled", "unlabeled":
+				add(sourceEvent{source: "github", kind: issue.Event, number: pull.Number,
+					head: referenceIssueEventHead(record, pull, issue.CreatedAt), at: issue.CreatedAt})
+			}
+		}
+		for _, review := range pull.Reviews {
+			var kind string
+			switch review.State {
+			case "APPROVED":
+				kind = "approved"
+			case "CHANGES_REQUESTED":
+				kind = "changes_requested"
+			default:
+				continue
+			}
+			add(sourceEvent{source: "github", kind: kind, sourceID: strconv.FormatInt(review.ID, 10),
+				number: pull.Number, head: review.CommitID, at: review.SubmittedAt})
+		}
+	}
+	addGroup := func(kind string, staging stagingSpan, at time.Time) {
+		for _, member := range staging.Members {
+			add(sourceEvent{source: "dispatch", kind: kind, sourceID: staging.ID,
+				number: member.Number, head: member.Head, at: at})
+		}
+	}
+	for _, staging := range record.StagingsStarted {
+		addGroup("group_started", staging, staging.StartedAt)
+	}
+	for _, staging := range record.StagingsEnded {
+		if staging.EndedAt != nil {
+			addGroup("group_ended", staging, *staging.EndedAt)
+		}
+	}
+	return events
+}
+
+func referenceIssueEventHead(record verdictTimeRecord, pull dayPull, when time.Time) string {
+	branch := record.Activity
+	if pull.HeadRepo != "" {
+		branch = record.HeadActivity[pull.HeadRepo]
+	}
+	head, next := pull.Head, time.Time{}
+	for _, change := range branch {
+		if change.Ref == "refs/heads/"+pull.HeadRef && change.Timestamp.After(when) &&
+			(next.IsZero() || change.Timestamp.Before(next)) {
+			head, next = change.Before, change.Timestamp
+		}
+	}
+	return head
 }
 
 func referenceManifestExit(manifest []verdictManifestEvent, events []sourceEvent, day, end time.Time) int {
