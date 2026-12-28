@@ -4364,8 +4364,8 @@ until         Int64    the period's end, Unix milliseconds, not included
 ```
 
 The store binds the project's experiment ID to one launch and its run key, which can differ from the ID, and resolves the launch's segments: each registered source of a measure, its registration's version and the repository it reads.
-For each segment it answers the newest whole publication that it committed: one `coverage` row, and that publication's `merge` and `commit` rows in the period.
-An experiment ID bound to no launch of the project, and a segment with no committed publication, has no row.
+It answers the newest whole publication that it committed, for every segment: each segment's one `coverage` row, and the publication's `merge` and `commit` rows in the period, so every row names that publication's `version` and `run_at`.
+An experiment ID bound to no launch of the project, and a launch with no committed publication, has no row.
 A missing or ambiguous binding reads unknown.
 
 ```
@@ -4377,7 +4377,7 @@ run_key              String                          the launch's run key, which
 registration_version String                          the version of the segment's registration
 repository_id        UInt64                          the segment's repository's ID, for display and audit
 repo                 String                          its full name, <owner>/<name>, for display and audit
-version              String                          the segment's publication, an opaque nonempty ID
+version              String                          the publication, an opaque nonempty ID
 run_at               DateTime64(3, 'UTC')            when the publication was made
 covered_from         Nullable(Int64)                 coverage: the start of the covered period of merge times, Unix milliseconds
 covered_until        Nullable(Int64)                 coverage: its end, not included
@@ -4390,8 +4390,8 @@ pr                   Nullable(UInt64)                merge: the pull request
 pr_state             Nullable(String)                commit: direct for a confirmed direct push, else the state that leaves it unresolved
 merged_at            Nullable(DateTime64(3, 'UTC'))  merge: the merge time
 committed_at         Nullable(DateTime64(3, 'UTC'))  commit: the commit time
-evidence             Nullable(String)                complete, incomplete, or no_proof_path for a complete diff of no proof file
-files                Array(Tuple(old_path String, new_path String, status String, before_count Nullable(UInt32), after_count Nullable(UInt32), complete UInt8))   each changed proof file: its paths ('' for a side that does not exist), its status, its placeholder counts before and after, and whether the read counted it with certainty
+evidence             Nullable(String)                declarations_complete, declarations_incomplete, or no_lean_or_rocq_file for a complete diff of no Lean or Rocq file
+files                Array(Tuple(old_path String, new_path String, status String, before_count Nullable(UInt32), after_count Nullable(UInt32), complete UInt8, declarations Array(Tuple(side String, kind String, name Nullable(String), count UInt32)), reason LowCardinality(String)))   each changed Lean or Rocq file: its paths ('' for a side that does not exist), its status, its placeholder counts before and after, whether the read counted it with certainty, its declarations on each side, before or after, with their kind, full name and placeholder count, and the reason: '' when the read counted the file with certainty, else a code that says why not, such as rocq_not_read; it only explains
 ```
 
 Dispatch's reader does these itself:
@@ -4399,18 +4399,32 @@ Dispatch's reader does these itself:
 - It passes as `project` only the project key of the route, after it checks that the caller may read the project, and as `experiment_id` only the ID of the label, which matches `^[a-z][a-z0-9-]{1,29}$`.
   It builds no repository and no run key from the ID.
 
-- It asks for the whole hours that cover the window, from the start of the hour that holds the window's start to the first whole hour at or after its end, in one request, and keeps each merge by its exact `merged_at` and each commit by its exact `committed_at` inside the window.
-  A window of seven days that starts inside an hour is covered by more than 168 hours, which the read refuses, so its merges read as unknown beside the refusal.
+- It asks for the whole hours that cover the window, from the start of the hour that holds the window's start to the first whole hour at or after its end, in adjacent pieces of at most 168 hours, one answer each, and keeps each merge by its exact `merged_at` and each commit by its exact `committed_at` inside the window.
+  So a window of seven days that starts inside an hour is read in two pieces, of 168 hours and of 1 hour.
+  A piece the store refuses makes the merges unknown beside the refusal, and pieces that leave part of the window unread make them unknown beside the part.
 
-- It reads the merges of a window as known only when every segment has one coverage row with `state` complete, `covered_from` at or before the window's start and `covered_until` at or after the window's end, every row names the project, the experiment ID and one run key, and every merge and commit belongs to a covered segment's publication.
-  No row, a coverage row that is not complete or does not hold the whole window, rows of another project, experiment or launch, two coverage rows of one segment, or a merge of no covered publication reads as unknown, never as no merge.
+- It reads an answer as one that does not agree with itself when a row names another project or experiment ID than the one asked for, or no positive repository ID, when the rows name more than one run key, `version` or `run_at`, when a run key or `version` is empty, or when a segment has two coverage rows.
+  Such an answer adds no merge, no repository and no publication: the merges read as unknown beside a reason that names it and its hours, and with no other answer `sources.merges` gives no `version` and no `published_at`.
+
+- It gives the newest `version` the answers name as `sources.merges.version` and the oldest `run_at` as `sources.merges.published_at`.
+  Answers that name more than one run key or publication make the merges unknown beside a reason that names each, and `sources.merges.reason` says that the time shown is the oldest one's and the version the newest one, with both times.
+
+- It reads the merges of a window as known only when, in each answer, every segment has one coverage row with `state` complete, `covered_from` at or before the later of the window's start and the answer's start, and `covered_until` at or after the earlier of the window's end and the answer's end, the rows name a run key, and every merge and commit belongs to a segment with a coverage row.
+  No row, a coverage row that is not complete or does not hold its part of the window, rows that name no run key, or a merge of a segment with no coverage row reads as unknown, never as no merge.
 
 - It counts a pull request once, at its merge time, however many segments link it.
 
-- It reads a merge with no single pull request and merge time, a proof file with no count, or files that are not complete or do not fit their status as a merge of unknown kind, never as a merge with no proof.
+- It gives each merge its kind by the delivered-proof rule, version 5, on the proof declarations of its files: a theorem or lemma of Lean, or a Theorem, Lemma, Fact, Remark, Corollary, Proposition or Property of Rocq.
+  A merge adds a proof when the placeholder count of a declaration paired by full name falls, or when it adds a declaration with no placeholders outside a move group.
+  Deleted and added names that share their last part form a move group, and a dot inside `«»` does not split a name.
+
+- It reads a merge with no single pull request and merge time, evidence other than the three values above, an incomplete file list, a file with no declarations member, a proof declaration with no name, a file with no certain count, or a file whose status, paths or declaration counts do not agree as a merge of unknown kind, never as a merge with no proof.
+  An empty declarations list is a file with no declaration, so a row of an earlier version, which the store gives with an empty list and its own evidence value, reads unknown.
+  It reads no kind from a file's `reason`, which only explains why the read did not count the file.
+  The route lists each changed path with that reason where the read did not count the file, or with `the merge facts give no reason for this file` where the file gives none, and with a null reason where it did.
 
 - It counts no commit as a merge.
-  A commit whose pull request is not resolved and that touches a proof file, or may, makes the proof counts unknown.
+  A commit whose pull request is not resolved and that may touch a proof declaration makes the proof counts unknown.
 
 ## The store's grade read
 
@@ -4464,7 +4478,7 @@ Dispatch's reader does these itself:
 
 - It passes as `project` and `experiment_id` what it passes to the merge facts read, after the same check.
   It reads the window, and the seven days before the window for each measure's newest graded run before it.
-  It asks for each of the two the whole hours that cover it, from the start of the hour that holds its start to the first whole hour at or after its end, in adjacent pieces of at most 168 hours, so a window that starts inside an hour, and the seven days before it, are each two pieces.
+  It asks for each of the two as the merge facts read is asked: for the whole hours that cover it, in adjacent pieces of at most 168 hours, so a window that starts inside an hour, and the seven days before it, are each two pieces.
   It keeps each run whose exact `pushed_at` is inside that interval, and a run with no `pushed_at` only from a piece inside the interval.
   A piece the store refuses makes that read unknown beside the refusal.
 

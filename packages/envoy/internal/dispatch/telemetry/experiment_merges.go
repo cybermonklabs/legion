@@ -19,42 +19,103 @@ const experimentMergeFactsStatement = "SELECT kind, project, measure, experiment
 	"pr_state, merged_at, committed_at, evidence, files\nFROM " + ExperimentMergeFactsRead +
 	"(project = {project:String}, experiment_id = {experiment_id:String}, since = {since:Int64}, until = {until:Int64})"
 
-// ExperimentMergeFile is one file of a merge or a commit as the merge facts give it: its old and
-// new path (nil for a side that does not exist), its status, its placeholder counts before and
-// after (nil where the file does not exist on that side or could not be counted), and whether the
-// facts read and counted it with certainty.
+// ExperimentMergeFile is one changed Lean or Rocq file of a merge or a commit as the merge facts
+// give it: its old and new path (nil for a side that does not exist), its status, its placeholder
+// counts before and after (nil where the file does not exist on that side or could not be
+// counted), whether the facts read and counted it with certainty, and its Declarations on each
+// side. HasDeclarations is whether the facts give the declarations at all: a file they give none
+// for has no declaration evidence, while an empty list is a file with no declaration. Reason is
+// the code the facts give for a file they did not count with certainty, such as rocq_not_read,
+// and empty for one they did; it only explains, and no kind is read from it.
 type ExperimentMergeFile struct {
 	OldPath, NewPath *string
 	Status           string
 	Before, After    *uint32
 	Complete         bool
+	HasDeclarations  bool
+	Declarations     []ExperimentMergeDeclaration
+	Reason           string
+}
+
+// ExperimentMergeDeclaration is one declaration of a changed file on one Side, before or after the
+// change: its Kind, such as theorem, def or Lemma, its full Name (nil where it has none), and the
+// placeholders it holds, Count.
+type ExperimentMergeDeclaration struct {
+	Side, Kind string
+	Name       *string
+	Count      uint32
 }
 
 // UnmarshalJSON reads the file as a tuple, which ClickHouse writes as an array where the read's
 // body names no element and as an object where it names them. An empty path is a side that does
-// not exist.
+// not exist. The declarations are the seventh element or the member declarations; a tuple of six
+// elements, an object with no such member, and a null give no declarations. The reason is the
+// eighth element or the member reason; a tuple of six or seven elements and an object with no
+// such member give none.
 func (f *ExperimentMergeFile) UnmarshalJSON(data []byte) error {
-	var oldPath, newPath string
+	var oldPath, newPath, reason string
 	var complete uint8
+	var declarations json.RawMessage
 	if isJSONArray(data) {
-		if err := unmarshalTuple(data, &oldPath, &newPath, &f.Status, &f.Before, &f.After, &complete); err != nil {
+		var elements []json.RawMessage
+		if err := json.Unmarshal(data, &elements); err != nil {
+			return err
+		}
+		into := []any{&oldPath, &newPath, &f.Status, &f.Before, &f.After, &complete}
+		switch len(elements) {
+		case len(into) + 1:
+			into = append(into, &declarations)
+		case len(into) + 2:
+			into = append(into, &declarations, &reason)
+		}
+		if err := unmarshalTuple(data, into...); err != nil {
 			return err
 		}
 	} else {
 		var named struct {
-			OldPath  string  `json:"old_path"`
-			NewPath  string  `json:"new_path"`
-			Status   string  `json:"status"`
-			Before   *uint32 `json:"before_count"`
-			After    *uint32 `json:"after_count"`
-			Complete uint8   `json:"complete"`
+			OldPath      string          `json:"old_path"`
+			NewPath      string          `json:"new_path"`
+			Status       string          `json:"status"`
+			Before       *uint32         `json:"before_count"`
+			After        *uint32         `json:"after_count"`
+			Complete     uint8           `json:"complete"`
+			Declarations json.RawMessage `json:"declarations"`
+			Reason       string          `json:"reason"`
 		}
 		if err := json.Unmarshal(data, &named); err != nil {
 			return err
 		}
 		oldPath, newPath, f.Status, f.Before, f.After, complete = named.OldPath, named.NewPath, named.Status, named.Before, named.After, named.Complete
+		declarations, reason = named.Declarations, named.Reason
 	}
-	f.OldPath, f.NewPath, f.Complete = nonEmpty(oldPath), nonEmpty(newPath), complete == 1
+	f.OldPath, f.NewPath, f.Complete, f.Reason = nonEmpty(oldPath), nonEmpty(newPath), complete == 1, reason
+	f.HasDeclarations, f.Declarations = false, nil
+	if len(declarations) > 0 && string(declarations) != "null" {
+		f.Declarations = []ExperimentMergeDeclaration{}
+		if err := json.Unmarshal(declarations, &f.Declarations); err != nil {
+			return err
+		}
+		f.HasDeclarations = true
+	}
+	return nil
+}
+
+// UnmarshalJSON reads the declaration as a tuple, an array where the read's body names no element
+// and an object where it names them.
+func (d *ExperimentMergeDeclaration) UnmarshalJSON(data []byte) error {
+	if isJSONArray(data) {
+		return unmarshalTuple(data, &d.Side, &d.Kind, &d.Name, &d.Count)
+	}
+	var named struct {
+		Side  string  `json:"side"`
+		Kind  string  `json:"kind"`
+		Name  *string `json:"name"`
+		Count uint32  `json:"count"`
+	}
+	if err := json.Unmarshal(data, &named); err != nil {
+		return err
+	}
+	d.Side, d.Kind, d.Name, d.Count = named.Side, named.Kind, named.Name, named.Count
 	return nil
 }
 
@@ -72,8 +133,8 @@ func nonEmpty(text string) *string {
 // the covered period of GitHub merge times (CoveredFrom to CoveredUntil, half-open), and its State
 // and Reason. Kind merge is a merge commit with its pull request and merge time, and kind commit is
 // a commit pushed outside a known pull request, with its PRState and commit time; both give their
-// Evidence (complete, incomplete, or no_proof_path for a complete diff that changes no proof file)
-// and their proof files.
+// Evidence (declarations_complete, declarations_incomplete, or no_lean_or_rocq_file for a complete
+// diff that changes no Lean or Rocq file) and their changed Lean and Rocq files.
 type ExperimentMergeFact struct {
 	Kind, Project, ExperimentID           string
 	Measure, RunKey, RegistrationVersion  *string

@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -81,12 +82,17 @@ func experimentCovered(segment experimenttest.MergeSegment, version string) expe
 	}
 }
 
+// experimentProofMerge is a merge of the segment's publication version whose one changed file holds
+// one theorem with before placeholders before the merge and after after it.
 func experimentProofMerge(segment experimenttest.MergeSegment, version, sha string, pr uint64, merged time.Time, before, after uint32) experimenttest.MergeRow {
-	proof := "Linux/A/Proof.lean"
+	proof, theorem := "Linux/A/Proof.lean", "Linux.A.a_spec"
 	return experimenttest.MergeRow{
 		MergeSegment: segment, Kind: "merge", Version: version, SHA: sha, FirstParent: sha + "^", PR: new(pr),
-		MergedAt: new(merged), Evidence: "complete",
-		Files: []experimenttest.MergeFile{{OldPath: proof, NewPath: proof, Status: "modified", Before: new(before), After: new(after), Complete: true}},
+		MergedAt: new(merged), Evidence: experimentDeclarationsComplete,
+		Files: []experimenttest.MergeFile{{OldPath: proof, NewPath: proof, Status: "modified", Before: new(before), After: new(after), Complete: true,
+			Declarations: []experimenttest.MergeDeclaration{
+				{Side: "before", Kind: "theorem", Name: &theorem, Count: before}, {Side: "after", Kind: "theorem", Name: &theorem, Count: after},
+			}}},
 	}
 }
 
@@ -401,10 +407,10 @@ func TestTheExperimentRouteSplitsTheWindowByRoleAndInTotal(t *testing.T) {
 	if want := `{"repositories":["example/exp-xb"],"merges":2,"proofs":1,"proof_changes":1,"unknown":0,"reason":null,` +
 		`"days":[{"day":"2026-12-26T00:00:00Z","merges":2,"proofs":1,"proof_changes":1}],` +
 		`"pulls":[{"repo":"example/exp-xb","number":901,"sha":"m901","merged_at":"2026-12-26T10:00:00Z","kind":"proof",` +
-		`"changed_paths":["Linux/A/Proof.lean"]},{"repo":"example/exp-xb","number":902,"sha":"m902",` +
-		`"merged_at":"2026-12-26T12:00:00Z","kind":"proof_change","changed_paths":["Linux/A/Proof.lean"]}],` +
+		`"changed_paths":[{"path":"Linux/A/Proof.lean","reason":null}]},{"repo":"example/exp-xb","number":902,"sha":"m902",` +
+		`"merged_at":"2026-12-26T12:00:00Z","kind":"proof_change","changed_paths":[{"path":"Linux/A/Proof.lean","reason":null}]}],` +
 		`"commits":[{"repo":"example/exp-xb","sha":"d1","committed_at":"2026-12-26T15:00:00Z","kind":"proof_change",` +
-		`"changed_paths":["Linux/A/Proof.lean"]}]}`; experimentJSON(t, delivered) != want {
+		`"changed_paths":[{"path":"Linux/A/Proof.lean","reason":null}]}]}`; experimentJSON(t, delivered) != want {
 		t.Errorf("delivered = %s,\nwant %s: the merge facts' two merges of the window, one adding a proof and one changing one, "+
 			"and the direct push listed beside them and counted nowhere", experimentJSON(t, delivered), want)
 	}
@@ -412,8 +418,10 @@ func TestTheExperimentRouteSplitsTheWindowByRoleAndInTotal(t *testing.T) {
 		t.Errorf("per proof = %s, want %s: the total's work and cost over the window's one delivered proof",
 			experimentJSON(t, answer.PerProof), want)
 	}
-	if merges := answer.Sources.Merges; merges.ObservedAt == nil || deref(merges.Version) != "v-merges-1" || merges.Reason != nil {
-		t.Errorf("the merges' source = %s, want a read time, the version v-merges-1 and no reason", experimentJSON(t, merges))
+	if merges := answer.Sources.Merges; merges.ObservedAt == nil || deref(merges.Version) != "v-merges-1" || merges.Reason != nil ||
+		merges.PublishedAt == nil || !merges.PublishedAt.Equal(experimentMergesPublished) {
+		t.Errorf("the merges' source = %s, want a read time, the version v-merges-1, published at its run_at %s, and no reason",
+			experimentJSON(t, merges), experimentMergesPublished.Format(time.RFC3339))
 	}
 	if answer.Total.Unmeasured == nil || *answer.Total.Unmeasured != 0 {
 		t.Errorf("total.unmeasured = %v, want 0: every session of the fixture has measured hours", answer.Total.Unmeasured)
@@ -469,11 +477,13 @@ func requireUnknownMerges(t *testing.T, what string, answer experimentActivityRe
 // publication, each answer no row, which reads unknown with no repository, never 0; a segment that
 // is not complete gives its own reason beside its version; a complete segment whose coverage starts
 // after the window's start, and one whose coverage ends before the window's end, each read unknown
-// beside their version; one of two segments not complete leaves the merges unknown; an ID bound to
-// two launches reads unknown. Every launch's run key differs from
-// its experiment ID. Three covered segments of one launch, two of them over one repository and
-// linking one pull request, count that pull request once beside the third segment's merge, name
-// both repositories, and give each publication's version. A covered window with no merge is 0, with
+// beside their version; one of two segments not complete leaves the merges unknown beside their
+// publication's version; an ID bound to two launches, and two segments of one launch read from two
+// publications, each answer rows that do not agree with each other, which add no merge, no
+// repository and no publication. Every launch's run key differs from its experiment ID. Three
+// covered segments of one launch and publication, two of them over one repository and linking one
+// pull request, count that pull request once beside the third segment's merge, name both
+// repositories, and give the publication's version. A covered window with no merge is 0, with
 // both per-proof figures null beside the reason that no proof was delivered. A read the store
 // refuses Dispatch (code 497), and a read it does not hold (code 46, since the read is called with
 // its parameters), each leave the merges unknown beside that reason while the rest is served.
@@ -482,7 +492,7 @@ func requireUnknownMerges(t *testing.T, what string, answer experimentActivityRe
 func TestAnExperimentsMergesAreUnknownUntilTheMergeFactsCoverTheWindow(t *testing.T) {
 	rig := newExperimentRig(t, "SBX")
 	repo := func(name string) string { return "example/" + name }
-	ids := []string{"exp-hidden", "exp-draft", "exp-walking", "exp-late", "exp-early", "exp-gap", "exp-twice", "exp-three", "exp-empty"}
+	ids := []string{"exp-hidden", "exp-draft", "exp-walking", "exp-late", "exp-early", "exp-gap", "exp-twice", "exp-mixed", "exp-three", "exp-empty"}
 	for _, id := range ids {
 		experimentIssue(t, rig.handler, "SBX", "experiment:"+id)
 		project := "SBX"
@@ -500,6 +510,8 @@ func TestAnExperimentsMergesAreUnknownUntilTheMergeFactsCoverTheWindow(t *testin
 	twice := experimentSegment("exp-twice", "c-throughput", 4007, repo("twice"))
 	twiceOther := experimentSegment("exp-twice", "c-time", 4008, repo("twice-b"))
 	twiceOther.RunKey = "exp-twice-r2"
+	mixedA := experimentSegment("exp-mixed", "c-throughput", 4014, repo("mixed-a"))
+	mixedB := experimentSegment("exp-mixed", "c-time", 4015, repo("mixed-b"))
 	threeA := experimentSegment("exp-three", "c-throughput", 4009, repo("three-a"))
 	threeShared := experimentSegment("exp-three", "c-time", 4009, repo("three-a"))
 	threeB := experimentSegment("exp-three", "c-compare", 4010, repo("three-b"))
@@ -519,19 +531,21 @@ func TestAnExperimentsMergesAreUnknownUntilTheMergeFactsCoverTheWindow(t *testin
 		return coverage
 	}
 	experimenttest.WriteMergeCoverage(t, rig.events, experimentCovered(hidden, "v-h"), draftCoverage, extending(walking, "v-w"),
-		experimentCovered(gapDone, "v-ga"), extending(gapWalking, "v-gb"), experimentCovered(twice, "v-t"),
-		experimentCovered(twiceOther, "v-t2"), experimentCovered(threeA, "v-a"), experimentCovered(threeShared, "v-a"),
-		experimentCovered(threeB, "v-b"), experimentCovered(empty, "v-e"), lateCoverage, earlyCoverage)
+		experimentCovered(gapDone, "v-g"), extending(gapWalking, "v-g"), experimentCovered(twice, "v-t"),
+		experimentCovered(twiceOther, "v-t"), experimentCovered(mixedA, "v-m1"), experimentCovered(mixedB, "v-m2"),
+		experimentCovered(threeA, "v-a"), experimentCovered(threeShared, "v-a"),
+		experimentCovered(threeB, "v-a"), experimentCovered(empty, "v-e"), lateCoverage, earlyCoverage)
 	at := experimentDay.Add(time.Hour)
 	experimenttest.WriteMergeRows(t, rig.events,
 		experimentProofMerge(hidden, "v-h", "h1", 1, at, 1, 0),
 		experimentProofMerge(draft, "v-d", "r1", 1, at, 1, 0),
 		experimentProofMerge(walking, "v-w", "w1", 1, at, 1, 0),
-		experimentProofMerge(gapDone, "v-ga", "g1", 1, at, 1, 0),
+		experimentProofMerge(gapDone, "v-g", "g1", 1, at, 1, 0),
 		experimentProofMerge(twice, "v-t", "t1", 1, at, 1, 0),
+		experimentProofMerge(mixedA, "v-m1", "x1", 1, at, 1, 0),
 		experimentProofMerge(threeA, "v-a", "s1", 21, at, 1, 0),
 		experimentProofMerge(threeShared, "v-a", "s1", 21, at, 1, 0),
-		experimentProofMerge(threeB, "v-b", "s2", 22, at.Add(time.Hour), 1, 1),
+		experimentProofMerge(threeB, "v-a", "s2", 22, at.Add(time.Hour), 1, 1),
 		experimentProofMerge(late, "v-l", "l1", 1, experimentDay.Add(7*time.Hour), 1, 0),
 		experimentProofMerge(early, "v-y", "y1", 1, at, 1, 0),
 	)
@@ -545,15 +559,20 @@ func TestAnExperimentsMergesAreUnknownUntilTheMergeFactsCoverTheWindow(t *testin
 		{"exp-walking", walkingReason, "v-w", []string{repo("walking")}},
 		{"exp-late", experimentCoverageNotVerified, "v-l", []string{repo("late")}},
 		{"exp-early", experimentCoverageNotVerified, "v-y", []string{repo("early")}},
-		{"exp-gap", walkingReason, "v-ga, v-gb", []string{repo("gap-a"), repo("gap-b")}},
-		{"exp-twice", "more than one launch", "v-t, v-t2", []string{repo("twice"), repo("twice-b")}},
+		{"exp-gap", walkingReason, "v-g", []string{repo("gap-a"), repo("gap-b")}},
+		{"exp-twice", "does not agree with itself, so it adds no merge and no coverage: its rows name more than one run key", "", []string{}},
+		{"exp-mixed", "does not agree with itself, so it adds no merge and no coverage: its rows name more than one publication or publication time",
+			"", []string{}},
 	} {
 		label := "experiment:" + tc.id
 		answer, _ := experimentRead(t, rig.handler, "alice", "SBX", label, experimentDayWindow())
 		requireConfigured(t, label, answer.Telemetry)
 		requireUnknownMerges(t, label, answer, tc.repositories, tc.reason)
-		if deref(answer.Sources.Merges.Version) != tc.version {
-			t.Errorf("%s: the merges' source = %s, want version %q", label, experimentJSON(t, answer.Sources.Merges), tc.version)
+		published := answer.Sources.Merges.PublishedAt
+		if deref(answer.Sources.Merges.Version) != tc.version || (tc.version == "") != (published == nil) ||
+			(published != nil && !published.Equal(experimentMergesPublished)) {
+			t.Errorf("%s: the merges' source = %s, want version %q, published at %v when there is a version",
+				label, experimentJSON(t, answer.Sources.Merges), tc.version, experimentMergesPublished)
 		}
 	}
 
@@ -562,8 +581,8 @@ func TestAnExperimentsMergesAreUnknownUntilTheMergeFactsCoverTheWindow(t *testin
 	if delivered.Merges == nil || *delivered.Merges != 2 || delivered.Proofs == nil || *delivered.Proofs != 1 ||
 		delivered.ProofChanges == nil || *delivered.ProofChanges != 1 || delivered.Reason != nil ||
 		!slices.Equal(delivered.Repositories, []string{repo("three-a"), repo("three-b")}) ||
-		deref(three.Sources.Merges.Version) != "v-a, v-b" {
-		t.Errorf("three covered segments: delivered = %s, source %s; want #21 once and #22, both repositories and version \"v-a, v-b\"",
+		deref(three.Sources.Merges.Version) != "v-a" {
+		t.Errorf("three covered segments: delivered = %s, source %s; want #21 once and #22, both repositories and version v-a",
 			experimentJSON(t, delivered), experimentJSON(t, three.Sources.Merges))
 	}
 
@@ -734,8 +753,11 @@ func TestAnExperimentsGradesComeFromTheScopedGradeRead(t *testing.T) {
 	if want := `{"build_functions":5,"points":3,"from":"2026-12-25T22:00:00Z","through":"2026-12-26T05:00:00Z","covers_window":true}`; experimentJSON(t, grades.Measures[0].Added) != want {
 		t.Errorf("c-throughput's added = %s, want %s", experimentJSON(t, grades.Measures[0].Added), want)
 	}
-	if source := answer.Sources.Grades; source.ObservedAt == nil || source.Reason != nil || deref(source.Version) != "2026-12-27T01:00:00Z" {
-		t.Errorf("the grades' source = %s, want a read time, no reason, and the newest listing time as its version", experimentJSON(t, source))
+	listed := time.Date(2026, 12, 27, 1, 0, 0, 0, time.UTC)
+	if source := answer.Sources.Grades; source.ObservedAt == nil || source.Reason != nil || deref(source.Version) != "2026-12-27T01:00:00Z" ||
+		source.PublishedAt == nil || !source.PublishedAt.Equal(listed) {
+		t.Errorf("the grades' source = %s, want a read time, no reason, and the newest listing time as its version and its published_at",
+			experimentJSON(t, source))
 	}
 	untouched := experimentJSON(t, grades.Measures[1])
 
@@ -770,6 +792,163 @@ func TestAnExperimentsGradesComeFromTheScopedGradeRead(t *testing.T) {
 	}
 }
 
+// experimentPieces names each whole-hour store read of a statement holding view among sent, as
+// "since until" in RFC 3339 from its Unix-millisecond parameters, in the order they were sent.
+func experimentPieces(t *testing.T, sent []experimentSent, view string) []string {
+	t.Helper()
+	var pieces []string
+	for _, one := range sent {
+		if !strings.Contains(one.statement, view+"(") {
+			continue
+		}
+		var bounds []string
+		for _, name := range []string{"param_since", "param_until"} {
+			ms, err := strconv.ParseInt(one.params.Get(name), 10, 64)
+			if err != nil {
+				t.Fatalf("a read of %s binds %s = %q, want Unix milliseconds: %v", view, name, one.params.Get(name), err)
+			}
+			bounds = append(bounds, time.UnixMilli(ms).UTC().Format(time.RFC3339Nano))
+		}
+		pieces = append(pieces, strings.Join(bounds, " "))
+	}
+	return pieces
+}
+
+// TestAnOffHourWeekReadsTheCoveringHoursInPiecesAndKeepsRowsByTheirTimes holds the item route to a
+// window of seven days that starts at 19:09Z. The session views get the window's exact bounds. The
+// merge facts and each of the two grade reads (the window, and the seven days before it) are asked
+// for the whole hours that cover their interval, in two adjacent pieces of 168 hours and 1 hour,
+// as the store's reads take at most 168 whole hours. A merge, and a run, 1 ms before the window's
+// start or at its end are inside those hours but outside the window, so they are left out; at the
+// start and 1 ms before the end they are kept. The run 1 ms before the start is inside the seven
+// days before the window, so it is the measure's run before. The control reads the window that
+// starts at 19:00Z from the same store: it keeps the merge at 19:08:59.999, so the store holds the
+// row the exact window leaves out. A refusal of one piece alone leaves its read unknown with the
+// refusal while the rest is served: the merge facts' second piece, the window's second grade piece,
+// or the second piece of the seven days before, which leaves the measure's run before unknown.
+//
+//nolint:paralleltest // it starts the event store (telemetrytest.Start), which on the servers the environment names drops the store another test of them holds, and otherwise starts a ClickHouse.
+func TestAnOffHourWeekReadsTheCoveringHoursInPiecesAndKeepsRowsByTheirTimes(t *testing.T) {
+	rig := newExperimentRig(t, "SBX")
+	label := "experiment:exp-wk"
+	experimentIssue(t, rig.handler, "SBX", label)
+	runKey := "exp-wk-r1"
+	experimenttest.WriteLaunch(t, rig.events, "SBX", "exp-wk", runKey)
+	from := experimentDay.Add(19*time.Hour + 9*time.Minute)
+	to := from.Add(7 * 24 * time.Hour)
+	segment := experimentSegment("exp-wk", "c-throughput", 4021, "example/wk")
+	coverage := experimentCovered(segment, "v-wk")
+	coverage.CoveredFrom, coverage.CoveredUntil = new(from.Add(-8*24*time.Hour)), new(to.Add(24*time.Hour))
+	experimenttest.WriteMergeCoverage(t, rig.events, coverage)
+	experimenttest.WriteMergeRows(t, rig.events,
+		experimentProofMerge(segment, "v-wk", "early", 31, from.Add(-time.Millisecond), 1, 0),
+		experimentProofMerge(segment, "v-wk", "start", 32, from, 1, 0),
+		experimentProofMerge(segment, "v-wk", "last", 33, to.Add(-time.Millisecond), 1, 0),
+		experimentProofMerge(segment, "v-wk", "end", 34, to, 1, 0))
+	experimenttest.WriteGradeCoverage(t, rig.events,
+		experimentStoredListing(runKey, "c-throughput", from.Add(-8*24*time.Hour), to.Add(24*time.Hour)))
+	experimenttest.WriteGradeRows(t, rig.events,
+		experimentGradeStored(runKey, "c-throughput", "b1", "main", from.Add(-time.Millisecond), 10, 5),
+		experimentGradeStored(runKey, "c-throughput", "w1", "main", from, 12, 6),
+		experimentGradeStored(runKey, "c-throughput", "w2", "main", to.Add(-time.Millisecond), 15, 8),
+		experimentGradeStored(runKey, "c-throughput", "w3", "main", to, 20, 9))
+
+	sentBefore := len(rig.proxy.statements())
+	answer, _ := experimentRead(t, rig.handler, "alice", "SBX", label, experimentWindow(from, to))
+	sent := rig.proxy.statements()[sentBefore:]
+	requireConfigured(t, label, answer.Telemetry)
+	if want := `{"from":"2026-12-26T19:09:00Z","to":"2027-01-02T19:09:00Z"}`; experimentJSON(t, answer.Window) != want {
+		t.Errorf("the window = %s, want %s", experimentJSON(t, answer.Window), want)
+	}
+	sessionReads := 0
+	for _, one := range sent {
+		if !strings.Contains(one.statement, experimenttest.TiesView+"(") && !experimentHoursStatement(one.statement) {
+			continue
+		}
+		sessionReads++
+		if since, until := one.params.Get("param_since"), one.params.Get("param_until"); since != "2026-12-26 19:09:00.000" ||
+			until != "2027-01-02 19:09:00.000" {
+			t.Errorf("a session view read binds since %q and until %q, want the window's exact bounds", since, until)
+		}
+	}
+	if sessionReads == 0 {
+		t.Errorf("UNKNOWN: no read of the session views was sent, so their bounds went unchecked")
+	}
+	windowPieces := []string{"2026-12-26T19:00:00Z 2027-01-02T19:00:00Z", "2027-01-02T19:00:00Z 2027-01-02T20:00:00Z"}
+	if got := experimentPieces(t, sent, experimenttest.MergeFactsView); !slices.Equal(got, windowPieces) {
+		t.Errorf("the merge facts were read over %q, want the window's covering hours in pieces of at most 168 hours: %q", got, windowPieces)
+	}
+	gradePieces := append([]string{"2026-12-19T19:00:00Z 2026-12-26T19:00:00Z", "2026-12-26T19:00:00Z 2026-12-26T20:00:00Z"}, windowPieces...)
+	if got := experimentPieces(t, sent, experimenttest.GradeFactsView); !slices.Equal(slices.Sorted(slices.Values(got)), gradePieces) {
+		t.Errorf("the grades were read over %q, want the covering hours of the seven days before and of the window, each in pieces "+
+			"of at most 168 hours: %q", got, gradePieces)
+	}
+	shas := func(delivered experimentDeliveredRead) []string {
+		kept := []string{}
+		for _, pull := range delivered.Pulls {
+			kept = append(kept, pull.SHA)
+		}
+		return kept
+	}
+	if delivered := answer.Delivered; delivered.Merges == nil || *delivered.Merges != 2 || delivered.Proofs == nil || *delivered.Proofs != 2 ||
+		delivered.Reason != nil || !slices.Equal(shas(delivered), []string{"start", "last"}) || deref(answer.Sources.Merges.Version) != "v-wk" {
+		t.Errorf("delivered = %s, source %s; want the merges at the start and 1 ms before the end alone, both proofs, and version v-wk",
+			experimentJSON(t, delivered), experimentJSON(t, answer.Sources.Merges))
+	}
+	var runIDs []string
+	var before string
+	if len(answer.Grades.Measures) == 1 {
+		measure := answer.Grades.Measures[0]
+		for _, run := range measure.Runs {
+			runIDs = append(runIDs, deref(run.RunID))
+		}
+		if measure.Before != nil {
+			before = deref(measure.Before.RunID)
+		}
+	}
+	if answer.Grades.Reason != nil || !slices.Equal(runIDs, []string{"w1", "w2"}) || before != "b1" {
+		t.Errorf("grades = %s; want c-throughput's runs w1 and w2 in the window, and b1, pushed 1 ms before it, as its run before",
+			experimentJSON(t, answer.Grades))
+	}
+
+	control, _ := experimentRead(t, rig.handler, "alice", "SBX", label, experimentWindow(experimentDay.Add(19*time.Hour), experimentDay.Add(19*time.Hour+7*24*time.Hour)))
+	if !slices.Equal(shas(control.Delivered), []string{"early", "start"}) {
+		t.Errorf("control: the window from 19:00Z delivers %s, want the merges at 19:08:59.999 and 19:09", experimentJSON(t, control.Delivered))
+	}
+
+	millis := func(at time.Time) string { return strconv.FormatInt(at.UnixMilli(), 10) }
+	for _, tc := range []struct {
+		what, view, since, until string
+		unknown                  func(experimentActivityRead) bool
+	}{
+		{"the merge facts' second piece", experimenttest.MergeFactsView, millis(to.Truncate(time.Hour)), "",
+			func(refused experimentActivityRead) bool {
+				return refused.Delivered.Merges == nil && strings.Contains(deref(refused.Delivered.Reason), "307")
+			}},
+		{"the window's second grade piece", experimenttest.GradeFactsView, millis(to.Truncate(time.Hour)), "",
+			func(refused experimentActivityRead) bool {
+				return len(refused.Grades.Measures) == 0 && strings.Contains(deref(refused.Grades.Reason), "307")
+			}},
+		{"the second grade piece of the seven days before", experimenttest.GradeFactsView, millis(from.Truncate(time.Hour)),
+			millis(from.Truncate(time.Hour).Add(time.Hour)), func(refused experimentActivityRead) bool {
+				measures := refused.Grades.Measures
+				return len(measures) == 1 && measures[0].Before == nil && len(measures[0].Runs) == 2 &&
+					strings.Contains(deref(measures[0].Reason), "before is unknown") && strings.Contains(deref(measures[0].Reason), "307")
+			}},
+	} {
+		rig.proxy.refuseWhere(func(statement string, params url.Values) bool {
+			return strings.Contains(statement, tc.view+"(") && params.Get("param_since") == tc.since &&
+				(tc.until == "" || params.Get("param_until") == tc.until)
+		})
+		refused, _ := experimentRead(t, rig.handler, "alice", "SBX", label, experimentWindow(from, to))
+		if !tc.unknown(refused) || refused.Issues.Count != 1 {
+			t.Errorf("with %s refused: delivered %s, grades %s; want that read unknown beside the refusal (code 307) and the rest served",
+				tc.what, experimentJSON(t, refused.Delivered), experimentJSON(t, refused.Grades))
+		}
+	}
+	rig.proxy.refuseWhere(nil)
+}
+
 func experimentTopIDs(top []experimentSessionRead) []string {
 	ids := make([]string, 0, len(top))
 	for _, session := range top {
@@ -786,20 +965,22 @@ func requireSources(t *testing.T, answer experimentActivityRead, published time.
 	}
 	version := func(source experimentSourceRead) bool {
 		if published.IsZero() {
-			return source.Version == nil
+			return source.Version == nil && source.PublishedAt == nil
 		}
 		at, err := time.Parse(time.RFC3339Nano, deref(source.Version))
-		return err == nil && at.Equal(published)
+		return err == nil && at.Equal(published) && source.PublishedAt != nil && source.PublishedAt.Equal(published)
 	}
 	if !version(sources.Sessions) || !version(sources.Calls) || sources.Calls.ObservedAt == nil || (sources.Calls.Reason != nil) != behind {
-		t.Errorf("the sessions' and calls' sources = %s and %s, want each read at a time, version %s, and the calls behind %t",
+		t.Errorf("the sessions' and calls' sources = %s and %s, want each read at a time, version and published_at %s, and the calls behind %t",
 			experimentJSON(t, sources.Sessions), experimentJSON(t, sources.Calls), published.Format(time.RFC3339Nano), behind)
 	}
-	if grades := sources.Grades; grades.ObservedAt == nil || grades.Version != nil || deref(grades.Reason) != experimentGradesNoMeasure {
-		t.Errorf("the grades' source = %s, want a read time and no version beside the reason that the grade read lists no measure",
+	if grades := sources.Grades; grades.ObservedAt == nil || grades.Version != nil || grades.PublishedAt != nil ||
+		deref(grades.Reason) != experimentGradesNoMeasure {
+		t.Errorf("the grades' source = %s, want a read time and no version or published_at beside the reason that the grade read lists no measure",
 			experimentJSON(t, grades))
 	}
-	if record := sources.Record; record.ObservedAt != nil || record.Version != nil || deref(record.Reason) != experimentRecordNotConfigured {
+	if record := sources.Record; record.ObservedAt != nil || record.Version != nil || record.PublishedAt != nil ||
+		deref(record.Reason) != experimentRecordNotConfigured {
 		t.Errorf("the record's source = %s, want no read time beside the reason that Dispatch's MLflow access is not configured", experimentJSON(t, record))
 	}
 }

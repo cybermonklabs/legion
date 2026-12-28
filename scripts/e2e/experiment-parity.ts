@@ -63,7 +63,8 @@ type Verdicted = (typeof verdicts)[number];
 /**
  * What a member of the answer belongs to: a verdict; `cutoff`, the `version` and `reason` of a
  * gated source, which decide whether its verdict compares; `observed`, each server's own read
- * time; or `skip`, a member only Dispatch sends.
+ * time; or `skip`, a member only Dispatch sends. A gated source's `published_at` belongs to that
+ * source's verdict, so two different publications leave only that source UNKNOWN.
  */
 type Owner = Verdicted | "cutoff" | "observed" | "skip";
 
@@ -338,9 +339,14 @@ function leaves(value: unknown, tokens: string[] = [], into = new Map<string, Le
   return into;
 }
 
-/** Whether a leaf is prose, compared only by whether it is null. */
+/**
+ * Whether a leaf is prose, compared only by whether it is null. The reason of a changed path, in
+ * `delivered.pulls[].changed_paths[]` and `delivered.commits[].changed_paths[]`, is not prose: it
+ * compares exactly.
+ */
 function isProse(leaf: Leaf): boolean {
   const key = leaf.tokens.at(-1) ?? "";
+  if (key === "reason" && leaf.tokens.at(-3) === "changed_paths") return false;
   const textual = leaf.value === null || typeof leaf.value === "string";
   const named =
     key === "reason" || key === "note" || key.endsWith("_reason") || key.endsWith("_unknown");
@@ -384,8 +390,10 @@ function owner(tokens: readonly string[]): Owner {
     case "sources":
       if (key === "observed_at") return "observed";
       if (source === "grades" || source === "record") return source;
-      if ((gated as readonly string[]).includes(source) && (key === "version" || key === "reason"))
-        return "cutoff";
+      if ((gated as readonly string[]).includes(source)) {
+        if (key === "version" || key === "reason") return "cutoff";
+        if (key === "published_at") return source as GatedSource;
+      }
       return "item";
     case "total":
     case "roles":
@@ -438,7 +446,11 @@ function observedFault(side: string, source: string, read: unknown, options: Opt
   return null;
 }
 
-/** Why a gated source's two answers cannot be compared: each cause, or none. */
+/**
+ * Why a gated source's two answers cannot be compared: each cause, or none. The merges' `version`
+ * is the store's opaque publication identifier and compares as text; the sessions' and the calls'
+ * are times and compare as instants.
+ */
 function cutoffCauses(source: GatedSource, answers: [string, unknown][], options: Options) {
   const causes: string[] = [];
   const versions: unknown[] = [];
@@ -461,7 +473,10 @@ function cutoffCauses(source: GatedSource, answers: [string, unknown][], options
   }
   const [a, b] = versions;
   if (a !== null && a !== undefined && b !== null && b !== undefined) {
-    const same = (instant(a) ?? JSON.stringify(a)) === (instant(b) ?? JSON.stringify(b));
+    const same =
+      source === "merges"
+        ? a === b
+        : (instant(a) ?? JSON.stringify(a)) === (instant(b) ?? JSON.stringify(b));
     if (!same)
       causes.push(
         `sources.${source}.version differs: Dispatch ${JSON.stringify(a)}, prototype ${JSON.stringify(b)}`

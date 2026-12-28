@@ -60,13 +60,15 @@ Each item below names an input and its default, then what it means.
 
 Numbers, booleans and identifiers compare exactly.
 A timestamp compares as an instant, to the nanosecond, so `2026-12-27T00:59:38Z` equals `2026-12-27T00:59:38.000Z`;
-a `version` that is a time compares the same way.
-Any other `version` compares as text, such as the merge facts' `merge-facts:41, merge-facts:7`, which joins the publication of each segment.
+the `version` of `sources.sessions` and `sources.calls` is a time and compares the same way.
+The `version` of `sources.merges` is the store's opaque publication identifier and compares as text, even where it reads as a time.
+Each `sources.*.published_at` is a time and compares as an instant, in the verdict of its source.
 A member present in one answer and absent from the other differs,
 except the members that the script checks on each side alone, below.
 
 Prose compares only by whether it is null:
 each `reason` and `note`, each member whose name ends in `_reason` or `_unknown`, and so each `parts_unknown[].reason`.
+The `reason` of each `changed_paths` item of `delivered.pulls` and `delivered.commits` is not prose: it compares exactly, as the design asks.
 `notes` compares by its count.
 
 The script skips the members that only Dispatch sends, and says so once:
@@ -119,22 +121,28 @@ Under a `DIFFERENT` line, up to 20 differing members print as `<pointer>: Dispat
   `experiment`, `label`, `window`, the count of `notes`, and any member that no other verdict owns
 
 - `sessions` — `total`, `roles`, `sessions` and `others`, without their cost members,
-  with the members checked on each side alone
+  with the members checked on each side alone, and `sources.sessions.published_at`
 
-- `calls` — `cost`, and each `usd`, `usd_unknown`, `model_calls`, `unpriced` and `uncosted` in `total`, `roles`, `sessions` and `others`
+- `calls` — `cost`, and each `usd`, `usd_unknown`, `model_calls`, `unpriced` and `uncosted` in `total`, `roles`, `sessions` and `others`,
+  and `sources.calls.published_at`
 
-- `merges` — `delivered`
+- `merges` — `delivered`, and `sources.merges.published_at`
 
 - `per_proof` — `per_proof`, compared only when `sessions`, `calls` and `merges` are not `UNKNOWN`
 
-- `grades` — `grades`, with `sources.grades.version` and `sources.grades.reason`
+- `grades` — `grades`, with `sources.grades.version`, `sources.grades.published_at` and `sources.grades.reason`
 
-- `record` — `record`, with `sources.record.version` and `sources.record.reason`:
+- `record` — `record`, with `sources.record.version`, `sources.record.published_at` and `sources.record.reason`:
   `run_id`, `run_name`, `repository`, `metrics`, and each reading's `at`, `step` and `values`
 
 `sessions`, `calls` and `merges` compare only when, in both answers, the window ends before that source's `observed_at`, its `reason` is null, and its `version` is not null and is the same.
 Otherwise the verdict is `UNKNOWN`, with each cause, and the script still compares the other sources.
-So it does not compare two reads on the two sides of a correction.
+So it does not compare two reads on the two sides of a correction:
+two different publications leave only that source `UNKNOWN`, and its `published_at` compares only when its cutoff holds.
+A merges answer read from more than one publication of the merge facts, or from an answer that does not agree with itself, names it in `sources.merges.reason`,
+so `merges` is `UNKNOWN` even when both servers are right.
+With two publications, each server sends the newest one's `version` and the oldest one's `published_at` beside that reason,
+so a window that one side reads from two publications and the other from one is `UNKNOWN` too, never `DIFFERENT`.
 `per_proof` stays `UNKNOWN` while `sessions`, `calls` or `merges` is `UNKNOWN` or its cutoff does not hold.
 
 `grades` and `record` always compare, against the state that `--expect` names, and the two servers must agree.

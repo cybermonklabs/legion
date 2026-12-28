@@ -1,0 +1,19 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "path": {
+      "type": "string"
+    },
+    "reason": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "path",
+    "reason"
+  ],
+  "type": "object"
+}

@@ -3,7 +3,7 @@
   "properties": {
     "changed_paths": {
       "items": {
-        "type": "string"
+        "$ref": "#/components/schemas/ExperimentChangedPathRead"
       },
       "type": [
         "array",

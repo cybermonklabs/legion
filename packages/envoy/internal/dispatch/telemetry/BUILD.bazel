@@ -684,6 +684,7 @@ go_test(
         "design_gate_golden_test.go",
         "dispatch_reads_test.go",
         "dispatch_record_golden_test.go",
+        "experiment_merges_test.go",
         "experiment_reads_test.go",
         "experiment_views_grant_test.go",
         "experiment_views_reference_test.go",

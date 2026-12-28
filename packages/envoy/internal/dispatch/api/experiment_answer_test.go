@@ -62,14 +62,14 @@ func experimentUnder(prefix string, paths []string) []string {
 
 // TestTheExperimentAnswersHaveTheAgreedMembers holds both routes' answers to the members the
 // agreed contract lists, each member path written as a literal: the item's experiment, label,
-// window, delivered (with pulls and commits), grades (with each measure's coverage, before, runs
-// and added), record (with its readings and the six metric keys), total (with tools of {class, ms,
-// work_ms, starts}, the 20 parts, parts_may_include and a reason beside each count a refused read
-// leaves null), roles (with top in the session row's shape), cost (with the one reason of its three
-// counts), per_proof, others, sessions and the five
-// sources, each {observed_at, version, reason}; and each collection item's experiment. The
-// Dispatch-only members issues, pages and telemetry are checked by name alone. A member the
-// contract does not list, or one it lists and the answer lacks, fails.
+// window, delivered (with pulls and commits, each changed path as {path, reason}), grades (with
+// each measure's coverage, before, runs and added), record (with its readings and the six metric
+// keys), total (with tools of {class, ms, work_ms, starts}, the 20 parts, parts_may_include and a
+// reason beside each count a refused read leaves null), roles (with top in the session row's
+// shape), cost (with the one reason of its three counts), per_proof, others, sessions and the five
+// sources, each {observed_at, version, published_at, reason}; and each collection item's
+// experiment. The Dispatch-only members issues, pages and telemetry are checked by name alone. A
+// member the contract does not list, or one it lists and the answer lacks, fails.
 func TestTheExperimentAnswersHaveTheAgreedMembers(t *testing.T) {
 	t.Parallel()
 	leaves := map[string]bool{"issues": true, "pages": true, "telemetry": true}
@@ -79,9 +79,10 @@ func TestTheExperimentAnswersHaveTheAgreedMembers(t *testing.T) {
 		"delivered.repositories", "delivered.merges", "delivered.proofs", "delivered.proof_changes", "delivered.unknown",
 		"delivered.reason", "delivered.days.day", "delivered.days.merges", "delivered.days.proofs",
 		"delivered.days.proof_changes", "delivered.pulls.repo", "delivered.pulls.number", "delivered.pulls.sha",
-		"delivered.pulls.merged_at", "delivered.pulls.kind", "delivered.pulls.changed_paths", "delivered.commits.repo",
+		"delivered.pulls.merged_at", "delivered.pulls.kind", "delivered.pulls.changed_paths.path",
+		"delivered.pulls.changed_paths.reason", "delivered.commits.repo",
 		"delivered.commits.sha", "delivered.commits.committed_at", "delivered.commits.kind",
-		"delivered.commits.changed_paths",
+		"delivered.commits.changed_paths.path", "delivered.commits.changed_paths.reason",
 		"grades.measures.measure", "grades.measures.coverage.covered_from", "grades.measures.coverage.covered_until",
 		"grades.measures.coverage.listed_at", "grades.measures.coverage.state", "grades.measures.coverage.reason",
 		"grades.measures.added.build_functions", "grades.measures.added.points", "grades.measures.added.from",
@@ -115,7 +116,7 @@ func TestTheExperimentAnswersHaveTheAgreedMembers(t *testing.T) {
 	}
 	want = append(want, "others.tools.work_ms", "others.tools_work_unknown")
 	for _, source := range []string{"sessions", "calls", "merges", "grades", "record"} {
-		want = append(want, experimentUnder("sources."+source, []string{"observed_at", "version", "reason"})...)
+		want = append(want, experimentUnder("sources."+source, []string{"observed_at", "version", "published_at", "reason"})...)
 	}
 	want = append(want, experimentUnder("total", parts)...)
 	want = append(want, experimentUnder("roles", parts)...)

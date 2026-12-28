@@ -1,0 +1,1957 @@
+[
+  {
+    "name": "a theorem loses a placeholder under LinuxProof/",
+    "rule": "§3, theorem placeholder removed",
+    "evidence": "declarations_complete",
+    "files": [
+      {
+        "old_path": "LinuxProof/Fixture/Sched.lean",
+        "new_path": "LinuxProof/Fixture/Sched.lean",
+        "status": "modified",
+        "before_count": 1,
+        "after_count": 0,
+        "complete": 1,
+        "declarations": [
+          {
+            "side": "before",
+            "kind": "theorem",
+            "name": "Kernel.proof",
+            "count": 1
+          },
+          {
+            "side": "after",
+            "kind": "theorem",
+            "name": "Kernel.proof",
+            "count": 0
+          }
+        ]
+      }
+    ],
+    "kind": "proof"
+  },
+  {
+    "name": "a def of type Prop loses a placeholder",
+    "rule": "§3, placeholder removed from def spec",
+    "evidence": "declarations_complete",
+    "files": [
+      {
+        "old_path": "Kernel/Proof.lean",
+        "new_path": "Kernel/Proof.lean",
+        "status": "modified",
+        "before_count": 1,
+        "after_count": 0,
+        "complete": 1,
+        "declarations": [
+          {
+            "side": "before",
+            "kind": "def",
+            "name": "Kernel.spec",
+            "count": 1
+          },
+          {
+            "side": "after",
+            "kind": "def",
+            "name": "Kernel.spec",
+            "count": 0
+          }
+        ]
+      }
+    ],
+    "kind": "other"
+  },
+  {
+    "name": "Rocq Definition loses admit",
+    "rule": "§2 and §3.4, non-proof kinds",
+    "evidence": "declarations_complete",
+    "files": [
+      {
+        "old_path": "Kernel/Proof.v",
+        "new_path": "Kernel/Proof.v",
+        "status": "modified",
+        "before_count": 1,
+        "after_count": 0,
+        "complete": 1,
+        "declarations": [
+          {
+            "side": "before",
+            "kind": "Definition",
+            "name": "Kernel.spec",
+            "count": 1
+          },
+          {
+            "side": "after",
+            "kind": "Definition",
+            "name": "Kernel.spec",
+            "count": 0
+          }
+        ]
+      }
+    ],
+    "kind": "other"
+  },
+  {
+    "name": "Rocq Lemma replaces Admitted with Qed",
+    "rule": "§2 and §3.2, proof kinds and falling counts",
+    "evidence": "declarations_complete",
+    "files": [
+      {
+        "old_path": "Kernel/Proofs.v",
+        "new_path": "Kernel/Proofs.v",
+        "status": "modified",
+        "before_count": 1,
+        "after_count": 0,
+        "complete": 1,
+        "declarations": [
+          {
+            "side": "before",
+            "kind": "Lemma",
+            "name": "Kernel.sched",
+            "count": 1
+          },
+          {
+            "side": "after",
+            "kind": "Lemma",
+            "name": "Kernel.sched",
+            "count": 0
+          }
+        ]
+      }
+    ],
+    "kind": "proof"
+  },
+  {
+    "name": "a new file of completed theorems",
+    "rule": "§3, new file with no placeholders",
+    "evidence": "declarations_complete",
+    "files": [
+      {
+        "old_path": "",
+        "new_path": "LinuxProof/Fixture/Sched.lean",
+        "status": "added",
+        "before_count": null,
+        "after_count": 0,
+        "complete": 1,
+        "declarations": [
+          {
+            "side": "after",
+            "kind": "theorem",
+            "name": "Sched.pick",
+            "count": 0
+          },
+          {
+            "side": "after",
+            "kind": "theorem",
+            "name": "Sched.run",
+            "count": 0
+          }
+        ]
+      }
+    ],
+    "kind": "proof"
+  },
+  {
+    "name": "a new theorem with a placeholder",
+    "rule": "§3, new theorem with placeholder",
+    "evidence": "declarations_complete",
+    "files": [
+      {
+        "old_path": "",
+        "new_path": "Kernel/Facts.lean",
+        "status": "added",
+        "before_count": null,
+        "after_count": 2,
+        "complete": 1,
+        "declarations": [
+          {
+            "side": "after",
+            "kind": "theorem",
+            "name": "Kernel.proof",
+            "count": 2
+          }
+        ]
+      }
+    ],
+    "kind": "proofChange"
+  },
+  {
+    "name": "a proof file moves into another folder",
+    "rule": "§3, moved or renamed file with the same content",
+    "evidence": "declarations_complete",
+    "files": [
+      {
+        "old_path": "Kernel/Proof.lean",
+        "new_path": "LinuxProof/Fixture/Proof.lean",
+        "status": "renamed",
+        "before_count": 1,
+        "after_count": 1,
+        "complete": 1,
+        "declarations": [
+          {
+            "side": "before",
+            "kind": "theorem",
+            "name": "Kernel.proof",
+            "count": 1
+          },
+          {
+            "side": "after",
+            "kind": "theorem",
+            "name": "Kernel.proof",
+            "count": 1
+          }
+        ]
+      }
+    ],
+    "kind": "proofChange"
+  },
+  {
+    "name": "a renamed file pairs a theorem by name when its count falls",
+    "rule": "§3.2, falling count",
+    "evidence": "declarations_complete",
+    "files": [
+      {
+        "old_path": "Kernel/Facts.lean",
+        "new_path": "LinuxProof/Fixture/Sched.lean",
+        "status": "renamed",
+        "before_count": 1,
+        "after_count": 0,
+        "complete": 1,
+        "declarations": [
+          {
+            "side": "before",
+            "kind": "theorem",
+            "name": "Kernel.proof",
+            "count": 1
+          },
+          {
+            "side": "after",
+            "kind": "theorem",
+            "name": "Kernel.proof",
+            "count": 0
+          }
+        ]
+      }
+    ],
+    "kind": "proof"
+  },
+  {
+    "name": "a renamed file pairs a theorem by name when its count rises",
+    "rule": "§3.3, touches a declaration",
+    "evidence": "declarations_complete",
+    "files": [
+      {
+        "old_path": "Kernel/Facts.lean",
+        "new_path": "LinuxProof/Fixture/Sched.lean",
+        "status": "renamed",
+        "before_count": 1,
+        "after_count": 2,
+        "complete": 1,
+        "declarations": [
+          {
+            "side": "before",
+            "kind": "theorem",
+            "name": "Kernel.proof",
+            "count": 1
+          },
+          {
+            "side": "after",
+            "kind": "theorem",
+            "name": "Kernel.proof",
+            "count": 2
+          }
+        ]
+      }
+    ],
+    "kind": "proofChange"
+  },
+  {
+    "name": "a theorem moves across files with the same count",
+    "rule": "§3, a theorem moved between files",
+    "evidence": "declarations_complete",
+    "files": [
+      {
+        "old_path": "Kernel/DemoPreviousState.lean",
+        "new_path": "",
+        "status": "deleted",
+        "before_count": 0,
+        "after_count": null,
+        "complete": 1,
+        "declarations": [
+          {
+            "side": "before",
+            "kind": "theorem",
+            "name": "Kernel.proof",
+            "count": 0
+          }
+        ]
+      },
+      {
+        "old_path": "",
+        "new_path": "Kernel/New.lean",
+        "status": "added",
+        "before_count": null,
+        "after_count": 0,
+        "complete": 1,
+        "declarations": [
+          {
+            "side": "after",
+            "kind": "theorem",
+            "name": "Kernel.proof",
+            "count": 0
+          }
+        ]
+      }
+    ],
+    "kind": "proofChange"
+  },
+  {
+    "name": "a theorem with a placeholder is deleted",
+    "rule": "§3, a theorem is deleted",
+    "evidence": "declarations_complete",
+    "files": [
+      {
+        "old_path": "Kernel/Facts.lean",
+        "new_path": "",
+        "status": "deleted",
+        "before_count": 1,
+        "after_count": null,
+        "complete": 1,
+        "declarations": [
+          {
+            "side": "before",
+            "kind": "theorem",
+            "name": "Kernel.proof",
+            "count": 1
+          }
+        ]
+      }
+    ],
+    "kind": "proofChange"
+  },
+  {
+    "name": "an axiom becomes a finished theorem of the same name",
+    "rule": "§3, axiom replaced by theorem",
+    "evidence": "declarations_complete",
+    "files": [
+      {
+        "old_path": "Kernel/Facts.lean",
+        "new_path": "Kernel/Facts.lean",
+        "status": "modified",
+        "before_count": 0,
+        "after_count": 0,
+        "complete": 1,
+        "declarations": [
+          {
+            "side": "before",
+            "kind": "axiom",
+            "name": "Kernel.ready",
+            "count": 0
+          },
+          {
+            "side": "after",
+            "kind": "theorem",
+            "name": "Kernel.ready",
+            "count": 0
+          }
+        ]
+      }
+    ],
+    "kind": "proof"
+  },
+  {
+    "name": "a finished theorem gets a new name",
+    "rule": "§3, theorem renamed",
+    "evidence": "declarations_complete",
+    "files": [
+      {
+        "old_path": "Kernel/Facts.lean",
+        "new_path": "Kernel/Facts.lean",
+        "status": "modified",
+        "before_count": 0,
+        "after_count": 0,
+        "complete": 1,
+        "declarations": [
+          {
+            "side": "before",
+            "kind": "theorem",
+            "name": "Kernel.old",
+            "count": 0
+          },
+          {
+            "side": "after",
+            "kind": "theorem",
+            "name": "Kernel.new",
+            "count": 0
+          }
+        ]
+      }
+    ],
+    "kind": "proof"
+  },
+  {
+    "name": "the same theorem gains a placeholder",
+    "rule": "§3.3, a changed proof",
+    "evidence": "declarations_complete",
+    "files": [
+      {
+        "old_path": "Kernel/Facts.lean",
+        "new_path": "Kernel/Facts.lean",
+        "status": "modified",
+        "before_count": 1,
+        "after_count": 2,
+        "complete": 1,
+        "declarations": [
+          {
+            "side": "before",
+            "kind": "theorem",
+            "name": "Kernel.proof",
+            "count": 1
+          },
+          {
+            "side": "after",
+            "kind": "theorem",
+            "name": "Kernel.proof",
+            "count": 2
+          }
+        ]
+      }
+    ],
+    "kind": "proofChange"
+  },
+  {
+    "name": "one theorem gains a placeholder and another loses one",
+    "rule": "§3, counts rise and fall",
+    "evidence": "declarations_complete",
+    "files": [
+      {
+        "old_path": "Kernel/Sched.lean",
+        "new_path": "Kernel/Sched.lean",
+        "status": "modified",
+        "before_count": 1,
+        "after_count": 2,
+        "complete": 1,
+        "declarations": [
+          {
+            "side": "before",
+            "kind": "theorem",
+            "name": "Kernel.sched",
+            "count": 1
+          },
+          {
+            "side": "after",
+            "kind": "theorem",
+            "name": "Kernel.sched",
+            "count": 2
+          }
+        ]
+      },
+      {
+        "old_path": "Kernel/Mm.lean",
+        "new_path": "Kernel/Mm.lean",
+        "status": "modified",
+        "before_count": 1,
+        "after_count": 0,
+        "complete": 1,
+        "declarations": [
+          {
+            "side": "before",
+            "kind": "theorem",
+            "name": "Kernel.mm",
+            "count": 1
+          },
+          {
+            "side": "after",
+            "kind": "theorem",
+            "name": "Kernel.mm",
+            "count": 0
+          }
+        ]
+      }
+    ],
+    "kind": "proof"
+  },
+  {
+    "name": "the same theorem name occurs on two sides of multiple files",
+    "rule": "§3, sum counts by full name",
+    "evidence": "declarations_complete",
+    "files": [
+      {
+        "old_path": "Kernel/First.lean",
+        "new_path": "Kernel/First.lean",
+        "status": "modified",
+        "before_count": 1,
+        "after_count": 0,
+        "complete": 1,
+        "declarations": [
+          {
+            "side": "before",
+            "kind": "theorem",
+            "name": "Kernel.proof",
+            "count": 1
+          },
+          {
+            "side": "after",
+            "kind": "theorem",
+            "name": "Kernel.proof",
+            "count": 0
+          }
+        ]
+      },
+      {
+        "old_path": "Kernel/Second.lean",
+        "new_path": "Kernel/Second.lean",
+        "status": "modified",
+        "before_count": 0,
+        "after_count": 1,
+        "complete": 1,
+        "declarations": [
+          {
+            "side": "before",
+            "kind": "theorem",
+            "name": "Kernel.proof",
+            "count": 0
+          },
+          {
+            "side": "after",
+            "kind": "theorem",
+            "name": "Kernel.proof",
+            "count": 1
+          }
+        ]
+      }
+    ],
+    "kind": "proofChange"
+  },
+  {
+    "name": "a proof file changes only a comment",
+    "rule": "§2 and §3.3, comments do not count",
+    "evidence": "declarations_complete",
+    "files": [
+      {
+        "old_path": "Kernel/Facts.lean",
+        "new_path": "Kernel/Facts.lean",
+        "status": "modified",
+        "before_count": 1,
+        "after_count": 1,
+        "complete": 1,
+        "declarations": [
+          {
+            "side": "before",
+            "kind": "theorem",
+            "name": "Kernel.proof",
+            "count": 1
+          },
+          {
+            "side": "after",
+            "kind": "theorem",
+            "name": "Kernel.proof",
+            "count": 1
+          }
+        ]
+      }
+    ],
+    "kind": "proofChange"
+  },
+  {
+    "name": "a changed theorem stays at zero placeholders",
+    "rule": "§3.3, a changed proof",
+    "evidence": "declarations_complete",
+    "files": [
+      {
+        "old_path": "Kernel/Facts.lean",
+        "new_path": "Kernel/Facts.lean",
+        "status": "modified",
+        "before_count": 0,
+        "after_count": 0,
+        "complete": 1,
+        "declarations": [
+          {
+            "side": "before",
+            "kind": "theorem",
+            "name": "Kernel.proof",
+            "count": 0
+          },
+          {
+            "side": "after",
+            "kind": "theorem",
+            "name": "Kernel.proof",
+            "count": 0
+          }
+        ]
+      }
+    ],
+    "kind": "proofChange"
+  },
+  {
+    "name": "placeholders in definitions, links, and examples are removed",
+    "rule": "§2 and §3.4, non-proof kinds",
+    "evidence": "declarations_complete",
+    "files": [
+      {
+        "old_path": "Kernel/Spec.lean",
+        "new_path": "Kernel/Spec.lean",
+        "status": "modified",
+        "before_count": 1,
+        "after_count": 0,
+        "complete": 1,
+        "declarations": [
+          {
+            "side": "before",
+            "kind": "abbrev",
+            "name": "Kernel.spec",
+            "count": 1
+          },
+          {
+            "side": "after",
+            "kind": "abbrev",
+            "name": "Kernel.spec",
+            "count": 0
+          }
+        ]
+      },
+      {
+        "old_path": "Kernel/Link.lean",
+        "new_path": "Kernel/Link.lean",
+        "status": "modified",
+        "before_count": 1,
+        "after_count": 0,
+        "complete": 1,
+        "declarations": [
+          {
+            "side": "before",
+            "kind": "def",
+            "name": "Kernel.spec",
+            "count": 1
+          },
+          {
+            "side": "after",
+            "kind": "def",
+            "name": "Kernel.spec",
+            "count": 0
+          }
+        ]
+      },
+      {
+        "old_path": "Kernel/Facts.lean",
+        "new_path": "Kernel/Facts.lean",
+        "status": "modified",
+        "before_count": 1,
+        "after_count": 0,
+        "complete": 1,
+        "declarations": [
+          {
+            "side": "before",
+            "kind": "example",
+            "name": null,
+            "count": 1
+          },
+          {
+            "side": "after",
+            "kind": "example",
+            "name": null,
+            "count": 0
+          }
+        ]
+      }
+    ],
+    "kind": "other"
+  },
+  {
+    "name": "an explicit empty declaration list has no proof",
+    "rule": "§3.4 and §4, declaration evidence",
+    "evidence": "declarations_complete",
+    "files": [
+      {
+        "old_path": "Kernel/Proof.lean",
+        "new_path": "Kernel/Proof.lean",
+        "status": "modified",
+        "before_count": 1,
+        "after_count": 0,
+        "complete": 1,
+        "declarations": []
+      }
+    ],
+    "kind": "other"
+  },
+  {
+    "name": "a rename away from Proof.lean keeps its proof",
+    "rule": "§3, moved or renamed file with the same content",
+    "evidence": "declarations_complete",
+    "files": [
+      {
+        "old_path": "Kernel/Proof.lean",
+        "new_path": "Kernel/Lemma.lean",
+        "status": "renamed",
+        "before_count": 0,
+        "after_count": 0,
+        "complete": 1,
+        "declarations": [
+          {
+            "side": "before",
+            "kind": "theorem",
+            "name": "Kernel.proof",
+            "count": 0
+          },
+          {
+            "side": "after",
+            "kind": "theorem",
+            "name": "Kernel.proof",
+            "count": 0
+          }
+        ]
+      }
+    ],
+    "kind": "proofChange"
+  },
+  {
+    "name": "a rename from Lean to text removes a theorem with a placeholder",
+    "rule": "§1 and §3, a theorem is deleted",
+    "evidence": "declarations_complete",
+    "files": [
+      {
+        "old_path": "Kernel/Facts.lean",
+        "new_path": "Kernel/Facts.txt",
+        "status": "renamed",
+        "before_count": 1,
+        "after_count": null,
+        "complete": 1,
+        "declarations": [
+          {
+            "side": "before",
+            "kind": "theorem",
+            "name": "Kernel.proof",
+            "count": 1
+          }
+        ]
+      }
+    ],
+    "kind": "proofChange"
+  },
+  {
+    "name": "a rename from text to Lean adds a completed theorem",
+    "rule": "§1 and §3, new declaration with no placeholders",
+    "evidence": "declarations_complete",
+    "files": [
+      {
+        "old_path": "Kernel/Facts.txt",
+        "new_path": "Kernel/Facts.lean",
+        "status": "renamed",
+        "before_count": null,
+        "after_count": 0,
+        "complete": 1,
+        "declarations": [
+          {
+            "side": "after",
+            "kind": "theorem",
+            "name": "Kernel.proof",
+            "count": 0
+          }
+        ]
+      }
+    ],
+    "kind": "proof"
+  },
+  {
+    "name": "a copy with both sides carrying the same finished theorem",
+    "rule": "§3, pair by full name across file entries",
+    "evidence": "declarations_complete",
+    "files": [
+      {
+        "old_path": "Kernel/Proof.lean",
+        "new_path": "Other/Proof.lean",
+        "status": "copied",
+        "before_count": 0,
+        "after_count": 0,
+        "complete": 1,
+        "declarations": [
+          {
+            "side": "before",
+            "kind": "theorem",
+            "name": "Kernel.proof",
+            "count": 0
+          },
+          {
+            "side": "after",
+            "kind": "theorem",
+            "name": "Kernel.proof",
+            "count": 0
+          }
+        ]
+      }
+    ],
+    "kind": "proofChange"
+  },
+  {
+    "name": "a copy with both sides carrying the same unfinished theorem",
+    "rule": "§3.3, a changed proof",
+    "evidence": "declarations_complete",
+    "files": [
+      {
+        "old_path": "Kernel/Facts.lean",
+        "new_path": "Other/Facts.lean",
+        "status": "copied",
+        "before_count": 2,
+        "after_count": 2,
+        "complete": 1,
+        "declarations": [
+          {
+            "side": "before",
+            "kind": "theorem",
+            "name": "Kernel.proof",
+            "count": 2
+          },
+          {
+            "side": "after",
+            "kind": "theorem",
+            "name": "Kernel.proof",
+            "count": 2
+          }
+        ]
+      }
+    ],
+    "kind": "proofChange"
+  },
+  {
+    "name": "a removed Lean file has no count on its old side",
+    "rule": "§3.1, uncertainty on a side",
+    "evidence": "declarations_complete",
+    "files": [
+      {
+        "old_path": "Kernel/Facts.lean",
+        "new_path": "",
+        "status": "deleted",
+        "before_count": null,
+        "after_count": null,
+        "complete": 1,
+        "declarations": []
+      }
+    ],
+    "kind": "unknown"
+  },
+  {
+    "name": "a renamed Lean file has no count on its new side",
+    "rule": "§3.1, uncertainty on a side",
+    "evidence": "declarations_complete",
+    "files": [
+      {
+        "old_path": "Kernel/Facts.lean",
+        "new_path": "Kernel/Other.lean",
+        "status": "renamed",
+        "before_count": 1,
+        "after_count": null,
+        "complete": 1,
+        "declarations": [
+          {
+            "side": "before",
+            "kind": "theorem",
+            "name": "Kernel.proof",
+            "count": 1
+          }
+        ]
+      }
+    ],
+    "kind": "unknown"
+  },
+  {
+    "name": "a non-proof Lean file has no count on an existing side",
+    "rule": "§3.1, uncertainty on any changed Lean or Rocq file",
+    "evidence": "declarations_complete",
+    "files": [
+      {
+        "old_path": "Kernel/Spec.lean",
+        "new_path": "Kernel/Spec.lean",
+        "status": "modified",
+        "before_count": 1,
+        "after_count": null,
+        "complete": 1,
+        "declarations": [
+          {
+            "side": "before",
+            "kind": "def",
+            "name": "Kernel.spec",
+            "count": 1
+          }
+        ]
+      }
+    ],
+    "kind": "unknown"
+  },
+  {
+    "name": "an uncertain file overrides a falling theorem",
+    "rule": "§3.1, any incomplete file",
+    "evidence": "declarations_complete",
+    "files": [
+      {
+        "old_path": "Kernel/Proof.lean",
+        "new_path": "Kernel/Proof.lean",
+        "status": "modified",
+        "before_count": 1,
+        "after_count": 0,
+        "complete": 1,
+        "declarations": [
+          {
+            "side": "before",
+            "kind": "theorem",
+            "name": "Kernel.proof",
+            "count": 1
+          },
+          {
+            "side": "after",
+            "kind": "theorem",
+            "name": "Kernel.proof",
+            "count": 0
+          }
+        ]
+      },
+      {
+        "old_path": "Kernel/Spec.lean",
+        "new_path": "Kernel/Spec.lean",
+        "status": "modified",
+        "before_count": 0,
+        "after_count": 0,
+        "complete": 0,
+        "declarations": []
+      }
+    ],
+    "kind": "unknown"
+  },
+  {
+    "name": "a proof declaration has no name",
+    "rule": "§3.1, unreadable proof declaration name",
+    "evidence": "declarations_complete",
+    "files": [
+      {
+        "old_path": "Kernel/Proof.lean",
+        "new_path": "Kernel/Proof.lean",
+        "status": "modified",
+        "before_count": 1,
+        "after_count": 0,
+        "complete": 1,
+        "declarations": [
+          {
+            "side": "before",
+            "kind": "theorem",
+            "name": null,
+            "count": 1
+          },
+          {
+            "side": "after",
+            "kind": "theorem",
+            "name": "Kernel.proof",
+            "count": 0
+          }
+        ]
+      }
+    ],
+    "kind": "unknown"
+  },
+  {
+    "name": "a version 5 file has no declarations field",
+    "rule": "§4, missing declaration evidence",
+    "evidence": "declarations_complete",
+    "files": [
+      {
+        "old_path": "Kernel/Proof.lean",
+        "new_path": "Kernel/Proof.lean",
+        "status": "modified",
+        "before_count": 1,
+        "after_count": 0,
+        "complete": 1
+      }
+    ],
+    "kind": "unknown"
+  },
+  {
+    "name": "a version 4 complete row has an empty declaration list from ClickHouse",
+    "rule": "§4, version 4 evidence",
+    "evidence": "complete",
+    "files": [
+      {
+        "old_path": "Kernel/Proof.lean",
+        "new_path": "Kernel/Proof.lean",
+        "status": "modified",
+        "before_count": 1,
+        "after_count": 0,
+        "complete": 1,
+        "declarations": []
+      }
+    ],
+    "kind": "unknown"
+  },
+  {
+    "name": "a version 4 diff records no proof path",
+    "rule": "§4, version 4 evidence",
+    "evidence": "no_proof_path",
+    "files": [],
+    "kind": "unknown"
+  },
+  {
+    "name": "a diff changes only documents and scripts",
+    "rule": "§3 and §4, no Lean or Rocq files",
+    "evidence": "no_lean_or_rocq_file",
+    "files": [],
+    "kind": "other"
+  },
+  {
+    "name": "a diff is incomplete",
+    "rule": "§3.1, unreadable diff",
+    "evidence": "declarations_incomplete",
+    "files": [],
+    "kind": "unknown"
+  },
+  {
+    "name": "a complete diff has no Lean or Rocq file entries",
+    "rule": "§4, complete evidence must have a file entry",
+    "evidence": "declarations_complete",
+    "files": [],
+    "kind": "unknown"
+  },
+  {
+    "name": "a diff claims no Lean or Rocq files but lists a theorem",
+    "rule": "§4, no Lean or Rocq files requires an empty list",
+    "evidence": "no_lean_or_rocq_file",
+    "files": [
+      {
+        "old_path": "Kernel/Proof.lean",
+        "new_path": "Kernel/Proof.lean",
+        "status": "modified",
+        "before_count": 1,
+        "after_count": 0,
+        "complete": 1,
+        "declarations": [
+          {
+            "side": "before",
+            "kind": "theorem",
+            "name": "Kernel.proof",
+            "count": 1
+          },
+          {
+            "side": "after",
+            "kind": "theorem",
+            "name": "Kernel.proof",
+            "count": 0
+          }
+        ]
+      }
+    ],
+    "kind": "unknown"
+  },
+  {
+    "name": "an added file still names an old path",
+    "rule": "§4, invalid file evidence",
+    "evidence": "declarations_complete",
+    "files": [
+      {
+        "old_path": "Kernel/DemoPreviousState.lean",
+        "new_path": "Kernel/Proof.lean",
+        "status": "added",
+        "before_count": null,
+        "after_count": 0,
+        "complete": 1,
+        "declarations": [
+          {
+            "side": "after",
+            "kind": "theorem",
+            "name": "Kernel.proof",
+            "count": 0
+          }
+        ]
+      }
+    ],
+    "kind": "unknown"
+  },
+  {
+    "name": "an added file has a before count",
+    "rule": "§4, invalid file evidence",
+    "evidence": "declarations_complete",
+    "files": [
+      {
+        "old_path": "",
+        "new_path": "Kernel/Proof.lean",
+        "status": "added",
+        "before_count": 1,
+        "after_count": 0,
+        "complete": 1,
+        "declarations": [
+          {
+            "side": "after",
+            "kind": "theorem",
+            "name": "Kernel.proof",
+            "count": 0
+          }
+        ]
+      }
+    ],
+    "kind": "unknown"
+  },
+  {
+    "name": "a renamed file has no old path",
+    "rule": "§4, invalid file evidence",
+    "evidence": "declarations_complete",
+    "files": [
+      {
+        "old_path": "",
+        "new_path": "Kernel/Proof.lean",
+        "status": "renamed",
+        "before_count": null,
+        "after_count": 0,
+        "complete": 1,
+        "declarations": [
+          {
+            "side": "after",
+            "kind": "theorem",
+            "name": "Kernel.proof",
+            "count": 0
+          }
+        ]
+      }
+    ],
+    "kind": "unknown"
+  },
+  {
+    "name": "a copied file has no old path",
+    "rule": "§4, invalid file evidence",
+    "evidence": "declarations_complete",
+    "files": [
+      {
+        "old_path": "",
+        "new_path": "Kernel/Proof.lean",
+        "status": "copied",
+        "before_count": null,
+        "after_count": 0,
+        "complete": 1,
+        "declarations": [
+          {
+            "side": "after",
+            "kind": "theorem",
+            "name": "Kernel.proof",
+            "count": 0
+          }
+        ]
+      }
+    ],
+    "kind": "unknown"
+  },
+  {
+    "name": "a removed file still names a new path",
+    "rule": "§4, invalid file evidence",
+    "evidence": "declarations_complete",
+    "files": [
+      {
+        "old_path": "Kernel/Proof.lean",
+        "new_path": "Kernel/Proof.lean",
+        "status": "deleted",
+        "before_count": 1,
+        "after_count": null,
+        "complete": 1,
+        "declarations": [
+          {
+            "side": "before",
+            "kind": "theorem",
+            "name": "Kernel.proof",
+            "count": 1
+          }
+        ]
+      }
+    ],
+    "kind": "unknown"
+  },
+  {
+    "name": "a removed file has an after count",
+    "rule": "§4, invalid file evidence",
+    "evidence": "declarations_complete",
+    "files": [
+      {
+        "old_path": "Kernel/Proof.lean",
+        "new_path": "",
+        "status": "deleted",
+        "before_count": 1,
+        "after_count": 0,
+        "complete": 1,
+        "declarations": [
+          {
+            "side": "before",
+            "kind": "theorem",
+            "name": "Kernel.proof",
+            "count": 1
+          }
+        ]
+      }
+    ],
+    "kind": "unknown"
+  },
+  {
+    "name": "a modified file has neither path",
+    "rule": "§4, invalid file evidence",
+    "evidence": "declarations_complete",
+    "files": [
+      {
+        "old_path": "Kernel/Proof.lean",
+        "new_path": "Kernel/Proof.lean",
+        "status": "modified",
+        "before_count": 1,
+        "after_count": 0,
+        "complete": 1,
+        "declarations": [
+          {
+            "side": "before",
+            "kind": "theorem",
+            "name": "Kernel.proof",
+            "count": 1
+          },
+          {
+            "side": "after",
+            "kind": "theorem",
+            "name": "Kernel.proof",
+            "count": 0
+          }
+        ]
+      },
+      {
+        "old_path": "",
+        "new_path": "",
+        "status": "modified",
+        "before_count": null,
+        "after_count": null,
+        "complete": 1,
+        "declarations": []
+      }
+    ],
+    "kind": "unknown"
+  },
+  {
+    "name": "an unchanged file has moving counts",
+    "rule": "§4, invalid file evidence",
+    "evidence": "declarations_complete",
+    "files": [
+      {
+        "old_path": "Kernel/Proof.lean",
+        "new_path": "Kernel/Proof.lean",
+        "status": "unchanged",
+        "before_count": 1,
+        "after_count": 0,
+        "complete": 1,
+        "declarations": [
+          {
+            "side": "before",
+            "kind": "theorem",
+            "name": "Kernel.proof",
+            "count": 1
+          },
+          {
+            "side": "after",
+            "kind": "theorem",
+            "name": "Kernel.proof",
+            "count": 0
+          }
+        ]
+      }
+    ],
+    "kind": "unknown"
+  },
+  {
+    "name": "a file has an unrecognized status",
+    "rule": "§4, invalid file evidence",
+    "evidence": "declarations_complete",
+    "files": [
+      {
+        "old_path": "Kernel/Proof.lean",
+        "new_path": "Kernel/Proof.lean",
+        "status": "typechange",
+        "before_count": 1,
+        "after_count": 0,
+        "complete": 1,
+        "declarations": [
+          {
+            "side": "before",
+            "kind": "theorem",
+            "name": "Kernel.proof",
+            "count": 1
+          },
+          {
+            "side": "after",
+            "kind": "theorem",
+            "name": "Kernel.proof",
+            "count": 0
+          }
+        ]
+      }
+    ],
+    "kind": "unknown"
+  },
+  {
+    "name": "a modified file has no old path",
+    "rule": "§4, invalid file evidence",
+    "evidence": "declarations_complete",
+    "files": [
+      {
+        "old_path": "",
+        "new_path": "Kernel/Proof.lean",
+        "status": "modified",
+        "before_count": null,
+        "after_count": 0,
+        "complete": 1,
+        "declarations": [
+          {
+            "side": "after",
+            "kind": "theorem",
+            "name": "Kernel.proof",
+            "count": 0
+          }
+        ]
+      }
+    ],
+    "kind": "unknown"
+  },
+  {
+    "name": "a modified file has no old path but has a before count",
+    "rule": "§4, invalid file evidence",
+    "evidence": "declarations_complete",
+    "files": [
+      {
+        "old_path": "",
+        "new_path": "Kernel/Proof.lean",
+        "status": "modified",
+        "before_count": 1,
+        "after_count": 0,
+        "complete": 1,
+        "declarations": [
+          {
+            "side": "after",
+            "kind": "theorem",
+            "name": "Kernel.proof",
+            "count": 0
+          }
+        ]
+      }
+    ],
+    "kind": "unknown"
+  },
+  {
+    "name": "an unchanged file has no old path",
+    "rule": "§4, invalid file evidence",
+    "evidence": "declarations_complete",
+    "files": [
+      {
+        "old_path": "",
+        "new_path": "Kernel/Proof.lean",
+        "status": "unchanged",
+        "before_count": null,
+        "after_count": 0,
+        "complete": 1,
+        "declarations": [
+          {
+            "side": "after",
+            "kind": "theorem",
+            "name": "Kernel.proof",
+            "count": 0
+          }
+        ]
+      }
+    ],
+    "kind": "unknown"
+  },
+  {
+    "name": "a changed file has no old path",
+    "rule": "§4, invalid file evidence",
+    "evidence": "declarations_complete",
+    "files": [
+      {
+        "old_path": "",
+        "new_path": "Kernel/Proof.lean",
+        "status": "changed",
+        "before_count": null,
+        "after_count": 0,
+        "complete": 1,
+        "declarations": [
+          {
+            "side": "after",
+            "kind": "theorem",
+            "name": "Kernel.proof",
+            "count": 0
+          }
+        ]
+      }
+    ],
+    "kind": "unknown"
+  },
+  {
+    "name": "a modified file has no new path",
+    "rule": "§4, invalid file evidence",
+    "evidence": "declarations_complete",
+    "files": [
+      {
+        "old_path": "Kernel/Proof.lean",
+        "new_path": "",
+        "status": "modified",
+        "before_count": 1,
+        "after_count": null,
+        "complete": 1,
+        "declarations": [
+          {
+            "side": "before",
+            "kind": "theorem",
+            "name": "Kernel.proof",
+            "count": 1
+          }
+        ]
+      }
+    ],
+    "kind": "unknown"
+  },
+  {
+    "name": "a modified file has two different paths",
+    "rule": "§4, invalid file evidence",
+    "evidence": "declarations_complete",
+    "files": [
+      {
+        "old_path": "Kernel/Proof.lean",
+        "new_path": "Other/Proof.lean",
+        "status": "modified",
+        "before_count": 1,
+        "after_count": 0,
+        "complete": 1,
+        "declarations": [
+          {
+            "side": "before",
+            "kind": "theorem",
+            "name": "Kernel.proof",
+            "count": 1
+          },
+          {
+            "side": "after",
+            "kind": "theorem",
+            "name": "Kernel.proof",
+            "count": 0
+          }
+        ]
+      }
+    ],
+    "kind": "unknown"
+  },
+  {
+    "name": "a deleted file lists an after declaration",
+    "rule": "§4, declarations require a counted side",
+    "evidence": "declarations_complete",
+    "files": [
+      {
+        "old_path": "Kernel/Proof.lean",
+        "new_path": "",
+        "status": "deleted",
+        "before_count": 0,
+        "after_count": null,
+        "complete": 1,
+        "declarations": [{ "side": "after", "kind": "theorem", "name": "Kernel.p", "count": 0 }]
+      }
+    ],
+    "kind": "unknown"
+  },
+  {
+    "name": "the declarations together exceed the file's before count",
+    "rule": "§4, all declaration counts fit their file side",
+    "evidence": "declarations_complete",
+    "files": [
+      {
+        "old_path": "Kernel/Proof.lean",
+        "new_path": "Kernel/Proof.lean",
+        "status": "modified",
+        "before_count": 1,
+        "after_count": 0,
+        "complete": 1,
+        "declarations": [
+          { "side": "before", "kind": "theorem", "name": "Kernel.p", "count": 1 },
+          { "side": "before", "kind": "def", "name": "Kernel.model", "count": 1 },
+          { "side": "after", "kind": "theorem", "name": "Kernel.p", "count": 0 }
+        ]
+      }
+    ],
+    "kind": "unknown"
+  },
+  {
+    "name": "another escaped last name that ends in the same letters is a new theorem",
+    "rule": "§3.2, dots inside Lean name escapes do not split a component",
+    "evidence": "declarations_complete",
+    "files": [
+      {
+        "old_path": "Kernel/Proof.lean",
+        "new_path": "Kernel/Proof.lean",
+        "status": "modified",
+        "before_count": 0,
+        "after_count": 0,
+        "complete": 1,
+        "declarations": [
+          { "side": "before", "kind": "theorem", "name": "A.«left.x»", "count": 0 },
+          { "side": "after", "kind": "theorem", "name": "B.«right.x»", "count": 0 }
+        ]
+      }
+    ],
+    "kind": "proof"
+  },
+  {
+    "name": "a theorem moves from an escaped namespace component and keeps its last name",
+    "rule": "§3.3, a dot after the closing escape separates components",
+    "evidence": "declarations_complete",
+    "files": [
+      {
+        "old_path": "Kernel/Proof.lean",
+        "new_path": "Kernel/Proof.lean",
+        "status": "modified",
+        "before_count": 0,
+        "after_count": 0,
+        "complete": 1,
+        "declarations": [
+          { "side": "before", "kind": "theorem", "name": "«a.b».c", "count": 0 },
+          { "side": "after", "kind": "theorem", "name": "D.c", "count": 0 }
+        ]
+      }
+    ],
+    "kind": "proofChange"
+  },
+  {
+    "name": "a completed theorem moves to another namespace",
+    "rule": "§3.3, an unchanged move group",
+    "evidence": "declarations_complete",
+    "files": [
+      {
+        "old_path": "Kernel/Proof.lean",
+        "new_path": "Kernel/Proof.lean",
+        "status": "modified",
+        "before_count": 0,
+        "after_count": 0,
+        "complete": 1,
+        "declarations": [
+          {
+            "side": "before",
+            "kind": "theorem",
+            "name": "Demo.drivers.cmp.compareKeys",
+            "count": 0
+          },
+          {
+            "side": "after",
+            "kind": "theorem",
+            "name": "Demo.compareKeys",
+            "count": 0
+          }
+        ]
+      }
+    ],
+    "kind": "proofChange"
+  },
+  {
+    "name": "twenty theorems move into one namespace",
+    "rule": "§3.3, unchanged move groups across files",
+    "evidence": "declarations_complete",
+    "files": [
+      {
+        "old_path": "",
+        "new_path": "Demo/Depot/Slots/BatchLedger.lean",
+        "status": "added",
+        "before_count": null,
+        "after_count": 0,
+        "complete": 1,
+        "declarations": [
+          {
+            "side": "after",
+            "kind": "theorem",
+            "name": "Demo.Depot.Slots.BatchLedger.stageCabinetTicket",
+            "count": 0
+          },
+          {
+            "side": "after",
+            "kind": "theorem",
+            "name": "Demo.Depot.Slots.BatchLedger.returnCabinetToken",
+            "count": 0
+          },
+          {
+            "side": "after",
+            "kind": "theorem",
+            "name": "Demo.Depot.Slots.BatchLedger.peekSlot",
+            "count": 0
+          },
+          {
+            "side": "after",
+            "kind": "theorem",
+            "name": "Demo.Depot.Slots.BatchLedger.advanceCursor",
+            "count": 0
+          },
+          {
+            "side": "after",
+            "kind": "theorem",
+            "name": "Demo.Depot.Slots.BatchLedger.closeBatch",
+            "count": 0
+          }
+        ]
+      },
+      {
+        "old_path": "Demo/Depot/Slots/Proofs/Access/Find/Rows/Head/Results.lean",
+        "new_path": "Demo/Depot/Slots/Proofs/Access/Find/Rows/Head/Results.lean",
+        "status": "modified",
+        "before_count": 0,
+        "after_count": 0,
+        "complete": 1,
+        "declarations": [
+          {
+            "side": "before",
+            "kind": "theorem",
+            "name": "Demo.Depot.Slots.Proofs.Access.Find.Rows.Head.stageCabinetTicket",
+            "count": 0
+          },
+          {
+            "side": "before",
+            "kind": "theorem",
+            "name": "Demo.Depot.Slots.Proofs.Access.Find.Rows.Head.returnCabinetToken",
+            "count": 0
+          },
+          {
+            "side": "before",
+            "kind": "theorem",
+            "name": "Demo.Depot.Slots.Proofs.Access.Find.Rows.Head.peekSlot",
+            "count": 0
+          },
+          {
+            "side": "before",
+            "kind": "theorem",
+            "name": "Demo.Depot.Slots.Proofs.Access.Find.Rows.Head.advanceCursor",
+            "count": 0
+          },
+          {
+            "side": "before",
+            "kind": "theorem",
+            "name": "Demo.Depot.Slots.Proofs.Access.Find.Rows.Head.closeBatch",
+            "count": 0
+          }
+        ]
+      },
+      {
+        "old_path": "Demo/Depot/Slots/Proofs/Access/Write/Reserve/Item/Head/Results.lean",
+        "new_path": "Demo/Depot/Slots/Proofs/Access/Write/Reserve/Item/Head/Results.lean",
+        "status": "modified",
+        "before_count": 0,
+        "after_count": 0,
+        "complete": 1,
+        "declarations": [
+          {
+            "side": "before",
+            "kind": "theorem",
+            "name": "Demo.Depot.Slots.Proofs.Access.Write.Reserve.Item.Head.stageCabinetTicket",
+            "count": 0
+          },
+          {
+            "side": "before",
+            "kind": "theorem",
+            "name": "Demo.Depot.Slots.Proofs.Access.Write.Reserve.Item.Head.returnCabinetToken",
+            "count": 0
+          },
+          {
+            "side": "before",
+            "kind": "theorem",
+            "name": "Demo.Depot.Slots.Proofs.Access.Write.Reserve.Item.Head.peekSlot",
+            "count": 0
+          },
+          {
+            "side": "before",
+            "kind": "theorem",
+            "name": "Demo.Depot.Slots.Proofs.Access.Write.Reserve.Item.Head.advanceCursor",
+            "count": 0
+          },
+          {
+            "side": "before",
+            "kind": "theorem",
+            "name": "Demo.Depot.Slots.Proofs.Access.Write.Reserve.Item.Head.closeBatch",
+            "count": 0
+          }
+        ]
+      },
+      {
+        "old_path": "Demo/Depot/Slots/Proofs/Sort/Drop/Head/Theory.lean",
+        "new_path": "Demo/Depot/Slots/Proofs/Sort/Drop/Head/Theory.lean",
+        "status": "modified",
+        "before_count": 0,
+        "after_count": 0,
+        "complete": 1,
+        "declarations": [
+          {
+            "side": "before",
+            "kind": "theorem",
+            "name": "Demo.Depot.Slots.Proofs.Sort.Drop.stageCabinetTicket",
+            "count": 0
+          },
+          {
+            "side": "before",
+            "kind": "theorem",
+            "name": "Demo.Depot.Slots.Proofs.Sort.Drop.returnCabinetToken",
+            "count": 0
+          },
+          {
+            "side": "before",
+            "kind": "theorem",
+            "name": "Demo.Depot.Slots.Proofs.Sort.Drop.peekSlot",
+            "count": 0
+          },
+          {
+            "side": "before",
+            "kind": "theorem",
+            "name": "Demo.Depot.Slots.Proofs.Sort.Drop.advanceCursor",
+            "count": 0
+          },
+          {
+            "side": "before",
+            "kind": "theorem",
+            "name": "Demo.Depot.Slots.Proofs.Sort.Drop.closeBatch",
+            "count": 0
+          }
+        ]
+      },
+      {
+        "old_path": "Demo/Depot/Slots/Proofs/Sort/Swap/Facts.lean",
+        "new_path": "Demo/Depot/Slots/Proofs/Sort/Swap/Facts.lean",
+        "status": "modified",
+        "before_count": 0,
+        "after_count": 0,
+        "complete": 1,
+        "declarations": [
+          {
+            "side": "before",
+            "kind": "theorem",
+            "name": "Demo.Depot.Slots.Proofs.Sort.Swap.stageCabinetTicket",
+            "count": 0
+          },
+          {
+            "side": "before",
+            "kind": "theorem",
+            "name": "Demo.Depot.Slots.Proofs.Sort.Swap.countSlots",
+            "count": 0
+          },
+          {
+            "side": "before",
+            "kind": "theorem",
+            "name": "Demo.Depot.Slots.Proofs.Sort.Swap.resetCursor",
+            "count": 0
+          },
+          {
+            "side": "before",
+            "kind": "theorem",
+            "name": "Demo.Depot.Slots.Proofs.Sort.Swap.advanceCursor",
+            "count": 0
+          },
+          {
+            "side": "before",
+            "kind": "theorem",
+            "name": "Demo.Depot.Slots.Proofs.Sort.Swap.closeBatch",
+            "count": 0
+          }
+        ]
+      }
+    ],
+    "kind": "proofChange"
+  },
+  {
+    "name": "a moved theorem loses its placeholder",
+    "rule": "§3.2, the move group count falls",
+    "evidence": "declarations_complete",
+    "files": [
+      {
+        "old_path": "Kernel/Proof.lean",
+        "new_path": "Kernel/Proof.lean",
+        "status": "modified",
+        "before_count": 1,
+        "after_count": 0,
+        "complete": 1,
+        "declarations": [
+          {
+            "side": "before",
+            "kind": "theorem",
+            "name": "A.p",
+            "count": 1
+          },
+          {
+            "side": "after",
+            "kind": "theorem",
+            "name": "B.p",
+            "count": 0
+          }
+        ]
+      }
+    ],
+    "kind": "proof"
+  },
+  {
+    "name": "a move group adds two completed theorems and deletes one",
+    "rule": "§3.2, more added zero-count names than deleted names",
+    "evidence": "declarations_complete",
+    "files": [
+      {
+        "old_path": "Kernel/Proof.lean",
+        "new_path": "Kernel/Proof.lean",
+        "status": "modified",
+        "before_count": 0,
+        "after_count": 0,
+        "complete": 1,
+        "declarations": [
+          {
+            "side": "before",
+            "kind": "theorem",
+            "name": "A.p",
+            "count": 0
+          },
+          {
+            "side": "after",
+            "kind": "theorem",
+            "name": "B.p",
+            "count": 0
+          },
+          {
+            "side": "after",
+            "kind": "theorem",
+            "name": "C.p",
+            "count": 0
+          }
+        ]
+      }
+    ],
+    "kind": "proof"
+  },
+  {
+    "name": "a completed theorem has a new last name beside an unrelated deletion",
+    "rule": "§3.2, an added zero-count name outside a move group",
+    "evidence": "declarations_complete",
+    "files": [
+      {
+        "old_path": "Kernel/Proof.lean",
+        "new_path": "Kernel/Proof.lean",
+        "status": "modified",
+        "before_count": 0,
+        "after_count": 0,
+        "complete": 1,
+        "declarations": [
+          {
+            "side": "before",
+            "kind": "theorem",
+            "name": "A.p",
+            "count": 0
+          },
+          {
+            "side": "after",
+            "kind": "theorem",
+            "name": "B.q",
+            "count": 0
+          }
+        ]
+      }
+    ],
+    "kind": "proof"
+  },
+  {
+    "name": "an unfinished theorem moves with the same placeholder count",
+    "rule": "§3.3, an unchanged move group",
+    "evidence": "declarations_complete",
+    "files": [
+      {
+        "old_path": "Kernel/Proof.lean",
+        "new_path": "Kernel/Proof.lean",
+        "status": "modified",
+        "before_count": 1,
+        "after_count": 1,
+        "complete": 1,
+        "declarations": [
+          {
+            "side": "before",
+            "kind": "theorem",
+            "name": "A.p",
+            "count": 1
+          },
+          {
+            "side": "after",
+            "kind": "theorem",
+            "name": "B.p",
+            "count": 1
+          }
+        ]
+      }
+    ],
+    "kind": "proofChange"
+  },
+  {
+    "name": "a move group sums deleted names after pairing a name on both sides",
+    "rule": "§3.2, full names pair before a move group count falls",
+    "evidence": "declarations_complete",
+    "files": [
+      {
+        "old_path": "Kernel/Proof.lean",
+        "new_path": "Kernel/Proof.lean",
+        "status": "modified",
+        "before_count": 2,
+        "after_count": 3,
+        "complete": 1,
+        "declarations": [
+          {
+            "side": "before",
+            "kind": "theorem",
+            "name": "A.p",
+            "count": 0
+          },
+          {
+            "side": "before",
+            "kind": "theorem",
+            "name": "B.p",
+            "count": 1
+          },
+          {
+            "side": "before",
+            "kind": "theorem",
+            "name": "C.p",
+            "count": 1
+          },
+          {
+            "side": "after",
+            "kind": "theorem",
+            "name": "A.p",
+            "count": 2
+          },
+          {
+            "side": "after",
+            "kind": "theorem",
+            "name": "D.p",
+            "count": 1
+          }
+        ]
+      }
+    ],
+    "kind": "proof"
+  },
+  {
+    "name": "a move group adds one completed and one unfinished theorem and deletes one",
+    "rule": "§3.3, only completed additions count against all deletions",
+    "evidence": "declarations_complete",
+    "files": [
+      {
+        "old_path": "Kernel/Proof.lean",
+        "new_path": "Kernel/Proof.lean",
+        "status": "modified",
+        "before_count": 1,
+        "after_count": 1,
+        "complete": 1,
+        "declarations": [
+          {
+            "side": "before",
+            "kind": "theorem",
+            "name": "A.p",
+            "count": 1
+          },
+          {
+            "side": "after",
+            "kind": "theorem",
+            "name": "B.p",
+            "count": 0
+          },
+          {
+            "side": "after",
+            "kind": "theorem",
+            "name": "C.p",
+            "count": 1
+          }
+        ]
+      }
+    ],
+    "kind": "proofChange"
+  }
+]

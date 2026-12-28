@@ -657,9 +657,9 @@ func TestMLflowIsReadWithTheAccountsMintedToken(t *testing.T) {
 
 // TestTheItemAnswerCarriesTheRecordAndItsSource holds the item route to send, as record, the
 // record that the MLflow read gives, and as sources.record that read's time, the time of the
-// window's newest reading as its version, and its reason; and to name no repository built from the
-// experiment ID, with or without the access. The control is the same read with no MLflow access,
-// which sends record null beside the reason that the access is not configured.
+// window's newest reading as its version and as its published_at, and its reason; and to name no
+// repository built from the experiment ID, with or without the access. The control is the same read
+// with no MLflow access, which sends record null beside the reason that the access is not configured.
 //
 //nolint:paralleltest // it sets GCE_METADATA_HOST (t.Setenv) to the stand-in metadata server.
 func TestTheItemAnswerCarriesTheRecordAndItsSource(t *testing.T) {
@@ -683,8 +683,9 @@ func TestTheItemAnswerCarriesTheRecordAndItsSource(t *testing.T) {
 	answer := read(settings)
 	source := answer.Sources.Record
 	if recordJSON(t, answer.Record) != recordJSON(t, want.record) || source.ObservedAt == nil || source.Reason != nil ||
-		recordText(source.Version) != fmt.Sprintf("%q", want.version.Format(time.RFC3339Nano)) {
-		t.Errorf("record %s beside source %s; want the read's record %s, its read time, version %s and no reason",
+		recordText(source.Version) != fmt.Sprintf("%q", want.version.Format(time.RFC3339Nano)) ||
+		source.PublishedAt == nil || !source.PublishedAt.Equal(*want.version) {
+		t.Errorf("record %s beside source %s; want the read's record %s, its read time, version and published_at %s and no reason",
 			recordJSON(t, answer.Record), recordJSON(t, source), recordJSON(t, want.record), want.version.Format(time.RFC3339Nano))
 	}
 	if got := answer.Delivered.Repositories; len(got) != 0 {

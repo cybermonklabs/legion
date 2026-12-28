@@ -198,20 +198,25 @@ type experimentOthersRead struct {
 }
 
 type experimentMergeRead struct {
-	Repo         string    `json:"repo"`
-	Number       *int      `json:"number"`
-	SHA          string    `json:"sha"`
-	MergedAt     time.Time `json:"merged_at"`
-	Kind         string    `json:"kind" enum:"proof,proof_change,other,unknown"`
-	ChangedPaths []string  `json:"changed_paths"`
+	Repo         string                      `json:"repo"`
+	Number       *int                        `json:"number"`
+	SHA          string                      `json:"sha"`
+	MergedAt     time.Time                   `json:"merged_at"`
+	Kind         string                      `json:"kind" enum:"proof,proof_change,other,unknown"`
+	ChangedPaths []experimentChangedPathRead `json:"changed_paths"`
 }
 
 type experimentCommitRead struct {
-	Repo         string    `json:"repo"`
-	SHA          string    `json:"sha"`
-	CommittedAt  time.Time `json:"committed_at"`
-	Kind         string    `json:"kind" enum:"proof,proof_change,other,unknown"`
-	ChangedPaths []string  `json:"changed_paths"`
+	Repo         string                      `json:"repo"`
+	SHA          string                      `json:"sha"`
+	CommittedAt  time.Time                   `json:"committed_at"`
+	Kind         string                      `json:"kind" enum:"proof,proof_change,other,unknown"`
+	ChangedPaths []experimentChangedPathRead `json:"changed_paths"`
+}
+
+type experimentChangedPathRead struct {
+	Path   string  `json:"path"`
+	Reason *string `json:"reason"`
 }
 
 type experimentDeliveredDayRead struct {
@@ -259,9 +264,10 @@ type experimentSessionRead struct {
 }
 
 type experimentSourceRead struct {
-	ObservedAt *time.Time `json:"observed_at"`
-	Version    *string    `json:"version"`
-	Reason     *string    `json:"reason"`
+	ObservedAt  *time.Time `json:"observed_at"`
+	Version     *string    `json:"version"`
+	PublishedAt *time.Time `json:"published_at"`
+	Reason      *string    `json:"reason"`
 }
 
 type experimentSourcesRead struct {
@@ -985,6 +991,15 @@ func experimentPublication(at time.Time) *string {
 	return new(at.UTC().Format(time.RFC3339Nano))
 }
 
+// experimentPublishedAt is the instant of a publication made at at, or nil for the zero time,
+// which names none.
+func experimentPublishedAt(at time.Time) *time.Time {
+	if at.IsZero() {
+		return nil
+	}
+	return new(at.UTC())
+}
+
 func experimentSourceReads(status telemetryStatus, read experimentReading, sums *experimentSums,
 	merges, grades, record experimentSourceRead, to, now time.Time,
 ) experimentSourcesRead {
@@ -1000,8 +1015,9 @@ func experimentSourceReads(status telemetryStatus, read experimentReading, sums 
 		sources.Sessions.ObservedAt, sources.Calls.ObservedAt = new(now), new(now)
 	default:
 		sources.Sessions.ObservedAt, sources.Calls.ObservedAt = new(read.tiesAt), new(read.tiesAt)
-		version := experimentPublication(sums.total.split.published)
-		sources.Sessions.Version, sources.Calls.Version = version, version
+		published := sums.total.split.published
+		sources.Sessions.Version, sources.Calls.Version = experimentPublication(published), experimentPublication(published)
+		sources.Sessions.PublishedAt, sources.Calls.PublishedAt = experimentPublishedAt(published), experimentPublishedAt(published)
 		var behind []string
 		if sums.total.withoutRow > 0 {
 			behind = append(behind, fmt.Sprintf("%d of %d sessions have no hour the store has published in the window",
@@ -1075,7 +1091,7 @@ func (s *server) getProjectExperimentActivity(w http.ResponseWriter, r *http.Req
 	record, recordAt, recordVersion, recordReason := s.experimentRecord(ctx, id, from, to)
 	recordSource := experimentSourceRead{ObservedAt: recordAt, Reason: recordReason}
 	if recordVersion != nil {
-		recordSource.Version = experimentPublication(*recordVersion)
+		recordSource.Version, recordSource.PublishedAt = experimentPublication(*recordVersion), experimentPublishedAt(*recordVersion)
 	}
 	var read, others experimentReading
 	var readErr error

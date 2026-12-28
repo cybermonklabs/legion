@@ -15,20 +15,26 @@ body: |-
   and cut its edge hours themselves. Every read is a constant statement whose values
   are bound parameters. The merges come from the store's `events.experiment_merge_facts_scoped`
   read for the project and the experiment ID, unchanged, each with its kind by the framework's
-  proof rule. The store's merge facts and grade reads take whole hours, at most 168 a request:
-  Dispatch asks the merge facts for the whole hours that cover the window in one request, and the
-  grade read for the whole hours that cover each of its intervals in adjacent pieces of at most
-  168 hours, and keeps each merge, commit and graded run by its exact time inside the interval; a
-  request the store refuses makes that read unknown. The merges are known only when every segment
-  of the experiment's launch is covered over the whole window, from its start to its end, and a
-  pull request counts once however many segments link it. Direct pushes that touch a proof file
-  are listed beside them and counted nowhere. The grades come from the store's
-  `events.experiment_grade_facts_scoped` read for the same project and ID, over the window and the
-  seven days before it, one item per measure and never summed: a graded run's build counts and
-  points come from its checked counts only where its build or collector evidence is `ok`, its runs
-  are known only where every listing of the measure covers its piece, and `added` is the signed
-  change from the newest graded run before the window, or else the window's oldest, to the
-  window's newest. No repository and no run key
+  delivered-proof rule, version 5: a merge adds a proof when a Lean or Rocq proof declaration,
+  paired by full name or in a move group of names that share their last part, loses placeholders
+  or arrives with none, and a row of an earlier version's evidence reads unknown. Each merge lists
+  its changed paths, each with a reason that is null when the rule read the file and otherwise
+  says why the file's kind is unknown. The store's merge facts and grade reads take at most 168
+  whole hours a request, so Dispatch asks each for the whole hours that cover its interval, in
+  adjacent pieces of at most 168 hours, and keeps each merge, commit and graded run by its exact
+  time inside the interval; a piece the store refuses or leaves uncovered makes that read unknown.
+  The merges are known only when every segment of the experiment's launch is covered over the part
+  of the window each piece holds, and a pull request counts once however many segments link it. An
+  answer of the merge facts whose rows do not agree with each other, such as rows of two
+  publications or of another experiment, adds no merge, no repository and no publication, and
+  pieces of two publications leave the merges unknown. Direct pushes that may touch a proof
+  declaration are listed beside them and counted nowhere. The grades
+  come from the store's `events.experiment_grade_facts_scoped` read for the same project and ID,
+  over the window and the seven days before it, one item per measure and never summed: a graded
+  run's build counts and points come from its checked counts only where its build or collector
+  evidence is `ok`, its runs are known only where every listing of the measure covers its piece,
+  and `added` is the signed change from the newest graded run before the window, or else the
+  window's oldest, to the window's newest. No repository and no run key
   is built from the ID. The merges and the grades are unknown beside their reason until the store
   deploys its two scoped reads and grants them to Dispatch's reader. The record is the experiment's
   MLflow run and its readings of six keys in the window, read with an identity token minted for
@@ -41,7 +47,10 @@ body: |-
   `model_work` and `failed_request_in_model` are null beside their reason until the session hours
   carry model time net of failed requests; the raw model state is never sent as model work. Each
   tool class's `work_ms` is null beside `tools_work_unknown` until the session hours carry tool
-  work by class, and `parts_may_include` is empty. The
+  work by class, and `parts_may_include` is empty. Each source in `sources` gives the newest
+  publication read as its `version` and that publication's instant as its `published_at`, from
+  which a page ages the source; for the merges, the newest version and the oldest run time that the
+  answers name. The
   collection refuses a limit out of range with `400 INVALID_LIMIT` and an offset out of range with
   `400 INVALID_OFFSET`.
 time: 2026-12-27T13:57:42Z

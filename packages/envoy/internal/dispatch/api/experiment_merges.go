@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"maps"
-	"path"
 	"slices"
 	"strings"
 	"time"
@@ -21,23 +20,32 @@ const (
 )
 
 const (
-	experimentEvidenceComplete    = "complete"
-	experimentEvidenceNoProofPath = "no_proof_path"
-	experimentDirectPush          = "direct"
+	experimentDeclarationsComplete   = "declarations_complete"
+	experimentDeclarationsIncomplete = "declarations_incomplete"
+	experimentNoLeanOrRocqFile       = "no_lean_or_rocq_file"
+	experimentDirectPush             = "direct"
+	experimentCoverageComplete       = "complete"
 )
 
 const experimentCoverageNotVerified = "Merge coverage for this repository and period is not verified."
 
-const (
-	experimentProofFile     = "Proof.lean"
-	experimentProofExcluded = "LinuxProof/"
-)
+// experimentProofKinds are the declaration kinds that hold a proof: Lean's theorem and lemma, and
+// Rocq's Theorem, Lemma, Fact, Remark, Corollary, Proposition and Property.
+var experimentProofKinds = []string{"theorem", "lemma", "Theorem", "Lemma", "Fact", "Remark", "Corollary", "Proposition", "Property"}
+
+// experimentSourceExtensions end the paths of Lean and Rocq files, the sides of a file that have a
+// count: a rename across file types has a count only for its Lean or Rocq side.
+var experimentSourceExtensions = []string{".lean", ".v"}
 
 type experimentMergeGap int
 
 const (
 	experimentGapAttribution experimentMergeGap = iota
+	experimentGapComparisonUnavailable
 	experimentGapCount
+	experimentGapDeclarations
+	experimentGapEvidence
+	experimentGapName
 	experimentGapFiles
 	experimentGapFit
 	experimentGapUnresolved
@@ -54,26 +62,29 @@ var experimentGapWords = map[experimentMergeGap]func(n int) string{
 	experimentGapAttribution: func(n int) string {
 		return "the facts give " + experimentMerges(n) + " no single pull request and merge time, or one pull request two merge commits"
 	},
-	experimentGapCount: func(n int) string { return "a proof file of " + experimentMerges(n) + " has no count" },
+	experimentGapComparisonUnavailable: func(n int) string {
+		return "the collector could not compare the files of " + experimentMerges(n) + " (comparison_unavailable)"
+	},
+	experimentGapCount:        func(n int) string { return "a Lean or Rocq file in " + experimentMerges(n) + " has no certain count" },
+	experimentGapDeclarations: func(n int) string { return "the facts give " + experimentMerges(n) + " no declaration evidence" },
+	experimentGapEvidence:     func(n int) string { return "the facts give " + experimentMerges(n) + " unrecognized proof evidence" },
+	experimentGapName:         func(n int) string { return "a proof declaration in " + experimentMerges(n) + " has no readable name" },
 	experimentGapFiles: func(n int) string {
 		return "the facts do not say the file list of " + experimentMerges(n) + " is complete"
 	},
 	experimentGapFit: func(n int) string {
-		return "the status, paths and evidence of the files of " + experimentMerges(n) + " do not fit together"
+		return "the file status, paths, or declaration counts of " + experimentMerges(n) + " do not agree"
 	},
 	experimentGapUnresolved: func(n int) string {
 		if n == 1 {
-			return "1 commit whose pull request is not resolved touches a proof file, or may"
+			return "1 commit may touch a proof declaration and has no resolved pull request"
 		}
-		return fmt.Sprintf("%d commits whose pull request is not resolved touch a proof file, or may", n)
+		return fmt.Sprintf("%d commits may touch a proof declaration and have no resolved pull request", n)
 	},
 }
 
-func experimentProofPath(name *string) bool {
-	return name != nil && path.Base(*name) == experimentProofFile && !strings.HasPrefix(*name, experimentProofExcluded)
-}
-
 func experimentFileFits(file telemetry.ExperimentMergeFile) bool {
+	samePath := file.OldPath != nil && file.NewPath != nil && *file.OldPath == *file.NewPath
 	switch file.Status {
 	case "added":
 		return file.OldPath == nil && file.Before == nil && file.NewPath != nil
@@ -82,55 +93,155 @@ func experimentFileFits(file telemetry.ExperimentMergeFile) bool {
 	case "renamed", "copied":
 		return file.OldPath != nil && file.NewPath != nil
 	case "modified", "changed":
-		return file.OldPath != nil || file.NewPath != nil
+		return samePath
 	case "unchanged":
-		return (file.OldPath != nil || file.NewPath != nil) &&
-			(file.Before == nil || file.After == nil || *file.Before == *file.After)
+		return samePath && (file.Before == nil || file.After == nil || *file.Before == *file.After)
 	}
 	return false
 }
 
-func experimentTouchesProof(file telemetry.ExperimentMergeFile) bool {
-	return file.Status != "copied" && experimentProofPath(file.OldPath) || experimentProofPath(file.NewPath)
+func experimentSourcePath(name *string) bool {
+	return name != nil && slices.ContainsFunc(experimentSourceExtensions, func(extension string) bool { return strings.HasSuffix(*name, extension) })
 }
 
+// experimentLastNamePart is the part of a declaration's full name after its last dot outside «».
+func experimentLastNamePart(name string) string {
+	escaped, start := false, 0
+	for at, character := range name {
+		switch {
+		case character == '«':
+			escaped = true
+		case character == '»':
+			escaped = false
+		case character == '.' && !escaped:
+			start = at + 1
+		}
+	}
+	return name[start:]
+}
+
+func experimentProofDeclaration(declaration telemetry.ExperimentMergeDeclaration) bool {
+	return slices.Contains(experimentProofKinds, declaration.Kind)
+}
+
+// experimentKindOf gives a merge or a commit its kind by the delivered-proof rule, version 5, on the
+// proof declarations of its changed Lean and Rocq files, or unknown beside the gap that leaves it
+// so. A proof declaration paired by full name across the files whose count falls adds a proof.
+// Then the deleted and added names that share their last part form a move group, which adds a
+// proof when its total count falls or it adds more names with no placeholders than it deletes.
+// A merge that adds no proof changes a proof when some changed file holds a proof declaration on
+// either side, and is other when none does. Evidence of declarations_incomplete with no file is a
+// comparison the collector could not make.
 func experimentKindOf(evidence *string, files []telemetry.ExperimentMergeFile) (string, *experimentMergeGap) {
 	gap := func(of experimentMergeGap) (string, *experimentMergeGap) { return experimentMergeUnknown, &of }
-	if !slices.ContainsFunc(files, func(file telemetry.ExperimentMergeFile) bool { return !experimentFileFits(file) }) {
-		adds, touches, counted := false, false, true
-		for _, file := range files {
-			oldSide := file.Status != "copied" && experimentProofPath(file.OldPath)
-			newSide := experimentProofPath(file.NewPath)
-			if !oldSide && !newSide {
+	format := deref(evidence)
+	if evidence == nil || !slices.Contains([]string{experimentDeclarationsComplete, experimentDeclarationsIncomplete, experimentNoLeanOrRocqFile}, format) {
+		return gap(experimentGapEvidence)
+	}
+	for _, file := range files {
+		readsBefore, readsAfter := experimentSourcePath(file.OldPath), experimentSourcePath(file.NewPath)
+		if !experimentFileFits(file) || !readsBefore && !readsAfter {
+			return gap(experimentGapFit)
+		}
+		remaining := map[string]*uint32{}
+		if readsBefore && file.Before != nil {
+			remaining["before"] = new(*file.Before)
+		}
+		if readsAfter && file.After != nil {
+			remaining["after"] = new(*file.After)
+		}
+		for _, declaration := range file.Declarations {
+			available := remaining[declaration.Side]
+			if available == nil || declaration.Count > *available {
+				return gap(experimentGapFit)
+			}
+			*available -= declaration.Count
+		}
+		if !file.Complete || readsBefore && file.Before == nil || readsAfter && file.After == nil {
+			return gap(experimentGapCount)
+		}
+	}
+	if slices.ContainsFunc(files, func(file telemetry.ExperimentMergeFile) bool { return !file.HasDeclarations }) {
+		return gap(experimentGapDeclarations)
+	}
+	switch {
+	case format == experimentNoLeanOrRocqFile && len(files) == 0:
+		return experimentMergeOther, nil
+	case format == experimentNoLeanOrRocqFile:
+		return gap(experimentGapFit)
+	case format == experimentDeclarationsIncomplete && len(files) == 0:
+		return gap(experimentGapComparisonUnavailable)
+	case format == experimentDeclarationsIncomplete:
+		return gap(experimentGapFiles)
+	case len(files) == 0:
+		return gap(experimentGapFit)
+	}
+	type sides struct{ before, after *uint64 }
+	add := func(total *uint64, count uint64) *uint64 {
+		if total == nil {
+			return new(count)
+		}
+		return new(*total + count)
+	}
+	counts := map[string]*sides{}
+	for _, file := range files {
+		for _, declaration := range file.Declarations {
+			if !experimentProofDeclaration(declaration) {
 				continue
 			}
-			touches = true
-			switch {
-			case !file.Complete || oldSide && file.Before == nil || newSide && file.After == nil:
-				counted = false
-			case newSide && !oldSide:
-				adds = adds || *file.After == 0
-			case oldSide && newSide:
-				adds = adds || *file.After < *file.Before
+			if declaration.Name == nil || *declaration.Name == "" {
+				return gap(experimentGapName)
+			}
+			total := counts[*declaration.Name]
+			if total == nil {
+				total = &sides{}
+				counts[*declaration.Name] = total
+			}
+			if declaration.Side == "before" {
+				total.before = add(total.before, uint64(declaration.Count))
+			} else {
+				total.after = add(total.after, uint64(declaration.Count))
 			}
 		}
-		switch {
-		case !counted:
-			return gap(experimentGapCount)
-		case evidence != nil && *evidence == experimentEvidenceNoProofPath && !touches:
-			return experimentMergeOther, nil
-		case evidence != nil && *evidence == experimentEvidenceNoProofPath:
-			return gap(experimentGapFit)
-		case evidence == nil || *evidence != experimentEvidenceComplete:
-			return gap(experimentGapFiles)
-		case !touches:
-			return gap(experimentGapFit)
-		case adds:
+	}
+	type moveGroup struct {
+		before, after                     *uint64
+		deletedNames, addedNoPlaceholders int
+	}
+	groups := map[string]*moveGroup{}
+	for name, total := range counts {
+		if total.before != nil && total.after != nil {
+			if *total.after < *total.before {
+				return experimentMergeProof, nil
+			}
+			continue
+		}
+		last := experimentLastNamePart(name)
+		group := groups[last]
+		if group == nil {
+			group = &moveGroup{}
+			groups[last] = group
+		}
+		if total.before != nil {
+			group.before = add(group.before, *total.before)
+			group.deletedNames++
+		}
+		if total.after != nil {
+			group.after = add(group.after, *total.after)
+			if *total.after == 0 {
+				group.addedNoPlaceholders++
+			}
+		}
+	}
+	for _, group := range groups {
+		if group.after != nil && (group.before != nil && *group.after < *group.before || group.addedNoPlaceholders > group.deletedNames) {
 			return experimentMergeProof, nil
 		}
+	}
+	if len(counts) > 0 {
 		return experimentMergeProofChange, nil
 	}
-	return gap(experimentGapFit)
+	return experimentMergeOther, nil
 }
 
 func experimentFilePath(file telemetry.ExperimentMergeFile) *string {
@@ -140,18 +251,29 @@ func experimentFilePath(file telemetry.ExperimentMergeFile) *string {
 	return file.OldPath
 }
 
-func experimentChangedPaths(files []telemetry.ExperimentMergeFile) []string {
-	if len(files) == 0 {
-		return nil
-	}
+// experimentNoFileReason is the reason of a changed path whose file the proof rule did not read and
+// whose facts give no reason.
+const experimentNoFileReason = "the merge facts give no reason for this file"
+
+// experimentChangedPaths lists, by path, the files that hold a proof declaration or that the facts
+// did not count whole, or none. A path's reason is null where the proof rule read the file, which
+// the facts counted whole, and otherwise says why the file's kind is unknown: the facts' reason for
+// the file, or experimentNoFileReason where they give none.
+func experimentChangedPaths(files []telemetry.ExperimentMergeFile) []experimentChangedPathRead {
 	sorted := slices.SortedStableFunc(slices.Values(files), func(left, right telemetry.ExperimentMergeFile) int {
 		return strings.Compare(deref(experimentFilePath(left)), deref(experimentFilePath(right)))
 	})
-	paths := []string{}
+	var paths []experimentChangedPathRead
 	for _, file := range sorted {
-		if path := experimentFilePath(file); path != nil {
-			paths = append(paths, *path)
+		path := experimentFilePath(file)
+		if path == nil || file.Complete && !slices.ContainsFunc(file.Declarations, experimentProofDeclaration) {
+			continue
 		}
+		changed := experimentChangedPathRead{Path: *path}
+		if !file.Complete {
+			changed.Reason = new(cmp.Or(file.Reason, experimentNoFileReason))
+		}
+		paths = append(paths, changed)
 	}
 	return paths
 }
@@ -275,64 +397,218 @@ func experimentSegmentOf(fact telemetry.ExperimentMergeFact) experimentSegmentKe
 	}
 }
 
-// experimentSegmentsGap gives the repositories of the segments the facts cover, for display, their
-// publications' versions, and the reason the merges of [from, to) are unknown, or "" when every
-// segment is covered: each segment has one coverage row that is complete, starts at or before from
-// and reaches to, every row names project and the experiment ID id and one launch, and every merge
-// and commit belongs to a covered segment's publication.
-func experimentSegmentsGap(project, id string, facts []telemetry.ExperimentMergeFact, from, to time.Time) ([]string, *string, string) {
-	coverages := map[experimentSegmentKey]telemetry.ExperimentMergeFact{}
-	launches, repositories, versions := map[string]bool{}, map[string]bool{}, map[string]bool{}
-	foreign, twice := false, false
+// experimentMergesPublication is the one publication that every row of an answer of the merge
+// facts names: its opaque version and its run_at.
+type experimentMergesPublication struct {
+	version string
+	runAt   time.Time
+}
+
+// experimentMergeAnswer is one piece of the merge facts read: the whole hours [since, until) it
+// asked for, and the rows the store answered.
+type experimentMergeAnswer struct {
+	since, until time.Time
+	facts        []telemetry.ExperimentMergeFact
+}
+
+// experimentInstant is at as a reason names it, in RFC 3339 UTC.
+func experimentInstant(at time.Time) string { return at.UTC().Format(time.RFC3339Nano) }
+
+// experimentDisagreement gives why the rows of the merge facts' one answer do not agree with each
+// other, or "" when they agree: a row names another project or experiment ID than project's id,
+// or no positive repository ID, the rows name more than one run key, publication or publication
+// time, a run key or publication is empty, or a segment has two coverage rows.
+func experimentDisagreement(project, id string, facts []telemetry.ExperimentMergeFact) string {
+	if len(facts) == 0 {
+		return ""
+	}
+	first := facts[0]
+	segments := map[experimentSegmentKey]bool{}
+	var foreign, unnamed, emptyKey, keys, emptyVersion, publications, twice bool
 	for _, fact := range facts {
 		foreign = foreign || fact.Project != project || fact.ExperimentID != id
-		launches[deref(fact.RunKey)] = true
-		if fact.Kind != "coverage" {
-			continue
+		unnamed = unnamed || fact.RepositoryID == nil || *fact.RepositoryID == 0
+		emptyKey = emptyKey || fact.RunKey != nil && *fact.RunKey == ""
+		keys = keys || (fact.RunKey == nil) != (first.RunKey == nil) || deref(fact.RunKey) != deref(first.RunKey)
+		emptyVersion = emptyVersion || fact.Version == ""
+		publications = publications || fact.Version != first.Version || !fact.RunAt.Equal(first.RunAt)
+		if fact.Kind == "coverage" {
+			twice = twice || segments[experimentSegmentOf(fact)]
+			segments[experimentSegmentOf(fact)] = true
 		}
-		segment := experimentSegmentOf(fact)
-		_, held := coverages[segment]
-		twice = twice || held
-		coverages[segment] = fact
-		repositories[fact.Repo], versions[fact.Version] = true, true
-	}
-	named := nonNil(slices.Sorted(maps.Keys(repositories)))
-	var version *string
-	if len(versions) > 0 {
-		version = new(strings.Join(slices.Sorted(maps.Keys(versions)), ", "))
 	}
 	switch {
 	case foreign:
-		return named, version, "the merge facts answered rows of another project or experiment than " + project + "'s " + id
-	case len(coverages) == 0:
-		return named, version, experimentCoverageNotVerified
-	case len(launches) > 1 || launches[""]:
-		return named, version, "the merge facts bind the experiment " + id + " to more than one launch, or to none, so no launch's merges are counted"
+		return "it holds rows of another project or experiment than " + project + "'s " + id
+	case unnamed:
+		return "a row names no positive repository ID"
+	case emptyKey:
+		return "a row names an empty run key"
+	case keys:
+		return "its rows name more than one run key"
+	case emptyVersion:
+		return "a row names an empty publication"
+	case publications:
+		return "its rows name more than one publication or publication time"
 	case twice:
-		return named, version, "the merge facts answered more than one coverage row of one segment"
+		return "it gives one segment more than one coverage row"
 	}
-	for _, fact := range facts {
-		coverage, held := coverages[experimentSegmentOf(fact)]
-		if fact.Kind != "coverage" && (!held || coverage.Version != fact.Version || !coverage.RunAt.Equal(fact.RunAt)) {
-			return named, version, "a merge or commit of the merge facts has no coverage row of its own"
-		}
-	}
+	return ""
+}
+
+// experimentSegmentsGap gives the repositories of the segments the answers cover, for display, the
+// distinct publications the answers name, and the reason the merges of [from, to) are unknown, or ""
+// when every segment is covered. The answers, in order, must hold [from, to) with no gap between
+// them. An answer whose rows do not agree with each other (experimentDisagreement) adds no merge, no
+// repository and no publication; answers that name more than one run key or publication add no
+// repository. In each other answer every segment must have its coverage row, complete over the part
+// of [from, to) the answer holds, the rows must name a launch, and every merge and commit must
+// belong to a segment with a coverage row.
+func experimentSegmentsGap(project, id string, answers []experimentMergeAnswer, from, to time.Time) ([]string, []experimentMergesPublication, string) {
 	var reasons []string
-	for _, segment := range slices.SortedFunc(maps.Keys(coverages), func(left, right experimentSegmentKey) int {
-		return cmp.Or(strings.Compare(left.measure, right.measure), strings.Compare(left.registration, right.registration),
-			strings.Compare(left.repo, right.repo), cmp.Compare(left.repositoryID, right.repositoryID))
-	}) {
-		coverage := coverages[segment]
-		if deref(coverage.State) == experimentEvidenceComplete && coverage.CoveredFrom != nil && !coverage.CoveredFrom.After(from) &&
-			coverage.CoveredUntil != nil && !coverage.CoveredUntil.Before(to) {
-			continue
-		}
-		reason := cmp.Or(deref(coverage.Reason), experimentCoverageNotVerified)
+	because := func(reason string) {
 		if !slices.Contains(reasons, reason) {
 			reasons = append(reasons, reason)
 		}
 	}
-	return named, version, strings.Join(reasons, "; ")
+	through := from
+	for _, answer := range answers {
+		if answer.since.After(through) || !through.Before(to) {
+			break
+		}
+		if answer.until.After(through) {
+			through = answer.until
+		}
+	}
+	if through.Before(to) {
+		resumed := to
+		for _, answer := range answers {
+			if answer.since.After(through) && answer.since.Before(resumed) {
+				resumed = answer.since
+			}
+		}
+		because("the merge facts of " + id + " were not read for " + experimentInstant(through) + " to " + experimentInstant(resumed) +
+			", inside the window")
+	}
+	type identity struct {
+		runKey      *string
+		publication experimentMergesPublication
+	}
+	var publications []experimentMergesPublication
+	var identities []identity
+	var agreeing []experimentMergeAnswer
+	for _, answer := range answers {
+		if cause := experimentDisagreement(project, id, answer.facts); cause != "" {
+			because("the merge facts' answer for " + id + " over " + experimentInstant(answer.since) + " to " + experimentInstant(answer.until) +
+				" does not agree with itself, so it adds no merge and no coverage: " + cause)
+			continue
+		}
+		agreeing = append(agreeing, answer)
+		if len(answer.facts) == 0 {
+			continue
+		}
+		first := answer.facts[0]
+		named := identity{runKey: first.RunKey, publication: experimentMergesPublication{version: first.Version, runAt: first.RunAt}}
+		if !slices.ContainsFunc(identities, func(held identity) bool {
+			return deref(held.runKey) == deref(named.runKey) && (held.runKey == nil) == (named.runKey == nil) &&
+				held.publication.version == named.publication.version && held.publication.runAt.Equal(named.publication.runAt)
+		}) {
+			identities = append(identities, named)
+		}
+		if !slices.ContainsFunc(publications, func(held experimentMergesPublication) bool {
+			return held.version == named.publication.version && held.runAt.Equal(named.publication.runAt)
+		}) {
+			publications = append(publications, named.publication)
+		}
+	}
+	if len(identities) > 1 {
+		var conflicting []string
+		for _, each := range identities {
+			runKey := "no run key"
+			if each.runKey != nil {
+				runKey = "run key " + *each.runKey
+			}
+			conflicting = append(conflicting, each.publication.version+" ("+runKey+", published "+experimentInstant(each.publication.runAt)+")")
+		}
+		because("the answers of the merge facts of " + id + " over the window name conflicting publications or run keys: " +
+			strings.Join(conflicting, ", "))
+		return []string{}, publications, strings.Join(reasons, "; ")
+	}
+	repositories := map[string]bool{}
+	for _, answer := range agreeing {
+		coverages := map[experimentSegmentKey]telemetry.ExperimentMergeFact{}
+		for _, fact := range answer.facts {
+			if fact.Kind == "coverage" {
+				coverages[experimentSegmentOf(fact)] = fact
+				repositories[fact.Repo] = true
+			}
+		}
+		if len(coverages) == 0 {
+			because(experimentCoverageNotVerified)
+			continue
+		}
+		if answer.facts[0].RunKey == nil {
+			because("the merge facts bind the experiment " + id + " to no launch, so no launch's merges are counted")
+			continue
+		}
+		if slices.ContainsFunc(answer.facts, func(fact telemetry.ExperimentMergeFact) bool {
+			_, held := coverages[experimentSegmentOf(fact)]
+			return fact.Kind != "coverage" && !held
+		}) {
+			because("a merge or commit of the merge facts has no coverage row of its own")
+			continue
+		}
+		since, until := from, to
+		if answer.since.After(since) {
+			since = answer.since
+		}
+		if answer.until.Before(until) {
+			until = answer.until
+		}
+		for _, segment := range slices.SortedFunc(maps.Keys(coverages), func(left, right experimentSegmentKey) int {
+			return cmp.Or(strings.Compare(left.measure, right.measure), strings.Compare(left.registration, right.registration),
+				strings.Compare(left.repo, right.repo), cmp.Compare(left.repositoryID, right.repositoryID))
+		}) {
+			coverage := coverages[segment]
+			if deref(coverage.State) != experimentCoverageComplete || coverage.CoveredFrom == nil || coverage.CoveredFrom.After(since) ||
+				coverage.CoveredUntil == nil || coverage.CoveredUntil.Before(until) {
+				because(cmp.Or(deref(coverage.Reason), experimentCoverageNotVerified))
+			}
+		}
+	}
+	if len(agreeing) < len(answers) {
+		return []string{}, publications, strings.Join(reasons, "; ")
+	}
+	return nonNil(slices.Sorted(maps.Keys(repositories))), publications, strings.Join(reasons, "; ")
+}
+
+// experimentMergesSourceOf is the merges' source over the distinct publications the answers name,
+// with no read time: no version for none; otherwise the newest one's version and the oldest one's
+// run_at, beside a reason with both times when there are two or more.
+func experimentMergesSourceOf(publications []experimentMergesPublication) experimentSourceRead {
+	if len(publications) == 0 {
+		return experimentSourceRead{}
+	}
+	sorted := slices.SortedFunc(slices.Values(publications), func(left, right experimentMergesPublication) int {
+		return cmp.Or(left.runAt.Compare(right.runAt), strings.Compare(left.version, right.version))
+	})
+	oldest, newest := sorted[0], sorted[len(sorted)-1]
+	source := experimentSourceRead{Version: new(newest.version), PublishedAt: experimentPublishedAt(oldest.runAt)}
+	if len(sorted) > 1 {
+		source.Reason = new(fmt.Sprintf("the answers over the window name %d publications of the merge facts, published from %s to %s: "+
+			"the time shown is the oldest one's, and the version is the newest one", len(sorted), experimentInstant(oldest.runAt),
+			experimentInstant(newest.runAt)))
+	}
+	return source
+}
+
+// experimentMergesSourceWith is source beside the reason gap, which comes first.
+func experimentMergesSourceWith(source experimentSourceRead, gap string) experimentSourceRead {
+	if source.Reason != nil {
+		gap += "; " + *source.Reason
+	}
+	source.Reason = new(gap)
+	return source
 }
 
 func experimentNumberCompare[T cmp.Ordered](left, right *T) int {
@@ -347,18 +623,27 @@ func experimentNumberCompare[T cmp.Ordered](left, right *T) int {
 	return cmp.Compare(*left, *right)
 }
 
-func experimentDeliveredOf(project, id string, facts []telemetry.ExperimentMergeFact, from, to time.Time) (experimentDeliveredRead, *string, *string) {
-	repositories, version, gap := experimentSegmentsGap(project, id, facts, from, to)
+// experimentMergesOf gives the merges of [from, to) from the merge facts' answers, one for each
+// piece of the whole hours that cover the window, keeping each merge by its exact merge time and
+// each commit by its commit time, and the facts as their source, with no read time: the newest
+// version and the oldest run_at of the publications the answers name (none for no row, or for rows
+// that do not agree with each other), and the reason the merges are unknown, or none when they are
+// known.
+func experimentMergesOf(project, id string, answers []experimentMergeAnswer, from, to time.Time) (experimentDeliveredRead, experimentSourceRead) {
+	repositories, publications, gap := experimentSegmentsGap(project, id, answers, from, to)
+	source := experimentMergesSourceOf(publications)
 	if gap != "" {
-		return experimentDeliveredGap(repositories, gap), version, new(gap)
+		return experimentDeliveredGap(repositories, gap), experimentMergesSourceWith(source, gap)
 	}
 	var mergeRows, commitRows []telemetry.ExperimentMergeFact
-	for _, fact := range facts {
-		switch fact.Kind {
-		case "merge":
-			mergeRows = append(mergeRows, fact)
-		case "commit":
-			commitRows = append(commitRows, fact)
+	for _, answer := range answers {
+		for _, fact := range answer.facts {
+			switch fact.Kind {
+			case "merge":
+				mergeRows = append(mergeRows, fact)
+			case "commit":
+				commitRows = append(commitRows, fact)
+			}
 		}
 	}
 	merges := experimentAttribute(mergeRows)
@@ -369,7 +654,7 @@ func experimentDeliveredOf(project, id string, facts []telemetry.ExperimentMerge
 		}
 		gap := fmt.Sprintf("%s %s no merge time, or two different merge times, so the merges of no period can be counted",
 			experimentMerges(undated), verb)
-		return experimentDeliveredGap(repositories, gap), version, new(gap)
+		return experimentDeliveredGap(repositories, gap), experimentMergesSourceWith(source, gap)
 	}
 	gaps := map[experimentMergeGap]int{}
 	delivered := experimentDeliveredRead{
@@ -401,15 +686,14 @@ func experimentDeliveredOf(project, id string, facts []telemetry.ExperimentMerge
 		if commit.committedAt != nil && (commit.committedAt.Before(from) || !commit.committedAt.Before(to)) {
 			continue
 		}
-		touches := slices.ContainsFunc(commit.files, experimentTouchesProof)
+		kind, _ := experimentKindOf(commit.fact.Evidence, commit.files)
 		switch {
-		case commit.direct && touches && commit.committedAt != nil:
-			kind, _ := experimentKindOf(commit.fact.Evidence, commit.files)
+		case commit.direct && kind != experimentMergeOther && commit.committedAt != nil:
 			delivered.Commits = append(delivered.Commits, experimentCommitRead{
 				Repo: commit.fact.Repo, SHA: deref(commit.fact.SHA), CommittedAt: *commit.committedAt, Kind: kind,
 				ChangedPaths: experimentChangedPaths(commit.files),
 			})
-		case !commit.direct && (touches || deref(commit.fact.Evidence) != experimentEvidenceNoProofPath):
+		case !commit.direct && kind != experimentMergeOther:
 			gaps[experimentGapUnresolved]++
 			if commit.committedAt == nil {
 				unresolvedUndated = true
@@ -444,7 +728,7 @@ func experimentDeliveredOf(project, id string, facts []telemetry.ExperimentMerge
 			ProofChanges: counts.of(experimentMergeProofChange),
 		})
 	}
-	return delivered, version, nil
+	return delivered, source
 }
 
 type experimentKinds struct {
@@ -482,22 +766,22 @@ func experimentMergeReadReason(err error) string {
 	return "the store's scoped merge facts read failed: " + err.Error()
 }
 
-// experimentMergesRead asks the scoped merge facts read for the whole hours that cover [from, to),
-// the only periods it takes, in one request, and keeps each merge and commit by its exact time in
-// the window. The read takes at most experimentPieceMax a request, so a window whose covering hours
-// are longer reads as the store's refusal.
 func (s *server) experimentMergesRead(ctx context.Context, project, id string, from, to time.Time) (experimentDeliveredRead, experimentSourceRead) {
 	if s.telemetry == nil {
 		note := telemetryStatusOf(nil, nil).Note
 		return experimentDeliveredGap([]string{}, *note), experimentSourceRead{Reason: note}
 	}
 	observed := s.clock().Now().UTC()
-	since, until := experimentCoveringHours(from, to)
-	facts, err := s.telemetry.ExperimentMergeFacts(ctx, project, id, since, until)
-	if err != nil {
-		reason := experimentMergeReadReason(err)
-		return experimentDeliveredGap([]string{}, reason), experimentSourceRead{ObservedAt: &observed, Reason: new(reason)}
+	var answers []experimentMergeAnswer
+	for _, piece := range experimentCoveringPieces(from, to) {
+		facts, err := s.telemetry.ExperimentMergeFacts(ctx, project, id, piece.since, piece.until)
+		if err != nil {
+			reason := experimentMergeReadReason(err)
+			return experimentDeliveredGap([]string{}, reason), experimentSourceRead{ObservedAt: &observed, Reason: new(reason)}
+		}
+		answers = append(answers, experimentMergeAnswer{since: piece.since, until: piece.until, facts: facts})
 	}
-	delivered, version, gap := experimentDeliveredOf(project, id, facts, from, to)
-	return delivered, experimentSourceRead{ObservedAt: &observed, Version: version, Reason: gap}
+	delivered, source := experimentMergesOf(project, id, answers, from, to)
+	source.ObservedAt = &observed
+	return delivered, source
 }

@@ -27,79 +27,16 @@ func experimentSegmentFact(kind string) telemetry.ExperimentMergeFact {
 	}
 }
 
-func experimentFile(status, oldPath, newPath string, before, after *uint32) telemetry.ExperimentMergeFile {
-	file := telemetry.ExperimentMergeFile{Status: status, Before: before, After: after, Complete: true}
-	if oldPath != "" {
-		file.OldPath = new(oldPath)
-	}
-	if newPath != "" {
-		file.NewPath = new(newPath)
-	}
-	return file
-}
-
-// Each merge has one kind by the framework's rule on its files, each written out from the proof
-// rule's edge cases: a merge adds a proof when a proof file's count falls or a new proof file has
-// none; it changes a proof when it touches a proof file and neither holds; and it is unknown when
-// a proof file has no count, the file list is not complete, or the status, paths and evidence do
-// not fit together. A proof file is a Proof.lean at any depth outside LinuxProof/, and a copy has
-// one side, its new path.
-func TestEachMergeHasOneKindByTheProofRule(t *testing.T) {
-	t.Parallel()
-	proof, spec, readme := "Linux/A/Proof.lean", "Linux/A/Spec.lean", "README.md"
-	moved := "Linux/B/Proof.lean"
-	complete, incomplete, noProof := experimentEvidenceComplete, "incomplete", experimentEvidenceNoProofPath
-	one, zero, two := new(uint32(1)), new(uint32(0)), new(uint32(2))
-	incompleteFile := experimentFile("modified", proof, proof, one, zero)
-	incompleteFile.Complete = false
-	for _, tc := range []struct {
-		name     string
-		evidence *string
-		files    []telemetry.ExperimentMergeFile
-		want     string
-	}{
-		{"a count that falls adds a proof", &complete, []telemetry.ExperimentMergeFile{experimentFile("modified", proof, proof, one, zero)}, experimentMergeProof},
-		{"five counts that fall add a proof once", &complete, []telemetry.ExperimentMergeFile{
-			experimentFile("modified", proof, proof, one, zero), experimentFile("modified", moved, moved, two, one),
-		}, experimentMergeProof},
-		{"a new proof file with no placeholder adds a proof", &complete, []telemetry.ExperimentMergeFile{experimentFile("added", "", proof, nil, zero)}, experimentMergeProof},
-		{"a new proof file with placeholders changes a proof", &complete, []telemetry.ExperimentMergeFile{experimentFile("added", "", proof, nil, two)}, experimentMergeProofChange},
-		{"a rename with the same count changes a proof", &complete, []telemetry.ExperimentMergeFile{experimentFile("renamed", proof, moved, one, one)}, experimentMergeProofChange},
-		{"a rename whose count falls adds a proof", &complete, []telemetry.ExperimentMergeFile{experimentFile("renamed", proof, moved, one, zero)}, experimentMergeProof},
-		{"a deleted proof file changes a proof", &complete, []telemetry.ExperimentMergeFile{experimentFile("removed", proof, "", one, nil)}, experimentMergeProofChange},
-		{"a count that rises changes a proof", &complete, []telemetry.ExperimentMergeFile{experimentFile("modified", proof, proof, zero, one)}, experimentMergeProofChange},
-		{"a count that rises beside one that falls adds a proof", &complete, []telemetry.ExperimentMergeFile{
-			experimentFile("modified", proof, proof, zero, one), experimentFile("modified", moved, moved, one, zero),
-		}, experimentMergeProof},
-		{"a proof file whose count does not move changes a proof", &complete, []telemetry.ExperimentMergeFile{experimentFile("modified", proof, proof, one, one)}, experimentMergeProofChange},
-		{"a copy is judged by its new path alone", &complete, []telemetry.ExperimentMergeFile{experimentFile("copied", proof, moved, one, zero)}, experimentMergeProof},
-		{"a copy to a path that is no proof file touches no proof", &complete, []telemetry.ExperimentMergeFile{experimentFile("copied", proof, spec, one, one)}, experimentMergeUnknown},
-		{"a proof file with no count is unknown", &complete, []telemetry.ExperimentMergeFile{experimentFile("modified", proof, proof, one, nil)}, experimentMergeUnknown},
-		{"a proof file the facts did not read whole is unknown", &complete, []telemetry.ExperimentMergeFile{incompleteFile}, experimentMergeUnknown},
-		{"a file list that is not complete is unknown", &incomplete, []telemetry.ExperimentMergeFile{experimentFile("modified", proof, proof, one, zero)}, experimentMergeUnknown},
-		{"no evidence is unknown", nil, []telemetry.ExperimentMergeFile{experimentFile("modified", proof, proof, one, zero)}, experimentMergeUnknown},
-		{"a complete diff that changes no proof file is other", &noProof, nil, experimentMergeOther},
-		{"a complete diff of no proof file that lists one does not fit", &noProof, []telemetry.ExperimentMergeFile{experimentFile("modified", proof, proof, one, zero)}, experimentMergeUnknown},
-		{"complete evidence that lists no proof file does not fit", &complete, []telemetry.ExperimentMergeFile{experimentFile("modified", readme, readme, nil, nil)}, experimentMergeUnknown},
-		{"a Spec.lean is no proof file", &complete, []telemetry.ExperimentMergeFile{experimentFile("modified", spec, spec, one, zero)}, experimentMergeUnknown},
-		{"a Proof.lean under LinuxProof/ is no proof file", &complete, []telemetry.ExperimentMergeFile{
-			experimentFile("modified", "LinuxProof/Proof.lean", "LinuxProof/Proof.lean", one, zero),
-		}, experimentMergeUnknown},
-		{"an added file with an old path does not fit", &complete, []telemetry.ExperimentMergeFile{experimentFile("added", proof, proof, nil, zero)}, experimentMergeUnknown},
-		{"an added file with a before count does not fit", &complete, []telemetry.ExperimentMergeFile{experimentFile("added", "", proof, one, zero)}, experimentMergeUnknown},
-		{"a deleted file with a new path does not fit", &complete, []telemetry.ExperimentMergeFile{experimentFile("deleted", proof, proof, one, nil)}, experimentMergeUnknown},
-		{"a rename with one path does not fit", &complete, []telemetry.ExperimentMergeFile{experimentFile("renamed", "", moved, nil, zero)}, experimentMergeUnknown},
-		{"an unchanged file whose count moves does not fit", &complete, []telemetry.ExperimentMergeFile{experimentFile("unchanged", proof, proof, one, zero)}, experimentMergeUnknown},
-		{"an unchanged file whose count stays changes a proof", &complete, []telemetry.ExperimentMergeFile{experimentFile("unchanged", proof, proof, one, one)}, experimentMergeProofChange},
-		{"a status the rule does not know does not fit", &complete, []telemetry.ExperimentMergeFile{experimentFile("moved", proof, moved, one, zero)}, experimentMergeUnknown},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			kind, gap := experimentKindOf(tc.evidence, tc.files)
-			if kind != tc.want || (gap != nil) != (kind == experimentMergeUnknown) {
-				t.Errorf("kind = %s (gap %v), want %s with a gap exactly when unknown", kind, gap, tc.want)
-			}
-		})
+// experimentDeclaredFile is the modified Lean file path whose one declaration, of the kind kind
+// and the name name, holds before placeholders before the merge and after after it, with its
+// declarations given.
+func experimentDeclaredFile(path, kind, name string, before, after uint32) telemetry.ExperimentMergeFile {
+	return telemetry.ExperimentMergeFile{
+		OldPath: new(path), NewPath: new(path), Status: "modified", Before: new(before), After: new(after), Complete: true,
+		HasDeclarations: true, Declarations: []telemetry.ExperimentMergeDeclaration{
+			{Side: "before", Kind: kind, Name: new(name), Count: before},
+			{Side: "after", Kind: kind, Name: new(name), Count: after},
+		},
 	}
 }
 
@@ -138,48 +75,38 @@ func experimentDeliveredJSON(t *testing.T, delivered experimentDeliveredRead) st
 	return string(text)
 }
 
-// experimentOtherSegment moves fact to a second segment of the same launch: the measure c-time
-// over the repository example/exp-xc, published as v-9.
+// experimentOtherSegment moves fact to a second segment of the same launch and publication: the
+// measure c-time over the repository example/exp-xc.
 func experimentOtherSegment(fact telemetry.ExperimentMergeFact) telemetry.ExperimentMergeFact {
-	fact.Measure, fact.RepositoryID, fact.Repo, fact.Version = new("c-time"), new(uint64(4003)), "example/exp-xc", "v-9"
+	fact.Measure, fact.RepositoryID, fact.Repo = new("c-time"), new(uint64(4003)), "example/exp-xc"
 	return fact
 }
 
 // TestTheMergesOfAWindowAreKnownOnlyWhenTheFactsCoverIt holds the merges of a window to be known
-// only when every segment the facts answer is covered: each segment's one coverage row is complete,
-// starts at or before the window's start and reaches the window's end, every row names the project
-// and the experiment ID asked for and one launch, and every merge and commit belongs to a covered
-// segment's publication. Otherwise, with no coverage row, a coverage row that is not complete,
-// starts after the window's start (with a merge in its covered part) or ends before the window's
-// end, one of two segments not covered, rows of another project or experiment, rows of two
-// launches, two coverage rows of one segment, a merge of no covered segment or of another
-// publication, or a merge with no single merge time, every count is null beside the reason, never
-// 0. The repositories are the segments' own, for display, and none without a coverage row: no name
-// is built from the ID. A covered window with no merge is 0. The run key differs from the
-// experiment ID in every case, and the controls are known: a segment that holds exactly the window,
-// and two covered segments.
+// only when every segment of the facts' one answer is covered: each segment's one coverage row is
+// complete, starts at or before the window's start and reaches the window's end, and every merge
+// and commit belongs to a segment with a coverage row. Otherwise, with no coverage row, a coverage
+// row that is not complete, starts after the window's start (with a merge in its covered part) or
+// ends before the window's end, one of two segments not covered, a merge of no covered segment, or
+// a merge with no single merge time, every count is null beside the reason, never 0. The
+// repositories are the segments' own, for display, and none without a coverage row: no name is
+// built from the ID. A covered window with no merge is 0. The source's version and published_at
+// are those of the one publication every row of the answer names, also where no row is a coverage
+// row. The run key differs from the experiment ID in every case, and the controls are known: a
+// segment that holds exactly the window, and two covered segments of the publication.
 func TestTheMergesOfAWindowAreKnownOnlyWhenTheFactsCoverIt(t *testing.T) {
 	t.Parallel()
 	from, to := experimentDay, experimentDay.Add(24*time.Hour)
-	proof := "Linux/A/Proof.lean"
-	falls := experimentFile("modified", proof, proof, new(uint32(1)), new(uint32(0)))
-	covered := experimentCoverageFact(from.Add(-time.Hour), to.Add(time.Hour), experimentEvidenceComplete, "")
-	otherVersion := experimentMergeFact("m2", 8, from.Add(2*time.Hour), experimentEvidenceComplete, falls)
-	otherVersion.Version = "v-2"
-	noSegment := experimentMergeFact("m2", 8, from.Add(2*time.Hour), experimentEvidenceComplete, falls)
+	falls := experimentDeclaredFile("Linux/A/Proof.lean", "theorem", "Linux.A.cmp_spec", 1, 0)
+	covered := experimentCoverageFact(from.Add(-time.Hour), to.Add(time.Hour), experimentCoverageComplete, "")
+	noSegment := experimentMergeFact("m2", 8, from.Add(2*time.Hour), experimentDeclarationsComplete, falls)
 	noSegment.RepositoryID = new(uint64(4002))
-	otherExperiment := experimentMergeFact("m2", 8, from.Add(2*time.Hour), experimentEvidenceComplete, falls)
-	otherExperiment.ExperimentID = "exp-xa"
-	otherProject := experimentCoverageFact(from, to, experimentEvidenceComplete, "")
-	otherProject.Project = "OTHER"
-	otherLaunch := experimentOtherSegment(experimentCoverageFact(from, to, experimentEvidenceComplete, ""))
-	otherLaunch.RunKey = new("exp-xb-r2")
-	undated := experimentMergeFact("m3", 9, from, experimentEvidenceComplete, falls)
+	undated := experimentMergeFact("m3", 9, from, experimentDeclarationsComplete, falls)
 	undated.MergedAt = nil
-	twoTimes := experimentMergeFact("m4", 10, from.Add(3*time.Hour), experimentEvidenceComplete, falls)
-	twoTimesAgain := experimentMergeFact("m4", 10, from.Add(4*time.Hour), experimentEvidenceComplete, falls)
-	merge := experimentMergeFact("m1", 7, from.Add(time.Hour), experimentEvidenceComplete, falls)
-	lateMerge := experimentMergeFact("m1", 7, from.Add(7*time.Hour), experimentEvidenceComplete, falls)
+	twoTimes := experimentMergeFact("m4", 10, from.Add(3*time.Hour), experimentDeclarationsComplete, falls)
+	twoTimesAgain := experimentMergeFact("m4", 10, from.Add(4*time.Hour), experimentDeclarationsComplete, falls)
+	merge := experimentMergeFact("m1", 7, from.Add(time.Hour), experimentDeclarationsComplete, falls)
+	lateMerge := experimentMergeFact("m1", 7, from.Add(7*time.Hour), experimentDeclarationsComplete, falls)
 	walking := experimentOtherSegment(experimentCoverageFact(from, to, "extending", "the walk has reached 26 Dec, 12:00 UTC"))
 	repos := []string{experimentTestRepo}
 	for _, tc := range []struct {
@@ -191,155 +118,415 @@ func TestTheMergesOfAWindowAreKnownOnlyWhenTheFactsCoverIt(t *testing.T) {
 		{"no coverage row", []telemetry.ExperimentMergeFact{merge}, experimentCoverageNotVerified, []string{}},
 		{"no row at all", nil, experimentCoverageNotVerified, []string{}},
 		{"coverage that ends before the window's end", []telemetry.ExperimentMergeFact{
-			experimentCoverageFact(from, to.Add(-time.Hour), experimentEvidenceComplete, ""), merge,
+			experimentCoverageFact(from, to.Add(-time.Hour), experimentCoverageComplete, ""), merge,
 		}, experimentCoverageNotVerified, repos},
 		{"coverage that starts after the window's start", []telemetry.ExperimentMergeFact{
-			experimentCoverageFact(from.Add(6*time.Hour), to, experimentEvidenceComplete, ""), lateMerge,
+			experimentCoverageFact(from.Add(6*time.Hour), to, experimentCoverageComplete, ""), lateMerge,
 		}, experimentCoverageNotVerified, repos},
 		{"coverage that is not complete gives its own reason", []telemetry.ExperimentMergeFact{
 			experimentCoverageFact(from, to, "extending", "the walk has reached 26 Dec, 12:00 UTC"), merge,
 		}, "the walk has reached 26 Dec, 12:00 UTC", repos},
 		{"one of two segments not complete", []telemetry.ExperimentMergeFact{covered, merge, walking},
 			"the walk has reached 26 Dec, 12:00 UTC", []string{experimentTestRepo, "example/exp-xc"}},
-		{"rows of another experiment", []telemetry.ExperimentMergeFact{covered, merge, otherExperiment}, "another project or experiment", repos},
-		{"rows of another project", []telemetry.ExperimentMergeFact{covered, merge, otherProject}, "another project or experiment", repos},
-		{"rows of two launches", []telemetry.ExperimentMergeFact{covered, merge, otherLaunch}, "more than one launch",
-			[]string{experimentTestRepo, "example/exp-xc"}},
-		{"two coverage rows of one segment", []telemetry.ExperimentMergeFact{covered, covered, merge}, "more than one coverage row", repos},
 		{"a merge of no covered segment", []telemetry.ExperimentMergeFact{covered, merge, noSegment}, "no coverage row of its own", repos},
-		{"a merge of another publication", []telemetry.ExperimentMergeFact{covered, merge, otherVersion}, "no coverage row of its own", repos},
 		{"a merge with no merge time", []telemetry.ExperimentMergeFact{covered, merge, undated}, "1 merge has no merge time", repos},
 		{"a merge with two merge times", []telemetry.ExperimentMergeFact{covered, merge, twoTimes, twoTimesAgain}, "1 merge has no merge time", repos},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			delivered, _, reason := experimentDeliveredOf(experimentTestProject, experimentTestID, tc.facts, from, to)
+			delivered, source := experimentMergesOfOne(experimentTestProject, experimentTestID, tc.facts, from, to)
 			if delivered.Merges != nil || delivered.Proofs != nil || delivered.ProofChanges != nil || delivered.Unknown != nil ||
 				len(delivered.Pulls)+len(delivered.Days)+len(delivered.Commits) != 0 || delivered.Reason == nil ||
-				!strings.Contains(*delivered.Reason, tc.reason) || reason == nil || *reason != *delivered.Reason {
-				t.Errorf("delivered = %s, source reason %v; want every count null and no merge beside a reason holding %q",
-					experimentDeliveredJSON(t, delivered), reason, tc.reason)
+				!strings.Contains(*delivered.Reason, tc.reason) || source.Reason == nil || *source.Reason != *delivered.Reason {
+				t.Errorf("delivered = %s, source %s; want every count null and no merge beside a reason holding %q",
+					experimentDeliveredJSON(t, delivered), experimentJSON(t, source), tc.reason)
 			}
 			if !slices.Equal(delivered.Repositories, tc.repositories) {
 				t.Errorf("repositories = %q, want %q", delivered.Repositories, tc.repositories)
 			}
 		})
 	}
-	delivered, version, reason := experimentDeliveredOf(experimentTestProject, experimentTestID, []telemetry.ExperimentMergeFact{covered}, from, to)
-	if want := `{"repositories":["` + experimentTestRepo + `"],"merges":0,"proofs":0,"proof_changes":0,"unknown":0,"reason":null,` +
-		`"days":[],"pulls":[],"commits":[]}`; experimentDeliveredJSON(t, delivered) != want || version == nil || *version != "v-1" || reason != nil {
-		t.Errorf("a covered window with no merge = %s, version %v, reason %v; want %s, version v-1 and no reason",
-			experimentDeliveredJSON(t, delivered), version, reason, want)
+	delivered, source := experimentMergesOfOne(experimentTestProject, experimentTestID, []telemetry.ExperimentMergeFact{covered}, from, to)
+	if want, wantSource := `{"repositories":["`+experimentTestRepo+`"],"merges":0,"proofs":0,"proof_changes":0,"unknown":0,"reason":null,`+
+		`"days":[],"pulls":[],"commits":[]}`, `{"observed_at":null,"version":"v-1","published_at":"2026-12-27T01:00:00Z","reason":null}`; experimentDeliveredJSON(t, delivered) != want ||
+		experimentJSON(t, source) != wantSource {
+		t.Errorf("a covered window with no merge = %s, source %s; want %s and source %s",
+			experimentDeliveredJSON(t, delivered), experimentJSON(t, source), want, wantSource)
 	}
-	exact := experimentCoverageFact(from, to, experimentEvidenceComplete, "")
-	delivered, _, reason = experimentDeliveredOf(experimentTestProject, experimentTestID, []telemetry.ExperimentMergeFact{exact, merge}, from, to)
-	if delivered.Merges == nil || *delivered.Merges != 1 || reason != nil {
-		t.Errorf("control: a complete segment that holds exactly the window = %s, reason %v; want its 1 merge known",
-			experimentDeliveredJSON(t, delivered), reason)
+	_, source = experimentMergesOfOne(experimentTestProject, experimentTestID, []telemetry.ExperimentMergeFact{merge}, from, to)
+	if source.Version == nil || *source.Version != "v-1" || source.PublishedAt == nil || !source.PublishedAt.Equal(experimentFactsAt) ||
+		source.Reason == nil {
+		t.Errorf("facts with no coverage row: source %s; want the publication v-1 of their merge, published at %v, beside the reason",
+			experimentJSON(t, source), experimentFactsAt)
 	}
-	second := experimentOtherSegment(experimentCoverageFact(from, to, experimentEvidenceComplete, ""))
-	secondMerge := experimentOtherSegment(experimentMergeFact("m7", 7, from.Add(2*time.Hour), experimentEvidenceComplete, falls))
-	delivered, version, reason = experimentDeliveredOf(experimentTestProject, experimentTestID,
+	exact := experimentCoverageFact(from, to, experimentCoverageComplete, "")
+	delivered, source = experimentMergesOfOne(experimentTestProject, experimentTestID, []telemetry.ExperimentMergeFact{exact, merge}, from, to)
+	if delivered.Merges == nil || *delivered.Merges != 1 || source.Reason != nil {
+		t.Errorf("control: a complete segment that holds exactly the window = %s, source %s; want its 1 merge known",
+			experimentDeliveredJSON(t, delivered), experimentJSON(t, source))
+	}
+	second := experimentOtherSegment(experimentCoverageFact(from, to, experimentCoverageComplete, ""))
+	secondMerge := experimentOtherSegment(experimentMergeFact("m7", 7, from.Add(2*time.Hour), experimentDeclarationsComplete, falls))
+	delivered, source = experimentMergesOfOne(experimentTestProject, experimentTestID,
 		[]telemetry.ExperimentMergeFact{covered, merge, second, secondMerge}, from, to)
-	if delivered.Merges == nil || *delivered.Merges != 2 || delivered.Proofs == nil || *delivered.Proofs != 2 || reason != nil ||
+	if delivered.Merges == nil || *delivered.Merges != 2 || delivered.Proofs == nil || *delivered.Proofs != 2 || source.Reason != nil ||
 		!slices.Equal(delivered.Repositories, []string{experimentTestRepo, "example/exp-xc"}) ||
-		version == nil || *version != "v-1, v-9" {
-		t.Errorf("control: two covered segments = %s, version %v, reason %v; want both merges, both repositories and version \"v-1, v-9\"",
-			experimentDeliveredJSON(t, delivered), version, reason)
+		source.Version == nil || *source.Version != "v-1" || source.PublishedAt == nil || !source.PublishedAt.Equal(experimentFactsAt) {
+		t.Errorf("control: two covered segments of one publication = %s, source %s; want both merges, both repositories, "+
+			"and the publication v-1 published at %v", experimentDeliveredJSON(t, delivered), experimentJSON(t, source), experimentFactsAt)
 	}
-	shared := experimentOtherSegment(experimentMergeFact("m1", 7, from.Add(time.Hour), experimentEvidenceComplete, falls))
+	shared := experimentOtherSegment(experimentMergeFact("m1", 7, from.Add(time.Hour), experimentDeclarationsComplete, falls))
 	shared.RepositoryID, shared.Repo = merge.RepositoryID, merge.Repo
-	sharedCoverage := experimentOtherSegment(experimentCoverageFact(from, to, experimentEvidenceComplete, ""))
-	sharedCoverage.RepositoryID, sharedCoverage.Repo, sharedCoverage.Version = merge.RepositoryID, merge.Repo, "v-1"
-	shared.Version = "v-1"
-	delivered, _, reason = experimentDeliveredOf(experimentTestProject, experimentTestID,
+	sharedCoverage := experimentOtherSegment(experimentCoverageFact(from, to, experimentCoverageComplete, ""))
+	sharedCoverage.RepositoryID, sharedCoverage.Repo = merge.RepositoryID, merge.Repo
+	delivered, source = experimentMergesOfOne(experimentTestProject, experimentTestID,
 		[]telemetry.ExperimentMergeFact{covered, merge, sharedCoverage, shared}, from, to)
 	if delivered.Merges == nil || *delivered.Merges != 1 || len(delivered.Pulls) != 1 || delivered.Pulls[0].Number == nil ||
-		*delivered.Pulls[0].Number != 7 || reason != nil {
-		t.Errorf("a pull request two segments of the launch link = %s, reason %v; want it counted once, as #7",
-			experimentDeliveredJSON(t, delivered), reason)
+		*delivered.Pulls[0].Number != 7 || source.Reason != nil {
+		t.Errorf("a pull request two segments of the launch link = %s, source %s; want it counted once, as #7",
+			experimentDeliveredJSON(t, delivered), experimentJSON(t, source))
+	}
+}
+
+// TestAnAnswerOfTheMergeFactsThatDoesNotAgreeWithItselfAddsNoMergeAndNoPublication holds the facts'
+// one answer for the window to add no merge, no repository and no publication, beside a reason
+// that says it does not agree with itself and why, when a row names another project or experiment
+// ID than the one asked for, or no positive repository ID, when the rows name more than one run
+// key, publication or publication time, when a run key or publication is empty, or when a segment
+// has two coverage rows. Its source's version and published_at are then null, so a page shows the
+// age of the merges as unknown beside the reason. The controls keep their publication: two covered
+// segments of one publication, and rows of one publication that name no launch.
+func TestAnAnswerOfTheMergeFactsThatDoesNotAgreeWithItselfAddsNoMergeAndNoPublication(t *testing.T) {
+	t.Parallel()
+	from, to := experimentDay, experimentDay.Add(24*time.Hour)
+	falls := experimentDeclaredFile("Linux/A/Proof.lean", "theorem", "Linux.A.cmp_spec", 1, 0)
+	covered := experimentCoverageFact(from, to, experimentCoverageComplete, "")
+	merge := experimentMergeFact("m1", 7, from.Add(time.Hour), experimentDeclarationsComplete, falls)
+	second := experimentOtherSegment(covered)
+	secondMerge := experimentOtherSegment(experimentMergeFact("m2", 8, from.Add(2*time.Hour), experimentDeclarationsComplete, falls))
+	each := func(change func(fact *telemetry.ExperimentMergeFact), facts ...telemetry.ExperimentMergeFact) []telemetry.ExperimentMergeFact {
+		changed := slices.Clone(facts)
+		for i := range changed {
+			change(&changed[i])
+		}
+		return changed
+	}
+	one := func(fact telemetry.ExperimentMergeFact, change func(fact *telemetry.ExperimentMergeFact)) telemetry.ExperimentMergeFact {
+		change(&fact)
+		return fact
+	}
+	later := func(fact *telemetry.ExperimentMergeFact) { fact.RunAt = experimentFactsAt.Add(time.Hour) }
+	republished := func(fact *telemetry.ExperimentMergeFact) { fact.Version = "v-9" }
+	for _, tc := range []struct {
+		name  string
+		facts []telemetry.ExperimentMergeFact
+		cause string
+	}{
+		{"a row of another experiment", []telemetry.ExperimentMergeFact{covered, merge, second,
+			one(secondMerge, func(fact *telemetry.ExperimentMergeFact) { fact.ExperimentID = "exp-xa" })},
+			"it holds rows of another project or experiment than SBX's exp-xb"},
+		{"a row of another project", []telemetry.ExperimentMergeFact{covered, merge,
+			one(second, func(fact *telemetry.ExperimentMergeFact) { fact.Project = "OTHER" }), secondMerge},
+			"it holds rows of another project or experiment than SBX's exp-xb"},
+		{"a row with no repository ID", []telemetry.ExperimentMergeFact{covered, merge, second,
+			one(secondMerge, func(fact *telemetry.ExperimentMergeFact) { fact.RepositoryID = nil })}, "a row names no positive repository ID"},
+		{"a row whose repository ID is 0", []telemetry.ExperimentMergeFact{covered, merge,
+			one(second, func(fact *telemetry.ExperimentMergeFact) { fact.RepositoryID = new(uint64(0)) })}, "a row names no positive repository ID"},
+		{"rows of two launches", []telemetry.ExperimentMergeFact{covered, merge,
+			one(second, func(fact *telemetry.ExperimentMergeFact) { fact.RunKey = new("exp-xb-r2") })}, "its rows name more than one run key"},
+		{"rows with an empty run key", each(func(fact *telemetry.ExperimentMergeFact) { fact.RunKey = new("") }, covered, merge),
+			"a row names an empty run key"},
+		{"two segments of two publications", []telemetry.ExperimentMergeFact{covered, merge, one(second, republished), one(secondMerge, republished)},
+			"its rows name more than one publication or publication time"},
+		{"a merge of another publication", []telemetry.ExperimentMergeFact{covered, merge, second, one(secondMerge, republished)},
+			"its rows name more than one publication or publication time"},
+		{"two segments of two publication times", []telemetry.ExperimentMergeFact{covered, merge, one(second, later), one(secondMerge, later)},
+			"its rows name more than one publication or publication time"},
+		{"a merge of another publication time", []telemetry.ExperimentMergeFact{covered, merge, second, one(secondMerge, later)},
+			"its rows name more than one publication or publication time"},
+		{"rows with an empty publication", each(func(fact *telemetry.ExperimentMergeFact) { fact.Version = "" }, covered, merge),
+			"a row names an empty publication"},
+		{"two coverage rows of one segment", []telemetry.ExperimentMergeFact{covered, covered, merge}, "it gives one segment more than one coverage row"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			delivered, source := experimentMergesOfOne(experimentTestProject, experimentTestID, tc.facts, from, to)
+			want := "the merge facts' answer for exp-xb over 2026-12-26T00:00:00Z to 2026-12-27T00:00:00Z does not agree with itself, " +
+				"so it adds no merge and no coverage: " + tc.cause
+			if delivered.Merges != nil || delivered.Proofs != nil || delivered.ProofChanges != nil || delivered.Unknown != nil ||
+				len(delivered.Pulls)+len(delivered.Days)+len(delivered.Commits) != 0 || delivered.Repositories == nil ||
+				len(delivered.Repositories) != 0 || deref(delivered.Reason) != want || source.Version != nil || source.PublishedAt != nil ||
+				deref(source.Reason) != want {
+				t.Errorf("delivered = %s, source %s;\nwant no merge, no repository, every count null, no version and no published_at "+
+					"beside the reason %q", experimentDeliveredJSON(t, delivered), experimentJSON(t, source), want)
+			}
+		})
+	}
+
+	delivered, source := experimentMergesOfOne(experimentTestProject, experimentTestID,
+		[]telemetry.ExperimentMergeFact{covered, merge, second, secondMerge}, from, to)
+	if delivered.Merges == nil || *delivered.Merges != 2 || source.Reason != nil || deref(source.Version) != "v-1" ||
+		source.PublishedAt == nil || !source.PublishedAt.Equal(experimentFactsAt) {
+		t.Errorf("control: two covered segments of one publication = %s, source %s; want 2 merges and the publication v-1 at %v",
+			experimentDeliveredJSON(t, delivered), experimentJSON(t, source), experimentFactsAt)
+	}
+	delivered, source = experimentMergesOfOne(experimentTestProject, experimentTestID,
+		each(func(fact *telemetry.ExperimentMergeFact) { fact.RunKey = nil }, covered, merge), from, to)
+	if delivered.Merges != nil || !strings.Contains(deref(delivered.Reason), "launch") || deref(source.Version) != "v-1" ||
+		source.PublishedAt == nil || !source.PublishedAt.Equal(experimentFactsAt) || deref(source.Reason) != deref(delivered.Reason) {
+		t.Errorf("control: rows of one publication that name no launch = %s, source %s; want the merges unknown beside a reason "+
+			"naming the launch, and the publication v-1 at %v", experimentDeliveredJSON(t, delivered), experimentJSON(t, source), experimentFactsAt)
 	}
 }
 
 // The merges of a covered window each have their kind; their counts and each day's are known
-// only when no merge is unknown and no commit whose pull request is not resolved touches a proof
-// file or may; the reason counts each gap. A merge outside the window is not listed. A merge whose
+// only when no merge is unknown and no commit whose pull request is not resolved may touch a proof
+// declaration; the reason counts each gap. A merge outside the window is not listed. A merge whose
 // rows name two pull requests has no number, and one pull request of two merge commits leaves
-// both unknown. A direct push that touches a proof file is listed beside the merges with its kind
-// and counts in nothing; one that touches no proof file is not listed.
+// both unknown. A merge's changed paths are its files that hold a proof declaration or that the
+// facts did not count whole, so the file of a definition beside a proof is not listed. A direct
+// push that touches a proof declaration is listed beside the merges with its kind and counts in
+// nothing; one of no Lean or Rocq file is not listed.
 func TestTheMergesOfACoveredWindowCountEachKindAndEachGap(t *testing.T) {
 	t.Parallel()
 	from, to := experimentDay, experimentDay.Add(24*time.Hour)
-	proof, readme := "Linux/A/Proof.lean", "README.md"
-	falls := experimentFile("modified", proof, proof, new(uint32(1)), new(uint32(0)))
-	stays := experimentFile("modified", proof, proof, new(uint32(1)), new(uint32(1)))
-	other := experimentFile("modified", readme, readme, nil, nil)
-	covered := experimentCoverageFact(from, to, experimentEvidenceComplete, "")
+	proof := "Linux/A/Proof.lean"
+	falls := experimentDeclaredFile(proof, "theorem", "Linux.A.cmp_spec", 1, 0)
+	stays := experimentDeclaredFile(proof, "theorem", "Linux.A.cmp_spec", 1, 1)
+	definition := experimentDeclaredFile("Linux/A/Spec.lean", "def", "Linux.A.cmp", 1, 0)
+	covered := experimentCoverageFact(from, to, experimentCoverageComplete, "")
 	later := from.Add(30 * time.Hour)
 	day2 := from.Add(-2 * time.Hour)
 	base := []telemetry.ExperimentMergeFact{
 		covered,
-		experimentMergeFact("m1", 901, from.Add(10*time.Hour), experimentEvidenceComplete, falls),
-		experimentMergeFact("m2", 902, from.Add(12*time.Hour), experimentEvidenceComplete, stays),
-		experimentMergeFact("m3", 903, from.Add(13*time.Hour), experimentEvidenceNoProofPath),
-		experimentMergeFact("m0", 900, day2, experimentEvidenceComplete, falls),
-		experimentCommitFact("d1", experimentDirectPush, new(from.Add(15*time.Hour)), experimentEvidenceComplete, stays),
-		experimentCommitFact("d2", experimentDirectPush, new(from.Add(16*time.Hour)), experimentEvidenceNoProofPath, other),
-		experimentCommitFact("d3", experimentDirectPush, new(later), experimentEvidenceComplete, falls),
+		experimentMergeFact("m1", 901, from.Add(10*time.Hour), experimentDeclarationsComplete, falls, definition),
+		experimentMergeFact("m2", 902, from.Add(12*time.Hour), experimentDeclarationsComplete, stays),
+		experimentMergeFact("m3", 903, from.Add(13*time.Hour), experimentNoLeanOrRocqFile),
+		experimentMergeFact("m0", 900, day2, experimentDeclarationsComplete, falls),
+		experimentCommitFact("d1", experimentDirectPush, new(from.Add(15*time.Hour)), experimentDeclarationsComplete, stays),
+		experimentCommitFact("d2", experimentDirectPush, new(from.Add(16*time.Hour)), experimentNoLeanOrRocqFile),
+		experimentCommitFact("d3", experimentDirectPush, new(later), experimentDeclarationsComplete, falls),
 	}
-	delivered, version, reason := experimentDeliveredOf(experimentTestProject, experimentTestID, base, from, to)
+	delivered, source := experimentMergesOfOne(experimentTestProject, experimentTestID, base, from, to)
 	if want := `{"repositories":["` + experimentTestRepo + `"],"merges":3,"proofs":1,"proof_changes":1,"unknown":0,"reason":null,` +
 		`"days":[{"day":"2026-12-26T00:00:00Z","merges":3,"proofs":1,"proof_changes":1}],` +
-		`"pulls":[{"repo":"` + experimentTestRepo + `","number":901,"sha":"m1","merged_at":"2026-12-26T10:00:00Z","kind":"proof","changed_paths":["Linux/A/Proof.lean"]},` +
-		`{"repo":"` + experimentTestRepo + `","number":902,"sha":"m2","merged_at":"2026-12-26T12:00:00Z","kind":"proof_change","changed_paths":["Linux/A/Proof.lean"]},` +
+		`"pulls":[{"repo":"` + experimentTestRepo + `","number":901,"sha":"m1","merged_at":"2026-12-26T10:00:00Z","kind":"proof","changed_paths":[{"path":"Linux/A/Proof.lean","reason":null}]},` +
+		`{"repo":"` + experimentTestRepo + `","number":902,"sha":"m2","merged_at":"2026-12-26T12:00:00Z","kind":"proof_change","changed_paths":[{"path":"Linux/A/Proof.lean","reason":null}]},` +
 		`{"repo":"` + experimentTestRepo + `","number":903,"sha":"m3","merged_at":"2026-12-26T13:00:00Z","kind":"other","changed_paths":null}],` +
-		`"commits":[{"repo":"` + experimentTestRepo + `","sha":"d1","committed_at":"2026-12-26T15:00:00Z","kind":"proof_change","changed_paths":["Linux/A/Proof.lean"]}]}`; experimentDeliveredJSON(t, delivered) != want || version == nil || *version != "v-1" || reason != nil {
-		t.Errorf("a covered window = %s, version %v, reason %v;\nwant %s, version v-1 and no reason",
-			experimentDeliveredJSON(t, delivered), version, reason, want)
+		`"commits":[{"repo":"` + experimentTestRepo + `","sha":"d1","committed_at":"2026-12-26T15:00:00Z","kind":"proof_change","changed_paths":[{"path":"Linux/A/Proof.lean","reason":null}]}]}`; experimentDeliveredJSON(t, delivered) != want || deref(source.Version) != "v-1" || source.Reason != nil {
+		t.Errorf("a covered window = %s, source %s;\nwant %s, version v-1 and no reason",
+			experimentDeliveredJSON(t, delivered), experimentJSON(t, source), want)
 	}
 
-	twoPulls := experimentMergeFact("m5", 904, from.Add(14*time.Hour), experimentEvidenceComplete, falls)
-	twoPullsAgain := experimentMergeFact("m5", 905, from.Add(14*time.Hour), experimentEvidenceComplete, falls)
-	twoMerges := experimentMergeFact("m6", 906, from.Add(17*time.Hour), experimentEvidenceComplete, falls)
-	twoMergesAgain := experimentMergeFact("m7", 906, from.Add(18*time.Hour), experimentEvidenceComplete, falls)
-	noPull := experimentMergeFact("m8", 0, from.Add(19*time.Hour), experimentEvidenceComplete, falls)
-	uncounted := experimentMergeFact("m9", 907, from.Add(20*time.Hour), experimentEvidenceComplete,
-		experimentFile("modified", proof, proof, new(uint32(1)), nil))
-	unknowns := append(slices.Clone(base), twoPulls, twoPullsAgain, twoMerges, twoMergesAgain, noPull, uncounted)
-	delivered, _, reason = experimentDeliveredOf(experimentTestProject, experimentTestID, unknowns, from, to)
+	twoPulls := experimentMergeFact("m5", 904, from.Add(14*time.Hour), experimentDeclarationsComplete, falls)
+	twoPullsAgain := experimentMergeFact("m5", 905, from.Add(14*time.Hour), experimentDeclarationsComplete, falls)
+	twoMerges := experimentMergeFact("m6", 906, from.Add(17*time.Hour), experimentDeclarationsComplete, falls)
+	twoMergesAgain := experimentMergeFact("m7", 906, from.Add(18*time.Hour), experimentDeclarationsComplete, falls)
+	noPull := experimentMergeFact("m8", 0, from.Add(19*time.Hour), experimentDeclarationsComplete, falls)
+	noCount := experimentDeclaredFile(proof, "theorem", "Linux.A.cmp_spec", 1, 0)
+	noCount.After, noCount.Declarations = nil, noCount.Declarations[:1]
+	uncounted := experimentMergeFact("m9", 907, from.Add(20*time.Hour), experimentDeclarationsComplete, noCount)
+	notWhole := telemetry.ExperimentMergeFile{
+		OldPath: new("Linux/B/Proof.lean"), NewPath: new("Linux/B/Proof.lean"), Status: "modified", Before: new(uint32(0)), After: new(uint32(0)),
+		HasDeclarations: true, Declarations: []telemetry.ExperimentMergeDeclaration{},
+	}
+	unread := experimentMergeFact("m10", 908, from.Add(21*time.Hour), experimentDeclarationsComplete, falls, notWhole)
+	unknowns := append(slices.Clone(base), twoPulls, twoPullsAgain, twoMerges, twoMergesAgain, noPull, uncounted, unread)
+	delivered, source = experimentMergesOfOne(experimentTestProject, experimentTestID, unknowns, from, to)
 	kinds := map[string]string{}
 	numbers := map[string]*int{}
+	paths := map[string][]experimentChangedPathRead{}
 	for _, pull := range delivered.Pulls {
-		kinds[pull.SHA], numbers[pull.SHA] = pull.Kind, pull.Number
+		kinds[pull.SHA], numbers[pull.SHA], paths[pull.SHA] = pull.Kind, pull.Number, pull.ChangedPaths
 	}
+	unreadPaths := []experimentChangedPathRead{{Path: proof}, {Path: "Linux/B/Proof.lean", Reason: new(experimentNoFileReason)}}
 	if kinds["m5"] != experimentMergeUnknown || numbers["m5"] != nil || kinds["m6"] != experimentMergeUnknown || numbers["m6"] == nil || *numbers["m6"] != 906 ||
-		kinds["m7"] != experimentMergeUnknown || kinds["m8"] != experimentMergeUnknown || numbers["m8"] != nil || kinds["m9"] != experimentMergeUnknown {
-		t.Errorf("pulls = %s; want m5 unknown with no number, m6 and m7 unknown with number 906, m8 unknown with no number, m9 unknown",
+		kinds["m7"] != experimentMergeUnknown || kinds["m8"] != experimentMergeUnknown || numbers["m8"] != nil || kinds["m9"] != experimentMergeUnknown ||
+		kinds["m10"] != experimentMergeUnknown || experimentJSON(t, paths["m10"]) != experimentJSON(t, unreadPaths) {
+		t.Errorf("pulls = %s; want m5 unknown with no number, m6 and m7 unknown with number 906, m8 unknown with no number, m9 unknown, "+
+			"and m10 unknown with the paths of its theorem's file and of the file the facts did not count whole",
 			experimentDeliveredJSON(t, delivered))
 	}
-	if delivered.Merges == nil || *delivered.Merges != 8 || delivered.Unknown == nil || *delivered.Unknown != 5 ||
-		delivered.Proofs != nil || delivered.ProofChanges != nil || reason != nil || delivered.Reason == nil ||
+	if delivered.Merges == nil || *delivered.Merges != 9 || delivered.Unknown == nil || *delivered.Unknown != 6 ||
+		delivered.Proofs != nil || delivered.ProofChanges != nil || source.Reason != nil || delivered.Reason == nil ||
 		*delivered.Reason != "the facts give 4 merges no single pull request and merge time, or one pull request two merge commits; "+
-			"a proof file of 1 merge has no count" || len(delivered.Days) != 1 || delivered.Days[0].Merges != 8 || delivered.Days[0].Proofs != nil {
-		t.Errorf("delivered = %s; want 8 merges, 5 unknown, proofs and proof changes null on the window and its day, "+
-			"beside the reason counting 4 attribution gaps and 1 count gap, and no source reason", experimentDeliveredJSON(t, delivered))
+			"a Lean or Rocq file in 2 merges has no certain count" || len(delivered.Days) != 1 || delivered.Days[0].Merges != 9 || delivered.Days[0].Proofs != nil {
+		t.Errorf("delivered = %s; want 9 merges, 6 unknown, proofs and proof changes null on the window and its day, "+
+			"beside the reason counting 4 attribution gaps and 2 count gaps, and no source reason", experimentDeliveredJSON(t, delivered))
 	}
 
 	unresolved := append(slices.Clone(base),
-		experimentCommitFact("u1", "none", new(from.Add(18*time.Hour)), experimentEvidenceComplete, falls),
-		experimentCommitFact("u2", "unresolved", new(from.Add(19*time.Hour)), experimentEvidenceNoProofPath, other))
-	delivered, _, _ = experimentDeliveredOf(experimentTestProject, experimentTestID, unresolved, from, to)
+		experimentCommitFact("u1", "none", new(from.Add(18*time.Hour)), experimentDeclarationsComplete, falls),
+		experimentCommitFact("u2", "unresolved", new(from.Add(19*time.Hour)), experimentNoLeanOrRocqFile))
+	delivered, _ = experimentMergesOfOne(experimentTestProject, experimentTestID, unresolved, from, to)
 	if delivered.Merges == nil || *delivered.Merges != 3 || delivered.Unknown == nil || *delivered.Unknown != 0 || delivered.Proofs != nil ||
 		delivered.ProofChanges != nil || delivered.Days[0].Proofs != nil || len(delivered.Commits) != 1 || delivered.Reason == nil ||
-		*delivered.Reason != "1 commit whose pull request is not resolved touches a proof file, or may" {
+		*delivered.Reason != "1 commit may touch a proof declaration and has no resolved pull request" {
 		t.Errorf("delivered = %s; want the 3 merges, proofs null on the window and its day, only d1 listed, "+
-			"beside the reason of the 1 unresolved commit u1 touching a proof file", experimentDeliveredJSON(t, delivered))
+			"beside the reason of the 1 unresolved commit u1 touching a proof declaration", experimentDeliveredJSON(t, delivered))
 	}
 	quiet := append(slices.Clone(base),
-		experimentCommitFact("u2", "unresolved", new(from.Add(19*time.Hour)), experimentEvidenceNoProofPath, other))
-	delivered, _, _ = experimentDeliveredOf(experimentTestProject, experimentTestID, quiet, from, to)
+		experimentCommitFact("u2", "unresolved", new(from.Add(19*time.Hour)), experimentNoLeanOrRocqFile))
+	delivered, _ = experimentMergesOfOne(experimentTestProject, experimentTestID, quiet, from, to)
 	if delivered.Proofs == nil || *delivered.Proofs != 1 || delivered.Reason != nil {
-		t.Errorf("delivered = %s; want 1 proof and no reason: an unresolved commit of no proof file has no effect on proofs",
+		t.Errorf("delivered = %s; want 1 proof and no reason: an unresolved commit of no Lean or Rocq file has no effect on proofs",
 			experimentDeliveredJSON(t, delivered))
+	}
+}
+
+// TestEachChangedPathHasItsReasonWhenTheRuleDidNotReadItsFile lists the changed paths of a merge and
+// of a direct push from files in the forms the store writes. A file the facts counted whole, which
+// the proof rule reads, has a null reason. A file they did not count whole has their reason for it,
+// the eighth member, or, as a tuple of six or seven members that gives none, the merge facts give
+// no reason for this file. A file of no proof declaration that the facts counted whole is not
+// listed. The reason sets no kind: both are unknown, by the files the facts did not count whole.
+func TestEachChangedPathHasItsReasonWhenTheRuleDidNotReadItsFile(t *testing.T) {
+	t.Parallel()
+	var files []telemetry.ExperimentMergeFile
+	text := `[["Linux/A/Proof.lean", "Linux/A/Proof.lean", "modified", 1, 0, 1, ` +
+		`[["before", "theorem", "Linux.A.cmp_spec", 1], ["after", "theorem", "Linux.A.cmp_spec", 0]], ""], ` +
+		`["Kernel/B.v", "Kernel/B.v", "modified", null, null, 0, [], "rocq_not_read"], ` +
+		`["Linux/C/Proof.lean", "Linux/C/Proof.lean", "modified", null, null, 0, []], ` +
+		`["Linux/D/Proof.lean", "Linux/D/Proof.lean", "modified", null, null, 0], ` +
+		`["Linux/A/Spec.lean", "Linux/A/Spec.lean", "modified", 0, 0, 1, [["before", "def", "Linux.A.cmp", 0]], ""]]`
+	if err := json.Unmarshal([]byte(text), &files); err != nil {
+		t.Fatalf("read the files: %v", err)
+	}
+	from, to := experimentDay, experimentDay.Add(24*time.Hour)
+	facts := []telemetry.ExperimentMergeFact{
+		experimentCoverageFact(from, to, experimentCoverageComplete, ""),
+		experimentMergeFact("m1", 901, from.Add(time.Hour), experimentDeclarationsComplete, files...),
+		experimentCommitFact("d1", experimentDirectPush, new(from.Add(2*time.Hour)), experimentDeclarationsComplete, files...),
+	}
+	delivered, _ := experimentMergesOfOne(experimentTestProject, experimentTestID, facts, from, to)
+	want := `[{"path":"Kernel/B.v","reason":"rocq_not_read"},{"path":"Linux/A/Proof.lean","reason":null},` +
+		`{"path":"Linux/C/Proof.lean","reason":"the merge facts give no reason for this file"},` +
+		`{"path":"Linux/D/Proof.lean","reason":"the merge facts give no reason for this file"}]`
+	if len(delivered.Pulls) != 1 || len(delivered.Commits) != 1 {
+		t.Fatalf("delivered = %s; want the merge m1 and the direct push d1", experimentDeliveredJSON(t, delivered))
+	}
+	if pull, commit := delivered.Pulls[0], delivered.Commits[0]; experimentJSON(t, pull.ChangedPaths) != want ||
+		experimentJSON(t, commit.ChangedPaths) != want || pull.Kind != experimentMergeUnknown || commit.Kind != experimentMergeUnknown {
+		t.Errorf("merge %s %s and push %s %s;\nwant both unknown with the changed paths %s",
+			pull.Kind, experimentJSON(t, pull.ChangedPaths), commit.Kind, experimentJSON(t, commit.ChangedPaths), want)
+	}
+}
+
+// experimentMergesOfOne reads facts as the one answer of the merge facts over the whole hours that
+// cover [from, to).
+func experimentMergesOfOne(project, id string, facts []telemetry.ExperimentMergeFact, from, to time.Time) (experimentDeliveredRead, experimentSourceRead) {
+	since, until := experimentCoveringHours(from, to)
+	return experimentMergesOf(project, id, []experimentMergeAnswer{{since: since, until: until, facts: facts}}, from, to)
+}
+
+// TestTheMergesOfAWindowAreReadInCoveringPiecesAndKeptByTheirTimes holds the merges of a window of
+// seven days from 19:09Z, answered in its two covering pieces, 168 hours and 1 hour, of one
+// publication. The merges at the window's start and 1 ms before its end are kept, from either
+// piece; the merges 1 ms before the start and at the end are inside the pieces but outside the
+// window, and are left out, as is a direct push a minute before the start, while one inside is
+// listed. Each piece's coverage must reach the part of the window it holds: a coverage that starts
+// at the window's start is enough, and so is a coverage of each piece over its own part alone, while
+// one that starts a minute later, or a second piece's coverage that ends at the first piece's end, is
+// not. A missing second piece, a second piece that does not agree with itself, and two pieces of two
+// publications each leave the merges unknown; two publications give the newest one's version and
+// the oldest one's run_at, beside a reason that names both times.
+func TestTheMergesOfAWindowAreReadInCoveringPiecesAndKeptByTheirTimes(t *testing.T) {
+	t.Parallel()
+	from := experimentDay.Add(19*time.Hour + 9*time.Minute)
+	to := from.Add(7 * 24 * time.Hour)
+	pieces := experimentCoveringPieces(from, to)
+	if len(pieces) != 2 {
+		t.Fatalf("the window's covering pieces = %v, want two", pieces)
+	}
+	falls := experimentDeclaredFile("Linux/A/Proof.lean", "theorem", "Linux.A.cmp_spec", 1, 0)
+	merge := func(sha string, pr uint64, at time.Time) telemetry.ExperimentMergeFact {
+		return experimentMergeFact(sha, pr, at, experimentDeclarationsComplete, falls)
+	}
+	push := func(sha string, at time.Time) telemetry.ExperimentMergeFact {
+		return experimentCommitFact(sha, experimentDirectPush, new(at), experimentDeclarationsComplete, falls)
+	}
+	covered := experimentCoverageFact(from.Add(-24*time.Hour), to.Add(24*time.Hour), experimentCoverageComplete, "")
+	first := func(coverage telemetry.ExperimentMergeFact) []telemetry.ExperimentMergeFact {
+		return []telemetry.ExperimentMergeFact{coverage, merge("early", 1, from.Add(-time.Millisecond)), merge("start", 2, from),
+			push("push-out", from.Add(-time.Minute)), push("push-in", from.Add(time.Hour))}
+	}
+	second := func(coverage telemetry.ExperimentMergeFact) []telemetry.ExperimentMergeFact {
+		return []telemetry.ExperimentMergeFact{coverage, merge("last", 3, to.Add(-time.Millisecond)), merge("end", 4, to)}
+	}
+	answers := func(facts ...[]telemetry.ExperimentMergeFact) []experimentMergeAnswer {
+		var each []experimentMergeAnswer
+		for index, rows := range facts {
+			each = append(each, experimentMergeAnswer{since: pieces[index].since, until: pieces[index].until, facts: rows})
+		}
+		return each
+	}
+	kept := func(delivered experimentDeliveredRead) string {
+		var shas []string
+		for _, pull := range delivered.Pulls {
+			shas = append(shas, pull.SHA)
+		}
+		for _, commit := range delivered.Commits {
+			shas = append(shas, "commit "+commit.SHA)
+		}
+		return strings.Join(shas, " ")
+	}
+
+	delivered, source := experimentMergesOf(experimentTestProject, experimentTestID, answers(first(covered), second(covered)), from, to)
+	if delivered.Merges == nil || *delivered.Merges != 2 || delivered.Proofs == nil || *delivered.Proofs != 2 || delivered.Reason != nil ||
+		kept(delivered) != "start last commit push-in" || source.Reason != nil || deref(source.Version) != "v-1" ||
+		source.PublishedAt == nil || !source.PublishedAt.Equal(experimentFactsAt) {
+		t.Errorf("two covered pieces: delivered = %s, source %s; want the merges start and last, the push inside, 2 proofs and v-1",
+			experimentDeliveredJSON(t, delivered), experimentJSON(t, source))
+	}
+	fromStart := experimentCoverageFact(from, to.Add(24*time.Hour), experimentCoverageComplete, "")
+	if delivered, _ := experimentMergesOf(experimentTestProject, experimentTestID, answers(first(fromStart), second(fromStart)), from, to); delivered.Merges == nil ||
+		*delivered.Merges != 2 {
+		t.Errorf("a coverage that starts at the window's start: delivered = %s, want the 2 merges known", experimentDeliveredJSON(t, delivered))
+	}
+	ownFirst := experimentCoverageFact(from, pieces[0].until, experimentCoverageComplete, "")
+	ownSecond := experimentCoverageFact(pieces[1].since, to, experimentCoverageComplete, "")
+	if delivered, _ := experimentMergesOf(experimentTestProject, experimentTestID, answers(first(ownFirst), second(ownSecond)), from, to); delivered.Merges == nil ||
+		*delivered.Merges != 2 || delivered.Reason != nil {
+		t.Errorf("a coverage of each piece over its own part of the window alone: delivered = %s, want the 2 merges known",
+			experimentDeliveredJSON(t, delivered))
+	}
+
+	late := experimentCoverageFact(from.Add(time.Minute), to.Add(24*time.Hour), experimentCoverageComplete, "")
+	short := experimentCoverageFact(from.Add(-24*time.Hour), pieces[0].until, experimentCoverageComplete, "")
+	disagreeing := second(covered)
+	disagreeing[1].RunKey = new("exp-xb-r2")
+	newer := second(covered)
+	for index := range newer {
+		newer[index].Version, newer[index].RunAt = "v-2", experimentFactsAt.Add(time.Hour)
+	}
+	conflict := "the answers of the merge facts of exp-xb over the window name conflicting publications or run keys: " +
+		"v-1 (run key exp-xb-r1, published 2026-12-27T01:00:00Z), v-2 (run key exp-xb-r1, published 2026-12-27T02:00:00Z)"
+	for _, tc := range []struct {
+		what    string
+		answers []experimentMergeAnswer
+		reason  string
+	}{
+		{"a coverage that starts a minute after the window's start", answers(first(late), second(late)), experimentCoverageNotVerified},
+		{"a second piece whose coverage ends at the first piece's end", answers(first(covered), second(short)), experimentCoverageNotVerified},
+		{"no second piece", answers(first(covered)),
+			"the merge facts of exp-xb were not read for 2027-01-02T19:00:00Z to 2027-01-02T19:09:00Z, inside the window"},
+		{"a second piece that does not agree with itself", answers(first(covered), disagreeing),
+			"the merge facts' answer for exp-xb over 2027-01-02T19:00:00Z to 2027-01-02T20:00:00Z does not agree with itself"},
+		{"two pieces of two publications", answers(first(covered), newer), conflict},
+	} {
+		delivered, source := experimentMergesOf(experimentTestProject, experimentTestID, tc.answers, from, to)
+		if delivered.Merges != nil || delivered.Proofs != nil || len(delivered.Pulls)+len(delivered.Commits)+len(delivered.Days) != 0 ||
+			!strings.Contains(deref(delivered.Reason), tc.reason) || !strings.Contains(deref(source.Reason), deref(delivered.Reason)) {
+			t.Errorf("%s: delivered = %s, source %s; want no merge beside a reason holding %q, which the source holds too",
+				tc.what, experimentDeliveredJSON(t, delivered), experimentJSON(t, source), tc.reason)
+		}
+	}
+
+	_, mixed := experimentMergesOf(experimentTestProject, experimentTestID, answers(first(covered), newer), from, to)
+	if want := conflict + "; the answers over the window name 2 publications of the merge facts, published from 2026-12-27T01:00:00Z " +
+		"to 2026-12-27T02:00:00Z: the time shown is the oldest one's, and the version is the newest one"; deref(mixed.Version) != "v-2" ||
+		mixed.PublishedAt == nil || !mixed.PublishedAt.Equal(experimentFactsAt) || deref(mixed.Reason) != want {
+		t.Errorf("two publications: source = %s; want version v-2, published_at %s and the reason %q",
+			experimentJSON(t, mixed), experimentFactsAt.Format(time.RFC3339), want)
 	}
 }

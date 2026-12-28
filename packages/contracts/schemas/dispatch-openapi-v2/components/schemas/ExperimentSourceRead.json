@@ -8,6 +8,13 @@
         "string"
       ]
     },
+    "published_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "reason": {
       "type": [
         "null",
@@ -24,6 +31,7 @@
   "required": [
     "observed_at",
     "version",
+    "published_at",
     "reason"
   ],
   "type": "object"

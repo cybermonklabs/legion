@@ -61,13 +61,14 @@ const mergeRowsTable = "CREATE TABLE IF NOT EXISTS " + MergeRowsTable + ` (
     merged_at Nullable(DateTime64(3, 'UTC')),
     committed_at Nullable(DateTime64(3, 'UTC')),
     evidence String,
-    files Array(Tuple(String, String, String, Nullable(UInt32), Nullable(UInt32), UInt8))
+    files Array(Tuple(String, String, String, Nullable(UInt32), Nullable(UInt32), UInt8, Array(Tuple(String, String, Nullable(String), UInt32)), LowCardinality(String)))
 ) ENGINE = ReplicatedMergeTree
 ORDER BY (run_key, measure, registration_version, repo, version, sha)
 SETTINGS replicated_deduplication_window = 0`
 
 const mergeFilesType = "Array(Tuple(old_path String, new_path String, status String, before_count Nullable(UInt32), " +
-	"after_count Nullable(UInt32), complete UInt8))"
+	"after_count Nullable(UInt32), complete UInt8, declarations Array(Tuple(side String, kind String, name Nullable(String), count UInt32)), " +
+	"reason LowCardinality(String)))"
 
 const mergeSegment = "run_key, measure, registration_version, repository_id, repo"
 
@@ -161,12 +162,24 @@ type MergeCoverage struct {
 	State, Reason                         string
 }
 
-// MergeFile is one file of a merge or a commit. An empty path is a side that does not exist; a nil
-// count is one the facts could not give.
+// MergeFile is one changed Lean or Rocq file of a merge or a commit. An empty path is a side that
+// does not exist; a nil count is one the facts could not give. Declarations are the file's
+// declarations on each side; none is an empty list. Reason is the code for a file the facts did
+// not count with certainty, empty for one they did.
 type MergeFile struct {
 	OldPath, NewPath, Status string
 	Before, After            *uint32
 	Complete                 bool
+	Declarations             []MergeDeclaration
+	Reason                   string
+}
+
+// MergeDeclaration is one declaration of a file on one Side, before or after: its Kind, such as
+// theorem or def, its full Name (nil for one with none) and its placeholder Count.
+type MergeDeclaration struct {
+	Side, Kind string
+	Name       *string
+	Count      uint32
 }
 
 // MergeRow is one merge (Kind merge, with its pull request and merge time) or one commit pushed
@@ -292,7 +305,11 @@ func WriteMergeRows(t testing.TB, store *telemetrytest.Store, merges ...MergeRow
 			if file.Complete {
 				complete = 1
 			}
-			files[f] = []any{file.OldPath, file.NewPath, file.Status, file.Before, file.After, complete}
+			declarations := make([][]any, len(file.Declarations))
+			for d, declaration := range file.Declarations {
+				declarations[d] = []any{declaration.Side, declaration.Kind, declaration.Name, declaration.Count}
+			}
+			files[f] = []any{file.OldPath, file.NewPath, file.Status, file.Before, file.After, complete, declarations, file.Reason}
 		}
 		rows[i] = mergeFactRow{
 			mergeSegmentRow: mergeSegmentOf(merge.MergeSegment), Kind: merge.Kind, Version: merge.Version, SHA: merge.SHA,

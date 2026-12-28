@@ -45,33 +45,49 @@ var _ = declareRow(func(s *server) routeRow {
 			"the window's bounds and cut its edge hours themselves, and Dispatch keeps each merge, commit and graded run by its " +
 			"own time. The store's scoped merge facts and grade reads take whole hours, at most " + experimentPieceHoursText +
 			" a request, so Dispatch asks each for the whole hours that cover what it reads, from the start of the hour that " +
-			"holds the start to the first whole hour at or after the end: the merge facts in one request, which the store " +
-			"refuses for a window whose covering hours are longer, and the grade read in adjacent pieces of at most " +
+			"holds the start to the first whole hour at or after the end, in adjacent pieces of at most " +
 			experimentPieceHoursText + ", one request each. " +
 			member("Delivered") + " is the experiment's merges in the window. They come from the store's scoped merge facts read " +
-			telemetry.ExperimentMergeFactsRead + " alone, for the project and the experiment ID, unchanged, over the window's covering hours; " +
+			telemetry.ExperimentMergeFactsRead + " alone, for the project and the experiment ID, unchanged, over the window's pieces; " +
 			"Dispatch builds no repository and no run key from the ID. For each segment of the launch the ID is bound to (a " +
 			"measure, its registration's version and a repository), the read answers one coverage row and the segment's merges " +
-			"and commits. The merges are known only when every segment the read answers has one coverage row that is complete, " +
-			"starts at or before the window's start and reaches the window's end, every row names the project, the experiment " +
-			"and one launch, and every merge and " +
-			"commit belongs to a covered segment's publication: otherwise, when the read answers no segment, and when the store " +
-			"refuses the read, every count is null beside " +
+			"and commits, all of one publication. An answer whose rows do not agree with each other (a row of another " +
+			"project or experiment, or with no positive repository ID; rows of more than one launch, publication or " +
+			"publication time; an empty launch or publication; two coverage rows of one segment) adds no merge, no repository " +
+			"and no publication, and pieces that name more than one launch or publication leave the merges unknown. The " +
+			"merges are known only when, in each piece, every segment the read answers has one coverage row that is " +
+			"complete, starts at or before the later of the window's start and the piece's and reaches the earlier of the " +
+			"window's end and the piece's, the rows name a launch, and every merge and commit belongs to a segment with a " +
+			"coverage row: otherwise, when a piece answers no segment, and when the store refuses a piece, every count is " +
+			"null beside " +
 			member("Delivered", "Reason") + ", never zero, and a covered window with no merge is 0. Until the store deploys " +
 			"that read and grants it to Dispatch's reader, the merges are unknown beside the store's refusal. A pull request " +
 			"counts once, at its merge time, however many segments link it. " + member("Delivered", "Repositories") +
 			" names the segments' repositories, for display only. Each merge has one " +
-			merge("Kind") + " by the verification framework's rule on its changed files: " + experimentMergeProof + " when it " +
-			"lowers the placeholder count of a proof file (a " + experimentProofFile + " at any depth outside " +
-			experimentProofExcluded + ") or adds one with none, once however many files; " + experimentMergeProofChange +
-			" when it touches a proof file otherwise; " + experimentMergeOther + " for a complete diff of no proof file; and " +
-			experimentMergeUnknown + " when the facts give it no single pull request and merge time, a proof file of it no " +
-			"count, or files that are not complete or do not fit together. " + merge("Number") + " is null when the facts " +
-			"name two pull requests for the merge. A count of a kind (" + member("Delivered", "Proofs") + ", " +
-			member("Delivered", "ProofChanges") + ", and each day's) is null while a merge it would hold is " +
-			experimentMergeUnknown + " or a commit whose pull request is not resolved touches a proof file, or may; " +
+			merge("Kind") + " by the verification framework's delivered-proof rule, version 5, on the proof declarations " +
+			"of its changed Lean and Rocq files: " + experimentMergeProof + " when it lowers the placeholder count of a " +
+			"proof declaration (of the kinds " + strings.Join(experimentProofKinds, ", ") + ") paired by full name across " +
+			"its files, or adds a proof " +
+			"declaration with no placeholders outside a move group. After that pairing, the deleted and added names that " +
+			"share their last part, where a dot inside «» does not split a name, form a move group, which adds a proof when " +
+			"its total placeholder count falls or it adds more names with no placeholders than it deletes. The counts are " +
+			"of sorry and admit in Lean and admit and Admitted in Rocq, outside comments and strings, and a merge counts " +
+			"once however many files it changes. " + experimentMergeProofChange + " when some changed file holds a proof " +
+			"declaration on either side and it adds no proof; " + experimentMergeOther + " when none does, and when its evidence is " +
+			experimentNoLeanOrRocqFile + " and it lists no file; and " + experimentMergeUnknown + " when the facts give it " +
+			"no single pull request and merge time, evidence other than " + experimentDeclarationsComplete + ", " +
+			experimentDeclarationsIncomplete + " or " + experimentNoLeanOrRocqFile + " (an earlier version's included), " +
+			"an incomplete file list, a file with no declarations, a proof declaration with no name, a file with no " +
+			"certain count, or a file whose status, paths or declaration counts do not agree. " + merge("ChangedPaths") +
+			" lists its files that hold a proof declaration or that the facts did not count whole, each as its path and " +
+			"a reason, and is null when there is none. The reason is null when the proof rule read the file, and otherwise " +
+			"says why the file's kind is unknown: the merge facts' reason for the file, or \"" + experimentNoFileReason +
+			"\" when they give none. The counts are evidence of a proof, not proof of a net rise in verified functions. " + merge("Number") +
+			" is null when the facts name two pull requests for the merge. A count of a kind (" + member("Delivered", "Proofs") +
+			", " + member("Delivered", "ProofChanges") + ", and each day's) is null while a merge it would hold is " +
+			experimentMergeUnknown + " or a commit whose pull request is not resolved may touch a proof declaration; " +
 			member("Delivered", "Reason") + " counts each such gap. " + member("Delivered", "Commits") + " lists each direct " +
-			"push of the window that touches a proof file, with its kind by the same rule, and counts in no total. " +
+			"push of the window that may touch a proof declaration, with its kind by the same rule, and counts in no total. " +
 			member("PerProof", "WorkMS") + " is " + member("Total", "Parts", "Work") + " and " + member("PerProof", "USD") + " is " +
 			member("Cost", "USD") + ", each divided by " + member("PerProof", "Proofs") + ", the window's delivered proofs, the " +
 			"work rounded down; each is null when its total or the count is unknown or the count is 0, and " +
@@ -144,9 +160,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"tools and cost. " + member("Sources") + " gives each source's " + source("ObservedAt") + ", the time of " +
 			"Dispatch's read of it (the record: when Dispatch began its MLflow read), its " +
 			source("Version") + ", the newest publication read (the sessions and the calls: the newest publication of the hour " +
-			"rows read; the merges: each segment's publication, joined by \", \"; the grades: the newest listing time of the " +
-			"window's grade read; the record: the time of the window's newest " +
-			"reading), and, " +
+			"rows read; the merges: the newest publication the answers of the merge facts name; the grades: the newest " +
+			"listing time of the window's grade read; the record: the time of the window's newest " +
+			"reading), its " + source("PublishedAt") + ", the instant of that publication, from which a page ages the source " +
+			"(the merges: the oldest run_at the answers name, so a page ages the merges by their oldest part; every other " +
+			"source: the same instant as its " +
+			source("Version") + "; null where the version is null), and, " +
 			"where it is behind or unknown, why, in " + source("Reason") + ". " +
 			member("Total", "Unmeasured") + " and each role's " +
 			role("Unmeasured") + " count the sessions whose work the store did not measure, a session with no hour row or with " +
