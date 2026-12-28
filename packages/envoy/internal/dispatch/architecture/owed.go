@@ -271,8 +271,8 @@ func (i *Importer) markStale(ctx context.Context) {
 			update architecture_sources
 			set read_owed_at = now(), read_marks = read_marks + 1
 			where enabled and read_owed_at is null
-			  and (answered_at is null or succeeded_at is null
-			       or answered_at < now() - make_interval(secs => $1::double precision))
+			  and (succeeded_at is null
+			       or succeeded_at < now() - make_interval(secs => $1::double precision))
 		`, staleAfter.Seconds())
 		marked = tag.RowsAffected()
 		return err
