@@ -78,7 +78,7 @@ func TestAWriterRecordSettlesThroughTheListenersSummaryLoop(t *testing.T) {
 	}}); err != nil {
 		t.Fatalf("the writer's check run: %v", err)
 	}
-	if _, err := writer.RecordSuite(ctx, contracts.CIObservation{
+	if _, err := writer.RecordHeadRuns(ctx, contracts.CIHead{Owner: owner, Repo: repo, Number: number, SHA: sha}, cistore.HeadListing{Suites: []contracts.CIObservation{{
 		Owner:      owner,
 		Repo:       repo,
 		Number:     number,
@@ -88,7 +88,9 @@ func TestAWriterRecordSettlesThroughTheListenersSummaryLoop(t *testing.T) {
 		Status:     "completed",
 		Conclusion: "success",
 		ObservedAt: "2026-09-07T03:01:05Z",
-	}); err != nil {
+
+		SuiteNoRuns: true,
+	}}}); err != nil {
 		t.Fatalf("the writer's check suite: %v", err)
 	}
 
@@ -290,7 +292,8 @@ func TestCarriesHeadSaysWhetherTheAskedRecordWaitsOnARunItDoesNotCarry(t *testin
 		want   bool
 	}{
 		{"an asked record no webhook marked", "60", func(running contracts.CIObservation) error {
-			_, err := writer.RecordRuns(ctx, []contracts.CIObservation{running})
+			_, err := writer.RecordHeadRuns(ctx, contracts.CIHead{Owner: running.Owner, Repo: running.Repo, Number: running.Number, SHA: running.SHA},
+				cistore.HeadListing{Runs: []contracts.CIObservation{running}})
 			return err
 		}, true},
 		{"an asked record a webhook marked", "61", func(running contracts.CIObservation) error {
@@ -485,13 +488,16 @@ func TestConcurrentCallersOfOneHeadEachReportTheirOwnChange(t *testing.T) {
 		ObservedAt: "2026-09-07T03:02:05Z",
 	}
 
+	recordSuite := func() (bool, error) {
+		return writer.RecordHeadRuns(ctx, contracts.CIHead{Owner: owner, Repo: repo, Number: number, SHA: sha}, cistore.HeadListing{Suites: []contracts.CIObservation{newSuite}})
+	}
 	callers := []func() (bool, error){
 		func() (bool, error) { return writer.RecordRuns(ctx, []contracts.CIObservation{newRun}) },
 		func() (bool, error) { return writer.RecordRuns(ctx, []contracts.CIObservation{newRun}) },
 		func() (bool, error) { return writer.RecordRuns(ctx, []contracts.CIObservation{held}) },
 		func() (bool, error) { return writer.RecordRuns(ctx, []contracts.CIObservation{held}) },
-		func() (bool, error) { return writer.RecordSuite(ctx, newSuite) },
-		func() (bool, error) { return writer.RecordSuite(ctx, newSuite) },
+		recordSuite,
+		recordSuite,
 	}
 	const wantChanged = 2
 
