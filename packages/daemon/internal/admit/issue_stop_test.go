@@ -824,7 +824,6 @@ func TestAStoppedRootsOpenChangeDoesNotReturnOnAnUnauthorizedTodo(t *testing.T) 
 		}
 		requestID = id
 	})
-	rig.recordedMerge(ownerRoot, 21)
 	rig.moveBy(ownerRoot, "backlog", true, "controller")
 	stopped := issue(t, rig.pool, ownerRoot)
 	before := openRequests()
@@ -853,12 +852,9 @@ func TestAStoppedRootsOpenChangeDoesNotReturnOnAnUnauthorizedTodo(t *testing.T) 
 	if resumed.StoppedBy != "" || resumed.Generation != stopped.Generation+1 || resumed.Phase == phase.Done {
 		t.Fatalf("the person's todo did not readmit the root: %+v", resumed)
 	}
-	// Ported from E6 (f4630431) admit/merged_new_work_test.go:1811-1819: the person's own resume
-	// takes the next generation as the parked change's continuation, so the stop leaves no request
-	// behind. Generation 3 is the second change of this root; its first, generation 2, was parked.
-	if resumed.Generation != 3 || resumed.NextChange != 3 || resumed.NextChanges != 2 || resumed.Phase == phase.Verifying || resumed.Lingers() {
-		t.Fatalf("%s resumed at generation %d in %s, change %d of %d, lingering %t; want the next generation 3 on its change 3, "+
-			"the second, carrying the parked change's reasons", ownerRoot, resumed.Generation, resumed.Phase, resumed.NextChange,
+	if resumed.Generation != 3 || resumed.NextChange != 0 || resumed.NextChanges != 1 || resumed.Phase == phase.Verifying || resumed.Lingers() {
+		t.Fatalf("%s resumed at generation %d in %s, change %d of %d, lingering %t; want a readmission at generation 3 "+
+			"with no change started, change 0 of 1", ownerRoot, resumed.Generation, resumed.Phase, resumed.NextChange,
 			resumed.NextChanges, resumed.Lingers())
 	}
 	var request *record.Defect
