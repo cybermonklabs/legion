@@ -24,7 +24,8 @@ var errIntentCopyWaits = intentRetryError{text: "the comment's mention intent is
 // targets are the targets of that event's own intents - the mentions this event carries, and no
 // other of the comment, so an edit that adds one decides on that one alone - and sessionID the
 // session the copy is bound for. It reads those mentions' attempts as they stand after the
-// intent(s) on this chain have settled:
+// intent(s) on this chain have settled, and leaves out each one that waits for the later release
+// (model.MentionLeftToLaterReleaseSQL), which can still fail:
 //   - if any attempt of one of them ended sent or queued naming sessionID, returns skip = true
 //     (the session already got the comment through the mention);
 //   - if one of them is still pending for sessionID - an attempt naming it, or an unpinned
@@ -59,6 +60,7 @@ func decidePostIntentCopy(
 			left join comment_mentions m on m.comment_id = d.comment_id and m.target = d.target
 			where d.comment_id = $1
 			  and d.target = any($3)
+			  and not `+model.MentionLeftToLaterReleaseSQL("d")+`
 			  and (`+model.MentionSessionSQL("d")+` = $2
 			       or (d.session_id is null and d.target like 'role:%'
 			           and d.state not in `+model.DeliveryTakenStatesSQL+`))
