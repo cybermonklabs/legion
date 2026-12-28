@@ -270,6 +270,8 @@ A line that cannot fit in a batch of at most 16,383 bytes goes to standard outpu
 When the batcher cannot start, the Job writes each line of `step-<n>.log` to standard output unchanged, as before batching, and prints one warning.
 When the pod is stopped, the Job sends SIGTERM to `go test`, and from then on writes each line to standard output as soon as it reads it, so a line that reaches `step-<n>.log` reaches standard output too unless the pod is killed in the same instant.
 The Job then waits until `go test` and every process that holds its output have ended, and exits on the signal.
+When the pod is stopped before the runner starts, the Job ends the bootstrap's processes at once and copies `bootstrap.log` to the bucket as it exits.
+The runner and each step start with SIGINT and SIGQUIT at their defaults, so a step can stop a child with SIGINT, as `lib/daemon-go-job-fixtures.py` stops a Bazel build that runs past its timeout.
 To read a pod's events back from the log store, unpack the batches in the JSON that `gcloud logging read --format=json` prints:
 
 ```sh

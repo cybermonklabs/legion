@@ -198,49 +198,73 @@ spec:
               exec > >(tee /scratch/out/bootstrap.log) 2>&1
               log_pid=$!
               trap 'exec 1>&3 2>&3; wait "$log_pid" || true; gcloud storage cp /scratch/out/bootstrap.log "$OUTPUT/bootstrap.log" >&3 || true' EXIT
-              runner=''
-              stop_job() { if [ -n "$runner" ]; then kill -TERM "$runner" 2>/dev/null || true; else exit "$1"; fi; }
+              # The kubelet signals PID 1 only, and bash runs a trap only once its foreground command has ended. So the
+              # bootstrap, and then the runner, runs as a background job that this shell waits for, and a stop signal
+              # interrupts the wait at once. set -m starts each job in a process group of its own and with SIGINT and
+              # SIGQUIT at their defaults, which a background job of a shell without job control would ignore. During
+              # the bootstrap, stop_job ends the bootstrap's process group and exits, so the EXIT trap copies
+              # bootstrap.log at once; once the runner has started, stop_job sends it SIGTERM, and the runner stops its
+              # step. A signal that comes before a job's PID is known only sets stopped, which the code after the start
+              # acts on.
+              job='' stage=bootstrap stopped=''
+              stop_job() {
+                stopped=$1
+                [ -n "$job" ] || return 0
+                if [ "$stage" = runner ]; then kill -TERM "$job" 2>/dev/null || true; return 0; fi
+                kill -TERM -- "-$job" 2>/dev/null || true
+                exit "$stopped"
+              }
+              # A wait that a trap interrupts returns while the job runs on; once the job has ended, bash keeps its
+              # status for the last wait.
+              wait_job() { while kill -0 "$job" 2>/dev/null; do wait "$job" || true; done; wait "$job"; }
               trap 'stop_job 143' TERM
               trap 'stop_job 130' INT
               trap 'stop_job 129' HUP
-              gcloud storage cp "$INPUT/tools.tar#$TOOLS_GENERATION" /scratch/tools.tar
-              echo "$TOOLS_SHA256  /scratch/tools.tar" | sha256sum --check
-              tar -xf /scratch/tools.tar -C /scratch/tools
-              read_cache() {
-                local status=0
-                bash /scratch/tools/daemon-go-job-shared.sh "$@" refresh || status=$?
-                if [ "$status" = 75 ]; then
-                  printf '%s %s\n' "$JOB_NAME" "$POD_NAME" > /scratch/shared-cache-miss
-                  gcloud storage cp --if-generation-match=0 /scratch/shared-cache-miss "$OUTPUT/shared-cache-miss-$POD_NAME" || true
+              set -m
+              {
+                gcloud storage cp "$INPUT/tools.tar#$TOOLS_GENERATION" /scratch/tools.tar
+                echo "$TOOLS_SHA256  /scratch/tools.tar" | sha256sum --check
+                tar -xf /scratch/tools.tar -C /scratch/tools
+                read_cache() {
+                  local status=0
+                  bash /scratch/tools/daemon-go-job-shared.sh "$@" refresh || status=$?
+                  if [ "$status" = 75 ]; then
+                    printf '%s %s\n' "$JOB_NAME" "$POD_NAME" > /scratch/shared-cache-miss
+                    gcloud storage cp --if-generation-match=0 /scratch/shared-cache-miss "$OUTPUT/shared-cache-miss-$POD_NAME" || true
+                  fi
+                  return "$status"
+                }
+                read_cache "$SNAPSHOT" "$SNAPSHOT_GENERATION" "$SNAPSHOT_SHA256" /scratch/snapshot.pack
+                gcloud storage cp "$INPUT/legion.pack#$SOURCE_GENERATION" /scratch/legion.pack
+                echo "$SOURCE_SHA256  /scratch/legion.pack" | sha256sum --check
+                bash /scratch/tools/daemon-go-job-checkout.sh /scratch/src "$REF" "$MAIN" /scratch/snapshot.pack /scratch/legion.pack
+                rm -f /scratch/snapshot.pack /scratch/legion.pack
+                read_cache "$MODULES" "$MODULES_GENERATION" "$MODULES_SHA256" /scratch/gomodcache.tar
+                mkdir -p "$GOMODCACHE/cache"
+                tar --no-same-owner -xf /scratch/gomodcache.tar -C "$GOMODCACHE/cache"
+                rm -f /scratch/gomodcache.tar
+                cd /scratch/src
+                if [ "$PATCH_GENERATION" != none ]; then
+                  gcloud storage cp "$INPUT/change.patch#$PATCH_GENERATION" /scratch/change.patch
+                  echo "$PATCH_SHA256  /scratch/change.patch" | sha256sum --check
+                  git apply --index /scratch/change.patch
                 fi
-                return "$status"
-              }
-              read_cache "$SNAPSHOT" "$SNAPSHOT_GENERATION" "$SNAPSHOT_SHA256" /scratch/snapshot.pack
-              gcloud storage cp "$INPUT/legion.pack#$SOURCE_GENERATION" /scratch/legion.pack
-              echo "$SOURCE_SHA256  /scratch/legion.pack" | sha256sum --check
-              bash /scratch/tools/daemon-go-job-checkout.sh /scratch/src "$REF" "$MAIN" /scratch/snapshot.pack /scratch/legion.pack
-              rm -f /scratch/snapshot.pack /scratch/legion.pack
-              read_cache "$MODULES" "$MODULES_GENERATION" "$MODULES_SHA256" /scratch/gomodcache.tar
-              mkdir -p "$GOMODCACHE/cache"
-              tar --no-same-owner -xf /scratch/gomodcache.tar -C "$GOMODCACHE/cache"
-              rm -f /scratch/gomodcache.tar
+                gcloud storage cp "$INPUT/config.json#$CONFIG_GENERATION" /scratch/run.json
+                echo "$CONFIG_SHA256  /scratch/run.json" | sha256sum --check
+                go build -o /scratch/bin/daemon-go-job-auth /scratch/tools/daemon-go-job-auth.go
+              } &
+              job=$!
+              set +m
+              [ -z "$stopped" ] || stop_job "$stopped"
+              wait_job
               cd /scratch/src
-              if [ "$PATCH_GENERATION" != none ]; then
-                gcloud storage cp "$INPUT/change.patch#$PATCH_GENERATION" /scratch/change.patch
-                echo "$PATCH_SHA256  /scratch/change.patch" | sha256sum --check
-                git apply --index /scratch/change.patch
-              fi
-              gcloud storage cp "$INPUT/config.json#$CONFIG_GENERATION" /scratch/run.json
-              echo "$CONFIG_SHA256  /scratch/run.json" | sha256sum --check
-              go build -o /scratch/bin/daemon-go-job-auth /scratch/tools/daemon-go-job-auth.go
+              stage=runner job=''
+              set -m
               PATH="/scratch/bin:$PATH" bash /scratch/tools/daemon-go-job-run.sh /scratch/run.json /scratch/out "$OUTPUT" &
-              runner=$!
-              # The kubelet signals PID 1 only, and bash acts on a signal only once its foreground command ends, so
-              # the runner runs in the background and the traps above pass SIGTERM, SIGINT and SIGHUP on to it;
-              # before it starts, they end the Job. A wait that a trap interrupts returns while the runner runs on;
-              # once the runner has ended, bash keeps its status for the last wait.
-              while kill -0 "$runner" 2>/dev/null; do wait "$runner" || true; done
-              wait "$runner"
+              job=$!
+              set +m
+              [ -z "$stopped" ] || stop_job "$stopped"
+              wait_job
           resources:
             requests:
               cpu: ${CPU}
