@@ -131,6 +131,76 @@ func TestAnIssueClosesWhenTheChecksOfItsGoalPass(t *testing.T) {
 	})
 }
 
+func TestAutomaticCloseUsesApplicableHeadsWhenTheScopedPullMergesLast(t *testing.T) {
+	t.Parallel()
+	const whole, part = "c-whole", "c-part"
+	for _, missing := range []string{whole, part} {
+		t.Run("without_"+missing, func(t *testing.T) {
+			t.Parallel()
+			verification := strings.Replace(doneByChecksBeforeOnly, doneByChecksBeforeCheck, whole, 1) + "\n" +
+				":::check{#" + part + ` surface="cli" when="before_merge" branches="legion/ACME-1" run="go test ./internal/widgets/"}` +
+				"\nThe part passes its tests at the part's pull request head.\n:::\n"
+			r := newDoneByChecksRigWith(t, doneByChecksOptions{issues: []doneByChecksIssueSpec{
+				{title: doneByChecksTitle, verification: verification, number: doneByChecksPull, head: stepRecordsHead},
+			}})
+			r.readAfterDispatchMerge = true
+			key := r.key
+			r.walkToReview(stepRecordsHead)
+			partPass := r.recordCheck(part, "pass", stepRecordsHead)
+			r.walkReviewToMerging(doneByChecksPull, stepRecordsHead)
+			r.standIn.open(doneByChecksSecondPull, "repair/"+key, doneByChecksSecondHead)
+			r.publishPull(doneByChecksSecondPull, "opened")
+			r.standIn.merge(doneByChecksSecondPull, doneByChecksSecondMerge)
+			r.publishPull(doneByChecksSecondPull, "closed")
+			r.awaitDispatchMerge(doneByChecksSecondPull, doneByChecksSecondMerge)
+			if missing != whole {
+				r.awaitResultFact(r.recordCheck(whole, "pass", doneByChecksSecondHead))
+			}
+			merged, status, body := r.mergeAndCompleteAfter(doneByChecksPull, doneByChecksMergeCommit, func() {
+				if missing == part {
+					r.person(http.MethodPost, "/api/v1/results/"+partPass+"/retract",
+						map[string]string{"reason": "The part result was withdrawn before closure."}, http.StatusCreated, nil)
+				}
+			})
+			if status != http.StatusOK {
+				t.Fatalf("the part merger completion = %d %s, want 200", status, body)
+			}
+			read := r.awaitCloseRead(key, "the newer scoped merge", merged, func(read doneByChecksRead) error {
+				wholeCheck, present := read.check(whole)
+				if !present || len(wholeCheck.PassStands.Subjects) != 1 ||
+					wholeCheck.PassStands.Subjects[0].Basis.Commit != doneByChecksSecondHead ||
+					!slices.ContainsFunc(wholeCheck.ComparedWith, func(b dispatch.CheckBasis) bool { return b.Commit == stepRecordsHead }) {
+					return fmt.Errorf("whole check must list the newer scoped merge but decide on the earlier whole merge: %+v", wholeCheck)
+				}
+				return nil
+			})
+			if read.answer.AtMergeHead != nil {
+				t.Error("the daemon requested a named-commit supplement at the excluded scoped merge")
+			}
+			r.awaitIssue(key, "one applicable pass is missing", func(issue api.Issue) error {
+				if issue.Phase != phase.Verifying || issue.CloseWait == nil || len(issue.CloseWait.Checks) != 1 ||
+					issue.CloseWait.Checks[0].ID != missing {
+					return fmt.Errorf("only the withheld %s should hold automatic close", missing)
+				}
+				return nil
+			})
+			if state, err := r.dispatchStatus(key); err != nil || state == "done" {
+				t.Fatalf("Dispatch while one check is missing: %q, %v", state, err)
+			}
+			head := stepRecordsHead
+			if missing == whole {
+				head = doneByChecksSecondHead
+			}
+			r.awaitResultFact(r.recordCheck(missing, "pass", head))
+			r.awaitIssue(key, "both applicable passes", inPhase(phase.Done))
+			testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "Dispatch's automatic close after both checks passed", func() bool {
+				state, err := r.dispatchStatus(key)
+				return err == nil && state == "done"
+			})
+		})
+	}
+}
+
 type laterBasisCase struct {
 	before         bool
 	missingPrimary bool

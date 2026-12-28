@@ -8,6 +8,7 @@
       ],
       "compared_with": [
         {
+          "applicability": "applicable",
           "commit": "0123456789abcdef0123456789abcdef01234567",
           "kind": "pull_request",
           "merged": true,
@@ -25,6 +26,7 @@
           {
             "answer": "yes",
             "basis": {
+              "applicability": "applicable",
               "commit": "0123456789abcdef0123456789abcdef01234567",
               "kind": "pull_request",
               "merged": true,
@@ -57,6 +59,7 @@
           "commit_stands": {
             "answer": "at_basis",
             "basis": {
+              "applicability": "applicable",
               "commit": "0123456789abcdef0123456789abcdef01234567",
               "kind": "pull_request",
               "merged": true,

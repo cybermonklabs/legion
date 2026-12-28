@@ -137,7 +137,14 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 				return nil, err
 			}
 			attributes := docs.CheckAttributesOfBlock(checks[index])
-			proved = append(proved, provedCI{check: &checks[index], name: attributes.CICheck, repo: attributes.CIRepo, scope: ciRepoScopeOf(attributes.CIRepo)})
+			scope := ciRepoScopeOf(attributes.CIRepo)
+			if reader.atRepo != "" {
+				if scope != "" && scope != reader.atRepo {
+					continue
+				}
+				scope = reader.atRepo
+			}
+			proved = append(proved, provedCI{check: &checks[index], name: attributes.CICheck, repo: attributes.CIRepo, scope: scope})
 		}
 	}
 	if len(proved) == 0 {

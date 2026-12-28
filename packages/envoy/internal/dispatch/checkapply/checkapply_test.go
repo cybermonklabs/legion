@@ -33,6 +33,28 @@ func TestChecksForPRAppliesANamingCheckToItsBranchesAndTheOthersToTheRest(t *tes
 	requireChecksForPR(t, ordered, "acme/one", "other", []string{"third", "fourth"})
 }
 
+func TestChecksForPRKeepsApplicabilityWithinRepository(t *testing.T) {
+	t.Parallel()
+	doc := DocOf([]Check{
+		{ID: "whole", When: "before_merge", CIRepo: "acme/one"},
+		{ID: "part", When: "before_merge", Branches: []string{"acme/one:part"}},
+		{ID: "later", When: "after_merge", Branches: []string{"later"}},
+	})
+	for _, row := range []struct {
+		name, repo, branch string
+		applicable         []string
+	}{
+		{"named part", "acme/one", "part", []string{"part"}},
+		{"unnamed delivery", "acme/one", "main", []string{"whole"}},
+		{"named only by after_merge", "acme/one", "later", nil},
+		{"no applicable check", "acme/two", "part", nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			requireChecksForPR(t, doc, row.repo, row.branch, row.applicable)
+		})
+	}
+}
+
 func TestChecksForPRMatchesAQualifiedBranchInItsRepositoryAlone(t *testing.T) {
 	t.Parallel()
 	doc := DocOf([]Check{
@@ -64,6 +86,7 @@ func TestChecksForPRKeepsACheckToItsCIRepository(t *testing.T) {
 	})
 	requireChecksForPR(t, qualified, "acme/one", "feature", []string{"part"})
 	requireChecksForPR(t, qualified, "acme/one", "plain", []string{"part"})
+	requireChecksForPR(t, qualified, "ACME/ONE", "plain", []string{"part"})
 	requireChecksForPR(t, qualified, "acme/one", "other", []string{"whole"})
 	requireChecksForPR(t, qualified, "acme/two", "feature", []string{"whole"})
 	requireChecksForPR(t, qualified, "acme/two", "plain", []string{"whole"})
@@ -96,6 +119,13 @@ func TestChecksForPRAppliesACheckWhoseCIRepoIsNoRepositoryToEveryPullRequest(t *
 	requireChecksForPR(t, invalidWithBranches, "acme/gadgets", "part", []string{"invalid"})
 	requireChecksForPR(t, invalidWithBranches, "acme/gadgets", "other", []string{"invalid", "whole"})
 	requireChecksForPR(t, invalidWithBranches, "acme/widgets", "part", []string{"invalid"})
+
+	invalidQualified := DocOf([]Check{
+		{ID: "invalid", When: "before_merge", CIRepo: "acme/..", Branches: []string{"acme/widgets:part"}},
+		{ID: "whole", When: "before_merge"},
+	})
+	requireChecksForPR(t, invalidQualified, "acme/widgets", "part", []string{"invalid"})
+	requireChecksForPR(t, invalidQualified, "acme/gadgets", "part", []string{"invalid", "whole"})
 }
 
 func TestRepoScope(t *testing.T) {

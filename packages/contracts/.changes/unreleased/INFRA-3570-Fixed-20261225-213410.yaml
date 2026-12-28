@@ -1,0 +1,5 @@
+kind: Fixed
+body: The Dispatch results tool help distinguishes the pull request heads it lists from those required for a check to pass.
+time: 2026-12-25T21:34:10.129303135Z
+custom:
+    Issue: INFRA-3570

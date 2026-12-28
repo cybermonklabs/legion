@@ -1,0 +1,5 @@
+kind: Fixed
+body: Scoped deliveries no longer count toward unscoped checks on earlier daemons. Both versions of the results read can show excluded heads on request and accept an optional repository with a commit.
+time: 2026-12-25T21:34:09.798793171Z
+custom:
+    Issue: INFRA-3570

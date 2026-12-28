@@ -6,7 +6,8 @@
       "compared_with": [
         {
           "commit": "1111111111111111111111111111111111111111",
-          "kind": "named"
+          "kind": "named",
+          "repo": "acme/widgets"
         }
       ],
       "issue_key": "ACME-1",

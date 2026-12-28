@@ -171,6 +171,19 @@ func TestEachRepositoryAtOneCommitDerivesItsOwnCIResult(t *testing.T) {
 	if len(read.PassStands.Subjects) != 2 || !seen["acme/widgets"] || !seen["acme/infra"] {
 		t.Fatalf("c1's subjects are %+v, want the head of #70 of acme/widgets and of #9 of acme/infra", read.PassStands.Subjects)
 	}
+
+	for _, tc := range []struct{ repo, state, result string }{
+		{"acme/widgets", "pass", "ci-run:61"},
+		{"acme/infra", "fail", "ci-run:62"},
+	} {
+		named := rig.readAt(t, ciRepositoryShared+"&at_repo="+tc.repo)
+		if len(named.ComparedWith) != 1 || named.ComparedWith[0].Repo != tc.repo ||
+			len(named.Results) != 1 || named.Results[0].ID != tc.result {
+			t.Fatalf("the named read at %s included results from another repository: %+v", tc.repo, named)
+		}
+		ciReadWants(t, "the repository-qualified named read", named.CI,
+			map[string]any{"state": tc.state, "repo": tc.repo, "commit": ciRepositoryShared, "result": tc.result})
+	}
 }
 
 func TestEachHeadAtOneCommitNamesTheResultItsOwnRunDerived(t *testing.T) {

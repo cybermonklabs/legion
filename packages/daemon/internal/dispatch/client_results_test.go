@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -33,6 +34,7 @@ func resultsFixture(t *testing.T, name string) []byte {
 func TestIssueResultsReadsEachCheckState(t *testing.T) {
 	const (
 		document    = "00000000-0000-4000-8000-000000000001"
+		widgets     = "acme/widgets"
 		first       = "00000000-0000-4000-8000-000000000002"
 		second      = "00000000-0000-4000-8000-000000000003"
 		merge       = "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0"
@@ -50,17 +52,18 @@ func TestIssueResultsReadsEachCheckState(t *testing.T) {
 	linkedBranches := []CheckBasis{{Kind: CheckBasisBranch, Branch: "main"}, {Kind: CheckBasisBranch, Repo: "acme/tools", Branch: "main", MergeCommit: linkedMerge}}
 	pullRequest := func(number int) *int { return &number }
 	heads := []CheckBasis{
-		{Kind: CheckBasisPullRequest, Commit: openHead, PullRequest: pullRequest(102)},
-		{Kind: CheckBasisPullRequest, Commit: mergedHead, PullRequest: pullRequest(101), Merged: true},
+		{Kind: CheckBasisPullRequest, Commit: openHead, PullRequest: pullRequest(102), Applicability: CheckBasisApplicable},
+		{Kind: CheckBasisPullRequest, Commit: mergedHead, PullRequest: pullRequest(101), Merged: true, Applicability: CheckBasisApplicable},
 	}
 	openSubjectNoResult := []PassStandsSubject{{Basis: heads[0], Answer: PassStandsNo, Reason: PassStandsReasonNoResult}}
-	atMergedHead := []CheckBasis{{Kind: CheckBasisNamed, Commit: mergedHead}}
-	partMerged := CheckBasis{Kind: CheckBasisPullRequest, Commit: partHead, PullRequest: pullRequest(1), Merged: true}
+	atMergedHead := []CheckBasis{{Kind: CheckBasisNamed, Repo: widgets, Commit: mergedHead}}
+	partMerged := CheckBasis{Kind: CheckBasisPullRequest, Commit: partHead, PullRequest: pullRequest(1), Merged: true, Applicability: CheckBasisApplicable}
 	deployed := time.Date(2026, 1, 1, 0, 0, 1, 0, time.UTC)
 	cases := []struct {
-		fixture string
-		at      string
-		checks  []CheckBlock
+		fixture      string
+		at           string
+		expectedRepo string
+		checks       []CheckBlock
 	}{
 		{fixture: "code-pass", checks: []CheckBlock{{BlockID: "k5", When: CheckAfterMerge, ComparedWith: mainAtMerge,
 			PassStands: PassStands{Answer: PassStandsYes, Results: []string{first}, Commit: c1}}}},
@@ -100,7 +103,7 @@ func TestIssueResultsReadsEachCheckState(t *testing.T) {
 			PassStands: PassStands{Answer: PassStandsNo, Reason: PassStandsReasonFail, Results: []string{first}, Commit: mergedHead}}}},
 		{fixture: "before-merge-no-result-at-first-head", at: mergedHead, checks: []CheckBlock{{BlockID: "k1", When: CheckBeforeMerge, ComparedWith: atMergedHead,
 			PassStands: PassStands{Answer: PassStandsNo, Reason: PassStandsReasonNoResult}}}},
-		{fixture: "before-merge-part-merged-first", checks: []CheckBlock{{BlockID: "part", When: CheckBeforeMerge, Branches: []string{"legion/ACME-1-p1"},
+		{fixture: "before-merge-part-merged-first", expectedRepo: "example-org/example-repo", checks: []CheckBlock{{BlockID: "part", When: CheckBeforeMerge, Branches: []string{"legion/ACME-1-p1"},
 			ComparedWith: []CheckBasis{partMerged}, PassStands: PassStands{Answer: PassStandsYes,
 				Subjects: []PassStandsSubject{{Basis: partMerged, Answer: PassStandsYes, Results: []string{first}}}}}}},
 		{fixture: "live-no-deploy", checks: []CheckBlock{{BlockID: "live", When: CheckAfterMerge, Subject: CheckSubjectProduction, Program: "renderer", ComparedWith: mainAtMerge,
@@ -112,11 +115,14 @@ func TestIssueResultsReadsEachCheckState(t *testing.T) {
 		{fixture: "live-deploy-not-merged", checks: []CheckBlock{{BlockID: "live", When: CheckAfterMerge, Subject: CheckSubjectProduction, Program: "renderer", ComparedWith: mainAtMerge,
 			PassStands: PassStands{Answer: PassStandsUnknown, Reason: PassStandsReasonDeployNotMerged, Deploy: &CheckDeploy{Program: "renderer", Commit: c0, DeployedAt: deployed}}}}},
 	}
-	read := func(t *testing.T, body []byte, key, at string) (IssueResults, string, error) {
+	read := func(t *testing.T, body []byte, key, at, repo string) (IssueResults, string, error) {
 		t.Helper()
 		var asked []string
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			assertBearer(t, r)
+			if got := r.Header.Values("Dispatch-Check-Applicability"); !slices.Equal(got, []string{"1"}) {
+				t.Errorf("applicability request header = %v, want one value of 1", got)
+			}
 			asked = append(asked, r.Method+" "+r.URL.RequestURI())
 			_, _ = w.Write(body)
 		}))
@@ -127,7 +133,7 @@ func TestIssueResultsReadsEachCheckState(t *testing.T) {
 		if at == "" {
 			decoded, err = client.IssueResults(context.Background(), key)
 		} else {
-			decoded, err = client.IssueResultsAt(context.Background(), key, at)
+			decoded, err = client.IssueResultsAt(context.Background(), key, at, repo)
 		}
 		if len(asked) != 1 {
 			t.Fatalf("the read sent %q, want one request", asked)
@@ -136,20 +142,26 @@ func TestIssueResultsReadsEachCheckState(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.fixture, func(t *testing.T) {
-			got, asked, err := read(t, resultsFixture(t, tc.fixture), "ACME-1", tc.at)
+			repo, request := "", "GET /api/v1/issues/ACME-1/results"
+			if tc.at != "" {
+				repo = widgets
+				request += "?at=" + tc.at + "&at_repo=acme%2Fwidgets"
+			}
+			got, asked, err := read(t, resultsFixture(t, tc.fixture), "ACME-1", tc.at, repo)
 			if err != nil {
 				t.Fatalf("read the results at %q: %v", tc.at, err)
-			}
-			request := "GET /api/v1/issues/ACME-1/results"
-			if tc.at != "" {
-				request += "?at=" + tc.at
 			}
 			if asked != request {
 				t.Fatalf("asked %q, want %q", asked, request)
 			}
 			checks := slices.Clone(tc.checks)
+			expectedRepo := tc.expectedRepo
+			if expectedRepo == "" {
+				expectedRepo = widgets
+			}
 			for index := range checks {
 				checks[index].ArtifactID = document
+				checks[index].Repo = expectedRepo
 			}
 			if want := (IssueResults{Issue: "ACME-1", VerificationArtifactID: document, Checks: checks}); !reflect.DeepEqual(got, want) {
 				t.Fatalf("the read decoded %+v, want %+v", got, want)
@@ -178,7 +190,7 @@ func TestIssueResultsReadsEachCheckState(t *testing.T) {
 	t.Run("an answer for another issue", func(t *testing.T) {
 		body := resultsFixture(t, "code-pass")
 		for _, at := range []string{"", c1} {
-			got, _, err := read(t, body, "ACME-2", at)
+			got, _, err := read(t, body, "ACME-2", at, "")
 			if want := `read the results of ACME-2: Dispatch answered the results of "ACME-1"`; err == nil || err.Error() != want {
 				t.Fatalf("a read of ACME-2 at %q answered ACME-1's results: error %v, want %q", at, err, want)
 			}
@@ -187,6 +199,51 @@ func TestIssueResultsReadsEachCheckState(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestIssueResultsAtScopesTheHTTPReadToItsRepository(t *testing.T) {
+	t.Parallel()
+	const head = "1111111111111111111111111111111111111111"
+	const one, two = "acme/widgets", "acme/tools"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assertBearer(t, r)
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/issues/ACME-1/results" || r.URL.Query().Get("at") != head {
+			t.Errorf("the real client sent a different result request: %s %s", r.Method, r.URL.RequestURI())
+		}
+		repo := r.URL.Query().Get("at_repo")
+		results := IssueResults{Issue: "ACME-1"}
+		add := func(repo, answer string) {
+			results.Checks = append(results.Checks, CheckBlock{BlockID: "unit", When: CheckBeforeMerge,
+				ComparedWith: []CheckBasis{{Kind: CheckBasisNamed, Repo: repo, Commit: head}},
+				PassStands:   PassStands{Answer: answer}})
+		}
+		switch repo {
+		case one:
+			add(one, PassStandsYes)
+		case two:
+			add(two, PassStandsNo)
+		default:
+			add(one, PassStandsYes)
+			add(two, PassStandsNo)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(results); err != nil {
+			t.Errorf("encode repository result: %v", err)
+		}
+	}))
+	defer server.Close()
+	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
+	for _, tc := range []struct{ repo, answer string }{{one, PassStandsYes}, {two, PassStandsNo}} {
+		got, err := client.IssueResultsAt(t.Context(), "ACME-1", head, tc.repo)
+		if err != nil || len(got.Checks) != 1 {
+			t.Fatalf("the HTTP result for %s was not scoped: checks=%+v, error=%v", tc.repo, got.Checks, err)
+		}
+		check := got.Checks[0]
+		if len(check.ComparedWith) != 1 || check.ComparedWith[0].Repo != tc.repo || check.ComparedWith[0].Commit != head ||
+			check.PassStands.Answer != tc.answer {
+			t.Fatalf("shared SHA results from another repository answered %s: %+v", tc.repo, check)
+		}
+	}
 }
 
 func TestIssueChildrenReadsTheChildrenAndFallsBackOnADispatchWithoutTheRead(t *testing.T) {

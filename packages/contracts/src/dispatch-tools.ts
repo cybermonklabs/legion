@@ -2617,8 +2617,9 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
       "When a pull request is open, merged heads can appear in the report but do not decide the verdict. " +
       "Dispatch counts the same repository and commit as one head, even when several pull requests share it. " +
       "The check's branches select its pull requests. A check without branches covers branches no check names in scope. " +
+      "For a check without branches, the results also list scoped deliveries without counting them in standing or close. " +
       "A check with ci_repo uses only that repository. " +
-      "A pass and a fail at the same deciding commit remain unknown until one stops counting. " +
+      "An eligible pass and fail at the same deciding commit remain unknown until one stops counting. " +
       "Retract the wrong result rather than adding another pass. A failed read that could change the verdict leaves it unknown. " +
       "After a push changes the head, record an ordinary check again there if its pass no longer stands. " +
       "\n\nAn after_merge result counts only on the repository's default branch. Its commit must contain the newest merge of the work into that branch. " +

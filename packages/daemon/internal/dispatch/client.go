@@ -273,23 +273,29 @@ var childrenReads = [...]issueRead{
 }
 
 func (c *HTTPClient) IssueResults(ctx context.Context, key string) (IssueResults, error) {
-	return c.issueResults(ctx, key, "")
+	return c.issueResults(ctx, key, "", "")
 }
 
-func (c *HTTPClient) IssueResultsAt(ctx context.Context, key, commit string) (IssueResults, error) {
+func (c *HTTPClient) IssueResultsAt(ctx context.Context, key, commit, repo string) (IssueResults, error) {
 	if commit == "" {
 		return IssueResults{}, fmt.Errorf("read the results of %s at a commit: no commit is named", key)
 	}
-	return c.issueResults(ctx, key, commit)
+	return c.issueResults(ctx, key, commit, repo)
 }
 
-func (c *HTTPClient) issueResults(ctx context.Context, key, commit string) (IssueResults, error) {
+func (c *HTTPClient) issueResults(ctx context.Context, key, commit, repo string) (IssueResults, error) {
 	path := "/api/v1/issues/" + url.PathEscape(key) + "/results"
 	if commit != "" {
-		path += "?" + url.Values{"at": {commit}}.Encode()
+		query := url.Values{"at": {commit}}
+		if repo != "" {
+			query.Set("at_repo", repo)
+		}
+		path += "?" + query.Encode()
 	}
 	var response IssueResults
-	if err := c.request(ctx, http.MethodGet, path, nil, &response); err != nil {
+	if err := c.requestThrough(ctx, c.httpClient, http.MethodGet, path, "", nil, &response, func(headers http.Header) {
+		headers.Set("Dispatch-Check-Applicability", "1")
+	}); err != nil {
 		return IssueResults{}, err
 	}
 	if response.Issue != key {
@@ -1167,8 +1173,8 @@ func (c *HTTPClient) requestKeyed(ctx context.Context, method, path, key string,
 	return c.requestThrough(ctx, c.httpClient, method, path, key, body, into)
 }
 
-func (c *HTTPClient) requestThrough(ctx context.Context, client *http.Client, method, path, key string, body, into any) error {
-	payload, err := c.callThrough(ctx, client, method, path, key, body, into != nil)
+func (c *HTTPClient) requestThrough(ctx context.Context, client *http.Client, method, path, key string, body, into any, setHeaders ...func(http.Header)) error {
+	payload, err := c.callThrough(ctx, client, method, path, key, body, into != nil, setHeaders...)
 	if err != nil {
 		return err
 	}
@@ -1193,7 +1199,7 @@ func (c *HTTPClient) callKeyed(ctx context.Context, method, path, key string, bo
 	return c.callThrough(ctx, c.httpClient, method, path, key, body, decoded)
 }
 
-func (c *HTTPClient) callThrough(ctx context.Context, client *http.Client, method, path, key string, body any, decoded bool) (_ []byte, err error) {
+func (c *HTTPClient) callThrough(ctx context.Context, client *http.Client, method, path, key string, body any, decoded bool, setHeaders ...func(http.Header)) (_ []byte, err error) {
 	withTimeout := context.WithTimeout
 	if c.requestClock != nil {
 		if clk := c.requestClock(method, path); clk != nil {
@@ -1242,6 +1248,9 @@ func (c *HTTPClient) callThrough(ctx context.Context, client *http.Client, metho
 	}
 	if key != "" {
 		request.Header.Set(IdempotencyKeyHeader, key)
+	}
+	for _, set := range setHeaders {
+		set(request.Header)
 	}
 
 	response, err := client.Do(request)

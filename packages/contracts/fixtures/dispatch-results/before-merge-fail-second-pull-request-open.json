@@ -5,6 +5,7 @@
       "block_id": "k1",
       "compared_with": [
         {
+          "applicability": "applicable",
           "commit": "2222222222222222222222222222222222222222",
           "kind": "pull_request",
           "learned_at": {
@@ -14,6 +15,7 @@
           "pull_request": 102
         },
         {
+          "applicability": "applicable",
           "commit": "1111111111111111111111111111111111111111",
           "kind": "pull_request",
           "learned_at": {
@@ -32,6 +34,7 @@
           {
             "answer": "no",
             "basis": {
+              "applicability": "applicable",
               "commit": "2222222222222222222222222222222222222222",
               "kind": "pull_request",
               "learned_at": {
@@ -62,6 +65,7 @@
           "commit_stands": {
             "answer": "at_basis",
             "basis": {
+              "applicability": "applicable",
               "commit": "1111111111111111111111111111111111111111",
               "kind": "pull_request",
               "learned_at": {
