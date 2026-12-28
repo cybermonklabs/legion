@@ -368,10 +368,9 @@ func TestLeanReadsEachLiteralAsTheToolchainDoes(t *testing.T) {
 		{"a numeral with no digit after its e", `(1e, sorry)`, uncertain},
 		{"a numeral with no digit after its sign", `(1e+, sorry)`, uncertain},
 		{"a numeral with a name after its dot", `(1.sorry, sorry)`, uncertain},
-		{"an instance's field that a number starts", `({ 1.arr := sorry }, { 1.admit := sorry }, { a with 1.arr := sorry })`, 3},
+		{"an instance's field that a number starts", `({ 1.arr := sorry }, { 1.admit := sorry }, { a with 1.arr := sorry })`, uncertain},
 		{"an instance's field that reads as a numeral with an exponent", `{ 1.elems := sorry }`, uncertain},
 		{"a numeral with an escaped name after its dot", `(1.«a», sorry)`, uncertain},
-		{"an anchor that starts with a digit", "by grind => cases #8ef0 <;> skip\nexample := sorry", 1},
 		{"a name literal before a string", "(n `r\"\\\" sorry \", sorry)", 1},
 		{"name literals", "(`sorry, `a.sorry, `«a b».c, ``a.sorry, sorry)", 1},
 		{"an interpolated string with escapes", `s!"\{sorry} {sorry} \x41"`, 1},
@@ -1175,6 +1174,25 @@ func TestGitFactsReadsALetterBeforeAStringAsAName(t *testing.T) {
 	}
 }
 
+func TestLeanGivesNoCountForARefusedNumeralAfterAHash(t *testing.T) {
+	t.Parallel()
+	for _, place := range []string{
+		"def a := #%s\n", "def a := #%s := sorry\n", "def a := x#%s\n", "def a := (#%s, sorry)\n", "def a := s!\"{#%s}\"\n",
+		"def a : True := by grind [#%s]\n", "def a : True := by grind only [b, #%s, sorry]\n", "def a : True := by grind => cases #%s <;> skip\n",
+	} {
+		for numeral, certain := range map[string]bool{
+			"0x": false, "0X_": false, "0x1_": false, "0b": false, "0B2": false, "0o": false, "0O8": false, "1_": false,
+			"1e": false, "1E+": false, "1.5e": false, "1.sorry": false, "1.«a»": false, "1.e": false, "8ef0": false, "0bf0": false,
+			"32": true, "0x1F": true, "0b1": true, "0o7": true, "1e5": true,
+		} {
+			text := fmt.Sprintf(place, numeral)
+			if got, is := leanPlaceholders([]byte(text)); is != certain {
+				t.Errorf("placeholders of %q = %d, certain %v; want certain %v", text, got, is, certain)
+			}
+		}
+	}
+}
+
 func TestGitFactsRecordsNoFallingCountFromTextThatLeanReadsOtherwise(t *testing.T) {
 	t.Parallel()
 	const mixed = "import Lean\nmacro \"◆a\" : term => `(0)\nmacro \"n \" x:term:max y:term:max : term => `(($x : Nat) + $y)\n"
@@ -1201,6 +1219,12 @@ func TestGitFactsRecordsNoFallingCountFromTextThatLeanReadsOtherwise(t *testing.
 		{"a doc comment left open", "", "def a : Nat := 1\n/-- sorry\n", nil},
 		{"a module comment left open", "", "def a : Nat := 1\n/-! sorry\n", nil},
 		{"a tab", "", "def a : Nat :=\t1\n", nil},
+		{"a numeral after a hash", "", "def a : BitVec 8 := 5#8\n", countOf(0)},
+		{"a hexadecimal numeral with no digit after a hash", "", "def a := #0x\n", nil},
+		{"a numeral with a name after its dot after a hash", "", "def a := #1.sorry\n", nil},
+		{"a hexadecimal numeral with no digit in grind", "", "def a : True := by grind [#0x]\n", nil},
+		{"a numeral with a name after its dot in grind", "", "def a : True := by grind [#1.sorry]\n", nil},
+		{"a numeral with a name after its dot before a definition's mark", "", "def a := 1.sorry := 2\n", nil},
 	}
 	before, after, want := map[string]string{}, map[string]string{}, make([]proofFile, len(rows))
 	for i, row := range rows {

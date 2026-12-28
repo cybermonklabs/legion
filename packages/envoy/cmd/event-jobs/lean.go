@@ -162,7 +162,6 @@ type leanLexer struct {
 	termEnded    bool
 	afterField   bool
 	afterLoose   bool
-	afterHash    bool
 	openBraces   []int
 	inAttributes int
 
@@ -187,7 +186,6 @@ func (l *leanLexer) next(interpolated bool) leanToken {
 	l.line += bytes.Count(token.text, []byte("\n"))
 	isDot := token.kind == leanDot && len(token.text) == 1
 	l.afterField, l.afterLoose = isDot && l.termEnded || token.kind == leanPipeDot, isDot && !l.termEnded
-	l.afterHash = string(token.text) == "#"
 	last, _ := utf8.DecodeLastRune(token.text)
 	l.termEnded = leanNameRest(last) || strings.ContainsRune(`)]}⟩"`, last)
 	if last == '[' && (l.inAttributes > 0 || token.text[0] == '@') {
@@ -436,13 +434,7 @@ func (l *leanLexer) number() (width int, valid bool) {
 	if l.afterField || l.afterLoose {
 		return len(l.rest) - len(bytes.TrimLeft(l.rest, "0123456789")), l.rest[0] != '0'
 	}
-	width, valid = leanNumber(l.rest)
-	if !valid && l.afterHash {
-		if digits, ends := leanDigits(l.rest, leanHexDigit); ends {
-			return digits, true
-		}
-	}
-	return width, valid
+	return leanNumber(l.rest)
 }
 
 func leanNumber(text []byte) (width int, valid bool) {
@@ -462,7 +454,7 @@ func leanNumber(text []byte) (width int, valid bool) {
 	if !valid || bytes.HasPrefix(text[width:], []byte("..")) {
 		return width, valid
 	}
-	whole, bareDot := width, false
+	bareDot := false
 	if bytes.HasPrefix(text[width:], []byte(".")) {
 		width++
 		bareDot = width == len(text) || !leanDigit(text[width])
@@ -485,7 +477,7 @@ func leanNumber(text []byte) (width int, valid bool) {
 		return width + exponent, valid
 	}
 	if name, _ := leanNameWidth(text[width:]); bareDot && name > 0 {
-		return whole, bytes.HasPrefix(bytes.TrimLeft(text[width+name:], " \r\n"), []byte(":="))
+		return width, false
 	}
 	return width, true
 }
