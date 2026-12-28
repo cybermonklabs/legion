@@ -56,11 +56,6 @@ import {
   resolveModSocketPath,
 } from "./mod-protocol"
 import { createMessageWriter, type WriterHost } from "./mod-writer"
-import {
-  checkUuidInTranscript,
-  findDurableWriteInTranscript,
-  findTranscript,
-} from "./mod-transcript"
 
 function isWatchedDoor(door: SessionAppendDoor): door is ModAppendDoor {
   const watched: readonly string[] = MOD_APPEND_DOORS
@@ -287,22 +282,6 @@ function createLink(): SessionLink {
     send,
     sleep,
     sessionId: () => currentSessionId,
-    reconcileDurableRow: async (uuid) => {
-      const sid = currentSessionId
-      const dir = configDir
-      if (sid === undefined || dir === undefined) return false
-      const path = await findTranscript(dir, sid)
-      if (path === undefined) return false
-      return checkUuidInTranscript(path, sid, uuid)
-    },
-    findDurableWrite: async (eventId) => {
-      const sid = currentSessionId
-      const dir = configDir
-      if (sid === undefined || dir === undefined) return undefined
-      const path = await findTranscript(dir, sid)
-      if (path === undefined) return undefined
-      return findDurableWriteInTranscript(path, sid, eventId)
-    },
   })
 
   const finishComposer = (

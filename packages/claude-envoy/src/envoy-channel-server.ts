@@ -306,15 +306,22 @@ export type DeliveryReceipt = (
   content: string,
 ) => Promise<void>
 
+export type FindDurableEvent = (eventId: string) => Promise<DeliveryReceiptAnswer | undefined>
+
 export function terminalNotifier(
   claude: Pick<ModSession, "show" | "showStatus">,
   receipt?: DeliveryReceipt,
+  findDurable?: FindDurableEvent,
 ): ChannelNotifier {
   return {
     notification: async ({ content, blocks, eventId, dispatchMessageId, status }) => {
       if (status === true) {
         await claude.showStatus(content)
         return "taken"
+      }
+      if (eventId !== undefined && findDurable !== undefined) {
+        const existing = await findDurable(eventId)
+        if (existing !== undefined) return "taken"
       }
       const answer = await claude.show({
         content: blocks ?? [{ type: "text", text: content }],
@@ -490,6 +497,90 @@ export function claudeDeliveryReceipt(
       cachedPath = undefined
       await delay(RECEIPT_POLL_MS, undefined, { signal })
     }
+  }
+}
+
+/** Rendered Envoy YAML id line exactly as renderInbound writes it. */
+function renderedEventIdLine(eventId: string): string {
+  return `\n  id: ${eventId}\n`
+}
+
+/**
+ * One-shot scan: does the transcript already hold a main-timeline row whose
+ * rendered content carries the given Envoy event ID in its `id:` YAML field?
+ *
+ * Returns the answer type so the caller can skip a duplicate write, or
+ * undefined when no match exists.  Unlike scanTranscript this never polls;
+ * it reads only the bytes already on disk and returns.
+ */
+async function findDurableEventInTranscript(
+  path: string,
+  sessionId: string,
+  eventId: string,
+): Promise<DeliveryReceiptAnswer | undefined> {
+  const needle = renderedEventIdLine(eventId)
+  const handle = await open(path, "r")
+  try {
+    const { size } = await handle.stat()
+    let offset = 0
+    let partial = ""
+    while (offset < size) {
+      const chunk = await readChunk(handle, offset, Math.min(256 * 1024, size - offset))
+      if (chunk.length === 0) break
+      const text = partial + chunk.toString("utf8")
+      partial = ""
+      let from = 0
+      for (;;) {
+        const nl = text.indexOf("\n", from)
+        if (nl === -1) {
+          partial = text.slice(from)
+          break
+        }
+        if (nl > from) {
+          const line = text.slice(from, nl)
+          if (line.includes(eventId)) {
+            const data = parseLine(line)
+            if (data !== undefined) {
+              const timeline = claudeTimelineRow(data, sessionId)
+              if (timeline !== undefined && entryContainsText(data, needle)) {
+                if (timeline.type === "user") return { as: "prompt" }
+                return { as: "row", uuid: timeline.uuid }
+              }
+            }
+          }
+        }
+        from = nl + 1
+      }
+      offset += chunk.length
+    }
+  } finally {
+    await handle.close()
+  }
+  return undefined
+}
+
+/**
+ * Server-side durable-event finder.  On replay after a kill the mod's store
+ * is empty and the mod runtime cannot reliably read the JSONL file.  The
+ * channel server can, so it checks before asking the mod to write.
+ */
+export function claudeFindDurableEvent(
+  configDir: string,
+  sessionId: string,
+): FindDurableEvent {
+  let cachedPath: string | undefined
+  return async (eventId) => {
+    const path = cachedPath ?? (await findClaudeTranscript(configDir, sessionId))
+    if (path === undefined) return undefined
+    cachedPath = path
+    const found = await findDurableEventInTranscript(path, sessionId, eventId)
+    if (found !== undefined) return found
+    // Transcript may have moved; retry with a fresh lookup.
+    cachedPath = undefined
+    const fresh = await findClaudeTranscript(configDir, sessionId)
+    if (fresh === undefined || fresh === path) return undefined
+    cachedPath = fresh
+    return findDurableEventInTranscript(fresh, sessionId, eventId)
   }
 }
 
@@ -3729,6 +3820,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
     terminalNotifier(
       claude,
       claudeDeliveryReceipt(receiptConfigDir, claudeRuntimeId, booting.signal),
+      claudeFindDurableEvent(receiptConfigDir, claudeRuntimeId),
     )
   const capabilities = (): readonly DeliveryCapability[] =>
     sessionCapabilities({ pane: inboxSocket !== undefined, mod: modLink?.connected() === true })
