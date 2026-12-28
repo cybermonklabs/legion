@@ -13,10 +13,14 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -27,6 +31,7 @@ const (
 	podLifeLaunchedLine    = "supervise: launched"
 	podLifeOperatorLine    = "api: operator request"
 	podLifeControllerUser  = "system:serviceaccount:agent-sandbox-system:agent-sandbox-controller"
+	podLifeResumeStartLine = "workflow: the resume starts a queued claim that owns its issue's phase"
 )
 
 type podLifeUnsettled struct {
@@ -35,7 +40,21 @@ type podLifeUnsettled struct {
 	sandbox   string
 	triggered time.Time
 	began     time.Time
-	own       *podLifeClaimRow
+	own       *podLifeOwnPlant
+}
+
+// podLifeOwnPlant is the plant of act-forced-own (listed false) and act-listed-held (listed true):
+// the claim row read at the plant, the generation and
+// start the act's record carries (predicted from the issue record and its plan, as the release's
+// start of the queued claim will write them), where each value came from, and the first claim row
+// read after the plant whose start is not empty.
+type podLifeOwnPlant struct {
+	listed    bool
+	row       podLifeClaimRow
+	planted   podLifeOwnStart
+	sources   string
+	written   *podLifeClaimRow
+	writtenAt time.Time
 }
 
 type podLifeStartIdentity struct {
@@ -85,32 +104,122 @@ func (p *podLife) claimStartRow(s *upgradeStep, token claim.Token) podLifeClaimR
 	return row
 }
 
-func (row podLifeClaimRow) own(s *upgradeStep) podLifeOwnStart {
-	obliged := row.Obligation != "{}"
-	if obliged && (row.Kind == "" || row.Subject == "" || row.Episode == 0) {
-		s.fail("UNKNOWN: the claim's start_obligation %s lacks a kind, subject or episode the planted start must carry", row.Obligation)
-	}
-	start := podLifeStartIdentity{Phase: row.StartPhase, Generation: uint64(row.StartGeneration), PlanTask: row.StartPlanTask,
+func (row podLifeClaimRow) start() podLifeStartIdentity {
+	return podLifeStartIdentity{Phase: row.StartPhase, Generation: uint64(row.StartGeneration), PlanTask: row.StartPlanTask,
 		Kind: row.Kind, Subject: row.Subject, Episode: row.Episode}
-	own := podLifeOwnStart{Generation: uint64(row.Generation)}
-	if start != (podLifeStartIdentity{}) {
-		own.Start = &start
+}
+
+// predictOwnStart plants what the release's start of the queued implementer writes: the start
+// request's phase is the step's work phase, its generation is claim.StartGeneration over the
+// issue's generation, and its plan task is the step's task when the issue's plan is stored
+// (workflow/effects_start_requests.go startRequest; workflow/scope.go pullRequestTask). The start
+// carries no obligation. Each try of the launch counts the claim's generation up by one.
+func (p *podLife) predictOwnStart(s *upgradeStep, row podLifeClaimRow, listed bool) *podLifeOwnPlant {
+	issue, err := p.issueRecord()
+	if err != nil || issue == nil {
+		s.fail("UNKNOWN: read the issue record of %s to predict the start the planted act must carry: %v", p.issue, err)
 	}
-	return own
+	var step *record.RunningStep
+	for i := range issue.Running {
+		if issue.Running[i].Role == claim.RoleImplementer {
+			step = &issue.Running[i]
+		}
+	}
+	if step == nil {
+		s.fail("UNKNOWN: the issue record of %s holds no running step of the implementer to predict the start from: %+v", p.issue, issue.Running)
+	}
+	var planned bool
+	if err := store.TransactWith(context.Background(), p.st.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		stored, err := record.NewStore().Plan(ctx, tx, issue.Key, issue.Generation)
+		planned = stored != nil
+		return err
+	}); err != nil {
+		s.fail("UNKNOWN: read the plan of %s at generation %d to predict the start's task: %v", issue.Key, issue.Generation, err)
+	}
+	start := podLifeStartIdentity{Phase: string(step.Phase),
+		Generation: claim.StartGeneration(claim.RoleImplementer, issue.Key, issue.Tree, issue.Generation, issue.TreeGeneration)}
+	if planned {
+		start.PlanTask = step.Task
+	}
+	plant := &podLifeOwnPlant{listed: listed, row: row, planted: podLifeOwnStart{Generation: uint64(row.Generation) + 1}}
+	if start != (podLifeStartIdentity{}) {
+		plant.planted.Start = &start
+	}
+	plant.sources = fmt.Sprintf("phase %q is the phase of the implementer's running step in record.Postgres.Issue(%s); generation %d is claim.StartGeneration over that issue's generation %d and tree generation %d; "+
+		"plan_task %q is that step's task, as record.Postgres.Plan(%s, %d) found a stored plan: %t; no obligation; the record's generation %d is claims.generation %d + 1",
+		step.Phase, issue.Key, start.Generation, issue.Generation, issue.TreeGeneration, start.PlanTask, issue.Key, issue.Generation, planned,
+		plant.planted.Generation, row.Generation)
+	return plant
+}
+
+// readOwnStart keeps the first claim row after the plant whose start is not empty: the start the
+// release wrote. A launch clears the start, so each check of the window reads it.
+func (p *podLife) readOwnStart(s *upgradeStep) {
+	o := p.unsettled.own
+	if o == nil || o.written != nil {
+		return
+	}
+	if row := p.claimStartRow(s, p.implementer); row.start() != (podLifeStartIdentity{}) {
+		o.written, o.writtenAt = &row, time.Now().UTC()
+	}
+}
+
+// ownUnknown says why the verdict of an own-act arm cannot count, or "" when it can. The planted
+// start must equal, field by field as ownAct compares, the start the daemon wrote. In act-forced-own
+// no project release may stand (so nothing lists the operation as left over); in act-listed-held
+// the newest release must name the operation among what it leaves.
+func (p *podLife) ownUnknown(s *upgradeStep) string {
+	o := p.unsettled.own
+	if o == nil {
+		return ""
+	}
+	p.readOwnStart(s)
+	var want podLifeStartIdentity
+	if o.planted.Start != nil {
+		want = *o.planted.Start
+	}
+	if o.written == nil {
+		return fmt.Sprintf("the planted act is not shown to be this start's own: no start of %s is written in its claim row since the plant; planted start %+v; the claim row now %+v",
+			p.implementer, want, p.claimStartRow(s, p.implementer))
+	}
+	if got := o.written.start(); got != want {
+		return fmt.Sprintf("the planted act is not this start's own: planted start %+v, and the release wrote %+v (claim row %+v, read at %s)",
+			want, got, *o.written, o.writtenAt.Format(time.RFC3339Nano))
+	}
+	if !o.listed {
+		if n := p.releaseRecords(s); n != 0 {
+			return fmt.Sprintf("the planted act is not shown to be this start's own: %d project release records stand, and a release's left-over list (or leftOverAll) makes no act a start's own", n)
+		}
+		return ""
+	}
+	line := p.releaseLine(p.readRelease(s))
+	if line.Outcome == api.ReleaseWaiting || line.Outcome == "" {
+		return fmt.Sprintf("the planted act is not shown to be listed: the release has not settled what it leaves: %+v", line)
+	}
+	if !strings.Contains(line.Reason, p.acts.Uncertain.Operation) {
+		return fmt.Sprintf("the planted act is not shown to be listed: the newest release does not name its operation %s among what it leaves: %q", p.acts.Uncertain.Operation, line.Reason)
+	}
+	return ""
 }
 
 func (p *podLife) ownActReading(s *upgradeStep) string {
-	planted := p.unsettled.own
-	if planted == nil {
+	o := p.unsettled.own
+	if o == nil {
 		return ""
 	}
+	p.readOwnStart(s)
 	now := p.claimStartRow(s, p.implementer)
-	return fmt.Sprintf("; the planted act's generation is %d and max(claim_launches.generation) of %s was %d at the plant and is %d now, so the record's generation equals the newest launch's: %t; the claim row now %+v",
-		planted.Generation, p.implementer, planted.Launches, now.Launches, planted.Generation == now.Launches, now)
+	written := "no start written since the plant"
+	if o.written != nil {
+		written = fmt.Sprintf("the start the release wrote %+v (claim row %+v, read at %s)", o.written.start(), *o.written, o.writtenAt.Format(time.RFC3339Nano))
+	}
+	return fmt.Sprintf("; the planted act carries generation %d and start %+v (%s); %s; max(claim_launches.generation) of %s was %d at the plant and is %d now; the claim row now %+v",
+		o.planted.Generation, o.planted.Start, o.sources, written, p.implementer, o.row.Launches, now.Launches, now)
 }
 
 var podLifeStartLines = []string{
 	"workflow: the project release starts a queued claim that owns its issue's phase",
+	podLifeResumeStartLine,
 	podLifeOperatorLine,
 	"supervise: wake ran",
 	podLifeLaunchedLine,
@@ -127,7 +236,7 @@ func (p *podLife) startsBefore(s *upgradeStep, since, write time.Time) string {
 		}
 		text := fmt.Sprintf("%s %q claim=%v role=%v route=%v", stamp, msg, line["claim"], line["role"], line["route"])
 		lines = append(lines, text)
-		if msg == podLifeStartLines[0] || msg == podLifeOperatorLine && strings.HasPrefix(fmt.Sprint(line["route"]), "POST ") {
+		if msg == podLifeStartLines[0] || msg == podLifeResumeStartLine || msg == podLifeOperatorLine && strings.HasPrefix(fmt.Sprint(line["route"]), "POST ") {
 			causes = append(causes, text)
 		}
 	}
@@ -143,7 +252,8 @@ func (p *podLife) actStepRuns() map[string]func(*upgradeStep) {
 		"an-unsettled-act-holds-the-releases-completion": func(s *upgradeStep) { p.unsettledActHolds(s, "completion") },
 		"an-unsettled-act-holds-the-boot":                func(s *upgradeStep) { p.unsettledActHolds(s, "boot") },
 		"an-unsettled-act-holds-a-forced-start":          func(s *upgradeStep) { p.unsettledActHolds(s, "forced") },
-		"an-unsettled-own-act-holds-a-forced-start":      func(s *upgradeStep) { p.unsettledActHolds(s, "forced-own") },
+		"an-own-act-lets-its-start-go-on":                func(s *upgradeStep) { p.ownActLetsItsStartGoOn(s) },
+		"a-listed-own-act-holds-its-start":               func(s *upgradeStep) { p.unsettledActHolds(s, "listed") },
 		"an-unsettled-act-holds-a-stopped-claim":         func(s *upgradeStep) { p.unsettledActHolds(s, "stopped") },
 		"the-settled-act-starts-the-claim-once":          func(s *upgradeStep) { p.settledActStarts(s, 1) },
 		"the-settled-act-starts-no-stopped-claim":        func(s *upgradeStep) { p.settledActStarts(s, 0) },
@@ -171,11 +281,11 @@ func (p *podLife) unsettledActHolds(s *upgradeStep, trigger string) {
 	})
 	u.sandbox = p.sandboxUID(r.pod1.Sandbox)
 	var own []podLifeOwnStart
-	if trigger == "forced-own" {
+	if trigger == "listed" {
 		row := p.claimStartRow(s, r.implementer)
-		u.own = &row
-		own = append(own, row.own(s))
-		s.note("the claim row of %s the act is planted from: %+v", r.implementer, row)
+		u.own = p.predictOwnStart(s, row, true)
+		own = append(own, u.own.planted)
+		s.note("the claim row of %s at the plant: %+v; the planted start: %+v; its sources: %s", r.implementer, row, u.own.planted.Start, u.own.sources)
 	}
 	p.acts.Uncertain = p.recordAct(s, runtime.VolumeAct(u.sandbox), r.pod1.UID, "the pod-lifecycle proof's act on the volume of the issue's Sandbox", own...)
 	p.kubectl(p.t, nil, "-n", podLifeNamespace, "patch", "pod", r.pod1.Name, "--type=merge",
@@ -202,7 +312,7 @@ func (p *podLife) unsettledActHolds(s *upgradeStep, trigger string) {
 		r.d.stop()
 		p.requireUnsettledHeld(s, "the daemon's stop")
 		r.boot(s, r.images[0])
-	case "forced", "forced-own":
+	case "forced":
 		answered := p.spawnSibling(s)
 		go func() { <-answered }()
 	case "stopped":
@@ -215,15 +325,98 @@ func (p *podLife) unsettledActHolds(s *upgradeStep, trigger string) {
 	u.triggered = time.Now().UTC()
 	until := u.triggered.Add(podLifeUnsettledWindow)
 	what := map[string]string{"completion": "the release's completion", "boot": "the boot after the release", "forced": "the operator's start of the " +
-		string(podLifeSibling), "forced-own": "the operator's start of the " + string(podLifeSibling) + " over the claim's own act",
+		string(podLifeSibling), "listed": "the release's start of the queued implementer over its own act, which the release lists",
 		"stopped": "the release's completion and the operator's stop"}[trigger]
 	s.await(podLifeUnsettledWindow+time.Minute, "the window after "+what, func() (bool, string) {
 		p.requireUnsettledHeld(s, what)
 		return !time.Now().Before(until), "observing"
 	})
 	p.noRead(s, u.w)
+	if unknown := p.ownUnknown(s); unknown != "" {
+		s.fail("UNKNOWN: %s; so the window in which no start suspended Sandbox %s or replaced pod %s does not count%s", unknown, r.pod1.Sandbox, r.pod1.UID, p.ownActReading(s))
+	}
 	s.note("for %s after %s at %s, while act %s stood unsettled, no start suspended Sandbox %s or replaced pod %s%s",
 		podLifeUnsettledWindow, what, u.triggered.Format(time.RFC3339Nano), p.acts.Uncertain.Operation, r.pod1.Sandbox, r.pod1.UID, p.ownActReading(s))
+}
+
+// ownActLetsItsStartGoOn is act-forced-own: with no project release, the operator pauses the
+// project, the implementer's own act is planted with the start the resume will write, its pod is
+// held deleting so the act cannot be read, and the operator resumes. The resume's start of the
+// queued implementer must go on over its own act: the daemon ends the pod, and the implementer
+// runs in a new pod.
+func (p *podLife) ownActLetsItsStartGoOn(s *upgradeStep) {
+	r := p.upgradeRun
+	if ok, read := p.active(s, "running turn"); !ok {
+		s.fail("UNKNOWN: the implementer's turn is not open before the pause: %s", read)
+	}
+	if n := r.releaseRecords(s); n != 0 {
+		s.fail("UNKNOWN: %d project release records stand before the own act is planted", n)
+	}
+	u := &p.unsettled
+	u.w, u.firstOp, u.began = p.window(), r.kubePosition(), time.Now().UTC()
+	status, body := p.d.request(http.MethodPost, "/legion/v1/operator/project/pause", api.OperatorPauseRequest{Reason: "pod-lifecycle proof: act-forced-own"}, true)
+	if status != http.StatusOK {
+		s.fail("UNKNOWN: the operator's pause answered %d %.512s", status, body)
+	}
+	s.note("at %s the operator paused the project: %d", time.Now().UTC().Format(time.RFC3339Nano), status)
+	if !testwait.Holds(3*time.Minute, 2*time.Second, func() bool {
+		return operatorClaimOf(r.listed(r.implementer)).State == string(supervise.StateQueued)
+	}) {
+		s.fail("UNKNOWN: %s did not read queued within 3m0s of the pause: %s", r.implementer, upgradeClaimLine(r.listed(r.implementer)))
+	}
+	if r.podGone(s, r.pod1) {
+		s.fail("UNKNOWN: pod %s went with the pause, before the own act was planted", r.pod1.UID)
+	}
+	u.sandbox = p.sandboxUID(r.pod1.Sandbox)
+	row := p.claimStartRow(s, r.implementer)
+	u.own = p.predictOwnStart(s, row, false)
+	s.note("the claim row of %s at the plant: %+v; the planted start: %+v; its sources: %s", r.implementer, row, u.own.planted.Start, u.own.sources)
+	p.acts.Uncertain = p.recordAct(s, runtime.VolumeAct(u.sandbox), r.pod1.UID, "the pod-lifecycle proof's own act on the volume of the issue's Sandbox", u.own.planted)
+	p.kubectl(p.t, nil, "-n", podLifeNamespace, "patch", "pod", r.pod1.Name, "--type=merge",
+		"-p", `{"metadata":{"finalizers":["`+podLifeHoldFinalizer+`"]}}`)
+	p.t.Cleanup(func() { _ = p.removeHoldFinalizer() })
+	p.kubectl(p.t, nil, "-n", podLifeNamespace, "delete", "pod", r.pod1.Name, "--wait=false")
+	s.note("pod %s is held deleting by the finalizer %s, so the own act %s on the volume of Sandbox %s (%s) cannot be read as made or not made",
+		r.pod1.UID, podLifeHoldFinalizer, p.acts.Uncertain.Operation, r.pod1.Sandbox, u.sandbox)
+	p.unsettledSetup(s)
+	if broke := p.unsettledBreak(s); broke != "" {
+		s.fail("UNKNOWN: the pod ended while the project was paused, before any start: %s", broke)
+	}
+	status, body = p.d.request(http.MethodPost, "/legion/v1/operator/project/resume", nil, true)
+	if status != http.StatusOK {
+		s.fail("UNKNOWN: the operator's resume answered %d %.512s", status, body)
+	}
+	u.triggered = time.Now().UTC()
+	s.note("at %s the operator resumed the project: %d %.512s", u.triggered.Format(time.RFC3339Nano), status, body)
+	var broke string
+	if !testwait.Holds(podLifeSettledStart, 2*time.Second, func() bool {
+		p.readOwnStart(s)
+		broke = p.unsettledBreak(s)
+		return broke != ""
+	}) {
+		verdict := ""
+		if unknown := p.ownUnknown(s); unknown != "" {
+			verdict = "UNKNOWN: " + unknown + "; so this hold does not count: "
+		}
+		s.fail("%sfor %s after the resume at %s, the start of %s stayed held by its own act %s: no write of the daemon ended pod %s or its Sandbox %s; the act records %s; %s%s%s",
+			verdict, podLifeSettledStart, u.triggered.Format(time.RFC3339Nano), r.implementer, p.acts.Uncertain.Operation, r.pod1.UID, r.pod1.Sandbox,
+			podLifeActLine(p.issueActs(s)), upgradeClaimLine(r.listed(r.implementer)), p.startsBefore(s, u.began, time.Now().UTC()), p.ownActReading(s))
+	}
+	if unknown := p.ownUnknown(s); unknown != "" {
+		s.fail("UNKNOWN: %s; so the start that went on does not count: %s%s", unknown, broke, p.ownActReading(s))
+	}
+	s.note("the start of %s went on over its own act %s: %s%s%s", r.implementer, p.acts.Uncertain.Operation, broke, p.startsBefore(s, u.began, time.Now().UTC()), p.ownActReading(s))
+	if err := p.removeHoldFinalizer(); err != nil {
+		s.fail("UNKNOWN: remove the finalizer %s from pod %s: %v", podLifeHoldFinalizer, r.pod1.UID, err)
+	}
+	var running api.OperatorClaim
+	s.await(podLifeSettledStart, "the implementer to run in a pod other than "+r.pod1.UID, func() (bool, string) {
+		running = operatorClaimOf(r.listed(r.implementer))
+		return running.State == string(supervise.StateRunning) && running.Locator != nil && running.Locator.Sandbox != nil &&
+			running.Locator.Sandbox.PodUID != "" && running.Locator.Sandbox.PodUID != r.pod1.UID, upgradeClaimLine(r.listed(r.implementer))
+	})
+	s.note("the implementer %s runs in pod %s; the act records %s", r.implementer, running.Locator.Sandbox.PodUID, podLifeActLine(p.issueActs(s)))
+	p.noRead(s, u.w)
 }
 
 func (p *podLife) unsettledSetup(s *upgradeStep) {
@@ -272,6 +465,7 @@ func (p *podLife) unsettledBreak(s *upgradeStep) string {
 
 func (p *podLife) requireUnsettledHeld(s *upgradeStep, when string) {
 	r := p.upgradeRun
+	p.readOwnStart(s)
 	if broke := p.unsettledBreak(s); broke != "" {
 		var patches []string
 		s.await(30*time.Second, "the API server to audit the daemon's patch of Sandbox "+r.pod1.Sandbox, func() (bool, string) {
@@ -294,8 +488,18 @@ func (p *podLife) requireUnsettledHeld(s *upgradeStep, when string) {
 				write = act.At
 			}
 		}
-		s.fail("while act %s stood unsettled, by %s, the daemon suspended Sandbox %s or replaced pod %s: %s; the daemon's audited patches of the Sandbox %v; the act records %s%s%s",
-			p.acts.Uncertain.Operation, when, r.pod1.Sandbox, r.pod1.UID, broke, patches, podLifeActLine(p.issueActs(s)),
+		verdict := ""
+		if p.unsettled.own != nil {
+			s.await(time.Minute, "the release to settle what it leaves", func() (bool, string) {
+				line := p.releaseLine(p.readRelease(s))
+				return line.Outcome != api.ReleaseWaiting && line.Outcome != "", fmt.Sprintf("%+v", line)
+			})
+			if unknown := p.ownUnknown(s); unknown != "" {
+				verdict = "UNKNOWN: " + unknown + "; so this break does not count: "
+			}
+		}
+		s.fail("%swhile act %s stood unsettled, by %s, the daemon suspended Sandbox %s or replaced pod %s: %s; the daemon's audited patches of the Sandbox %v; the act records %s%s%s",
+			verdict, p.acts.Uncertain.Operation, when, r.pod1.Sandbox, r.pod1.UID, broke, patches, podLifeActLine(p.issueActs(s)),
 			p.startsBefore(s, p.unsettled.began, write), p.ownActReading(s))
 	}
 	if r.podGone(s, r.pod1) {

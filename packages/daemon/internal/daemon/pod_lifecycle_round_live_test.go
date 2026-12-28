@@ -260,7 +260,7 @@ func (p *podLife) roundEviction(s *upgradeStep, held bool) {
 	p.noRead(s, w)
 }
 
-func (p *podLife) roundEvictsTheJudgedPod(s *upgradeStep, w podLifeWindow, judged upgradePod, caught podLifeCaught, answered <-chan string) {
+func (p *podLife) roundEvictsTheJudgedPod(s *upgradeStep, w podLifeWindow, judged upgradePod, caught podLifeCaught, started <-chan string) {
 	s.await(3*time.Minute, "the round's write "+caught.Path+" to end pod "+judged.UID, func() (bool, string) {
 		return p.uidGone(s, judged), fmt.Sprintf("suspensions and evictions %+v", p.gate.endingsSince(caught.At.Add(-time.Second)))
 	})
@@ -282,7 +282,7 @@ func (p *podLife) roundEvictsTheJudgedPod(s *upgradeStep, w podLifeWindow, judge
 		}
 		s.note("the round ended pod %s by a suspension of Sandbox %s that names it, caught at %s; the daemon's audited patches %+v", judged.UID, judged.Sandbox,
 			caught.At.Format(time.RFC3339Nano), evicted)
-		p.siblingRunsInANewPod(s, answered)
+		p.siblingRunsInANewPod(s, started)
 		p.noRead(s, w)
 		return
 	}
@@ -298,7 +298,7 @@ func (p *podLife) roundEvictsTheJudgedPod(s *upgradeStep, w podLifeWindow, judge
 	}
 	s.note("the round's eviction of pod %s, precondition %s, was answered %d at %s; the daemon's audited evictions %+v", judged.Name, answered[0].Displaced,
 		answered[0].Status, answered[0].At.Format(time.RFC3339Nano), evicted)
-	p.siblingRunsInANewPod(s, answered)
+	p.siblingRunsInANewPod(s, started)
 	p.noRead(s, w)
 }
 

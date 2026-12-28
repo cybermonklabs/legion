@@ -32,19 +32,27 @@ The fixture's own `kubectl exec` uses the cluster's admin account.
 - `unknown-outcome` holds the pod deleting with a finalizer while an act on its Sandbox's volume stands.
   The release cannot tell whether that act was made, and leaves the pod and its Sandbox.
 
-- The five `act-*` arms reproduce a start over an act the release cannot settle.
+- The five `act-*` arms `act-completion`, `act-boot`, `act-forced`, `act-stopped` and `act-listed-held` reproduce a start over an act the release cannot settle.
   Each one leaves the pod deleting under the same finalizer as `unknown-outcome`, and lets the release leave the Sandbox.
   `act-completion` then waits only for the release's completion.
   `act-boot` also restarts the daemon.
   `act-forced` also has the operator start the tester.
-  `act-forced-own` does the same as `act-forced`, but its act's record carries the implementer's claim generation and stored start, read from the daemon's store, as a launch writes its own act.
-  Its notes give the planted record, the claim row it was read from, and the newest `claim_launches` generation it is compared with.
   `act-stopped` also has the operator stop the implementer.
+  `act-listed-held` waits for the release's start of the queued implementer, like `act-completion`. But its act's record carries the start that start writes, so the act is the start's own, and the release names the act among what it leaves.
   For two minutes after the trigger, nothing may suspend the Sandbox, evict its pod or replace it.
   The driver then removes the finalizer, and the act reads as made or not made.
   After that, the implementer must start exactly once with no operator step, or, in `act-stopped`, not at all.
   The run says `UNKNOWN` when the daemon's records do not hold the act on the pod the release judged, or when the act never reads as made or not made.
-  A `FAIL` line names the start that fired: the last release start or operator request the daemon logged before the write.
+  A `FAIL` line names the start that fired: the last release start, resume start or operator request the daemon logged before the write.
+
+- `act-forced-own` runs no release. The operator pauses the project, and the implementer's claim reads queued.
+  The driver records an act on the volume of the issue's Sandbox whose record carries the start the resume will write. That start is read from the issue record and its plan in the daemon's store; the record's generation is the claim's generation plus one.
+  The driver then holds the pod deleting under the finalizer, so the act cannot be read, and the operator resumes the project.
+  The resume's start of the implementer must go on over its own act within five minutes: the daemon ends the pod or suspends its Sandbox. After the driver removes the finalizer, the implementer must run in a new pod.
+
+- Both own-act arms read `UNKNOWN`, not `PASS` or `FAIL`, unless the planted start equals the start the daemon wrote to the claim row, field by field (phase, generation, plan task, kind, subject, episode).
+  `act-forced-own` also needs no project release record to stand. `act-listed-held` also needs the release to name the act's operation among what it leaves.
+  Their notes give the planted record, the claim row at the plant, the source of each planted value, the claim row the start wrote, and the newest `claim_launches` generation.
 
 ## Starts that replace a live pod
 
