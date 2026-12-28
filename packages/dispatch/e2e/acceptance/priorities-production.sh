@@ -97,12 +97,12 @@ access_log "(textPayload:\"route=$route \" OR jsonPayload.route=\"$route\")" \
 
 route_lines=0 kept=0 probes=0 summaries=0 reads=0 smallest='' largest=''
 : >"$work/elapsed-full"
-# shellcheck disable=SC2034 # the read names each value of a record, read or not
-while IFS=$'\x1f' read -r at method line_route path agent status elapsed bytes has_agent; do
+access_fields time method route user_agent status elapsed_ms bytes
+while IFS=$'\x1f' read -r at method line_route agent status elapsed bytes; do
   [[ "$line_route" == "$route" ]] || continue
   route_lines=$((route_lines + 1))
-  [[ "$has_agent" == true && "$status" =~ ^[0-9]+$ && "$elapsed" =~ ^[0-9]+$ && "$bytes" =~ ^[0-9]+$ ]] ||
-    cannot_measure "the line of $route at ${at:-unknown} holds no user_agent, status, elapsed_ms and bytes"
+  [[ "$status" =~ ^[0-9]+$ && "$elapsed" =~ ^[0-9]+$ && "$bytes" =~ ^[0-9]+$ ]] ||
+    cannot_measure "the line of $route at ${at:-unknown} holds no status, elapsed_ms and bytes"
   status=$((10#$status))
   elapsed=$((10#$elapsed))
   bytes=$((10#$bytes))
@@ -120,7 +120,7 @@ while IFS=$'\x1f' read -r at method line_route path agent status elapsed bytes h
   reads=$((reads + 1))
   [[ -n "$smallest" ]] && ((smallest <= bytes)) || smallest=$bytes
   [[ -n "$largest" ]] && ((largest >= bytes)) || largest=$bytes
-done <"$work/requests"
+done <"$work/fields"
 printf 'the log from %s to %s holds %d lines of route %s, %d of them GET answered 200, %d of those sent by a probe\n' \
   "$start" "$end" "$route_lines" "$route" "$kept" "$probes"
 printf 'the three hours hold %d summaries that people sent, below %d bytes: no verdict reads them\n' \

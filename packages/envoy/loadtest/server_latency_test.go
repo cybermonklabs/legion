@@ -358,120 +358,6 @@ func TestServerLatencyCreditsTheRecordedMixLines(t *testing.T) {
 	})
 }
 
-func TestServerLatencyFailsOnMalformedRequestLinesInEachForm(t *testing.T) {
-	question := routeKey{"GET", "/api/v1/references/questions"}
-	from, err := time.Parse(time.RFC3339, latencyFixtureFrom)
-	if err != nil {
-		t.Fatal(err)
-	}
-	to := from.Add(time.Minute)
-	textValid := fmt.Sprintf(`time=%s level=INFO msg="dispatch: request" method=%s route=%s status=%d elapsed_ms=%d db_ms=%d`,
-		from.Format(time.RFC3339Nano), question.method, question.route, 200, 12, 3)
-	cloudValid := `{"time":"2026-01-01T00:00:00Z","severity":"INFO","message":"dispatch: request","method":"GET","route":"/api/v1/references/questions","status":200,"elapsed_ms":12,"db_ms":3}`
-	slogJSONValid := `{"time":"2026-01-01T00:00:00Z","level":"INFO","msg":"dispatch: request","method":"GET","route":"/api/v1/references/questions","status":200,"elapsed_ms":12,"db_ms":3}`
-
-	t.Run("damaged request lines fail in each form", func(t *testing.T) {
-		for _, tc := range []struct {
-			name    string
-			damaged string
-		}{
-			{"text cut before level", strings.TrimPrefix(textValid, "time=2026-01-01T00:00:00Z ")},
-			{"text cut before msg", strings.TrimPrefix(textValid, "time=2026-01-01T00:00:00Z level=INFO ")},
-			{"text unterminated quote before msg", strings.Replace(textValid, "level=INFO", `level="INFO`, 1)},
-			{"text msg runs into next field", strings.Replace(textValid, `request" `, `request"x `, 1)},
-			{"cloud JSON cut at end", cloudValid[:strings.Index(cloudValid, `,"db_ms"`)]},
-			{"cloud JSON duplicate message key", strings.Replace(cloudValid, `"method":`, `"message":"dispatch: request","method":`, 1)},
-			{"cloud JSON trailing text", cloudValid + " trailing"},
-			{"slog JSON cut at end", slogJSONValid[:strings.Index(slogJSONValid, `,"db_ms"`)]},
-			{"slog JSON duplicate msg key", strings.Replace(slogJSONValid, `"method":`, `"msg":"dispatch: request","method":`, 1)},
-			{"slog JSON missing db_ms", strings.Replace(slogJSONValid, `,"db_ms":3`, "", 1)},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				log := textValid + "\n" + tc.damaged + "\n"
-				got, err := readLatencyLog(strings.NewReader(log), from, to)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if got.inWindow != 1 || got.outside != 0 || got.other != 0 {
-					t.Errorf("read %d in-window, %d outside, %d other; want 1, 0, 0", got.inWindow, got.outside, got.other)
-				}
-				if len(got.malformed) != 1 || got.malformed[0].line != 2 {
-					t.Errorf("malformed = %+v, want line 2", got.malformed)
-				}
-				out, err := runLatencyFixture(t, log, []string{question.String()}, nil)
-				if err == nil || !strings.Contains(err.Error(), "1 malformed request line") {
-					t.Errorf("command verdict = %v, want 1 malformed request line\n%s", err, out)
-				}
-				if !strings.Contains(out, "malformed request line 2:") {
-					t.Errorf("report missing line 2 diagnostic:\n%s", out)
-				}
-			})
-		}
-	})
-
-	t.Run("an aborted request is a 5xx in each form", func(t *testing.T) {
-		aborted := func(line, value string) string {
-			if value == "" {
-				return line
-			}
-			if members, isJSON := strings.CutSuffix(line, "}"); isJSON {
-				return members + `,"aborted":` + value + "}"
-			}
-			return line + " aborted=" + value
-		}
-		for form, line := range map[string]string{"text": textValid, "cloud JSON": cloudValid, "slog JSON": slogJSONValid} {
-			for value, fiveXX := range map[string]int{"true": 1, "false": 0, "": 0} {
-				t.Run(fmt.Sprintf("%s with aborted %q", form, value), func(t *testing.T) {
-					got, err := readLatencyLog(strings.NewReader(aborted(line, value)), from, to)
-					if err != nil {
-						t.Fatal(err)
-					}
-					if rl := got.routes[question]; got.inWindow != 1 || len(got.malformed) != 0 || rl == nil || rl.fiveXX != fiveXX {
-						t.Errorf("read %d in-window, malformed %+v, %+v; want one line with %d 5xx", got.inWindow, got.malformed, rl, fiveXX)
-					}
-				})
-			}
-		}
-	})
-
-	t.Run("valid forms and unrelated lines pass cleanly", func(t *testing.T) {
-		prevTokenText := `time=2026-01-01T00:00:01Z level=WARN msg="dispatch: request authenticated with a previous shared agent token" entry=2 path=/api/v1/references/questions`
-		prevTokenCloud := `{"time":"2026-01-01T00:00:01Z","severity":"WARNING","message":"dispatch: request authenticated with a previous shared agent token","entry":2,"path":"/api/v1/references/questions"}`
-		prevTokenSlog := `{"time":"2026-01-01T00:00:01Z","level":"WARN","msg":"dispatch: request authenticated with a previous shared agent token","entry":2,"path":"/api/v1/references/questions"}`
-		receipt := `{"time":"2026-01-01T00:00:01Z","level":"INFO","msg":"github_native_cost_receipt","kind":"open","open":0}`
-		note := `time=2026-01-01T00:00:01Z level=INFO msg="dispatch: note" detail="saw dispatch: request in log"`
-		plain := "gc 1 @0.010s 0%: 0.01+0.1+0.01 ms clock"
-		damagedPrevText := strings.TrimPrefix(prevTokenText, "time=2026-01-01T00:00:01Z ")
-		damagedPrevCloud := prevTokenCloud[:strings.Index(prevTokenCloud, `,"path"`)]
-		log := strings.Join([]string{
-			textValid,
-			cloudValid,
-			slogJSONValid,
-			prevTokenText,
-			prevTokenCloud,
-			prevTokenSlog,
-			receipt,
-			note,
-			plain,
-			damagedPrevText,
-			damagedPrevCloud,
-		}, "\n") + "\n"
-		got, err := readLatencyLog(strings.NewReader(log), from, to)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got.inWindow != 3 || got.outside != 0 || got.other != 8 || len(got.malformed) != 0 {
-			t.Errorf("read %d in-window, %d outside, %d other, %d malformed (%+v); want 3, 0, 8, 0",
-				got.inWindow, got.outside, got.other, len(got.malformed), got.malformed)
-		}
-		out, err := runLatencyFixture(t, log, []string{question.String()}, nil)
-		if err != nil {
-			t.Errorf("command failed on valid forms and unrelated lines: %v\n%s", err, out)
-		}
-		wantLatencyCells(t, out, question.String(), map[string]string{"count": "3", "verdict": "pass"})
-	})
-}
-
 const latencyFixtureFrom = "2026-01-01T00:00:00Z"
 
 func writeLatencyRequestLine(w io.Writer, route string, status, elapsedMs, dbMs int) {
@@ -540,4 +426,25 @@ func latencyCommandCells(t *testing.T, text, route string) map[string]string {
 	}
 	t.Fatalf("report omits route %q", route)
 	return nil
+}
+
+func TestServerLatencyReadsBothFormsOfTheRequestLine(t *testing.T) {
+	const route = "GET /api/v1/references/questions"
+	var text strings.Builder
+	writeLatencyRequestLine(&text, route, 200, 12, 4)
+	jsonLine := `{"time":"2026-12-18T17:42:14Z","severity":"INFO","message":"dispatch: request","method":"GET","route":"/api/v1/references/questions","path":"/api/v1/references/questions","caller_kind":"token","caller":"person@example.com","user_agent":"loadgen test","status":200,"elapsed_ms":82,"bytes":10,"db_ms":1,"db_calls":1}`
+	warning := `time=2026-12-18T17:42:15Z level=WARN msg="dispatch: request authenticated with a previous shared agent token" entry=2 address=192.0.2.1 user_agent=x path=/api/v1/whoami`
+	log := text.String() + jsonLine + "\n" + warning + "\n"
+	out, err := runLatencyFixture(t, log, []string{route}, nil)
+	if err != nil {
+		t.Fatalf("server-latency: %v\n%s", err, out)
+	}
+	wantLatencyCells(t, out, route, map[string]string{"count": "2", "max ms": "82", "verdict": "pass"})
+	if !strings.Contains(out, "2 in the window, 0 outside it, 0 malformed; 1 line that are no request line") {
+		t.Errorf("want both lines in the window and the warning passed over:\n%s", out)
+	}
+	out, err = runLatencyFixture(t, log+jsonLine[:len(jsonLine)/2]+"\n", []string{route}, nil)
+	if err == nil || !strings.Contains(err.Error(), "1 malformed request line") || !strings.Contains(out, "malformed request line 4:") {
+		t.Errorf("a cut JSON line was not refused and named: %v\n%s", err, out)
+	}
 }

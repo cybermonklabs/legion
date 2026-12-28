@@ -102,7 +102,7 @@ export function gatedStepOf({
       return {
         refusals: lines.brokers.flat().filter((record) => record.message === REFUSAL_LINE),
         posts: lines.access.filter(
-          (record) => record.method === "POST" && record.path === resultsPath
+          (line) => line.includes(" method=POST ") && line.includes(` path=${resultsPath} `)
         ).length,
       };
     };

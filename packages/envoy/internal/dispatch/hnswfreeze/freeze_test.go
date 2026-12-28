@@ -14,7 +14,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -113,14 +112,14 @@ func TestACutShortFirstPassStillLogsEveryRunLineAndItsInventory(t *testing.T) {
 	first := output.String()
 	var runs []string
 	inventoryAfterRuns := false
-	for _, line := range dispatchlog.ServerLinesEitherForm(first) {
-		switch line.Message {
+	for line := range strings.Lines(first) {
+		switch msg, _ := horizontest.Field(line, "msg"); msg {
 		case "dispatch: HNSW freeze":
-			table, _ := line.Field("table")
-			if outcome, _ := line.Field("outcome"); outcome != "error" {
+			table, _ := horizontest.Field(line, "table")
+			if outcome, _ := horizontest.Field(line, "outcome"); outcome != "error" {
 				t.Fatalf("the cut-short pass logged a run that did not fail on its ended context:\n%s", first)
 			}
-			if errText, _ := line.Field("error"); !strings.HasSuffix(errText, "context canceled") {
+			if errText, _ := horizontest.Field(line, "error"); !strings.HasSuffix(errText, "context canceled") {
 				t.Fatalf("a run after the cut must name the shutdown's error, got %q:\n%s", errText, first)
 			}
 			runs = append(runs, table)
@@ -260,15 +259,15 @@ func TestAVacuumOutlivesADatabaseTransactionTimeout(t *testing.T) {
 	}
 	<-ended
 	done := false
-	for _, line := range dispatchlog.ServerLinesEitherForm(output.String()) {
-		if line.Message != "dispatch: HNSW freeze" {
+	for line := range strings.Lines(output.String()) {
+		if msg, _ := horizontest.Field(line, "msg"); msg != "dispatch: HNSW freeze" {
 			continue
 		}
-		outcome, _ := line.Field("outcome")
+		outcome, _ := horizontest.Field(line, "outcome")
 		if outcome != "done" {
 			t.Fatalf("a run under the database's 1 s transaction_timeout did not complete:\n%s", output.String())
 		}
-		table, _ := line.Field("table")
+		table, _ := horizontest.Field(line, "table")
 		done = done || table == "public.slow_lock"
 	}
 	if !done {
@@ -331,13 +330,13 @@ func TestTheFreezeReadsPartitionsAndViewsButNoPartitionedParentOrTemporaryTable(
 	w.Pass(ctx)
 	outcomes := map[string]string{}
 	var inventory []string
-	for _, line := range dispatchlog.ServerLinesEitherForm(output.String()) {
-		switch line.Message {
+	for line := range strings.Lines(output.String()) {
+		switch msg, _ := horizontest.Field(line, "msg"); msg {
 		case "dispatch: HNSW freeze":
-			table, _ := line.Field("table")
-			outcomes[table], _ = line.Field("outcome")
+			table, _ := horizontest.Field(line, "table")
+			outcomes[table], _ = horizontest.Field(line, "outcome")
 		case "dispatch: HNSW freeze inventory":
-			raw, _ := line.Field("tables")
+			raw, _ := horizontest.Field(line, "tables")
 			var listed []struct {
 				Table string `json:"table"`
 			}

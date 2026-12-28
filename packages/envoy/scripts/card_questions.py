@@ -23,10 +23,6 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-sys.dont_write_bytecode = True
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "scripts", "e2e", "lib"))
-from dispatch_log_line import line_fields  # noqa: E402
-
 RECORD = "dispatch: model aid run"
 STEPS = "going: the short answer's steps"
 SEED = "dispatch going: the frozen seed"
@@ -538,15 +534,27 @@ def verify(args):
                 else "no item was read back")
 
 
+def logfmt(line):
+    """The fields of one line of slog's text handler."""
+    fields = {}
+    for key, value in re.findall(r'(\w+)=("(?:[^"\\]|\\.)*"|\S*)', line):
+        if value.startswith('"'):
+            try:
+                value = json.loads(value)
+            except ValueError:
+                value = value[1:-1]
+        fields[key] = value
+    return fields
+
+
 def number(fields, key):
-    """The whole number fields' key holds, a JSON line's integer or a text line's decimal digits;
-    None for any other value, a JSON true or 1.9 among them."""
     value = fields.get(key) if fields else None
-    if isinstance(value, int) and not isinstance(value, bool):
-        return value
-    if isinstance(value, str) and value.isascii() and value.isdigit():
+    if value is None or value == "":
+        return None
+    try:
         return int(value)
-    return None
+    except ValueError:
+        return None
 
 
 def read_stream(args, run, started):
@@ -597,15 +605,17 @@ def log_lines(path, offset, run, wait_seconds=10):
             with open(path, encoding="utf-8", errors="replace") as log:
                 log.seek(offset)
                 for line in log:
-                    fields = line_fields(line.rstrip("\n")) or {}
-                    message = fields.get("message")
-                    if message == STEPS:
-                        steps = fields
-                    elif message == SEED and fields.get("run") == run:
-                        seed = fields
-                    elif message == RECORD and fields.get("run") == run:
-                        record = fields
-                        break
+                    if STEPS in line:
+                        steps = logfmt(line)
+                    elif SEED in line:
+                        fields = logfmt(line)
+                        if fields.get("run") == run:
+                            seed = fields
+                    elif RECORD in line:
+                        fields = logfmt(line)
+                        if fields.get("run") == run:
+                            record = fields
+                            break
         if record is not None or time.monotonic() > deadline:
             return record, steps, seed
         time.sleep(0.2)

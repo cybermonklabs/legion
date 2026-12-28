@@ -1,5 +1,5 @@
 import { includeAnswersTiming } from "./lib/answers-cursor-timing";
-import { dispatchLogLine } from "./lib/dispatch-log-line";
+import { dispatchRequestLine } from "./lib/dispatch-request-line";
 import {
   devSignIn,
   dispatchCall,
@@ -290,18 +290,21 @@ async function retractSecondAnswer(ask: string): Promise<string> {
   return appended;
 }
 
-async function accessLines(agents: readonly string[]): Promise<Map<string, Map<string, string>>> {
+async function accessLines(
+  agents: readonly string[]
+): Promise<Map<string, Record<string, unknown>>> {
   const started = Date.now();
   for (;;) {
-    const lines = new Map<string, Map<string, string>>();
-    for (const text of (await Bun.file(serverLog as string).text()).split("\n")) {
-      const line = dispatchLogLine(text);
-      if (line?.message !== "dispatch: request") continue;
-      const fields = new Map(
-        Object.entries(line.fields).map(([key, value]) => [key, String(value)])
-      );
-      const agent = fields.get("user_agent") ?? "";
-      if (fields.get("route")?.endsWith(answersRoute) && agent.startsWith(agentPrefix)) {
+    const lines = new Map<string, Record<string, unknown>>();
+    for (const line of (await Bun.file(serverLog as string).text()).split("\n")) {
+      const fields = dispatchRequestLine(line);
+      const agent = fields?.user_agent;
+      if (
+        typeof agent === "string" &&
+        typeof fields?.route === "string" &&
+        fields.route.endsWith(answersRoute) &&
+        agent.startsWith(agentPrefix)
+      ) {
         lines.set(agent, fields);
       }
     }
@@ -587,14 +590,14 @@ await step("after-with-max-chars", async () => {
 await step("db-ms", async () => {
   const lines = await accessLines(reads.map((read) => read.agent));
   const timing = (agent: string): string => {
-    const fields = lines.get(agent) as Map<string, string>;
-    return `status ${fields.get("status")}, db_ms ${fields.get("db_ms")}, db_calls ${fields.get("db_calls")}, elapsed_ms ${fields.get("elapsed_ms")}`;
+    const fields = lines.get(agent);
+    return `status ${fields?.status}, db_ms ${fields?.db_ms}, db_calls ${fields?.db_calls}, elapsed_ms ${fields?.elapsed_ms}`;
   };
   for (const read of reads) note(`${read.agent}: ${timing(read.agent)}`);
   const least = (group: string): { count: number; ms: number } => {
     const values = reads
       .filter((read) => includeAnswersTiming(read, group))
-      .map((read) => Number(lines.get(read.agent)?.get("db_ms")));
+      .map((read) => Number(lines.get(read.agent)?.db_ms));
     if (values.length === 0 || values.some((ms) => !Number.isFinite(ms))) {
       throw new Error(
         `the reads of ${group} answered no 200 that rendered its change whose line carries db_ms`
