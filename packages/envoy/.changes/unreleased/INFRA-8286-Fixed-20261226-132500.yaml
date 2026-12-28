@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A registration that finds the consumer from an earlier failed detached create now reports
+  that failure and its answered start. The warning no longer says that the registration
+  recreated a consumer it only adopted.
+time: 2026-12-26T13:25:00Z
+custom:
+  Issue: INFRA-8286
