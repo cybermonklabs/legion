@@ -44,8 +44,8 @@ The action reserves one CPU although go compiles on each CPU it sees, as do this
 actions that use several. Bazel starts a waiting action when the CPUs in use and six tenths of those
 it reserves fit into the machine's. On 4 CPUs, a CPU that comes free goes to a waiting action of one
 CPU, so three stay in use, and an action that reserves two or more is passed over for as long as
-others come. The memory is the real reservation: it alone keeps two large builds apart, so it must
-cover the build's peak.
+others come. The memory is the real reservation: it alone decides which large builds run side by
+side, so it must cover the build's peak.
 
 seed names a go_module_seed (bazel/go/module_seed.bzl) of the same flags, so that the build compiles
 this repository's packages alone. A coverpkg that names slices, sort or maps changes the archive of
