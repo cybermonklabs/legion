@@ -137,7 +137,6 @@ type KnownExpiry struct {
 	Confirmed       []ExpiryKey       `json:"confirmed,omitempty"`
 	Notices         []ExpiryKey       `json:"notices,omitempty"`
 	Reports         []ExpiryReport    `json:"reports,omitempty"`
-	ConfirmsGap     bool              `json:"confirms_gap,omitempty"`
 }
 
 // ExpiryWalk is how far the expiry walk has read a stream: it has accounted for each sequence from KnownFrom through
@@ -181,7 +180,6 @@ func (k *KnownSession) keepExpiry(held KnownSession, registration bool, damagedR
 				next.StreamID, next.RegisteredAfter, next.Follows = requested.StreamID, 0, nil
 			}
 		}
-		next.ConfirmsGap = requested.ConfirmsGap
 		if damagedRevision == 0 {
 			for _, topic := range k.Topics {
 				if known && !slices.Contains(held.Topics, topic) {

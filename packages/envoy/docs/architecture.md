@@ -1221,7 +1221,14 @@ The listener logs one INFO line for each new notice, `listener tells a session o
 - Any other client is told once: the notice ends when the frame is published, or when the answer has left the listener with the client still connected (`writeToldAnswer`).
   An answer that fails after it was buffered ends nothing, and the next registration tells the notice again.
   A listener that stops before it has recorded the telling, or cannot record it, tells the notice again too.
-  Each registration replaces the field, so an older client that takes the session over ends the repeats.
+
+The session's entry alone says whether its client confirms (`SessionEntry.ConfirmsGap`), and the relay reads it there.
+Each registration writes it before any relay can start for the new client, whether the registration's call starts it, the entry's own change or a consumer's create that lands late.
+So a new client's first frame has its key, and an older client that takes the session over ends the repeats.
+A role claim's rewrite of the entry keeps it.
+While the session has no entry, no notice ends as told.
+An entry that an earlier build wrote says nothing, which counts as a client that does not confirm.
+In a rolling deploy, a listener of an earlier build keeps what the entry said of the client before, until the session registers with a listener that knows the field.
 
 The room kept for the relay's headers (`bus.RelayFrameHeaderBytes`) holds no key, so a frame with no room for one goes out without it, and without `Envoy-Gap` too where the notice was its only gap.
 The session's next registration repeats the notice.

@@ -2,10 +2,12 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -233,9 +235,7 @@ func TestAFrontGapWhoseNoticeCouldNotBeKeptIsToldByTheNextAnswer(t *testing.T) {
 			}
 			_, generation := rig.deps.consumers.registrations.get(rig.sessionID)
 			gone := rig.loseUnseen(t)
-			refused := 2
 			if unchanged {
-				refused = 1
 				rig.deps.consumers.heldStream.Store(&heldStreamFront{streamID: rig.streamID(t), firstSeq: gone + 1})
 			}
 			writes := 0
@@ -244,7 +244,7 @@ func TestAFrontGapWhoseNoticeCouldNotBeKeptIsToldByTheNextAnswer(t *testing.T) {
 					if key != rig.sessionID {
 						return nil
 					}
-					if writes++; writes == refused {
+					if writes++; writes == 1 {
 						return errWalkEnded
 					}
 					return nil
@@ -253,8 +253,8 @@ func TestAFrontGapWhoseNoticeCouldNotBeKeptIsToldByTheNextAnswer(t *testing.T) {
 			back.confirms = true
 			answer := rig.comeBack(t, back)
 			probe.set(func() { probe.beforeSend = nil })
-			if writes != refused {
-				t.Fatalf("UNKNOWN: the registration wrote the session's record %d times, want the notice's write to be number %d", writes, refused)
+			if writes != 1 {
+				t.Fatalf("UNKNOWN: the registration wrote the session's record %d times, want the notice's write alone", writes)
 			}
 			if _, after := rig.deps.consumers.registrations.get(rig.sessionID); unchanged && after != generation {
 				t.Fatal("UNKNOWN: the registration took the full path, want the unchanged one")
@@ -593,4 +593,175 @@ func TestARecordTheWalkCouldNotReadTellsItsSessionOnce(t *testing.T) {
 	if first.gap == second.gap {
 		t.Errorf("the walk passed the message at %d over a record it could not read; the session's next two registrations tell gaps %t and %t, want exactly one", lost, first.gap, second.gap)
 	}
+}
+
+func (r *expiryRig) entryConfirms(t *testing.T) bool {
+	t.Helper()
+	kv, err := r.harness.client.JS().KeyValue(bus.SessionBucket)
+	if err != nil {
+		t.Fatalf("open the session bucket: %v", err)
+	}
+	stored, err := kv.Get(r.sessionID)
+	if err != nil {
+		t.Fatalf("read the entry of %s: %v", r.sessionID, err)
+	}
+	var entry struct {
+		ConfirmsGap bool `json:"confirms_gap"`
+	}
+	if err := json.Unmarshal(stored.Value(), &entry); err != nil {
+		t.Fatalf("decode the entry of %s: %v", r.sessionID, err)
+	}
+	return entry.ConfirmsGap
+}
+
+func TestARelayThatStartsBeforeTheAnswerKnowsItsNewHostsWord(t *testing.T) {
+	t.Parallel()
+	beforeRecord := func(rig *expiryRig, hold func()) { rig.deps.consumers.beforeAnswer = hold }
+	for _, row := range []struct {
+		name  string
+		away  bool
+		lands bool
+		at    func(rig *expiryRig, hold func())
+	}{
+		{"by the registration's call", false, false, beforeRecord},
+		{"by the change of the session's entry", true, false, func(rig *expiryRig, hold func()) {
+			rig.deps.afterRegistrationUnlock = func(string) { hold() }
+		}},
+		{"by a create that lands after its grace", true, true, beforeRecord},
+	} {
+		for _, confirms := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, for a host that confirms: %t", row.name, confirms), func(t *testing.T) {
+				t.Parallel()
+				rig := newExpiryRig(t)
+				if !confirms {
+					rig.requireNoLoss(t, "from the old host, which confirms", expiryReturn{})
+				}
+				silent := func(relayedFrame) []string { return nil }
+				var standIn *sessionStandIn
+				if row.away {
+					rig.leave(t)
+				}
+				lost := rig.store(t, rig.inbox())
+				rig.pass(t, walkedAge)
+				rig.requireOwed(t, "before the loss", lost)
+				if !row.away {
+					standIn = rig.attach(t, silent)
+					standIn.receive(t, 1)
+				}
+				rig.ageOut(t, lost)
+				next := rig.store(t, rig.inbox())
+				if row.away {
+					standIn = rig.attach(t, silent)
+				} else {
+					standIn.receive(t, 1)
+				}
+
+				held, release := make(chan struct{}), make(chan struct{})
+				let := sync.OnceFunc(func() { close(release) })
+				t.Cleanup(let)
+				row.at(rig, sync.OnceFunc(func() {
+					close(held)
+					<-release
+				}))
+				fake := clocktest.New(time.Now())
+				var create *heldCreates
+				if row.lands {
+					rig.deps.clock, rig.deps.consumers.clock = fake, fake
+					create = holdCreates(t, rig.sessionConsumerRig, rig.sessionID, nil)
+				}
+				back := expiryReturn{epoch: "epoch-2", confirms: confirms}
+				body, answers := rig.registration(t, back), make(chan *httptest.ResponseRecorder, 1)
+				go func() { answers <- rig.send(t, body) }()
+				if row.lands {
+					testwait.Receive(t, "the registration's create to reach the hub", create.entered)
+					grace := fake.Now().Add(consumerCreateGrace)
+					fake.AwaitArmedAt(t, "the registration's grace for its create", grace)
+					fake.Set(grace)
+				}
+				testwait.Receive(t, "the registration to be held before it writes the session's record", held)
+				if row.lands {
+					create.let()
+				}
+
+				frame := standIn.receive(t, 1)[0]
+				if frame.seq != next {
+					t.Fatalf("UNKNOWN: the frame before the answer is of %d, want %d", frame.seq, next)
+				}
+				var told lossKey
+				if confirms {
+					told = rig.requireFrameNames(t, frame, rig.lossKeys(t, lost)...)
+				} else {
+					if header := frame.msg.Header; header.Get(bus.RelayHeaderGap) != "true" || header.Get(bus.RelayHeaderGapStreamSeq) != "" {
+						t.Fatalf("the frame carries the headers %v, want a gap without a key", header)
+					}
+					testwait.Eventually(t, "the told loss to leave the session's record", func() bool {
+						record, found := rig.deps.known.Get(rig.sessionID)
+						return found && len(record.Expiry.Reports)+len(record.Expiry.Lost) == 0
+					})
+				}
+				let()
+				answer := expiryAnswerOf(t, testwait.Receive(t, "the registration's answer", answers))
+				if !confirms {
+					if answer.gap {
+						t.Fatalf("the answer tells the loss of %d again: %s", lost, answer.raw)
+					}
+					rig.requireGaps(t, "after the frame told the loss", back, false, false)
+					return
+				}
+				if answer.key == nil || *answer.key != told {
+					t.Fatalf("the answer is %s, want the frame's key %+v", answer.raw, told)
+				}
+				back.epoch = "epoch-3"
+				if again := rig.requireLoss(t, "to the host that follows one that showed nothing", back, lost); *again != told {
+					t.Fatalf("the next host is told under %+v, want %+v", *again, told)
+				}
+				rig.requireNoLoss(t, "at the confirmation", back.confirming(&told))
+			})
+		}
+	}
+}
+
+func TestTheSessionsEntryHoldsTheWordOfItsLastRegistration(t *testing.T) {
+	t.Parallel()
+	rig := newExpiryRig(t)
+	rig.attach(t, answerDone)
+	for step, confirms := range []bool{false, true, true, false, false} {
+		if answer := rig.comeBack(t, expiryReturn{confirms: confirms}); answer.gap {
+			t.Fatalf("UNKNOWN: registration %d tells a gap: %s", step, answer.raw)
+		}
+		if word := rig.entryConfirms(t); word != confirms {
+			t.Errorf("after registration %d the entry says that its host confirms: %t, want %t", step, word, confirms)
+		}
+	}
+}
+
+func TestARoleClaimKeepsTheWordOfTheSessionsHost(t *testing.T) {
+	t.Parallel()
+	rig := newExpiryRig(t)
+	rig.requireNoLoss(t, "before the loss, from a host that confirms", expiryReturn{})
+	lost := rig.store(t, rig.inbox())
+	rig.pass(t, walkedAge)
+	rig.ageOut(t, lost)
+	rig.post(t, "/v1/roles/set", `{"session_id":"`+rig.sessionID+`","role":"expiry-claimant"}`)
+	if !rig.entryConfirms(t) {
+		t.Errorf("the claim's rewrite of the entry says that the host does not confirm")
+	}
+	standIn := rig.attach(t, answerDone)
+	rig.store(t, rig.inbox())
+	rig.requireFrameNames(t, standIn.receive(t, 1)[0], rig.lossKeys(t, lost)...)
+}
+
+func TestATellingToASessionWithNoEntryClearsNothing(t *testing.T) {
+	t.Parallel()
+	rig := newExpiryRig(t)
+	lost := rig.store(t, rig.inbox())
+	rig.pass(t, walkedAge)
+	rig.ageOut(t, lost)
+	notice, err := rig.relays.expiryNotice(testwait.Context(t), rig.sessionID, rig.streamID(t), nil, nil)
+	if err != nil || notice == nil {
+		t.Fatalf("UNKNOWN: the relay's notice of the loss is %+v (%v)", notice, err)
+	}
+	rig.leave(t)
+	rig.relays.expiryTold(testwait.Context(t), rig.sessionID, notice.key)
+	rig.requireLoss(t, "to the next host", expiryReturn{epoch: "epoch-2"}, lost)
 }

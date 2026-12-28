@@ -77,6 +77,7 @@ func (m *sessionRelays) expiryNotice(ctx context.Context, sessionID, streamID st
 	var told *session.ExpiryReport
 	err := m.updateExpiry(ctx, sessionID, func(record *session.KnownSession, revision uint64) error {
 		notice, told = nil, nil
+		entry, _ := m.sessions.Get(sessionID)
 		if record.Expiry == nil {
 			record.Expiry = &session.KnownExpiry{StreamID: streamID}
 		}
@@ -84,7 +85,7 @@ func (m *sessionRelays) expiryNotice(ctx context.Context, sessionID, streamID st
 		if confirmed != nil {
 			expiry.Confirm(*confirmed)
 		}
-		if gone != nil && expiry.ConfirmsGap {
+		if gone != nil && entry.ConfirmsGap {
 			expiry.Notice(*gone)
 		}
 		if err := m.reconcileExpiry(ctx, record, streamID); err != nil {
@@ -94,7 +95,7 @@ func (m *sessionRelays) expiryNotice(ctx context.Context, sessionID, streamID st
 		if report == nil {
 			return nil
 		}
-		notice = &expiryNotice{key: report.Key, confirms: expiry.ConfirmsGap}
+		notice = &expiryNotice{key: report.Key, confirms: entry.ConfirmsGap}
 		if fresh {
 			told = report
 		}
@@ -126,7 +127,7 @@ func (m *sessionRelays) expiryTold(ctx context.Context, sessionID string, key se
 	ctx, cancel := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
 	defer cancel()
 	if err := m.updateExpiry(ctx, sessionID, func(record *session.KnownSession, _ uint64) error {
-		if record.Expiry != nil && !record.Expiry.ConfirmsGap {
+		if entry, err := m.sessions.Get(sessionID); err == nil && !entry.ConfirmsGap && record.Expiry != nil {
 			record.Expiry.Confirm(key)
 		}
 		return nil
@@ -170,13 +171,11 @@ func (m *sessionDelivery) keepSettledPosition(ctx context.Context, sessionID str
 	relays.searchBeside(sessionID)
 }
 
-func (m *sessionDelivery) registeredExpiry(body listenerwire.SubscribeRequest, outcome sessionDeliveryOutcome) *session.KnownExpiry {
+func (m *sessionDelivery) registeredExpiry(outcome sessionDeliveryOutcome) *session.KnownExpiry {
 	if m.expiryRelays() == nil || outcome.answer == nil || outcome.answer.StreamID == "" {
 		return nil
 	}
-	return &session.KnownExpiry{
-		StreamID: outcome.answer.StreamID, RegisteredAfter: outcome.streamLast, ConfirmsGap: subscribeDelivery(body).ConfirmsGap,
-	}
+	return &session.KnownExpiry{StreamID: outcome.answer.StreamID, RegisteredAfter: outcome.streamLast}
 }
 
 func confirmedGap(body listenerwire.SubscribeRequest) *session.ExpiryKey {
