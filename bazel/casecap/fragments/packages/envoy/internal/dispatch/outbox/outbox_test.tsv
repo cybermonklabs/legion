@@ -19,7 +19,6 @@
 ["TestACreditThisReadResolvedTheRoleMentionToKeepsItsCopy"]	300
 ["TestACreditedSessionWhoseMentionFailsAfterTheBatchReadsItTakesTheCopy"]	300
 ["TestACreditedSessionsPendingMentionDefersTheEventOfAClaimedIssue"]	300
-["TestACursorOfAnotherStreamIsSetBackToThisStreamsStart"]	300
 ["TestADeclineTellsEveryFollowingSessionInDispatchsOwnWords"]	300
 ["TestADeliveredRoleIsLeftOutPastTheAddressBound"]	300
 ["TestADocumentEventARoleNeverTookIsToldOnTheDocumentsIssue"]	300
