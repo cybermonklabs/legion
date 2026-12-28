@@ -365,26 +365,28 @@ func (s *PgPeopleStore) retire(ctx context.Context, email, plain string) error {
 
 var _ auth.PeopleStore = (*PgPeopleStore)(nil)
 
-// EndSubject ends email's domain-mode sign-in only while its row records subject, empty meaning
-// none (auth.PeopleStore.EndSubject). It locks the row, compares its subject, and only then
-// advances the session generation (revokeSessionsSQL) and forgets the refresh token and
-// confirmation, all in one transaction, so a sign-in by another account cannot land between the
-// check and the writes.
-func (s *PgPeopleStore) EndSubject(ctx context.Context, email, subject string) (bool, error) {
+// EndJudged ends email's sign-in, under a group or a domain, only while its row still holds
+// judged's refresh token, and answers whether it did. It locks the row, compares the tokens, and
+// only then advances the session generation (revokeSessionsSQL) and forgets the refresh token and
+// confirmation, all in one transaction, so no sign-in lands between the comparison and the writes.
+// It opens the stored value to compare it, since two seals of one token differ. judged's token
+// opened when it was read, so a stored value that does not open was written since, and stands. A
+// token is one account's, so a sign-in under another Google account stands too.
+func (s *PgPeopleStore) EndJudged(ctx context.Context, email string, judged auth.PersonMembership) (bool, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return false, fmt.Errorf("end a sign-in: %w", err)
 	}
 	defer tx.Rollback(ctx)
 	var stored string
-	err = tx.QueryRow(ctx, `select coalesce(sub, '') from people where email = $1 for update`, email).Scan(&stored)
+	err = tx.QueryRow(ctx, `select coalesce(refresh_token, '') from people where email = $1 for update`, email).Scan(&stored)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("read the subject the end of a sign-in expects: %w", err)
+		return false, fmt.Errorf("read the refresh token the end of a sign-in expects: %w", err)
 	}
-	if stored != subject {
+	if token, err := s.seal.open(email, stored); err != nil || token != judged.RefreshToken {
 		return false, nil
 	}
 	if _, err := tx.Exec(ctx, revokeSessionsSQL, email); err != nil {

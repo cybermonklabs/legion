@@ -453,8 +453,8 @@ var Exemptions = map[string]map[string][]exemption{
 	"internal/dispatch/store/peoplestore/browser_principals.go": {
 		"bindPrincipalRun": {{"select issuer, subject, run::text, signin_epoch from browser_principals", rowLockReadsItsAnswer}}},
 	"internal/dispatch/store/peoplestore/people.go": {
-		"EndSubject": {{"select coalesce(sub, '') from people where email = $1 for update", rowLockReadsItsAnswer}},
-		"signIn":     {{"select coalesce(sub, ''), signin_epoch from people", rowLockReadsItsAnswer}}},
+		"EndJudged": {{"select coalesce(refresh_token, '') from people where email = $1 for update", rowLockReadsItsAnswer}},
+		"signIn":    {{"select coalesce(sub, ''), signin_epoch from people", rowLockReadsItsAnswer}}},
 	"internal/dispatch/store/search_items.go": {
 		"fillBM25CountsBatch": {{"select kind, id, done, force from search_items_bm25_terms_fill for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/store/text_tree_partitions.go": {

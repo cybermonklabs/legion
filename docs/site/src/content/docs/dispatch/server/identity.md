@@ -39,7 +39,7 @@ title: Identity
 
   Either way, Dispatch keeps the issuer's refresh token and confirms the person with it at least hourly, the hour measured on the database's clock (`people.confirmed_at`), so processes whose clocks differ agree on when it lapses.
   A refresh the issuer refuses (`400` or `401` with the OAuth error `invalid_grant`:
-  the token expired, was revoked or is not the client's), or one whose ID token no longer passes the rule or names another email, ends every session they hold.
+  the token expired, was revoked or is not the client's), or one whose ID token no longer passes the rule or names another email, ends every session they hold, unless a newer sign-in or a sign-out has replaced the token it judged.
   A refresh that fails any other way (the issuer undiscovered, down or slow, a `5xx` or `429`, another OAuth error, or an answer without an ID token that verifies) ends nothing:
   the request that found the confirmation lapsed is refused `503 SIGNIN_UNAVAILABLE`, the sessions and the refresh token are kept, and the first request after the issuer answers again refreshes and is served.
   A refresh sends the client's secret to the issuer's token endpoint the way the issuer's discovery document lists in `token_endpoint_auth_methods_supported`.

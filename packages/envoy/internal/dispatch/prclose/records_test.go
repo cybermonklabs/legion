@@ -1,9 +1,14 @@
 package prclose
 
 import (
+	"errors"
 	"net/http"
+	"slices"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
 
 func TestCloseAttemptAnswers(t *testing.T) {
@@ -125,6 +130,100 @@ func TestCloseAttemptAnswers(t *testing.T) {
 				if posted != wantPosts {
 					t.Errorf("comments stored on GitHub = %d, want %d", posted, wantPosts)
 				}
+			}
+		})
+	}
+}
+
+func TestACloseWhoseLeaseMovedOnWritesAndSendsNothingMore(t *testing.T) {
+	t.Parallel()
+	const (
+		none      = "no attempt"
+		attempted = "attempted"
+		commented = "commented"
+		sent      = "close sent"
+
+		mint = "the close token"
+	)
+	comments, events := commentsPath(1), "/repos/"+testRepo+"/issues/1/events"
+	for _, tc := range []struct {
+		name, state   string
+		arrange       func(r *rulesRig)
+		method, stall string
+		writes        []string
+	}{
+		{"insert the attempt", none, nil, http.MethodPost, mint, nil},
+		{"post the comment", attempted, nil, http.MethodPost, mint, nil},
+		{"send the close", commented, nil, http.MethodPost, mint, nil},
+		{"record the comment", attempted, nil, http.MethodPost, comments, []string{http.MethodPost}},
+		{"record a refused comment", attempted, func(r *rulesRig) { r.github.commentRefusal = http.StatusForbidden },
+			http.MethodPost, comments, []string{http.MethodPost}},
+		{"record the close", commented, nil, http.MethodPatch, pullPath(1), []string{http.MethodPatch}},
+		{"abandon the attempt", attempted, func(r *rulesRig) {
+			other := r.issue("ACME", 2, nil, nil)
+			r.github.amendPull(1, func(pull *rulesPull) { pull.key = other })
+		}, http.MethodGet, comments, nil},
+		{"drop the attempt", commented, func(r *rulesRig) { r.github.personEvent(1, "closed", r.now) }, http.MethodGet, events, nil},
+		{"clear the sent close", sent, nil, http.MethodGet, events, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRulesRig(t)
+			key := r.seedClose(1, "done", r.now.Add(-time.Minute))
+			if tc.state != none {
+				r.exec(`insert into pull_request_closes (repo, number, issue_key, rule, status, entry_event, entered_at, comment_id, commented_at, close_sent_at)
+					select $1, 1, $2, 'done', 'done', id, created_at,
+						case when $3 then 901 end, case when $3 then created_at end, case when $4 then now() end
+					from events where issue_key = $2 and type = 'issue.closed'`, testRepo, key, tc.state != attempted, tc.state == sent)
+			}
+			if tc.arrange != nil {
+				tc.arrange(r)
+			}
+			stored := func() (rows string) {
+				if err := r.pool.QueryRow(r.ctx, `select format('attempts [%s], close events %s',
+					(select string_agg(to_jsonb(c)::text, ', ') from pull_request_closes c),
+					(select count(*) from events where type = $1))`, PullRequestClosedEventType).Scan(&rows); err != nil {
+					t.Errorf("read the close's rows: %v", err)
+				}
+				return rows
+			}
+			const lease = "close-test"
+			fence, err := duty.AdvanceGeneration(r.ctx, r.pool, lease)
+			must(t, err)
+			want := ""
+			r.github.beforeRequest = func(method, path, body string) {
+				if strings.HasSuffix(path, "/access_tokens") && strings.Contains(body, `"pull_requests":"write"`) {
+					path = mint
+				}
+				if want != "" || method != tc.method || path != tc.stall {
+					return
+				}
+				if _, err := duty.AdvanceGeneration(r.ctx, r.pool, lease); err != nil {
+					t.Errorf("advance the lease's generation: %v", err)
+				}
+				want = stored()
+			}
+			former := *r
+			var end func()
+			former.ctx, end = duty.WithFence(r.ctx, fence)
+			defer end()
+			if err := former.closePass(); !errors.Is(err, duty.ErrFenced) {
+				t.Errorf("the former holder's pass answered %v, want %v", err, duty.ErrFenced)
+			}
+			if want == "" {
+				t.Fatalf("control: the pass never sent %s %s", tc.method, tc.stall)
+			}
+			if got := stored(); got != want {
+				t.Errorf("the former holder left %s\nwant %s", got, want)
+			}
+			var writes []string
+			for _, request := range r.github.requests() {
+				if request.method == http.MethodPatch || request.method == http.MethodPost && request.path == comments {
+					writes = append(writes, request.method)
+				}
+			}
+			if !slices.Equal(writes, tc.writes) {
+				t.Errorf("the pass sent the pull request's writes %v, want %v", writes, tc.writes)
 			}
 		})
 	}

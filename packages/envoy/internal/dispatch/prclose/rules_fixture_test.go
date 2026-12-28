@@ -337,6 +337,7 @@ type rulesGitHub struct {
 	noWriteGrant       bool
 	noInstallation     bool
 	beforePullRead     func(int) error
+	beforeRequest      func(method, path, body string)
 	commentRefusal     int
 	patchRefusal       int
 	loseCommentAnswer  bool
@@ -415,6 +416,9 @@ func (f *rulesGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		f.t.Errorf("read fixture request: %v", err)
 		w.WriteHeader(http.StatusBadRequest)
 		return
+	}
+	if f.beforeRequest != nil {
+		f.beforeRequest(r.Method, r.URL.Path, string(body))
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()

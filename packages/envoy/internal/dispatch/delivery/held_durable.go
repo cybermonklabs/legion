@@ -38,6 +38,18 @@ const intakeFallbackRetry = 15 * time.Minute
 
 func PushIntakeHold() string { return intakeHoldName(bus.DispatchDeliveryDurable) }
 
+func untilLost(ctx context.Context, hold *duty.Hold) (context.Context, context.CancelFunc) {
+	held, cancel := context.WithCancel(ctx)
+	go func() {
+		select {
+		case <-hold.Lost():
+			cancel()
+		case <-held.Done():
+		}
+	}()
+	return held, cancel
+}
+
 type intakeHoldToken struct {
 	subject string
 	start   uint64
@@ -97,6 +109,7 @@ type heldDurable struct {
 	config       func(*intakeTuning) natsgo.ConsumerConfig
 	name         string
 	tuning       *intakeTuning
+	fencedHold   bool
 	key          func(*natsgo.Msg) (string, *contracts.Envelope, bool)
 	handle       func(delivery *intakeDelivery, message intakeMessage)
 	fallback     func(config natsgo.ConsumerConfig) natsgo.ConsumerConfig
@@ -129,7 +142,7 @@ func newHeldDurable(tuning *intakeTuning, natsClient *bus.Client, leases Durable
 ) heldDurable {
 	return heldDurable{
 		nats: natsClient, leases: leases, holder: uuid.New(), throttle: &bindThrottle{everyDecision: tuning.reportEveryStandby},
-		config: config, name: config(tuning).Durable, tuning: tuning, key: key, handle: handle,
+		config: config, name: config(tuning).Durable, tuning: tuning, fencedHold: tuning.fencedHold, key: key, handle: handle,
 		clock: tuning.clock, holdClock: clock.Real(),
 	}
 }
@@ -318,7 +331,11 @@ func (d *heldDurable) fenced() bool {
 	d.mu.Lock()
 	delivery := d.delivering
 	d.mu.Unlock()
-	return delivery != nil && errors.Is(context.Cause(delivery.handling), duty.ErrFenced)
+	return delivery != nil && fencedOut(delivery.handling)
+}
+
+func fencedOut(ctx context.Context) bool {
+	return errors.Is(context.Cause(ctx), duty.ErrFenced)
 }
 
 func (d *heldDurable) check(ctx context.Context) {

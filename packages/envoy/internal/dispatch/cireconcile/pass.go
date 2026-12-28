@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -194,12 +195,7 @@ func (r *Reconciler) giveUp(ctx context.Context, writer Writer, head unreadHead)
 				"repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
 		}
 	}
-	if !r.stampGivenUp(ctx, head) {
-		remember(&r.givenUp, head.key(), r.clock())
-		return
-	}
-	delete(r.givenUp, head.key())
-	if !exists {
+	if r.stampGivenUp(ctx, head) && !exists {
 		r.clearExpiry(ctx, head, false)
 	}
 }
@@ -209,7 +205,7 @@ func (r *Reconciler) stampGivenUp(ctx context.Context, head unreadHead) bool {
 		r.Logger.Warn("ci reconcile did not stamp a head it gave up", "repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
 		return false
 	}
-	tx, err := r.Pool.Begin(ctx)
+	tx, err := duty.BeginFenced(ctx, r.Pool, pgx.TxOptions{})
 	if err != nil {
 		return failed(err)
 	}
@@ -227,14 +223,6 @@ func (r *Reconciler) stampGivenUp(ctx context.Context, head unreadHead) bool {
 		return failed(err)
 	}
 	return true
-}
-
-func (r *Reconciler) forgetGivenUp(now time.Time) {
-	for key, at := range r.givenUp {
-		if now.Sub(at) > verifyForget {
-			delete(r.givenUp, key)
-		}
-	}
 }
 
 func (r *Reconciler) leftUnstamped(ctx context.Context, writer Writer, head unreadHead, landed bool) {
@@ -432,7 +420,14 @@ func (r *Reconciler) leaveUnread(ctx context.Context, head unreadHead) {
 }
 
 func (r *Reconciler) clearWholeRead(ctx context.Context, head unreadHead) {
-	if err := delivery.ClearCIWholeRead(ctx, r.Pool, head.repo, head.number, head.sha); err != nil {
+	tx, err := duty.BeginFenced(ctx, r.Pool, pgx.TxOptions{})
+	if err == nil {
+		defer rollbackOnItsOwnContext(ctx, tx)
+		if err = delivery.ClearCIWholeRead(ctx, tx, head.repo, head.number, head.sha); err == nil {
+			err = tx.Commit(ctx)
+		}
+	}
+	if err != nil {
 		r.Logger.Warn("ci reconcile did not clear the whole-read request of a head it read whole", "repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
 	}
 }
@@ -504,7 +499,6 @@ func (r *Reconciler) Pass(ctx context.Context) {
 }
 
 func (r *Reconciler) headsToTakeUp(ctx context.Context, writer Writer, c *counts, stamped bool, marks bucketMarks) []unreadHead {
-	r.forgetGivenUp(r.clock())
 	heads, held, err := r.unreadHeads(ctx, UnreadGrace, UnreadPerPass, r.clock(), c.marks, stamped)
 	c.held = held
 	if err != nil {
@@ -542,11 +536,6 @@ func (r *Reconciler) takeUp(ctx context.Context, writer Writer, heads []unreadHe
 func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadHead, c *counts) *stop {
 	if head.via != "" {
 		return r.takeUpWholeReadVia(ctx, writer, head, c)
-	}
-	if _, held := r.givenUp[head.key()]; held {
-		c.gaveUp++
-		r.giveUp(ctx, writer, head)
-		return nil
 	}
 	owner, name, err := refs.SplitGitHubRepo(r.githubName(head.repo))
 	if err != nil {

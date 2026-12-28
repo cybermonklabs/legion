@@ -12,6 +12,7 @@ go_library(
     deps = [
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/delivery",
+        "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/envoy",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/githubapp",
@@ -41,6 +42,7 @@ go_test(
     deps = [
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/delivery",
+        "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/envoy",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/githubapp",

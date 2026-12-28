@@ -120,7 +120,8 @@ that admits a person is Dispatch's own.
 Either way, Dispatch keeps the issuer's refresh token, sealed, and confirms the person with it at
 least hourly: the first request after the hour refreshes the sign-in and applies the same rule to
 the refreshed ID token. A person the rule no longer admits loses every browser session, and so
-does anyone whose refresh token the issuer refuses as expired or revoked. A refresh the issuer
+does anyone whose refresh token the issuer refuses as expired or revoked, unless they have signed
+in again since. A refresh the issuer
 does not answer, as in an outage at the issuer, signs nobody out: that request is refused with
 `503 SIGNIN_UNAVAILABLE`, and the person's first request after the issuer answers again refreshes
 and goes through. Logout ends Dispatch's session only, not the issuer's.

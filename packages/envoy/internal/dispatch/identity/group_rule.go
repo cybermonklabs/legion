@@ -42,23 +42,16 @@ func (r GroupRule) BootLog(issuer, clientID string) {
 	slog.Info("dispatch: signing people in through the sign-in pool", "issuer", redact.URL(issuer), "client_id", clientID, "group", r.Group)
 }
 
+func (r GroupRule) EndLog(email, reason string) {
+	slog.Warn("dispatch: sign-in ended: the sign-in pool did not confirm the person's membership", "email", email, "reason", reason)
+}
+
 func (r GroupRule) CanRefresh(stored string) bool {
 	return true
 }
 
 func (r GroupRule) ConfirmSubject(claims oidc.Claims, stored string) (string, error) {
 	return "", nil
-}
-
-func (r GroupRule) End(ctx context.Context, people auth.PeopleStore, sessions auth.SessionStore, email, subject, reason string) error {
-	slog.Warn("dispatch: sign-in ended: the sign-in pool did not confirm the person's membership", "email", email, "reason", reason)
-	if err := sessions.RevokeSessions(ctx, email); err != nil {
-		return err
-	}
-	if err := people.End(ctx, email); err != nil {
-		return err
-	}
-	return ErrNoIdentity
 }
 
 func (r GroupRule) ConfirmCookie(ctx context.Context, people auth.PeopleStore, email, subject string) error {

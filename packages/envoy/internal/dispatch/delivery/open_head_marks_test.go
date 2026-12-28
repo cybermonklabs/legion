@@ -14,18 +14,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 const (
-	openHeadsMarked     = "dispatch delivery: marked every issue with an open head after the bind"
-	openHeadsNotMarked  = "dispatch delivery: mark every issue with an open head after the bind; it tries again"
-	waitingMarkingQuery = `from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and query like '%check_states_owe(owed.issue_key)%'`
+	deliveryLines       = "dispatch delivery"
+	ciLines             = "dispatch ci intake"
+	waitingMarkingQuery = `from pg_stat_activity where datname = current_database() and ` + lockwaittest.Waiting + ` and query like '%check_states_owe(owed.issue_key)%'`
 )
 
-func awaitOpenHeadsMarked(t *testing.T, logs func() []map[string]any, times int) {
+func awaitOpenHeadsMarked(t *testing.T, logs func() []map[string]any, intake string, times int) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("the marking of %d binds to end", times), func() (int, bool) {
-		marked := len(messagesOf(logs(), openHeadsMarked))
+		marked := len(messagesOf(logs(), intake+": marked every issue with an open head after the bind"))
 		return marked, marked >= times
 	})
 }
@@ -89,21 +90,26 @@ func (b *blockedMarks) awaitWaiting() {
 	})
 }
 
-func (b *blockedMarks) cancelWaiting() {
+func (b *blockedMarks) failWaiting(logs func() []map[string]any, intake string) {
 	b.t.Helper()
 	var cancelled int
 	if err := b.pool.QueryRow(b.ctx, `select count(pg_cancel_backend(pid)) `+waitingMarkingQuery).Scan(&cancelled); err != nil || cancelled == 0 {
 		b.t.Fatalf("cancelled %d markings (%v), want the one that waits", cancelled, err)
 	}
+	testwait.Until(b.t, "the marking that failed to be logged", func() (int, bool) {
+		failed := len(messagesOf(logs(), intake+": mark every issue with an open head after the bind; it tries again"))
+		return failed, failed == 1
+	})
+	b.awaitWaiting()
 }
 
-func (b *blockedMarks) requireMarkedAfterRelease(logs func() []map[string]any) {
+func (b *blockedMarks) requireMarkedAfterRelease(logs func() []map[string]any, intake string) {
 	b.t.Helper()
 	if marks := b.count(); marks != 0 {
 		b.t.Fatalf("%s holds %d marks while its marks are blocked, want none", b.issue, marks)
 	}
 	b.release()
-	awaitOpenHeadsMarked(b.t, logs, 1)
+	awaitOpenHeadsMarked(b.t, logs, intake, 1)
 	if marks := b.count(); marks == 0 {
 		b.t.Fatalf("%s holds no mark once the marking ended, want its open head marked owed", b.issue)
 	}
@@ -127,13 +133,8 @@ func TestATakeOverDeliversWhileItsMarkingIsBlockedAndEachTakeOverMarks(t *testin
 	waitFor(t, func() bool { return process.fetches(merged) == 1 }, func() string {
 		return "the intake handled no event beside its blocked marking: " + consumerState(publisher)
 	})
-	marks.cancelWaiting()
-	testwait.Until(t, "the marking that failed to be logged", func() (int, bool) {
-		failed := len(messagesOf(logs(), openHeadsNotMarked))
-		return failed, failed == 1
-	})
-	marks.awaitWaiting()
-	marks.requireMarkedAfterRelease(logs)
+	marks.failWaiting(logs, deliveryLines)
+	marks.requireMarkedAfterRelease(logs, deliveryLines)
 
 	clearMarks(t, ctx, pool)
 	if err := publisher.JS().DeleteConsumer(bus.Stream, bus.DispatchDeliveryDurable); err != nil {
@@ -144,7 +145,7 @@ func TestATakeOverDeliversWhileItsMarkingIsBlockedAndEachTakeOverMarks(t *testin
 		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
 		return err == nil && info.PushBound && info.Config.DeliverSubject != bound.Config.DeliverSubject
 	}, func() string { return "the intake never took its lost durable over again: " + consumerState(publisher) })
-	awaitOpenHeadsMarked(t, logs, 2)
+	awaitOpenHeadsMarked(t, logs, deliveryLines, 2)
 	if holds := len(messagesOf(logs(), "dispatch delivery: took the intake's hold")); holds != 1 {
 		t.Fatalf("the intake took its hold %d times, want both take-overs under one hold", holds)
 	}
@@ -164,33 +165,31 @@ func TestAnIntakeThatStopsInItsMarkingEndsItAndLeavesItToTheNextHolder(t *testin
 	first := startIntakeProcess(t, pool, natsURL, nil)
 	marks.awaitWaiting()
 
-	gate := make(chan struct{})
-	open := sync.OnceFunc(func() { close(gate) })
-	t.Cleanup(open)
-	first.intake.openHeads.running.Go(func() { <-gate })
-	stopped := make(chan struct{})
-	go func() {
-		first.stop()
-		close(stopped)
-	}()
-	requireStopWaitsForMarking(t, ctx, pool, bus.DispatchDeliveryDurable, stopped, open)
+	requireStopWaitsForMarking(t, ctx, pool, bus.DispatchDeliveryDurable, &first.intake.openHeads.running, first.stop)
 
 	startIntakeProcess(t, pool, natsURL, nil)
 	marks.awaitWaiting()
-	marks.requireMarkedAfterRelease(logs)
+	marks.requireMarkedAfterRelease(logs, deliveryLines)
 }
 
-func requireStopWaitsForMarking(t *testing.T, ctx context.Context, pool *store.Pool, durable string, stopped <-chan struct{}, end func()) {
+func requireStopWaitsForMarking(t *testing.T, ctx context.Context, pool *store.Pool, durable string, markings *sync.WaitGroup, stop func()) {
 	t.Helper()
+	gate := make(chan struct{})
+	end := sync.OnceFunc(func() { close(gate) })
+	t.Cleanup(end)
+	markings.Go(func() { <-gate })
+	stopped := make(chan struct{})
+	go func() {
+		stop()
+		close(stopped)
+	}()
 	testwait.Until(t, "the stopping intake to let its hold go", func() (string, bool) {
 		remaining, held, err := duty.Expiry(ctx, pool, intakeHoldName(durable))
 		return fmt.Sprintf("held %t for %s, %v", held, remaining, err), err == nil && (!held || remaining <= 0)
 	})
-	select {
-	case <-stopped:
-		t.Fatal("the intake's Run returned while a marking of its bind still ran on the pool")
-	case <-time.After(200 * time.Millisecond):
-	}
+	testwait.Quiet(t, "the return of the intake's Run while a marking of its bind still runs", stopped, 200*time.Millisecond,
+		"no state tells a Run that waits for its marking from one that is about to return, synctest cannot bubble its NATS "+
+			"and Postgres I/O, and the later action, the marking's end, makes both return")
 	end()
 	testwait.Receive(t, "the intake's Run to return once the marking ended", stopped)
 }
@@ -205,25 +204,11 @@ func TestTheCIIntakeAppliesWhileItsMarkingIsBlocked(t *testing.T) {
 	marks.awaitWaiting()
 
 	r.awaitAckFloor(r.publishDelivery(contracts.GithubCheckRun, "delivery-beside-marking", checkRunBodyAt(961, fmt.Sprintf("%040x", 961), "success")))
-	marks.cancelWaiting()
-	testwait.Until(t, "the marking that failed to be logged", func() (int, bool) {
-		failed := len(messagesOf(logs(), openHeadsNotMarked))
-		return failed, failed == 1
-	})
-	marks.awaitWaiting()
+	marks.failWaiting(logs, ciLines)
 
-	gate := make(chan struct{})
-	open := sync.OnceFunc(func() { close(gate) })
-	t.Cleanup(open)
-	first.openHeads.running.Go(func() { <-gate })
-	stopped := make(chan struct{})
-	go func() {
-		stop()
-		close(stopped)
-	}()
-	requireStopWaitsForMarking(t, ctx, r.pool, bus.DispatchCIDurable, stopped, open)
+	requireStopWaitsForMarking(t, ctx, r.pool, bus.DispatchCIDurable, &first.openHeads.running, stop)
 
 	r.start()
 	marks.awaitWaiting()
-	marks.requireMarkedAfterRelease(logs)
+	marks.requireMarkedAfterRelease(logs, ciLines)
 }

@@ -294,6 +294,29 @@ func TestTheSettlerAsksAWholeReadOfACarriedHead(t *testing.T) {
 	}
 }
 
+func TestAPassThatLostItsLeaseLeavesALaterWholeReadRequest(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, verdictAppID)
+	pull := head(67)
+	h.listHeads(pull)
+	h.post("check_run", webhookFor("check_run", actionsRun(pull, 1, "ci-ok"), pull.number), "carried-67")
+	h.github.setCheckRuns(gitHubRepository, pull.sha, actionsRun(pull, 1, "ci-ok"))
+	h.github.setWorkflowRuns(gitHubRepository, pull.sha, ciRun())
+	h.pass()
+	h.askWholeRead(pull)
+
+	h.passWhoseLeaseASuccessorTakes(runsOf(pull), h.replica().Pass, func() {
+		if asked := h.wholeReadAsked(pull); asked != "" {
+			t.Errorf("after the successor's whole read the request names %.7s, want it cleared", asked)
+		}
+		h.askWholeRead(pull)
+	})
+
+	if asked := h.wholeReadAsked(pull); asked != pull.sha {
+		t.Fatalf("after the late pass the request asked since is %q, want %.7s", asked, pull.sha)
+	}
+}
+
 // A whole read a settle asked for, whose writes change the head's record, marks the issues that
 // hold its pull request owed a settle of their check states (markPullRequest), so the settler
 // reads the record it asked for: the record watch marks a write that adds a suite's facts, not one

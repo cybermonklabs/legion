@@ -2,7 +2,6 @@
 ["TestBrowserPrincipalTheSignInEpochCountsEverySignInWriteAndNeverMovesBack"]	300
 ["TestPeopleTableRefusesAnEmailThatIsNotLowercase"]	300
 ["TestPgPeopleStoreConfirmKeepsTheRowOfAnotherGoogleAccount"]	300
-["TestPgPeopleStoreEndSubjectEndsOnlyTheAccountItNames"]	300
 ["TestPgPeopleStoreEndsTheSessionsOfAConcurrentFirstSignIn"]	300
 ["TestPgPeopleStoreEndsTheSessionsOfAnAddressAnotherGoogleAccountSignsInTo"]	300
 ["TestPgPeopleStoreKeepsEachPersonsMembership"]	300

@@ -19,6 +19,6 @@ type PeopleStore interface {
 	Membership(ctx context.Context, email string) (membership PersonMembership, found bool, err error)
 	Confirm(ctx context.Context, email, refreshToken string) error
 	ConfirmSubject(ctx context.Context, email, subject, refreshToken string) error
-	EndSubject(ctx context.Context, email, subject string) (ended bool, err error)
+	EndJudged(ctx context.Context, email string, judged PersonMembership) (ended bool, err error)
 	End(ctx context.Context, email string) error
 }

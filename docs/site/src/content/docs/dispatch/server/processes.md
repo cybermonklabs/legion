@@ -218,18 +218,18 @@ What the two processes share, and what each keeps to itself:
   A query waits for a connection or lock for up to 20 seconds, or until its caller's earlier deadline.
   A full lane logs the waiting installation and any tracked holders, and increments `envoy_dispatch_github_graphql_pool_waits_total` for that lane.
 
-- No leased background loop starts a pass beside another process's pass of the same loop, and the one overlap is a holder whose lease connection died: its pass can run on beside the new holder's, to its end or, in the three loops below, to its first write.
+- No leased background loop starts a pass beside another process's pass of the same loop, and the one overlap is a holder whose lease connection died: its pass can run on beside the new holder's, to its end or, in the loops below, to its first fenced write.
   Each pass takes a named session-level advisory lease for its length (`duty.Exclusive`), so a process whose attempt lands inside another's pass finds it held and logs a skip.
   The leased timer loops that the `store.LeasePoolSize` comment (`internal/dispatch/store/pool.go`) lists write each pass to `duty_passes` (migration `0115`), so a process whose tick lands between another's passes still finds the period served and logs a skip.
   A row per lease and period is what keeps two builds whose interval for one loop differs from each running on every tick after the other's pass: the processes at one period make one pass per period between them, whatever the processes at another period do.
 
 - A lease or a hold keeps one holder, and it does not stop the late write of a holder that lost it, such as a pass whose lease connection died while its GitHub read ran on.
-  Three loops would do harm with such a write: the merge window reconcile (`merge-window-reconcile`), the check states settler (`check-states:<KEY>`) and the Legion state intake (hold `delivery-intake-legion-state-events`).
+  These loops would do harm with such a write: the merge window reconcile (`merge-window-reconcile`), the delivery reconcile with its pull request closes (`delivery-reconcile`), the CI reconcile (`ci-reconcile`), the check states settler (`check-states:<KEY>`), the Legion state intake (hold `delivery-intake-legion-state-events`) and the delivery event intake (hold `delivery-intake-delivery-events`).
   Each writes under a generation of its lease's name, a row of `duty_lease_generations` that a holder advances once it holds the lease and before its first write (`duty.ExclusiveFenced`, `duty.AdvanceGeneration`).
-  Each of their writes, save a wake (`pg_notify`), the GitHub client's rate ledger and the intake's age-based read prune, reads that row `for share` in its own transaction (`duty.BeginFenced`); where the generation has moved past the holder's, the write writes nothing and the pass ends.
+  Each of their writes that would do harm late reads that row `for share` in its own transaction (`duty.BeginFenced`); where the generation has moved past the holder's, the write writes nothing and the pass ends.
   An advance that timed out and landed late can move it under a holder that still owns its hold.
-  Once a write of the Legion state intake is refused for that, the intake stops delivering at a later check, and its next take-over advances the generation again.
-  A build older than migration `20261225072844` advances no generation and checks none, so while a roll from it runs, a late write of its processes, or of a process one of them took the lease from, still commits.
+  Once a write of either intake is refused for that, the intake stops delivering at a later check, and its next take-over advances the generation again.
+  A build older than a loop's fence advances no generation for that loop and checks none, so while a roll from it runs, a late write of its processes, or of a process one of them took the lease from, still commits.
   The new holder's advance waits for an open write of the old one, and Postgres ends such a transaction once it is idle for ten seconds.
   Its row lock ends at most ten seconds after its last statement ends.
   A waiting advance then proceeds; one that already timed out must be tried again.

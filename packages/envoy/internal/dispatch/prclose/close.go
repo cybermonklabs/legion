@@ -218,6 +218,9 @@ func (p *pass) try(ctx context.Context, row candidate) error {
 		}
 	}
 	if row.attempt.commentID == nil {
+		if err := p.checkFence(ctx); err != nil {
+			return err
+		}
 		comment, err := p.github.CreateIssueComment(ctx, token, owner, repo, row.number, row.commentBody())
 		if err != nil {
 			return p.githubWriteRefusal(ctx, row, "post the close comment", err, false)

@@ -119,6 +119,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   A read no later read mends (the App not installed, GitHub's 404, 410 or 403 with no rate limit behind it, a page past the response limit, a listing past 100 pages) is stamped and marked given up (`pull_request_heads.ci_gave_up_sha`).
   The pass logs `ci reconcile gave up a head: no later read of it mends its failure` at WARN.
   No pass takes the given-up head up again at that commit beside either listener.
+  A process that lost the lease `ci-reconcile` during its pass writes no give-up and clears no whole-read request (`duty.BeginFenced`), since another process's pass can have read the head since.
   If it is still its open pull request's head, the issues that hold the pull request are marked (A head whose record expired, below).
   A head whose run write did not land gets no stamp and no other write, no suite and no status, and is read again after that same wait.
   A head the pass waits on is left out of its read of the heads, so it holds no place of the 500.
