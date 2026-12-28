@@ -73,6 +73,8 @@ function isUnavailable(answer: { readonly kind: string }): answer is Unavailable
   return answer.kind === "unavailable";
 }
 
+const SILENCE_MS = 5_000;
+
 /** Makes the hold that a session's coordinator and its host's own saves share. */
 export function createStoreHold(options: StoreHoldOptions): StoreHold {
   let waiting = false;
@@ -89,13 +91,31 @@ export function createStoreHold(options: StoreHoldOptions): StoreHold {
     waiting: () => waiting,
     async ask(question, until) {
       let leave: (() => void) | undefined;
+      const refuse = (answer: Unavailable): void => {
+        waiting = true;
+        options.refused?.(answer);
+      };
+      const answered = async <T>(work: Promise<T>): Promise<T> => {
+        let silentMs = 0;
+        const silence = setInterval(() => {
+          silentMs += SILENCE_MS;
+          if (asking === undefined) leave = lead();
+          const reason = `the store has not answered for ${silentMs / 1_000} seconds`;
+          refuse({ kind: "unavailable", reason });
+        }, SILENCE_MS);
+        try {
+          return await until(work);
+        } finally {
+          clearInterval(silence);
+        }
+      };
       try {
         for (;;) {
           if (leave === undefined) {
             while (asking !== undefined) await until(asking);
             if (waiting) leave = lead();
           }
-          const answer = await until(question());
+          const answer = await answered(question());
           if (!isUnavailable(answer)) {
             if (leave !== undefined) {
               waiting = false;
@@ -103,8 +123,7 @@ export function createStoreHold(options: StoreHoldOptions): StoreHold {
             }
             return answer;
           }
-          waiting = true;
-          options.refused?.(answer);
+          refuse(answer);
           if (leave === undefined) {
             if (asking !== undefined) continue;
             leave = lead();
