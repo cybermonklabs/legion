@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -170,12 +171,8 @@ func startSessionsProcess(t *testing.T, what string, command *exec.Cmd) {
 
 func sessionsAwait(t *testing.T, what string, within time.Duration, ready func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(within)
-	for !ready() {
-		if time.Now().After(deadline) {
-			t.Fatalf("waited %s for %s", within, what)
-		}
-		time.Sleep(250 * time.Millisecond)
+	if !testwait.Holds(within, 250*time.Millisecond, ready) {
+		t.Fatalf("waited %s for %s", within, what)
 	}
 }
 
