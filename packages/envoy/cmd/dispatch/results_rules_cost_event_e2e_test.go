@@ -142,6 +142,7 @@ const (
 	costStepFifthSecondEvent  = "the second marked read of the fifth head's issue"
 	costStepSixthSecondEvent  = "the second marked read of the sixth head's issue"
 	costStepMovedEvent        = "the dispatch architecture-sync of the moved head"
+	costStepHoldEvent         = "the hold control's status delivery and record reads"
 )
 
 var costHeadReads = []string{
@@ -276,6 +277,7 @@ type costBuildEvent struct {
 	unmarked                            []string
 	reads                               map[string]costReadEvent
 	history                             []int64
+	hold                                costHoldEvent
 	ran                                 bool
 }
 
@@ -311,6 +313,7 @@ func (b *costBuildEvent) run(t *testing.T) {
 		}
 	}
 	b.ran = true
+	b.steps.during(costStepHoldEvent, func() { b.holdControl(t) })
 }
 
 func (b *costBuildEvent) fixture(t *testing.T) {
@@ -533,9 +536,10 @@ var costStatementsEvent = map[string]int{
 // 2,000 gap rows in four stream epochs and 200 work rows, a quarter covered, every row released. The
 // limits above stay as they are, and each read runs under the role's statement_timeout, so a read
 // past it fails the test. The fixture stores no commit status, so no marked read runs the lane hold
-// (laneGapRule runs only for a head with a status); the control stores one status at an open pull
-// request's head and reads that head's record: the history alone leaves the status unmarked, and one
-// uncovered row whose gap_to is after the status's known time marks it status_before_lane_gap.
+// (laneGapRule runs only for a head with a status); the control, the run's last step while the
+// server and the listener still run, stores one status at an open pull request's head and reads that
+// head's record: the history alone leaves the status unmarked, and one uncovered row whose gap_to is
+// after the status's known time marks it status_before_lane_gap.
 // Mutants: an anchored alarm, a guarded replacement or a measured row that coverage no longer
 // releases (the history holds the lane past the status; the control's first read fails); the
 // record's status read without the hold (the control's second read fails).
@@ -682,7 +686,18 @@ func TestResultsRulesCostNoRequestAndOneStatementInEventMode(t *testing.T) {
 
 	t.Run("control: a read of a head's record over the retained history runs the lane hold, which the history alone leaves clear and one uncovered row after a status's known time sets", func(t *testing.T) {
 		head.requireRan(t)
-		head.holdControl(t)
+		hold := head.hold
+		if !hold.ran {
+			t.Fatal("the hold control did not finish while the server ran; the run's subtest logged why")
+		}
+		if hold.alone {
+			t.Errorf("over the retained history alone the status %s, known at %s, reads %s; want it unmarked, since every row of the history is released (the rows outside the history: %q)",
+				costHoldContextEvent, hold.known, cievents.GapStatusBeforeLaneGap, hold.others)
+		}
+		if !hold.after {
+			t.Errorf("with an uncovered row of the history's stream epoch %d ending at %s, the status %s, known at %s, does not read %s; want it marked, or the read did not run the hold",
+				head.history[0], hold.gapTo, costHoldContextEvent, hold.known, cievents.GapStatusBeforeLaneGap)
+		}
 	})
 
 	t.Run("the test logs the db_calls counts and the loopback GitHub's record", func(t *testing.T) {
@@ -703,12 +718,24 @@ const (
 	costHoldUncoveredSeq  = 200000
 )
 
+// costHoldEvent is what the hold control saw while the server ran: whether the status read marked
+// over the retained history alone and with the uncovered row, the status's known time and the
+// uncovered row's end, and the rows outside the history when the first read marked the status.
+type costHoldEvent struct {
+	ran          bool
+	known, gapTo time.Time
+	alone, after bool
+	others       string
+}
+
 // holdControl is design 4.10's control that the read of a head's record runs the lane hold over the
 // retained history: once the record stores a status at the head of an open pull request, a read of
 // the record (cievents.Read, which the results read and the check states settler make) does not
 // mark the status while the history alone is in the database, and marks it status_before_lane_gap
 // once one uncovered row of a history epoch ends after the status's known time. Each read runs on
-// the server's database under the role's statement_timeout.
+// the server's database under the role's statement_timeout. It runs as the run's last step, while
+// the server and the listener still run, and records what the reads saw in b.hold; the control
+// subtest judges it.
 func (b *costBuildEvent) holdControl(t *testing.T) {
 	t.Helper()
 	s := b.server
@@ -732,26 +759,23 @@ func (b *costBuildEvent) holdControl(t *testing.T) {
 			return gap.Name == costHoldContextEvent && gap.Reason == cievents.GapStatusBeforeLaneGap
 		})
 	}
-	if marked("over the retained history alone") {
-		var others string
+	b.hold.known = known
+	b.hold.alone = marked("over the retained history alone")
+	if b.hold.alone {
 		if err := s.database.Pool.QueryRow(testwait.Context(t), `select coalesce(string_agg(format('%s %s..%s to %s unmeasured %s reason %s',
 			stream_epoch, first_seq, last_seq, gap_to, unmeasured, reason), '; ' order by id), '') from ci_event_gaps
-			where stream_epoch <> all($1)`, b.history).Scan(&others); err != nil {
-			others = err.Error()
+			where stream_epoch <> all($1)`, b.history).Scan(&b.hold.others); err != nil {
+			b.hold.others = err.Error()
 		}
-		t.Errorf("over the retained history alone the status %s, known at %s, reads %s; want it unmarked, since every row of the history is released (the rows outside the history: %q)",
-			costHoldContextEvent, known, cievents.GapStatusBeforeLaneGap, others)
 	}
-	gapTo := time.Now().UTC().Truncate(time.Second)
+	b.hold.gapTo = time.Now().UTC().Truncate(time.Second)
 	if _, err := s.database.Pool.Exec(testwait.Context(t), `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to,
 		closed_at, counted_at, unmeasured) values ($1, $2, $2, $3, $4, $4, $4, false)`,
-		b.history[0], int64(costHoldUncoveredSeq), known.Add(time.Minute), gapTo); err != nil {
+		b.history[0], int64(costHoldUncoveredSeq), known.Add(time.Minute), b.hold.gapTo); err != nil {
 		t.Fatalf("store the uncovered row %d of stream epoch %d: %v", costHoldUncoveredSeq, b.history[0], err)
 	}
-	if !marked("with one uncovered row after the status") {
-		t.Errorf("with an uncovered row of the history's stream epoch %d ending at %s, the status %s, known at %s, does not read %s; want it marked, or the read did not run the hold",
-			b.history[0], gapTo, costHoldContextEvent, known, cievents.GapStatusBeforeLaneGap)
-	}
+	b.hold.after = marked("with one uncovered row after the status")
+	b.hold.ran = true
 }
 
 // The shape of the retained history seedHoldCostHistory writes (design 14165 r8, 4.10).
