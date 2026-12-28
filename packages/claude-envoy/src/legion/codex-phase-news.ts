@@ -11,7 +11,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs"
-import { lstat, mkdir, open } from "node:fs/promises"
+import { lstat, mkdir } from "node:fs/promises"
 import { dirname, isAbsolute, join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
@@ -38,8 +38,7 @@ export interface PhaseSource {
   readonly sessionID: string
   readonly claimToken: string
   readonly generation: number
-  /** Once it aborts, a step that meets a locked database fails instead of waiting for the lock. */
-  readonly signal?: AbortSignal | undefined
+  readonly retryLockedUntil: AbortSignal
 }
 
 export function writeCodexObservedWait(source: PhaseSource, waitId: string | undefined): void {
@@ -82,18 +81,14 @@ async function openPhaseNews(source: Pick<PhaseSource, "home" | "sessionID">): P
   await privateDirectory(dirname(directory))
   await privateDirectory(directory)
   const path = join(directory, "phase-inputs.sqlite")
-  const file = await open(
-    path,
-    constants.O_CREAT | constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-    0o600,
-  )
   try {
-    const info = await file.stat()
-    if (!info.isFile() || (info.mode & 0o777) !== 0o600 || info.uid !== process.getuid?.()) {
-      throw new Error("The Codex phase inputs must be a private file owned by the worker")
-    }
-  } finally {
-    await file.close()
+    closeSync(openSync(path, "wx", 0o600))
+  } catch (error) {
+    if (!hasErrnoCode(error, "EEXIST")) throw error
+  }
+  const info = await lstat(path)
+  if (!info.isFile() || (info.mode & 0o777) !== 0o600 || info.uid !== process.getuid?.()) {
+    throw new Error("The Codex phase inputs must be a private file owned by the worker")
   }
   const database = new Database(path, { strict: true })
   try {
@@ -165,8 +160,10 @@ async function openPhaseNews(source: Pick<PhaseSource, "home" | "sessionID">): P
   }
 }
 
+type JournalSource = Pick<PhaseSource, "home" | "sessionID" | "retryLockedUntil">
+
 async function withPhaseNews<T>(
-  source: Pick<PhaseSource, "home" | "sessionID" | "signal">,
+  source: JournalSource,
   transaction: (database: Database) => T | Promise<T>,
 ): Promise<T> {
   for (;;) {
@@ -179,7 +176,7 @@ async function withPhaseNews<T>(
         database.close()
       }
     } catch (error) {
-      if (!hasErrnoCode(error, "SQLITE_BUSY") || source.signal?.aborted) throw error
+      if (!hasErrnoCode(error, "SQLITE_BUSY") || source.retryLockedUntil.aborted) throw error
     }
     await delay(JOURNAL_RETRY_MS)
   }
@@ -528,7 +525,6 @@ export async function retainManagedCodexAcceptance(
   attempt: number,
   create?: () => RetainedUserTurnRequest,
 ): Promise<RetainedUserTurnRequest | undefined> {
-  let firstTryRequest: RetainedUserTurnRequest | undefined
   return withPhaseNews(source, (database) => {
     return database
       .transaction(() => {
@@ -540,8 +536,7 @@ export async function retainManagedCodexAcceptance(
           .get(source.claimToken, source.generation, messageId, attempt)
         if (retained !== null) return RetainedAcceptRequest.parse(JSON.parse(retained.request))
         if (create === undefined) return undefined
-        firstTryRequest ??= create()
-        const request = firstTryRequest
+        const request = create()
         const wait = readPublishedWait(
           database,
           source,
@@ -564,7 +559,7 @@ export async function retainManagedCodexAcceptance(
         )
         return request
       })
-      .immediate()
+      .exclusive()
   })
 }
 
@@ -958,12 +953,11 @@ export async function completeCodexHookOutput(
 }
 
 export async function hasConfirmedCodexHookTake(
-  home: string,
-  sessionID: string,
+  source: JournalSource,
   inbox: string,
   entry: string,
 ): Promise<boolean> {
-  return withPhaseNews({ home, sessionID }, (database) => {
+  return withPhaseNews(source, (database) => {
     return (
       database
         .query<unknown, [string, string]>(`

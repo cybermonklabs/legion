@@ -1,6 +1,14 @@
 import { Database } from "bun:sqlite"
 import { expect, spyOn, test } from "bun:test"
-import { readFile, writeFile } from "node:fs/promises"
+import {
+  chmod,
+  type FileHandle,
+  open,
+  readFile,
+  rename,
+  symlink,
+  writeFile,
+} from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { LegionWaitNewsRequest } from "@legion/contracts/legion-api"
 import { OWED_READ_BOUND_MS } from "@legion/pi-shared/phase-reminder"
@@ -24,7 +32,16 @@ import {
   retainManagedCodexAcceptance,
   returnCodexHookTake,
 } from "../src/legion/codex-phase-news"
-import { databaseIn, type Routes, startLifecycle } from "./codex-lifecycle-fixture"
+import {
+  databaseIn,
+  endsBeforeMoreTries,
+  lockFromAnotherProgram,
+  markThread,
+  type Routes,
+  recordRefusals,
+  sourceIn,
+  startLifecycle,
+} from "./codex-lifecycle-fixture"
 import { codexRoleFixture, registration, threadId } from "./codex-role-fixture"
 import { codexHomes, recordFor, startCodexServer } from "./codex-server-process"
 import { recordedTakes } from "./recorded-takes"
@@ -32,89 +49,6 @@ import { collected } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const { scratch } = codexRoleFixture()
-
-const sourceIn = (home: string, generation = registration.generation): PhaseSource => ({
-  home,
-  sessionID: threadId,
-  claimToken: registration.claimToken,
-  generation,
-})
-
-interface HeldLock extends AsyncDisposable {
-  release(): Promise<void>
-}
-
-async function lockFromAnotherProgram(home: string): Promise<HeldLock> {
-  const holder = Bun.spawn(
-    [
-      process.execPath,
-      "-e",
-      `
-const { Database } = require("bun:sqlite")
-const database = new Database(${JSON.stringify(databaseIn(home))})
-database.exec("PRAGMA busy_timeout = 5000; BEGIN EXCLUSIVE")
-process.stdout.write("held")
-await Bun.stdin.text()
-database.close()
-`,
-    ],
-    { stdin: "pipe", stdout: "pipe", stderr: "inherit" },
-  )
-  const said = collected(holder.stdout)
-  await until("another program to hold the phase database", () => said.text() === "held")
-  return {
-    async release() {
-      await holder.stdin.end()
-      expect(await holder.exited).toBe(0)
-    },
-    async [Symbol.asyncDispose]() {
-      holder.kill()
-      await holder.exited
-    },
-  }
-}
-
-async function recordRefusals(directory: string) {
-  const record = join(directory, "refusals")
-  const preload = join(directory, "record-refusals.ts")
-  await writeFile(record, "")
-  await writeFile(
-    preload,
-    `
-import { Database } from "bun:sqlite"
-import { appendFileSync } from "node:fs"
-const { exec } = Database.prototype
-Database.prototype.exec = function (...args) {
-  try {
-    return exec.apply(this, args)
-  } catch (error) {
-    if (error.code === "SQLITE_BUSY") appendFileSync(${JSON.stringify(record)}, "refused\\n")
-    throw error
-  }
-}
-`,
-  )
-  return {
-    preload,
-    count: async () => (await readFile(record, "utf8")).split("\n").length - 1,
-  }
-}
-
-async function endsBeforeMoreTries(
-  exited: Promise<unknown>,
-  refused: { readonly count: () => Promise<number> },
-): Promise<boolean> {
-  let ended = false
-  void exited.then(() => {
-    ended = true
-  })
-  const before = await refused.count()
-  await until(
-    "the program to end or to go on trying",
-    async () => ended || (await refused.count()) >= before + 4,
-  )
-  return ended
-}
 
 test("a Codex worker's lifecycle goes on after another program held the phase database for longer than one wait", async () => {
   const home = scratch()
@@ -150,6 +84,22 @@ test("the lifecycle ends with its input although the phase database stays locked
   const end = role.finish()
   expect(await endsBeforeMoreTries(end, refused)).toBe(true)
   expect(await end).toMatchObject({ code: 0 })
+})
+
+test("the lifecycle ends with its input inside an event that waits for the lock", async () => {
+  const home = scratch()
+  const refused = await recordRefusals(home)
+  await using role = await startLifecycle(home, {}, { lifecyclePreload: refused.preload })
+  await role.handled()
+  await using _lock = await lockFromAnotherProgram(home)
+  await role.send({ event: "probe" })
+  await until("the event to meet the lock", refused.count)
+  const end = role.finish()
+  expect(await endsBeforeMoreTries(end, refused)).toBe(true)
+  expect(await end).toEqual({
+    code: 1,
+    stderr: "legion: The Codex phase reminder stopped: database is locked\n",
+  })
 })
 
 const DAEMON_BOUND_MS = 1_000
@@ -204,7 +154,7 @@ const whileLocked = (path, step) => {
 }
 let locked = false
 Database.prototype.exec = function (sql, ...args) {
-  if (!sql.includes("PRAGMA busy_timeout")) return exec.call(this, sql, ...args)
+  if (!sql.includes("CREATE TABLE")) return exec.call(this, sql, ...args)
   const quick = sql.replace(/busy_timeout = \\d+/, "busy_timeout = 1")
   const open = () => exec.call(this, quick, ...args)
   locked = !locked
@@ -269,7 +219,12 @@ test("each step of the lifecycle that meets a locked phase database is done afte
     dispatchMessageId: crypto.randomUUID(),
     content: "A message the native queue took",
   })
-  await attemptManagedCodexAdmission(source, consumed.clientId, async () => undefined)
+  await attemptManagedCodexAdmission(
+    source,
+    consumed.clientId,
+    () => undefined,
+    () => undefined,
+  )
   const receipt = join(codexPhaseNewsDirectory(home, threadId), consumed.clientId)
   await writeFile(`${receipt}.json`, JSON.stringify({ threadId }), { mode: 0o600 })
   await writeFile(
@@ -365,7 +320,7 @@ function meetLocks(...holders: readonly Holder[]) {
     sql,
     ...args
   ) {
-    if (!sql.includes("PRAGMA busy_timeout")) return exec.call(this, sql, ...args)
+    if (!sql.includes("CREATE TABLE")) return exec.call(this, sql, ...args)
     const opened = exec.call(this, sql.replace(/busy_timeout = \d+/, "busy_timeout = 1"), ...args)
     const holder = holders[opens]
     opens += 1
@@ -427,7 +382,7 @@ test("a hook's take goes back once when both of its transactions meet a lock", a
   ])
 })
 
-test("an acceptance whose commit meets a lock keeps the one request that holds the proof", async () => {
+test("an acceptance that meets a reader keeps the one request that holds the proof", async () => {
   const home = scratch()
   const source = sourceIn(home)
   const proofs = ["the only proof"]
@@ -446,7 +401,7 @@ test("an acceptance whose commit meets a lock keeps the one request that holds t
   })
 })
 
-test("a queue attempt whose commit meets a lock is recorded after its receipt is written again", async () => {
+test("a queue attempt that meets a reader checks the queue again and places its receipt once", async () => {
   const home = scratch()
   const source = sourceIn(home)
   const inbox = codexInboxDirectory(home, threadId)
@@ -454,25 +409,134 @@ test("a queue attempt whose commit meets a lock is recorded after its receipt is
     dispatchMessageId: crypto.randomUUID(),
     content: "A person's message",
   })
+  let checks = 0
   let receipts = 0
   {
     using _locks = meetLocks("a reader", undefined)
-    await attemptManagedCodexAdmission(source, clientId, async () => {
-      receipts += 1
-    })
+    await attemptManagedCodexAdmission(
+      source,
+      clientId,
+      () => {
+        checks += 1
+      },
+      () => {
+        receipts += 1
+      },
+    )
   }
-  expect(receipts).toBe(2)
+  expect({ checks, receipts }).toEqual({ checks: 2, receipts: 1 })
   expect((await readManagedCodexHandoff(source, inbox, entry))?.admission).toBe("attempted")
 })
 
-async function markThread(directory: string): Promise<string> {
-  const marker = join(directory, `thread-${registration.generation}.json`)
-  const { claimToken } = registration
-  const transcriptPath = join(directory, "sessions", `${threadId}.jsonl`)
-  await writeFile(marker, JSON.stringify({ threadId, transcriptPath }), { mode: 0o600 })
-  await writeFile(`${marker}.role`, JSON.stringify({ threadId, claimToken }), { mode: 0o600 })
-  return marker
+test("a queue attempt checks the queue again after it waited for another program's lock", async () => {
+  const home = scratch()
+  const source = sourceIn(home)
+  const inbox = codexInboxDirectory(home, threadId)
+  const { clientId } = await prepareManagedCodexHandoff(source, inbox, "queued.json", {
+    dispatchMessageId: crypto.randomUUID(),
+    content: "A person's message",
+  })
+  await using lock = await lockFromAnotherProgram(home, {
+    begin: "BEGIN IMMEDIATE",
+    heldAfterReleaseMs: 300,
+  })
+  let checks = 0
+  let released: Promise<void> | undefined
+  await attemptManagedCodexAdmission(
+    source,
+    clientId,
+    () => {
+      checks += 1
+      released ??= lock.release()
+    },
+    () => undefined,
+  )
+  await released
+  expect(checks).toBeGreaterThan(1)
+})
+
+function writeFromAnotherProgram(home: string): string {
+  return Bun.spawnSync(
+    [
+      process.execPath,
+      "-e",
+      `
+const { Database } = require("bun:sqlite")
+const database = new Database(${JSON.stringify(databaseIn(home))})
+database.exec("PRAGMA busy_timeout = 50")
+try {
+  database.run("INSERT INTO retired_wait (claim_token, wait_id) VALUES ('another program', 'a wait')")
+  process.stdout.write("wrote")
+} catch (error) {
+  process.stdout.write(error.message)
 }
+`,
+    ],
+    { stderr: "inherit" },
+  ).stdout.toString()
+}
+
+async function holdNextFileClose(path: string) {
+  const file = await open(path, "w")
+  const prototype: FileHandle = Object.getPrototypeOf(file)
+  await file.close()
+  const { close } = prototype
+  let land: (() => void) | undefined
+  const closing = spyOn(prototype, "close").mockImplementation(function (this: FileHandle) {
+    if (land !== undefined) return close.call(this)
+    const closed = Promise.withResolvers<void>()
+    land = () => closed.resolve(close.call(this))
+    return closed.promise
+  })
+  return {
+    held: () => land !== undefined,
+    land: () => land?.(),
+    [Symbol.dispose]: () => closing.mockRestore(),
+  }
+}
+
+test("a queue attempt keeps its lock when a file close that another step began lands inside it", async () => {
+  const home = scratch()
+  const source = sourceIn(home)
+  const inbox = codexInboxDirectory(home, threadId)
+  const { clientId, entry } = await prepareManagedCodexHandoff(source, inbox, "queued.json", {
+    dispatchMessageId: crypto.randomUUID(),
+    content: "A person's message",
+  })
+  using files = await holdNextFileClose(join(home, "a-file"))
+  let readEnded = false
+  const read = readCodexPhaseNews(source, false).finally(() => {
+    readEnded = true
+  })
+  await until("the read to end or to begin a file close", () => readEnded || files.held())
+  let anotherProgram: string | undefined
+  await attemptManagedCodexAdmission(
+    source,
+    clientId,
+    () => undefined,
+    () => {
+      files.land()
+      anotherProgram = writeFromAnotherProgram(home)
+    },
+  )
+  await read
+  expect(anotherProgram).toBe("database is locked")
+  expect((await readManagedCodexHandoff(source, inbox, entry))?.admission).toBe("attempted")
+})
+
+test("the phase database is refused unless it is a private file of the worker", async () => {
+  const home = scratch()
+  const source = sourceIn(home)
+  await readCodexPhaseNews(source, false)
+  const refusal = "The Codex phase inputs must be a private file owned by the worker"
+  await chmod(databaseIn(home), 0o644)
+  await expect(readCodexPhaseNews(source, false)).rejects.toThrow(refusal)
+  await chmod(databaseIn(home), 0o600)
+  const elsewhere = join(home, "elsewhere.sqlite")
+  await rename(databaseIn(home), elsewhere)
+  await symlink(elsewhere, databaseIn(home))
+  await expect(readCodexPhaseNews(source, false)).rejects.toThrow(refusal)
+})
 
 test("a hook that meets a locked phase database leaves the message waiting and ends", async () => {
   const home = scratch()

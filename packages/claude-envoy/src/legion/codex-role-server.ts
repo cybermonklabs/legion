@@ -242,6 +242,8 @@ async function serveRole(config: RoleConfig): Promise<void> {
     { name: "legion", version: BUILD.version },
     { capabilities: { tools: {} } },
   )
+  const stopping = new AbortController()
+  server.onclose = () => stopping.abort()
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [tool] }))
   let waitDeclaration = Promise.resolve()
   server.setRequestHandler(CallToolRequestSchema, async (request, { signal }) => {
@@ -252,20 +254,25 @@ async function serveRole(config: RoleConfig): Promise<void> {
     }
     const claim = await authorizedClaim(config, request.params._meta?.["threadId"])
     const daemon = config.daemon
-    const phaseSource = { home: config.home, ...claim }
+    const untilCancelled = { home: config.home, ...claim, retryLockedUntil: signal }
+    const untilStopped = { ...untilCancelled, retryLockedUntil: stopping.signal }
     const declareWait: LegionDaemonClient["declareWait"] = async (wait) => {
-      const sequence = await prepareCodexWait(phaseSource, wait)
+      const sequence = await prepareCodexWait(untilCancelled, wait)
+      if (signal.aborted) {
+        await refuseCodexWait(untilStopped, sequence)
+        signal.throwIfAborted()
+      }
       const answer = await daemon.declareWait(wait).catch(async (error: unknown) => {
         if (
           error instanceof LegionDaemonApiError &&
           error.refusalShape &&
           [400, 401, 403, 404, 409, 422].includes(error.status)
         )
-          await refuseCodexWait(phaseSource, sequence)
+          await refuseCodexWait(untilStopped, sequence)
         throw error
       })
       await confirmCodexWait(
-        phaseSource,
+        untilStopped,
         sequence,
         answer.wait.id,
         answer.wait.wakeAt ?? wait.wakeAt,
@@ -308,6 +315,7 @@ async function serveRole(config: RoleConfig): Promise<void> {
     return { content: [{ type: "text" as const, text: scrub(JSON.stringify(answer)) }] }
   })
   await server.connect(new StdioServerTransport())
+  process.stdin.once("end", () => void server.close())
 }
 
 if (import.meta.main) {

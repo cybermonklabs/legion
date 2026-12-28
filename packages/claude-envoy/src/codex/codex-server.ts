@@ -1462,15 +1462,14 @@ function startCodexThreadRuntime(
       marker !== undefined &&
       managedSession === bound.session_id &&
       bound.codex_home === process.env["CODEX_HOME"]
-        ? async () => ({
-            ...(await codexRelayPhaseSource(
+        ? () =>
+            codexRelayPhaseSource(
               bound.codex_home,
               bound.session_id,
               marker,
               Number(process.env["LEGION_GENERATION"]),
-            )),
-            signal: stopping.signal,
-          })
+              stopping.signal,
+            )
         : undefined
     const keepManagedHandoff = async ({ inbox, entry }: CodexInboxHandoff): Promise<boolean> => {
       if (phaseRole === undefined) return false
@@ -1616,7 +1615,15 @@ function startCodexThreadRuntime(
           ? async (sessionId, inbox, entry) =>
               sessionId === managedSession &&
               bound.codex_home === process.env["CODEX_HOME"] &&
-              (await hasConfirmedCodexHookTake(bound.codex_home, sessionId, inbox, entry))
+              (await hasConfirmedCodexHookTake(
+                {
+                  home: bound.codex_home,
+                  sessionID: sessionId,
+                  retryLockedUntil: stopping.signal,
+                },
+                inbox,
+                entry,
+              ))
           : undefined,
       prepareManagedHandoff:
         phaseRole === undefined

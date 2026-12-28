@@ -90,6 +90,20 @@ const TurnEvent = z.discriminatedUnion("event", [
   }),
 ])
 
+function parseTurnEvent(line: string): z.output<typeof TurnEvent> {
+  let sent: unknown
+  try {
+    sent = JSON.parse(line)
+  } catch {
+    throw new Error("the bridge sent a line that is not JSON")
+  }
+  const event = TurnEvent.safeParse(sent)
+  if (event.success) return event.data
+  throw new Error(
+    `the bridge sent an event that this program does not know: ${event.error.message}`,
+  )
+}
+
 /** Run the phase reminder for root turn events supplied by the native bridge on stdin. */
 export async function runCodexPhaseLifecycle(deps: {
   readonly executable: string
@@ -116,7 +130,12 @@ export async function runCodexPhaseLifecycle(deps: {
   )
   const { claim, daemon } = deps
   const stopping = new AbortController()
-  const phaseSource = { home: deps.home, ...claim, signal: stopping.signal }
+  const inputEnded = new AbortController()
+  const phaseSource = {
+    home: deps.home,
+    ...claim,
+    retryLockedUntil: AbortSignal.any([stopping.signal, inputEnded.signal]),
+  }
   const restoredState = typeof restored === "object" && restored !== null ? restored : undefined
   let observedWaitId =
     restoredState !== undefined &&
@@ -518,10 +537,11 @@ export async function runCodexPhaseLifecycle(deps: {
     await recoverRelayDeliveries(true)
     await stateSaved()
     void reminder.armResumeReminder().catch(() => warn("legion: Codex resume reminder failed"))
+    process.stdin.once("end", () => inputEnded.abort())
     events = createInterface({ input: process.stdin, crlfDelay: Infinity })
     process.stdout.write("ready\n")
     for await (const line of events) {
-      const event = TurnEvent.parse(JSON.parse(line))
+      const event = parseTurnEvent(line)
       switch (event.event) {
         case "probe":
           await applyPhaseNews()
@@ -573,9 +593,7 @@ export async function runCodexPhaseLifecycle(deps: {
       process.stdout.write("handled\n")
     }
   } catch (error) {
-    const cause =
-      error instanceof SyntaxError ? "invalid JSON (its text is withheld)" : messageFor(error)
-    throw new Error(`The Codex phase reminder could not use the bridge's turn events: ${cause}`)
+    throw new Error(`The Codex phase reminder stopped: ${messageFor(error)}`)
   } finally {
     events?.close()
     stopping.abort()
