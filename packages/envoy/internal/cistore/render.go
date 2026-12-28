@@ -198,6 +198,7 @@ func SummaryOf(s State) Summary {
 	return sum
 }
 
+// group sorts the names of the checks of one kind and counts them.
 func group(names []string) StatusGroup {
 	if names == nil {
 		names = []string{}
