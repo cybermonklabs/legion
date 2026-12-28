@@ -3735,6 +3735,21 @@ describe("a read that gets no answer is asked once more", () => {
     expect(dispatch.asks).toHaveLength(2);
   });
 
+  test("also where it is a stored file, whose bytes come back as they are", async () => {
+    const dispatch = await heldDispatch();
+    const read = dispatch.client.fileVersion("artifact-1", 1);
+    await dispatch.asked(1);
+    dispatch.silence();
+    await dispatch.asked(2);
+    const bytes = Uint8Array.from({ length: 256 }, (_, index) => index);
+    dispatch.asks[1]?.socket.write(
+      `HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: ${bytes.length}\r\n\r\n`
+    );
+    dispatch.asks[1]?.socket.write(bytes);
+    expect(await settled("the read", read)).toEqual({ mime: "image/png", bytes });
+    expect(dispatch.asks).toHaveLength(2);
+  });
+
   test("but never where the POST reserves a session's move", async () => {
     const deadlines = holdDeadlines(DISPATCH_TOOL_DEADLINE_MS);
     onTestFinished(deadlines.restore);

@@ -1839,7 +1839,7 @@ something may have (`write-outcome.ts`). If the broker refuses the new trade, th
 the broker's words, unless an attempt of a keyed write may have landed: then that write asks again
 on its pacing, and with no ask left it is `DispatchWriteUnsettledError`. `dispatch api`'s request,
 its GET or its write, goes through one `#send`: one resend after `401 BROKER_TOKEN_NOT_ACTIVE`, and
-never on a pacing. Its GET is never `DispatchWriteUnsettledError`. Its write is one, of one attempt
+never on a pacing. Its GET also gets a read's one repeat when no answer comes. Its GET is never `DispatchWriteUnsettledError`. Its write is one, of one attempt
 and no key, where Dispatch answers it with its own 5xx, but for its `503 BROKER_UNAVAILABLE`, its
 `503 PROOF_STORE_UNAVAILABLE` and its `503 CHECK_STATES_UNSETTLED`, a test handoff's definite
 refusal that recorded nothing, which the command prints as the refusal it is, or where it got no

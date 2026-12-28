@@ -706,6 +706,9 @@ Reads, including the `dispatch delivery-rank` and `dispatch next-issue` POSTs, t
 Each is sent again after `429 OVERLOADED` or `429 EDIT_QUEUE_FULL`, which Dispatch answers before the request runs, and a
 `GET` also after `503 DATABASE_BUSY` or `503 REQUEST_TIMEOUT`, once the answer's `Retry-After`
 passes, at most three sends within the command's deadline.
+A `GET` or a delivery-rank `POST` that gets no answer goes out once more, on a new connection: after 10 s without
+progress, while the first request goes on, or at once when its connection breaks. The first whole answer
+counts, and a read gets this one repeat however often it is sent.
 Otherwise each goes again only where Dispatch did nothing with it: once more after Dispatch calls the token it presented dead, and on an
 old build's "no route" during a rolling release.
 Such a `PUT` or `DELETE` may or may not have taken effect too when it failed in transport after it went out, its answer's body
@@ -718,8 +721,8 @@ The read-only delivery-rank POSTs return 5xx and 408 refusals without possible-w
 `dispatch api`'s request, a write too, carries no key either: it is sent again after
 `429 OVERLOADED` or `429 EDIT_QUEUE_FULL`, which Dispatch answers before the request runs, and a
 `GET` also after `503 DATABASE_BUSY` or `503 REQUEST_TIMEOUT`, once the answer's `Retry-After`
-passes, at most three sends within the command's deadline, and otherwise once more only after
-Dispatch calls the token it presented dead.
+passes, at most three sends within the command's deadline, and once more after Dispatch calls the
+token it presented dead. A `GET` that gets no answer also goes out once more, as every read does.
 Its write (any method but `GET`) may or may not have taken effect too when it failed in transport after it went out, its answer's body broke off after
 the status came, the command's deadline ended it in flight or it got Dispatch's own 5xx other than
 `503 BROKER_UNAVAILABLE`, `503 PROOF_STORE_UNAVAILABLE`, `503 CHECK_STATES_UNSETTLED` and `503 TRANSACTION_TIMEOUT`, and the
