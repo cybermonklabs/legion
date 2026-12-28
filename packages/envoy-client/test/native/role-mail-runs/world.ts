@@ -413,7 +413,7 @@ class World {
         if (fault?.name !== "answer_unreadable") role.unanswered.delete(verb + copy);
         role.heardAt = this.#now();
         const newest = this.#went.get(verb + body)?.at === sentAt;
-        this.#judgeAnswer(verb, l, under, epoch, copy, raw, newest);
+        this.#judgeAnswer(verb, l, under, epoch, copy, body, raw, newest);
         answer(raw);
       });
     const serve = (after: number, then: (raw: string) => void) =>
@@ -1325,6 +1325,7 @@ class World {
     under: string,
     epoch: bigint,
     copy: string,
+    body: string,
     raw: string,
     newest: boolean
   ): void {
@@ -1362,7 +1363,7 @@ class World {
       case "page": {
         const answer = decodeRoleCatchupAnswer(raw);
         if (answer.result !== "page") break;
-        if (answer.next > 0n) this.#moves(l);
+        if (answer.next > decodeRoleCatchupRequest(body).after) this.#moves(l);
         if (epoch === role.heard && present) {
           for (const c of answer.copies) this.#brought.add(c.copy);
         }
