@@ -37,6 +37,7 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"AnswersLatency": true, "RefusesCut": true, "AbsentFields": true, "Freshness": true, "Sight": true,
 		"Deadline": true, "Version": true, "ResultsScope": true,
 		"DelegationRead": true, "Judge": true, "PublisherReads": true, "DeploysScope": true,
+		"SeenTarget":     true,
 		"OwnProjectOnly": true, "CacheControl": true,
 	}
 	excluded := map[string]string{

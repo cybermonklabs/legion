@@ -78,6 +78,7 @@ type callerKindFacts struct {
 	intoAnotherSession bool
 	path               string
 	record             bool
+	services           serviceList
 }
 
 func (kind callerKind) facts() callerKindFacts {
@@ -125,13 +126,15 @@ func (kind callerKind) facts() callerKindFacts {
 			lateGate: (*server).gatePathSession}
 	case callerAccessAccount:
 		return callerKindFacts{name: "callerAccessAccount", auth: "bearer", code: apicode.AccessAccountRequired, browserLate: true,
-			message: "only a verified service-account token that DISPATCH_ACCESS_ACCOUNTS names reads the access answers",
+			services: serviceListAccessAccounts,
+			message:  "only a verified service-account token that DISPATCH_ACCESS_ACCOUNTS names reads the access answers",
 			lateRefuses: func(s *server, _ *http.Request, actor model.Actor, _ bool) bool {
 				return !listsServiceAccount(actor, s.deps.AccessAccounts)
 			}}
 	case callerProjectRepositoryReader:
 		return callerKindFacts{name: "callerProjectRepositoryReader", auth: "any", code: apicode.ProjectRepositoryReaderRequired,
-			message: "only a verified service-account token whose subject and issuer an entry of DISPATCH_PROJECT_REPOSITORY_READERS names reads a project's repositories",
+			services: serviceListProjectRepositoryReaders,
+			message:  "only a verified service-account token whose subject and issuer an entry of DISPATCH_PROJECT_REPOSITORY_READERS names reads a project's repositories",
 			refuses: func(s *server, _ *http.Request, actor model.Actor, _ bool) bool {
 				return !listsServiceAccount(actor, s.deps.ProjectRepositoryReaders)
 			}}
@@ -196,7 +199,8 @@ func (kind callerKind) facts() callerKindFacts {
 			}}
 	case callerSessionMoveConsumer:
 		return callerKindFacts{name: "callerSessionMoveConsumer", auth: "any", code: apicode.SessionMoveConsumerRequired,
-			message: "only a verified service-account token listed in DISPATCH_SESSION_MOVE_CONSUMERS can record or read a session move assignment",
+			services: serviceListSessionMoveConsumers,
+			message:  "only a verified service-account token listed in DISPATCH_SESSION_MOVE_CONSUMERS can record or read a session move assignment",
 			lateRefuses: func(s *server, _ *http.Request, actor model.Actor, _ bool) bool {
 				return !listsServiceAccount(actor, s.deps.SessionMoveConsumers)
 			}}
@@ -219,6 +223,7 @@ func (kind callerKind) facts() callerKindFacts {
 			}}
 	case callerPrivacyStore:
 		return callerKindFacts{name: "callerPrivacyStore", auth: "any", code: apicode.PrivacyStoreRequired, message: privacyStoreMessage,
+			services: serviceListPrivacyStores,
 			lateRefuses: func(s *server, r *http.Request, actor model.Actor, _ bool) bool {
 				listed, named := s.privacyStoreOf(actor), r.PathValue(projectPrivacyStorePath)
 				return listed == "" || (named != "" && named != listed)

@@ -7,6 +7,27 @@ import (
 	"testing"
 )
 
+// TestARouteWhoseIDsNameAnAskIsHeldToWhatItsCallerSees: a made-up row whose IDs name an ask and
+// that states no SeenTarget is held by the hidden-target layer as an ask's route, and its hidden
+// answer for an id that names no stored ask is the missing ask its IDs answer.
+func TestARouteWhoseIDsNameAnAskIsHeldToWhatItsCallerSees(t *testing.T) {
+	t.Parallel()
+	route := mountRow(routeRow{Method: http.MethodGet, Pattern: "/widgets/{id}", Caller: callerRule{Kind: callerSignedIn},
+		IDs: v2AskIDs(), Versions: onlyV2})[0]
+	ran := false
+	seen, hidden := (&server{}).seenTargetOf(route, func(http.ResponseWriter, *http.Request) { ran = true })
+	if seen == nil {
+		t.Fatalf("%s %s, whose IDs name an ask, is not held to what its caller sees", route.Method, route.Pattern)
+	}
+	request := httptest.NewRequest(http.MethodGet, "/api/v2/widgets/not-a-uuid", nil)
+	request.SetPathValue("id", "not-a-uuid")
+	response := httptest.NewRecorder()
+	hidden(response, request)
+	if ran || response.Code != http.StatusNotFound || !strings.Contains(response.Body.String(), "ASK_NOT_FOUND") {
+		t.Errorf("the hidden answer ran the handler (%t) and answered %d %s, want 404 ASK_NOT_FOUND", ran, response.Code, response.Body.String())
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestAHiddenAskWhoseIDPostgresDoesNotReadAnswersAsAMissingOne(t *testing.T) {
 	t.Parallel()
