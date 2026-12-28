@@ -1732,29 +1732,36 @@ function installChannelSetup<Host extends object, Mod>(
   let ledgerBound: string | undefined
 
   let gapEpoch = 0
+  let pendingGapNotice: ConsumerGapNotice | undefined
 
   const tellGapNotice = (notice: ConsumerGapNotice): Promise<void> => {
-    const shown =
-      notice.kind === "retention_gap"
-        ? showStatus(gapNoticeText(notice))
-        : showNotice(gapNoticeText(notice))
     if (notice.kind === "retention_gap") {
-      const epoch = ++gapEpoch
-      shown.then(
-        () => {
-          if (gapEpoch === epoch) {
-            vars.relay?.delivery.gapDisplayed()
-          }
-        },
-        () => {},
-      )
+      ++gapEpoch
+      pendingGapNotice = notice
+      return Promise.resolve()
     }
-    return shown.catch((error: unknown) => {
+    return showNotice(gapNoticeText(notice)).catch((error: unknown) => {
       sessionStderr(
         `envoy-channel: ${notice.message} (the session could not be told — ${messageFor(error)})\n`,
       )
       throw error
     })
+  }
+
+  const displayPendingGap = (event: { readonly kind: string }): void => {
+    if (event.kind !== "turn-start" || pendingGapNotice === undefined) return
+    const notice = pendingGapNotice
+    pendingGapNotice = undefined
+    const epoch = gapEpoch
+    const relay = vars.relay
+    showStatus(gapNoticeText(notice)).then(
+      () => {
+        if (gapEpoch === epoch && vars.relay === relay && relay !== undefined) {
+          relay.delivery.gapDisplayed()
+        }
+      },
+      () => {},
+    )
   }
 
   const ledger: DeliveryLedger = createDeliveryLedger({
@@ -1815,6 +1822,7 @@ function installChannelSetup<Host extends object, Mod>(
     deregister,
     dedupe,
     tellGapNotice,
+    displayPendingGap,
     ledger,
     restoreDelivery,
   }
@@ -2805,6 +2813,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     shutdownSettleMs,
     deregister,
     showNotice,
+    displayPendingGap,
     ledger,
     restoreDelivery,
     restoreTurns,
@@ -3144,6 +3153,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     },
     observe(event) {
       observeTurnEvent({ vars, event })
+      displayPendingGap(event)
     },
     gapDisplayed() {
       vars.relay?.delivery.gapDisplayed()
