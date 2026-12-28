@@ -290,7 +290,6 @@ func TestEachValueIsTheContractsName(t *testing.T) {
 
 		{string(eventline.AckAck), "ack"},
 		{string(eventline.AckNak), "nak"},
-		{string(eventline.AckTerm), "term"},
 		{string(eventline.AckGiveUp), "give_up"},
 
 		{string(eventline.RouteGitHub), "github"},

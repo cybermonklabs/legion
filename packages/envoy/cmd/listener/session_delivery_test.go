@@ -1374,9 +1374,12 @@ func TestACreateThatFailedAfterItsAnswerIsMadeAgainAtTheAnsweredStartAndShowsThe
 	t.Parallel()
 	rig, clock, _, start := heldCreateRig(t)
 	const sessionID = "ses_create_failed"
+	landed := make(chan string, 1)
+	rig.deps.consumers.afterLand = func(id string) { landed <- id }
 	first := rig.store(t, contracts.LegacyAgentSubject(sessionID))
 	second := rig.store(t, contracts.LegacyAgentSubject(sessionID))
-	held := holdCreates(t, rig, sessionID, errors.New("the hub lost the create in this test"))
+	cause := errors.New("the hub lost the create in this test")
+	held := holdCreates(t, rig, sessionID, cause)
 	answers := make(chan *httptest.ResponseRecorder, 1)
 	registerInBackground(rig, sessionID, answers)
 	testwait.Receive(t, "the registration's create to reach the hub", held.entered)
@@ -1390,24 +1393,32 @@ func TestACreateThatFailedAfterItsAnswerIsMadeAgainAtTheAnsweredStartAndShowsThe
 		t.Fatalf("purge the stream below %d: %v", second, err)
 	}
 	held.let()
-	testwait.Until(t, "the failed create's WARN", func() (string, bool) {
-		lines := linesIn(rig.harness.logs.String(), "session consumer create failed after its registration was answered; the session's next registration creates it at the start it was answered", map[string]any{"session_id": sessionID})
-		return fmt.Sprintf("%d lines", len(lines)), len(lines) == 1
-	})
+	if got := testwait.Receive(t, "the failed detached landing to return", landed); got != sessionID {
+		t.Fatalf("landing returned for %s, want %s", got, sessionID)
+	}
 	again := rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 	if again.Delivery == nil || again.Delivery.ConsumerStart != first || again.Delivery.Gap == nil || !*again.Delivery.Gap {
 		t.Fatalf("the next registration answered %s; want consumer_start %d with the gap of the start that aged out", again.raw, first)
 	}
-	if !slices.ContainsFunc(again.Warnings, func(warning string) bool {
-		return strings.Contains(warning, "failed after its last registration was answered")
-	}) {
-		t.Fatalf("the next registration warned %q; want the failure of the last create", again.Warnings)
-	}
+	requireAnsweredCreateFailureWarning(t, "the registration recreating the consumer", again.Warnings, sessionID, cause.Error(), first)
 	if got := rig.startSeq(t, sessionID); got != first {
 		t.Fatalf("the consumer of %s starts at %d; want %d, the start both registrations answered", sessionID, got, first)
 	}
 	if got := held.creates.Load(); got != 2 {
 		t.Fatalf("the hub was sent %d creates of the consumer of %s; want the failed one and the next registration's", got, sessionID)
+	}
+	clean := rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	if clean.Delivery == nil || clean.Delivery.ConsumerStart != first || clean.Delivery.Gap == nil || *clean.Delivery.Gap {
+		t.Fatalf("the subsequent clean registration answered %s; want consumer_start %d with no new gap", clean.raw, first)
+	}
+	if len(clean.Warnings) != 0 {
+		t.Fatalf("the subsequent clean registration warned %q; want no repeated create failure", clean.Warnings)
+	}
+	if got := rig.startSeq(t, sessionID); got != first {
+		t.Fatalf("the clean registration moved the consumer start to %d; want %d", got, first)
+	}
+	if got := held.creates.Load(); got != 2 {
+		t.Fatalf("the clean registration sent another create: got %d creates, want the failed one and its recreation", got)
 	}
 }
 

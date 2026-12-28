@@ -204,8 +204,10 @@ func Stop() {
 // Hand queues r for the process's Log's writer, which writes it through h in its turn among the
 // lines, so a record that must not wait for standard error either takes the lines' path: the
 // listener's census records. A record the queue has no room for is lost, which a record of a
-// sequence of its own shows as a gap there. The queue keeps a copy of r with its message and each
-// string value copied (ownedAttr). Before Start, h writes r at once.
+// sequence of its own shows as a gap there. The queue keeps a copy of r that shares no memory with
+// it and counts each of its strings: its message, a string value, the members of a group and of a
+// []string, and the text of any other value that slog holds as any, which is all h then writes of
+// that value (ownedAttr). Before Start, h writes r at once.
 func Hand(h slog.Handler, r slog.Record) {
 	l := installed.Load()
 	if l == nil {
@@ -406,6 +408,7 @@ func lineRecord(event string, line uint64, attrs []slog.Attr) slog.Record {
 }
 
 func ownedAttr(a slog.Attr) slog.Attr {
+	a.Value = a.Value.Resolve()
 	switch a.Value.Kind() {
 	case slog.KindString:
 		a.Value = slog.StringValue(strings.Clone(a.Value.String()))
@@ -415,6 +418,17 @@ func ownedAttr(a slog.Attr) slog.Attr {
 			members[i] = ownedAttr(member)
 		}
 		a.Value = slog.GroupValue(members...)
+	case slog.KindAny:
+		list, isList := a.Value.Any().([]string)
+		if !isList {
+			a.Value = slog.StringValue(a.Value.String())
+			break
+		}
+		list = slices.Clone(list)
+		for i, member := range list {
+			list[i] = strings.Clone(member)
+		}
+		a.Value = slog.AnyValue(list)
 	}
 	return a
 }
@@ -448,6 +462,11 @@ func attrBytes(a slog.Attr) int64 {
 	case slog.KindGroup:
 		for _, member := range a.Value.Group() {
 			n += attrBytes(member)
+		}
+	case slog.KindAny:
+		list, _ := a.Value.Any().([]string)
+		for _, member := range list {
+			n += int64(len(member))
 		}
 	}
 	return n
