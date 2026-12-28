@@ -584,6 +584,10 @@ role, the listener raises the role's wake report again every five minutes, so a 
 role comes back to take it. A sender that keeps its own queue can send `keep: false`.
 With no live holder and no successful handoff, the listener then returns `404` with reason
 `unclaimed` or `holder_lapsed`. A keep that fails usually returns the same refusal.
+For `keep: false`, the listener confirms with the leaders of the role and session buckets that no
+live session holds the role. When it cannot read them, or they name a live holder that it had not
+seen, it hands nothing to the role's daemon and returns `503` with `Retry-After: 1`, and the sender
+can send the message again. A sender that may not see the holder still gets the `404`.
 By default, an otherwise eligible role publish receives `404` when no live session holds the role,
 no handoff succeeds, and the request names no `source_session`, no `dispatch_post` and no `keep_for`.
 The error says why the listener kept nothing: no session could receive a dead letter.
