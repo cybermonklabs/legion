@@ -1,6 +1,7 @@
 package access
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -19,18 +20,25 @@ const (
 )
 
 // ProjectPrivacy is what the database says of one project: whether it is private, the revision and
-// the state of its newest switch (a row of project_privacy_preparations), and the state of the
-// switch whose revision the caller named. A switch it does not hold is zero and empty, and the zero
-// value is a project it does not have.
+// the state of its newest switch (a row of project_privacy_preparations), zero and empty where it
+// has none, and whether it lost the switch that its key names, whose revision no row has. The zero
+// value is a project the database does not have.
 type ProjectPrivacy struct {
 	Exists, Private bool
 	Newest          int64
 	NewestState     string
-	NamedState      string
+	Lost            bool
+}
+
+// Explained reports whether the project's own switches say why it is private or public and why its
+// key stands. Only such a project may lose its key.
+func (p ProjectPrivacy) Explained() bool {
+	return p.Exists && !p.Lost && p.Private == (p.NewestState == switchCommitted)
 }
 
 const projectPrivacySQL = `
-	select p.key, p.visibility = 'private', coalesce(newest.revision, 0), coalesce(newest.state, ''), coalesce(held.state, '')
+	select p.key, p.visibility = 'private', coalesce(newest.revision, 0), coalesce(newest.state, ''),
+		coalesce(named.revision > 0, false) and held.revision is null
 	from projects p
 	left join unnest($1::text[], $2::bigint[]) as named (key, revision) on named.key = p.key
 	left join lateral (
@@ -58,7 +66,7 @@ func readPrivacy(ctx context.Context, q store.Queryer, named map[string]int64, w
 	projects := make(map[string]ProjectPrivacy, len(named))
 	var key string
 	says := ProjectPrivacy{Exists: true}
-	if _, err := pgx.ForEachRow(rows, []any{&key, &says.Private, &says.Newest, &says.NewestState, &says.NamedState}, func() error {
+	if _, err := pgx.ForEachRow(rows, []any{&key, &says.Private, &says.Newest, &says.NewestState, &says.Lost}, func() error {
 		projects[key] = says
 		return nil
 	}); err != nil {
@@ -67,56 +75,43 @@ func readPrivacy(ctx context.Context, q store.Queryer, named map[string]int64, w
 	return projects, nil
 }
 
+const revisionsAhead = 1_000_000
+
 func addSwitch(ctx context.Context, tx pgx.Tx, key, state string, by model.Actor) error {
 	if _, err := tx.Exec(ctx, `
 		insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at)
-		select $1, greatest(coalesce(max(revision), 0) + 1, (extract(epoch from clock_timestamp()) * 1000000)::bigint),
-			$2, $3, clock_timestamp()
-		from project_privacy_preparations where project_key = $1
-	`, key, state, by.ID); err != nil {
+		select $1, case when clock.micros > last.revision then clock.micros
+				else last.revision + 1 + floor(random() * $4)::bigint end, $2, $3, clock_timestamp()
+		from (select coalesce(max(revision), 0) as revision from project_privacy_preparations where project_key = $1) last,
+			(select (extract(epoch from clock_timestamp()) * 1000000)::bigint as micros) clock
+	`, key, state, by.ID, revisionsAhead); err != nil {
 		return fmt.Errorf("record project %s's switch as %s: %w", key, state, err)
 	}
 	return nil
 }
 
-func commitSwitch(ctx context.Context, tx pgx.Tx, key string, by model.Actor) error {
-	prepared, err := tx.Exec(ctx, `
-		update project_privacy_preparations set state = 'committed'
-		where project_key = $1 and state = 'preparing'
-			and revision = (select max(revision) from project_privacy_preparations where project_key = $1)
-	`, key)
-	if err != nil {
-		return fmt.Errorf("commit project %s's prepared switch: %w", key, err)
-	}
-	if prepared.RowsAffected() > 0 {
-		return nil
-	}
-	return addSwitch(ctx, tx, key, switchCommitted, by)
-}
-
-func restoreSwitch(ctx context.Context, tx pgx.Tx, key string, revision int64) error {
-	if _, err := tx.Exec(ctx, `
-		insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at)
-		values ($1, $2, 'committed', $3, clock_timestamp())
-		on conflict (project_key, revision) do update set state = 'committed'
-	`, key, revision, restorer.ID); err != nil {
-		return fmt.Errorf("restore project %s's switch %d: %w", key, revision, err)
-	}
-	return nil
-}
-
-// LostPrivacy is a project that a pass over the private-projects bucket could not explain by a
-// person's switch: the switch its key there names, zero and empty where it names none, and what the
-// database said of the project when the pass read it.
+// LostPrivacy is a project that a pass over the private-projects bucket could not explain by its
+// own switches, with the revision and the state that its key there names: 0 where it has no key, and
+// no state where somebody wrote the key by hand.
 type LostPrivacy struct {
 	Project  string
 	Revision int64
 	State    string
-	Read     ProjectPrivacy
 }
 
-func (l LostPrivacy) switchLost(now ProjectPrivacy) bool {
-	return l.Revision != 0 && (now.NamedState == "" || l.State == switchCommitted && now.NamedState == switchPreparing)
+func (l LostPrivacy) restoreSwitches(ctx context.Context, tx pgx.Tx, now ProjectPrivacy) error {
+	if now.Lost {
+		if _, err := tx.Exec(ctx, `
+			insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at)
+			values ($1, $2, $3, $4, clock_timestamp())
+		`, l.Project, l.Revision, cmp.Or(l.State, switchCommitted), restorer.ID); err != nil {
+			return fmt.Errorf("restore project %s's switch %d: %w", l.Project, l.Revision, err)
+		}
+	}
+	if now.Lost && now.Newest <= l.Revision && l.State != switchPreparing {
+		return nil
+	}
+	return addSwitch(ctx, tx, l.Project, switchCommitted, restorer)
 }
 
 // Restoration is what RestorePrivate did.
@@ -124,14 +119,14 @@ type Restoration int
 
 // The answers of RestorePrivate.
 const (
-	// PrivacyStands is a project whose rows explain its key by now: nothing was written.
+	// PrivacyStands is a project whose switches explain it and its key by now, or one that had no key
+	// and that the database no longer has: nothing was written.
 	PrivacyStands Restoration = iota
-	// PrivacyRecorded is a private project that had no switch on record and has one now.
+	// PrivacyRecorded is a private project with no switch that says so, or with a key that somebody
+	// wrote by hand. It has the switch now.
 	PrivacyRecorded
-	// PrivacyRestored is a project that is private again, or has its lost switch back.
+	// PrivacyRestored is a project that is private again, has its lost switch back, or was made again.
 	PrivacyRestored
-	// ProjectRestored is a project the database did not have, made again.
-	ProjectRestored
 	// ProjectUnowned is a project the database does not have and that no administrator can own yet:
 	// nothing was written.
 	ProjectUnowned
@@ -147,13 +142,18 @@ type Restored struct {
 
 var restorer = model.Actor{Kind: "system", ID: "dispatch-private-projects"}
 
-// RestorePrivate makes the project that lost names private in the database again, or makes it
-// again, owned by the first of admins whom OwnerAllowed admits, where the database does not have
-// it. It is not a person's switch, which is SetVisibility: the pass over the private-projects
-// bucket (privateprojects.Writer) alone calls it, and since it only takes back what a person had
-// decided, no condition or wait of a switch to private belongs here. It decides on what it reads
-// under the project's lock and writes nothing where a person or another process has settled the
-// project since the pass read it.
+// RestorePrivate makes the project that lost names private in the database again where its switches
+// do not explain it and its key (ProjectPrivacy.Explained), or makes it again, owned by the first of
+// admins whom OwnerAllowed admits, where it has a key and the database does not have it. It is not a
+// person's switch, which is SetVisibility: the pass over the private-projects bucket
+// (privateprojects.Writer) alone calls it, and since it only takes back what a person had decided, no
+// condition or wait of a switch to private belongs here. It decides only on what stands under the
+// project's lock. It stores the switch that the key names, so each key is taken up once, and what a
+// person decides after that counts: a pass that read an earlier key, whose switch is still missing,
+// can only make the project private once more.
+//
+// A switch that was still preparing it stores as preparing and commits with a newer one: a later
+// backup can hold the revision too, and has to mean the same switch by it.
 func RestorePrivate(ctx context.Context, tx pgx.Tx, ev *events.Broker, lost LostPrivacy, admins []string) (Restored, error) {
 	if err := lockProject(ctx, tx, lost.Project); err != nil {
 		return Restored{}, err
@@ -163,35 +163,28 @@ func RestorePrivate(ctx context.Context, tx pgx.Tx, ev *events.Broker, lost Lost
 		return Restored{}, err
 	}
 	now := projects[lost.Project]
-	createdSince := !lost.Read.Exists && now.Newest == 0
-	did := PrivacyRestored
+	restored := Restored{Did: PrivacyRestored, Found: now}
 	switch {
+	case !now.Exists && lost.Revision == 0:
+		restored.Did = PrivacyStands
+		return restored, nil
 	case !now.Exists:
 		return makeAgain(ctx, tx, ev, lost, admins)
-	case lost.switchLost(now):
-		err = restoreSwitch(ctx, tx, lost.Project, lost.Revision)
-		if err == nil && now.Newest > lost.Revision {
-			err = addSwitch(ctx, tx, lost.Project, switchCommitted, restorer)
-		}
-	case now == lost.Read || createdSince:
-		if now.Private {
-			did = PrivacyRecorded
-		}
-		err = addSwitch(ctx, tx, lost.Project, switchCommitted, restorer)
-	default:
-		return Restored{Did: PrivacyStands, Found: now}, nil
+	case now.Explained():
+		restored.Did = PrivacyStands
+		return restored, nil
+	case now.Private && (lost.State == "" || !now.Lost):
+		restored.Did = PrivacyRecorded
 	}
-	if err != nil {
+	if err := lost.restoreSwitches(ctx, tx, now); err != nil {
 		return Restored{}, err
 	}
-	if now.Private {
-		return Restored{Did: did, Found: now}, nil
+	if !now.Private {
+		if _, restored.Event, err = writeVisibility(ctx, tx, ev, lost.Project, model.ProjectPrivate, restorer); err != nil {
+			return Restored{}, err
+		}
 	}
-	_, event, err := writeVisibility(ctx, tx, ev, lost.Project, model.ProjectPrivate, restorer)
-	if err != nil {
-		return Restored{}, err
-	}
-	return Restored{Did: did, Found: now, Event: event}, nil
+	return restored, nil
 }
 
 func makeAgain(ctx context.Context, tx pgx.Tx, ev *events.Broker, lost LostPrivacy, admins []string) (Restored, error) {
@@ -201,11 +194,7 @@ func makeAgain(ctx context.Context, tx pgx.Tx, ev *events.Broker, lost LostPriva
 			continue
 		}
 		if err == nil {
-			if lost.Revision != 0 {
-				err = restoreSwitch(ctx, tx, lost.Project, lost.Revision)
-			} else {
-				err = addSwitch(ctx, tx, lost.Project, switchCommitted, restorer)
-			}
+			err = lost.restoreSwitches(ctx, tx, ProjectPrivacy{Lost: true})
 		}
 		if err == nil {
 			err = store.AnnounceAccessChange(ctx, tx)
@@ -213,7 +202,7 @@ func makeAgain(ctx context.Context, tx pgx.Tx, ev *events.Broker, lost LostPriva
 		if err != nil {
 			return Restored{}, err
 		}
-		return Restored{Did: ProjectRestored, Event: event}, nil
+		return Restored{Did: PrivacyRestored, Event: event}, nil
 	}
 	return Restored{Did: ProjectUnowned}, nil
 }

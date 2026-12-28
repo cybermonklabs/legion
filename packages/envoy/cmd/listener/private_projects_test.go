@@ -16,6 +16,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionagents"
@@ -692,6 +693,64 @@ func TestWhatTheCopyReadsFromEachBucketAHubCanHold(t *testing.T) {
 	if projects, ok := read(writer, false); !ok || len(projects) != 0 {
 		t.Errorf("the bucket whose one key was deleted reads as private projects %v (a list: %t), want none private", projects, ok)
 	}
+}
+
+func TestTheListenerListsAgainAfterARewindWithEqualCounters(t *testing.T) {
+	t.Parallel()
+	const stream = "KV_" + bus.PrivateProjectsBucket
+	server, uri := testnats.Start(t)
+	admin := func() natsgo.JetStreamContext {
+		t.Helper()
+		conn := testnats.Connect(t, uri)
+		t.Cleanup(conn.Close)
+		js, err := conn.JetStream(testnats.MaxWait(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return js
+	}
+	put := func(js natsgo.JetStreamContext, key string) natsgo.StreamState {
+		t.Helper()
+		if _, err := js.Publish("$KV."+bus.PrivateProjectsBucket+"."+key, []byte("1 committed")); err != nil {
+			t.Fatalf("put %s: %v", key, err)
+		}
+		info, err := js.StreamInfo(stream)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info.State
+	}
+	js := admin()
+	if err := bustest.ProvisionPrivateProjects(js, 1); err != nil {
+		t.Fatalf("create %s: %v", bus.PrivateProjectsBucket, err)
+	}
+	conn := testnats.Connect(t, uri, func(options *natsgo.Options) error {
+		options.AllowReconnect, options.MaxReconnect, options.ReconnectWait = true, -1, 50*time.Millisecond
+		return nil
+	})
+	t.Cleanup(conn.Close)
+	private := newPrivateProjects(func() *natsgo.Conn { return conn }, logging.New("test"))
+	requireRead := func(want ...string) {
+		t.Helper()
+		testwait.Eventually(t, "a read that reaches the server", func() bool {
+			private.refresh(t.Context())
+			return !private.failing
+		})
+		if got, ok := private.current(); !ok || !slices.Equal(got, want) {
+			t.Fatalf("the listener reads private projects %v (a list: %t), want %v", got, ok, want)
+		}
+	}
+
+	put(js, "AA")
+	kept := put(js, bus.PrivateProjectsSyncedKey)
+	listed := put(js, "BB")
+	requireRead("AA", "BB")
+	server.CutStream(t, stream, func(int64) int64 { return int64(kept.Bytes) })
+	again := put(admin(), "CC")
+	if again.FirstSeq != listed.FirstSeq || again.LastSeq != listed.LastSeq || again.Msgs != listed.Msgs {
+		t.Fatalf("control: the stream holds %+v, want the counters of %+v", again, listed)
+	}
+	requireRead("AA", "CC")
 }
 
 func TestAColdListenerActsAsBeforeUntilTheFirstSyncedListing(t *testing.T) {

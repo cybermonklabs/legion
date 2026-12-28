@@ -314,10 +314,12 @@ func GiveOwnerless(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, owner
 // (api's writeAccessError), and the caller named the person.
 var errOwnerNotAllowed = fmt.Errorf("%w: the new owner is not one", ErrOwnerNotAllowed)
 
-// SetVisibility makes project key public or private, a person's switch, and records it as one: to
-// private it commits the project's open preparation, or a new row where none is open, and to public
-// it cancels with a newer row, so the pass over the private-projects bucket
-// (privateprojects.Writer) can tell the switch from a database that went back. It appends
+// SetVisibility makes project key public or private, a person's switch, and records it as one: a
+// row newer than each other one of the project, committed or cancelled, so the pass over the
+// private-projects bucket (privateprojects.Writer) can tell the switch from a database that went
+// back. A revision has to stand for one switch. So no row changes its state, and where the clock is
+// not ahead of the newest row, the next revision is a random step above it: a database that was
+// restored can have given the very next number to another switch before. It appends
 // project.access_changed in tx.
 // Who may switch it is the caller's to decide first: the project's owner or an administrator
 // (api's project_access.go). A switch from public to private records the project as one each
@@ -332,12 +334,11 @@ func SetVisibility(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, visib
 	if err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
 	}
+	state := switchCancelled
 	if visibility == model.ProjectPrivate {
-		err = commitSwitch(ctx, tx, key, by)
-	} else {
-		err = addSwitch(ctx, tx, key, switchCancelled, by)
+		state = switchCommitted
 	}
-	if err != nil {
+	if err := addSwitch(ctx, tx, key, state, by); err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
 	}
 	return access, event, nil

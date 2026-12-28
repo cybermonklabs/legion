@@ -35,16 +35,22 @@ func startPrivateProjectsHub(t *testing.T, write bool) privateProjectsHub {
 	t.Helper()
 	seed, public := testnats.User(t)
 	server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: dispatchGrant(write)})
-	admin := testnats.Connect(t, server.AdminURL)
-	t.Cleanup(admin.Close)
-	js, err := admin.JetStream(testnats.MaxWait(t))
-	require.NoError(t, err)
-	_, err = js.AddStream(&nats.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}, Storage: nats.MemoryStorage})
+	js := adminOf(t, server)
+	_, err := js.AddStream(&nats.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}, Storage: nats.MemoryStorage})
 	require.NoError(t, err, "the notification stream a bus client reads at connect")
 	if write {
 		require.NoError(t, bustest.ProvisionPrivateProjects(js, 1))
 	}
 	return privateProjectsHub{server: server, seed: seed, public: public, admin: js}
+}
+
+func adminOf(t *testing.T, server *testnats.Granted) nats.JetStreamContext {
+	t.Helper()
+	admin := testnats.Connect(t, server.AdminURL)
+	t.Cleanup(admin.Close)
+	js, err := admin.JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
+	return js
 }
 
 func dispatchGrant(write bool) testnats.Grant {
@@ -109,42 +115,14 @@ const (
 	cancelled = "cancelled"
 )
 
-type project struct {
-	private  bool
-	switches []projectSwitch
+type database map[string]envoybus.ProjectPrivacy
+
+func at(revision int64, state string) envoybus.ProjectPrivacy {
+	return envoybus.ProjectPrivacy{Explained: true, Newest: revision, NewestState: state}
 }
 
-type projectSwitch struct {
-	revision int64
-	state    string
-}
-
-type database map[string]project
-
-func privateSince(revision int64) project {
-	return project{private: true, switches: []projectSwitch{{revision, committed}}}
-}
-
-func (p project) cancelledAt(revision int64) project {
-	return project{switches: append(slices.Clone(p.switches), projectSwitch{revision, cancelled})}
-}
-
-func (d database) read(_ context.Context, named map[string]int64) (map[string]envoybus.ProjectPrivacy, error) {
-	says := map[string]envoybus.ProjectPrivacy{}
-	for key, project := range d {
-		answer := envoybus.ProjectPrivacy{Exists: true, Private: project.private}
-		revision, held := named[key]
-		for _, change := range project.switches {
-			answer.Newest, answer.NewestState = change.revision, change.state
-			if change.revision == revision {
-				answer.NamedState = change.state
-			}
-		}
-		if held || project.private || answer.Newest != 0 && answer.NewestState != cancelled {
-			says[key] = answer
-		}
-	}
-	return says, nil
+func (d database) read(context.Context, map[string]int64) (map[string]envoybus.ProjectPrivacy, error) {
+	return d, nil
 }
 
 func syncReading(t *testing.T, writer *envoybus.PrivateProjects, read func(n int) (database, error)) (envoybus.PrivateProjectsSync, int, error) {
@@ -191,38 +169,24 @@ func (h privateProjectsHub) value(t *testing.T, key string) string {
 	return string(entry.Value())
 }
 
-func TestASyncDecidesEachKeyByTheSwitchItNames(t *testing.T) {
+func TestASyncBringsAKeyToTheNewestSwitchOfAnExplainedProject(t *testing.T) {
 	t.Parallel()
 	hub := startPrivateProjectsHub(t, true)
 	for _, row := range []struct {
-		name     string
-		key      string
-		database database
-		want     string
+		name string
+		key  string
+		says envoybus.ProjectPrivacy
+		want string
 	}{
-		{"no project", "5 committed", database{}, "unexplained"},
-		{"a committed key whose switch the database lacks", "5 committed", database{"X": {}}, "unexplained"},
-		{"a committed key whose switch the database lacks, with a newer cancelled one", "5 committed", database{"X": {switches: []projectSwitch{{6, cancelled}}}}, "unexplained"},
-		{"a committed key whose switch the database lacks, with an older private one", "5 committed", database{"X": privateSince(3)}, "unexplained"},
-		{"a committed key whose switch the database still prepares", "5 committed", database{"X": {switches: []projectSwitch{{5, preparing}}}}, "unexplained"},
-		{"a preparing key whose switch the database lacks", "5 preparing", database{"X": {}}, "unexplained"},
-		{"a private project with no switch", "", database{"X": {private: true}}, "unexplained"},
-		{"a private project whose newest switch is cancelled", "", database{"X": {private: true, switches: []projectSwitch{{5, cancelled}}}}, "unexplained"},
-		{"a private project whose newest switch is preparing", "5 preparing", database{"X": {private: true, switches: []projectSwitch{{5, preparing}}}}, "unexplained"},
-		{"a public project whose newest switch is committed", "5 committed", database{"X": {switches: []projectSwitch{{5, committed}}}}, "unexplained"},
-		{"a key that names no switch, of a public project", "private", database{"X": {}}, "unexplained"},
-		{"a key that names no switch, of a project a person made public", "private", database{"X": privateSince(5).cancelledAt(6)}, "unexplained"},
-		{"a key that names no switch, of a project that turns private", "private", database{"X": {switches: []projectSwitch{{5, preparing}}}}, "unexplained"},
-		{"a key that names no switch, of a private project", "private", database{"X": privateSince(5)}, "5 committed"},
-		{"a committed key whose switch a newer one cancels", "5 committed", database{"X": privateSince(5).cancelledAt(6)}, ""},
-		{"a preparing key whose switch a newer one cancels", "5 preparing", database{"X": {switches: []projectSwitch{{5, preparing}, {6, cancelled}}}}, ""},
-		{"a preparing key whose switch is committed", "5 preparing", database{"X": privateSince(5)}, "5 committed"},
-		{"a committed key of an older switch", "3 committed", database{"X": {private: true, switches: []projectSwitch{{3, committed}, {4, cancelled}, {5, committed}}}}, "5 committed"},
-		{"no key and a committed switch", "", database{"X": privateSince(5)}, "5 committed"},
-		{"no key and a preparing switch", "", database{"X": {switches: []projectSwitch{{5, preparing}}}}, "5 preparing"},
-		{"no key and a cancelled switch", "", database{"X": privateSince(5).cancelledAt(6)}, ""},
-		{"a revision that is no number", "5x committed", database{"X": privateSince(5)}, "5 committed"},
-		{"a state that is no switch's", "5 done", database{"X": {}}, "unexplained"},
+		{"a committed key and a newer cancelled switch", "5 committed", at(6, cancelled), ""},
+		{"a preparing key and a newer cancelled switch", "5 preparing", at(6, cancelled), ""},
+		{"a preparing key whose switch is committed", "5 preparing", at(5, committed), "5 committed"},
+		{"a committed key of an older switch", "3 committed", at(5, committed), "5 committed"},
+		{"a key written by hand, whose switch is committed", "private", at(5, committed), "5 committed"},
+		{"a key written by hand, whose switch a newer one cancels", "private", at(6, cancelled), ""},
+		{"no key and a committed switch", "", at(5, committed), "5 committed"},
+		{"no key and a preparing switch", "", at(5, preparing), "5 preparing"},
+		{"no key and a cancelled switch", "", at(6, cancelled), ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			require.NoError(t, hub.bucket(t).Purge("X1"))
@@ -230,24 +194,54 @@ func TestASyncDecidesEachKeyByTheSwitchItNames(t *testing.T) {
 				_, err := hub.bucket(t).Put("X1", []byte(row.key))
 				require.NoError(t, err)
 			}
-			stands := database{}
-			if stored, ok := row.database["X"]; ok {
-				stands["X1"] = stored
-			}
-			writer := hub.writer(t, "writer")
+			writer, stands := hub.writer(t, "writer"), database{"X1": row.says}
 			synced, _, err := syncReading(t, writer, always(stands))
 			require.NoError(t, err)
-			if row.want == "unexplained" {
-				require.Len(t, synced.Unexplained, 1)
-				require.Equal(t, "X1", synced.Unexplained[0].Project)
-				require.Empty(t, synced.Put)
-				require.Empty(t, synced.Deleted)
-				require.Equal(t, row.key, hub.value(t, "X1"), "a project no switch explains lost or changed its key")
-				return
-			}
 			require.Empty(t, synced.Unexplained)
 			require.Equal(t, row.want, hub.value(t, "X1"))
 			requireSync(t, writer, envoybus.PrivateProjectsSync{}, stands)
+		})
+	}
+}
+
+func TestASyncLeavesAnUnexplainedProjectsKeyAndAnswersItsRevision(t *testing.T) {
+	t.Parallel()
+	hub := startPrivateProjectsHub(t, true)
+	for _, row := range []struct {
+		key   string
+		names int64
+		state string
+	}{
+		{"", 0, ""},
+		{"5 committed", 5, committed},
+		{"5 preparing", 5, preparing},
+		{"private", 0, ""},
+		{"x", 0, ""},
+		{"5", 0, ""},
+		{"5x committed", 0, ""},
+		{"0 committed", 0, ""},
+		{"5 done", 0, ""},
+		{"5 cancelled", 0, ""},
+	} {
+		t.Run(row.key, func(t *testing.T) {
+			require.NoError(t, hub.bucket(t).Purge("X1"))
+			want := envoybus.UnexplainedProject{Project: "X1", Revision: row.names, State: row.state}
+			if row.key != "" {
+				_, err := hub.bucket(t).Put("X1", []byte(row.key))
+				require.NoError(t, err)
+			}
+			if row.key != "" && row.state == "" {
+				entry, err := hub.bucket(t).Get("X1")
+				require.NoError(t, err)
+				want.Revision = entry.Created().UnixMicro()
+			}
+			for what, stands := range map[string]database{"unexplained": {"X1": {}}, "not in the database": {}} {
+				if row.key == "" && len(stands) == 0 {
+					continue
+				}
+				requireSync(t, hub.writer(t, "writer"), envoybus.PrivateProjectsSync{Unexplained: []envoybus.UnexplainedProject{want}}, stands)
+				require.Equal(t, row.key, hub.value(t, "X1"), "a project %s lost or changed its key", what)
+			}
 		})
 	}
 }
@@ -257,7 +251,7 @@ func TestAWriterWaitsForTheProvisionedBucket(t *testing.T) {
 	hub := startPrivateProjectsHub(t, true)
 	require.NoError(t, hub.admin.DeleteKeyValue(bus.PrivateProjectsBucket))
 	writer := hub.writer(t, "waiting-writer")
-	stands := database{"PRIV": privateSince(1)}
+	stands := database{"PRIV": at(1, committed)}
 	_, err := writer.Sync(testnats.Context(t), stands.read)
 	require.Error(t, err, "an absent bucket must not be created by Dispatch")
 	_, err = hub.admin.StreamInfo("KV_envoy_private_projects")
@@ -289,14 +283,14 @@ func TestASyncListsOnlyWhatChanged(t *testing.T) {
 		t.Helper()
 		require.Equal(t, wantReads, requireSync(t, writer, want, stands), "the reads of the database by the Sync of %v", stands)
 	}
-	a, b := privateSince(1), project{switches: []projectSwitch{{2, preparing}}}
+	a, b := at(1, committed), at(2, preparing)
 	pass(envoybus.PrivateProjectsSync{Put: []string{"AA"}}, 1, database{"AA": a})
-	pass(envoybus.PrivateProjectsSync{}, 2, database{"AA": a})
+	pass(envoybus.PrivateProjectsSync{}, 1, database{"AA": a})
 	pass(envoybus.PrivateProjectsSync{}, 1, database{"AA": a})
 	pass(envoybus.PrivateProjectsSync{Put: []string{"BB"}}, 2, database{"AA": a, "BB": b})
 	pass(envoybus.PrivateProjectsSync{}, 2, database{"AA": a, "BB": b})
 	pass(envoybus.PrivateProjectsSync{}, 1, database{"AA": a, "BB": b})
-	pass(envoybus.PrivateProjectsSync{Deleted: []string{"BB"}}, 2, database{"AA": a, "BB": b.cancelledAt(3)})
+	pass(envoybus.PrivateProjectsSync{Deleted: []string{"BB"}}, 2, database{"AA": a, "BB": at(3, cancelled)})
 	require.Equal(t, []string{"AA"}, hub.keys(t))
 	lost := envoybus.PrivateProjectsSync{Unexplained: []envoybus.UnexplainedProject{{Project: "AA", Revision: 1, State: committed}}}
 	for range 3 {
@@ -305,11 +299,66 @@ func TestASyncListsOnlyWhatChanged(t *testing.T) {
 	require.Equal(t, []string{"AA"}, hub.keys(t))
 }
 
+func TestASyncWritesAgainWhatNATSLost(t *testing.T) {
+	t.Parallel()
+	hub := startPrivateProjectsHub(t, true)
+	writer := hub.writer(t, "writer")
+	const stream = "KV_envoy_private_projects"
+	stands := database{"AA": at(1, committed)}
+	requireSync(t, writer, envoybus.PrivateProjectsSync{Put: []string{"AA"}}, stands)
+	requireSync(t, writer, envoybus.PrivateProjectsSync{}, stands)
+	before, err := hub.admin.StreamInfo(stream)
+	require.NoError(t, err)
+	stands["BB"] = at(2, preparing)
+	requireSync(t, writer, envoybus.PrivateProjectsSync{Put: []string{"BB"}}, stands)
+
+	hub.server.CutStream(t, stream, func(int64) int64 { return int64(before.State.Bytes) })
+	hub.admin = adminOf(t, hub.server)
+	after, err := hub.admin.StreamInfo(stream)
+	require.NoError(t, err)
+	require.True(t, before.Created.Equal(after.Created), "control: the stream was created at %v, not at %v", after.Created, before.Created)
+	require.Equal(t, before.State.LastSeq, after.State.LastSeq, "control: the server did not lose exactly the writes of the last Sync")
+	require.Equal(t, []string{"AA"}, hub.keys(t))
+	testwait.Eventually(t, "a Sync that reaches the server", func() bool {
+		_, _, err := syncReading(t, writer, always(stands))
+		return err == nil
+	})
+	require.Equal(t, []string{"AA", "BB"}, hub.keys(t), "the Sync took the list for the one that it had left")
+}
+
+func TestASyncListsAgainAfterARewindWithEqualCounters(t *testing.T) {
+	t.Parallel()
+	hub := startPrivateProjectsHub(t, true)
+	writer := hub.writer(t, "writer")
+	const stream = "KV_envoy_private_projects"
+	requireSync(t, writer, envoybus.PrivateProjectsSync{Put: []string{"AA"}}, database{"AA": at(1, committed)})
+	before, err := hub.admin.StreamInfo(stream)
+	require.NoError(t, err)
+	backup := database{"AA": at(1, committed), "BB": at(2, committed)}
+	requireSync(t, writer, envoybus.PrivateProjectsSync{Put: []string{"BB"}}, backup)
+	requireSync(t, writer, envoybus.PrivateProjectsSync{}, backup)
+
+	hub.server.CutStream(t, stream, func(int64) int64 { return int64(before.State.Bytes) })
+	hub.admin = adminOf(t, hub.server)
+	require.Equal(t, []string{"AA"}, hub.keys(t), "control: the server lost the key of BB")
+	testwait.Eventually(t, "a Sync that reaches the server", func() bool {
+		_, _, err := syncReading(t, writer, always(database{"AA": at(1, committed), "BB": at(3, cancelled), "CC": at(4, committed)}))
+		return err == nil
+	})
+	require.Equal(t, []string{"AA", "CC"}, hub.keys(t), "control: the writer wrote the key of CC")
+
+	synced, _, err := syncReading(t, writer, always(backup))
+	require.NoError(t, err)
+	require.Len(t, synced.Unexplained, 1, "the Sync took the list for an older one, and CC stays public: %+v", synced)
+	require.Equal(t, "CC", synced.Unexplained[0].Project)
+	require.Equal(t, []string{"AA", "BB", "CC"}, hub.keys(t))
+}
+
 func TestASyncMarksTheBucketCompleteAfterItsWrites(t *testing.T) {
 	t.Parallel()
 	hub := startPrivateProjectsHub(t, true)
 	writer := hub.writer(t, "writer")
-	stands := database{"AA": privateSince(1), "BB": privateSince(1)}
+	stands := database{"AA": at(1, committed), "BB": at(1, committed)}
 	requireSync(t, writer, envoybus.PrivateProjectsSync{Put: []string{"AA", "BB"}}, stands)
 	marker := hub.marked(t)
 	require.NotZero(t, marker, "the first pass left the bucket with no completion marker")
@@ -325,7 +374,7 @@ func TestASyncMarksTheBucketCompleteAfterItsWrites(t *testing.T) {
 	before := hub.marked(t)
 	require.NotZero(t, before, "the pass over a bucket with no marker did not mark it")
 	require.Equal(t, []string{"AA", "BB"}, hub.keys(t))
-	stands["BB"] = stands["BB"].cancelledAt(2)
+	stands["BB"] = at(2, cancelled)
 	requireSync(t, writer, envoybus.PrivateProjectsSync{Deleted: []string{"BB"}}, stands)
 	require.Greater(t, hub.marked(t), before, "control: the pass that deleted BB did not mark the bucket again")
 }
@@ -334,12 +383,12 @@ func TestASyncMarksNoBucketThatLacksAPrivateProject(t *testing.T) {
 	t.Parallel()
 	hub := startPrivateProjectsHub(t, true)
 	writer := hub.writer(t, "writer")
-	stands := database{"AA": privateSince(1), "BB": {private: true}}
+	stands := database{"AA": at(1, committed), "BB": {}}
 	synced, _, err := syncReading(t, writer, always(stands))
 	require.NoError(t, err)
 	require.Len(t, synced.Unexplained, 1)
 	require.Zero(t, hub.marked(t), "the bucket reads as complete without BB, which is private")
-	stands["BB"] = privateSince(2)
+	stands["BB"] = at(2, committed)
 	requireSync(t, writer, envoybus.PrivateProjectsSync{Put: []string{"BB"}}, stands)
 	require.NotZero(t, hub.marked(t))
 }
@@ -362,7 +411,7 @@ func TestASyncRestoresAPurgedCompletionMarker(t *testing.T) {
 	t.Parallel()
 	hub := startPrivateProjectsHub(t, true)
 	writer := hub.writer(t, "writer")
-	stands := database{"PRIV": privateSince(1)}
+	stands := database{"PRIV": at(1, committed)}
 	requireSync(t, writer, envoybus.PrivateProjectsSync{Put: []string{"PRIV"}}, stands)
 	requireSync(t, writer, envoybus.PrivateProjectsSync{}, stands)
 	require.NotZero(t, hub.marked(t))
@@ -383,7 +432,7 @@ func TestASyncPutsBackAKeyTakenBetweenItsListAndItsRead(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			hub := startPrivateProjectsHub(t, true)
-			stands := database{"PRIV": privateSince(1)}
+			stands := database{"PRIV": at(1, committed)}
 			requireSync(t, hub.writer(t, "earlier"), envoybus.PrivateProjectsSync{Put: []string{"PRIV"}}, stands)
 			synced, reads, err := syncReading(t, hub.writer(t, "writer"), func(n int) (database, error) {
 				if n == 1 {
@@ -403,14 +452,11 @@ func TestASyncReadsTheDatabaseAfterTheKeys(t *testing.T) {
 	t.Parallel()
 	hub := startPrivateProjectsHub(t, true)
 	writer := hub.writer(t, "writer")
-	before := database{"XX": privateSince(1)}
+	before := database{"XX": at(1, committed)}
 	requireSync(t, writer, envoybus.PrivateProjectsSync{Put: []string{"XX"}}, before)
-	after := database{"XX": {private: true, switches: []projectSwitch{{1, committed}, {2, cancelled}, {3, committed}}}}
+	after := database{"XX": at(3, committed)}
 	synced, reads, err := syncReading(t, writer, func(n int) (database, error) {
-		switch n {
-		case 1:
-			return before, nil
-		case 2:
+		if n == 1 {
 			if _, err := hub.bucket(t).Put("XX", []byte("3 committed")); err != nil {
 				return nil, err
 			}
@@ -418,24 +464,25 @@ func TestASyncReadsTheDatabaseAfterTheKeys(t *testing.T) {
 		return after, nil
 	})
 	require.NoError(t, err)
-	require.Equal(t, 3, reads, "a key written after the list must be listed before it is judged")
+	require.Equal(t, 2, reads, "a key written after the list must be listed before it is judged")
 	require.Equal(t, envoybus.PrivateProjectsSync{Compared: true}, synced)
 	require.Equal(t, "3 committed", hub.value(t, "XX"))
 }
 
 func TestASlowWriterCannotUndoANewerKey(t *testing.T) {
 	t.Parallel()
-	one := privateSince(1)
-	opened := one.cancelledAt(2)
-	again := project{private: true, switches: append(slices.Clone(opened.switches), projectSwitch{3, committed})}
+	one, opened, again := at(1, committed), at(2, cancelled), at(3, committed)
 	for _, row := range []struct {
 		name  string
 		first database
 		slow  database
+		then  []database
+		want  []string
 	}{
-		{"its delete", database{"XX": one}, database{"XX": opened}},
-		{"its write", database{"XX": one}, database{"XX": {switches: []projectSwitch{{1, committed}, {2, preparing}}}}},
-		{"its first write", database{}, database{"XX": one}},
+		{"its delete", database{"XX": one}, database{"XX": opened}, []database{{"XX": again}}, []string{"XX 3 committed"}},
+		{"its write", database{"XX": one}, database{"XX": at(2, preparing)}, []database{{"XX": again}}, []string{"XX 3 committed"}},
+		{"its first write", database{}, database{"XX": one}, []database{{"XX": again}}, []string{"XX 3 committed"}},
+		{"its first write over a later delete", database{}, database{"XX": one}, []database{{"XX": one}, {"XX": opened}}, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -460,14 +507,36 @@ func TestASlowWriterCannotUndoANewerKey(t *testing.T) {
 			case early := <-answered:
 				t.Fatalf("the slow writer wrote nothing: %+v", early)
 			}
-			requireSync(t, fast, envoybus.PrivateProjectsSync{Put: []string{"XX"}}, database{"XX": again})
+			for _, stands := range row.then {
+				synced, _, err := syncReading(t, fast, always(stands))
+				require.NoError(t, err)
+				require.Len(t, append(synced.Put, synced.Deleted...), 1, "control: the fast writer wrote nothing")
+			}
 			held.Release()
 			got := <-answered
 			require.NoError(t, got.err)
 			require.Equal(t, envoybus.PrivateProjectsSync{Compared: true}, got.synced)
-			require.Equal(t, "3 committed", hub.value(t, "XX"))
+			var left []string
+			for _, key := range hub.keys(t) {
+				left = append(left, key+" "+hub.value(t, key))
+			}
+			require.Equal(t, row.want, left)
 		})
 	}
+}
+
+func TestASyncThatCannotReadADeleteMarkerSaysSo(t *testing.T) {
+	t.Parallel()
+	hub := startPrivateProjectsHub(t, true)
+	_, err := hub.bucket(t).Put("XX", []byte("1 committed"))
+	require.NoError(t, err)
+	require.NoError(t, hub.bucket(t).Delete("XX"))
+	grant := dispatchGrant(true)
+	grant.Publish.Deny = append(grant.Publish.Deny, "$JS.API.STREAM.MSG.GET.KV_"+bus.PrivateProjectsBucket)
+	hub.server.Regrant(t, testnats.GrantedUser{Public: hub.public, Grant: grant})
+	_, err = hub.writer(t, "writer").Sync(testnats.Context(t), database{"XX": at(5, committed)}.read)
+	require.Empty(t, hub.keys(t), "control: the writer wrote the key without the marker's revision")
+	require.Error(t, err, "a private project has no key, and the Sync answered no error")
 }
 
 func TestASyncWhoseReadOfTheDatabaseFailsChangesNoKey(t *testing.T) {
@@ -477,10 +546,11 @@ func TestASyncWhoseReadOfTheDatabaseFailsChangesNoKey(t *testing.T) {
 			t.Parallel()
 			hub := startPrivateProjectsHub(t, true)
 			writer := hub.writer(t, "writer")
-			stands := database{"OLD": privateSince(1)}
+			stands := database{"OLD": at(1, committed)}
 			requireSync(t, writer, envoybus.PrivateProjectsSync{Put: []string{"OLD"}}, stands)
+			requireSync(t, writer, envoybus.PrivateProjectsSync{}, stands)
 			unreadable := errors.New("the database did not answer")
-			changed := database{"NEW": privateSince(2), "OLD": privateSince(1).cancelledAt(2)}
+			changed := database{"NEW": at(2, committed), "OLD": at(2, cancelled)}
 			synced, reads, err := syncReading(t, writer, func(n int) (database, error) {
 				if n == failing {
 					return nil, unreadable
@@ -504,20 +574,15 @@ func TestTwoWritersConverge(t *testing.T) {
 	ctx := testnats.Context(t)
 	stands := database{}
 	for round, private := range [][]string{{"AA", "BB"}, {"BB", "CC"}, {}, {"AA", "CC", "DD"}, {"DD"}} {
-		next := database{}
 		for _, key := range []string{"AA", "BB", "CC", "DD"} {
-			switches := slices.Clone(stands[key].switches)
-			wanted := slices.Contains(private, key)
-			if wanted != stands[key].private {
-				state := cancelled
-				if wanted {
-					state = committed
-				}
-				switches = append(switches, projectSwitch{int64(round + 1), state})
+			state := cancelled
+			if slices.Contains(private, key) {
+				state = committed
 			}
-			next[key] = project{private: wanted, switches: switches}
+			if stands[key].NewestState != state {
+				stands[key] = at(int64(round+1), state)
+			}
 		}
-		stands = next
 		var group sync.WaitGroup
 		errs := make([]error, len(writers))
 		for index, writer := range writers {
@@ -553,7 +618,7 @@ func TestARefusedWriterWritesOnceItsGrantArrives(t *testing.T) {
 	t.Cleanup(writer.Close)
 	ctx := testnats.Context(t)
 	read := func(context.Context, map[string]int64) (map[string]bus.ProjectPrivacy, error) {
-		return map[string]bus.ProjectPrivacy{"AA": {Exists: true, Private: true, Newest: 1, NewestState: committed}}, nil
+		return map[string]bus.ProjectPrivacy{"AA": {Explained: true, Newest: 1, NewestState: committed}}, nil
 	}
 	_, err = writer.Sync(ctx, read)
 	require.ErrorIs(t, err, envoybus.ErrRefused)
@@ -579,7 +644,7 @@ func TestARefusedWritersBackoffIsAMinute(t *testing.T) {
 	hub := startPrivateProjectsHub(t, false)
 	writer := hub.writer(t, "refused")
 	ctx := testnats.Context(t)
-	stands := database{"AA": privateSince(1)}
+	stands := database{"AA": at(1, committed)}
 	_, err := writer.Sync(ctx, stands.read)
 	require.ErrorIs(t, err, envoybus.ErrRefused)
 	_, err = writer.Sync(ctx, stands.read)

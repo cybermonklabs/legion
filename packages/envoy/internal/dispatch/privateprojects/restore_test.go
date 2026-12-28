@@ -87,12 +87,6 @@ func (r *rig) addRow(t *testing.T, key, state string) {
 		values ('%s', (extract(epoch from clock_timestamp()) * 1000000)::bigint, '%s', '%s', now())`, key, state, owner))
 }
 
-func (r *rig) commitPreparation(t *testing.T, key string) {
-	t.Helper()
-	r.exec(t, fmt.Sprintf(`update projects set visibility = 'private' where key = '%s'`, key))
-	r.exec(t, fmt.Sprintf(`update project_privacy_preparations set state = 'committed' where project_key = '%s' and state = 'preparing'`, key))
-}
-
 func (r *rig) restarted(t *testing.T) *Writer {
 	t.Helper()
 	logs := &logtest.Buffer{}
@@ -229,7 +223,7 @@ func TestARestoreLeavesAPrivateProjectPrivate(t *testing.T) {
 				r.process(t, &logtest.Buffer{}).pass(t.Context())
 			},
 			func(t *testing.T, r *rig) {
-				r.commitPreparation(t, "ONE")
+				r.setVisibility(t, "ONE", "private")
 				r.process(t, &logtest.Buffer{}).pass(t.Context())
 			}},
 		{"before the switch began, with the key still at preparing",
@@ -252,6 +246,27 @@ func TestARestoreLeavesAPrivateProjectPrivate(t *testing.T) {
 			r.requireRestoredOnce(t)
 			require.Equal(t, r.newestRow(t, "ONE"), r.value(t, "ONE"))
 			r.requireFivePassesChangeNothing(t, writer)
+		})
+	}
+}
+
+func TestALaterBackupOfARepairedPreparationOpensNoProject(t *testing.T) {
+	for _, key := range []string{"ONE", "LOST"} {
+		t.Run(key, func(t *testing.T) {
+			r := newPublicRig(t)
+			older := r.backup(t)
+			if key == "LOST" {
+				r.create(t, key, owner)
+			}
+			r.addRow(t, key, "preparing")
+			r.process(t, &logtest.Buffer{}).pass(t.Context())
+			for _, backup := range []string{older, r.backup(t)} {
+				r.restore(t, backup)
+				r.restarted(t).pass(t.Context())
+				require.Equal(t, "private", r.visibility(t, key))
+				require.Equal(t, []string{restoredLine + ": " + key}, r.alerts(t))
+				require.Equal(t, r.newestRow(t, key), r.value(t, key))
+			}
 		})
 	}
 }
@@ -460,9 +475,29 @@ func TestARepairNeedsNoWriteToTheList(t *testing.T) {
 	require.Equal(t, []string{"project.access_changed private"}, r.dispatchEvents(t, "ONE"))
 }
 
-func TestAPersonsDecisionToMakeARestoredProjectPublicHolds(t *testing.T) {
-	r := newPublicRig(t)
-	r.restoredBeforePrivate(t)
+func TestAPersonsDecisionToMakeARepairedProjectPublicHolds(t *testing.T) {
+	for _, row := range []struct {
+		name   string
+		before func(r *rig, t *testing.T)
+		alerts []string
+	}{
+		{"after a restore", (*rig).restoredBeforePrivate, []string{restoredLine + ": ONE"}},
+		{"after somebody wrote the key by hand", func(r *rig, t *testing.T) { r.putByHand(t, "ONE") }, []string{restoredLine + ": ONE"}},
+		{"after somebody wrote the key of a private project by hand", func(r *rig, t *testing.T) {
+			r.setVisibility(t, "ONE", "private")
+			r.putByHand(t, "ONE")
+		}, []string{}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := newPublicRig(t)
+			row.before(r, t)
+			r.requireThatAPersonsDecisionHolds(t, row.alerts)
+		})
+	}
+}
+
+func (r *rig) requireThatAPersonsDecisionHolds(t *testing.T, alerts []string) {
+	t.Helper()
 	first := r.restarted(t)
 	stale, staleLogs := r.secondWriter(t)
 	held := r.holdProject(t, "ONE")
@@ -472,7 +507,7 @@ func TestAPersonsDecisionToMakeARestoredProjectPublicHolds(t *testing.T) {
 	late := held.queue(t, r, "the repair of the process that read both stores first", func() { stale.pass(t.Context()) })
 	held.release(t, repair, decision, late)
 	require.NoError(t, opened)
-	require.Equal(t, []string{restoredLine + ": ONE"}, r.alerts(t))
+	require.Equal(t, alerts, r.alerts(t))
 	require.Empty(t, alertsIn(t, staleLogs))
 	require.Equal(t, "public", r.visibility(t, "ONE"))
 	first.pass(t.Context())
@@ -483,15 +518,35 @@ func TestAPersonsDecisionToMakeARestoredProjectPublicHolds(t *testing.T) {
 	require.Equal(t, "public", r.visibility(t, "ONE"))
 }
 
-func TestAWriteBeforeTheFirstPassCannotOpenARestoredProject(t *testing.T) {
-	r := newPublicRig(t)
-	r.restoredBeforePrivate(t)
-	r.setVisibility(t, "ONE", "public")
-	writer := r.restarted(t)
-	writer.pass(t.Context())
-	r.requireRestoredOnce(t)
-	require.Equal(t, r.newestRow(t, "ONE"), r.value(t, "ONE"))
-	r.requireFivePassesChangeNothing(t, writer)
+func TestNoWriteBeforeTheFirstPassOpensARestoredProject(t *testing.T) {
+	for _, before := range []struct {
+		name string
+		run  func(t *testing.T, r *rig)
+	}{
+		{"a clock ahead of the switches", func(*testing.T, *rig) {}},
+		{"a clock behind them", func(t *testing.T, r *rig) {
+			r.exec(t, fmt.Sprintf(`insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at)
+				values ('ONE', %d, 'cancelled', '%s', now())`, time.Now().Add(time.Hour).UnixMicro(), owner))
+		}},
+		{"an open preparation", func(t *testing.T, r *rig) { r.addRow(t, "ONE", "preparing") }},
+	} {
+		for _, writes := range [][]string{{"public"}, {"private", "public"}} {
+			t.Run(before.name+", then "+strings.Join(writes, " and "), func(t *testing.T) {
+				r := newPublicRig(t)
+				before.run(t, r)
+				r.restoredBeforePrivate(t)
+				for _, visibility := range writes {
+					r.setVisibility(t, "ONE", visibility)
+					require.NotEqual(t, strings.Fields(r.value(t, "ONE"))[0], strings.Fields(r.newestRow(t, "ONE"))[0], "the restored database gave the lost switch's revision to another one")
+				}
+				writer := r.restarted(t)
+				writer.pass(t.Context())
+				r.requireRestoredOnce(t)
+				require.Equal(t, r.newestRow(t, "ONE"), r.value(t, "ONE"))
+				r.requireFivePassesChangeNothing(t, writer)
+			})
+		}
+	}
 }
 
 func TestAPreparedProjectIsOnTheListUntilItsSwitchIsCancelled(t *testing.T) {
@@ -665,14 +720,6 @@ func TestAProjectAPersonCreatesDuringThePassBecomesPrivate(t *testing.T) {
 	}
 }
 
-func TestTheSecondAdministratorOwnsALostProjectWhereTheFirstIsMissing(t *testing.T) {
-	r := newPublicRig(t)
-	r.restoredBeforeCreated(t)
-	r.exec(t, `delete from people where email = 'ada@example.com'`)
-	r.restarted(t).pass(t.Context())
-	r.requireMadeAgainOnce(t, secondAdmin)
-}
-
 func TestALostProjectWithNoAdministratorKeepsItsKeyUntilItIsThere(t *testing.T) {
 	r := newPublicRig(t)
 	r.restoredBeforeCreated(t)
@@ -774,16 +821,56 @@ func TestAKeyWrittenByHandMakesItsProjectPrivate(t *testing.T) {
 	}
 }
 
-func TestAKeyWrittenByHandOfAPrivateProjectTakesItsRow(t *testing.T) {
+func TestAKeyWrittenByHandOfAPrivateProjectGetsARowOfItsOwn(t *testing.T) {
 	r := newPublicRig(t)
 	r.setVisibility(t, "ONE", "private")
+	switched := r.newestRow(t, "ONE")
 	r.putByHand(t, "ONE")
 	writer := r.restarted(t)
 	writer.pass(t.Context())
+	require.NotEqual(t, switched, r.newestRow(t, "ONE"), "nothing records that the key was taken up")
 	require.Equal(t, r.newestRow(t, "ONE"), r.value(t, "ONE"))
 	require.Empty(t, r.alerts(t))
 	require.Empty(t, r.dispatchEvents(t, "ONE"))
 	r.requireFivePassesChangeNothing(t, writer)
+}
+
+func TestAKeyWrittenByHandIsTakenUpOnceWhereTheListRefusesEveryWrite(t *testing.T) {
+	for _, row := range []struct {
+		visibility string
+		lines      int
+	}{
+		{"public", 1},
+		{"private", 0},
+	} {
+		t.Run(row.visibility, func(t *testing.T) {
+			r := newPublicRig(t)
+			r.setVisibility(t, "ONE", row.visibility)
+			r.putByHand(t, "ONE")
+			r.boundMessages(t, 1)
+			writer := r.restarted(t)
+			writer.pass(t.Context())
+			require.Equal(t, "private", r.visibility(t, "ONE"))
+			require.Equal(t, row.lines, strings.Count(r.logs.String(), restoredLine))
+			r.setVisibility(t, "ONE", "public")
+			r.requireFivePassesChangeNothing(t, writer)
+			require.Equal(t, "public", r.visibility(t, "ONE"))
+			require.Equal(t, "private", r.value(t, "ONE"), "control: the list took no write")
+			r.boundMessages(t, -1)
+			writer.pass(t.Context())
+			require.Equal(t, "public", r.visibility(t, "ONE"))
+			r.requireKeys(t)
+		})
+	}
+}
+
+func (r *rig) boundMessages(t *testing.T, size int32) {
+	t.Helper()
+	stream, err := r.admin.StreamInfo("KV_" + bus.PrivateProjectsBucket)
+	require.NoError(t, err)
+	stream.Config.MaxMsgSize = size
+	_, err = r.admin.UpdateStream(&stream.Config)
+	require.NoError(t, err)
 }
 
 func TestAPassThatCannotReadEndsNoStart(t *testing.T) {

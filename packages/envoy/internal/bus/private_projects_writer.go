@@ -23,6 +23,7 @@ const PrivateProjectsSyncedKey = "synced"
 const (
 	switchPreparing = "preparing"
 	switchCommitted = "committed"
+	switchCancelled = "cancelled"
 )
 
 var projectKeyPattern = regexp.MustCompile(contracts.ProjectKeyPattern)
@@ -41,25 +42,23 @@ type privateProjectsListed struct {
 	state    StreamState
 }
 
-// ProjectPrivacy is what the database says of one project. Newest and NewestState are the revision
-// and the state of its newest switch, and NamedState the state of the switch whose revision the
-// project's key names: zero and empty where the database holds no such row. The zero value is a
-// project the database does not have.
+// ProjectPrivacy is what the database says of one project: whether its switches explain it and its
+// key, and the revision and the state of the newest one. The zero value is a project the database
+// does not have.
 type ProjectPrivacy struct {
-	Exists, Private bool
-	Newest          int64
-	NewestState     string
-	NamedState      string
+	Explained   bool
+	Newest      int64
+	NewestState string
 }
 
-// UnexplainedProject is a project that the bucket or the database calls private while the other
-// does not, with no row of a person's switch that says why. Revision and State are the switch its
-// key names, zero and empty where the key names none or the bucket holds no key.
+// UnexplainedProject is a project whose key and whose rows in the database no person's switch
+// explains together. Revision and State are what its key names: 0 where the bucket holds no key. A
+// key that somebody wrote by hand has no state, and stands for a switch to private at the
+// microsecond at which NATS stored it, so it too is repaired once.
 type UnexplainedProject struct {
 	Project  string
 	Revision int64
 	State    string
-	Read     ProjectPrivacy
 }
 
 type PrivateProjectsSync struct {
@@ -68,9 +67,8 @@ type PrivateProjectsSync struct {
 	Unexplained  []UnexplainedProject
 }
 
-// ReadPrivacy reads what the database says of every project that is private, that has a switch to
-// private neither cancelled nor older than a cancelled one, or that named names, each with the
-// revision its key names.
+// ReadPrivacy reads what the database says of every project that is private, that has a newest
+// switch other than a cancelled one, or that named names, each with the revision its key names.
 type ReadPrivacy = func(ctx context.Context, named map[string]int64) (map[string]ProjectPrivacy, error)
 
 const PrivateProjectsNoGrantBackoff = time.Minute
@@ -154,7 +152,7 @@ func (p *PrivateProjects) sync(ctx context.Context, read ReadPrivacy) (privatePr
 	for _, project := range compared {
 		if key, says := standing.keys[project], standing.projects[project]; key.act(says) == leaveKey {
 			pass.Unexplained = append(pass.Unexplained, UnexplainedProject{
-				Project: project, Revision: key.revision, State: key.state, Read: says,
+				Project: project, Revision: key.revision, State: key.state,
 			})
 			complete = complete && key.at != 0
 		}
@@ -165,7 +163,7 @@ func (p *PrivateProjects) sync(ctx context.Context, read ReadPrivacy) (privatePr
 		var err error
 		switch key.act(says) {
 		case writeKey:
-			if err = p.write(ctx, project, key.at, says); err == nil {
+			if err = p.write(ctx, project, key.at, standing.state.LastSeq, says); err == nil {
 				pass.Put = append(pass.Put, project)
 			}
 		case deleteKey:
@@ -194,6 +192,7 @@ func (p *PrivateProjects) sync(ctx context.Context, read ReadPrivacy) (privatePr
 		if _, err := p.kv.PutWithin(ctx, PrivateProjectsSyncedKey, []byte(time.Now().UTC().Format(time.RFC3339Nano))); err != nil {
 			return pass, fmt.Errorf("put %s in KV bucket %s: %w", PrivateProjectsSyncedKey, PrivateProjectsBucket, err)
 		}
+		return pass, nil
 	}
 	if len(pass.Unexplained) == 0 {
 		p.listed = &privateProjectsListed{named: standing.named(), projects: standing.projects, state: standing.state}
@@ -201,14 +200,20 @@ func (p *PrivateProjects) sync(ctx context.Context, read ReadPrivacy) (privatePr
 	return pass, nil
 }
 
-func (p *PrivateProjects) write(ctx context.Context, project string, at uint64, says ProjectPrivacy) error {
+func (p *PrivateProjects) write(ctx context.Context, project string, at, listed uint64, says ProjectPrivacy) error {
 	value := []byte(strconv.FormatInt(says.Newest, 10) + " " + says.NewestState)
-	var err error
-	if at == 0 {
-		_, err = p.kv.CreateWithin(ctx, project, value)
-	} else {
-		_, err = p.kv.UpdateWithin(ctx, project, value, at)
+	_, err := p.kv.UpdateWithin(ctx, project, value, at)
+	if at != 0 || !IsCASConflict(err) {
+		return err
 	}
+	marker, readErr := p.kv.newestMarkerWithin(ctx, project)
+	if readErr != nil {
+		return fmt.Errorf("read its delete marker: %w", readErr)
+	}
+	if marker == 0 || marker > listed {
+		return err
+	}
+	_, err = p.kv.UpdateWithin(ctx, project, value, marker)
 	return err
 }
 
@@ -218,14 +223,13 @@ type projectKey struct {
 	state    string
 }
 
-func readProjectKey(at uint64, value string) projectKey {
-	key := projectKey{at: at}
-	number, state, _ := strings.Cut(value, " ")
+func readProjectKey(entry nats.KeyValueEntry) projectKey {
+	number, state, _ := strings.Cut(string(entry.Value()), " ")
 	revision, err := strconv.ParseInt(number, 10, 64)
-	if err == nil && revision > 0 && (state == switchPreparing || state == switchCommitted) {
-		key.revision, key.state = revision, state
+	if err != nil || revision <= 0 || state != switchPreparing && state != switchCommitted {
+		revision, state = entry.Created().UnixMicro(), ""
 	}
-	return key
+	return projectKey{at: entry.Revision(), revision: revision, state: state}
 }
 
 type keyAct int
@@ -238,20 +242,12 @@ const (
 )
 
 func (k projectKey) act(says ProjectPrivacy) keyAct {
-	held, namesRow := k.at != 0, k.revision != 0
 	switch {
-	case !says.Exists,
-		namesRow && says.NamedState == "",
-		k.state == switchCommitted && says.NamedState == switchPreparing,
-		says.Private != (says.NewestState == switchCommitted),
-		held && !namesRow && !says.Private:
+	case !says.Explained:
 		return leaveKey
-	case says.NewestState != switchCommitted && says.NewestState != switchPreparing:
-		if held {
-			return deleteKey
-		}
-		return keepKey
-	case k.revision == says.Newest && k.state == says.NewestState:
+	case k.at != 0 && says.NewestState == switchCancelled:
+		return deleteKey
+	case says.NewestState == switchCancelled, k.revision == says.Newest && k.state == says.NewestState:
 		return keepKey
 	}
 	return writeKey
@@ -289,7 +285,7 @@ func (p *PrivateProjects) listStanding(ctx context.Context, read ReadPrivacy, pa
 			if entry.Key() == PrivateProjectsSyncedKey {
 				standing.marked = true
 			} else if projectKeyPattern.MatchString(entry.Key()) {
-				standing.keys[entry.Key()] = readProjectKey(entry.Revision(), string(entry.Value()))
+				standing.keys[entry.Key()] = readProjectKey(entry)
 			}
 		}
 		if standing.projects, err = read(ctx, standing.named()); err != nil {

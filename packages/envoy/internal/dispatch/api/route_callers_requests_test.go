@@ -240,9 +240,8 @@ func (w *callerWorld) holdParentArchitect(t *testing.T, child, session string) {
 
 func (w *callerWorld) reopenPrivacyPreparation(t *testing.T, project string) {
 	t.Helper()
-	reopened, err := w.database.Pool.Exec(context.Background(), `update project_privacy_preparations set state = 'preparing' where project_key = $1`, project)
-	if err != nil || reopened.RowsAffected() != 1 {
-		t.Fatalf("open again the one preparation of %s that its switch to private committed: %d rows, %v", project, reopened.RowsAffected(), err)
+	if _, err := w.database.Pool.Exec(context.Background(), `delete from project_privacy_preparations where project_key = $1 and state = 'committed'`, project); err != nil {
+		t.Fatalf("take back each switch to private that closed the preparation of %s: %v", project, err)
 	}
 }
 

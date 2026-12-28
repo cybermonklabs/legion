@@ -43,12 +43,13 @@ const (
 var errLocked = errors.New("another transaction holds a lock that the repair needs")
 
 // Writer compares the private-projects bucket with the database: every Dispatch process runs one,
-// with no lease, since each pass is cheap, writes a key only over the one it read, and repairs a
-// project only as the database stands under the project's lock. A project that the database lost
-// whole goes to the first of Admins (DISPATCH_ADMINS) that may own one. A pass first repairs each
-// project that no other transaction holds. Then it tries each other one again, with an equal share
-// of two seconds as the longest wait for any one lock, and the next pass follows at once while one
-// is still held: a project that somebody holds must not keep another one open.
+// with no lease, since each pass is cheap, writes a key only where nothing was written or deleted
+// since it read the list, and repairs a project only as the database stands under the project's
+// lock. A project that the database lost whole goes to the first of Admins (DISPATCH_ADMINS) that
+// may own one. A pass first repairs each project that no other transaction holds. Then it tries each
+// other one again, with an equal share of two seconds as the longest wait for any one lock, and the
+// next pass follows at once while one is still held: a project that somebody holds must not keep
+// another one open.
 //
 // Compared, where it is set, has room for one value and is sent one: nil once a pass has read both
 // stores and stored its repairs, or the error of the first pass that NATS refused the bucket or
@@ -144,7 +145,7 @@ func (w *Writer) sync(ctx context.Context) (envoybus.PrivateProjectsSync, error)
 		}
 		projects := make(map[string]envoybus.ProjectPrivacy, len(read))
 		for project, privacy := range read {
-			projects[project] = envoybus.ProjectPrivacy(privacy)
+			projects[project] = envoybus.ProjectPrivacy{Explained: privacy.Explained(), Newest: privacy.Newest, NewestState: privacy.NewestState}
 		}
 		return projects, nil
 	})
@@ -211,10 +212,8 @@ func (w *Writer) repairOne(ctx context.Context, project envoybus.UnexplainedProj
 			return fmt.Errorf("bound the waits for its locks: %w", err)
 		}
 		var err error
-		restored, err = access.RestorePrivate(ctx, tx, w.Events, access.LostPrivacy{
-			Project: project.Project, Revision: project.Revision, State: project.State, Read: access.ProjectPrivacy(project.Read),
-		}, w.Admins)
-		if err == nil && (restored.Did == access.PrivacyRestored || restored.Did == access.ProjectRestored) {
+		restored, err = access.RestorePrivate(ctx, tx, w.Events, access.LostPrivacy(project), w.Admins)
+		if err == nil && restored.Did == access.PrivacyRestored {
 			w.logger().Warn("dispatch: restored a private project in the database", "project", project.Project, "found", found(restored.Found))
 		}
 		return err

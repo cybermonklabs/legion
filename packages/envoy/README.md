@@ -594,7 +594,8 @@ A pass reads the bucket's keys before it reads the database, and writes or delet
 It repairs a project only as the database stands under the project's lock, so two processes make one repair, and one that works from an old reading does not reverse a person who has made the project public since.
 The exception is a pass that still works on a key that it read earlier and whose row is missing, such as one that an operator has written over since: it makes the project private once more, with the line, and the person's next choice counts.
 It first repairs each project that no other transaction holds, so one that is held keeps no other open.
-A pass writes nothing where neither the bucket nor the database's answer moved since its last list, and it touches no key that cannot be a project's.
+A pass takes the bucket as compared where neither the bucket nor the database's answer moved since a pass that had nothing to write, so a write that NATS loses is made again.
+It touches no key that cannot be a project's.
 A key that the server refuses to write, as a full bucket does, keeps no other key from being written or deleted.
 A write that the grant refuses, or that gets no answer, ends the pass's writes, and its repairs still run.
 The marker goes last, and not before each private project has its key.

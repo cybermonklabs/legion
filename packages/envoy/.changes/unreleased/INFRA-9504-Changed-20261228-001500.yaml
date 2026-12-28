@@ -6,6 +6,8 @@ body: |-
   call it private.
   A key's value is the revision and state of the switch it stands for, in place of `private`; a
   listener reads the keys alone, as before.
+  A listener now also reads the keys again where NATS lost writes and took as many others since,
+  so it no longer keeps a list that lacks a private project.
   Where the bucket names a private project that the database calls public, Dispatch makes it
   private again; where the database does not have the project, Dispatch makes it again, private and
   owned by the first administrator in `DISPATCH_ADMINS` who has signed in.

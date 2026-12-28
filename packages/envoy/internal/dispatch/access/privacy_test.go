@@ -2,6 +2,7 @@ package access
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"testing"
@@ -75,50 +76,138 @@ func TestAPersonsSwitchIsRecordedAsARowOfItsOwn(t *testing.T) {
 	ahead := time.Now().Add(time.Hour).UnixMicro()
 	prepare(ahead)
 	set(model.ProjectPrivate)
-	stored = append(stored, storedSwitch{ahead, "committed", carol})
-	if got := switchesOf(t, database, "PUB"); !slices.Equal(got, stored) {
-		t.Fatalf("a switch to private left %v, want the open preparation committed in place: %v", got, stored)
-	}
+	stored = requireAdded(append(stored, storedSwitch{ahead, "preparing", carol}), "committed")
 	set(model.ProjectPublic)
 	stored = requireAdded(stored, "cancelled")
-	if newest := stored[len(stored)-1].Revision; newest != ahead+1 {
-		t.Fatalf("the revision after %d is %d, want the next one: it may not fall back to the clock", ahead, newest)
-	}
+	newest := stored[len(stored)-1].Revision
 
-	prepare(ahead + 2)
-	stored = append(stored, storedSwitch{ahead + 2, "preparing", carol})
+	prepare(newest + 1)
 	set(model.ProjectPublic)
-	requireAdded(stored, "cancelled")
+	requireAdded(append(stored, storedSwitch{newest + 1, "preparing", carol}), "cancelled")
+}
+
+func TestADatabaseThatWentBackGivesAnotherSwitchAnotherRevision(t *testing.T) {
+	database := seedAccess(t)
+	ctx := context.Background()
+	setSwitches(t, database, false, []storedSwitch{{time.Now().Add(time.Hour).UnixMicro(), "cancelled", olga}})
+	wentBack := errors.New("back to the backup")
+	var given []int64
+	for range 2 {
+		err := inTx(t, database, func(tx pgx.Tx) error {
+			if _, _, err := SetVisibility(ctx, tx, events.NewBroker(), "PUB", model.ProjectPrivate, model.Actor{Kind: "user", ID: olga}); err != nil {
+				return err
+			}
+			var revision int64
+			if err := tx.QueryRow(ctx, `select max(revision) from project_privacy_preparations where project_key = 'PUB'`).Scan(&revision); err != nil {
+				return err
+			}
+			given = append(given, revision)
+			return wentBack
+		})
+		if !errors.Is(err, wentBack) {
+			t.Fatalf("make PUB private: %v", err)
+		}
+	}
+	if given[0] == given[1] {
+		t.Fatalf("two switches from one backup have the revision %d", given[0])
+	}
+}
+
+func TestAProjectsOwnSwitchesExplainItAndItsKey(t *testing.T) {
+	ctx := context.Background()
+	database := seedAccess(t)
+	for _, row := range []struct {
+		name      string
+		private   bool
+		rows      []storedSwitch
+		key       int64
+		explained bool
+	}{
+		{"public, turning private", false, []storedSwitch{{5, "preparing", olga}}, 0, true},
+		{"public with a committed switch", false, []storedSwitch{{5, "committed", olga}}, 0, false},
+		{"private with a committed switch", true, []storedSwitch{{5, "committed", olga}}, 0, true},
+		{"private with no switch", true, nil, 0, false},
+		{"private with a preparing switch", true, []storedSwitch{{5, "preparing", olga}}, 0, false},
+		{"private with a cancelled switch", true, []storedSwitch{{5, "cancelled", olga}}, 0, false},
+		{"a key of the newest switch", true, []storedSwitch{{5, "committed", olga}}, 5, true},
+		{"a key of a switch that a newer one cancels", false, []storedSwitch{{5, "committed", olga}, {6, "cancelled", olga}}, 5, true},
+		{"a key of a preparing switch", false, []storedSwitch{{5, "preparing", olga}}, 5, true},
+		{"a key of no switch", false, nil, 5, false},
+		{"a key of no switch, and a newer cancelled one", false, []storedSwitch{{6, "cancelled", olga}}, 5, false},
+		{"a key of no switch, and a newer preparing one", false, []storedSwitch{{6, "preparing", olga}}, 5, false},
+		{"a private project's key of no switch", true, []storedSwitch{{3, "committed", olga}}, 5, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			setSwitches(t, database, row.private, row.rows)
+			named := map[string]int64{"NOSUCH": 5}
+			if row.key != 0 {
+				named["PUB"] = row.key
+			}
+			projects, err := ReadPrivacy(ctx, database.Pool, named)
+			if err != nil {
+				t.Fatalf("read: %v", err)
+			}
+			if says, read := projects["PUB"]; !read || says.Explained() != row.explained {
+				t.Errorf("explained is %t of %+v, read %t, want %t", says.Explained(), says, read, row.explained)
+			}
+			if missing, read := projects["NOSUCH"]; read || missing.Explained() {
+				t.Errorf("a project that the database does not have reads as %+v", missing)
+			}
+		})
+	}
+}
+
+func setSwitches(t *testing.T, database *store.Store, private bool, rows []storedSwitch) {
+	t.Helper()
+	ctx := context.Background()
+	visibility := model.ProjectPublic
+	if private {
+		visibility = model.ProjectPrivate
+	}
+	if _, err := database.Pool.Exec(ctx, `update projects set visibility = $1 where key = 'PUB'`, visibility); err != nil {
+		t.Fatalf("make PUB %s: %v", visibility, err)
+	}
+	if _, err := database.Pool.Exec(ctx, `delete from project_privacy_preparations where project_key = 'PUB'`); err != nil {
+		t.Fatalf("clear PUB's switches: %v", err)
+	}
+	for _, row := range rows {
+		if _, err := database.Pool.Exec(ctx, `insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at)
+			values ('PUB', $1, $2, $3, now())`, row.Revision, row.State, row.AskedBy); err != nil {
+			t.Fatalf("seed a switch: %v", err)
+		}
+	}
 }
 
 func TestTheRepairWritesTheLostSwitchAndANewerOneOverAPersonsWrite(t *testing.T) {
 	ctx := context.Background()
 	const lost = 1000
 	for _, row := range []struct {
-		name  string
-		state string
-		rows  []storedSwitch
-		want  []string
-		did   Restoration
+		name    string
+		state   string
+		private bool
+		rows    []storedSwitch
+		want    []string
+		did     Restoration
 	}{
-		{"no row", "committed", nil, []string{"1000 committed"}, PrivacyRestored},
-		{"the row still prepares", "committed", []storedSwitch{{lost, "preparing", carol}}, []string{"1000 committed"}, PrivacyRestored},
-		{"a person cancelled the lost switch since", "committed", []storedSwitch{{lost + 1, "cancelled", olga}}, []string{"1000 committed", "1001 cancelled", "newer committed"}, PrivacyRestored},
-		{"another process wrote the row", "committed", []storedSwitch{{lost, "committed", "repairer"}, {lost + 1, "cancelled", olga}}, []string{"1000 committed", "1001 cancelled"}, PrivacyStands},
-		{"a preparing key's row is there", "preparing", []storedSwitch{{lost, "preparing", carol}}, []string{"1000 preparing"}, PrivacyStands},
+		{"no row", "committed", false, nil, []string{"1000 committed"}, PrivacyRestored},
+		{"no row of a preparing key", "preparing", false, nil, []string{"1000 preparing", "newer committed"}, PrivacyRestored},
+		{"an older row prepares", "committed", false, []storedSwitch{{lost - 1, "preparing", carol}}, []string{"999 preparing", "1000 committed"}, PrivacyRestored},
+		{"a person made the project public since", "committed", false, []storedSwitch{{lost + 1, "cancelled", olga}}, []string{"1000 committed", "1001 cancelled", "newer committed"}, PrivacyRestored},
+		{"another process wrote the row", "committed", false, []storedSwitch{{lost, "committed", "repairer"}, {lost + 1, "cancelled", olga}}, []string{"1000 committed", "1001 cancelled"}, PrivacyStands},
+		{"the key's row prepares", "preparing", false, []storedSwitch{{lost, "preparing", carol}}, []string{"1000 preparing"}, PrivacyStands},
+		{"a statement made the project public", "committed", false, []storedSwitch{{lost, "committed", olga}}, []string{"1000 committed", "newer committed"}, PrivacyRestored},
+		{"a private project lost its key's row", "committed", true, []storedSwitch{{lost - 1, "committed", olga}}, []string{"999 committed", "1000 committed"}, PrivacyRestored},
+		{"a statement made the project private", "committed", true, []storedSwitch{{lost, "cancelled", olga}}, []string{"1000 cancelled", "newer committed"}, PrivacyRecorded},
+		{"a private project's key by hand", "", true, []storedSwitch{{lost - 1, "committed", olga}}, []string{"999 committed", "1000 committed"}, PrivacyRecorded},
+		{"a key by hand", "", false, []storedSwitch{{lost - 1, "cancelled", olga}}, []string{"999 cancelled", "1000 committed"}, PrivacyRestored},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			database := seedAccess(t)
-			for _, stored := range row.rows {
-				if _, err := database.Pool.Exec(ctx, `insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at)
-					values ('PUB', $1, $2, $3, now())`, stored.Revision, stored.State, stored.AskedBy); err != nil {
-					t.Fatalf("seed a switch: %v", err)
-				}
-			}
+			setSwitches(t, database, row.private, row.rows)
 			var restored Restored
 			if err := inTx(t, database, func(tx pgx.Tx) error {
 				var err error
-				restored, err = RestorePrivate(ctx, tx, events.NewBroker(), LostPrivacy{Project: "PUB", Revision: lost, State: row.state, Read: ProjectPrivacy{Exists: true, Newest: 7}}, nil)
+				restored, err = RestorePrivate(ctx, tx, events.NewBroker(), LostPrivacy{Project: "PUB", Revision: lost, State: row.state}, nil)
 				return err
 			}); err != nil {
 				t.Fatalf("restore: %v", err)
@@ -131,17 +220,31 @@ func TestTheRepairWritesTheLostSwitchAndANewerOneOverAPersonsWrite(t *testing.T)
 				}
 				got = append(got, fmt.Sprint(stored.Revision, " ", stored.State))
 			}
-			if restored.Did != row.did || !slices.Equal(got, row.want) || (restored.Event.ID != 0) != (row.did == PrivacyRestored) {
+			if restored.Did != row.did || !slices.Equal(got, row.want) || (restored.Event.ID != 0) != (row.did == PrivacyRestored && !row.private) {
 				t.Errorf("the repair did %d with event %d and left %v, want %d and %v", restored.Did, restored.Event.ID, got, row.did, row.want)
 			}
 			visibility := model.ProjectPublic
-			if row.did == PrivacyRestored {
+			if row.private || row.did == PrivacyRestored {
 				visibility = model.ProjectPrivate
 			}
 			if access, err := ReadProject(ctx, database.Pool, "PUB", viewerArg(t, *model.ServerViewer)); err != nil || access.Visibility != visibility {
 				t.Errorf("PUB is %s, %v, want %s", access.Visibility, err, visibility)
 			}
 		})
+	}
+}
+
+func TestARepairLeavesAProjectThatNeitherStoreHasAnyMore(t *testing.T) {
+	ctx := context.Background()
+	database := seedAccess(t)
+	if err := inTx(t, database, func(tx pgx.Tx) error {
+		restored, err := RestorePrivate(ctx, tx, events.NewBroker(), LostPrivacy{Project: "GONE"}, []string{olga})
+		if err == nil && restored.Did != PrivacyStands {
+			t.Errorf("the repair did %d, want %d", restored.Did, PrivacyStands)
+		}
+		return err
+	}); err != nil {
+		t.Fatalf("repair a private project that had no key and that a restore took since the pass read it: %v", err)
 	}
 }
 
@@ -152,7 +255,7 @@ func TestEachRepairAnnouncesTheAccessChange(t *testing.T) {
 		name string
 		lost LostPrivacy
 	}{
-		{"a project made private again", LostPrivacy{Project: "PUB", Revision: 1000, State: "committed", Read: ProjectPrivacy{Exists: true}}},
+		{"a project made private again", LostPrivacy{Project: "PUB", Revision: 1000, State: "committed"}},
 		{"a project made again", LostPrivacy{Project: "LOST", Revision: 1000, State: "committed"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
