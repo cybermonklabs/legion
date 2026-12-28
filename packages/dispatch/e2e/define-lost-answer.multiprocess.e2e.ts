@@ -10,7 +10,7 @@ import {
   selectWords,
 } from "./ask-card";
 import { checkDefineEnds, DEFINE_ROW_TIMEOUT_MS, routedRequests } from "./define-faults";
-import { modelRequests, setModelRules } from "./fake-model-helpers";
+import { modelRequests, releaseModelCalls, setModelRules } from "./fake-model-helpers";
 import { type DispatchProcess, processPinCookie } from "./harness-processes";
 import {
   deregisterKilledProcess,
@@ -47,7 +47,10 @@ for (const stops of [1, 3]) {
     const meaning = "The check that compares the ledger with its mirror.";
     const reply = defineRule(words, meaning, []);
     const held = { ...reply, reply: { ...reply.reply, held: true } };
-    const recovered = { ...reply, reply: { ...reply.reply, chunkMs: 350 } };
+    const recovered = {
+      ...reply,
+      reply: { ...reply.reply, pauseAfter: reply.reply.text?.indexOf(" with its mirror") },
+    };
     await setModelRules(stops === 1 ? [{ ...held, once: true }, recovered] : [held]);
     const alice = await asUser(browser, "alice");
     await alice.addCookies([{ name: processPinCookie, url: baseUrl, value: "a" }]);
@@ -141,6 +144,7 @@ for (const stops of [1, 3]) {
         const draft = popover.getByRole("status").locator("[data-definition-meaning]");
         await expect(draft).toBeVisible({ timeout: 25_000 });
         expect(await draft.textContent()).not.toBe(meaning);
+        await releaseModelCalls();
       }
       await expect(popover).toContainText(stops === 1 ? meaning : "the definition did not finish", {
         timeout: 30_000,
