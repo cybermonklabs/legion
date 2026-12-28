@@ -148,6 +148,7 @@ func TestRelatedTermsPickTimingOnTheSeededDatabase(t *testing.T) {
 	embedder := newRelatedPacedEmbedder(t, ctx, runner, os.Getenv(relatedQueryDelaysEnv))
 	creates := relatedPickTimingCreates(t, ctx, runner.Conn(), database.Pool, project)
 	srv := relatedTimingServer(database, embedder)
+	planning := keptCountsStatementsReadable(t, ctx, database.Pool)
 
 	logKeptCountsPhase(t, "the first pass")
 	var progress keptCountsProgress
@@ -168,6 +169,9 @@ func TestRelatedTermsPickTimingOnTheSeededDatabase(t *testing.T) {
 		}
 	}
 	together := logRelatedPickTimings(t, fmt.Sprintf("%d warm rounds after the first pass", relatedPickTimingRounds), warm)
+	if planning {
+		logRelatedPlanning(t, ctx, database.Pool)
+	}
 
 	logKeptCountsPhase(t, "the plans of the slowest picks and of the creates")
 	explainSlowestRelatedPick(t, ctx, runner, srv, project, creates, warm)
@@ -190,6 +194,62 @@ func TestRelatedTermsPickTimingOnTheSeededDatabase(t *testing.T) {
 		t.Errorf("the control's p95 %v is within the budget of %v, so the judgement catches no slow gate", relatedTimingRound(control.p95), relatedCreateBudgetP95)
 	}
 	explainRelatedCreates(t, ctx, runner.Conn(), database.Pool, creates, warm)
+}
+
+// logRelatedPlanning prints what the server counts since its statements' reset, before the first
+// pass, for the 20 statements that took it the longest: calls, plans, and the whole time it spent
+// planning and running them. pg_stat_statements writes a statement's constants as parameters, so a
+// row is named by the statement of keptCountsStatementList whose text it shares the most of from the
+// start, with how much of that text it shares, and by its own first words where it shares under 40
+// characters. Every plan reads 0 on a server without pg_stat_statements.track_planning.
+func logRelatedPlanning(t *testing.T, ctx context.Context, pool *store.Pool) {
+	t.Helper()
+	rows, err := pool.Query(ctx, `
+		select btrim(s.query, e' \t\r\n'), s.calls, s.plans, s.total_plan_time, s.total_exec_time, current_setting('pg_stat_statements.track_planning')
+		  from pg_stat_statements s
+		  join pg_database d on d.oid = s.dbid and d.datname = current_database()
+		 order by s.total_plan_time + s.total_exec_time desc
+		 limit 20`)
+	if err != nil {
+		t.Fatalf("read the statements' planning times: %v", err)
+	}
+	defer rows.Close()
+	var table strings.Builder
+	var tracked string
+	columns := tabwriter.NewWriter(&table, 0, 0, 2, ' ', 0)
+	_, _ = fmt.Fprintln(columns, "statement\tshared text\tcalls\tplans\tplanning\trunning\tplanning a plan\trunning a call")
+	for rows.Next() {
+		var query string
+		var calls, plans int64
+		var planned, ran float64
+		if err := rows.Scan(&query, &calls, &plans, &planned, &ran, &tracked); err != nil {
+			t.Fatalf("read a statement's planning time: %v", err)
+		}
+		name, shared, whole := "", 0, 0
+		for _, statement := range keptCountsStatementList {
+			text := strings.TrimSpace(statement.sql)
+			same := 0
+			for same < min(len(text), len(query)) && text[same] == query[same] {
+				same++
+			}
+			if same > shared {
+				name, shared, whole = statement.variant, same, len(text)
+			}
+		}
+		if shared < 40 {
+			words := strings.Join(strings.Fields(query), " ")
+			name = words[:min(len(words), 90)]
+		}
+		_, _ = fmt.Fprintf(columns, "%s\t%d of %d\t%d\t%d\t%.1f ms\t%.1f ms\t%.2f ms\t%.2f ms\n",
+			name, shared, whole, calls, plans, planned, ran, planned/float64(max(plans, 1)), ran/float64(max(calls, 1)))
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the statements' planning times: %v", err)
+	}
+	if err := columns.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("the server's own planning and running of its longest statements over every pass, track_planning %s:\n%s", tracked, table.String())
 }
 
 // The steps of a create that relatedStatementClock times by the text of their statements, each
