@@ -115,6 +115,7 @@ type liveWrite struct {
 	touchedItems    map[crdt.ID]struct{}
 	touchedUnplaced bool
 	touchedChildren bool
+	roomNames       map[string]roomName
 	// registration is the record the rooms of this document add their commits to while this
 	// write is open (liveWriteRegistration), made with the write (openLiveWrite) and never
 	// replaced: the room the write reads holds it from its read point (registerLiveWrite), a
@@ -971,7 +972,7 @@ func (s *Service) finishLiveWrite(write *liveWrite) {
 	s.endWriteRegistration(write)
 	write.private, write.pointRendering, write.parked = nil, nil, nil
 	write.prevalidated = nil
-	write.storedState, write.touched, write.touchedItems = nil, nil, nil
+	write.storedState, write.touched, write.touchedItems, write.roomNames = nil, nil, nil, nil
 	write.updates, write.renderings = nil, nil
 	write.shadow = nil
 	write.readAskBlocks = nil

@@ -111,6 +111,11 @@ var plannedTests = []plannedTest{
 		"a cold document",
 	}},
 	{"TestABrowsersNewParagraphReleasesNoOperationThatKeepsTheBlockList", docsPkg, parity, "", nil},
+	{"TestAStampedBlockABrowserTypesInIsNoEditOfTheWrite", docsPkg, parity, "", nil},
+	{"TestALaterEditOfAStampedBlockABrowserTypedInIsReleased", docsPkg, newBehaviour, "TestALaterEditOfAStampedBlockABrowserTypedInIsReleased", []string{
+		"a paragraph with no id, a second operation of the paragraph",
+		"a paragraph holding another's id, a second operation of the paragraph",
+	}},
 	// The loss check's and the move's rows (c-generated-parity).
 	{"TestAWriteIsRefusedWhenABrowserRemovesTheBlockAroundTextItWroteInANestedBlock", docsPkg, parity, "", nil},
 	{"TestAWriteIsRefusedWhenABrowserRemovesTheTextItsOwnDeletionLeft", docsPkg, parity, "", nil},

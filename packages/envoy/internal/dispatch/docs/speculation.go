@@ -598,6 +598,12 @@ func (w *liveWrite) foldTouched(touched operationTouch) {
 		}
 		w.touchedItems[item] = struct{}{}
 	}
+	for id, held := range touched.renamed {
+		if w.roomNames == nil {
+			w.roomNames = make(map[string]roomName, len(touched.renamed))
+		}
+		w.roomNames[id] = held
+	}
 	if len(touched.ids) == 0 {
 		return
 	}

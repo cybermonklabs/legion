@@ -328,7 +328,9 @@ func (b *sparseBatch) blockIDOfLive(index int) string {
 // its new one, since a retype gives the block a new id and element in its place. A changed or
 // deleted block whose live element carries no block id - one the batch's stamp then gave an id
 // the room never holds - is named by the Yjs item of that element as well (childItemsAt), read
-// before the batch writes.
+// before the batch writes. A block whose only change is the id the batch's stamp gave it is none
+// the operation touched: it is recorded under that id with what the room names it by
+// (operationTouch.renamed).
 //
 // It is what the stored-state guard weighs against the room's commits
 // (Service.refuseStoredStateConflict) and what the lost-write record reads the authored runs of
@@ -343,6 +345,7 @@ func (b *sparseBatch) touchedBlocks(doc *pmdoc.SparseDocument, runs []pmdoc.Bloc
 		}
 	}
 	var idless []int
+	var renamed []string
 	index, live := 0, 0
 	for _, run := range runs {
 		switch run.Edit {
@@ -355,17 +358,24 @@ func (b *sparseBatch) touchedBlocks(doc *pmdoc.SparseDocument, runs []pmdoc.Bloc
 				if id := b.blockIDOfLive(live); id != "" {
 					out.ids[id] = struct{}{}
 				} else {
-					idless = append(idless, live)
+					idless, renamed = append(idless, live), append(renamed, "")
 				}
 				live++
 			}
 		case pmdoc.BlockChanged:
 			for range run.Blocks {
-				name(index)
-				if id := b.blockIDOfLive(live); id != "" {
-					out.ids[id] = struct{}{}
-				} else {
-					idless = append(idless, live)
+				was := b.blockIDOfLive(live)
+				if block, stamped := b.stampedOnly(doc, index, live); !stamped {
+					name(index)
+					if was != "" {
+						out.ids[was] = struct{}{}
+					} else {
+						idless, renamed = append(idless, live), append(renamed, "")
+					}
+				} else if id := block.ID(); id != was && was != "" {
+					out.rename(id, roomName{id: was})
+				} else if id != was {
+					idless, renamed = append(idless, live), append(renamed, id)
 				}
 				index++
 				live++
@@ -380,12 +390,28 @@ func (b *sparseBatch) touchedBlocks(doc *pmdoc.SparseDocument, runs []pmdoc.Bloc
 	}
 	if len(idless) > 0 {
 		items, placed := childItemsAt(b.fragment, idless, len(b.elements))
-		out.items, out.unplaced = make(map[crdt.ID]struct{}, len(items)), !placed
-		for _, item := range items {
-			out.items[item] = struct{}{}
+		for at, id := range renamed {
+			held := roomName{placed: placed}
+			if placed {
+				held.item = items[at]
+			}
+			if id != "" {
+				out.rename(id, held)
+			} else {
+				out.name(held)
+			}
 		}
 	}
 	return out
+}
+
+func (b *sparseBatch) stampedOnly(doc *pmdoc.SparseDocument, index, live int) (*pmdoc.Node, bool) {
+	block, read := doc.Block(index)
+	if !read {
+		return nil, false
+	}
+	start, _ := b.doc.Block(live)
+	return block, block == start
 }
 
 func childItemsAt(fragment *crdt.YXmlFragment, indexes []int, children int) ([]crdt.ID, bool) {
@@ -416,17 +442,70 @@ func childItemsAt(fragment *crdt.YXmlFragment, indexes []int, children int) ([]c
 // and whether it changed the fragment's own children. unplaced says such a block's item could not
 // be read, which the guard weighs as a touch of every block a commit named by its item. A later
 // operation of a write running on its stored state is released where a commit since the read
-// point touched any of them (Service.refuseStoredStateConflict).
+// point touched any of them (Service.refuseStoredStateConflict). renamed holds, by the id the
+// operation gave it, each block whose only change is that id, with what the room names it by: no
+// block the operation touched, though a later operation that touches it names it that way too
+// (liveWrite.nameAsTheRoomDoes).
 type operationTouch struct {
 	ids      map[string]struct{}
 	items    map[crdt.ID]struct{}
 	unplaced bool
 	children bool
+	renamed  map[string]roomName
 	// repaired says the batch's stamp gave a typed block the id it lacked (stampSparseAskBlockIDs,
 	// typedBlockWithoutID): the document the batch started from was outside the Proof schema,
 	// which a write leaving it readable repairs (applyLiveOperation). A stamp of any other block
 	// leaves it false, since that block renders without its id.
 	repaired bool
+}
+
+type roomName struct {
+	id     string
+	item   crdt.ID
+	placed bool
+}
+
+func (out *operationTouch) rename(id string, held roomName) {
+	if out.renamed == nil {
+		out.renamed = map[string]roomName{}
+	}
+	out.renamed[id] = held
+}
+
+func (out *operationTouch) name(held roomName) {
+	switch {
+	case held.id != "":
+		out.ids[held.id] = struct{}{}
+	case held.placed:
+		if out.items == nil {
+			out.items = map[crdt.ID]struct{}{}
+		}
+		out.items[held.item] = struct{}{}
+	default:
+		out.unplaced = true
+	}
+}
+
+func (w *liveWrite) nameAsTheRoomDoes(touched *operationTouch) {
+	if len(w.roomNames) == 0 {
+		return
+	}
+	pending := make([]string, 0, len(touched.ids))
+	for id := range touched.ids {
+		pending = append(pending, id)
+	}
+	for len(pending) > 0 {
+		id := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		held, renamed := w.roomNames[id]
+		if !renamed {
+			continue
+		}
+		if _, named := touched.ids[held.id]; held.id != "" && !named {
+			pending = append(pending, held.id)
+		}
+		touched.name(held)
+	}
 }
 
 type idlessBlocks struct {
@@ -473,9 +552,11 @@ func idlessTopLevel(fragment *crdt.YXmlFragment, tree *pmdoc.Node) idlessBlocks 
 // whole: a block id one tree holds and the other does not, and a block whose node changed, with
 // children the operation's own answer of whether it changed the fragment's child list. A block of
 // before that carries no id is named by its item (idless) unless after holds it unchanged at its
-// index. An operation that read no tree of the document it changed - one outside the Proof schema,
-// which a replacement repairs - names every block the fragment held before it (idless), since
-// nothing says which of them it left as they were.
+// index. A block after holds at its index with nothing changed but an id the operation minted -
+// one no block of before held, in place of none, of a repeated one or of one after holds nowhere -
+// is renamed, not touched. An operation that read no tree of the document it changed - one outside
+// the Proof schema, which a replacement repairs - names every block the fragment held before it
+// (idless), since nothing says which of them it left as they were.
 func touchedTopLevel(before, after *pmdoc.Node, idless idlessBlocks, children bool) operationTouch {
 	out := operationTouch{ids: map[string]struct{}{}, children: children}
 	if after == nil {
@@ -495,19 +576,29 @@ func touchedTopLevel(before, after *pmdoc.Node, idless idlessBlocks, children bo
 		}
 		return out
 	}
+	renamed := remintedInPlace(before, after)
 	was := make(map[string]*pmdoc.Node, len(before.Children))
-	for _, child := range before.Children {
+	for index, child := range before.Children {
+		if _, inPlace := renamed[index]; inPlace {
+			continue
+		}
 		if id := child.ID(); id != "" {
 			was[id] = child
 		}
 	}
 	stands := make(map[string]struct{}, len(after.Children))
-	for _, child := range after.Children {
+	for index, child := range after.Children {
 		id := child.ID()
 		if id == "" {
 			continue
 		}
 		stands[id] = struct{}{}
+		if _, inPlace := renamed[index]; inPlace {
+			if held := before.Children[index].ID(); held != "" {
+				out.rename(id, roomName{id: held})
+			}
+			continue
+		}
 		if held, kept := was[id]; !kept || (held != child && !child.Equal(held)) {
 			out.ids[id] = struct{}{}
 		}
@@ -521,6 +612,10 @@ func touchedTopLevel(before, after *pmdoc.Node, idless idlessBlocks, children bo
 		if index >= len(before.Children) {
 			continue
 		}
+		if _, inPlace := renamed[index]; inPlace {
+			out.rename(after.Children[index].ID(), idless.named(at))
+			continue
+		}
 		block := before.Children[index]
 		if index < len(after.Children) {
 			if kept := after.Children[index]; kept.ID() == "" && (kept == block || kept.Equal(block)) {
@@ -532,15 +627,52 @@ func touchedTopLevel(before, after *pmdoc.Node, idless idlessBlocks, children bo
 	return out
 }
 
+func remintedInPlace(before, after *pmdoc.Node) map[int]struct{} {
+	var candidates []int
+	for index := range min(len(before.Children), len(after.Children)) {
+		held, child := before.Children[index], after.Children[index]
+		if id := child.ID(); id != "" && id != held.ID() && child.Equal(held) {
+			candidates = append(candidates, index)
+		}
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+	holders := make(map[string]int, len(before.Children))
+	for _, child := range before.Children {
+		if id := child.ID(); id != "" {
+			holders[id]++
+		}
+	}
+	stands := make(map[string]struct{}, len(after.Children))
+	for _, child := range after.Children {
+		if id := child.ID(); id != "" {
+			stands[id] = struct{}{}
+		}
+	}
+	reminted := make(map[int]struct{}, len(candidates))
+	for _, index := range candidates {
+		if holders[after.Children[index].ID()] > 0 {
+			continue
+		}
+		was := before.Children[index].ID()
+		if _, kept := stands[was]; was != "" && kept && holders[was] == 1 {
+			continue
+		}
+		reminted[index] = struct{}{}
+	}
+	return reminted
+}
+
 func (out *operationTouch) nameIdless(idless idlessBlocks, at int) {
+	out.name(idless.named(at))
+}
+
+func (idless idlessBlocks) named(at int) roomName {
 	if !idless.placed {
-		out.unplaced = true
-		return
+		return roomName{}
 	}
-	if out.items == nil {
-		out.items = map[crdt.ID]struct{}{}
-	}
-	out.items[idless.items[at]] = struct{}{}
+	return roomName{item: idless.items[at], placed: true}
 }
 
 // fillWritten reads every block of doc the change marks changed or inserted that the batch has

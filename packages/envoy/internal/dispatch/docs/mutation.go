@@ -407,6 +407,7 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 		if batch == nil {
 			touched = touchedTopLevel(before.Node(), tree.Node(), idless, fragmentChanged)
 		}
+		write.nameAsTheRoomDoes(&touched)
 		op.touched = touched
 		if err := s.refuseStoredStateConflict(write, touched); err != nil {
 			return err
