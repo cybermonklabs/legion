@@ -23,6 +23,11 @@ It holds:
 
 Put the pinned executor image in the execution platform so a change to the image changes remote action keys.
 
+The executors build the prepared PostgreSQL database and restore it in the tests that use it.
+PostgreSQL clones it only where GNU libc has the version that it was made with, so give all executors of a run one image.
+A server refuses an archive of another version, and its message names both versions.
+No test of this database is tagged to run on the Bazel client. Such a test would need an archive that the client builds.
+
 Keep the file outside this checkout: every file of the checkout is an input of the tests that read the whole tree.
 
 ## GitHub Actions
