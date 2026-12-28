@@ -96,7 +96,9 @@ export type TakeoverRecords = Pick<
   HostFileRecords,
   "read" | "append" | "confirmRows" | "recoverLegacyRecords"
 > & {
-  listLegacyRows(): Promise<
+  listLegacyRows(
+    olderPosts: ReadonlyMap<string, string>,
+  ): Promise<
     HostRead<readonly { readonly row: RowReference; readonly identity: HandledIdentity }[]>
   >
   keeperCapability?(): Promise<ClaudeKeeperCapability | ClaudeKeeperFailure>
@@ -202,7 +204,9 @@ export async function takeOverClaudeRecords(options: {
           ? { kind: "retain" }
           : { kind: "replace", topics: rememberedTopics(topics) }
     }
-    const historical = await records.listLegacyRows()
+    const historical = await records.listLegacyRows(
+      new Map(turns.rows.map(({ row, message_id }) => [row, message_id])),
+    )
     if (historical.kind === "unavailable") return historical
     const people: { identity: HandledIdentity; evidence?: LegacyEvidence }[] = []
     const commands: CommandPayload[] = []

@@ -21,7 +21,9 @@ import {
   SESSION_VARIABLES,
 } from "@legion/envoy-client/dispatch-session-directory"
 import { writeSessionTitle } from "@legion/envoy-client/dispatch-session-state"
+import { SHUTDOWN_SETTLE_MS } from "@legion/envoy-client/envoy-settings"
 import { messageFor } from "@legion/envoy-client/errors"
+import { settledWithin } from "@legion/envoy-client/registration-lane"
 import {
   type SessionConfigFile,
   sessionConfigFile,
@@ -2133,7 +2135,10 @@ function startCodexThreadRuntime(
         delivery?.stop(),
         session?.shutdown(retainRegistration),
       ])
-      await Promise.all([...recordStores.values()].map((store) => store.close()))
+      await settledWithin(
+        Promise.all([...recordStores.values()].map((store) => store.close())),
+        SHUTDOWN_SETTLE_MS,
+      )
       if (connection !== undefined) {
         if (session === undefined) await closeUnstartedConnection(connection)
         else await connection.close().catch(() => undefined)

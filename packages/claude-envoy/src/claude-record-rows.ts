@@ -77,13 +77,16 @@ export function parseClaudeRecordRow(
   const prefix = `The ${MOD_PLUGIN_NAME} plugin sent a message:\n`
   const content = text.startsWith(prefix) ? text.slice(prefix.length) : text
   const { origin, timestamp } = value
-  const typed = [value, value["attachment"]].some(
-    (holder) => object(holder) && object(holder["origin"]) && holder["origin"]["kind"] === "human",
+  const isOfPerson = [value, value["attachment"]].some(
+    (holder) =>
+      object(holder) &&
+      object(holder["origin"]) &&
+      (holder["origin"]["kind"] === "human" || holder["origin"]["asUser"] === true),
   )
-  const identity = typed
+  const identity = isOfPerson
     ? undefined
     : identityFromCard({ sessionId, journalId: sessionId }, content)
-  const marks = typed ? undefined : readCardMarks(content)
+  const marks = isOfPerson ? undefined : readCardMarks(content)
   const at = typeof timestamp === "string" ? Date.parse(timestamp) : Number.NaN
   const isOwn =
     value["type"] === "user" &&
@@ -449,7 +452,7 @@ export function createClaudeRecordRows(options: {
       }
     }
     return options.journal === undefined && metadataPath !== undefined
-      ? withHostFileLock(metadataPath, update, options.steps)
+      ? withHostFileLock(metadataPath, update, options.steps, lastJournal === undefined)
       : update()
   }
 

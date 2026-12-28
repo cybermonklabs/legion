@@ -32,7 +32,10 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   The file names each such mark in `host_records`, so a later takeover does not read it as something that release wrote, and this build decides nothing by it.
   One record holds the relay's position and every follow time, so a crash cannot save one without the other.
   An abort during the start, or the launcher's answer that another process has the session, closes the session's records at once; otherwise only `shutdown` closes them after the start, once it has given the last saves their time.
-  That close waits, within the shutdown's limit, for every store step that takes a file lock, whoever called the store, and no step starts after it: a late step would make the records' directory again.
+  The last saves and that close share one limit, `SHUTDOWN_SETTLE_MS`: a store step that still runs has that long to finish, whoever called the store, and no step starts after it.
+  Codex's rollout files then have the same limit once more to close, since that close waits behind a read or sync that may never return.
+  A shutdown waits for no conversation row, since nobody may write it any more: the next start finds a row that came later, and shows the message again where none came.
+  A store that has read its records never makes their directory again, so a late look brings no removed directory back.
 
 - Claude's host-record file and transcript retain their original session binding across a restart.
   A session keeps host records only when it is served under its transcript's ID, since they find a message's row by that ID.
@@ -46,8 +49,10 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A record file that is missing, or holds no whole record, where a record was before is unavailable until an explicit whole-history recovery succeeds; a failed read is never evidence of absence.
   A fork is a session of its own, and Claude Code writes what it inherits only with its first prompt, after the start read the history.
   So a card row that is older than the session's first record counts by the identity it prints, and a later one only by this session's marks.
-  A person can paste or quote a card, so a row that Claude Code says a person typed is no card.
-  Behind the pod's bridge a row does not say who wrote it, so there a pasted card from before the first record still counts.
+  A person can paste or quote a card, so a row that Claude Code marks as a person's own words is no card: words typed in a terminal, and a post that an idle terminal took as a prompt.
+  For other rows, an earlier release lists in `turns/<session>.json` which post each row holds, and the takeover saves each entry as a `person-row` record, so such a row is no card at a later start either.
+  That list also names the plugin's own card of a post, which stays a card. It prints the ID of its post, and a pasted card cannot, since it is older than the post that holds it.
+  A post that is nothing but a pasted card still counts as that card where the list does not name its row and it came through the pod's bridge or into a running turn. The list keeps the newest 1,000 rows, and it goes with a disk that is not kept.
 
 - What an earlier release saved names less than today's records do.
   An attribution without words matches by its UUID alone, and an attempt without an event by its message.

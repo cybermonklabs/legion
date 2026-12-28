@@ -761,81 +761,76 @@ test.each([
     outage: removeRecords,
     isRestartNamed: true,
   },
-])("an agent whose records $records hears so once a message has waited a minute, and once that they are back", async ({
-  reason,
-  outage,
-  isRestartNamed,
-}) => {
-  const pod = await launcherPod()
-  const down = { kind: "unavailable", reason } as const
-  let isDown = false
-  const keeper: ClaudeKeeper = {
-    ...pod.keeper,
-    capability: async () => (isDown ? down : await pod.keeper.capability()),
-    save: async (request) => (isDown ? down : await pod.keeper.save(request)),
-  }
-  const recordsFile = claudeHostRecordsFile(pod.configDir, FIRST)
-  const nats = new FakeNats()
-  const log = linesOnStderr("durable delivery waits")
-  jest.useFakeTimers()
-  const session = await settledInRealTime(
-    "the session to start",
-    startChannelSession(
-      sessionOptions(new SessionIdentity(FIRST, "/tmp"), scratch(), {
-        connection: nats,
-        notifier: pod.notifier,
-        hostRecords: { configDir: pod.configDir, requiresKeeper: true, keeper },
-      }),
-    ),
-  )
-  try {
-    isDown = outage === undefined
-    const repair = await outage?.(recordsFile)
-    const following = session.follow(["notifications.team.idle"]).catch(() => undefined)
-    await turnsUntil("a save that gets no answer", () => log.lines.length > 0, OUTAGE_STEP)
-    const idleFrom = Date.now()
-    await turnsUntil(
-      "ten minutes without a message",
-      () => Date.now() - idleFrom > TEN_MINUTES_MS,
-      OUTAGE_STEP,
+])(
+  "an agent whose records $records hears so once a message has waited a minute, and once that they are back",
+  async ({ reason, outage, isRestartNamed }) => {
+    const pod = await launcherPod()
+    const down = { kind: "unavailable", reason } as const
+    let isDown = false
+    const keeper: ClaudeKeeper = {
+      ...pod.keeper,
+      capability: async () => (isDown ? down : await pod.keeper.capability()),
+      save: async (request) => (isDown ? down : await pod.keeper.save(request)),
+    }
+    const recordsFile = claudeHostRecordsFile(pod.configDir, FIRST)
+    const nats = new FakeNats()
+    const log = linesOnStderr("durable delivery waits")
+    jest.useFakeTimers()
+    const session = await settledInRealTime(
+      "the session to start",
+      startChannelSession(
+        sessionOptions(new SessionIdentity(FIRST, "/tmp"), scratch(), {
+          connection: nats,
+          notifier: pod.notifier,
+          hostRecords: { configDir: pod.configDir, requiresKeeper: true, keeper },
+        }),
+      ),
     )
-    expect(pod.shown).toEqual([])
+    try {
+      isDown = outage === undefined
+      const repair = await outage?.(recordsFile)
+      const following = session.follow(["notifications.team.idle"]).catch(() => undefined)
+      await turnsUntil("a save that gets no answer", () => log.lines.length > 0, OUTAGE_STEP)
+      const idleFrom = Date.now()
+      await turnsUntil(
+        "ten minutes without a message",
+        () => Date.now() - idleFrom > TEN_MINUTES_MS,
+        OUTAGE_STEP,
+      )
+      expect(pod.shown).toEqual([])
 
-    const sentAt = Date.now()
-    nats.emitRelay(FIRST, { ...peerMail("evt-wait", "through the wait"), reply: "_INBOX.wait" })
-    await turnsUntil("the line", () => outageLines(pod.shown).length > 0, OUTAGE_STEP)
-    const toldAt = Date.now()
-    expect(toldAt - sentAt).toBeGreaterThan(60_000)
-    await turnsUntil(
-      "ten more minutes",
-      () => Date.now() - toldAt > TEN_MINUTES_MS,
-      OUTAGE_STEP,
-    )
-    expect(pod.shown).toEqual([{ content: expect.stringContaining(reason), status: true }])
-    expect(contents(pod.shown)[0]).toContain(recordsFile)
-    expect(contents(pod.shown)[0]?.includes("restart")).toBe(isRestartNamed)
-    expect(nats.repliesOn("_INBOX.wait")).toContain("progress")
-    expect(answersOn(nats, "_INBOX.wait")).toEqual([])
+      const sentAt = Date.now()
+      nats.emitRelay(FIRST, { ...peerMail("evt-wait", "through the wait"), reply: "_INBOX.wait" })
+      await turnsUntil("the line", () => outageLines(pod.shown).length > 0, OUTAGE_STEP)
+      const toldAt = Date.now()
+      expect(toldAt - sentAt).toBeGreaterThan(60_000)
+      await turnsUntil("ten more minutes", () => Date.now() - toldAt > TEN_MINUTES_MS, OUTAGE_STEP)
+      expect(pod.shown).toEqual([{ content: expect.stringContaining(reason), status: true }])
+      expect(contents(pod.shown)[0]).toContain(recordsFile)
+      expect(contents(pod.shown)[0]?.includes("restart")).toBe(isRestartNamed)
+      expect(nats.repliesOn("_INBOX.wait")).toContain("progress")
+      expect(answersOn(nats, "_INBOX.wait")).toEqual([])
 
-    isDown = false
-    await repair?.()
-    await turnsUntil(
-      "the message to be answered",
-      () => answersOn(nats, "_INBOX.wait").length > 0,
-      OUTAGE_STEP,
-    )
-    await settledInRealTime("the follow", following)
-    expect(answersOn(nats, "_INBOX.wait")).toEqual(["done"])
-    expect(contents(pod.shown).slice(1).toSorted()).toEqual([
-      expect.stringContaining("through the wait"),
-      expect.stringContaining("Envoy inbound restored"),
-    ])
-  } finally {
-    jest.useRealTimers()
-    await session.shutdown()
-    log.restore()
-  }
-})
+      isDown = false
+      await repair?.()
+      await turnsUntil(
+        "the message to be answered",
+        () => answersOn(nats, "_INBOX.wait").length > 0,
+        OUTAGE_STEP,
+      )
+      await settledInRealTime("the follow", following)
+      expect(answersOn(nats, "_INBOX.wait")).toEqual(["done"])
+      expect(contents(pod.shown).slice(1).toSorted()).toEqual([
+        expect.stringContaining("through the wait"),
+        expect.stringContaining("Envoy inbound restored"),
+      ])
+    } finally {
+      jest.useRealTimers()
+      await session.shutdown()
+      log.restore()
+    }
+  },
+)
 
 test("a start whose record file is damaged says so after a minute, and takes its mail once the file is whole", async () => {
   const pod = await launcherPod()
@@ -865,11 +860,7 @@ test("a start whose record file is damaged says so after a minute, and takes its
     await turnsUntil("the line", () => outageLines(pod.shown).length > 0, OUTAGE_STEP)
     const toldAt = Date.now()
     expect(toldAt - startedAt).toBeGreaterThan(60_000)
-    await turnsUntil(
-      "ten more minutes",
-      () => Date.now() - toldAt > TEN_MINUTES_MS,
-      OUTAGE_STEP,
-    )
+    await turnsUntil("ten more minutes", () => Date.now() - toldAt > TEN_MINUTES_MS, OUTAGE_STEP)
     expect(pod.shown).toEqual([
       { content: expect.stringContaining("Invalid complete host record JSON"), status: true },
     ])
@@ -1079,7 +1070,7 @@ test("a store call that never ends holds a shutdown no longer than its limit", a
   f.release()
 })
 
-test("a shutdown waits for no row, neither of a shown message nor of one behind it, and the next start finds what was written", async () => {
+async function sessionWithShownMessage() {
   const pod = await launcherPod()
   const shown = Promise.withResolvers<string>()
   const start = (nats: FakeNats, notifier: ChannelSessionOptions["notifier"]) =>
@@ -1099,24 +1090,52 @@ test("a shutdown waits for no row, neither of a shown message nor of one behind 
   const mail = peerMail("evt-shown", "shown before the end")
   nats.emitRelay(FIRST, { ...mail, reply: "_INBOX.first" })
   const content = await shown.promise
-  nats.emitRelay(FIRST, { ...peerMail("evt-behind", "behind it"), seq: 2, reply: "_INBOX.behind" })
+  return {
+    nats,
+    session,
+    write: () => pod.write(content),
+    async shownByNextStart(): Promise<number> {
+      const after = new FakeNats()
+      const next = await start(after, pod.notifier)
+      try {
+        after.emitRelay(FIRST, { ...mail, reply: "_INBOX.again" })
+        expect(await after.settled("_INBOX.again")).toBe("done")
+        return pod.shown.length
+      } finally {
+        await next.shutdown()
+      }
+    },
+  }
+}
+
+test("a shutdown waits for no row, neither of a shown message nor of one behind it", async () => {
+  const f = await sessionWithShownMessage()
+  f.nats.emitRelay(FIRST, {
+    ...peerMail("evt-behind", "behind it"),
+    seq: 2,
+    reply: "_INBOX.behind",
+  })
   await settled()
   jest.useFakeTimers()
-  await settledInRealTime("a shutdown that needs no timer", session.shutdown())
+  await settledInRealTime("a shutdown that needs no timer", f.session.shutdown())
   jest.useRealTimers()
-  expect(answersOn(nats, "_INBOX.first")).toEqual(["nak"])
-
-  await pod.write(content)
-  const after = new FakeNats()
-  const next = await start(after, pod.notifier)
-  try {
-    after.emitRelay(FIRST, { ...mail, reply: "_INBOX.again" })
-    expect(await after.settled("_INBOX.again")).toBe("done")
-    expect(pod.shown).toEqual([])
-  } finally {
-    await next.shutdown()
-  }
+  expect(answersOn(f.nats, "_INBOX.first")).toEqual(["nak"])
 })
+
+test.each([
+  { row: "written before the end", isBefore: true, isAfter: false, more: 0 },
+  { row: "written after the end", isBefore: false, isAfter: true, more: 0 },
+  { row: "never written", isBefore: false, isAfter: false, more: 1 },
+])(
+  "a message that was shown before a shutdown, its row $row, shows $more times more at the next start",
+  async ({ isBefore, isAfter, more }) => {
+    const f = await sessionWithShownMessage()
+    if (isBefore) await f.write()
+    await f.session.shutdown()
+    if (isAfter) await f.write()
+    expect(await f.shownByNextStart()).toBe(more)
+  },
+)
 
 test("an opening that a shutdown cuts off saves nothing after it", async () => {
   const configDir = scratch()
@@ -1188,34 +1207,34 @@ test("the lines of an outage start no turn in a terminal and leave no record, an
 test.each([
   { mark: "with its mark", cards: 0 },
   { mark: "without its mark", cards: 1 },
-])("a command that a kill cut off runs once through a return to the release without records and forward again, and $mark that release shows $cards cards", async ({
-  mark,
-  cards,
-}) => {
-  const machine = await new Machine().create()
-  const cutOff = await claudeProcess("a terminal", machine, { command: never })
-  const raw = personMail({ body: "/version" })
-  machine.dispatch.stores(raw)
-  cutOff.relay(raw)
-  await until("the command to run", () => cutOff.ran.length > 0)
-  await cutOff.kill()
-  if (mark === "without its mark")
-    await rm(userTurnStateFile(machine.stateDirectory, FIRST), { force: true })
+])(
+  "a command that a kill cut off runs once through a return to the release without records and forward again, and $mark that release shows $cards cards",
+  async ({ mark, cards }) => {
+    const machine = await new Machine().create()
+    const cutOff = await claudeProcess("a terminal", machine, { command: never })
+    const raw = personMail({ body: "/version" })
+    machine.dispatch.stores(raw)
+    cutOff.relay(raw)
+    await until("the command to run", () => cutOff.ran.length > 0)
+    await cutOff.kill()
+    if (mark === "without its mark")
+      await rm(userTurnStateFile(machine.stateDirectory, FIRST), { force: true })
 
-  const older = await claudeProcess("a terminal", machine, { keepsRecords: false })
-  expect(await older.settled(older.relay(raw))).toBe("done")
-  expect(await machine.shown("/version")).toBe(cards)
-  expect(machine.dispatch.replies).toEqual([])
-  await older.kill()
+    const older = await claudeProcess("a terminal", machine, { keepsRecords: false })
+    expect(await older.settled(older.relay(raw))).toBe("done")
+    expect(await machine.shown("/version")).toBe(cards)
+    expect(machine.dispatch.replies).toEqual([])
+    await older.kill()
 
-  const forward = await claudeProcess("a terminal", machine)
-  expect(await forward.settled(forward.relay(raw))).toBe("done")
-  expect([...cutOff.ran, ...older.ran, ...forward.ran]).toHaveLength(1)
-  expect(await machine.shown("/version")).toBe(cards)
-  expect(machine.dispatch.replies.map(({ body }) => body["body"])).toEqual([
-    expect.stringContaining("its result is not known"),
-  ])
-})
+    const forward = await claudeProcess("a terminal", machine)
+    expect(await forward.settled(forward.relay(raw))).toBe("done")
+    expect([...cutOff.ran, ...older.ran, ...forward.ran]).toHaveLength(1)
+    expect(await machine.shown("/version")).toBe(cards)
+    expect(machine.dispatch.replies.map(({ body }) => body["body"])).toEqual([
+      expect.stringContaining("its result is not known"),
+    ])
+  },
+)
 
 test("the line of an outage shows in a terminal while a person's message still waits to be saved, and no prompt quotes it when the turn ends", async () => {
   const raw = personMail()

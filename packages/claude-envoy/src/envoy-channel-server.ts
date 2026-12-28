@@ -331,6 +331,8 @@ interface ChannelNotificationOf<Take, Block> {
   readonly status?: true
   readonly carried?: string
   readonly inputUuid?: string
+  /** The `inputUuid` that an earlier copy of this message went to the Legion bridge under. */
+  readonly repeats?: string
 }
 
 export type ChannelNotification = ChannelNotificationOf<TakenMessage, ModContentBlock>
@@ -431,7 +433,10 @@ type ChannelDeliveryOutcome = boolean | "withdrawn" | "refused" | "passed over"
 
 interface ChannelWaitingMark {
   ids?(): Promise<readonly string[]>
-  finish(stopped: readonly string[] | undefined): readonly string[]
+  finish(
+    stopped: readonly string[] | undefined,
+    notKnown?: readonly string[] | undefined,
+  ): readonly string[]
 }
 
 export interface ChannelDeliveryPath extends ChannelDelivery {

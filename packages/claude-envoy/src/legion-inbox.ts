@@ -24,7 +24,12 @@ const MAX_ANSWER_CHARS = 64 * 1024
 const BRIDGE_PENDING_LINES = 64
 
 export type BridgeStopOutcome =
-  | { readonly outcome: "stopped"; readonly withdrawn: readonly string[] }
+  | {
+      readonly outcome: "stopped"
+      readonly withdrawn: readonly string[]
+      /** The messages of which Claude Code may have a copy. */
+      readonly notKnown?: readonly string[]
+    }
   | { readonly outcome: "nothing" | "not_taken" }
 
 export type BridgeTurn =
@@ -33,6 +38,10 @@ export type BridgeTurn =
 
 function isId(value: unknown): value is string {
   return typeof value === "string" && value.trim() !== ""
+}
+
+function areIds(value: unknown): value is readonly string[] {
+  return Array.isArray(value) && value.every(isId)
 }
 
 function answerFor(
@@ -165,8 +174,9 @@ function stopOutcome(answer: Record<string, unknown>, line: string): BridgeStopO
   }
   const outcome = answer["outcome"]
   const withdrawn: unknown = answer["withdrawn"]
-  if (outcome === "stopped" && Array.isArray(withdrawn) && withdrawn.every(isId)) {
-    return { outcome, withdrawn }
+  const notKnown: unknown = answer["notKnown"] ?? []
+  if (outcome === "stopped" && areIds(withdrawn) && areIds(notKnown)) {
+    return { outcome, withdrawn, ...(notKnown.length === 0 ? {} : { notKnown }) }
   }
   if ((outcome === "nothing" || outcome === "not_taken") && withdrawn === undefined) {
     return { outcome }
@@ -222,8 +232,10 @@ export function createInboxNotifier(socketPath: string): InboxNotifier {
 
   const send = (connection: Connection, delivery: Delivery): void => {
     const { notification, settle } = delivery
-    const { inputUuid } = notification
-    const awaitsCapabilities = inputUuid !== undefined && connection.capabilities === undefined
+    const { inputUuid, messageId } = notification
+    const awaitsCapabilities =
+      connection.capabilities === undefined &&
+      (inputUuid !== undefined || (negotiates && messageId !== undefined))
     if (
       awaitsCapabilities ||
       connection.held.length > 0 ||
@@ -248,6 +260,7 @@ export function createInboxNotifier(socketPath: string): InboxNotifier {
         message: notification.messageId,
         carried: notification.carried,
         inputUuid,
+        repeats: notification.repeats,
       },
       {
         answered: (answer, line) => {
@@ -349,11 +362,20 @@ export function createInboxNotifier(socketPath: string): InboxNotifier {
     connection: Connection,
     waited: ReadonlySet<Delivery>,
     withdrawn: Set<string>,
+    notKnown: readonly string[],
   ): void => {
     for (const delivery of connection.held.splice(0)) {
-      const { messageId } = delivery.notification
+      const { messageId, repeats } = delivery.notification
       if (messageId === undefined || !waited.has(delivery)) {
         connection.held.push(delivery)
+        continue
+      }
+      const isRepeat = repeats !== undefined && !withdrawn.has(messageId)
+      if (isRepeat || notKnown.includes(messageId)) {
+        delivery.settle.resolve({
+          outcome: "not-known",
+          reason: "a Stop found an earlier copy of the message with the Legion bridge",
+        })
         continue
       }
       withdrawn.add(messageId)
@@ -385,8 +407,8 @@ export function createInboxNotifier(socketPath: string): InboxNotifier {
             : await stopTurn(socketPath, turn, signal)
         if (result.outcome !== "stopped") return result
         const withdrawn = new Set(result.withdrawn)
-        takeBack(connection, waited, withdrawn)
-        return { outcome: "stopped", withdrawn: [...withdrawn] }
+        takeBack(connection, waited, withdrawn, result.notKnown ?? [])
+        return { ...result, withdrawn: [...withdrawn] }
       } finally {
         connection.stops -= 1
         release(connection)

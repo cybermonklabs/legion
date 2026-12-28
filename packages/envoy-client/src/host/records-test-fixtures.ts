@@ -117,7 +117,7 @@ export function observeSettlement(promise: Promise<unknown>) {
 }
 
 type Operation = "read" | "findRow" | "confirmRow" | "append";
-export function deterministicStore(seed = true, now: () => number = () => T0) {
+export function deterministicStore(seed = true) {
   const raw: string[] = [];
   const rows: {
     identity: HandledIdentity;

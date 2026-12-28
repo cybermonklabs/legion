@@ -98,6 +98,88 @@ test("record outage before admission makes no harness effect", async () => {
   expect(shown).toHaveLength(1)
 })
 
+test.each([
+  { store: "answers", isRefusing: false },
+  { store: "does not answer", isRefusing: true },
+])(
+  "a row wait ends once the process stops, also while the store $store its look, and a save still lands",
+  async ({ isRefusing }) => {
+    const f = await fixture()
+    let looks = 0
+    const runtime = runtimeOn({
+      ...f.records,
+      async findRow(address, identity) {
+        looks += 1
+        return isRefusing
+          ? { kind: "unavailable", reason: "offline" }
+          : await f.records.findRow(address, identity)
+      },
+    })
+    const identity = { sessionId, source: "github", eventId: "evt-row" } as const
+    let state: "found" | "ended" | undefined
+    void runtime
+      .row(identity, () => undefined)
+      .then(
+        () => {
+          state = "found"
+        },
+        () => {
+          state = "ended"
+        },
+      )
+    await until("a look for the row", () => looks >= 2)
+    runtime.endRowWaits()
+    await until("the row wait to end", () => state !== undefined)
+    expect(state).toBe("ended")
+    const reason = "saved after the row waits ended"
+    await runtime.complete(identity, { kind: "passed-over", shown: false, reason })
+    expect((await runtime.read()).completions.map(({ outcome }) => outcome)).toEqual([
+      { kind: "passed-over", shown: false, reason },
+    ])
+  },
+)
+
+test.each(["findRow", "confirmRow"] as const)(
+  "a message whose row the process has reached is saved although the row waits end during its %s",
+  async (step) => {
+    const f = await fixture()
+    const reached = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const held = async <T>(work: Promise<T>): Promise<T> => {
+      reached.resolve()
+      await release.promise
+      return await work
+    }
+    let isWritten = false
+    const runtime = runtimeOn({
+      ...f.records,
+      findRow: (address, identity) => {
+        const found = f.records.findRow(address, identity)
+        return isWritten && step === "findRow" ? held(found) : found
+      },
+      confirmRow: (address, row) => {
+        const confirmed = f.records.confirmRow(address, row)
+        return step === "confirmRow" ? held(confirmed) : confirmed
+      },
+    })
+    const delivery = deliveryOn(runtime, {
+      async notification({ content }) {
+        await f.row("one", content)
+        isWritten = true
+      },
+    })
+    const pending = delivery.enqueue(frame("one"), openDelivery)
+    await reached.promise
+    runtime.endRowWaits()
+    await settled()
+    release.resolve()
+    expect(await pending).toBe(true)
+    expect((await runtime.read()).completions.map(({ outcome }) => outcome.kind)).toEqual([
+      "conversation",
+    ])
+  },
+)
+
 test("the card of a direct post names the post to Claude Code, and a mention's card does not", async () => {
   const f = await fixture()
   const named: (string | undefined)[] = []
@@ -131,49 +213,52 @@ test.each([
   ["the quiet copy of the issue", ["issue"], 0],
   ["the quiet copy, then the session's own", ["issue", subject], 1],
   ["the session's own copy, then the quiet one", [subject, "issue"], 1],
-] as const)("of one Dispatch event, %s shows as many cards as its own copies", async (_, topics, cards) => {
-  const f = await fixture()
-  const shown: string[] = []
-  const delivery = deliveryOn(f.runtime, {
-    async notification({ content }) {
-      shown.push(content)
-      await f.row(`row-${shown.length}`, content)
-    },
-  })
-  const actor = { kind: "user", id: "alice" }
-  for (const each of topics) {
-    const topic =
-      each === "issue" ? "notifications.dispatch.issue.CORE.CORE-1.message.created" : each
-    const raw = JSON.stringify({
-      event_id: "dispatch-7",
-      source: "dispatch",
-      source_event_id: "7",
-      topic,
-      dedupe_key: "dispatch-7",
-      issued_at: 1_760_000_000_000,
-      payload_summary: "CORE-1 message",
-      payload: JSON.stringify({
-        id: 7,
-        seq: 7,
-        issue_key: "CORE-1",
-        type: "message.created",
-        actor,
-        notify: false,
-        quiet: true,
-        created_at: "2026-11-02T00:00:00Z",
-        payload: {
-          id: "44444444-4444-4444-8444-444444444444",
-          issue_key: "CORE-1",
-          author: actor,
-          body: "the words",
-          created_at: "2026-11-02T00:00:00Z",
-        },
-      }),
+] as const)(
+  "of one Dispatch event, %s shows as many cards as its own copies",
+  async (_, topics, cards) => {
+    const f = await fixture()
+    const shown: string[] = []
+    const delivery = deliveryOn(f.runtime, {
+      async notification({ content }) {
+        shown.push(content)
+        await f.row(`row-${shown.length}`, content)
+      },
     })
-    expect(await delivery.enqueue({ subject: topic, raw }, openDelivery)).toBe(true)
-  }
-  expect(shown).toHaveLength(cards)
-})
+    const actor = { kind: "user", id: "alice" }
+    for (const each of topics) {
+      const topic =
+        each === "issue" ? "notifications.dispatch.issue.CORE.CORE-1.message.created" : each
+      const raw = JSON.stringify({
+        event_id: "dispatch-7",
+        source: "dispatch",
+        source_event_id: "7",
+        topic,
+        dedupe_key: "dispatch-7",
+        issued_at: 1_760_000_000_000,
+        payload_summary: "CORE-1 message",
+        payload: JSON.stringify({
+          id: 7,
+          seq: 7,
+          issue_key: "CORE-1",
+          type: "message.created",
+          actor,
+          notify: false,
+          quiet: true,
+          created_at: "2026-11-02T00:00:00Z",
+          payload: {
+            id: "44444444-4444-4444-8444-444444444444",
+            issue_key: "CORE-1",
+            author: actor,
+            body: "the words",
+            created_at: "2026-11-02T00:00:00Z",
+          },
+        }),
+      })
+      expect(await delivery.enqueue({ subject: topic, raw }, openDelivery)).toBe(true)
+    }
+    expect(shown).toHaveLength(cards)
+  },
+)
 
 test("the inbox lists two messages that share an event id, and a repeat of one of them once", async () => {
   const f = await fixture()
@@ -403,50 +488,53 @@ test.each([
       }),
     },
   ],
-])("%s whose own row is not there when it is confirmed does not stop the next one", async (_kind, odd) => {
-  const f = await fixture()
-  const written = Promise.withResolvers<void>()
-  const ended = runtimeOn({
-    ...f.records,
-    append: async (address, batch) =>
-      batch.some(({ kind }) => kind === "completion")
-        ? { kind: "unavailable", reason: "the process ends here" }
-        : await f.records.append(address, batch),
-  })
-  const unfinished = deliveryOn(ended, {
-    async notification({ content }) {
-      await f.row("odd-row", content)
-      written.resolve()
-    },
-  })
-    .enqueue(odd, openDelivery)
-    .catch(() => "ended")
-  await written.promise
-  await ended.close()
-  expect(await unfinished).toBe("ended")
+])(
+  "%s whose own row is not there when it is confirmed does not stop the next one",
+  async (_kind, odd) => {
+    const f = await fixture()
+    const written = Promise.withResolvers<void>()
+    const ended = runtimeOn({
+      ...f.records,
+      append: async (address, batch) =>
+        batch.some(({ kind }) => kind === "completion")
+          ? { kind: "unavailable", reason: "the process ends here" }
+          : await f.records.append(address, batch),
+    })
+    const unfinished = deliveryOn(ended, {
+      async notification({ content }) {
+        await f.row("odd-row", content)
+        written.resolve()
+      },
+    })
+      .enqueue(odd, openDelivery)
+      .catch(() => "ended")
+    await written.promise
+    await ended.close()
+    expect(await unfinished).toBe("ended")
 
-  let gone = true
-  const restarted = runtimeOn({
-    ...f.records,
-    confirmRow: async (address, row) =>
-      gone && row.location.kind === "bytes" && row.location.startByte === 0
-        ? { kind: "absent" }
-        : await f.records.confirmRow(address, row),
-  })
-  const shown: string[] = []
-  const delivery = deliveryOn(restarted, {
-    async notification({ content }) {
-      shown.push(content)
-      await f.row("next-row", content)
-    },
-  })
-  const again = delivery.enqueue(odd, openDelivery)
-  await delivery.enqueue(frame("next"), openDelivery)
-  expect(shown).toEqual([expect.stringContaining("summary: next")])
-  gone = false
-  expect(await again).toBe(true)
-  expect(shown).toHaveLength(1)
-})
+    let gone = true
+    const restarted = runtimeOn({
+      ...f.records,
+      confirmRow: async (address, row) =>
+        gone && row.location.kind === "bytes" && row.location.startByte === 0
+          ? { kind: "absent" }
+          : await f.records.confirmRow(address, row),
+    })
+    const shown: string[] = []
+    const delivery = deliveryOn(restarted, {
+      async notification({ content }) {
+        shown.push(content)
+        await f.row("next-row", content)
+      },
+    })
+    const again = delivery.enqueue(odd, openDelivery)
+    await delivery.enqueue(frame("next"), openDelivery)
+    expect(shown).toEqual([expect.stringContaining("summary: next")])
+    gone = false
+    expect(await again).toBe(true)
+    expect(shown).toHaveLength(1)
+  },
+)
 
 test("a closed conversation ends its waits at once, and is closed once its running store call ends", async () => {
   const f = await fixture()

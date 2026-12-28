@@ -148,16 +148,22 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
   const recordKey = (eventId: string): string =>
     `${CARD_KEY_PREFIX}${options.sessionId() ?? ""}:${eventId}`
 
-  const writeKey = (eventId: string, name: string): string =>
-    JSON.stringify([options.sessionId(), eventId, name])
+  const writeKey = (eventId: string, ...name: readonly string[]): string =>
+    JSON.stringify([options.sessionId(), eventId, ...name])
 
   const writeKeyOf = (
     eventId: string,
     message: ModCallArguments["session.message"]["message"],
   ): string => {
-    if (message.kind === "person") return writeKey(eventId, message.messageId)
-    const named = message.kind === "card" ? message.dispatchMessageId : undefined
-    return writeKey(eventId, named ?? EVENT_MARK.exec(message.text)?.[1] ?? message.text)
+    if (message.kind === "person") return writeKey(eventId, "message", message.messageId)
+    if (message.kind === "card" && message.dispatchMessageId !== undefined) {
+      return writeKey(eventId, "message", message.dispatchMessageId)
+    }
+    const mark = EVENT_MARK.exec(message.text)?.[1]
+    if (mark !== undefined) return writeKey(eventId, "mark", mark)
+    const ofEvent = writeKey(eventId, "message").slice(0, -1)
+    const held = [...writing.keys(), ...written.keys()].find((key) => key.startsWith(ofEvent))
+    return held ?? writeKey(eventId, "text", message.text)
   }
 
   const awaitRow = (text: string, claim: RowClaim): { readonly drop: () => void } => {
@@ -301,6 +307,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     engine: WriterHost,
     args: ModCallArguments["session.message"],
     person: UnwrittenMessage | undefined,
+    key: string | undefined,
   ): Promise<MessageResult> => {
     const note = noting
     if (note !== undefined) await note.promise
@@ -323,7 +330,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       const sent = await submitPrompt(engine, message.text, message.kind === "person", {
         stamp,
         ...(token === undefined ? {} : { attributionToken: token }),
-        ...(args.eventId === undefined ? {} : { writeKey: writeKeyOf(args.eventId, message) }),
+        ...(key === undefined ? {} : { writeKey: key }),
       })
       if (sent.drop === undefined) return { as: "prompt" }
       if (sent.drop !== HOST_STOPPED || message.kind === "person") {
@@ -368,8 +375,12 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       : await writeAttributed(token, person, write)
   }
 
-  const writeMessage: MessageWriter["writeMessage"] = async (engine, args) => {
-    if (args.message.kind !== "person") return await deliver(engine, args, undefined)
+  const writeUnder = async (
+    engine: WriterHost,
+    args: ModCallArguments["session.message"],
+    key: string | undefined,
+  ): Promise<ModCallResults["session.message"]> => {
+    if (args.message.kind !== "person") return await deliver(engine, args, undefined, key)
     const person: UnwrittenMessage = {
       messageId: args.message.messageId,
       withdrawn: Promise.withResolvers(),
@@ -377,7 +388,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     }
     unwritten.add(person)
     try {
-      return await Promise.race([deliver(engine, args, person), person.withdrawn.promise])
+      return await Promise.race([deliver(engine, args, person, key), person.withdrawn.promise])
     } finally {
       unwritten.delete(person)
     }
@@ -396,7 +407,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       const earlier = written.get(key)
       if (earlier !== undefined) return earlier
       refusedEarly.delete(key)
-      const result = await writeMessage(engine, args)
+      const result = await writeUnder(engine, args, key)
       if (result.deny === undefined && !refusedEarly.delete(key) && written === ofConversation) {
         rememberWritten(key, result)
       }
@@ -481,7 +492,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
   }
 
   return {
-    writeMessage,
+    writeMessage: (engine, args) => writeUnder(engine, args, undefined),
     writeOnce,
     turnStarted: (turnId: string): void => {
       turn = turnId
@@ -524,7 +535,8 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       return typeof recorded.uuid === "string" ? recorded.uuid : undefined
     },
     rememberPrompt: ({ eventId, messageId }) => {
-      if (eventId !== undefined) rememberWritten(writeKey(eventId, messageId), { as: "prompt" })
+      if (eventId === undefined) return
+      rememberWritten(writeKey(eventId, "message", messageId), { as: "prompt" })
     },
     rowRefused({ writeKey: key }) {
       if (key !== undefined && !written.delete(key)) refusedEarly.add(key)
