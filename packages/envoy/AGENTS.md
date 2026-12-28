@@ -48,6 +48,9 @@ Run each command from `packages/envoy`, unless it names another directory.
   - A migration, a database function or a statement that takes a number from `events_id_seq` by itself: can an open page pass that number before the event is there, and so miss an update?
     Compare `QueueAppendWithLogins` (`internal/dispatch/events/broker.go`), whose insert leaves the number to the column's default.
 
+  - A migration that gives `events` a child table or a partition, or changes `INCREMENT` or `CYCLE` of `events_id_seq`: do the events still stand in one table with numbers that only rise?
+    Otherwise a reader can miss events (`internal/dispatch/events/horizon.go`, "Safe horizon").
+
   - A write of the CI record (the tables of `internal/dispatch/cievents`): does it keep the order of the deliveries, as `ApplyBatch` does (`internal/dispatch/cievents/apply.go`)?
     Otherwise an older result can replace a newer one.
 
@@ -64,7 +67,7 @@ Run each command from `packages/envoy`, unless it names another directory.
     Compare `queueCommentRow` and `queueCommentCreated` (`internal/dispatch/api/comment_create.go`), and `storeArtifact` (`internal/dispatch/api/artifacts.go`).
     Otherwise links show wrong data.
 
-  - A change of an issue's status or parent, or a new issue under a parent: does it ask the parent's rule first, as `writeIssueAttempt` does (`internal/dispatch/api/issue_patch.go`)?
+  - A change of an issue's status or parent, or a new issue under a parent: does it ask the parent's rule first (`parentStatusConflictOf`, `internal/dispatch/api/parent_status_rule.go`), as `writeIssueAttempt` does (`internal/dispatch/api/issue_patch.go`)?
     Otherwise a child can break that rule.
 
   - A write that can take a label off an issue: does it ask `checkLegionLabelRemoval` first (`internal/dispatch/api/issue_status_rights.go`)?

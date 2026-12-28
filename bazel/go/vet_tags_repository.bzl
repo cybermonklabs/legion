@@ -13,9 +13,9 @@ bazel/go/vet_tag_sets.bzl loads the result, and only the three Go module roots l
 edit reanalyses those packages alone.
 """
 
-# The platforms a derived vet checks: the host, where a Linux runner builds the code rules
-# (`derived_host`), on either architecture CI runs, and the one the darwin_arm64 variants take.
-# A set must build each file the platform builds, so the matrix covers all three.
+# The platforms a derived vet checks: Linux on either architecture CI runs, and the one the
+# darwin_arm64 variants take. A set must build each file the platform builds, so the matrix covers
+# all three.
 _PLATFORMS = [["linux", "amd64"], ["linux", "arm64"], ["darwin", "arm64"]]
 
 _BUILD_TAGS = "gazelle:build_tags"

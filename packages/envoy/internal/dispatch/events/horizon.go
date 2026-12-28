@@ -33,9 +33,8 @@
 // The id-draw rule: online event writers draw each event id through the insert's column default;
 // nothing else may draw an event id or move events_id_seq, and no event row takes its id any other
 // way. The proof also needs events to stay a plain table with no child or partition, and
-// events_id_seq to keep CACHE 1, INCREMENT 1 and NO CYCLE. No test holds a migration, a database
-// function or a Go statement to any of this, so review covers each of them
-// (packages/envoy/AGENTS.md).
+// events_id_seq to keep CACHE 1, INCREMENT 1 and NO CYCLE. TestEventIDSequenceCachesOneValue holds
+// CACHE 1; no test holds the rest, so review covers it (packages/envoy/AGENTS.md).
 //
 // Three writers set event ids on purpose. The offline seed copies events
 // with explicit ids and setvals events_id_seq past them
