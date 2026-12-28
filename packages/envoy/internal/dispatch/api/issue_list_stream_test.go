@@ -176,7 +176,7 @@ func streamFakeListener(t *testing.T, roster *fakeRoster) string {
 		roster.mu.Lock()
 		rows := make([]map[string]any, 0, len(roster.sessions))
 		for id, roles := range roster.sessions {
-			rows = append(rows, map[string]any{"session_id": id, "title": "worker " + id, "roles": roles})
+			rows = append(rows, map[string]any{"session_id": id, "title": "worker " + id, "roles": roles, "last_seen": issuelistseed.Epoch.UnixMilli()})
 		}
 		roster.mu.Unlock()
 		_ = json.NewEncoder(w).Encode(rows)
@@ -655,11 +655,13 @@ func liveHeap() uint64 {
 
 type liveHeapAtWrites struct {
 	http.ResponseWriter
-	peak *atomic.Uint64
+	read func()
 }
 
 func (w liveHeapAtWrites) Write(p []byte) (int, error) {
-	w.peak.Store(max(w.peak.Load(), liveHeap()))
+	if w.Header().Get("Content-Encoding") == "" {
+		w.read()
+	}
 	return w.ResponseWriter.Write(p)
 }
 
@@ -667,10 +669,12 @@ func (w liveHeapAtWrites) Unwrap() http.ResponseWriter { return w.ResponseWriter
 
 // TestTheUnpagedListingsHeapDoesNotGrowWithTheProject proves R6's first term over Scale(7558) and
 // Scale(75580): the live heap that one streamed listing adds is at 75,580 issues at most twice what
-// it is at 7,558, while the buffered path control grows past twice. The live heap is what a
-// collection forced at each write of the answer leaves (/gc/heap/live:bytes). The handler waits in
-// that write with the rows it holds, so the reading does not depend on when the runtime collects.
-// The request takes no compression, whose writer splits a block into writes of a few hundred bytes.
+// it is at 7,558, answered as it is and compressed, while the buffered path control grows past
+// twice. The live heap is what a collection forced at fixed points leaves (/gc/heap/live:bytes), so
+// the reading does not depend on when the runtime collects: before each fetch of a stream, when the
+// handler and the writers below it still hold what they keep of the blocks before, and at each write
+// of an answer that is not compressed, which is the buffered control's only point. A compressed
+// answer has no reading at its writes, a few hundred bytes each.
 //
 // Scale test: api_alone_test and the Job's check-stream mode run it with
 // DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set (requireIssueListScaleTests). Where
@@ -682,7 +686,8 @@ func (w liveHeapAtWrites) Unwrap() http.ResponseWriter { return w.ResponseWriter
 func TestTheUnpagedListingsHeapDoesNotGrowWithTheProject(t *testing.T) {
 	requireIssueListScaleTests(t)
 	var peak atomic.Uint64
-	measurePeakDelta := func(t *testing.T, tsURL, target, user string) uint64 {
+	read := func() { peak.Store(max(peak.Load(), liveHeap())) }
+	measurePeakDelta := func(t *testing.T, tsURL, target, user, coding string) uint64 {
 		t.Helper()
 		runtime.GC()
 		idle := liveHeap()
@@ -692,7 +697,7 @@ func TestTheUnpagedListingsHeapDoesNotGrowWithTheProject(t *testing.T) {
 			t.Fatalf("new request: %v", err)
 		}
 		req.Header.Set("X-Dispatch-User", user)
-		req.Header.Set("Accept-Encoding", "identity")
+		req.Header.Set("Accept-Encoding", coding)
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatalf("GET %s: %v", target, err)
@@ -701,6 +706,12 @@ func TestTheUnpagedListingsHeapDoesNotGrowWithTheProject(t *testing.T) {
 		_ = resp.Body.Close()
 		if resp.StatusCode != http.StatusOK || copyErr != nil {
 			t.Fatalf("GET %s: status=%d copyErr=%v", target, resp.StatusCode, copyErr)
+		}
+		if got := cmp.Or(resp.Header.Get("Content-Encoding"), "identity"); got != coding {
+			t.Fatalf("GET %s answered as %s, want %s", target, got, coding)
+		}
+		if peak.Load() == idle {
+			t.Fatalf("GET %s as %s: no reading of the live heap was above the idle one, so its growth proves nothing", target, coding)
 		}
 		return peak.Load() - idle
 	}
@@ -720,8 +731,12 @@ func TestTheUnpagedListingsHeapDoesNotGrowWithTheProject(t *testing.T) {
 			identity: headerIdentity(db),
 		})
 		setIssueStreamTestBlock(t, served)
+		setIssueStreamBeforeFetch(served, func(context.Context, int, pgx.Tx) error {
+			read()
+			return nil
+		})
 		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			handler.ServeHTTP(liveHeapAtWrites{w, &peak}, r)
+			handler.ServeHTTP(liveHeapAtWrites{w, read}, r)
 		}))
 		testcleanup.Add(t, ts.Close)
 		rigs = append(rigs, scaleRig{
@@ -733,17 +748,19 @@ func TestTheUnpagedListingsHeapDoesNotGrowWithTheProject(t *testing.T) {
 		})
 	}
 
-	streamSmall := measurePeakDelta(t, rigs[0].ts.URL, rigs[0].target, rigs[0].owner)
-	streamLarge := measurePeakDelta(t, rigs[1].ts.URL, rigs[1].target, rigs[1].owner)
-	t.Logf("streamed heap delta: Scale(7558)=%d bytes, Scale(75580)=%d bytes, ratio=%.2fx",
-		streamSmall, streamLarge, float64(streamLarge)/float64(max(streamSmall, 1)))
-	if streamLarge > 2*max(streamSmall, 1) {
-		t.Errorf("streamed heap delta grew past 2x: Scale(75580)=%d vs Scale(7558)=%d", streamLarge, streamSmall)
+	for _, coding := range []string{"identity", "gzip"} {
+		streamSmall := measurePeakDelta(t, rigs[0].ts.URL, rigs[0].target, rigs[0].owner, coding)
+		streamLarge := measurePeakDelta(t, rigs[1].ts.URL, rigs[1].target, rigs[1].owner, coding)
+		t.Logf("streamed heap delta as %s: Scale(7558)=%d bytes, Scale(75580)=%d bytes, ratio=%.2fx",
+			coding, streamSmall, streamLarge, float64(streamLarge)/float64(streamSmall))
+		if streamLarge > 2*streamSmall {
+			t.Errorf("streamed heap delta as %s grew past 2x: Scale(75580)=%d vs Scale(7558)=%d", coding, streamLarge, streamSmall)
+		}
 	}
 
 	if setIssueStreamBuffered(rigs[0].served, true) && setIssueStreamBuffered(rigs[1].served, true) {
-		bufSmall := measurePeakDelta(t, rigs[0].ts.URL, rigs[0].target, rigs[0].owner)
-		bufLarge := measurePeakDelta(t, rigs[1].ts.URL, rigs[1].target, rigs[1].owner)
+		bufSmall := measurePeakDelta(t, rigs[0].ts.URL, rigs[0].target, rigs[0].owner, "identity")
+		bufLarge := measurePeakDelta(t, rigs[1].ts.URL, rigs[1].target, rigs[1].owner, "identity")
 		t.Logf("buffered control heap delta: Scale(7558)=%d bytes, Scale(75580)=%d bytes, ratio=%.2fx",
 			bufSmall, bufLarge, float64(bufLarge)/float64(max(bufSmall, 1)))
 		if bufLarge <= 2*max(bufSmall, 1) {
@@ -2550,10 +2567,13 @@ func TestEveryUnpagedListingFormStreams(t *testing.T) {
 }
 
 // TestEveryStreamedListingAnswersTheUnpagedStatementsBytes proves R6's fourth term (and R3) over
-// AccessTree with component attachments and routed issues, at 50 rows a block: every streamed form
-// of the inventory answers byte for byte the buffered answer of the same request (through the base path
-// readIssueListing + WriteJSON, including the pinned listing text (listingTextsV1) with the
-// caller's login for pinned=true), with and without Dispatch-Trees: 1, and for an empty list.
+// AccessTree with component attachments and routed issues, at 7 rows a block and at 1 where a form
+// answers fewer, so that every form but the empty list is joined from several, and
+// route_status=unknown keeps no row of its first: every streamed form of the inventory answers byte
+// for byte the buffered answer of the same request (through the base path readIssueListing +
+// WriteJSON, including the pinned listing text (listingTextsV1) with the caller's login for
+// pinned=true), with and without Dispatch-Trees: 1, and for an empty list. Every field an issue's
+// answer can carry is set in some answer (fillStreamedIssueFields), and the test fails if one is not.
 //
 // Base verdict: passes at the base commit (both sides run the buffered path when the buffered
 // seam is absent); at the head it proves the streamed path is byte-identical to the buffered path.
@@ -2562,11 +2582,30 @@ func TestEveryUnpagedListingFormStreams(t *testing.T) {
 func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
 	database, corpus := openSeededCorpus(t, issuelistseed.AccessTree)
 	attachStreamCorpusComponents(t, database)
+	fillStreamedIssueFields(t, database)
 
+	const block = 7
 	if _, err := database.Pool.Exec(t.Context(), `
-		update issues set route = case number % 2 when 0 then 'role:sre' else 'role:unheld' end
-		where project_key = $1 and number <= 20`, corpus.PublicProject); err != nil {
+		update issues set route = case when listed.place % 23 = 12 then case listed.place % 2 when 0 then 'role:sre' else 'role:unheld' end end
+		from (
+			select i.key, row_number() over (order by i.closed_at is not null, `+issueListOrder+`) as place
+			from issues i where i.project_key = $1
+		) listed
+		where issues.key = listed.key`, corpus.PublicProject); err != nil {
 		t.Fatalf("seed routes on %s: %v", corpus.PublicProject, err)
+	}
+	var early, routed int
+	if err := database.Pool.QueryRow(t.Context(), `
+		select count(*) filter (where place <= $2), count(*)
+		from (
+			select row_number() over (order by `+issueListOrder+`) as place, i.route
+			from issues i where i.project_key = $1 and i.closed_at is null
+		) listed
+		where route is not null`, corpus.PublicProject, block).Scan(&early, &routed); err != nil {
+		t.Fatalf("read the places of %s's routed issues: %v", corpus.PublicProject, err)
+	}
+	if early != 0 || routed == 0 {
+		t.Fatalf("%d of %s's %d routed open issues are in the first block of its listing, want none of some, so that route_status=unknown keeps no row of its first block", early, corpus.PublicProject, routed)
 	}
 
 	roster := &fakeRoster{}
@@ -2579,7 +2618,7 @@ func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
 	})
 	served.rosters.ttl, served.rosters.silenceTTL = pastTheRun, pastTheRun
 	served.deps.Clock = clocktest.New(time.Now())
-	stream := setIssueStreamBlockSize(served, 50)
+	stream := setIssueStreamBlockSize(served, block)
 	logged := captureLog(t)
 
 	moment := func(at time.Time) string { return url.QueryEscape(at.UTC().Format(time.RFC3339)) }
@@ -2620,6 +2659,7 @@ func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
 		return rec
 	}
 
+	set := map[string]bool{}
 	for _, tc := range cases {
 		for _, trees := range []bool{false, true} {
 			sub := tc.name
@@ -2635,6 +2675,11 @@ func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
 					t.Fatalf("clear route_roster: %v", err)
 				}
 
+				rows := block
+				if tc.name == "parent" || tc.name == "own" {
+					rows = 1
+				}
+				setIssueStreamBlockSize(served, rows)
 				setIssueStreamBuffered(served, false)
 				mark := logged.Len()
 				streamed := read(tc.target, trees)
@@ -2646,8 +2691,8 @@ func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
 					t.Fatalf("the streamed read wrote %d request lines, want one", len(lines))
 				} else if fetches, streamedLine := horizontest.Field(lines[0], "stream_fetches"); streamedLine != streams {
 					t.Fatalf("GET %s (trees=%v) wrote a line with stream_fetches %v, want %v (the form %s a stream): %s", tc.target, trees, streamedLine, streams, map[bool]string{true: "is", false: "is not"}[streams], lines[0])
-				} else if count, _ := strconv.Atoi(fetches); tc.name == "project" && count < 5 {
-					t.Fatalf("GET %s (trees=%v) read its rows in %s fetches, want 5 or more, so that its answer is joined from many blocks", tc.target, trees, fetches)
+				} else if count, _ := strconv.Atoi(fetches); streams && tc.name != "empty list" && count < 2 {
+					t.Fatalf("GET %s (trees=%v) read its rows in %s fetches, want 2 or more, so that its answer is joined from several blocks", tc.target, trees, fetches)
 				}
 
 				setIssueStreamBuffered(served, true)
@@ -2660,6 +2705,11 @@ func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
 				if answers := bytes.Contains(buffered.Body.Bytes(), []byte(`"key":`)); answers == (tc.name == "empty list") {
 					t.Fatalf("GET %s (trees=%v) answers issues: %v, want them of every form but the empty list", tc.target, trees, answers)
 				}
+				var answered any
+				if err := json.Unmarshal(buffered.Body.Bytes(), &answered); err != nil {
+					t.Fatalf("decode the buffered GET %s (trees=%v): %v", tc.target, trees, err)
+				}
+				noteSetFields(answered, "", set)
 				if gotCT, wantCT := streamed.Header().Get("Content-Type"), buffered.Header().Get("Content-Type"); gotCT != wantCT {
 					t.Errorf("Content-Type = %q, want %q", gotCT, wantCT)
 				}
@@ -2673,6 +2723,80 @@ func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
 						tc.target, trees, len(a), len(b), at, string(a[max(0, at-40):min(len(a), at+80)]), string(b[max(0, at-40):min(len(b), at+80)]))
 				}
 			})
+		}
+	}
+	t.Run("every field of an issue is set in some answer", func(t *testing.T) {
+		if unset := unsetFields(reflect.TypeFor[displaymodel.IssueSummary](), "", set); len(unset) > 0 {
+			t.Errorf("no answer sets %s, so a stream that dropped them would answer the same bytes", strings.Join(unset, ", "))
+		}
+	})
+}
+
+func noteSetFields(value any, at string, set map[string]bool) {
+	switch value := value.(type) {
+	case map[string]any:
+		for name, inner := range value {
+			noteSetFields(inner, at+"."+name, set)
+		}
+		set[at] = set[at] || len(value) > 0
+	case []any:
+		for _, inner := range value {
+			noteSetFields(inner, at, set)
+		}
+	default:
+		set[at] = set[at] || value != nil && value != "" && value != false && value != float64(0)
+	}
+}
+
+func unsetFields(of reflect.Type, at string, set map[string]bool) []string {
+	for of.Kind() == reflect.Pointer || of.Kind() == reflect.Slice && of.Elem().Kind() == reflect.Struct {
+		of = of.Elem()
+	}
+	if of.Kind() != reflect.Struct || of == reflect.TypeFor[time.Time]() {
+		if set[at] {
+			return nil
+		}
+		return []string{at}
+	}
+	var unset []string
+	for index := range of.NumField() {
+		field := of.Field(index)
+		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+		switch {
+		case name == "-":
+		case field.Anonymous:
+			unset = append(unset, unsetFields(field.Type, at, set)...)
+		default:
+			unset = append(unset, unsetFields(field.Type, at+"."+name, set)...)
+		}
+	}
+	return unset
+}
+
+func fillStreamedIssueFields(t *testing.T, database *store.Store) {
+	t.Helper()
+	const actor = `{"kind":"session","id":"ses-sre","origin":{"host":"work-host","machine":"work-machine","cwd":"/work","tmux":"tmux-1","pane":"%1","session_title":"holds it"},
+		"owner":"alice","service":"legion","project":"P01","act":{"session":"ses-act","session_proven":true,"token_id":"token-1","token_name":"a token","scopes":["issues:write"],"agent":"tester","run":"run-1"},"proven":true}`
+	for _, statement := range []string{
+		`update issues set due_date = date '2026-11-20' + number % 60 where number % 7 = 2`,
+		`update issues set tasks_total = 2 + number % 9, tasks_done = 1, tasks_version = 1 where number % 5 = 1`,
+		`insert into artifacts (id, project_key, issue_key, slug, name, kind, is_primary, created_by, created_at)
+			select md5('stream spec/' || i.key)::uuid, i.project_key, i.key, 'spec', 'spec.md', 'doc', true, i.created_by, i.created_at
+			from issues i where not exists (select 1 from artifacts a where a.issue_key = i.key and a.is_primary)`,
+		`insert into asks (issue_key, author, question, state, created_at)
+			select key, created_by, 'Which way?', 'open', created_at from issues where number % 40 = 7`,
+		`insert into delivery_rank_issue_revisions (issue_key, revision) select key, 1 + number % 5 from issues where number % 3 = 0
+			on conflict (issue_key) do update set revision = excluded.revision`,
+		`update issues set created_by = '` + actor + `' where number % 3 = 1`,
+		`update issues set claimed_by = '` + actor + `', claimed_at = updated_at where closed_at is null and number % 13 = 0`,
+		`update events set actor = '` + actor + `' where type = 'issue.updated' and payload->'changed' @> '"status"'::jsonb`,
+	} {
+		written, err := database.Pool.Exec(t.Context(), statement)
+		if err != nil {
+			t.Fatalf("fill the fields of the streamed issues: %v: %.120s", err, statement)
+		}
+		if written.RowsAffected() == 0 {
+			t.Fatalf("this statement filled no field of a streamed issue: %.120s", statement)
 		}
 	}
 }

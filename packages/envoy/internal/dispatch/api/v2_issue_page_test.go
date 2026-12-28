@@ -687,8 +687,8 @@ func routeStatusPageReadsOnlyTheIssuesItsRosterKeeps(t *testing.T, profile issue
 // the corpora hold) at limit 250: each page's total is the count
 // of the issues the form keeps that the reader may read, which the test counts by a statement of
 // its own (v2PageForm.count over v2PageReadableProjects), priority= by the priority each issue's
-// whole parent chain resolves to, in any project, and it holds the issues that count leaves from
-// its offset. AccessTree's answers are read through every page, Production's at their first,
+// whole parent chain resolves to, in any project, and it holds as many issues as that count leaves
+// from its offset. AccessTree's answers are read through every page, Production's at their first,
 // second, middle and last page, and both at a page past the end, which holds no issue and still
 // answers the total. Every reader reads priority= from the stored tables, person-0 and person-1, who see
 // both AccessTree's projects, advances= too, and person-2, who may not read PB, reads advances=

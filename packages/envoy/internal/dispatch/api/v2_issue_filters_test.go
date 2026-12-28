@@ -1741,12 +1741,12 @@ func TestEachV2IssueFilterReadsOnlyItsOwnRowsOnProduction(t *testing.T) {
 // every page and total against the Go oracle, checks GET /api/v2/projects/PB/issues as a
 // non-member answers the 404 of a missing project, and runs the frozen base plain /api/v2 text as
 // a negative control showing it leaks PB's issues to the non-member. Six tests read the rows, each
-// on a corpus of its own: this one and its parts 2 to 6, each the targets whose place in the
-// inventory falls to it (v2InventoryParts), so that none holds Bazel's 60 s case cap; a stored text's
-// target falls one part earlier, so that no part reads two of the longest lists. The rows of one
-// target in one state of the server judge one answer to it, each by its own text among the
-// statements that answer sent. This one also holds the table to the builder and runs the 404 and
-// the negative control.
+// on a corpus of its own: this one and its parts 2 to 6, so that none holds Bazel's 60 s case cap.
+// A target in one state of the server falls to one part by its place in the inventory
+// (v2InventoryParts), and one part earlier in the states that send stored texts, so that no part
+// reads two of the longest lists. The rows of a target in one state judge one answer to it, each by
+// its own text among the statements that answer sent. This one also holds the table to the builder
+// and runs the 404 and the negative control.
 //
 // Base verdict: fails at the base commit (plain /api/v2 text leaks PB to non-member, and the new
 // filters are 400 QUERY_KEY_UNKNOWN).
@@ -2248,13 +2248,13 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 				}
 			}
 			roster.down.Store(row.refused)
-			t.Cleanup(func() {
+			defer func() {
 				rig.served.prioritySide = prioritySideOfStatistics
 				roster.down.Store(false)
 				if wantSQL != "" && !slices.ContainsFunc(sent.Statements()[answers.since:], func(st storetest.SentStatement) bool { return st.SQL == wantSQL }) {
 					t.Errorf("inventory row %q (%s) never executed builder text %q", row.name, row.target, row.name)
 				}
-			})
+			}()
 			run, wait := sideBySide(t)
 			defer wait()
 			for _, cred := range rowCreds {
