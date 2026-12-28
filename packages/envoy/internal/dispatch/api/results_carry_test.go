@@ -456,6 +456,30 @@ func TestACarryCannotCopyAHiddenSourceResult(t *testing.T) {
 	requireTaken(t, "copy the same source with access to its recording project", control, http.StatusCreated)
 }
 
+// TestAHiddenFailRefusesACarryToEverybody: a visible pass and a fail that a hidden issue recorded stand at one commit. A person
+// outside the hidden issue's project is refused the carry in the words that a member reads.
+func TestAHiddenFailRefusesACarryToEverybody(t *testing.T) {
+	t.Parallel()
+	rig, checkIssue, sourceIssue, targetIssue, _ := newCarryProtectionRig(t)
+	seedMember(t, rig.database, rig.deps, "bob", "full", "")
+	for issue, verdict := range map[string]string{targetIssue: "pass", sourceIssue: "fail"} {
+		requireTaken(t, "record the "+verdict, rig.asPerson(t, http.MethodPost, "/api/v1/issues/"+issue+"/results",
+			resultBody("dispatch://"+checkIssue+"/artifact/verification-md#b-k1", verdict, formerC, map[string]any{"role": ""})), http.StatusCreated)
+	}
+	rig.makePrivate(t)
+	for _, version := range []string{"v1", "v2"} {
+		for _, suffix := range []string{"/dry-run", ""} {
+			path := "/api/" + version + "/issues/" + targetIssue + "/result-carries" + suffix
+			member := rig.asPerson(t, http.MethodPost, path, carryProtectionBody(checkIssue, formerC))
+			requireCarryRefusal(t, member, http.StatusConflict, "CARRY_SOURCE_HAS_NO_PASS", formerC, "pass_and_fail")
+			outsider := dispatchRequest(t, rig.handler, http.MethodPost, path, carryProtectionBody(checkIssue, formerC), "bob")
+			if outsider.Code != member.Code || outsider.Body.String() != member.Body.String() {
+				t.Errorf("POST %s as an outsider = %d %s, and as a member = %d %s, want one answer", path, outsider.Code, outsider.Body, member.Code, member.Body)
+			}
+		}
+	}
+}
+
 func TestACarriedPassKeepsItsSourcesProject(t *testing.T) {
 	t.Parallel()
 	for _, version := range []string{"v1", "v2"} {
