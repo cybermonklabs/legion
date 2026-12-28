@@ -7,9 +7,11 @@ import {
   STORE_UNCONFIRMED_CAUSE,
 } from "@legion/contracts/dispatch-api-constants";
 import { NO_LIVE_SESSION } from "@legion/contracts/dispatch-api-limits";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
+import { heldNotDisabled } from "../../__tests__/held-press";
 import type { MessageDelivery } from "../../api/types";
 import { deliveryAttempts } from "../agents/attempts";
 import { messageDeliveryFields, momentOnPage } from "../agents/delivery-fixture";
@@ -48,21 +50,25 @@ function card(props: {
   capabilities?: readonly string[];
   deleted?: PostDeletion;
   onRetry?: (delivery: "aside" | "btw" | "steer") => void;
+  retrying?: boolean;
   targetName?: string;
 }) {
   return (
-    <ul>
-      <TargetedMessageCard
-        body={<p>Ship it.</p>}
-        capabilities={{ judged: props.capabilities ?? ["aside", "btw", "steer"] }}
-        deleted={props.deleted ?? null}
-        deliveries={props.attempts}
-        header={null}
-        onRetry={props.onRetry ?? (() => {})}
-        targetName={props.targetName ?? "planner"}
-        turnID="turn-1"
-      />
-    </ul>
+    <QueryClientProvider client={new QueryClient()}>
+      <ul>
+        <TargetedMessageCard
+          body={<p>Ship it.</p>}
+          capabilities={{ judged: props.capabilities ?? ["aside", "btw", "steer"] }}
+          deleted={props.deleted ?? null}
+          deliveries={props.attempts}
+          header={null}
+          onRetry={props.onRetry ?? (() => {})}
+          retrying={props.retrying}
+          targetName={props.targetName ?? "planner"}
+          turnID="turn-1"
+        />
+      </ul>
+    </QueryClientProvider>
   );
 }
 
@@ -121,13 +127,48 @@ test.each([
   }
 });
 
-test("Retry is disabled with a visible reason when the recipient dropped the attempt's mode", () => {
+test("Retry is refused with a visible reason when the recipient dropped the attempt's mode", async () => {
+  const user = userEvent.setup();
+  const reason = "planner does not support Aside.";
+  const sent: string[] = [];
   const view = render(
-    card({ attempts: [attempt({ delivery: "aside" })], capabilities: ["btw", "steer"] })
+    card({
+      attempts: [attempt({ delivery: "aside" })],
+      capabilities: ["btw", "steer"],
+      onRetry: (mode) => void sent.push(mode),
+    })
   );
   try {
-    expect(screen.getByRole("button", { name: "Retry" }).hasAttribute("disabled")).toBe(true);
-    expect(screen.getByText("planner does not support Aside.")).toBeTruthy();
+    const retry = screen.getByRole<HTMLButtonElement>("button", { name: "Retry" });
+    expect(heldNotDisabled(retry, "Retry")).toBe(true);
+    expect(retry).toHaveAccessibleDescription(reason);
+    expect(retry).toHaveAttribute("title", reason);
+    expect(screen.getByText(reason, { selector: "p" })).toBeTruthy();
+    await user.click(retry);
+    expect(sent).toEqual([]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a retry that waits for its answer keeps each button, says it is busy and sends nothing more", async () => {
+  const user = userEvent.setup();
+  const sent: string[] = [];
+  const view = render(
+    card({
+      attempts: [attempt({ delivery: "aside" })],
+      onRetry: (mode) => void sent.push(mode),
+      retrying: true,
+    })
+  );
+  try {
+    for (const name of ["Retry", "Use BTW instead", "Use Send instead"]) {
+      const button = screen.getByRole<HTMLButtonElement>("button", { name });
+      expect(heldNotDisabled(button, name)).toBe(true);
+      expect(button).toHaveAttribute("aria-busy", "true");
+      await user.click(button);
+    }
+    expect(sent).toEqual([]);
   } finally {
     view.unmount();
   }
@@ -140,7 +181,10 @@ for (const [capabilities, reason] of [
   test(`a session advertising ${capabilities.join(" and ")} reads "${reason}"`, () => {
     const view = render(card({ attempts: [attempt({ delivery: "aside" })], capabilities }));
     try {
-      expect(screen.getByText(reason)).toBeTruthy();
+      expect(screen.getByText(reason, { selector: "p" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Use Send instead" })).toHaveAccessibleDescription(
+        reason
+      );
     } finally {
       view.unmount();
     }

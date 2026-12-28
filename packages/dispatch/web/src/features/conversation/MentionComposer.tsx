@@ -3,6 +3,7 @@ import {
   type DispatchWritingBox,
   dispatchWritingBox,
 } from "@legion/contracts/dispatch-writing-boxes";
+import { Button } from "@legion/design/ui";
 import { type MutationKey, useQueryClient } from "@tanstack/react-query";
 import {
   type ComponentProps,
@@ -42,8 +43,6 @@ import { beginNamedPress, registerNamedWrite } from "../../lib/browser-timings";
 import { TIMING_ACTION, TIMING_MARK } from "../../lib/timing-contract";
 import { usePressCapture } from "../../lib/usePressCapture";
 import {
-  dangerHoverBorder,
-  hoverToDangerText,
   pageComposer,
   pageComposerControl,
   pageFailedText,
@@ -51,13 +50,11 @@ import {
   quoteBodyText,
 } from "../../theme/classes";
 import {
-  borderStrong,
   calloutWarningBg,
   calloutWarningBorder,
   calloutWarningText,
   dangerText,
   primaryButtonBg,
-  secondaryButtonText,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import {
@@ -1843,18 +1840,16 @@ function renderComposerAskOptionRow(
           writing={dispatchWritingBox("ask-option-description", "ask")}
         />
       </div>
-      <button
+      <Button
         aria-label={`Remove option ${index + 1}`}
-        className={`self-start rounded-lg border px-3 py-2 text-sm font-medium ${borderStrong} ${secondaryButtonText} ${dangerHoverBorder} ${hoverToDangerText}`}
         onClick={() =>
           askFields.setAskOptions((current) =>
             current.filter((_option, currentIndex) => currentIndex !== index)
           )
         }
-        type="button"
       >
         Remove
-      </button>
+      </Button>
     </div>
   );
 }

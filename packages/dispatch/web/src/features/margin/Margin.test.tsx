@@ -2602,7 +2602,7 @@ test("Use my draft puts back an ask's options and settings with its question, of
       disabled: shown.getByLabelText("Option 1 label").closest("fieldset[disabled]") !== null,
       first: shown.getByLabelText<HTMLInputElement>("Option 1 label").value,
       high: shown.getByRole("button", { name: "High" }).getAttribute("aria-pressed"),
-      multiple: shown.getByRole<HTMLInputElement>("checkbox", { name: "Allow multiple" }).checked,
+      multiple: shown.queryByRole("checkbox", { name: "Allow multiple", checked: true }) !== null,
       question: shown.getByLabelText<HTMLTextAreaElement>("Question").value,
       second: shown.queryByLabelText<HTMLInputElement>("Option 2 label")?.value ?? "(none)",
     };

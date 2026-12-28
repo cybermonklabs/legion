@@ -1861,6 +1861,37 @@ test("the Enter that confirms an input method's word in an option's label adds n
   }
 });
 
+test("Allow multiple is ticked by its words and by Space, and a send of the ask holds it as it stands", async () => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<never>();
+  const createAsk = spyOn(api, "createAsk").mockReturnValue(answer.promise);
+  const { view } = renderComposer({ kind: "ask" });
+  try {
+    const box = screen.getByRole<HTMLButtonElement>("checkbox", { name: "Allow multiple" });
+    await user.click(screen.getByText("Allow multiple"));
+    expect(box).toBeChecked();
+    act(() => box.focus());
+    await user.keyboard(" ");
+    expect(box).not.toBeChecked();
+    await user.keyboard(" ");
+    expect(box).toBeChecked();
+
+    await user.type(screen.getByRole("textbox", { name: "Question" }), "Which path?");
+    await user.click(screen.getByRole("button", { name: "Ask" }));
+    await waitFor(() => expect(createAsk).toHaveBeenCalledTimes(1));
+    expect(createAsk.mock.calls[0]?.[1]).toMatchObject({ multiple: true });
+    expect(heldNotDisabled(box, "Allow multiple")).toBe(true);
+    await user.click(screen.getByText("Allow multiple"));
+    act(() => box.focus());
+    await user.keyboard(" ");
+    expect(box).toBeChecked();
+    expect(box).toHaveFocus();
+  } finally {
+    view.unmount();
+    createAsk.mockRestore();
+  }
+});
+
 test("a mention survives its target going offline before Send", async () => {
   const user = userEvent.setup();
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([planner]);

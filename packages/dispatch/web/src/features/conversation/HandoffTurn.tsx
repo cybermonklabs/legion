@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useId, useMemo, useState } from "react";
 import { api } from "../../api/client";
@@ -8,7 +9,6 @@ import { useTurnFirstScreen } from "../../components/turn-first-screen";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import {
   dangerText,
-  linkText,
   surfaceMutedBg,
   textMutedOnSurface,
   textMutedOnSurfaceMuted,
@@ -131,15 +131,16 @@ export function HandoffTurn({
       <p className={`font-medium ${textPrimaryOnSurface}`}>
         {phase} handoff, version {version}
       </p>
-      <button
-        aria-controls={expanded ? fieldsId : undefined}
-        aria-expanded={expanded}
-        className={`min-h-8 text-sm font-medium ${linkText}`}
-        onClick={() => setExpanded((open) => !open)}
-        type="button"
-      >
-        {expanded ? "Hide fields" : "Show fields"}
-      </button>
+      <div className="flex min-h-8 xl:any-pointer-coarse:min-h-11">
+        <Button
+          aria-controls={expanded ? fieldsId : undefined}
+          aria-expanded={expanded}
+          onClick={() => setExpanded((open) => !open)}
+          variant="link"
+        >
+          {expanded ? "Hide fields" : "Show fields"}
+        </Button>
+      </div>
       {expanded ? <HandoffFields handoffId={item.handoff.id} id={fieldsId} /> : null}
     </AvatarTurn>
   );

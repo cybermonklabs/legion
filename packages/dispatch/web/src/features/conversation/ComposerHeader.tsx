@@ -1,7 +1,7 @@
+import { Button } from "@legion/design/ui";
 import type { ReactNode } from "react";
 
 import { textPrimaryOnSurface } from "../../theme/classes";
-import { dismissButtonText } from "../../theme/shell-classes";
 
 export function ComposerHeader({
   onClose,
@@ -13,9 +13,11 @@ export function ComposerHeader({
   return (
     <div className="flex items-center justify-between gap-3">
       <p className={`text-sm font-semibold ${textPrimaryOnSurface}`}>{title}</p>
-      <button className={`text-sm ${dismissButtonText}`} onClick={onClose} type="button">
-        Close
-      </button>
+      <div className="-mr-3">
+        <Button onClick={onClose} variant="ghost">
+          Close
+        </Button>
+      </div>
     </div>
   );
 }
