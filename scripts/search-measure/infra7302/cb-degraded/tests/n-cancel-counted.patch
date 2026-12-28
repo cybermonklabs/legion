@@ -1,0 +1,9 @@
+--- a/packages/envoy/internal/dispatch/api/search_record.go
++++ b/packages/envoy/internal/dispatch/api/search_record.go
+@@ -460,3 +460,6 @@
+ 	t.status = searchOutcome(ctx, err)
++	if t.fallback == searchFallbackEmbedCancelled {
++		t.degraded, t.degradedCause = contracts.SearchDegradedEmbedderUnavailable, t.fallback
++	}
+ 	if err == nil {
+ 		total := response.Total
