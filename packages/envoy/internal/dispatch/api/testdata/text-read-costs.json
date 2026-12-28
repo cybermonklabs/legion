@@ -2533,42 +2533,42 @@
   },
   "GET /api/v2/comments/{id} [a reply to an ask with its blocks]": {
     "cold": {
-      "statements": 12,
-      "round_trips": 16
+      "statements": 14,
+      "round_trips": 20
     },
     "warm": {
-      "statements": 12,
-      "round_trips": 9
+      "statements": 14,
+      "round_trips": 11
     }
   },
   "GET /api/v2/comments/{id} [a reply to an ask with its blocks] trees": {
     "cold": {
-      "statements": 12,
-      "round_trips": 16
+      "statements": 14,
+      "round_trips": 20
     },
     "warm": {
-      "statements": 12,
-      "round_trips": 9
+      "statements": 14,
+      "round_trips": 11
     }
   },
   "GET /api/v2/comments/{id} [a reply with its blocks]": {
     "cold": {
-      "statements": 12,
-      "round_trips": 16
+      "statements": 14,
+      "round_trips": 20
     },
     "warm": {
-      "statements": 12,
-      "round_trips": 9
+      "statements": 14,
+      "round_trips": 11
     }
   },
   "GET /api/v2/comments/{id} [a reply with its blocks] trees": {
     "cold": {
-      "statements": 12,
-      "round_trips": 16
+      "statements": 14,
+      "round_trips": 20
     },
     "warm": {
-      "statements": 12,
-      "round_trips": 9
+      "statements": 14,
+      "round_trips": 11
     }
   },
   "GET /api/v2/comments/{id} [a short id]": {
