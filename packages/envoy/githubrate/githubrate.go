@@ -527,9 +527,6 @@ func (c *Counter) observe(installation, resource string, bucket Bucket, now time
 	if counts != nil && !counts.reset.IsZero() {
 		if now.Before(counts.reset) {
 			if !bucket.Reset.IsZero() && (bucket.Reset.Sub(counts.first) > resetDrift || counts.first.Sub(bucket.Reset) > resetDrift) {
-				if !now.Before(counts.conflictedReset) || bucket.Used >= counts.conflicted {
-					counts.conflicted, counts.conflictedReset = bucket.Used, bucket.Reset
-				}
 				return counts, false
 			}
 		} else {
