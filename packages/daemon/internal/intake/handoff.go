@@ -227,7 +227,7 @@ func consumeHandoff(ctx context.Context, message jetstream.Msg, metadata *jetstr
 	if err != nil {
 		return run.failed(ctx, message, metadata, decoded, nakOutcome("hand-off not recorded; it is delivered again", "nak hand-off", err))
 	}
-	return run.acknowledgeUnapplied(ctx, message, metadata, decoded.EventID)
+	return run.acknowledgeUnapplied(ctx, message, metadata, decoded)
 }
 
 func handoffOn(subject, token string, data []byte) (Handoff, error) {
