@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -128,4 +129,87 @@ func formerNameNotice(t *testing.T, current string) {
 	if len(subscriptions) != 1 || subscriptions[0].Owner != canonical.Owner || !slices.Equal(subscriptions[0].Sessions, []string{"ses_rename"}) {
 		t.Fatalf("renamed discoveries=%+v", subscriptions)
 	}
+}
+
+// GitHub spells the current name of a renamed repository as it likes, so the canonical record
+// the reader writes may differ in letter case from the subject the listener's scan derives. A
+// scan between the first conflicting read and the confirming read must keep the former-name
+// subscriber's notice.
+//
+//nolint:paralleltest // the consumer holds a one-second fetch window.
+func TestMergeStateFormerNameNoticeSurvivesAScanBetweenTheReads(t *testing.T) {
+	for _, current := range []string{"CyberMonkLabs/Legion", "cybermonklabs/legion"} {
+		t.Run(current, func(t *testing.T) {
+			client := setupTestNATS(t)
+			registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := registry.WaitForCacheReady(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := registry.Upsert(store.Interest{SessionID: "ses_scan", MachineID: "machine-1"}, []string{"notifications.github.sjawhar.legion.pr.6058.>"}); err != nil {
+				t.Fatal(err)
+			}
+			renames, err := ghrename.Parse("sjawhar/legion=" + current)
+			if err != nil {
+				t.Fatal(err)
+			}
+			subs := &mergeStateSubscribers{renames: renames}
+			subs.set(registry)
+			if err := mergestate.Open(t.Context(), client, 1); err != nil {
+				t.Fatal(err)
+			}
+			bucket := &mergestate.Bound{Client: client}
+			start := time.Unix(100, 0)
+			now := start
+			listener := &mergestate.Listener{Bucket: bucket, Subscribers: subs, Publisher: client, Now: func() time.Time { return now }}
+			consumer, err := client.JS().PullSubscribe(contracts.LegacyAgentSubject("ses_scan"), "scan-merge", nats.DeliverNew(), nats.ManualAck())
+			if err != nil {
+				t.Fatal(err)
+			}
+			owner, repo, _ := strings.Cut(current, "/")
+			canonical := mergestate.PullRequest{Owner: owner, Repo: repo, Number: "6058"}
+			gh := &caseMergeGitHub{}
+			reader := &mergestate.Reader{Bucket: func() (mergestate.Bucket, error) { return bucket, nil }, GitHub: gh, Now: listener.Now, NewResolver: func() mergestate.RepositoryResolver {
+				return func(context.Context, mergestate.PullRequest) ([]mergestate.PullRequest, error) {
+					return []mergestate.PullRequest{canonical}, nil
+				}
+			}}
+			if err := listener.Scan(); err != nil {
+				t.Fatal(err)
+			}
+			reader.Pass(t.Context())
+			reader.Pass(t.Context())
+			if gh.calls != 1 {
+				t.Fatalf("UNKNOWN: the first read did not happen: %d GitHub reads", gh.calls)
+			}
+			now = start.Add(30 * time.Second)
+			if err := listener.Scan(); err != nil {
+				t.Fatal(err)
+			}
+			now = start.Add(mergestate.ConfirmWait)
+			reader.Pass(t.Context())
+			if err := listener.PublishPending(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if err := listener.Scan(); err != nil {
+				t.Fatal(err)
+			}
+			if messages, err := consumer.Fetch(1, nats.MaxWait(time.Second)); err != nil || len(messages) == 0 {
+				t.Fatalf("the former-name subscriber received no notice after a scan between the reads: %d GitHub reads, %v", gh.calls, err)
+			}
+		})
+	}
+}
+
+type caseMergeGitHub struct{ calls int }
+
+func (g *caseMergeGitHub) MergeStates(_ context.Context, owner, repo string, numbers []string) (map[string]mergestate.Answer, error) {
+	g.calls++
+	out := map[string]mergestate.Answer{}
+	for _, n := range numbers {
+		out[n] = mergestate.Answer{PullRequest: mergestate.PullRequest{Owner: owner, Repo: repo, Number: n}, State: "OPEN", Head: "head", Base: "main", Mergeable: mergestate.Conflicting}
+	}
+	return out, nil
 }

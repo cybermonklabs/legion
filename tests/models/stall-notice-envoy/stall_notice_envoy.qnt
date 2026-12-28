@@ -49,6 +49,11 @@ module stall_notice_envoy {
   const MAX_SUBSCRIBE: int
   /// Listener crashes between a publish and the clear of the record's pending event.
   const MAX_CRASH: int
+  /// The interest lease in ticks of the 30-second ladder wait (mergestate.InterestLife), and the
+  /// ticks left below which a scan renews it. A trigger, and a scan that has anything else to
+  /// write, renews it whatever is left.
+  const LEASE_TICKS: int
+  const RENEW_TICKS: int
 
 
   pure val OPEN = "open"
@@ -176,7 +181,7 @@ module stall_notice_envoy {
     x.kept and x.interest != 0 and not(x.closed) and not(x.ladder) and (x.owed or (x.first.head >= 0 and x.first.age >= CONFIRM_TICKS))
 
   /// mergestate.Record.Owe: a trigger owes a read, which a read already begun does not answer.
-  pure def owe(x: Record): Record = { ...x, kept: true, owed: true, closed: false, interest: 3 }
+  pure def owe(x: Record): Record = { ...x, kept: true, owed: true, closed: false, interest: LEASE_TICKS }
 
   pure def observeTerminal(x: Record, state: str): Record = if (state == OPEN) { ...x, closeAge: -1, merged: false }
     else { ...x, closeAge: if (x.closeAge < 0) 0 else x.closeAge, merged: x.merged or state == MERGED }
@@ -467,7 +472,7 @@ module stall_notice_envoy {
     net.heads.get(i).length() > 0,
     val owing = env.reads and (subs.get(i) or rec.get(i).kept)
     all {
-      rec' = if (owing) rec.set(i, observeTerminal({ ...owe(rec.get(i)), interest: if (subs.get(i)) 3 else 0 }, gh.get(i).state)) else rec,
+      rec' = if (owing) rec.set(i, observeTerminal({ ...owe(rec.get(i)), interest: if (subs.get(i)) LEASE_TICKS else 0 }, gh.get(i).state)) else rec,
       inflight' = if (owing) inflight.set(i, inflight.get(i).foldl(List(), (l, a) => l.append({ ...a, stale: true }))) else inflight,
       watch' = watchedTrigger(watch, i, subs.get(i), owing and subs.get(i), env.reads and subs.get(i)),
       net' = { ...net, heads: net.heads.set(i, net.heads.get(i).slice(1, net.heads.get(i).length())) },
@@ -482,7 +487,7 @@ module stall_notice_envoy {
     val owing = PRS.filter(i => env.reads and rec.get(i).kept and not(rec.get(i).closed) and subs.get(i))
     val known = PRS.filter(i => env.reads and rec.get(i).kept and not(rec.get(i).closed))
     all {
-      rec' = rec.keys().mapBy(i => if (known.contains(i)) { ...owe(rec.get(i)), interest: if (owing.contains(i)) 3 else 0 } else rec.get(i)),
+      rec' = rec.keys().mapBy(i => if (known.contains(i)) { ...owe(rec.get(i)), interest: if (owing.contains(i)) LEASE_TICKS else 0 } else rec.get(i)),
       inflight' = inflight.keys().mapBy(i =>
         if (known.contains(i)) inflight.get(i).foldl(List(), (l, a) => l.append({ ...a, stale: true })) else inflight.get(i)),
       watch' = PRS.fold(watch, (w, i) =>
@@ -499,10 +504,10 @@ module stall_notice_envoy {
     env.reads,
     subs.get(i),
     not(env.retired.contains(i)),
-    not(rec.get(i).kept) or rec.get(i).interest < 3 or not(rec.get(i).observed.contains(session.get(i))),
+    not(rec.get(i).kept) or rec.get(i).interest < RENEW_TICKS or not(rec.get(i).observed.contains(session.get(i))),
     val fresh = not(rec.get(i).kept) or (not(rec.get(i).observed.contains(session.get(i))) and rec.get(i).standing < 0)
     all {
-      rec' = rec.set(i, { ...(if (fresh) owe(rec.get(i)) else rec.get(i)), interest: 3, observed: rec.get(i).observed.union(Set(session.get(i))) }),
+      rec' = rec.set(i, { ...(if (fresh) owe(rec.get(i)) else rec.get(i)), interest: LEASE_TICKS, observed: rec.get(i).observed.union(Set(session.get(i))) }),
       watch' = watchedTrigger({ ...watch, seen: watch.seen.union(Set("foundByScan")) }, i, subs.get(i), fresh, false),
       inflight' = if (fresh) inflight.set(i, inflight.get(i).foldl(List(), (answers,a) => answers.append({ ...a, stale: true }))) else inflight,
     },
@@ -701,7 +706,7 @@ module stall_notice_envoy {
     val bindings=PRS.mapBy(i => selected.filter(entry => entry._3==i).fold("",(_,entry) => entry._2))
     all {
     env'={...env,namespace:{...n,resolved:true,targets:targets,bindings:bindings}},
-    rec'=PRS.mapBy(i => if (targets.contains(i)) {...owe(rec.get(i)),interest:3,observed:Set(session.get(i))} else rec.get(i)),
+    rec'=PRS.mapBy(i => if (targets.contains(i)) {...owe(rec.get(i)),interest:LEASE_TICKS,observed:Set(session.get(i))} else rec.get(i)),
     gh'=gh,net'=net,inflight'=inflight,subs'=subs,session'=session,live'=live,stream'=stream,inbox'=inbox,watch'=watch,
     },
   }
@@ -753,7 +758,7 @@ module stall_notice_envoy {
     gh' = gh, net' = net, rec' = rec, inflight' = inflight, subs' = subs, session' = session, live' = live, inbox' = inbox, watch' = watch,
   }
 
-  /// The listener scans every 30 seconds; its interest lease lasts 90. A continuously subscribed
+  /// The listener scans every 30 seconds; its interest lease lasts LEASE_TICKS. A continuously subscribed
   /// record must be scanned before the clock can expire that lease. Otherwise weak fairness
   /// permits scans exactly after every expiry and starves the intermittently enabled reader.
   val scanBeforeLeaseExpiry = PRS.forall(i => not(subs.get(i) and rec.get(i).interest == 1))

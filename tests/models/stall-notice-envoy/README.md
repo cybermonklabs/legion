@@ -25,7 +25,7 @@ bounds that [Fairness](#fairness) and the premise table below state.
 | No read without a subscriber | nobody | none | a trigger of a pull request with no live subscriber owes no GitHub read | never | every session of a pull request nobody follows | `owedOnlySubscribed` |
 | Crash recovered within the duplicate window | each subscribed session | the republished envelope, deduplicated by the stream | a listener that crashes between publishing and recording recovers within the stream's 72-hour duplicate window | once | nobody twice; past the window a duplicate can reach the session | `onceForEachHead` |
 | Read within retention | each subscribed session | its stored envelope | the session reads it within the stream's 72-hour retention | once | a session whose unread copy expired | `toldWithoutRetention` |
-| Interest renewed within the lease | each subscribed session | none: the scan renews the read's interest | every 30 seconds, within the 90-second lease | not an event | none | `subscriberLeaseLive`, `toldWithoutScanDeadline` |
+| Interest renewed within the lease | each subscribed session | none: the scan renews the read's interest | a scan every 30 seconds renews the 10-minute lease once less than 5 minutes are left | not an event | none | `subscriberLeaseLive`, `toldWithoutScanDeadline` |
 | The right repository | sessions of each canonical repository a topic names | an envelope naming the canonical repository | after discovery reads the installation's repositories fresh | once for each canonical repository and head | sessions of a repository the topic only resembles | `canonicalRepositoryIdentity`, `canonicalDiscoveryAgreesWithTheModel` |
 | One reader for each record | nobody | none | each record's claim is taken with a fresh clock, so no second reader starts while one holds it | not an event | none | `freshChunkClaims`, `claimClockAgreesWithTheModel` |
 | Envoy's code follows the model | the sessions the model tells | the envelopes production code publishes to real consumers | at each step of each replayed trace | as the model says | as the model says | `envoyAgreesWithTheModel` |
@@ -46,7 +46,7 @@ The six fairness premises are weak fairness of the actions they name.
 | `fairTicks` | `tick`: time passes | `toldWithoutTicks` |
 | `fairPublish` | `publish` | `toldWithoutPublish` |
 | `fairSessions` | `online`, `deliver`: a session reconnects and reads | `toldWithoutSessions` |
-| `scanWithinLease` | the scan renews a live subscription within its 90-second lease | `toldWithoutScanDeadline` |
+| `scanWithinLease` | the scan renews a live subscription within its lease (10 minutes in the code) | `toldWithoutScanDeadline` |
 | `consumedBeforeExpiry` | the session reads within the 72-hour retention | `toldWithoutRetention` |
 
 Both forms also assume `healthy`: Envoy carries the change, and no delivery is lost, expired or
@@ -72,8 +72,19 @@ phase's owner. Neither model's notice credits the other's.
 - Listener start-up readiness: outside the bounded model; the readiness Go tests hold accepted
   triggers before readiness to retained read obligations (see "Model and replay").
 - Time moves in ticks of 30 seconds, the reader's retry wait: the minute between two confirming
-  reads is two ticks and the 90-second lease three; the claim-clock projection alone uses ticks of
-  ten seconds. Spacing within a tick is not modeled.
+  reads is two ticks; the claim-clock projection alone uses ticks of ten seconds. Spacing within a
+  tick is not modeled.
+- The interest lease is two constants: `LEASE_TICKS`, its length, and `RENEW_TICKS`, the ticks
+  left below which a scan renews it. A trigger, and a scan that writes the record for another
+  reason (a new session, a fresh record), renew it whatever is left. The checks and the Quint
+  tests keep an abstract lease of three ticks that every scan renews (3 and 3), so their state
+  space stays small; they do not exercise a scan that skips a renewal. The modules the Go replay
+  runs (`stall_notice_envoy_conformance`, the four scripted replays, the claim-clock replay and
+  `namespace_replay.qnt`) take the code's lease: `mergestate.InterestLife`, 10 minutes, is 20
+  ticks, renewed once fewer than 10 are left (5 minutes). Go's `Record.Due` is compared with the
+  model's at every replayed step, so the replay checks the code's lease length. It does not check
+  bucket writes: a scan that skips its write leaves the model's state as it was, and the Go tests
+  that count bucket writes (`interest_review_test.go`) check that the scan skips it.
 - Batching of five pull requests to a query is a scheduler detail the claim-clock projection and
   its replay check, not the delivery scenarios.
 - Repository moves keep the model's pull-request identity; the move regressions check that
@@ -206,8 +217,9 @@ only the consumption premise: S1 receives H, S2's copy is published but unread, 
 S2's copy without another publication. Receipt history still records S1, not S2.
 
 `told` also assumes that the listener refreshes a continuously subscribed record **before its
-90-second interest lease expires**. `internal/mergestate/listener.go:ScanInterval` is 30 seconds;
-`scanOne` sets `InterestUntil` to `now.Add(3 * ScanInterval)`. The model's `scanWithinLease`
+interest lease expires**. `internal/mergestate/listener.go:ScanInterval` is 30 seconds;
+`scanOne` sets `InterestUntil` to `now.Add(InterestLife)`, 10 minutes, when less than half of
+it is left or when it writes the record for another reason. The model's `scanWithinLease`
 premise states this bound. Bounded-scan scenarios prevent a clock tick from expiring the lease;
 `subscriberLeaseLive` checks that the bound is obeyed. Other scenarios allow expiry with a
 continuous subscriber: `toldWithoutScanDeadline` drops only this premise and must fail, while
@@ -224,7 +236,7 @@ counterexample. The model adds no periodic GitHub polling to repair a lost base 
 | --- | --- | --- |
 | Publisher recovers inside the duplicate window | Stream `Duplicates`, 72 hours | `onceForEachHead`; late recovery can repeat an actual receipt |
 | A subscribed session consumes before transport expiry | Stream `MaxAge`, 72 hours; the closed-retirement macro exceeds this at 60 days | `toldWithoutRetention`; S1's receipt cannot cover S2's expired unread copy |
-| Listener renews live interest before expiry | 30-second scan, 90-second lease | `toldWithoutScanDeadline` |
+| Listener renews live interest before expiry | 30-second scan, 10-minute lease renewed below 5 minutes | `toldWithoutScanDeadline` |
 
 ## Read lifecycle
 
@@ -234,7 +246,8 @@ counterexample. The model adds no periodic GitHub polling to repair a lost base 
   or discharge a reopened pull request's read.
 - `UNKNOWN` and failed requests retry on a 30-second ladder while interest remains. There is
   no finite give-up counter that abandons a subscribed pull request.
-- Head and base triggers and subscription scans renew a 90-second interest lease. Retries stop
+- Head and base triggers renew a 10-minute interest lease; a subscription scan renews it once
+  less than 5 minutes are left, or when it writes the record for another reason. Retries stop
   after the lease expires, including a session that leaves before the first scan.
 - A fresh session and a listener's first scan refresh an existing clean record. Confirmation
   of a returning conflict restores `Standing` even when that head's original session was told.
@@ -442,7 +455,7 @@ repository names. The exhaustive controls remove delivery and fairness assumptio
 | Returning conflict on a told head | `recurringConflictStandsTest` | `TestReviewRecurrentConflictRestoresStanding` |
 | Lossy repository subject and disconnected property | `canonicalRepositoryIdentity`, `dottedTargetIsActuallyReadTest`, `ambiguousTargetsAreBothReadPublishedAndReceivedTest`, `wrongOperationalLookupIsObservedTest`; the fault changes operational discovery bindings | `TestMergeStateCanonicalDiscoveryAgreesWithTheModel`, `TestReviewCanonicalAndTopicRepositoryHaveSeparateIdentity`, `TestReviewDistinctCanonicalRepositoriesDoNotOverwrite`, plus canonical discovery-generation regressions |
 | New session after completed discovery | `laterSessionRefreshesCatalogTest` | `TestReviewLaterSessionRefreshesCanonicalDiscovery`; the real-consumer namespace regression also checks one discovery per session without extra merge-state reads |
-| Expiry, a return to an old SHA, and closed compaction | `normalStreamExpiryKeepsSentIdentityTest`, `returningShaKeepsSentIdentityTest`, `closedCompactionKeepsReopenIdentityTest`, `closedRetirementKeepsReceiptObserverTest`, `closedIdentityLossCannotHideDuplicateReceiptTest` | `TestReviewMergeIdentityRetentionAndScanRefresh`, `TestReviewReturningSHAKeepsDeliveryHistory`, `TestReviewClosedRetirementKeepsHeadSessionIdentityAcrossRestart`, `TestReviewRetirementCompactsClosedStateWithoutDeletingAnObservedReopen`, `TestReplayTransportExpiryDoesNotHideDuplicateReceipt` |
+| Expiry, a return to an old SHA, and closed compaction | `normalStreamExpiryKeepsSentIdentityTest`, `returningShaKeepsSentIdentityTest`, `closedCompactionKeepsReopenIdentityTest`, `closedRetirementKeepsReceiptObserverTest`, `closedIdentityLossCannotHideDuplicateReceiptTest` | `TestReviewMergeIdentityRetentionAndQuietScan`, `TestReviewReturningSHAKeepsDeliveryHistory`, `TestReviewClosedRetirementKeepsHeadSessionIdentityAcrossRestart`, `TestReviewRetirementCompactsClosedStateWithoutDeletingAnObservedReopen`, `TestReplayTransportExpiryDoesNotHideDuplicateReceipt` |
 | S1's receipt cannot tell S2 | `told`, `toldWithoutLateCopies`, `firstReceiptDoesNotTellSecondSessionTest` | `TestMergeStateAgreesWithTheModel` checks actual per-session consumer receipts; `TestReplayReceivesActualCopyDespiteStaleConsumerCount` and `TestReplayDoesNotInventAMissingCopyFromOtherCopies` check the receipt probe |
 | New subscriber after a clean read | `newSubscriberRefreshesCleanRecordTest` | `TestReviewLaterSubscriberRefreshesCleanRecord` |
 | Known trigger while unsubscribed | `knownTriggersBlockStaleCopies`, `inactiveHeadPushCannotHideANewHeadFromNextSessionTest`, `inactiveBasePushCannotCopyAClearedConflictTest`, `inactiveObservedReopenCancelsRetirementTest` | `TestReviewUnsubscribedPushRefreshesStandingBeforeNextSession`, `TestReviewUnsubscribedObservedReopenCancelsRetirement`; no GitHub call is permitted before renewed interest |

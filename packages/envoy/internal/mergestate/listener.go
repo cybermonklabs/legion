@@ -46,6 +46,7 @@ type Listener struct {
 const (
 	PublishInterval = 5 * time.Second
 	ScanInterval    = 30 * time.Second
+	InterestLife    = 10 * time.Minute
 )
 
 var headActions = map[string]bool{"opened": true, "reopened": true, "synchronize": true, "ready_for_review": true}
@@ -104,11 +105,7 @@ func (l *Listener) headPushed(p PullRequest, base string) error {
 	now := l.now()
 	_, _, err := update(l.Bucket, p, interested, func(r *Record) error {
 		r.Owe(base)
-		until := now
-		if interested {
-			until = until.Add(3 * ScanInterval)
-		}
-		r.InterestUntil = ms(until)
+		r.InterestUntil = interestUntil(interested, now)
 		r.PullRequest = p
 		r.ClosedAt, r.Merged = 0, false
 		return nil
@@ -126,11 +123,7 @@ func (l *Listener) closePushed(p PullRequest, base string, merged bool) error {
 		if r.ClosedAt == 0 {
 			r.ClosedAt = ms(now)
 		}
-		until := now
-		if interested {
-			until = until.Add(3 * ScanInterval)
-		}
-		r.InterestUntil = ms(until)
+		r.InterestUntil = interestUntil(interested, now)
 		return nil
 	})
 	return err
@@ -150,11 +143,7 @@ func (l *Listener) basePushed(ctx context.Context, owner, repo, branch string) e
 		now := l.now()
 		if _, _, err := update(l.Bucket, r.PullRequest, false, func(r *Record) error {
 			r.Owe("")
-			until := now
-			if interested {
-				until = until.Add(3 * ScanInterval)
-			}
-			r.InterestUntil = ms(until)
+			r.InterestUntil = interestUntil(interested, now)
 			return nil
 		}); err != nil {
 			errs = append(errs, err)
@@ -176,7 +165,7 @@ func (l *Listener) RefreshSubscribed(ctx context.Context) error {
 		now := l.now()
 		_, _, err := update(l.Bucket, r.PullRequest, false, func(current *Record) error {
 			current.Owe("")
-			current.InterestUntil = ms(now.Add(3 * ScanInterval))
+			current.InterestUntil = interestUntil(true, now)
 			return nil
 		})
 		if err != nil {
@@ -318,15 +307,22 @@ func (l *Listener) scanOne(p PullRequest) error {
 	}
 	now := l.now()
 	_, _, err := update(l.Bucket, p, true, func(r *Record) error {
-		fresh := !l.scanned[p]
+		joined := false
 		for _, session := range sessions {
 			if !slices.Contains(r.Observed, session) {
-				fresh = true
+				joined = true
 				r.Observed = append(r.Observed, session)
 			}
 		}
-		r.InterestUntil = ms(now.Add(3 * ScanInterval))
-		if r.OwedSeq == 0 || (fresh && r.Standing == nil) {
+		fresh := joined || !l.scanned[p]
+		owes := r.OwedSeq == 0 || (fresh && r.Standing == nil)
+		left := r.InterestUntil - ms(now)
+		renews := left < (InterestLife/2).Milliseconds() || left > InterestLife.Milliseconds()
+		if !joined && !owes && !renews {
+			return ErrUnchanged
+		}
+		r.InterestUntil = interestUntil(true, now)
+		if owes {
 			r.Owe("")
 			r.Resolved = false
 			if p.TopicOnly {
@@ -444,6 +440,13 @@ func (l *Listener) now() time.Time {
 		return l.Now()
 	}
 	return time.Now()
+}
+
+func interestUntil(interested bool, now time.Time) int64 {
+	if !interested {
+		return ms(now)
+	}
+	return ms(now.Add(InterestLife))
 }
 
 func Topic(p PullRequest) string {

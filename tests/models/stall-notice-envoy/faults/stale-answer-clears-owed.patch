@@ -1,7 +1,7 @@
 diff --git a/tests/models/stall-notice-envoy/stall_notice_envoy.qnt b/tests/models/stall-notice-envoy/stall_notice_envoy.qnt
 --- a/tests/models/stall-notice-envoy/stall_notice_envoy.qnt
 +++ b/tests/models/stall-notice-envoy/stall_notice_envoy.qnt
-@@ -185,7 +185,7 @@
+@@ -190,7 +190,7 @@
    pure def apply(x0: Record, a: Answer): Record = {
      val owed = x0.owed and a.stale
      val x = observeTerminal(if (a.state != OPEN or a.mergeable == MERGEABLE or a.head != x0.standing) { ...x0, standing: -1 } else x0, a.state)

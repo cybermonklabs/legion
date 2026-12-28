@@ -26619,7 +26619,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/mergestate:mergestate_test	go	["TestReviewLaterChunksHaveFreshClaims"]	300	-
 //packages/envoy/internal/mergestate:mergestate_test	go	["TestReviewLaterSessionRefreshesCanonicalDiscovery"]	300	-
 //packages/envoy/internal/mergestate:mergestate_test	go	["TestReviewLaterSubscriberRefreshesCleanRecord"]	300	-
-//packages/envoy/internal/mergestate:mergestate_test	go	["TestReviewMergeIdentityRetentionAndScanRefresh"]	300	-
+//packages/envoy/internal/mergestate:mergestate_test	go	["TestReviewMergeIdentityRetentionAndQuietScan"]	300	["//packages/envoy/internal/mergestate:mergestate_test","go",["TestReviewMergeIdentityRetentionAndScanRefresh"]]
 //packages/envoy/internal/mergestate:mergestate_test	go	["TestReviewMergedIdentityIsDeletedAndNotRescannedWhileSubscribed"]	300	-
 //packages/envoy/internal/mergestate:mergestate_test	go	["TestReviewNewGenerationDuringTopicResolution"]	300	-
 //packages/envoy/internal/mergestate:mergestate_test	go	["TestReviewObservedReopenWinsAgainstClosedCompaction"]	300	-

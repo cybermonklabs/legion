@@ -22,8 +22,10 @@ The listener's half is `internal/mergestate`, and `tests/models/stall-notice-env
   It reads up to five pull requests of one repository in one GraphQL query (`mergestate.QueryChunk`), as that repository's installation, each query within a 25-second deadline inside its 30-second claims.
   Only canonical positive GraphQL `Int` numbers, 1 through 2,147,483,647, join a query (`mergestate.CheckNumbers`), so a record with another number cannot fail a valid pull request's query.
 
-- A failed read or an `UNKNOWN` answer is read again 30 seconds later (`mergestate.LadderWait`), with no limit on the number of tries, for as long as the listener's scans renew the record's 90-second interest lease.
-  Once the lease lapses, the retries stop.
+- A failed read or an `UNKNOWN` answer is read again 30 seconds later (`mergestate.LadderWait`), with no limit on the number of tries, for as long as the record's interest lease lives.
+  A push to the pull request's head or base, and the listener's start, give the lease 10 minutes (`mergestate.InterestLife`) while a session subscribes.
+  The listener's 30-second scan renews it only once less than 5 minutes are left, or when it writes the record for another reason, so a quiet subscribed record is written about once every 5.5 minutes, not every 30 seconds.
+  Once the last subscriber leaves, the lease lapses at most 10 minutes after the record's last write, and the retries stop; a topic record is then retired.
   Two `CONFLICTING` reads of one head and base a minute apart (`mergestate.ConfirmWait`) decide its notice, and an answer read for an older trigger cannot discharge a newer one.
 
 - A subscription topic does not name a repository exactly: `site.io` and `site_io` are both `site_io` in a NATS subject.
@@ -39,7 +41,7 @@ The listener's half is `internal/mergestate`, and `tests/models/stall-notice-env
   The reader's App client counts its calls on the process's one counter for the rate reading, under the caller kind `other`.
   The model's README gives the query budget for a number of subscribed pull requests and base pushes.
 
-- One notice for each head and session assumes that the listener recovers from a crash between a publication and its record within the notification stream's 72-hour duplicate window, that a subscribed session reads its notice within the stream's 72-hour retention, and that the listener renews a live subscription's interest within its 90-second lease.
+- One notice for each head and session assumes that the listener recovers from a crash between a publication and its record within the notification stream's 72-hour duplicate window, that a subscribed session reads its notice within the stream's 72-hour retention, and that the listener renews a live subscription's interest within its 10-minute lease.
   The model's README names the control that drops each of these assumptions and must fail.
 
 - Deploy in this order, all from `main`.

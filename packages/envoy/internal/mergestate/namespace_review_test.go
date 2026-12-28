@@ -218,7 +218,7 @@ func TestReviewTopicRequestRetiredDuringResolutionMakesNoUnsubscribedRead(t *tes
 	reader := &Reader{Bucket: func() (Bucket, error) { return bucket, nil }, GitHub: github, Now: listener.Now,
 		NewResolver: resolverForPass(func(context.Context, PullRequest) ([]PullRequest, error) {
 			listener.Subscribers = staticSubscribers{}
-			now = now.Add(3*ScanInterval + time.Second)
+			now = now.Add(10*time.Minute + time.Second)
 			if err := listener.Scan(); err != nil {
 				t.Fatal(err)
 			}
@@ -327,7 +327,7 @@ func TestReviewAmbiguousTopicDiscoveryTellsEveryRepository(t *testing.T) {
 				}
 			}
 			w.listener.Subscribers = staticSubscribers{}
-			w.clock = w.clock.Add(3*ScanInterval + time.Second)
+			w.clock = w.clock.Add(10*time.Minute + time.Second)
 			if err := w.listener.Scan(); err != nil {
 				t.Fatal(err)
 			}

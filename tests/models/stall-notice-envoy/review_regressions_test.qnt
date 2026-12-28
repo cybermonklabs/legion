@@ -2,7 +2,7 @@ module review_regressions_test {
   import stall_notice_envoy(
     PRS = Set("A"), READS = Set(true), MAX_HEAD = 2, MAX_BASE = 3,
     MAX_LOST = 1, MAX_REPEAT = 1, MAX_CLOSE = 1, MAX_OFFLINE = 1,
-    MAX_LEAVE = 1, MAX_SUBSCRIBE = 1, MAX_CRASH = 1,
+    MAX_LEAVE = 1, MAX_SUBSCRIBE = 1, MAX_CRASH = 1, LEASE_TICKS = 3, RENEW_TICKS = 3,
   ).* from "./stall_notice_envoy"
 
   action start = initWith(Map("A" -> true), Map("A" -> true), Map("A" -> true), true)

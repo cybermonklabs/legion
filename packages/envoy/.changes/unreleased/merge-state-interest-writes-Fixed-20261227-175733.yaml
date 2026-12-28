@@ -1,0 +1,5 @@
+kind: Fixed
+body: |-
+  The webhook listener no longer writes every subscribed merge-state record on each 30-second scan. A record's interest lease now lasts 10 minutes (`mergestate.InterestLife`). A scan renews it only once less than 5 minutes are left; a write the scan makes for another reason (a new session, a record with no read owed yet, the listener's first scan of a record with no standing conflict) gives it the full 10 minutes too. A quiet subscribed record is written about once every 5.5 minutes instead of every 30 seconds; on the production hub these writes were about 112 a second to `envoy_merge_state`, about half of all the hub's writes. A head push, a base push and the listener's start give the lease 10 minutes where they gave 90 seconds. Once the last session leaves, a record's reads stop at most 10 minutes after its last write, and a topic record is retired then.
+custom:
+  Issue: INFRA-3663
