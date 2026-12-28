@@ -3250,6 +3250,11 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 	// Each runs on its own copy of the fixture's database, with its own server, beside the others;
 	// one after another, they were most of the case's time. Every subtest after the first ran after
 	// the first's writes, so each reads a copy of the database those writes left (afterFirst).
+	// One after another, the change at each subtest's cursor was the last change of the subtest
+	// before it; on afterFirst it is flat[17]'s, which most subtests change again. Where those
+	// differ, the subtest first changes the issue the subtest before it changed last ("then at the
+	// cursor" below), so a read that also answers or examines the change at the cursor fails it as
+	// it did one after another.
 	source := database.Pool.Config().ConnString()
 	sourceHorizon := fixture.maxEventID()
 	testwait.Returns(t, "every connection of the changed_after fixture's database to come back, so its pool closes before its copies", database.Pool.Close)
@@ -3472,6 +3477,7 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 	runBeside("the outsider's reads examine no change of the private project", func(t *testing.T) {
 		c := ownCopy(t, afterFirst)
 		fixture, rig := c.fixture, c.rig
+		fixture.change(fixture.flat[1499]) // then at the cursor: the sparse status=retro read's last change
 		cursor := fixture.maxEventID()
 		public := slices.Clone(fixture.flat[:4])
 		ids := fixture.change(public[:3]...)
@@ -3546,6 +3552,7 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 	runBeside("ancestor= of 1,500 changed descendants", func(t *testing.T) {
 		c := ownCopy(t, afterFirst)
 		database, fixture := c.database, c.fixture
+		fixture.change(fixture.flat[3]) // then at the cursor: the outsider's reads' last change
 		cursor := fixture.maxEventID()
 		reversed := slices.Clone(fixture.descendants)
 		slices.Reverse(reversed)
@@ -3588,6 +3595,7 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 	runBeside("priority=1 and advances= inherited by 1 of 1,500 changed issues", func(t *testing.T) {
 		c := ownCopy(t, afterFirst)
 		database, fixture := c.database, c.fixture
+		fixture.change(fixture.descendants[0]) // then at the cursor: ancestor='s last change
 		for _, row := range []struct{ name, query, match string }{
 			{"priority=1", "priority=1", fixture.priorityChild},
 			{"advances=" + fixture.advancesPriority, "advances=" + fixture.advancesPriority, fixture.advancesChild},
@@ -3639,6 +3647,8 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 	runBeside("key= of one issue behind 1,500 other changes", func(t *testing.T) {
 		c := ownCopy(t, afterFirst)
 		database, fixture := c.database, c.fixture
+		// then at the cursor: priority=1 and advances= each changed its child, and then flat[1498] last
+		fixture.change(fixture.priorityChild, fixture.advancesChild, fixture.flat[1498])
 		cursor := fixture.maxEventID()
 		fixture.change(fixture.flat...)
 		fixture.change(fixture.priorityChild)
@@ -3676,6 +3686,7 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 	runBeside("ref= alone behind 1,500 unrelated changes", func(t *testing.T) {
 		c := ownCopy(t, afterFirst)
 		fixture := c.fixture
+		fixture.change(fixture.priorityChild) // then at the cursor: key= of one issue's last change
 		cursor := fixture.maxEventID()
 		fixture.change(fixture.flat...)
 		fixture.change(fixture.referenced)
@@ -3698,10 +3709,7 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 	runBeside("a dense page of 1,000 readable changes reads at most 51 index entries", func(t *testing.T) {
 		c := ownCopy(t, afterFirst)
 		fixture := c.fixture
-		// The change at the cursor is the ref= issue's (referenced), which the writes below do not
-		// repeat. A read that also answered the change at the cursor answers that issue first and fails,
-		// as it did when this subtest ran after "ref= alone behind 1,500 unrelated changes".
-		fixture.change(fixture.referenced)
+		fixture.change(fixture.referenced) // then at the cursor: ref= alone's last change
 		cursor := fixture.maxEventID()
 		ids := fixture.change(fixture.flat[:changedAfterBound]...)
 		for _, row := range []struct{ target, index string }{
@@ -3722,6 +3730,7 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 	runBeside("key= of a parent of 99 changed children", func(t *testing.T) {
 		c := ownCopy(t, afterFirst)
 		database, fixture := c.database, c.fixture
+		fixture.change(fixture.flat[changedAfterBound-1]) // then at the cursor: the dense page's last change
 		cursor := fixture.maxEventID()
 		fixture.change(fixture.children99...)
 		fixture.change(fixture.parentOf99)
@@ -3785,10 +3794,7 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 	runBeside("route_status=live whose one match comes after the first 1,000 changes", func(t *testing.T) {
 		c := ownCopy(t, afterFirst)
 		fixture := c.fixture
-		// The change at the cursor is P05-1's (parentOf99), which the writes below do not repeat. A read
-		// that also examined the change at the cursor counts it among its 1,000 and answers a
-		// changed_through one change short, as it did when this subtest ran after "key= of a parent of 99".
-		fixture.change(fixture.parentOf99)
+		fixture.change(fixture.parentOf99) // then at the cursor: key= of a parent of 99's last change
 		cursor := fixture.maxEventID()
 		ids := fixture.change(fixture.flat[:changedAfterBound]...)
 		fixture.change(fixture.live)
@@ -3813,6 +3819,7 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 	runBeside("the offset and the cursor's refusals", func(t *testing.T) {
 		c := ownCopy(t, afterFirst)
 		fixture, rig := c.fixture, c.rig
+		fixture.change(fixture.live) // then at the cursor: route_status=live's last change
 		cursor := fixture.maxEventID()
 		fixture.change(fixture.flat[:20]...)
 		plain := read(t, owner, fromCursor("/api/v2/issues?limit=10", cursor))
