@@ -1,0 +1,14 @@
+# nats-verify-reader-alias-unchecked: reader-account takes a reader import that carries a mapping, so a reader's read can reach its store under another name.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/reader-import-mapped
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -382,8 +382,6 @@
+ 		exporters := map[string]string{}
+ 		for _, i := range a.ServiceImports {
+ 			switch {
+-			case i.Alias != "":
+-				j.refuse(RuleReaderAccount, name, i.Subject, "a reader imports it under %s: no reader import carries a mapping", i.Alias)
+ 			case slices.Contains(stepDowns, i.Subject) && name != notificationsReader:
+ 				j.refuse(RuleReaderAccount, name, i.Subject, "a step-down pattern in a reader other than %s", notificationsReader)
+ 			case !slices.Contains(reads, i.Subject) && !slices.Contains(stepDowns, i.Subject):

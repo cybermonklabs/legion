@@ -1,12 +1,14 @@
 package bus
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/natsversion"
 )
 
 const (
@@ -43,6 +45,10 @@ func openRoleLane(urls []string, queue string, handler nats.MsgHandler, options 
 	client, err := Connect(urls, append([]ConnectOption{WithName("envoy-role-lane")}, options...)...)
 	if err != nil {
 		return nil, fmt.Errorf("connect: %w", err)
+	}
+	if err := natsversion.ConnectedListenerRefusal(context.Background(), client.Connection()); err != nil {
+		client.Close()
+		return nil, err
 	}
 	subject := contracts.RoleTopicPrefix + ">"
 	before := client.Conn.LastError()
