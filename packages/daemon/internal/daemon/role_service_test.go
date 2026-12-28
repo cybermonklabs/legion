@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -907,6 +908,37 @@ func TestTheStartFindsAWrongSetupAndNoMessageIsLost(t *testing.T) {
 			}
 		})
 	}
+	t.Run("the whole daemon, first with no row and then with its row", func(t *testing.T) {
+		t.Parallel()
+		rig := newCheckWakeRig(t)
+		listener := newListenerStandIn(t, http.StatusOK, `{"holder":""}`)
+		service := rolestandin.On(t, rig.cfg.NatsURLs[0], rig.cfg.Project, serviceStored)
+		rig.cfg.RoleService, rig.cfg.EnvoyURL = true, listener.url
+		enqueueOutbox(t, rig.pool, rig.records, mustOutboxRow(t, rig.root, record.RoleMessage{Role: string(rig.implementer), Body: "words for the implementer"}, time.Now()))
+
+		var own native.CanonicalScope
+		service.Trusts(func(row native.CanonicalScope) *native.CanonicalScope { own = row; return nil })
+		started := make(chan error, 1)
+		go func() {
+			started <- run(t.Context(), rig.cfg, quietLogger(), bootEnviron(rig.cfg, overrides{listen: heldListen, runtime: fakeRuntime(rig.rt, rig.built).runtime,
+				clock: stillClock{}, workflowTokens: &workflowTokenRecorder{}, githubAPI: rig.github.url, owedRest: testOwedPassRest}))
+		}()
+		if err := testwait.Receive(t, "the daemon without a row to end", started); err == nil || !strings.Contains(err.Error(), "ENVOY_ROLE_TRUSTED_SCOPES") {
+			t.Fatalf("the daemon without a row ended with %v, want an error that names ENVOY_ROLE_TRUSTED_SCOPES", err)
+		}
+
+		service.Trusts(func(native.CanonicalScope) *native.CanonicalScope { return &own })
+		rebindHeldPorts(t, &rig.cfg)
+		rig.boot(t)
+		testwait.Eventually(t, "the daemon's message to reach the role service", func() bool { return len(service.Sends()) != 0 })
+		if sent := service.Sends()[0]; sent.Topic != notify.RoleTopicPrefix+string(rig.implementer) {
+			t.Fatalf("the role service got a send to %s, want the implementer's", sent.Topic)
+		}
+		published, asked := listener.topics()
+		if strayed := slices.ContainsFunc(published, func(topic string) bool { return strings.HasPrefix(topic, notify.RoleTopicPrefix) }); strayed || len(asked) != 0 {
+			t.Fatalf("the listener got the publishes %v and the questions %v, want no role's", published, asked)
+		}
+	})
 	for name, silence := range map[string]func(s *rolestandin.Service, on bool){
 		"no right at the auth service":      func(s *rolestandin.Service, on bool) { s.LetDaemonCall(!on) },
 		"no service that answers questions": func(s *rolestandin.Service, on bool) { s.Mute(on) },

@@ -10,6 +10,7 @@ go_library(
         "moveback_sender.go",
         "role_lane_exception.go",
         "stored_header_block.go",
+        "summary.go",
     ],
     importpath = "github.com/sjawhar/envoy/listenerwire",
     visibility = ["//visibility:public"],

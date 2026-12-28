@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 )
 
@@ -79,16 +80,20 @@ type example struct {
 }
 
 var examples = sync.OnceValue(func() []example {
-	_, file, _, _ := runtime.Caller(0)
-	raw, err := os.ReadFile(filepath.Join(filepath.Dir(file), "../../../../contracts/fixtures/envoy-native/role-service.json"))
+	shared := testcheckout.Runfile("packages/contracts/fixtures/envoy-native/role-service.json")
+	if !filepath.IsAbs(shared) {
+		_, file, _, _ := runtime.Caller(0)
+		shared = filepath.Join(filepath.Dir(file), "../../../../..", shared)
+	}
+	raw, err := os.ReadFile(shared)
 	if err != nil {
 		panic(err)
 	}
-	var shared struct{ Accepted []example }
-	if err := json.Unmarshal(raw, &shared); err != nil {
+	var contract struct{ Accepted []example }
+	if err := json.Unmarshal(raw, &contract); err != nil {
 		panic(err)
 	}
-	return shared.Accepted
+	return contract.Accepted
 })
 
 // Send is a send that reached the service.
@@ -130,20 +135,35 @@ func New(t testing.TB, project string, reply Reply) *Service {
 	if !broker.ReadyForConnections(30 * time.Second) {
 		t.Fatal("the stand-in's NATS server took no connection")
 	}
-	connect := func(name string) *nats.Conn {
-		conn, err := nats.Connect(broker.ClientURL(), nats.Name(name), nats.UserInfo(name, name), nats.ReconnectWait(10*time.Millisecond), nats.MaxReconnects(-1),
-			nats.ErrorHandler(func(*nats.Conn, *nats.Subscription, error) {}))
-		if err != nil {
-			t.Fatalf("connect %s to the stand-in's NATS server: %v", name, err)
-		}
-		t.Cleanup(conn.Close)
-		return conn
+	s := serve(t, project, reply, func(name string) *nats.Conn { return connect(t, broker.ClientURL(), name, nats.UserInfo(name, name)) })
+	s.broker, s.options = broker, options
+	return s
+}
+
+// On starts the service on the NATS server at url, for a daemon of project that is connected there itself.
+func On(t testing.TB, url, project string, reply Reply) *Service {
+	t.Helper()
+	return serve(t, project, reply, func(name string) *nats.Conn { return connect(t, url, name) })
+}
+
+func connect(t testing.TB, url, name string, options ...nats.Option) *nats.Conn {
+	t.Helper()
+	conn, err := nats.Connect(url, append(options, nats.Name(name), nats.ReconnectWait(10*time.Millisecond), nats.MaxReconnects(-1),
+		nats.ErrorHandler(func(*nats.Conn, *nats.Subscription, error) {}))...)
+	if err != nil {
+		t.Fatalf("connect %s to the stand-in's NATS server: %v", name, err)
 	}
+	t.Cleanup(conn.Close)
+	return conn
+}
+
+func serve(t testing.TB, project string, reply Reply, connect func(name string) *nats.Conn) *Service {
+	t.Helper()
 	token, err := listenerwire.LegionProjectToken(project)
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &Service{t: t, broker: broker, options: options, project: strings.ToUpper(token), reply: reply, decided: map[string]Reply{}, reached: map[string][]string{},
+	s := &Service{t: t, project: strings.ToUpper(token), reply: reply, decided: map[string]Reply{}, reached: map[string][]string{},
 		leases: map[string]native.RoleLeaseRead{}}
 	s.row = native.CanonicalScope{Scope: native.RoleScopeNamed, Projects: []string{s.project},
 		OnBehalfOf: native.RoleServiceOnBehalfOf(native.RoleCallerDaemon, token)}
@@ -174,8 +194,8 @@ func users(daemonMayCall bool) []*server.User {
 	return []*server.User{{Username: serviceUser, Password: serviceUser}, daemon}
 }
 
-// LetDaemonCall gives the daemon the right to the service's subjects, or takes it away. Without it, NATS drops each
-// call and answers nothing.
+// LetDaemonCall gives the daemon the right to the subjects of a service that New started, or takes it away. Without
+// it, NATS drops each call and answers nothing.
 func (s *Service) LetDaemonCall(may bool) {
 	s.t.Helper()
 	options := s.options.Clone()
