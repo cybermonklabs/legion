@@ -61,7 +61,7 @@ const controlMargin = 5 * time.Second
 // the longest a measured child took from the end of its testwait.Context to its exit. The longest
 // measured were second-generation tmux spawns still tearing down through killLaunched after their
 // contexts ended, during local compilation load with the fixture's /tmp socket fallback: cleanup
-// started 11.377 s after the context ended, and the process exited at most 12.285 s after it, the
+// started 11.377 s after the context ended, and the process exited less than 12.29 s after it, the
 // bound that the starting test's end gives. In a 60 s small target a child's -test.timeout is 48 s,
 // so its waits get 23 s; the longest child body measured in that shape, one test per shard, took
 // 18.03 s. A local run of several controls in one process on a loaded host can take longer. A
