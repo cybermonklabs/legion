@@ -578,6 +578,8 @@ function outsideGate(code: string): string | undefined {
 function evalCall(at: number, code: string, python: boolean) {
   if (!envoyName.test(code)) return null;
   if (!python) return { unparsed: "eval cell that names an Envoy call and is not Python" };
+  if (subscriptionAddress.test(code))
+    return { unparsed: "eval cell that names a subscription address" };
   const outside = outsideGate(code);
   if (outside !== undefined)
     return { unparsed: `eval cell outside the scanner's gate (${outside})` };
@@ -590,9 +592,6 @@ function evalCall(at: number, code: string, python: boolean) {
       !/^envoy_(?:un)?subscribe[ \t]*\(/.test(bare.slice(name.index))
     )
       return { unparsed: "eval call name that no envoy_subscribe or envoy_unsubscribe call takes" };
-  const writes = subscriptionAddress.test(code) ? callArguments(code, bare, "write") : [];
-  if (writes === null || writes.some((w) => subscriptionAddress.test(w)))
-    return { unparsed: "eval writes to a subscription address" };
   const subscribes = callArguments(code, bare, "envoy_subscribe");
   const unsubscribes = callArguments(code, bare, "envoy_unsubscribe");
   if (subscribes === null || unsubscribes === null) return { unparsed: "eval call does not close" };

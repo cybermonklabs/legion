@@ -1164,16 +1164,28 @@ test("an eval comment ends at LF, a cell that holds CR, U+2028 or U+2029 is unpa
   ).toEqual(subscribe);
 });
 
-test("a write with a line end before its ( in an eval cell that names a subscription address is unparsed, also where its path is not literal; a write with a line end before its ( in a cell that names none is no call", () => {
-  for (const text of [
+test("a Python eval cell whose text names a subscription address is unparsed in every form, a write, a write through another name, a read or a string; one that names none is no call", () => {
+  const named = [
     cell("to = 'xd://envoy_unsubscribe'\nawait tool.write\n({'path': to, 'content': {}})"),
-  ])
-    expect([text, callFromRow(call("eval", text))]).toEqual([
-      text,
-      { unparsed: expect.any(String) },
-    ]);
-  for (const text of [cell("await tool.write\n({'path': 'notes.md', 'content': 'x'})")])
-    expect([text, callFromRow(call("eval", text))]).toEqual([text, null]);
+    cell(
+      "w = tool.write\nawait w({'path': 'xd://envoy_subscribe', 'content': {'topics': ['a.b']}})"
+    ),
+    cell(
+      "await getattr(tool, 'write')({'path': 'xd://envoy_subscribe', 'content': {'topics': ['a.b']}})"
+    ),
+    cell("print(await tool.read({'path': 'xd://envoy_subscribe'}))"),
+    cell("print('xd://envoy_unsubscribe')"),
+  ];
+  expect(named.map((text) => [text, callFromRow(call("eval", text))])).toEqual(
+    named.map((text) => [text, { unparsed: expect.any(String) }])
+  );
+  const unnamed = [
+    cell("await tool.write\n({'path': 'notes.md', 'content': 'x'})"),
+    cell("await tool.write({'path': 'xd://envoy_publish', 'content': {'topics': ['a.b']}})"),
+  ];
+  expect(unnamed.map((text) => [text, callFromRow(call("eval", text))])).toEqual(
+    unnamed.map((text) => [text, null])
+  );
 });
 
 test("an eval cell that names an Envoy call is read only when it holds printable ASCII, LF and tab alone and no % or !; any other such cell is unparsed", () => {
@@ -1339,7 +1351,7 @@ test("an eval call name in a string's interpolation to its end, or taken by no n
     ]);
   expect(
     callFromRow(call("eval", cell("print(await tool.read({'path': 'xd://envoy_subscribe'}))")))
-  ).toBeNull();
+  ).toEqual({ unparsed: expect.any(String) });
 });
 
 test("a call cut at 4,000 characters: unparsed where its kept text names the call, read with the cut where it may hold one, no call for an envoy_publish write", () => {
@@ -1579,7 +1591,7 @@ test("an omp eval cell subscribes only through literal topics", () => {
     unparsed: expect.any(String),
   });
   const reading = cell("print(await tool.read({'path':'xd://envoy_subscribe'}))");
-  expect(callFromRow(call("eval", reading))).toBeNull();
+  expect(callFromRow(call("eval", reading))).toEqual({ unparsed: expect.any(String) });
 });
 
 test("an eval cell's topics come only from the topics argument of its envoy_subscribe call", () => {
