@@ -2311,15 +2311,9 @@ Any other failed read ends the script rather than selecting an older release.
 Bare reservation tags therefore never become comparison builds.
 `GITHUB_REPOSITORY` names the repository to read, or `cybermonklabs/legion` when unset.
 `--commit` reads no release.
-`DISPATCH_RELEASE_BASE`, when set, names another commit or ref in place of `origin/main`; `dispatch-build-prepare.sh` sets it to CI's pinned change base or its private main ref.
 `--commit HEAD` builds the current branch the same way.
 Without `--repo` or `--archive`, the script refuses a commit that is not an ancestor of `HEAD`.
-A full build also refuses a commit older than the release `legion-envoy-v30.11.0`, the oldest build either test
-can run as the earlier side: that release carries migration 0117, from which two builds share one
-database, and migration 20261111210103, after which every project it creates must name a default
-assignee (the header of `internal/dispatch/store/migrations/20261111210103_projects_default_assignee_not_null.up.sql`), serves on a socket handed to it, which
-the browser harness holds for it, and knows the one dev sign-in cookie key that run gives both of
-its servers.
+A full build also refuses a commit older than the release `legion-envoy-v51.5.9`, the rollback floor and so the oldest build that either test takes as the earlier side.
 `<dir>` must be absent or empty, or already hold a complete build of the same commit in the requested mode, which the script leaves as it is.
 A full build holds `envoy-dispatch`, `web/` (the web app), `dispatch.js` (the `dispatch` command, run as
 `bun dispatch.js`), `pmdoc/testdata/corpus/`, `pmdoc/schema/blocks.json` and `text/testdata/` from
@@ -2368,45 +2362,11 @@ It applies the same validation and prints the full commit that it would build.
 packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve
 ```
 
-## dispatch-build-prepare.sh and the two-build scenarios
+## The two-build scenarios
 
-`dispatch-build-prepare.sh` prepares earlier Dispatch builds from Git history for the browser
-cross-build test. The Go two-build tests described below use Bazel outputs instead.
-
-```bash
-packages/envoy/scripts/dispatch-build-prepare.sh resolve <build>
-packages/envoy/scripts/dispatch-build-prepare.sh prepare <build> <dir>
-```
-
-`<build>` is `previous` (the commit `TWO_BUILDS_PREVIOUS` names, else the newest public `legion-envoy-v*`
-release in main's history) or `first-rollout` (the commit `dispatch-build-pins.txt` pins; the
-first-rollout tag must still name it). `resolve` prints the full commit with
-`build-dispatch-build.sh --resolve`'s checks.
-`prepare` writes the build into an absent or empty `<dir>`: where `DISPATCH_BUILD_CACHE` names
-restored cache entries (a colon-separated list), it copies the entry whose `COMMIT` is the resolved
-commit and lets `build-dispatch-build.sh` check the copy, building instead where the copy is
-incomplete; with no such entry it builds.
-Each command locks the repository's common directory and reads one snapshot of origin's release-tag
-refs with `git ls-remote --refs`. With `LEGION_BASE_SHA` set, it uses that commit as the release
-base and never fetches main. Otherwise it also reads origin's main and fetches it, if needed, into
-`refs/dispatch-build/main`, then freezes its commit as the release base under the lock. It never
-writes `origin/main` (`--refmap=` prevents Git from updating that tracking ref as a side effect).
-It fetches changed refs and missing history, without files in a partial or shallow checkout (a shallow checkout that is not partial becomes a partial clone of origin), then compares again. It refuses a remote it cannot
-read, an incomplete fetch, or a local-only release tag: it never deletes a local tag or selects a
-release that origin does not advertise.
-
-The lock `dispatch-build-history.lock` is in the repository's common directory (`git rev-parse
---git-common-dir`), shared by its worktrees. Each remote read and fetch is tried up to three times,
-with a 300-second bound per attempt. The fetch prints its exact arguments; common Git failures are
-reported by class (such as a DNS failure or a ref that origin did not provide) without printing
-Git's potentially credential-bearing diagnostic. A whole checkout whose refs match the snapshot
-fetches no objects, but still needs the remote ref read. A shallow checkout is fetched with
-`--unshallow` even when all its refs are present.
-
-`dispatch-build-pins.txt` holds the previous-release, first-rollout, base, keyed-write rollback and
-rank-first commits, and the floor release's (`FLOOR_COMMIT`), which every fetched pin must descend
-from.
-`dispatch-build-prepare.sh` and the `@dispatch_build_pins` repository read the same file.
+`dispatch-build-pins.txt` gives the commit of each release that `MODULE.bazel` declares with a `pin`, and the floor release's (`FLOOR_COMMIT`), which every fetched pin must descend from.
+The `@dispatch_build_pins` repository and `dispatch_release_sources` read it.
+A pin stays in the file while `MODULE.bazel` declares its release, even when no target builds that release: `dispatch_release_sources` fails when a declared pin is missing.
 
 The Go two-build tests read their builds as Bazel outputs. On Linux,
 [`dispatch_release_archives.bzl`](../../../bazel/dispatch_release_archives.bzl) pins a published
@@ -2426,9 +2386,7 @@ tries each download at most three times. A try ends after eight minutes, because
 still without an error, and no try starts after 20 minutes. Each failed try names its step and seconds.
 Bun exits 0 when an optional package fails to download, so a try of the install also fails when an
 installed package lacks an optional one that `bun.lock` gives for the machine.
-The release targets
-include `//packages/envoy/scripts:dispatch_previous_release`, `:dispatch_first_rollout_release`,
-`:dispatch_include_parent_release`, `:dispatch_retry_rollback_release`, `:dispatch_rank_first_release`,
+The release targets include `//packages/envoy/scripts:dispatch_previous_release`,
 `:dispatch_rollback_floor_release` and `:dispatch_base_release`.
 `dispatch_tree_build` lays out this tree's own build the same way, from Bazel outputs of this tree:
 `//packages/envoy/cmd/dispatch:dispatch_current_build`. `dispatch_next_release_build`
@@ -2450,8 +2408,7 @@ When a tagged test target lists tests in `DISPATCH_TWOBUILD_DEDICATED_TESTS`, ea
 runs on its own shard, and the remaining shards exclude those tests.
 
 In `//packages/envoy/cmd/dispatch`, `dispatch_twobuild_previous_test` pairs this tree with
-the pinned previous release and includes the protocol-0 refusal rows against the pinned
-first-rollout build and the step rows against the pinned rollback floor. It,
+the pinned previous release and includes the step rows against the pinned rollback floor. It,
 `dispatch_twobuild_same_test` (this tree beside its own build), `dispatch_previous_schema_test`
 (the pinned previous release alone on this tree's schema) and `dispatch_basebuild_test`
 (`TestNoReadReachesTheDecisionsDocument` beside the pinned base release, which `--base-build` links

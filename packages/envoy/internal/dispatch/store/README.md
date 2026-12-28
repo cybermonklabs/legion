@@ -207,6 +207,7 @@ In CI, `//packages/envoy/cmd/dispatch:dispatch_previous_schema_test` starts the 
 The previous release is the pinned one (`PREVIOUS_RELEASE_COMMIT`), and it can be older than the newest release.
 A removal needs that pin at the release that its waiver names, or at a newer one.
 If the pin is older, move it in the same pull request.
+`bazel/dispatch_release_archives.bzl` then still holds the old release's archive, and Bazel builds the new release from Git until the archive step of [`CONTRIBUTING.md`](../../../../../CONTRIBUTING.md) is done for it.
 For a table that no release ever used, the waiver names a release that has already shipped.
 The author of the removal also runs `dispatch_twobuild_previous_test` [against the newest release](../../../cmd/dispatch/compatibility-testing.md), and names the result on the pull request.
 Neither test uses every table and column, so a pass does not prove that no use is left.
@@ -308,7 +309,6 @@ Its worker sets its transaction and statement bounds with `SET` before its first
 
 A data-only restore with `--disable-triggers` leaves the marking triggers and guards of an ask's kept inbound count (migrations `20261221015400` to `20261221015412`) in mode O, which empties the storage identity (`store.StorageIdentity`): every read counts live until each `alter table ... enable always trigger` statement of those migrations runs again, and the workers (`refs.KeptCounts`) then count every ask.
 After logical replication applies INSERT, UPDATE or DELETE changes to counted tables other than `graph_nodes` and `graph_tuples`, run `insert into public.backlink_pending (kind, key) values ('everything', '')`, because replica apply does not fire their statement-level marking triggers.
-After a rollback past the release that added these triggers, they keep writing marks that no worker takes.
 
 Do not put extracted file text in `artifact_versions.markdown`, which readers treat as a document's content.
 Require `kind = 'file'` when reading `file_text`: an older build can convert a file to a document without removing the extracted row.
@@ -387,20 +387,6 @@ The release that drops it deploys in this order:
    Stop the release on unknown or contradictory state.
 
 3. While the release rolls out, no controller template or rollback target names a build before the reader release.
-
-A rollback to a build that needs the retired graph requires rebuilding it first.
-First replace all retiring processes with a build that neither reads nor retires it, because a starting or retrying retirement worker can drop a rebuilt graph.
-Then drop whatever stands under the graph's name, valid or not, and build it again concurrently: an HNSW walk over a graph that went long without index cleanup can miss rows or return none, and the catalog does not show it.
-Start the earlier reader only after `pg_index` reports the graph valid, ready and live.
-Drop the old graph before rebuilding it because `CREATE INDEX … IF NOT EXISTS` does not repair an INVALID leftover.
-
-```sql
-drop index concurrently if exists public.embeddings_cosine;
-create index concurrently embeddings_cosine on public.embeddings
-  using hnsw (embedding vector_cosine_ops) where embedding is not null;
-```
-
-Run each statement on its own with `PGOPTIONS='-c statement_timeout=0'`, such as one `psql -c` each: the server's role would end the build at `RoleStatementTimeout` and leave an INVALID graph, and psql runs a `-c` string of several statements in one transaction, which a concurrent drop or build refuses.
 
 ### Retire the narrow Inbox indexes
 
