@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -99,6 +100,44 @@ func TestACallWithNoPlaceholderNamesNoInstallation(t *testing.T) {
 	requireCalls(t, registry, "after the placeholder's call", map[string]int{
 		callsLabelled("", routedApp, false): 6, callsLabelled("7001", routedApp, false): 1,
 	})
+}
+
+// TestAMintWayCallWithNoPlaceholderNamesItsCredential: a call of the mint way to GitHub's API
+// host that carries no placeholder of its grant takes nothing of the grant, as a call of the swap
+// way does, and its line says the same: credential none with no Authorization value, command with
+// the command's own, and the family of the client. The named revert:
+// proxy-no-credential-line-swap-way-only.
+func TestAMintWayCallWithNoPlaceholderNamesItsCredential(t *testing.T) {
+	t.Parallel()
+	rules := testRules()
+	rules.Kinds[0].Ways = []string{proxyrules.WayMint}
+	rules.Names[0].Way = proxyrules.WayMint
+	r := newRuledRig(t, rules, Options{GitHubAPIHost: boundHost})
+	r.useGitHubAppGrant()
+	client := r.client(workerPlaceholder)
+	for i, row := range []struct {
+		name, authorization, agent, credential, family string
+	}{
+		{name: "no Authorization header", agent: "curl/8.14.1", credential: "none", family: "curl"},
+		{name: "the command's own token", authorization: "token not-a-placeholder", agent: "git/2.47.3", credential: "command", family: "git"},
+	} {
+		headers := []string{"User-Agent", row.agent}
+		if row.authorization != "" {
+			headers = append(headers, "Authorization", row.authorization)
+		}
+		if answer, body := r.get(client, "https://"+boundHost+"/v1/things", headers...); answer.StatusCode != http.StatusOK {
+			t.Fatalf("%s: the call answered %d %q; want 200", row.name, answer.StatusCode, body)
+		}
+		if got := r.requests()[i].Header.Get("Authorization"); got != row.authorization {
+			t.Errorf("%s: the service saw Authorization %q; want %q, with nothing of the grant", row.name, got, row.authorization)
+		}
+		line := r.logs.callsAtLeast(t, i+1)[i]
+		for name, want := range map[string]any{"way": proxyrules.WayMint, "credential": row.credential, "user_agent_family": row.family} {
+			if got := line.fields[name]; got != want {
+				t.Errorf("%s: the call line's %s = %#v; want %#v (line %v)", row.name, name, got, want, line.fields)
+			}
+		}
+	}
 }
 
 // TestUserAgentFamily: the family is the first product userAgentFamilies names, or gh for gh's
