@@ -4,7 +4,9 @@ body: |-
   outcome of a command in one, a notice in the session names the post, holds the answer's whole text
   and gives the `dispatch comment --reply-to` command that sends it again. Before, only the log said
   so. After a write that may have landed, the notice says to read the conversation first. It starts
-  no turn, and a session that ended gets none.
+  no turn, and a session that ended gets none. A notice that comes during a turn, this one or one
+  about Envoy's inbound, now reaches the session as soon as it is idle after that turn, where it
+  waited for the next heartbeat.
 time: 2026-12-27T23:30:00Z
 custom:
   Issue: INFRA-9373

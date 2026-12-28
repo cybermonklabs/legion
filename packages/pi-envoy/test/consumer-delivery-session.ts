@@ -382,6 +382,23 @@ export async function bootConsumer(
       );
       await settle();
     },
+    input: (text: string) => {
+      stillOn(ownRow, "sending the session a prompt");
+      return fixture.handlers.get("input")?.({ text, source: "rpc" }, context);
+    },
+    endTurn: async (options: { readonly willContinue?: true } = {}) => {
+      stillOn(ownRow, "ending the streaming turn");
+      if (options.willContinue !== true) {
+        setImmediate(() => {
+          turn = "idle";
+        });
+      }
+      await fixture.handlers.get("agent_end")?.(
+        { ...options, messages: [{ role: "assistant", stopReason: "stop", content: [] }] },
+        context
+      );
+      await settle();
+    },
     follow: (topic: string) => {
       stillOn(ownRow, `following ${topic}`);
       return fixture.tools
