@@ -177,7 +177,7 @@ func heldEntryWithPhasesRow(t *testing.T, completed bool) {
 		{Step: steps[1], Claim: token, Starts: 2, Entry: record.RunEntry{Entry: entry, Task: work, Given: work, From: phase.Planning},
 			StartedAt: now, Mark: record.RunOpen},
 	}
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := seedPredecessor(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := putLegacyPlan(ctx, tx, version, tasks, steps); err != nil {
 			return err
 		}
@@ -349,7 +349,7 @@ func stoppedTaskCopy(t *testing.T, heldFrom phase.Phase, reason string, bAtStep 
 		{Issue: key, Generation: generation, Task: "b", Position: 2, Role: "tester", Type: "testing"},
 		{Issue: key, Generation: generation, Task: "c", Position: 1, Role: "implementer", Type: "implementation"},
 	}
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := seedPredecessor(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := putLegacyPlan(ctx, tx, version, tasks, steps); err != nil {
 			return err
 		}
@@ -473,7 +473,7 @@ func stoppedTaskAtNoActCopy(t *testing.T, originUnknown bool, want [3]string) {
 	if originUnknown {
 		heldFrom = nil
 	}
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := seedPredecessor(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := putLegacyPlan(ctx, tx, version, tasks, steps); err != nil {
 			return err
 		}
@@ -615,7 +615,7 @@ func unenteredHeldStep(t *testing.T, place int, at phase.Phase, role claim.Role)
 		{Issue: key, Generation: generation, Task: task, Position: 2, Role: "tester", Type: "testing"},
 	}
 	status := workflow.PhaseStatus(at)
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := seedPredecessor(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := putLegacyPlan(ctx, tx, version, tasks, steps); err != nil {
 			return err
 		}
@@ -715,7 +715,7 @@ func TestAHeldAgentWaitAfterACompletedVisitGetsItsHeldStartThroughTheMigration(t
 		{Issue: key, Generation: generation, Task: task, Position: place, Role: string(role), Type: "testing"},
 	}
 	status := workflow.PhaseStatus(phase.Testing)
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := seedPredecessor(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		issue := record.Issue{Key: key, Project: "LEGION", Tree: key, Title: "a held agent wait",
 			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Generation: generation,
 			Status: status, DispatchStatus: status, HandedOver: true, OwnState: record.IssueAdmitted}

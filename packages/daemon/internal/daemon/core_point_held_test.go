@@ -17,6 +17,7 @@ import (
 	planmodel "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -97,7 +98,7 @@ func TestADuePointIsDeliveredAndAPointNoRunnerTakesIsAFailure(t *testing.T) {
 		pool := isolatedOutboxPool(t)
 		const key = "LEGION-209"
 		seedWaitingPlan(t, pool, record.NewStore(), key)
-		if _, err := pool.Exec(t.Context(), migrationSQL(t, legacyAgentWaitsMigration)); err != nil {
+		if _, err := pool.Exec(t.Context(), testpg.WithEarlierTaskStorage(t, migrationSQL(t, legacyAgentWaitsMigration))); err != nil {
 			t.Fatalf("migrate: %v", err)
 		}
 		if duePoints(t, pool, key) == 0 {

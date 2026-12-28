@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"slices"
+	"strconv"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -80,16 +81,11 @@ func asTheReleaseBefore(t *testing.T, rig *waitRig, dropped bool) {
 	if i < 0 {
 		t.Fatalf("no embedded migration %d with a way back", verifyingOverVersion)
 	}
-	if err := store.Transact(context.Background(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, chain[i].Block); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, chain[i].SQL); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, "insert into schema_version (version) values ($1::bigint)", verifyingOverVersion)
-		return err
-	}); err != nil {
+	// The release before 20261224115613 is also before 20261225051501, whose retained_tasks view binds
+	// plan_tasks.verifying_over: the store takes the retained task history back around this way back.
+	retake := chain[i].Block + "\n" + chain[i].SQL + "\n" +
+		"insert into schema_version (version) values (" + strconv.Itoa(verifyingOverVersion) + ");"
+	if _, err := rig.pool.Exec(context.Background(), testpg.WithEarlierTaskStorage(t, retake)); err != nil {
 		t.Fatalf("take %s back and apply it again: %v", chain[i].Name, err)
 	}
 }
