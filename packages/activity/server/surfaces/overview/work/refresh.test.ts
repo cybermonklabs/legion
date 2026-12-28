@@ -73,6 +73,7 @@ const snapshot = (
   blockers: status === "blocked" ? ["TEST-90"] : [],
   labels: [],
 });
+const eventIds = (snapshots: Snapshot[]) => snapshots.map(({ event }) => Number(event));
 const life = (key: string, statuses: [number, string][]): Life => ({
   key,
   project: "TEST",
@@ -97,7 +98,7 @@ type World = {
   /** The comment change read that the store refuses, counted from 0 in this refresh. */
   refusedCommentChange?: number;
 };
-type Read = { sql: string; params: Params };
+type Read = { sql: string; params: Params; snapshotEvents?: number[] };
 
 /**
  * The store's answers: the full reads as of the cut, and the change read of snapshots as the
@@ -106,7 +107,8 @@ type Read = { sql: string; params: Params };
  */
 function storeOf(world: World, reads: Read[]): StoreReader {
   return async function* (sql, params, decode) {
-    reads.push({ sql, params });
+    const read: Read = { sql, params };
+    reads.push(read);
     if (
       sql === workCommentChangesSql &&
       reads.filter((read) => read.sql === sql).length - 1 === world.refusedCommentChange
@@ -115,7 +117,7 @@ function storeOf(world: World, reads: Read[]): StoreReader {
     const number = (name: string) => Number(params[name]);
     const visible = (row: Snapshot) =>
       row.at <= number("to") && row.observedAt <= number("observedAt");
-    const rows =
+    const snapshots =
       sql === workSnapshotsSql
         ? world.snapshots.filter(visible)
         : sql === workSnapshotChangesSql
@@ -123,19 +125,23 @@ function storeOf(world: World, reads: Read[]): StoreReader {
               (row) =>
                 visible(row) && (row.observedAt >= number("lower") || row.at > number("previousTo"))
             )
-          : sql === workLivesSql
-            ? (world.lives ?? []).filter(
-                ({ key }) => !world.snapshots.some((row) => row.key === key && visible(row))
-              )
-            : sql === workLivesKeyedSql
-              ? (world.lives ?? []).filter(
-                  ({ key }) => !(params.snapshotKeys as string[]).includes(key)
-                )
-              : sql === workCommentsSql
-                ? (world.comments ?? [])
-                : sql === workCommentChangesSql
-                  ? (world.commentChanges ?? [])
-                  : null;
+          : null;
+    if (snapshots !== null) read.snapshotEvents = eventIds(snapshots);
+    const rows =
+      snapshots ??
+      (sql === workLivesSql
+        ? (world.lives ?? []).filter(
+            ({ key }) => !world.snapshots.some((row) => row.key === key && visible(row))
+          )
+        : sql === workLivesKeyedSql
+          ? (world.lives ?? []).filter(
+              ({ key }) => !(params.snapshotKeys as string[]).includes(key)
+            )
+          : sql === workCommentsSql
+            ? (world.comments ?? [])
+            : sql === workCommentChangesSql
+              ? (world.commentChanges ?? [])
+              : null);
     if (rows === null) throw new Error("Unrecognized work source query.");
     for (const row of rows) yield decode(row);
   };
@@ -200,6 +206,13 @@ async function fullRead(world: World, cut: { to: number; observedAt: number }) {
 const first = { to: at("12:00:00"), observedAt: at("12:00:00") };
 const second = { to: at("12:15:00"), observedAt: at("12:15:00") };
 const named = (reads: Read[], sql: string) => reads.filter((read) => read.sql === sql);
+const snapshotEventsRead = (reads: Read[]) =>
+  reads.flatMap(({ snapshotEvents }) => (snapshotEvents === undefined ? [] : [snapshotEvents]));
+const publishedSnapshotEvents = (db: Database) =>
+  db
+    .query<{ event_id: number }, []>("SELECT event_id FROM overview_work_snapshot ORDER BY at")
+    .all()
+    .map(({ event_id }) => event_id);
 
 test("a refresh after a kept one reads the snapshots the store wrote since it, or issued after its window end, and keeps the rest", async () => {
   const world: World = {
@@ -250,32 +263,23 @@ test("a refresh after a kept one reads the snapshots the store wrote since it, o
   }
 });
 
-// A refresh at the kept read's window end reads only changes; one at an earlier end reads in full
-// and drops the kept records after that end. Fails on a writer that always reads in full, and on
-// one that reads changes at the earlier end: it keeps snapshot 102, issued after that end.
-test("a window end earlier than the kept read's reads the snapshots in full and drops the records after it", async () => {
-  const world: World = {
-    snapshots: [
-      snapshot("TEST-1", 101, at("10:00:00"), "todo"),
-      snapshot("TEST-1", 102, at("11:50:00"), "done"),
-    ],
-  };
-  const sameEnd = { to: first.to, observedAt: at("12:15:00") };
-  const earlier = { to: at("11:00:00"), observedAt: at("12:15:00") };
-  for (const [cut, read, events] of [
-    [sameEnd, workSnapshotChangesSql, [[101], [102]]],
-    [earlier, workSnapshotsSql, [[101]]],
-  ] as const) {
+test("a fixed window end reads new snapshots, while an earlier end drops snapshots beyond it", async () => {
+  const initial = snapshot("TEST-1", 101, at("10:00:00"), "todo");
+  const later = snapshot("TEST-1", 102, at("11:30:00"), "done");
+  const lateWrite = snapshot("TEST-2", 201, at("11:50:00"), "todo", at("12:05:00"));
+  const world: World = { snapshots: [initial, later, lateWrite] };
+  const sameEnd = { ...first, observedAt: second.observedAt };
+  const earlier = { to: at("11:00:00"), observedAt: second.observedAt };
+  for (const { cut, returned, published } of [
+    { cut: sameEnd, returned: [lateWrite], published: world.snapshots },
+    { cut: earlier, returned: [initial], published: [initial] },
+  ]) {
     const { db, close } = model();
     try {
       await refresh(db, world, first, null);
       const reads = await refresh(db, world, cut, first.observedAt);
-      expect(
-        reads.filter(({ sql }) => sql === workSnapshotsSql || sql === workSnapshotChangesSql)
-      ).toEqual([expect.objectContaining({ sql: read })]);
-      expect(db.query("SELECT event_id FROM overview_work_snapshot ORDER BY at").values()).toEqual(
-        events.map((event) => [...event])
-      );
+      expect(publishedSnapshotEvents(db)).toEqual(eventIds(published));
+      expect(snapshotEventsRead(reads)).toEqual([eventIds(returned)]);
       expect(rowsOf(db)).toEqual(await fullRead(world, cut));
     } finally {
       close();
@@ -283,31 +287,23 @@ test("a window end earlier than the kept read's reads the snapshots in full and 
   }
 });
 
-// The work tables decide the change read only when they hold the read of the kept preparation.
-// Fails on a writer that always reads in full (the first case reads changes), and on one that
-// reads changes from a kept preparation whose work write is not held: from 12:45 less the margin it
-// misses snapshot 102, written at 12:10.
-test("a kept preparation the work tables hold no read of is read in full", async () => {
+test("a missing or mismatched work checkpoint rereads snapshots missed by that preparation", async () => {
   const third = { to: at("12:45:00"), observedAt: at("12:45:00") };
   const fourth = { to: at("13:00:00"), observedAt: at("13:00:00") };
-  const cases = [
-    // The work tables hold the read of the kept preparation.
-    { kept: [first], last: first.observedAt, cut: second, read: workSnapshotChangesSql },
-    // The surface kept a write, the check-in's, but the work step never kept one.
-    { kept: [], last: first.observedAt, cut: second, read: workSnapshotsSql },
-    // The work tables hold the read at 12:00, and the kept preparation is a later one.
-    { kept: [first], last: third.observedAt, cut: fourth, read: workSnapshotsSql },
-  ];
-  for (const { kept, last, cut, read } of cases) {
-    const world: World = { snapshots: [snapshot("TEST-1", 101, at("10:00:00"), "todo")] };
+  const initial = snapshot("TEST-1", 101, at("10:00:00"), "todo");
+  const lateWrite = snapshot("TEST-1", 102, at("11:30:00"), "done", at("12:10:00"));
+  const world: World = { snapshots: [initial, lateWrite] };
+  for (const { seed, last, cut, returned } of [
+    { seed: true, last: first.observedAt, cut: second, returned: [lateWrite] },
+    { seed: false, last: first.observedAt, cut: second, returned: world.snapshots },
+    { seed: true, last: third.observedAt, cut: fourth, returned: world.snapshots },
+  ]) {
     const { db, close } = model();
     try {
-      for (const keptCut of kept) await refresh(db, world, keptCut, null);
-      world.snapshots.push(snapshot("TEST-1", 102, at("11:30:00"), "done", at("12:10:00")));
+      if (seed) await refresh(db, world, first, null);
       const reads = await refresh(db, world, cut, last);
-      expect(
-        reads.filter(({ sql }) => sql === workSnapshotsSql || sql === workSnapshotChangesSql)
-      ).toEqual([expect.objectContaining({ sql: read })]);
+      expect(publishedSnapshotEvents(db)).toEqual(eventIds(world.snapshots));
+      expect(snapshotEventsRead(reads)).toEqual([eventIds(returned)]);
       expect(rowsOf(db)).toEqual(await fullRead(world, cut));
     } finally {
       close();
@@ -315,22 +311,19 @@ test("a kept preparation the work tables hold no read of is read in full", async
   }
 });
 
-// Each refresh reads every life and replaces the life rows. It leaves out the issues with a
-// Dispatch snapshot, kept or read now, by one list of their keys, so the store scans no snapshot
-// for it. Fails on a writer that reads the snapshots in full on each refresh, on one that keeps
-// the life rows of the read before (TEST-9's), on one that scans the snapshots for the lives, and on
-// one that names only the snapshots read now.
-test("each refresh replaces the issue lives, leaving out by their keys the issues with a kept or read snapshot", async () => {
+test("the issue-life read excludes kept and newly read snapshot keys and replaces obsolete life rows", async () => {
+  const kept = snapshot("TEST-1", 101, at("10:00:00"), "todo");
+  const gained = snapshot("TEST-9", 901, at("12:04:00"), "in_progress");
+  const keptLife = life(kept.key, [[at("09:00:00"), "todo"]]);
+  const replacedLife = life(gained.key, [[at("09:30:00"), "todo"]]);
+  const changingKey = "TEST-8";
+  const history: [number, string][] = [
+    [at("09:00:00"), "todo"],
+    [at("12:10:00"), "in_progress"],
+  ];
   const world: World = {
-    snapshots: [
-      snapshot("TEST-1", 101, at("10:00:00"), "todo"),
-      snapshot("TEST-2", 201, at("11:00:00"), "todo"),
-    ],
-    lives: [
-      life("TEST-1", [[at("09:00:00"), "todo"]]),
-      life("TEST-8", [[at("09:00:00"), "todo"]]),
-      life("TEST-9", [[at("09:30:00"), "todo"]]),
-    ],
+    snapshots: [kept],
+    lives: [keptLife, life(changingKey, history.slice(0, 1)), replacedLife],
   };
   const livesRead = (reads: Read[]) =>
     reads.flatMap(({ sql, params }) =>
@@ -338,20 +331,15 @@ test("each refresh replaces the issue lives, leaving out by their keys the issue
     );
   const { db, close } = model();
   try {
-    expect(livesRead(await refresh(db, world, first, null))).toEqual([["TEST-1", "TEST-2"]]);
-    // TEST-9 gains its first Dispatch record, so the lives read leaves it out; TEST-8's life moves.
-    world.snapshots.push(snapshot("TEST-9", 901, at("12:04:00"), "in_progress"));
-    world.lives = [
-      life("TEST-1", [[at("09:00:00"), "todo"]]),
-      life("TEST-8", [
-        [at("09:00:00"), "todo"],
-        [at("12:10:00"), "in_progress"],
-      ]),
-      life("TEST-9", [[at("09:30:00"), "todo"]]),
-    ];
+    await refresh(db, world, first, null);
+    expect(
+      db.query("SELECT source FROM overview_work_snapshot WHERE issue_key = ?").values(gained.key)
+    ).toEqual([["life"]]);
+    world.snapshots.push(gained);
+    world.lives = [keptLife, life(changingKey, history), replacedLife];
     const reads = await refresh(db, world, second, first.observedAt);
-    expect(named(reads, workSnapshotsSql)).toEqual([]);
-    expect(livesRead(reads)).toEqual([["TEST-1", "TEST-2", "TEST-9"]]);
+    expect(livesRead(reads)).toEqual([[kept.key, gained.key]]);
+    expect(snapshotEventsRead(reads)).toEqual([eventIds([gained])]);
     expect(
       db
         .query(
@@ -359,11 +347,9 @@ test("each refresh replaces the issue lives, leaving out by their keys the issue
         )
         .values()
     ).toEqual([
-      ["TEST-1", "dispatch", "todo"],
-      ["TEST-2", "dispatch", "todo"],
-      ["TEST-8", "life", "todo"],
-      ["TEST-8", "life", "in_progress"],
-      ["TEST-9", "dispatch", "in_progress"],
+      [kept.key, "dispatch", kept.status],
+      ...history.map(([, status]) => [changingKey, "life", status]),
+      [gained.key, "dispatch", gained.status],
     ]);
     expect(rowsOf(db)).toEqual(await fullRead(world, second));
   } finally {
