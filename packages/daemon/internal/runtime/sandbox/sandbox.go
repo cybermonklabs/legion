@@ -146,6 +146,7 @@ type Runtime struct {
 	changed                  chan struct{}
 	watch                    map[claim.Token]runtime.Locator
 	lostExits                map[claim.Token]lostExit
+	adoptedWhole             bool
 	observer                 *observer
 	sessions                 map[claim.Token]launchedSession
 	dispatchTokenClaims      map[claim.Token]string

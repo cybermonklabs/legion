@@ -42,9 +42,11 @@ func (r *Runtime) launcherReported(token claim.Token) {
 	}
 }
 
-// lostExit is the newest generation exit a launcher of a watched claim reported before its stream
-// closed. It goes with the claim's watch, so a claim forgotten, or ended under the watch, keeps
-// none, and a close after that keeps none either.
+// lostExit is the newest generation exit a launcher of a claim reported before its stream closed.
+// It goes with the claim's watch: a claim forgotten, or ended under the watch, keeps none, and a
+// close after that keeps none either. Before the boot's first whole adoption a launcher can reach
+// this daemon ahead of its claim's watch, so until then an exit is kept for any claim, and that
+// adoption drops the exits of the claims it did not take up.
 type lostExit struct {
 	podUID string
 	exit   shimwire.LauncherExit
@@ -53,7 +55,7 @@ type lostExit struct {
 func (r *Runtime) launcherLost(token claim.Token, podUID string, exit shimwire.LauncherExit) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if _, watched := r.watch[token]; !watched {
+	if _, watched := r.watch[token]; !watched && r.adoptedWhole {
 		return
 	}
 	if kept, ok := r.lostExits[token]; ok && kept.exit.Generation > exit.Generation {
@@ -94,6 +96,12 @@ func (r *Runtime) adopt(locs []runtime.Locator, whole bool) {
 	}
 	if whole {
 		r.dispatchTokensReconciled = true
+		r.adoptedWhole = true
+		for token := range r.lostExits {
+			if _, watched := r.watch[token]; !watched {
+				delete(r.lostExits, token)
+			}
+		}
 	}
 	r.tellEndReadings()
 }

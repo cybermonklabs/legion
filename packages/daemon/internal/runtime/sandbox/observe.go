@@ -224,12 +224,12 @@ func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) obse
 	state, connected := r.launchers.state(loc.Claim, loc.Sandbox.PodUID)
 	status, statusNote := containerStatus(pod, container), ""
 	if status == nil {
-		if len(podMoved) == 0 && !r.exitReported(loc, state, connected) {
+		if len(podMoved) == 0 && !r.launcherDecides(loc, state, connected) {
 			return observe(runtime.Uncertain, "pod %s (uid %s) Running has no status for container %s", name, pod.UID, container)
 		}
-		// The launcher's report decides a pod holding a moved address, and a generation's reported
-		// exit, without a container status: an empty one reads as a container running, never
-		// restarted.
+		// The launcher's report decides a pod holding a moved address, and a generation its
+		// launcher no longer runs, without a container status: an empty one reads as a container
+		// running, never restarted.
 		status, statusNote = &corev1.ContainerStatus{Name: container}, "; Running, it has no status for container "+container
 	}
 	if connected && state.Child != nil && state.Child.Generation == loc.Sandbox.Generation {
@@ -311,11 +311,12 @@ func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) obse
 	}
 }
 
-// exitReported says whether the recorded generation's launcher reported its exit: in the state of
-// a connected launcher running no child, or before a launcher lost contact.
-func (r *Runtime) exitReported(loc runtime.Locator, state shimwire.LauncherState, connected bool) bool {
+// launcherDecides says whether the launcher's report decides the recorded generation without a
+// container status: a connected launcher that does not run that generation (it reports its exit,
+// another generation, or no child), or an exit of it reported before the launcher lost contact.
+func (r *Runtime) launcherDecides(loc runtime.Locator, state shimwire.LauncherState, connected bool) bool {
 	if connected {
-		return state.Child == nil && state.LastExit != nil && state.LastExit.Generation == loc.Sandbox.Generation
+		return state.Child == nil || state.Child.Generation != loc.Sandbox.Generation
 	}
 	exit, ok := r.lostExit(loc.Claim, loc.Sandbox.PodUID)
 	return ok && exit.Generation == loc.Sandbox.Generation

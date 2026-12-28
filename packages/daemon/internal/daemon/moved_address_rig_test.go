@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -347,7 +348,9 @@ func (m *movedAddressRig) awaitReplacedOnce(pod string, generation uint64, regis
 	idleRigEventually(t, "the process of "+m.issue.key+" replaced at the current "+m.kind.name+" and registered again", func() bool {
 		c := m.claim()
 		replacedPod := m.podUID(m.issue) != pod && m.podUID(m.issue) != ""
-		return m.sinceMove(movedRepointLine) > 0 && c.Generation > generation && replacedPod == m.kind.podLevel &&
+		later := m.registeredAfter(generation)
+		return m.sinceMove(movedRepointLine) > 0 && replacedPod == m.kind.podLevel &&
+			len(later) > 0 && later[len(later)-1] == c.Generation &&
 			m.agents.role(m.issue.key, string(m.issue.role)).Registered > registered &&
 			(c.State == supervise.StateReady || c.State == supervise.StateWorking || c.State == supervise.StateIdle)
 	})
@@ -359,18 +362,32 @@ func (m *movedAddressRig) awaitReplacedOnce(pod string, generation uint64, regis
 	if !m.kind.podLevel && m.pods.starts(m.issue.pod) != starts {
 		t.Fatalf("the moved %s of %s started its pod %d times, want its next generation in the pod it ran in", m.kind.name, m.issue.key, m.pods.starts(m.issue.pod)-starts)
 	}
-	after, generationAfter := m.podUID(m.issue), m.claim().Generation
+	after := m.podUID(m.issue)
 	if testwait.Holds(movedWindow, idleRigPoll, func() bool {
-		return m.sinceMove(movedRepointLine) != 1 || m.podUID(m.issue) != after || m.claim().Generation != generationAfter
+		return m.sinceMove(movedRepointLine) != 1 || m.podUID(m.issue) != after || len(m.registeredAfter(generation)) != 1
 	}) {
-		t.Fatalf("the moved %s of %s was replaced more than once: %d replacement lines, pod %s then %s, generation %d then %d",
-			m.kind.name, m.issue.key, m.sinceMove(movedRepointLine), after, m.podUID(m.issue), generationAfter, m.claim().Generation)
+		t.Fatalf("the moved %s of %s was replaced more than once: %d replacement lines, pod %s then %s, generations registered after %d: %v",
+			m.kind.name, m.issue.key, m.sinceMove(movedRepointLine), after, m.podUID(m.issue), generation, m.registeredAfter(generation))
 	}
 }
 
-// readTurnEnd reports whether a log entry is the end of the held generation's turn read from its
-// stream: not a turn outcome the agent posted (sequence), nor an end the daemon wrote for a turn
-// whose end it never read (endRead=false).
+// registeredAfter lists, in order, the distinct generations of the role that began to register
+// after the given one: one replacement starts exactly one.
+func (m *movedAddressRig) registeredAfter(generation uint64) []uint64 {
+	var later []uint64
+	for _, r := range m.agents.role(m.issue.key, string(m.issue.role)).Registrations {
+		if r.Generation > generation && !slices.Contains(later, r.Generation) {
+			later = append(later, r.Generation)
+		}
+	}
+	return later
+}
+
+// readTurnEnd reports whether a log entry is the held generation's turn end the daemon read from
+// the process over the route it holds: the stream's end of the turn, or the process's own answer
+// to the state the daemon asks it after reconnecting (askTurnOver), both carried by that route. It
+// is not a turn outcome the agent posted (sequence), nor an end the daemon wrote for a turn whose
+// end it never read (endRead=false).
 func readTurnEnd(entry map[string]any, generation uint64) bool {
 	_, outcome := entry["sequence"]
 	_, unread := entry["endRead"]

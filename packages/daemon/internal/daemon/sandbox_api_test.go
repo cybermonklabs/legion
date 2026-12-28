@@ -46,6 +46,9 @@ type issueSandboxAPI struct {
 	projected             map[string]string
 	projectSecretsOnWrite bool
 	starting              map[string]startingPod
+	// evictions runs one eviction at a time; evicting names the pods one is stopping.
+	evictions sync.Mutex
+	evicting  map[string]bool
 }
 
 type kubeEvent struct {
@@ -206,7 +209,7 @@ func (a *issueSandboxAPI) reconcile() {
 			a.reportSuspendedLocked(name, object)
 		}
 		switch {
-		case mode == "Running" && !hasPod:
+		case mode == "Running" && !hasPod && !a.evicting[name]:
 			uid := a.createPodLocked(name, object)
 			if unbound := a.unboundLaunchersLocked(name); uid != "" && len(unbound) > 0 {
 				if a.starting == nil {
@@ -788,7 +791,8 @@ func evictionPath(path string) (pod string, ok bool) {
 // evict answers an eviction as the API server and the kubelet do for a pod no disruption budget
 // covers: a pod whose UID the eviction's precondition names stops its containers, then its object
 // is deleted, and the controller stand-in (reconcile) makes the Sandbox's next pod from its
-// template.
+// template. Evictions run one at a time, and the controller makes no pod under the name while one
+// stops it, so an eviction that read the old UID never stops a pod made since.
 func (a *issueSandboxAPI) evict(w http.ResponseWriter, r *http.Request, name string) {
 	var eviction struct {
 		DeleteOptions *metav1.DeleteOptions `json:"deleteOptions"`
@@ -803,15 +807,25 @@ func (a *issueSandboxAPI) evict(w http.ResponseWriter, r *http.Request, name str
 		uid, _ := meta["uid"].(string)
 		return uid, ok
 	}
+	a.evictions.Lock()
+	defer a.evictions.Unlock()
 	a.mu.Lock()
 	uid, ok := uidOf()
+	stale := ok && eviction.DeleteOptions != nil && eviction.DeleteOptions.Preconditions != nil &&
+		eviction.DeleteOptions.Preconditions.UID != nil && string(*eviction.DeleteOptions.Preconditions.UID) != uid
+	if ok && !stale {
+		if a.evicting == nil {
+			a.evicting = map[string]bool{}
+		}
+		a.evicting[name] = true
+	}
 	gone := a.onPodGone
 	a.mu.Unlock()
-	if !ok {
+	switch {
+	case !ok:
 		kubeStatus(w, http.StatusNotFound, metav1.StatusReasonNotFound)
 		return
-	}
-	if o := eviction.DeleteOptions; o != nil && o.Preconditions != nil && o.Preconditions.UID != nil && string(*o.Preconditions.UID) != uid {
+	case stale:
 		kubeStatus(w, http.StatusConflict, metav1.StatusReasonConflict)
 		return
 	}
@@ -822,6 +836,7 @@ func (a *issueSandboxAPI) evict(w http.ResponseWriter, r *http.Request, name str
 	if now, ok := uidOf(); ok && now == uid {
 		a.deleteLocked("pods", name)
 	}
+	delete(a.evicting, name)
 	a.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
