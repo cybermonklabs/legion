@@ -18,7 +18,6 @@ export async function seedParseCache(kept: string, home: string): Promise<void> 
   await chmod(into, 0o644);
 }
 
-/** Oh My Pi writes the rows in the order its parses end, so two builds of one plugin would differ. */
 export function orderParseCache(home: string): void {
   const from = path.join(home, PARSE_CACHE);
   const database = new Database(from, { readwrite: true, create: false });

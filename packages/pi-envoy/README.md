@@ -546,6 +546,8 @@ starts a NATS server of its own (the `nats` service), and the tmux place target 
 Each starts from `omp_test_cache`, which Bazel builds once for them all: that Oh My Pi's unpacked
 natives and its parse of the plugin's sources, which a first start would otherwise make inside the
 test's time.
+Oh My Pi stores the parsed files in the order its parses end, so the build sorts them: two builds of
+the same sources give the same bytes, and Bazel can reuse the tests' results.
 Bazel declares the `omp` tool for linux x86_64 alone (the pinned release's only Linux archive is
 linux-x64), so Bazel skips these targets on another machine. `extensions/envoy.test.ts` runs in
 three targets, each a part of its rows by name:
