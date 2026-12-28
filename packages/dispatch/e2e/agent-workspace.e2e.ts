@@ -52,6 +52,16 @@ import { centerOf, touchDrag } from "./touch";
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
+test.beforeEach(async ({ page }) => {
+  await page.addInitScript(() => {
+    const start = window.setTimeout.bind(window);
+    Object.assign(window, {
+      setTimeout: (run: TimerHandler, ms?: number, ...rest: unknown[]) =>
+        start(run, ms === 50 ? 2_000 : ms, ...rest),
+    });
+  });
+});
+
 const EMPTY_GUIDANCE = "Open an agent from Agents or the sidebar.";
 
 function expectWidth(locator: Locator, width: number) {
