@@ -78,7 +78,7 @@ func TestUnstorableTextReaderAnswersAsReadRuneDoes(t *testing.T) {
 		cases = append(cases, drawn)
 	}
 	for _, c := range cases {
-		for _, unread := range []string{"UnreadRune", "UnreadByte"} {
+		for _, unread := range []string{"", "UnreadRune", "UnreadByte"} {
 			if failure := c.compare(unread); failure != "" {
 				t.Fatalf("%q in a buffer of %d, reads %v, failing at %d (with its bytes: %t): %s", c.text, c.buffer, c.reads, c.failAt, c.together, failure)
 			}
@@ -96,7 +96,7 @@ type scanCase struct {
 }
 
 // compare reads c with both scans and answers how they differ, or nothing. After the answer it
-// calls unread on both readers, then drains them.
+// calls unread, if any, on both readers and reads back what it put back, then drains them.
 func (c scanCase) compare(unread string) string {
 	old := &scanSource{data: []byte(c.text), reads: c.reads, failAt: c.failAt, together: c.together}
 	bulk := &scanSource{data: []byte(c.text), reads: c.reads, failAt: c.failAt, together: c.together}
@@ -109,12 +109,19 @@ func (c scanCase) compare(unread string) string {
 	if !reflect.DeepEqual(bulk.log, old.log) {
 		return fmt.Sprintf("up to its answer the scan read the source as %v; one ReadRune per rune read it as %v", bulk.log, old.log)
 	}
-	wantUnread, gotUnread := oldReader.UnreadRune(), bulkReader.UnreadRune()
-	if unread == "UnreadByte" {
+	var wantUnread, gotUnread error
+	var wantBack, gotBack string
+	switch unread {
+	case "UnreadRune":
+		wantUnread, gotUnread = oldReader.UnreadRune(), bulkReader.UnreadRune()
+		wantBack, gotBack = readBackRune(oldReader), readBackRune(bulkReader)
+	case "UnreadByte":
 		wantUnread, gotUnread = oldReader.UnreadByte(), bulkReader.UnreadByte()
+		wantBack, gotBack = readBackByte(oldReader), readBackByte(bulkReader)
 	}
-	if gotUnread != wantUnread {
-		return fmt.Sprintf("after the scan %s answers %v; after one ReadRune per rune it answers %v", unread, gotUnread, wantUnread)
+	if gotUnread != wantUnread || gotBack != wantBack {
+		return fmt.Sprintf("after the scan %s answers %v and reads back %s; after one ReadRune per rune it answers %v and reads back %s",
+			unread, gotUnread, gotBack, wantUnread, wantBack)
 	}
 	wantDrained, wantDrainErr := io.Copy(io.Discard, oldReader)
 	gotDrained, gotDrainErr := io.Copy(io.Discard, bulkReader)
@@ -123,6 +130,16 @@ func (c scanCase) compare(unread string) string {
 			gotDrained, gotDrainErr, bulk.log, wantDrained, wantDrainErr, old.log)
 	}
 	return ""
+}
+
+func readBackRune(reader *bufio.Reader) string {
+	char, width, err := reader.ReadRune()
+	return fmt.Sprintf("%q (%d bytes, %v)", char, width, err)
+}
+
+func readBackByte(reader *bufio.Reader) string {
+	read, err := reader.ReadByte()
+	return fmt.Sprintf("0x%02X (%v)", read, err)
 }
 
 var errScanSource = errors.New("the source fails")
