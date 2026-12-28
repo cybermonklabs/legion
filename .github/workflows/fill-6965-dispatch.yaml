@@ -1,16 +1,16 @@
-# Scratch: build and test the part `envoy` of what `ci` of #12926 builds and tests, so that a later attempt
+# Scratch: build and test the part `dispatch` of what `ci` of #6965 builds and tests, so that a later attempt
 # reads every result. Each job checks out the commit under test, not this branch.
-name: Fill of 12926, envoy
+name: Fill of 6965, dispatch
 
 on:
   push:
-    branches: [proof/infra-6469-fill-12926]
+    branches: [proof/infra-6469-fill-6965]
 
 permissions:
   contents: read
 
 concurrency:
-  group: legion-fill-12926-envoy-8a6c8d8a212636f12530680f27bde79f1f24b545
+  group: legion-fill-6965-dispatch-af73eb3a31d1323753db4c09af05d65f905a5daf
   cancel-in-progress: false
 
 jobs:
@@ -33,7 +33,7 @@ jobs:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 8a6c8d8a212636f12530680f27bde79f1f24b545
+          ref: af73eb3a31d1323753db4c09af05d65f905a5daf
           # The full worktree needs the head's blobs before it can run CI.
           fetch-depth: 1
           persist-credentials: false
@@ -42,10 +42,10 @@ jobs:
         run: |
           set -euo pipefail
           head=$(git rev-parse HEAD)
-          [[ "$head" == 8a6c8d8a212636f12530680f27bde79f1f24b545 ]]
+          [[ "$head" == af73eb3a31d1323753db4c09af05d65f905a5daf ]]
           git -c protocol.version=2 fetch --no-tags --unshallow --filter=blob:none origin "$head"
-          base=78a26e616feb7f0aff9f751ff9d0d439f3d1329f
-          [[ "$(git show -s --format=%P "$head")" == "78a26e616feb7f0aff9f751ff9d0d439f3d1329f b7d50adbb50ef479c699e0324b74014539a6a5e2" ]]
+          base=7abde9c8fea99194acfc5029d4d0b3718b0a4868
+          git merge-base --is-ancestor 7abde9c8fea99194acfc5029d4d0b3718b0a4868 "$head"
           git update-ref refs/remotes/origin/main "$base"
           {
             printf 'LEGION_BASE_SHA=%s\n' "$base"
@@ -152,18 +152,12 @@ jobs:
         run: |
           set -euo pipefail
           mkdir "$RUNNER_TEMP/selection"
-          "${BAZEL:-bazel}" query --config=ci 'kind(rule, rdeps(//..., set(//packages/envoy/internal/dispatch/outbox:lane_batch_state_test.go //packages/envoy/internal/dispatch/outbox:role.go //packages/envoy/internal/dispatch/outbox:send_answer.go //packages/envoy/internal/dispatch/outbox:stopped_pass_test.go)))' | sed -E 's/^@@?//' | sort -u > "$RUNNER_TEMP/dependents.txt"
-          sed -E 's/^@@?//' "$RUNNER_TEMP/affected-targets.txt" | sort -u > "$RUNNER_TEMP/selected.txt"
-          if [[ $(<"$RUNNER_TEMP/selected.txt") == '//...' ]]; then cp "$RUNNER_TEMP/dependents.txt" "$RUNNER_TEMP/selected.txt"; fi
-          comm -12 "$RUNNER_TEMP/selected.txt" "$RUNNER_TEMP/dependents.txt" > "$RUNNER_TEMP/affected-targets.txt"
-          echo "Kept $(wc -l < "$RUNNER_TEMP/affected-targets.txt") of $(wc -l < "$RUNNER_TEMP/selected.txt") targets."
-          [[ -s "$RUNNER_TEMP/affected-targets.txt" ]]
           parts=$(python3 .github/scripts/main-cache-parts.py divide "$RUNNER_TEMP/affected-targets.txt" "$RUNNER_TEMP/selection/parts")
           for name in LEGION_BASE_SHA LEGION_BASE_KIND REGISTRY_MODE REGISTRY_BASE_SHA REGISTRY_HEAD_SHA TESTED_SHA LEGION_SELECTION_COMPLETE; do
             printf '%s=%s\n' "$name" "${!name:?}"
           done > "$RUNNER_TEMP/selection/run.env"
-          [[ $parts == *'"envoy"'* ]] || parts='[]'
-          [[ $parts == '[]' ]] || parts='["envoy"]'
+          [[ $parts == *'"dispatch"'* ]] || parts='[]'
+          [[ $parts == '[]' ]] || parts='["dispatch"]'
           printf 'parts=%s\n' "$parts" >> "$GITHUB_OUTPUT"
 
       - name: Keep the selection for the parts
@@ -600,7 +594,7 @@ jobs:
         continue-on-error: true
         timeout-minutes: 2
         env:
-          CI_TEST_HEAD: b7d50adbb50ef479c699e0324b74014539a6a5e2
+          CI_TEST_HEAD: af73eb3a31d1323753db4c09af05d65f905a5daf
         run: |
           if [[ -f "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh" ]]; then
             bash "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh" record github-actions "$GITHUB_REPOSITORY/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_JOB"
