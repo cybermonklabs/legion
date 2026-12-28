@@ -29,6 +29,11 @@ const (
 // The private cache's clock measures age without sleeping or moving the client's token clock.
 func proxyReadSequence(t *testing.T, statuses ...int) (func() *httptest.ResponseRecorder, *time.Time) {
 	t.Helper()
+	return proxyReadSequenceLimitedBy(t, func(w http.ResponseWriter) { githubtest.WriteSecondaryLimit(w, "47") }, statuses...)
+}
+
+func proxyReadSequenceLimitedBy(t *testing.T, limit func(http.ResponseWriter), statuses ...int) (func() *httptest.ResponseRecorder, *time.Time) {
+	t.Helper()
 	client, fake := newProxyRig(t)
 	now := time.Now()
 	cache := clockedCache(&now)
@@ -50,7 +55,7 @@ func proxyReadSequence(t *testing.T, statuses ...int) (func() *httptest.Response
 			}
 			w.WriteHeader(status)
 		case http.StatusForbidden:
-			githubtest.WriteSecondaryLimit(w, "47")
+			limit(w)
 		default:
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(status)

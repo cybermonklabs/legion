@@ -53,10 +53,7 @@ func withMount(served *mount, handler http.HandlerFunc) http.HandlerFunc {
 		if goingMutation(ctx) != nil {
 			chosen = served.planWrite
 		}
-		if chosen != nil {
-			ctx = apirefusal.WithRoutePolicy(ctx, chosen)
-		}
-		handler(w, r.WithContext(ctx))
+		handler(w, r.WithContext(apirefusal.WithRoutePolicy(ctx, chosen)))
 	}
 }
 

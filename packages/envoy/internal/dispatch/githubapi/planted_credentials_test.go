@@ -2,7 +2,6 @@ package githubapi
 
 import (
 	"fmt"
-	"io"
 	"net/http"
 	"regexp"
 	"strings"
@@ -65,26 +64,16 @@ func TestATokenMintFailureAnswersAFixedMessage(t *testing.T) {
 func TestAKeptAnswerServedPastARateLimitLogsNoneOfGitHubsBody(t *testing.T) {
 	const canary = "ghs_PLANTED00canary0123456789abcdef"
 	const words = "You have exceeded a secondary rate limit with the token " + canary
-	client, fake := newProxyRig(t)
-	now := time.Now()
-	cache := clockedCache(&now)
-	var limited atomic.Bool
-	fake.read = func(w http.ResponseWriter, r *http.Request) {
-		if !limited.Load() {
-			w.Header().Set("ETag", keptETag)
-			answering(keptPull)(w, r)
-			return
-		}
+	read, now := proxyReadSequenceLimitedBy(t, func(w http.ResponseWriter) {
 		w.Header().Set("Retry-After", "47")
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusForbidden)
-		_, _ = io.WriteString(w, fmt.Sprintf(`{"message":%q,"documentation_url":"https://docs.github.com/rest"}`, words))
-	}
-	wantKeptPull(t, cacheRequest(client, cache, upstreamPull), "")
-	limited.Store(true)
-	now = now.Add(30 * time.Second)
+		_, _ = fmt.Fprintf(w, `{"message":%q,"documentation_url":"https://docs.github.com/rest"}`, words)
+	}, http.StatusOK, http.StatusForbidden)
+	wantKeptPull(t, read(), "")
+	*now = now.Add(30 * time.Second)
 	logged := captureProxyLog(t)
-	wantKeptPull(t, cacheRequest(client, cache, upstreamPull), "30")
+	wantKeptPull(t, read(), "30")
 	if line := logged.Lines("served a kept answer"); !strings.Contains(line, "rate_limit_wait_ms=47000") || !strings.Contains(line, "upstream_status=403") {
 		t.Errorf("kept-answer log = %q, want the limit's status and wait", line)
 	}

@@ -296,16 +296,13 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 		}
 		return proxyResponse{body: body, status: status, contentType: contentType, etag: header.Get("ETag")}, nil
 	})
-	if answer.failedStatus != 0 || answer.limited != nil || answer.failedErr != nil {
+	if answer.failedStatus != 0 || answer.failedErr != nil {
 		seconds := int64(answer.keptAge / time.Second)
 		w.Header().Set("Age", strconv.FormatInt(seconds, 10))
 		const kept = "dispatch: GitHub proxy served a kept answer"
-		switch {
-		case answer.limited != nil:
-			slog.Warn(kept, append([]any{"path", target, "age_seconds", seconds}, apirefusal.LogFields(answer.limited)...)...)
-		case answer.failedErr != nil:
+		if answer.failedErr != nil {
 			slog.Warn(kept, append([]any{"path", target, "age_seconds", seconds}, apirefusal.LogFields(answer.failedErr)...)...)
-		default:
+		} else {
 			slog.Warn(kept, "path", target, "age_seconds", seconds, "status", answer.failedStatus)
 		}
 	} else if limited, ok := githubapp.AsRateLimit(err); ok {
