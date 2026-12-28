@@ -377,10 +377,16 @@ func threadPageDescription(entries, filters string) string {
 		contracts.MaxThreadPageLimit, contracts.DefaultThreadPageLimit, entries, filters)
 }
 
-// routes is every route of the server: package api's table, and the operations of modules that the
-// composition holds beside it.
+// routes is every route of the server: the operations of modules that the composition holds, and
+// each row of package api's table whose route no operation serves.
 func (s *server) routes() []apiRoute {
-	routes := append(s.tableRoutes(), composedOperations(s.deps.Routes)...)
+	operations := composedOperations(s.deps.Routes)
+	served := operationsByName(operations)
+	table := slices.DeleteFunc(s.tableRoutes(), func(row apiRoute) bool {
+		_, moved := served[row.Method+" "+row.Pattern]
+		return moved
+	})
+	routes := append(table, operations...)
 	if faults := stampRoutes(routes, s.deps.routeRegistries().sortedDeclarations()); len(faults) > 0 {
 		panic(strings.Join(faults, "; "))
 	}
