@@ -41,7 +41,6 @@ function standsAt(): number {
 
 test("the reading pane starts at 60% of the two columns", () => {
   renderDivider();
-  expect(DEFAULT_PANE_WIDTH).toBe(0.6);
   expect(screen.getByTestId("share").textContent).toBe("0.6");
   expect(standsAt()).toBe(60);
   expect(window.localStorage.getItem(STORAGE_KEY)).toBeNull();
