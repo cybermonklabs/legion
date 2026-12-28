@@ -25,6 +25,7 @@ go_test(
     srcs = [
         "ci_receipt_repair_registration_test.go",
         "excerpt_registration_test.go",
+        "heartbeat_error_test.go",
         "heartbeat_rollback_cancellation_test.go",
         "keyword_registration_test.go",
         "lock_waits_test.go",
