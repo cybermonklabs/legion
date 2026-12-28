@@ -65,10 +65,27 @@
   - **A worktree** is the jj workspace named in your task's `Working copy:` line. Prefer jj in it. After a git write there, run `jj git import`.
 - **Before your turn's first commit, preserve both branch heads and inherited edits.** Use the branch and workspace in your brief's `Working copy:` line. Its `origin` uses the deployment's configured repository route.
   1. If your brief gives a working-copy command, run it before fetching the branch. If it shows `<revision>`, resolve it as the brief says. Use its `--base` and `--merged-head` command for a next change.
-  2. If Legion does not support the brief's command, use its fallback. For a next change, follow the remedy the fallback prints. Switch to a newer Legion binary if it tells you to. If it fails without giving a remedy, report the error to the architect and stop. For a new issue branch with no `--from` support, run `git ls-remote --exit-code --heads origin refs/heads/<branch>`. Exit 0 means the branch exists. Exit 2 means you must create it with `gh api --method POST repos/<owner>/<repo>/git/refs -f ref=refs/heads/<branch> -f sha=<revision>`. For any other exit, report the error to the architect and stop.
+  2. If Legion does not support the brief's command, use its fallback.
+     For a next change, follow the remedy it prints. Switch to a newer Legion binary if it tells you to.
+     If the fallback fails without a remedy, report the error to the architect and follow “Manual branch recovery” below.
+     For a new issue branch with no `--from` support, run `git ls-remote --exit-code --heads origin refs/heads/<branch>`.
+     Exit 0 means the branch exists. Exit 2 means you must create it with `gh api --method POST repos/<owner>/<repo>/git/refs -f ref=refs/heads/<branch> -f sha=<revision>`.
+     For any other exit, report the error and follow “Manual branch recovery”.
   3. Fetch the exact branch: `jj -R <workspace> git fetch --remote origin --branch 'exact:<branch>'`.
-  4. Compare the local bookmark, the fetched head and every parent of `@`. Use `exactly(heads(@- | bookmarks(exact:"<branch>") | remote_bookmarks(exact:"<branch>", exact:"origin")), 1)` for `<start>`. It selects the sole newest comparable head, retaining local commits when they are ahead. A fetch or selection refusal stops commits and merges. Tell the architect the output, both branch heads and every parent of `@`. Preserve the unpushed work, including edits inside `@`, until the architect decides. Never automatically merge competing histories or force a push.
+  4. Compare the local bookmark, the fetched head and every parent of `@`.
+     Use `exactly(heads(@- | bookmarks(exact:"<branch>") | remote_bookmarks(exact:"<branch>", exact:"origin")), 1)` for `<start>`.
+     It selects the sole newest comparable head and retains local commits when they are ahead.
+     On a fetch or selection refusal, preserve the assigned branch and its unpushed work, including edits inside `@`.
+     Give the architect the output, known branch heads and every parent of `@`. Say which heads you could not verify.
+     Follow “Manual branch recovery”. Never automatically merge competing histories or force a push.
   5. Inspect the inherited working-copy commit with `jj -R <workspace> log -r @ --no-graph -T 'empty'`. If it prints `true`, start a new change with `jj -R <workspace> new '<start>'`.
   6. If it prints `false`, read `jj -R <workspace> diff -r @`. If every edit is yours, run `jj -R <workspace> rebase -r @ -d '<start>'`, then `jj -R <workspace> new`, then `jj -R <workspace> squash --from @- --into @`. Resolve any conflicts in the new `@`. Reposition only this unpublished work, never pushed commits.
   7. Otherwise, or if authorship is uncertain, run `jj -R <workspace> new '<start>'` to set the inherited edits aside. Never describe or split the working-copy commit you inherited. Commit only your own paths from the new change.
   8. Merge missing input commits now if the brief assigns you branch preparation.
+
+- **Manual branch recovery.** If the assigned branch cannot be prepared safely, use a separate checkout.
+  You may create your own branch from the verified base. Use the exact input revisions the task requires.
+  Apply only your own edits. Keep the assigned branch, its checkout and inherited edits intact.
+  Continue work whose required inputs you can verify. Tell the architect which other inputs you could not verify.
+  Record the actual repository, branch and commit you used on the task.
+  Publish from that branch only if the task authorizes it. Use the normal push hooks and branch protections.

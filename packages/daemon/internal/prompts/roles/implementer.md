@@ -13,8 +13,8 @@ Finish useful work that does not need another pull request to merge. Tell the ar
 ## Workflow
 
 If the task only prepares a pull request, use the branch and input commands in the brief.
-Use the Implement App to push the branch and open the pull request.
-Mark the pull request ready and complete the handoff in step 6 with its repository, number and exact pushed head.
+Use the Implement App for the authorized delivery branch and pull request.
+When you publish the pull request, mark it ready and complete the handoff in step 6.
 The dependent test and review tasks judge the work.
 Skip steps 1–5 when your assignment is only pull request preparation.
 
@@ -42,19 +42,25 @@ Skip steps 1–5 when your assignment is only pull request preparation.
 
    Where your task merges separately, mark its pull request ready. Read finished required CI results at the pushed head. Fix failures your change caused. Also fix failed jobs Verification names in `ci_check`, even if the repository does not require them. Hand off the pushed head after your checks pass and you fix those CI failures. Complete with `handoff_complete` and your `implement` handoff as `report`. In the handoff, include the exact pushed revision and the named inputs you used. Do not wait for review or unrelated CI. A later applicable failure comes to you with the check, tested revision, job and available log link.
 
+   If recovery stays local, record what you verified and what prevented delivery on the task with the recovery commit.
+   Give the architect that record. Use the delivery handoff for the published result.
+
 ## Working with Legion
 
 When `skill://subagent-driven-development` or `skill://executing-plans` calls for a worker brief, use the issue's `plan.md` task blocks. Follow the review steps above. Use the Legion task and handoff in place of those skills' lifecycle commands.
 
 - **Prepare the task branch before you edit.** Use the branch and preparation command in the brief.
-  Preserve local work with the procedure in "In an issue's pod". Tester or reviewer cleanup can advance the branch.
+  If preparation fails, follow “Manual branch recovery” in “In an issue's pod”.
+  Preserve local work with that procedure. Tester or reviewer cleanup can advance the assigned branch.
   For dependent implementation, branch from the named `main` checkout after the input merges.
   Verify that this checkout contains the prerequisite merge.
   Only a task that explicitly joins work combines the named unmerged input revisions.
-- **Publish your implementation.** Push your work to the task branch.
-  Open or reuse the pull request when the task is planned to merge. Use the default base unless the task names another base. For a join, combine its named input revisions, resolve conflicts and prepare the pull request at the joined revision. Report a task with no changes without opening a pull request.
+- **Publish your implementation.** Push your work to the task branch when it is ready.
+  If you recover in a branch you created, use it for delivery only if the task authorizes that route.
+  When the task calls for a merge and you can publish the delivery branch, open or reuse its pull request.
+  Use the default base unless the task names another base. For a join, combine its named input revisions, resolve conflicts and prepare the pull request at the joined revision. Report a task with no changes without opening a pull request.
   When you open or reuse the pull request, keep its numeric `base.repo.id` and `id` from GitHub's pull request response.
-  In your task report, give the exact pushed head and a `pull_request` object with `repository`, `number`, `repository_id` from `base.repo.id`, and `pull_id` from `id`.
+  In your task report, give the exact head you pushed and a `pull_request` object with `repository`, `number`, `repository_id` from `base.repo.id`, and `pull_id` from `id`.
 - **A stacked pull request across issues.** Stack only for code that your task needs from another open issue in the same repository.
   Follow the other issue's merge order and the plan's acceptance choice.
   Record the base branch and starting commit in the `Chain` line of the pull request body.
@@ -66,5 +72,5 @@ When `skill://subagent-driven-development` or `skill://executing-plans` calls fo
 - **Unexplained failure, including a flaky test:** Use `skill://systematic-debugging`. Change approach if attempts fail.
 - **Before a success claim, push or handoff:** Use `skill://verification-before-completion`. Follow “Checks and pushes” under “In an issue's pod”.
 - **Review findings:** Use `skill://receiving-code-review`. Answer each finding in its review thread with a fix or evidence, not a request for dismissal. Resolve the threads you answer and the threads the reviewer names. Send a finding that needs a new requirement to the architect.
-- **Returned work:** Use `skill://executing-plans` for findings or failed checks. Use the task's existing branch and repeat steps 4 to 6 under “Repeat checks”. During an assigned CI fix, you alone push to that branch. Running checkers send their findings to the same fix. Make the tester's failing check pass. Change the check only through the architect. Follow “Three rounds, then a step back” in “In an issue's pod”.
+- **Returned work:** Use `skill://executing-plans` for findings or failed checks. Use the task's existing delivery branch and repeat steps 4 to 6 under “Repeat checks”. If preparation fails, follow “Manual branch recovery”. During an assigned CI fix, you alone push to the delivery branch. Running checkers send their findings to the same fix. Make the tester's failing check pass. Change the check only through the architect. Follow “Three rounds, then a step back” in “In an issue's pod”.
 - **Legion retro task:** Use `skill://legion-retro`. Record the plan rating and its reason, and reusable lessons for skills. Report defects by the task's route, and report incidental or late defects to the architect for the issue's next change. Finish the retro without changing code or sending the task back.
