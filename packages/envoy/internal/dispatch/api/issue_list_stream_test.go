@@ -2353,9 +2353,9 @@ func TestTwoStreamsHoldOneConnectionEachAndGiveItBack(t *testing.T) {
 // issueListQuery (routes_shapes.go): it fails if any key of issueListQuery has no row, verifies
 // that every unpaged form at the present streams (writing its first block before its last fetch
 // over a list longer than one block), and verifies that paged forms, as_of reads, judged
-// route_status states, an after= this server cannot page (400 INVALID_QUERY) and an unpaged
-// listing of one priority's issues once the server sends that page its own statement
-// (priorityPageSource, after the fills of priority_members) stay buffered.
+// route_status states, an after= beside another filter (400 INVALID_QUERY) and an unpaged
+// listing of one priority's issues, which has a statement of its own (servesPriorityPage), stay
+// buffered.
 //
 // Base verdict: fails at the base commit (no unpaged form streams at the base).
 //
@@ -2433,7 +2433,6 @@ func TestEveryUnpagedListingFormStreams(t *testing.T) {
 		wantStream   bool
 		wantStatus   int
 		listenerDown bool
-		servedPage   bool
 	}
 	rows := []formRow{
 		{key: "", name: "bare unpaged", target: "/api/v1/issues", wantStream: true},
@@ -2446,7 +2445,7 @@ func TestEveryUnpagedListingFormStreams(t *testing.T) {
 		{key: "closed_since", name: "closed_since", target: "/api/v1/issues?closed_since=" + url.QueryEscape(closedStart.Format(time.RFC3339)), wantStream: true},
 		{key: "closed_before", name: "closed_before", target: "/api/v1/issues?closed_before=" + url.QueryEscape(closedEnd.Format(time.RFC3339)), wantStream: true},
 		{key: "priority", name: "priority", target: "/api/v1/issues?priority=1", wantStream: true},
-		{key: "advances", name: "advances", target: "/api/v1/issues?advances=" + prioID, wantStream: true},
+		{key: "advances", name: "advances=any", target: "/api/v1/issues?advances=any", wantStream: true},
 		{key: "own", name: "own", target: "/api/v1/issues?advances=" + prioID + "&own=true", wantStream: true},
 		{key: "moved", name: "moved", target: "/api/v1/issues?moved=true&status=backlog", wantStream: true},
 		{key: "open", name: "open", target: "/api/v1/issues?open=true", wantStream: true},
@@ -2458,8 +2457,9 @@ func TestEveryUnpagedListingFormStreams(t *testing.T) {
 		{key: "limit", name: "paged limit (buffered)", target: "/api/v1/issues?project=INV&limit=2", wantStream: false},
 		{key: "offset", name: "paged offset (buffered)", target: "/api/v1/issues?project=INV&offset=1", wantStream: false},
 		{key: "as_of", name: "as_of cut (buffered)", target: "/api/v1/issues?project=INV&as_of=" + url.QueryEscape(cut), wantStream: false},
-		{key: "after", name: "after while the server sends the listing's text (refused, buffered)", target: "/api/v1/issues?advances=" + prioID + "&after=" + url.QueryEscape(cursor), wantStream: false, wantStatus: http.StatusBadRequest},
-		{key: "", name: "advances=<id> once its page is served (buffered)", target: "/api/v1/issues?advances=" + prioID, wantStream: false, servedPage: true},
+		{key: "after", name: "after beside another filter (refused, buffered)", target: "/api/v1/issues?project=INV&after=" + url.QueryEscape(cursor), wantStream: false, wantStatus: http.StatusBadRequest},
+		{key: "", name: "after over one priority's issues (buffered)", target: "/api/v1/issues?advances=" + prioID + "&after=" + url.QueryEscape(cursor), wantStream: false},
+		{key: "", name: "advances=<id> (its own statement, buffered)", target: "/api/v1/issues?advances=" + prioID, wantStream: false},
 	}
 
 	covered := map[string]bool{}
@@ -2489,13 +2489,6 @@ func TestEveryUnpagedListingFormStreams(t *testing.T) {
 	logged := captureLog(t)
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
-			if row.servedPage {
-				fillPriorityMembers(t, rawDB)
-				testwait.Until(t, "the server to send a priority's page its own statement", func() (struct{}, bool) {
-					_, served := served.priorityPageSource(ctx)
-					return struct{}{}, served
-				})
-			}
 			roster.down.Store(row.listenerDown)
 			served.rosters.ttl, served.rosters.silenceTTL = 0, 0
 

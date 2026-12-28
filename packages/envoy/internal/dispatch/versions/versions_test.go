@@ -1193,6 +1193,42 @@ func TestReadableTaskRunStartsRepeatSkipsPrefilledText(t *testing.T) {
 	}
 }
 
+func TestATaskRunStartsWriteAfterAVersionWithNoStartsStoresNoneAndReadsNoEarlierVersion(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db := storetest.Open(t)
+	document := seedDocument(t, db, "SAVE", "SAVE-1", 1, "plan")
+	const task = ":::plan_task{#review steps=\"tester\"}\nReview the change.\n:::\n"
+	for number := 1; number <= 3; number++ {
+		insertWholeVersion(t, db, document, number, task, 1)
+	}
+	trace := &storetest.StatementRecorder{}
+	traced := storetest.TracedStore(t, db, trace)
+	requireOneVersionRead := func(after string) {
+		t.Helper()
+		var read []string
+		for _, sql := range trace.Statements() {
+			if strings.Contains(sql, "artifact_versions") {
+				read = append(read, sql)
+			}
+		}
+		if len(read) != 1 || strings.Contains(read[0], "artifact_version_text") {
+			t.Fatalf("after %s, %d statements ran on artifact_versions, want only the read of version 3's stored starts, which loads no text: %q", after, len(read), read)
+		}
+	}
+
+	starts, err := versions.TaskRunStartsForWrite(ctx, traced.Pool, document, 4, task, nil)
+	if err != nil || starts != nil {
+		t.Fatalf("version 4 after version 3, which stores no starts, answers %v and %v, want no starts", starts, err)
+	}
+	requireOneVersionRead("version 4")
+
+	if empty, err := versions.TaskRunStartsForWrite(ctx, traced.Pool, document, 4, "No tasks.\n", nil); err != nil || empty == nil || len(empty) != 0 {
+		t.Fatalf("version 4 with no plan task answers %v and %v, want an empty map", empty, err)
+	}
+	requireOneVersionRead("version 4 with no plan task")
+}
+
 func TestCopyVersionsWritesEachVersionWithItsFormRow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1230,7 +1266,26 @@ func TestCopyVersionsWritesEachVersionWithItsFormRow(t *testing.T) {
 	t.Run("on the head schema", func(t *testing.T) {
 		db := storetest.Open(t)
 		artifactID := seedDocument(t, db, "CPY", "CPY-1", 1, "spec")
+		if _, err := db.Pool.Exec(ctx, `
+			create table copied_search_writes (number integer not null);
+			create function record_copied_search_write() returns trigger language plpgsql as $$
+			begin
+				insert into copied_search_writes values (new.number);
+				return null;
+			end $$;
+			create trigger copied_search_write after insert or update on document_search
+				for each row execute function record_copied_search_write()
+		`); err != nil {
+			t.Fatalf("observe copied search writes: %v", err)
+		}
 		copied(t, db, versions.HeadForm, artifactID, []int{1, 2}, []int{3})
+		var writes []int
+		if err := db.Pool.QueryRow(ctx, `select array_agg(number order by number) from copied_search_writes`).Scan(&writes); err != nil {
+			t.Fatalf("read copied search writes: %v", err)
+		}
+		if len(writes) != 2 || writes[0] != 2 || writes[1] != 3 {
+			t.Errorf("copied versions wrote latest search numbers %v, want [2 3] from the two batches", writes)
+		}
 		stored, err := versions.Texts(ctx, db.Pool, artifactID, []int{1, 2, 3})
 		if err != nil {
 			t.Fatalf("versions.Texts: %v", err)

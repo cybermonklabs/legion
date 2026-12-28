@@ -195,7 +195,9 @@ func (s *Store) startReaderProcess(t testing.TB, config, clickHouse string, log 
 	return &runningReader{stop: stop, kill: kill, address: address}
 }
 
-func (s *Store) inputCounts(t testing.TB) map[string]uint64 {
+const pipelineFilterPath = `path="root.pipeline.processors.0"`
+
+func (s *Store) readerCounts(t testing.TB) (received map[string]uint64, dropped uint64) {
 	t.Helper()
 	if s.running == nil {
 		t.Fatal("read delivery counters: the reader is not running")
@@ -218,22 +220,31 @@ func (s *Store) inputCounts(t testing.TB) map[string]uint64 {
 	if err := json.NewDecoder(resp.Body).Decode(&metrics); err != nil {
 		t.Fatalf("decode reader metrics: %v", err)
 	}
-	counts := map[string]uint64{}
+	received = map[string]uint64{}
+	filter := map[string]uint64{}
 	for key, value := range metrics {
-		if !strings.HasPrefix(key, "input_received{") {
+		name, labels, _ := strings.Cut(key, "{")
+		counter, counters := "", received
+		switch {
+		case name == "input_received":
+			for _, label := range []string{"clickhouse_notifications", "clickhouse_ci"} {
+				if strings.Contains(labels, `label="`+label+`"`) {
+					counter = label
+				}
+			}
+		case (name == "processor_received" || name == "processor_sent") && strings.Contains(labels, pipelineFilterPath):
+			counter, counters = name, filter
+		}
+		if counter == "" {
 			continue
 		}
-		for _, label := range []string{"clickhouse_notifications", "clickhouse_ci"} {
-			if strings.Contains(key, `label="`+label+`"`) {
-				var count uint64
-				if err := json.Unmarshal(value, &count); err != nil {
-					t.Fatalf("read %s: %v", key, err)
-				}
-				counts[label] += count
-			}
+		var count uint64
+		if err := json.Unmarshal(value, &count); err != nil {
+			t.Fatalf("read %s: %v", key, err)
 		}
+		counters[counter] += count
 	}
-	return counts
+	return received, filter["processor_received"] - filter["processor_sent"]
 }
 
 func awaitReader(t testing.TB, address string, ended <-chan struct{}, waited *error) error {
