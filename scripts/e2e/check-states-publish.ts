@@ -1,4 +1,5 @@
-import { connect, StringCodec } from "nats";
+import { jetstreamManager } from "@nats-io/jetstream";
+import { connect } from "@nats-io/transport-node";
 import { CheckStateChangedEventPayloadSchema } from "../../packages/contracts/src/dispatch-api-issues";
 import {
   commandText,
@@ -78,7 +79,6 @@ const runDispatch = dispatchRunner({ session, token: agentToken, url: dispatchUr
 
 type Json = Record<string, unknown>;
 
-const codec = StringCodec();
 const nats = await connect({ name: "check-states-publish", servers: natsUrl });
 
 interface Seen {
@@ -98,7 +98,7 @@ const subscription = nats.subscribe(`notifications.dispatch.issue.${issue}.>`);
 void (async () => {
   for await (const message of subscription) {
     try {
-      const envelope = JSON.parse(codec.decode(message.data)) as Json;
+      const envelope = message.json<Json>();
       const event = JSON.parse(String(envelope.payload)) as Json;
       const id = Number(event.id);
       if (seenIDs.has(id)) {
@@ -284,19 +284,17 @@ async function publishPullRequest(fields: Record<string, string>): Promise<strin
   const eventID = `check-states-publish-pr-${pullRequest}-${fields.action}-${String(fields.head_sha).slice(0, 7)}`;
   nats.publish(
     subject,
-    codec.encode(
-      JSON.stringify({
-        dedupe_key: eventID,
-        event_id: eventID,
-        issued_at: Date.now(),
-        payload: JSON.stringify(payload),
-        payload_summary: subject,
-        source: "github",
-        source_event_id: eventID,
-        topic: subject,
-        trace_id: eventID,
-      })
-    )
+    JSON.stringify({
+      dedupe_key: eventID,
+      event_id: eventID,
+      issued_at: Date.now(),
+      payload: JSON.stringify(payload),
+      payload_summary: subject,
+      source: "github",
+      source_event_id: eventID,
+      topic: subject,
+      trace_id: eventID,
+    })
   );
   await nats.flush();
   return subject;
@@ -673,7 +671,7 @@ await asPerson("PUT", `/api/v1/projects/${project}/default-repository`, { repo }
 );
 
 {
-  const manager = await nats.jetstreamManager();
+  const manager = await jetstreamManager(nats);
   const deadline = Date.now() + intakeBindWaitMs;
   let state = "not read";
   for (;;) {
