@@ -59,6 +59,11 @@ var judgedEdges = []judgedEdge{
 		why:      "the server reads or writes the version, post, event or definition first, and takes the project from an item that it has read",
 	},
 	{
+		children: []string{"search_text_versions"},
+		parents:  []string{"asks", "comments", "messages", "projects"},
+		why:      "the server makes a version from an event of the item, and the item's own write appends that event",
+	},
+	{
 		children: []string{"request_keys"},
 		parents:  []string{"request_key_steps"},
 		why:      "a step comes after its key, and the step's insert stamps the key through its Changes",

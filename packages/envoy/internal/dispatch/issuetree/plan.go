@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
+// planIssues has offset 0 so that the few blockers of an issue are read first, and not each issue of the tree searched among them.
 var planIssues = `with recursive held(key,title,status,parent,path,visible,closed,rank) as (
 	select i.key,i.title,i.status,''::text,array[i.key],true,(i.closed_at is not null or i.status='done'),''::text collate "C"
 	from issues i where i.key=$1
@@ -23,8 +24,10 @@ var planIssues = `with recursive held(key,title,status,parent,path,visible,close
 	from held h join issues i on i.parent_key=h.key where not i.key=any(h.path)
 )
 select h.key,h.title,h.status,h.parent,h.closed,
-       array(select l.target_key from issue_links l join held target on target.key=l.target_key and target.visible
-             where l.issue_key=h.key and l.kind='blocked_by' order by l.target_key)
+       array(select l.target_key from (
+               select b.target_key from issue_links b where b.issue_key=h.key and b.kind='blocked_by' offset 0
+             ) l join held target on target.key=l.target_key and target.visible
+             order by l.target_key)
 from held h where h.visible order by h.rank collate "C"`
 
 var planDocuments = `select distinct on(a.issue_key) a.id::text,v.number,b.version

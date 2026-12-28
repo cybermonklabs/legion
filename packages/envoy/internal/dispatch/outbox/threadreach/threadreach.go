@@ -91,6 +91,8 @@ const RecipientsQuery = `
 	order by 1, found.rank nulls last, followed.since, 2
 `
 
+// LeavesQuery has offset 0 so that each comment of a thread is searched by its id. PostgreSQL can guess thousands of replies to
+// one comment, and then reads all comments instead.
 const LeavesQuery = `
 	with recursive
 	up as (
@@ -122,7 +124,12 @@ const LeavesQuery = `
 		)
 		select 1
 		from below b
-		join comments c on c.id = b.id
+		cross join lateral (
+			select c.author, c.created_at
+			from comments c
+			where c.id = b.id
+			offset 0
+		) c
 		where c.author->>'kind' = 'session' and c.author->>'id' = l.session_id
 		  and c.created_at > l.since
 	)

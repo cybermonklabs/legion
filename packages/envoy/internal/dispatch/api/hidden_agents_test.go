@@ -146,6 +146,8 @@ func TestAnAgentIsHiddenByItsStoredProjectOrTheOneOnTheActor(t *testing.T) {
 		t.Fatalf("%s reads no comment %s", reader, comment)
 		return model.Actor{}
 	}
+	// The answer to the comment of the limited member's agent has asked already.
+	rig.questions.asked.Store(0)
 	for _, reader := range fullMembers {
 		for _, comment := range comments {
 			if author := named(reader, comment.id); author.ID != comment.agent && (author.Act == nil || author.Act.Session != comment.agent) {
