@@ -534,10 +534,10 @@ func TestAReadFailureKeepsTheNonSuccessStatus(t *testing.T) {
 // A read GitHub refuses with a rate limit whose body it cut off is the *RateLimitError with no
 // partial response, as every cut-off read has none, and the client holds the token's installation
 // for the refusal's wait: a 429 with a Retry-After, a 403 with no requests remaining, and a 429
-// whose cut-off bytes happen to parse as JSON. The limit is marked incomplete, and neither its
-// text nor its Message reads the bytes that arrived as GitHub's refusal. The controls: the whole
-// 429 is GitHub's status and body to the read, with the same hold, and a cut-off 403 whose status
-// and headers name no limit stays the read error, with no hold.
+// whose cut-off bytes happen to parse as JSON. The limit is marked incomplete, its text names how
+// many bytes arrived, and neither its text nor its Message reads those bytes as GitHub's refusal.
+// The controls: the whole 429 is GitHub's status and body to the read, with the same hold, and a
+// cut-off 403 whose status and headers name no limit stays the read error, with no hold.
 func TestACutOffRateLimitRefusalIsTheLimitWithNoPartialResponse(t *testing.T) {
 	reset := strconv.FormatInt(time.Now().Add(time.Minute).Unix(), 10)
 	for _, tc := range []struct {
@@ -596,9 +596,10 @@ func TestACutOffRateLimitRefusalIsTheLimitWithNoPartialResponse(t *testing.T) {
 			switch {
 			case tc.limited && (!isLimit || limited.Held):
 				t.Errorf("Read error = %v, want GitHub's rate limit", err)
-			case tc.limited && (!limited.Incomplete || limited.Message() != "" || strings.Contains(limited.Error(), tc.body)):
-				t.Errorf("Read limit %q, incomplete %t, message %q; want it incomplete with no cut-off bytes read as GitHub's refusal",
-					limited.Error(), limited.Incomplete, limited.Message())
+			case tc.limited && (!limited.Incomplete || limited.Message() != "" || strings.Contains(limited.Error(), tc.body) ||
+				!strings.Contains(limited.Error(), fmt.Sprintf("cut its body off after %d bytes", len(tc.body)))):
+				t.Errorf("Read limit %q, incomplete %t, message %q; want it incomplete, naming the %d bytes that arrived and reading none of them as GitHub's refusal",
+					limited.Error(), limited.Incomplete, limited.Message(), len(tc.body))
 			case !tc.limited && (isLimit || !errors.As(err, &incomplete) || incomplete.Status != tc.status):
 				t.Errorf("Read error = %v, want the read error with GitHub's status %d", err, tc.status)
 			}
