@@ -148,8 +148,8 @@ func (c *comparisonReader) live() *liveFacts {
 }
 
 func (c *comparisonReader) wholeReads() []delivery.CIWholeRead {
-	if live := c.live(); live != nil {
-		return live.wholeReads
+	if live := c.live(); live != nil && live.request != nil {
+		return live.request.pendingWholeReads()
 	}
 	return nil
 }

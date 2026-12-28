@@ -149,6 +149,7 @@ func (s *server) changeIssueStatusFrom(w http.ResponseWriter, r *http.Request, i
 	}
 	plan, err := s.planStatusChange(ctx, key, change, writer, resumed)
 	if err == nil && change.status == "done" {
+		ctx = withCloseRequest(ctx)
 		err = run.readClosingChecks(ctx, plan.steps)
 	}
 	if err == nil && plan.conflict != nil {
