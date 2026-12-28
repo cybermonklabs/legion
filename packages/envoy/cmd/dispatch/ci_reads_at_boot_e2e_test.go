@@ -333,12 +333,13 @@ func (s *bootReadsServer) gap(first *dispatchProcess) {
 		return lines, strings.Contains(lines, "reason=recorded_outside_the_intake") && strings.Contains(lines, filterMatch)
 	})
 	t.Logf("the gap's ERROR line, which the alert's filter %q matches: %s", filterMatch, strings.TrimSpace(second.Output.Lines(`msg="`+bootReadsGapLine+`"`)))
-	bootReadsAwait(t, bootReadsGapCounter+" up by 1 and the row counted", func() (string, bool) {
+	bootReadsAwait(t, bootReadsGapCounter+" up by the copies of the row and the row counted", func() (string, bool) {
 		after, _ := bootReadsSample(bootReadsMetrics(t, second), bootReadsGapCounter)
 		rows := s.gapRows()
-		return fmt.Sprintf("%s %v (the first boot's %v), rows %+v", bootReadsGapCounter, after, before, rows), after == before+1 && len(rows) == 1 && rows[0].counted
+		return fmt.Sprintf("%s %v (the first boot's %v), rows %+v", bootReadsGapCounter, after, before, rows),
+			len(rows) == 1 && rows[0].counted && after == before+float64(rows[0].last-rows[0].first+1)
 	})
-	t.Logf("the gap's counter %s is up by 1 from %v and its row %+v is counted", bootReadsGapCounter, before, s.gapRows())
+	t.Logf("the gap's counter %s is up by the copies of its row from %v, and its row %+v is counted", bootReadsGapCounter, before, s.gapRows())
 	s.awaitHead("R2 resolved by the exact read", func(head cievents.Head) (string, bool) {
 		run, held := bootReadsRunIn(head, bootReadsRunR2)
 		return fmt.Sprintf("held %t: %+v", held, run), held && !run.Unresolved && run.Status == "completed" && run.Conclusion == "success"

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -291,6 +292,106 @@ func TestCIPurgeRecordsOneGapFromTheFirstPendingCopy(t *testing.T) {
 	var count int
 	if err := db.Pool.QueryRow(ctx, `select count(*) from ci_event_gaps`).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("gap count = %d, err=%v; want 1", count, err)
+	}
+}
+
+// TestCIPurgeWaitsForTheCopyLanesWatchAndWritesOnlyTheCopiesNoRowNames pins the purge's place among
+// the writers of the copy stream's gap rows, whose rows that name their copies are disjoint. The
+// copy lane's watch holds its position row while it reads and writes the epoch's rows, so the purge
+// takes that row first: it waits for a watch that holds the row, reads the row that watch wrote, and
+// writes only the copies of its range that no row names yet. A row of unknown extent, such as a
+// replaced consumer's marker, names no copy and takes none away.
+// Mutants: the purge takes no lock (it reads the rows before the watch commits and writes 2..5
+// whole; fails); the purge writes its whole range (fails).
+func TestCIPurgeWaitsForTheCopyLanesWatchAndWritesOnlyTheCopiesNoRowNames(t *testing.T) {
+	db := storetest.Open(t)
+	_, url := testnats.Start(t)
+	conn := testnats.Connect(t, url)
+	defer conn.Close()
+	js, err := conn.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	addPurgeCopyStream(t, js, false)
+	addPurgeCopyConsumer(t, js)
+	for range 5 {
+		if _, err := js.Publish(purgeCopySubject, []byte("event")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx := testnats.Context(t)
+	sub, err := js.PullSubscribe(purgeCopySubjects, "", nats.Bind(purgeCopyStream, purgeCopyDurable))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sub.Unsubscribe() })
+	msgs, err := sub.Fetch(1, nats.Context(ctx))
+	if err != nil || len(msgs) != 1 {
+		t.Fatalf("fetch sequence 1: count=%d, err=%v", len(msgs), err)
+	}
+	if err := msgs[0].AckSync(nats.Context(ctx)); err != nil {
+		t.Fatal(err)
+	}
+	info, err := js.StreamInfo(purgeCopyStream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	epoch := bus.StreamEpoch(info.Created)
+	if _, err := db.Pool.Exec(ctx, `insert into ci_event_positions (durable, worker, last_applied_seq, last_applied_published_at, last_commit_at, stream_epoch)
+		values ($1, 0, 1, now(), now(), $2)`, bus.DispatchCICopiesPosition, epoch); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Pool.Exec(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to) values ($1, 2, 2, now(), now())`, epoch); err != nil {
+		t.Fatal(err)
+	}
+	watch, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = watch.Rollback(ctx) }()
+	if _, err := watch.Exec(ctx, `select 1 from ci_event_positions where durable = $1 and worker = 0 for update`, bus.DispatchCICopiesPosition); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := watch.Exec(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, unmeasured)
+		values ($1, 3, 4, now(), now(), false)`, epoch); err != nil {
+		t.Fatal(err)
+	}
+	env := envGetter(map[string]string{"DATABASE_URL": db.Pool.Config().ConnString(), "NATS_URLS": url, "XDG_CONFIG_HOME": t.TempDir()})
+	type result struct {
+		code     int
+		out, err string
+	}
+	done := make(chan result, 1)
+	go func() {
+		var out, errOut bytes.Buffer
+		code := runSubcommand(context.Background(), []string{"ci-purge", "--all", "--token-file", unauthenticatedToken(t)}, env, &out, &errOut)
+		done <- result{code, out.String(), errOut.String()}
+	}()
+	testwait.Until(t, "the purge to wait for the copy lane's position row", func() (string, bool) {
+		select {
+		case r := <-done:
+			t.Fatalf("the purge ended (code %d, stdout %s, stderr %s) while the watch held the copy lane's position row, want it to wait", r.code, r.out, r.err)
+		default:
+		}
+		var waiting bool
+		err := db.Pool.QueryRow(ctx, `select exists (select 1 from pg_stat_activity where datname = current_database()
+			and wait_event_type = 'Lock' and query like '%ci_event_positions%for update%')`).Scan(&waiting)
+		return fmt.Sprintf("waiting %t, %v", waiting, err), err == nil && waiting
+	})
+	if err := watch.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	r := testwait.Receive(t, "the purge to end", done)
+	if r.code != 0 {
+		t.Fatalf("code %d, stdout %s, stderr %s", r.code, r.out, r.err)
+	}
+	var rows string
+	if err := db.Pool.QueryRow(ctx, `select string_agg(first_seq || '..' || last_seq || case when unmeasured then '?' else '' end
+		|| case when operator_purge then 'o' else '' end, ' ' order by first_seq, last_seq, operator_purge) from ci_event_gaps`).Scan(&rows); err != nil {
+		t.Fatal(err)
+	}
+	if want := "2..2? 2..2o 3..4 5..5o"; rows != want {
+		t.Errorf("after the purge of 2..5 the gap rows are %q, want %q: the purge writes the copies the watch's row 3..4 does not name, and the marker at 2 names none", rows, want)
 	}
 }
 

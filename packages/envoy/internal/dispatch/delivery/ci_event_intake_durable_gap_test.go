@@ -1186,8 +1186,8 @@ func TestAHandedBackCopyThatExpiresWithNothingAfterItIsAnUnprovedTail(t *testing
 
 // TestAProvedTailIsTheRowItsUnprovedRecordOpenedAndCountsOnce pins a quiet tail that the next
 // copy's delivery proves. The proof makes the unproved gap row of that span the durable's proof,
-// so the lane holds one gap row for the span and counts one gap.
-// Mutant: the proof inserts a row of its own (two rows, two gaps counted; fails).
+// so the lane holds one gap row for the span and counts its copies once.
+// Mutant: the proof inserts a row of its own (two rows, the copies counted twice; fails).
 func TestAProvedTailIsTheRowItsUnprovedRecordOpenedAndCountsOnce(t *testing.T) {
 	t.Parallel()
 	r := newDurableGapRig(t, time.Minute)
@@ -1209,7 +1209,7 @@ func TestAProvedTailIsTheRowItsUnprovedRecordOpenedAndCountsOnce(t *testing.T) {
 	if gaps := r.ranges("ci_event_gaps"); !slices.Equal(gaps, want) {
 		t.Errorf("the lane holds gap rows %v for one tail, want one row %v", gaps, want)
 	}
-	if counted := ciMetricValue(t, r.meters, "envoy_dispatch_ci_intake_gap_messages_total"); counted != 1 {
-		t.Errorf("the lane counted %d gaps for one tail, want 1", counted)
+	if counted := ciMetricValue(t, r.meters, "envoy_dispatch_ci_intake_gap_messages_total"); counted != int64(last-first+1) {
+		t.Errorf("the lane counted %d copies for one tail of %d, want each once", counted, last-first+1)
 	}
 }
