@@ -9,10 +9,11 @@ import (
 // names, after the fields a stream reports, what the edit reached and leaves out what it did not:
 // a 0 is a measured 0, and a refused edit's line shows how far it came. The load and the wait for
 // the other servers are also in edit_lock_held_ms where the edit makes them under its lock, so the
-// fields do not add up to elapsed_ms. What the document service does once the edit's commit is
-// through runs on a context of its own, so it shows in elapsed_ms alone. Each time is read on the
-// clock the request is timed on (HandlerOn). The zero Edit, which a context that carries no edit
-// gets, records nothing.
+// fields do not add up to elapsed_ms. A conditional edit's wait for the other conditional edits of
+// its document in this process, before its transaction, shows in elapsed_ms alone. So does what the
+// document service does once the edit's commit is through, which runs on a context of its own. Each
+// time is read on the clock the request is timed on (HandlerOn). The zero Edit, which a context that
+// carries no edit gets, records nothing.
 type Edit struct{ rec *recorder }
 
 type editFacts struct {
