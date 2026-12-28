@@ -2,6 +2,12 @@ load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 # keep
+exports_files(
+    ["README.md"],
+    visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],
+)
+
+# keep
 ISOLATED = {
     "store_down_files_test": "TestEveryDownFileRestoresTheSchemaBeforeItsUp",
     "store_drop_index_wait_test": "TestTheBlockRefsTargetIndexDropWaitsOutAReaderPastTheRunnersAttempts",

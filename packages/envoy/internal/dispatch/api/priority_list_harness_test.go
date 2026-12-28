@@ -208,16 +208,40 @@ func analysed(t *testing.T, connection *pgxpool.Conn, statement speedStatement, 
 			t.Errorf("deallocate the statement: %v", err)
 		}
 	}()
-	var raw []byte
-	if err := connection.QueryRow(ctx, "explain (analyze, buffers, serialize, format json) execute forced_plan_statement"+speedLiterals(t, statement.arguments)).Scan(&raw); err != nil {
-		t.Fatalf("explain the statement under %s: %v", reading.mode, err)
+	var catalogs string
+	if err := connection.QueryRow(ctx, "select array_agg(oid order by oid)::text from pg_class where oid < 16384").Scan(&catalogs); err != nil {
+		t.Fatalf("name the catalogs: %v", err)
 	}
-	var plans []explainedPlan
-	if err := json.Unmarshal(raw, &plans); err != nil || len(plans) != 1 {
-		t.Fatalf("read the statement's plan under %s: %d plans, %v", reading.mode, len(plans), err)
+	catalogBlocks := "select sum(pg_stat_get_xact_blocks_fetched(catalogs.relation))::bigint from unnest('" + catalogs + "'::oid[]) as catalogs(relation)"
+	message := strings.Join([]string{
+		catalogBlocks, catalogBlocks,
+		"explain (analyze, buffers, serialize, format json) execute forced_plan_statement" + speedLiterals(t, statement.arguments),
+		catalogBlocks,
+	}, ";\n")
+	const mostSends = 3
+	for try := 1; try <= mostSends; try++ {
+		sent := fmt.Sprintf("statement under %s (send %d of at most %d)", reading.mode, try, mostSends)
+		results, err := connection.Conn().PgConn().Exec(ctx, message).ReadAll()
+		if err != nil || len(results) != 4 {
+			t.Fatalf("explain the %s: %d results, %v", sent, len(results), err)
+		}
+		raw := explainMessageValue(t, results[2], sent)
+		var plans []explainedPlan
+		if err := json.Unmarshal(raw, &plans); err != nil || len(plans) != 1 {
+			t.Fatalf("read the plan of the %s: %d plans, %v", sent, len(plans), err)
+		}
+		counted := *reading
+		counted.top, counted.milliseconds, counted.plan = plans[0].Plan, plans[0].ExecutionTime, string(raw)
+		counted.serialized = plans[0].Serialization.SharedHitBlocks + plans[0].Serialization.SharedReadBlocks
+		catalogReads := explainCatalogBlocks(t, results[3], sent) - explainCatalogBlocks(t, results[1], sent)
+		t.Logf("the %s reads %.0f blocks and %d of the catalogs", sent, counted.buffers()+counted.serialized, catalogReads)
+		if try == 1 || catalogReads == 0 || counted.buffers()+counted.serialized < reading.buffers()+reading.serialized {
+			*reading = counted
+		}
+		if catalogReads == 0 {
+			return
+		}
 	}
-	reading.top, reading.milliseconds, reading.plan = plans[0].Plan, plans[0].ExecutionTime, string(raw)
-	reading.serialized = plans[0].Serialization.SharedHitBlocks + plans[0].Serialization.SharedReadBlocks
 }
 
 type explainedPlan struct {

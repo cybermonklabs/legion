@@ -375,13 +375,17 @@ func openAPILiveRepresentations(t *testing.T, client *http.Client, process *disp
 
 func requireOpenAPICache(t *testing.T, answer serviceDescReply, tag string) {
 	t.Helper()
-	if got := answer.header.Get("Cache-Control"); got != "max-age=300" {
-		t.Errorf("%s: Cache-Control = %q, want max-age=300", answer.request, got)
+	wantCache := "max-age=300"
+	if answer.header.Get("Dispatch-Caller") != "" {
+		wantCache = "private, no-cache"
+	}
+	if got := answer.header.Get("Cache-Control"); got != wantCache {
+		t.Errorf("%s: Cache-Control = %q, want %s", answer.request, got, wantCache)
 	}
 	if got := answer.header.Get("ETag"); got != tag {
 		t.Errorf("%s: ETag = %q, want %q", answer.request, got, tag)
 	}
-	for _, key := range []string{"Accept-Encoding", "Dispatch-Trees"} {
+	for _, key := range []string{"Accept-Encoding", "Dispatch-Trees", "Authorization", "Cookie", "X-Dispatch-User", "X-Goog-IAP-JWT-Assertion"} {
 		count := 0
 		for _, line := range answer.header.Values("Vary") {
 			for _, field := range strings.Split(line, ",") {
