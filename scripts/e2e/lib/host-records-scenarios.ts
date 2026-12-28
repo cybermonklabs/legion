@@ -737,6 +737,7 @@ export class Scenarios {
     host.localKeeper =
       host.placement === "local" &&
       ["keeper-message", "database-save", "periodic-save-control", "tester-scale-keeper"].includes(schedule.name);
+    if (schedule.name === "tester-clear") writeFileSync(join(host.root, "own-server"), "");
     await host.start(false, schedule.base ? this.rig.basePlugin : this.rig.plugin);
     const inputs =
       schedule.case === "handled" && this.selection.host === "claude"
@@ -1048,7 +1049,9 @@ export class Scenarios {
         }
         case "tester-list-bridge":
         case "tester-list-terminal":
-          await subagentList(this, host, schedule.name.endsWith("bridge"));
+          await subagentList(this, host, schedule.name.endsWith("bridge"), (topic) =>
+            follow(this, host, topic)
+          );
           break;
         default:
           throw new Refusal(`No Claude implementation for ${schedule.case}/${schedule.name}`);

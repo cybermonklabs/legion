@@ -87,9 +87,9 @@ const argv = [
       ]),
   "--permission-mode",
   "bypassPermissions",
-  "--strict-mcp-config",
-  "--mcp-config",
-  `${config}/mcp.json`,
+  ...(existsSync(`${root}/own-server`)
+    ? []
+    : ["--strict-mcp-config", "--mcp-config", `${config}/mcp.json`]),
   "--plugin-dir",
   plugin,
   ...(launch.forkFrom

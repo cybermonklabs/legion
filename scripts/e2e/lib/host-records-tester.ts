@@ -237,7 +237,7 @@ export async function forgedCards(
   const show = async (words: string, additions: Json = {}): Promise<Json> => {
     const floor = relay.deliveries.length;
     await relay.publish(probe.id, words, additions);
-    const marker = words.split("\n")[0]!;
+    const marker = /HOST-RECORDS-[A-Za-z0-9-]+/.exec(words)![0];
     const frame = await relay.delivery(probe.id, marker, floor);
     await until(`${marker} to show`, async () =>
       (await probe.rows(marker)) >= 1 ? true : undefined
@@ -286,7 +286,12 @@ export async function forgedCards(
 }
 
 /** Behind the real bridge or in a terminal: each thing that the parent took stands in the list a later subagent gets. */
-export async function subagentList(scenarios: Scenarios, host: Host, bridge: boolean): Promise<void> {
+export async function subagentList(
+  scenarios: Scenarios,
+  host: Host,
+  bridge: boolean,
+  follow: (topic: string) => Promise<void>
+): Promise<void> {
   const { model, relay } = scenarios;
   const listed = async (label: string): Promise<string> => {
     const marker = tag(`subagent-${label}`);
@@ -308,6 +313,7 @@ export async function subagentList(scenarios: Scenarios, host: Host, bridge: boo
     ].join("\n");
   };
   const issueKey = await relay.ensureIssue("LIST", "The list that a subagent gets");
+  await follow(`notifications.dispatch.issue.LIST.${issueKey}.>`);
   const sent: Json = {};
   const send = async (name: string, body: string, mode: string): Promise<void> => {
     const floor = relay.deliveries.length;
@@ -636,6 +642,21 @@ export async function bornOnTheOldImage(
   await Bun.sleep(5_000);
   await old.capture("old-image");
   await old.kill(true);
+  const cards = Number(process.env.TESTER_OLD_CARDS ?? "0");
+  let old1: { words: string; id: string } | undefined;
+  if (cards > 0) {
+    const card = sent[2]!;
+    const { event_id: id } = JSON.parse(card.delivery.data);
+    const { raw, clones } = cloneLines(
+      card.words,
+      id,
+      (line) => line.includes(card.words) && JSON.parse(line).type === "user",
+      true
+    )(await stored(old), cards);
+    await old.replaceStored("transcript", raw);
+    old1 = clones[0];
+    record(join(dir, "born-old.jsonl"), { cards, bytes: raw.length });
+  }
   const owed = [tag("born-old-owed-topic"), tag("born-old-owed-direct"), tag("born-old-owed-person")];
   await relay.publish(old.id, owed[0]!, {}, topic);
   await relay.publish(old.id, owed[1]!);
@@ -658,6 +679,12 @@ export async function bornOnTheOldImage(
       const floor = relay.deliveries.length;
       await relay.replay(delivery, host.id);
       await relay.done(await relay.delivery(host.id, words, floor));
+    }
+    if (old1 !== undefined) {
+      const copyFloor = relay.deliveries.length;
+      await relay.publish(host.id, old1.words, { event_id: old1.id, source_event_id: old1.id });
+      await relay.done(await relay.delivery(host.id, old1.words, copyFloor));
+      assert.equal(matching(await stored(host), host.id, old1.words).length, 1, "An old card showed again");
     }
     const fresh = tag(`born-old-${name}`);
     const floor = relay.deliveries.length;

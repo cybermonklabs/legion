@@ -79,7 +79,7 @@ export class Model {
             }
           : topicTool
           ? args
-          : { query: `select:mcp__legion__${wanted}`, max_results: 5 };
+          : { query: `select:mcp__legion__${wanted},mcp__plugin_claude-envoy_envoy__${wanted}`, max_results: 5 };
         const block = tool
           ? { type: "tool_use", id: toolId, name: tool.name, input: toolInput }
           : { type: "text", text: reply };
