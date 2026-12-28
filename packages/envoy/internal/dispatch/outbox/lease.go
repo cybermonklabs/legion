@@ -303,7 +303,8 @@ func (o *Outbox) Run(ctx context.Context) {
 	wg.Go(func() { o.listen(ctx) })
 	wg.Go(func() { o.wakeOnCommits(ctx) })
 	if o.deps.Publisher != nil {
-		wg.Go(func() { o.wakeOnConnectionChange(ctx) })
+		changed := o.deps.Publisher.ConnectionChanged()
+		wg.Go(func() { o.wakeOnConnectionChange(ctx, changed) })
 	}
 	// The publisher is one of the process's transaction openers, so its context carries the
 	// pool's marker: a read it ever makes while one of its transactions is open is refused
@@ -394,14 +395,16 @@ func (o *Outbox) wakeOnCommits(ctx context.Context) {
 
 // wakeOnConnectionChange wakes the holder at every change of its NATS connection, until ctx ends: a
 // holder resends what a lost connection released, or starts counting natsLossGrace. A standby waits
-// on the change itself (standby).
-func (o *Outbox) wakeOnConnectionChange(ctx context.Context) {
+// on the change itself (standby). changed is the next change's channel, taken before the publisher's
+// first turn; each later one is taken before the signal, so a change in between still wakes the
+// holder.
+func (o *Outbox) wakeOnConnectionChange(ctx context.Context, changed <-chan struct{}) {
 	for {
-		changed := o.deps.Publisher.ConnectionChanged()
 		select {
 		case <-ctx.Done():
 			return
 		case <-changed:
+			changed = o.deps.Publisher.ConnectionChanged()
 			o.signal()
 		}
 	}
