@@ -109,7 +109,7 @@ func (a *Attributor) SharedPullRequestItem(ctx context.Context, q store.Queryer,
 	var item SharedPullRequestItem
 	head := &item.Head
 	if err := rows.Scan(&head.Repo, &head.Number, &head.HeadSHA, &head.HeadRef, &head.BaseRef, &head.MergeCommitSHA, &head.Open, &head.CheckedAt, &head.EventAt,
-		&head.LinkedRepo, &head.PullRepo, &head.MergedAt, &head.AttributionRule, &head.MergeRank, &head.InRepo, &item.TargetProjectKeys); err != nil {
+		&head.LinkedRepo, &head.PullRepo, &head.MergedAt, &head.AttributionRule, &head.MergeRank, &head.InRepo, &head.CIReadWholeSHA, &item.TargetProjectKeys); err != nil {
 		return SharedPullRequestItem{}, false, fmt.Errorf("read the admitted shared pull request of %s: %w", issue, err)
 	}
 	return item, true, rows.Err()

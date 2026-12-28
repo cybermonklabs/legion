@@ -60,22 +60,9 @@ const rankOrderFirstText = "-- 20261201141645_project_rank_order.up.sql — the 
 	"  add column rank_order text\n" +
 	"  check (rank_order in ('priority_first', 'board_rank_alone'));\n"
 
-// openBeforeTheRankOrderSetting returns a store on a database of the test's own as a release that
-// does not hold this tree's migrations of the setting left it. It applies every embedded migration
-// up to beforeRequestRoles, since a later one names the table, but the carry's, the widening's and
-// the delivery-rank setting trigger's
-// (rankRevisionSettingFiles), which need the table, and, of rankOrderVersion, either none (first
-// false), as production holds it, having never run that version though it ran versions after it,
-// or the first text (first true, rankOrderFirstText), as a database that ran the column holds it.
-// A test writes the rows that release wrote, then calls Migrate, as the next release's boot does.
-// The store is a clone of the template at the version before rankOrderVersion
-// (openMigratedTestStore), to which it applies that set. The set leaves the baseline out, since it
-// drops and changes files the baseline covers (pgmigrate.WithoutBaselines). It fails t when the
-// embedded set holds no file of the migrations to leave out or replace, since a set made from it
-// would not be the one that release ran.
 func openBeforeTheRankOrderSetting(t *testing.T, first bool) *Store {
 	t.Helper()
-	set := migrationsThrough(t, beforeRequestRoles(t))
+	set := migrationsThrough(t, readerGrantVersion)
 	for name, file := range set {
 		if pgmigrate.IsBaselineText(string(file.Data)) {
 			delete(set, name)
@@ -321,9 +308,8 @@ func TestTheProjectRankOrderMigrationKeepsAnExistingProject(t *testing.T) {
 // lock on projects, so none waits behind the reads of the release that still serves while this
 // one rolls, which hold projects almost always. The database is production's
 // (openBeforeTheRankOrderSetting, first false), holding projects; the holder takes its lock before
-// the next release's migrations run, up to beforeRequestRoles, since a later one locks projects by
-// design, and still holds it once the three versions are recorded. The first text of
-// 20261201141645, an ALTER TABLE of projects, waits on the holder
+// Migrate, as the next release's boot runs, and still holds it once Migrate has recorded the three
+// versions. The first text of 20261201141645, an ALTER TABLE of projects, waits on the holder
 // instead, and fails here, as would a widening of a check on projects.
 func TestTheProjectRankOrderMigrationsRunBesideAnExclusiveLockOnProjects(t *testing.T) {
 	t.Parallel()
@@ -347,10 +333,10 @@ func TestTheProjectRankOrderMigrationsRunBesideAnExclusiveLockOnProjects(t *test
 	bounded, cancel := context.WithTimeout(ctx, deadline)
 	defer cancel()
 	started := time.Now()
-	if err := database.MigrateThrough(bounded, beforeRequestRoles(t)); err != nil {
+	if err := database.MigrateThrough(bounded, readerGrantVersion); err != nil {
 		t.Fatalf("migrate while session %d holds projects in EXCLUSIVE mode, within %s: %v", holder, deadline, err)
 	}
-	t.Logf("MigrateThrough applied the three migrations of the setting in %s while session %d held projects in EXCLUSIVE mode", time.Since(started), holder)
+	t.Logf("Migrate applied the three migrations of the setting in %s while session %d held projects in EXCLUSIVE mode", time.Since(started), holder)
 	requireRankOrderVersionsRecorded(t, database)
 
 	var held bool
@@ -400,7 +386,7 @@ func TestTheProjectRankOrderCarryKeepsEachSettingTheColumnHolds(t *testing.T) {
 	}
 	before := projectRowsAsStored(t, database)
 
-	if err := database.MigrateThrough(ctx, beforeRequestRoles(t)); err != nil {
+	if err := database.MigrateThrough(ctx, readerGrantVersion); err != nil {
 		t.Fatalf("migrate the database as the next release's boot does: %v", err)
 	}
 	requireRankOrderTableShape(t, database, true)

@@ -28,17 +28,6 @@ var versionFormMigrations = []string{
 	taskRunStartsMigration,
 }
 
-func beforeRequestRoles(t testing.TB) int {
-	t.Helper()
-	last := 0
-	for _, migration := range shippedMigrations(t) {
-		if migration.Version < 20261225163000 {
-			last = max(last, migration.Version)
-		}
-	}
-	return last
-}
-
 var heldTables = []string{"artifact_versions", "server_processes"}
 
 var heldTableModes = []string{"ShareLock", "ShareRowExclusiveLock", "AccessExclusiveLock"}

@@ -1,5 +1,5 @@
 kind: Fixed
-body: The Dispatch read-role cutover preserves the message-ID companion's seven nonsecret columns in either migration order while withholding its private value, restores omitted safe columns from earlier migrations, and grants task-run starts after its producer on fresh databases.
+body: The Dispatch read-role cutover grants safe columns of earlier migrations that it had left out, and task-run starts after its producer on fresh databases.
 time: 2026-12-26T01:20:00Z
 custom:
   Issue: INFRA-10022

@@ -18,5 +18,7 @@ begin
     on public.pull_request_item_claim_marks to dispatch_reader;
   grant select (session_id, place, after_kind, after_at, after_seq, done, made_at)
     on public.session_tuple_marks to dispatch_reader;
+  grant select (owner, parties) on public.ask_block_refs to dispatch_reader;
+  grant select (owner, parties) on public.comment_block_refs to dispatch_reader;
 end
 $$;

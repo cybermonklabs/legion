@@ -28,8 +28,6 @@ func TestContentSchemaProducersGrantOnlyNamedReaderColumns(t *testing.T) {
 		"20261225163100_agent_sessions.up.sql",
 		"20261225192310_search_records_row_security.up.sql",
 		"20261225193553_session_history_complete.up.sql",
-		"20261225193554_content_writer_keys.up.sql",
-		"20261225193612_content_row_security.up.sql",
 		"20261225211412_session_title_writer_provenance.up.sql",
 		"20261226000502_retained_document_revisions.up.sql",
 		"20261227022148_key_fill_control.up.sql",
@@ -39,9 +37,7 @@ func TestContentSchemaProducersGrantOnlyNamedReaderColumns(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, migration := range split {
-		if migration.Name != "20261225193612_content_row_security" {
-			producers = append(producers, migration.Name+".up.sql")
-		}
+		producers = append(producers, migration.Name+".up.sql")
 	}
 	slices.Sort(producers)
 	for _, present := range []bool{false, true} {

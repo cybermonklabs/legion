@@ -436,7 +436,6 @@ const embeddingsStatistics = `alter table embeddings set (autovacuum_enabled = f
 // drains the queue first (api's drainThenAnalyze).
 const searchItemsStatistics = `alter table search_items set (autovacuum_enabled = false, toast.autovacuum_enabled = false)`
 
-// Column grants add pg_shdepend rows that every template clone copies through WAL.
 const readRoleGrants = `do $$
 begin
   if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
@@ -445,6 +444,8 @@ begin
   end if;
 end
 $$`
+
+const readRoleColumnsVersion = "20261224052013"
 
 // templateSteps are the statements migrateWith runs, each in turn and in this order, on each
 // template it builds, after the migrations. It builds Open's template, OpenAtSendRequestKeyColumn's

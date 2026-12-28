@@ -310,14 +310,12 @@ A column a migration adds, and a table or a view it makes, are unreadable to the
 Grant no column that holds a credential, a key, a token or its hash, and name it in `dispatch_reader_test.go`'s `dispatchReaderNeverRead`; `TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema` checks withheld credentials and safe-column access in fresh and deployed-late migration order.
 Grant the role nothing else: no table privilege, no write, no sequence, no default privilege and no membership, since each of those reaches a later column too.
 `schema_migrations` is the runner's table, so the runner grants the role its named columns after each run's migrations (`read_role.go`).
+The cutover grants the named columns of earlier migrations, and an approved later column where a deployed database has it already.
+The later grant migrations grant the rest, `20261226015608_dispatch_reader_task_run_starts` and `20261227104800_dispatch_reader_run_report_columns` among them, so a fresh database and a deployed one end with the same access and no grants Job runs after them.
+A rollback that runs the down files of `20261224090108_issue_folds` and `20261224163837_issues_never_appended` also deletes the `schema_migrations` row of `20261226015608`: that migration grants the columns of both tables, each of its grants can be repeated, and while its row stays the next deploy makes the tables unreadable to the role.
 The message-ID companion grants its seven nonsecret columns only when `dispatch_reader` exists.
-The read-role cutover grants those columns individually when present, so either deployment order preserves access without a later grants Job.
 The companion's private `event_message_ids.message_id_value` is never granted.
-The cutover restores named columns from earlier migrations and any approved later column already present on a deployed database.
-A later column's own grant also runs after its producer in fresh version order.
 
-Schema producers grant `dispatch_reader` only their named safe columns, and only when that deployment-owned role exists.
-They neither create the role nor grant table-wide or default privileges; a later column stays unreadable until its producer grants it.
 A login that dumps the database with `pg_dump --enable-row-security` needs the role `dispatch_dump_reader`, which no migration makes: with `dispatch_row_limited` or `dispatch_reader` alone, its dump leaves out rows of `going_request_posts`, `going_request_sources` and `going_events` without an error.
 
 See [migration `20261130131125`](migrations/20261130131125_pull_request_texts.up.sql) for the database encoding and collation requirements.

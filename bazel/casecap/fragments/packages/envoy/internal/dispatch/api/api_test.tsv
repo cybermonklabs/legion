@@ -1095,7 +1095,6 @@
 ["TestARestoredRequestsReasonNamesNoHiddenIssue"]	300
 ["TestARestoredTextAroundADecisionBlockTheAgentRewordedLeavesTheApprovalStale"]	300
 ["TestARestoredTextAroundTheApproversOwnAnswerIsTheApprovedText"]	300
-["TestARestrictedMemberIsRefusedEitherSocket"]	300
 ["TestAResultAtASHA256CommitIsRecordedAndRead"]	300
 ["TestAResultAtTheHeadOfALinkedPullRequestFollowsThatHead"]	300
 ["TestAResultAtTheHeadOfAPullRequestInAnotherRepository"]	300

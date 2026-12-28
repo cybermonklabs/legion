@@ -120,8 +120,8 @@ var graphInitialHeldColumns = []struct {
 	{"graph_tuples", []RowSecurityColumn{{"project_key", "text"}, {"owner", "text"}, {"parties", "text[]"}, {"target_project_keys", "text[]"}, {"copied_project_keys", "text[]"}}},
 	{"refs", []RowSecurityColumn{{"project_key", "text"}, {"owner", "text"}, {"parties", "text[]"}, {"target_project_keys", "text[]"}}},
 	{"block_refs", []RowSecurityColumn{{"project_key", "text"}, {"owner", "text"}, {"parties", "text[]"}, {"target_project_key", "text"}}},
-	{"ask_block_refs", []RowSecurityColumn{{"project_key", "text"}, {"target_project_key", "text"}}},
-	{"comment_block_refs", []RowSecurityColumn{{"project_key", "text"}, {"target_project_key", "text"}}},
+	{"ask_block_refs", []RowSecurityColumn{{"project_key", "text"}, {"owner", "text"}, {"parties", "text[]"}, {"target_project_key", "text"}}},
+	{"comment_block_refs", []RowSecurityColumn{{"project_key", "text"}, {"owner", "text"}, {"parties", "text[]"}, {"target_project_key", "text"}}},
 	{"message_block_refs", []RowSecurityColumn{{"project_key", "text"}, {"owner", "text"}, {"parties", "text[]"}, {"target_project_key", "text"}}},
 }
 
