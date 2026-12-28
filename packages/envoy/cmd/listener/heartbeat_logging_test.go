@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func TestAnUnchangedHeartbeatLogsNoInfoLine(t *testing.T) {
@@ -148,6 +149,58 @@ func logsRowRenewalRaced(t *testing.T) {
 	}
 	if stored := storedRoleClaim(t, registry, key); stored.ClientInstanceID != secondProcess {
 		t.Fatalf("the plant did not take: the claim of %s names process %q, want the landed claim's %q", role, stored.ClientInstanceID, secondProcess)
+	}
+	requireNoInfoLine(t, logs, from, s.id, what)
+}
+
+// TestARenewalRefusedAsSupersededLogsTheStandingClaimsEpochOnBothPaths reads the line the
+// registration route writes of each renewal it was refused as superseded, which both paths write
+// from the one LogEvent call, at the path's level. The session's process holds a role whose claim
+// carries epoch E, and each registration states E-1 for it. On the full path the answer refuses
+// the role superseded, and exactly one Info line says so, carrying the epoch the registration
+// stated (stated_holder_epoch, E-1) and the epoch of the claim that refused it (holder_epoch, E).
+// On the unchanged path the answer still refuses it, and no Info line names the session: that
+// path writes the line at Debug (registrationLogLevel), which this logger does not keep.
+func TestARenewalRefusedAsSupersededLogsTheStandingClaimsEpochOnBothPaths(t *testing.T) {
+	t.Parallel()
+	const role = "heartbeat-logs-superseded"
+	stores := &logtest.Buffer{}
+	c := newCauseCase(t, storesLogged(stores))
+	logs := heartbeatLogs{routes: c.a.harness.logs, stores: stores}
+	s := newCauseSession(t, "logs_superseded", "notifications.team.logs")
+	s.body = s.body.with("client_instance_id", holdingProcess)
+	c.register(t, s, "the first registration", wantFullPath)
+	awaitPulled(t, c.a.consumers, []string{s.id})
+	claim, err := json.Marshal(map[string]string{"session_id": s.id, "role": role, "client_instance_id": holdingProcess})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.a.postOK(t, "/v1/roles/set", string(claim))
+	standing := epochLeaderClaim(t, c.a.harness.registry, role)
+	if standing.HolderSessionID != s.id || standing.ClientInstanceID != holdingProcess || standing.HolderEpoch() <= 1 {
+		t.Fatalf("UNKNOWN: the leader holds %+v for %s, not a claim of %s's process %s at an epoch above 1, so the row tests nothing", standing, role, s.id, holdingProcess)
+	}
+	stated := standing.HolderEpoch() - 1
+	s.body = s.body.with("holder_epochs", map[string]uint64{role: stated})
+	superseded := []listenerwire.RoleEffectRefusal{{Role: role, Reason: supersededReason}}
+
+	before := len(supersededRenewalLines(t, c.a, s.id))
+	what := fmt.Sprintf("the full registration stating epoch %d for %s", stated, role)
+	answer := c.register(t, s, what, wantFullPath)
+	if refusals := heartbeatRefusals(t, what, answer); !slices.Equal(refusals, superseded) {
+		t.Errorf("%s answered role_refusals %+v, want %+v", what, refusals, superseded)
+	}
+	if lines := supersededRenewalLines(t, c.a, s.id)[before:]; len(lines) != 1 || lines[0].Level != "INFO" ||
+		lines[0].Stated == nil || *lines[0].Stated != stated || lines[0].HolderEpoch == nil || *lines[0].HolderEpoch != standing.HolderEpoch() {
+		t.Errorf("%s wrote the lines %q, want exactly one at INFO carrying stated_holder_epoch %d and holder_epoch %d, the epoch of the claim that refused it",
+			what, lines, stated, standing.HolderEpoch())
+	}
+
+	from := logs.mark()
+	what = fmt.Sprintf("the unchanged heartbeat stating epoch %d for %s", stated, role)
+	answer = c.register(t, s, what, wantUnchangedPath)
+	if refusals := heartbeatRefusals(t, what, answer); !slices.Equal(refusals, superseded) {
+		t.Errorf("%s answered role_refusals %+v, want %+v", what, refusals, superseded)
 	}
 	requireNoInfoLine(t, logs, from, s.id, what)
 }
