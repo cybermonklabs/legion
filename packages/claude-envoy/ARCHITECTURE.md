@@ -47,8 +47,8 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Before inbox staging, Envoy transfers the accepted body and its wait target to one native client ID, which a server take keeps across fallback and restart.
   Receipt setup finishes before the queue attempt becomes durable.
   Envoy opens the journal on several connections from one thread, so a write transaction there never gives up the thread before it ends: a second one would block the thread that has to commit the first.
-  A queue attempt gives up the thread once before each try for the journal's lock and then checks the queue, so a queue that closed while something held the thread is seen before the commit.
-  From that check to the add nothing gives up the thread: a close after the commit would leave an attempt that nothing sends again.
+  A queue attempt gives up the thread once before each try for the journal's lock and then checks the queue, so a queue that closed before the last check stops the attempt.
+  From the last check to the add nothing gives up the thread: a close after the commit would leave an attempt that nothing sends again.
   The inbox sweep can retry the same ID after Codex refuses the input before insertion or reports that its 100-slot queue is full.
   If the worker dies between recording the attempt and recording its reply, submission stays uncertain until Codex supplies evidence.
   The queue reply settles admission, and only exact parent consumption or confirmed hook completion settles a managed take.
@@ -110,6 +110,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 Claude Code installs a plugin without `node_modules` or an install script, so the package declares no runtime dependency: each executable is a Bun bundle inlining everything, the workspace packages among it.
 Nothing commits `dist/` or `legion/`: `scripts/verify-build.sh` builds them twice on the pinned Bun and fails when the builds differ, in pull-request CI and in the release, which packs both packages at one version, publishes them to npm and tags `claude-envoy-v<version>` (`.github/workflows/release.yaml`).
 The check that `scripts/build-inputs.txt` names every file the build reads (`tests/build-inputs.test.ts`) runs no build: it reads the record of the build's reads that `scripts/build.ts --out` writes to the file `--reads` names, in CI the record of `//packages/claude-envoy:built`, so how long a build takes plays no part in its result.
+Bazel keys each test that reads the archive of `//packages/claude-envoy:built` by the archive's bytes, so two builds of the same sources must give the same bytes on any machine, or those tests run again.
 Claude Code installs from `.claude-plugin/marketplace.json`, Codex from `.agents/plugins/marketplace.json`, and the worker image carries a build (`README.md`, "The bundle" and "Updates").
 
 ## Where to start
