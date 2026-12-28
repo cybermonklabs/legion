@@ -327,3 +327,45 @@ func TestTheRepeatPassMarksEachQueuedOwnerAndLeavesABusyOneQueued(t *testing.T) 
 	}
 	backlog("after the queue emptied", "0")
 }
+
+// The repeat pass goes on past an owner whose marking fails, as the owner repair does: the owner
+// first in the queue is refused every mark (a trigger raises P0001), and one pass still marks the
+// two behind it, keeps the first queued and warns of it by its id. The control drops the trigger:
+// the next pass marks the first owner too.
+func TestAnOwnerWhoseMarkingKeepsFailingHoldsNoOwnerBehindIt(t *testing.T) {
+	db := textRepeatFixture(t)
+	ctx := testwait.Context(t)
+	execFixture(t, ctx, db, "build LABL's document graph", `create index `+MeaningGraphName("meaning_vectors_p_labl", "document")+
+		` on public.meaning_vectors_p_labl using hnsw (document_bits bit_hamming_ops) with (m = 16, ef_construction = 64)`)
+	var failing string
+	if err := db.Pool.QueryRow(ctx, `select owner_id from meaning_vectors_repeat_queue order by id limit 1`).Scan(&failing); err != nil {
+		t.Fatal(err)
+	}
+	execFixture(t, ctx, db, "refuse the first owner's marks", `create function refuse_repeat_mark() returns trigger language plpgsql as $$
+		begin
+		  if new.owner_id = '`+failing+`' then raise exception 'the mark is refused'; end if;
+		  return new;
+		end $$;
+		create trigger refuse_repeat_mark before update of text_repeat on meaning_vectors for each row execute function refuse_repeat_mark()`)
+	queued := func() (owners []string) {
+		t.Helper()
+		if err := db.Pool.QueryRow(ctx, `select coalesce(array_agg(distinct owner_id), '{}') from meaning_vectors_repeat_queue`).Scan(&owners); err != nil {
+			t.Fatal(err)
+		}
+		return owners
+	}
+	logs := captureLogs(t)
+	if owners, err := MarkMeaningVectorRepeats(ctx, db.Pool); err != nil || owners != 2 {
+		t.Errorf("the pass whose first owner is refused marked %d owners (%v), want the two behind it", owners, err)
+	}
+	if got, marks := queued(), repeats(t, ctx, db); len(got) != 1 || got[0] != failing || len(marks) != 2 {
+		t.Errorf("after the pass the queue names %q and the marked copies are %q, want %q alone queued and two marks", got, marks, failing)
+	}
+	if logged := logs.String(); !strings.Contains(logged, meaningVectorRepeatFailedLine) || !strings.Contains(logged, "owner="+failing) {
+		t.Errorf("the pass logged %q, want a warning that names %s", logged, failing)
+	}
+	execFixture(t, ctx, db, "stop refusing the marks", `drop trigger refuse_repeat_mark on meaning_vectors; drop function refuse_repeat_mark()`)
+	if owners, err := MarkMeaningVectorRepeats(ctx, db.Pool); err != nil || owners != 1 || len(queued()) != 0 || len(repeats(t, ctx, db)) != 3 {
+		t.Fatalf("control: once no mark was refused the pass marked %d owners (%v), the queue names %q and the marked copies are %q; want the first owner marked", owners, err, queued(), repeats(t, ctx, db))
+	}
+}

@@ -3,8 +3,10 @@ package store
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -26,6 +28,8 @@ const meaningVectorRepeatBatchSQL = `select q.project_key, q.kind, q.owner_id, a
 const meaningVectorRepeatBacklogSQL = `select count(*) from public.meaning_vectors_repeat_queue
 	where project_key = any(coalesce($1::text[], '{}')) or project_key is null`
 
+const meaningVectorRepeatFailedLine = "dispatch: marking a meaning vector owner's repeated windows failed; the pass goes on with the owners after it, and this one stays queued for a later pass"
+
 type queuedRepeatOwner struct {
 	project     *string
 	kind, owner string
@@ -37,9 +41,9 @@ type queuedRepeatOwner struct {
 // to meaningVectorRepeatPassBudget, and answers how many owners it marked. It takes only owners of
 // a partition that has had its first graph build, and owners the queue names with no project:
 // before a partition's first build, BuildMeaningVectorIndexes sets every mark of the partition and
-// deletes those queue rows. An owner a writer holds stays queued for a later pass. The caller holds
-// the maintenance sweep's lease. The pass records the backlog it leaves on pool, for the gauge
-// RegisterMeaningVectorRepeatMetrics registers.
+// deletes those queue rows. An owner a writer holds, and one whose marking fails, stays queued for
+// a later pass while this one goes on. The caller holds the maintenance sweep's lease. The pass
+// records the backlog it leaves on pool, for the gauge RegisterMeaningVectorRepeatMetrics registers.
 func MarkMeaningVectorRepeats(ctx context.Context, pool *Pool) (marked int, err error) {
 	ctx, cancel := context.WithTimeout(ctx, meaningVectorRepeatPassBudget)
 	defer cancel()
@@ -47,9 +51,9 @@ func MarkMeaningVectorRepeats(ctx context.Context, pool *Pool) (marked int, err 
 	if err := pool.QueryRow(ctx, meaningVectorRepeatOwedSQL).Scan(&owed); err != nil {
 		return 0, fmt.Errorf("read the partitions the repeat pass keeps: %w", err)
 	}
-	var busy []int64
+	var skipped []int64
 	for {
-		rows, err := pool.Query(ctx, meaningVectorRepeatBatchSQL, owed, busy, meaningVectorRepeatBatch)
+		rows, err := pool.Query(ctx, meaningVectorRepeatBatchSQL, owed, skipped, meaningVectorRepeatBatch)
 		if err != nil {
 			return marked, fmt.Errorf("read the repeat queue: %w", err)
 		}
@@ -73,7 +77,7 @@ func MarkMeaningVectorRepeats(ctx context.Context, pool *Pool) (marked int, err 
 				return marked, err
 			}
 			if !done {
-				busy = append(busy, queued.ids...)
+				skipped = append(skipped, queued.ids...)
 				continue
 			}
 			marked++
@@ -112,7 +116,13 @@ func markOwnerRepeats(ctx context.Context, pool *Pool, queued queuedRepeatOwner)
 	}
 	if project != nil {
 		if _, err := tx.Exec(ctx, `select public.meaning_vectors_set_repeats($1, $2, null, null)`, *project, queued.owner); err != nil {
-			return false, fmt.Errorf("mark the repeats of %s %s: %w", queued.kind, queued.owner, err)
+			if ctx.Err() != nil {
+				return false, fmt.Errorf("mark the repeats of %s %s: %w", queued.kind, queued.owner, err)
+			}
+			if !ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+				slog.Warn(meaningVectorRepeatFailedLine, "project", *project, "kind", queued.kind, "owner", queued.owner, "error", err)
+			}
+			return false, nil
 		}
 	}
 	if _, err := tx.Exec(ctx, `delete from public.meaning_vectors_repeat_queue where id = any($1)`, queued.ids); err != nil {
