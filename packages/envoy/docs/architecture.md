@@ -1625,7 +1625,9 @@ meet the frame store one forward past it on that holder's subject, and answers `
 forward. That is one publish and at most one read of the lane. The forward past it has an
 `issued_at` of its own, on this route the time its holder was resolved and on the kept lane the
 time of the resend, so a later duplicate of it is judged by its own age: one the stream stored in
-time is answered at once. This route withdraws its own forward past a withdrawn frame in its turn
+time is answered at once. Where the frame names the time its message arrived (`Envoy-Keep-Since`),
+which counts before `issued_at`, the forward past it names the new time there too (`sentAgain`).
+This route withdraws its own forward past a withdrawn frame in its turn
 when the stream stored that one late too, and answers `503` with `code: "maybe_stored"`; the kept
 lane withdraws none. The session is shown
 that time as the message's, `roles.ForwardFenceAge` (55 minutes) or more after the message was
