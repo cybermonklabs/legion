@@ -4645,7 +4645,7 @@ func awaitBM25BatchBehind(t *testing.T, database *store.Store, blocker int32, ta
 		if err := database.Pool.QueryRow(t.Context(), `select f.id, f.done,
 				exists (select from search_items_bm25_terms where kind = 'comment' and id = $3),
 				exists (select from pg_stat_activity where datname = current_database()
-					and application_name = $2 and $1 = any(pg_blocking_pids(pid)))
+					and application_name = $2 and query like '%for share of s%' and $1 = any(pg_blocking_pids(pid)))
 				from search_items_bm25_terms_fill f`, blocker, tag, first).Scan(&id, &done, &counted, &waiting); err != nil {
 			t.Fatal(err)
 		}
