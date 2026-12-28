@@ -59,17 +59,17 @@ func recordKeptForward(ctx context.Context, deps Deps, instance uuid.UUID, store
 			refusal = errors.New(reason)
 		}
 	}
-	return inHolderTransaction(ctx, deps, instance, func(tx pgx.Tx) ([]model.Event, error) {
-		var appended []model.Event
+	return inHolderTransaction(ctx, deps, instance, func(tx pgx.Tx) (holderWrite, error) {
+		var written holderWrite
 		if refusal == nil {
 			receipts, held, err := settleKeptForward(ctx, deps, tx, post, notice)
 			if err != nil {
-				return nil, err
+				return holderWrite{}, err
 			}
 			if !held {
 				refusal = fmt.Errorf("the store holds no delivery of the %s %s to role %s", post.Kind, post.ID, notice.Role)
 			}
-			appended = receipts
+			written.appended = receipts
 		}
 		if refusal != nil {
 			slog.Error("dispatch outbox: a forward notice names no copy of Dispatch's delivery for a role; it is passed over",
@@ -77,9 +77,9 @@ func recordKeptForward(ctx context.Context, deps Deps, instance uuid.UUID, store
 				"session", notice.Session, "copy_sequence", notice.Sequence, "error", refusal)
 		}
 		if err := moveKeptNoticeCursor(ctx, tx, keptForwardCursor, stored.Sequence, streamID); err != nil {
-			return nil, err
+			return holderWrite{}, err
 		}
-		return appended, nil
+		return written, nil
 	})
 }
 

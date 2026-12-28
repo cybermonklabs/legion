@@ -492,3 +492,11 @@ func TestAKeptDeliverysForwardSettleTakesTheStoreLockOrder(t *testing.T) {
 		})
 	}
 }
+
+func holdStoreWrite(t *testing.T, database *store.Store, hold *lockstep.Hold, nodes []graphstore.Node, tuples []graphstore.Tuple) {
+	t.Helper()
+	lockstep.Begin(t, database, hold)
+	if err := graphstore.Write(context.Background(), hold.Tx, nodes, tuples); err != nil {
+		t.Fatalf("hold %s: %v", hold.Name, err)
+	}
+}
