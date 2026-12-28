@@ -2,10 +2,11 @@ import { afterAll, beforeAll, describe, expect } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { until } from "@legion/test-fixtures/wait";
 import { z } from "zod";
-import { framesOf } from "../../../test/release-one-stack";
+import { commentCards, framesOf } from "../../../test/release-one-stack";
 import {
   ASK_OPTIONS,
   ASK_QUESTION,
+  type Attempt,
   createStackHarness,
   DEFINED_WORD,
   type Post,
@@ -24,6 +25,8 @@ describe.skipIf(!stackEnabled)("release 1 mentions on a local stack", () => {
     recordedSince,
     row,
     session,
+    stand,
+    turnsOf,
     wrote,
   } = harness;
   let { frames, issue, role } = harness;
@@ -90,6 +93,53 @@ describe.skipIf(!stackEnabled)("release 1 mentions on a local stack", () => {
           .map((frame) => [frame.subject, frame.event?.type])
       ).toEqual([]);
       expectNoMessageRoute(mark, "the targeted deliveries");
+    }
+  );
+
+  row(
+    "c-agent-mention: a Retry of T's mention in the same mode and in another mode reaches T again each time",
+    async () => {
+      const mark = recordedSince(0).length;
+      const turnMark = stand().turns.length;
+      const t = session("T");
+      const target = `session:${t.sid}`;
+      const { id } = await live.asPerson<Post>("POST", `/api/v1/issues/${issue}/comments`, {
+        body: `Look at the canary ${randomUUID()}`,
+        mentions: [{ target }],
+        delivery: "steer",
+      });
+
+      for (const [attempt, delivery] of [
+        [1, "steer"],
+        [2, "steer"],
+        [3, "aside"],
+      ] as const) {
+        if (attempt > 1) {
+          expect(
+            await live.asPerson<Attempt>("POST", `/api/v1/comments/${id}/deliveries`, {
+              target,
+              delivery,
+            })
+          ).toMatchObject({ attempt, delivery });
+        }
+        await until(`T's card of attempt ${attempt}`, () =>
+          turnsOf("T", turnMark).some((turn) =>
+            commentCards(turn, id).some((card) => card.attempt === attempt)
+          )
+        );
+      }
+
+      expect(
+        framesOf(running(frames, "the frame capture"), t.sid, id).map((frame) => [
+          frame.delivery?.attempt,
+          frame.delivery?.mode,
+        ])
+      ).toEqual([
+        [1, "steer"],
+        [2, "steer"],
+        [3, "aside"],
+      ]);
+      expectNoMessageRoute(mark, "the Retries of T's mention");
     }
   );
 

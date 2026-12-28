@@ -109,7 +109,14 @@ test("E1 and E2: explicit role mentions deliver once while /btw without a mentio
       body: "[@role-x](dispatch://role/role-x)",
       delivery: "btw",
     });
-    await expect.poll(() => getSentMessages()).toMatchObject([{ target_session: "planner" }]);
+    await expect
+      .poll(async () =>
+        (await getSentMessages()).map((sent) => {
+          const { delivery } = JSON.parse(String(sent.payload)) as { delivery: { mode: string } };
+          return { mode: delivery.mode, session: sent.target_session };
+        })
+      )
+      .toEqual([{ mode: "btw", session: "planner" }]);
 
     await page
       .getByRole("form", { name: "Comment composer" })

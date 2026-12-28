@@ -25,6 +25,7 @@ describe.skipIf(!stackEnabled)("release 1's outbox beside a base process on a lo
     expectTaken,
     expectWithdrawn,
     holdsPublisher,
+    personAt,
     phase,
     promptedTurn,
     row,
@@ -38,7 +39,7 @@ describe.skipIf(!stackEnabled)("release 1's outbox beside a base process on a lo
   afterAll(() => harness.stop(), 5_000);
 
   row(
-    "c-rollout: S's pending post in a moved direct conversation is recorded withdrawn at a stop and never injected, and the next one S takes is recorded taken once",
+    "c-rollout: S's pending post in a moved direct conversation is recorded withdrawn at a stop and never injected, the next one S takes is recorded taken once, and S takes a /model command that goes through the base",
     async () => {
       const local: Cleanup = [];
       try {
@@ -67,7 +68,7 @@ describe.skipIf(!stackEnabled)("release 1's outbox beside a base process on a lo
           await base.stopFirst();
           await holdsPublisher(release1Process.log, "release 1");
         });
-        await phase("a base Dispatch process beside release 1's outbox", () =>
+        const otherBase = await phase("a base Dispatch process beside release 1's outbox", () =>
           base.startProcess({ binary: baseBinary() })
         );
 
@@ -120,6 +121,28 @@ describe.skipIf(!stackEnabled)("release 1's outbox beside a base process on a lo
         const next = await reply(`Roll the next stage once the canary is green ${randomUUID()}`);
         await takingTurn("S5", takeMark, next.body);
         await expectTaken(next.id, "S5", 1, base);
+
+        // The older build opens the command's attempt and release 1, which holds the outbox, sends
+        // it: S5 takes a command only within a minute of its send.
+        await s5.settled();
+        const { id: command } = CreatedPost.parse(
+          await personAt(otherBase.url)("POST", `/api/v1/agents/${sid}/messages`, {
+            body: "/model standin/standin-model",
+            delivery: "steer",
+          })
+        );
+        const outcome = await until("S5's outcome of the command sent on the base", async () => {
+          const [attempt] = await base.readDatabase(
+            (db) => db<{ accepted_at: string | null; command_outcome: string | null }[]>`
+              select accepted_at::text, command_outcome from comment_deliveries
+              where comment_id = ${command} and attempt = 1`
+          );
+          return attempt?.command_outcome == null ? undefined : attempt;
+        });
+        expect(outcome).toMatchObject({
+          accepted_at: expect.any(String),
+          command_outcome: "ran",
+        });
       } finally {
         for (const step of local.splice(0).reverse()) await step();
       }
