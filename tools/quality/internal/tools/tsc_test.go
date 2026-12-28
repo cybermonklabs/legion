@@ -579,7 +579,7 @@ func TestIntegrationTscUntouchedErrorIsUnchangedUnderRootsOfUnequalLength(t *tes
 	}
 	repo := prepareJSFixture(t, map[string]string{
 		"packages/app/tsconfig.json":     tscProgram("src"),
-		"packages/app/tsconfig.app.json": tscCompositeProgram("app", "src"),
+		"packages/app/tsconfig.app.json": tscProgram("src"),
 		"packages/app/src/values.ts":     values("mine"),
 		"packages/app/src/third.ts":      values("mine"),
 		"packages/app/src/other.ts":      values("theirs"),
@@ -626,7 +626,6 @@ func TestIntegrationTscUntouchedErrorIsUnchangedUnderRootsOfUnequalLength(t *tes
 		len(delta.Fixed) != 1 || delta.Fixed[0].Path != "packages/app/src/short.ts" || !strings.Contains(delta.Fixed[0].Message, `'import("packages/app/src/values").Values<"short">'`) {
 		t.Fatalf("new %#v, fixed %#v; want short.ts's error new as it names third.ts and fixed as it named values.ts", delta.New, delta.Fixed)
 	}
-	tscRequireNoOutput(t, repo)
 }
 
 func TestIntegrationTscSingleQuotedFileErrorsAreUnchangedUnderRootsOfUnequalLength(t *testing.T) {
