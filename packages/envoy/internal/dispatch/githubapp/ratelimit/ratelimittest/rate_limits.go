@@ -21,6 +21,23 @@ func PassLimits(t testing.TB, database *store.Store) {
 	}
 }
 
+// ShortenLimits moves the end of every recorded rate limit passed earlier, as that much of GitHub's
+// wait going by would; the rows stay, strikes and all.
+func ShortenLimits(t testing.TB, database *store.Store, passed time.Duration) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(), `update github_rate_limits set until = until - make_interval(secs => $1)`, passed.Seconds()); err != nil {
+		t.Fatalf("move the recorded rate limits %v earlier: %v", passed, err)
+	}
+}
+
+// ClearLimits deletes every recorded rate limit, strikes and all, so the next one starts afresh.
+func ClearLimits(t testing.TB, database *store.Store) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(), `delete from github_rate_limits`); err != nil {
+		t.Fatalf("clear the recorded rate limits: %v", err)
+	}
+}
+
 // HoldLimits moves the end of each named scope's recorded rate limit (github_rate_limits.until),
 // or of every recorded limit when it names none, ahead past the database's clock, for a row that
 // reads a request made inside a limit a slow row may outlast before it gets there: GitHub's

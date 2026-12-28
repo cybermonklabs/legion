@@ -43,6 +43,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
+	"github.com/sjawhar/envoy/internal/dispatch/github"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
@@ -201,7 +202,7 @@ type Deps struct {
 	// GitHub App key. Other GitHub work must use GitHub.
 	ResultsGitHub *githubapp.Client
 	// GitHubConnections opens user tokens for verified browser principals only. Nil is public-only.
-	GitHubConnections *store.GitHubConnections
+	GitHubConnections *github.Connections
 	// GitHubOAuth is the GitHub App's OAuth client of the account link (DepsInput.GitHubOAuth): what
 	// refreshes a linked account's expired token pair and revokes an unlinked account's token. Nil
 	// refreshes and revokes nothing.
@@ -849,7 +850,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 	if input.Store != nil {
 		githubOptions = append(githubOptions, githubapp.WithLimits(ratelimit.New(input.Store.Pool)))
 	}
-	var github, resultsGitHub *githubapp.Client
+	var gitHubApp, resultsGitHub *githubapp.Client
 	var err error
 	if input.ResultsGitHubTokenSource != nil {
 		if err := RefuseMixedGitHubCredentials(input.App, input.ResultsGitHubTokenSource); err != nil {
@@ -857,14 +858,14 @@ func NewDeps(input DepsInput) (Deps, error) {
 		}
 		resultsGitHub, err = githubapp.NewRepositoryReader(input.GitHubAPIBase, input.ResultsGitHubTokenSource, githubOptions...)
 	} else {
-		github, err = githubapp.New(input.App, input.GitHubAPIBase, githubOptions...)
+		gitHubApp, err = githubapp.New(input.App, input.GitHubAPIBase, githubOptions...)
 	}
 	if err != nil {
 		return Deps{}, err
 	}
-	var connections *store.GitHubConnections
+	var connections *github.Connections
 	if input.Store != nil && !input.GitHubTokenKeys.Empty() {
-		connections = store.NewGitHubConnections(input.Store.Pool, input.GitHubTokenKeys)
+		connections = github.NewConnections(input.Store.Pool, input.GitHubTokenKeys)
 	}
 	var agentSecretsClient *cipher.Client
 	if url := strings.TrimSpace(input.AgentSecretsURL); url != "" {
@@ -906,11 +907,11 @@ func NewDeps(input DepsInput) (Deps, error) {
 		Envoy:                        envoyClient,
 		Events:                       input.Events,
 		ResolveWriteDestinations:     input.ResolveWriteDestinations,
-		GitHub:                       github,
+		GitHub:                       gitHubApp,
 		ResultsGitHub:                resultsGitHub,
 		GitHubConnections:            connections,
 		GitHubOAuth:                  input.GitHubOAuth,
-		Architecture:                 architecture.NewImporter(input.Store, github, input.Events),
+		Architecture:                 architecture.NewImporter(input.Store, gitHubApp, input.Events),
 		Attributor:                   delivery.NewAttributor().WithMergeWindow(input.MergeWindowRepos),
 		MergeWindowRepos:             input.MergeWindowRepos,
 		MergeWindowQueueCaps:         input.MergeWindowQueueCaps,
@@ -1224,7 +1225,7 @@ type Background struct {
 	// RunGitHubSnippetEvictions removes the GitHub snippet route's hot copies of each repository
 	// whose durable invalidation generation moved, on each signal of wake, until ctx ends
 	// (runGitHubSnippetEvictions). cmd/dispatch gives it the shared listener's wake on
-	// store.GitHubAuthorityChannel.
+	// github.AuthorityChannel.
 	RunGitHubSnippetEvictions func(ctx context.Context, wake <-chan struct{})
 	// PrepareOpenAPI renders and caches the mounted /api/v2 document before serving starts.
 	// A server that does not call it waits to render until the first document request.

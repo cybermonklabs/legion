@@ -1,0 +1,56 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "github",
+    srcs = [
+        "authority.go",
+        "authority_events.go",
+        "connection_ends.go",
+        "connection_refresh.go",
+        "connections.go",
+        "link_flow.go",
+        "snippets.go",
+        "test_hooks.go",
+        "token_seal.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/github",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/githuboauth",
+        "//packages/envoy/internal/dispatch/store",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)
+
+go_test(
+    name = "github_test",
+    srcs = [
+        "authority_deadlines_test.go",
+        "authority_events_test.go",
+        "authority_test.go",
+        "connection_refresh_test.go",
+        "helpers_test.go",
+        "link_flow_test.go",
+        "lock_waits_test.go",
+        "snippets_test.go",
+        "token_seal_test.go",
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    embed = [":github"],
+    services = ["postgres"],
+    deps = [
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/githuboauth",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/commitfaulttest",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/lockwaittest",
+        "//packages/envoy/poolguard",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)

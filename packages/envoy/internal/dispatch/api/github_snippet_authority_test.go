@@ -16,7 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/githubauthority"
+	"github.com/sjawhar/envoy/internal/dispatch/github"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -400,7 +400,7 @@ func TestGitHubSnippetHeldResultCannotRestoreInvalidation(t *testing.T) {
 	if err := rig.database.Pool.QueryRow(t.Context(), `select visibility from github_repository_visibility`).Scan(&visibility); err != nil {
 		t.Fatal(err)
 	}
-	if visibility == string(githubauthority.Public) {
+	if visibility == string(github.Public) {
 		t.Fatal("late read restored PUBLIC authority")
 	}
 }

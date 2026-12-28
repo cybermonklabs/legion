@@ -19,8 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/bytelru"
+	"github.com/sjawhar/envoy/internal/dispatch/github"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubauthority"
 	"github.com/sjawhar/envoy/internal/dispatch/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/reponame"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -117,15 +117,14 @@ func (s *server) getGitHubSnippet(w http.ResponseWriter, r *http.Request) {
 	reader, as, err := s.snippetReader(r, caller, human)
 	if err != nil {
 		warn("dispatch: the linked reader of a GitHub snippet could not be read, so it reads public source only", err)
-		reader, as = githubauthority.Reader{}, githubapp.Credential{}
+		reader, as = github.Reader{}, githubapp.Credential{}
 	}
-	backing := store.GitHubSnippets{Pool: pool}
-	authority, err := backing.Authority(r.Context(), repository, reader)
+	authority, err := github.Authority(r.Context(), pool, repository, reader)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if verdict, _ := githubauthority.Judge(authority.State); verdict == githubauthority.Deny {
+	if verdict, _ := github.Judge(authority.State); verdict == github.Deny {
 		WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{})
 		return
 	}
@@ -140,7 +139,7 @@ func (s *server) getGitHubSnippet(w http.ResponseWriter, r *http.Request) {
 		WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{})
 		return
 	}
-	var grant githubauthority.Grant
+	var grant github.Grant
 	for checks := 0; ; checks++ {
 		reader, err = s.currentSnippetReader(r.Context(), reader)
 		if err != nil {
@@ -148,17 +147,17 @@ func (s *server) getGitHubSnippet(w http.ResponseWriter, r *http.Request) {
 			WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{})
 			return
 		}
-		authority, err = backing.Authority(r.Context(), repository, reader)
+		authority, err = github.Authority(r.Context(), pool, repository, reader)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		verdict, evidence := githubauthority.Judge(authority.State)
-		if verdict == githubauthority.Serve {
+		verdict, evidence := github.Judge(authority.State)
+		if verdict == github.Serve {
 			grant = evidence
 			break
 		}
-		if verdict == githubauthority.Deny || checks >= 2 {
+		if verdict == github.Deny || checks >= 2 {
 			WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{})
 			return
 		}
@@ -237,8 +236,8 @@ type gitHubSnippetFiles struct {
 
 func (c *gitHubSnippetFiles) init() {
 	c.once.Do(func() {
-		c.files = bytelru.New[string, string](store.GitHubSnippetFilesBytes)
-		c.undrawable = bytelru.New[string, string](store.GitHubSnippetUndrawableBytes)
+		c.files = bytelru.New[string, string](github.SnippetFilesBytes)
+		c.undrawable = bytelru.New[string, string](github.SnippetUndrawableBytes)
 		c.branches = map[string]gitHubSnippetBranch{}
 		c.reads = map[string]*gitHubSnippetRead{}
 		c.generations = map[string]int64{}
@@ -256,10 +255,9 @@ func gitHubCommitRef(ref string) bool {
 	return commitid.Valid(strings.ToLower(ref))
 }
 
-func (c *gitHubSnippetFiles) read(ctx context.Context, github *githubapp.Client, pool *store.Pool, reader githubauthority.Reader, as githubapp.Credential, generation int64, owner, name, blob string, segments []string) (gitHubSnippetFile, error) {
+func (c *gitHubSnippetFiles) read(ctx context.Context, app *githubapp.Client, pool *store.Pool, reader github.Reader, as githubapp.Credential, generation int64, owner, name, blob string, segments []string) (gitHubSnippetFile, error) {
 	c.init()
 	repository := owner + "/" + name
-	backing := store.GitHubSnippets{Pool: pool}
 	var candidates []githubapp.RefFile
 	var readKey, branchKey string
 	if gitHubCommitRef(segments[0]) {
@@ -281,7 +279,7 @@ func (c *gitHubSnippetFiles) read(ctx context.Context, github *githubapp.Client,
 		commit, path := candidates[0].Ref, candidates[0].Path
 		if branchKey != "" {
 			answer, held := c.branches[branchKey]
-			if !held || !c.now().Before(answer.at.Add(store.GitHubSnippetBranchFresh)) {
+			if !held || !c.now().Before(answer.at.Add(github.SnippetBranchFresh)) {
 				return gitHubSnippetFile{}, false, nil
 			}
 			commit, path = answer.commit, answer.path
@@ -298,7 +296,7 @@ func (c *gitHubSnippetFiles) read(ctx context.Context, github *githubapp.Client,
 		if file.commit == "" {
 			return
 		}
-		if _, held := c.generations[repository]; !held && len(c.generations) >= store.GitHubSnippetBranchesMax {
+		if _, held := c.generations[repository]; !held && len(c.generations) >= github.SnippetBranchesMax {
 			for old := range c.generations {
 				c.evictLocked(old)
 				break
@@ -306,9 +304,9 @@ func (c *gitHubSnippetFiles) read(ctx context.Context, github *githubapp.Client,
 		}
 		key := gitHubSnippetFileKey(owner, name, file.commit, file.path)
 		if err == nil {
-			c.files.PutSize(key, file.content, int64(len(file.content)+len(key))+store.GitHubSnippetEntryBytes)
+			c.files.PutSize(key, file.content, int64(len(file.content)+len(key))+github.SnippetEntryBytes)
 		} else if errors.Is(err, errGitHubSnippetUndrawable) {
-			c.undrawable.PutSize(key, "", int64(len(key))+store.GitHubSnippetEntryBytes)
+			c.undrawable.PutSize(key, "", int64(len(key))+github.SnippetEntryBytes)
 		} else {
 			return
 		}
@@ -320,14 +318,14 @@ func (c *gitHubSnippetFiles) read(ctx context.Context, github *githubapp.Client,
 		}
 	}, func(ctx context.Context) (gitHubSnippetFile, error) {
 		load := func() (gitHubSnippetFile, bool, error) {
-			var f store.GitHubFile
+			var f github.File
 			var at time.Time
 			var held bool
 			var err error
 			if branchKey == "" {
-				f, held, err = backing.File(ctx, repository, candidates[0].Ref, candidates[0].Path)
+				f, held, err = github.FileForNobody(ctx, pool, repository, candidates[0].Ref, candidates[0].Path)
 			} else {
-				f, at, held, err = backing.Ref(ctx, repository, blob, c.now())
+				f, at, held, err = github.BranchForNobody(ctx, pool, repository, blob, c.now())
 			}
 			file := gitHubSnippetFile{commit: f.Commit, path: f.Path, content: f.Content, resolvedAt: at}
 			if held && f.Undrawable {
@@ -339,14 +337,14 @@ func (c *gitHubSnippetFiles) read(ctx context.Context, github *githubapp.Client,
 			if f, held, err := load(); held || err != nil {
 				return f, err
 			}
-			a, err := backing.Authority(ctx, repository, reader)
+			a, err := github.Authority(ctx, pool, repository, reader)
 			if err != nil {
 				return gitHubSnippetFile{}, err
 			}
-			if verdict, _ := githubauthority.Judge(a.State); verdict == githubauthority.Deny {
+			if verdict, _ := github.Judge(a.State); verdict == github.Deny {
 				return gitHubSnippetFile{}, githubapp.ErrRepositoryUnreadable
 			}
-			claim, won, err := backing.Claim(ctx, repository, store.GitHubCacheKey(readKey))
+			claim, won, err := github.Claim(ctx, pool, repository, github.CacheKey(readKey))
 			if err != nil {
 				return gitHubSnippetFile{}, err
 			}
@@ -357,29 +355,29 @@ func (c *gitHubSnippetFiles) read(ctx context.Context, github *githubapp.Client,
 				continue
 			}
 			if f, held, err := load(); held || err != nil {
-				_ = backing.Release(ctx, claim)
+				_ = github.Release(ctx, pool, claim)
 				return f, err
 			}
-			a, err = backing.Authority(ctx, repository, reader)
+			a, err = github.Authority(ctx, pool, repository, reader)
 			if err != nil {
-				_ = backing.Release(ctx, claim)
+				_ = github.Release(ctx, pool, claim)
 				return gitHubSnippetFile{}, err
 			}
 			credential := as
 			if credential.GitHubUserID() == 0 {
-				token, tokenErr := github.RepositoryToken(ctx, owner, name)
+				token, tokenErr := app.RepositoryToken(ctx, owner, name)
 				if tokenErr != nil {
-					_ = backing.Release(ctx, claim)
+					_ = github.Release(ctx, pool, claim)
 					return gitHubSnippetFile{}, tokenErr
 				}
 				credential = githubapp.InstallationCredential(token)
 			}
-			found, fetchErr := github.FileAtRefs(ctx, credential, owner, name, candidates)
+			found, fetchErr := app.FileAtRefs(ctx, credential, owner, name, candidates)
 			var limited *githubapp.RateLimitError
 			if credential.GitHubUserID() != 0 && errors.As(fetchErr, &limited) {
-				if token, tokenErr := github.RepositoryToken(ctx, owner, name); tokenErr == nil {
+				if token, tokenErr := app.RepositoryToken(ctx, owner, name); tokenErr == nil {
 					credential = githubapp.InstallationCredential(token)
-					found, fetchErr = github.FileAtRefs(ctx, credential, owner, name, candidates)
+					found, fetchErr = app.FileAtRefs(ctx, credential, owner, name, candidates)
 				}
 			}
 			publication := gitHubSnippetPublication(claim, a.Generation, reader, credential, found.Repository, fetchErr)
@@ -388,7 +386,7 @@ func (c *gitHubSnippetFiles) read(ctx context.Context, github *githubapp.Client,
 				file = gitHubSnippetFile{commit: found.Commit, path: candidates[found.Candidate].Path, content: found.Content, resolvedAt: c.now()}
 				confirmed := publication.Decision != nil && publication.Decision.Visibility != ""
 				if fetchErr == nil || (confirmed && (errors.Is(fetchErr, notes.ErrFileTooLarge) || errors.Is(fetchErr, githubapp.ErrNotText))) {
-					publication.Files = []store.GitHubFile{{Commit: file.commit, Path: file.path, Content: file.content, Undrawable: fetchErr != nil}}
+					publication.Files = []github.File{{Commit: file.commit, Path: file.path, Content: file.content, Undrawable: fetchErr != nil}}
 					if branchKey != "" {
 						publication.Blob, publication.ResolvedAt = blob, file.resolvedAt
 					}
@@ -397,12 +395,12 @@ func (c *gitHubSnippetFiles) read(ctx context.Context, github *githubapp.Client,
 			var missing *githubapp.NoFileError
 			if errors.As(fetchErr, &missing) && publication.Decision != nil && publication.Decision.Visibility != "" {
 				for _, f := range missing.Missing {
-					publication.Files = append(publication.Files, store.GitHubFile{Commit: f.Commit, Path: f.Path, Undrawable: true})
+					publication.Files = append(publication.Files, github.File{Commit: f.Commit, Path: f.Path, Undrawable: true})
 				}
 			}
-			published, err := backing.Publish(ctx, claim, publication)
+			published, err := github.Publish(ctx, pool, claim, publication)
 			if err != nil {
-				_ = backing.Release(ctx, claim)
+				_ = github.Release(ctx, pool, claim)
 				return gitHubSnippetFile{}, err
 			}
 			if !published {
@@ -423,14 +421,14 @@ func (c *gitHubSnippetFiles) read(ctx context.Context, github *githubapp.Client,
 }
 
 func (c *gitHubSnippetFiles) keepBranch(key string, answer gitHubSnippetBranch) {
-	if _, held := c.branches[key]; !held && len(c.branches) >= store.GitHubSnippetBranchesMax {
+	if _, held := c.branches[key]; !held && len(c.branches) >= github.SnippetBranchesMax {
 		for kept, old := range c.branches {
-			if answer.at.Sub(old.at) >= store.GitHubSnippetBranchFresh {
+			if answer.at.Sub(old.at) >= github.SnippetBranchFresh {
 				delete(c.branches, kept)
 			}
 		}
 		for kept := range c.branches {
-			if len(c.branches) < store.GitHubSnippetBranchesMax {
+			if len(c.branches) < github.SnippetBranchesMax {
 				break
 			}
 			delete(c.branches, kept)
@@ -460,7 +458,7 @@ func (c *gitHubSnippetFiles) shared(
 		read = &gitHubSnippetRead{done: make(chan struct{})}
 		c.reads[key] = read
 		go func() {
-			readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), store.GitHubSnippetReadTimeout)
+			readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), github.SnippetReadTimeout)
 			defer cancel()
 			file, err := fetch(readCtx)
 			c.mu.Lock()
