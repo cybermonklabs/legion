@@ -1637,11 +1637,12 @@ meet the frame store one forward past it on that holder's subject, and answers `
 forward. That is one publish and at most one read of the lane. The forward past it has an
 `issued_at` of its own, on this route the time its holder was resolved and on the kept lane the
 time of the resend, so a later duplicate of it is judged by its own age: one the stream stored in
-time is answered at once. This route withdraws its own forward past a withdrawn frame in its turn
-when the stream stored that one late too, and answers `503` with `code: "maybe_stored"`; the kept
-lane withdraws none. The session is shown
-that time as the message's, `roles.ForwardFenceAge` (55 minutes) or more after the message was
-first sent, so the message can stand beside a newer one of the same sender and look as recent. If
+time is answered at once. The session is shown that time as the message's, `roles.ForwardFenceAge`
+(55 minutes) or more after the message was first sent, so the message can stand beside a newer one
+of the same sender and look as recent. This route judges its forward past a withdrawn frame as any
+other that it stored: when that one was stored late and its holder has lost the role, it is
+withdrawn too. A send that has withdrawn one forward of its own forwards again; after a second one
+it answers `503` with `code: "maybe_stored"`. The kept lane withdraws none. If
 the withdrawal cannot be written, the copy or its read fails, or an edge listener cannot use the
 kept lane, the send returns `503` with `code: "maybe_stored"` and `Retry-After: 1`. The listener
 records `forward_unsettled`. If a key reused for a second role meets a withdrawn frame of the first role,

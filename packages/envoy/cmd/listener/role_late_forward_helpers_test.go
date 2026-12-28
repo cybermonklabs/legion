@@ -210,7 +210,7 @@ func heardOnce(t *testing.T, standIn *sessionStandIn, who, message, eventID stri
 	t.Helper()
 	got := framesOf(crashAwaitEvents(t, standIn, []string{eventID}, nil, who), message)
 	got = append(got, framesOf(crashDrain(standIn, 2*time.Second), message)...)
-	if len(got) != 1 || got[0].item.EventID != eventID {
+	if eventID == "" || len(got) != 1 || got[0].item.EventID != eventID {
 		events := make([]string, len(got))
 		for i, frame := range got {
 			events[i] = frame.item.EventID
