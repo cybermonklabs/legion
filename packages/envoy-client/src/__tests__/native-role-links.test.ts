@@ -7,7 +7,6 @@ import {
   setDefaultTimeout,
   test,
 } from "bun:test";
-import { decodeEnvelope } from "@legion/contracts";
 import {
   type CanonicalScope,
   type EnvoyPresence,
