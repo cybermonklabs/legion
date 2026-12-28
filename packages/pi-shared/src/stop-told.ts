@@ -8,9 +8,9 @@ import {
 } from "@legion/envoy-client/dispatch-http";
 import { messageFor } from "@legion/envoy-client/errors";
 import {
-  attemptKey,
   type HandledIdentity,
   type PersonIdentity,
+  wordsKey,
 } from "@legion/envoy-client/host/identity";
 import type { NoDisplayOutcome, RecordView } from "@legion/envoy-client/host/records";
 import { z } from "zod";
@@ -204,7 +204,7 @@ export function untoldWithdrawals(
   const open = new Set(
     view.completions.flatMap((saved) => {
       const { person } = saved.identity;
-      const key = attemptKey(saved.identity);
+      const key = wordsKey(saved.identity);
       return saved.outcome.kind === "withdrawn" &&
         saved.outcome.knownToDispatch !== true &&
         now - saved.recordedAt < DELIVERY_DUPLICATE_WINDOW_MS &&
