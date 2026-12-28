@@ -6329,7 +6329,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/memoryguard:memoryguard_test	go	["TestMemoryGuardEndsTheGrownAgentWhereTheWaitPassedAndTheRiseGoesOn"]	300	-
 //packages/daemon/internal/memoryguard:memoryguard_test	go	["TestMemoryGuardEndsTheGrownAgentWhereTheWaitPassedWhileFlatCommandsHoldTheFloor"]	300	-
 //packages/daemon/internal/memoryguard:memoryguard_test	go	["TestMemoryGuardEndsTheHolderOfAnUnmappedMemfdAtItsSize"]	300	-
-//packages/daemon/internal/memoryguard:memoryguard_test	go	["TestMemoryGuardEndsTheLargestFirstAtAnIntervalAboveTheWindow"]	300	-
 //packages/daemon/internal/memoryguard:memoryguard_test	go	["TestMemoryGuardEndsTheMostGrownFirstAndTheLargestWhereNoneGrew"]	300	-
 //packages/daemon/internal/memoryguard:memoryguard_test	go	["TestMemoryGuardEndsTheMostGrownSinceTheKillNextWhereReadingsComeWiderApartThanTheWindow"]	300	-
 //packages/daemon/internal/memoryguard:memoryguard_test	go	["TestMemoryGuardEndsTheNextInTheOrderAfterAFall"]	300	-
@@ -14469,6 +14468,8 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api:api_alone_test	go	["TestAPriorityListAnswersWithinItsBoundOnEveryPlan"]	300	-
 //packages/envoy/internal/dispatch/api:api_alone_test	go	["TestTheListsBufferBoundFailsEachPlantedRead"]	300	-
 //packages/envoy/internal/dispatch/api:api_board_telemetry_containers_test	go	["TestALimitedMembersBoardShowsNoNumberOfAHiddenProject"]	150	-
+//packages/envoy/internal/dispatch/api:api_cut_bounds_test	go	["TestTheIssueReadAtACutReadsBlocksInProportionToItsCandidates"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestTheIssueReadAtACutReadsBlocksInProportionToItsCandidates"]]
+//packages/envoy/internal/dispatch/api:api_cut_bounds_test	go	["TestTheListingAtACutReadsBlocksInProportionToItsPage"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestTheListingAtACutReadsBlocksInProportionToItsPage"]]
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestABlockInAContainerWhoseLinesRepeatItsTextTakesItsOwnPrefix"]	300	-
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestABlockIsAmbiguousOnlyWhereItsStartsWriteDifferentPrefixes"]	300	-
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestACandidatesSnippetIsItsTitleUnmarkedWhereItsTokensDoNotWriteIt"]	300	-
@@ -15017,7 +15018,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api:api_test	go	["TestADocumentSocketBehindIAPReopensWhenItsUpgradesAssertionExpires"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_36","go",["TestADocumentSocketBehindIAPReopensWhenItsUpgradesAssertionExpires"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestADocumentSocketClosesOnASchemaSwitchWhateverAdmittedIt"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_19","go",["TestADocumentSocketClosesOnASchemaSwitchWhateverAdmittedIt"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestADocumentSocketClosesWhenAProjectGoesPrivateOutsideItsTokensList"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_21","go",["TestADocumentSocketClosesWhenAProjectGoesPrivateOutsideItsTokensList"]]
-//packages/envoy/internal/dispatch/api:api_test	go	["TestADocumentSocketClosesWhenTheBrokerRevokesItsToken"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_17","go",["TestADocumentSocketClosesWhenTheBrokerRevokesItsToken"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestADocumentSocketOutlivesItsHeartbeatsWhileItsCookieResolves"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_10","go",["TestADocumentSocketOutlivesItsHeartbeatsWhileItsCookieResolves"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestADocumentSocketReadsItsProjectOncePerRoomReadInterval"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_6","go",["TestADocumentSocketReadsItsProjectOncePerRoomReadInterval"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestADocumentSocketReadsWhatItsTokenSeesNotItsPersonsBrowser"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_20","go",["TestADocumentSocketReadsWhatItsTokenSeesNotItsPersonsBrowser"]]
@@ -18729,7 +18729,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api:api_test	go	["TestTheIssueKeywordArmMatchesItsVectorThroughIssuesSearch"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_34","go",["TestTheIssueKeywordArmMatchesItsVectorThroughIssuesSearch"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestTheIssueListAnswersWhatMainsStatementDid"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_24","go",["TestTheIssueListAnswersWhatMainsStatementDid"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestTheIssueReadAtACutAnswersWhatMainsStatementsAnswered"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_46","go",["TestTheIssueReadAtACutAnswersWhatMainsStatementsAnswered"]]
-//packages/envoy/internal/dispatch/api:api_test	go	["TestTheIssueReadAtACutReadsBlocksInProportionToItsCandidates"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_47","go",["TestTheIssueReadAtACutReadsBlocksInProportionToItsCandidates"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestTheIssueReadForNoCountSendsNoCountStatement"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_12","go",["TestTheIssueReadForNoCountSendsNoCountStatement"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestTheIssueReadRefusesAnyCountFormButNone"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_13","go",["TestTheIssueReadRefusesAnyCountFormButNone"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestTheIssueReadV2NotesItsShape"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_5","go",["TestTheIssueReadV2NotesItsShape"]]
@@ -18767,7 +18766,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api:api_test	go	["TestTheListedClosedIssueHoldsAnOpenAsk"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_26","go",["TestTheListedClosedIssueHoldsAnOpenAsk"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestTheListingAnswersTheFaultLists"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_4","go",["TestTheListingAnswersTheFaultLists"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestTheListingAtACutAnswersWhatMainsGroupedJoinAnswered"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_21","go",["TestTheListingAtACutAnswersWhatMainsGroupedJoinAnswered"]]
-//packages/envoy/internal/dispatch/api:api_test	go	["TestTheListingAtACutReadsBlocksInProportionToItsPage"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_22","go",["TestTheListingAtACutReadsBlocksInProportionToItsPage"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestTheListingReadsOpenAsksThroughTheirIndex"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_33","go",["TestTheListingReadsOpenAsksThroughTheirIndex"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestTheListingReadsTheMoveOnlyWhenAskedAndOnlyForParkedRows"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_34","go",["TestTheListingReadsTheMoveOnlyWhenAskedAndOnlyForParkedRows"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestTheListsLeaveOutADeletedDocument"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_7","go",["TestTheListsLeaveOutADeletedDocument"]]
@@ -18900,7 +18898,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api:api_test	go	["TestTheReferenceTargetsReadDrawsAnUnplacedBlockAsItsDocumentsParseDoes"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_18","go",["TestTheReferenceTargetsReadDrawsAnUnplacedBlockAsItsDocumentsParseDoes"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestTheReferenceTargetsReadReadsTheNotesOfAtMostSixteenDocuments"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_44","go",["TestTheReferenceTargetsReadReadsTheNotesOfAtMostSixteenDocuments"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestTheReferenceTargetsV2ReadAnswersAnIssuesStatusUnderATagThatMovesWithIt"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_6","go",["TestTheReferenceTargetsV2ReadAnswersAnIssuesStatusUnderATagThatMovesWithIt"]]
-//packages/envoy/internal/dispatch/api:api_test	go	["TestTheReferencesInStatementLeavesTheIssuesOwnNodesOutByAnAntiJoin"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_10","go",["TestTheReferencesInStatementLeavesTheIssuesOwnNodesOutByAnAntiJoin"]]
+//packages/envoy/internal/dispatch/api:api_test	go	["TestTheReferencesInStatementLeavesTheIssuesOwnNodesOutByAHashedRead"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestTheReferencesInStatementLeavesTheIssuesOwnNodesOutByAnAntiJoin"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestTheReferencesOutStatementLeavesHeldMentionsOutByAnAntiJoin"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_11","go",["TestTheReferencesOutStatementLeavesHeldMentionsOutByAnAntiJoin"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestTheReferencesReadAnswersARunToThePersonWhoseRunItWas"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_7","go",["TestTheReferencesReadAnswersARunToThePersonWhoseRunItWas"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestTheReferencesReadAnswersAnIssueLinkedIntoByTenThousandBlocks"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_12","go",["TestTheReferencesReadAnswersAnIssueLinkedIntoByTenThousandBlocks"]]
@@ -24990,7 +24988,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestTheHeadsAReaderDrawsCutNoReferenceInHalf"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestTheHeldDocumentReadProbesEachMembersNodeOnce"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestTheInStatementReadsEachRangeOfBlockNodeIDsThroughItsIndex"]	900	-
-//packages/envoy/internal/dispatch/refs:refs_test	go	["TestTheInStatementReadsTheBlocksOfEachOwnItemByItsItem"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestTheInboundEdgeReadAnswersAsTheViewBeforeForSixReadersAndPlantedLinks"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestTheInboundEdgeReadProbesBlockRefsByEachTuplesSource"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestTheIndexPassRetractsThePointersOfABlockItMarksGone"]	900	-
