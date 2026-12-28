@@ -700,6 +700,9 @@ const driveParts = 8
 // driveReadPartOf deals the read row at index at of the table's read rows (drivenRows) to a part,
 // round robin, so each part gets rows from every stretch of the table.
 func driveReadPartOf(at int) int {
+	if at == 0 {
+		return driveParts // PLANT: the first row is dealt to no part
+	}
 	return at % driveParts
 }
 

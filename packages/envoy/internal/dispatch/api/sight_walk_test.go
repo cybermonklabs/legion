@@ -621,6 +621,9 @@ const sightWalkParts = 5
 // to the last part, which walks them in the server's order, as one walk of every row does. The
 // other rows are dealt round robin to the other parts.
 func sightWalkPartOf(at int, route apiRoute) int {
+	if at == 0 {
+		return sightWalkParts // PLANT: the first row is dealt to no part
+	}
 	if strings.Contains(route.Pattern, "search") || strings.Contains(route.Pattern, "related") {
 		return sightWalkParts - 1
 	}
