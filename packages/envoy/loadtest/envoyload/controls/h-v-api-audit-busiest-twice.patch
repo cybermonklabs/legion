@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/loadtest/envoyload/api_audit.go b/packages/envoy/loadtest/envoyload/api_audit.go
+--- a/packages/envoy/loadtest/envoyload/api_audit.go
++++ b/packages/envoy/loadtest/envoyload/api_audit.go
+@@ -60,7 +60,9 @@
+ 
+ func auditIncludeAdvisory(seq uint64, adv AuditAdvisory) bool { return true }
+ 
+-func auditServerStepMultiplier(server string, isBusiest bool, stepIndex int) uint64 { return 1 }
++func auditServerStepMultiplier(server string, isBusiest bool, stepIndex int) uint64 {
++	return map[bool]uint64{false: 1, true: 2}[isBusiest]
++}
+ 
+ func auditCountNoJSInTotal() bool { return false }
+ 

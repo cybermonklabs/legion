@@ -1,0 +1,58 @@
+# The reading proxy must let the hand-back leave the client's own send queue.
+# Isolate that failure so unrelated drive evidence is not needed first.
+checks: [h-v-drive-events]
+driver: listener
+executor: load
+seed: 20261201
+observers: [core]
+harness:
+  controls: []
+drive_coverage: [takeover_stalled_handback]
+builds:
+  - program: listener
+    commit: head
+  - program: dispatch
+    commit: head
+programs:
+  - program: listener
+    machine_id: machine-0
+    generations:
+      - instance_id: machine-0-a
+        address: 127.0.0.1:18080
+        inbox_prefix: _INBOX.machine-0-a
+        nats_user: listener-machine-0-a
+  - program: listener
+    machine_id: machine-1
+    generations:
+      - instance_id: machine-1-a
+        address: 127.0.0.1:18081
+        inbox_prefix: _INBOX.machine-1-a
+        nats_user: listener-machine-1-a
+  - program: dispatch
+    mode: server
+    generations:
+      - instance_id: dispatch-a
+        address: 127.0.0.1:18090
+        inbox_prefix: _INBOX.dispatch-a
+        nats_user: dispatch-a
+session_assignment:
+  - machine_id: machine-0
+    share: 0.5
+  - machine_id: machine-1
+    share: 0.5
+observer_server: nats-0
+dispatch: on
+phases:
+  - name: drives
+    profile: provisional-measure-2026-12-01
+    scale: "1"
+    ramp: 1m
+    duration: 5m
+    events:
+      - event: takeover_stalled_handback
+        at: 1m
+settle:
+  bound: 2m
+knobs:
+  handback_proxy: reading
+expect_fail: [drives.handback]

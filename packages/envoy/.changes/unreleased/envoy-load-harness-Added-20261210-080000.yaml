@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+  A load harness for Envoy, `packages/envoy/loadtest/envoyload`, which runs one Kubernetes Job
+  with three NATS servers of its own against any build of the listener, Dispatch and the probe.
+  A run file names the builds, a version of the committed load profile at one to ten times
+  production, the events and one planted fault, and `loadgen envoy-job` renders the Job.
+  The events are a reconnect of every session, slow, absent and revoked sessions, a killed and a
+  restarted listener, a killed NATS server, and ten drives that each reproduce a past defect
+  through the programs of the build a run names.
+  `loadgen envoy-run` stores what the stream held, what each session received, each request's answer
+  and time, the memory and CPU of each process, and each NATS server's memory by holder.
+  It can also replay a corpus of webhooks and tally the JetStream API calls by subject and client.
+  `loadgen envoy-judge` reads a stored record and decides each check from its raw values.
+time: 2026-12-10T08:00:00Z
+custom:
+  Issue: envoy-load-harness

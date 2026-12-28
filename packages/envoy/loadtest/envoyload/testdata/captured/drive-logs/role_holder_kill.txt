@@ -1,0 +1,1 @@
+{"time":"2026-12-27T14:22:55.46714099Z","level":"INFO","msg":"listener takeover copy pass copied the previous holder's role messages to the role's kept lane","machine_id":"machine-0","instance":"machine-0-a","ts":"2026-12-27T14:22:55.467135993Z","role":"load-role-0","previous_session_id":"load-session-00000161","copied":3,"next":10469,"finished":false}

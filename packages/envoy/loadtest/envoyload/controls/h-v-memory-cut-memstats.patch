@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/loadtest/envoyload/reads.go b/packages/envoy/loadtest/envoyload/reads.go
+--- a/packages/envoy/loadtest/envoyload/reads.go
++++ b/packages/envoy/loadtest/envoyload/reads.go
+@@ -19,6 +19,9 @@
+ )
+ 
++var debugHeapControlOnce sync.Once
++
+ func prepareDebugHeapBytes(raw []byte) []byte {
++	debugHeapControlOnce.Do(func() { raw, _, _ = bytes.Cut(raw, []byte("# runtime.MemStats")) })
+ 	return raw
+ }
+ 

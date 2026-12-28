@@ -1,0 +1,53 @@
+$ /usr/lib/postgresql/18/bin/initdb -D /work/pg/data -U postgres --auth=trust --no-sync
+The files belonging to this database system will be owned by user "legion".
+This user must also own the server process.
+
+The database cluster will be initialized with locale "C".
+The default database encoding has accordingly been set to "SQL_ASCII".
+The default text search configuration will be set to "english".
+
+Data page checksums are enabled.
+
+creating directory /work/pg/data ... ok
+creating subdirectories ... ok
+selecting dynamic shared memory implementation ... posix
+selecting default "max_connections" ... 100
+selecting default "shared_buffers" ... 128MB
+selecting default time zone ... Etc/UTC
+creating configuration files ... ok
+running bootstrap script ... ok
+performing post-bootstrap initialization ... ok
+
+Sync to disk skipped.
+The data directory might become corrupt if the operating system crashes.
+
+Success. You can now start the database server using:
+
+    /usr/lib/postgresql/18/bin/pg_ctl -D /work/pg/data -l logfile start
+
+[exit 0]
+
+$ /usr/lib/postgresql/18/bin/pg_ctl -D /work/pg/data -l /work/pg/server.log -o -k\ /work/pg\ -c\ listen_addresses=\ -p\ 55432 -w start
+waiting for server to start.... done
+server started
+[exit 0]
+
+$ /usr/lib/postgresql/18/bin/psql -h /work/pg -p 55432 -U postgres -d postgres -v ON_ERROR_STOP=1 -c CREATE\ EXTENSION\ vector -c SELECT\ extversion\ FROM\ pg_extension\ WHERE\ extname\ =\ \'vector\' -c SELECT\ version\(\)
+CREATE EXTENSION
+ extversion 
+------------
+ 0.8.7
+(1 row)
+
+                                                      version                                                       
+--------------------------------------------------------------------------------------------------------------------
+ PostgreSQL 18.7 (Debian 18.7-1.pgdg13+5) on x86_64-pc-linux-gnu, compiled by gcc (Debian 14.2.0-19) 14.2.0, 64-bit
+(1 row)
+
+[exit 0]
+
+$ /usr/lib/postgresql/18/bin/pg_ctl -D /work/pg/data -w stop
+waiting for server to shut down.... done
+server stopped
+[exit 0]
+

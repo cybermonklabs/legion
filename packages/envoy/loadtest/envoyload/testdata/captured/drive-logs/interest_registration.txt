@@ -1,0 +1,1 @@
+{"time":"2026-12-27T14:15:55.489224077Z","level":"INFO","msg":"reaper cycle","machine_id":"machine-0","instance":"machine-0-a","reaped":0,"stopped":0,"chunks_collected":0,"elapsed_ms":0}

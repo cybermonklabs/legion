@@ -1,0 +1,251 @@
+# The Envoy harness Job. `loadgen envoy-job render` (job.go) fills it and refuses an unset input;
+# no bucket, label domain, registry, project or account has a default in this public file, and the
+# render refuses one written here. README "Where a run runs" and "Running a run" say how the Job is
+# submitted, watched and judged. The spike's own Job is spike/job.yaml.tmpl.
+#
+# One pod, no Kubernetes API credential. The driver checks out the harness commit (from the staged
+# git bundle, or from the repository), builds loadgen, writes /work/bin/ready, and runs the attempt;
+# each nats-<n> container starts `loadgen envoy-node` once that file exists and ends at the stop
+# file. Each nats-<n> container has production's CPU and the run file's nats.memory, production's by
+# default, under the clustered hub's GOMEMLIMIT for it (job.go natsGoMemLimit), and keeps its
+# server's store on a volume of its own (the run file's nats.store_gib). Each deadline holds the run, its
+# 300-second reserve, which holds the 120-second finalization, and the margin for the time from the
+# pod's start to its containers' (job.go PodStartMargin); the Job's holds two attempts.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  generateName: envoy-harness-{{.RunID}}-
+  namespace: builds
+  labels:
+    owner: {{q .Owner}}
+    project: {{q .Project}}
+    {{.LabelDomain}}/omp-session: {{q .Session}}
+    {{.LabelDomain}}/kind: envoy-harness
+    {{.LabelDomain}}/cpu-qos: guaranteed
+  annotations:
+    {{.LabelDomain}}/omp-session-title: {{q .Title}}
+spec:
+  backoffLimit: 1
+  completions: 1
+  parallelism: 1
+  podReplacementPolicy: Failed
+  ttlSecondsAfterFinished: 86400
+  activeDeadlineSeconds: {{.JobDeadlineSeconds}}
+  template:
+    metadata:
+      labels:
+        owner: {{q .Owner}}
+        project: {{q .Project}}
+        {{.LabelDomain}}/omp-session: {{q .Session}}
+        {{.LabelDomain}}/kind: envoy-harness
+        {{.LabelDomain}}/cpu-qos: guaranteed
+      annotations:
+        {{.LabelDomain}}/omp-session-title: {{q .Title}}
+        size.{{.LabelDomain}}/source: default-allocations
+        size.{{.LabelDomain}}/driver: '{"source":"default-allocations","purpose":"template default allocation; not measured sizing evidence"}'
+{{- range .Servers}}
+        size.{{$.LabelDomain}}/{{.}}: '{"source":"default-allocations","purpose":"template default allocation; not measured sizing evidence"}'
+{{- end}}
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      activeDeadlineSeconds: {{.PodDeadlineSeconds}}
+      terminationGracePeriodSeconds: 30
+      # A new volume belongs to root; the containers run as another user.
+      securityContext:
+        fsGroup: 1000
+      nodeSelector:
+        cloud.google.com/compute-class: {{q .ComputeClass}}
+      # No two harness pods share a node: each run's load on the node's disk and network would enter
+      # the other's measurements.
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  {{.LabelDomain}}/kind: envoy-harness
+              topologyKey: kubernetes.io/hostname
+      volumes:
+        - name: work
+          emptyDir:
+            sizeLimit: 16Gi
+{{- range .Servers}}
+        - name: store-{{.}}
+          ephemeral:
+            volumeClaimTemplate:
+              spec:
+                accessModes: [ReadWriteOnce]
+                storageClassName: {{q $.NATSStoreClass}}
+                resources:
+                  requests:
+                    storage: {{$.NATSStoreGiB}}Gi
+{{- end}}
+      containers:
+        - name: driver
+          image: {{q .Image}}
+          resources:
+            # The listeners, Dispatch and Postgres run here too: at six times the profile the harness,
+            # the listeners and Dispatch used 2 CPUs and 3.7 GiB.
+            requests: {cpu: "8", memory: 12Gi, ephemeral-storage: 16Gi}
+            limits: {cpu: "8", memory: 12Gi, ephemeral-storage: 16Gi}
+          volumeMounts:
+            - {name: work, mountPath: /work}
+          env:
+            - {name: HOME, value: /work/home}
+            - {name: TMPDIR, value: /work/tmp}
+            - {name: GOCACHE, value: /work/gocache}
+            - {name: GOMODCACHE, value: /work/gomodcache}
+            - {name: GOWORK, value: "off"}
+            - {name: GOTOOLCHAIN, value: local}
+            - {name: GOFLAGS, value: "-p=2"}
+            - {name: BUCKET, value: {{q .Bucket}}}
+            - {name: RESULTS_FOLDER, value: {{q .ResultsFolder}}}
+            - {name: RUN_ID, value: {{q .RunID}}}
+            - {name: RUN_FILE, value: {{q .RunFile}}}
+            - {name: RUN_FILE_SHA256, value: {{q .RunFileSHA256}}}
+            - {name: RUN_FILE_B64, value: {{q .RunFileBase64}}}
+            - {name: EXECUTOR, value: {{q .Executor}}}
+            - {name: OBSERVERS, value: {{q .Observers}}}
+            - {name: HARNESS_COMMIT, value: {{q .HarnessCommit}}}
+            - {name: HARNESS_CONTROLS, value: {{q .HarnessControls}}}
+            - {name: HARNESS_REPO, value: {{q .HarnessRepo}}}
+            - {name: BUNDLE_OBJECT, value: {{q .BundleObject}}}
+            - {name: BUNDLE_GENERATION, value: {{q .BundleGeneration}}}
+            - {name: BUNDLE_SHA256, value: {{q .BundleSHA256}}}
+            - {name: IMAGE, value: {{q .Image}}}
+            - {name: NATS_STORE_CLASS, value: {{q .NATSStoreClass}}}
+            - {name: POD_DEADLINE_SECONDS, value: "{{.PodDeadlineSeconds}}"}
+            - {name: DEADLINE_RESERVE_SECONDS, value: "{{.ReserveSeconds}}"}
+            - {name: FINALIZATION_BOUND_SECONDS, value: "{{.FinalizationSeconds}}"}
+            - name: POD_UID
+              valueFrom: {fieldRef: {fieldPath: metadata.uid}}
+            - name: POD_NAME
+              valueFrom: {fieldRef: {fieldPath: metadata.name}}
+            - name: NODE_NAME
+              valueFrom: {fieldRef: {fieldPath: spec.nodeName}}
+            - name: JOB_NAME
+              valueFrom: {fieldRef: {fieldPath: "metadata.labels['batch.kubernetes.io/job-name']"}}
+            - name: JOB_UID
+              valueFrom: {fieldRef: {fieldPath: "metadata.labels['batch.kubernetes.io/controller-uid']"}}
+          command: [/bin/bash, -c]
+          args:
+            - |
+              set +x
+              set -Eeo pipefail
+              mkdir -p "$HOME" "$TMPDIR" "$GOCACHE" "$GOMODCACHE" /work/bin /work/control /work/out /work/src /work/run
+              stage=inputs
+              failed_command=
+              started_at=$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)
+              auth_header() {
+                curl -sS --fail -m 20 -H 'Metadata-Flavor: Google' \
+                  http://169.254.169.254/computeMetadata/v1/instance/service-accounts/default/token |
+                  jq -er 'if (.access_token | type) == "string" then "Authorization: Bearer " + .access_token else error("no metadata credential") end'
+              }
+              uri() { jq -rn --arg s "$1" '$s|@uri'; }
+              pod_record() {
+                jq -cn --arg status "$1" --arg started_at "$started_at" \
+                  '{schema: 1, run_id: env.RUN_ID, status: $status, started_at: $started_at, attempt: {pod_uid: env.POD_UID},
+                    job: {namespace: "builds", name: env.JOB_NAME, uid: env.JOB_UID, pod_name: env.POD_NAME},
+                    run: {file: env.RUN_FILE, file_sha256: env.RUN_FILE_SHA256}, harness: {commit: env.HARNESS_COMMIT}}'
+              }
+              store_record() {
+                local code
+                code=$(curl -sS -m 30 --retry 2 -o /dev/null -w '%{http_code}' -H @<(auth_header) -H 'Content-Type: application/json' --data-binary @- \
+                  "https://storage.googleapis.com/upload/storage/v1/b/$BUCKET/o?uploadType=media&ifGenerationMatch=0&name=$(uri "results/$RESULTS_FOLDER/envoy-harness/$RUN_ID/$POD_UID/$1")")
+                case "$code" in
+                  200 | 412) ;;
+                  *) printf '%s was not stored: HTTP %s\n' "$1" "$code" >&2; return 1 ;;
+                esac
+              }
+              # However the driver ends, the stop file ends the nats containers.
+              finish() {
+                local code=$?
+                trap - ERR EXIT
+                set +e
+                touch /work/control/stop
+                if [ "$code" -ne 0 ]; then
+                  pod_record failed |
+                    jq -c --arg at "$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)" --arg stage "$stage" --arg command "$failed_command" --argjson code "$code" \
+                      '.attempt += {started_at, ended_at: $at} | del(.started_at) | . + {stage: $stage, exit_code: $code,
+                        failures: [{kind: "pod", detail: "\($stage): exit \($code): \($command)", at: $at}]}' |
+                    store_record pod-failed.json
+                fi
+                exit "$code"
+              }
+              trap 'failed_command=$BASH_COMMAND' ERR
+              trap finish EXIT
+              pod_record started | store_record pod-started.json
+              printf '%s' "$RUN_FILE_B64" | base64 -d > /work/run.yaml
+              printf '%s  /work/run.yaml\n' "$RUN_FILE_SHA256" | sha256sum -c -
+              stage=source
+              if [ -n "$BUNDLE_OBJECT" ]; then
+                curl -sS --fail-with-body -m 300 -H @<(auth_header) -o /work/harness.bundle \
+                  "https://storage.googleapis.com/storage/v1/b/$BUCKET/o/$(uri "$BUNDLE_OBJECT")?generation=$BUNDLE_GENERATION&alt=media"
+                printf '%s  /work/harness.bundle\n' "$BUNDLE_SHA256" | sha256sum -c -
+                git init --quiet /work/src/harness
+                git -C /work/src/harness fetch --quiet /work/harness.bundle '+refs/*:refs/staged/*'
+              else
+                git clone --quiet --no-checkout --filter=blob:none "$HARNESS_REPO" /work/src/harness
+              fi
+              git -C /work/src/harness -c advice.detachedHead=false checkout --quiet --detach "$HARNESS_COMMIT"
+              stage=controls
+              # Decode the validated controls, before compiling any harness code.
+              printf '%s' "$HARNESS_CONTROLS" |
+                jq -j '.[] | if contains("\u0000") then error("invalid harness control") else ., "\u0000" end' > /work/harness-controls
+              while IFS= read -r -d '' control; do
+                case "$control" in
+                  controls/*.patch) ;;
+                  *) printf 'invalid harness control: %s\n' "$control" >&2; exit 1 ;;
+                esac
+                patch="/work/src/harness/packages/envoy/loadtest/envoyload/$control"
+                case "$(realpath "$patch")" in
+                  /work/src/harness/packages/envoy/loadtest/envoyload/controls/*.patch) ;;
+                  *) printf 'harness control leaves controls directory\n' >&2; exit 1 ;;
+                esac
+                git -C /work/src/harness apply --check "$patch"
+                git -C /work/src/harness apply "$patch"
+              done < /work/harness-controls
+              stage=compile
+              cd /work/src/harness/packages/envoy
+              go build -o /work/bin/loadgen ./loadtest
+              set +e
+              trap - ERR
+              stage=driver
+              failed_command='loadgen envoy-run'
+              /work/bin/loadgen envoy-run -run /work/run.yaml &
+              driver=$!
+              trap 'kill -TERM "$driver" 2>/dev/null' TERM
+              while :; do
+                wait "$driver"
+                rc=$?
+                kill -0 "$driver" 2>/dev/null || break
+              done
+              exit "$rc"
+{{- range .Servers}}
+        - name: {{.}}
+          image: {{q $.Image}}
+          resources:
+            requests: {cpu: {{q $.NATSCPU}}, memory: {{q $.NATSMemory}}, ephemeral-storage: 4Gi}
+            limits: {cpu: {{q $.NATSCPU}}, memory: {{q $.NATSMemory}}, ephemeral-storage: 4Gi}
+          volumeMounts:
+            - {name: work, mountPath: /work}
+            - {name: store-{{.}}, mountPath: {{$.NATSStoreDir}}}
+          env:
+            - {name: HOME, value: /work/home-{{.}}}
+            - {name: TMPDIR, value: /work/tmp-{{.}}}
+            # envoy-node starts nats-server with its own environment.
+            - {name: GOMEMLIMIT, value: {{q $.NATSGoMemLimit}}}
+          command: [/bin/bash, -c]
+          args:
+            - |
+              set +x
+              set -eu
+              mkdir -p "$HOME" "$TMPDIR"
+              until [ -e /work/bin/ready ]; do
+                [ ! -e /work/control/stop ] || exit 0
+                sleep 1
+              done
+              exec /work/bin/loadgen envoy-node -name {{.}} -config /work/nats/{{.}}.conf \
+                -control-dir /work/control/{{.}} -stop-file /work/control/stop -log /work/out/{{.}}.log \
+                -store-dir {{$.NATSStoreDir}}
+{{- end}}

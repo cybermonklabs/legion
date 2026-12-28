@@ -1,0 +1,15 @@
+{
+  "server_id": "NCV4W2574E2SRYQXNNOHHYID7OFYPI4NYZSK7BRG2ABGH5WROEQHHQUL",
+  "now": "2026-12-09T23:45:17.368430903Z",
+  "num_subscriptions": 5,
+  "num_cache": 0,
+  "num_inserts": 5,
+  "num_removes": 0,
+  "num_matches": 0,
+  "cache_hit_rate": 0,
+  "max_fanout": 0,
+  "avg_fanout": 0,
+  "total": 0,
+  "offset": 0,
+  "limit": 1024
+}

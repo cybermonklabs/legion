@@ -1,0 +1,13 @@
+{
+  "error": {
+    "code": 404,
+    "message": "No such object: bucket-1/results/identity-7/envoy-harness/spike-20261209-234456/3995220c-32c4-486a-8606-ecc900e95ee1/storage-test/object.txt",
+    "errors": [
+      {
+        "message": "No such object: bucket-1/results/identity-7/envoy-harness/spike-20261209-234456/3995220c-32c4-486a-8606-ecc900e95ee1/storage-test/object.txt",
+        "domain": "global",
+        "reason": "notFound"
+      }
+    ]
+  }
+}

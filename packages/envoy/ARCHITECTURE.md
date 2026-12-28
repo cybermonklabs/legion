@@ -24,6 +24,12 @@ The three share one module, which pins their dependency versions, and one image;
   It sits at the module's root, where the daemon, another Go module, can import it, and it imports no package of this module.
   The measurement's query files, which read those lines, are in `docs/queries/`.
 
+- The load harness measures isolated programs and a NATS cluster of its own, independently of the counters it checks.
+  An executable workload resolves publications, caller identities, session follows and synthetic-reader filters together, because an expected recipient must not create another physical store.
+  Observed stream identities, accepted registrations and consumer lifetimes remain the evidence for offered load; planned populations never overwrite those observations.
+  Grounded profile targets remain independent of the physical construction and its observed counts; synthetic replicas reproduce missing reader roles without multiplying real programs.
+  One synthetic daemon serves the whole run with contiguous state sequences, because Dispatch spaces its whole reads one minute apart; each phase's terminal event proves admission before that phase's measurement ends.
+
 - The secrets broker (`cmd/cipherd`) is a product of its own; `agent-secrets` (`cmd/cipher`) is its client.
 
 - `event-jobs code-survival` runs apart from the servers, reads GitHub pull request facts through the event store's scoped views and writes counts from a replay of the default branch, not its patches.
@@ -484,6 +490,9 @@ The three share one module, which pins their dependency versions, and one image;
 - `docker/Dockerfile` builds the Envoy image (the servers, `agent-secrets`, `envoy-probe`, `event-jobs` and the web app), `docker/merge-window.Dockerfile` the conflict worker and `docker/intake-receiver.Dockerfile` the webhook intake receiver; `.github/workflows/release-envoy-listener.yaml` publishes all three from main.
 
 - `deploy/README.md` runs the image under Docker Compose and holds the listener's settings and operations; `infra/README.md` deploys it with Pulumi.
+
+- The listener's `envoyharnessdrop` build is a harness-only fault build; ordinary builds compile out its discard hook.
+  It stays separate from the receipt-counting `envoyharnessfault` build so the drop proof cannot manufacture the receipts it compares.
 
 - A restore of the role bucket `envoy_roles` runs `envoy-listener raise-holder-epochs` after the restore and before any listener serves the restored store, so no epoch answered before the restore is answered again.
 

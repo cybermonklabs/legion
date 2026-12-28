@@ -1,0 +1,1 @@
+{"time":"2026-12-27T14:37:45.467536273Z","level":"ERROR","msg":"listener kept role message cannot be decoded","machine_id":"machine-0","instance":"machine-0-a","ts":"2026-12-27T14:37:45.467528882Z","role":"load-role-0","sequence":18411,"error":"the message's role cannot be read: its topic is a JSON array, not a string"}

@@ -1,0 +1,25 @@
+{
+  "kind": "storage#objects",
+  "items": [
+    {
+      "kind": "storage#object",
+      "id": "bucket-1/results/identity-7/envoy-harness/spike-20261209-234456/3995220c-32c4-486a-8606-ecc900e95ee1/storage-test/object.txt/1796860749247196",
+      "selfLink": "https://www.googleapis.com/storage/v1/b/bucket-1/o/results%2Fidentity-7%2Fenvoy-harness%2Fspike-20261209-234456%2F3995220c-32c4-486a-8606-ecc900e95ee1%2Fstorage-test%2Fobject.txt",
+      "mediaLink": "https://storage.googleapis.com/download/storage/v1/b/bucket-1/o/results%2Fidentity-7%2Fenvoy-harness%2Fspike-20261209-234456%2F3995220c-32c4-486a-8606-ecc900e95ee1%2Fstorage-test%2Fobject.txt?generation=1796860749247196&alt=media",
+      "name": "results/identity-7/envoy-harness/spike-20261209-234456/3995220c-32c4-486a-8606-ecc900e95ee1/storage-test/object.txt",
+      "bucket": "bucket-1",
+      "generation": "1796860749247196",
+      "metageneration": "1",
+      "contentType": "text/plain",
+      "storageClass": "STANDARD",
+      "size": "30",
+      "md5Hash": "h2y7HMzcgjHcyk7WOhcklA==",
+      "crc32c": "vYZDIw==",
+      "etag": "CNzlrfXDx5gDEAE=",
+      "timeCreated": "2026-12-09T23:59:09.253Z",
+      "updated": "2026-12-09T23:59:09.253Z",
+      "timeStorageClassUpdated": "2026-12-09T23:59:09.253Z",
+      "timeFinalized": "2026-12-09T23:59:09.253Z"
+    }
+  ]
+}
