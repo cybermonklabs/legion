@@ -3,10 +3,14 @@ package server
 import (
 	"bytes"
 	"cmp"
+	"flag"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -77,6 +81,30 @@ func TestEachOwnerOfTheSettingHasItsSeriesOfRolesHeldBack(t *testing.T) {
 	series := scrape(t, base)
 	require.Contains(t, series, heldBack("theorem-session", 0))
 	require.Contains(t, series, heldBack("daemon-1", 0))
+}
+
+var update = flag.Bool("update", false, "write testdata/served-series.txt from what the service serves now")
+
+// The alert rules of packages/envoy/alerts may name only a series of this list.
+func TestTheRoleServiceServesEverySeriesOfItsList(t *testing.T) {
+	t.Parallel()
+	base, _ := startServer(t, "nats://"+testport.Refused(t), "ENVOY_MARK_OWNERS=theorem-session")
+	awaitReady(t, base, http.StatusServiceUnavailable)
+	var served []string
+	for line := range strings.Lines(scrape(t, base)) {
+		if strings.HasPrefix(line, "# TYPE ") {
+			served = append(served, line)
+		}
+	}
+	slices.Sort(served)
+	file := filepath.Join("testdata", "served-series.txt")
+	if *update {
+		require.NoError(t, os.WriteFile(file, []byte(strings.Join(served, "")), 0o644))
+		return
+	}
+	listed, err := os.ReadFile(file)
+	require.NoError(t, err)
+	require.Equal(t, string(listed), strings.Join(served, ""), "go test ./internal/roleservice/server/ -run '^%s$' -update writes %s again", t.Name(), file)
 }
 
 func TestEachSendIsCountedByItsCallersKindAndTheReasonThatTheServiceDecided(t *testing.T) {

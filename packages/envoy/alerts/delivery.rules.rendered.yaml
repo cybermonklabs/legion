@@ -26,3 +26,9 @@ groups:
         for: 0s
         annotations:
           summary: The delivery probe has sent nothing on a path for 2 minutes, or its series are absent.
+      - alert: envoy_suspended_role_mail_waits
+        expr: max(envoy_role_service_suspended_oldest_unread_seconds) > 3600
+        for: 0s
+        annotations:
+          owner: marks
+          summary: A role message has waited an hour at a suspended agent.

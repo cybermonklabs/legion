@@ -56,6 +56,7 @@ go_test(
         "-test.skip",
         anchored(PLAIN_CASES),
     ],  # keep
+    data = glob(["testdata/**"]),
     embed = [":server"],
     deps = [
         "//packages/envoy/cipheraddr",
@@ -88,6 +89,7 @@ go_test(
         "//packages/envoy/presence",
         "//packages/envoy/rolelease",
         "//packages/envoy/testnatscallout",
+        "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//micro",
         "@com_github_stretchr_testify//require",
@@ -124,4 +126,10 @@ go_test_part(
         }.items()
     ])},
     services = ["postgres"],
+)
+
+# keep
+exports_files(
+    ["testdata/served-series.txt"],
+    visibility = ["//packages/envoy/alerts:__pkg__"],
 )
