@@ -19,10 +19,11 @@
 # Dispatch and its load test import none of the internal packages of Envoy that a public package has
 # replaced for them, so Dispatch can leave this module: dispatch-not-replaced refuses those that no
 # production file imports, and dispatch-tests-not-replaced those that production still does, in
-# test files and the load test. Their ! lines name each folder whose files still import one, and no
-# folder below it; a folder without a ! line takes no such import back.
-# A rule with no !$test line reads test files too. BUILD.bazel runs the linter without build tags
-# and with every one, so each rule reads what ships and the files behind a tag.
+# test files and the load test. Their ! lines name the files that still import one, by folder and
+# first letter, and no folder below it; what no ! line names takes no such import back.
+# A rule with no !$test line reads test files too. BUILD.bazel runs the linter without build tags,
+# with every one, and on darwin with the tag race, so each rule reads what ships, the files behind a
+# tag and those for another platform.
 version: "2"
 run:
   tests: true
@@ -1368,7 +1369,6 @@ linters:
             - "**/packages/envoy/cmd/dispatch-freeze-test/**"
             - "**/packages/envoy/cmd/dispatch-grant/**"
             - "**/packages/envoy/cmd/dispatch-migrate/**"
-            - "**/packages/envoy/cmd/dispatch-route-adopt/**"
             - "**/packages/envoy/cmd/dispatch-seed/**"
             - "**/packages/envoy/cmd/dispatch-write-counts-test/**"
             - "**/packages/envoy/cmd/merge-bot-check/**"
@@ -1383,20 +1383,34 @@ linters:
             - "**/packages/envoy/mergegroupcancel/**"
             - "**/packages/envoy/poolguard/**"
             - "**/packages/envoy/steprecord/**"
-            - "!**/packages/envoy/cmd/dispatch/*_test.go"
+            # cmd/dispatch a-m
+            - "!**/packages/envoy/cmd/dispatch/[a-m]*_test.go"
+            # cmd/dispatch n-z
+            - "!**/packages/envoy/cmd/dispatch/[n-z]*_test.go"
+            # api
             - "!**/packages/envoy/internal/dispatch/api/*_test.go"
-            - "!**/packages/envoy/internal/dispatch/architecture/*_test.go"
+            # cievents, cireconcile, mergebot, redeliver
             - "!**/packages/envoy/internal/dispatch/cievents/*_test.go"
             - "!**/packages/envoy/internal/dispatch/cireconcile/*_test.go"
-            - "!**/packages/envoy/internal/dispatch/delivery/*_test.go"
+            - "!**/packages/envoy/internal/dispatch/mergebot/*_test.go"
+            - "!**/packages/envoy/internal/dispatch/redeliver/*_test.go"
+            # delivery a-h
+            - "!**/packages/envoy/internal/dispatch/delivery/[a-h]*_test.go"
+            # delivery i
+            - "!**/packages/envoy/internal/dispatch/delivery/i*_test.go"
+            # delivery j-z
+            - "!**/packages/envoy/internal/dispatch/delivery/[j-z]*_test.go"
+            # outbox a-n
+            - "!**/packages/envoy/internal/dispatch/outbox/[a-n]*_test.go"
+            # outbox o-z
+            - "!**/packages/envoy/internal/dispatch/outbox/[o-z]*_test.go"
+            # the small folders and the load test
+            - "!**/packages/envoy/internal/dispatch/architecture/*_test.go"
             - "!**/packages/envoy/internal/dispatch/deliveryaudit/*_test.go"
             - "!**/packages/envoy/internal/dispatch/graphcensus/*_test.go"
             - "!**/packages/envoy/internal/dispatch/lanerepair/*_test.go"
             - "!**/packages/envoy/internal/dispatch/legion/*_test.go"
-            - "!**/packages/envoy/internal/dispatch/mergebot/*_test.go"
-            - "!**/packages/envoy/internal/dispatch/outbox/*_test.go"
             - "!**/packages/envoy/internal/dispatch/privateprojects/*_test.go"
-            - "!**/packages/envoy/internal/dispatch/redeliver/*_test.go"
             - "!**/packages/envoy/loadtest/*_test.go"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/bodybudget$", desc: "Dispatch uses the public package that replaced it"}
@@ -1422,7 +1436,6 @@ linters:
             - "**/packages/envoy/cmd/dispatch-freeze-test/**_test.go"
             - "**/packages/envoy/cmd/dispatch-grant/**_test.go"
             - "**/packages/envoy/cmd/dispatch-migrate/**_test.go"
-            - "**/packages/envoy/cmd/dispatch-route-adopt/**_test.go"
             - "**/packages/envoy/cmd/dispatch-seed/**_test.go"
             - "**/packages/envoy/cmd/dispatch-write-counts-test/**_test.go"
             - "**/packages/envoy/cmd/merge-bot-check/**_test.go"
@@ -1437,21 +1450,35 @@ linters:
             - "**/packages/envoy/mergegroupcancel/**_test.go"
             - "**/packages/envoy/poolguard/**_test.go"
             - "**/packages/envoy/steprecord/**_test.go"
-            - "!**/packages/envoy/cmd/dispatch/*_test.go"
-            - "!**/packages/envoy/internal/dispatch/agentstream/*_test.go"
+            # cmd/dispatch a-m
+            - "!**/packages/envoy/cmd/dispatch/[a-m]*_test.go"
+            # cmd/dispatch n-z
+            - "!**/packages/envoy/cmd/dispatch/[n-z]*_test.go"
+            # api
             - "!**/packages/envoy/internal/dispatch/api/*_test.go"
-            - "!**/packages/envoy/internal/dispatch/architecture/*_test.go"
+            # cievents, cireconcile, mergebot, redeliver
             - "!**/packages/envoy/internal/dispatch/cievents/*_test.go"
             - "!**/packages/envoy/internal/dispatch/cireconcile/*_test.go"
-            - "!**/packages/envoy/internal/dispatch/delivery/*_test.go"
+            - "!**/packages/envoy/internal/dispatch/mergebot/*_test.go"
+            - "!**/packages/envoy/internal/dispatch/redeliver/*_test.go"
+            # delivery a-h
+            - "!**/packages/envoy/internal/dispatch/delivery/[a-h]*_test.go"
+            # delivery i
+            - "!**/packages/envoy/internal/dispatch/delivery/i*_test.go"
+            # delivery j-z
+            - "!**/packages/envoy/internal/dispatch/delivery/[j-z]*_test.go"
+            # outbox a-n
+            - "!**/packages/envoy/internal/dispatch/outbox/[a-n]*_test.go"
+            # outbox o-z
+            - "!**/packages/envoy/internal/dispatch/outbox/[o-z]*_test.go"
+            # the small folders and the load test
+            - "!**/packages/envoy/internal/dispatch/agentstream/*_test.go"
+            - "!**/packages/envoy/internal/dispatch/architecture/*_test.go"
             - "!**/packages/envoy/internal/dispatch/deliveryaudit/*_test.go"
             - "!**/packages/envoy/internal/dispatch/graphcensus/*_test.go"
             - "!**/packages/envoy/internal/dispatch/lanerepair/*_test.go"
             - "!**/packages/envoy/internal/dispatch/legion/*_test.go"
-            - "!**/packages/envoy/internal/dispatch/mergebot/*_test.go"
-            - "!**/packages/envoy/internal/dispatch/outbox/*_test.go"
             - "!**/packages/envoy/internal/dispatch/privateprojects/*_test.go"
-            - "!**/packages/envoy/internal/dispatch/redeliver/*_test.go"
             - "!**/packages/envoy/internal/dispatch/telemetry/*_test.go"
             - "!**/packages/envoy/loadtest/*.go"
           deny:

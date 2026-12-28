@@ -27,8 +27,9 @@ _TREES = [
     "./steprecord/...",
 ]
 
-# The linter skips a file that its build tags leave out: the run without tags reads what ships, and
-# the run with every tag that a package of this module declares reads the files behind one.
+# The linter skips a file that its build tags or platform leave out. The run without tags reads what
+# ships, the run with every tag that a package of this module declares reads the files behind one,
+# and the run on darwin with the tag race reads those for another platform and for the race detector.
 [
     with_tools_test(
         name = name,
@@ -39,6 +40,7 @@ _TREES = [
             "--",
             "env",
             "GOLANGCI_LINT_CACHE=$${TEST_TMPDIR}/golangci-lint",
+        ] + env + [
             "golangci-lint",
             "run",
             "--allow-parallel-runners",
@@ -58,11 +60,17 @@ _TREES = [
             "source_tree",
         ],
     )
-    for name, flags in [
-        ("subject_order_test", []),
+    for name, env, flags in [
+        ("subject_order_test", [], []),
         (
             "subject_order_tags_test",
+            [],
             ["--build-tags=" + vet_tag_sets("packages/envoy")[0]],
+        ),
+        (
+            "subject_order_darwin_test",
+            ["GOOS=darwin"],
+            ["--build-tags=race"],
         ),
     ]
 ]

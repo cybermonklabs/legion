@@ -9,8 +9,8 @@ against what `go list` compiles (bazel/go/go_build_tags.py --covers), so a set t
 gets wrong fails a test instead of leaving a file unvetted.
 
 It watches each Go file it reads, so a build constraint that changes changes the matrix. Only
-bazel/go/vet_tag_sets.bzl loads the result, and only the three Go module roots load that, so a Go
-edit reanalyses those packages alone.
+bazel/go/vet_tag_sets.bzl loads the result, and only the three Go module roots and
+packages/envoy/checks/subject-order load that, so a Go edit reanalyses those packages alone.
 """
 
 # The platforms a derived vet checks: the host, where a Linux runner builds the code rules
