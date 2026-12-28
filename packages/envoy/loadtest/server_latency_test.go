@@ -42,7 +42,7 @@ func TestTheServerLatencyReducerReadsCapturedRequestLines(t *testing.T) {
 			strings.Replace(valid, " elapsed_ms=12", "", 1),
 			valid + ` caller="unterminated`,
 		}, "\n")
-		got, err := readLatencyLog(strings.NewReader(log), from, to)
+		got, err := readLatencyLog(strings.NewReader(log), from, to, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -78,7 +78,7 @@ func TestTheServerLatencyReducerReadsCapturedRequestLines(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				elapsed := append(slices.Repeat([]int64{10}, 94), slices.Repeat([]int64{tc.p95}, 4)...)
 				elapsed = append(elapsed, tc.p99, tc.p99)
-				row := latencyRow{key: question, judged: true, rl: &routeLatency{elapsed: elapsed}}
+				row := latencyRow{key: question, rl: &routeLatency{elapsed: elapsed}}
 				row.judge()
 				if len(row.reasons) != tc.failures {
 					t.Errorf("p95 %d, p99 %d: reasons %v, want %d", tc.p95, tc.p99, row.reasons, tc.failures)
@@ -86,7 +86,7 @@ func TestTheServerLatencyReducerReadsCapturedRequestLines(t *testing.T) {
 			})
 		}
 		for _, n := range []int{1, 2} {
-			row := latencyRow{key: question, judged: true, rl: &routeLatency{elapsed: slices.Repeat([]int64{10}, 1000), fiveXX: n}}
+			row := latencyRow{key: question, rl: &routeLatency{elapsed: slices.Repeat([]int64{10}, 1000), fiveXX: n}}
 			row.judge()
 			if len(row.reasons) != n-1 {
 				t.Errorf("%d server errors out of 1000: reasons %v, want %d", n, row.reasons, n-1)
@@ -111,7 +111,7 @@ func TestTheServerLatencyReducerReadsCapturedRequestLines(t *testing.T) {
 			{"listed route has no lines", 100, 100, 0, 0, 0, 1},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				row := latencyRow{key: answers, judged: true, sched: &scheduledCounts{lines: 1, scheduled: tc.scheduled, sent: tc.sent},
+				row := latencyRow{key: answers, sched: &scheduledCounts{lines: 1, scheduled: tc.scheduled, sent: tc.sent},
 					rl: &routeLatency{elapsed: slices.Repeat([]int64{9}, tc.ok+tc.notModified+tc.rejected),
 						status: map[int]int{200: tc.ok, 304: tc.notModified, 401: tc.rejected}}}
 				row.judge()
@@ -221,6 +221,24 @@ func TestTheServerLatencyReducerReadsCapturedRequestLines(t *testing.T) {
 			if !strings.HasPrefix(row["verdict"], "no verdict: the step is set aside") || !strings.Contains(row["verdict"], reason) {
 				t.Errorf("route %s got a verdict %q on a set-aside step", route, row["verdict"])
 			}
+		}
+	})
+
+	t.Run("empty window has no verdict", func(t *testing.T) {
+		dir := t.TempDir()
+		logPath, windowPath := filepath.Join(dir, "dispatch.log"), filepath.Join(dir, "window-requests.txt")
+		for path, data := range map[string]string{logPath: line(from, question, 200, 9, 1), windowPath: "\n"} {
+			if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var out bytes.Buffer
+		err := serverLatency([]string{"--log", logPath, "--window", windowPath}, &out, io.Discard)
+		if err == nil || !strings.Contains(err.Error(), "no verdict") || !strings.Contains(err.Error(), windowPath) {
+			t.Errorf("command verdict = %v, want none, naming %s", err, windowPath)
+		}
+		if report := out.String(); strings.Contains(report, "verdict: pass") || !strings.Contains(report, "verdict: none") {
+			t.Errorf("the report must take no verdict:\n%s", report)
 		}
 	})
 }
@@ -426,4 +444,57 @@ func latencyCommandCells(t *testing.T, text, route string) map[string]string {
 	}
 	t.Fatalf("report omits route %q", route)
 	return nil
+}
+
+func TestSequencedRouteTagsKeepTheRequestWindow(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "window-requests.txt")
+	const requests = "1 cli GET /api/v1/references?to={key_ref}\n2 cli GET /api/v1/references?from={key_ref}\n3 browser GET-IF /api/v1/issues/{key}/events\n4 browser GET /api/v1/inbox\n"
+	if err := os.WriteFile(path, []byte(requests), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, agent string
+		want        bool
+	}{
+		{"unknown tag", "loadgen/1 measured 1 unknown-tag", false},
+		{"invalid sequence", "loadgen/1 measured nope loadgen-route-cost/references-to", false},
+		{"priming", "dispatch-loadgen-conditional", false},
+		{"legacy tag", "Go-http-client/1.1 loadgen-route-cost/references-to", false},
+		{"references to", "loadgen/1 measured 1 loadgen-route-cost/references-to", true},
+		{"references from", "loadgen/1 measured 2 loadgen-route-cost/references-from", true},
+		{"conditional", "loadgen/1 measured 3 dispatch-loadgen-conditional", true},
+		{"plain", "loadgen/1 measured 4", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			window, err := readLatencyWindow(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := window.match(requestLine{agent: tc.agent, routeKey: routeKey{"GET", "/api/v1/inbox"}})
+			if err != nil || got != tc.want {
+				t.Fatalf("match %q = %t, %v, want %t", tc.agent, got, err, tc.want)
+			}
+			if tc.want {
+				if _, err := window.match(requestLine{agent: tc.agent}); err == nil || !strings.Contains(err.Error(), "duplicate request") {
+					t.Errorf("duplicate tagged request: %v", err)
+				}
+				window.finish()
+				if window.step != "measured" {
+					t.Errorf("step %q, want measured", window.step)
+				}
+			}
+		})
+	}
+	window, err := readLatencyWindow(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := window.match(requestLine{agent: "loadgen/1 measured 1 loadgen-route-cost/references-to"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := window.match(requestLine{agent: "loadgen/1 other 2 loadgen-route-cost/references-from"}); err == nil || !strings.Contains(err.Error(), "not \"measured\"") {
+		t.Errorf("another step's tagged request: %v", err)
+	}
 }

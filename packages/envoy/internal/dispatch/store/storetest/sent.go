@@ -62,6 +62,9 @@ type RefusedStatement struct {
 	Code  string
 }
 
+// SentStatement records a completed or failed execution. Rows counts its DataRow messages,
+// MaxColumnBytes is the largest non-null column in bytes, and ResultBytes includes each
+// DataRow's framing and column lengths. These counters exclude other backend messages.
 type SentStatement struct {
 	SQL             string
 	Failed          bool
@@ -73,6 +76,13 @@ type SentStatement struct {
 	formats         []int16
 	values          [][]byte
 	ConnectionFirst bool
+}
+
+// ConnectHook reports whether s is the connect hook's record of the session's default
+// statement_timeout (store.RecordDefaultStatementTimeoutQuery), the first statement of each
+// connection a pool opens and none of a read's own.
+func (s SentStatement) ConnectHook() bool {
+	return s.ConnectionFirst && s.SQL == store.RecordDefaultStatementTimeoutQuery
 }
 
 func (s SentStatement) Text(index int) (string, bool) {

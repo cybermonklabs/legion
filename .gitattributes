@@ -89,6 +89,7 @@ Dockerfile     quality-class=dockerfile
 .sqlfluff      quality-class=config
 .sqruff        quality-class=config
 LICENSE        quality-class=text
+packages/envoy/internal/dispatch/api/artifact_upload_multipart_LICENSE quality-class=text
 README         quality-class=text
 VERSION        quality-class=text
 CODEOWNERS     quality-class=config

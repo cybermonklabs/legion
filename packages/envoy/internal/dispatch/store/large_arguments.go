@@ -63,7 +63,7 @@ func (argumentReleaser) TraceRelease(_ *pgxpool.Pool, data pgxpool.TraceReleaseD
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), argumentReleaseTimeout)
 	defer cancel()
-	sql, args := overwriteArguments(slots)
+	sql, args := OverwriteArguments(slots)
 	if _, err := conn.Exec(ctx, sql, args...); err != nil {
 		slog.Warn("dispatch: a released connection could not give back a large statement's arguments, so it is closed",
 			"error", err, "arguments", slots)
@@ -71,13 +71,17 @@ func (argumentReleaser) TraceRelease(_ *pgxpool.Pool, data pgxpool.TraceReleaseD
 	}
 }
 
-func markLargeArguments(conn *pgx.Conn, args []any) {
+func largeArguments(args []any) bool {
 	size := 0
 	for _, arg := range args {
 		counted, _ := knownArgumentBytes(arg, 0)
 		size += counted
 	}
-	if size <= largeArgumentBytes {
+	return size > largeArgumentBytes
+}
+
+func markLargeArguments(conn *pgx.Conn, args []any) {
+	if !largeArguments(args) {
 		return
 	}
 	slots := min(len(args), keptArgumentSlots)
@@ -131,7 +135,7 @@ func knownArgumentBytes(arg any, elementBytes int) (int, bool) {
 	return 0, false
 }
 
-func overwriteArguments(slots int) (string, []any) {
+func OverwriteArguments(slots int) (string, []any) {
 	var sql strings.Builder
 	sql.WriteString("select cardinality(array[")
 	for slot := 1; slot <= slots; slot++ {
