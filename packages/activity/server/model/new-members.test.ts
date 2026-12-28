@@ -154,7 +154,7 @@ test("a refresh adds at most its limit of new members, the newest work first, an
 
     asked.length = 0;
     state.changed = new Set();
-    await model.refresh(sources, c2, signal(), [], { newMemberLimit: 2 });
+    await model.refresh(sources, { ...c2, from: c1.from }, signal(), [], { newMemberLimit: 2 });
     expect(sessions(model, "memberships")).toEqual(["old", "s2", "s3", "s4", "s5"]);
     expect(asked).toEqual([["s2", "s4"]]);
     expect(lines(model, "sessions being added").map(({ detail }) => detail)).toEqual([
