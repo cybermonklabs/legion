@@ -205,6 +205,15 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - The Envoy image also carries the `envoy-infra` command, which lets a deployment run [infrastructure operations](infra/ARCHITECTURE.md#build-and-deploy) from the image it already pins.
 
+- Broker test IO give-up is admitted against the process's actual declared development backend and test-enabled build, never a guessed remote store.
+  A diagnostic opens no store and, with give-up unset, requires no backend declaration even inside a pod.
+  The admitted process clock replaces the judge's HTTP, sender, startup and access-read bounds without changing token, proof, grant or hold lifetimes.
+  The judge stores that clock once at construction so its clients, startup aggregate and access reads cannot receive independently supplied clocks.
+  Sender clock injection remains internal to preserve the public client's configuration contract.
+  Nil clocks preserve product IO bounds; the shared reader's armed bounds also affect judge runs and assignee reads, while earlier parents still win.
+  Armed callers can also end their own wait for another trade or token invalidation; one caller's cancellation never ends the trade another caller owns.
+  An inactive-token refusal still invalidates the matching cached token when that wait is canceled, without clearing a replacement.
+
 - A session reads every message through its own durable consumer on `ENVOY_NOTIFICATIONS`, which keeps its place while it is away and acks only what it took: add no plain NATS subscription and no fallback.
   Delivery is at least once, and topics are not ordered against each other.
   The notification stream keeps ordinary notifications and any session CI references and receipts for up to 72 hours, including while a session consumer is absent.
