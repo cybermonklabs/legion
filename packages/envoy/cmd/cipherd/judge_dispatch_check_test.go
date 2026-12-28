@@ -9,10 +9,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/judge"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestJudgeDispatchCheckRequiresTheExpectedIssueSpecAndAnsweredAsk(t *testing.T) {
@@ -115,7 +117,7 @@ func TestTheBinaryChecksJudgeDispatchWithoutAModel(t *testing.T) {
 		"BROKER_JUDGE_DISPATCH_URL=" + dispatch.URL,
 		"BROKER_JUDGE_DISPATCH_EXCHANGE_TOKEN_FILE=" + exchangeFile,
 	}
-	binary := buildBroker(t)
+	binary, giveUp := brokerGivingUp(t)
 	broker := startBroker(t, brokerOptions{Binary: binary, Env: append(exchangeEnv,
 		"BROKER_DATABASE_URL="+storetest.URL(t),
 		"BROKER_LISTEN_ADDR=127.0.0.1:0", "BROKER_PUBLIC_URL=http://127.0.0.1:0",
@@ -127,6 +129,7 @@ func TestTheBinaryChecksJudgeDispatchWithoutAModel(t *testing.T) {
 		"BROKER_PROJECT_ACCESS_URL="+dispatch.URL,
 		"BROKER_PROJECT_ACCESS_TOKEN_FILE="+accessFile,
 		"BROKER_K8S_OIDC_AUDIENCE=judge-check-api",
+		giveUp,
 	)})
 	if got := broker.AwaitRecord(t, "model judge", nil)["state"]; got != "off" {
 		t.Fatalf("model judge started with state %v", got)
@@ -143,24 +146,85 @@ func TestTheBinaryChecksJudgeDispatchWithoutAModel(t *testing.T) {
 			"credential": c.credential, "resource": c.resource, "status": float64(c.status),
 		})
 	}
-	cmd := exec.CommandContext(t.Context(), binary, judgeDispatchCheckCommand, "--issue", issue, "--ask", ask)
-	cmd.Env = append(exchangeEnv, "BROKER_PUBLIC_URL=http://"+broker.Addr, "BROKER_LISTEN_ADDR="+broker.Addr)
+	commandCtx := testwait.Context(t)
+	cmd := exec.CommandContext(commandCtx, binary, judgeDispatchCheckCommand, "--issue", issue, "--ask", ask)
+	cmd.Env = append(exchangeEnv, "BROKER_PUBLIC_URL=http://"+broker.Addr, "BROKER_LISTEN_ADDR="+broker.Addr,
+		giveUp, "BROKER_SECRETS_STORE=memory")
 	output, err := cmd.CombinedOutput()
 	if err != nil || bytes.Count(output, []byte("status=200")) != 3 || bytes.Contains(output, []byte("Public spec")) {
 		t.Fatalf("the standalone diagnostic returned %v, %s; want three statuses and no content", err, output)
 	}
 
+	ordinary := buildBroker(t)
+	ordinaryEnv := append(exchangeEnv, "BROKER_PUBLIC_URL=http://"+broker.Addr, "BROKER_LISTEN_ADDR="+broker.Addr)
+	t.Run("ordinary command without give-up", func(t *testing.T) {
+		ctx := testwait.Context(t)
+		testwait.Until(t, "a try of the ordinary diagnostic whose reads do not run out of their 10 s", func() (string, bool) {
+			began := time.Now()
+			cmd := exec.CommandContext(ctx, ordinary, judgeDispatchCheckCommand, "--issue", issue, "--ask", ask)
+			cmd.Env = ordinaryEnv
+			output, err := cmd.CombinedOutput()
+			if bytes.Contains(output, []byte("Public spec")) || bytes.Contains(output, []byte("May the judge read this?")) {
+				t.Fatalf("the ordinary diagnostic returned %v, %s; want no content", err, output)
+			}
+			if err == nil && bytes.Count(output, []byte("status=200")) == 3 {
+				return string(output), true
+			}
+			ranOut := time.Since(began) >= judgeDispatchTimeout &&
+				(bytes.Contains(output, []byte("status=0")) || bytes.Contains(output, []byte("Client.Timeout")) || bytes.Contains(output, []byte("context deadline exceeded")))
+			if !ranOut && ctx.Err() == nil {
+				t.Fatalf("the ordinary diagnostic returned %v, %s; want three statuses and no content", err, output)
+			}
+			return string(output), false
+		})
+	})
+
+	t.Run("ordinary in-pod command without give-up", func(t *testing.T) {
+		projection := filepath.Join(t.TempDir(), "missing-projection")
+		inPod := exec.CommandContext(testwait.Context(t), ordinary, judgeDispatchCheckCommand, "--issue", issue, "--ask", ask)
+		inPod.Env = []string{
+			"BROKER_JUDGE_DISPATCH_URL=https://dispatch.example",
+			"BROKER_JUDGE_DISPATCH_EXCHANGE_TOKEN_FILE=" + projection,
+			"BROKER_PUBLIC_URL=http://127.0.0.1:1", "BROKER_LISTEN_ADDR=127.0.0.1:1",
+			"BROKER_TEST_GIVE_UP=", "KUBERNETES_SERVICE_HOST=cluster.example", "BROKER_SECRETS_STORE=not-registered",
+		}
+		output, err := inPod.CombinedOutput()
+		exit, ok := err.(*exec.ExitError)
+		if !ok || exit.ExitCode() != 1 || bytes.Count(output, []byte("status=0")) != 2 ||
+			!bytes.Contains(output, []byte("the issue or spec read failed")) || !bytes.Contains(output, []byte("read the projected service-account token")) ||
+			bytes.Contains(output, []byte("for tests alone")) || bytes.Contains(output, []byte("KUBERNETES_SERVICE_HOST")) || bytes.Contains(output, []byte("BROKER_SECRETS_STORE")) ||
+			bytes.Contains(output, []byte("Public spec")) || bytes.Contains(output, []byte(projected)) {
+			t.Fatalf("ordinary in-pod diagnostic returned %v, %s; want a local projection read failure without test-build, cluster, or store admission", err, output)
+		}
+	})
+
 	wrongAudience := mintPodToken(t, issuer, signing, account, "judge-check-api", "judge-pod")
 	if err := os.WriteFile(exchangeFile, []byte(wrongAudience), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	refused := exec.CommandContext(t.Context(), binary, judgeDispatchCheckCommand, "--issue", issue, "--ask", ask)
+	refused := exec.CommandContext(commandCtx, binary, judgeDispatchCheckCommand, "--issue", issue, "--ask", ask)
 	refused.Env = cmd.Env
+	if at, bounded := commandCtx.Deadline(); commandCtx.Err() != nil || bounded && !time.Now().Before(at) {
+		t.Fatalf("the wrong-audience diagnostic started after the test give-up: deadline=%s error=%v", at, commandCtx.Err())
+	}
 	output, err = refused.CombinedOutput()
+	if at, bounded := commandCtx.Deadline(); commandCtx.Err() != nil || bounded && !time.Now().Before(at) {
+		t.Fatalf("the wrong-audience diagnostic outlived the test give-up: deadline=%s error=%v", at, commandCtx.Err())
+	}
 	exit, ok := err.(*exec.ExitError)
 	if !ok || exit.ExitCode() != 1 || bytes.Count(output, []byte("status=0")) != 2 || bytes.Contains(output, []byte(wrongAudience)) {
 		t.Fatalf("the standalone diagnostic returned %v; want both reads refused before reaching Dispatch, with no credential in the output", err)
 	}
+
+	t.Run("ordinary command without give-up for the wrong audience", func(t *testing.T) {
+		refused := exec.CommandContext(testwait.Context(t), ordinary, judgeDispatchCheckCommand, "--issue", issue, "--ask", ask)
+		refused.Env = ordinaryEnv
+		output, err := refused.CombinedOutput()
+		exit, ok := err.(*exec.ExitError)
+		if !ok || exit.ExitCode() != 1 || bytes.Count(output, []byte("status=0")) != 2 || bytes.Contains(output, []byte(wrongAudience)) {
+			t.Fatalf("the ordinary diagnostic returned %v; want both reads refused before reaching Dispatch, with no credential in the output", err)
+		}
+	})
 }
 
 func TestLocalJudgeExchangeTurnsAnEndpointPanicIntoAnError(t *testing.T) {

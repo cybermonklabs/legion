@@ -34,13 +34,9 @@ _RUNTIME_READS = {
         "src/__tests__/ci-result-refusal-log.live.test.ts",
         "src/__tests__/ci-results.live.test.ts",
         "src/__tests__/comment-mention.live.test.ts",
-        "src/__tests__/dispatch-bin.test.ts",
         "src/__tests__/dispatch-cli.test.ts",
-        "src/__tests__/dispatch-config-cli.test.ts",
-        "src/__tests__/dispatch-config-shapes.test.ts",
         "src/__tests__/dispatch-delivery-rank.test.ts",
         "src/__tests__/dispatch-job-result.test.ts",
-        "src/__tests__/dispatch-next-issue.test.ts",
         "src/__tests__/dispatch-proxy-process.test.ts",
         "src/__tests__/results-reading-one-line.test.ts",
         "test/ci-report-step.ts",
@@ -114,6 +110,12 @@ _DISPATCH_IO = [
     "src/__tests__/dispatch-next-issue.test.ts",
 ]
 
+_DISPATCH_BUNDLE_TESTS = [
+    _DISPATCH_CONFIG_CLI,
+    _DISPATCH_CONFIG_SHAPES,
+    _DISPATCH_IO,
+]
+
 _DISPATCH_PROXY = [
     "src/__tests__/dispatch-job-result.test.ts",
     "src/__tests__/dispatch-keyed-writes.test.ts",
@@ -175,13 +177,19 @@ _DISPATCH_SUBCOMMANDS = [
         name = name,
         size = "small",
         srcs = files,
-        api = True,
+        api = files not in [
+            _DISPATCH_CONFIG_CLI,
+            _DISPATCH_CONFIG_SHAPES,
+        ],
         bun_args = [
             "--timeout",
             "45000",
         ] + ["./" + file for file in files],
         candidates = _TEST_SUPPORT,
-        data = _TEST_DATA,
+        data = _TEST_DATA + ([":dispatch_cli_bundle"] if files in _DISPATCH_BUNDLE_TESTS else []),
+        env = {
+            "BUN_RUNNER_RUNFILE_ONLY_DISPATCH_CLI_BUNDLE": "$(rlocationpath :dispatch_cli_bundle)",
+        } if files in _DISPATCH_BUNDLE_TESTS else {},
         reads = _RUNTIME_READS,
         script = None,
         tmpdir_left_empty = True,
@@ -601,15 +609,6 @@ exports_files(
 # keep
 exports_files(
     ["test/nats-server.ts"],
-    visibility = ["//visibility:private"],
-)
-
-filegroup(
-    name = "changelog",
-    srcs = [".changie.yaml"] + glob(
-        [".changes/unreleased/**"],
-        allow_empty = True,
-    ),
     visibility = ["//visibility:private"],
 )
 
