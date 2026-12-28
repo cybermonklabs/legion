@@ -93,9 +93,11 @@ when GitHub sent the delivery again, and the same `github_body` or `github_body_
 readiness envelope gets no copy. A reader that needs the whole body reads that subject. Where the
 delivery's envelope did not fit within the hub's max payload less 8 KiB and went as the
 `github_body_omitted` marker, its copy is that marker, and the listener logs `github body copy
-omitted` with the delivery, the topic, `body_bytes` and the reason when it stores the copy. A
-retry's copy that no longer fits the hub, whose envelope the stream holds whole, is refused (HTTP
-422), not stored unlike that envelope.
+omitted` (`copy=marker`) with the delivery, the topic, the marker's `body_bytes` and the reason
+when it stores the copy. The copy is optional: a retry's copy that no longer fits the hub (its
+limit fell since the attempt that stored the delivery) is left out, and the delivery still goes.
+The listener then logs `github body copy omitted` (`copy=left_out`) once, unless the stream
+already holds the copy from the attempt that stored the delivery, in which case it sends nothing.
 
 With `ENVOY_GITHUB_CI_COPIES=on`, the webhook listener stores the full body of a continuous integration (CI) delivery in `ENVOY_CI_COPIES` for up to 12 hours.
 It copies `workflow_job`, `workflow_run`, `check_run`, `check_suite`, `merge_group`, `status` (using its state in place of the action), and a pull request's `enqueued` and `dequeued` actions.

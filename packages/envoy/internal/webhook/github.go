@@ -376,23 +376,31 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		// reader that takes it has every other record of the delivery before it. It is the envelope
 		// the stream holds for the delivery on the body subject, its body or omitted marker included,
 		// so a retry's copy repeats the attempt that stored the delivery and not its own; an original
-		// stored with no body has no copy. A copy past the hub's limit now is refused, not stored
-		// unlike its original.
+		// stored with no body has no copy. The copy is optional: one past the hub's limit now (the
+		// limit fell since the attempt that stored the delivery) is left out, and the delivery goes.
+		// Its omission is logged once, unless the stream already holds the copy (copyHeld).
 		if bodyCopy != nil && (original.GithubBody != "" || original.GithubBodyOmitted != nil) {
 			held := original
 			held.Topic = bodyCopy.Topic
 			stored := false
 			line := publishedLine(held.DedupeKey, carried.fields(held))
-			if err := publisher.PublishEachWithin(answer, held, func(topic string, duplicate, resent bool) {
+			err := publisher.PublishEachWithin(answer, held, func(topic string, duplicate, resent bool) {
 				stored = stored || topic == held.Topic && !duplicate
 				line(topic, duplicate, resent)
-			}); err != nil {
+			})
+			switch {
+			case errors.Is(err, bus.ErrTooLarge):
+				if !copyHeld(answer, publisher, held, func(err error) {
+					failures.logFailure("github body copy read", err, failedOn{delivery, event, held.Topic})
+				}) {
+					carried.copyOmitted(held, err)
+				}
+			case err != nil:
 				failures.deliveryFailed(w, githubPublishAction, err, failedOn{delivery, event, held.Topic})
 				return
-			}
-			// A copy the stream already held logged its omission when it was stored.
-			if stored {
-				carried.copyOmitted(held)
+			case stored:
+				// A copy the stream already held logged its omission when it was stored.
+				carried.copyOmitted(held, nil)
 			}
 		}
 		effect := "ignored"
@@ -749,4 +757,42 @@ func publishOne(ctx context.Context, publisher Publisher, item contracts.Envelop
 		return held.PublishHeldWithin(ctx, item, published)
 	}
 	return item, publisher.PublishEachWithin(ctx, item, published)
+}
+
+// heldCopies is a Publisher that can tell whether the stream holds an envelope stored within a span
+// of time, without sending it (ghrename.Publisher over bus.Client).
+type heldCopies interface {
+	HoldsWithin(ctx context.Context, item contracts.Envelope, since, until time.Time) (bool, error)
+}
+
+const (
+	// githubCopyClockSlack widens, on each side, the time in which the attempt that stored a
+	// delivery's envelope stored its body copy, for the gap between the listener's clock (the
+	// envelope's issue time) and the stream's (a message's stored time).
+	githubCopyClockSlack = time.Minute
+	// githubCopyReadBound bounds copyHeld's read, so the delivery keeps the time it needs after it.
+	githubCopyReadBound = 5 * time.Second
+)
+
+// copyHeld reports whether the stream holds copied, a body copy this attempt could not send for
+// its size. The copy it can find is the one the attempt that stored the delivery's envelope stored:
+// that attempt stored it within its own time, from the envelope's issue time to githubHandleDeadline
+// after, which the read widens by githubCopyClockSlack on each side and reads the body subject
+// over. A copy a later attempt stored (the attempt that stored the envelope failed before its copy,
+// and a retry stored it), a publisher that cannot read the stream, and a read that fails (passed to
+// failed) all read as no copy.
+func copyHeld(ctx context.Context, publisher Publisher, copied contracts.Envelope, failed func(error)) bool {
+	reader, ok := publisher.(heldCopies)
+	if !ok {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, githubCopyReadBound)
+	defer cancel()
+	issued := time.UnixMilli(copied.IssuedAt)
+	held, err := reader.HoldsWithin(ctx, copied, issued.Add(-githubCopyClockSlack), issued.Add(githubHandleDeadline+githubCopyClockSlack))
+	if err != nil {
+		failed(err)
+		return false
+	}
+	return held
 }

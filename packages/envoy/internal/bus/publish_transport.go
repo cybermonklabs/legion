@@ -3,7 +3,9 @@ package bus
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -104,6 +106,30 @@ func (c *Client) storedEnvelopeAt(ctx context.Context, item contracts.Envelope, 
 		return contracts.Envelope{}, fmt.Errorf("sequence %d of %s holds dedupe key %q, not %q", seq, item.Topic, held.DedupeKey, item.DedupeKey)
 	}
 	return held, nil
+}
+
+// HoldsWithin reports whether the stream holds item on its subject, by item's message id
+// (StoredMsgID), among the messages stored there from since through until. It reads those messages
+// one at a time, oldest first, and stops at the first of item's id, at the first stored after
+// until, or at the subject's end; it sends nothing, and reads nothing stored before since.
+func (c *Client) HoldsWithin(ctx context.Context, item contracts.Envelope, since, until time.Time) (bool, error) {
+	msgID := StoredMsgID(item)
+	if msgID == "" {
+		return false, fmt.Errorf("an envelope on %s has no message id to find", item.Topic)
+	}
+	stored, err := c.FirstStoredMessageSince(ctx, item.Topic, since)
+	for ; err == nil; stored, err = c.NextStoredMessage(ctx, item.Topic, stored.Sequence+1) {
+		if stored.Time.After(until) {
+			return false, nil
+		}
+		if stored.MsgID == msgID {
+			return true, nil
+		}
+	}
+	if errors.Is(err, nats.ErrMsgNotFound) {
+		return false, nil
+	}
+	return false, fmt.Errorf("read %s from %s: %w", item.Topic, since.UTC().Format(time.RFC3339Nano), err)
 }
 
 func (c *Client) MaxPayload(ctx context.Context) (int64, bool) {

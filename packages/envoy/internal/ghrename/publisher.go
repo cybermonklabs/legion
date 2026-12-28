@@ -2,7 +2,9 @@ package ghrename
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -73,6 +75,24 @@ func (p *Publisher) PublishHeldWithin(ctx context.Context, item contracts.Envelo
 	}
 	item.Topic = former
 	return held, p.bus.PublishEachWithin(ctx, item, published)
+}
+
+// holdsBus is a Bus that can tell whether the stream holds an envelope (bus.Client).
+type holdsBus interface {
+	HoldsWithin(ctx context.Context, item contracts.Envelope, since, until time.Time) (bool, error)
+}
+
+var errNoStreamRead = errors.New("ghrename: the bus cannot read what the stream holds")
+
+// HoldsWithin reports whether the stream holds item on its subject, under the current name alone,
+// among the messages stored there from since through until. It sends nothing. A bus that cannot
+// read what the stream holds answers an error.
+func (p *Publisher) HoldsWithin(ctx context.Context, item contracts.Envelope, since, until time.Time) (bool, error) {
+	bus, ok := p.bus.(holdsBus)
+	if !ok {
+		return false, errNoStreamRead
+	}
+	return bus.HoldsWithin(ctx, item, since, until)
 }
 
 func (p *Publisher) MaxPayload(ctx context.Context) (int64, bool) {

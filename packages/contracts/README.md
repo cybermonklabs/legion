@@ -246,8 +246,10 @@ of the whole projection takes that one copy. Only a topic that names `body` in t
 receives it; the owner and repository may be wildcards. Where the delivery's envelope did not fit
 and went as the `github_body_omitted` marker, under the hub's limit with its headers, its copy is
 that marker, so its reader knows to read the object from GitHub; the listener logs
-`github body copy omitted` with the delivery, the topic, `body_bytes` and the reason when it stores
-the copy. A retry's copy that no longer fits the hub is refused, not stored unlike its envelope.
+`github body copy omitted` (`copy=marker`) with the delivery, the topic, the marker's `body_bytes`
+and the reason when it stores the copy. The copy is optional: a retry's copy that no longer fits
+the hub is left out, the delivery still goes, and the listener logs `github body copy omitted`
+(`copy=left_out`) once, unless the stream already holds the copy, when it sends nothing.
 
 ### Subscription granularity
 

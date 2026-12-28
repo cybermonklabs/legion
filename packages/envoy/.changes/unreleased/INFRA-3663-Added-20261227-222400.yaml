@@ -8,7 +8,8 @@ body: |-
   GitHub sends the delivery again) with the same
   `github_body` projection, or the same `github_body_omitted` marker when the projection does not
   fit within the hub's max payload less 8 KiB, so no copy passes the hub's limit with its
-  headers; the listener then logs `github body copy omitted`. `body` is a kind a subscriber gets
+  headers; the listener then logs `github body copy omitted`. A retry's copy that no longer fits
+  the hub is left out and the delivery still goes. `body` is a kind a subscriber gets
   only by naming it in the kind position, as `readiness` is: the owner and repository may be
   wildcards (`notifications.github.*.*.body`), but no topic with a wildcard in the kind position,
   of a session, a task subagent or a Legion daemon, takes it. Dispatch's intake filters leave it
