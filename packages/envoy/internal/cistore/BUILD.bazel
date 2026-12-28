@@ -117,6 +117,7 @@ go_test(
     ],
     data = [
         "//packages/contracts:files_fixtures_checks_settlement_any",  # keep
+        "//packages/envoy/scripts:files_fixtures_github_recorded_any",  # keep
     ],
     embed = [":cistore"],
     shards = 4,  # keep

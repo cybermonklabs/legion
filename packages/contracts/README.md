@@ -324,7 +324,8 @@ For Actions, recorded members of the newest attempt are current.
 While that attempt's membership or completion is incomplete, other recorded runs of its suite are unresolved and settlement waits.
 Once the attempt is complete and whole, its members include copied jobs from a partial rerun and exclude earlier attempts, except where GitHub counts no run in it: a rerun without a job says nothing of the earlier runs, which stay unresolved.
 A run of no recorded attempt is excluded only where its recorded start, a queued run's included, or its end where it has none, is before the newest attempt's start; any other is unresolved, and holds the settlement while it is queued or running.
-So a copied run of a rerun whose facts have not arrived, which keeps its first start, is named as replaced until they do; its result stays listed under the earlier run.
+A failed one is excluded only where, besides, the newest attempt has as many recorded members of its name as the suite has runs of that name in no recorded attempt; otherwise it is unresolved, because a rerun's copy of a job keeps its first start and its place can be missing.
+So a copied run that did not fail, a cancelled one included, is named as replaced until its place arrives, where the suite's recorded end already counts as the rerun's.
 A first attempt settles only once GitHub's own run count for its completed suite says that the record holds every member; a completed suite with no recorded count holds the settlement, and a supplied count of zero is complete where the record holds no run of it.
 A workflow run that has started and has no job yet holds the settlement until its end is recorded.
 Where the recorded facts of a suite show only attempt 1, neither of two runs of one name in it replaces the other.

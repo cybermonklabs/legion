@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"reflect"
 	"slices"
 	"strconv"
@@ -932,6 +933,136 @@ func TestAnUnplacedRunOfANewerRerunIsNeverReplaced(t *testing.T) {
 			t.Fatalf("the placed rerun is not the one current failure: %+v %+v", got.CheckRunDetails, got.RunCounts)
 		}
 	})
+}
+
+func TestAnUnplacedFailureThatMayBeARerunsCopyIsNeverReplaced(t *testing.T) {
+	t.Parallel()
+	const suite, copied = "501", 202
+	run := func(h head, name string, id uint64, conclusion, started, completed string) contracts.CIObservation {
+		observed := actionsRun(h, name, id, suite, "2026-11-19T15:"+started+"Z", "2026-11-19T15:"+completed+"Z")
+		observed.Conclusion = conclusion
+		return observed
+	}
+	for i, tc := range []struct {
+		name, began string
+		late        bool
+		first       []uint64
+		again       uint64
+		held        int
+	}{
+		{"the first run is known", "2026-11-19T15:05:30Z", false, []uint64{101}, 0, 1},
+		{"the first run is unknown", "2026-11-19T15:05:30Z", false, nil, 0, 1},
+		{"the first attempt's end arrives late", "2026-11-19T15:06:00Z", true, []uint64{101}, 0, 1},
+		{"another job of the name has its place", "2026-11-19T15:05:30Z", false, []uint64{101, 102}, 201, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, h := newMissedRig(t), missedHead(940+i)
+			ends := func() { r.record(completedSuite(h, suite, tc.held, "2026-11-19T15:06:00Z")) }
+			r.attempt(h, suite, 1, "2026-11-19T15:00:00Z")
+			for _, id := range tc.first {
+				r.record(run(h, "test", id, "failure", "01:00", "02:00"))
+			}
+			if !tc.late {
+				ends()
+			}
+			r.attempt(h, suite, 2, tc.began)
+			r.record(run(h, "test", copied, "failure", "01:00", "02:00"))
+			if tc.again != 0 {
+				r.job(h, tc.again, 2)
+				r.record(run(h, "test", tc.again, "success", "05:40", "06:00"))
+			}
+			r.job(h, 301, 2)
+			if tc.late {
+				ends()
+			}
+			r.record(run(h, "lint", 301, "success", "06:00", "06:00"))
+			if got := r.settle(h); got != 1 {
+				t.Fatalf("the rerun published %d settlements, want 1", got)
+			}
+			sum := r.settled()
+			if got := listedRuns(sum)[copied]; got.Conclusion != "failure" || got.Disposition != dispositionUnresolved || slices.Contains(sum.SupersededRunIDs, copied) || !saysIncomplete(sum) {
+				t.Fatalf("a failure that may be the rerun's copy is %+v beside %v replaced under %q, want it unresolved and the result incomplete", got, sum.SupersededRunIDs, r.pub.last().PayloadSummary)
+			}
+			r.job(h, copied, 2)
+			if got := r.settle(h); got != 2 {
+				t.Fatalf("the copy's place published %d settlements, want 2", got)
+			}
+			sum = r.settled()
+			if got := listedRuns(sum)[copied]; got.Disposition != dispositionCurrent || sum.RunCounts.Failed != 1 || sum.RunCounts.Unresolved != 0 || len(sum.SupersededRunIDs) != len(tc.first) {
+				t.Fatalf("the placed copy is %+v with %+v and %v replaced, want the one current failure in place of runs %v", got, sum.RunCounts, sum.SupersededRunIDs, tc.first)
+			}
+		})
+	}
+}
+
+func TestARecordedRerunThatPassedReadsAsPassed(t *testing.T) {
+	t.Parallel()
+	type listing struct {
+		CheckRuns []struct {
+			ID          uint64 `json:"id"`
+			Name        string `json:"name"`
+			Conclusion  string `json:"conclusion"`
+			StartedAt   string `json:"started_at"`
+			CompletedAt string `json:"completed_at"`
+		} `json:"check_runs"`
+	}
+	for i, file := range []string{"suite-full-rerun-136214116973", "suite-partial-rerun-136193127280"} {
+		t.Run(file, func(t *testing.T) {
+			raw, err := os.ReadFile("../../scripts/fixtures/github/recorded/" + file + ".json")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var recorded struct {
+				Suite struct {
+					UpdatedAt string `json:"updated_at"`
+				} `json:"suite"`
+				Latest listing `json:"latest"`
+				All    listing `json:"all"`
+			}
+			if err := json.Unmarshal(raw, &recorded); err != nil {
+				t.Fatal(err)
+			}
+			rerun, want := map[uint64]bool{}, RunCounts{}
+			for _, run := range recorded.Latest.CheckRuns {
+				rerun[run.ID] = true
+				if run.Conclusion == "success" {
+					want.Passed++
+				} else {
+					want.Skipped++
+				}
+			}
+			const suite = "501"
+			r, h := newMissedRig(t), missedHead(950+i)
+			ended, first := "", 0
+			for _, run := range recorded.All.CheckRuns {
+				if !rerun[run.ID] {
+					first++
+					ended = max(ended, run.CompletedAt)
+				}
+			}
+			r.attempt(h, suite, 1, recorded.All.CheckRuns[0].StartedAt)
+			last, err := time.Parse(time.RFC3339, ended)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.attempt(h, suite, 2, last.Add(time.Second).Format(time.RFC3339))
+			for _, run := range recorded.All.CheckRuns {
+				observed := actionsRun(h, run.Name, run.ID, suite, run.StartedAt, run.CompletedAt)
+				observed.Conclusion = run.Conclusion
+				r.record(observed)
+				if rerun[run.ID] {
+					r.job(h, run.ID, 2)
+				}
+			}
+			r.record(completedSuite(h, suite, len(rerun), recorded.Suite.UpdatedAt))
+			if got := r.settle(h); got != 1 {
+				t.Fatalf("the rerun published %d settlements, want 1", got)
+			}
+			if sum := r.settled(); *sum.RunCounts != want || len(sum.SupersededRunIDs) != first || saysIncomplete(sum) {
+				t.Fatalf("the rerun reads %+v with %d runs replaced under %q, want %+v and %d", *sum.RunCounts, len(sum.SupersededRunIDs), r.pub.last().PayloadSummary, want, first)
+			}
+		})
+	}
 }
 
 func TestRunDetailsAreNeverTrimmedToTheSettlementBound(t *testing.T) {
