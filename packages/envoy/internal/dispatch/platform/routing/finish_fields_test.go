@@ -1,6 +1,7 @@
 package routing
 
 import (
+	"encoding/json"
 	"reflect"
 	"testing"
 
@@ -62,12 +63,15 @@ type nullForms struct {
 	Guest     string       `json:"guest"`
 	guest     *nullOwner   //nolint:unused // The pass has to skip it.
 	Lists     []*nullOwner `json:"lists"`
+	Tags      []string     `json:"tags,omitempty"`
+	Ranks     []int        `json:"ranks,omitzero"`
+	Owners    *[]string    `json:"owners"`
 	*NullHead
 }
 
-// TestThePassReadsTheGoField holds what FinishSchemas reads of a field to each form of it. A pointer
-// and a map can be null where encoding/json writes them empty, and the tag nullable:"false" says that
-// the server never does. A pointer to a number has no format but the one that its tag gives. An
+// TestThePassReadsTheGoField holds what FinishSchemas reads of a field to each form of it. A pointer,
+// a map and a list can be null where encoding/json writes them empty, and the tag nullable:"false"
+// says that the server never does. A pointer to a number has no format but the one that its tag gives. An
 // embedded pointer has no member of its own, and neither has a field that is not exported.
 func TestThePassReadsTheGoField(t *testing.T) {
 	t.Parallel()
@@ -101,6 +105,9 @@ func TestThePassReadsTheGoField(t *testing.T) {
 			"Unnamed": {"anyOf": [{"$ref": "#/components/schemas/NullOwner"}, {"type": "null"}]},
 			"guest": {"type": "string"},
 			"lists": {"type": ["array", "null"], "items": {"$ref": "#/components/schemas/NullOwner"}},
+			"tags": {"type": "array", "items": {"type": "string"}},
+			"ranks": {"type": "array", "items": {"type": "integer"}},
+			"owners": {"type": ["array", "null"], "items": {"type": "string"}},
 			"lead": {"anyOf": [{"$ref": "#/components/schemas/NullOwner"}, {"type": "null"}]}
 		}`)
 	}
@@ -128,5 +135,37 @@ func TestAnEnumThatCanBeNullListsNull(t *testing.T) {
 		"always": {"type": "string", "enum": ["a", "b"]},
 		"kinds": {"type": ["array", "null"], "items": {"type": "string", "enum": ["x", "y"]}},
 		"listed": {"type": ["string", "null"], "enum": ["p", "q", null]}
+	}`)
+}
+
+type listForms struct {
+	Omitted []int           `json:"omitted,omitempty"`
+	Zeroed  []int           `json:"zeroed,omitzero"`
+	Always  []int           `json:"always"`
+	Raw     json.RawMessage `json:"raw,omitempty"`
+	Bytes   []byte          `json:"bytes,omitempty"`
+}
+
+// TestAListIsNullOnlyWhereItsEncodingWritesNull holds each form of a list to what encoding/json
+// writes for one that is nil and for one that is empty. Raw JSON and bytes are no lists in a schema.
+func TestAListIsNullOnlyWhereItsEncodingWritesNull(t *testing.T) {
+	t.Parallel()
+	for want, value := range map[string]listForms{
+		`{"always":null}`:           {},
+		`{"zeroed":[],"always":[]}`: {Omitted: []int{}, Zeroed: []int{}, Always: []int{}},
+	} {
+		if written, err := json.Marshal(value); err != nil || string(written) != want {
+			t.Errorf("%#v is written as %s, %v, want %s", value, written, err, want)
+		}
+	}
+	registry := NewRegistry(nil)
+	registry.Schema(reflect.TypeFor[listForms](), true, "")
+	FinishSchemas(registry, 2, SchemaSets{})
+	requireJSON(t, "the members", component(t, registry, "ListForms")["properties"], `{
+		"omitted": {"type": "array", "items": {"type": "integer"}},
+		"zeroed": {"type": "array", "items": {"type": "integer"}},
+		"always": {"type": ["array", "null"], "items": {"type": "integer"}},
+		"raw": {},
+		"bytes": {"type": "string", "contentEncoding": "base64"}
 	}`)
 }

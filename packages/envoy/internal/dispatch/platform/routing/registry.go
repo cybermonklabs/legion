@@ -172,9 +172,10 @@ func typeSet(types []reflect.Type) map[reflect.Type]bool {
 
 // followFields gives each member of schema, the schema of the struct t, what only its Go field says.
 //
-// A pointer and a map can be null where encoding/json writes them when they are nil. Huma lets a
-// pointer to a scalar be null, and loses it for an object and for a type that is read through an
-// alias. The tag nullable:"false" says that the server never leaves the field nil.
+// A pointer, a map and a list can be null where encoding/json writes them when they are nil. Huma
+// lets a pointer to a scalar be null, and loses it for an object and for a type that is read through
+// an alias; it lets every list be null, also one that is left out when it is nil. The tag
+// nullable:"false" says that the server never leaves the field nil.
 //
 // A pointer to a number has no format but the one that its format tag gives, since today's document
 // states none there and oasdiff counts a new format in a request as a break.
@@ -199,8 +200,12 @@ func followFields(schema *huma.Schema, t reflect.Type) {
 			plain.Format = ""
 			member = &plain
 		}
-		kind := field.Type.Kind()
-		if (kind == reflect.Pointer || kind == reflect.Map) && !omitsNil(options) && field.Tag.Get("nullable") != "false" {
+		switch kind := field.Type.Kind(); {
+		case kind == reflect.Slice && member.Type == huma.TypeArray && omitsNil(options):
+			listed := *member
+			listed.Nullable = false
+			member = &listed
+		case (kind == reflect.Pointer || kind == reflect.Map) && !omitsNil(options) && field.Tag.Get("nullable") != "false":
 			member = orNull(member)
 		}
 		schema.Properties[name] = member
