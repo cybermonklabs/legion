@@ -92,7 +92,6 @@
 # dispatch-ci-input-scan.sh unpacks archives as data and runs the same private-name check.
 # release-registry-image.sh reads registry metadata and verifies an attestation. It
 # sources nothing and uses the runner's own tools, without running any image it reads.
-# release-npm-package-exists.sh sources nothing and runs `npm view` and jq alone.
 # The classification is of a command a step runs, never of a word a comment or another command's
 # argument holds: a script named only that way is no exemption. A step whose `uses:` is a local
 # action and no DEPENDENCY_USES entry is read through that action's action.yml: a composite action's

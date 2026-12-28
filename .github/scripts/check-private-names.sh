@@ -99,8 +99,7 @@
 # files too), and runs no git, so its root need be no repository:
 # .github/actions/private-names-packed-plugin lays a packed Claude Code plugin's dist/ and legion/,
 # or a packed Codex, Pi Legion or Pi Dispatch plugin's whole package, below PRIVATE_NAME_SCAN_ROOT.
-# Claude and Codex use packages/claude-envoy; Pi Legion uses packages/pi-legion, and Pi Dispatch
-# plugins/pi-dispatch.
+# Claude and Codex use packages/claude-envoy; Pi Legion packages/pi-legion; Pi Dispatch plugins/pi-dispatch.
 # docs-site.yaml's build job passes it the built site (docs/site/dist), whose
 # reference pages and media captions exist only after the build. The first two rules and the
 # fourth also read every listed path, directories included, as git and find print it

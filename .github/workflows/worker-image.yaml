@@ -144,7 +144,7 @@ jobs:
           path: ${{ runner.temp }}/packages/pi-legion-tarball
       - id: pi_dispatch_package
         if: ${{ !cancelled() && steps.validated.outcome == 'success' && steps.source.outcome == 'success' && steps.source.outputs.pi_dispatch == 'true' && fromJSON(inputs.builds).pi_dispatch_build.result == 'success' && env.PI_DISPATCH_STATE == 'reserved' }}
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: pi-dispatch-tarball
           path: ${{ runner.temp }}/packages/pi-dispatch-tarball
@@ -174,7 +174,7 @@ jobs:
           path: ${{ runner.temp }}/notes/pi-legion-notes
       - id: download_pi_dispatch_notes
         if: ${{ !cancelled() && steps.pi_dispatch_package.outcome == 'success' && fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.notes == 'true' }}
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: pi-dispatch-notes
           path: ${{ runner.temp }}/notes/pi-dispatch-notes

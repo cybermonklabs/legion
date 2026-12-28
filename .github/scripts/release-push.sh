@@ -612,8 +612,7 @@ fragments_of() {
 # array when there is none. fold-orphans refuses them (the header's paragraph
 # for it). It reads HEAD's tree, as fragments_of does, never the working tree,
 # and the package a path belongs to is read from the path with a bash regex, so
-# the only pathspecs are the two package roots, packages/ and plugins/, which hold
-# no magic.
+# the only pathspecs are packages/ and plugins/, which hold no magic.
 unlisted_files() {
   local dir path listed=' '
   unlisted=()
