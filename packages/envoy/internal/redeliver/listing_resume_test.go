@@ -58,8 +58,6 @@ func requestsOf(requests []int64, id int64) int {
 	return n
 }
 
-// A long listing must not spend the App's budget down to its floor while a retry the index
-// found is due: the retry keeps its share.
 func TestADueRetryKeepsItsShareOfTheAppsBudget(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -74,8 +72,6 @@ func TestADueRetryKeepsItsShareOfTheAppsBudget(t *testing.T) {
 	}
 }
 
-// A listing page GitHub fails leaves the listing owed, and the sweep still asks for the retry the
-// index found due.
 func TestADueRetryIsRequestedWhenALaterListingPageFails(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -93,8 +89,6 @@ func TestADueRetryIsRequestedWhenALaterListingPageFails(t *testing.T) {
 	}
 }
 
-// A delivery past GitHub's 72 hours needs no request, so the sweep decides it after the deliveries
-// still worth one, even when it failed first, and still decides it once its requests are spent.
 func TestAnExpiredDeliveryIsDecidedAfterTheLiveOnes(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -313,7 +307,6 @@ func TestPriorityRetryBackoffLeavesTimeBeforeGitHubExpiresTheDelivery(t *testing
 		{"check_suite", 71*time.Hour + 40*time.Minute, 72*time.Hour + 34*time.Minute},
 	} {
 		t.Run(tc.event, func(t *testing.T) {
-			t.Parallel()
 			h := newHarness(t)
 			first := h.clock.Now().Add(-time.Minute)
 			delivery := h.deliverAt("guid-retry", tc.event, http.StatusServiceUnavailable, first)
