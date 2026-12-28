@@ -908,6 +908,16 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 			if err := seedV34TaskBranch(ctx, tx, key, "a", claim.TaskBranch(key, "a")); err != nil {
 				return err
 			}
+			// legion-v34.1.0 left a running at its review: its reviewer's phase row names the claim given that
+			// step's entry. The task import opens a's run from that row, as the boot of that release did.
+			inspector, err := claim.AgentToken(project, key, "reviewer")
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `insert into phases (issue, role, claim, handoff_commit, verdict, entry, entry_raised_at, step_task, step_place)
+				values ($1, 'reviewer', $2, '', '', 1, now(), 'a', 2)`, key, string(inspector)); err != nil {
+				return err
+			}
 		}
 		for id, head := range passed {
 			if err := records.SetPassedHead(ctx, tx, key, 1, id, head); err != nil {
