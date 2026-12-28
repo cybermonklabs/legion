@@ -24,7 +24,7 @@ refuse() {
 probe_tests() {
   local status=0
   FAILED_TESTS=""
-  (cd "$ENVOY_DIR" && go test -count=1 ./scripts/testdata/revocation-probe) >"$1" 2>&1 || status=$?
+  (cd "$ENVOY_DIR" && go test -tags testhooks -count=1 ./scripts/testdata/revocation-probe) >"$1" 2>&1 || status=$?
   [ "$status" -ne 0 ] || return 0
   FAILED_TESTS="$(sed -n 's/^[[:space:]]*--- FAIL: \([^[:space:]]*\).*/\1/p' "$1" | paste -sd, -)"
   [ -n "$FAILED_TESTS" ] || FAILED_TESTS="none named: go test exited $status, so the package did not build or its test binary did not finish"
@@ -277,7 +277,7 @@ stack_failed() {
 }
 
 echo "revocation-check: running the probe's own tests..." >&2
-probe_tests_expected="the probe's own unit tests pass: go test -count=1 ./scripts/testdata/revocation-probe, from packages/envoy"
+probe_tests_expected="the probe's own unit tests pass: go test -tags testhooks -count=1 ./scripts/testdata/revocation-probe, from packages/envoy"
 if probe_tests "$WORK/probe-tests.log"; then
   row "$MODE.probe-tests" true "$probe_tests_expected" "$(tail -n 1 "$WORK/probe-tests.log")"
 else
