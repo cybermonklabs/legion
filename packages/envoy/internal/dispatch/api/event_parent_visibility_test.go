@@ -196,9 +196,10 @@ func TestSocketChildEventsRespectTheChildsProject(t *testing.T) {
 	markerID := allowedEvents[len(allowedEvents)-1].ID
 	hiddenKey := fmt.Sprintf("%q", hidden)
 
-	readThroughMarker := func(t *testing.T, client *socketClient) []feedEvent {
+	readThroughMarker := func(t *testing.T, client *socketClient) ([]feedEvent, []LiveEventFrame) {
 		t.Helper()
 		var leaked []feedEvent
+		var visible []LiveEventFrame
 		for _, want := range allowedEvents {
 			for {
 				frame, event := nextEvent(t, client, "events")
@@ -213,10 +214,11 @@ func TestSocketChildEventsRespectTheChildsProject(t *testing.T) {
 					t.Fatalf("expected the visible %s marker %d on %s, got %s", want.Type, want.ID, parent, frame.Event)
 				}
 				requireChild(t, want.Type, event.Payload, allowed)
+				visible = append(visible, frame)
 				break
 			}
 		}
-		return leaked
+		return leaked, visible
 	}
 	requireHidden := func(t *testing.T, leaked []feedEvent) {
 		t.Helper()
@@ -224,7 +226,7 @@ func TestSocketChildEventsRespectTheChildsProject(t *testing.T) {
 			t.Errorf("delivered hidden %s event %d for %s before visible marker %d: %s", event.Type, event.ID, hidden, markerID, event.Payload)
 		}
 	}
-	liveLeak := readThroughMarker(t, live)
+	liveLeak, visibleFrames := readThroughMarker(t, live)
 	_ = live.conn.Close()
 	t.Run("live", func(t *testing.T) {
 		requireHidden(t, liveLeak)
@@ -234,7 +236,8 @@ func TestSocketChildEventsRespectTheChildsProject(t *testing.T) {
 		if start := subscribeEventsStart(t, client, "events", &after); !start.ReplayComplete || start.Since != fmt.Sprint(after) {
 			t.Fatalf("resume did not replay from %d: %+v", after, start)
 		}
-		requireHidden(t, readThroughMarker(t, client))
+		replayLeak, _ := readThroughMarker(t, client)
+		requireHidden(t, replayLeak)
 	})
 	t.Run("reread", func(t *testing.T) {
 		var frames []queuedLiveEvent
@@ -245,7 +248,6 @@ func TestSocketChildEventsRespectTheChildsProject(t *testing.T) {
 			}
 			frames = append(frames, liveEventFrameAt("events", relayedEvent{Event: event, Encoded: encoded}, nil))
 		}
-		visibleFrames := append([]queuedLiveEvent(nil), frames[len(kinds):]...)
 		delivery := socketEventDelivery{
 			server: rig.served,
 			ctx:    withHeldViewer(t.Context(), model.Viewer{Sees: []string{brokerTestProject}}),
@@ -254,7 +256,7 @@ func TestSocketChildEventsRespectTheChildsProject(t *testing.T) {
 			t.Fatal(err)
 		}
 		for i, kind := range kinds {
-			if got, want := frames[i+len(kinds)].wire, visibleFrames[i].wire; got.ID != want.ID || string(got.Event) != string(want.Event) {
+			if got, want := frames[i+len(kinds)].wire, visibleFrames[i]; got.ID != want.ID || string(got.Event) != string(want.Event) {
 				t.Errorf("reread changed the visible %s marker %s: %+v", kind, want.ID, got)
 			}
 			if frames[i].wire.Event != nil {
