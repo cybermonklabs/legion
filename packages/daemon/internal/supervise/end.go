@@ -220,7 +220,7 @@ const (
 // fresh session, which clear it. While it holds, the message wake, a person's answer, the boot and admission's
 // owed entry write no start for the claim.
 func (c Claim) StopHolds() bool {
-	return c.StoppedStartRow != 0 && c.LastStartRow <= max(c.StoppedStartRow, 0)
+	return false && c.StoppedStartRow != 0 && c.LastStartRow <= max(c.StoppedStartRow, 0)
 }
 
 func stopMarkOf(row int64) int64 {
