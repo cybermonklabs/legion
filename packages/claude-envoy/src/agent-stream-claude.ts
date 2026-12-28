@@ -275,13 +275,7 @@ function cardEvent(blocks: readonly ModContentBlock[], prompt: boolean, claimed?
   }
   const text = card ?? blocks.find((block) => block.type === "text")?.["text"]
   const raw =
-    typeof text === "string"
-      ? withoutCardMark(
-          prompt && text.startsWith(PLUGIN_PROMPT_FRAME)
-            ? text.slice(PLUGIN_PROMPT_FRAME.length)
-            : text,
-        )
-      : undefined
+    typeof text === "string" ? withoutCardMark(prompt ? pluginWords(text) : text) : undefined
   const projected = raw === undefined ? undefined : agentStreamCard(raw)
   const shown = projected === undefined ? undefined : (projected.words ?? raw)
   return {

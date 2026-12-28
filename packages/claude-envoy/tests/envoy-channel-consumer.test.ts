@@ -1,4 +1,4 @@
-import { expect, it, setSystemTime, spyOn } from "bun:test"
+import { expect, onTestFinished, setSystemTime, spyOn, test } from "bun:test"
 import { once } from "node:events"
 import { appendFile, mkdir } from "node:fs/promises"
 import { createServer, type Socket } from "node:net"
@@ -20,36 +20,33 @@ import {
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { errors } from "@nats-io/nats-core"
-import type { ModCallArguments } from "../hooks/mod-protocol"
-import type { ClaudeRecordRuntime } from "../src/claude-record-delivery"
-import { claudeTurnStopParts, startChannelSession } from "../src/envoy-channel-server"
+import type { ModCallArguments, ModEvent } from "../hooks/mod-protocol"
+import {
+  claudeSessionNotifier,
+  claudeTurnStopParts,
+  type FindDurableEvent,
+  startChannelSession,
+  terminalNotifier,
+} from "../src/envoy-channel-server"
 import { createInboxNotifier, INBOX_CAPABILITIES } from "../src/legion-inbox"
 import { modSession } from "../src/mod-session"
 import { readReplayState, replayStateFile } from "../src/replay-state"
 import { SessionIdentity, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
-import {
-  createUserTurnRouter,
-  type TellSession,
-  takeWithdrawn,
-  type UserTurnRouterOptions,
-} from "../src/user-turn-router"
-import type { UserTurnState } from "../src/user-turn-state"
+import { createUserTurnRouter, takeWithdrawn } from "../src/user-turn-router"
 import { inboundUnavailableWithTopics } from "../src/withheld-topics-outage"
 import {
   FakeNats,
   FakeNotifier,
   heldNotifier,
   noInterest,
-  optionsWithoutRecords,
   recordingClient,
   sessionOptions,
   settled,
-  testOnBothPaths as test,
   useScratchState,
   waitFor,
 } from "./channel-session-harness"
-import { storedRow } from "./claude-stored-rows"
 import { isolatePaneEnvironment } from "./pane-environment"
+import { NO_TRANSCRIPT } from "./no-transcript"
 
 isolatePaneEnvironment()
 
@@ -64,7 +61,6 @@ const inboxDirectory = temporaryDirectories(inboxPrefix, {
 const SESSION = "ses_claude"
 const DIRECT = legacyAgentSubject(SESSION)
 const STREAM = "stream-1"
-const ACCEPTED = "2026-09-30T00:00:01Z"
 
 const CONSUMER = consumerDelivery(SESSION, { streamID: STREAM })
 
@@ -102,13 +98,13 @@ function listener(answer: (input: SubscribeInput) => SubscribeResult) {
 
 const delivery = (input: SubscribeInput | undefined): DeliveryRequest | undefined => input?.delivery
 
-test("a terminal session answers a relay frame received at once and done only once the write into the conversation resolves", async (optionsOn) => {
+test("a terminal session answers a relay frame received at once and done only once the write into the conversation resolves", async () => {
   const directory = scratchState()
   const nats = new FakeNats()
   const held = heldNotifier()
   const { client, registrations } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
   const session = await startChannelSession(
-    optionsOn(new SessionIdentity(SESSION, "/tmp"), directory, {
+    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
       connection: nats,
       notifier: held.notifier,
       client,
@@ -133,18 +129,14 @@ test("a terminal session answers a relay frame received at once and done only on
   }
 })
 
-test("a relay frame that reaches the session after it moved to another id is refused as switch", async (optionsOn) => {
+test("a relay frame that reaches the session after it moved to another id is refused as switch", async () => {
   const directory = scratchState()
   const nats = new FakeNats()
   const held = heldNotifier()
   const identity = new SessionIdentity(SESSION, "/tmp")
   const { client } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
   const session = await startChannelSession(
-    optionsOn(identity, directory, {
-      connection: nats,
-      notifier: held.notifier,
-      client,
-    }),
+    sessionOptions(identity, directory, { connection: nats, notifier: held.notifier, client }),
   )
   try {
     identity.set("ses_claude_cleared")
@@ -170,14 +162,14 @@ test("a relay frame that reaches the session after it moved to another id is ref
   }
 })
 
-test("a relay frame that reaches the session once its stop began is refused as shutdown", async (optionsOn) => {
+test("a relay frame that reaches the session once its stop began is refused as shutdown", async () => {
   const directory = scratchState()
   const nats = new FakeNats()
   const held = heldNotifier()
   const stop = new AbortController()
   const { client } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
   const session = await startChannelSession(
-    optionsOn(new SessionIdentity(SESSION, "/tmp"), directory, {
+    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
       connection: nats,
       notifier: held.notifier,
       client,
@@ -193,27 +185,27 @@ test("a relay frame that reaches the session once its stop began is refused as s
     nats.emitRelay(SESSION, { subject: DIRECT, seq: 2, raw: late.raw, reply: "_INBOX.late" })
     await waitFor(async () => nats.repliesOn("_INBOX.late").includes("nak"), "the late nak")
     held.pending[0]?.resolve()
-    await nats.settled("_INBOX.writing")
+    await waitFor(async () => nats.repliesOn("_INBOX.writing").includes("done"), "the first done")
 
     expect(nats.repliesOn("_INBOX.late")).toEqual(["received", "refused:shutdown", "nak"])
-    expect(nats.repliesOn("_INBOX.writing")).toEqual(
-      optionsOn === sessionOptions
-        ? ["received", "refused:shutdown", "nak"]
-        : ["received", expect.stringMatching(/^refusal:taken:\d+:\d+:1:shutdown$/), "done"],
-    )
+    expect(nats.repliesOn("_INBOX.writing")).toEqual([
+      "received",
+      expect.stringMatching(/^refusal:taken:\d+:\d+:1:shutdown$/),
+      "done",
+    ])
   } finally {
     for (const write of held.pending) write.resolve()
     await session.shutdown()
   }
 })
 
-test("a shutdown that closes the relay under a frame the session still writes sends refused:shutdown, then nak", async (optionsOn) => {
+test("a shutdown that closes the relay under a frame the session still writes sends refused:shutdown, then nak", async () => {
   const directory = scratchState()
   const nats = new FakeNats()
   const held = heldNotifier()
   const { client } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
   const session = await startChannelSession(
-    optionsOn(new SessionIdentity(SESSION, "/tmp"), directory, {
+    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
       connection: nats,
       notifier: held.notifier,
       client,
@@ -296,13 +288,13 @@ async function heldInbox() {
   }
 }
 
-test("bridge mode answers done once the inbox says Claude Code took the message, and nak on an inbox error", async (optionsOn) => {
+test("bridge mode answers done once the inbox says Claude Code took the message, and nak on an inbox error", async () => {
   const directory = scratchState()
   const inbox = await heldInbox()
   const nats = new FakeNats()
   const { client } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
   const session = await startChannelSession(
-    optionsOn(new SessionIdentity(SESSION, "/tmp"), directory, {
+    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
       connection: nats,
       notifier: inbox.notifier,
       capabilities: () => INBOX_CAPABILITIES,
@@ -348,7 +340,7 @@ test("bridge mode answers done once the inbox says Claude Code took the message,
   }
 })
 
-it("bridge mode answers done for a delivery this server's Stop withdrew, and records no delivery", async () => {
+test("bridge mode answers done for a delivery this server's Stop withdrew, and records no delivery", async () => {
   const directory = scratchState()
   const inbox = await heldInbox()
   const nats = new FakeNats()
@@ -384,7 +376,7 @@ it("bridge mode answers done for a delivery this server's Stop withdrew, and rec
   })
   const accepted: string[] = []
   const session = await startChannelSession(
-    optionsWithoutRecords(new SessionIdentity(SESSION, process.cwd()), directory, {
+    sessionOptions(new SessionIdentity(SESSION, process.cwd()), directory, {
       connection: nats,
       notifier: inbox.notifier,
       capabilities: () => INBOX_CAPABILITIES,
@@ -392,6 +384,7 @@ it("bridge mode answers done for a delivery this server's Stop withdrew, and rec
       client,
       router: (state, reply, taken) =>
         createUserTurnRouter({
+          ...NO_TRANSCRIPT,
           state,
           reply,
           taken,
@@ -456,7 +449,7 @@ it("bridge mode answers done for a delivery this server's Stop withdrew, and rec
 })
 
 // If this test fails because it is brittle, delete it.
-test("a Send whose take Dispatch refuses because a Stop of this session withdrew it is answered done, neither a turn nor a card, and is not taken again", async (optionsOn) => {
+test("a Send whose take Dispatch refuses because a Stop of this session withdrew it is answered done, neither a turn nor a card, and is not taken again", async () => {
   const directory = scratchState()
   const nats = new FakeNats()
   const notifier = new FakeNotifier()
@@ -493,19 +486,13 @@ test("a Send whose take Dispatch refuses because a Stop of this session withdrew
   const modCalls: string[] = []
   const warnings: string[] = []
   const session = await startChannelSession(
-    optionsOn(new SessionIdentity(SESSION, process.cwd()), directory, {
+    sessionOptions(new SessionIdentity(SESSION, process.cwd()), directory, {
       connection: nats,
       notifier,
       client,
-      router: (
-        state: UserTurnState,
-        reply: UserTurnRouterOptions["reply"],
-        taken: UserTurnRouterOptions["taken"],
-        _tell: TellSession,
-        records?: ClaudeRecordRuntime,
-      ) =>
+      router: (state, reply, taken) =>
         createUserTurnRouter({
-          ...(records === undefined ? {} : { records }),
+          ...NO_TRANSCRIPT,
           state,
           reply,
           taken,
@@ -559,142 +546,156 @@ test("a Send whose take Dispatch refuses because a Stop of this session withdrew
   }
 })
 
-test("a Send that waits for the running turn holds back no later frame, is answered done once it entered, and enters again as the person's own where the session closed before", async (optionsOn) => {
+const SENDER = { id: "alice", kind: "user" }
+
+const waitingSend = (id: string) =>
+  JSON.stringify({
+    event_id: `evt-${id}`,
+    source: "dispatch",
+    source_event_id: `source-${id}`,
+    topic: DIRECT,
+    issued_at: 1_760_000_000_000,
+    payload_summary: "Not that file.",
+    payload: JSON.stringify({
+      event: {
+        actor: SENDER,
+        issue_key: null,
+        type: "message.created",
+        payload: {
+          id,
+          author: SENDER,
+          body: "Not that file.",
+          created_at: "2026-09-30T00:00:00Z",
+          deliveries: [],
+          in_reply_to: null,
+          issue_key: null,
+          target: `session:${SESSION}`,
+        },
+      },
+      delivery: { attempt: 1, mode: "steer" },
+    }),
+  })
+
+async function openWaiting(input: {
+  readonly directory: string
+  readonly accepts: string[]
+  readonly identity?: SessionIdentity
+  readonly handoffPid?: number
+  readonly find?: FindDurableEvent
+  readonly firstAnswer?: Promise<void>
+}) {
+  const { accepts, directory, identity = new SessionIdentity(SESSION, process.cwd()) } = input
+  const nats = new FakeNats()
+  const notifier = new FakeNotifier()
+  const written: unknown[] = []
+  const { client } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
+  const claude = modSession({
+    link: {
+      connected: () => true,
+      request: async (_, args) => {
+        const { message } = args as ModCallArguments["session.message"]
+        const uuid = `row-${written.push(args)}`
+        if (written.length === 1) await input.firstAnswer
+        return (
+          message.kind === "person"
+            ? { as: "prompt", waits: true }
+            : { as: "row", uuid, waits: true }
+        ) as never
+      },
+    },
+    warn: () => undefined,
+  })
+  const reading = new AbortController()
+  onTestFinished(() => reading.abort())
+  const session = await startChannelSession(
+    sessionOptions(identity, directory, {
+      connection: nats,
+      notifier:
+        input.handoffPid === undefined
+          ? notifier
+          : input.find === undefined
+            ? claudeSessionNotifier({
+                claude,
+                configDir: directory,
+                environment: {},
+                sessionId: () => identity.id,
+                signal: reading.signal,
+              })
+            : terminalNotifier(claude, undefined, input.find),
+      client,
+      ...(input.handoffPid === undefined ? {} : { handoffPid: input.handoffPid }),
+      router: (state, reply, taken) =>
+        createUserTurnRouter({
+          ...NO_TRANSCRIPT,
+          state,
+          reply,
+          taken,
+          sessionId: () => SESSION,
+          dispatch: async () =>
+            ({
+              acceptMessageDelivery: async (id: string) => {
+                accepts.push(id)
+                return { message_id: id, body: "Not that file.", delivery: "steer" }
+              },
+            }) as unknown as DispatchClient,
+          session: claude,
+          refreshSettings: () => undefined,
+          effortPicked: () => undefined,
+          warn: () => undefined,
+        }),
+    }),
+  )
+  const observe = (event: ModEvent) => {
+    claude.observe(event)
+    session.observe(event)
+  }
+  const enter = (id: string) => {
+    observe({
+      kind: "append",
+      uuid: `row-of-${id}`,
+      door: "delivery",
+      origin: { kind: "plugin", name: "claude-envoy", asUser: true },
+      message: {
+        type: "user",
+        role: "user",
+        content: [{ type: "text", text: "Not that file." }],
+      },
+      wrote: "message",
+      dispatchMessageId: id,
+    })
+    observe({ kind: "rows-read", uuids: [`row-of-${id}`] })
+  }
+  const store = async (sessionId: string, uuid: string) => {
+    const { content } = written.at(-1) as ModCallArguments["session.message"]
+    const line = { type: "attachment", sessionId, uuid, parentUuid: null, attachment: { content } }
+    await mkdir(join(directory, "projects", "work"), { recursive: true })
+    await appendFile(
+      join(directory, "projects", "work", `${sessionId}.jsonl`),
+      `${JSON.stringify({ ...line, timestamp: new Date().toISOString() })}\n`,
+    )
+  }
+  return { enter, observe, nats, notifier, session, store, written }
+}
+
+test("a Send that waits for the running turn holds back no later frame, is answered done once it entered, and enters again as the person's own where the session closed before", async () => {
   const directory = scratchState()
   const accepts: string[] = []
   const messageId = "55555555-5555-4555-8555-555555555555"
-  const actor = { id: "alice", kind: "user" }
-  const send = (id: string) =>
-    JSON.stringify({
-      event_id: `evt-${id}`,
-      source: "dispatch",
-      source_event_id: `source-${id}`,
-      topic: DIRECT,
-      issued_at: 1_760_000_000_000,
-      payload_summary: "Not that file.",
-      payload: JSON.stringify({
-        event: {
-          actor,
-          issue_key: null,
-          type: "message.created",
-          payload: {
-            id,
-            author: actor,
-            body: "Not that file.",
-            created_at: "2026-09-30T00:00:00Z",
-            deliveries: [],
-            in_reply_to: null,
-            issue_key: null,
-            target: `session:${SESSION}`,
-          },
-        },
-        delivery: { attempt: 1, mode: "steer" },
-      }),
-    })
-  const open = async () => {
-    const nats = new FakeNats()
-    const notifier = new FakeNotifier()
-    const written: ModCallArguments["session.message"][] = []
-    const claude = modSession({
-      link: {
-        connected: () => true,
-        request: async (call, args) => {
-          if (call !== "session.message") return {} as never
-          written.push(args as ModCallArguments["session.message"])
-          return { as: "prompt", waits: true } as never
-        },
-      },
-      warn: () => undefined,
-    })
-    const { client } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
-    const session = await startChannelSession(
-      optionsOn(new SessionIdentity(SESSION, process.cwd()), directory, {
-        connection: nats,
-        notifier,
-        client,
-        router: (
-          state: UserTurnState,
-          reply: UserTurnRouterOptions["reply"],
-          taken: UserTurnRouterOptions["taken"],
-          _tell: TellSession,
-          records?: ClaudeRecordRuntime,
-        ) =>
-          createUserTurnRouter({
-            ...(records === undefined ? {} : { records }),
-            state,
-            reply,
-            taken,
-            sessionId: () => SESSION,
-            dispatch: async () =>
-              ({
-                acceptMessageDelivery: async (id: string) => {
-                  accepts.push(id)
-                  return { message_id: id, body: "Not that file.", delivery: "steer" }
-                },
-                getMessageThread: async (id: string) => ({
-                  message: {
-                    id,
-                    body: "Not that file.",
-                    deliveries: accepts.includes(id)
-                      ? [{ attempt: 1, session_id: SESSION, state: "sent", accepted_at: ACCEPTED }]
-                      : [],
-                  },
-                }),
-              }) as unknown as DispatchClient,
-            session: claude,
-            refreshSettings: () => undefined,
-            effortPicked: () => undefined,
-            warn: () => undefined,
-          }),
-      }),
-    )
-    const enter = async (id: string): Promise<void> => {
-      const uuid = crypto.randomUUID()
-      const token = written.find(
-        ({ message }) => message.kind === "person" && message.messageId === id,
-      )?.attributionToken
-      if (token !== undefined) {
-        await claude.attributeRow({
-          token,
-          uuid,
-          door: "delivery",
-          submitted: true,
-          phase: "before-next",
-        })
-        const project = join(directory, "projects", "workspace")
-        const row = storedRow("2.1.358", "post", {
-          sessionId: SESSION,
-          uuid,
-          text: "Not that file.",
-        })
-        await mkdir(project, { recursive: true })
-        await appendFile(join(project, `${SESSION}.jsonl`), `${JSON.stringify(row)}\n`)
-      }
-      session.observe({
-        kind: "append",
-        uuid,
-        door: "delivery",
-        origin: { kind: "plugin", name: "claude-envoy", asUser: true },
-        message: {
-          type: "attachment",
-          role: "user",
-          content: [{ type: "text", text: "Not that file." }],
-        },
-        wrote: "message",
-        dispatchMessageId: id,
-      })
-    }
-    return { enter, nats, notifier, session, written }
-  }
+  const open = () => openWaiting({ directory, accepts })
   const other = "66666666-6666-4666-8666-666666666666"
 
   const first = await open()
   try {
-    first.nats.emitRelay(SESSION, { subject: DIRECT, seq: 1, raw: send(other), reply: "_INBOX.a" })
+    first.nats.emitRelay(SESSION, {
+      subject: DIRECT,
+      seq: 1,
+      raw: waitingSend(other),
+      reply: "_INBOX.a",
+    })
     first.nats.emitRelay(SESSION, {
       subject: DIRECT,
       seq: 2,
-      raw: send(messageId),
+      raw: waitingSend(messageId),
       reply: "_INBOX.b",
     })
     first.nats.emitRelay(SESSION, {
@@ -706,7 +707,7 @@ test("a Send that waits for the running turn holds back no later frame, is answe
     expect(await first.nats.settled("_INBOX.c")).toBe("done")
     expect(first.nats.repliesOn("_INBOX.a")).toEqual(["received"])
 
-    await first.enter(other)
+    first.enter(other)
     expect(await first.nats.settled("_INBOX.a")).toBe("done")
     expect(first.nats.repliesOn("_INBOX.b")).toEqual(["received"])
   } finally {
@@ -714,7 +715,7 @@ test("a Send that waits for the running turn holds back no later frame, is answe
   }
   expect(first.nats.repliesOn("_INBOX.b").at(-1)).toBe("nak")
 
-  const again = { subject: DIRECT, seq: 2, raw: send(messageId), delivered: 2 }
+  const again = { subject: DIRECT, seq: 2, raw: waitingSend(messageId), delivered: 2 }
   const second = await open()
   try {
     second.nats.emitRelay(SESSION, { ...again, reply: "_INBOX.b2" })
@@ -723,7 +724,7 @@ test("a Send that waits for the running turn holds back no later frame, is answe
       { message: { kind: "person", messageId, text: "Not that file." } },
     ])
     expect(second.nats.repliesOn("_INBOX.b2")).toEqual(["received"])
-    await second.enter(messageId)
+    second.enter(messageId)
     expect(await second.nats.settled("_INBOX.b2")).toBe("done")
     second.nats.emitRelay(SESSION, { ...again, reply: "_INBOX.b3" })
     expect(await second.nats.settled("_INBOX.b3")).toBe("done")
@@ -735,14 +736,141 @@ test("a Send that waits for the running turn holds back no later frame, is answe
   }
 })
 
-test("a frame written before a restart is answered done unshown after it, and the resume point is registered", async (optionsOn) => {
+async function moveSession(to: {
+  readonly directory: string
+  readonly handoffPid: number
+  readonly id: string
+  readonly identity: SessionIdentity
+  readonly nats: FakeNats
+}): Promise<void> {
+  const { directory, handoffPid, id, identity, nats } = to
+  await writeSessionHandoff(sessionHandoffFile(directory, handoffPid), id)
+  await waitFor(
+    async () => identity.id === id && nats.subscriptions.has(deliverSubject(id)),
+    `the session to listen as ${id}`,
+  )
+}
+
+test.each(["the person's message", "another agent's message"] as const)(
+  "%s that Claude Code has not answered when the session changes is handed over again once the session is back",
+  async (kind) => {
+    const directory = scratchState()
+    const identity = new SessionIdentity(SESSION, process.cwd())
+    const handoffPid = kind === "the person's message" ? 786 : 787
+    const answer = Promise.withResolvers<void>()
+    const { nats, observe, session, written } = await openWaiting({
+      accepts: [],
+      directory,
+      firstAnswer: answer.promise,
+      handoffPid,
+      identity,
+    })
+    const move = (id: string) => moveSession({ directory, handoffPid, id, identity, nats })
+    const raw =
+      kind === "the person's message"
+        ? waitingSend("88888888-8888-4888-8888-888888888888")
+        : peerMessage("unanswered").raw
+    try {
+      nats.emitRelay(SESSION, { subject: DIRECT, seq: 1, raw, reply: "_INBOX.a" })
+      await waitFor(async () => written.length === 1, "the first write")
+      observe({ kind: "session-end", reason: "clear" })
+      await move("ses_cleared")
+      expect(await nats.settled("_INBOX.a")).toBe("nak")
+
+      await move(SESSION)
+      nats.emitRelay(SESSION, { subject: DIRECT, seq: 1, raw, delivered: 2, reply: "_INBOX.b" })
+      await waitFor(async () => nats.repliesOn("_INBOX.b").length > 0, "an answer to the repeat")
+      expect(nats.repliesOn("_INBOX.b")).toEqual(["received"])
+      answer.resolve()
+      await waitFor(async () => written.length === 2, "the write after the return")
+    } finally {
+      answer.resolve()
+      await session.shutdown()
+    }
+  },
+)
+
+test("a card whose session changes while its transcript is read is not written in the next one, and is once the session is back", async () => {
+  const directory = scratchState()
+  const identity = new SessionIdentity(SESSION, process.cwd())
+  const handoffPid = 785
+  const read = Promise.withResolvers<{ readonly definitive: true }>()
+  let reads = 0
+  const { nats, session, written } = await openWaiting({
+    accepts: [],
+    directory,
+    find: async () => {
+      reads += 1
+      return await read.promise
+    },
+    handoffPid,
+    identity,
+  })
+  const move = (id: string) => moveSession({ directory, handoffPid, id, identity, nats })
+  const { raw } = peerMessage("late")
+  try {
+    nats.emitRelay(SESSION, { subject: DIRECT, seq: 1, raw, reply: "_INBOX.a" })
+    await waitFor(async () => reads === 1, "the look into the transcript")
+    await move("ses_cleared")
+    read.resolve({ definitive: true })
+    expect(await nats.settled("_INBOX.a")).toBe("nak")
+    expect(written).toEqual([])
+
+    await move(SESSION)
+    nats.emitRelay(SESSION, { subject: DIRECT, seq: 1, raw, delivered: 2, reply: "_INBOX.b" })
+    await waitFor(async () => written.length === 1, "the write after the return")
+  } finally {
+    await session.shutdown()
+  }
+})
+
+test.each(["the person's message", "another agent's message"] as const)(
+  "%s that waits when the session moves to another id goes back to Envoy, and is handed over again once the session is back",
+  async (kind) => {
+    const directory = scratchState()
+    const identity = new SessionIdentity(SESSION, process.cwd())
+    const handoffPid = kind === "the person's message" ? 783 : 784
+    const move = (id: string) => moveSession({ directory, handoffPid, id, identity, nats })
+    const messageId = "77777777-7777-4777-8777-777777777777"
+    const raw = kind === "the person's message" ? waitingSend(messageId) : peerMessage("waits").raw
+    const { enter, nats, observe, session, store, written } = await openWaiting({
+      accepts: [],
+      directory,
+      handoffPid,
+      identity,
+    })
+    try {
+      nats.emitRelay(SESSION, { subject: DIRECT, seq: 1, raw, reply: "_INBOX.a" })
+      await waitFor(async () => written.length === 1, "the first write")
+      expect(nats.repliesOn("_INBOX.a")).toEqual(["received"])
+      observe({ kind: "session-end", reason: "clear" })
+      await move("ses_cleared")
+      expect(await nats.settled("_INBOX.a")).toBe("nak")
+
+      await move(SESSION)
+      nats.emitRelay(SESSION, { subject: DIRECT, seq: 1, raw, delivered: 2, reply: "_INBOX.b" })
+      await waitFor(async () => written.length === 2, "the write after the return")
+      expect(nats.repliesOn("_INBOX.b").at(-1)).not.toBe("done")
+      if (kind === "the person's message") enter(messageId)
+      else {
+        observe({ kind: "rows-read", uuids: ["row-2"] })
+        await store(SESSION, "row-2")
+      }
+      expect(await nats.settled("_INBOX.b")).toBe("done")
+    } finally {
+      await session.shutdown()
+    }
+  },
+)
+
+test("a frame written before a restart is answered done unshown after it, and the resume point is registered", async () => {
   const directory = scratchState()
   const message = peerMessage("once")
   const first = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
   const firstNats = new FakeNats()
   const firstNotifier = heldNotifier()
   const before = await startChannelSession(
-    optionsOn(new SessionIdentity(SESSION, "/tmp"), directory, {
+    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
       connection: firstNats,
       notifier: firstNotifier.notifier,
       client: first.client,
@@ -761,7 +889,7 @@ test("a frame written before a restart is answered done unshown after it, and th
   const secondNats = new FakeNats()
   const secondNotifier = heldNotifier()
   const after = await startChannelSession(
-    optionsOn(new SessionIdentity(SESSION, "/tmp"), directory, {
+    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
       connection: secondNats,
       notifier: secondNotifier.notifier,
       client: second.client,
@@ -791,7 +919,7 @@ for (const refusal of [
   { status: 413, reason: "too_large" },
 ] as const) {
   // If this test fails because it is brittle, delete it.
-  test(`a registration refused ${refusal.status} ${refusal.reason} leaves the session running with one notice naming it, the next heartbeat asks again, and the accepted registration is told once`, async (optionsOn) => {
+  test(`a registration refused ${refusal.status} ${refusal.reason} leaves the session running with one notice naming it, the next heartbeat asks again, and the accepted registration is told once`, async () => {
     const directory = scratchState()
     const nats = new FakeNats()
     const notifier = heldNotifier()
@@ -809,7 +937,7 @@ for (const refusal of [
       })
     })
     const session = await startChannelSession(
-      optionsOn(new SessionIdentity(SESSION, "/tmp"), directory, {
+      sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
         connection: nats,
         notifier: notifier.notifier,
         client,
@@ -878,7 +1006,7 @@ for (const refusal of [
 }
 
 // If this test fails because it is brittle, delete it.
-test("(e) past the bound a bus-outage 503 is written to stderr as a registration not recorded for certain, and the accepted registration after it as one the listener recorded", async (optionsOn) => {
+test("(e) past the bound a bus-outage 503 is written to stderr as a registration not recorded for certain, and the accepted registration after it as one the listener recorded", async () => {
   const unrecorded = `${BUS_UNANSWERED_PREFIX}: write the known-session record of ${SESSION}: context deadline exceeded`
   const directory = scratchState()
   const nats = new FakeNats()
@@ -899,7 +1027,7 @@ test("(e) past the bound a bus-outage 503 is written to stderr as a registration
     return true
   })
   const session = await startChannelSession(
-    optionsOn(new SessionIdentity(SESSION, "/tmp"), directory, {
+    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
       connection: nats,
       notifier: notifier.notifier,
       client,
@@ -942,7 +1070,7 @@ test("(e) past the bound a bus-outage 503 is written to stderr as a registration
 })
 
 // If this test fails because it is brittle, delete it.
-test("a 503 repositories_unknown is told and written to stderr as GitHub topics withheld, each with what the session receives where the listener held its registration and where it held none, and the accepted registration after it as GitHub topics followed again", async (optionsOn) => {
+test("a 503 repositories_unknown is told and written to stderr as GitHub topics withheld, each with what the session receives where the listener held its registration and where it held none, and the accepted registration after it as GitHub topics followed again", async () => {
   const error =
     "the repositories of PRIV's issues could not be read, so no GitHub topic is followed now; register again shortly"
   const why = `${error} (reason: repositories_unknown)`
@@ -965,7 +1093,7 @@ test("a 503 repositories_unknown is told and written to stderr as GitHub topics 
     return true
   })
   const session = await startChannelSession(
-    optionsOn(new SessionIdentity(SESSION, "/tmp"), directory, {
+    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
       connection: nats,
       notifier: notifier.notifier,
       client,
@@ -1009,7 +1137,7 @@ test("a 503 repositories_unknown is told and written to stderr as GitHub topics 
 })
 
 // If this test fails because it is brittle, delete it.
-test("a first relay open that fails at the start is told only past the bound, and the registration that opens the relay tells the session it receives again", async (optionsOn) => {
+test("a first relay open that fails at the start is told only past the bound, and the registration that opens the relay tells the session it receives again", async () => {
   const directory = scratchState()
   const first = new FakeNats()
   const second = new FakeNats()
@@ -1024,7 +1152,7 @@ test("a first relay open that fails at the start is told only past the bound, an
   })
   let tried = 0
   const session = await startChannelSession(
-    optionsOn(new SessionIdentity(SESSION, "/tmp"), directory, {
+    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
       connection: first,
       notifier,
       client,
@@ -1122,13 +1250,13 @@ function btwFrame(label: string): { readonly raw: string; readonly id: string } 
   }
 }
 
-test("a late BTW is passed over and answered done, and the frame after it is shown", async (optionsOn) => {
+test("a late BTW is passed over and answered done, and the frame after it is shown", async () => {
   const directory = scratchState()
   const nats = new FakeNats()
   const notifier = heldNotifier()
   const { client } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
   const session = await startChannelSession(
-    optionsOn(new SessionIdentity(SESSION, "/tmp"), directory, {
+    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
       connection: nats,
       notifier: notifier.notifier,
       client,
@@ -1154,13 +1282,13 @@ test("a late BTW is passed over and answered done, and the frame after it is sho
   }
 })
 
-test("a BTW the session failed to take is passed over when an ack-floor restart counts it 1 again", async (optionsOn) => {
+test("a BTW the session failed to take is passed over when an ack-floor restart counts it 1 again", async () => {
   const directory = scratchState()
   const nats = new FakeNats()
   const notifier = heldNotifier()
   const { client } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
   const session = await startChannelSession(
-    optionsOn(new SessionIdentity(SESSION, "/tmp"), directory, {
+    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
       connection: nats,
       notifier: notifier.notifier,
       client,
@@ -1203,13 +1331,13 @@ test("a BTW the session failed to take is passed over when an ack-floor restart 
   }
 })
 
-test("a passed-over BTW that a later ack-floor restart counts 1 again is not run", async (optionsOn) => {
+test("a passed-over BTW that a later ack-floor restart counts 1 again is not run", async () => {
   const directory = scratchState()
   const nats = new FakeNats()
   const notifier = heldNotifier()
   const { client } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
   const session = await startChannelSession(
-    optionsOn(new SessionIdentity(SESSION, "/tmp"), directory, {
+    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
       connection: nats,
       notifier: notifier.notifier,
       client,
@@ -1238,13 +1366,13 @@ test("a passed-over BTW that a later ack-floor restart counts 1 again is not run
   }
 })
 
-test("a BTW passed over as delivered twice is not run when a restart counts it 1", async (optionsOn) => {
+test("a BTW passed over as delivered twice is not run when a restart counts it 1", async () => {
   const directory = scratchState()
   const nats = new FakeNats()
   const notifier = heldNotifier()
   const { client } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
   const session = await startChannelSession(
-    optionsOn(new SessionIdentity(SESSION, "/tmp"), directory, {
+    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
       connection: nats,
       notifier: notifier.notifier,
       client,
@@ -1281,13 +1409,13 @@ test("a BTW passed over as delivered twice is not run when a restart counts it 1
   }
 })
 
-test("holds exactly its relay subject after registration, and no other subscription", async (optionsOn) => {
+test("holds exactly its relay subject after registration, and no other subscription", async () => {
   const directory = scratchState()
   const nats = new FakeNats()
   const notifier = heldNotifier()
   const { client, registrations } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
   const session = await startChannelSession(
-    optionsOn(new SessionIdentity(SESSION, "/tmp"), directory, {
+    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
       connection: nats,
       notifier: notifier.notifier,
       client,
@@ -1313,7 +1441,7 @@ test("holds exactly its relay subject after registration, and no other subscript
   }
 })
 
-test("a connection probe on the relay subject is answered, follows a session-id change, and meets no subscriber once the session closes its connection", async (optionsOn) => {
+test("a connection probe on the relay subject is answered, follows a session-id change, and meets no subscriber once the session closes its connection", async () => {
   const directory = scratchState()
   const nats = new FakeNats()
   const notifier = heldNotifier()
@@ -1323,7 +1451,7 @@ test("a connection probe on the relay subject is answered, follows a session-id 
   await writeSessionHandoff(handoff, SESSION)
   const { client, registrations } = listener((input) => noInterest(input.sessionID))
   const session = await startChannelSession(
-    optionsOn(identity, directory, {
+    sessionOptions(identity, directory, {
       connection: nats,
       notifier: notifier.notifier,
       client,
@@ -1358,12 +1486,12 @@ test("a connection probe on the relay subject is answered, follows a session-id 
   }
 })
 
-test("a reconnect begins a new epoch and registers it at once", async (optionsOn) => {
+test("a reconnect begins a new epoch and registers it at once", async () => {
   const directory = scratchState()
   const nats = new FakeNats()
   const { client, registrations } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
   const session = await startChannelSession(
-    optionsOn(new SessionIdentity(SESSION, "/tmp"), directory, {
+    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
       connection: nats,
       client,
     }),
@@ -1382,7 +1510,7 @@ test("a reconnect begins a new epoch and registers it at once", async (optionsOn
   }
 })
 
-test("a gap the registration reports is told once, through the notice path", async (optionsOn) => {
+test("a gap the registration reports is told once, through the notice path", async () => {
   const directory = scratchState()
   const nats = new FakeNats()
   const notifier = heldNotifier()
@@ -1393,7 +1521,7 @@ test("a gap the registration reports is told once, through the notice path", asy
     return answer
   })
   const session = await startChannelSession(
-    optionsOn(new SessionIdentity(SESSION, "/tmp"), directory, {
+    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
       connection: nats,
       notifier: notifier.notifier,
       client,
@@ -1422,7 +1550,7 @@ test("a gap the registration reports is told once, through the notice path", asy
   }
 })
 
-it("GitHub topics withheld before or after a deeper outage are told as followed again once beside its end, in each such outage, and an outage without them tells only its own end", () => {
+test("GitHub topics withheld before or after a deeper outage are told as followed again once beside its end, in each such outage, and an outage without them tells only its own end", () => {
   const refusal = (reason: string) =>
     new EnvoyApiError({
       method: "POST",

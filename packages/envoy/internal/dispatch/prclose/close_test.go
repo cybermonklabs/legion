@@ -9,12 +9,14 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -1117,6 +1119,40 @@ func TestANewEntryWhoseCommitReadGitHubFailsToAnswerWaitsWithNoAttempt(t *testin
 	r.pass()
 	r.assertGitHubState(1, "closed")
 	r.assertCloseCounts(1, key, 1, 1, 1)
+}
+
+// A person who links the pull request to another issue while GitHub answers the close's read keeps
+// it open: that read's answer holds the issue of before the link.
+func TestALinkThatOvertakesTheClosesReadKeepsThePullRequestOpen(t *testing.T) {
+	t.Parallel()
+	r, key := openDoneClose(t)
+	other := r.issue("ACME", 2, nil, nil)
+	link := sync.OnceFunc(func() {
+		url := r.github.pulls[1].url()
+		r.exec(`insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`, other, url)
+		if err := delivery.NewAttributor().LeaveLinkedHeadsUnread(r.ctx, r.pool, []string{url}); err != nil {
+			t.Errorf("mark the link: %v", err)
+		}
+	})
+	linked := false
+	r.github.beforeRequest = func(_, path, _ string) {
+		if path == pullPath(1)+"/commits" {
+			link()
+			linked = true
+		}
+	}
+	for reads, pass := range []string{"the pass whose read the link overtook", "the next pass, which reads it again"} {
+		r.pass()
+		if !linked {
+			t.Fatal("setup: the close's read listed no commits, so no link landed during it")
+		}
+		r.assertGitHubState(1, "open")
+		r.assertPullMethods(1, slices.Repeat([]string{http.MethodGet}, reads+1)...)
+		r.assertCloseCounts(1, key, 0, 0, 0)
+		if t.Failed() {
+			t.Fatalf("after %s", pass)
+		}
+	}
 }
 
 func (r *rulesRig) seedClose(number int, status string, at time.Time) string {

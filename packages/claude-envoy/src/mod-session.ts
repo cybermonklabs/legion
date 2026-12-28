@@ -75,7 +75,7 @@ export interface ModSession extends ModStopSession {
     readonly eventId?: string
     readonly dispatchMessageId?: string
     readonly serverVerifiedAbsent?: true
-  }): Promise<{ readonly as: "row"; readonly uuid: string } | { readonly as: "prompt" }>
+  }): Promise<ShownCard>
   /** Hands the session a status line, which the mod appends as a row and starts no turn for. */
   showStatus(text: string): Promise<void>
   deliver(input: {
@@ -84,12 +84,13 @@ export interface ModSession extends ModStopSession {
     readonly attempt?: number
     readonly content: readonly ModContentBlock[]
     readonly eventId?: string
+    readonly serverVerifiedAbsent?: true
     readonly failed?: (error: unknown) => void
     readonly recordRecovered?: (uuid: string) => Promise<void>
     readonly saveAttempt?: () => Promise<void>
     readonly attribute?: (uuid: string) => Promise<void>
-    readonly waits?: () => void
-  }): Promise<string | undefined>
+  }): Promise<DeliveredMessage>
+  readonly waitingEnd: (messageId: string) => Promise<MessageEnd> | undefined
   runCommand(command: string, args: string, dispatchLine?: string): Promise<string>
   fork(prompt: string): Promise<string>
   setModel(model: string): Promise<ModCallResults["config.set"]>
@@ -100,6 +101,7 @@ export interface ModSession extends ModStopSession {
 export interface ModSessionOptions {
   readonly link: Pick<ModLink, "request" | "connected">
   readonly pane?: TmuxPaneInput
+  readonly sessionId?: () => string
   readonly warn: (text: string) => void
   readonly commandOutputMs?: number
   readonly commandEchoMs?: number
@@ -121,6 +123,24 @@ function resultOutput(result: ModCallResults["command.run"]): string | undefined
   if (result.text !== undefined && result.text.trim() !== "") return result.text
   const context = result.context?.join("\n\n")
   return context !== undefined && context.trim() !== "" ? context : undefined
+}
+
+export type ShownCard = (
+  | { readonly as: "row"; readonly uuid: string }
+  | { readonly as: "prompt" }
+) & { readonly end?: Promise<MessageEnd> }
+
+export type MessageEnd = "taken" | "withdrawn" | "let go"
+
+export interface DeliveredMessage {
+  readonly row?: string
+  readonly end?: Promise<MessageEnd>
+}
+
+interface OpenMessage {
+  readonly messageId?: string
+  row?: string
+  readonly end: PromiseWithResolvers<MessageEnd>
 }
 
 export function modSession(options: ModSessionOptions): ModSession {
@@ -299,6 +319,65 @@ export function modSession(options: ModSessionOptions): ModSession {
   }
   const attributions = new Map<string, RowAttribution>()
 
+  const open = new Set<OpenMessage>()
+  const endedRows = new Map<string, "taken" | "let go">()
+
+  const opened = (messageId?: string): OpenMessage => {
+    const message: OpenMessage = {
+      end: Promise.withResolvers<MessageEnd>(),
+      ...(messageId === undefined ? {} : { messageId }),
+    }
+    open.add(message)
+    return message
+  }
+
+  const close = (message: OpenMessage, end: MessageEnd): void => {
+    if (open.delete(message)) message.end.resolve(end)
+  }
+
+  const fail = (message: OpenMessage, error: unknown): void => {
+    if (!open.delete(message)) return
+    message.end.promise.catch(() => undefined)
+    message.end.reject(error)
+  }
+
+  const waitForRow = (message: OpenMessage, row: string): void => {
+    message.row = row
+    const end = endedRows.get(row)
+    if (end === undefined) return
+    endedRows.delete(row)
+    close(message, end)
+  }
+
+  const observeEnds = (event: ModEvent): void => {
+    if (event.kind === "session-end") {
+      open.clear()
+      endedRows.clear()
+    }
+    if (event.kind === "rows-read" || event.kind === "rows-let-go") {
+      const end = event.kind === "rows-read" ? "taken" : "let go"
+      for (const uuid of event.uuids) {
+        const ended = [...open].find(({ row }) => row === uuid)
+        if (ended === undefined) rememberBoundedEntry(endedRows, uuid, end, CLAIMED_ROWS_MAX)
+        else close(ended, end)
+      }
+    }
+    if (event.kind === "turn-complete") {
+      const withdrawn = event.stop?.withdrawn ?? []
+      for (const message of open) {
+        if (message.messageId !== undefined && withdrawn.includes(message.messageId)) {
+          close(message, "withdrawn")
+        }
+      }
+    }
+    if (event.kind === "append" && event.dispatchMessageId !== undefined) {
+      for (const message of open) {
+        if (message.messageId !== event.dispatchMessageId || message.row !== undefined) continue
+        waitForRow(message, event.uuid)
+      }
+    }
+  }
+
   const written = async (
     message: ModUnreadMessage | ModStatusMessage,
     content: readonly ModContentBlock[],
@@ -314,6 +393,7 @@ export function modSession(options: ModSessionOptions): ModSession {
         ...(eventId === undefined ? {} : { eventId }),
         ...(attributionToken === undefined ? {} : { attributionToken }),
         ...(serverVerifiedAbsent === true ? { serverVerifiedAbsent: true as const } : {}),
+        ...(options.sessionId === undefined ? {} : { sessionId: options.sessionId() }),
       },
       { timeoutMs: showMs },
     )
@@ -354,7 +434,10 @@ export function modSession(options: ModSessionOptions): ModSession {
         },
       )
     },
+    waitingEnd: (messageId) =>
+      [...open].find((message) => message.messageId === messageId)?.end.promise,
     observe(event) {
+      observeEnds(event)
       if (event.kind === "hello" || event.kind === "turn-start" || event.kind === "turn-complete") {
         reportStopEvent(event)
       }
@@ -378,9 +461,12 @@ export function modSession(options: ModSessionOptions): ModSession {
         serverVerifiedAbsent,
       )
       if (answer.deny !== undefined) throw new Error(`the session refused the card: ${answer.deny}`)
-      return answer.as === "row"
-        ? { as: "row" as const, uuid: answer.uuid }
-        : { as: "prompt" as const }
+      const as =
+        answer.as === "row" ? { as: "row" as const, uuid: answer.uuid } : { as: "prompt" as const }
+      if (answer.waits !== true) return as
+      const card = opened()
+      if (answer.as === "row") waitForRow(card, answer.uuid)
+      return { ...as, end: card.end.promise }
     },
     async showStatus(text) {
       const answer = await written({ kind: "status", text }, [{ type: "text", text }], undefined)
@@ -431,19 +517,26 @@ export function modSession(options: ModSessionOptions): ModSession {
         )
       }
       let answer: ModCallResults["session.message"]
+      const message = opened(messageId)
       try {
         answer = await written(
           { kind: "person", messageId, ...(attempt === undefined ? {} : { attempt }), text },
           content,
           eventId,
           token,
+          input.serverVerifiedAbsent,
         )
       } catch (error) {
+        fail(message, error)
         warn(`a message from Dispatch did not enter this session — ${messageFor(error)}`)
         throw error
       }
       if (answer.deny !== undefined) {
-        if (answer.withdrawn === true) throw new MessageWithdrawn(answer.deny)
+        if (answer.withdrawn === true) {
+          const withdrawn = new MessageWithdrawn(answer.deny)
+          fail(message, withdrawn)
+          throw withdrawn
+        }
         let reason = answer.deny
         if (
           answer.as === "prompt" &&
@@ -461,25 +554,34 @@ export function modSession(options: ModSessionOptions): ModSession {
               ...(token === undefined ? {} : { attributionToken: token }),
             })
             if (result.kind === "prompt") {
+              close(message, "taken")
               await recordRecovered(result.uuid)
-              return undefined
+              return {}
             }
             reason = result.kind === "refused" ? result.reason : "the guarded prompt wrote no row"
           } catch (error) {
             reason = messageFor(error)
           }
-          throw new ComposerSendRefused(reason)
+          const refused = new ComposerSendRefused(reason)
+          fail(message, refused)
+          throw refused
         }
         const refusal = `the session dropped the prompt: ${reason}`
-        if (answer.as !== "prompt") throw new NoteRefused(refusal)
-        const dropped = new PromptDropped(refusal)
-        if (failed === undefined) throw dropped
+        const dropped =
+          answer.as === "prompt" ? new PromptDropped(refusal) : new NoteRefused(refusal)
+        fail(message, dropped)
+        if (answer.as !== "prompt" || failed === undefined) throw dropped
         warn(`a message from Dispatch did not enter this session — ${messageFor(dropped)}`)
         failed(dropped)
-        return undefined
+        return {}
       }
-      if (answer.as === "prompt" && answer.waits === true) input.waits?.()
-      return answer.as === "row" ? answer.uuid : undefined
+      const row = answer.as === "row" ? { row: answer.uuid } : {}
+      if (answer.waits !== true) {
+        close(message, "taken")
+        return row
+      }
+      if (answer.as === "row" && message.row === undefined) waitForRow(message, answer.uuid)
+      return { ...row, end: message.end.promise }
     },
     appendedRow,
     runsCommandRow,
