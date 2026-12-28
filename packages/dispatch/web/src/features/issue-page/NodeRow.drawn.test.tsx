@@ -2674,7 +2674,7 @@ test("a reference in an option draws no link inside its press, and elsewhere a l
       expect(found?.getAttribute("aria-label")).toBe(name);
       return found;
     });
-    expect(reference?.querySelector('svg[data-status-glyph="◐"]')).not.toBeNull();
+    expect(reference?.querySelector('svg[data-status-glyph="in_progress"]')).not.toBeNull();
     expect(reference?.textContent).toBe(" CORE-7");
     expect(option.textContent).not.toContain("Draw the header");
     expect(option.querySelector("a"), "a reference inside the option's press is a link").toBeNull();
@@ -2727,7 +2727,7 @@ test("a worded link to an issue in a row's words keeps its words with no status 
       expect(found?.getAttribute("aria-label")).toBe("CORE-1, In progress, Fix the thing");
       return found;
     });
-    expect(bare?.querySelector('svg[data-status-glyph="◐"]')).not.toBeNull();
+    expect(bare?.querySelector('svg[data-status-glyph="in_progress"]')).not.toBeNull();
     expect(bare?.textContent).toBe(" CORE-1");
     await waitFor(() =>
       expect(view.queryClient.getQueryData(["issue-summary", "CORE-1"])).toBeDefined()
