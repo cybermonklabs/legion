@@ -51,10 +51,11 @@ inventory_findings() {
   python3 -I - "$@" "$scratch" "$PWD" "$bazel" <<'PY'
 import json
 import re
+import runpy
 import sys
 from pathlib import Path
 
-status, records, scratch, checkout, bazel = sys.argv[1:]
+status, records, name, scratch, checkout, bazel = sys.argv[1:]
 
 
 def unique_fields(pairs):
@@ -83,21 +84,46 @@ def normalize(value):
     return re.sub(r"""[^ '"\n]*/tmp\.[A-Za-z0-9]{10}""", "<tmp>", value)
 
 
+def comparable_findings(findings, graph):
+    """The legacy records that the surviving base rules can establish."""
+    label_pattern = re.compile(r"""(?<![\w@/])(?:@@)?(//[^:\s]*:[^\s:(),"';]+)""")
+    missing_inputs = [label for label in graph.dependents if label.partition(":")[0] in graph.unloaded]
+    affected = graph.closure(missing_inputs, graph.dependents)
+    for record in findings:
+        file, message = record["file"], record["message"]
+        if (message.startswith((f"{file} is in the srcs of no go_test target",
+                                f"{file} is in no Bazel test target"))
+                or "holds it in its data, so nothing runs it" in message):
+            continue
+        labels = label_pattern.findall(message)
+        if any(label in affected or label.partition(":")[0] in graph.unloaded for label in labels):
+            continue
+        if any(label in graph.rules for label in labels):
+            yield record
+
+
 try:
-    findings = set()
+    findings = []
     for record in read_findings():
         if (not isinstance(record, dict) or record.keys() != {"file", "message"}
                 or not all(isinstance(value, str) for value in record.values())
                 or not record["message"].strip()):
             raise ValueError("expected a finding with a file string and nonempty message")
-        findings.add(json.dumps({key: normalize(value) for key, value in record.items()}, sort_keys=True))
+        findings.append(record)
     if status == "1" and not findings:
         raise ValueError("exit 1 without an error finding")
     if status == "0" and findings:
         raise ValueError("exit 0 with error findings")
+    comparison = Path(scratch, "comparison.rules")
+    if name == "base-checker-base" and Path(scratch, "unloaded").is_file():
+        reader = runpy.run_path(str(Path(checkout, "bazel/bazel_patterns.py")))["RuleGraph"]
+        with comparison.open() as rules:
+            findings = comparable_findings(findings, reader(rules))
+    normalized = {json.dumps({key: normalize(value) for key, value in record.items()}, sort_keys=True)
+                  for record in findings}
 except (OSError, ValueError) as error:
     sys.exit(str(error))
-for finding in sorted(findings):
+for finding in sorted(normalized):
     print(finding)
 PY
 }
@@ -119,7 +145,7 @@ run_inventory() {
     printf '::error::Inventory on %s is UNKNOWN: expected "%s" and exit 0 or 1, got exit %s.\n' "$where" "$COMPLETE" "$status" >&2
     exit 1
   fi
-  if ! inventory_findings "$status" "$records" > "$result_dir/$name-errors"; then
+  if ! inventory_findings "$status" "$records" "$name" > "$result_dir/$name-errors"; then
     printf '::error::Inventory on %s is UNKNOWN: invalid completed result (exit %s).\n' "$where" "$status" >&2
     exit 1
   fi
@@ -241,27 +267,35 @@ readonly checker_changed
 new_findings=
 if [[ $checker_changed == true ]]; then
   replay_base=()
+  base_replay=()
   if grep -qF -- '--base-rules)' "$scratch/base-inventory"; then
-    replay_base=(--base-rules "$graph_for_base")
+    base_replay=(--base-rules "$graph_for_base")
+    replay_base=("${base_replay[@]}")
     if [[ -s $scratch/unloaded ]]; then
       replay_graph=$scratch/replay-comparison.rules
-      python3 -I - "$scratch/base-graph-reader.py" bazel/bazel_patterns.py "$graph_for_base" "$graph_for_head" \
+      python3 -I - "$scratch/base-graph-reader.py" "$PWD/bazel" "$graph_for_base" "$base_tree" \
         > "$replay_graph" <<'PY' || unknown "could not prepare the comparison graph for replay"
 import runpy
-import shutil
 import sys
 from pathlib import Path
 
-base_reader, current_reader, base, head = sys.argv[1:]
-with Path(base).open() as base_rules:
-    if hasattr(runpy.run_path(base_reader)["RuleGraph"], "filled"):
-        shutil.copyfileobj(base_rules, sys.stdout)
-    else:
-        graph = runpy.run_path(current_reader)["RuleGraph"]
-        with Path(head).open() as head_rules:
-            restored = graph(base_rules).filled(graph(head_rules))
-        for rule in restored.rules.values():
-            print(rule.line)
+base_reader, tools, base, base_tree = sys.argv[1:]
+if hasattr(runpy.run_path(base_reader)["RuleGraph"](()), "unloaded"):
+    sys.stdout.write(Path(base).read_text())
+else:
+    sys.path.insert(0, tools)
+    from bazel_patterns import RuleGraph
+
+    graph = RuleGraph.load(base)
+    for rule in graph.rules.values():
+        print(rule.line)
+    ledger = Path(base_tree, "bazel/test-size-exceptions.tsv")
+    if ledger.is_file():
+        from size_ratchet import allowance_rule_lines, read_exceptions
+
+        rows = read_exceptions(ledger.read_bytes(), ledger)
+        for rule in allowance_rule_lines(rows, graph.unloaded):
+            print(rule)
 PY
       replay_base=(--base-rules "$replay_graph")
     fi
@@ -270,15 +304,15 @@ PY
     --rules "$graph_for_head" "${replay_base[@]}" > "$scratch/base-checker-tree.output" 2>&1 &
   replay_pids+=("$!")
   if [[ -s $scratch/unloaded ]]; then
-    # The emptied packages would give the base findings of their own, and hide the same ones here.
-    printf 'test inventory: the comparison base %s does not load %s, so no finding of its checker counts as its own\n' \
-      "$base" "$(paste -sd ' ' "$scratch/unloaded")" > "$scratch/base-checker-base.output"
-    : > "$scratch/base-checker-base-errors"
-  else
-    BAZEL=$base_bazel run_inventory "$base_tree" 'the comparison tree using the base checker' base-checker-base "$scratch" \
-      --rules "$graph_for_base" "${replay_base[@]}" > "$scratch/base-checker-base.output" 2>&1 &
-    replay_pids+=("$!")
+    git -C "$base_tree" diff --name-only -z -- ':(glob)**/BUILD' ':(glob)**/BUILD.bazel' > "$scratch/emptied-builds" &&
+      git --literal-pathspecs -C "$base_tree" restore --worktree --pathspec-from-file="$scratch/emptied-builds" \
+        --pathspec-file-nul || unknown 'could not restore the comparison BUILD files for inventory'
+    printf 'test inventory: the comparison base %s does not load %s; compare findings supported by the remaining graph.\n' \
+      "$base" "$(paste -sd ' ' "$scratch/unloaded")"
   fi
+  BAZEL=$base_bazel run_inventory "$base_tree" 'the comparison tree using the base checker' base-checker-base "$scratch" \
+    --rules "$graph_for_base" "${base_replay[@]}" > "$scratch/base-checker-base.output" 2>&1 &
+  replay_pids+=("$!")
   replay_failed=0
   finish_jobs || replay_failed=1
   cat "$scratch/base-checker-tree.output" "$scratch/base-checker-base.output"

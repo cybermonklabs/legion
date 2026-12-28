@@ -62,7 +62,7 @@ class RepositoryTest(unittest.TestCase):
         git("init", "-q")
 
 
-class BaseGraphTest(RepositoryTest):
+class BazelRepositoryTest(RepositoryTest):
     @classmethod
     def setUpClass(cls):
         """A registry of the modules that Bazel itself depends on, so that no query downloads one."""
@@ -90,6 +90,8 @@ class BaseGraphTest(RepositoryTest):
             "broken/BUILD.bazel": broken,
         })
 
+
+class BaseGraphServerTest(BazelRepositoryTest):
     def test_a_repeated_argument_leaves_the_rest_of_the_base_readable(self):
         base = self.base_with(
             LOADS_DEFS + 'fixture_test(\n    name = "twice_test",\n    tags = ["a"],\n    tags = ["b"],\n)\n')
@@ -154,6 +156,12 @@ exit "$status"
         self.assertEqual(len(set(probe_pids)), 1, probe_pids)
 
     def test_term_stops_the_probe_server_before_leaving_the_base(self):
+        self.assert_term_stops_probe_server(("--batch",))
+
+    def test_term_stops_the_inventory_probe_server(self):
+        self.assert_term_stops_probe_server(())
+
+    def assert_term_stops_probe_server(self, startup_flags):
         base, _ = self.shared_load_failure()
         tested = Path.cwd()
         base_tree = self.work / "base"
@@ -166,7 +174,7 @@ exit "$status"
         self.addCleanup(os.close, ready)
         helper = Path(__file__).resolve().with_name("bazel_patterns.py")
         process = subprocess.Popen(
-            [sys.executable, str(helper), "empty-unloaded", str(tested), "--batch", output],
+            [sys.executable, str(helper), "empty-unloaded", str(tested), *startup_flags, output],
             cwd=base_tree, env=os.environ | env | {"PROBE_READY": str(ready_pipe)},
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         )
@@ -191,9 +199,12 @@ exit "$status"
                 process.kill()
                 process.wait()
             process.communicate()
-            subprocess.run([env["REAL_BAZEL"], output, "--nobatch", "--max_idle_secs=60", "shutdown"],
+            server_flags = ("--nobatch", "--max_idle_secs=60") if startup_flags else ()
+            subprocess.run([env["REAL_BAZEL"], output, *server_flags, "shutdown"],
                            cwd=base_tree, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
 
+
+class BaseGraphTest(BazelRepositoryTest):
     def test_a_repository_that_was_not_fetched_leaves_the_base_unread(self):
         base = self.base_with('load("@gone//:defs.bzl", "gone")\n')
         commit({"broken/BUILD.bazel": ""})

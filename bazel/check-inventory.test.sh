@@ -54,6 +54,9 @@ if [[ $command == query ]]; then
   done
   [[ $format != label ]] || exit 0
   [[ $format == streamed_jsonproto && $(<"$query_file") == '//...' ]]
+  if [[ -s healthy/BUILD.bazel ]]; then
+    printf '{"type":"RULE","rule":{"name":"//healthy:steady","ruleClass":"sh_test"}}\n'
+  fi
   # An emptied package holds every test of the base, as after a break in a .bzl file that all load.
   [[ ! -e broken/BUILD.bazel || -s broken/BUILD.bazel ]] || exit 0
   read -r _ version < bazel/query-input.py
@@ -274,7 +277,7 @@ inventory_against_broken_base() {
 inventory_against_broken_base
 check "the check passes" "$(is "$status" 0)"
 check "both checkers of the candidate read a base graph that names the package" \
-  "$(is "$(LC_ALL=C sort "$RULE_LOG")" $'candidate\t1\nhead-tree\t1')"
+  "$(is "$(LC_ALL=C sort "$RULE_LOG")" $'base-tree\t1\ncandidate\t1\nhead-tree\t1')"
 check "the log names what the base does not load" \
   "$(contains "$output" "^test inventory:.*$broken_base.*//broken")"
 [[ $FAIL == 0 ]] || printf '%s\n' "$output"
@@ -290,7 +293,7 @@ echo "case: the base does not load, and the base's checker finds a fault in the 
 printf '{"file":"","message":"a fault"}\n' > "$root/finding"
 git -C "$root" commit -q -am "add a fault"
 inventory_against_broken_base
-check "the finding is new, since the base's own findings are unknown" \
+check "the trusted candidate run's finding is new" \
   "$(contains "$output" "^::error::.*$broken_base.*a fault")"
 check "the check fails" "$(is "$status" 1)"
 [[ $FAIL == 0 ]] || printf '%s\n' "$output"
@@ -298,7 +301,8 @@ check "the check fails" "$(is "$status" 1)"
 echo "case: the broken base's graph reader predates the recovery command"
 git -C "$root" reset -q --hard "$broken_base"
 sed -i -e '/^if __name__ == "__main__":/,$d' \
-  -e '/^    def filled(self, tested):/,/^    def _attribute/{ /^    def _attribute/!d; }' \
+  -e '/^        self.unloaded = set()$/d' \
+  -e '/^            if record.get("type") == "UNLOADED":$/,+1d' \
   "$root/bazel/bazel_patterns.py"
 git -C "$root" commit -q -am "use the older graph reader"
 broken_base=$(git -C "$root" rev-parse HEAD)
@@ -306,8 +310,59 @@ git -C "$root" restore --source "$repaired" -- broken/BUILD.bazel bazel/bazel_pa
 git -C "$root" commit -q -am "repair the package and update the graph reader"
 inventory_against_broken_base
 check "the repair works against the older reader" "$(is "$status" 0)"
-check "the old checker sees the restored rule, while the updated checker queries again" \
-  "$(is "$(LC_ALL=C sort "$RULE_LOG")" $'candidate\tlive query\nhead-tree\trestored rule')"
+check "the old candidate replay does not receive a fabricated base rule" \
+  "$(is "$(LC_ALL=C sort "$RULE_LOG")" $'base-tree\t1\ncandidate\tlive query\nhead-tree\tmissing rule')"
+[[ $FAIL == 0 ]] || printf '%s\n' "$output"
+
+echo "case: the recovered base checker still reports a healthy package's existing finding"
+git -C "$root" reset -q --hard "$broken_base"
+mkdir -p "$root/healthy"
+echo 'sh_test(name = "steady", srcs = ["run.sh"])' > "$root/healthy/BUILD.bazel"
+echo '{"file":"healthy/BUILD.bazel","message":"//healthy:steady has an existing finding"}' > "$root/finding"
+git -C "$root" add -A
+git -C "$root" commit -qm "plant an existing finding in a healthy package"
+broken_base=$(git -C "$root" rev-parse HEAD)
+git -C "$root" restore --source "$repaired" -- broken/BUILD.bazel bazel/bazel_patterns.py
+cat > "$root/bazel/test-inventory.sh" <<'INVENTORY'
+#!/usr/bin/env bash
+: > "$LEGION_INVENTORY_FINDINGS"
+echo "test inventory: complete"
+INVENTORY
+git -C "$root" commit -q -am "repair the package and update the current inventory"
+inventory_against_broken_base
+check "the finding on both healthy graphs is inherited" "$(is "$status" 0)"
+check "both trusted runs recorded the existing finding" \
+  "$(is "$(grep -c '^::group::Test inventory on .* using the base checker, exit 1,' <<< "$output" || true)" 2)"
+[[ $FAIL == 0 ]] || printf '%s\n' "$output"
+
+echo "case: a passing candidate checker cannot hide a trusted finding in the recovered package"
+echo '{"file":"broken/BUILD.bazel","message":"//broken:b has a candidate finding"}' >> "$root/finding"
+git -C "$root" commit -q -am "plant a finding in the recovered package"
+inventory_against_broken_base
+check "the new finding fails the check" "$(is "$status" 1)"
+check "only the new finding fails the comparison" \
+  "$(contains "$output" '^::error::The checker of the change base.*//broken:b has a candidate finding')"
+check "the comparison does not blame the healthy finding" \
+  "$(is "$(contains "$output" '^::error::.*//healthy:steady has an existing finding')" false)"
+[[ $FAIL == 0 ]] || printf '%s\n' "$output"
+
+echo "case: a missing holder in a partial base graph cannot establish an inherited finding"
+missing='{"file":"healthy/fixture_test.py","message":"healthy/fixture_test.py is in no Bazel test target: add it to a test target"}'
+wrapper='{"file":"","message":"//healthy:steady is tagged ci-inner, and no test that is not ci-inner holds it in its data, so nothing runs it"}'
+git -C "$root" reset -q --hard "$broken_base"
+touch "$root/healthy/fixture_test.py"
+printf '%s\n' "$missing" "$wrapper" > "$root/finding"
+git -C "$root" add -A
+git -C "$root" commit -qm "record a file whose base holder is unreadable"
+broken_base=$(git -C "$root" rev-parse HEAD)
+git -C "$root" restore --source "$repaired" -- broken/BUILD.bazel bazel/bazel_patterns.py
+git -C "$root" commit -q -am "repair the base without restoring the holder"
+inventory_against_broken_base
+check "a missing holder fails on the candidate even though both checkers found it" "$(is "$status" 1)"
+check "the check reports the specific file" \
+  "$(contains "$output" '^::error::The checker of the change base.*healthy/fixture_test.py is in no Bazel test target')"
+check "the check reports the inner test whose wrapper is missing" \
+  "$(contains "$output" '^::error::The checker of the change base.*//healthy:steady is tagged ci-inner, and no test')"
 [[ $FAIL == 0 ]] || printf '%s\n' "$output"
 
 summary "check-inventory.sh"

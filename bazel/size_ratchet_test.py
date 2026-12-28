@@ -482,20 +482,31 @@ class SizeRatchetTest(unittest.TestCase):
         repaired = [
             rule(deadline=180),
             rule(broken, deadline=300),
+        ]
+        unlisted_rules = [
             rule(broken_unlisted),
             rule(sharded, size="small", shards=2),
         ]
         rows = row() + row(broken, deadline=300)
 
         result = self.check(repaired, rows, base=base, summary="outside //broken")
-        self.assertEqual(len(result.warnings), 3, result.warnings)
+        self.assertEqual(len(result.warnings), 1, result.warnings)
         self.assertTrue(result.warnings[0].startswith("test size ratchet:"))
         self.assertIn(BASE, result.warnings[0])
         self.assertIn("//broken", result.warnings[0])
-        for finding in (f"{broken_unlisted}: unlisted test budget", f"{sharded}: unlisted shard_count 2"):
-            self.assertTrue(any(f"may be new: {finding}" in line for line in result.warnings), result.warnings)
-        self.assertIn(broken, result.base_graph.rules)
+        self.assertNotIn(broken, result.base_graph.rules)
+        self.assertEqual(result.base_graph.unloaded, {"//broken"})
+        allowances = RuleGraph(result.unloaded_allowance_rules)
+        self.assertEqual(allowances.tests(), [broken])
+        self.assertIn("deadline:300", allowances.values(broken, "tags"))
         self.check(repaired, rows, base=[base[1], '{"type": "UNLOADED", "package": "//pkg"}'])
+        self.check(
+            [*repaired, *unlisted_rules], rows, base=base,
+            errors=(
+                f"{broken_unlisted}: unlisted test budget",
+                f"{sharded}: unlisted shard_count 2",
+            ),
+        )
 
         for case, graph, entries, errors in (
             (
@@ -514,8 +525,14 @@ class SizeRatchetTest(unittest.TestCase):
                 ),
             ),
             (
+                "a listed target without a base shard count",
+                [repaired[0], rule(broken, deadline=300, shards=2)],
+                rows,
+                (f"{broken}: the base shard_count is unknown",),
+            ),
+            (
                 "a row the base's list lacks",
-                repaired[:3],
+                [*repaired, unlisted_rules[0]],
                 rows + row(broken_unlisted, deadline=None),
                 (f"{broken_unlisted}: exception added after the change base",),
             ),

@@ -371,15 +371,6 @@ class RuleGraph:
             os.replace(partial, saved)
         return cls(lines)
 
-    def filled(self, tested):
-        """This graph with the rules that the graph `tested` has in the packages unloaded here, so
-        that a comparison of the two finds no difference there."""
-        lines = [rule.line for rule in self.rules.values()]
-        lines += [rule.line for name, rule in tested.rules.items() if name.partition(":")[0] in self.unloaded]
-        graph = RuleGraph(lines)
-        graph.unloaded = self.unloaded
-        return graph
-
     def _attribute(self, name, attribute):
         """The attribute of the rule as the answer prints it, None where its class has none."""
         if attribute not in self.ATTRIBUTES:
@@ -490,12 +481,14 @@ def fail_to_load(package, startup_flags):
 
 @contextmanager
 def package_probe_flags(startup_flags, package_count):
-    """Share a server in the scratch base when callers would otherwise start Bazel per package."""
-    if package_count < 2 or "--batch" not in startup_flags:
+    """Own the query client and any server used for probes in the scratch base."""
+    if not package_count:
         yield startup_flags
         return
 
-    flags = tuple(flag for flag in startup_flags if flag != "--batch") + ("--nobatch", "--max_idle_secs=60")
+    flags = startup_flags
+    if package_count > 1 and "--batch" in flags:
+        flags = tuple(flag for flag in flags if flag != "--batch") + ("--nobatch", "--max_idle_secs=60")
 
     def interrupted(signum, _frame):
         raise SystemExit(128 + signum)
@@ -505,8 +498,9 @@ def package_probe_flags(startup_flags, package_count):
         yield flags
     finally:
         try:
-            subprocess.run([os.environ.get("BAZEL", "bazel"), *flags, "shutdown"],
-                           stdout=subprocess.DEVNULL, check=True, timeout=6)
+            if "--batch" not in flags:
+                subprocess.run([os.environ.get("BAZEL", "bazel"), *flags, "shutdown"],
+                               stdout=subprocess.DEVNULL, check=True, timeout=6)
         finally:
             signal.signal(signal.SIGTERM, handler)
 

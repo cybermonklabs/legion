@@ -114,6 +114,13 @@ harness_test(
     data = ["full-suite.sh"],
 )
 
+_BROKEN_BASE_TEST_FILES = [
+    "bazel_patterns.py",
+    "broken_base_test.py",
+    "ratchet_moves.py",
+    "size_ratchet.py",
+]
+
 # keep
 tool_harness_test(
     name = "broken_base_test",
@@ -121,14 +128,27 @@ tool_harness_test(
     src = "//bazel/sh:python-unittest.sh",
     args = [
         "bazel",
-        "broken_base_test",
+        "broken_base_test.BaseGraphTest",
+        "broken_base_test.TouchedPackagesTest",
     ],
-    data = [
-        "bazel_patterns.py",
-        "broken_base_test.py",
-        "ratchet_moves.py",
-        "size_ratchet.py",
+    data = _BROKEN_BASE_TEST_FILES,
+    tags = ["block-network"],
+    tools = [
+        "bazel",
+        "git",
     ],
+)
+
+# keep
+tool_harness_test(
+    name = "broken_base_server_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "bazel",
+        "broken_base_test.BaseGraphServerTest",
+    ],
+    data = _BROKEN_BASE_TEST_FILES,
     tags = ["block-network"],
     tools = [
         "bazel",
