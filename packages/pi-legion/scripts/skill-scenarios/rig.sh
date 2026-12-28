@@ -395,9 +395,9 @@
 #                                 server at Postgres's default of 100 is refused
 #   SKILL_SCENARIOS_NATS_URL      a NATS the batch uses in place of the container it would start,
 #                                 as a URL (nats://<host>:<port>). It must run JetStream, as the
-#                                 container does (`-js`), on a nats-server at or above the floor
-#                                 packages/envoy/natsversion holds: v2.11.12, v2.12.4, or v2.14.0
-#                                 and later (the container runs the image
+#                                 container does (`-js`), on a nats-server the listener takes
+#                                 (packages/envoy/natsversion): v2.12.5 or later in 2.12, or
+#                                 v2.14.0 and later (the container runs the image
 #                                 scripts/e2e/lib/nats-image.sh reads). It must be a scratch server
 #                                 of the batch's own: the listener, every tester-proof run's agent
 #                                 (as ENVOY_NATS_URL) and a forward run's Dispatch for a world with
@@ -471,8 +471,8 @@
 #                                 directory's label-texts/ (cmd_source_features) and each
 #                                 checkout's directory under it (load_label), so the original head
 #                                 read before the controls is not built again for `head`
-#   SKILL_SCENARIOS_PREBUILT_TEXTS  absolute directory of the current checkout's three e2e-tagged
-#                                 Go test executables, named workflow.test, daemon.test and api.test
+#   SKILL_SCENARIOS_PREBUILT_TEXTS  absolute directory of the current checkout's three Go test
+#                                 executables, named workflow.test, daemon.test and api.test
 #   SKILL_SCENARIOS_PREBUILT_KEY   label-texts.sh key of the tree the executables and plugin
 #                                 archives were built from
 #   SKILL_SCENARIOS_PREBUILT_LISTENER, SKILL_SCENARIOS_PREBUILT_FIXTUREBUCKETS,

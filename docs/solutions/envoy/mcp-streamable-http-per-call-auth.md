@@ -1,4 +1,4 @@
-> **Superseded.** Describes the GitHub-thread Dispatch replaced by the native workspace (docs/superpowers/specs/2026-09-09-dispatch-native-workspace-design.md).
+> **Superseded.** Describes the GitHub-thread Dispatch replaced by the native workspace.
 
 ---
 title: "Go MCP SDK handler context is the initialize request's — per-call auth must read req.Extra.Header, and a client that never re-initializes needs a stateless server"
@@ -127,5 +127,5 @@ and a `tools/call` carrying a session id the server has never seen is served rat
 
 - `docs/solutions/envoy/dispatch-thread-provenance.md` — why the calling plugin, not the
   server, owns session context; the same "server stays stateless" decision this fix completes.
-- `docs/superpowers/specs/2026-09-05-dispatch-conversations-design.md` §7 — the protocol
+- [the design of Dispatch conversations](https://github.com/cybermonklabs/legion/blob/f59dc1e24506816aba29b447e6a9e231f7a5f0c1/docs/superpowers/specs/2026-09-05-dispatch-conversations-design.md), section 7 — the protocol
   note that records the one-stateless-request-per-call contract so it is not reintroduced.

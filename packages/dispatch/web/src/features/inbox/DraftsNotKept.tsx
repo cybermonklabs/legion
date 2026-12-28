@@ -13,6 +13,8 @@ import {
 } from "./draft-store";
 
 const NOT_KEPT_WORDS: Record<NotKeptReason, string> = {
+  occupied:
+    "This draft could not be saved in this tab. It stays on this page until you reload or switch readers.",
   refused:
     "This browser refused to keep a draft you have not sent (its storage for this tab is full, or turned off), so the draft is lost if the page reloads. It stays while the page is open.",
   "store full": `This tab keeps at most ${STORE_KEPT_UNITS.toLocaleString("en-US")} characters of drafts of one kind for a reload and holds that many already, so a newer draft you have not sent is lost if the page reloads. It stays while the page is open; send or discard an older draft and it is kept.`,
