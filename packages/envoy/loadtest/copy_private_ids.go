@@ -1073,6 +1073,13 @@ func (x *copyPrivateIDs) renameRecord(rec *copyRecord) {
 	for i, e := range rec.Census.EventsByTypeHour {
 		rec.Census.EventsByTypeHour[i].Type = x.text(e.Type)
 	}
+	if byType := rec.Census.EventTypes.Clone.ByType; byType != nil {
+		renamed := make(map[string]int64, len(byType))
+		for typ, n := range byType {
+			renamed[x.text(typ)] += n
+		}
+		rec.Census.EventTypes.Clone.ByType = renamed
+	}
 	for i, w := range rec.WriteTargets.Targets {
 		rec.WriteTargets.Targets[i].Project, rec.WriteTargets.Targets[i].EventType = x.key(w.Project), x.text(w.EventType)
 	}
