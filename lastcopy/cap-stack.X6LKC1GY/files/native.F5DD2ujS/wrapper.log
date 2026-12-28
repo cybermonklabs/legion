@@ -1,0 +1,16 @@
+=== RUN   TestWaitThenParallelChild
+=== RUN   TestWaitThenParallelChild/holder
+=== PAUSE TestWaitThenParallelChild/holder
+=== NAME  TestWaitThenParallelChild
+=== CONT  TestWaitThenParallelChild/holder
+=== WAIT  TestWaitThenParallelChild/holder
+=== WAKE  TestWaitThenParallelChild/holder
+=== RUN   TestWaitThenParallelChild/holder/child
+=== PAUSE TestWaitThenParallelChild/holder/child
+=== NAME  TestWaitThenParallelChild/holder
+=== CONT  TestWaitThenParallelChild/holder/child
+--- PASS: TestWaitThenParallelChild/holder/child (0.20s)
+--- PASS: TestWaitThenParallelChild/holder (1.20s)
+--- PASS: TestWaitThenParallelChild (0.00s)
+=== NAME  
+PASS

@@ -1,0 +1,13 @@
+<testsuites>
+	<testsuite errors="0" failures="0" skipped="1" tests="1" time="0.000" name="fx/reexec.TestHelperBody" timestamp="2026-12-25T17:55:27.998Z">
+		<testcase classname="reexec" name="TestHelperBody" time="0.000">
+			<skipped message="Skipped" type="">=== RUN   TestHelperBody&#xA;--- PASS: TestHelperBody (0.00s)&#xA;=== RUN   TestHelperBody&#xA;    reexec.go:54: runs only as the helper&#xA;--- SKIP: TestHelperBody (0.00s)&#xA;</skipped>
+		</testcase>
+	</testsuite>
+	<testsuite errors="0" failures="0" skipped="0" tests="1" time="0.010" name="fx/reexec.TestHelperSharesTheRunsOutput" timestamp="2026-12-25T17:55:27.996Z">
+		<testcase classname="reexec" name="TestHelperSharesTheRunsOutput" time="0.010"></testcase>
+	</testsuite>
+	<testsuite errors="0" failures="0" skipped="0" tests="1" time="0.005" name="fx/reexec.TestRunsInTheReexecutedCopy" timestamp="2026-12-25T17:55:27.991Z">
+		<testcase classname="reexec" name="TestRunsInTheReexecutedCopy" time="0.000"></testcase>
+	</testsuite>
+</testsuites>

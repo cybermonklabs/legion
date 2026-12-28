@@ -1,0 +1,6 @@
+--- go/tools/bzltestutil/casecap.go
++++ go/tools/bzltestutil/casecap.go
+@@ -482,2 +482,3 @@
+ 	}
++	os.Unsetenv(caseFrameEnv)
+ 	f := flag.Lookup("test.v")

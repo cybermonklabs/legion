@@ -1,0 +1,44 @@
+=== RUN   TestBudgetWithQueuedChild
+=== PAUSE TestBudgetWithQueuedChild
+=== NAME  
+=== RUN   TestOutsideSlots
+=== PAUSE TestOutsideSlots
+=== NAME  
+=== CONT  TestBudgetWithQueuedChild
+=== RUN   TestBudgetWithQueuedChild/parent
+=== PAUSE TestBudgetWithQueuedChild/parent
+=== NAME  TestBudgetWithQueuedChild
+=== CONT  TestBudgetWithQueuedChild/parent
+=== WAIT  TestBudgetWithQueuedChild/parent
+=== CONT  TestOutsideSlots
+=== RUN   TestOutsideSlots/0
+=== PAUSE TestOutsideSlots/0
+=== NAME  TestOutsideSlots
+=== RUN   TestOutsideSlots/1
+=== PAUSE TestOutsideSlots/1
+=== NAME  TestOutsideSlots
+=== RUN   TestOutsideSlots/2
+=== PAUSE TestOutsideSlots/2
+=== NAME  TestOutsideSlots
+=== RUN   TestOutsideSlots/3
+=== PAUSE TestOutsideSlots/3
+=== NAME  TestOutsideSlots
+=== CONT  TestOutsideSlots/0
+=== WAKE  TestBudgetWithQueuedChild/parent
+=== RUN   TestBudgetWithQueuedChild/parent/child
+=== PAUSE TestBudgetWithQueuedChild/parent/child
+=== NAME  TestBudgetWithQueuedChild/parent
+=== CONT  TestOutsideSlots/3
+--- PASS: TestOutsideSlots/0 (2.00s)
+=== CONT  TestOutsideSlots/2
+--- PASS: TestOutsideSlots/3 (2.00s)
+=== CONT  TestOutsideSlots/1
+--- PASS: TestOutsideSlots/2 (2.00s)
+=== CONT  TestBudgetWithQueuedChild/parent/child
+    budget-queue-probe_test.go:30: external slot wait: 2.800769409s
+--- PASS: TestBudgetWithQueuedChild/parent/child (0.20s)
+--- PASS: TestBudgetWithQueuedChild/parent (1.20s)
+--- PASS: TestBudgetWithQueuedChild (0.00s)
+--- PASS: TestOutsideSlots/1 (2.00s)
+--- PASS: TestOutsideSlots (0.00s)
+PASS

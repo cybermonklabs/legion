@@ -1,0 +1,8 @@
+=== RUN   TestCaseClockParallelSubtests
+=== RUN   TestCaseClockParallelSubtests/outside_slot_contention
+    casecap_test.go:206: TestOne took 72 s (over 60 s cap: true); want 2.06 s (over cap: false)
+--- FAIL: TestCaseClockParallelSubtests (0.00s)
+    --- FAIL: TestCaseClockParallelSubtests/outside_slot_contention (0.00s)
+FAIL
+FAIL	github.com/bazelbuild/rules_go/go/tools/bzltestutil	0.012s
+FAIL

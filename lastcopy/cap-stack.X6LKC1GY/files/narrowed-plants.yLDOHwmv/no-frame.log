@@ -1,0 +1,63 @@
+=== RUN   TestCaseClockLessSlotWaits
+=== RUN   TestCaseClockLessSlotWaits/no_wait
+=== RUN   TestCaseClockLessSlotWaits/own_wait
+    casecap_test.go:393: got <nil> and records "{\"case\":\"TestOne\",\"status\":\"pass\",\"seconds\":103}\n{\"complete\":true}\n", want "{\"case\":\"TestOne\",\"status\":\"pass\",\"seconds\":103,\"wait\":100}\n{\"complete\":true}\n"
+=== RUN   TestCaseClockLessSlotWaits/work_after_a_wait
+    casecap_test.go:393: got <nil> and records "{\"case\":\"TestOne\",\"status\":\"pass\",\"seconds\":111}\n{\"complete\":true}\n", want "{\"case\":\"TestOne\",\"status\":\"pass\",\"seconds\":111,\"wait\":50}\n{\"complete\":true}\n"
+=== RUN   TestCaseClockLessSlotWaits/wait_after_the_parallel_pause
+    casecap_test.go:393: got <nil> and records "{\"case\":\"TestOne\",\"status\":\"pass\",\"seconds\":1.02}\n{\"complete\":true}\n", want "{\"case\":\"TestOne\",\"status\":\"pass\",\"seconds\":1.02,\"wait\":1}\n{\"complete\":true}\n"
+=== RUN   TestCaseClockLessSlotWaits/two_waits_of_one_test
+    casecap_test.go:393: got <nil> and records "{\"case\":\"TestOne\",\"status\":\"pass\",\"seconds\":2}\n{\"complete\":true}\n", want "{\"case\":\"TestOne\",\"status\":\"pass\",\"seconds\":2,\"wait\":2}\n{\"complete\":true}\n"
+=== RUN   TestCaseClockLessSlotWaits/sequential_subtest
+=== RUN   TestCaseClockLessSlotWaits/subtest_run_from_a_goroutine_beside_the_parent's_work
+=== RUN   TestCaseClockLessSlotWaits/sibling_named_a/b
+=== RUN   TestCaseClockLessSlotWaits/nested_parallel_subtest
+    casecap_test.go:393: got <nil> and records "{\"case\":\"TestOne\",\"status\":\"pass\",\"seconds\":3}\n{\"complete\":true}\n", want "{\"case\":\"TestOne\",\"status\":\"pass\",\"seconds\":3,\"wait\":2}\n{\"complete\":true}\n"
+=== RUN   TestCaseClockLessSlotWaits/parallel_subtest_waits,_then_runs_a_parallel_child
+    casecap_test.go:393: got <nil> and records "{\"case\":\"TestOne\",\"status\":\"pass\",\"seconds\":101}\n{\"complete\":true}\n", want "{\"case\":\"TestOne\",\"status\":\"pass\",\"seconds\":101,\"wait\":100}\n{\"complete\":true}\n"
+=== RUN   TestCaseClockLessSlotWaits/sibling_works
+    casecap_test.go:393: got <nil> and records "{\"case\":\"TestOne\",\"status\":\"pass\",\"seconds\":1.5}\n{\"complete\":true}\n", want "{\"case\":\"TestOne\",\"status\":\"pass\",\"seconds\":1.5,\"wait\":0.5}\n{\"complete\":true}\n"
+=== RUN   TestCaseClockLessSlotWaits/paused_sibling
+    casecap_test.go:393: got <nil> and records "{\"case\":\"TestOne\",\"status\":\"pass\",\"seconds\":1.2}\n{\"complete\":true}\n", want "{\"case\":\"TestOne\",\"status\":\"pass\",\"seconds\":1.2,\"wait\":1}\n{\"complete\":true}\n"
+=== RUN   TestCaseClockLessSlotWaits/another_case's_wait
+    casecap_test.go:393: got <nil> and records "{\"case\":\"TestOne\",\"status\":\"pass\",\"seconds\":61}\n{\"case\":\"TestTwo\",\"status\":\"pass\",\"seconds\":62}\n{\"complete\":true}\n", want "{\"case\":\"TestOne\",\"status\":\"pass\",\"seconds\":61}\n{\"case\":\"TestTwo\",\"status\":\"pass\",\"seconds\":62,\"wait\":62}\n{\"complete\":true}\n"
+=== RUN   TestCaseClockLessSlotWaits/unframed_lookalike
+=== RUN   TestCaseClockLessSlotWaits/wait_of_an_ended_case
+    casecap_test.go:388: got <nil>, want "unexpected framed === WAIT  TestOne"
+=== RUN   TestCaseClockLessSlotWaits/wait_of_a_paused_case
+    casecap_test.go:388: got <nil>, want "unexpected framed === WAIT  TestOne"
+=== RUN   TestCaseClockLessSlotWaits/wait_of_a_subtest_not_running
+    casecap_test.go:388: got <nil>, want "unexpected framed === WAIT  TestOne/a"
+=== RUN   TestCaseClockLessSlotWaits/wake_without_a_wait
+    casecap_test.go:388: got <nil>, want "unexpected framed === WAKE  TestOne"
+=== RUN   TestCaseClockLessSlotWaits/case_ends_while_it_waits
+    casecap_test.go:388: got <nil>, want "framed pass for TestOne while TestOne waits for a slot"
+=== RUN   TestCaseClockLessSlotWaits/case_ends_while_a_subtest_waits
+    casecap_test.go:388: got unexpected framed pass for TestOne, want "framed pass for TestOne while TestOne/a waits for a slot"
+=== RUN   TestCaseClockLessSlotWaits/subtest_ends_while_it_waits
+    casecap_test.go:388: got <nil>, want "framed pass for TestOne/a while it waits for a slot"
+--- FAIL: TestCaseClockLessSlotWaits (0.00s)
+    --- PASS: TestCaseClockLessSlotWaits/no_wait (0.00s)
+    --- FAIL: TestCaseClockLessSlotWaits/own_wait (0.00s)
+    --- FAIL: TestCaseClockLessSlotWaits/work_after_a_wait (0.00s)
+    --- FAIL: TestCaseClockLessSlotWaits/wait_after_the_parallel_pause (0.00s)
+    --- FAIL: TestCaseClockLessSlotWaits/two_waits_of_one_test (0.00s)
+    --- PASS: TestCaseClockLessSlotWaits/sequential_subtest (0.00s)
+    --- PASS: TestCaseClockLessSlotWaits/subtest_run_from_a_goroutine_beside_the_parent's_work (0.00s)
+    --- PASS: TestCaseClockLessSlotWaits/sibling_named_a/b (0.00s)
+    --- FAIL: TestCaseClockLessSlotWaits/nested_parallel_subtest (0.00s)
+    --- FAIL: TestCaseClockLessSlotWaits/parallel_subtest_waits,_then_runs_a_parallel_child (0.00s)
+    --- FAIL: TestCaseClockLessSlotWaits/sibling_works (0.00s)
+    --- FAIL: TestCaseClockLessSlotWaits/paused_sibling (0.00s)
+    --- FAIL: TestCaseClockLessSlotWaits/another_case's_wait (0.00s)
+    --- PASS: TestCaseClockLessSlotWaits/unframed_lookalike (0.00s)
+    --- FAIL: TestCaseClockLessSlotWaits/wait_of_an_ended_case (0.00s)
+    --- FAIL: TestCaseClockLessSlotWaits/wait_of_a_paused_case (0.00s)
+    --- FAIL: TestCaseClockLessSlotWaits/wait_of_a_subtest_not_running (0.00s)
+    --- FAIL: TestCaseClockLessSlotWaits/wake_without_a_wait (0.00s)
+    --- FAIL: TestCaseClockLessSlotWaits/case_ends_while_it_waits (0.00s)
+    --- FAIL: TestCaseClockLessSlotWaits/case_ends_while_a_subtest_waits (0.00s)
+    --- FAIL: TestCaseClockLessSlotWaits/subtest_ends_while_it_waits (0.00s)
+FAIL
+FAIL	github.com/bazelbuild/rules_go/go/tools/bzltestutil	0.011s
+FAIL

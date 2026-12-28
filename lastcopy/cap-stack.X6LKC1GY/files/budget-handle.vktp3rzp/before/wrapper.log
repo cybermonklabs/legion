@@ -1,0 +1,17 @@
+=== RUN   TestParentHandleWait
+=== RUN   TestParentHandleWait/parent
+=== PAUSE TestParentHandleWait/parent
+=== NAME  TestParentHandleWait
+=== CONT  TestParentHandleWait/parent
+=== RUN   TestParentHandleWait/parent/child
+=== PAUSE TestParentHandleWait/parent/child
+=== NAME  TestParentHandleWait/parent
+=== CONT  TestParentHandleWait/parent/child
+=== WAIT  TestParentHandleWait/parent
+=== WAKE  TestParentHandleWait/parent
+--- PASS: TestParentHandleWait/parent/child (0.60s)
+--- PASS: TestParentHandleWait/parent (0.80s)
+--- PASS: TestParentHandleWait (0.00s)
+=== NAME  
+PASS
+//fixture:budget_queue: ["TestParentHandleWait"] took 1.404673043 s; cap 1 s (/work/.tmp/cap-stack.X6LKC1GY/budget-handle.vktp3rzp/runfiles/caps.tsv)

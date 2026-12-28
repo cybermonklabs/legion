@@ -1,0 +1,5 @@
+fix(test): credit only known Dispatch wait intervals
+
+A slash in a subtest name does not uniquely identify the parent. Infer a parent only when one live prefix could have called Run. Remember that its test function returned only when a parallel child with a known parent resumes.
+
+Keep Go's bound for unlocated subtest work when the converter cannot prove a process wait was included in the duration. A helper can wait while its owner's children run, and CONT precedes the restart of Go's timer. The regression streams cover both boundaries, overlapping sibling names in either order, and ordinary distinct siblings.

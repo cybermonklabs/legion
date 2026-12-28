@@ -1,0 +1,8 @@
+=== RUN   TestCaseClockParallelSubtests
+=== RUN   TestCaseClockParallelSubtests/own_work_overlaps
+    casecap_test.go:206: TestOne took 0.06 s (over 60 s cap: false); want 70 s (over cap: true)
+--- FAIL: TestCaseClockParallelSubtests (0.00s)
+    --- FAIL: TestCaseClockParallelSubtests/own_work_overlaps (0.00s)
+FAIL
+FAIL	github.com/bazelbuild/rules_go/go/tools/bzltestutil	0.009s
+FAIL

@@ -1,0 +1,143 @@
+diff --git a/go/tools/bzltestutil/casecap.go b/go/tools/bzltestutil/casecap.go
+index 1ac0352..29b2d22 100644
+--- a/go/tools/bzltestutil/casecap.go
++++ b/go/tools/bzltestutil/casecap.go
+@@ -27,7 +27,9 @@ type caseSpan struct {
+ 
+ type caseTest struct {
+ 	since              time.Time
++	slotSince          time.Time
+ 	beforePause        time.Duration
++	slotWait           time.Duration
+ 	paused             bool
+ 	parallelDescendant bool
+ }
+@@ -152,7 +154,7 @@ func (clock *caseClock) resumeDescendant(top, name string) {
+ func (clock *caseClock) addDescendant(test caseTest, now time.Time, seconds float64) {
+ 	span := caseSpan{test.since, now}
+ 	if test.parallelDescendant && seconds >= 0 {
+-		bound := max(0, seconds+reportResolution-test.beforePause.Seconds()) + frameLatencyAllowance
++		bound := max(0, seconds+reportResolution-test.beforePause.Seconds()-test.slotWait.Seconds()) + frameLatencyAllowance
+ 		if bound < now.Sub(test.since).Seconds() {
+ 			limit := time.Duration(math.Round(bound * float64(time.Second)))
+ 			clock.budgets = append(clock.budgets, caseBudget{span, limit})
+@@ -314,6 +316,7 @@ func (c *caseCap) observe(action, name string, seconds float64) {
+ 		test.paused = true
+ 		if subtest {
+ 			test.beforePause = now.Sub(test.since)
++			test.slotWait = 0
+ 			clock.addSpan(span)
+ 		} else {
+ 			clock.beforePause = span
+@@ -375,13 +378,24 @@ func (c *caseCap) slot(line []byte) bool {
+ 		c.fault("unexpected framed %s", strings.TrimSpace(string(line)))
+ 		return true
+ 	}
++	now := c.now()
++	if (begin && open == 0) || (!begin && open == 1) {
++		if sub, ok := clock.subtests[test]; ok {
++			if begin {
++				sub.slotSince = now
++			} else {
++				sub.slotWait += now.Sub(sub.slotSince)
++			}
++			clock.subtests[test] = sub
++		}
++	}
+ 	if begin {
+ 		open++
+ 	} else {
+ 		open--
+ 	}
+ 	clock.running[test] = open
+-	clock.updateWait(c.now())
++	clock.updateWait(now)
+ 	return true
+ }
+ 
+diff --git a/go/tools/bzltestutil/casecap_test.go b/go/tools/bzltestutil/casecap_test.go
+index abfcfa7..c2d8912 100644
+--- a/go/tools/bzltestutil/casecap_test.go
++++ b/go/tools/bzltestutil/casecap_test.go
+@@ -395,3 +395,81 @@ func TestCaseClockLessSlotWaits(t *testing.T) {
+ 		})
+ 	}
+ }
++
++func TestCaseClockSubtestBudgetExcludesProcessWait(t *testing.T) {
++	type frame struct {
++		ms   int
++		line string
++	}
++	for _, tc := range []struct {
++		name       string
++		wait, work float64
++		frames     []frame
++	}{
++		{"long child queue", 100, 1, []frame{
++			{0, "=== RUN   TestOne"}, {0, "=== RUN   TestOne/a"}, {0, "=== PAUSE TestOne/a"}, {0, "=== CONT  TestOne/a"},
++			{0, "=== WAIT  TestOne/a"}, {100000, "=== WAKE  TestOne/a"}, {100000, "=== RUN   TestOne/a/b"}, {100000, "=== PAUSE TestOne/a/b"},
++			{170000, "=== CONT  TestOne/a/b"}, {171000, "--- PASS: TestOne/a/b (1.00s)"}, {171000, "--- PASS: TestOne/a (100.00s)"},
++			{171000, "--- PASS: TestOne (0.00s)"},
++		}},
++		{"shorter child queue after nested process waits", 100, 1, []frame{
++			{0, "=== RUN   TestOne"}, {0, "=== RUN   TestOne/a"}, {0, "=== PAUSE TestOne/a"}, {0, "=== CONT  TestOne/a"},
++			{0, "=== WAIT  TestOne/a"}, {10000, "=== WAIT  TestOne/a"}, {40000, "=== WAKE  TestOne/a"}, {100000, "=== WAKE  TestOne/a"},
++			{100000, "=== RUN   TestOne/a/b"}, {100000, "=== PAUSE TestOne/a/b"}, {130000, "=== CONT  TestOne/a/b"},
++			{131000, "--- PASS: TestOne/a/b (1.00s)"}, {131000, "--- PASS: TestOne/a (100.00s)"}, {131000, "--- PASS: TestOne (0.00s)"},
++		}},
++		{"cleanup after a child queue", 100, 51, []frame{
++			{0, "=== RUN   TestOne"}, {0, "=== RUN   TestOne/a"}, {0, "=== PAUSE TestOne/a"}, {0, "=== CONT  TestOne/a"},
++			{0, "=== WAIT  TestOne/a"}, {100000, "=== WAKE  TestOne/a"}, {100000, "=== RUN   TestOne/a/b"}, {100000, "=== PAUSE TestOne/a/b"},
++			{130000, "=== CONT  TestOne/a/b"}, {131000, "--- PASS: TestOne/a/b (1.00s)"}, {181000, "--- PASS: TestOne/a (150.00s)"},
++			{181000, "--- PASS: TestOne (0.00s)"},
++		}},
++		{"overlapping waits and child queues", 100, 1, []frame{
++			{0, "=== RUN   TestOne"}, {0, "=== RUN   TestOne/a"}, {0, "=== PAUSE TestOne/a"}, {0, "=== RUN   TestOne/b"}, {0, "=== PAUSE TestOne/b"},
++			{0, "=== CONT  TestOne/a"}, {0, "=== CONT  TestOne/b"}, {0, "=== WAIT  TestOne/a"}, {0, "=== WAIT  TestOne/b"},
++			{100000, "=== WAKE  TestOne/a"}, {100000, "=== WAKE  TestOne/b"}, {100000, "=== RUN   TestOne/a/x"}, {100000, "=== PAUSE TestOne/a/x"},
++			{100000, "=== RUN   TestOne/b/x"}, {100000, "=== PAUSE TestOne/b/x"}, {170000, "=== CONT  TestOne/a/x"}, {170000, "=== CONT  TestOne/b/x"},
++			{171000, "--- PASS: TestOne/a/x (1.00s)"}, {171000, "--- PASS: TestOne/b/x (1.00s)"},
++			{171000, "--- PASS: TestOne/a (100.00s)"}, {171000, "--- PASS: TestOne/b (100.00s)"}, {171000, "--- PASS: TestOne (0.00s)"},
++		}},
++		{"a wait before PAUSE does not reduce work after CONT", 0, 76, []frame{
++			{0, "=== RUN   TestOne"}, {0, "=== RUN   TestOne/a"}, {0, "=== WAIT  TestOne/a"}, {25000, "=== WAKE  TestOne/a"},
++			{25000, "=== PAUSE TestOne/a"}, {25000, "=== CONT  TestOne/a"}, {75000, "=== RUN   TestOne/a/b"}, {75000, "=== PAUSE TestOne/a/b"},
++			{145000, "=== CONT  TestOne/a/b"}, {146000, "--- PASS: TestOne/a/b (1.00s)"}, {146000, "--- PASS: TestOne/a (75.00s)"},
++			{146000, "--- PASS: TestOne (25.00s)"},
++		}},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			var output bytes.Buffer
++			c := NewConverter(io.Discard, "test", Timestamp)
++			c.caseCap = newCaseCap(&output, false)
++			start := time.Unix(0, 0)
++			now := start
++			c.caseCap.now = func() time.Time { return now }
++			for _, frame := range tc.frames {
++				now = start.Add(time.Duration(frame.ms) * time.Millisecond)
++				io.WriteString(c, "\x16"+frame.line+"\n")
++			}
++			io.WriteString(c, "\x16PASS\n")
++			c.Close()
++			if err := c.caseCap.finish(true); err != nil {
++				t.Fatal(err)
++			}
++			dec := json.NewDecoder(&output)
++			var row struct {
++				Case, Status  string
++				Seconds, Wait float64
++			}
++			if err := dec.Decode(&row); err != nil || row.Case != "TestOne" || row.Status != "pass" {
++				t.Fatalf("case record = %+v, %v", row, err)
++			}
++			var done struct{ Complete bool }
++			if err := dec.Decode(&done); err != nil || !done.Complete || dec.More() {
++				t.Fatalf("completion record = %+v, %v", done, err)
++			}
++			if own := row.Seconds - row.Wait; row.Wait != tc.wait || own < tc.work || own > tc.work+0.25 {
++				t.Fatalf("charged %g s after %g s wait; want %g to %g s charged and %g s wait", own, row.Wait, tc.work, tc.work+0.25, tc.wait)
++			}
++		})
++	}
++}

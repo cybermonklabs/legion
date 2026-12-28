@@ -1,0 +1,17 @@
+=== RUN   TestWaitThenParallelChild
+=== RUN   TestWaitThenParallelChild/holder
+=== PAUSE TestWaitThenParallelChild/holder
+=== NAME  TestWaitThenParallelChild
+=== CONT  TestWaitThenParallelChild/holder
+=== WAIT  TestWaitThenParallelChild/holder
+=== WAKE  TestWaitThenParallelChild/holder
+=== RUN   TestWaitThenParallelChild/holder/child
+=== PAUSE TestWaitThenParallelChild/holder/child
+=== NAME  TestWaitThenParallelChild/holder
+=== CONT  TestWaitThenParallelChild/holder/child
+--- PASS: TestWaitThenParallelChild/holder/child (0.20s)
+--- PASS: TestWaitThenParallelChild/holder (1.20s)
+--- PASS: TestWaitThenParallelChild (0.00s)
+=== NAME  
+PASS
+//fx:probe: ["TestWaitThenParallelChild"] took 1.4037811869999999 s, 0.058457507 s of it waiting for a slot other tests share, 1.34532368 s of its own; cap 1 s (/work/.tmp/cap-stack.X6LKC1GY/native.eSKRbPza/runfiles/caps.tsv)

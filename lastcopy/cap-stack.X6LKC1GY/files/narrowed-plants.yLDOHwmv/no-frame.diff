@@ -1,0 +1,8 @@
+--- go/tools/bzltestutil/test2json.go
++++ go/tools/bzltestutil/test2json.go
+@@ -220,5 +220,2 @@
+ 	}
+-	if framed && c.caseCap.slot(trim) {
+-		return
+-	}
+ 

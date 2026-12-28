@@ -1,0 +1,22 @@
+--- go/tools/bzltestutil/casecap.go
++++ go/tools/bzltestutil/casecap.go
+@@ -82,17 +82,4 @@
+ 	for test, open := range clock.running {
+-		if open == 0 {
+-			continue
+-		}
+-		for child := test; ; {
+-			parent, ok := clock.parent[child]
+-			if !ok {
+-				break
+-			}
+-			if parent == name {
+-				if clock.released[child] {
+-					return true
+-				}
+-				break
+-			}
+-			child = parent
++		if open > 0 && strings.HasPrefix(test, name+"/") {
++			return true
+ 		}

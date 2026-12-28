@@ -1,0 +1,5 @@
+fix(test): keep process waits out of subtest work estimates
+
+Go includes time spent waiting for a Dispatch process slot in its reported subtest duration. The case clock already records that wait separately. Subtract each subtest's eligible wait from its unlocated work estimate so the same time cannot be charged again as a later wait for a Go test slot.
+
+Keep inherited wait accounting across nested acquisitions, and reset the per-subtest wait total when the test pauses. The fixed-clock cases cover a later slot queue, overlapping waits, real cleanup work, and work after a pause.

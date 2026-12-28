@@ -1,0 +1,3 @@
+Merge the resolved parallel clock into the Dispatch slot clock
+
+Regenerate the rules_go patch with the re-executed TestMain framing and both clocks. Include Dispatch wait intervals in the observed time before subtracting them, so a wait in a parallel subtest that runs a parallel child does not count as work. The fixed-clock regression exercises a 100-second wait followed by a one-second child.

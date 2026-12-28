@@ -1,0 +1,8 @@
+=== RUN   TestCaseClockLessSlotWaits
+=== RUN   TestCaseClockLessSlotWaits/own_wait
+    casecap_test.go:393: got <nil> and records "{\"case\":\"TestOne\",\"status\":\"pass\",\"seconds\":103}\n{\"complete\":true}\n", want "{\"case\":\"TestOne\",\"status\":\"pass\",\"seconds\":103,\"wait\":100}\n{\"complete\":true}\n"
+--- FAIL: TestCaseClockLessSlotWaits (0.00s)
+    --- FAIL: TestCaseClockLessSlotWaits/own_wait (0.00s)
+FAIL
+FAIL	github.com/bazelbuild/rules_go/go/tools/bzltestutil	0.117s
+FAIL

@@ -1,0 +1,6 @@
+--- go/tools/bzltestutil/casecap.go
++++ go/tools/bzltestutil/casecap.go
+@@ -229,3 +229,2 @@
+ 			clock.lastSubEnd = now
+-			clock.addDescendant(test, now, seconds)
+ 			delete(clock.subtests, name)

@@ -1,0 +1,4 @@
+//bazel/go/testdata/wrapped:case_cap_clock_test: ["TestCaseCapLiveClock"] took 1.1981068 s; cap 1 s (/work/.tmp/cap-stack.X6LKC1GY/native.iLTNX5be/testtmp/go-clock.C9EWHKVH/cap-1.tsv)
+//bazel/go/testdata/wrapped:case_cap_clock_test: ["TestCaseCapWorkBesideASlotWait"] took 1.198139427 s; cap 1 s (/work/.tmp/cap-stack.X6LKC1GY/native.iLTNX5be/testtmp/go-clock.C9EWHKVH/cap-1.tsv)
+//bazel/go/testdata/wrapped:case_cap_clock_test: ["TestCaseCapWorkAfterASlotWait"] took 1.6992274809999999 s, 0.496617286 s of it waiting for a slot other tests share, 1.2026101949999999 s of its own; cap 1 s (/work/.tmp/cap-stack.X6LKC1GY/native.iLTNX5be/testtmp/go-clock.C9EWHKVH/cap-1.tsv)
+the cases passed under the 2 s cap, and the slot wait under the 1 s cap

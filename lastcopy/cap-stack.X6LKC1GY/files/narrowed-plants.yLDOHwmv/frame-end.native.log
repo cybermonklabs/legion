@@ -1,0 +1,11 @@
+run inputs: legion=85be758d2e4e70a21959f679d960d6629a376a79 converter=/work/.tmp/cap-stack.X6LKC1GY/budget-safe artifact=/work/.tmp/cap-stack.X6LKC1GY/native.i6wn3Zrk scenario=reexec
+go: creating new go.mod: module github.com/sjawhar/envoy
+go: to add module requirements and sums:
+	go mod tidy
+go: creating new go.mod: module fx
+go: to add module requirements and sums:
+	go mod tidy
+wrapper expected exit 2, got 2
+2026/12/25 17:55:27 case cap: unfinished Go cases: TestHelperSharesTheRunsOutput
+{"case":"TestRunsInTheReexecutedCopy","status":"pass","seconds":0.00039309}
+{"case":"TestHelperBody","status":"pass","seconds":0.00013133}

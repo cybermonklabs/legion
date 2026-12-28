@@ -1,0 +1,7 @@
+--- go/tools/bzltestutil/casecap.go
++++ go/tools/bzltestutil/casecap.go
+@@ -59,4 +59,2 @@
+ 		clock.waitStart = now
+-	} else if !blocked && clock.blocked && clock.waitStart.Before(now) {
+-		clock.waits = append(clock.waits, caseSpan{clock.waitStart, now})
+ 	}

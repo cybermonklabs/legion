@@ -1,0 +1,6 @@
+--- go/tools/bzltestutil/casecap.go
++++ go/tools/bzltestutil/casecap.go
+@@ -490,3 +490,2 @@
+ func EndCaseFraming() {
+-	os.Unsetenv(caseFrameEnv)
+ }

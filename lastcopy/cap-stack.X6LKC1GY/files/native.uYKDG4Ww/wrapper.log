@@ -1,0 +1,17 @@
+=== RUN   TestRunsInTheReexecutedCopy
+--- PASS: TestRunsInTheReexecutedCopy (0.00s)
+=== NAME  
+=== RUN   TestHelperSharesTheRunsOutput
+=== RUN   TestHelperBody
+--- PASS: TestHelperBody (0.00s)
+=== NAME  
+PASS
+--- PASS: TestHelperSharesTheRunsOutput (0.02s)
+=== NAME  
+=== RUN   TestHelperBody
+    reexec.go:54: runs only as the helper
+--- SKIP: TestHelperBody (0.00s)
+=== NAME  
+PASS
+2026/12/25 14:17:39 case cap: unfinished Go cases: TestHelperSharesTheRunsOutput
+//bazel/go:case_cap_reexec_test: case cap instrumentation: /work/.tmp/cap-stack.X6LKC1GY/native.uYKDG4Ww/records/casecap/go-451263.jsonl: missing completion footer

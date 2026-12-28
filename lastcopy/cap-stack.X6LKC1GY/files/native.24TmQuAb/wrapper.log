@@ -1,0 +1,8 @@
+=== RUN   TestOwnWorkAfterAWait
+=== PAUSE TestOwnWorkAfterAWait
+=== NAME  
+=== CONT  TestOwnWorkAfterAWait
+=== WAIT  TestOwnWorkAfterAWait
+=== WAKE  TestOwnWorkAfterAWait
+--- PASS: TestOwnWorkAfterAWait (65.01s)
+PASS

@@ -1,0 +1,9 @@
+{"case":"TestCaseCapLiveClock","status":"pass","seconds":0.000355402}
+{"case":"TestCaseCapSlotWait","status":"pass","seconds":0.000003653}
+{"case":"TestCaseCapWorkAfterASlotWait","status":"pass","seconds":0.000016439}
+{"case":"TestCaseCapWorkBesideASlotWait","status":"pass","seconds":0.000539651}
+{"case":"TestCaseCapSlotWait","status":"pass","seconds":1.200979028}
+{"case":"TestCaseCapWorkBesideASlotWait","status":"pass","seconds":1.20098541}
+{"case":"TestCaseCapLiveClock","status":"pass","seconds":1.201173631}
+{"case":"TestCaseCapWorkAfterASlotWait","status":"pass","seconds":1.700406995}
+{"complete":true}

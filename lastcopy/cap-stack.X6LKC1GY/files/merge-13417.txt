@@ -1,0 +1,3 @@
+Merge main into the parallel subtest case clock
+
+Regenerate the rules_go patch from its pinned sources with the re-executed TestMain framing from main and the parallel-subtest clock from this branch. The source of the clock is unchanged.

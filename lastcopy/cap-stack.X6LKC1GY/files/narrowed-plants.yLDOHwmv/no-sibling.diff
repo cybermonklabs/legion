@@ -1,0 +1,11 @@
+--- go/tools/bzltestutil/casecap.go
++++ go/tools/bzltestutil/casecap.go
+@@ -70,7 +70,5 @@
+ 	waiting := false
+-	for name, open := range clock.running {
++	for _, open := range clock.running {
+ 		if open > 0 {
+ 			waiting = true
+-		} else if !clock.idleAbove(name) {
+-			return false
+ 		}

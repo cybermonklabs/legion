@@ -1,0 +1,7 @@
+--- go/tools/bzltestutil/casecap.go
++++ go/tools/bzltestutil/casecap.go
+@@ -120,3 +120,3 @@
+ 	beforePause := clock.beforePause.end.Sub(clock.beforePause.start)
+-	if clock.subtests == nil && len(clock.waits) == 0 {
++	if len(clock.waits) == 0 {
+ 		return beforePause + now.Sub(start), 0

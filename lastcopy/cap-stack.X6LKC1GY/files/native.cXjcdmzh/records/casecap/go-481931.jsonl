@@ -1,0 +1,6 @@
+{"case":"TestCaseCapSkip","status":"skip","seconds":0.000022508}
+{"case":"TestCaseCapText","status":"pass","seconds":0.000056467}
+{"case":"TestCaseCapParallel","status":"pass","seconds":0.00059842}
+{"case":"FuzzCaseCapSeed","status":"pass","seconds":0.000019839}
+{"case":"Example","status":"pass","seconds":0.000458218}
+{"complete":true}
