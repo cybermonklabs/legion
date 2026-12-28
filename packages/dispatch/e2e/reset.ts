@@ -213,6 +213,7 @@ const tablesIfPresent = [
   "refs_one_source_seed_owed",
   // No foreign key reaches the merge-bot's repository-keyed state from the roots above.
   // It is optional here too, since an older server schema has none of these tables.
+  "merge_bot_first_readiness",
   "merge_bot_groups",
   "merge_bot_judgements",
   "merge_bot_outcome_claims",
