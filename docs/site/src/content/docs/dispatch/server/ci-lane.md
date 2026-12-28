@@ -205,7 +205,8 @@ When the copies are to carry every delivery again:
 ## Before the first serve
 
 A CI copy expires 12 hours after the hub stores it (`ENVOY_CI_COPIES`, `MaxAge`), whether or not Dispatch has read it, and `ci-lane serve` stops the legacy polling loops.
-So before the first serve in a deployment, and before any release that deletes those loops, both of these proofs pass, each recorded with its run where the deployment tracks the switch:
+So before the first serve in a deployment, and before any release that deletes those loops, both of these proofs pass, each recorded with its run where the deployment tracks the switch.
+The checks below on an applied copy, a repair and a whole head do not count a `merge_group` delivery, or a pull request's `enqueued` or `dequeued`: Dispatch refuses the copy (reason `subject`), and the repair never reads it.
 
 1. Peak load fits the CI streams as they are deployed.
    On a hub built as production's is, with the same stream limits and duplicate windows, prefill 12 hours of CI copies at the busiest hour's mix of kinds, `workflow_job` included, and 72 hours of the other streams' traffic.
@@ -276,6 +277,8 @@ So before the first serve in a deployment, and before any release that deletes t
    Where the gap's receipt coverage cannot be proved, each commit status stored before it keeps reading `status_before_lane_gap` until `ci-backfill --statuses-only` covers it, so its head reads whole again only then, and an unanswered receipt keeps its window incomplete.
    For a gap with proved receipt coverage, check that the release under proof lifts the hold by its own receipt rules.
    The backfill's reads count under `ci_backfill`, not `ci_repair`; take both counts before it runs.
+
+`ci-backfill --statuses-only` reads only open pull requests' heads: a merge group's head that `status_before_lane_gap` holds stays held until each of those statuses is delivered again, or for 30 days.
 
 Proof 2's run includes four controls, each a run that first checks its fault was set up, then must fail its named check, whatever other checks fail with it, and not on a setup error:
 a second read of a missed object must fail read once;
