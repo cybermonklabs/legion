@@ -3,8 +3,9 @@ import { appendFileSync, existsSync, readdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path";
 import { until } from "@legion/test-fixtures/wait";
 import { z } from "zod";
-import { createHandler, defineRoute, type Route, routeRunner } from "./http";
+import { createHandler, defineRoute, defineV2Route, type Route, routeRunner } from "./http";
 import { openReadModel } from "./model";
+import { ProblemError } from "./problem";
 import { type ReadLane, serveReads, startReadPool } from "./read-pool";
 
 /**
@@ -75,6 +76,34 @@ export function fixtureRoutes({ directory, database }: FixtureConfig): Route[] {
         if (signal.aborted) writeFileSync(join(directory, `cancelled-${id}`), "");
         appendFileSync(file, `,${Date.now()}`);
         return { pid: process.pid };
+      },
+    }),
+    defineRoute({
+      // A store read under a template, and a literal path of the model lane that the template also
+      // matches, so a test can tell which lane each path finds.
+      path: "/api/fixture/stored/{id}",
+      readsStore: true,
+      usesSelection: false,
+      schema: z.strictObject({ pid: z.int(), id: z.string() }),
+      handle: ({ params }) => ({ pid: process.pid, id: params.id ?? "" }),
+    }),
+    defineRoute({
+      path: "/api/fixture/stored/latest",
+      usesSelection: false,
+      schema: z.strictObject({ pid: z.int(), id: z.string() }),
+      handle: () => ({ pid: process.pid, id: "latest" }),
+    }),
+    defineV2Route({
+      // A v2 store read, so a test can see its answers and refusals cross from the worker.
+      path: "/api/v2/fixture/stored/{id}",
+      readsStore: true,
+      query: {},
+      problems: ["NOT_FOUND"],
+      schema: z.strictObject({ pid: z.int(), id: z.string() }),
+      handle({ params }) {
+        if (params.id === "missing")
+          throw new ProblemError("NOT_FOUND", "No stored read has this ID.");
+        return { pid: process.pid, id: params.id };
       },
     }),
     defineRoute({

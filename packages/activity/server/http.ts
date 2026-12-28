@@ -6,6 +6,24 @@ import {
   selectionFrom,
   selectionParameters,
 } from "../shared/contract";
+import {
+  asProblem,
+  isV2Path,
+  type ProblemCode,
+  ProblemError,
+  problemResult,
+  v2Code,
+  v2RouteCodes,
+} from "./problem";
+import { routeTable } from "./route-match";
+import { v2Document, v2DocumentPath, v2Operation } from "./v2-openapi";
+import {
+  type CompiledQuery,
+  compileQuery,
+  type DecodedQuery,
+  type QueryDeclaration,
+  queryCodes,
+} from "./v2-query";
 
 export const callerHeader = "Tailscale-User-Login";
 const jsonHeaders = { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" };
@@ -45,9 +63,12 @@ export type RouteContext = {
   signal: AbortSignal;
   caller: string;
   selection: Selection;
+  /** The values of the path's `{name}` segments, percent-decoded. */
+  params: Readonly<Record<string, string>>;
 };
 export type Parameter = { name: string; required?: boolean; description: string };
-export type Route<T = unknown> = {
+/** A route outside `/api/v2`. */
+export type LegacyRoute<T = unknown> = {
   path: string;
   method?: "GET" | "POST";
   schema: z.ZodType<T>;
@@ -62,10 +83,59 @@ export type Route<T = unknown> = {
   usesSelection?: false;
   /** Error statuses this route returns beyond the ones every route can return, for OpenAPI. */
   failures?: Readonly<Record<number, string>>;
+  query?: never;
 };
 
-export function defineRoute<T>(route: Route<T>): Route<T> {
+type V2Path = `/api/v2/${string}`;
+type PathParameters<P extends string> = P extends `${string}{${infer Name}}${infer Rest}`
+  ? Name | PathParameters<Rest>
+  : never;
+
+/**
+ * What a `/api/v2` route's handler gets. It reads its query only as `query`, decoded from the
+ * route's declaration (INFRA-2946 R4), and gets no selection, URL or request.
+ */
+export type V2RouteContext<Q extends QueryDeclaration, P extends string> = {
+  signal: AbortSignal;
+  caller: string;
+  /** The values of the path's `{name}` segments, percent-decoded. */
+  params: Readonly<Record<string extends P ? string : PathParameters<P>, string>>;
+  query: DecodedQuery<Q>;
+};
+
+/** A route under `/api/v2`, in the shape of INFRA-2946's rules. */
+export type V2Route<
+  T = unknown,
+  Q extends QueryDeclaration = QueryDeclaration,
+  P extends V2Path = V2Path,
+> = {
+  path: P;
+  method?: "GET";
+  schema: z.ZodType<T>;
+  /** Every query key the route reads; the decoder refuses any other. */
+  query: Q;
+  /** The codes the handler may refuse with, beyond those every v2 route answers (`everyV2Code`). */
+  problems?: readonly ProblemCode[];
+  summary?: string;
+  /** As a route outside `/api/v2` (`LegacyRoute`). */
+  readsStore?: true;
+  handle(context: V2RouteContext<Q, P>): T | Promise<T>;
+};
+
+export type Route<T = unknown> = LegacyRoute<T> | V2Route<T>;
+
+export function defineRoute<T>(route: LegacyRoute<T>): LegacyRoute<T> {
   return route;
+}
+
+export function defineV2Route<T, const Q extends QueryDeclaration, const P extends V2Path>(
+  route: V2Route<T, Q, P>
+): V2Route<T, Q, P> {
+  return route;
+}
+
+function isV2Route(route: Route): route is V2Route {
+  return route.query !== undefined;
 }
 
 export class HttpError extends Error {
@@ -137,6 +207,12 @@ function respond(
   });
 }
 
+/** The answer at `path`: under `/api/v2` a refusal is a problem (INFRA-2946 R7), whichever layer
+ * wrote it. */
+function answer(path: string, result: RouteResult): Response {
+  return respond(isV2Path(path) ? asProblem(result) : result);
+}
+
 function withActivityRevision(response: Response, revision: string): Response {
   response.headers.set("Activity-Revision", revision);
   return response;
@@ -156,16 +232,16 @@ export const healthPath = "/healthz";
 const warmingRetrySeconds = 5;
 
 /** The answer to a data request while the read model is read into memory. */
-export function warmingResponse(progress: number): Response {
+function warmingResult(progress: number): RouteResult {
   const percent = Math.floor(Math.min(1, Math.max(0, progress)) * 100);
-  return respond(
-    errorResult(
+  return {
+    ...errorResult(
       503,
       "warming",
       `Activity is loading its data (${percent}%). Try again in a few seconds.`
     ),
-    { "Retry-After": String(warmingRetrySeconds) }
-  );
+    headers: { "Retry-After": String(warmingRetrySeconds) },
+  };
 }
 
 /** The answer to a request past its deadline: 503 `busy` with Retry-After, never 504. */
@@ -209,7 +285,8 @@ export function warmingHandler(
       );
     const caller = request.headers.get(callerHeader)?.trim();
     if (!caller || caller.includes(","))
-      return respond(
+      return answer(
+        path,
         errorResult(401, "identity_required", "Sign in on the private network to use Activity.")
       );
     return withActivityRevision(await serve(request, path, caller, progress, failing), revision);
@@ -229,9 +306,12 @@ export function warmingHandler(
         headers: { ...jsonHeaders, "Content-Type": "text/markdown; charset=utf-8" },
       });
     if (path.startsWith("/api/"))
-      return failing
-        ? respond(errorResult(503, "unavailable", failing), { "Retry-After": "1" })
-        : warmingResponse(progress);
+      return answer(
+        path,
+        failing
+          ? { ...errorResult(503, "unavailable", failing), headers: { "Retry-After": "1" } }
+          : warmingResult(progress)
+      );
     if (request.method === "GET" && options.asset) return options.asset(request, path);
     return respond(errorResult(404, "not_found", "This request path does not exist."));
   }
@@ -261,6 +341,10 @@ const genericFailures = {
 };
 
 function routeOperation(route: Route): RouteOperation {
+  return isV2Route(route) ? v2Operation(route) : legacyOperation(route);
+}
+
+function legacyOperation(route: LegacyRoute): RouteOperation {
   return {
     method: route.method ?? "GET",
     path: route.path,
@@ -308,9 +392,11 @@ function routeOperation(route: Route): RouteOperation {
   };
 }
 
+/** The document of the routes outside `/api/v2`; `/api/v2/openapi` documents the others. */
 function openApi(operations: readonly RouteOperation[]) {
   const paths: Record<string, Record<string, unknown>> = {};
   for (const { method, path, operation } of operations) {
+    if (isV2Path(path)) continue;
     paths[path] = { ...paths[path], [method.toLowerCase()]: operation };
   }
   return {
@@ -325,38 +411,134 @@ function openApi(operations: readonly RouteOperation[]) {
   };
 }
 
+/** A route row as the runner keeps it: a v2 route with its compiled query. */
+type PreparedRoute =
+  | { route: LegacyRoute }
+  | { route: V2Route; query: CompiledQuery<QueryDeclaration> };
+
+const invalidResponseText = "The service returned data in an invalid format.";
+const internalText = "The service could not complete the request.";
+
+function noRoute(method: string, path: string): RouteResult {
+  return problemResult("NO_ROUTE", `No route serves ${method} ${path}.`);
+}
+
+function legacySelection(route: LegacyRoute, url: URL): Selection {
+  if (!route.experiments && url.searchParams.has("experiment")) {
+    throw new SelectionError("Remove the unsupported query parameter.", "experiment");
+  }
+  if (route.usesSelection === false) {
+    for (const field of url.searchParams.keys()) {
+      if (!route.parameters?.some(({ name }) => name === field))
+        throw new SelectionError("Remove the unsupported query parameter.", field);
+    }
+  }
+  return selectionFrom(
+    route.usesSelection === false ? new URLSearchParams() : url.searchParams,
+    route.parameters
+  );
+}
+
+function legacyRefusal(route: LegacyRoute, cause: unknown): RouteResult {
+  if (cause instanceof HttpError)
+    return {
+      ...errorResult(cause.status, cause.code, cause.message, cause.field),
+      ...(cause.retryAfterSeconds !== undefined && {
+        headers: { "Retry-After": String(cause.retryAfterSeconds) },
+      }),
+    };
+  if (cause instanceof SelectionError)
+    return errorResult(400, "invalid_selection", cause.message, cause.field);
+  console.error(
+    "Activity request failed",
+    route.path,
+    cause instanceof Error ? cause.name : "unknown error"
+  );
+  return errorResult(500, "internal_error", internalText);
+}
+
+/**
+ * A v2 handler's refusal, under a code its row can answer; any other answers INTERNAL, so the v2
+ * document lists every code the route answers. A shared layer's `HttpError` takes the v2 code of
+ * its condition.
+ */
+function v2Refusal(route: V2Route, cause: unknown): RouteResult {
+  const refusal =
+    cause instanceof ProblemError
+      ? { code: cause.code, message: cause.message, options: cause.options }
+      : cause instanceof HttpError
+        ? {
+            code: v2Code(cause.code),
+            message: cause.message,
+            options:
+              cause.retryAfterSeconds === undefined
+                ? {}
+                : { retryAfterSeconds: cause.retryAfterSeconds },
+          }
+        : undefined;
+  if (
+    refusal?.code !== undefined &&
+    v2RouteCodes([...(route.problems ?? []), ...queryCodes(route.query)]).includes(refusal.code)
+  )
+    return problemResult(refusal.code, refusal.message, refusal.options);
+  console.error(
+    "Activity request failed",
+    route.path,
+    cause instanceof ProblemError || cause instanceof HttpError
+      ? `${cause.code} is no code of this route`
+      : cause instanceof Error
+        ? cause.name
+        : "unknown error"
+  );
+  return problemResult("INTERNAL", internalText);
+}
+
 export function routeRunner(routes: readonly Route[]): RouteRunner {
-  const byAddress = new Map(
-    routes.map((route) => [`${route.method ?? "GET"} ${route.path}`, route])
+  const find = routeTable(
+    routes.map((route) => {
+      if (isV2Path(route.path) !== isV2Route(route))
+        throw new Error(
+          `A route under /api/v2 declares its query keys (defineV2Route), and no other route does: ${route.path}`
+        );
+      const prepared: PreparedRoute = isV2Route(route)
+        ? { route, query: compileQuery(route.query, route.path) }
+        : { route };
+      return { method: route.method ?? "GET", path: route.path, value: prepared };
+    })
   );
   return {
     operations: routes.map(routeOperation),
     async run(request, caller, signal) {
       const url = new URL(request.url);
-      const route = byAddress.get(`${request.method} ${url.pathname}`);
-      if (!route) return errorResult(404, "not_found", "This request path does not exist.");
+      const found = find(request.method, url.pathname);
+      if (!found)
+        return isV2Path(url.pathname)
+          ? noRoute(request.method, url.pathname)
+          : errorResult(404, "not_found", "This request path does not exist.");
+      const { value: prepared, params } = found;
+      const { route } = prepared;
       const { promise: cancelled, reject } = Promise.withResolvers<never>();
       const abort = () => reject(signal.reason);
       signal.addEventListener("abort", abort, { once: true });
       try {
         signal.throwIfAborted();
-        if (!route.experiments && url.searchParams.has("experiment")) {
-          throw new SelectionError("Remove the unsupported query parameter.", "experiment");
-        }
-        if (route.usesSelection === false) {
-          for (const field of url.searchParams.keys()) {
-            if (!route.parameters?.some(({ name }) => name === field))
-              throw new SelectionError("Remove the unsupported query parameter.", field);
-          }
-        }
-        const selection = selectionFrom(
-          route.usesSelection === false ? new URLSearchParams() : url.searchParams,
-          route.parameters
-        );
-        const value = await Promise.race([
-          route.handle({ request, url, signal, caller, selection }),
-          cancelled,
-        ]);
+        const handled =
+          "query" in prepared
+            ? prepared.route.handle({
+                signal,
+                caller,
+                params,
+                query: prepared.query.decode(url.searchParams),
+              })
+            : prepared.route.handle({
+                request,
+                url,
+                signal,
+                caller,
+                selection: legacySelection(prepared.route, url),
+                params,
+              });
+        const value = await Promise.race([handled, cancelled]);
         const deadline = requestDeadlines.get(signal);
         if (deadline && performance.now() >= deadline.at) deadline.controller.abort();
         signal.throwIfAborted();
@@ -367,30 +549,16 @@ export function routeRunner(routes: readonly Route[]): RouteRunner {
             route.path,
             parsed.error.issues.map(({ path, code }) => ({ path, code }))
           );
-          return errorResult(
-            500,
-            "invalid_response",
-            "The service returned data in an invalid format."
-          );
+          return "query" in prepared
+            ? problemResult("INTERNAL", invalidResponseText)
+            : errorResult(500, "invalid_response", invalidResponseText);
         }
         return { status: 200, body: JSON.stringify(parsed.data) };
       } catch (cause) {
         if (signal.aborted) return abortedResult(signal);
-        if (cause instanceof HttpError)
-          return {
-            ...errorResult(cause.status, cause.code, cause.message, cause.field),
-            ...(cause.retryAfterSeconds !== undefined && {
-              headers: { "Retry-After": String(cause.retryAfterSeconds) },
-            }),
-          };
-        if (cause instanceof SelectionError)
-          return errorResult(400, "invalid_selection", cause.message, cause.field);
-        console.error(
-          "Activity request failed",
-          route.path,
-          cause instanceof Error ? cause.name : "unknown error"
-        );
-        return errorResult(500, "internal_error", "The service could not complete the request.");
+        return "query" in prepared
+          ? v2Refusal(prepared.route, cause)
+          : legacyRefusal(prepared.route, cause);
       } finally {
         signal.removeEventListener("abort", abort);
       }
@@ -426,17 +594,19 @@ export function createHandler(
       : routes.every((route): route is RouteRunner => "run" in route)
         ? routes
         : [routeRunner(routes as readonly Route[])];
-  const runners = new Map<string, RouteRunner>();
-  for (const runner of [preview, ...surfaces]) {
-    for (const { method, path } of runner.operations) {
-      const address = `${method} ${path}`;
-      if (!path.startsWith("/api/") || runners.has(address) || path === "/api/openapi.json") {
-        throw new Error(`Invalid or duplicate activity route: ${address}`);
-      }
-      runners.set(address, runner);
-    }
-  }
-  const document = openApi([preview, ...surfaces].flatMap((runner) => runner.operations));
+  const find = routeTable(
+    [preview, ...surfaces].flatMap((runner) =>
+      runner.operations.map(({ method, path }) => {
+        if (!path.startsWith("/api/") || path === "/api/openapi.json" || path === v2DocumentPath) {
+          throw new Error(`Invalid or duplicate activity route: ${method} ${path}`);
+        }
+        return { method, path, value: runner };
+      })
+    )
+  );
+  const operations = [preview, ...surfaces].flatMap((runner) => runner.operations);
+  const document = openApi(operations);
+  const documentV2 = v2Document(operations);
   const deadlineMs = options.deadlineMs ?? 4_000;
   return async (request: Request): Promise<Response> => {
     const path = new URL(request.url).pathname;
@@ -456,7 +626,8 @@ export function createHandler(
     }
     const caller = request.headers.get(callerHeader)?.trim();
     if (!caller || caller.includes(",")) {
-      return respond(
+      return answer(
+        path,
         errorResult(401, "identity_required", "Sign in on the private network to use Activity.")
       );
     }
@@ -472,12 +643,17 @@ export function createHandler(
     if (request.method === "GET" && path === "/api/openapi.json") {
       return Response.json(document, { headers: jsonHeaders });
     }
-    const runner = runners.get(`${request.method} ${path}`);
+    if (request.method === "GET" && path === v2DocumentPath) {
+      return Response.json(documentV2, { headers: jsonHeaders });
+    }
+    const runner = find(request.method, path)?.value;
     if (!runner) {
       if (request.method === "GET" && !path.startsWith("/api/") && options.asset) {
         return options.asset(request, path);
       }
-      return respond(errorResult(404, "not_found", "This request path does not exist."));
+      return isV2Path(path)
+        ? answer(path, noRoute(request.method, path))
+        : respond(errorResult(404, "not_found", "This request path does not exist."));
     }
     using deadline = withRequestDeadline(
       performance.timeOrigin + performance.now() + deadlineMs,
@@ -485,7 +661,6 @@ export function createHandler(
     );
     const result = await runner.run(request, caller, deadline.signal);
     // A read past its deadline gets 503 `busy` and a time to try again, never a bare 504.
-    if (result.status === 504) return respond(overdueResult());
-    return respond(result);
+    return answer(path, result.status === 504 ? overdueResult() : result);
   }
 }

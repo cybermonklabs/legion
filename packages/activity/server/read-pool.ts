@@ -11,6 +11,7 @@ import {
   withRequestDeadline,
   workerStoppedResult,
 } from "./http";
+import { routeTable } from "./route-match";
 
 type ReadRequest = {
   type: "request";
@@ -119,9 +120,9 @@ export async function startReadPool({
   const lanes: Record<ReadLane, number> = { model: size + 1, store: Math.max(1, size - 1) };
   let closing = false;
   let operations: readonly RouteOperation[] = [];
-  let storeRoutes = new Set<string>();
-  const routeKey = (method: string, path: string) => `${method} ${path}`;
-  const requestKey = (request: Request) => routeKey(request.method, new URL(request.url).pathname);
+  // A templated store route and a literal model route can both match a path: the one route lookup
+  // decides which one serves it, and so which lane.
+  let findOperation = routeTable<RouteOperation>([]);
   let nextId = 0;
   // Per lane, workers in a row that stopped before they loaded the read model.
   const failures: Record<ReadLane, number> = { model: 0, store: 0 };
@@ -152,10 +153,8 @@ export async function startReadPool({
       failures[reader.lane] = 0;
       fullyStarted ||= loadedIn("model") >= lanes.model && loadedIn("store") >= 1;
       operations = message.operations;
-      storeRoutes = new Set(
-        operations
-          .filter(({ readsStore }) => readsStore)
-          .map(({ method, path }) => routeKey(method, path))
+      findOperation = routeTable(
+        operations.map((operation) => ({ ...operation, value: operation }))
       );
       if (reader.lane === "model") started.resolve();
       dispatch();
@@ -329,7 +328,10 @@ export async function startReadPool({
           ? await Promise.race([request.bytes(), outcome.promise.then(() => null)])
           : null;
         if (signal.aborted) return await outcome.promise;
-        const lane: ReadLane = storeRoutes.has(requestKey(request)) ? "store" : "model";
+        const { pathname } = new URL(request.url);
+        const lane: ReadLane = findOperation(request.method, pathname)?.value.readsStore
+          ? "store"
+          : "model";
         job = {
           message: {
             type: "request",

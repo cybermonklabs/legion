@@ -199,3 +199,62 @@ processRow("a worker that stops answers every store read it held with 503", asyn
     await pool.close();
   }
 });
+
+processRow(
+  "a store route with a template runs in the store lane, and a literal path it also matches in the model lane",
+  async () => {
+    const directory = temp();
+    const { pool } = await recordedPool(1, { directory });
+    // Each worker leaves `lane-<lane>-<pid>` once it has loaded.
+    const laneOf = (pid: number) =>
+      readdirSync(directory)
+        .find((name) => name.startsWith("lane-") && name.endsWith(`-${pid}`))
+        ?.split("-")[1];
+    try {
+      const handle = createHandler(pool);
+      const answer = async (path: string) => {
+        const response = await handle(new Request(`http://localhost${path}`, { headers }));
+        const { pid, id } = await response.json();
+        return [response.status, id, laneOf(pid)];
+      };
+      expect(await answer("/api/fixture/stored/experiment%3Aa")).toEqual([
+        200,
+        "experiment:a",
+        "store",
+      ]);
+      expect(await answer("/api/fixture/stored/latest")).toEqual([200, "latest", "model"]);
+    } finally {
+      await pool.close();
+    }
+  }
+);
+
+processRow(
+  "a v2 route in the store lane answers from its worker, and its refusals stay problems",
+  async () => {
+    const directory = temp();
+    const { pool } = await recordedPool(1, { directory });
+    try {
+      const handle = createHandler(pool);
+      const get = async (path: string) => {
+        const response = await handle(new Request(`http://localhost${path}`, { headers }));
+        return [response.status, response.headers.get("Content-Type"), await response.json()];
+      };
+      const [status, , served] = await get("/api/v2/fixture/stored/experiment%3Aa");
+      expect([status, served.id]).toEqual([200, "experiment:a"]);
+      expect(readdirSync(directory)).toContain(`lane-store-${served.pid}`);
+      expect(await get("/api/v2/fixture/stored/a?x=1")).toMatchObject([
+        400,
+        "application/problem+json",
+        { code: "QUERY_KEY_UNKNOWN", key: "x", declared: [] },
+      ]);
+      expect(await get("/api/v2/fixture/stored/missing")).toMatchObject([
+        404,
+        "application/problem+json",
+        { code: "NOT_FOUND", detail: "No stored read has this ID." },
+      ]);
+    } finally {
+      await pool.close();
+    }
+  }
+);

@@ -1,0 +1,280 @@
+import { type ProblemCode, ProblemError } from "./problem";
+
+/** An OpenAPI query parameter of a `/api/v2` route. */
+export type QueryParameter = {
+  name: string;
+  in: "query";
+  required: boolean;
+  description: string;
+  schema: Record<string, unknown>;
+  style?: "form";
+  explode?: boolean;
+};
+
+/**
+ * One field of a `/api/v2` route's query: the keys it reads, how it decodes them, and the
+ * parameters the v2 document lists for them. A field of one key reads the key that its name in
+ * the declaration gives; a field of several keys names its own.
+ */
+export interface QueryField<T> {
+  keys(name: string): readonly string[];
+  decode(name: string, given: URLSearchParams): T;
+  parameters(name: string): readonly QueryParameter[];
+  /** The codes its refusals carry beyond `INVALID_QUERY`, which every v2 route answers. */
+  codes?(): readonly ProblemCode[];
+}
+/** A route's query: each field under the name its decoded value takes. */
+export type QueryDeclaration = Readonly<Record<string, QueryField<unknown>>>;
+export type DecodedQuery<Q extends QueryDeclaration> = {
+  readonly [K in keyof Q]: Q[K] extends QueryField<infer T> ? T : never;
+};
+
+/** The codes a route's query can refuse with beyond the ones every v2 route answers. */
+export function queryCodes(query: QueryDeclaration): ProblemCode[] {
+  return Object.values(query).flatMap((field) => field.codes?.() ?? []);
+}
+
+const invalid = (detail: string) => new ProblemError("INVALID_QUERY", detail);
+
+/** The one value of `key`, or undefined when the query leaves it out. */
+function single(given: URLSearchParams, key: string): string | undefined {
+  const values = given.getAll(key);
+  if (values.length > 1)
+    throw invalid(`${key} is given ${values.length} times; it takes one value`);
+  return values[0];
+}
+
+const hourMs = 3_600_000;
+const longestWindowMs = 7 * 24 * hourMs;
+const exampleHour = "2026-12-26T19:00:00Z";
+// RFC 3339's date-time with its offset, as Go's time.RFC3339 reads it: an upper-case T and Z, so
+// a time Dispatch refuses is refused here too.
+const rfc3339 =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(?:Z|([+-])(\d{2}):(\d{2}))$/;
+
+/** The instant `raw` names, in epoch milliseconds, which must be a whole UTC hour. */
+function wholeHour(key: string, raw: string): number {
+  const notTime = () =>
+    invalid(`${key} must be an RFC 3339 time with an offset (Z or ±hh:mm), such as ${exampleHour}`);
+  const match = rfc3339.exec(raw);
+  if (!match) throw notTime();
+  const [year = 0, month = 0, day = 0, hour = 0, minute = 0, second = 0] = match
+    .slice(1, 7)
+    .map(Number);
+  const [fraction = "", sign, offsetHours = "0", offsetMinutes = "0"] = match.slice(7);
+  // Date.UTC reads a year below 100 as 19xx; setUTCFullYear takes it as given.
+  const local = new Date(0);
+  local.setUTCFullYear(year, month - 1, day);
+  local.setUTCHours(hour, minute, second);
+  const offset = Number(offsetHours) * 60 + Number(offsetMinutes);
+  if (
+    local.getUTCFullYear() !== year ||
+    local.getUTCMonth() !== month - 1 ||
+    local.getUTCDate() !== day ||
+    hour > 23 ||
+    minute > 59 ||
+    second > 59 ||
+    Number(offsetHours) > 23 ||
+    Number(offsetMinutes) > 59
+  )
+    throw notTime();
+  const at = local.getTime() - (sign === "-" ? -offset : offset) * 60_000;
+  if (at % hourMs !== 0 || /[^0]/.test(fraction))
+    throw invalid(
+      `${key} must be a whole UTC hour, such as ${exampleHour}: this route reads whole hours`
+    );
+  return at;
+}
+
+/**
+ * A window of whole UTC hours under `<prefix>from` and `<prefix>to`, both required: half-open,
+ * `from` before `to`, and 7 days or less (plan decision 7). Decoded as epoch milliseconds.
+ */
+export function hourWindow(prefix = ""): QueryField<{ from: number; to: number }> {
+  const [fromKey, toKey] = [`${prefix}from`, `${prefix}to`];
+  const bound = (given: URLSearchParams, key: string) => {
+    const raw = single(given, key);
+    if (raw === undefined)
+      throw invalid(`${key} is required: give ${fromKey} and ${toKey}, each a whole UTC hour`);
+    return wholeHour(key, raw);
+  };
+  return {
+    keys: () => [fromKey, toKey],
+    decode(_, given) {
+      const [from, to] = [bound(given, fromKey), bound(given, toKey)];
+      if (from >= to)
+        throw invalid(
+          `${fromKey} must be before ${toKey}: the window [${fromKey}, ${toKey}) is half-open`
+        );
+      if (to - from > longestWindowMs)
+        throw invalid(
+          `${toKey} must be at most 7 days after ${fromKey}: the window is 7 days or less`
+        );
+      return { from, to };
+    },
+    parameters: () =>
+      [
+        [fromKey, "The window's start, included"],
+        [toKey, "The window's end, excluded"],
+      ].map(([name = "", what]) => ({
+        name,
+        in: "query",
+        required: true,
+        description: `${what}: an RFC 3339 time with an offset that is a whole UTC hour, such as ${exampleHour}. The window [${fromKey}, ${toKey}) is 7 days or less.`,
+        schema: { type: "string", format: "date-time" },
+      })),
+  };
+}
+
+const integerText = /^[+-]?\d+$/;
+
+function integer(
+  given: URLSearchParams,
+  key: string,
+  code: ProblemCode,
+  least: number,
+  most?: number
+) {
+  const values = given.getAll(key);
+  if (values.length === 0) return undefined;
+  const [raw = ""] = values;
+  const value = values.length === 1 && integerText.test(raw) ? Number(raw) : Number.NaN;
+  if (!Number.isSafeInteger(value) || value < least || (most !== undefined && value > most))
+    throw new ProblemError(
+      code,
+      most === undefined
+        ? `${key} must be one integer of ${least} or more`
+        : `${key} must be one integer from ${least} to ${most}`
+    );
+  return value;
+}
+
+/**
+ * The page of a list (INFRA-2946 R1.4) under `limit` and `offset`: `limit` from 1 to `most`,
+ * `fallback` when absent, and `offset` 0 or more, 0 when absent. Out of range, each answers
+ * Dispatch's own code for it, `INVALID_LIMIT` or `INVALID_OFFSET`.
+ */
+export function listPage({ fallback = 50, most = 200 } = {}): QueryField<{
+  limit: number;
+  offset: number;
+}> {
+  return {
+    keys: () => ["limit", "offset"],
+    codes: () => ["INVALID_LIMIT", "INVALID_OFFSET"],
+    decode: (_, given) => ({
+      limit: integer(given, "limit", "INVALID_LIMIT", 1, most) ?? fallback,
+      offset: integer(given, "offset", "INVALID_OFFSET", 0) ?? 0,
+    }),
+    parameters: () => [
+      {
+        name: "limit",
+        in: "query",
+        required: false,
+        description: `The most items of the page, from 1 to ${most}; ${fallback} when absent.`,
+        schema: { type: "integer", minimum: 1, maximum: most, default: fallback },
+      },
+      {
+        name: "offset",
+        in: "query",
+        required: false,
+        description: "How many items of the list come before the page; 0 when absent.",
+        schema: { type: "integer", minimum: 0, default: 0 },
+      },
+    ],
+  };
+}
+
+/** Members of `members`, each given as one value of the key; the key may repeat. */
+export function enumList<const M extends string>(members: readonly M[]): QueryField<readonly M[]> {
+  const isMember = (value: string): value is M => (members as readonly string[]).includes(value);
+  return {
+    keys: (name) => [name],
+    decode(name, given) {
+      const chosen: M[] = [];
+      for (const value of given.getAll(name)) {
+        if (!isMember(value))
+          throw invalid(
+            `${name} takes ${members.join(", ")}; ${JSON.stringify(value)} is none of them`
+          );
+        if (!chosen.includes(value)) chosen.push(value);
+      }
+      return chosen;
+    },
+    parameters: (name) => [
+      {
+        name,
+        in: "query",
+        required: false,
+        description: `Any of ${members.join(", ")}; give the key once for each.`,
+        schema: { type: "array", items: { type: "string", enum: [...members] } },
+        style: "form",
+        explode: true,
+      },
+    ],
+  };
+}
+
+/** One string under the field's key; null when an optional key is absent. */
+export function text(options?: {
+  required?: false;
+  description?: string;
+}): QueryField<string | null>;
+export function text(options: { required: true; description?: string }): QueryField<string>;
+export function text({
+  required = false,
+  description = "A string.",
+}: {
+  required?: boolean;
+  description?: string;
+} = {}): QueryField<string | null> {
+  return {
+    keys: (name) => [name],
+    decode(name, given) {
+      const value = single(given, name);
+      if (value === undefined && required) throw invalid(`${name} is required`);
+      return value ?? null;
+    },
+    parameters: (name) => [
+      { name, in: "query", required, description, schema: { type: "string" } },
+    ],
+  };
+}
+
+/** A route's query declaration, checked once: the keys it reads, its decoder and its parameters. */
+export type CompiledQuery<Q extends QueryDeclaration> = {
+  /** Every key the route reads, sorted. */
+  declared: readonly string[];
+  parameters: readonly QueryParameter[];
+  /** Refuses a key the route does not read (INFRA-2946 R4), then decodes each field in order. */
+  decode(given: URLSearchParams): DecodedQuery<Q>;
+};
+
+export function compileQuery<Q extends QueryDeclaration>(
+  declaration: Q,
+  path: string
+): CompiledQuery<Q> {
+  const keys = new Set<string>();
+  for (const [name, field] of Object.entries(declaration))
+    for (const key of field.keys(name)) {
+      if (keys.has(key)) throw new Error(`The route ${path} declares the query key ${key} twice.`);
+      keys.add(key);
+    }
+  const declared = [...keys].sort();
+  return {
+    declared,
+    parameters: Object.entries(declaration).flatMap(([name, field]) => field.parameters(name)),
+    decode(given) {
+      for (const key of [...new Set(given.keys())].sort())
+        if (!keys.has(key))
+          throw new ProblemError(
+            "QUERY_KEY_UNKNOWN",
+            `this route does not declare the query key ${JSON.stringify(key)}; it declares ${declared.length > 0 ? declared.join(", ") : "no query key"}`,
+            { members: { key, declared } }
+          );
+      // Object.fromEntries loses the key of each field; each value is its own field's decode.
+      return Object.fromEntries(
+        Object.entries(declaration).map(([name, field]) => [name, field.decode(name, given)])
+      ) as DecodedQuery<Q>;
+    },
+  };
+}
