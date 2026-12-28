@@ -18,7 +18,7 @@ import (
 
 // TestNoLiveOrReplayedFrameNamesAHiddenAgent searches the whole bytes of each frame that the event feed sends a reader
 // outside the agent's project, over the socket as it is written and as it is replayed. The control in each case is the
-// reader who sees the agent.
+// reader who sees the agent. A limited member has no live feed.
 func TestNoLiveOrReplayedFrameNamesAHiddenAgent(t *testing.T) {
 	t.Parallel()
 	f, project := newProjectEventFixture(t, nil)
@@ -62,7 +62,8 @@ func TestNoLiveOrReplayedFrameNamesAHiddenAgent(t *testing.T) {
 		}
 	}
 
-	readers := map[string]agentframetest.Reader{accessOwner: agentframetest.Inside, accessFull: agentframetest.Outside, accessRestricted: agentframetest.Limited}
+	requireNoLiveFeed(t, server, asUser(accessRestricted))
+	readers := map[string]agentframetest.Reader{accessOwner: agentframetest.Inside, accessFull: agentframetest.Outside}
 	live, liveFrames, replayed := map[string]*socketClient{}, map[string]map[int64][]byte{}, map[string]map[int64][]byte{}
 	for login := range readers {
 		live[login], liveFrames[login], replayed[login] = dial(login), map[int64][]byte{}, map[int64][]byte{}

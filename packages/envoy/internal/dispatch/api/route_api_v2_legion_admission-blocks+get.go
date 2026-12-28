@@ -51,7 +51,12 @@ func (s *server) getLegionAdmissionBlocks(w http.ResponseWriter, r *http.Request
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if viewerHidesRows(ctx) {
+	misses, err := callerMissesProject(ctx, tx)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if misses {
 		var keys []string
 		for _, project := range projects {
 			keys = append(keys, legionAdmissionIssueKeys(project.Admission)...)

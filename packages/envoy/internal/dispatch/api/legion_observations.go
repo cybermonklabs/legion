@@ -97,7 +97,12 @@ func (s *server) listLegionObservations(w http.ResponseWriter, r *http.Request) 
 	window := []any{project, query.From, query.To, query.Issue, query.Field, query.CompareFrom, query.CompareTo}
 	counted, paged := window, append(slices.Clone(window), query.Limit, query.Offset)
 	count, page := LegionObservationsCountQuery, LegionObservationsPageQuery
-	if viewerHidesRows(r.Context()) {
+	misses, err := callerMissesProject(r.Context(), pool)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if misses {
 		seen, err := seenObservedIssues(r.Context(), pool, window)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -132,9 +137,11 @@ func (s *server) listLegionObservations(w http.ResponseWriter, r *http.Request) 
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := holdObservationsToSight(r.Context(), pool, items); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+	if misses {
+		if err := holdObservationsToSight(r.Context(), pool, items); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	WriteJSON(w, http.StatusOK, newPage(items, total, pageQuery{Limit: query.Limit, Offset: query.Offset}))
 }
@@ -185,9 +192,6 @@ func repeatedObservations(ctx context.Context, q store.Queryer, window []any) ([
 }
 
 func holdObservationsToSight(ctx context.Context, q store.Queryer, items []legionObservationItem) error {
-	if !viewerHidesRows(ctx) {
-		return nil
-	}
 	admissions, waits := make([]*legion.Admission, len(items)), make([]*daemonWait, len(items))
 	var keys, asks []string
 	for index, item := range items {
