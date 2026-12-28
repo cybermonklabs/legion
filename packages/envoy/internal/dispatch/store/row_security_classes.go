@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 )
 
 // RowSecurityClass says whose rows a relation of schema public holds, and so which row security it
@@ -164,6 +165,11 @@ type RowSecurityTable struct {
 	// LockOrder is the table's place in the order in which one write takes the rows of several tables. The tables without
 	// one come after the rest, by name.
 	LockOrder int
+	// FillRowLimit is how long a key fill's transaction may take for one row that ran out of the usual time, and zero
+	// gives the row no more. A save waits for the row that long, and the server looks for a deadlock once it has waited
+	// deadlock_timeout. A fill that then asks for one more lock can have the save cancelled, so only a table whose fill
+	// writes no other table has a limit here.
+	FillRowLimit time.Duration
 }
 
 // Keyed says whether the table's class requires a project or owner key on each row.
@@ -802,7 +808,7 @@ var RowSecurityClasses = RowSecurityList{
 	"search_builtin_ranking":               {Class: RowSecurityServer, Holds: "that a boot ranked keyword search with PostgreSQL's built-in text search", Surface: "relationships", Activated: true},
 	"search_coverage_counts":               {Class: RowSecurityServer, Holds: "totals over every project", Requests: true},
 	"search_coverage_deltas":               {Class: RowSecurityServer, Holds: "changes to the totals over every project", Requests: true},
-	"search_items":                         {Class: RowSecurityServer, Key: "subject_project", Source: true, Parents: searchItemParents(), Targets: secondProjectsOf(searchItemParents()), EachTarget: true, Holds: "the names and the text of every project's items", Requests: true},
+	"search_items":                         {Class: RowSecurityServer, Key: "subject_project", Source: true, Parents: searchItemParents(), Targets: secondProjectsOf(searchItemParents()), EachTarget: true, Holds: "the names and the text of every project's items", Requests: true, FillRowLimit: 5 * time.Second},
 	"search_items_bm25_terms":              {Class: RowSecurityServer, Holds: "the words of a search_items row", Requests: true},
 	"search_items_bm25_terms_fill":         {Class: RowSecurityServer, Holds: "the item that a fill reached"},
 	"search_items_queue":                   {Class: RowSecurityServer, Holds: "an item that the search index owes a read", Requests: true},

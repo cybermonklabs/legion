@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgerrcode"
@@ -27,6 +28,7 @@ type keyFill struct {
 	firstUses string
 	places    string
 	around    aroundBatch
+	rowLimit  time.Duration
 }
 
 var errKeyFillFirstUseHeld = errors.New("a session's first use holds a key needed by the fill, or another batch moved its progress")
@@ -62,7 +64,7 @@ func (l RowSecurityList) keyFills() []keyFill {
 		if name == "search_opened_hits" {
 			add("search_records")
 		}
-		fill := keyFill{table: name}
+		fill := keyFill{table: name, rowLimit: table.FillRowLimit}
 		if len(table.CustomKeyColumns) != 0 {
 			fill.statement = `with changed as (
 				update public.` + name + ` set maker_key = maker_key
@@ -93,9 +95,10 @@ const (
 	keyFillSettings           = `set local lock_timeout = '500ms'; set local statement_timeout = '5s'; set local plan_cache_mode = force_custom_plan`
 	keyFillTransactionSetting = `select set_config('transaction_timeout',
 		(greatest(1, floor(extract(epoch from current_setting('deadlock_timeout')::interval) * 500))::bigint)::text, true)`
-	keyFillRoomToGrow  = `select clock_timestamp() - transaction_timestamp() < current_setting('transaction_timeout')::interval / 2`
-	keyFillTable       = "dispatch.key_fill"
-	keyFillLockSetting = `select set_config('lock_timeout',
+	keyFillRowTransactionSetting = `select set_config('transaction_timeout', $1, true)`
+	keyFillRoomToGrow            = `select clock_timestamp() - transaction_timestamp() < current_setting('transaction_timeout')::interval / 2`
+	keyFillTable                 = "dispatch.key_fill"
+	keyFillLockSetting           = `select set_config('lock_timeout',
 		(greatest(1, floor(extract(epoch from current_setting('deadlock_timeout')::interval) * 250))::bigint)::text, true)`
 	keyFillHeldTries = 60
 	keyFillXidPoll   = 50 * time.Millisecond
@@ -348,10 +351,11 @@ func (s *Store) fillTable(ctx context.Context, log *slog.Logger, classes RowSecu
 		}
 	}
 	if err := s.walkBlocks(ctx, blockWalk{
-		over:    fill.over,
-		peek:    peek,
-		prepare: prepare,
-		around:  fill.around,
+		over:     fill.over,
+		peek:     peek,
+		prepare:  prepare,
+		around:   fill.around,
+		rowLimit: fill.rowLimit,
 		load: func(ctx context.Context, tx pgx.Tx) (place blockPlace, err error) {
 			err = tx.QueryRow(ctx, `select next_block, stale, done_at is not null, filled from key_fills where table_name = $1 for update`, progress).
 				Scan(&place.next, &place.stale, &place.done, &place.filled)
@@ -467,6 +471,7 @@ type blockStep struct {
 	row          int64
 	first        string
 	ran          time.Duration
+	tries        rowTries
 }
 
 type blockSpan struct {
@@ -539,10 +544,11 @@ type blockWalk struct {
 	committed func(blockPlace)
 	after     func(context.Context) error
 	settings  string
+	rowLimit  time.Duration
 }
 
 func (s *Store) walkBlocks(ctx context.Context, walk blockWalk) error {
-	step, tries := blockStep{blocks: keyFillBlocks}, rowTries{}
+	step := blockStep{blocks: keyFillBlocks}
 	for {
 		done, err := s.walkAttempt(ctx, walk, &step)
 		if err == nil && walk.after != nil {
@@ -554,7 +560,7 @@ func (s *Store) walkBlocks(ctx context.Context, walk blockWalk) error {
 		case err == nil && done:
 			return nil
 		case err == nil:
-			tries = rowTries{}
+			step.tries = rowTries{}
 		case ctx.Err() != nil:
 			return ctx.Err()
 		case errors.Is(err, errKeyFillFirstUseHeld):
@@ -562,8 +568,8 @@ func (s *Store) walkBlocks(ctx context.Context, walk blockWalk) error {
 				return err
 			}
 		case ReadSQLState(err).Is(keyFillRanOut...):
-			if !step.shrink() && !tries.again(err) {
-				return unfinishedRow(walk.over, s.rowAt(ctx, walk.over, step.first), step.ran, err)
+			if !step.shrink() && !step.tries.again(err) {
+				return unfinishedRow(walk.over, s.rowAt(ctx, walk.over, step.first), walk.rowLimit, step.ran, err)
 			}
 			if err := s.clk().Sleep(ctx, keyFillPause); err != nil {
 				return err
@@ -592,7 +598,12 @@ func (s *Store) walkBatch(ctx context.Context, walk blockWalk, step *blockStep) 
 	if _, err := tx.Exec(ctx, keyFillLockSetting); err != nil {
 		return false, err
 	}
-	if _, err := tx.Exec(ctx, keyFillTransactionSetting); err != nil {
+	if walk.rowLimit != 0 && step.tries.ranOut != 0 {
+		_, err = tx.Exec(ctx, keyFillRowTransactionSetting, strconv.FormatInt(walk.rowLimit.Milliseconds(), 10))
+	} else {
+		_, err = tx.Exec(ctx, keyFillTransactionSetting)
+	}
+	if err != nil {
 		return false, err
 	}
 	if err := boundStatement(ctx, tx); err != nil {
