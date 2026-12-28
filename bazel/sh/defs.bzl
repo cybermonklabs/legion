@@ -214,7 +214,7 @@ def deadline_test(name, src, deadline = None, data = [], args = [], tags = [], t
       args: src's arguments.
       tags: the test's tags, passed through test_tags on this public test.
       timeout: the test's timeout, if it gives one.
-      size: the test's size, if it gives one.
+      size: the test's size; an omitted size keeps Bazel's medium size without widening a deadline's timeout.
       cacheable: opt out of automatic external tagging for this target only.
       services: the servers the target starts for src (bazel/go/services.bzl); none by default.
       **kwargs: passed to sh_test.
@@ -225,8 +225,9 @@ def deadline_test(name, src, deadline = None, data = [], args = [], tags = [], t
         _deadline_service_test(name, src, deadline, data, args, tags, timeout, size, cacheable, services, kwargs)
         return
     tags = test_tags([tag for tag in tags or [] if not tag.startswith(_DEADLINE_TAG)], cacheable = cacheable)
+    declared_size = "medium" if size == None else size
     if deadline == None:
-        sh_test(name = name, srcs = [src], data = data, args = args, tags = tags, timeout = timeout, size = size, **kwargs)
+        sh_test(name = name, srcs = [src], data = data, args = args, tags = tags, timeout = timeout, size = declared_size, **kwargs)
         return
     if type(data) == "tuple":
         data = list(data)
@@ -239,7 +240,7 @@ def deadline_test(name, src, deadline = None, data = [], args = [], tags = [], t
         args = [str(deadline), "$(rootpath %s)" % src] + list(args),
         tags = tags + [_DEADLINE_TAG + str(deadline)],
         timeout = deadline_timeout(deadline, timeout, size),
-        size = size,
+        size = declared_size,
         **kwargs
     )
 
@@ -326,7 +327,7 @@ def service_deadline_test(name, service, deadline, args, tags, data = [], timeou
         args = [str(deadline), "$(rootpath %s)" % service] + list(args),
         tags = [tag for tag in tags if not tag.startswith(_DEADLINE_TAG)] + [_DEADLINE_TAG + str(deadline)],
         timeout = deadline_timeout(deadline, timeout, size),
-        size = size,
+        size = "medium" if size == None else size,
         **kwargs
     )
 
