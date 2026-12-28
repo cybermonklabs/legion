@@ -28,11 +28,12 @@ import (
 //
 // With DISPATCH_ROUTE_SWEEP_SECONDS set, each part logs each row's seconds (logRowSeconds), so
 // this writes both seconds files again, run from this directory (only the ratios between rows
-// deal them, so a local run serves; the files hold the median of several hosted runs). It writes
-// new files beside the old ones only after every part passed, and moves them over the old ones
-// last, so no part reads a file while it is written:
+// deal them, so a local run serves; the files hold the median of several hosted runs). It drops
+// GOFLAGS and the drive's row filter, so every part drives every row dealt to it; it writes the
+// new files to a directory of its own and moves them over the old ones only after all 16 parts
+// passed, so no part reads a file while it is written and no partial run replaces one:
 //
-//	log=$(mktemp) && DISPATCH_ROUTE_SWEEP_SECONDS=1 go test . -count=1 -v -run '^(TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter|TestTheMountedServerHoldsAHiddenViewerOnEveryRow)Part[0-9]+$' > "$log" && awk -F'\t' '/route sweep seconds\t/ { f = $2 ".new"; if (!seen[f]++) print "row\tseconds" > f; print $3 "\t" $4 > f }' "$log" && for f in testdata/*_seconds.tsv.new; do mv "$f" "${f%.new}"; done
+//	log=$(mktemp) && out=$(mktemp -d) && env -u GOFLAGS -u DISPATCH_READ_DRIVE_ROWS DISPATCH_ROUTE_SWEEP_SECONDS=1 go test . -count=1 -v -run '^(TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter|TestTheMountedServerHoldsAHiddenViewerOnEveryRow)Part[0-9]+$' > "$log" && test "$(grep -c -E '^--- PASS: Test(EveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter|TheMountedServerHoldsAHiddenViewerOnEveryRow)Part[0-9]+ ' "$log")" = 16 && awk -F'\t' -v out="$out" '/route sweep seconds\t/ { f = out "/" substr($2, index($2, "/") + 1); if (!seen[f]++) print "row\tseconds" > f; print $3 "\t" $4 > f }' "$log" && mv "$out/read_drive_seconds.tsv" "$out/sight_walk_seconds.tsv" testdata/
 
 // routeSweepSecondsVariable turns on logRowSeconds.
 const routeSweepSecondsVariable = "DISPATCH_ROUTE_SWEEP_SECONDS"
@@ -298,16 +299,15 @@ func TestTheRouteSweepDealsNameWhatTheyMissOrRepeat(t *testing.T) {
 		}
 	})
 	t.Run("a measured row the table no longer lists", func(t *testing.T) {
-		if _, measured := seconds[moved]; !measured {
-			t.Fatalf("%s does not list %s, so dropping it from the table leaves no stale weight", driveSecondsPath, moved)
-		}
+		measured := maps.Clone(seconds)
+		measured[moved] = 1
 		fewer := slices.DeleteFunc(slices.Clone(rows), func(row string) bool { return row == moved })
-		want := append(unusedSeconds(seconds, rows), moved)
+		want := append(unusedSeconds(measured, rows), moved)
 		slices.Sort(want)
-		if unused := unusedSeconds(seconds, fewer); !slices.Equal(unused, want) {
+		if unused := unusedSeconds(measured, fewer); !slices.Equal(unused, want) {
 			t.Errorf("with %s dropped from the table, the seconds name %q as weighing no row, want %q", moved, unused, want)
 		}
-		if problems := dealProblems(fewer, driveDeal(fewer, seconds), lanes, driveLaneName); len(problems) != 0 {
+		if problems := dealProblems(fewer, driveDeal(fewer, measured), lanes, driveLaneName); len(problems) != 0 {
 			t.Errorf("the deal of the table without %s: %v, want every row dealt once", moved, problems)
 		}
 	})
@@ -321,11 +321,23 @@ func TestTheRouteSweepDealsNameWhatTheyMissOrRepeat(t *testing.T) {
 			}
 		}
 		slices.Sort(known)
-		if got, want := unmeasured.weigh(rows)(moved), known[len(known)/2]; got != want || got <= 0 {
-			t.Errorf("%s, which the seconds file does not list, weighs %v s, want the median of the rows it lists, %v s", moved, got, want)
+		want := 1.0
+		if len(known) > 0 {
+			want = known[len(known)/2]
+		}
+		if got := unmeasured.weigh(rows)(moved); got != want {
+			t.Errorf("%s, which the seconds file does not list, weighs %v s, want the median of the rows it lists (one second where it lists none), %v s", moved, got, want)
 		}
 		if problems := dealProblems(rows, driveDeal(rows, unmeasured), lanes, driveLaneName); len(problems) != 0 {
 			t.Errorf("the deal with %s not measured: %v, want every row dealt once", moved, problems)
+		}
+	})
+	t.Run("a seconds file that lists no row", func(t *testing.T) {
+		if got := (rowSeconds{}).weigh(rows)(moved); got != 1 {
+			t.Errorf("%s, with no row measured, weighs %v s, want one second", moved, got)
+		}
+		if problems := dealProblems(rows, driveDeal(rows, rowSeconds{}), lanes, driveLaneName); len(problems) != 0 {
+			t.Errorf("the deal with no row measured: %v, want every row dealt once", problems)
 		}
 	})
 	for _, row := range []struct{ name, raw, says string }{
