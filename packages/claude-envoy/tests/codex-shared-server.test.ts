@@ -255,13 +255,10 @@ describe("under Codex's shared app server", () => {
     expect(queued).toEqual([expect.stringContaining("the message itself")])
     expect(queued[0]).not.toContain("message not shown")
     const refused = ["received", "refused:startup_deferral", "nak"]
-    expect(answers().filter((answer) => !answer.startsWith("refusal:"))).toEqual([
-      ...refused,
-      ...refused,
-      ...refused,
-      "received",
-      "done",
-    ])
+    const verdicts = answers().filter(
+      (answer) => answer !== "progress" && !answer.startsWith("refusal:"),
+    )
+    expect(verdicts).toEqual([...refused, ...refused, ...refused, "received", "done"])
   })
 
   test("a thread ending while its transcript is unreadable cancels its delivery before a late file appears", async () => {

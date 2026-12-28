@@ -683,6 +683,9 @@ async function checkManagedLifecycle(
     return envoy
   }
 
+  const stillReading = "refused:startup_deferral"
+  const repliesOn = (reply: string, from: number) =>
+    hub.published.slice(from).filter(({ subject }) => subject === reply).map(({ payload }) => payload)
   let repliesFrom = 0
   function sendOrdinary(seq = 1, reply = "_INBOX.managed-ordinary"): void {
     const since = (repliesFrom = hub.published.length)
@@ -705,13 +708,12 @@ async function checkManagedLifecycle(
         }),
       }),
     }
-    const refused = (from: number) =>
-      hub.published.slice(from).some(({ subject, payload }) => subject === reply && payload === "nak")
     const deliver = (delivered: number): void => {
       const from = hub.published.length
       hub.deliverRelay(threadId, { ...frame, delivered })
-      void hub.until(() => refused(from)).then(() => {
-        if (repliesFrom === since) deliver(delivered + 1)
+      const answered = () => repliesOn(reply, from).some((payload) => payload === "nak" || payload === "done")
+      void hub.until(answered).then(() => {
+        if (repliesFrom === since && repliesOn(reply, from).includes(stillReading)) deliver(delivered + 1)
       })
     }
     deliver(1)
@@ -1814,11 +1816,13 @@ await takeInbox(inbox, "hook", undefined, async (name) => {
     )
     if (beforeAdd || lostReply || failedAdd || acceptCrash) {
       if (lostReply || failedAdd || acceptCrash) {
-        await until("the replayed managed relay to settle after exact consumption", () =>
-          hub.published.slice(repliesFrom).some(({ subject, payload }) =>
-            subject === "_INBOX.managed-ordinary" && payload === "done",
-          ),
-        )
+        await until("the replayed managed relay to settle after exact consumption", () => {
+          const replies = repliesOn("_INBOX.managed-ordinary", repliesFrom)
+          if (replies.some((reply, at) => reply === "nak" && replies[at - 1] !== stillReading)) {
+            throw new Error(`Envoy refused the replayed relay for more than an unread transcript (${replies.join(", ")}): ${envoy.stderr()}`)
+          }
+          return replies.includes("done")
+        })
       }
       if (capacity) {
         sendOrdinary(2, "_INBOX.managed-duplicate")
