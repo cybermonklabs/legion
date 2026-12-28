@@ -47,7 +47,10 @@ go_test(
         "//:.github/workflows/main-cache.yaml",
     ],  # keep
     embed = [":testkeys_lib"],
-    tools = ["go_sdk"],  # keep
+    tools = [
+        "git",
+        "go_sdk",
+    ],  # keep
     deps = [
         "//tools/testkeys/internal/golist",
         "//tools/testkeys/internal/keys",

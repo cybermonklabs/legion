@@ -6,7 +6,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "", Auth: authPublic, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "", Caller: callerRule{Kind: callerNone}, Versions: onlyV2,
 		Sight: sightDeployment,
 		Read:  declaredRead("GET /api/v1"),
 		Description: "This index: every /api/v2 route, sorted by path then method; every route is on one page unless the request names a limit (any of 1 or more) or an offset." +
@@ -17,6 +17,6 @@ var _ = declareRow(func(s *server) routeRow {
 		List:     listBounds{Whole: true},
 		Query:    routeIndexV2Query{},
 		Shape:    routeShape{Status: http.StatusOK, Response: routeIndexV2{}},
-		Refusals: listRefusals(),
+		Refusals: listRefusals(serviceTokenOffRouteRefusal),
 	}
 })

@@ -51,13 +51,13 @@ var heldWalkPresented = []heldWalkCredential{heldWalkCookie, heldWalkPersonal, h
 // public row that names scopes or authorities (gated) admits all three. The deployment's shared
 // agent token (Deps.AgentTokens, "agent-token" here) names no person, so no hold of a person can
 // apply to it, and the walk does not present it. known is false for an auth cell it does not name.
-func heldWalkCredentials(cell routeAuth) (credentials []heldWalkCredential, known bool) {
+func heldWalkCredentials(cell string) (credentials []heldWalkCredential, known bool) {
 	switch cell {
-	case authAny, authPublic:
+	case "any", "public":
 		return []heldWalkCredential{heldWalkCookie, heldWalkPersonal, heldWalkBroker}, true
-	case authBearer:
+	case "bearer":
 		return []heldWalkCredential{heldWalkPersonal, heldWalkBroker}, true
-	case authBrowser, authSignIn:
+	case "browser", "sign-in":
 		return []heldWalkCredential{heldWalkCookie}, true
 	}
 	return nil, false
@@ -67,10 +67,10 @@ func heldWalkCredentials(cell routeAuth) (credentials []heldWalkCredential, know
 // names for the cell, on a route that resolves its caller. A public row that names no scopes and no
 // authorities resolves none, so it accepts none. known is false for an auth cell
 // heldWalkCredentials does not name.
-func heldWalkAccepted(cell routeAuth, gated bool) (accepted map[heldWalkCredential]bool, known bool) {
+func heldWalkAccepted(cell string, gated bool) (accepted map[heldWalkCredential]bool, known bool) {
 	credentials, known := heldWalkCredentials(cell)
 	accepted = map[heldWalkCredential]bool{}
-	if cell == authPublic && !gated {
+	if cell == "public" && !gated {
 		return accepted, known
 	}
 	for _, credential := range credentials {
@@ -94,9 +94,10 @@ func heldWalkPairsOfTheRows(t *testing.T) (pairs, tokenPairs, routes int) {
 		if row.OfINFRA979 {
 			continue
 		}
-		accepted, known := heldWalkAccepted(row.Auth, len(row.OAuthScopes) > 0 || len(row.Authorities) > 0)
+		cell := row.Caller.auth()
+		accepted, known := heldWalkAccepted(cell, len(row.Caller.scopes()) > 0 || len(row.Authorities) > 0)
 		if !known {
-			t.Fatalf("the row %s %s is %q, an auth cell the walk names no credential for", row.Method, row.Pattern, row.Auth)
+			t.Fatalf("the row %s %s is %q, an auth cell the walk names no credential for", row.Method, row.Pattern, cell)
 		}
 		routes++
 		pairs += heldWalkCallers * len(heldWalkPresented)
@@ -226,6 +227,32 @@ var heldWalkNewRoutes = []string{
 	"GET /api/v2/issues/{key}/runs/{run}/reports/{receipt}",
 }
 
+func checkHeldWalkConfinement(t *testing.T, name string, listed map[string]any, response *httptest.ResponseRecorder) {
+	t.Helper()
+	wantStatus, wantCode := serviceTokenListRefusal(name)
+	gotCode := refusalCode(response.Body.Bytes())
+	if response.Code != wantStatus || gotCode != wantCode {
+		t.Errorf("%s with a verified unlisted service account answered %d %s, want %d %s",
+			name, response.Code, heldWalkBody(response), wantStatus, wantCode)
+	}
+	for _, code := range []apicode.Code{apicode.Unauthorized, apicode.AccessAccountRequired, apicode.ProjectRepositoryReaderRequired} {
+		// A route that answers a list-specific 403 can also document 401 for other credentials.
+		if code == apicode.Unauthorized && wantStatus == http.StatusForbidden {
+			continue
+		}
+		status, documented := listed[code.Name()]
+		produced := response.Code == code.Status() && gotCode == code.Name()
+		switch {
+		case documented && (!produced || status != float64(response.Code)):
+			t.Errorf("document check: %s lists %v %s, and the verified unlisted service account got %d %s (listed, never produced)",
+				name, status, code.Name(), response.Code, gotCode)
+		case produced && !documented:
+			t.Errorf("document check: %s does not list %d %s, and the verified unlisted service account got it (produced, not listed)",
+				name, response.Code, gotCode)
+		}
+	}
+}
+
 // The OpenAPI document lists 401 MEMBERSHIP_HELD and 503 IDENTITY_UNAVAILABLE among an /api/v2
 // operation's x-refusal-codes (openAPIOperationCodes, callerCodes). The walk holds that list to what
 // the server answers. It takes every /api/v2 route of (&server{}).routes() that the document gives
@@ -240,6 +267,10 @@ var heldWalkNewRoutes = []string{
 //     code exactly where at least one presented credential, accepted or not, gets it. A code
 //     listed that no credential gets fails, and so does a code a credential gets that is not
 //     listed.
+//
+// Each operation also receives a verified projected token whose subject is absent from the
+// four service-account lists. The walk compares its confinement refusal with the checked-in
+// OpenAPI entry in both directions.
 //
 // A cookie session is not held (INFRA-4143): the held person's cookie is live while another
 // Google account's sign-in holds their tokens (R3's sixth event), and only the credential-write
@@ -273,13 +304,21 @@ func TestEveryRouteRefusesAHeldCallerAndOneWhoseHoldCannotBeRead(t *testing.T) {
 		_, _ = io.WriteString(w, "{}")
 	}))
 	testcleanup.Add(t, secrets.Close)
+	issuer := newServiceTokenIssuer(t)
+	projected := issuer.mint(t, serviceTokenAudience)
+	listedSubject := ServiceSubject{Subject: "system:serviceaccount:dispatch:hold-walk-reader"}
 	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{
-		store:           database,
-		standing:        standingAnswers{},
-		identity:        identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions, Membership: membership, Cache: cache},
-		identityCache:   cache,
-		brokerTokens:    stubBrokerTokens(t, broker),
-		agentSecretsURL: secrets.URL,
+		store:                    database,
+		standing:                 standingAnswers{},
+		identity:                 identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions, Membership: membership, Cache: cache},
+		identityCache:            cache,
+		brokerTokens:             stubBrokerTokens(t, broker),
+		agentSecretsURL:          secrets.URL,
+		oidc:                     issuer.verifier(t),
+		accessAccounts:           []ServiceSubject{listedSubject},
+		projectRepositoryReaders: []ServiceSubject{listedSubject},
+		privacyStores:            PrivacyStores{listedSubject: "hold-walk"},
+		sessionMoveConsumers:     []ServiceSubject{listedSubject},
 	})
 	presenter := newBrokerCaller(t)
 	callerOf := func(person, state string, want apicode.Code) heldWalkCaller {
@@ -359,8 +398,13 @@ func TestEveryRouteRefusesAHeldCallerAndOneWhoseHoldCannotBeRead(t *testing.T) {
 		return testwait.Receive(t, fmt.Sprintf("the %s of the person %s on %s %s to answer", credential, caller.state, route.Method, route.Pattern), answered)
 	}
 
+	var committed openAPIDocumentForTest
+	if err := json.Unmarshal(committedOpenAPIOf(t, apiV2), &committed); err != nil {
+		t.Fatalf("read the committed /api/v2 refusal codes: %v", err)
+	}
+
 	routes := (&server{}).routes()
-	var probed, tokenProbed atomic.Int64
+	var probed, tokenProbed, projectedUnauthorized, projectedForbidden atomic.Int64
 	var mu sync.Mutex
 	answers := map[string][]heldWalkAnswer{}
 	logged := map[string]string{}
@@ -376,15 +420,15 @@ func TestEveryRouteRefusesAHeldCallerAndOneWhoseHoldCannotBeRead(t *testing.T) {
 				continue
 			}
 			name := route.Method + " " + route.Pattern
-			gated := len(route.OAuthScopes) > 0 || len(route.Authorities) > 0
-			accepted, known := heldWalkAccepted(route.Auth, gated)
+			cell := route.Caller.auth()
+			gated := len(route.Caller.scopes()) > 0 || len(route.Authorities) > 0
+			accepted, known := heldWalkAccepted(cell, gated)
 			if !known {
-				t.Errorf("%s is %q, an auth cell the walk names no credential for", name, route.Auth)
+				t.Errorf("%s is %q, an auth cell the walk names no credential for", name, cell)
 				continue
 			}
 			listed := openAPIOperationCodes(route)
 			walkedRoutes++
-			cell := string(route.Auth)
 			if gated {
 				cell += " (gated)"
 			}
@@ -396,11 +440,23 @@ func TestEveryRouteRefusesAHeldCallerAndOneWhoseHoldCannotBeRead(t *testing.T) {
 			switch {
 			case guarded:
 				logged[name] = "behind the credential-write guard, " + cell
-			case route.Auth == authBrowser || route.Auth == authSignIn || route.Auth == authPublic || name == "GET /api/v2/me":
+			case route.Caller.auth() == "browser" || route.Caller.auth() == "sign-in" || route.Caller.auth() == "public" || name == "GET /api/v2/me":
 				logged[name] = cell
 			}
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
+				operation := committed.Paths[route.Pattern][strings.ToLower(route.Method)]
+				if operation.RefusalCodes == nil {
+					t.Errorf("document check: %s has no x-refusal-codes in the committed OpenAPI document", name)
+				}
+				response := agentRequest(t, handler, route.Method, walkTarget(route.Pattern), nil, projected)
+				checkHeldWalkConfinement(t, name, operation.RefusalCodes, response)
+				switch response.Code {
+				case http.StatusUnauthorized:
+					projectedUnauthorized.Add(1)
+				case http.StatusForbidden:
+					projectedForbidden.Add(1)
+				}
 				var seen []heldWalkAnswer
 				for _, credential := range heldWalkPresented {
 					for _, caller := range callers {
@@ -477,6 +533,12 @@ func TestEveryRouteRefusesAHeldCallerAndOneWhoseHoldCannotBeRead(t *testing.T) {
 	if got := probed.Load(); got != int64(wantPairs) || walkedRoutes != wantRoutes || tokenProbed.Load() != int64(wantTokenPairs) {
 		t.Fatalf("count guard: the walk probed %d (route, caller) pairs over %d routes, %d of them an accepted token, and the route rows give %d pairs over %d routes, %d of them an accepted token",
 			got, walkedRoutes, tokenProbed.Load(), wantPairs, wantRoutes, wantTokenPairs)
+	}
+	unauthorized, forbidden := projectedUnauthorized.Load(), projectedForbidden.Load()
+	t.Logf("the walk probed %d additional (route, caller) pairs with a verified unlisted service account: %d answered 401, %d answered 403",
+		unauthorized+forbidden, unauthorized, forbidden)
+	if unauthorized+forbidden != int64(wantRoutes) {
+		t.Errorf("the unlisted service account got %d confinement refusals, want one on each of %d routes", unauthorized+forbidden, wantRoutes)
 	}
 	for _, code := range heldWalkDocumentCodes {
 		t.Logf("document check, %s: listed on %d of %d operations; got by an accepted credential on %d, and only by a credential presented but not accepted on %d",

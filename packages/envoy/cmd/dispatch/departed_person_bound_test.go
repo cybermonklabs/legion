@@ -267,12 +267,10 @@ func testHoldBoundWorstSchedule(t *testing.T, scale clock.DurationScale) {
 	defer func() { cancel(); <-finished }()
 	go func() {
 		defer close(finished)
-		api.RunMaintenanceSweep(ctx, pool, scale.Duration(api.MaintenanceSweepInterval), leases, func(ctx context.Context) error {
-			if people.afterEmpty == nil {
-				return clock.Real().Sleep(ctx, sweepDelay)
+		api.RunMaintenanceSweep(ctx, pool, scale.Duration(api.MaintenanceSweepInterval), leases, func(ctx context.Context) {
+			if people.afterEmpty == nil && clock.Real().Sleep(ctx, sweepDelay) != nil {
+				return
 			}
-			return nil
-		}, func(ctx context.Context) {
 			step := &boundSignedOutStep{}
 			people.signedOutStep.Store(step)
 			if n := pass.Run(ctx); n.Held != 0 || n.Confirmed != 0 || n.CouldNotAsk != 0 {
@@ -839,7 +837,7 @@ func boundMarkProbe(req *http.Request) {
 func newBoundRig(t *testing.T, scale clock.DurationScale) *credentialsRig {
 	t.Helper()
 	var admissions atomic.Pointer[boundAdmissions]
-	r := newCredentialsRig(t, rigOptions{holdTimingScale: scale, broker: []ciphertest.Option{ciphertest.WithObserver(func(req *http.Request) {
+	r := newCredentialsRig(t, rigOptions{holdTimingScale: scale, measureHoldBound: true, broker: []ciphertest.Option{ciphertest.WithObserver(func(req *http.Request) {
 		admissions.Load().brokerServing(req)
 	})}})
 	admissions.Store(r.admissions)
