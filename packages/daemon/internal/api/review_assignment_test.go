@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -16,6 +17,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/credential"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
@@ -118,6 +121,91 @@ func reviewAssignmentOf(t *testing.T, h *harness, issue string) *record.ReviewAs
 		t.Fatalf("read the review assignment of %s: %v", issue, err)
 	}
 	return assigned
+}
+
+func TestAssignedDeliveredReviewPromptCarriesItsPinnedScope(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		inputAuthor claim.Agent
+		targets     []string
+	}{
+		{"both targets", "implementer", []string{plan.DefaultTask + " at " + headSHA, "dependency at " + sideHead}},
+		{"reviewer authored the dependency", "reviewer", []string{plan.DefaultTask + " at " + headSHA}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			assignedDeliveredFixture(t, h, "implementer", assignedIssue, tc.inputAuthor, false)
+			recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+				if err := records.SetJoinedHeads(ctx, tx, assignedIssue, 1, "dependency", nextSideHead, nil); err != nil {
+					return err
+				}
+				pins := map[string]string{"dependency": sideHead, "work:dependency": nextSideHead}
+				answer := map[string]string{"dependency": sideHead, "work:dependency": nextSideHead,
+					"attestation:dependency:peer:2": sideHead, record.HeadReadKey(plan.DefaultTask): headSHA}
+				joined := record.ReadAnswered(answer, plan.DefaultTask, pins)
+				return records.SetJoinedHeads(ctx, tx, assignedIssue, 1, plan.DefaultTask, headSHA, joined)
+			})
+			architect := newLiveClaim(t, h, assignedIssue, claim.RoleArchitect)
+			response := h.request(http.MethodPost, reviewAssignRoute, ReviewAssignRequest{
+				GrantID: architect.grant(t), Issue: assignedIssue, Repo: assignedRepo, PullRequest: 42, Head: headSHA,
+			}, nil)
+			if response.Code != http.StatusOK {
+				t.Fatalf("assign the delivered review = %d %s, want 200", response.Code, response.Body)
+			}
+			saved := reviewAssignmentOf(t, h, assignedIssue)
+			if saved == nil || saved.Delivered == nil || saved.Head != headSHA || saved.AssignedBy != string(architect.token) {
+				t.Fatalf("the architect's delivered review at %s was not saved: %+v", headSHA, saved)
+			}
+			var payload []byte
+			row := saved.Delivered.Entry
+			if err := h.store.Pool().QueryRow(t.Context(), `select payload from outbox
+				where id = $1 and issue = $2 and kind = 'supervise'`, row, assignedIssue).Scan(&payload); err != nil {
+				t.Fatal(err)
+			}
+			var start record.SuperviseRequest
+			if err := json.Unmarshal(payload, &start); err != nil {
+				t.Fatal(err)
+			}
+			reviewer := untaskedClaim(t, h, assignedIssue, claim.RoleReviewer)
+			if start.Op != "start" || !start.DeliveredReview || start.Role != claim.RoleReviewer ||
+				start.Claim != reviewer.token || start.Claim != saved.Delivered.Worker || start.Agent != saved.Delivered.SessionAgent() ||
+				start.Tree != assignedIssue || start.Generation != saved.Generation {
+				t.Fatalf("outbox entry %d does not start the assigned reviewer: %+v", row, start)
+			}
+			conn := fake.NewConn()
+			id := record.OutboxDeliveryID(row)
+			holdingTask(t, h, reviewer, supervise.RequestDeliver{ID: id, Row: row, Entry: row, Task: start.Task,
+				Phase: phase.Reviewing, Generation: start.Generation, Role: start.Role, Agent: start.Agent})
+			machine := machineOf(t, reviewer)
+			h.conns.Register(reviewer.token, conn)
+			if err := machine.Handle(t.Context(), supervise.StreamHello{Claim: reviewer.token, Generation: machine.Claim().Generation}); err != nil {
+				t.Fatalf("connect the reviewer to the worker stream: %v", err)
+			}
+			machine.Wait()
+			sent := conn.Prompts()
+			if len(sent) != 1 || sent[0].DeliveryID != id || !strings.Contains(sent[0].Message, start.Task) {
+				t.Fatalf("worker prompts = %+v, want the task of outbox entry %d", sent, row)
+			}
+			prompt := sent[0].Message
+			t.Logf("outbox entry %d sent to %s:\n%s", row, start.Claim, prompt)
+			for _, want := range []struct {
+				name string
+				text string
+			}{
+				{"delivered pull and exact requested head", "Review the delivered head " + headSHA + " of " + assignedRepo + "#42"},
+				{"recorded native pin list", "Recorded join input pins\n\n- dependency at " + sideHead +
+					"\n- work:dependency at " + nextSideHead + "\n\n"},
+				{"complete assigned target list", "Assigned implementation targets\n\n- " + strings.Join(tc.targets, "\n- ") + "\n\n"},
+				{"rejection task naming", "list every failed assigned task ID exactly once in failed_tasks"},
+				{"review and handoff at the requested head", "Submit your review at that head, then complete the review handoff at the same head."},
+			} {
+				if !strings.Contains(prompt, want.text) {
+					t.Errorf("worker prompt missing %s %q", want.name, want.text)
+				}
+			}
+		})
+	}
 }
 
 func TestAnArchitectAssignsItsReviewerAPullRequestOfASHA256Repository(t *testing.T) {

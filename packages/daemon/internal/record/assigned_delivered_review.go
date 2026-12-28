@@ -32,6 +32,7 @@ type DeliveredReview struct {
 	PullMerge    string
 	PullMergedAt time.Time
 	Inputs       string
+	JoinPins     map[string]string `json:"-"`
 	Targets      map[string]ReviewedImplementation
 	Reported     bool
 }
@@ -80,7 +81,7 @@ func ReviewOfDelivery(ctx context.Context, records Store, tx pgx.Tx, issue Issue
 	if !found {
 		return nil, &DeliveredReviewRefusal{Reason: "The current plan has no task for that delivered pull request."}
 	}
-	inputs, ready := deliveryReviewInputs(stored, owner)
+	inputs, pins, ready := deliveryReviewInputs(stored, owner)
 	if !ready {
 		return nil, &DeliveredReviewRefusal{Reason: "The delivered head has no recorded join of the task's current inputs."}
 	}
@@ -102,7 +103,7 @@ func ReviewOfDelivery(ctx context.Context, records Store, tx pgx.Tx, issue Issue
 		if !commitid.Valid(head) {
 			continue
 		}
-		snapshot, ready := deliveryReviewInputs(stored, row)
+		snapshot, _, ready := deliveryReviewInputs(stored, row)
 		if ready {
 			targets[id] = ReviewedImplementation{Head: head, Block: row.BlockID, Inputs: snapshot}
 		}
@@ -134,7 +135,7 @@ func ReviewOfDelivery(ctx context.Context, records Store, tx pgx.Tx, issue Issue
 	}
 	scope := &DeliveredReview{Worker: worker, Agent: agent, Tree: issue.Tree, Delivery: issue.Merge,
 		PullTask: pull.Task, PullBranch: pull.Branch, PullBase: pull.Base, PullMerge: pull.MergeSHA,
-		PullMergedAt: pull.MergedAt, Inputs: inputs, Targets: targets}
+		PullMergedAt: pull.MergedAt, Inputs: inputs, JoinPins: pins, Targets: targets}
 	for id := range targets {
 		if !IndependentAssignedReview(stored, *scope, id) {
 			delete(targets, id)
@@ -163,15 +164,16 @@ func reviewDeliveryPull(ctx context.Context, records Store, tx pgx.Tx, issue Iss
 	return pull, nil
 }
 
-func deliveryReviewInputs(stored *StoredPlan, task PlanTask) (string, bool) {
+func deliveryReviewInputs(stored *StoredPlan, task PlanTask) (string, map[string]string, bool) {
 	current, ready := stored.JoinInputs(task.Task)
-	if !ready || !maps.Equal(joinedInputHeads(task.JoinedInputs), current) {
-		return "", false
+	pins := joinedInputHeads(task.JoinedInputs)
+	if !ready || !maps.Equal(pins, current) {
+		return "", nil, false
 	}
 	return ReadInputsDigest(map[string]string{
 		"block": task.BlockID, "passed": task.PassedHead, "joined": task.JoinedHead,
 		"recorded": ReadComparedValue(task.JoinedInputs), "current": ReadComparedValue(current),
-	}), true
+	}), pins, true
 }
 
 func CurrentDeliveredReview(ctx context.Context, records Store, tx pgx.Tx, issue Issue, a ReviewAssignment) (*StoredPlan, error) {
@@ -199,7 +201,7 @@ func CurrentDeliveredReview(ctx context.Context, records Store, tx pgx.Tx, issue
 	if !found {
 		return nil, nil
 	}
-	inputs, ready := deliveryReviewInputs(stored, task)
+	inputs, _, ready := deliveryReviewInputs(stored, task)
 	if !ready || inputs != d.Inputs || len(d.Targets) == 0 {
 		return nil, nil
 	}
@@ -208,7 +210,7 @@ func CurrentDeliveredReview(ctx context.Context, records Store, tx pgx.Tx, issue
 		if !found || !stored.Implements(id) || row.BlockID != target.Block {
 			return nil, nil
 		}
-		current, ready := deliveryReviewInputs(stored, row)
+		current, _, ready := deliveryReviewInputs(stored, row)
 		if !ready || current != target.Inputs {
 			return nil, nil
 		}

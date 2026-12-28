@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -126,7 +128,7 @@ func (s *server) reviewAssign(w http.ResponseWriter, r *http.Request) {
 			}
 			row, err := record.NewOutboxRow(issue.Key, record.SuperviseRequest{Op: "start", Tree: current.Tree,
 				Role: claim.RoleReviewer, Claim: d.Worker, Agent: d.SessionAgent(), Generation: assigned.Generation, DeliveredReview: true,
-				Task: fmt.Sprintf("Review the delivered head %s of %s#%d and its joined inputs. Submit your review at that head, then complete the review handoff at the same head.", assigned.Head, assigned.Repo, assigned.Number)}, assigned.AssignedAt)
+				Task: deliveredReviewTask(assigned, d)}, assigned.AssignedAt)
 			if err != nil {
 				return err
 			}
@@ -175,6 +177,25 @@ func (s *server) reviewAssign(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.writeAnswer(w, r, AnswerEmptyObject, http.StatusOK, EmptyResponse{})
+}
+
+func deliveredReviewTask(assigned record.ReviewAssignment, review *record.DeliveredReview) string {
+	var task strings.Builder
+	fmt.Fprintf(&task, "Review the delivered head %s of %s#%d and its joined inputs.\n\n", assigned.Head, assigned.Repo, assigned.Number)
+	task.WriteString("Recorded join input pins\n\n")
+	if len(review.JoinPins) == 0 {
+		task.WriteString("None.\n")
+	}
+	for _, id := range slices.Sorted(maps.Keys(review.JoinPins)) {
+		fmt.Fprintf(&task, "- %s at %s\n", id, review.JoinPins[id])
+	}
+	task.WriteString("\nAssigned implementation targets\n\n")
+	for _, id := range slices.Sorted(maps.Keys(review.Targets)) {
+		fmt.Fprintf(&task, "- %s at %s\n", id, review.Targets[id].Head)
+	}
+	task.WriteString("\nSubmit your review at that head, then complete the review handoff at the same head. " +
+		"If you request changes, list every failed assigned task ID exactly once in failed_tasks on handoff_complete.")
+	return task.String()
 }
 
 func activeDeliveredReviewRetry(active *record.ReviewAssignment, req ReviewAssignRequest) error {
