@@ -282,7 +282,7 @@ alter table issues
   drop column old_rank;
 ```
 
-Squawk reads all that follows `squawk-ignore` on its line as names of rules, so the release cannot stand on that line.
+Write the release on a line of its own: Squawk reads plain text after `squawk-ignore` on its line as names of rules.
 Squawk does not read a `do` block or the body of a function, so write each removal as a statement of its own.
 The reviewer checks that the named release has already shipped.
 In CI, `//packages/envoy/cmd/dispatch:dispatch_previous_schema_test` starts the previous release on the new schema, and that release writes a project and an issue there and reads its main pages.
