@@ -21,6 +21,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -907,6 +908,29 @@ func (c *Client) StoppedMoveOwner(ctx context.Context, sessionID string) (listen
 		return listenerwire.StoppedMoveOwner{}, fmt.Errorf("%w: ambiguous stopped move owner", ErrUnavailable)
 	}
 	return owner, nil
+}
+
+func (c *Client) StoppedMoveRegistration(ctx context.Context, sessionID string) (listenerwire.StoppedMoveRegistration, error) {
+	route := "/v1/registry/" + url.PathEscape(sessionID)
+	response, err := c.get(ctx, route, "?view="+listenerwire.StoppedMoveRegistrationView)
+	if err != nil {
+		return listenerwire.StoppedMoveRegistration{}, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode == http.StatusNotFound {
+		return listenerwire.StoppedMoveRegistration{}, ErrNotFound
+	}
+	if response.StatusCode != http.StatusOK {
+		return listenerwire.StoppedMoveRegistration{}, unavailableGetStatus(response, route)
+	}
+	var registration listenerwire.StoppedMoveRegistration
+	if err := json.NewDecoder(response.Body).Decode(&registration); err != nil {
+		return listenerwire.StoppedMoveRegistration{}, fmt.Errorf("%w: decode stopped move registration: %v", ErrUnavailable, err)
+	}
+	if registration.SessionID != sessionID || strings.IndexFunc(registration.KeyThumbprint, unicode.IsSpace) >= 0 {
+		return listenerwire.StoppedMoveRegistration{}, fmt.Errorf("%w: invalid stopped move registration", ErrUnavailable)
+	}
+	return registration, nil
 }
 
 // SessionPlugin reads plugin telemetry without adding fields to the session roster.
