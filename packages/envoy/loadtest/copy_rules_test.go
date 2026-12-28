@@ -27,10 +27,11 @@ import (
 )
 
 type schemaColumn struct {
-	Table    string
-	Name     string
-	DataType string
-	UDTName  string
+	Table     string
+	Name      string
+	DataType  string
+	UDTName   string
+	Generated bool
 }
 
 func isUUIDType(dataType, udtName string) bool {
@@ -70,7 +71,7 @@ func isGlobalTextType(udtName string) bool {
 // is classified by its rule, PKCols aside, which names the key the scrub updates by and no class;
 // every text, varchar, json, jsonb and text array column of a global table, copied once, is
 // classified by its rule in the same way; and every pgvector column of a replicate table the copy
-// writes is in VectorCols.
+// writes is in VectorCols, a generated one aside, whose value follows the columns it is made from.
 func TestEveryTableOfTheSchemaHasACopyRule(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -99,7 +100,7 @@ func TestEveryTableOfTheSchemaHasACopyRule(t *testing.T) {
 	}
 
 	colRows, err := database.Pool.Query(ctx, `
-		select table_name, column_name, data_type, udt_name
+		select table_name, column_name, data_type, udt_name, is_generated = 'ALWAYS'
 		from information_schema.columns
 		where table_schema = 'public'
 		order by table_name, ordinal_position
@@ -111,7 +112,7 @@ func TestEveryTableOfTheSchemaHasACopyRule(t *testing.T) {
 	colsByTable := map[string][]schemaColumn{}
 	for colRows.Next() {
 		var c schemaColumn
-		if err := colRows.Scan(&c.Table, &c.Name, &c.DataType, &c.UDTName); err != nil {
+		if err := colRows.Scan(&c.Table, &c.Name, &c.DataType, &c.UDTName, &c.Generated); err != nil {
 			t.Fatalf("scan column: %v", err)
 		}
 		colsByTable[c.Table] = append(colsByTable[c.Table], c)
@@ -196,7 +197,7 @@ func TestEveryTableOfTheSchemaHasACopyRule(t *testing.T) {
 				if isKeyNamedColumn(c.Name) && !classified[c.Name] {
 					failures = append(failures, fmt.Sprintf("replicate table %q key-named column %q (%s/%s) is not classified", table, c.Name, c.DataType, c.UDTName))
 				}
-				if rule.KeptBy == "" && isVectorType(c.UDTName) && !slices.Contains(rule.VectorCols, c.Name) {
+				if rule.KeptBy == "" && !c.Generated && isVectorType(c.UDTName) && !slices.Contains(rule.VectorCols, c.Name) {
 					failures = append(failures, fmt.Sprintf("replicate table %q vector column %q (%s) is not in VectorCols: each replica would repeat its source's vector", table, c.Name, c.UDTName))
 				}
 			}

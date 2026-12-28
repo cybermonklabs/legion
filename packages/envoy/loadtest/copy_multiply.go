@@ -315,6 +315,7 @@ var copyWrittenAfter = map[string][]string{
 	"workflow_nodes":                {"issues"},
 	"workflow_tuples":               {"workflow_nodes"},
 	"embeddings":                    {"artifact_versions", "artifacts", "asks", "comments", "embedding_issue_sources", "issues", "messages"},
+	"meaning_vectors":               {"embeddings"},
 	"ask_block_state":               {"asks", "comments", "messages"},
 	"comment_block_state":           {"asks", "comments", "messages"},
 	"message_block_state":           {"asks", "comments", "messages"},
@@ -322,6 +323,14 @@ var copyWrittenAfter = map[string][]string{
 	"issue_role_session_holders":    {"issue_role_holders"},
 	"legion_current":                {"legion_observations"},
 	"check_state_serials":           {"artifact_reviews"},
+}
+
+// copyPausedTriggers names, by table, the triggers whose writes of that table would write rows of a
+// table the copy writes from its own source rows: the multiply disables them while it writes the
+// table's replicas, an upsert over the rows other triggers wrote first among them, and the rename of
+// private keys while it renames, so a replica holds its source's rows and no others.
+var copyPausedTriggers = map[string][]string{
+	"embeddings": {"meaning_vectors_insert", "meaning_vectors_update", "meaning_vectors_relabel", "meaning_vectors_clear"},
 }
 
 func copyReplicatedTables(meta map[string]*copyTableMeta) (order []string, deferred map[string][]string) {
@@ -1023,6 +1032,9 @@ func columnExpr(table string, rule copyTableRule, c copyColumn) (string, bool) {
 	}
 	in := func(list []string) bool { return slices.Contains(list, c.Name) }
 	if in(rule.VectorCols) {
+		if c.UDT == "halfvec" {
+			return fmt.Sprintf("loadtest_copy.vec(%s::vector, $1)::halfvec", col), true
+		}
 		return fmt.Sprintf("loadtest_copy.vec(%s, $1)", col), true
 	}
 	textual := c.UDT == "text" || c.UDT == "varchar"
@@ -1205,10 +1217,14 @@ func (mp *copyMultiplier) replicate(ctx context.Context, table string, r int) er
 			return err
 		}
 		insert := meta.replicaInsertSQL(rule, remapped, mp.deferred[table], copyShiftLiteral(mp.rec.TimeShiftSeconds))
+		restore, err := pauseTriggers(ctx, tx, copyPausedTriggers[table], nil)
+		if err != nil {
+			return err
+		}
 		if _, err := tx.Exec(ctx, insert, r); err != nil {
 			return fmt.Errorf("%w\n%s", err, insert)
 		}
-		return nil
+		return restore()
 	})
 	if err != nil {
 		return err

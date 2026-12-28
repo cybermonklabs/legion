@@ -24,6 +24,7 @@ const (
 	copyKindSessionOwners    = "session_owners"
 	copyKindSearchWindows    = "search_windows"
 	copyKindOpenChecks       = "open_checks"
+	copyKindMeaningVectors   = "meaning_vectors"
 )
 
 const (

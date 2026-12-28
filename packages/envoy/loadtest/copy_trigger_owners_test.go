@@ -240,9 +240,11 @@ func TestEveryTriggerOwnerIsWrittenInOrder(t *testing.T) {
 }
 
 // TestEachReplicaHoldsItsMeaningVectors writes issues with comments, gives each issue and each
-// comment's block an embedding, so the embeddings triggers write the clone's meaning vectors, and
-// copies at multiple 3: meaning_vectors holds three times the clone's rows, a replica's written by
-// the trigger from the replica's own owner.
+// comment's block an embedding, so the embeddings triggers write the clone's meaning vectors,
+// deletes one issue's vector, since production holds a vector for only some of its embeddings, and
+// copies at multiple 3: meaning_vectors holds three times the clone's rows, as the copy's record
+// counts them, no replica of that issue holds a vector, and each vector is its own embedding's,
+// the halfvec's rounding apart.
 func TestEachReplicaHoldsItsMeaningVectors(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -258,16 +260,46 @@ func TestEachReplicaHoldsItsMeaningVectors(t *testing.T) {
 		copyTestVector(1)); err != nil {
 		t.Fatalf("embed the source: %v", err)
 	}
-	clone := countTable(t, ctx, database.Pool, "meaning_vectors")
-	if clone == 0 {
-		t.Fatal("the embeddings triggers wrote no meaning vector for the source, so the test reads nothing")
+	unvectored := func() (n int64) {
+		t.Helper()
+		if err := database.Pool.QueryRow(ctx, `select count(*) from embeddings e where e.kind = 'issue'
+			and not exists (select from meaning_vectors m where m.kind = e.kind and m.id = e.id)`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
 	}
-	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
+	if _, err := database.Pool.Exec(ctx, `delete from meaning_vectors
+		where kind = 'issue' and id = (select min(id) from meaning_vectors where kind = 'issue')`); err != nil {
+		t.Fatalf("delete an issue's meaning vector: %v", err)
+	}
+	clone := countTable(t, ctx, database.Pool, "meaning_vectors")
+	if clone == 0 || unvectored() != 1 {
+		t.Fatalf("the source holds %d meaning vectors and %d issue embeddings without one, want some and 1, so the test reads nothing", clone, unvectored())
+	}
+	rec, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
 		Multiple: 3, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: time.Now().UTC(),
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatalf("copyDatabase: %v", err)
 	}
-	if copied := countTable(t, ctx, database.Pool, "meaning_vectors"); copied != 3*clone {
+	copied := countTable(t, ctx, database.Pool, "meaning_vectors")
+	if copied != 3*clone {
 		t.Errorf("meaning_vectors holds %d rows after the copy, want 3 times the clone's %d", copied, clone)
+	}
+	if i := slices.IndexFunc(rec.Kinds, func(k copyKindCount) bool { return k.Kind == copyKindMeaningVectors }); i < 0 ||
+		rec.Kinds[i].Clone != clone || rec.Kinds[i].Copy != copied {
+		t.Errorf("the copy's record counts the kinds %+v, want meaning_vectors at clone %d and copy %d", rec.Kinds, clone, copied)
+	}
+	if n := unvectored(); n != 3 {
+		t.Errorf("%d issue embeddings have no meaning vector after the copy, want the issue's and its 2 replicas'", n)
+	}
+	var stray int64
+	var far float64
+	if err := database.Pool.QueryRow(ctx, `select count(*) filter (where e.id is null), coalesce(max(m.embedding <=> e.embedding::halfvec), 0)
+		from meaning_vectors m left join embeddings e on e.kind = m.kind and e.id = m.id`).Scan(&stray, &far); err != nil {
+		t.Fatal(err)
+	}
+	if stray != 0 || far > 1e-4 {
+		t.Errorf("%d meaning vectors name no embedding, and the farthest stands %g from its embedding's, want none and at most 1e-4", stray, far)
 	}
 }

@@ -1079,6 +1079,13 @@ func (x *copyPrivateIDs) renameRecord(rec *copyRecord) {
 	for i, e := range rec.Census.EventsByTypeHour {
 		rec.Census.EventsByTypeHour[i].Type = x.text(e.Type)
 	}
+	if byType := rec.Census.EventTypes.Clone.ByType; byType != nil {
+		renamed := make(map[string]int64, len(byType))
+		for typ, n := range byType {
+			renamed[x.text(typ)] += n
+		}
+		rec.Census.EventTypes.Clone.ByType = renamed
+	}
 	for i, w := range rec.WriteTargets.Targets {
 		rec.WriteTargets.Targets[i].Project, rec.WriteTargets.Targets[i].EventType = x.key(w.Project), x.text(w.EventType)
 	}
@@ -1114,6 +1121,16 @@ func pauseKeptByTriggers(ctx context.Context, tx pgx.Tx, pause bool) (func() err
 		for name := range strings.SplitSeq(rule.KeptBy, ",") {
 			names = append(names, strings.TrimSpace(name))
 		}
+	}
+	for _, paused := range copyPausedTriggers {
+		names = append(names, paused...)
+	}
+	return pauseTriggers(ctx, tx, names, tables)
+}
+
+func pauseTriggers(ctx context.Context, tx pgx.Tx, names, tables []string) (func() error, error) {
+	if len(names) == 0 && len(tables) == 0 {
+		return func() error { return nil }, nil
 	}
 	rows, err := tx.Query(ctx, `select c.relname::text, t.tgname::text, t.tgenabled::text from pg_trigger t join pg_class c on c.oid = t.tgrelid
 		where c.relnamespace = 'public'::regnamespace and not t.tgisinternal and t.tgenabled <> 'D'
