@@ -978,15 +978,13 @@ func (s *Server) Restart(t testing.TB, config string) {
 	})
 }
 
-// whileStopped stops s, runs change on its stopped files and launches s again. An unfinished
-// shutdown fails t without running change or launching another instance.
 func (s *Server) whileStopped(t testing.TB, change func()) {
 	t.Helper()
 	if !s.stop(t) {
 		return
 	}
 	change()
-	s.launch(t)
+	s.Start(t)
 }
 
 func (s *Server) Log() string { return s.log.String() }

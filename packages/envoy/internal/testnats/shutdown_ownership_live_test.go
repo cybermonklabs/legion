@@ -23,14 +23,15 @@ import (
 func TestACleanupCutoffRetainsTheShutdownAndStore(t *testing.T) {
 	t.Parallel()
 	starts := []struct {
-		name  string
-		start func(testing.TB) (*Server, string)
-	}{{"disk", Start}, {"memory", StartOnMemoryFilesystem}}
+		name     string
+		inMemory bool
+		start    func(testing.TB) (*Server, string)
+	}{{"disk", false, Start}, {"memory", true, StartOnMemoryFilesystem}}
 	for _, start := range starts {
 		for _, mode := range []string{"stop", "lame-duck"} {
 			for _, phase := range []string{"shutdown", "wait"} {
 				t.Run(start.name+"/"+mode+"/"+phase, func(t *testing.T) {
-					testCleanupCutoffRetainsTheShutdownAndStore(t, start.name == "memory", start.start, mode, phase)
+					testCleanupCutoffRetainsTheShutdownAndStore(t, start.inMemory, start.start, mode, phase)
 				})
 			}
 		}
@@ -48,7 +49,7 @@ func testCleanupCutoffRetainsTheShutdownAndStore(t *testing.T, inMemory bool, st
 	t.Cleanup(owner.run)
 	instance := filepath.Dir(server.StoreDir())
 	owned := filepath.Dir(instance)
-	if inMemory && filepath.Dir(owned) != memoryRoot {
+	if inMemory && (filepath.Dir(owned) != memoryRoot || !strings.HasPrefix(filepath.Base(owned), ownedDirectory)) {
 		t.Skipf("the store went to the disk, at %s: memoryDirectoryOrDisk logged why", server.StoreDir())
 	}
 	marker := filepath.Join(server.StoreDir(), "owned")
@@ -61,10 +62,7 @@ func testCleanupCutoffRetainsTheShutdownAndStore(t *testing.T, inMemory bool, st
 	owner.run()
 	wantOwnedStore(t, marker)
 	wantShutdownFailure(t, owner.recorded(), server)
-	server.relay.mu.Lock()
-	closed := server.relay.closed
-	server.relay.mu.Unlock()
-	if !closed {
+	if !relayClosed(server) {
 		t.Fatal("expired cleanup left the relay open")
 	}
 	wantStartRefused(t, server)
@@ -181,19 +179,13 @@ func TestAnUnfinishedShutdownPreventsStoreAndConfigMutation(t *testing.T) {
 
 			hold, returned := holdInstanceShutdown(t, server, mode, "wait")
 			messages := filepath.Join(server.StoreDir(), "jetstream", "$G", "streams", "UNCUT", "msgs")
-			var files []struct {
-				path string
-				data []byte
-			}
+			var files []storedFile
 			for _, path := range []string{filepath.Join(messages, "1.blk"), filepath.Join(messages, "index.db"), server.configPath} {
 				data, err := os.ReadFile(path)
 				if err != nil {
 					t.Fatalf("read %s before attempting mutation during held completion: %v", path, err)
 				}
-				files = append(files, struct {
-					path string
-					data []byte
-				}{path, data})
+				files = append(files, storedFile{path, data})
 			}
 			owner.deadline = time.Now().Add(time.Second)
 			keepCalled := false
@@ -325,10 +317,7 @@ func TestRegisteredCleanupJoinsRealShutdownAfterStopCutoff(t *testing.T) {
 			actorResult <- fmt.Errorf("cleanup lost the unfinished real instance's store: data %q, error %v", data, err)
 			return
 		}
-		server.relay.mu.Lock()
-		closed := server.relay.closed
-		server.relay.mu.Unlock()
-		if closed {
+		if relayClosed(server) {
 			actorResult <- fmt.Errorf("cleanup closed the relay before joining real Shutdown")
 			return
 		}
@@ -350,10 +339,7 @@ func TestRegisteredCleanupJoinsRealShutdownAfterStopCutoff(t *testing.T) {
 	if _, err := os.Stat(filepath.Dir(server.StoreDir())); !os.IsNotExist(err) {
 		t.Fatalf("the completed real instance's directory remains after cleanup: %v", err)
 	}
-	server.relay.mu.Lock()
-	closed := server.relay.closed
-	server.relay.mu.Unlock()
-	if !closed {
+	if !relayClosed(server) {
 		t.Fatal("joined cleanup left the relay open")
 	}
 	if got := gate.stops.Load(); got != 1 {
@@ -414,12 +400,7 @@ func (r *errorRecorder) Errorf(format string, args ...any) {
 	r.errors = append(r.errors, fmt.Sprintf(format, args...))
 }
 
-func (r *errorRecorder) Deadline() (time.Time, bool) {
-	if timed, ok := r.TB.(interface{ Deadline() (time.Time, bool) }); ok {
-		return timed.Deadline()
-	}
-	return time.Time{}, false
-}
+func (r *errorRecorder) Deadline() (time.Time, bool) { return deadlineOf(r.TB) }
 
 func (r *errorRecorder) recorded() []string {
 	r.mu.Lock()
@@ -442,11 +423,24 @@ func (f *fatalRecorder) Fatalf(format string, args ...any) {
 	runtime.Goexit()
 }
 
-func (f *fatalRecorder) Deadline() (time.Time, bool) {
-	if timed, ok := f.TB.(interface{ Deadline() (time.Time, bool) }); ok {
+func (f *fatalRecorder) Deadline() (time.Time, bool) { return deadlineOf(f.TB) }
+
+func deadlineOf(tb testing.TB) (time.Time, bool) {
+	if timed, ok := tb.(interface{ Deadline() (time.Time, bool) }); ok {
 		return timed.Deadline()
 	}
 	return time.Time{}, false
+}
+
+type storedFile struct {
+	path string
+	data []byte
+}
+
+func relayClosed(server *Server) bool {
+	server.relay.mu.Lock()
+	defer server.relay.mu.Unlock()
+	return server.relay.closed
 }
 
 func wantOwnedStore(t testing.TB, marker string) {
