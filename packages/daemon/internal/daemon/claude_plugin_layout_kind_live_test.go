@@ -104,7 +104,7 @@ func TestClaudePluginLayoutOnAnOlderWorkerLive(t *testing.T) {
 	defer r.finish()
 
 	a := r.seed(1)
-	r.boot("older", layoutOlderImage, layoutOlderSlotsConfig(r.rc))
+	r.boot("older", layoutOlderImage, layoutOlderSlotsConfig(r.rc, layoutOlderImage))
 	first := r.capture("A-new-older", a, layoutOlderImage, nil)
 
 	r.d.stop()

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"mime"
 	"net/http"
 	"slices"
@@ -35,13 +36,16 @@ func layoutSharedVolume(name string) bool {
 	return name == layoutRoleRuntimeVolume || name == layoutRoleSecretsVolume || name == layoutRoleBrokerKeysVolume
 }
 
-func layoutOlderSlotsConfig(rc *rest.Config) *rest.Config {
+func layoutOlderSlotsConfig(rc *rest.Config, image string) *rest.Config {
 	older := rest.CopyConfig(rc)
-	older.Wrap(func(next http.RoundTripper) http.RoundTripper { return layoutOlderSlotsTransport{next} })
+	older.Wrap(func(next http.RoundTripper) http.RoundTripper { return layoutOlderSlotsTransport{next, image} })
 	return older
 }
 
-type layoutOlderSlotsTransport struct{ http.RoundTripper }
+type layoutOlderSlotsTransport struct {
+	http.RoundTripper
+	image string
+}
 
 func (t layoutOlderSlotsTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	rewrite := layoutOlderSlotsRewrite(req)
@@ -52,7 +56,7 @@ func (t layoutOlderSlotsTransport) RoundTrip(req *http.Request) (*http.Response,
 	if err = errors.Join(err, req.Body.Close()); err != nil {
 		return nil, err
 	}
-	rewritten, err := rewrite(body)
+	rewritten, err := rewrite(body, t.image)
 	if err != nil {
 		return nil, fmt.Errorf("write %s %s in the older image's slot layout: %w", req.Method, req.URL.Path, err)
 	}
@@ -66,7 +70,7 @@ func (t layoutOlderSlotsTransport) RoundTrip(req *http.Request) (*http.Response,
 	return t.RoundTripper.RoundTrip(out)
 }
 
-func layoutOlderSlotsRewrite(req *http.Request) func([]byte) ([]byte, error) {
+func layoutOlderSlotsRewrite(req *http.Request) func([]byte, string) ([]byte, error) {
 	_, path, ok := strings.Cut(strings.TrimSuffix(req.URL.Path, "/"), "/apis/agents.x-k8s.io/")
 	if !ok {
 		return nil
@@ -87,7 +91,7 @@ func layoutOlderSlotsRewrite(req *http.Request) func([]byte) ([]byte, error) {
 	return nil
 }
 
-func layoutOlderSlotsSandbox(body []byte) ([]byte, error) {
+func layoutOlderSlotsSandbox(body []byte, image string) ([]byte, error) {
 	var object, spec map[string]json.RawMessage
 	if err := json.Unmarshal(body, &object); err != nil {
 		return nil, err
@@ -95,7 +99,7 @@ func layoutOlderSlotsSandbox(body []byte) ([]byte, error) {
 	if err := json.Unmarshal(object["spec"], &spec); err != nil {
 		return nil, fmt.Errorf("read the Sandbox's spec: %w", err)
 	}
-	template, err := layoutOlderSlotsTemplate(spec["podTemplate"])
+	template, err := layoutOlderSlotsTemplate(spec["podTemplate"], image)
 	if err != nil {
 		return nil, err
 	}
@@ -109,7 +113,7 @@ func layoutOlderSlotsSandbox(body []byte) ([]byte, error) {
 	return json.Marshal(object)
 }
 
-func layoutOlderSlotsPatch(body []byte) ([]byte, error) {
+func layoutOlderSlotsPatch(body []byte, image string) ([]byte, error) {
 	var ops []map[string]json.RawMessage
 	if err := json.Unmarshal(body, &ops); err != nil {
 		return nil, err
@@ -129,7 +133,7 @@ func layoutOlderSlotsPatch(body []byte) ([]byte, error) {
 		if action != "add" && action != "replace" {
 			continue
 		}
-		template, err := layoutOlderSlotsTemplate(op["value"])
+		template, err := layoutOlderSlotsTemplate(op["value"], image)
 		if err != nil {
 			return nil, err
 		}
@@ -144,7 +148,7 @@ func layoutOlderSlotsPatch(body []byte) ([]byte, error) {
 	return json.Marshal(ops)
 }
 
-func layoutOlderSlotsTemplate(raw json.RawMessage) (json.RawMessage, error) {
+func layoutOlderSlotsTemplate(raw json.RawMessage, image string) (json.RawMessage, error) {
 	var template map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &template); err != nil {
 		return nil, fmt.Errorf("read the pod template: %w", err)
@@ -153,7 +157,7 @@ func layoutOlderSlotsTemplate(raw json.RawMessage) (json.RawMessage, error) {
 	if err := json.Unmarshal(template["spec"], &pod); err != nil {
 		return nil, fmt.Errorf("read the pod template's spec: %w", err)
 	}
-	changed, err := layoutOlderSlots(&pod)
+	changed, err := layoutOlderSlots(&pod, image)
 	if err != nil {
 		return nil, err
 	}
@@ -168,7 +172,7 @@ func layoutOlderSlotsTemplate(raw json.RawMessage) (json.RawMessage, error) {
 	return json.Marshal(template)
 }
 
-func layoutOlderSlots(pod *corev1.PodSpec) (bool, error) {
+func layoutOlderSlots(pod *corev1.PodSpec, image string) (bool, error) {
 	at := slices.IndexFunc(pod.Volumes, func(v corev1.Volume) bool { return v.Name == layoutRoleSecretsVolume })
 	if at < 0 {
 		return false, nil
@@ -179,6 +183,9 @@ func layoutOlderSlots(pod *corev1.PodSpec) (bool, error) {
 		return false, fmt.Errorf("the %s volume is not a projection beside a %s container", layoutRoleSecretsVolume, runtime.IssuePodContainer)
 	}
 	container := &pod.Containers[index]
+	if container.Image != image {
+		return false, nil
+	}
 	roles := layoutPodRoles(*container)
 	if len(roles) == 0 {
 		return false, errors.New("the roles container names no --role")
@@ -305,6 +312,14 @@ func layoutRequireOlderSlots(pod corev1.PodSpec, broker bool) error {
 	if len(names) == 0 {
 		problems = append(problems, errors.New("the roles container names no --role"))
 	}
+	if at := slices.Index(container.Command, "--roles-dir"); at < 0 || at+1 >= len(container.Command) || container.Command[at+1] != sandbox.RolesDir {
+		problems = append(problems, fmt.Errorf("the roles container's --roles-dir is not %s", sandbox.RolesDir))
+	}
+	if _, ok := volumes[layoutRoleHomesVolume]; !ok || !slices.ContainsFunc(container.VolumeMounts, func(m corev1.VolumeMount) bool {
+		return m.Name == layoutRoleHomesVolume && m.MountPath == sandbox.RoleHomesDir && !m.ReadOnly
+	}) {
+		problems = append(problems, fmt.Errorf("the roles container lacks the %s volume at %s", layoutRoleHomesVolume, sandbox.RoleHomesDir))
+	}
 	for _, role := range names {
 		slot := claim.Agent(role)
 		launcherName := claim.SlotVolume(claim.SlotVolumeLauncher, slot)
@@ -322,12 +337,13 @@ func layoutRequireOlderSlots(pod corev1.PodSpec, broker bool) error {
 			var valid bool
 			switch want.Name {
 			case launcherName:
-				valid = layoutOlderSecret(launcherSecret) && len(launcherSecret.Items) == 1 &&
+				valid = layoutOlderSecret(launcherSecret) && strings.HasSuffix(launcherSecret.SecretName, "-"+role+"-boot") && len(launcherSecret.Items) == 1 &&
 					launcherSecret.Items[0].Key == launcher.LauncherTokenFile && launcherSecret.Items[0].Path == launcher.LauncherTokenFile
 			case claim.SlotVolume(claim.SlotVolumeGH, slot):
 				valid = memory && source.EmptyDir.SizeLimit == nil ||
 					layoutOlderSecret(source.Secret) && launcherSecret != nil && source.Secret.SecretName == launcherSecret.SecretName &&
 						!slices.ContainsFunc(source.Secret.Items, func(item corev1.KeyToPath) bool { return !layoutOlderGHItem(item) }) &&
+						layoutOlderGHPaired(source.Secret.Items) &&
 						slices.ContainsFunc(source.Secret.Items, func(item corev1.KeyToPath) bool { return item.Key == sandbox.GitHubPairsKey }) &&
 						slices.ContainsFunc(source.Secret.Items, func(item corev1.KeyToPath) bool { return item.Key == sandbox.PrepushRepositoriesKey })
 			case claim.SlotVolume(claim.SlotVolumeAgentSecretsKey, slot):
@@ -366,11 +382,30 @@ func layoutOlderGHItem(item corev1.KeyToPath) bool {
 	return false
 }
 
+func layoutOlderGHPaired(items []corev1.KeyToPath) bool {
+	hosts, configs := map[string]bool{}, map[string]bool{}
+	for _, item := range items {
+		if dir, ok := strings.CutSuffix(item.Path, "/"+ghconfig.HostsFile); ok {
+			hosts[dir] = true
+		}
+		if dir, ok := strings.CutSuffix(item.Path, "/"+ghconfig.ConfigFile); ok {
+			configs[dir] = true
+		}
+	}
+	return len(hosts) > 0 && maps.Equal(hosts, configs)
+}
+
+const (
+	layoutTestOlderImage   = "registry.invalid/legion-worker@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	layoutTestCurrentImage = "registry.invalid/legion-worker@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+)
+
 func layoutHeadSlotsSpec() corev1.PodSpec {
 	mode := int32(0o440)
 	return corev1.PodSpec{
 		Containers: []corev1.Container{{
 			Name:    runtime.IssuePodContainer,
+			Image:   layoutTestOlderImage,
 			Command: []string{"/opt/legion/bin/legion", "launcher", "--roles-dir", sandbox.RolesDir, "--role", "architect", "--role", "implementer", "--stop-grace", "30s"},
 			VolumeMounts: []corev1.VolumeMount{
 				{Name: "issue", MountPath: "/legion"},
@@ -418,6 +453,7 @@ func layoutWantOlderSlotsSpec() corev1.PodSpec {
 	return corev1.PodSpec{
 		Containers: []corev1.Container{{
 			Name:    runtime.IssuePodContainer,
+			Image:   layoutTestOlderImage,
 			Command: []string{"/opt/legion/bin/legion", "launcher", "--roles-dir", sandbox.RolesDir, "--role", "architect", "--role", "implementer", "--stop-grace", "30s"},
 			VolumeMounts: []corev1.VolumeMount{
 				{Name: "issue", MountPath: "/legion"},
@@ -503,7 +539,7 @@ func TestLayoutOlderSlotsWriteTheOlderImagesSlotLayout(t *testing.T) {
 		t.Fatal("the older-slot check passed the head daemon's shared layout")
 	}
 	body := layoutSandboxBody(t, head)
-	rewritten, err := layoutOlderSlotsSandbox(body)
+	rewritten, err := layoutOlderSlotsSandbox(body, layoutTestOlderImage)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -543,10 +579,45 @@ func TestLayoutOlderSlotsWriteTheOlderImagesSlotLayout(t *testing.T) {
 	if err := layoutRequireOlderSlots(moved, true); err == nil || !strings.Contains(err.Error(), "gh-implementer") {
 		t.Fatalf("the older-slot check accepted a GitHub item away from its key's path: %v", err)
 	}
+	foreign := layoutWantOlderSlotsSpec()
+	for i := range foreign.Volumes {
+		if foreign.Volumes[i].Name == "launcher-implementer" {
+			foreign.Volumes[i].Secret.SecretName = "legion-a-1-architect-boot"
+		}
+	}
+	if err := layoutRequireOlderSlots(foreign, true); err == nil || !strings.Contains(err.Error(), "launcher-implementer") {
+		t.Fatalf("the older-slot check accepted another role's launcher Secret: %v", err)
+	}
+	unpaired := layoutWantOlderSlotsSpec()
+	for i := range unpaired.Volumes {
+		if unpaired.Volumes[i].Name == "gh-implementer" {
+			unpaired.Volumes[i].Secret.Items = slices.Delete(unpaired.Volumes[i].Secret.Items, 1, 2)
+		}
+	}
+	if err := layoutRequireOlderSlots(unpaired, true); err == nil || !strings.Contains(err.Error(), "gh-implementer") {
+		t.Fatalf("the older-slot check accepted an owner without its config.yml: %v", err)
+	}
+	rolesDir := layoutWantOlderSlotsSpec()
+	rolesDir.Containers[0].Command[3] = "/var/run/legion/other"
+	if err := layoutRequireOlderSlots(rolesDir, true); err == nil || !strings.Contains(err.Error(), "--roles-dir") {
+		t.Fatalf("the older-slot check accepted another roles directory: %v", err)
+	}
+	homes := layoutWantOlderSlotsSpec()
+	homes.Containers[0].VolumeMounts = slices.DeleteFunc(homes.Containers[0].VolumeMounts,
+		func(m corev1.VolumeMount) bool { return m.Name == layoutRoleHomesVolume })
+	if err := layoutRequireOlderSlots(homes, true); err == nil || !strings.Contains(err.Error(), layoutRoleHomesVolume) {
+		t.Fatalf("the older-slot check accepted a pod without its role homes: %v", err)
+	}
+	current := layoutHeadSlotsSpec()
+	current.Containers[0].Image = layoutTestCurrentImage
+	currentBody := layoutSandboxBody(t, current)
+	if got, err := layoutOlderSlotsSandbox(currentBody, layoutTestOlderImage); err != nil || !bytes.Equal(got, currentBody) {
+		t.Fatalf("the rewrite changed a template of another image: %v", err)
+	}
 	missing := layoutHeadSlotsSpec()
 	missing.Containers[0].Command = append(missing.Containers[0].Command, "--role", "tester")
 	beforeError := missing.DeepCopy()
-	if _, err := layoutOlderSlots(&missing); err == nil || !strings.Contains(err.Error(), "no launcher token for tester") {
+	if _, err := layoutOlderSlots(&missing, layoutTestOlderImage); err == nil || !strings.Contains(err.Error(), "no launcher token for tester") {
 		t.Fatalf("a role the projection does not hold: %v", err)
 	}
 	layoutSameJSON(t, "a pod whose rewrite was refused", missing, *beforeError)
@@ -563,7 +634,7 @@ func TestLayoutOlderSlotsTransportRewritesOnlySandboxTemplates(t *testing.T) {
 		}
 		last, lastBody = req, body
 		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
-	})}
+	}), layoutTestOlderImage}
 	send := func(method, path, contentType string, body []byte) []byte {
 		t.Helper()
 		req, err := http.NewRequestWithContext(t.Context(), method, "https://kind.invalid"+path, bytes.NewReader(body))
@@ -650,6 +721,12 @@ func TestLayoutOlderSlotsTransportRewritesOnlySandboxTemplates(t *testing.T) {
 	}
 	if got := send(http.MethodPatch, sandboxes+"/legion-a-1/status", string(types.JSONPatchType), patch); !bytes.Equal(got, patch) {
 		t.Fatal("the Sandbox status request changed")
+	}
+	other := layoutHeadSlotsSpec()
+	other.Containers[0].Image = layoutTestCurrentImage
+	otherBody := layoutSandboxBody(t, other)
+	if got := send(http.MethodPost, sandboxes, "application/json", otherBody); !bytes.Equal(got, otherBody) {
+		t.Fatal("a Sandbox of another image changed")
 	}
 	controller := corev1.PodSpec{Containers: []corev1.Container{{Name: "controller", Command: []string{"legion", "launcher", "--role", "controller"}}}}
 	cache := append([]byte(" "), layoutSandboxBody(t, controller)...)

@@ -73,11 +73,18 @@ if [ -n "${CLAUDE_PLUGIN_LAYOUT_KIND_IMAGE_COMMIT:-}" ]; then
   image_commit=$(git -C "$root" rev-parse --verify --quiet "$CLAUDE_PLUGIN_LAYOUT_KIND_IMAGE_COMMIT^{commit}") ||
     fail "CLAUDE_PLUGIN_LAYOUT_KIND_IMAGE_COMMIT=$CLAUDE_PLUGIN_LAYOUT_KIND_IMAGE_COMMIT names no commit"
   git -C "$root" merge-base --is-ancestor "$image_commit" "$head" || fail "image commit $image_commit is not an ancestor of $head"
-  differs=$(git -C "$root" diff --name-only "$image_commit" -- . ':(exclude)*_test.go' ':(exclude)scripts/e2e') || fail "compare the checkout with $image_commit"
-  untracked=$(git -C "$root" ls-files --others --exclude-standard -- . ':(exclude)*_test.go' ':(exclude)scripts/e2e') || fail "list the checkout's untracked files"
-  [ -z "$differs$untracked" ] || fail "the checkout differs from image commit $image_commit outside *_test.go and scripts/e2e: $differs $untracked"
+  changed=$(git -C "$root" diff --name-only "$image_commit" "$head") || fail "compare $head with $image_commit"
+  uncommitted=$(git -C "$root" diff --name-only HEAD) || fail "compare the checkout with $head"
+  others=$(git -C "$root" ls-files --others -- packages/daemon packages/envoy) || fail "list the untracked and ignored files of the driver's Go modules"
+  outside=$(printf '%s\n' "$changed" "$uncommitted" "$others" | grep -Ev '^$|^packages/daemon/internal/daemon/[^/]+_test\.go$|^scripts/e2e/' || true)
+  [ -z "$outside" ] || fail "the checkout differs from image commit $image_commit outside the driver package's Go tests and scripts/e2e: $outside"
+  while read -r -a embed; do
+    for pattern in "${embed[@]:1}"; do
+      [[ $pattern =~ ^[A-Za-z0-9._-]+$ && $pattern != *_test.go ]] || fail "the driver's package embeds $pattern, which could take in a test file"
+    done
+  done < <(git -C "$root" grep -h '^//go:embed ' "$head" -- ':(glob)packages/daemon/internal/daemon/*.go' ':(exclude,glob)packages/daemon/internal/daemon/*_test.go' || true)
 fi
-image=$(kind_sandbox_worker_image "$image_commit") || fail "No worker image for $image_commit. Run gh workflow run release.yaml --ref main -f source_commit=$image_commit and wait for its test image publisher."
+image=$(kind_sandbox_worker_image "$image_commit") || fail "No worker image for $image_commit. Run gh workflow run release.yaml --ref main -f source_commit=$image_commit and wait for its test image publisher, or, for a change to the driver package's tests alone, set CLAUDE_PLUGIN_LAYOUT_KIND_IMAGE_COMMIT to an ancestor that has one."
 [[ $image =~ @sha256:[0-9a-f]{64}$ ]] || fail "the head image is not pinned by digest: $image"
 [ "$image" != "$old_image" ] || fail "the head and older images must differ"
 printf '%s\n' "$head" >"$evidence/head.txt"
@@ -116,6 +123,7 @@ docker run --rm --entrypoint /bin/sh "$old_image" -ceu '
 docker run --rm --entrypoint /bin/cat "$old_image" /opt/legion/claude-envoy/legion/.claude-plugin/plugin.json >"$evidence/images/older/legion-plugin.json" || fail "read the legacy manifest"
 docker run --rm --entrypoint /bin/cat "$old_image" /opt/legion/claude-envoy/legion/hooks/hooks.json >"$evidence/images/older/hooks.json" || fail "read the legacy hooks"
 [[ $(cat "$evidence/images/head/version.txt") == *"$image_commit"* ]] || fail "the resolved head image does not name commit $image_commit"
+[ "$(jq -r '."org.opencontainers.image.revision" // empty' "$evidence/images/head/labels.json")" = "$image_commit" ] || fail "the head image's revision label is not $image_commit"
 note "saved labels, contracts, pins, layouts and the older image's actual manifest and hooks before boot"
 pass
 

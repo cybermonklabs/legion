@@ -12,9 +12,9 @@ bash scripts/e2e/claude-plugin-layout-kind.sh
 Before running the script, make the checkout commit's worker image available.
 If it is absent, run `gh workflow run release.yaml --repo cybermonklabs/legion --ref main -f source_commit=<full-commit-sha>` and wait for its test image publisher.
 The script resolves that image by digest through `kind_sandbox_worker_image`.
-When the checkout changes only tests, `CLAUDE_PLUGIN_LAYOUT_KIND_IMAGE_COMMIT=<commit>` names an ancestor whose published image the head boot uses instead.
-The script refuses that commit unless the checkout, its uncommitted and untracked files included, differs from it only in `*_test.go` files and under `scripts/e2e`.
-Nothing from those paths goes into the worker image, so that image holds the checkout's own code.
+When the checkout differs from an ancestor only in the driver package's Go tests (`packages/daemon/internal/daemon/*_test.go`) and under `scripts/e2e`, `CLAUDE_PLUGIN_LAYOUT_KIND_IMAGE_COMMIT=<commit>` names that ancestor, and the head boot uses its published image instead.
+The script refuses the commit unless it is an ancestor of `HEAD`, the commits between them, the uncommitted changes and the untracked and ignored files of the daemon and Envoy modules touch only those paths, and the driver package embeds no file by a pattern that could take in a test file.
+Go builds leave test files out and no stage of the worker image copies `scripts/e2e`, so that image holds the checkout's code; the driver, and the daemon it boots, are built from the checkout itself.
 The script also loads exactly `ghcr.io/cybermonklabs/legion-worker@sha256:fda4e706d26a5b15a9a5b5dd8bf4f644e3c09fd6605c28ee2607d3fc8d632632`.
 No tag or registry search chooses the older image.
 
@@ -22,7 +22,7 @@ Before either daemon boot, image inspection saves each image's labels, version, 
 The older image must name commit `eb2d7c2cf4601f23c71a7e7f0d0b0f3471874406` and contract 330.
 Its own `legion/.claude-plugin/plugin.json` and `legion/hooks/hooks.json` must be readable regular files, and `legion/roles/` must be absent, including as a symlink.
 The script saves that manifest and hooks file verbatim.
-The head image must name the checkout's commit.
+The head image must name the commit it was resolved for, in its version and as its exact `org.opencontainers.image.revision` label: the checkout's, or the one `CLAUDE_PLUGIN_LAYOUT_KIND_IMAGE_COMMIT` names.
 Neither image's plugins or other image files are replaced.
 
 ## Configuration
@@ -46,11 +46,11 @@ Every cluster operation names the run's own kubeconfig and context.
 It boots the head daemon through `overrides.runtime`, using `burstableLiveRuntime` over the daemon's own store and worker stream, with `opts.Agent = nil` and the real `keptPodStart` recorder.
 This test seam bypasses normal runtime assembly and boot checks, including the strict current-image plugin probe.
 
-Production launches no role on the older image.
+A normal clean boot does not launch a role on the older image.
 The boot probe runs the image's own `legion probe-image` in a probe pod with the head's daemon API contract, the older image's plugin declares contract 330, and the daemon stops at boot.
 A pod that an older daemon built keeps its layout after the head daemon restarts and starts a role in it again.
 The older boot stands in for that pod.
-Its runtime client rewrites each Sandbox pod template that carries the head's shared `role-secrets` volume, on create or in a JSON patch that adds or replaces `/spec/podTemplate`, into the older image's own credential layout.
+Its runtime client rewrites each Sandbox pod template whose roles container runs the pinned older image and carries the head's shared `role-secrets` volume, on create or in a JSON patch that adds or replaces `/spec/podTemplate`, into the older image's own credential layout.
 In that layout each role has its own `launcher-<role>`, `gh-<role>`, `private-<role>` and `state-<role>` volumes, and `agent-secrets-key-<role>` when the broker is set, mounted under `/var/run/legion/roles/<role>/`.
 They replace the head's `role-runtime`, `role-secrets` and `role-broker-keys` volumes.
 An older launcher reads its role's token from `/var/run/legion/roles/<role>/launcher/LAUNCHER_TOKEN` and cannot copy it from the head's shared `role-secrets` projection.
@@ -58,7 +58,7 @@ The head boot builds C's pod in the head's layout.
 `layoutOlderSlots` in `packages/daemon/internal/daemon/claude_plugin_layout_slots_test.go` makes the rewrite, and its unit tests compare the result with a literal of the older layout.
 
 The driver checks Agent Sandbox installation and each launch's pod UID, requested image, actual imageID, gVisor runtime and zero container restarts explicitly.
-On each pod of the older image it also requires that older layout: no head-layout volume, and each role's own volumes with their sources, Secret mode, launcher token item and mounts.
+On each captured pod of the older image (A's first launch, its adoption and its retry) it also requires that older layout: no head-layout volume, the head's roles directory and `role-homes` mount, and for each role its own volumes and mounts, a launcher Secret named for the role with only the token item, the Secret mode, GitHub owner files in `hosts.yml` and `config.yml` pairs at their keys' paths, and the broker key size.
 Actual imageIDs must match the node's recorded CRI identity of the loaded digest.
 
 The launches are:
@@ -69,7 +69,7 @@ The launches are:
    After the restarted daemon adopts A's running process, the operator API stops and retries A.
    The retried launch must have a newer generation, the same session, pod UID and actual imageID, and still run the older image in its own layout.
 
-3. `C-new-head`: issue C's implementer starts in a different pod of the head-built image during the second daemon boot.
+3. `C-new-head`: issue C's implementer starts in a different pod of the head image during the second daemon boot.
 
 A and C each start from a seed of a queued implementer that holds no session.
 The driver seeds while no daemon runs, because a daemon builds its claim machines at boot; no controller or architect takes a turn.
@@ -202,6 +202,7 @@ Make a control branch from the final proof head and change only `launch.claudeAr
 Keep this driver, wrapper, reader, image pin, timers, deadline and assertions identical.
 The helper functions remain available so the control's e2e binary still builds.
 Record the full diff between that control and the head, then run the same script from each checkout.
+That change is production code, so the control needs a worker image of its own; `CLAUDE_PLUGIN_LAYOUT_KIND_IMAGE_COMMIT` refuses it.
 
 ```sh
 # Run from a checkout at the candidate, then from one with the control applied.
