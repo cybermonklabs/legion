@@ -21671,12 +21671,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/envoy:envoy_test	go	["TestTheListenerClientKeepsMoreThanTwoIdleConnections"]	300	-
 //packages/envoy/internal/dispatch/envoy:envoy_test	go	["TestUnsubscribePostsSessionAndTopicsAndReturnsRemoved"]	300	-
 //packages/envoy/internal/dispatch/envoy:envoy_test	go	["TestUnsubscribeReportsUnavailableListener"]	300	-
-//packages/envoy/internal/dispatch/eventidtest:eventidtest_test	go	["TestAnalyzeNamesTheStatementThatHoldsANestedFinding"]	300	-
-//packages/envoy/internal/dispatch/eventidtest:eventidtest_test	go	["TestAnalyzeReadsDerivedForeignEventTable"]	300	-
-//packages/envoy/internal/dispatch/eventidtest:eventidtest_test	go	["TestAnalyzeReadsNestedDynamicSQL"]	300	-
-//packages/envoy/internal/dispatch/eventidtest:eventidtest_test	go	["TestAnalyzeReadsSQLStandardRoutineBodies"]	300	-
-//packages/envoy/internal/dispatch/eventidtest:eventidtest_test	go	["TestAnalyzeReadsWhichSequenceACallDraws"]	300	-
-//packages/envoy/internal/dispatch/eventidtest:eventidtest_test	go	["TestAnalyzeSeparatesTheSafeCurrvalCall"]	300	-
 //packages/envoy/internal/dispatch/events:events_test	go	["TestAFailedPersistIsTriedAgainOnlyOnceEveryPersistInterval"]	300	-
 //packages/envoy/internal/dispatch/events:events_test	go	["TestALockOfAnotherModeHoldsNoEventID"]	300	-
 //packages/envoy/internal/dispatch/events:events_test	go	["TestAMessageWithdrawnKeepsItsOwnerAndWakesNobody"]	300	-

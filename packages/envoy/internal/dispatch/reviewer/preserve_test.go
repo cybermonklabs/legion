@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -413,7 +414,31 @@ func TestARewriteKeepsAFenceLineBehindAByteOrderMark(t *testing.T) {
 	}
 }
 
-func TestAnUnknownRuleOfWhatARewriteKeepsHasNoSentence(t *testing.T) {
+// A rule with no sentence of its own leaves Told with Preserve's reason alone and the prompt of the
+// rewrite with an empty line.
+func TestEachRuleARewriteKeepsHasItsOwnSentenceAndAnUnknownRuleHasNone(t *testing.T) {
+	ruleOf := map[string]Keep{}
+	rules := map[Keep]bool{}
+	for _, kind := range Kinds {
+		for _, rule := range keptRules(kind) {
+			if rules[rule] {
+				continue
+			}
+			rules[rule] = true
+			sentence := rule.Sentence()
+			if sentence == "" || !unicode.IsUpper([]rune(sentence)[0]) || !strings.HasSuffix(sentence, ".") {
+				t.Errorf("%s: sentence %q, want one that starts with a capital and ends with a full stop", rule, sentence)
+			}
+			if other, ok := ruleOf[sentence]; ok {
+				t.Errorf("%s and %s share the sentence %q", rule, other, sentence)
+			}
+			ruleOf[sentence] = rule
+		}
+	}
+	if len(rules) == 0 {
+		t.Fatal("no kind of text has a rule of what a rewrite keeps, so the test read no sentence")
+	}
+	t.Logf("read the sentence of each of %d rules", len(rules))
 	if got := Keep("no_such_rule").Sentence(); got != "" {
 		t.Errorf("a rule preserve.go does not declare: sentence %q, want none", got)
 	}

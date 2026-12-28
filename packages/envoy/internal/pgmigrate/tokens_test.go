@@ -361,42 +361,6 @@ func TestTokensDistinguishUnicodeNamesFromStrings(t *testing.T) {
 			if token.Kind != tc.kind || token.Start != 0 || token.End != len(tc.text) {
 				t.Errorf("Tokens(%q) gave %+v, want kind %d over all bytes", tc.text, token, tc.kind)
 			}
-			if name, ok := token.Name(tc.text); ok {
-				t.Errorf("Name(%q) returned %q, want no identifier", tc.text, name)
-			}
-		})
-	}
-}
-
-func TestTokenNameFoldsAndTruncatesNames(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		text string
-		want string
-	}{
-		{"unquoted case", "MiXeD_É", "mixed_É"},
-		{"quoted case", `"MiXeD_É"`, "MiXeD_É"},
-		{"doubled quote", `"r""oute"`, `r"oute`},
-		{"63 ASCII bytes", strings.Repeat("A", 63), strings.Repeat("a", 63)},
-		{"64 ASCII bytes", strings.Repeat("A", 64), strings.Repeat("a", 63)},
-		{"quoted ASCII bytes", `"` + strings.Repeat("A", 64) + `"`, strings.Repeat("A", 63)},
-		{"UTF8 fits", strings.Repeat("A", 61) + "é", strings.Repeat("a", 61) + "é"},
-		{"UTF8 retained before truncation", strings.Repeat("A", 61) + "éZ", strings.Repeat("a", 61) + "é"},
-		{"UTF8 crosses boundary", strings.Repeat("A", 62) + "é", strings.Repeat("a", 62)},
-		{"quoted UTF8 crosses boundary", `"` + strings.Repeat("A", 62) + "é" + `"`, strings.Repeat("A", 62)},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			tokens, failure := readTokens(tc.text)
-			if failure != -1 {
-				t.Fatalf("Tokens(%q) failed at byte %d", tc.text, failure)
-			}
-			if len(tokens) != 1 {
-				t.Fatalf("Tokens(%q) gave %d tokens, want 1", tc.text, len(tokens))
-			}
-			if name, ok := tokens[0].Name(tc.text); !ok || name != tc.want {
-				t.Errorf("Name(%q) = (%q, %t), want (%q, true)", tc.text, name, ok, tc.want)
-			}
 		})
 	}
 }

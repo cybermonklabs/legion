@@ -32,10 +32,9 @@
 // invocation and in-flight guards. A measured window refuses any entry without work
 // accounting; the native declarations, implementations and their pragmas stay intact.
 //
-// It also adds to pmdoc's tests the standard-library packages that pmdoc and each package it
-// builds with import, and those each standard-library package of its build imports, as go list
-// reads them in the same build. The tests hold the packages whose statements they count to that
-// list.
+// It also adds to pmdoc's tests, for each standard-library package of pmdoc's build as go list reads
+// it there, its source files, whether it has a function body, and the native entries that the
+// guards cover.
 package genbytealg
 
 import (
@@ -255,7 +254,7 @@ func generate(dir string) (bytealgOverlay, error) {
 
 const reader = "testdata/bytealgcount/counted_std_search_test.go"
 
-const importsFile = "counted_std_imports_test.go"
+const sourcesFile = "counted_std_sources_test.go"
 
 // Write prepares a private GOROOT beside path and writes go's overlay JSON at path for pmdoc's
 // added tests. The cover subprocess reads GOROOT files directly, so every generated SDK source
@@ -266,7 +265,7 @@ func Write(ctx context.Context, root, pmdoc, path string) error {
 	if err != nil {
 		return err
 	}
-	imports, native, err := listImports(ctx, root, pmdoc)
+	stdSources, native, err := listStdSources(ctx, root, pmdoc)
 	if err != nil {
 		return err
 	}
@@ -302,7 +301,7 @@ func Write(ctx context.Context, root, pmdoc, path string) error {
 		}
 		sources[filepath.Join("src", name)] = content
 	}
-	if err := add(importsFile, imports, filepath.Join(pmdoc, importsFile)); err != nil {
+	if err := add(sourcesFile, stdSources, filepath.Join(pmdoc, sourcesFile)); err != nil {
 		return err
 	}
 	for _, name := range overlay.removed {
@@ -318,7 +317,7 @@ func Write(ctx context.Context, root, pmdoc, path string) error {
 	return os.WriteFile(path, encoded, 0o644)
 }
 
-func listImports(ctx context.Context, root, pmdoc string) ([]byte, map[string][]byte, error) {
+func listStdSources(ctx context.Context, root, pmdoc string) ([]byte, map[string][]byte, error) {
 	list := exec.CommandContext(ctx, filepath.Join(root, "bin", "go"), "list", "-race=false", "-deps",
 		"-json=ImportPath,Name,Dir,Standard,GoFiles,CgoFiles,SFiles,CFiles,CXXFiles,MFiles,HFiles,FFiles,SwigFiles,SwigCXXFiles,SysoFiles,EmbedFiles", ".")
 	list.Dir = pmdoc

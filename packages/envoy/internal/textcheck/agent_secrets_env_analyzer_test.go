@@ -118,7 +118,7 @@ func scanAgentSecretsEnvReads(root, listing string, exceptions []agentSecretsEnv
 	var files []agentSecretsSourceFile
 	var fset *token.FileSet
 	var unread error
-	_, err := goFiles(roots, true, func(at string, file *ast.File, fileset *token.FileSet) {
+	err := goFiles(roots, func(at string, file *ast.File, fileset *token.FileSet) {
 		fset = fileset
 		if plain, err := builtPlainly(at); err != nil || !plain {
 			unread = errors.Join(unread, err)
@@ -924,15 +924,15 @@ func agentSecretsParameter(params *ast.FieldList, index int) *ast.Field {
 	return nil
 }
 
-func goFiles(roots []string, shallow bool, each func(at string, file *ast.File, fileSet *token.FileSet)) (read int, err error) {
+func goFiles(roots []string, each func(at string, file *ast.File, fileSet *token.FileSet)) error {
 	fileSet := token.NewFileSet()
 	for _, root := range roots {
-		err = filepath.WalkDir(root, func(at string, entry fs.DirEntry, err error) error {
+		err := filepath.WalkDir(root, func(at string, entry fs.DirEntry, err error) error {
 			if err != nil {
 				return err
 			}
 			if entry.IsDir() {
-				if at != root && (shallow || entry.Name() == "testdata" || entry.Name() == "node_modules") {
+				if at != root {
 					return filepath.SkipDir
 				}
 				return nil
@@ -944,15 +944,14 @@ func goFiles(roots []string, shallow bool, each func(at string, file *ast.File, 
 			if err != nil {
 				return err
 			}
-			read++
 			each(at, file, fileSet)
 			return nil
 		})
 		if err != nil {
-			return read, fmt.Errorf("walk %s: %w", root, err)
+			return fmt.Errorf("walk %s: %w", root, err)
 		}
 	}
-	return read, nil
+	return nil
 }
 
 func importNames(file *ast.File, importPath string) map[string]bool {
