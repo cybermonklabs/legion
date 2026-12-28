@@ -38,7 +38,9 @@ func (s *server) withinSeenTarget(route apiRoute, handler http.HandlerFunc) http
 			handler(w, r)
 			return
 		}
+		stop := authTimeOf(r.Context()).span()
 		found, sees, err := seen(asof.WithoutCut(r.Context()), s.deps.Store.Pool, r, viewer)
+		stop()
 		switch {
 		case err != nil:
 			s.writeHandlerError(w, r, err)
@@ -75,6 +77,7 @@ func seenIssue(ctx context.Context, q queryer, r *http.Request, viewer model.Vie
 }
 
 func readAskSeen(ctx context.Context, q queryer, id string, viewer model.Viewer) (bool, bool, error) {
+	defer authTimeOf(ctx).span()()
 	return scanSeen(q.QueryRow(ctx, seenAskStatement, id, access.VisibilityArgument(viewer)), "the ask "+id)
 }
 
@@ -92,7 +95,7 @@ func scanSeen(row pgx.Row, what string) (bool, bool, error) {
 // withinSeenTarget holds it to, and what the route answers a request for one its caller does not
 func (s *server) seenTargetOf(route apiRoute, handler http.HandlerFunc) (seenResolver, http.HandlerFunc) {
 	switch {
-	case route.Method == http.MethodPost && strings.HasSuffix(route.Pattern, "/issues/{key}/comments"):
+	case route.Method == http.MethodPost && (strings.HasSuffix(route.Pattern, "/issues/{key}/comments") || strings.HasSuffix(route.Pattern, "/issues/{key}/notice-comments")):
 		return seenIssue, func(w http.ResponseWriter, r *http.Request) { handler(w, markPathKeyHidden(r)) }
 	case route.IDs != nil && route.IDs.Kind == "ask", holdsSegments(route.Pattern, "/me/threads/{id}"):
 		return seenAsk, markedByID(handler, missingAskAnswer(route))
@@ -195,6 +198,7 @@ func (s *server) unseenAsks(ctx context.Context, asks []string) ([]string, error
 	if err != nil || access.SeesEveryRow(viewer) {
 		return nil, err
 	}
+	defer authTimeOf(ctx).span()()
 	rows, err := s.deps.Store.Pool.Query(asof.WithoutCut(ctx), unseenAsksStatement, asks, access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, fmt.Errorf("read which asks a request names its caller does not see: %w", err)

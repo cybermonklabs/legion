@@ -315,10 +315,17 @@ func (s *server) agentRosterVisibility(ctx context.Context, ids []string, withPo
 	}
 	result := rosterVisibility{seen: seen}
 	canOwn := viewer.Person != "" && viewer.Session == "" && !access.SeesEveryRow(viewer) && len(seen) < len(ids)
-	if s.deps.PodView == nil || !canOwn && (!withPods || len(seen) == 0) {
+	answersWithPods := withPods && len(seen) > 0
+	if s.deps.PodView == nil || !canOwn && !answersWithPods {
 		return result, nil
 	}
+	var timed *authTime
+	if !answersWithPods {
+		timed = authTimeOf(ctx)
+	}
+	stop := timed.span()
 	result.bindings, result.bindingErr = s.deps.PodView.Bindings(ctx)
+	stop()
 	if result.bindingErr != nil {
 		if !errors.Is(result.bindingErr, podview.ErrNoLocations) {
 			s.log().WarnContext(ctx, "dispatch: cannot read the recorded pod bindings", "error", result.bindingErr)
@@ -341,6 +348,7 @@ func (s *server) projectVisibleSessions(ctx context.Context, ids []string, viewe
 		}
 		return seen, nil
 	}
+	defer authTimeOf(ctx).span()()
 	rows, err := s.deps.Store.Pool.Query(ctx, access.RosterSessionsSQL, ids, access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, fmt.Errorf("query the sessions the caller sees: %w", err)
@@ -371,6 +379,7 @@ func ownedPodSessionsSelect(ids, owners, person string) string {
 }
 
 func (s *server) addOwnedPodSessions(ctx context.Context, viewer model.Viewer, ids []string, visibility rosterVisibility) error {
+	defer authTimeOf(ctx).span()()
 	var candidates, owners []string
 	for _, id := range ids {
 		if binding, ok := visibility.bindings[id]; ok && !visibility.seen[id] {

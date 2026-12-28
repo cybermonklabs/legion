@@ -1,10 +1,7 @@
 kind: Fixed
 body: |-
-  Dispatch keeps results-only credentials' configured person out of public caller metadata,
-  preserves the admitted socket caller across background credential checks, and revalidates
-  caller-bearing HTTP responses privately across credential and scope changes. GitHub-link
-  failures after sign-in retain the caller, and lookup diagnostics omit backend credential-like
-  details. Warm roster reads recover after their stored source is deleted and reject already
+  Diagnostics of a failed caller lookup omit backend details that look like a credential.
+  Warm roster reads recover after their stored source is deleted and reject already
   expired speculative answers. Project-document comment pages omit unrelated approval-reply
   reads when resolving their owner. Unresolved reply IDs synchronize with their publication
   inside the existing unread guard bound. Event readers end their backoff when another caller
