@@ -158,10 +158,11 @@ func TestMsgIDClosureRefusedCallersLeaveNoFrame(t *testing.T) {
 
 // TestMsgIDClosureRestartAcksOriginalSequence: the daemon's outbox sends a row, the listener stores
 // it and its answer is lost; the runner restarts from the same PostgreSQL row and retries through a
-// fresh listener process, which no earlier answer of this send reached. The key is unchanged, the
-// stream keeps one copy at the original sequence, and JetStream answers the stored message ID with
-// that sequence as a duplicate. A caller refused in between stores nothing under the key, while
-// its publish under an ordinary key still stores.
+// fresh listener process, which no earlier answer of this send reached. The retry sends the first
+// send's bytes under its key; the answer the daemon gets is a duplicate, and the listener's record
+// of that answer names the original copy, the one it read at JetStream's sequence; and the stream
+// keeps that one copy of the message under any key. A caller refused in between stores nothing
+// under the key, while its publish under an ordinary key still stores.
 func TestMsgIDClosureRestartAcksOriginalSequence(t *testing.T) {
 	msgidCases(t, func(t *testing.T, family msgidFamily, caller msgidCaller) {
 		r := newMsgidRig(t)
@@ -208,8 +209,17 @@ func TestMsgIDClosureRestartAcksOriginalSequence(t *testing.T) {
 		if _, _, err := runner(first).sendAttempt(ctx, held, send.topic, send.message, send.record, true, nil, nil); err == nil {
 			t.Fatal("the first send succeeded through a front that drops every answer")
 		}
+		firstSent := publishes(first.front.exchanges())
+		if len(firstSent) != 1 {
+			t.Fatalf("the first send made %d publishes through its front, want one: %+v", len(firstSent), firstSent)
+		}
+		sent := firstSent[0].request
 		stored := r.stored(t, send.key)
 		r.forwardedOnce(t, send.key, stored)
+		_, payload := sentPublish(t, sent)
+		if stored[0].payload != payload {
+			t.Fatalf("the stored copy carries the payload %q and the first send sent %q: the count under any key below matches copies by that payload, so it would see none", stored[0].payload, payload)
+		}
 
 		fresh := r.listener(msgidEnforce, caller)
 		seen := len(fresh.front.exchanges())
@@ -222,8 +232,10 @@ func TestMsgIDClosureRestartAcksOriginalSequence(t *testing.T) {
 		if between := r.stored(t, send.key); !slices.EqualFunc(stored, between, sameCopy) {
 			t.Fatalf("after the refused %s publish the stream holds %+v, want the original %+v alone", caller, between, stored)
 		}
+		// The ordinary publish carries other content than the daemon's, so the count of the daemon's
+		// message under any key below does not take it for a copy.
 		ordinary := "msgid-ordinary-" + strconv.FormatInt(time.Now().UnixNano(), 36)
-		if _, _, err := r.caller(fresh, caller).PublishKept(ctx, send.topic, send.message, send.payload, ordinary); err != nil {
+		if _, _, err := r.caller(fresh, caller).PublishKept(ctx, send.topic, "msgid closure ordinary", map[string]string{"ordinary": ordinary}, ordinary); err != nil {
 			t.Fatalf("the %s publish under the ordinary key %s through the fresh listener: %v, want it stored", caller, ordinary, err)
 		}
 		if copies := r.stored(t, ordinary); len(copies) == 0 {
@@ -239,23 +251,36 @@ func TestMsgIDClosureRestartAcksOriginalSequence(t *testing.T) {
 			t.Fatalf("the key built again from the row read back is %q (%v), want the unchanged %s", rebuilt, err, send.key)
 		}
 		seen = len(fresh.front.exchanges())
-		if _, _, err := runner(fresh).sendAttempt(ctx, again, send.topic, send.message, send.record, true, nil, nil); err != nil {
-			t.Fatalf("the restarted send through the fresh listener: %v", err)
+		_, _, retryErr := runner(fresh).sendAttempt(ctx, again, send.topic, send.message, send.record, true, nil, nil)
+		retried := publishes(fresh.front.exchanges()[seen:])
+		if len(retried) == 0 {
+			t.Fatalf("the restarted send (%v) made no publish through the fresh listener's front", retryErr)
 		}
-		if retry := fresh.front.exchanges()[seen:]; len(retry) == 0 || retry[len(retry)-1].credential != "dpop" {
-			t.Fatalf("the restarted send's exchanges %+v, want the daemon's DPoP publish", retry)
-		}
-		after := r.stored(t, send.key)
-		if !slices.EqualFunc(stored, after, sameCopy) {
-			t.Fatalf("after the restarted send the stream holds %+v, before it %+v: want the original copy alone", after, stored)
-		}
-		for _, c := range after {
-			ack, err := r.js.PublishMsg(ctx, &nats.Msg{Subject: c.subject, Header: nats.Header{nats.MsgIdHdr: []string{c.msgID}}, Data: c.data})
-			if err != nil || !ack.Duplicate || ack.Sequence != c.seq {
-				t.Fatalf("JetStream answers the message ID %s on %s with %+v (%v), want a duplicate of sequence %d", c.msgID, c.subject, ack, err, c.seq)
+		// Each check below reports on its own, so a fault shows every check it breaks.
+		// What the retry sent: the first send's bytes, under its key.
+		for _, e := range retried {
+			if key, _ := sentPublish(t, e.request); key != send.key || !bytes.Equal(e.request, sent) {
+				t.Errorf("the restarted send sent the key %s and the bytes %s; want the first send's key %s and bytes %s", key, e.request, send.key, sent)
 			}
 		}
-		t.Logf("the restarted send kept %s and the original sequence: %+v", send.key, after)
+		// What the retry got: the listener's answer, as the front relayed it to the daemon. The answer
+		// carries no stream sequence, so the copy it is about is read from the listener's record of
+		// that request, and the copies from the stream.
+		answer := retried[len(retried)-1]
+		if retryErr != nil || answer.credential != "dpop" || answer.status != http.StatusOK || !answer.duplicate {
+			t.Errorf("the restarted send returned %v; its %s publish was answered %d %s; want a DPoP publish answered 200 as a duplicate", retryErr, answer.credential, answer.status, answer.body)
+		}
+		if answered := fresh.daemonAnswerCopy(t); answered != stored[0].eventID {
+			t.Errorf("the fresh listener's record of the restarted send names the copy %q, want the original copy %s at sequence %d", answered, stored[0].eventID, stored[0].seq)
+		}
+		// What the stream holds: the original copy alone, under any key.
+		after := r.copiesOf(t, send.key, payload)
+		if len(after) != 1 || !sameCopy(after[0], stored[0]) || !bytes.Equal(after[0].data, stored[0].data) {
+			t.Errorf("after the restarted send the stream holds %d copies of the message under any key: %+v; want the original %+v alone", len(after), after, stored)
+		}
+		if !t.Failed() {
+			t.Logf("the restarted send sent the first send's bytes under %s, was answered as a duplicate of the copy at sequence %d, and stored nothing: %+v", send.key, stored[0].seq, after)
+		}
 	})
 }
 
@@ -493,9 +518,27 @@ func sameCopy(a, b msgidCopy) bool {
 // not message streams and are skipped.
 func (r *msgidRig) stored(t *testing.T, key string) []msgidCopy {
 	t.Helper()
+	return r.scan(t, func(c msgidCopy) bool { return namesKey(c, key) })
+}
+
+// copiesOf returns every copy of a message in the server's message streams under any key: each
+// message stored returns, and each message whose envelope carries payload, whatever its key.
+func (r *msgidRig) copiesOf(t *testing.T, key, payload string) []msgidCopy {
+	t.Helper()
+	if payload == "" {
+		t.Fatal("copiesOf needs the message's payload: an empty one would match every message that carries none")
+	}
+	return r.scan(t, func(c msgidCopy) bool { return namesKey(c, key) || c.payload == payload })
+}
+
+func namesKey(c msgidCopy, key string) bool {
+	return bytes.Contains(c.data, []byte(strconv.Quote(key))) || bytes.Contains(c.data, []byte(strconv.Quote(msgidRoleForwardPrefix+key))) ||
+		strings.Contains(c.msgID, key)
+}
+
+func (r *msgidRig) scan(t *testing.T, match func(msgidCopy) bool) []msgidCopy {
+	t.Helper()
 	ctx := t.Context()
-	quoted := []byte(strconv.Quote(key))
-	forwardQuoted := []byte(strconv.Quote(msgidRoleForwardPrefix + key))
 	var copies []msgidCopy
 	for _, name := range r.streamNames(t) {
 		if strings.HasPrefix(name, "KV_") || strings.HasPrefix(name, "OBJ_") {
@@ -514,10 +557,6 @@ func (r *msgidRig) stored(t *testing.T, key string) []msgidCopy {
 			if err != nil {
 				t.Fatalf("read message %d of %s: %v", seq, name, err)
 			}
-			msgID := msg.Header.Get(nats.MsgIdHdr)
-			if !bytes.Contains(msg.Data, quoted) && !bytes.Contains(msg.Data, forwardQuoted) && !strings.Contains(msgID, key) {
-				continue
-			}
 			var envelope struct {
 				EventID        string `json:"event_id"`
 				DedupeKey      string `json:"dedupe_key"`
@@ -525,8 +564,11 @@ func (r *msgidRig) stored(t *testing.T, key string) []msgidCopy {
 				Payload        string `json:"payload"`
 			}
 			_ = json.Unmarshal(msg.Data, &envelope)
-			copies = append(copies, msgidCopy{stream: name, subject: msg.Subject, msgID: msgID, eventID: envelope.EventID,
-				dedupeKey: envelope.DedupeKey, summary: envelope.PayloadSummary, payload: envelope.Payload, seq: msg.Sequence, data: msg.Data})
+			c := msgidCopy{stream: name, subject: msg.Subject, msgID: msg.Header.Get(nats.MsgIdHdr), eventID: envelope.EventID,
+				dedupeKey: envelope.DedupeKey, summary: envelope.PayloadSummary, payload: envelope.Payload, seq: msg.Sequence, data: msg.Data}
+			if match(c) {
+				copies = append(copies, c)
+			}
 		}
 	}
 	return copies
@@ -593,8 +635,8 @@ func (r *msgidRig) forwardedOnce(t *testing.T, key string, copies []msgidCopy) {
 }
 
 // msgidFront is the listener's public address: it forwards each request to the listener, records
-// the credential class, status and body of each exchange, and with dropAnswers set it loses the
-// answer to a POST after the listener has given it.
+// the credential class, request bytes, status and body of each exchange, and with dropAnswers set
+// it loses the answer to a POST after the listener has given it.
 type msgidFront struct {
 	*httptest.Server
 	target      atomic.Pointer[url.URL]
@@ -606,10 +648,14 @@ type msgidFront struct {
 
 type msgidExchange struct {
 	method, path, credential string
-	status                   int
-	body                     string
-	duplicate                bool
+	// request is the body the front forwarded to the listener.
+	request   []byte
+	status    int
+	body      string
+	duplicate bool
 }
+
+type msgidRequestBody struct{}
 
 var errMsgidDropped = errors.New("the front dropped the listener's answer")
 
@@ -629,8 +675,9 @@ func newMsgidFront(t *testing.T) *msgidFront {
 				Duplicate bool `json:"duplicate"`
 			}
 			_ = json.Unmarshal(body, &answer)
+			sent, _ := response.Request.Context().Value(msgidRequestBody{}).([]byte)
 			f.note(msgidExchange{method: response.Request.Method, path: response.Request.URL.Path, credential: credentialClass(response.Request),
-				status: response.StatusCode, body: string(body), duplicate: answer.Duplicate})
+				request: sent, status: response.StatusCode, body: string(body), duplicate: answer.Duplicate})
 			if f.dropAnswers.Load() && response.Request.Method == http.MethodPost {
 				return errMsgidDropped
 			}
@@ -640,7 +687,15 @@ func newMsgidFront(t *testing.T) *msgidFront {
 			http.Error(w, fmt.Sprintf("front: %v", err), http.StatusBadGateway)
 		},
 	}
-	f.Server = httptest.NewServer(proxy)
+	f.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		sent, err := io.ReadAll(request.Body)
+		if err != nil {
+			http.Error(w, fmt.Sprintf("front: read the request: %v", err), http.StatusBadGateway)
+			return
+		}
+		request.Body = io.NopCloser(bytes.NewReader(sent))
+		proxy.ServeHTTP(w, request.WithContext(context.WithValue(request.Context(), msgidRequestBody{}, sent)))
+	}))
 	t.Cleanup(f.Close)
 	return f
 }
@@ -668,4 +723,60 @@ func (f *msgidFront) exchanges() []msgidExchange {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return slices.Clone(f.seen)
+}
+
+// publishes returns the publish requests among exchanges.
+func publishes(exchanges []msgidExchange) []msgidExchange {
+	var sent []msgidExchange
+	for _, e := range exchanges {
+		if e.method == http.MethodPost && e.path == "/v1/messages/publish" {
+			sent = append(sent, e)
+		}
+	}
+	return sent
+}
+
+// sentPublish reads the message key and the payload text from the bytes of a publish request.
+func sentPublish(t *testing.T, body []byte) (key, payload string) {
+	t.Helper()
+	var request struct {
+		DedupeKey string `json:"dedupe_key"`
+		Payload   string `json:"payload"`
+	}
+	if err := json.Unmarshal(body, &request); err != nil {
+		t.Fatalf("decode the publish request %s: %v", body, err)
+	}
+	return request.DedupeKey, request.Payload
+}
+
+// daemonAnswerCopy returns the event ID that the listener's record line of the daemon's one
+// accepted publish names. Where JetStream answers that publish as a duplicate, the listener reads
+// the stored copy at the sequence JetStream names and records that copy's event ID
+// (requestRecord.answerStored and requestRecord.write), so the line names the copy the answer is
+// about. The line can reach the output just after the answer, so the read waits for it.
+func (l *msgidListener) daemonAnswerCopy(t *testing.T) string {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		var named []string
+		for line := range strings.Lines(l.listener.Output()) {
+			var record struct {
+				Msg        string `json:"msg"`
+				Credential string `json:"credential"`
+				Outcome    string `json:"outcome"`
+				EventID    string `json:"event_id"`
+			}
+			if json.Unmarshal([]byte(line), &record) == nil && record.Msg == "listener publish" && record.Credential == "broker" && record.Outcome == "accepted" {
+				named = append(named, record.EventID)
+			}
+		}
+		if len(named) == 1 {
+			return named[0]
+		}
+		if len(named) > 1 || time.Now().After(deadline) {
+			t.Errorf("the listener recorded %d accepted publishes of the daemon, want one: %q", len(named), named)
+			return ""
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 }
