@@ -4799,10 +4799,24 @@ test("safe delete: release smoke: page delete and restore", async ({ browser }) 
     const { document, name } = await releaseSmokeDocument("Page smoke notes");
     const context = await pinnedUser(browser, "alice", "a");
     try {
-      const page = await openWritable(context, document);
+      const page = await context.newPage();
+      const sockets = watchDocumentSockets(page, document.id);
+      const writable = await expectDocumentSocket(
+        document,
+        sockets,
+        "a",
+        "a",
+        "before delete",
+        () => page.goto(document.path)
+      );
+      await expect(documentEditor(page)).toContainText(document.shows);
       const line = "The page wrote this line before the delete.";
-      await typeAtEnd(page, line);
-      await expect.poll(() => storedText(document.id)).toContain(line);
+      if (writable) {
+        await typeAtEnd(page, line);
+        await expect.poll(() => storedText(document.id)).toContain(line);
+      } else {
+        await expectTypingRefused(page, document, line);
+      }
       await page
         .getByTestId("artifact-header")
         .getByRole("button", { exact: true, name: "Delete" })
@@ -4815,13 +4829,16 @@ test("safe delete: release smoke: page delete and restore", async ({ browser }) 
       const deleted = page.getByTestId("deleted-document");
       await expect(deleted).toBeVisible();
       await expectDeletedRead(await documentRead(document.id, "a"));
-      await deleted.getByRole("button", { exact: true, name: "Restore" }).click();
-      await expect(documentEditor(page)).toContainText(line);
+      await expectDocumentSocket(document, sockets, "a", "a", "after restore", () =>
+        deleted.getByRole("button", { exact: true, name: "Restore" }).click()
+      );
+      const restoredText = writable ? line : document.shows;
+      await expect(documentEditor(page)).toContainText(restoredText);
       const live = await documentRead(document.id, "a");
       expect(live.status).toBe(200);
       expect(await live.json()).toMatchObject({
         delete_count: 1,
-        markdown: expect.stringContaining(line),
+        markdown: expect.stringContaining(restoredText),
       });
     } finally {
       await context.close();
@@ -4839,7 +4856,17 @@ test("safe delete: release smoke: CLI delete and restore", async ({ browser }, i
     const { document, issue, slug } = await releaseSmokeDocument("CLI smoke notes");
     const context = await pinnedUser(browser, "alice", "a");
     try {
-      const page = await openWritable(context, document);
+      const page = await context.newPage();
+      const sockets = watchDocumentSockets(page, document.id);
+      const writable = await expectDocumentSocket(
+        document,
+        sockets,
+        "a",
+        "a",
+        "before CLI delete",
+        () => page.goto(document.path)
+      );
+      if (!writable) await expectTypingRefused(page, document, "CLI smoke read-only input");
       await expect(documentEditor(page)).toContainText(document.shows);
     } finally {
       await context.close();

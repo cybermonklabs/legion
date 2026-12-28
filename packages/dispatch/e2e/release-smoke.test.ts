@@ -260,7 +260,8 @@ case "$status" in
   *) result=failed ;;
 esac
 jq -n --arg status "$status" --arg result "$result" --argjson schema_pairs "$STUB_SCHEMA_PAIRS" \\
-  --argjson precondition "$precondition" --argjson omit_page "$STUB_OMIT_PAGE" '
+  --argjson precondition "$precondition" --argjson omit_page "$STUB_OMIT_PAGE" \\
+  --arg row_title "$STUB_ROW_TITLE" --argjson row_annotations "$STUB_ROW_ANNOTATIONS" '
   def spec($title; $status; $result; $annotations; $errors):
     {title: $title, tests: [{status: $status, expectedStatus: "passed", annotations: $annotations,
       results: [{status: $result, annotations: $annotations, errors: $errors}]}]};
@@ -274,9 +275,9 @@ jq -n --arg status "$status" --arg result "$result" --argjson schema_pairs "$STU
           else [spec("the page of Dispatch B is the earlier build\\u0027s, and sends no capability";
             "expected"; "passed"; []; [])] end)
          + (if ($schema_pairs | length) == 0 then []
-            else [spec("the tag\\u0027s server admits the page of Dispatch B writable"; $status; $result;
+            else [spec("the processes and page of Dispatch B have a readable schema pair"; $status; $result;
               [$schema_pairs[] | {type: "schema-pair", description: .}]; $errors)] end)
-       else [spec("row"; $status; $result; []; $errors)] end)}], errors: []}
+       else [spec($row_title; $status; $result; $row_annotations; $errors)] end)}], errors: []}
 ' > "$PLAYWRIGHT_JSON_OUTPUT_NAME" || exit 1
 if $precondition; then
   printf '%s\\n' "$STUB_FRESH_LIVE" > "$STUB_DIR/fresh-live"
@@ -379,6 +380,7 @@ interface SmokeRecord {
     readonly result: string;
     readonly detail: string;
     readonly schema_pair: unknown;
+    readonly socket_schema?: readonly unknown[];
   }[];
   readonly result: string;
 }
@@ -391,6 +393,8 @@ interface StandInServer {
 
 interface Stub {
   readonly row?: string;
+  readonly rowTitle?: string;
+  readonly rowAnnotations?: readonly { type: string; description: string }[];
   readonly rowDelay?: number;
   readonly precondition?: string;
   readonly schemaPairs?: readonly string[];
@@ -459,6 +463,8 @@ async function smoke(args: readonly string[], stub: Stub = {}): Promise<Smoke> {
       STUB_REAL_BUN: process.execPath,
       STUB_REGISTRY: registry,
       STUB_ROW: stub.row ?? "expected",
+      STUB_ROW_TITLE: stub.rowTitle ?? "row",
+      STUB_ROW_ANNOTATIONS: JSON.stringify(stub.rowAnnotations ?? []),
       STUB_ROW_DELAY: String(stub.rowDelay ?? 0),
       STUB_SCHEMA_PAIRS: JSON.stringify(stub.schemaPairs ?? [JSON.stringify(writablePair())]),
       STUB_TAGS: join(dir, "tags"),
@@ -716,22 +722,76 @@ describe.concurrent("release-smoke.sh", () => {
     55_000
   );
 
-  test("a read-only schema pair leaves the row unrun and UNKNOWN, but records the reading", async () => {
+  test("a valid read-only pair runs the smoke row and preserves its reading", async () => {
     const pair = readOnlyPair();
-    const refused = await smoke([tag, earlierRow, "--earlier", earlier], {
-      precondition: "unexpected",
+    const result = await smoke([tag, earlierRow, "--earlier", earlier], {
       schemaPairs: [JSON.stringify(pair)],
       freshLive: psqlRows(pair.live),
     });
-    expect(verdict(refused), refused.stderr).toMatchObject({
-      code: 2,
-      result: "UNKNOWN",
-      rows: [`${earlierRow} UNKNOWN`],
+    expect(verdict(result), result.stderr).toMatchObject({
+      code: 0,
+      result: "PASS",
+      rows: [`${earlierRow} PASS`],
     });
-    expect(refused.record?.rows[0]?.schema_pair).toEqual(pair);
-    expect(refused.record?.rows[0]?.detail).toContain(pair.reason);
-    expect(refused.rowsRun).toEqual([]);
+    expect(result.record?.rows[0]?.schema_pair).toEqual(pair);
+    expect(result.rowsRun).toHaveLength(1);
+    expect(result.rowsRun[0]).toContain(earlierRow.split(":")[0] ?? "");
   }, 55_000);
+
+  test("safe-delete smoke requires a valid socket receipt in each required phase", async () => {
+    const rowTitle = "safe delete: release smoke: page delete and restore";
+    const scopeRow = `e2e/cross-build.multiprocess.e2e.ts:${rowTitle}`;
+    const pair = readOnlyPair();
+    const reading = (phase: string) => ({
+      phase,
+      document: "00000000-0000-4000-8000-000000000019",
+      pageBuild: "a",
+      server: "a",
+      servingCommit: tagCommit,
+      servingInstance: tagInstance,
+      page: { version: 25, creatable: 25 },
+      live: pair.live,
+      expected: "readonly",
+      observed: { kind: "authenticated", scope: "readonly" },
+    });
+    const before = reading("before delete");
+    const after = reading("after restore");
+    const annotation = (value: unknown) => ({
+      type: "socket-schema",
+      description: JSON.stringify(value),
+    });
+    const missed = await smoke([tag, scopeRow], {
+      rowTitle,
+      rowAnnotations: [annotation(before)],
+    });
+    expect(missed.code).toBe(2);
+    expect(missed.record?.rows[0]?.detail).toContain("missing socket readings for after restore");
+
+    const invalid = await smoke([tag, scopeRow], {
+      rowTitle,
+      rowAnnotations: [annotation(before), annotation({ ...after, page: {}, live: [null] })],
+    });
+    expect(invalid.code).toBe(2);
+    expect(invalid.record?.rows[0]?.detail).toContain("invalid socket reading");
+
+    const mixed = await smoke([tag, scopeRow], {
+      rowTitle,
+      rowAnnotations: [
+        annotation(before),
+        annotation({ ...after, document: "00000000-0000-4000-8000-000000000020" }),
+      ],
+    });
+    expect(mixed.code).toBe(2);
+    expect(mixed.record?.rows[0]?.detail).toContain("invalid socket reading");
+
+    const passed = await smoke([tag, scopeRow], {
+      rowTitle,
+      rowAnnotations: [annotation(before), annotation(after)],
+    });
+    expect(passed.code, passed.stderr).toBe(0);
+    expect(passed.rowManifest?.text).toBe(tagManifest);
+    expect(passed.record?.rows[0]?.socket_schema).toEqual([before, after]);
+  }, 40_000);
 
   test("a failed precondition with an unreadable schema annotation still writes the row", async () => {
     const refused = await smoke([tag, earlierRow, "--earlier", earlier], {
