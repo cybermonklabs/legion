@@ -13,8 +13,9 @@ func TestAFillFromBeforeTheMarkersIsFilledAgain(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	seedContentProjects(t, database)
-	// The migrations store the tuples of the catalogue before the stamp, so they wait for the fill.
-	fillTuples(t, database)
+	// The migrations store the tuples of the catalogue and each seeded issue has a window, and each table is to hold the
+	// one row of this test.
+	changeRow(t, database, `set session_replication_role = replica; delete from graph_tuples; delete from embeddings; reset session_replication_role`)
 	unmarked := cloneRowSecurityClasses(RowSecurityClasses)
 	for name, table := range unmarked {
 		table.EveryProjectWhen, table.NobodyWhen = "", ""
@@ -41,9 +42,10 @@ func TestAFillFromBeforeTheMarkersIsFilledAgain(t *testing.T) {
 		entry := RowSecurityClasses[table]
 		target := "t." + entry.TargetColumn()
 		var state string
-		if err := database.Pool.QueryRow(t.Context(), fmt.Sprintf(`select case when %s is null then 'no keys' when %s then 'its marker' else 'keys' end from public.%s t`,
-			target, entry.holdsMarker(target, entry.ownMarkers()), table)).Scan(&state); err != nil {
-			t.Fatalf("read the row of %s: %v", table, err)
+		var stored int
+		if err := database.Pool.QueryRow(t.Context(), fmt.Sprintf(`select case when %s is null then 'no keys' when %s then 'its marker' else 'keys' end, count(*) over () from public.%s t`,
+			target, entry.holdsMarker(target, entry.ownMarkers()), table)).Scan(&state, &stored); err != nil || stored != 1 {
+			t.Fatalf("read the row of %s among %d (%v), want one row alone", table, stored, err)
 		}
 		return state
 	}

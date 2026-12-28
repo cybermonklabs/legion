@@ -423,10 +423,11 @@ func (s *rolloutSide) requireSaidOnce(t *testing.T, name string) {
 // viewer. A trigger of its own on each table calls it with the rights of the statement, and before the statement writes a
 // row: ran_as_* also count a statement that the database then refuses, since a sequence is not rolled back. They count by
 // the setting that the request took, since a function of the owner's changes current_user alone. began is the role that the
-// transaction was given at its start, which only this release's build keeps.
+// transaction was given at its start, which only this release's build keeps. The rights go to public, since the role that the
+// build before works as depends on its release.
 const noteRoleFunction = `
 	create schema if not exists twobuild_harness;
-	grant usage on schema twobuild_harness to dispatch_app;
+	grant usage on schema twobuild_harness to public;
 	create table twobuild_harness.roles (
 		seq bigint generated always as identity primary key,
 		transaction_id xid8 not null default pg_current_xact_id(),
@@ -436,11 +437,11 @@ const noteRoleFunction = `
 		setting text not null default current_setting('role'),
 		began text not null default coalesce(current_setting('dispatch.request_role', true), '')
 	);
-	grant insert on twobuild_harness.roles to dispatch_app;
+	grant insert on twobuild_harness.roles to public;
 	create sequence twobuild_harness.ran_as_none;
 	create sequence twobuild_harness.ran_as_dispatch_app;
 	create sequence twobuild_harness.ran_as_dispatch_open;
-	grant usage on all sequences in schema twobuild_harness to dispatch_app;
+	grant usage on all sequences in schema twobuild_harness to public;
 	create function twobuild_harness.note_role() returns trigger language plpgsql as $$
 	begin
 		if coalesce(current_setting('dispatch.viewer_person', true), '') <> '' then
@@ -607,11 +608,11 @@ const heldOpen = "Held open while the function is replaced."
 func (step rolloutStep) holdOpenFunction() string {
 	return `
 	create schema if not exists twobuild_harness;
-	grant usage on schema twobuild_harness to dispatch_app;
+	grant usage on schema twobuild_harness to public;
 	create table twobuild_harness.held_open (role text not null);
-	grant insert on twobuild_harness.held_open to dispatch_app;
+	grant insert on twobuild_harness.held_open to public;
 	create sequence twobuild_harness.held_open_refused;
-	grant usage on sequence twobuild_harness.held_open_refused to dispatch_app;
+	grant usage on sequence twobuild_harness.held_open_refused to public;
 	create function twobuild_harness.hold_open() returns trigger language plpgsql as $$
 	begin
 		perform pg_advisory_xact_lock(7262, 1);
@@ -664,9 +665,11 @@ func (r *rollout) heldOpenFaults(t *testing.T, waits bool) []string {
 		return migrateRead[bool](t, database, `select exists (select from pg_locks
 			where locktype = 'advisory' and classid = 7262 and objid = 1 and not granted)`)
 	})
+	// A roll that skips a release brings the wait of both, and either one keeps the table open.
+	waitFiles := []int{contentRoleStep.waits, rolloutThisRelease.waits}
 	var versions []int
 	for _, migration := range r.pending(t) {
-		if migration.Version <= r.step.closes && !migration.NonTransactional && (waits || migration.Version != r.step.waits) {
+		if migration.Version <= r.step.closes && !migration.NonTransactional && (waits || !slices.Contains(waitFiles, migration.Version)) {
 			versions = append(versions, migration.Version)
 		}
 	}

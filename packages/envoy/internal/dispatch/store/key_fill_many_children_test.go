@@ -323,12 +323,20 @@ func TestTheKeyFillGoesOnWithoutATableThatItCannotFinish(t *testing.T) {
 	requireRowSecurityExpectedKeys(t, database, []string{"handoffs", "comments"})
 }
 
-var oneRowAtMost = map[string]string{
-	"artifact_versions to artifacts":        "a version belongs to one document",
-	"messages to broadcasts":                "a message belongs to one broadcast",
-	"going_request_posts to going_requests": "a post belongs to one request",
-	"request_key_steps to request_keys":     "a step belongs to one keyed request",
-	"workflow_tuples to workflow_nodes":     "a tuple starts at one node",
+// fewRows says, for a link from one table to another, why one row of the first has few rows of the second.
+var fewRows = map[string]string{
+	"artifact_versions to artifacts":                    "a version belongs to one document",
+	"messages to broadcasts":                            "a message belongs to one broadcast",
+	"going_request_posts to going_requests":             "a post belongs to one request",
+	"request_key_steps to request_keys":                 "a step belongs to one keyed request",
+	"workflow_tuples to workflow_nodes":                 "a tuple starts at one node",
+	"ci_workflow_runs to merge_bot_run_causes":          "a run has one cause for each of its attempts",
+	"ci_workflow_runs to merge_bot_staging_cancels":     "a run has one row for each of its jobs that were cancelled",
+	"ci_workflow_runs to merge_bot_staging_pushes":      "a push starts one run",
+	"delivery_runs to merge_bot_run_causes":             "a run has one cause for each of its attempts",
+	"delivery_runs to merge_bot_staging_cancels":        "a run has one row for each of its jobs that were cancelled",
+	"delivery_runs to merge_bot_staging_pushes":         "a push starts one run",
+	"merge_window_merge_groups to merge_bot_run_causes": "a group has one cause for each attempt of the run that decides it",
 }
 
 // A row that the fill writes stamps every row that takes keys from it in the same transaction, unless the fill of their
@@ -350,7 +358,7 @@ func TestNoRowOfTheKeyFillCarriesManyOthers(t *testing.T) {
 		_, follows := classes.ownSources(parent)
 		for _, step := range classes.propagationSteps(parent, installed) {
 			link := parent + " to " + step.table
-			reason := oneRowAtMost[link]
+			reason := fewRows[link]
 			switch {
 			case step.table == parent && len(follows) != 0:
 				reason = "the fill carries them itself, page by page"
@@ -377,7 +385,7 @@ func TestNoRowOfTheKeyFillCarriesManyOthers(t *testing.T) {
 			t.Logf("%s: %s", link, reason)
 		}
 	}
-	for link := range oneRowAtMost {
+	for link := range fewRows {
 		if !used[link] {
 			t.Errorf("%s: no such link needs its reason", link)
 		}

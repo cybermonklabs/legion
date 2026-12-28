@@ -63,9 +63,11 @@ func TestARoundTellsATableThatIsClosedBeforeTheRoleStep(t *testing.T) {
 	builds := newContentRollout(t)
 	dispatchSlots.reserve(t, 1)
 	roll := startRollout(t, builds, contentRoleStep)
+	// A roll that skips a release brings the role step of both, and either one gives the earlier build the owner's rights.
+	roleFiles := []int{contentRoleStep.replaces, rolloutThisRelease.replaces}
 	when := ""
 	for _, migration := range roll.pending(t) {
-		if migration.Version <= contentRoleStep.closes && migration.Version != contentRoleStep.replaces {
+		if migration.Version <= contentRoleStep.closes && !slices.Contains(roleFiles, migration.Version) {
 			roll.apply(t, migration.Version)
 			when = "after " + migration.Name
 		}

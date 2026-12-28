@@ -525,14 +525,18 @@ func passLegionQuietWindow(t *testing.T, rig *hubRig, hub string, from int, chan
 	passLegionDue(t, rig)
 }
 
+// passLegionDue moves the hub's clock from one due recompute of a Legion view to the next, until none is owed. A view that
+// each of its reads marks again never gets there, and would hold the whole test binary to its deadline.
 func passLegionDue(t *testing.T, rig *hubRig) {
 	t.Helper()
-	testwait.Until(t, "the dirty Legion views to finish their scheduled recomputes (view keys and due moments)", func() ([]string, bool) {
+	limit := testwait.Bounded(t, 2*time.Minute, testwait.Margin())
+	var dirty []string
+	if !testwait.Holds(limit, testwait.Poll, func() bool {
 		rig.settle(t)
 		now := rig.clock.Now()
 		rig.hub.mu.Lock()
 		var at time.Time
-		var dirty []string
+		dirty = nil
 		for key, view := range rig.hub.generation.views {
 			if !view.dirty || view.spec.classes().reads != viewReadsLegion {
 				continue
@@ -552,8 +556,10 @@ func passLegionDue(t *testing.T, rig *hubRig) {
 		if !at.IsZero() {
 			rig.clock.Advance(max(0, at.Sub(now)))
 		}
-		return dirty, len(dirty) == 0
-	})
+		return len(dirty) == 0
+	}) {
+		t.Fatalf("Legion views that no recompute finished within %s (view keys and due moments): %q", limit.Round(time.Second), dirty)
+	}
 }
 
 type heldLegionIssue struct {

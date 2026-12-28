@@ -212,6 +212,11 @@ func (u *undecodable) Unwrap() error { return u.err }
 // An item whose kind Dispatch never observed (api.RepositoryItemUse.UnobservedKind) is decided on an
 // issue's path from the body of a read made for this caller: a proven issue is served, and anything
 // else answers as missing. A pull request found that way goes to each of observed.
+//
+// GitHub redirects the old name of a repository, and an issue that moved to another repository. So a
+// caller from whom something is hidden is also judged by the repository and item that the read ended
+// at, before any answer, a failure included. A repository that can't be named there may be hidden, so
+// it answers as hidden.
 func ProxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client, facts Facts, gate api.RepositoryGate, itemGate api.RepositoryItemGate, observed ...api.ObservedPullRequestQueuer) {
 	proxyREST(w, r, client, facts, gate, itemGate, proxyResponses, observed...)
 }
@@ -345,51 +350,142 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 			return
 		}
 	}
-	limit := int64(proxyResponseLimit)
-	if read.trim != nil {
-		limit = trimmedResponseLimit
-	}
 	var stales func(path string) bool
 	if read.stales != nil {
 		stales = read.stales(owner, repo, group)
 	}
-	fetch := func(ctx context.Context, etag string) (proxyResponse, error) {
-		body, status, header, err := client.ReadConditionalWithin(ctx, token, target, etag, limit)
-		if err == nil {
-			if limited := githubapp.RateLimit(status, header, body); limited != nil {
-				err = limited
-			}
+	fetchOf := func(address string, trim func(body []byte) ([]byte, error)) func(context.Context, string) (proxyResponse, error) {
+		limit := int64(proxyResponseLimit)
+		if trim != nil {
+			limit = trimmedResponseLimit
 		}
-		if err != nil {
-			var incomplete *githubapp.ResponseReadError
-			if errors.As(err, &incomplete) {
-				return proxyResponse{status: incomplete.Status}, err
+		return func(ctx context.Context, etag string) (proxyResponse, error) {
+			body, status, header, final, err := client.ReadConditionalWithin(ctx, token, address, etag, limit)
+			if err == nil {
+				if limited := githubapp.RateLimit(status, header, body); limited != nil {
+					err = limited
+				}
 			}
-			return proxyResponse{}, err
-		}
-		contentType := header.Get("Content-Type")
-		if status == http.StatusOK && read.trim != nil {
-			if body, err = read.trim(body); err != nil {
-				return proxyResponse{}, err
+			if err != nil {
+				var incomplete *githubapp.ResponseReadError
+				if errors.As(err, &incomplete) {
+					return proxyResponse{status: incomplete.Status, final: final}, err
+				}
+				return proxyResponse{final: final}, err
 			}
-			contentType = "application/json"
+			contentType := header.Get("Content-Type")
+			if status == http.StatusOK && trim != nil {
+				if body, err = trim(body); err != nil {
+					return proxyResponse{final: final}, err
+				}
+				contentType = "application/json"
+			}
+			return proxyResponse{body: body, status: status, contentType: contentType, etag: header.Get("ETag"), final: final}, nil
 		}
-		return proxyResponse{body: body, status: status, contentType: contentType, etag: header.Get("ETag")}, nil
 	}
+	nameOf := func(id int64) string {
+		if facts != nil {
+			stored, ok, err := facts.RepositoryName(r.Context(), id)
+			if err == nil && ok {
+				return stored
+			}
+			if err != nil && !accesslog.ClosedByClient(w, err) {
+				slog.Warn("dispatch: GitHub proxy could not read a renamed repository's stored name, so it reads GitHub", "path", target, "error", api.LoggedRepositoryFault(err))
+			}
+		}
+		address := "/repositories/" + strconv.FormatInt(id, 10)
+		answer, err := cache.read(r.Context(), responseKey{client: client, path: address}, nil, fetchOf(address, trimmedTo[namedRepository]("repository")))
+		var named namedRepository
+		switch {
+		case err != nil:
+			if !accesslog.ClosedByClient(w, err) {
+				slog.Warn("dispatch: GitHub proxy could not name the repository that GitHub redirected a read to", "path", target, "error", api.LoggedRepositoryFault(err))
+			}
+		case answer.status != http.StatusOK || json.Unmarshal(answer.body, &named) != nil:
+			slog.Warn("dispatch: GitHub proxy could not name the repository that GitHub redirected a read to", "path", target, "status", answer.status)
+		}
+		return named.FullName
+	}
+	unprovenElsewhere := false
+	redirectAdmitted := func(final string) bool {
+		if use.EveryProject || final == "" || final == "/"+path {
+			return true
+		}
+		id, repository, there, ok := addressedBy(final, item)
+		if !ok {
+			missingItem(w, read, group)
+			return false
+		}
+		if id != 0 {
+			repository = nameOf(id)
+			if !admitted() || !itemAdmitted() {
+				return false
+			}
+		}
+		_, _, err := refs.ParseGitHubRepo(repository)
+		hidden := err != nil
+		if !hidden {
+			destination, ok := repositoryUse(repository)
+			if !ok {
+				return false
+			}
+			hidden = destination.Hidden()
+		}
+		if hidden {
+			// GitHub gives a renamed repository by its id, and a moved issue under its new repository's name.
+			if id != 0 && there == item {
+				appNotInstalled(w, name, false)
+			} else {
+				missingItem(w, read, group)
+			}
+			return false
+		}
+		moved, ok := itemUse(repository, there)
+		if !ok {
+			return false
+		}
+		if moved.Hidden || moved.UnobservedKind && group != "issues" {
+			missingItem(w, read, group)
+			return false
+		}
+		unprovenElsewhere = unprovenElsewhere || moved.UnobservedKind
+		return true
+	}
+	fetch := fetchOf(target, read.trim)
 	var answer proxyRead
 	asked := false
 	for {
 		readAnswer := cache.read
-		if use.UnobservedKind {
+		if use.UnobservedKind || unprovenElsewhere {
 			asked, readAnswer = true, cache.ask
 		}
 		answer, err = readAnswer(r.Context(), responseKey{client: client, path: target}, stales, fetch)
 		if !admitted() || !itemAdmitted() {
 			return
 		}
-		if asked || !use.UnobservedKind {
+		// The address that the body came from is judged last, so no wait for a name comes after it.
+		if answer.failedFinal != answer.final && !redirectAdmitted(answer.failedFinal) || !redirectAdmitted(answer.final) {
+			return
+		}
+		if asked || !use.UnobservedKind && !unprovenElsewhere {
 			break
 		}
+	}
+	provenIssue := false
+	if use.UnobservedKind || unprovenElsewhere {
+		found, ok := itemIn(answer.proxyResponse)
+		provenIssue = ok && !found.pull
+		if found.pull {
+			for _, queue := range observed {
+				if err := queue(r.Context(), found.repository, found.number); err != nil && !accesslog.ClosedByClient(w, err) {
+					slog.Error("dispatch: GitHub proxy could not queue a pull request to have its words read", "path", target, "error", api.LoggedRepositoryFault(err))
+				}
+			}
+		}
+	}
+	if unprovenElsewhere && !provenIssue {
+		missingItem(w, read, group)
+		return
 	}
 	if answer.failedStatus != 0 || answer.limited != nil || answer.failedErr != nil {
 		seconds := int64(answer.keptAge / time.Second)
@@ -428,35 +524,9 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 		api.WriteJSON(w, http.StatusBadGateway, map[string]string{"error": message, "code": codeUpstream})
 		return
 	}
-	if asked || use.UnobservedKind {
-		found, ok := itemIn(answer.proxyResponse)
-		if ok {
-			if number := strconv.Itoa(found.number); !strings.EqualFold(found.repository, name) || number != item.ID {
-				destination, decided := repositoryUse(found.repository)
-				if !decided {
-					return
-				}
-				moved, decided := itemUse(found.repository, api.RepositoryItem{Kind: api.RepositoryItemNumber, ID: number})
-				if !decided {
-					return
-				}
-				if destination.Hidden() || moved.Hidden {
-					missingItem(w, read, group)
-					return
-				}
-			}
-			if found.pull && use.UnobservedKind {
-				for _, queue := range observed {
-					if err := queue(r.Context(), found.repository, found.number); err != nil && !accesslog.ClosedByClient(w, err) {
-						slog.Error("dispatch: GitHub proxy could not queue a pull request to have its words read", "path", target, "error", api.LoggedRepositoryFault(err))
-					}
-				}
-			}
-		}
-		if use.UnobservedKind && (!ok || found.pull) {
-			missingItem(w, read, group)
-			return
-		}
+	if use.UnobservedKind && !provenIssue {
+		missingItem(w, read, group)
+		return
 	}
 	if answer.contentType != "" {
 		w.Header().Set("Content-Type", answer.contentType)
@@ -464,6 +534,31 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 	w.Header().Set(SourceHeader, SourceGitHub)
 	w.WriteHeader(answer.status)
 	_, _ = w.Write(answer.body)
+}
+
+type namedRepository struct {
+	FullName string `json:"full_name"`
+}
+
+var addressPattern = regexp.MustCompile(`^/(?:repositories/([1-9][0-9]*)|repos/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+))/(?:(?:pulls|issues)/([0-9]+)|commits/[0-9A-Fa-f]+/check-runs|actions/runs)$`)
+
+// addressedBy is the repository, by its id or by its owner/name, and the item of it that the final
+// address of a read of asked gives. No redirect changes a commit.
+func addressedBy(final string, asked api.RepositoryItem) (id int64, repository string, item api.RepositoryItem, ok bool) {
+	match := addressPattern.FindStringSubmatch(final)
+	if match == nil {
+		return 0, "", api.RepositoryItem{}, false
+	}
+	if match[1] != "" {
+		var err error
+		if id, err = strconv.ParseInt(match[1], 10, 64); err != nil {
+			return 0, "", api.RepositoryItem{}, false
+		}
+	}
+	if match[3] != "" {
+		asked.ID = match[3]
+	}
+	return id, match[2], asked, true
 }
 
 var itemAddress = regexp.MustCompile(`^https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/(issues|pull)/([1-9][0-9]*)$`)

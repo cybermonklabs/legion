@@ -32,7 +32,8 @@ func BrowserRepositoryGate(deps Deps) func(login string) RepositoryGate {
 }
 
 // repositoryUse reads what caller sees and which projects name repository in one snapshot, so no
-// change of either between the two reads can admit a caller that neither state admits.
+// change of either between the two reads can admit a caller that neither state admits. A repository
+// that a stored rename took to a name hidden from the caller is hidden under its old name too.
 func (s *server) repositoryUse(ctx context.Context, caller model.Actor, repository string) (refs.RepositoryUse, error) {
 	pool, err := s.readyPool()
 	if err != nil {
@@ -52,6 +53,17 @@ func (s *server) repositoryUse(ctx context.Context, caller model.Actor, reposito
 	err = store.AsOwnerIn(ctx, tx, store.OwnerReadsRepositoryReferences, func(q store.Queryer) error {
 		var err error
 		use, err = refs.ReadRepositoryUse(ctx, q, repository, viewer.Sees)
+		if err != nil || viewer.EveryProject || use.Hidden() {
+			return err
+		}
+		now, renamed, err := store.RenamedRepository(ctx, q, refs.RepoKey(repository))
+		if err != nil || !renamed {
+			return err
+		}
+		moved, err := refs.ReadRepositoryUse(ctx, q, now, viewer.Sees)
+		if moved.Hidden() {
+			use = moved
+		}
 		return err
 	})
 	return use, err
@@ -80,6 +92,9 @@ type RepositoryItemUse struct {
 	// the caller does not see every project. /pulls/N refuses it as missing; /issues/N decides from
 	// GitHub's own body.
 	UnobservedKind bool
+	// EveryProject says that no project is hidden from the caller, so no answer needs to be judged by
+	// where GitHub took it from.
+	EveryProject bool
 }
 
 // RepositoryItemGate applies the same item decision after each external wait.
@@ -117,7 +132,7 @@ func (s *server) repositoryItemUse(ctx context.Context, caller model.Actor, repo
 		if err != nil {
 			return err
 		}
-		use = RepositoryItemUse{Hidden: got.Hidden, UnobservedKind: got.UnobservedKind}
+		use = RepositoryItemUse{Hidden: got.Hidden, UnobservedKind: got.UnobservedKind, EveryProject: viewer.EveryProject}
 		return nil
 	})
 	return use, err

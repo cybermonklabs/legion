@@ -2,6 +2,7 @@ package refs
 
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -95,7 +96,11 @@ func sessionSourceVisibility(address string) string {
 			where ` + rowSecurity("agent_sessions", "source_row") + ` offset 0))))`
 }
 
-func visibleSessionParent(address, param string) string {
-	return `(` + sessionSourceVisibility(address) + ` and (` + VisibleKind("session", address, param) + `
-		or (current_user = 'dispatch_app' and not public.dispatch_graph_node_recorded('session', ` + address + `))))`
+func visibleSessionParent(address, param string, who model.Actor) string {
+	node := `(` + VisibleKind("session", address, param) + `
+		or (current_user = 'dispatch_app' and not public.dispatch_graph_node_recorded('session', ` + address + `)))`
+	if access.SeesEveryRow(*who.Viewer) {
+		return node
+	}
+	return `(` + sessionSourceVisibility(address) + ` and ` + node + `)`
 }

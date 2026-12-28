@@ -8,7 +8,9 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -28,7 +30,10 @@ const (
 )
 
 var sourcedRows = []sourcedRow{
-	{name: "a reference from an issue", table: "refs", link: true,
+	{name: "a reference from a comment", table: "refs", link: true,
+		insert: `insert into refs (from_kind, from_id, to_kind, to_id) values ('comment', ` + lateComment + `, 'issue', 'OPEN-1')`,
+		held:   `t.from_kind = 'comment' and t.from_id = ` + lateComment},
+	{name: "a reference from an issue", table: "refs",
 		insert: `insert into refs (from_kind, from_id, to_kind, to_id) values ('issue', ` + lateIssue + `, 'issue', 'OPEN-1')`,
 		held:   `t.from_kind = 'issue' and t.from_id = ` + lateIssue},
 	{name: "a reference that quotes a document", table: "refs",
@@ -74,10 +79,15 @@ var sourceItems = []string{
 func openSourcedStore(t *testing.T) *Store {
 	t.Helper()
 	database := openTestStore(t)
+	seedSourcedProjects(t, database)
+	return database
+}
+
+func seedSourcedProjects(t *testing.T, database *Store) {
+	t.Helper()
 	changeRow(t, database, `insert into projects (key, name, default_assignee, visibility, owner) values
 		('OPEN', 'Open', 'carol', 'public', null), ('HIDE', 'Hidden', 'dave', 'private', 'dave@example.com')`)
 	changeRow(t, database, `insert into issues (key, project_key, number, title, rank, created_by) values ('OPEN-1', 'OPEN', 1, 'Target', 'U', '{"kind":"user","id":"carol"}')`)
-	return database
 }
 
 func writeItems(t *testing.T, tx pgx.Tx, place int) {
@@ -277,6 +287,15 @@ func TestAStampLeavesTheKeysThatAreStillRight(t *testing.T) {
 	}
 }
 
+func fillFirstStepOf(t *testing.T, database *Store, table string) {
+	t.Helper()
+	fills := rowSecurityKeyFills()
+	of := fills[slices.IndexFunc(fills, func(fill keyFill) bool { return fill.table == table })]
+	if err := database.fillTable(testwait.Context(t), discardLog, RowSecurityClasses, of); err != nil {
+		t.Fatalf("fill the keys of %s: %v", table, err)
+	}
+}
+
 // TestTheKeyFillCountsTheLinksWithoutTheirSource fills rows of three kinds: with an item, written before an item that has
 // come since, and without one.
 func TestTheKeyFillCountsTheLinksWithoutTheirSource(t *testing.T) {
@@ -291,16 +310,8 @@ func TestTheKeyFillCountsTheLinksWithoutTheirSource(t *testing.T) {
 		}
 		writeItems(t, tx, come)
 	})
-	fill := func(table string) {
-		t.Helper()
-		fills := rowSecurityKeyFills()
-		of := fills[slices.IndexFunc(fills, func(fill keyFill) bool { return fill.table == table })]
-		if err := database.fillTable(testwait.Context(t), discardLog, RowSecurityClasses, of); err != nil {
-			t.Fatalf("fill the keys of %s: %v", table, err)
-		}
-	}
 	// The nodes that the migrations store give their tuples their keys.
-	fill("graph_nodes")
+	fillFirstStepOf(t, database, "graph_nodes")
 	for _, table := range sourcedLinks {
 		rows, unkeyed := 0, []string{}
 		_, added := rowSecurityStoredProtection(t, database, table)
@@ -313,7 +324,7 @@ func TestTheKeyFillCountsTheLinksWithoutTheirSource(t *testing.T) {
 				row.withoutTriggers(t, database, strings.Join(unkeyed, ", "), lost[0])
 			}
 		}
-		fill(table)
+		fillFirstStepOf(t, database, table)
 		var unsourced int
 		if err := database.Pool.QueryRow(t.Context(), `select unsourced from key_fills where table_name = $1 and done_at is not null`, table).Scan(&unsourced); err != nil {
 			t.Fatalf("read the count of %s: %v", table, err)
@@ -328,4 +339,71 @@ func TestTheKeyFillCountsTheLinksWithoutTheirSource(t *testing.T) {
 		}
 	}
 	requireRowSecurityExpectedKeys(t, database, sourcedLinks)
+}
+
+// TestTheCountOfLinksWithoutTheirSourceReadsItsBlocksAlone runs the statement that the fill sends. The fill adds up what it
+// answers for each batch of blocks, inside the time that a batch has. The control lets the condition's second half out of
+// the batch.
+func TestTheCountOfLinksWithoutTheirSourceReadsItsBlocksAlone(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	sent := &sentStatements{}
+	database := openTestStoreWithPool(t, func(config *pgxpool.Config) { config.ConnConfig.Tracer = sent })
+	seedSourcedProjects(t, database)
+	inOneTransaction(t, database, func(tx pgx.Tx) { writeSourcedRows(t, tx, 1) })
+	fillFirstStepOf(t, database, "graph_nodes")
+	connection, err := database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Release()
+	for _, table := range sourcedLinks {
+		links := 0
+		for _, row := range sourcedRows {
+			if row.table == table {
+				links++
+			}
+		}
+		fillFirstStepOf(t, database, table)
+		count := sent.beginningWith(`select count(*) from "public"."` + table + `" t`)
+		if count == "" {
+			t.Fatalf("the fill of %s sends no count of its links without their source", table)
+		}
+		for _, blocks := range []struct {
+			first, past string
+			want        int
+		}{{"(0,0)", "(1000000,0)", links}, {"(1000000,0)", "(1000064,0)", 0}} {
+			var found int
+			if err := connection.QueryRow(ctx, count, blocks.first, blocks.past).Scan(&found); err != nil {
+				t.Fatalf("count the links of %s from %s to %s: %v", table, blocks.first, blocks.past, err)
+			}
+			if found != blocks.want {
+				t.Errorf("the count of %s from %s to %s finds %d links without their source, want %d", table, blocks.first, blocks.past, found, blocks.want)
+			}
+		}
+		batch := []string{"'(0,0)'", fmt.Sprintf("'(%d,0)'", keyFillBlocks)}
+		readsMore := func(name, statement string) (bool, string) {
+			t.Helper()
+			plan := explaintest.GenericPlan(t, ctx, connection.Conn(), name+"_"+table, statement, []string{"tid", "tid"}, batch)
+			var scans []string
+			for _, node := range explaintest.Nodes(t, plan) {
+				if node.Relation == table {
+					scans = append(scans, node.Type)
+				}
+			}
+			return !slices.Equal(scans, []string{"Tid Range Scan"}), explaintest.Outline(t, plan)
+		}
+		if more, plan := readsMore("count", count); more {
+			t.Errorf("the count of %s reads more than the blocks of its batch:\n%s", table, plan)
+		}
+		condition := RowSecurityClasses[table].keepsOwnMarker()
+		control := strings.Replace(count, "("+condition+")", condition, 1)
+		if control == count {
+			t.Errorf("control: the count of %s does not hold its whole condition in parentheses:\n%s", table, count)
+			continue
+		}
+		if more, plan := readsMore("control", control); !more {
+			t.Errorf("control: the count of %s without its parentheses reads its batch alone, so this check cannot tell:\n%s", table, plan)
+		}
+	}
 }

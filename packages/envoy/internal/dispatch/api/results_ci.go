@@ -486,12 +486,20 @@ func (s *server) readCIRecordAt(ctx context.Context, reader *comparisonReader, i
 	if err != nil {
 		return nil, err
 	}
+	asks := make([]cievents.HeadRef, 0, read)
+	for index, head := range heads {
+		if !atHeads[index].skipped {
+			asks = append(asks, cievents.HeadRef{Repo: head.Repo, SHA: head.HeadSHA})
+		}
+	}
+	records := reader.facts.ciRecords(ctx, asks)
 	for index, head := range heads {
 		at := &atHeads[index]
 		if at.skipped {
 			continue
 		}
-		recorded, hidden, err := reader.facts.ciRecord(ctx, head.Repo, head.HeadSHA)
+		recorded, hidden, err := records[0].Head, records[0].hidden, records[0].err
+		records = records[1:]
 		switch {
 		case err != nil:
 			at.recordErr = err

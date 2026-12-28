@@ -3,6 +3,7 @@ package access
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 func TestTheContentFunctionIsTheBodyGoRenders(t *testing.T) {
@@ -377,16 +379,27 @@ func TestTheListenerTriggerWritesPublicsTablesWhateverTheWritersSearchPath(t *te
 	}
 }
 
-// TestTheContentRuleAsksItsFunctionOncePerSessionAndNeverUnderR9: each call reads the session's row, so a list may ask
-// once for each session, and not at all for a reader from whom nothing is hidden.
 func TestTheContentRuleAsksItsFunctionOncePerSessionAndNeverUnderR9(t *testing.T) {
-	ctx := t.Context()
+	requireOneKeyedCallPerSession(t, SessionContentClause("'ses_' || n", "$1"), "dispatch_session_content_visible")
+}
+
+func TestTheSessionRuleAsksItsFunctionOncePerSessionAndNeverUnderR9(t *testing.T) {
+	requireOneKeyedCallPerSession(t, SessionClause("'ses_' || n", "$1"), "dispatch_session_visible")
+}
+
+var planModes = []string{"force_custom_plan", "force_generic_plan"}
+
+func requireOneKeyedCallPerSession(t *testing.T, rule, function string) {
+	t.Helper()
+	ctx := context.Background()
 	database := seedAccess(t)
-	if _, err := database.Pool.Exec(ctx, `insert into agent_sessions (id, project_key, placed_by_broker, person, target_project_keys)
-		select 'ses_' || n, 'PUB', true, $1, array['PUB'] from generate_series(1, 50) n`, carol); err != nil {
-		t.Fatalf("store fifty sessions: %v", err)
+	if _, err := database.Pool.Exec(ctx, `
+		insert into agent_sessions (id, project_key)
+		select 'ses_' || n, case when n % 2 = 0 then 'PUB' else 'PRIV' end from generate_series(1, 50) as n`); err != nil {
+		t.Fatalf("seed fifty sessions: %v", err)
 	}
-	read := `select count(*) from generate_series(1, 50) as n where ` + SessionContentClause("'ses_' || n", "$1")
+	read := `select count(*) from generate_series(1, 50) as n where ` + rule
+	keys := explaintest.NewIndexKeys(database.Pool)
 	resolve := func(person string) model.Viewer {
 		t.Helper()
 		viewer, err := Resolve(ctx, database.Pool, cookie(person))
@@ -395,25 +408,25 @@ func TestTheContentRuleAsksItsFunctionOncePerSessionAndNeverUnderR9(t *testing.T
 		}
 		return viewer
 	}
-	passes := func(viewer model.Viewer) (passed int) {
-		t.Helper()
-		if err := database.Pool.QueryRow(ctx, read, viewerArg(t, viewer)).Scan(&passed); err != nil {
-			t.Fatalf("count the sessions %s reads: %v", viewer.Person, err)
-		}
-		return passed
-	}
-	for person, want := range map[string]int{alice: 50, bob: 0} {
+	for _, person := range []string{alice, bob} {
 		viewer := resolve(person)
 		if !viewer.AnyPrivate {
 			t.Fatalf("%s resolves as %+v, want a deployment that holds a private project", person, viewer)
 		}
 		for _, mode := range planModes {
-			if calls := functionCalls(t, database, mode, read, viewerArg(t, viewer)); len(calls) != 50 {
-				t.Errorf("under %s, %s's read over fifty sessions made %d calls of session_content_visible, want one a session", mode, person, len(calls))
+			calls := functionCalls(t, database, mode, read, viewerArg(t, viewer))
+			if len(calls) != 50 {
+				t.Errorf("under %s, %s's read over fifty sessions made %d calls of %s, want one a session", mode, person, len(calls), function)
 			}
-		}
-		if passed := passes(viewer); passed != want {
-			t.Errorf("%s reads the content of %d of fifty sessions of PUB that carol used, want %d", person, passed, want)
+			for index, call := range calls {
+				subject := fmt.Sprintf("under %s, call %d of %s for %s", mode, index+1, function, person)
+				keys.RequireIndexKeyed(t, call, "agent_sessions_pkey", subject, explaintest.CondRequired)
+				for _, scan := range explaintest.Scans(t, call) {
+					if scan.Relation == "agent_sessions" && scan.Loops > 1 {
+						t.Errorf("%s reads agent_sessions %v times in one node, want once:\n%s", subject, scan.Loops, call)
+					}
+				}
+			}
 		}
 	}
 	if _, err := database.Pool.Exec(ctx, `update projects set visibility = 'public'`); err != nil {
@@ -425,15 +438,17 @@ func TestTheContentRuleAsksItsFunctionOncePerSessionAndNeverUnderR9(t *testing.T
 	}
 	for _, mode := range planModes {
 		if calls := functionCalls(t, database, mode, read, viewerArg(t, viewer)); len(calls) != 0 {
-			t.Errorf("under %s, with no private project, alice's read over fifty sessions made %d calls of session_content_visible, want none (R9)", mode, len(calls))
+			t.Errorf("under %s, with no private project, alice's read over fifty sessions made %d calls of %s, want none (R9)", mode, len(calls), function)
 		}
 	}
-	if passed := passes(viewer); passed != 50 {
-		t.Errorf("with no private project alice reads the content of %d of fifty sessions, want every one (R9)", passed)
+	var passed int
+	if err := database.Pool.QueryRow(ctx, strings.ReplaceAll(read, "'ses_'", "'ses_unknown_'"), viewerArg(t, viewer)).Scan(&passed); err != nil {
+		t.Fatalf("count the sessions alice reads: %v", err)
+	}
+	if passed != 50 {
+		t.Errorf("with no private project alice reads %d of fifty sessions that nobody recorded, want every one (R9)", passed)
 	}
 }
-
-var planModes = []string{"force_custom_plan", "force_generic_plan"}
 
 func functionCalls(t *testing.T, database *store.Store, mode, sql string, args ...any) []json.RawMessage {
 	t.Helper()

@@ -874,3 +874,144 @@ func TestTheTitleOfAMergedPullRequestWithoutAHeadHidesItAndNeverShowsIt(t *testi
 	}
 	requireRead("the second one renamed for HIDE", true, 3)
 }
+
+// A pull request keeps its number when its repository is renamed, so what Dispatch knows of it can be stored under several
+// names. A name that another repository uses since then says nothing of it.
+func TestAnItemIsJudgedUnderEveryStoredNameOfItsRepository(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := t.Context()
+	exec := func(statement string) {
+		t.Helper()
+		if _, err := database.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	for _, statement := range []string{
+		`insert into projects (key, name, default_assignee, owner, visibility, default_repo) values
+			('PUB', 'Public', 'alice', 'alice', 'public', 'acme/old'),
+			('HIDE', 'Hidden', 'alice', 'alice', 'private', 'acme/new'),
+			('HUSH', 'Hidden too', 'alice', 'alice', 'private', 'acme/closed')`,
+		`insert into issues (key, project_key, number, title, status, created_by, rank) values
+			('PUB-1', 'PUB', 1, 'Public work', 'todo', '{"kind":"system","id":"test"}', '00000001'),
+			('HIDE-1', 'HIDE', 1, 'Hidden work', 'todo', '{"kind":"system","id":"test"}', '00000001')`,
+		`insert into issue_external_links (issue_key, url, kind) values
+			('HIDE-1', 'https://github.com/acme/new/pull/7', 'url'),
+			('HIDE-1', 'https://github.com/acme/moved/pull/7', 'url'),
+			('HIDE-1', 'https://github.com/acme/is/pull/7', 'url'),
+			('HIDE-1', 'https://github.com/acme/closed/pull/12', 'url'),
+			('PUB-1', 'https://github.com/acme/closed/pull/13', 'url'),
+			('PUB-1', 'https://github.com/acme/closed/pull/14', 'url')`,
+		`insert into github_repository_observations
+			(source, source_key, repository_id, repository, previous_repository, action, observed_at, last_observed_at) values
+			('github_delivery', 'renamed', 9, 'Acme/New', 'Acme/Old', 'renamed', '2026-12-01', '2026-12-01'),
+			('github_delivery', 'left', 10, 'acme/moved', 'acme/reused', 'renamed', '2026-12-01', '2026-12-01'),
+			('github_delivery', 'opened', 14, 'acme/opened', 'acme/closed', 'renamed', '2026-12-01', '2026-12-01')`,
+		`insert into github_repository_observations
+			(source, source_key, repository_id, queried_repository, visibility, observed_at, last_observed_at) values
+			('repository_authority_rest', 'reused', 12, 'acme/reused', 'PUBLIC', '2026-12-02', '2026-12-02'),
+			('repository_authority_rest', 'was', 13, 'acme/was', 'PUBLIC', '2026-12-02', '2026-12-02'),
+			('repository_authority_rest', 'is', 13, 'acme/is', 'PUBLIC', '2026-12-02', '2026-12-02')`,
+	} {
+		exec(statement)
+	}
+	for _, pull := range []struct {
+		repo   string
+		number int
+		issue  string
+		read   bool
+	}{
+		{"acme/old", 7, "PUB-1", true},
+		{"acme/old", 8, "PUB-1", true},
+		{"acme/old", 9, "", false},
+		{"acme/new", 11, "HIDE-1", true},
+		{"acme/reused", 7, "PUB-1", true},
+		{"acme/was", 7, "PUB-1", true},
+		{"acme/opened", 7, "PUB-1", true},
+		{"acme/opened", 9, "", false},
+		{"acme/opened", 12, "PUB-1", true},
+		{"acme/opened", 14, "", false},
+	} {
+		sha, url := fmt.Sprintf("%040x", pull.number), fmt.Sprintf("https://github.com/%s/pull/%d", pull.repo, pull.number)
+		exec(fmt.Sprintf(`insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source, title, url)
+			values ('%s', %d, '%s', 'work-%[2]d', 'main', 'merged', nullif('%[4]s', ''), '%[5]s', 'Work', '%[6]s')`,
+			pull.repo, pull.number, sha, pull.issue, map[bool]string{true: "branch", false: "none"}[pull.read], url))
+		if pull.read {
+			exec(fmt.Sprintf(`insert into delivery_pull_requests (repo, number, title, url, author, merged_at, issue_key,
+				attribution_title_keys, attribution_cited_issues, attribution_branch_keys, attribution_commit_keys,
+				attribution_body_trailer_keys, attribution_commit_trailer_keys, attribution_title_only_keys, attribution_head_repo)
+				values ('%s', %d, 'Work', '%s', 'octocat', now(), '%s', '{}', '{}', '{%[4]s}', '{}', '{}', '{}', '{}', '%[1]s')`,
+				pull.repo, pull.number, url, pull.issue))
+		}
+	}
+	hidden := GitHubItemUse{Hidden: true}
+	items := []struct {
+		name     string
+		pull     PullRequestKey
+		outsider GitHubItemUse
+		targets  []string
+	}{
+		{"linked by a hidden issue under the new name", PullRequestKey{Repo: "acme/old", Number: 7}, hidden, []string{"HIDE", "PUB"}},
+		{"of an issue the outsider sees", PullRequestKey{Repo: "acme/old", Number: 8}, GitHubItemUse{}, []string{"PUB"}},
+		{"whose words nobody read, where a hidden project uses the new name", PullRequestKey{Repo: "acme/old", Number: 9}, hidden, nil},
+		{"not stored, where a hidden project uses the new name", PullRequestKey{Repo: "acme/old", Number: 10}, GitHubItemUse{UnobservedKind: true}, nil},
+		{"stored and read under the old name alone, where a hidden project uses the new name", PullRequestKey{Repo: "acme/new", Number: 8}, GitHubItemUse{}, []string{"PUB"}},
+		{"of a hidden issue, asked for by the old name", PullRequestKey{Repo: "acme/old", Number: 11}, hidden, []string{"HIDE"}},
+		{"of the repository that uses the old name since", PullRequestKey{Repo: "acme/reused", Number: 7}, GitHubItemUse{}, []string{"PUB"}},
+		{"of a repository that GitHub answered for under both names", PullRequestKey{Repo: "acme/was", Number: 7}, hidden, []string{"HIDE", "PUB"}},
+		{"of an issue the outsider sees, where a hidden project uses the old name", PullRequestKey{Repo: "acme/opened", Number: 7}, GitHubItemUse{}, []string{"PUB"}},
+		{"whose words nobody read, where a hidden project uses the old name", PullRequestKey{Repo: "acme/opened", Number: 9}, GitHubItemUse{}, nil},
+		{"not stored, where a hidden project uses the old name", PullRequestKey{Repo: "acme/opened", Number: 10}, GitHubItemUse{}, nil},
+		{"linked by a hidden issue under the old name", PullRequestKey{Repo: "acme/opened", Number: 12}, hidden, []string{"HIDE", "PUB"}},
+		{"not stored and linked under the old name", PullRequestKey{Repo: "acme/opened", Number: 13}, GitHubItemUse{UnobservedKind: true}, []string{"PUB"}},
+		{"whose words nobody read, linked under the old name", PullRequestKey{Repo: "acme/opened", Number: 14}, hidden, []string{store.EveryProjectTarget, "PUB"}},
+	}
+	pulls := make([]PullRequestKey, len(items))
+	for index, item := range items {
+		pulls[index] = item.pull
+	}
+	for _, everyProject := range []bool{false, true} {
+		sees := []string{"PUB"}
+		if everyProject {
+			sees = []string{"HIDE", "HUSH", "PUB"}
+		}
+		q := &itemUseQueryCounter{Queryer: database.Pool}
+		uses, err := ReadPullRequestItemUses(ctx, q, pulls, sees, everyProject, true)
+		if err != nil {
+			t.Fatalf("read the items: %v", err)
+		}
+		if q.queries != 1 {
+			t.Errorf("a reader who sees %v sent %d statements, want 1", sees, q.queries)
+		}
+		for index, item := range items {
+			want, targets := item.outsider, item.targets
+			if everyProject {
+				want = GitHubItemUse{}
+			} else if want != (GitHubItemUse{}) {
+				targets = nil
+			}
+			if got := uses[index]; got.GitHubItemUse != want || !slices.Equal(got.TargetProjectKeys, targets) {
+				t.Errorf("a reader who sees %v: a pull request %s answers %+v, want %+v for %v", sees, item.name, got, want, targets)
+			}
+		}
+		for _, head := range []struct {
+			name, repo, kind, id string
+			outsider             GitHubItemUse
+		}{
+			{"a commit of a hidden issue's pull request, by the old name", "acme/old", "commit", fmt.Sprintf("%040x", 11), hidden},
+			{"a branch of a hidden issue's pull request, by the old name", "acme/old", "branch", "work-11", hidden},
+			{"a commit that a hidden issue links by the new name", "acme/old", "commit", fmt.Sprintf("%040x", 7), hidden},
+			{"a commit of the repository that uses the old name since", "acme/reused", "commit", fmt.Sprintf("%040x", 7), GitHubItemUse{}},
+			{"a branch of an issue the outsider sees, by the new name", "acme/new", "branch", "work-8", GitHubItemUse{}},
+		} {
+			want := head.outsider
+			if everyProject {
+				want = GitHubItemUse{}
+			}
+			got, err := ReadGitHubItemUse(ctx, database.Pool, head.repo, head.kind, head.id, sees, everyProject, true)
+			if err != nil || got != want {
+				t.Errorf("a reader who sees %v: %s answers %+v, %v; want %+v", sees, head.name, got, err, want)
+			}
+		}
+	}
+}

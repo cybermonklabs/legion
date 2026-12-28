@@ -69,11 +69,12 @@ var publicStates = []publicState{
 
 // TestAllPublicDeploymentUnchanged takes one world through the states of a release. In each one two new servers, which
 // keep no answer of the state before, answer every read: one works as the tables' owner, whom no policy holds, and the
-// other as the state has it.
+// other as the state has it. The database takes the rights of a session and of a person from different settings, so each
+// read is sent with a token of both.
 func TestAllPublicDeploymentUnchanged(t *testing.T) {
 	t.Parallel()
 	world := newDriveWorld(t)
-	writer := world.brokerSend("the drive's writing token", world.writer)
+	callers := []driveSend{world.brokerSend("a session's token", world.writer), personalSend("a person's token", world.personalWriter)}
 	login := storetest.Login(t, world.raw)
 	drives := maps.Clone(readRowDrives)
 	maps.Copy(drives, getWriteDrives)
@@ -81,7 +82,7 @@ func TestAllPublicDeploymentUnchanged(t *testing.T) {
 		t.Run(state.name, func(t *testing.T) {
 			state.enter(t, world.raw)
 			pair := newPublicPairAsItStands(t, world.rig.deps, world.raw)
-			var asOwner, asRequest storetest.RequestRoles
+			asOwner, asRequest := make([]storetest.RequestRoles, len(callers)), make([]storetest.RequestRoles, len(callers))
 			compared := 0
 			for _, route := range pair.request.served.routes() {
 				if route.Method != http.MethodGet {
@@ -96,26 +97,36 @@ func TestAllPublicDeploymentUnchanged(t *testing.T) {
 				compared++
 				t.Run(name, func(t *testing.T) {
 					target := world.fill(t, drive.target)
-					answer := func(server *rlsServer, roles *storetest.RequestRoles) *httptest.ResponseRecorder {
-						request := writer.request(t, target)
-						response := server.serve(t, request.WithContext(roles.Watch(request.Context(), name)))
-						server.awaitWork(t)
-						return response
-					}
-					baseline, request := answer(pair.owner, &asOwner), answer(pair.request, &asRequest)
-					if want := max(drive.status, http.StatusOK); baseline.Code != want {
-						t.Fatalf("%s: current-source owner arm answered %d %s, want %d", target, baseline.Code, cutBody(baseline.Body.String()), want)
-					}
-					if difference := allPublicDifference(request, baseline, drive.volatile); difference != "" {
-						t.Error(difference)
+					for index, caller := range callers {
+						answer := func(server *rlsServer, roles *storetest.RequestRoles) *httptest.ResponseRecorder {
+							request := caller.request(t, target)
+							response := server.serve(t, request.WithContext(roles.Watch(request.Context(), name)))
+							server.awaitWork(t)
+							return response
+						}
+						baseline, request := answer(pair.owner, &asOwner[index]), answer(pair.request, &asRequest[index])
+						if want := max(drive.status, http.StatusOK); drive.provenSession && caller.personal {
+							if baseline.Code != http.StatusUnauthorized && baseline.Code != http.StatusForbidden {
+								t.Errorf("%s, %s: current-source owner arm answered %d %s, want the refusal of a caller with no proven session",
+									caller.who, target, baseline.Code, cutBody(baseline.Body.String()))
+							}
+						} else if baseline.Code != want {
+							t.Errorf("%s, %s: current-source owner arm answered %d %s, want %d", caller.who, target, baseline.Code, cutBody(baseline.Body.String()), want)
+							continue
+						}
+						if difference := allPublicDifference(request, baseline, drive.volatile); difference != "" {
+							t.Errorf("%s: %s", caller.who, difference)
+						}
 					}
 				})
 			}
 			if compared == 0 {
 				t.Fatal("the server mounts no GET row with a drive")
 			}
-			asOwner.Require(t, state.name+", on the owner's server", login)
-			asRequest.Require(t, state.name, state.role)
+			for index, caller := range callers {
+				asOwner[index].Require(t, state.name+", "+caller.who+", on the owner's server", login)
+				asRequest[index].Require(t, state.name+", "+caller.who, state.role)
+			}
 			t.Logf("%s, compared all %d GET rows for current-source owner/request RLS parity; this is not an earlier-source compatibility oracle", state.name, compared)
 		})
 	}

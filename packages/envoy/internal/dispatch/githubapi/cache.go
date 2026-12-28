@@ -34,14 +34,19 @@ type proxyResponse struct {
 	status      int
 	contentType string
 	etag        string
+	// final is where GitHub's redirects ended (githubapp.Client.ReadConditionalWithin). An entry keeps
+	// it, so each reader of the entry is judged by the repository that its body came from.
+	final string
 }
 
 type proxyRead struct {
 	proxyResponse
 	keptAge      time.Duration
 	failedStatus int
-	failedErr    error
-	limited      *githubapp.RateLimitError
+	// failedFinal is where the read that failed ended. The kept answer's own address can be another one.
+	failedFinal string
+	failedErr   error
+	limited     *githubapp.RateLimitError
 }
 
 type cachedResponse struct {
@@ -90,7 +95,7 @@ func (c *responseCache) read(ctx context.Context, key responseKey, stales func(p
 
 func (c *responseCache) ask(ctx context.Context, key responseKey, stales func(path string) bool, fetch func(context.Context, string) (proxyResponse, error)) (proxyRead, error) {
 	answer, err := c.shared(ctx, key, false, stales, fetch)
-	failed := proxyRead{proxyResponse: proxyResponse{status: answer.failedStatus}}
+	failed := proxyRead{proxyResponse: proxyResponse{status: answer.failedStatus, final: answer.failedFinal}}
 	switch {
 	case answer.limited != nil:
 		return failed, answer.limited
@@ -148,8 +153,9 @@ func (c *responseCache) fetchResponse(ctx context.Context, key responseKey, pend
 	}
 	answer, err := fetch(ctx, etag)
 	if err == nil && answer.status == http.StatusNotModified && held != nil {
-		nextETag := answer.etag
+		nextETag, final := answer.etag, answer.final
 		answer = *held
+		answer.final = final
 		if nextETag != "" {
 			answer.etag = nextETag
 		}
@@ -197,7 +203,7 @@ func (c *responseCache) fetchResponse(ctx context.Context, key responseKey, pend
 		} else {
 			entry := element.Value.(*cachedResponse)
 			if age := now.Sub(entry.validated); !entry.stale && age <= proxyStaleIfError {
-				result = proxyRead{proxyResponse: entry.answer, keptAge: age, failedStatus: answer.status, failedErr: failedErr, limited: limited}
+				result = proxyRead{proxyResponse: entry.answer, keptAge: age, failedStatus: answer.status, failedFinal: answer.final, failedErr: failedErr, limited: limited}
 				err = nil
 			}
 		}

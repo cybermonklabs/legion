@@ -122,6 +122,8 @@ Each item below names a status and code, then its meaning.
   If a saved row cannot be verified against the recorded reversal or any of its targets is hidden, Dispatch answers `404 GOING_RUN_NOT_FOUND` without sending the saved receipt or its replay header.
   Before replaying a successful follow of an ask, Dispatch checks that the caller could still add that session, and otherwise answers as a new follow does: `400 FOLLOWER_INPUT`, or `503` while the Envoy listener does not answer for a session that only its list could show.
   A caller who sees every project gets the stored answer without that check.
+  Before replaying an agent mark, alone or among the items of `PATCH /api/v2/me/marks`, Dispatch checks in the same way that the caller could still mark that agent, and otherwise answers as a new mark does: `400 INVALID_STATE`, or `503` while the Envoy listener does not answer for an agent that only its list could show.
+  An unpin that changes nothing else is not checked again once it was taken, since it took away the pin that let the caller send it: its key answers the repeat.
   The replay checks leave the key and the original write unchanged.
   Before replaying a successful deploy write, Dispatch checks that the caller can still see the saved deploy and its associated runs and shipped pull requests, answering `404 NOT_FOUND` when hidden without changing the key or the stored deploy.
   Before replaying a successful issue-scoped graph write, Dispatch checks current protection for the saved primary node and its endpoints, answering `404 NOT_FOUND` when any endpoint has become hidden while continuing to replay a visible node whose state moved to gone.

@@ -29,12 +29,10 @@ func (s *server) redactHiddenActors(ctx context.Context, encoded []byte, kept ..
 	if err != nil {
 		return nil, false, err
 	}
-	keeps := func(agent contracts.DispatchWorkflowActor) bool {
-		return viewer.Person != "" && agentOwner(viewer, agent) == viewer.Person && slices.Contains(kept, agent.ID)
-	}
-	redacted, changed := agents.HideAndUntitle(
-		func(agent contracts.DispatchWorkflowActor) bool { return !keeps(agent) && judge.hides(agent) },
-		func(agent contracts.DispatchWorkflowActor) bool { return !keeps(agent) && judge.untitled(agent) })
+	redacted, changed := agents.HideAndUntitle(func(agent contracts.DispatchWorkflowActor) bool {
+		own := viewer.Person != "" && agentOwner(viewer, agent) == viewer.Person
+		return !(own && slices.Contains(kept, agent.ID)) && judge.hides(agent)
+	}, judge.untitled)
 	return redacted, changed, nil
 }
 

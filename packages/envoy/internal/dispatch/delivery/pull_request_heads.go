@@ -1729,10 +1729,9 @@ var newestPullRequestHeadAnsweredRead = "with recursive " + answeredHeadsRelatio
 // repository (`Acme/Widgets`), while the results read is passed the lowercased spelling an issue's
 // own repository and a project's default repository are stored under (refs.ExternalRepo), so an
 // exact comparison would answer "no row" for a repository whose owner writes their name with
-// capitals. The read is one index lookup on pull_request_heads_repo_head (migration
-// 20261105112616), which is built on `(lower(repo), head_sha)` for that reason:
-// pull_request_heads_issue_head is partial on `issue_key is not null` and keyed on the issue, so it
-// serves no lookup by repository and head commit.
+// capitals. The read finds the rows of the commit through pull_request_heads_commit and compares
+// the repository after it: a policy keeps lower(repo) out of a request's search, and a commit is
+// the head of few pull requests.
 //
 // answers is the caller's request's, as HeadsAttributedTo takes them: a head an earlier
 // read-through of a read-only caller's request learned holds that read off GitHub, as the row a
@@ -1758,8 +1757,8 @@ func HeadStoredAt(ctx context.Context, q store.Queryer, repoFull, sha, issueKey 
 const headStoredAtQuery = `
 	select count(*) > 0,
 		coalesce(bool_or(not attribution_complete and issue_key is distinct from $3::text), false)
-	from pull_request_heads
-	where lower(repo) = lower($1) and head_sha = $2 and state in ('open', 'merged')`
+	from (select repo, state, attribution_complete, issue_key from pull_request_heads where head_sha = $2 offset 0) head
+	where lower(repo) = lower($1) and state in ('open', 'merged')`
 
 const headStoredAtWriterRead = storedHeadsWith + headStoredAtQuery
 
@@ -1768,7 +1767,8 @@ var headStoredAtAnsweredRead = "with recursive " + answeredHeadsRelation(4, head
 const headStoredAtAnswers = `lower(answer.repo) = lower($1) and answer.head_sha = $2
 	or (lower(answer.repo), answer.number) in (` + headsStoredAtCommit + `)`
 
-const headsStoredAtCommit = `select lower(repo), number from public.pull_request_heads where lower(repo) = lower($1) and head_sha = $2`
+const headsStoredAtCommit = `select lower(repo), number from (
+	select repo, number from public.pull_request_heads where head_sha = $2 offset 0) head where lower(repo) = lower($1)`
 
 // PullRequestHeadBatch is how many rows the reconcile reads in one pass.
 const PullRequestHeadBatch = 200

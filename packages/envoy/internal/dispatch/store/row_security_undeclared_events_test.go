@@ -54,7 +54,7 @@ const dispatchActor = `{"kind":"system","id":"dispatch"}`
 var (
 	outsideSEEDB = Viewer{Person: "carol", Sees: []string{"SEEDA", "ALPHA", "BETA", "GAMMA"}, Open: true}
 	limitedSEEDA = Viewer{Person: "erin", Sees: []string{"SEEDA"}}
-	everyProject = Viewer{Person: "dave", Sees: []string{"SEEDA", "SEEDB", "ALPHA", "BETA", "GAMMA"}, Open: true}
+	everyProject = Viewer{Person: "dave", Sees: []string{"SEEDA", "SEEDB", "ALPHA", "BETA", "GAMMA"}, EveryProject: true, Open: true}
 )
 
 func changeEventsStamp(t *testing.T, database *Store, change func(events *RowSecurityTable)) {

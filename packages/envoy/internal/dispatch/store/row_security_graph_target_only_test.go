@@ -135,7 +135,7 @@ func TestPullRequestTargetsShowATableWithoutItsStampOrItsPropagation(t *testing.
 	t.Parallel()
 	for _, control := range []struct{ name, without, held string }{
 		{"runs without their stamp", `drop trigger zz_row_security_stamp on ci_workflow_runs; drop trigger if exists zz_row_security_stamp_unfilled on ci_workflow_runs`, ``},
-		{"items that do not propagate", `drop trigger zz_row_security_propagate on pull_request_items; drop trigger zz_row_security_propagate on pull_request_item_heads`, `HELD`},
+		{"items that do not propagate", `drop trigger zz_row_security_propagate on pull_request_items; drop trigger zz_row_security_propagate on pull_request_item_heads`, `[] false [] true`},
 	} {
 		t.Run(control.name, func(t *testing.T) {
 			t.Parallel()

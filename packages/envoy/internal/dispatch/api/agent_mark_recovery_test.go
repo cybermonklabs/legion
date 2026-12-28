@@ -51,6 +51,7 @@ func newPublicAgentMarkRig(t *testing.T) agentMarkReplayRig {
 	t.Helper()
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	seedMember(t, database, deps, agentMarkReplayReader, "full", "")
+	seedStoredSessions(t, database, agentMarkReplaySession)
 	rig := agentMarkReplayRig{handler: handler, database: database, deps: deps, root: uuid.NewString(), middle: uuid.NewString(), reply: uuid.NewString()}
 	seedExec(t, database, "the original direct reply path", `
 		insert into messages (id, target, author, body, created_at) values
@@ -139,12 +140,13 @@ func TestAgentMarkReplayRetainsOriginalCountAndMarks(t *testing.T) {
 		t.Fatalf("later unread count = %v, want zero", got)
 	}
 	before := agentMarkStoredRecord(t, rig, "original-observation")
+	agents := countRows(t, rig.database, `select count(*) from agent_sessions`)
 	requireAgentMarkReplay(t, first, rig.send(t, "original-observation", body))
 	if after := agentMarkStoredRecord(t, rig, "original-observation"); after != before {
 		t.Fatal("replay rewrote the retained key")
 	}
-	if got := countRows(t, rig.database, `select count(*) from agent_sessions where id=$1`, agentMarkReplaySession); got != 0 {
-		t.Fatalf("mark replay created %d session identities", got)
+	if got := countRows(t, rig.database, `select count(*) from agent_sessions`); got != agents {
+		t.Fatalf("mark replay changed the number of session identities from %d to %d", agents, got)
 	}
 }
 
@@ -295,6 +297,7 @@ func TestAgentMarkReplayZeroEvidenceIsExplicit(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	hideAProject(t, database)
+	seedStoredSessions(t, database, "absent-zero")
 	first := keyedRequest(t, handler, http.MethodPatch, "/api/v2/me/marks/agent/absent-zero", map[string]any{"pinned": false}, "alice", "complete-zero")
 	requireTaken(t, "capture a genuinely empty counted set", first, http.StatusOK)
 	var point map[string]any
@@ -318,6 +321,8 @@ func TestAgentMarkReplayPreservesCapturedProtections(t *testing.T) {
 	private := newPrivateProjectRig(t, testServerOptions{})
 	seedMember(t, private.database, private.deps, agentMarkReplayReader, "restricted", brokerTestProject)
 	seedMember(t, private.database, private.deps, agentMarkReplayReader, "restricted", privateTestProject)
+	seedExec(t, private.database, "the marked session", `insert into agent_sessions (id, project_key, placed_by_broker, person)
+		values ($1, $2, true, 'alice')`, agentMarkReplaySession, brokerTestProject)
 	private.makePrivate(t)
 	rig := agentMarkReplayRig{handler: private.handler, database: private.database, root: uuid.NewString(), reply: uuid.NewString()}
 	seedExec(t, rig.database, "a project-protected original root", `insert into messages (id,target,author,body,created_at)
@@ -365,6 +370,7 @@ func TestAgentMarkReplayRetainsOriginalValidationTime(t *testing.T) {
 	fake := clocktest.New(at)
 	handler, database, _ := newTestServer(t, testServerOptions{clock: fake})
 	hideAProject(t, database)
+	seedStoredSessions(t, database, agentMarkReplaySession)
 	body := map[string]any{"read_through": at.Add(2 * time.Hour).Format(time.RFC3339Nano)}
 	first := keyedRequest(t, handler, http.MethodPatch, agentMarkReplayPath, body, "alice", "future-verdict")
 	requireTaken(t, "refuse the originally future timestamp", first, http.StatusBadRequest)
@@ -415,6 +421,7 @@ func TestAgentMarkReplayRejectsContentDependentAndAlteredRefusals(t *testing.T) 
 func TestAgentMarkReplayExpectReleasesOnlyExactSafeControl(t *testing.T) {
 	t.Parallel()
 	rig := newAgentMarkReplayRig(t)
+	seedStoredSessions(t, rig.database, "another-session")
 	body := map[string]any{"pinned": true}
 	first := rig.send(t, "expect-control", body)
 	requireTaken(t, "capture the held attempt", first, http.StatusOK)
@@ -690,6 +697,8 @@ func TestAgentMarkReplayRetainsLegacyDispositionAndClockFreeInput(t *testing.T) 
 	t.Parallel()
 	private := newPrivateProjectRig(t, testServerOptions{})
 	seedMember(t, private.database, private.deps, agentMarkReplayReader, "restricted", brokerTestProject)
+	seedExec(t, private.database, "the marked session", `insert into agent_sessions (id, project_key, placed_by_broker, person)
+		values ($1, $2, true, 'alice')`, agentMarkReplaySession, brokerTestProject)
 	private.makePrivate(t)
 	body := map[string]any{"read_through": "not-a-time"}
 	request := func(key string, body any, login string) *httptest.ResponseRecorder {

@@ -30,7 +30,7 @@ var joinedRepairRows = []struct {
 	{"delivery", "message_deliveries", "t.message_id = '" + joinedSummary + "' and t.attempt = 2", "HOME,SOURCE", false},
 	{"block", "message_blocks", "t.message_id = '" + joinedSummary + "'", "HOME,MOVED,SOURCE", false},
 	{"event", "events", "t.type = 'message.delivery'", "HOME,MOVED,SOURCE", false},
-	{"reference", "refs", "t.from_kind = 'message' and t.from_id = '" + joinedSummary + "'", "MOVED", true},
+	{"reference", "refs", "t.from_kind = 'message' and t.from_id = '" + joinedSummary + "'", "HOME,MOVED,SOURCE", true},
 	{"suggestion", "write_suggestions", "t.suggested_id = 'joined-node'", "SOURCE", false},
 }
 
@@ -60,9 +60,12 @@ func openUpgradedJoinedRows(t *testing.T) *Store {
 		values ('note', 'joined-node', 'note', 'project', 'live', 'SOURCE', now(), '{"kind":"user","id":"carol"}', 0)`)
 	changeRow(t, database, `insert into write_suggestions (source_kind, source_issue_key, actor_kind, actor_id, role, rank, suggested_kind, suggested_id)
 		values ('issue', 'HOME-1', 'session', 'writer', 'related', 1, 'note', 'joined-node')`)
+	// The fill of the release before ended short of the suggestions, which come after the nodes. A node that gets its keys
+	// restamps the suggestions that name it only once their own fill has begun.
+	const unreached = "write_suggestions"
 	first := contentSQLRegistry()
 	for _, fill := range RowSecurityClasses.keyFills() {
-		if fill.progress == "" && first[fill.table].installed() {
+		if fill.progress == "" && fill.table != unreached && first[fill.table].installed() {
 			changeRow(t, database, `insert into key_fills (table_name, started_at, done_at) values ($1, now(), now())
 				on conflict (table_name) do update set started_at = excluded.started_at, done_at = excluded.done_at`, fill.table)
 		}
@@ -86,12 +89,9 @@ func isJoinedFill(fill keyFill) bool {
 
 func TestTheJoinedRepairRestrictsCompleteRowsAndKeepsDeletedSources(t *testing.T) {
 	t.Parallel()
-	var written, gaining []string
+	var written []string
 	for _, row := range joinedRepairRows {
 		written = append(written, row.name)
-		if !row.unfilled {
-			gaining = append(gaining, row.name)
-		}
 	}
 	for _, test := range []struct {
 		name string
@@ -105,7 +105,7 @@ func TestTheJoinedRepairRestrictsCompleteRowsAndKeepsDeletedSources(t *testing.T
 				fills[index].progress = "again_" + cmp.Or(fill.progress, fill.table)
 			}
 			return database.fillKeys(ctx, discardLog, RowSecurityClasses, fills)
-		}, gaining},
+		}, written},
 		{"every fill but the joined ones", func(ctx context.Context, database *Store) error {
 			return database.fillKeys(ctx, discardLog, RowSecurityClasses, slices.DeleteFunc(rowSecurityKeyFills(), isJoinedFill))
 		}, []string{"block", "suggestion"}},

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -128,7 +129,26 @@ func requireAgentStateJSON(t *testing.T, answer *httptest.ResponseRecorder, want
 	}
 }
 
-func TestPerUserAgentStateWritesKeepHiddenAndUnknownOwnedState(t *testing.T) {
+func requireAgentMarksRefused(t *testing.T, rig *privateProjectRig, login, session string) {
+	t.Helper()
+	const at = "2026-01-01T10:00:00Z"
+	for index, body := range []map[string]any{{"pinned": true}, {"cleared_before": at}, {"read_through": at}} {
+		for version, refused := range map[string]*httptest.ResponseRecorder{
+			"v1": dispatchRequest(t, rig.handler, http.MethodPut, "/api/v1/me/agents/"+session+"/state", body, login),
+			"v2": keyedRequest(t, rig.handler, http.MethodPatch, "/api/v2/me/marks/agent/"+session, body, login, fmt.Sprintf("refused-%s-%d", session, index)),
+		} {
+			expectRefusal(t, fmt.Sprintf("%s mark %v on %s", version, body, session), refused, http.StatusBadRequest, "INVALID_STATE", "this id cannot be marked")
+		}
+	}
+	if kept := countRows(t, rig.database, `select count(*) from request_keys where login = $1 and idempotency_key like 'refused-%'`, login); kept != 0 {
+		t.Errorf("the refused marks on %s keep %d request keys, want none", session, kept)
+	}
+	requireAgentStateJSON(t, dispatchRequest(t, rig.handler, http.MethodGet, "/api/v2/me/marks/agent/"+session, nil, login), map[string]any{
+		"kind": "agent", "id": session, "pinned": false, "unread_replies": float64(0),
+	})
+}
+
+func TestPerUserAgentStateWritesTakeOnlyAVisibleAgent(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
 	const full = "mark-write-full@example.com"
@@ -146,6 +166,10 @@ func TestPerUserAgentStateWritesKeepHiddenAndUnknownOwnedState(t *testing.T) {
 	for _, login := range []string{full, limited} {
 		for _, session := range []string{"owned-write-hidden", "owned-write-missing", "owned-write-visible"} {
 			t.Run(login+"/"+session, func(t *testing.T) {
+				if session != "owned-write-visible" {
+					requireAgentMarksRefused(t, rig, login, session)
+					return
+				}
 				put := func(body any) map[string]any {
 					t.Helper()
 					answer := dispatchRequest(t, rig.handler, http.MethodPut, "/api/v1/me/agents/"+session+"/state", body, login)

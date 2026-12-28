@@ -208,6 +208,72 @@ func TestADeliveryViewHidesTheTitleOfAHiddenIssue(t *testing.T) {
 	}
 }
 
+// TestADeliveryViewIsReadForOneCredentialAlone: a person's browser and a token of theirs that lists no project see the
+// same while the person is not let into VAULT. The person is let in, and no notice comes. The next reads show VAULT to
+// the browser and not to the token. Control: take access.CallerKey out of liveReaderKey. The two then share a view, and
+// the token is sent what was read for the browser.
+func TestADeliveryViewIsReadForOneCredentialAlone(t *testing.T) {
+	t.Parallel()
+	const hiddenTitle = "The merger nobody has announced"
+	person := "bob@example.com"
+	rig := newStillHubRig(t, nil)
+	seedPeople(t, rig.database, "alice", person)
+	createPlainIssue(t, rig.handler, "OPEN")
+	hidden := createPlainIssue(t, rig.handler, "VAULT")
+	patchHubIssue(t, rig.handler, hidden, map[string]any{"title": hiddenTitle})
+	makeMessageProjectPrivate(t, rig.deps)
+	// VAULT's pull request names the repository, which closes it to the token unless a project that it sees opens it.
+	seedExec(t, rig.database, "let OPEN open the repository", `update projects set default_repo = 'acme/widgets' where key = 'OPEN'`)
+	seedHubSettings(t, rig.database)
+	noon := rig.clock.Now()
+	upsertReadPR(t, rig.database, prNaming(1, noon.Add(-time.Hour), hidden))
+
+	pages := map[string]*fakeLiveConn{}
+	for _, page := range []struct {
+		name   string
+		caller model.Actor
+	}{
+		{"browser", model.BrowserActor(person)},
+		{"token", model.Actor{Kind: "session", Owner: &person, Credential: &model.Credential{TokenID: "lists-no-project"}}},
+	} {
+		viewer, err := rig.hub.server.viewerOf(t.Context(), page.caller)
+		if err != nil {
+			t.Fatalf("read the projects the %s sees: %v", page.name, err)
+		}
+		page.caller.Viewer = &viewer
+		frame := subscribeFrame("timeline", timelineRange(noon.Add(-48*time.Hour), noon, ""))
+		frame.Caller, frame.readerEpoch = page.caller, rig.hub.server.socketAccess.Epoch()
+		pages[page.name] = newFakeLiveConn()
+		rig.hub.Subscribe(pages[page.name], frame)
+		if body := string(pages[page.name].snapshot(t, "timeline").Body); strings.Contains(body, hiddenTitle) {
+			t.Fatalf("the %s is sent the title of VAULT's issue before the grant: %s", page.name, body)
+		}
+		rig.settleConnected(t)
+		rig.settlePastQuiet(t)
+	}
+
+	epoch := rig.hub.server.socketAccess.Epoch()
+	seedMember(t, rig.database, rig.deps, person, "full", "VAULT")
+	if epochEnded(epoch) {
+		t.Fatal("a notice told of the grant, so the reads do not show what happens without one")
+	}
+	// The hub reads a view for any one of its pages, so one read could be the token's in a shared view too.
+	for number := 2; number <= 6; number++ {
+		upsertReadPR(t, rig.database, hubPR(number, noon.Add(-time.Duration(number)*time.Hour)))
+		rig.settlePastQuiet(t)
+	}
+	if sent := sentTo(pages["browser"]); !strings.Contains(sent, hiddenTitle) {
+		t.Errorf("the browser is sent %s, want the title of VAULT's issue since the grant", sent)
+	}
+	sent := sentTo(pages["token"])
+	if strings.Contains(sent, hiddenTitle) {
+		t.Errorf("the token, which does not see VAULT, is sent the title of its issue: %s", sent)
+	}
+	if last := hubPR(6, noon).URL; !strings.Contains(sent, last) {
+		t.Errorf("the token is sent %s, which lacks %s, a change that it sees", sent, last)
+	}
+}
+
 // TestASharedDeliveryViewSplitsWhenAProjectTurnsPrivate: two people share one view while every project is public. Once a
 // project turns private under one of them, the other's page loses the title of its issue. Control: take
 // refreshSocketReaders out of the hub's worker, and that page is never sent the title's removal.

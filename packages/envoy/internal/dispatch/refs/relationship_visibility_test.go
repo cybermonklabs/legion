@@ -572,9 +572,11 @@ func TestAStandingNodeNamesNoIssueThatItsReaderMayNotSee(t *testing.T) {
 	}
 
 	request := storetest.Request(t, database)
+	anyPrivate := true
 	check := func(t *testing.T, viewer store.Viewer, seesHidden, placementsReadable bool) {
 		t.Helper()
 		read, who := readingAs(ctx, viewer)
+		who.Viewer.AnyPrivate = anyPrivate
 		for _, side := range sides {
 			nodes, err := Nodes(read, request.Pool, who, side.nodes)
 			if err != nil {
@@ -627,6 +629,7 @@ func TestAStandingNodeNamesNoIssueThatItsReaderMayNotSee(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, `drop policy placements_unprotected on graph_tuples; update projects set visibility = 'public' where key = 'HIDE'`); err != nil {
 		t.Fatal(err)
 	}
+	anyPrivate = false
 	t.Run("a full member while nothing is private", func(t *testing.T) { check(t, outside, true, false) })
 }
 

@@ -414,3 +414,79 @@ func TestAStoredCheckPollKeepsCompleteIntegrityUnderTheRequestRole(t *testing.T)
 		})
 	}
 }
+
+// The stored rename says where GitHub would redirect the old name, so what is hidden there is refused before it is asked for.
+// A project that names the old name does not hide the new one.
+func TestAStoredRenameHidesUnderTheOldNameWhatTheNewOneHides(t *testing.T) {
+	t.Parallel()
+	const owner, outsider = "owner@example.com", "outsider@example.com"
+	database := storetest.Open(t)
+	for _, statement := range []string{
+		`insert into people (email, member_kind) values ('` + owner + `', 'full'), ('` + outsider + `', 'full')`,
+		`insert into projects (key, name, default_assignee, owner, visibility, default_repo) values
+			('HIDE', 'Hidden', '` + owner + `', '` + owner + `', 'private', 'acme/new'),
+			('HUSH', 'Hidden too', '` + owner + `', '` + owner + `', 'private', 'acme/closed'),
+			('PUB', 'Public', '` + owner + `', '` + owner + `', 'public', 'acme/shared-new')`,
+		`insert into issues (key, project_key, number, title, status, created_by, rank)
+			values ('HIDE-1', 'HIDE', 1, 'Hidden work', 'todo', '{"kind":"system","id":"test"}', '00000001'),
+				('PUB-1', 'PUB', 1, 'Public work', 'todo', '{"kind":"system","id":"test"}', '00000001')`,
+		`insert into issue_external_links (issue_key, url, kind) values
+			('HIDE-1', 'https://github.com/acme/shared-new/pull/7/files', 'url'),
+			('HIDE-1', 'https://github.com/acme/shared-new/pull/9', 'url')`,
+		`insert into delivery_pull_requests (repo, number, title, url, author, merged_at, issue_key,
+			attribution_title_keys, attribution_cited_issues, attribution_branch_keys, attribution_commit_keys,
+			attribution_body_trailer_keys, attribution_commit_trailer_keys, attribution_title_only_keys, attribution_head_repo)
+			select 'acme/shared-old', number, 'Work', 'https://github.com/acme/shared-old/pull/' || number, 'octocat', now(), 'PUB-1',
+				'{}', '{}', '{PUB-1}', '{}', '{}', '{}', '{}', 'acme/shared-old' from generate_series(8, 10) number`,
+		`insert into pull_request_heads (repo, number, head_sha, state, title, issue_key, attribution_source, event_at, checked_at, facts_at)
+			select 'acme/shared-old', number, '` + headSHA + `', 'open', 'Stored work', 'PUB-1', 'branch', now(), now(), now() from generate_series(9, 10) number`,
+		`insert into github_repository_observations
+			(source, source_key, repository_id, repository, previous_repository, action, observed_at, last_observed_at) values
+			('github_delivery', 'renamed', 9, 'Acme/New', 'Acme/Old', 'renamed', now(), now()),
+			('github_delivery', 'shared', 10, 'acme/shared-new', 'acme/shared-old', 'renamed', now(), now()),
+			('github_delivery', 'opened', 14, 'acme/opened', 'acme/closed', 'renamed', now(), now())`,
+	} {
+		if _, err := database.Pool.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("write the fixture: %v\n%s", err, statement)
+		}
+	}
+	if err := database.SettleItemClaimMarks(t.Context(), ""); err != nil {
+		t.Fatalf("settle the claims of the fixture: %v", err)
+	}
+	requests := storetest.Request(t, database)
+	deps := api.Deps{Store: requests, System: database}
+	stored := pullAnswer(headSHA, false, "open", "Stored work")
+	for _, tc := range []struct {
+		name, person, path, want string
+		status, reads            int
+	}{
+		{"a hidden repository", outsider, "repos/acme/old/pulls/7", `the GitHub App is not installed on acme/old"`, http.StatusNotFound, 0},
+		{"a hidden item", outsider, "repos/acme/shared-old/pulls/7", `{"message":"Not Found"`, http.StatusNotFound, 0},
+		{"a visible item", outsider, "repos/acme/shared-old/pulls/8", gitHubPull, http.StatusOK, 1},
+		{"a stored answer of a hidden item", outsider, "repos/acme/shared-old/pulls/9", `{"message":"Not Found"`, http.StatusNotFound, 0},
+		{"a stored answer of a visible item", outsider, "repos/acme/shared-old/pulls/10", stored, http.StatusOK, 0},
+		{"the old name that a hidden project uses", outsider, "repos/acme/closed/pulls/7", `the GitHub App is not installed on acme/closed"`, http.StatusNotFound, 0},
+		{"the new name that no project uses", outsider, "repos/acme/opened/pulls/7", gitHubPull, http.StatusOK, 1},
+		{"the owner's repository", owner, "repos/acme/old/pulls/7", gitHubPull, http.StatusOK, 1},
+		{"the owner's item", owner, "repos/acme/shared-old/pulls/7", gitHubPull, http.StatusOK, 1},
+		{"the owner's stored answer", owner, "repos/acme/shared-old/pulls/9", stored, http.StatusOK, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client, fake := newGitHub(t)
+			response := httptest.NewRecorder()
+			request := httptest.NewRequest(http.MethodGet, githubapi.Prefix+tc.path, nil)
+			githubapi.ProxyREST(response, request.WithContext(api.BrowserRepositoryReadContext(t.Context(), deps, tc.person)), client,
+				githubfacts.Store{DB: requests.Pool}, api.BrowserRepositoryGate(deps)(tc.person), api.BrowserRepositoryItemGate(deps)(tc.person))
+			if response.Code != tc.status || !strings.Contains(response.Body.String(), tc.want) {
+				t.Errorf("answered %d %s, want %d %s", response.Code, response.Body.String(), tc.status, tc.want)
+			}
+			wantGitHubReads(t, fake, tc.reads, "the stored rename decides before the item is asked for")
+		})
+	}
+	for id, want := range map[int64]string{9: "Acme/New", 11: ""} {
+		name, known, err := (githubfacts.Store{DB: requests.Pool}).RepositoryName(api.BrowserRepositoryReadContext(t.Context(), deps, outsider), id)
+		if err != nil || name != want || known != (want != "") {
+			t.Errorf("RepositoryName(%d) = %q, %t, %v; want %q", id, name, known, err, want)
+		}
+	}
+}

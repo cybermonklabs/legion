@@ -36,6 +36,16 @@ func (s *sentStatements) takesATransactionID() bool {
 	return slices.ContainsFunc(s.sql, func(sql string) bool { return strings.Contains(sql, "pg_current_xact_id()") })
 }
 
+func (s *sentStatements) beginningWith(words string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	at := slices.IndexFunc(s.sql, func(sql string) bool { return strings.HasPrefix(sql, words) })
+	if at < 0 {
+		return ""
+	}
+	return s.sql[at]
+}
+
 func TestAPausedKeyFillStartsNothing(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)

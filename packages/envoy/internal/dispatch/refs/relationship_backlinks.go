@@ -4,7 +4,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -115,6 +114,5 @@ var keptSourceRestrictedSQL = func() string {
 		or exists (select 1 from ask_blocks target_part where target_part.ask_id::text = $1
 			and not (` + keptSourcePolicy("ask_blocks", "target_part") + `))
 		or exists (select 1 from targets t join graph_nodes target_node on target_node.kind = t.kind and target_node.id = t.id
-			where target_node.visibility = '` + graphstore.VisibilityAuthor + `'
-				or not (` + keptSourcePolicy("graph_nodes", "target_node") + `))`
+			where not (` + keptSourcePolicy("graph_nodes", "target_node") + `))`
 }()

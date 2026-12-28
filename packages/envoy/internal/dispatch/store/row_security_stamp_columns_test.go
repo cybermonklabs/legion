@@ -93,6 +93,7 @@ func seedStampSources(t *testing.T, database *Store) {
 		{"outbox_role_undelivered_notes", map[string]any{"event_id": 900000002, "role": "SEEDB", "issue_key": "KEYCASE-2", "artifact_id": nil, "message_id": nil, "posted_at": nil}},
 		{"outbox_role_undelivered_notes", map[string]any{"event_id": 900000001, "role": "stamp-role", "issue_key": "KEYCASE-2", "artifact_id": nil, "message_id": nil, "posted_at": nil}},
 		{"graph_nodes", map[string]any{"kind": "handoff", "id": movedHandoff}},
+		{"graph_nodes", map[string]any{"kind": "person", "id": "stamp-person"}},
 		{"workflow_nodes", map[string]any{"kind": "step", "id": "stamp-node", "made_by": json.RawMessage(writer)}},
 		{"workflow_tuples", map[string]any{"seq": 900000001, "from_kind": "step", "from_id": "stamp-step", "kind": "part_of", "to_kind": "issue", "to_id": "KEYCASE-2"}},
 		{"request_key_steps", map[string]any{"id": 900000002, "login": "dave", "entry": json.RawMessage(`{"key":"KEYCASE-2"}`)}},
@@ -224,7 +225,10 @@ func cloneStoredRow(t *testing.T, database *Store, table string, patch map[strin
 
 const fileOfASession = `project_key = null, issue_key = null, session_id = 'catalog-session'`
 
-const namesOtherIssue = `to_kind = 'issue', to_id = 'KEYCASE-2'`
+const (
+	namesOtherIssue = `to_kind = 'issue', to_id = 'KEYCASE-2'`
+	namesItsPerson  = `kind = 'answered_by', to_kind = 'person', to_id = 'stamp-person'`
+)
 
 // The forms of an event that copies a pull request, a lending of two pull requests, and a deploy that is not stored.
 const (
@@ -288,7 +292,7 @@ var stampStates = map[string][]string{
 	"request_keys":   {`recovery = '{}', source_relation = 'messages'`, `recovery = '{}', source_id = '` + movedMessage + `'`},
 
 	"ask_block_refs":     {namesOtherIssue},
-	"block_refs":         {namesOtherIssue},
+	"block_refs":         {namesOtherIssue, namesItsPerson},
 	"comment_block_refs": {namesOtherIssue},
 	"message_block_refs": {namesOtherIssue},
 	"refs":               {`from_kind = 'issue', from_id = 'KEYCASE-1', ` + namesOtherIssue},
@@ -298,6 +302,8 @@ var stampStates = map[string][]string{
 		`from_kind = 'handoff', from_id = '` + movedHandoff + `', ` + namesOtherIssue,
 		`from_kind = 'note', from_id = 'missing-node', to_kind = 'note', to_id = 'missing-target', who = '{"kind":"user","id":"carol"}'`,
 		`to_kind = 'issue', to_id = 'KEYCASE-1', copied_owner_required = true, copied_parties = '{person:carol}'`,
+		namesItsPerson,
+		`kind = 'authored_by', asserted = true, to_kind = 'session', to_id = 'moved-session', who = '{"kind":"session","id":"moved-session","project":"GAMMA"}'`,
 	},
 	"workflow_nodes": {`kind = 'step', id = 'stamp-step'`},
 	"workflow_tuples": {
