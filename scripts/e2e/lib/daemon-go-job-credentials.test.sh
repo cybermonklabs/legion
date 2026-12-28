@@ -37,6 +37,7 @@ printf '%s\n' "$*" >>"$GCLOUD_CALLS"
 case "$*" in
   *' objects list '*) echo '[{}]' ;;
   *'/legion-snapshot/'*custom_fields.sha256*) ! grep -q ' cp .*/legion-snapshot/' "$GCLOUD_CALLS" || printf '1 %064d\n' 0 ;;
+  *'/nats-server/'*custom_fields.sha256*) sed -n 's|.* cp .*--custom-metadata=sha256=\([0-9a-f]*\) .*/nats-server$|1 \1|p' "$GCLOUD_CALLS" ;;
   *custom_fields.sha256*) printf '1 %064d\n' 0 ;;
   *' objects describe '*) echo 1 ;;
   *' cp '*/install-identity.json*) printf '{"inputs_sha256": "%064d", "binary_sha256": "%064d"}\n' 0 0 >"$4" ;;
@@ -66,7 +67,16 @@ cat >"$bin/envoy" <<'BASH'
 settings=$(jq '.worker.bucket = .bucket' "$LEGION_BUILD_JOB_SETTINGS") && printf '%s\n' "$settings" >"$LEGION_BUILD_JOB_SETTINGS"
 echo '[]'
 BASH
-printf '#!/usr/bin/env bash\necho go1.0\n' >"$bin/go"
+# The nats-server it builds is a script that names the flags of its build.
+cat >"$bin/go" <<'BASH'
+#!/usr/bin/env bash
+case " $* " in
+  *' mod edit '*) echo '{"Replace": [{"Old": {"Path": "github.com/nats-io/nats-server/v2"}}]}' ;;
+  ' -C packages/envoy build '*) printf '#!/usr/bin/env bash\n# %s\n' "${*:4:$#-7}" >"${*: -2:1}" && chmod +x "${*: -2:1}" ;;
+  ' version -m '*) printf '\tmod\tgithub.com/nats-io/nats-server/v2\tv2.15.4\n' ;;
+  *) echo go1.0 ;;
+esac
+BASH
 printf '#!/usr/bin/env bash\necho x86_64\n' >"$bin/uname"
 chmod +x "$bin"/*
 export GCLOUD_CALLS=$work/gcloud-calls
@@ -126,13 +136,16 @@ chmod +x "$stamp_script"
 nats=()
 declare -A nats_objects=()
 stamped() {
-  printf '#!/usr/bin/env bash\n# %s\n' "$2" >"$stamp_script"
+  # shellcheck disable=SC2016 # The stamp's script expands this in the tree it stamps.
+  printf '#!/usr/bin/env bash\necho %s "$(cat bazel/go/nats_server_stamp.bzl)"\n' "$2" >"$stamp_script"
   echo "$3" >"$repo/bazel/go/nats_server_stamp.bzl"
   git -C "$repo" add -A
   git -C "$repo" commit -qm "$1"
   git -C "$repo" update-ref refs/remotes/origin/main HEAD
   submit "$1" "$worker"
   nats_objects[$(jq -r .nats_server.object "$work/out/config.json")]=1
+  check "$1: the Job runs the nats-server built with the tested tree's own stamp" \
+    "$(is "$(jq -r .nats_server.sha256 "$work/out/config.json")" "$(printf '#!/usr/bin/env bash\n# %s %s\n' "$2" "$3" | sha256sum | cut -d ' ' -f1)")"
 }
 stamped 'a nats-server stamp' script value
 stamped 'another stamp value' script other-value
