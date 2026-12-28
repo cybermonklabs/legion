@@ -347,7 +347,8 @@ var copyRules = map[string]copyTableRule{
 			"meaning search reads its done",
 	},
 	"embeddings_rate_limit": {
-		Table: copyRuleGlobal,
+		OwnTimes: true,
+		Table:    copyRuleGlobal,
 		Why: "the embedder's one token-bucket row (migration 0078), which only that migration inserts and " +
 			"the server only updates (embedqueue.reserveTokens); kept as the clone holds it, since a " +
 			"reservation that finds no row logs an error and skips the shared budget",

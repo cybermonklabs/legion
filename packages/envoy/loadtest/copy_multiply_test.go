@@ -31,6 +31,9 @@ func TestCopyShiftsTimesSoAgesAreKept(t *testing.T) {
 	if tag, err := database.Pool.Exec(ctx, `update embeddings set created_at = $1, embedded_at = $2 where kind = 'issue' and id = 'AGE-1'`, stored, embedded); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("date AGE-1's vector: %v (%s)", err, tag)
 	}
+	if _, err := database.Pool.Exec(ctx, `update embeddings_rate_limit set last_refill_at = $1`, embedded); err != nil {
+		t.Fatal(err)
+	}
 	rec, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
 		Multiple: 2, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: recovery,
 	})
@@ -38,6 +41,10 @@ func TestCopyShiftsTimesSoAgesAreKept(t *testing.T) {
 		t.Fatalf("copyDatabase: %v", err)
 	}
 	shift := rec.StartedAt.Sub(recovery)
+	var refilled time.Time
+	if err := database.Pool.QueryRow(ctx, `select last_refill_at from embeddings_rate_limit`).Scan(&refilled); err != nil || !refilled.Equal(embedded) {
+		t.Errorf("the embedder's budget was refilled at %s (%v), want the time of the copy's own server kept, %s: one ahead of now stops every embedding until then", refilled, err, embedded)
+	}
 	for _, key := range []string{"AGE-1", "AGE-2"} {
 		var storedAfter, embeddedAfter time.Time
 		if err := database.Pool.QueryRow(ctx, `select created_at, embedded_at from embeddings where kind = 'issue' and id = $1`, key).Scan(&storedAfter, &embeddedAfter); err != nil {

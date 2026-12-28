@@ -322,7 +322,7 @@ func (f seedFinisher) waitBootWork(ctx context.Context, db pgSession) error {
 
 // never is how much of a work the server owes for good.
 func (f seedFinisher) never(work string) int64 {
-	if work == seedFinishDocuments || work == seedFinishRefForms {
+	if work == seedFinishDocuments || slices.Contains(seedFinishRefForms, work) {
 		return f.unindexed
 	}
 	return 0
@@ -348,10 +348,12 @@ var seedFinishOnly = map[string]func(context.Context, pgSession) error{
 	seedFinishVectors: nil,
 }
 
-const (
-	seedFinishDocuments = "block_index_documents"
-	seedFinishRefForms  = "refs_forms_owed"
-)
+const seedFinishDocuments = "block_index_documents"
+
+// seedFinishRefForms are the queues of texts owed reference forms. The server settles a document of
+// each in the statement that writes its block index, so one it never indexes stays in all of them.
+var seedFinishRefForms = []string{"refs_forms_owed", "refs_decisions_forms_owed", "refs_decisions_forms_seed_owed", "refs_store_forms_owed",
+	"refs_result_forms_owed", "refs_one_source_owed", "refs_one_source_seed_owed"}
 
 var seedFinishVectorWorks = []string{seedFinishDocuments, "comment_block_index", "message_block_index", "ask_block_index",
 	"document_windows", "comment_windows", "message_windows", "ask_windows"}

@@ -287,8 +287,11 @@ func TestSeedFinishLeavesTheDocumentsNoServerIndexes(t *testing.T) {
 		{only: seedFinishVectors, work: seedFinishDocuments, reads: []int64{5}, polls: 5, err: "Dispatch still owes block_index_documents (5)"},
 		{work: seedFinishDocuments, reads: []int64{5, 4}, polls: 1},
 		{work: seedFinishDocuments, reads: []int64{4, 5}, polls: 5, err: "again after each part of it settled: [block_index_documents (5)]"},
-		{work: seedFinishRefForms, reads: []int64{5, 4}, polls: 1},
-		{work: seedFinishRefForms, reads: []int64{5}, polls: 5, err: "Dispatch still owes refs_forms_owed (5)"},
+		{work: "refs_forms_owed", reads: []int64{5, 4}, polls: 1},
+		{work: "refs_forms_owed", reads: []int64{5}, polls: 5, err: "Dispatch still owes refs_forms_owed (5)"},
+		{work: "refs_decisions_forms_seed_owed", reads: []int64{5, 4}, polls: 1},
+		{work: "refs_one_source_seed_owed", reads: []int64{4}},
+		{work: "refs_grammar_owed", reads: []int64{4}, polls: 5, err: "Dispatch still owes refs_grammar_owed (4)"},
 		{work: "search_items_queue", reads: []int64{4}, polls: 5, err: "Dispatch still owes search_items_queue (4)"},
 	} {
 		work, _ := bootWorkNamed(c.work)
