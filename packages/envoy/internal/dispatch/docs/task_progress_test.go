@@ -374,6 +374,14 @@ func (l *taskProgressLoop) awaitRounds(t *testing.T, n int, what string) {
 	})
 }
 
+func (l *taskProgressLoop) awaitNoDriftLeft(t *testing.T, what string) {
+	t.Helper()
+	testwait.Until(t, what, func() (string, bool) {
+		state := readWorker(t, l.service)
+		return workerShape(state), state.LastRound != nil && !state.LastRound.DriftLeft
+	})
+}
+
 func (l *taskProgressLoop) wake() {
 	select {
 	case l.owed <- struct{}{}:

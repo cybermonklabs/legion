@@ -5,22 +5,10 @@ import {
   tokenFileClient,
   usesTokenFile,
 } from "@legion/cipher-client/environment";
-import { SettingsFileError } from "@legion/cipher-client/settings-file";
-import {
-  NoSignInClientError,
-  SIGNIN_COMMAND,
-  SignInClientError,
-} from "@legion/cipher-client/signins";
 import { renewalAt, sleep } from "@legion/cipher-client/token-client";
 import {
-  BrokerRefusedError,
-  BrokerTradeFailedError,
-  DeviceLoginEndedError,
-  DeviceLoginReplacedError,
   isFinalRefusal,
   RegistrationPendingError,
-  SignInEndedError,
-  TokenClientClosedError,
   TradeRetryingError,
   TradeUnansweredError,
 } from "@legion/cipher-client/token-errors";
@@ -36,6 +24,7 @@ import {
 } from "./broker-credential";
 import type { NatsSeed } from "./envoy-settings";
 import { LoggableError, messageFor, natsFailureReason } from "./errors";
+import { tradeFailureReason } from "./trade-failure";
 
 export const NATS_AUTH_VAR = "NATS_AUTH";
 
@@ -95,28 +84,6 @@ export const TRADE_DEADLINE_MS = 20_000;
 function tradeUnanswered(source: string, deadlineMs: number, error: unknown): string {
   const stood = error instanceof TradeUnansweredError ? `: ${scrub(error.message)}` : "";
   return `${source} is broker, but no token for the session came within ${deadlineMs / 1000} s${stood}`;
-}
-
-export function tradeFailureReason(error: unknown): string {
-  if (error instanceof BrokerRefusedError) {
-    const code = error.shownCode === "" ? "" : ` ${error.shownCode}`;
-    const said = error.said === "" ? "" : `: ${scrub(error.said)}`;
-    return `the secrets broker refused the identity traded: HTTP ${error.status}${code}${said}`;
-  }
-  if (error instanceof RegistrationPendingError) return scrub(error.message);
-  if (error instanceof TradeRetryingError) return scrub(error.message);
-  if (error instanceof TradeUnansweredError) return scrub(error.message);
-  if (error instanceof SessionMovedError) return error.message;
-  if (error instanceof BrokerTradeFailedError) return scrub(error.message);
-  if (error instanceof TokenClientClosedError) return error.message;
-  if (error instanceof SignInEndedError)
-    return `the issuer no longer honours the sign-in on this machine; run: ${SIGNIN_COMMAND}`;
-  if (error instanceof DeviceLoginEndedError) return scrub(error.message);
-  if (error instanceof DeviceLoginReplacedError) return scrub(error.message);
-  if (error instanceof NoSignInClientError) return scrub(error.message);
-  if (error instanceof SignInClientError) return scrub(error.message);
-  if (error instanceof SettingsFileError) return scrub(error.message);
-  return natsFailureReason(error);
 }
 
 function isDeadline(error: unknown): boolean {
