@@ -1,0 +1,33 @@
+{
+  "route": "github-webhook",
+  "event": "pull_request",
+  "delivery": "8c4f5e6d-7b8a-11f1-9e8d-7c6b5a4f3e2d",
+  "body": {
+    "action": "opened",
+    "number": 7,
+    "repository": {
+      "full_name": "acme/sprockets",
+      "default_branch": "main",
+      "owner": { "login": "acme" },
+      "name": "sprockets"
+    },
+    "pull_request": {
+      "number": 7,
+      "title": "Retry the upload",
+      "body": "Retry the upload once before it fails.",
+      "state": "open",
+      "draft": false,
+      "merged": false,
+      "html_url": "https://github.com/acme/sprockets/pull/7",
+      "updated_at": "2026-12-16T06:00:00Z",
+      "user": { "login": "octocat" },
+      "head": {
+        "ref": "retry-upload",
+        "sha": "89abcdef0123456789abcdef0123456789abcdef",
+        "repo": { "full_name": "acme/sprockets" }
+      },
+      "base": { "ref": "main" }
+    },
+    "sender": { "login": "octocat" }
+  }
+}
