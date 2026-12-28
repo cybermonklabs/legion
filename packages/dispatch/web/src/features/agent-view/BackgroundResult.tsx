@@ -118,11 +118,12 @@ export function BackgroundResult({
   ].join(" ");
   return (
     <>
+      {/* biome-ignore lint/plugin/native-control: the design's buttons take only a string child, so none can draw this row of job summaries as one control */}
       <button
         aria-controls={bodyId}
         aria-expanded={expanded}
         aria-labelledby={`${nameId} ${sourceId}`}
-        className={`flex min-h-11 w-full min-w-0 items-center justify-between gap-2 rounded py-1 text-left text-xs focus-visible:outline-none focus-visible:ring-2 md:min-h-6 md:items-start ${focusVisibleRing}`}
+        className={`flex min-h-11 w-full min-w-0 items-center justify-between gap-2 rounded-md py-1 text-left text-xs focus-visible:outline-none focus-visible:ring-2 md:min-h-6 md:items-start ${focusVisibleRing}`}
         data-testid="agent-event-toggle"
         onClick={() => setExpanded((open) => !open)}
         type="button"
