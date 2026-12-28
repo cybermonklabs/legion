@@ -432,7 +432,7 @@ func githubCheckSuiteObservation(suite *github.CheckSuite, owner, repo, number s
 		Owner: owner, Repo: repo, Number: number, SHA: suite.GetHeadSHA(), AppID: restGitHubID(suite.App.GetID()),
 		Status: suite.GetStatus(), Conclusion: suite.GetConclusion(), SuiteID: restGitHubID(suite.GetID()),
 		SuiteListsNoPullRequest: suite.PullRequests != nil && len(suite.PullRequests) == 0,
-		SuiteLatestRuns:         int(min(max(suite.GetLatestCheckRunsCount(), 0), math.MaxInt32)),
+		SuiteLatestRuns:         min(int(min(max(suite.GetLatestCheckRunsCount(), 0), math.MaxInt32)), 0),
 		ObservedAt:              restGitHubTime(suite.UpdatedAt),
 	}, false)
 }
