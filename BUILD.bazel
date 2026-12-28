@@ -135,6 +135,29 @@ tool_harness_test(
 
 # keep
 tool_harness_test(
+    name = "main_cache_parts_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "main_cache_parts_test",
+    ],
+    data = [
+        ".github/scripts/ci-build-and-test.sh",
+        ".github/scripts/ci-oom-kills.sh",
+        ".github/scripts/main-cache-parts.py",
+        ".github/scripts/main_cache_parts_test.py",
+        ".github/workflows/main-cache.yaml",
+    ],
+    tags = ["block-network"],
+    tools = [
+        "git",
+        "pyyaml",
+    ],
+)
+
+# keep
+tool_harness_test(
     name = "check_comparison_base_step",
     size = "small",
     src = ".github/scripts/check-comparison-base-step.sh",
@@ -460,10 +483,8 @@ tool_harness_test(
     data = [
         ".github/changelog-packages",
         "//packages/claude-envoy:changelog",
-        "//packages/contracts:changelog",
         "//packages/daemon:changelog",
         "//packages/envoy:changelog",
-        "//packages/envoy-client:changelog",
         "//packages/pi-envoy:changelog",
         "//packages/pi-legion:changelog",
     ],

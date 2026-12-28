@@ -26,6 +26,7 @@ A fact passes through one pipeline:
   A Codex implementation turn ends independently of the phase, which advances only through the daemon's existing handoff route.
   The bridge waits for the phase lifecycle's acknowledgment of each event.
   A failed write, a missing acknowledgment or a lifecycle exit ends the bridge after bounded settlement of any current prompt, so the worker can resume the same native thread.
+  The bridge's error output carries the lifecycle's, whose last line names the cause of an exit.
   Queued turns report numbered provider outcomes through the claim API.
   The supervisor orders them with direct prompt results from the shim and defers wait-expiry or design news while the exact retired assignment can still be restored.
   Wait news names an exact wait.
@@ -281,6 +282,23 @@ A fact passes through one pipeline:
 - A tmux pane's worker shim adopts its detached descendants and stops them before it reports the session ended.
   Under Kubernetes the role's process namespace or the launcher's role-specific user namespace provides the same boundary, without deleting the shared pod.
   Stopping a run does not save the working copy or change its pull request's place in the merge queue.
+
+- First admission fixes whether an issue uses the exact-issue Codex opt-in.
+  Later selection changes cannot switch an admitted issue's implementer backend.
+  A selection conflict holds restart and ends the round over a confirmed live pod while keeping that pod.
+  If the original pod is gone, terminal or terminating, the owning daemon queues the report of its work before ending the round.
+  A terminal or terminating pod can still have a bound scratch disk.
+  An unread pod status or a failed report write keeps the round open.
+  The first scoped role launch fixes ownership of the retained volume.
+  An incompatible storage class or size blocks recovery while that disk remains retained.
+  If a replacement detects this mismatch before taking the pod, the update round ends and frees its slot for other issues.
+  Automatic updates wait for compatible storage before opening another round.
+  Cleanup of an old tree preserves the scoped disk when the issue has another live home.
+  Task text follows the receiving pod's recorded checkout.
+  For a scoped issue, the daemon waits for the ready owner's verified checkout before saving the first acceptance notice.
+  Before displacing a live pod that needs a new clone, the daemon checks the destination repository cache.
+  This includes replacement for a changed worker stream and relabelling a carried issue for its new tree.
+  A role that needs a different checkout waits for that pod's update round before it starts.
 
 - No pod is released for idle time.
   How a pod and its disk end: [The disk dies with its pod](../../docs/kubernetes/the-disk-dies-with-its-pod.md).
