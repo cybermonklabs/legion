@@ -260,7 +260,7 @@ func SentStoreWithMaxConns(maxConns int32) SentStoreOption {
 
 func SentStore(t testing.TB, database *store.Store, sent *SentStatements, options ...SentStoreOption) *store.Store {
 	t.Helper()
-	sending := &store.Store{Pool: reopenedPool(t, database.Pool, func(config *pgxpool.Config) {
+	return Reopened(t, database, func(config *pgxpool.Config) {
 		for _, option := range options {
 			option(config)
 		}
@@ -279,8 +279,7 @@ func SentStore(t testing.TB, database *store.Store, sent *SentStatements, option
 			}
 			return newSendingConn(conn, sent), nil
 		}
-	})}
-	return withTestDeadline(t, sending)
+	})
 }
 
 const (
