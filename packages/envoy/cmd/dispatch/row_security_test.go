@@ -43,7 +43,7 @@ func TestRowSecurityCommandTurnsTheSwitchAndSaysWhatStandsInItsWay(t *testing.T)
 	run("after the refusal", 0, append([]string{"row security is off", "Dispatch finds open:", "a person has to:"}, missing...), "status")
 
 	exec(`insert into key_fills (table_name, unsourced, done_at) values ('comments', 12, now()), ('asks', 0, now()), ('agent_sessions', null, now())`)
-	const closed = "nobody reads these rows once something is hidden, because a row that they name is not there:\n  - 12 rows of comments\n"
+	const closed = "only a person who sees every project reads the links among them, and nobody reads the rest:\n  - 12 rows of comments\n"
 	run("with rows whose source is not there", 1, []string{closed + "row-security: row security stays off"}, "on")
 	run("with rows whose source is not there", 0, []string{closed, "Dispatch finds open:"}, "status")
 

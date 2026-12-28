@@ -88,7 +88,11 @@ func TestRowSecurityStaysOffWhileAConditionDoesNotHold(t *testing.T) {
 	if err := database.FillKeys(t.Context(), discardLog); err != nil {
 		t.Fatal(err)
 	}
-	checks := "the database has no validated checks of the stored keys"
+	unchecked, err := keyChecksMissing(t.Context(), database.Pool)
+	if err != nil || len(unchecked) != 1 {
+		t.Fatalf("a database without checks of the stored keys lacks %q (%v), want one line", unchecked, err)
+	}
+	checks := unchecked[0]
 	for _, row := range []struct {
 		change string
 		want   []string
@@ -136,6 +140,68 @@ func TestRowSecurityStaysOffWhileAConditionDoesNotHold(t *testing.T) {
 	}
 	if _, gaps, err = database.RowSecurityGaps(t.Context()); err != nil || !slices.Contains(gaps, checks) {
 		t.Errorf("the state while it is on lacks %q (%v), want the missing checks named still", gaps, err)
+	}
+}
+
+// TestRowSecurityStaysOffWhileAStoredKeyHasNoValidatedCheck gives each table that lacks its check a validated one, and
+// then takes away the check, or its validation, of one table at a time.
+func TestRowSecurityStaysOffWhileAStoredKeyHasNoValidatedCheck(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	if err := database.FillKeys(t.Context(), discardLog); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(t.Context()) }()
+	exec := func(tx pgx.Tx, statement string) {
+		t.Helper()
+		if _, err := tx.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	const lacks = "the database has no validated checks of the stored keys of "
+	requireMissing := func(when string, tx pgx.Tx, want ...string) {
+		t.Helper()
+		if missing, err := keyChecksMissing(t.Context(), tx); err != nil || !slices.Equal(missing, want) {
+			t.Errorf("%s turning row security on lacks %q (%v), want %q", when, missing, err, want)
+		}
+	}
+
+	missing, err := keyChecksMissing(t.Context(), tx)
+	if err != nil || len(missing) != 1 {
+		t.Fatalf("without a check turning row security on lacks %q (%v), want one line", missing, err)
+	}
+	unchecked := strings.Split(strings.TrimPrefix(missing[0], lacks), ", ")
+	for _, name := range []string{"comments", "search_records", "search_opened_hits"} {
+		if !slices.Contains(unchecked, name) {
+			t.Errorf("a new database names %v without a check, want %s among them", unchecked, name)
+		}
+	}
+	added := map[string]string{}
+	for _, name := range unchecked {
+		_, complete, found := RowSecurityKeyCheck(RowSecurityClasses, name)
+		if !found {
+			complete = rowSecurityMetadataOf(t, name).Complete
+		}
+		added[name] = `alter table public.` + name + ` add constraint ` + name + rowSecurityKeyCheckSuffix + ` check (` + complete + `)`
+		exec(tx, added[name])
+	}
+	requireMissing("with a validated check on each table", tx)
+	for _, name := range unchecked {
+		one, err := tx.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		exec(one, `alter table public.`+name+` drop constraint `+name+rowSecurityKeyCheckSuffix)
+		requireMissing("without the check of "+name, one, lacks+name)
+		exec(one, added[name]+` not valid`)
+		requireMissing("with a check of "+name+" that is not validated", one, lacks+name)
+		if err := one.Rollback(t.Context()); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

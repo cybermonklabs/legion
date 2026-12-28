@@ -389,6 +389,15 @@ func (t RowSecurityTable) ownMarkers() []string {
 	return slices.DeleteFunc(slices.Clone(reservedTargets), func(marker string) bool { return t.markerWhen(marker) == "" })
 }
 
+// keepsOwnMarker is the condition that row t holds a marker of its table's own whose reason still holds.
+func (t RowSecurityTable) keepsOwnMarker() string {
+	var kept []string
+	for _, marker := range t.ownMarkers() {
+		kept = append(kept, "("+t.holdsMarker("t."+t.TargetColumn(), []string{marker})+") and ("+t.markerWhen(marker)+")")
+	}
+	return "(" + strings.Join(kept, ") or (") + ")"
+}
+
 // reachableMarkers names the markers that a row of each table can hold: its own, and those of the rows whose second
 // projects it takes.
 func (l RowSecurityList) reachableMarkers() map[string][]string {
