@@ -189,6 +189,7 @@ What the two processes share, and what each keeps to itself:
 
 - The subscriber routes read the listener's filtered queries alone.
   The `/api/v1` and `/api/v2` issue and document subscriber lists ask the listener `GET /v1/interests/?subject=` for each base subject of their owner, whose rows the listener narrows to the topics that deliver it, and `GET /v1/sessions?ids=` for the sessions those rows name, in groups of at most 200, never either whole list (`api/subscribers.go`).
+  A list also holds each session that an open unsubscribe request of its owner names and those rows do not: it asks `GET /v1/sessions?ids=` for all of them together, and `GET /v1/registry/{session}` for each one that is not running (`api/unsubscribe_requests.go`).
   A removal reads `GET /v1/interests/{session}?subject=` for each base subject.
   An answer that names a session the read did not ask for, a listener's that ignores `ids=`, is refused with `503 ENVOY_UNAVAILABLE` and logged at Error (`envoy.Client.SessionsByID`).
 
