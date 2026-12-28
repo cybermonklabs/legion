@@ -1,0 +1,36 @@
+diff --git a/packages/dispatch/web/src/features/inbox/useInboxLayout.ts b/packages/dispatch/web/src/features/inbox/useInboxLayout.ts
+index 77910be904b12101e2bca2441f6b9349e72d77ec..769f7cd7d5f193be257896cff792e4a5fc86ced1 100644
+--- a/packages/dispatch/web/src/features/inbox/useInboxLayout.ts
++++ b/packages/dispatch/web/src/features/inbox/useInboxLayout.ts
+@@ -14,6 +14,7 @@
+ import { type RefObject, useLayoutEffect, useRef, useState } from "react";
+ 
+ import { putTheBoxAt } from "../doc/readers-place";
++import { focusOnDocument } from "../shell/roving";
+ import {
+   INBOX_PHONE_VIEWPORT_QUERY,
+   INBOX_TIGHT_HEAD_QUERY,
+@@ -112,8 +113,23 @@ export function useSearchFocusAcrossLayouts(
+     layoutWas.current = phonePage;
+     heldFocus.current = search.current !== null && document.activeElement === search.current;
+   }
++  // A new press takes precedence even if its control has not received focus yet.
++  useLayoutEffect(() => {
++    const cancel = () => {
++      heldFocus.current = false;
++    };
++    const listening = new AbortController();
++    const options = { capture: true, signal: listening.signal };
++    document.addEventListener("pointerdown", cancel, options);
++    document.addEventListener("click", cancel, options);
++    return () => listening.abort();
++  }, []);
+   useLayoutEffect(() => {
+     if (!heldFocus.current) return;
++    if (!focusOnDocument() && document.activeElement !== search.current) {
++      heldFocus.current = false;
++      return;
++    }
+     if (fallbackFocus !== undefined) {
+       const stop = fallbackFocus();
+       if (stop === null) return;
