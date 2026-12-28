@@ -33,6 +33,7 @@ lock table "public"."agent_sessions",
   "public"."doc_snapshots",
   "public"."document_edit_notices",
   "public"."document_search_backfill",
+  "public"."dpop_proofs",
   "public"."embedding_issue_sources",
   "public"."event_write_ids",
   "public"."file_text",
@@ -251,6 +252,10 @@ alter table only "public"."document_search_backfill" enable row level security;
 create policy dispatch_row_security on "public"."document_search_backfill" to dispatch_app using (false) with check (false);
 create policy dispatch_other_roles on "public"."document_search_backfill" using (not (select public.dispatch_request_role() or current_user = 'dispatch_open'));
 revoke select, insert, update, delete on "public"."document_search_backfill" from dispatch_app;
+alter table only "public"."dpop_proofs" enable row level security;
+create policy dispatch_row_security on "public"."dpop_proofs" to dispatch_app using (false) with check (false);
+create policy dispatch_other_roles on "public"."dpop_proofs" using (not (select public.dispatch_request_role() or current_user = 'dispatch_open'));
+revoke select, insert, update, delete on "public"."dpop_proofs" from dispatch_app;
 alter table only "public"."embedding_issue_sources" enable row level security;
 create policy dispatch_row_security on "public"."embedding_issue_sources" to dispatch_app using ((("project_key" is not null and (select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))) or "project_key" in (select unnest(((select public.dispatch_viewer_projects()))::text[])) or ("project_key" is null and ((select public.dispatch_viewer_open()))))) with check ((("project_key" is not null and (select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))) or "project_key" in (select unnest(((select public.dispatch_viewer_projects()))::text[])) or ("project_key" is null and ((select public.dispatch_viewer_open())))));
 create policy dispatch_other_roles on "public"."embedding_issue_sources" using (not (select public.dispatch_request_role()));

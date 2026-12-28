@@ -112,7 +112,7 @@ func requireNoOtherContentFile(t *testing.T, rendered map[string]bool) {
 	if *updateContentRowSecurity {
 		files = os.DirFS(".")
 	}
-	for _, step := range []string{contentColumns.Step, contentPolicies.Step, "content_reader_columns"} {
+	for _, step := range []string{contentColumns.Step, contentStampsAlone.Step, contentPolicies.Step, "content_reader_columns"} {
 		held, err := fs.Glob(files, "migrations/*_"+step+"*.up.sql")
 		if err != nil {
 			t.Fatal(err)
@@ -127,6 +127,47 @@ func requireNoOtherContentFile(t *testing.T, rendered map[string]bool) {
 				t.Fatal(err)
 			}
 		}
+	}
+}
+
+// referenceCountTables are read by the kept counts of references (refs.QueueAskBacklinkCounts).
+var referenceCountTables = []string{
+	"artifacts", "ask_block_refs", "ask_blocks", "block_refs", "comment_block_refs", "comment_blocks",
+	"document_blocks", "graph_nodes", "graph_tuples", "message_block_refs", "message_blocks", "refs",
+}
+
+// TestTheReferencesAreCountedAgainAfterTheLastNewColumn: the worker keeps no count that it took from other columns.
+func TestTheReferencesAreCountedAgainAfterTheLastNewColumn(t *testing.T) {
+	t.Parallel()
+	const first, past = 20261225192430, 20261225193554
+	before := migrationBefore(t, first)
+	database := openMigratedTestStore(t, before)
+	columns := `select count(*) from pg_catalog.pg_attribute where attnum > 0
+		and attrelid = any(array(select to_regclass('public.' || name) from unnest(array[` + QuoteLiterals(referenceCountTables) + `]) name))`
+	read := func(statement string) (count int) {
+		t.Helper()
+		if err := database.Pool.QueryRow(t.Context(), statement).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		return count
+	}
+	changed, pending := "", 0
+	for _, migration := range shippedMigrations(t) {
+		if migration.Version <= before || migration.Version >= past {
+			continue
+		}
+		held := read(columns)
+		migrateAbove(t, database, before, migration.Version)
+		before = migration.Version
+		if read(columns) != held {
+			changed, pending = migration.Name, read(`select coalesce(max(id), 0) from backlink_pending`)
+		}
+	}
+	if changed == "" {
+		t.Fatal("no migration adds a column to a counted table, so nothing was compared")
+	}
+	if read(fmt.Sprintf(`select count(*) from backlink_pending where kind = 'everything' and id > %d`, pending)) == 0 {
+		t.Errorf("%s adds the last new column to a counted table, and no later file has the references counted again", changed)
 	}
 }
 
@@ -164,6 +205,7 @@ func matchIssueListStamps(t *testing.T) {
 	if !found {
 		t.Fatalf("%s has no stamp of issues_never_appended", path)
 	}
+	written, _, _ = strings.Cut(written, "lock table ")
 	for _, table := range []string{"issues_never_appended", "workflow_run_launch_seals", "workflow_run_launches", "workflow_run_reports"} {
 		stamp, err := RowSecurityClasses.stampSQL(table)
 		if err != nil {
@@ -195,7 +237,7 @@ func matchIssueListPolicies(t *testing.T) {
 			}
 			policies.WriteString(policy)
 		}
-		matchContentMigration(t, path, header+RowSecurityClasses.readsStopped(tables, policies.String()))
+		matchContentMigration(t, path, header+RowSecurityClasses.readsStopped(contentPolicies.Wait, tables, policies.String()))
 	}
 }
 

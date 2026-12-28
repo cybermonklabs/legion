@@ -1,5 +1,10 @@
 -- Actual artifact deletion records the source of deployment-owned document revisions.
 set local lock_timeout = '500ms';
+lock table "public"."artifacts",
+  "public"."question_document_revisions",
+  "public"."question_owner_revisions",
+  "public"."question_version_revisions"
+  in share row exclusive mode nowait;
 
 create table public.question_document_removals (
   artifact_id uuid primary key,
@@ -318,11 +323,6 @@ revoke all on function public.messages_question_revisions() from public;
 $function$;
   end if;
 end $legacy$;
-lock table "public"."artifacts",
-  "public"."question_document_revisions",
-  "public"."question_owner_revisions",
-  "public"."question_version_revisions"
-  in share row exclusive mode nowait;
 create trigger artifacts_question_document_removal_begin before delete on public.artifacts
   for each statement execute function public.question_document_removal_proof();
 create constraint trigger artifacts_question_document_removal_proof after delete on public.artifacts

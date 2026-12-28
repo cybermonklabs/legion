@@ -12,6 +12,10 @@ import (
 )
 
 var runTimeSQLRead = []struct{ migration, names, reason string }{
+	{"20261225163006_open_role.up.sql", "do $$",
+		"puts the names of roles, as regrole writes them, into a revoke of the membership in dispatch_app"},
+	{"20261225163006_open_role.up.sql", "create function public.dispatch_equal_request_roles(",
+		"puts the names of tables, sequences, routines and types, as their reg types write them, and of rights into grant, revoke and policy statements"},
 	{"20261225193617_search_items_candidates.up.sql", "create function public.dispatch_search_items(",
 		"runs the SELECT of dispatch_search_items_statement, made of string constants that the guard reads and index names from a closed list"},
 	{"20261225193617_search_items_candidates.up.sql", "create function public.dispatch_search_condition_words(",
