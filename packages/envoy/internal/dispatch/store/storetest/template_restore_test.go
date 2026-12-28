@@ -18,14 +18,16 @@ import (
 // TestATemplateBuildOutlastsTheRunnersOneSecondRestoreBound builds Open's template as
 // migrateWithThisTree does, on a database whose first restore of the session settings after a
 // non-transactional migration is held past pgmigrate's one-second cleanup bound of wall time.
-// migrateTemplate gives the traced store a template's bounds and Deadline, so the runner arms its
-// guarded restore bound and the build succeeds after the delayed restore.
+// The traced store takes the build deadline that throughStore gives a template, so the runner
+// arms its guarded restore bound and the build succeeds after the delayed restore.
 func TestATemplateBuildOutlastsTheRunnersOneSecondRestoreBound(t *testing.T) {
 	t.Parallel()
 	config, err := pgxpool.ParseConfig(Empty(t))
 	if err != nil {
 		t.Fatalf("parse the empty database's pool configuration: %v", err)
 	}
+	// first closes at the first restore the gate holds, or when the migration returns before
+	// reaching one, so a migration that fails early fails the test with its own error at once.
 	first := make(chan struct{})
 	reachFirst := sync.OnceFunc(func() { close(first) })
 	gate := &firstRestoreGate{started: make(chan struct{}), reached: reachFirst, release: make(chan struct{})}
@@ -36,16 +38,17 @@ func TestATemplateBuildOutlastsTheRunnersOneSecondRestoreBound(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the traced pool: %v", err)
 	}
-	database := &store.Store{Pool: store.NewPool(pool)}
+	database := WithBuildDeadline(&store.Store{Pool: store.NewPool(pool)})
 	closeThroughTheSharedWait(t, "the traced template pool", database.Pool)
 	release := sync.OnceFunc(func() { close(gate.release) })
 	defer release()
 
 	result := make(chan error, 1)
 	end, bounded := testwait.GiveUpAt(t)
+	c := templateClock(end, bounded)
+	lockTimeout, statementTimeout := templateBounds(end, bounded)
 	go func() {
-		_, err := migrateTemplate(ctx, database, end, bounded)
-		result <- err
+		result <- migrateTemplate(ctx, database, c, lockTimeout, statementTimeout)
 		reachFirst()
 	}()
 	testwait.Receive(t, "the first session restore after a non-transactional migration to start, or the template migration to return before it", first)
@@ -61,6 +64,9 @@ func TestATemplateBuildOutlastsTheRunnersOneSecondRestoreBound(t *testing.T) {
 	}
 }
 
+// firstRestoreGate holds the first deferred restore of session_authorization until release
+// closes, having closed started and called reached. PinSession resets session_authorization with
+// SET, not set_config; the restore gives it back in a set_config statement of its own.
 type firstRestoreGate struct {
 	first   sync.Once
 	started chan struct{}

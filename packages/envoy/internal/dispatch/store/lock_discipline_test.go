@@ -218,7 +218,7 @@ func TestAStoreOpenReturnsRunsProductionsLockDiscipline(t *testing.T) {
 	}
 }
 
-func TestASetStatementTimeoutEndsAMigrationStatement(t *testing.T) {
+func TestOnBoundsStatementTimeoutEndsAMigrationStatement(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	database := openEmptyTestStore(t)
@@ -233,9 +233,9 @@ func TestASetStatementTimeoutEndsAMigrationStatement(t *testing.T) {
 	lockTimeout := testdb.LockTimeoutUntil(giveUp, true)
 	statementTimeout := testdb.LockTimeoutUntil(giveUp.Add(testwait.CleanupShare()), true)
 	fake := clocktest.New(time.Unix(0, 0).UTC())
-	database.SetLockingForTest(fake, lockTimeout, statementTimeout)
+	locking := database.onBounds(fake, lockTimeout, statementTimeout).locking
 	migration := pgmigrate.Migration{Version: 1, Name: "0001_sleep.up.sql", SQL: "select pg_sleep(30)"}
-	err = database.locking.Exec(ctx, tx, migration, nil)
+	err = locking.Exec(ctx, tx, migration, nil)
 	returned := time.Now()
 	var pgErr *pgconn.PgError
 	if !errors.As(err, &pgErr) || pgErr.Code != "57014" ||
@@ -244,34 +244,6 @@ func TestASetStatementTimeoutEndsAMigrationStatement(t *testing.T) {
 	}
 	if at := giveUp.Add(testwait.CleanupShare()); returned.Before(at) {
 		t.Errorf("the migration ended %v before CleanupShare past the give-up", at.Sub(returned))
-	}
-}
-
-// The lock timeout of SetLockingForTest is the run's retry budget too. The runner's first pause is
-// longer than this one, so a run whose migration waits past it gives up after one attempt; under
-// production's three minutes it would pause and try again.
-func TestASetLockTimeoutIsTheRunsRetryBudget(t *testing.T) {
-	t.Parallel()
-	database, _ := migratedToOne(t)
-	ctx, cancel := context.WithCancel(testwait.Context(t))
-	defer cancel()
-	fake := clocktest.New(time.Unix(0, 0).UTC())
-	database.SetLockingForTest(fake, shortLockTimeout, time.Minute)
-	holdWrite(t, database)
-	migrated := make(chan error, 1)
-	go func() { migrated <- database.migrate(ctx, withOwedTrigger()) }()
-	pause := fake.Now().Add(retryPause(1))
-	paused := testwait.Until(t, "the migration to give up on its lock, or to pause before another attempt", func() (bool, bool) {
-		pausing := slices.ContainsFunc(fake.Armed(), pause.Equal)
-		return pausing, pausing || len(migrated) > 0
-	})
-	if paused {
-		t.Fatalf("the run paused to try a lock again; want it to give up, its retry budget of %s spent", shortLockTimeout)
-	}
-	err := <-migrated
-	var timedOut *pgmigrate.LockTimeoutError
-	if !errors.As(err, &timedOut) || timedOut.Migration != "0002_things_owed.up.sql" || !strings.Contains(err.Error(), "after 1 attempt:") {
-		t.Fatalf("migrate = %v, want a lock timeout of 0002 after 1 attempt", err)
 	}
 }
 

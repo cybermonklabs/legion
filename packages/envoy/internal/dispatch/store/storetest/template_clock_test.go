@@ -20,6 +20,8 @@ func TestTheTemplateClockEndsItsBoundsAtTheGiveUpAndKeepsItsPausesReal(t *testin
 	t.Parallel()
 	t.Run("bounds use the give-up", func(t *testing.T) {
 		t.Parallel()
+		// Freeze time between Deadline's span calculation and the clock arming it, so the
+		// reported deadline can be compared exactly, regardless of scheduling.
 		synctest.Test(t, func(t *testing.T) {
 			now := time.Now()
 			end := now.Add(time.Hour)
@@ -93,6 +95,7 @@ func TestTheTemplateClockEndsItsBoundsAtTheGiveUpAndKeepsItsPausesReal(t *testin
 		t.Parallel()
 		locking := pgmigrate.Locking{Clock: templateClock(testwait.GiveUpAt(t))}
 		attempts := 0
+		// The first failure takes the runner's real two-second retry pause once.
 		err := locking.RetryLockTimeouts(testwait.Context(t), "m", func(context.Context) error {
 			attempts++
 			if attempts == 1 {
@@ -113,6 +116,7 @@ func TestTheTemplateClockEndsItsBoundsAtTheGiveUpAndKeepsItsPausesReal(t *testin
 			attempts++
 			return timedOut
 		})
+		// One attempt: a pause that slept would have returned nil, and the runner would try again.
 		if !errors.Is(err, timedOut) || attempts != 1 {
 			t.Fatalf("retry past the give-up: %v after %d attempts; want the lock timeout after one", err, attempts)
 		}
