@@ -410,6 +410,32 @@ test("a press in the document while a comment link is still landing does not end
       await asksHeld.promise;
       await route.continue();
     });
+    await page.addInitScript(() => {
+      const native = Element.prototype.scrollIntoView;
+      const landing = { asked: false, landed: false };
+      (window as unknown as { landing: typeof landing }).landing = landing;
+      Element.prototype.scrollIntoView = function (this: Element, options?: boolean | ScrollIntoViewOptions) {
+        const id = this.getAttribute("data-id");
+        if (landing.landed || id === null) {
+          native.call(this, options);
+          return;
+        }
+        if (landing.asked) return;
+        landing.asked = true;
+        const land = () => {
+          if (landing.landed) return;
+          landing.landed = true;
+          const mark = document.querySelector(`[data-id="${CSS.escape(id)}"]`);
+          if (mark !== null) native.call(mark, options);
+        };
+        window.addEventListener("wheel", () => requestAnimationFrame(() => requestAnimationFrame(land)), {
+          capture: true,
+          once: true,
+          passive: true,
+        });
+        window.setTimeout(land, 3_000);
+      };
+    });
     await page.goto(`/issues/${issue.key}/spec?comment=${comment.id}`);
 
     const sheet = page.getByTestId("margin-sheet");
@@ -423,8 +449,10 @@ test("a press in the document while a comment link is still landing does not end
     await landingSettled(sheet);
     await expect(card).toBeInViewport();
 
+    await page.waitForFunction(() => (window as unknown as { landing: { asked: boolean } }).landing.asked);
     await page.mouse.move(400, 400);
     await page.mouse.wheel(0, -2000);
+    await page.waitForFunction(() => (window as unknown as { landing: { landed: boolean } }).landing.landed);
     await expect(markSpan(page, markId)).not.toBeInViewport();
     asksHeld.resolve();
     await expect(sheet.getByRole("heading", { name: "Needs you" })).toBeVisible();
