@@ -24,8 +24,8 @@ const (
 
 // ProtectedFamily is a set of subjects that only its Writers publish. Capture is the pattern a store
 // captures it by, or the family's own pattern where no store does. A writer is a Builders entry's
-// name, a hub's static user as static:<user>, or a service this module builds no grant for as
-// kind:<kind>.
+// name, a hub's static user as static:<user>, or a service whose grant this module does not build,
+// or builds without the family, as kind:<kind>.
 type ProtectedFamily struct {
 	Capture string
 	Writers []string

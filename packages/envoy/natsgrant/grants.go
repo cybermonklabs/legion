@@ -15,6 +15,11 @@ func Grants(sessionID string, machineIDs, projects []string) (map[string]Permiss
 	if err != nil {
 		return nil, err
 	}
+	contextID := strings.Repeat("0", 64)
+	roleSession, err := RoleSession(sessionID, contextID)
+	if err != nil {
+		return nil, err
+	}
 	list := strings.Join(projects, ", ")
 	grants := map[string]Permissions{
 		"SessionPattern()":    SessionPattern(),
@@ -30,6 +35,8 @@ func Grants(sessionID string, machineIDs, projects []string) (map[string]Permiss
 		"ConsumerAge()":       ConsumerAge(),
 		"ConsumerDrill()":     ConsumerDrill(),
 		"CaptureRead()":       CaptureRead(),
+		"RoleService()":       RoleService(),
+		"RolePassListener()":  RolePassListener(),
 		"HoldProbe()":         HoldProbe(),
 		"HoldCensus()":        HoldCensus(),
 		"HeldDaemon()":        HeldDaemon(),
@@ -43,6 +50,7 @@ func Grants(sessionID string, machineIDs, projects []string) (map[string]Permiss
 		"WithRoleLeaseKeyDeny(HoldProbe())":  WithRoleLeaseKeyDeny(HoldProbe()),
 	}
 	grants["Session("+sessionID+")"] = session
+	grants["RoleSession("+sessionID+", "+contextID+")"] = roleSession
 	grants["ProofFrontier("+list+")"] = frontier
 	for _, phase := range []OperatorPhase{OperatorPhaseReleased, OperatorPhasePrepare, OperatorPhaseHeld} {
 		grants["Operator("+string(phase)+")"] = Operator(phase)
@@ -57,6 +65,9 @@ func Grants(sessionID string, machineIDs, projects []string) (map[string]Permiss
 		grants["WebhookListener("+id+")"] = WebhookListener(id)
 		grants["WebhookListenerHost("+id+")"] = WebhookListenerHost(id)
 		grants["Dispatch("+id+")"] = Dispatch(id)
+		if roleDispatch, err := RoleDispatch(id); err == nil {
+			grants["RoleDispatch("+id+")"] = roleDispatch
+		}
 		grants["Host("+id+")"] = Host(id)
 		grants["Edge("+id+", "+list+")"] = edge
 	}
